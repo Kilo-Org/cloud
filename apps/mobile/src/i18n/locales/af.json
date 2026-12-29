@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Topprojekte",
     "topUsers": "Topgebruikers",
-    "unattributed": "Nie toegeskryf nie"
+    "unattributed": "Nie toegeskryf nie",
+    "featureAdoption": {
+      "title": "Funksie-aanname",
+      "subtitle": "Sien watter organisasiefunksies gekonfigureer of gebruik is.",
+      "adoptedLabel": "funksies aangeneem",
+      "progressA11y": "{{percent}}% van funksies aangeneem",
+      "emptyTitle": "Nog geen funksie-aanname-data nie",
+      "emptyDescription": "Aanvaardingstatus verskyn sodra organisasiefunksies gekonfigureer of gebruik word.",
+      "items": {
+        "sourceControl": {
+          "title": "Bronbeheer",
+          "description": "Koppel GitHub of GitLab om repositories en ontwikkelingswerkvloeie in Kilo te bring."
+        },
+        "codeReviewer": {
+          "title": "Kode-oorsig",
+          "description": "Voer KI-ondersteunde keurings op trekversoeke of saamvoegversoeke uit."
+        },
+        "securityAgent": {
+          "title": "Sekuriteits-oorsig",
+          "description": "Monitor repositories vir sekuriteitsbevindings en herstelgeleenthede."
+        },
+        "teamIntegration": {
+          "title": "Spanwerkvloei",
+          "description": "Koppel Slack, Discord of Linear om Kilo in jou spanwerkvloei te bring."
+        },
+        "cloudAgent": {
+          "description": "Begin 'n Wolkagent-sessie vir organisasie-ontwikkelingswerk."
+        }
+      },
+      "status": {
+        "notEnabled": "Nie geaktiveer nie",
+        "notUsed": "Nie gebruik nie"
+      },
+      "actions": {
+        "manageIntegrations": "Bestuur integrasies",
+        "connectSourceControl": "Koppel bronbeheer",
+        "reviewSettings": "Hersien instellings",
+        "enableCodeReviewer": "Aktiveer Kodekeurder",
+        "connectIntegration": "Koppel 'n integrasie",
+        "startCloudAgent": "Begin met Wolkagent",
+        "viewCloudAgent": "Bekyk Wolkagent",
+        "enableSecurityAgent": "Aktiveer sekuriteitsbeoordelings"
+      }
+    }
   },
   "integrations": {
     "title": "Integrasies",

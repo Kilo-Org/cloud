@@ -5066,7 +5066,50 @@
     },
     "topProjects": "پروژه‌های پرکاربرد",
     "topUsers": "کاربران پرکاربرد",
-    "unattributed": "تخصیص‌نیافته"
+    "unattributed": "تخصیص‌نیافته",
+    "featureAdoption": {
+      "title": "پذیرش قابلیت‌ها",
+      "subtitle": "ببینید کدام قابلیت‌های سازمان پیکربندی شده‌اند یا استفاده شده‌اند.",
+      "adoptedLabel": "قابلیت‌های پذیرفته‌شده",
+      "progressA11y": "{{percent}}٪ از قابلیت‌ها پذیرفته شده‌اند",
+      "emptyTitle": "هنوز داده‌ای درباره پذیرش قابلیت‌ها وجود ندارد",
+      "emptyDescription": "وضعیت پذیرش پس از پیکربندی یا استفاده از قابلیت‌های سازمان نمایش داده می‌شود.",
+      "items": {
+        "sourceControl": {
+          "title": "کنترل منبع",
+          "description": "GitHub یا GitLab را متصل کنید تا مخازن و جریان‌های کاری توسعه را به Kilo بیاورید."
+        },
+        "codeReviewer": {
+          "title": "بازبینی کد",
+          "description": "بررسی‌های مبتنی بر هوش مصنوعی را روی درخواست‌های کشش یا درخواست‌های ادغام اجرا کنید."
+        },
+        "securityAgent": {
+          "title": "بازبینی امنیتی",
+          "description": "مخازن را از نظر یافته‌های امنیتی و فرصت‌های رفع مشکل پایش کنید."
+        },
+        "teamIntegration": {
+          "title": "گردش‌کار تیم",
+          "description": "Slack، Discord یا Linear را متصل کنید تا Kilo را به جریان کاری تیم خود بیاورید."
+        },
+        "cloudAgent": {
+          "description": "یک نشست Cloud Agent برای کارهای توسعه سازمان شروع کنید."
+        }
+      },
+      "status": {
+        "notEnabled": "فعال نشده",
+        "notUsed": "استفاده نشده"
+      },
+      "actions": {
+        "manageIntegrations": "مدیریت یکپارچه‌سازی‌ها",
+        "connectSourceControl": "اتصال کنترل منبع",
+        "reviewSettings": "بازبینی تنظیمات",
+        "enableCodeReviewer": "فعال‌سازی Code Reviewer",
+        "connectIntegration": "اتصال یکپارچه‌سازی",
+        "startCloudAgent": "شروع با Cloud Agent",
+        "viewCloudAgent": "مشاهده Cloud Agent",
+        "enableSecurityAgent": "فعال‌سازی بازبینی‌های امنیتی"
+      }
+    }
   },
   "integrations": {
     "title": "یکپارچه‌سازی‌ها",

@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Topprojecten",
     "topUsers": "Topgebruikers",
-    "unattributed": "Niet toegewezen"
+    "unattributed": "Niet toegewezen",
+    "featureAdoption": {
+      "title": "Functieadoptie",
+      "subtitle": "Bekijk welke functies van de organisatie zijn geconfigureerd of zijn gebruikt.",
+      "adoptedLabel": "geadopteerde functies",
+      "progressA11y": "{{percent}}% van de functies geadopteerd",
+      "emptyTitle": "Nog geen gegevens over functieadoptie",
+      "emptyDescription": "Adoptiestatus verschijnt zodra organisatiefuncties zijn geconfigureerd of gebruikt.",
+      "items": {
+        "sourceControl": {
+          "title": "Versiebeheer",
+          "description": "Verbind GitHub of GitLab om repositories en ontwikkelworkflows naar Kilo te brengen."
+        },
+        "codeReviewer": {
+          "title": "Code-review",
+          "description": "Voer AI-ondersteunde beoordelingen uit op pull requests of merge requests."
+        },
+        "securityAgent": {
+          "title": "Beveiligingsreview",
+          "description": "Monitor repositories op Security Findings en herstelmogelijkheden."
+        },
+        "teamIntegration": {
+          "title": "Teamworkflow",
+          "description": "Verbind Slack, Discord of Linear om Kilo in je teamworkflow op te nemen."
+        },
+        "cloudAgent": {
+          "description": "Start een Cloud Agent-sessie voor ontwikkelingstaken van de organisatie."
+        }
+      },
+      "status": {
+        "notEnabled": "Niet ingeschakeld",
+        "notUsed": "Niet gebruikt"
+      },
+      "actions": {
+        "manageIntegrations": "Integraties beheren",
+        "connectSourceControl": "Broncodebeheer verbinden",
+        "reviewSettings": "Instellingen bekijken",
+        "enableCodeReviewer": "Code Reviewer inschakelen",
+        "connectIntegration": "Een integratie verbinden",
+        "startCloudAgent": "Starten met Cloud Agent",
+        "viewCloudAgent": "Cloud Agent bekijken",
+        "enableSecurityAgent": "Beveiligingsreviews inschakelen"
+      }
+    }
   },
   "integrations": {
     "title": "Integraties",

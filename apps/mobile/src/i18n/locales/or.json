@@ -5066,7 +5066,50 @@
     },
     "topProjects": "ଶୀର୍ଷ ପ୍ରକଳ୍ପ",
     "topUsers": "ଶୀର୍ଷ ବ୍ୟବହାରକାରୀ",
-    "unattributed": "ଅଣ-ଆରୋପିତ"
+    "unattributed": "ଅଣ-ଆରୋପିତ",
+    "featureAdoption": {
+      "title": "ଫିଚର୍ ଗ୍ରହଣ",
+      "subtitle": "କେଉଁ ସଂସ୍ଥା ଫିଚର୍ଗୁଡ଼ିକ କନଫିଗର ହୋଇଛି କିମ୍ବା ବ୍ୟବହୃତ ହୋଇଛି ଦେଖନ୍ତୁ।",
+      "adoptedLabel": "ଫିଚର୍ ଗ୍ରହଣ ହୋଇଛି",
+      "progressA11y": "{{percent}}% ଫିଚର୍ ଗ୍ରହଣ କରାଯାଇଛି",
+      "emptyTitle": "ଏପର୍ଯ୍ୟନ୍ତ କୌଣସି ଫିଚର୍ ଗ୍ରହଣ ତଥ୍ୟ ନାହିଁ",
+      "emptyDescription": "ସଂସ୍ଥା ଫିଚର୍ ଗୁଡ଼ିକ କନଫିଗର ହେବା କିମ୍ବା ବ୍ୟବହୃତ ହେବା ପରେ ଆଡପ୍ସନ୍ ସ୍ଥିତି ଦେଖାଯାଏ।",
+      "items": {
+        "sourceControl": {
+          "title": "ସୋର୍ସ କଣ୍ଟ୍ରୋଲ୍",
+          "description": "ରେପୋଜିଟୋରୀ ଏବଂ ଡେଭଲପମେଣ୍ଟ ୱାର୍କଫ୍ଲୋକୁ Kilo କୁ ଆଣିବା ପାଇଁ GitHub କିମ୍ବା GitLab ସଂଯୋଗ କରନ୍ତୁ।"
+        },
+        "codeReviewer": {
+          "title": "କୋଡ୍ ସମୀକ୍ଷା",
+          "description": "ପୁଲ୍ ରିକ୍ୱେଷ୍ଟ କିମ୍ବା ମର୍ଜ୍ ରିକ୍ୱେଷ୍ଟରେ AI ସହାୟତାରେ ରିଭ୍ୟୁ ଚଲାନ୍ତୁ।"
+        },
+        "securityAgent": {
+          "title": "ସୁରକ୍ଷା ସମୀକ୍ଷା",
+          "description": "ସିକ୍ୟୁରିଟି ଫାଇନ୍ଡିଂସ୍ ଏବଂ ପ୍ରତିକାର ସୁଯୋଗ ପାଇଁ ରେପୋଜିଟୋରୀ ମନିଟର୍ କରନ୍ତୁ।"
+        },
+        "teamIntegration": {
+          "title": "ଦଳ କାର୍ଯ୍ୟପ୍ରବାହ",
+          "description": "Kilo କୁ ଆପଣଙ୍କ ଟିମ୍ ୱାର୍କଫ୍ଲୋରେ ଆଣିବା ପାଇଁ Slack, Discord କିମ୍ବା Linear ସଂଯୋଗ କରନ୍ତୁ।"
+        },
+        "cloudAgent": {
+          "description": "ସଂସ୍ଥାର ବିକାଶ କାର୍ଯ୍ୟ ପାଇଁ ଏକ କ୍ଲାଉଡ୍ ଏଜେଣ୍ଟ ସେସନ୍ ଆରମ୍ଭ କରନ୍ତୁ।"
+        }
+      },
+      "status": {
+        "notEnabled": "ସକ୍ଷମ ନାହିଁ",
+        "notUsed": "ବ୍ୟବହୃତ ନାହିଁ"
+      },
+      "actions": {
+        "manageIntegrations": "ଇଣ୍ଟିଗ୍ରେସନ୍ ପରିଚାଳନା କରନ୍ତୁ",
+        "connectSourceControl": "ସୋର୍ସ କଣ୍ଟ୍ରୋଲ୍ ସଂଯୋଗ କରନ୍ତୁ",
+        "reviewSettings": "ସେଟିଂସ୍ ସମୀକ୍ଷା କରନ୍ତୁ",
+        "enableCodeReviewer": "କୋଡ୍ ରିଭ୍ୟୁଅର୍ ସକ୍ଷମ କରନ୍ତୁ",
+        "connectIntegration": "ଏକ ଇଣ୍ଟିଗ୍ରେସନ୍ ସଂଯୋଗ କରନ୍ତୁ",
+        "startCloudAgent": "କ୍ଲାଉଡ୍ ଏଜେଣ୍ଟ ସହିତ ଆରମ୍ଭ କରନ୍ତୁ",
+        "viewCloudAgent": "କ୍ଲାଉଡ୍ ଏଜେଣ୍ଟ ଦେଖନ୍ତୁ",
+        "enableSecurityAgent": "ସୁରକ୍ଷା ସମୀକ୍ଷା ସକ୍ଷମ କରନ୍ତୁ"
+      }
+    }
   },
   "integrations": {
     "title": "ଇଣ୍ଟିଗ୍ରେସନ୍",

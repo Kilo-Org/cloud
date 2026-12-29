@@ -5254,7 +5254,50 @@
     },
     "topProjects": "Топ проектов",
     "topUsers": "Топ пользователей",
-    "unattributed": "Не отнесено"
+    "unattributed": "Не отнесено",
+    "featureAdoption": {
+      "title": "Внедрение функций",
+      "subtitle": "Просмотрите, какие функции организации настроены или используются.",
+      "adoptedLabel": "функций внедрено",
+      "progressA11y": "{{percent}}% функций внедрено",
+      "emptyTitle": "Пока нет данных о внедрении функций",
+      "emptyDescription": "Статус внедрения появится после настройки или использования функций организации.",
+      "items": {
+        "sourceControl": {
+          "title": "Контроль версий",
+          "description": "Подключите GitHub или GitLab, чтобы перенести репозитории и рабочие процессы разработки в Kilo."
+        },
+        "codeReviewer": {
+          "title": "Проверка кода",
+          "description": "Запускайте проверки с помощью ИИ для pull request или merge request."
+        },
+        "securityAgent": {
+          "title": "Проверка безопасности",
+          "description": "Отслеживайте репозитории на предмет проблем безопасности и возможностей их устранения."
+        },
+        "teamIntegration": {
+          "title": "Командный процесс",
+          "description": "Подключите Slack, Discord или Linear, чтобы встроить Kilo в рабочий процесс команды."
+        },
+        "cloudAgent": {
+          "description": "Запустите сеанс Cloud Agent для задач разработки организации."
+        }
+      },
+      "status": {
+        "notEnabled": "Не включено",
+        "notUsed": "Не используется"
+      },
+      "actions": {
+        "manageIntegrations": "Управление интеграциями",
+        "connectSourceControl": "Подключить систему контроля версий",
+        "reviewSettings": "Просмотреть настройки",
+        "enableCodeReviewer": "Включить Code Reviewer",
+        "connectIntegration": "Подключить интеграцию",
+        "startCloudAgent": "Начать с Cloud Agent",
+        "viewCloudAgent": "Открыть Cloud Agent",
+        "enableSecurityAgent": "Включить проверки безопасности"
+      }
+    }
   },
   "integrations": {
     "title": "Интеграции",

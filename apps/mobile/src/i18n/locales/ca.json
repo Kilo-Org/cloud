@@ -5160,7 +5160,50 @@
     },
     "topProjects": "Projectes més usats",
     "topUsers": "Usuaris més actius",
-    "unattributed": "No atribuït"
+    "unattributed": "No atribuït",
+    "featureAdoption": {
+      "title": "Adopció de funcions",
+      "subtitle": "Mira quines funcions de l'organització estan configurades o s'han utilitzat.",
+      "adoptedLabel": "funcions adoptades",
+      "progressA11y": "{{percent}}% de funcions adoptades",
+      "emptyTitle": "Encara no hi ha dades d'adopció de funcions",
+      "emptyDescription": "L'estat d'adopció apareix quan les funcions de l'organització estan configurades o s'utilitzen.",
+      "items": {
+        "sourceControl": {
+          "title": "Control de codi font",
+          "description": "Connecta GitHub o GitLab per portar repositoris i fluxos de treball de desenvolupament a Kilo."
+        },
+        "codeReviewer": {
+          "title": "Revisió de codi",
+          "description": "Executa revisions assistides per IA en sol·licituds d'extracció o de fusió."
+        },
+        "securityAgent": {
+          "title": "Revisió de seguretat",
+          "description": "Supervisa els repositoris per detectar troballes de seguretat i oportunitats de remediació."
+        },
+        "teamIntegration": {
+          "title": "Flux de treball d'equip",
+          "description": "Connecta Slack, Discord o Linear per incorporar Kilo al flux de treball del teu equip."
+        },
+        "cloudAgent": {
+          "description": "Inicia una sessió d'Agent al núvol per al desenvolupament de l'organització."
+        }
+      },
+      "status": {
+        "notEnabled": "No habilitat",
+        "notUsed": "No utilitzat"
+      },
+      "actions": {
+        "manageIntegrations": "Gestiona les integracions",
+        "connectSourceControl": "Connecta el control de versions",
+        "reviewSettings": "Revisa la configuració",
+        "enableCodeReviewer": "Habilita el Revisor de codi",
+        "connectIntegration": "Connecta una integració",
+        "startCloudAgent": "Comença amb l'Agent al núvol",
+        "viewCloudAgent": "Mostra l'Agent al núvol",
+        "enableSecurityAgent": "Activa les revisions de seguretat"
+      }
+    }
   },
   "integrations": {
     "title": "Integracions",

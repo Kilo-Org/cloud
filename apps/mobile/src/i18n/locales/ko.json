@@ -4977,7 +4977,50 @@
     },
     "topProjects": "상위 프로젝트",
     "topUsers": "상위 사용자",
-    "unattributed": "귀속되지 않음"
+    "unattributed": "귀속되지 않음",
+    "featureAdoption": {
+      "title": "기능 채택",
+      "subtitle": "구성되었거나 사용된 조직 기능을 확인하세요.",
+      "adoptedLabel": "채택된 기능",
+      "progressA11y": "기능의 {{percent}}% 채택됨",
+      "emptyTitle": "아직 기능 채택 데이터가 없습니다",
+      "emptyDescription": "조직 기능이 구성되거나 사용되면 도입 상태가 표시됩니다.",
+      "items": {
+        "sourceControl": {
+          "title": "소스 제어",
+          "description": "GitHub 또는 GitLab을 연결하여 리포지토리와 개발 워크플로를 Kilo로 가져오세요."
+        },
+        "codeReviewer": {
+          "title": "코드 리뷰",
+          "description": "풀 리퀘스트 또는 머지 리퀘스트에서 AI 지원 리뷰를 실행하세요."
+        },
+        "securityAgent": {
+          "title": "보안 검토",
+          "description": "리포지토리에서 보안 발견 사항 및 해결 기회를 모니터링하세요."
+        },
+        "teamIntegration": {
+          "title": "팀 워크플로",
+          "description": "Slack, Discord 또는 Linear를 연결하여 Kilo를 팀 워크플로에 포함하세요."
+        },
+        "cloudAgent": {
+          "description": "조직 개발 작업을 위해 클라우드 에이전트 세션을 시작하세요."
+        }
+      },
+      "status": {
+        "notEnabled": "활성화되지 않음",
+        "notUsed": "사용되지 않음"
+      },
+      "actions": {
+        "manageIntegrations": "통합 관리",
+        "connectSourceControl": "소스 제어 연결",
+        "reviewSettings": "설정 검토",
+        "enableCodeReviewer": "코드 리뷰어 활성화",
+        "connectIntegration": "통합 연결",
+        "startCloudAgent": "클라우드 에이전트로 시작",
+        "viewCloudAgent": "클라우드 에이전트 보기",
+        "enableSecurityAgent": "보안 검토 활성화"
+      }
+    }
   },
   "integrations": {
     "title": "연동",

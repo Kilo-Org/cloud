@@ -4978,7 +4978,50 @@
     },
     "topProjects": "常用项目",
     "topUsers": "常用用户",
-    "unattributed": "未归属"
+    "unattributed": "未归属",
+    "featureAdoption": {
+      "title": "功能采用",
+      "subtitle": "查看哪些组织功能已配置或已被使用。",
+      "adoptedLabel": "已采用功能",
+      "progressA11y": "已采用 {{percent}}% 的功能",
+      "emptyTitle": "暂无功能采用数据",
+      "emptyDescription": "配置或使用组织功能后，将显示采用状态。",
+      "items": {
+        "sourceControl": {
+          "title": "源代码管理",
+          "description": "连接 GitHub 或 GitLab，将仓库和开发工作流引入 Kilo。"
+        },
+        "codeReviewer": {
+          "title": "代码审查",
+          "description": "对拉取请求或合并请求运行 AI 辅助审查。"
+        },
+        "securityAgent": {
+          "title": "安全审查",
+          "description": "监控仓库中的安全发现和修复机会。"
+        },
+        "teamIntegration": {
+          "title": "团队工作流",
+          "description": "连接 Slack、Discord 或 Linear，将 Kilo 融入团队工作流。"
+        },
+        "cloudAgent": {
+          "description": "为组织开发工作启动 Cloud Agent 会话。"
+        }
+      },
+      "status": {
+        "notEnabled": "未启用",
+        "notUsed": "未使用"
+      },
+      "actions": {
+        "manageIntegrations": "管理集成",
+        "connectSourceControl": "连接源代码管理",
+        "reviewSettings": "查看设置",
+        "enableCodeReviewer": "启用 Code Reviewer",
+        "connectIntegration": "连接集成",
+        "startCloudAgent": "使用 Cloud Agent 开始",
+        "viewCloudAgent": "查看 Cloud Agent",
+        "enableSecurityAgent": "启用安全审查"
+      }
+    }
   },
   "integrations": {
     "title": "集成",

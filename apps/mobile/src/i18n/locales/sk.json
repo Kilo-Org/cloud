@@ -5254,7 +5254,50 @@
     },
     "topProjects": "Najpoužívanejšie projekty",
     "topUsers": "Najaktívnejší používatelia",
-    "unattributed": "Nepriradené"
+    "unattributed": "Nepriradené",
+    "featureAdoption": {
+      "title": "Prijatie funkcií",
+      "subtitle": "Zobrazte, ktoré funkcie organizácie sú nakonfigurované alebo boli použité.",
+      "adoptedLabel": "prijatých funkcií",
+      "progressA11y": "{{percent}} % prijatých funkcií",
+      "emptyTitle": "Zatiaľ žiadne údaje o prijatí funkcií",
+      "emptyDescription": "Stav osvojenia sa zobrazí, keď sú funkcie organizácie nakonfigurované alebo používané.",
+      "items": {
+        "sourceControl": {
+          "title": "Správa zdrojového kódu",
+          "description": "Pripojte GitHub alebo GitLab, aby ste do Kilo priniesli repozitáre a vývojové pracovné postupy."
+        },
+        "codeReviewer": {
+          "title": "Kontrola kódu",
+          "description": "Spúšťajte recenzie s pomocou AI na pull requestoch alebo merge requestoch."
+        },
+        "securityAgent": {
+          "title": "Bezpečnostná kontrola",
+          "description": "Monitorujte repozitáre na bezpečnostné nálezy a príležitosti na nápravu."
+        },
+        "teamIntegration": {
+          "title": "Tímový pracovný postup",
+          "description": "Pripojte Slack, Discord alebo Linear, aby ste dostali Kilo do pracovného postupu vášho tímu."
+        },
+        "cloudAgent": {
+          "description": "Spustite reláciu Cloud Agent pre vývojové práce organizácie."
+        }
+      },
+      "status": {
+        "notEnabled": "Nie je povolené",
+        "notUsed": "Nepoužíva sa"
+      },
+      "actions": {
+        "manageIntegrations": "Spravovať integrácie",
+        "connectSourceControl": "Pripojiť riadenie zdrojov",
+        "reviewSettings": "Skontrolovať nastavenia",
+        "enableCodeReviewer": "Povoliť kontrolu kódu",
+        "connectIntegration": "Pripojiť integráciu",
+        "startCloudAgent": "Spustiť Cloud Agent",
+        "viewCloudAgent": "Zobraziť Cloud Agent",
+        "enableSecurityAgent": "Povoliť bezpečnostné recenzie"
+      }
+    }
   },
   "integrations": {
     "title": "Integrácie",

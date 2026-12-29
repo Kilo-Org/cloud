@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Yetakchi loyihalar",
     "topUsers": "Yetakchi foydalanuvchilar",
-    "unattributed": "Tayinlanmagan"
+    "unattributed": "Tayinlanmagan",
+    "featureAdoption": {
+      "title": "Funksiyalar joriy etilishi",
+      "subtitle": "Qaysi tashkilot funksiyalari sozlangan yoki foydalanilganini ko'ring.",
+      "adoptedLabel": "funksiya joriy etilgan",
+      "progressA11y": "Funksiyalarning {{percent}}% qismi joriy etilgan",
+      "emptyTitle": "Hozircha funksiyalar joriy etilishi bo'yicha ma'lumot yo'q",
+      "emptyDescription": "Joriy etish holati tashkilot funksiyalari sozlanganda yoki foydalanilganda paydo bo'ladi.",
+      "items": {
+        "sourceControl": {
+          "title": "Manba nazorati",
+          "description": "Repozitoriyalar va ishlab chiqish jarayonlarini Kiloga olib kelish uchun GitHub yoki GitLab'ni ulang."
+        },
+        "codeReviewer": {
+          "title": "Kodni ko'rib chiqish",
+          "description": "Pull so'rovlari yoki merge so'rovlarida AI yordamidagi ko'rib chiqishlarni ishga tushiring."
+        },
+        "securityAgent": {
+          "title": "Xavfsizlikni ko'rib chiqish",
+          "description": "Repozitoriyalarni Xavfsizlik topilmalari va bartaraf etish imkoniyatlari uchun kuzatib boring."
+        },
+        "teamIntegration": {
+          "title": "Jamoa ish oqimi",
+          "description": "Slack, Discord yoki Linear'ni ulab, Kiloni jamoa ish jarayoningizga olib keling."
+        },
+        "cloudAgent": {
+          "description": "Tashkilotning ishlab chiqish ishlari uchun Cloud Agent sessiyasini boshlang."
+        }
+      },
+      "status": {
+        "notEnabled": "Yoqilmagan",
+        "notUsed": "Ishlatilmagan"
+      },
+      "actions": {
+        "manageIntegrations": "Integratsiyalarni boshqarish",
+        "connectSourceControl": "Manba boshqaruvini ulash",
+        "reviewSettings": "Sozlamalarni ko'rib chiqish",
+        "enableCodeReviewer": "Kod tekshiruvchisini yoqish",
+        "connectIntegration": "Integratsiyani ulash",
+        "startCloudAgent": "Cloud Agent bilan boshlash",
+        "viewCloudAgent": "Cloud Agent'ni ko'rish",
+        "enableSecurityAgent": "Xavfsizlik tekshiruvlarini yoqish"
+      }
+    }
   },
   "integrations": {
     "title": "Integratsiyalar",

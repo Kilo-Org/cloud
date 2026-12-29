@@ -4979,7 +4979,50 @@
     },
     "topProjects": "最常用專案",
     "topUsers": "最常使用者",
-    "unattributed": "未歸屬"
+    "unattributed": "未歸屬",
+    "featureAdoption": {
+      "title": "功能採用",
+      "subtitle": "查看哪些組織功能已設定或曾使用。",
+      "adoptedLabel": "已採用功能",
+      "progressA11y": "已採用 {{percent}}% 的功能",
+      "emptyTitle": "尚無功能採用資料",
+      "emptyDescription": "組織功能設定或使用後，就會顯示採用狀態。",
+      "items": {
+        "sourceControl": {
+          "title": "版本控制",
+          "description": "連結 GitHub 或 GitLab，將儲存庫與開發工作流程帶入 Kilo。"
+        },
+        "codeReviewer": {
+          "title": "程式碼審查",
+          "description": "在提取請求或合併請求上執行 AI 輔助審查。"
+        },
+        "securityAgent": {
+          "title": "安全性審查",
+          "description": "監控儲存庫的安全性發現與修復機會。"
+        },
+        "teamIntegration": {
+          "title": "團隊工作流程",
+          "description": "連結 Slack、Discord 或 Linear，將 Kilo 帶入你的團隊工作流程。"
+        },
+        "cloudAgent": {
+          "description": "為組織開發工作啟動 Cloud Agent 工作階段。"
+        }
+      },
+      "status": {
+        "notEnabled": "未啟用",
+        "notUsed": "未使用"
+      },
+      "actions": {
+        "manageIntegrations": "管理整合",
+        "connectSourceControl": "連結原始碼控制",
+        "reviewSettings": "檢視設定",
+        "enableCodeReviewer": "啟用 Code Reviewer",
+        "connectIntegration": "連結整合",
+        "startCloudAgent": "以 Cloud Agent 開始",
+        "viewCloudAgent": "檢視 Cloud Agent",
+        "enableSecurityAgent": "啟用安全性審查"
+      }
+    }
   },
   "integrations": {
     "title": "整合",

@@ -5160,7 +5160,50 @@
     },
     "topProjects": "Populārākie projekti",
     "topUsers": "Populārākie lietotāji",
-    "unattributed": "Nav attiecināts"
+    "unattributed": "Nav attiecināts",
+    "featureAdoption": {
+      "title": "Funkciju ieviešana",
+      "subtitle": "Skatiet, kuras organizācijas funkcijas ir konfigurētas vai ir izmantotas.",
+      "adoptedLabel": "ieviestas funkcijas",
+      "progressA11y": "{{percent}}% funkciju ir ieviestas",
+      "emptyTitle": "Vēl nav datu par funkciju ieviešanu",
+      "emptyDescription": "Ieviešanas statuss parādīsies, tiklīdz organizācijas funkcijas būs konfigurētas vai izmantotas.",
+      "items": {
+        "sourceControl": {
+          "title": "Versiju kontrole",
+          "description": "Savienojiet GitHub vai GitLab, lai repozitorijus un izstrādes darbplūsmas iekļautu Kilo."
+        },
+        "codeReviewer": {
+          "title": "Koda pārskatīšana",
+          "description": "Veiciet ar AI atbalstītas recenzijas izmaiņu pieprasījumiem vai sapludināšanas pieprasījumiem."
+        },
+        "securityAgent": {
+          "title": "Drošības pārskatīšana",
+          "description": "Uzraugiet repozitorijus, lai atrastu drošības atradumus un novēršanas iespējas."
+        },
+        "teamIntegration": {
+          "title": "Komandas darbplūsma",
+          "description": "Savienojiet Slack, Discord vai Linear, lai Kilo iekļautu jūsu komandas darbplūsmā."
+        },
+        "cloudAgent": {
+          "description": "Sāciet mākoņa aģenta sesiju organizācijas izstrādes darbam."
+        }
+      },
+      "status": {
+        "notEnabled": "Nav iespējots",
+        "notUsed": "Nav izmantots"
+      },
+      "actions": {
+        "manageIntegrations": "Pārvaldīt integrācijas",
+        "connectSourceControl": "Savienot versiju kontroli",
+        "reviewSettings": "Pārskatīt iestatījumus",
+        "enableCodeReviewer": "Iespējot koda recenzentu",
+        "connectIntegration": "Savienot integrāciju",
+        "startCloudAgent": "Sākt ar mākoņa aģentu",
+        "viewCloudAgent": "Skatīt mākoņa aģentu",
+        "enableSecurityAgent": "Iespējot drošības pārskatīšanu"
+      }
+    }
   },
   "integrations": {
     "title": "Integrācijas",

@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Mest brugte projekter",
     "topUsers": "Mest brugte brugere",
-    "unattributed": "Ikke tildelt"
+    "unattributed": "Ikke tildelt",
+    "featureAdoption": {
+      "title": "Ibrugtagning af funktioner",
+      "subtitle": "Se, hvilke funktioner i organisationen der er konfigureret eller har været i brug.",
+      "adoptedLabel": "funktioner taget i brug",
+      "progressA11y": "{{percent}} % af funktionerne er taget i brug",
+      "emptyTitle": "Ingen data om ibrugtagning af funktioner endnu",
+      "emptyDescription": "Adoptionsstatus vises, når organisationsfunktioner er konfigureret eller taget i brug.",
+      "items": {
+        "sourceControl": {
+          "title": "Kildekontrol",
+          "description": "Tilslut GitHub eller GitLab for at få repositorier og udviklingsarbejdsgange ind i Kilo."
+        },
+        "codeReviewer": {
+          "title": "Kodegennemgang",
+          "description": "Kør AI-assisterede gennemgange på pull requests eller merge requests."
+        },
+        "securityAgent": {
+          "title": "Sikkerhedsgennemgang",
+          "description": "Overvåg repositorier for Security Findings og muligheder for afhjælpning."
+        },
+        "teamIntegration": {
+          "title": "Teamworkflow",
+          "description": "Tilslut Slack, Discord eller Linear for at få Kilo ind i dit teams workflow."
+        },
+        "cloudAgent": {
+          "description": "Start en Cloud Agent-session til organisationens udviklingsarbejde."
+        }
+      },
+      "status": {
+        "notEnabled": "Ikke aktiveret",
+        "notUsed": "Ikke brugt"
+      },
+      "actions": {
+        "manageIntegrations": "Administrer integrationer",
+        "connectSourceControl": "Tilslut kildekontrol",
+        "reviewSettings": "Gennemgå indstillinger",
+        "enableCodeReviewer": "Aktivér Code Reviewer",
+        "connectIntegration": "Tilslut en integration",
+        "startCloudAgent": "Start med Cloud Agent",
+        "viewCloudAgent": "Se Cloud Agent",
+        "enableSecurityAgent": "Aktivér sikkerhedsgennemgange"
+      }
+    }
   },
   "integrations": {
     "title": "Integrationer",

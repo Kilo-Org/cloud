@@ -5066,7 +5066,50 @@
     },
     "topProjects": "ዋና ፕሮጀክቶች",
     "topUsers": "ዋና ተጠቃሚዎች",
-    "unattributed": "ያልተመደበ"
+    "unattributed": "ያልተመደበ",
+    "featureAdoption": {
+      "title": "የባህሪ ተቀባይነት",
+      "subtitle": "የትኞቹ የድርጅት ባህሪያት እንደተዋቀሩ ወይም ጥቅም ላይ እንደዋሉ ይመልከቱ።",
+      "adoptedLabel": "የተቀበሏቸው ባህሪያት",
+      "progressA11y": "ከባህሪያት {{percent}}% ተቀብለዋል",
+      "emptyTitle": "እስካሁን የባህሪ ተቀባይነት መረጃ የለም",
+      "emptyDescription": "የድርጅት ባህሪያት ከተዋቀሩ ወይም ከተጠቀሙባቸው በኋላ የባህሪ አጠቃቀም ሁኔታ ይታያል።",
+      "items": {
+        "sourceControl": {
+          "title": "የምንጭ ቁጥጥር",
+          "description": "ማከማቻዎችን እና የልማት የስራ ፍሰቶችን ወደ Kilo ለማምጣት GitHub ወይም GitLab ያገናኙ።"
+        },
+        "codeReviewer": {
+          "title": "የኮድ ግምገማ",
+          "description": "በጎተት ጥያቄዎች ወይም በውህደት ጥያቄዎች ላይ በAI የተደገፉ ግምገማዎችን ያካሂዱ።"
+        },
+        "securityAgent": {
+          "title": "የደህንነት ግምገማ",
+          "description": "ማከማቻዎችን ለደህንነት ግኝቶች እና የማስተካከያ እድሎች ይከታተሉ።"
+        },
+        "teamIntegration": {
+          "title": "የቡድን ሥራ ፍሰት",
+          "description": "Kiloን ወደ የቡድንዎ የስራ ፍሰት ለማምጣት Slack፣ Discord ወይም Linear ያገናኙ።"
+        },
+        "cloudAgent": {
+          "description": "ለድርጅት የልማት ስራ የክላውድ ወኪል ክፍለ ጊዜ ይጀምሩ።"
+        }
+      },
+      "status": {
+        "notEnabled": "አልነቃም",
+        "notUsed": "አልተጠቀመም"
+      },
+      "actions": {
+        "manageIntegrations": "ውህደቶችን ያስተዳድሩ",
+        "connectSourceControl": "የምንጭ ቁጥጥርን ያገናኙ",
+        "reviewSettings": "ቅንብሮችን ይገምግሙ",
+        "enableCodeReviewer": "የኮድ ገምጋሚን ያንቁ",
+        "connectIntegration": "ውህደት ያገናኙ",
+        "startCloudAgent": "በክላውድ ወኪል ይጀምሩ",
+        "viewCloudAgent": "የክላውድ ወኪልን ይመልከቱ",
+        "enableSecurityAgent": "የደህንነት ግምገማዎችን ያንቁ"
+      }
+    }
   },
   "integrations": {
     "title": "ውህደቶች",

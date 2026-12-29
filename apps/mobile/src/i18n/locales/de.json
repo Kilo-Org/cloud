@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Top-Projekte",
     "topUsers": "Top-Nutzer",
-    "unattributed": "Nicht zugeordnet"
+    "unattributed": "Nicht zugeordnet",
+    "featureAdoption": {
+      "title": "Funktionsadoption",
+      "subtitle": "Sieh, welche Funktionen in der Organisation konfiguriert oder genutzt wurden.",
+      "adoptedLabel": "übernommene Funktionen",
+      "progressA11y": "{{percent}} % der Funktionen übernommen",
+      "emptyTitle": "Noch keine Daten zur Funktionsadoption",
+      "emptyDescription": "Der Einführungsstatus wird angezeigt, sobald Organisationsfunktionen konfiguriert oder verwendet werden.",
+      "items": {
+        "sourceControl": {
+          "title": "Quellcodeverwaltung",
+          "description": "Verbinde GitHub oder GitLab, um Repositorys und Entwicklungsworkflows in Kilo einzubringen."
+        },
+        "codeReviewer": {
+          "title": "Code-Überprüfung",
+          "description": "Führe KI-gestützte Reviews für Pull Requests oder Merge Requests durch."
+        },
+        "securityAgent": {
+          "title": "Sicherheitsüberprüfung",
+          "description": "Überwache Repositorys auf Security Findings und Behebungsmöglichkeiten."
+        },
+        "teamIntegration": {
+          "title": "Team-Workflow",
+          "description": "Verbinde Slack, Discord oder Linear, um Kilo in deinen Team-Workflow einzubinden."
+        },
+        "cloudAgent": {
+          "description": "Starte eine Cloud Agent-Sitzung für Entwicklungsarbeit in der Organisation."
+        }
+      },
+      "status": {
+        "notEnabled": "Nicht aktiviert",
+        "notUsed": "Nicht verwendet"
+      },
+      "actions": {
+        "manageIntegrations": "Integrationen verwalten",
+        "connectSourceControl": "Quellcodeverwaltung verbinden",
+        "reviewSettings": "Einstellungen prüfen",
+        "enableCodeReviewer": "Code Reviewer aktivieren",
+        "connectIntegration": "Integration verbinden",
+        "startCloudAgent": "Mit Cloud Agent starten",
+        "viewCloudAgent": "Cloud Agent anzeigen",
+        "enableSecurityAgent": "Sicherheitsüberprüfungen aktivieren"
+      }
+    }
   },
   "integrations": {
     "title": "Integrationen",

@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Leggyakoribb projektek",
     "topUsers": "Leggyakoribb felhasználók",
-    "unattributed": "Nincs hozzárendelve"
+    "unattributed": "Nincs hozzárendelve",
+    "featureAdoption": {
+      "title": "Funkciók bevezetése",
+      "subtitle": "Nézd meg, mely szervezeti funkciók vannak beállítva vagy lettek használva.",
+      "adoptedLabel": "bevezetett funkció",
+      "progressA11y": "A funkciók {{percent}}%-a bevezetve",
+      "emptyTitle": "Még nincs funkcióbevezetési adat",
+      "emptyDescription": "A bevezetési állapot a szervezeti funkciók beállítása vagy használata után jelenik meg.",
+      "items": {
+        "sourceControl": {
+          "title": "Verziókezelés",
+          "description": "Csatlakoztasd a GitHubot vagy a GitLabot, hogy a tárolók és a fejlesztési munkafolyamatok megjelenjenek a Kilo felületén."
+        },
+        "codeReviewer": {
+          "title": "Kódellenőrzés",
+          "description": "Futtass AI-asszisztált ellenőrzéseket pull requesteken vagy merge requesteken."
+        },
+        "securityAgent": {
+          "title": "Biztonsági ellenőrzés",
+          "description": "Figyeld a tárolókat Security Findings és javítási lehetőségek szempontjából."
+        },
+        "teamIntegration": {
+          "title": "Csapatmunkafolyamat",
+          "description": "Csatlakoztasd a Slacket, a Discordot vagy a Lineart, hogy a Kilo bekerüljön a csapatmunkafolyamatodba."
+        },
+        "cloudAgent": {
+          "description": "Indíts egy Cloud Agent munkamenetet szervezeti fejlesztési munkához."
+        }
+      },
+      "status": {
+        "notEnabled": "Nincs engedélyezve",
+        "notUsed": "Nincs használatban"
+      },
+      "actions": {
+        "manageIntegrations": "Integrációk kezelése",
+        "connectSourceControl": "Verziókezelés csatlakoztatása",
+        "reviewSettings": "Beállítások áttekintése",
+        "enableCodeReviewer": "Code Reviewer engedélyezése",
+        "connectIntegration": "Integráció csatlakoztatása",
+        "startCloudAgent": "Indítás Cloud Agenttel",
+        "viewCloudAgent": "Cloud Agent megtekintése",
+        "enableSecurityAgent": "Biztonsági ellenőrzések engedélyezése"
+      }
+    }
   },
   "integrations": {
     "title": "Integrációk",

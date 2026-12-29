@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Pwojè ki pi itilize",
     "topUsers": "Itilizatè ki pi itilize",
-    "unattributed": "Pa atribiye"
+    "unattributed": "Pa atribiye",
+    "featureAdoption": {
+      "title": "Adopsyon fonksyon",
+      "subtitle": "Wè ki fonksyon òganizasyon ki konfigire oswa ki te itilize.",
+      "adoptedLabel": "fonksyon adopte",
+      "progressA11y": "{{percent}}% nan fonksyon yo adopte",
+      "emptyTitle": "Poko gen done adopsyon fonksyon",
+      "emptyDescription": "Estati adopsyon an parèt lè fonksyon òganizasyon yo konfigire oswa itilize.",
+      "items": {
+        "sourceControl": {
+          "title": "Kontwòl sous",
+          "description": "Konekte GitHub oswa GitLab pou pote depo ak workflow devlopman nan Kilo."
+        },
+        "codeReviewer": {
+          "title": "Revizyon kòd",
+          "description": "Kouri revizyon ki asist pa AI sou demand pull oswa demand merge."
+        },
+        "securityAgent": {
+          "title": "Revizyon sekirite",
+          "description": "Siveye depo yo pou dekouvèt sekirite ak opòtinite pou remèd."
+        },
+        "teamIntegration": {
+          "title": "Kouran travay ekip",
+          "description": "Konekte Slack, Discord, oswa Linear pou mennen Kilo nan workflow ekip ou a."
+        },
+        "cloudAgent": {
+          "description": "Kòmanse yon sesyon Ajan Nwaj pou travay devlopman òganizasyon an."
+        }
+      },
+      "status": {
+        "notEnabled": "Pa aktive",
+        "notUsed": "Pa itilize"
+      },
+      "actions": {
+        "manageIntegrations": "Jere entegrasyon yo",
+        "connectSourceControl": "Konekte kontwòl sous",
+        "reviewSettings": "Revize paramèt yo",
+        "enableCodeReviewer": "Aktive Revizè Kòd",
+        "connectIntegration": "Konekte yon entegrasyon",
+        "startCloudAgent": "Kòmanse ak Ajan Nwaj",
+        "viewCloudAgent": "Wè Ajan Nwaj",
+        "enableSecurityAgent": "Aktive revizyon sekirite"
+      }
+    }
   },
   "integrations": {
     "title": "Entegrasyon",

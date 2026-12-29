@@ -5066,7 +5066,50 @@
     },
     "topProjects": "سرفہرست پروجیکٹس",
     "topUsers": "سرفہرست صارفین",
-    "unattributed": "غیر منسوب"
+    "unattributed": "غیر منسوب",
+    "featureAdoption": {
+      "title": "فیچر اپنانے کا عمل",
+      "subtitle": "دیکھیں کون سے تنظیمی فیچرز کنفیگر کیے گئے ہیں یا استعمال ہوئے ہیں۔",
+      "adoptedLabel": "فیچرز اپنائے گئے",
+      "progressA11y": "{{percent}}% فیچرز اپنائے گئے",
+      "emptyTitle": "ابھی تک فیچر اپنانے کا کوئی ڈیٹا نہیں",
+      "emptyDescription": "تنظیم کے فیچرز کنفیگر کیے جانے یا استعمال ہونے کے بعد اپنانے کی حیثیت ظاہر ہوتی ہے۔",
+      "items": {
+        "sourceControl": {
+          "title": "سورس کنٹرول",
+          "description": "ریپوزٹریز اور ڈویلپمنٹ ورک فلو کو Kilo میں لانے کے لیے GitHub یا GitLab کو کنیکٹ کریں۔"
+        },
+        "codeReviewer": {
+          "title": "کوڈ ریویو",
+          "description": "پل ریکویسٹس یا مرج ریکویسٹس پر AI کی مدد سے ریویوز چلائیں۔"
+        },
+        "securityAgent": {
+          "title": "سیکیورٹی ریویو",
+          "description": "سیکیورٹی فائنڈنگز اور تدارک کے مواقع کے لیے ریپوزٹریز کی نگرانی کریں۔"
+        },
+        "teamIntegration": {
+          "title": "ٹیم ورک فلو",
+          "description": "Kilo کو اپنے ٹیم ورک فلو میں لانے کے لیے Slack، Discord، یا Linear کو کنیکٹ کریں۔"
+        },
+        "cloudAgent": {
+          "description": "تنظیم کے ڈویلپمنٹ کام کے لیے کلاؤڈ ایجنٹ سیشن شروع کریں۔"
+        }
+      },
+      "status": {
+        "notEnabled": "فعال نہیں",
+        "notUsed": "استعمال نہیں ہوا"
+      },
+      "actions": {
+        "manageIntegrations": "انٹیگریشنز کا انتظام کریں",
+        "connectSourceControl": "سورس کنٹرول کنیکٹ کریں",
+        "reviewSettings": "سیٹنگز کا جائزہ لیں",
+        "enableCodeReviewer": "کوڈ ریویور فعال کریں",
+        "connectIntegration": "ایک انٹیگریشن کنیکٹ کریں",
+        "startCloudAgent": "کلاؤڈ ایجنٹ کے ساتھ شروع کریں",
+        "viewCloudAgent": "کلاؤڈ ایجنٹ دیکھیں",
+        "enableSecurityAgent": "سیکیورٹی جائزے فعال کریں"
+      }
+    }
   },
   "integrations": {
     "title": "انٹیگریشنز",

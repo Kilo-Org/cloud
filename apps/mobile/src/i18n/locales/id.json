@@ -4982,7 +4982,50 @@
     },
     "topProjects": "Proyek teratas",
     "topUsers": "Pengguna teratas",
-    "unattributed": "Belum ditetapkan"
+    "unattributed": "Belum ditetapkan",
+    "featureAdoption": {
+      "title": "Adopsi fitur",
+      "subtitle": "Lihat fitur organisasi mana yang telah dikonfigurasi atau digunakan.",
+      "adoptedLabel": "fitur diadopsi",
+      "progressA11y": "{{percent}}% fitur diadopsi",
+      "emptyTitle": "Belum ada data adopsi fitur",
+      "emptyDescription": "Status adopsi akan muncul setelah fitur organisasi dikonfigurasi atau digunakan.",
+      "items": {
+        "sourceControl": {
+          "title": "Kontrol sumber",
+          "description": "Hubungkan GitHub atau GitLab untuk membawa repositori dan alur kerja pengembangan ke Kilo."
+        },
+        "codeReviewer": {
+          "title": "Tinjauan kode",
+          "description": "Jalankan peninjauan berbantuan AI pada pull request atau merge request."
+        },
+        "securityAgent": {
+          "title": "Tinjauan keamanan",
+          "description": "Pantau repositori untuk Temuan Keamanan dan peluang remediasi."
+        },
+        "teamIntegration": {
+          "title": "Alur kerja tim",
+          "description": "Hubungkan Slack, Discord, atau Linear untuk membawa Kilo ke alur kerja tim Anda."
+        },
+        "cloudAgent": {
+          "description": "Mulai sesi Cloud Agent untuk pekerjaan pengembangan organisasi."
+        }
+      },
+      "status": {
+        "notEnabled": "Tidak diaktifkan",
+        "notUsed": "Tidak digunakan"
+      },
+      "actions": {
+        "manageIntegrations": "Kelola integrasi",
+        "connectSourceControl": "Hubungkan kontrol sumber",
+        "reviewSettings": "Tinjau pengaturan",
+        "enableCodeReviewer": "Aktifkan Code Reviewer",
+        "connectIntegration": "Hubungkan integrasi",
+        "startCloudAgent": "Mulai dengan Cloud Agent",
+        "viewCloudAgent": "Lihat Cloud Agent",
+        "enableSecurityAgent": "Aktifkan tinjauan keamanan"
+      }
+    }
   },
   "integrations": {
     "title": "Integrasi",

@@ -387,6 +387,16 @@ export function redirectSystemPath({
       /(?:^|\/)dev\/usage-breakdowns-fixture\/(happy|loading|empty|error)\/?$/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (usageBreakdowns) return `/(auth)/usage-breakdowns-fixture?state=${usageBreakdowns[1]}`;
+    // Dev-only feature adoption states (`kiloapp:///dev/feature-adoption-fixture/<state>`):
+    // each link opens one fixed state without a backend.
+    const featureAdoptionFixture =
+      /(?:^|\/)dev\/feature-adoption-fixture\/(happy|all-adopted|loading|empty|error)\/?$/.exec(
+        path
+      );
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (featureAdoptionFixture) {
+      return `/(auth)/feature-adoption-fixture?state=${featureAdoptionFixture[1]}`;
+    }
     // Dev-only Code Reviewer auto-resolve preference states
     // (`kiloapp:///dev/code-reviewer-auto-resolve-fixture/<state>`).
     const codeReviewerAutoResolveFixture =

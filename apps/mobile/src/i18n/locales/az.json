@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Əsas layihələr",
     "topUsers": "Əsas istifadəçilər",
-    "unattributed": "Təyin edilməyib"
+    "unattributed": "Təyin edilməyib",
+    "featureAdoption": {
+      "title": "Funksiyaların mənimsənilməsi",
+      "subtitle": "Təşkilatın hansı funksiyalarının konfiqurasiya edildiyini və ya istifadə olunduğunu görün.",
+      "adoptedLabel": "mənimsənilmiş funksiyalar",
+      "progressA11y": "Funksiyaların {{percent}}%-i mənimsənilib",
+      "emptyTitle": "Hələ funksiya mənimsənilməsi məlumatı yoxdur",
+      "emptyDescription": "Funksiyaların mənimsənilməsi statusu təşkilat funksiyaları konfiqurasiya edildikdən və ya istifadə edildikdən sonra görünür.",
+      "items": {
+        "sourceControl": {
+          "title": "Mənbə nəzarəti",
+          "description": "Repozitoriyaları və inkişaf iş axınlarını Kilo-ya gətirmək üçün GitHub və ya GitLab-ı qoşun."
+        },
+        "codeReviewer": {
+          "title": "Kod baxışı",
+          "description": "Pull request və ya merge request-lər üzərində süni intellekt dəstəkli baxışlar keçirin."
+        },
+        "securityAgent": {
+          "title": "Təhlükəsizlik baxışı",
+          "description": "Repozitoriyaları Security Findings və aradan qaldırma imkanları üçün izləyin."
+        },
+        "teamIntegration": {
+          "title": "Komanda iş axını",
+          "description": "Kilo-nu komanda iş axınına gətirmək üçün Slack, Discord və ya Linear-ı qoşun."
+        },
+        "cloudAgent": {
+          "description": "Təşkilatın inkişaf işləri üçün Cloud Agent sessiyasına başlayın."
+        }
+      },
+      "status": {
+        "notEnabled": "Aktiv deyil",
+        "notUsed": "İstifadə olunmayıb"
+      },
+      "actions": {
+        "manageIntegrations": "İnteqrasiyaları idarə edin",
+        "connectSourceControl": "Mənbə nəzarətini qoşun",
+        "reviewSettings": "Tənzimləmələri nəzərdən keçirin",
+        "enableCodeReviewer": "Code Reviewer-i aktivləşdirin",
+        "connectIntegration": "İnteqrasiya qoşun",
+        "startCloudAgent": "Cloud Agent ilə başlayın",
+        "viewCloudAgent": "Cloud Agent-ə baxın",
+        "enableSecurityAgent": "Təhlükəsizlik icmallarını aktivləşdirin"
+      }
+    }
   },
   "integrations": {
     "title": "İnteqrasiyalar",

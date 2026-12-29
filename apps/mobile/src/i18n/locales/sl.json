@@ -5254,7 +5254,50 @@
     },
     "topProjects": "Najpogostejši projekti",
     "topUsers": "Najpogostejši uporabniki",
-    "unattributed": "Nedodeljeno"
+    "unattributed": "Nedodeljeno",
+    "featureAdoption": {
+      "title": "Sprejetost funkcij",
+      "subtitle": "Oglejte si, katere funkcije organizacije so konfigurirane ali so bile uporabljene.",
+      "adoptedLabel": "sprejetih funkcij",
+      "progressA11y": "{{percent}} % sprejetih funkcij",
+      "emptyTitle": "Podatkov o sprejetosti funkcij še ni",
+      "emptyDescription": "Status sprejetja se prikaže, ko so funkcije organizacije nastavljene ali uporabljene.",
+      "items": {
+        "sourceControl": {
+          "title": "Nadzor izvorne kode",
+          "description": "Povežite GitHub ali GitLab, da v Kilo vključite repozitorije in razvojne poteke dela."
+        },
+        "codeReviewer": {
+          "title": "Pregled kode",
+          "description": "Zaženite preglede s pomočjo AI za pull requeste ali merge requeste."
+        },
+        "securityAgent": {
+          "title": "Varnostni pregled",
+          "description": "Spremljajte repozitorije za varnostne ugotovitve in priložnosti za odpravo."
+        },
+        "teamIntegration": {
+          "title": "Ekipni potek dela",
+          "description": "Povežite Slack, Discord ali Linear, da Kilo vključite v timski potek dela."
+        },
+        "cloudAgent": {
+          "description": "Zaženite sejo Cloud Agent za razvojno delo organizacije."
+        }
+      },
+      "status": {
+        "notEnabled": "Ni omogočeno",
+        "notUsed": "Ni uporabljeno"
+      },
+      "actions": {
+        "manageIntegrations": "Upravljajte integracije",
+        "connectSourceControl": "Povežite nadzor vira",
+        "reviewSettings": "Preglejte nastavitve",
+        "enableCodeReviewer": "Omogočite Ocenjevalca kode",
+        "connectIntegration": "Povežite integracijo",
+        "startCloudAgent": "Začnite s Cloud Agent",
+        "viewCloudAgent": "Ogled Cloud Agent",
+        "enableSecurityAgent": "Omogoči varnostne preglede"
+      }
+    }
   },
   "integrations": {
     "title": "Integracije",

@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Жиі қолданылатын жобалар",
     "topUsers": "Жиі қолданылатын пайдаланушылар",
-    "unattributed": "Тағайындалмаған"
+    "unattributed": "Тағайындалмаған",
+    "featureAdoption": {
+      "title": "Функцияларды қабылдау",
+      "subtitle": "Ұйымның қандай функциялары бапталғанын немесе пайдаланылғанын көріңіз.",
+      "adoptedLabel": "қабылданған функциялар",
+      "progressA11y": "Функциялардың {{percent}}% қабылданды",
+      "emptyTitle": "Әзірге функцияларды қабылдау деректері жоқ",
+      "emptyDescription": "Игеру мәртебесі ұйым функциялары бапталғаннан немесе пайдаланылғаннан кейін көрсетіледі.",
+      "items": {
+        "sourceControl": {
+          "title": "Бастапқы кодты басқару",
+          "description": "Репозиторийлер мен әзірлеу жұмыс ағындарын Kilo жүйесіне енгізу үшін GitHub немесе GitLab қосыңыз."
+        },
+        "codeReviewer": {
+          "title": "Кодты шолу",
+          "description": "AI көмегімен pull request немесе merge request шолуларын жүргізіңіз."
+        },
+        "securityAgent": {
+          "title": "Қауіпсіздікті шолу",
+          "description": "Репозиторийлерді қауіпсіздік ақаулары мен түзету мүмкіндіктеріне бақылаңыз."
+        },
+        "teamIntegration": {
+          "title": "Командалық жұмыс ағыны",
+          "description": "Kilo-ны командалық жұмыс ағыныңызға қосу үшін Slack, Discord немесе Linear қосыңыз."
+        },
+        "cloudAgent": {
+          "description": "Ұйымның әзірлеу жұмыстары үшін Cloud Agent сессиясын бастаңыз."
+        }
+      },
+      "status": {
+        "notEnabled": "Қосылмаған",
+        "notUsed": "Пайдаланылмаған"
+      },
+      "actions": {
+        "manageIntegrations": "Интеграцияларды басқару",
+        "connectSourceControl": "Бастапқы кодты басқаруды қосу",
+        "reviewSettings": "Параметрлерді қарау",
+        "enableCodeReviewer": "Code Reviewer қосу",
+        "connectIntegration": "Интеграция қосу",
+        "startCloudAgent": "Cloud Agent арқылы бастау",
+        "viewCloudAgent": "Cloud Agent-ті көру",
+        "enableSecurityAgent": "Қауіпсіздік шолуларын қосу"
+      }
+    }
   },
   "integrations": {
     "title": "Интеграциялар",

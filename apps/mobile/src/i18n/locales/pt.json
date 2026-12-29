@@ -5254,7 +5254,50 @@
     },
     "topProjects": "Projetos mais usados",
     "topUsers": "Utilizadores com mais utilização",
-    "unattributed": "Não atribuído"
+    "unattributed": "Não atribuído",
+    "featureAdoption": {
+      "title": "Adoção de funcionalidades",
+      "subtitle": "Veja quais funcionalidades da organização estão configuradas ou foram utilizadas.",
+      "adoptedLabel": "funcionalidades adotadas",
+      "progressA11y": "{{percent}}% das funcionalidades adotadas",
+      "emptyTitle": "Ainda não há dados de adoção de funcionalidades",
+      "emptyDescription": "O estado de adoção aparece quando as funcionalidades da organização são configuradas ou utilizadas.",
+      "items": {
+        "sourceControl": {
+          "title": "Controlo de código",
+          "description": "Ligue o GitHub ou o GitLab para trazer repositórios e fluxos de trabalho de desenvolvimento para o Kilo."
+        },
+        "codeReviewer": {
+          "title": "Revisão de código",
+          "description": "Execute revisões assistidas por IA em pull requests ou merge requests."
+        },
+        "securityAgent": {
+          "title": "Revisão de segurança",
+          "description": "Monitorize repositórios para detetar Achados de Segurança e oportunidades de remediação."
+        },
+        "teamIntegration": {
+          "title": "Fluxo de trabalho da equipa",
+          "description": "Ligue o Slack, o Discord ou o Linear para integrar o Kilo no fluxo de trabalho da sua equipa."
+        },
+        "cloudAgent": {
+          "description": "Inicie uma sessão do Cloud Agent para trabalho de desenvolvimento da organização."
+        }
+      },
+      "status": {
+        "notEnabled": "Não ativado",
+        "notUsed": "Não utilizado"
+      },
+      "actions": {
+        "manageIntegrations": "Gerir integrações",
+        "connectSourceControl": "Ligar controlo de código-fonte",
+        "reviewSettings": "Rever definições",
+        "enableCodeReviewer": "Ativar Code Reviewer",
+        "connectIntegration": "Ligar uma integração",
+        "startCloudAgent": "Iniciar com o Cloud Agent",
+        "viewCloudAgent": "Ver Cloud Agent",
+        "enableSecurityAgent": "Ativar revisões de segurança"
+      }
+    }
   },
   "integrations": {
     "title": "Integrações",

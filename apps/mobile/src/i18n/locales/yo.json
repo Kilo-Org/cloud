@@ -4986,7 +4986,50 @@
     },
     "topProjects": "Àwọn iṣẹ́ àkànṣe tó ga jù",
     "topUsers": "Àwọn olùlò tó ga jù",
-    "unattributed": "A kò fi mọ́"
+    "unattributed": "A kò fi mọ́",
+    "featureAdoption": {
+      "title": "Ìgbàmọ́ra ẹ̀yà",
+      "subtitle": "Wo àwọn ẹ̀yà àjọ tí a ti ṣètò tàbí tí a ti lò.",
+      "adoptedLabel": "àwọn ẹ̀yà tí a gbàmọ́ra",
+      "progressA11y": "{{percent}}% nínú àwọn ẹ̀yà tí a gbàmọ́ra",
+      "emptyTitle": "Kò tíì sí dátà ìgbàmọ́ra ẹ̀yà",
+      "emptyDescription": "Ipò ìtẹ́wọ́gbà hàn nígbà tí a bá ṣètò tàbí lo àwọn ẹ̀yà àjọ.",
+      "items": {
+        "sourceControl": {
+          "title": "Ìṣàkóso orísun",
+          "description": "So GitHub tàbí GitLab pọ̀ láti mú àwọn àkójọpọ̀ kóòdù àti àwọn ìṣàn iṣẹ́ ìdàgbàsókè wọ Kilo."
+        },
+        "codeReviewer": {
+          "title": "Àyẹ̀wò kóòdù",
+          "description": "Ṣe àwọn àyẹ̀wò tí AI ṣèrànwọ́ lórí àwọn ìbéèrè ìfà tàbí àwọn ìbéèrè ìdàpọ̀."
+        },
+        "securityAgent": {
+          "title": "Àyẹ̀wò ààbò",
+          "description": "Ṣàbẹ̀wò àwọn àkójọpọ̀ kóòdù fún àwọn àwárí ààbò àti àwọn àǹfààní àtúnṣe."
+        },
+        "teamIntegration": {
+          "title": "Ìṣàn iṣẹ́ ẹgbẹ́",
+          "description": "So Slack, Discord, tàbí Linear pọ̀ láti mú Kilo wọ inú ìṣàn iṣẹ́ ẹgbẹ́ rẹ."
+        },
+        "cloudAgent": {
+          "description": "Bẹ̀rẹ̀ ìpàdé Aṣojú Àwòsánmà fún iṣẹ́ ìdàgbàsókè àjọ."
+        }
+      },
+      "status": {
+        "notEnabled": "Kò tíì ṣiṣẹ́",
+        "notUsed": "A kò tíì lò ó"
+      },
+      "actions": {
+        "manageIntegrations": "Ṣàkóso àwọn ìsopọ̀",
+        "connectSourceControl": "So ìṣàkóso orísun pọ̀",
+        "reviewSettings": "Ṣàyẹ̀wò àwọn ètò",
+        "enableCodeReviewer": "Mú Olùṣàyẹ̀wò Kóòdù ṣiṣẹ́",
+        "connectIntegration": "So ìsopọ̀ kan pọ̀",
+        "startCloudAgent": "Bẹ̀rẹ̀ pẹ̀lú Aṣojú Àwòsánmà",
+        "viewCloudAgent": "Wo Aṣojú Àwòsánmà",
+        "enableSecurityAgent": "Mú àwọn àyẹ̀wò ààbò ṣiṣẹ́"
+      }
+    }
   },
   "integrations": {
     "title": "Àwọn Ìsopọ̀",

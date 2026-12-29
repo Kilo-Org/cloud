@@ -6,6 +6,7 @@ import { View } from 'react-native';
 import { DetailScreenScrollView } from '@/components/detail-screen';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
 import { ScreenHeader } from '@/components/screen-header';
+import { OrgFeatureAdoptionSection } from '@/components/usage/feature-adoption-section';
 import { UsageContent } from '@/components/usage/usage-content';
 import {
   UsageScopeIndicator,
@@ -23,12 +24,39 @@ import {
   type UsageScopeOrganization,
 } from '@/components/usage/usage-scope';
 import { buildUsageBreakdownHref } from '@/components/usage/usage-table';
-import { isMoneyRole, useOrgBoundary } from '@/lib/hooks/use-organization-queries';
+import {
+  isMoneyRole,
+  type OrgListEntry,
+  useOrgBoundary,
+} from '@/lib/hooks/use-organization-queries';
 import { useOrgDeepLinkSelection } from '@/lib/hooks/use-org-deep-link-selection';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
 
 const EMPTY_CHILDREN: readonly UsageScopeOrganization[] = [];
+
+/**
+ * Whether an organization scope belongs to the Enterprise plan. A direct
+ * membership carries its own plan; an inherited child carries none, so it
+ * inherits the Enterprise plan of the parent that lists it.
+ */
+function isEnterpriseOrganization(
+  organizationId: string,
+  orgs: readonly OrgListEntry[] | undefined
+): boolean {
+  if (orgs === undefined) {
+    return false;
+  }
+  const direct = orgs.find(entry => entry.organizationId === organizationId);
+  if (direct !== undefined) {
+    return direct.plan === 'enterprise';
+  }
+  return orgs.some(
+    parent =>
+      parent.plan === 'enterprise' &&
+      parent.inheritedChildren.some(child => child.organizationId === organizationId)
+  );
+}
 
 type OrganizationUsageScreenProps = Readonly<{
   /** Explicit org id from a deep link; absent uses the persisted selection. */
@@ -141,6 +169,9 @@ export function OrganizationUsageScreen({
             options={pickerOptions}
             onChange={setSelection}
           />
+        )}
+        {scope.kind === 'organization' && isEnterpriseOrganization(scope.organizationId, orgs) && (
+          <OrgFeatureAdoptionSection organizationId={scope.organizationId} />
         )}
         <UsageContent
           scope={scope}

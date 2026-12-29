@@ -4979,7 +4979,50 @@
     },
     "topProjects": "上位のプロジェクト",
     "topUsers": "上位のユーザー",
-    "unattributed": "未帰属"
+    "unattributed": "未帰属",
+    "featureAdoption": {
+      "title": "機能の導入状況",
+      "subtitle": "どの組織機能が設定されているか、または使用されているかを確認します。",
+      "adoptedLabel": "機能が導入済み",
+      "progressA11y": "機能の{{percent}}%が導入済み",
+      "emptyTitle": "機能の導入データはまだありません",
+      "emptyDescription": "組織の機能が設定または使用されると、導入状況が表示されます。",
+      "items": {
+        "sourceControl": {
+          "title": "ソース管理",
+          "description": "GitHub または GitLab を接続して、リポジトリと開発ワークフローを Kilo に取り込みます。"
+        },
+        "codeReviewer": {
+          "title": "コードレビュー",
+          "description": "プルリクエストまたはマージリクエストで AI 支援レビューを実行します。"
+        },
+        "securityAgent": {
+          "title": "セキュリティレビュー",
+          "description": "リポジトリを監視して、セキュリティ検出結果と修正の機会を確認します。"
+        },
+        "teamIntegration": {
+          "title": "チームのワークフロー",
+          "description": "Slack、Discord、または Linear を接続して、Kilo をチームのワークフローに組み込みます。"
+        },
+        "cloudAgent": {
+          "description": "組織の開発作業のためにクラウドエージェントのセッションを開始します。"
+        }
+      },
+      "status": {
+        "notEnabled": "有効になっていません",
+        "notUsed": "未使用"
+      },
+      "actions": {
+        "manageIntegrations": "インテグレーションを管理",
+        "connectSourceControl": "ソース管理を接続",
+        "reviewSettings": "設定を確認",
+        "enableCodeReviewer": "コードレビュアーを有効にする",
+        "connectIntegration": "インテグレーションを接続",
+        "startCloudAgent": "クラウドエージェントで開始",
+        "viewCloudAgent": "クラウドエージェントを表示",
+        "enableSecurityAgent": "セキュリティレビューを有効にする"
+      }
+    }
   },
   "integrations": {
     "title": "連携",

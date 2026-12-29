@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Mest brukte prosjekter",
     "topUsers": "Mest brukte brukere",
-    "unattributed": "Ikke tilordnet"
+    "unattributed": "Ikke tilordnet",
+    "featureAdoption": {
+      "title": "Funksjonsadopsjon",
+      "subtitle": "Se hvilke funksjoner i organisasjonen som er konfigurert eller har blitt brukt.",
+      "adoptedLabel": "funksjoner tatt i bruk",
+      "progressA11y": "{{percent}} % av funksjonene er tatt i bruk",
+      "emptyTitle": "Ingen data om funksjonsadopsjon ennå",
+      "emptyDescription": "Adopsjonsstatus vises når organisasjonsfunksjoner er konfigurert eller tatt i bruk.",
+      "items": {
+        "sourceControl": {
+          "title": "Kildekontroll",
+          "description": "Koble til GitHub eller GitLab for å få repositorier og utviklingsarbeidsflyter inn i Kilo."
+        },
+        "codeReviewer": {
+          "title": "Kodegjennomgang",
+          "description": "Kjør AI-assisterte vurderinger av pull requests eller merge requests."
+        },
+        "securityAgent": {
+          "title": "Sikkerhetsgjennomgang",
+          "description": "Overvåk repositorier for sikkerhetsfunn og utbedringsmuligheter."
+        },
+        "teamIntegration": {
+          "title": "Teamarbeidsflyt",
+          "description": "Koble til Slack, Discord eller Linear for å få Kilo inn i teamarbeidsflyten."
+        },
+        "cloudAgent": {
+          "description": "Start en økt med Cloud Agent for organisasjonens utviklingsarbeid."
+        }
+      },
+      "status": {
+        "notEnabled": "Ikke aktivert",
+        "notUsed": "Ikke brukt"
+      },
+      "actions": {
+        "manageIntegrations": "Administrer integrasjoner",
+        "connectSourceControl": "Koble til kildekontroll",
+        "reviewSettings": "Se gjennom innstillinger",
+        "enableCodeReviewer": "Aktiver Code Reviewer",
+        "connectIntegration": "Koble til en integrasjon",
+        "startCloudAgent": "Start med Cloud Agent",
+        "viewCloudAgent": "Vis Cloud Agent",
+        "enableSecurityAgent": "Aktiver sikkerhetsgjennomganger"
+      }
+    }
   },
   "integrations": {
     "title": "Integrasjoner",

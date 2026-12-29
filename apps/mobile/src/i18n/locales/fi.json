@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Käytetyimmät projektit",
     "topUsers": "Käytetyimmät käyttäjät",
-    "unattributed": "Kohdistamaton"
+    "unattributed": "Kohdistamaton",
+    "featureAdoption": {
+      "title": "Ominaisuuksien käyttöönotto",
+      "subtitle": "Näet, mitkä organisaation ominaisuudet on määritetty tai niitä on käytetty.",
+      "adoptedLabel": "ominaisuutta käytössä",
+      "progressA11y": "{{percent}} % ominaisuuksista käytössä",
+      "emptyTitle": "Ei vielä tietoja ominaisuuksien käyttöönotosta",
+      "emptyDescription": "Käyttöönoton tila näkyy, kun organisaation ominaisuudet on määritetty tai niitä on käytetty.",
+      "items": {
+        "sourceControl": {
+          "title": "Lähdekoodin hallinta",
+          "description": "Yhdistä GitHub tai GitLab tuodaksesi tietovarastot ja kehitystyönkulut Kiloon."
+        },
+        "codeReviewer": {
+          "title": "Koodikatselmointi",
+          "description": "Suorita tekoälyavusteisia katselmointeja pull-pyyntöihin tai merge-pyyntöihin."
+        },
+        "securityAgent": {
+          "title": "Tietoturvakatselmointi",
+          "description": "Seuraa tietovarastoja tietoturvalöydösten ja korjausmahdollisuuksien varalta."
+        },
+        "teamIntegration": {
+          "title": "Tiimin työnkulku",
+          "description": "Yhdistä Slack, Discord tai Linear tuodaksesi Kilon tiimisi työnkulkuun."
+        },
+        "cloudAgent": {
+          "description": "Aloita pilviagentti-istunto organisaation kehitystyöhön."
+        }
+      },
+      "status": {
+        "notEnabled": "Ei käytössä",
+        "notUsed": "Ei käytetty"
+      },
+      "actions": {
+        "manageIntegrations": "Hallitse integraatioita",
+        "connectSourceControl": "Yhdistä lähdekoodin hallinta",
+        "reviewSettings": "Tarkista asetukset",
+        "enableCodeReviewer": "Ota koodikatselmoija käyttöön",
+        "connectIntegration": "Yhdistä integraatio",
+        "startCloudAgent": "Aloita pilviagentilla",
+        "viewCloudAgent": "Näytä pilviagentti",
+        "enableSecurityAgent": "Ota tietoturvakatsaukset käyttöön"
+      }
+    }
   },
   "integrations": {
     "title": "Integraatiot",

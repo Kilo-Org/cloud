@@ -5442,7 +5442,50 @@
     },
     "topProjects": "Prif brosiectau",
     "topUsers": "Prif ddefnyddwyr",
-    "unattributed": "Heb ei briodoli"
+    "unattributed": "Heb ei briodoli",
+    "featureAdoption": {
+      "title": "Mabwysiadu nodweddion",
+      "subtitle": "Gweld pa nodweddion sefydliad sydd wedi'u ffurfweddu neu wedi'u defnyddio.",
+      "adoptedLabel": "nodweddion wedi'u mabwysiadu",
+      "progressA11y": "{{percent}}% o nodweddion wedi'u mabwysiadu",
+      "emptyTitle": "Dim data mabwysiadu nodweddion eto",
+      "emptyDescription": "Bydd statws mabwysiadu yn ymddangos unwaith y bydd nodweddion sefydliad wedi'u ffurfweddu neu eu defnyddio.",
+      "items": {
+        "sourceControl": {
+          "title": "Rheoli ffynhonnell",
+          "description": "Cysylltwch GitHub neu GitLab i ddod â chronfeydd a llifau gwaith datblygu i Kilo."
+        },
+        "codeReviewer": {
+          "title": "Adolygu cod",
+          "description": "Rhedeg adolygiadau â chymorth AI ar geisiadau tynnu neu geisiadau uno."
+        },
+        "securityAgent": {
+          "title": "Adolygu diogelwch",
+          "description": "Monitro cronfeydd am Ganfyddiadau Diogelwch a chyfleoedd i unioni."
+        },
+        "teamIntegration": {
+          "title": "Llif gwaith y tîm",
+          "description": "Cysylltwch Slack, Discord, neu Linear i ddod â Kilo i'ch llif gwaith tîm."
+        },
+        "cloudAgent": {
+          "description": "Dechreuwch sesiwn Asiant Cwmwl ar gyfer gwaith datblygu'r sefydliad."
+        }
+      },
+      "status": {
+        "notEnabled": "Heb ei alluogi",
+        "notUsed": "Heb ei ddefnyddio"
+      },
+      "actions": {
+        "manageIntegrations": "Rheoli integreiddiadau",
+        "connectSourceControl": "Cysylltu rheolaeth ffynhonnell",
+        "reviewSettings": "Adolygu gosodiadau",
+        "enableCodeReviewer": "Galluogi Adolygydd Cod",
+        "connectIntegration": "Cysylltu integreiddiad",
+        "startCloudAgent": "Dechrau gydag Asiant Cwmwl",
+        "viewCloudAgent": "Gweld Asiant Cwmwl",
+        "enableSecurityAgent": "Galluogi adolygiadau diogelwch"
+      }
+    }
   },
   "integrations": {
     "title": "Integreiddiadau",

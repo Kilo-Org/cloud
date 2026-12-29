@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Mashaariicda ugu badan",
     "topUsers": "Isticmaalayaasha ugu badan",
-    "unattributed": "Aan la qoondayn"
+    "unattributed": "Aan la qoondayn",
+    "featureAdoption": {
+      "title": "Qaatidda astaamaha",
+      "subtitle": "Eeg astaamaha ururka ee la habeeyay ama la isticmaalay.",
+      "adoptedLabel": "astaamaha la qaatay",
+      "progressA11y": "{{percent}}% ee astaamaha la qaatay",
+      "emptyTitle": "Xog qaatidda astaamaha weli ma jirto",
+      "emptyDescription": "Xaaladda qaadashada astaamaha waxay soo baxdaa marka astaamaha ururka la habeeyo ama la isticmaalo.",
+      "items": {
+        "sourceControl": {
+          "title": "Kontoroolka isha",
+          "description": "Xidhiidhi GitHub ama GitLab si aad kaydada iyo socodka shaqada horumarinta ugu keento Kilo."
+        },
+        "codeReviewer": {
+          "title": "Dib u eegista koodka",
+          "description": "Samee dib u eegis uu AI caawiyo codsiyada jiidista ama codsiyada isku-dhafka."
+        },
+        "securityAgent": {
+          "title": "Dib u eegista amniga",
+          "description": "Kormeer kaydada si aad u hesho natiijooyinka amniga iyo fursadaha hagaajinta."
+        },
+        "teamIntegration": {
+          "title": "Socodka shaqada kooxda",
+          "description": "Xidhiidhi Slack, Discord, ama Linear si aad Kilo ugu keento socodka shaqada kooxdaada."
+        },
+        "cloudAgent": {
+          "description": "Bilow fadhi Wakiilka Daruuraha ah oo loogu talagalay shaqada horumarinta ururka."
+        }
+      },
+      "status": {
+        "notEnabled": "Lama shaqeysiin",
+        "notUsed": "Lama isticmaalin"
+      },
+      "actions": {
+        "manageIntegrations": "Maamul is-dhexgalka",
+        "connectSourceControl": "Xidhiidhi kontoroolka isha",
+        "reviewSettings": "Dib u eeg dejinta",
+        "enableCodeReviewer": "Shaqeysii Dib u eegaha koodka",
+        "connectIntegration": "Xidhiidhi is-dhexgal",
+        "startCloudAgent": "Ku bilow Wakiilka Daruuraha",
+        "viewCloudAgent": "Eeg Wakiilka Daruuraha",
+        "enableSecurityAgent": "Daaq dib-u-eegisyada amniga"
+      }
+    }
   },
   "integrations": {
     "title": "Isku-xidhka",

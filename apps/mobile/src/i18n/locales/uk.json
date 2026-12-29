@@ -5254,7 +5254,50 @@
     },
     "topProjects": "Популярні проєкти",
     "topUsers": "Популярні користувачі",
-    "unattributed": "Без прив’язки"
+    "unattributed": "Без прив’язки",
+    "featureAdoption": {
+      "title": "Упровадження функцій",
+      "subtitle": "Перегляньте, які функції організації налаштовано або вже використано.",
+      "adoptedLabel": "функцій упроваджено",
+      "progressA11y": "{{percent}}% функцій упроваджено",
+      "emptyTitle": "Даних про впровадження функцій ще немає",
+      "emptyDescription": "Статус впровадження з’явиться, коли функції організації буде налаштовано або використано.",
+      "items": {
+        "sourceControl": {
+          "title": "Контроль версій",
+          "description": "Підключіть GitHub або GitLab, щоб додати репозиторії та робочі процеси розробки до Kilo."
+        },
+        "codeReviewer": {
+          "title": "Перевірка коду",
+          "description": "Запускайте перевірки з допомогою ШІ для pull request або merge request."
+        },
+        "securityAgent": {
+          "title": "Перевірка безпеки",
+          "description": "Стежте за репозиторіями на предмет проблем безпеки та можливостей для їх усунення."
+        },
+        "teamIntegration": {
+          "title": "Командний робочий процес",
+          "description": "Підключіть Slack, Discord або Linear, щоб додати Kilo до робочого процесу вашої команди."
+        },
+        "cloudAgent": {
+          "description": "Запустіть сеанс хмарного агента для завдань розробки організації."
+        }
+      },
+      "status": {
+        "notEnabled": "Не увімкнено",
+        "notUsed": "Не використовується"
+      },
+      "actions": {
+        "manageIntegrations": "Керувати інтеграціями",
+        "connectSourceControl": "Підключити контроль версій",
+        "reviewSettings": "Переглянути налаштування",
+        "enableCodeReviewer": "Увімкнути перевірку коду",
+        "connectIntegration": "Підключити інтеграцію",
+        "startCloudAgent": "Почати з хмарним агентом",
+        "viewCloudAgent": "Переглянути хмарного агента",
+        "enableSecurityAgent": "Увімкнути перевірки безпеки"
+      }
+    }
   },
   "integrations": {
     "title": "Інтеграції",

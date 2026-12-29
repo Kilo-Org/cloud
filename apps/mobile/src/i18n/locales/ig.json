@@ -4984,7 +4984,50 @@
     },
     "topProjects": "Ọrụ a kacha eji",
     "topUsers": "Ndị ọrụ a kacha eji",
-    "unattributed": "Ekenyeghị"
+    "unattributed": "Ekenyeghị",
+    "featureAdoption": {
+      "title": "Nnabata njirimara",
+      "subtitle": "Lee njirimara nzukọ ndị ahaziri ma ọ bụ ejirila.",
+      "adoptedLabel": "njirimara anabatara",
+      "progressA11y": "{{percent}}% nke njirimara anabatara",
+      "emptyTitle": "Enwebeghị data nnabata njirimara",
+      "emptyDescription": "Ọnọdụ nnabata na-apụta ozugbo ahaziri ma ọ bụ jiri njirimara nzukọ.",
+      "items": {
+        "sourceControl": {
+          "title": "Njikwa isi mmalite",
+          "description": "Jikọọ GitHub ma ọ bụ GitLab iweta ebe nchekwa na usoro ọrụ mmepe n'ime Kilo."
+        },
+        "codeReviewer": {
+          "title": "Ntụle koodu",
+          "description": "Mee nyocha enyere AI aka na arịrịọ ndọkpụta ma ọ bụ arịrịọ njikọta."
+        },
+        "securityAgent": {
+          "title": "Ntụle nchekwa",
+          "description": "Nyochaa ebe nchekwa maka Nchọpụta Nchekwa na ohere mmezi."
+        },
+        "teamIntegration": {
+          "title": "Usoro ọrụ otu",
+          "description": "Jikọọ Slack, Discord, ma ọ bụ Linear iweta Kilo n'ime usoro ọrụ otu gị."
+        },
+        "cloudAgent": {
+          "description": "Malite nnọkọ Onye Ọrụ Igwe Ojii maka ọrụ mmepe nzukọ."
+        }
+      },
+      "status": {
+        "notEnabled": "Agbanyeghị",
+        "notUsed": "Ejirighị"
+      },
+      "actions": {
+        "manageIntegrations": "Jikwaa njikọta",
+        "connectSourceControl": "Jikọọ njikwa isi mmalite",
+        "reviewSettings": "Nyochaa ntọala",
+        "enableCodeReviewer": "Gbanye Onye Nyocha Koodu",
+        "connectIntegration": "Jikọọ otu njikọta",
+        "startCloudAgent": "Malite na Onye Ọrụ Igwe Ojii",
+        "viewCloudAgent": "Lee Onye Ọrụ Igwe Ojii",
+        "enableSecurityAgent": "Kweere nyocha nchekwa"
+      }
+    }
   },
   "integrations": {
     "title": "Njikọ",

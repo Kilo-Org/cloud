@@ -5066,7 +5066,50 @@
     },
     "topProjects": "ප්‍රමුඛ ව්‍යාපෘති",
     "topUsers": "ප්‍රමුඛ පරිශීලකයින්",
-    "unattributed": "ආරෝපණය නොකළ"
+    "unattributed": "ආරෝපණය නොකළ",
+    "featureAdoption": {
+      "title": "විශේෂාංග භාවිතයට ගැනීම",
+      "subtitle": "සංවිධානයේ කුමන විශේෂාංග වින්‍යාස කර ඇත්ද හෝ භාවිතයට ගෙන ඇත්ද බලන්න.",
+      "adoptedLabel": "භාවිතයට ගත් විශේෂාංග",
+      "progressA11y": "විශේෂාංගවලින් {{percent}}%ක් භාවිතයට ගෙන ඇත",
+      "emptyTitle": "තවම විශේෂාංග භාවිතයට ගැනීමේ දත්ත නැත",
+      "emptyDescription": "සංවිධාන විශේෂාංග වින්‍යාස කළ හෝ භාවිත කළ පසු භාවිත තත්ත්වය දිස්වේ.",
+      "items": {
+        "sourceControl": {
+          "title": "මූලාශ්‍ර පාලනය",
+          "description": "රෙපොසිටරි සහ සංවර්ධන කාර්ය ප්‍රවාහ Kilo වෙත ගෙන ඒමට GitHub හෝ GitLab සම්බන්ධ කරන්න."
+        },
+        "codeReviewer": {
+          "title": "කේත සමාලෝචනය",
+          "description": "pull request හෝ merge request මත AI සහාය සහිත සමාලෝචන ධාවනය කරන්න."
+        },
+        "securityAgent": {
+          "title": "ආරක්ෂක සමාලෝචනය",
+          "description": "ආරක්ෂක සොයාගැනීම් සහ නිවැරදි කිරීමේ අවස්ථා සඳහා රෙපොසිටරි අධීක්ෂණය කරන්න."
+        },
+        "teamIntegration": {
+          "title": "කණ්ඩායම් කාර්ය ප්‍රවාහය",
+          "description": "Kilo ඔබේ කණ්ඩායම් කාර්ය ප්‍රවාහයට ගෙන ඒමට Slack, Discord, හෝ Linear සම්බන්ධ කරන්න."
+        },
+        "cloudAgent": {
+          "description": "සංවිධාන සංවර්ධන කාර්යය සඳහා Cloud Agent සැසියක් ආරම්භ කරන්න."
+        }
+      },
+      "status": {
+        "notEnabled": "සක්‍රීය නැත",
+        "notUsed": "භාවිත කර නැත"
+      },
+      "actions": {
+        "manageIntegrations": "ඒකාබද්ධතා කළමනාකරණය කරන්න",
+        "connectSourceControl": "මූලාශ්‍ර පාලනය සම්බන්ධ කරන්න",
+        "reviewSettings": "සැකසීම් සමාලෝචනය කරන්න",
+        "enableCodeReviewer": "Code Reviewer සක්‍රීය කරන්න",
+        "connectIntegration": "ඒකාබද්ධතාවක් සම්බන්ධ කරන්න",
+        "startCloudAgent": "Cloud Agent සමඟ ආරම්භ කරන්න",
+        "viewCloudAgent": "Cloud Agent බලන්න",
+        "enableSecurityAgent": "ආරක්ෂක සමාලෝචන සක්‍රීය කරන්න"
+      }
+    }
   },
   "integrations": {
     "title": "ඒකාබද්ධ කිරීම්",

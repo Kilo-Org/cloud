@@ -5254,7 +5254,50 @@
     },
     "topProjects": "Топ праектаў",
     "topUsers": "Топ карыстальнікаў",
-    "unattributed": "Без прызначэння"
+    "unattributed": "Без прызначэння",
+    "featureAdoption": {
+      "title": "Асваенне функцый",
+      "subtitle": "Паглядзіце, якія функцыі арганізацыі наладжаны або ўжо выкарыстоўваліся.",
+      "adoptedLabel": "функцый асвоена",
+      "progressA11y": "{{percent}}% функцый асвоена",
+      "emptyTitle": "Даных пра асваенне функцый пакуль няма",
+      "emptyDescription": "Статус укаранення з'явіцца, калі функцыі арганізацыі будуць настроены або выкарыстаны.",
+      "items": {
+        "sourceControl": {
+          "title": "Кантроль версій",
+          "description": "Падключыце GitHub або GitLab, каб дадаць рэпазіторыі і працэсы распрацоўкі ў Kilo."
+        },
+        "codeReviewer": {
+          "title": "Прагляд кода",
+          "description": "Запускайце рэцэнзаванне pull request або merge request з дапамогай ШІ."
+        },
+        "securityAgent": {
+          "title": "Праверка бяспекі",
+          "description": "Сачыце за рэпазіторыямі на прадмет Security Findings і магчымасцей выпраўлення."
+        },
+        "teamIntegration": {
+          "title": "Камандны працоўны працэс",
+          "description": "Падключыце Slack, Discord або Linear, каб убудаваць Kilo у працоўны працэс вашай каманды."
+        },
+        "cloudAgent": {
+          "description": "Запусціце сеанс Cloud Agent для распрацоўкі ў рамках арганізацыі."
+        }
+      },
+      "status": {
+        "notEnabled": "Не ўключана",
+        "notUsed": "Не выкарыстоўваецца"
+      },
+      "actions": {
+        "manageIntegrations": "Кіраванне інтэграцыямі",
+        "connectSourceControl": "Падключыць кантроль версій",
+        "reviewSettings": "Прагляд налад",
+        "enableCodeReviewer": "Уключыць Code Reviewer",
+        "connectIntegration": "Падключыць інтэграцыю",
+        "startCloudAgent": "Пачаць з Cloud Agent",
+        "viewCloudAgent": "Праглядзець Cloud Agent",
+        "enableSecurityAgent": "Уключыць праверкі бяспекі"
+      }
+    }
   },
   "integrations": {
     "title": "Інтэграцыі",

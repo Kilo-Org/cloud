@@ -5160,7 +5160,50 @@
     },
     "topProjects": "פרויקטים מובילים",
     "topUsers": "משתמשים מובילים",
-    "unattributed": "לא מיוחס"
+    "unattributed": "לא מיוחס",
+    "featureAdoption": {
+      "title": "אימוץ תכונות",
+      "subtitle": "ראו אילו תכונות של הארגון מוגדרות או נעשה בהן שימוש.",
+      "adoptedLabel": "תכונות שאומצו",
+      "progressA11y": "{{percent}}% מהתכונות אומצו",
+      "emptyTitle": "אין עדיין נתוני אימוץ תכונות",
+      "emptyDescription": "סטטוס אימוץ יופיע לאחר שתכונות הארגון יוגדרו או יהיו בשימוש.",
+      "items": {
+        "sourceControl": {
+          "title": "בקרת גרסאות",
+          "description": "חברו את GitHub או GitLab כדי להביא מאגרי קוד וזרימות פיתוח אל Kilo."
+        },
+        "codeReviewer": {
+          "title": "סקירת קוד",
+          "description": "הרצת ביקורות בסיוע AI על בקשות משיכה או בקשות מיזוג."
+        },
+        "securityAgent": {
+          "title": "סקירת אבטחה",
+          "description": "ניטור מאגרים לאיתור ממצאי אבטחה והזדמנויות תיקון."
+        },
+        "teamIntegration": {
+          "title": "תהליך עבודה של הצוות",
+          "description": "חברו את Slack, Discord או Linear כדי לשלב את Kilo בזרימת העבודה של הצוות."
+        },
+        "cloudAgent": {
+          "description": "התחילו סשן Cloud Agent לעבודת פיתוח של הארגון."
+        }
+      },
+      "status": {
+        "notEnabled": "לא מופעל",
+        "notUsed": "לא בשימוש"
+      },
+      "actions": {
+        "manageIntegrations": "ניהול אינטגרציות",
+        "connectSourceControl": "חיבור בקרת מקור",
+        "reviewSettings": "סקירת הגדרות",
+        "enableCodeReviewer": "הפעלת Code Reviewer",
+        "connectIntegration": "חיבור אינטגרציה",
+        "startCloudAgent": "התחלה עם Cloud Agent",
+        "viewCloudAgent": "הצגת Cloud Agent",
+        "enableSecurityAgent": "הפעלת סקירות אבטחה"
+      }
+    }
   },
   "integrations": {
     "title": "אינטגרציות",

@@ -5254,7 +5254,50 @@
     },
     "topProjects": "Nejpoužívanější projekty",
     "topUsers": "Nejpoužívanější uživatelé",
-    "unattributed": "Nepřiřazeno"
+    "unattributed": "Nepřiřazeno",
+    "featureAdoption": {
+      "title": "Přijetí funkcí",
+      "subtitle": "Zobrazte, které funkce organizace jsou nakonfigurovány nebo byly použity.",
+      "adoptedLabel": "přijatých funkcí",
+      "progressA11y": "Přijato {{percent}} % funkcí",
+      "emptyTitle": "Zatím žádná data o přijetí funkcí",
+      "emptyDescription": "Stav zavedení se zobrazí, jakmile budou funkce organizace nakonfigurovány nebo použity.",
+      "items": {
+        "sourceControl": {
+          "title": "Správa verzí",
+          "description": "Připojte GitHub nebo GitLab, aby byly repozitáře a vývojové postupy dostupné v Kilo."
+        },
+        "codeReviewer": {
+          "title": "Kontrola kódu",
+          "description": "Spouštějte recenze s asistencí AI u pull requestů nebo merge requestů."
+        },
+        "securityAgent": {
+          "title": "Bezpečnostní kontrola",
+          "description": "Sledujte repozitáře kvůli bezpečnostním nálezům a možnostem nápravy."
+        },
+        "teamIntegration": {
+          "title": "Týmový pracovní postup",
+          "description": "Připojte Slack, Discord nebo Linear a začleňte Kilo do pracovního postupu svého týmu."
+        },
+        "cloudAgent": {
+          "description": "Spusťte relaci Cloud Agent pro vývojovou práci organizace."
+        }
+      },
+      "status": {
+        "notEnabled": "Není zapnuto",
+        "notUsed": "Není používáno"
+      },
+      "actions": {
+        "manageIntegrations": "Spravovat integrace",
+        "connectSourceControl": "Připojit správu zdrojového kódu",
+        "reviewSettings": "Zkontrolovat nastavení",
+        "enableCodeReviewer": "Zapnout Code Reviewer",
+        "connectIntegration": "Připojit integraci",
+        "startCloudAgent": "Začít s Cloud Agent",
+        "viewCloudAgent": "Zobrazit Cloud Agent",
+        "enableSecurityAgent": "Povolit bezpečnostní kontroly"
+      }
+    }
   },
   "integrations": {
     "title": "Integrace",

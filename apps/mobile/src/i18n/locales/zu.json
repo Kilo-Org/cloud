@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Amaphrojekthi aphezulu",
     "topUsers": "Abasebenzisi abaphezulu",
-    "unattributed": "Okungabelwe"
+    "unattributed": "Okungabelwe",
+    "featureAdoption": {
+      "title": "Ukwamukelwa kwezici",
+      "subtitle": "Bona ukuthi yiziphi izici zenhlangano ezilungiselelwe noma ezike zasetshenziswa.",
+      "adoptedLabel": "izici ezamukelwe",
+      "progressA11y": "{{percent}}% yezici ezamukelwe",
+      "emptyTitle": "Awukho umdatha wokwamukelwa kwezici okwamanje",
+      "emptyDescription": "Isimo sokusetshenziswa kwezici sizovela uma izici zenhlangano zilungiselwe noma zisetshenziswe.",
+      "items": {
+        "sourceControl": {
+          "title": "Ulawulo lomthombo",
+          "description": "Xhuma i-GitHub noma i-GitLab ukuze ulethe izindawo zokugcina nemigudu yokuthuthukisa ku-Kilo."
+        },
+        "codeReviewer": {
+          "title": "Ukubuyekezwa kwekhodi",
+          "description": "Yenza ukubuyekezwa okusizwa yi-AI ezicelweni zokudonsa noma ezicelweni zokuhlanganisa."
+        },
+        "securityAgent": {
+          "title": "Ukubuyekezwa kokuphepha",
+          "description": "Qapha izindawo zokugcina ukuze uthole Okutholakele kwezokuphepha namathuba okulungisa."
+        },
+        "teamIntegration": {
+          "title": "Ukugeleza komsebenzi kweqembu",
+          "description": "Xhuma i-Slack, i-Discord, noma i-Linear ukuze ulethe i-Kilo emgudwini womsebenzi wethimba lakho."
+        },
+        "cloudAgent": {
+          "description": "Qala iseshini ye-Agent yefu yomsebenzi wokuthuthukisa wenhlangano."
+        }
+      },
+      "status": {
+        "notEnabled": "Akunikwe amandla",
+        "notUsed": "Akusetshenziswanga"
+      },
+      "actions": {
+        "manageIntegrations": "Phatha izinhlelo ezixhunyiwe",
+        "connectSourceControl": "Xhuma ukulawula umthombo",
+        "reviewSettings": "Buyekeza izilungiselelo",
+        "enableCodeReviewer": "Nika amandla isibuyekezi sekhodi",
+        "connectIntegration": "Xhuma uhlelo",
+        "startCloudAgent": "Qala nge-Agent yefu",
+        "viewCloudAgent": "Buka i-Agent yefu",
+        "enableSecurityAgent": "Nika amandla ukubuyekezwa kwezokuphepha"
+      }
+    }
   },
   "integrations": {
     "title": "Ukuhlanganiswa",

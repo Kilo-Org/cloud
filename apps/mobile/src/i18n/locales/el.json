@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Κορυφαία έργα",
     "topUsers": "Κορυφαίοι χρήστες",
-    "unattributed": "Χωρίς απόδοση"
+    "unattributed": "Χωρίς απόδοση",
+    "featureAdoption": {
+      "title": "Υιοθέτηση λειτουργιών",
+      "subtitle": "Δείτε ποιες λειτουργίες του οργανισμού έχουν ρυθμιστεί ή έχουν χρησιμοποιηθεί.",
+      "adoptedLabel": "υιοθετημένες λειτουργίες",
+      "progressA11y": "{{percent}}% των λειτουργιών υιοθετήθηκαν",
+      "emptyTitle": "Δεν υπάρχουν ακόμη δεδομένα υιοθέτησης λειτουργιών",
+      "emptyDescription": "Η κατάσταση υιοθέτησης εμφανίζεται μόλις ρυθμιστούν ή χρησιμοποιηθούν λειτουργίες του οργανισμού.",
+      "items": {
+        "sourceControl": {
+          "title": "Έλεγχος πηγαίου κώδικα",
+          "description": "Συνδέστε το GitHub ή το GitLab για να φέρετε αποθετήρια και ροές εργασίας ανάπτυξης στο Kilo."
+        },
+        "codeReviewer": {
+          "title": "Έλεγχος κώδικα",
+          "description": "Εκτελέστε ελέγχους με υποστήριξη AI σε pull requests ή merge requests."
+        },
+        "securityAgent": {
+          "title": "Έλεγχος ασφαλείας",
+          "description": "Παρακολουθήστε αποθετήρια για Ευρήματα ασφαλείας και ευκαιρίες αποκατάστασης."
+        },
+        "teamIntegration": {
+          "title": "Ροή εργασίας ομάδας",
+          "description": "Συνδέστε το Slack, το Discord ή το Linear για να φέρετε το Kilo στη ροή εργασίας της ομάδας σας."
+        },
+        "cloudAgent": {
+          "description": "Ξεκινήστε μια συνεδρία Cloud Agent για εργασίες ανάπτυξης του οργανισμού."
+        }
+      },
+      "status": {
+        "notEnabled": "Μη ενεργοποιημένο",
+        "notUsed": "Δεν χρησιμοποιείται"
+      },
+      "actions": {
+        "manageIntegrations": "Διαχείριση ενσωματώσεων",
+        "connectSourceControl": "Σύνδεση ελέγχου πηγαίου κώδικα",
+        "reviewSettings": "Έλεγχος ρυθμίσεων",
+        "enableCodeReviewer": "Ενεργοποίηση Code Reviewer",
+        "connectIntegration": "Σύνδεση ενσωμάτωσης",
+        "startCloudAgent": "Έναρξη με Cloud Agent",
+        "viewCloudAgent": "Προβολή Cloud Agent",
+        "enableSecurityAgent": "Ενεργοποίηση ελέγχων ασφαλείας"
+      }
+    }
   },
   "integrations": {
     "title": "Ενσωματώσεις",

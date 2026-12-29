@@ -5068,7 +5068,50 @@
     },
     "topProjects": "అగ్ర ప్రాజెక్ట్‌లు",
     "topUsers": "అగ్ర వినియోగదారులు",
-    "unattributed": "ఆపాదించబడని"
+    "unattributed": "ఆపాదించబడని",
+    "featureAdoption": {
+      "title": "ఫీచర్ స్వీకరణ",
+      "subtitle": "ఏ సంస్థ ఫీచర్‌లు కాన్ఫిగర్ చేయబడ్డాయి లేదా ఉపయోగించబడ్డాయో చూడండి.",
+      "adoptedLabel": "ఫీచర్‌లు స్వీకరించబడ్డాయి",
+      "progressA11y": "{{percent}}% ఫీచర్‌లు స్వీకరించబడ్డాయి",
+      "emptyTitle": "ఇంకా ఫీచర్ స్వీకరణ డేటా లేదు",
+      "emptyDescription": "సంస్థ ఫీచర్‌లు కాన్ఫిగర్ చేయబడినా లేదా ఉపయోగించబడినా అడాప్షన్ స్థితి కనిపిస్తుంది.",
+      "items": {
+        "sourceControl": {
+          "title": "సోర్స్ కంట్రోల్",
+          "description": "రిపాజిటరీలు మరియు డెవలప్‌మెంట్ వర్క్‌ఫ్లోలను Kiloలోకి తీసుకురావడానికి GitHub లేదా GitLabను కనెక్ట్ చేయండి."
+        },
+        "codeReviewer": {
+          "title": "కోడ్ సమీక్ష",
+          "description": "పుల్ రిక్వెస్ట్‌లు లేదా మెర్జ్ రిక్వెస్ట్‌లపై AI సహాయంతో సమీక్షలను నడపండి."
+        },
+        "securityAgent": {
+          "title": "భద్రతా సమీక్ష",
+          "description": "సెక్యూరిటీ ఫైండింగ్‌లు మరియు పరిష్కార అవకాశాల కోసం రిపాజిటరీలను పర్యవేక్షించండి."
+        },
+        "teamIntegration": {
+          "title": "బృందం వర్క్‌ఫ్లో",
+          "description": "Kiloను మీ టీమ్ వర్క్‌ఫ్లోలోకి తీసుకురావడానికి Slack, Discord లేదా Linearను కనెక్ట్ చేయండి."
+        },
+        "cloudAgent": {
+          "description": "సంస్థ డెవలప్‌మెంట్ పని కోసం Cloud Agent సెషన్‌ను ప్రారంభించండి."
+        }
+      },
+      "status": {
+        "notEnabled": "ఎనేబుల్ చేయబడలేదు",
+        "notUsed": "ఉపయోగించబడలేదు"
+      },
+      "actions": {
+        "manageIntegrations": "ఇంటిగ్రేషన్‌లను నిర్వహించండి",
+        "connectSourceControl": "సోర్స్ కంట్రోల్‌ను కనెక్ట్ చేయండి",
+        "reviewSettings": "సెట్టింగ్‌లను సమీక్షించండి",
+        "enableCodeReviewer": "కోడ్ రివ్యూయర్‌ను ఎనేబుల్ చేయండి",
+        "connectIntegration": "ఒక ఇంటిగ్రేషన్‌ను కనెక్ట్ చేయండి",
+        "startCloudAgent": "Cloud Agentతో ప్రారంభించండి",
+        "viewCloudAgent": "Cloud Agentను చూడండి",
+        "enableSecurityAgent": "భద్రతా సమీక్షలను ఎనేబుల్ చేయండి"
+      }
+    }
   },
   "integrations": {
     "title": "ఇంటిగ్రేషన్‌లు",

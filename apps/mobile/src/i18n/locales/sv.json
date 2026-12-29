@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Mest använda projekt",
     "topUsers": "Mest använda användare",
-    "unattributed": "Ej attribuerad"
+    "unattributed": "Ej attribuerad",
+    "featureAdoption": {
+      "title": "Funktionsadoption",
+      "subtitle": "Se vilka funktioner i organisationen som är konfigurerade eller har använts.",
+      "adoptedLabel": "funktioner antagna",
+      "progressA11y": "{{percent}} % av funktionerna antagna",
+      "emptyTitle": "Ingen funktionsadoptionsdata ännu",
+      "emptyDescription": "Användningsstatus visas när organisationens funktioner har konfigurerats eller använts.",
+      "items": {
+        "sourceControl": {
+          "title": "Källkontroll",
+          "description": "Anslut GitHub eller GitLab för att få in kodförråd och utvecklingsarbetsflöden i Kilo."
+        },
+        "codeReviewer": {
+          "title": "Kodgranskning",
+          "description": "Kör AI-assisterade granskningar på pull requests eller merge requests."
+        },
+        "securityAgent": {
+          "title": "Säkerhetsgranskning",
+          "description": "Övervaka kodförråd för säkerhetsfynd och åtgärdsmöjligheter."
+        },
+        "teamIntegration": {
+          "title": "Teamarbetsflöde",
+          "description": "Anslut Slack, Discord eller Linear för att få in Kilo i teamets arbetsflöde."
+        },
+        "cloudAgent": {
+          "description": "Starta en Cloud Agent-session för organisationens utvecklingsarbete."
+        }
+      },
+      "status": {
+        "notEnabled": "Ej aktiverad",
+        "notUsed": "Ej använd"
+      },
+      "actions": {
+        "manageIntegrations": "Hantera integrationer",
+        "connectSourceControl": "Anslut källkodskontroll",
+        "reviewSettings": "Granska inställningar",
+        "enableCodeReviewer": "Aktivera Code Reviewer",
+        "connectIntegration": "Anslut en integration",
+        "startCloudAgent": "Starta med Cloud Agent",
+        "viewCloudAgent": "Visa Cloud Agent",
+        "enableSecurityAgent": "Aktivera säkerhetsgranskningar"
+      }
+    }
   },
   "integrations": {
     "title": "Integrationer",

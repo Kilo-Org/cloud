@@ -4980,7 +4980,50 @@
     },
     "topProjects": "โปรเจกต์ที่ใช้มากที่สุด",
     "topUsers": "ผู้ใช้ที่มีการใช้งานมากที่สุด",
-    "unattributed": "ไม่ได้ระบุ"
+    "unattributed": "ไม่ได้ระบุ",
+    "featureAdoption": {
+      "title": "การนำฟีเจอร์ไปใช้",
+      "subtitle": "ดูว่าฟีเจอร์ขององค์กรใดบ้างได้รับการกำหนดค่าหรือถูกใช้งานแล้ว",
+      "adoptedLabel": "ฟีเจอร์ที่นำไปใช้",
+      "progressA11y": "{{percent}}% ของฟีเจอร์ที่นำไปใช้",
+      "emptyTitle": "ยังไม่มีข้อมูลการนำฟีเจอร์ไปใช้",
+      "emptyDescription": "สถานะการนำไปใช้จะปรากฏเมื่อมีการกำหนดค่าหรือใช้งานฟีเจอร์ขององค์กรแล้ว",
+      "items": {
+        "sourceControl": {
+          "title": "การควบคุมซอร์สโค้ด",
+          "description": "เชื่อมต่อ GitHub หรือ GitLab เพื่อนำที่เก็บโค้ดและเวิร์กโฟลว์การพัฒนามาไว้ใน Kilo"
+        },
+        "codeReviewer": {
+          "title": "การตรวจสอบโค้ด",
+          "description": "ดำเนินการตรวจสอบโดยใช้ AI ช่วยบน pull request หรือ merge request"
+        },
+        "securityAgent": {
+          "title": "การตรวจสอบความปลอดภัย",
+          "description": "ตรวจสอบที่เก็บโค้ดเพื่อหา Security Findings และโอกาสในการแก้ไข"
+        },
+        "teamIntegration": {
+          "title": "เวิร์กโฟลว์ของทีม",
+          "description": "เชื่อมต่อ Slack, Discord หรือ Linear เพื่อนำ Kilo เข้าสู่เวิร์กโฟลว์ของทีมคุณ"
+        },
+        "cloudAgent": {
+          "description": "เริ่มเซสชัน Cloud Agent สำหรับงานพัฒนาขององค์กร"
+        }
+      },
+      "status": {
+        "notEnabled": "ยังไม่ได้เปิดใช้งาน",
+        "notUsed": "ยังไม่ได้ใช้งาน"
+      },
+      "actions": {
+        "manageIntegrations": "จัดการการเชื่อมต่อ",
+        "connectSourceControl": "เชื่อมต่อระบบควบคุมซอร์ส",
+        "reviewSettings": "ตรวจสอบการตั้งค่า",
+        "enableCodeReviewer": "เปิดใช้งาน Code Reviewer",
+        "connectIntegration": "เชื่อมต่อระบบ",
+        "startCloudAgent": "เริ่มด้วย Cloud Agent",
+        "viewCloudAgent": "ดู Cloud Agent",
+        "enableSecurityAgent": "เปิดใช้งานการตรวจสอบความปลอดภัย"
+      }
+    }
   },
   "integrations": {
     "title": "การเชื่อมต่อ",

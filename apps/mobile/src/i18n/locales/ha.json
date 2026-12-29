@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Manyan ayyuka",
     "topUsers": "Manyan masu amfani",
-    "unattributed": "Ba a sanya wa ba"
+    "unattributed": "Ba a sanya wa ba",
+    "featureAdoption": {
+      "title": "Karɓuwar fasali",
+      "subtitle": "Duba waɗanne fasalolin ƙungiya aka tsara ko aka yi amfani da su.",
+      "adoptedLabel": "fasalolin da aka karɓa",
+      "progressA11y": "{{percent}}% na fasaloli da aka karɓa",
+      "emptyTitle": "Babu bayanin karɓuwar fasali tukuna",
+      "emptyDescription": "Matsayin karɓuwa yana bayyana da zarar an saita ko an yi amfani da fasalolin ƙungiya.",
+      "items": {
+        "sourceControl": {
+          "title": "Sarrafa tushe",
+          "description": "Haɗa GitHub ko GitLab don kawo ma'ajiyoyi da hanyoyin ci gaba zuwa cikin Kilo."
+        },
+        "codeReviewer": {
+          "title": "Bita na lamba",
+          "description": "Gudanar da bita mai taimakon AI akan buƙatun ja ko buƙatun haɗawa."
+        },
+        "securityAgent": {
+          "title": "Bita na tsaro",
+          "description": "Kula da ma'ajiyoyi don abubuwan da aka gano na tsaro da damar gyara."
+        },
+        "teamIntegration": {
+          "title": "Tsarin aikin ƙungiya",
+          "description": "Haɗa Slack, Discord, ko Linear don kawo Kilo cikin hanyar aikin ƙungiyarku."
+        },
+        "cloudAgent": {
+          "description": "Fara zaman Wakilin Girgije don aikin ci gaban ƙungiya."
+        }
+      },
+      "status": {
+        "notEnabled": "Ba a kunna ba",
+        "notUsed": "Ba a yi amfani ba"
+      },
+      "actions": {
+        "manageIntegrations": "Sarrafa haɗin kai",
+        "connectSourceControl": "Haɗa sarrafa tushe",
+        "reviewSettings": "Duba saituna",
+        "enableCodeReviewer": "Kunna Mai Bitar Lamba",
+        "connectIntegration": "Haɗa haɗin kai",
+        "startCloudAgent": "Fara da Wakilin Girgije",
+        "viewCloudAgent": "Duba Wakilin Girgije",
+        "enableSecurityAgent": "Kunna bitar tsaro"
+      }
+    }
   },
   "integrations": {
     "title": "Haɗe-haɗe",

@@ -5066,7 +5066,50 @@
     },
     "topProjects": "مخکښ پروژې",
     "topUsers": "مخکښ کاروونکي",
-    "unattributed": "نه منسوب شوی"
+    "unattributed": "نه منسوب شوی",
+    "featureAdoption": {
+      "title": "د ځانګړنو منل",
+      "subtitle": "وګورئ کومې د سازمان ځانګړنې تنظیم شوې یا کارول شوې دي.",
+      "adoptedLabel": "منل شوې ځانګړنې",
+      "progressA11y": "{{percent}}% ځانګړنې منل شوې",
+      "emptyTitle": "تر اوسه د ځانګړنو د منلو معلومات نشته",
+      "emptyDescription": "د کارولو حالت هغه وخت ښکاري چې د سازمان ځانګړنې تنظیم یا وکارول شي.",
+      "items": {
+        "sourceControl": {
+          "title": "د سرچینې کنټرول",
+          "description": "له GitHub یا GitLab سره وصل شئ ترڅو ریپوزیټريګانې او د پراختیا کاري بهیرونه Kilo ته راوړئ."
+        },
+        "codeReviewer": {
+          "title": "د کوډ بیاکتنه",
+          "description": "په pull request یا merge request باندې د AI په مرسته بیاکتنې اجرا کړئ."
+        },
+        "securityAgent": {
+          "title": "د امنیت بیاکتنه",
+          "description": "د امنیتي موندنو او د سمون فرصتونو لپاره ریپوزیټريګانې وڅارئ."
+        },
+        "teamIntegration": {
+          "title": "د ټیم کاري بهیر",
+          "description": "له Slack، Discord، یا Linear سره وصل شئ ترڅو Kilo ستاسو د ټیم کاري بهیر ته راوړئ."
+        },
+        "cloudAgent": {
+          "description": "د سازمان د پراختیايي کار لپاره د Cloud Agent یوه سېشن پیل کړئ."
+        }
+      },
+      "status": {
+        "notEnabled": "نه فعال شوی",
+        "notUsed": "نه کارول شوی"
+      },
+      "actions": {
+        "manageIntegrations": "یوځای کول اداره کړئ",
+        "connectSourceControl": "سرچ کنټرول وصل کړئ",
+        "reviewSettings": "تنظیمات وګورئ",
+        "enableCodeReviewer": "کوډ بیاکتونکی فعال کړئ",
+        "connectIntegration": "یو یوځای کول وصل کړئ",
+        "startCloudAgent": "له Cloud Agent سره پیل کړئ",
+        "viewCloudAgent": "Cloud Agent وګورئ",
+        "enableSecurityAgent": "امنیتي بیاکتنې فعالې کړئ"
+      }
+    }
   },
   "integrations": {
     "title": "ادغامونه",

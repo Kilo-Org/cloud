@@ -5160,7 +5160,50 @@
     },
     "topProjects": "Najkorišteniji projekti",
     "topUsers": "Najaktivniji korisnici",
-    "unattributed": "Nedodijeljeno"
+    "unattributed": "Nedodijeljeno",
+    "featureAdoption": {
+      "title": "Usvajanje značajki",
+      "subtitle": "Pogledajte koje su organizacijske značajke konfigurirane ili korištene.",
+      "adoptedLabel": "usvojenih značajki",
+      "progressA11y": "{{percent}}% usvojenih značajki",
+      "emptyTitle": "Još nema podataka o usvajanju značajki",
+      "emptyDescription": "Status korištenja značajki prikazuje se nakon što se značajke organizacije konfiguriraju ili koriste.",
+      "items": {
+        "sourceControl": {
+          "title": "Kontrola izvornog koda",
+          "description": "Povežite GitHub ili GitLab kako biste repozitorije i razvojne tokove rada unijeli u Kilo."
+        },
+        "codeReviewer": {
+          "title": "Pregled koda",
+          "description": "Pokrenite AI-potpomognute preglede na pull requestovima ili merge requestovima."
+        },
+        "securityAgent": {
+          "title": "Sigurnosni pregled",
+          "description": "Nadzirite repozitorije radi sigurnosnih nalaza i mogućnosti otklanjanja."
+        },
+        "teamIntegration": {
+          "title": "Timski tijek rada",
+          "description": "Povežite Slack, Discord ili Linear kako biste Kilo uključili u timski tok rada."
+        },
+        "cloudAgent": {
+          "description": "Pokrenite sesiju Cloud Agenta za razvojni rad organizacije."
+        }
+      },
+      "status": {
+        "notEnabled": "Nije omogućeno",
+        "notUsed": "Nije korišteno"
+      },
+      "actions": {
+        "manageIntegrations": "Upravljaj integracijama",
+        "connectSourceControl": "Poveži kontrolu izvornog koda",
+        "reviewSettings": "Pregledaj postavke",
+        "enableCodeReviewer": "Omogući Code Reviewer",
+        "connectIntegration": "Poveži integraciju",
+        "startCloudAgent": "Započni s Cloud Agentom",
+        "viewCloudAgent": "Prikaži Cloud Agent",
+        "enableSecurityAgent": "Omogući sigurnosne preglede"
+      }
+    }
   },
   "integrations": {
     "title": "Integracije",

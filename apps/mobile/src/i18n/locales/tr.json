@@ -5066,7 +5066,50 @@
     },
     "topProjects": "En çok kullanılan projeler",
     "topUsers": "En çok kullanılan kullanıcılar",
-    "unattributed": "Atfedilmemiş"
+    "unattributed": "Atfedilmemiş",
+    "featureAdoption": {
+      "title": "Özellik benimseme",
+      "subtitle": "Hangi organizasyon özelliklerinin yapılandırıldığını veya kullanıldığını görün.",
+      "adoptedLabel": "özellik benimsendi",
+      "progressA11y": "Özelliklerin %{{percent}}'i benimsendi",
+      "emptyTitle": "Henüz özellik benimseme verisi yok",
+      "emptyDescription": "Benimseme durumu, organizasyon özellikleri yapılandırıldığında veya kullanıldığında görünür.",
+      "items": {
+        "sourceControl": {
+          "title": "Kaynak kontrolü",
+          "description": "Depoları ve geliştirme iş akışlarını Kilo'ya getirmek için GitHub veya GitLab'ı bağlayın."
+        },
+        "codeReviewer": {
+          "title": "Kod incelemesi",
+          "description": "Çekme isteklerinde veya birleştirme isteklerinde yapay zeka destekli incelemeler çalıştırın."
+        },
+        "securityAgent": {
+          "title": "Güvenlik incelemesi",
+          "description": "Depoları Güvenlik Bulguları ve giderme fırsatları açısından izleyin."
+        },
+        "teamIntegration": {
+          "title": "Ekip iş akışı",
+          "description": "Kilo'yu ekip iş akışınıza getirmek için Slack, Discord veya Linear'ı bağlayın."
+        },
+        "cloudAgent": {
+          "description": "Organizasyon geliştirme çalışmaları için bir Bulut Ajanı oturumu başlatın."
+        }
+      },
+      "status": {
+        "notEnabled": "Etkin değil",
+        "notUsed": "Kullanılmıyor"
+      },
+      "actions": {
+        "manageIntegrations": "Entegrasyonları yönet",
+        "connectSourceControl": "Kaynak kontrolünü bağla",
+        "reviewSettings": "Ayarları gözden geçir",
+        "enableCodeReviewer": "Kod İnceleyici'yi etkinleştir",
+        "connectIntegration": "Bir entegrasyon bağla",
+        "startCloudAgent": "Bulut Ajanı ile başla",
+        "viewCloudAgent": "Bulut Ajanı'nı görüntüle",
+        "enableSecurityAgent": "Güvenlik incelemelerini etkinleştir"
+      }
+    }
   },
   "integrations": {
     "title": "Entegrasyonlar",

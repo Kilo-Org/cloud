@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Nangungunang mga proyekto",
     "topUsers": "Nangungunang mga user",
-    "unattributed": "Hindi nakatalaga"
+    "unattributed": "Hindi nakatalaga",
+    "featureAdoption": {
+      "title": "Pag-adopt ng mga feature",
+      "subtitle": "Tingnan kung aling mga feature ng organisasyon ang naka-configure o nagamit na.",
+      "adoptedLabel": "mga na-adopt na feature",
+      "progressA11y": "{{percent}}% ng mga feature ang na-adopt",
+      "emptyTitle": "Wala pang data sa pag-adopt ng mga feature",
+      "emptyDescription": "Lalabas ang status ng pag-adopt kapag na-configure o nagamit na ang mga feature ng organisasyon.",
+      "items": {
+        "sourceControl": {
+          "title": "Kontrol ng source",
+          "description": "Kumonekta sa GitHub o GitLab upang dalhin ang mga repository at development workflow sa Kilo."
+        },
+        "codeReviewer": {
+          "title": "Pagsusuri ng code",
+          "description": "Magpatakbo ng mga review na tinutulungan ng AI sa mga pull request o merge request."
+        },
+        "securityAgent": {
+          "title": "Pagsusuri ng seguridad",
+          "description": "Subaybayan ang mga repository para sa Security Findings at mga oportunidad ng remediation."
+        },
+        "teamIntegration": {
+          "title": "Workflow ng team",
+          "description": "Kumonekta sa Slack, Discord, o Linear upang dalhin ang Kilo sa workflow ng iyong team."
+        },
+        "cloudAgent": {
+          "description": "Magsimula ng session ng Cloud Agent para sa development work ng organisasyon."
+        }
+      },
+      "status": {
+        "notEnabled": "Hindi naka-enable",
+        "notUsed": "Hindi pa nagamit"
+      },
+      "actions": {
+        "manageIntegrations": "Pamahalaan ang mga integration",
+        "connectSourceControl": "Kumonekta sa source control",
+        "reviewSettings": "Suriin ang mga setting",
+        "enableCodeReviewer": "I-enable ang Code Reviewer",
+        "connectIntegration": "Kumonekta ng isang integration",
+        "startCloudAgent": "Magsimula gamit ang Cloud Agent",
+        "viewCloudAgent": "Tingnan ang Cloud Agent",
+        "enableSecurityAgent": "Paganahin ang mga review ng seguridad"
+      }
+    }
   },
   "integrations": {
     "title": "Mga Integration",

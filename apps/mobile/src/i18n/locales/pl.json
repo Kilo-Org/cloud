@@ -5254,7 +5254,50 @@
     },
     "topProjects": "Najczęściej używane projekty",
     "topUsers": "Najaktywniejsi użytkownicy",
-    "unattributed": "Nieprzypisane"
+    "unattributed": "Nieprzypisane",
+    "featureAdoption": {
+      "title": "Wdrażanie funkcji",
+      "subtitle": "Zobacz, które funkcje organizacji są skonfigurowane lub zostały użyte.",
+      "adoptedLabel": "wdrożone funkcje",
+      "progressA11y": "{{percent}}% funkcji wdrożonych",
+      "emptyTitle": "Brak danych o wdrażaniu funkcji",
+      "emptyDescription": "Status wdrożenia pojawi się po skonfigurowaniu lub użyciu funkcji organizacji.",
+      "items": {
+        "sourceControl": {
+          "title": "Kontrola wersji",
+          "description": "Podłącz GitHub lub GitLab, aby wprowadzić repozytoria i przepływy pracy programistycznej do Kilo."
+        },
+        "codeReviewer": {
+          "title": "Przegląd kodu",
+          "description": "Uruchamiaj recenzje wspomagane przez AI w pull requestach lub merge requestach."
+        },
+        "securityAgent": {
+          "title": "Przegląd bezpieczeństwa",
+          "description": "Monitoruj repozytoria pod kątem ustaleń bezpieczeństwa i możliwości ich naprawy."
+        },
+        "teamIntegration": {
+          "title": "Przepływ pracy zespołu",
+          "description": "Podłącz Slack, Discord lub Linear, aby wprowadzić Kilo do przepływu pracy zespołu."
+        },
+        "cloudAgent": {
+          "description": "Rozpocznij sesję Agenta w chmurze na potrzeby prac programistycznych organizacji."
+        }
+      },
+      "status": {
+        "notEnabled": "Nie włączono",
+        "notUsed": "Nie używano"
+      },
+      "actions": {
+        "manageIntegrations": "Zarządzaj integracjami",
+        "connectSourceControl": "Podłącz kontrolę wersji",
+        "reviewSettings": "Sprawdź ustawienia",
+        "enableCodeReviewer": "Włącz Recenzenta kodu",
+        "connectIntegration": "Podłącz integrację",
+        "startCloudAgent": "Zacznij z Agentem w chmurze",
+        "viewCloudAgent": "Wyświetl Agenta w chmurze",
+        "enableSecurityAgent": "Włącz przeglądy bezpieczeństwa"
+      }
+    }
   },
   "integrations": {
     "title": "Integracje",

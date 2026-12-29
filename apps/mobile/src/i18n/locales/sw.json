@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Miradi inayoongoza",
     "topUsers": "Watumiaji wanaoongoza",
-    "unattributed": "Bila kuhusishwa"
+    "unattributed": "Bila kuhusishwa",
+    "featureAdoption": {
+      "title": "Kupitishwa kwa vipengele",
+      "subtitle": "Ona ni vipengele vipi vya shirika vilivyowekwa au vilivyotumika.",
+      "adoptedLabel": "vipengele vilivyopitishwa",
+      "progressA11y": "{{percent}}% ya vipengele vimepitishwa",
+      "emptyTitle": "Bado hakuna data ya kupitishwa kwa vipengele",
+      "emptyDescription": "Hali ya kupitishwa inaonekana mara tu vipengele vya shirika vikiwa vimeundwa au kutumika.",
+      "items": {
+        "sourceControl": {
+          "title": "Udhibiti wa vyanzo",
+          "description": "Unganisha GitHub au GitLab ili kuleta hazina za msimbo na mtiririko wa kazi wa uundaji katika Kilo."
+        },
+        "codeReviewer": {
+          "title": "Ukaguzi wa msimbo",
+          "description": "Endesha ukaguzi unaosaidiwa na AI kwenye maombi ya kuvuta au maombi ya kuunganisha."
+        },
+        "securityAgent": {
+          "title": "Ukaguzi wa usalama",
+          "description": "Fuatilia hazina za msimbo kwa ajili ya Matokeo ya Usalama na fursa za kurekebisha."
+        },
+        "teamIntegration": {
+          "title": "Mtiririko wa kazi wa timu",
+          "description": "Unganisha Slack, Discord, au Linear ili kuleta Kilo katika mtiririko wa kazi wa timu yako."
+        },
+        "cloudAgent": {
+          "description": "Anzisha kikao cha Cloud Agent kwa kazi za uundaji za shirika."
+        }
+      },
+      "status": {
+        "notEnabled": "Haijawezeshwa",
+        "notUsed": "Haijatumiwa"
+      },
+      "actions": {
+        "manageIntegrations": "Dhibiti miunganisho",
+        "connectSourceControl": "Unganisha udhibiti wa chanzo",
+        "reviewSettings": "Kagua mipangilio",
+        "enableCodeReviewer": "Wezesha Code Reviewer",
+        "connectIntegration": "Unganisha muunganisho",
+        "startCloudAgent": "Anza na Cloud Agent",
+        "viewCloudAgent": "Tazama Cloud Agent",
+        "enableSecurityAgent": "Wezesha mapitio ya usalama"
+      }
+    }
   },
   "integrations": {
     "title": "Miunganisho",

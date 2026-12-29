@@ -5348,7 +5348,50 @@
     },
     "topProjects": "Tionscadail is mó úsáid",
     "topUsers": "Úsáideoirí is mó úsáid",
-    "unattributed": "Neamhshannta"
+    "unattributed": "Neamhshannta",
+    "featureAdoption": {
+      "title": "Glacadh le gnéithe",
+      "subtitle": "Féach cé na gnéithe eagraíochta atá cumraithe nó a úsáideadh.",
+      "adoptedLabel": "gnéithe glactha",
+      "progressA11y": "{{percent}}% de na gnéithe glactha",
+      "emptyTitle": "Níl aon sonraí um ghlacadh gnéithe fós",
+      "emptyDescription": "Taispeántar stádas an ghlactha nuair atá gnéithe na heagraíochta cumraithe nó in úsáid.",
+      "items": {
+        "sourceControl": {
+          "title": "Rialú foinse",
+          "description": "Ceangail GitHub nó GitLab chun stórtha agus sreafaí oibre forbartha a thabhairt isteach i Kilo."
+        },
+        "codeReviewer": {
+          "title": "Athbhreithniú cóid",
+          "description": "Rith athbhreithnithe le cúnamh AI ar iarratais tarraingthe nó ar iarratais cumaisc."
+        },
+        "securityAgent": {
+          "title": "Athbhreithniú slándála",
+          "description": "Déan monatóireacht ar stórtha le haghaidh Aimsithe Slándála agus deiseanna leasaithe."
+        },
+        "teamIntegration": {
+          "title": "Sreabhadh oibre foirne",
+          "description": "Ceangail Slack, Discord, nó Linear chun Kilo a thabhairt isteach i sreabhadh oibre do fhoirne."
+        },
+        "cloudAgent": {
+          "description": "Tosaigh seisiún Gníomhaire Scamall le haghaidh obair fhorbartha na heagraíochta."
+        }
+      },
+      "status": {
+        "notEnabled": "Níl sé cumasaithe",
+        "notUsed": "Níl sé in úsáid"
+      },
+      "actions": {
+        "manageIntegrations": "Bainistigh comhtháthuithe",
+        "connectSourceControl": "Ceangail rialú foinse",
+        "reviewSettings": "Athbhreithnigh socruithe",
+        "enableCodeReviewer": "Cumasaigh Athbhreithneoir Cóid",
+        "connectIntegration": "Ceangail comhtháthú",
+        "startCloudAgent": "Tosaigh le Gníomhaire Scamall",
+        "viewCloudAgent": "Féach ar Ghníomhaire Scamall",
+        "enableSecurityAgent": "Cumasaigh athbhreithnithe slándála"
+      }
+    }
   },
   "integrations": {
     "title": "Comhtháthuithe",

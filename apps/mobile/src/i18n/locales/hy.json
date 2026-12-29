@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Առաջատար նախագծեր",
     "topUsers": "Առաջատար օգտատերեր",
-    "unattributed": "Չվերագրված"
+    "unattributed": "Չվերագրված",
+    "featureAdoption": {
+      "title": "Գործառույթների ընդունում",
+      "subtitle": "Տեսեք, թե կազմակերպության որ գործառույթներն են կարգավորված կամ օգտագործվել։",
+      "adoptedLabel": "ընդունված գործառույթներ",
+      "progressA11y": "Գործառույթների {{percent}}%-ը ընդունված է",
+      "emptyTitle": "Դեռ գործառույթների ընդունման տվյալներ չկան",
+      "emptyDescription": "Կիրառման կարգավիճակը հայտնվում է, երբ կազմակերպության գործառույթները կարգավորվեն կամ օգտագործվեն։",
+      "items": {
+        "sourceControl": {
+          "title": "Աղբյուրի վերահսկում",
+          "description": "Միացրեք GitHub-ը կամ GitLab-ը՝ պահոցները և մշակման աշխատանքային հոսքերը Kilo բերելու համար։"
+        },
+        "codeReviewer": {
+          "title": "Կոդի վերանայում",
+          "description": "Աշխատեցրեք AI-ի աջակցությամբ վերանայումներ pull request-ների կամ merge request-ների վրա։"
+        },
+        "securityAgent": {
+          "title": "Անվտանգության վերանայում",
+          "description": "Հետևեք պահոցներին՝ անվտանգության հայտնաբերումների և վերացման հնարավորությունների համար։"
+        },
+        "teamIntegration": {
+          "title": "Թիմի աշխատահոսք",
+          "description": "Միացրեք Slack-ը, Discord-ը կամ Linear-ը՝ Kilo-ն ձեր թիմի աշխատանքային հոսքում ներառելու համար։"
+        },
+        "cloudAgent": {
+          "description": "Կազմակերպության մշակման աշխատանքի համար սկսեք Cloud Agent սեսիա։"
+        }
+      },
+      "status": {
+        "notEnabled": "Միացված չէ",
+        "notUsed": "Չի օգտագործվել"
+      },
+      "actions": {
+        "manageIntegrations": "Կառավարել ինտեգրումները",
+        "connectSourceControl": "Միացնել կոդի կառավարումը",
+        "reviewSettings": "Վերանայել կարգավորումները",
+        "enableCodeReviewer": "Միացնել կոդի վերանայողը",
+        "connectIntegration": "Միացնել ինտեգրում",
+        "startCloudAgent": "Սկսել Cloud Agent-ով",
+        "viewCloudAgent": "Դիտել Cloud Agent-ը",
+        "enableSecurityAgent": "Միացնել անվտանգության վերանայումները"
+      }
+    }
   },
   "integrations": {
     "title": "Ինտեգրումներ",

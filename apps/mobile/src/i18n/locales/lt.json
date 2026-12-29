@@ -5254,7 +5254,50 @@
     },
     "topProjects": "Populiariausi projektai",
     "topUsers": "Aktyviausi naudotojai",
-    "unattributed": "Nepriskirta"
+    "unattributed": "Nepriskirta",
+    "featureAdoption": {
+      "title": "Funkcijų įsisavinimas",
+      "subtitle": "Peržiūrėkite, kurios organizacijos funkcijos yra sukonfigūruotos arba buvo naudojamos.",
+      "adoptedLabel": "įsisavintos funkcijos",
+      "progressA11y": "{{percent}}% funkcijų įsisavinta",
+      "emptyTitle": "Funkcijų įsisavinimo duomenų dar nėra",
+      "emptyDescription": "Funkcijų naudojimo būsena rodoma, kai organizacijos funkcijos sukonfigūruotos arba naudojamos.",
+      "items": {
+        "sourceControl": {
+          "title": "Šaltinio kodo valdymas",
+          "description": "Prijunkite GitHub arba GitLab, kad į Kilo būtų įtrauktos saugyklos ir kūrimo darbo eigos."
+        },
+        "codeReviewer": {
+          "title": "Kodo peržiūra",
+          "description": "Atlikite AI palaikomas peržiūras pull request arba merge request užklausoms."
+        },
+        "securityAgent": {
+          "title": "Saugumo peržiūra",
+          "description": "Stebėkite saugyklas, kad aptiktumėte saugos radinius ir šalinimo galimybes."
+        },
+        "teamIntegration": {
+          "title": "Komandos darbo eiga",
+          "description": "Prijunkite Slack, Discord arba Linear, kad Kilo būtų įtraukta į jūsų komandos darbo eigą."
+        },
+        "cloudAgent": {
+          "description": "Pradėkite Cloud Agent sesiją organizacijos kūrimo darbams."
+        }
+      },
+      "status": {
+        "notEnabled": "Neįjungta",
+        "notUsed": "Nenaudojama"
+      },
+      "actions": {
+        "manageIntegrations": "Tvarkyti integracijas",
+        "connectSourceControl": "Prijungti šaltinio valdymą",
+        "reviewSettings": "Peržiūrėti nustatymus",
+        "enableCodeReviewer": "Įjungti kodo peržiūrą",
+        "connectIntegration": "Prijungti integraciją",
+        "startCloudAgent": "Pradėti naudojant Cloud Agent",
+        "viewCloudAgent": "Peržiūrėti Cloud Agent",
+        "enableSecurityAgent": "Įgalinti saugos peržiūras"
+      }
+    }
   },
   "integrations": {
     "title": "Integracijos",

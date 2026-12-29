@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Най-използвани проекти",
     "topUsers": "Най-активни потребители",
-    "unattributed": "Невъзложени"
+    "unattributed": "Невъзложени",
+    "featureAdoption": {
+      "title": "Възприемане на функции",
+      "subtitle": "Вижте кои функции на организацията са конфигурирани или са били използвани.",
+      "adoptedLabel": "възприети функции",
+      "progressA11y": "{{percent}}% от функциите са възприети",
+      "emptyTitle": "Все още няма данни за възприемането на функции",
+      "emptyDescription": "Състоянието на възприемане се появява, след като функциите на организацията са конфигурирани или използвани.",
+      "items": {
+        "sourceControl": {
+          "title": "Контрол на версиите",
+          "description": "Свържете GitHub или GitLab, за да добавите хранилища и работни потоци за разработка в Kilo."
+        },
+        "codeReviewer": {
+          "title": "Преглед на код",
+          "description": "Извършвайте прегледи с помощта на AI върху pull заявки или merge заявки."
+        },
+        "securityAgent": {
+          "title": "Преглед на сигурността",
+          "description": "Наблюдавайте хранилищата за Security Findings и възможности за отстраняване."
+        },
+        "teamIntegration": {
+          "title": "Работен поток на екипа",
+          "description": "Свържете Slack, Discord или Linear, за да включите Kilo в работния поток на екипа си."
+        },
+        "cloudAgent": {
+          "description": "Стартирайте сесия на Cloud Agent за развойна работа на организацията."
+        }
+      },
+      "status": {
+        "notEnabled": "Не е включено",
+        "notUsed": "Не се използва"
+      },
+      "actions": {
+        "manageIntegrations": "Управление на интеграции",
+        "connectSourceControl": "Свързване на контрол на версиите",
+        "reviewSettings": "Преглед на настройките",
+        "enableCodeReviewer": "Включване на Code Reviewer",
+        "connectIntegration": "Свързване на интеграция",
+        "startCloudAgent": "Стартиране с Cloud Agent",
+        "viewCloudAgent": "Преглед на Cloud Agent",
+        "enableSecurityAgent": "Активиране на прегледи за сигурност"
+      }
+    }
   },
   "integrations": {
     "title": "Интеграции",

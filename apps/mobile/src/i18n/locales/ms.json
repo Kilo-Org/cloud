@@ -4980,7 +4980,50 @@
     },
     "topProjects": "Projek teratas",
     "topUsers": "Pengguna teratas",
-    "unattributed": "Tidak dikaitkan"
+    "unattributed": "Tidak dikaitkan",
+    "featureAdoption": {
+      "title": "Penerimaan ciri",
+      "subtitle": "Lihat ciri organisasi yang telah dikonfigurasikan atau digunakan.",
+      "adoptedLabel": "ciri diterima pakai",
+      "progressA11y": "{{percent}}% ciri diterima pakai",
+      "emptyTitle": "Tiada data penerimaan ciri lagi",
+      "emptyDescription": "Status penggunaan akan dipaparkan setelah ciri organisasi dikonfigurasi atau digunakan.",
+      "items": {
+        "sourceControl": {
+          "title": "Kawalan sumber",
+          "description": "Sambungkan GitHub atau GitLab untuk membawa repositori dan aliran kerja pembangunan ke dalam Kilo."
+        },
+        "codeReviewer": {
+          "title": "Semakan kod",
+          "description": "Jalankan semakan dibantu AI pada permintaan tarik atau permintaan cantum."
+        },
+        "securityAgent": {
+          "title": "Semakan keselamatan",
+          "description": "Pantau repositori untuk Penemuan Keselamatan dan peluang pembaikan."
+        },
+        "teamIntegration": {
+          "title": "Aliran kerja pasukan",
+          "description": "Sambungkan Slack, Discord atau Linear untuk membawa Kilo ke dalam aliran kerja pasukan anda."
+        },
+        "cloudAgent": {
+          "description": "Mulakan sesi Cloud Agent untuk kerja pembangunan organisasi."
+        }
+      },
+      "status": {
+        "notEnabled": "Tidak diaktifkan",
+        "notUsed": "Tidak digunakan"
+      },
+      "actions": {
+        "manageIntegrations": "Urus integrasi",
+        "connectSourceControl": "Sambungkan kawalan sumber",
+        "reviewSettings": "Semak tetapan",
+        "enableCodeReviewer": "Aktifkan Code Reviewer",
+        "connectIntegration": "Sambungkan integrasi",
+        "startCloudAgent": "Mulakan dengan Cloud Agent",
+        "viewCloudAgent": "Lihat Cloud Agent",
+        "enableSecurityAgent": "Dayakan semakan keselamatan"
+      }
+    }
   },
   "integrations": {
     "title": "Integrasi",

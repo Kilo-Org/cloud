@@ -5066,7 +5066,50 @@
     },
     "topProjects": "শীর্ষ প্রকল্প",
     "topUsers": "শীর্ষ ব্যবহারকারী",
-    "unattributed": "অনির্ধারিত"
+    "unattributed": "অনির্ধারিত",
+    "featureAdoption": {
+      "title": "ফিচার গ্রহণ",
+      "subtitle": "কোন সংস্থার ফিচারগুলো কনফিগার করা হয়েছে বা ব্যবহার করা হয়েছে তা দেখুন।",
+      "adoptedLabel": "ফিচার গৃহীত",
+      "progressA11y": "{{percent}}% ফিচার গৃহীত",
+      "emptyTitle": "এখনও কোনো ফিচার গ্রহণের ডেটা নেই",
+      "emptyDescription": "সংস্থার ফিচার কনফিগার বা ব্যবহার করা হলে গ্রহণের অবস্থা দেখা যাবে।",
+      "items": {
+        "sourceControl": {
+          "title": "সোর্স কন্ট্রোল",
+          "description": "রিপোজিটরি ও ডেভেলপমেন্ট ওয়ার্কফ্লো Kilo-তে আনতে GitHub বা GitLab সংযুক্ত করুন।"
+        },
+        "codeReviewer": {
+          "title": "কোড রিভিউ",
+          "description": "পুল রিকোয়েস্ট বা মার্জ রিকোয়েস্টে AI সহায়িত রিভিউ চালান।"
+        },
+        "securityAgent": {
+          "title": "নিরাপত্তা পর্যালোচনা",
+          "description": "Security Findings ও প্রতিকারের সুযোগের জন্য রিপোজিটরিগুলো মনিটর করুন।"
+        },
+        "teamIntegration": {
+          "title": "টিম ওয়ার্কফ্লো",
+          "description": "Kilo-কে আপনার টিম ওয়ার্কফ্লোতে আনতে Slack, Discord বা Linear সংযুক্ত করুন।"
+        },
+        "cloudAgent": {
+          "description": "সংস্থার ডেভেলপমেন্ট কাজের জন্য একটি Cloud Agent সেশন শুরু করুন।"
+        }
+      },
+      "status": {
+        "notEnabled": "সক্রিয় নয়",
+        "notUsed": "ব্যবহার করা হয়নি"
+      },
+      "actions": {
+        "manageIntegrations": "ইন্টিগ্রেশন পরিচালনা করুন",
+        "connectSourceControl": "সোর্স কন্ট্রোল সংযুক্ত করুন",
+        "reviewSettings": "সেটিংস পর্যালোচনা করুন",
+        "enableCodeReviewer": "Code Reviewer সক্রিয় করুন",
+        "connectIntegration": "একটি ইন্টিগ্রেশন সংযুক্ত করুন",
+        "startCloudAgent": "Cloud Agent দিয়ে শুরু করুন",
+        "viewCloudAgent": "Cloud Agent দেখুন",
+        "enableSecurityAgent": "নিরাপত্তা পর্যালোচনা সক্রিয় করুন"
+      }
+    }
   },
   "integrations": {
     "title": "ইন্টিগ্রেশন",

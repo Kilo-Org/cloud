@@ -4983,7 +4983,50 @@
     },
     "topProjects": "ໂປຣເຈັກທີ່ໃຊ້ຫຼາຍສຸດ",
     "topUsers": "ຜູ້ໃຊ້ທີ່ນຳໃຊ້ຫຼາຍສຸດ",
-    "unattributed": "ບໍ່ໄດ້ລະບຸ"
+    "unattributed": "ບໍ່ໄດ້ລະບຸ",
+    "featureAdoption": {
+      "title": "ການຮັບເອົາຄຸນສົມບັດ",
+      "subtitle": "ເບິ່ງວ່າຄຸນສົມບັດຂອງອົງກອນໃດຖືກຕັ້ງຄ່າ ຫຼື ຖືກນຳໃຊ້ແລ້ວ.",
+      "adoptedLabel": "ຄຸນສົມບັດທີ່ຮັບເອົາ",
+      "progressA11y": "{{percent}}% ຂອງຄຸນສົມບັດທີ່ຮັບເອົາ",
+      "emptyTitle": "ຍັງບໍ່ມີຂໍ້ມູນການຮັບເອົາຄຸນສົມບັດ",
+      "emptyDescription": "ສະຖານະການຮັບເອົາຈະປາກົດເມື່ອຄຸນສົມບັດຂອງອົງກອນຖືກຕັ້ງຄ່າ ຫຼື ຖືກນຳໃຊ້.",
+      "items": {
+        "sourceControl": {
+          "title": "ການຄວບຄຸມແຫຼ່ງຂໍ້ມູນ",
+          "description": "ເຊື່ອມຕໍ່ GitHub ຫຼື GitLab ເພື່ອນຳເອົາບ່ອນເກັບໂຄດ ແລະ ຂະບວນການເຮັດວຽກການພັດທະນາເຂົ້າມາໃນ Kilo."
+        },
+        "codeReviewer": {
+          "title": "ການກວດສອບໂຄດ",
+          "description": "ດຳເນີນການກວດສອບທີ່ຊ່ວຍໂດຍ AI ສຳລັບ pull request ຫຼື merge request."
+        },
+        "securityAgent": {
+          "title": "ການກວດສອບຄວາມປອດໄພ",
+          "description": "ຕິດຕາມບ່ອນເກັບໂຄດເພື່ອຊອກຫາ Security Findings ແລະ ໂອກາດໃນການແກ້ໄຂ."
+        },
+        "teamIntegration": {
+          "title": "ຂະບວນວຽກຂອງທີມ",
+          "description": "ເຊື່ອມຕໍ່ Slack, Discord ຫຼື Linear ເພື່ອນຳ Kilo ເຂົ້າສູ່ຂະບວນການເຮັດວຽກຂອງທີມທ່ານ."
+        },
+        "cloudAgent": {
+          "description": "ເລີ່ມເຊສຊັນ Cloud Agent ສຳລັບວຽກການພັດທະນາຂອງອົງກອນ."
+        }
+      },
+      "status": {
+        "notEnabled": "ບໍ່ໄດ້ເປີດໃຊ້",
+        "notUsed": "ບໍ່ໄດ້ນຳໃຊ້"
+      },
+      "actions": {
+        "manageIntegrations": "ຈັດການການເຊື່ອມຕໍ່",
+        "connectSourceControl": "ເຊື່ອມຕໍ່ການຄວບຄຸມແຫຼ່ງຂໍ້ມູນ",
+        "reviewSettings": "ກວດສອບການຕັ້ງຄ່າ",
+        "enableCodeReviewer": "ເປີດໃຊ້ Code Reviewer",
+        "connectIntegration": "ເຊື່ອມຕໍ່ການເຊື່ອມໂຍງ",
+        "startCloudAgent": "ເລີ່ມດ້ວຍ Cloud Agent",
+        "viewCloudAgent": "ເບິ່ງ Cloud Agent",
+        "enableSecurityAgent": "ເປີດໃຊ້ງານການກວດສອບຄວາມປອດໄພ"
+      }
+    }
   },
   "integrations": {
     "title": "ການເຊື່ອມໂຍງ",

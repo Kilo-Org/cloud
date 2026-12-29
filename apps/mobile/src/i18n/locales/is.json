@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Mest notuðu verkefni",
     "topUsers": "Mest notuðu notendur",
-    "unattributed": "Óúthlutað"
+    "unattributed": "Óúthlutað",
+    "featureAdoption": {
+      "title": "Innleiðing eiginleika",
+      "subtitle": "Sjá hvaða eiginleikar fyrirtækis eru stilltir eða hafa verið notaðir.",
+      "adoptedLabel": "eiginleikar innleiddir",
+      "progressA11y": "{{percent}}% eiginleika innleiddir",
+      "emptyTitle": "Engin gögn um innleiðingu eiginleika enn",
+      "emptyDescription": "Staða innleiðingar birtist þegar eiginleikar fyrirtækis eru stilltir eða notaðir.",
+      "items": {
+        "sourceControl": {
+          "title": "Útgáfustýring",
+          "description": "Tengdu GitHub eða GitLab til að færa geymslur og þróunarflæði inn í Kilo."
+        },
+        "codeReviewer": {
+          "title": "Kóðaskoðun",
+          "description": "Keyrðu gervigreindarstuddar yfirferðir á pull-beiðnum eða merge-beiðnum."
+        },
+        "securityAgent": {
+          "title": "Öryggisskoðun",
+          "description": "Fylgstu með geymslum fyrir öryggisatriði og úrbótatækifæri."
+        },
+        "teamIntegration": {
+          "title": "Vinnuflæði teymis",
+          "description": "Tengdu Slack, Discord eða Linear til að færa Kilo inn í vinnuflæði teymisins."
+        },
+        "cloudAgent": {
+          "description": "Byrjaðu lotu í Skýjaagenti fyrir þróunarverk fyrirtækis."
+        }
+      },
+      "status": {
+        "notEnabled": "Ekki virkt",
+        "notUsed": "Ekki notað"
+      },
+      "actions": {
+        "manageIntegrations": "Stjórna samþættingum",
+        "connectSourceControl": "Tengja útgáfustýringu",
+        "reviewSettings": "Yfirfara stillingar",
+        "enableCodeReviewer": "Virkja Kóðarýni",
+        "connectIntegration": "Tengja samþættingu",
+        "startCloudAgent": "Byrja með Skýjaagenti",
+        "viewCloudAgent": "Skoða Skýjaagent",
+        "enableSecurityAgent": "Virkja öryggisrýni"
+      }
+    }
   },
   "integrations": {
     "title": "Samþættingar",

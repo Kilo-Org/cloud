@@ -5160,7 +5160,50 @@
     },
     "topProjects": "Proiecte principale",
     "topUsers": "Utilizatori principali",
-    "unattributed": "Neatribuit"
+    "unattributed": "Neatribuit",
+    "featureAdoption": {
+      "title": "Adoptarea funcțiilor",
+      "subtitle": "Vezi ce funcții ale organizației sunt configurate sau au fost folosite.",
+      "adoptedLabel": "funcții adoptate",
+      "progressA11y": "{{percent}}% din funcții adoptate",
+      "emptyTitle": "Încă nu există date despre adoptarea funcțiilor",
+      "emptyDescription": "Starea de adoptare apare odată ce funcțiile organizației sunt configurate sau utilizate.",
+      "items": {
+        "sourceControl": {
+          "title": "Control sursă",
+          "description": "Conectează GitHub sau GitLab pentru a aduce repository-urile și fluxurile de lucru de dezvoltare în Kilo."
+        },
+        "codeReviewer": {
+          "title": "Revizuire cod",
+          "description": "Rulează revizuiri asistate de AI pentru pull request-uri sau merge request-uri."
+        },
+        "securityAgent": {
+          "title": "Revizuire securitate",
+          "description": "Monitorizează repository-urile pentru Security Findings și oportunități de remediere."
+        },
+        "teamIntegration": {
+          "title": "Flux de lucru al echipei",
+          "description": "Conectează Slack, Discord sau Linear pentru a aduce Kilo în fluxul de lucru al echipei."
+        },
+        "cloudAgent": {
+          "description": "Pornește o sesiune Cloud Agent pentru activitatea de dezvoltare a organizației."
+        }
+      },
+      "status": {
+        "notEnabled": "Neactivat",
+        "notUsed": "Neutilizat"
+      },
+      "actions": {
+        "manageIntegrations": "Gestionează integrările",
+        "connectSourceControl": "Conectează controlul versiunilor",
+        "reviewSettings": "Verifică setările",
+        "enableCodeReviewer": "Activează Code Reviewer",
+        "connectIntegration": "Conectează o integrare",
+        "startCloudAgent": "Începe cu Cloud Agent",
+        "viewCloudAgent": "Vezi Cloud Agent",
+        "enableSecurityAgent": "Activează recenziile de securitate"
+      }
+    }
   },
   "integrations": {
     "title": "Integrări",

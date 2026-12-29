@@ -34,6 +34,7 @@ const organizationList = vi.hoisted(() => ({
     organizationId: string;
     organizationName?: string;
     role: string;
+    plan?: 'teams' | 'enterprise';
     inheritedChildren?: {
       organizationId: string;
       organizationName: string;
@@ -126,6 +127,9 @@ vi.mock('@/components/organization/organization-boundary', () => ({
 vi.mock('@/components/detail-screen', () => ({ DetailScreenScrollView: 'DetailScreenScrollView' }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: () => null }));
 vi.mock('@/components/usage/usage-content', () => ({ UsageContent: 'UsageContent' }));
+vi.mock('@/components/usage/feature-adoption-section', () => ({
+  OrgFeatureAdoptionSection: 'OrgFeatureAdoptionSection',
+}));
 vi.mock('react-native', () => ({ View: 'View' }));
 
 async function renderRoute() {
@@ -195,19 +199,23 @@ describe('organization usage route deep-linked organization', () => {
 });
 
 describe('usage routes foreground refresh', () => {
-  const KEYS = [[['usageAnalytics', 'getDashboard']], [['computeBilling', 'charges']]];
+  const PERSONAL_KEYS = [[['usageAnalytics', 'getDashboard']], [['computeBilling', 'charges']]];
+  const ORGANIZATION_KEYS = [
+    ...PERSONAL_KEYS,
+    [['organizations', 'usageDetails', 'getFeatureAdoption']],
+  ];
 
   it('refreshes compute charges in the personal usage route', async () => {
     const ui = await renderWithProviders(createElement(UsageRoute));
 
-    expect(useRouteForegroundRefresh).toHaveBeenCalledWith(KEYS);
+    expect(useRouteForegroundRefresh).toHaveBeenCalledWith(PERSONAL_KEYS);
     ui.unmount();
   });
 
-  it('refreshes compute charges in the organization usage route', async () => {
+  it('refreshes compute charges and feature adoption in the organization usage route', async () => {
     const ui = await renderRoute();
 
-    expect(useRouteForegroundRefresh).toHaveBeenCalledWith(KEYS);
+    expect(useRouteForegroundRefresh).toHaveBeenCalledWith(ORGANIZATION_KEYS);
     ui.unmount();
   });
 });
@@ -222,13 +230,14 @@ function hosts(renderer: Rendered, type: string) {
   return renderer.root.findAll(node => Object.is(node.type, type));
 }
 
-function setParentOrganization(role: string) {
+function setParentOrganization(role: string, plan: 'teams' | 'enterprise' = 'teams') {
   account.organizationId = 'org-1';
   organizationList.entries = [
     {
       organizationId: 'org-1',
       organizationName: 'Acme',
       role,
+      plan,
       inheritedChildren: [
         { organizationId: 'org-child', organizationName: 'Acme Child', role: 'owner' },
       ],
@@ -331,6 +340,49 @@ describe('OrganizationUsageScreen scope behavior', () => {
       organizationId: 'org-1',
       orgWide: false,
     });
+    ui.unmount();
+  });
+
+  it('shows feature adoption only for enterprise organization scopes', async () => {
+    setParentOrganization('owner', 'enterprise');
+    const ui = await renderWithProviders(createElement(OrganizationUsageScreen));
+
+    expect(host(ui.renderer, 'OrgFeatureAdoptionSection').props.organizationId).toBe('org-1');
+
+    act(() => {
+      (host(ui.renderer, 'UsageScopePicker').props.onChange as (value: string) => void)(
+        'org-child'
+      );
+    });
+    expect(host(ui.renderer, 'OrgFeatureAdoptionSection').props.organizationId).toBe('org-child');
+
+    act(() => {
+      (host(ui.renderer, 'UsageScopePicker').props.onChange as (value: string) => void)('all-orgs');
+    });
+    expect(hosts(ui.renderer, 'OrgFeatureAdoptionSection')).toHaveLength(0);
+
+    act(() => {
+      (host(ui.renderer, 'UsageScopePicker').props.onChange as (value: string) => void)('self');
+    });
+    expect(host(ui.renderer, 'OrgFeatureAdoptionSection').props.organizationId).toBe('org-1');
+    ui.unmount();
+
+    setParentOrganization('owner', 'teams');
+    const teams = await renderWithProviders(createElement(OrganizationUsageScreen));
+    expect(hosts(teams.renderer, 'OrgFeatureAdoptionSection')).toHaveLength(0);
+    teams.unmount();
+  });
+
+  it('hides feature adoption for an inherited child of a teams parent', async () => {
+    setParentOrganization('owner', 'teams');
+    const ui = await renderWithProviders(createElement(OrganizationUsageScreen));
+
+    act(() => {
+      (host(ui.renderer, 'UsageScopePicker').props.onChange as (value: string) => void)(
+        'org-child'
+      );
+    });
+    expect(hosts(ui.renderer, 'OrgFeatureAdoptionSection')).toHaveLength(0);
     ui.unmount();
   });
 });

@@ -5348,7 +5348,50 @@
     },
     "topProjects": "Il-proġetti l-aktar użati",
     "topUsers": "L-utenti l-aktar attivi",
-    "unattributed": "Mhux attribwit"
+    "unattributed": "Mhux attribwit",
+    "featureAdoption": {
+      "title": "Adozzjoni tal-funzjonijiet",
+      "subtitle": "Ara liema funzjonijiet tal-organizzazzjoni huma konfigurati jew intużaw.",
+      "adoptedLabel": "funzjonijiet adottati",
+      "progressA11y": "{{percent}}% tal-funzjonijiet adottati",
+      "emptyTitle": "Għad m'hemm l-ebda data dwar l-adozzjoni tal-funzjonijiet",
+      "emptyDescription": "L-istat tal-adozzjoni jidher ladarba l-funzjonijiet tal-organizzazzjoni jiġu kkonfigurati jew użati.",
+      "items": {
+        "sourceControl": {
+          "title": "Kontroll tas-sors",
+          "description": "Qabbad GitHub jew GitLab biex iġġib ir-repożitorji u l-flussi tax-xogħol tal-iżvilupp f'Kilo."
+        },
+        "codeReviewer": {
+          "title": "Reviżjoni tal-kodiċi",
+          "description": "Mexxi reviżjonijiet assistiti mill-IA fuq talbiet pull jew talbiet merge."
+        },
+        "securityAgent": {
+          "title": "Reviżjoni tas-sigurtà",
+          "description": "Monitorja r-repożitorji għal Sejbiet tas-Sigurtà u opportunitajiet ta' rimedju."
+        },
+        "teamIntegration": {
+          "title": "Fluss tax-xogħol tat-tim",
+          "description": "Qabbad Slack, Discord, jew Linear biex iġġib lil Kilo fil-fluss tax-xogħol tat-tim tiegħek."
+        },
+        "cloudAgent": {
+          "description": "Ibda sessjoni tal-Aġent tal-Cloud għal xogħol ta' żvilupp tal-organizzazzjoni."
+        }
+      },
+      "status": {
+        "notEnabled": "Mhux attivat",
+        "notUsed": "Mhux użat"
+      },
+      "actions": {
+        "manageIntegrations": "Immaniġġja l-integrazzjonijiet",
+        "connectSourceControl": "Qabbad il-kontroll tas-sors",
+        "reviewSettings": "Irrevedi l-issettjar",
+        "enableCodeReviewer": "Attiva Reviżur tal-Kodiċi",
+        "connectIntegration": "Qabbad integrazzjoni",
+        "startCloudAgent": "Ibda bl-Aġent tal-Cloud",
+        "viewCloudAgent": "Ara l-Aġent tal-Cloud",
+        "enableSecurityAgent": "Attiva reviżjonijiet tas-sigurtà"
+      }
+    }
   },
   "integrations": {
     "title": "Integrazzjonijiet",

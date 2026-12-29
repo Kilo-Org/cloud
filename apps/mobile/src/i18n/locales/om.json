@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Pirojektoota olaanoo",
     "topUsers": "Fayyadamtoota olaanoo",
-    "unattributed": "Kan hin ramadamne"
+    "unattributed": "Kan hin ramadamne",
+    "featureAdoption": {
+      "title": "Fudhatama amalootaa",
+      "subtitle": "Amaloota dhaabbataa kam qindeeffaman yookaan itti fayyadaman ilaali.",
+      "adoptedLabel": "amaloota fudhataman",
+      "progressA11y": "{{percent}}% amaloota fudhataman",
+      "emptyTitle": "Ammaaf daataa fudhatama amalootaa hin jiru",
+      "emptyDescription": "Haalli fudhatamaa amaloota dhaabbataa yeroo qindeeffaman yookaan itti fayyadamaniin mul'ata.",
+      "items": {
+        "sourceControl": {
+          "title": "To'annoo madda",
+          "description": "GitHub yookaan GitLab walitti qabi, kuusaa fi adeemsa misoomaa Kilo keessatti fiduuf."
+        },
+        "codeReviewer": {
+          "title": "Gamaggama koodii",
+          "description": "Gaaffiiwwan harkisaa yookaan gaaffiiwwan walitti makaa irratti gamaggama AI'n gargaarame raawwadhu."
+        },
+        "securityAgent": {
+          "title": "Gamaggama nageenyaa",
+          "description": "Kuusaa odeeffannoo argamoota nageenyaa fi carraa sirreeffamaaf hordofi."
+        },
+        "teamIntegration": {
+          "title": "Adeemsa hojii garee",
+          "description": "Slack, Discord, yookaan Linear walitti qabi, Kilo adeemsa hojii garee kee keessatti fiduuf."
+        },
+        "cloudAgent": {
+          "description": "Hojii misoomaa dhaabbataaf seeshinii Eegduu Duumessaa jalqabi."
+        }
+      },
+      "status": {
+        "notEnabled": "Hin dandeessifamne",
+        "notUsed": "Hin fayyadamne"
+      },
+      "actions": {
+        "manageIntegrations": "Walitti makamuu bulchi",
+        "connectSourceControl": "To'annaa madda walitti qabi",
+        "reviewSettings": "Qindeeffannaa gamaggadhu",
+        "enableCodeReviewer": "Gamaggata Koodii dandeessisi",
+        "connectIntegration": "Walitti makamuu walitti qabi",
+        "startCloudAgent": "Eegduu Duumessaatiin jalqabi",
+        "viewCloudAgent": "Eegduu Duumessaa ilaali",
+        "enableSecurityAgent": "Gamaggama nageenyaa dandeessisi"
+      }
+    }
   },
   "integrations": {
     "title": "Walitti hidhamiinsota",

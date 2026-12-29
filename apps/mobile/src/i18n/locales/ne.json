@@ -5066,7 +5066,50 @@
     },
     "topProjects": "शीर्ष परियोजनाहरू",
     "topUsers": "शीर्ष प्रयोगकर्ताहरू",
-    "unattributed": "नतोकिएको"
+    "unattributed": "नतोकिएको",
+    "featureAdoption": {
+      "title": "सुविधा अपनाउने",
+      "subtitle": "कुन संगठनका सुविधाहरू कन्फिगर गरिएका छन् वा प्रयोग भइसकेका छन् हेर्नुहोस्।",
+      "adoptedLabel": "सुविधाहरू अपनाइएका",
+      "progressA11y": "सुविधाहरूमध्ये {{percent}}% अपनाइएका",
+      "emptyTitle": "अहिलेसम्म सुविधा अपनाउने डेटा छैन",
+      "emptyDescription": "संगठनका सुविधाहरू कन्फिगर गरिएपछि वा प्रयोग गरिएपछि अवलम्बन स्थिति देखिन्छ।",
+      "items": {
+        "sourceControl": {
+          "title": "स्रोत नियन्त्रण",
+          "description": "Kilo मा रिपोजिटरीहरू र विकास कार्यप्रवाहहरू ल्याउन GitHub वा GitLab जोड्नुहोस्।"
+        },
+        "codeReviewer": {
+          "title": "कोड समीक्षा",
+          "description": "पुल अनुरोधहरू वा मर्ज अनुरोधहरूमा AI सहायतायुक्त समीक्षाहरू चलाउनुहोस्।"
+        },
+        "securityAgent": {
+          "title": "सुरक्षा समीक्षा",
+          "description": "सुरक्षा निष्कर्षहरू र समाधानका अवसरहरूका लागि रिपोजिटरीहरूको निगरानी गर्नुहोस्।"
+        },
+        "teamIntegration": {
+          "title": "टोली कार्यप्रवाह",
+          "description": "Kilo लाई तपाईंको टिम कार्यप्रवाहमा ल्याउन Slack, Discord, वा Linear जोड्नुहोस्।"
+        },
+        "cloudAgent": {
+          "description": "संगठनको विकास कार्यका लागि Cloud Agent सत्र सुरु गर्नुहोस्।"
+        }
+      },
+      "status": {
+        "notEnabled": "सक्षम गरिएको छैन",
+        "notUsed": "प्रयोग गरिएको छैन"
+      },
+      "actions": {
+        "manageIntegrations": "एकीकरणहरू व्यवस्थापन गर्नुहोस्",
+        "connectSourceControl": "स्रोत नियन्त्रण जोड्नुहोस्",
+        "reviewSettings": "सेटिङहरू समीक्षा गर्नुहोस्",
+        "enableCodeReviewer": "Code Reviewer सक्षम गर्नुहोस्",
+        "connectIntegration": "एकीकरण जोड्नुहोस्",
+        "startCloudAgent": "Cloud Agent बाट सुरु गर्नुहोस्",
+        "viewCloudAgent": "Cloud Agent हेर्नुहोस्",
+        "enableSecurityAgent": "सुरक्षा समीक्षाहरू सक्षम गर्नुहोस्"
+      }
+    }
   },
   "integrations": {
     "title": "एकीकरणहरू",

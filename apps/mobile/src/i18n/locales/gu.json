@@ -5066,7 +5066,50 @@
     },
     "topProjects": "ટોચના પ્રોજેક્ટ્સ",
     "topUsers": "ટોચના વપરાશકર્તાઓ",
-    "unattributed": "અશ્રેય"
+    "unattributed": "અશ્રેય",
+    "featureAdoption": {
+      "title": "સુવિધા અપનાવણી",
+      "subtitle": "સંસ્થાની કઈ સુવિધાઓ કન્ફિગર કરેલી છે અથવા વપરાઈ છે તે જુઓ.",
+      "adoptedLabel": "સુવિધાઓ અપનાવાઈ",
+      "progressA11y": "સુવિધાઓમાંથી {{percent}}% અપનાવાઈ",
+      "emptyTitle": "હજી સુધી સુવિધા અપનાવણીનો કોઈ ડેટા નથી",
+      "emptyDescription": "સંસ્થાની સુવિધાઓ ગોઠવાયેલી કે વપરાયેલી હોય પછી અપનાવણ સ્થિતિ દેખાય છે.",
+      "items": {
+        "sourceControl": {
+          "title": "સ્રોત નિયંત્રણ",
+          "description": "રિપોઝિટરીઓ અને વિકાસ વર્કફ્લોને Kilo માં લાવવા માટે GitHub અથવા GitLab જોડો."
+        },
+        "codeReviewer": {
+          "title": "કોડ સમીક્ષા",
+          "description": "પુલ વિનંતીઓ અથવા મર્જ વિનંતીઓ પર AI સહાયિત સમીક્ષાઓ ચલાવો."
+        },
+        "securityAgent": {
+          "title": "સુરક્ષા સમીક્ષા",
+          "description": "સુરક્ષા તારણો અને ઉપાયની તકો માટે રિપોઝિટરીઓનું નિરીક્ષણ કરો."
+        },
+        "teamIntegration": {
+          "title": "ટીમ વર્કફ્લો",
+          "description": "Kilo ને તમારા ટીમ વર્કફ્લોમાં લાવવા માટે Slack, Discord, અથવા Linear જોડો."
+        },
+        "cloudAgent": {
+          "description": "સંસ્થાના વિકાસ કાર્ય માટે ક્લાઉડ એજન્ટ સત્ર શરૂ કરો."
+        }
+      },
+      "status": {
+        "notEnabled": "સક્ષમ નથી",
+        "notUsed": "વપરાયેલ નથી"
+      },
+      "actions": {
+        "manageIntegrations": "ઇન્ટિગ્રેશન્સ મેનેજ કરો",
+        "connectSourceControl": "સોર્સ કંટ્રોલ જોડો",
+        "reviewSettings": "સેટિંગ્સની સમીક્ષા કરો",
+        "enableCodeReviewer": "કોડ સમીક્ષક સક્ષમ કરો",
+        "connectIntegration": "ઇન્ટિગ્રેશન જોડો",
+        "startCloudAgent": "ક્લાઉડ એજન્ટ સાથે શરૂ કરો",
+        "viewCloudAgent": "ક્લાઉડ એજન્ટ જુઓ",
+        "enableSecurityAgent": "સુરક્ષા સમીક્ષાઓ સક્ષમ કરો"
+      }
+    }
   },
   "integrations": {
     "title": "ઇન્ટિગ્રેશન્સ",

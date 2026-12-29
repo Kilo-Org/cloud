@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Enimkasutatud projektid",
     "topUsers": "Enimkasutatud kasutajad",
-    "unattributed": "Omistamata"
+    "unattributed": "Omistamata",
+    "featureAdoption": {
+      "title": "Funktsioonide kasutuselevõtt",
+      "subtitle": "Vaata, millised organisatsiooni funktsioonid on seadistatud või kasutusel olnud.",
+      "adoptedLabel": "kasutusele võetud funktsioonid",
+      "progressA11y": "{{percent}}% funktsioonidest kasutusele võetud",
+      "emptyTitle": "Funktsioonide kasutuselevõtu andmeid veel pole",
+      "emptyDescription": "Kasutuselevõtu olek kuvatakse pärast organisatsiooni funktsioonide seadistamist või kasutamist.",
+      "items": {
+        "sourceControl": {
+          "title": "Versioonihaldus",
+          "description": "Ühenda GitHub või GitLab, et tuua hoidlad ja arendustöövood Kilosse."
+        },
+        "codeReviewer": {
+          "title": "Koodi ülevaatus",
+          "description": "Käivita tehisintellekti abil ülevaated tõmbetaotlustele või ühendamistaotlustele."
+        },
+        "securityAgent": {
+          "title": "Turvalisuse ülevaatus",
+          "description": "Jälgi hoidlates turvaprobleeme ja kõrvaldamisvõimalusi."
+        },
+        "teamIntegration": {
+          "title": "Meeskonna töövoog",
+          "description": "Ühenda Slack, Discord või Linear, et tuua Kilo oma meeskonna töövoogu."
+        },
+        "cloudAgent": {
+          "description": "Alusta pilveagendi sessiooni organisatsiooni arendustöö jaoks."
+        }
+      },
+      "status": {
+        "notEnabled": "Pole lubatud",
+        "notUsed": "Pole kasutatud"
+      },
+      "actions": {
+        "manageIntegrations": "Halda integratsioone",
+        "connectSourceControl": "Ühenda lähtekoodihaldus",
+        "reviewSettings": "Vaata seaded üle",
+        "enableCodeReviewer": "Luba koodiülevaataja",
+        "connectIntegration": "Ühenda integratsioon",
+        "startCloudAgent": "Alusta pilveagendiga",
+        "viewCloudAgent": "Vaata pilveagenti",
+        "enableSecurityAgent": "Luba turvaülevaated"
+      }
+    }
   },
   "integrations": {
     "title": "Integratsioonid",

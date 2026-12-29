@@ -5066,7 +5066,50 @@
     },
     "topProjects": "ტოპ პროექტები",
     "topUsers": "ტოპ მომხმარებლები",
-    "unattributed": "მიუკუთვნებელი"
+    "unattributed": "მიუკუთვნებელი",
+    "featureAdoption": {
+      "title": "ფუნქციების დანერგვა",
+      "subtitle": "ნახეთ, რომელი ორგანიზაციის ფუნქციებია კონფიგურირებული ან გამოყენებული.",
+      "adoptedLabel": "დანერგილი ფუნქციები",
+      "progressA11y": "ფუნქციების {{percent}}% დანერგილია",
+      "emptyTitle": "ფუნქციების დანერგვის მონაცემები ჯერ არ არის",
+      "emptyDescription": "დანერგვის სტატუსი გამოჩნდება მას შემდეგ, რაც ორგანიზაციის ფუნქციები კონფიგურირებული იქნება ან გამოყენებული იქნება.",
+      "items": {
+        "sourceControl": {
+          "title": "წყაროს კონტროლი",
+          "description": "დააკავშირეთ GitHub ან GitLab, რათა რეპოზიტორიები და დეველოპმენტის სამუშაო ნაკადები Kilo-ში შემოიტანოთ."
+        },
+        "codeReviewer": {
+          "title": "კოდის განხილვა",
+          "description": "გაუშვით AI-დახმარებით მიმოხილვები pull request-ებზე ან merge request-ებზე."
+        },
+        "securityAgent": {
+          "title": "უსაფრთხოების განხილვა",
+          "description": "თვალყური ადევნეთ რეპოზიტორიებს უსაფრთხოების აღმოჩენებისა და გამოსწორების შესაძლებლობებისთვის."
+        },
+        "teamIntegration": {
+          "title": "გუნდის სამუშაო პროცესი",
+          "description": "დააკავშირეთ Slack, Discord ან Linear, რათა Kilo თქვენს გუნდის სამუშაო ნაკადში შემოიტანოთ."
+        },
+        "cloudAgent": {
+          "description": "დაიწყეთ Cloud Agent-ის სესია ორგანიზაციის დეველოპმენტის სამუშაოსთვის."
+        }
+      },
+      "status": {
+        "notEnabled": "არ არის ჩართული",
+        "notUsed": "არ გამოიყენება"
+      },
+      "actions": {
+        "manageIntegrations": "ინტეგრაციების მართვა",
+        "connectSourceControl": "წყაროს კონტროლის დაკავშირება",
+        "reviewSettings": "პარამეტრების გადახედვა",
+        "enableCodeReviewer": "Code Reviewer-ის ჩართვა",
+        "connectIntegration": "ინტეგრაციის დაკავშირება",
+        "startCloudAgent": "Cloud Agent-ით დაწყება",
+        "viewCloudAgent": "Cloud Agent-ის ნახვა",
+        "enableSecurityAgent": "უსაფრთხოების მიმოხილვების ჩართვა"
+      }
+    }
   },
   "integrations": {
     "title": "ინტეგრაციები",

@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Ngā kaupapa matua",
     "topUsers": "Ngā kaiwhakamahi matua",
-    "unattributed": "Kāore i whakatauhia"
+    "unattributed": "Kāore i whakatauhia",
+    "featureAdoption": {
+      "title": "Whakaurunga āhuatanga",
+      "subtitle": "Tirohia he aha ngā āhuatanga o te whakahaere kua whirihora, kua whakamahia rānei.",
+      "adoptedLabel": "ngā āhuatanga kua whakaurua",
+      "progressA11y": "{{percent}}% o ngā āhuatanga kua whakaurua",
+      "emptyTitle": "Kāore anō he raraunga whakaurunga āhuatanga",
+      "emptyDescription": "Ka puta te tūnga whakamahi āhuatanga ina whirihorahia, ina whakamahia rānei ngā āhuatanga o te whakahaere.",
+      "items": {
+        "sourceControl": {
+          "title": "Whakahaere puna",
+          "description": "Honoa a GitHub, GitLab rānei kia kawea mai ai ngā pūranga me ngā rerenga mahi whakawhanake ki Kilo."
+        },
+        "codeReviewer": {
+          "title": "Arotake waehere",
+          "description": "Whakahaerehia ngā arotake āwhina-a-AI i ngā tono kume me ngā tono whakakotahi."
+        },
+        "securityAgent": {
+          "title": "Arotake haumaru",
+          "description": "Aroturukitia ngā pūranga mō ngā Kitenga Haumaru me ngā whai wāhi whakatika."
+        },
+        "teamIntegration": {
+          "title": "Rerenga mahi ā-kapa",
+          "description": "Honoa a Slack, Discord, Linear rānei kia kawea mai ai a Kilo ki tō rerenga mahi ā-tīma."
+        },
+        "cloudAgent": {
+          "description": "Tīmatahia he wātū Āpiha Kapua mō ngā mahi whakawhanake a te whakahaere."
+        }
+      },
+      "status": {
+        "notEnabled": "Kāore i whakahohea",
+        "notUsed": "Kāore i whakamahia"
+      },
+      "actions": {
+        "manageIntegrations": "Whakahaere i ngā whakaurunga",
+        "connectSourceControl": "Honoa te whakahaere pūtake",
+        "reviewSettings": "Arotakehia ngā tautuhinga",
+        "enableCodeReviewer": "Whakahohea te Kaitirotiro Waehere",
+        "connectIntegration": "Honoa tētahi whakaurunga",
+        "startCloudAgent": "Tīmata mā te Āpiha Kapua",
+        "viewCloudAgent": "Tirohia te Āpiha Kapua",
+        "enableSecurityAgent": "Whakahohe i ngā arotake haumarutanga"
+      }
+    }
   },
   "integrations": {
     "title": "Ngā Tūhononga",

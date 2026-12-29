@@ -5442,7 +5442,50 @@
     },
     "topProjects": "أكثر المشاريع استخدامًا",
     "topUsers": "أكثر المستخدمين استخدامًا",
-    "unattributed": "غير منسوب"
+    "unattributed": "غير منسوب",
+    "featureAdoption": {
+      "title": "اعتماد الميزات",
+      "subtitle": "اطّلع على ميزات المؤسسة التي تم إعدادها أو استخدامها.",
+      "adoptedLabel": "الميزات المعتمدة",
+      "progressA11y": "تم اعتماد {{percent}}% من الميزات",
+      "emptyTitle": "لا توجد بيانات عن اعتماد الميزات بعد",
+      "emptyDescription": "تظهر حالة التبنّي بمجرد تكوين ميزات المؤسسة أو استخدامها.",
+      "items": {
+        "sourceControl": {
+          "title": "التحكم في المصدر",
+          "description": "وصّل GitHub أو GitLab لجلب المستودعات وسير عمل التطوير إلى Kilo."
+        },
+        "codeReviewer": {
+          "title": "مراجعة الكود",
+          "description": "شغّل مراجعات بمساعدة الذكاء الاصطناعي على طلبات السحب أو طلبات الدمج."
+        },
+        "securityAgent": {
+          "title": "مراجعة الأمان",
+          "description": "راقب المستودعات بحثًا عن نتائج الأمان وفرص المعالجة."
+        },
+        "teamIntegration": {
+          "title": "سير عمل الفريق",
+          "description": "وصّل Slack أو Discord أو Linear لإدخال Kilo في سير عمل فريقك."
+        },
+        "cloudAgent": {
+          "description": "ابدأ جلسة Cloud Agent لعمل تطوير المؤسسة."
+        }
+      },
+      "status": {
+        "notEnabled": "غير مفعّل",
+        "notUsed": "غير مستخدم"
+      },
+      "actions": {
+        "manageIntegrations": "إدارة التكاملات",
+        "connectSourceControl": "توصيل التحكم بالمصدر",
+        "reviewSettings": "مراجعة الإعدادات",
+        "enableCodeReviewer": "تمكين مراجع الكود",
+        "connectIntegration": "توصيل تكامل",
+        "startCloudAgent": "البدء مع Cloud Agent",
+        "viewCloudAgent": "عرض Cloud Agent",
+        "enableSecurityAgent": "تفعيل مراجعات الأمان"
+      }
+    }
   },
   "integrations": {
     "title": "التكاملات",

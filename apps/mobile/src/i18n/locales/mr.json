@@ -5066,7 +5066,50 @@
     },
     "topProjects": "आघाडीचे प्रकल्प",
     "topUsers": "आघाडीचे वापरकर्ते",
-    "unattributed": "श्रेय न दिलेले"
+    "unattributed": "श्रेय न दिलेले",
+    "featureAdoption": {
+      "title": "वैशिष्ट्य अवलंबन",
+      "subtitle": "संस्थेची कोणती वैशिष्ट्ये कॉन्फिगर केलेली आहेत किंवा वापरली गेली आहेत ते पहा.",
+      "adoptedLabel": "वैशिष्ट्ये अवलंबली",
+      "progressA11y": "{{percent}}% वैशिष्ट्ये अवलंबली",
+      "emptyTitle": "अद्याप वैशिष्ट्य अवलंबनाचा डेटा नाही",
+      "emptyDescription": "संस्थेतील वैशिष्ट्ये कॉन्फिगर किंवा वापरली गेल्यावर वापर स्थिती दिसते.",
+      "items": {
+        "sourceControl": {
+          "title": "स्त्रोत नियंत्रण",
+          "description": "रेपॉझिटरीज आणि विकास वर्कफ्लो Kilo मध्ये आणण्यासाठी GitHub किंवा GitLab कनेक्ट करा."
+        },
+        "codeReviewer": {
+          "title": "कोड पुनरावलोकन",
+          "description": "पुल विनंत्यांवर किंवा मर्ज विनंत्यांवर AI-सहाय्यित रिव्ह्यू चालवा."
+        },
+        "securityAgent": {
+          "title": "सुरक्षा पुनरावलोकन",
+          "description": "सुरक्षा निष्कर्ष आणि निवारणाच्या संधींसाठी रेपॉझिटरीजचे निरीक्षण करा."
+        },
+        "teamIntegration": {
+          "title": "संघ कार्यप्रवाह",
+          "description": "Kilo तुमच्या टीम वर्कफ्लोमध्ये आणण्यासाठी Slack, Discord किंवा Linear कनेक्ट करा."
+        },
+        "cloudAgent": {
+          "description": "संस्थेच्या विकासाच्या कामासाठी क्लाउड एजंट सत्र सुरू करा."
+        }
+      },
+      "status": {
+        "notEnabled": "सक्षम नाही",
+        "notUsed": "वापरलेले नाही"
+      },
+      "actions": {
+        "manageIntegrations": "इंटिग्रेशन व्यवस्थापित करा",
+        "connectSourceControl": "स्रोत नियंत्रण कनेक्ट करा",
+        "reviewSettings": "सेटिंग्ज तपासा",
+        "enableCodeReviewer": "कोड रिव्ह्यूअर सक्षम करा",
+        "connectIntegration": "इंटिग्रेशन कनेक्ट करा",
+        "startCloudAgent": "क्लाउड एजंटसह सुरू करा",
+        "viewCloudAgent": "क्लाउड एजंट पहा",
+        "enableSecurityAgent": "सुरक्षा आढावे सक्षम करा"
+      }
+    }
   },
   "integrations": {
     "title": "इंटिग्रेशन्स",

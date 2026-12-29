@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Tetikasa be ampiasaina",
     "topUsers": "Mpampiasa ambony",
-    "unattributed": "Tsy voatondro"
+    "unattributed": "Tsy voatondro",
+    "featureAdoption": {
+      "title": "Fandraisana endri-javatra",
+      "subtitle": "Jereo izay endri-javatra amin'ny fikambanana voarindra na efa nampiasaina.",
+      "adoptedLabel": "endri-javatra noraisina",
+      "progressA11y": "{{percent}}% amin'ny endri-javatra noraisina",
+      "emptyTitle": "Tsy mbola misy angona momba ny fandraisana endri-javatra",
+      "emptyDescription": "Miseho ny toe-javatra fampiharana rehefa voarindra na ampiasaina ny endri-javatra ao amin'ny fikambanana.",
+      "items": {
+        "sourceControl": {
+          "title": "Fitantanana ny loharano",
+          "description": "Ampifandraiso i GitHub na GitLab mba hitondra ny fitehirizana sy ny fandehan'ny fampandrosoana ao amin'i Kilo."
+        },
+        "codeReviewer": {
+          "title": "Fandinihana ny kaody",
+          "description": "Ataovy ny fanamarinana ampian'ny AI amin'ny fangatahana fisintomana na fangatahana fampifangaroana."
+        },
+        "securityAgent": {
+          "title": "Fandinihana ny fiarovana",
+          "description": "Araho ny fitehirizana hahitana Fahitana fiarovana sy fahafahana hanitsy."
+        },
+        "teamIntegration": {
+          "title": "Fandaharam-piasan'ny ekipa",
+          "description": "Ampifandraiso i Slack, Discord, na Linear mba hitondra an'i Kilo ao amin'ny fandehan'ny asan'ny ekipanao."
+        },
+        "cloudAgent": {
+          "description": "Atombohy ny sesion'ny Solontena rahona ho an'ny asa fampandrosoana ao amin'ny fikambanana."
+        }
+      },
+      "status": {
+        "notEnabled": "Tsy alefa",
+        "notUsed": "Tsy ampiasaina"
+      },
+      "actions": {
+        "manageIntegrations": "Fitantanana ny fampifandraisana",
+        "connectSourceControl": "Ampifandraiso ny fitantanana ny loharano",
+        "reviewSettings": "Hijery ny fandrindrana",
+        "enableCodeReviewer": "Alefa ny Mpandinika kaody",
+        "connectIntegration": "Ampifandraiso ny fampifandraisana iray",
+        "startCloudAgent": "Atombohy amin'ny Solontena rahona",
+        "viewCloudAgent": "Hijery ny Solontena rahona",
+        "enableSecurityAgent": "Velomy ny fanamarinana fiarovana"
+      }
+    }
   },
   "integrations": {
     "title": "Fampifandraisana",

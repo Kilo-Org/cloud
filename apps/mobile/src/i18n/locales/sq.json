@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Projektet kryesore",
     "topUsers": "Përdoruesit kryesorë",
-    "unattributed": "Pa atribuim"
+    "unattributed": "Pa atribuim",
+    "featureAdoption": {
+      "title": "Miratimi i veçorive",
+      "subtitle": "Shiko cilat veçori të organizatës janë konfiguruar ose janë përdorur.",
+      "adoptedLabel": "veçori të miratuara",
+      "progressA11y": "{{percent}}% e veçorive të miratuara",
+      "emptyTitle": "Ende nuk ka të dhëna për miratimin e veçorive",
+      "emptyDescription": "Statusi i adoptimit shfaqet pasi veçoritë e organizatës të konfigurohen ose të përdoren.",
+      "items": {
+        "sourceControl": {
+          "title": "Kontrolli i burimit",
+          "description": "Lidhni GitHub ose GitLab për të sjellë depot dhe rrjedhat e punës së zhvillimit në Kilo."
+        },
+        "codeReviewer": {
+          "title": "Rishikimi i kodit",
+          "description": "Ekzekutoni rishikime të ndihmuara nga AI në kërkesat për tërheqje ose kërkesat për bashkim."
+        },
+        "securityAgent": {
+          "title": "Rishikimi i sigurisë",
+          "description": "Monitoroni depot për gjetje sigurie dhe mundësi korrigjimi."
+        },
+        "teamIntegration": {
+          "title": "Rrjedha e punës së ekipit",
+          "description": "Lidhni Slack, Discord ose Linear për ta sjellë Kilo në rrjedhën e punës së ekipit tuaj."
+        },
+        "cloudAgent": {
+          "description": "Filloni një sesion të Agjentit Cloud për punën e zhvillimit të organizatës."
+        }
+      },
+      "status": {
+        "notEnabled": "Nuk është aktivizuar",
+        "notUsed": "Nuk është përdorur"
+      },
+      "actions": {
+        "manageIntegrations": "Menaxho integrimet",
+        "connectSourceControl": "Lidh kontrollin e burimit",
+        "reviewSettings": "Rishiko cilësimet",
+        "enableCodeReviewer": "Aktivizo Rishikuesin e kodit",
+        "connectIntegration": "Lidh një integrim",
+        "startCloudAgent": "Fillo me Agjentin Cloud",
+        "viewCloudAgent": "Shiko Agjentin Cloud",
+        "enableSecurityAgent": "Aktivizo rishikimet e sigurisë"
+      }
+    }
   },
   "integrations": {
     "title": "Integrimet",

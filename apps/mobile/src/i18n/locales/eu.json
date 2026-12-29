@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Proiektu erabilienak",
     "topUsers": "Erabiltzaile nagusiak",
-    "unattributed": "Esleitu gabea"
+    "unattributed": "Esleitu gabea",
+    "featureAdoption": {
+      "title": "Funtzioen adopzioa",
+      "subtitle": "Ikusi zein erakunde-funtzio konfiguratu diren edo erabili diren.",
+      "adoptedLabel": "funtzio adoptatuak",
+      "progressA11y": "Funtzioen %{{percent}} adoptatuta",
+      "emptyTitle": "Oraindik ez dago funtzio-adopzio daturik",
+      "emptyDescription": "Adopzioaren egoera erakundearen funtzioak konfiguratu edo erabiltzen direnean agertzen da.",
+      "items": {
+        "sourceControl": {
+          "title": "Iturburu-kontrola",
+          "description": "Konektatu GitHub edo GitLab biltegiak eta garapen-fluxuak Kilora ekartzeko."
+        },
+        "codeReviewer": {
+          "title": "Kode-berrikuspena",
+          "description": "Exekutatu AIak lagundutako berrikuspenak pull request edo merge requestetan."
+        },
+        "securityAgent": {
+          "title": "Segurtasun-berrikuspena",
+          "description": "Gainbegiratu biltegiak Segurtasun-aurkikuntzak eta konponketa-aukerak detektatzeko."
+        },
+        "teamIntegration": {
+          "title": "Taldeko lan-fluxua",
+          "description": "Konektatu Slack, Discord edo Linear Kilo zure talde-fluxuan sartzeko."
+        },
+        "cloudAgent": {
+          "description": "Hasi Cloud Agent saio bat erakundearen garapen-lanetarako."
+        }
+      },
+      "status": {
+        "notEnabled": "Ez dago gaituta",
+        "notUsed": "Erabili gabe"
+      },
+      "actions": {
+        "manageIntegrations": "Kudeatu integrazioak",
+        "connectSourceControl": "Konektatu iturburu-kontrola",
+        "reviewSettings": "Berrikusi ezarpenak",
+        "enableCodeReviewer": "Gaitu Kode-berrikuslea",
+        "connectIntegration": "Konektatu integrazio bat",
+        "startCloudAgent": "Hasi Cloud Agent-ekin",
+        "viewCloudAgent": "Ikusi Cloud Agent",
+        "enableSecurityAgent": "Gaitu segurtasun-berrikuspenak"
+      }
+    }
   },
   "integrations": {
     "title": "Integrazioak",

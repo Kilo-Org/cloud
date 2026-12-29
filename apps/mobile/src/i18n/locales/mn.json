@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Их ашигласан төслүүд",
     "topUsers": "Их ашигласан хэрэглэгчид",
-    "unattributed": "Хуваарилагдаагүй"
+    "unattributed": "Хуваарилагдаагүй",
+    "featureAdoption": {
+      "title": "Боломжийн нэвтрүүлэлт",
+      "subtitle": "Байгууллагын аль боломжууд тохируулагдсан эсвэл ашиглагдсаныг харна уу.",
+      "adoptedLabel": "нэвтрүүлсэн боломж",
+      "progressA11y": "{{percent}}% боломж нэвтрүүлсэн",
+      "emptyTitle": "Боломжийн нэвтрүүлэлтийн мэдээлэл хараахан байхгүй",
+      "emptyDescription": "Байгууллагын боломжуудыг тохируулсан эсвэл ашигласны дараа нэвтрүүлэлтийн төлөв харагдана.",
+      "items": {
+        "sourceControl": {
+          "title": "Эх кодны удирдлага",
+          "description": "Репозиторууд болон хөгжүүлэлтийн ажлын урсгалыг Kilo-д оруулахын тулд GitHub эсвэл GitLab-ийг холбоно уу."
+        },
+        "codeReviewer": {
+          "title": "Кодын хяналт",
+          "description": "Pull request эсвэл merge request дээр AI-аар дэмжигдсэн хяналт ажиллуулна."
+        },
+        "securityAgent": {
+          "title": "Аюулгүй байдлын хяналт",
+          "description": "Репозиторуудад аюулгүй байдлын илрүүлэлт болон залруулах боломжийг хянана."
+        },
+        "teamIntegration": {
+          "title": "Багийн ажлын урсгал",
+          "description": "Kilo-г багийн ажлын урсгалд оруулахын тулд Slack, Discord эсвэл Linear-ийг холбоно уу."
+        },
+        "cloudAgent": {
+          "description": "Байгууллагын хөгжүүлэлтийн ажилд зориулж Үүлэн агентийн сесс эхлүүлнэ үү."
+        }
+      },
+      "status": {
+        "notEnabled": "Идэвхжээгүй",
+        "notUsed": "Ашиглаагүй"
+      },
+      "actions": {
+        "manageIntegrations": "Интеграцуудыг удирдах",
+        "connectSourceControl": "Эх кодын удирдлагыг холбох",
+        "reviewSettings": "Тохиргоог шалгах",
+        "enableCodeReviewer": "Кодын хянагчийг идэвхжүүлэх",
+        "connectIntegration": "Интеграц холбох",
+        "startCloudAgent": "Үүлэн агентаар эхлэх",
+        "viewCloudAgent": "Үүлэн агентийг харах",
+        "enableSecurityAgent": "Аюулгүй байдлын хяналтыг идэвхжүүлэх"
+      }
+    }
   },
   "integrations": {
     "title": "Интеграцууд",

@@ -5066,7 +5066,50 @@
     },
     "topProjects": "Dự án hàng đầu",
     "topUsers": "Người dùng hàng đầu",
-    "unattributed": "Chưa được phân bổ"
+    "unattributed": "Chưa được phân bổ",
+    "featureAdoption": {
+      "title": "Mức độ áp dụng tính năng",
+      "subtitle": "Xem những tính năng nào của tổ chức đã được cấu hình hoặc đã được sử dụng.",
+      "adoptedLabel": "tính năng đã áp dụng",
+      "progressA11y": "{{percent}}% tính năng đã được áp dụng",
+      "emptyTitle": "Chưa có dữ liệu áp dụng tính năng",
+      "emptyDescription": "Trạng thái áp dụng sẽ xuất hiện khi các tính năng của tổ chức được cấu hình hoặc sử dụng.",
+      "items": {
+        "sourceControl": {
+          "title": "Quản lý mã nguồn",
+          "description": "Kết nối GitHub hoặc GitLab để đưa kho lưu trữ và quy trình phát triển vào Kilo."
+        },
+        "codeReviewer": {
+          "title": "Rà soát mã",
+          "description": "Chạy đánh giá có sự hỗ trợ của AI trên pull request hoặc merge request."
+        },
+        "securityAgent": {
+          "title": "Rà soát bảo mật",
+          "description": "Theo dõi kho lưu trữ để tìm Phát hiện bảo mật và cơ hội khắc phục."
+        },
+        "teamIntegration": {
+          "title": "Quy trình làm việc nhóm",
+          "description": "Kết nối Slack, Discord hoặc Linear để đưa Kilo vào quy trình làm việc nhóm của bạn."
+        },
+        "cloudAgent": {
+          "description": "Bắt đầu phiên Tác nhân đám mây cho công việc phát triển của tổ chức."
+        }
+      },
+      "status": {
+        "notEnabled": "Chưa bật",
+        "notUsed": "Chưa sử dụng"
+      },
+      "actions": {
+        "manageIntegrations": "Quản lý tích hợp",
+        "connectSourceControl": "Kết nối kiểm soát mã nguồn",
+        "reviewSettings": "Xem lại cài đặt",
+        "enableCodeReviewer": "Bật Trình đánh giá mã",
+        "connectIntegration": "Kết nối một tích hợp",
+        "startCloudAgent": "Bắt đầu với Tác nhân đám mây",
+        "viewCloudAgent": "Xem Tác nhân đám mây",
+        "enableSecurityAgent": "Bật đánh giá bảo mật"
+      }
+    }
   },
   "integrations": {
     "title": "Tích hợp",

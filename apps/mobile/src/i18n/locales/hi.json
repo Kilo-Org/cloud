@@ -5067,7 +5067,50 @@
     },
     "topProjects": "शीर्ष परियोजनाएँ",
     "topUsers": "शीर्ष उपयोगकर्ता",
-    "unattributed": "श्रेय नहीं दिया गया"
+    "unattributed": "श्रेय नहीं दिया गया",
+    "featureAdoption": {
+      "title": "सुविधा अपनाना",
+      "subtitle": "देखें कि कौन-सी संगठन सुविधाएँ कॉन्फ़िगर हैं या उपयोग की गई हैं।",
+      "adoptedLabel": "सुविधाएँ अपनाई गईं",
+      "progressA11y": "{{percent}}% सुविधाएँ अपनाई गईं",
+      "emptyTitle": "अभी तक सुविधा अपनाने का कोई डेटा नहीं",
+      "emptyDescription": "संगठन की सुविधाएँ कॉन्फ़िगर या उपयोग होने पर अपनाने की स्थिति दिखाई देती है।",
+      "items": {
+        "sourceControl": {
+          "title": "सोर्स कंट्रोल",
+          "description": "रिपॉज़िटरी और डेवलपमेंट वर्कफ़्लो को Kilo में लाने के लिए GitHub या GitLab कनेक्ट करें।"
+        },
+        "codeReviewer": {
+          "title": "कोड समीक्षा",
+          "description": "पुल रिक्वेस्ट या मर्ज रिक्वेस्ट पर AI-सहायता प्राप्त रिव्यू चलाएँ।"
+        },
+        "securityAgent": {
+          "title": "सुरक्षा समीक्षा",
+          "description": "सुरक्षा निष्कर्षों और सुधार के अवसरों के लिए रिपॉज़िटरी की निगरानी करें।"
+        },
+        "teamIntegration": {
+          "title": "टीम वर्कफ़्लो",
+          "description": "Kilo को अपने टीम वर्कफ़्लो में लाने के लिए Slack, Discord या Linear कनेक्ट करें।"
+        },
+        "cloudAgent": {
+          "description": "संगठन के डेवलपमेंट कार्य के लिए Cloud Agent सत्र शुरू करें।"
+        }
+      },
+      "status": {
+        "notEnabled": "सक्षम नहीं",
+        "notUsed": "उपयोग नहीं"
+      },
+      "actions": {
+        "manageIntegrations": "इंटीग्रेशन प्रबंधित करें",
+        "connectSourceControl": "सोर्स कंट्रोल कनेक्ट करें",
+        "reviewSettings": "सेटिंग्स की समीक्षा करें",
+        "enableCodeReviewer": "कोड रिव्यूअर सक्षम करें",
+        "connectIntegration": "इंटीग्रेशन कनेक्ट करें",
+        "startCloudAgent": "Cloud Agent के साथ शुरू करें",
+        "viewCloudAgent": "Cloud Agent देखें",
+        "enableSecurityAgent": "सुरक्षा समीक्षाएँ सक्षम करें"
+      }
+    }
   },
   "integrations": {
     "title": "इंटीग्रेशन",

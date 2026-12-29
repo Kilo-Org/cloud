@@ -24,9 +24,13 @@ const MIGRATIONS_DIR = path.join(__dirname, 'migrations');
 const META_DIR = path.join(MIGRATIONS_DIR, 'meta');
 const CONCURRENT_GUARD_START_IDX = 480;
 
-// Legacy migrations predating this universal guard (allowed, never required).
+// Legacy / reviewed exceptions (allowed, never required):
+// - 591 predates trailing-BEGIN enforcement.
+// - 562 uses the documented partitioned-parent attach pattern (packages/db/AGENTS.md
+//   "Partitioned tables"): concurrent builds on every partition followed by a
+//   reviewed plain parent CREATE INDEX inside a guarded DO block.
 const LEGACY_MISSING_TRAILING_BEGIN = new Set([591]);
-const LEGACY_NON_CONCURRENT_BLOCK = new Set([562]);
+const REVIEWED_PARTITION_PARENT_MIGRATIONS = new Set([562]);
 
 type JournalEntry = { idx: number; when: number; tag: string };
 
@@ -162,19 +166,15 @@ export function findConcurrentMigrationViolations(
 
     if (!options.allowLegacyBlock) {
       const nonConcurrentCreateRe = new RegExp(
-        `\\bCREATE\\s+(?:UNIQUE\\s+)?INDEX\\b(?!\\s+CONCURRENTLY)[^;]*?\\bON\\s+(ONLY\\s+)?${QUALIFIED_IDENT}(?=\\s|\\(|$)`,
+        `\\bCREATE\\s+(?:UNIQUE\\s+)?INDEX\\b(?!\\s+CONCURRENTLY)[^;]*?\\bON\\s+(?:ONLY\\s+)?${QUALIFIED_IDENT}(?=\\s|\\(|$)`,
         'gi'
       );
       let sawNonConcurrentCreate = false;
       for (const match of ddlScanTarget.matchAll(nonConcurrentCreateRe)) {
         sawNonConcurrentCreate = true;
-        const isPartitionParentOnly = Boolean(match[1]);
-        const targetSchema = match[2] ? normalizeIdent(match[2]) : 'public';
-        const targetTable = match[3] ? normalizeIdent(match[3]) : null;
-        if (
-          !isPartitionParentOnly &&
-          (targetTable === null || !createdTables.has(`${targetSchema}.${targetTable}`))
-        ) {
+        const targetSchema = match[1] ? normalizeIdent(match[1]) : 'public';
+        const targetTable = match[2] ? normalizeIdent(match[2]) : null;
+        if (targetTable === null || !createdTables.has(`${targetSchema}.${targetTable}`)) {
           violations.push(`statement ${i}: non-concurrent CREATE INDEX`);
         }
       }
@@ -262,7 +262,7 @@ describe('concurrent index migrations', () => {
 
       const violations = findConcurrentMigrationViolations(sql, {
         allowMissingTrailingBegin: LEGACY_MISSING_TRAILING_BEGIN.has(entry.idx),
-        allowLegacyBlock: LEGACY_NON_CONCURRENT_BLOCK.has(entry.idx),
+        allowLegacyBlock: REVIEWED_PARTITION_PARENT_MIGRATIONS.has(entry.idx),
       });
       expect({ tag: entry.tag, violations }).toEqual({ tag: entry.tag, violations: [] });
     }
@@ -441,19 +441,19 @@ describe('concurrent index migrations', () => {
     ].join('\n--> statement-breakpoint\n');
     expect(findConcurrentMigrationViolations(setLocalTimeouts).length).toBeGreaterThan(0);
 
-    // Partition-parent ON ONLY metadata index creation is non-blocking and allowed
-    const partitionParentOnly = [
+    // ON ONLY on an ordinary existing table still takes a blocking SHARE lock and must fail
+    const onOnlyOrdinaryTable = [
       'COMMIT;',
       'SET statement_timeout = 0;',
       'SET lock_timeout = 0;',
-      'CREATE INDEX "idx_parent" ON ONLY "events" ("created_at");',
-      'DROP INDEX CONCURRENTLY IF EXISTS "idx_part_1";',
-      'CREATE INDEX CONCURRENTLY "idx_part_1" ON "events_2026_12" ("created_at");',
+      'CREATE INDEX "idx_ordinary" ON ONLY "kilocode_users" ("created_at");',
+      'DROP INDEX CONCURRENTLY IF EXISTS "idx_a";',
+      'CREATE INDEX CONCURRENTLY "idx_a" ON "t" ("c");',
       'RESET lock_timeout;',
       'RESET statement_timeout;',
       'BEGIN;',
     ].join('\n--> statement-breakpoint\n');
-    expect(findConcurrentMigrationViolations(partitionParentOnly)).toEqual([]);
+    expect(findConcurrentMigrationViolations(onOnlyOrdinaryTable).length).toBeGreaterThan(0);
 
     // Dynamic blocking DDL inside EXECUTE must still fail
     const executeBlocking = [

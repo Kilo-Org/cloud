@@ -17,6 +17,7 @@ const mockPersistence = { load: mockLoad, save: mockSave, clear: mockClear };
 const mockParsePatchFiles = jest.fn<() => unknown[]>(() => []);
 jest.mock('./worktree-review-persistence', () => ({
   createWorktreeReviewPersistence: () => mockPersistence,
+  getWorktreeReviewPersistence: () => mockPersistence,
 }));
 jest.mock(
   '@pierre/diffs',

@@ -11,6 +11,7 @@ import {
 } from '@kilocode/sts-contracts';
 import type { ProxyConfig } from './env';
 import { LEASE_HARD_DEADLINE_MARGIN_MS } from './token-ledger';
+import { currentTraceContext, traceLogFields } from './trace';
 import {
   encodeRouteOutput,
   type RouteConnectionRefusal,
@@ -97,9 +98,18 @@ type RunAdmittedQueryInput = {
   reverifyAuthority?: () => Promise<{ ok: true } | { ok: false; refuse: () => Promise<Response> }>;
 };
 
+function boundedErrorName(error: unknown): string {
+  if (error instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(error.name)) {
+    return error.name;
+  }
+  return 'Error';
+}
+
 async function execute(
   executor: RouteExecutor,
-  expiresAtMs: number
+  expiresAtMs: number,
+  service: InternalReadProxyKnownService,
+  operation: string
 ): Promise<RouteExecutionOutput> {
   const hardDeadlineMs = expiresAtMs - LEASE_HARD_DEADLINE_MARGIN_MS;
   if (hardDeadlineMs - Date.now() <= 1_000) {
@@ -107,7 +117,16 @@ async function execute(
   }
   try {
     return await executor({ hardDeadlineMs });
-  } catch {
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: 'irp.query.execution_failed',
+        service,
+        operation,
+        error: boundedErrorName(error),
+        ...traceLogFields(currentTraceContext()),
+      })
+    );
     return encodeRouteOutput({ status: 'unavailable', retryAfterSeconds: 30 });
   }
 }
@@ -179,7 +198,7 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
     }
 
     // The executor keeps only the encoded body and small audit/HTTP fields.
-    const output = await execute(dispatch.executor, lease.expiresAtMs);
+    const output = await execute(dispatch.executor, lease.expiresAtMs, service, operation);
     const completion = auditAndRelease(
       buildQueryAuditEvent(
         config,

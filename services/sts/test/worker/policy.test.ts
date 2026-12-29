@@ -4035,4 +4035,66 @@ ${routesBody}`;
       })
     ).toThrow(/unknown key extra/);
   });
+
+  it('refuses malformed, empty, and non-object script maps', () => {
+    expect(() => loadPolicies({ 'ci-deploy-x.yaml': deploy('    scripts: []\n') })).toThrow(
+      /scripts must be a mapping of script names/
+    );
+    expect(() => loadPolicies({ 'ci-deploy-x.yaml': deploy('    scripts: {}\n') })).toThrow(
+      /scripts must declare at least one script/
+    );
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(`    scripts:
+      web: []
+`),
+      })
+    ).toThrow(/scripts entry web must be an object/);
+  });
+
+  it('refuses empty zones and routes arrays', () => {
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(`    scripts:
+      web:
+        tag: '${webTag}'
+        permissionGroups: [workersScriptsWrite]
+        zones: []
+`),
+      })
+    ).toThrow(/zones must be a non-empty array/);
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(`    scripts:
+      web:
+        tag: '${webTag}'
+        permissionGroups: [workersScriptsWrite]
+        routes: []
+`),
+      })
+    ).toThrow(/routes must be a non-empty array/);
+  });
+
+  it('requires zones when a script declares a zone-scoped permission group', () => {
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(`    intendedScripts: [web]
+    scripts:
+      web:
+        tag: '${webTag}'
+        permissionGroups: [workersScriptsWrite, zoneRead]
+`),
+      })
+    ).toThrow(/must declare zones because its permissionGroups include zone-scoped groups/);
+  });
+
+  it('reports semantic expansion errors with the policy file and without calling them YAML', () => {
+    expect(() =>
+      parsePolicySources({
+        'ci-deploy-x.yaml': deploy(`    scripts:
+      web: []
+`),
+      })
+    ).toThrow(/^ci-deploy-x\.yaml: cloudflare-deploy scripts entry web must be an object/);
+  });
 });

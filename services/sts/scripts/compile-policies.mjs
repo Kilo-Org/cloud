@@ -169,7 +169,12 @@ async function compilePolicies() {
     if (typeof document !== 'object' || document === null || Array.isArray(document)) {
       throw new Error(`${file} does not contain a policy document`);
     }
-    resolveCloudflareCatalogReferences(document, catalog);
+    try {
+      resolveCloudflareCatalogReferences(document, catalog);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'unknown policy error';
+      throw new Error(`${file}: ${detail}`);
+    }
     documents[file] = document;
   }
   resolveCloudflareDerivedScriptTags(documents);

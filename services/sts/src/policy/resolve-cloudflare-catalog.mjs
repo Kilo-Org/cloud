@@ -1,9 +1,10 @@
 /**
  * Expands the canonical per-script deploy map into the explicit grant maps the schema and compiled
  * output use. Every script must declare its tag and non-empty permissionGroups; mixing the map with
- * the legacy parallel maps or scriptTagsFrom is refused.
+ * the legacy parallel maps or scriptTagsFrom is refused. A script with a zone-scoped permission
+ * group must also declare zones, so it can never fall back to every base zone.
  */
-function expandScripts(record) {
+function expandScripts(record, catalog) {
   const scripts = record.scripts;
   if (typeof scripts !== 'object' || scripts === null || Array.isArray(scripts)) {
     throw new Error('cloudflare-deploy scripts must be a mapping of script names');
@@ -45,6 +46,17 @@ function expandScripts(record) {
     if (!Array.isArray(groups) || groups.length === 0) {
       throw new Error(
         `cloudflare-deploy scripts entry ${script} must declare a non-empty permissionGroups array`
+      );
+    }
+    const hasZoneGroup = groups.some(group => {
+      if (typeof group === 'string') {
+        return catalog.permissionGroups[group]?.scope === 'zone';
+      }
+      return typeof group === 'object' && group !== null && Reflect.get(group, 'scope') === 'zone';
+    });
+    if (hasZoneGroup && !Object.hasOwn(spec, 'zones')) {
+      throw new Error(
+        `cloudflare-deploy scripts entry ${script} must declare zones because its permissionGroups include zone-scoped groups`
       );
     }
     scriptTags[script] = tag;
@@ -120,7 +132,7 @@ export function resolveCloudflareCatalogReferences(document, catalog) {
         ? catalog.productionZones[zone]
         : zone;
     if (Object.hasOwn(record, 'scripts')) {
-      expandScripts(record);
+      expandScripts(record, catalog);
     }
     if (Array.isArray(record.permissionGroups)) {
       record.permissionGroups = record.permissionGroups.map(resolvePermissionGroup);

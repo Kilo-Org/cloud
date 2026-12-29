@@ -2129,7 +2129,11 @@
         "options": "Opties"
       },
       "fileDiagnostics": "Bestandsdiagnose",
-      "diagnosticError": "Fout"
+      "diagnosticError": "Fout",
+      "loadingFullOutput": "Voorvertoning wordt weergegeven. Volledige uitvoer laden…",
+      "fullOutputUnavailable": "De volledige uitvoer is niet meer beschikbaar. Voorvertoning wordt weergegeven.",
+      "fullOutputTooLarge": "De volledige uitvoer is te groot om hier weer te geven. Voorvertoning wordt weergegeven.",
+      "fullOutputFailed": "De volledige uitvoer kon niet worden geladen. Voorvertoning wordt weergegeven."
     },
     "messageErrorBoundary": {
       "failedToRender": "De inhoud kon niet worden weergegeven."

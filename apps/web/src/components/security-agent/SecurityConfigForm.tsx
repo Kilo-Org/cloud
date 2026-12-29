@@ -367,6 +367,7 @@ export function SecurityConfigForm({
           <AgentStatusSection
             enabled={enabled}
             isToggling={isToggling}
+            isLoading={isLoadingRepositories}
             availableRepositoryCount={repositories.length}
             repositoryCount={repositoryCount}
             slaEnabled={state.slaEnabled}

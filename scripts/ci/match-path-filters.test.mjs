@@ -690,6 +690,27 @@ test('every positive Jest testMatch entry has a checked form', () => {
   }
 });
 
+test('a setup-only change selects jobs with independent install filters', () => {
+  const outputs = evaluateFilters({
+    changedFiles: ['.github/actions/ci-tools/action.yml'],
+    baseValid: true,
+    eventName: 'pull_request',
+  });
+  for (const filter of [
+    'wiring',
+    'cloud_agent_own',
+    'harness_sdk',
+    'ai_gateway_secure_proxy',
+    'mobile_diagram_host',
+    'sts_db_lease',
+    'auto_routing_postgres',
+    'test_scripts_db',
+  ]) {
+    assert.equal(outputs[filter], 'true', filter);
+  }
+  assert.deepEqual(JSON.parse(outputs.uts_postgres_suites), ['migration-gate']);
+});
+
 test('a change to the web Jest config alone runs the wiring suites that hold these guards', () => {
   for (const eventName of ['pull_request', 'merge_group', 'push']) {
     assert.equal(

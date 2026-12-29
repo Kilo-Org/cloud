@@ -2799,7 +2799,11 @@
         "options": "Možnosti"
       },
       "fileDiagnostics": "Diagnostika souboru",
-      "diagnosticError": "Chyba"
+      "diagnosticError": "Chyba",
+      "loadingFullOutput": "Zobrazuje se náhled. Načítá se celý výstup…",
+      "fullOutputUnavailable": "Celý výstup už není dostupný. Zobrazuje se náhled.",
+      "fullOutputTooLarge": "Celý výstup je příliš velký na zobrazení zde. Zobrazuje se náhled.",
+      "fullOutputFailed": "Celý výstup se nepodařilo načíst. Zobrazuje se náhled."
     },
     "messageErrorBoundary": {
       "failedToRender": "Obsah se nepodařilo zobrazit."

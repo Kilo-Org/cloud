@@ -813,6 +813,10 @@ export const kilocode_users = pgTable(
       .on(table.blocked_reason)
       .where(sql`${table.blocked_reason} IS NOT NULL`)
       .concurrently(),
+    index('IDX_kilocode_users_blocked_reason_covering')
+      .on(table.blocked_reason, table.blocked_by_kilo_user_id, table.blocked_at, table.updated_at)
+      .where(sql`${table.blocked_reason} IS NOT NULL`)
+      .concurrently(),
     index('IDX_kilocode_users_hosted_domain')
       .on(table.hosted_domain)
       .where(sql`${table.hosted_domain} IS NOT NULL`)
@@ -2262,6 +2266,9 @@ export const impact_referrals = pgTable(
     unique('UQ_impact_referrals_product_referee_user_id').on(table.product, table.referee_user_id),
     index('IDX_impact_referrals_referrer_user_id').on(table.referrer_user_id),
     index('IDX_impact_referrals_source_touch_id').on(table.source_touch_id),
+    index('IDX_impact_referrals_referrer_product_created_id')
+      .on(table.referrer_user_id, table.product, table.created_at, table.id)
+      .concurrently(),
     enumCheck('impact_referrals_product_check', table.product, ImpactReferralProduct),
   ]
 );
@@ -3743,6 +3750,38 @@ export const usage_daily_days = pgTable('usage_daily_days', {
   // once one of its hours has a later `built_at`, that is, once the hour was rebuilt.
   hours_built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
   built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+});
+
+// `usage_daily` without its user, organization and other dimensions the public leaderboards do not
+// read, which leaves about 3,500 rows a day instead of 80,000. The daily rollup replaces a day here
+// in the transaction that builds the day in `usage_daily`, so there is one row per dimension
+// combination. Dimension ids are logical references, as in `usage_hourly`.
+export const leaderboard_usage_daily = pgTable(
+  'leaderboard_usage_daily',
+  {
+    day: date({ mode: 'string' }).notNull(),
+    input_tokens: bigint({ mode: 'number' }).notNull(),
+    output_tokens: bigint({ mode: 'number' }).notNull(),
+    cache_hit_tokens: bigint({ mode: 'number' }).notNull(),
+    cost_microdollars: bigint({ mode: 'number' }).notNull(),
+    request_count: integer().notNull(),
+    error_count: integer().notNull(),
+    model_id: integer(),
+    requested_model_id: integer(),
+    provider_id: integer(),
+    inference_provider_id: integer(),
+    mode_id: integer(),
+    is_user_byok: boolean().notNull(),
+  },
+  table => [index('IDX_leaderboard_usage_daily_day').on(table.day)]
+);
+
+// One row per UTC day built into `leaderboard_usage_daily`, including days with no usage.
+export const leaderboard_usage_daily_days = pgTable('leaderboard_usage_daily_days', {
+  day: date({ mode: 'string' }).primaryKey(),
+  // The `usage_daily_days.built_at` of the build the day was summed from. The daily rollup builds
+  // the day again when they differ.
+  daily_built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
 });
 
 // Storage parameters that Drizzle cannot declare: migration 0436 sets an
@@ -6839,6 +6878,12 @@ export const code_indexing_manifest = pgTable(
         table.total_lines,
         table.total_ai_lines
       )
+      .concurrently(),
+    index('IDX_code_indexing_manifest_org_project_path_created')
+      .on(table.organization_id, table.project_id, table.file_path, table.created_at)
+      .concurrently(),
+    index('IDX_code_indexing_manifest_org_project_branch_created')
+      .on(table.organization_id, table.project_id, table.git_branch, table.created_at)
       .concurrently(),
     // Unique index to prevent race conditions during concurrent indexing
     // Using unique constraint with nullsNotDistinct to treat NULL values as equal
@@ -10301,6 +10346,10 @@ export const claude_billing_connections = pgTable(
       .concurrently(),
     index('IDX_claude_billing_connections_org_kilo_user')
       .on(table.organization_id, table.kilo_user_id)
+      .concurrently(),
+    index('IDX_claude_billing_connections_connection_id')
+      .on(table.connection_id)
+      .where(sql`${table.connection_id} IS NOT NULL`)
       .concurrently(),
     index('IDX_claude_billing_connections_created_by_removed')
       .on(table.created_by)
@@ -15831,6 +15880,10 @@ export const agent_briefing_snapshots = pgTable(
     index('agent_briefing_snapshots_running_deadline')
       .on(table.generation_deadline_at)
       .where(sql`${table.summary}->>'status' = 'running'`),
+    index('agent_briefing_snapshots_generation_id')
+      .on(table.generation_id)
+      .where(isNotNull(table.generation_id))
+      .concurrently(),
   ]
 );
 

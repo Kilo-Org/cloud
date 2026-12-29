@@ -2853,7 +2853,11 @@
         "options": "Għażliet"
       },
       "fileDiagnostics": "Dijanjostika tal-fajl",
-      "diagnosticError": "Żball"
+      "diagnosticError": "Żball",
+      "loadingFullOutput": "Qed tintwera dehra preliminari. Qed jitgħabba r-riżultat sħiħ…",
+      "fullOutputUnavailable": "Ir-riżultat sħiħ m'għadux disponibbli. Qed tintwera dehra preliminari.",
+      "fullOutputTooLarge": "Ir-riżultat sħiħ huwa kbir wisq biex jintwera hawn. Qed tintwera dehra preliminari.",
+      "fullOutputFailed": "Ma setax jitgħabba r-riżultat sħiħ. Qed tintwera dehra preliminari."
     },
     "messageErrorBoundary": {
       "failedToRender": "Ma setax jintwera l-kontenut."

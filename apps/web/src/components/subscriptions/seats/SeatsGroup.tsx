@@ -34,7 +34,7 @@ export function SeatsGroup({
   const query = useQuery(
     trpc.organizations.subscription.get.queryOptions(
       { organizationId },
-      { enabled: !!organizationId && trial?.isParentManaged === false }
+      { enabled: !!organizationId && trial?.isParentManaged !== true }
     )
   );
 
@@ -46,6 +46,10 @@ export function SeatsGroup({
   const planName = `${capitalize(trial?.plan ?? organizationPlan)} Seats`;
   const statusQuery = trialQuery.isSuccess && !trialQuery.data.isParentManaged ? query : trialQuery;
   const checkoutOrganization = trial?.checkoutOrganization;
+  const initialUsedSeats =
+    !trial?.isParentManaged && checkoutOrganization?.id === organizationId
+      ? query.data?.seatsUsed
+      : undefined;
 
   return (
     <SubscriptionGroup
@@ -95,6 +99,7 @@ export function SeatsGroup({
                 key={checkoutOrganization.id}
                 organizationId={checkoutOrganization.id}
                 currentPlan={checkoutOrganization.plan}
+                initialUsedSeats={initialUsedSeats}
               />
             </>
           ) : trial?.isParentManaged ? (

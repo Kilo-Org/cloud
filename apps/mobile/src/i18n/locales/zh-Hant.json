@@ -2103,7 +2103,11 @@
         "options": "選項"
       },
       "fileDiagnostics": "檔案診斷",
-      "diagnosticError": "錯誤"
+      "diagnosticError": "錯誤",
+      "loadingFullOutput": "目前顯示預覽。正在載入完整輸出…",
+      "fullOutputUnavailable": "完整輸出已無法取得。目前顯示預覽。",
+      "fullOutputTooLarge": "完整輸出過大，無法在此顯示。目前顯示預覽。",
+      "fullOutputFailed": "無法載入完整輸出。目前顯示預覽。"
     },
     "messageErrorBoundary": {
       "failedToRender": "無法顯示內容。"

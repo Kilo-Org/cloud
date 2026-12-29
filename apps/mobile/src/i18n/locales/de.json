@@ -2129,7 +2129,11 @@
         "options": "Optionen"
       },
       "fileDiagnostics": "Dateidiagnose",
-      "diagnosticError": "Fehler"
+      "diagnosticError": "Fehler",
+      "loadingFullOutput": "Vorschau wird angezeigt. Vollständige Ausgabe wird geladen…",
+      "fullOutputUnavailable": "Die vollständige Ausgabe ist nicht mehr verfügbar. Vorschau wird angezeigt.",
+      "fullOutputTooLarge": "Die vollständige Ausgabe ist zu groß, um sie hier anzuzeigen. Vorschau wird angezeigt.",
+      "fullOutputFailed": "Die vollständige Ausgabe konnte nicht geladen werden. Vorschau wird angezeigt."
     },
     "messageErrorBoundary": {
       "failedToRender": "Der Inhalt konnte nicht angezeigt werden."

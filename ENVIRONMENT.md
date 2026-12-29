@@ -967,6 +967,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `KILO_SESSION_INGEST_URL_CLOUD_AGENT_NEXT` | `worker:cloud-agent-next` (`KILO_SESSION_INGEST_URL`) | — | `https://ingest.kilosessions.ai` | Cloudflare Worker Wrangler non-secret variable `KILO_SESSION_INGEST_URL`. |
 | `KILO_WEB_API_BASE_URL` | `worker:auto-routing`, `worker:auto-routing-benchmark`, `worker:notifications` | — | `https://app.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `KILO_WEB_API_BASE_URL`. |
 | `KILO_WEB_CLIENT_JWKS` | `worker:uts` | — | `{"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","use":"si…` | Cloudflare Worker Wrangler non-secret variable `KILO_WEB_CLIENT_JWKS`. |
+| `KWF_BAKED_TOOLS` | `github:repo` | — | `off` | Use matching preinstalled pnpm and Bun versions on warm Linux CI runners ('on' enables; 'off' keeps vendor setup). |
 | `KWF_CI_SEED_PUBLISH` | `github:repo` | — | `1` | Publish the pnpm seed to the regional seed buckets ('0' skips both publish-ci-pnpm-seed jobs; '1' enables the first manual proof and the regular publication). |
 | `KWF_FAST_RUNNER_LABEL` | `github:repo` | — | `kwf-ss-fast-16vcpu` | Dedicated fast-lane scale set runner label for sidecar-free merge_group/main gate and aggregator jobs ('disabled' falls back to KWF_WARM_RUNNER_LABEL). |
 | `KWF_IOS_UPLOAD_SERVICE_ACCOUNT` | `github:repo` | — | `kwf-explorer-ios-upload@kilocode.iam.gserviceaccount.com` | Google service account used by the KWF iOS upload workflow. |

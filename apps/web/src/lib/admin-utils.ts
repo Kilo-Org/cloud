@@ -1,17 +1,60 @@
 import { formatDistanceToNow } from 'date-fns';
 import type { PaymentMethodStatus } from '@/types/admin';
 
+const MICRODOLLAR_FORMATTER_CACHE_MAX_SIZE = 16;
+const MICRODOLLAR_FORMATTER_CACHE_TTL_MS = 60 * 60 * 1000;
+
+type MicrodollarFormatterEntry = {
+  formatter: Intl.NumberFormat;
+  expiresAt: number;
+};
+
+const microdollarFormatters = new Map<number, MicrodollarFormatterEntry>();
+
+export function clearMicrodollarFormatterCache(): void {
+  microdollarFormatters.clear();
+}
+
+function getMicrodollarFormatter(fractionDigits: number): Intl.NumberFormat {
+  const now = Date.now();
+  const cached = microdollarFormatters.get(fractionDigits);
+  if (cached && cached.expiresAt > now) {
+    // Refresh recency for LRU eviction.
+    microdollarFormatters.delete(fractionDigits);
+    microdollarFormatters.set(fractionDigits, cached);
+    return cached.formatter;
+  }
+  if (cached) {
+    microdollarFormatters.delete(fractionDigits);
+  }
+
+  // Construct before mutating the cache so invalid precisions throw without evicting entries.
+  const formatter = new Intl.NumberFormat(undefined, {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: fractionDigits,
+    maximumFractionDigits: fractionDigits,
+  });
+
+  if (microdollarFormatters.size >= MICRODOLLAR_FORMATTER_CACHE_MAX_SIZE) {
+    const oldestKey = microdollarFormatters.keys().next().value;
+    if (oldestKey !== undefined) {
+      microdollarFormatters.delete(oldestKey);
+    }
+  }
+  microdollarFormatters.set(fractionDigits, {
+    formatter,
+    expiresAt: now + MICRODOLLAR_FORMATTER_CACHE_TTL_MS,
+  });
+  return formatter;
+}
+
 /**
  * Converts microdollars to formatted currency string with exactly 2 decimal places
  */
 export function formatMicrodollars(microdollars: number, fractionDigits: number = 2): string {
   const dollars = microdollars / 1_000_000;
-  return new Intl.NumberFormat(undefined, {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: fractionDigits,
-    maximumFractionDigits: fractionDigits,
-  }).format(dollars);
+  return getMicrodollarFormatter(fractionDigits).format(dollars);
 }
 
 const benchmarkCurrency = new Intl.NumberFormat(undefined, {

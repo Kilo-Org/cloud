@@ -2907,7 +2907,11 @@
         "options": "Opsiynau"
       },
       "fileDiagnostics": "Diagnosteg ffeil",
-      "diagnosticError": "Gwall"
+      "diagnosticError": "Gwall",
+      "loadingFullOutput": "Yn dangos rhagolwg. Yn llwytho'r allbwn llawn…",
+      "fullOutputUnavailable": "Nid yw'r allbwn llawn ar gael mwyach. Yn dangos rhagolwg.",
+      "fullOutputTooLarge": "Mae'r allbwn llawn yn rhy fawr i'w ddangos yma. Yn dangos rhagolwg.",
+      "fullOutputFailed": "Methu llwytho'r allbwn llawn. Yn dangos rhagolwg."
     },
     "messageErrorBoundary": {
       "failedToRender": "Methu dangos y cynnwys."

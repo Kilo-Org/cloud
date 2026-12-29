@@ -2085,7 +2085,11 @@
         "options": "विकल्प"
       },
       "fileDiagnostics": "फ़ाइल डायग्नोस्टिक्स",
-      "diagnosticError": "त्रुटि"
+      "diagnosticError": "त्रुटि",
+      "loadingFullOutput": "पूर्वावलोकन दिखाया जा रहा है। पूरा आउटपुट लोड हो रहा है…",
+      "fullOutputUnavailable": "पूरा आउटपुट अब उपलब्ध नहीं है। पूर्वावलोकन दिखाया जा रहा है।",
+      "fullOutputTooLarge": "पूरा आउटपुट यहाँ दिखाने के लिए बहुत बड़ा है। पूर्वावलोकन दिखाया जा रहा है।",
+      "fullOutputFailed": "पूरा आउटपुट लोड नहीं हो सका। पूर्वावलोकन दिखाया जा रहा है।"
     },
     "messageErrorBoundary": {
       "failedToRender": "सामग्री दिखाई नहीं जा सकी"

@@ -2691,7 +2691,11 @@
         "options": "Valikud"
       },
       "fileDiagnostics": "Faili diagnostika",
-      "diagnosticError": "Viga"
+      "diagnosticError": "Viga",
+      "loadingFullOutput": "Kuvatakse eelvaade. Laaditakse täielikku väljundit…",
+      "fullOutputUnavailable": "Täielik väljund pole enam saadaval. Kuvatakse eelvaade.",
+      "fullOutputTooLarge": "Täielik väljund on liiga suur, et seda siin näidata. Kuvatakse eelvaade.",
+      "fullOutputFailed": "Täielikku väljundit ei õnnestunud laadida. Kuvatakse eelvaade."
     },
     "messageErrorBoundary": {
       "failedToRender": "Sisu kuvamine ebaõnnestus."

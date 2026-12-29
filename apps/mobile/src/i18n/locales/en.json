@@ -2804,7 +2804,11 @@
         "options": "Options"
       },
       "fileDiagnostics": "File diagnostics",
-      "diagnosticError": "Error"
+      "diagnosticError": "Error",
+      "loadingFullOutput": "Showing a preview. Loading the full output…",
+      "fullOutputUnavailable": "The full output is no longer available. Showing a preview.",
+      "fullOutputTooLarge": "The full output is too large to show here. Showing a preview.",
+      "fullOutputFailed": "Couldn’t load the full output. Showing a preview."
     },
     "messageErrorBoundary": {
       "failedToRender": "Failed to render content"

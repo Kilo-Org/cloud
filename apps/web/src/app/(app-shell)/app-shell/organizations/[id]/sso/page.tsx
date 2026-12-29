@@ -8,13 +8,13 @@ import {
   assertOrganizationSso,
   resolveEffectiveOrganizationSsoPolicy,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import type {
-  OrganizationSsoConfigView,
-  OrganizationSsoPolicyView,
-} from '@kilocode/web-shared/lib/organizations/organization-types';
+import type { OrganizationSsoPolicyView } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { readOrganizationSsoStatus } from '@/lib/organizations/sso-status';
 import { eq } from 'drizzle-orm';
-import type { SSOSignupOrganization } from '@/components/organizations/SSOSignupCard';
+import type {
+  InitialSsoConfig,
+  SSOSignupOrganization,
+} from '@/components/organizations/SSOSignupCard';
 import { AppShellSsoCard } from '../../../components/organization-cards';
 import { ShellOutcome } from '../../../components/shell-outcome';
 
@@ -23,9 +23,7 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-async function loadInitialSsoConfig(
-  organizationId: string
-): Promise<OrganizationSsoConfigView | false | undefined> {
+async function loadInitialSsoConfig(organizationId: string): Promise<InitialSsoConfig | undefined> {
   try {
     const read = await readOrganizationSsoStatus(organizationId);
     return read === false ? false : { kind: 'status' as const, ...read.status };

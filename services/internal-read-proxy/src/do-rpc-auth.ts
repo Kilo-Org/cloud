@@ -1,3 +1,4 @@
+import { isSecretUnavailableReason, SecretUnavailableError } from '@kilocode/secrets-client';
 import type { Env } from './env';
 import { readDoRpcHmacSecrets, type DoRpcHmacSecrets } from './upstream';
 
@@ -20,6 +21,18 @@ export type DoRpcAuthResult =
   | { mode: 'unavailable' };
 
 export type DoRpcClassName = 'TokenLedgerDO' | 'AuditDO';
+
+type DoRpcAuthReason =
+  | 'key_malformed'
+  | 'secret_missing'
+  | 'absent_enforced'
+  | 'secret_missing_presented'
+  | 'do_rpc_keys_read_timeout'
+  | 'crypto_error'
+  | 'missing'
+  | 'not_granted'
+  | 'denied'
+  | 'unavailable';
 
 const BUCKET_MS = 30_000;
 // Bounds the STS bundle read so a cold/slow STS never stalls ledger admission for seconds or
@@ -147,10 +160,25 @@ export function invalidateDoRpcAuthCaches(): void {
   signatureCache.clear();
 }
 
+class DoRpcKeysReadTimeoutError extends Error {
+  constructor() {
+    super('do_rpc_keys_read_timeout');
+    this.name = 'DoRpcKeysReadTimeoutError';
+  }
+}
+
+function classifySecretReadErrorReason(error: unknown): DoRpcAuthReason {
+  if (error instanceof DoRpcKeysReadTimeoutError) return 'do_rpc_keys_read_timeout';
+  if (error instanceof SecretUnavailableError && isSecretUnavailableReason(error.reason)) {
+    return error.reason;
+  }
+  return 'unavailable';
+}
+
 async function readSecretsBounded(env: Env): Promise<DoRpcHmacSecrets> {
   const timeout = Promise.withResolvers<never>();
   const timer = setTimeout(
-    () => timeout.reject(new Error('do_rpc_keys_read_timeout')),
+    () => timeout.reject(new DoRpcKeysReadTimeoutError()),
     KEYS_READ_TIMEOUT_MS
   );
   try {
@@ -271,7 +299,7 @@ function logAuth(
   mode: 'legacy' | 'refused' | 'unavailable' | 'sign_failed',
   className: DoRpcClassName,
   method: string,
-  reason?: string
+  reason?: DoRpcAuthReason
 ): void {
   const fields = {
     event: 'irp.do_rpc.auth',
@@ -296,26 +324,27 @@ export async function signDoRpcCall(
   objectIdentity: string,
   nowMs?: number
 ): Promise<string | undefined> {
+  let secrets: DoRpcHmacSecrets;
   try {
-    const secrets = await resolveSecrets(env);
-    syncActiveSecrets(secrets);
-    if (secrets.invalid !== undefined && secrets.invalid.length > 0) {
-      logAuth('sign_failed', className, method, 'key_malformed');
-      return undefined;
-    }
-    const secret = secrets.current ?? secrets.previous;
-    if (secret === undefined) {
-      logAuth('sign_failed', className, method, 'secret_missing');
-      return undefined;
-    }
-    return await createDoRpcAuthToken(secret, className, method, objectIdentity, nowMs);
+    secrets = await resolveSecrets(env);
   } catch (error) {
-    logAuth(
-      'sign_failed',
-      className,
-      method,
-      error instanceof Error ? error.message : 'unavailable'
-    );
+    logAuth('sign_failed', className, method, classifySecretReadErrorReason(error));
+    return undefined;
+  }
+  syncActiveSecrets(secrets);
+  if (secrets.invalid !== undefined && secrets.invalid.length > 0) {
+    logAuth('sign_failed', className, method, 'key_malformed');
+    return undefined;
+  }
+  const secret = secrets.current ?? secrets.previous;
+  if (secret === undefined) {
+    logAuth('sign_failed', className, method, 'secret_missing');
+    return undefined;
+  }
+  try {
+    return await createDoRpcAuthToken(secret, className, method, objectIdentity, nowMs);
+  } catch {
+    logAuth('sign_failed', className, method, 'crypto_error');
     return undefined;
   }
 }
@@ -336,12 +365,7 @@ export async function verifyDoRpcAuth(
   try {
     secrets = await resolveSecrets(env);
   } catch (error) {
-    logAuth(
-      'unavailable',
-      className,
-      method,
-      error instanceof Error ? error.message : 'unavailable'
-    );
+    logAuth('unavailable', className, method, classifySecretReadErrorReason(error));
     return { mode: 'unavailable' };
   }
   syncActiveSecrets(secrets);
@@ -391,8 +415,8 @@ export async function verifyDoRpcAuth(
         }
       }
     }
-  } catch (error) {
-    logAuth('unavailable', className, method, error instanceof Error ? error.name : 'unavailable');
+  } catch {
+    logAuth('unavailable', className, method, 'crypto_error');
     return { mode: 'unavailable' };
   }
   logAuth('refused', className, method);

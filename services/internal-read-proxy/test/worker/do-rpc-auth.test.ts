@@ -515,4 +515,167 @@ describe('verifyDoRpcAuth / signDoRpcCall units', () => {
       invalidateDoRpcAuthCaches();
     }
   });
+
+  type CapturedAuthLog = Record<string, unknown>;
+
+  async function captureAuthLogs(run: () => Promise<unknown>): Promise<CapturedAuthLog[]> {
+    const logs: CapturedAuthLog[] = [];
+    const warn = vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+      for (const arg of args) {
+        if (typeof arg !== 'string') continue;
+        try {
+          const parsed: unknown = JSON.parse(arg);
+          if (
+            typeof parsed === 'object' &&
+            parsed !== null &&
+            (parsed as { event?: unknown }).event === 'irp.do_rpc.auth'
+          ) {
+            logs.push(parsed as CapturedAuthLog);
+          }
+        } catch {
+          // Non-JSON warning output is not an auth log.
+        }
+      }
+    });
+    try {
+      for (let i = 0; i < 100; i += 1) await run();
+    } finally {
+      warn.mockRestore();
+    }
+    return logs;
+  }
+
+  function failingStsEnv(message: string, name: string): Env {
+    const failure = Object.assign(new Error(message), { name });
+    return {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      ...keylessEnv,
+      STS: {
+        mintTokens: vi.fn(async () => {
+          throw new Error('no mint expected');
+        }),
+        getBundle: vi.fn(async () => {
+          throw failure;
+        }),
+      },
+    };
+  }
+
+  it('logs bounded reasons and never raw exception text when the STS bundle read fails', async () => {
+    invalidateDoRpcAuthCaches();
+    const rawMessage = 'synthetic transport detail';
+    const rawName = 'SyntheticTransportError';
+    const failing = failingStsEnv(rawMessage, rawName);
+    const signLogs = await captureAuthLogs(() =>
+      signDoRpcCall(failing, 'TokenLedgerDO', 'mint', 'object-log-sts-sign')
+    );
+    expect(signLogs).toHaveLength(1);
+    expect(signLogs[0]).toMatchObject({
+      event: 'irp.do_rpc.auth',
+      mode: 'sign_failed',
+      reason: 'unavailable',
+    });
+    const verifyLogs = await captureAuthLogs(() =>
+      verifyDoRpcAuth(failing, { ...input, auth: 'A'.repeat(43) })
+    );
+    expect(verifyLogs).toHaveLength(1);
+    expect(verifyLogs[0]).toMatchObject({
+      event: 'irp.do_rpc.auth',
+      mode: 'unavailable',
+      reason: 'unavailable',
+    });
+    const serialized = JSON.stringify([...signLogs, ...verifyLogs]);
+    expect(serialized).not.toContain(rawMessage);
+    expect(serialized).not.toContain(rawName);
+    expect(serialized).not.toContain('STS did not return a usable bundle');
+  });
+
+  it('logs bounded reasons and never raw exception text on crypto failures', async () => {
+    invalidateDoRpcAuthCaches();
+    const rawMessage = 'synthetic crypto detail';
+    const rawName = 'SyntheticCryptoError';
+    const failure = Object.assign(new Error(rawMessage), { name: rawName });
+    const sign = vi.spyOn(crypto.subtle, 'sign').mockRejectedValue(failure);
+    try {
+      const signLogs = await captureAuthLogs(() =>
+        signDoRpcCall(keyedEnv, 'TokenLedgerDO', 'mint', 'object-log-crypto-sign')
+      );
+      expect(signLogs).toHaveLength(1);
+      expect(signLogs[0]).toMatchObject({
+        event: 'irp.do_rpc.auth',
+        mode: 'sign_failed',
+        reason: 'crypto_error',
+      });
+      const verifyLogs = await captureAuthLogs(() =>
+        verifyDoRpcAuth(keyedEnv, {
+          ...input,
+          auth: 'A'.repeat(43),
+          objectIdentity: 'object-log-crypto-verify',
+        })
+      );
+      expect(verifyLogs).toHaveLength(1);
+      expect(verifyLogs[0]).toMatchObject({
+        event: 'irp.do_rpc.auth',
+        mode: 'unavailable',
+        reason: 'crypto_error',
+      });
+      const serialized = JSON.stringify([...signLogs, ...verifyLogs]);
+      expect(serialized).not.toContain(rawMessage);
+      expect(serialized).not.toContain(rawName);
+    } finally {
+      sign.mockRestore();
+      invalidateDoRpcAuthCaches();
+    }
+  });
+
+  it('logs the bounded timeout reason when the bundle read exceeds its bound', async () => {
+    invalidateDoRpcAuthCaches();
+    const slow: Env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      ...keylessEnv,
+      STS: {
+        mintTokens: vi.fn(async () => {
+          throw new Error('no mint expected');
+        }),
+        getBundle: vi.fn(async () => await Promise.withResolvers<never>().promise),
+      },
+    };
+    const realSetTimeout = globalThis.setTimeout;
+    const timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      handler: () => void,
+      delay?: number,
+      ...args: []
+    ) => {
+      if (delay === 500 && typeof handler === 'function') {
+        handler(...args);
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      }
+      return realSetTimeout(handler, delay, ...args);
+    }) as typeof setTimeout);
+    try {
+      const signLogs = await captureAuthLogs(() =>
+        signDoRpcCall(slow, 'TokenLedgerDO', 'mint', 'object-log-timeout-sign')
+      );
+      expect(signLogs).toHaveLength(1);
+      expect(signLogs[0]).toMatchObject({
+        event: 'irp.do_rpc.auth',
+        mode: 'sign_failed',
+        reason: 'do_rpc_keys_read_timeout',
+      });
+      const verifyLogs = await captureAuthLogs(() =>
+        verifyDoRpcAuth(slow, { ...input, auth: 'A'.repeat(43) })
+      );
+      expect(verifyLogs).toHaveLength(1);
+      expect(verifyLogs[0]).toMatchObject({
+        event: 'irp.do_rpc.auth',
+        mode: 'unavailable',
+        reason: 'do_rpc_keys_read_timeout',
+      });
+      const serialized = JSON.stringify([...signLogs, ...verifyLogs]);
+      expect(serialized).not.toContain('DoRpcKeysReadTimeoutError');
+    } finally {
+      timeoutSpy.mockRestore();
+      invalidateDoRpcAuthCaches();
+    }
+  });
 });

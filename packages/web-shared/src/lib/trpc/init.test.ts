@@ -76,7 +76,7 @@ describe('createTRPCContext resolvedAuth', () => {
     );
   });
 
-  test('omits browserSso for legacy API bearer tokens so LEGACY_GATEWAY_ORG_HEADER_POLICY remains the rollout gate', async () => {
+  test('omits browserSso for legacy API bearer tokens while legacy SSO rollout is deferred', async () => {
     const user = defineTestUser({ id: 'user-legacy-bearer' });
     const context = await createTRPCContext({
       req: new Request('https://example.test/api/trpc/usageAnalytics.getTable', {

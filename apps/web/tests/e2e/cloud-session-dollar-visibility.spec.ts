@@ -647,7 +647,7 @@ test.describe('Cloud web session dollar visibility', () => {
     await page.clock.install({ time: new Date(baseTime) });
     const controls = await mountSessionPage(page, {
       sessions: [session],
-      policyMaxAgeSeconds: 1,
+      policyMaxAgeSeconds: 30,
     });
     await signInAs(page.context(), member.email);
     await openSession(
@@ -663,7 +663,7 @@ test.describe('Cloud web session dollar visibility', () => {
 
     const revalidationGate = Promise.withResolvers<void>();
     controls.setPolicyDelay(revalidationGate.promise);
-    await page.clock.fastForward(1_500);
+    await page.clock.fastForward(30_500);
     await expect.poll(() => controls.policyRequestCount()).toBeGreaterThan(1);
     await expect(page.getByRole('button', { name: 'Session cost' })).toHaveCount(0);
     await expectNoVisibleOrAccessibleDollars(page);
@@ -690,7 +690,7 @@ test.describe('Cloud web session dollar visibility', () => {
 
     const successfulRequests = controls.policyRequestCount();
     controls.setPolicyFailure(true);
-    await page.clock.fastForward(1_500);
+    await page.clock.fastForward(30_500);
     await expect.poll(() => controls.policyRequestCount()).toBeGreaterThan(successfulRequests);
     await expect(page.getByRole('button', { name: 'Session cost' })).toHaveCount(0);
     await page.clock.fastForward(5_000);

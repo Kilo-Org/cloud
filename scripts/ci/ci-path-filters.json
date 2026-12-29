@@ -185,6 +185,7 @@
     "config/ci-quarantine.json",
     "apps/web/jest.config.ts",
     "services/cloud-agent-next/scripts/**",
+    "services/cloud-agent-next/vitest.workers.config.ts",
     "services/usage-ingest/scripts/provision-queues.mjs",
     "**/wrangler*.json",
     "**/wrangler*.jsonc",

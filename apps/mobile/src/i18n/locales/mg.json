@@ -465,7 +465,11 @@
         "disableConfirm": "Ampiasao ny ID maodely an'ny mpamatsy",
         "enabled": "Manolotra ID maodely kataloga Kilo ankehitriny ny lakile",
         "disabled": "Manolotra ID maodely an'ny mpamatsy ankehitriny ny lakile"
-      }
+      },
+      "priority": "Laharam-pahamehana {{position}}",
+      "moveUp": "Afindrao ambony ny {{provider}}",
+      "moveDown": "Afindrao ambany ny {{provider}}",
+      "reordered": "{{provider}} nafindra ho laharam-pahamehana {{position}} amin'ny {{total}}."
     },
     "dataExport": {
       "title": "Ny angonao",

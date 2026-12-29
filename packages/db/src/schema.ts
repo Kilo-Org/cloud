@@ -4554,6 +4554,10 @@ export const organizations = pgTable(
       .on(table.id)
       .where(sql`${table.plan} = 'enterprise' AND ${table.deleted_at} IS NULL`)
       .concurrently(),
+    index('IDX_organizations_live_created_by_kilo_user_id')
+      .on(table.created_by_kilo_user_id)
+      .where(sql`${table.deleted_at} IS NULL`)
+      .concurrently(),
   ]
 );
 

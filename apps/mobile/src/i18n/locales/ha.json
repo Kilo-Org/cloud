@@ -465,7 +465,11 @@
         "disableConfirm": "Yi amfani da ID ɗin samfurin mai bayarwa",
         "enabled": "Maɓallin yanzu yana ba da ID ɗin samfurin katalogin Kilo",
         "disabled": "Maɓallin yanzu yana ba da ID ɗin samfurin mai bayarwa"
-      }
+      },
+      "priority": "Fifiko {{position}}",
+      "moveUp": "Matsar da {{provider}} sama",
+      "moveDown": "Matsar da {{provider}} ƙasa",
+      "reordered": "An matsar da {{provider}} zuwa fifiko {{position}} cikin {{total}}."
     },
     "dataExport": {
       "title": "Bayananka",

@@ -464,7 +464,11 @@
         "disableConfirm": "ใช้ ID โมเดลของผู้ให้บริการ",
         "enabled": "คีย์นี้ให้บริการ ID โมเดลในแคตตาล็อก Kilo แล้ว",
         "disabled": "คีย์นี้ให้บริการ ID โมเดลของผู้ให้บริการแล้ว"
-      }
+      },
+      "priority": "ลำดับความสำคัญ {{position}}",
+      "moveUp": "เลื่อน {{provider}} ขึ้น",
+      "moveDown": "เลื่อน {{provider}} ลง",
+      "reordered": "{{provider}} ถูกย้ายไปยังลำดับความสำคัญ {{position}} จาก {{total}}."
     },
     "dataExport": {
       "title": "ข้อมูลของคุณ",

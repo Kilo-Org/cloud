@@ -416,6 +416,15 @@ export function redirectSystemPath({
     if (byokCatalogModeFixture) {
       return `/(auth)/byok-catalog-mode-fixture?state=${byokCatalogModeFixture[1]}`;
     }
+    // Dev-only BYOK priority states
+    // (`kiloapp:///dev/byok-priority-fixture/<state>`).
+    const byokPriorityFixture =
+      /(?:^|\/)dev\/byok-priority-fixture\/(personal|org-read-only|org-billing-manager|single)\/?$/.exec(
+        path
+      );
+    if (byokPriorityFixture) {
+      return `/(auth)/byok-priority-fixture?state=${byokPriorityFixture[1]}`;
+    }
     // Dev-only new-session eligibility states
     // (`kiloapp:///dev/new-session-eligibility-fixture/<state>`).
     const newSessionEligibilityFixture =

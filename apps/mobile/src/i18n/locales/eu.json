@@ -465,7 +465,11 @@
         "disableConfirm": "Erabili hornitzailearen modelo-IDak",
         "enabled": "Gakoak orain Kilo katalogoko modelo-IDak eskaintzen ditu",
         "disabled": "Gakoak orain hornitzailearen modelo-IDak eskaintzen ditu"
-      }
+      },
+      "priority": "Lehentasuna {{position}}",
+      "moveUp": "Mugitu {{provider}} gora",
+      "moveDown": "Mugitu {{provider}} behera",
+      "reordered": "{{provider}} {{position}}. lehentasunera mugitu da {{total}}etik."
     },
     "dataExport": {
       "title": "Zure datuak",

@@ -465,7 +465,11 @@
         "disableConfirm": "Bruk leverandørmodell-ID-er",
         "enabled": "Nøkkelen betjener nå Kilo-katalogmodell-ID-er",
         "disabled": "Nøkkelen betjener nå leverandørmodell-ID-er"
-      }
+      },
+      "priority": "Prioritet {{position}}",
+      "moveUp": "Flytt {{provider}} opp",
+      "moveDown": "Flytt {{provider}} ned",
+      "reordered": "{{provider}} flyttet til prioritet {{position}} av {{total}}."
     },
     "dataExport": {
       "title": "Dine data",

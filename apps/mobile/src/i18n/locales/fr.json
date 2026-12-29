@@ -466,7 +466,11 @@
         "disableConfirm": "Utiliser les ID de modèle du fournisseur",
         "enabled": "La clé sert désormais les ID de modèle du catalogue Kilo",
         "disabled": "La clé sert désormais les ID de modèle du fournisseur"
-      }
+      },
+      "priority": "Priorité {{position}}",
+      "moveUp": "Déplacer {{provider}} vers le haut",
+      "moveDown": "Déplacer {{provider}} vers le bas",
+      "reordered": "{{provider}} déplacé en priorité {{position}} sur {{total}}."
     },
     "dataExport": {
       "title": "Vos données",

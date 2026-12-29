@@ -1572,9 +1572,9 @@ const USER_GITHUB_APP_TOKENS_SIGNING_KEY_INDEX =
 const USER_GITHUB_APP_TOKENS_SIGNING_KEY_SQL_PREDICATE = `"user_github_app_tokens"."signing_key_kms_key_arn" IS NOT NULL`;
 const USER_GITHUB_APP_TOKENS_SIGNING_KEY_PREDICATE = `"user_github_app_tokens"."signing_key_kms_key_arn" IS NOT NULL`;
 
-it('migration 0623 adds a retry-safe concurrent partial index for signing key lookups', () => {
+it('migration 0624 adds a retry-safe concurrent partial index for signing key lookups', () => {
   const migration = fs.readFileSync(
-    path.join(__dirname, 'migrations/0623_user_github_app_tokens_signing_key_arn_index.sql'),
+    path.join(__dirname, 'migrations/0624_user_github_app_tokens_signing_key_arn_index.sql'),
     'utf8'
   );
   const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
@@ -1625,20 +1625,20 @@ it('migration 0623 adds a retry-safe concurrent partial index for signing key lo
     fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
   ) as { entries: { idx: number; when: number; tag: string }[] };
   const entry = journal.entries.find(
-    candidate => candidate.tag === '0623_user_github_app_tokens_signing_key_arn_index'
+    candidate => candidate.tag === '0624_user_github_app_tokens_signing_key_arn_index'
   );
   expect(entry).toBeDefined();
   if (!entry) throw new Error('missing journal entry');
-  expect(entry.idx).toBe(623);
+  expect(entry.idx).toBe(624);
   for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
     expect(entry.when).toBeGreaterThan(earlier.when);
   }
 
   const previousSnapshot = JSON.parse(
-    fs.readFileSync(path.join(__dirname, 'migrations/meta/0622_snapshot.json'), 'utf8')
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0623_snapshot.json'), 'utf8')
   ) as { id: string };
   const currentSnapshot = JSON.parse(
-    fs.readFileSync(path.join(__dirname, 'migrations/meta/0623_snapshot.json'), 'utf8')
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0624_snapshot.json'), 'utf8')
   ) as {
     prevId: string;
     tables: Record<string, { indexes: Record<string, unknown> }>;

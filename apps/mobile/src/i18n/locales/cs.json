@@ -467,7 +467,11 @@
         "disableConfirm": "Používat ID modelů poskytovatele",
         "enabled": "Klíč nyní poskytuje ID modelů z katalogu Kilo",
         "disabled": "Klíč nyní poskytuje ID modelů poskytovatele"
-      }
+      },
+      "priority": "Priorita {{position}}",
+      "moveUp": "Přesunout {{provider}} nahoru",
+      "moveDown": "Přesunout {{provider}} dolů",
+      "reordered": "{{provider}} přesunuto na prioritu {{position}} z {{total}}."
     },
     "dataExport": {
       "title": "Vaše data",

@@ -1,0 +1,20 @@
+name: Deploy nested context proof
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  issue:
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/deploy-nested-proof-issuer.yml
+
+  middle:
+    needs: issue
+    uses: ./.github/workflows/deploy-nested-proof-middle.yml
+    with:
+      admission: ${{ needs.issue.outputs.admission }}
+      caller_ref: ${{ needs.issue.outputs.caller_ref }}
+      fixture_sha: ${{ needs.issue.outputs.fixture_sha }}

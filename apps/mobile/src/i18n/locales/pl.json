@@ -467,7 +467,11 @@
         "disableConfirm": "Użyj identyfikatorów modeli dostawcy",
         "enabled": "Klucz obsługuje teraz identyfikatory modeli z katalogu Kilo",
         "disabled": "Klucz obsługuje teraz identyfikatory modeli dostawcy"
-      }
+      },
+      "priority": "Priorytet {{position}}",
+      "moveUp": "Przenieś {{provider}} w górę",
+      "moveDown": "Przenieś {{provider}} w dół",
+      "reordered": "{{provider}} przeniesiono na priorytet {{position}} z {{total}}."
     },
     "dataExport": {
       "title": "Twoje dane",

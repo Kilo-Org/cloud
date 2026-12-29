@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -1553,9 +1554,16 @@ test('a termination signal during lane launch still stops every lane', async t =
   child.kill('SIGTERM');
   const code = await exited;
   assert.equal(code, 143, stderr);
+  // Lane 2's summary file is created by the launch loop right before the lane
+  // spawns; on the unfixed runner the immediate trap exits during lane 2's
+  // mkdir, before that file exists.
+  const laneSummaries = readdirSync(f.dir).filter(name =>
+    /^cloud-agent-lane-\d+-[01]\.summary$/.test(name)
+  );
+  assert.equal(laneSummaries.length, 2, 'both lanes must have launched');
   for (const shard of ['1', '2']) {
     const pidFile = join(f.dir, `pid-${shard}`);
-    assert.ok(existsSync(pidFile), `lane ${shard} must have launched`);
+    if (!existsSync(pidFile)) continue;
     const pid = Number(readFileSync(pidFile, 'utf8').trim());
     assert.throws(() => process.kill(pid, 0), /ESRCH/, `lane stub ${pid} must not survive`);
   }

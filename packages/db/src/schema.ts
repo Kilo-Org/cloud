@@ -3752,6 +3752,38 @@ export const usage_daily_days = pgTable('usage_daily_days', {
   built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 });
 
+// `usage_daily` without its user, organization and other dimensions the public leaderboards do not
+// read, which leaves about 3,500 rows a day instead of 80,000. The daily rollup replaces a day here
+// in the transaction that builds the day in `usage_daily`, so there is one row per dimension
+// combination. Dimension ids are logical references, as in `usage_hourly`.
+export const leaderboard_usage_daily = pgTable(
+  'leaderboard_usage_daily',
+  {
+    day: date({ mode: 'string' }).notNull(),
+    input_tokens: bigint({ mode: 'number' }).notNull(),
+    output_tokens: bigint({ mode: 'number' }).notNull(),
+    cache_hit_tokens: bigint({ mode: 'number' }).notNull(),
+    cost_microdollars: bigint({ mode: 'number' }).notNull(),
+    request_count: integer().notNull(),
+    error_count: integer().notNull(),
+    model_id: integer(),
+    requested_model_id: integer(),
+    provider_id: integer(),
+    inference_provider_id: integer(),
+    mode_id: integer(),
+    is_user_byok: boolean().notNull(),
+  },
+  table => [index('IDX_leaderboard_usage_daily_day').on(table.day)]
+);
+
+// One row per UTC day built into `leaderboard_usage_daily`, including days with no usage.
+export const leaderboard_usage_daily_days = pgTable('leaderboard_usage_daily_days', {
+  day: date({ mode: 'string' }).primaryKey(),
+  // The `usage_daily_days.built_at` of the build the day was summed from. The daily rollup builds
+  // the day again when they differ.
+  daily_built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+});
+
 // Storage parameters that Drizzle cannot declare: migration 0436 sets an
 // insert-triggered vacuum every 500000 rows, `autovacuum_freeze_min_age = 0`,
 // and `autovacuum_vacuum_cost_delay = 20`, so rows are frozen in small,

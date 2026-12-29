@@ -897,6 +897,11 @@ test('the deploy uses the coalesced 10-minute schedule and manual dispatch on ca
     assert.deepEqual(deployment.on.schedule, [{ cron: '3-59/10 * * * *' }]);
     assert.ok(Object.hasOwn(deployment.on, 'workflow_dispatch'));
     assert.equal(deployment.concurrency['cancel-in-progress'], false);
+    assert.equal(
+      deployment.concurrency.queue,
+      'max',
+      `${name} queues ticks instead of cancelling the pending scheduled run`
+    );
     assert.equal(deployment.jobs['check-changes'].with.workflow_file, `deploy-${name}.yml`);
     // One runner reservation per run: the admission guard lives on the job that
     // does the candidate lookup, so no guard-only job reserves a runner first.
@@ -1190,7 +1195,11 @@ test('successful main CI selects the tested deployment SHA', () => {
     check.run,
     /sort_by\(\.created_at\) \| reverse \| \.\[\] \| select\(\.head_branch == "main" and \.event == "push" and \.status == "completed" and \.conclusion == "success"\)/
   );
-  assert.match(check.run, /find_latest_successful_main_push ci\.yml HEAD/);
+  assert.match(
+    check.run,
+    /if \[ "\$\{GITHUB_EVENT_NAME:-\}" = schedule \]; then\s+candidate_ref=refs\/remotes\/origin\/main/
+  );
+  assert.match(check.run, /find_latest_successful_main_push ci\.yml "\$candidate_ref"/);
   assert.match(check.run, /find_latest_successful_main_push "\$WORKFLOW_FILE"/);
   assert.match(check.run, /\[ "\$run_count" -lt 100 \]/);
   assert.doesNotMatch(check.run, /gh run list/);
@@ -1260,8 +1269,31 @@ test('deploy gate replaces the success-only lookup outside legacy modes and rech
   assert.equal(check.env.DEPLOY_GATE_PATH, '${{ steps.deploy_gate_mode.outputs.gate }}');
   assert.match(
     check.run,
-    /if \[ "\$DEPLOY_GATE_PATH" = legacy \]; then\s+if ! target_sha=\$\(find_latest_successful_main_push ci\.yml HEAD\)/
+    /if \[ "\$DEPLOY_GATE_PATH" = legacy \]; then\s+candidate_ref=HEAD\s+if \[ "\$\{GITHUB_EVENT_NAME:-\}" = schedule \]; then\s+candidate_ref=refs\/remotes\/origin\/main\s+fi\s+if ! target_sha=\$\(find_latest_successful_main_push ci\.yml "\$candidate_ref"\)/
   );
+  const refresh = gate.jobs.check.steps.find(
+    step => step.name === 'Refresh main for a queued scheduled tick'
+  );
+  assert.ok(refresh, 'scheduled legacy ticks refresh origin/main before selection');
+  assert.equal(
+    evaluateExpression(refresh.if, {
+      github: { event_name: 'schedule' },
+      steps: { deploy_gate_mode: { outputs: { gate: 'legacy' } } },
+    }),
+    true
+  );
+  assert.equal(
+    evaluateExpression(refresh.if, {
+      github: { event_name: 'workflow_dispatch' },
+      steps: { deploy_gate_mode: { outputs: { gate: 'legacy' } } },
+    }),
+    false
+  );
+  assert.match(
+    refresh.run,
+    /git fetch --no-tags --filter=blob:none origin main:refs\/remotes\/origin\/main/
+  );
+  assert.ok(gate.jobs.check.steps.indexOf(refresh) < gate.jobs.check.steps.indexOf(check));
   assert.equal(
     gate.on.workflow_call.outputs.admission.value,
     '${{ jobs.check.outputs.admission }}'
@@ -1442,6 +1474,7 @@ test('quiet scheduled entries leave all production and mobile consumers skipped'
       const run = evaluateJobCondition(job.if.replace(/^\$\{\{|\}\}$/g, ''), {
         needs: dependencies,
         cancelled: false,
+        failure: false,
         vars: { BYOC_PROXY_RELEASE_ENABLED: 'true', ENV_SYNC_VERCEL_OIDC_POLICY_ID: 'configured' },
         github: { repository: 'Kilo-Org/cloud', ref: 'refs/heads/main', event_name: 'schedule' },
       });
@@ -1496,7 +1529,7 @@ test('scheduled entry skips explicit holds; manual entry skips only no-new-admit
             '-c',
             `
         sleep(){ :; }
-        git(){ case "$1" in hash-object) echo empty;;diff) return 1;;esac;return 0; }
+        git(){ case "$1" in hash-object) echo empty;; diff) [[ " $* " == *" .github "* ]] && return 0; return 1;; esac; return 0; }
         gh(){ if [[ "$2" = */statuses* ]];then echo success;else printf '1\\t%s\\n' "$BASE";fi; }
         node(){
           if [[ "$1" == -e ]]; then echo false;return;fi
@@ -1718,7 +1751,7 @@ function withReleaseReplay(replay) {
       const selector = gate.jobs.check.steps.find(step => step.id === 'changes');
       const result = run(
         `sleep(){ :; }
-        git(){ case "$1" in hash-object) echo empty;;diff) return 1;;esac;return 0; }
+        git(){ case "$1" in hash-object) echo empty;; diff) [[ " $* " == *" .github "* ]] && return 0; return 1;; esac; return 0; }
         gh(){ if [[ "$2" = */statuses* ]];then echo success;else printf '1\\t%s\\n' '${other}';fi; }
         node(){ if [[ "$1" == -e ]];then echo true;else command node "$@";fi; }
         ${selector.run}`,
@@ -6269,6 +6302,621 @@ test('deployment gate only deploys changes since the last complete run', () => {
   }
 });
 
+test('scheduled failure breaker skips an unchanged target through exact-SHA cache markers and never runs on dispatch', () => {
+  const cacheRestore = 'actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7';
+  const cacheSave = 'actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7';
+  const sha = 'a'.repeat(40);
+
+  assert.equal(
+    gate.jobs.check.outputs.should_deploy,
+    "${{ steps.changes.outputs.should_deploy == 'true' && steps.fail_breaker.outputs.cache-hit != 'true' && 'true' || 'false' }}"
+  );
+  const outputExpression = gate.jobs.check.outputs.should_deploy.replace(
+    /^\$\{\{\s*|\s*\}\}$/g,
+    ''
+  );
+  const evaluated = (shouldDeploy, cacheHit) =>
+    evaluateExpression(outputExpression, {
+      steps: {
+        changes: { outputs: { should_deploy: shouldDeploy } },
+        fail_breaker: { outputs: { 'cache-hit': cacheHit } },
+      },
+    });
+  assert.equal(evaluated('true', 'true'), 'false', 'a -2 marker skips the scheduled deploy');
+  assert.equal(evaluated('true', 'false'), 'true', 'a miss (first failure retry) deploys');
+  assert.equal(evaluated('true', ''), 'true', 'a breaker lookup error does not block deploys');
+  assert.equal(evaluated('false', 'true'), 'false', 'a non-deployable check stays skipped');
+
+  const breaker = gate.jobs.check.steps.find(step => step.id === 'fail_breaker');
+  assert.ok(breaker, 'check-deployment-changes checks the repeated-failure marker');
+  assert.equal(breaker.uses, cacheRestore);
+  assert.equal(
+    breaker.with.key,
+    'deploy-prod-fail-v1-${{ steps.changes.outputs.target_sha }}-2',
+    'the breaker checks the second-failure marker for the exact target SHA'
+  );
+  assert.equal(breaker.with['lookup-only'], true);
+  assert.equal(breaker['continue-on-error'], true, 'a cache outage cannot fail the deploy check');
+  const breakerContext = (eventName, shouldDeploy, targetSha) => ({
+    github: { event_name: eventName },
+    steps: { changes: { outputs: { should_deploy: shouldDeploy, target_sha: targetSha } } },
+  });
+  assert.equal(evaluateExpression(breaker.if, breakerContext('schedule', 'true', sha)), true);
+  assert.equal(
+    evaluateExpression(breaker.if, breakerContext('workflow_dispatch', 'true', sha)),
+    false,
+    'manual dispatch never consults the scheduled breaker'
+  );
+  assert.equal(evaluateExpression(breaker.if, breakerContext('schedule', 'false', sha)), false);
+  assert.equal(evaluateExpression(breaker.if, breakerContext('schedule', 'true', '')), false);
+
+  const warn = gate.jobs.check.steps.find(
+    step => step.name === 'Warn on repeated scheduled failure'
+  );
+  assert.ok(warn);
+  assert.equal(warn.env.TARGET_SHA, '${{ steps.changes.outputs.target_sha }}');
+  assert.match(
+    warn.run,
+    /::warning::Skipping scheduled retry of unchanged failing target SHA \$TARGET_SHA; fix main or dispatch manually/
+  );
+  assert.equal(
+    evaluateExpression(warn.if, {
+      github: { event_name: 'schedule' },
+      steps: { fail_breaker: { outputs: { 'cache-hit': 'true' } } },
+    }),
+    true
+  );
+  assert.equal(
+    evaluateExpression(warn.if, {
+      github: { event_name: 'schedule' },
+      steps: { fail_breaker: { outputs: { 'cache-hit': 'false' } } },
+    }),
+    false
+  );
+
+  const recordFailed = production.jobs['record-failed-target'];
+  assert.ok(recordFailed, 'deploy-production records scheduled target failures');
+  assert.deepEqual(recordFailed.needs, [
+    'check-changes',
+    'db-gate',
+    'stage-app',
+    'promote-app',
+    'stage-ai-gateway',
+    'promote-ai-gateway',
+    'deploy-workers',
+    'deploy-github-app-relay',
+    'kilo-mcp-release',
+    'record-deployment',
+    'byoc-proxy-release',
+  ]);
+  for (const releaseJob of ['kilo-mcp-release', 'byoc-proxy-release']) {
+    assert.ok(
+      production.jobs[releaseJob],
+      `record-failed-target waits for ${releaseJob} so its failure is recorded`
+    );
+  }
+  assert.deepEqual(recordFailed.permissions, {});
+  assert.equal(recordFailed['timeout-minutes'], 5);
+  assert.equal(
+    recordFailed['runs-on'],
+    "${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}"
+  );
+  const recordCondition = recordFailed.if.replace(/^\$\{\{\s*|\s*\}\}$/g, '');
+  const runRecord = ({
+    event = 'schedule',
+    cancelled = false,
+    failure = true,
+    repository = 'Kilo-Org/cloud',
+    ref = 'refs/heads/main',
+    shouldDeploy = 'true',
+    targetSha = sha,
+  } = {}) =>
+    runInNewContext(recordCondition.replace(/needs\.([\w-]+)/g, 'needs["$1"]'), {
+      github: { repository, ref, event_name: event },
+      cancelled: () => cancelled,
+      failure: () => failure,
+      needs: {
+        'check-changes': { outputs: { should_deploy: shouldDeploy, target_sha: targetSha } },
+      },
+    });
+  assert.equal(runRecord(), true);
+  assert.equal(runRecord({ failure: false }), false, 'a successful deploy records nothing');
+  assert.equal(runRecord({ event: 'workflow_dispatch' }), false, 'manual failures record nothing');
+  assert.equal(runRecord({ cancelled: true }), false);
+  assert.equal(runRecord({ shouldDeploy: 'false' }), false);
+  assert.equal(runRecord({ targetSha: '' }), false);
+  assert.equal(runRecord({ repository: 'fork/cloud' }), false);
+  assert.equal(runRecord({ ref: 'refs/heads/feature' }), false);
+
+  const first = recordFailed.steps.find(step => step.id === 'first_failure');
+  assert.equal(first.uses, cacheRestore);
+  assert.equal(first.with['lookup-only'], true);
+  assert.equal(
+    first.with.key,
+    'deploy-prod-fail-v1-${{ needs.check-changes.outputs.target_sha }}-1'
+  );
+  const second = recordFailed.steps.find(step => step.id === 'second_failure');
+  assert.equal(second.uses, cacheRestore);
+  assert.equal(second.with['lookup-only'], true);
+  assert.equal(
+    second.with.key,
+    'deploy-prod-fail-v1-${{ needs.check-changes.outputs.target_sha }}-2'
+  );
+  assert.match(second.if, /steps\.first_failure\.outputs\.cache-hit == 'true'/);
+  const write = recordFailed.steps.find(step => step.name === 'Write scheduled failure marker');
+  assert.equal(write.env.TARGET_SHA, '${{ needs.check-changes.outputs.target_sha }}');
+  assert.match(write.run, /deploy-prod-fail-marker/);
+  const save = recordFailed.steps.find(step => step.uses === cacheSave);
+  assert.ok(save, 'records the next failure marker with the cache save action');
+  assert.equal(save.with['lookup-only'], undefined);
+  assert.equal(save['continue-on-error'], true);
+  assert.ok(
+    save.with.key.startsWith('deploy-prod-fail-v1-${{ needs.check-changes.outputs.target_sha }}-'),
+    'failure markers are keyed by the exact target SHA'
+  );
+  assert.match(save.with.key, /steps\.first_failure\.outputs\.cache-hit == 'true' && '2' \|\| '1'/);
+  assert.equal(
+    workflow('notify-production-deploy-failure').jobs.notify.if.includes(
+      "github.event.workflow_run.conclusion == 'failure'"
+    ),
+    true,
+    'recording the failed target does not replace the failure alert trigger'
+  );
+});
+
+test('queued scheduled tick resolves the current origin/main tip and skips already deployed targets', () => {
+  const script = gate.jobs.check.steps.find(step => step.id === 'changes').run;
+  const refresh = gate.jobs.check.steps.find(
+    step => step.name === 'Refresh main for a queued scheduled tick'
+  );
+  const root = mkdtempSync(join(tmpdir(), 'queued-main-gate-'));
+  const origin = join(root, 'origin.git');
+  const repo = join(root, 'repo');
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+  };
+  const git = (cwd, ...args) =>
+    execFileSync('git', args, { cwd, encoding: 'utf8', env: gitEnv }).trim();
+  try {
+    git(root, 'init', '-q', '--bare', origin);
+    git(origin, 'config', 'uploadpack.allowFilter', 'true');
+    mkdirSync(join(repo, 'apps/web'), { recursive: true });
+    git(repo, 'init', '-q');
+    writeFileSync(join(repo, 'apps/web/file'), 'one\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'one');
+    const first = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'remote', 'add', 'origin', origin);
+    git(repo, 'push', '-q', 'origin', 'HEAD:refs/heads/main');
+
+    writeFileSync(join(repo, 'apps/web/file'), 'two\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'two');
+    const second = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'push', '-q', 'origin', 'HEAD:refs/heads/main');
+
+    // The tick triggered at the first commit and then waited behind a deploy:
+    // its checked-out HEAD and remote-tracking ref are both stale at first.
+    git(repo, 'checkout', '-q', '--detach', first);
+    git(repo, 'update-ref', 'refs/remotes/origin/main', first);
+
+    const runs = (...shas) => ({
+      workflow_runs: shas.map((sha, index) => ({
+        head_sha: sha,
+        head_branch: 'main',
+        event: 'push',
+        status: 'completed',
+        conclusion: 'success',
+        created_at: `2026-12-25T00:0${2 - index}:00Z`,
+      })),
+    });
+    const runGate = (eventName, baseSha, ciRuns) => {
+      const outputPath = join(root, 'output');
+      const summaryPath = join(root, 'summary');
+      writeFileSync(outputPath, '');
+      writeFileSync(summaryPath, '');
+      if (eventName === 'schedule') {
+        const refreshed = spawnSync('bash', ['-euo', 'pipefail', '-c', refresh.run], {
+          cwd: repo,
+          encoding: 'utf8',
+          env: gitEnv,
+        });
+        assert.equal(refreshed.status, 0, refreshed.stderr);
+      }
+      const result = spawnSync(
+        'bash',
+        [
+          '-euo',
+          'pipefail',
+          '-c',
+          `gh() {
+            if [[ "$2" == *'actions/workflows/ci.yml/runs'* ]]; then
+              printf '%s\\n' "$CI_RUNS"
+            elif [[ "$2" == *'/deployments?environment='* ]]; then
+              printf '123\\t%s\\n' "$BASE_SHA"
+            elif [[ "$2" == *'/statuses?'* ]]; then
+              printf 'success\\n'
+            else
+              printf '{"workflow_runs":[]}\\n'
+            fi
+          }\n${script}`,
+        ],
+        {
+          cwd: repo,
+          encoding: 'utf8',
+          env: {
+            ...gitEnv,
+            GITHUB_OUTPUT: outputPath,
+            GITHUB_STEP_SUMMARY: summaryPath,
+            GITHUB_REPOSITORY: 'example/repo',
+            GITHUB_EVENT_NAME: eventName,
+            WORKFLOW_FILE: 'deploy-production.yml',
+            DEPLOY_GATE_PATH: 'legacy',
+            BASE_SHA: baseSha,
+            CI_RUNS: JSON.stringify({ workflow_runs: ciRuns.workflow_runs }),
+          },
+        }
+      );
+      assert.equal(result.status, 0, result.stderr);
+      return {
+        outputs: Object.fromEntries(
+          readFileSync(outputPath, 'utf8')
+            .trim()
+            .split('\n')
+            .filter(Boolean)
+            .map(line => line.split('='))
+        ),
+        summary: readFileSync(summaryPath, 'utf8'),
+        stdout: result.stdout,
+      };
+    };
+
+    // Schedule tick: resolves the fresh origin/main tip (second), not stale HEAD (first).
+    const queued = runGate('schedule', first, runs(second, first));
+    assert.equal(queued.outputs.target_sha, second);
+    assert.equal(queued.outputs.should_deploy, 'true');
+
+    // Schedule tick whose base already equals the fresh candidate skips cleanly.
+    const current = runGate('schedule', second, runs(second, first));
+    assert.equal(current.outputs.target_sha, second);
+    assert.equal(current.outputs.should_deploy, 'false');
+    assert.match(current.summary, new RegExp(`already deployed as \`${second}\``));
+
+    // Schedule tick whose fresh tip is a CI-green ancestor of the base skips cleanly.
+    const older = runGate('schedule', second, runs(first));
+    assert.equal(older.outputs.target_sha, first);
+    assert.equal(older.outputs.should_deploy, 'false');
+    assert.match(
+      older.summary,
+      new RegExp(
+        `candidate \`${first}\` is already included in last completed release \`${second}\``
+      )
+    );
+
+    // Manual dispatch never refreshes: it still resolves the frozen trigger HEAD.
+    const dispatched = runGate('workflow_dispatch', first, runs(second, first));
+    assert.equal(dispatched.outputs.target_sha, first);
+
+    // A newer origin/main commit that changes deploy pipeline files cannot be
+    // deployed by this stale frozen workflow revision: the tick caps at HEAD.
+    git(repo, 'checkout', '-q', '--detach', second);
+    mkdirSync(join(repo, '.github/workflows'), { recursive: true });
+    writeFileSync(join(repo, '.github/workflows/deploy-workers.yml'), 'name: Deploy Workers\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'pipeline change');
+    const pipeline = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'push', '-q', 'origin', 'HEAD:refs/heads/main');
+    git(repo, 'checkout', '-q', '--detach', second);
+    git(repo, 'update-ref', 'refs/remotes/origin/main', second);
+    const capped = runGate('schedule', first, runs(pipeline, second, first));
+    assert.equal(
+      capped.outputs.target_sha,
+      second,
+      'capped at HEAD instead of the pipeline commit'
+    );
+    assert.equal(capped.outputs.should_deploy, 'true');
+    assert.match(
+      capped.stdout,
+      new RegExp(
+        `::notice::Candidate ${pipeline} changes deploy pipeline files beyond this workflow revision; capping this tick at HEAD so a newer tick deploys it\\.`
+      )
+    );
+
+    // The frozen workflow also executes cloud-agent-next's deploy scripts, so a
+    // newer candidate touching those scripts (or their shared workspace deps)
+    // must be capped at HEAD the same way.
+    git(repo, 'checkout', '-q', '--detach', second);
+    git(repo, 'push', '-q', '--force', 'origin', `${second}:refs/heads/main`);
+    mkdirSync(join(repo, 'services/cloud-agent-next/scripts'), { recursive: true });
+    writeFileSync(
+      join(repo, 'services/cloud-agent-next/scripts/runtime-base.ts'),
+      'export const base = 1;\n'
+    );
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'cloud-agent-next runtime script change');
+    const runtimeScript = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'push', '-q', 'origin', 'HEAD:refs/heads/main');
+    git(repo, 'checkout', '-q', '--detach', second);
+    git(repo, 'update-ref', 'refs/remotes/origin/main', second);
+    const cappedRuntime = runGate('schedule', first, runs(runtimeScript, second, first));
+    assert.equal(
+      cappedRuntime.outputs.target_sha,
+      second,
+      'capped at HEAD for a cloud-agent-next deploy script change'
+    );
+    assert.equal(cappedRuntime.outputs.should_deploy, 'true');
+    assert.match(
+      cappedRuntime.stdout,
+      new RegExp(
+        `::notice::Candidate ${runtimeScript} changes deploy pipeline files beyond this workflow revision; capping this tick at HEAD so a newer tick deploys it\\.`
+      )
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('scheduled enforce tick keeps an older admitted ancestor when HEAD changes pipeline files', () => {
+  const script = gate.jobs.check.steps.find(step => step.id === 'changes').run;
+  const directory = mkdtempSync(join(tmpdir(), 'enforce-older-ancestor-'));
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+  };
+  const git = (...args) =>
+    execFileSync('git', args, { cwd: directory, encoding: 'utf8', env: gitEnv }).trim();
+  try {
+    git('init', '-q');
+    mkdirSync(join(directory, 'apps/web'), { recursive: true });
+    writeFileSync(join(directory, 'apps/web/file'), 'base\n');
+    git('add', '.');
+    git('commit', '-qm', 'base');
+    const base = git('rev-parse', 'HEAD');
+
+    writeFileSync(join(directory, 'apps/web/file'), 'older\n');
+    git('add', '.');
+    git('commit', '-qm', 'older green app commit');
+    const older = git('rev-parse', 'HEAD');
+
+    mkdirSync(join(directory, 'scripts'), { recursive: true });
+    writeFileSync(join(directory, 'scripts/deploy-bundle.mjs'), 'export const pending = 1;\n');
+    git('add', '.');
+    git('commit', '-qm', 'pending head changing scripts');
+    const head = git('rev-parse', 'HEAD');
+
+    const outputPath = join(directory, 'output');
+    const summaryPath = join(directory, 'summary');
+    const callsPath = join(directory, 'calls');
+    writeFileSync(outputPath, '');
+    writeFileSync(summaryPath, '');
+    writeFileSync(callsPath, '');
+    const result = spawnSync(
+      'bash',
+      [
+        '-euo',
+        'pipefail',
+        '-c',
+        `
+        sleep(){ :; }
+        gh() {
+          if [[ "$2" == */deployments\\?environment=* ]]; then
+            printf '123\\t%s\\n' "$BASE_SHA"
+          elif [[ "$2" == */statuses* ]]; then
+            printf 'success\\n'
+          else
+            return 1
+          fi
+        }
+        node() {
+          if [[ "$1" == -e ]]; then command node "$@"; return; fi
+          printf '%s\\n' "$*" >> "$CALLS"
+          if [[ "$*" == *"--entry latest"* ]]; then
+            printf '%s\\n' "$OLDER_SHA"
+            return 0
+          fi
+          if [[ "$*" == *"--entry require --sha $HEAD_SHA"* ]]; then
+            printf '%s\\n' "$HEAD_SHA"
+            return 0
+          fi
+          return 99
+        }
+        ${script}`,
+      ],
+      {
+        cwd: directory,
+        encoding: 'utf8',
+        env: {
+          ...gitEnv,
+          ...deploymentContext,
+          GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+          GITHUB_REF: 'refs/heads/main',
+          GITHUB_WORKFLOW_REF: productionRef,
+          GITHUB_WORKFLOW_SHA: head,
+          GITHUB_SHA: head,
+          GITHUB_RUN_ID: '123456789012',
+          GITHUB_RUN_ATTEMPT: '2',
+          GITHUB_EVENT_NAME: 'schedule',
+          CI_DEPLOY_GATE: 'enforce',
+          DEPLOY_GATE_PATH: 'on',
+          WORKFLOW_FILE: 'deploy-production.yml',
+          GITHUB_OUTPUT: outputPath,
+          GITHUB_STEP_SUMMARY: summaryPath,
+          BASE_SHA: base,
+          HEAD_SHA: head,
+          OLDER_SHA: older,
+          CALLS: callsPath,
+          GH_TOKEN: 'fixture',
+          PATH: process.env.PATH,
+        },
+      }
+    );
+    assert.equal(result.status, 0, result.stderr);
+    const outputs = Object.fromEntries(
+      readFileSync(outputPath, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map(line => line.split('='))
+    );
+    assert.deepEqual(
+      readFileSync(callsPath, 'utf8').trim().split('\n'),
+      [`scripts/ci/deploy-candidate.mjs --entry latest --baseline ${base}`],
+      'an older admitted ancestor must not be capped at pending HEAD'
+    );
+    assert.equal(outputs.target_sha, older);
+    assert.equal(outputs.should_deploy, 'true');
+    assert.equal(outputs.admission, `v1:${head}:123456789012:2:${older}`);
+    assert.doesNotMatch(result.stdout, /capping this tick at HEAD/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('scheduled enforce tick caps a newer pipeline-changing candidate at HEAD', () => {
+  const script = gate.jobs.check.steps.find(step => step.id === 'changes').run;
+  const directory = mkdtempSync(join(tmpdir(), 'enforce-pipeline-cap-'));
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+  };
+  const git = (...args) =>
+    execFileSync('git', args, { cwd: directory, encoding: 'utf8', env: gitEnv }).trim();
+  try {
+    git('init', '-q');
+    mkdirSync(join(directory, 'apps/web'), { recursive: true });
+    writeFileSync(join(directory, 'apps/web/file'), 'base\n');
+    git('add', '.');
+    git('commit', '-qm', 'base');
+    const base = git('rev-parse', 'HEAD');
+
+    writeFileSync(join(directory, 'apps/web/file'), 'head\n');
+    git('add', '.');
+    git('commit', '-qm', 'head');
+    const head = git('rev-parse', 'HEAD');
+
+    mkdirSync(join(directory, '.github/workflows'), { recursive: true });
+    writeFileSync(
+      join(directory, '.github/workflows/deploy-workers.yml'),
+      'name: Deploy Workers\n'
+    );
+    writeFileSync(join(directory, 'apps/web/file'), 'pipeline\n');
+    git('add', '.');
+    git('commit', '-qm', 'pipeline');
+    const pipeline = git('rev-parse', 'HEAD');
+    git('checkout', '-q', '--detach', head);
+
+    const outputPath = join(directory, 'output');
+    const summaryPath = join(directory, 'summary');
+    const callsPath = join(directory, 'calls');
+    writeFileSync(outputPath, '');
+    writeFileSync(summaryPath, '');
+    writeFileSync(callsPath, '');
+    const result = spawnSync(
+      'bash',
+      [
+        '-euo',
+        'pipefail',
+        '-c',
+        `
+        sleep(){ :; }
+        gh() {
+          if [[ "$2" == */deployments\\?environment=* ]]; then
+            printf '123\\t%s\\n' "$BASE_SHA"
+          elif [[ "$2" == */statuses* ]]; then
+            printf 'success\\n'
+          else
+            return 1
+          fi
+        }
+        node() {
+          if [[ "$1" == -e ]]; then command node "$@"; return; fi
+          printf '%s\\n' "$*" >> "$CALLS"
+          if [[ "$*" == *"--entry latest"* ]]; then
+            printf '%s\\n' "$PIPELINE_SHA"
+            return 0
+          fi
+          if [[ "$*" == *"--entry require --sha $HEAD_SHA"* ]]; then
+            printf '%s\\n' "$HEAD_SHA"
+            return 0
+          fi
+          return 99
+        }
+        ${script}`,
+      ],
+      {
+        cwd: directory,
+        encoding: 'utf8',
+        env: {
+          ...gitEnv,
+          ...deploymentContext,
+          GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+          GITHUB_REF: 'refs/heads/main',
+          GITHUB_WORKFLOW_REF: productionRef,
+          GITHUB_WORKFLOW_SHA: head,
+          GITHUB_SHA: head,
+          GITHUB_RUN_ID: '123456789012',
+          GITHUB_RUN_ATTEMPT: '2',
+          GITHUB_EVENT_NAME: 'schedule',
+          CI_DEPLOY_GATE: 'enforce',
+          DEPLOY_GATE_PATH: 'on',
+          WORKFLOW_FILE: 'deploy-production.yml',
+          GITHUB_OUTPUT: outputPath,
+          GITHUB_STEP_SUMMARY: summaryPath,
+          BASE_SHA: base,
+          HEAD_SHA: head,
+          PIPELINE_SHA: pipeline,
+          CALLS: callsPath,
+          GH_TOKEN: 'fixture',
+          PATH: process.env.PATH,
+        },
+      }
+    );
+    assert.equal(result.status, 0, result.stderr);
+    const outputs = Object.fromEntries(
+      readFileSync(outputPath, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map(line => line.split('='))
+    );
+    assert.deepEqual(
+      readFileSync(callsPath, 'utf8').trim().split('\n'),
+      [
+        `scripts/ci/deploy-candidate.mjs --entry latest --baseline ${base}`,
+        `scripts/ci/deploy-candidate.mjs --entry require --sha ${head} --baseline ${base}`,
+      ],
+      'enforce caps the pipeline candidate by requiring HEAD instead of deploying the newer pipeline revision'
+    );
+    assert.equal(outputs.target_sha, head);
+    assert.equal(outputs.should_deploy, 'true');
+    assert.equal(outputs.admission, `v1:${head}:123456789012:2:${head}`);
+    assert.match(
+      result.stdout,
+      new RegExp(
+        `::notice::Candidate ${pipeline} changes deploy pipeline files beyond this workflow revision; capping this tick at HEAD so a newer tick deploys it\\.`
+      )
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('every Worker deployment path retries a deploy once', () => {
   // Cloudflare's upload validation rejected a script that it accepted with a
   // byte-identical bundle a moment earlier, so one retry stands between that
@@ -8391,6 +9039,10 @@ function evaluateExpression(expression, context) {
         if (token === 'cancelled') {
           take(')');
           return property('cancelled');
+        }
+        if (token === 'failure') {
+          take(')');
+          return property('failure');
         }
         if (token === 'contains') {
           const haystack = text(disjunction()).toLowerCase();
@@ -10981,7 +11633,15 @@ test('deploy-github-egress uses split build/deploy, keyless AWS OIDC, no pnpm in
   const installIndex = build.steps.findIndex(step => step.name === 'Install dependencies');
   const bundleIndex = build.steps.findIndex(step => step.id === 'bundle');
   assert.ok(validateShaIndex >= 0 && validateShaIndex < buildCheckoutIndex);
-  assert.equal(build.steps[buildCheckoutIndex].with['fetch-depth'], 0);
+  // Shallow tree checkout (was ~88s at fetch-depth 0); ancestry proof moved
+  // to the sparse helper checkout's full blobless history.
+  assert.equal(build.steps[buildCheckoutIndex].with['fetch-depth'], 1);
+  assert.equal(build.steps[helperCheckoutIndex].with['fetch-depth'], 0);
+  assert.equal(build.steps[helperCheckoutIndex].with.filter, 'blob:none');
+  assert.equal(build.steps[resolveIndex].env.ANCESTRY_ONLY, '1');
+  assert.match(build.steps[resolveIndex].env.REPO_DIR, /\.ci-helpers$/);
+  assert.match(build.steps[resolveIndex].env.SOURCE_SHA, /github\.sha/);
+  assert.equal(build.steps[resolveIndex].env.WORKSPACE_DIR, '${{ github.workspace }}');
   assert.ok(helperCheckoutIndex > buildCheckoutIndex);
   assert.equal(
     build.steps[helperCheckoutIndex].with.ref,

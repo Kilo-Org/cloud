@@ -840,14 +840,33 @@ describe('UsageAnalyticsDashboard error state', () => {
     ).toBe(true);
   });
 
-  it('preloads org user labels in parallel when user filters are active', () => {
+  it('resolves active user filter labels with a targeted lookup', () => {
     mockDashboardFilters = { ...mockEmptyFilters, userIds: ['user-1'] };
+    mockResolveOrgUsers.mockImplementation(
+      (_organizationIds: string[], userIds: string[] | undefined) =>
+        userIds === undefined
+          ? { data: undefined, isPending: true }
+          : userIds.includes('user-1')
+            ? {
+                data: { users: [{ id: 'user-1', name: 'Alice', email: 'alice@example.test' }] },
+                isPending: false,
+                isSuccess: true,
+              }
+            : { data: undefined, isPending: false }
+    );
 
     renderToStaticMarkup(renderDashboard(ORG_PROPS));
 
-    const preloadCall = mockResolveOrgUsers.mock.calls.find(([, userIds]) => userIds === undefined);
-    expect(preloadCall).toBeDefined();
-    expect(preloadCall?.[2]).toEqual({ enabled: true });
+    const unfilteredEnabled = mockResolveOrgUsers.mock.calls.filter(
+      ([, userIds, options]) => userIds === undefined && options?.enabled === true
+    );
+    expect(unfilteredEnabled).toEqual([]);
+    const targetedEnabled = mockResolveOrgUsers.mock.calls.filter(
+      ([, userIds, options]) =>
+        userIds !== undefined && userIds.includes('user-1') && options?.enabled === true
+    );
+    expect(targetedEnabled).toHaveLength(1);
+    expect(mockLastToolbarLabelForDimensionValue?.('user', 'user-1')).toBe('alice@example.test');
   });
 
   it('resolves missing userBreakdown ids immediately when the preload is disabled', () => {
@@ -921,6 +940,7 @@ describe('UsageAnalyticsDashboard error state', () => {
   );
 
   it('waits for a pending preload before requesting user labels', () => {
+    mockDashboardGroupBy = 'user';
     mockDashboardFilters = { ...mockEmptyFilters, userIds: ['user-1'] };
     mockTableData = {
       rows: [

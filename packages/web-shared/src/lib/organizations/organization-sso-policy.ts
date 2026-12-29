@@ -650,6 +650,10 @@ export async function assertOrganizationSso(
     // Browser credentials carry verified SSO provenance instead of a bearer
     // `amr`: enforce the target organization's live policy against it. A
     // non-SSO organization admits every browser credential.
+    // Deliberate rollout gate (packages/web-shared/AGENTS.md): legacy API
+    // bearer tokens intentionally leave `browserSso` undefined so
+    // `LEGACY_GATEWAY_ORG_HEADER_POLICY` governs their cutover (reverted in
+    // PR #22585 and after PR #25477).
     if (ctx.browserSso === undefined) return;
     let policy: EffectiveOrganizationSsoPolicy;
     try {

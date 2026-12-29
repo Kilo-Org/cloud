@@ -14,8 +14,25 @@ function line(root, state, counts = state === 'unchecked' ? '-' : CLEAN) {
   return `${root} ${state} ${counts}`;
 }
 
+const INV_CLEAN = [
+  'inventory d1 clean undeclared=0',
+  'inventory kv clean undeclared=0',
+  'inventory r2 clean undeclared=0',
+  'inventory queues clean undeclared=0',
+  'inventory hyperdrive clean undeclared=0',
+  'inventory r2-retention clean mismatches=0',
+];
+const INV_MESSAGE = [
+  'D1: clean (undeclared=0)',
+  'KV namespaces: clean (undeclared=0)',
+  'R2 buckets: clean (undeclared=0)',
+  'Queues: clean (undeclared=0)',
+  'Hyperdrive: clean (undeclared=0)',
+  'R2 lifecycle: clean (mismatches=0)',
+];
+
 function summary(...lines) {
-  return lines.join('\n');
+  return [...lines, ...INV_CLEAN].join('\n');
 }
 
 test('outside the test mode, only the exact Slack webhook host is accepted', async () => {
@@ -170,6 +187,7 @@ test('one root clean and one drifting posts one message with both root states', 
           `run: ${RUN}`,
           `infra/gcp: clean (${CLEAN})`,
           `infra/vercel: drift (${DRIFT})`,
+          ...INV_MESSAGE,
         ].join('\n')
       );
     }
@@ -320,6 +338,60 @@ test('Slack redirects are refused and the body is cancelled', async () => {
       assert.equal(result.status, 1);
       assert.match(result.stderr, /slack_post_failed/);
       assert.equal(requests.length, 1);
+    }
+  );
+});
+
+test('inventory drift posts one line per type even when roots are clean', async () => {
+  await withServer(
+    (request, res) => reply(res, 200),
+    async (base, requests) => {
+      const inv = INV_CLEAN.map(l =>
+        l === 'inventory d1 clean undeclared=0' ? 'inventory d1 drift undeclared=2' : l
+      );
+      const text = [line('infra/gcp', 'clean'), ...inv].join('\n');
+      const result = await run(webhookArgs('infra/gcp', text), {
+        TEST_WEBHOOK: `${base}/services/hook`,
+      });
+      assert.equal(result.status, 0, result.stderr);
+      const message = slackText(requests);
+      assert.match(message, /^D1: drift \(undeclared=2\)$/m);
+      assert.match(message, /^R2 lifecycle: clean \(mismatches=0\)$/m);
+    }
+  );
+});
+
+test('missing, malformed, duplicate or leaky inventory lines are unchecked and post', async () => {
+  await withServer(
+    (request, res) => reply(res, 200),
+    async (base, requests) => {
+      const cases = [
+        line('infra/gcp', 'clean'),
+        [line('infra/gcp', 'clean'), 'inventory d1 clean undeclared=1', ...INV_CLEAN.slice(1)].join(
+          '\n'
+        ),
+        [line('infra/gcp', 'clean'), ...INV_CLEAN, INV_CLEAN[0]].join('\n'),
+      ];
+      for (const text of cases) {
+        const result = await run(webhookArgs('infra/gcp', text), {
+          TEST_WEBHOOK: `${base}/services/hook`,
+        });
+        assert.equal(result.status, 0, result.stderr);
+      }
+      const messages = slackTexts(requests);
+      assert.equal(messages.length, 3);
+      assert.match(messages[0], /^D1: unchecked \(error=missing_result\)$/m);
+      assert.match(messages[1], /^D1: unchecked \(error=missing_result\)$/m);
+      assert.match(messages[2], /^D1: unchecked \(error=missing_result\)$/m);
+      const leaky = [
+        line('infra/gcp', 'clean'),
+        'inventory d1 drift undeclared=1 canary-secret-name',
+      ].join('\n');
+      const result = await run(webhookArgs('infra/gcp', leaky), {
+        TEST_WEBHOOK: `${base}/services/hook`,
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(slackTexts(requests).at(-1).includes('canary-secret-name'), false);
     }
   );
 });

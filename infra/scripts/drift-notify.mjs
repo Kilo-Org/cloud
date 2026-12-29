@@ -69,6 +69,41 @@ function parseSummary(raw, roots) {
   }));
 }
 
+const INV_LABELS = {
+  d1: 'D1',
+  kv: 'KV namespaces',
+  r2: 'R2 buckets',
+  queues: 'Queues',
+  hyperdrive: 'Hyperdrive',
+  'r2-retention': 'R2 lifecycle',
+};
+const INV_ERROR =
+  /^(missing_token|missing_account|missing_plan|missing_retention|malformed_plan|malformed_self_serve|malformed_exceptions|malformed_retention|malformed_response|denied|network|usage|http_\d{3})$/;
+
+function validInventory(key, state, detail) {
+  if (state === 'unchecked') return detail.startsWith('error=') && INV_ERROR.test(detail.slice(6));
+  const m = (key === 'r2-retention' ? /^mismatches=(\d+)$/ : /^undeclared=(\d+)$/).exec(detail);
+  if (!m) return false;
+  return state === 'clean' ? Number(m[1]) === 0 : Number(m[1]) > 0;
+}
+
+function parseInventory(raw) {
+  const found = new Map();
+  const poisoned = new Set();
+  for (const line of String(raw || '').split(/\r?\n/)) {
+    const m = /^inventory (\S+) (clean|drift|unchecked) (\S+)$/.exec(line.trim());
+    if (!m || !Object.hasOwn(INV_LABELS, m[1])) continue;
+    if (found.has(m[1])) poisoned.add(m[1]);
+    else if (validInventory(m[1], m[2], m[3])) found.set(m[1], { state: m[2], detail: m[3] });
+  }
+  for (const key of poisoned) found.delete(key);
+  return Object.keys(INV_LABELS).map(key => ({
+    key,
+    label: INV_LABELS[key],
+    ...(found.get(key) || { state: 'unchecked', detail: 'error=missing_result' }),
+  }));
+}
+
 function runLink() {
   const server = (process.env.GITHUB_SERVER_URL || 'https://github.com').replace(/\/+$/, '');
   return `${server}/${process.env.GITHUB_REPOSITORY || ''}/actions/runs/${process.env.GITHUB_RUN_ID || ''}`;
@@ -86,7 +121,8 @@ async function main() {
   const result = o.result || 'unknown';
   if (!/^[a-z]+$/.test(result)) throw new Error('Invalid --result');
   const lines = parseSummary(o.summary, roots);
-  const clean = lines.every(l => l.state === 'clean');
+  const inventory = parseInventory(o.summary);
+  const clean = lines.every(l => l.state === 'clean') && inventory.every(l => l.state === 'clean');
   if (result === 'success' && clean) return;
   const webhook = webhookUrl(process.env[o['webhook-env']] || '', test);
   if (!webhook) throw new Error('webhook_unprovisioned');
@@ -94,6 +130,7 @@ async function main() {
     `bot: ${o.label} infra drift`,
     `run: ${runLink()}`,
     ...lines.map(l => `${l.root}: ${l.state} (${l.counts})`),
+    ...inventory.map(l => `${l.label}: ${l.state} (${l.detail})`),
     ...(result !== 'success' && clean ? [`job: ${result}`] : []),
   ].join('\n');
   await postSlack(webhook, text);

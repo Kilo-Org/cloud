@@ -54,6 +54,18 @@ The daily run and a manual `infra` run share one STS policy, which allows one ac
 
 The schedule deliberately has no deduplication: while any root is not clean or the drift job did not succeed, the separate `notify` job posts one Slack message to the repository secret `DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL`; a clean run posts nothing. The message has the repo label, the workflow run link, and one line per configured root; it contains no addresses and no artifacts are uploaded or downloaded. The notify job has no cloud credentials and only `contents: read`, and sharing `drift-notify.mjs` across repos uses `--label` and `--webhook-env`; `byok_lambda` obtains its webhook through the shared `.github/actions/sts-bundle` action. Pull requests, forks and manual runs never post or read the summary.
 
+### Unmanaged-resource inventory
+
+For the `infra` root only, the same scheduled run compares the live Cloudflare account with the saved plan (`tfplan.json`, before the plan folder is deleted), the self-serve requests in `infra/self-serve/resources.auto.tfvars.json`, and the hashed exceptions in `infra/inventory-exceptions.json`. It covers D1, KV, R2 buckets (default and EU jurisdictions), Queues and Hyperdrive, plus the two R2 retention rules in `infra/r2-retention.json` (`webhook-events`: 30 days, `ai-gateway-provider-metadata`: 360 days). The Slack message gains one fixed line per type with only a state and a count; an unreadable, denied, incomplete or malformed check is `unchecked` and fails the job, never clean. No resource name or ID enters the log, job output or Slack message.
+
+To find the name behind a count, run locally with your own read login (never in CI logs):
+
+```
+CLOUDFLARE_API_TOKEN=<own-read-token> CLOUDFLARE_ACCOUNT_ID=<account id from infra/variables.tf> node infra/scripts/inventory.mjs --names --self-serve infra/self-serve/resources.auto.tfvars.json
+```
+
+Without `--plan`, nothing counts as declared from a plan, so `--names` lists every live resource; compare those names with the lists in `infra/cloudflare_*.tf`. An exception is the SHA-256 of `type:id` (for R2: `r2:<jurisdiction>:<name>`) with a `reason` and an `owner`; add one only for a resource whose owner and origin are known, and name anything unexplained instead of excepting it.
+
 ## Change a Cloudflare setting
 
 **Off until the infrastructure owner approves using the creation token for settings.** Creation is unchanged.

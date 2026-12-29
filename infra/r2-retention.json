@@ -1,0 +1,10 @@
+{
+  "buckets": [
+    { "bucket": "webhook-events", "jurisdiction": "default", "max_age_seconds": 2592000 },
+    {
+      "bucket": "ai-gateway-provider-metadata",
+      "jurisdiction": "default",
+      "max_age_seconds": 31104000
+    }
+  ]
+}

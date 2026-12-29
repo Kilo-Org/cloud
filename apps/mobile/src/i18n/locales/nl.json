@@ -882,7 +882,9 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer is uitgeschakeld voor Bitbucket, dus deze review is geannuleerd. Schakel het opnieuw in en voer de review opnieuw uit.",
       "cancelReasonBitbucketPullRequestChanged": "De Bitbucket pull request is gewijzigd, dus deze review is vervangen.",
       "cancelReasonCancelled": "Deze review is geannuleerd.",
-      "cancelReasonInterrupted": "Deze review is onderbroken."
+      "cancelReasonInterrupted": "Deze review is onderbroken.",
+      "selectAttempt": "Poging selecteren",
+      "attemptNumber": "Poging {{number}}"
     },
     "reviewList": {
       "configureProvider": "Platform instellen",

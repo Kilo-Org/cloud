@@ -1437,7 +1437,9 @@
       "cancelReasonBitbucketReviewerDisabled": "O Code Reviewer foi desativado para o Bitbucket, pelo que esta revisão foi cancelada. Ative-o novamente e repita a revisão.",
       "cancelReasonBitbucketPullRequestChanged": "O pull request do Bitbucket foi alterado, pelo que esta revisão foi substituída.",
       "cancelReasonCancelled": "Esta revisão foi cancelada.",
-      "cancelReasonInterrupted": "Esta revisão foi interrompida."
+      "cancelReasonInterrupted": "Esta revisão foi interrompida.",
+      "selectAttempt": "Selecionar tentativa",
+      "attemptNumber": "Tentativa {{number}}"
     },
     "reviewMemory": {
       "title": "Memória das revisões",

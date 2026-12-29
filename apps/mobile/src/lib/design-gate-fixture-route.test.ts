@@ -30,6 +30,15 @@ describe('designGateFixtureRoute', () => {
     }
   );
 
+  it.each(['multi-running', 'multi-completed-fallback', 'open', 'single'])(
+    'routes the Code Reviewer attempt picker fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/code-review-attempt-picker-fixture/${state}`)).toBe(
+        `/(auth)/code-review-attempt-picker-fixture?state=${state}`
+      );
+    }
+  );
+
   it('keeps the existing usage scope and Auto routing fixture routes', () => {
     expect(designGateFixtureRoute('/dev/usage-scope-fixture/org-admin')).toBe(
       '/(auth)/usage-scope-fixture?state=org-admin'

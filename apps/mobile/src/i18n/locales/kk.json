@@ -1381,7 +1381,9 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer Bitbucket үшін өшірілгендіктен, бұл тексеру тоқтатылды. Оны қайта қосып, тексеруді қайта өткізіңіз.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket pull request өзгергендіктен, бұл тексеру алмастырылды.",
       "cancelReasonCancelled": "Бұл тексеру тоқтатылды.",
-      "cancelReasonInterrupted": "Бұл тексеру үзілді."
+      "cancelReasonInterrupted": "Бұл тексеру үзілді.",
+      "selectAttempt": "Талпынысты таңдаңыз",
+      "attemptNumber": "Талпыныс {{number}}"
     },
     "reviewMemory": {
       "title": "Тексеру жады",

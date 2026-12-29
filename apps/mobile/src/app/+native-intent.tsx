@@ -400,6 +400,13 @@ export function redirectSystemPath({
     if (codeReviewerAutoResolveFixture) {
       return `/(auth)/code-reviewer-auto-resolve-fixture?state=${codeReviewerAutoResolveFixture[1]}`;
     }
+    // Dev-only code review transcript attempt picker states
+    // (`kiloapp:///dev/code-review-attempt-picker-fixture/<state>`).
+    const codeReviewAttemptPickerFixture =
+      /(?:^|\/)dev\/code-review-attempt-picker-fixture\/([^/?#]+)\/?$/.exec(path);
+    if (codeReviewAttemptPickerFixture) {
+      return `/(auth)/code-review-attempt-picker-fixture?state=${codeReviewAttemptPickerFixture[1]}`;
+    }
     // Dev-only BYOK catalog mode states
     // (`kiloapp:///dev/byok-catalog-mode-fixture/<state>`).
     const byokCatalogModeFixture =

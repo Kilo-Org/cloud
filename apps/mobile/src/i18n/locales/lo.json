@@ -1358,7 +1358,9 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer ຖືກປິດໄວ້ສຳລັບ Bitbucket, ດັ່ງນັ້ນການກວດສອບນີ້ຈຶ່ງຖືກຍົກເລີກ. ກະລຸນາເປີດຄືນໃໝ່ ແລ້ວດຳເນີນການກວດສອບອີກຄັ້ງ.",
       "cancelReasonBitbucketPullRequestChanged": "pull request ຂອງ Bitbucket ມີການປ່ຽນແປງ, ດັ່ງນັ້ນການກວດສອບນີ້ຈຶ່ງຖືກແທນທີ່.",
       "cancelReasonCancelled": "ການກວດສອບນີ້ຖືກຍົກເລີກ.",
-      "cancelReasonInterrupted": "ການກວດສອບນີ້ຖືກຢຸດຊົ່ວຄາວ."
+      "cancelReasonInterrupted": "ການກວດສອບນີ້ຖືກຢຸດຊົ່ວຄາວ.",
+      "selectAttempt": "ເລືອກການພະຍາຍາມ",
+      "attemptNumber": "ການພະຍາຍາມ {{number}}"
     },
     "reviewMemory": {
       "title": "ຄວາມຈຳສຳລັບການກວດສອບ",

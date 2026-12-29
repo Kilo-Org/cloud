@@ -1381,7 +1381,9 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket සඳහා Code Reviewer අක්‍රීය කරන ලදී, එබැවින් මෙම සමාලෝචනය අවලංගු කරන ලදී. එය නැවත සක්‍රීය කර, ඉන්පසු සමාලෝචනය නැවත ධාවනය කරන්න.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket pull request එක වෙනස් වූ බැවින් මෙම සමාලෝචනය ප්‍රතිස්ථාපනය විය.",
       "cancelReasonCancelled": "මෙම සමාලෝචනය අවලංගු කරන ලදී.",
-      "cancelReasonInterrupted": "මෙම සමාලෝචනය බාධා විය."
+      "cancelReasonInterrupted": "මෙම සමාලෝචනය බාධා විය.",
+      "selectAttempt": "උත්සාහය තෝරන්න",
+      "attemptNumber": "උත්සාහය {{number}}"
     },
     "reviewMemory": {
       "title": "සමාලෝචන මතකය",

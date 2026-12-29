@@ -1381,7 +1381,9 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer te fèmen pou Bitbucket, se pou sa revizyon sa a te anile. Aktive l ankò, apre sa relanse revizyon an.",
       "cancelReasonBitbucketPullRequestChanged": "Pull request Bitbucket la te chanje, se pou sa revizyon sa a te ranplase.",
       "cancelReasonCancelled": "Revizyon sa a te anile.",
-      "cancelReasonInterrupted": "Revizyon sa a te entèwonp."
+      "cancelReasonInterrupted": "Revizyon sa a te entèwonp.",
+      "selectAttempt": "Chwazi tantativ",
+      "attemptNumber": "Tantativ {{number}}"
     },
     "reviewMemory": {
       "title": "Memwa revizyon",

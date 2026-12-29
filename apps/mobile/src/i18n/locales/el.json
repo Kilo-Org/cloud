@@ -1381,7 +1381,9 @@
       "cancelReasonBitbucketReviewerDisabled": "Ο ελεγκτής κώδικα απενεργοποιήθηκε για το Bitbucket, οπότε αυτός ο έλεγχος ακυρώθηκε. Ενεργοποίησέ τον ξανά και εκτέλεσε ξανά τον έλεγχο.",
       "cancelReasonBitbucketPullRequestChanged": "Το αίτημα ενσωμάτωσης του Bitbucket άλλαξε, οπότε αυτός ο έλεγχος αντικαταστάθηκε.",
       "cancelReasonCancelled": "Αυτός ο έλεγχος ακυρώθηκε.",
-      "cancelReasonInterrupted": "Αυτός ο έλεγχος διακόπηκε."
+      "cancelReasonInterrupted": "Αυτός ο έλεγχος διακόπηκε.",
+      "selectAttempt": "Επιλογή προσπάθειας",
+      "attemptNumber": "Προσπάθεια {{number}}"
     },
     "reviewMemory": {
       "title": "Μνήμη ελέγχων",

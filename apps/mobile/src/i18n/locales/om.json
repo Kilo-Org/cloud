@@ -1381,7 +1381,9 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer Bitbucket irratti cufameera, kanaafuu sakatta'i kun haqame. Irra deebi'ii banaa, sana booda sakatta'a irra deebi'ii raawwadhu.",
       "cancelReasonBitbucketPullRequestChanged": "Pull request Bitbucket jijjirame, kanaafuu sakatta'i kun bakka bu'e.",
       "cancelReasonCancelled": "Sakatta'i kun haqame.",
-      "cancelReasonInterrupted": "Sakatta'i kun addaan kutame."
+      "cancelReasonInterrupted": "Sakatta'i kun addaan kutame.",
+      "selectAttempt": "Yaalii filadhu",
+      "attemptNumber": "Yaalii {{number}}"
     },
     "reviewMemory": {
       "title": "Yaadannoo sakatta'aa",

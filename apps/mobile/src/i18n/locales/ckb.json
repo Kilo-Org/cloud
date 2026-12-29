@@ -1381,7 +1381,9 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer بۆ Bitbucket کوژایەوە، بۆیە ئەم پێداچوونەوەیە هەڵوەشێنرایەوە. دیسان چالاکی بکە، پاشان دووبارە هەوڵی پێداچوونەوە بدە.",
       "cancelReasonBitbucketPullRequestChanged": "pull requestی Bitbucket گۆڕا، بۆیە ئەم پێداچوونەوەیە گۆڕدرا.",
       "cancelReasonCancelled": "ئەم پێداچوونەوەیە هەڵوەشێنرایەوە.",
-      "cancelReasonInterrupted": "ئەم پێداچوونەوەیە پچڕێندرا."
+      "cancelReasonInterrupted": "ئەم پێداچوونەوەیە پچڕێندرا.",
+      "selectAttempt": "هەوڵ هەڵبژێرە",
+      "attemptNumber": "هەوڵی {{number}}"
     },
     "reviewMemory": {
       "title": "بیرگەی پێداچوونەوە",

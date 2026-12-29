@@ -1381,7 +1381,9 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer გამორთულია Bitbucket-ისთვის, ამიტომ ეს შემოწმება გაუქმდა. ხელახლა ჩართეთ იგი, შემდეგ კი ხელახლა გაუშვით შემოწმება.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-ის pull request შეიცვალა, ამიტომ ეს შემოწმება ჩაანაცვლდა.",
       "cancelReasonCancelled": "ეს შემოწმება გაუქმდა.",
-      "cancelReasonInterrupted": "ეს შემოწმება შეწყდა."
+      "cancelReasonInterrupted": "ეს შემოწმება შეწყდა.",
+      "selectAttempt": "მცდელობის არჩევა",
+      "attemptNumber": "მცდელობა {{number}}"
     },
     "reviewMemory": {
       "title": "შემოწმების მეხსიერება",

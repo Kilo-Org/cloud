@@ -886,7 +886,9 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer был отключён для Bitbucket, поэтому эта проверка была отменена. Включите его снова и запустите проверку ещё раз.",
       "cancelReasonBitbucketPullRequestChanged": "Запрос на слияние в Bitbucket изменился, поэтому эта проверка была заменена.",
       "cancelReasonCancelled": "Эта проверка была отменена.",
-      "cancelReasonInterrupted": "Эта проверка была прервана."
+      "cancelReasonInterrupted": "Эта проверка была прервана.",
+      "selectAttempt": "Выберите попытку",
+      "attemptNumber": "Попытка {{number}}"
     },
     "reviewList": {
       "configureProvider": "Настроить сервис",

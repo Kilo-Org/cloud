@@ -886,7 +886,9 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer został wyłączony dla Bitbucket, więc ten przegląd został anulowany. Włącz go ponownie, a następnie ponów przegląd.",
       "cancelReasonBitbucketPullRequestChanged": "Pull request w Bitbucket uległ zmianie, więc ten przegląd został zastąpiony.",
       "cancelReasonCancelled": "Ten przegląd został anulowany.",
-      "cancelReasonInterrupted": "Ten przegląd został przerwany."
+      "cancelReasonInterrupted": "Ten przegląd został przerwany.",
+      "selectAttempt": "Wybierz próbę",
+      "attemptNumber": "Próba {{number}}"
     },
     "reviewList": {
       "configureProvider": "Skonfiguruj dostawcę",

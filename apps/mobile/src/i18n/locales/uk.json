@@ -886,7 +886,9 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer вимкнено для Bitbucket, тому цю перевірку скасовано. Увімкніть його знову, а потім повторіть перевірку.",
       "cancelReasonBitbucketPullRequestChanged": "Запит на злиття в Bitbucket змінився, тому цю перевірку замінено.",
       "cancelReasonCancelled": "Цю перевірку скасовано.",
-      "cancelReasonInterrupted": "Цю перевірку перервано."
+      "cancelReasonInterrupted": "Цю перевірку перервано.",
+      "selectAttempt": "Вибрати спробу",
+      "attemptNumber": "Спроба {{number}}"
     },
     "reviewList": {
       "configureProvider": "Налаштувати сервіс",

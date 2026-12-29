@@ -880,7 +880,9 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer dimatikan untuk Bitbucket, sehingga tinjauan ini dibatalkan. Aktifkan kembali, lalu jalankan tinjauan lagi.",
       "cancelReasonBitbucketPullRequestChanged": "Pull request Bitbucket berubah, sehingga tinjauan ini digantikan.",
       "cancelReasonCancelled": "Tinjauan ini dibatalkan.",
-      "cancelReasonInterrupted": "Tinjauan ini terputus."
+      "cancelReasonInterrupted": "Tinjauan ini terputus.",
+      "selectAttempt": "Pilih percobaan",
+      "attemptNumber": "Percobaan {{number}}"
     },
     "reviewList": {
       "configureProvider": "Atur penyedia",

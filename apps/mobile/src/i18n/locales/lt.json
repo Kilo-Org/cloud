@@ -1437,7 +1437,9 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer buvo išjungtas „Bitbucket“ platformai, todėl ši peržiūra buvo atšaukta. Įjunk jį dar kartą ir paleisk peržiūrą iš naujo.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket pull request pasikeitė, todėl ši peržiūra buvo pakeista.",
       "cancelReasonCancelled": "Ši peržiūra buvo atšaukta.",
-      "cancelReasonInterrupted": "Ši peržiūra buvo nutraukta."
+      "cancelReasonInterrupted": "Ši peržiūra buvo nutraukta.",
+      "selectAttempt": "Pasirinkti bandymą",
+      "attemptNumber": "Bandymas {{number}}"
     },
     "reviewMemory": {
       "title": "Peržiūrų atmintis",

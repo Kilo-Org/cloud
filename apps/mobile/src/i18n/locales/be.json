@@ -1437,7 +1437,9 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer быў адключаны для Bitbucket, таму гэтая праверка была адменена. Уключыце яго зноў і паўтарыце праверку.",
       "cancelReasonBitbucketPullRequestChanged": "Запыт на аб'яднанне ў Bitbucket змяніўся, таму гэтая праверка была заменена.",
       "cancelReasonCancelled": "Гэтая праверка была адменена.",
-      "cancelReasonInterrupted": "Гэтая праверка была перарвана."
+      "cancelReasonInterrupted": "Гэтая праверка была перарвана.",
+      "selectAttempt": "Выбраць спробу",
+      "attemptNumber": "Спроба {{number}}"
     },
     "reviewMemory": {
       "title": "Памяць праверак",

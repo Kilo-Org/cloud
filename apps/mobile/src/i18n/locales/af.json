@@ -1381,7 +1381,9 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer is vir Bitbucket afgeskakel, so is hierdie hersiening gekanselleer. Skakel dit weer aan, en voer die hersiening weer uit.",
       "cancelReasonBitbucketPullRequestChanged": "Die Bitbucket-pull request het verander, so is hierdie hersiening vervang.",
       "cancelReasonCancelled": "Hierdie hersiening is gekanselleer.",
-      "cancelReasonInterrupted": "Hierdie hersiening is onderbreek."
+      "cancelReasonInterrupted": "Hierdie hersiening is onderbreek.",
+      "selectAttempt": "Kies poging",
+      "attemptNumber": "Poging {{number}}"
     },
     "reviewMemory": {
       "title": "Hersieningsgeheue",

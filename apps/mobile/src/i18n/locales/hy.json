@@ -1381,7 +1381,9 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer-ը անջատվել է Bitbucket-ի համար, ուստի այս ստուգումը չեղարկվել է։ Կրկին միացրու այն, ապա կրկին գործարկիր ստուգումը։",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-ի pull request-ը փոխվել է, ուստի այս ստուգումը փոխարինվել է։",
       "cancelReasonCancelled": "Այս ստուգումը չեղարկվել է։",
-      "cancelReasonInterrupted": "Այս ստուգումը ընդհատվել է։"
+      "cancelReasonInterrupted": "Այս ստուգումը ընդհատվել է։",
+      "selectAttempt": "Ընտրել փորձը",
+      "attemptNumber": "Փորձ {{number}}"
     },
     "reviewMemory": {
       "title": "Ստուգումների հիշողություն",

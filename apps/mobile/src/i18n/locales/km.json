@@ -1355,7 +1355,9 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer ត្រូវបានបិទសម្រាប់ Bitbucket ដូច្នេះការត្រួតពិនិត្យនេះត្រូវបានបោះបង់។ សូមបើកវាឡើងវិញ បន្ទាប់មកត្រួតពិនិត្យម្តងទៀត។",
       "cancelReasonBitbucketPullRequestChanged": "pull request របស់ Bitbucket បានផ្លាស់ប្តូរ ដូច្នេះការត្រួតពិនិត្យនេះត្រូវបានជំនួស។",
       "cancelReasonCancelled": "ការត្រួតពិនិត្យនេះត្រូវបានបោះបង់។",
-      "cancelReasonInterrupted": "ការត្រួតពិនិត្យនេះត្រូវបានរំខាន។"
+      "cancelReasonInterrupted": "ការត្រួតពិនិត្យនេះត្រូវបានរំខាន។",
+      "selectAttempt": "ជ្រើសរើសការព្យាយាម",
+      "attemptNumber": "ការព្យាយាម {{number}}"
     },
     "reviewMemory": {
       "title": "អង្គចងចាំសម្រាប់ការត្រួតពិនិត្យ",

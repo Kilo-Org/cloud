@@ -1409,7 +1409,9 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer a fost dezactivat pentru Bitbucket, deci această revizuire a fost anulată. Activează-l din nou, apoi reia revizuirea.",
       "cancelReasonBitbucketPullRequestChanged": "Cererea de pull Bitbucket s-a modificat, deci această revizuire a fost înlocuită.",
       "cancelReasonCancelled": "Această revizuire a fost anulată.",
-      "cancelReasonInterrupted": "Această revizuire a fost întreruptă."
+      "cancelReasonInterrupted": "Această revizuire a fost întreruptă.",
+      "selectAttempt": "Selectează încercarea",
+      "attemptNumber": "Încercarea {{number}}"
     },
     "reviewMemory": {
       "title": "Memoria revizuirilor",

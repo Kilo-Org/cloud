@@ -1437,7 +1437,9 @@
       "cancelReasonBitbucketReviewerDisabled": "Kontrola kódu byla pro Bitbucket vypnuta, takže tato kontrola byla zrušena. Znovu ji zapněte a kontrolu zopakujte.",
       "cancelReasonBitbucketPullRequestChanged": "Pull request v Bitbucketu se změnil, takže tato kontrola byla nahrazena.",
       "cancelReasonCancelled": "Tato kontrola byla zrušena.",
-      "cancelReasonInterrupted": "Tato kontrola byla přerušena."
+      "cancelReasonInterrupted": "Tato kontrola byla přerušena.",
+      "selectAttempt": "Vybrat pokus",
+      "attemptNumber": "Pokus {{number}}"
     },
     "reviewMemory": {
       "title": "Paměť kontrol",

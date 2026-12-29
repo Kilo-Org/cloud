@@ -1381,7 +1381,9 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer Bitbucket-ന് ഓഫ് ചെയ്തതിനാൽ ഈ അവലോകനം റദ്ദാക്കപ്പെട്ടു. അത് വീണ്ടും പ്രവർത്തനക്ഷമമാക്കിയതിനുശേഷം അവലോകനം വീണ്ടും നടത്തുക.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket പുൾ റിക്വസ്റ്റ് മാറിയതിനാൽ ഈ അവലോകനം മാറ്റിസ്ഥാപിക്കപ്പെട്ടു.",
       "cancelReasonCancelled": "ഈ അവലോകനം റദ്ദാക്കപ്പെട്ടു.",
-      "cancelReasonInterrupted": "ഈ അവലോകനം തടസ്സപ്പെട്ടു."
+      "cancelReasonInterrupted": "ഈ അവലോകനം തടസ്സപ്പെട്ടു.",
+      "selectAttempt": "ശ്രമം തിരഞ്ഞെടുക്കുക",
+      "attemptNumber": "ശ്രമം {{number}}"
     },
     "reviewMemory": {
       "title": "പരിശോധനാ മെമ്മറി",

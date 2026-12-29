@@ -1381,7 +1381,9 @@
       "cancelReasonBitbucketReviewerDisabled": "Kodegennemgang blev slået fra for Bitbucket, så denne gennemgang blev annulleret. Slå den til igen, og kør gennemgangen igen.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-pull requesten blev ændret, så denne gennemgang blev erstattet.",
       "cancelReasonCancelled": "Denne gennemgang blev annulleret.",
-      "cancelReasonInterrupted": "Denne gennemgang blev afbrudt."
+      "cancelReasonInterrupted": "Denne gennemgang blev afbrudt.",
+      "selectAttempt": "Vælg forsøg",
+      "attemptNumber": "Forsøg {{number}}"
     },
     "reviewMemory": {
       "title": "Hukommelse for gennemgange",

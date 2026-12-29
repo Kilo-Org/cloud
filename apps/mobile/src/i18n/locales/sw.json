@@ -1381,7 +1381,9 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer imezimwa kwa Bitbucket, kwa hivyo ukaguzi huu umeghairiwa. Washa tena, kisha endesha ukaguzi tena.",
       "cancelReasonBitbucketPullRequestChanged": "Ombi la kuvuta la Bitbucket limebadilika, kwa hivyo ukaguzi huu umebadilishwa.",
       "cancelReasonCancelled": "Ukaguzi huu umeghairiwa.",
-      "cancelReasonInterrupted": "Ukaguzi huu umekatizwa."
+      "cancelReasonInterrupted": "Ukaguzi huu umekatizwa.",
+      "selectAttempt": "Chagua jaribio",
+      "attemptNumber": "Jaribio {{number}}"
     },
     "reviewMemory": {
       "title": "Kumbukumbu ya ukaguzi",

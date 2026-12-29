@@ -1357,7 +1357,9 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer telah dimatikan untuk Bitbucket, jadi semakan ini telah dibatalkan. Aktifkannya semula, kemudian jalankan semula semakan.",
       "cancelReasonBitbucketPullRequestChanged": "Permintaan tarik Bitbucket telah berubah, jadi semakan ini telah diganti.",
       "cancelReasonCancelled": "Semakan ini telah dibatalkan.",
-      "cancelReasonInterrupted": "Semakan ini telah terganggu."
+      "cancelReasonInterrupted": "Semakan ini telah terganggu.",
+      "selectAttempt": "Pilih percubaan",
+      "attemptNumber": "Percubaan {{number}}"
     },
     "reviewMemory": {
       "title": "Memori semakan",

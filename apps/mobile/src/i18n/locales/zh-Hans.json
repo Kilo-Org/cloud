@@ -880,7 +880,9 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket 的 Code Reviewer 已被关闭，因此此审查已被取消。请重新启用，然后重新运行审查。",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket 拉取请求已更改，因此此审查已被替换。",
       "cancelReasonCancelled": "此审查已被取消。",
-      "cancelReasonInterrupted": "此审查已被中断。"
+      "cancelReasonInterrupted": "此审查已被中断。",
+      "selectAttempt": "选择尝试",
+      "attemptNumber": "第 {{number}} 次尝试"
     },
     "reviewList": {
       "configureProvider": "配置代码托管平台",

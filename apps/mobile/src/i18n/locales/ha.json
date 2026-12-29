@@ -1381,7 +1381,9 @@
       "cancelReasonBitbucketReviewerDisabled": "An kashe Code Reviewer don Bitbucket, sai aka soke wannan bitar. Kunnawo shi, sa'an nan sake gudanar da bitar.",
       "cancelReasonBitbucketPullRequestChanged": "Buƙatar ja ta Bitbucket ta canza, sai aka maye gurbin wannan bitar.",
       "cancelReasonCancelled": "An soke wannan bitar.",
-      "cancelReasonInterrupted": "An katse wannan bita."
+      "cancelReasonInterrupted": "An katse wannan bita.",
+      "selectAttempt": "Zaɓi ƙoƙari",
+      "attemptNumber": "Ƙoƙari {{number}}"
     },
     "reviewMemory": {
       "title": "Ƙwaƙwalwar bita",

@@ -1381,7 +1381,9 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer stängdes av för Bitbucket, så denna granskning avbröts. Aktivera den igen och kör sedan om granskningen.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-pull requesten ändrades, så denna granskning ersattes.",
       "cancelReasonCancelled": "Denna granskning avbröts.",
-      "cancelReasonInterrupted": "Denna granskning avbröts."
+      "cancelReasonInterrupted": "Denna granskning avbröts.",
+      "selectAttempt": "Välj försök",
+      "attemptNumber": "Försök {{number}}"
     },
     "reviewMemory": {
       "title": "Granskningsminne",

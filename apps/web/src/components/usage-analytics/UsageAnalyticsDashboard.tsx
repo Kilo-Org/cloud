@@ -1229,10 +1229,13 @@ function UsageDetailedReport({
   ]);
 
   const dashboardUsers = dashboard?.users ?? EMPTY_RESOLVED_USERS;
-  // Resolve only user IDs missing from the preload and the dashboard's inline
-  // label lookup. This covers legacy OAuth aliases and organizations whose
-  // membership exceeds the preload cap, and waits for the preload to settle so
-  // it never fires an interim refetch.
+  const timeseriesUsers = timeseries?.users ?? EMPTY_RESOLVED_USERS;
+  const tableUsers = tableData?.users ?? EMPTY_RESOLVED_USERS;
+  // Resolve only user IDs missing from the preload and the inline label
+  // lookups returned by getDashboard, getTimeseries, and getTable. This covers
+  // legacy OAuth aliases and organizations whose membership exceeds the
+  // preload cap, and waits for the preload to settle so it never fires an
+  // interim refetch.
   const neededUserIds = useMemo(() => {
     if (userResolutionOrgIds.length === 0) return EMPTY_USER_IDS;
     const ids = new Set<string>();
@@ -1249,8 +1252,11 @@ function UsageDetailedReport({
     return Array.from(ids);
   }, [userResolutionOrgIds.length, userBreakdown, tableData, splitByDimension, timeseries]);
   const baseUserIds = useMemo(
-    () => new Set([...baseUsers, ...dashboardUsers].map(user => user.id)),
-    [baseUsers, dashboardUsers]
+    () =>
+      new Set(
+        [...baseUsers, ...dashboardUsers, ...timeseriesUsers, ...tableUsers].map(user => user.id)
+      ),
+    [baseUsers, dashboardUsers, timeseriesUsers, tableUsers]
   );
   const missingUserIds = useMemo(
     () =>
@@ -1267,9 +1273,11 @@ function UsageDetailedReport({
     const users = new Map<string, ResolvedOrgUser>();
     for (const user of baseUsers) users.set(user.id, user);
     for (const user of dashboardUsers) users.set(user.id, user);
+    for (const user of timeseriesUsers) users.set(user.id, user);
+    for (const user of tableUsers) users.set(user.id, user);
     for (const user of fallbackUsers) users.set(user.id, user);
     return users;
-  }, [baseUsers, dashboardUsers, fallbackUsers]);
+  }, [baseUsers, dashboardUsers, timeseriesUsers, tableUsers, fallbackUsers]);
 
   const userLabelFor = useCallback(
     (value: string) => {

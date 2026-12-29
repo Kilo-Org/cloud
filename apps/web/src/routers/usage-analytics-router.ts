@@ -268,7 +268,8 @@ async function computeTimeseries(
   ctx: TRPCContext,
   input: TimeseriesQueryInput,
   plan: UsagePlan | null,
-  route: string
+  route: string,
+  resolveUsers = false
 ): Promise<TimeseriesOutput> {
   if (!plan) return { timeseries: [], effectiveGranularity: input.granularity };
 
@@ -295,16 +296,35 @@ async function computeTimeseries(
   );
   assertTimeseriesRowLimit(rows.length);
 
+  const timeseries = rows.map(row => {
+    const label = splitBy ? row[dimensionColumn(splitBy)] : undefined;
+    return {
+      datetime: stringValue(row.bucket),
+      value: toSafeNumber(row.value),
+      label: typeof label === 'string' ? label : undefined,
+    };
+  });
+
+  if (!resolveUsers || splitBy !== 'user') {
+    return { timeseries, effectiveGranularity: input.granularity };
+  }
+  const organizationIds = scopeOrganizationIds(input);
+  const userIds = [
+    ...new Set(timeseries.map(point => point.label ?? '').filter(label => label !== '')),
+  ].slice(0, MAX_USER_LABEL_LOOKUP_IDS);
+  if (!organizationIds || userIds.length === 0) {
+    return { timeseries, effectiveGranularity: input.granularity };
+  }
+  const userLabelsById = await resolveBreakdownUserLabels({
+    organizationIds,
+    userIds,
+    canSeeAllMembers: plan.canSeeAllMembers,
+    callerUserId: ctx.user.id,
+  });
   return {
-    timeseries: rows.map(row => {
-      const label = splitBy ? row[dimensionColumn(splitBy)] : undefined;
-      return {
-        datetime: stringValue(row.bucket),
-        value: toSafeNumber(row.value),
-        label: typeof label === 'string' ? label : undefined,
-      };
-    }),
+    timeseries,
     effectiveGranularity: input.granularity,
+    users: [...userLabelsById.values()],
   };
 }
 
@@ -370,7 +390,8 @@ async function computeTable(
   ctx: TRPCContext,
   input: TableQueryInput,
   plan: UsagePlan | null,
-  route: string
+  route: string,
+  resolveUsers = false
 ): Promise<TableOutput> {
   if (!plan) return { rows: [], effectiveGranularity: input.granularity };
 
@@ -403,25 +424,44 @@ async function computeTable(
       })
   );
 
+  const tableRows = rows.map(row => {
+    const dimensions: Record<string, string> = {};
+    for (const dimension of groupBy) {
+      dimensions[dimension] = stringValue(row[dimensionColumn(dimension)]);
+    }
+    return {
+      datetime: stringValue(row.bucket),
+      dimensions,
+      costMicrodollars: toSafeNumber(row.cost),
+      requestCount: toSafeNumber(row.request_count),
+      inputTokens: toSafeNumber(row.input_tokens),
+      outputTokens: toSafeNumber(row.output_tokens),
+      cacheWriteTokens: toSafeNumber(row.cache_write_tokens),
+      cacheHitTokens: toSafeNumber(row.cache_hit_tokens),
+      errorCount: toSafeNumber(row.error_count),
+    };
+  });
+
+  if (!resolveUsers || !groupBy.includes('user')) {
+    return { rows: tableRows, effectiveGranularity: input.granularity };
+  }
+  const organizationIds = scopeOrganizationIds(input);
+  const userIds = [
+    ...new Set(tableRows.map(row => row.dimensions.user ?? '').filter(userId => userId !== '')),
+  ].slice(0, MAX_USER_LABEL_LOOKUP_IDS);
+  if (!organizationIds || userIds.length === 0) {
+    return { rows: tableRows, effectiveGranularity: input.granularity };
+  }
+  const userLabelsById = await resolveBreakdownUserLabels({
+    organizationIds,
+    userIds,
+    canSeeAllMembers: plan.canSeeAllMembers,
+    callerUserId: ctx.user.id,
+  });
   return {
-    rows: rows.map(row => {
-      const dimensions: Record<string, string> = {};
-      for (const dimension of groupBy) {
-        dimensions[dimension] = stringValue(row[dimensionColumn(dimension)]);
-      }
-      return {
-        datetime: stringValue(row.bucket),
-        dimensions,
-        costMicrodollars: toSafeNumber(row.cost),
-        requestCount: toSafeNumber(row.request_count),
-        inputTokens: toSafeNumber(row.input_tokens),
-        outputTokens: toSafeNumber(row.output_tokens),
-        cacheWriteTokens: toSafeNumber(row.cache_write_tokens),
-        cacheHitTokens: toSafeNumber(row.cache_hit_tokens),
-        errorCount: toSafeNumber(row.error_count),
-      };
-    }),
+    rows: tableRows,
     effectiveGranularity: input.granularity,
+    users: [...userLabelsById.values()],
   };
 }
 
@@ -688,7 +728,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
     .query(async ({ input, ctx }): Promise<TimeseriesOutput> => {
       const route = 'usageAnalytics.getTimeseries';
       const plan = await authorizeAndPlan(ctx, input, route);
-      return computeTimeseries(ctx, input, plan, route);
+      return computeTimeseries(ctx, input, plan, route, true);
     }),
 
   getBreakdown: baseProcedure
@@ -724,7 +764,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
     .query(async ({ input, ctx }): Promise<TableOutput> => {
       const route = 'usageAnalytics.getTable';
       const plan = await authorizeAndPlan(ctx, input, route);
-      return computeTable(ctx, input, plan, route);
+      return computeTable(ctx, input, plan, route, true);
     }),
 
   /**
@@ -894,7 +934,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
                         parsed.error.issues[0]?.message ?? 'Invalid timeseries dashboard input',
                     });
                   }
-                  timeseries = await computeTimeseries(ctx, parsed.data, plan, route);
+                  timeseries = await computeTimeseries(ctx, parsed.data, plan, route, false);
                 } catch (error) {
                   recordError('timeseries', error);
                 }
@@ -919,7 +959,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
                       message: parsed.error.issues[0]?.message ?? 'Invalid table dashboard input',
                     });
                   }
-                  table = await computeTable(ctx, parsed.data, plan, route);
+                  table = await computeTable(ctx, parsed.data, plan, route, false);
                 } catch (error) {
                   recordError('table', error);
                 }

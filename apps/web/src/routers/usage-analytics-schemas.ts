@@ -272,9 +272,16 @@ const TimeseriesPointSchema = z.object({
   label: z.string().optional(),
 });
 
+const ResolvedUserSchema = z.object({
+  id: z.string(),
+  name: z.string().nullable(),
+  email: z.string().nullable(),
+});
+
 export const TimeseriesOutputSchema = z.object({
   timeseries: z.array(TimeseriesPointSchema),
   effectiveGranularity: GranularitySchema,
+  users: z.array(ResolvedUserSchema).optional(),
 });
 
 export const BreakdownInputSchema = UsageAnalyticsFiltersSchema.extend({
@@ -319,6 +326,7 @@ const TableRowSchema = z.object({
 export const TableOutputSchema = z.object({
   rows: z.array(TableRowSchema),
   effectiveGranularity: GranularitySchema,
+  users: z.array(ResolvedUserSchema).optional(),
 });
 
 /**
@@ -406,12 +414,6 @@ export const BenchmarkChargesOutputSchema = z.object({
   hasMorePools: z.boolean(),
 });
 export type BenchmarkChargesOutput = z.infer<typeof BenchmarkChargesOutputSchema>;
-
-const ResolvedUserSchema = z.object({
-  id: z.string(),
-  name: z.string().nullable(),
-  email: z.string().nullable(),
-});
 
 /**
  * One request for the widgets in the detailed usage dashboard that share the

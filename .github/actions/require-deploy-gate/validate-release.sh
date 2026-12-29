@@ -8,7 +8,7 @@ set -euo pipefail
 # that output but advanced the attempt to 2, so the validator rejected it.
 # Re-running all jobs issued a fresh admission that passed on attempt 3.
 refuse() {
-  echo '::error::Missing or mismatched production admission. Re-run all jobs to admit this release attempt.' >&2
+  echo '::error::Missing, mismatched or unauthorized release admission. Check the caller, gate mode and release attempt.' >&2
   exit 1
 }
 

@@ -56,6 +56,9 @@ inputs:
     description: 'Full 40-hex SHA of the currently deployed baseline; the candidate must not predate it'
     required: false
     default: ''
+  no-baseline:
+    description: 'Explicitly allow latest or latest-identical without a deployed baseline, including older revisions'
+    default: 'false'
 runs:
   using: 'composite'
   steps:
@@ -72,6 +75,7 @@ runs:
         CHECKOUT_PATH: ${{ inputs.checkout-path }}
         INPUT_SHA: ${{ inputs.sha }}
         INPUT_BASELINE: ${{ inputs.baseline }}
+        NO_BASELINE: ${{ inputs.no-baseline }}
         CI_DEPLOY_GATE: ${{ inputs.mode }}
         GITHUB_TOKEN: ${{ github.token }}
       run: |
@@ -122,13 +126,26 @@ runs:
           latest-identical) [[ -n "$INPUT_PATHS" ]] || refuse 'Missing deploy gate input roots' ;;
           *) refuse 'Unknown deploy gate selection' ;;
         esac
+        case "$SELECT" in
+          latest|latest-identical)
+            [[ ( "$NO_BASELINE" == true && -z "$INPUT_BASELINE" ) ||
+               ( "$NO_BASELINE" == false && "$INPUT_BASELINE" =~ ^[0-9a-f]{40}$ ) ]] ||
+              refuse 'Choose a full deployed baseline SHA or explicitly set no-baseline to true, not both'
+            ;;
+          *) [[ "$NO_BASELINE" == false ]] || refuse 'Only latest selections accept no-baseline' ;;
+        esac
         if [[ "$SELECT" == validate || -n "$ADMISSION" ||
               "${GITHUB_WORKFLOW_REF:-}" == Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main ]]; then
-          [[ "$SCHEDULED_ENTRY" == false && -z "$INPUT_BASELINE" && "$ISSUE_ADMISSION" == false ]] ||
-            refuse 'Production release admission cannot use scheduled-entry or baseline'
+          [[ "$ISSUE_ADMISSION" == false ]] || refuse 'Release validation cannot issue an admission'
           case "$SELECT" in
-            require) bash "$validator" ;;
+            require)
+              [[ "$SCHEDULED_ENTRY" == false && -z "$INPUT_BASELINE" ]] ||
+                refuse 'Production release admission cannot use scheduled-entry or baseline'
+              bash "$validator"
+              ;;
             validate)
+              [[ "$SCHEDULED_ENTRY" == false && -z "$INPUT_BASELINE" ]] ||
+                refuse 'Release validation cannot use scheduled-entry or baseline'
               bash "$validator" validate
               printf 'source-sha=%s\nadmitted=true\n' "$INPUT_SHA" >> "$GITHUB_OUTPUT"
               ;;
@@ -185,7 +202,9 @@ runs:
               {
                 echo "Dispatch: \`$GITHUB_SHA\`"
                 echo "Selected admitted main: \`$result\`"
-                if [[ "$result" != "$GITHUB_SHA" ]]; then
+                if [[ "$SELECT" == latest-identical ]]; then
+                  echo 'The dispatch revision uses the same declared inputs as the admitted commit.'
+                elif [[ "$result" != "$GITHUB_SHA" ]]; then
                   echo 'Only the selected revision is admitted. For other changes, wait for an admitted commit containing them and dispatch again.'
                 fi
               } >> "$GITHUB_STEP_SUMMARY"

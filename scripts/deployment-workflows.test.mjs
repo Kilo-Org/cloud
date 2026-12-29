@@ -1981,6 +1981,30 @@ test('production admission replays ordered and direct Cloud Agent releases witho
       'bound-sha': target,
       admission: selected.admission,
     };
+    const reconcile = workflow('reconcile-env-vars');
+    for (const job of ['prepare-engine', 'reconcile']) {
+      const direct = reconcile.jobs[job].steps.find(
+        step => step.name === 'Require deploy gate admission'
+      );
+      for (const mode of ['', 'off', 'shadow', 'hold', 'enforce']) {
+        for (const event of ['schedule', 'workflow_dispatch']) {
+          const override = { GITHUB_EVENT_NAME: event };
+          const result = validate({ ...args, mode }, override);
+          const expected = { status: result.status, outputs: data() };
+          const env = fields(direct.env, {
+            vars: { CI_DEPLOY_GATE: mode },
+            inputs: { admission: selected.admission, source_sha: target, engine_ref: target },
+          });
+          const actual = validate(env, override, direct);
+          assert.deepEqual(
+            { status: actual.status, outputs: data() },
+            expected,
+            `${job}/${mode}/${event}`
+          );
+          assert.equal(actual.status, mode === 'enforce' ? 0 : 1);
+        }
+      }
+    }
     for (const conflict of [{ baseline: other }, { 'scheduled-entry': 'true' }]) {
       const result = validate({ ...args, ...conflict });
       assert.equal(result.status, 1);
@@ -2602,6 +2626,7 @@ function releaseReplay({ execute, cwd, action, root }) {
   } = {}) => {
     writeFileSync(output, '');
     writeFileSync(summary, '');
+    const select = inputs.select ?? 'latest';
     const { result, calls, head, parent } = execute(
       verdicts,
       {
@@ -2616,11 +2641,12 @@ function releaseReplay({ execute, cwd, action, root }) {
       },
       mode,
       undefined,
-      (dispatch, selected) => ({
-        select: 'latest',
+      dispatch => ({
+        select,
         baseline: '',
+        'no-baseline': String(select === 'latest' || select === 'latest-identical'),
         sha: dispatch,
-        ...(typeof inputs === 'function' ? inputs(dispatch, selected) : inputs),
+        ...inputs,
       })
     );
     assert.equal(existsSync(root), false);
@@ -2673,7 +2699,9 @@ test('release origin restricts admission issuance and continuation to trusted wo
       assert.equal(next.status, 0, next.stderr);
       assert.deepEqual(next.calls, []);
       assert.deepEqual(next.outputs, { 'source-sha': entry.parent, admitted: 'true' });
-      assert.notEqual(run({ workflow, job: 'publish' }).status, 0);
+      const unauthorized = run({ workflow, job: 'publish' });
+      assert.notEqual(unauthorized.status, 0);
+      assert.match(unauthorized.stderr, /unauthorized release admission/);
       // The old action interface must not let an independent caller use a tuple.
       assert.notEqual(run({ workflow, inputs: { ...inputs, select: 'require' } }).status, 0);
       const exact = run({ workflow, inputs: { select: 'require', sha: entry.parent } });
@@ -2709,8 +2737,10 @@ test('release admission validates the original attempt and binding without a rea
       { select: 'latest' },
       { paths: 'same' },
       { 'issue-admission': 'true' },
+      { 'no-baseline': 'true' },
     ]) {
       const next = run({ inputs: { ...inputs, ...conflict } });
+      if (conflict['issue-admission']) assert.match(next.stderr, /validation cannot issue/);
       assert.deepEqual(next.calls, [], JSON.stringify(conflict));
       assert.notEqual(next.status, 0, JSON.stringify(conflict));
     }
@@ -2755,6 +2785,24 @@ test('release admission selects latest, checks exact egress and rejects invalid 
     const latest = run({ verdicts: '220' });
     assert.deepEqual(latest.calls, [['latest'], ['latest'], ['latest']]);
     assert.equal(latest.status, 0, latest.stderr);
+    const bounded = run({
+      inputs: { select: 'latest', baseline: latest.parent, 'no-baseline': 'false' },
+    });
+    assert.equal(bounded.status, 0, bounded.stderr);
+    assert.deepEqual(bounded.calls, [['latest', '--baseline', latest.parent]]);
+    for (const select of ['latest', 'latest-identical']) {
+      const paths = select === 'latest' ? '' : 'same';
+      for (const policy of [
+        { 'no-baseline': 'false' },
+        { 'no-baseline': 'yes' },
+        { 'no-baseline': 'true', baseline: latest.parent },
+        { 'no-baseline': 'false', baseline: 'bad' },
+      ]) {
+        const refused = run({ inputs: { select, paths, ...policy } });
+        assert.notEqual(refused.status, 0);
+        assert.deepEqual(refused.calls, []);
+      }
+    }
     const exact = {
       workflow: 'deploy-github-egress',
       inputs: { select: 'require', sha: latest.parent, 'issue-admission': 'true' },
@@ -2775,12 +2823,16 @@ test('release admission selects latest, checks exact egress and rejects invalid 
     for (const inputs of [
       { select: 'typo' },
       { select: '' },
+      { select: 'require', 'issue-admission': 'yes', sha: latest.parent },
+      { select: 'require', 'no-baseline': 'true', sha: latest.parent },
       { paths: 'same' },
       { select: 'latest-identical' },
       { sha: latest.parent },
       { 'bound-sha': latest.parent },
     ]) {
-      assert.notEqual(run({ inputs }).status, 0);
+      const refusal = run({ inputs });
+      assert.notEqual(refusal.status, 0, JSON.stringify(inputs));
+      assert.deepEqual(refusal.calls, []);
     }
     assert.notEqual(run({ workflow: 'deploy-production' }).status, 0);
     assert.equal(run({ verdicts: '1' }).status, 1);
@@ -2812,6 +2864,7 @@ test('identical inputs gate admission on the trusted comparison before emitting 
     assert.equal(same.status, 0, same.stderr);
     assert.equal(same.outputs['source-sha'], same.parent);
     assert.equal(same.outputs.admission, `v1:${same.head}:42:2:${same.parent}`);
+    assert.match(same.summary, /dispatch revision uses the same declared inputs/);
     const changed = compare('same\nchanged');
     assert.equal(changed.status, 1);
     assert.match(changed.stderr, /"changed"/);

@@ -8,6 +8,12 @@ function git(...args) {
   return execFileSync('git', ['--no-replace-objects', '--literal-pathspecs', ...args], {
     encoding: 'utf8',
     stdio: 'pipe',
+    env: {
+      PATH: process.env.PATH,
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_SYSTEM: '/dev/null',
+      GIT_TERMINAL_PROMPT: '0',
+    },
   });
 }
 

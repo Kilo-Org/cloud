@@ -55,12 +55,25 @@ test('identical inputs compare only literal Git entries and fail closed on missi
   };
   run('unchanged\n', 0);
   run('app/\nlink\nmodule', 0, dispatch, dispatch);
+  git('config', 'diff.ignoreSubmodules', 'all');
+  assert.equal(git('diff', '--name-only', admitted, dispatch, '--', 'module'), '');
   const differences = run('app/\nlink\nmodule', 1);
   for (const path of ['app/remove', 'app/add', 'app/nested/change', 'app/mode', 'link', 'module']) {
     assert.ok(differences.includes(JSON.stringify(path)), path);
     run(path, 1);
   }
   assert.ok(differences.includes('"app/new\\n::error::unsafe"'));
+  for (const suffix of ['', '^{tree}']) {
+    const original = git('rev-parse', dispatch + suffix);
+    git('replace', original, git('rev-parse', admitted + suffix));
+    assert.equal(git('diff', '--name-only', admitted, dispatch, '--', 'app'), '');
+    run('app', 1);
+    git('replace', '-d', original);
+  }
+  const config = join(cwd, 'invalid-config');
+  writeFileSync(config, '[invalid');
+  run('unchanged', 0, admitted, dispatch, { GIT_CONFIG_SYSTEM: config, GIT_CONFIG_GLOBAL: config });
+  run('app', 1, admitted, dispatch, { GIT_DIR: join(cwd, 'missing'), GIT_CONFIG_COUNT: 'bad' });
   for (const root of [
     '',
     '/',
@@ -87,13 +100,11 @@ test('identical inputs compare only literal Git entries and fail closed on missi
     run('unchanged', 2, bad);
     run('unchanged', 2, admitted, bad);
   }
+  symlinkSync(execFileSync('which', ['git'], { encoding: 'utf8' }).trim(), join(cwd, 'real-git'));
   writeFileSync(
     join(cwd, 'git'),
-    '#!/bin/sh\nif [ "$3" = diff ]; then exit 1; fi\nexec "$REAL_GIT" "$@"\n',
+    '#!/bin/sh\nfor arg do if [ "$arg" = diff ]; then exit 1; fi; done\nexec real-git "$@"\n',
     { mode: 0o755 }
   );
-  run('unchanged', 2, admitted, dispatch, {
-    PATH: `${cwd}:${env.PATH}`,
-    REAL_GIT: execFileSync('which', ['git'], { encoding: 'utf8' }).trim(),
-  });
+  run('unchanged', 2, admitted, dispatch, { PATH: `${cwd}:${env.PATH}` });
 });

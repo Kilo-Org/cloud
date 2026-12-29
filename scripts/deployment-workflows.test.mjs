@@ -2609,8 +2609,58 @@ const releaseOrigins = {
   'deploy-github-egress': 'build',
   'kilo-app-release': 'check-changes',
   'extension-store-release': 'build-artifacts',
-  'byoc-image-release': 'bundle',
 };
+
+test('release origin issuers exist and every selecting or issuing job can read Actions', () => {
+  const workflows = allWorkflows();
+  const gate = './.deploy-gate-trusted/.github/actions/require-deploy-gate';
+  const validator = fileURLToPath(
+    new URL('../.github/actions/require-deploy-gate/validate-release.sh', import.meta.url)
+  );
+  for (const [file, issuer] of Object.entries(releaseOrigins)) {
+    const job = workflows.get(`${file}.yml`)?.jobs[issuer];
+    assert.ok(job, `${file}/${issuer}: missing issuer job`);
+    assert.ok(
+      job.steps?.some(step => step.uses === gate),
+      `${file}/${issuer}: missing gate`
+    );
+    assert.equal(job.permissions?.actions, 'read', `${file}/${issuer}: issuer needs actions: read`);
+  }
+  const {
+    GITHUB_WORKFLOW_SHA: sha,
+    GITHUB_RUN_ID: run,
+    GITHUB_RUN_ATTEMPT: attempt,
+  } = deploymentContext;
+  for (const [file, doc] of workflows) {
+    const result = spawnSync('/bin/bash', [validator, 'validate'], {
+      env: {
+        ...deploymentContext,
+        GITHUB_WORKFLOW_REF: productionRef.replace('deploy-production.yml', file),
+        GITHUB_EVENT_NAME: 'workflow_dispatch',
+        CI_DEPLOY_GATE: 'enforce',
+        ADMISSION: `v1:${sha}:${run}:${attempt}:${sha}`,
+        INPUT_SHA: sha,
+        BOUND_SHA: sha,
+      },
+    });
+    const listed =
+      file === 'deploy-production.yml' || Object.hasOwn(releaseOrigins, file.replace(/\.yml$/, ''));
+    assert.equal(result.status, listed ? 0 : 1, `${file}: unexpected release origin policy`);
+    for (const [id, job] of Object.entries(doc.jobs)) {
+      for (const step of job.steps ?? []) {
+        if (!step.uses?.endsWith('/require-deploy-gate')) continue;
+        const select = step.with?.select ?? 'require';
+        const issue = step.with?.['issue-admission'] ?? 'false';
+        if (['require', 'validate'].includes(select) && String(issue) === 'false') continue;
+        assert.equal(
+          job.permissions?.actions,
+          'read',
+          `${file}/${id}: selection needs actions: read`
+        );
+      }
+    }
+  }
+});
 
 function releaseReplay({ execute, cwd, action, root }) {
   const output = join(cwd, '.git/output');
@@ -2754,6 +2804,7 @@ test('release admission validates the original attempt and binding without a rea
         GITHUB_EVENT_NAME,
       })),
       ...[
+        'byoc-image-release',
         'infra-apply',
         'infra-self-serve-apply',
         'uts-production-migrations',

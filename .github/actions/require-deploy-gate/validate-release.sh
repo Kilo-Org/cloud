@@ -31,7 +31,6 @@ case "$GITHUB_WORKFLOW_REF" in
   Kilo-Org/cloud/.github/workflows/deploy-github-egress.yml@refs/heads/main) issuer=build ;;
   Kilo-Org/cloud/.github/workflows/kilo-app-release.yml@refs/heads/main) issuer=check-changes; schedule=true ;;
   Kilo-Org/cloud/.github/workflows/extension-store-release.yml@refs/heads/main) issuer=build-artifacts ;;
-  Kilo-Org/cloud/.github/workflows/byoc-image-release.yml@refs/heads/main) issuer=bundle ;;
   *) refuse ;;
 esac
 [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ||

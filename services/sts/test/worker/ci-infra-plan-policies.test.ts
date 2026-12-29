@@ -14,6 +14,7 @@ import ciInfraBouncerApply from '../../policy/ci-infra-bouncer-apply.yaml';
 import ciInfraBouncerDrift from '../../policy/ci-infra-bouncer-drift.yaml';
 import ciInfraCloudApply from '../../policy/ci-infra-cloud-apply.yaml';
 import ciInfraCloudDrift from '../../policy/ci-infra-cloud-drift.yaml';
+import ciInfraCloudLegacyDrift from '../../policy/ci-infra-cloud-legacy-drift.yaml';
 import ciInfraPrivateDrift from '../../policy/ci-infra-private-drift.yaml';
 import { createProvider, providerFetch, signToken, type TestProvider } from './support';
 
@@ -25,6 +26,7 @@ const PRODUCTION = 'production';
 const SOURCES: Record<string, string> = {
   'ci-infra-cloud-apply': ciInfraCloudApply,
   'ci-infra-cloud-drift': ciInfraCloudDrift,
+  'ci-infra-cloud-legacy-drift': ciInfraCloudLegacyDrift,
   'ci-infra-private-drift': ciInfraPrivateDrift,
   'ci-infra-bouncer-apply': ciInfraBouncerApply,
   'ci-infra-bouncer-drift': ciInfraBouncerDrift,
@@ -82,6 +84,7 @@ const READ_GRANTS: Record<
 > = {
   'ci-infra-cloud-apply': CLOUD_READ_GRANT,
   'ci-infra-cloud-drift': CLOUD_READ_GRANT,
+  'ci-infra-cloud-legacy-drift': CLOUD_READ_GRANT,
   'ci-infra-bouncer-apply': BOUNCER_READ_GRANT,
   'ci-infra-bouncer-drift': BOUNCER_READ_GRANT,
   'ci-infra-private-drift': BOUNCER_READ_GRANT,

@@ -20,6 +20,14 @@ const POLICIES = [
     cloudflareGrants: 1,
   },
   {
+    workload: 'ci-infra-cloud-legacy-drift',
+    repository: { name: 'cloud', id: '1145038391' },
+    environment: 'production',
+    events: ['schedule'],
+    secrets: [],
+    cloudflareGrants: 1,
+  },
+  {
     workload: 'ci-infra-byok-apply',
     repository: { name: 'byok_lambda', id: '1437566158' },
     environment: 'production',

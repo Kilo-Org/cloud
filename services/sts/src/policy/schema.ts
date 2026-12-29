@@ -697,6 +697,18 @@ export const INFRA_PLAN_POLICIES = [
     maxPerHour: 6,
   },
   {
+    workload: 'ci-infra-cloud-legacy-drift',
+    ...KILO_ORG_CLOUD_REPOSITORY,
+    workflowRef: 'Kilo-Org/cloud/.github/workflows/infra-apply.yml@refs/heads/main',
+    environment: 'production',
+    events: ['schedule'],
+    secrets: [],
+    localOnlySecrets: [],
+    ttlSeconds: 900,
+    maxActive: 1,
+    maxPerHour: 6,
+  },
+  {
     workload: 'ci-infra-cloud-drift',
     ...INFRA_DRIFT_IDENTITY,
     environment: 'production',

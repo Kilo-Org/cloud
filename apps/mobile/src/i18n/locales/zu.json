@@ -1628,6 +1628,11 @@
         "majority": "Iningi",
         "majorityDescription": "Ivimba ukuhlanganisa kuphela uma iningi lochwepheshe libika inkinga ebucayi."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Xazulula imicu yokuhlola elungisiwe",
+      "githubSubtitle": "Uma ukuhlolwa kwakamuva kuqinisekisa ukuthi okutholakele kwe-Kilo kwangaphambili sekulungisiwe, xazulula leyo micu yokuhlola. Lokhu kufaka ukuhlolwa okwenziwe ngesandla okushicilela ku-PR. Imicu enezimpendulo, imicu evela kwabanye ababhali, kanye nokutholakele okungenabufakazi obuqinisekile kuhlala kuvuliwe.",
+      "gitlabSubtitle": "Uma ukuhlolwa kwakamuva kuqinisekisa ukuthi okutholakele kwe-Kilo kwangaphambili sekulungisiwe, xazulula leyo micu yokuhlola. Ukuphela kokuhlolwa okuzenzakalelayo okuxazulula imicu; ukuhlolwa okwenziwe ngesandla kuzishiya zivuliwe. Imicu enezimpendulo, imicu evela kwabanye ababhali, kanye nokutholakele okungenabufakazi obuqinisekile kuhlala kuvuliwe."
     }
   },
   "securityAgent": {

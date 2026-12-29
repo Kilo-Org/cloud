@@ -17,9 +17,9 @@ import {
   type WhereQuery,
 } from './__tests__/migration-test-helpers';
 
-const MIGRATION_TAG = '0611_credit_transactions_ledger_and_paid_summary_indexes';
+const MIGRATION_TAG = '0614_credit_transactions_ledger_and_paid_summary_indexes';
 const TABLE_NAME = 'credit_transactions';
-const PREVIOUS_TAG = '0610_code_indexing_manifest_manifest_agg_index';
+const PREVIOUS_TAG = '0613_cli_sessions_user_ordering_indexes';
 
 const LEDGER_INDEX = 'IDX_credit_transactions_org_created_id_desc';
 const LEDGER_INDEX_WHERE = '"credit_transactions"."organization_id" IS NOT NULL';
@@ -269,7 +269,7 @@ describe('credit_transactions ledger and paid summary indexes', () => {
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
-    expect(entry.idx).toBe(611);
+    expect(entry.idx).toBe(614);
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     if (!previous) throw new Error('missing previous journal entry');
     expect(previous.tag).toBe(PREVIOUS_TAG);

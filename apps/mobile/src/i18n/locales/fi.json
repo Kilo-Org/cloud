@@ -1628,6 +1628,11 @@
         "majority": "Enemmistö",
         "majorityDescription": "Estää yhdistämisen vain, jos useimmat asiantuntijat raportoivat kriittisen ongelman."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Ratkaise korjatut katselmointisäikeet",
+      "githubSubtitle": "Kun myöhempi katselmointi vahvistaa, että aiempi Kilon havainto on korjattu, ratkaise kyseinen katselmointisäie. Tämä koskee myös manuaalista katselmointia, joka julkaistaan PR:ään. Säikeet, joihin on vastattu, muiden tekijöiden säikeet ja havainnot ilman varmaa näyttöä jäävät avoimiksi.",
+      "gitlabSubtitle": "Kun myöhempi katselmointi vahvistaa, että aiempi Kilon havainto on korjattu, ratkaise kyseinen katselmointisäie. Vain automaattiset katselmoinnit ratkaisevat säikeitä; manuaalinen katselmointi jättää ne avoimiksi. Säikeet, joihin on vastattu, muiden tekijöiden säikeet ja havainnot ilman varmaa näyttöä jäävät avoimiksi."
     }
   },
   "securityAgent": {

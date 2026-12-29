@@ -16539,68 +16539,6 @@
           "concurrently": true,
           "method": "btree",
           "with": {}
-        },
-        "IDX_credit_transactions_org_created_id_desc": {
-          "name": "IDX_credit_transactions_org_created_id_desc",
-          "columns": [
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"credit_transactions\".\"organization_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_credit_transactions_user_paid_positive_summary": {
-          "name": "IDX_credit_transactions_user_paid_positive_summary",
-          "columns": [
-            {
-              "expression": "kilo_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "amount_microdollars",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "stripe_payment_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"credit_transactions\".\"organization_id\" IS NULL AND \"credit_transactions\".\"is_free\" = false AND \"credit_transactions\".\"amount_microdollars\" > 0",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
@@ -46742,6 +46680,36 @@
           ],
           "isUnique": false,
           "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_browser_fingerprint": {
+          "name": "idx_browser_fingerprint",
+          "columns": [
+            {
+              "expression": "browser_fingerprint",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_network_fingerprint": {
+          "name": "idx_network_fingerprint",
+          "columns": [
+            {
+              "expression": "network_fingerprint",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
           "method": "btree",
           "with": {}
         }

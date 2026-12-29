@@ -414,8 +414,8 @@ admission responses within the same slot and deadline.
 - `BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY` - Server-only BytePlus secret access key for Coding Plan seat resolution and quota usage APIs. STS-backed and runtime-enrolled: add it in Infisical under `/workloads/web` (else `/shared`) and grant the `web` STS workload read. `[SECRET]`
 - `CREDIT_CATEGORIES_ENCRYPTION_KEY` - Legacy encryption key for credit category labels/values, retained during key rotation for deployments running older source. `[SECRET]`
 - `CREDIT_CATEGORIES_ENCRYPTION_KEY_V2` - Active encryption key for credit category labels/values. Falls back to `CREDIT_CATEGORIES_ENCRYPTION_KEY` when unset. `[SECRET]`
-- `AGENT_ENV_VARS_PUBLIC_KEY` - RSA public key (base64) used to encrypt agent environment variables. [SERVER]
-- `AGENT_ENV_VARS_PRIVATE_KEY` - Legacy alias for the above — the actual private key used to decrypt agent env vars (kept server-side). `[SECRET]`
+- `AGENT_ENV_VARS_PUBLIC_KEY` - RSA public key (base64) for local and preview agent secret writes only. Production uses Cloud KMS. [SERVER]
+- `AGENT_ENV_VARS_PRIVATE_KEY` - Matching private key for non-production workers without a KMS binding. `[SECRET]`
 
 ### Internal Services
 
@@ -756,7 +756,6 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 
 | Variable | Targets | Dev | Production | Description |
 |---|---|---|---|---|
-| `AGENT_ENV_VARS_PUBLIC_KEY` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQklqQU5CZ2txaGtpRzl3M…` | Production non-secret Vercel config for AGENT_ENV_VARS_PUBLIC_KEY. |
 | `ANACONDA_CLIENT_ID` | `vercel:kilocode-app` | — | `8272288e-e862-4a1d-b31f-f06974b24c3f` | Production Anaconda OAuth client identifier. |
 | `API_BASE_URL` | `eas:shared` | — | `https://api.kilo.ai` | Public API base URL for the mobile app. |
 | `API_URL` | `worker:code-review-infra` | — | `https://app.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `API_URL`. |
@@ -823,7 +822,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `CF_DEPLOY_ACCOUNT_ID` | `worker:sts-local` | — | _empty_ | Cloudflare Worker Wrangler non-secret variable `CF_DEPLOY_ACCOUNT_ID`. |
 | `CF_DEPLOY_ACCOUNT_ID_STS` | `worker:sts` (`CF_DEPLOY_ACCOUNT_ID`) | — | `e115e769bcdd4c3d66af59d3332cb394` | Cloudflare Worker Wrangler non-secret variable `CF_DEPLOY_ACCOUNT_ID`. |
 | `CI` | `eas:mobile-all` | — | `1` | Enables non-interactive CI behavior in mobile builds. |
-| `CI_DEPLOY_GATE` | `github:repo` | — | `shadow` | Deploy gate mode ('off' disables; 'shadow' reports only; 'enforce' requires admitted source; 'hold' stops new source). Also set a manual hold here before the next variable sync. |
+| `CI_DEPLOY_GATE` | `github:repo` | — | `shadow` | Deploy gate mode ('off' disables; 'shadow' reports only, with CI printing the full inventory and production jobs ungated; 'hold' stops new source, including automatic production migrations; 'enforce' runs the full inventory on every main push, gates production migrations on its verdict and requires admitted source). Also set a manual hold here before the next variable sync. |
 | `CI_EXECUTION_RECORDS` | `github:repo` | — | `1` | Emit bounded per-file CI execution records to job logs ('0' disables). |
 | `CLAUDE_BILLING_ASSERTION_AUDIENCE` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `https://auth.claude.com` | Production non-secret Vercel config for CLAUDE_BILLING_ASSERTION_AUDIENCE. |
 | `CLAUDE_BILLING_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `clid_01BrGh9dj8XafvpnfX21Zysy` | Production non-secret Vercel config for CLAUDE_BILLING_CLIENT_ID. |

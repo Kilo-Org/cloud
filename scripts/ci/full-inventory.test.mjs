@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 
 import { load } from 'js-yaml';
@@ -48,17 +50,64 @@ test('deploy gate mode rejects an invalid value', () => {
   assert.throws(() => resolveDeployGateMode('enabled'), /CI_DEPLOY_GATE="enabled" is invalid/);
 });
 
-test('deploy gate mode rejects enforce as unimplemented permission', () => {
-  assert.throws(() => resolveDeployGateMode('enforce'), /grants no permission/);
+test('deploy gate mode accepts enforce and hold', () => {
+  assert.equal(resolveDeployGateMode('enforce'), 'enforce');
+  assert.equal(resolveDeployGateMode('hold'), 'hold');
 });
 
-test('deploy gate mode rejects hold as unimplemented permission', () => {
-  assert.throws(() => resolveDeployGateMode('hold'), /grants no permission/);
+test('only the enforcing gate can request the full mode', () => {
+  const run = env => runFullInventory({ env, stdout: { write() {} }, workspaceRows: fakeRows });
+  for (const mode of ['off', 'shadow', 'hold']) {
+    assert.throws(
+      () => run({ CI_DEPLOY_GATE: mode, FORCE_FULL: 'true' }),
+      /requires CI_DEPLOY_GATE=enforce/
+    );
+  }
+  assert.throws(
+    () => run({ CI_DEPLOY_GATE: 'enforce', FORCE_FULL: 'true' }),
+    /differs from the full inventory/,
+    'a selection that was never published is drift'
+  );
+  assert.ok(run({ CI_DEPLOY_GATE: 'enforce', FORCE_FULL: 'false' }), 'other runs only record');
 });
 
 test('deploy gate parser treats OFF as off and rejects SHADOW', () => {
   assert.equal(resolveDeployGateMode('OFF'), 'off');
   assert.throws(() => resolveDeployGateMode('SHADOW'), /is invalid/);
+});
+
+test('deploy gate parser rejects an untrimmed value the workflow would not match', () => {
+  assert.throws(() => resolveDeployGateMode(' enforce '), /is invalid/);
+  assert.throws(() => resolveDeployGateMode('shadow '), /is invalid/);
+});
+
+test('the summary names the firewall check only when it is not configured', () => {
+  const root = mkdtempSync(join(tmpdir(), 'full-inventory-summary-'));
+  try {
+    for (const [configured, expected] of [
+      [
+        'false',
+        /^Firewall check not configured: vercel-firewall-rules must be skipped in this run\.\n$/,
+      ],
+      ['true', /^$/],
+      [undefined, /^$/],
+    ]) {
+      const summary = join(root, `summary-${configured}`);
+      writeFileSync(summary, '');
+      runFullInventory({
+        env: {
+          CI_DEPLOY_GATE: 'enforce',
+          FIREWALL_CONFIGURED: configured,
+          GITHUB_STEP_SUMMARY: summary,
+        },
+        stdout: { write() {} },
+        workspaceRows: fakeRows,
+      });
+      assert.match(readFileSync(summary, 'utf8'), expected, String(configured));
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('off produces no record', () => {

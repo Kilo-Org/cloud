@@ -22,7 +22,7 @@ import {
 } from './db/queries.js';
 import { transitionAnalysisStartLifecycle } from './analysis-start-lifecycle.js';
 import { serializeWorkerDb } from './db/serialized-worker-db.js';
-import { logger, sanitizedExceptionName } from './logger.js';
+import { errorChain, firstBoundedErrorCode, logger, sanitizedExceptionName } from './logger.js';
 import { readSecurityAutoAnalysisSecret } from './secrets';
 import {
   InsufficientCreditsError,
@@ -928,13 +928,16 @@ export async function consumeOwnerBatch(
       });
 
       message.ack();
-    } catch {
+    } catch (error) {
+      const errorCode = firstBoundedErrorCode(errorChain(error));
       logger.error('Failed processing owner queue message', {
         queue: batch.queue,
         owner_type: owner.type,
         owner_id: owner.id,
         attempts: message.attempts,
         error: 'owner_processing_failed',
+        exception_name: sanitizedExceptionName(error),
+        ...(errorCode ? { error_code: errorCode } : {}),
       });
 
       message.retry();

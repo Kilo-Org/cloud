@@ -847,7 +847,7 @@
           }
         ],
         "intendedScripts": [],
-        "ttlSeconds": 3600,
+        "ttlSeconds": 2700,
         "maxActive": 1,
         "maxPerHour": 30
       }
@@ -3412,7 +3412,6 @@
       "NEXTAUTH_SECRET",
       "CLOUD_AGENT_STREAM_TICKET_SECRET",
       "CLOUD_AGENT_PREVIEW_SESSION_SECRET",
-      "AGENT_ENV_VARS_PRIVATE_KEY",
       "R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID",
       "R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY",
       "AWS_BYOC_CREDENTIALS",

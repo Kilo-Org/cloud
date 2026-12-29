@@ -1,10 +1,8 @@
 import { createHmac } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  CALLBACK_TOKEN_HEADER,
   CODE_REVIEW_ATTEMPT_PROOF_HEADER,
   CODE_REVIEW_ATTEMPT_PROOF_SCOPE,
-  CODE_REVIEW_STATUS_CALLBACK_SCOPE,
   deriveCallbackToken,
   verifyCallbackToken,
 } from './callback-token.js';
@@ -42,9 +40,7 @@ describe('callback tokens', () => {
   });
 
   it('pins the exported code-review callback wire contract', () => {
-    expect(CALLBACK_TOKEN_HEADER).toBe('X-Callback-Token');
     expect(CODE_REVIEW_ATTEMPT_PROOF_HEADER).toBe('X-Code-Review-Attempt-Proof');
-    expect(CODE_REVIEW_STATUS_CALLBACK_SCOPE).toBe('code-review-status-callback');
     expect(CODE_REVIEW_ATTEMPT_PROOF_SCOPE).toBe('code-review-attempt-proof');
   });
 

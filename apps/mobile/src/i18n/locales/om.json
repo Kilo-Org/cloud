@@ -1628,6 +1628,11 @@
         "majority": "Baay'ina",
         "majorityDescription": "Yoo ogeessota baay'een rakkoo cimaa gabaasan qofa walitti makuu uggura."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Firiwwan sakatta'aa sirreeffaman fuuruu",
+      "githubSubtitle": "Yeroo sakatta'aan booda jiru argamni Kilo duraa sirreeffameera jedhee mirkaneessu, firiin sakatta'aa sanaa fuurama. Kunis sakatta'a harkaa kan PR irratti maxxanfamu dabalata. Firiwwan deebii qaban, firiwwan barreessitoota biroo irraa dhufan, fi argamoota ragaa mirkaneeffame hin qabne banaa ta'anii hafu.",
+      "gitlabSubtitle": "Yeroo sakatta'aan booda jiru argamni Kilo duraa sirreeffameera jedhee mirkaneessu, firiin sakatta'aa sanaa fuurama. Sakatta'awwan ofumaan raawwatan qofatu firiwwan fuuru; sakatta'aan harkaa isaan banaa dhiisa. Firiwwan deebii qaban, firiwwan barreessitoota biroo irraa dhufan, fi argamoota ragaa mirkaneeffame hin qabne banaa ta'anii hafu."
     }
   },
   "securityAgent": {

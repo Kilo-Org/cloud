@@ -35,6 +35,9 @@ import {
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
 } from '@kilocode/sts-contracts';
 import {
+  RETIRED_GATEWAY_CI_BOT_WORKLOADS,
+  UTS_BOT_TOKEN_MINT_SCOPE,
+  UTS_BOT_TOKEN_MINT_WORKLOADS,
   UTS_FEED_HTTPS_WORKLOADS,
   UTS_FEED_RPC_PRODUCTION_VERIFIER_ONLY_CALLERS,
   UTS_FEED_RPC_READERS,
@@ -448,6 +451,15 @@ describe('policy token grants', () => {
       );
     }
   );
+
+  it('refuses uts:bot-token.mint for workloads outside the canonical allowlist', () => {
+    const message = `scope ${UTS_BOT_TOKEN_MINT_SCOPE} may only be granted to workloads ${UTS_BOT_TOKEN_MINT_WORKLOADS.join(', ')}`;
+    const sourceFor = (workload: string) =>
+      `${valid.replace('workload: app-one', `workload: ${workload}`)}scopes: ['${UTS_BOT_TOKEN_MINT_SCOPE}']\n`;
+    for (const workload of ['app-one', ...RETIRED_GATEWAY_CI_BOT_WORKLOADS]) {
+      expect(() => loadPolicies({ [`${workload}.yaml`]: sourceFor(workload) })).toThrow(message);
+    }
+  });
 
   it.each([
     STS_AUTO_ROUTING_ADMIN_READ,
@@ -3010,24 +3022,7 @@ describe('Bouncer Watch credentials', () => {
     // The column-scoped reporting login's own row: no alias to the Web runtime replica URL.
     expect(production?.aliases).toBeUndefined();
     expect(policyIndex.get('development', 'bouncer-watch')).toBeNull();
-    const productionHolders = [
-      'auto-routing-benchmark',
-      'bouncer-watch',
-      'ci-bouncer-review',
-      'ci-handbook-kilo-review',
-      'ci-handbook-weekly-digest',
-      'ci-kilo-bench-deepswe',
-      'ci-kilo-bench-eval',
-      'ci-kilo-bench-frontier',
-      'ci-kilo-bench-smoke',
-      'ci-kilocode-landing-review-bot',
-      'ci-kilocode-publish-version',
-      'ci-kilocode-v2-port-tracker',
-      'kwf-e2e-runner',
-      'kwf-fixer',
-      'kwf-publisher',
-      'kwf-scanner',
-    ];
+    const productionHolders = [...UTS_BOT_TOKEN_MINT_WORKLOADS].sort();
     for (const environment of STS_ENVIRONMENTS) {
       const holders = policyIndex
         .forEnvironment(environment)

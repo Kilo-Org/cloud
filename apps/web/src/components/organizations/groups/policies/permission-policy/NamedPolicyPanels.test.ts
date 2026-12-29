@@ -57,7 +57,10 @@ jest.mock('@/lib/trpc/utils', () => ({
   }),
 }));
 
-import type { NamedPolicyEditorPanel as NamedPolicyEditorPanelComponent } from './NamedPolicyPanels';
+import type {
+  NamedPolicyDraftEditorPanel as NamedPolicyDraftEditorPanelComponent,
+  NamedPolicyEditorPanel as NamedPolicyEditorPanelComponent,
+} from './NamedPolicyPanels';
 
 type LinkedomModule = {
   parseHTML: (html: string) => { window: typeof globalThis; document: Document };
@@ -75,6 +78,7 @@ const linkedom = (() => {
 })();
 
 let NamedPolicyEditorPanel: typeof NamedPolicyEditorPanelComponent;
+let NamedPolicyDraftEditorPanel: typeof NamedPolicyDraftEditorPanelComponent;
 const originalReact = Object.getOwnPropertyDescriptor(globalThis, 'React');
 let mutationError: Error | null = null;
 let mutates: jest.Mock[] = [];
@@ -86,7 +90,7 @@ beforeAll(async () => {
     writable: true,
     value: { createElement },
   });
-  ({ NamedPolicyEditorPanel } = await import('./NamedPolicyPanels'));
+  ({ NamedPolicyEditorPanel, NamedPolicyDraftEditorPanel } = await import('./NamedPolicyPanels'));
 });
 
 afterAll(() => {
@@ -177,6 +181,107 @@ async function clickAndFlush(element: HTMLElement) {
     for (let index = 0; index < 5; index += 1) await Promise.resolve();
   });
 }
+
+describe('NamedPolicyPanels supported clients notice', () => {
+  const policy = {
+    id: 'policy-id',
+    kind: 'client_configuration',
+    name: 'Client configuration',
+    schema_version: 2,
+    compatible: true,
+    document: {},
+    restrict_to_organization: false,
+  };
+  const editorResponse = (managed: boolean, extra: Record<string, unknown> = {}) => ({
+    data: {
+      managed,
+      activeSchemaVersion: 2,
+      organizationLocksEnabled: false,
+      writesEnabled: true,
+      ...extra,
+    },
+  });
+
+  it('shows the notice while creating a policy for a managed organization', () => {
+    mockUseQuery.mockReturnValue(editorResponse(true, { policies: [] }));
+    const html = renderToStaticMarkup(
+      createElement(NamedPolicyEditorPanel, {
+        organizationId: 'organization-id',
+        policyId: null,
+        defaultKind: 'client_configuration',
+        onClose: jest.fn(),
+      })
+    );
+
+    expect(html).toContain('aria-label="Supported clients"');
+    expect(html).toContain('Kilo Code for VS Code');
+    expect(html).toContain('7.11.3+');
+    expect(html).toContain('Kilo for JetBrains');
+    expect(html).toContain('7.2.1-rc.27+');
+    expect(html).toContain('bundled Core 7.11.3');
+    expect(html).toContain('Cloud Agents are not supported yet.');
+  });
+
+  it('shows the notice while editing a policy for a managed organization', () => {
+    mockUseQuery.mockReturnValue(
+      editorResponse(true, {
+        policy: {
+          ...policy,
+          name: 'Client configuration',
+        },
+      })
+    );
+    const html = renderToStaticMarkup(
+      createElement(NamedPolicyEditorPanel, {
+        organizationId: 'organization-id',
+        policyId: 'policy-id',
+        defaultKind: 'client_configuration',
+        onClose: jest.fn(),
+      })
+    );
+
+    expect(html).toContain('aria-label="Supported clients"');
+    expect(html).toContain('Cloud Agents are not supported yet.');
+  });
+
+  it('shows the notice while authoring a policy draft for a managed organization', () => {
+    mockUseQuery.mockReturnValue(editorResponse(true, { policy }));
+    const html = renderToStaticMarkup(
+      createElement(NamedPolicyDraftEditorPanel, {
+        organizationId: 'organization-id',
+        policyId: 'policy-id',
+        onApply: jest.fn(),
+        onClose: jest.fn(),
+      })
+    );
+
+    expect(html).toContain('aria-label="Supported clients"');
+    expect(html).toContain('Kilo for JetBrains');
+  });
+
+  it('hides the notice while authoring for an unmanaged organization', () => {
+    mockUseQuery.mockReturnValue(editorResponse(false, { policies: [], policy }));
+    const createHtml = renderToStaticMarkup(
+      createElement(NamedPolicyEditorPanel, {
+        organizationId: 'organization-id',
+        policyId: null,
+        defaultKind: 'client_configuration',
+        onClose: jest.fn(),
+      })
+    );
+    const editHtml = renderToStaticMarkup(
+      createElement(NamedPolicyEditorPanel, {
+        organizationId: 'organization-id',
+        policyId: 'policy-id',
+        defaultKind: 'client_configuration',
+        onClose: jest.fn(),
+      })
+    );
+
+    expect(createHtml).not.toContain('Supported clients');
+    expect(editHtml).not.toContain('Supported clients');
+  });
+});
 
 describe('NamedPolicyEditorPanel invalid policy message', () => {
   const renderPanel = () =>

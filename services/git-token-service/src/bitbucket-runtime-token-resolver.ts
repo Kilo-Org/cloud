@@ -15,7 +15,7 @@ import {
   type BitbucketRepository,
   type BitbucketRepositoryListResult,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
-import { and, eq, exists, isNull, ne } from 'drizzle-orm';
+import { and, eq, exists, isNull, ne, sql } from 'drizzle-orm';
 import {
   BitbucketApiError,
   listBitbucketWorkspaceRepositories,
@@ -107,6 +107,29 @@ export type BitbucketRuntimeTokenResolverDependencies = {
   }): Promise<CachedRepositoryLookupResult>;
 };
 
+// Parse and project one cached repository entry, returning repository_not_found
+// when the entry is absent or fails the strict cache schema. Shared by the
+// array-scanning selector and the SQL-projected lookup path.
+export function parseCachedBitbucketRepository(
+  repositoryValue: unknown,
+  workspaceUuid: string
+): CachedRepositoryLookupResult {
+  const parsed = CachedBitbucketRepositorySchema.safeParse(repositoryValue);
+  if (!parsed.success) return { status: 'repository_not_found' };
+  const repository = parsed.data;
+  return {
+    status: 'available',
+    repository: {
+      id: repository.id,
+      workspaceUuid,
+      name: repository.name,
+      fullName: repository.full_name,
+      private: repository.private,
+      ...(repository.default_branch ? { defaultBranch: repository.default_branch } : {}),
+    },
+  };
+}
+
 // Select a single repository from the cached workspace repository list by UUID.
 // The resolver only ever needs the one repository under review, so we look it up
 // directly and validate just that entry. Validating the whole array (and capping
@@ -128,24 +151,55 @@ export function selectCachedBitbucketRepository(
       candidate !== null &&
       (candidate as { id?: unknown }).id === input.repositoryUuid
   );
-  const parsed = CachedBitbucketRepositorySchema.safeParse(match);
-  if (!parsed.success) return { status: 'repository_not_found' };
-  const repository = parsed.data;
+  return parseCachedBitbucketRepository(match, input.workspaceUuid);
+}
+
+function cachedBitbucketRepositoryProjection(repositoryUuid: string) {
+  const repositoryCount = sql<
+    number | null
+  >`CASE WHEN jsonb_typeof(${platform_integrations.repositories}) = 'array' THEN jsonb_array_length(${platform_integrations.repositories}) ELSE NULL END`;
+  const repository = sql<unknown>`CASE WHEN jsonb_typeof(${platform_integrations.repositories}) = 'array' AND jsonb_array_length(${platform_integrations.repositories}) <= ${BITBUCKET_MAX_REPOSITORY_ITEMS} THEN (SELECT candidate FROM jsonb_array_elements(${platform_integrations.repositories}) AS candidate WHERE jsonb_typeof(candidate) = 'object' AND candidate->>'id' = ${repositoryUuid}::text LIMIT 1) ELSE NULL END`;
+
   return {
-    status: 'available',
-    repository: {
-      id: repository.id,
-      workspaceUuid: input.workspaceUuid,
-      name: repository.name,
-      fullName: repository.full_name,
-      private: repository.private,
-      ...(repository.default_branch ? { defaultBranch: repository.default_branch } : {}),
-    },
+    repositoryCount,
+    repository,
+    repositoriesSyncedAt: platform_integrations.repositories_synced_at,
   };
 }
 
+export function buildFindCachedBitbucketRepositoryQuery(
+  db: WorkerDb,
+  input: {
+    integrationId: string;
+    organizationId: string;
+    workspace: { uuid: string; slug: string };
+    repositoryUuid: string;
+  }
+) {
+  return db
+    .select(cachedBitbucketRepositoryProjection(input.repositoryUuid))
+    .from(platform_integrations)
+    .innerJoin(organizations, eq(organizations.id, platform_integrations.owned_by_organization_id))
+    .where(
+      and(
+        eq(platform_integrations.id, input.integrationId),
+        eq(platform_integrations.owned_by_organization_id, input.organizationId),
+        isNull(platform_integrations.owned_by_user_id),
+        eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
+        eq(platform_integrations.integration_status, 'active'),
+        isNull(platform_integrations.suspended_at),
+        isNull(platform_integrations.auth_invalid_at),
+        isNull(organizations.deleted_at),
+        eq(platform_integrations.platform_account_id, input.workspace.uuid),
+        eq(platform_integrations.platform_account_login, input.workspace.slug)
+      )
+    )
+    .limit(1);
+}
+
 type CachedRepositoriesRow = {
-  repositories: unknown;
+  repositoryCount: number | null;
+  repository: unknown;
   repositoriesSyncedAt: string | null;
 };
 
@@ -164,7 +218,8 @@ type OrgBitbucketRuntimeLookupRow = {
   createdByUserId: string | null;
   metadata: unknown;
   scopes: string[] | null;
-  repositories?: unknown;
+  repositoryCount?: number | null;
+  repository?: unknown;
   repositoriesSyncedAt?: string | null;
   workspaceCredential: unknown;
   oauthCredential: unknown;
@@ -172,7 +227,14 @@ type OrgBitbucketRuntimeLookupRow = {
 
 export function buildOrgBitbucketRuntimeLookupQuery(
   db: WorkerDb,
-  input: { userId: string; organizationId: string; includeCachedRepositories: boolean }
+  input:
+    | { userId: string; organizationId: string; includeCachedRepositories: false }
+    | {
+        userId: string;
+        organizationId: string;
+        includeCachedRepositories: true;
+        repositoryUuid: string;
+      }
 ) {
   const currentOrganizationMembership = exists(
     db
@@ -203,10 +265,7 @@ export function buildOrgBitbucketRuntimeLookupQuery(
       metadata: platform_integrations.metadata,
       scopes: platform_integrations.scopes,
       ...(input.includeCachedRepositories
-        ? {
-            repositories: platform_integrations.repositories,
-            repositoriesSyncedAt: platform_integrations.repositories_synced_at,
-          }
+        ? cachedBitbucketRepositoryProjection(input.repositoryUuid)
         : {}),
       workspaceCredential: platform_access_token_credentials,
       oauthCredential: platform_oauth_credentials,
@@ -256,15 +315,16 @@ function resolveCachedBitbucketRepositoryFromRow(
 ): CachedRepositoryLookupResult {
   if (!row) return { status: 'not_connected' };
   if (
-    row.repositories === null ||
-    row.repositories === undefined ||
+    row.repositoryCount === null ||
+    row.repositoryCount === undefined ||
+    row.repositoryCount > BITBUCKET_MAX_REPOSITORY_ITEMS ||
     row.repositoriesSyncedAt === null ||
     row.repositoriesSyncedAt === undefined ||
     !Number.isFinite(new Date(row.repositoriesSyncedAt).getTime())
   ) {
     return { status: 'temporarily_unavailable' };
   }
-  return selectCachedBitbucketRepository(row.repositories, input);
+  return parseCachedBitbucketRepository(row.repository, input.workspaceUuid);
 }
 
 async function findCachedBitbucketRepository(
@@ -280,43 +340,11 @@ async function findCachedBitbucketRepository(
 
   try {
     const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 10_000 });
-    const [integration] = await db
-      .select({
-        repositories: platform_integrations.repositories,
-        repositoriesSyncedAt: platform_integrations.repositories_synced_at,
-      })
-      .from(platform_integrations)
-      .innerJoin(
-        organizations,
-        eq(organizations.id, platform_integrations.owned_by_organization_id)
-      )
-      .where(
-        and(
-          eq(platform_integrations.id, input.integrationId),
-          eq(platform_integrations.owned_by_organization_id, input.organizationId),
-          isNull(platform_integrations.owned_by_user_id),
-          eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
-          eq(platform_integrations.integration_status, 'active'),
-          isNull(platform_integrations.suspended_at),
-          isNull(platform_integrations.auth_invalid_at),
-          isNull(organizations.deleted_at),
-          eq(platform_integrations.platform_account_id, input.workspace.uuid),
-          eq(platform_integrations.platform_account_login, input.workspace.slug)
-        )
-      )
-      .limit(1);
-    return resolveCachedBitbucketRepositoryFromRow(
-      integration
-        ? {
-            repositories: integration.repositories,
-            repositoriesSyncedAt: integration.repositoriesSyncedAt,
-          }
-        : null,
-      {
-        workspaceUuid: input.workspace.uuid,
-        repositoryUuid: input.repositoryUuid,
-      }
-    );
+    const [integration] = await buildFindCachedBitbucketRepositoryQuery(db, input);
+    return resolveCachedBitbucketRepositoryFromRow(integration ?? null, {
+      workspaceUuid: input.workspace.uuid,
+      repositoryUuid: input.repositoryUuid,
+    });
   } catch {
     return { status: 'temporarily_unavailable' };
   }
@@ -464,10 +492,18 @@ function toOAuthAuthorizationRow(row: OrgBitbucketRuntimeLookupRow): BitbucketAu
   };
 }
 
+type RuntimeAuthorizationOptions =
+  | { includeCachedRepositories: false; oauthMinimumValidityMs?: number }
+  | {
+      includeCachedRepositories: true;
+      repositoryUuid: string;
+      oauthMinimumValidityMs?: number;
+    };
+
 async function getProductionRuntimeAuthorization(
   env: CloudflareEnv,
   owner: { userId: string; orgId?: string },
-  options: { includeCachedRepositories: boolean; oauthMinimumValidityMs?: number },
+  options: RuntimeAuthorizationOptions,
   ctx?: SecretsExecutionContext
 ): Promise<RuntimeAuthorizationResolution> {
   if (!owner.orgId) return { status: 'invalid_request' };
@@ -479,11 +515,21 @@ async function getProductionRuntimeAuthorization(
   let row: OrgBitbucketRuntimeLookupRow | undefined;
   try {
     db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 10_000 });
-    const rows = await buildOrgBitbucketRuntimeLookupQuery(db, {
-      userId: owner.userId,
-      organizationId,
-      includeCachedRepositories: options.includeCachedRepositories,
-    });
+    const rows = await buildOrgBitbucketRuntimeLookupQuery(
+      db,
+      options.includeCachedRepositories
+        ? {
+            userId: owner.userId,
+            organizationId,
+            includeCachedRepositories: true,
+            repositoryUuid: options.repositoryUuid,
+          }
+        : {
+            userId: owner.userId,
+            organizationId,
+            includeCachedRepositories: false,
+          }
+    );
     row = rows[0] as OrgBitbucketRuntimeLookupRow | undefined;
   } catch {
     return { status: 'temporarily_unavailable' };
@@ -492,13 +538,13 @@ async function getProductionRuntimeAuthorization(
   if (!row) return { status: 'not_connected' };
 
   const authorizationService = new BitbucketWorkspaceAccessTokenAuthorizationService(env, { db });
-  const cachedRepositories =
-    options.includeCachedRepositories && row.repositories !== undefined
-      ? {
-          repositories: row.repositories,
-          repositoriesSyncedAt: row.repositoriesSyncedAt ?? null,
-        }
-      : undefined;
+  const cachedRepositories = options.includeCachedRepositories
+    ? {
+        repositoryCount: row.repositoryCount ?? null,
+        repository: row.repository,
+        repositoriesSyncedAt: row.repositoriesSyncedAt ?? null,
+      }
+    : undefined;
 
   if (row.integrationType === BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE) {
     const candidate = toBitbucketWorkspaceAccessTokenAuthorizationCandidate({
@@ -559,7 +605,7 @@ async function getRuntimeAuthorization(
   env: CloudflareEnv,
   owner: { userId: string; orgId?: string },
   dependencyOverrides: BitbucketRuntimeTokenResolverDependencies | undefined,
-  options: { includeCachedRepositories: boolean; oauthMinimumValidityMs?: number },
+  options: RuntimeAuthorizationOptions,
   ctx?: SecretsExecutionContext
 ): Promise<RuntimeAuthorizationResolution> {
   if (!dependencyOverrides) {
@@ -644,6 +690,7 @@ async function resolveBitbucketAuthorizedRepository(
     dependencyOverrides,
     {
       includeCachedRepositories: true,
+      repositoryUuid,
       oauthMinimumValidityMs,
     },
     ctx

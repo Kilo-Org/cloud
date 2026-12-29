@@ -277,9 +277,9 @@ if [ "${#lane_rows[@]}" -eq 2 ] && [ "${CLOUD_AGENT_LANES_ACTIVE:-false}" = "tru
   trap 'outer_cancel SIGTERM 143' TERM
   lane_index=0
   for lane_row in "${lane_rows[@]}"; do
-    lane_tmp="${RUNNER_TEMP:-/tmp}/cloud-agent-lane-${lane_index}"
+    lane_tmp="${RUNNER_TEMP:-/tmp}/cloud-agent-lane-$$-${lane_index}"
     mkdir -p "$lane_tmp"
-    lane_summary="${RUNNER_TEMP:-/tmp}/cloud-agent-lane-${lane_index}.summary"
+    lane_summary="${RUNNER_TEMP:-/tmp}/cloud-agent-lane-$$-${lane_index}.summary"
     : > "$lane_summary"
     lane_summaries+=("$lane_summary")
     if command -v setsid >/dev/null 2>&1; then

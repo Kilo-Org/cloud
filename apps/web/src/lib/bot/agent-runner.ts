@@ -289,7 +289,7 @@ const META_CHANGE_HEDGE_PATTERN =
   /\b(?:if|when|whenever|where)\s+(?:possible|needed|necessary|appropriate|convenient|applicable|you\s+can|we\s+can)\b/;
 
 const CONDITIONAL_CODE_TASK_PATTERN =
-  /\b(?:when|whenever|while|after|before|if)\s+(?:(?:the|a|an|this|that|these|those|our|your|its|their|my|we|you|they|it|he|she)\s+)?[a-z][a-z0-9_-]*\s+(?:fails?|failed|throws?|threw|errors?|errored|crashes?|crashed|breaks?|broke|exists?|returns?|returned|succeeds?|succeeded|loads?|runs?|completes?|starts?|stops?|gets?|got|receives?|sends?|happens?|occurs?|changes?|appears?|shows?|renders?)\b/;
+  /\b(?:when|whenever|while|after|before|if)\s+(?:(?:the|a|an|this|that|these|those|our|your|its|their|my|we|you|they|it|he|she)\s+)?[a-z][a-z0-9_-]*\s+(?:fails?|failed|throws?|threw|errors?|errored|crashes?|crashed|breaks?|broke|exists?|returns?|returned|succeeds?|succeeded|loads?|runs?|completes?|starts?|stops?|is|are|was|were|has|have|had|does|do|did|can|cannot|could|will|would|gets?|got|receives?|sends?|happens?|occurs?|changes?|appears?|shows?|renders?)\b/;
 
 const SESSION_LAUNCH_TARGET_SOURCE =
   '(?:cloud[\\s-]agent(?:\\s+(?:session|task|run|job))?|agent\\s+session|agent|session|code[\\s-]*mode)';
@@ -412,8 +412,13 @@ const REPOSITORY_EXCLUSION_BRIDGE_WORDS = new Set([
 
 const REPOSITORY_WEAK_EXCLUSION_BRIDGE_WORDS = new Set(['work', 'working', 'only', 'just']);
 
+const REPOSITORY_ALWAYS_WEAK_EXCLUSION_BRIDGE_WORDS = new Set(['only', 'just']);
+
 const REPOSITORY_WEAK_EXCLUSION_KEYWORD_PATTERN =
   /^(?:not|do\s+not|don['’]?t|cannot|can['’]?t|never)$/;
+
+const REPOSITORY_PROHIBITION_LEAD_WORD_PATTERN =
+  /^(?:and|or|but|then|so|please|also|just|simply|kindly|now|yet|however|instead|still)$/;
 
 const SENTENCE_BOUNDARY_PATTERN = /[,;:!?\n]+|\.(?=\s|$)/;
 const REPOSITORY_CLAUSE_BOUNDARY_PATTERN = /[;:!?\n]+|\.(?=\s|$)/;
@@ -426,7 +431,7 @@ const DECLARATIVE_CODE_MODE_PATTERN = new RegExp(
 );
 
 const SUBORDINATE_CODE_MODE_PREFIX_PATTERN =
-  /\b(?:when|whenever|where|if|while|after|before|until|unless|because|since|though|although|whether|that)\b[^,;]*$/;
+  /\b(?:as\s+soon\s+as|as\s+long\s+as|so\s+long\s+as|in\s+the\s+event(?:\s+that)?|in\s+case|by\s+the\s+time|the\s+moment|every\s+time|each\s+time|now\s+that|given\s+that|provided(?:\s+that)?|providing|assuming(?:\s+that)?|even\s+though|even\s+if|whenever|wherever|whilst|once|when|where|if|while|after|before|until|unless|because|since|though|although|whether|that|as|lest)\b[^,;]*$/;
 
 const SESSION_REQUEST_PATTERN =
   /^(?:spawn|start|launch|open|begin|run|use|create)\s+(?:(?:a|an|the|new)\s+)?(?:cloud[\s-]agent(?:\s+(?:session|task|run|job))?|agent\s+session|session)\b/;
@@ -935,14 +940,31 @@ function stripRepositoryBridgeChars(value: string): string {
   return value.slice(start, end);
 }
 
-function isRepositoryExclusionBridge(bridge: string, keywordText: string): boolean {
+function hasDeclarativeSubjectBeforeNegation(prefix: string): boolean {
+  const trimmed = prefix.trim();
+  if (!trimmed) return false;
+  if (/[,;:!?\n]$/.test(trimmed)) return false;
+  const lastWord = trimmed.match(/([A-Za-z0-9_'’-]+)$/)?.[1]?.toLowerCase();
+  if (!lastWord) return false;
+  return !REPOSITORY_PROHIBITION_LEAD_WORD_PATTERN.test(lastWord);
+}
+
+function isRepositoryExclusionBridge(
+  bridge: string,
+  keywordText: string,
+  precedingText: string
+): boolean {
   const normalizedKeyword = keywordText.toLowerCase().trim();
-  const appliesWeakRestriction = REPOSITORY_WEAK_EXCLUSION_KEYWORD_PATTERN.test(normalizedKeyword);
+  const isBareNot = normalizedKeyword === 'not';
+  const isWeakKeyword = REPOSITORY_WEAK_EXCLUSION_KEYWORD_PATTERN.test(normalizedKeyword);
+  const appliesWeakRestriction =
+    isBareNot || (isWeakKeyword && hasDeclarativeSubjectBeforeNegation(precedingText));
   const parts = bridge.toLowerCase().split(/\s+/).filter(Boolean);
   for (const part of parts) {
     const word = stripRepositoryBridgeChars(part);
     if (!word) continue;
     if (!REPOSITORY_EXCLUSION_BRIDGE_WORDS.has(word)) return false;
+    if (isWeakKeyword && REPOSITORY_ALWAYS_WEAK_EXCLUSION_BRIDGE_WORDS.has(word)) return false;
     if (appliesWeakRestriction && REPOSITORY_WEAK_EXCLUSION_BRIDGE_WORDS.has(word)) {
       return false;
     }
@@ -1065,7 +1087,7 @@ function classifyTriggerRepositoryText(
       const bridge = clauseText.slice(keywordEnd, nextMention.index);
       const keywordText = keyword[0].trim().toLowerCase();
       if (keywordText === 'no' && !isRepositoryNoBridge(bridge)) continue;
-      if (isRepositoryExclusionBridge(bridge, keywordText)) {
+      if (isRepositoryExclusionBridge(bridge, keywordText, clauseText.slice(0, keyword.index))) {
         prefixExcluded[nextMentionIndex] = true;
       }
     }

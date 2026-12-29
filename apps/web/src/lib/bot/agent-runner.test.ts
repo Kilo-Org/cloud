@@ -1252,6 +1252,8 @@ describe('trigger message intent authorization', () => {
     `Fix the bug, no ${otherRepository}`,
     `Fix the bug, not ${otherRepository} and ${threadRepository}`,
     `Fix the bug without ${otherRepository} and ${threadRepository}`,
+    `Fix the bug excluding only ${otherRepository}`,
+    `Fix the bug skipping just ${otherRepository}`,
   ])('refuses a repository excluded by the trigger on slack: %s', async text => {
     const params = setTriggerText(runParams('slack'), text);
     toolInput = { prompt: 'Fix the bug', mode: 'code', githubRepo: otherRepository };
@@ -1319,6 +1321,7 @@ describe('trigger message intent authorization', () => {
     `Tests cannot work on ${otherRepository}, fix them`,
     `Tests can't work in ${otherRepository}, fix them`,
     `Tests never work on ${otherRepository}, fix them`,
+    `Fix the bug, tests don't work on ${otherRepository}, fix them`,
   ])('allows a repository named after non-exclusion wording on slack: %s', async text => {
     const params = setTriggerText(runParams('slack'), text);
     toolInput = { prompt: 'Fix the bug', mode: 'code', githubRepo: otherRepository };
@@ -2018,6 +2021,21 @@ describe('trigger message intent authorization', () => {
     }
   });
 
+  it.each([
+    `Fix the bug and don't work on ${otherRepository}`,
+    `Fix the bug and do not work in ${otherRepository}`,
+    `Fix the bug and never work on ${otherRepository}`,
+    `Fix the bug, don't work on ${otherRepository}`,
+  ])('refuses a repository excluded by an imperative prohibition on slack: %s', async text => {
+    const params = setTriggerText(runParams('slack'), text);
+    toolInput = { prompt: 'Fix the bug', mode: 'code', githubRepo: otherRepository };
+
+    const result = await runBotAgent(params);
+
+    expect(result.startedCloudAgentSession).toBe(false);
+    expectNoLaunchSideEffects(params);
+  });
+
   it('allows a repository whose name is followed by a postfix predicate on slack', async () => {
     const params = setTriggerText(
       runParams('slack'),
@@ -2231,6 +2249,8 @@ describe('trigger message intent authorization', () => {
     'Verify not-found responses return 404',
     'Confirm not-null columns are indexed',
     'Prevent deleting files when the upload fails',
+    'Prevent deleting files when the user is not logged in',
+    'Avoid using the cache when Redis is unavailable',
     'Avoid writing tokens to logs',
   ])('interprets common imperative code requests: %s', async text => {
     const params = setTriggerText(runParams('github'), text);
@@ -2391,6 +2411,10 @@ describe('trigger message intent authorization', () => {
     'Fix the bug when code mode is enabled',
     'Fix the bug where code mode crashes',
     'Add a test for when code mode fails',
+    'Fix the bug once code mode is enabled',
+    'Fix the crash wherever code mode is used',
+    'Fix the bug as soon as code mode is enabled',
+    'Fix the bug provided code mode is enabled',
   ])('allows imperative requests with a code-mode condition clause: %s', async text => {
     const params = setTriggerText(runParams('github'), text);
     toolInput = { prompt: text, mode: 'code' };

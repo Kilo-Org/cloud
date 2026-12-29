@@ -451,6 +451,18 @@
         "loadFailed": "Asikwazanga ukulayisha lesi silungiselelo.",
         "personalDescriptionEnabled": "Izicelo ezingakwazi ukufeziwa ngokhiye bakho be-BYOK, ukuxhumana kwe-ChatGPT noma isixhumanisi se-Claude (kukhawulelwe izinga, kuphele inquota, noma kwehluleka) ziqhubeka kubahlinzeki baka-Kilo uqobo futhi zikhokhelwa kumakhredithi akho e-Kilo.",
         "personalDescriptionDisabled": "Izicelo ezingakwazi ukufeziwa ngokhiye bakho be-BYOK, ukuxhumana kwe-ChatGPT noma isixhumanisi se-Claude (kukhawulelwe izinga, kuphele inquota, noma kwehluleka) ziyahluleka ziveze iphutha esikhundleni salokho. Amakhredithi akho e-Kilo awasetshenziswa neze kulezo zicelo."
+      },
+      "catalogMode": {
+        "title": "Sebenzisa ama-ID emodeli ekhathalogi ye-Kilo",
+        "enableTitle": "Sebenzisa ama-ID emodeli ekhathalogi ye-Kilo kukhiye we-{{provider}}?",
+        "enableMessage": "Ukhiye uzohlinzeka ngamamodeli ekhathalogi ye-Kilo anjengokuthi moonshotai/kimi-k2.6, futhi ama-ID emodeli aqala nge-{{prefix}} ayeke ukusebenza nawo. Amamodeli angenayo i-ID yekhathalogi awasatholakali ngalo khiye.",
+        "enableConfirm": "Sebenzisa ama-ID emodeli ekhathalogi",
+        "disableTitle": "Sebenzisa ama-ID emodeli omhlinzeki kukhiye we-{{provider}}?",
+        "disableMessage": "Ukhiye uzoyeka ukuhlinzeka ngamamodeli ekhathalogi ye-Kilo futhi uzohlinzeka ngama-ID emodeli aqala nge-{{prefix}} esikhundleni salokho.",
+        "disableOrgMessage": "Ukhiye uzoyeka ukuhlinzeka ngamamodeli ekhathalogi ye-Kilo futhi uzohlinzeka ngama-ID emodeli aqala nge-{{prefix}} esikhundleni salokho. Imikhawulo yemodeli yenhlangano neyomhlinzeki ayisasebenzi ezicelweni ezenziwa ngalo khiye.",
+        "disableConfirm": "Sebenzisa ama-ID emodeli omhlinzeki",
+        "enabled": "Ukhiye manje uhlinzeka ngama-ID emodeli ekhathalogi ye-Kilo",
+        "disabled": "Ukhiye manje uhlinzeka ngama-ID emodeli omhlinzeki"
       }
     },
     "dataExport": {
@@ -2394,7 +2406,11 @@
       "manualOverrides": "Ukukhipha mathupha",
       "openSettingsToReview": "Vula Izilungiselelo ukuze ubuyekeze",
       "profileSelection": "Ukukhetha iphrofayela",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Amamodeli amahhala ayatholakala",
+      "eligibilityLimitedDescription": "Ibhalansi yakho ingu-{{balance}}. I-Cloud Agent idinga okungenani u-{{minimum}} ukuze isebenzise wonke amamodeli; amamodeli amahhala kanye namamodeli okuletha owakho ukhiye ahlala etholakala.",
+      "limitedAccessModelBlocked": "Imodeli ekhethiwe idinga amakhredithi. Khetha imodeli yamahhala noma ye-BYOK ukuze uqale.",
+      "limitedAccessPinnedModelBlocked": "Le agent isebenzisa imodeli ekhokhelwayo. Khetha imodeli yamahhala noma ye-BYOK noma enye i-agent ukuze uqale."
     },
     "environment": {
       "loadingEnvironments": "Kulayishwa izindawo zokusebenza",

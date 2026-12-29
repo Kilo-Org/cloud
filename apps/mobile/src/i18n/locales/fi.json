@@ -451,6 +451,18 @@
         "loadFailed": "Tätä asetusta ei voitu ladata.",
         "personalDescriptionEnabled": "Pyynnöt, joita BYOK-avaimesi, ChatGPT-yhteytesi tai Claude-linkkisi eivät voi palvella (nopeusrajoitus, kiintiön ylitys tai virhe), jatkuvat Kilon omien palveluntarjoajien kautta ja veloitetaan Kilo-krediiteistäsi.",
         "personalDescriptionDisabled": "Pyynnöt, joita BYOK-avaimesi, ChatGPT-yhteytesi tai Claude-linkkisi eivät voi palvella (nopeusrajoitus, kiintiön ylitys tai virhe), epäonnistuvat sen sijaan virheellä. Kilo-krediittejäsi ei koskaan käytetä niihin."
+      },
+      "catalogMode": {
+        "title": "Käytä Kilo-katalogin mallitunnuksia",
+        "enableTitle": "Käytetäänkö Kilo-katalogin mallitunnuksia {{provider}}-avaimelle?",
+        "enableMessage": "Avain tarjoaa Kilo-katalogin malleja, kuten moonshotai/kimi-k2.6, ja mallitunnukset, jotka alkavat merkkijonolla {{prefix}}, lakkaavat toimimasta sen kanssa. Mallit, joilla ei ole katalogitunnusta, eivät ole enää saatavilla tämän avaimen kautta.",
+        "enableConfirm": "Käytä katalogin mallitunnuksia",
+        "disableTitle": "Käytetäänkö tarjoajan mallitunnuksia {{provider}}-avaimelle?",
+        "disableMessage": "Avain lakkaa tarjoamasta Kilo-katalogin malleja ja tarjoaa sen sijaan mallitunnuksia, jotka alkavat merkkijonolla {{prefix}}.",
+        "disableOrgMessage": "Avain lakkaa tarjoamasta Kilo-katalogin malleja ja tarjoaa sen sijaan mallitunnuksia, jotka alkavat merkkijonolla {{prefix}}. Organisaation malli- ja tarjoajarajoitukset eivät enää koske tämän avaimen kautta tehtyjä pyyntöjä.",
+        "disableConfirm": "Käytä tarjoajan mallitunnuksia",
+        "enabled": "Avain tarjoaa nyt Kilo-katalogin mallitunnuksia",
+        "disabled": "Avain tarjoaa nyt tarjoajan mallitunnuksia"
       }
     },
     "dataExport": {
@@ -2394,7 +2406,11 @@
       "manualOverrides": "Manuaaliset ohitukset",
       "openSettingsToReview": "Avaa Asetukset tarkistaaksesi",
       "profileSelection": "Profiilin valinta",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Ilmaiset mallit käytettävissä",
+      "eligibilityLimitedDescription": "Saldosi on {{balance}}. Cloud Agent tarvitsee vähintään {{minimum}} käyttääkseen kaikkia malleja; ilmaiset mallit ja omalla avaimella käytettävät mallit pysyvät käytettävissä.",
+      "limitedAccessModelBlocked": "Valittu malli vaatii krediittejä. Aloita valitsemalla ilmainen tai BYOK-malli.",
+      "limitedAccessPinnedModelBlocked": "Tämä agentti käyttää maksullista mallia. Aloita valitsemalla ilmainen tai BYOK-malli tai toinen agentti."
     },
     "environment": {
       "loadingEnvironments": "Ladataan ympäristöjä",

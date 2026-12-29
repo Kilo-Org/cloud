@@ -454,6 +454,18 @@
         "loadFailed": "Níorbh fhéidir an socrú seo a lódáil.",
         "personalDescriptionEnabled": "Leanann iarratais nach féidir le d'eochracha BYOK, le do nasc ChatGPT nó le do nasc Claude freastal orthu (teorainn ráta orthu, cuóta ídithe, nó ag teip) ar aghaidh ar sholáthraithe Kilo féin agus gearrtar ar do chreidmheasanna Kilo iad.",
         "personalDescriptionDisabled": "Teipeann ar iarratais nach féidir le d'eochracha BYOK, le do nasc ChatGPT nó le do nasc Claude freastal orthu (teorainn ráta orthu, cuóta ídithe, nó ag teip) le hearráid ina ionad. Ní úsáidtear do chreidmheasanna Kilo riamh ina gcomhair."
+      },
+      "catalogMode": {
+        "title": "Úsáid IDí samhail chatalóige Kilo",
+        "enableTitle": "An úsáidfidh tú IDí samhail chatalóige Kilo don eochair {{provider}}?",
+        "enableMessage": "Freastalóidh an eochair ar shamhlacha chatalóige Kilo cosúil le moonshotai/kimi-k2.6, agus stopfaidh IDí samhail a thosaíonn le {{prefix}} ag obair léi. Níl samhlacha gan ID catalóige ar fáil a thuilleadh tríd an eochair seo.",
+        "enableConfirm": "Úsáid IDí samhail chatalóige",
+        "disableTitle": "An úsáidfidh tú IDí samhail soláthóra don eochair {{provider}}?",
+        "disableMessage": "Stopfaidh an eochair ag freastal ar shamhlacha chatalóige Kilo agus freastalóidh sí ar IDí samhail a thosaíonn le {{prefix}} ina ionad.",
+        "disableOrgMessage": "Stopfaidh an eochair ag freastal ar shamhlacha chatalóige Kilo agus freastalóidh sí ar IDí samhail a thosaíonn le {{prefix}} ina ionad. Ní bheidh srianta samhla agus soláthóra na heagraíochta i bhfeidhm a thuilleadh ar iarratais tríd an eochair seo.",
+        "disableConfirm": "Úsáid IDí samhail soláthóra",
+        "enabled": "Freastalaíonn an eochair anois ar IDí samhail chatalóige Kilo",
+        "disabled": "Freastalaíonn an eochair anois ar IDí samhail soláthóra"
       }
     },
     "dataExport": {
@@ -2541,7 +2553,11 @@
       "manualOverrides": "Sáruithe láimhe",
       "openSettingsToReview": "Oscail Socruithe chun athbhreithniú a dhéanamh",
       "profileSelection": "Roghnú próifíle",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Tá samhlacha saor in aisce ar fáil",
+      "eligibilityLimitedDescription": "Is é {{balance}} d'iarmhéid. Teastaíonn {{minimum}} ar a laghad ó Cloud Agent chun gach samhail a úsáid; fanann samhlacha saor in aisce agus samhlacha BYOK ar fáil.",
+      "limitedAccessModelBlocked": "Teastaíonn creidmheasanna ón tsamhail roghnaithe. Roghnaigh samhail saor in aisce nó BYOK chun tosú.",
+      "limitedAccessPinnedModelBlocked": "Úsáideann an gníomhaire seo samhail íoctha. Roghnaigh samhail saor in aisce nó BYOK nó gníomhaire eile chun tosú."
     },
     "environment": {
       "loadingEnvironments": "Timpeallachtaí á lódáil",

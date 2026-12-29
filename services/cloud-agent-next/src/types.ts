@@ -354,11 +354,7 @@ export type Env = {
   STS_ISSUER?: string;
   /** Worker base URL for building WebSocket ingest endpoint */
   WORKER_URL?: string;
-  /**
-   * RSA private key for decrypting encrypted secrets from agent environment profiles.
-   * Required when using encryptedSecrets feature. PEM format (base64-encoded).
-   * Read through readCloudAgentNextSecret (secrets.ts).
-   */
+  /** Local and preview RSA key only. Production uses KMS_GCP. */
   AGENT_ENV_VARS_PRIVATE_KEY?: string;
   /** GitHub App slug for git commit attribution (e.g., 'kiloconnect') */
   GITHUB_APP_SLUG?: string;

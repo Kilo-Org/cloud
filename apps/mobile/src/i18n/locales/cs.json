@@ -453,6 +453,18 @@
         "loadFailed": "Toto nastavení se nepodařilo načíst.",
         "personalDescriptionEnabled": "Požadavky, které vaše klíče BYOK, připojení ChatGPT nebo propojení Claude nedokážou obsloužit (omezení rychlosti, vyčerpaná kvóta nebo selhání), pokračují u vlastních poskytovatelů Kilo a jsou účtovány na vaše kredity Kilo.",
         "personalDescriptionDisabled": "Požadavky, které vaše klíče BYOK, připojení ChatGPT nebo propojení Claude nedokážou obsloužit (omezení rychlosti, vyčerpaná kvóta nebo selhání), místo toho selžou s chybou. Vaše kredity Kilo se na ně nikdy nepoužijí."
+      },
+      "catalogMode": {
+        "title": "Používat ID modelů z katalogu Kilo",
+        "enableTitle": "Používat ID modelů z katalogu Kilo pro klíč {{provider}}?",
+        "enableMessage": "Klíč bude poskytovat modely z katalogu Kilo, například moonshotai/kimi-k2.6, a ID modelů začínající na {{prefix}} s ním přestanou fungovat. Modely bez katalogového ID už nebudou přes tento klíč dostupné.",
+        "enableConfirm": "Používat ID modelů z katalogu",
+        "disableTitle": "Používat ID modelů poskytovatele pro klíč {{provider}}?",
+        "disableMessage": "Klíč přestane poskytovat modely z katalogu Kilo a bude místo toho poskytovat ID modelů začínající na {{prefix}}.",
+        "disableOrgMessage": "Klíč přestane poskytovat modely z katalogu Kilo a bude místo toho poskytovat ID modelů začínající na {{prefix}}. Omezení modelů a poskytovatelů organizace se už na požadavky přes tento klíč nevztahují.",
+        "disableConfirm": "Používat ID modelů poskytovatele",
+        "enabled": "Klíč nyní poskytuje ID modelů z katalogu Kilo",
+        "disabled": "Klíč nyní poskytuje ID modelů poskytovatele"
       }
     },
     "dataExport": {
@@ -2492,7 +2504,11 @@
       "manualOverrides": "Ruční přepsání",
       "openSettingsToReview": "Pro kontrolu otevřete Nastavení",
       "profileSelection": "Výběr profilu",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "K dispozici jsou bezplatné modely",
+      "eligibilityLimitedDescription": "Váš zůstatek je {{balance}}. Cloud Agent vyžaduje minimálně {{minimum}} k používání všech modelů; modely zdarma a modely BYOK zůstávají dostupné.",
+      "limitedAccessModelBlocked": "Vybraný model vyžaduje kredity. Pro spuštění vyberte model zdarma nebo BYOK.",
+      "limitedAccessPinnedModelBlocked": "Tento agent používá placený model. Pro spuštění vyberte model zdarma nebo BYOK, případně jiného agenta."
     },
     "environment": {
       "loadingEnvironments": "Načítání prostředí",

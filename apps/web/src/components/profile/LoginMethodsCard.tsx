@@ -7,7 +7,6 @@ import { Plus, Mail } from 'lucide-react';
 import { useState } from 'react';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useMutation } from '@tanstack/react-query';
-import { signIn } from 'next-auth/react';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import { AccountLinkingProviders } from '@/lib/auth/provider-metadata';
 import { SignInMethodCodeDialog, type SignInMethodChallenge } from './SignInMethodCodeDialog';
@@ -62,16 +61,12 @@ export function LoginMethodsCard({
 
   const linkMutation = useMutation(
     trpc.user.linkAuthProvider.mutationOptions({
-      onSuccess: (data, variables) => {
-        // A UTS browser session links on the issuer: follow its provider start.
+      onSuccess: data => {
         if (data.redirectUrl !== undefined) {
           window.location.assign(data.redirectUrl);
           return;
         }
-        void signIn(variables.provider, {
-          callbackUrl: `${callbackPath}?linked=${variables.provider}`,
-          ...(variables.provider === 'openai' ? { openAiIntent: 'link' } : {}),
-        });
+        onError('LINKING-FAILED');
       },
     })
   );

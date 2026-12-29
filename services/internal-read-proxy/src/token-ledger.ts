@@ -14,6 +14,7 @@ import {
   InternalReadProxyR2AllowedGrantsSchema,
   allowedBucketsFromGrants,
   type InternalReadProxyKnownService,
+  type InternalReadProxyRevocationReason,
   type InternalReadProxyManageResult,
   type InternalReadProxyTokenSummary,
   type InternalReadProxyR2Bucket,
@@ -163,7 +164,7 @@ export type RevokeSubjectLedgerInput = {
   operationId: string;
   subject: string;
   maxGeneration: number;
-  reason: 'admin_demoted' | 'permission_revoked' | 'account_deleted' | 'account_blocked';
+  reason: InternalReadProxyRevocationReason;
   nowMs?: number;
 };
 

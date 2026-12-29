@@ -452,6 +452,18 @@
         "loadFailed": "Această setare nu a putut fi încărcată.",
         "personalDescriptionEnabled": "Cererile pe care cheile tale BYOK, conexiunea ChatGPT sau legătura Claude nu le pot deservi (limitate de rată, cotă epuizată sau eșuate) continuă pe furnizorii proprii ai Kilo și sunt debitate din creditele tale Kilo.",
         "personalDescriptionDisabled": "Cererile pe care cheile tale BYOK, conexiunea ChatGPT sau legătura Claude nu le pot deservi (limitate de rată, cotă epuizată sau eșuate) eșuează în schimb cu o eroare. Creditele tale Kilo nu sunt niciodată folosite pentru ele."
+      },
+      "catalogMode": {
+        "title": "Folosește ID-uri de modele din catalogul Kilo",
+        "enableTitle": "Folosești ID-uri de modele din catalogul Kilo pentru cheia {{provider}}?",
+        "enableMessage": "Cheia va servi modele din catalogul Kilo precum moonshotai/kimi-k2.6, iar ID-urile de modele care încep cu {{prefix}} nu vor mai funcționa cu ea. Modelele fără un ID de catalog nu mai sunt disponibile prin această cheie.",
+        "enableConfirm": "Folosește ID-uri de modele din catalog",
+        "disableTitle": "Folosești ID-uri de modele ale furnizorului pentru cheia {{provider}}?",
+        "disableMessage": "Cheia nu va mai servi modele din catalogul Kilo și va servi în schimb ID-uri de modele care încep cu {{prefix}}.",
+        "disableOrgMessage": "Cheia nu va mai servi modele din catalogul Kilo și va servi în schimb ID-uri de modele care încep cu {{prefix}}. Restricțiile de modele și furnizori ale organizației nu se mai aplică cererilor prin această cheie.",
+        "disableConfirm": "Folosește ID-uri de modele ale furnizorului",
+        "enabled": "Cheia servește acum ID-uri de modele din catalogul Kilo",
+        "disabled": "Cheia servește acum ID-uri de modele ale furnizorului"
       }
     },
     "dataExport": {
@@ -2443,7 +2455,11 @@
       "manualOverrides": "Anulări manuale",
       "openSettingsToReview": "Deschide Setări pentru a revizui",
       "profileSelection": "Selectarea profilului",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Modele gratuite disponibile",
+      "eligibilityLimitedDescription": "Soldul tău este {{balance}}. Cloud Agent necesită minimum {{minimum}} pentru a folosi toate modelele; modelele gratuite și cele cu propria cheie (BYOK) rămân disponibile.",
+      "limitedAccessModelBlocked": "Modelul selectat necesită credite. Alege un model gratuit sau BYOK pentru a începe.",
+      "limitedAccessPinnedModelBlocked": "Acest agent folosește un model plătit. Alege un model gratuit sau BYOK sau alt agent pentru a începe."
     },
     "environment": {
       "loadingEnvironments": "Se încarcă mediile",

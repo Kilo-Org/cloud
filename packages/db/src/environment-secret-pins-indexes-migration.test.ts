@@ -220,6 +220,7 @@ describe('environment secret pin partial indexes migration', () => {
       'IDX_cli_sessions_v2_user_cloud_agent_live_recency',
       'IDX_cli_sessions_v2_user_cloud_agent_scope_unlinked',
       'IDX_cli_sessions_v2_user_org_cloud_agent_repo_usage',
+      'IDX_cli_sessions_v2_worktree_org_verified_pr_updated',
     ]);
     expect([...indexDefinitions(schema.cloud_agent_worktrees).keys()]).toEqual([
       'IDX_cloud_agent_worktrees_owner_scope',

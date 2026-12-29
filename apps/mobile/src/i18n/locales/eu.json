@@ -451,6 +451,18 @@
         "loadFailed": "Ezin izan da ezarpen hau kargatu.",
         "personalDescriptionEnabled": "Zure BYOK gakoek, ChatGPT konexioak edo Claude estekek zerbitzatu ezin dituzten eskaerak (muga gaindituta, kuota agortuta edo hutsegitea) Kiloren hornitzaile propioekin jarraitzen dute eta zure Kilo kredituei kargatzen zaizkie.",
         "personalDescriptionDisabled": "Zure BYOK gakoek, ChatGPT konexioak edo Claude estekek zerbitzatu ezin dituzten eskaerek (muga gaindituta, kuota agortuta edo hutsegitea) errore batekin huts egiten dute horren ordez. Zure Kilo kredituak ez dira inoiz horietarako erabiltzen."
+      },
+      "catalogMode": {
+        "title": "Erabili Kilo katalogoko modelo-IDak",
+        "enableTitle": "{{provider}} gakoarentzat Kilo katalogoko modelo-IDak erabili?",
+        "enableMessage": "Gakoak Kilo katalogoko modeloak eskainiko ditu, hala nola moonshotai/kimi-k2.6, eta {{prefix}} aurrizkiarekin hasten diren modelo-IDak ez dira gehiago funtzionatuko gako honekin. Katalogoko IDrik gabeko modeloak ez dira gehiago eskuragarri izango gako honen bidez.",
+        "enableConfirm": "Erabili katalogoko modelo-IDak",
+        "disableTitle": "{{provider}} gakoarentzat hornitzailearen modelo-IDak erabili?",
+        "disableMessage": "Gakoak Kilo katalogoko modeloak eskaintzeari utziko dio eta, horren ordez, {{prefix}} aurrizkiarekin hasten diren modelo-IDak eskainiko ditu.",
+        "disableOrgMessage": "Gakoak Kilo katalogoko modeloak eskaintzeari utziko dio eta, horren ordez, {{prefix}} aurrizkiarekin hasten diren modelo-IDak eskainiko ditu. Erakundearen modelo- eta hornitzaile-murriztapenak ez dira gehiago aplikatuko gako honen bidez egindako eskaeretan.",
+        "disableConfirm": "Erabili hornitzailearen modelo-IDak",
+        "enabled": "Gakoak orain Kilo katalogoko modelo-IDak eskaintzen ditu",
+        "disabled": "Gakoak orain hornitzailearen modelo-IDak eskaintzen ditu"
       }
     },
     "dataExport": {
@@ -2394,7 +2406,11 @@
       "manualOverrides": "Eskuzko baliogabetzeak",
       "openSettingsToReview": "Ireki Ezarpenak berrikusteko",
       "profileSelection": "Profila hautatzea",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Doako modeloak erabilgarri",
+      "eligibilityLimitedDescription": "Zure saldoa {{balance}} da. Cloud Agent-ek gutxienez {{minimum}} behar du modelo guztiak erabiltzeko; doako modeloak eta BYOK modeloak erabilgarri izaten jarraitzen dute.",
+      "limitedAccessModelBlocked": "Aukeratutako modeloak kredituak behar ditu. Hasteko, aukeratu doako modelo bat edo BYOK modelo bat.",
+      "limitedAccessPinnedModelBlocked": "Agente honek ordainpeko modelo bat erabiltzen du. Hasteko, aukeratu doako modelo bat, BYOK modelo bat edo beste agente bat."
     },
     "environment": {
       "loadingEnvironments": "Inguruneak kargatzen",

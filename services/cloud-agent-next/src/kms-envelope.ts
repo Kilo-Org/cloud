@@ -17,7 +17,6 @@ import {
 } from '@kilocode/encryption';
 import type { CloudAgentSecretSealer } from '@kilocode/cloud-agent-profile';
 import { readLegacyBinding, SecretUnavailableError } from '@kilocode/secrets-client';
-import { readCloudAgentNextSecret, type CloudAgentNextSecretsEnv } from './secrets.js';
 import type { Env } from './types.js';
 
 export const CLOUD_AGENT_KMS_BYOC_KEY_NAME = KILO_KMS_KEY_NAMES['byoc-credentials'];
@@ -83,42 +82,28 @@ function cloudAgentKmsDecrypt(
 
 export type EnvelopeKeys = {
   kms: Pick<GcpKmsDecrypter, 'decrypt'>;
-  /**
-   * Lazy RSA private key reader. Absent for `byoc-credentials` when `KMS_GCP` is bound (Postgres
-   * is 100% Cloud KMS with zero Durable Object snapshots). Retained for `cloud-agent-env` so
-   * resumed pre-cutover SessionDO / SandboxDO snapshots remain readable until drained.
-   */
+  /** Local and preview only. Production snapshots follow the same rules as fresh reads. */
   legacyPrivateKey?(): Promise<string | undefined>;
 };
 
+export function requiresCloudAgentKms(env: Pick<Env, 'KMS_GCP' | 'ENVIRONMENT'>): boolean {
+  return Boolean(env.KMS_GCP) || env.ENVIRONMENT?.trim().toLowerCase() === 'production';
+}
+
 export function cloudAgentEnvelopeKeys(
-  env: Pick<Env, 'KMS_GCP' | 'AGENT_ENV_VARS_PRIVATE_KEY'> & Partial<CloudAgentNextSecretsEnv>,
-  key: CloudAgentKmsKey,
-  options?: { allowLegacyDoSnapshot?: boolean }
+  env: Pick<Env, 'KMS_GCP' | 'ENVIRONMENT' | 'AGENT_ENV_VARS_PRIVATE_KEY'>,
+  key: CloudAgentKmsKey
 ): EnvelopeKeys {
   const kms = cloudAgentKmsDecrypt(env, key);
-  const allowKmsLegacyFallback =
-    key === 'cloud-agent-env' && options?.allowLegacyDoSnapshot === true;
-  if (env.KMS_GCP && !allowKmsLegacyFallback) return { kms };
+  if (requiresCloudAgentKms(env)) return { kms };
   let legacy: Promise<string | undefined> | undefined;
   return {
     kms,
     legacyPrivateKey: () =>
-      (legacy ??= (
-        env.KMS_GCP
-          ? readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY')
-          : readLegacyBinding(env, 'AGENT_ENV_VARS_PRIVATE_KEY')
-      )
-        .then(value => {
-          if (env.KMS_GCP && value) {
-            console.warn('[cloud-agent-kms] legacy_rsa_decrypt_used', { key });
-          }
-          return value;
-        })
-        .catch(error => {
-          if (error instanceof SecretUnavailableError && error.retryable) throw error;
-          return undefined;
-        })),
+      (legacy ??= readLegacyBinding(env, 'AGENT_ENV_VARS_PRIVATE_KEY').catch(error => {
+        if (error instanceof SecretUnavailableError && error.retryable) throw error;
+        return undefined;
+      })),
   };
 }
 

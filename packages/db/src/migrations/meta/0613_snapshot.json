@@ -5272,34 +5272,6 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_bouncer_credit_event_outbox_pending_due": {
-          "name": "IDX_bouncer_credit_event_outbox_pending_due",
-          "columns": [
-            {
-              "expression": "coalesce(\"next_attempt_at\", '-infinity'::timestamptz)",
-              "asc": true,
-              "isExpression": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"bouncer_credit_event_outbox\".\"status\" = 'pending'",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
         "IDX_bouncer_credit_event_outbox_sending_reclaim": {
           "name": "IDX_bouncer_credit_event_outbox_sending_reclaim",
           "columns": [
@@ -6598,6 +6570,60 @@
             },
             {
               "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_cli_sessions_user_updated_session": {
+          "name": "IDX_cli_sessions_user_updated_session",
+          "columns": [
+            {
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "updated_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "session_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_cli_sessions_user_created_session": {
+          "name": "IDX_cli_sessions_user_created_session",
+          "columns": [
+            {
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "session_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"

@@ -21,17 +21,17 @@ const BOT_IDENTITY_TTL_BACKFILL_BUDGET_MS = 20_000;
 
 // Exhaustive: adding a job to the manifest fails compilation until its runner is registered.
 const backfillHandlers: Record<BackfillJobId, ScheduledBackfill['run']> = {
-  'normalized-email': () => backfillNormalizedEmailBatch(),
-  'email-domain': () => backfillEmailDomainBatch(),
+  'normalized-email': deadlineAt => backfillNormalizedEmailBatch(deadlineAt),
+  'email-domain': deadlineAt => backfillEmailDomainBatch(deadlineAt),
   'block-blacklisted-domains': async deadlineAt =>
     backfillBlockBlacklistedDomainsBatch({
       deadlineAt,
       actorId: null,
       domains: await listBlacklistedDomains(),
     }),
-  'blocked-at': () => backfillBlockedAtBatch(),
-  'blocked-user-pepper': () => backfillBlockedUserPepperBatch(),
-  'safety-identifiers': () => backfillSafetyIdentifiersBatch(),
+  'blocked-at': deadlineAt => backfillBlockedAtBatch(undefined, deadlineAt),
+  'blocked-user-pepper': deadlineAt => backfillBlockedUserPepperBatch(undefined, deadlineAt),
+  'safety-identifiers': deadlineAt => backfillSafetyIdentifiersBatch(deadlineAt),
 };
 
 // Email domains are filled before blacklisted domains are blocked.
@@ -42,7 +42,7 @@ const scheduledBackfills: ScheduledBackfill[] = [
   })),
   {
     name: 'app_reported_messages_ownership',
-    run: () => backfillAppReportedMessageOwnershipBatch(),
+    run: deadlineAt => backfillAppReportedMessageOwnershipBatch(deadlineAt),
   },
   {
     name: 'bot_identity_ttl',

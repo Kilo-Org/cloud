@@ -967,6 +967,59 @@ describe('scheduled trigger invocation routes', () => {
     expect(response.status).toBe(500);
     expect(invokeScheduled).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    {
+      name: 'an Error instance with extra fields',
+      rejection: Object.assign(new Error('DO RPC failed'), {
+        stack: 'Error: DO RPC failed\n    at secret.ts:1:1',
+        code: 'INTERNAL',
+      }),
+      expectedError: 'DO RPC failed',
+    },
+    {
+      name: 'a non-Error value',
+      rejection: 'string rejection',
+      expectedError: 'string rejection',
+    },
+  ])(
+    'logs bounded error attribution when invokeScheduled rejects with $name',
+    async ({ rejection, expectedError }) => {
+      const { env, invokeScheduled } = createRouteHarness(null);
+      invokeScheduled.mockRejectedValue(rejection);
+      const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+
+      try {
+        const response = await apiRequest(
+          `/triggers/org/org-1/${TRIGGER_ID}/invoke`,
+          { method: 'POST' },
+          env
+        );
+
+        expect(response.status).toBe(500);
+        expect(await response.json()).toEqual({
+          success: false,
+          error: 'Internal server error',
+        });
+        expect(invokeScheduled).toHaveBeenCalledTimes(1);
+        expect(errorSpy).toHaveBeenCalledTimes(1);
+        expect(errorSpy).toHaveBeenCalledWith('Failed to invoke scheduled trigger', {
+          namespace: 'org/org-1',
+          triggerId: TRIGGER_ID,
+          error: expectedError,
+        });
+        const [, context] = errorSpy.mock.calls[0] ?? [];
+        expect(Object.keys(context as Record<string, unknown>).sort()).toEqual([
+          'error',
+          'namespace',
+          'triggerId',
+        ]);
+        expect(typeof (context as Record<string, unknown>).error).toBe('string');
+      } finally {
+        errorSpy.mockRestore();
+      }
+    }
+  );
 });
 
 describe('request routes for paused triggers', () => {

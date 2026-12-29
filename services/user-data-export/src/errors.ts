@@ -43,3 +43,52 @@ export class SourceReadError extends Error {
     this.name = 'SourceReadError';
   }
 }
+
+/**
+ * Bounded failure codes for reading a v2 session transcript. Kept as a literal union
+ * (rather than an arbitrary string) so log and span values stay low-cardinality and
+ * validated without leaking upstream details.
+ */
+export type SessionTranscriptFailureCode =
+  | 'TRANSCRIPT_BINDING_MISSING'
+  | 'TRANSCRIPT_CREDENTIAL_UNAVAIL'
+  | 'TRANSCRIPT_TIMEOUT'
+  | 'TRANSCRIPT_ABORTED'
+  | 'TRANSCRIPT_FETCH_FAILED'
+  | 'TRANSCRIPT_HTTP_ERROR'
+  | 'TRANSCRIPT_RESPONSE_TOO_LARGE'
+  | 'TRANSCRIPT_READ_FAILED'
+  | 'TRANSCRIPT_UNEXPECTED_404';
+
+/** Bounded failure reason paired with a SessionTranscriptFailureCode. */
+export type SessionTranscriptFailureReason =
+  | 'binding_unavailable'
+  | 'sts_binding_missing'
+  | 'token_denied'
+  | 'token_unavailable'
+  | 'timeout'
+  | 'aborted'
+  | 'redirect'
+  | 'connection'
+  | 'unknown'
+  | 'http_status'
+  | 'too_large'
+  | 'read_failed'
+  | 'unexpected_not_found';
+
+/**
+ * Typed failure raised by the session transcript reader. Carries only bounded
+ * classification fields and, when a response was received, its HTTP status; raw
+ * upstream messages, bodies, URLs, and tokens are never stored.
+ */
+export class SessionTranscriptFetchError extends Error {
+  constructor(
+    readonly code: SessionTranscriptFailureCode,
+    readonly reason: SessionTranscriptFailureReason,
+    message: string,
+    readonly statusCode?: number
+  ) {
+    super(message);
+    this.name = 'SessionTranscriptFetchError';
+  }
+}

@@ -451,6 +451,18 @@
         "loadFailed": "Den här inställningen kunde inte läsas in.",
         "personalDescriptionEnabled": "Begäranden som dina BYOK-nycklar, ChatGPT-anslutningen eller Claude-länken inte kan hantera (som har nått en hastighetsgräns, saknar kvot eller misslyckas) fortsätter via Kilos egna leverantörer och debiteras mot dina Kilo-krediter.",
         "personalDescriptionDisabled": "Begäranden som dina BYOK-nycklar, ChatGPT-anslutningen eller Claude-länken inte kan hantera (som har nått en hastighetsgräns, saknar kvot eller misslyckas) misslyckas i stället med ett fel. Dina Kilo-krediter används aldrig för dem."
+      },
+      "catalogMode": {
+        "title": "Använd Kilo-katalogens modell-ID:n",
+        "enableTitle": "Använd Kilo-katalogens modell-ID:n för nyckeln för {{provider}}?",
+        "enableMessage": "Nyckeln kommer att tillhandahålla Kilo-katalogmodeller som moonshotai/kimi-k2.6, och modell-ID:n som börjar med {{prefix}} slutar fungera med den. Modeller utan katalog-ID är inte längre tillgängliga via den här nyckeln.",
+        "enableConfirm": "Använd modell-ID:n från katalogen",
+        "disableTitle": "Använd leverantörens modell-ID:n för nyckeln för {{provider}}?",
+        "disableMessage": "Nyckeln slutar tillhandahålla Kilo-katalogmodeller och tillhandahåller i stället modell-ID:n som börjar med {{prefix}}.",
+        "disableOrgMessage": "Nyckeln slutar tillhandahålla Kilo-katalogmodeller och tillhandahåller i stället modell-ID:n som börjar med {{prefix}}. Organisationens modell- och leverantörsbegränsningar gäller inte längre för förfrågningar via den här nyckeln.",
+        "disableConfirm": "Använd leverantörens modell-ID:n",
+        "enabled": "Nyckeln tillhandahåller nu Kilo-katalogens modell-ID:n",
+        "disabled": "Nyckeln tillhandahåller nu leverantörens modell-ID:n"
       }
     },
     "dataExport": {
@@ -2394,7 +2406,11 @@
       "manualOverrides": "Manuella åsidosättningar",
       "openSettingsToReview": "Öppna Inställningar för att granska",
       "profileSelection": "Profilval",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Gratismodeller tillgängliga",
+      "eligibilityLimitedDescription": "Ditt saldo är {{balance}}. Cloud Agent kräver minst {{minimum}} för att använda alla modeller; gratismodeller och BYOK-modeller finns fortfarande tillgängliga.",
+      "limitedAccessModelBlocked": "Den valda modellen kräver krediter. Välj en gratismodell eller BYOK-modell för att komma igång.",
+      "limitedAccessPinnedModelBlocked": "Den här agenten använder en betald modell. Välj en gratismodell, en BYOK-modell eller en annan agent för att komma igång."
     },
     "environment": {
       "loadingEnvironments": "Läser in miljöer",

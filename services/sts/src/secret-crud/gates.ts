@@ -1,4 +1,5 @@
 import {
+  SHARED_SECRET_FOLDER_PATH,
   isMintingFolder,
   type SecretChangeOperation,
   type SecretCrudRefusalReason,
@@ -56,7 +57,7 @@ export function checkProductionWriteTarget(
 ): GateResult {
   if (isReservedSharedFolder(folder)) return { ok: false, reason: 'folder_not_canonical_owner' };
   if (isMintingFolder(folder)) return { ok: false, reason: 'minting_folder_blocked' };
-  if (folder === '/shared') {
+  if (folder === SHARED_SECRET_FOLDER_PATH) {
     return policies.some(
       policy => declaresShared(policy, key) && !policy.localOnlySecrets?.includes(key)
     )
@@ -85,7 +86,7 @@ export function checkZeroPolicyRefs(
   // The reserved group folder has no owning workload, so its reader set is every opted-in
   // policy: zero references can never be proven, with or without a current member policy.
   if (isReservedSharedFolder(folder)) return { ok: false, reason: 'still_referenced_in_policy' };
-  if (folder === '/shared') {
+  if (folder === SHARED_SECRET_FOLDER_PATH) {
     return policies.some(policy => declaresShared(policy, key))
       ? { ok: false, reason: 'still_referenced_in_policy' }
       : OK;
@@ -198,7 +199,7 @@ export function checkLiteralWriteTarget(
   folder: string,
   key: string
 ): GateResult {
-  const owner = folder === '/shared' ? undefined : folderOwner(policies, folder);
+  const owner = folder === SHARED_SECRET_FOLDER_PATH ? undefined : folderOwner(policies, folder);
   const approvedAlias = owner === undefined ? undefined : (owner.aliases ?? {})[key];
   const localOnly = owner?.localOnlySecrets?.includes(key) === true;
   return localOnly && approvedAlias !== undefined
@@ -225,7 +226,7 @@ export async function duplicateOfShared(
 ): Promise<string | null> {
   const candidateHash = await sha256Hex(candidateValue);
   for (const entry of entries) {
-    if (entry.path !== '/shared') continue;
+    if (entry.path !== SHARED_SECRET_FOLDER_PATH) continue;
     if ((await sha256Hex(entry.value)) === candidateHash) return entry.name;
   }
   return null;
@@ -243,7 +244,7 @@ export function readerWorkloads(
   folder: string,
   historicalWorkloads: readonly string[] = []
 ): string[] {
-  if (folder === '/shared') {
+  if (folder === SHARED_SECRET_FOLDER_PATH) {
     return [...new Set([...policies.map(policy => policy.workload), ...historicalWorkloads])];
   }
   const owner = folderOwner(policies, folder);

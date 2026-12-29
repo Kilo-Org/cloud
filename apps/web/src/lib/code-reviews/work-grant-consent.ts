@@ -29,7 +29,10 @@ import {
   type DrizzleConnection,
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
-import type { WorkGrantRetirement } from '@kilocode/db/unattended-work-grants';
+import {
+  workGrantRuntimeKeys,
+  type WorkGrantRetirement,
+} from '@kilocode/db/unattended-work-grants';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { TRPCError } from '@trpc/server';
 import { and, eq } from 'drizzle-orm';
@@ -250,7 +253,7 @@ export function reviewWorkGrantConsent(
     const installations = await reviewInstallations(tx, owner, platform, true);
     return async (row, previous) => {
       if (!row.is_enabled) {
-        return row.runtime_state?.uts_work_grants
+        return row.runtime_state?.[workGrantRuntimeKeys.active]
           ? reconcileWorkGrants(tx, row.id, 'review-installation:', [], preEnrolled)
           : [];
       }

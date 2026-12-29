@@ -39,11 +39,19 @@ import {
   CALLER_DENIED_REASONS,
   RetryAfterSchema,
   STS_BUNDLE_HTTP_PATH,
+  STS_ENVIRONMENTS,
   SecretNameSchema,
   bundleResultHttpStatus,
+  callerDeniedHttpStatus,
 } from './bundle';
-import { CI_CALLER_DENIED_REASONS, RetryAfterSchema as CiRouteRetryAfterSchema } from './ci-route';
 import {
+  CI_CALLER_DENIED_REASONS,
+  RetryAfterSchema as CiRouteRetryAfterSchema,
+  ciIssueResultHttpStatus,
+  ciRevokeResultHttpStatus,
+} from './ci-route';
+import {
+  CREDENTIAL_ISSUANCE_ENVIRONMENTS,
   CREDENTIAL_ISSUANCE_QUEUE_PREFIX,
   CREDENTIAL_ISSUANCE_QUEUES,
   CredentialIssuanceRetrySchema,
@@ -54,6 +62,7 @@ import {
   BotKeyRecordSchema,
   PatRecordSchema,
   RetryAfterSchema as RootRetryAfterSchema,
+  SHARED_SECRET_FOLDER_PATH as RootSharedSecretFolderPath,
   WorkloadNameSchema as RootWorkloadNameSchema,
   type BotKeyRecord,
   type PatRecord,
@@ -66,6 +75,7 @@ import {
   SECRET_CHANGE_REQUEST_STATUSES,
   SECRET_CRUD_ROUTE_DEADLINE_MS,
   SECRET_CRUD_ROUTE_TIMEOUT_MS,
+  SHARED_SECRET_FOLDER_PATH,
   SecretCrudResultSchema,
   SecretFolderSchema,
   SecretKeySchema,
@@ -324,6 +334,7 @@ describe('audit topology contract', () => {
   });
 
   it('shares the credential issuance retry enum and stream helper', () => {
+    expect(CREDENTIAL_ISSUANCE_ENVIRONMENTS).toBe(STS_ENVIRONMENTS);
     expect(CredentialIssuanceRetrySchema.options).toEqual(['initial', 'code_retry']);
     expect(credentialIssuanceStream('development', 'uts')).toBe(
       'credential-issuance:development:uts'
@@ -391,6 +402,23 @@ describe('bundle results', () => {
       expect(BundleResultSchema.safeParse({ status: 'denied', reason }).success).toBe(true);
     }
     expect(CALLER_DENIED_REASONS).toContain('environment_mismatch');
+  });
+
+  it('maps caller-denied reasons to HTTP status through one shared helper', () => {
+    expect(callerDeniedHttpStatus('identity_rejected')).toBe(401);
+    for (const reason of CALLER_DENIED_REASONS) {
+      expect(callerDeniedHttpStatus(reason)).toBe(reason === 'identity_rejected' ? 401 : 403);
+    }
+    expect(callerDeniedHttpStatus('route_specific_denial')).toBe(403);
+    expect(bundleResultHttpStatus({ status: 'denied', reason: 'identity_rejected' })).toBe(
+      callerDeniedHttpStatus('identity_rejected')
+    );
+    expect(ciIssueResultHttpStatus({ status: 'denied', reason: 'route_specific_denial' })).toBe(
+      callerDeniedHttpStatus('route_specific_denial')
+    );
+    expect(ciRevokeResultHttpStatus({ status: 'denied', reason: 'identity_rejected' })).toBe(
+      callerDeniedHttpStatus('identity_rejected')
+    );
   });
 });
 
@@ -619,6 +647,13 @@ describe('secret CRUD lifecycle contract', () => {
     for (const invalid of ['', 'api_key', '1KEY', `A${'A'.repeat(128)}`]) {
       expect(SecretKeySchema.safeParse(invalid).success).toBe(false);
     }
+  });
+
+  it('exports the canonical shared secret folder path and aligns the folder schema', () => {
+    expect(SHARED_SECRET_FOLDER_PATH).toBe('/shared');
+    expect(RootSharedSecretFolderPath).toBe(SHARED_SECRET_FOLDER_PATH);
+    expect(SecretFolderSchema.safeParse(SHARED_SECRET_FOLDER_PATH).success).toBe(true);
+    expect(SecretFolderSchema.safeParse(`${SHARED_SECRET_FOLDER_PATH}/x`).success).toBe(false);
   });
 
   it('validates canonical secret folders using the shared workload-name pattern', () => {

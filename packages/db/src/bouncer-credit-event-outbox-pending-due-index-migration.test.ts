@@ -11,7 +11,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as schema from './schema';
 
-const MIGRATION_TAG = '0613_bouncer_credit_event_outbox_pending_due_index';
+const MIGRATION_TAG = '0618_bouncer_credit_event_outbox_pending_due_index';
 const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
 const INDEX_NAME = 'IDX_bouncer_credit_event_outbox_pending_due';
 
@@ -152,7 +152,7 @@ describe('bouncer_credit_event_outbox pending due index', () => {
     if (!entry) throw new Error('missing journal entry');
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     if (!previous) throw new Error('missing previous journal entry');
-    expect(entry.idx).toBe(613);
+    expect(entry.idx).toBe(618);
     expect(entry.when).toBeGreaterThan(previous.when);
 
     const previousSnapshot = JSON.parse(

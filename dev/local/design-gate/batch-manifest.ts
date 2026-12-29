@@ -463,6 +463,8 @@ const DEV_ROUTES: readonly (readonly [RegExp, string, 'self'?])[] = [
   [/^dev\/member-child-orgs-fixture\//, '(auth)/member-child-orgs-fixture'],
   [/^dev\/integrations-github-manage-fixture/, '(auth)/integrations-github-manage-fixture'],
   [/^dev\/code-reviewer-auto-resolve-fixture\//, '(auth)/code-reviewer-auto-resolve-fixture'],
+  [/^dev\/byok-catalog-mode-fixture\//, '(auth)/byok-catalog-mode-fixture'],
+  [/^dev\/new-session-eligibility-fixture\//, '(auth)/new-session-eligibility-fixture'],
 ];
 
 export function linkSegments(link: string): string[] {

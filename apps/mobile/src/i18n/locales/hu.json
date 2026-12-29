@@ -451,6 +451,18 @@
         "loadFailed": "Ezt a beállítást nem sikerült betölteni.",
         "personalDescriptionEnabled": "Azok a kérések, amelyeket a BYOK-kulcsaid, a ChatGPT-kapcsolatod vagy a Claude-hivatkozásod nem tud kiszolgálni (sebességkorlátozás, elfogyott kvóta vagy hiba miatt), a Kilo saját szolgáltatóin folytatódnak, és a Kilo-kreditjeidet terhelik.",
         "personalDescriptionDisabled": "Azok a kérések, amelyeket a BYOK-kulcsaid, a ChatGPT-kapcsolatod vagy a Claude-hivatkozásod nem tud kiszolgálni (sebességkorlátozás, elfogyott kvóta vagy hiba miatt), ehelyett hibával elbuknak. Ezekhez soha nem használjuk a Kilo-kreditjeidet."
+      },
+      "catalogMode": {
+        "title": "Kilo-katalógus modellazonosítóinak használata",
+        "enableTitle": "Kilo-katalógus modellazonosítóit használod ehhez a kulcshoz: {{provider}}?",
+        "enableMessage": "A kulcs Kilo-katalógus modelljeit fogja kiszolgálni, például a moonshotai/kimi-k2.6 modellt, és a(z) {{prefix}} előtaggal kezdődő modellazonosítók többé nem működnek vele. A katalógusazonosító nélküli modellek már nem érhetők el ezen a kulcson keresztül.",
+        "enableConfirm": "Katalógus modellazonosítók használata",
+        "disableTitle": "Szolgáltatói modellazonosítókat használsz ehhez a kulcshoz: {{provider}}?",
+        "disableMessage": "A kulcs többé nem szolgálja ki a Kilo-katalógus modelljeit, helyette a(z) {{prefix}} előtaggal kezdődő modellazonosítókat szolgálja ki.",
+        "disableOrgMessage": "A kulcs többé nem szolgálja ki a Kilo-katalógus modelljeit, helyette a(z) {{prefix}} előtaggal kezdődő modellazonosítókat szolgálja ki. A szervezeti modell- és szolgáltatókorlátozások már nem érvényesek az ezen a kulcson keresztüli kérésekre.",
+        "disableConfirm": "Szolgáltatói modellazonosítók használata",
+        "enabled": "A kulcs mostantól Kilo-katalógus modellazonosítókat szolgál ki",
+        "disabled": "A kulcs mostantól szolgáltatói modellazonosítókat szolgál ki"
       }
     },
     "dataExport": {
@@ -2394,7 +2406,11 @@
       "manualOverrides": "Kézi felülírások",
       "openSettingsToReview": "Nyisd meg a Beállításokat az áttekintéshez",
       "profileSelection": "Profil kiválasztása",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Ingyenes modellek érhetők el",
+      "eligibilityLimitedDescription": "Az egyenleged: {{balance}}. A Cloud Agentnek legalább {{minimum}} szükséges az összes modell használatához; az ingyenes és a saját kulcsos (BYOK) modellek továbbra is elérhetők.",
+      "limitedAccessModelBlocked": "A kiválasztott modell kreditet igényel. A kezdéshez válassz ingyenes vagy BYOK modellt.",
+      "limitedAccessPinnedModelBlocked": "Ez az ügynök fizetős modellt használ. A kezdéshez válassz ingyenes vagy BYOK modellt, vagy egy másik ügynököt."
     },
     "environment": {
       "loadingEnvironments": "Környezetek betöltése",

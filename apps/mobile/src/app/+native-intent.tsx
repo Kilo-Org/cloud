@@ -394,6 +394,24 @@ export function redirectSystemPath({
     if (codeReviewerAutoResolveFixture) {
       return `/(auth)/code-reviewer-auto-resolve-fixture?state=${codeReviewerAutoResolveFixture[1]}`;
     }
+    // Dev-only BYOK catalog mode states
+    // (`kiloapp:///dev/byok-catalog-mode-fixture/<state>`).
+    const byokCatalogModeFixture =
+      /(?:^|\/)dev\/byok-catalog-mode-fixture\/(off|on|org-off|org-on|org-read-only)\/?$/.exec(
+        path
+      );
+    if (byokCatalogModeFixture) {
+      return `/(auth)/byok-catalog-mode-fixture?state=${byokCatalogModeFixture[1]}`;
+    }
+    // Dev-only new-session eligibility states
+    // (`kiloapp:///dev/new-session-eligibility-fixture/<state>`).
+    const newSessionEligibilityFixture =
+      /(?:^|\/)dev\/new-session-eligibility-fixture\/(limited|limited-free|eligible|remote)\/?$/.exec(
+        path
+      );
+    if (newSessionEligibilityFixture) {
+      return `/(auth)/new-session-eligibility-fixture?state=${newSessionEligibilityFixture[1]}`;
+    }
     // Dev-only design-gate fixture states (`dev/usage-scope-fixture/<state>`,
     // `dev/org-auto-routing-fixture/<state>`,
     // `dev/byok-kilo-credits-fallback-fixture/<state>` and

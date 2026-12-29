@@ -10,9 +10,48 @@ import { stsIssuerOfDeployment } from '@kilocode/web-shared/lib/sts-deployment';
 import { utsBrowserSessionServingEnvironment } from './browser-session-config';
 import { createUtsAuthorityHeartbeat, createUtsImportReadiness } from './account-import-readiness';
 import { webAuthorityTransportConfig } from './web-authority-transport';
+import {
+  currentTraceContext,
+  parseTraceContext,
+  traceHeaders,
+} from '../observability/trace-context';
+
+function isTraceHeaderName(name: string): boolean {
+  const lower = name.toLowerCase();
+  return lower === 'traceparent' || lower === 'tracestate';
+}
+
+function hasExplicitTraceHeaders(headers: HeadersInit | undefined): boolean {
+  if (headers === undefined) return false;
+  if (headers instanceof Headers) return headers.has('traceparent') || headers.has('tracestate');
+  if (Array.isArray(headers)) return headers.some(([name]) => isTraceHeaderName(name));
+  return Object.keys(headers).some(isTraceHeaderName);
+}
+
+/**
+ * Adds the active request's validated W3C trace context to outbound operator
+ * calls. Explicit trace headers on `init.headers` are validated and sanitized
+ * instead, matching the Worker's `postWeb`; untraced calls pass through as-is.
+ */
+export const fetchWithTraceContext: typeof fetch = (input, init) => {
+  const explicit = hasExplicitTraceHeaders(init?.headers);
+  const ambient = currentTraceContext();
+  if (!explicit && ambient === undefined) return globalThis.fetch(input, init);
+  const headers = new Headers(init?.headers);
+  if (explicit) {
+    const parsed = parseTraceContext(headers);
+    headers.delete('traceparent');
+    headers.delete('tracestate');
+    for (const [name, value] of Object.entries(traceHeaders(parsed))) headers.set(name, value);
+  } else {
+    for (const [name, value] of Object.entries(traceHeaders(ambient))) headers.set(name, value);
+  }
+  return globalThis.fetch(input, { ...init, headers });
+};
 
 export const utsAccountOperator = createUtsAccountOperator({
   mint: request => stsServiceToken('production', request),
+  fetchImpl: fetchWithTraceContext,
 });
 
 export function webMirrorAccountOperator() {
@@ -23,6 +62,7 @@ export function webMirrorAccountOperator() {
   return createUtsAccountOperator({
     issuer: UTS_ENDPOINTS[environment].issuer,
     mint: request => stsServiceTokenFrom(stsIssuer, request),
+    fetchImpl: fetchWithTraceContext,
   });
 }
 

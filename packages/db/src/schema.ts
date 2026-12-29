@@ -15196,6 +15196,14 @@ export const external_side_effect_outbox = pgTable(
       .on(table.operation, table.created_at, table.id)
       .where(sql`${table.status} = 'pending'`)
       .concurrently(),
+    index('IDX_external_side_effect_outbox_delivered_purge')
+      .on(table.delivered_at)
+      .where(sql`${table.status} = 'delivered'`)
+      .concurrently(),
+    index('IDX_external_side_effect_outbox_failed_purge')
+      .on(table.created_at)
+      .where(sql`${table.status} = 'failed'`)
+      .concurrently(),
   ]
 );
 

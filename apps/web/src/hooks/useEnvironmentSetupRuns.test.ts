@@ -456,6 +456,76 @@ describe('environment setup run read hooks', () => {
     expect(displayed).toEqual({ id: 'run-1', status: 'verifying' });
   });
 
+  it('falls back to the full read when the compact read fails', async () => {
+    mockQueryImpl.getBySessionCompact = () =>
+      Promise.reject(new Error('synthetic compact failure'));
+    let displayed: unknown;
+    mount(() => {
+      displayed = useEnvironmentSetupRunBySession('session-1', {
+        organizationId: 'org-1',
+        liveState: activeLive,
+      }).data;
+    });
+    await flush();
+    expect(rpcCalls).toEqual(['getBySessionCompact', 'getBySession']);
+    expect(displayed).toEqual(completedRun);
+  });
+
+  it('falls back to the full list read when the compact list read fails', async () => {
+    mockQueryImpl.listForEnvironmentCompact = () =>
+      Promise.reject(new Error('synthetic compact list failure'));
+    mockData.listForEnvironment = [{ id: 'run-1', status: 'running' }];
+    let displayed: unknown;
+    mount(() => {
+      displayed = useEnvironmentSetupRunsForEnvironment('environment-1', {
+        organizationId: 'org-1',
+      }).data;
+    });
+    await flush();
+    expect(rpcCalls).toEqual(['listForEnvironmentCompact', 'listForEnvironment']);
+    expect(displayed).toEqual([{ id: 'run-1', status: 'running' }]);
+  });
+
+  it('resolves refetch with unwrapped setup run and list data', async () => {
+    mockData.listForEnvironment = [{ id: 'run-1', status: 'running' }];
+    let single: ReturnType<typeof useEnvironmentSetupRunBySession> | undefined;
+    let list: ReturnType<typeof useEnvironmentSetupRunsForEnvironment> | undefined;
+    mount(() => {
+      single = useEnvironmentSetupRunBySession('session-1', {
+        organizationId: 'org-1',
+        liveState: activeLive,
+      });
+      list = useEnvironmentSetupRunsForEnvironment('environment-1', { organizationId: 'org-1' });
+    });
+    await flush();
+    let singleData: unknown;
+    let listData: unknown;
+    await act(async () => {
+      singleData = (await single?.refetch())?.data;
+      listData = (await list?.refetch())?.data;
+    });
+    expect(singleData).toEqual(completedRun);
+    expect(listData).toEqual([{ id: 'run-1', status: 'running' }]);
+  });
+
+  it('resolves refetch with null data from the compact-absent branch', async () => {
+    mockData.getBySessionCompact = null;
+    let query: ReturnType<typeof useEnvironmentSetupRunBySession> | undefined;
+    mount(() => {
+      query = useEnvironmentSetupRunBySession('session-1', {
+        organizationId: 'org-1',
+        liveState: activeLive,
+      });
+    });
+    await flush();
+    expect(query?.data).toBeNull();
+    let refetched: unknown;
+    await act(async () => {
+      refetched = (await query?.refetch())?.data;
+    });
+    expect(refetched).toBeNull();
+  });
+
   it('retries a failed full fetch on the next compact refresh', async () => {
     mockQueryImpl.getBySession = () => Promise.reject(new Error('synthetic full failure'));
     mount(() => {

@@ -240,7 +240,7 @@ function environmentOwnerCondition(owner: EnvironmentOwner) {
     : eq(environmentsTable.owned_by_organization_id, owner.id);
 }
 
-const runTokenSql = sql<string>`md5(concat_ws(E'\x1f',
+const runTokenSql = sql<string>`encode(sha256(convert_to(concat_ws(E'\x1f',
   ${runsTable.id}::text,
   ${runsTable.status}::text,
   coalesce(${runsTable.draft_environment_id}::text, ''),
@@ -253,10 +253,10 @@ const runTokenSql = sql<string>`md5(concat_ws(E'\x1f',
   ${runsTable.created_at}::text,
   ${runsTable.updated_at}::text,
   coalesce(${runsTable.completed_at}::text, '')
-))`;
+), 'UTF8')), 'hex')`;
 
 const environmentVariablesTokenSql = sql<string>`coalesce((
-  select md5(string_agg(
+  select encode(sha256(convert_to(string_agg(
     concat_ws(E'\x1e',
       ${varsTable.key},
       coalesce(${varsTable.value}, ''),
@@ -268,12 +268,12 @@ const environmentVariablesTokenSql = sql<string>`coalesce((
       ${varsTable.updated_at}::text
     ),
     E'\x1d' ORDER BY ${varsTable.key}
-  ))
+  ), 'UTF8')), 'hex')
   from ${varsTable}
   where ${varsTable.environment_id} = ${environmentsTable.id}
 ), '')`;
 
-const environmentTokenSql = sql<string>`md5(concat_ws(E'\x1f',
+const environmentTokenSql = sql<string>`encode(sha256(convert_to(concat_ws(E'\x1f',
   ${environmentsTable.id}::text,
   ${environmentsTable.name},
   ${environmentsTable.platform}::text,
@@ -293,7 +293,7 @@ const environmentTokenSql = sql<string>`md5(concat_ws(E'\x1f',
   ${environmentsTable.created_at}::text,
   ${environmentsTable.updated_at}::text,
   ${environmentVariablesTokenSql}
-))`;
+), 'UTF8')), 'hex')`;
 
 type CompactRunRow = {
   id: string;

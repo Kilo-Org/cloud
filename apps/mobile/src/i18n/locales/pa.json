@@ -2406,7 +2406,10 @@
       "manualOverrides": "ਮੈਨੁਅਲ ਓਵਰਰਾਈਡ",
       "openSettingsToReview": "ਸਮੀਖਿਆ ਕਰਨ ਲਈ ਸੈਟਿੰਗਾਂ ਖੋਲ੍ਹੋ",
       "profileSelection": "ਪ੍ਰੋਫਾਈਲ ਦੀ ਚੋਣ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Kilo ਬੋਟ ਦੀ ਥਾਂ ਆਪਣੇ ਆਪ ਵਜੋਂ ਕਮਿਟ ਕਰੋ।",
+      "githubIdentityHintConnect": "ਪਛਾਣ ਸੈੱਟ ਕਰੋ",
+      "githubIdentityHintDismiss": "ਪਛਾਣ ਸੁਝਾਅ ਖਾਰਜ ਕਰੋ"
     },
     "environment": {
       "loadingEnvironments": "ਵਾਤਾਵਰਣ ਲੋਡ ਹੋ ਰਹੇ ਹਨ",

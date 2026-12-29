@@ -2406,7 +2406,10 @@
       "manualOverrides": "கைமுறை மேலெழுதுகிறது",
       "openSettingsToReview": "மதிப்பாய்வு செய்ய அமைப்புகளைத் திறக்கவும்",
       "profileSelection": "சுயவிவரத் தேர்வு",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "கிலோ போட்டுக்குப் பதிலாக நீங்களே கமிட் செய்யவும்.",
+      "githubIdentityHintConnect": "அடையாளத்தை அமைக்கவும்",
+      "githubIdentityHintDismiss": "அடையாள உதவிக்குறிப்பை நிராகரிக்கவும்"
     },
     "environment": {
       "loadingEnvironments": "சூழல்கள் ஏற்றப்படுகின்றன",

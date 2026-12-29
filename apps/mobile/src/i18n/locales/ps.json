@@ -2406,7 +2406,10 @@
       "manualOverrides": "لاسي اوورډونه",
       "openSettingsToReview": "د بیاکتنې لپاره تنظیمات خلاص کړئ",
       "profileSelection": "د پروفایل انتخاب",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "د Kilo بوټ پر ځای په خپل نوم کمیټ وکړئ.",
+      "githubIdentityHintConnect": "پیژندنه تنظیم کړئ",
+      "githubIdentityHintDismiss": "د پیژندنې نښه بند کړئ"
     },
     "environment": {
       "loadingEnvironments": "چاپېریالونه بارېږي",

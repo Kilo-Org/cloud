@@ -2406,7 +2406,10 @@
       "manualOverrides": "Handmatige oorheersing",
       "openSettingsToReview": "Maak Instellings oop om na te gaan",
       "profileSelection": "Profielkeuse",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Vaslê as jouself eerder as die Kilo-bot.",
+      "githubIdentityHintConnect": "Stel identiteit op",
+      "githubIdentityHintDismiss": "Maak identiteitswenk toe"
     },
     "environment": {
       "loadingEnvironments": "Laai tans omgewings",

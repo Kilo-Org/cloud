@@ -2406,7 +2406,10 @@
       "manualOverrides": "Manuelle overstyringer",
       "openSettingsToReview": "Åpne Innstillinger for å se gjennom",
       "profileSelection": "Valg av profil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Lagre endringer som deg selv i stedet for Kilo-boten.",
+      "githubIdentityHintConnect": "Sett opp identitet",
+      "githubIdentityHintDismiss": "Avvis identitetstipset"
     },
     "environment": {
       "loadingEnvironments": "Laster inn miljøer",

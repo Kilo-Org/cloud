@@ -2406,7 +2406,10 @@
       "manualOverrides": "Anulacións manuais",
       "openSettingsToReview": "Abre Configuración para revisar",
       "profileSelection": "Selección de perfil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Confirma como ti mesmo en vez de como o bot de Kilo.",
+      "githubIdentityHintConnect": "Configurar identidade",
+      "githubIdentityHintDismiss": "Descartar o aviso de identidade"
     },
     "environment": {
       "loadingEnvironments": "Cargando contornos",

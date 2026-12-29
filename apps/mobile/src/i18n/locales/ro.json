@@ -2455,7 +2455,10 @@
       "manualOverrides": "Anulări manuale",
       "openSettingsToReview": "Deschide Setări pentru a revizui",
       "profileSelection": "Selectarea profilului",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Fă commit în numele tău, nu al botului Kilo.",
+      "githubIdentityHintConnect": "Configurează identitatea",
+      "githubIdentityHintDismiss": "Închide sugestia privind identitatea"
     },
     "environment": {
       "loadingEnvironments": "Se încarcă mediile",

@@ -2406,7 +2406,10 @@
       "manualOverrides": "ମାନୁଆଲ୍ ଓଭରବ୍ରିଡ୍।",
       "openSettingsToReview": "ସମୀକ୍ଷା କରିବାକୁ ସେଟିଂସମୂହ ଖୋଲନ୍ତୁ।",
       "profileSelection": "ପ୍ରୋଫାଇଲ୍ ଚୟନ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Kilo ବଟ୍ ପରିବର୍ତ୍ତେ ନିଜ ନାମରେ କମିଟ୍ କରନ୍ତୁ।",
+      "githubIdentityHintConnect": "ପରିଚୟ ସେଟ୍ କରନ୍ତୁ",
+      "githubIdentityHintDismiss": "ପରିଚୟ ସୂଚନା ବନ୍ଦ କରନ୍ତୁ"
     },
     "environment": {
       "loadingEnvironments": "ପରିବେଶଗୁଡ଼ିକ ଲୋଡ୍ ହେଉଛି",

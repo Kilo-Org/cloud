@@ -1759,7 +1759,10 @@
       "manualOverrides": "Remplacements manuels",
       "openSettingsToReview": "Ouvrez les paramètres pour vérifier",
       "profileSelection": "Sélection de profil",
-      "profileLayerAccessibility": "{{label}} : {{detail}}"
+      "profileLayerAccessibility": "{{label}} : {{detail}}",
+      "githubIdentityHintBody": "Validez en votre nom plutôt qu'en tant que bot Kilo.",
+      "githubIdentityHintConnect": "Configurer l'identité",
+      "githubIdentityHintDismiss": "Ignorer l'indication d'identité"
     },
     "environment": {
       "loadingEnvironments": "Chargement des environnements",

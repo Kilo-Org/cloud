@@ -2406,7 +2406,10 @@
       "manualOverrides": "Buug-gudbiyeedka",
       "openSettingsToReview": "Fur Settings si aad dib ugu eegto",
       "profileSelection": "Doorashada astaanta",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "U diiwaangeliso sida adiga laftaada halkii Kilo bot.",
+      "githubIdentityHintConnect": "Deji aqoonsiga",
+      "githubIdentityHintDismiss": "Iska dhaaf tilmaanta aqoonsiga"
     },
     "environment": {
       "loadingEnvironments": "Deegaannada waa la soo rarayaa",

@@ -1822,7 +1822,10 @@
       "manualOverrides": "手动覆盖",
       "openSettingsToReview": "打开设置进行查看",
       "profileSelection": "配置文件选择",
-      "profileLayerAccessibility": "{{label}}：{{detail}}"
+      "profileLayerAccessibility": "{{label}}：{{detail}}",
+      "githubIdentityHintBody": "以你自己的身份提交，而不是使用 Kilo 机器人。",
+      "githubIdentityHintConnect": "设置身份",
+      "githubIdentityHintDismiss": "关闭身份提示"
     },
     "environment": {
       "loadingEnvironments": "正在加载环境",

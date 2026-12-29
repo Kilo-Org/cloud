@@ -2406,7 +2406,10 @@
       "manualOverrides": "Гараар хүчингүй болгох",
       "openSettingsToReview": "Хянахын тулд Тохиргоог нээнэ үү",
       "profileSelection": "Профайлын сонголт",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Kilo ботын оронд өөрийн нэрээр коммит хийх.",
+      "githubIdentityHintConnect": "Таних мэдээлэл тохируулах",
+      "githubIdentityHintDismiss": "Таних мэдээллийн сануулгыг хаах"
     },
     "environment": {
       "loadingEnvironments": "Орчнуудыг ачаалж байна",

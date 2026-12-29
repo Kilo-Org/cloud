@@ -2406,7 +2406,10 @@
       "manualOverrides": "Harkaan irra darbuu",
       "openSettingsToReview": "Irra deebi'uuf Sajoo banaa",
       "profileSelection": "Filannoo piroofaayilii",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Kilo botii osoo hin taane, ofii keetiin galmeessi.",
+      "githubIdentityHintConnect": "Eenyummaa qindeessi",
+      "githubIdentityHintDismiss": "Hubachiisa eenyummaa dhiisi"
     },
     "environment": {
       "loadingEnvironments": "Naannolee fe'aa jira",

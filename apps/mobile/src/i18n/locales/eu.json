@@ -2406,7 +2406,10 @@
       "manualOverrides": "Eskuzko baliogabetzeak",
       "openSettingsToReview": "Ireki Ezarpenak berrikusteko",
       "profileSelection": "Profila hautatzea",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Egin commita zure izenean, Kilo botaren ordez.",
+      "githubIdentityHintConnect": "Konfiguratu identitatea",
+      "githubIdentityHintDismiss": "Baztertu identitate-argibidea"
     },
     "environment": {
       "loadingEnvironments": "Inguruneak kargatzen",

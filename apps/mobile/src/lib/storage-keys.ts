@@ -32,6 +32,8 @@ export const NOTIFICATION_PROMPT_SEEN_KEY = 'notification-prompt-seen';
 export const ANDROID_NOTIFICATION_CHANNELS_MARKER_KEY = 'android-notification-channels-marker';
 /** The user chose Not now on the iOS install-attribution pre-prompt; do not ask again. */
 export const TRACKING_PROMPT_DISMISSED_KEY = 'tracking-prompt-dismissed';
+/** Dismissal of the GitHub identity hint under the New Session repository field. */
+export const GITHUB_IDENTITY_HINT_DISMISSED_KEY = 'github-identity-hint-dismissed';
 /** Last "Run on" destination on the new-agent screen. Empty means Cloud Agent. */
 export const LAST_RUN_ON_DESTINATION_KEY = 'last-run-on-destination';
 export const CONSENT_USER_KEY_PREFIX = 'consent-accepted-';

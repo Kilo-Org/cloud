@@ -2406,7 +2406,10 @@
       "manualOverrides": "Manuella åsidosättningar",
       "openSettingsToReview": "Öppna Inställningar för att granska",
       "profileSelection": "Profilval",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Committa som dig själv i stället för Kilo-boten.",
+      "githubIdentityHintConnect": "Konfigurera identitet",
+      "githubIdentityHintDismiss": "Stäng identitetstipset"
     },
     "environment": {
       "loadingEnvironments": "Läser in miljöer",

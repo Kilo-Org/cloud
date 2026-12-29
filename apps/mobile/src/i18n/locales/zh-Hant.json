@@ -1823,7 +1823,10 @@
       "manualOverrides": "手動超控",
       "openSettingsToReview": "打開設定進行查看",
       "profileSelection": "型材選擇",
-      "profileLayerAccessibility": "{{label}}：{{detail}}"
+      "profileLayerAccessibility": "{{label}}：{{detail}}",
+      "githubIdentityHintBody": "以你自己而非 Kilo 機器人的身分提交。",
+      "githubIdentityHintConnect": "設定身分",
+      "githubIdentityHintDismiss": "關閉身分提示"
     },
     "environment": {
       "loadingEnvironments": "正在載入環境",

@@ -1867,7 +1867,10 @@
       "manualOverrides": "Anulaciones manuales",
       "openSettingsToReview": "Abra Configuración para revisar",
       "profileSelection": "Selección de perfil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Confirma como tú en lugar del bot de Kilo.",
+      "githubIdentityHintConnect": "Configurar identidad",
+      "githubIdentityHintDismiss": "Descartar la sugerencia de identidad"
     },
     "environment": {
       "loadingEnvironments": "Cargando entornos",

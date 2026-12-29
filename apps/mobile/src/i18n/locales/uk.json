@@ -1890,7 +1890,10 @@
       "manualOverrides": "Ручні перевизначення",
       "openSettingsToReview": "Щоб переглянути, відкрийте налаштування",
       "profileSelection": "Вибір профілю",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Створюйте коміти від свого імені замість бота Kilo.",
+      "githubIdentityHintConnect": "Налаштувати ідентичність",
+      "githubIdentityHintDismiss": "Закрити підказку про ідентичність"
     },
     "environment": {
       "loadingEnvironments": "Завантаження середовищ",

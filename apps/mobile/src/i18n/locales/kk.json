@@ -2406,7 +2406,10 @@
       "manualOverrides": "Қолмен қайта анықтау",
       "openSettingsToReview": "Қарап шығу үшін Параметрлерді ашыңыз",
       "profileSelection": "Профиль таңдау",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Kilo ботының орнына өз атыңыздан коммит жасаңыз.",
+      "githubIdentityHintConnect": "Сәйкестікті баптау",
+      "githubIdentityHintDismiss": "Сәйкестік туралы кеңесті жабу"
     },
     "environment": {
       "loadingEnvironments": "Орталар жүктелуде",

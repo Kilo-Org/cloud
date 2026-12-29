@@ -2455,7 +2455,10 @@
       "manualOverrides": "Ručno zamena",
       "openSettingsToReview": "Otvorite Podešavanja za pregled",
       "profileSelection": "Izbor profila",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Komituj u svoje ime umesto Kilo bota.",
+      "githubIdentityHintConnect": "Podesi identitet",
+      "githubIdentityHintDismiss": "Odbaci nagoveštaj identiteta"
     },
     "environment": {
       "loadingEnvironments": "Učitavanje okruženja",

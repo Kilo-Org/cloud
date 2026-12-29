@@ -2406,7 +2406,10 @@
       "manualOverrides": "Ръчни замени",
       "openSettingsToReview": "Отворете Настройки за преглед",
       "profileSelection": "Избор на профил",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Прави комит като себе си, а не като Kilo бота.",
+      "githubIdentityHintConnect": "Настрой идентичност",
+      "githubIdentityHintDismiss": "Отхвърли подсказката за идентичност"
     },
     "environment": {
       "loadingEnvironments": "Зареждане на средите",

@@ -2362,7 +2362,10 @@
       "manualOverrides": "Penggantian manual",
       "openSettingsToReview": "Buka Tetapan untuk menyemak",
       "profileSelection": "Pemilihan profil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Komit sebagai diri anda sendiri dan bukannya bot Kilo.",
+      "githubIdentityHintConnect": "Sediakan identiti",
+      "githubIdentityHintDismiss": "Tutup petunjuk identiti"
     },
     "environment": {
       "loadingEnvironments": "Memuatkan persekitaran",

@@ -2406,7 +2406,10 @@
       "manualOverrides": "Handvirkar yfirfærslur",
       "openSettingsToReview": "Opnaðu Stillingar til að skoða",
       "profileSelection": "Prófílval",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Skráðu sem þú sjálf/ur í stað Kilo-botans.",
+      "githubIdentityHintConnect": "Setja upp auðkenni",
+      "githubIdentityHintDismiss": "Hunsa vísbendingu um auðkenni"
     },
     "environment": {
       "loadingEnvironments": "Hleður umhverfum",

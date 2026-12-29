@@ -1822,7 +1822,10 @@
       "manualOverrides": "수동 재정의",
       "openSettingsToReview": "설정을 열어 검토하세요.",
       "profileSelection": "프로필 선택",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Kilo 봇 대신 본인 명의로 커밋하세요.",
+      "githubIdentityHintConnect": "신원 설정",
+      "githubIdentityHintDismiss": "신원 힌트 닫기"
     },
     "environment": {
       "loadingEnvironments": "환경 불러오는 중",

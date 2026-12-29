@@ -2406,7 +2406,10 @@
       "manualOverrides": "Manyèl overrides",
       "openSettingsToReview": "Louvri paramèt yo pou revize",
       "profileSelection": "Seleksyon pwofil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Anrejistre kòm tèt ou olye de bot Kilo a.",
+      "githubIdentityHintConnect": "Konfigire idantite",
+      "githubIdentityHintDismiss": "Fèmen endikasyon idantite a"
     },
     "environment": {
       "loadingEnvironments": "Ap chaje anviwònman yo",

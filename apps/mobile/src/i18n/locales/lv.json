@@ -2455,7 +2455,10 @@
       "manualOverrides": "Manuāla ignorēšana",
       "openSettingsToReview": "Lai pārskatītu, atveriet iestatījumus",
       "profileSelection": "Profila izvēle",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Fiksē izmaiņas savā vārdā, nevis kā Kilo bots.",
+      "githubIdentityHintConnect": "Iestatīt identitāti",
+      "githubIdentityHintDismiss": "Aizvērt identitātes norādi"
     },
     "environment": {
       "loadingEnvironments": "Ielādē vides",

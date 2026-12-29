@@ -2367,7 +2367,10 @@
       "manualOverrides": "Afowoyi danu",
       "openSettingsToReview": "Ṣii Eto lati ṣe ayẹwo",
       "profileSelection": "Aṣayan profaili",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Ṣe àkọsílẹ̀ gẹ́gẹ́ bí ìwọ fúnra rẹ dípò bọ́ọ̀tù Kilo.",
+      "githubIdentityHintConnect": "Ṣètò ìdánimọ̀",
+      "githubIdentityHintDismiss": "Pa ìmọ̀ràn ìdánimọ̀ rẹ́"
     },
     "environment": {
       "loadingEnvironments": "Ń gbé àwọn àyíká iṣẹ́ wọlé",

@@ -2406,7 +2406,10 @@
       "manualOverrides": "Manuelle tilsidesættelser",
       "openSettingsToReview": "Åbn Indstillinger for at gennemgå",
       "profileSelection": "Valg af profil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Foretag commit som dig selv i stedet for Kilo-botten.",
+      "githubIdentityHintConnect": "Opsæt identitet",
+      "githubIdentityHintDismiss": "Luk identitetstip"
     },
     "environment": {
       "loadingEnvironments": "Indlæser miljøer",

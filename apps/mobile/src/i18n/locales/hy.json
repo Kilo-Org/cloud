@@ -2406,7 +2406,10 @@
       "manualOverrides": "Ձեռքով վերասահմանումներ",
       "openSettingsToReview": "Բացեք Կարգավորումները՝ վերանայելու համար",
       "profileSelection": "Պրոֆիլի ընտրություն",
-      "profileLayerAccessibility": "{{label}}՝ {{detail}}"
+      "profileLayerAccessibility": "{{label}}՝ {{detail}}",
+      "githubIdentityHintBody": "Ամրագրեք որպես ինքներդ՝ Kilo բոտի փոխարեն։",
+      "githubIdentityHintConnect": "Կարգավորել ինքնությունը",
+      "githubIdentityHintDismiss": "Փակել ինքնության հուշումը"
     },
     "environment": {
       "loadingEnvironments": "Միջավայրերի բեռնում",

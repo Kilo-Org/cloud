@@ -1844,7 +1844,10 @@
       "manualOverrides": "Manuelle Überschreibungen",
       "openSettingsToReview": "Öffne die Einstellungen, um sie zu überprüfen",
       "profileSelection": "Profilauswahl",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Committe als du selbst statt als Kilo-Bot.",
+      "githubIdentityHintConnect": "Identität einrichten",
+      "githubIdentityHintDismiss": "Identitätshinweis ausblenden"
     },
     "environment": {
       "loadingEnvironments": "Umgebungen werden geladen",

@@ -2504,7 +2504,10 @@
       "manualOverrides": "Ročne preglasitve",
       "openSettingsToReview": "Odprite nastavitve za pregled",
       "profileSelection": "Izbira profila",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Uveljavi pod svojim imenom namesto kot bot Kilo.",
+      "githubIdentityHintConnect": "Nastavi identiteto",
+      "githubIdentityHintDismiss": "Opusti namig o identiteti"
     },
     "environment": {
       "loadingEnvironments": "Nalaganje okolij",

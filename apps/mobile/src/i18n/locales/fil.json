@@ -2406,7 +2406,10 @@
       "manualOverrides": "Mga manu-manong override",
       "openSettingsToReview": "Buksan ang Mga Setting para suriin",
       "profileSelection": "Pagpili ng profile",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Mag-commit bilang iyong sarili sa halip na ang Kilo bot.",
+      "githubIdentityHintConnect": "I-set up ang pagkakakilanlan",
+      "githubIdentityHintDismiss": "Isara ang hint sa pagkakakilanlan"
     },
     "environment": {
       "loadingEnvironments": "Nilo-load ang mga kapaligiran",

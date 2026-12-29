@@ -1844,7 +1844,10 @@
       "manualOverrides": "Ghi đè thủ công",
       "openSettingsToReview": "Mở Cài đặt để xem lại",
       "profileSelection": "Lựa chọn hồ sơ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Ghi nhận với tư cách chính bạn thay vì bot Kilo.",
+      "githubIdentityHintConnect": "Thiết lập danh tính",
+      "githubIdentityHintDismiss": "Bỏ qua gợi ý danh tính"
     },
     "environment": {
       "loadingEnvironments": "Đang tải môi trường",

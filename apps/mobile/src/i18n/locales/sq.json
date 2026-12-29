@@ -2406,7 +2406,10 @@
       "manualOverrides": "Anulimet manuale",
       "openSettingsToReview": "Hapni Cilësimet për t'i rishikuar",
       "profileSelection": "Zgjedhja e profilit",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Bëj commit si vetja jote në vend të botit Kilo.",
+      "githubIdentityHintConnect": "Konfiguro identitetin",
+      "githubIdentityHintDismiss": "Hiq sugjerimin e identitetit"
     },
     "environment": {
       "loadingEnvironments": "Po ngarkohen mjediset",

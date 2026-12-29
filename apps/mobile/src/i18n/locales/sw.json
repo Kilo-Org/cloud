@@ -2406,7 +2406,10 @@
       "manualOverrides": "Ubatilishaji wa mikono",
       "openSettingsToReview": "Fungua Mipangilio ili kukagua",
       "profileSelection": "Uteuzi wa wasifu",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Hifadhi kama wewe mwenyewe badala ya bot ya Kilo.",
+      "githubIdentityHintConnect": "Sanidi utambulisho",
+      "githubIdentityHintDismiss": "Ondoa kidokezo cha utambulisho"
     },
     "environment": {
       "loadingEnvironments": "Inapakia mazingira",

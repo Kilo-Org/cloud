@@ -2406,7 +2406,10 @@
       "manualOverrides": "მექანიკური უგულებელყოფა",
       "openSettingsToReview": "გადასახედად გახსენით პარამეტრები",
       "profileSelection": "პროფილის შერჩევა",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "გააკეთეთ კომიტი საკუთარი სახელით, Kilo ბოტის ნაცვლად.",
+      "githubIdentityHintConnect": "იდენტობის დაყენება",
+      "githubIdentityHintDismiss": "იდენტობის მინიშნების დახურვა"
     },
     "environment": {
       "loadingEnvironments": "გარემოები იტვირთება",

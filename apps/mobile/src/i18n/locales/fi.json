@@ -2406,7 +2406,10 @@
       "manualOverrides": "Manuaaliset ohitukset",
       "openSettingsToReview": "Avaa Asetukset tarkistaaksesi",
       "profileSelection": "Profiilin valinta",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Tee muutostallennus omana itsenäsi Kilo-botin sijaan.",
+      "githubIdentityHintConnect": "Määritä identiteetti",
+      "githubIdentityHintDismiss": "Hylkää identiteettivihje"
     },
     "environment": {
       "loadingEnvironments": "Ladataan ympäristöjä",

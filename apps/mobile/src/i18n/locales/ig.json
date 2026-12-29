@@ -2365,7 +2365,10 @@
       "manualOverrides": "Mgbanwe aka",
       "openSettingsToReview": "Mepee Ntọala ka ịlele",
       "profileSelection": "Nhọrọ profaịlụ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Chekwa dị ka onwe gị kama ịbụ Kilo bot.",
+      "githubIdentityHintConnect": "Hazie njirimara",
+      "githubIdentityHintDismiss": "Mechie ntụnye njirimara"
     },
     "environment": {
       "loadingEnvironments": "Na-ebuli ebe ọrụ",

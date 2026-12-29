@@ -2553,7 +2553,10 @@
       "manualOverrides": "Sáruithe láimhe",
       "openSettingsToReview": "Oscail Socruithe chun athbhreithniú a dhéanamh",
       "profileSelection": "Roghnú próifíle",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Déan taifeadadh mar tú féin in ionad bot Kilo.",
+      "githubIdentityHintConnect": "Socraigh féiniúlacht",
+      "githubIdentityHintDismiss": "Dún leid na féiniúlachta"
     },
     "environment": {
       "loadingEnvironments": "Timpeallachtaí á lódáil",

@@ -2365,7 +2365,10 @@
       "manualOverrides": "ການລົບລ້າງດ້ວຍມື",
       "openSettingsToReview": "ເປີດການຕັ້ງຄ່າເພື່ອກວດສອບ",
       "profileSelection": "ການເລືອກໂປຣໄຟລ໌",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "ບັນທຶກໃນນາມຕົວເອງແທນບອດ Kilo.",
+      "githubIdentityHintConnect": "ຕັ້ງຄ່າຕົວຕົນ",
+      "githubIdentityHintDismiss": "ປິດຄຳແນະນຳຕົວຕົນ"
     },
     "environment": {
       "loadingEnvironments": "ກຳລັງໂຫຼດສະພາບແວດລ້ອມ",

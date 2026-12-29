@@ -2455,7 +2455,10 @@
       "manualOverrides": "Ručna nadjačavanja",
       "openSettingsToReview": "Otvorite Postavke za pregled",
       "profileSelection": "Izbor profila",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Potvrdi kao sebe umjesto kao Kilo bot.",
+      "githubIdentityHintConnect": "Postavi identitet",
+      "githubIdentityHintDismiss": "Odbaci napomenu o identitetu"
     },
     "environment": {
       "loadingEnvironments": "Učitavanje okruženja",

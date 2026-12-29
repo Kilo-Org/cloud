@@ -2455,7 +2455,10 @@
       "manualOverrides": "Anul·lació manual",
       "openSettingsToReview": "Obriu Configuració per revisar-lo",
       "profileSelection": "Selecció de perfil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Consigna com a tu mateix en lloc del bot de Kilo.",
+      "githubIdentityHintConnect": "Configura la identitat",
+      "githubIdentityHintDismiss": "Descarta l'indicació d'identitat"
     },
     "environment": {
       "loadingEnvironments": "S'estan carregant els entorns",

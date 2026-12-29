@@ -2365,7 +2365,10 @@
       "manualOverrides": "လူကိုယ်တိုင် အစားထိုးမှုများ",
       "openSettingsToReview": "ပြန်လည်သုံးသပ်ရန် ဆက်တင်များကိုဖွင့်ပါ။",
       "profileSelection": "ပရိုဖိုင်ရွေးချယ်မှု",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Kilo ဘော့အစား သင့်ကိုယ်ပိုင်အမည်ဖြင့် မှတ်တမ်းတင်ပါ။",
+      "githubIdentityHintConnect": "အထောက်အထား သတ်မှတ်ပါ",
+      "githubIdentityHintDismiss": "အထောက်အထား အကြံပြုချက်ကို ပိတ်ပါ"
     },
     "environment": {
       "loadingEnvironments": "လုပ်ဆောင်မှုပတ်ဝန်းကျင်များကို ဖွင့်နေသည်",

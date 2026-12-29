@@ -1833,7 +1833,10 @@
       "manualOverrides": "Sostituzioni manuali",
       "openSettingsToReview": "Apri Impostazioni per rivedere",
       "profileSelection": "Selezione del profilo",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Esegui il commit come te stesso invece che come il bot Kilo.",
+      "githubIdentityHintConnect": "Configura identità",
+      "githubIdentityHintDismiss": "Chiudi il suggerimento sull'identità"
     },
     "environment": {
       "loadingEnvironments": "Caricamento degli ambienti",

@@ -2406,7 +2406,10 @@
       "manualOverrides": "മാനുവൽ ഓവർറൈഡുകൾ",
       "openSettingsToReview": "അവലോകനം ചെയ്യാൻ ക്രമീകരണം തുറക്കുക",
       "profileSelection": "പ്രൊഫൈൽ തിരഞ്ഞെടുക്കൽ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Kilo ബോട്ടിന് പകരം നിങ്ങളുടെ പേരിൽ കമ്മിറ്റ് ചെയ്യുക.",
+      "githubIdentityHintConnect": "ഐഡന്റിറ്റി സജ്ജീകരിക്കുക",
+      "githubIdentityHintDismiss": "ഐഡന്റിറ്റി സൂചന അവഗണിക്കുക"
     },
     "environment": {
       "loadingEnvironments": "പ്രവർത്തനാന്തരീക്ഷങ്ങൾ ലോഡ് ചെയ്യുന്നു",

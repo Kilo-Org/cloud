@@ -2602,7 +2602,10 @@
       "manualOverrides": "Diystyru â llaw",
       "openSettingsToReview": "Agor Gosodiadau i'w hadolygu",
       "profileSelection": "Dewis proffil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Cyflwynwch fel chi eich hun yn lle bot Kilo.",
+      "githubIdentityHintConnect": "Sefydlu hunaniaeth",
+      "githubIdentityHintDismiss": "Diystyru'r awgrym hunaniaeth"
     },
     "environment": {
       "loadingEnvironments": "Wrthi'n llwytho amgylcheddau",

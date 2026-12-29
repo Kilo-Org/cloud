@@ -2406,7 +2406,10 @@
       "manualOverrides": "Рачно отфрлања",
       "openSettingsToReview": "Отворете Поставки за прегледување",
       "profileSelection": "Избор на профил",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Комитирај како себе наместо како ботот на Kilo.",
+      "githubIdentityHintConnect": "Постави идентитет",
+      "githubIdentityHintDismiss": "Отфрли го советот за идентитет"
     },
     "environment": {
       "loadingEnvironments": "Се вчитуваат околините",

@@ -11,6 +11,7 @@ import { createRemoteModelOverride } from '@kilocode/cloud-agent-sdk/session-mod
 import { EnvironmentSheet } from '@/components/agents/environment-sheet';
 import { NewSessionCloudEnvironmentRow } from '@/components/agents/new-session-cloud-environment-row';
 import { NewSessionConfigureForm } from '@/components/agents/new-session-configure-form';
+import { NewSessionGitHubIdentityHint } from '@/components/agents/new-session-github-identity-hint';
 import {
   isStoredRepoSelectionGone,
   resetSelectedBranchOverrides,
@@ -1557,6 +1558,14 @@ export function NewSessionScreenBody() {
         recents={recents}
         selectedRepo={selectedRepo}
         organizationId={organizationId}
+        githubIdentityHint={
+          <NewSessionGitHubIdentityHint
+            selectedRepo={selectedRepository?.fullName ?? ''}
+            selectedPlatform={selectedRepository?.platform ?? null}
+            settled={repositoryRegionSettled}
+            isCloneEntry={isCloneEntry}
+          />
+        }
         profile={profile}
         isProfileLoading={isProfileLoading}
         isProfileError={isProfileError}

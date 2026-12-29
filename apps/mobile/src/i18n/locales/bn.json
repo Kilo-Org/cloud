@@ -2406,7 +2406,10 @@
       "manualOverrides": "ম্যানুয়াল ওভাররাইড",
       "openSettingsToReview": "পর্যালোচনা করতে সেটিংস খুলুন",
       "profileSelection": "প্রোফাইল নির্বাচন",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Kilo বটের বদলে নিজের পরিচয়ে কমিট করুন।",
+      "githubIdentityHintConnect": "পরিচয় সেট আপ করুন",
+      "githubIdentityHintDismiss": "পরিচয়ের ইঙ্গিত বন্ধ করুন"
     },
     "environment": {
       "loadingEnvironments": "পরিবেশ লোড হচ্ছে",

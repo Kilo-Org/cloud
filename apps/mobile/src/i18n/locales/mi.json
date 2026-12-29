@@ -2406,7 +2406,10 @@
       "manualOverrides": "Whakakore a-ringa",
       "openSettingsToReview": "Whakatuwherahia nga Tautuhinga hei arotake",
       "profileSelection": "Kōwhiringa kōtaha",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Whakapūmautia hei koe ake, kaua hei te pūti Kilo.",
+      "githubIdentityHintConnect": "Whakarite tuakiri",
+      "githubIdentityHintDismiss": "Whakakore i te tohu tuakiri"
     },
     "environment": {
       "loadingEnvironments": "Kei te uta i ngā taiao",

@@ -147,6 +147,7 @@ export function NewSessionConfigureForm({
   recents,
   selectedRepo,
   organizationId,
+  githubIdentityHint,
   profile,
   isProfileLoading,
   isProfileError,
@@ -379,6 +380,7 @@ export function NewSessionConfigureForm({
           value={selectedRepo}
           organizationId={organizationId}
           isCloneEntry={isCloneEntry}
+          githubIdentityHint={githubIdentityHint}
         />
       ) : null}
 

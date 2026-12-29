@@ -2406,7 +2406,10 @@
       "manualOverrides": "म्यानुअल ओभरराइडहरू",
       "openSettingsToReview": "समीक्षा गर्न सेटिङहरू खोल्नुहोस्",
       "profileSelection": "प्रोफाइल चयन",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Kilo बोटको सट्टा आफ्नै नाममा कमिट गर्नुहोस्।",
+      "githubIdentityHintConnect": "पहिचान सेट अप गर्नुहोस्",
+      "githubIdentityHintDismiss": "पहिचान सङ्केत हटाउनुहोस्"
     },
     "environment": {
       "loadingEnvironments": "वातावरणहरू लोड हुँदैछन्",

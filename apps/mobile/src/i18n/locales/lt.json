@@ -2504,7 +2504,10 @@
       "manualOverrides": "Rankiniai nepaisymai",
       "openSettingsToReview": "Norėdami peržiūrėti, atidarykite nustatymus",
       "profileSelection": "Profilio pasirinkimas",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Įrašykite kaip save, o ne kaip Kilo botas.",
+      "githubIdentityHintConnect": "Nustatyti tapatybę",
+      "githubIdentityHintDismiss": "Atmesti tapatybės užuominą"
     },
     "environment": {
       "loadingEnvironments": "Įkeliamos aplinkos",

@@ -2406,7 +2406,10 @@
       "manualOverrides": "Käsitsi alistamised",
       "openSettingsToReview": "Ava ülevaatamiseks Seaded",
       "profileSelection": "Profiili valik",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Kinnita enda nimel, mitte Kilo botina.",
+      "githubIdentityHintConnect": "Seadista identiteet",
+      "githubIdentityHintDismiss": "Sulge identiteedivihje"
     },
     "environment": {
       "loadingEnvironments": "Keskkondade laadimine",

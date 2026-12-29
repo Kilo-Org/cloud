@@ -2408,7 +2408,10 @@
       "manualOverrides": "మాన్యువల్ ఓవర్‌రైడ్‌లు",
       "openSettingsToReview": "సమీక్షించడానికి సెట్టింగ్‌లను తెరవండి",
       "profileSelection": "ప్రొఫైల్ ఎంపిక",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Kilo బాట్‌కు బదులుగా మీరే కమిట్ చేయండి.",
+      "githubIdentityHintConnect": "గుర్తింపును సెట్ చేయండి",
+      "githubIdentityHintDismiss": "గుర్తింపు సూచనను తీసివేయండి"
     },
     "environment": {
       "loadingEnvironments": "వాతావరణాలను లోడ్ చేస్తోంది",

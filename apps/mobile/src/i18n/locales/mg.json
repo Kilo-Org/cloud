@@ -2406,7 +2406,10 @@
       "manualOverrides": "Manoloana ny manual",
       "openSettingsToReview": "Sokafy ny Settings handinihana",
       "profileSelection": "Fifidianana mombamomba",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Mandraketra amin'ny maha-ianao fa tsy amin'ny Kilo bot.",
+      "githubIdentityHintConnect": "Apetraho ny maha-izy",
+      "githubIdentityHintDismiss": "Ario ny fanondroana ny maha-izy"
     },
     "environment": {
       "loadingEnvironments": "Mampiditra ny tontolo fiasana",

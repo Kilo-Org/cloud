@@ -2406,7 +2406,10 @@
       "manualOverrides": "Kézi felülírások",
       "openSettingsToReview": "Nyisd meg a Beállításokat az áttekintéshez",
       "profileSelection": "Profil kiválasztása",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Véglegesíts a saját nevedben a Kilo bot helyett.",
+      "githubIdentityHintConnect": "Identitás beállítása",
+      "githubIdentityHintDismiss": "Identitási tipp elrejtése"
     },
     "environment": {
       "loadingEnvironments": "Környezetek betöltése",

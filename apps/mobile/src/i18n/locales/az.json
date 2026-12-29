@@ -2406,7 +2406,10 @@
       "manualOverrides": "Əl ilə əvəzləmələr",
       "openSettingsToReview": "Nəzərdən keçirmək üçün Parametrləri açın",
       "profileSelection": "Profil seçimi",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Kilo botu əvəzinə özün kimi commit et.",
+      "githubIdentityHintConnect": "Kimliyi qur",
+      "githubIdentityHintDismiss": "Kimlik ipucunu bağla"
     },
     "environment": {
       "loadingEnvironments": "Mühitlər yüklənir",

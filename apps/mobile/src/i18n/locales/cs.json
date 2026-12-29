@@ -2504,7 +2504,10 @@
       "manualOverrides": "Ruční přepsání",
       "openSettingsToReview": "Pro kontrolu otevřete Nastavení",
       "profileSelection": "Výběr profilu",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Vytvářejte commity pod svou identitou, nikoli jako bot Kilo.",
+      "githubIdentityHintConnect": "Nastavit identitu",
+      "githubIdentityHintDismiss": "Skrýt nápovědu k identitě"
     },
     "environment": {
       "loadingEnvironments": "Načítání prostředí",

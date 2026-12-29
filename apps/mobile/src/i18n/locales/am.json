@@ -2406,7 +2406,10 @@
       "manualOverrides": "በእጅ መሻር",
       "openSettingsToReview": "ለመገምገም ቅንብሮችን ይክፈቱ",
       "profileSelection": "የመገለጫ ምርጫ",
-      "profileLayerAccessibility": "{{label}}፦ {{detail}}"
+      "profileLayerAccessibility": "{{label}}፦ {{detail}}",
+      "githubIdentityHintBody": "ከKilo ቦት ይልቅ እንደ ራስዎ ይመዝገቡ።",
+      "githubIdentityHintConnect": "ማንነትዎን ያዋቅሩ",
+      "githubIdentityHintDismiss": "የማንነት ፍንጩን ዝለሉ"
     },
     "environment": {
       "loadingEnvironments": "የሥራ አካባቢዎችን በመጫን ላይ",

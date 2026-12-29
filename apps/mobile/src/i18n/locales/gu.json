@@ -2406,7 +2406,10 @@
       "manualOverrides": "મેન્યુઅલ ઓવરરાઇડ",
       "openSettingsToReview": "સમીક્ષા કરવા માટે સેટિંગ્સ ખોલો",
       "profileSelection": "પ્રોફાઇલ પસંદગી",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Kilo બોટને બદલે તમારી જાત તરીકે કમિટ કરો.",
+      "githubIdentityHintConnect": "ઓળખ સેટ કરો",
+      "githubIdentityHintDismiss": "ઓળખ સંકેત છોડી દો"
     },
     "environment": {
       "loadingEnvironments": "કાર્યપરિસરો લોડ થઈ રહ્યા છે",

@@ -2406,7 +2406,10 @@
       "manualOverrides": "ಹಸ್ತಚಾಲಿತ ಅತಿಕ್ರಮಿಸುತ್ತದೆ",
       "openSettingsToReview": "ಪರಿಶೀಲಿಸಲು ಸೆಟ್ಟಿಂಗ್‌ಗಳನ್ನು ತೆರೆಯಿರಿ",
       "profileSelection": "ಪ್ರೊಫೈಲ್ ಆಯ್ಕೆ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Kilo ಬಾಟ್‌ನ ಬದಲಾಗಿ ನೀವೇ ಕಮಿಟ್ ಮಾಡಿ.",
+      "githubIdentityHintConnect": "ಗುರುತನ್ನು ಹೊಂದಿಸಿ",
+      "githubIdentityHintDismiss": "ಗುರುತಿನ ಸೂಚನೆಯನ್ನು ಮುಚ್ಚಿ"
     },
     "environment": {
       "loadingEnvironments": "ಪರಿಸರಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗುತ್ತಿದೆ",

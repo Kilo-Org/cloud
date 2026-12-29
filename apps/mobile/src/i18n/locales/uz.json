@@ -2406,7 +2406,10 @@
       "manualOverrides": "Qo'lda bekor qilish",
       "openSettingsToReview": "Ko‘rib chiqish uchun Sozlamalarni oching",
       "profileSelection": "Profil tanlash",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Kilo boti o'rniga o'zingiz nomingizdan kommit qiling.",
+      "githubIdentityHintConnect": "Identifikatsiyani sozlash",
+      "githubIdentityHintDismiss": "Identifikatsiya maslahatini yopish"
     },
     "environment": {
       "loadingEnvironments": "Muhitlar yuklanmoqda",

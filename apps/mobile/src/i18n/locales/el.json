@@ -2406,7 +2406,10 @@
       "manualOverrides": "Χειροκίνητες παρακάμψεις",
       "openSettingsToReview": "Άνοιξε τις Ρυθμίσεις για έλεγχο",
       "profileSelection": "Επιλογή προφίλ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Κάνε καταχώριση ως ο εαυτός σου αντί για το bot του Kilo.",
+      "githubIdentityHintConnect": "Ρύθμιση ταυτότητας",
+      "githubIdentityHintDismiss": "Απόρριψη υπόδειξης ταυτότητας"
     },
     "environment": {
       "loadingEnvironments": "Φόρτωση περιβαλλόντων",

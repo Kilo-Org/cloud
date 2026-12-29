@@ -2553,7 +2553,10 @@
       "manualOverrides": "Manwal overrides",
       "openSettingsToReview": "Iftaħ Settings biex tirrevedi",
       "profileSelection": "Għażla tal-profil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Irrèġistra bħala int stess minflok il-bot ta' Kilo.",
+      "githubIdentityHintConnect": "Issettja l-identità",
+      "githubIdentityHintDismiss": "Warrab il-parir tal-identità"
     },
     "environment": {
       "loadingEnvironments": "Qed jitgħabbew l-ambjenti",

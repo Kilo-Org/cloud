@@ -1844,7 +1844,10 @@
       "manualOverrides": "Manuel geçersiz kılmalar",
       "openSettingsToReview": "İncelemek için Ayarları açın",
       "profileSelection": "Profil seçimi",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Kilo botu yerine kendin olarak işle.",
+      "githubIdentityHintConnect": "Kimliği ayarla",
+      "githubIdentityHintDismiss": "Kimlik ipucunu kapat"
     },
     "environment": {
       "loadingEnvironments": "Ortamlar yükleniyor",

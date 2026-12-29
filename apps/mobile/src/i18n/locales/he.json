@@ -1867,7 +1867,10 @@
       "manualOverrides": "עקיפות ידניות",
       "openSettingsToReview": "פתח את ההגדרות כדי לסקור",
       "profileSelection": "בחירת פרופיל",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "בצע קומיט בתור עצמך במקום כבוט Kilo.",
+      "githubIdentityHintConnect": "הגדרת זהות",
+      "githubIdentityHintDismiss": "סגירת רמז הזהות"
     },
     "environment": {
       "loadingEnvironments": "טעינת סביבות",

@@ -1890,7 +1890,10 @@
       "manualOverrides": "Ręczne nadpisania",
       "openSettingsToReview": "Otwórz Ustawienia, aby sprawdzić",
       "profileSelection": "Wybór profilu",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Zatwierdzaj jako siebie zamiast bota Kilo.",
+      "githubIdentityHintConnect": "Skonfiguruj tożsamość",
+      "githubIdentityHintDismiss": "Zamknij wskazówkę dotyczącą tożsamości"
     },
     "environment": {
       "loadingEnvironments": "Wczytywanie środowisk",

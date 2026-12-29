@@ -2504,7 +2504,10 @@
       "manualOverrides": "Manuálne prepisy",
       "openSettingsToReview": "Ak chcete skontrolovať, otvorte Nastavenia",
       "profileSelection": "Výber profilu",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Vytvor commit ako ty namiesto bota Kilo.",
+      "githubIdentityHintConnect": "Nastaviť identitu",
+      "githubIdentityHintDismiss": "Zavrieť nápovedu o identite"
     },
     "environment": {
       "loadingEnvironments": "Načítavajú sa prostredia",

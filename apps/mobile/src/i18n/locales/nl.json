@@ -1844,7 +1844,10 @@
       "manualOverrides": "Handmatige overschrijvingen",
       "openSettingsToReview": "Open Instellingen om te bekijken",
       "profileSelection": "Profiel selectie",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Commit als jezelf in plaats van als de Kilo-bot.",
+      "githubIdentityHintConnect": "Identiteit instellen",
+      "githubIdentityHintDismiss": "Identiteitshint sluiten"
     },
     "environment": {
       "loadingEnvironments": "Omgevingen laden",

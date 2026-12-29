@@ -2406,7 +2406,10 @@
       "manualOverrides": "Sauye-sauyen da aka yi da hannu",
       "openSettingsToReview": "Bude Saituna don dubawa",
       "profileSelection": "Zaɓin bayanin martaba",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Yi adanawa a matsayinka maimakon bot ɗin Kilo.",
+      "githubIdentityHintConnect": "Saita ainihi",
+      "githubIdentityHintDismiss": "Rufe alamar ainihi"
     },
     "environment": {
       "loadingEnvironments": "Ana loda muhallan aiki",

@@ -1844,7 +1844,10 @@
       "manualOverrides": "मैन्युअल ओवरराइड",
       "openSettingsToReview": "समीक्षा करने के लिए सेटिंग्स खोलें",
       "profileSelection": "प्रोफ़ाइल चयन",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Kilo बॉट के बजाय खुद के रूप में कमिट करें।",
+      "githubIdentityHintConnect": "पहचान सेट करें",
+      "githubIdentityHintDismiss": "पहचान संकेत हटाएँ"
     },
     "environment": {
       "loadingEnvironments": "एनवायरनमेंट लोड हो रहे हैं",

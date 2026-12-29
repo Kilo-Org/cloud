@@ -2361,7 +2361,10 @@
       "manualOverrides": "ការជំនួសដោយដៃ",
       "openSettingsToReview": "បើកការកំណត់ដើម្បីពិនិត្យ",
       "profileSelection": "ការជ្រើសរើសកម្រងព័ត៌មាន",
-      "profileLayerAccessibility": "{{label}}៖ {{detail}}"
+      "profileLayerAccessibility": "{{label}}៖ {{detail}}",
+      "githubIdentityHintBody": "កត់ត្រាជាខ្លួនអ្នក ជំនួសឱ្យ Kilo bot។",
+      "githubIdentityHintConnect": "រៀបចំអត្តសញ្ញាណ",
+      "githubIdentityHintDismiss": "បិទការណែនាំអត្តសញ្ញាណ"
     },
     "environment": {
       "loadingEnvironments": "កំពុងផ្ទុកបរិស្ថានដំណើរការ",

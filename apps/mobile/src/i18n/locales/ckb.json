@@ -2406,7 +2406,10 @@
       "manualOverrides": "سەرپێچیکردنی دەستی",
       "openSettingsToReview": "ڕێکخستنەکان بکەرەوە بۆ پێداچوونەوە",
       "profileSelection": "هەڵبژاردنی پڕۆفایلی",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "وەک خۆت کۆمیت بکە لە جیاتی بۆتی Kilo.",
+      "githubIdentityHintConnect": "ڕێکخستنی ناسنامە",
+      "githubIdentityHintDismiss": "داخستنی ئاماژەی ناسنامە"
     },
     "environment": {
       "loadingEnvironments": "بارکردنی ژینگەکان",

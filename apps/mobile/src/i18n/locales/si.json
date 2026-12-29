@@ -2406,7 +2406,10 @@
       "manualOverrides": "අතින් අභිබවා යයි",
       "openSettingsToReview": "සමාලෝචනය කිරීමට සැකසීම් විවෘත කරන්න",
       "profileSelection": "පැතිකඩ තේරීම",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Kilo බොට් වෙනුවට ඔබ වශයෙන් කමිට් කරන්න.",
+      "githubIdentityHintConnect": "අනන්‍යතාව සකසන්න",
+      "githubIdentityHintDismiss": "අනන්‍යතා ඉඟිය ඉවත් කරන්න"
     },
     "environment": {
       "loadingEnvironments": "පරිසර පූරණය වෙමින්",

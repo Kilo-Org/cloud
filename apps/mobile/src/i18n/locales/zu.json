@@ -2406,7 +2406,10 @@
       "manualOverrides": "Ukukhipha mathupha",
       "openSettingsToReview": "Vula Izilungiselelo ukuze ubuyekeze",
       "profileSelection": "Ukukhetha iphrofayela",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "Qopha njengawe esikhundleni se-Kilo bot.",
+      "githubIdentityHintConnect": "Setha ubunikazi",
+      "githubIdentityHintDismiss": "Xosha iseluleko sobunikazi"
     },
     "environment": {
       "loadingEnvironments": "Kulayishwa izindawo zokusebenza",

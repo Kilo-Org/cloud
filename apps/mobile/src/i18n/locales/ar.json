@@ -1936,7 +1936,10 @@
       "manualOverrides": "التجاوزات اليدوية",
       "openSettingsToReview": "افتح الإعدادات للمراجعة",
       "profileSelection": "اختيار الملف الشخصي",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "githubIdentityHintBody": "أودِع باسمك بدلًا من روبوت Kilo.",
+      "githubIdentityHintConnect": "إعداد الهوية",
+      "githubIdentityHintDismiss": "تجاهل تلميح الهوية"
     },
     "environment": {
       "loadingEnvironments": "جارٍ تحميل البيئات",

@@ -36,6 +36,10 @@
       "specifier": "../../tools/oxlint/hermes-compat/index.ts"
     },
     {
+      "name": "test-hygiene",
+      "specifier": "../../tools/oxlint/test-hygiene/index.ts"
+    },
+    {
       "name": "no-date-parse",
       "specifier": "../../tools/oxlint/no-date-parse/index.ts"
     },
@@ -1050,6 +1054,20 @@
       ],
       "rules": {
         "mobile-mutation-network-mode/require-network-mode": "error"
+      }
+    },
+    {
+      "files": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/*.spec.ts",
+        "**/*.spec.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx"
+      ],
+      "rules": {
+        "test-hygiene/no-empty-test": "error",
+        "test-hygiene/no-tautological-expect": "error"
       }
     }
   ]

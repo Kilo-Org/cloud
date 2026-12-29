@@ -16928,34 +16928,6 @@
           "concurrently": true,
           "method": "btree",
           "with": {}
-        },
-        "IDX_credit_transactions_user_paid_positive_created_id": {
-          "name": "IDX_credit_transactions_user_paid_positive_created_id",
-          "columns": [
-            {
-              "expression": "kilo_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"credit_transactions\".\"organization_id\" IS NULL AND \"credit_transactions\".\"is_free\" = false AND \"credit_transactions\".\"amount_microdollars\" > 0",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
@@ -35404,6 +35376,34 @@
           "isUnique": false,
           "where": "\"organization_service_accounts\".\"deleted_at\" IS NULL",
           "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_organization_service_accounts_org_active_name_user": {
+          "name": "IDX_organization_service_accounts_org_active_name_user",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "name",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"organization_service_accounts\".\"status\" = 'active' AND \"organization_service_accounts\".\"deleted_at\" IS NULL",
+          "concurrently": true,
           "method": "btree",
           "with": {}
         }

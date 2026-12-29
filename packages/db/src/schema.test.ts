@@ -1966,11 +1966,11 @@ it('migration 0579 adds retry-safe concurrent visible organization ledger index'
 const USER_PAID_POSITIVE_CREATED_INDEX = 'IDX_credit_transactions_user_paid_positive_created_id';
 const USER_PAID_POSITIVE_CREATED_PREDICATE = `"credit_transactions"."organization_id" IS NULL AND "credit_transactions"."is_free" = false AND "credit_transactions"."amount_microdollars" > 0`;
 
-it('migration 0639 adds retry-safe concurrent personal paid purchase history index', () => {
+it('migration 0640 adds retry-safe concurrent personal paid purchase history index', () => {
   const migration = fs.readFileSync(
     path.join(
       __dirname,
-      'migrations/0639_credit_transactions_user_paid_positive_created_id_index.sql'
+      'migrations/0640_credit_transactions_user_paid_positive_created_id_index.sql'
     ),
     'utf8'
   );
@@ -2005,20 +2005,20 @@ it('migration 0639 adds retry-safe concurrent personal paid purchase history ind
     fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
   ) as { entries: { idx: number; when: number; tag: string }[] };
   const entry = journal.entries.find(
-    candidate => candidate.tag === '0639_credit_transactions_user_paid_positive_created_id_index'
+    candidate => candidate.tag === '0640_credit_transactions_user_paid_positive_created_id_index'
   );
   expect(entry).toBeDefined();
   if (!entry) throw new Error('missing journal entry');
-  expect(entry.idx).toBe(639);
+  expect(entry.idx).toBe(640);
   for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
     expect(entry.when).toBeGreaterThan(earlier.when);
   }
 
   const previousSnapshot = JSON.parse(
-    fs.readFileSync(path.join(__dirname, 'migrations/meta/0638_snapshot.json'), 'utf8')
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0639_snapshot.json'), 'utf8')
   ) as { id: string };
   const currentSnapshot = JSON.parse(
-    fs.readFileSync(path.join(__dirname, 'migrations/meta/0639_snapshot.json'), 'utf8')
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0640_snapshot.json'), 'utf8')
   ) as {
     prevId: string;
     tables: Record<string, { indexes: Record<string, unknown> }>;

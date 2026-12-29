@@ -25,12 +25,8 @@ describe('shipped kilo-chaos policy', () => {
 
   it('grants the chaos-auth exchange scope to no other workload', () => {
     const holders = policyIndex
-      .all()
-      .filter(
-        policy =>
-          policy.environments.includes('production') &&
-          policy.scopes.includes('web:chaos-auth.exchange')
-      )
+      .forEnvironment('production')
+      .filter(policy => policy.scopes.includes('web:chaos-auth.exchange'))
       .map(policy => policy.workload);
     expect(holders).toEqual(['kilo-chaos']);
   });

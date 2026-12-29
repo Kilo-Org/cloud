@@ -2,6 +2,7 @@ import '@/tests/setup/mock-device-session-realtime';
 import { randomUUID } from 'node:crypto';
 import {
   agent_environment_profiles,
+  chaos_auth_codes,
   cloud_agent_webhook_triggers,
   device_sessions,
   external_side_effect_outbox,
@@ -524,6 +525,45 @@ it('deletes claimed pending links so a pre-reset claim cannot reattach a provide
     .from(pending_auth_links)
     .where(eq(pending_auth_links.kilo_user_id, user.id));
   expect(remaining).toEqual([]);
+});
+
+it('deletes unspent Chaos sign-in codes in the reset transaction and keeps other accounts', async () => {
+  const user = await insertTestUser();
+  const other = await insertTestUser();
+  authoritySubjects.push(user.id);
+  const now = new Date();
+  const createdAt = now.toISOString();
+  const expiresAt = new Date(now.getTime() + 60_000).toISOString();
+  const deletedHash = `chaos-${randomUUID()}`;
+  const otherHash = `chaos-${randomUUID()}`;
+  await db.insert(chaos_auth_codes).values([
+    {
+      code_hash: deletedHash,
+      kilo_user_id: user.id,
+      audience: 'kilo-chaos',
+      state: 'S'.repeat(43),
+      code_challenge: 'C'.repeat(43),
+      created_at: createdAt,
+      expires_at: expiresAt,
+    },
+    {
+      code_hash: otherHash,
+      kilo_user_id: other.id,
+      audience: 'kilo-chaos',
+      state: 'T'.repeat(43),
+      code_challenge: 'D'.repeat(43),
+      created_at: createdAt,
+      expires_at: expiresAt,
+    },
+  ]);
+
+  await expect(resetAccountToMagicLink(user.id)).resolves.not.toBeNull();
+
+  const remaining = await db
+    .select({ code_hash: chaos_auth_codes.code_hash })
+    .from(chaos_auth_codes)
+    .where(inArray(chaos_auth_codes.kilo_user_id, [user.id, other.id]));
+  expect(remaining).toEqual([{ code_hash: otherHash }]);
 });
 
 it('deletes personal webhook triggers and keeps organization triggers while clearing worker state', async () => {

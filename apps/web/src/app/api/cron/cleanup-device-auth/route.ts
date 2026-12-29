@@ -10,6 +10,7 @@ import { cleanupExpiredDeviceAuthRequests } from '@/lib/device-auth/device-auth'
 import { flushPendingBotGrantRevocations } from '@/lib/bot-grants';
 import { cleanupExpiredAdmissionChallenges } from '@/lib/auth/native-admission';
 import { cleanupExpiredPendingAuthLinks } from '@/lib/auth/pending-link';
+import { cleanupExpiredChaosAuthCodes } from '@/lib/chaos-auth/chaos-auth-code';
 import { cleanupExpiredDeviceRefreshTokens } from '@/lib/auth/device-sessions';
 import { cleanupExpiredPasskeyRows } from '@/lib/auth/passkey';
 import { cleanupExpiredAccessCodes } from '@/lib/kiloclaw/access-codes';
@@ -56,6 +57,7 @@ export async function GET(request: Request) {
     let refreshTokensDeleted = 0;
     let challengesDeleted = 0;
     let pendingAuthLinksDeleted = 0;
+    let chaosAuthCodesDeleted = 0;
     let passkeyRowsDeleted = { challenges: 0, tickets: 0, managementAuthorizations: 0 };
     let accessCodesDeleted = 0;
     let installStatesDeleted = 0;
@@ -77,6 +79,9 @@ export async function GET(request: Request) {
         },
         async () => {
           pendingAuthLinksDeleted = await cleanupExpiredPendingAuthLinks();
+        },
+        async () => {
+          chaosAuthCodesDeleted = await cleanupExpiredChaosAuthCodes();
         },
         async () => {
           await cleanupExpiredBrowserAuthorityRows(new Date());
@@ -127,6 +132,7 @@ export async function GET(request: Request) {
       'cron',
       'info'
     )(`Cleaned up ${pendingAuthLinksDeleted} expired pending auth links`);
+    sentryLogger('cron', 'info')(`Cleaned up ${chaosAuthCodesDeleted} expired chaos auth codes`);
     sentryLogger(
       'cron',
       'info'
@@ -168,6 +174,7 @@ export async function GET(request: Request) {
         deleted_refresh_token_count: refreshTokensDeleted,
         deleted_admission_challenge_count: challengesDeleted,
         deleted_pending_auth_link_count: pendingAuthLinksDeleted,
+        deleted_chaos_auth_code_count: chaosAuthCodesDeleted,
         deleted_passkey_challenge_count: passkeyRowsDeleted.challenges,
         deleted_passkey_sign_in_ticket_count: passkeyRowsDeleted.tickets,
         deleted_passkey_management_authorization_count: passkeyRowsDeleted.managementAuthorizations,
@@ -187,6 +194,7 @@ export async function GET(request: Request) {
       refreshTokensDeleted,
       challengesDeleted,
       pendingAuthLinksDeleted,
+      chaosAuthCodesDeleted,
       passkeyChallengesDeleted: passkeyRowsDeleted.challenges,
       passkeySignInTicketsDeleted: passkeyRowsDeleted.tickets,
       passkeyManagementAuthorizationsDeleted: passkeyRowsDeleted.managementAuthorizations,

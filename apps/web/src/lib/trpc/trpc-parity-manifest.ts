@@ -139,6 +139,12 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     reason: 'sensitive_native_only',
     rationale: 'Rejects Authorization headers; browser-session-only Stripe billing email update.',
   },
+  '/api/chaos-auth/exchange': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Cross-origin identity code exchange for the Kilo Chaos platform; requires an STS workload credential.',
+  },
   '/api/chat/link-account': {
     status: 'excluded',
     reason: 'oauth_redirect',

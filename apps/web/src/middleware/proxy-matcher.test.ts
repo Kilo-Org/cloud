@@ -446,6 +446,8 @@ describe('proxy CSP on self-contained UTS HTML routes', () => {
     '/api/auth/uts/sso/initiate/',
     '/pages-auth',
     '/pages-auth/',
+    '/chaos-auth',
+    '/chaos-auth/',
     '/kfactory-auth',
     '/kfactory-auth/?resume=fixture',
     '/api/auth/callback/google',

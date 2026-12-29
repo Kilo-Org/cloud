@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { getUserAuthProviders, readAccountMailboxProofQuarantine } from '@/lib/user';
@@ -8,6 +9,10 @@ import { POST } from './route';
 
 jest.mock('@/lib/chaos-auth/chaos-auth-caller', () => ({
   chaosAuthCaller: jest.fn(),
+}));
+
+jest.mock('@kilocode/worker-utils/internal-auth-observation', () => ({
+  observeInternalAuth: jest.fn(),
 }));
 
 jest.mock('@/lib/chaos-auth/chaos-auth-code', () => {
@@ -33,6 +38,7 @@ jest.mock('@/lib/user', () => ({
 }));
 
 const mockedChaosAuthCaller = jest.mocked(chaosAuthCaller);
+const mockedObserveInternalAuth = jest.mocked(observeInternalAuth);
 const mockedConsumeChaosAuthCode = jest.mocked(consumeChaosAuthCode);
 const mockedFindUserById = jest.mocked(findUserById);
 const mockedIsUserBlacklistedByDomain = jest.mocked(isUserBlacklistedByDomain);
@@ -125,6 +131,7 @@ describe('POST /api/chaos-auth/exchange', () => {
     expect(await response.json()).toEqual({ error: 'invalid_client' });
     expect(mockedChaosAuthCaller).toHaveBeenCalledWith(expect.any(Request), 'pages');
     expect(mockedConsumeChaosAuthCode).not.toHaveBeenCalled();
+    expect(mockedObserveInternalAuth).not.toHaveBeenCalled();
   });
 
   test('answers identity only, ignores additive fields, and returns no bearer', async () => {
@@ -145,6 +152,12 @@ describe('POST /api/chaos-auth/exchange', () => {
       code: CODE,
       codeVerifier: VERIFIER,
     });
+    expect(mockedObserveInternalAuth).toHaveBeenCalledWith(
+      'web',
+      'chaos_auth_exchange',
+      'sts',
+      'kilo-chaos'
+    );
     const body = await response.json();
     expect(body).toEqual({
       user: { id: 'user-1', verified_email: 'ada@kilo.test' },
@@ -168,6 +181,7 @@ describe('POST /api/chaos-auth/exchange', () => {
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(mockedFindUserById).not.toHaveBeenCalled();
     expect(mockedGetUserAuthProviders).not.toHaveBeenCalled();
+    expect(mockedObserveInternalAuth).not.toHaveBeenCalled();
   });
 
   test.each([

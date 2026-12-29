@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import {
   agent_environment_profiles,
+  chaos_auth_codes,
   cloud_agent_webhook_triggers,
   kilocode_users,
   magic_link_tokens,
@@ -155,13 +156,14 @@ export async function resetAccountToMagicLink(
       .where(eq(kilocode_users.id, kiloUserId))
       .returning({ id: kilocode_users.id, email: kilocode_users.google_user_email });
     if (!user) return null;
-    // Retire every pre-reset mailbox proof and pending link bound to this
-    // account, in the same transaction: an unspent sign-in code or pending
-    // link issued before the reset must not survive it as authority. Claimed
-    // rows go too: a link claimed before the reset is completing against the
-    // pre-reset account, and leaving the row lets its completion reattach a
-    // provider after the reset.
+    // Retire every pre-reset mailbox proof, pending link and unspent Chaos
+    // sign-in code bound to this account, in the same transaction: an unspent
+    // sign-in code or pending link issued before the reset must not survive it
+    // as authority. Claimed rows go too: a link claimed before the reset is
+    // completing against the pre-reset account, and leaving the row lets its
+    // completion reattach a provider after the reset.
     await tx.delete(pending_auth_links).where(eq(pending_auth_links.kilo_user_id, kiloUserId));
+    await tx.delete(chaos_auth_codes).where(eq(chaos_auth_codes.kilo_user_id, kiloUserId));
     // Personal webhook triggers run under the account's recovered authority.
     // Delete them with their durable Trigger DO cleanup in this transaction;
     // organization triggers belong to the organization and stay intact.

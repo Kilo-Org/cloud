@@ -164,6 +164,7 @@ export const INTERNAL_CALLERS: readonly string[] = [
   'event-service',
   'git-token-service',
   'kilo-chat',
+  'kilo-chaos',
   // code-review-infra's STS workload name, the verified caller of its service tokens.
   'kilo-code-review-worker',
   'kilo-mcp',

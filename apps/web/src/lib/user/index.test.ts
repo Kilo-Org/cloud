@@ -53,6 +53,7 @@ import {
   cloud_agent_webhook_triggers,
   user_admin_notes,
   magic_link_tokens,
+  chaos_auth_codes,
   device_sessions,
   stytch_fingerprints,
   kiloclaw_instances,
@@ -507,6 +508,7 @@ describe('User', () => {
     await db.delete(app_reported_messages);
     await db.delete(user_admin_notes);
     await db.delete(magic_link_tokens);
+    await db.delete(chaos_auth_codes);
     await db.delete(bot_request_cloud_agent_sessions);
     await db.delete(bot_requests);
     await db.delete(cloud_agent_pending_uploads);
@@ -4530,6 +4532,44 @@ describe('User', () => {
   describe('anonymizeCloudUserData', () => {
     const userId = 'oauth/google/Legacy.User';
     const deletedEmail = `deleted+${userId}@deleted.invalid`;
+
+    it('deletes only the deleted account’s unspent Chaos sign-in codes', async () => {
+      const user = await insertTestUser();
+      const other = await insertTestUser();
+      const now = new Date();
+      const createdAt = now.toISOString();
+      const expiresAt = new Date(now.getTime() + 60_000).toISOString();
+      const deletedHash = `deleted-${crypto.randomUUID()}`;
+      const otherHash = `other-${crypto.randomUUID()}`;
+      await db.insert(chaos_auth_codes).values([
+        {
+          code_hash: deletedHash,
+          kilo_user_id: user.id,
+          audience: 'kilo-chaos',
+          state: 'S'.repeat(43),
+          code_challenge: 'C'.repeat(43),
+          created_at: createdAt,
+          expires_at: expiresAt,
+        },
+        {
+          code_hash: otherHash,
+          kilo_user_id: other.id,
+          audience: 'kilo-chaos',
+          state: 'T'.repeat(43),
+          code_challenge: 'D'.repeat(43),
+          created_at: createdAt,
+          expires_at: expiresAt,
+        },
+      ]);
+
+      await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id));
+
+      const remaining = await db
+        .select({ codeHash: chaos_auth_codes.code_hash })
+        .from(chaos_auth_codes)
+        .where(inArray(chaos_auth_codes.kilo_user_id, [user.id, other.id]));
+      expect(remaining).toEqual([{ codeHash: otherHash }]);
+    });
 
     it('erases closed-turn attribution only for the deleted account', async () => {
       const user = await insertTestUser();

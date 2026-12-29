@@ -29,6 +29,11 @@ import {
   cleanupExpiredPendingAuthLinks,
 } from '@/lib/auth/pending-link';
 import {
+  CHAOS_AUTH_CODE_CLEANUP_BATCH_SIZE,
+  CHAOS_AUTH_CODE_CLEANUP_MAX_BATCHES,
+  cleanupExpiredChaosAuthCodes,
+} from '@/lib/chaos-auth/chaos-auth-code';
+import {
   GITHUB_INSTALL_STATE_CLEANUP_BATCH_SIZE,
   GITHUB_INSTALL_STATE_CLEANUP_MAX_BATCHES,
   cleanupExpiredInstallStates,
@@ -180,6 +185,21 @@ const CASES: CleanupCase[] = [
       },
     ],
     run: () => cleanupExpiredPendingAuthLinks(),
+    expected: rows => rows,
+  },
+  {
+    name: 'cleanupExpiredChaosAuthCodes',
+    batchSize: CHAOS_AUTH_CODE_CLEANUP_BATCH_SIZE,
+    maxBatches: CHAOS_AUTH_CODE_CLEANUP_MAX_BATCHES,
+    tables: [
+      {
+        table: 'chaos_auth_codes',
+        primaryKey: 'code_hash',
+        predicates: ['expires_at <= NOW()'],
+        orderBy: 'expires_at ASC',
+      },
+    ],
+    run: () => cleanupExpiredChaosAuthCodes(),
     expected: rows => rows,
   },
   {

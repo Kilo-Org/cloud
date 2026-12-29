@@ -25,6 +25,7 @@ const UTS_SELF_CONTAINED_HTML_PATHS: Record<string, true> = {
   '/api/auth/uts/sso/initiate': true,
   '/kfactory-auth': true,
   '/pages-auth': true,
+  '/chaos-auth': true,
 };
 
 /** A POST browser navigation (`form_post` callbacks such as Apple), not a fetch/XHR POST. */

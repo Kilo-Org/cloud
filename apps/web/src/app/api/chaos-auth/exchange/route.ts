@@ -67,10 +67,10 @@ export async function POST(request: Request): Promise<Response> {
 
   const caller = await chaosAuthCaller(request, audience);
   if ('refusal' in caller) return caller.refusal;
-  observeInternalAuth('web', 'chaos_auth_exchange', caller.auth, caller.caller);
 
   const grant = await consumeChaosAuthCode({ audience, code, codeVerifier: code_verifier });
   if (grant === null) return refuse(400, 'invalid_code');
+  observeInternalAuth('web', 'chaos_auth_exchange', caller.auth, caller.caller);
 
   const user = await findUserById(grant.userId);
   if (!user || isBlockedAccount(user) || (await isUserBlacklistedByDomain(user))) {

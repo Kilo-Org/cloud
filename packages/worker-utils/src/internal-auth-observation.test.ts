@@ -254,6 +254,7 @@ describe('callerLabel', () => {
   it('keeps only an allowlisted workload name', () => {
     for (const name of INTERNAL_CALLERS) expect(callerLabel(name)).toBe(name);
     expect(callerLabel('usage-ingest')).toBe('usage-ingest');
+    expect(callerLabel('kilo-chaos')).toBe('kilo-chaos');
   });
 
   it('labels anything else unknown', () => {

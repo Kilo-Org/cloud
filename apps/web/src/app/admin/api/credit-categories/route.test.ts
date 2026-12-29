@@ -108,6 +108,37 @@ describe('GET /admin/api/credit-categories', () => {
     }
   });
 
+  it('serves a keyed detail request from a warm all-categories cache without another query', async () => {
+    const user = await insertTestUser();
+    await db.insert(credit_transactions).values({
+      kilo_user_id: user.id,
+      credit_category: null,
+      amount_microdollars: 1_000_000,
+      is_free: false,
+    });
+
+    const selectSpy = jest.spyOn(db, 'select');
+    try {
+      const allResponse = await GET(createRequest());
+      expect(allResponse.status).toBe(200);
+      expect(selectSpy).toHaveBeenCalledTimes(1);
+
+      const detailResponse = await GET(createRequest('?key=%3Cnull%3Apaid%3E'));
+      expect(detailResponse.status).toBe(200);
+      expect(selectSpy).toHaveBeenCalledTimes(1);
+      const detailBody = await detailResponse.json();
+      expect(detailBody.creditCategories).toEqual([
+        expect.objectContaining({
+          credit_category: '<null:paid>',
+          adminUI_label: 'Paid Credits',
+          description: 'Credits purchased by users',
+        }),
+      ]);
+    } finally {
+      selectSpy.mockRestore();
+    }
+  });
+
   it('does not share a cache entry between ?key=* and the all-categories request', async () => {
     const user = await insertTestUser();
     await db.insert(credit_transactions).values({

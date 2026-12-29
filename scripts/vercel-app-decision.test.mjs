@@ -354,19 +354,25 @@ vars:
 
 test('a pure CI-only global diff skips staging both Vercel apps', () =>
   withFixture(({ write, commit, base, decide }) => {
-    write('.github/workflows/ci.yml', 'name: CI\n');
-    write('.github/actions/pnpm-store/action.yml', 'name: pnpm store\n');
-    commit('CI-only global change');
-    for (const role of ['app', 'ai_gateway']) {
-      const decision = decide(role, base);
-      assert.equal(decision.deploy, false, decision.reason);
-      assert.match(decision.reason, /CI-only global paths/, role);
+    for (const file of [
+      '.github/actions/ci-tools/action.yml',
+      '.github/actions/pnpm-store/action.yml',
+      '.github/workflows/ci.yml',
+    ]) {
+      write(file, 'name: CI\n');
+      commit(`edit ${file}`);
+      for (const role of ['app', 'ai_gateway']) {
+        const decision = decide(role, base);
+        assert.equal(decision.deploy, false, decision.reason);
+        assert.match(decision.reason, /CI-only global paths/, role);
+      }
     }
   }));
 
 test('a mixed CI-only and app diff stages both Vercel apps', () =>
   withFixture(({ write, commit, base, decide }) => {
     write('.github/workflows/ci.yml', 'name: CI\n');
+    write('.github/actions/ci-tools/action.yml', 'name: CI tools\n');
     write('apps/web/src/page.ts', 'export const page = 4;\n');
     commit('CI-only global change next to web source');
     for (const role of ['app', 'ai_gateway']) {

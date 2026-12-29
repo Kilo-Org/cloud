@@ -3,11 +3,14 @@ import { appShellProceduresRouter } from '@/routers/app-shell-procedures-router'
 import { organizationsRouter } from './organization-router';
 import { KILO_API_MCP_CALL_SCOPE } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { signTestApiToken } from '@kilocode/web-shared/tests/helpers/api-token.helper';
 import {
   credit_transactions,
   organization_audit_logs,
   organization_invitations,
   organization_memberships,
+  organization_sso_domains,
   organizations,
 } from '@kilocode/db/schema';
 import { and, count, desc, eq, inArray } from 'drizzle-orm';
@@ -699,6 +702,80 @@ describe('organizations trpc router', () => {
         await db
           .delete(organization_invitations)
           .where(eq(organization_invitations.organization_id, org.id));
+        await db.delete(organizations).where(eq(organizations.id, org.id));
+      }
+    });
+  });
+
+  describe('organization SSO policy for legacy credentials', () => {
+    async function createSsoOrganization(ownerId: string, name: string) {
+      const org = await createOrganization(name, ownerId);
+      await db.insert(organization_sso_domains).values({
+        organization_id: org.id,
+        domain: `sso-${crypto.randomUUID()}.example.test`,
+      });
+      return org;
+    }
+
+    it('rejects a signed legacy API token on an SSO-required organization', async () => {
+      const owner = await insertTestUser({ is_admin: false });
+      const org = await createSsoOrganization(owner.id, 'Legacy SSO Org');
+      try {
+        const context = await createTRPCContext({
+          req: new Request('https://kilo.example/api/trpc/organizations.withMembers', {
+            headers: {
+              Authorization: `Bearer ${signTestApiToken(owner, undefined, { expiresIn: 3600 })}`,
+            },
+          }),
+        });
+        const caller = organizationsRouter.createCaller(context);
+
+        await expect(caller.withMembers({ organizationId: org.id })).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'This organization requires SSO sign-in',
+        });
+      } finally {
+        await db.delete(organizations).where(eq(organizations.id, org.id));
+      }
+    });
+
+    it('still admits a signed legacy API token on a non-SSO organization', async () => {
+      const owner = await insertTestUser({ is_admin: false });
+      const org = await createOrganization('Legacy Non-SSO Org', owner.id);
+      try {
+        const context = await createTRPCContext({
+          req: new Request('https://kilo.example/api/trpc/organizations.withMembers', {
+            headers: {
+              Authorization: `Bearer ${signTestApiToken(owner, undefined, { expiresIn: 3600 })}`,
+            },
+          }),
+        });
+        const caller = organizationsRouter.createCaller(context);
+
+        const result = await caller.withMembers({ organizationId: org.id });
+        expect(result.id).toBe(org.id);
+        expect(result.callerRole).toBe('owner');
+      } finally {
+        await db.delete(organizations).where(eq(organizations.id, org.id));
+      }
+    });
+
+    it('still admits a verified non-interactive credential on an SSO-required organization', async () => {
+      const owner = await insertTestUser({ is_admin: false, is_bot: true });
+      const org = await createSsoOrganization(owner.id, 'Legacy SSO Bot Org');
+      try {
+        const context = await createTRPCContext({
+          req: new Request('https://kilo.example/api/trpc/organizations.withMembers', {
+            headers: {
+              Authorization: `Bearer ${signTestApiToken(owner, undefined, { expiresIn: 3600 })}`,
+            },
+          }),
+        });
+        const caller = organizationsRouter.createCaller(context);
+
+        const result = await caller.withMembers({ organizationId: org.id });
+        expect(result.id).toBe(org.id);
+      } finally {
         await db.delete(organizations).where(eq(organizations.id, org.id));
       }
     });

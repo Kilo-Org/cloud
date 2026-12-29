@@ -2691,7 +2691,11 @@
         "options": "विकल्पहरू"
       },
       "fileDiagnostics": "फाइल डायग्नोस्टिक्स",
-      "diagnosticError": "त्रुटि"
+      "diagnosticError": "त्रुटि",
+      "loadingFullOutput": "पूर्वावलोकन देखाइँदै छ। पूर्ण आउटपुट लोड हुँदै छ…",
+      "fullOutputUnavailable": "पूर्ण आउटपुट अब उपलब्ध छैन। पूर्वावलोकन देखाइँदै छ।",
+      "fullOutputTooLarge": "पूर्ण आउटपुट यहाँ देखाउन धेरै ठूलो छ। पूर्वावलोकन देखाइँदै छ।",
+      "fullOutputFailed": "पूर्ण आउटपुट लोड गर्न सकिएन। पूर्वावलोकन देखाइँदै छ।"
     },
     "messageErrorBoundary": {
       "failedToRender": "सामग्री देखाउन सकिएन।"

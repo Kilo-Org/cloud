@@ -22,6 +22,7 @@ import {
   groupIndexedModelOptions,
   MODEL_OPTION_ROW_HEIGHT,
   NO_FAVORITES,
+  resolveModelListScrollWindow,
   type ModelOption,
 } from './model-combobox-options';
 import { favoriteToggleAction } from '@kilocode/app-shared/model-variants';
@@ -396,6 +397,7 @@ function ModelComboboxContent({
 }: ModelComboboxContentProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const pendingStarFocusRef = useRef<string | null>(null);
+  const scrollFrameRef = useRef<number | null>(null);
   const [search, setSearch] = useState('');
   const [scrollTop, setScrollTop] = useState(0);
 
@@ -434,9 +436,19 @@ function ModelComboboxContent({
     LIST_VIEWPORT_HEIGHT
   );
   const visibleEntries = modelLayout.entries.slice(visibleRange.start, visibleRange.end);
+  const modelLayoutRef = useRef(modelLayout);
+  modelLayoutRef.current = modelLayout;
+  const pinnedOffsetRef = useRef(pinnedOffset);
+  pinnedOffsetRef.current = pinnedOffset;
+  const renderedRangeRef = useRef(visibleRange);
+  renderedRangeRef.current = visibleRange;
 
   const handleSearchChange = useCallback((nextSearch: string) => {
     setSearch(nextSearch);
+    if (scrollFrameRef.current !== null) {
+      cancelAnimationFrame(scrollFrameRef.current);
+      scrollFrameRef.current = null;
+    }
     setScrollTop(0);
     listRef.current?.scrollTo({ top: 0 });
   }, []);
@@ -444,9 +456,32 @@ function ModelComboboxContent({
   useEffect(() => {
     const list = listRef.current;
     if (!list) return;
-    const handleScroll = () => setScrollTop(list.scrollTop);
+    const handleScroll = () => {
+      // Coalesce bursts of scroll events into one range check per frame.
+      if (scrollFrameRef.current !== null) return;
+      scrollFrameRef.current = requestAnimationFrame(() => {
+        scrollFrameRef.current = null;
+        const currentList = listRef.current;
+        if (!currentList) return;
+        const nextScrollTop = currentList.scrollTop;
+        const { changed } = resolveModelListScrollWindow(
+          modelLayoutRef.current.entries,
+          nextScrollTop,
+          LIST_VIEWPORT_HEIGHT,
+          pinnedOffsetRef.current,
+          renderedRangeRef.current
+        );
+        if (changed) setScrollTop(nextScrollTop);
+      });
+    };
     list.addEventListener('scroll', handleScroll, { passive: true });
-    return () => list.removeEventListener('scroll', handleScroll);
+    return () => {
+      list.removeEventListener('scroll', handleScroll);
+      if (scrollFrameRef.current !== null) {
+        cancelAnimationFrame(scrollFrameRef.current);
+        scrollFrameRef.current = null;
+      }
+    };
   }, []);
 
   const handleToggleFavorite = useCallback((model: ModelOption) => {

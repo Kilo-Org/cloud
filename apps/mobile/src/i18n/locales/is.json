@@ -2691,7 +2691,11 @@
         "options": "Valkostir"
       },
       "fileDiagnostics": "Villugreining skráar",
-      "diagnosticError": "Villa"
+      "diagnosticError": "Villa",
+      "loadingFullOutput": "Sýnir forskoðun. Hleður fullu úttaki…",
+      "fullOutputUnavailable": "Fullt úttak er ekki lengur tiltækt. Sýnir forskoðun.",
+      "fullOutputTooLarge": "Fullt úttak er of stórt til að sýna hér. Sýnir forskoðun.",
+      "fullOutputFailed": "Ekki tókst að hlaða fullu úttaki. Sýnir forskoðun."
     },
     "messageErrorBoundary": {
       "failedToRender": "Ekki tókst að birta efnið."

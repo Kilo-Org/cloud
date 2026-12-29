@@ -2691,7 +2691,11 @@
         "options": "Izinketho"
       },
       "fileDiagnostics": "Ukuxilonga amafayela",
-      "diagnosticError": "Iphutha"
+      "diagnosticError": "Iphutha",
+      "loadingFullOutput": "Kuboniswa isibonakaliso. Kulayisha okukhiphayo okugcwele…",
+      "fullOutputUnavailable": "Okukhiphayo okugcwele akusatholakali. Kuboniswa isibonakaliso.",
+      "fullOutputTooLarge": "Okukhiphayo okugcwele kukhulu kakhulu ukuthi kungaboniswa lapha. Kuboniswa isibonakaliso.",
+      "fullOutputFailed": "Asikwazanga ukulayisha okukhiphayo okugcwele. Kuboniswa isibonakaliso."
     },
     "messageErrorBoundary": {
       "failedToRender": "Asikwazanga ukubonisa okuqukethwe."

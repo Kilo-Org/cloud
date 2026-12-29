@@ -2745,7 +2745,11 @@
         "options": "Mogućnosti"
       },
       "fileDiagnostics": "Dijagnostika datoteke",
-      "diagnosticError": "Pogreška"
+      "diagnosticError": "Pogreška",
+      "loadingFullOutput": "Prikazuje se pretpregled. Učitava se cijeli izlaz…",
+      "fullOutputUnavailable": "Cijeli izlaz više nije dostupan. Prikazuje se pretpregled.",
+      "fullOutputTooLarge": "Cijeli je izlaz prevelik za prikaz ovdje. Prikazuje se pretpregled.",
+      "fullOutputFailed": "Nije moguće učitati cijeli izlaz. Prikazuje se pretpregled."
     },
     "messageErrorBoundary": {
       "failedToRender": "Prikaz sadržaja nije uspio."

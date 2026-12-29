@@ -2691,7 +2691,11 @@
         "options": "Vaihtoehdot"
       },
       "fileDiagnostics": "Tiedoston diagnostiikka",
-      "diagnosticError": "Virhe"
+      "diagnosticError": "Virhe",
+      "loadingFullOutput": "Näytetään esikatselu. Ladataan koko tulostetta…",
+      "fullOutputUnavailable": "Koko tuloste ei ole enää saatavilla. Näytetään esikatselu.",
+      "fullOutputTooLarge": "Koko tuloste on liian suuri näytettäväksi tässä. Näytetään esikatselu.",
+      "fullOutputFailed": "Koko tulostetta ei voitu ladata. Näytetään esikatselu."
     },
     "messageErrorBoundary": {
       "failedToRender": "Sisällön näyttäminen epäonnistui."

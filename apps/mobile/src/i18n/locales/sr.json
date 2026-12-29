@@ -2745,7 +2745,11 @@
         "options": "Opcije"
       },
       "fileDiagnostics": "Dijagnostika datoteke",
-      "diagnosticError": "Greška"
+      "diagnosticError": "Greška",
+      "loadingFullOutput": "Prikazuje se pregled. Učitava se ceo izlaz…",
+      "fullOutputUnavailable": "Ceo izlaz više nije dostupan. Prikazuje se pregled.",
+      "fullOutputTooLarge": "Ceo izlaz je prevelik da bi se ovde prikazao. Prikazuje se pregled.",
+      "fullOutputFailed": "Učitavanje celog izlaza nije uspelo. Prikazuje se pregled."
     },
     "messageErrorBoundary": {
       "failedToRender": "Prikaz sadržaja nije uspeo."

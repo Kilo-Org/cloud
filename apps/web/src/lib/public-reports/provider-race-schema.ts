@@ -11,5 +11,8 @@ export const providerRaceSchema = z.array(
 
 export type ProviderRace = z.infer<typeof providerRaceSchema>;
 
-/** The first week, a Monday, the route computes live from `usage_daily`. */
-export const LIVE_PROVIDER_RACE_START = '2026-11-23';
+/**
+ * The first week, a Monday, of the provider race. Usage before it is partly
+ * recorded without a model.
+ */
+export const PROVIDER_RACE_START = '2025-04-21';

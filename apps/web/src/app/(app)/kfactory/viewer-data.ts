@@ -211,13 +211,16 @@ async function loadPagedList<T>(
 
 async function loadConfigurationSection(
   ownerId: string,
-  parsed: ParsedKFactoryViewerQuery
+  parsed: ParsedKFactoryViewerQuery,
+  defaultConfigurationId?: string
 ): Promise<KFactoryViewerConfigurationSelection> {
   const selection = selectValue(parsed, 'configuration');
-  if (selection.kind === 'absent') return { kind: 'none' };
   if (selection.kind === 'invalid') return { kind: 'stale', reason: 'invalid' };
+  const configurationId =
+    selection.kind === 'value' ? selection.value : defaultConfigurationId;
+  if (!configurationId) return { kind: 'none' };
 
-  const configuration = await getKFactoryConfigurationForOwner(ownerId, selection.value);
+  const configuration = await getKFactoryConfigurationForOwner(ownerId, configurationId);
   if (!configuration) return { kind: 'stale', reason: 'not_available' };
 
   const revisions = await listKFactoryConfigurationRevisionsForOwner(ownerId, configuration.id);
@@ -575,11 +578,15 @@ export async function loadKFactoryViewer(
   parsed: ParsedKFactoryViewerQuery
 ): Promise<KFactoryViewerData> {
   try {
-    const [configurations, tasks, configuration] = await Promise.all([
+    const [configurations, tasks] = await Promise.all([
       listKFactoryConfigurationsForOwner(ownerId),
       listKFactoryTaskTreeForOwner(ownerId),
-      loadConfigurationSection(ownerId, parsed),
     ]);
+    const configuration = await loadConfigurationSection(
+      ownerId,
+      parsed,
+      parsed.query.section === 'profiles' ? configurations[0]?.id : undefined
+    );
     const defaultTaskId =
       !Object.keys(parsed.query).length && !parsed.invalid.size ? tasks[0]?.id : undefined;
     const task = await loadTaskSection(ownerId, parsed, defaultTaskId);

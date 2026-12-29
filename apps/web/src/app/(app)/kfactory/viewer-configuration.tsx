@@ -1,4 +1,3 @@
-import type { KFactoryConfigurationSummary } from '@/lib/kfactory/configurations';
 import type { KFactoryTaskSummary } from '@/lib/kfactory/tasks';
 import type { KFactoryViewerConfigurationSelection } from './viewer-data';
 import { JournalBlock } from './viewer-journal';
@@ -30,13 +29,11 @@ function pinnedTaskCount(configurationId: string, tasks: KFactoryTaskSummary[]):
 }
 
 export function ConfigurationSection({
-  configurations,
   tasks,
   configuration,
   query,
   basePath = '/kfactory',
 }: {
-  configurations: KFactoryConfigurationSummary[];
   tasks: KFactoryTaskSummary[];
   configuration: KFactoryViewerConfigurationSelection;
   query: KFactoryViewerQuery;
@@ -45,46 +42,12 @@ export function ConfigurationSection({
   return (
     <ViewerSection
       id="profiles"
-      title="Profiles"
-      description="Saved KFactory profiles, their immutable prompt versions and the plans pinned to them."
+      title="Profile"
+      description="Immutable prompt versions, skills, workflow and the plans pinned to this profile."
     >
-      {configurations.length === 0 ? (
+      {configuration.kind === 'none' ? (
         <Notice tone="empty">No KFactory profiles yet.</Notice>
-      ) : (
-        <DataTable
-          caption="KFactory profiles"
-          headers={['Profile', 'Version', 'Current revision', 'Updated', 'Pinned by plans', '']}
-        >
-          {configurations.map(item => (
-            <DataRow key={item.id}>
-              <DataCell>
-                <CodeText>{item.id}</CodeText>
-                {configuration.kind === 'ready' && configuration.configuration.id === item.id ? (
-                  <span className="ml-2">
-                    <Pill variant="secondary">Selected</Pill>
-                  </span>
-                ) : null}
-              </DataCell>
-              <DataCell>{item.version}</DataCell>
-              <DataCell>
-                <CodeText>{item.currentRevisionId}</CodeText>
-              </DataCell>
-              <DataCell className="whitespace-nowrap">
-                <ViewerTimestamp value={item.updatedAt} />
-              </DataCell>
-              <DataCell>{pinnedTaskCount(item.id, tasks)}</DataCell>
-              <DataCell>
-                <ViewerLink
-                  href={configurationHref(query, item.id, undefined, basePath)}
-                  ariaLabel={`Inspect profile ${item.id}`}
-                >
-                  Inspect profile
-                </ViewerLink>
-              </DataCell>
-            </DataRow>
-          ))}
-        </DataTable>
-      )}
+      ) : null}
 
       {configuration.kind === 'stale' ? (
         <Notice tone="stale">

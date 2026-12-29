@@ -26,9 +26,11 @@ export function ViewerRefreshButton() {
 export function TaskNavigation({
   children,
   initiallyOpen,
+  label = 'Browse tasks',
 }: {
   children: ReactNode;
   initiallyOpen: boolean;
+  label?: string;
 }) {
   const [open, setOpen] = useState(initiallyOpen);
   return (
@@ -40,14 +42,14 @@ export function TaskNavigation({
         aria-expanded={open}
         onClick={() => setOpen(!open)}
       >
-        <Layers size={16} aria-hidden /> Browse tasks
+        <Layers size={16} aria-hidden /> {label}
         <ChevronRight
           className={`ml-auto text-muted-foreground ${open ? 'rotate-90' : ''}`}
           size={16}
           aria-hidden
         />
       </button>
-      <div id="task-tree" className={`sticky top-14 md:block ${open ? 'block' : 'hidden'}`}>
+      <div id="task-tree" className={`md:block ${open ? 'block' : 'hidden'}`}>
         {children}
       </div>
     </>

@@ -1813,12 +1813,10 @@ function Execution({
 export function TaskSection({
   task: data,
   query,
-  refresh,
   basePath = '/kfactory',
 }: {
   task: SelectedTask;
   query: KFactoryViewerQuery;
-  refresh: ReactNode;
   basePath?: string;
 }) {
   const { task } = data;
@@ -1834,7 +1832,7 @@ export function TaskSection({
         .slice(0, 110);
   return (
     <>
-      <header className="flex items-start justify-between gap-3">
+      <header className="min-w-0">
         <div className="min-w-0 space-y-1.5">
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <Link
@@ -1860,7 +1858,6 @@ export function TaskSection({
             </p>
           )}
         </div>
-        {refresh}
       </header>
       {data.promptRevision.kind === 'stale' && (
         <Notice tone="stale">

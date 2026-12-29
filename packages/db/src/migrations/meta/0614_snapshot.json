@@ -5856,6 +5856,28 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "IDX_byok_api_keys_user_provider_created_at": {
+          "name": "IDX_byok_api_keys_user_provider_created_at",
+          "columns": [
+            {
+              "expression": "provider_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"byok_api_keys\".\"management_source\" = 'user'",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -18480,34 +18502,6 @@
           ],
           "isUnique": false,
           "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_external_side_effect_outbox_pending_claim": {
-          "name": "IDX_external_side_effect_outbox_pending_claim",
-          "columns": [
-            {
-              "expression": "operation",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"external_side_effect_outbox\".\"status\" = 'pending'",
-          "concurrently": true,
           "method": "btree",
           "with": {}
         }

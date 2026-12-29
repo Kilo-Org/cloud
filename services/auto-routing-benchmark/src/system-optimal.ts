@@ -40,6 +40,7 @@ import { ACTIVE_MEASUREMENT_REVISION, PROBE_REVISION } from './measurement-revis
 import { dropIneligibleAgenticResults, pairsMissingProbeResults } from './probe/eligibility';
 import { routingTablePolicyKnobs, shrinkRouteAccuracy } from './routing-table-builder';
 import { stsBrokerProof, readAutoRoutingBenchmarkSecret } from './secrets';
+import { currentTraceContext, withTraceRequestInit } from './trace';
 
 export const MIN_ACCURACY_GRID = [0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9] as const;
 export const ACCURACY_NOISE_BAND_GRID = [0, 0.02, 0.05, 0.08, 0.1] as const;
@@ -304,11 +305,17 @@ export async function fetchProductionAutoMetrics(
       { brokerProof: () => stsBrokerProof(env) }
     );
     if (credential.kind === 'unavailable') return null;
-    const response = await fetch(url, {
-      redirect: 'manual',
-      headers: { [credential.header]: credential.value },
-      signal: AbortSignal.timeout(10_000),
-    });
+    const response = await fetch(
+      url,
+      withTraceRequestInit(
+        {
+          redirect: 'manual',
+          headers: { [credential.header]: credential.value },
+          signal: AbortSignal.timeout(10_000),
+        },
+        currentTraceContext()
+      )
+    );
     if (!response.ok) {
       console.warn(
         JSON.stringify({
@@ -319,7 +326,20 @@ export async function fetchProductionAutoMetrics(
       return null;
     }
     const parsed = ProductionAutoMetricsResponseSchema.safeParse(await response.json());
-    return parsed.success ? parsed.data.metrics : null;
+    if (!parsed.success) {
+      console.warn(
+        JSON.stringify({
+          event: 'production_auto_metrics_invalid',
+          status: response.status,
+          issues: parsed.error.issues.slice(0, 10).map(issue => ({
+            path: issue.path.map(String).join('.'),
+            code: issue.code,
+          })),
+        })
+      );
+      return null;
+    }
+    return parsed.data.metrics;
   } catch (error) {
     console.warn(
       JSON.stringify({

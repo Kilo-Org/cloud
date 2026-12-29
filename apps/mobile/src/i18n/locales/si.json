@@ -370,7 +370,9 @@
       "linkAnother": "වෙනත් සපයන්නෙකු සම්බන්ධ කරන්න",
       "linkAnotherSubtitle": "kilo.ai හි සම්බන්ධිත ගිණුම් පිටුව විවෘත කරයි",
       "emptyTitle": "පුරනය වීමේ ක්‍රම නැත",
-      "emptyDescription": "සපයන්නෙකු සමඟ පුරනය වීමට එය සම්බන්ධ කරන්න."
+      "emptyDescription": "සපයන්නෙකු සමඟ පුරනය වීමට එය සම්බන්ධ කරන්න.",
+      "manageConnectedApps": "සම්බන්ධිත යෙදුම් කළමනාකරණය කරන්න",
+      "manageConnectedAppsSubtitle": "ඔබේ ගිණුමට සම්බන්ධ තෙවන පාර්ශව යෙදුම් සමාලෝචනය කරන්න"
     },
     "providerKeys": {
       "title": "සපයන්නාගේ යතුරු",
@@ -451,6 +453,18 @@
         "loadFailed": "මෙම සැකසුම පූරණය කළ නොහැකි විය.",
         "personalDescriptionEnabled": "ඔබේ BYOK යතුරු, ChatGPT සම්බන්ධතාව හෝ Claude සබැඳිය විසින් සැපයිය නොහැකි ඉල්ලීම් (අනුපාත සීමා වී ඇති, කෝටා අවසන් වූ, හෝ අසාර්ථක වන) Kilo හිම සැපයුම්කරුවන් හරහා දිගටම ක්‍රියාත්මක වී ඔබේ Kilo ක්‍රෙඩිට් වලට අය කෙරේ.",
         "personalDescriptionDisabled": "ඔබේ BYOK යතුරු, ChatGPT සම්බන්ධතාව හෝ Claude සබැඳිය විසින් සැපයිය නොහැකි ඉල්ලීම් (අනුපාත සීමා වී ඇති, කෝටා අවසන් වූ, හෝ අසාර්ථක වන) ඒ වෙනුවට දෝෂයක් සමඟ අසාර්ථක වේ. ඒවා සඳහා ඔබේ Kilo ක්‍රෙඩිට් කිසිදා භාවිත නොවේ."
+      },
+      "catalogMode": {
+        "title": "Kilo කැටලොග් මොඩල් ID භාවිත කරන්න",
+        "enableTitle": "{{provider}} යතුර සඳහා Kilo කැටලොග් මොඩල් ID භාවිත කරන්නද?",
+        "enableMessage": "මෙම යතුර moonshotai/kimi-k2.6 වැනි Kilo කැටලොග් මොඩල් සඳහා සේවා සපයන අතර, {{prefix}} සමඟ ආරම්භ වන මොඩල් ID මෙය සමඟ තවදුරටත් ක්‍රියා නොකරයි. කැටලොග් ID නොමැති මොඩල් තවදුරටත් මෙම යතුර හරහා ලබා ගත නොහැක.",
+        "enableConfirm": "කැටලොග් මොඩල් ID භාවිත කරන්න",
+        "disableTitle": "{{provider}} යතුර සඳහා සපයන්නාගේ මොඩල් ID භාවිත කරන්නද?",
+        "disableMessage": "මෙම යතුර Kilo කැටලොග් මොඩල් සඳහා සේවා සැපයීම නවත්වා, ඒ වෙනුවට {{prefix}} සමඟ ආරම්භ වන මොඩල් ID සඳහා සේවා සපයයි.",
+        "disableOrgMessage": "මෙම යතුර Kilo කැටලොග් මොඩල් සඳහා සේවා සැපයීම නවත්වා, ඒ වෙනුවට {{prefix}} සමඟ ආරම්භ වන මොඩල් ID සඳහා සේවා සපයයි. සංවිධානයේ මොඩල් සහ සපයන්නාගේ සීමාවන් තවදුරටත් මෙම යතුර හරහා කරන ඉල්ලීම්වලට අදාළ නොවේ.",
+        "disableConfirm": "සපයන්නාගේ මොඩල් ID භාවිත කරන්න",
+        "enabled": "යතුර දැන් Kilo කැටලොග් මොඩල් ID සඳහා සේවා සපයයි",
+        "disabled": "යතුර දැන් සපයන්නාගේ මොඩල් ID සඳහා සේවා සපයයි"
       }
     },
     "dataExport": {
@@ -2394,7 +2408,11 @@
       "manualOverrides": "අතින් අභිබවා යයි",
       "openSettingsToReview": "සමාලෝචනය කිරීමට සැකසීම් විවෘත කරන්න",
       "profileSelection": "පැතිකඩ තේරීම",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "නොමිලේ මාදිලි ලබා ගත හැක",
+      "eligibilityLimitedDescription": "ඔබේ ශේෂය {{balance}} යි. සියලුම මාදිලි භාවිත කිරීමට Cloud Agent සඳහා අවම වශයෙන් {{minimum}} අවශ්‍යයි; නොමිලේ සහ ඔබේම යතුර ගෙන එන (BYOK) මාදිලි තවදුරටත් ලබා ගත හැක.",
+      "limitedAccessModelBlocked": "තෝරාගත් මාදිලියට ක්‍රෙඩිට් අවශ්‍යයි. ආරම්භ කිරීමට නොමිලේ හෝ BYOK මාදිලියක් තෝරන්න.",
+      "limitedAccessPinnedModelBlocked": "මෙම ඒජන්තය ගෙවන මාදිලියක් භාවිත කරයි. ආරම්භ කිරීමට නොමිලේ හෝ BYOK මාදිලියක් හෝ වෙනත් ඒජන්තයක් තෝරන්න."
     },
     "environment": {
       "loadingEnvironments": "පරිසර පූරණය වෙමින්",
@@ -2482,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "ගොනු {{displayCount}} ක් යාවත්කාලීන කර ඇත.",
       "updatedFileCount": "ගොනු {{displayCount}}ක් යාවත්කාලීන කර ඇත.",
-      "updatedFileCount_other": "ගොනු {{displayCount}}ක් යාවත්කාලීන කර ඇත."
+      "updatedFileCount_other": "ගොනු {{displayCount}}ක් යාවත්කාලීන කර ඇත.",
+      "subtask": "උප කාර්යය",
+      "subtaskPrompt": "ප්‍රොම්ප්ට්: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} මෙවලම, {{status}}",
@@ -2629,7 +2649,9 @@
         "header": "ශීර්ෂය",
         "question": "ප්‍රශ්නය",
         "options": "විකල්ප"
-      }
+      },
+      "fileDiagnostics": "ගොනු රෝග විනිශ්චය",
+      "diagnosticError": "දෝෂය"
     },
     "messageErrorBoundary": {
       "failedToRender": "අන්තර්ගතය පෙන්විය නොහැකි විය."
@@ -5054,7 +5076,11 @@
     },
     "topProjects": "ප්‍රමුඛ ව්‍යාපෘති",
     "topUsers": "ප්‍රමුඛ පරිශීලකයින්",
-    "unattributed": "ආරෝපණය නොකළ"
+    "unattributed": "ආරෝපණය නොකළ",
+    "activeUsers": "ක්‍රියාකාරී පරිශීලකයින්",
+    "activeBots": "ක්‍රියාකාරී බොට්ස්",
+    "activeBotsCount_one": "+ {{displayCount}} බොට්",
+    "activeBotsCount_other": "+ {{displayCount}} බොට්ස්"
   },
   "integrations": {
     "title": "ඒකාබද්ධ කිරීම්",

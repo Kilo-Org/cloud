@@ -24,7 +24,7 @@ import {
   parseBitbucketWorkspaceWorkflowGrantMetadata,
   type BitbucketWorkspaceAccessTokenInvalidationReason,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
-import { and, eq, exists, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, eq, exists, isNull, lte, lt, or, sql } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability.js';
 import { normalizeBitbucketUuid } from './bitbucket-url.js';
 import {
@@ -33,6 +33,7 @@ import {
   gitTokenKmsDekCacheStoreFor,
   invalidateGitTokenKmsDekCacheScope,
 } from './kms-envelope.js';
+import { isLastUsedAtFresh, lastUsedAtStaleBefore } from './lib/last-used-at.js';
 import { readDevRsaPrivateKey, type DevRsaPrivateKeyEnv } from './secrets';
 
 export type BitbucketWorkspaceAccessTokenAuthorizationCandidate = {
@@ -61,6 +62,7 @@ export type BitbucketWorkspaceAccessTokenAuthorizationCandidate = {
   providerVerifiedAt: string;
   credentialVersion: number;
   lastValidatedAt: string;
+  lastUsedAt?: string | null;
 };
 
 export type BitbucketWorkspaceAccessTokenAuthorizationFence = {
@@ -76,10 +78,12 @@ export type BitbucketWorkspaceAccessTokenAuthorizationStore = {
     userId: string;
     organizationId: string;
   }): Promise<BitbucketWorkspaceAccessTokenAuthorizationCandidate | null>;
+  verifyFence(fence: BitbucketWorkspaceAccessTokenAuthorizationFence): Promise<boolean>;
   markUsed(
     fence: BitbucketWorkspaceAccessTokenAuthorizationFence,
     at: string,
-    requireCurrent?: boolean
+    requireCurrent?: boolean,
+    staleBefore?: string
   ): Promise<boolean>;
   invalidate(
     fence: BitbucketWorkspaceAccessTokenAuthorizationFence,
@@ -312,7 +316,8 @@ export function buildBitbucketWorkspaceAccessTokenCredentialGenerationQuery(
 export function buildBitbucketWorkspaceAccessTokenMarkUsedQuery(
   db: AuthorizationDb,
   fence: BitbucketWorkspaceAccessTokenAuthorizationFence,
-  at: string
+  at: string,
+  staleBefore?: string
 ) {
   const liveIntegration = exists(
     db
@@ -366,7 +371,9 @@ export function buildBitbucketWorkspaceAccessTokenMarkUsedQuery(
         liveIntegration,
         or(
           isNull(platform_access_token_credentials.last_used_at),
-          lt(platform_access_token_credentials.last_used_at, at)
+          staleBefore === undefined
+            ? lt(platform_access_token_credentials.last_used_at, at)
+            : lte(platform_access_token_credentials.last_used_at, staleBefore)
         )
       )
     )
@@ -440,23 +447,34 @@ class DrizzleBitbucketWorkspaceAccessTokenAuthorizationStore implements Bitbucke
       providerVerifiedAt: credential.data.provider_verified_at,
       credentialVersion: credential.data.credential_version,
       lastValidatedAt: credential.data.last_validated_at,
+      lastUsedAt: credential.data.last_used_at,
     };
   }
 
-  async markUsed(
-    fence: BitbucketWorkspaceAccessTokenAuthorizationFence,
-    at: string,
-    requireCurrent = false
-  ): Promise<boolean> {
-    const updated = await buildBitbucketWorkspaceAccessTokenMarkUsedQuery(this.db, fence, at);
-    if (updated.length === 1) return true;
-    if (!requireCurrent) return false;
-    // A concurrent use can win the timestamp update without replacing the credential.
+  async verifyFence(fence: BitbucketWorkspaceAccessTokenAuthorizationFence): Promise<boolean> {
     const [current] = await buildBitbucketWorkspaceAccessTokenCredentialGenerationQuery(
       this.db,
       fence
     );
     return current !== undefined;
+  }
+
+  async markUsed(
+    fence: BitbucketWorkspaceAccessTokenAuthorizationFence,
+    at: string,
+    requireCurrent = false,
+    staleBefore?: string
+  ): Promise<boolean> {
+    const updated = await buildBitbucketWorkspaceAccessTokenMarkUsedQuery(
+      this.db,
+      fence,
+      at,
+      staleBefore
+    );
+    if (updated.length === 1) return true;
+    if (!requireCurrent) return false;
+    // A concurrent use can win the timestamp update without replacing the credential.
+    return this.verifyFence(fence);
   }
 
   async invalidate(
@@ -591,13 +609,21 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
       return { status: 'reconnect_required' };
     }
 
+    const currentTimeMs = currentTime.getTime();
+    const authorization = authorizationFence(candidate, input.userId);
     try {
-      const current = await store.markUsed(
-        authorizationFence(candidate, input.userId),
-        currentTime.toISOString(),
-        true
-      );
-      if (!current) return { status: 'reconnect_required' };
+      if (isLastUsedAtFresh(candidate.lastUsedAt, currentTimeMs)) {
+        const current = await store.verifyFence(authorization);
+        if (!current) return { status: 'reconnect_required' };
+      } else {
+        const current = await store.markUsed(
+          authorization,
+          currentTime.toISOString(),
+          true,
+          lastUsedAtStaleBefore(currentTimeMs)
+        );
+        if (!current) return { status: 'reconnect_required' };
+      }
     } catch {
       return temporarilyUnavailable('mark_used_failed');
     }

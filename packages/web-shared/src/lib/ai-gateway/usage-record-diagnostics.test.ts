@@ -21,9 +21,11 @@ import {
 import {
   createPhaseTimer,
   describeDatabaseError,
+  emitUsageRecordTiming,
   isDependencyUnavailableError,
   isUsageRowConflict,
   observeUsageRecordCompletion,
+  parseTraceContext,
   readPoolGauges,
   shouldEmitUsageRecordTiming,
   stackFramesUnderHeader,
@@ -540,6 +542,22 @@ describe('shared usage completion observations', () => {
     }
   );
 
+  test('includes trace_id in completion logs only when a trace context was provided', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    await observeUsageRecordCompletion(usage, async () => recorded, {
+      entrypoint: 'writer_endpoint',
+      writer_caller: 'queue',
+      trace_id: traceId,
+    });
+    expect(JSON.parse(info.mock.calls[0][0])).toMatchObject({ trace_id: traceId });
+    info.mockClear();
+    await observeUsageRecordCompletion(usage, async () => recorded, {
+      entrypoint: 'writer_endpoint',
+      writer_caller: 'queue',
+    });
+    expect(JSON.parse(info.mock.calls[0][0])).not.toHaveProperty('trace_id');
+  });
+
   test('waits for the full operation and measures monotonic elapsed time', async () => {
     let now = 100;
     jest.spyOn(performance, 'now').mockImplementation(() => now);
@@ -912,5 +930,67 @@ describe('shouldEmitUsageRecordTiming', () => {
     expect(shouldEmitUsageRecordTiming(5, () => 0.01)).toBe(false);
     expect(shouldEmitUsageRecordTiming(5, () => 0.05)).toBe(false);
     expect(shouldEmitUsageRecordTiming(5, () => 0.5)).toBe(false);
+  });
+});
+
+describe('parseTraceContext', () => {
+  const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+  const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+  const headers = (values: Record<string, string>) => ({
+    get(name: string) {
+      return values[name] ?? null;
+    },
+  });
+
+  test.each([
+    ['oversized', `v=${'a'.repeat(512)}`],
+    ['CRLF', 'congo=ok\r\ninjected=1'],
+    ['non-printable ASCII', 'congo=bad\u0001value'],
+  ])(
+    'drops a malformed tracestate (%s) while preserving a valid traceparent',
+    (_label, tracestate) => {
+      expect(parseTraceContext(headers({ traceparent, tracestate }))).toEqual({
+        traceparent,
+        traceId,
+      });
+    }
+  );
+
+  test('drops the entire context when traceparent is malformed', () => {
+    expect(
+      parseTraceContext(
+        headers({
+          traceparent: 'ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+          tracestate: 'congo=t61rcWkgMzE',
+        })
+      )
+    ).toBeUndefined();
+  });
+});
+
+describe('emitUsageRecordTiming', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('includes trace_id only when a trace context was provided', () => {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const timing = {
+      usageId: '3f2504e0-4f89-11d3-9a0c-0305e82c3301',
+      outcome: 'recorded' as const,
+      totalMs: 12,
+      phases: [{ phase: 'write', ms: 12 }],
+      poolBefore: { total: 1, idle: 1, waiting: 0 },
+      poolAfter: { total: 1, idle: 1, waiting: 0 },
+      poolWaitingPeak: 0,
+    };
+    emitUsageRecordTiming({ ...timing, traceId });
+    expect(JSON.parse(log.mock.calls[0][0])).toMatchObject({
+      type: 'usage_record_timing',
+      trace_id: traceId,
+    });
+    emitUsageRecordTiming(timing);
+    expect(JSON.parse(log.mock.calls[1][0])).not.toHaveProperty('trace_id');
   });
 });

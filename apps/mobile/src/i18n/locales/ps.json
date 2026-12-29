@@ -370,7 +370,9 @@
       "linkAnother": "بل چمتو کوونکی ونښلوئ",
       "linkAnotherSubtitle": "په kilo.ai کې د نښلول شویو حسابونو پاڼه پرانیزي",
       "emptyTitle": "د ننوتلو هېڅ لاره نشته",
-      "emptyDescription": "یو چمتو کوونکی ونښلوئ ترڅو پرې ننوځئ."
+      "emptyDescription": "یو چمتو کوونکی ونښلوئ ترڅو پرې ننوځئ.",
+      "manageConnectedApps": "نښلول شوي اپلیکیشنونه اداره کړئ",
+      "manageConnectedAppsSubtitle": "ستاسو له حسابه سره نښلول شوي د دریمې خوا اپلیکیشنونه بیاکتنه کړئ"
     },
     "providerKeys": {
       "title": "د چمتو کوونکي کیلي",
@@ -451,6 +453,18 @@
         "loadFailed": "دا تنظیم بار نه شو.",
         "personalDescriptionEnabled": "هغه غوښتنې چې ستاسو د BYOK کیلي، د ChatGPT اړیکه یا د Claude لینک یې نه شي پوره کولی (د کچې محدودیت، د کوټې ختمېدل، یا ناکامېدل) د Kilo په خپلو چمتوکوونکو کې دوام کوي او له ستاسو د Kilo کریډیټ څخه حساب کیږي.",
         "personalDescriptionDisabled": "هغه غوښتنې چې ستاسو د BYOK کیلي، د ChatGPT اړیکه یا د Claude لینک یې نه شي پوره کولی (د کچې محدودیت، د کوټې ختمېدل، یا ناکامېدل) پر ځای یې د خطا سره ناکامېږي. ستاسو د Kilo کریډیټ هیڅکله د دوی لپاره نه کارول کیږي."
+      },
+      "catalogMode": {
+        "title": "د Kilo کټلاګ ماډل IDونه وکاروئ",
+        "enableTitle": "د {{provider}} کیلي لپاره د Kilo کټلاګ ماډل IDونه وکاروئ؟",
+        "enableMessage": "دا کیلي به د Kilo کټلاګ ماډلونه لکه moonshotai/kimi-k2.6 وړاندې کړي، او هغه ماډل IDونه چې په {{prefix}} پیلېږي له دې کیلي سره به نور کار نه کوي. هغه ماډلونه چې کټلاګ ID نه لري، د دې کیلي له لارې نور نه شته.",
+        "enableConfirm": "کټلاګ ماډل IDونه وکاروئ",
+        "disableTitle": "د {{provider}} کیلي لپاره د چمتو کوونکي ماډل IDونه وکاروئ؟",
+        "disableMessage": "دا کیلي به د Kilo کټلاګ ماډلونه وړاندې کول بند کړي او پر ځای به یې هغه ماډل IDونه وړاندې کړي چې په {{prefix}} پیلېږي.",
+        "disableOrgMessage": "دا کیلي به د Kilo کټلاګ ماډلونه وړاندې کول بند کړي او پر ځای به یې هغه ماډل IDونه وړاندې کړي چې په {{prefix}} پیلېږي. د سازمان ماډل او چمتو کوونکي محدودیتونه نور د دې کیلي له لارې غوښتنو ته پلي نه کېږي.",
+        "disableConfirm": "د چمتو کوونکي ماډل IDونه وکاروئ",
+        "enabled": "کیلي اوس د Kilo کټلاګ ماډل IDونه وړاندې کوي",
+        "disabled": "کیلي اوس د چمتو کوونکي ماډل IDونه وړاندې کوي"
       }
     },
     "dataExport": {
@@ -2394,7 +2408,11 @@
       "manualOverrides": "لاسي اوورډونه",
       "openSettingsToReview": "د بیاکتنې لپاره تنظیمات خلاص کړئ",
       "profileSelection": "د پروفایل انتخاب",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "وړیا ماډلونه شتون لري",
+      "eligibilityLimitedDescription": "ستاسو بیلانس {{balance}} دی. Cloud Agent د ټولو ماډلونو کارولو لپاره لږ تر لږه {{minimum}} غواړي؛ وړیا او BYOK ماډلونه لاهم شتون لري.",
+      "limitedAccessModelBlocked": "ټاکل شوی ماډل کریډیټ غواړي. د پیل لپاره وړیا یا BYOK ماډل وټاکئ.",
+      "limitedAccessPinnedModelBlocked": "دا ایجنټ یو تادیه شوی ماډل کاروي. د پیل لپاره وړیا یا BYOK ماډل یا بل ایجنټ وټاکئ."
     },
     "environment": {
       "loadingEnvironments": "چاپېریالونه بارېږي",
@@ -2482,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} فایل تازه شو.",
       "updatedFileCount": "{{displayCount}} فایلونه تازه شول.",
-      "updatedFileCount_other": "{{displayCount}} فایلونه تازه شول."
+      "updatedFileCount_other": "{{displayCount}} فایلونه تازه شول.",
+      "subtask": "فرعي دنده",
+      "subtaskPrompt": "پرامپټ: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} وسیله، {{status}}",
@@ -2629,7 +2649,9 @@
         "header": "سرلیک",
         "question": "پوښتنه",
         "options": "اختیارونه"
-      }
+      },
+      "fileDiagnostics": "د فایل تشخیص",
+      "diagnosticError": "تېروتنه"
     },
     "messageErrorBoundary": {
       "failedToRender": "منځپانګه ونه ښودل شوه."
@@ -5054,7 +5076,11 @@
     },
     "topProjects": "مخکښ پروژې",
     "topUsers": "مخکښ کاروونکي",
-    "unattributed": "نه منسوب شوی"
+    "unattributed": "نه منسوب شوی",
+    "activeUsers": "فعال کاروونکي",
+    "activeBots": "فعال بوټان",
+    "activeBotsCount_one": "+ {{displayCount}} بوټ",
+    "activeBotsCount_other": "+ {{displayCount}} بوټان"
   },
   "integrations": {
     "title": "ادغامونه",

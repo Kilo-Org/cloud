@@ -37,30 +37,48 @@ export async function authorizeGitHubTaskCredential(
         check.owner === grant.repository.owner &&
         check.name !== grant.repository.name
     );
+  const rawPermissions = auth.installationPermissions ?? null;
+  const narrowedPermissions =
+    auth.source === 'user' ? narrowSessionRepositoryPermissions(rawPermissions) : null;
+  const foreignNonGraphqlRead =
+    decision.operation === 'read' &&
+    new URL(requestUrl).pathname !== '/graphql' &&
+    decision.checks.some(
+      check => check.kind === 'repository-read' && check.owner !== grant.repository.owner
+    );
+  const pendingPermissions =
+    auth.source === 'user' && narrowedPermissions === null && !foreignNonGraphqlRead
+      ? tokens
+          .resolveSessionRepositoryPermissions(auth.installationId, auth.appType, rawPermissions)
+          .then(
+            permissions => ({ kind: 'resolved' as const, permissions }),
+            (error: unknown) => ({ kind: 'rejected' as const, error })
+          )
+      : undefined;
   // Only trusted lookups may use an installation-wide token. The guest never receives it.
   const lookupToken = needsInstallationToken
     ? await tokens.getToken(auth.installationId, auth.appType)
     : auth.githubToken;
   const resources = new GitHubTaskResources(lookupToken, env, ctx, githubFetch);
   const scope = await resources.verify(grant, decision.checks);
-  if (
-    decision.operation === 'read' &&
-    new URL(requestUrl).pathname !== '/graphql' &&
-    decision.checks.some(
-      check => check.kind === 'repository-read' && check.owner !== grant.repository.owner
-    )
-  ) {
+  if (foreignNonGraphqlRead) {
     return null;
   }
-  const rawPermissions = auth.installationPermissions ?? null;
   if (auth.source === 'user') {
-    const permissions =
-      narrowSessionRepositoryPermissions(rawPermissions) ??
-      (await tokens.resolveSessionRepositoryPermissions(
-        auth.installationId,
-        auth.appType,
-        rawPermissions
-      ));
+    let permissions = narrowedPermissions;
+    if (permissions === null) {
+      if (pendingPermissions === undefined) {
+        permissions = await tokens.resolveSessionRepositoryPermissions(
+          auth.installationId,
+          auth.appType,
+          rawPermissions
+        );
+      } else {
+        const outcome = await pendingPermissions;
+        if (outcome.kind === 'rejected') throw outcome.error;
+        permissions = outcome.permissions;
+      }
+    }
     return resources.scopeUserToken({ ...scope, permissions });
   }
   if (scope.repositoryIds.length === 1) return auth.githubToken;

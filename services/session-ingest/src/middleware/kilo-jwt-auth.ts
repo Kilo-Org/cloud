@@ -398,6 +398,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     // feed before the socket exists; an unverifiable feed is retryable, never admitted.
     // The device-session lookup is independent of that recheck, so start both before awaiting
     // either and still decide the UTS check first, preserving the error precedence below.
+    const ctx = requestContext(c);
     const deviceActive = consumed.deviceSessionId
       ? findActiveDeviceSession(
           c.env.HYPERDRIVE.connectionString,
@@ -406,11 +407,21 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         )
       : null;
     // The UTS check may refuse and return before the device lookup settles; keep its rejection
-    // observed so it can never surface as an unhandled rejection.
-    if (deviceActive) void deviceActive.catch(() => {});
+    // observed and attributed, and hold the isolate open until the delayed failure is logged.
+    if (deviceActive) {
+      const observedDeviceActive = deviceActive.catch(() => {
+        console.error(
+          JSON.stringify({
+            event: 'device_session_check_failed',
+            receiver: 'session-ingest',
+            stage: 'ticket_redeem',
+          })
+        );
+      });
+      ctx?.waitUntil(observedDeviceActive);
+    }
 
     if (consumed.session) {
-      const ctx = requestContext(c);
       const check = await checkUtsSession(
         c.env,
         consumed.session,
@@ -446,13 +457,6 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       try {
         active = await deviceActive;
       } catch {
-        console.error(
-          JSON.stringify({
-            event: 'device_session_check_failed',
-            receiver: 'session-ingest',
-            stage: 'ticket_redeem',
-          })
-        );
         return c.json({ success: false, error: 'Service temporarily unavailable' }, 503);
       }
       if (!active) {

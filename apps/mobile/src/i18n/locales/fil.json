@@ -370,7 +370,9 @@
       "linkAnother": "Mag-link ng ibang provider",
       "linkAnotherSubtitle": "Bubuksan ang page ng mga nakakonektang akawnt sa kilo.ai",
       "emptyTitle": "Walang paraan ng pag-sign in",
-      "emptyDescription": "Mag-link ng provider para makapag-sign in gamit ito."
+      "emptyDescription": "Mag-link ng provider para makapag-sign in gamit ito.",
+      "manageConnectedApps": "Pamahalaan ang mga nakakonektang app",
+      "manageConnectedAppsSubtitle": "Suriin ang mga third-party na app na nakakonekta sa iyong akawnt"
     },
     "providerKeys": {
       "title": "Mga key ng provider",
@@ -451,6 +453,18 @@
         "loadFailed": "Hindi ma-load ang setting na ito.",
         "personalDescriptionEnabled": "Ang mga request na hindi kayang ihatid ng iyong mga BYOK key, koneksyon sa ChatGPT, o link sa Claude (na-rate limit, naubusan ng quota, o nabigo) ay magpapatuloy sa sariling mga provider ng Kilo at sisingilin sa iyong Kilo credits.",
         "personalDescriptionDisabled": "Ang mga request na hindi kayang ihatid ng iyong mga BYOK key, koneksyon sa ChatGPT, o link sa Claude (na-rate limit, naubusan ng quota, o nabigo) ay magbabigo na may error sa halip. Hindi kailanman gagamitin ang iyong Kilo credits para sa mga ito."
+      },
+      "catalogMode": {
+        "title": "Gamitin ang mga ID ng modelo sa katalogo ng Kilo",
+        "enableTitle": "Gamitin ang mga ID ng modelo sa katalogo ng Kilo para sa key ng {{provider}}?",
+        "enableMessage": "Maglilingkod ang key sa mga modelo sa katalogo ng Kilo tulad ng moonshotai/kimi-k2.6, at ang mga ID ng modelo na nagsisimula sa {{prefix}} ay hindi na gagana dito. Hindi na magagamit ang mga modelong walang ID sa katalogo sa pamamagitan ng key na ito.",
+        "enableConfirm": "Gamitin ang mga ID ng modelo sa katalogo",
+        "disableTitle": "Gamitin ang mga ID ng modelo ng provider para sa key ng {{provider}}?",
+        "disableMessage": "Titigil ang key sa paglilingkod sa mga modelo sa katalogo ng Kilo at sa halip ay maglilingkod sa mga ID ng modelo na nagsisimula sa {{prefix}}.",
+        "disableOrgMessage": "Titigil ang key sa paglilingkod sa mga modelo sa katalogo ng Kilo at sa halip ay maglilingkod sa mga ID ng modelo na nagsisimula sa {{prefix}}. Hindi na malalapat ang mga paghihigpit sa modelo at provider ng organisasyon sa mga kahilingan sa pamamagitan ng key na ito.",
+        "disableConfirm": "Gamitin ang mga ID ng modelo ng provider",
+        "enabled": "Naglilingkod na ngayon ang key sa mga ID ng modelo sa katalogo ng Kilo",
+        "disabled": "Naglilingkod na ngayon ang key sa mga ID ng modelo ng provider"
       }
     },
     "dataExport": {
@@ -2394,7 +2408,11 @@
       "manualOverrides": "Mga manu-manong override",
       "openSettingsToReview": "Buksan ang Mga Setting para suriin",
       "profileSelection": "Pagpili ng profile",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Available ang mga libreng modelo",
+      "eligibilityLimitedDescription": "Ang balanse mo ay {{balance}}. Kailangan ng Cloud Agent ng hindi bababa sa {{minimum}} para magamit ang lahat ng modelo; mananatiling available ang mga libre at BYOK na modelo.",
+      "limitedAccessModelBlocked": "Kailangan ng kredito ang napiling modelo. Pumili ng libre o BYOK na modelo para magsimula.",
+      "limitedAccessPinnedModelBlocked": "Gumagamit ang agent na ito ng modelong may bayad. Pumili ng libre o BYOK na modelo o ibang agent para magsimula."
     },
     "environment": {
       "loadingEnvironments": "Nilo-load ang mga kapaligiran",
@@ -2482,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Na-update ang {{displayCount}} na file.",
       "updatedFileCount": "Na-update ang {{displayCount}} na payl.",
-      "updatedFileCount_other": "Na-update ang {{displayCount}} na payl."
+      "updatedFileCount_other": "Na-update ang {{displayCount}} na payl.",
+      "subtask": "Subgawain",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Kagamitang {{label}}, {{status}}",
@@ -2629,7 +2649,9 @@
         "header": "Pamagat",
         "question": "Tanong",
         "options": "Pagpipilian"
-      }
+      },
+      "fileDiagnostics": "Mga diagnostic ng file",
+      "diagnosticError": "Error"
     },
     "messageErrorBoundary": {
       "failedToRender": "Hindi maipakita ang nilalaman."
@@ -5054,7 +5076,11 @@
     },
     "topProjects": "Nangungunang mga proyekto",
     "topUsers": "Nangungunang mga user",
-    "unattributed": "Hindi nakatalaga"
+    "unattributed": "Hindi nakatalaga",
+    "activeUsers": "Mga aktibong user",
+    "activeBots": "Mga aktibong bot",
+    "activeBotsCount_one": "+ {{displayCount}} na bot",
+    "activeBotsCount_other": "+ {{displayCount}} mga bot"
   },
   "integrations": {
     "title": "Mga Integration",

@@ -409,11 +409,17 @@ describe('IdleAuth provider chrome parity', () => {
       expect(classes).toContain('w-full');
       expect(classes).not.toContain('border-neutral-300');
       expect(classes).not.toContain('dark:border-neutral-700');
-      expect(classes).not.toContain('dark:bg-secondary-fill');
-      // No border override: the row keeps Button variant="outline"'s shared
-      // `border-input` control boundary, matching the email FormField instead
-      // of the quieter decorative `or` divider.
-      expect(classes).not.toMatch(/(?:^|\s)(?:dark:)?border-(?!input(?:\s|$))/);
+      // Provider rows override the outline Button's `border-input` control
+      // boundary and inherited surface with the quieter hairline border and
+      // filled neutral surface, distinguishing them from the email FormField.
+      expect(classes).not.toContain('border-input');
+      for (const providerClass of [
+        'border-border',
+        'bg-secondary-fill',
+        'dark:bg-secondary-fill',
+      ]) {
+        expect(classes.split(/\s+/)).toContain(providerClass);
+      }
     }
     expect(apple.props.className).toBe(google.props.className);
     expect(apple.props.className).toBe(passkey.props.className);
@@ -438,12 +444,15 @@ describe('IdleAuth provider chrome parity', () => {
     const more = findButton(renderer.root, 'More sign-in options');
 
     // The outline Button paints bg-card in light mode and dark:bg-secondary in
-    // dark mode; the provider class keeps that inherited fill and border-input
-    // boundary so the outlined rows match light/dark hierarchy without
-    // overriding the surface or the shared control border.
+    // dark mode; the provider class overrides both with the filled neutral
+    // surface and hairline border so the tappable rows stay distinct from the
+    // email FormField's bg-card surface and border-input boundary.
     expect(apple.props.variant).toBe('outline');
     const providerClasses = String(apple.props.className).split(/\s+/);
-    expect(providerClasses).not.toContain('dark:bg-secondary-fill');
+    expect(providerClasses).toEqual(
+      expect.arrayContaining(['border-border', 'bg-secondary-fill', 'dark:bg-secondary-fill'])
+    );
+    expect(providerClasses).not.toContain('border-input');
     for (const fill of ['bg-card', 'bg-secondary', 'bg-muted', 'bg-transparent']) {
       expect(providerClasses).not.toContain(fill);
     }

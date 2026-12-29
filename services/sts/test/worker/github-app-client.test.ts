@@ -74,6 +74,25 @@ describe('GitHub 403/429 failure classification', () => {
 });
 
 describe('installation lookup and mint 403 classification', () => {
+  it.each([0, -1, 1.5, 'kilo-maintainer'])(
+    'answers invalid_response for an installation lookup with invalid app_id %s',
+    async appId => {
+      const { tokens } = client(() =>
+        Response.json({
+          id: 7,
+          app_id: appId,
+          app_slug: 'kilo-maintainer',
+          account: { login: 'Kilo-Org' },
+        })
+      );
+      expect(await tokens.installation('app-jwt', 'Kilo-Org', 'kilo-maintainer')).toEqual({
+        status: 'unavailable',
+        retryAfterMs: null,
+        httpStatus: 200,
+        cause: 'invalid_response',
+      });
+    }
+  );
   it('answers invalid_response for an oversized installation body', async () => {
     const { tokens } = client(
       () =>

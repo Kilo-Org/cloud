@@ -370,7 +370,9 @@
       "linkAnother": "ሌላ አቅራቢ ያገናኙ",
       "linkAnotherSubtitle": "በkilo.ai ላይ የተገናኙ መለያዎች ገጽን ይከፍታል",
       "emptyTitle": "ምንም የመግቢያ ዘዴ የለም",
-      "emptyDescription": "በአቅራቢ ለመግባት መጀመሪያ ያገናኙት።"
+      "emptyDescription": "በአቅራቢ ለመግባት መጀመሪያ ያገናኙት።",
+      "manageConnectedApps": "የተገናኙ መተግበሪያዎችን ያስተዳድሩ",
+      "manageConnectedAppsSubtitle": "ከመለያዎ ጋር የተገናኙ የሶስተኛ ወገን መተግበሪያዎችን ይመልከቱ"
     },
     "providerKeys": {
       "title": "የአቅራቢ ቁልፎች",
@@ -451,6 +453,18 @@
         "loadFailed": "ይህ ቅንብር ሊጫን አልተቻለም።",
         "personalDescriptionEnabled": "የBYOK ቁልፎችዎ፣ የChatGPT ግንኙነት ወይም የClaude አገናኝ ማስተናገድ የማይችሏቸው ጥያቄዎች (በፍጥነት የተገደቡ፣ ከኮታ ውጪ የሆኑ ወይም እየተሳኩ ያልሆኑ) በKilo የራሱ አቅራቢዎች ላይ ይቀጥላሉ እና በKilo ክሬዲትዎ ይከፈላሉ።",
         "personalDescriptionDisabled": "የBYOK ቁልፎችዎ፣ የChatGPT ግንኙነት ወይም የClaude አገናኝ ማስተናገድ የማይችሏቸው ጥያቄዎች (በፍጥነት የተገደቡ፣ ከኮታ ውጪ የሆኑ ወይም እየተሳኩ ያልሆኑ) በምትኩ በስህተት ይወድቃሉ። የKilo ክሬዲትዎ ለእነሱ በጭራሽ አይጠቀምም።"
+      },
+      "catalogMode": {
+        "title": "የKilo ካታሎግ ሞዴል መለያዎችን ይጠቀሙ",
+        "enableTitle": "ለ{{provider}} ቁልፍ የKilo ካታሎግ ሞዴል መለያዎችን ይጠቀሙ?",
+        "enableMessage": "ቁልፉ እንደ moonshotai/kimi-k2.6 ያሉ የKilo ካታሎግ ሞዴሎችን ያቀርባል፣ እና በ{{prefix}} የሚጀምሩ የሞዴል መለያዎች ከእሱ ጋር መሥራት ያቆማሉ። የካታሎግ መለያ የሌላቸው ሞዴሎች ከእንግዲህ በዚህ ቁልፍ በኩል አይገኙም።",
+        "enableConfirm": "የካታሎግ ሞዴል መለያዎችን ይጠቀሙ",
+        "disableTitle": "ለ{{provider}} ቁልፍ የአቅራቢ ሞዴል መለያዎችን ይጠቀሙ?",
+        "disableMessage": "ቁልፉ የKilo ካታሎግ ሞዴሎችን ማቅረብ ያቆማል እና በምትኩ በ{{prefix}} የሚጀምሩ የሞዴል መለያዎችን ያቀርባል።",
+        "disableOrgMessage": "ቁልፉ የKilo ካታሎግ ሞዴሎችን ማቅረብ ያቆማል እና በምትኩ በ{{prefix}} የሚጀምሩ የሞዴል መለያዎችን ያቀርባል። የድርጅት ሞዴል እና የአቅራቢ ገደቦች ከእንግዲህ በዚህ ቁልፍ በኩል ለሚደረጉ ጥያቄዎች አይተገበሩም።",
+        "disableConfirm": "የአቅራቢ ሞዴል መለያዎችን ይጠቀሙ",
+        "enabled": "ቁልፉ አሁን የKilo ካታሎግ ሞዴል መለያዎችን ያቀርባል",
+        "disabled": "ቁልፉ አሁን የአቅራቢ ሞዴል መለያዎችን ያቀርባል"
       }
     },
     "dataExport": {
@@ -2394,7 +2408,11 @@
       "manualOverrides": "በእጅ መሻር",
       "openSettingsToReview": "ለመገምገም ቅንብሮችን ይክፈቱ",
       "profileSelection": "የመገለጫ ምርጫ",
-      "profileLayerAccessibility": "{{label}}፦ {{detail}}"
+      "profileLayerAccessibility": "{{label}}፦ {{detail}}",
+      "eligibilityLimitedTitle": "ነጻ ሞዴሎች ይገኛሉ",
+      "eligibilityLimitedDescription": "የእርስዎ ቀሪ ሂሳብ {{balance}} ነው። Cloud Agent ሁሉንም ሞዴሎች ለመጠቀም ቢያንስ {{minimum}} ያስፈልገዋል፤ ነጻ እና BYOK ሞዴሎች አሁንም ይገኛሉ።",
+      "limitedAccessModelBlocked": "የተመረጠው ሞዴል ክሬዲት ይፈልጋል። ለመጀመር ነጻ ወይም BYOK ሞዴል ይምረጡ።",
+      "limitedAccessPinnedModelBlocked": "ይህ ኤጀንት ክፍያ የሚጠይቅ ሞዴል ይጠቀማል። ለመጀመር ነጻ ወይም BYOK ሞዴል ወይም ሌላ ኤጀንት ይምረጡ።"
     },
     "environment": {
       "loadingEnvironments": "የሥራ አካባቢዎችን በመጫን ላይ",
@@ -2482,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ፋይል ተዘምኗል።",
       "updatedFileCount": "{{displayCount}} ፋይሎች ተዘምነዋል።",
-      "updatedFileCount_other": "{{displayCount}} ፋይሎች ተዘምነዋል።"
+      "updatedFileCount_other": "{{displayCount}} ፋይሎች ተዘምነዋል።",
+      "subtask": "ንዑስ ተግባር",
+      "subtaskPrompt": "ጥያቄ፦ {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} መሳሪያ፣ {{status}}",
@@ -2629,7 +2649,9 @@
         "header": "አርዕስት",
         "question": "ጥያቄ",
         "options": "አማራጮች"
-      }
+      },
+      "fileDiagnostics": "የፋይል ምርመራ",
+      "diagnosticError": "ስህተት"
     },
     "messageErrorBoundary": {
       "failedToRender": "ይዘቱን ማሳየት አልተሳካም።"
@@ -5054,7 +5076,11 @@
     },
     "topProjects": "ዋና ፕሮጀክቶች",
     "topUsers": "ዋና ተጠቃሚዎች",
-    "unattributed": "ያልተመደበ"
+    "unattributed": "ያልተመደበ",
+    "activeUsers": "ንቁ ተጠቃሚዎች",
+    "activeBots": "ንቁ ቦቶች",
+    "activeBotsCount_one": "+ {{displayCount}} ቦት",
+    "activeBotsCount_other": "+ {{displayCount}} ቦቶች"
   },
   "integrations": {
     "title": "ውህደቶች",

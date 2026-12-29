@@ -11,7 +11,8 @@ import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-
 import { z } from 'zod';
 
 import { checkWidgetGrantRevocations } from '../auth';
-import { stsBrokerProof, readNotificationsSecret, secretsSource } from '../secrets';
+import { stsBrokerProof, readNotificationsSecret, secretRefusal, secretsSource } from '../secrets';
+import { sanitizeTraceContext, traceHeaders, type TraceContext } from '../trace';
 import { withDiagnosticStage } from './diagnostic-error';
 import { canonicalizeApnsDeviceToken } from './apns-device-token';
 import { sendLiveActivityApns, type ApnsCredentials } from './apns-live-activity';
@@ -113,8 +114,10 @@ export function glanceableDeliveryDeps(
   env: Env & {
     STS?: BundleBinding & MintBinding;
   },
-  ctx: SecretsExecutionContext
+  ctx: SecretsExecutionContext,
+  options: { traceContext?: TraceContext } = {}
 ): GlanceableDeliveryDeps {
+  const outboundTraceHeaders = traceHeaders(sanitizeTraceContext(options.traceContext));
   let db: ReturnType<typeof getWorkerDb> | undefined;
   const getDbForCall = () => (db ??= getWorkerDb(env.HYPERDRIVE.connectionString));
   // The grant each listed registration was written under (`uts_sid`), kept beside its token until
@@ -329,6 +332,7 @@ export function glanceableDeliveryDeps(
               accept: 'application/json',
               'content-type': 'application/json',
               [credential.header]: credential.value,
+              ...outboundTraceHeaders,
             },
             body: JSON.stringify({ userId, organizationId }),
             // A redirect would carry the credential to wherever it points; a 3xx is a failed read
@@ -779,8 +783,10 @@ async function readApnsCredentials(
   let privateKeyPem: string;
   try {
     privateKeyPem = await readNotificationsSecret(env, 'NOTIFICATIONS_APNS_PRIVATE_KEY', ctx);
-  } catch {
-    console.warn('APNs Live Activity private key read failed; skipping Live Activity delivery');
+  } catch (error) {
+    console.warn('APNs Live Activity private key read failed; skipping Live Activity delivery', {
+      reason: secretRefusal(env, 'NOTIFICATIONS_APNS_PRIVATE_KEY', error),
+    });
     return null;
   }
   if (!privateKeyPem) {

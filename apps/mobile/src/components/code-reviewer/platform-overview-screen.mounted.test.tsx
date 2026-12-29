@@ -88,6 +88,7 @@ const choiceRows = vi.hoisted(
     }[]
 );
 const sheetVisibility = vi.hoisted(() => [] as boolean[]);
+const sheetDismissGestures = vi.hoisted(() => [] as (boolean | undefined)[]);
 
 /** Every row the screen handed the row primitive, in render order. */
 const configureRows = vi.hoisted(
@@ -201,8 +202,9 @@ vi.mock('@/components/ui/choice-row', () => ({
   },
 }));
 vi.mock('@/components/ui/sheet', () => ({
-  Sheet: (props: { visible: boolean; children?: unknown }) => {
+  Sheet: (props: { visible: boolean; dismissGestures?: boolean; children?: unknown }) => {
     sheetVisibility.push(props.visible);
+    sheetDismissGestures.push(props.dismissGestures);
     return props.visible ? props.children : null;
   },
 }));
@@ -491,6 +493,7 @@ beforeEach(() => {
   reviewComputeOffers.calls.length = 0;
   choiceRows.length = 0;
   sheetVisibility.length = 0;
+  sheetDismissGestures.length = 0;
 });
 
 describe('PlatformOverviewScreen provider status gating', () => {
@@ -1428,6 +1431,17 @@ describe('PlatformOverviewScreen organization review compute', () => {
     const unoffered = await render('org-1', 'github');
     expect(computeRow()).toBeUndefined();
     unoffered.unmount();
+  });
+
+  it('disables drag and backdrop dismissal for the scrolling compute sheet', async () => {
+    config.data = makeConfig({ sandboxAllocation: null });
+    reviewComputeOffers.data = { enabled: true, options: [AWS_4G_OPTION] };
+
+    const renderer = await render('org-1', 'github');
+    await openComputeSheet();
+
+    expect(sheetDismissGestures.at(-1)).toBe(false);
+    renderer.unmount();
   });
 
   it('saves the selected allocation and clears to null from the sheet', async () => {

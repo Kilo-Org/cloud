@@ -111,7 +111,7 @@ export function ReviewComputeSheet({
 }: Readonly<ReviewComputeSheetProps>) {
   const { t } = useTranslation();
   return (
-    <Sheet visible={visible} onClose={onClose}>
+    <Sheet visible={visible} onClose={onClose} dismissGestures={false}>
       <SheetHeader
         title={t('cloudAgent.compute.title')}
         onDone={onClose}

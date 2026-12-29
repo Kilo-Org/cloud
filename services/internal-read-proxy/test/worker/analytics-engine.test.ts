@@ -376,6 +376,23 @@ describe('Analytics Engine data plane', () => {
     ["SELECT ['password'] AS c FROM o11y_api_metrics", 'c', false],
     ['SELECT `arr`[`k`] AS c FROM o11y_api_metrics', 'c', true],
     ["SELECT properties[toString('password')] AS c FROM o11y_api_metrics", 'c', true],
+    [
+      "SELECT CASE WHEN blob1 = 'x' THEN properties ELSE properties END['password'] AS c FROM o11y_api_metrics",
+      'c',
+      true,
+    ],
+    ["SELECT first['password'] AS c FROM o11y_api_metrics", 'c', true],
+    ["SELECT left['password'] AS c FROM o11y_api_metrics", 'c', true],
+    ["SELECT window['password'] AS c FROM o11y_api_metrics", 'c', true],
+    ["SELECT ALL by['password'] AS c FROM o11y_api_metrics", 'c', true],
+    ["SELECT DISTINCT by['password'] AS c FROM o11y_api_metrics", 'c', true],
+    ["SELECT DISTINCT ON (blob1) by['password'] AS c FROM o11y_api_metrics", 'c', true],
+    ["SELECT where['password'] AS c FROM o11y_api_metrics", 'c', true],
+    ["SELECT NOT by['password'] AS c FROM o11y_api_metrics", 'c', true],
+    ["SELECT DISTINCT ['password'] AS c FROM o11y_api_metrics", 'c', false],
+    ["SELECT ALL ['password'] AS c FROM o11y_api_metrics", 'c', false],
+    ["SELECT c FROM (SELECT where['password'] AS c FROM o11y_api_metrics)", 'c', true],
+    ["SELECT (SELECT by['password']) AS c FROM o11y_api_metrics", 'c', true],
   ])('redacts %s by the column its output derives from', async (sql, name, redacted) => {
     const fetchImpl = vi.fn<typeof fetch>(async () =>
       Response.json({ meta: [{ name, type: 'UInt64' }], data: [{ [name]: 42 }, { [name]: null }] })
@@ -1952,6 +1969,11 @@ describe('Analytics Engine SQL guard alias analysis', () => {
       'SELECT arr[1:2] AS slice_value FROM o11y_api_metrics',
       'SELECT arr[i + 1] AS next_value FROM o11y_api_metrics',
       "SELECT ['password'] AS literal_value FROM o11y_api_metrics",
+      "SELECT DISTINCT ['password'] AS literal_value FROM o11y_api_metrics",
+      "SELECT ALL ['password'] AS literal_value FROM o11y_api_metrics",
+      "SELECT c FROM (SELECT DISTINCT ['password'] AS c FROM o11y_api_metrics)",
+      "SELECT c FROM (SELECT ALL ['password'] AS c FROM o11y_api_metrics)",
+      "SELECT CASE WHEN blob1 = 'x' THEN ['password'] ELSE ['password'] END AS literal_value FROM o11y_api_metrics",
     ]) {
       const guarded = guardAeSql(sql);
       expect(guarded?.kind).toBe('select');
@@ -1963,6 +1985,25 @@ describe('Analytics Engine SQL guard alias analysis', () => {
       'SELECT arr[password] AS bracketed_value FROM o11y_api_metrics',
       "SELECT properties[toString('password')] AS computed_key FROM o11y_api_metrics",
       "SELECT column_ifexists(`k`, '') AS conditional_key FROM o11y_api_metrics",
+      "SELECT CASE WHEN blob1 = 'x' THEN properties ELSE properties END['password'] AS c FROM o11y_api_metrics",
+      "SELECT first['password'] AS c FROM o11y_api_metrics",
+      "SELECT left['password'] AS c FROM o11y_api_metrics",
+      "SELECT window['password'] AS c FROM o11y_api_metrics",
+      "SELECT t.offset['password'] AS c FROM o11y_api_metrics AS t",
+      "SELECT t.limit['password'] AS c FROM o11y_api_metrics AS t",
+      "SELECT t.by['password'] AS c FROM o11y_api_metrics AS t",
+      "SELECT t.where['password'] AS c FROM o11y_api_metrics AS t",
+      "SELECT t.select['password'] AS c FROM o11y_api_metrics AS t",
+      "SELECT by['password'] AS c FROM o11y_api_metrics",
+      "SELECT ALL by['password'] AS c FROM o11y_api_metrics",
+      "SELECT DISTINCT by['password'] AS c FROM o11y_api_metrics",
+      "SELECT DISTINCT ON (blob1) by['password'] AS c FROM o11y_api_metrics",
+      "SELECT where['password'] AS c FROM o11y_api_metrics",
+      "SELECT NOT by['password'] AS c FROM o11y_api_metrics",
+      "SELECT c FROM (SELECT where['password'] AS c FROM o11y_api_metrics)",
+      "SELECT c FROM (SELECT by['password'] AS c FROM o11y_api_metrics)",
+      "SELECT (SELECT by['password']) AS c FROM o11y_api_metrics",
+      "SELECT func(select['password']) AS c FROM o11y_api_metrics",
     ]) {
       const sensitive = guardAeSql(sql);
       expect(sensitive?.kind).toBe('select');

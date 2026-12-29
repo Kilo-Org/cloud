@@ -13,8 +13,35 @@ const ALLOWED_DATASETS = Object.fromEntries(
 );
 const FORBIDDEN_KEYWORD = /^(?:FORMAT|INTO|SETTINGS|WITH|UNION|INTERSECT|EXCEPT|SAMPLE|FINAL)$/;
 const SINGLE_EXPRESSION_CLAUSE = /^(?:WHERE|PREWHERE|HAVING|QUALIFY|LIMIT|OFFSET)$/;
-const EXPRESSION_KEYWORD =
-  /^(?:SELECT|DISTINCT|FROM|WHERE|PREWHERE|HAVING|QUALIFY|LIMIT|OFFSET|GROUP|ORDER|BY|AND|OR|NOT|IN|AS|ON|USING|JOIN|LEFT|RIGHT|INNER|OUTER|CROSS|FULL|SEMI|ANTI|ANY|ALL|GLOBAL|ASOF|NATURAL|PASTE|ARRAY|EXISTS|BETWEEN|LIKE|ILIKE|CASE|WHEN|THEN|ELSE|END|IS|UNION|INTERSECT|EXCEPT|WITH|SETTINGS|FORMAT|INTO|SAMPLE|FINAL|ASC|DESC|NULLS|FIRST|LAST|WINDOW|OVER|FILTER)$/i;
+// Keywords that start an expression after a completed value. Identifiers whose names match
+// these words are still allowed in expression-start position.
+const CLAUSE_EXPRESSION_KEYWORD = new Set([
+  'FROM',
+  'JOIN',
+  'WHERE',
+  'PREWHERE',
+  'HAVING',
+  'QUALIFY',
+  'LIMIT',
+  'OFFSET',
+  'BY',
+  'AND',
+  'OR',
+  'NOT',
+  'IN',
+  'BETWEEN',
+  'LIKE',
+  'ILIKE',
+  'IS',
+  'THEN',
+  'ELSE',
+  'WHEN',
+  'ON',
+  'USING',
+  'SETTINGS',
+  'WITH',
+]);
+const COMPOUND_OPERATOR_KEYWORD = new Set(['NOT', 'IN', 'BETWEEN', 'LIKE', 'ILIKE']);
 const WORD = /[A-Za-z_]\w*/y;
 const NUMBER =
   /(?:0[xX][0-9a-fA-F](?:_?[0-9a-fA-F])*|0[bB][01](?:_?[01])*|0[oO][0-7](?:_?[0-7])*|\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?(?:[eE][+-]?\d(?:_?\d)*)?)/y;
@@ -140,14 +167,208 @@ function columnName(token: Token | undefined): string | undefined {
   return token?.kind === 'word' || token?.kind === 'identifier' ? token.text : undefined;
 }
 
-function isSubscriptOpen(tokens: readonly Token[], index: number): boolean {
-  if (punctuation(tokens[index]) !== '[') return false;
-  const previous = tokens[index - 1];
-  if (previous === undefined) return false;
-  if (previous.kind === 'identifier') return true;
-  if (punctuation(previous) === ']' || punctuation(previous) === ')') return true;
-  if (previous.kind === 'word') return !EXPRESSION_KEYWORD.test(previous.text);
-  return false;
+/**
+ * Mark each `[` that opens a subscript. A `[` can start an array literal only where an
+ * expression may begin; after any completed value, including keyword-shaped identifiers and
+ * value-ending keywords, it is a subscript.
+ */
+function subscriptBrackets(tokens: readonly Token[]): Uint8Array {
+  const subscriptOpen = new Uint8Array(tokens.length);
+  const parenStack: Array<{ expectAfterClose: boolean; parentAllowsSelect: boolean }> = [];
+  let expectExpression = true;
+  let expectStatement = true;
+  let expectSelectList = false;
+  let expectBy = false;
+  let expectDistinctOn = false;
+  let openDistinctOnParen = false;
+  let pendingOperator = false;
+  let afterDot = false;
+  let afterAs = false;
+  let caseDepth = 0;
+  // Only parentheses that do not follow a completed value can open a subquery. A call like
+  // `func(select['password'])` takes an identifier, not a SELECT keyword.
+  let allowsSelect = true;
+
+  const clearExpressionPrefix = (): void => {
+    expectStatement = false;
+    expectSelectList = false;
+    expectBy = false;
+    expectDistinctOn = false;
+    openDistinctOnParen = false;
+    pendingOperator = false;
+  };
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    const symbol = punctuation(token);
+    if (symbol === '[') {
+      subscriptOpen[i] = expectExpression ? 0 : 1;
+      expectExpression = true;
+      clearExpressionPrefix();
+      afterDot = false;
+      afterAs = false;
+      continue;
+    }
+    if (symbol === ']' || symbol === ')') {
+      if (symbol === ')') {
+        const paren = parenStack.pop();
+        expectExpression = paren?.expectAfterClose ?? false;
+        allowsSelect = paren?.parentAllowsSelect ?? allowsSelect;
+      } else {
+        expectExpression = false;
+      }
+      clearExpressionPrefix();
+      afterDot = false;
+      afterAs = false;
+      continue;
+    }
+    if (symbol === '(') {
+      const callParen = !expectExpression;
+      parenStack.push({ expectAfterClose: openDistinctOnParen, parentAllowsSelect: allowsSelect });
+      allowsSelect = !callParen;
+      expectExpression = true;
+      clearExpressionPrefix();
+      afterDot = false;
+      afterAs = false;
+      continue;
+    }
+    if (symbol === ',' || symbol === ';') {
+      expectExpression = true;
+      expectStatement = symbol === ';';
+      clearExpressionPrefix();
+      afterDot = false;
+      afterAs = false;
+      continue;
+    }
+    if (symbol === '.') {
+      expectExpression = false;
+      clearExpressionPrefix();
+      afterDot = true;
+      afterAs = false;
+      continue;
+    }
+    if (symbol !== undefined) {
+      expectExpression = true;
+      clearExpressionPrefix();
+      afterDot = false;
+      afterAs = false;
+      continue;
+    }
+    if (token.kind === 'literal' || token.kind === 'identifier') {
+      expectExpression = false;
+      clearExpressionPrefix();
+      afterDot = false;
+      afterAs = false;
+      continue;
+    }
+    const word = token.text.toUpperCase();
+    if (afterDot || afterAs) {
+      expectExpression = false;
+      clearExpressionPrefix();
+      afterDot = false;
+      afterAs = false;
+      continue;
+    }
+    if (caseDepth > 0) {
+      if (word === 'WHEN' || word === 'THEN' || word === 'ELSE') {
+        expectExpression = true;
+        clearExpressionPrefix();
+        continue;
+      }
+      if (word === 'END') {
+        caseDepth -= 1;
+        expectExpression = false;
+        clearExpressionPrefix();
+        continue;
+      }
+    }
+    if (word === 'EXISTS' && expectExpression && punctuation(tokens[i + 1]) === '(') {
+      expectExpression = true;
+      clearExpressionPrefix();
+      continue;
+    }
+    if (word === 'SELECT' && (expectStatement || !expectExpression || allowsSelect)) {
+      expectExpression = true;
+      clearExpressionPrefix();
+      expectSelectList = true;
+      continue;
+    }
+    if (expectSelectList && expectExpression && (word === 'DISTINCT' || word === 'ALL')) {
+      expectDistinctOn = word === 'DISTINCT';
+      expectExpression = true;
+      expectStatement = false;
+      expectSelectList = false;
+      expectBy = false;
+      openDistinctOnParen = false;
+      pendingOperator = false;
+      continue;
+    }
+    if (word === 'ON' && expectDistinctOn && expectExpression) {
+      expectExpression = true;
+      expectStatement = false;
+      expectSelectList = false;
+      expectBy = false;
+      expectDistinctOn = false;
+      openDistinctOnParen = true;
+      pendingOperator = false;
+      continue;
+    }
+    expectDistinctOn = false;
+    if (!expectExpression && (word === 'UNION' || word === 'INTERSECT' || word === 'EXCEPT')) {
+      expectExpression = true;
+      clearExpressionPrefix();
+      expectStatement = true;
+      continue;
+    }
+    if (word === 'ALL' && expectStatement) continue;
+    if (!expectExpression && (word === 'GROUP' || word === 'ORDER')) {
+      expectExpression = true;
+      clearExpressionPrefix();
+      expectBy = true;
+      continue;
+    }
+    if (word === 'BY' && expectBy) {
+      expectExpression = true;
+      clearExpressionPrefix();
+      continue;
+    }
+    expectBy = false;
+    if (word === 'CASE' && expectExpression) {
+      caseDepth += 1;
+      expectExpression = true;
+      clearExpressionPrefix();
+      continue;
+    }
+    if (word === 'AS' && !expectExpression) {
+      afterAs = true;
+      expectExpression = true;
+      clearExpressionPrefix();
+      continue;
+    }
+    if (pendingOperator && COMPOUND_OPERATOR_KEYWORD.has(word)) {
+      pendingOperator = word === 'NOT';
+      expectExpression = true;
+      expectStatement = false;
+      expectSelectList = false;
+      expectBy = false;
+      openDistinctOnParen = false;
+      continue;
+    }
+    if (!expectExpression && CLAUSE_EXPRESSION_KEYWORD.has(word)) {
+      expectExpression = true;
+      clearExpressionPrefix();
+      pendingOperator = word === 'NOT' || word === 'IS';
+      continue;
+    }
+    if (word === 'NOT') {
+      expectExpression = true;
+      clearExpressionPrefix();
+      continue;
+    }
+    expectExpression = false;
+    clearExpressionPrefix();
+  }
+  return subscriptOpen;
 }
 
 /**
@@ -166,11 +387,12 @@ export function derivedColumns(tokens: readonly Token[]): DerivedColumn[] {
   const converted: (ExpressionToken | undefined)[] = [];
   const subscriptContext = new Uint8Array(tokens.length);
   const bracketStack: boolean[] = [];
+  const subscriptOpen = subscriptBrackets(tokens);
   for (let i = 0; i < tokens.length; i += 1) {
     const symbol = punctuation(tokens[i]);
     if (symbol === ']' && bracketStack.length > 0) bracketStack.pop();
     subscriptContext[i] = bracketStack[bracketStack.length - 1] === true ? 1 : 0;
-    if (symbol === '[') bracketStack.push(isSubscriptOpen(tokens, i));
+    if (symbol === '[') bracketStack.push(subscriptOpen[i] === 1);
   }
   const unnamedToken: ExpressionToken = { kind: 'name', text: UNNAMED_COLUMN };
   let level: Level = { clause: 'other', itemStart: 0, bufferStart: 0 };
@@ -200,7 +422,7 @@ export function derivedColumns(tokens: readonly Token[]): DerivedColumn[] {
         kind: 'other',
         text: token.text,
         dynamic: false,
-        ...(token.text === '[' && !isSubscriptOpen(tokens, index) ? { array: true } : {}),
+        ...(token.text === '[' && subscriptOpen[index] !== 1 ? { array: true } : {}),
       };
     } else {
       mapped = {

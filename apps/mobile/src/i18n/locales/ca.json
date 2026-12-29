@@ -1718,6 +1718,28 @@
       "disconnectTitle": "Vols desconnectar Bitbucket?",
       "disconnectMessage": "Kilo deixarà de revisar les PR de Bitbucket per a aquesta organització. Pots tornar a connectar en qualsevol moment.",
       "disconnectFailed": "No s'ha pogut desconnectar Bitbucket. Torna-ho a provar."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "No s'ha pogut eliminar automàticament el webhook gestionat; elimina'l a GitLab o torna a sincronitzar els webhooks.",
+      "reason": {
+        "missingMaintainerRole": "Necessites el rol de mantenidor o superior en aquest projecte de GitLab.",
+        "accessTokensNotAllowed": "Aquest projecte o el seu grup no permeten els tokens d'accés del projecte.",
+        "projectNotFound": "No s'ha pogut trobar el projecte o els tokens d'accés del projecte estan desactivats.",
+        "tokenCreationRejected": "GitLab ha rebutjat la creació del token d'accés del projecte per a aquest projecte.",
+        "serverError": "GitLab ha retornat un error del servidor (HTTP {{status}}) en configurar aquest projecte."
+      },
+      "title_many": "{{count}} repositoris es van desactivar en activar el Revisor de codi",
+      "title_other": "{{count}} repositoris es van desactivar en activar el Revisor de codi",
+      "description_one": "El Revisor de codi està activat per als altres repositoris seleccionats. El repositori següent no s'ha pogut configurar i s'ha tret de la selecció:",
+      "description_many": "El Revisor de codi està activat per als altres repositoris seleccionats. Els repositoris següents no s'han pogut configurar i s'han tret de la selecció:",
+      "description_other": "El Revisor de codi està activat per als altres repositoris seleccionats. Els repositoris següents no s'han pogut configurar i s'han tret de la selecció:",
+      "toast_many": "Revisor de codi activat amb {{count}} repositoris omesos",
+      "toast_other": "Revisor de codi activat amb {{count}} repositoris omesos",
+      "recovery_one": "Corregeix l'accés o la configuració del projecte a GitLab i, després, torna'l a seleccionar i desa.",
+      "recovery_many": "Corregeix l'accés o la configuració del projecte a GitLab i, després, torna'ls a seleccionar i desa.",
+      "recovery_other": "Corregeix l'accés o la configuració del projecte a GitLab i, després, torna'ls a seleccionar i desa.",
+      "title_one": "S'ha desactivat {{count}} repositori en activar el Revisor de codi",
+      "toast_one": "S'ha activat el Revisor de codi amb {{count}} repositori omès"
     }
   },
   "securityAgent": {

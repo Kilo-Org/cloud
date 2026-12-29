@@ -1718,6 +1718,28 @@
       "disconnectTitle": "Deconectezi Bitbucket?",
       "disconnectMessage": "Kilo va înceta să revizuiască PR-urile Bitbucket pentru această organizație. Poți reconecta oricând.",
       "disconnectFailed": "Nu s-a putut deconecta Bitbucket. Încearcă din nou."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Webhook-ul gestionat nu a putut fi eliminat automat; șterge-l în GitLab sau resincronizează webhook-urile.",
+      "reason": {
+        "missingMaintainerRole": "Ai nevoie de rolul Maintainer sau un rol superior pe acest proiect GitLab.",
+        "accessTokensNotAllowed": "Acest proiect sau grupul său nu permite tokenuri de acces pentru proiect.",
+        "projectNotFound": "Proiectul nu a putut fi găsit sau tokenurile de acces pentru proiect sunt dezactivate pentru acesta.",
+        "tokenCreationRejected": "GitLab a respins crearea tokenului de acces la proiect pentru acest proiect.",
+        "serverError": "GitLab a returnat o eroare de server (HTTP {{status}}) în timpul configurării acestui proiect."
+      },
+      "title_few": "{{count}} depozite au fost dezactivate la activarea Recenzorului de cod",
+      "title_other": "{{count}} de depozite au fost dezactivate la activarea Recenzorului de cod",
+      "description_one": "Recenzorul de cod este activat pentru celelalte depozite selectate. Depozitul de mai jos nu a putut fi configurat și a fost eliminat din selecția ta:",
+      "description_few": "Recenzorul de cod este activat pentru celelalte depozite selectate. Depozitele de mai jos nu au putut fi configurate și au fost eliminate din selecția ta:",
+      "description_other": "Recenzorul de cod este activat pentru celelalte depozite selectate. Depozitele de mai jos nu au putut fi configurate și au fost eliminate din selecția ta:",
+      "toast_few": "Recenzorul de cod a fost activat cu {{count}} depozite omise",
+      "toast_other": "Recenzorul de cod a fost activat cu {{count}} de depozite omise",
+      "recovery_one": "Corectează accesul sau setările proiectului în GitLab, apoi selectează-l din nou și salvează.",
+      "recovery_few": "Corectează accesul sau setările proiectului în GitLab, apoi selectează-le din nou și salvează.",
+      "recovery_other": "Corectează accesul sau setările proiectului în GitLab, apoi selectează-le din nou și salvează.",
+      "title_one": "{{count}} depozit a fost dezactivat în timpul activării Code Reviewer",
+      "toast_one": "Code Reviewer a fost activat cu {{count}} depozit omis"
     }
   },
   "securityAgent": {

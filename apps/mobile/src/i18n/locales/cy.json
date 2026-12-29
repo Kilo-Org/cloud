@@ -1811,6 +1811,40 @@
       "disconnectTitle": "Datgysylltu Bitbucket?",
       "disconnectMessage": "Bydd Kilo yn stopio adolygu ceisiadau tynnu Bitbucket ar gyfer y sefydliad hwn. Gallwch gysylltu eto ar unrhyw adeg.",
       "disconnectFailed": "Ni ellid datgysylltu Bitbucket. Rhowch gynnig arall."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Ni ellid tynnu'r webhook a reolir yn awtomatig; dilëwch ef ar GitLab neu ailgysoni webhooks.",
+      "reason": {
+        "missingMaintainerRole": "Mae angen rôl Cynnaliwr neu uwch arnoch ar y prosiect GitLab hwn.",
+        "accessTokensNotAllowed": "Nid yw'r prosiect hwn na'i grŵp yn caniatáu Tocynnau Mynediad Prosiect.",
+        "projectNotFound": "Ni ellid dod o hyd i'r prosiect, neu mae Tocynnau Mynediad Prosiect wedi'u hanalluogi ar ei gyfer.",
+        "tokenCreationRejected": "Gwrthododd GitLab greu Tocyn Mynediad Prosiect ar gyfer y prosiect hwn.",
+        "serverError": "Dychwelodd GitLab wall gweinydd (HTTP {{status}}) wrth osod y prosiect hwn."
+      },
+      "title_zero": "Diffoddwyd {{count}} o ystorfeydd wrth alluogi Adolygydd cod",
+      "title_two": "Diffoddwyd {{count}} o ystorfeydd wrth alluogi Adolygydd cod",
+      "title_few": "Diffoddwyd {{count}} o ystorfeydd wrth alluogi Adolygydd cod",
+      "title_many": "Diffoddwyd {{count}} o ystorfeydd wrth alluogi Adolygydd cod",
+      "title_other": "Diffoddwyd {{count}} o ystorfeydd wrth alluogi Adolygydd cod",
+      "description_zero": "Mae Adolygydd cod wedi'i alluogi ar gyfer eich ystorfeydd dethol eraill. Ni ellid gosod yr ystorfeydd isod a chawsant eu tynnu o'ch dewis:",
+      "description_one": "Mae Adolygydd cod wedi'i alluogi ar gyfer eich ystorfeydd dethol eraill. Ni ellid gosod yr ystorfa isod a chafodd ei thynnu o'ch dewis:",
+      "description_two": "Mae Adolygydd cod wedi'i alluogi ar gyfer eich ystorfeydd dethol eraill. Ni ellid gosod yr ystorfeydd isod a chawsant eu tynnu o'ch dewis:",
+      "description_few": "Mae Adolygydd cod wedi'i alluogi ar gyfer eich ystorfeydd dethol eraill. Ni ellid gosod yr ystorfeydd isod a chawsant eu tynnu o'ch dewis:",
+      "description_many": "Mae Adolygydd cod wedi'i alluogi ar gyfer eich ystorfeydd dethol eraill. Ni ellid gosod yr ystorfeydd isod a chawsant eu tynnu o'ch dewis:",
+      "description_other": "Mae Adolygydd cod wedi'i alluogi ar gyfer eich ystorfeydd dethol eraill. Ni ellid gosod yr ystorfeydd isod a chawsant eu tynnu o'ch dewis:",
+      "toast_zero": "Mae Adolygydd cod wedi'i alluogi gyda {{count}} o ystorfeydd wedi'u hepgor",
+      "toast_two": "Mae Adolygydd cod wedi'i alluogi gyda {{count}} o ystorfeydd wedi'u hepgor",
+      "toast_few": "Mae Adolygydd cod wedi'i alluogi gyda {{count}} o ystorfeydd wedi'u hepgor",
+      "toast_many": "Mae Adolygydd cod wedi'i alluogi gyda {{count}} o ystorfeydd wedi'u hepgor",
+      "toast_other": "Mae Adolygydd cod wedi'i alluogi gyda {{count}} o ystorfeydd wedi'u hepgor",
+      "recovery_zero": "Trwsiwch fynediad neu osodiadau prosiect yn GitLab, yna dewiswch nhw eto a chadw.",
+      "recovery_one": "Trwsiwch fynediad neu osodiadau prosiect yn GitLab, yna dewiswch hi eto a chadw.",
+      "recovery_two": "Trwsiwch fynediad neu osodiadau prosiect yn GitLab, yna dewiswch nhw eto a chadw.",
+      "recovery_few": "Trwsiwch fynediad neu osodiadau prosiect yn GitLab, yna dewiswch nhw eto a chadw.",
+      "recovery_many": "Trwsiwch fynediad neu osodiadau prosiect yn GitLab, yna dewiswch nhw eto a chadw.",
+      "recovery_other": "Trwsiwch fynediad neu osodiadau prosiect yn GitLab, yna dewiswch nhw eto a chadw.",
+      "title_one": "Cafodd {{count}} ystorfa ei diffodd wrth alluogi Adolygydd cod",
+      "toast_one": "Alluogwyd Adolygydd cod gyda {{count}} ystorfa wedi'i hepgor"
     }
   },
   "securityAgent": {

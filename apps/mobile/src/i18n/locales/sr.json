@@ -1718,6 +1718,28 @@
       "disconnectTitle": "Isključiti Bitbucket?",
       "disconnectMessage": "Kilo će prestati da pregleda Bitbucket pull zahteve za ovu organizaciju. Možeš ponovo da povežeš u bilo kom trenutku.",
       "disconnectFailed": "Nije moguće isključiti Bitbucket. Pokušaj ponovo."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Upravljani vebhuk nije mogao automatski da se ukloni; obriši ga u GitLab-u ili ponovo sinhronizuj vebhukove.",
+      "reason": {
+        "missingMaintainerRole": "Potrebna ti je uloga Održavalac ili viša na ovom GitLab projektu.",
+        "accessTokensNotAllowed": "Ovaj projekat ili njegova grupa ne dozvoljava tokene za pristup projektu.",
+        "projectNotFound": "Projekat nije moguće pronaći ili su tokeni za pristup projektu onemogućeni za njega.",
+        "tokenCreationRejected": "GitLab je odbio kreiranje tokena za pristup projektu za ovaj projekat.",
+        "serverError": "GitLab je vratio grešku servera (HTTP {{status}}) prilikom podešavanja ovog projekta."
+      },
+      "title_few": "{{count}} repozitorijuma su isključena prilikom omogućavanja Code Reviewer-a",
+      "title_other": "{{count}} repozitorijuma je isključeno prilikom omogućavanja Code Reviewer-a",
+      "description_one": "Code Reviewer je omogućen za ostale izabrane repozitorijume. Repozitorijum ispod nije mogao da se podesi i uklonjen je iz tvog izbora:",
+      "description_few": "Code Reviewer je omogućen za ostale izabrane repozitorijume. Repozitorijumi ispod nisu mogli da se podese i uklonjeni su iz tvog izbora:",
+      "description_other": "Code Reviewer je omogućen za ostale izabrane repozitorijume. Repozitorijumi ispod nisu mogli da se podese i uklonjeni su iz tvog izbora:",
+      "toast_few": "Code Reviewer je omogućen uz {{count}} preskočena repozitorijuma",
+      "toast_other": "Code Reviewer je omogućen uz {{count}} preskočenih repozitorijuma",
+      "recovery_one": "Popravi pristup ili podešavanja projekta u GitLab-u, a zatim ih ponovo izaberi i sačuvaj.",
+      "recovery_few": "Popravi pristup ili podešavanja projekta u GitLab-u, a zatim ih ponovo izaberi i sačuvaj.",
+      "recovery_other": "Popravi pristup ili podešavanja projekta u GitLab-u, a zatim ih ponovo izaberi i sačuvaj.",
+      "title_one": "{{count}} repozitorijum je isključen prilikom omogućavanja Code Reviewer-a",
+      "toast_one": "Code Reviewer je omogućen sa {{count}} preskočenim repozitorijumom"
     }
   },
   "securityAgent": {

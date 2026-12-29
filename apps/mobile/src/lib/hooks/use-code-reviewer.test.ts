@@ -110,6 +110,7 @@ const cancelQueriesMock = vi.fn();
 const getQueryDataMock = vi.fn();
 const setQueryDataMock = vi.fn();
 const toastErrorMock = vi.fn();
+const toastWarningMock = vi.fn();
 const reconcileFirstPageMock = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 const reportMutationCacheErrorMock = vi.hoisted(() => vi.fn());
 const deferredRenderEffects = vi.hoisted(() => ({
@@ -373,6 +374,7 @@ vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: {
     error: (msg: string, options?: unknown) =>
       options === undefined ? toastErrorMock(msg) : toastErrorMock(msg, options),
+    warning: (msg: string) => toastWarningMock(msg),
   },
 }));
 
@@ -468,6 +470,7 @@ beforeEach(() => {
   getQueryDataMock.mockReset();
   setQueryDataMock.mockReset();
   toastErrorMock.mockReset();
+  toastWarningMock.mockReset();
   reconcileFirstPageMock.mockClear();
   reportMutationCacheErrorMock.mockReset();
   billing.canManage = false;
@@ -1012,6 +1015,103 @@ describe('useSaveReviewConfig (generation guard)', () => {
     opts.onError?.(new Error('boom'), { reviewStyle: 'strict' }, context);
     expect(setQueryDataMock).toHaveBeenCalledTimes(1);
     expect(toastErrorMock).toHaveBeenCalledWith(i18n.t('codeReviewer.configSaveFailed'));
+  });
+});
+
+describe('useToggleReviewer GitLab partial enable', () => {
+  const personalKey = ['codeReviewerGitLabSkippedRepositories', PERSONAL_SCOPE, 'gitlab'];
+  const orgKey = ['codeReviewerGitLabSkippedRepositories', 'org_42', 'gitlab'];
+  const SKIPPED = [
+    {
+      projectId: 7,
+      repoFullName: 'acme/site',
+      reason: 'No access',
+    },
+  ];
+
+  it('requests partial enable for a personal GitLab enable and stores skipped repositories', async () => {
+    personalToggleMutateMock.mockResolvedValue({
+      success: true,
+      isEnabled: true,
+      skippedRepositories: SKIPPED,
+    });
+    const opts = getToggleOptions(PERSONAL_SCOPE, 'gitlab');
+
+    await opts.mutationFn?.({ isEnabled: true });
+
+    expect(personalToggleMutateMock).toHaveBeenCalledWith({
+      platform: 'gitlab',
+      isEnabled: true,
+      allowPartialEnable: true,
+    });
+    expect(setQueryDataMock).toHaveBeenCalledWith(personalKey, SKIPPED);
+    expect(toastWarningMock).toHaveBeenCalledWith(
+      'Code Reviewer enabled with 1 skipped repository'
+    );
+  });
+
+  it('requests partial enable for an organization GitLab enable', async () => {
+    orgToggleMutateMock.mockResolvedValue({
+      success: true,
+      isEnabled: true,
+      skippedRepositories: SKIPPED,
+    });
+    const opts = getToggleOptions('org_42', 'gitlab');
+
+    await opts.mutationFn?.({ isEnabled: true });
+
+    expect(orgToggleMutateMock).toHaveBeenCalledWith({
+      organizationId: 'org_42',
+      platform: 'gitlab',
+      isEnabled: true,
+      allowPartialEnable: true,
+    });
+    expect(setQueryDataMock).toHaveBeenCalledWith(orgKey, SKIPPED);
+  });
+
+  it('does not send allowPartialEnable for GitHub enable or GitLab disable', async () => {
+    const github = getToggleOptions(PERSONAL_SCOPE, 'github');
+    await github.mutationFn?.({ isEnabled: true });
+    expect(personalToggleMutateMock).toHaveBeenLastCalledWith({
+      platform: 'github',
+      isEnabled: true,
+    });
+
+    const gitlabDisable = getToggleOptions(PERSONAL_SCOPE, 'gitlab');
+    await gitlabDisable.mutationFn?.({ isEnabled: false });
+    expect(personalToggleMutateMock).toHaveBeenLastCalledWith({
+      platform: 'gitlab',
+      isEnabled: false,
+    });
+  });
+
+  it('clears stored skipped repositories on GitLab disable and on a clean enable', async () => {
+    personalToggleMutateMock.mockResolvedValue({ success: true, isEnabled: false });
+    const disable = getToggleOptions(PERSONAL_SCOPE, 'gitlab');
+    await disable.mutationFn?.({ isEnabled: false });
+    expect(setQueryDataMock).toHaveBeenCalledWith(personalKey, []);
+    expect(toastWarningMock).not.toHaveBeenCalled();
+
+    setQueryDataMock.mockClear();
+    personalToggleMutateMock.mockResolvedValue({ success: true, isEnabled: true });
+    const enable = getToggleOptions(PERSONAL_SCOPE, 'gitlab');
+    await enable.mutationFn?.({ isEnabled: true });
+    expect(setQueryDataMock).toHaveBeenCalledWith(personalKey, []);
+    expect(toastWarningMock).not.toHaveBeenCalled();
+  });
+
+  it('does not store skipped repositories when the auth epoch advances in flight', async () => {
+    const gate = Promise.withResolvers<unknown>();
+    personalToggleMutateMock.mockReturnValueOnce(gate.promise);
+    const opts = getToggleOptions(PERSONAL_SCOPE, 'gitlab');
+
+    const pending = opts.mutationFn?.({ isEnabled: true });
+    bumpAuthEpoch();
+    gate.resolve({ success: true, isEnabled: true, skippedRepositories: SKIPPED });
+
+    await expect(pending).rejects.toThrow();
+    expect(setQueryDataMock).not.toHaveBeenCalledWith(personalKey, SKIPPED);
+    expect(toastWarningMock).not.toHaveBeenCalled();
   });
 });
 

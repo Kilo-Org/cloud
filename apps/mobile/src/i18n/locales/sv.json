@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Koppla bort Bitbucket?",
       "disconnectMessage": "Kilo kommer att sluta granska Bitbucket pull requests för den här organisationen. Du kan ansluta igen när som helst.",
       "disconnectFailed": "Det gick inte att koppla bort Bitbucket. Försök igen."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Hanterad webhook kunde inte tas bort automatiskt; ta bort den i GitLab eller synkronisera om webhooks.",
+      "reason": {
+        "missingMaintainerRole": "Du behöver rollen Maintainer eller högre på det här GitLab-projektet.",
+        "accessTokensNotAllowed": "Det här projektet eller dess grupp tillåter inte Project Access Tokens.",
+        "projectNotFound": "Projektet kunde inte hittas, eller så är Project Access Tokens inaktiverat för det.",
+        "tokenCreationRejected": "GitLab avvisade skapandet av Project Access Token för det här projektet.",
+        "serverError": "GitLab returnerade ett serverfel (HTTP {{status}}) när det här projektet konfigurerades."
+      },
+      "title_other": "{{count}} kodarkiv stängdes av när Code Reviewer aktiverades",
+      "description_one": "Code Reviewer är aktiverat för dina andra valda kodarkiv. Kodarkivet nedan kunde inte konfigureras och togs bort från ditt val:",
+      "description_other": "Code Reviewer är aktiverat för dina andra valda kodarkiv. Kodarkiven nedan kunde inte konfigureras och togs bort från ditt val:",
+      "toast_other": "Code Reviewer aktiverades med {{count}} överhoppade kodarkiv",
+      "recovery_one": "Åtgärda åtkomst eller projektinställningar i GitLab, välj det sedan igen och spara.",
+      "recovery_other": "Åtgärda åtkomst eller projektinställningar i GitLab, välj dem sedan igen och spara.",
+      "title_one": "{{count}} kodarkiv stängdes av när Code Reviewer aktiverades",
+      "toast_one": "Code Reviewer aktiverades med {{count}} överhoppat kodarkiv"
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Bitbucket uzilsinmi?",
       "disconnectMessage": "Kilo ushbu tashkilot uchun Bitbucket pull so‘rovlarini ko‘rib chiqishni to‘xtatadi. Istalgan vaqtda qayta ulashingiz mumkin.",
       "disconnectFailed": "Bitbucketni uzib bo‘lmadi. Qayta urinib ko‘ring."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Boshqariladigan webhookni avtomatik ravishda olib tashlab bo'lmadi; uni GitLabda o'chiring yoki webhooklarni qayta sinxronlang.",
+      "reason": {
+        "missingMaintainerRole": "Bu GitLab loyihasida Maintainer yoki undan yuqori rolga ega bo'lishingiz kerak.",
+        "accessTokensNotAllowed": "Bu loyiha yoki uning guruhi loyiha kirish tokenlariga ruxsat bermaydi.",
+        "projectNotFound": "Loyiha topilmadi yoki u uchun loyiha kirish tokenlari o'chirib qo'yilgan.",
+        "tokenCreationRejected": "GitLab bu loyiha uchun loyiha kirish tokeni yaratishni rad etdi.",
+        "serverError": "GitLab bu loyihani sozlashda server xatosi qaytardi (HTTP {{status}})."
+      },
+      "title_other": "Kod tekshiruvchisini yoqishda {{count}} ta repozitoriya o'chirildi",
+      "description_one": "Kod tekshiruvchisi boshqa tanlangan repozitoriyalaringiz uchun yoqilgan. Quyidagi repozitoriyani sozlab bo'lmadi va u tanlovingizdan olib tashlandi:",
+      "description_other": "Kod tekshiruvchisi boshqa tanlangan repozitoriyalaringiz uchun yoqilgan. Quyidagi repozitoriyalarni sozlab bo'lmadi va ular tanlovingizdan olib tashlandi:",
+      "toast_other": "Kod tekshiruvchisi {{count}} ta o'tkazib yuborilgan repozitoriya bilan yoqildi",
+      "recovery_one": "GitLabda kirish huquqi yoki loyiha sozlamalarini tuzating, so‘ng uni qayta tanlab saqlang.",
+      "recovery_other": "GitLabda kirish huquqi yoki loyiha sozlamalarini tuzating, so‘ng ularni qayta tanlab saqlang.",
+      "title_one": "Code Reviewer yoqilayotganda {{count}} ta repozitoriya o‘chirib qo‘yildi",
+      "toast_one": "Code Reviewer yoqildi, {{count}} ta repozitoriya o‘tkazib yuborildi"
     }
   },
   "securityAgent": {

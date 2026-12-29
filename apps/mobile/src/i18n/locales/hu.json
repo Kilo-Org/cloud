@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Leválasztod a Bitbucketet?",
       "disconnectMessage": "A Kilo ezután nem ellenőrzi a szervezet Bitbucket PR-jeit. Bármikor újra csatlakoztathatod.",
       "disconnectFailed": "Nem sikerült leválasztani a Bitbucketet. Próbáld újra."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "A kezelt webhookot nem sikerült automatikusan eltávolítani; töröld a GitLabban, vagy szinkronizáld újra a webhookokat.",
+      "reason": {
+        "missingMaintainerRole": "A Karbantartó szerepkörre vagy annál magasabbra van szükséged ezen a GitLab-projekten.",
+        "accessTokensNotAllowed": "Ez a projekt vagy a csoportja nem engedélyezi a projekt-hozzáférési tokeneket.",
+        "projectNotFound": "A projekt nem található, vagy le vannak tiltva rajta a projekt-hozzáférési tokenek.",
+        "tokenCreationRejected": "A GitLab elutasította a projekt-hozzáférési token létrehozását ehhez a projekthez.",
+        "serverError": "A GitLab kiszolgálóhibát (HTTP {{status}}) adott vissza a projekt beállítása közben."
+      },
+      "title_other": "{{count}} kódtárat kikapcsoltunk a Kódellenőrző engedélyezésekor",
+      "description_one": "A Kódellenőrző engedélyezve van a többi kijelölt kódtáradon. Az alábbi kódtárat nem sikerült beállítani, és eltávolítottuk a kijelölésből:",
+      "description_other": "A Kódellenőrző engedélyezve van a többi kijelölt kódtáradon. Az alábbi kódtárakat nem sikerült beállítani, és eltávolítottuk őket a kijelölésből:",
+      "toast_other": "Kódellenőrző engedélyezve {{count}} kihagyott kódtárral",
+      "recovery_one": "Javítsd a hozzáférést vagy a projektbeállításokat a GitLabon, majd jelöld ki újra, és mentsd el.",
+      "recovery_other": "Javítsd a hozzáférést vagy a projektbeállításokat a GitLabon, majd jelöld ki őket újra, és mentsd el.",
+      "title_one": "A Kódellenőrző engedélyezésekor {{count}} kódtár ki volt kapcsolva",
+      "toast_one": "A Kódellenőrző engedélyezve {{count}} kihagyott kódtárral"
     }
   },
   "securityAgent": {

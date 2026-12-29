@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Bitbucketን ማለያየት ይፈልጋሉ?",
       "disconnectMessage": "Kilo ለዚህ ድርጅት የBitbucket PRዎችን መገምገም ያቆማል። በማንኛውም ጊዜ እንደገና ማገናኘት ይችላሉ።",
       "disconnectFailed": "Bitbucketን ማለያየት አልተቻለም። እንደገና ይሞክሩ።"
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "የሚተዳደረው ዌብሁክ በራስ-ሰር ሊወገድ አልቻለም፤ በGitLab ውስጥ ይሰርዙት ወይም ዌብሁኮችን እንደገና ያመሳስሉ።",
+      "reason": {
+        "missingMaintainerRole": "በዚህ የGitLab ፕሮጀክት ላይ የMaintainer ሚና ወይም ከዚያ በላይ ያለው ሚና ያስፈልግዎታል።",
+        "accessTokensNotAllowed": "ይህ ፕሮጀክት ወይም ቡድኑ የፕሮጀክት መዳረሻ ቶከኖችን አይፈቅድም።",
+        "projectNotFound": "ፕሮጀክቱ ሊገኝ አልቻለም፣ ወይም የፕሮጀክት መዳረሻ ቶከኖች ለእሱ ተሰናክለዋል።",
+        "tokenCreationRejected": "GitLab ለዚህ ፕሮጀክት የፕሮጀክት መዳረሻ ቶከን መፍጠርን ውድቅ አድርጓል።",
+        "serverError": "GitLab ይህን ፕሮጀክት በማዋቀር ላይ የአገልጋይ ስህተት (HTTP {{status}}) መልሷል።"
+      },
+      "title_other": "የኮድ ገምጋሚን በማንቃት ጊዜ {{count}} ማከማቻዎች ተሰናክለዋል",
+      "description_one": "ኮድ ገምጋሚ ለሌሎች ለመረጧቸው ማከማቻዎችዎ ነቅቷል። ከዚህ በታች ያለው ማከማቻ ሊዋቀር አልቻለም እና ከምርጫዎ ተወግዷል፦",
+      "description_other": "ኮድ ገምጋሚ ለሌሎች ለመረጧቸው ማከማቻዎችዎ ነቅቷል። ከዚህ በታች ያሉት ማከማቻዎች ሊዋቀሩ አልቻሉም እና ከምርጫዎ ተወግደዋል፦",
+      "toast_other": "ኮድ ገምጋሚ ከ{{count}} የተዘለሉ ማከማቻዎች ጋር ነቅቷል",
+      "recovery_one": "በGitLab ውስጥ የመዳረሻ ወይም የፕሮጀክት ቅንብሮችን ያስተካክሉ፣ ከዚያ እንደገና ይምረጡት እና ያስቀምጡ።",
+      "recovery_other": "በGitLab ውስጥ የመዳረሻ ወይም የፕሮጀክት ቅንብሮችን ያስተካክሉ፣ ከዚያ እንደገና ይምሯቸው እና ያስቀምጡ።",
+      "title_one": "የኮድ ገምጋሚን በማንቃት ጊዜ {{count}} ማከማቻ ተዘግቷል",
+      "toast_one": "የኮድ ገምጋሚ ከ{{count}} የተዘለለ ማከማቻ ጋር ተነቅቷል"
     }
   },
   "securityAgent": {

@@ -116,6 +116,10 @@ type RouterOutputs = inferRouterOutputs<MobileRouter>;
 type PersonalReviewConfig = RouterOutputs['personalReviewAgent']['getReviewConfig'];
 type OrgReviewConfig = RouterOutputs['organizations']['reviewAgent']['getReviewConfig'];
 
+export type SkippedGitLabRepository = NonNullable<
+  RouterOutputs['personalReviewAgent']['toggleReviewAgent']['skippedRepositories']
+>[number];
+
 // The two getReviewConfig outputs differ only in their id-carrying fields:
 // personal GitHub/GitLab ids are numeric, while org Bitbucket ids are UUID
 // strings. Every other field is shared. The optimistic cache writes keep a

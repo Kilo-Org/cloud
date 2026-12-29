@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Bitbucket walqunnamtii cituu?",
       "disconnectMessage": "Kilo dhaabbata kanaaf PR Bitbucket sakatta'uu dhaaba. Yeroo barbaadde irra deebi'ii walqunnamsiisuu dandeessa.",
       "disconnectFailed": "Walqunnamtii Bitbucket cituun hin danda'amne. Irra deebi'ii yaali."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Webhook bulchiinsaa ofumaan hin haqamne; GitLab keessatti haqi ykn webhookoota irra deebi'ii walsimsiisi.",
+      "reason": {
+        "missingMaintainerRole": "Pirojektii GitLab kana irratti gahee Maintainer ykn isaa ol jiraachuu si barbaachisa.",
+        "accessTokensNotAllowed": "Pirojektiin kun ykn gareen isaa Mallattoota Seenaa Pirojektii hin hayyamu.",
+        "projectNotFound": "Pirojektiin hin argamne, ykn Mallattoonni Seenaa Pirojektii isaaf dhaabatanii jiru.",
+        "tokenCreationRejected": "GitLab pirojektii kanaaf Mallattoo Seenaa Pirojektii uumuu didde.",
+        "serverError": "GitLab pirojektii kana qopheessuu irratti dogoggora seervaraa (HTTP {{status}}) deebise."
+      },
+      "title_other": "Kuusaawwan koodii {{count}} Qorataa Koodii dandeessisuu irratti dhaamaniiru",
+      "description_one": "Qorataan Koodii kuusaawwan koodii filataman biroo kee irratti dandeessifameera. Kuusaan koodii armaan gadii qindaa'uu hin dandeenye, filannoo kee keessaa haqameera:",
+      "description_other": "Qorataan Koodii kuusaawwan koodii filataman biroo kee irratti dandeessifameera. Kuusaawwan koodii armaan gadii qindaa'uu hin dandeenye, filannoo kee keessaa haqamaniiru:",
+      "toast_other": "Qorataan Koodii kuusaawwan koodii darbaman {{count}} waliin dandeessifameera",
+      "recovery_one": "GitLab keessatti hayyama ykn qindaa'ina pirojektii sirreessi, achiis irra deebi'ii isa filachii olkaa'i.",
+      "recovery_other": "GitLab keessatti hayyama ykn qindaa'ina pirojektii sirreessi, achiis irra deebi'ii isaan filachii olkaa'i.",
+      "title_one": "Yeroo Qorataan Koodii dammaqu {{count}} kuusaan koodii dhaameera",
+      "toast_one": "Qorataan Koodii {{count}} kuusaa koodii irra darbameen damma'eera"
     }
   },
   "securityAgent": {

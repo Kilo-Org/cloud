@@ -1661,6 +1661,20 @@
       "disconnectTitle": "Bitbucket ချိတ်ဆက်မှုကို ဖြုတ်မလား?",
       "disconnectMessage": "Kilo သည် ဤအဖွဲ့အစည်းအတွက် Bitbucket pull request များကို စစ်ဆေးခြင်း ရပ်တန့်မည်။ မည်သည့်အချိန်မဆို ပြန်လည်ချိတ်ဆက်နိုင်သည်။",
       "disconnectFailed": "Bitbucket ချိတ်ဆက်မှုကို ဖြုတ်၍ မရပါ။ ထပ်ကြိုးစားပါ။"
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "စီမံထားသော webhook ကို အလိုအလျောက် ဖယ်ရှား၍ မရပါ။ GitLab တွင် ၎င်းကို ဖျက်ပါ သို့မဟုတ် webhook များကို ပြန်လည်ထပ်တူပြုပါ။",
+      "reason": {
+        "missingMaintainerRole": "ဤ GitLab ပရောဂျက်တွင် Maintainer အခန်းကဏ္ဍ သို့မဟုတ် ထိုထက်မြင့်သော အခန်းကဏ္ဍ လိုအပ်သည်။",
+        "accessTokensNotAllowed": "ဤပရောဂျက် သို့မဟုတ် ၎င်း၏အဖွဲ့သည် Project Access Token များကို ခွင့်မပြုပါ။",
+        "projectNotFound": "ပရောဂျက်ကို ရှာမတွေ့ပါ သို့မဟုတ် ၎င်းအတွက် Project Access Token များကို ပိတ်ထားသည်။",
+        "tokenCreationRejected": "GitLab သည် ဤပရောဂျက်အတွက် Project Access Token ဖန်တီးခြင်းကို ငြင်းပယ်ခဲ့သည်။",
+        "serverError": "ဤပရောဂျက်ကို ပြင်ဆင်နေစဉ် GitLab သည် ဆာဗာအမှား (HTTP {{status}}) ကို ပြန်ပေးခဲ့သည်။"
+      },
+      "title_other": "Code Reviewer ကို ဖွင့်စဉ် ကုဒ်သိုလှောင်ရာ {{count}} ခုကို ပိတ်ထားခဲ့သည်",
+      "description_other": "သင်ရွေးချယ်ထားသော အခြားကုဒ်သိုလှောင်ရာများအတွက် Code Reviewer ကို ဖွင့်ထားပါသည်။ အောက်ပါကုဒ်သိုလှောင်ရာများကို ဆက်တင်မလုပ်နိုင်ခဲ့သဖြင့် သင့်ရွေးချယ်မှုမှ ဖယ်ရှားလိုက်ပါသည်:",
+      "toast_other": "ကုဒ်သိုလှောင်ရာ {{count}} ခု ကျော်ထားပြီး Code Reviewer ကို ဖွင့်ထားပါသည်",
+      "recovery_other": "GitLab တွင် ဝင်ရောက်ခွင့် သို့မဟုတ် ပရောဂျက်ဆက်တင်များကို ပြင်ဆင်ပြီး ၎င်းတို့ကို ပြန်လည်ရွေးချယ်ကာ သိမ်းဆည်းပါ။"
     }
   },
   "securityAgent": {

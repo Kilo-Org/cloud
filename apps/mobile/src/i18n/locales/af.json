@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Bitbucket ontkoppel?",
       "disconnectMessage": "Kilo sal ophou om Bitbucket-trekkingsversoeke vir hierdie organisasie te hersien. Jy kan enige tyd weer koppel.",
       "disconnectFailed": "Bitbucket kon nie ontkoppel word nie. Probeer weer."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Die bestuurde webhook kon nie outomaties verwyder word nie; skrap dit in GitLab of sinchroniseer webhooks weer.",
+      "reason": {
+        "missingMaintainerRole": "Jy het die Maintainer-rol of hoër op hierdie GitLab-projek nodig.",
+        "accessTokensNotAllowed": "Hierdie projek of sy groep laat nie Projektoegangstokens toe nie.",
+        "projectNotFound": "Die projek kon nie gevind word nie, of Projektoegangstokens is daarvoor gedeaktiveer.",
+        "tokenCreationRejected": "GitLab het die skepping van 'n Projektoegangstoken vir hierdie projek verwerp.",
+        "serverError": "GitLab het 'n bedienerfout (HTTP {{status}}) teruggegee toe hierdie projek opgestel is."
+      },
+      "title_other": "{{count}} bewaarplekke is afgeskakel tydens die aktivering van Kodehersiener",
+      "description_one": "Kodehersiener is vir jou ander gekose bewaarplekke geaktiveer. Die bewaarplek hieronder kon nie opgestel word nie en is uit jou keuse verwyder:",
+      "description_other": "Kodehersiener is vir jou ander gekose bewaarplekke geaktiveer. Die bewaarplekke hieronder kon nie opgestel word nie en is uit jou keuse verwyder:",
+      "toast_other": "Kodehersiener geaktiveer met {{count}} oorgeslane bewaarplekke",
+      "recovery_one": "Herstel toegang of projekinstellings in GitLab, kies dit dan weer en stoor.",
+      "recovery_other": "Herstel toegang of projekinstellings in GitLab, kies hulle dan weer en stoor.",
+      "title_one": "{{count}} bewaarplek is afgeskakel tydens die aktivering van Kodehersiener",
+      "toast_one": "Kodehersiener geaktiveer met {{count}} bewaarplek oorgeslaan"
     }
   },
   "securityAgent": {

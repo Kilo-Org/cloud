@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Hampifandraisina ve i Bitbucket?",
       "disconnectMessage": "Hijanona tsy hamarina PR Bitbucket ho an'ity fikambanana ity ny Kilo. Afaka mampifandray indray ianao amin'ny fotoana rehetra.",
       "disconnectFailed": "Tsy afaka nanapaka ny fifandraisana Bitbucket. Andramo indray."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Tsy afaka nesorina ho azy ny webhook voatantana; fafao ao amin'ny GitLab izy na avereno ampifanarahana indray ny webhook.",
+      "reason": {
+        "missingMaintainerRole": "Mila anjara asa Maintainer na ambony ianao amin'ity tetikasa GitLab ity.",
+        "accessTokensNotAllowed": "Ity tetikasa ity na ny vondrony dia tsy mamela Token-n'ny fidirana amin'ny tetikasa.",
+        "projectNotFound": "Tsy hita ny tetikasa, na tsy alefa ho azy ny Token-n'ny fidirana amin'ny tetikasa.",
+        "tokenCreationRejected": "Nolavin'ny GitLab ny famoronana Token-n'ny fidirana amin'ny tetikasa ho an'ity tetikasa ity.",
+        "serverError": "Namerina hadisoan'ny mpizara (HTTP {{status}}) ny GitLab teo am-pametrahana ity tetikasa ity."
+      },
+      "title_other": "{{count}} tahirin-kaody no nofoanana fony nampandeha ny Mpandinika kaody",
+      "description_one": "Mandeha ny Mpandinika kaody ho an'ny tahirin-kaody hafa nofidianao. Tsy afaka namboarina ny tahirin-kaody etsy ambany ka nesorina tamin'ny fisafidiananao izy:",
+      "description_other": "Mandeha ny Mpandinika kaody ho an'ny tahirin-kaody hafa nofidianao. Tsy afaka namboarina ny tahirin-kaody etsy ambany ka nesorina tamin'ny fisafidiananao izy ireo:",
+      "toast_other": "Mandeha ny Mpandinika kaody ary nisy tahirin-kaody {{count}} tsy voarakitra",
+      "recovery_one": "Amboary ny alalana hidirana na ny fikiran'ny tetikasa ao amin'ny GitLab, dia fidio indray izy ary tehirizo.",
+      "recovery_other": "Amboary ny alalana hidirana na ny fikiran'ny tetikasa ao amin'ny GitLab, dia fidio indray izy ireo ary tehirizo.",
+      "title_one": "Nisy tahirin-kaody {{count}} no tsy niasa rehefa nampandeha ny Mpandinika kaody",
+      "toast_one": "Mandeha ny Mpandinika kaody ary nisy tahirin-kaody {{count}} nohafoina"
     }
   },
   "securityAgent": {

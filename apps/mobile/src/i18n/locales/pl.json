@@ -1135,6 +1135,32 @@
       "disconnectTitle": "Odłączyć Bitbucket?",
       "disconnectMessage": "Kilo przestanie przeglądać pull requesty w Bitbucket dla tej organizacji. Możesz połączyć ponownie w dowolnym momencie.",
       "disconnectFailed": "Nie udało się odłączyć Bitbucket. Spróbuj ponownie."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Nie udało się automatycznie usunąć zarządzanego webhooka; usuń go w serwisie GitLab lub ponownie zsynchronizuj webhooki.",
+      "reason": {
+        "missingMaintainerRole": "Wymagana jest rola Maintainer lub wyższa w tym projekcie GitLab.",
+        "accessTokensNotAllowed": "Ten projekt lub jego grupa nie zezwalają na tokeny dostępu do projektu.",
+        "projectNotFound": "Nie można znaleźć projektu lub tokeny dostępu do projektu są dla niego wyłączone.",
+        "tokenCreationRejected": "GitLab odrzucił utworzenie tokenu dostępu do projektu dla tego projektu.",
+        "serverError": "GitLab zwrócił błąd serwera (HTTP {{status}}) podczas konfigurowania tego projektu."
+      },
+      "title_few": "{{count}} repozytoria zostały wyłączone podczas włączania Code Reviewer",
+      "title_many": "{{count}} repozytoriów zostało wyłączonych podczas włączania Code Reviewer",
+      "title_other": "{{count}} repozytoriów zostało wyłączonych podczas włączania Code Reviewer",
+      "description_one": "Code Reviewer jest włączony dla pozostałych wybranych repozytoriów. Nie udało się skonfigurować poniższego repozytorium, więc zostało usunięte z Twojego wyboru:",
+      "description_few": "Code Reviewer jest włączony dla pozostałych wybranych repozytoriów. Nie udało się skonfigurować poniższych repozytoriów, więc zostały usunięte z Twojego wyboru:",
+      "description_many": "Code Reviewer jest włączony dla pozostałych wybranych repozytoriów. Nie udało się skonfigurować poniższych repozytoriów, więc zostały usunięte z Twojego wyboru:",
+      "description_other": "Code Reviewer jest włączony dla pozostałych wybranych repozytoriów. Nie udało się skonfigurować poniższych repozytoriów, więc zostały usunięte z Twojego wyboru:",
+      "toast_few": "Włączono Code Reviewer, pomijając {{count}} repozytoria",
+      "toast_many": "Włączono Code Reviewer, pomijając {{count}} repozytoriów",
+      "toast_other": "Włączono Code Reviewer, pomijając {{count}} repozytoriów",
+      "recovery_one": "Napraw dostęp lub ustawienia projektu w GitLab, a następnie zaznacz go ponownie i zapisz.",
+      "recovery_few": "Napraw dostęp lub ustawienia projektów w GitLab, a następnie zaznacz je ponownie i zapisz.",
+      "recovery_many": "Napraw dostęp lub ustawienia projektów w GitLab, a następnie zaznacz je ponownie i zapisz.",
+      "recovery_other": "Napraw dostęp lub ustawienia projektów w GitLab, a następnie zaznacz je ponownie i zapisz.",
+      "title_one": "{{count}} repozytorium było wyłączone podczas włączania recenzenta kodu",
+      "toast_one": "Włączono recenzenta kodu z pominięciem {{count}} repozytorium"
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Ma ka gooyaa Bitbucket?",
       "disconnectMessage": "Kilo waxay joojin doontaa dib-u-eegista codsiyada pull ee Bitbucket ee ururkan. Waad mar kale ku xiriiri kartaa wakhti kasta.",
       "disconnectFailed": "Lama ka gooyn karin Bitbucket. Mar kale isku day."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Webhook-ga la maamulo si otomaatig ah lama tirtiri karin; ka tirtir GitLab ama dib u habee webhooks-ka.",
+      "reason": {
+        "missingMaintainerRole": "Waxaad u baahan tahay doorka Maintainer ama ka sarreeya mashruuca GitLab-kan.",
+        "accessTokensNotAllowed": "Mashruucan ama kooxdiisu ma oggolaadaan Token-yada Gelitaanka Mashruuca.",
+        "projectNotFound": "Mashruuca lama heli karin, ama Token-yada Gelitaanka Mashruuca waa dansan yihiin isaga.",
+        "tokenCreationRejected": "GitLab waxay diiday in Token-ka Gelitaanka Mashruuca loo abuuro mashruucan.",
+        "serverError": "GitLab waxay soo celisay khalad server (HTTP {{status}}) markii mashruucan la habaynayay."
+      },
+      "title_other": "{{count}} kaydad ayaa la damiyay markii dib-u-eegaha koodhka la shaqaysiinayay",
+      "description_one": "Dib-u-eegaha koodhka waxaa lagu shaqaysiiyay kaydadkaaga kale ee la doortay. Kaydka hoose lama habayn karin oo waa laga saaray doorashadaada:",
+      "description_other": "Dib-u-eegaha koodhka waxaa lagu shaqaysiiyay kaydadkaaga kale ee la doortay. Kaydadka hoose lama habayn karin oo waa laga saaray doorashadaada:",
+      "toast_other": "Dib-u-eegaha koodhka waa la shaqaysiiyay iyadoo {{count}} kaydad la dhaafay",
+      "recovery_one": "Hagaaji gelitaanka ama dejinta mashruuca ee GitLab, ka dibna dib u dooro oo kaydi.",
+      "recovery_other": "Hagaaji gelitaanka ama dejinta mashruuca ee GitLab, ka dibna dib u dooro kaydadka oo kaydi.",
+      "title_one": "{{count}} kayd ayaa la damiyay markii dib-u-eegaha koodhka la shidayay",
+      "toast_one": "Dib-u-eegaha koodhka waa la shiday iyadoo {{count}} kayd la dhaafay"
     }
   },
   "securityAgent": {

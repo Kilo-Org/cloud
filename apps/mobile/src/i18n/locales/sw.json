@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Tenganisha Bitbucket?",
       "disconnectMessage": "Kilo itaacha kukagua maombi ya kuvuta ya Bitbucket kwa shirika hili. Unaweza kuunganisha tena wakati wowote.",
       "disconnectFailed": "Imeshindikana kutenganisha Bitbucket. Jaribu tena."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Webhook inayosimamiwa haikuweza kuondolewa kiotomatiki; ifute kwenye GitLab au usawazishe tena webhook.",
+      "reason": {
+        "missingMaintainerRole": "Unahitaji jukumu la Maintainer au la juu zaidi kwenye mradi huu wa GitLab.",
+        "accessTokensNotAllowed": "Mradi huu au kikundi chake hakiruhusu tokeni za ufikiaji wa mradi.",
+        "projectNotFound": "Mradi haukuweza kupatikana, au tokeni za ufikiaji wa mradi zimezimwa kwa ajili yake.",
+        "tokenCreationRejected": "GitLab ilikataa kuunda tokeni za ufikiaji wa mradi kwa mradi huu.",
+        "serverError": "GitLab ilirudisha hitilafu ya seva (HTTP {{status}}) wakati wa kusanidi mradi huu."
+      },
+      "title_other": "Hazina {{count}} zilizimwa wakati wa kuwasha Mkaguzi wa msimbo",
+      "description_one": "Mkaguzi wa msimbo umewashwa kwa hazina zako nyingine zilizochaguliwa. Hazina iliyo hapa chini haikuweza kusanidiwa na iliondolewa kwenye uteuzi wako:",
+      "description_other": "Mkaguzi wa msimbo umewashwa kwa hazina zako nyingine zilizochaguliwa. Hazina zilizo hapa chini hazikuweza kusanidiwa na ziliondolewa kwenye uteuzi wako:",
+      "toast_other": "Mkaguzi wa msimbo umewashwa na hazina {{count}} zilizorukwa",
+      "recovery_one": "Rekebisha ufikiaji au mipangilio ya mradi kwenye GitLab, kisha ichague tena na uhifadhi.",
+      "recovery_other": "Rekebisha ufikiaji au mipangilio ya mradi kwenye GitLab, kisha zichague tena na uhifadhi.",
+      "title_one": "Hazina {{count}} ilizimwa wakati wa kuwezesha Mkaguzi wa msimbo",
+      "toast_one": "Mkaguzi wa msimbo umewezeshwa na hazina {{count}} iliyorukwa"
     }
   },
   "securityAgent": {

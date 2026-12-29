@@ -1125,6 +1125,24 @@
       "disconnectTitle": "Bitbucket trennen?",
       "disconnectMessage": "Kilo wird keine Bitbucket-Pull-Requests mehr für diese Organisation prüfen. Du kannst die Verbindung jederzeit erneut herstellen.",
       "disconnectFailed": "Bitbucket konnte nicht getrennt werden. Versuche es erneut."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Der verwaltete Webhook konnte nicht automatisch entfernt werden; lösche ihn in GitLab oder synchronisiere die Webhooks erneut.",
+      "reason": {
+        "missingMaintainerRole": "Du benötigst die Maintainer-Rolle oder höher in diesem GitLab-Projekt.",
+        "accessTokensNotAllowed": "Dieses Projekt oder seine Gruppe erlaubt keine Projektzugriffstoken.",
+        "projectNotFound": "Das Projekt konnte nicht gefunden werden, oder Projektzugriffstoken sind dafür deaktiviert.",
+        "tokenCreationRejected": "GitLab hat die Erstellung von Projektzugriffstoken für dieses Projekt abgelehnt.",
+        "serverError": "GitLab hat bei der Einrichtung dieses Projekts einen Serverfehler zurückgegeben (HTTP {{status}})."
+      },
+      "title_other": "{{count}} Repositories wurden beim Aktivieren von Code Reviewer deaktiviert",
+      "description_one": "Code Reviewer ist für deine anderen ausgewählten Repositories aktiviert. Das folgende Repository konnte nicht eingerichtet werden und wurde aus deiner Auswahl entfernt:",
+      "description_other": "Code Reviewer ist für deine anderen ausgewählten Repositories aktiviert. Die folgenden Repositories konnten nicht eingerichtet werden und wurden aus deiner Auswahl entfernt:",
+      "toast_other": "Code Reviewer aktiviert mit {{count}} übersprungenen Repositories",
+      "recovery_one": "Korrigiere den Zugriff oder die Projekteinstellungen in GitLab, wähle es dann erneut aus und speichere.",
+      "recovery_other": "Korrigiere den Zugriff oder die Projekteinstellungen in GitLab, wähle sie dann erneut aus und speichere.",
+      "title_one": "{{count}} Repository wurde beim Aktivieren von Code Reviewer deaktiviert",
+      "toast_one": "Code Reviewer mit {{count}} übersprungenem Repository aktiviert"
     }
   },
   "securityAgent": {

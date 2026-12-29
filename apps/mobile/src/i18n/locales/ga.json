@@ -1780,6 +1780,36 @@
       "disconnectTitle": "An ndícheanglófar Bitbucket?",
       "disconnectMessage": "Stopfaidh Kilo athbhreithniú a dhéanamh ar PRanna Bitbucket don eagraíocht seo. Is féidir leat ceangal arís am ar bith.",
       "disconnectFailed": "Níorbh fhéidir Bitbucket a dhícheangal. Bain triail as arís."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Níorbh fhéidir an webhook bainistithe a bhaint go huathoibríoch; scrios i GitLab é nó déan na webhookanna a ath-shioncronú.",
+      "reason": {
+        "missingMaintainerRole": "Teastaíonn ról Cothaitheora nó ról níos airde uait ar an tionscadal GitLab seo.",
+        "accessTokensNotAllowed": "Ní cheadaíonn an tionscadal seo ná a ghrúpa Comharthaí Rochtana Tionscadail.",
+        "projectNotFound": "Níorbh fhéidir an tionscadal a aimsiú, nó tá Comharthaí Rochtana Tionscadail díchumasaithe ina leith.",
+        "tokenCreationRejected": "Chuir GitLab diúltú do chruthú Comhartha Rochtana Tionscadail don tionscadal seo.",
+        "serverError": "Thill GitLab earráid fhreastalaí (HTTP {{status}}) le linn an tionscadail seo a shocrú."
+      },
+      "title_two": "Múchadh {{count}} stór agus an tAthbhreithneoir cóid á chumasú",
+      "title_few": "Múchadh {{count}} stór agus an tAthbhreithneoir cóid á chumasú",
+      "title_many": "Múchadh {{count}} stór agus an tAthbhreithneoir cóid á chumasú",
+      "title_other": "Múchadh {{count}} stór agus an tAthbhreithneoir cóid á chumasú",
+      "description_one": "Tá an tAthbhreithneoir cóid cumasaithe do do stórtha roghnaithe eile. Níorbh fhéidir an stór thíos a chur ar bun agus baineadh é de do rogha:",
+      "description_two": "Tá an tAthbhreithneoir cóid cumasaithe do do stórtha roghnaithe eile. Níorbh fhéidir na stórtha thíos a chur ar bun agus baineadh iad de do rogha:",
+      "description_few": "Tá an tAthbhreithneoir cóid cumasaithe do do stórtha roghnaithe eile. Níorbh fhéidir na stórtha thíos a chur ar bun agus baineadh iad de do rogha:",
+      "description_many": "Tá an tAthbhreithneoir cóid cumasaithe do do stórtha roghnaithe eile. Níorbh fhéidir na stórtha thíos a chur ar bun agus baineadh iad de do rogha:",
+      "description_other": "Tá an tAthbhreithneoir cóid cumasaithe do do stórtha roghnaithe eile. Níorbh fhéidir na stórtha thíos a chur ar bun agus baineadh iad de do rogha:",
+      "toast_two": "Cumasaíodh an tAthbhreithneoir cóid le {{count}} stór scipeáilte",
+      "toast_few": "Cumasaíodh an tAthbhreithneoir cóid le {{count}} stór scipeáilte",
+      "toast_many": "Cumasaíodh an tAthbhreithneoir cóid le {{count}} stór scipeáilte",
+      "toast_other": "Cumasaíodh an tAthbhreithneoir cóid le {{count}} stór scipeáilte",
+      "recovery_one": "Ceartaigh rochtain nó socruithe tionscadail i GitLab, ansin roghnaigh é arís agus sábháil.",
+      "recovery_two": "Ceartaigh rochtain nó socruithe tionscadail i GitLab, ansin roghnaigh iad arís agus sábháil.",
+      "recovery_few": "Ceartaigh rochtain nó socruithe tionscadail i GitLab, ansin roghnaigh iad arís agus sábháil.",
+      "recovery_many": "Ceartaigh rochtain nó socruithe tionscadail i GitLab, ansin roghnaigh iad arís agus sábháil.",
+      "recovery_other": "Ceartaigh rochtain nó socruithe tionscadail i GitLab, ansin roghnaigh iad arís agus sábháil.",
+      "title_one": "Múchadh {{count}} stór le linn an tAthbhreithneoir cóid a chumasú",
+      "toast_one": "Cumasaíodh an tAthbhreithneoir cóid le {{count}} stór scipeáilte"
     }
   },
   "securityAgent": {

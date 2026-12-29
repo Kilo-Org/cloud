@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Momotu a Bitbucket?",
       "disconnectMessage": "Ka whakamutu a Kilo i te arotake i ngā tono kume Bitbucket mō tēnei rōpū. Ka taea e koe te hono anō i ngā wā katoa.",
       "disconnectFailed": "Kāore i taea te momotu i a Bitbucket. Whakamātau anō."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Kāore i taea te tango aunoa i te webhook whakahaere; mukua ki GitLab, whakahoungia anō rānei ngā webhook.",
+      "reason": {
+        "missingMaintainerRole": "Me whai koe i te tūnga Kaitiaki, i tētahi tūnga teitei ake rānei, i tēnei kaupapa GitLab.",
+        "accessTokensNotAllowed": "Kāore tēnei kaupapa, tōna rōpū rānei, e whakaae ki ngā Tohu Uru Kaupapa.",
+        "projectNotFound": "Kāore i kitea te kaupapa, kua whakakorengia rānei ngā Tohu Uru Kaupapa mōna.",
+        "tokenCreationRejected": "I whakahē a GitLab i te hanga Tohu Uru Kaupapa mō tēnei kaupapa.",
+        "serverError": "I whakahoki a GitLab i tētahi hapa tūmau (HTTP {{status}}) i te wā e whakarite ana i tēnei kaupapa."
+      },
+      "title_other": "I weto {{count}} ngā pūranga i te whakahohe i te Kaiarotake waehere",
+      "description_one": "Kua whakahohetia te Kaiarotake waehere mō ō pūranga kē atu kua kōwhiria. Kāore i taea te whakarite te pūranga i raro nei, ā, kua tangohia atu i tō kōwhiringa:",
+      "description_other": "Kua whakahohetia te Kaiarotake waehere mō ō pūranga kē atu kua kōwhiria. Kāore i taea te whakarite ngā pūranga i raro nei, ā, kua tangohia atu i tō kōwhiringa:",
+      "toast_other": "Kua whakahohetia te Kaiarotake waehere me {{count}} ngā pūranga i mahue",
+      "recovery_one": "Whakatikahia te uru, ngā tautuhinga kaupapa rānei i GitLab, kātahi ka kōwhiri anō i te pūranga, ka tiaki hoki.",
+      "recovery_other": "Whakatikahia te uru, ngā tautuhinga kaupapa rānei i GitLab, kātahi ka kōwhiri anō i ngā pūranga, ka tiaki hoki.",
+      "title_one": "{{count}} pūranga i wetohia i te wā e whakaahei ana i te Kaiarotake waehere",
+      "toast_one": "Kua whakaaheihia te Kaiarotake waehere me te {{count}} pūranga kua pekehia"
     }
   },
   "securityAgent": {

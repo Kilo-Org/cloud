@@ -1749,6 +1749,32 @@
       "disconnectTitle": "Odklopim Bitbucket?",
       "disconnectMessage": "Kilo bo prenehal pregledovati pull zahtevke Bitbucketa za to organizacijo. Znova ga lahko povežeš kadar koli.",
       "disconnectFailed": "Bitbucketa ni bilo mogoče odklopiti. Poskusi znova."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Upravljanega spletnega kavlja ni bilo mogoče samodejno odstraniti; izbriši ga v GitLabu ali znova sinhroniziraj spletne kavlje.",
+      "reason": {
+        "missingMaintainerRole": "Za ta projekt GitLab potrebuješ vlogo vzdrževalca ali višjo.",
+        "accessTokensNotAllowed": "Ta projekt ali njegova skupina ne dovoljuje žetonov za dostop do projekta.",
+        "projectNotFound": "Projekta ni bilo mogoče najti ali pa so žetoni za dostop do projekta zanj onemogočeni.",
+        "tokenCreationRejected": "GitLab je za ta projekt zavrnil ustvarjanje žetona za dostop do projekta.",
+        "serverError": "GitLab je med nastavljanjem tega projekta vrnil napako strežnika (HTTP {{status}})."
+      },
+      "title_two": "{{count}} skladišči sta bili izklopljeni med omogočanjem pregledovalca kode",
+      "title_few": "{{count}} skladišča so bila izklopljena med omogočanjem pregledovalca kode",
+      "title_other": "{{count}} skladišč je bilo izklopljenih med omogočanjem pregledovalca kode",
+      "description_one": "Pregledovalec kode je omogočen za tvoja druga izbrana skladišča. Spodnje skladišče ni bilo mogoče nastaviti in je bilo odstranjeno iz tvoje izbire:",
+      "description_two": "Pregledovalec kode je omogočen za tvoja druga izbrana skladišča. Spodnjih skladišč ni bilo mogoče nastaviti in sta bili odstranjeni iz tvoje izbire:",
+      "description_few": "Pregledovalec kode je omogočen za tvoja druga izbrana skladišča. Spodnjih skladišč ni bilo mogoče nastaviti in so bila odstranjena iz tvoje izbire:",
+      "description_other": "Pregledovalec kode je omogočen za tvoja druga izbrana skladišča. Spodnjih skladišč ni bilo mogoče nastaviti in so bila odstranjena iz tvoje izbire:",
+      "toast_two": "Pregledovalec kode je omogočen z {{count}} izpuščenima skladiščema",
+      "toast_few": "Pregledovalec kode je omogočen s {{count}} izpuščenimi skladišči",
+      "toast_other": "Pregledovalec kode je omogočen z {{count}} izpuščenimi skladišči",
+      "recovery_one": "Popravi dostop ali nastavitve projekta v GitLabu, nato ga znova izberi in shrani.",
+      "recovery_two": "Popravi dostop ali nastavitve projekta v GitLabu, nato ju znova izberi in shrani.",
+      "recovery_few": "Popravi dostop ali nastavitve projekta v GitLabu, nato jih znova izberi in shrani.",
+      "recovery_other": "Popravi dostop ali nastavitve projekta v GitLabu, nato jih znova izberi in shrani.",
+      "title_one": "{{count}} skladišče je bilo izklopljeno med omogočanjem pregledovalca kode",
+      "toast_one": "Pregledovalec kode je omogočen z {{count}} preskočenim skladiščem"
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,24 @@
       "disconnectTitle": "A cire haɗin Bitbucket?",
       "disconnectMessage": "Kilo zai daina bitar PR na Bitbucket ga wannan ƙungiya. Kana iya sake haɗawa a kowane lokaci.",
       "disconnectFailed": "An kasa cire haɗin Bitbucket. Sake gwadawa."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Ba za a iya cire webhook ɗin da aka sarrafa ta atomatik ba; goge shi a GitLab ko sake daidaita webhooks.",
+      "reason": {
+        "missingMaintainerRole": "Kana buƙatar matsayin Mai Kula ko sama da haka a wannan aikin GitLab.",
+        "accessTokensNotAllowed": "Wannan aikin ko ƙungiyarsa ba sa ba da izinin Alamun Shiga na Aiki.",
+        "projectNotFound": "Ba a iya samun aikin, ko kuma an kashe Alamun Shiga na Aiki a gare shi.",
+        "tokenCreationRejected": "GitLab ya ƙi ƙirƙirar Alamun Shiga na Aiki don wannan aikin.",
+        "serverError": "GitLab ya dawo da kuskuren uwar garken (HTTP {{status}}) yayin da ake saita wannan aikin."
+      },
+      "title_other": "An kashe ma'ajiyoyi {{count}} yayin kunna Mai bitar lambar shiri",
+      "description_one": "An kunna Mai bitar lambar shiri don sauran ma'ajiyoyin da ka zaɓa. Ba a iya saita ma'ajiyar da ke ƙasa ba kuma an cire ta daga zaɓin ka:",
+      "description_other": "An kunna Mai bitar lambar shiri don sauran ma'ajiyoyin da ka zaɓa. Ba a iya saita ma'ajiyoyin da ke ƙasa ba kuma an cire su daga zaɓin ka:",
+      "toast_other": "An kunna Mai bitar lambar shiri tare da ma'ajiyoyi {{count}} da aka tsallake",
+      "recovery_one": "Gyara damar shiga ko saitunan aikin a GitLab, sannan ka sake zaɓi ta ka adana.",
+      "recovery_other": "Gyara damar shiga ko saitunan aikin a GitLab, sannan ka sake zaɓi su ka adana.",
+      "title_one": "An kashe ma'ajiya {{count}} yayin kunna Mai bitar lambar shiri",
+      "toast_one": "An kunna Mai bitar lambar shiri tare da ma'ajiya {{count}} da aka tsallake"
     }
   },
   "securityAgent": {

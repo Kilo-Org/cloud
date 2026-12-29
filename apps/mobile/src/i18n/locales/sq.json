@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Të shkëputet Bitbucket?",
       "disconnectMessage": "Kilo do të ndalojë shqyrtimin e kërkesave për tërheqje në Bitbucket për këtë organizatë. Mund të lidhesh përsëri në çdo kohë.",
       "disconnectFailed": "Nuk u shkëput Bitbucket. Provo përsëri."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Webhook-u i menaxhuar nuk mund të hiqej automatikisht; fshije atë në GitLab ose risinkronizo webhook-et.",
+      "reason": {
+        "missingMaintainerRole": "Të duhet roli Mirëmbajtës ose më i lartë në këtë projekt GitLab.",
+        "accessTokensNotAllowed": "Ky projekt ose grupi i tij nuk lejon Tokenat e Qasjes në Projekt.",
+        "projectNotFound": "Projekti nuk u gjet, ose Tokenat e Qasjes në Projekt janë të çaktivizuara për të.",
+        "tokenCreationRejected": "GitLab refuzoi krijimin e Tokenit të Qasjes në Projekt për këtë projekt.",
+        "serverError": "GitLab ktheu një gabim serveri (HTTP {{status}}) gjatë konfigurimit të këtij projekti."
+      },
+      "title_other": "{{count}} depo u çaktivizuan gjatë aktivizimit të Shqyrtuesit të kodit",
+      "description_one": "Shqyrtuesi i kodit është aktivizuar për depot e tjera të zgjedhura. Depoja më poshtë nuk mund të konfigurohej dhe u hoq nga përzgjedhja jote:",
+      "description_other": "Shqyrtuesi i kodit është aktivizuar për depot e tjera të zgjedhura. Depot më poshtë nuk mund të konfiguroheshin dhe u hoqën nga përzgjedhja jote:",
+      "toast_other": "Shqyrtuesi i kodit u aktivizua me {{count}} depo të anashkaluara",
+      "recovery_one": "Rregullo qasjen ose cilësimet e projektit në GitLab, pastaj zgjidhe përsëri dhe ruaj.",
+      "recovery_other": "Rregullo qasjen ose cilësimet e projektit në GitLab, pastaj zgjidhi ato përsëri dhe ruaj.",
+      "title_one": "{{count}} depo u çaktivizua gjatë aktivizimit të Shqyrtuesit të kodit",
+      "toast_one": "Shqyrtuesi i kodit u aktivizua me {{count}} depo të anashkaluar"
     }
   },
   "securityAgent": {

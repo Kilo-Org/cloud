@@ -1120,6 +1120,20 @@
       "disconnectTitle": "断开 Bitbucket？",
       "disconnectMessage": "Kilo 将停止为此组织审查 Bitbucket 拉取请求。你可以随时再次连接。",
       "disconnectFailed": "无法断开 Bitbucket。请重试。"
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "无法自动移除受管理的 Webhook；请在 GitLab 中将其删除，或重新同步 Webhook。",
+      "reason": {
+        "missingMaintainerRole": "你需要在此 GitLab 项目上拥有 Maintainer 角色或更高权限。",
+        "accessTokensNotAllowed": "此项目或其群组不允许使用项目访问令牌。",
+        "projectNotFound": "找不到该项目，或该项目已禁用项目访问令牌。",
+        "tokenCreationRejected": "GitLab 拒绝了为此项目创建项目访问令牌的请求。",
+        "serverError": "设置此项目时，GitLab 返回了服务器错误（HTTP {{status}}）。"
+      },
+      "title_other": "启用代码审查器时，有 {{count}} 个仓库被关闭",
+      "description_other": "已为你选择的其他仓库启用代码审查器。以下仓库无法完成设置，已从你的选择中移除：",
+      "toast_other": "代码审查器已启用，已跳过 {{count}} 个仓库",
+      "recovery_other": "请在 GitLab 中修复访问权限或项目设置，然后重新选择并保存。"
     }
   },
   "securityAgent": {

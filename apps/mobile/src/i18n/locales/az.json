@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Bitbucket ayırılsın?",
       "disconnectMessage": "Kilo bu təşkilat üçün Bitbucket PR-lərini yoxlamağı dayandıracaq. İstənilən vaxt yenidən qoşa bilərsiniz.",
       "disconnectFailed": "Bitbucket-u ayırmaq mümkün olmadı. Yenidən cəhd edin."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "İdarə olunan webhook avtomatik silinə bilmədi; onu GitLab-da sil və ya webhook-ları yenidən sinxronlaşdır.",
+      "reason": {
+        "missingMaintainerRole": "Bu GitLab layihəsində sənə Maintainer rolu və ya daha yüksək rol lazımdır.",
+        "accessTokensNotAllowed": "Bu layihə və ya onun qrupu Layihə Giriş Tokenlərinə icazə vermir.",
+        "projectNotFound": "Layihə tapılmadı və ya onun üçün Layihə Giriş Tokenləri söndürülüb.",
+        "tokenCreationRejected": "GitLab bu layihə üçün Layihə Giriş Tokeni yaradılmasını rədd etdi.",
+        "serverError": "GitLab bu layihəni qurarkən server xətası qaytardı (HTTP {{status}})."
+      },
+      "title_other": "Kod yoxlayıcısı aktivləşdirilərkən {{count}} repozitoriya söndürüldü",
+      "description_one": "Kod yoxlayıcısı seçdiyin digər repozitoriyalar üçün aktivləşdirilib. Aşağıdakı repozitoriya quraşdırıla bilmədi və seçimindən çıxarıldı:",
+      "description_other": "Kod yoxlayıcısı seçdiyin digər repozitoriyalar üçün aktivləşdirilib. Aşağıdakı repozitoriyalar quraşdırıla bilmədi və seçimindən çıxarıldı:",
+      "toast_other": "Kod yoxlayıcısı {{count}} atlanmış repozitoriya ilə aktivləşdirildi",
+      "recovery_one": "GitLab-da girişi və ya layihə ayarlarını düzəlt, sonra onu yenidən seç və yadda saxla.",
+      "recovery_other": "GitLab-da girişi və ya layihə ayarlarını düzəlt, sonra onları yenidən seç və yadda saxla.",
+      "title_one": "Kod yoxlayıcısı aktivləşdirilərkən {{count}} repozitoriya söndürüldü",
+      "toast_one": "Kod yoxlayıcısı {{count}} atlanmış repozitoriya ilə aktivləşdirildi"
     }
   },
   "securityAgent": {

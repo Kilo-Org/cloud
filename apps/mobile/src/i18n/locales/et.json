@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Kas katkestada Bitbucketi ühendus?",
       "disconnectMessage": "Kilo lõpetab selle organisatsiooni Bitbucketi tõmbetaotluste ülevaatamise. Saad igal ajal uuesti ühendada.",
       "disconnectFailed": "Bitbucketi ühendust ei õnnestunud katkestada. Proovi uuesti."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Hallatavat veebihaaki ei õnnestunud automaatselt eemaldada; kustuta see GitLabis või sünkrooni veebihaagid uuesti.",
+      "reason": {
+        "missingMaintainerRole": "Sellel GitLabi projektil on vaja Hooldaja rolli või kõrgemat.",
+        "accessTokensNotAllowed": "See projekt või selle rühm ei luba projekti juurdepääsulubasid.",
+        "projectNotFound": "Projekti ei leitud või on selle projekti juurdepääsuload keelatud.",
+        "tokenCreationRejected": "GitLab keeldus selle projekti jaoks projekti juurdepääsuloa loomisest.",
+        "serverError": "GitLab tagastas selle projekti seadistamisel serveri vea (HTTP {{status}})."
+      },
+      "title_other": "{{count}} hoidlat lülitati Koodiülevaataja lubamisel välja",
+      "description_one": "Koodiülevaataja on lubatud sinu teistele valitud hoidlatele. Allolevat hoidlat ei õnnestunud seadistada ja see eemaldati sinu valikust:",
+      "description_other": "Koodiülevaataja on lubatud sinu teistele valitud hoidlatele. Allolevaid hoidlaid ei õnnestunud seadistada ja need eemaldati sinu valikust:",
+      "toast_other": "Koodiülevaataja lubatud, {{count}} hoidlat jäeti vahele",
+      "recovery_one": "Paranda juurdepääs või projekti seaded GitLabis, seejärel vali see uuesti ja salvesta.",
+      "recovery_other": "Paranda juurdepääs või projekti seaded GitLabis, seejärel vali need uuesti ja salvesta.",
+      "title_one": "{{count}} hoidla lülitati välja Koodiülevaataja lubamisel",
+      "toast_one": "Koodiülevaataja lubatud, vahele jäeti {{count}} hoidla"
     }
   },
   "securityAgent": {

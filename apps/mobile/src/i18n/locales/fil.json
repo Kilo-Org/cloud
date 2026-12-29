@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Idiskonekta ang Bitbucket?",
       "disconnectMessage": "Ititigil ng Kilo ang pagsusuri ng mga pull request sa Bitbucket para sa organisasyong ito. Maaari kang kumonekta muli anumang oras.",
       "disconnectFailed": "Hindi ma-idiskonekta ang Bitbucket. Subukan muli."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Hindi awtomatikong maalis ang managed webhook; tanggalin ito sa GitLab o i-sync muli ang mga webhook.",
+      "reason": {
+        "missingMaintainerRole": "Kailangan mo ng Maintainer role o mas mataas pa sa proyektong ito sa GitLab.",
+        "accessTokensNotAllowed": "Hindi pinapayagan ng proyektong ito o ng grupo nito ang mga Project Access Token.",
+        "projectNotFound": "Hindi mahanap ang proyekto, o hindi pinapagana ang mga Project Access Token para dito.",
+        "tokenCreationRejected": "Tinanggihan ng GitLab ang paglikha ng Project Access Token para sa proyektong ito.",
+        "serverError": "Nagbalik ang GitLab ng server error (HTTP {{status}}) habang isinasagawa ang pag-set up ng proyektong ito."
+      },
+      "title_other": "Na-off ang {{count}} mga repository habang pinapagana ang Tagasuri ng code",
+      "description_one": "Pinagana ang Tagasuri ng code para sa iba pang napili mong repository. Hindi na-set up ang repository sa ibaba at inalis ito mula sa iyong pinili:",
+      "description_other": "Pinagana ang Tagasuri ng code para sa iba pang napili mong repository. Hindi na-set up ang mga repository sa ibaba at inalis ang mga ito mula sa iyong pinili:",
+      "toast_other": "Pinagana ang Tagasuri ng code na may {{count}} mga repository na nilaktawan",
+      "recovery_one": "Ayusin ang access o mga setting ng proyekto sa GitLab, pagkatapos ay piliin muli ito at i-save.",
+      "recovery_other": "Ayusin ang access o mga setting ng proyekto sa GitLab, pagkatapos ay piliin muli ang mga ito at i-save.",
+      "title_one": "{{count}} repository ang na-off habang ine-enable ang Tagasuri ng code",
+      "toast_one": "Naka-enable ang Tagasuri ng code na may {{count}} repository na nilaktawan"
     }
   },
   "securityAgent": {

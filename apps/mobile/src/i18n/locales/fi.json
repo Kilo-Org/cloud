@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Katkaistaanko Bitbucket-yhteys?",
       "disconnectMessage": "Kilo lopettaa Bitbucket-pull-pyyntöjen katselmoinnin tälle organisaatiolle. Voit yhdistää uudelleen milloin tahansa.",
       "disconnectFailed": "Bitbucket-yhteyttä ei voitu katkaista. Yritä uudelleen."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Hallinnoitua webhookia ei voitu poistaa automaattisesti; poista se GitLabissa tai synkronoi webhookit uudelleen.",
+      "reason": {
+        "missingMaintainerRole": "Tarvitset Maintainer-roolin tai korkeamman roolin tässä GitLab-projektissa.",
+        "accessTokensNotAllowed": "Tämä projekti tai sen ryhmä ei salli projektin käyttöoikeustunnuksia.",
+        "projectNotFound": "Projektia ei löytynyt, tai sen projektin käyttöoikeustunnukset on poistettu käytöstä.",
+        "tokenCreationRejected": "GitLab hylkäsi projektin käyttöoikeustunnuksen luonnin tälle projektille.",
+        "serverError": "GitLab palautti palvelinvirheen (HTTP {{status}}) tätä projektia määritettäessä."
+      },
+      "title_other": "{{count}} koodivarastoa poistettiin käytöstä, kun koodikatselmoija otettiin käyttöön",
+      "description_one": "Koodikatselmoija on otettu käyttöön muissa valituissa koodivarastoissasi. Alla olevaa koodivarastoa ei voitu määrittää, ja se poistettiin valinnastasi:",
+      "description_other": "Koodikatselmoija on otettu käyttöön muissa valituissa koodivarastoissasi. Alla olevia koodivarastoja ei voitu määrittää, ja ne poistettiin valinnastasi:",
+      "toast_other": "Koodikatselmoija otettiin käyttöön ja {{count}} koodivarastoa ohitettiin",
+      "recovery_one": "Korjaa käyttöoikeudet tai projektiasetukset GitLabissa, valitse se sitten uudelleen ja tallenna.",
+      "recovery_other": "Korjaa käyttöoikeudet tai projektiasetukset GitLabissa, valitse ne sitten uudelleen ja tallenna.",
+      "title_one": "{{count}} koodivarasto poistettiin käytöstä koodikatselmoijan käyttöönoton yhteydessä",
+      "toast_one": "Koodikatselmoija otettiin käyttöön, mutta {{count}} koodivarasto ohitettiin"
     }
   },
   "securityAgent": {

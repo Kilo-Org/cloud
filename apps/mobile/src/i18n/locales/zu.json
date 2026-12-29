@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Qhawula i-Bitbucket?",
       "disconnectMessage": "I-Kilo izoyeka ukuhlola izicelo zokudonsa ze-Bitbucket zale nhlangano. Ungaxhuma futhi noma nini.",
       "disconnectFailed": "Akukwazekanga ukuqhawula i-Bitbucket. Zama futhi."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "I-webhook elawulwayo ayikwazanga ukususwa ngokuzenzakalelayo; yisuse ku-GitLab noma uphinde uvuselele ama-webhook.",
+      "reason": {
+        "missingMaintainerRole": "Udinga indima ye-Maintainer noma ephezulu kule phrojekthi ye-GitLab.",
+        "accessTokensNotAllowed": "Le phrojekthi noma iqembu layo alivumeli amathokheni okufinyelela ephrojekthi.",
+        "projectNotFound": "Iphrojekthi ayitholakalanga, noma amathokheni okufinyelela ephrojekthi anqunyiwe kuyo.",
+        "tokenCreationRejected": "I-GitLab inqabe ukudala ithokheni yokufinyelela kule phrojekthi.",
+        "serverError": "I-GitLab ibuyise iphutha leseva (HTTP {{status}}) ngenkathi ihlela le phrojekthi."
+      },
+      "title_other": "Izinqolobane zekhodi ezingu-{{count}} zavalwa ngenkathi kuvulwa uMhloli wekhodi",
+      "description_one": "UMhloli wekhodi uvuliwe kwezinye izinqolobane zekhodi ozikhethile. Isinqolobane sekhodi esingezansi asikwazanga ukuhlelwa futhi sisuswe ekukhetheni kwakho:",
+      "description_other": "UMhloli wekhodi uvuliwe kwezinye izinqolobane zekhodi ozikhethile. Izinqolobane zekhodi ezingezansi azikwazanga ukuhlelwa futhi zisuswe ekukhetheni kwakho:",
+      "toast_other": "UMhloli wekhodi uvuliwe nezinqolobane zekhodi ezingu-{{count}} ezidlulisiwe",
+      "recovery_one": "Lungisa ukufinyelela noma izilungiselelo zephrojekthi ku-GitLab, bese uyikhetha futhi ugcine.",
+      "recovery_other": "Lungisa ukufinyelela noma izilungiselelo zephrojekthi ku-GitLab, bese uzikhetha futhi ugcine.",
+      "title_one": "{{count}} inqolobane yekhodi yavalwa ngenkathi kuvulwa uMhloli Wekhodi",
+      "toast_one": "Umhloli Wekhodi uvuliwe nenqolobane yekhodi eyi-{{count}} eyeqiwe"
     }
   },
   "securityAgent": {

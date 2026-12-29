@@ -1145,6 +1145,40 @@
       "disconnectTitle": "قطع اتصال Bitbucket؟",
       "disconnectMessage": "سيتوقف Kilo عن مراجعة طلبات السحب في Bitbucket لهذه المؤسسة. يمكنك إعادة الاتصال في أي وقت.",
       "disconnectFailed": "تعذر قطع اتصال Bitbucket. حاول مرة أخرى."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "تعذّرت إزالة ويب هوك المُدار تلقائيًا؛ احذفه في GitLab أو أعد مزامنة ويب هوك.",
+      "reason": {
+        "missingMaintainerRole": "تحتاج إلى دور Maintainer أو دور أعلى في مشروع GitLab هذا.",
+        "accessTokensNotAllowed": "هذا المشروع أو مجموعته لا يسمح برموز وصول المشروع.",
+        "projectNotFound": "تعذّر العثور على المشروع، أو أن رموز وصول المشروع معطّلة له.",
+        "tokenCreationRejected": "رفض GitLab إنشاء رمز وصول المشروع لهذا المشروع.",
+        "serverError": "أعاد GitLab خطأ في الخادم (HTTP {{status}}) أثناء إعداد هذا المشروع."
+      },
+      "title_zero": "تم إيقاف تشغيل {{count}} من المستودعات أثناء تفعيل Code Reviewer",
+      "title_two": "تم إيقاف تشغيل {{count}} من المستودعات أثناء تفعيل Code Reviewer",
+      "title_few": "تم إيقاف تشغيل {{count}} من المستودعات أثناء تفعيل Code Reviewer",
+      "title_many": "تم إيقاف تشغيل {{count}} من المستودعات أثناء تفعيل Code Reviewer",
+      "title_other": "تم إيقاف تشغيل {{count}} من المستودعات أثناء تفعيل Code Reviewer",
+      "description_zero": "تم تفعيل Code Reviewer للمستودعات الأخرى التي حددتها. تعذّر إعداد المستودعات أدناه وتمت إزالتها من اختيارك:",
+      "description_one": "تم تفعيل Code Reviewer للمستودعات الأخرى التي حددتها. تعذّر إعداد المستودع أدناه وتمت إزالته من اختيارك:",
+      "description_two": "تم تفعيل Code Reviewer للمستودعات الأخرى التي حددتها. تعذّر إعداد المستودعات أدناه وتمت إزالتها من اختيارك:",
+      "description_few": "تم تفعيل Code Reviewer للمستودعات الأخرى التي حددتها. تعذّر إعداد المستودعات أدناه وتمت إزالتها من اختيارك:",
+      "description_many": "تم تفعيل Code Reviewer للمستودعات الأخرى التي حددتها. تعذّر إعداد المستودعات أدناه وتمت إزالتها من اختيارك:",
+      "description_other": "تم تفعيل Code Reviewer للمستودعات الأخرى التي حددتها. تعذّر إعداد المستودعات أدناه وتمت إزالتها من اختيارك:",
+      "toast_zero": "تم تفعيل Code Reviewer مع تخطي {{count}} من المستودعات",
+      "toast_two": "تم تفعيل Code Reviewer مع تخطي {{count}} من المستودعات",
+      "toast_few": "تم تفعيل Code Reviewer مع تخطي {{count}} من المستودعات",
+      "toast_many": "تم تفعيل Code Reviewer مع تخطي {{count}} من المستودعات",
+      "toast_other": "تم تفعيل Code Reviewer مع تخطي {{count}} من المستودعات",
+      "recovery_zero": "أصلح صلاحيات الوصول أو إعدادات المشروع في GitLab، ثم أعد تحديدها واحفظ.",
+      "recovery_one": "أصلح صلاحيات الوصول أو إعدادات المشروع في GitLab، ثم أعد تحديده واحفظ.",
+      "recovery_two": "أصلح صلاحيات الوصول أو إعدادات المشروع في GitLab، ثم أعد تحديدها واحفظ.",
+      "recovery_few": "أصلح صلاحيات الوصول أو إعدادات المشروع في GitLab، ثم أعد تحديدها واحفظ.",
+      "recovery_many": "أصلح صلاحيات الوصول أو إعدادات المشروع في GitLab، ثم أعد تحديدها واحفظ.",
+      "recovery_other": "أصلح صلاحيات الوصول أو إعدادات المشروع في GitLab، ثم أعد تحديدها واحفظ.",
+      "title_one": "تم إيقاف {{count}} من المستودعات أثناء تفعيل مراجع الكود",
+      "toast_one": "تم تفعيل مراجع الكود مع تخطي {{count}} من المستودعات"
     }
   },
   "securityAgent": {

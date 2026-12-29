@@ -1749,6 +1749,32 @@
       "disconnectTitle": "Odpojit Bitbucket?",
       "disconnectMessage": "Kilo přestane pro tuto organizaci kontrolovat pull requesty v Bitbucketu. Kdykoli se můžete znovu připojit.",
       "disconnectFailed": "Bitbucket se nepodařilo odpojit. Zkuste to znovu."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Spravovaný webhook se nepodařilo automaticky odstranit; odstraňte ho v GitLabu nebo znovu synchronizujte webhooky.",
+      "reason": {
+        "missingMaintainerRole": "V tomto projektu GitLab potřebujete roli Správce nebo vyšší.",
+        "accessTokensNotAllowed": "Tento projekt ani jeho skupina nepovolují přístupové tokeny projektu.",
+        "projectNotFound": "Projekt nebyl nalezen nebo jsou pro něj zakázány přístupové tokeny projektu.",
+        "tokenCreationRejected": "GitLab odmítl pro tento projekt vytvořit přístupový token projektu.",
+        "serverError": "GitLab vrátil chybu serveru (HTTP {{status}}) při nastavování tohoto projektu."
+      },
+      "title_few": "Při zapínání kontroly kódu byly vypnuty {{count}} repozitáře",
+      "title_many": "Při zapínání kontroly kódu bylo vypnuto {{count}} repozitářů",
+      "title_other": "Při zapínání kontroly kódu bylo vypnuto {{count}} repozitářů",
+      "description_one": "Kontrola kódu je zapnutá pro vaše ostatní vybrané repozitáře. Níže uvedený repozitář se nepodařilo nastavit a byl odebrán z vašeho výběru:",
+      "description_few": "Kontrola kódu je zapnutá pro vaše ostatní vybrané repozitáře. Níže uvedené repozitáře se nepodařilo nastavit a byly odebrány z vašeho výběru:",
+      "description_many": "Kontrola kódu je zapnutá pro vaše ostatní vybrané repozitáře. Níže uvedené repozitáře se nepodařilo nastavit a byly odebrány z vašeho výběru:",
+      "description_other": "Kontrola kódu je zapnutá pro vaše ostatní vybrané repozitáře. Níže uvedené repozitáře se nepodařilo nastavit a byly odebrány z vašeho výběru:",
+      "toast_few": "Kontrola kódu byla zapnuta s {{count}} vynechanými repozitáři",
+      "toast_many": "Kontrola kódu byla zapnuta s {{count}} vynechanými repozitáři",
+      "toast_other": "Kontrola kódu byla zapnuta s {{count}} vynechanými repozitáři",
+      "recovery_one": "Opravte přístup nebo nastavení projektu na GitLabu, poté jej znovu vyberte a uložte.",
+      "recovery_few": "Opravte přístup nebo nastavení projektu na GitLabu, poté je znovu vyberte a uložte.",
+      "recovery_many": "Opravte přístup nebo nastavení projektu na GitLabu, poté je znovu vyberte a uložte.",
+      "recovery_other": "Opravte přístup nebo nastavení projektu na GitLabu, poté je znovu vyberte a uložte.",
+      "title_one": "{{count}} repozitář byl vypnut při zapínání kontroly kódu",
+      "toast_one": "Kontrola kódu zapnuta s {{count}} přeskočeným repozitářem"
     }
   },
   "securityAgent": {

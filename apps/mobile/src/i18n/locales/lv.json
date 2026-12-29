@@ -1718,6 +1718,28 @@
       "disconnectTitle": "Atvienot Bitbucket?",
       "disconnectMessage": "Kilo pārtrauks pārskatīt šīs organizācijas Bitbucket pull pieprasījumus. Tu vari atkal izveidot savienojumu jebkurā laikā.",
       "disconnectFailed": "Neizdevās atvienot Bitbucket. Mēģini vēlreiz."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Pārvaldīto tīmekļa āķi neizdevās automātiski noņemt; dzēs to GitLab vai atkārtoti sinhronizē tīmekļa āķus.",
+      "reason": {
+        "missingMaintainerRole": "Šajā GitLab projektā tev ir jāpiešķir uzturētāja loma vai augstāka.",
+        "accessTokensNotAllowed": "Šis projekts vai tā grupa neļauj izmantot projekta piekļuves pilnvaras.",
+        "projectNotFound": "Projekts netika atrasts vai tam ir atslēgtas projekta piekļuves pilnvaras.",
+        "tokenCreationRejected": "GitLab noraidīja projekta piekļuves pilnvaras izveidi šim projektam.",
+        "serverError": "GitLab atgrieza servera kļūdu (HTTP {{status}}), iestatot šo projektu."
+      },
+      "title_zero": "Iespējojot koda pārskatītāju, tika izslēgti {{count}} repozitoriji",
+      "title_other": "Iespējojot koda pārskatītāju, tika izslēgti {{count}} repozitoriji",
+      "description_zero": "Koda pārskatītājs ir iespējots taviem pārējiem atlasītajiem repozitorijiem. Tālāk norādītos repozitorijus neizdevās iestatīt, un tie tika noņemti no tava atlases:",
+      "description_one": "Koda pārskatītājs ir iespējots taviem pārējiem atlasītajiem repozitorijiem. Tālāk norādīto repozitoriju neizdevās iestatīt, un tas tika noņemts no tava atlases:",
+      "description_other": "Koda pārskatītājs ir iespējots taviem pārējiem atlasītajiem repozitorijiem. Tālāk norādītos repozitorijus neizdevās iestatīt, un tie tika noņemti no tava atlases:",
+      "toast_zero": "Koda pārskatītājs iespējots ar {{count}} izlaistiem repozitorijiem",
+      "toast_other": "Koda pārskatītājs iespējots ar {{count}} izlaistiem repozitorijiem",
+      "recovery_zero": "Izlabojiet piekļuves vai projekta iestatījumus pakalpojumā GitLab, pēc tam atlasiet tos vēlreiz un saglabājiet.",
+      "recovery_one": "Izlabojiet piekļuves vai projekta iestatījumus pakalpojumā GitLab, pēc tam atlasiet to vēlreiz un saglabājiet.",
+      "recovery_other": "Izlabojiet piekļuves vai projekta iestatījumus pakalpojumā GitLab, pēc tam atlasiet tos vēlreiz un saglabājiet.",
+      "title_one": "{{count}} repozitorijs tika izslēgts, iespējojot koda pārskatītāju",
+      "toast_one": "Koda pārskatītājs iespējots, izlaižot {{count}} repozitoriju"
     }
   },
   "securityAgent": {

@@ -1662,6 +1662,20 @@
       "disconnectTitle": "Ṣé kí a ya Bitbucket kúrò?",
       "disconnectMessage": "Kilo yóò dá àtúnyẹ̀wò àwọn PR Bitbucket dúró fún ẹgbẹ́ yìí. O lè tún un so nígbàkigbà.",
       "disconnectFailed": "A kò lè ya Bitbucket kúrò. Tún gbìyànjú."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "A kò lè yọ webhook tí a ń ṣàkóso kúrò lọ́nà aládàáṣiṣẹ́; pa á rẹ́ nínú GitLab tàbí tún àwọn webhook ṣe àmúṣiṣẹ́pọ̀.",
+      "reason": {
+        "missingMaintainerRole": "O nílò ipò Maintainer tàbí ipò tó ga jù lórí iṣẹ́ GitLab yìí.",
+        "accessTokensNotAllowed": "Iṣẹ́ yìí tàbí ẹgbẹ́ rẹ̀ kò fàyè gba àwọn Tọ́kẹ̀nì Ìwọlé Iṣẹ́.",
+        "projectNotFound": "A kò rí iṣẹ́ náà, tàbí àwọn Tọ́kẹ̀nì Ìwọlé Iṣẹ́ rẹ̀ ti wà ní pípa.",
+        "tokenCreationRejected": "GitLab kọ ìdá Tọ́kẹ̀nì Ìwọlé Iṣẹ́ fún iṣẹ́ yìí.",
+        "serverError": "GitLab dá àṣìṣe sáfà padà (HTTP {{status}}) nígbà tí a ń ṣètò iṣẹ́ yìí."
+      },
+      "title_other": "Àwọn ibi ìpamọ́ {{count}} ti wà ní pípa nígbà tí a ń mú Olùṣàyẹ̀wò kóòdù ṣiṣẹ́",
+      "description_other": "Olùṣàyẹ̀wò kóòdù ti ṣiṣẹ́ fún àwọn ibi ìpamọ́ rẹ tó yàn yòókù. A kò lè ṣètò àwọn ibi ìpamọ́ tó wà nísàlẹ̀, a sì ti yọ wọ́n kúrò nínú yíyàn rẹ:",
+      "toast_other": "A ti mú Olùṣàyẹ̀wò kóòdù ṣiṣẹ́ pẹ̀lú àwọn ibi ìpamọ́ {{count}} tí a yọ kúrò",
+      "recovery_other": "Ṣàtúnṣe àṣẹ ìwọlé tàbí àwọn ètò iṣẹ́ nínú GitLab, lẹ́yìn náà tún wọn yàn, kí o sì fi pamọ́."
     }
   },
   "securityAgent": {

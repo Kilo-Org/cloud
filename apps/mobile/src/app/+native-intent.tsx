@@ -400,6 +400,13 @@ export function redirectSystemPath({
     if (codeReviewerAutoResolveFixture) {
       return `/(auth)/code-reviewer-auto-resolve-fixture?state=${codeReviewerAutoResolveFixture[1]}`;
     }
+    // Dev-only Code Reviewer skipped-repository notice states
+    // (`kiloapp:///dev/code-reviewer-skipped-repos-fixture/<state>`).
+    const codeReviewerSkippedReposFixture =
+      /(?:^|\/)dev\/code-reviewer-skipped-repos-fixture\/([^/?#]+)\/?$/.exec(path);
+    if (codeReviewerSkippedReposFixture) {
+      return `/(auth)/code-reviewer-skipped-repos-fixture?state=${codeReviewerSkippedReposFixture[1]}`;
+    }
     // Dev-only Code Reviewer excluded base branches states
     // (`kiloapp:///dev/code-reviewer-excluded-branches-fixture/<state>`).
     const codeReviewerExcludedBranchesFixture =

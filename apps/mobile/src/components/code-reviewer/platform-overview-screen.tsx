@@ -8,6 +8,7 @@ import Animated, { FadeIn, LinearTransition } from 'react-native-reanimated';
 import { openModelPicker } from '@/components/agents/model-selector';
 import { ActionRequiredBanner } from '@/components/code-reviewer/action-required-banner';
 import { BitbucketOverview } from '@/components/code-reviewer/bitbucket-overview';
+import { GitLabSkippedRepositoriesNotice } from '@/components/code-reviewer/gitlab-skipped-repositories-notice';
 import {
   buildOverviewRows,
   resolveRowOnPress,
@@ -36,6 +37,7 @@ import { useQueryBodyState } from '@/lib/hooks/use-query-body-state';
 import {
   classifyProviderState,
   useGitHubStatus,
+  useGitLabSkippedRepositories,
   useGitLabStatus,
   useGitLabWebhookWarning,
   useReviewConfig,
@@ -65,6 +67,7 @@ export function PlatformOverviewScreen({
   const permission = useReviewerPermission(scope);
   const canEdit = permission.status === 'ready' && permission.canEdit;
   const { hasWebhookSyncWarning } = useGitLabWebhookWarning(scope, platform);
+  const { skippedRepositories } = useGitLabSkippedRepositories(scope, platform);
   const { models, isLoading: modelsLoading } = useReviewerModels(scope);
   const councilEntryAvailable = useCouncilEntryAvailable(scope);
   const { reducedMotion } = useMotionPolicy();
@@ -180,6 +183,14 @@ export function PlatformOverviewScreen({
   // The classification owns the body state, so the rows are built from the
   // data it classified as present.
   const data = configBody.body.status === 'ready' ? config.data : undefined;
+  // Re-selecting a repository that was skipped means the user fixed it; drop
+  // its stale notice entry without any extra imperative sync state.
+  const visibleSkippedRepositories =
+    data?.repositorySelectionMode === 'selected'
+      ? skippedRepositories.filter(
+          repository => !data.selectedRepositoryIds.includes(repository.projectId)
+        )
+      : skippedRepositories;
   // Repositories must actually be in scope before automatic reviews can run
   // "blind" — 'all' mode always qualifies, 'selected' mode needs at least
   // one chosen repo. Only blocks turning the toggle ON; an already-enabled
@@ -242,6 +253,10 @@ export function PlatformOverviewScreen({
               entering={selectReducedMotionEntrance(reducedMotion, FadeIn.duration(200))}
               className="gap-6"
             >
+              {platform === 'gitlab' && visibleSkippedRepositories.length > 0 && (
+                <GitLabSkippedRepositoriesNotice skippedRepositories={visibleSkippedRepositories} />
+              )}
+
               {platform === 'gitlab' && hasWebhookSyncWarning && (
                 <View className="flex-row items-center justify-between rounded-xl bg-warn-tile-bg p-4">
                   <View className="flex-1 pe-3">

@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Aftengja Bitbucket?",
       "disconnectMessage": "Kilo hættir að yfirfara Bitbucket-sameiningarbeiðnir fyrir þessi samtök. Þú getur tengt aftur hvenær sem er.",
       "disconnectFailed": "Ekki tókst að aftengja Bitbucket. Reyndu aftur."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Ekki tókst að fjarlægja stýrðan vefkrók sjálfkrafa; eyddu honum í GitLab eða samstilltu vefkróka aftur.",
+      "reason": {
+        "missingMaintainerRole": "Þú þarft hlutverk viðhaldsaðila eða hærra á þessu GitLab-verkefni.",
+        "accessTokensNotAllowed": "Þetta verkefni eða hópur þess leyfir ekki aðgangsstafla verkefna.",
+        "projectNotFound": "Ekki tókst að finna verkefnið, eða aðgangsstaflar verkefna eru óvirkir fyrir það.",
+        "tokenCreationRejected": "GitLab hafnaði því að stofna aðgangsstafla verkefnis fyrir þetta verkefni.",
+        "serverError": "GitLab skilaði villu á þjóni (HTTP {{status}}) við uppsetningu þessa verkefnis."
+      },
+      "title_other": "Slökkt var á {{count}} geymslum við virkjun Kóðarýni",
+      "description_one": "Búið er að virkja Kóðarýni fyrir aðrar valdar geymslur þínar. Ekki tókst að setja upp geymsluna hér fyrir neðan og hún var fjarlægð úr valinu þínu:",
+      "description_other": "Búið er að virkja Kóðarýni fyrir aðrar valdar geymslur þínar. Ekki tókst að setja upp geymslurnar hér fyrir neðan og þær voru fjarlægðar úr valinu þínu:",
+      "toast_other": "Búið er að virkja Kóðarýni með {{count}} geymslum sem sleppt var",
+      "recovery_one": "Lagaðu aðgang eða verkefnastillingar í GitLab, veldu hana svo aftur og vistaðu.",
+      "recovery_other": "Lagaðu aðgang eða verkefnastillingar í GitLab, veldu þær svo aftur og vistaðu.",
+      "title_one": "Slökkt var á {{count}} geymslu við að kveikja á Kóðarýni",
+      "toast_one": "Kóðarýni kveikt og {{count}} geymslu var sleppt"
     }
   },
   "securityAgent": {

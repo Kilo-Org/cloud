@@ -1120,6 +1120,20 @@
       "disconnectTitle": "Bitbucketの接続を解除しますか？",
       "disconnectMessage": "Kiloはこの組織のBitbucketプルリクエストのレビューを停止します。いつでも再度接続できます。",
       "disconnectFailed": "Bitbucketの接続を解除できませんでした。もう一度お試しください。"
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "管理されたWebhookを自動で削除できませんでした。GitLabで削除するか、Webhookを再同期してください。",
+      "reason": {
+        "missingMaintainerRole": "このGitLabプロジェクトでメンテナー以上のロールが必要です。",
+        "accessTokensNotAllowed": "このプロジェクトまたはそのグループでは、プロジェクトアクセストークンが許可されていません。",
+        "projectNotFound": "プロジェクトが見つからないか、そのプロジェクトでプロジェクトアクセストークンが無効になっています。",
+        "tokenCreationRejected": "GitLabがこのプロジェクトでのプロジェクトアクセストークンの作成を拒否しました。",
+        "serverError": "このプロジェクトの設定中に、GitLabがサーバーエラー（HTTP {{status}}）を返しました。"
+      },
+      "title_other": "Code Reviewerの有効化中に{{count}}件のリポジトリがオフになりました",
+      "description_other": "選択した他のリポジトリではCode Reviewerが有効になっています。以下のリポジトリはセットアップできなかったため、選択から削除されました：",
+      "toast_other": "{{count}}件のリポジトリをスキップしてCode Reviewerを有効化しました",
+      "recovery_other": "GitLabでアクセス権またはプロジェクト設定を修正してから、もう一度選択して保存してください。"
     }
   },
   "securityAgent": {

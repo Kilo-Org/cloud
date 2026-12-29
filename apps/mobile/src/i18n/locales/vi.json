@@ -1125,6 +1125,24 @@
       "disconnectTitle": "Ngắt kết nối Bitbucket?",
       "disconnectMessage": "Kilo sẽ ngừng rà soát PR Bitbucket cho tổ chức này. Bạn có thể kết nối lại bất cứ lúc nào.",
       "disconnectFailed": "Không thể ngắt kết nối Bitbucket. Hãy thử lại."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Không thể tự động xóa webhook được quản lý; hãy xóa nó trong GitLab hoặc đồng bộ lại webhook.",
+      "reason": {
+        "missingMaintainerRole": "Bạn cần có vai trò Người duy trì hoặc cao hơn trên dự án GitLab này.",
+        "accessTokensNotAllowed": "Dự án này hoặc nhóm của dự án không cho phép mã truy cập dự án.",
+        "projectNotFound": "Không tìm thấy dự án, hoặc mã truy cập dự án đã bị tắt đối với dự án này.",
+        "tokenCreationRejected": "GitLab đã từ chối tạo mã truy cập dự án cho dự án này.",
+        "serverError": "GitLab đã trả về lỗi máy chủ (HTTP {{status}}) khi thiết lập dự án này."
+      },
+      "title_other": "Đã tắt {{count}} kho lưu trữ khi bật Người duyệt mã",
+      "description_other": "Người duyệt mã đã được bật cho các kho lưu trữ khác bạn đã chọn. Không thể thiết lập các kho lưu trữ bên dưới và chúng đã bị xóa khỏi lựa chọn của bạn:",
+      "toast_other": "Đã bật Người duyệt mã với {{count}} kho lưu trữ bị bỏ qua",
+      "recovery_other": "Hãy sửa quyền truy cập hoặc cài đặt dự án trong GitLab, rồi chọn lại chúng và lưu.",
+      "title_one": "Đã tắt {{count}} kho lưu trữ khi bật Người duyệt mã",
+      "description_one": "Người duyệt mã đã được bật cho các kho lưu trữ khác bạn đã chọn. Không thể thiết lập kho lưu trữ bên dưới và nó đã bị xóa khỏi lựa chọn của bạn:",
+      "toast_one": "Đã bật Người duyệt mã với {{count}} kho lưu trữ bị bỏ qua",
+      "recovery_one": "Hãy sửa quyền truy cập hoặc cài đặt dự án trong GitLab, rồi chọn lại nó và lưu."
     }
   },
   "securityAgent": {

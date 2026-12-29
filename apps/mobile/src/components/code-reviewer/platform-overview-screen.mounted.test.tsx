@@ -43,6 +43,7 @@ const platformError = vi.hoisted(() => ({
 const skeletonRenders = vi.hoisted(() => ({ count: 0 }));
 const centeredState = vi.hoisted(() => vi.fn());
 const scrollView = vi.hoisted(() => vi.fn());
+const rtlState = vi.hoisted(() => ({ isRTL: false }));
 
 const permission = vi.hoisted(() => ({
   status: 'ready',
@@ -51,6 +52,14 @@ const permission = vi.hoisted(() => ({
 }));
 
 const webhookWarning = vi.hoisted(() => ({ shown: false }));
+const skippedRepositories = vi.hoisted(() => ({
+  list: [] as {
+    projectId: number;
+    repoFullName: string;
+    reason: string;
+    webhookCleanupFailed?: boolean;
+  }[],
+}));
 const saveMutation = vi.hoisted(() => ({ isPending: false, mutate: vi.fn() }));
 
 const handoffUrl = vi.hoisted(() =>
@@ -98,6 +107,11 @@ vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'Activ
 vi.mock('react-native', () => ({
   Platform: { OS: 'ios' },
   useColorScheme: () => 'light',
+  I18nManager: {
+    get isRTL() {
+      return rtlState.isRTL;
+    },
+  },
   View: 'View',
   Switch: 'Switch',
   Pressable: 'Pressable',
@@ -189,6 +203,7 @@ vi.mock('@/components/ui/preference-row', () => ({
   },
 }));
 vi.mock('@/components/ui/icons', () => ({
+  AlertTriangle: 'AlertTriangle',
   Bot: 'Bot',
   CheckCheck: 'CheckCheck',
   Brain: 'Brain',
@@ -258,6 +273,7 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
       refetch: vi.fn(),
     };
   },
+  useGitLabSkippedRepositories: () => ({ skippedRepositories: skippedRepositories.list }),
   useGitLabWebhookWarning: () => ({ hasWebhookSyncWarning: webhookWarning.shown }),
   useReviewConfig: () => config,
   useReviewerPermission: () => permission,
@@ -265,7 +281,7 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
   useToggleReviewer: () => ({ isPending: false, mutate: vi.fn() }),
 }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
-  useThemeColors: () => ({ mutedForeground: '#666' }),
+  useThemeColors: () => ({ mutedForeground: '#666', warn: '#b45309' }),
   useMutedDisabledInk: () => '#999',
 }));
 vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
@@ -398,6 +414,7 @@ beforeEach(() => {
   permission.canEdit = true;
   permission.canManage = true;
   webhookWarning.shown = false;
+  skippedRepositories.list = [];
   saveMutation.isPending = false;
   saveMutation.mutate.mockClear();
   provider.status = 'connected';
@@ -855,6 +872,146 @@ describe('PlatformOverviewScreen Automatic reviews account line', () => {
     const renderer = await render('personal', 'gitlab');
 
     expect(accountLines(renderer)).toEqual([]);
+  });
+});
+
+describe('PlatformOverviewScreen GitLab skipped repositories', () => {
+  const SKIPPED: {
+    projectId: number;
+    repoFullName: string;
+    reason: string;
+    webhookCleanupFailed?: boolean;
+  }[] = [
+    {
+      projectId: 7,
+      repoFullName: 'acme/site',
+      reason: 'No access',
+    },
+    {
+      projectId: 11,
+      repoFullName: 'acme/api',
+      reason: 'Token missing',
+      webhookCleanupFailed: true,
+    },
+  ];
+
+  it('renders each skipped repository with its reason and cleanup note', async () => {
+    skippedRepositories.list = SKIPPED;
+    config.data = makeConfig({
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [],
+    });
+
+    const renderer = await render('org-1', 'gitlab');
+    const texts = collectText(renderer.toJSON());
+
+    expect(texts).toContain('2 repositories were turned off while enabling Code Reviewer');
+    expect(texts).toContain('acme/site');
+    expect(texts).toContain('No access');
+    expect(texts).toContain('acme/api');
+    expect(texts).toContain(
+      'Managed webhook could not be removed automatically; delete it in GitLab or re-sync webhooks.'
+    );
+    expect(texts).toContain(
+      'Fix access or project settings in GitLab, then select them again and save.'
+    );
+  });
+
+  it('localizes known server failure reasons instead of echoing the raw sentence', async () => {
+    skippedRepositories.list = [
+      {
+        projectId: 7,
+        repoFullName: 'acme/site',
+        reason: 'Missing Maintainer role or higher on this GitLab project.',
+      },
+      {
+        projectId: 11,
+        repoFullName: 'acme/api',
+        reason: 'GitLab returned a server error (HTTP 503) while setting up this project.',
+      },
+    ];
+    config.data = makeConfig({
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [],
+    });
+
+    const renderer = await render('org-1', 'gitlab');
+    const texts = collectText(renderer.toJSON());
+
+    expect(texts).toContain('You need the Maintainer role or higher on this GitLab project.');
+    expect(texts).toContain(
+      'GitLab returned a server error (HTTP 503) while setting up this project.'
+    );
+    expect(texts).not.toContain('Missing Maintainer role or higher on this GitLab project.');
+  });
+
+  it('aligns repository identifiers and reasons to the RTL start edge', async () => {
+    rtlState.isRTL = true;
+    try {
+      skippedRepositories.list = [
+        {
+          projectId: 7,
+          repoFullName: 'acme/site',
+          reason: 'Missing Maintainer role or higher on this GitLab project.',
+        },
+      ];
+      config.data = makeConfig({
+        repositorySelectionMode: 'selected',
+        selectedRepositoryIds: [],
+      });
+
+      const renderer = await render('org-1', 'gitlab');
+      const repoNode = textNode(renderer, 'acme/site');
+      const reasonNode = textNode(
+        renderer,
+        'You need the Maintainer role or higher on this GitLab project.'
+      );
+
+      expect(repoNode?.props.style).toMatchObject({
+        direction: 'ltr',
+        writingDirection: 'ltr',
+        textAlign: 'right',
+      });
+      expect(reasonNode?.props.direction).toBe('auto');
+      // No physical alignment: Android swaps `textAlign: 'right'` to the left
+      // edge under an RTL layout, so the paragraph's own direction aligns it.
+      expect(reasonNode?.props.style).not.toMatchObject({ textAlign: 'right' });
+      expect(reasonNode?.props.style).not.toMatchObject({ textAlign: 'left' });
+    } finally {
+      rtlState.isRTL = false;
+    }
+  });
+
+  it('hides a skipped repository that is selected again', async () => {
+    skippedRepositories.list = SKIPPED;
+    config.data = makeConfig({
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [7],
+    });
+
+    const renderer = await render('org-1', 'gitlab');
+    const texts = collectText(renderer.toJSON());
+
+    expect(texts).not.toContain('acme/site');
+    expect(texts).toContain('1 repository was turned off while enabling Code Reviewer');
+    expect(texts).toContain('acme/api');
+    expect(texts).toContain(
+      'Fix access or project settings in GitLab, then select it again and save.'
+    );
+  });
+
+  it('does not render the notice for GitHub', async () => {
+    skippedRepositories.list = SKIPPED;
+    config.data = makeConfig({
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [],
+    });
+
+    const renderer = await render('org-1', 'github');
+    const texts = collectText(renderer.toJSON());
+
+    expect(texts).not.toContain('acme/site');
+    expect(texts).not.toContain('2 repositories were turned off while enabling Code Reviewer');
   });
 });
 

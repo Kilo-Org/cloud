@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Dekonekte Bitbucket?",
       "disconnectMessage": "Kilo ap sispann revize demand pull Bitbucket pou òganizasyon sa a. Ou ka konekte ankò nenpòt lè.",
       "disconnectFailed": "Nou pa t ka dekonekte Bitbucket. Eseye ankò."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Nou pa t ka retire webhook jere a otomatikman; efase l nan GitLab oswa senkronize webhook yo ankò.",
+      "reason": {
+        "missingMaintainerRole": "Ou bezwen wòl Maintainer oswa pi wo sou pwojè GitLab sa a.",
+        "accessTokensNotAllowed": "Pwojè sa a oswa gwoup li a pa pèmèt Tokèn Aksè Pwojè yo.",
+        "projectNotFound": "Nou pa t ka jwenn pwojè a, oswa Tokèn Aksè Pwojè yo dezaktive pou li.",
+        "tokenCreationRejected": "GitLab te rejte kreyasyon Tokèn Aksè Pwojè a pou pwojè sa a.",
+        "serverError": "GitLab te retounen yon erè sèvè (HTTP {{status}}) pandan l t ap konfigire pwojè sa a."
+      },
+      "title_other": "{{count}} depo te etenn pandan w ap aktive Revizè kòd la",
+      "description_one": "Revizè kòd la aktive pou lòt depo ou chwazi yo. Depo ki anba a pa t ka konfigire epi yo retire l nan seleksyon ou an:",
+      "description_other": "Revizè kòd la aktive pou lòt depo ou chwazi yo. Depo ki anba yo pa t ka konfigire epi yo retire yo nan seleksyon ou an:",
+      "toast_other": "Revizè kòd la aktive ak {{count}} depo ki sote",
+      "recovery_one": "Ranje aksè oswa paramèt pwojè yo nan GitLab, epi chwazi l ankò epi anrejistre.",
+      "recovery_other": "Ranje aksè oswa paramèt pwojè yo nan GitLab, epi chwazi yo ankò epi anrejistre.",
+      "title_one": "Yo te etenn {{count}} depo pandan w ap aktive Revizè kòd la",
+      "toast_one": "Yo aktive Revizè kòd la ak {{count}} depo ki sote"
     }
   },
   "securityAgent": {

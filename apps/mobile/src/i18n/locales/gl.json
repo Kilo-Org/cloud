@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Desconectar Bitbucket?",
       "disconnectMessage": "Kilo deixará de revisar as solicitudes de extracción de Bitbucket para esta organización. Podes volver conectar en calquera momento.",
       "disconnectFailed": "Non se puido desconectar Bitbucket. Téntao de novo."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Non se puido eliminar automaticamente o webhook xestionado; elimínao en GitLab ou volve sincronizar os webhooks.",
+      "reason": {
+        "missingMaintainerRole": "Necesitas o rol de mantenedor ou superior neste proxecto de GitLab.",
+        "accessTokensNotAllowed": "Este proxecto ou o seu grupo non permiten tokens de acceso ao proxecto.",
+        "projectNotFound": "Non se puido atopar o proxecto ou os tokens de acceso ao proxecto están desactivados nel.",
+        "tokenCreationRejected": "GitLab rexeitou a creación dun token de acceso ao proxecto para este proxecto.",
+        "serverError": "GitLab devolveu un erro do servidor (HTTP {{status}}) ao configurar este proxecto."
+      },
+      "title_other": "Desactiváronse {{count}} repositorios ao activar o Revisor de código",
+      "description_one": "O Revisor de código está activado nos teus outros repositorios seleccionados. Non se puido configurar o repositorio de abaixo e quitouse da túa selección:",
+      "description_other": "O Revisor de código está activado nos teus outros repositorios seleccionados. Non se puideron configurar os repositorios de abaixo e quitaron da túa selección:",
+      "toast_other": "Revisor de código activado con {{count}} repositorios omitidos",
+      "recovery_one": "Corrixe o acceso ou a configuración do proxecto en GitLab, despois selecciónao de novo e garda.",
+      "recovery_other": "Corrixe o acceso ou a configuración do proxecto en GitLab, despois selecciónaos de novo e garda.",
+      "title_one": "Desactivouse {{count}} repositorio ao activar o Revisor de código",
+      "toast_one": "O Revisor de código activouse con {{count}} repositorio omitido"
     }
   },
   "securityAgent": {

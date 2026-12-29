@@ -1120,6 +1120,20 @@
       "disconnectTitle": "Bitbucket 연결을 해제하시겠습니까?",
       "disconnectMessage": "Kilo가 이 조직의 Bitbucket 풀 리퀘스트 리뷰를 중단합니다. 언제든지 다시 연결할 수 있습니다.",
       "disconnectFailed": "Bitbucket 연결을 해제하지 못했습니다. 다시 시도하세요."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "관리형 웹훅을 자동으로 제거하지 못했습니다. GitLab에서 삭제하거나 웹훅을 다시 동기화하세요.",
+      "reason": {
+        "missingMaintainerRole": "이 GitLab 프로젝트에서 유지 관리자 이상의 역할이 필요합니다.",
+        "accessTokensNotAllowed": "이 프로젝트 또는 해당 그룹은 프로젝트 액세스 토큰을 허용하지 않습니다.",
+        "projectNotFound": "프로젝트를 찾을 수 없거나 해당 프로젝트에서 프로젝트 액세스 토큰이 비활성화되어 있습니다.",
+        "tokenCreationRejected": "GitLab이 이 프로젝트의 프로젝트 액세스 토큰 생성을 거부했습니다.",
+        "serverError": "이 프로젝트를 설정하는 동안 GitLab에서 서버 오류(HTTP {{status}})가 반환되었습니다."
+      },
+      "title_other": "Code Reviewer를 활성화하는 동안 저장소 {{count}}개가 해제되었습니다",
+      "description_other": "다른 선택한 저장소에서는 Code Reviewer가 활성화되었습니다. 아래 저장소는 설정할 수 없어 선택 항목에서 제거되었습니다:",
+      "toast_other": "건너뛴 저장소 {{count}}개와 함께 Code Reviewer가 활성화되었습니다",
+      "recovery_other": "GitLab에서 접근 권한 또는 프로젝트 설정을 수정한 다음 다시 선택하고 저장하세요."
     }
   },
   "securityAgent": {

@@ -1096,6 +1096,28 @@
       "disconnectTitle": "Disconnettere Bitbucket?",
       "disconnectMessage": "Kilo smetterà di esaminare le pull request di Bitbucket per questa organizzazione. Puoi riconnettere in qualsiasi momento.",
       "disconnectFailed": "Impossibile disconnettere Bitbucket. Riprova."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Impossibile rimuovere automaticamente il webhook gestito; eliminalo in GitLab o risincronizza i webhook.",
+      "reason": {
+        "missingMaintainerRole": "Devi disporre del ruolo Maintainer o superiore in questo progetto GitLab.",
+        "accessTokensNotAllowed": "Questo progetto o il relativo gruppo non consentono i token di accesso al progetto.",
+        "projectNotFound": "Impossibile trovare il progetto oppure i token di accesso al progetto sono disabilitati per esso.",
+        "tokenCreationRejected": "GitLab ha rifiutato la creazione del token di accesso al progetto per questo progetto.",
+        "serverError": "GitLab ha restituito un errore del server (HTTP {{status}}) durante la configurazione di questo progetto."
+      },
+      "title_many": "{{count}} repository sono stati disattivati durante l'abilitazione di Code Reviewer",
+      "title_other": "{{count}} repository sono stati disattivati durante l'abilitazione di Code Reviewer",
+      "description_one": "Code Reviewer è abilitato per gli altri repository selezionati. Non è stato possibile configurare il repository seguente, che è stato rimosso dalla selezione:",
+      "description_many": "Code Reviewer è abilitato per gli altri repository selezionati. Non è stato possibile configurare i repository seguenti, che sono stati rimossi dalla selezione:",
+      "description_other": "Code Reviewer è abilitato per gli altri repository selezionati. Non è stato possibile configurare i repository seguenti, che sono stati rimossi dalla selezione:",
+      "toast_many": "Code Reviewer abilitato con {{count}} repository saltati",
+      "toast_other": "Code Reviewer abilitato con {{count}} repository saltati",
+      "recovery_one": "Correggi l'accesso o le impostazioni del progetto in GitLab, poi selezionalo di nuovo e salva.",
+      "recovery_many": "Correggi l'accesso o le impostazioni del progetto in GitLab, poi selezionali di nuovo e salva.",
+      "recovery_other": "Correggi l'accesso o le impostazioni del progetto in GitLab, poi selezionali di nuovo e salva.",
+      "title_one": "{{count}} repository è stato disattivato durante l'attivazione di Code Reviewer",
+      "toast_one": "Code Reviewer attivato con {{count}} repository saltato"
     }
   },
   "securityAgent": {

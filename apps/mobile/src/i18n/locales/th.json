@@ -1659,6 +1659,20 @@
       "disconnectTitle": "ยกเลิกการเชื่อมต่อ Bitbucket หรือไม่?",
       "disconnectMessage": "Kilo จะหยุดตรวจสอบ pull request ของ Bitbucket สำหรับองค์กรนี้ คุณสามารถเชื่อมต่ออีกครั้งได้ทุกเมื่อ",
       "disconnectFailed": "ไม่สามารถยกเลิกการเชื่อมต่อ Bitbucket ได้ ลองอีกครั้ง"
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "ไม่สามารถลบเว็บฮุกที่จัดการไว้ได้โดยอัตโนมัติ โปรดลบใน GitLab หรือซิงก์เว็บฮุกใหม่",
+      "reason": {
+        "missingMaintainerRole": "คุณต้องมีบทบาท Maintainer หรือสูงกว่าในโปรเจกต์ GitLab นี้",
+        "accessTokensNotAllowed": "โปรเจกต์นี้หรือกลุ่มของโปรเจกต์นี้ไม่อนุญาตให้ใช้โทเค็นการเข้าถึงโปรเจกต์",
+        "projectNotFound": "ไม่พบโปรเจกต์นี้ หรือโทเค็นการเข้าถึงโปรเจกต์ถูกปิดใช้งานสำหรับโปรเจกต์นี้",
+        "tokenCreationRejected": "GitLab ปฏิเสธการสร้างโทเค็นการเข้าถึงโปรเจกต์สำหรับโปรเจกต์นี้",
+        "serverError": "GitLab ส่งข้อผิดพลาดของเซิร์ฟเวอร์ (HTTP {{status}}) ระหว่างการตั้งค่าโปรเจกต์นี้"
+      },
+      "title_other": "{{count}} คลังโค้ดถูกปิดใช้งานขณะเปิดใช้ Code Reviewer",
+      "description_other": "Code Reviewer เปิดใช้งานสำหรับคลังโค้ดอื่นที่คุณเลือกไว้แล้ว คลังโค้ดด้านล่างไม่สามารถตั้งค่าได้และถูกนำออกจากการเลือกของคุณ:",
+      "toast_other": "เปิดใช้งาน Code Reviewer แล้ว โดยข้ามคลังโค้ด {{count}} แห่ง",
+      "recovery_other": "แก้ไขสิทธิ์เข้าถึงหรือการตั้งค่าโปรเจกต์ใน GitLab จากนั้นเลือกอีกครั้งแล้วบันทึก"
     }
   },
   "securityAgent": {

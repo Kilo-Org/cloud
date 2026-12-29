@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Vil du afbryde Bitbucket?",
       "disconnectMessage": "Kilo stopper med at gennemgå Bitbucket-pull requests for denne organisation. Du kan oprette forbindelse igen når som helst.",
       "disconnectFailed": "Kunne ikke afbryde Bitbucket. Prøv igen."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Administreret webhook kunne ikke fjernes automatisk; slet den i GitLab, eller synkronisér webhooks igen.",
+      "reason": {
+        "missingMaintainerRole": "Du skal have rollen Maintainer eller højere på dette GitLab-projekt.",
+        "accessTokensNotAllowed": "Dette projekt eller dets gruppe tillader ikke Project Access Tokens.",
+        "projectNotFound": "Projektet blev ikke fundet, eller Project Access Tokens er deaktiveret for det.",
+        "tokenCreationRejected": "GitLab afviste oprettelsen af Project Access Token til dette projekt.",
+        "serverError": "GitLab returnerede en serverfejl (HTTP {{status}}), mens dette projekt blev sat op."
+      },
+      "title_other": "{{count}} kodelagre blev slået fra, mens Code Reviewer blev aktiveret",
+      "description_one": "Code Reviewer er aktiveret for dine andre valgte kodelagre. Kodelageret nedenfor kunne ikke opsættes og blev fjernet fra dit valg:",
+      "description_other": "Code Reviewer er aktiveret for dine andre valgte kodelagre. Kodelagrene nedenfor kunne ikke opsættes og blev fjernet fra dit valg:",
+      "toast_other": "Code Reviewer aktiveret med {{count}} kodelagre sprunget over",
+      "recovery_one": "Ret adgang eller projektindstillinger i GitLab, og vælg det derefter igen, og gem.",
+      "recovery_other": "Ret adgang eller projektindstillinger i GitLab, og vælg dem derefter igen, og gem.",
+      "title_one": "{{count}} kodelager blev slået fra, mens Code Reviewer blev aktiveret",
+      "toast_one": "Code Reviewer er aktiveret med {{count}} oversprunget kodelager"
     }
   },
   "securityAgent": {

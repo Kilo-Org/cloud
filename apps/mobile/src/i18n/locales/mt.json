@@ -1780,6 +1780,36 @@
       "disconnectTitle": "Tiskonnettja Bitbucket?",
       "disconnectMessage": "Kilo se jieqaf jirrevedi pull requests ta' Bitbucket għal din l-organizzazzjoni. Tista' terġa' tqabbad f'kull ħin.",
       "disconnectFailed": "Ma setgħetx tiġi skonnettjata Bitbucket. Erġa' pprova."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Il-webhook ġestit ma setax jitneħħa awtomatikament; ħassru f'GitLab jew erġa' sinkronizza l-webhooks.",
+      "reason": {
+        "missingMaintainerRole": "Jeħtieġlek ir-rwol ta' Maintainer jew ogħla fuq dan il-proġett ta' GitLab.",
+        "accessTokensNotAllowed": "Dan il-proġett jew il-grupp tiegħu ma jippermettix Tokens ta' Aċċess għall-Proġett.",
+        "projectNotFound": "Il-proġett ma nstabx, jew it-Tokens ta' Aċċess għall-Proġett huma diżattivati għalih.",
+        "tokenCreationRejected": "GitLab irrifjuta l-ħolqien ta' Token ta' Aċċess għall-Proġett għal dan il-proġett.",
+        "serverError": "GitLab irritorna żball tas-server (HTTP {{status}}) waqt it-tħejjija ta' dan il-proġett."
+      },
+      "title_two": "{{count}} repożitorji ġew mitfija waqt l-attivazzjoni tar-Reviżur tal-kodiċi",
+      "title_few": "{{count}} repożitorji ġew mitfija waqt l-attivazzjoni tar-Reviżur tal-kodiċi",
+      "title_many": "{{count}} repożitorji ġew mitfija waqt l-attivazzjoni tar-Reviżur tal-kodiċi",
+      "title_other": "{{count}} repożitorji ġew mitfija waqt l-attivazzjoni tar-Reviżur tal-kodiċi",
+      "description_one": "Ir-Reviżur tal-kodiċi huwa attivat għar-repożitorji l-oħra magħżula tiegħek. Ir-repożitorju hawn taħt ma setax jiġi kkonfigurat u tneħħa mill-għażla tiegħek:",
+      "description_two": "Ir-Reviżur tal-kodiċi huwa attivat għar-repożitorji l-oħra magħżula tiegħek. Ir-repożitorji hawn taħt ma setgħux jiġu kkonfigurati u tneħħew mill-għażla tiegħek:",
+      "description_few": "Ir-Reviżur tal-kodiċi huwa attivat għar-repożitorji l-oħra magħżula tiegħek. Ir-repożitorji hawn taħt ma setgħux jiġu kkonfigurati u tneħħew mill-għażla tiegħek:",
+      "description_many": "Ir-Reviżur tal-kodiċi huwa attivat għar-repożitorji l-oħra magħżula tiegħek. Ir-repożitorji hawn taħt ma setgħux jiġu kkonfigurati u tneħħew mill-għażla tiegħek:",
+      "description_other": "Ir-Reviżur tal-kodiċi huwa attivat għar-repożitorji l-oħra magħżula tiegħek. Ir-repożitorji hawn taħt ma setgħux jiġu kkonfigurati u tneħħew mill-għażla tiegħek:",
+      "toast_two": "Ir-Reviżur tal-kodiċi attivat b'{{count}} repożitorji maqbużin",
+      "toast_few": "Ir-Reviżur tal-kodiċi attivat b'{{count}} repożitorji maqbużin",
+      "toast_many": "Ir-Reviżur tal-kodiċi attivat b'{{count}} repożitorji maqbużin",
+      "toast_other": "Ir-Reviżur tal-kodiċi attivat b'{{count}} repożitorji maqbużin",
+      "recovery_one": "Irranġa l-aċċess jew is-settings tal-proġett f'GitLab, imbagħad agħżilhu mill-ġdid u ssejvja.",
+      "recovery_two": "Irranġa l-aċċess jew is-settings tal-proġett f'GitLab, imbagħad agħżilhom mill-ġdid u ssejvja.",
+      "recovery_few": "Irranġa l-aċċess jew is-settings tal-proġett f'GitLab, imbagħad agħżilhom mill-ġdid u ssejvja.",
+      "recovery_many": "Irranġa l-aċċess jew is-settings tal-proġett f'GitLab, imbagħad agħżilhom mill-ġdid u ssejvja.",
+      "recovery_other": "Irranġa l-aċċess jew is-settings tal-proġett f'GitLab, imbagħad agħżilhom mill-ġdid u ssejvja.",
+      "title_one": "{{count}} repożitorju ġie mitfi meta ġie attivat ir-Reviżur tal-kodiċi",
+      "toast_one": "Ir-Reviżur tal-kodiċi ġie attivat b'{{count}} repożitorju maqbuż"
     }
   },
   "securityAgent": {

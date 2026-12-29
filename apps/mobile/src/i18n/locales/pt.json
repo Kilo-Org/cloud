@@ -1749,6 +1749,32 @@
       "disconnectTitle": "Desligar o Bitbucket?",
       "disconnectMessage": "O Kilo vai deixar de rever pedidos de fusão do Bitbucket para esta organização. Podes voltar a ligar a qualquer momento.",
       "disconnectFailed": "Não foi possível desligar o Bitbucket. Tenta novamente."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Não foi possível remover automaticamente o webhook gerido; elimina-o no GitLab ou volta a sincronizar os webhooks.",
+      "reason": {
+        "missingMaintainerRole": "Precisas da função de Maintainer ou superior neste projeto do GitLab.",
+        "accessTokensNotAllowed": "Este projeto ou o respetivo grupo não permite Tokens de Acesso ao Projeto.",
+        "projectNotFound": "Não foi possível encontrar o projeto ou os Tokens de Acesso ao Projeto estão desativados nesse projeto.",
+        "tokenCreationRejected": "O GitLab rejeitou a criação de um Token de Acesso ao Projeto para este projeto.",
+        "serverError": "O GitLab devolveu um erro de servidor (HTTP {{status}}) ao configurar este projeto."
+      },
+      "title_many": "{{count}} repositórios foram desativados ao ativar o Revisor de código",
+      "title_other": "{{count}} repositórios foram desativados ao ativar o Revisor de código",
+      "description_one": "O Revisor de código está ativado para os outros repositórios selecionados. Não foi possível configurar o repositório abaixo e este foi removido da tua seleção:",
+      "description_many": "O Revisor de código está ativado para os outros repositórios selecionados. Não foi possível configurar os repositórios abaixo e estes foram removidos da tua seleção:",
+      "description_other": "O Revisor de código está ativado para os outros repositórios selecionados. Não foi possível configurar os repositórios abaixo e estes foram removidos da tua seleção:",
+      "toast_many": "Revisor de código ativado com {{count}} repositórios ignorados",
+      "toast_other": "Revisor de código ativado com {{count}} repositórios ignorados",
+      "recovery_one": "Corrija o acesso ou as definições do projeto no GitLab, depois selecione-o novamente e guarde.",
+      "recovery_many": "Corrija o acesso ou as definições do projeto no GitLab, depois selecione-os novamente e guarde.",
+      "recovery_other": "Corrija o acesso ou as definições do projeto no GitLab, depois selecione-os novamente e guarde.",
+      "title_one": "{{count}} repositório foi desativado ao ativar o Revisor de código",
+      "toast_one": "Revisor de código ativado com {{count}} repositório ignorado",
+      "title_zero": "{{count}} repositórios foram desativados ao ativar o Revisor de código",
+      "description_zero": "O Revisor de código está ativado para os outros repositórios selecionados. Não foi possível configurar os repositórios abaixo e estes foram removidos da tua seleção:",
+      "toast_zero": "Revisor de código ativado com {{count}} repositórios ignorados",
+      "recovery_zero": "Corrija o acesso ou as definições do projeto no GitLab, depois selecione-os novamente e guarde."
     }
   },
   "securityAgent": {

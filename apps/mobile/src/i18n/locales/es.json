@@ -1130,6 +1130,28 @@
       "disconnectTitle": "¿Desconectar Bitbucket?",
       "disconnectMessage": "Kilo dejará de revisar las solicitudes de extracción de Bitbucket para esta organización. Puedes volver a conectarlo en cualquier momento.",
       "disconnectFailed": "No se pudo desconectar Bitbucket. Inténtalo de nuevo."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "No se pudo eliminar automáticamente el webhook gestionado; elimínalo en GitLab o vuelve a sincronizar los webhooks.",
+      "reason": {
+        "missingMaintainerRole": "Necesitas el rol de mantenedor o superior en este proyecto de GitLab.",
+        "accessTokensNotAllowed": "Este proyecto o su grupo no permiten los tokens de acceso de proyecto.",
+        "projectNotFound": "No se pudo encontrar el proyecto o los tokens de acceso de proyecto están desactivados para él.",
+        "tokenCreationRejected": "GitLab rechazó la creación de un token de acceso de proyecto para este proyecto.",
+        "serverError": "GitLab devolvió un error del servidor (HTTP {{status}}) al configurar este proyecto."
+      },
+      "title_many": "Se desactivaron {{count}} repositorios al activar el revisor de código",
+      "title_other": "Se desactivaron {{count}} repositorios al activar el revisor de código",
+      "description_one": "El revisor de código está activado para tus otros repositorios seleccionados. No se pudo configurar el siguiente repositorio y se eliminó de tu selección:",
+      "description_many": "El revisor de código está activado para tus otros repositorios seleccionados. No se pudieron configurar los siguientes repositorios y se eliminaron de tu selección:",
+      "description_other": "El revisor de código está activado para tus otros repositorios seleccionados. No se pudieron configurar los siguientes repositorios y se eliminaron de tu selección:",
+      "toast_many": "Se activó el revisor de código con {{count}} repositorios omitidos",
+      "toast_other": "Se activó el revisor de código con {{count}} repositorios omitidos",
+      "recovery_one": "Corrige el acceso o la configuración del proyecto en GitLab, vuelve a seleccionarlo y guarda.",
+      "recovery_many": "Corrige el acceso o la configuración del proyecto en GitLab, vuelve a seleccionarlos y guarda.",
+      "recovery_other": "Corrige el acceso o la configuración del proyecto en GitLab, vuelve a seleccionarlos y guarda.",
+      "title_one": "Se desactivó {{count}} repositorio al activar el Revisor de código",
+      "toast_one": "Revisor de código activado con {{count}} repositorio omitido"
     }
   },
   "securityAgent": {

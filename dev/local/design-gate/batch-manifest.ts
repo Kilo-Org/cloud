@@ -477,6 +477,7 @@ const DEV_ROUTES: readonly (readonly [RegExp, string, 'self'?])[] = [
   [/^dev\/runtime-continuation-fixture\//, '(auth)/runtime-continuation-fixture'],
   [/^dev\/kilo-pass-referrals-fixture\//, '(auth)/kilo-pass-referrals-fixture'],
   [/^dev\/providers-gateways-fixture\//, '(auth)/providers-gateways-fixture'],
+  [/^dev\/code-reviewer-skipped-repos-fixture\//, '(auth)/code-reviewer-skipped-repos-fixture'],
 ];
 
 export function linkSegments(link: string): string[] {

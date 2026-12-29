@@ -1687,6 +1687,24 @@
       "disconnectTitle": "Deskonektatu Bitbucket?",
       "disconnectMessage": "Kilok erakunde honen Bitbucket pull requestak berrikusteari utziko dio. Edozein unetan konektatu dezakezu berriro.",
       "disconnectFailed": "Ezin izan da Bitbucket deskonektatu. Saiatu berriro."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Kudeatutako webhooka ezin izan da automatikoki kendu; ezabatu GitLab-en edo sinkronizatu webhookak berriro.",
+      "reason": {
+        "missingMaintainerRole": "Mantentzaile rola edo goragoko rola behar duzu GitLab proiektu honetan.",
+        "accessTokensNotAllowed": "Proiektu honek edo haren taldeak ez ditu proiektu-sarbide tokenak onartzen.",
+        "projectNotFound": "Ezin izan da proiektua aurkitu, edo proiektu-sarbide tokenak desgaituta daude proiektu honetarako.",
+        "tokenCreationRejected": "GitLabek proiektu honetarako proiektu-sarbide tokena sortzea baztertu du.",
+        "serverError": "GitLabek zerbitzari-errore bat itzuli du (HTTP {{status}}) proiektu hau konfiguratzen zuenean."
+      },
+      "title_other": "{{count}} biltegi desaktibatuta geratu ziren Kode-berrikuslea gaitzean",
+      "description_one": "Kode-berrikuslea gaituta dago hautatutako gainerako biltegietan. Beheko biltegia ezin izan da konfiguratu eta zure hautaketatik kendu da:",
+      "description_other": "Kode-berrikuslea gaituta dago hautatutako gainerako biltegietan. Beheko biltegiak ezin izan dira konfiguratu eta zure hautaketatik kendu dira:",
+      "toast_other": "Kode-berrikuslea gaitu da, {{count}} biltegi saltatuta",
+      "recovery_one": "Konpondu sarbidea edo proiektu-ezarpenak GitLab-en, gero hautatu berriro eta gorde.",
+      "recovery_other": "Konpondu sarbidea edo proiektu-ezarpenak GitLab-en, gero hautatu itzazu berriro eta gorde.",
+      "title_one": "Kode-berrikuslea gaitzean {{count}} biltegi desaktibatuta zegoen",
+      "toast_one": "Kode-berrikuslea gaitu da {{count}} biltegi saltatuta"
     }
   },
   "securityAgent": {

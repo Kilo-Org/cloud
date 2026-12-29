@@ -1749,6 +1749,32 @@
       "disconnectTitle": "Atjungti Bitbucket?",
       "disconnectMessage": "Kilo nustos peržiūrėti šios organizacijos Bitbucket pull užklausas. Galėsi prisijungti iš naujo bet kada.",
       "disconnectFailed": "Nepavyko atjungti Bitbucket. Bandyk dar kartą."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Tvarkomojo žiniatinklio kablio nepavyko pašalinti automatiškai; ištrink jį „GitLab“ arba iš naujo sinchronizuok žiniatinklio kablius.",
+      "reason": {
+        "missingMaintainerRole": "Tau reikia „Maintainer“ vaidmens arba aukštesnio šiame GitLab projekte.",
+        "accessTokensNotAllowed": "Šis projektas arba jo grupė neleidžia naudoti projekto prieigos raktų.",
+        "projectNotFound": "Nepavyko rasti projekto arba jam išjungti projekto prieigos raktai.",
+        "tokenCreationRejected": "GitLab atsisakė sukurti šiam projektui projekto prieigos raktą.",
+        "serverError": "Nustatant šį projektą, GitLab grąžino serverio klaidą (HTTP {{status}})."
+      },
+      "title_few": "Įjungiant kodo peržiūrą, buvo išjungtos {{count}} saugyklos",
+      "title_many": "Įjungiant kodo peržiūrą, buvo išjungta {{count}} saugyklų",
+      "title_other": "Įjungiant kodo peržiūrą, buvo išjungta {{count}} saugyklos",
+      "description_one": "Kodo peržiūra įjungta kitoms tavo pasirinktoms saugykloms. Žemiau esančios saugyklos nepavyko nustatyti, todėl ji buvo pašalinta iš tavo pasirinkimo:",
+      "description_few": "Kodo peržiūra įjungta kitoms tavo pasirinktoms saugykloms. Žemiau esančių saugyklų nepavyko nustatyti, todėl jos buvo pašalintos iš tavo pasirinkimo:",
+      "description_many": "Kodo peržiūra įjungta kitoms tavo pasirinktoms saugykloms. Žemiau esančių saugyklų nepavyko nustatyti, todėl jos buvo pašalintos iš tavo pasirinkimo:",
+      "description_other": "Kodo peržiūra įjungta kitoms tavo pasirinktoms saugykloms. Žemiau esančių saugyklų nepavyko nustatyti, todėl jos buvo pašalintos iš tavo pasirinkimo:",
+      "toast_few": "Kodo peržiūra įjungta, praleistos {{count}} saugyklos",
+      "toast_many": "Kodo peržiūra įjungta, praleista {{count}} saugyklų",
+      "toast_other": "Kodo peržiūra įjungta, praleista {{count}} saugyklos",
+      "recovery_one": "Pataisykite prieigą arba projekto nustatymus GitLab, tada pasirinkite jį iš naujo ir išsaugokite.",
+      "recovery_few": "Pataisykite prieigą arba projekto nustatymus GitLab, tada pasirinkite juos iš naujo ir išsaugokite.",
+      "recovery_many": "Pataisykite prieigą arba projekto nustatymus GitLab, tada pasirinkite juos iš naujo ir išsaugokite.",
+      "recovery_other": "Pataisykite prieigą arba projekto nustatymus GitLab, tada pasirinkite juos iš naujo ir išsaugokite.",
+      "title_one": "Įjungiant Code Reviewer, {{count}} saugykla buvo išjungta",
+      "toast_one": "Code Reviewer įjungtas, praleista {{count}} saugykla"
     }
   },
   "securityAgent": {

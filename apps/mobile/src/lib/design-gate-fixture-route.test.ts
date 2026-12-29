@@ -30,6 +30,15 @@ describe('designGateFixtureRoute', () => {
     }
   );
 
+  it.each(['single', 'multiple', 'cleanup-failed'])(
+    'routes the Code Reviewer skipped repositories fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/code-reviewer-skipped-repos-fixture/${state}`)).toBe(
+        `/(auth)/code-reviewer-skipped-repos-fixture?state=${state}`
+      );
+    }
+  );
+
   it.each(['enabled', 'disabled', 'saving', 'read-only', 'loading', 'error', 'unavailable'])(
     'routes the providers gateways fixture state %s',
     state => {

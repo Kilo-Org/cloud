@@ -1125,6 +1125,24 @@
       "disconnectTitle": "Bitbucket ontkoppelen?",
       "disconnectMessage": "Kilo stopt met het beoordelen van Bitbucket-pull requests voor deze organisatie. Je kunt op elk moment opnieuw koppelen.",
       "disconnectFailed": "Bitbucket kon niet worden ontkoppeld. Probeer het opnieuw."
+    },
+    "skippedRepositories": {
+      "webhookCleanupFailed": "Beheerde webhook kon niet automatisch worden verwijderd; verwijder deze in GitLab of synchroniseer webhooks opnieuw.",
+      "reason": {
+        "missingMaintainerRole": "Je hebt de rol Maintainer of hoger nodig op dit GitLab-project.",
+        "accessTokensNotAllowed": "Dit project of de bijbehorende groep staat geen Project Access Tokens toe.",
+        "projectNotFound": "Het project kon niet worden gevonden, of Project Access Tokens zijn hiervoor uitgeschakeld.",
+        "tokenCreationRejected": "GitLab heeft het aanmaken van een Project Access Token voor dit project geweigerd.",
+        "serverError": "GitLab heeft een serverfout geretourneerd (HTTP {{status}}) bij het instellen van dit project."
+      },
+      "title_other": "{{count}} repositories zijn uitgeschakeld tijdens het inschakelen van Code Reviewer",
+      "description_one": "Code Reviewer is ingeschakeld voor je andere geselecteerde repositories. De onderstaande repository kon niet worden ingesteld en is uit je selectie verwijderd:",
+      "description_other": "Code Reviewer is ingeschakeld voor je andere geselecteerde repositories. De onderstaande repositories konden niet worden ingesteld en zijn uit je selectie verwijderd:",
+      "toast_other": "Code Reviewer ingeschakeld met {{count}} overgeslagen repositories",
+      "recovery_one": "Los de toegang of projectinstellingen in GitLab op, selecteer het opnieuw en sla op.",
+      "recovery_other": "Los de toegang of projectinstellingen in GitLab op, selecteer ze opnieuw en sla op.",
+      "title_one": "{{count}} repository is uitgeschakeld tijdens het inschakelen van Code Reviewer",
+      "toast_one": "Code Reviewer is ingeschakeld met {{count}} overgeslagen repository"
     }
   },
   "securityAgent": {

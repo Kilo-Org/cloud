@@ -205,6 +205,12 @@ const STARTUP_CAPABILITY_CACHE_TTL_MS = 30 * 60_000;
 const startupCapabilityCache = new Map<string, StartupScopeCapabilities>();
 
 function evictStartupCapabilities(): void {
+  const now = Date.now();
+  for (const [refreshToken, capabilities] of startupCapabilityCache) {
+    if (capabilities.expiresAt <= now) {
+      startupCapabilityCache.delete(refreshToken);
+    }
+  }
   while (startupCapabilityCache.size > MAX_STARTUP_CAPABILITY_CACHE_ENTRIES) {
     const oldest = startupCapabilityCache.keys().next().value;
     if (oldest === undefined) {
@@ -247,6 +253,7 @@ function rememberStartupCapabilities(owner: Active): void {
   cached.supportedStartupScopes = new Set(owner.supportedStartupScopes);
   cached.unsupportedStartupScopes = new Set(owner.unsupportedStartupScopes);
   cached.expiresAt = Date.now() + STARTUP_CAPABILITY_CACHE_TTL_MS;
+  evictStartupCapabilities();
 }
 
 function markStartupScopeSupported(state: StartupScopeState, scope: string): void {
@@ -326,14 +333,24 @@ function storeKey(): string {
   return `mobile.uts.credentials.v1.${mobileUtsConfig().environment}`;
 }
 
-function writeStoredRecord(raw: string): Promise<void> {
+async function writeStoredRecord(raw: string): Promise<void> {
   invalidateStoredRecordCache();
-  return writeStoredValue(storeKey(), raw, storageOptions());
+  try {
+    await writeStoredValue(storeKey(), raw, storageOptions());
+  } finally {
+    // A read that started while the write was in flight may have cached the old record.
+    invalidateStoredRecordCache();
+  }
 }
 
-function deleteStoredRecord(): Promise<void> {
+async function deleteStoredRecord(): Promise<void> {
   invalidateStoredRecordCache();
-  return deleteStoredValue(storeKey(), storageOptions());
+  try {
+    await deleteStoredValue(storeKey(), storageOptions());
+  } finally {
+    // A read that started while the delete was in flight may have cached the deleted record.
+    invalidateStoredRecordCache();
+  }
 }
 
 /**
@@ -481,6 +498,21 @@ async function refresh(input: {
   return readScopedTokens(response, scopes, organizationId ?? null);
 }
 
+function startupRestoreScopes(capabilities: StartupScopeCapabilities): string[] {
+  const { supportedStartupScopes, unsupportedStartupScopes } = capabilities;
+  if (unsupportedStartupScopes.has(PROFILE_SCOPE)) {
+    return [PROFILE_SCOPE];
+  }
+  if (capabilities.startupBatchRefused) {
+    return MOBILE_STARTUP_SCOPES.filter(
+      candidate =>
+        candidate === PROFILE_SCOPE ||
+        (supportedStartupScopes.has(candidate) && !unsupportedStartupScopes.has(candidate))
+    );
+  }
+  return MOBILE_STARTUP_SCOPES.filter(candidate => !unsupportedStartupScopes.has(candidate));
+}
+
 /**
  * Exchanges the startup scopes this grant is known to support. A multi-scope refusal
  * `invalid_scope` means an older grant lacks at least one newer startup scope: that refusal
@@ -494,12 +526,7 @@ async function refreshRestoreScopes(input: {
   capabilities: StartupScopeCapabilities;
 }) {
   const { key, refreshToken, capabilities } = input;
-  const scopes = capabilities.startupBatchRefused
-    ? MOBILE_STARTUP_SCOPES.filter(
-        candidate =>
-          candidate === PROFILE_SCOPE || capabilities.supportedStartupScopes.has(candidate)
-      )
-    : MOBILE_STARTUP_SCOPES;
+  const scopes = startupRestoreScopes(capabilities);
   try {
     const result = await refresh({ key, refreshToken, scopes });
     for (const scope of scopes) {
@@ -752,7 +779,11 @@ export function warmMobileGrantTokens(epoch: number): Promise<void> {
         await retireRefusedRenewal(owner.session.refreshToken, owner.session.key).catch(
           () => undefined
         );
-        await onGrantRefused?.(epoch);
+        try {
+          await onGrantRefused?.(epoch);
+        } catch {
+          /* A failing refusal handler must not make background warming reject. */
+        }
       }
       /* invalid_grant was already retired and reported by renewOwner; transient errors leave the
          grant for the next read. */
@@ -856,6 +887,10 @@ export async function persistMobileGrant(
   assertSignInNotCancelled(signal);
   const previous = await readRecord();
   if (previous !== null) {
+    // A failed restore may have cached capabilities under the replaced grant's refresh token.
+    if (previous.refreshToken !== session.refreshToken) {
+      startupCapabilityCache.delete(previous.refreshToken);
+    }
     await clearRevokedRecord(previous.refreshToken, previous.key);
   }
   const { key, refreshToken } = session;
@@ -919,6 +954,11 @@ export function publishMobileGrant(session: MobileUtsSession, epoch: number): vo
     return;
   }
   const capabilities = startupCapabilitiesFor(session.refreshToken);
+  for (const refreshToken of startupCapabilityCache.keys()) {
+    if (refreshToken !== session.refreshToken) {
+      startupCapabilityCache.delete(refreshToken);
+    }
+  }
   active = {
     session,
     epoch,
@@ -1188,7 +1228,9 @@ function renewalScopes(owner: Active, scope: string, organizationId?: string): s
     return MOBILE_STARTUP_SCOPES.filter(
       candidate =>
         candidate === scope ||
-        (!owner.renewals.has(candidate) && !isTokenFresh(owner.session.tokens.get(candidate)))
+        (!owner.unsupportedStartupScopes.has(candidate) &&
+          !owner.renewals.has(candidate) &&
+          !isTokenFresh(owner.session.tokens.get(candidate)))
     );
   }
   if (!owner.supportedStartupScopes.has(scope)) {
@@ -1279,11 +1321,20 @@ async function renewOwner(input: {
     }
     return tokens;
   } catch (error) {
+    if (lockedSince(lockEpoch)) {
+      throw new ProtectedDataUnavailableError();
+    }
+    const ownerStillCurrent =
+      active === owner &&
+      isCurrentAuthEpoch(epoch) &&
+      !(isSignOutActive() && !allowSignOutTeardown);
     if (scopes.length > 1 && error instanceof MobileUtsError && error.code === 'invalid_scope') {
-      owner.startupBatchRefused = true;
-      owner.supportedStartupScopes.clear();
-      owner.unsupportedStartupScopes.clear();
-      rememberStartupCapabilities(owner);
+      if (ownerStillCurrent) {
+        owner.startupBatchRefused = true;
+        owner.supportedStartupScopes.clear();
+        owner.unsupportedStartupScopes.clear();
+        rememberStartupCapabilities(owner);
+      }
       return null;
     }
     if (
@@ -1293,7 +1344,7 @@ async function renewOwner(input: {
       error.code === 'invalid_scope'
     ) {
       const refusedScope = scopes[0];
-      if (refusedScope !== undefined) {
+      if (refusedScope !== undefined && ownerStillCurrent) {
         markStartupScopeUnsupported(owner, refusedScope);
         rememberStartupCapabilities(owner);
       }

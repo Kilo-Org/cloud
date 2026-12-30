@@ -155,6 +155,19 @@ const allocationRequests = {
   },
 } as const satisfies Record<SandboxAllocation, SandboxAllocationRequest>;
 
+type AllocationProvider<A extends SandboxAllocation> =
+  (typeof allocationRequests)[A]['provider']['id'];
+
+/**
+ * Selectable allocations whose provider is not Kilo-hosted containers, so the
+ * false branch of {@link isReviewComputeAllocation} is truthful.
+ */
+export type ReviewComputeAllocation = {
+  [A in SelectableSandboxAllocation]: AllocationProvider<A> extends 'cloudflare-containers'
+    ? never
+    : A;
+}[SelectableSandboxAllocation];
+
 /** Physical instance of {@link CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION}. */
 export const CLOUDFLARE_CONTAINERS_DEFAULT_INSTANCE: CloudflareContainersInstance =
   allocationRequests[CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION].instanceType;
@@ -254,7 +267,7 @@ export const UNSUPPORTED_REVIEW_COMPUTE_PROVIDER_REASON =
  */
 export function isReviewComputeAllocation(
   allocation: SandboxAllocation | undefined
-): allocation is SelectableSandboxAllocation {
+): allocation is ReviewComputeAllocation {
   if (allocation === undefined || !isSelectableSandboxAllocation(allocation)) return false;
   const provider = getSandboxAllocationProvider(allocation);
   return provider !== 'cloudflare-containers' && providerSupports(provider, 'scmCliTools');

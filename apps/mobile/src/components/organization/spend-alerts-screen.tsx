@@ -165,17 +165,21 @@ function useSpendAlertSettings(organizationId: string | undefined, enabled: bool
 function useSaveSpendAlerts(onSaved: (posted: SpendAlertSaveInput) => void) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const settingsFilter = trpc.spendAlerts.get.pathFilter();
   return useMutation(
     trpc.spendAlerts.save.mutationOptions({
       // The posted input travels to `onSaved`, so the form can tell whether the
       // draft it sent is still the one on screen.
-      onSuccess: async (_data, posted) => {
-        // The row now holds what the draft held, so the draft is dropped before
-        // the refetch settles: a restored copy could otherwise outlive the
+      onSuccess: (data, posted) => {
+        // The save returns the full scoped settings payload, so write it into
+        // the matching query entry instead of invalidating and refetching. The
+        // key is built from the scope alone to match `useSpendAlertSettings`.
+        const scope =
+          posted.organizationId == null ? {} : { organizationId: posted.organizationId };
+        queryClient.setQueryData(trpc.spendAlerts.get.queryOptions(scope).queryKey, data);
+        // The row now holds what the draft held, so the draft is dropped
+        // before any later render: a restored copy could otherwise outlive the
         // record it was typed over.
         onSaved(posted);
-        await queryClient.invalidateQueries(settingsFilter);
       },
     })
   );

@@ -156,6 +156,14 @@ class ActiveAgentsLiveUpdateModule : Module() {
       WidgetSnapshotWriteQueue.submit(context, snapshot, expiresAt.toLong())
     }
 
+    // Newer JS bundles also hand over the snapshot's local redraw boundaries,
+    // so a placed widget ages offline at stale/wake instants without a periodic
+    // tick. The two-argument entry point stays for older JS bundles.
+    Function("setWidgetSnapshotWithRedraw") { snapshot: String, expiresAt: Double, redrawTimes: String ->
+      widgetSnapshot = snapshot
+      WidgetSnapshotWriteQueue.submit(context, snapshot, expiresAt.toLong(), redrawTimes)
+    }
+
     // This read stays a synchronous `Function` too: its Promise form would change
     // the JS bridge and its consumers (`live-update.ts`, `register.ts`,
     // `android-sink.ts`), which this module does not own. It answers with the
@@ -628,15 +636,16 @@ internal object WidgetSnapshotWriteQueue {
   private data class PendingSnapshot(
     val context: Context,
     val snapshot: String,
-    val expiresAt: Long
+    val expiresAt: Long,
+    val redrawTimes: String
   )
 
   private var pending: PendingSnapshot? = null
   private var scheduled = false
 
   @Synchronized
-  fun submit(context: Context, snapshot: String, expiresAt: Long) {
-    pending = PendingSnapshot(context, snapshot, expiresAt)
+  fun submit(context: Context, snapshot: String, expiresAt: Long, redrawTimes: String = "[]") {
+    pending = PendingSnapshot(context, snapshot, expiresAt, redrawTimes)
     if (scheduled) {
       return
     }
@@ -661,7 +670,8 @@ internal object WidgetSnapshotWriteQueue {
         ActiveAgentsDeadlineReceiver.setWidgetSnapshot(
           next.context,
           next.snapshot,
-          next.expiresAt
+          next.expiresAt,
+          next.redrawTimes
         )
       }
     }

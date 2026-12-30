@@ -60,11 +60,11 @@ const storedOrganizationIds = z.array(z.string().transform(id => id.toLowerCase(
  * Per-feature lists of the organizations a feature is enabled for, stored under
  * `organization_features` in the gateway configuration. A feature missing from
  * a saved configuration is enabled for no organization. Removed features such as
- * `gateway_settings` and `org_permission_policy` are stripped from saved
- * configurations.
+ * `gateway_settings` are stripped from saved configurations.
  */
 export const OrganizationFeaturesSchema = z.object({
   byok_private_providers: storedOrganizationIds,
+  org_permission_policy: storedOrganizationIds,
 });
 
 export type OrganizationFeatures = z.infer<typeof OrganizationFeaturesSchema>;
@@ -77,6 +77,11 @@ export const ORGANIZATION_FEATURE_DESCRIPTIONS = {
     label: 'BYOK private providers',
     description:
       'Lets the organization add its own OpenAI- or Anthropic-compatible providers as private BYOK providers.',
+  },
+  org_permission_policy: {
+    label: 'Organization permission policy',
+    description:
+      'Makes versioned agent and client permission policies available to Enterprise organizations.',
   },
 } as const satisfies Record<OrganizationFeature, { label: string; description: string }>;
 
@@ -108,7 +113,12 @@ const organizationIdsInput = organizationIdsListInput(ORGANIZATION_FEATURE_ORGAN
 /** Schema for the admin organization-features mutation input. */
 export const OrganizationFeaturesInputSchema = z.object({
   byok_private_providers: organizationIdsInput,
+  org_permission_policy: organizationIdsInput,
 }) satisfies z.ZodType<OrganizationFeatures, unknown>;
+
+export const OrganizationFeaturesCompatibleInputSchema = OrganizationFeaturesInputSchema.extend({
+  org_permission_policy: organizationIdsInput.optional(),
+});
 
 /**
  * Bounds of the Enkrypt guardrail limits. A scan must hold a split segment's longest header, which

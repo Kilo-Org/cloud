@@ -179,6 +179,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'activeSessions.list',
       'activeSessions.listInstances',
       'cliSessionsV2.get',
+      'cliSessionsV2.getPreviewStatus',
       'cliSessionsV2.getSessionDiff',
       'cliSessionsV2.getSessionMessages',
       'cliSessionsV2.getSessionMessagesPage',

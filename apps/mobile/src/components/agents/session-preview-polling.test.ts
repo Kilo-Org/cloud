@@ -15,8 +15,6 @@ const RUNNING_ROW = {
   last_activity_at: '2026-07-01T00:00:00.000Z',
   updated_at: '2026-07-01T00:00:00.000Z',
   total_cost_microdollars: 1000,
-  latest_run_status: 'running',
-  latest_run_terminal_at: null,
 };
 
 describe('session preview polling', () => {
@@ -65,6 +63,25 @@ describe('session preview polling', () => {
     expect(liveRowActivityKey({ ...RUNNING_ROW, status: 'question' })).not.toBe(
       liveRowActivityKey(RUNNING_ROW)
     );
+    expect(
+      liveRowActivityKey({ ...RUNNING_ROW, status_updated_at: '2026-07-01T00:00:01.000Z' })
+    ).not.toBe(liveRowActivityKey(RUNNING_ROW));
+    expect(liveRowActivityKey({ ...RUNNING_ROW, updated_at: '2026-07-01T00:00:01.000Z' })).not.toBe(
+      liveRowActivityKey(RUNNING_ROW)
+    );
+    expect(liveRowActivityKey({ ...RUNNING_ROW, total_cost_microdollars: 2000 })).not.toBe(
+      liveRowActivityKey(RUNNING_ROW)
+    );
+  });
+
+  it('tracks only the five preview projection fields in the activity key', () => {
+    expect(JSON.parse(liveRowActivityKey(RUNNING_ROW) ?? 'null')).toHaveLength(5);
+    const withLegacyRunFields = {
+      ...RUNNING_ROW,
+      latest_run_status: 'completed',
+      latest_run_terminal_at: '2026-07-01T00:00:02.000Z',
+    };
+    expect(liveRowActivityKey(withLegacyRunFields)).toBe(liveRowActivityKey(RUNNING_ROW));
   });
 
   it('refetches on the first visible row and later changes, only when visible', () => {

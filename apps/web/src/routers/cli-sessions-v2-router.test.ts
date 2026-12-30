@@ -46,6 +46,7 @@ import {
   getPrLinkVerificationKey,
   parseGitHubOwnerRepo,
   parseGitHubPrUrl,
+  previewStatusSessionFields,
   projectAssociatedPr,
   resumeTargetSessionFields,
 } from '@/routers/cli-sessions-v2-router';
@@ -3664,6 +3665,159 @@ describe('cli-sessions-v2-router', () => {
         { userId: regularUser.id, organizationId: null },
         { sessionId: hostedSessionId }
       );
+    });
+
+    it('getPreviewStatus selects only the preview projection and returns its five fields', async () => {
+      expect(Object.keys(previewStatusSessionFields)).toEqual([
+        'session_id',
+        'kilo_user_id',
+        'cloud_agent_session_id',
+        'organization_id',
+        'status',
+        'status_updated_at',
+        'last_activity_at',
+        'updated_at',
+        'total_cost_microdollars',
+      ]);
+
+      const sessionId = 'ses_preview_projection_local_1234';
+      const statusUpdatedAt = '2026-07-01T00:00:01.000Z';
+      const lastActivityAt = '2026-07-01T00:00:02.000Z';
+      const updatedAt = '2026-07-01T00:00:03.000Z';
+      await db.insert(cli_sessions_v2).values({
+        session_id: sessionId,
+        kilo_user_id: regularUser.id,
+        created_on_platform: 'cloud-agent',
+        status: 'running',
+        status_updated_at: statusUpdatedAt,
+        last_activity_at: lastActivityAt,
+        updated_at: updatedAt,
+        total_cost_microdollars: 1234,
+      });
+      try {
+        const caller = await createCallerForUser(regularUser.id);
+        const selectSpy = jest.spyOn(db, 'select');
+        try {
+          const result = await caller.cliSessionsV2.getPreviewStatus({ session_id: sessionId });
+
+          expect(result).toEqual({
+            status: 'running',
+            status_updated_at: statusUpdatedAt,
+            last_activity_at: lastActivityAt,
+            updated_at: updatedAt,
+            total_cost_microdollars: 1234,
+          });
+          expect(Object.keys(result).sort()).toEqual([
+            'last_activity_at',
+            'status',
+            'status_updated_at',
+            'total_cost_microdollars',
+            'updated_at',
+          ]);
+          expect(result).not.toHaveProperty('latest_run_status');
+          expect(result).not.toHaveProperty('latest_run_failure_kind');
+          expect(result).not.toHaveProperty('latest_run_terminal_at');
+          expect(selectSpy).toHaveBeenCalledTimes(1);
+          expect(Object.keys(selectSpy.mock.calls[0]?.[0] as Record<string, unknown>)).toEqual(
+            Object.keys(previewStatusSessionFields)
+          );
+        } finally {
+          selectSpy.mockRestore();
+        }
+      } finally {
+        await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
+      }
+    });
+
+    it('getPreviewStatus preserves NOT_FOUND, UNAUTHORIZED and tenant refusals', async () => {
+      const caller = await createCallerForUser(regularUser.id);
+      await expect(
+        caller.cliSessionsV2.getPreviewStatus({ session_id: 'ses_never_ingested_unknown_id' })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+      const otherCaller = await createCallerForUser(otherUser.id);
+      await expect(
+        otherCaller.cliSessionsV2.getPreviewStatus({ session_id: organizationSessionId })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+
+      const wrongTenant = cliSessionsV2Router.createCaller({
+        user: regularUser,
+        userBearerFamily: 'uts',
+        signedOrganizationId: crypto.randomUUID(),
+      });
+      await expect(
+        wrongTenant.getPreviewStatus({ session_id: organizationSessionId })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    });
+
+    it('getPreviewStatus uses one hosted summary lookup and keeps dual-written cost', async () => {
+      const hostedSessionId = 'ses_hosted_preview_status_1234';
+      const legacyCost = 4321;
+      await db.insert(cli_sessions_v2).values({
+        session_id: hostedSessionId,
+        kilo_user_id: regularUser.id,
+        cloud_agent_session_id: 'workspace_hosted_preview_status',
+        created_on_platform: 'cloud-agent',
+        status: 'running',
+        total_cost_microdollars: legacyCost,
+      });
+      const configured = jest.mocked(sessionSyncSummaries.hostedSummariesConfigured);
+      configured.mockReturnValueOnce(true);
+      const lookup = jest.mocked(sessionSyncSummaries.lookupHostedSessionSummary);
+      lookup.mockClear();
+      lookup.mockResolvedValueOnce({
+        ok: true,
+        value: {
+          sessionID: hostedSessionId,
+          tenant: { type: 'user', id: regularUser.id },
+          title: null,
+          status: 'completed',
+          statusUpdatedAt: 1_700_000_001_000,
+          createdAt: 1_700_000_000_000,
+          updatedAt: 1_700_000_003_000,
+          lastActivityAt: 1_700_000_002_000,
+          cloudAgentSessionId: 'workspace_hosted_preview_status',
+          createdOnPlatform: 'cloud-agent',
+        },
+      });
+
+      try {
+        const caller = await createCallerForUser(regularUser.id);
+        const selectSpy = jest.spyOn(db, 'select');
+        try {
+          const result = await caller.cliSessionsV2.getPreviewStatus({
+            session_id: hostedSessionId,
+          });
+
+          expect(result).toEqual({
+            status: 'completed',
+            status_updated_at: new Date(1_700_000_001_000).toISOString(),
+            last_activity_at: new Date(1_700_000_002_000).toISOString(),
+            updated_at: new Date(1_700_000_003_000).toISOString(),
+            total_cost_microdollars: legacyCost,
+          });
+          expect(Object.keys(result).sort()).toEqual([
+            'last_activity_at',
+            'status',
+            'status_updated_at',
+            'total_cost_microdollars',
+            'updated_at',
+          ]);
+          expect(lookup).toHaveBeenCalledTimes(1);
+          expect(lookup).toHaveBeenCalledWith(
+            { userId: regularUser.id, organizationId: null },
+            { sessionId: hostedSessionId }
+          );
+          expect(selectSpy).toHaveBeenCalledTimes(1);
+          expect(Object.keys(selectSpy.mock.calls[0]?.[0] as Record<string, unknown>)).toEqual(
+            Object.keys(previewStatusSessionFields)
+          );
+        } finally {
+          selectSpy.mockRestore();
+        }
+      } finally {
+        await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, hostedSessionId));
+      }
     });
   });
 

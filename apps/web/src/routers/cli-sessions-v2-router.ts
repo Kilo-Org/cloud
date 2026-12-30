@@ -2408,6 +2408,40 @@ export function buildResumeTarget(session: { session_id: string; organization_id
 }
 
 /**
+ * The narrow columns a live preview polls plus the identity fields needed to
+ * enforce ownership, tenant scope and hosted resolution. No full row, joins or
+ * latest-run subqueries are read.
+ */
+export const previewStatusSessionFields = {
+  session_id: cli_sessions_v2.session_id,
+  kilo_user_id: cli_sessions_v2.kilo_user_id,
+  cloud_agent_session_id: cli_sessions_v2.cloud_agent_session_id,
+  organization_id: cli_sessions_v2.organization_id,
+  status: cli_sessions_v2.status,
+  status_updated_at: cli_sessions_v2.status_updated_at,
+  last_activity_at: cli_sessions_v2.last_activity_at,
+  updated_at: cli_sessions_v2.updated_at,
+  total_cost_microdollars: cli_sessions_v2.total_cost_microdollars,
+} as const;
+
+type PreviewStatusSessionRow = Pick<
+  CliSessionV2,
+  'status' | 'status_updated_at' | 'last_activity_at' | 'updated_at' | 'total_cost_microdollars'
+>;
+
+function projectPreviewStatus(row: PreviewStatusSessionRow) {
+  return {
+    status: row.status,
+    status_updated_at:
+      row.status_updated_at === null ? null : new Date(row.status_updated_at).toISOString(),
+    last_activity_at:
+      row.last_activity_at === null ? null : new Date(row.last_activity_at).toISOString(),
+    updated_at: new Date(row.updated_at).toISOString(),
+    total_cost_microdollars: row.total_cost_microdollars,
+  };
+}
+
+/**
  * Router for cli_sessions_v2 table operations.
  * Used by cloud-agent-next for session storage and retrieval.
  *
@@ -3455,6 +3489,83 @@ export const cliSessionsV2Router = createTRPCRouter({
       await assertCliSessionTenant(ctx, session.organization_id);
 
       return { ...session, prLinkVerificationKey: getPrLinkVerificationKey(session) };
+    }),
+
+  /**
+   * Poll only the fields a live session preview renders. Preserves `get`'s
+   * ownership, tenant and hosted resolution semantics without selecting the
+   * full session row, PR joins or latest-run subqueries, and reads hosted
+   * sessions from the user-scoped Session Sync summary lookup alone while
+   * keeping dual-written cost from the legacy row.
+   */
+  getPreviewStatus: sessionLookupProcedure
+    .meta({
+      uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      utsOrganizationBound: true,
+      mcpExcluded: true,
+    })
+    .query(async ({ ctx, input }) => {
+      const { session_id } = input;
+      const sessions = await withControlPlaneReadBudget({
+        clock: ctx,
+        message: 'Session details took too long to load. Try again.',
+        read: () =>
+          db
+            .select(previewStatusSessionFields)
+            .from(cli_sessions_v2)
+            .where(eq(cli_sessions_v2.session_id, session_id)),
+      });
+
+      const session = sessions.find(row => row.kilo_user_id === ctx.user.id);
+
+      if (
+        hostedSummariesConfigured() &&
+        (session === undefined || session.cloud_agent_session_id !== null)
+      ) {
+        const read = await lookupHostedSessionSummary(
+          { userId: ctx.user.id, organizationId: null },
+          { sessionId: session_id }
+        );
+        const summary = read.ok ? read.value : null;
+        if (summary !== null && summary.cloudAgentSessionId !== null) {
+          const organizationId = summary.tenant.type === 'organization' ? summary.tenant.id : null;
+          await assertCliSessionTenant(ctx, organizationId);
+          return {
+            status: summary.status,
+            status_updated_at:
+              summary.statusUpdatedAt === null
+                ? null
+                : new Date(summary.statusUpdatedAt).toISOString(),
+            last_activity_at: new Date(summary.lastActivityAt).toISOString(),
+            updated_at: new Date(summary.updatedAt).toISOString(),
+            total_cost_microdollars: session?.total_cost_microdollars ?? null,
+          };
+        }
+        if (session !== undefined && session.cloud_agent_session_id !== null) {
+          logHostedSummaryFallback('session_get', {
+            userId: ctx.user.id,
+            organizationId: session.organization_id,
+          });
+        }
+      }
+
+      if (!session) {
+        throw new TRPCError(
+          sessions.length > 0
+            ? {
+                code: 'UNAUTHORIZED',
+                message: 'You do not have access to this session',
+              }
+            : {
+                code: 'NOT_FOUND',
+                message: 'Session not found',
+              }
+        );
+      }
+
+      await assertCliSessionTenant(ctx, session.organization_id);
+
+      return projectPreviewStatus(session);
     }),
 
   /**

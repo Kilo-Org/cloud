@@ -401,6 +401,7 @@ describe('kiloApiUtsProcedurePolicy', () => {
     'cliSessionsV2.list',
     'cliSessionsV2.search',
     'cliSessionsV2.get',
+    'cliSessionsV2.getPreviewStatus',
     'cliSessionsV2.getWithRuntimeState',
     'cliSessionsV2.getSessionDiff',
     'cliSessionsV2.getSessionMessages',
@@ -413,6 +414,13 @@ describe('kiloApiUtsProcedurePolicy', () => {
       allowedClients: ['kilo-extension', 'kilo-mobile', 'kilo-cli'],
       requiresSession: true,
     });
+  });
+
+  test('cliSessionsV2.getPreviewStatus is withheld from the MCP catalog', () => {
+    const leaf = collectCatalogLeaves(rootRouter).find(
+      candidate => candidate.path === 'cliSessionsV2.getPreviewStatus'
+    );
+    expect(leaf?.mcpExcluded).toBe(true);
   });
 
   test.each([

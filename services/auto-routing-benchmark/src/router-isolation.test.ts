@@ -7,6 +7,7 @@ import {
   BenchmarkRunSchema,
   StartBenchmarkRunRequestSchema,
   RequeueBenchmarkRegistryRequestSchema,
+  resolveBenchmarkRunRouter,
   type AutoRouter,
 } from '@kilocode/auto-routing-contracts';
 import {
@@ -69,6 +70,8 @@ describe('router contracts and database isolation', () => {
     });
     expect(config).not.toHaveProperty('frontierMinAccuracyDelta');
     expect(StartBenchmarkRunRequestSchema.parse({ kind: 'decider' }).router).toBe('efficient');
+    expect(resolveBenchmarkRunRouter({ kind: 'classifier', router: 'frontier' })).toBe('efficient');
+    expect(resolveBenchmarkRunRouter({ kind: 'decider', router: 'frontier' })).toBe('frontier');
     expect(RequeueBenchmarkRegistryRequestSchema.parse({ scope: 'platform' }).router).toBe(
       'efficient'
     );

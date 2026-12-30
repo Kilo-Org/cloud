@@ -243,6 +243,35 @@ describe('auto routing benchmark admin client', () => {
     );
   });
 
+  it('resolves a classifier run to the default router in both query and body', async () => {
+    mockFetch.mockResolvedValue({
+      status: 200,
+      ok: true,
+      json: () => Promise.resolve({ runId: 'run-3', enqueuedModels: 1, skippedModels: [] }),
+    });
+
+    await startBenchmarkRun('classifier', false, 'platform', 'frontier');
+
+    expect(mockFetch).toHaveBeenCalledWith(
+      'https://benchmark-worker.example.com/admin/runs?router=efficient',
+      {
+        method: 'POST',
+        signal: expect.any(AbortSignal),
+        redirect: 'error',
+        headers: {
+          authorization: 'Bearer admin-test-sts',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          kind: 'classifier',
+          force: false,
+          queue: 'platform',
+          router: 'efficient',
+        }),
+      }
+    );
+  });
+
   it('starts a run for both registry queues', async () => {
     mockFetch.mockResolvedValue({
       status: 200,

@@ -552,6 +552,18 @@ export const StartBenchmarkRunRequestSchema = z.object({
   // Which registry queue a decider run drains. Ignored for classifier runs.
   queue: BenchmarkQueueSelectorSchema.default('platform'),
 });
+export type StartBenchmarkRunRequest = z.infer<typeof StartBenchmarkRunRequestSchema>;
+
+/**
+ * The effective router for a benchmark run: classifier runs always measure the
+ * default router; decider runs keep the requested router. Shared by callers so
+ * audit metadata, forwarded requests, and worker execution agree.
+ */
+export function resolveBenchmarkRunRouter(
+  request: Pick<StartBenchmarkRunRequest, 'kind' | 'router'>
+): AutoRouter {
+  return request.kind === 'classifier' ? DEFAULT_AUTO_ROUTER : request.router;
+}
 export const StartedBenchmarkRunSchema = z.object({
   runId: z.string(),
   router: AutoRouterSchema.default(DEFAULT_AUTO_ROUTER),

@@ -707,19 +707,19 @@ describe('useAgentProfileMutations', () => {
       await current(holder).deleteProfile.mutateAsync({ profileId: 'profile-1' });
     });
 
-    await waitFor(() => invalidateSpy.mock.calls.length === 4);
+    await waitFor(() => invalidateSpy.mock.calls.length === 5);
     const keys = invalidateSpy.mock.calls.map(([arg]) => invalidateArg.parse(arg).queryKey);
     expect(keys).toEqual([
       ['agentProfiles', 'list', { organizationId: undefined }],
       ['agentProfiles', 'listCombined'],
       ['agentProfiles', 'listRepoBindings', { organizationId: undefined }],
       ['agentProfiles', 'listMetadata', { organizationId: undefined }],
+      ['agentProfiles', 'agents'],
     ]);
     for (const key of keys) {
       expect([
         'get',
         'overview',
-        'agents',
         'vars',
         'commands',
         'skills',
@@ -728,6 +728,25 @@ describe('useAgentProfileMutations', () => {
         'kiloCommands',
       ]).not.toContain(key[1]);
     }
+    const agentsInvalidation = invalidateSpy.mock.calls.find(
+      ([arg]) => invalidateArg.parse(arg).queryKey[1] === 'agents'
+    )?.[0];
+    const predicate = agentsInvalidation?.predicate as unknown as
+      | ((query: { queryKey: readonly unknown[] }) => boolean)
+      | undefined;
+    expect(
+      predicate?.({
+        queryKey: [
+          ['agentProfiles', 'agents'],
+          { input: { profileId: 'profile-1' }, type: 'query' },
+        ],
+      })
+    ).toBe(false);
+    expect(
+      predicate?.({
+        queryKey: [['agentProfiles', 'agents'], { input: {}, type: 'query' }],
+      })
+    ).toBe(true);
     unmount();
   });
 
@@ -805,7 +824,7 @@ describe('useAgentProfileMutations', () => {
       await current(holder).create.mutateAsync({ name: 'Org profile', setAsDefault: true });
     });
 
-    await waitFor(() => invalidateSpy.mock.calls.length === 5);
+    await waitFor(() => invalidateSpy.mock.calls.length === 6);
     const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
     expect(keys).toEqual([
       ['agentProfiles', 'list', { organizationId: 'org-1' }],
@@ -813,6 +832,7 @@ describe('useAgentProfileMutations', () => {
       ['agentProfiles', 'listMetadata', { organizationId: 'org-1' }],
       ['agentProfiles', 'overview', { organizationId: 'org-1' }],
       ['agentProfiles', 'get', { organizationId: 'org-1' }],
+      ['agentProfiles', 'agents'],
     ]);
     unmount();
   });
@@ -863,13 +883,14 @@ describe('useAgentProfileMutations', () => {
       await mutate(current(holder));
     });
 
-    await waitFor(() => invalidateSpy.mock.calls.length === 4);
+    await waitFor(() => invalidateSpy.mock.calls.length === 5);
     const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
     expect(keys).toEqual([
       ['agentProfiles', 'list', { organizationId: 'org-1' }],
       ['agentProfiles', 'listCombined', { organizationId: 'org-1' }],
       ['agentProfiles', 'overview', { organizationId: 'org-1' }],
       ['agentProfiles', 'get', { organizationId: 'org-1' }],
+      ['agentProfiles', 'agents'],
     ]);
     for (const key of keys) {
       expect(key).not.toEqual(['agentProfiles']);
@@ -1732,7 +1753,9 @@ describe('useAgentProfileSectionMutations', () => {
 
     const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
     expect(keys).toEqual([
-      ['agentProfiles', scenario.procedure, scenario.sectionInput],
+      scenario.procedure === 'agents'
+        ? ['agentProfiles', 'agents']
+        : ['agentProfiles', scenario.procedure, scenario.sectionInput],
       ['agentProfiles', 'get', { profileId: 'profile-1', organizationId: 'org-1' }],
     ]);
     expect(keys).not.toContainEqual([
@@ -1761,9 +1784,34 @@ describe('useAgentProfileSectionMutations', () => {
 
     await waitFor(() => invalidateSpy.mock.calls.length === 5);
     const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
-    expect(keys.filter(key => key?.[1] === 'agents')).toEqual([
-      ['agentProfiles', 'agents', { profileId: 'profile-1' }],
-    ]);
+    expect(keys.filter(key => key?.[1] === 'agents')).toEqual([['agentProfiles', 'agents']]);
+    const agentsInvalidation = invalidateSpy.mock.calls.find(
+      ([arg]) => arg?.queryKey?.[1] === 'agents'
+    )?.[0];
+    const predicate = agentsInvalidation?.predicate as unknown as
+      | ((query: { queryKey: readonly unknown[] }) => boolean)
+      | undefined;
+    expect(
+      predicate?.({
+        queryKey: [
+          ['agentProfiles', 'agents'],
+          { input: { profileId: 'profile-1' }, type: 'query' },
+        ],
+      })
+    ).toBe(true);
+    expect(
+      predicate?.({
+        queryKey: [['agentProfiles', 'agents'], { input: {}, type: 'query' }],
+      })
+    ).toBe(true);
+    expect(
+      predicate?.({
+        queryKey: [
+          ['agentProfiles', 'agents'],
+          { input: { profileId: 'profile-2' }, type: 'query' },
+        ],
+      })
+    ).toBe(false);
     unmount();
   });
 });

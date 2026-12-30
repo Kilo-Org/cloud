@@ -4,6 +4,7 @@ import {
   type AgentProfileListCombined,
   type AgentProfileListItem,
 } from '@/lib/hooks/agent-profile-types';
+import { invalidateAgentProfileAgents } from '@/lib/hooks/agent-profile-agents-invalidation';
 import {
   isLatestMutationGeneration,
   nextMutationGeneration,
@@ -363,10 +364,12 @@ export function invalidateAgentProfileSection(
       return;
     }
     case 'agents': {
-      // Match only `profileId` so a personal profile's agents cached under an
-      // organization context that requested the personal fallback are
-      // invalidated too, in a single call with no overlapping filters.
-      void queryClient.invalidateQueries(trpc.agents.queryFilter({ profileId }));
+      // Invalidate this profile's explicit agents read and every omitted-
+      // `profileId` effective-default read, which may currently resolve to this
+      // profile. Matching `profileId` without organizationId also covers a
+      // personal profile cached under an organization context's personal
+      // fallback, in one call with no overlapping filters.
+      invalidateAgentProfileAgents(queryClient, trpc, profileId);
       return;
     }
     default: {

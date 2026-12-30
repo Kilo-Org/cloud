@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner-native';
 
 import { agentProfileMutationErrorMessage } from '@/lib/agent-profile-error-copy';
+import { invalidateEffectiveDefaultProfileAgents } from '@/lib/hooks/agent-profile-agents-invalidation';
 import {
   applyOptimisticFilterUpdate,
   createdAgentProfileSummary,
@@ -210,6 +211,7 @@ export function useAgentProfileMutations(
           if (variables.setAsDefault === true) {
             // The server clears `isDefault` on the previous default sibling.
             invalidateAgentProfileOwnerSummaries(queryClient, trpc.agentProfiles, scope);
+            invalidateEffectiveDefaultProfileAgents(queryClient, trpc.agentProfiles);
           }
         },
       }),
@@ -243,6 +245,7 @@ export function useAgentProfileMutations(
           const scope = variables.organizationId ?? organizationId;
           invalidateListsAndBindings(scope);
           invalidateMetadata(scope);
+          invalidateEffectiveDefaultProfileAgents(queryClient, trpc.agentProfiles);
         },
       }),
       organizationId
@@ -345,6 +348,7 @@ export function useAgentProfileMutations(
         onSettled: () => {
           invalidateLists();
           invalidateAgentProfileOwnerSummaries(queryClient, trpc.agentProfiles, organizationId);
+          invalidateEffectiveDefaultProfileAgents(queryClient, trpc.agentProfiles);
         },
       }),
       organizationId
@@ -367,6 +371,7 @@ export function useAgentProfileMutations(
         onSettled: () => {
           invalidateLists();
           invalidateAgentProfileOwnerSummaries(queryClient, trpc.agentProfiles, organizationId);
+          invalidateEffectiveDefaultProfileAgents(queryClient, trpc.agentProfiles);
         },
       }),
       organizationId

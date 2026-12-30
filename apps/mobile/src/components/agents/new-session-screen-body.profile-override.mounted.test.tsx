@@ -90,6 +90,7 @@ const fixture = vi.hoisted(() => {
       profile('profile-other', false),
     ],
     agentsByProfile,
+    agentReads: [] as (string | undefined)[],
     initialMode: 'code' as string,
     cliAgents: [] as { slug: string; name: string }[],
     balance: 1 as number | undefined,
@@ -181,6 +182,7 @@ vi.mock('@/lib/hooks/use-agent-profiles', () => ({
     refetch: vi.fn(),
   }),
   useAgentProfileAgents: (profileId: string | undefined) => {
+    fixture.agentReads.push(profileId);
     const resolvedProfileId = profileId ?? fixture.profiles.find(profile => profile.isDefault)?.id;
     return {
       data: resolvedProfileId ? (fixture.agentsByProfile[resolvedProfileId] ?? []) : [],
@@ -589,6 +591,7 @@ afterEach(() => {
   renderer = undefined;
   formProps.current = null;
   fixture.initialMode = 'code';
+  fixture.agentReads.length = 0;
   fixture.cliAgents = [];
   fixture.balance = 1;
   fixture.models = [];
@@ -605,6 +608,7 @@ describe('NewSessionScreenBody profile override', () => {
     expect(formProps.current?.selectedProfileId).toBeNull();
     expect(formProps.current?.customOptions.map(option => option.value)).toEqual(['default-agent']);
     expect(formProps.current?.modelLocked).toBe(false);
+    expect(fixture.agentReads.at(-1)).toBeUndefined();
 
     act(() => {
       formProps.current?.onSelectProfile('profile-override');
@@ -614,6 +618,7 @@ describe('NewSessionScreenBody profile override', () => {
     expect(formProps.current?.customOptions.map(option => option.value)).toEqual([
       'override-agent',
     ]);
+    expect(fixture.agentReads.at(-1)).toBe('profile-override');
 
     act(() => {
       formProps.current?.onModeChange('override-agent');

@@ -900,9 +900,12 @@ export function SessionDetailContent({
       ? { sessionId, ownerConnectionId: remoteModelState.ownerConnectionId }
       : null
   );
+  // Pass only the session's own recorded profile id. When it recorded none, the
+  // server resolves the effective default on one stable omitted-profileId key
+  // instead of racing a second fetch once the profile list lands.
   const { profileAgents: effectiveProfileAgents } = useEffectiveProfileCustomModes(
     organizationId,
-    activeSessionProfileId,
+    recordedSessionProfileId,
     { enabled: sessionDataLoaded }
   );
   const roleView = useMemo(

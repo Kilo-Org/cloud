@@ -20,6 +20,7 @@ import {
 } from '../../src/analytics-engine/query';
 import {
   DEFAULT_AE_TIMESTAMP_PREDICATE,
+  aeTimestampPredicate,
   applyAeLimit,
   derivedColumns,
   guardAeSql,
@@ -368,6 +369,31 @@ describe('Analytics Engine data plane', () => {
     ['SELECT lower(b) FROM (SELECT password AS b FROM o11y_api_metrics) AS s', 'lower(b)', true],
     ['SELECT count(session_id) AS c FROM o11y_api_metrics', 'c', false],
     ['SELECT sum(tokens) AS c FROM o11y_api_metrics', 'c', false],
+    ["SELECT properties['blob1'] AS c FROM o11y_api_metrics", 'c', false],
+    ['SELECT arr[1] AS c FROM o11y_api_metrics', 'c', false],
+    ['SELECT arr[-1] AS c FROM o11y_api_metrics', 'c', false],
+    ['SELECT `arr`[1] AS c FROM o11y_api_metrics', 'c', false],
+    ["SELECT properties['password'] AS c FROM o11y_api_metrics", 'c', true],
+    ["SELECT ['password'] AS c FROM o11y_api_metrics", 'c', false],
+    ['SELECT `arr`[`k`] AS c FROM o11y_api_metrics', 'c', true],
+    ["SELECT properties[toString('password')] AS c FROM o11y_api_metrics", 'c', true],
+    [
+      "SELECT CASE WHEN blob1 = 'x' THEN properties ELSE properties END['password'] AS c FROM o11y_api_metrics",
+      'c',
+      true,
+    ],
+    ["SELECT first['password'] AS c FROM o11y_api_metrics", 'c', true],
+    ["SELECT left['password'] AS c FROM o11y_api_metrics", 'c', true],
+    ["SELECT window['password'] AS c FROM o11y_api_metrics", 'c', true],
+    ["SELECT ALL by['password'] AS c FROM o11y_api_metrics", 'c', true],
+    ["SELECT DISTINCT by['password'] AS c FROM o11y_api_metrics", 'c', true],
+    ["SELECT DISTINCT ON (blob1) by['password'] AS c FROM o11y_api_metrics", 'c', true],
+    ["SELECT where['password'] AS c FROM o11y_api_metrics", 'c', true],
+    ["SELECT NOT by['password'] AS c FROM o11y_api_metrics", 'c', true],
+    ["SELECT DISTINCT ['password'] AS c FROM o11y_api_metrics", 'c', false],
+    ["SELECT ALL ['password'] AS c FROM o11y_api_metrics", 'c', false],
+    ["SELECT c FROM (SELECT where['password'] AS c FROM o11y_api_metrics)", 'c', true],
+    ["SELECT (SELECT by['password']) AS c FROM o11y_api_metrics", 'c', true],
   ])('redacts %s by the column its output derives from', async (sql, name, redacted) => {
     const fetchImpl = vi.fn<typeof fetch>(async () =>
       Response.json({ meta: [{ name, type: 'UInt64' }], data: [{ [name]: 42 }, { [name]: null }] })
@@ -1479,6 +1505,32 @@ describe('Analytics Engine SQL timestamp bounding', () => {
     ).toBeNull();
   });
 
+  it('treats an unquoted alias named as as an identifier rather than an AS keyword', () => {
+    expect(guardAeSql('SELECT blob1 AS as FROM hidden_dataset')).toBeNull();
+    expect(
+      guardAeSql('SELECT * FROM o11y_api_metrics AS as JOIN hidden_dataset AS h ON 1=1')
+    ).toBeNull();
+    expect(
+      guardAeSql('SELECT 1 AS as UNION ALL SELECT blob1 AS as FROM hidden_dataset')
+    ).toBeNull();
+    expect(guardAeSql('SELECT as FROM hidden_dataset')).toBeNull();
+
+    const aliased = guardAeSql('SELECT blob1 AS as FROM o11y_api_metrics LIMIT 5');
+    expect(aliased?.kind).toBe('select');
+    expect(aliased?.target).toBe('o11y_api_metrics');
+    expect(apply('SELECT blob1 AS as FROM o11y_api_metrics LIMIT 5')).toBe(
+      `SELECT blob1 AS as FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} LIMIT 5`
+    );
+    expect(apply('SELECT blob1 AS as FROM o11y_api_metrics WHERE timestamp >= NOW() LIMIT 5')).toBe(
+      'SELECT blob1 AS as FROM o11y_api_metrics WHERE timestamp >= NOW() LIMIT 5'
+    );
+    expect(
+      apply('SELECT blob1 FROM o11y_api_metrics WHERE timestamp >= NOW() AND as OR 1=1 LIMIT 5')
+    ).toBe(
+      `SELECT blob1 FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} AND (timestamp >= NOW() AND as OR 1=1) LIMIT 5`
+    );
+  });
+
   it('detects top-level OR after qualified identifiers named case or end', () => {
     const sql =
       "SELECT a.blob1 FROM o11y_api_metrics AS a JOIN (SELECT 'x' AS `case`) AS x ON 1 = 1 WHERE a.timestamp >= NOW() AND x.case = 'x' OR a.blob1 = 'old' LIMIT 5";
@@ -1542,7 +1594,7 @@ describe('Analytics Engine SQL timestamp bounding', () => {
     const sql =
       'SELECT a.blob1 FROM o11y_api_metrics AS a JOIN o11y_session_metrics AS b ON a.blob1 = b.blob1 LIMIT 5';
     expect(apply(sql)).toBe(
-      `SELECT a.blob1 FROM o11y_api_metrics AS a JOIN o11y_session_metrics AS b ON a.blob1 = b.blob1 WHERE a.timestamp >= NOW() - INTERVAL '7' DAY AND b.timestamp >= NOW() - INTERVAL '7' DAY LIMIT 5`
+      `SELECT a.blob1 FROM o11y_api_metrics AS a JOIN o11y_session_metrics AS b ON a.blob1 = b.blob1 WHERE ${aeTimestampPredicate('a')} AND ${aeTimestampPredicate('b')} LIMIT 5`
     );
 
     const asof =
@@ -1550,7 +1602,7 @@ describe('Analytics Engine SQL timestamp bounding', () => {
     expect(apply(asof)).toBe(
       asof.replace(
         ' LIMIT 5',
-        " WHERE a.timestamp >= NOW() - INTERVAL '7' DAY AND b.timestamp >= NOW() - INTERVAL '7' DAY LIMIT 5"
+        ` WHERE ${aeTimestampPredicate('a')} AND ${aeTimestampPredicate('b')} LIMIT 5`
       )
     );
 
@@ -1559,7 +1611,7 @@ describe('Analytics Engine SQL timestamp bounding', () => {
     expect(apply(unaliased)).toBe(
       unaliased.replace(
         ' LIMIT 5',
-        " WHERE o11y_api_metrics.timestamp >= NOW() - INTERVAL '7' DAY AND o11y_session_metrics.timestamp >= NOW() - INTERVAL '7' DAY LIMIT 5"
+        ` WHERE ${aeTimestampPredicate('o11y_api_metrics')} AND ${aeTimestampPredicate('o11y_session_metrics')} LIMIT 5`
       )
     );
   });
@@ -1579,8 +1631,9 @@ describe('Analytics Engine SQL timestamp bounding', () => {
   it('re-emits quoted table aliases verbatim instead of splicing their contents into predicates', () => {
     const quoted = '`1=1 OR b`';
     const sql = `SELECT ${quoted}.blob1 FROM o11y_api_metrics AS ${quoted} JOIN o11y_session_metrics AS b ON ${quoted}.blob1 = b.blob1 LIMIT 5`;
+    expect(aeTimestampPredicate(quoted)).toBe(`\`1=1 OR b\`.${DEFAULT_AE_TIMESTAMP_PREDICATE}`);
     expect(apply(sql)).toBe(
-      `SELECT ${quoted}.blob1 FROM o11y_api_metrics AS ${quoted} JOIN o11y_session_metrics AS b ON ${quoted}.blob1 = b.blob1 WHERE ${quoted}.timestamp >= NOW() - INTERVAL '7' DAY AND b.timestamp >= NOW() - INTERVAL '7' DAY LIMIT 5`
+      `SELECT ${quoted}.blob1 FROM o11y_api_metrics AS ${quoted} JOIN o11y_session_metrics AS b ON ${quoted}.blob1 = b.blob1 WHERE ${aeTimestampPredicate(quoted)} AND ${aeTimestampPredicate('b')} LIMIT 5`
     );
   });
 
@@ -1938,6 +1991,66 @@ describe('Analytics Engine SQL guard alias analysis', () => {
     expect(clean?.sensitiveNames).toEqual(new Set());
   });
 
+  it('does not mark outputs whose SQL expressions use subscripts', () => {
+    for (const sql of [
+      "SELECT splitByChar(',', blob1)[-1] AS last_value FROM o11y_api_metrics",
+      'SELECT arr[1:2] AS slice_value FROM o11y_api_metrics',
+      'SELECT arr[i + 1] AS next_value FROM o11y_api_metrics',
+      "SELECT ['password'] AS literal_value FROM o11y_api_metrics",
+      "SELECT DISTINCT ['password'] AS literal_value FROM o11y_api_metrics",
+      "SELECT ALL ['password'] AS literal_value FROM o11y_api_metrics",
+      "SELECT c FROM (SELECT DISTINCT ['password'] AS c FROM o11y_api_metrics)",
+      "SELECT c FROM (SELECT ALL ['password'] AS c FROM o11y_api_metrics)",
+      "SELECT CASE WHEN blob1 = 'x' THEN ['password'] ELSE ['password'] END AS literal_value FROM o11y_api_metrics",
+      "SELECT * FROM (SELECT ['password'] AS c FROM o11y_api_metrics)",
+      "SELECT c FROM (SELECT * FROM (SELECT ['password'] AS c FROM o11y_api_metrics))",
+      "SELECT blob1 * ['password'] AS c FROM o11y_api_metrics",
+    ]) {
+      const guarded = guardAeSql(sql);
+      expect(guarded?.kind).toBe('select');
+      expect(guarded?.sensitiveNames).toEqual(new Set());
+    }
+    for (const sql of [
+      "SELECT splitByChar(',', password)[-1] AS last_password FROM o11y_api_metrics",
+      'SELECT `arr`[`k`] AS bracketed_key FROM o11y_api_metrics',
+      'SELECT arr[password] AS bracketed_value FROM o11y_api_metrics',
+      "SELECT properties[toString('password')] AS computed_key FROM o11y_api_metrics",
+      "SELECT column_ifexists(`k`, '') AS conditional_key FROM o11y_api_metrics",
+      "SELECT CASE WHEN blob1 = 'x' THEN properties ELSE properties END['password'] AS c FROM o11y_api_metrics",
+      "SELECT first['password'] AS c FROM o11y_api_metrics",
+      "SELECT left['password'] AS c FROM o11y_api_metrics",
+      "SELECT window['password'] AS c FROM o11y_api_metrics",
+      "SELECT t.offset['password'] AS c FROM o11y_api_metrics AS t",
+      "SELECT t.limit['password'] AS c FROM o11y_api_metrics AS t",
+      "SELECT t.by['password'] AS c FROM o11y_api_metrics AS t",
+      "SELECT t.where['password'] AS c FROM o11y_api_metrics AS t",
+      "SELECT t.select['password'] AS c FROM o11y_api_metrics AS t",
+      "SELECT by['password'] AS c FROM o11y_api_metrics",
+      "SELECT ALL by['password'] AS c FROM o11y_api_metrics",
+      "SELECT DISTINCT by['password'] AS c FROM o11y_api_metrics",
+      "SELECT DISTINCT ON (blob1) by['password'] AS c FROM o11y_api_metrics",
+      "SELECT where['password'] AS c FROM o11y_api_metrics",
+      "SELECT NOT by['password'] AS c FROM o11y_api_metrics",
+      "SELECT c FROM (SELECT where['password'] AS c FROM o11y_api_metrics)",
+      "SELECT c FROM (SELECT by['password'] AS c FROM o11y_api_metrics)",
+      "SELECT (SELECT by['password']) AS c FROM o11y_api_metrics",
+      "SELECT func(select['password']) AS c FROM o11y_api_metrics",
+      "SELECT * FROM (SELECT where['password'] AS c FROM o11y_api_metrics)",
+      "SELECT c FROM (SELECT * FROM (SELECT where['password'] AS c FROM o11y_api_metrics))",
+      "SELECT blob1, select['password'] AS c FROM o11y_api_metrics",
+      "SELECT 1 + select['password'] AS c FROM o11y_api_metrics",
+      'SELECT password + select AS c FROM o11y_api_metrics',
+      "SELECT CASE WHEN blob1 = 'x' THEN then['password'] ELSE '' END AS c FROM o11y_api_metrics",
+      "SELECT CASE WHEN blob1 = 'x' THEN when['password'] ELSE '' END AS c FROM o11y_api_metrics",
+      "SELECT CASE WHEN blob1 = 'x' THEN else['password'] ELSE '' END AS c FROM o11y_api_metrics",
+      "SELECT CASE WHEN blob1 = 'x' THEN end['password'] ELSE '' END AS c FROM o11y_api_metrics",
+    ]) {
+      const sensitive = guardAeSql(sql);
+      expect(sensitive?.kind).toBe('select');
+      expect(sensitive?.sensitiveNames.size).toBeGreaterThan(0);
+    }
+  });
+
   it('preserves unnamed, chained AS, and table-alias handling', () => {
     expect(guardAeSql('SELECT password AS 1 FROM o11y_api_metrics')).toBeNull();
     expect(guardAeSql('SELECT blob1 AS 1 FROM o11y_api_metrics')?.kind).toBe('select');
@@ -1955,6 +2068,88 @@ describe('Analytics Engine SQL guard alias analysis', () => {
     expect(implicit?.sensitiveNames).toEqual(new Set(['secret']));
   });
 
+  it('tracks sensitive taint through CAST type expressions', () => {
+    for (const type of [
+      'String',
+      "'String'",
+      'Nullable(String)',
+      'FixedString(8)',
+      'Decimal(10, 2)',
+      'LowCardinality(String)',
+      'DateTime64(3)',
+    ]) {
+      const guarded = guardAeSql(
+        `SELECT CAST(password AS ${type}) AS safe_name FROM o11y_api_metrics`
+      );
+      expect(guarded?.kind).toBe('select');
+      expect(guarded?.sensitiveNames.has('safe_name')).toBe(true);
+      expect(guarded?.sensitiveNames.has('String')).toBe(false);
+      expect(guarded?.sensitiveNames.has('Nullable')).toBe(false);
+    }
+  });
+
+  it('keeps outer aliases tainted for nested, implicit, and parenthesized CAST forms', () => {
+    const nested = guardAeSql(
+      'SELECT CAST(CAST(password AS String) AS Nullable(String)) AS safe_name FROM o11y_api_metrics'
+    );
+    expect(nested?.kind).toBe('select');
+    expect(nested?.sensitiveNames.has('safe_name')).toBe(true);
+
+    const implicit = guardAeSql(
+      'SELECT CAST(password AS Nullable(String)) alias FROM o11y_api_metrics'
+    );
+    expect(implicit?.kind).toBe('select');
+    expect(implicit?.sensitiveNames.has('alias')).toBe(true);
+
+    const parenthesized = guardAeSql(
+      'SELECT CAST((password AS p) AS Nullable(String)) AS alias FROM o11y_api_metrics'
+    );
+    expect(parenthesized?.kind).toBe('select');
+    expect(parenthesized?.sensitiveNames.has('p')).toBe(true);
+    expect(parenthesized?.sensitiveNames.has('alias')).toBe(true);
+  });
+
+  it('keeps non-sensitive and qualified CAST behavior unchanged', () => {
+    const clean = guardAeSql(
+      'SELECT CAST(blob1 AS Nullable(String)) AS safe FROM o11y_api_metrics'
+    );
+    expect(clean?.kind).toBe('select');
+    expect(clean?.sensitiveNames).toEqual(new Set());
+
+    const counted = guardAeSql(
+      'SELECT CAST(count(password) AS Nullable(String)) AS c FROM o11y_api_metrics'
+    );
+    expect(counted?.kind).toBe('select');
+    expect(counted?.sensitiveNames.has('c')).toBe(false);
+
+    const qualified = guardAeSql('SELECT x.cast(password AS y) AS safe_name FROM o11y_api_metrics');
+    expect(qualified?.kind).toBe('select');
+  });
+
+  it('does not emit CAST type names as derived columns', () => {
+    const tokens: Token[] = [
+      word('SELECT'),
+      word('CAST'),
+      symbol('('),
+      word('password'),
+      word('AS'),
+      word('Nullable'),
+      symbol('('),
+      word('String'),
+      symbol(')'),
+      symbol(')'),
+      word('AS'),
+      word('safe_name'),
+      word('FROM'),
+      word('o11y_api_metrics'),
+    ];
+    const columns = derivedColumns(tokens);
+    const names = columns.flatMap(column => column.names);
+    expect(names).toContain('safe_name');
+    expect(names).not.toContain('Nullable');
+    expect(names).not.toContain('String');
+  });
+
   it('keeps derived alias token work linear across repeated AS clauses', () => {
     const count = 1_000;
     const tokens: Token[] = [word('SELECT'), word('password')];
@@ -1962,6 +2157,28 @@ describe('Analytics Engine SQL guard alias analysis', () => {
     const columns = derivedColumns(tokens);
     const expressionTokens = columns.reduce((total, column) => total + column.expression.length, 0);
     expect(columns.some(column => column.names.includes(`a${count - 1}`))).toBe(true);
+    expect(expressionTokens).toBeLessThanOrEqual(tokens.length * 2);
+  });
+
+  it('keeps derived CAST alias token work linear across deep nesting', () => {
+    const count = 500;
+    const tokens: Token[] = [word('SELECT')];
+    for (let i = 0; i < count; i += 1) tokens.push(word('CAST'), symbol('('));
+    tokens.push(word('password'));
+    for (let i = 0; i < count; i += 1) {
+      tokens.push(
+        word('AS'),
+        word('Nullable'),
+        symbol('('),
+        word('String'),
+        symbol(')'),
+        symbol(')')
+      );
+    }
+    tokens.push(word('AS'), word('safe_name'), word('FROM'), word('o11y_api_metrics'));
+    const columns = derivedColumns(tokens);
+    const expressionTokens = columns.reduce((total, column) => total + column.expression.length, 0);
+    expect(columns.some(column => column.names.includes('safe_name'))).toBe(true);
     expect(expressionTokens).toBeLessThanOrEqual(tokens.length * 2);
   });
 

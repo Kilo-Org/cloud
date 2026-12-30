@@ -196,32 +196,79 @@ function ensureHydrated(): Promise<boolean> {
   return hydration;
 }
 
-/** Writes run one at a time, newest last, so a delayed write cannot revive a retired token. */
-let pendingWrite: Promise<void> = Promise.resolve();
+/**
+ * Writes run one at a time, newest last, so a delayed write cannot revive a
+ * retired token. Mutations arriving while a write is in flight coalesce into one
+ * trailing write of the latest map, and an unchanged serialized payload skips
+ * the store write altogether.
+ */
+let activePersist: Promise<void> | null = null;
+let persistDirty = false;
+/** The last payload the current generation wrote successfully; `null` forces a write. */
+let lastWrittenValue: string | null = null;
 
-async function persist(): Promise<void> {
-  const generation = writeGeneration;
-  const previous = pendingWrite;
-  let release: () => void = () => undefined;
-  pendingWrite = new Promise<void>(resolve => {
-    release = resolve;
-  });
-  await previous;
-  try {
-    if (generation !== writeGeneration) {
-      return;
-    }
-    // Snapshot when this queued write runs, so it includes every mutation
-    // queued before it and an earlier write cannot restore a retired one.
-    const sessions = Object.fromEntries(identities);
-    const scopes = Object.fromEntries(
-      [...scopeIdentities].map(([userId, tokens]) => [userId, { tokens }] as const)
-    );
-    const value = JSON.stringify({ version: 1, sessions, scopes });
-    await writeGatedValue(getSecureStore, SESSION_TOKEN_IDENTITY_KEY, value);
-  } finally {
-    release();
+function serializeIdentities(): string {
+  const sessions = Object.fromEntries(identities);
+  const scopes = Object.fromEntries(
+    [...scopeIdentities].map(([userId, tokens]) => [userId, { tokens }] as const)
+  );
+  return JSON.stringify({ version: 1, sessions, scopes });
+}
+
+function takePersistDirty(): boolean {
+  if (!persistDirty) {
+    return false;
   }
+  persistDirty = false;
+  return true;
+}
+
+function persist(): Promise<void> {
+  const generation = writeGeneration;
+  persistDirty = true;
+  if (activePersist !== null) {
+    return activePersist;
+  }
+  const deferred = Promise.withResolvers<undefined>();
+  const drain: Promise<void> = deferred.promise;
+  activePersist = drain;
+  const finish = (error?: unknown): void => {
+    if (generation === writeGeneration && activePersist === drain) {
+      activePersist = null;
+    }
+    if (error === undefined) {
+      deferred.resolve(undefined);
+    } else {
+      deferred.reject(error);
+    }
+  };
+  void (async () => {
+    try {
+      for (;;) {
+        if (generation !== writeGeneration || !takePersistDirty()) {
+          break;
+        }
+        // Snapshot when this write runs, so it includes every mutation queued
+        // before it and an earlier write cannot restore a retired one.
+        const value = serializeIdentities();
+        if (value === lastWrittenValue) {
+          break;
+        }
+        // eslint-disable-next-line no-await-in-loop -- writes are serialized one at a time
+        const succeeded = await writeGatedValue(getSecureStore, SESSION_TOKEN_IDENTITY_KEY, value);
+        if (generation !== writeGeneration) {
+          break;
+        }
+        if (succeeded) {
+          lastWrittenValue = value;
+        }
+      }
+      finish();
+    } catch (error) {
+      finish(error);
+    }
+  })();
+  return drain;
 }
 
 /** Persist the map once this process has read it; a failed read leaves memory authoritative. */
@@ -444,6 +491,8 @@ export function _resetSessionTokenIdentityForTests(): void {
   hydration = null;
   lastIssuedVersion = 0;
   writeGeneration += 1;
-  pendingWrite = Promise.resolve();
+  activePersist = null;
+  persistDirty = false;
+  lastWrittenValue = null;
   _resetGatedValueQueueForTests(SESSION_TOKEN_IDENTITY_KEY);
 }

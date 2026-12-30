@@ -230,6 +230,31 @@ describe('GET /admin/api/provider-metadata/download', () => {
     expect(mockedRecordAdminAction).not.toHaveBeenCalled();
   });
 
+  it('stops streaming without reading metadata when export access is revoked after entry', async () => {
+    await insertUsage([{}]);
+    const send = jest.spyOn(fakeR2, 'send');
+    const originalFindFirst = db.query.kilocode_users.findFirst.bind(db.query.kilocode_users);
+    const findFirst = originalFindFirst as (
+      ...args: unknown[]
+    ) => ReturnType<typeof originalFindFirst>;
+    jest.spyOn(db.query.kilocode_users, 'findFirst').mockImplementation((async (
+      ...args: unknown[]
+    ) => {
+      const currentUser = await findFirst(...args);
+      await db
+        .update(kilocode_users)
+        .set({ can_export_api_request_logs: false })
+        .where(eq(kilocode_users.id, admin.id));
+      return currentUser;
+    }) as never);
+
+    const response = await GET(createRequest());
+
+    expect(response.status).toBe(200);
+    await expect(response.arrayBuffer()).rejects.toThrow('API request log export access required');
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('reports a missing metadata bucket configuration before auditing', async () => {
     jest.replaceProperty(process, 'env', {
       ...process.env,

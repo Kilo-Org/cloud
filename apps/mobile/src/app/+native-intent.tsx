@@ -372,6 +372,20 @@ export function redirectSystemPath({
       }
       return `/(auth)/coding-plans-fixture${query ? `?${query}` : ''}`;
     }
+    // Dev-only Coding Plan detail states (`kiloapp:///dev/coding-plan-detail-fixture/<state>`):
+    // the fixture renders each fixed detail state, including the cancel confirmation sheet.
+    const codingPlanDetailFixture =
+      /(?:^|\/)dev\/coding-plan-detail-fixture(?:\/(happy|confirm|canceling|loading|error|empty))?\/?(?:\?([^#]*))?(?:#.*)?$/.exec(
+        path
+      );
+    if (codingPlanDetailFixture) {
+      const state = codingPlanDetailFixture[1];
+      const query = codingPlanDetailFixture[2];
+      if (state !== undefined) {
+        return `/(auth)/coding-plan-detail-fixture?state=${state}`;
+      }
+      return `/(auth)/coding-plan-detail-fixture${query ? `?${query}` : ''}`;
+    }
     // Dev-only usage dimension filters (`kiloapp:///dev/usage-filters-fixture/<state>`):
     // each link opens the filtered bar or one filter-sheet data state.
     const usageFiltersFixture =
@@ -380,6 +394,16 @@ export function redirectSystemPath({
       );
     if (usageFiltersFixture) {
       return `/(auth)/usage-filters-fixture?state=${usageFiltersFixture[1]}`;
+    }
+    // Dev-only provider list filter states
+    // (`kiloapp:///dev/provider-filters-fixture/<state>`): each link opens the
+    // Providers tab fixture or one provider-filter-sheet data state.
+    const providerFiltersFixture =
+      /(?:^|\/)dev\/provider-filters-fixture\/(happy|empty|sheet-happy|sheet-loading|sheet-error)\/?$/.exec(
+        path
+      );
+    if (providerFiltersFixture) {
+      return `/(auth)/provider-filters-fixture?state=${providerFiltersFixture[1]}`;
     }
     // Dev-only usage breakdown states (`kiloapp:///dev/usage-breakdown-fixture/<state>`):
     // each link opens one fixed table state without a backend.
@@ -407,12 +431,32 @@ export function redirectSystemPath({
     if (reviewDetailReconnectFixture) {
       return `/(auth)/review-detail-reconnect-fixture?state=${reviewDetailReconnectFixture[1]}`;
     }
+    // Dev-only Code Reviewer compute allocation states
+    // (`kiloapp:///dev/code-reviewer-compute-fixture/<state>`).
+    const codeReviewerComputeFixture =
+      /(?:^|\/)dev\/code-reviewer-compute-fixture\/([^/?#]+)\/?$/.exec(path);
+    if (codeReviewerComputeFixture) {
+      return `/(auth)/code-reviewer-compute-fixture?state=${codeReviewerComputeFixture[1]}`;
+    }
     // Dev-only Code Reviewer excluded base branches states
     // (`kiloapp:///dev/code-reviewer-excluded-branches-fixture/<state>`).
     const codeReviewerExcludedBranchesFixture =
       /(?:^|\/)dev\/code-reviewer-excluded-branches-fixture\/([^/?#]+)\/?$/.exec(path);
     if (codeReviewerExcludedBranchesFixture) {
       return `/(auth)/code-reviewer-excluded-branches-fixture?state=${codeReviewerExcludedBranchesFixture[1]}`;
+    }
+    // Dev-only Code Reviewer compute notice states.
+    const codeReviewerComputeNoticeFixture =
+      /(?:^|\/)dev\/code-reviewer-compute-notice-fixture\/([^/?#]+)\/?$/.exec(path);
+    if (codeReviewerComputeNoticeFixture) {
+      return `/(auth)/code-reviewer-compute-notice-fixture?state=${codeReviewerComputeNoticeFixture[1]}`;
+    }
+    // Dev-only Code Reviewer GitLab partial-enable skipped-repository states
+    // (`kiloapp:///dev/code-reviewer-gitlab-skipped-fixture/<state>`).
+    const codeReviewerGitLabSkippedFixture =
+      /(?:^|\/)dev\/code-reviewer-gitlab-skipped-fixture\/([^/?#]+)\/?$/.exec(path);
+    if (codeReviewerGitLabSkippedFixture) {
+      return `/(auth)/code-reviewer-gitlab-skipped-fixture?state=${codeReviewerGitLabSkippedFixture[1]}`;
     }
     // Dev-only BYOK catalog mode states
     // (`kiloapp:///dev/byok-catalog-mode-fixture/<state>`).
@@ -422,6 +466,14 @@ export function redirectSystemPath({
       );
     if (byokCatalogModeFixture) {
       return `/(auth)/byok-catalog-mode-fixture?state=${byokCatalogModeFixture[1]}`;
+    }
+    // Dev-only organization Gateways tab states
+    // (`kiloapp:///dev/providers-gateways-fixture/<state>`).
+    const providersGatewaysFixture = /(?:^|\/)dev\/providers-gateways-fixture\/([^/?#]+)\/?$/.exec(
+      path
+    );
+    if (providersGatewaysFixture) {
+      return `/(auth)/providers-gateways-fixture?state=${providersGatewaysFixture[1]}`;
     }
     // Dev-only Bitbucket OAuth workspace-selection and recovery states
     // (`kiloapp:///dev/bitbucket-oauth-fixture/<state>`).
@@ -447,6 +499,15 @@ export function redirectSystemPath({
     if (newSessionEligibilityFixture) {
       return `/(auth)/new-session-eligibility-fixture?state=${newSessionEligibilityFixture[1]}`;
     }
+    // Dev-only runtime continuation card states
+    // (`kiloapp:///dev/runtime-continuation-fixture/<state>`).
+    const runtimeContinuationFixture =
+      /(?:^|\/)dev\/runtime-continuation-fixture\/(interrupted|restarted|output-limit)\/?$/.exec(
+        path
+      );
+    if (runtimeContinuationFixture) {
+      return `/(auth)/runtime-continuation-fixture?state=${runtimeContinuationFixture[1]}`;
+    }
     // Dev-only trigger skip-if-running states
     // (`kiloapp:///dev/trigger-skip-if-running-fixture/<state>`): each link
     // opens the signed-out trigger form fixture in that state.
@@ -457,10 +518,21 @@ export function redirectSystemPath({
     if (triggerSkipIfRunningFixture) {
       return `/(auth)/trigger-skip-if-running-fixture?state=${triggerSkipIfRunningFixture[1]}`;
     }
+    // Dev-only trigger sandbox selector states
+    // (`kiloapp:///dev/trigger-sandbox-fixture/<state>`).
+    const triggerSandboxFixture =
+      /(?:^|\/)dev\/trigger-sandbox-fixture\/(automatic|selected|sheet|unavailable|error)\/?$/.exec(
+        path
+      );
+    if (triggerSandboxFixture) {
+      return `/(auth)/trigger-sandbox-fixture?state=${triggerSandboxFixture[1]}`;
+    }
     // Dev-only design-gate fixture states (`dev/usage-scope-fixture/<state>`,
     // `dev/org-auto-routing-fixture/<state>`,
-    // `dev/byok-kilo-credits-fallback-fixture/<state>` and
-    // `dev/code-reviewer-auto-resolve-fixture/<state>`).
+    // `dev/byok-kilo-credits-fallback-fixture/<state>`,
+    // `dev/code-reviewer-auto-resolve-fixture/<state>` and
+    // `dev/providers-gateways-fixture/<state>` and
+    // `dev/runtime-continuation-fixture/<state>`).
     const designGateFixture = designGateFixtureRoute(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (designGateFixture) return designGateFixture;
@@ -486,6 +558,14 @@ export function redirectSystemPath({
       /(?:^|\/)dev\/kilo-pass-fixture\/(active|ended|empty|loading|error)\/?$/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (kiloPassFixture) return `/(auth)/kilo-pass-fixture?state=${kiloPassFixture[1]}`;
+    // Dev-only Kilo Pass referral reward states
+    // (`kiloapp:///dev/kilo-pass-referrals-fixture/<state>`).
+    const kiloPassReferralsFixture =
+      /(?:^|\/)dev\/kilo-pass-referrals-fixture\/(happy|capped|empty|loading|error)\/?$/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (kiloPassReferralsFixture) {
+      return `/(auth)/kilo-pass-referrals-fixture?state=${kiloPassReferralsFixture[1]}`;
+    }
     const patFixture = /(?:^|\/)dev\/personal-access-tokens-fixture\/?(?:[?#].*)?$/.test(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (patFixture) return '/(auth)/personal-access-tokens-fixture';

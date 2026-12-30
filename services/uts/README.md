@@ -1612,7 +1612,8 @@ and no usable bundle it is not offered and its routes answer 503 with `Retry-Aft
 
 | Method | Vars | Secrets |
 |---|---|---|
-| Google, OpenAI, Anaconda, GitHub, GitLab, Discord, LinkedIn | `SIGNIN_<PROVIDER>_CLIENT_ID` | `SIGNIN_<PROVIDER>_CLIENT_SECRET` |
+| Google | `SIGNIN_GOOGLE_CLIENT_ID`, optional `SIGNIN_GOOGLE_NATIVE_CLIENT_IDS` | `SIGNIN_GOOGLE_CLIENT_SECRET` |
+| OpenAI, Anaconda, GitHub, GitLab, Discord, LinkedIn | `SIGNIN_<PROVIDER>_CLIENT_ID` | `SIGNIN_<PROVIDER>_CLIENT_SECRET` |
 | Apple | `SIGNIN_APPLE_CLIENT_ID` (services id), `SIGNIN_APPLE_TEAM_ID`, `SIGNIN_APPLE_KEY_ID` | `SIGNIN_APPLE_PRIVATE_KEY` (P-256, PKCS #8 PEM) |
 | Anthropic | `SIGNIN_ANTHROPIC_CLIENT_ID`, `SIGNIN_ANTHROPIC_ASSERTION_{AUDIENCE,ISSUER,SUBJECT,KEY_ID}` | `SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY` (P-256) |
 | WorkOS SSO | `SIGNIN_WORKOS_CLIENT_ID` | `SIGNIN_WORKOS_API_KEY` |
@@ -2412,6 +2413,7 @@ secrets have no Worker secret (Production sign-in providers).
 | `WORKFLOW_TOKEN_POLICIES` | var | JSON array of workflow token policies (`workload`, `purpose`, `scopes`); absent leaves the workflow token routes closed with 404. Production grants the `web` workload the six `git-forge` scopes. |
 | `DEVICE_USER_CODE_KEY` | runtime secret | 32 random bytes in base64url, the HMAC key of RFC 8628 user codes; unset or malformed, the device grant is not served and every other route works (a malformed value logs `uts.signin.misconfigured` with the name on each device page request). Generate it once and put it in the environment's `/workloads/uts` folder |
 | `SIGNIN_GITHUB_CLIENT_ID`, `SIGNIN_GOOGLE_CLIENT_ID`, `SIGNIN_GITLAB_CLIENT_ID`, `SIGNIN_DISCORD_CLIENT_ID`, `SIGNIN_LINKEDIN_CLIENT_ID` | var | The OAuth client ids of the GitHub, Google, GitLab, Discord and LinkedIn sign-in registrations of the environment. Production sets all five (Production sign-in providers) |
+| `SIGNIN_GOOGLE_NATIVE_CLIENT_IDS` | var | Optional comma-separated native mobile Google OAuth client ids accepted as ID-token audiences on `/signin/native/token` alongside `SIGNIN_GOOGLE_CLIENT_ID`. Rolling Google back to `off` requires removing both `SIGNIN_GOOGLE_CLIENT_ID` and `SIGNIN_GOOGLE_NATIVE_CLIENT_IDS` |
 | `SIGNIN_OPENAI_CLIENT_ID`, `SIGNIN_ANACONDA_CLIENT_ID`, `SIGNIN_ANTHROPIC_CLIENT_ID`, `SIGNIN_ANTHROPIC_ASSERTION_{AUDIENCE,ISSUER,SUBJECT,KEY_ID}` | var | Production only: the Web app's own OpenAI and Claude registrations and Claude federation identifiers, and UTS's own Anaconda client (Production sign-in providers) |
 | `SIGNIN_GITHUB_CLIENT_SECRET`, `SIGNIN_GOOGLE_CLIENT_SECRET`, `SIGNIN_GITLAB_CLIENT_SECRET`, `SIGNIN_DISCORD_CLIENT_SECRET`, `SIGNIN_LINKEDIN_CLIENT_SECRET`, `SIGNIN_OPENAI_CLIENT_SECRET`, `SIGNIN_ANACONDA_CLIENT_SECRET`, `SIGNIN_APPLE_PRIVATE_KEY`, `SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY` | runtime secret | The client secrets and keys of those registrations, set only where the matching client id is set: in the environment's `/workloads/uts` folder in the secrets manager, before the deploy that adds the client id. In production the five that duplicate a Web credential reference their canonical `/shared` rows (Runtime secrets) |
 | `STS` | service binding | `sts`, entrypoint `SecretsBroker`, props `{ "caller": "uts" }` |
@@ -2529,7 +2531,8 @@ In this order:
    `SIGNIN_DISCORD_CLIENT_ID` at once: remove that var alone, as below; the other four providers
    stay.
 
-**Rollback:** remove the five `SIGNIN_<PROVIDER>_CLIENT_ID` vars (or only the failing provider's)
+**Rollback:** remove the five `SIGNIN_<PROVIDER>_CLIENT_ID` vars (or only the failing provider's,
+plus `SIGNIN_GOOGLE_NATIVE_CLIENT_IDS` when rolling back Google)
 from the top level of `wrangler.jsonc` and let that deploy, so production offers none of the
 removed providers (the proof with those providers left out of `UTS_PROOF_PROVIDERS` passes: the
 page does not offer them and their start answers 404, not the 503 of a client id still set without

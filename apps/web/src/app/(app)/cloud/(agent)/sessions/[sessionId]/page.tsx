@@ -39,7 +39,9 @@ async function resolveSessionResume(
 ): Promise<SessionResumeOutcome> {
   try {
     const context = await createTRPCContext({ resolvedAuth: auth });
-    const session = await cliSessionsV2Router.createCaller(context).get({ session_id: sessionId });
+    const session = await cliSessionsV2Router
+      .createCaller(context)
+      .getResumeTarget({ session_id: sessionId });
     return { kind: 'redirect', href: sessionResumeHref(session, anchorMessageId) };
   } catch (error) {
     if (error instanceof TRPCError) {

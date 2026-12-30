@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
-import { createProvider, providerFetch, signToken } from './support';
+import { providerFetch, sharedProvider, signToken } from './support';
 
 const STS_ISSUER = 'https://sts.test';
 const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
 const WORKLOAD = 'ci-cloud-self-serve-create';
 const OWNER_ID = '201822503';
-const REPOSITORY_ID = '1145038391';
+const REPOSITORY_ID = '1516558906';
 
 /** The claims GitHub gives a job of `file`; the defaults are the approved run on main. */
 function claims({
@@ -16,12 +16,12 @@ function claims({
   file = 'infra-self-serve-apply.yml',
   environment = 'production-infra-apply',
 } = {}): Record<string, string> {
-  const workflow = `Kilo-Org/cloud/.github/workflows/${file}@${ref}`;
+  const workflow = `Kilo-Org/infra/.github/workflows/${file}@${ref}`;
   return {
-    sub: `repo:Kilo-Org@${OWNER_ID}/cloud@${REPOSITORY_ID}:environment:${environment}`,
+    sub: `repo:Kilo-Org@${OWNER_ID}/infra@${REPOSITORY_ID}:environment:${environment}`,
     repository_id: REPOSITORY_ID,
     repository_owner_id: OWNER_ID,
-    repository: 'Kilo-Org/cloud',
+    repository: 'Kilo-Org/infra',
     repository_owner: 'Kilo-Org',
     environment,
     ref,
@@ -34,7 +34,7 @@ function claims({
 }
 
 async function verify(body: Record<string, string>): Promise<VerifyOutcome> {
-  const github = await createProvider(GITHUB_ISSUER, STS_ISSUER);
+  const github = await sharedProvider(GITHUB_ISSUER, STS_ISSUER);
   const verifier = new IdentityVerifier({
     policies: policyIndex.all(),
     environment: 'production',
@@ -60,12 +60,19 @@ describe('shipped ci-cloud-self-serve-create policy', () => {
       'Workers R2 Storage Write',
     ]);
     expect(grant).toMatchObject({ zones: [], intendedScripts: [], intendedRoutes: [] });
-    expect(grant).toMatchObject({ ttlSeconds: 900, maxActive: 1 });
+    expect(grant).toMatchObject({ ttlSeconds: 900, maxActive: 1, maxPerHour: 6 });
     expect(policyIndex.get('development', WORKLOAD)).toBeNull();
   });
 
   it('accepts the approved run on main', async () => {
     expect(await verify(claims())).toMatchObject({ status: 'verified', workload: WORKLOAD });
+  });
+
+  it('routes infra-apply in the same environment to the private read policy', async () => {
+    expect(await verify(claims({ file: 'infra-apply.yml' }))).toMatchObject({
+      status: 'verified',
+      workload: 'ci-infra-bouncer-apply',
+    });
   });
 
   const pullRequest = claims({ event: 'pull_request', ref: 'refs/pull/1/merge' });
@@ -83,7 +90,7 @@ describe('shipped ci-cloud-self-serve-create policy', () => {
     ['an unprotected main', { ...onMain, ref_protected: 'false' }],
     ['the production environment', claims({ environment: 'production' })],
     ['the plan workflow', claims({ file: 'infra-plan.yml' })],
-    ['the import workflow', claims({ file: 'infra-apply.yml' })],
+    ['the cloud apply environment', claims({ environment: 'production-infra-cloud' })],
     ['another caller', { ...onMain, workflow_ref: claims({ file: 'ci.yml' }).workflow_ref }],
   ])('refuses %s', async (_name, body) => {
     expect(await verify(body)).toMatchObject({ status: 'denied' });
@@ -94,7 +101,7 @@ describe('shipped ci-cloud-self-serve-create policy', () => {
     expect(
       await verify({
         ...body,
-        sub: `repo:Kilo-Org@${OWNER_ID}/cloud@${REPOSITORY_ID}:ref:refs/heads/main`,
+        sub: `repo:Kilo-Org@${OWNER_ID}/infra@${REPOSITORY_ID}:ref:refs/heads/main`,
       })
     ).toMatchObject({ status: 'denied' });
   });

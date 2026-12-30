@@ -1,42 +1,18 @@
-import { z } from 'zod';
-import {
-  worktreeChangesScopeSchema,
-  worktreeFileIdentity,
-} from '@kilocode/worker-utils/cloud-agent-worktree-changes';
+import { worktreeFileIdentity } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 
 import {
   CHAT_TAB_ID,
-  WORKTREE_FILE_VIEW_MODES,
   createWorkspaceTabsState,
   fileTabId,
   terminalTabId,
+  workspaceTabScopeSchema,
+  workspaceTabsStateSchema,
+  type StoredWorkspaceTabsState,
   type WorkspaceTabsState,
   type WorkspaceTabId,
 } from './workspace-tabs';
 
 const WORKSPACE_TABS_STORAGE_KEY_PREFIX = 'cloud-agent:workspace-tabs';
-
-const workspaceTabScopeSchema = z.string().regex(/^(?:worktree|session):.+$/);
-const fileModeSchema = z.enum(WORKTREE_FILE_VIEW_MODES);
-const terminalTabSchema = z.object({
-  id: z.string(),
-  title: z.string(),
-  cloudAgentSessionId: z.string(),
-  ptyId: z.string().optional(),
-});
-const fileTabSchema = z.object({
-  path: z.string(),
-  scope: worktreeChangesScopeSchema.optional(),
-  mode: fileModeSchema.optional(),
-});
-const workspaceTabsStateSchema = z.object({
-  activeTabId: z.string(),
-  terminals: z.array(terminalTabSchema),
-  files: z.array(fileTabSchema),
-  nextTerminalNumber: z.number(),
-});
-
-type StoredWorkspaceTabsState = z.infer<typeof workspaceTabsStateSchema>;
 
 export type WorkspaceTabsByScope = Record<string, WorkspaceTabsState>;
 
@@ -51,11 +27,12 @@ export function getWorkspaceTabsStorageKey(
 }
 
 export function isDefaultWorkspaceTabs(tabs: WorkspaceTabsState): boolean {
+  const defaultTabs = createWorkspaceTabsState();
   return (
-    tabs.activeTabId === CHAT_TAB_ID &&
-    tabs.terminals.length === 0 &&
-    tabs.files.length === 0 &&
-    tabs.nextTerminalNumber === 1
+    tabs.activeTabId === defaultTabs.activeTabId &&
+    tabs.terminals.length === defaultTabs.terminals.length &&
+    tabs.files.length === defaultTabs.files.length &&
+    tabs.nextTerminalNumber === defaultTabs.nextTerminalNumber
   );
 }
 

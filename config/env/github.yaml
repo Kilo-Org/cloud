@@ -66,6 +66,11 @@ vars:
     production: 'shadow'
     targets:
       - github:repo
+  CI_PACK_AGENT_LANES:
+    description: Run packed Cloud Agent worker rows as two concurrent lanes on warm pull-request and merge-group jobs ('off' keeps every row sequential).
+    production: 'on'
+    targets:
+      - github:repo
   CI_PACK_TESTS:
     description: Pack workspace test matrix rows into bounded bins on pull requests and merge groups ('off' keeps one job per row).
     production: 'on'
@@ -152,7 +157,7 @@ vars:
       - github:repo
   KWF_BAKED_TOOLS:
     description: Use matching preinstalled pnpm and Bun versions on warm Linux CI runners ('on' enables; 'off' keeps vendor setup).
-    production: 'off'
+    production: 'on'
     targets:
       - github:repo
   KWF_CI_SEED_PUBLISH:
@@ -228,22 +233,22 @@ vars:
       - github-env:byoc-proxy-production
   RUNNER_DEFAULT_LABEL:
     description: Default GitHub Actions runner label.
-    production: blacksmith-2vcpu-ubuntu-2404-arm
+    production: ubuntu-latest
     targets:
       - github:repo
   RUNNER_LARGE_LABEL:
     description: Large GitHub Actions runner label.
-    production: blacksmith-8vcpu-ubuntu-2404-arm
+    production: ubuntu-latest
     targets:
       - github:repo
   RUNNER_MEDIUM_LABEL:
     description: Medium GitHub Actions runner label.
-    production: blacksmith-4vcpu-ubuntu-2404-arm
+    production: ubuntu-latest
     targets:
       - github:repo
   RUNNER_X64_LABEL:
-    description: Linux x64 runner label for jobs that must build x86_64 artifacts such as pnpm seed preparation; production must stay an x64 Blacksmith label. Run the variable sync after merge.
-    production: blacksmith-4vcpu-ubuntu-2404
+    description: Linux x86_64 runner label for jobs that must build x86_64 artifacts such as pnpm seed preparation; ubuntu-latest is GitHub-hosted Linux x86_64 (4 vCPU, 16 GiB RAM, $0/min on the public Kilo-Org/cloud repository). Run the variable sync after merge.
+    production: ubuntu-latest
     targets:
       - github:repo
   VERCEL_FIREWALL_OIDC_POLICY_ID:

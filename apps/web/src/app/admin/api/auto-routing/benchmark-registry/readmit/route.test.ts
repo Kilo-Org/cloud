@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { NextRequest, NextResponse } from 'next/server';
 import type { User } from '@kilocode/db';
 import { readmitBenchmarkProfile } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';

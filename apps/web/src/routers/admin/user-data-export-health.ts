@@ -221,18 +221,30 @@ export function classifyExportHealth(input: ExportHealthInput, asOf: string): Ex
 const activeStatusesSql = sql.raw(USER_DATA_EXPORT_ACTIVE_STATUS_SQL);
 const leasedStatusesSql = sql.raw(USER_DATA_EXPORT_LEASED_STATUS_SQL);
 
-export function buildExportHealthSql(asOf: SQL) {
+export type BuildExportHealthSqlOptions = {
+  /**
+   * Optional replacement for the default correlated parts lookup. Split queries
+   * resolve persisted-part export IDs once and pass `e.id IN (...)` here so both
+   * scopes share the same canonical health predicates.
+   */
+  hasPersistedPartsSql?: SQL;
+};
+
+export function buildExportHealthSql(asOf: SQL, options?: BuildExportHealthSqlOptions) {
   const active = sql`(e.status IN (${activeStatusesSql}))`;
   const staleLease = sql`(e.status IN (${leasedStatusesSql}) AND e.lease_expires_at IS NOT NULL AND e.lease_expires_at < ${asOf})`;
   const pendingDispatch = sql`(e.status IN (${activeStatusesSql}) AND o.id IS NOT NULL AND o.sent_at IS NULL AND o.available_at IS NOT NULL AND o.available_at <= ${asOf})`;
   const failed = sql`(e.status = 'failed')`;
   const failedMultipartCleanupDue = sql`(e.status = 'failed' AND e.multipart_upload_id IS NOT NULL)`;
   const expiryCleanupDue = sql`(e.status = 'ready' AND (e.expires_at IS NULL OR e.expires_at <= ${asOf}) AND e.r2_object_key IS NOT NULL)`;
+  const hasPersistedParts =
+    options?.hasPersistedPartsSql ??
+    sql`EXISTS (SELECT 1 FROM user_data_export_parts legacy_parts WHERE legacy_parts.export_id = e.id)`;
   const legacyGeneratorState = sql`(
     e.current_source IS NOT NULL
     OR e.source_cursor IS NOT NULL
     OR COALESCE(e.next_part_number <> 1, false)
-    OR EXISTS (SELECT 1 FROM user_data_export_parts legacy_parts WHERE legacy_parts.export_id = e.id)
+    OR ${hasPersistedParts}
   )`;
   const emailUnhealthy = sql`(
     e.status = 'ready' AND e.expires_at IS NOT NULL AND e.expires_at > ${asOf} AND (
@@ -251,20 +263,26 @@ export function buildExportHealthSql(asOf: SQL) {
     )
   )`;
   const cleanupDue = sql`(${failedMultipartCleanupDue} OR ${expiryCleanupDue})`;
+  const processingWithoutLease = sql`(e.status = 'processing' AND e.lease_token IS NULL)`;
+  const activeOutboxMissing = sql`(e.status IN (${activeStatusesSql}) AND o.id IS NULL)`;
+  const activeOutboxRetry = sql`(e.status IN (${activeStatusesSql}) AND COALESCE(o.attempt_count, 0) > 0)`;
+  const finalizingWithoutLease = sql`(e.status = 'finalizing' AND e.lease_token IS NULL)`;
+  const queuedWithHeldLease = sql`(e.status = 'queued' AND e.lease_token IS NOT NULL)`;
+  const terminalWithWorkerLease = sql`(e.status NOT IN (${activeStatusesSql}) AND e.lease_token IS NOT NULL)`;
   const needsAttention = sql`(${sql.join(
     [
       failed,
       staleLease,
-      sql`(e.status = 'processing' AND e.lease_token IS NULL)`,
-      sql`(e.status IN (${activeStatusesSql}) AND o.id IS NULL)`,
-      sql`(e.status IN (${activeStatusesSql}) AND COALESCE(o.attempt_count, 0) > 0)`,
+      processingWithoutLease,
+      activeOutboxMissing,
+      activeOutboxRetry,
       failedMultipartCleanupDue,
       legacyGeneratorState,
       expiryCleanupDue,
       emailUnhealthy,
-      sql`(e.status = 'finalizing' AND e.lease_token IS NULL)`,
-      sql`(e.status = 'queued' AND e.lease_token IS NOT NULL)`,
-      sql`(e.status NOT IN (${activeStatusesSql}) AND e.lease_token IS NOT NULL)`,
+      finalizingWithoutLease,
+      queuedWithHeldLease,
+      terminalWithWorkerLease,
     ],
     sql` OR `
   )})`;
@@ -276,5 +294,14 @@ export function buildExportHealthSql(asOf: SQL) {
     failed,
     cleanupDue,
     emailUnhealthy,
+    failedMultipartCleanupDue,
+    expiryCleanupDue,
+    legacyGeneratorState,
+    processingWithoutLease,
+    activeOutboxMissing,
+    activeOutboxRetry,
+    finalizingWithoutLease,
+    queuedWithHeldLease,
+    terminalWithWorkerLease,
   };
 }

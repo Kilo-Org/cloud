@@ -128,4 +128,72 @@ describe('ComputeUsageSection transport', () => {
     expect(container.textContent).not.toContain('No compute charges');
     expect(container.textContent).toContain('Usage data loaded');
   });
+
+  it('formats charge rows without constructing formatters or calling toLocaleString', async () => {
+    const numberFormatSpy = jest.spyOn(Intl, 'NumberFormat');
+    const toLocaleStringSpy = jest.spyOn(Number.prototype, 'toLocaleString');
+    try {
+      act(() => {
+        root.render(
+          createElement(QueryClientProvider, {
+            client: queryClient,
+            children: createElement(TRPCContext, {
+              children: createElement(ComputeUsageSection, {
+                organizationId: null,
+                view: 'self',
+                dateRange,
+              }),
+            }),
+          })
+        );
+      });
+
+      await waitFor(() => chargeRequests.length === 1);
+      if (!finishCharges) throw new Error('Charges request did not start');
+      await act(async () => {
+        finishCharges?.(
+          Response.json({
+            result: {
+              data: {
+                rows: [
+                  {
+                    day: '2026-01-02',
+                    sessionId: null,
+                    memberName: null,
+                    memberId: null,
+                    skuName: 'Cloud compute',
+                    seconds: 1234,
+                    rateCentsPerSecond: 0.005,
+                    amountMicrodollars: 1500000,
+                  },
+                  {
+                    day: '2026-01-03',
+                    sessionId: 'session-1',
+                    memberName: null,
+                    memberId: null,
+                    skuName: 'Cloud compute',
+                    seconds: 1000000,
+                    rateCentsPerSecond: 0.01,
+                    amountMicrodollars: 2500000,
+                  },
+                ],
+                hasMore: false,
+                truncated: false,
+              },
+            },
+          })
+        );
+      });
+
+      await waitFor(() => container.textContent?.includes('1,234 seconds') === true);
+      expect(container.textContent).toContain('1,000,000 seconds');
+      expect(container.textContent).toContain('~$0.18/hr');
+      expect(container.textContent).toContain('~$0.36/hr');
+      expect(numberFormatSpy).not.toHaveBeenCalled();
+      expect(toLocaleStringSpy).not.toHaveBeenCalled();
+    } finally {
+      numberFormatSpy.mockRestore();
+      toLocaleStringSpy.mockRestore();
+    }
+  });
 });

@@ -7,6 +7,12 @@ const mockPush = jest.fn<void, [string]>();
 const mockUpdateModelMutateAsync = jest.fn();
 let mockSearchParams = new URLSearchParams();
 const mockUseModelStatsList = jest.fn();
+let mockLocation: URL;
+let mockHistory: {
+  state: unknown;
+  replaceState: jest.Mock<void, [unknown, string, string]>;
+};
+let mockReplaceState: jest.Mock<void, [unknown, string, string]>;
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush }),
@@ -155,13 +161,45 @@ beforeEach(async () => {
   mockUseModelStatsList.mockReturnValue(emptyModelsResponse);
 
   const { parseHTML } = createRequire(__filename)('linkedom') as {
-    parseHTML: (html: string) => { window: typeof globalThis; document: Document };
+    parseHTML: (
+      html: string,
+      globals: { setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout; location: URL }
+    ) => { window: typeof globalThis; document: Document };
   };
-  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+  const location = new URL('https://example.test/admin/model-stats');
+  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>', {
+    setTimeout,
+    clearTimeout,
+    location,
+  });
+  const history = {
+    state: null as unknown,
+    replaceState: jest.fn((state: unknown, _title: string, url: string) => {
+      history.state = state;
+      const parsed = new URL(url, location.href);
+      location.pathname = parsed.pathname;
+      location.search = parsed.search;
+      location.hash = parsed.hash;
+    }),
+  };
+  Object.defineProperty(window, 'history', {
+    configurable: true,
+    writable: true,
+    value: history,
+  });
+  const pageWindow = new Proxy(window, {
+    get(target, property, receiver) {
+      if (property === 'location') return location;
+      return Reflect.get(target, property, receiver);
+    },
+  }) as typeof window;
+  mockLocation = location;
+  mockHistory = history;
+  mockReplaceState = history.replaceState;
   document.oninput = null;
   const globals = {
     React,
-    window,
+    window: pageWindow,
     document,
     HTMLElement: window.HTMLElement,
     Element: window.Element,
@@ -235,15 +273,16 @@ async function advanceTimers(ms: number) {
 
 async function rerenderWithSearchParams(params: URLSearchParams) {
   mockSearchParams = params;
+  mockLocation.search = params.toString() ? `?${params.toString()}` : '';
   await act(async () => {
     root.render(createElement(ModelStatsTable));
   });
 }
 
-function parsedPushUrl(index = 0): URL {
-  const call = mockPush.mock.calls[index];
-  if (!call) throw new Error(`Missing router.push call at index ${index}`);
-  return new URL(call[0], 'https://example.com');
+function parsedReplaceUrl(index = 0): URL {
+  const call = mockHistory.replaceState.mock.calls[index];
+  if (!call) throw new Error(`Missing history.replaceState call at index ${index}`);
+  return new URL(call[2], 'https://example.com');
 }
 
 async function renderModels(models: TestModel[]) {
@@ -437,7 +476,7 @@ it('locks all row controls while any model update is in flight', async () => {
   expect(switches().every(button => !button.disabled)).toBe(true);
 });
 
-it('debounces rapid typing into one navigation and one settled list query', async () => {
+it('debounces rapid typing into one URL sync and one settled list query', async () => {
   await rerenderWithSearchParams(new URLSearchParams('limit=50&page=3&isActive=true'));
   const input = searchInput();
   const listCallsBeforeTyping = mockUseModelStatsList.mock.calls.length;
@@ -448,33 +487,40 @@ it('debounces rapid typing into one navigation and one settled list query', asyn
     setInputValue(input, 'gpt');
   });
   expect(input.value).toBe('gpt');
+  expect(mockReplaceState).not.toHaveBeenCalled();
   expect(mockPush).not.toHaveBeenCalled();
   expect(mockUseModelStatsList).toHaveBeenCalledTimes(listCallsBeforeTyping);
   expect(mockUseModelStatsList.mock.calls.some(([params]) => params.search === 'gpt')).toBe(false);
 
   await advanceTimers(DEBOUNCE_MS - 1);
-  expect(mockPush).not.toHaveBeenCalled();
+  expect(mockReplaceState).not.toHaveBeenCalled();
 
   await advanceTimers(1);
-  expect(mockPush).toHaveBeenCalledTimes(1);
-  const pushed = parsedPushUrl();
-  expect(pushed.pathname).toBe('/admin/model-stats');
-  expect(pushed.searchParams.get('search')).toBe('gpt');
-  expect(pushed.searchParams.get('page')).toBe('1');
-  expect(pushed.searchParams.get('limit')).toBe('50');
-  expect(pushed.searchParams.get('isActive')).toBe('true');
+  expect(mockReplaceState).toHaveBeenCalledTimes(1);
+  expect(mockPush).not.toHaveBeenCalled();
+  const replaced = parsedReplaceUrl();
+  expect(replaced.pathname).toBe('/admin/model-stats');
+  expect(replaced.searchParams.get('search')).toBe('gpt');
+  expect(replaced.searchParams.get('page')).toBe('1');
+  expect(replaced.searchParams.get('limit')).toBe('50');
+  expect(replaced.searchParams.get('isActive')).toBe('true');
 
-  await rerenderWithSearchParams(pushed.searchParams);
   const settledCalls = mockUseModelStatsList.mock.calls.filter(
     ([params]) => params.search === 'gpt'
   );
   expect(settledCalls).toHaveLength(1);
+  expect(settledCalls[0][0]).toMatchObject({
+    search: 'gpt',
+    page: 1,
+    limit: 50,
+    isActive: 'true',
+  });
 
   await advanceTimers(DEBOUNCE_MS * 2);
-  expect(mockPush).toHaveBeenCalledTimes(1);
+  expect(mockReplaceState).toHaveBeenCalledTimes(1);
 });
 
-it('does not navigate when typing is reverted before the debounce expires', async () => {
+it('does not update the URL when typing is reverted before the debounce expires', async () => {
   await rerenderWithSearchParams(new URLSearchParams('search=existing'));
   const input = searchInput();
   expect(input.value).toBe('existing');
@@ -484,17 +530,23 @@ it('does not navigate when typing is reverted before the debounce expires', asyn
     setInputValue(input, 'existing');
   });
   await advanceTimers(DEBOUNCE_MS * 2);
+  expect(mockReplaceState).not.toHaveBeenCalled();
   expect(mockPush).not.toHaveBeenCalled();
 });
 
-it('synchronizes external URL search changes without scheduling navigation', async () => {
+it('synchronizes external URL search changes without scheduling replaceState', async () => {
   await rerenderWithSearchParams(new URLSearchParams('search=alpha'));
   expect(searchInput().value).toBe('alpha');
 
   await rerenderWithSearchParams(new URLSearchParams('search=beta&page=2'));
   expect(searchInput().value).toBe('beta');
+  expect(mockUseModelStatsList.mock.calls.at(-1)?.[0]).toMatchObject({
+    search: 'beta',
+    page: 2,
+  });
 
   await advanceTimers(DEBOUNCE_MS * 2);
+  expect(mockReplaceState).not.toHaveBeenCalled();
   expect(mockPush).not.toHaveBeenCalled();
 });
 
@@ -507,12 +559,19 @@ it('clears a non-empty search via the Clear button and resets to page 1', async 
     clearButton().click();
   });
 
-  expect(mockPush).toHaveBeenCalledTimes(1);
-  const pushed = parsedPushUrl();
-  expect(pushed.searchParams.has('search')).toBe(false);
-  expect(pushed.searchParams.get('page')).toBe('1');
-  expect(pushed.searchParams.get('limit')).toBe('50');
-  expect(pushed.searchParams.get('isActive')).toBe('true');
+  expect(mockReplaceState).toHaveBeenCalledTimes(1);
+  expect(mockPush).not.toHaveBeenCalled();
+  const replaced = parsedReplaceUrl();
+  expect(replaced.searchParams.has('search')).toBe(false);
+  expect(replaced.searchParams.get('page')).toBe('1');
+  expect(replaced.searchParams.get('limit')).toBe('50');
+  expect(replaced.searchParams.get('isActive')).toBe('true');
+  expect(mockUseModelStatsList.mock.calls.at(-1)?.[0]).toMatchObject({
+    search: '',
+    page: 1,
+    limit: 50,
+    isActive: 'true',
+  });
 });
 
 it('clears a non-empty search via Escape and skips navigation when already empty', async () => {
@@ -522,63 +581,68 @@ it('clears a non-empty search via Escape and skips navigation when already empty
   await act(async () => {
     pressEscape(searchInput());
   });
-  expect(mockPush).toHaveBeenCalledTimes(1);
-  const pushed = parsedPushUrl();
-  expect(pushed.searchParams.has('search')).toBe(false);
-  expect(pushed.searchParams.get('page')).toBe('1');
-
-  await rerenderWithSearchParams(pushed.searchParams);
+  expect(mockReplaceState).toHaveBeenCalledTimes(1);
+  const replaced = parsedReplaceUrl();
+  expect(replaced.searchParams.has('search')).toBe(false);
+  expect(replaced.searchParams.get('page')).toBe('1');
   expect(searchInput().value).toBe('');
+  expect(mockUseModelStatsList.mock.calls.at(-1)?.[0]).toMatchObject({
+    search: '',
+    page: 1,
+  });
 
   await act(async () => {
     pressEscape(searchInput());
   });
   await advanceTimers(DEBOUNCE_MS * 2);
-  expect(mockPush).toHaveBeenCalledTimes(1);
+  expect(mockReplaceState).toHaveBeenCalledTimes(1);
+  expect(mockPush).not.toHaveBeenCalled();
 });
 
-it('preserves keystrokes typed after a debounced push before navigation settles', async () => {
+it('preserves keystrokes typed after a debounced sync before URL echo', async () => {
   const input = searchInput();
   await act(async () => {
     setInputValue(input, 'gpt');
   });
   await advanceTimers(DEBOUNCE_MS);
-  expect(mockPush).toHaveBeenCalledTimes(1);
+  expect(mockReplaceState).toHaveBeenCalledTimes(1);
+  expect(mockUseModelStatsList.mock.calls.at(-1)?.[0]).toMatchObject({ search: 'gpt' });
 
   await act(async () => {
     setInputValue(input, 'gpt-5');
   });
   expect(searchInput().value).toBe('gpt-5');
 
-  await rerenderWithSearchParams(parsedPushUrl().searchParams);
+  await rerenderWithSearchParams(parsedReplaceUrl().searchParams);
   expect(searchInput().value).toBe('gpt-5');
 
   await advanceTimers(DEBOUNCE_MS);
-  expect(mockPush).toHaveBeenCalledTimes(2);
-  expect(parsedPushUrl(1).searchParams.get('search')).toBe('gpt-5');
+  expect(mockReplaceState).toHaveBeenCalledTimes(2);
+  expect(parsedReplaceUrl(1).searchParams.get('search')).toBe('gpt-5');
+  expect(mockUseModelStatsList.mock.calls.at(-1)?.[0]).toMatchObject({ search: 'gpt-5' });
 });
 
-it('reconciles a clear issued while a typed push is still settling', async () => {
+it('immediately clears a debounced search and updates the URL', async () => {
   const input = searchInput();
   await act(async () => {
     setInputValue(input, 'abc');
   });
   await advanceTimers(DEBOUNCE_MS);
-  expect(mockPush).toHaveBeenCalledTimes(1);
-  expect(parsedPushUrl().searchParams.get('search')).toBe('abc');
+  expect(mockReplaceState).toHaveBeenCalledTimes(1);
+  expect(parsedReplaceUrl().searchParams.get('search')).toBe('abc');
+  expect(mockUseModelStatsList.mock.calls.at(-1)?.[0]).toMatchObject({ search: 'abc' });
 
   await act(async () => {
     clearButton().click();
   });
   expect(searchInput().value).toBe('');
-  expect(mockPush).toHaveBeenCalledTimes(1);
-
-  await rerenderWithSearchParams(parsedPushUrl().searchParams);
-  expect(searchInput().value).toBe('');
+  expect(mockUseModelStatsList.mock.calls.at(-1)?.[0]).toMatchObject({ search: '', page: 1 });
+  expect(mockReplaceState).toHaveBeenCalledTimes(2);
+  expect(parsedReplaceUrl(1).searchParams.has('search')).toBe(false);
 
   await advanceTimers(DEBOUNCE_MS);
-  expect(mockPush).toHaveBeenCalledTimes(2);
-  expect(parsedPushUrl(1).searchParams.has('search')).toBe(false);
+  expect(mockReplaceState).toHaveBeenCalledTimes(2);
+  expect(mockPush).not.toHaveBeenCalled();
 });
 
 it('does not reschedule a duplicate clear before navigation settles', async () => {
@@ -587,15 +651,123 @@ it('does not reschedule a duplicate clear before navigation settles', async () =
   await act(async () => {
     clearButton().click();
   });
-  expect(mockPush).toHaveBeenCalledTimes(1);
+  expect(mockReplaceState).toHaveBeenCalledTimes(1);
 
   await advanceTimers(DEBOUNCE_MS * 2);
-  expect(mockPush).toHaveBeenCalledTimes(1);
+  expect(mockReplaceState).toHaveBeenCalledTimes(1);
 
-  await rerenderWithSearchParams(parsedPushUrl().searchParams);
+  await act(async () => {
+    pressEscape(searchInput());
+  });
+  await advanceTimers(DEBOUNCE_MS * 2);
   expect(searchInput().value).toBe('');
-  await advanceTimers(DEBOUNCE_MS * 2);
-  expect(mockPush).toHaveBeenCalledTimes(1);
+  expect(mockReplaceState).toHaveBeenCalledTimes(1);
+  expect(mockPush).not.toHaveBeenCalled();
+});
+
+it('preserves unrelated query params, hash, and history state on URL updates', async () => {
+  await rerenderWithSearchParams(new URLSearchParams('isActive=false&unrelated=keep&limit=50'));
+  mockLocation.hash = '#section';
+  const preservedState = { from: 'initial' };
+  mockHistory.state = preservedState;
+
+  await act(async () => {
+    setInputValue(searchInput(), 'needle');
+  });
+  await advanceTimers(DEBOUNCE_MS);
+
+  expect(mockReplaceState).toHaveBeenCalledTimes(1);
+  const [state, , rawUrl] = mockHistory.replaceState.mock.calls[0];
+  expect(state).toBe(preservedState);
+  const replaced = parsedReplaceUrl();
+  expect(replaced.pathname).toBe('/admin/model-stats');
+  expect(replaced.hash).toBe('#section');
+  expect(replaced.searchParams.get('unrelated')).toBe('keep');
+  expect(replaced.searchParams.get('isActive')).toBe('false');
+  expect(replaced.searchParams.get('search')).toBe('needle');
+  expect(replaced.searchParams.get('page')).toBe('1');
+  expect(replaced.searchParams.get('limit')).toBe('50');
+  expect(rawUrl).not.toContain('?&');
+  expect(mockPush).not.toHaveBeenCalled();
+});
+
+it('invalidates local table state when external URL search params change', async () => {
+  await rerenderWithSearchParams(new URLSearchParams('search=alpha'));
+  await act(async () => {
+    setInputValue(searchInput(), 'local');
+  });
+  await advanceTimers(DEBOUNCE_MS);
+  expect(mockReplaceState).toHaveBeenCalledTimes(1);
+  expect(mockUseModelStatsList.mock.calls.at(-1)?.[0]).toMatchObject({ search: 'local' });
+
+  await rerenderWithSearchParams(new URLSearchParams('search=beta&page=2'));
+  expect(searchInput().value).toBe('beta');
+  expect(mockUseModelStatsList.mock.calls.at(-1)?.[0]).toMatchObject({
+    search: 'beta',
+    page: 2,
+  });
+  expect(mockReplaceState).toHaveBeenCalledTimes(1);
+  expect(mockPush).not.toHaveBeenCalled();
+});
+
+it('updates page queries immediately via Previous and Next without router.push', async () => {
+  mockUseModelStatsList.mockReturnValue({
+    data: {
+      models: [makeModel()],
+      pagination: { page: 1, totalPages: 3, total: 30 },
+      lastUpdated: null,
+    },
+    isLoading: false,
+  });
+  await rerenderWithSearchParams(new URLSearchParams('search=claude&page=1&limit=10'));
+
+  const nextButton = Array.from(container.querySelectorAll('button')).find(
+    button => button.textContent?.trim() === 'Next'
+  );
+  if (!nextButton) throw new Error('Next button missing');
+  await act(async () => {
+    nextButton.click();
+  });
+  expect(mockReplaceState).toHaveBeenCalledTimes(1);
+  expect(parsedReplaceUrl().searchParams.get('page')).toBe('2');
+  expect(parsedReplaceUrl().searchParams.get('search')).toBe('claude');
+  expect(mockUseModelStatsList.mock.calls.at(-1)?.[0]).toMatchObject({
+    search: 'claude',
+    page: 2,
+    limit: 10,
+  });
+
+  const previousButton = Array.from(container.querySelectorAll('button')).find(
+    button => button.textContent?.trim() === 'Previous'
+  );
+  if (!previousButton) throw new Error('Previous button missing');
+  await act(async () => {
+    previousButton.click();
+  });
+  expect(mockReplaceState).toHaveBeenCalledTimes(2);
+  expect(parsedReplaceUrl(1).searchParams.get('page')).toBe('1');
+  expect(mockUseModelStatsList.mock.calls.at(-1)?.[0]).toMatchObject({
+    search: 'claude',
+    page: 1,
+    limit: 10,
+  });
+  expect(mockPush).not.toHaveBeenCalled();
+});
+
+it('keeps table state updates working when history.replaceState throws', async () => {
+  mockHistory.replaceState.mockImplementation(() => {
+    throw new Error('restricted environment');
+  });
+  const input = searchInput();
+
+  await act(async () => {
+    setInputValue(input, 'safe');
+  });
+  await advanceTimers(DEBOUNCE_MS);
+
+  expect(searchInput().value).toBe('safe');
+  expect(mockUseModelStatsList.mock.calls.at(-1)?.[0]).toMatchObject({ search: 'safe', page: 1 });
+  expect(mockPush).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -625,5 +797,6 @@ it('cancels a pending debounce when unmounted', async () => {
   });
   mounted = false;
   await advanceTimers(DEBOUNCE_MS * 2);
+  expect(mockReplaceState).not.toHaveBeenCalled();
   expect(mockPush).not.toHaveBeenCalled();
 });

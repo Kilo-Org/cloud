@@ -39,7 +39,12 @@ import {
   mergeCases,
   startFailureCopy,
 } from './benchmark-display';
-import { customRoutersQueryKey, entryLabel } from './custom-router-display';
+import {
+  EMPTY_ALIAS_TARGETS,
+  aliasTargetsFromModels,
+  customRoutersQueryKey,
+  entryLabel,
+} from './custom-router-display';
 import { PoolBenchmarkWarnings } from './PoolBenchmarkWarnings';
 
 type Props = {
@@ -70,18 +75,22 @@ export function PoolBenchmarkDialog({ router, organizationId, onClose }: Props) 
   const [filter, setFilter] = useState<PaidBenchmarkCaseStatus | 'all'>('all');
   const [pagination, setPagination] = useState<CasePageState | null>(null);
   const [quoteRequested, setQuoteRequested] = useState(false);
-  const hasAliasEntry = router.entries.some(
-    entry => entry.entry.kind === 'gateway' && entry.entry.model.startsWith('~')
+  const needsCatalogAliasTargets = router.entries.some(
+    entry =>
+      entry.entry.kind === 'gateway' &&
+      entry.entry.model.startsWith('~') &&
+      entry.aliasTarget === undefined
   );
-  // The catalog's live alias targets only matter for a pool that has an alias.
-  const modelsQuery = useModelSelectorList(organizationId, hasAliasEntry);
-  const aliasTargets = useMemo(() => {
-    const targets = new Map<string, string>();
-    for (const model of modelsQuery.data?.data ?? []) {
-      if (model.alias_target !== undefined) targets.set(model.id, model.alias_target);
-    }
-    return targets;
-  }, [modelsQuery.data]);
+  // The catalog's live alias targets only matter for an alias entry whose status omitted the
+  // resolved target (an older Worker response).
+  const modelsQuery = useModelSelectorList(organizationId, needsCatalogAliasTargets);
+  const aliasTargets = useMemo(
+    () =>
+      needsCatalogAliasTargets
+        ? aliasTargetsFromModels(modelsQuery.data?.data)
+        : EMPTY_ALIAS_TARGETS,
+    [needsCatalogAliasTargets, modelsQuery.data]
+  );
 
   const progressQuery = useQuery({
     ...trpc.customRouterBenchmarks.progress.queryOptions({ slug, organizationId, requestId }),

@@ -437,10 +437,14 @@ function createIngestChunker(
   let refusal: ChunkRefusal | undefined;
   let eligible = true;
   let candidate: { receipt: string; version: string } | undefined;
+  type PendingFinalDiff = {
+    item: SessionDataItem;
+    item_id: string;
+    itemRpcBytes: number;
+    preStagedR2Key?: string;
+  };
   let itemIndex = 0;
-  let finalDiff:
-    | { item: Extract<SessionDataItem, { type: 'session_diff' }>; index: number }
-    | undefined;
+  let finalDiff: PendingFinalDiff | undefined;
   let supersededOrganizationDiff = false;
   let replayableDiffs = false;
 
@@ -493,6 +497,105 @@ function createIngestChunker(
     }
   };
 
+  const itemRpcByteLength = (
+    type: SessionDataItem['type'],
+    itemForRpcDataBytes: number,
+    item_id: string
+  ): number =>
+    // What the item adds to an ingest call: its `{"type":…,"data":…}` envelope, the
+    // data, its storage identity (also sent as an r2References key) and the array
+    // separator. Per-call framing is covered by the conservative budget.
+    itemForRpcDataBytes +
+    encoder.encode(`{"type":"${type}","data":}`).byteLength +
+    encoder.encode(item_id).byteLength +
+    1;
+
+  const stageItemBytesToR2 = async (
+    item: SessionDataItem,
+    item_id: string,
+    index: number,
+    itemBytes: Uint8Array
+  ): Promise<string | null> => {
+    const digest =
+      item.type === 'session_diff' ? await crypto.subtle.digest('SHA-256', itemBytes) : undefined;
+    const retrySuffix = msg.expectedOrganizationId === undefined ? '' : `/${crypto.randomUUID()}`;
+    const version = digest
+      ? `${ingestedAt}-${r2Key.slice(r2Key.lastIndexOf('/') + 1)}-${index}-${Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')}`
+      : `${ingestedAt}${retrySuffix}`;
+    const itemR2Key = `items/${kiloUserId}/${sessionId}/${item_id}/${digest ? 'replayable/' : ''}${version}`;
+    if (digest) replayableDiffs = true;
+    const staged = await getSessionIngestDO(env, { kiloUserId, sessionId }).stageR2Object(
+      {
+        kiloUserId,
+        sessionId,
+        key: itemR2Key,
+        ...(digest && { replayableFrom: r2Key }),
+      },
+      await toRpcBody(itemBytes, itemBytes.byteLength)
+    );
+    if (!staged) {
+      accepted = false;
+      refusal = 'staging_refused';
+      return null;
+    }
+    return itemR2Key;
+  };
+
+  const prepareFinalDiff = async (
+    item: Extract<SessionDataItem, { type: 'session_diff' }>,
+    index: number
+  ): Promise<
+    { status: 'ready'; diff: PendingFinalDiff } | { status: 'skipped' } | { status: 'refused' }
+  > => {
+    const { item_id } = getItemIdentity(item);
+    const itemDataJson = JSON.stringify(item.data);
+    const itemBytes = encoder.encode(itemDataJson);
+    const itemDataBytes = itemBytes.byteLength;
+
+    // Offload a large diff body before the stream moves on to the next item, so the
+    // final-diff deferral holds only its bounded RPC projection across later items.
+    const offloadToR2 = itemDataBytes > MAX_INGEST_ITEM_BYTES;
+    const itemForRpc = offloadToR2 ? slimItemForR2Reference(item) : item;
+    if (itemForRpc === null) {
+      eligible = false;
+      // Fail closed: the item has no projection within MAX_PROJECTED_ITEM_BYTES, so
+      // skipping it is the only way to keep the RPC bounded. Log the kind only.
+      console.warn('Skipping item without a bounded RPC projection', {
+        r2Key,
+        type: item.type,
+        ...traceFields,
+      });
+      return { status: 'skipped' };
+    }
+    const itemForRpcDataBytes = offloadToR2
+      ? encoder.encode(JSON.stringify(itemForRpc.data)).byteLength
+      : itemDataBytes;
+    const itemRpcBytes = itemRpcByteLength(item.type, itemForRpcDataBytes, item_id);
+
+    // A single item that cannot fit one chunk would overrun the RPC budget on its own.
+    // Never send it; the other items in the payload still ingest.
+    if (itemRpcBytes + CHUNK_ARRAY_FRAMING_BYTES > INGEST_CHUNK_MAX_BYTES) {
+      eligible = false;
+      console.warn('Skipping item larger than one ingest RPC', {
+        r2Key,
+        type: item.type,
+        ...traceFields,
+      });
+      return { status: 'skipped' };
+    }
+
+    let preStagedR2Key: string | undefined;
+    if (offloadToR2) {
+      const stagedKey = await stageItemBytesToR2(item, item_id, index, itemBytes);
+      if (stagedKey === null) return { status: 'refused' };
+      preStagedR2Key = stagedKey;
+    }
+    return {
+      status: 'ready',
+      diff: { item: itemForRpc, item_id, itemRpcBytes, preStagedR2Key },
+    };
+  };
+
   const stage = async (rawItem: Record<string, unknown>): Promise<boolean> => {
     if (!accepted) return false;
     const index = itemIndex++;
@@ -515,11 +618,55 @@ function createIngestChunker(
       stripScopedUploadMutations(item);
     }
     if (item.type === 'session_diff') {
-      if (finalDiff?.item.orgId != null) supersededOrganizationDiff = true;
-      finalDiff = { item, index };
+      if (finalDiff !== undefined) {
+        if (finalDiff.item.type === 'session_diff' && finalDiff.item.orgId != null) {
+          supersededOrganizationDiff = true;
+        }
+        if (finalDiff.preStagedR2Key !== undefined) {
+          try {
+            await env.SESSION_INGEST_R2.delete(finalDiff.preStagedR2Key);
+          } catch (error) {
+            console.warn('Failed to delete superseded session diff staging object', {
+              r2Key,
+              error: error instanceof Error ? error.message : String(error),
+              ...traceFields,
+            });
+          }
+        }
+        finalDiff = undefined;
+      }
+      const prepared = await prepareFinalDiff(item, index);
+      if (prepared.status === 'refused') return false;
+      if (prepared.status === 'ready') finalDiff = prepared.diff;
       return true;
     }
     return stageItem(item, index);
+  };
+
+  const enqueuePreparedItem = async (pending: PendingFinalDiff): Promise<void> => {
+    const { item, item_id, itemRpcBytes, preStagedR2Key } = pending;
+    if (chunkItemIds.has(item_id)) {
+      await flushChunkToSessionDO();
+      if (!accepted) return;
+    }
+    // Flush before adding, so a chunk never exceeds the byte budget: splitting is still
+    // possible here, and nothing over-budget ever reaches the DO.
+    if (
+      chunk.length > 0 &&
+      chunkBytes + itemRpcBytes + CHUNK_ARRAY_FRAMING_BYTES > INGEST_CHUNK_MAX_BYTES
+    ) {
+      await flushChunkToSessionDO();
+      if (!accepted) return;
+    }
+    if (preStagedR2Key !== undefined) chunkR2References[item_id] = preStagedR2Key;
+    chunk.push(item);
+    chunkItemIds.add(item_id);
+    chunkBytes += itemRpcBytes;
+    // Byte budget is enforced before an item is added, so only the item count can
+    // still cap a chunk here.
+    if (chunk.length >= INGEST_CHUNK_MAX_ITEMS) {
+      await flushChunkToSessionDO();
+    }
   };
 
   const stageItem = async (item: SessionDataItem, index: number): Promise<boolean> => {
@@ -552,14 +699,7 @@ function createIngestChunker(
     const itemForRpcDataBytes = offloadToR2
       ? encoder.encode(JSON.stringify(itemForRpc.data)).byteLength
       : itemDataBytes;
-    // What the item adds to an ingest call: its `{"type":…,"data":…}` envelope, the
-    // data, its storage identity (also sent as an r2References key) and the array
-    // separator. Per-call framing is covered by the conservative budget.
-    const itemRpcBytes =
-      itemForRpcDataBytes +
-      encoder.encode(`{"type":"${item.type}","data":}`).byteLength +
-      encoder.encode(item_id).byteLength +
-      1;
+    const itemRpcBytes = itemRpcByteLength(item.type, itemForRpcDataBytes, item_id);
 
     // A single item that cannot fit one chunk would overrun the RPC budget on its own.
     // Never send it; the other items in the payload still ingest.
@@ -583,28 +723,8 @@ function createIngestChunker(
     }
 
     if (offloadToR2) {
-      const digest =
-        item.type === 'session_diff' ? await crypto.subtle.digest('SHA-256', itemBytes) : undefined;
-      const retrySuffix = msg.expectedOrganizationId === undefined ? '' : `/${crypto.randomUUID()}`;
-      const version = digest
-        ? `${ingestedAt}-${r2Key.slice(r2Key.lastIndexOf('/') + 1)}-${index}-${Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')}`
-        : `${ingestedAt}${retrySuffix}`;
-      const itemR2Key = `items/${kiloUserId}/${sessionId}/${item_id}/${digest ? 'replayable/' : ''}${version}`;
-      if (digest) replayableDiffs = true;
-      const staged = await getSessionIngestDO(env, { kiloUserId, sessionId }).stageR2Object(
-        {
-          kiloUserId,
-          sessionId,
-          key: itemR2Key,
-          ...(digest && { replayableFrom: r2Key }),
-        },
-        await toRpcBody(itemBytes, itemBytes.byteLength)
-      );
-      if (!staged) {
-        accepted = false;
-        refusal = 'staging_refused';
-        return false;
-      }
+      const itemR2Key = await stageItemBytesToR2(item, item_id, index, itemBytes);
+      if (itemR2Key === null) return false;
       chunkR2References[item_id] = itemR2Key;
     }
 
@@ -644,9 +764,9 @@ function createIngestChunker(
     },
     stageFinalDiff: async () => {
       if (accepted && finalDiff) {
-        const { item, index } = finalDiff;
+        const pending = finalDiff;
         finalDiff = undefined;
-        await stageItem(item, index);
+        await enqueuePreparedItem(pending);
       }
     },
     flushChunkToSessionDO,

@@ -1,0 +1,18 @@
+workload: ci-infra-cloud-drift
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/infra
+  repositoryId: '1516558906'
+  repositoryOwnerId: '201822503'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/infra/.github/workflows/infra-drift.yml@refs/heads/main]
+  requireRefProtected: true
+  directWorkflow: true
+  events: [schedule]
+secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: cloud-infra-read
+    preset: cloud-infra-read

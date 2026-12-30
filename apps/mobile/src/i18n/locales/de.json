@@ -1126,6 +1126,47 @@
       "disconnectTitle": "Bitbucket trennen?",
       "disconnectMessage": "Kilo wird keine Bitbucket-Pull-Requests mehr für diese Organisation prüfen. Du kannst die Verbindung jederzeit erneut herstellen.",
       "disconnectFailed": "Bitbucket konnte nicht getrennt werden. Versuche es erneut."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Der verwaltete Webhook konnte nicht automatisch entfernt werden; lösche ihn in GitLab oder synchronisiere die Webhooks erneut.",
+      "followUp": "Korrigiere den Zugriff oder die Projekteinstellungen in GitLab, wähle sie dann erneut aus und speichere.",
+      "toast_other": "Code Reviewer aktiviert; {{count}} Repositories wurden deaktiviert. Prüfe die Details unten.",
+      "title_other": "{{count}} Repositories wurden beim Aktivieren von Code Reviewer deaktiviert",
+      "description_one": "Code Reviewer ist für deine anderen ausgewählten Repositories aktiviert. Das folgende Repository konnte nicht eingerichtet werden und wurde aus deiner Auswahl entfernt:",
+      "description_other": "Code Reviewer ist für deine anderen ausgewählten Repositories aktiviert. Die folgenden Repositories konnten nicht eingerichtet werden und wurden aus deiner Auswahl entfernt:",
+      "toast_one": "Code Reviewer aktiviert; {{count}} Repository wurde deaktiviert. Prüfe die Details unten.",
+      "title_one": "{{count}} Repository wurde beim Aktivieren von Code Reviewer deaktiviert"
+    },
+    "compute": {
+      "description": "Wähle den Computer aus, auf dem jedes Code-Review ausgeführt wird. Die Kilo-Standardoption nutzt die dedizierte Compute für Reviews.",
+      "kiloDefaultDescription": "Dedizierte Compute für Reviews",
+      "rowTitle": "Zuweisung",
+      "rowLabel": "Compute: {{value}}",
+      "savedUnavailable": "Die gespeicherte Compute-Zuweisung ist nicht verfügbar. Wähle den Kilo-Standard oder eine andere Option.",
+      "loadFailed": "Compute-Optionen konnten nicht geladen werden.",
+      "reason": {
+        "kiloHosted": "Kilo-gehostete Containergrößen sind für Code-Reviews nicht verfügbar. Wähle Kilo-Standard oder eine BYOC-Zuweisung.",
+        "unsupportedProvider": "Dieser Compute-Anbieter ist für Code-Reviews nicht verfügbar. Wähle Kilo-Standard oder eine unterstützte BYOC-Zuweisung.",
+        "disabled": "Die Compute-Auswahl ist für diese Organisation nicht aktiviert.",
+        "notOffered": "Diese Compute-Zuweisung wird nicht mehr angeboten."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Ausgewähltes Compute ist nicht verfügbar",
+      "fallbackDefaultReason": "Die ausgewählte Compute-Zuteilung ist nicht verfügbar.",
+      "fallbackRunsOnDefault": "Code-Reviews werden auf dem Kilo-Standard-Compute ausgeführt.",
+      "byocTitle": "Code-Reviews verwenden dein Cloud-Compute",
+      "byocDescription": "Jedes Code-Review läuft auf {{compute}}. Dein Cloud-Anbieter rechnet dieses Compute mit deinem Konto ab; Kilo-Credits decken nur die Modellnutzung ab.",
+      "errorTitle": "Cloud-Agent-Preise sind nicht verfügbar",
+      "errorDescription": "Code-Reviews verwenden Cloud-Agents. Wir konnten die Compute-Abrechnung für dieses Konto nicht überprüfen.",
+      "policyTitle": "Compute für Code-Reviews",
+      "policyIncluded": "Enthalten",
+      "policyRollout": "Keine Kosten (Rollout)",
+      "policyUnavailable": "Für Code-Reviews nicht verfügbar",
+      "paidTitle": "Code-Reviews verwenden kostenpflichtige Cloud-Agents",
+      "paidDescription": "Jedes Code-Review verwendet Cloud-Agent-Compute, eine kostenpflichtige Ressource.",
+      "paidUsage": "Compute-Nutzung: {{rate}}. Compute-Kosten werden von deinen Kilo-Credits abgebucht, getrennt von der Modellnutzung.",
+      "priceUnavailable": "Preis nicht verfügbar"
     }
   },
   "securityAgent": {
@@ -2601,6 +2642,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ergebnis gekürzt."
+    },
+    "runtimeContinuation": {
+      "title": "Automatisch fortgesetzt",
+      "interrupted": "Die vorherige Antwort wurde unterbrochen.",
+      "restarted": "Der Server wurde neu gestartet, während der Agent arbeitete.",
+      "output-limit": "Die Antwort hat das Ausgabe-Token-Limit erreicht."
     }
   },
   "bootstrap": {
@@ -2817,7 +2864,51 @@
     "productsUnavailablePlay": "Google-Play-Produkte nicht verfügbar",
     "purchaseDifferentAccountPlay": "Dieser Google-Play-Kauf ist nicht mit deinem Kilo-Konto verknüpft. Melde dich bei dem Google-Konto an, das für den Kauf verwendet wurde, und versuche es erneut.",
     "purchaseMissingPurchaseToken": "Der Google-Play-Kauf enthielt keinen Kauftoken.",
-    "shareReferral": "Empfehlung teilen"
+    "shareReferral": "Empfehlung teilen",
+    "referrals": {
+      "appliedBonusValue": "Angewendeter Bonuswert",
+      "appliedRewards": "Angewendete Prämien",
+      "eligibilityActiveDescription": "Du kannst jetzt teilen. Verdiente Prämien bleiben ausstehend bis zur nächsten zulässigen persönlichen monatlichen Kilo Pass-Basisausgabe, dann wird die älteste ausstehende Prämie automatisch angewendet.",
+      "eligibilityActiveTitle": "Bereit für deine nächste zulässige monatliche Ausgabe.",
+      "eligibilityInactiveDescription": "Du kannst weiter teilen. Verdiente Prämien bleiben ausstehend, bis eine zulässige persönliche monatliche Kilo Pass-Basisausgabe erstellt wird, dann wird die älteste ausstehende Prämie automatisch angewendet.",
+      "eligibilityInactiveTitle": "Prämien bleiben ausstehend, bis dein monatlicher Pass aktiviert wird.",
+      "eligibilityLabel": "Berechtigung",
+      "eligibilityNoPassDescription": "Jede Prämie wird automatisch auf deinen nächsten zulässigen monatlichen Credit-Bonus angewendet, wenn du einen aktiven monatlichen Kilo Pass hast.",
+      "eligibilityNoPassTitle": "Jeder Kilo-Nutzer kann empfehlen — eine Prämie erfordert einen aktiven Kilo Pass.",
+      "eligibilityPausedDescription": "Gekündigte oder pausierte Tarife halten verdiente Prämien ausstehend, bis der monatliche Pass mit einer zulässigen Basisausgabe fortgesetzt oder verlängert wird, dann wird die älteste ausstehende Prämie automatisch angewendet.",
+      "eligibilityPausedTitle": "Prämien warten auf deine nächste zulässige monatliche Ausgabe.",
+      "eligibilityYearlyDescription": "Du kannst weiter teilen und verdienen. Ausstehende Prämien werden automatisch nur auf eine zukünftige zulässige monatliche Kilo Pass-Ausgabe angewendet.",
+      "eligibilityYearlyTitle": "Jahrestarife können noch keine Empfehlungsprämien anwenden.",
+      "errorTitle": "Empfehlungsprämien konnten nicht geladen werden",
+      "historyLabel": "Prämienverlauf",
+      "loadingLabel": "Empfehlungsprämien für Kilo Pass werden geladen",
+      "noRewardsDescription": "Teile deinen Kilo Pass-Empfehlungslink, um einen zukünftigen monatlichen Bonus zu verdienen, der ausstehend bleibt, bis er automatisch angewendet wird.",
+      "noRewardsTitle": "Noch keine Empfehlungsprämien",
+      "pendingBonusValue": "Ausstehender Bonuswert",
+      "pendingRewards": "Ausstehende Prämien",
+      "referrerCapReachedDescription": "{{granted}} von {{limit}} Empfehlerprämien gewährt. Du kannst weiter teilen — berechtigte Geworbene können weiterhin ihre Prämie verdienen, aber du verdienst keine weitere Empfehlerprämie.",
+      "referrerCapReachedTitle": "Limit für Empfehlungsprämien erreicht",
+      "referrerRewardsGranted": "Empfehlerprämien gewährt",
+      "referrerRewardsGrantedValue": "{{granted}} von {{limit}}",
+      "rewardApplied": "Angewendet am {{date}}",
+      "rewardEarned": "Verdient am {{date}}",
+      "rewardExpires": "Läuft ab am {{date}}",
+      "rewardReviewRequired": "Eine Support-Prüfung ist erforderlich, bevor sich diese Prämie ändert.",
+      "roleReferee": "Von dir verwendete Empfehlung",
+      "roleReferrer": "Von dir geteilte Empfehlung",
+      "rowTitle": "Empfehlungsprämien",
+      "statusApplied": "Angewendet",
+      "statusCanceled": "Prämie storniert",
+      "statusExpired": "Abgelaufene Prämie",
+      "statusPending": "Wartet auf Ausgabe",
+      "statusReviewRequired": "Prüfung erforderlich",
+      "statusReversed": "Rückgängig gemacht",
+      "summaryLabel": "Prämienübersicht",
+      "tierUnknown": "Kilo Pass-Tarif",
+      "title": "Kilo Pass-Empfehlungen",
+      "totalBonusValue": "Gesamter Bonuswert",
+      "totalRewards": "Prämien insgesamt"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -5032,7 +5123,8 @@
     "metadataFailureProvider": "Anbieterfehler",
     "metadataFailureTool": "Tool-Fehler",
     "metadataStopped": "Letzter Durchlauf gestoppt",
-    "metadataFailureOther": "Unspezifischer Fehler"
+    "metadataFailureOther": "Unspezifischer Fehler",
+    "capped": "Es werden die neuesten Briefings angezeigt."
   },
   "systemSearch": {
     "couldNotOpenResult": "Dieses Suchergebnis konnte nicht geöffnet werden"
@@ -5198,6 +5290,7 @@
     "triggers": {
       "title": "Auslöser & Webhooks",
       "subtitle": "Automatisiere Läufe von Cloud Agent per Webhook-Aufruf oder Zeitplan.",
+      "capped": "Es werden die neuesten Auslöser angezeigt.",
       "new": "Neuer Auslöser",
       "create": "Auslöser erstellen",
       "emptyTitle": "Noch keine Auslöser",
@@ -5278,7 +5371,15 @@
       },
       "skipIfRunning": "Überspringen, wenn ein vorheriger Lauf noch läuft",
       "skipIfRunningDescriptionWebhook": "Webhook-Anfragen werden bestätigt und übersprungen, solange ein Lauf läuft.",
-      "skipIfRunningDescriptionScheduled": "Geplante Läufe werden übersprungen, bis der aktuelle Lauf abgeschlossen ist."
+      "skipIfRunningDescriptionScheduled": "Geplante Läufe werden übersprungen, bis der aktuelle Lauf abgeschlossen ist.",
+      "sandboxHelp": "Automatisch verwendet die Standardwerte deines Cloud-Agent-Repositorys und deiner Organisation. Die Sandbox-Auswahl kann die Compute-Kosten beeinflussen.",
+      "sandboxLoading": "Sandbox-Optionen werden geladen...",
+      "sandboxLoadFailed": "Sandbox-Optionen konnten nicht geladen werden. Versuche es erneut, um die Sandbox zu ändern, oder wähle Automatisch.",
+      "sandboxUnavailableSaved": "Die gespeicherte Sandbox wird nicht mehr angeboten. Sie bleibt erhalten, sofern du keine andere Sandbox oder Automatisch auswählst.",
+      "sandboxUnavailableSelected": "Die ausgewählte Sandbox ist nicht verfügbar. Wähle eine andere Sandbox oder Automatisch.",
+      "sandboxRetry": "Sandbox-Optionen erneut laden",
+      "sandboxDedicatedLegacy": "Dedizierter Standard (Legacy)",
+      "sandboxUnavailableSuffix": "(nicht verfügbar)"
     }
   },
   "sessionShare": {
@@ -5407,7 +5508,28 @@
     "autoRoutingModeDescription": "Wähle Beste Genauigkeit pro Dollar, Beste Genauigkeit oder Günstigste, oder übernimm den Modus jedes Mitglieds.",
     "customRoutersTitle": "Benutzerdefinierte Router",
     "customRoutersDescription": "Leite Anfragen über einen Pool selbst gewählter Modelle weiter, mit Eintragsstatus und Benchmark-Fortschritt.",
-    "openAutoRouting": "Auto-Routing öffnen"
+    "openAutoRouting": "Auto-Routing öffnen",
+    "enableNewModels": "Neue Modelle standardmäßig aktivieren",
+    "enableNewModelsNote": "Mitglieder können neue Modelle nutzen, sobald ein aktivierter Anbieter sie anbietet.",
+    "disableNewModelsNote": "Neue Modelle bleiben deaktiviert, bis ein Admin sie im Tab „Modelle“ aktiviert. Jedes neue Modell wird im Audit-Log aufgeführt.",
+    "newModelsAutoTierRefusal": "Ersetze jede Organization-Auto-Stufe, die als Route oder Fallback verwendet wird, bevor du neue Modelle standardmäßig deaktivierst.",
+    "providersFilteredEmpty": "Keine Anbieter entsprechen diesen Filtern.",
+    "providerFiltersTitle": "Anbieterfilter",
+    "providerFiltersOpen": "Filter",
+    "providerFilterNoTraining": "Kein Training",
+    "providerFilterZdr": "Keine Datenaufbewahrung (ZDR)",
+    "providerFilterReported": "Gemeldet",
+    "providerFilterNotGuaranteed": "Nicht garantiert",
+    "providerFilterLocation": "Hauptsitz",
+    "providerFilterLocationEmpty": "Keine Informationen zum Hauptsitz verfügbar.",
+    "providerFilterChipNoTraining": "Kein Training: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Standort: {{value}}",
+    "providerFilterRemove": "{{filter}} entfernen",
+    "providerMetadataError": "Anbieterdetails konnten nicht geladen werden.",
+    "providerMetadataErrorDescription": "Versuche es erneut, um Richtlinien-Badges und Hauptsitzfilter anzuzeigen.",
+    "providerBadgeSafetyOnly": "Nur Sicherheit",
+    "providerBadgeByokRequired": "BYOK erforderlich"
   },
   "settingsSearch": {
     "placeholder": "Einstellungen suchen",
@@ -5440,7 +5562,14 @@
     "billingDateRenewsAt": "Verlängert sich am",
     "attentionPastDue": "Zahlung muss vor {{date}} beglichen werden.",
     "attentionPendingCancellation": "Zugriff bleibt bis {{date}} aktiv.",
-    "staleRefresh": "Coding-Pläne konnten nicht aktualisiert werden."
+    "staleRefresh": "Coding-Pläne konnten nicht aktualisiert werden.",
+    "cancelDialogTitle": "{{plan}} kündigen?",
+    "cancelDialogMessage": "Ihr {{plan}}-Abonnement bleibt bis {{date}} aktiv. Danach wird die Abrechnung eingestellt, Kilo löscht den installierten {{provider}}-Schlüssel, falls Sie ihn nicht ersetzt haben, und widerruft die für dieses Abonnement ausgestellten Zugangsdaten.",
+    "cancelAtPeriodEnd": "Zum Ende des Abrechnungszeitraums kündigen",
+    "keepSubscription": "Abonnement behalten",
+    "cancelled": "Coding-Plan-Abonnement wird zum Ende des Abrechnungszeitraums gekündigt",
+    "detailEmptyTitle": "Abonnement nicht gefunden",
+    "detailEmptyDescription": "Dieses Coding-Plan-Abonnement ist nicht mehr verfügbar."
   },
   "ssh": {
     "title": "SSH",

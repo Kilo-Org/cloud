@@ -55,6 +55,9 @@ jest.mock('sonner', () => ({
   toast: { success: jest.fn(), error: jest.fn(), info: jest.fn() },
 }));
 
+// linkedom does not implement window.matchMedia, which the requests list's viewport hook reads.
+jest.mock('@/hooks/use-mobile', () => ({ useIsMobile: () => false }));
+
 // The section's only network boundary; every request is answered by `mockAdminFetch`.
 const mockAdminFetch = jest.fn<(url: string, init?: RequestInit) => Promise<Response>>();
 jest.mock('@/lib/admin/admin-fetch', () => ({

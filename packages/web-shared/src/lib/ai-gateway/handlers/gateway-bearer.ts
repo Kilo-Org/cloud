@@ -428,7 +428,7 @@ async function authorizePresentedBearer(
       (await verifyRuntimeProxyAttestation({
         value: headers.get(RUNTIME_PROXY_ATTESTATION_HEADER),
         secret,
-        audience: 'kilo-gateway',
+        audience: KILO_GATEWAY_AUDIENCE,
         userId: bearer.subject,
         authorizationId: bearer.leaseId,
         resourceId: bearer.target,
@@ -564,24 +564,6 @@ export async function resolveGatewayProfileAccount(headers: Headers) {
   });
 }
 
-export function legacyGatewaySsoRequiredRefusal() {
-  return refuse({
-    status: 403,
-    error: 'access_denied',
-    reason: 'sso_required',
-    guidance: 'Sign in again using your organization’s SSO.',
-  });
-}
-
-export function legacyGatewaySsoUnavailableRefusal() {
-  return refuse({
-    status: 503,
-    error: 'temporarily_unavailable',
-    reason: 'account_check_unavailable',
-    retryAfter: '60',
-  });
-}
-
 export async function refuseVerifiedLegacyGatewayOrganization(organizationId: string | undefined) {
   const configuredPolicy = process.env.LEGACY_GATEWAY_ORG_HEADER_POLICY;
   const policy =
@@ -623,10 +605,20 @@ export async function refuseVerifiedLegacyGatewayOrganization(organizationId: st
   const ssoPolicy = await readSsoPolicy();
 
   if (ssoPolicy === 'unavailable') {
-    return legacyGatewaySsoUnavailableRefusal();
+    return refuse({
+      status: 503,
+      error: 'temporarily_unavailable',
+      reason: 'account_check_unavailable',
+      retryAfter: '60',
+    });
   }
   if (ssoPolicy === 'required' || ssoPolicy === 'misconfigured') {
-    return legacyGatewaySsoRequiredRefusal();
+    return refuse({
+      status: 403,
+      error: 'access_denied',
+      reason: 'sso_required',
+      guidance: 'Sign in again using your organization’s SSO.',
+    });
   }
   return undefined;
 }

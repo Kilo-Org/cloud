@@ -1,4 +1,9 @@
+import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
+import type * as React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { userMessage } from './message-bubble-test-utils';
+import { RUNTIME_CONTINUATION_PROMPTS } from './runtime-continuation';
 
 const setStringAsync = vi.fn();
 const notificationAsync = vi.fn();
@@ -6,6 +11,10 @@ const toastSuccess = vi.fn();
 const toastError = vi.fn();
 const showActionSheetWithOptions = vi.fn();
 
+vi.mock('react', async importOriginal => ({
+  ...(await importOriginal<typeof React>()),
+  useCallback: <T>(fn: T) => fn,
+}));
 vi.mock('expo-clipboard', () => ({
   setStringAsync: (...args: unknown[]) => setStringAsync(...args),
 }));
@@ -56,5 +65,69 @@ describe('performCopy', () => {
     expect(toastError).toHaveBeenCalledWith('Could not copy to clipboard');
     expect(toastSuccess).not.toHaveBeenCalled();
     expect(notificationAsync).not.toHaveBeenCalled();
+  });
+});
+
+function continuationMessage(
+  id: string,
+  options: { syntheticPart: boolean; syntheticInfo?: boolean }
+): StoredMessage {
+  const message = userMessage(id);
+  const part = {
+    id: `${id}-text`,
+    sessionID: 'ses_1',
+    messageID: id,
+    type: 'text' as const,
+    text: RUNTIME_CONTINUATION_PROMPTS.interrupted,
+    ...(options.syntheticPart ? { synthetic: true } : {}),
+  };
+  message.parts = [part] as StoredMessage['parts'];
+  if (options.syntheticInfo === true && message.info.role === 'user') {
+    message.info.synthetic = true;
+  }
+  return message;
+}
+
+describe('useMessageCopy runtime continuations', () => {
+  beforeEach(() => {
+    setStringAsync.mockReset();
+    notificationAsync.mockReset();
+    toastSuccess.mockReset();
+    toastError.mockReset();
+    showActionSheetWithOptions.mockReset();
+  });
+
+  it('copies a typed prompt matching the continuation wording', async () => {
+    setStringAsync.mockResolvedValue(undefined);
+    const { useMessageCopy } = await import('./use-message-copy');
+    await useMessageCopy().copyMessage(continuationMessage('typed', { syntheticPart: false }));
+    expect(setStringAsync).toHaveBeenCalledWith(RUNTIME_CONTINUATION_PROMPTS.interrupted);
+  });
+
+  it('copies an unconfirmed optimistic row carrying the continuation wording', async () => {
+    setStringAsync.mockResolvedValue(undefined);
+    const { useMessageCopy } = await import('./use-message-copy');
+    await useMessageCopy().copyMessage(
+      continuationMessage('optimistic', { syntheticPart: true, syntheticInfo: true })
+    );
+    expect(setStringAsync).toHaveBeenCalledWith(RUNTIME_CONTINUATION_PROMPTS.interrupted);
+  });
+
+  it('returns early for a confirmed synthetic runtime continuation', async () => {
+    setStringAsync.mockResolvedValue(undefined);
+    const { useMessageCopy } = await import('./use-message-copy');
+    await useMessageCopy().copyMessage(continuationMessage('confirmed', { syntheticPart: true }));
+    expect(setStringAsync).not.toHaveBeenCalled();
+    expect(showActionSheetWithOptions).not.toHaveBeenCalled();
+    expect(toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it('copies a queued row carrying the continuation wording', async () => {
+    setStringAsync.mockResolvedValue(undefined);
+    const { useMessageCopy } = await import('./use-message-copy');
+    await useMessageCopy({ status: 'queued' }).copyMessage(
+      continuationMessage('queued', { syntheticPart: true })
+    );
+    expect(setStringAsync).toHaveBeenCalledWith(RUNTIME_CONTINUATION_PROMPTS.interrupted);
   });
 });

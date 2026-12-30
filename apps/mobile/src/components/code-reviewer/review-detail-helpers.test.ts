@@ -121,6 +121,8 @@ describe('reviewFailureCopy', () => {
     '',
     'GitLab rejected the connected credential while preparing this review of . Reconnect the GitLab integration, then retry.',
     'Dispatch failed: GitLab rejected the connected credential while preparing this review of . Reconnect the GitLab integration, then retry.',
+    'GitLab rejected the connected credential while preparing this review of    . Reconnect the GitLab integration, then retry.',
+    'Dispatch failed: GitLab rejected the connected credential while preparing this review of    . Reconnect the GitLab integration, then retry.',
     'GitLab rejected the connected credential while preparing this review of org/repo.',
     'Dispatch failed: some other error',
   ])('does not recognize an unrelated message: %s', message => {

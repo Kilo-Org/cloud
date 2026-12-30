@@ -113,9 +113,9 @@ const gitLabOrganization = vi.hoisted(() => {
     role: undefined as string | undefined,
     roles,
     calls: [] as (string | undefined)[],
+    isResolving: false,
   };
 });
-const appShellHandoff = vi.hoisted(() => ({ openAppShellHandoff: vi.fn() }));
 const spectatorStream = vi.hoisted(() => ({
   createReviewSpectatorStream: vi.fn(),
 }));
@@ -304,7 +304,6 @@ vi.mock('@/lib/code-reviewer-config', () => ({
   reviewerPlatformLabel: () => 'GitHub',
 }));
 vi.mock('@/lib/external-link', () => ({ openExternalUrl: vi.fn() }));
-vi.mock('@/lib/app-shell-handoff', () => appShellHandoff);
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
   useOrgBoundary: (orgIdOverride?: string) => {
     gitLabOrganization.calls.push(orgIdOverride);
@@ -315,7 +314,7 @@ vi.mock('@/lib/hooks/use-organization-queries', () => ({
     return {
       role,
       org: undefined,
-      isResolving: false,
+      isResolving: gitLabOrganization.isResolving,
     };
   },
 }));
@@ -509,8 +508,7 @@ beforeEach(() => {
   gitLabOrganization.role = undefined;
   gitLabOrganization.roles = {};
   gitLabOrganization.calls = [];
-  appShellHandoff.openAppShellHandoff.mockReset();
-  appShellHandoff.openAppShellHandoff.mockResolvedValue(undefined);
+  gitLabOrganization.isResolving = false;
   vi.mocked(openExternalUrl).mockClear();
   nativePlatform.OS = 'ios';
   appState.listeners.clear();
@@ -872,10 +870,14 @@ describe('ReviewDetailScreen GitLab credential recovery', () => {
         await Promise.resolve();
       });
 
-      expect(appShellHandoff.openAppShellHandoff).toHaveBeenCalledWith(
-        { page: 'integration', platform: 'gitlab' },
-        { label: i18n.t('prReview.connect.reconnectTitleGitLab') }
-      );
+      expect(routerMock.push).toHaveBeenCalledWith('/(app)/(tabs)/(3_profile)/integrations');
+      expect(detail.refetch).not.toHaveBeenCalled();
+
+      act(() => {
+        appState.emit('background');
+        appState.emit('active');
+      });
+
       expect(detail.refetch).toHaveBeenCalledTimes(1);
     }
   );
@@ -908,15 +910,9 @@ describe('ReviewDetailScreen GitLab credential recovery', () => {
         await Promise.resolve();
       });
 
-      expect(appShellHandoff.openAppShellHandoff).toHaveBeenCalledWith(
-        {
-          page: 'integration',
-          platform: 'gitlab',
-          organizationId: reviewOrgId,
-        },
-        { label: i18n.t('prReview.connect.reconnectTitleGitLab') }
+      expect(routerMock.push).toHaveBeenCalledWith(
+        `/(app)/(tabs)/(3_profile)/integrations?org=${reviewOrgId}`
       );
-      expect(detail.refetch).toHaveBeenCalledTimes(1);
     }
   );
 
@@ -944,7 +940,27 @@ describe('ReviewDetailScreen GitLab credential recovery', () => {
     expect(stateActions.rendered.map(action => action.label)).not.toContain(
       i18n.t('prReview.connect.reconnectTitleGitLab')
     );
-    expect(appShellHandoff.openAppShellHandoff).not.toHaveBeenCalled();
+    expect(routerMock.push).not.toHaveBeenCalled();
+  });
+
+  it('withholds admin guidance while the organization role is still resolving', () => {
+    statusHelpers.retriggerable = true;
+    gitLabOrganization.isResolving = true;
+    detail.data = {
+      success: true,
+      review: makeReview({
+        status: 'failed',
+        error_message: rejectedMessage,
+        owned_by_organization_id: reviewOrgId,
+      }),
+      tokenUsage: { input: 0, output: 0 },
+    };
+
+    const texts = renderScreen();
+    expect(texts).not.toContain(i18n.t('prReview.connect.reconnectAdminOnlyDescription'));
+    expect(stateActions.rendered.map(action => action.label)).not.toContain(
+      i18n.t('prReview.connect.reconnectTitleGitLab')
+    );
   });
 
   it('does not resolve the role from an unrelated active organization', () => {

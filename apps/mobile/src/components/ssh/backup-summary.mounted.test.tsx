@@ -1,8 +1,18 @@
+import { displaySafeText } from '@kilocode/app-shared/display-text';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { SshBackupOutcome } from '@/components/ssh/backup-summary';
+import {
+  MAX_VISIBLE_CONFLICTS_PER_COLLECTION,
+  SshBackupConflicts,
+  SshBackupOutcome,
+} from '@/components/ssh/backup-summary';
+import { isolateLtrBidiText } from '@/lib/bidi';
 import { type SshBackupPlan } from '@/lib/ssh/backup-merge';
 import { act, type ReactTestInstance, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
+
+function untrusted(text: string): string {
+  return isolateLtrBidiText(displaySafeText(text));
+}
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('react-native', () => ({ View: 'View' }));
@@ -91,14 +101,18 @@ afterEach(() => {
   mounted = null;
 });
 
-function renderOutcome() {
+function render(element: React.ReactElement) {
   act(() => {
-    mounted = TestRenderer.create(<SshBackupOutcome plan={plan()} />);
+    mounted = TestRenderer.create(element);
   });
   if (mounted === null) {
-    throw new Error('Outcome did not mount');
+    throw new Error('Component did not mount');
   }
   return mounted;
+}
+
+function renderOutcome() {
+  return render(<SshBackupOutcome plan={plan()} />);
 }
 
 function textContent(node: ReactTestInstance): string {
@@ -111,7 +125,7 @@ function renderedTexts(renderer: ReactTestRenderer): string[] {
   return renderer.root.findAllByType('Text').map(node => textContent(node));
 }
 
-it('previews the exact added known hosts, forwards and snippets before import', () => {
+it('reports only the outcome counts, leaving detailed additions to SshBackupAdditions', () => {
   const renderer = renderOutcome();
   expect(renderedTexts(renderer)).toEqual([
     'ssh.backup.outcomeTitle',
@@ -119,19 +133,56 @@ it('previews the exact added known hosts, forwards and snippets before import', 
     '5',
     'ssh.backup.toSkip',
     '0',
-    'ssh.knownHosts.title',
-    'target.test:2222',
-    'SHA256:backup-fingerprint',
-    'ssh-ed25519',
-    'ssh.forwards.title',
-    'forward-label',
-    'target-host · ssh.forwards.localLine · ssh.forwards.autoStartShort',
-    'ssh.backup.counts.snippets',
-    'local-snippet-label',
-    'target-host',
-    'local-command',
-    'global-snippet-label',
-    'ssh.snippets.everyHost',
-    'global-command',
   ]);
+});
+
+it('bounds mounted conflict labels while each collection header keeps its full total', () => {
+  const conflicts: SshBackupPlan['conflicts'] = [];
+  for (let index = 0; index < MAX_VISIBLE_CONFLICTS_PER_COLLECTION + 5; index += 1) {
+    conflicts.push({ collection: 'knownHosts', label: `known-${index}` });
+  }
+  conflicts.push(
+    { collection: 'snippets', label: 'snippet-0' },
+    { collection: 'snippets', label: 'snippet-1' },
+    { collection: 'snippets', label: 'snippet-2' }
+  );
+  const renderer = render(
+    <SshBackupConflicts
+      plan={{ incoming: plan().incoming, additions: plan().additions, conflicts }}
+    />
+  );
+  const expectedKnown = Array.from({ length: MAX_VISIBLE_CONFLICTS_PER_COLLECTION }, (_, index) =>
+    untrusted(`known-${index}`)
+  );
+  expect(renderedTexts(renderer)).toEqual([
+    'ssh.backup.mergeStrategy',
+    'ssh.backup.mergeDescription',
+    'ssh.backup.conflicts',
+    'ssh.knownHosts.title',
+    String(MAX_VISIBLE_CONFLICTS_PER_COLLECTION + 5),
+    ...expectedKnown,
+    'ssh.backup.counts.snippets',
+    '3',
+    untrusted('snippet-0'),
+    untrusted('snippet-1'),
+    untrusted('snippet-2'),
+  ]);
+});
+
+it('escapes control and bidi characters in untrusted conflict text', () => {
+  const malicious = '\u202Ehidden\nrow';
+  const renderer = render(
+    <SshBackupConflicts
+      plan={{
+        incoming: plan().incoming,
+        additions: plan().additions,
+        conflicts: [{ collection: 'snippets', label: malicious }],
+      }}
+    />
+  );
+  const texts = renderedTexts(renderer);
+  expect(texts).toContain(untrusted(malicious));
+  expect(texts.join('\n')).not.toContain('\u202E');
+  expect(texts.join('\n')).not.toContain('hidden\nrow');
+  expect(texts.join('\n')).toContain('\\u202e');
 });

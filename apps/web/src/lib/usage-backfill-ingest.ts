@@ -19,7 +19,7 @@ const MAX_AGE = 90_000;
 const HISTORY_TTL_MS = 2 * MINUTE + MAX_AGE;
 const STOP_BACKLOG = 10_000;
 const RECOVERY_BACKLOG = 5_000;
-const PROBE_BUDGET_MS = 8_000;
+export const INGEST_PROBE_BUDGET_MS = 8_000;
 const RETRY_DELAY_MS = 200;
 const minute = (ms: number) => Math.floor(ms / MINUTE);
 const Health = z.object({
@@ -205,7 +205,7 @@ return 1`;
 
 export async function ingestSafety(telemetry: BackfillTelemetry, runDeadline: number) {
   // Do not consume a pass and publish a false outage for a truncated end-of-run probe.
-  const deadline = Date.now() + PROBE_BUDGET_MS;
+  const deadline = Date.now() + INGEST_PROBE_BUDGET_MS;
   if (deadline > runDeadline) return { stop: 'budget' } as const;
   telemetry.context.phase = 'ingest';
   let health: Health | undefined;

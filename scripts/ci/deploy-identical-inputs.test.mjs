@@ -107,4 +107,14 @@ test('identical inputs compare only literal Git entries and fail closed on missi
     { mode: 0o755 }
   );
   run('unchanged', 2, admitted, dispatch, { PATH: `${cwd}:${env.PATH}` });
+  // Inject the same ownership check as Git's t0033-safe-directory.sh after env isolation.
+  writeFileSync(
+    join(cwd, 'git'),
+    '#!/bin/sh\nGIT_TEST_ASSUME_DIFFERENT_OWNER=1 exec real-git "$@"\n'
+  );
+  const foreign = { ...env, PATH: `${cwd}:${env.PATH}` };
+  const denied = spawnSync('git', ['rev-parse', 'HEAD'], { cwd, env: foreign, encoding: 'utf8' });
+  assert.match(denied.stderr, /dubious ownership/);
+  run('unchanged', 0, admitted, dispatch, foreign);
+  run('app', 1, admitted, dispatch, foreign);
 });

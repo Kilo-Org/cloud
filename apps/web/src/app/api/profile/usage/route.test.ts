@@ -7,6 +7,7 @@ import {
   microdollar_usage,
   organization_memberships,
   organization_sso_domains,
+  organizations,
   type User,
 } from '@kilocode/db/schema';
 import type * as EffectiveMembershipModule from '@kilocode/web-shared/lib/organizations/effective-membership';
@@ -43,8 +44,13 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 
 let mockFailLoadEffectiveMembershipRows: unknown = null;
 let mockFailLoadEffectiveMembershipRowsForUser: unknown = null;
-let mockFailResolveEffectiveOrganizationSsoPolicy: unknown = null;
-let mockFailResolveEffectiveOrganizationSsoPolicies: unknown = null;
+let mockFailResolveEffectiveOrganizationSsoPoliciesFromRows: unknown = null;
+let mockLoadEffectiveMembershipSsoRowsCalls = 0;
+let mockResolveEffectiveOrganizationSsoPoliciesFromRowsCalls = 0;
+let mockLegacyScopeLoaderCalls = 0;
+let lastPolicyOrganizationIds: string[] = [];
+let lastPolicyRowIds: string[] = [];
+let lastMembershipRowCount = 0;
 
 jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => {
   const actual = jest.requireActual<typeof EffectiveMembershipModule>(
@@ -55,6 +61,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => {
     loadEffectiveMembershipRows: (
       ...args: Parameters<typeof actual.loadEffectiveMembershipRows>
     ) => {
+      mockLegacyScopeLoaderCalls += 1;
       if (mockFailLoadEffectiveMembershipRows) {
         return Promise.reject(mockFailLoadEffectiveMembershipRows);
       }
@@ -63,10 +70,25 @@ jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => {
     loadEffectiveMembershipRowsForUser: (
       ...args: Parameters<typeof actual.loadEffectiveMembershipRowsForUser>
     ) => {
+      mockLegacyScopeLoaderCalls += 1;
       if (mockFailLoadEffectiveMembershipRowsForUser) {
         return Promise.reject(mockFailLoadEffectiveMembershipRowsForUser);
       }
       return actual.loadEffectiveMembershipRowsForUser(...args);
+    },
+    loadEffectiveMembershipSsoRows: (
+      ...args: Parameters<typeof actual.loadEffectiveMembershipSsoRows>
+    ) => {
+      mockLoadEffectiveMembershipSsoRowsCalls += 1;
+      const failure =
+        args[1] === undefined
+          ? mockFailLoadEffectiveMembershipRowsForUser
+          : mockFailLoadEffectiveMembershipRows;
+      if (failure) return Promise.reject(failure);
+      return actual.loadEffectiveMembershipSsoRows(...args).then(rows => {
+        lastMembershipRowCount = rows.length;
+        return rows;
+      });
     },
   };
 });
@@ -79,18 +101,25 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
     resolveEffectiveOrganizationSsoPolicy: (
       ...args: Parameters<typeof actual.resolveEffectiveOrganizationSsoPolicy>
     ) => {
-      if (mockFailResolveEffectiveOrganizationSsoPolicy) {
-        return Promise.reject(mockFailResolveEffectiveOrganizationSsoPolicy);
-      }
+      mockLegacyScopeLoaderCalls += 1;
       return actual.resolveEffectiveOrganizationSsoPolicy(...args);
     },
     resolveEffectiveOrganizationSsoPolicies: (
       ...args: Parameters<typeof actual.resolveEffectiveOrganizationSsoPolicies>
     ) => {
-      if (mockFailResolveEffectiveOrganizationSsoPolicies) {
-        return Promise.reject(mockFailResolveEffectiveOrganizationSsoPolicies);
-      }
+      mockLegacyScopeLoaderCalls += 1;
       return actual.resolveEffectiveOrganizationSsoPolicies(...args);
+    },
+    resolveEffectiveOrganizationSsoPoliciesFromRows: (
+      ...args: Parameters<typeof actual.resolveEffectiveOrganizationSsoPoliciesFromRows>
+    ) => {
+      mockResolveEffectiveOrganizationSsoPoliciesFromRowsCalls += 1;
+      lastPolicyOrganizationIds = args[1] === undefined ? [] : [...args[1]];
+      lastPolicyRowIds = args[0].map(row => row.id);
+      if (mockFailResolveEffectiveOrganizationSsoPoliciesFromRows) {
+        return Promise.reject(mockFailResolveEffectiveOrganizationSsoPoliciesFromRows);
+      }
+      return actual.resolveEffectiveOrganizationSsoPoliciesFromRows(...args);
     },
   };
 });
@@ -112,8 +141,13 @@ function errorLogEvents(spy: jest.SpyInstance): Array<Record<string, unknown>> {
 afterEach(() => {
   mockFailLoadEffectiveMembershipRows = null;
   mockFailLoadEffectiveMembershipRowsForUser = null;
-  mockFailResolveEffectiveOrganizationSsoPolicy = null;
-  mockFailResolveEffectiveOrganizationSsoPolicies = null;
+  mockFailResolveEffectiveOrganizationSsoPoliciesFromRows = null;
+  mockLoadEffectiveMembershipSsoRowsCalls = 0;
+  mockResolveEffectiveOrganizationSsoPoliciesFromRowsCalls = 0;
+  mockLegacyScopeLoaderCalls = 0;
+  lastPolicyOrganizationIds = [];
+  lastPolicyRowIds = [];
+  lastMembershipRowCount = 0;
   jest.restoreAllMocks();
 });
 
@@ -432,6 +466,23 @@ describe('GET /api/profile/usage', () => {
     );
   });
 
+  it('groups an enabled dimension omitted from orderBy', async () => {
+    const coverage = await getUsageCoverage();
+    const usage = await readProfileUsage(db, {
+      userId,
+      scope: { kind: 'all' },
+      since: null,
+      groupBy: { organization: true },
+      coverage,
+      orderBy: [],
+    });
+
+    expect(usage).toHaveLength(3);
+    expect(usage.reduce((sum, row) => sum + row.total_cost, 0)).toBe(
+      PERSONAL_COST + ORGANIZATION_A_COST + ORGANIZATION_B_COST
+    );
+  });
+
   it.each(['personal', 'all'])(
     'rejects bot credentials on the %s view with 403',
     async viewType => {
@@ -480,6 +531,46 @@ describe('GET /api/profile/usage', () => {
     }
   );
 
+  it('resolves the all-view memberships and SSO policies from one combined membership read', async () => {
+    authenticateAs('legacy');
+
+    expect(await usageTotal('all')).toBe(PERSONAL_COST + ORGANIZATION_A_COST + ORGANIZATION_B_COST);
+
+    expect(mockLoadEffectiveMembershipSsoRowsCalls).toBe(1);
+    expect(mockResolveEffectiveOrganizationSsoPoliciesFromRowsCalls).toBe(1);
+    expect(mockLegacyScopeLoaderCalls).toBe(0);
+    expect(lastPolicyOrganizationIds.slice().sort()).toEqual([organizationA, organizationB].sort());
+    expect(lastPolicyRowIds).toEqual(lastPolicyOrganizationIds);
+  });
+
+  it('resolves the organization-view membership and SSO policy from one combined membership read', async () => {
+    authenticateAs('legacy');
+
+    expect(await usageTotal(organizationA)).toBe(ORGANIZATION_A_COST);
+
+    expect(mockLoadEffectiveMembershipSsoRowsCalls).toBe(1);
+    expect(mockResolveEffectiveOrganizationSsoPoliciesFromRowsCalls).toBe(1);
+    expect(mockLegacyScopeLoaderCalls).toBe(0);
+    expect(lastPolicyOrganizationIds).toEqual([organizationA]);
+    expect(lastPolicyRowIds).toEqual([organizationA]);
+  });
+
+  it('deduplicates direct and inherited membership rows by lowercase organization id', async () => {
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: organizationA })
+      .where(eq(organizations.id, organizationB));
+    authenticateAs('legacy');
+
+    expect(await usageTotal('all')).toBe(PERSONAL_COST + ORGANIZATION_A_COST + ORGANIZATION_B_COST);
+
+    expect(lastMembershipRowCount).toBeGreaterThan(lastPolicyOrganizationIds.length);
+    expect(lastPolicyOrganizationIds.slice().sort()).toEqual([organizationA, organizationB].sort());
+    expect(lastPolicyRowIds).toEqual(lastPolicyOrganizationIds);
+    expect(new Set(lastPolicyOrganizationIds).size).toBe(lastPolicyOrganizationIds.length);
+    expect(mockLegacyScopeLoaderCalls).toBe(0);
+  });
+
   it('fails closed with 503 when the all-view membership lookup fails', async () => {
     const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     authenticateAs('legacy');
@@ -508,7 +599,7 @@ describe('GET /api/profile/usage', () => {
     const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     authenticateAs('legacy');
     const failure = new Error('policy lookup failed');
-    mockFailResolveEffectiveOrganizationSsoPolicies = failure;
+    mockFailResolveEffectiveOrganizationSsoPoliciesFromRows = failure;
 
     const response = await responseFor('period=all&viewType=all');
 
@@ -556,7 +647,7 @@ describe('GET /api/profile/usage', () => {
     const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     authenticateAs('legacy');
     const failure = new Error('policy lookup failed');
-    mockFailResolveEffectiveOrganizationSsoPolicy = failure;
+    mockFailResolveEffectiveOrganizationSsoPoliciesFromRows = failure;
 
     const response = await responseFor(`period=all&viewType=${organizationA}`);
 
@@ -622,7 +713,7 @@ describe('GET /api/profile/usage', () => {
     async (_label, thrown, expectedName, expectedCode) => {
       const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
       authenticateAs('legacy');
-      mockFailResolveEffectiveOrganizationSsoPolicy = thrown;
+      mockFailResolveEffectiveOrganizationSsoPoliciesFromRows = thrown;
 
       const response = await responseFor(`period=all&viewType=${organizationA}`);
 

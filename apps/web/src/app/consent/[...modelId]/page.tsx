@@ -7,7 +7,7 @@ import {
   requiresCustomLlmDataConsent,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { getCustomLlmDataConsentDate } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/data-consent';
-import { countryName } from './country-name';
+import { countryName } from '@/lib/country-name';
 import { DataConsentClient } from './DataConsentClient';
 
 export const dynamic = 'force-dynamic';

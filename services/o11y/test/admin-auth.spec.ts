@@ -37,8 +37,8 @@ beforeAll(async () => {
 });
 
 afterEach(() => {
-  vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   observeInternalAuthMock.mockClear();
 });
 

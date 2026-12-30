@@ -10,6 +10,7 @@
 /* eslint-disable max-lines -- cohesive component-test suite for the navigator fetch rules */
 import { QueryClientProvider } from '@tanstack/react-query';
 import type * as FoldForSearchModule from '@/i18n/fold-for-search';
+import type * as NavigatorFileFilterModule from '@/lib/pr-review/diff/navigator-file-filter';
 import { createElement, Fragment, type ReactElement } from 'react';
 import { act } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -17,6 +18,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
 import { foldForSearch } from '@/i18n/fold-for-search';
 import { PrDiffFileNavigator } from '@/components/pr-review/diff/pr-diff-file-navigator';
+import {
+  countNavigatorViewedFiles,
+  type NavigatorViewedCount,
+  type PreparedNavigatorFiles,
+  prepareNavigatorFiles,
+} from '@/lib/pr-review/diff/navigator-file-filter';
 import { type PageRunFailure } from '@/lib/pr-review/diff/pr-review-file-list-state';
 import { type PrReviewFile } from '@/lib/pr-review/diff/pr-review-file-types';
 import { type ProviderPrRef, ProviderPrScopeProvider } from '@/lib/pr-review/provider-pr-ref';
@@ -28,6 +35,15 @@ import { renderWithProviders, type RenderWithProvidersResult } from '@/test/rend
 vi.mock('@/i18n/fold-for-search', async importOriginal => {
   const actual = await importOriginal<typeof FoldForSearchModule>();
   return { foldForSearch: vi.fn(actual.foldForSearch) };
+});
+
+vi.mock('@/lib/pr-review/diff/navigator-file-filter', async importOriginal => {
+  const actual = await importOriginal<typeof NavigatorFileFilterModule>();
+  return {
+    ...actual,
+    prepareNavigatorFiles: vi.fn(actual.prepareNavigatorFiles),
+    countNavigatorViewedFiles: vi.fn(actual.countNavigatorViewedFiles),
+  };
 });
 
 const fetchNextPageMock = vi.hoisted(() => vi.fn());
@@ -1117,5 +1133,186 @@ describe('PrDiffFileNavigator pre-folded path search work', () => {
     typeSearch(renderer, 'new');
     expect(foldMock).toHaveBeenCalledTimes(1);
     expect(foldMock).toHaveBeenCalledWith('new');
+  });
+
+  it('reuses prior entries and skips a full viewed recount when a page appends', async () => {
+    const firstFiles = [makeFile('src/a.ts'), makeFile('src/b.ts')];
+    listQueryResult = { ...listQueryResult, files: firstFiles };
+    const isViewed = vi.fn((path: string) => path.endsWith('b.ts') || path.endsWith('c.ts'));
+    viewedResult = { isViewed, toggle: vi.fn(() => undefined), isLoading: false };
+    const prepareMock = vi.mocked(prepareNavigatorFiles);
+    const navigatorCountMock = vi.mocked(countNavigatorViewedFiles);
+    prepareMock.mockClear();
+    navigatorCountMock.mockClear();
+    const { renderer, queryClient } = await mountNavigator();
+
+    expect(prepareMock).toHaveBeenCalledTimes(1);
+    const firstPrepared = prepareMock.mock.results[0]?.value as PreparedNavigatorFiles;
+    expect(navigatorCountMock).toHaveBeenCalledTimes(1);
+    expect(navigatorCountMock.mock.calls[0]?.[0]).toBeNull();
+    expect(navigatorCountMock.mock.calls[0]?.[1]).toBe(firstFiles);
+    expect(navigatorCountMock.mock.calls[0]?.[2]).toBe(isViewed);
+    const firstCountState = navigatorCountMock.mock.results[0]?.value as NavigatorViewedCount;
+    expect(firstCountState.count).toBe(1);
+    expect(renderedText(renderer)).toContain('1 of 2 viewed');
+
+    const appended = [makeFile('src/c.ts')];
+    const cumulative = [...firstFiles, ...appended];
+    listQueryResult = { ...listQueryResult, files: cumulative };
+    act(() => {
+      renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(PrDiffFileNavigator, { ...BASE_PROPS, changedFiles: 3 })
+        )
+      );
+    });
+
+    expect(prepareMock).toHaveBeenCalledTimes(2);
+    expect(prepareMock.mock.calls[1]?.[1]).toBe(firstPrepared);
+    const secondPrepared = prepareMock.mock.results[1]?.value as PreparedNavigatorFiles;
+    expect(secondPrepared.entries[0]).toBe(firstPrepared.entries[0]);
+    expect(secondPrepared.entries[1]).toBe(firstPrepared.entries[1]);
+    expect(navigatorCountMock).toHaveBeenCalledTimes(2);
+    expect(navigatorCountMock.mock.calls[1]?.[0]).toBe(firstCountState);
+    expect(navigatorCountMock.mock.calls[1]?.[1]).toBe(cumulative);
+    expect(navigatorCountMock.mock.calls[1]?.[2]).toBe(isViewed);
+    const secondCountState = navigatorCountMock.mock.results[1]?.value as NavigatorViewedCount;
+    expect(secondCountState.count).toBe(2);
+    expect(renderedText(renderer)).toContain('2 of 3 viewed');
+  });
+
+  it('folds only newly appended file objects when the next page keeps prior files', async () => {
+    const firstFiles = [makeFile('src/a.ts'), makeFile('src/b.ts'), makeFile('src/c.ts')];
+    listQueryResult = { ...listQueryResult, files: firstFiles };
+    const { renderer, queryClient } = await mountNavigator();
+    expect(foldMock.mock.calls.map(([value]) => value)).toEqual([
+      'src/a.ts',
+      'src/b.ts',
+      'src/c.ts',
+      '',
+    ]);
+
+    const appended = [makeFile('src/d.ts'), makeFile('src/e.ts')];
+    const cumulative = [...firstFiles, ...appended];
+    listQueryResult = { ...listQueryResult, files: cumulative };
+    foldMock.mockClear();
+    act(() => {
+      renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(PrDiffFileNavigator, BASE_PROPS)
+        )
+      );
+    });
+
+    expect(foldMock.mock.calls.map(([value]) => value).toSorted()).toEqual(
+      ['', 'src/d.ts', 'src/e.ts'].toSorted()
+    );
+    expect(rowRenders.slice(-cumulative.length).map(row => row.path)).toEqual(
+      cumulative.map(file => file.path)
+    );
+  });
+});
+
+describe('PrDiffFileNavigator search cancellation', () => {
+  beforeEach(() => {
+    fetchNextPageMock.mockReset();
+    fetchAllRunMock.mockReset();
+    rowRenders.length = 0;
+    flashListProps.current = null;
+    listQueryResult = {
+      query: {
+        isLoading: false,
+        isFetching: false,
+        isFetchingNextPage: false,
+        hasNextPage: true,
+        fetchNextPage: fetchNextPageMock,
+        refetch: vi.fn(),
+      },
+      files: [makeFile('src/a.ts')],
+      firstPageErrorState: null,
+      laterPageError: false,
+    };
+    viewedResult = { isViewed: () => false, toggle: vi.fn(() => undefined), isLoading: false };
+    fetchAllResult = {
+      run: fetchAllRunMock,
+      feedback: { status: 'idle' },
+      loadedFiles: 0,
+      totalFiles: null,
+      failure: null,
+    };
+  });
+
+  it('passes an active signal to search runs and aborts it when the search clears', async () => {
+    const signals: (AbortSignal | undefined)[] = [];
+    const run = vi.fn((signal?: AbortSignal) => {
+      signals.push(signal);
+    });
+    fetchAllResult = { ...fetchAllResult, run };
+    const { renderer } = await mountNavigator();
+
+    typeSearch(renderer, 'src');
+    expect(run).toHaveBeenCalledTimes(1);
+    const activeSignal = signals[0];
+    expect(activeSignal).toBeDefined();
+    expect(activeSignal?.aborted).toBe(false);
+
+    typeSearch(renderer, '   ');
+    expect(activeSignal?.aborted).toBe(true);
+
+    typeSearch(renderer, 'src');
+    const secondSignal = signals[1];
+    expect(secondSignal).toBeDefined();
+    expect(secondSignal?.aborted).toBe(false);
+  });
+
+  it('aborts the active signal when the navigator unmounts', async () => {
+    const signals: (AbortSignal | undefined)[] = [];
+    const run = vi.fn((signal?: AbortSignal) => {
+      signals.push(signal);
+    });
+    fetchAllResult = { ...fetchAllResult, run };
+    const { renderer, unmount } = await mountNavigator();
+
+    typeSearch(renderer, 'src');
+    const activeSignal = signals[0];
+    expect(activeSignal).toBeDefined();
+    expect(activeSignal?.aborted).toBe(false);
+
+    unmount();
+    expect(activeSignal?.aborted).toBe(true);
+  });
+
+  it('passes the active signal when load-all retry is pressed during a search', async () => {
+    const signals: (AbortSignal | undefined)[] = [];
+    const run = vi.fn((signal?: AbortSignal) => {
+      signals.push(signal);
+    });
+    fetchAllResult = {
+      ...fetchAllResult,
+      run,
+      feedback: { status: 'failed', failure: { kind: 'load-all-failed', at: 1 } },
+      failure: { kind: 'load-all-failed', at: 1 },
+    };
+    const { renderer } = await mountNavigator();
+
+    typeSearch(renderer, 'src');
+    const button = renderer.root.findByProps({
+      accessibilityLabel: 'Retry loading all files',
+    });
+    act(() => {
+      (button.props.onPress as () => void)();
+    });
+
+    expect(run).toHaveBeenCalledTimes(1);
+    const retrySignal = signals[0];
+    expect(retrySignal).toBeDefined();
+    expect(retrySignal?.aborted).toBe(false);
+
+    typeSearch(renderer, '');
+    expect(retrySignal?.aborted).toBe(true);
   });
 });

@@ -1126,6 +1126,47 @@
       "disconnectTitle": "Ngắt kết nối Bitbucket?",
       "disconnectMessage": "Kilo sẽ ngừng rà soát PR Bitbucket cho tổ chức này. Bạn có thể kết nối lại bất cứ lúc nào.",
       "disconnectFailed": "Không thể ngắt kết nối Bitbucket. Hãy thử lại."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Không thể tự động xóa webhook được quản lý; hãy xóa nó trong GitLab hoặc đồng bộ lại webhook.",
+      "followUp": "Hãy sửa quyền truy cập hoặc cài đặt dự án trong GitLab, sau đó chọn lại và lưu.",
+      "toast_other": "Đã bật Trình rà soát mã; {{count}} kho lưu trữ đã bị tắt. Xem chi tiết bên dưới.",
+      "title_other": "{{count}} kho lưu trữ đã bị tắt trong khi bật Trình rà soát mã",
+      "description_other": "Trình rà soát mã đã được bật cho các kho lưu trữ khác bạn đã chọn. Các kho lưu trữ bên dưới không thể thiết lập và đã bị xóa khỏi lựa chọn của bạn:",
+      "toast_one": "Đã bật Trình rà soát mã; {{count}} kho lưu trữ đã bị tắt. Xem chi tiết bên dưới.",
+      "title_one": "{{count}} kho lưu trữ đã bị tắt trong khi bật Trình rà soát mã",
+      "description_one": "Trình rà soát mã đã được bật cho các kho lưu trữ khác bạn đã chọn. Kho lưu trữ bên dưới không thể thiết lập và đã bị xóa khỏi lựa chọn của bạn:"
+    },
+    "compute": {
+      "description": "Chọn máy mà mỗi lượt rà soát mã sẽ chạy trên đó. Mặc định của Kilo sử dụng tài nguyên tính toán chuyên dụng cho rà soát.",
+      "kiloDefaultDescription": "Tài nguyên tính toán chuyên dụng cho rà soát",
+      "rowTitle": "Phân bổ",
+      "rowLabel": "Tài nguyên tính toán: {{value}}",
+      "savedUnavailable": "Phân bổ tính toán đã lưu không khả dụng. Hãy chọn mặc định của Kilo hoặc tùy chọn khác.",
+      "loadFailed": "Không thể tải các tùy chọn tài nguyên tính toán.",
+      "reason": {
+        "kiloHosted": "Kích cỡ container do Kilo lưu trữ không khả dụng cho rà soát mã. Hãy chọn mặc định của Kilo hoặc phân bổ BYOC.",
+        "unsupportedProvider": "Nhà cung cấp tài nguyên tính toán này không khả dụng cho rà soát mã. Hãy chọn mặc định của Kilo hoặc phân bổ BYOC được hỗ trợ.",
+        "disabled": "Tính năng chọn tài nguyên tính toán chưa được bật cho tổ chức này.",
+        "notOffered": "Phân bổ tài nguyên tính toán này không còn được cung cấp."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Tài nguyên tính toán đã chọn không khả dụng",
+      "fallbackDefaultReason": "Phân bổ tài nguyên tính toán đã chọn không khả dụng.",
+      "fallbackRunsOnDefault": "Rà soát mã chạy trên tài nguyên tính toán mặc định của Kilo.",
+      "byocTitle": "Rà soát mã sử dụng tài nguyên tính toán trên đám mây của bạn",
+      "byocDescription": "Mỗi lượt rà soát mã chạy trên {{compute}}. Nhà cung cấp đám mây của bạn tính phí tài nguyên tính toán đó vào tài khoản của bạn; tín dụng Kilo chỉ chi trả cho việc sử dụng mô hình.",
+      "errorTitle": "Không có sẵn thông tin giá Cloud Agent",
+      "errorDescription": "Rà soát mã sử dụng Cloud Agent. Chúng tôi không thể xác minh thanh toán tài nguyên tính toán cho tài khoản này.",
+      "policyTitle": "Tài nguyên tính toán cho rà soát mã",
+      "policyIncluded": "Đã bao gồm",
+      "policyRollout": "Không tính phí (triển khai dần)",
+      "policyUnavailable": "Không khả dụng cho rà soát mã",
+      "paidTitle": "Rà soát mã sử dụng Cloud Agent trả phí",
+      "paidDescription": "Mỗi lượt rà soát mã sử dụng tài nguyên tính toán Cloud Agent, một tài nguyên trả phí.",
+      "paidUsage": "Mức sử dụng tài nguyên tính toán: {{rate}}. Chi phí tài nguyên tính toán được tính vào tín dụng Kilo của bạn, tách biệt với việc sử dụng mô hình.",
+      "priceUnavailable": "Không có sẵn giá"
     }
   },
   "securityAgent": {
@@ -2601,6 +2642,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Kết quả đã bị cắt ngắn."
+    },
+    "runtimeContinuation": {
+      "title": "Đã tự động tiếp tục",
+      "interrupted": "Phản hồi trước đã bị gián đoạn.",
+      "restarted": "Máy chủ đã khởi động lại trong khi tác nhân đang làm việc.",
+      "output-limit": "Phản hồi đã đạt giới hạn token đầu ra."
     }
   },
   "bootstrap": {
@@ -2817,7 +2864,51 @@
     "productsUnavailablePlay": "Sản phẩm Google Play không khả dụng",
     "purchaseDifferentAccountPlay": "Giao dịch mua Google Play này chưa được liên kết với tài khoản Kilo của bạn. Hãy đăng nhập bằng tài khoản Google đã dùng cho giao dịch mua, sau đó thử lại.",
     "purchaseMissingPurchaseToken": "Giao dịch mua Google Play không bao gồm mã thông báo giao dịch mua.",
-    "shareReferral": "Chia sẻ giới thiệu"
+    "shareReferral": "Chia sẻ giới thiệu",
+    "referrals": {
+      "appliedBonusValue": "Giá trị tiền thưởng đã áp dụng",
+      "appliedRewards": "Phần thưởng đã áp dụng",
+      "eligibilityActiveDescription": "Bạn có thể chia sẻ ngay bây giờ. Phần thưởng đã nhận sẽ ở trạng thái chờ cho đến lần phát hành Kilo Pass cơ bản hàng tháng cá nhân đủ điều kiện tiếp theo, sau đó phần thưởng đang chờ lâu nhất sẽ tự động được áp dụng.",
+      "eligibilityActiveTitle": "Sẵn sàng cho lần phát hành hàng tháng đủ điều kiện tiếp theo của bạn.",
+      "eligibilityInactiveDescription": "Bạn có thể tiếp tục chia sẻ. Phần thưởng đã nhận sẽ ở trạng thái chờ cho đến khi một lần phát hành Kilo Pass cơ bản hàng tháng cá nhân đủ điều kiện được tạo, sau đó phần thưởng đang chờ lâu nhất sẽ tự động được áp dụng.",
+      "eligibilityInactiveTitle": "Phần thưởng sẽ ở trạng thái chờ cho đến khi gói hàng tháng của bạn được kích hoạt.",
+      "eligibilityLabel": "Điều kiện đủ",
+      "eligibilityNoPassDescription": "Mỗi phần thưởng sẽ tự động được áp dụng cho khoản tiền thưởng tín dụng hàng tháng đủ điều kiện tiếp theo khi bạn có Kilo Pass hàng tháng đang hoạt động.",
+      "eligibilityNoPassTitle": "Mọi người dùng Kilo đều có thể giới thiệu — phần thưởng cần có Kilo Pass đang hoạt động.",
+      "eligibilityPausedDescription": "Các gói đã hủy hoặc tạm dừng sẽ giữ phần thưởng đã nhận ở trạng thái chờ cho đến khi gói hàng tháng tiếp tục hoặc gia hạn với lần phát hành cơ sở đủ điều kiện, sau đó phần thưởng đang chờ lâu nhất sẽ tự động được áp dụng.",
+      "eligibilityPausedTitle": "Phần thưởng chờ lần phát hành hàng tháng đủ điều kiện tiếp theo của bạn.",
+      "eligibilityYearlyDescription": "Bạn có thể tiếp tục chia sẻ và nhận thưởng. Phần thưởng đang chờ chỉ tự động được áp dụng cho lần phát hành Kilo Pass hàng tháng đủ điều kiện trong tương lai.",
+      "eligibilityYearlyTitle": "Gói hàng năm chưa thể áp dụng phần thưởng giới thiệu.",
+      "errorTitle": "Không thể tải phần thưởng giới thiệu",
+      "historyLabel": "Lịch sử phần thưởng",
+      "loadingLabel": "Đang tải phần thưởng giới thiệu Kilo Pass",
+      "noRewardsDescription": "Chia sẻ liên kết giới thiệu Kilo Pass của bạn để nhận tiền thưởng hàng tháng trong tương lai, khoản này sẽ ở trạng thái chờ cho đến khi được tự động áp dụng.",
+      "noRewardsTitle": "Chưa có phần thưởng giới thiệu",
+      "pendingBonusValue": "Giá trị tiền thưởng đang chờ",
+      "pendingRewards": "Phần thưởng đang chờ",
+      "referrerCapReachedDescription": "{{granted}} trên {{limit}} phần thưởng người giới thiệu đã được cấp. Bạn có thể tiếp tục chia sẻ — người được giới thiệu đủ điều kiện vẫn có thể nhận phần thưởng của họ, nhưng bạn sẽ không nhận thêm phần thưởng người giới thiệu.",
+      "referrerCapReachedTitle": "Đã đạt giới hạn phần thưởng giới thiệu",
+      "referrerRewardsGranted": "Phần thưởng người giới thiệu đã được cấp",
+      "referrerRewardsGrantedValue": "{{granted}} trên {{limit}}",
+      "rewardApplied": "Đã áp dụng {{date}}",
+      "rewardEarned": "Đã nhận {{date}}",
+      "rewardExpires": "Hết hạn {{date}}",
+      "rewardReviewRequired": "Cần bộ phận hỗ trợ xem xét trước khi phần thưởng này thay đổi.",
+      "roleReferee": "Giới thiệu bạn đã sử dụng",
+      "roleReferrer": "Giới thiệu bạn đã chia sẻ",
+      "rowTitle": "Phần thưởng giới thiệu",
+      "statusApplied": "Đã áp dụng",
+      "statusCanceled": "Phần thưởng đã hủy",
+      "statusExpired": "Phần thưởng đã hết hạn",
+      "statusPending": "Đang chờ phát hành",
+      "statusReviewRequired": "Cần xem xét",
+      "statusReversed": "Đã đảo ngược",
+      "summaryLabel": "Tóm tắt phần thưởng",
+      "tierUnknown": "Gói Kilo Pass",
+      "title": "Giới thiệu Kilo Pass",
+      "totalBonusValue": "Tổng giá trị tiền thưởng",
+      "totalRewards": "Tổng phần thưởng"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -5032,7 +5123,8 @@
     "metadataPlan_one": "Kế hoạch: {{displayDone}}/{{displayTotal}} bước đã xong",
     "metadataFiles_one": "{{displayCount}} tệp đã thay đổi",
     "metadataLinesAdded_one": "{{displayCount}} dòng đã thêm",
-    "metadataLinesRemoved_one": "{{displayCount}} dòng đã xóa"
+    "metadataLinesRemoved_one": "{{displayCount}} dòng đã xóa",
+    "capped": "Đang hiển thị các bản tin gần đây nhất."
   },
   "systemSearch": {
     "couldNotOpenResult": "Không thể mở kết quả tìm kiếm này"
@@ -5198,6 +5290,7 @@
     "triggers": {
       "title": "Trình kích hoạt và webhook",
       "subtitle": "Tự động hóa các lần chạy Cloud Agent từ một lệnh gọi webhook hoặc theo lịch.",
+      "capped": "Đang hiển thị các trình kích hoạt gần đây nhất.",
       "new": "Trình kích hoạt mới",
       "create": "Tạo trình kích hoạt",
       "emptyTitle": "Chưa có trình kích hoạt nào",
@@ -5278,7 +5371,15 @@
       },
       "skipIfRunning": "Bỏ qua nếu lần chạy trước đó vẫn đang diễn ra",
       "skipIfRunningDescriptionWebhook": "Các yêu cầu webhook được xác nhận và bỏ qua trong khi một lần chạy đang diễn ra.",
-      "skipIfRunningDescriptionScheduled": "Các lần chạy theo lịch sẽ bị bỏ qua cho đến khi lần chạy hiện tại kết thúc."
+      "skipIfRunningDescriptionScheduled": "Các lần chạy theo lịch sẽ bị bỏ qua cho đến khi lần chạy hiện tại kết thúc.",
+      "sandboxHelp": "Tự động sử dụng kho lưu trữ Cloud Agent và giá trị mặc định của tổ chức. Việc chọn sandbox có thể ảnh hưởng đến phí Compute.",
+      "sandboxLoading": "Đang tải các tùy chọn sandbox...",
+      "sandboxLoadFailed": "Không thể tải các tùy chọn sandbox. Hãy thử lại để thay đổi sandbox hoặc chọn Tự động.",
+      "sandboxUnavailableSaved": "Sandbox đã lưu không còn được cung cấp. Sandbox này được giữ nguyên trừ khi bạn chọn sandbox khác hoặc Tự động.",
+      "sandboxUnavailableSelected": "Sandbox đã chọn không khả dụng. Hãy chọn sandbox khác hoặc Tự động.",
+      "sandboxRetry": "Thử lại các tùy chọn sandbox",
+      "sandboxDedicatedLegacy": "Tiêu chuẩn chuyên dụng (cũ)",
+      "sandboxUnavailableSuffix": "(không khả dụng)"
     }
   },
   "sessionShare": {
@@ -5407,7 +5508,28 @@
     "autoRoutingModeDescription": "Chọn Độ chính xác tốt nhất trên mỗi đô la, Độ chính xác tốt nhất hoặc Rẻ nhất, hoặc kế thừa chế độ của từng thành viên.",
     "customRoutersTitle": "Bộ định tuyến tùy chỉnh",
     "customRoutersDescription": "Định tuyến yêu cầu qua một nhóm mô hình bạn chọn, kèm trạng thái từng mục và tiến độ benchmark.",
-    "openAutoRouting": "Mở Định tuyến tự động"
+    "openAutoRouting": "Mở Định tuyến tự động",
+    "enableNewModels": "Bật mô hình mới theo mặc định",
+    "enableNewModelsNote": "Thành viên có thể dùng mô hình mới ngay khi một nhà cung cấp được bật cung cấp chúng.",
+    "disableNewModelsNote": "Mô hình mới vẫn bị tắt cho đến khi quản trị viên bật chúng trong tab Mô hình. Mỗi mô hình mới đều được ghi trong nhật ký kiểm toán.",
+    "newModelsAutoTierRefusal": "Hãy thay thế mọi bậc Organization Auto đang được dùng làm tuyến hoặc dự phòng trước khi tắt mô hình mới theo mặc định.",
+    "providersFilteredEmpty": "Không có nhà cung cấp nào khớp với các bộ lọc này.",
+    "providerFiltersTitle": "Bộ lọc nhà cung cấp",
+    "providerFiltersOpen": "Bộ lọc",
+    "providerFilterNoTraining": "Không huấn luyện",
+    "providerFilterZdr": "Không lưu giữ dữ liệu (ZDR)",
+    "providerFilterReported": "Được báo cáo",
+    "providerFilterNotGuaranteed": "Không được đảm bảo",
+    "providerFilterLocation": "Trụ sở chính",
+    "providerFilterLocationEmpty": "Không có thông tin trụ sở chính.",
+    "providerFilterChipNoTraining": "Không huấn luyện: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Vị trí: {{value}}",
+    "providerFilterRemove": "Xóa {{filter}}",
+    "providerMetadataError": "Không thể tải chi tiết nhà cung cấp.",
+    "providerMetadataErrorDescription": "Thử lại để xem huy hiệu chính sách và bộ lọc trụ sở chính.",
+    "providerBadgeSafetyOnly": "Chỉ an toàn",
+    "providerBadgeByokRequired": "Yêu cầu BYOK"
   },
   "settingsSearch": {
     "placeholder": "Tìm tùy chọn",
@@ -5440,7 +5562,14 @@
     "billingDateRenewsAt": "Gia hạn vào",
     "attentionPastDue": "Cần khôi phục thanh toán trước {{date}}.",
     "attentionPendingCancellation": "Quyền truy cập vẫn hoạt động đến hết {{date}}.",
-    "staleRefresh": "Không thể làm mới các gói lập trình của bạn."
+    "staleRefresh": "Không thể làm mới các gói lập trình của bạn.",
+    "cancelDialogTitle": "Hủy {{plan}}?",
+    "cancelDialogMessage": "Gói đăng ký {{plan}} của bạn vẫn hoạt động đến hết {{date}}. Khi đó, việc thanh toán sẽ dừng lại, Kilo sẽ xóa khóa {{provider}} đã cài đặt nếu bạn chưa thay thế nó, và thu hồi thông tin xác thực được cấp cho gói đăng ký này.",
+    "cancelAtPeriodEnd": "Hủy vào cuối kỳ",
+    "keepSubscription": "Giữ gói đăng ký",
+    "cancelled": "Gói lập trình sẽ được hủy vào cuối kỳ",
+    "detailEmptyTitle": "Không tìm thấy gói đăng ký",
+    "detailEmptyDescription": "Gói đăng ký Gói lập trình này không còn khả dụng."
   },
   "ssh": {
     "title": "SSH",

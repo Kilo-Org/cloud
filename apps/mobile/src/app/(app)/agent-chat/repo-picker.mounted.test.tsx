@@ -18,6 +18,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import RepoPickerScreen from '@/app/(app)/agent-chat/repo-picker';
 import { PickerSheet } from '@/components/picker-sheet';
 import { Card } from '@/components/ui/card';
+import { foldForSearch } from '@/i18n/fold-for-search';
 import { type RepoOption, type RepoPickerSection } from '@/lib/picker-bridge';
 import { repoPickerSlot, UNFENCED_ROUTE_KEY } from '@/lib/route-registry';
 import { i18n } from '@/i18n';
@@ -65,6 +66,15 @@ const flashListMock = vi.hoisted(
 );
 
 vi.mock('@shopify/flash-list', () => ({ FlashList: flashListMock }));
+vi.mock('@/i18n/fold-for-search', async importOriginal => {
+  const actual = await importOriginal<{ foldForSearch: typeof foldForSearch }>();
+  return {
+    ...actual,
+    foldForSearch: vi.fn(actual.foldForSearch),
+  };
+});
+
+const foldForSearchSpy = vi.mocked(foldForSearch);
 vi.mock('@/components/centered-state', () => ({ CenteredState: 'CenteredState' }));
 vi.mock('react-native', () => ({
   FlatList: 'FlatList',
@@ -460,6 +470,31 @@ describe('repository picker search canonical rows', () => {
   });
 });
 
+describe('repository picker search work', () => {
+  it('folds rows once per bridge and only the query on search updates', async () => {
+    const renderer = await mount();
+    foldForSearchSpy.mockClear();
+
+    await search(renderer, 'KUbernetes');
+
+    expect(foldForSearchSpy).toHaveBeenCalledTimes(1);
+    expect(foldForSearchSpy).toHaveBeenCalledWith('KUbernetes');
+    const results = renderer.root.findAll(
+      node =>
+        String(node.type) === 'Pressable' && node.props.accessibilityLabel === `GitHub ${LONG_NAME}`
+    );
+    expect(results).toHaveLength(1);
+    const press = results[0]?.props.onPress as (() => void) | undefined;
+    if (!press) {
+      throw new Error('The searched repository row did not mount a press handler');
+    }
+    act(() => {
+      press();
+    });
+    expect(slotBridge.onSelect).toHaveBeenCalledWith(`github:${LONG_NAME}`);
+  });
+});
+
 describe('repository picker Bitbucket note', () => {
   // A personal scope lists no Bitbucket rows, so the note explains the gap under
   // the provider sections.
@@ -498,7 +533,7 @@ describe('repository picker Bitbucket note', () => {
     // right-aligned line. `Text` adds the mark from the child tree it draws
     // (`rtlBaseMarkedChildren`); this suite mounts the screen with that primitive
     // stubbed to a host element, so the mark is proved in
-    // `components/ui/text.rtl-base-direction.mounted.test.tsx`, and a call-site
+    // `components/ui/text.rtl-tracking.mounted.test.tsx`, and a call-site
     // mark here would draw a second one.
 
     const renderer = await mount();

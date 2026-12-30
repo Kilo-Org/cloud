@@ -34,7 +34,7 @@ import { ReviewerHeader } from '@/components/code-reviewer/reviewer-header';
 import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/dialog';
 import { Card } from '@/components/ui/card';
-import { ExternalLink, RotateCcw, Settings } from '@/components/ui/icons';
+import { RotateCcw, Settings } from '@/components/ui/icons';
 import { KvRow } from '@/components/ui/kv-row';
 import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
@@ -43,9 +43,9 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { TabScreenScrollView } from '@/components/tab-screen';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
+import { connectedServicesHref } from '@/lib/profile-navigation';
 import { encodeRouteSegment } from '@/lib/route-params';
 import { i18n } from '@/i18n';
-import { openAppShellHandoff } from '@/lib/app-shell-handoff';
 import { resolveCodeReviewerOpenPrDestination } from '@/lib/code-reviewer-open-pr-destination';
 import { reviewerPlatformLabel } from '@/lib/code-reviewer-config';
 import { openExternalUrl } from '@/lib/external-link';
@@ -173,16 +173,10 @@ export function ReviewDetailScreen({
     );
   }
 
-  async function reconnectGitLab() {
-    await openAppShellHandoff(
-      {
-        page: 'integration',
-        platform: 'gitlab',
-        ...(recoveryOrgId ? { organizationId: recoveryOrgId } : {}),
-      },
-      { label: t('prReview.connect.reconnectTitleGitLab') }
-    );
-    await refetch();
+  function reconnectGitLab() {
+    // The integrations screen is the app's native surface for connecting the
+    // provider; the review refreshes from its foreground listener on return.
+    pushOnce(connectedServicesHref(recoveryOrgId));
   }
 
   // One header for every state. The subtitle is the review's repository, which
@@ -276,7 +270,10 @@ export function ReviewDetailScreen({
       action: 'connect',
     });
   const showGitLabReconnectAdminCopy =
-    gitLabReconnectEligible && !canReconnectGitLab && recoveryOrgId != null;
+    gitLabReconnectEligible &&
+    !canReconnectGitLab &&
+    Boolean(recoveryOrgId) &&
+    !gitLabOrganization.isResolving;
 
   const allFindings = flattenCouncilFindings(review.council_result);
   const visibleFindings = allFindings.slice(0, visibleCount);
@@ -431,11 +428,9 @@ export function ReviewDetailScreen({
                   <StateAction
                     testID="review-detail-reconnect-gitlab"
                     label={t('prReview.connect.reconnectTitleGitLab')}
-                    icon={ExternalLink}
+                    icon={Settings}
                     emphasis="quiet"
-                    onPress={() => {
-                      void reconnectGitLab();
-                    }}
+                    onPress={reconnectGitLab}
                   />
                 </View>
               ) : null}

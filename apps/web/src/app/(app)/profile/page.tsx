@@ -11,7 +11,6 @@ import {
   getUserFromSessionForCredentialIssuance,
   userOrRedirect,
 } from '@kilocode/web-shared/lib/user/server';
-import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { getOAuthDisplayNames } from '@/lib/user';
 import { isManagedAvatarUrl } from '@/lib/user/avatar';
 import { getExtensionUrl } from '@/components/auth/getExtensionUrl';
@@ -35,6 +34,7 @@ import { CustomRoutersCard } from '@/components/auto-routing/CustomRoutersCard';
 import { AutoRoutingModeCard } from '@/components/auto-routing/AutoRoutingModeCard';
 import { smartAppBannerItunes } from '@/lib/smart-app-banner';
 import { DeleteAccountDialog } from '@/components/profile/DeleteAccountDialog';
+import { ResetAPITokenDialog } from '@/components/profile/ResetAPITokenDialog';
 import { AccountCredentialsCard } from '@/components/auth/AccountCredentialsCard';
 import { SignedInDevicesCard } from '@/components/auth/SignedInDevicesCard';
 import {
@@ -49,7 +49,8 @@ import { TRPCError } from '@trpc/server';
 import { rootRouter } from '@/routers/root-router';
 import { prefetchSignedInDevices } from '@/lib/auth/signed-in-devices-prefetch';
 import { prefetchAccountPats } from '@/lib/auth/account-pats-prefetch';
-import { withUsageReadScope } from '@/lib/usage-analytics/read-scope';
+import { currentUsageReadScope, withUsageReadScope } from '@/lib/usage-analytics/read-scope';
+import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
 
 export const metadata = { itunes: smartAppBannerItunes('/profile') };
 
@@ -63,7 +64,8 @@ function reportProfilePrefetchError(error: unknown) {
     error instanceof TRPCError &&
     (error.code === 'UNAUTHORIZED' ||
       error.code === 'FORBIDDEN' ||
-      error.code === 'SERVICE_UNAVAILABLE')
+      error.code === 'SERVICE_UNAVAILABLE' ||
+      error.code === 'TIMEOUT')
   ) {
     return;
   }
@@ -73,13 +75,32 @@ function reportProfilePrefetchError(error: unknown) {
 async function prefetchProfileQueries(
   queryClient: QueryClient,
   user: Awaited<ReturnType<typeof userOrRedirect>>
-): Promise<void> {
+): Promise<boolean> {
+  let usageUnavailable = false;
   try {
     const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx: { user }, queryClient });
+    const kiloPassState = queryClient
+      .fetchQuery(trpc.kiloPass.getState.queryOptions())
+      .then(async state => {
+        const subscription = state.subscription;
+        if (subscription != null && !isStripeSubscriptionEnded(subscription.status)) {
+          return;
+        }
+        if (currentUsageReadScope()?.remainingTimeoutMs() === 0) {
+          usageUnavailable = true;
+          return;
+        }
+        try {
+          await queryClient.fetchQuery(
+            trpc.kiloPass.getAverageMonthlyUsageLast3Months.queryOptions()
+          );
+        } catch (error) {
+          reportProfilePrefetchError(error);
+          usageUnavailable = true;
+        }
+      });
     const results = await Promise.allSettled([
-      queryClient.fetchQuery(
-        trpc.kiloPass.getState.queryOptions({ includeAverageMonthlyUsageLast3Months: true })
-      ),
+      kiloPassState,
       queryClient.fetchQuery(trpc.user.getCreditSummary.queryOptions({})),
       queryClient.fetchQuery(trpc.user.getPaidCreditPolicy.queryOptions()),
       queryClient.fetchQuery(trpc.user.getAutoTopUpPaymentMethod.queryOptions()),
@@ -90,6 +111,7 @@ async function prefetchProfileQueries(
   } catch (error) {
     reportProfilePrefetchError(error);
   }
+  return usageUnavailable;
 }
 
 export default async function ProfilePage({ searchParams }: AppPageProps) {
@@ -118,8 +140,8 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
     withUsageReadScope(() => prefetchProfileQueries(queryClient, user), {
       deadlineAt: kiloPassUsageDeadlineAt,
     }),
-    new Promise<void>(resolve => {
-      prefetchTimer = setTimeout(resolve, KILO_PASS_PREFETCH_TIMEOUT_MS);
+    new Promise<boolean>(resolve => {
+      prefetchTimer = setTimeout(() => resolve(true), KILO_PASS_PREFETCH_TIMEOUT_MS);
     }),
   ]).finally(() => clearTimeout(prefetchTimer));
   const sessionRefPromise = getCredentialCardReference(user.id, auth);
@@ -142,18 +164,15 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
 
   const [
     sandboxAccess,
-    legacyKiloToken,
     paymentsSummary,
     oauthDisplayNames,
     orgs,
     contributorChampionBadge,
     sessionRef,
     initialKeys,
+    usageUnavailable,
   ] = await Promise.all([
     getSandboxCredentialAccess(user.id),
-    // D54: released clients still read the legacy profile key, and a user needs self-service reset
-    // to invalidate one that leaked. It stays available beside the UTS credential card.
-    generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
     summarizeUserPayments(user.id),
     getOAuthDisplayNames(user.id),
     getRequestUserOrganizationsWithSeats(user.id),
@@ -201,7 +220,7 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
           </Card>
         </div>
 
-        <ProfileKiloPassSection />
+        <ProfileKiloPassSection usageUnavailable={usageUnavailable} />
 
         <ProfileOrganizationsSection orgs={orgs} />
 
@@ -235,11 +254,9 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
 
         {params.source && (
           <SupportCard
-            kiloToken={legacyKiloToken}
             ideName={ideName}
             logoSrc={logoSrc}
             isProminent={true}
-            legacyApiKey
             downloadActionVariant="secondary"
           />
         )}
@@ -250,11 +267,9 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
 
         {!params.source && (
           <SupportCard
-            kiloToken={legacyKiloToken}
             ideName={ideName}
             logoSrc={logoSrc}
             isProminent={false}
-            legacyApiKey
             downloadActionVariant="secondary"
           />
         )}
@@ -264,6 +279,8 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
           sessionRef={sessionRef}
           canSignIn={servesUtsBrowserSignIn()}
           sandboxAccess={sandboxAccess}
+          personalAccountDisabled={user.personal_account_disabled}
+          footerAction={<ResetAPITokenDialog />}
           initialKeys={initialKeys?.keys}
           initialKeysFetchedAt={initialKeys?.fetchedAt}
         />

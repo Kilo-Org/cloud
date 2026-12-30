@@ -29,7 +29,7 @@ permissions:
 
 jobs:
   check:
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ (github.event_name == 'merge_group' || ((github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest') }}
     # Every deployment waits on this job. Allow for a cold partial clone of
     # main and GitHub API paging below.
     timeout-minutes: 10
@@ -37,7 +37,7 @@ jobs:
       base_sha: ${{ steps.changes.outputs.base_sha }}
       admission: ${{ steps.changes.outputs.admission }}
       target_sha: ${{ steps.changes.outputs.target_sha }}
-      should_deploy: ${{ steps.changes.outputs.should_deploy }}
+      should_deploy: ${{ steps.changes.outputs.should_deploy == 'true' && steps.fail_breaker.outputs.cache-hit != 'true' && 'true' || 'false' }}
       github_app_relay_changed: ${{ steps.changes.outputs.github_app_relay_changed }}
       has_env_manifest: ${{ steps.changes.outputs.has_env_manifest }}
       github_egress_changed: ${{ steps.changes.outputs.github_egress_changed }}
@@ -79,10 +79,25 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.nvmrc
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-hold.jq
           ref: ${{ github.sha }}
           # Nothing here pushes, and the repository is public: the lazy blob
           # fetches below need no token.
           persist-credentials: false
+
+      # A scheduled tick can wait behind a longer deploy under queue: max, so
+      # github.sha is frozen at trigger time. Refresh main and resolve the
+      # candidate from its current tip so a queued tick deploys the newest
+      # CI-green batch instead of a stale intermediate commit.
+      - name: Refresh main for a queued scheduled tick
+        if: github.event_name == 'schedule' && steps.deploy_gate_mode.outputs.gate == 'legacy'
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --filter=blob:none origin main:refs/remotes/origin/main
 
       - name: Check changes since last complete deployment
         id: changes
@@ -135,11 +150,40 @@ jobs:
             exit 0
           }
 
+          deploy_pipeline_paths=(
+            .github
+            services/github-egress/deploy/aws
+            scripts
+            services/cloud-agent-next/scripts
+            services/cloud-agent-next/src/shared
+            services/cloud-agent-next/src/sandbox-control
+            services/cloud-agent-next/src/kilo/utils.ts
+            services/cloud-agent-next/package.json
+            pnpm-lock.yaml
+            pnpm-workspace.yaml
+            patches
+          )
+
+          # A queued scheduled tick executes this frozen workflow revision at
+          # HEAD. A newer candidate that changes deploy pipeline files must be
+          # left to a newer tick rather than deployed with the older pipeline.
+          pipeline_skew_cap() {
+            local candidate="$1" head_sha
+            head_sha=$(git rev-parse HEAD)
+            [ -n "$candidate" ] && [ "$candidate" != "$head_sha" ] &&
+              ! git merge-base --is-ancestor "$candidate" HEAD &&
+              ! git diff --no-renames --quiet HEAD "$candidate" -- "${deploy_pipeline_paths[@]}"
+          }
+
           run_deploy_gate() {
-            local answer status attempt reason
+            local command=latest answer status attempt reason
+            if [[ ${1:-} == require ]]; then
+              command=require
+              shift
+            fi
             for attempt in 1 2 3; do
               status=0
-              answer=$(node scripts/ci/deploy-candidate.mjs --entry latest "$@") || status=$?
+              answer=$(node scripts/ci/deploy-candidate.mjs --entry "$command" "$@") || status=$?
               if [[ "$status" != 2 || "$attempt" == 3 ]]; then break; fi
               sleep 1
             done
@@ -157,8 +201,18 @@ jobs:
           }
 
           if [ "$DEPLOY_GATE_PATH" = legacy ]; then
-            if ! target_sha=$(find_latest_successful_main_push ci.yml HEAD); then
+            candidate_ref=HEAD
+            if [ "${GITHUB_EVENT_NAME:-}" = schedule ]; then
+              candidate_ref=refs/remotes/origin/main
+            fi
+            if ! target_sha=$(find_latest_successful_main_push ci.yml "$candidate_ref"); then
               exit 1
+            fi
+            if [ "${GITHUB_EVENT_NAME:-}" = schedule ] && pipeline_skew_cap "$target_sha"; then
+              echo "::notice::Candidate $target_sha changes deploy pipeline files beyond this workflow revision; capping this tick at HEAD so a newer tick deploys it."
+              if ! target_sha=$(find_latest_successful_main_push ci.yml HEAD); then
+                exit 1
+              fi
             fi
             if [ -z "$target_sha" ]; then
               echo "::notice::No successful main CI candidate is available"
@@ -204,12 +258,24 @@ jobs:
               exit 1
             fi
             run_deploy_gate "${args[@]}"
+            if [ "${GITHUB_EVENT_NAME:-}" = schedule ] && pipeline_skew_cap "$target_sha"; then
+              echo "::notice::Candidate $target_sha changes deploy pipeline files beyond this workflow revision; capping this tick at HEAD so a newer tick deploys it."
+              run_deploy_gate require --sha "$(git rev-parse HEAD)" "${args[@]}"
+            fi
             echo "target_sha=$target_sha" >> "$GITHUB_OUTPUT"
           fi
 
           if [ -z "$base_sha" ]; then
             base_sha=$(git hash-object -t tree /dev/null)
-          elif ! git merge-base --is-ancestor "$base_sha" "$target_sha"; then
+          fi
+          echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
+          if [ "$target_sha" = "$base_sha" ]; then
+            echo "::notice::The most recent successful CI candidate is already deployed"
+            echo "CI-green candidate \`$target_sha\` is already deployed as \`$base_sha\`." >> "$GITHUB_STEP_SUMMARY"
+            skip_deploy
+          fi
+          if [ "$base_sha" != "$(git hash-object -t tree /dev/null)" ] &&
+            ! git merge-base --is-ancestor "$base_sha" "$target_sha"; then
             if git merge-base --is-ancestor "$target_sha" "$base_sha"; then
               echo "::notice::The most recent successful CI candidate is already deployed"
               echo "CI-green candidate \`$target_sha\` is already included in last completed release \`$base_sha\`." >> "$GITHUB_STEP_SUMMARY"
@@ -218,8 +284,6 @@ jobs:
             echo "::error::Last deployed SHA and tested candidate have diverged"
             exit 1
           fi
-
-          echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
           echo "CI-green candidate: \`$target_sha\`" >> "$GITHUB_STEP_SUMMARY"
           if [ "$base_sha" = "$(git hash-object -t tree /dev/null)" ]; then
             echo "No prior completed release was found." >> "$GITHUB_STEP_SUMMARY"
@@ -345,3 +409,32 @@ jobs:
             echo "admission=v1:$GITHUB_WORKFLOW_SHA:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$target_sha" >> "$GITHUB_OUTPUT"
             echo "should_deploy=true" >> "$GITHUB_OUTPUT"
           fi
+
+      # Exact-target circuit breaker for the 10-minute schedule: deploy-production's
+      # record-failed-target job saves a `-1` marker on the first scheduled
+      # failure of a target SHA and a `-2` marker on the second. The `-2` key
+      # here means the same target already failed twice, so the next scheduled
+      # tick skips it instead of looping red runs. A new target SHA, a manual
+      # dispatch (never evaluated) and the first failure retry are unaffected.
+      - name: Check repeated scheduled failure marker
+        id: fail_breaker
+        if: >-
+          github.event_name == 'schedule' &&
+          steps.changes.outputs.should_deploy == 'true' &&
+          steps.changes.outputs.target_sha != ''
+        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/deploy-prod-fail-marker
+          key: deploy-prod-fail-v1-${{ steps.changes.outputs.target_sha }}-2
+          lookup-only: true
+
+      - name: Warn on repeated scheduled failure
+        if: >-
+          github.event_name == 'schedule' &&
+          steps.fail_breaker.outputs.cache-hit == 'true'
+        env:
+          TARGET_SHA: ${{ steps.changes.outputs.target_sha }}
+        run: |
+          echo "::warning::Skipping scheduled retry of unchanged failing target SHA $TARGET_SHA; fix main or dispatch manually"
+          echo "Skipped scheduled retry of unchanged failing target \`$TARGET_SHA\` after two consecutive failures." >> "$GITHUB_STEP_SUMMARY"

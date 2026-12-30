@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { SSH_SFTP_TRANSFER_EVENT } from '@kilocode/app-shared/analytics';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
+import { captureEvent } from '@/lib/analytics/posthog';
 import { shareLocalFile } from '@/lib/share-remote-file';
 import { fakeFs } from './fake-file-system.test-helpers';
 import { MAX_IMAGE_PREVIEW_BYTES } from './paths';
@@ -64,7 +66,8 @@ const transferStore = vi.hoisted(() => ({
 vi.mock('./transfers', () => ({
   subscribeTransfers: transferStore.subscribe,
   transfersSnapshot: () => transferStore.snapshot,
-  transfersForSession: () => transferStore.snapshot,
+  subscribeSessionTransfers: () => vi.fn<() => void>(),
+  sessionTransfersSnapshot: () => [],
   transferLocalUri: (id: string) => `file://${id}`,
   downloadedFileUri: vi.fn(),
   startDownload: vi.fn(),
@@ -82,20 +85,23 @@ let actions: {
   preview: FilePreview | null;
   openPreview: (entry: typeof image) => Promise<void>;
   closePreview: () => void;
+  retryPreview: () => void;
   showPreview: (preview: FilePreview) => void;
   pick: (source: 'files' | 'photos') => Promise<void>;
 } = {
   preview: null,
   openPreview: () => Promise.resolve(),
   closePreview: vi.fn<() => void>(),
+  retryPreview: vi.fn<() => void>(),
   showPreview: vi.fn<(preview: FilePreview) => void>(),
   pick: () => Promise.resolve(),
 };
+let probeSftpId = 'channel';
 let mounted: ReactTestRenderer[] = [];
 function Probe() {
   actions = useFileActions({
     sessionId: 'session',
-    sftpId: 'channel',
+    sftpId: probeSftpId,
     path: '/',
     entries: [],
     onNavigate: vi.fn<() => void>(),
@@ -141,6 +147,7 @@ function unmountAll(): void {
 
 beforeEach(() => {
   fakeFs.reset();
+  probeSftpId = 'channel';
   transferStore.reset();
   transferStore.subscribe.mockClear();
   vi.mocked(shareLocalFile).mockReset();
@@ -223,6 +230,116 @@ it('keeps the newer preview when the old download completes last', async () => {
   expect(fakeFs.files.has(superseded)).toBe(false);
 });
 
+async function startPendingPreview() {
+  const download = Promise.withResolvers<number>();
+  const captured: { signal?: AbortSignal } = {};
+  native.download.mockImplementationOnce((...args) => {
+    const local = args[2];
+    captured.signal = args[3]?.signal;
+    fakeFs.files.set(local, 'partial');
+    return download.promise;
+  });
+  await mountProbe();
+  let pending = Promise.resolve();
+  await act(async () => {
+    pending = actions.openPreview(image);
+    await Promise.resolve();
+  });
+  const local = native.download.mock.calls.at(-1)?.[2];
+  const signal = captured.signal;
+  if (signal === undefined || local === undefined) {
+    throw new Error('expected a pending preview download');
+  }
+  return { download, signal, local, pending: () => pending };
+}
+
+it('aborts the in-flight download synchronously when the preview closes', async () => {
+  const preview = await startPendingPreview();
+  act(() => {
+    actions.closePreview();
+  });
+  expect(preview.signal.aborted).toBe(true);
+  await act(async () => {
+    preview.download.reject(new Error('cancelled'));
+    await preview.pending();
+  });
+  expect(actions.preview).toBeNull();
+  expect(fakeFs.files.has(preview.local)).toBe(false);
+  expect(captureEvent).toHaveBeenCalledWith(SSH_SFTP_TRANSFER_EVENT, {
+    direction: 'download',
+    outcome: 'cancelled',
+    category: 'none',
+  });
+});
+
+it('aborts the superseded download synchronously when another preview opens', async () => {
+  const preview = await startPendingPreview();
+  let next = Promise.resolve();
+  await act(async () => {
+    next = actions.openPreview({ ...image, name: 'new.png' });
+    await Promise.resolve();
+  });
+  expect(preview.signal.aborted).toBe(true);
+  await act(async () => {
+    preview.download.reject(new Error('cancelled'));
+    await preview.pending();
+    await next;
+  });
+  expect(actions.preview?.name).toBe('new.png');
+  expect(previewFiles()).toEqual([actions.preview?.uri]);
+  expect(fakeFs.files.has(preview.local)).toBe(false);
+});
+
+it('aborts the in-flight download synchronously when the screen unmounts', async () => {
+  const preview = await startPendingPreview();
+  unmountAll();
+  expect(preview.signal.aborted).toBe(true);
+  await act(async () => {
+    preview.download.reject(new Error('cancelled'));
+    await preview.pending();
+  });
+});
+
+it('aborts the in-flight download synchronously when the sftp channel changes', async () => {
+  const preview = await startPendingPreview();
+  probeSftpId = 'channel-2';
+  act(() => {
+    mounted[0]?.update(<Probe />);
+  });
+  expect(preview.signal.aborted).toBe(true);
+  await act(async () => {
+    preview.download.reject(new Error('cancelled'));
+    await preview.pending();
+  });
+});
+
+it('aborts the in-flight download synchronously when a preview request cannot start', async () => {
+  const preview = await startPendingPreview();
+  await act(async () => {
+    await actions.openPreview({ ...image, name: 'archive.bin' });
+  });
+  expect(preview.signal.aborted).toBe(true);
+  await act(async () => {
+    preview.download.reject(new Error('cancelled'));
+    await preview.pending();
+  });
+  expect(fakeFs.files.has(preview.local)).toBe(false);
+});
+
+it('aborts the in-flight download synchronously when retrying a missing entry', async () => {
+  const preview = await startPendingPreview();
+  act(() => {
+    actions.retryPreview();
+  });
+  expect(preview.signal.aborted).toBe(true);
+  await act(async () => {
+    preview.download.reject(new Error('cancelled'));
+    await preview.pending();
+  });
+  expect(actions.preview).toBeNull();
+  expect(fakeFs.files.has(preview.local)).toBe(false);
+});
+
 it('deletes the preview copy when the preview closes', async () => {
   await mountProbe();
   const uri = await openPreviewCopy();
@@ -297,6 +414,11 @@ it('stops a download that passes the preview limit, whatever size the listing cl
   expect(actions.preview?.uri).toBeNull();
   expect(actions.preview?.code).toBe('TooLarge');
   expect(previewFiles()).toEqual([]);
+  expect(captureEvent).toHaveBeenCalledWith(SSH_SFTP_TRANSFER_EVENT, {
+    direction: 'download',
+    outcome: 'failed',
+    category: 'output_limit',
+  });
 });
 
 it('drops a finished download that is larger than the preview limit', async () => {

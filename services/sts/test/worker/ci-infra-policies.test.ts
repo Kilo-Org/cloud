@@ -2,36 +2,28 @@ import { describe, expect, it } from 'vitest';
 import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
 import { bundleFolder } from '../../src/policy/schema';
-import { createProvider, providerFetch, signToken } from './support';
+import { providerFetch, sharedProvider, signToken } from './support';
 
-// The OpenTofu plan and daily drift jobs: infra-apply.yml on main, environment production.
 const STS_ISSUER = 'https://sts.test';
 const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
 const OWNER_ID = '201822503';
-const WEBHOOK = 'KWF_SLACK_ALERT_WEBHOOK_URL';
+
 const UNLISTED_REPOSITORY = { name: 'infra-fixture', id: '999999999' };
 
 const POLICIES = [
   {
     workload: 'ci-infra-cloud-apply',
-    repository: { name: 'cloud', id: '1145038391' },
-    events: ['schedule', 'workflow_dispatch'],
+    repository: { name: 'infra', id: '1516558906' },
+    environment: 'production-infra-cloud',
+    events: ['workflow_dispatch'],
     secrets: [],
     cloudflareGrants: 1,
-  },
-  {
-    workload: 'ci-infra-byok-apply',
-    repository: { name: 'byok_lambda', id: '1437566158' },
-    events: ['schedule'],
-    secrets: [WEBHOOK],
-    cloudflareGrants: 0,
   },
 ];
 
 type Repository = { name: string; id: string };
 
-/** The claims GitHub gives a job of `file` in `repository`; the defaults are the scheduled run. */
-function claims(
+function jobClaims(
   repository: Repository,
   {
     event = 'schedule',
@@ -58,7 +50,7 @@ function claims(
 }
 
 async function verify(body: Record<string, string>): Promise<VerifyOutcome> {
-  const github = await createProvider(GITHUB_ISSUER, STS_ISSUER);
+  const github = await sharedProvider(GITHUB_ISSUER, STS_ISSUER);
   const verifier = new IdentityVerifier({
     policies: policyIndex.all(),
     environment: 'production',
@@ -70,6 +62,8 @@ async function verify(body: Record<string, string>): Promise<VerifyOutcome> {
 
 describe.each(POLICIES)('shipped $workload policy', shipped => {
   const { workload, repository, events, secrets, cloudflareGrants } = shipped;
+  const claims = (repo: Repository, overrides: Parameters<typeof jobClaims>[1] = {}) =>
+    jobClaims(repo, { event: events[0], environment: shipped.environment, ...overrides });
   it('grants only the listed secrets and Cloudflare grant, in production', () => {
     const policy = policyIndex.get('production', workload);
     if (policy === null) throw new Error(`${workload} is not served in production`);

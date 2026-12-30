@@ -61,11 +61,15 @@ export function isRejectedGitLabCredentialError(message: string | null | undefin
     ? message.slice(DISPATCH_PREFIX.length)
     : message;
   const minimumLength = REJECTED_PREFIX.length + REJECTED_SUFFIX.length;
-  return (
-    detail.length > minimumLength &&
-    detail.startsWith(REJECTED_PREFIX) &&
-    detail.endsWith(REJECTED_SUFFIX)
-  );
+  if (
+    detail.length < minimumLength ||
+    !detail.startsWith(REJECTED_PREFIX) ||
+    !detail.endsWith(REJECTED_SUFFIX)
+  ) {
+    return false;
+  }
+  const repository = detail.slice(REJECTED_PREFIX.length, -REJECTED_SUFFIX.length);
+  return repository.trim().length > 0;
 }
 
 // The conclusion sentence for a failed review, and whether that sentence already

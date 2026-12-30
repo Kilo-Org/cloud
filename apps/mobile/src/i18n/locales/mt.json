@@ -1781,6 +1781,56 @@
       "disconnectTitle": "Tiskonnettja Bitbucket?",
       "disconnectMessage": "Kilo se jieqaf jirrevedi pull requests ta' Bitbucket għal din l-organizzazzjoni. Tista' terġa' tqabbad f'kull ħin.",
       "disconnectFailed": "Ma setgħetx tiġi skonnettjata Bitbucket. Erġa' pprova."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Il-webhook immaniġġjat ma setax jitneħħa awtomatikament; ħassru f'GitLab jew erġa' sinkronizza l-webhooks.",
+      "followUp": "Irranġa l-aċċess jew is-settings tal-proġett f'GitLab, imbagħad agħżelhom mill-ġdid u ssejvja.",
+      "toast_two": "Ir-Reviżur tal-kodiċi attivat; {{count}} repożitorji ġew mitfija. Iċċekkja d-dettalji hawn taħt.",
+      "toast_few": "Ir-Reviżur tal-kodiċi attivat; {{count}} repożitorji ġew mitfija. Iċċekkja d-dettalji hawn taħt.",
+      "toast_many": "Ir-Reviżur tal-kodiċi attivat; {{count}} repożitorji ġew mitfija. Iċċekkja d-dettalji hawn taħt.",
+      "toast_other": "Ir-Reviżur tal-kodiċi attivat; {{count}} repożitorji ġew mitfija. Iċċekkja d-dettalji hawn taħt.",
+      "title_two": "{{count}} repożitorji ġew mitfija waqt li qed tixgħel ir-Reviżur tal-kodiċi",
+      "title_few": "{{count}} repożitorji ġew mitfija waqt li qed tixgħel ir-Reviżur tal-kodiċi",
+      "title_many": "{{count}} repożitorji ġew mitfija waqt li qed tixgħel ir-Reviżur tal-kodiċi",
+      "title_other": "{{count}} repożitorji ġew mitfija waqt li qed tixgħel ir-Reviżur tal-kodiċi",
+      "description_one": "Ir-Reviżur tal-kodiċi huwa mixgħul għar-repożitorji l-oħra li għażilt. Ir-repożitorju hawn taħt ma setax jiġi konfigurat u tneħħa mill-għażla tiegħek:",
+      "description_two": "Ir-Reviżur tal-kodiċi huwa mixgħul għar-repożitorji l-oħra li għażilt. Ir-repożitorji hawn taħt ma setgħux jiġu konfigurati u tneħħew mill-għażla tiegħek:",
+      "description_few": "Ir-Reviżur tal-kodiċi huwa mixgħul għar-repożitorji l-oħra li għażilt. Ir-repożitorji hawn taħt ma setgħux jiġu konfigurati u tneħħew mill-għażla tiegħek:",
+      "description_many": "Ir-Reviżur tal-kodiċi huwa mixgħul għar-repożitorji l-oħra li għażilt. Ir-repożitorji hawn taħt ma setgħux jiġu konfigurati u tneħħew mill-għażla tiegħek:",
+      "description_other": "Ir-Reviżur tal-kodiċi huwa mixgħul għar-repożitorji l-oħra li għażilt. Ir-repożitorji hawn taħt ma setgħux jiġu konfigurati u tneħħew mill-għażla tiegħek:",
+      "toast_one": "Ir-Reviżur tal-kodiċi ġie attivat; {{count}} repożitorju ġie mitfi. Irrevedi d-dettalji hawn taħt.",
+      "title_one": "{{count}} repożitorju ġie mitfi waqt l-attivazzjoni tar-Reviżur tal-kodiċi"
+    },
+    "compute": {
+      "description": "Agħżel il-magna li fuqha taħdem kull reviżjoni tal-kodiċi. Id-default ta' Kilo juża l-compute dedikat għar-reviżjoni.",
+      "kiloDefaultDescription": "Compute dedikat għar-reviżjoni",
+      "rowTitle": "Allokazzjoni",
+      "rowLabel": "Compute: {{value}}",
+      "savedUnavailable": "L-allokazzjoni ta' komputazzjoni maħżuna mhijiex disponibbli. Agħżel il-default ta' Kilo jew għażla oħra.",
+      "loadFailed": "Ma setgħux jitgħabbu l-għażliet tal-compute.",
+      "reason": {
+        "kiloHosted": "Id-daqsijiet tal-kontainers ospitati minn Kilo mhumiex disponibbli għar-reviżjonijiet tal-kodiċi. Agħżel id-default ta' Kilo jew allokazzjoni BYOC.",
+        "unsupportedProvider": "Dan il-fornitur tal-compute mhuwiex disponibbli għar-reviżjonijiet tal-kodiċi. Agħżel id-default ta' Kilo jew allokazzjoni BYOC appoġġjata.",
+        "disabled": "L-għażla tal-compute mhijiex attivata għal din l-organizzazzjoni.",
+        "notOffered": "Din l-allokazzjoni tal-compute m'għadhiex offruta."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Il-compute magħżul mhux disponibbli",
+      "fallbackDefaultReason": "L-allokazzjoni magħżula tal-compute mhix disponibbli.",
+      "fallbackRunsOnDefault": "Ir-reviżjonijiet tal-kodiċi jaħdmu fuq il-compute default ta' Kilo.",
+      "byocTitle": "Ir-reviżjonijiet tal-kodiċi jużaw il-compute tal-cloud tiegħek",
+      "byocDescription": "Kull reviżjoni tal-kodiċi taħdem fuq {{compute}}. Il-fornitur tal-cloud tiegħek jiffattura dak il-compute lill-kont tiegħek; il-krediti ta' Kilo ikopru biss l-użu tal-mudell.",
+      "errorTitle": "Il-prezzijiet ta' Cloud Agent mhumiex disponibbli",
+      "errorDescription": "Ir-reviżjonijiet tal-kodiċi jużaw Cloud Agents. Ma stajniex nivverifikaw il-fatturazzjoni tal-compute għal dan il-kont.",
+      "policyTitle": "Compute tar-reviżjoni tal-kodiċi",
+      "policyIncluded": "Inkluż",
+      "policyRollout": "Mingħajr ħlas (rollout)",
+      "policyUnavailable": "Mhux disponibbli għar-reviżjonijiet tal-kodiċi",
+      "paidTitle": "Ir-reviżjonijiet tal-kodiċi jużaw Cloud Agents imħallsa",
+      "paidDescription": "Kull reviżjoni tal-kodiċi tuża compute ta' Cloud Agent, riżorsa mħallsa.",
+      "paidUsage": "Użu tal-compute: {{rate}}. L-ispejjeż tal-compute jiġu ċċarġjati mill-krediti ta' Kilo tiegħek, separatament mill-użu tal-mudell.",
+      "priceUnavailable": "Il-prezz mhux disponibbli"
     }
   },
   "securityAgent": {
@@ -3349,6 +3399,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ir-riżultat imqassar."
+    },
+    "runtimeContinuation": {
+      "title": "Kontinwat awtomatikament",
+      "interrupted": "Ir-risposta ta' qabel ġiet interrotta.",
+      "restarted": "Is-server reġa' tela' waqt li l-aġent kien qed jaħdem.",
+      "output-limit": "Ir-risposta laħqet il-limitu ta' tokens tal-output."
     }
   },
   "bootstrap": {
@@ -3571,7 +3627,51 @@
     "productsUnavailablePlay": "Il-prodotti ta' Google Play mhux disponibbli",
     "purchaseDifferentAccountPlay": "Dan ix-xiri ta' Google Play mhux marbut mal-kont tiegħek ta' Kilo. Idħol fil-kont ta' Google użat għax-xiri, imbagħad erġa' ipprova.",
     "purchaseMissingPurchaseToken": "Ix-xiri ta' Google Play ma kienx jinkludi token tax-xiri.",
-    "shareReferral": "Ixxerja r-referral"
+    "shareReferral": "Ixxerja r-referral",
+    "referrals": {
+      "appliedBonusValue": "Valur tal-bonus applikat",
+      "appliedRewards": "Premji applikati",
+      "eligibilityActiveDescription": "Tista' tikkondividi issa. Il-premji miksuba jibqgħu pendenti sal-ħruġ tal-bażi personali ta' kull xahar tal-Kilo Pass li jkun eliġibbli, imbagħad l-eqdem premju pendenti jiġi applikat awtomatikament.",
+      "eligibilityActiveTitle": "Lest għall-ħruġ mensili eliġibbli li jmiss tiegħek.",
+      "eligibilityInactiveDescription": "Tista' tkompli tikkondividi. Il-premji miksuba jibqgħu pendenti sakemm jinħoloq ħruġ tal-bażi personali ta' kull xahar tal-Kilo Pass eliġibbli, imbagħad l-eqdem premju pendenti jiġi applikat awtomatikament.",
+      "eligibilityInactiveTitle": "Il-premji jibqgħu pendenti sakemm jiġi attivat il-pass ta' kull xahar tiegħek.",
+      "eligibilityLabel": "Eliġibbiltà",
+      "eligibilityNoPassDescription": "Kull premju jiġi applikat awtomatikament għall-bonus tal-kreditu mensili eliġibbli li jmiss tiegħek meta jkollok Kilo Pass mensili attiv.",
+      "eligibilityNoPassTitle": "Kwalunkwe utent ta' Kilo jista' jirreferi — premju jeħtieġ Kilo Pass attiv.",
+      "eligibilityPausedDescription": "Pjanijiet ikkanċellati jew waqfien temporanju jżommu l-premji miksuba pendenti sakemm il-pass ta' kull xahar jerġa' jibda jew jiġġedded b'ħruġ tal-bażi eliġibbli, imbagħad l-eqdem premju pendenti jiġi applikat awtomatikament.",
+      "eligibilityPausedTitle": "Il-premji jistennew il-ħruġ mensili eliġibbli li jmiss tiegħek.",
+      "eligibilityYearlyDescription": "Tista' tkompli tikkondividi u taqla' premji. Il-premji pendenti jiġu applikati awtomatikament biss għal ħruġ mensili eliġibbli futur tal-Kilo Pass.",
+      "eligibilityYearlyTitle": "Pjanijiet annwali għad ma jistgħux japplikaw premji ta' referenza.",
+      "errorTitle": "Ma setgħux jitgħabbu l-premji ta' referenza",
+      "historyLabel": "Storja tal-premji",
+      "loadingLabel": "Qed jitgħabbu l-premji ta' referenza tal-Kilo Pass",
+      "noRewardsDescription": "Aqsam il-link ta' referenza tiegħek tal-Kilo Pass biex taqla' bonus mensili futur li jibqa' pendenti sakemm jiġi applikat awtomatikament.",
+      "noRewardsTitle": "Għad m'hemm l-ebda premji ta' referenza",
+      "pendingBonusValue": "Valur tal-bonus pendenti",
+      "pendingRewards": "Premji pendenti",
+      "referrerCapReachedDescription": "{{granted}} minn {{limit}} premji ta' min jirreferi ngħataw. Tista' tkompli tikkondividi — ir-referuti eliġibbli xorta jistgħu jaqilgħu l-premju tagħhom, imma int ma taqla' l-ebda premju ieħor ta' min jirreferi.",
+      "referrerCapReachedTitle": "Intlaħaq il-limitu tal-premji ta' referenza",
+      "referrerRewardsGranted": "Premji ta' min jirreferi ngħataw",
+      "referrerRewardsGrantedValue": "{{granted}} minn {{limit}}",
+      "rewardApplied": "Applikat {{date}}",
+      "rewardEarned": "Miksub {{date}}",
+      "rewardExpires": "Jiskadi {{date}}",
+      "rewardReviewRequired": "Hija meħtieġa reviżjoni mill-appoġġ qabel ma jinbidel dan il-premju.",
+      "roleReferee": "Referenza li użajt",
+      "roleReferrer": "Referenza li qsamt",
+      "rowTitle": "Premji ta' referenza",
+      "statusApplied": "Applikat",
+      "statusCanceled": "Premju ikkanċellat",
+      "statusExpired": "Premju skadut",
+      "statusPending": "Qed jistenna l-ħruġ",
+      "statusReviewRequired": "Meħtieġa reviżjoni",
+      "statusReversed": "Irriversat",
+      "summaryLabel": "Sommarju tal-premji",
+      "tierUnknown": "Pjan Kilo Pass",
+      "title": "Referenzi tal-Kilo Pass",
+      "totalBonusValue": "Valur totali tal-bonus",
+      "totalRewards": "Premji totali"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -5317,7 +5417,8 @@
     "metadataFailureProvider": "żball tal-fornitur",
     "metadataFailureTool": "żball tal-għodda",
     "metadataStopped": "L-aħħar dawra twaqqfet",
-    "metadataFailureOther": "żball mhux speċifikat"
+    "metadataFailureOther": "żball mhux speċifikat",
+    "capped": "Qed jintwerew l-aħħar briefings."
   },
   "systemSearch": {
     "couldNotOpenResult": "Ma stajniex niftħu dan ir-riżultat tat-tfittxija"
@@ -5486,6 +5587,7 @@
     "triggers": {
       "title": "Skattaturi u webhooks",
       "subtitle": "Awtomatizza l-eżekuzzjonijiet tal-Cloud Agent minn sejħa webhook jew skeda.",
+      "capped": "Qed jintwerew l-iskattaturi l-aktar reċenti.",
       "new": "Skattatur ġdid",
       "create": "Oħloq skattatur",
       "emptyTitle": "Għadhom ma hemmx skattaturi",
@@ -5566,7 +5668,15 @@
       },
       "skipIfRunning": "Aqbeż jekk eżekuzzjoni preċedenti għadha għaddejja",
       "skipIfRunningDescriptionWebhook": "Talbiet tal-webhook jiġu kkonfermati u jinqabżu waqt li tkun għaddejja eżekuzzjoni.",
-      "skipIfRunningDescriptionScheduled": "Eżekuzzjonijiet skedati jinqabżu sakemm tintemm l-eżekuzzjoni attwali."
+      "skipIfRunningDescriptionScheduled": "Eżekuzzjonijiet skedati jinqabżu sakemm tintemm l-eżekuzzjoni attwali.",
+      "sandboxHelp": "Awtomatiku juża r-repożitorju tal-Cloud Agent tiegħek u l-valuri predefiniti tal-organizzazzjoni. L-għażla tas-sandbox tista' taffettwa l-ħlasijiet tal-Compute.",
+      "sandboxLoading": "Qed jitgħabbew l-għażliet tas-sandbox...",
+      "sandboxLoadFailed": "L-għażliet tas-sandbox ma setgħux jitgħabbew. Erġa' pprova biex tibdel is-sandbox, jew agħżel Awtomatiku.",
+      "sandboxUnavailableSaved": "Is-sandbox issalvat ma għadux offrut. Jinżamm sakemm ma tagħżilx sandbox ieħor jew Awtomatiku.",
+      "sandboxUnavailableSelected": "Is-sandbox magħżul mhux disponibbli. Agħżel sandbox ieħor jew Awtomatiku.",
+      "sandboxRetry": "Erġa' pprova l-għażliet tas-sandbox",
+      "sandboxDedicatedLegacy": "Standard Ddedikat (legacy)",
+      "sandboxUnavailableSuffix": "(mhux disponibbli)"
     }
   },
   "sessionShare": {
@@ -5695,7 +5805,28 @@
     "autoRoutingModeDescription": "Agħżel L-aħjar preċiżjoni għal kull dollaru, L-aħjar preċiżjoni, jew L-irħas, jew iret il-modalità ta' kull membru.",
     "customRoutersTitle": "Routers personalizzati",
     "customRoutersDescription": "Idderieġi t-talbiet fost grupp ta' mudelli li tagħżel, b'status tad-dħul u progress tal-benchmark.",
-    "openAutoRouting": "Iftaħ l-Instradament awtomatiku"
+    "openAutoRouting": "Iftaħ l-Instradament awtomatiku",
+    "enableNewModels": "Ippermetti l-mudelli l-ġodda b'mod awtomatiku",
+    "enableNewModelsNote": "Il-membri jistgħu jużaw mudelli ġodda hekk kif fornitur attiv joffrihom.",
+    "disableNewModelsNote": "Il-mudelli l-ġodda jibqgħu mitfija sakemm amministratur jattivahom fit-tab Mudelli. Kull mudell ġdid jiġi elenkat fir-reġistru tal-awditjar.",
+    "newModelsAutoTierRefusal": "Ibdel kwalunkwe livell Auto tal-Organizzazzjoni użat bħala rotta jew fallback qabel ma titfi l-għażla li l-mudelli l-ġodda jkunu attivi b'mod awtomatiku.",
+    "providersFilteredEmpty": "Ebda fornitur ma jaqbel ma' dawn il-filtri.",
+    "providerFiltersTitle": "Filtri tal-fornituri",
+    "providerFiltersOpen": "Filtri",
+    "providerFilterNoTraining": "Ebda taħriġ",
+    "providerFilterZdr": "Żamma tad-dejta zero (ZDR)",
+    "providerFilterReported": "Irrappurtat",
+    "providerFilterNotGuaranteed": "Mhux garantit",
+    "providerFilterLocation": "Kwartieri ġenerali",
+    "providerFilterLocationEmpty": "M'hemm l-ebda informazzjoni disponibbli dwar il-kwartieri ġenerali.",
+    "providerFilterChipNoTraining": "Ebda taħriġ: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Lokazzjoni: {{value}}",
+    "providerFilterRemove": "Neħħi {{filter}}",
+    "providerMetadataError": "Id-dettalji tal-fornitur ma setgħux jitgħabbew.",
+    "providerMetadataErrorDescription": "Erġa' pprova biex tara t-tikketti tal-politika u l-filtri tal-kwartieri ġenerali.",
+    "providerBadgeSafetyOnly": "Sikurezza biss",
+    "providerBadgeByokRequired": "BYOK meħtieġ"
   },
   "settingsSearch": {
     "placeholder": "Tfittxija tal-preferenzi",
@@ -5728,7 +5859,14 @@
     "billingDateRenewsAt": "Jiġġedded fi",
     "attentionPastDue": "Ir-rkupru tal-pagament huwa meħtieġ qabel {{date}}.",
     "attentionPendingCancellation": "L-aċċess jibqa' attiv sa {{date}}.",
-    "staleRefresh": "Ma stajtx naġġorna l-Pjanijiet ta' Kodifikazzjoni tiegħek."
+    "staleRefresh": "Ma stajtx naġġorna l-Pjanijiet ta' Kodifikazzjoni tiegħek.",
+    "cancelDialogTitle": "Tikkanċella {{plan}}?",
+    "cancelDialogMessage": "L-abbonament tiegħek {{plan}} jibqa' attiv sa {{date}}. Dakinhar, l-iffatturar jieqaf, Kilo tħassar iċ-ċavetta {{provider}} installata jekk ma tkunx bdiltiha, u tirrevoka l-kredenzjali maħruġa għal dan l-abbonament.",
+    "cancelAtPeriodEnd": "Ikkanċella fl-aħħar tal-perjodu",
+    "keepSubscription": "Żomm l-abbonament",
+    "cancelled": "L-abbonament tal-Pjan ta' Kodifikazzjoni se jiġi kkanċellat fl-aħħar tal-perjodu",
+    "detailEmptyTitle": "Abbonament ma nstabx",
+    "detailEmptyDescription": "Dan l-abbonament tal-Pjan ta' Kodifikazzjoni m'għadux disponibbli."
   },
   "ssh": {
     "title": "SSH",

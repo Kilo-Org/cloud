@@ -202,19 +202,7 @@ describe('CodeReviewAnalyticsPanel analytics enabled cache scope', () => {
     expect(mockEnabled(sevenDays)).toBe(false);
     expect(mockEnabled(sevenDaysRepository)).toBe(false);
     expect(mockEnabled(thirtyDays)).toBe(false);
-    expect(mockInvalidatedFilters).toHaveLength(1);
-
-    const filter = mockInvalidatedFilters[0];
-    expect(filter).toBeDefined();
-    expect(
-      mockMatchesFilter(
-        {
-          queryKey: mockQueryKey(sevenDays),
-          data: { settings: { enabled: false, canManage: true } },
-        },
-        filter!
-      )
-    ).toBe(true);
+    expect(mockInvalidatedFilters).toHaveLength(0);
   });
 
   it('does not update or invalidate sibling organizations or the other platform', () => {
@@ -242,26 +230,7 @@ describe('CodeReviewAnalyticsPanel analytics enabled cache scope', () => {
     expect(mockEnabled(target)).toBe(false);
     expect(mockEnabled(otherPlatform)).toBe(true);
     expect(mockEnabled(otherOrganization)).toBe(true);
-    const filter = mockInvalidatedFilters[0];
-    expect(filter).toBeDefined();
-    expect(
-      mockMatchesFilter(
-        {
-          queryKey: mockQueryKey(otherPlatform),
-          data: { settings: { enabled: true, canManage: true } },
-        },
-        filter!
-      )
-    ).toBe(false);
-    expect(
-      mockMatchesFilter(
-        {
-          queryKey: mockQueryKey(otherOrganization),
-          data: { settings: { enabled: true, canManage: true } },
-        },
-        filter!
-      )
-    ).toBe(false);
+    expect(mockInvalidatedFilters).toHaveLength(0);
   });
 
   it('derives cache scope from mutation variables instead of the rendered query filters', () => {
@@ -296,5 +265,6 @@ describe('CodeReviewAnalyticsPanel analytics enabled cache scope', () => {
     expect(mockEnabled(siblingKey)).toBe(true);
     expect(mockEnabled(otherPlatformKey)).toBe(true);
     expect(mockEnabled(mutatedKey)).toBe(false);
+    expect(mockInvalidatedFilters).toHaveLength(0);
   });
 });

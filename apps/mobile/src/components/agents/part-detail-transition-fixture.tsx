@@ -24,6 +24,8 @@ const PART = 'part-detail-transition-file';
 const MEDIA_PART = 'part-detail-transition-image';
 const EDIT_DIAGNOSTICS_PART = 'part-detail-transition-edit-diagnostics';
 const WRITE_DIAGNOSTICS_PART = 'part-detail-transition-write-diagnostics';
+const BASH_TERMINAL_PART = 'part-detail-transition-bash-terminal';
+const GENERIC_TERMINAL_PART = 'part-detail-transition-generic-terminal';
 const TOOL_DETAIL_PART = 'prt_part_detail_tool_detail';
 const TOOL_DETAIL_MESSAGE = 'msg_part_detail_tool_detail';
 const TOOL_DETAIL_MARKER = {
@@ -266,6 +268,41 @@ const writeDiagnosticsPart: ToolPart = {
   },
 };
 
+const bashTerminalPart: ToolPart = {
+  id: BASH_TERMINAL_PART,
+  sessionID: SESSION,
+  messageID: 'file-answer',
+  type: 'tool',
+  callID: 'bash-terminal-call',
+  tool: 'bash',
+  state: {
+    status: 'completed',
+    input: { command: 'npm run build' },
+    output:
+      '\u001B[32mcompiled successfully\u001B[0m\r\nDownloading 10%\rDownloading 50%\rDownloading 100%\n',
+    title: 'bash',
+    metadata: {},
+    time: { start: 0, end: 1 },
+  },
+};
+
+const genericTerminalPart: ToolPart = {
+  id: GENERIC_TERMINAL_PART,
+  sessionID: SESSION,
+  messageID: 'file-answer',
+  type: 'tool',
+  callID: 'generic-terminal-call',
+  tool: 'deploy_script',
+  state: {
+    status: 'completed',
+    input: { script: 'deploy.sh' },
+    output: '\u001B[31mdeploy: attempt 1 failed\u001B[0m\r\u001B[32mdeploy: complete\u001B[0m\n',
+    title: 'deploy_script',
+    metadata: {},
+    time: { start: 0, end: 1 },
+  },
+};
+
 function buildMessages(part: ToolPart, reply: string, messageId = 'file-answer'): StoredMessage[] {
   return [
     ...Array.from({ length: 6 }, (_, index) =>
@@ -310,6 +347,8 @@ const writeDiagnosticsMessages = buildMessages(
   writeDiagnosticsPart,
   'Created src/new-diagnostics.ts.'
 );
+const bashTerminalMessages = buildMessages(bashTerminalPart, 'Ran the build.');
+const genericTerminalMessages = buildMessages(genericTerminalPart, 'Ran deploy.sh.');
 const toolDetailMessages = buildMessages(
   toolDetailPreviewPart,
   'Read the build log.',
@@ -500,9 +539,19 @@ export function PartDetailTransitionFixture({
   }
   const isDiagnosticsRequest =
     initialPartId === EDIT_DIAGNOSTICS_PART || initialPartId === WRITE_DIAGNOSTICS_PART;
+  const isTerminalRequest =
+    initialPartId === BASH_TERMINAL_PART || initialPartId === GENERIC_TERMINAL_PART;
+  const overriddenPartId =
+    media === undefined && !running && (isDiagnosticsRequest || isTerminalRequest)
+      ? initialPartId
+      : undefined;
   const diagnosticsPartId =
-    media === undefined && !running && isDiagnosticsRequest ? initialPartId : undefined;
-  if (diagnosticsPartId === EDIT_DIAGNOSTICS_PART) {
+    isDiagnosticsRequest && media === undefined && !running ? initialPartId : undefined;
+  if (overriddenPartId === BASH_TERMINAL_PART) {
+    shownMessages = bashTerminalMessages;
+  } else if (overriddenPartId === GENERIC_TERMINAL_PART) {
+    shownMessages = genericTerminalMessages;
+  } else if (diagnosticsPartId === EDIT_DIAGNOSTICS_PART) {
     shownMessages = editDiagnosticsMessages;
   } else if (diagnosticsPartId === WRITE_DIAGNOSTICS_PART) {
     shownMessages = writeDiagnosticsMessages;
@@ -510,8 +559,8 @@ export function PartDetailTransitionFixture({
   let openedPartId = initialPartId;
   if (media !== undefined) {
     openedPartId = MEDIA_PART;
-  } else if (isDiagnosticsRequest) {
-    openedPartId = diagnosticsPartId;
+  } else if (isDiagnosticsRequest || isTerminalRequest) {
+    openedPartId = overriddenPartId;
   }
   // The media variants exist to show the sheet's attachment surface. The
   // transcript and composer behind it belong to the chat fixture and are not

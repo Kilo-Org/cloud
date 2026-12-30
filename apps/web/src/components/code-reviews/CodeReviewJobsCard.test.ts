@@ -52,11 +52,19 @@ const REVIEW: Review = {
 };
 
 const mockListState: ListState = { isLoading: false, data: undefined };
+const mockOrganizationModelsCalls: Array<{
+  organizationId?: string;
+  audience?: string;
+  enabled?: boolean;
+}> = [];
 const mockInvalidateQueries = jest.fn<(...args: unknown[]) => Promise<void>>();
 const mockQueryClient = {
   invalidateQueries: (...args: unknown[]) => mockInvalidateQueries(...args),
 };
-const mockStreamState: { onComplete?: () => void } = {};
+const mockStreamState: {
+  onComplete?: () => void;
+  props?: Record<string, unknown>;
+} = {};
 
 const mockTrpc = {
   codeReviews: {
@@ -115,18 +123,24 @@ jest.mock('next/link', () => ({
 }));
 
 jest.mock('@/components/cloud-agent/hooks/useOrganizationModels', () => ({
-  useOrganizationModels: () => ({
-    modelOptions: [{ id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', variants: [] }],
-    isLoadingModels: false,
-    defaultModel: undefined,
-  }),
+  useOrganizationModels: (organizationId?: string, audience?: string, enabled?: boolean) => {
+    mockOrganizationModelsCalls.push({ organizationId, audience, enabled });
+    return {
+      modelOptions: [{ id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', variants: [] }],
+      isLoadingModels: false,
+      isCatalogLoaded: true,
+      defaultModel: undefined,
+    };
+  },
 }));
 
 jest.mock('posthog-js/react', () => ({ useFeatureFlagEnabled: () => false }));
 jest.mock('sonner', () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 
 jest.mock('./CodeReviewStreamView', () => ({
-  CodeReviewStreamView: ({ onComplete }: { reviewId: string; onComplete: () => void }) => {
+  CodeReviewStreamView: (props: Record<string, unknown> & { onComplete: () => void }) => {
+    const { onComplete } = props;
+    mockStreamState.props = props;
     mockStreamState.onComplete = onComplete;
     return createElement('button', {
       type: 'button',
@@ -310,6 +324,7 @@ describe('CodeReviewJobsCard', () => {
     jest.useFakeTimers();
     jest.clearAllMocks();
     mockStreamState.onComplete = undefined;
+    mockOrganizationModelsCalls.length = 0;
     dom = installDom();
     ({ createRoot } = await import('react-dom/client'));
     ({ CodeReviewJobsCard: Component } = await import('./CodeReviewJobsCard'));
@@ -485,6 +500,27 @@ describe('CodeReviewJobsCard', () => {
     }
   );
 
+  it('gates the shared-services model catalog on the manual-review dialog', async () => {
+    await render('github', emptyState, 'org-1');
+    expect(mockOrganizationModelsCalls.at(-1)).toEqual({
+      organizationId: 'org-1',
+      audience: 'shared_services',
+      enabled: false,
+    });
+
+    const newJobButton = findButton(dom.container, 'New job');
+    if (!newJobButton) throw new Error('New job button missing');
+    await act(async () => {
+      newJobButton.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+    });
+    await flush();
+    expect(mockOrganizationModelsCalls.at(-1)).toEqual({
+      organizationId: 'org-1',
+      audience: 'shared_services',
+      enabled: true,
+    });
+  });
+
   it('invalidates the personal list query on stream completion without reloading the page', async () => {
     const reload = jest.fn();
     Object.defineProperty(dom.window.location, 'reload', {
@@ -600,5 +636,41 @@ describe('CodeReviewJobsCard', () => {
     await flush();
 
     expect(mockStreamState.onComplete).toBe(firstOnComplete);
+  });
+
+  it('passes review metadata hints to the expanded stream view', async () => {
+    await render(
+      'github',
+      {
+        isLoading: false,
+        data: {
+          success: true,
+          reviews: [
+            {
+              ...REVIEW,
+              platform: 'github',
+              status: 'running',
+              agent_version: 'v2',
+              owned_by_organization_id: 'org-1',
+            } as Review & { agent_version: string; owned_by_organization_id: string },
+          ],
+          total: 1,
+          hasMore: false,
+        },
+      },
+      'org-1'
+    );
+    const viewProgress = findButton(dom.container, 'View Progress');
+    await act(async () => {
+      viewProgress?.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+    });
+    await flush();
+    expect(mockStreamState.props).toMatchObject({
+      reviewId: REVIEW.id,
+      reviewStatusHint: 'running',
+      agentVersionHint: 'v2',
+      organizationIdHint: 'org-1',
+      isOrganizationReviewHint: true,
+    });
   });
 });

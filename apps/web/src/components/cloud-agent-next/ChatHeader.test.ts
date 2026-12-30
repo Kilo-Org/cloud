@@ -21,10 +21,18 @@ type SessionChargesRefetchInterval = (query: {
   state: { data?: SessionComputeCharges; error?: { data: { code: string } } };
 }) => number | false;
 
-let mockSessionChargesOptions: { refetchInterval?: SessionChargesRefetchInterval } | undefined;
+type SessionChargesEnabled = (query: { state: { error?: { data: { code: string } } } }) => boolean;
+
+let mockSessionChargesOptions:
+  | { refetchInterval?: SessionChargesRefetchInterval; enabled?: SessionChargesEnabled }
+  | undefined;
 
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: (options: { queryKey: string[]; refetchInterval?: SessionChargesRefetchInterval }) => {
+  useQuery: (options: {
+    queryKey: string[];
+    refetchInterval?: SessionChargesRefetchInterval;
+    enabled?: SessionChargesEnabled;
+  }) => {
     if (options.queryKey[0] === 'compute-session-charges') {
       mockSessionChargesOptions = options;
       return { ...mockCompute, refetch: jest.fn() };
@@ -68,6 +76,7 @@ jest.mock('@/components/ui/dialog', () => {
 });
 
 import { SessionInfoDialog } from './SessionInfoDialog';
+import { SessionDollarVisibilityProvider } from './session-dollar-visibility';
 
 Object.assign(globalThis, { React });
 
@@ -337,7 +346,7 @@ describe('SessionInfoDialog compute charge polling', () => {
           },
         },
       })
-    ).toBe(15_000);
+    ).toBe(60_000);
 
     expect(
       refetchInterval?.({
@@ -348,13 +357,13 @@ describe('SessionInfoDialog compute charge polling', () => {
           },
         },
       })
-    ).toBe(15_000);
+    ).toBe(60_000);
   });
 
   it('keeps polling an active session before the first compute run is recorded', () => {
     const refetchInterval = renderSessionInfoQuery({ sessionActive: true });
-    expect(refetchInterval?.({ state: {} })).toBe(15_000);
-    expect(refetchInterval?.({ state: { data: terminalCharges } })).toBe(15_000);
+    expect(refetchInterval?.({ state: {} })).toBe(60_000);
+    expect(refetchInterval?.({ state: { data: terminalCharges } })).toBe(60_000);
   });
 
   it('stops polling when loaded data is absent and the session is not active', () => {
@@ -844,5 +853,81 @@ describe('SessionInfoDialog model usage', () => {
     );
     expect(markup).toMatch(/Selected model<\/dt>/);
     expect(markup).not.toMatch(/>Model<\/dt>/);
+  });
+});
+
+describe('SessionInfoDialog hidden session dollars', () => {
+  afterEach(() => {
+    mockCompute = { isError: false };
+    mockSessionChargesOptions = undefined;
+  });
+
+  function renderHidden(options: {
+    sessionCostBreakdown?: SessionCostBreakdown;
+    sessionTokenUsage?: SessionTokenUsage;
+    sessionModelUsage?: SessionModelUsage[];
+    hasIncompleteHistory?: boolean;
+    computeBillingEnabled?: boolean;
+  }): string {
+    return renderToStaticMarkup(
+      React.createElement(SessionDollarVisibilityProvider, {
+        hideDollarValues: true,
+        children: React.createElement(SessionInfoDialog, {
+          open: true,
+          onOpenChange: jest.fn(),
+          sessionId: 'agent_session',
+          computeBillingEnabled: options.computeBillingEnabled ?? true,
+          model: 'anthropic/claude-sonnet-4',
+          sessionCostBreakdown: options.sessionCostBreakdown,
+          sessionTokenUsage: options.sessionTokenUsage,
+          sessionModelUsage: options.sessionModelUsage,
+          hasIncompleteHistory: options.hasIncompleteHistory,
+        }),
+      })
+    );
+  }
+
+  it('hides recorded and compute costs while keeping token usage visible', () => {
+    mockCompute = { data: workspaceCompute, isError: false };
+    const markup = renderHidden({
+      sessionCostBreakdown: {
+        totalCostUsd: 1.25,
+        rootCostUsd: 1.25,
+        subagentCostUsd: 0,
+        olderActivityCostUsd: 0.1,
+      },
+      sessionTokenUsage: tokenUsage,
+      sessionModelUsage: modelUsage,
+      hasIncompleteHistory: true,
+    });
+
+    expect(markup).not.toMatch(/\$\d/);
+    expect(markup).not.toContain('Model cost');
+    expect(markup).not.toContain('Total cost');
+    expect(markup).not.toContain('Root session');
+    expect(markup).not.toContain('Older activity');
+    expect(markup).not.toContain('Compute cost');
+    expect(markup).not.toContain('Compute charges');
+    expect(markup).not.toContain('Recorded costs');
+    expect(markup).not.toContain('Recorded cost');
+    expect(markup).not.toContain('costs are not attributed');
+    expect(markup).toContain('Model token usage.');
+    expect(markup).toContain('Main agent tokens');
+    expect(markup).toContain('1,234,567');
+    expect(markup).toContain('By model');
+    expect(markup).toContain('claude-sonnet-4');
+    expect(markup).toContain('1,234');
+    expect(markup).toContain(
+      'Token counts cover loaded activity only and may not cover the full session.'
+    );
+    expect(markup).not.toContain('Recorded cost can include');
+  });
+
+  it('disables compute charge loading and polling while hidden', () => {
+    renderHidden({ computeBillingEnabled: true });
+    expect(mockSessionChargesOptions?.enabled?.({ state: {} })).toBe(false);
+    expect(
+      mockSessionChargesOptions?.refetchInterval?.({ state: { data: workspaceCompute } })
+    ).toBe(false);
   });
 });

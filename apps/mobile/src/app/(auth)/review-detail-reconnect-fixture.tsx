@@ -7,7 +7,7 @@ import { DetailScreenScrollView } from '@/components/detail-screen';
 import { StateAction } from '@/components/empty-state';
 import { ScreenHeader } from '@/components/screen-header';
 import { Card } from '@/components/ui/card';
-import { ExternalLink } from '@/components/ui/icons';
+import { Settings } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 
@@ -51,7 +51,7 @@ export default function ReviewDetailReconnectFixtureRoute() {
             <View className="self-start">
               <StateAction
                 label={t('prReview.connect.reconnectTitleGitLab')}
-                icon={ExternalLink}
+                icon={Settings}
                 emphasis="quiet"
                 onPress={() => undefined}
               />

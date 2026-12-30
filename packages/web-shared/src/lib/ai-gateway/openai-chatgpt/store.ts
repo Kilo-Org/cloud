@@ -409,15 +409,25 @@ export type OpenAiChatGptStoredConnectionInvalid = { kind: 'invalid' };
  * must then fail the request rather than serve it on another billing path. An enabled row without a
  * usable payload is `invalid`, so routing never mistakes it for no connection.
  */
-export async function readOpenAiChatGptStoredConnection(
-  owner: OpenAiChatGptOwner
-): Promise<
+export type OpenAiChatGptStoredConnectionRead =
   | OpenAiChatGptStoredConnection
   | OpenAiChatGptStoredConnectionUnreadable
   | OpenAiChatGptStoredConnectionDisabled
   | OpenAiChatGptStoredConnectionInvalid
-  | null
-> {
+  | null;
+
+/**
+ * A lazily invoked loader of an owner's stored ChatGPT connection, returning
+ * the shape `readOpenAiChatGptStoredConnection` produces so routing and BYOK
+ * checks can share one read (and KMS decrypt) per request.
+ */
+export type OpenAiChatGptStoredConnectionLoader = (
+  owner: OpenAiChatGptOwner
+) => Promise<OpenAiChatGptStoredConnectionRead>;
+
+export async function readOpenAiChatGptStoredConnection(
+  owner: OpenAiChatGptOwner
+): Promise<OpenAiChatGptStoredConnectionRead> {
   const row = await readOpenAiChatGptConnectionRow(readDb, owner);
   if (!row) return null;
   if (!row.is_enabled) return { kind: 'disabled' };

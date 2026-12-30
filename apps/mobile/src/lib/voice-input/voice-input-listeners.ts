@@ -1,5 +1,4 @@
 import {
-  appendVoiceTranscript,
   applyVoiceRecognitionResult,
   classifyVoiceInputError,
   type VoiceInputFeedback,
@@ -8,8 +7,8 @@ import {
 import { type VoiceInputNative, type VoiceInputNativeEvent } from './voice-input-controller';
 
 export type VoiceInputSession = {
-  baseDraft: string;
-  onDraftChange: (nextDraft: string) => void;
+  /** Emits the cumulative session transcript for each non-empty result. */
+  onDraftChange: (transcript: string) => void;
   onFeedback: (feedback: VoiceInputFeedback) => void;
   owner: string;
   /**
@@ -153,8 +152,7 @@ export function installVoiceInputListeners(
       isFinal: event.isFinal,
       transcript,
     });
-    const nextDraft = appendVoiceTranscript(current.baseDraft, current.transcriptState.transcript);
-    current.onDraftChange(nextDraft);
+    current.onDraftChange(current.transcriptState.transcript);
     if (event.isFinal) {
       current.progressAt = Date.now();
     }

@@ -25,7 +25,7 @@ describe('createVoiceInputController - events and serialization', () => {
       expect(controller.getSnapshot().status).toBe('listening');
     });
 
-    it('accumulates result transcripts and emits the appended base draft', async () => {
+    it('emits the cumulative transcript for each result without merging the base draft', async () => {
       const { harness, controller } = build();
       const drafts: string[] = [];
       const started = await controller.start(
@@ -40,11 +40,30 @@ describe('createVoiceInputController - events and serialization', () => {
       harness.emit('start', null);
 
       harness.emitResult('hel', false);
-      expect(drafts.at(-1)).toBe('hi hel');
+      expect(drafts.at(-1)).toBe('hel');
       harness.emitResult('hello', true);
-      expect(drafts.at(-1)).toBe('hi hello');
+      expect(drafts.at(-1)).toBe('hello');
       harness.emitResult('there', false);
-      expect(drafts.at(-1)).toBe('hi hello there');
+      expect(drafts.at(-1)).toBe('hello there');
+    });
+
+    it('joins final segments with spaces and places the live interim last', async () => {
+      const { harness, controller } = build();
+      const drafts: string[] = [];
+      await controller.start(
+        makeStartOptions({
+          onDraftChange: (d): void => {
+            drafts.push(d);
+          },
+        })
+      );
+      harness.emit('start', null);
+
+      harness.emitResult('first', true);
+      harness.emitResult('second', true);
+      harness.emitResult('interim', false);
+
+      expect(drafts).toEqual(['first', 'first second', 'first second interim']);
     });
 
     it('ignores empty results and empty transcripts', async () => {

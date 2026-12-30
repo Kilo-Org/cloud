@@ -315,6 +315,7 @@ vi.mock('@/lib/voice-input/use-voice-input', () => ({
 
 vi.mock('@/lib/voice-input/voice-input-draft', () => ({
   applyVoiceDraftToInput: vi.fn(),
+  prepareVoiceInsertion: vi.fn(),
 }));
 
 type ComposerProps = Parameters<typeof ChatComposer>[0];

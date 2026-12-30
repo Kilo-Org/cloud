@@ -1,4 +1,4 @@
-import { isVoiceTranscriptWhitespace, voiceTranscriptSeparator } from './voice-input-state';
+import { isVoiceTranscriptWhitespace } from './voice-input-state';
 
 export type VoiceInputSelection = { start: number; end: number };
 
@@ -42,63 +42,46 @@ export function applyVoiceDraftToInput({
   onChangeText(next);
 }
 
-/**
- * Recovers the speech text the controller merged into `mergedDraft`. The
- * listeners build the merged draft with `appendVoiceTranscript(baseDraft,
- * transcript)`, which appends the transcript (leading whitespace trimmed) and
- * inserts exactly one space when `baseDraft` does not already end in
- * whitespace. This is the inverse of that join: it returns the trimmed
- * transcript, or `''` when the merge could not be explained (the base draft
- * changed under the caller).
- */
-export function resolveVoiceTranscriptDelta(baseDraft: string, mergedDraft: string): string {
-  if (baseDraft.length === 0) {
-    return mergedDraft.trimStart();
-  }
-  if (!mergedDraft.startsWith(baseDraft)) {
-    return '';
-  }
-  const remainder = mergedDraft.slice(baseDraft.length);
-  const separator = voiceTranscriptSeparator(baseDraft);
-  if (separator.length === 0) {
-    return remainder;
-  }
-  return remainder.startsWith(separator) ? remainder.slice(separator.length) : remainder;
-}
-
 function clampSelection(value: number, max: number): number {
   return Number.isFinite(value) ? Math.min(Math.max(Math.floor(value), 0), max) : max;
 }
 
-/** Inputs for `resolveVoiceInsertion`. */
-export type ResolveVoiceInsertionOptions = {
+/** Inputs for `prepareVoiceInsertion`. */
+export type PrepareVoiceInsertionOptions = {
   baseDraft: string;
   baseSelection: VoiceInputSelection | null;
-  transcript: string;
   maxLength?: number;
 };
 
-export type ResolvedVoiceInsertion = {
-  draft: string;
-  selection: VoiceInputSelection;
+/**
+ * The session-fixed pieces of a voice insertion: the base draft split around
+ * the captured selection, the separator characters needed at each cut, and
+ * the remaining transcript capacity. Preparing this once per voice session
+ * lets every interim and final update reuse the cuts instead of re-slicing the
+ * draft and recomputing separators and capacity.
+ */
+export type PreparedVoiceInsertion = {
+  prefix: string;
+  suffix: string;
+  leading: string;
+  trailing: string;
+  room: number;
 };
 
 /**
- * Splices `transcript` into `baseDraft` at the selection captured when the
- * voice session started. The selected range is replaced (an empty selection
- * inserts at the caret) and a single space is added on each side where the
- * transcript would otherwise touch a non-whitespace character, mirroring how
- * the default full-replace path joins speech. The draft never exceeds
- * `maxLength` (the transcript is truncated, never the surrounding text), and
- * the returned caret sits just after the inserted text. A null selection
- * inserts at the draft's end.
+ * Computes the insertion cuts, separators, and transcript room for a voice
+ * session's base draft and captured selection. The selected range is replaced
+ * (an empty selection inserts at the caret), and a single space is added on
+ * each side where the transcript would otherwise touch a non-whitespace
+ * character. The transcript never grows the draft past `maxLength`; the
+ * surrounding text is never truncated. A null selection inserts at the
+ * draft's end.
  */
-export function resolveVoiceInsertion({
+export function prepareVoiceInsertion({
   baseDraft,
   baseSelection,
-  transcript,
   maxLength,
-}: ResolveVoiceInsertionOptions): ResolvedVoiceInsertion {
+}: PrepareVoiceInsertionOptions): PreparedVoiceInsertion {
   const fallback = { start: baseDraft.length, end: baseDraft.length };
   const reported = baseSelection ?? fallback;
   const start = clampSelection(reported.start, baseDraft.length);
@@ -116,6 +99,24 @@ export function resolveVoiceInsertion({
       : Math.max(0, Math.floor(maxLength) - prefix.length - suffix.length);
   const room =
     capacity === Number.POSITIVE_INFINITY ? capacity : Math.max(0, capacity - separators);
+  return { prefix, suffix, leading, trailing, room };
+}
+
+export type ResolvedVoiceInsertion = {
+  draft: string;
+  selection: VoiceInputSelection;
+};
+
+/**
+ * Splices `transcript` into a prepared insertion without re-slicing the base
+ * draft. The returned caret sits just after the inserted text; an empty
+ * insert never pads the draft with orphan separators.
+ */
+export function resolvePreparedVoiceInsertion(
+  prepared: PreparedVoiceInsertion,
+  transcript: string
+): ResolvedVoiceInsertion {
+  const { prefix, suffix, leading, trailing, room } = prepared;
   const inserted = room > 0 ? transcript.slice(0, room) : '';
   // An empty insert never pads the draft with orphan separators.
   const attachedLeading = inserted.length > 0 ? leading : '';
@@ -127,19 +128,34 @@ export function resolveVoiceInsertion({
   };
 }
 
-export type ApplyVoiceDraftAtSelectionOptions = {
-  /** Draft captured when the voice session started (the controller's base). */
+/** Inputs for `resolveVoiceInsertion`. */
+export type ResolveVoiceInsertionOptions = {
   baseDraft: string;
-  /** Caret (or replaced range) captured when the voice session started. */
   baseSelection: VoiceInputSelection | null;
+  transcript: string;
+  maxLength?: number;
+};
+
+/**
+ * One-shot form of `prepareVoiceInsertion` + `resolvePreparedVoiceInsertion`
+ * for callers that splice a single transcript.
+ */
+export function resolveVoiceInsertion(
+  options: ResolveVoiceInsertionOptions
+): ResolvedVoiceInsertion {
+  return resolvePreparedVoiceInsertion(prepareVoiceInsertion(options), options.transcript);
+}
+
+export type ApplyVoiceDraftAtSelectionOptions = {
+  /** Session-fixed insertion cuts prepared when the voice session started. */
+  preparedInsertion: PreparedVoiceInsertion;
   /** The live text currently in the input. */
   currentDraft: string;
-  /** The last draft this helper produced; `baseDraft` on the first result. */
+  /** The last draft this helper produced; the base draft on the first result. */
   expectedDraft: string;
-  /** Full merged draft the controller produced for this result. */
-  mergedDraft: string;
+  /** Cumulative transcript carried by this recognition result. */
+  transcript: string;
   input: VoiceInputTextInput | null;
-  maxLength?: number;
   onChangeText: (draft: string) => void;
 };
 
@@ -156,20 +172,17 @@ export type ApplyVoiceDraftAtSelectionResult =
  * and keep the user's text.
  */
 export function applyVoiceDraftAtSelection({
-  baseDraft,
-  baseSelection,
+  preparedInsertion,
   currentDraft,
   expectedDraft,
-  mergedDraft,
+  transcript,
   input,
-  maxLength,
   onChangeText,
 }: ApplyVoiceDraftAtSelectionOptions): ApplyVoiceDraftAtSelectionResult {
   if (currentDraft !== expectedDraft) {
     return { kind: 'aborted' };
   }
-  const transcript = resolveVoiceTranscriptDelta(baseDraft, mergedDraft);
-  const next = resolveVoiceInsertion({ baseDraft, baseSelection, transcript, maxLength });
+  const next = resolvePreparedVoiceInsertion(preparedInsertion, transcript);
   input?.setNativeProps({ text: next.draft, selection: next.selection });
   onChangeText(next.draft);
   return { kind: 'inserted', draft: next.draft, selection: next.selection };

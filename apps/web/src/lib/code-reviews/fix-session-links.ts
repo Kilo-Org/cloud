@@ -2,6 +2,7 @@ export const REVIEW_FIX_SESSION_ERROR_CODES = {
   invalidReviewId: 'invalid_review_id',
   invalidOrigin: 'invalid_origin',
   rateLimited: 'rate_limited',
+  approvalRequired: 'approval_required',
   reviewNotFound: 'review_not_found',
   accessDenied: 'access_denied',
   unsupportedPlatform: 'unsupported_platform',
@@ -13,7 +14,7 @@ export type ReviewFixSessionErrorCode =
 
 export type ReviewFixConfirmationErrorCode = Extract<
   ReviewFixSessionErrorCode,
-  'rate_limited' | 'invalid_origin'
+  'rate_limited' | 'invalid_origin' | 'approval_required'
 >;
 
 export function getReviewFixSessionPath(reviewId: string): string {

@@ -22,6 +22,9 @@ describe('review fix session links', () => {
     expect(getReviewFixConfirmationErrorPath(REVIEW_ID, 'invalid_origin')).toBe(
       `/cloud-agent-fork/review/${REVIEW_ID}/confirm?error=invalid_origin`
     );
+    expect(getReviewFixConfirmationErrorPath(REVIEW_ID, 'approval_required')).toBe(
+      `/cloud-agent-fork/review/${REVIEW_ID}/confirm?error=approval_required`
+    );
   });
 
   it('builds absolute prompt links from the session path', () => {
@@ -34,6 +37,7 @@ describe('review fix session links', () => {
     'invalid_review_id',
     'invalid_origin',
     'rate_limited',
+    'approval_required',
     'review_not_found',
     'access_denied',
     'unsupported_platform',
@@ -47,6 +51,7 @@ describe('review fix session links', () => {
       invalidReviewId: 'invalid_review_id',
       invalidOrigin: 'invalid_origin',
       rateLimited: 'rate_limited',
+      approvalRequired: 'approval_required',
       reviewNotFound: 'review_not_found',
       accessDenied: 'access_denied',
       unsupportedPlatform: 'unsupported_platform',

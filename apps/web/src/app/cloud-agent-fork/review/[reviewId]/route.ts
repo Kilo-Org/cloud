@@ -27,7 +27,12 @@ import {
 } from '@/lib/code-reviews/core/constants';
 import { isSessionStartRateLimited } from '@/lib/code-reviews/core/session-start-rate-limit';
 import { launchOwnerScopedSession } from '@/lib/code-reviews/core/session-launch';
-import { selectFixReviewCommentsForReview } from '@/lib/code-reviews/fix-review/select-comments';
+import {
+  FIX_REVIEW_MAX_COMMENTS,
+  filterApprovedFixReviewComments,
+  parseApprovedFixReviewCommentTokens,
+  selectFixReviewCommentsForReview,
+} from '@/lib/code-reviews/fix-review/select-comments';
 import { resolveBotModelSlug } from '@/lib/bot/model';
 import { getIntegrationForFixSession } from '@/lib/integrations/db/platform-integrations';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
@@ -63,6 +68,26 @@ function relativeRedirect(pathWithQuery: string, status: 302 | 303 = 302) {
 
 function redirectToError(error: ReviewFixSessionErrorCode) {
   return relativeRedirect(getReviewFixErrorRedirectPath(error));
+}
+
+function isFormContentType(contentType: string | null): boolean {
+  if (!contentType) return false;
+  const mediaType = contentType.split(';', 1)[0]?.trim().toLowerCase();
+  return mediaType === 'application/x-www-form-urlencoded' || mediaType === 'multipart/form-data';
+}
+
+async function readApprovedCommentTokens(request: NextRequest): Promise<ReadonlySet<string>> {
+  if (!isFormContentType(request.headers.get('content-type'))) return new Set<string>();
+  try {
+    const form = await request.formData();
+    const values: string[] = [];
+    for (const value of form.getAll('approvedComment').slice(0, FIX_REVIEW_MAX_COMMENTS)) {
+      if (typeof value === 'string') values.push(value);
+    }
+    return parseApprovedFixReviewCommentTokens(values);
+  } catch {
+    return new Set<string>();
+  }
 }
 
 export async function GET(_request: NextRequest, context: RouteContext) {
@@ -192,16 +217,29 @@ export async function POST(request: NextRequest, context: RouteContext) {
       );
     }
 
+    const approvedCommentTokens = await readApprovedCommentTokens(request);
     const selection = await selectFixReviewCommentsForReview({
       repositoryFullName: review.repo_full_name,
       pullNumber: review.pr_number,
       prAuthor: review.pr_author,
       initiatorKiloUserId: ctx.user.id,
       integration,
+      approvedCommentTokens,
     });
+    const comments = filterApprovedFixReviewComments(selection.comments, approvedCommentTokens);
+    const droppedByFilter = selection.comments.length - comments.length;
+    const unapprovedBotCount = selection.unapprovedBotCount + droppedByFilter;
+    if (unapprovedBotCount > 0 && comments.length === 0) {
+      return relativeRedirect(
+        getReviewFixConfirmationErrorPath(reviewId, FIX_SESSION_ERROR.approvalRequired),
+        303
+      );
+    }
 
+    const trimmedHeadRef = review.head_ref.trim();
     const sessionInput = {
       ...(integration ? { githubIntegrationId: integration.id } : {}),
+      ...(trimmedHeadRef ? { upstreamBranch: trimmedHeadRef } : {}),
       githubRepo: review.repo_full_name,
       prompt: buildFixReviewPrompt({
         prUrl: review.pr_url,
@@ -209,8 +247,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
         pullNumber: review.pr_number,
         headRef: review.head_ref,
         headSha: review.head_sha,
-        comments: selection.comments,
-        omittedCommentCount: selection.omittedCount,
+        comments,
+        omittedCommentCount: selection.omittedCount + droppedByFilter,
         nonce: randomUUID(),
       }),
       mode: DEFAULT_CODE_REVIEW_MODE,

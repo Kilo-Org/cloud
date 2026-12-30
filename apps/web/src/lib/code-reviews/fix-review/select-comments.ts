@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { createHash } from 'node:crypto';
 import type { Octokit } from '@octokit/rest';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
@@ -28,7 +29,9 @@ import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
  * The agent that runs the fix session can commit and push, so the set of review
  * comments it may act on is decided here, before its prompt is built: only
  * comments from the account that started the run, from accounts with write
- * access to the repository, or from Kilo's own review bot survive. Comments in
+ * access to the repository, or from Kilo's own review bot survive. Automated
+ * comments from Kilo's review bot also require per-comment approval bound to
+ * the exact comment text the confirmation page shows. Comments in
  * a resolved thread, or already answered by the PR author, are dropped as no
  * longer actionable.
  */
@@ -67,6 +70,59 @@ export type FixReviewComment = {
   line: number | null;
   body: string;
 };
+
+const APPROVAL_TOKEN_PATTERN = /^\d+:[a-f0-9]{64}$/;
+
+/** The exact comment body rendered on the confirmation page and sent to the prompt. */
+export function truncateFixReviewCommentBody(body: string): string {
+  return body.length > FIX_REVIEW_COMMENT_BODY_MAX_LENGTH
+    ? `${body.slice(0, FIX_REVIEW_COMMENT_BODY_MAX_LENGTH)}\n[comment truncated]`
+    : body;
+}
+
+/** Whether the comment was written by Kilo's automated review bot. */
+export function isKiloBotReviewComment(
+  comment: Pick<FixReviewComment, 'authorType' | 'authorId'>
+): boolean {
+  return isKiloReviewBotAuthor({
+    type: comment.authorType,
+    id: comment.authorId,
+  });
+}
+
+/** Content-bound approval token: comment id plus SHA-256 of the rendered body. */
+export function computeFixReviewCommentApprovalToken(
+  comment: Pick<FixReviewComment, 'id' | 'body'>
+): string {
+  const digest = createHash('sha256')
+    .update(truncateFixReviewCommentBody(comment.body))
+    .digest('hex');
+  return `${comment.id}:${digest}`;
+}
+
+/** Keeps only well-formed approval tokens, capped to the prompt comment limit. */
+export function parseApprovedFixReviewCommentTokens(
+  values: readonly string[]
+): ReadonlySet<string> {
+  const tokens = new Set<string>();
+  for (const value of values.slice(0, FIX_REVIEW_MAX_COMMENTS)) {
+    const trimmed = value.trim();
+    if (APPROVAL_TOKEN_PATTERN.test(trimmed)) tokens.add(trimmed);
+  }
+  return tokens;
+}
+
+/** Drops automated Kilo review-bot comments without a matching approval token. */
+export function filterApprovedFixReviewComments(
+  comments: readonly FixReviewComment[],
+  approvedCommentTokens: ReadonlySet<string>
+): FixReviewComment[] {
+  return comments.filter(
+    comment =>
+      !isKiloBotReviewComment(comment) ||
+      approvedCommentTokens.has(computeFixReviewCommentApprovalToken(comment))
+  );
+}
 
 const ThreadCommentSchema = z.object({
   databaseId: z.number().nullable(),
@@ -422,7 +478,8 @@ function isInitiatorAuthor(
 
 /**
  * A comment needs no repository permission lookup when Kilo's review bot or the
- * account that started the run wrote it.
+ * account that started the run wrote it. Kilo bot comments are still subject to
+ * explicit per-comment approval before they enter a run.
  */
 function needsPermissionLookup(
   comment: FixReviewComment,
@@ -465,7 +522,10 @@ export async function selectFixReviewComments(input: {
   initiator: FixReviewInitiatorIdentity | null;
   settledCommentIds: ReadonlySet<number>;
   lookupPermission: (login: string) => Promise<CollaboratorPermission | null>;
+  approvedCommentTokens?: ReadonlySet<string>;
+  includeUnapprovedBotComments?: boolean;
 }): Promise<FixReviewComment[]> {
+  const approvedCommentTokens = input.approvedCommentTokens ?? new Set<string>();
   // Only top-level comments can ask for a change. Replies carry the discussion
   // around one, including the replies the fix session writes itself.
   const candidates = input.comments.filter(
@@ -493,16 +553,20 @@ export async function selectFixReviewComments(input: {
 
   return candidates
     .filter(comment => {
+      if (
+        isKiloBotReviewComment(comment) &&
+        !input.includeUnapprovedBotComments &&
+        !approvedCommentTokens.has(computeFixReviewCommentApprovalToken(comment))
+      ) {
+        return false;
+      }
       if (!needsPermissionLookup(comment, input.initiator)) return true;
       const permission = permissionByKey.get(loginKey(comment.authorLogin));
       return permission === 'admin' || permission === 'write';
     })
     .map(comment => ({
       ...comment,
-      body:
-        comment.body.length > FIX_REVIEW_COMMENT_BODY_MAX_LENGTH
-          ? `${comment.body.slice(0, FIX_REVIEW_COMMENT_BODY_MAX_LENGTH)}\n[comment truncated]`
-          : comment.body,
+      body: truncateFixReviewCommentBody(comment.body),
     }));
 }
 
@@ -637,6 +701,8 @@ export type FixReviewSelection = {
    * those beyond the prompt budget, reported to the user.
    */
   omittedCount: number;
+  /** Automated Kilo review-bot comments awaiting explicit per-comment approval. */
+  unapprovedBotCount: number;
 };
 
 /**
@@ -658,9 +724,14 @@ export async function selectFixReviewCommentsForReview(input: {
     PlatformIntegration,
     'id' | 'platform_installation_id' | 'github_app_type'
   > | null;
+  /** Approval tokens parsed from the submitted confirmation form. */
+  approvedCommentTokens?: ReadonlySet<string>;
+  /** Include automated bot comments without approval for confirmation-page preview. */
+  includeUnapprovedBotComments?: boolean;
   deps?: Partial<FixReviewSelectionDeps>;
 }): Promise<FixReviewSelection> {
   const deps: FixReviewSelectionDeps = { ...defaultDeps, ...input.deps };
+  const approvedCommentTokens = input.approvedCommentTokens ?? new Set<string>();
   let credentialSource: FixReviewCredentialSource = 'unresolved';
   let userCredential: GitHubUserAccessTokenConnected | undefined;
 
@@ -683,9 +754,22 @@ export async function selectFixReviewCommentsForReview(input: {
       initiator,
       settledCommentIds,
       lookupPermission: login => client.lookupPermission(login),
+      approvedCommentTokens,
+      includeUnapprovedBotComments: input.includeUnapprovedBotComments,
     });
 
-    return selectWithinPromptBudget(selected, listing.unreadCount);
+    const unapprovedBotCount =
+      input.includeUnapprovedBotComments === true
+        ? 0
+        : listing.comments.filter(
+            entry =>
+              entry.inReplyToId === null &&
+              !settledCommentIds.has(entry.id) &&
+              isKiloBotReviewComment(entry) &&
+              !approvedCommentTokens.has(computeFixReviewCommentApprovalToken(entry))
+          ).length;
+
+    return { ...selectWithinPromptBudget(selected, listing.unreadCount), unapprovedBotCount };
   } catch (error) {
     // A module-owned rejection keeps its own message and its own type.
     if (error instanceof FixReviewCredentialUnavailableError) throw error;
@@ -721,7 +805,7 @@ export async function selectFixReviewCommentsForReview(input: {
 function selectWithinPromptBudget(
   selected: readonly FixReviewComment[],
   unreadCount: number
-): FixReviewSelection {
+): Omit<FixReviewSelection, 'unapprovedBotCount'> {
   const kept: FixReviewComment[] = [];
   let budget = FIX_REVIEW_TOTAL_BODY_MAX_LENGTH;
   for (

@@ -14,8 +14,11 @@ import {
   FIX_REVIEW_MAX_COMMENTS,
   FIX_REVIEW_PERMISSION_LOOKUP_CONCURRENCY,
   FIX_REVIEW_TOTAL_BODY_MAX_LENGTH,
+  computeFixReviewCommentApprovalToken,
   createFixReviewCommentClient,
+  filterApprovedFixReviewComments,
   getFixReviewInitiatorIdentity,
+  parseApprovedFixReviewCommentTokens,
   selectFixReviewComments,
   selectFixReviewCommentsForReview,
   type FixReviewComment,
@@ -85,33 +88,83 @@ describe('selectFixReviewComments', () => {
     expect(lookupPermission).not.toHaveBeenCalled();
   });
 
-  it('keeps Kilo review-bot comments by exact bot identity', async () => {
+  it('excludes Kilo review-bot comments by default and keeps them for preview', async () => {
     const lookupPermission = jest.fn(permissionTable({}));
+    const comments = [
+      comment({
+        id: 11,
+        authorLogin: 'kiloconnect[bot]',
+        authorType: 'Bot',
+        authorId: 240665456,
+      }),
+      comment({
+        id: 12,
+        authorLogin: 'kiloconnect-lite[bot]',
+        authorType: 'Bot',
+        authorId: 257753004,
+      }),
+      comment({ id: 13, authorLogin: 'some-app[bot]', authorType: 'Bot', authorId: 2 }),
+      // Another app that took over a Kilo login has a different immutable user id.
+      comment({ id: 14, authorLogin: 'kilo-code-bot[bot]', authorType: 'Bot', authorId: 1 }),
+    ];
 
     const selected = await selectFixReviewComments({
-      comments: [
-        comment({
-          id: 11,
-          authorLogin: 'kiloconnect[bot]',
-          authorType: 'Bot',
-          authorId: 240665456,
-        }),
-        comment({
-          id: 12,
-          authorLogin: 'kiloconnect-lite[bot]',
-          authorType: 'Bot',
-          authorId: 257753004,
-        }),
-        comment({ id: 13, authorLogin: 'some-app[bot]', authorType: 'Bot', authorId: 2 }),
-        // Another app that took over a Kilo login has a different immutable user id.
-        comment({ id: 14, authorLogin: 'kilo-code-bot[bot]', authorType: 'Bot', authorId: 1 }),
-      ],
+      comments,
       initiator: null,
       settledCommentIds: NO_SETTLED,
       lookupPermission,
     });
+    const preview = await selectFixReviewComments({
+      comments,
+      initiator: null,
+      settledCommentIds: NO_SETTLED,
+      lookupPermission,
+      includeUnapprovedBotComments: true,
+    });
 
-    expect(selected.map(entry => entry.id)).toEqual([11, 12]);
+    expect(selected.map(entry => entry.id)).toEqual([]);
+    expect(preview.map(entry => entry.id)).toEqual([11, 12]);
+  });
+
+  it('keeps an automated comment only with approval bound to its rendered body', async () => {
+    const automated = comment({
+      id: 15,
+      authorLogin: 'kiloconnect[bot]',
+      authorType: 'Bot',
+      authorId: 240665456,
+      body: 'Apply this change.',
+    });
+    const approvedTokens = new Set([computeFixReviewCommentApprovalToken(automated)]);
+
+    const approved = await selectFixReviewComments({
+      comments: [automated],
+      initiator: null,
+      settledCommentIds: NO_SETTLED,
+      lookupPermission: permissionTable({}),
+      approvedCommentTokens: approvedTokens,
+    });
+    const modifiedBody = await selectFixReviewComments({
+      comments: [{ ...automated, body: 'Apply this different change.' }],
+      initiator: null,
+      settledCommentIds: NO_SETTLED,
+      lookupPermission: permissionTable({}),
+      approvedCommentTokens: approvedTokens,
+    });
+
+    expect(approved.map(entry => entry.id)).toEqual([15]);
+    expect(modifiedBody).toEqual([]);
+  });
+
+  it('parses only well-formed bounded approval tokens', () => {
+    const token = computeFixReviewCommentApprovalToken(comment({ id: 16 }));
+    const parsed = parseApprovedFixReviewCommentTokens([
+      token,
+      'not-a-token',
+      '16:ABCD',
+      ` ${token} `,
+    ]);
+
+    expect([...parsed]).toEqual([token]);
   });
 
   it('rejects a human account that imitates a Kilo bot login', async () => {
@@ -318,6 +371,24 @@ describe('selectFixReviewComments', () => {
 
     expect(selected.map(entry => entry.id)).toEqual([76]);
   });
+
+  it('filters unapproved bot comments but keeps human comments', () => {
+    const automated = comment({
+      id: 91,
+      authorLogin: 'kiloconnect[bot]',
+      authorType: 'Bot',
+      authorId: 240665456,
+    });
+    const human = comment({ id: 92, authorLogin: 'maintainer' });
+
+    expect(filterApprovedFixReviewComments([automated, human], new Set())).toEqual([human]);
+    expect(
+      filterApprovedFixReviewComments(
+        [automated, human],
+        new Set([computeFixReviewCommentApprovalToken(automated)])
+      ).map(entry => entry.id)
+    ).toEqual([91, 92]);
+  });
 });
 
 const baseInput = {
@@ -473,6 +544,48 @@ describe('selectFixReviewCommentsForReview', () => {
       null
     );
     expect(getUserAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('reports unapproved automated comments and returns them for approved or preview reads', async () => {
+    const automated = comment({
+      id: 43,
+      authorLogin: 'kiloconnect[bot]',
+      authorType: 'Bot',
+      authorId: 240665456,
+      body: 'Try this change.',
+    });
+    const client = clientFixture({
+      listComments: async () => ({ comments: [automated], unreadCount: 0 }),
+    });
+    const input = {
+      ...baseInput,
+      integration: {
+        id: 'integration-1',
+        platform_installation_id: '42',
+        github_app_type: 'lite' as const,
+      },
+    };
+
+    const unapproved = await selectFixReviewCommentsForReview({
+      ...input,
+      deps: depsFixture(client),
+    });
+    const preview = await selectFixReviewCommentsForReview({
+      ...input,
+      includeUnapprovedBotComments: true,
+      deps: depsFixture(client),
+    });
+    const approved = await selectFixReviewCommentsForReview({
+      ...input,
+      approvedCommentTokens: new Set([computeFixReviewCommentApprovalToken(automated)]),
+      deps: depsFixture(client),
+    });
+
+    expect(unapproved).toEqual({ comments: [], omittedCount: 0, unapprovedBotCount: 1 });
+    expect(preview.comments.map(entry => entry.id)).toEqual([43]);
+    expect(preview.unapprovedBotCount).toBe(0);
+    expect(approved.comments.map(entry => entry.id)).toEqual([43]);
+    expect(approved.unapprovedBotCount).toBe(0);
   });
 
   it('passes the installation egress client to the comment client', async () => {

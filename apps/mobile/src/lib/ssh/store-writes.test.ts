@@ -20,6 +20,7 @@ import {
   SshJumpHostCycleError,
   updateHost,
 } from './hosts';
+import { createKey } from './keys';
 
 const ids = vi.hoisted(() => {
   let next = 0;
@@ -146,6 +147,149 @@ describe('forward bind addresses', () => {
       SshForwardConflictError
     );
     expect(getForward(db, second.id)?.bindPort).toBe(18081);
+  });
+});
+
+describe('write round trips', () => {
+  it('checks only key and jump existence and returns a created host without rereading it', () => {
+    const key = createKey(db, {
+      label: 'laptop',
+      algorithm: 'ed25519',
+      source: 'generated',
+      privateKeyOpenssh: 'private',
+      publicKeyOpenssh: 'public',
+      fingerprintSha256: 'SHA256:laptop',
+    });
+    const outer = host('outer');
+    const inner = host('inner', { jumpHostId: outer.id });
+    const { db: recorded, statements } = recordStatements(db);
+
+    const created = createHost(recorded, {
+      label: 'target',
+      hostname: 'target.test',
+      username: 'igor',
+      authMethod: 'key',
+      keyId: key.id,
+      jumpHostId: inner.id,
+    });
+
+    expect(created).toEqual(getHost(db, created.id));
+    const selects = statements.filter(statement => statement.kind === 'select');
+    const writes = statements.filter(statement => statement.kind === 'write');
+    expect(writes).toHaveLength(1);
+    expect(selects).toHaveLength(3);
+    expect(selects.some(statement => statement.source.includes('private_key_openssh'))).toBe(false);
+    expect(selects.some(statement => statement.source.includes('passphrase'))).toBe(false);
+    expect(
+      selects.filter(statement => statement.source.trim().startsWith('select jump_host_id'))
+    ).toHaveLength(2);
+    expect(selects.filter(statement => statement.params[0] === inner.id)).toHaveLength(1);
+    expect(statements.at(-1)?.kind).toBe('write');
+  });
+
+  it('returns an updated host from one pre-write read and visits each jump link once', () => {
+    const outer = host('outer');
+    const inner = host('inner', { jumpHostId: outer.id });
+    const target = host('target', { jumpHostId: inner.id });
+    const other = host('other');
+    const { db: recorded, statements } = recordStatements(db);
+
+    const updated = updateHost(recorded, other.id, {
+      label: 'renamed',
+      jumpHostId: target.id,
+    });
+
+    expect(updated).toEqual(getHost(db, other.id));
+    expect(updated).toMatchObject({ label: 'renamed', jumpHostId: target.id });
+    const selects = statements.filter(statement => statement.kind === 'select');
+    const writes = statements.filter(statement => statement.kind === 'write');
+    expect(writes).toHaveLength(1);
+    expect(selects).toHaveLength(4);
+    expect(
+      selects
+        .filter(statement => statement.source.trim().startsWith('select jump_host_id'))
+        .map(statement => statement.params[0])
+    ).toEqual([target.id, inner.id, outer.id]);
+    expect(statements.at(-1)?.kind).toBe('write');
+  });
+
+  it('returns null without writing when a host is missing from the account', () => {
+    const { db: recorded, statements } = recordStatements(db);
+
+    expect(updateHost(recorded, 'missing', { label: 'renamed' })).toBeNull();
+    expect(statements.filter(statement => statement.kind === 'write')).toEqual([]);
+  });
+
+  it('checks lightweight host and bind rows without rereading a created forward', () => {
+    const target = host('target');
+    const { db: recorded, statements } = recordStatements(db);
+
+    const created = createForward(recorded, {
+      hostId: target.id,
+      direction: 'local',
+      bindPort: 18_080,
+      destinationHost: 'localhost',
+      destinationPort: 80,
+      autoStart: true,
+      label: 'web',
+    });
+
+    expect(created).toEqual(getForward(db, created.id));
+    const selects = statements.filter(statement => statement.kind === 'select');
+    const writes = statements.filter(statement => statement.kind === 'write');
+    expect(writes).toHaveLength(1);
+    expect(selects).toHaveLength(2);
+    expect(selects.every(statement => statement.source.trim().startsWith('select id from'))).toBe(
+      true
+    );
+    expect(statements.at(-1)?.kind).toBe('write');
+  });
+
+  it('returns an updated forward without a post-write select and refuses a missing row', () => {
+    const target = host('target');
+    const stored = createForward(db, {
+      hostId: target.id,
+      direction: 'local',
+      bindPort: 18_080,
+      destinationHost: 'localhost',
+      destinationPort: 80,
+      autoStart: false,
+      label: null,
+    });
+    const { db: recorded, statements } = recordStatements(db);
+
+    const updated = updateForward(recorded, stored.id, {
+      hostId: target.id,
+      direction: 'local',
+      bindPort: 18_081,
+      destinationHost: 'localhost',
+      destinationPort: 81,
+      autoStart: true,
+      label: 'moved',
+    });
+
+    expect(updated).toEqual(getForward(db, stored.id));
+    const selects = statements.filter(statement => statement.kind === 'select');
+    expect(selects).toHaveLength(3);
+    expect(selects.every(statement => statement.source.trim().startsWith('select id from'))).toBe(
+      true
+    );
+    expect(statements.filter(statement => statement.kind === 'write')).toHaveLength(1);
+    expect(statements.at(-1)?.kind).toBe('write');
+
+    const missing = recordStatements(db);
+    expect(() =>
+      updateForward(missing.db, 'missing', {
+        hostId: target.id,
+        direction: 'local',
+        bindPort: 18_082,
+        destinationHost: 'localhost',
+        destinationPort: 82,
+        autoStart: false,
+        label: null,
+      })
+    ).toThrow(/missing after its own update/);
+    expect(missing.statements.filter(statement => statement.kind === 'write')).toEqual([]);
   });
 });
 

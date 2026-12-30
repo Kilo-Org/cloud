@@ -512,6 +512,10 @@ function reportCodeIndexingSearchAuditFailure(error: unknown): void {
   }
 }
 
+// A blocked or slow audit table holds a pooled connection for at most this
+// long per search, never until the platform's request deadline.
+const SEARCH_AUDIT_STATEMENT_TIMEOUT_MS = 3_000;
+
 /**
  * Persists one search audit row after the response is sent. Locks the user row
  * `FOR SHARE` in the insert's transaction so a concurrent account erasure's
@@ -530,6 +534,10 @@ async function persistCodeIndexingSearchAudit(input: {
   results: SearchResult[];
 }): Promise<void> {
   await db.transaction(async tx => {
+    // PostgreSQL rejects a parameterized SET; the value is a constant.
+    await tx.execute(
+      sql.raw(`SET LOCAL statement_timeout = '${SEARCH_AUDIT_STATEMENT_TIMEOUT_MS}'`)
+    );
     const [subject] = await tx
       .select({ blockedReason: kilocode_users.blocked_reason })
       .from(kilocode_users)

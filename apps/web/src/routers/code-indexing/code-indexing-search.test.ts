@@ -458,6 +458,35 @@ describe('codeIndexing.search audit persistence', () => {
     await erasure;
   });
 
+  test('bounds how long the deferred insert waits on a locked audit table', async () => {
+    search.mockResolvedValue([sampleResult()]);
+    const caller = await createCallerForUser(ALLOWLISTED_USER_ID);
+    await caller.codeIndexing.search({ query: 'retry', projectId: 'acme/app' });
+    expect(scheduled).toHaveLength(1);
+
+    const lock = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holder = db.transaction(async tx => {
+      await tx.execute(sql`LOCK TABLE code_indexing_search IN ACCESS EXCLUSIVE MODE`);
+      lock.resolve();
+      await release.promise;
+    });
+    await lock.promise;
+
+    try {
+      await flushScheduled();
+      const calls = await auditFailureCalls();
+      expect(calls).toHaveLength(1);
+      expect(calls[0]![1]).toMatchObject({
+        tags: { operation: 'code_indexing_search_audit' },
+      });
+    } finally {
+      release.resolve();
+      await holder.catch(() => undefined);
+    }
+    expect(await db.select().from(code_indexing_search)).toEqual([]);
+  });
+
   test('reports a sanitized failure when the deferred insert fails', async () => {
     const result = sampleResult({ filePath: 'secret/path/with/private-name.ts' });
     search.mockResolvedValue([result]);

@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
 import React, { act } from 'react';
 import type * as ReactDOMClient from 'react-dom/client';
@@ -16,6 +16,7 @@ type CapturedQuery = {
 const mockCapturedQueries: CapturedQuery[] = [];
 const mockQueryDataByLabel: Record<string, unknown> = {};
 const mockFindingsCardProps: { value: Record<string, unknown> } = { value: {} };
+const mockFindingDetailDialogProps: { value: Record<string, unknown> } = { value: {} };
 const mockInvalidateQueries = jest.fn(
   async (_filters: { queryKey: readonly unknown[]; exact?: boolean }) => undefined
 );
@@ -29,7 +30,10 @@ const mockSetQueriesData = jest.fn((_filters: unknown, updater: (data: unknown) 
 const mockRefetch = jest.fn(async () => ({}));
 const mockRouterReplace = jest.fn();
 const mockRouterPush = jest.fn();
+const mockHistoryReplaceState = jest.fn();
+const mockHistoryState = { __historyState: 'app-router' };
 let mockSearchParams = new URLSearchParams();
+const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
 
 const makeProcedure = (name: string) => ({
   queryOptions: (input?: unknown) => ({
@@ -106,7 +110,10 @@ jest.mock('@/components/security-agent/SecurityFindingsCard', () => ({
   },
 }));
 jest.mock('@/components/security-agent/FindingDetailDialog', () => ({
-  FindingDetailDialog: () => null,
+  FindingDetailDialog: (props: Record<string, unknown>) => {
+    mockFindingDetailDialogProps.value = props;
+    return null;
+  },
 }));
 jest.mock('@/components/security-agent/DismissFindingDialog', () => ({
   DismissFindingDialog: () => null,
@@ -224,8 +231,13 @@ function mainListFindingsInput(): Record<string, unknown> {
 }
 
 function parsedReplaceUrl(): URLSearchParams {
-  const url = String(mockRouterReplace.mock.calls.at(-1)?.[0] ?? '');
+  const url = String(mockHistoryReplaceState.mock.calls.at(-1)?.[2] ?? '');
   return new URLSearchParams(url.split('?')[1] ?? '');
+}
+
+function expectShallowUrlReplace(expectedUrl: string) {
+  expect(mockHistoryReplaceState).toHaveBeenLastCalledWith(mockHistoryState, '', expectedUrl);
+  expect(mockRouterReplace).not.toHaveBeenCalled();
 }
 
 function installDom(): { container: HTMLElement; cleanup: () => void } {
@@ -305,8 +317,19 @@ function mountPage(): { root: Root; rerender: () => void; cleanup: () => void } 
 }
 
 beforeEach(() => {
+  Object.defineProperty(globalThis, 'window', {
+    value: {
+      history: {
+        state: mockHistoryState,
+        replaceState: (...args: unknown[]) => mockHistoryReplaceState(...args),
+      },
+    },
+    configurable: true,
+    writable: true,
+  });
   mockCapturedQueries.length = 0;
   mockFindingsCardProps.value = {};
+  mockFindingDetailDialogProps.value = {};
   for (const key of Object.keys(mockQueryDataByLabel)) {
     delete mockQueryDataByLabel[key];
   }
@@ -315,6 +338,7 @@ beforeEach(() => {
   mockRefetch.mockClear();
   mockRouterReplace.mockClear();
   mockRouterPush.mockClear();
+  mockHistoryReplaceState.mockClear();
   mockSearchParams = new URLSearchParams();
   mockSecurityAgentState.organizationId = undefined;
   mockSecurityAgentState.isOrg = false;
@@ -332,6 +356,14 @@ beforeEach(() => {
     runningCount: 0,
     concurrencyLimit: 3,
   };
+});
+
+afterEach(() => {
+  if (originalWindowDescriptor) {
+    Object.defineProperty(globalThis, 'window', originalWindowDescriptor);
+  } else {
+    Reflect.deleteProperty(globalThis, 'window');
+  }
 });
 
 describe('SecurityFindingsPage URL filter state', () => {
@@ -408,9 +440,8 @@ describe('SecurityFindingsPage URL filter state', () => {
     }) => void;
     onFiltersChange({ status: 'open' });
 
-    expect(mockRouterReplace).toHaveBeenLastCalledWith(
-      `/security-agent/findings?sortBy=sla_due_at_asc&findingId=${FINDING_ID}`,
-      { scroll: false }
+    expectShallowUrlReplace(
+      `/security-agent/findings?sortBy=sla_due_at_asc&findingId=${FINDING_ID}`
     );
 
     onFiltersChange({
@@ -438,6 +469,60 @@ describe('SecurityFindingsPage URL filter state', () => {
     renderPage();
     (mockFindingsCardProps.value.onSortByChange as (sortBy: string) => void)('severity_desc');
     expect(parsedReplaceUrl().get('sortBy')).toBeNull();
+    expect(mockRouterReplace).not.toHaveBeenCalled();
+  });
+
+  it('uses shallow history updates without router navigation for filters, sort, and finding selection', () => {
+    mockSearchParams = new URLSearchParams(
+      `status=open&custom=keep&sortBy=severity_desc&findingId=${FINDING_ID}`
+    );
+    renderPage();
+
+    const onFiltersChange = mockFindingsCardProps.value.onFiltersChange as (filters: {
+      status?: string;
+      severity?: string;
+      overdue?: boolean;
+    }) => void;
+    onFiltersChange({ status: 'closed', severity: 'high', overdue: true });
+    expect(mockHistoryReplaceState).toHaveBeenCalledTimes(1);
+    expect(mockHistoryReplaceState.mock.calls[0]?.[0]).toBe(mockHistoryState);
+    const filterParams = parsedReplaceUrl();
+    expect(filterParams.get('status')).toBe('closed');
+    expect(filterParams.get('severity')).toBe('high');
+    expect(filterParams.get('overdue')).toBe('true');
+    expect(filterParams.get('custom')).toBe('keep');
+    expect(filterParams.get('findingId')).toBe(FINDING_ID);
+
+    (mockFindingsCardProps.value.onSortByChange as (sortBy: string) => void)('sla_due_at_asc');
+    expect(mockHistoryReplaceState).toHaveBeenCalledTimes(2);
+    expect(mockHistoryReplaceState.mock.calls[1]?.[0]).toBe(mockHistoryState);
+    expect(parsedReplaceUrl().get('sortBy')).toBe('sla_due_at_asc');
+
+    mockSearchParams = new URLSearchParams(
+      `status=closed&custom=keep&sortBy=sla_due_at_asc&findingId=${FINDING_ID}`
+    );
+    renderPage();
+    const onOpenFinding = mockFindingDetailDialogProps.value.onOpenFinding as (
+      findingId: string
+    ) => void;
+    onOpenFinding(SECOND_FINDING_ID);
+    expect(mockHistoryReplaceState).toHaveBeenCalledTimes(3);
+    expect(mockHistoryReplaceState.mock.calls[2]?.[0]).toBe(mockHistoryState);
+    const selectionParams = parsedReplaceUrl();
+    expect(selectionParams.get('findingId')).toBe(SECOND_FINDING_ID);
+    expect(selectionParams.get('status')).toBe('closed');
+    expect(selectionParams.get('sortBy')).toBe('sla_due_at_asc');
+    expect(selectionParams.get('custom')).toBe('keep');
+    expect(mockRouterReplace).not.toHaveBeenCalled();
+  });
+
+  it('uses router.push for configuration route navigation', () => {
+    renderPage();
+
+    (mockFindingsCardProps.value.onEnableClick as () => void)();
+
+    expect(mockRouterPush).toHaveBeenCalledWith('/security-agent/config');
+    expect(mockHistoryReplaceState).not.toHaveBeenCalled();
   });
 
   it('falls back to safe defaults for invalid params and passes unset filters as undefined', () => {

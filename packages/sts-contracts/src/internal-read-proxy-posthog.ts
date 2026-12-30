@@ -11,6 +11,8 @@ import internalReadProxyCliContract from './internal-read-proxy-cli';
 
 export const POSTHOG_MAX_OFFSET = internalReadProxyCliContract.bounds.posthog.maxOffset;
 
+export const POSTHOG_MAX_PROJECTED_TEXT_CHARS = 120;
+
 export const PosthogFlagIdSchema = z
   .number()
   .int()
@@ -67,7 +69,7 @@ export type PosthogFlagStatusValue = z.infer<typeof PosthogFlagStatusValueSchema
 export const PosthogFlagProjectionSchema = z.strictObject({
   id: z.number().int(),
   key: z.string(),
-  name: z.string().max(120).nullable(),
+  name: z.string().max(POSTHOG_MAX_PROJECTED_TEXT_CHARS).nullable(),
   active: z.boolean(),
   archived: z.boolean(),
   deleted: z.boolean(),

@@ -1,4 +1,5 @@
 import {
+  POSTHOG_MAX_PROJECTED_TEXT_CHARS,
   PosthogFlagStatusValueSchema,
   type PosthogDependentFlagProjection,
   type PosthogFlagProjection,
@@ -9,7 +10,6 @@ import {
 import { z } from 'zod';
 import { redactSensitive } from '../upstream';
 
-const MAX_PROJECTED_TEXT_CHARS = 120;
 const MAX_PROJECTED_LIST_ITEMS = 100;
 
 function normalizePosthogStatus(raw: string): PosthogFlagStatusValue {
@@ -59,7 +59,7 @@ export function createPosthogUpstreamFlagSchema(
   redact: RedactText = redactSensitive
 ): z.ZodType<PosthogFlagProjection> {
   const sanitizeText = (raw: string): string =>
-    redact(raw).trim().slice(0, MAX_PROJECTED_TEXT_CHARS);
+    redact(raw).trim().slice(0, POSTHOG_MAX_PROJECTED_TEXT_CHARS);
   const sanitizeList = (raw: readonly string[]): string[] =>
     raw.slice(0, MAX_PROJECTED_LIST_ITEMS).map(sanitizeText);
 

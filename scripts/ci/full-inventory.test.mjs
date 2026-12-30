@@ -132,7 +132,12 @@ test('full inventory covers every family with the real base preserved', () => {
   assert.equal(inventory.cloudAgentLogical, 69);
   assert.equal(inventory.cloudAgentPhysical, CLOUD_AGENT_FULL_ROWS.length);
   assert.deepEqual(inventory.families.db, DB_SUITES);
-  assert.deepEqual(inventory.families.scripts, ['test-scripts-1/2', 'test-scripts-2/2']);
+  assert.deepEqual(inventory.families.scripts, [
+    'test-scripts-1/4',
+    'test-scripts-2/4',
+    'test-scripts-3/4',
+    'test-scripts-4/4',
+  ]);
   assert.deepEqual(inventory.families.filters.sort(), Object.keys(loadFilters()).sort());
   const groups = selectGroups({ full_checks: ['lint', 'typecheck'], dirs: [], packages: [] });
   assert.deepEqual(inventory.families.typecheck, groups.typecheck_groups);

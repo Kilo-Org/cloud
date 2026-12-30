@@ -3676,9 +3676,13 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
     "needs.changes.outputs.test_scripts == 'true' || fromJSON(needs.changes.outputs.affected).full"
   );
   assert.equal(scriptJob.services, undefined, 'script-only job starts no Docker services');
-  assert.deepEqual(scriptJob.strategy.matrix.shard, [1, 2], 'the script suite runs two shards');
+  assert.deepEqual(
+    scriptJob.strategy.matrix.shard,
+    [1, 2, 3, 4],
+    'the script suite runs four shards'
+  );
   assert.equal(scriptJob.strategy['fail-fast'], false);
-  assert.equal(scriptJob.name, 'test-scripts (${{ matrix.shard }}/2)');
+  assert.equal(scriptJob.name, 'test-scripts (${{ matrix.shard }}/4)');
   assert.equal(
     scriptJob['runs-on'],
     "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
@@ -3720,7 +3724,7 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   const scriptRun = scriptJob.steps.find(candidate => candidate.name === 'Run script tests');
   assert.ok(scriptRun, 'test-scripts runs script tests');
   assert.equal(scriptRun.env.SHARD, '${{ matrix.shard }}', 'the runner reads its matrix shard');
-  assert.equal(scriptRun.run, 'pnpm run test:scripts -- --shard="$SHARD/2"');
+  assert.equal(scriptRun.run, 'pnpm run test:scripts -- --shard="$SHARD/4"');
   assert.equal(
     dbStep('Run container usage Postgres tests').if,
     "matrix.suite == 'container-usage' && (needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_meter == 'true')",
@@ -6579,11 +6583,11 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   assert.equal(extensionShards.env.SUITE, '${{ matrix.workspace.suite }}');
   assert.match(
     extensionShards.run,
-    /SHARD="\$\{SUITE#shard-\}"\s+pnpm --filter kilo-extension exec vitest run --shard="\$SHARD\/4"/
+    /SHARD="\$\{SUITE#shard-\}"\s+pnpm --filter kilo-extension exec vitest run --shard="\$SHARD\/8"/
   );
   assert.match(
     ciJobs.changes.steps.find(step => step.id === 'workspaces').run,
-    /elif \$n == "kilo-extension" then\s+\(\. \+ \{suite:"shard-1", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-2", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-3", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-4", runner:\$med\}\)/
+    /elif \$n == "kilo-extension" then\s+\(\. \+ \{suite:"shard-1", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-2", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-3", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-4", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-5", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-6", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-7", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-8", runner:\$med\}\)/
   );
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   assert.match(
@@ -7093,7 +7097,7 @@ test('matrix limits apply in the full mode only', () => {
     'web-test': 12,
     'typecheck-groups': 4,
     'lint-groups': 4,
-    'test-scripts': 2,
+    'test-scripts': 4,
     'test-scripts-db': 4,
     'uts-postgres': 6,
   };

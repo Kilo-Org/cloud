@@ -75,10 +75,7 @@ function broad() {
   rows.push(row('cloudflare-session-sync', 'services/session-sync', 'shard-2'));
   rows.push(row('cloudflare-session-sync', 'services/session-sync', 'scripts'));
   rows.push(row('cloudflare-latency-ingest', 'services/latency-ingest', null, DEF, { fast: true }));
-  rows.push(row('kilo-extension', 'apps/extension', 'shard-1'));
-  rows.push(row('kilo-extension', 'apps/extension', 'shard-2'));
-  rows.push(row('kilo-extension', 'apps/extension', 'shard-3'));
-  rows.push(row('kilo-extension', 'apps/extension', 'shard-4'));
+  for (let i = 1; i <= 8; i++) rows.push(row('kilo-extension', 'apps/extension', `shard-${i}`));
   return rows;
 }
 const flat = matrix =>
@@ -99,7 +96,7 @@ const commands = list =>
 
 test('broad selection preserves every logical workspace and suite exactly once', () => {
   const rows = broad();
-  assert.equal(rows.length, 78);
+  assert.equal(rows.length, 82);
   const { matrix, expected } = packMatrix(rows, {
     enabled: true,
     runnerMedium: MED,
@@ -116,7 +113,7 @@ test('broad selection preserves every logical workspace and suite exactly once',
   );
   const packed = matrix.filter(r => r.bin);
   assert.equal(packed.length, 32);
-  assert.equal(matrix.filter(r => !r.bin).length, 7);
+  assert.equal(matrix.filter(r => !r.bin).length, 11);
   assert.equal(Object.keys(expected).length, 32);
   // Shard denominators are logical identity: /12 must survive.
   assert.ok(commands(flat(matrix)).some(c => c.includes('--shard=12/12')));
@@ -221,6 +218,10 @@ test('isolated profiles retain their original runner and suite', () => {
     'kilo-extension#shard-2',
     'kilo-extension#shard-3',
     'kilo-extension#shard-4',
+    'kilo-extension#shard-5',
+    'kilo-extension#shard-6',
+    'kilo-extension#shard-7',
+    'kilo-extension#shard-8',
   ]);
   assert.equal(iso.find(r => r.name === 'cloudflare-latency-ingest').fast, true);
   // Python must never land in an ordinary bin.

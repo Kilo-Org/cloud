@@ -32,7 +32,7 @@ export const SPECIAL_SUITES = {
   'cloudflare-uts': [...range('shard-', 12), 'repo-script'],
   'auto-routing-benchmark': [...range('vitest-', 4), 'deploy', 'python'],
   'kilo-chat': range('shard-', 3),
-  'kilo-extension': range('shard-', 4),
+  'kilo-extension': range('shard-', 8),
   'cloudflare-session-sync': ['shard-1', 'shard-2', 'scripts'],
 };
 function range(prefix, count) {

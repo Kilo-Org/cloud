@@ -159,6 +159,7 @@ export function AuditLogsPage({ organizationId, role, organizationPlan }: Props)
           onPrevious={handlePrevious}
           currentPage={pagination.currentPageNumber}
           totalEvents={summaryQuery.data?.totalEvents}
+          pageSize={auditLogsQuery.data.pageSize}
         />
       )}
     </div>

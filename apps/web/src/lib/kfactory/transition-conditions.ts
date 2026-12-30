@@ -9,16 +9,21 @@ import {
 } from './handoff-schema';
 import { documents, documentRevisions } from './schema';
 import type { KFactoryTaskSnapshot } from './tasks';
+import type { KFactoryTaskContext } from './task-context';
 import { manualAssertions } from './transition-schema';
 import {
   readKFactoryArtifactAcceptance,
+  readKFactoryArtifactAcceptances,
   readKFactoryHandoffPresence,
   type KFactoryArtifactAcceptanceCondition,
+  type KFactoryHandoffPresenceCondition,
 } from './conditions';
-import type {
-  KFactoryHandoffKind,
-  KFactoryWorkflowCondition,
-  KFactoryWorkflowDefinition,
+import {
+  kfactoryHandoffKindSchema,
+  type KFactoryHandoffKind,
+  type KFactoryWorkflowCondition,
+  type KFactoryWorkflowDefinition,
+  type KFactoryWorkflowMachine,
 } from './workflows';
 
 type KFactoryQuery = Pick<KFactoryDatabase, 'select' | 'selectDistinctOn'>;
@@ -58,6 +63,77 @@ export type KFactorySimulationCurrency = {
   documentRevisionId: string | null;
   publicationVersion: number | null;
 };
+
+export type KFactoryDocumentRolePresence = {
+  satisfies: boolean;
+  role: string;
+  document: {
+    documentId: string;
+    documentRevisionId: string;
+    version: number;
+    unitId: string | null;
+    role: string | null;
+  } | null;
+};
+
+type KFactoryTaskHandoffPresence = {
+  satisfies: boolean;
+  kind: KFactoryHandoffKind;
+  handoff: {
+    handoffId: string;
+    unitId: string;
+    revisionId: string;
+    revisionVersion: number;
+    kind: KFactoryHandoffKind;
+  } | null;
+};
+
+type KFactoryManualAssertionRow = typeof manualAssertions.$inferSelect;
+
+export type KFactoryTransitionConditionData = {
+  latestAssertions: KFactoryManualAssertionRow[];
+  latestAssertionsByKey: Map<string, KFactoryManualAssertionRow>;
+  simulationCurrencyByPublicationId: Map<string, KFactorySimulationCurrency>;
+  documentRolePresence: Map<string, KFactoryDocumentRolePresence>;
+  unitHandoffPresence: Map<string, KFactoryHandoffPresenceCondition | null>;
+  taskHandoffPresence: Map<string, KFactoryTaskHandoffPresence>;
+  artifactAcceptance: Map<string, KFactoryArtifactAcceptanceCondition | null>;
+  consumerDriftByUnitId: Map<string, KFactoryConsumerDriftItem[]>;
+};
+
+const QUERY_PARAMETER_CHUNK = 1000;
+
+function chunkValues<T>(values: readonly T[], size = QUERY_PARAMETER_CHUNK): T[][] {
+  const chunks: T[][] = [];
+  for (let index = 0; index < values.length; index += size) {
+    chunks.push(values.slice(index, index + size));
+  }
+  return chunks;
+}
+
+function manualAssertionTargetKey(target: KFactoryConditionTarget, conditionId: string): string {
+  return target.kind === 'task' ? `task\0${conditionId}` : `unit\0${target.unitId}\0${conditionId}`;
+}
+
+function manualAssertionRowKey(row: KFactoryManualAssertionRow): string {
+  return row.targetKind === 'task'
+    ? `task\0${row.conditionId}`
+    : `unit\0${row.unitId ?? ''}\0${row.conditionId}`;
+}
+
+function documentRolePresenceKey(target: KFactoryConditionTarget, role: string): string {
+  return target.kind === 'task' ? `task\0${role}` : `unit\0${target.unitId}\0${role}`;
+}
+
+function unitHandoffPresenceKey(unitId: string, kind: KFactoryHandoffKind): string {
+  return `${unitId}\0${kind}`;
+}
+
+function requirePreloaded<T>(map: ReadonlyMap<string, T>, key: string, label: string): T {
+  const value = map.get(key);
+  if (value === undefined) throw new Error(`KFactory transition preload is missing ${label}`);
+  return value;
+}
 
 export function assertionSummary(row: typeof manualAssertions.$inferSelect) {
   return {
@@ -145,7 +221,12 @@ export async function readLatestManualAssertions(
 
 export async function readSimulationCurrency(
   db: KFactoryQuery,
-  input: { ownerId: string; taskId: string; publicationId: string }
+  input: {
+    ownerId: string;
+    taskId: string;
+    publicationId: string;
+    context?: KFactoryTaskContext | null;
+  }
 ): Promise<KFactorySimulationCurrency> {
   const [publication] = await db
     .select({
@@ -198,6 +279,7 @@ export async function readSimulationCurrency(
     ownerId: input.ownerId,
     taskId: input.taskId,
     role: publication.role,
+    ...(input.context !== undefined ? { context: input.context } : {}),
   });
   return {
     found: true,
@@ -319,6 +401,735 @@ async function readTaskHandoffPresence(
   };
 }
 
+type KFactorySimulationPublicationRow = {
+  id: string;
+  documentId: string;
+  documentRevisionId: string;
+  version: number;
+  role: string | null;
+};
+
+async function readSimulationPublicationRows(
+  db: KFactoryQuery,
+  input: { ownerId: string; taskId: string; publicationIds: readonly string[] }
+): Promise<Map<string, KFactorySimulationPublicationRow>> {
+  const uniqueIds = [...new Set(input.publicationIds)];
+  const rowsById = new Map<string, KFactorySimulationPublicationRow>();
+  if (uniqueIds.length === 0) return rowsById;
+  for (const publicationChunk of chunkValues(uniqueIds)) {
+    const rows = await db
+      .select({
+        id: artifactPublications.id,
+        documentId: artifactPublications.documentId,
+        documentRevisionId: artifactPublications.documentRevisionId,
+        version: artifactPublications.version,
+        role: documentRevisions.role,
+      })
+      .from(artifactPublications)
+      .innerJoin(
+        documentRevisions,
+        and(
+          eq(documentRevisions.id, artifactPublications.documentRevisionId),
+          eq(documentRevisions.documentId, artifactPublications.documentId),
+          eq(documentRevisions.taskId, artifactPublications.taskId)
+        )
+      )
+      .where(
+        and(
+          eq(artifactPublications.ownerId, input.ownerId),
+          eq(artifactPublications.taskId, input.taskId),
+          inArray(artifactPublications.id, publicationChunk)
+        )
+      );
+    for (const row of rows) rowsById.set(row.id, row);
+  }
+  return rowsById;
+}
+
+function buildSimulationCurrencies(
+  publicationIds: readonly string[],
+  publications: ReadonlyMap<string, KFactorySimulationPublicationRow>,
+  acceptances: ReadonlyMap<string, KFactoryArtifactAcceptanceCondition | null>
+): Map<string, KFactorySimulationCurrency> {
+  const result = new Map<string, KFactorySimulationCurrency>();
+  for (const publicationId of new Set(publicationIds)) {
+    const publication = publications.get(publicationId);
+    if (!publication) {
+      result.set(publicationId, {
+        found: false,
+        acceptedPublicationId: null,
+        current: false,
+        role: null,
+        documentId: null,
+        documentRevisionId: null,
+        publicationVersion: null,
+      });
+      continue;
+    }
+    const acceptance =
+      publication.role === null ? null : (acceptances.get(publication.role) ?? null);
+    result.set(publicationId, {
+      found: true,
+      acceptedPublicationId: acceptance?.acceptedPublicationId ?? null,
+      current: acceptance?.acceptedPublicationId === publication.id,
+      role: publication.role,
+      documentId: publication.documentId,
+      documentRevisionId: publication.documentRevisionId,
+      publicationVersion: publication.version,
+    });
+  }
+  return result;
+}
+
+export async function readSimulationCurrencies(
+  db: KFactoryQuery,
+  input: {
+    ownerId: string;
+    taskId: string;
+    publicationIds: readonly string[];
+    context?: KFactoryTaskContext | null;
+  }
+): Promise<Map<string, KFactorySimulationCurrency>> {
+  const publicationIds = [...new Set(input.publicationIds)];
+  if (publicationIds.length === 0) return new Map();
+  const publications = await readSimulationPublicationRows(db, {
+    ownerId: input.ownerId,
+    taskId: input.taskId,
+    publicationIds,
+  });
+  const roles = [
+    ...new Set(
+      [...publications.values()]
+        .map(row => row.role)
+        .filter((role): role is string => role !== null)
+    ),
+  ];
+  const acceptances =
+    roles.length === 0
+      ? new Map<string, KFactoryArtifactAcceptanceCondition | null>()
+      : await readKFactoryArtifactAcceptances(db, {
+          ownerId: input.ownerId,
+          taskId: input.taskId,
+          roles,
+          ...(input.context !== undefined ? { context: input.context } : {}),
+        });
+  return buildSimulationCurrencies(publicationIds, publications, acceptances);
+}
+
+async function readDocumentRolePresences(
+  db: KFactoryQuery,
+  input: {
+    ownerId: string;
+    taskId: string;
+    requests: readonly { target: KFactoryConditionTarget; role: string }[];
+  }
+): Promise<Map<string, KFactoryDocumentRolePresence>> {
+  const result = new Map<string, KFactoryDocumentRolePresence>();
+  const uniqueRequests = new Map<string, { target: KFactoryConditionTarget; role: string }>();
+  for (const request of input.requests) {
+    uniqueRequests.set(documentRolePresenceKey(request.target, request.role), request);
+  }
+  if (uniqueRequests.size === 0) return result;
+  const requestsByRole = new Map<string, Array<{ key: string; target: KFactoryConditionTarget }>>();
+  for (const [key, request] of uniqueRequests) {
+    const list = requestsByRole.get(request.role) ?? [];
+    list.push({ key, target: request.target });
+    requestsByRole.set(request.role, list);
+  }
+  const assigned = new Set<string>();
+  for (const roleChunk of chunkValues([...requestsByRole.keys()])) {
+    const rows = await db
+      .select({
+        documentId: documents.id,
+        documentRevisionId: documentRevisions.id,
+        documentVersion: documents.version,
+        unitId: documents.unitId,
+        role: documentRevisions.role,
+      })
+      .from(documents)
+      .innerJoin(
+        documentRevisions,
+        and(
+          eq(documentRevisions.id, documents.currentRevisionId),
+          eq(documentRevisions.documentId, documents.id),
+          eq(documentRevisions.taskId, documents.taskId)
+        )
+      )
+      .where(
+        and(
+          eq(documents.ownerId, input.ownerId),
+          eq(documents.taskId, input.taskId),
+          isNull(documents.milestoneId),
+          isNull(documents.retiredAt),
+          inArray(documentRevisions.role, roleChunk)
+        )
+      )
+      .orderBy(desc(documents.version), desc(documents.id));
+    for (const row of rows) {
+      if (row.role === null) continue;
+      const requests = requestsByRole.get(row.role);
+      if (!requests) continue;
+      for (const request of requests) {
+        if (assigned.has(request.key)) continue;
+        if (
+          request.target.kind === 'unit' &&
+          row.unitId !== null &&
+          row.unitId !== request.target.unitId
+        ) {
+          continue;
+        }
+        assigned.add(request.key);
+        result.set(request.key, {
+          satisfies: true,
+          role: row.role,
+          document: {
+            documentId: row.documentId,
+            documentRevisionId: row.documentRevisionId,
+            version: row.documentVersion,
+            unitId: row.unitId,
+            role: row.role,
+          },
+        });
+      }
+    }
+  }
+  for (const [key, request] of uniqueRequests) {
+    if (!assigned.has(key)) {
+      result.set(key, { satisfies: false, role: request.role, document: null });
+    }
+  }
+  return result;
+}
+
+async function readUnitHandoffPresences(
+  db: KFactoryQuery,
+  input: {
+    ownerId: string;
+    taskId: string;
+    requests: readonly { unitId: string; kind: KFactoryHandoffKind }[];
+    snapshotUnitIds: ReadonlySet<string>;
+  }
+): Promise<Map<string, KFactoryHandoffPresenceCondition | null>> {
+  const result = new Map<string, KFactoryHandoffPresenceCondition | null>();
+  const uniqueRequests = new Map<
+    string,
+    { unitId: string; kind: KFactoryHandoffKind; valid: boolean }
+  >();
+  for (const request of input.requests) {
+    uniqueRequests.set(unitHandoffPresenceKey(request.unitId, request.kind), {
+      ...request,
+      valid: input.snapshotUnitIds.has(request.unitId),
+    });
+  }
+  if (uniqueRequests.size === 0) return result;
+  const validUnitIds = [
+    ...new Set(
+      [...uniqueRequests.values()].filter(request => request.valid).map(request => request.unitId)
+    ),
+  ];
+  const rowsByUnit = new Map<
+    string,
+    {
+      handoffId: string;
+      unitId: string;
+      revisionId: string;
+      revisionVersion: number;
+      kind: string;
+    }
+  >();
+  for (const unitChunk of chunkValues(validUnitIds)) {
+    const rows = await db
+      .select({
+        handoffId: handoffs.id,
+        unitId: handoffs.producerUnitId,
+        revisionId: handoffRevisions.id,
+        revisionVersion: handoffRevisions.version,
+        kind: handoffRevisions.kind,
+      })
+      .from(handoffs)
+      .innerJoin(
+        handoffRevisions,
+        and(
+          eq(handoffRevisions.id, handoffs.currentRevisionId),
+          eq(handoffRevisions.handoffId, handoffs.id),
+          eq(handoffRevisions.taskId, handoffs.taskId)
+        )
+      )
+      .where(
+        and(
+          eq(handoffs.ownerId, input.ownerId),
+          eq(handoffs.taskId, input.taskId),
+          inArray(handoffs.producerUnitId, unitChunk)
+        )
+      );
+    for (const row of rows) {
+      if (!rowsByUnit.has(row.unitId)) rowsByUnit.set(row.unitId, row);
+    }
+  }
+  for (const [key, request] of uniqueRequests) {
+    if (!request.valid) {
+      result.set(key, null);
+      continue;
+    }
+    const row = rowsByUnit.get(request.unitId);
+    if (!row) {
+      result.set(key, {
+        satisfies: false,
+        handoffId: null,
+        revisionId: null,
+        revisionVersion: null,
+        kind: null,
+      });
+      continue;
+    }
+    const kind = kfactoryHandoffKindSchema.parse(row.kind);
+    result.set(key, {
+      satisfies: kind === request.kind,
+      handoffId: row.handoffId,
+      revisionId: row.revisionId,
+      revisionVersion: row.revisionVersion,
+      kind,
+    });
+  }
+  return result;
+}
+
+async function readTaskHandoffPresences(
+  db: KFactoryQuery,
+  input: {
+    ownerId: string;
+    taskId: string;
+    kinds: readonly KFactoryHandoffKind[];
+    unitIds: readonly string[];
+  }
+): Promise<Map<string, KFactoryTaskHandoffPresence>> {
+  const result = new Map<string, KFactoryTaskHandoffPresence>();
+  const kinds = [...new Set(input.kinds)];
+  if (kinds.length === 0) return result;
+  const unitIdSet = new Set(input.unitIds);
+  const rowsByKind = new Map<
+    string,
+    {
+      handoffId: string;
+      unitId: string;
+      revisionId: string;
+      revisionVersion: number;
+      kind: string;
+    }
+  >();
+  if (unitIdSet.size > 0) {
+    for (const kindChunk of chunkValues(kinds)) {
+      const rows = await db
+        .select({
+          handoffId: handoffs.id,
+          unitId: handoffs.producerUnitId,
+          revisionId: handoffRevisions.id,
+          revisionVersion: handoffRevisions.version,
+          kind: handoffRevisions.kind,
+        })
+        .from(handoffs)
+        .innerJoin(
+          handoffRevisions,
+          and(
+            eq(handoffRevisions.id, handoffs.currentRevisionId),
+            eq(handoffRevisions.handoffId, handoffs.id),
+            eq(handoffRevisions.taskId, handoffs.taskId)
+          )
+        )
+        .where(
+          and(
+            eq(handoffs.ownerId, input.ownerId),
+            eq(handoffs.taskId, input.taskId),
+            inArray(handoffRevisions.kind, kindChunk)
+          )
+        )
+        .orderBy(desc(handoffRevisions.createdAt), desc(handoffRevisions.id));
+      for (const row of rows) {
+        if (!unitIdSet.has(row.unitId)) continue;
+        if (!rowsByKind.has(row.kind)) rowsByKind.set(row.kind, row);
+      }
+    }
+  }
+  for (const kind of kinds) {
+    const row = rowsByKind.get(kind);
+    result.set(kind, {
+      satisfies: row !== undefined,
+      kind,
+      handoff: row
+        ? {
+            handoffId: row.handoffId,
+            unitId: row.unitId,
+            revisionId: row.revisionId,
+            revisionVersion: row.revisionVersion,
+            kind,
+          }
+        : null,
+    });
+  }
+  return result;
+}
+
+async function readConsumerDriftBatch(
+  db: KFactoryQuery,
+  input: {
+    ownerId: string;
+    taskId: string;
+    unitIds: readonly string[];
+    policy: KFactoryConsumerChangePolicy;
+  }
+): Promise<Map<string, KFactoryConsumerDriftItem[]>> {
+  const result = new Map<string, KFactoryConsumerDriftItem[]>();
+  const uniqueUnitIds = [...new Set(input.unitIds)];
+  for (const unitId of uniqueUnitIds) result.set(unitId, []);
+  if (uniqueUnitIds.length === 0) return result;
+
+  const latestByUnitDocument = new Map<
+    string,
+    Map<
+      string,
+      {
+        id: string;
+        documentId: string;
+        publicationId: string;
+        version: number;
+        publicationVersion: number;
+      }
+    >
+  >();
+  for (const unitChunk of chunkValues(uniqueUnitIds)) {
+    const consumptionRows = await db
+      .select({
+        id: artifactConsumptions.id,
+        consumerUnitId: artifactConsumptions.consumerUnitId,
+        documentId: artifactConsumptions.documentId,
+        publicationId: artifactConsumptions.publicationId,
+        version: artifactConsumptions.version,
+        publicationVersion: artifactPublications.version,
+      })
+      .from(artifactConsumptions)
+      .innerJoin(
+        artifactPublications,
+        and(
+          eq(artifactPublications.id, artifactConsumptions.publicationId),
+          eq(artifactPublications.taskId, artifactConsumptions.taskId),
+          eq(artifactPublications.ownerId, artifactConsumptions.ownerId)
+        )
+      )
+      .where(
+        and(
+          eq(artifactConsumptions.ownerId, input.ownerId),
+          eq(artifactConsumptions.taskId, input.taskId),
+          inArray(artifactConsumptions.consumerUnitId, unitChunk)
+        )
+      )
+      .orderBy(
+        asc(artifactConsumptions.consumerUnitId),
+        desc(artifactConsumptions.documentId),
+        desc(artifactConsumptions.version)
+      );
+    for (const row of consumptionRows) {
+      let byDocument = latestByUnitDocument.get(row.consumerUnitId);
+      if (!byDocument) {
+        byDocument = new Map();
+        latestByUnitDocument.set(row.consumerUnitId, byDocument);
+      }
+      if (!byDocument.has(row.documentId)) byDocument.set(row.documentId, row);
+    }
+  }
+
+  const documentIds = [
+    ...new Set([...latestByUnitDocument.values()].flatMap(byDocument => [...byDocument.keys()])),
+  ];
+  if (documentIds.length === 0) return result;
+  const latestByDocumentId = new Map<string, { id: string; documentId: string; version: number }>();
+  for (const documentChunk of chunkValues(documentIds)) {
+    const latestPublications = await db
+      .selectDistinctOn([artifactPublications.documentId], {
+        id: artifactPublications.id,
+        documentId: artifactPublications.documentId,
+        version: artifactPublications.version,
+      })
+      .from(artifactPublications)
+      .where(
+        and(
+          eq(artifactPublications.ownerId, input.ownerId),
+          eq(artifactPublications.taskId, input.taskId),
+          inArray(artifactPublications.documentId, documentChunk)
+        )
+      )
+      .orderBy(
+        asc(artifactPublications.documentId),
+        desc(artifactPublications.version),
+        desc(artifactPublications.createdAt),
+        desc(artifactPublications.id)
+      );
+    for (const publication of latestPublications) {
+      latestByDocumentId.set(publication.documentId, publication);
+    }
+  }
+
+  const affectedByUnit = new Map<
+    string,
+    Array<{
+      consumption: {
+        id: string;
+        documentId: string;
+        publicationId: string;
+        version: number;
+        publicationVersion: number;
+      };
+      latest: { id: string; documentId: string; version: number };
+    }>
+  >();
+  const affectedPublicationByConsumption = new Map<string, string>();
+  for (const unitId of uniqueUnitIds) {
+    const byDocument = latestByUnitDocument.get(unitId);
+    if (!byDocument) continue;
+    const affected: Array<{
+      consumption: {
+        id: string;
+        documentId: string;
+        publicationId: string;
+        version: number;
+        publicationVersion: number;
+      };
+      latest: { id: string; documentId: string; version: number };
+    }> = [];
+    for (const consumption of byDocument.values()) {
+      const latest = latestByDocumentId.get(consumption.documentId);
+      if (!latest || latest.version <= consumption.publicationVersion) continue;
+      affected.push({ consumption, latest });
+      affectedPublicationByConsumption.set(consumption.id, latest.id);
+    }
+    affectedByUnit.set(unitId, affected);
+  }
+
+  const acknowledgedKeys = new Set<string>();
+  const affectedConsumptionIds = [...affectedPublicationByConsumption.keys()];
+  for (const consumptionChunk of chunkValues(affectedConsumptionIds)) {
+    const acknowledgments = await db
+      .select({
+        consumptionId: artifactAcknowledgments.consumptionId,
+        publicationId: artifactAcknowledgments.publicationId,
+      })
+      .from(artifactAcknowledgments)
+      .where(
+        and(
+          eq(artifactAcknowledgments.ownerId, input.ownerId),
+          eq(artifactAcknowledgments.taskId, input.taskId),
+          inArray(artifactAcknowledgments.consumptionId, consumptionChunk)
+        )
+      );
+    for (const acknowledgment of acknowledgments) {
+      if (
+        affectedPublicationByConsumption.get(acknowledgment.consumptionId) ===
+        acknowledgment.publicationId
+      ) {
+        acknowledgedKeys.add(`${acknowledgment.consumptionId}:${acknowledgment.publicationId}`);
+      }
+    }
+  }
+
+  for (const unitId of uniqueUnitIds) {
+    const affected = affectedByUnit.get(unitId) ?? [];
+    const items = affected.map(({ consumption, latest }) => {
+      const acknowledged = acknowledgedKeys.has(`${consumption.id}:${latest.id}`);
+      let blocking = false;
+      let reason: string | null = null;
+      if (input.policy === 'acknowledge' && !acknowledged) {
+        blocking = true;
+        reason = 'consumer_acknowledgment_required';
+      } else if (input.policy === 'revalidate') {
+        blocking = true;
+        reason = 'consumer_revalidation_required';
+      } else if (input.policy === 'block') {
+        blocking = true;
+        reason = 'consumer_reconciliation_required';
+      }
+      return {
+        documentId: consumption.documentId,
+        consumptionId: consumption.id,
+        pinnedPublicationId: consumption.publicationId,
+        pinnedPublicationVersion: consumption.publicationVersion,
+        latestPublicationId: latest.id,
+        latestPublicationVersion: latest.version,
+        policy: input.policy,
+        requiredAction: input.policy,
+        acknowledged,
+        blocking,
+        reason,
+      };
+    });
+    result.set(unitId, items);
+  }
+  return result;
+}
+
+function resolveTargetMachineState(
+  target: KFactoryConditionTarget,
+  snapshot: KFactoryTaskSnapshot,
+  workflow: KFactoryWorkflowDefinition
+): { state: string; machine: KFactoryWorkflowMachine } | null {
+  if (target.kind === 'task') {
+    const state = workflow.taskMachine.states.includes(snapshot.taskState)
+      ? snapshot.taskState
+      : workflow.taskMachine.initial;
+    return { state, machine: workflow.taskMachine };
+  }
+  const unit = snapshot.units.find(item => item.id === target.unitId);
+  if (!unit) return null;
+  return { state: unit.state, machine: workflow.unitMachine };
+}
+
+export async function prefetchTransitionConditionData(
+  db: KFactoryQuery,
+  input: {
+    ownerId: string;
+    taskId: string;
+    snapshot: KFactoryTaskSnapshot;
+    workflow: KFactoryWorkflowDefinition;
+    targets: readonly KFactoryConditionTarget[];
+    latestAssertions?: readonly KFactoryManualAssertionRow[];
+  }
+): Promise<KFactoryTransitionConditionData> {
+  const latestAssertions = [
+    ...(input.latestAssertions ??
+      (await readLatestManualAssertions(db, {
+        ownerId: input.ownerId,
+        taskId: input.taskId,
+      }))),
+  ];
+  const latestAssertionsByKey = new Map<string, KFactoryManualAssertionRow>();
+  for (const row of latestAssertions) {
+    latestAssertionsByKey.set(manualAssertionRowKey(row), row);
+  }
+
+  const snapshotUnitIds = new Set(input.snapshot.units.map(unit => unit.id));
+  const targetUnitIds = new Set<string>();
+  const documentRoleRequests = new Map<string, { target: KFactoryConditionTarget; role: string }>();
+  const unitHandoffRequests = new Map<string, { unitId: string; kind: KFactoryHandoffKind }>();
+  const taskHandoffKinds = new Set<KFactoryHandoffKind>();
+  const artifactRoles = new Set<string>();
+  const simulationPublicationIds = new Set<string>();
+
+  for (const target of input.targets) {
+    if (target.kind === 'unit') {
+      if (!snapshotUnitIds.has(target.unitId)) continue;
+      targetUnitIds.add(target.unitId);
+    }
+    const resolved = resolveTargetMachineState(target, input.snapshot, input.workflow);
+    if (!resolved) continue;
+    const conditionsById = new Map(
+      resolved.machine.conditions.map(condition => [condition.id, condition])
+    );
+    const seenConditionIds = new Set<string>();
+    for (const transition of resolved.machine.transitions) {
+      if (transition.from !== resolved.state) continue;
+      for (const conditionId of transition.conditions) {
+        if (seenConditionIds.has(conditionId)) continue;
+        seenConditionIds.add(conditionId);
+        const condition = conditionsById.get(conditionId);
+        if (!condition) continue;
+        if (condition.implementation === 'manual:assertion') {
+          const assertion = latestAssertionsByKey.get(
+            manualAssertionTargetKey(target, conditionId)
+          );
+          if (assertion && assertion.asserted && assertion.contractPublicationId !== null) {
+            simulationPublicationIds.add(assertion.contractPublicationId);
+          }
+        } else if (condition.implementation === 'builtin:document_role') {
+          const key = documentRolePresenceKey(target, condition.bindings.role);
+          if (!documentRoleRequests.has(key)) {
+            documentRoleRequests.set(key, { target, role: condition.bindings.role });
+          }
+        } else if (condition.implementation === 'builtin:handoff_present') {
+          if (target.kind === 'unit') {
+            const key = unitHandoffPresenceKey(target.unitId, condition.bindings.kind);
+            if (!unitHandoffRequests.has(key)) {
+              unitHandoffRequests.set(key, {
+                unitId: target.unitId,
+                kind: condition.bindings.kind,
+              });
+            }
+          } else {
+            taskHandoffKinds.add(condition.bindings.kind);
+          }
+        } else if (condition.implementation === 'builtin:artifact_accepted') {
+          artifactRoles.add(condition.bindings.role);
+        }
+      }
+    }
+  }
+
+  const consumerDriftByUnitId = await readConsumerDriftBatch(db, {
+    ownerId: input.ownerId,
+    taskId: input.taskId,
+    unitIds: [...targetUnitIds],
+    policy: input.workflow.consumerChangePolicy,
+  });
+  const documentRolePresence = await readDocumentRolePresences(db, {
+    ownerId: input.ownerId,
+    taskId: input.taskId,
+    requests: [...documentRoleRequests.values()],
+  });
+  const unitHandoffPresence = await readUnitHandoffPresences(db, {
+    ownerId: input.ownerId,
+    taskId: input.taskId,
+    requests: [...unitHandoffRequests.values()],
+    snapshotUnitIds,
+  });
+  const taskHandoffPresence = await readTaskHandoffPresences(db, {
+    ownerId: input.ownerId,
+    taskId: input.taskId,
+    kinds: [...taskHandoffKinds],
+    unitIds: input.snapshot.units.map(unit => unit.id),
+  });
+  const simulationIds = [...simulationPublicationIds];
+  const simulationPublications =
+    simulationIds.length === 0
+      ? new Map<string, KFactorySimulationPublicationRow>()
+      : await readSimulationPublicationRows(db, {
+          ownerId: input.ownerId,
+          taskId: input.taskId,
+          publicationIds: simulationIds,
+        });
+  const acceptanceRoles = new Set(artifactRoles);
+  for (const row of simulationPublications.values()) {
+    if (row.role !== null) acceptanceRoles.add(row.role);
+  }
+  const context: KFactoryTaskContext = {
+    taskId: input.taskId,
+    currentRevisionId: input.snapshot.revisionId,
+    unitIds: snapshotUnitIds,
+    workflow: input.workflow,
+  };
+  const artifactAcceptance =
+    acceptanceRoles.size === 0
+      ? new Map<string, KFactoryArtifactAcceptanceCondition | null>()
+      : await readKFactoryArtifactAcceptances(db, {
+          ownerId: input.ownerId,
+          taskId: input.taskId,
+          roles: [...acceptanceRoles],
+          context,
+        });
+  const simulationCurrencyByPublicationId = buildSimulationCurrencies(
+    simulationIds,
+    simulationPublications,
+    artifactAcceptance
+  );
+
+  return {
+    latestAssertions,
+    latestAssertionsByKey,
+    simulationCurrencyByPublicationId,
+    documentRolePresence,
+    unitHandoffPresence,
+    taskHandoffPresence,
+    artifactAcceptance,
+    consumerDriftByUnitId,
+  };
+}
+
 function workItemStateEvaluation(input: {
   conditionId: string;
   bindings: { state: string };
@@ -421,6 +1232,7 @@ export async function evaluateTransitionCondition(
     snapshot: KFactoryTaskSnapshot;
     target: KFactoryConditionTarget;
     condition: KFactoryWorkflowCondition;
+    preloaded?: KFactoryTransitionConditionData;
   }
 ): Promise<KFactoryTransitionConditionEvaluation> {
   const { condition } = input;
@@ -431,12 +1243,16 @@ export async function evaluateTransitionCondition(
   };
 
   if (condition.implementation === 'manual:assertion') {
-    const latest = await readLatestManualAssertion(db, {
-      ownerId: input.ownerId,
-      taskId: input.taskId,
-      target: input.target,
-      conditionId: condition.id,
-    });
+    const latest = input.preloaded
+      ? (input.preloaded.latestAssertionsByKey.get(
+          manualAssertionTargetKey(input.target, condition.id)
+        ) ?? null)
+      : await readLatestManualAssertion(db, {
+          ownerId: input.ownerId,
+          taskId: input.taskId,
+          target: input.target,
+          conditionId: condition.id,
+        });
     if (!latest) {
       return {
         ...base,
@@ -464,11 +1280,17 @@ export async function evaluateTransitionCondition(
         evidence: { assertion: assertionSummary(latest) },
       };
     }
-    const currency = await readSimulationCurrency(db, {
-      ownerId: input.ownerId,
-      taskId: input.taskId,
-      publicationId: latest.contractPublicationId,
-    });
+    const currency = input.preloaded
+      ? requirePreloaded(
+          input.preloaded.simulationCurrencyByPublicationId,
+          latest.contractPublicationId,
+          'simulation currency'
+        )
+      : await readSimulationCurrency(db, {
+          ownerId: input.ownerId,
+          taskId: input.taskId,
+          publicationId: latest.contractPublicationId,
+        });
     const simulation = {
       contractPublicationId: latest.contractPublicationId,
       contractDocumentId: latest.contractDocumentId,
@@ -525,12 +1347,18 @@ export async function evaluateTransitionCondition(
   }
 
   if (condition.implementation === 'builtin:document_role') {
-    const presence = await readDocumentRolePresence(db, {
-      ownerId: input.ownerId,
-      taskId: input.taskId,
-      role: condition.bindings.role,
-      ...(input.target.kind === 'unit' ? { unitId: input.target.unitId } : {}),
-    });
+    const presence = input.preloaded
+      ? requirePreloaded(
+          input.preloaded.documentRolePresence,
+          documentRolePresenceKey(input.target, condition.bindings.role),
+          'document role'
+        )
+      : await readDocumentRolePresence(db, {
+          ownerId: input.ownerId,
+          taskId: input.taskId,
+          role: condition.bindings.role,
+          ...(input.target.kind === 'unit' ? { unitId: input.target.unitId } : {}),
+        });
     return {
       ...base,
       satisfied: presence.satisfies,
@@ -542,12 +1370,18 @@ export async function evaluateTransitionCondition(
 
   if (condition.implementation === 'builtin:handoff_present') {
     if (input.target.kind === 'unit') {
-      const presence = await readKFactoryHandoffPresence(db, {
-        ownerId: input.ownerId,
-        taskId: input.taskId,
-        unitId: input.target.unitId,
-        kind: condition.bindings.kind,
-      });
+      const presence = input.preloaded
+        ? requirePreloaded(
+            input.preloaded.unitHandoffPresence,
+            unitHandoffPresenceKey(input.target.unitId, condition.bindings.kind),
+            'unit handoff'
+          )
+        : await readKFactoryHandoffPresence(db, {
+            ownerId: input.ownerId,
+            taskId: input.taskId,
+            unitId: input.target.unitId,
+            kind: condition.bindings.kind,
+          });
       if (!presence) {
         return {
           ...base,
@@ -565,12 +1399,18 @@ export async function evaluateTransitionCondition(
         evidence: { ...presence },
       };
     }
-    const presence = await readTaskHandoffPresence(db, {
-      ownerId: input.ownerId,
-      taskId: input.taskId,
-      kind: condition.bindings.kind,
-      unitIds: input.snapshot.units.map(unit => unit.id),
-    });
+    const presence = input.preloaded
+      ? requirePreloaded(
+          input.preloaded.taskHandoffPresence,
+          condition.bindings.kind,
+          'task handoff'
+        )
+      : await readTaskHandoffPresence(db, {
+          ownerId: input.ownerId,
+          taskId: input.taskId,
+          kind: condition.bindings.kind,
+          unitIds: input.snapshot.units.map(unit => unit.id),
+        });
     return {
       ...base,
       satisfied: presence.satisfies,
@@ -581,12 +1421,17 @@ export async function evaluateTransitionCondition(
   }
 
   if (condition.implementation === 'builtin:artifact_accepted') {
-    const acceptance: KFactoryArtifactAcceptanceCondition | null =
-      await readKFactoryArtifactAcceptance(db, {
-        ownerId: input.ownerId,
-        taskId: input.taskId,
-        role: condition.bindings.role,
-      });
+    const acceptance: KFactoryArtifactAcceptanceCondition | null = input.preloaded
+      ? requirePreloaded(
+          input.preloaded.artifactAcceptance,
+          condition.bindings.role,
+          'artifact acceptance'
+        )
+      : await readKFactoryArtifactAcceptance(db, {
+          ownerId: input.ownerId,
+          taskId: input.taskId,
+          role: condition.bindings.role,
+        });
     if (!acceptance) {
       return {
         ...base,
@@ -623,127 +1468,11 @@ export async function readConsumerDrift(
     policy: KFactoryConsumerChangePolicy;
   }
 ): Promise<KFactoryConsumerDriftItem[]> {
-  const consumptionRows = await db
-    .select({
-      id: artifactConsumptions.id,
-      documentId: artifactConsumptions.documentId,
-      publicationId: artifactConsumptions.publicationId,
-      version: artifactConsumptions.version,
-      publicationVersion: artifactPublications.version,
-    })
-    .from(artifactConsumptions)
-    .innerJoin(
-      artifactPublications,
-      and(
-        eq(artifactPublications.id, artifactConsumptions.publicationId),
-        eq(artifactPublications.taskId, artifactConsumptions.taskId),
-        eq(artifactPublications.ownerId, artifactConsumptions.ownerId)
-      )
-    )
-    .where(
-      and(
-        eq(artifactConsumptions.ownerId, input.ownerId),
-        eq(artifactConsumptions.taskId, input.taskId),
-        eq(artifactConsumptions.consumerUnitId, input.unitId)
-      )
-    )
-    .orderBy(desc(artifactConsumptions.documentId), desc(artifactConsumptions.version));
-
-  const latestByDocument = new Map<string, (typeof consumptionRows)[number]>();
-  for (const row of consumptionRows) {
-    if (!latestByDocument.has(row.documentId)) latestByDocument.set(row.documentId, row);
-  }
-  if (latestByDocument.size === 0) return [];
-
-  const documentIds = [...latestByDocument.keys()];
-  const latestPublications = await db
-    .selectDistinctOn([artifactPublications.documentId], {
-      id: artifactPublications.id,
-      documentId: artifactPublications.documentId,
-      version: artifactPublications.version,
-    })
-    .from(artifactPublications)
-    .where(
-      and(
-        eq(artifactPublications.ownerId, input.ownerId),
-        eq(artifactPublications.taskId, input.taskId),
-        inArray(artifactPublications.documentId, documentIds)
-      )
-    )
-    .orderBy(
-      asc(artifactPublications.documentId),
-      desc(artifactPublications.version),
-      desc(artifactPublications.createdAt),
-      desc(artifactPublications.id)
-    );
-  const latestByDocumentId = new Map(
-    latestPublications.map(publication => [publication.documentId, publication])
-  );
-  const affected: Array<{
-    consumption: (typeof consumptionRows)[number];
-    latest: { id: string; version: number };
-  }> = [];
-  for (const consumption of latestByDocument.values()) {
-    const latest = latestByDocumentId.get(consumption.documentId);
-    if (!latest || latest.version <= consumption.publicationVersion) continue;
-    affected.push({
-      consumption,
-      latest: { id: latest.id, version: latest.version },
-    });
-  }
-  if (affected.length === 0) return [];
-
-  const acknowledgedKeys = new Set<string>();
-  const acknowledgments = await db
-    .select({
-      consumptionId: artifactAcknowledgments.consumptionId,
-      publicationId: artifactAcknowledgments.publicationId,
-    })
-    .from(artifactAcknowledgments)
-    .where(
-      and(
-        eq(artifactAcknowledgments.ownerId, input.ownerId),
-        eq(artifactAcknowledgments.taskId, input.taskId),
-        inArray(
-          artifactAcknowledgments.consumptionId,
-          affected.map(item => item.consumption.id)
-        ),
-        inArray(
-          artifactAcknowledgments.publicationId,
-          affected.map(item => item.latest.id)
-        )
-      )
-    );
-  for (const acknowledgment of acknowledgments) {
-    acknowledgedKeys.add(`${acknowledgment.consumptionId}:${acknowledgment.publicationId}`);
-  }
-
-  return affected.map(({ consumption, latest }) => {
-    const acknowledged = acknowledgedKeys.has(`${consumption.id}:${latest.id}`);
-    let blocking = false;
-    let reason: string | null = null;
-    if (input.policy === 'acknowledge' && !acknowledged) {
-      blocking = true;
-      reason = 'consumer_acknowledgment_required';
-    } else if (input.policy === 'revalidate') {
-      blocking = true;
-      reason = 'consumer_revalidation_required';
-    } else if (input.policy === 'block') {
-      blocking = true;
-      reason = 'consumer_reconciliation_required';
-    }
-    return {
-      documentId: consumption.documentId,
-      consumptionId: consumption.id,
-      pinnedPublicationId: consumption.publicationId,
-      pinnedPublicationVersion: consumption.publicationVersion,
-      latestPublicationId: latest.id,
-      latestPublicationVersion: latest.version,
-      policy: input.policy,
-      requiredAction: input.policy,
-      acknowledged,
-      blocking,
-      reason,
-    };
+  const driftByUnitId = await readConsumerDriftBatch(db, {
+    ownerId: input.ownerId,
+    taskId: input.taskId,
+    unitIds: [input.unitId],
+    policy: input.policy,
   });
+  return driftByUnitId.get(input.unitId) ?? [];
 }

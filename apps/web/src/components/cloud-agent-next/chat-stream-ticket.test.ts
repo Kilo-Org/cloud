@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createStreamTicketAuthTracker, requestChatStreamTicket } from './chat-stream-ticket';
+import { StreamTicketFetchError } from '@kilocode/cloud-agent-sdk';
 
 const originalFetch = globalThis.fetch;
 const fetchMock = jest.fn<typeof fetch>();
@@ -106,7 +107,36 @@ describe('requestChatStreamTicket', () => {
       })
     );
 
-    expect(error).toBeInstanceOf(TypeError);
+    expect(error).toBeInstanceOf(StreamTicketFetchError);
+    expect((error as StreamTicketFetchError).retryable).toBe(true);
+    expect(onRequestFailed).toHaveBeenCalledTimes(1);
+    expect(onAuthenticationRequired).not.toHaveBeenCalled();
+  });
+
+  it('reports a retryable body-read failure as a failed request', async () => {
+    fetchMock.mockResolvedValue(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(new TypeError('stream aborted'));
+          },
+        }),
+        { status: 200 }
+      )
+    );
+    const onAuthenticationRequired = jest.fn();
+    const onRequestFailed = jest.fn();
+
+    const error = await captureError(
+      requestChatStreamTicket({
+        cloudAgentSessionId: 'workspace_1',
+        onAuthenticationRequired,
+        onRequestFailed,
+      })
+    );
+
+    expect(error).toBeInstanceOf(StreamTicketFetchError);
+    expect((error as StreamTicketFetchError).retryable).toBe(true);
     expect(onRequestFailed).toHaveBeenCalledTimes(1);
     expect(onAuthenticationRequired).not.toHaveBeenCalled();
   });

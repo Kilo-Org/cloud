@@ -146,18 +146,23 @@ export async function requestCloudAgentStreamTicket(
 ): Promise<{ ticket: string; expiresAt: number }> {
   const token = options.token;
   const signal = combineRequestSignals(options.signal, options.timeoutMs);
-  const response = await fetch(`${options.baseUrl}${CLOUD_AGENT_STREAM_TICKET_PATH}`, {
-    method: 'POST',
-    redirect: 'manual',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token === undefined || token === null || token === ''
-        ? {}
-        : { Authorization: `Bearer ${token}` }),
-    },
-    body: JSON.stringify(buildStreamTicketRequestBody(sessionId, options.organizationId)),
-    ...(signal ? { signal } : {}),
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${options.baseUrl}${CLOUD_AGENT_STREAM_TICKET_PATH}`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token === undefined || token === null || token === ''
+          ? {}
+          : { Authorization: `Bearer ${token}` }),
+      },
+      body: JSON.stringify(buildStreamTicketRequestBody(sessionId, options.organizationId)),
+      ...(signal ? { signal } : {}),
+    });
+  } catch {
+    throw new StreamTicketFetchError('Failed to get stream ticket', !options.signal?.aborted);
+  }
   if (!response.ok) {
     const retryable = response.status === 429 || response.status >= 500;
     const retryAfterMs = retryable
@@ -174,10 +179,7 @@ export async function requestCloudAgentStreamTicket(
   try {
     rawText = await response.text();
   } catch {
-    if (options.signal?.aborted) {
-      throw new StreamTicketFetchError('Failed to get stream ticket', false);
-    }
-    throw new StreamTicketHttpError(response.status, 'Failed to get stream ticket', true);
+    throw new StreamTicketFetchError('Failed to get stream ticket', !options.signal?.aborted);
   }
   let rawPayload: unknown;
   try {

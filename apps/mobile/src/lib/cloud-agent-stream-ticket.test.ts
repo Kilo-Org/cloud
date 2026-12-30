@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { StreamTicketFetchError } from '@kilocode/cloud-agent-sdk';
+
 import { fetchCloudAgentStreamTicket, StreamTicketHttpError } from './cloud-agent-stream-ticket';
 
 const getAuthTokenForRequestMock = vi.hoisted(() => vi.fn());
@@ -147,6 +149,24 @@ describe('fetchCloudAgentStreamTicket', () => {
 
     const init = fetchMock.mock.calls[0]?.[1] as { signal?: AbortSignal };
     expect(init.signal).toBe(controller.signal);
+  });
+
+  it('applies timeoutMs to the ticket request', async () => {
+    fetchMock.mockImplementation(
+      (_input: string, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        })
+    );
+
+    const rejection = await fetchCloudAgentStreamTicket('agent-1', undefined, {
+      timeoutMs: 10,
+    }).catch((error: unknown) => error);
+
+    expect(rejection).toBeInstanceOf(StreamTicketFetchError);
+    expect((rejection as StreamTicketFetchError).retryable).toBe(true);
   });
 
   it('throws when ticket is missing from an ok response', async () => {

@@ -155,6 +155,85 @@ describe('requestCloudAgentStreamTicket', () => {
     });
   });
 
+  it('wraps fetch rejections and body-read failures as retryable fetch errors', async () => {
+    jest.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await expect(
+      requestCloudAgentStreamTicket('session-1', { baseUrl: 'https://api.test' })
+    ).rejects.toMatchObject({
+      name: 'StreamTicketFetchError',
+      message: 'Failed to get stream ticket',
+      retryable: true,
+    });
+
+    jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(new TypeError('stream aborted'));
+          },
+        }),
+        { status: 200 }
+      )
+    );
+    await expect(
+      requestCloudAgentStreamTicket('session-1', { baseUrl: 'https://api.test' })
+    ).rejects.toMatchObject({
+      name: 'StreamTicketFetchError',
+      message: 'Failed to get stream ticket',
+      retryable: true,
+    });
+  });
+
+  it('marks caller aborts as non-retryable and timeouts as retryable', async () => {
+    const controller = new AbortController();
+    jest.spyOn(globalThis, 'fetch').mockImplementationOnce(
+      (_input, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () =>
+            reject(new DOMException('Aborted', 'AbortError'))
+          );
+        })
+    );
+    const callerAborted = requestCloudAgentStreamTicket('session-1', {
+      baseUrl: 'https://api.test',
+      signal: controller.signal,
+    });
+    controller.abort();
+    await expect(callerAborted).rejects.toMatchObject({
+      name: 'StreamTicketFetchError',
+      message: 'Failed to get stream ticket',
+      retryable: false,
+    });
+
+    jest.spyOn(globalThis, 'fetch').mockImplementationOnce((_input, init) =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream({
+            start(streamController) {
+              init?.signal?.addEventListener('abort', () =>
+                streamController.error(new DOMException('Aborted', 'AbortError'))
+              );
+            },
+            pull() {
+              return new Promise(() => {});
+            },
+          }),
+          { status: 200 }
+        )
+      )
+    );
+    await expect(
+      requestCloudAgentStreamTicket('session-1', {
+        baseUrl: 'https://api.test',
+        timeoutMs: 10,
+      })
+    ).rejects.toMatchObject({
+      name: 'StreamTicketFetchError',
+      message: 'Failed to get stream ticket',
+      retryable: true,
+    });
+  });
+
   it('falls back to the generic refusal message and rejects malformed ok payloads', async () => {
     jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(null, { status: 500 }));
     const fallback = await requestCloudAgentStreamTicket('session-1', {

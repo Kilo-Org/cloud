@@ -75,6 +75,12 @@ export async function requestChatStreamTicket({
       throw new Error(error.message);
     }
     if (error instanceof StreamTicketFetchError) {
+      if (error.retryable) {
+        // Transport, timeout, and body-read failures left no usable ticket;
+        // report the failed request instead of blaming the response payload.
+        onRequestFailed();
+        throw error;
+      }
       // Clear the notice only after a usable ticket arrived: a truncated or
       // malformed 200 leaves the stream without a ticket and must not hide it.
       throw new Error('Invalid stream ticket response');

@@ -39,7 +39,13 @@ const world = vi.hoisted(() => {
     refetch: vi.fn(),
   };
   return {
-    calls: [] as { route: QueryRoute; input: unknown; enabled: boolean }[],
+    calls: [] as {
+      route: QueryRoute;
+      input: unknown;
+      enabled: boolean;
+      networkMode?: string;
+      refetchOnReconnect?: boolean;
+    }[],
     routes: { offers, defaultRate, allocationRate },
     notice: null as null | {
       state: unknown;
@@ -50,12 +56,24 @@ const world = vi.hoisted(() => {
 });
 
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: (options: { __route?: QueryRoute; __input?: unknown; enabled?: boolean }) => {
+  useQuery: (options: {
+    __route?: QueryRoute;
+    __input?: unknown;
+    enabled?: boolean;
+    networkMode?: string;
+    refetchOnReconnect?: boolean;
+  }) => {
     const route = options.__route;
     if (route === undefined) {
       throw new Error('useQuery received an unrouted options object');
     }
-    world.calls.push({ route, input: options.__input, enabled: options.enabled === true });
+    world.calls.push({
+      route,
+      input: options.__input,
+      enabled: options.enabled === true,
+      networkMode: options.networkMode,
+      refetchOnReconnect: options.refetchOnReconnect,
+    });
     const result = world.routes[route];
     return {
       data: result.data,
@@ -138,13 +156,13 @@ const PAID_RATE = {
 };
 
 function expectedHourlyRate(hourlyUsd: number, language = i18n.language): string {
-  return isolateLtrBidiText(
-    i18n
-      .t('cloudAgent.compute.perHour', {
-        rate: formatPrefixedMoney(hourlyUsd, language),
-      })
-      .replaceAll('/', '/\u200E')
-  );
+  return i18n.t('cloudAgent.compute.perHour', {
+    rate: isolateLtrBidiText(formatPrefixedMoney(hourlyUsd, language)),
+  });
+}
+
+function expectedComputeLabel(label: string): string {
+  return isolateLtrBidiText(label);
 }
 
 function resetWorld() {
@@ -241,6 +259,27 @@ afterEach(() => {
 });
 
 describe('CodeReviewComputeNotice', () => {
+  it('settles every notice query offline instead of staying paused on the skeleton', async () => {
+    world.routes.offers.isPending = true;
+
+    const renderer = await renderNotice({
+      organizationId: ORGANIZATION_ID,
+      allocation: 'aws-ec2-8g',
+    });
+
+    const enabled = world.calls.filter(call => call.enabled);
+    expect(enabled.map(call => call.route).sort()).toEqual([
+      'allocationRate',
+      'defaultRate',
+      'offers',
+    ]);
+    for (const call of enabled) {
+      expect(call.networkMode).toBe('always');
+      expect(call.refetchOnReconnect).toBe(true);
+    }
+    renderer.unmount();
+  });
+
   it('renders paid compute with the formatted hourly rate and no action', async () => {
     world.routes.defaultRate.data = PAID_RATE;
 
@@ -392,7 +431,7 @@ describe('CodeReviewComputeNotice', () => {
         organizationId: ORGANIZATION_ID,
         allocation: 'aws-ec2-8g',
       });
-      const label = isolateLtrBidiText('AWS EC2 · 2 vCPU · 8 GiB');
+      const label = expectedComputeLabel('AWS EC2 · 2 vCPU · 8 GiB');
       expect(collectText(byoc.toJSON())).toContain(
         i18n.t('codeReviewer.computeNotice.byocDescription', { compute: label })
       );
@@ -424,7 +463,7 @@ describe('CodeReviewComputeNotice', () => {
     expect(copy).toContain(i18n.t('codeReviewer.computeNotice.byocTitle'));
     expect(copy).toContain(
       i18n.t('codeReviewer.computeNotice.byocDescription', {
-        compute: isolateLtrBidiText('AWS EC2 · 2 vCPU · 8 GiB'),
+        compute: expectedComputeLabel('AWS EC2 · 2 vCPU · 8 GiB'),
       })
     );
     expect(renderer.root.findAllByType('Button' as never)).toHaveLength(0);

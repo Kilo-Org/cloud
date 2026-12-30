@@ -9,6 +9,7 @@ import { Text } from '@/components/ui/text';
 import { isolateLtrBidiText } from '@/lib/bidi';
 import { formatPrefixedMoney } from '@/lib/format';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
+import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { useTRPC } from '@/lib/trpc';
 
 import {
@@ -27,17 +28,20 @@ export function CodeReviewComputeNoticeCard({
   const { t, i18n } = useTranslation();
   const colors = useThemeColors();
 
-  // The rate and its unit read as one left-to-right phrase. Isolating only the
-  // amount leaves the slash neutral between the isolate and a right-to-left
-  // unit, so the unit's direction pulls the slash to the wrong side. An LTR
-  // mark after the slash keeps it beside the amount while the unit keeps its
-  // own direction inside the isolated phrase.
-  const formatHourlyRate = (hourlyUsd: number): string => {
-    const phrase = t('cloudAgent.compute.perHour', {
-      rate: formatPrefixedMoney(hourlyUsd, i18n.language),
+  // Isolate only the amount: in a right-to-left sentence the amount then sits
+  // ahead of the hour unit in reading order while its symbols and digits keep
+  // their left-to-right order. Isolating the whole phrase would pin the unit to
+  // the right edge and reverse the rate when read right-to-left.
+  const formatHourlyRate = (hourlyUsd: number): string =>
+    t('cloudAgent.compute.perHour', {
+      rate: isolateLtrBidiText(formatPrefixedMoney(hourlyUsd, i18n.language)),
     });
-    return isolateLtrBidiText(phrase.replaceAll('/', '/\u200E'));
-  };
+
+  // Isolate the whole provider/capacity spec so a right-to-left sentence keeps
+  // the segments and their separators in one left-to-right run rather than
+  // letting the segments reorder and the trailing period attach to the memory
+  // amount.
+  const formatComputeLabel = (label: string): string => isolateLtrBidiText(label);
 
   const formatPriceOrUnavailable = (hourlyUsd: number | null): string =>
     hourlyUsd === null
@@ -111,7 +115,7 @@ export function CodeReviewComputeNoticeCard({
               </Text>
               <Text className="text-sm text-foreground">
                 {t('codeReviewer.computeNotice.byocDescription', {
-                  compute: isolateLtrBidiText(state.label),
+                  compute: formatComputeLabel(state.label),
                 })}
               </Text>
             </>
@@ -180,12 +184,14 @@ export function useCodeReviewComputeNotice({
       capability: 'review',
     }),
     enabled: enabled && organizationId !== undefined && allocation !== null,
+    ...SETTLE_WHILE_OFFLINE,
   });
   const kind = reviewComputeNoticeKind(allocation, offers.data);
   const ratePlan = reviewComputeRatePlan({ organizationId, allocation, kind });
   const defaultRate = useQuery({
     ...trpc.computeBilling.codeReviewRate.queryOptions({ organizationId }),
     enabled: enabled && ratePlan.defaultEnabled,
+    ...SETTLE_WHILE_OFFLINE,
   });
   const allocationRate = useQuery({
     ...trpc.computeBilling.codeReviewRate.queryOptions({
@@ -193,6 +199,7 @@ export function useCodeReviewComputeNotice({
       ...(ratePlan.allocation === undefined ? {} : { allocation: ratePlan.allocation }),
     }),
     enabled: enabled && ratePlan.allocationEnabled,
+    ...SETTLE_WHILE_OFFLINE,
   });
   const activeRate = ratePlan.active === 'allocation' ? allocationRate : defaultRate;
   const offersPending =

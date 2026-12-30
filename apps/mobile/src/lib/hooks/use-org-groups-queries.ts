@@ -1,5 +1,11 @@
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  type QueryClient,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { orgAuditLogQueryKey } from '@/lib/hooks/use-org-billing-queries';
@@ -27,12 +33,58 @@ export function useOrgGroup(
   enabled: boolean
 ) {
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const listState = queryClient.getQueryState<OrgGroupList>(
+    trpc.organizations.groups.list.queryKey({ organizationId: organizationId ?? '' })
+  );
+  const seededGroup =
+    groupId != null && listState?.data?.access === 'manager'
+      ? listState.data.groups.find(group => group.id === groupId)
+      : undefined;
   return useQuery(
     trpc.organizations.groups.get.queryOptions(
       { organizationId: organizationId ?? '', groupId: groupId ?? '' },
-      { enabled: enabled && organizationId != null && groupId != null }
+      {
+        enabled: enabled && organizationId != null && groupId != null,
+        ...(seededGroup !== undefined
+          ? {
+              initialData: { group: seededGroup },
+              initialDataUpdatedAt: listState?.dataUpdatedAt ?? 0,
+            }
+          : {}),
+      }
     )
   );
+}
+
+/**
+ * Seeds the edit read's cache entry from the groups list payload when opening a
+ * group. The list's manager branch carries the exact record `groups.get`
+ * answers, so a fresh open needs no second read. A non-positive timestamp is
+ * ignored, existing fresh data is never overwritten, and an invalidated entry
+ * is refreshed even if its timestamp matches.
+ */
+export function seedOrgGroupFromList(
+  queryClient: Pick<QueryClient, 'getQueryState' | 'setQueryData'>,
+  trpc: ReturnType<typeof useTRPC>,
+  input: { organizationId: string; group: OrgGroup; updatedAt: number }
+) {
+  if (input.updatedAt <= 0) {
+    return;
+  }
+  const getKey = trpc.organizations.groups.get.queryKey({
+    organizationId: input.organizationId,
+    groupId: input.group.id,
+  });
+  const existing = queryClient.getQueryState(getKey);
+  if (
+    existing !== undefined &&
+    !existing.isInvalidated &&
+    existing.dataUpdatedAt >= input.updatedAt
+  ) {
+    return;
+  }
+  queryClient.setQueryData(getKey, { group: input.group }, { updatedAt: input.updatedAt });
 }
 
 /**

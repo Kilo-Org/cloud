@@ -15,7 +15,7 @@ import { selectOrgListErrorView } from '@/components/organization/org-list-error
 import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useOrgGroup } from '@/lib/hooks/use-org-groups-queries';
+import { useOrgGroup, useOrgGroupMemberSearch } from '@/lib/hooks/use-org-groups-queries';
 import { isMoneyRole, useOrgBoundary } from '@/lib/hooks/use-organization-queries';
 
 const GROUPS_LIST_PATH = '/(app)/(tabs)/(3_profile)/organization/groups';
@@ -43,6 +43,14 @@ export function OrganizationGroupFormScreen({ groupId }: Readonly<{ groupId: str
   const enterprise = isOrganizationGroupsEnabled(org?.plan);
   const canManage = canManageOrganization(role);
   const groupQuery = useOrgGroup(organizationId, groupId, enterprise && canManage);
+  // Warm the member picker's first page in parallel with `groups.get` on a
+  // direct edit open. A seeded or already-settled query makes this a no-op
+  // because the form shares the query key and reuses the cached page.
+  useOrgGroupMemberSearch({
+    organizationId,
+    query: '',
+    enabled: enterprise && canManage && groupId !== null && groupQuery.isPending,
+  });
 
   if (isResolving || organizationId == null || org == null) {
     return <OrganizationBoundary title={t('organization.settingsOnWeb.groups')} />;
@@ -88,23 +96,27 @@ export function OrganizationGroupFormScreen({ groupId }: Readonly<{ groupId: str
   if (groupQuery.isError) {
     const errorView = selectOrgListErrorView(groupQuery.error);
     // `groups.get` answers an unknown or deleted group with NOT_FOUND, so the
-    // missing group arrives here, not as an empty success.
+    // missing group arrives here, not as an empty success. It wins even over a
+    // stale seeded record; any other background refetch failure keeps the
+    // already-loaded form mounted.
     if (errorView.variant === 'not-found') {
       return <GroupNotFound />;
     }
-    return (
-      <View className="flex-1 bg-background">
-        <ScreenHeader
-          title={t('organization.settingsOnWeb.groups')}
-          backFallback={GROUPS_LIST_PATH as Href}
-        />
-        <QueryError
-          variant={errorView.variant}
-          onRetry={errorView.showRetry ? () => void groupQuery.refetch() : undefined}
-          isRetrying={groupQuery.isFetching}
-        />
-      </View>
-    );
+    if (groupQuery.data == null) {
+      return (
+        <View className="flex-1 bg-background">
+          <ScreenHeader
+            title={t('organization.settingsOnWeb.groups')}
+            backFallback={GROUPS_LIST_PATH as Href}
+          />
+          <QueryError
+            variant={errorView.variant}
+            onRetry={errorView.showRetry ? () => void groupQuery.refetch() : undefined}
+            isRetrying={groupQuery.isFetching}
+          />
+        </View>
+      );
+    }
   }
 
   const group = groupId === null ? undefined : groupQuery.data?.group;

@@ -1099,18 +1099,46 @@ describe('CreditsCard organization balance source', () => {
     }
   );
 
-  it('waits for the organization role before starting the member balance read', async () => {
+  it('starts the member balance read in parallel while the organization role is still loading', async () => {
     currentUser.userId = 'user-1';
     savedMetadata.set(ORGANIZATION_STORAGE_KEY, 'org-a');
     listState.payload = billingManagerOrgs;
+    const pendingBalance = Promise.withResolvers<{ balance: number }>();
+    getContextBalanceQueryFn.mockReturnValue(pendingBalance.promise);
 
     const { texts, unmount } = await mountCard(createTestQueryClient());
     try {
       await waitFor(
-        () => texts().includes('SKELETON') && orgCreditBlocksQueryFn.mock.calls.length === 1
+        () =>
+          getContextBalanceQueryFn.mock.calls.length === 1 &&
+          orgCreditBlocksQueryFn.mock.calls.length === 1 &&
+          texts().includes('SKELETON')
       );
-      expect(getContextBalanceQueryFn).not.toHaveBeenCalled();
+      expect(getContextBalanceQueryFn).toHaveBeenCalledTimes(1);
       expect(orgCreditBlocksQueryFn).toHaveBeenCalledTimes(1);
+      expect(texts()).toContain('SKELETON');
+      expect(texts()).not.toContain('$0.00');
+    } finally {
+      unmount();
+      pendingBalance.resolve({ balance: 0 });
+    }
+  });
+
+  it('keeps the balance skeleton until the organization role settles even after the parallel read answers', async () => {
+    currentUser.userId = 'user-1';
+    savedMetadata.set(ORGANIZATION_STORAGE_KEY, 'org-a');
+    listState.payload = billingManagerOrgs;
+    getContextBalanceQueryFn.mockResolvedValue({ balance: 7 });
+
+    const { texts, unmount } = await mountCard(createTestQueryClient());
+    try {
+      await waitFor(() => getContextBalanceQueryFn.mock.calls.length === 1);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(texts()).toContain('SKELETON');
+      expect(texts()).not.toContain('$7.00');
+      expect(texts()).not.toContain('$0.00');
     } finally {
       unmount();
     }
@@ -1244,8 +1272,8 @@ describe('CreditsCard organization balance source', () => {
 
       expect(retryOrganizations).toHaveBeenCalledTimes(1);
       expect(refetchUserId).toHaveBeenCalledTimes(1);
-      // The role is still unknown until the list answers, so the member balance
-      // read is neither started nor manually fetched past that gate.
+      // A failed list leaves no role to choose a source by, so the member
+      // balance read stays off and the retry cannot fetch past that gate.
       expect(getContextBalanceQueryFn).not.toHaveBeenCalled();
     } finally {
       unmount();

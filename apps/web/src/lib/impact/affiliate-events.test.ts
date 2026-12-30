@@ -357,6 +357,74 @@ describe('affiliate-events', () => {
     expect(rows.find(row => row.event_type === 'trial_start')?.delivery_state).toBe('blocked');
   });
 
+  it('backfills a missing parent event using the persisted attribution tracking ID', async () => {
+    const user = await insertTestUser();
+    const { recordAffiliateAttributionAndQueueParentEvent } =
+      await import('@/lib/impact/affiliate-events');
+
+    await db.insert(user_affiliate_attributions).values({
+      user_id: user.id,
+      provider: 'impact',
+      tracking_id: 'impact-click-persisted',
+    });
+
+    const parentEvent = await recordAffiliateAttributionAndQueueParentEvent({
+      userId: user.id,
+      provider: 'impact',
+      trackingId: 'impact-click-new',
+      customerEmail: user.google_user_email,
+      eventDate: new Date('2026-04-09T10:00:00.000Z'),
+    });
+
+    expect(parentEvent?.payload_json.trackingId).toBe('impact-click-persisted');
+    const attributions = await db
+      .select()
+      .from(user_affiliate_attributions)
+      .where(eq(user_affiliate_attributions.user_id, user.id));
+    expect(attributions.map(row => row.tracking_id)).toEqual(['impact-click-persisted']);
+    expect(await getUserAffiliateEvents(user.id)).toHaveLength(1);
+  });
+
+  it('does not write when the attribution row and parent event already exist', async () => {
+    const user = await insertTestUser();
+    const { recordAffiliateAttributionAndQueueParentEvent } =
+      await import('@/lib/impact/affiliate-events');
+
+    const initialParent = await recordAffiliateAttributionAndQueueParentEvent({
+      userId: user.id,
+      provider: 'impact',
+      trackingId: 'impact-click-existing',
+      customerEmail: user.google_user_email,
+      eventDate: new Date('2026-04-09T10:00:00.000Z'),
+    });
+
+    const queryCounts = { select: 0, insert: 0, update: 0 };
+    const countingDatabase = new Proxy(db, {
+      get(target, property, receiver) {
+        if (typeof property === 'string' && property in queryCounts) {
+          const method = Reflect.get(target, property, receiver) as (...args: unknown[]) => unknown;
+          return (...args: unknown[]) => {
+            queryCounts[property as keyof typeof queryCounts] += 1;
+            return method.apply(target, args);
+          };
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    }) as typeof db;
+
+    const existingParent = await recordAffiliateAttributionAndQueueParentEvent({
+      database: countingDatabase,
+      userId: user.id,
+      provider: 'impact',
+      trackingId: 'impact-click-different',
+      customerEmail: user.google_user_email,
+      eventDate: new Date('2026-04-09T10:05:00.000Z'),
+    });
+
+    expect(existingParent?.id).toBe(initialParent?.id);
+    expect(queryCounts).toEqual({ select: 2, insert: 0, update: 0 });
+  });
+
   it('delivers a parent event before its blocked child and leaves the child queued until the processing gap passes', async () => {
     const user = await insertTestUser();
     const {

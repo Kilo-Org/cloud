@@ -853,6 +853,22 @@ export async function findOrCreateParentEvent(
   const database = getDatabaseClient(params.database);
   const dedupeKey = buildParentEventDedupeKey(params.userId, params.provider);
 
+  const [existingEvent] = await database
+    .select()
+    .from(user_affiliate_events)
+    .where(eq(user_affiliate_events.dedupe_key, dedupeKey))
+    .limit(1);
+  if (existingEvent) {
+    logInfo('Affiliate parent event already exists', {
+      ...buildAffiliateEventLogFields(existingEvent),
+    });
+    logImpactReferralDebug(
+      'Affiliate parent event already exists',
+      buildAffiliateEventLogFields(existingEvent)
+    );
+    return existingEvent;
+  }
+
   const { event, inserted } = await upsertAffiliateEventByDedupeKey(database, {
     user_id: params.userId,
     provider: params.provider,
@@ -902,22 +918,52 @@ export async function recordAffiliateAttributionAndQueueParentEvent(
     return null;
   }
 
-  await database
-    .insert(user_affiliate_attributions)
-    .values({
-      user_id: params.userId,
-      provider: params.provider,
-      tracking_id: trackingId,
-    })
-    .onConflictDoNothing({
-      target: [user_affiliate_attributions.user_id, user_affiliate_attributions.provider],
-    });
+  const existingAttributionWhere = and(
+    eq(user_affiliate_attributions.user_id, params.userId),
+    eq(user_affiliate_attributions.provider, params.provider)
+  );
+  const [existingAttribution] = await database
+    .select({ tracking_id: user_affiliate_attributions.tracking_id })
+    .from(user_affiliate_attributions)
+    .where(existingAttributionWhere)
+    .limit(1);
+
+  let persistedTrackingId = existingAttribution?.tracking_id;
+  if (!persistedTrackingId) {
+    const [insertedAttribution] = await database
+      .insert(user_affiliate_attributions)
+      .values({
+        user_id: params.userId,
+        provider: params.provider,
+        tracking_id: trackingId,
+      })
+      .onConflictDoNothing({
+        target: [user_affiliate_attributions.user_id, user_affiliate_attributions.provider],
+      })
+      .returning({ tracking_id: user_affiliate_attributions.tracking_id });
+    persistedTrackingId = insertedAttribution?.tracking_id;
+
+    if (!persistedTrackingId) {
+      const [concurrentAttribution] = await database
+        .select({ tracking_id: user_affiliate_attributions.tracking_id })
+        .from(user_affiliate_attributions)
+        .where(existingAttributionWhere)
+        .limit(1);
+      persistedTrackingId = concurrentAttribution?.tracking_id;
+    }
+  }
+
+  if (!persistedTrackingId) {
+    throw new Error(
+      `Affiliate attribution missing after insert: ${params.userId}/${params.provider}`
+    );
+  }
 
   return await findOrCreateParentEvent({
     database,
     userId: params.userId,
     provider: params.provider,
-    trackingId,
+    trackingId: persistedTrackingId,
     customerEmailHash: hashEmailForImpact(params.customerEmail),
     eventDate: params.eventDate,
   });

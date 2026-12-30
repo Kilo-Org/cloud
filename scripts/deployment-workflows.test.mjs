@@ -1203,6 +1203,12 @@ test('deploy jobs use the pinned Blacksmith checkout and keep its required optio
     'fetch-depth': 0,
     filter: 'blob:none',
     'persist-credentials': false,
+    'sparse-checkout-cone-mode': false,
+    'sparse-checkout':
+      '/.github/actions/require-deploy-gate/\n' +
+      '/scripts/ci/deploy-candidate.mjs\n' +
+      '/scripts/ci/deploy-identical-inputs.mjs\n' +
+      '/scripts/ci/deploy-hold.jq\n',
   });
 });
 
@@ -3523,6 +3529,13 @@ function assertGatePair(pair, { file, sha, extraIf = '' }) {
   assert.equal(pair.checkout['continue-on-error'], undefined);
   assert.equal(pair.require['continue-on-error'], undefined);
   assert.equal(pair.checkout.with['persist-credentials'], false);
+  assert.equal(pair.checkout.with['sparse-checkout-cone-mode'], false);
+  assert.deepEqual(pair.checkout.with['sparse-checkout'].trim().split('\n'), [
+    '/.github/actions/require-deploy-gate/',
+    '/scripts/ci/deploy-candidate.mjs',
+    '/scripts/ci/deploy-identical-inputs.mjs',
+    '/scripts/ci/deploy-hold.jq',
+  ]);
   assert.equal(pair.require.uses, './.deploy-gate-trusted/.github/actions/require-deploy-gate');
   assert.equal(pair.require.with.sha, sha);
   if (sha === '${{ steps.entry.outputs.source-sha }}') {
@@ -3915,7 +3928,16 @@ test('every privileged workflow job admits its source or has a current exemption
         assert.equal(pair.checkout.with.ref, '${{ github.sha }}');
         assert.equal(pair.checkout.with.path, '.deploy-gate-trusted');
         assert.equal(pair.checkout.with['persist-credentials'], false);
-        assert.equal(pair.checkout.with['sparse-checkout'], '.github/actions/require-deploy-gate');
+        assert.equal(pair.checkout.with['fetch-depth'], 0);
+        assert.equal(pair.checkout.with.filter, 'blob:none');
+        assert.equal(pair.checkout.with['sparse-checkout-cone-mode'], false);
+        assert.equal(
+          pair.checkout.with['sparse-checkout'],
+          '/.github/actions/require-deploy-gate/\n' +
+            '/scripts/ci/deploy-candidate.mjs\n' +
+            '/scripts/ci/deploy-identical-inputs.mjs\n' +
+            '/scripts/ci/deploy-hold.jq\n'
+        );
         assert.equal(pair.checkout.if, DEPLOY_GATE_NONLEGACY_IF);
         assert.equal(pair.require.if, pair.checkout.if);
         assert.equal(pair.require['continue-on-error'], undefined);
@@ -13179,6 +13201,34 @@ test('the BYOC image release keeps baking and publication in separate roles', ()
     )
   );
   assert.deepEqual([...variables].toSorted(), [...named].toSorted());
+});
+
+test('every trusted deploy gate reader uses the minimal blobless sparse checkout', () => {
+  const requiredPaths = [
+    '/.github/actions/require-deploy-gate/',
+    '/scripts/ci/deploy-candidate.mjs',
+    '/scripts/ci/deploy-identical-inputs.mjs',
+    '/scripts/ci/deploy-hold.jq',
+  ];
+  let count = 0;
+  for (const [file, doc] of allWorkflows()) {
+    for (const [jobName, job] of Object.entries(doc.jobs)) {
+      for (const step of job.steps ?? []) {
+        if (step.name !== 'Checkout trusted deploy gate reader') continue;
+        count++;
+        const label = `${file}/${jobName}`;
+        assert.equal(step.uses, blacksmithCheckout, label);
+        assert.equal(step.with.ref, '${{ github.sha }}', label);
+        assert.equal(step.with.path, '.deploy-gate-trusted', label);
+        assert.equal(step.with['fetch-depth'], 0, label);
+        assert.equal(step.with.filter, 'blob:none', label);
+        assert.equal(step.with['persist-credentials'], false, label);
+        assert.equal(step.with['sparse-checkout-cone-mode'], false, label);
+        assert.deepEqual(step.with['sparse-checkout'].trim().split('\n'), requiredPaths, label);
+      }
+    }
+  }
+  assert.ok(count >= 41, `expected at least 41 trusted checkouts, found ${count}`);
 });
 
 if (!isMainThread) {

@@ -57,13 +57,14 @@ export function liveRowActivityKey(row: SessionPreviewLiveRow | undefined): stri
   ]);
 }
 
-/** Non-live, hidden, and terminal previews stop polling the row. */
+/** Non-live, hidden, terminal, and errored previews stop polling the row. */
 export function liveRowPollInterval(options: {
   live: boolean;
   visible: boolean;
   row: SessionPreviewLiveRow | undefined;
+  hasError?: boolean;
 }): number | false {
-  if (!options.live || !options.visible || isTerminalLiveRow(options.row)) {
+  if (!options.live || !options.visible || options.hasError || isTerminalLiveRow(options.row)) {
     return false;
   }
   return LIVE_PREVIEW_POLL_INTERVAL_MS;

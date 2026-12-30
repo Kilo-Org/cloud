@@ -205,6 +205,7 @@ describe('injectVirtualModels', () => {
       },
       expect.objectContaining({
         slug: 'openrouter/free',
+        name: 'OpenRouter: Free Models Router',
         endpoint: {
           provider_display_name: 'Virtual',
           openrouter_required: true,

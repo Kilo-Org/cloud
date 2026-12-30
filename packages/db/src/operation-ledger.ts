@@ -1179,9 +1179,11 @@ export async function settleOperation(
 /**
  * Settles several rows in one batch. A single row delegates to
  * {@link settleOperation}. Multi-row batches validate every entry up front and
- * run one set-based CTE update plus outbox insert; entries that need the
- * locked path, or that the fast statement did not match, are settled inside
- * one shared transaction. Results align with the input order.
+ * run the whole batch in one transaction: a set-based CTE update plus outbox
+ * insert for eligible rows, with entries that need the locked path (including
+ * duplicate row ids) or that the fast statement did not match settled
+ * sequentially in the same transaction. Any failure rolls back the entire
+ * batch. Results align with the input order.
  */
 export async function settleOperations(
   database: LedgerDatabase,
@@ -1193,9 +1195,9 @@ export async function settleOperations(
     if (!only) return [];
     return [await settleOperation(database, only)];
   }
-  const fastResults = await trySettleBatchFastPath(database, inputs);
-  if (fastResults) return fastResults;
   return runInTransaction(database, async tx => {
+    const fastResults = await trySettleBatchFastPath(tx, inputs);
+    if (fastResults) return fastResults;
     const results: SettleOperationResult[] = [];
     for (const input of inputs) {
       results.push(await settleOperationInTransaction(tx, input));
@@ -1483,9 +1485,12 @@ async function trySettleBatchFastPath(
   inputs: readonly SettleOperationInput[]
 ): Promise<SettleOperationResult[] | null> {
   const entries: PreparedBatchSettleEntry[] = [];
+  const seenRowIds = new Set<string>();
   for (let index = 0; index < inputs.length; index += 1) {
     const input = inputs[index];
     if (!input) return null;
+    if (seenRowIds.has(input.rowId)) return null;
+    seenRowIds.add(input.rowId);
     const prepared = await prepareBatchSettleEntry(index, input);
     if (!prepared) return null;
     entries.push(prepared);

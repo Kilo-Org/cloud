@@ -234,7 +234,23 @@ export async function settleCodeReviewLedgerRows(
     }
   } catch (error) {
     logExceptInTest('[code-review-ledger] Failed to settle code review ledger rows', {
+      reviewIds: unique.map(row => row.reviewId),
       error: error instanceof Error ? error.message : String(error),
     });
+    for (const row of unique) {
+      try {
+        await settleCodeReviewLedgerRowOn(db, {
+          reviewId: row.reviewId,
+          status: row.status,
+          terminalReason: row.terminalReason,
+          triggerSource: row.triggerSource,
+        });
+      } catch (rowError) {
+        logExceptInTest('[code-review-ledger] Failed to settle code review ledger row', {
+          reviewId: row.reviewId,
+          error: rowError instanceof Error ? rowError.message : String(rowError),
+        });
+      }
+    }
   }
 }

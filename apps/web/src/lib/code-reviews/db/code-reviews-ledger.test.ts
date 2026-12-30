@@ -23,7 +23,7 @@ jest.mock('@kilocode/db/operation-ledger', () => {
 });
 
 import { createHash } from 'node:crypto';
-import { codeReviewTerminalOutcome } from '../code-review-ledger';
+import { codeReviewTerminalOutcome, settleCodeReviewLedgerRows } from '../code-review-ledger';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   agent_configs,
@@ -352,6 +352,124 @@ describe('cancel settle is best-effort', () => {
         )
       );
     expect(outbox).toHaveLength(2);
+    await db
+      .delete(analytics_event_outbox)
+      .where(
+        and(
+          eq(analytics_event_outbox.event_name, 'code_review_settled'),
+          inArray(analytics_event_outbox.distinct_id, [testUser.google_user_email ?? testUser.id])
+        )
+      );
+  });
+
+  it('falls back to per-review settlement when the batch settle fails', async () => {
+    const reviewIds: string[] = [];
+    for (const [index, triggerSource] of (['manual', 'webhook'] as const).entries()) {
+      const reviewId = await createCodeReview({
+        owner: { type: 'user', id: testUser.id, userId: testUser.id },
+        platformIntegrationId: githubIntegrationId,
+        repoFullName: `${REPO}-settle-fallback-${index}`,
+        prNumber: 5 + index,
+        prUrl: `https://github.com/${REPO}-settle-fallback-${index}/pull/${5 + index}`,
+        prTitle: `ledger settle fallback ${index}`,
+        prAuthor: 'octocat',
+        baseRef: 'main',
+        headRef: `feature/ledger-settle-fallback-${index}`,
+        headSha: sha(`ledger-settle-fallback-${index}-head-sha`),
+        platform: 'github',
+        triggerSource,
+      });
+      reviewIds.push(reviewId);
+    }
+    createdReviewIds.push(...reviewIds);
+
+    const actual = jest.requireActual('@kilocode/db/operation-ledger') as {
+      settleOperation: (...args: unknown[]) => Promise<unknown>;
+    };
+    mockSettleOperation.mockImplementation(actual.settleOperation);
+    mockSettleOperations.mockRejectedValueOnce(new Error('batch settle failed'));
+
+    await settleCodeReviewLedgerRows(
+      reviewIds.map((reviewId, index) => ({
+        reviewId,
+        status: 'cancelled',
+        terminalReason: 'superseded',
+        triggerSource: index === 0 ? 'manual' : 'webhook',
+      }))
+    );
+
+    expect(mockSettleOperations).toHaveBeenCalledTimes(1);
+    expect(mockSettleOperation).toHaveBeenCalledTimes(2);
+    const outbox = await db
+      .select()
+      .from(analytics_event_outbox)
+      .where(
+        and(
+          eq(analytics_event_outbox.event_name, 'code_review_settled'),
+          inArray(analytics_event_outbox.distinct_id, [testUser.google_user_email ?? testUser.id])
+        )
+      );
+    expect(outbox).toHaveLength(2);
+    await db
+      .delete(analytics_event_outbox)
+      .where(
+        and(
+          eq(analytics_event_outbox.event_name, 'code_review_settled'),
+          inArray(analytics_event_outbox.distinct_id, [testUser.google_user_email ?? testUser.id])
+        )
+      );
+  });
+
+  it('isolates per-review failures when falling back after a batch settle failure', async () => {
+    const reviewIds: string[] = [];
+    for (const index of [0, 1]) {
+      const reviewId = await createCodeReview({
+        owner: { type: 'user', id: testUser.id, userId: testUser.id },
+        platformIntegrationId: githubIntegrationId,
+        repoFullName: `${REPO}-settle-fallback-failure-${index}`,
+        prNumber: 7 + index,
+        prUrl: `https://github.com/${REPO}-settle-fallback-failure-${index}/pull/${7 + index}`,
+        prTitle: `ledger settle fallback failure ${index}`,
+        prAuthor: 'octocat',
+        baseRef: 'main',
+        headRef: `feature/ledger-settle-fallback-failure-${index}`,
+        headSha: sha(`ledger-settle-fallback-failure-${index}-head-sha`),
+        platform: 'github',
+        triggerSource: 'manual',
+      });
+      reviewIds.push(reviewId);
+    }
+    createdReviewIds.push(...reviewIds);
+
+    const actual = jest.requireActual('@kilocode/db/operation-ledger') as {
+      settleOperation: (...args: unknown[]) => Promise<unknown>;
+    };
+    mockSettleOperation
+      .mockRejectedValueOnce(new Error('row settle failed'))
+      .mockImplementation(actual.settleOperation);
+    mockSettleOperations.mockRejectedValueOnce(new Error('batch settle failed'));
+
+    await settleCodeReviewLedgerRows(
+      reviewIds.map(reviewId => ({
+        reviewId,
+        status: 'cancelled',
+        terminalReason: 'superseded',
+        triggerSource: 'manual',
+      }))
+    );
+
+    expect(mockSettleOperations).toHaveBeenCalledTimes(1);
+    expect(mockSettleOperation).toHaveBeenCalledTimes(2);
+    const outbox = await db
+      .select()
+      .from(analytics_event_outbox)
+      .where(
+        and(
+          eq(analytics_event_outbox.event_name, 'code_review_settled'),
+          inArray(analytics_event_outbox.distinct_id, [testUser.google_user_email ?? testUser.id])
+        )
+      );
+    expect(outbox).toHaveLength(1);
     await db
       .delete(analytics_event_outbox)
       .where(

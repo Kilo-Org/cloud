@@ -20,6 +20,7 @@ import {
   formatSandboxV1OperationKey,
   getOperation,
   settleOperation,
+  settleOperations,
   markReconcilePending,
   recordOperationProgress,
   recordOperationAcceptance,
@@ -1501,6 +1502,70 @@ describe('operation ledger (integration)', () => {
     await expect(
       markReconcilePending(db, { rowId, outboxEvent: invalidEvent })
     ).resolves.toMatchObject({ status: 'completed' });
+    expect(await db.select().from(analytics_event_outbox)).toHaveLength(0);
+  });
+
+  it('settles duplicate row ids sequentially in a batch', async () => {
+    const admitted = await admitSession('batch-duplicate-settle-user');
+    if (admitted.admission !== 'admitted') throw new Error('Expected admission');
+    const rowId = admitted.row.id;
+
+    const results = await settleOperations(db, [
+      {
+        rowId,
+        status: 'completed',
+        outcomeCode: 'first',
+        outboxEvent: terminalSessionEvent({ outcome: 'completed' }),
+      },
+      {
+        rowId,
+        status: 'failed',
+        outcomeCode: 'second',
+        outboxEvent: terminalSessionEvent({ outcome: 'failed' }),
+      },
+    ]);
+
+    expect(results).toHaveLength(2);
+    expect(results[0]).toMatchObject({
+      settled: true,
+      row: { id: rowId, status: 'completed', outcome_code: 'first' },
+    });
+    expect(results[1]).toMatchObject({
+      settled: false,
+      row: { id: rowId, status: 'completed', outcome_code: 'first' },
+    });
+    expect(await db.select().from(analytics_event_outbox)).toHaveLength(1);
+  });
+
+  it('rolls back batch fast-path settlements when a fallback row fails', async () => {
+    const fastRow = await admitSession('batch-atomic-fast-user');
+    const failingRow = await admitSession('batch-atomic-failing-user');
+    if (fastRow.admission !== 'admitted' || failingRow.admission !== 'admitted') {
+      throw new Error('Expected admissions');
+    }
+    await recordOperationProgress(db, failingRow.row.id, { pad: 'x'.repeat(4000) });
+
+    await expect(
+      settleOperations(db, [
+        {
+          rowId: fastRow.row.id,
+          status: 'completed',
+          outboxEvent: terminalSessionEvent({ outcome: 'completed' }),
+        },
+        {
+          rowId: failingRow.row.id,
+          status: 'failed',
+          canonicalResult: { tail: 'y'.repeat(200) },
+        },
+      ])
+    ).rejects.toBeInstanceOf(CanonicalResultTooLargeError);
+
+    const rows = await db
+      .select()
+      .from(operation_ledgers)
+      .where(sql`${operation_ledgers.id} IN (${fastRow.row.id}, ${failingRow.row.id})`);
+    expect(rows).toHaveLength(2);
+    expect(rows.every(row => row.status === 'admitted')).toBe(true);
     expect(await db.select().from(analytics_event_outbox)).toHaveLength(0);
   });
 

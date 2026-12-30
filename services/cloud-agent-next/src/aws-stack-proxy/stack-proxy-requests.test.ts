@@ -5,7 +5,19 @@ import type { AwsStackProxyGrant } from '@kilocode/worker-utils/aws-stack-proxy'
 import type { RedeemedScmHeaders } from '../scm-broker/managed-forwarding.js';
 import type { RuntimeProxyHandleClaims } from '../runtime-credential-proxy.js';
 import type { Env } from '../types.js';
+import { AwsStackProxy } from './aws-stack-proxy-do.js';
 import { answerStackProxyRequest } from './stack-proxy-requests.js';
+
+vi.mock('cloudflare:workers', () => ({
+  DurableObject: class {
+    ctx: unknown;
+    env: unknown;
+    constructor(ctx: unknown, env: unknown) {
+      this.ctx = ctx;
+      this.env = env;
+    }
+  },
+}));
 
 const gitTokenRpcAuthMock = vi.hoisted(() =>
   vi.fn(async (_env: unknown, _route: string, _ctx?: unknown) => undefined)
@@ -909,34 +921,95 @@ describe('AWS stack proxy downstream deadlines', () => {
     });
   });
 
-  it('recovers a healthy request after four concurrent hung body-carrying requests time out', async () => {
+  it('caps body decisions, releases slots after timeout, and recovers a healthy request', async () => {
     let hung = true;
+    const admitAwsScm = vi.fn(async () =>
+      hung ? never<never>() : { ok: true as const, authority: { type: 'unmanaged' as const } }
+    );
     const env = {
-      SANDBOX_CONTROL: {
-        getByName: () => ({
-          admitAwsScm: async () =>
-            hung ? never() : { ok: true, authority: { type: 'unmanaged' } },
-        }),
-      },
+      SANDBOX_CONTROL: { getByName: () => ({ admitAwsScm }) },
     } as unknown as Env;
-    const hungMessages = Array.from({ length: 4 }, () =>
+    const activeLink = {
+      seq: 1,
+      instanceId: grant.instanceId,
+      protocolVersion: 3,
+      connectedAt: 0,
+    };
+    const storage = new Map<string, unknown>([
+      ['active-link', activeLink],
+      [`grant:${grant.address}`, grant],
+    ]);
+    const ctx = {
+      id: { name: '11111111-1111-4111-8111-111111111111' },
+      storage: {
+        get: async (key: string) => storage.get(key),
+        list: async ({ prefix = '' }: { prefix?: string } = {}) =>
+          new Map([...storage].filter(([key]) => key.startsWith(prefix))),
+        put: async (key: string, value: unknown) => {
+          storage.set(key, value);
+        },
+        delete: async (keys: string | string[]) => {
+          for (const key of Array.isArray(keys) ? keys : [keys]) storage.delete(key);
+        },
+      },
+    };
+    const proxy = new AwsStackProxy(ctx as never, env);
+    let attachment: unknown = {
+      phase: 'ready',
+      seq: activeLink.seq,
+      instanceId: activeLink.instanceId,
+      protocolVersion: activeLink.protocolVersion,
+      snapshotAt: 0,
+      acknowledged: true,
+    };
+    const sent: unknown[] = [];
+    const socket = {
+      readyState: WebSocket.OPEN,
+      serializeAttachment: (value: unknown) => {
+        attachment = value;
+      },
+      deserializeAttachment: () => attachment,
+      send: (data: string) => sent.push(JSON.parse(data)),
+      close: vi.fn(),
+    } as unknown as WebSocket;
+
+    const bodyMessages = Array.from({ length: 4 }, () =>
       scmMessage({ body: { contentType: 'application/json', base64: 'e30=' } })
     );
-    const pending = hungMessages.map(message => answerStackProxyRequest(env, grant, message));
+    const pending = bodyMessages.map(message =>
+      proxy.webSocketMessage(socket, JSON.stringify(message))
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(admitAwsScm).toHaveBeenCalledTimes(4);
+    expect(sent).toEqual([]);
+
+    const refused = scmMessage({ body: { contentType: 'application/json', base64: 'e30=' } });
+    await proxy.webSocketMessage(socket, JSON.stringify(refused));
+    expect(admitAwsScm).toHaveBeenCalledTimes(4);
+    expect(sent).toContainEqual({
+      type: 'scm_result',
+      id: refused.id,
+      result: { kind: 'deny', status: 503 },
+    });
+
     await vi.advanceTimersByTimeAsync(AWS_EGRESS_CONTROL_TIMEOUT_MS);
-    const replies = await Promise.all(pending);
-    for (const [index, message] of hungMessages.entries()) {
-      expect(replies[index]).toEqual({
+    await Promise.all(pending);
+    expect(sent).toHaveLength(5);
+    for (const message of bodyMessages) {
+      expect(sent).toContainEqual({
         type: 'scm_result',
         id: message.id,
         result: { kind: 'deny', status: 503 },
       });
     }
+
     hung = false;
-    const healthy = scmMessage();
-    const healthyPending = answerStackProxyRequest(env, grant, healthy);
+    const healthy = scmMessage({ body: { contentType: 'application/json', base64: 'e30=' } });
+    const healthyPending = proxy.webSocketMessage(socket, JSON.stringify(healthy));
     await vi.advanceTimersByTimeAsync(0);
-    await expect(healthyPending).resolves.toEqual({
+    await healthyPending;
+    expect(admitAwsScm).toHaveBeenCalledTimes(5);
+    expect(sent).toContainEqual({
       type: 'scm_result',
       id: healthy.id,
       result: {

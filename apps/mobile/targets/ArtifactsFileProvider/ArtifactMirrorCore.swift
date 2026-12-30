@@ -454,7 +454,9 @@ final class ArtifactMirror: @unchecked Sendable {
   private func invalidateFailedLoad(generation: UInt64, ticket: UInt64) {
     lock.lock()
     defer { lock.unlock() }
-    guard invalidationGeneration == generation, ticket >= lastPublishedTicket else {
+    // Only the newest started load may invalidate; an older failure must not
+    // cancel a newer load that is still decoding a valid manifest.
+    guard invalidationGeneration == generation, ticket == nextLoadTicket else {
       return
     }
     invalidationGeneration &+= 1
@@ -483,7 +485,7 @@ final class ArtifactMirror: @unchecked Sendable {
     lock.lock()
     if let cached = cachedSnapshot, let cachedStamp, cachedStamp == stamp, let cachedAt {
       let elapsed = now.timeIntervalSince(cachedAt)
-      if elapsed >= 0 && elapsed < Self.snapshotCacheTTL {
+      if elapsed < Self.snapshotCacheTTL {
         lock.unlock()
         return cached
       }
@@ -491,6 +493,13 @@ final class ArtifactMirror: @unchecked Sendable {
       self.cachedStamp = nil
       self.cachedAt = nil
     } else if let existingStamp = self.cachedStamp, existingStamp != stamp {
+      guard lastPublishedTicket == startState.published else {
+        // A newer load published after this request read its stamp, so this
+        // request's stamp is stale. Leave the newer snapshot and in-flight
+        // loads alone; the publish-time stamp check rejects this load.
+        lock.unlock()
+        return nil
+      }
       invalidationGeneration &+= 1
       cachedSnapshot = nil
       cachedStamp = nil
@@ -627,7 +636,7 @@ final class ArtifactMirror: @unchecked Sendable {
       let entry = filenameCache[sessionId], entry.stamp == stamp
     {
       let elapsed = now.timeIntervalSince(entry.createdAt)
-      if elapsed >= 0 && elapsed < Self.filenameCacheTTL {
+      if elapsed < Self.filenameCacheTTL {
         touchFilenameCacheLocked(sessionId)
         let filenames = entry.filenames
         lock.unlock()

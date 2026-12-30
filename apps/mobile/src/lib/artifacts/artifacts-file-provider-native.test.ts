@@ -66,6 +66,18 @@ describe('artifacts File Provider mirror core', () => {
     expect(coreSource).toContain('func invalidateCache()');
     expect(coreSource).toContain('invalidationGeneration &+= 1');
     expect(coreSource).toContain('ticket < lastPublishedTicket');
+    // Only the newest started load can invalidate a failed load, a stale
+    // pre-lock stamp must not wipe a newer published snapshot, and a negative
+    // elapsed time still reuses a fresh cache entry.
+    expect(coreSource).toContain(
+      'guard invalidationGeneration == generation, ticket == nextLoadTicket else {'
+    );
+    expect(coreSource).not.toContain('ticket >= lastPublishedTicket');
+    expect(coreSource).toContain('guard lastPublishedTicket == startState.published else {');
+    expect(coreSource).toContain('if elapsed < Self.snapshotCacheTTL {');
+    expect(coreSource).toContain('if elapsed < Self.filenameCacheTTL {');
+    expect(coreSource).not.toContain('elapsed >= 0 && elapsed < Self.snapshotCacheTTL');
+    expect(coreSource).not.toContain('elapsed >= 0 && elapsed < Self.filenameCacheTTL');
   });
 
   it.runIf(toolchain !== undefined)(

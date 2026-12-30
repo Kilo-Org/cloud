@@ -164,6 +164,10 @@ func makeSession(_ id: String, title: String, files: [(id: String, name: String)
     testDuplicateLookupAndFilenameSemantics()
     testSnapshotCacheTTLAndInvalidation()
     testOlderLoadCannotOverwriteNewerSnapshot()
+    testFailedOlderLoadCannotAbortNewerLoad()
+    testStalePrelockStampDoesNotWipeNewerSnapshot()
+    testNegativeElapsedReusesFreshSnapshot()
+    testNegativeElapsedReusesFreshFilenameCache()
     testInvalidatedLoadCannotRepopulateCache()
     testVisibilityRevalidationDuringLoad()
     testBulkMetadataAndFallback()
@@ -389,6 +393,267 @@ func makeSession(_ id: String, title: String, files: [(id: String, name: String)
     precondition(mirror.session(id: "old") == nil, "older snapshot never overwrites newer")
   }
 
+  private static func testFailedOlderLoadCannotAbortNewerLoad() {
+    let root = makeTempDirectory("artifact-mirror-failed-older-load")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let manifest = manifestData([makeSession("s1", title: "One", files: [])])
+    writeManifest(manifest, to: root)
+
+    let olderEntered = DispatchSemaphore(value: 0)
+    let olderRelease = DispatchSemaphore(value: 0)
+    let newerEntered = DispatchSemaphore(value: 0)
+    let newerRelease = DispatchSemaphore(value: 0)
+    let callLock = NSLock()
+    var callCount = 0
+    let recorder = TestWorkRecorder()
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+    let mirror = ArtifactMirror(
+      rootURL: { root.appendingPathComponent(ArtifactMirror.directoryName, isDirectory: true) },
+      isWithheld: { _ in false },
+      clock: { now },
+      manifestDataLoader: { url in
+        callLock.lock()
+        callCount += 1
+        let call = callCount
+        callLock.unlock()
+        if call == 1 {
+          olderEntered.signal()
+          olderRelease.wait()
+          return nil
+        }
+        newerEntered.signal()
+        newerRelease.wait()
+        return try? Data(contentsOf: url)
+      },
+      workObserver: { recorder.record($0) }
+    )
+
+    let olderDone = DispatchSemaphore(value: 0)
+    var olderResult: ArtifactManifest.Session?
+    DispatchQueue.global().async {
+      olderResult = mirror.session(id: "s1")
+      olderDone.signal()
+    }
+    olderEntered.wait()
+    let newerDone = DispatchSemaphore(value: 0)
+    var newerResult: ArtifactManifest.Session?
+    DispatchQueue.global().async {
+      newerResult = mirror.session(id: "s1")
+      newerDone.signal()
+    }
+    newerEntered.wait()
+    olderRelease.signal()
+    olderDone.wait()
+    newerRelease.signal()
+    newerDone.wait()
+
+    precondition(olderResult == nil, "older failed load returns nil")
+    precondition(newerResult?.id == "s1", "older failure does not abort the newer load")
+    precondition(recorder.count(.manifestRead) == 2, "both in-flight loads read once")
+    precondition(mirror.session(id: "s1") != nil, "newer snapshot is published and reusable")
+    precondition(recorder.count(.manifestRead) == 2, "older failure did not clear the newer snapshot")
+  }
+
+  private static func testStalePrelockStampDoesNotWipeNewerSnapshot() {
+    let root = makeTempDirectory("artifact-mirror-stale-stamp")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let oldManifest = manifestData([makeSession("old", title: "Old", files: [])])
+    let newManifest = manifestData([
+      makeSession("new", title: "New", files: [("one", "one.txt")]),
+    ])
+    writeManifest(oldManifest, to: root)
+
+    let staleCaptured = DispatchSemaphore(value: 0)
+    let staleRelease = DispatchSemaphore(value: 0)
+    let stampCallLock = NSLock()
+    var firstStampCall = true
+    let recorder = TestWorkRecorder()
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+    let mirror = ArtifactMirror(
+      rootURL: { root.appendingPathComponent(ArtifactMirror.directoryName, isDirectory: true) },
+      isWithheld: { _ in false },
+      clock: { now },
+      stampProvider: { url in
+        let values = try? url.resourceValues(forKeys: [
+          .contentModificationDateKey, .fileSizeKey,
+        ])
+        let stamp = ArtifactManifestStamp(
+          modified: values?.contentModificationDate,
+          size: values?.fileSize
+        )
+        stampCallLock.lock()
+        let isFirst = firstStampCall
+        if isFirst {
+          firstStampCall = false
+        }
+        stampCallLock.unlock()
+        if isFirst {
+          staleCaptured.signal()
+          staleRelease.wait()
+        }
+        return stamp
+      },
+      workObserver: { recorder.record($0) }
+    )
+
+    let staleDone = DispatchSemaphore(value: 0)
+    var staleResult: ArtifactManifest.Session?
+    DispatchQueue.global().async {
+      staleResult = mirror.session(id: "old")
+      staleDone.signal()
+    }
+    staleCaptured.wait()
+    writeManifest(newManifest, to: root)
+    precondition(
+      mirror.session(id: "new") != nil,
+      "newer snapshot publishes while the older stat is paused"
+    )
+    let readsAfterNewer = recorder.count(.manifestRead)
+    staleRelease.signal()
+    staleDone.wait()
+
+    precondition(staleResult == nil, "stale pre-lock load returns nil")
+    precondition(mirror.session(id: "new") != nil, "newer snapshot survives the stale stamp")
+    precondition(
+      recorder.count(.manifestRead) == readsAfterNewer,
+      "stale pre-lock stamp does not clear the newer snapshot"
+    )
+  }
+
+  private static func testNegativeElapsedReusesFreshSnapshot() {
+    let root = makeTempDirectory("artifact-mirror-negative-elapsed")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let manifest = manifestData([makeSession("s1", title: "One", files: [])])
+    writeManifest(manifest, to: root)
+
+    let staleCaptured = DispatchSemaphore(value: 0)
+    let staleRelease = DispatchSemaphore(value: 0)
+    let stampCallLock = NSLock()
+    var firstStampCall = true
+    let clockLock = NSLock()
+    var clockCalls = 0
+    let base = Date(timeIntervalSince1970: 1_700_000_000)
+    let later = base.addingTimeInterval(10)
+    let recorder = TestWorkRecorder()
+    let mirror = ArtifactMirror(
+      rootURL: { root.appendingPathComponent(ArtifactMirror.directoryName, isDirectory: true) },
+      isWithheld: { _ in false },
+      clock: {
+        clockLock.lock()
+        clockCalls += 1
+        let call = clockCalls
+        clockLock.unlock()
+        return call == 1 ? base : later
+      },
+      stampProvider: { url in
+        let values = try? url.resourceValues(forKeys: [
+          .contentModificationDateKey, .fileSizeKey,
+        ])
+        let stamp = ArtifactManifestStamp(
+          modified: values?.contentModificationDate,
+          size: values?.fileSize
+        )
+        stampCallLock.lock()
+        let isFirst = firstStampCall
+        if isFirst {
+          firstStampCall = false
+        }
+        stampCallLock.unlock()
+        if isFirst {
+          staleCaptured.signal()
+          staleRelease.wait()
+        }
+        return stamp
+      },
+      workObserver: { recorder.record($0) }
+    )
+
+    let staleDone = DispatchSemaphore(value: 0)
+    var staleResult: ArtifactManifest.Session?
+    DispatchQueue.global().async {
+      staleResult = mirror.session(id: "s1")
+      staleDone.signal()
+    }
+    staleCaptured.wait()
+    precondition(mirror.session(id: "s1") != nil, "later request warms the snapshot cache")
+    precondition(recorder.count(.manifestRead) == 1, "later request reads the manifest once")
+    staleRelease.signal()
+    staleDone.wait()
+
+    precondition(staleResult?.id == "s1", "earlier request reuses the fresh snapshot")
+    precondition(
+      recorder.count(.manifestRead) == 1,
+      "negative elapsed time does not discard a fresh snapshot"
+    )
+  }
+
+  private static func testNegativeElapsedReusesFreshFilenameCache() {
+    let root = makeTempDirectory("artifact-mirror-negative-elapsed-filenames")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let manifest = manifestData([
+      makeSession("s1", title: "One", files: [("f1", "file.txt")]),
+    ])
+    writeManifest(manifest, to: root)
+
+    let staleCaptured = DispatchSemaphore(value: 0)
+    let staleRelease = DispatchSemaphore(value: 0)
+    let lockCallLock = NSLock()
+    var firstLockCall = true
+    let clockLock = NSLock()
+    var clockCalls = 0
+    let base = Date(timeIntervalSince1970: 1_700_000_000)
+    let later = base.addingTimeInterval(10)
+    let recorder = TestWorkRecorder()
+    let mirror = ArtifactMirror(
+      rootURL: { root.appendingPathComponent(ArtifactMirror.directoryName, isDirectory: true) },
+      isWithheld: { _ in
+        lockCallLock.lock()
+        let isFirst = firstLockCall
+        if isFirst {
+          firstLockCall = false
+        }
+        lockCallLock.unlock()
+        if isFirst {
+          staleCaptured.signal()
+          staleRelease.wait()
+        }
+        return false
+      },
+      clock: {
+        clockLock.lock()
+        clockCalls += 1
+        let call = clockCalls
+        clockLock.unlock()
+        return call == 1 ? base : later
+      },
+      workObserver: { recorder.record($0) }
+    )
+
+    let staleDone = DispatchSemaphore(value: 0)
+    var staleItems: [ArtifactMirrorFileItem] = []
+    DispatchQueue.global().async {
+      staleItems = mirror.sessionItems(sessionId: "s1")
+      staleDone.signal()
+    }
+    staleCaptured.wait()
+    let freshItems = mirror.sessionItems(sessionId: "s1")
+    precondition(freshItems.map { $0.filename } == ["file.txt"], "later request resolves filenames")
+    precondition(recorder.count(.filenameCompute) == 1, "later request computes filenames once")
+    precondition(recorder.count(.manifestRead) == 1, "later request reads the manifest once")
+    staleRelease.signal()
+    staleDone.wait()
+
+    precondition(staleItems.map { $0.filename } == ["file.txt"], "earlier request reuses filenames")
+    precondition(
+      recorder.count(.filenameCompute) == 1,
+      "negative elapsed time does not discard a fresh filename cache entry"
+    )
+    precondition(
+      recorder.count(.manifestRead) == 1,
+      "earlier request reuses the fresh snapshot"
+    )
+  }
+
   private static func testInvalidatedLoadCannotRepopulateCache() {
     let root = makeTempDirectory("artifact-mirror-invalidation-race")
     defer { try? FileManager.default.removeItem(at: root) }
@@ -609,8 +874,16 @@ func makeSession(_ id: String, title: String, files: [(id: String, name: String)
         copyRelease.wait()
         try FileManager.default.copyItem(at: src, to: dst)
       },
-      creationDateProvider: { _ in now.addingTimeInterval(-ArtifactStaging.stagedCopyLifetime - 1) }
+      creationDateProvider: { url in
+        let name = url.lastPathComponent
+        if name == "boundary" || name == stagedDirectoryName {
+          return now
+        }
+        return now.addingTimeInterval(-ArtifactStaging.stagedCopyLifetime - 1)
+      }
     )
+    let entriesBeforeActive =
+      (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
     let stageDone = DispatchSemaphore(value: 0)
     var activeStaged: URL?
     DispatchQueue.global().async {
@@ -622,6 +895,7 @@ func makeSession(_ id: String, title: String, files: [(id: String, name: String)
     let entriesBeforeSweep =
       (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
     precondition(entriesBeforeSweep.count >= 3, "in-flight directory exists before sweep")
+    let inFlightNames = entriesBeforeSweep.filter { !entriesBeforeActive.contains($0) }
     activeScheduler.runNext()
     let entriesAfterSweep =
       (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
@@ -629,6 +903,12 @@ func makeSession(_ id: String, title: String, files: [(id: String, name: String)
       entriesAfterSweep.count == entriesBeforeSweep.count,
       "sweep skips the directory whose copy is still in flight"
     )
+    for name in inFlightNames {
+      precondition(
+        entriesAfterSweep.contains(name),
+        "in-flight directory survives the sweep"
+      )
+    }
     copyRelease.signal()
     stageDone.wait()
     precondition(activeStaged != nil, "in-flight copy completes")

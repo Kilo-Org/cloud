@@ -162,7 +162,17 @@ function enqueuePresign(partId: string, entry: PresignEntry, kind: PresignKind):
     (existing.state === 'queued' || existing.state === 'active') &&
     isTaskCurrent(existing)
   ) {
-    return Promise.resolve(false);
+    if (existing.state === 'queued' && !canIssueTask(existing)) {
+      // A queued task whose cache entry was evicted or whose ref went stale can
+      // no longer issue; replace it instead of suppressing the new request.
+      const queuedIndex = presignQueue.indexOf(existing);
+      if (queuedIndex !== -1) {
+        presignQueue.splice(queuedIndex, 1);
+      }
+      finishTask(existing, false);
+    } else {
+      return Promise.resolve(false);
+    }
   }
   return new Promise<boolean>(resolve => {
     const task: PresignTask = {
@@ -199,6 +209,11 @@ function recordRenewFailure(partId: string): void {
 async function performPresign(task: PresignTask): Promise<boolean> {
   const { partId, entry, kind } = task;
   const renewing = kind !== 'initial';
+  const failureEntry = {
+    attachmentRef: entry.attachmentRef,
+    mime: entry.mime,
+    ...(entry.filename ? { filename: entry.filename } : {}),
+  };
   if (!isTaskCurrent(task)) {
     return false;
   }
@@ -216,7 +231,7 @@ async function performPresign(task: PresignTask): Promise<boolean> {
       if (renewing) {
         recordRenewFailure(partId);
       } else {
-        markFilePartResolveFailed(partId);
+        markFilePartResolveFailed(partId, failureEntry);
       }
     }
     return false;
@@ -228,7 +243,7 @@ async function performPresign(task: PresignTask): Promise<boolean> {
     if (renewing) {
       recordRenewFailure(partId);
     } else {
-      markFilePartResolveFailed(partId);
+      markFilePartResolveFailed(partId, failureEntry);
     }
     return false;
   }
@@ -237,6 +252,7 @@ async function performPresign(task: PresignTask): Promise<boolean> {
     mime: entry.mime,
     ...(entry.filename ? { filename: entry.filename } : {}),
     urlExpiresAt: parseTimestamp(result.expiresAt).getTime(),
+    attachmentRef: entry.attachmentRef,
   });
   // The trusted expiry moved: re-arm the sweep so the fresh URL is renewed
   // before it lapses instead of waiting on the old deadline.

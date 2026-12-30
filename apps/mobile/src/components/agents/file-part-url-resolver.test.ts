@@ -370,6 +370,13 @@ describe('useResolvedFilePartUrl sweeper', () => {
     expect(sharedTimerDelays()).toEqual([2_147_483_647, 900_000 - 120_000]);
 
     // A cache clear invalidates the armed generation even with the same deadline.
+    // Unmount earlier probes first so they cannot re-resolve their own entries.
+    act(() => {
+      for (const renderer of mounted) {
+        renderer.unmount();
+      }
+    });
+    mounted.length = 0;
     clearFilePartCache();
     cacheRenewableEntry(
       'part-d',
@@ -684,6 +691,22 @@ describe('presign URL validation', () => {
     expect(getFilePartCacheEntry('part-1')?.url).toBeUndefined();
   });
 
+  it('records a failed initial resolve before any cache entry exists', async () => {
+    getAttachmentDownloadUrlMutate.mockRejectedValueOnce(new Error('presign failed'));
+    const part = makeFilePart('part-1', uuid, 'a.png');
+
+    const renderer = await mountProbe(part);
+    await flushMicrotasks();
+
+    expect(textOf(renderer)).toBe('error||false');
+    expect(getFilePartCacheEntry('part-1')).toEqual({
+      mime: 'image/png',
+      filename: 'a.png',
+      attachmentRef: { messageUuid: uuid, filename: 'a.png' },
+      resolveFailed: true,
+    });
+  });
+
   it('clears renewing and keeps the last good URL when a renew returns an untrusted URL', async () => {
     const r2Url = `${R2_URL}/old`;
     cacheRenewableEntry('part-1', { uuid, filename: 'a.png' }, { url: r2Url });
@@ -985,9 +1008,14 @@ describe('presign concurrency limit', () => {
     expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(4);
     const initialUuids = getAttachmentDownloadUrlMutate.mock.calls.map(call => call[0].messageUuid);
     expect(new Set(initialUuids).size).toBe(4);
+    const firstUuid = initialUuids[0] ?? '';
+
+    // Sweep heap order for equal deadlines: part-1, part-3, part-6, part-2 are
+    // active; part-5 then part-4 are queued.
+    expect(initialUuids).toEqual([parts[0]?.uuid, parts[2]?.uuid, parts[5]?.uuid, parts[1]?.uuid]);
 
     // A duplicate request for a queued part does not issue another mutation.
-    await expect(refreshFilePartUrl('part-6')).resolves.toBe(false);
+    await expect(refreshFilePartUrl('part-5')).resolves.toBe(false);
     expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(4);
 
     const firstRequest = requestsByUuid.get(initialUuids[0] ?? '');
@@ -1000,20 +1028,92 @@ describe('presign concurrency limit', () => {
 
     expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(5);
     const fifthUuid = getAttachmentDownloadUrlMutate.mock.calls[4]?.[0]?.messageUuid;
-    expect(initialUuids).not.toContain(fifthUuid);
+    expect(fifthUuid).toBe(parts[4]?.uuid);
 
-    const settled = new Set<string>();
-    while (settled.size < parts.length) {
-      for (const [uuid, request] of requestsByUuid) {
-        if (!settled.has(uuid)) {
-          settled.add(uuid);
-          settlePresign(request, 'success', `${R2_URL}/fresh-${settled.size}`);
-        }
-      }
-      // eslint-disable-next-line no-await-in-loop -- each settlement drains the next queued slot
-      await flushMicrotasks();
+    const fifthRequest = requestsByUuid.get(fifthUuid ?? '');
+    expect(fifthRequest).toBeDefined();
+    if (!fifthRequest) {
+      throw new Error('missing fifth presign request');
     }
+    settlePresign(fifthRequest, 'success', `${R2_URL}/fresh-1`);
+    await flushMicrotasks();
+
     expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(6);
+    const sixthUuid = getAttachmentDownloadUrlMutate.mock.calls[5]?.[0]?.messageUuid;
+    expect(sixthUuid).toBe(parts[3]?.uuid);
+
+    for (const [uuid, request] of requestsByUuid) {
+      if (uuid !== firstUuid && uuid !== fifthUuid) {
+        settlePresign(request, 'success', `${R2_URL}/fresh`);
+      }
+    }
+    await flushMicrotasks();
+  });
+
+  it('replaces a queued task whose cache entry was evicted', async () => {
+    const requestsByUuid = new Map<string, PromiseWithResolvers<PresignResult>>();
+    getAttachmentDownloadUrlMutate.mockImplementation(
+      (input: { messageUuid: string; filename: string }) => {
+        const request = Promise.withResolvers<PresignResult>();
+        requestsByUuid.set(input.messageUuid, request);
+        return request.promise;
+      }
+    );
+    for (const { id, uuid, filename } of parts) {
+      cacheRenewableEntry(
+        id,
+        { uuid, filename },
+        { url: `${R2_URL}/${id}-old`, urlExpiresAt: Date.now() + 900_000 }
+      );
+    }
+    const active = parts.slice(0, 4).map(({ id }) => refreshFilePartUrl(id));
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(4);
+    const stale = refreshFilePartUrl('part-5');
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(4);
+
+    const queuedPart = parts[4];
+    if (!queuedPart) {
+      throw new Error('missing queued part');
+    }
+    advance(30 * 60 * 1000 + 1);
+    const renderer = await mountProbe(
+      makeFilePart(queuedPart.id, queuedPart.uuid, queuedPart.filename)
+    );
+    await expect(stale).resolves.toBe(false);
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(4);
+
+    const firstUuid = getAttachmentDownloadUrlMutate.mock.calls[0]?.[0]?.messageUuid ?? '';
+    for (const [uuid, request] of requestsByUuid) {
+      if (uuid !== firstUuid) {
+        settlePresign(request, 'success', `${R2_URL}/fresh`);
+      }
+    }
+    const firstRequest = requestsByUuid.get(firstUuid);
+    expect(firstRequest).toBeDefined();
+    if (!firstRequest) {
+      throw new Error('missing first presign request');
+    }
+    settlePresign(firstRequest, 'success', `${R2_URL}/fresh`);
+    await flushMicrotasks();
+
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(5);
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenLastCalledWith({
+      messageUuid: queuedPart.uuid,
+      filename: queuedPart.filename,
+    });
+    const initialRequest = requestsByUuid.get(queuedPart.uuid);
+    expect(initialRequest).toBeDefined();
+    if (!initialRequest) {
+      throw new Error('missing initial presign request');
+    }
+    settlePresign(initialRequest, 'success', `${R2_URL}/initial-5`);
+    await flushMicrotasks();
+    for (const promise of active) {
+      // eslint-disable-next-line no-await-in-loop -- drain each pending refresh
+      await expect(promise).resolves.toBe(true);
+    }
+    expect(getFilePartCacheEntry(queuedPart.id)?.url).toBe(`${R2_URL}/initial-5`);
+    expect(textOf(renderer)).toBe(`ready|${R2_URL}/initial-5|false`);
   });
 
   it('caps initial resolutions and drains them before a cache entry exists', async () => {
@@ -1049,9 +1149,11 @@ describe('presign concurrency limit', () => {
         Math.min(4 + settled, parts.length)
       );
     }
-    for (const [index, { id }] of parts.entries()) {
+    for (const [index, { id, uuid, filename }] of parts.entries()) {
       const entry = getFilePartCacheEntry(id);
       expect(entry?.url).toBe(`${R2_URL}/initial-${index + 1}`);
+      expect(entry?.urlExpiresAt).toBe(Date.parse('2099-01-01T00:00:00Z'));
+      expect(entry?.attachmentRef).toEqual({ messageUuid: uuid, filename });
     }
   });
 

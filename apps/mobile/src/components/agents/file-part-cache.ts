@@ -438,7 +438,13 @@ export function cacheFilePart(
  */
 export function overwriteFilePartCacheEntry(
   partId: string,
-  payload: Readonly<{ url: string; mime: string; filename?: string; urlExpiresAt?: number }>
+  payload: Readonly<{
+    url: string;
+    mime: string;
+    filename?: string;
+    urlExpiresAt?: number;
+    attachmentRef?: CloudAgentAttachmentRef;
+  }>
 ): void {
   pruneExpired();
   if (!isUsableFilePartUrl(payload.url)) {
@@ -484,10 +490,16 @@ function syncRenewableDeadline(partId: string, entry: FilePartCacheEntry): void 
 
 function applyOverwrite(
   partId: string,
-  payload: Readonly<{ url: string; mime: string; filename?: string; urlExpiresAt?: number }>,
+  payload: Readonly<{
+    url: string;
+    mime: string;
+    filename?: string;
+    urlExpiresAt?: number;
+    attachmentRef?: CloudAgentAttachmentRef;
+  }>,
   resolved?: Readonly<{ url: string; diskFile?: File; bytes: number }>
 ): void {
-  const attachmentRef = entriesByPartId.get(partId)?.entry.attachmentRef;
+  const attachmentRef = payload.attachmentRef ?? entriesByPartId.get(partId)?.entry.attachmentRef;
   const entry: FilePartCacheEntry = {
     url: resolved?.url ?? payload.url,
     mime: payload.mime,
@@ -500,11 +512,30 @@ function applyOverwrite(
   emitChange(partId);
 }
 
-/** Mark an existing entry's last on-demand presign as failed. */
-export function markFilePartResolveFailed(partId: string): void {
+/** Mark an entry's last on-demand presign as failed. When no entry exists yet
+ *  (an initial presign that resolved before any cache write), a ref-only failed
+ *  entry is materialized so the mounted hook leaves `resolving` and retry works. */
+export function markFilePartResolveFailed(
+  partId: string,
+  fallback?: Readonly<{
+    attachmentRef: CloudAgentAttachmentRef;
+    mime: string;
+    filename?: string;
+  }>
+): void {
   pruneExpired();
   const record = entriesByPartId.get(partId);
   if (!record) {
+    if (fallback === undefined) {
+      return;
+    }
+    storeRecord(partId, {
+      mime: fallback.mime,
+      ...(fallback.filename ? { filename: fallback.filename } : {}),
+      attachmentRef: fallback.attachmentRef,
+      resolveFailed: true,
+    });
+    emitChange(partId);
     return;
   }
   const next = { ...record.entry, resolveFailed: true };

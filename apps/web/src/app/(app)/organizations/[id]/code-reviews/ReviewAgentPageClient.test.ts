@@ -631,6 +631,34 @@ describe('ReviewAgentPageClient URL tab state', () => {
     expect(text).toContain('BitbucketPermissions');
   });
 
+  it('preserves unrelated query params and returnTo from the current URL when switching tabs', async () => {
+    renderClient({ initialPlatform: 'gitlab', initialTab: 'config' });
+    if (!testControls) throw new Error('Test window not installed');
+    testControls.setLocation(
+      '/organizations/org-1/code-reviews?utm=1&platform=gitlab&returnTo=%2Fsettings%3Fx%3D1'
+    );
+
+    await selectTab('Analytics');
+    const search = new URLSearchParams(testControls.location.search);
+    expect(search.get('utm')).toBe('1');
+    expect(search.get('platform')).toBe('gitlab');
+    expect(search.get('tab')).toBe('analytics');
+    expect(search.get('returnTo')).toBe('/settings?x=1');
+  });
+
+  it('restores returnTo on popstate and drops stale returnTo when the destination omits it', async () => {
+    renderClient({ initialPlatform: 'github', initialTab: 'config', returnTo: '/stale' });
+    if (!testControls) throw new Error('Test window not installed');
+
+    await dispatchPopState('?platform=gitlab&returnTo=%2Fsettings%3Fx%3D1');
+    await selectTab('Analytics');
+    expect(new URLSearchParams(testControls.location.search).get('returnTo')).toBe('/settings?x=1');
+
+    await dispatchPopState('?platform=gitlab');
+    await selectTab('Config');
+    expect(new URLSearchParams(testControls.location.search).has('returnTo')).toBe(false);
+  });
+
   it('keeps state changes working when history.pushState throws or is unavailable', async () => {
     renderClient({ initialPlatform: 'github', initialTab: 'config' });
 

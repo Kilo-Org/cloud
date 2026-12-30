@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
-import { formatGitUrlProject, repositoryNameFromGitUrl } from './git-url-project';
+import {
+  buildRepoBrowseUrl,
+  detectGitPlatform,
+  extractRepoFromGitUrl,
+  formatGitUrlProject,
+  parseGitRemoteUrl,
+  repositoryNameFromGitUrl,
+} from './git-url-project';
 
 describe('formatGitUrlProject (percent-decoded segments)', () => {
   it('decodes an encoded CJK repository name in an https URL', () => {
@@ -151,5 +158,159 @@ describe('repositoryNameFromGitUrl', () => {
     expect(repositoryNameFromGitUrl('git@github.com:owner/repo ')).toBe(
       'git@github.com:owner/repo '
     );
+  });
+});
+
+describe('parseGitRemoteUrl', () => {
+  it('parses protocol and SCP remotes into raw and decoded segments', () => {
+    const parsed = parseGitRemoteUrl('https://github.com/org/my%20repo.git/?tab=readme#top');
+    expect(parsed).toMatchObject({
+      protocol: 'https:',
+      host: 'github.com',
+      origin: 'https://github.com',
+      rawSegments: ['org', 'my%20repo.git'],
+      decodedSegments: ['org', 'my repo.git'],
+      projectSegments: ['org', 'my repo.git'],
+    });
+    expect(parseGitRemoteUrl('git@github.com:Org/Repo.GIT/')).toMatchObject({
+      protocol: 'scp',
+      host: 'github.com',
+      rawSegments: ['Org', 'Repo.GIT'],
+    });
+  });
+
+  it('rejects malformed authority, scheme, whitespace, backslash, dot, and encoded separator inputs', () => {
+    expect(parseGitRemoteUrl('')).toBeNull();
+    expect(parseGitRemoteUrl('ftp://github.com/org/repo')).toBeNull();
+    expect(parseGitRemoteUrl('https:///org/repo')).toBeNull();
+    expect(parseGitRemoteUrl('https://github.com:bad/org/repo')).toBeNull();
+    expect(parseGitRemoteUrl('https://github.com/org/repo with space')).toBeNull();
+    expect(parseGitRemoteUrl('https://github.com\\org\\repo')).toBeNull();
+    expect(parseGitRemoteUrl('https://github.com/org/../repo')).toBeNull();
+    expect(parseGitRemoteUrl('https://github.com/org/%2e%2e/repo')).toBeNull();
+    expect(parseGitRemoteUrl('https://github.com/org/re%2fpo')).toBeNull();
+    expect(parseGitRemoteUrl('https://github.com/org/re%5cpo')).toBeNull();
+  });
+});
+
+describe('extractRepoFromGitUrl', () => {
+  it('preserves case, decodes once, and strips one suffix from the final segment', () => {
+    expect(extractRepoFromGitUrl('https://github.com/Org/Repo.GIT/')).toBe('Org/Repo');
+    expect(extractRepoFromGitUrl('git@github.com:Org/Repo.git?ref=main')).toBe('Org/Repo');
+    expect(extractRepoFromGitUrl('https://github.com/org/50%2525-off.git')).toBe('org/50%25-off');
+    expect(extractRepoFromGitUrl('https://github.com/org/%ZZ-repo.git')).toBe('org/%ZZ-repo');
+  });
+
+  it('returns undefined for non-URLs, short paths, malformed inputs, and dangling .git segments', () => {
+    expect(extractRepoFromGitUrl('org/repo')).toBeUndefined();
+    expect(extractRepoFromGitUrl('https://github.com/onlyone')).toBeUndefined();
+    expect(extractRepoFromGitUrl('https://github.com/owner/.git')).toBeUndefined();
+    expect(extractRepoFromGitUrl('https://gitlab.com/group/project/.git')).toBeUndefined();
+    expect(extractRepoFromGitUrl('https://github.com/owner/re%2fpo.git')).toBeUndefined();
+    expect(extractRepoFromGitUrl('https://github.com/owner/repo with space')).toBeUndefined();
+  });
+
+  it('keeps nested GitLab groups and stops before a resource suffix', () => {
+    expect(extractRepoFromGitUrl('https://gitlab.com/group/sub/project.git')).toBe(
+      'group/sub/project'
+    );
+    expect(extractRepoFromGitUrl('https://gitlab.com/group/sub/project/-/issues/5')).toBe(
+      'group/sub/project'
+    );
+    expect(extractRepoFromGitUrl('https://gitlab.self-hosted.test/group/sub/project.git')).toBe(
+      'group/sub/project'
+    );
+  });
+
+  it('truncates GitHub and Bitbucket browse paths to two segments', () => {
+    expect(extractRepoFromGitUrl('https://github.com/owner/repo/issues/42')).toBe('owner/repo');
+    expect(extractRepoFromGitUrl('https://bitbucket.org/ws/repo/pull-requests/1')).toBe('ws/repo');
+  });
+});
+
+describe('buildRepoBrowseUrl', () => {
+  it('preserves percent-encoded segments instead of decoding them into the URL', () => {
+    expect(buildRepoBrowseUrl('https://github.com/org/my%20repo.git')).toBe(
+      'https://github.com/org/my%20repo'
+    );
+    expect(buildRepoBrowseUrl('https://github.com/org/a%23b.git')).toBe(
+      'https://github.com/org/a%23b'
+    );
+    expect(buildRepoBrowseUrl('https://github.com/org/a%3Fb.git')).toBe(
+      'https://github.com/org/a%3Fb'
+    );
+    expect(buildRepoBrowseUrl('https://github.com/org/50%2525-off.git')).toBe(
+      'https://github.com/org/50%2525-off'
+    );
+  });
+
+  it('derives provider-specific browse paths and rejects dangling suffixes', () => {
+    expect(buildRepoBrowseUrl('git@GitHub.com:Org/Repo.GIT/')).toBe('https://github.com/Org/Repo');
+    expect(buildRepoBrowseUrl('https://github.com/owner/repo/issues/42')).toBe(
+      'https://github.com/owner/repo'
+    );
+    expect(buildRepoBrowseUrl('https://bitbucket.org/ws/repo/pull-requests/1')).toBe(
+      'https://bitbucket.org/ws/repo'
+    );
+    expect(buildRepoBrowseUrl('https://gitlab.com/group/sub/project/-/merge_requests/1')).toBe(
+      'https://gitlab.com/group/sub/project'
+    );
+    expect(buildRepoBrowseUrl('https://gitlab.self-hosted.test/group/sub/project.git')).toBe(
+      'https://gitlab.self-hosted.test/group/sub/project'
+    );
+    expect(buildRepoBrowseUrl('https://github.com/owner/repo.git?tab=readme#top')).toBe(
+      'https://github.com/owner/repo'
+    );
+    expect(buildRepoBrowseUrl('https://github.com/owner/.git')).toBeUndefined();
+    expect(buildRepoBrowseUrl('https://gitlab.com/group/project/.git')).toBeUndefined();
+    expect(buildRepoBrowseUrl('not a url')).toBeUndefined();
+  });
+});
+
+describe('detectGitPlatform', () => {
+  it('classifies known hosts and configured or self-hosted GitLab hosts', () => {
+    expect(detectGitPlatform('https://www.github.com/org/repo')).toBe('github');
+    expect(detectGitPlatform('https://bitbucket.org/ws/repo')).toBe('bitbucket');
+    expect(detectGitPlatform('https://sub.gitlab.com/group/project')).toBe('gitlab');
+    expect(detectGitPlatform('https://gitlab.example.test/group/project')).toBeUndefined();
+    expect(
+      detectGitPlatform('https://gitlab.example.test/group/project', {
+        gitlabInstanceUrl: 'https://gitlab.example.test',
+      })
+    ).toBe('gitlab');
+    expect(
+      detectGitPlatform('https://code.example.test/group/project', {
+        gitlabInstanceUrl: 'https://gitlab.example.test',
+      })
+    ).toBeUndefined();
+    expect(
+      detectGitPlatform('https://my-gitlab.test/group/project', {
+        includeSelfHostedGitLab: true,
+      })
+    ).toBe('gitlab');
+    expect(detectGitPlatform('https://my-gitlab.test/group/project')).toBeUndefined();
+  });
+
+  it('returns undefined for missing or malformed URLs', () => {
+    expect(detectGitPlatform('')).toBeUndefined();
+    expect(detectGitPlatform('org/repo')).toBeUndefined();
+    expect(detectGitPlatform('https://github.com/owner/repo with space')).toBeUndefined();
+  });
+});
+
+describe('repositoryNameFromGitUrl (dangling suffix)', () => {
+  it('returns the input unchanged when the final segment is only .git', () => {
+    expect(repositoryNameFromGitUrl('https://github.com/owner/.git')).toBe(
+      'https://github.com/owner/.git'
+    );
+    expect(repositoryNameFromGitUrl('https://gitlab.com/group/.git')).toBe(
+      'https://gitlab.com/group/.git'
+    );
+  });
+
+  it('decodes an encoded separator in the final segment for display', () => {
+    const url = 'https://github.com/org/a%2Fb.git';
+    expect(repositoryNameFromGitUrl(url)).toBe('a/b');
+    expect(parseGitRemoteUrl(url)).toBeNull();
   });
 });

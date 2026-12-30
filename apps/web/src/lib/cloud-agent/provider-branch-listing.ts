@@ -53,6 +53,7 @@ import {
   type BitbucketRepositoryAccess,
 } from '@/lib/provider-review/bitbucket-authorization';
 import { providerReviewErrorToTrpcError } from '@/lib/provider-review/error-mapping';
+import { detectGitPlatform, extractRepoFromGitUrl } from '@kilocode/app-shared/git-url-project';
 import { normalizeGitUrl } from '@kilocode/worker-utils/normalize-git-url';
 import {
   fetchPage,
@@ -67,29 +68,12 @@ export type ProviderBranchHead = { sha: string } | { missing: true };
 
 /** The provider a clone URL belongs to; `git` is any host Kilo does not model. */
 export function providerBranchPlatformForGitUrl(gitUrl: string): ProviderBranchPlatform | 'git' {
-  let hostname: string;
-  try {
-    hostname = new URL(normalizeGitUrl(gitUrl)).hostname.toLowerCase();
-  } catch {
-    return 'git';
-  }
-  if (hostname === 'github.com') return 'github';
-  if (hostname === 'bitbucket.org') return 'bitbucket';
-  if (hostname === 'gitlab.com' || hostname.includes('gitlab')) return 'gitlab';
-  return 'git';
+  return detectGitPlatform(normalizeGitUrl(gitUrl), { includeSelfHostedGitLab: true }) ?? 'git';
 }
 
 /** `owner/repo`, `group/project`, or `workspace/slug`, without a trailing `.git`. */
 export function repositoryFullNameFromGitUrl(gitUrl: string): string | null {
-  try {
-    const path = new URL(normalizeGitUrl(gitUrl)).pathname
-      .replace(/^\/+/, '')
-      .replace(/\/+$/, '')
-      .replace(/\.git$/, '');
-    return path.includes('/') ? path : null;
-  } catch {
-    return null;
-  }
+  return extractRepoFromGitUrl(normalizeGitUrl(gitUrl)) ?? null;
 }
 
 export type ProviderBranchListing = {

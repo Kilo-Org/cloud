@@ -9,11 +9,14 @@ import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.os.SystemClock
 import expo.modules.kotlin.records.Field
 import expo.modules.kotlin.records.Record
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import java.util.UUID
 
 /**
  * The Android ongoing notification of one followed session
@@ -50,9 +53,70 @@ internal object SessionNotifications {
   /** Marks a session whose earlier-build records were already retired. */
   private const val LEGACY_RETIRED_PREFIX = "legacy-retired:"
   private const val CHANNEL_ID = "followed-sessions-lock-screen"
+  /** Opaque per-post marker carried in notification extras to prove a post landed. */
+  private const val POST_NONCE_EXTRA = "com.kilocode.activeagentsliveupdate.POST_NONCE"
+  /** Maximum unchanged-post records kept for one process. */
+  private const val POST_SUCCESS_MAX = 32
+  /** Monotonic lifetime of an unchanged-post record. */
+  private const val POST_SUCCESS_TTL_MS = 5 * 60 * 1000L
 
   private fun state(context: Context) =
     context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
+
+  /**
+   * A card this process posted successfully and the facts needed to skip an
+   * identical repeat. The nonce ties the record to the exact notification post
+   * that landed, so an older notification still in the shade cannot satisfy a
+   * newer record. Bounded by size and monotonic TTL; empty after a restart.
+   */
+  private data class PostSuccess(
+    val cardJson: String,
+    val nonce: String,
+    val postedAtElapsedMs: Long,
+    val quietPhase: Boolean,
+    val promotionCapable: Boolean
+  )
+
+  private val postSuccesses = LinkedHashMap<String, PostSuccess>()
+
+  private fun invalidatePostSuccess(sessionId: String) {
+    postSuccesses.remove(sessionId)
+  }
+
+  private fun pruneExpiredPostSuccesses(elapsedMs: Long) {
+    val iterator = postSuccesses.entries.iterator()
+    while (iterator.hasNext()) {
+      val record = iterator.next().value
+      val expired = elapsedMs < record.postedAtElapsedMs ||
+        elapsedMs - record.postedAtElapsedMs >= POST_SUCCESS_TTL_MS
+      if (expired) {
+        iterator.remove()
+      }
+    }
+  }
+
+  private fun recordPostSuccess(
+    sessionId: String,
+    cardJson: String,
+    nonce: String,
+    quietPhase: Boolean,
+    promotionCapable: Boolean
+  ) {
+    val elapsedMs = SystemClock.elapsedRealtime()
+    pruneExpiredPostSuccesses(elapsedMs)
+    postSuccesses.remove(sessionId)
+    postSuccesses[sessionId] = PostSuccess(
+      cardJson = cardJson,
+      nonce = nonce,
+      postedAtElapsedMs = elapsedMs,
+      quietPhase = quietPhase,
+      promotionCapable = promotionCapable
+    )
+    while (postSuccesses.size > POST_SUCCESS_MAX) {
+      val eldest = postSuccesses.keys.firstOrNull() ?: break
+      postSuccesses.remove(eldest)
+    }
+  }
 
   /** Every followed session's stored card, as the JS side passed it. Empty when signed out. */
   fun cards(context: Context): String {
@@ -98,6 +162,7 @@ internal object SessionNotifications {
    * it again retires them once more.
    */
   fun cancel(context: Context, sessionId: String) {
+    invalidatePostSuccess(sessionId)
     // Read the card first: its own deep link and approval key are what name the
     // Open and Approve records, and the removal below drops them.
     val card = storedCard(context, sessionId)
@@ -254,7 +319,12 @@ internal object SessionNotifications {
    * because nothing shows it. The superseded ask's record is retired only after
    * the newer card is posted.
    */
-  fun post(context: Context, card: SessionNotificationCard, dismissAfterMs: Long) {
+  fun post(
+    context: Context,
+    card: SessionNotificationCard,
+    dismissAfterMs: Long,
+    allowDedupe: Boolean = true
+  ) {
     // One clock read for the whole post: the card drawn now and the quiet
     // alarm must agree on whether the quiet window has passed.
     val nowMs = System.currentTimeMillis()
@@ -268,25 +338,37 @@ internal object SessionNotifications {
     if (timeoutMs > 0) {
       stored.put(FINISHED_UNTIL, nowMs + timeoutMs)
     }
-    state(context)
+    val storedJson = stored.toString()
+    if (allowDedupe &&
+      canSkipUnchangedPost(context, card, storedJson, previousJson, timeoutMs, nowMs)
+    ) {
+      return
+    }
+    // Any replacement attempt invalidates the record before it starts, so a
+    // failure or refused commit cannot leave an older success behind.
+    invalidatePostSuccess(card.sessionId)
+    val persisted = state(context)
       .edit()
       .putString(KEY_PREFIX + card.sessionId, stored.toString())
       .commitOrReport("Cannot persist the followed session card")
     // Retire the earlier build's records before this post builds its own, so
     // the retirement can only act on what the earlier build left behind. The
     // per-session marker skips the repeated no-op cleanup on later updates.
+    var legacyRetired = true
     if (!state(context).getBoolean(LEGACY_RETIRED_PREFIX + card.sessionId, false)) {
       cancelLegacy(context, card.sessionId, card)
-      state(context)
+      legacyRetired = state(context)
         .edit()
         .putBoolean(LEGACY_RETIRED_PREFIX + card.sessionId, true)
         .commitOrReport("Cannot record the retired legacy card")
     }
+    val nonce = UUID.randomUUID().toString()
     try {
       val builder = builder(context, card.shownAt(nowMs))
       if (timeoutMs > 0 && Build.VERSION.SDK_INT >= 26) {
         builder.setTimeoutAfter(timeoutMs)
       }
+      builder.addExtras(Bundle().apply { putString(POST_NONCE_EXTRA, nonce) })
       val notification = builder.build()
       // `notify` answers nothing, and it discards a post the app may not show
       // instead of throwing. Read that permission and the card's channel up
@@ -310,15 +392,88 @@ internal object SessionNotifications {
     // here too, except the request this card shows and the request the previous
     // card showed: a repeat of either carries the same key, so sweeping one
     // would leave a card in the shade answering nothing.
-    sweepRetiring(
+    val swept = sweepRetiring(
       context,
       card.sessionId,
       setOfNotNull(card.approvalKey, previousApprovalKey)
     )
+    var retired = true
     if (previousApprovalKey != null && previousApprovalKey != card.approvalKey) {
-      retire(context, card.sessionId, previousApprovalKey)
+      retired = retire(context, card.sessionId, previousApprovalKey)
     }
     scheduleQuiet(context, card, nowMs)
+    if (timeoutMs == 0L && persisted && legacyRetired && swept && retired) {
+      recordPostSuccess(
+        card.sessionId,
+        storedJson,
+        nonce,
+        quietPhaseOf(card, nowMs),
+        PromotionGate.capable(context)
+      )
+    }
+  }
+
+  /**
+   * Whether an ordinary post can reuse the card this process just installed.
+   * The stored card must be byte-for-byte the one posted, the notification must
+   * still be active with that post's nonce, and the quiet phase, promotion
+   * capability, notification availability and legacy cleanup state must match.
+   * Terminal cards and explicit restores or quiet deliveries never arrive here.
+   */
+  private fun canSkipUnchangedPost(
+    context: Context,
+    card: SessionNotificationCard,
+    storedJson: String,
+    previousJson: String?,
+    timeoutMs: Long,
+    nowMs: Long
+  ): Boolean {
+    if (timeoutMs > 0) {
+      return false
+    }
+    if (previousJson != storedJson) {
+      return false
+    }
+    if (!canShow(context, CHANNEL_ID)) {
+      return false
+    }
+    if (!state(context).getBoolean(LEGACY_RETIRED_PREFIX + card.sessionId, false)) {
+      return false
+    }
+    val elapsedMs = SystemClock.elapsedRealtime()
+    pruneExpiredPostSuccesses(elapsedMs)
+    val record = postSuccesses[card.sessionId] ?: return false
+    if (record.cardJson != storedJson) {
+      return false
+    }
+    if (record.quietPhase != quietPhaseOf(card, nowMs)) {
+      return false
+    }
+    if (record.promotionCapable != PromotionGate.capable(context)) {
+      return false
+    }
+    return activePostNonce(context, card.sessionId) == record.nonce
+  }
+
+  /**
+   * The opaque nonce of the active notification for one session, or null when
+   * the shade holds no matching card or it came from an older post.
+   */
+  private fun activePostNonce(context: Context, sessionId: String): String? {
+    val tag = SessionNotificationIdentity.tag(sessionId)
+    val active = manager(context).activeNotifications ?: return null
+    for (status in active) {
+      if (status.tag == tag && status.id == SessionNotificationIdentity.NOTIFICATION_ID) {
+        return status.notification.extras?.getString(POST_NONCE_EXTRA)
+      }
+    }
+    return null
+  }
+
+  /** Whether a Working card has crossed into its quiet phase at `nowMs`. */
+  private fun quietPhaseOf(card: SessionNotificationCard, nowMs: Long): Boolean {
+    val quiet = card.quietText
+    return card.quietAtMs > 0.0 && quiet != null && nowMs >= card.quietAtMs.toLong()
   }
 
   /**
@@ -333,6 +488,7 @@ internal object SessionNotifications {
     previousJson: String?,
     previousApprovalKey: String?
   ) {
+    invalidatePostSuccess(card.sessionId)
     restoreStored(context, card.sessionId, previousJson)
     if (card.approvalKey != null && card.approvalKey != previousApprovalKey) {
       ApprovalGate.cancel(context, APPROVE_REQUEST_CODE, card.sessionId, card.approvalKey)
@@ -361,10 +517,11 @@ internal object SessionNotifications {
    * crash between the two steps then leaves the ask for the next post or teardown
    * to sweep, instead of a record nothing names again.
    */
-  private fun retire(context: Context, sessionId: String, approvalKey: String) {
-    updateRetiring(context, sessionId) { keys -> keys + approvalKey }
+  private fun retire(context: Context, sessionId: String, approvalKey: String): Boolean {
+    val recorded = updateRetiring(context, sessionId) { keys -> keys + approvalKey }
     ApprovalGate.cancel(context, APPROVE_REQUEST_CODE, sessionId, approvalKey)
-    updateRetiring(context, sessionId) { keys -> keys - approvalKey }
+    val cleared = updateRetiring(context, sessionId) { keys -> keys - approvalKey }
+    return recorded && cleared
   }
 
   /**
@@ -381,15 +538,15 @@ internal object SessionNotifications {
     context: Context,
     sessionId: String,
     keep: Set<String> = emptySet()
-  ) {
+  ): Boolean {
     val cancelled = retiring(context, sessionId) - keep
     if (cancelled.isEmpty()) {
-      return
+      return true
     }
     for (key in cancelled) {
       ApprovalGate.cancel(context, APPROVE_REQUEST_CODE, sessionId, key)
     }
-    updateRetiring(context, sessionId) { keys -> keys - cancelled }
+    return updateRetiring(context, sessionId) { keys -> keys - cancelled }
   }
 
   /** The superseded asks of one session that a later pass still has to retire. */
@@ -409,7 +566,7 @@ internal object SessionNotifications {
     context: Context,
     sessionId: String,
     change: (Set<String>) -> Set<String>
-  ) {
+  ): Boolean {
     val keys = change(retiring(context, sessionId))
     val editor = state(context).edit()
     if (keys.isEmpty()) {
@@ -417,7 +574,7 @@ internal object SessionNotifications {
     } else {
       editor.putString(RETIRING_PREFIX + sessionId, JSONArray(keys.toList()).toString())
     }
-    editor.commitOrReport("Cannot record the retired session ask")
+    return editor.commitOrReport("Cannot record the retired session ask")
   }
 
   /**
@@ -483,7 +640,7 @@ internal object SessionNotifications {
     if (quietAtMs <= 0 || card.quietAtMs.toLong() != quietAtMs) {
       return
     }
-    post(context, card, 0)
+    post(context, card, 0, allowDedupe = false)
   }
 
   fun restore(context: Context, sessionId: String) {
@@ -492,7 +649,12 @@ internal object SessionNotifications {
     if (json.has(FINISHED_UNTIL)) {
       return
     }
-    post(context, SessionNotificationCard().apply { fillFromJson(json) }, 0)
+    post(
+      context,
+      SessionNotificationCard().apply { fillFromJson(json) },
+      0,
+      allowDedupe = false
+    )
   }
 
   private fun quietIntent(context: Context, sessionId: String, quietAtMs: Long): PendingIntent =

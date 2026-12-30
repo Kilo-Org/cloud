@@ -169,7 +169,8 @@ describe('SessionNotifications', () => {
     expect(restore).toContain('getString(KEY_PREFIX + sessionId, null) ?: return');
     expect(restore).toContain('json.has(FINISHED_UNTIL)');
     expect(restore).toContain('fillFromJson(json)');
-    expect(restore).toContain('post(context, SessionNotificationCard()');
+    expect(restore).toContain('SessionNotificationCard().apply { fillFromJson(json) }');
+    expect(restore).toContain('allowDedupe = false');
     expect(MODULE).toContain('AsyncFunction("restoreSession")');
     expect(MODULE).toContain('SessionNotifications.restore(context, sessionId)');
   });
@@ -274,7 +275,7 @@ describe('a post that does not land leaves the card answering the request it sho
     const canShow = body(NOTIFICATIONS, 'private fun canShow(');
     expect(canShow).toContain('manager.areNotificationsEnabled()');
     expect(canShow).toContain('channel.importance != NotificationManager.IMPORTANCE_NONE');
-    expect(NOTIFICATIONS, 'nothing may read the posted set to decide this').not.toContain(
+    expect(canShow, 'nothing may read the posted set to decide this').not.toContain(
       'activeNotifications'
     );
   });

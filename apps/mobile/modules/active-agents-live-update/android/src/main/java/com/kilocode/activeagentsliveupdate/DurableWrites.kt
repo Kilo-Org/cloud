@@ -78,10 +78,12 @@ internal object DurableWrites {
  * with the notification it was going to post, exactly as
  * `ActiveAgentsDeadlineReceiver` does for its own stores.
  */
-internal fun SharedPreferences.Editor.commitOrReport(failure: String) {
-  if (!commit()) {
+internal fun SharedPreferences.Editor.commitOrReport(failure: String): Boolean {
+  val committed = commit()
+  if (!committed) {
     Log.e(ACTIVE_AGENTS_TAG, failure)
   }
+  return committed
 }
 
 /**

@@ -450,33 +450,49 @@ test('selections below the packing threshold keep their parallel jobs', () => {
   assert.deepEqual(ids(flat(at.matrix)), ids(ten));
 });
 
-test('same-workspace heavy plus multi-lane light rows allocate enough bins', () => {
-  // cloudflare-internal-read-proxy#shard-1 and #shard-2 each weigh 20s (40s > 30s target),
-  // while an unmeasured suite (#extra) gets UNKNOWN_WEIGHT (45s > 30s heavy).
+test('same-workspace heavy plus non-divisible light rows allocate enough packed bins', () => {
+  // auto-routing-benchmark#vitest-1..4 are all packable non-solo suites in one workspace.
+  // One 45s heavy row + three 20s light rows (60s total, but no two 20s rows fit in a 30s lane)
+  // require 4 bins (1 heavy + 3 light), whereas count + ceil(60/30) would only allocate 3.
   const rows = [
-    row('cloudflare-internal-read-proxy', 'services/internal-read-proxy', 'extra', DEF),
-    row('cloudflare-internal-read-proxy', 'services/internal-read-proxy', 'shard-1', DEF),
-    row('cloudflare-internal-read-proxy', 'services/internal-read-proxy', 'shard-2', DEF),
+    row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'vitest-1', MED),
+    row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'vitest-2', MED),
+    row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'vitest-3', MED),
+    row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'vitest-4', MED),
     row('@kilocode/encryption', 'packages/encryption', null, DEF),
     row('cloudflare-models-health-check', 'services/models-health-check', null, DEF),
     row('cloudflare-scim-sync', 'services/scim-sync', null, DEF),
+    row('pages', 'apps/pages', null, DEF),
   ];
   const { matrix } = packMatrix(rows, {
     enabled: true,
     runnerMedium: MED,
     runnerDefault: DEF,
     minPackedRows: 2,
+    weights: {
+      'auto-routing-benchmark#vitest-1': 45,
+      'auto-routing-benchmark#vitest-2': 20,
+      'auto-routing-benchmark#vitest-3': 20,
+      'auto-routing-benchmark#vitest-4': 20,
+      '@kilocode/encryption': 3,
+      'cloudflare-models-health-check': 2,
+      'cloudflare-scim-sync': 3,
+      pages: 2,
+    },
   });
-  assert.equal(matrix.length, 3, '1 heavy (45s) + 2 same-workspace lights (20s each) need 3 bins');
+  const packed = matrix.filter(r => r.bin);
+  assert.equal(packed.length, 4, 'all 8 rows pack into 4 bins (none isolated)');
+  assert.equal(matrix.length, 4);
   assert.deepEqual(ids(flat(matrix)), ids(rows));
-  for (const bin of matrix.filter(r => r.bin)) {
-    const isHeavyBin = bin.members.some(m => m.suite === 'extra');
-    if (!isHeavyBin) {
-      assert.ok(
-        bin.predictedSeconds <= 30,
-        `light bin stays within target (${bin.predictedSeconds}s)`
-      );
-    }
+  const heavyBins = packed.filter(bin => bin.members.some(m => m.suite === 'vitest-1'));
+  assert.equal(heavyBins.length, 1, 'heavy row is genuinely packed inside a bin');
+  const lightBins = packed.filter(bin => !bin.members.some(m => m.suite === 'vitest-1'));
+  assert.equal(lightBins.length, 3, 'each 20s same-workspace light row gets its own non-heavy bin');
+  for (const bin of lightBins) {
+    assert.ok(
+      bin.predictedSeconds <= 30,
+      `light bin stays within 30s target (${bin.predictedSeconds}s)`
+    );
   }
 });
 

@@ -310,6 +310,16 @@ export function packingEnabled(env = process.env, warn = () => {}) {
   return env.GITHUB_EVENT_NAME === 'pull_request' || env.GITHUB_EVENT_NAME === 'merge_group';
 }
 
+function minLanesForWeights(weights, target) {
+  const lanes = [];
+  for (const w of [...weights].sort((a, b) => b - a)) {
+    const idx = lanes.findIndex(load => load + w <= target);
+    if (idx === -1) lanes.push(w);
+    else lanes[idx] += w;
+  }
+  return lanes.length;
+}
+
 export function packMatrix(
   rows,
   {
@@ -318,10 +328,12 @@ export function packMatrix(
     runnerDefault = 'blacksmith-2vcpu-ubuntu-2404',
     heartbeatResponsible = false,
     minPackedRows = MIN_PACKED_ROWS,
+    weights = WEIGHTS,
   } = {}
 ) {
   validateRows(rows);
   if (!enabled || rows.length === 0) return { matrix: rows, expected: {} };
+  const memberWeight = m => weights[logicalId(m)] ?? UNKNOWN_WEIGHT_SECONDS;
   const ctx = { runnerMedium, runnerDefault, heartbeatResponsible };
   const eligible = rows.filter(r => isPackable(r, ctx));
   const isolated = rows.filter(r => !isPackable(r, ctx));
@@ -334,33 +346,41 @@ export function packMatrix(
   // Heavy rows (>TARGET_LANE_SECONDS) occupy a lane of their own; their
   // solo-lane seconds are not packable, so the exact lane demand is heavy
   // lanes plus packed light lanes.
-  const heavy = rest.filter(m => weightFor(m) > TARGET_LANE_SECONDS);
-  const light = rest.filter(m => weightFor(m) <= TARGET_LANE_SECONDS);
+  const heavy = rest.filter(m => memberWeight(m) > TARGET_LANE_SECONDS);
+  const light = rest.filter(m => memberWeight(m) <= TARGET_LANE_SECONDS);
   const heavyCount = heavy.length;
   const heavyBins = Math.ceil(heavyCount / 2);
   const heavyByWorkspace = new Map();
   for (const m of heavy) heavyByWorkspace.set(m.name, (heavyByWorkspace.get(m.name) ?? 0) + 1);
-  const lightByWorkspace = new Map();
-  for (const m of light)
-    lightByWorkspace.set(m.name, (lightByWorkspace.get(m.name) ?? 0) + weightFor(m));
+  const lightWeightsByWorkspace = new Map();
+  for (const m of light) {
+    const list = lightWeightsByWorkspace.get(m.name) ?? [];
+    list.push(memberWeight(m));
+    lightWeightsByWorkspace.set(m.name, list);
+  }
   let maxHeavyPerWorkspace = 0;
   let maxSameWorkspaceBins = 0;
   for (const [name, count] of heavyByWorkspace) {
     maxHeavyPerWorkspace = Math.max(maxHeavyPerWorkspace, count);
     // A heavy lane stays alone, and same-workspace rows cannot run in
-    // parallel lanes of one bin, so same-workspace lights need a bin
-    // without that workspace's heavy rows.
-    maxSameWorkspaceBins = Math.max(
-      maxSameWorkspaceBins,
-      count + Math.ceil((lightByWorkspace.get(name) ?? 0) / TARGET_LANE_SECONDS)
+    // parallel lanes of one bin, so same-workspace lights need enough
+    // distinct bins (via FFD over their actual weights) without that
+    // workspace's heavy rows.
+    const lightBinsForWorkspace = minLanesForWeights(
+      lightWeightsByWorkspace.get(name) ?? [],
+      TARGET_LANE_SECONDS
     );
+    maxSameWorkspaceBins = Math.max(maxSameWorkspaceBins, count + lightBinsForWorkspace);
   }
-  const lightTotal = light.reduce((a, m) => a + weightFor(m), 0);
+  const lightTotal = light.reduce((a, m) => a + memberWeight(m), 0);
   const lightLanes = Math.ceil(lightTotal / TARGET_LANE_SECONDS);
   const binsForLanes = Math.ceil((heavyCount + lightLanes) / 2);
   let maxLightWorkspaceBins = 0;
-  for (const total of lightByWorkspace.values())
-    maxLightWorkspaceBins = Math.max(maxLightWorkspaceBins, Math.ceil(total / TARGET_LANE_SECONDS));
+  for (const list of lightWeightsByWorkspace.values())
+    maxLightWorkspaceBins = Math.max(
+      maxLightWorkspaceBins,
+      minLanesForWeights(list, TARGET_LANE_SECONDS)
+    );
   const memberCapBins = Math.ceil(rest.length / MAX_MEMBERS_PER_BIN);
   const restBinCount =
     rest.length === 0
@@ -380,7 +400,7 @@ export function packMatrix(
   if (restBinCount * MAX_MEMBERS_PER_BIN < rest.length)
     throw new Error('eligible rows exceed packed bin capacity');
   const soloBins = solo.map(member => {
-    const weight = weightFor(member);
+    const weight = memberWeight(member);
     return {
       members: [{ ...member, lane: 0 }],
       loads: [weight, 0],
@@ -396,11 +416,11 @@ export function packMatrix(
   }));
   const sorted = [...rest].sort(
     (a, b) =>
-      weightFor(b) - weightFor(a) ||
+      memberWeight(b) - memberWeight(a) ||
       (logicalId(a) < logicalId(b) ? -1 : logicalId(a) > logicalId(b) ? 1 : 0)
   );
   for (const member of sorted) {
-    const weight = weightFor(member);
+    const weight = memberWeight(member);
     const isHeavy = weight > TARGET_LANE_SECONDS;
     const hardInvariants = ({ bi, lane }) => {
       const bin = bins[bi];

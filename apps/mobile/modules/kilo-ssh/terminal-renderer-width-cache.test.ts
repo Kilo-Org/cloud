@@ -190,7 +190,9 @@ type WidthCacheHarness = {
   keys: number[];
   values: number[];
   timestamps: number[];
-  state: { size: number; accessClock: number };
+  prevLinks: number[];
+  nextLinks: number[];
+  state: { size: number; head: number; tail: number };
   asciiMeasures: number[];
   clock: { nowNanos: number };
   measure(codePoint: number): number;
@@ -207,8 +209,9 @@ function createWidthCacheHarness(): WidthCacheHarness {
   const keys = Array.from({ length: tableSize }, () => 0);
   const values = Array.from({ length: tableSize }, () => 0);
   const timestamps = Array.from({ length: tableSize }, () => 0);
-  const access = Array.from({ length: tableSize }, () => 0);
-  const state = { size: 0, accessClock: 0 };
+  const prevLinks = Array.from({ length: tableSize }, () => -1);
+  const nextLinks = Array.from({ length: tableSize }, () => -1);
+  const state = { size: 0, head: -1, tail: -1 };
   const asciiMeasures = Array.from({ length: 127 }, (_value, index) => 4 + index / 100);
   const clock = { nowNanos: 1_000_000_000 };
   const program = [
@@ -217,13 +220,15 @@ function createWidthCacheHarness(): WidthCacheHarness {
     translateInstanceMethod(rendererSource, 'glyphWidthCacheIndex'),
     translateInstanceMethod(rendererSource, 'isGlyphWidthCacheFresh'),
     translateInstanceMethod(rendererSource, 'putGlyphWidth'),
+    translateInstanceMethod(rendererSource, 'touchGlyphWidthSlot'),
     translateInstanceMethod(rendererSource, 'evictLeastRecentlyUsedGlyphWidth'),
     translateInstanceMethod(rendererSource, 'removeGlyphWidthSlot'),
     translateInstanceMethod(rendererSource, 'clearGlyphWidthCache'),
   ]
     .join('\n')
     .replaceAll(/\bmGlyphWidthCacheSize\b/g, 'state.size')
-    .replaceAll(/\bmGlyphWidthCacheAccessClock\b/g, 'state.accessClock');
+    .replaceAll(/\bmGlyphWidthCacheHead\b/g, 'state.head')
+    .replaceAll(/\bmGlyphWidthCacheTail\b/g, 'state.tail');
   const source = [
     `'use strict';`,
     program,
@@ -235,7 +240,8 @@ function createWidthCacheHarness(): WidthCacheHarness {
     'mGlyphWidthCacheKeys',
     'mGlyphWidthCacheValues',
     'mGlyphWidthCacheTimestamps',
-    'mGlyphWidthCacheAccess',
+    'mGlyphWidthCachePrev',
+    'mGlyphWidthCacheNext',
     'GLYPH_WIDTH_CACHE_MAX_SIZE',
     'GLYPH_WIDTH_CACHE_TTL_NANOS',
     'GLYPH_WIDTH_CACHE_TABLE_SIZE',
@@ -248,12 +254,13 @@ function createWidthCacheHarness(): WidthCacheHarness {
     keysArg: number[],
     valuesArg: number[],
     timestampsArg: number[],
-    accessArg: number[],
+    prevArg: number[],
+    nextArg: number[],
     maxArg: number,
     ttlArg: number,
     tableSizeArg: number,
     tableMaskArg: number,
-    stateArg: { size: number; accessClock: number }
+    stateArg: { size: number; head: number; tail: number }
   ) => WidthCacheMethods;
   const methods = factory(
     paint,
@@ -261,7 +268,8 @@ function createWidthCacheHarness(): WidthCacheHarness {
     keys,
     values,
     timestamps,
-    access,
+    prevLinks,
+    nextLinks,
     maxSize,
     ttlNanos,
     tableSize,
@@ -278,6 +286,8 @@ function createWidthCacheHarness(): WidthCacheHarness {
     keys,
     values,
     timestamps,
+    prevLinks,
+    nextLinks,
     state,
     asciiMeasures,
     clock,
@@ -422,6 +432,70 @@ describe('Android TerminalRenderer glyph width cache', () => {
     expect(harness.state.size).toBe(maxSize);
   });
 
+  it('evicts the least recently used entry without scanning the table', () => {
+    const evictMethod = extractMethod(rendererSource, 'evictLeastRecentlyUsedGlyphWidth');
+    expect(evictMethod).not.toMatch(/\b(?:for|while)\s*\(/);
+    expect(evictMethod).toContain('removeGlyphWidthSlot(mGlyphWidthCacheTail)');
+
+    const harness = createWidthCacheHarness();
+    const maxSize = extractIntConstant(rendererSource, 'GLYPH_WIDTH_CACHE_MAX_SIZE');
+    const first = 0x100;
+    for (let i = 0; i < maxSize; i++) harness.measure(first + i);
+    // Touch the two oldest entries so the third oldest becomes the eviction victim.
+    harness.measure(first);
+    harness.measure(first + 1);
+    harness.measure(first + maxSize);
+    expect(harness.paint.calls).toHaveLength(maxSize + 1);
+    const measuredBefore = harness.paint.calls.length;
+    harness.measure(first);
+    harness.measure(first + 1);
+    harness.measure(first + maxSize);
+    expect(harness.paint.calls).toHaveLength(measuredBefore);
+    harness.measure(first + 2);
+    expect(harness.paint.calls).toHaveLength(measuredBefore + 1);
+    expect(harness.state.size).toBe(maxSize);
+  });
+
+  it('keeps LRU links consistent after backward-shift deletion', () => {
+    const harness = createWidthCacheHarness();
+    const maxSize = extractIntConstant(rendererSource, 'GLYPH_WIDTH_CACHE_MAX_SIZE');
+    const first = 0x100;
+    for (let i = 0; i < maxSize; i++) harness.measure(first + i);
+    const linkedSlots: number[] = [];
+    let slot = harness.state.head;
+    while (slot !== -1) {
+      linkedSlots.push(slot);
+      slot = harness.nextLinks[slot] ?? -1;
+    }
+    expect(linkedSlots).toHaveLength(maxSize);
+    expect(new Set(linkedSlots).size).toBe(maxSize);
+    expect(harness.state.tail).toBe(linkedSlots.at(-1));
+
+    // Repeatedly fill and evict to exercise backwards-shift moves under LRU updates.
+    for (let i = 0; i < maxSize * 3; i++) {
+      harness.measure(first + maxSize + i);
+    }
+    expect(harness.state.size).toBe(maxSize);
+    const afterSlots: number[] = [];
+    slot = harness.state.head;
+    while (slot !== -1) {
+      afterSlots.push(slot);
+      slot = harness.nextLinks[slot] ?? -1;
+    }
+    expect(afterSlots).toHaveLength(maxSize);
+    expect(new Set(afterSlots).size).toBe(maxSize);
+    expect(harness.state.tail).toBe(afterSlots.at(-1));
+
+    const callsBefore = harness.paint.calls.length;
+    for (let i = 0; i < 32; i++) {
+      const codePoint = first + maxSize * 4 + i;
+      const width = harness.measure(codePoint);
+      expect(width).toBe(widthForText(String.fromCodePoint(codePoint)));
+      expect(harness.measure(codePoint)).toBe(width);
+    }
+    expect(harness.paint.calls).toHaveLength(callsBefore + 32);
+  });
+
   it('re-measures entries after the cache TTL and rejects timestamps in the future', () => {
     const harness = createWidthCacheHarness();
     const ttlNanos = extractLongConstant(rendererSource, 'GLYPH_WIDTH_CACHE_TTL_NANOS');
@@ -446,6 +520,8 @@ describe('Android TerminalRenderer glyph width cache', () => {
     harness.measure(codePoint);
     harness.clear();
     expect(harness.state.size).toBe(0);
+    expect(harness.state.head).toBe(-1);
+    expect(harness.state.tail).toBe(-1);
     expect(harness.keys.every(key => key === 0)).toBe(true);
     harness.measure(codePoint);
     expect(harness.paint.calls).toHaveLength(2);

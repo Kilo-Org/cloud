@@ -15,14 +15,14 @@ type SequencerModule = (new (options: unknown) => {
 const sequencerModule = jest.requireActual<SequencerModule>('./setup/timing-sequencer.cjs');
 
 function buildFiftySixShardCorpus(fixtureRoot: string): TestEntry[] {
-  const largeDir = join(fixtureRoot, 'routers');
-  const kfactoryDir = join(fixtureRoot, 'lib', 'kfactory');
+  const largeDir = join(fixtureRoot, 'apps', 'web', 'src', 'routers');
+  const kfactoryDir = join(fixtureRoot, 'apps', 'web', 'src', 'lib', 'kfactory');
   mkdirSync(largeDir, { recursive: true });
   mkdirSync(kfactoryDir, { recursive: true });
   const largeRouter = join(largeDir, 'huge-router.test.ts');
   const largeKfactory = join(kfactoryDir, 'huge-storage.test.ts');
   writeFileSync(largeRouter, 'x'.repeat(280_000));
-  writeFileSync(largeKfactory, 'x'.repeat(240_000));
+  writeFileSync(largeKfactory, 'x'.repeat(360_000));
 
   const entries: TestEntry[] = [{ path: largeRouter }, { path: largeKfactory }];
   for (let i = 0; i < 40; i++) {

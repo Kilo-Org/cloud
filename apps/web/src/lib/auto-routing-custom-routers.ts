@@ -40,6 +40,7 @@ import {
   type UpdateCustomRouterRequest,
 } from '@kilocode/auto-routing-contracts';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import { admitsSsoPolicy, NO_SSO_PROOF } from '@kilocode/app-shared/organizations/sso-policy';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import {
   auto_routing_custom_routers,
@@ -71,6 +72,7 @@ import {
   type CustomRouterOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { resolveCachedOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { autoRoutingCustomRouterBenchmarkLockRedisKey } from '@kilocode/web-shared/lib/redis-keys';
@@ -282,21 +284,11 @@ async function resolveRequestContext(
     headers: request.headers,
     method: request.method,
   });
+  let role: Awaited<ReturnType<typeof ensureOrganizationAccess>>;
   try {
     // Staff without a membership pass only the shared staff guard, with this
     // request's real credential, method and headers.
-    const role = await ensureOrganizationAccess(access, organizationId);
-    return {
-      user: auth.user,
-      organization: {
-        id: organizationId,
-        canEdit: ORGANIZATION_BILLING_ROLES.some(editorRole => editorRole === role),
-        access,
-      },
-      headers: request.headers,
-      bearerFamily,
-      verifiedOrganizationId,
-    };
+    role = await ensureOrganizationAccess(access, organizationId);
   } catch (error) {
     const refusal = staffRefusalResponse(error);
     if (refusal) return refusal;
@@ -305,6 +297,48 @@ async function resolveRequestContext(
     }
     throw error;
   }
+  // Legacy human Kilo API bearer tokens carry neither browser SSO provenance nor a UTS
+  // interactive grant, so ensureOrganizationAccess returns before evaluating the
+  // organization's live SSO policy. Enforce it here, after membership and credential-tenant
+  // checks have passed.
+  const isLegacyHumanBearer =
+    access.browserSso === undefined &&
+    auth.userBearerFamily !== 'uts' &&
+    (auth.credential === undefined || auth.credential === 'human_bearer') &&
+    !auth.user.is_bot &&
+    auth.botId === undefined &&
+    auth.cloudAgentAuthority === undefined &&
+    !auth.internalApiUse;
+  if (isLegacyHumanBearer) {
+    let policy: Awaited<ReturnType<typeof resolveCachedOrganizationSsoPolicy>>;
+    try {
+      policy = await resolveCachedOrganizationSsoPolicy(organizationId);
+    } catch {
+      return NextResponse.json(
+        {
+          error: {
+            code: 'internal_error',
+            message: 'Organization SSO policy is unavailable',
+          },
+        },
+        { status: 503 }
+      );
+    }
+    if (!admitsSsoPolicy(policy, NO_SSO_PROOF)) {
+      throw new CustomRouterApiError('forbidden', 'This organization requires SSO sign-in');
+    }
+  }
+  return {
+    user: auth.user,
+    organization: {
+      id: organizationId,
+      canEdit: ORGANIZATION_BILLING_ROLES.some(editorRole => editorRole === role),
+      access,
+    },
+    headers: request.headers,
+    bearerFamily,
+    verifiedOrganizationId,
+  };
 }
 
 export async function handleCustomRouterRequest(

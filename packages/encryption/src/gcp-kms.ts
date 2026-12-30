@@ -1,6 +1,9 @@
 import { z } from 'zod';
-import { ENCRYPTED_ENVELOPE_ALGORITHM, ENCRYPTED_ENVELOPE_VERSION } from './encryption';
-import type { EncryptedEnvelope } from './encryption';
+import {
+  ENCRYPTED_ENVELOPE_ALGORITHM,
+  ENCRYPTED_ENVELOPE_VERSION,
+  type EncryptedEnvelope,
+} from './encrypted-envelope';
 import { GCP_BEARER_TOKEN_PATTERN, type GcpAccessTokenSource, type GcpFetch } from './gcp-kms-auth';
 import {
   GcpKmsAuthError,

@@ -1357,7 +1357,7 @@ describe('useAgentProfileSectionMutations', () => {
       optimistic: (rows: { id: string; enabled: boolean }[]) =>
         rows.map(row => row.id).join(',') === 'cmd-2,cmd-1',
     },
-  ])('rolls back the optimistic cache without invalidating when $name rejects', async scenario => {
+  ])('rolls back the optimistic cache and reconciles when $name rejects', async scenario => {
     const pending = Promise.withResolvers<{ success: boolean }>();
     mocks.mutations[scenario.mutationName].mockReturnValueOnce(pending.promise);
     const queryClient = createTestQueryClient();
@@ -1389,7 +1389,10 @@ describe('useAgentProfileSectionMutations', () => {
     });
 
     expect(queryClient.getQueryData(sectionKey)).toEqual(scenario.rows);
-    expect(invalidateSpy).not.toHaveBeenCalled();
+    expect(invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey)).toEqual([
+      ['agentProfiles', scenario.procedure, { profileId: 'profile-1', organizationId: 'org-1' }],
+      ['agentProfiles', 'get', { profileId: 'profile-1', organizationId: 'org-1' }],
+    ]);
     expect(mocks.toastError).toHaveBeenCalledTimes(1);
     expect(mocks.toastError).toHaveBeenCalledWith('Could not update section');
     unmount();
@@ -1635,13 +1638,20 @@ describe('useAgentProfileSectionMutations', () => {
       await firstRequest?.catch(() => undefined);
     });
     expect(queryClient.getQueryData<{ enabled: boolean }[]>(firstKey)?.[0]?.enabled).toBe(true);
+    expect(invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey)).toEqual([
+      ['agentProfiles', 'kiloCommands', { profileId: 'profile-1', organizationId: 'org-1' }],
+      ['agentProfiles', 'get', { profileId: 'profile-1', organizationId: 'org-1' }],
+    ]);
 
     await act(async () => {
       second.resolve({ success: true });
       await secondRequest;
     });
     expect(queryClient.getQueryData<{ enabled: boolean }[]>(secondKey)?.[0]?.enabled).toBe(false);
-    expect(invalidateSpy).not.toHaveBeenCalled();
+    expect(invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey)).toEqual([
+      ['agentProfiles', 'kiloCommands', { profileId: 'profile-1', organizationId: 'org-1' }],
+      ['agentProfiles', 'get', { profileId: 'profile-1', organizationId: 'org-1' }],
+    ]);
     unmount();
   });
 

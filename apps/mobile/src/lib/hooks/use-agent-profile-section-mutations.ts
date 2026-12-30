@@ -90,9 +90,10 @@ function withKiloCommandOrder(
  * The enabled toggles and the kilo-command reorder are optimistic: they write
  * the section query the screen renders, not the whole-profile read, and a
  * successful write leaves the cache as server truth without invalidating. A
- * failed latest generation rolls back its snapshot; a superseded same-region
- * failure marks the burst dirty and the burst reconciles once it drains by
- * invalidating only that section and the profile detail.
+ * failed latest generation rolls back its snapshot and marks the burst dirty;
+ * a superseded same-region failure marks the burst dirty too, and the burst
+ * reconciles once it drains by invalidating only that section and the profile
+ * detail.
  */
 export function useAgentProfileSectionMutations(organizationId?: string) {
   const trpc = useTRPC();
@@ -145,6 +146,17 @@ export function useAgentProfileSectionMutations(organizationId?: string) {
     if (context) {
       if (isLatestMutationGeneration(context.mutationKey, context.generation)) {
         rollbackOptimisticMutation(queryClient, context.mutationKey, context);
+        // The snapshot can predate a concurrent create/update/delete of
+        // another row in this section (those mutations do not stamp this
+        // toggle key), and an ambiguous failure may have committed
+        // server-side. Reconcile with server truth instead of trusting the
+        // rollback alone.
+        const burst = sectionToggleBursts.get(context.mutationKey);
+        if (burst?.epoch === context.epoch) {
+          burst.dirty = true;
+        } else if (isCurrentAuthEpoch(context.epoch)) {
+          invalidateToggle(context.section, variables.profileId);
+        }
       } else if (isLatestMutationGenerationForAccount(context.mutationKey, context.generation)) {
         // Sign-out ended the latest generation; reconcile with server truth
         // instead of rolling back over it.

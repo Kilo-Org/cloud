@@ -12,6 +12,7 @@ import {
   kilocode_users,
   microdollar_usage,
   microdollar_usage_metadata,
+  organization_group_policy_settings,
   organization_memberships,
   organization_user_limits,
   organization_user_usage,
@@ -100,6 +101,9 @@ describe('sales demo router', () => {
       await db
         .delete(organization_user_limits)
         .where(inArray(organization_user_limits.organization_id, orgIds));
+      await db
+        .delete(organization_group_policy_settings)
+        .where(inArray(organization_group_policy_settings.organization_id, orgIds));
       await db
         .delete(organization_memberships)
         .where(inArray(organization_memberships.organization_id, orgIds));
@@ -192,6 +196,14 @@ describe('sales demo router', () => {
       )
       .limit(1);
     expect(ownerMembership?.role).toBe('owner');
+    expect(ownerMembership?.invited_by).toBe(admin.id);
+
+    const [policySettings] = await db
+      .select()
+      .from(organization_group_policy_settings)
+      .where(eq(organization_group_policy_settings.organization_id, firstOrgId))
+      .limit(1);
+    expect(policySettings?.policy_revision).toBe(1);
 
     const members = await db
       .select({

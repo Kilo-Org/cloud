@@ -1045,14 +1045,15 @@ export function keyPrefixUpperBound(prefix: string): string | null {
 }
 /* oxlint-enable unicorn/number-literal-case */
 
-function validateKeyPrefix(prefix: string): void {
+function validateKeyPrefix(scope: string, prefix: string): void {
+  validateScope(scope);
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- runtime guard against a non-string call from an untyped JS caller
   if (typeof prefix !== 'string' || prefix.length === 0) {
     throw new TypeError('encrypted-kv: prefix must be a non-empty string');
   }
   // A lone surrogate has no UTF-8 encoding; SQLite replaces it with U+FFFD,
   // which sorts after the bound derived from the surrogate range and makes
-  // the delete match the wrong keys. Reject it before touching the database.
+  // the range match the wrong keys. Reject it before touching the database.
   if (!isWellFormedUtf16(prefix)) {
     throw new TypeError('encrypted-kv: prefix must be well-formed UTF-16');
   }
@@ -1073,6 +1074,28 @@ function keyPrefixRange(scope: string, prefix: string, upperBound: string | null
 }
 
 /**
+ * Lists every key in `scope` that starts with `prefix`, in ascending primary-
+ * key order.
+ *
+ * Uses the same primary-key range predicate on `(scope, k)` as
+ * {@link removeKeyPrefix}, so the scan is bounded to the prefix and `%`, `_`,
+ * and other characters in `prefix` are matched literally instead of as SQL
+ * `LIKE` wildcards.
+ */
+export async function listKeysByPrefix(scope: string, prefix: string): Promise<string[]> {
+  validateKeyPrefix(scope, prefix);
+  const upperBound = keyPrefixUpperBound(prefix);
+  const db = await openDatabase();
+  return db
+    .select({ k: kv.k })
+    .from(kv)
+    .where(keyPrefixRange(scope, prefix, upperBound))
+    .orderBy(asc(kv.k))
+    .all()
+    .map(row => row.k);
+}
+
+/**
  * Removes every entry in `scope` whose key starts with `prefix`.
  *
  * Uses a primary-key range predicate on `(scope, k)` so the delete is a single
@@ -1080,11 +1103,11 @@ function keyPrefixRange(scope: string, prefix: string, upperBound: string | null
  * matched literally instead of as SQL `LIKE` wildcards.
  */
 export async function removeKeyPrefix(scope: string, prefix: string): Promise<void> {
-  validateScope(scope);
-  validateKeyPrefix(prefix);
+  validateKeyPrefix(scope, prefix);
+  const upperBound = keyPrefixUpperBound(prefix);
   const db = await openDatabase();
   db.delete(kv)
-    .where(keyPrefixRange(scope, prefix, keyPrefixUpperBound(prefix)))
+    .where(keyPrefixRange(scope, prefix, upperBound))
     .run();
 }
 
@@ -1143,8 +1166,7 @@ export async function evictOldestEntriesByPrefix(
   prefix: string,
   maxEntries: number
 ): Promise<number> {
-  validateScope(scope);
-  validateKeyPrefix(prefix);
+  validateKeyPrefix(scope, prefix);
   validateMaxEntries(maxEntries);
   const db = await openDatabase();
   const upperBound = keyPrefixUpperBound(prefix);

@@ -6,6 +6,7 @@ import {
   homeWidgetRefreshAt,
 } from '@kilocode/app-shared/home-widget';
 import { authenticateHomeWidget } from '@/lib/auth/home-widget-credential';
+import { consumeFixedWindowRateLimit } from '@/lib/fixed-window-rate-limit';
 import { buildHomeWidgetResponseForUser } from '@/lib/glanceable-agents-snapshot-server';
 import { GET } from '@/app/api/mobile/widgets/route';
 import { POST } from '@/app/api/mobile/widgets/push-token/route';
@@ -13,6 +14,9 @@ import { widgetRetirementSession } from '@/lib/activity-token-store';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 
 jest.mock('@/lib/auth/home-widget-credential', () => ({ authenticateHomeWidget: jest.fn() }));
+jest.mock('@/lib/fixed-window-rate-limit', () => ({
+  consumeFixedWindowRateLimit: jest.fn(),
+}));
 jest.mock('@/lib/glanceable-agents-snapshot-server', () => ({
   buildHomeWidgetResponseForUser: jest.fn(),
 }));
@@ -32,6 +36,7 @@ const principal = {
   grantExpiresAt: null,
 };
 const auth = jest.mocked(authenticateHomeWidget);
+const rateLimit = jest.mocked(consumeFixedWindowRateLimit);
 const source = jest.mocked(buildHomeWidgetResponseForUser);
 type LockedRow = {
   id: string;
@@ -63,15 +68,18 @@ let foreignRows: Array<{ id: string }> = [];
 let scopedRows: Array<{ id: string; allowed: boolean }> = [];
 let occupiedRows: Array<{ userId: string }> = [];
 let canonicalizeFallbackRows: LockedRow[] = [];
+const evictionPredicates: Array<{ predicate: unknown; offset: number }> = [];
 
-function sqlValues(query: unknown): unknown[] {
-  if (Array.isArray(query)) return query.flatMap(sqlValues);
+function sqlValues(query: unknown, seen = new WeakSet<object>()): unknown[] {
+  if (Array.isArray(query)) return query.flatMap(item => sqlValues(item, seen));
   if (query === null || typeof query !== 'object') return [query];
+  if (seen.has(query)) return [];
+  seen.add(query);
   if ('queryChunks' in query && Array.isArray(query.queryChunks)) {
-    return query.queryChunks.flatMap(sqlValues);
+    return query.queryChunks.flatMap(item => sqlValues(item, seen));
   }
   if ('encoder' in query && 'value' in query) return [query.value];
-  return [];
+  return Object.values(query).flatMap(value => sqlValues(value, seen));
 }
 
 function lockedRow(values: Partial<LockedRow> & { id: string }): LockedRow {
@@ -91,6 +99,7 @@ function lockedRow(values: Partial<LockedRow> & { id: string }): LockedRow {
 
 function resetLockedRows(rows: LockedRow[] = []) {
   txSelectCalls.length = 0;
+  evictionPredicates.length = 0;
   lockedRows = rows;
   foreignRows = [];
   scopedRows = [];
@@ -101,7 +110,7 @@ function resetLockedRows(rows: LockedRow[] = []) {
 function fakeSelect(columns: Record<string, unknown>) {
   return {
     from: () => ({
-      where: () => ({
+      where: (predicate: unknown) => ({
         limit: async (limit: number) => {
           txSelectCalls.push({ columns, limit });
           if ('operationSequence' in columns) {
@@ -113,6 +122,12 @@ function fakeSelect(columns: Record<string, unknown>) {
           if ('userId' in columns) return occupiedRows.slice(0, limit);
           return foreignRows.slice(0, limit);
         },
+        orderBy: () => ({
+          offset: (offset: number) => {
+            evictionPredicates.push({ predicate, offset });
+            return { for: () => ({ __evictionOffset: offset, __predicate: predicate }) };
+          },
+        }),
       }),
     }),
   };
@@ -122,6 +137,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   resetLockedRows();
   auth.mockResolvedValue(principal);
+  rateLimit.mockResolvedValue('allowed');
   const data = buildHomeWidgetData({ ...principal, now: Date.now(), sessions: [] });
   source.mockResolvedValue({
     ...data,
@@ -186,6 +202,32 @@ describe('dedicated native widget routes', () => {
     expect((await POST(post({ token, enabled: true }))).status).toBe(401);
     expect(source).not.toHaveBeenCalled();
     expect(db.insert).not.toHaveBeenCalled();
+  });
+
+  it('rejects registrations over the per-user rate limit before reading the body or writing', async () => {
+    rateLimit.mockResolvedValue('limited');
+    const malformed = new NextRequest('https://example.test/api/mobile/widgets/push-token', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer dedicated-widget-token' },
+      body: 'not json',
+    });
+    const response = await POST(malformed);
+    expect(response.status).toBe(429);
+    expect(rateLimit).toHaveBeenCalledWith({
+      name: 'mobile-widget-push-token',
+      subject: principal.userId,
+      limit: 30,
+      windowSeconds: 60,
+    });
+    expect(db.insert).not.toHaveBeenCalled();
+    expect(db.transaction).not.toHaveBeenCalled();
+  });
+
+  it('fails open for registrations when the rate limiter is unavailable', async () => {
+    rateLimit.mockResolvedValue('unavailable');
+    const response = await POST(post({ token, enabled: true }));
+    expect(response.status).toBe(200);
+    expect(db.insert).toHaveBeenCalled();
   });
 
   it('answers a retryable 503 when widget verification is temporarily unavailable', async () => {
@@ -392,9 +434,63 @@ describe('dedicated native widget routes', () => {
 
     expect(response.status).toBe(200);
     expect(txSelectCalls).toHaveLength(1);
-    expect(txDelete).toHaveBeenCalledTimes(2);
+    expect(txDelete).toHaveBeenCalledTimes(4);
     expect(sqlValues(txDeleteWhere.mock.calls[0]?.[0])).toContain('scoped-row');
     expect(sqlValues(txDeleteWhere.mock.calls[1]?.[0])).not.toContain('scoped-row');
+  });
+
+  it('evicts active widget rows and retired tombstones independently after a successful write', async () => {
+    const response = await POST(post({ token, enabled: true }));
+    expect(response.status).toBe(200);
+    expect(txDelete).toHaveBeenCalledTimes(2);
+    expect(txDeleteWhere).toHaveBeenCalledTimes(2);
+    // Both eviction deletes scope by user and widget kind, one per retirement bucket.
+    expect(evictionPredicates).toHaveLength(2);
+    for (const { predicate } of evictionPredicates) {
+      const chunks = sqlValues(predicate);
+      expect(chunks).toContain(principal.userId);
+      expect(chunks).toContain('ios_widget');
+    }
+    const active = evictionPredicates.find(({ predicate }) =>
+      sqlValues(predicate).some(
+        chunk =>
+          typeof chunk === 'string' && chunk.includes('is null') && !chunk.includes('is not null')
+      )
+    );
+    const retired = evictionPredicates.find(({ predicate }) =>
+      sqlValues(predicate).some(chunk => typeof chunk === 'string' && chunk.includes('is not null'))
+    );
+    expect(active?.offset).toBe(50);
+    expect(retired?.offset).toBe(200);
+    expect(txSelectCalls).toHaveLength(1);
+  });
+
+  it('does not run eviction for a legacy delete-only disable', async () => {
+    const response = await POST(post({ token, enabled: false }));
+    expect(response.status).toBe(200);
+    expect(mockDb.delete).toHaveBeenCalledTimes(1);
+    expect(txDelete).not.toHaveBeenCalled();
+  });
+
+  it('does not run eviction when a sequenced disable writes nothing', async () => {
+    resetLockedRows([
+      lockedRow({
+        id: 'scoped-row',
+        sessionId: widgetRetirementSession(principal.userId),
+        retiredAt: '2026-11-28T00:00:01.000Z',
+        operationSequence: 5,
+      }),
+      lockedRow({
+        id: 'occupied-row',
+        userId: 'other-account',
+        sessionId: null,
+        grantId: '44444444-4444-4444-8444-444444444444',
+        grantRevision: 4,
+      }),
+    ]);
+    const response = await POST(post({ token, enabled: false, sequence: 4 }));
+    expect(response.status).toBe(200);
+    expect(txDelete).not.toHaveBeenCalled();
   });
 
   it('updates an eligible scoped tombstone during sequenced disable with one select', async () => {
@@ -420,6 +516,58 @@ describe('dedicated native widget routes', () => {
     expect(response.status).toBe(200);
     expect(txSelectCalls).toHaveLength(1);
     expect(txUpdate).toHaveBeenCalled();
+  });
+
+  it('does not run eviction when an eligible tombstones update affects no rows', async () => {
+    resetLockedRows([
+      lockedRow({
+        id: 'scoped-row',
+        sessionId: widgetRetirementSession(principal.userId),
+        retiredAt: '2026-11-28T00:00:01.000Z',
+        operationSequence: 3,
+      }),
+      lockedRow({
+        id: 'occupied-row',
+        userId: 'other-account',
+        sessionId: null,
+        grantId: '44444444-4444-4444-8444-444444444444',
+        grantRevision: 4,
+      }),
+    ]);
+    returning.mockResolvedValue([]);
+    txUpdateWhereReturning.mockResolvedValue([]);
+
+    const response = await POST(post({ token, enabled: false, sequence: 4 }));
+
+    expect(response.status).toBe(200);
+    expect(txUpdate).toHaveBeenCalled();
+    expect(txDelete).not.toHaveBeenCalled();
+  });
+
+  it('evicts excess rows after an eligible tombstone update succeeds', async () => {
+    resetLockedRows([
+      lockedRow({
+        id: 'scoped-row',
+        sessionId: widgetRetirementSession(principal.userId),
+        retiredAt: '2026-11-28T00:00:01.000Z',
+        operationSequence: 3,
+      }),
+      lockedRow({
+        id: 'occupied-row',
+        userId: 'other-account',
+        sessionId: null,
+        grantId: '44444444-4444-4444-8444-444444444444',
+        grantRevision: 4,
+      }),
+    ]);
+    returning.mockResolvedValue([]);
+    txUpdateWhereReturning.mockResolvedValue([{ id: 'scoped-row' }]);
+
+    const response = await POST(post({ token, enabled: false, sequence: 4 }));
+
+    expect(response.status).toBe(200);
+    expect(txUpdate).toHaveBeenCalled();
+    expect(evictionPredicates).toHaveLength(2);
   });
 
   it('returns without writing for a stale scoped tombstone during sequenced disable with one select', async () => {
@@ -457,6 +605,20 @@ describe('dedicated native widget routes', () => {
     expect(response.status).toBe(200);
     expect(txSelectCalls).toHaveLength(1);
     expect(txUpdate).toHaveBeenCalled();
+  });
+
+  it('does not run eviction when the foreign-row fold update affects no rows', async () => {
+    resetLockedRows([
+      lockedRow({ id: 'foreign-row', userId: 'other-account', kind: 'ios_activity' }),
+      lockedRow({ id: 'own-widget-row', token: token.toUpperCase() }),
+    ]);
+    txUpdateWhereReturning.mockResolvedValue([]);
+
+    const response = await POST(post({ token, enabled: false, sequence: 4 }));
+
+    expect(response.status).toBe(200);
+    expect(txUpdate).toHaveBeenCalled();
+    expect(txDelete).not.toHaveBeenCalled();
   });
 
   it('records a scoped tombstone when only a foreign row exists during sequenced disable', async () => {

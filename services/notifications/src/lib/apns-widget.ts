@@ -1,8 +1,31 @@
-import { fetchWithTimeout } from '@kilocode/worker-utils';
+import { withTimeoutSignal } from '@kilocode/worker-utils';
+import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
 import { canonicalizeApnsDeviceToken, isValidApnsDeviceToken } from './apns-device-token';
 import { signApnsJwt, type ApnsCredentials } from './apns-live-activity';
 
 const WIDGET_APNS_TIMEOUT_MS = 10_000;
+const WIDGET_APNS_CONCURRENCY = 6;
+const WIDGET_APNS_ERROR_BODY_MAX_BYTES = 4096;
+
+function isPermanentTokenRejection(reason: unknown): boolean {
+  return reason === 'BadDeviceToken' || reason === 'DeviceTokenNotForTopic';
+}
+
+async function bodyReportsPermanentTokenRejection(
+  body: ReadableStream<unknown> | null,
+  signal: AbortSignal
+): Promise<boolean> {
+  if (body === null) return false;
+  const read = await readBoundedBody(body, WIDGET_APNS_ERROR_BODY_MAX_BYTES, { signal });
+  if (!read.ok) return false;
+  try {
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(read.bytes));
+    if (parsed === null || typeof parsed !== 'object') return false;
+    return isPermanentTokenRejection((parsed as { reason?: unknown }).reason);
+  } catch {
+    return false;
+  }
+}
 
 /** WidgetKit pushes contain no product data: they only request an authenticated reload. */
 export function buildWidgetApnsRequest(params: {
@@ -36,44 +59,64 @@ export async function sendWidgetApns(params: {
 }): Promise<void> {
   if (params.tokens.length === 0) return;
   const authorizationJwt = await signApnsJwt(params.credentials, Math.floor(Date.now() / 1000));
-  await Promise.all(
-    params.tokens.map(async storedToken => {
-      const token = canonicalizeApnsDeviceToken(storedToken);
-      if (!isValidApnsDeviceToken(token)) {
-        console.warn('Widget APNs hint skipped: malformed device token');
+  const fetchImpl = params.fetchFn ?? fetch;
+  let nextIndex = 0;
+  let stopped = false;
+  const workers = Array.from(
+    { length: Math.min(WIDGET_APNS_CONCURRENCY, params.tokens.length) },
+    async () => {
+      while (!stopped) {
+        const index = nextIndex++;
+        if (index >= params.tokens.length) return;
+        const storedToken = params.tokens[index];
+        if (storedToken === undefined) return;
+        const token = canonicalizeApnsDeviceToken(storedToken);
+        if (!isValidApnsDeviceToken(token)) {
+          console.warn('Widget APNs hint skipped: malformed device token');
+          try {
+            await params.onGone(token);
+          } catch {
+            console.warn('Widget APNs hint failed');
+          }
+          continue;
+        }
+        if (params.isCurrent && !(await params.isCurrent())) {
+          stopped = true;
+          return;
+        }
+        if (stopped) return;
+        const request = buildWidgetApnsRequest({
+          token,
+          credentials: params.credentials,
+          authorizationJwt,
+        });
         try {
-          await params.onGone(token);
+          const outcome = await withTimeoutSignal(WIDGET_APNS_TIMEOUT_MS, async signal => {
+            const response = await fetchImpl(request.url, {
+              method: 'POST',
+              headers: request.headers,
+              body: request.body,
+              signal,
+            });
+            if (response.status === 400) {
+              const gone = await bodyReportsPermanentTokenRejection(response.body, signal);
+              return { status: response.status, gone };
+            }
+            // The status is all this path needs: cancel any answer body so its stream
+            // cannot outlive the bounded request or keep the timeout timer pending.
+            void response.body?.cancel().catch(() => undefined);
+            return { status: response.status, gone: response.status === 410 };
+          });
+          if (outcome.gone) await params.onGone(token);
+          if (outcome.status < 200 || outcome.status >= 300) {
+            console.warn('Widget APNs hint rejected', { status: outcome.status });
+          }
         } catch {
+          // A lost hint must not prevent delivery to other surfaces; timelines remain the fallback.
           console.warn('Widget APNs hint failed');
         }
-        return;
       }
-      if (params.isCurrent && !(await params.isCurrent())) return;
-      const request = buildWidgetApnsRequest({
-        token,
-        credentials: params.credentials,
-        authorizationJwt,
-      });
-      try {
-        const response = await fetchWithTimeout(
-          params.fetchFn ?? fetch,
-          request.url,
-          {
-            method: 'POST',
-            headers: request.headers,
-            body: request.body,
-          },
-          WIDGET_APNS_TIMEOUT_MS
-        );
-        // The status is all this path needs: cancel any answer body so its stream
-        // cannot outlive the bounded request or keep the timeout timer pending.
-        void response.body?.cancel().catch(() => undefined);
-        if (response.status === 410) await params.onGone(token);
-        if (!response.ok) console.warn('Widget APNs hint rejected', { status: response.status });
-      } catch {
-        // A lost hint must not prevent delivery to other surfaces; timelines remain the fallback.
-        console.warn('Widget APNs hint failed');
-      }
-    })
+    }
   );
+  await Promise.all(workers);
 }

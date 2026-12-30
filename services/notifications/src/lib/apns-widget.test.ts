@@ -44,6 +44,79 @@ describe('WidgetKit reload hints', () => {
     });
     expect(fetchFn).not.toHaveBeenCalled();
   });
+  it('caps concurrent APNs requests at six in flight', async () => {
+    let active = 0;
+    let peak = 0;
+    const fetchFn = vi.fn<typeof fetch>(async () => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise(resolve => setTimeout(resolve, 1));
+      active -= 1;
+      return new Response(null, { status: 200 });
+    });
+    const tokens = Array.from({ length: 12 }, (_, index) =>
+      index.toString(16).padStart(2, '0').repeat(16)
+    );
+    await sendWidgetApns({
+      credentials,
+      tokens,
+      onGone: vi.fn(async () => undefined),
+      fetchFn,
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(12);
+    expect(peak).toBe(6);
+  });
+
+  it('retires tokens rejected with permanent 400 reasons and preserves other 400 tokens', async () => {
+    const badDeviceToken = 'd4'.repeat(16);
+    const wrongTopicToken = 'e5'.repeat(16);
+    const badTopicToken = 'f6'.repeat(16);
+    const malformedToken = 'a7'.repeat(16);
+    const oversizedToken = 'b8'.repeat(16);
+    const reasons: Record<string, string> = {
+      [badDeviceToken]: JSON.stringify({ reason: 'BadDeviceToken' }),
+      [wrongTopicToken]: JSON.stringify({ reason: 'DeviceTokenNotForTopic' }),
+      [badTopicToken]: JSON.stringify({ reason: 'BadTopic' }),
+      [malformedToken]: 'not json',
+      [oversizedToken]: JSON.stringify({ reason: 'BadDeviceToken', pad: 'x'.repeat(5000) }),
+    };
+    const onGone = vi.fn(async () => undefined);
+    const fetchFn = vi.fn<typeof fetch>(async input => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const token = url.split('/').pop()!;
+      return new Response(reasons[token], { status: 400 });
+    });
+    await sendWidgetApns({
+      credentials,
+      tokens: [badDeviceToken, wrongTopicToken, badTopicToken, malformedToken, oversizedToken],
+      onGone,
+      fetchFn,
+    });
+    expect(onGone).toHaveBeenCalledTimes(2);
+    expect(onGone).toHaveBeenCalledWith(badDeviceToken);
+    expect(onGone).toHaveBeenCalledWith(wrongTopicToken);
+    expect(fetchFn).toHaveBeenCalledTimes(5);
+  });
+
+  it('stops dispatching remaining tokens once the scope fence changes', async () => {
+    let calls = 0;
+    const fetchFn = vi.fn<typeof fetch>(async () => new Response(null, { status: 200 }));
+    const tokens = Array.from({ length: 10 }, (_, index) =>
+      (index + 0x10).toString(16).padStart(2, '0').repeat(16)
+    );
+    await sendWidgetApns({
+      credentials,
+      tokens,
+      isCurrent: async () => {
+        calls += 1;
+        return calls === 1;
+      },
+      onGone: vi.fn(async () => undefined),
+      fetchFn,
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
   it('retires only a confirmed gone token and preserves transient targets', async () => {
     const onGone = vi.fn(async () => undefined);
     const fetchFn = vi

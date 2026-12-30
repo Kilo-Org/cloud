@@ -5,7 +5,10 @@ import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { TLSSocket } from 'node:tls';
 import { EGRESS_TLS_COMPAT_CURVES, EGRESS_TLS_STRICT_CIPHERS } from '@kilocode/sts-contracts';
-import { GITHUB_EGRESS_DEFAULT_UPSTREAM_TIMEOUT_MS } from '@kilocode/github-egress-client/contract';
+import {
+  GITHUB_EGRESS_CONNECT_TIMEOUT_MS,
+  GITHUB_EGRESS_DEFAULT_UPSTREAM_TIMEOUT_MS,
+} from '@kilocode/github-egress-client/contract';
 import { DestinationError, isPublicAddress } from './destination';
 
 /** The one request function the transport uses; a test injects a local one. */
@@ -68,7 +71,7 @@ export type UpstreamDeps = {
   maxResponseBytes?: number;
 };
 
-export const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
+export const DEFAULT_CONNECT_TIMEOUT_MS = GITHUB_EGRESS_CONNECT_TIMEOUT_MS;
 export const DEFAULT_UPSTREAM_TIMEOUT_MS = GITHUB_EGRESS_DEFAULT_UPSTREAM_TIMEOUT_MS;
 export const DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
 

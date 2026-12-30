@@ -157,13 +157,26 @@ export type GitHubEgressLogLine =
   | GitHubEgressClientFailedLog;
 
 /**
- * Above the egress service's 25 s upstream deadline, so the service's own typed answer wins over
- * this client's timeout. It bounds the time to the response headers, not a streamed body.
+ * Above the egress service's upstream deadline plus its setup and transit headroom, so the
+ * service's own typed answer wins over this client's timeout. It bounds the time to the response
+ * headers, not a streamed body.
  */
-export const GITHUB_EGRESS_TIMEOUT_MS = 30_000;
+export const GITHUB_EGRESS_TIMEOUT_MS = 40_000;
+
+/** The egress service's default setup (queueing, connect, TLS) and upload-idle bound. */
+export const GITHUB_EGRESS_CONNECT_TIMEOUT_MS = 10_000;
 
 /** The egress service's default upstream deadline, below the client timeout. */
 export const GITHUB_EGRESS_DEFAULT_UPSTREAM_TIMEOUT_MS = 25_000;
 
-/** The largest upstream deadline that still lets the service's typed timeout beat the client. */
-export const GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS = GITHUB_EGRESS_TIMEOUT_MS - 1;
+/** Headroom reserved for response transit back to the caller before the client times out. */
+export const GITHUB_EGRESS_RESPONSE_TRANSIT_HEADROOM_MS = 5_000;
+
+/**
+ * The largest upstream deadline that still lets the service's typed timeout beat the client at the
+ * default setup bound, reserving setup/connect, upload-idle and response-transit headroom.
+ */
+export const GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS =
+  GITHUB_EGRESS_TIMEOUT_MS -
+  GITHUB_EGRESS_CONNECT_TIMEOUT_MS -
+  GITHUB_EGRESS_RESPONSE_TRANSIT_HEADROOM_MS;

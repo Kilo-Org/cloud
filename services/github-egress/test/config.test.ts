@@ -1,5 +1,6 @@
 import {
   GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS,
+  GITHUB_EGRESS_RESPONSE_TRANSIT_HEADROOM_MS,
   GITHUB_EGRESS_TIMEOUT_MS,
 } from '@kilocode/github-egress-client/contract';
 import { readFileSync } from 'node:fs';
@@ -100,12 +101,42 @@ describe('readConfig', () => {
     expect(config.upstreamTimeoutMs).toBe(GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS);
   });
 
-  it.each([String(GITHUB_EGRESS_TIMEOUT_MS), '120000'])(
-    'refuses an upstream deadline at or above the client timeout: %s',
+  it('uses the remaining client budget when the connect timeout is shorter', () => {
+    const upstreamTimeoutMs =
+      GITHUB_EGRESS_TIMEOUT_MS -
+      GITHUB_EGRESS_RESPONSE_TRANSIT_HEADROOM_MS -
+      DEFAULT_CONNECT_TIMEOUT_MS;
+    const config = readConfig({
+      ...BASE,
+      GITHUB_EGRESS_CONNECT_TIMEOUT_MS: String(DEFAULT_CONNECT_TIMEOUT_MS - 1_000),
+      GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS: String(upstreamTimeoutMs + 1_000),
+    });
+    expect(config.upstreamTimeoutMs).toBe(upstreamTimeoutMs + 1_000);
+  });
+
+  it.each([String(GITHUB_EGRESS_TIMEOUT_MS), '120000', '40000'])(
+    'refuses an upstream deadline that leaves no transit headroom: %s',
     value => {
       expect(() => readConfig({ ...BASE, GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS: value })).toThrow(
         /GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS/
       );
+    }
+  );
+
+  it.each([
+    { connect: String(DEFAULT_CONNECT_TIMEOUT_MS), upstream: '25001' },
+    { connect: '20000', upstream: '25000' },
+    { connect: '120000', upstream: '1000' },
+  ])(
+    'refuses connect and upstream deadlines that exceed the client budget: $connect + $upstream',
+    values => {
+      expect(() =>
+        readConfig({
+          ...BASE,
+          GITHUB_EGRESS_CONNECT_TIMEOUT_MS: values.connect,
+          GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS: values.upstream,
+        })
+      ).toThrow(/GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS/);
     }
   );
 

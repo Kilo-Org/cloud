@@ -1,4 +1,7 @@
-import { GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS } from '@kilocode/github-egress-client/contract';
+import {
+  GITHUB_EGRESS_RESPONSE_TRANSIT_HEADROOM_MS,
+  GITHUB_EGRESS_TIMEOUT_MS,
+} from '@kilocode/github-egress-client/contract';
 import type { StsEnvironment } from '@kilocode/sts-contracts';
 import { DEFAULT_MAX_REQUEST_BYTES } from './egress';
 import type { LimitConfig } from './limits';
@@ -115,25 +118,38 @@ export function readConfig(env: NodeJS.ProcessEnv): EgressConfig {
       'must be greater than GITHUB_EGRESS_ORG_REQUESTS_PER_MINUTE'
     );
   }
+  const connectTimeoutMs = integer(
+    env,
+    'GITHUB_EGRESS_CONNECT_TIMEOUT_MS',
+    DEFAULT_CONNECT_TIMEOUT_MS,
+    1_000,
+    120_000
+  );
+  const upstreamTimeoutMs = integer(
+    env,
+    'GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS',
+    DEFAULT_UPSTREAM_TIMEOUT_MS,
+    1_000,
+    GITHUB_EGRESS_TIMEOUT_MS - GITHUB_EGRESS_RESPONSE_TRANSIT_HEADROOM_MS
+  );
+  // The client's timeout starts before the request reaches the service, while the service's
+  // upstream deadline starts only after the upload finishes. Reserve setup/connect, upload-idle
+  // and response-transit headroom so the service's typed timeout still beats the client timeout.
+  const maxUpstreamTimeoutMs =
+    GITHUB_EGRESS_TIMEOUT_MS - GITHUB_EGRESS_RESPONSE_TRANSIT_HEADROOM_MS - connectTimeoutMs;
+  if (upstreamTimeoutMs > maxUpstreamTimeoutMs) {
+    throw new ConfigurationError(
+      'GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS',
+      `must leave at least ${GITHUB_EGRESS_RESPONSE_TRANSIT_HEADROOM_MS} ms for response transit and fit with GITHUB_EGRESS_CONNECT_TIMEOUT_MS within the ${GITHUB_EGRESS_TIMEOUT_MS} ms client timeout`
+    );
+  }
   return {
     port: integer(env, 'GITHUB_EGRESS_PORT', DEFAULT_PORT, 1, 65_535),
     publicUrl: publicUrl(env),
     environments: ['production'],
     limits,
-    connectTimeoutMs: integer(
-      env,
-      'GITHUB_EGRESS_CONNECT_TIMEOUT_MS',
-      DEFAULT_CONNECT_TIMEOUT_MS,
-      1_000,
-      120_000
-    ),
-    upstreamTimeoutMs: integer(
-      env,
-      'GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS',
-      DEFAULT_UPSTREAM_TIMEOUT_MS,
-      1_000,
-      GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS
-    ),
+    connectTimeoutMs,
+    upstreamTimeoutMs,
     maxRequestBytes: integer(
       env,
       'GITHUB_EGRESS_MAX_REQUEST_BYTES',

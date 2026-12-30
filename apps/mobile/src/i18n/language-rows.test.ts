@@ -1,7 +1,38 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { type foldForSearch } from './fold-for-search';
 import { languagePickerItems, languageRows } from './language-rows';
 import { SUPPORTED_LANGUAGES } from './languages';
+import { type collator } from '@/lib/intl-cache';
+
+const workCount = vi.hoisted(() => ({ foldForSearch: 0, collatorCompare: 0 }));
+
+vi.mock('./fold-for-search', async importOriginal => {
+  const actual = await importOriginal<{ foldForSearch: typeof foldForSearch }>();
+  return {
+    ...actual,
+    foldForSearch: (value: string) => {
+      workCount.foldForSearch += 1;
+      return actual.foldForSearch(value);
+    },
+  };
+});
+
+vi.mock('@/lib/intl-cache', async importOriginal => {
+  const actual = await importOriginal<{ collator: typeof collator }>();
+  return {
+    ...actual,
+    collator: (locale: string, options?: Intl.CollatorOptions) => {
+      const inner = actual.collator(locale, options);
+      return {
+        compare: (a: string, b: string) => {
+          workCount.collatorCompare += 1;
+          return inner.compare(a, b);
+        },
+      } as unknown as Intl.Collator;
+    },
+  };
+});
 
 describe('languageRows', () => {
   it('lists every supported language when the query is empty', () => {
@@ -58,6 +89,29 @@ describe('languageRows', () => {
   it('keeps the English answers and the no-match state with a UI language', () => {
     expect(languageRows('german', 'en').map(row => row.tag)).toContain('de');
     expect(languageRows('klingon', 'de')).toHaveLength(0);
+  });
+
+  it('keeps endonym order while filtering', () => {
+    const order = new Map(languageRows('', 'de').map((row, index) => [row.tag, index]));
+    const positions = languageRows('a', 'de').map(row => order.get(row.tag) ?? -1);
+    expect(positions).toEqual(positions.toSorted((a, b) => a - b));
+  });
+
+  it('folds only the query and reuses cached sorted rows across searches', () => {
+    // Warm the per-UI cache for a language the other tests do not exercise.
+    languageRows('', 'it');
+    workCount.foldForSearch = 0;
+    workCount.collatorCompare = 0;
+    const queries = ['espanol', 'turkce', 'deutsch', 'zh-Hant', 'francais', 'japanese'];
+
+    for (const query of queries) {
+      expect(languageRows(query, 'it').length).toBeGreaterThan(0);
+    }
+
+    // One fold for each query needle; no row fields are refolded and the
+    // cached order is never re-collated per query.
+    expect(workCount.foldForSearch).toBe(queries.length);
+    expect(workCount.collatorCompare).toBe(0);
   });
 });
 

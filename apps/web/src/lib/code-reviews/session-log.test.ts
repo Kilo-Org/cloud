@@ -215,12 +215,21 @@ test('returns only error entries for v1 messages when errorsOnly is set', () => 
       { ts: 3000, type: 'assistant', say: 'api_req_started' },
       { ts: 4000, type: 'assistant', say: 'text', text: 'answer' },
       { ts: 5000, type: 'assistant', say: 'error', text: 'boom' },
+      {
+        ts: 6000,
+        type: 'assistant',
+        say: 'error',
+        ask: 'tool',
+        text: 'tool failed',
+        metadata: { tool: 'bash' },
+      },
     ],
     { errorsOnly: true }
   );
 
   expect(entries).toEqual([
     { timestamp: new Date(5000).toISOString(), eventType: 'error', message: 'Error: boom' },
+    { timestamp: new Date(6000).toISOString(), eventType: 'error', message: 'Error: tool failed' },
   ]);
 });
 

@@ -217,6 +217,15 @@ function cloudMessageToLogEntry(
 ): SessionLogEntry | null {
   if (options.errorsOnly && msg.say !== 'error') return null;
 
+  if (msg.say === 'error') {
+    const text = (textOf(msg.text) || textOf(msg.content)).trim();
+    return {
+      timestamp: ts,
+      eventType: 'error',
+      message: `Error: ${text}`,
+    };
+  }
+
   if (msg.say === 'tool' || msg.ask === 'tool' || msg.ask === 'command') {
     const meta = asRecord(msg.metadata);
     const toolName =
@@ -252,15 +261,6 @@ function cloudMessageToLogEntry(
       return { timestamp: ts, eventType: 'text', message: 'Assistant response', content: text };
     }
     return { timestamp: ts, eventType: 'text', message: text };
-  }
-
-  if (msg.say === 'error') {
-    const text = (textOf(msg.text) || textOf(msg.content)).trim();
-    return {
-      timestamp: ts,
-      eventType: 'error',
-      message: `Error: ${text}`,
-    };
   }
 
   return null;

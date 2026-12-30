@@ -43,10 +43,10 @@ const CURSOR_PREFIXES: Record<WebhookRequestLogsLogScope, string> = {
   all: 'k1',
   errors: 'k2',
 };
-const CURSOR_PREFIX_SCOPES: Record<string, WebhookRequestLogsLogScope> = {
-  k1: 'all',
-  k2: 'errors',
-};
+const CURSOR_PREFIX_SCOPES = new Map<string, WebhookRequestLogsLogScope>([
+  ['k1', 'all'],
+  ['k2', 'errors'],
+]);
 const HASH_PATTERN = /^[0-9a-f]{16}$/;
 
 function transcriptVersion(
@@ -170,7 +170,7 @@ function parseCount(value: string | undefined): number | null {
 export function decodeWebhookRequestLogsCursor(cursor: string): ParsedCursor | null {
   const parts = cursor.split(':');
   if (parts.length !== 8) return null;
-  const logScope = CURSOR_PREFIX_SCOPES[parts[0] ?? ''];
+  const logScope = CURSOR_PREFIX_SCOPES.get(parts[0] ?? '');
   if (!logScope) return null;
   const [
     ,

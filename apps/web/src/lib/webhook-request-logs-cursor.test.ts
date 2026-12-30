@@ -659,6 +659,13 @@ describe('webhook request logs cursor', () => {
         'k3:v2:0:0000000000000000:0000000000000000:0:0000000000000000:0000000000000000'
       )
     ).toBeNull();
+    for (const prefix of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      expect(
+        decodeWebhookRequestLogsCursor(
+          `${prefix}:v2:0:0000000000000000:0000000000000000:0:0000000000000000:0000000000000000`
+        )
+      ).toBeNull();
+    }
   });
 
   it('encodes error-only cursors with a distinct k2 prefix', () => {

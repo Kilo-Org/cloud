@@ -86,31 +86,50 @@ public final class TerminalSession extends TerminalOutput {
 
     /** Write the Unicode code point to the terminal encoded in UTF-8. */
     public void writeCodePoint(boolean prependEscape, int codePoint) {
+        validateCodePoint(codePoint);
         int bufferPosition = encodeCodePoint(mUtf8InputBuffer, 0, prependEscape, codePoint);
         write(mUtf8InputBuffer, 0, bufferPosition);
     }
 
-    /** Write the Unicode code points to the terminal encoded in UTF-8 with a single transport write. */
+    /**
+     * Write the Unicode code points to the terminal encoded in UTF-8.
+     * <p>
+     * Small batches use a single transport write. Large batches are chunked so the reusable
+     * buffer stays bounded regardless of the IME commit size.
+     */
     public void writeCodePoints(boolean prependEscape, int[] codePoints, int count) {
         if (count <= 0) return;
 
-        int requiredCapacity = count * 5;
+        for (int i = 0; i < count; i++) {
+            validateCodePoint(codePoints[i]);
+        }
+
+        final int maxBatchBytes = 5120;
+        int requiredCapacity = count > maxBatchBytes / 5 ? maxBatchBytes : count * 5;
         if (mUtf8InputBatchBuffer.length < requiredCapacity) {
             mUtf8InputBatchBuffer = new byte[requiredCapacity];
         }
 
-        int bufferPosition = 0;
-        for (int i = 0; i < count; i++) {
-            bufferPosition = encodeCodePoint(mUtf8InputBatchBuffer, bufferPosition, prependEscape, codePoints[i]);
+        int maxChunkCount = mUtf8InputBatchBuffer.length / 5;
+        int offset = 0;
+        while (offset < count) {
+            int chunkCount = Math.min(count - offset, maxChunkCount);
+            int bufferPosition = 0;
+            for (int i = 0; i < chunkCount; i++) {
+                bufferPosition = encodeCodePoint(mUtf8InputBatchBuffer, bufferPosition, prependEscape, codePoints[offset + i]);
+            }
+            write(mUtf8InputBatchBuffer, 0, bufferPosition);
+            offset += chunkCount;
         }
-        write(mUtf8InputBatchBuffer, 0, bufferPosition);
     }
 
-    private static int encodeCodePoint(byte[] buffer, int bufferPosition, boolean prependEscape, int codePoint) {
+    private static void validateCodePoint(int codePoint) {
         if (codePoint > 1114111 || (codePoint >= 0xD800 && codePoint <= 0xDFFF)) {
             throw new IllegalArgumentException("Invalid code point: " + codePoint);
         }
+    }
 
+    private static int encodeCodePoint(byte[] buffer, int bufferPosition, boolean prependEscape, int codePoint) {
         if (prependEscape) buffer[bufferPosition++] = 27;
 
         if (codePoint <= /* 7 bits */0b1111111) {

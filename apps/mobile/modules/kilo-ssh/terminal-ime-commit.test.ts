@@ -206,6 +206,7 @@ const emulatorHelper = { UNICODE_REPLACEMENT_CHAR: 0xfffd };
 type SessionImplementation = {
   writeCodePoint: (prependEscape: boolean, codePoint: number) => void;
   writeCodePoints: (prependEscape: boolean, codePoints: number[], count: number) => void;
+  getBatchBufferSize: () => number;
 };
 
 type ClientApi = {
@@ -257,6 +258,11 @@ const sessionModule = new Function(
     }
   }
   ${
+    sessionSource.includes('validateCodePoint')
+      ? compileMethod(sessionSource, 'validateCodePoint', 'validateCodePoint')
+      : ''
+  }
+  ${
     sessionSource.includes('encodeCodePoint')
       ? compileMethod(sessionSource, 'encodeCodePoint', 'encodeCodePoint')
       : ''
@@ -270,7 +276,10 @@ const sessionModule = new Function(
         ? compileMethod(sessionSource, 'writeCodePoints', 'writeCodePoints')
         : ''
     }
-    return { writeCodePoint${sessionSource.includes('writeCodePoints') ? ', writeCodePoints' : ''} };
+    return {
+      writeCodePoint${sessionSource.includes('writeCodePoints') ? ', writeCodePoints' : ''},
+      getBatchBufferSize: () => mUtf8InputBatchBuffer.length,
+    };
   };
 `
 )() as (write: (data: Uint8Array, offset: number, count: number) => void) => SessionImplementation;
@@ -394,15 +403,27 @@ function createViewHarness(overrides: Partial<ClientState> = {}) {
 
 describe('Android TerminalView IME commit batching', () => {
   it('writes a long multi-character commit once with unchanged UTF-8 bytes', () => {
-    const text = 'a€😀'.repeat(1000);
+    const text = 'a€😀'.repeat(300);
     const harness = createViewHarness();
     harness.sendText(text);
 
     expect(harness.session.writes).toEqual([utf8Bytes(text)]);
     expect(harness.session.counts.writeCodePoints).toBe(1);
     expect(harness.session.counts.writeCodePoint).toBe(0);
-    expect(harness.client.calls).toHaveLength(3000);
+    expect(harness.client.calls).toHaveLength(900);
     expect(harness.client.calls.every(call => !call.controlDown)).toBe(true);
+  });
+
+  it('chunks very large commits into bounded batches with unchanged UTF-8 bytes', () => {
+    const text = 'a'.repeat(1024) + '€😀'.repeat(1000);
+    const harness = createViewHarness();
+    harness.sendText(text);
+
+    expect(harness.session.writes.length).toBeGreaterThan(1);
+    expect(harness.session.writes.flat()).toEqual(utf8Bytes(text));
+    expect(harness.session.counts.writeCodePoints).toBe(3);
+    expect(harness.session.counts.writeCodePoint).toBe(0);
+    expect(harness.client.calls).toHaveLength(3024);
   });
 
   const byteCases: {
@@ -567,5 +588,25 @@ describe('Android TerminalSession writeCodePoint and writeCodePoints', () => {
       session.writeCodePoints(false, [0x41, 0xd800], 2);
     }).toThrow(/Invalid code point/);
     expect(writes).toEqual([]);
+  });
+
+  it('chunks batches larger than the fixed buffer and still rejects late invalid code points atomically', () => {
+    const { session, writes, implementation } = createSessionHarness();
+    const codePoints = Array.from({ length: 2000 }, (_, index) => 0x41 + (index % 26));
+    session.writeCodePoints(false, codePoints, codePoints.length);
+
+    expect(writes.length).toBeGreaterThan(1);
+    expect(writes.every(write => write.length <= 5120)).toBe(true);
+    expect(implementation.getBatchBufferSize()).toBe(5120);
+    expect(writes.flat()).toEqual(
+      codePoints.flatMap(codePoint => utf8Bytes(String.fromCodePoint(codePoint)))
+    );
+
+    const before = writes.length;
+    expect(() => {
+      session.writeCodePoints(false, [...codePoints, 0xd800], codePoints.length + 1);
+    }).toThrow(/Invalid code point/);
+    expect(writes).toHaveLength(before);
+    expect(implementation.getBatchBufferSize()).toBe(5120);
   });
 });

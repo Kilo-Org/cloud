@@ -336,7 +336,8 @@ public final class TerminalView extends View {
                 if (mTermSession == null) return;
 
                 final int textLengthInChars = text.length();
-                int[] codePoints = new int[textLengthInChars];
+                final int maxBatchSize = 1024;
+                int[] codePoints = new int[Math.min(textLengthInChars, maxBatchSize)];
                 int batchCount = 0;
                 boolean batchAltDown = false;
 
@@ -399,6 +400,10 @@ public final class TerminalView extends View {
                     int mappedCodePoint = mapCodePoint(codePoint, controlDown);
                     if (mappedCodePoint > -1) {
                         if (batchCount > 0 && altDown != batchAltDown) {
+                            mTermSession.writeCodePoints(batchAltDown, codePoints, batchCount);
+                            batchCount = 0;
+                        }
+                        if (batchCount == codePoints.length) {
                             mTermSession.writeCodePoints(batchAltDown, codePoints, batchCount);
                             batchCount = 0;
                         }

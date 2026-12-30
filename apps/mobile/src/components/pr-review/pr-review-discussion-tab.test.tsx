@@ -552,6 +552,9 @@ describe('PrReviewDiscussionTab merged list memoization (Fix 11)', () => {
     const renderer = mountTab();
 
     const first = renderer.root.find(node => String(node.type) === 'PrReviewDiscussionList');
+    // Unresolved threads seed expanded, so this toggle takes the synchronous
+    // collapse path and proves a real expansion update (not the seeded state).
+    expect(first.props.expansion).toMatchObject({ T1: true, T2: true });
     const firstToggle = first.props.onToggleExpand;
 
     act(() => {
@@ -559,7 +562,7 @@ describe('PrReviewDiscussionTab merged list memoization (Fix 11)', () => {
     });
 
     const second = renderer.root.find(node => String(node.type) === 'PrReviewDiscussionList');
-    expect(second.props.expansion).toMatchObject({ T1: false });
+    expect(second.props.expansion).toMatchObject({ T1: false, T2: true });
     expect(second.props.onToggleExpand).toBe(firstToggle);
 
     rerenderTab(renderer);

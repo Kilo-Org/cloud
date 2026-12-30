@@ -253,6 +253,52 @@ async function downloadText(
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
 }
 
+type ObservedPoolQuery = {
+  sql: string;
+  startOrder: number;
+  endOrder: number;
+};
+
+type QueryFunction = (...args: unknown[]) => Promise<unknown>;
+
+function queryText(first: unknown) {
+  if (typeof first === 'string') return first;
+  if (first && typeof first === 'object' && 'text' in first) {
+    const text = first.text;
+    if (typeof text === 'string') return text;
+  }
+  return '';
+}
+
+function observePoolQueries(pool: pg.Pool, delayMs: number) {
+  const originalQuery = pool.query.bind(pool) as unknown as QueryFunction;
+  const queries: ObservedPoolQuery[] = [];
+  let nextOrder = 0;
+  const wrappedQuery = async (...args: unknown[]) => {
+    const sql = queryText(args[0]);
+    const query: ObservedPoolQuery = { sql, startOrder: nextOrder++, endOrder: -1 };
+    queries.push(query);
+    try {
+      const result = await originalQuery(...args);
+      await new Promise(resolve => setTimeout(resolve, delayMs));
+      return result;
+    } finally {
+      query.endOrder = nextOrder++;
+    }
+  };
+  pool.query = wrappedQuery as unknown as pg.Pool['query'];
+  return {
+    queries,
+    restore: () => {
+      pool.query = originalQuery as unknown as pg.Pool['query'];
+    },
+  };
+}
+
+function queriesOverlap(left: ObservedPoolQuery, right: ObservedPoolQuery) {
+  return left.startOrder < right.endOrder && right.startOrder < left.endOrder;
+}
+
 async function pendingContentCount(db: KFactoryDatabase, ownerId: string) {
   const rows = await db
     .select({ id: contentVersions.id, state: contentVersions.state })
@@ -1946,5 +1992,73 @@ describe('KFactory artifacts, handoffs and context links with real PostgreSQL', 
         }
       }
     }
+  });
+
+  it('discovers units with one unit scan, no workflow read and concurrent independent queries', async () => {
+    const { store } = memoryStore();
+    const ownerId = `discovery-plan-owner-${randomUUID()}`;
+    const task = await createTask(db, store, ownerId, prdDrivenWorkflow, [
+      { id: 'A' },
+      { id: 'B' },
+      { id: 'C' },
+    ]);
+    const published = await publishKFactoryHandoff(db, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `handoff-${randomUUID()}`,
+      input: {
+        unitId: 'A',
+        expectedVersion: 0,
+        kind: 'intermediate',
+        summary: 'discovery structural summary',
+        notes: 'discovery structural notes',
+      },
+    });
+    if (published.status !== 'applied') throw new Error('Expected applied handoff');
+
+    const observer = observePoolQueries(pool!, 15);
+    let discovery: Awaited<ReturnType<typeof getKFactoryUnitDiscovery>>;
+    try {
+      discovery = await getKFactoryUnitDiscovery(db, ownerId, task.id, 'A');
+    } finally {
+      observer.restore();
+    }
+
+    expect(discovery?.handoff?.id).toBe(published.response.id);
+    expect(discovery?.revisions.map(revision => revision.version)).toEqual([1]);
+    expect(discovery?.unitResults.map(unit => unit.unitId)).toEqual(['A', 'B', 'C']);
+
+    const queries = observer.queries;
+    expect(queries).toHaveLength(8);
+    expect(queries.filter(query => /task_revision_units/i.test(query.sql))).toHaveLength(1);
+    expect(
+      queries.some(query => /\bconfigurations\b|\bconfiguration_revisions\b/i.test(query.sql))
+    ).toBe(false);
+
+    const conditionsQuery = queries.find(query =>
+      query.sql.includes('task_revision_unit_conditions')
+    );
+    const handoffsQuery = queries.find(query =>
+      /from\s+(?:"factory"\.)?"handoffs"/.test(query.sql)
+    );
+    const referencesQuery = queries.find(query => query.sql.includes('artifact_publications'));
+    expect(conditionsQuery).toBeDefined();
+    expect(handoffsQuery).toBeDefined();
+    expect(referencesQuery).toBeDefined();
+    expect(queriesOverlap(conditionsQuery!, handoffsQuery!)).toBe(true);
+    expect(queriesOverlap(conditionsQuery!, referencesQuery!)).toBe(true);
+    expect(queriesOverlap(handoffsQuery!, referencesQuery!)).toBe(true);
+
+    const revisionRowsQuery = queries.find(query =>
+      /from\s+(?:"factory"\.)?"handoff_revisions"/.test(query.sql)
+    );
+    const outputQueries = queries.filter(query => query.sql.includes('handoff_revision_outputs'));
+    expect(revisionRowsQuery).toBeDefined();
+    expect(outputQueries).toHaveLength(2);
+    expect(queriesOverlap(outputQueries[0]!, revisionRowsQuery!)).toBe(true);
+
+    expect(await getKFactoryUnitDiscovery(db, `foreign-${randomUUID()}`, task.id, 'A')).toBeNull();
+    expect(await getKFactoryUnitDiscovery(db, ownerId, task.id, 'missing')).toBeNull();
+    expect(await getKFactoryUnitDiscovery(db, ownerId, randomUUID(), 'A')).toBeNull();
   });
 });

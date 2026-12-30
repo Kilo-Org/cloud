@@ -956,4 +956,20 @@ describe('admin organization mutation cache invalidation', () => {
     expectQueryInvalidated(organizationGitHubInstallationsQueryKey);
     expectNoLegacyOrganizationKeys();
   });
+
+  it('invalidates admin organization details for the renamed organization', () => {
+    seedQuery(organizationDetailsQueryKey);
+    seedQuery(otherOrganizationDetailsQueryKey);
+    const mutation = readMutationOptions(() => organizationHooks.useUpdateOrganizationName());
+
+    mutation.onSuccess?.(undefined, { organizationId: 'org-1' });
+
+    expect(invalidatedKeys()).toContainEqual([
+      ['organizations', 'admin', 'getDetails'],
+      { input: { organizationId: 'org-1' }, type: 'query' },
+    ]);
+    expectQueryInvalidated(organizationDetailsQueryKey);
+    expectQueryNotInvalidated(otherOrganizationDetailsQueryKey);
+    expectNoLegacyOrganizationKeys();
+  });
 });

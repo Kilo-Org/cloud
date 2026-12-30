@@ -571,7 +571,10 @@ export function useAgentAttachmentUpload(
 
       // Classify and emit rejection toasts synchronously in selection order
       // before any image strip starts. Documents already have their final
-      // chip; images queue for the bounded strip pool below.
+      // chip; upload-delivery images queue for the bounded strip pool below.
+      // Local-delivery images never upload and are encoded to bounded JPEG at
+      // send time, where the JPEG re-encode drops metadata, so they become
+      // chips directly and skip the selection-time native strip pass.
       const slots: (AgentAttachment | undefined)[] = measured.map(() => undefined);
       const pendingImages: {
         index: number;
@@ -586,12 +589,25 @@ export function useAgentAttachmentUpload(
         } else if (delivery === 'local' && classified.kind !== 'image') {
           announcingToast.error(i18n.t('agentChat.composer.imagesOnly'));
         } else if (classified.kind === 'image') {
-          pendingImages.push({
-            index,
-            candidate,
-            extension: classified.extension,
-            size: classified.size,
-          });
+          if (delivery === 'local') {
+            slots[index] = buildAttachmentChip({
+              candidate,
+              kind: 'image',
+              extension: classified.extension,
+              size: classified.size,
+              localUri: candidate.uri,
+              localFileOwned: false,
+              metadataStripFailed: false,
+              delivery,
+            });
+          } else {
+            pendingImages.push({
+              index,
+              candidate,
+              extension: classified.extension,
+              size: classified.size,
+            });
+          }
         } else {
           // Documents come from `copyToCacheDirectory`, so the app owns the file.
           slots[index] = buildAttachmentChip({
@@ -645,8 +661,9 @@ export function useAgentAttachmentUpload(
       };
 
       // Bounded worker pool: at most CONCURRENT_IMAGE_STRIPS strips (and their
-      // stripped-file measures) run at once. A reset bumps the generation or
-      // unmount clears isMountedRef, so workers stop dequeuing remaining queued
+      // stripped-file measures) run at once. Only upload-delivery images queue
+      // here; local-delivery images are encoded once at send. A reset bumps the
+      // generation or unmount clears isMountedRef, so workers stop dequeuing remaining queued
       // images; already in-flight strips still finish and their app-owned
       // outputs are deleted by the stale-generation check below.
       let nextImage = 0;
@@ -712,10 +729,10 @@ export function useAgentAttachmentUpload(
           })
         );
       }
-      // Images and documents both upload at selection time. The upload is
-      // fire-and-forget: the chip flips to `uploading` synchronously in
-      // `startUpload`, and success/error states already exist in that path.
-      // A strip-failed image stays a terminal error chip and never uploads.
+      // Upload-delivery images and documents upload at selection time. The
+      // upload is fire-and-forget: the chip flips to `uploading` synchronously
+      // in `startUpload`, and success/error states already exist in that path.
+      // A strip-failed or local-delivery image never uploads.
       for (const addition of kept) {
         liveIdsRef.current.add(addition.id);
         // A local image is read at send time and never uploads.

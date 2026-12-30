@@ -2437,15 +2437,64 @@ describe('local delivery', () => {
     expect(local().attachments.map(chip => [chip.status, chip.progress])).toEqual([
       ['local', null],
     ]);
+    expect(local().attachments[0]).toMatchObject({
+      localUri: 'file:///cache/photo.png',
+      localFileOwned: false,
+      metadataStripFailed: undefined,
+    });
     expect(isAnyAttachmentUploading(local().attachments)).toBe(false);
+    expect(hoisted.encodeLocalImage).not.toHaveBeenCalled();
+    expect(hoisted.manipulate).not.toHaveBeenCalled();
+    expect(hoisted.saveAsync).not.toHaveBeenCalled();
     expect(await readLocal()).toEqual({
       ok: true,
       wire: undefined,
       submission: undefined,
       images: [{ media: 'image/jpeg', data: 'AAAA' }],
     });
-    expect(hoisted.encodeLocalImage).toHaveBeenCalledWith('file:///cache/stripped.jpg');
+    expect(hoisted.encodeLocalImage).toHaveBeenCalledTimes(1);
+    expect(hoisted.encodeLocalImage).toHaveBeenCalledWith('file:///cache/photo.png');
+    expect(hoisted.manipulate).not.toHaveBeenCalled();
+    expect(hoisted.saveAsync).not.toHaveBeenCalled();
     expect(hoisted.uploadOne).not.toHaveBeenCalled();
+    renderer.unmount();
+  });
+
+  it('performs no selection-time native pass and exactly one encode per image at send', async () => {
+    hoisted.encodeLocalImage.mockImplementation(uri =>
+      Promise.resolve({ media: 'image/jpeg', data: uri })
+    );
+    const renderer = await mountLocal();
+    const candidates = ['a.png', 'b.png', 'c.png'].map(name => ({
+      name,
+      uri: `file:///cache/${name}`,
+    }));
+    await act(async () => {
+      await local().addCandidates(candidates);
+    });
+
+    // Selection happens without a native decode/strip/cache-write pass.
+    expect(hoisted.manipulate).not.toHaveBeenCalled();
+    expect(hoisted.rendered).not.toHaveBeenCalled();
+    expect(hoisted.saveAsync).not.toHaveBeenCalled();
+    expect(hoisted.encodeLocalImage).not.toHaveBeenCalled();
+    expect(local().attachments.map(chip => chip.localUri)).toEqual([
+      'file:///cache/a.png',
+      'file:///cache/b.png',
+      'file:///cache/c.png',
+    ]);
+
+    // Send performs exactly one bounded encode per image, passed the original
+    // picked URI rather than a stripped or app-owned cache copy.
+    await readLocal();
+    expect(hoisted.encodeLocalImage).toHaveBeenCalledTimes(candidates.length);
+    expect(hoisted.encodeLocalImage.mock.calls.map(call => call[0])).toEqual([
+      'file:///cache/a.png',
+      'file:///cache/b.png',
+      'file:///cache/c.png',
+    ]);
+    expect(hoisted.manipulate).not.toHaveBeenCalled();
+    expect(hoisted.saveAsync).not.toHaveBeenCalled();
     renderer.unmount();
   });
 

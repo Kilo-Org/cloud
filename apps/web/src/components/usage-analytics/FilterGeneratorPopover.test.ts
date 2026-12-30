@@ -178,6 +178,7 @@ jest.mock('@/components/ui/command', () => {
   };
 });
 
+import { BreakdownInputSchema, MAX_BREAKDOWN_LIMIT } from '@/routers/usage-analytics-schemas';
 import { FilterGeneratorPopover } from './FilterGeneratorPopover';
 import { dimensionOptionsFor } from './control-derivations';
 import { shouldRetryUsageQuery } from './hooks';
@@ -350,6 +351,26 @@ describe('FilterGeneratorPopover breakdown query scoping', () => {
     const call = mockQueryOptionsCalls[0];
     expect(call.staleTime).toBe(5 * 60 * 1000);
     expect(call.retry).toBe(shouldRetryUsageQuery);
+  });
+
+  it('requests the shared breakdown limit and schema enforces it for non-org dimensions', () => {
+    renderPopover();
+
+    expect(mockQueryOptionsCalls[0].input?.limit).toBe(MAX_BREAKDOWN_LIMIT);
+
+    const baseInput = {
+      startDate: dateRange.startDate,
+      endDate: dateRange.endDate,
+      granularity: 'day' as const,
+      dimension: 'feature' as const,
+      metric: 'cost' as const,
+    };
+    expect(
+      BreakdownInputSchema.safeParse({ ...baseInput, limit: MAX_BREAKDOWN_LIMIT }).success
+    ).toBe(true);
+    expect(
+      BreakdownInputSchema.safeParse({ ...baseInput, limit: MAX_BREAKDOWN_LIMIT + 1 }).success
+    ).toBe(false);
   });
 
   it('reuses the same query key across reopens and dimension switches', async () => {

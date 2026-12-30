@@ -644,6 +644,32 @@ describe('KFactory cloud profile store skill synchronization', () => {
     expect(state.statements).toBe(4);
   });
 
+  it('does not let conflicting creates consume remaining cap headroom', async () => {
+    const skills: StoredSkill[] = [];
+    for (let index = 0; index < MAX_PROFILE_SKILLS - 1; index += 1) {
+      skills.push(skill({ id: `skill-${index}`, name: `skill-${index}` }));
+    }
+    const { db, state } = createFakeProfileDb({ skills });
+    const store = createStore(db);
+
+    const result = await store.syncSkills(PROFILE_ID, {
+      deletes: [],
+      updates: [],
+      creates: [
+        { name: 'skill-0', rawMarkdown: 'Conflicting' },
+        { name: 'fresh', rawMarkdown: 'Fresh' },
+      ],
+    });
+
+    expect(result.creates.map(item => [item.name, item.status])).toEqual([
+      ['skill-0', 'conflict'],
+      ['fresh', 'created'],
+    ]);
+    expect(state.skillCount).toBe(MAX_PROFILE_SKILLS);
+    expect(state.skills.find(row => row.name === 'skill-0')?.raw_markdown).toBe('# skill-0');
+    expect(state.skills.some(row => row.name === 'fresh')).toBe(true);
+  });
+
   it('keeps concurrent creates within the cap by serializing on the profile row', async () => {
     const initial: StoredSkill[] = [];
     for (let index = 0; index < MAX_PROFILE_SKILLS - 1; index += 1) {

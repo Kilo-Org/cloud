@@ -216,42 +216,56 @@ export function createCloudProfileStore(input: {
         .select({ n: count() })
         .from(agent_environment_profile_skills)
         .where(eq(agent_environment_profile_skills.profile_id, profileId));
-      const remaining = Math.max(0, MAX_PROFILE_SKILLS - Number(countRow?.n ?? 0));
-      const allowed = plan.creates.slice(0, remaining);
-      const insertedRows: { id: string; name: string }[] =
-        allowed.length === 0
-          ? []
-          : await tx
-              .insert(agent_environment_profile_skills)
-              .values(
-                allowed.map(item => ({
-                  profile_id: profileId,
-                  name: item.name,
-                  description: null,
-                  source_type: 'custom' as const,
-                  source_url: null,
-                  raw_markdown: item.rawMarkdown,
-                  files: {},
-                  enabled: true,
-                }))
-              )
-              .onConflictDoNothing({
-                target: [
-                  agent_environment_profile_skills.profile_id,
-                  agent_environment_profile_skills.name,
-                ],
-              })
-              .returning({
-                id: agent_environment_profile_skills.id,
-                name: agent_environment_profile_skills.name,
-              });
-      const insertedByName = new Map(insertedRows.map(row => [row.name, row.id]));
+      let remaining = Math.max(0, MAX_PROFILE_SKILLS - Number(countRow?.n ?? 0));
+      const createStatuses: Array<KFactorySkillSyncCreateResult | undefined> = [];
+      let cursor = 0;
+      // Conflicting names do not consume profile capacity, so keep filling
+      // remaining headroom with later creates when a slice contains conflicts.
+      while (cursor < plan.creates.length && remaining > 0) {
+        const batch = plan.creates.slice(cursor, cursor + remaining);
+        const batchStart = cursor;
+        cursor += batch.length;
+        const insertedRows: { id: string; name: string }[] = await tx
+          .insert(agent_environment_profile_skills)
+          .values(
+            batch.map(item => ({
+              profile_id: profileId,
+              name: item.name,
+              description: null,
+              source_type: 'custom' as const,
+              source_url: null,
+              raw_markdown: item.rawMarkdown,
+              files: {},
+              enabled: true,
+            }))
+          )
+          .onConflictDoNothing({
+            target: [
+              agent_environment_profile_skills.profile_id,
+              agent_environment_profile_skills.name,
+            ],
+          })
+          .returning({
+            id: agent_environment_profile_skills.id,
+            name: agent_environment_profile_skills.name,
+          });
+        const remainingById = new Map<string, string[]>();
+        for (const row of insertedRows) {
+          const ids = remainingById.get(row.name) ?? [];
+          ids.push(row.id);
+          remainingById.set(row.name, ids);
+        }
+        for (const [index, item] of batch.entries()) {
+          const ids = remainingById.get(item.name);
+          const id = ids?.shift();
+          createStatuses[batchStart + index] =
+            id === undefined ? { ...item, status: 'conflict' } : { ...item, status: 'created', id };
+        }
+        remaining -= insertedRows.length;
+      }
       createResults = plan.creates.map((item, index) => {
-        if (index >= remaining) return { ...item, status: 'limit_reached' };
-        const id = insertedByName.get(item.name);
-        return id === undefined
-          ? { ...item, status: 'conflict' }
-          : { ...item, status: 'created', id };
+        const result = createStatuses[index];
+        return result ?? { ...item, status: 'limit_reached' };
       });
     }
 

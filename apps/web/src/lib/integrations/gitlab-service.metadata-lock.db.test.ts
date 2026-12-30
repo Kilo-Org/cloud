@@ -66,6 +66,7 @@ const PAT_VALUE = 'glpat-test-value';
 const INITIAL_SECRET = 'initial-webhook-secret';
 
 const seedMetadata = {
+  auth_type: 'oauth',
   gitlab_instance_url: INSTANCE_URL,
   access_token: 'stored-oauth-access-token',
   refresh_token: 'stored-oauth-refresh-token',
@@ -78,7 +79,14 @@ const seedMetadata = {
 /** The metadata patch `connectWithPAT` applies to an existing integration. */
 const RECONNECT_PATCH: GitLabMetadataPatch = {
   set: { gitlab_instance_url: RECONNECTED_INSTANCE_URL },
-  delete: ['access_token', 'refresh_token', 'token_expires_at', 'client_id', 'client_secret'],
+  delete: [
+    'access_token',
+    'refresh_token',
+    'token_expires_at',
+    'client_id',
+    'client_secret',
+    'auth_type',
+  ],
 };
 
 /** The metadata patch `disconnectGitLabIntegration` applies. */

@@ -371,6 +371,7 @@ describe('GitLab OAuth integration writer', () => {
           gitlab_instance_url: providerBaseUrl,
           webhook_secret: 'preserved-webhook-secret',
           configured_webhooks: ['42'],
+          auth_type: 'oauth',
         },
       })
       .returning();

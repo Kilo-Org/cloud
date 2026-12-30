@@ -2714,6 +2714,7 @@ export async function connectWithPAT(
             'token_expires_at',
             'client_id',
             'client_secret',
+            'auth_type',
             ...retirement.delete,
             ...(isInstanceChange
               ? ['configured_webhooks', 'project_tokens']

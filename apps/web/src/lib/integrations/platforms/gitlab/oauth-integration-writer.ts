@@ -250,6 +250,7 @@ export async function storeGitLabOAuthIntegration(
           'refresh_token',
           'token_expires_at',
           'client_secret',
+          'auth_type',
           ...retirement.delete,
           ...oauthMetadata.delete,
           ...(changedInstance || changedAccount ? ['configured_webhooks'] : []),

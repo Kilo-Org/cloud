@@ -6,18 +6,22 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { InviteSignOutButton as InviteSignOutButtonType } from './InviteSignOutButton';
 
+type MockAttemptOptions = {
+  onStart?: () => void;
+  onUnfinished?: () => void;
+};
+const mockAttemptSignOut = jest.fn(async (options: MockAttemptOptions = {}) => {
+  options.onStart?.();
+  return true;
+});
 jest.mock('@/lib/auth/browser-sign-out', () => ({
-  signOutBrowser: jest.fn(async () => undefined),
-  useBrowserSessionMode: () => 'uts',
+  useBrowserSignOut: () => mockAttemptSignOut,
 }));
 
 // @swc/jest compiles JSX with the classic runtime, and the component imports no
 // React default, so its `React.createElement` calls need React on the global.
 Object.assign(globalThis, { React });
 
-const { signOutBrowser } = require('@/lib/auth/browser-sign-out') as {
-  signOutBrowser: jest.Mock;
-};
 const { InviteSignOutButton } = require('./InviteSignOutButton') as {
   InviteSignOutButton: typeof InviteSignOutButtonType;
 };
@@ -103,8 +107,11 @@ function installLinkedomDom(): { cleanup: () => void; container: HTMLElement } {
 
 describe('InviteSignOutButton', () => {
   beforeEach(() => {
-    signOutBrowser.mockClear();
-    signOutBrowser.mockResolvedValue(undefined);
+    mockAttemptSignOut.mockClear();
+    mockAttemptSignOut.mockImplementation(async (options: MockAttemptOptions = {}) => {
+      options.onStart?.();
+      return true;
+    });
   });
 
   it('says it signs out of this browser only', () => {
@@ -112,13 +119,15 @@ describe('InviteSignOutButton', () => {
       React.createElement(InviteSignOutButton, {
         callbackPath: '/users/accept-invite/token-1',
         requireSso: false,
+        isSigningOut: false,
       })
     );
     expect(html).toContain('This signs you out of Kilo in this browser.');
     expect(html).not.toContain('all browsers');
   });
 
-  it('signs out of this browser only, never every browser', async () => {
+  it('signs out of this browser only through the shared hook, never every browser', async () => {
+    const onSigningOutChange = jest.fn();
     const dom = installLinkedomDom();
     let root!: Root;
     act(() => {
@@ -128,6 +137,8 @@ describe('InviteSignOutButton', () => {
           callbackPath: '/users/accept-invite/token-1',
           requireSso: true,
           expectedUserId: 'user-1',
+          isSigningOut: false,
+          onSigningOutChange,
         })
       );
     });
@@ -138,11 +149,11 @@ describe('InviteSignOutButton', () => {
       (button as HTMLElement).click();
     });
 
-    expect(signOutBrowser).toHaveBeenCalledTimes(1);
-    expect(signOutBrowser).toHaveBeenCalledWith(
-      'uts',
+    expect(mockAttemptSignOut).toHaveBeenCalledTimes(1);
+    expect(mockAttemptSignOut).toHaveBeenCalledWith(
       expect.objectContaining({ revokeAllBrowsers: false, expectedUserId: 'user-1' })
     );
+    expect(onSigningOutChange).toHaveBeenCalledWith(true);
 
     act(() => {
       root.unmount();
@@ -155,6 +166,7 @@ describe('InviteSignOutButton', () => {
       React.createElement(InviteSignOutButton, {
         callbackPath: '/users/accept-invite/token-1',
         requireSso: false,
+        isSigningOut: false,
         variant: 'secondary',
       })
     );
@@ -165,9 +177,22 @@ describe('InviteSignOutButton', () => {
       React.createElement(InviteSignOutButton, {
         callbackPath: '/users/accept-invite/token-1',
         requireSso: false,
+        isSigningOut: false,
       })
     );
     expect(primary).toContain('bg-primary');
+  });
+
+  it('reflects the controlled signing-out state', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(InviteSignOutButton, {
+        callbackPath: '/users/accept-invite/token-1',
+        requireSso: false,
+        isSigningOut: true,
+      })
+    );
+    expect(html).toContain('Signing out…');
+    expect(html).toContain('disabled=""');
   });
 
   it('does not sign out while disabled by the surrounding view', async () => {
@@ -180,6 +205,7 @@ describe('InviteSignOutButton', () => {
           callbackPath: '/users/accept-invite/token-1',
           requireSso: false,
           disabled: true,
+          isSigningOut: false,
         })
       );
     });
@@ -190,7 +216,7 @@ describe('InviteSignOutButton', () => {
     await act(async () => {
       (button as HTMLElement).click();
     });
-    expect(signOutBrowser).not.toHaveBeenCalled();
+    expect(mockAttemptSignOut).not.toHaveBeenCalled();
 
     act(() => {
       root.unmount();
@@ -199,8 +225,12 @@ describe('InviteSignOutButton', () => {
   });
 
   it('reports when a sign-out attempt is in progress and when it fails', async () => {
-    signOutBrowser.mockRejectedValueOnce(new Error('offline'));
-    const onBusyChange = jest.fn();
+    mockAttemptSignOut.mockImplementationOnce(async (options: MockAttemptOptions = {}) => {
+      options.onStart?.();
+      options.onUnfinished?.();
+      return false;
+    });
+    const onSigningOutChange = jest.fn();
     const dom = installLinkedomDom();
     let root!: Root;
     act(() => {
@@ -209,7 +239,8 @@ describe('InviteSignOutButton', () => {
         React.createElement(InviteSignOutButton, {
           callbackPath: '/users/accept-invite/token-1',
           requireSso: false,
-          onBusyChange,
+          isSigningOut: false,
+          onSigningOutChange,
         })
       );
     });
@@ -220,9 +251,12 @@ describe('InviteSignOutButton', () => {
       (button as HTMLElement).click();
     });
 
-    expect(onBusyChange).toHaveBeenNthCalledWith(1, true);
-    expect(onBusyChange).toHaveBeenLastCalledWith(false);
+    expect(onSigningOutChange).toHaveBeenNthCalledWith(1, true);
+    expect(onSigningOutChange).toHaveBeenLastCalledWith(false);
     expect((button as HTMLButtonElement).disabled).toBe(false);
+    expect(dom.container.querySelector('[role="alert"]')?.textContent).toContain(
+      "couldn't sign you out"
+    );
 
     act(() => {
       root.unmount();

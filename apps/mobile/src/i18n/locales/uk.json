@@ -890,7 +890,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer вимкнено для Bitbucket, тому цю перевірку скасовано. Увімкніть його знову, а потім повторіть перевірку.",
       "cancelReasonBitbucketPullRequestChanged": "Запит на злиття в Bitbucket змінився, тому цю перевірку замінено.",
       "cancelReasonCancelled": "Цю перевірку скасовано.",
-      "cancelReasonInterrupted": "Цю перевірку перервано."
+      "cancelReasonInterrupted": "Цю перевірку перервано.",
+      "gitlabCredentialRejected": "GitLab відхилив підключені облікові дані під час підготовки цієї перевірки."
     },
     "reviewList": {
       "configureProvider": "Налаштувати сервіс",

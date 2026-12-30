@@ -1441,7 +1441,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Kontrola kódu bola pre Bitbucket vypnutá, takže táto kontrola bola zrušená. Znovu ju povoľte a potom spustite kontrolu znova.",
       "cancelReasonBitbucketPullRequestChanged": "Pull request v Bitbucku sa zmenil, takže táto kontrola bola nahradená.",
       "cancelReasonCancelled": "Táto kontrola bola zrušená.",
-      "cancelReasonInterrupted": "Táto kontrola bola prerušená."
+      "cancelReasonInterrupted": "Táto kontrola bola prerušená.",
+      "gitlabCredentialRejected": "GitLab odmietol pripojené prihlasovacie údaje pri príprave tejto kontroly."
     },
     "reviewMemory": {
       "title": "Pamäť kontrol",

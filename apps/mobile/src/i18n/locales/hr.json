@@ -1413,7 +1413,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer je isključen za Bitbucket, pa je ovaj pregled otkazan. Ponovno ga omogući, a zatim ponovno pokreni pregled.",
       "cancelReasonBitbucketPullRequestChanged": "Pull request na Bitbucketu se promijenio, pa je ovaj pregled zamijenjen.",
       "cancelReasonCancelled": "Ovaj pregled je otkazan.",
-      "cancelReasonInterrupted": "Ovaj pregled je prekinut."
+      "cancelReasonInterrupted": "Ovaj pregled je prekinut.",
+      "gitlabCredentialRejected": "GitLab je odbio povezanu vjerodajnicu tijekom pripreme ovog pregleda."
     },
     "reviewMemory": {
       "title": "Memorija pregleda",

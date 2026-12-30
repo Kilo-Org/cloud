@@ -854,7 +854,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer è stato disattivato per Bitbucket, quindi questa revisione è stata annullata. Riattivalo, quindi esegui di nuovo la revisione.",
       "cancelReasonBitbucketPullRequestChanged": "La pull request di Bitbucket è cambiata, quindi questa revisione è stata sostituita.",
       "cancelReasonCancelled": "Questa revisione è stata annullata.",
-      "cancelReasonInterrupted": "Questa revisione è stata interrotta."
+      "cancelReasonInterrupted": "Questa revisione è stata interrotta.",
+      "gitlabCredentialRejected": "GitLab ha rifiutato la credenziale connessa durante la preparazione di questa revisione."
     },
     "reviewList": {
       "configureProvider": "Configura la piattaforma",

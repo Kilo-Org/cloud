@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket üçün Code Reviewer deaktiv edildiyindən bu yoxlama ləğv edildi. Onu yenidən aktivləşdir, sonra yoxlamanı təkrarla.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket pull request-i dəyişdiyindən bu yoxlama əvəz edildi.",
       "cancelReasonCancelled": "Bu yoxlama ləğv edildi.",
-      "cancelReasonInterrupted": "Bu yoxlama kəsildi."
+      "cancelReasonInterrupted": "Bu yoxlama kəsildi.",
+      "gitlabCredentialRejected": "GitLab bu yoxlamanı hazırlayarkən qoşulmuş giriş məlumatlarını rədd etdi."
     },
     "reviewMemory": {
       "title": "Yoxlama yaddaşı",

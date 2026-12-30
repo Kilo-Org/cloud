@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Агентът за преглед на код беше изключен за Bitbucket, затова този преглед беше отменен. Включи го отново, след което изпълни прегледа повторно.",
       "cancelReasonBitbucketPullRequestChanged": "Заявката за изтегляне в Bitbucket беше променена, затова този преглед беше заменен.",
       "cancelReasonCancelled": "Този преглед беше отменен.",
-      "cancelReasonInterrupted": "Този преглед беше прекъснат."
+      "cancelReasonInterrupted": "Този преглед беше прекъснат.",
+      "gitlabCredentialRejected": "GitLab отхвърли свързаните идентификационни данни при подготовката на този преглед."
     },
     "reviewMemory": {
       "title": "Памет от прегледите",

@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Bitbucket дээр Code Reviewer-ийг унтраасан тул энэ шалгалтыг цуцаллаа. Дахин идэвхжүүлээд шалгалтыг дахин гүйцэтгэнэ үү.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-ийн pull request өөрчлөгдсөн тул энэ шалгалтыг орлууллаа.",
       "cancelReasonCancelled": "Энэ шалгалтыг цуцаллаа.",
-      "cancelReasonInterrupted": "Энэ шалгалт тасалдав."
+      "cancelReasonInterrupted": "Энэ шалгалт тасалдав.",
+      "gitlabCredentialRejected": "Энэ шалгалтыг бэлтгэх явцад GitLab холбогдсон итгэмжлэлийг хүлээн авахаас татгалзсан."
     },
     "reviewMemory": {
       "title": "Шалгалтын санах ой",

@@ -854,7 +854,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer a été désactivé pour Bitbucket, cette revue a donc été annulée. Réactivez-le, puis relancez la revue.",
       "cancelReasonBitbucketPullRequestChanged": "La pull request Bitbucket a changé, cette revue a donc été remplacée.",
       "cancelReasonCancelled": "Cette revue a été annulée.",
-      "cancelReasonInterrupted": "Cette revue a été interrompue."
+      "cancelReasonInterrupted": "Cette revue a été interrompue.",
+      "gitlabCredentialRejected": "GitLab a rejeté les identifiants connectés lors de la préparation de cette revue."
     },
     "reviewList": {
       "configureProvider": "Configurer le fournisseur",

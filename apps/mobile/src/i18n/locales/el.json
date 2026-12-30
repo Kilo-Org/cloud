@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Ο ελεγκτής κώδικα απενεργοποιήθηκε για το Bitbucket, οπότε αυτός ο έλεγχος ακυρώθηκε. Ενεργοποίησέ τον ξανά και εκτέλεσε ξανά τον έλεγχο.",
       "cancelReasonBitbucketPullRequestChanged": "Το αίτημα ενσωμάτωσης του Bitbucket άλλαξε, οπότε αυτός ο έλεγχος αντικαταστάθηκε.",
       "cancelReasonCancelled": "Αυτός ο έλεγχος ακυρώθηκε.",
-      "cancelReasonInterrupted": "Αυτός ο έλεγχος διακόπηκε."
+      "cancelReasonInterrupted": "Αυτός ο έλεγχος διακόπηκε.",
+      "gitlabCredentialRejected": "Το GitLab απέρριψε το συνδεδεμένο διαπιστευτήριο κατά την προετοιμασία αυτού του ελέγχου."
     },
     "reviewMemory": {
       "title": "Μνήμη ελέγχων",

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
+  isPlayIntegrityUnavailableError,
   projectPlayIntegrityFailureEvent,
   recordPlayIntegrityRecoveryBreadcrumb,
   reportPlayIntegrityFailure,
@@ -193,5 +194,44 @@ describe('projectPlayIntegrityFailureEvent', () => {
         },
       })
     ).toBeNull();
+  });
+});
+
+describe('isPlayIntegrityUnavailableError', () => {
+  it('classifies permanent Play Integrity runtime unavailability separately from transient errors', () => {
+    expect(
+      isPlayIntegrityUnavailableError(integrityError('ERR_APP_INTEGRITY_PLAY_SERVICES_NOT_FOUND'))
+    ).toBe(true);
+    expect(
+      isPlayIntegrityUnavailableError(integrityError('ERR_APP_INTEGRITY_PLAY_STORE_NOT_FOUND'))
+    ).toBe(true);
+    expect(
+      isPlayIntegrityUnavailableError(integrityError('ERR_APP_INTEGRITY_API_NOT_AVAILABLE'))
+    ).toBe(true);
+    expect(
+      isPlayIntegrityUnavailableError(integrityError('ERR_APP_INTEGRITY_CANNOT_BIND_SERVICE'))
+    ).toBe(false);
+    expect(
+      isPlayIntegrityUnavailableError(integrityError('ERR_APP_INTEGRITY_PLAY_SERVICES_OUTDATED'))
+    ).toBe(false);
+    expect(
+      isPlayIntegrityUnavailableError(integrityError('ERR_APP_INTEGRITY_PLAY_STORE_OUTDATED'))
+    ).toBe(false);
+    expect(isPlayIntegrityUnavailableError(integrityError('ERR_APP_INTEGRITY_NETWORK_ERROR'))).toBe(
+      false
+    );
+    expect(
+      isPlayIntegrityUnavailableError(integrityError('ERR_APP_INTEGRITY_GOOGLE_SERVER_UNAVAILABLE'))
+    ).toBe(false);
+    expect(
+      isPlayIntegrityUnavailableError(integrityError('ERR_APP_INTEGRITY_TOO_MANY_REQUESTS'))
+    ).toBe(false);
+    expect(
+      isPlayIntegrityUnavailableError(integrityError('ERR_APP_INTEGRITY_CLIENT_TRANSIENT_ERROR'))
+    ).toBe(false);
+    expect(isPlayIntegrityUnavailableError(integrityError('ERR_APP_INTEGRITY_CANCELLED'))).toBe(
+      false
+    );
+    expect(isPlayIntegrityUnavailableError(new Error('unknown'))).toBe(false);
   });
 });

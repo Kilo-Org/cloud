@@ -85,12 +85,63 @@ function repositoryEndpoint(workspaceSlug: string): string {
   return `https://api.bitbucket.org/2.0/repositories/${encodeURIComponent(workspaceSlug)}?pagelen=${BITBUCKET_REPOSITORY_PAGE_LENGTH}`;
 }
 
-function hasNonVisibleAscii(value: string): boolean {
+export function hasNonVisibleAscii(value: string): boolean {
   for (let index = 0; index < value.length; index += 1) {
     const code = value.charCodeAt(index);
     if (code < 0x21 || code > 0x7e) return true;
   }
   return false;
+}
+
+export async function cancelBitbucketResponseBody(response: Response): Promise<void> {
+  try {
+    await response.body?.cancel();
+  } catch {
+    return;
+  }
+}
+
+export function isBitbucketRedirectResponse(response: Response, endpoint: string): boolean {
+  return (
+    (response.status >= 300 && response.status < 400) ||
+    response.redirected ||
+    (response.url !== '' && response.url !== endpoint)
+  );
+}
+
+export async function readBitbucketJsonResponse(
+  response: Response,
+  maxBytes: number,
+  signal?: AbortSignal
+): Promise<unknown> {
+  const contentType = response.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
+  if (contentType !== 'application/json') {
+    await cancelBitbucketResponseBody(response);
+    throw new BitbucketApiError('invalid_response');
+  }
+
+  const contentLength = response.headers.get('Content-Length');
+  if (contentLength) {
+    if (!/^[0-9]+$/.test(contentLength)) {
+      await cancelBitbucketResponseBody(response);
+      throw new BitbucketApiError('invalid_response');
+    }
+    if (Number(contentLength) > maxBytes) {
+      await cancelBitbucketResponseBody(response);
+      throw new BitbucketApiError('response_too_large');
+    }
+  }
+
+  if (!response.body) throw new BitbucketApiError('invalid_response');
+
+  try {
+    return await readBoundedJsonBody(response.body, maxBytes);
+  } catch (error) {
+    if (error instanceof ResponseTooLargeError) {
+      throw new BitbucketApiError('response_too_large');
+    }
+    throw new BitbucketApiError(signal?.aborted ? 'request_timed_out' : 'invalid_response');
+  }
 }
 
 function validateNextLink(value: string, workspaceSlug: string): string {
@@ -127,17 +178,12 @@ function normalizeRepository(
   };
 }
 
-async function readBoundedJson(response: Response, signal: AbortSignal): Promise<unknown> {
-  if (!response.body) throw new BitbucketApiError('invalid_response');
-
-  try {
-    return await readBoundedJsonBody(response.body, BITBUCKET_MAX_RESPONSE_BYTES);
-  } catch (error) {
-    if (error instanceof ResponseTooLargeError) {
-      throw new BitbucketApiError('response_too_large');
-    }
-    throw new BitbucketApiError(signal.aborted ? 'request_timed_out' : 'invalid_response');
-  }
+async function rejectBitbucketResponse(
+  response: Response,
+  code: BitbucketApiErrorCode
+): Promise<never> {
+  await cancelBitbucketResponseBody(response);
+  throw new BitbucketApiError(code);
 }
 
 async function fetchRepositoryPage(
@@ -161,34 +207,19 @@ async function fetchRepositoryPage(
     throw new BitbucketApiError(signal.aborted ? 'request_timed_out' : 'transport_failed');
   }
 
-  if (
-    (response.status >= 300 && response.status < 400) ||
-    response.redirected ||
-    (response.url !== '' && response.url !== endpoint)
-  ) {
-    throw new BitbucketApiError('redirect_rejected');
+  if (isBitbucketRedirectResponse(response, endpoint)) {
+    return rejectBitbucketResponse(response, 'redirect_rejected');
   }
-  if (response.status === 401) throw new BitbucketApiError('authentication_rejected');
-  if (response.status === 403) throw new BitbucketApiError('insufficient_permissions');
-  if (response.status === 404) throw new BitbucketApiError('not_found');
-  if (response.status === 429) throw new BitbucketApiError('rate_limited');
+  if (response.status === 401) return rejectBitbucketResponse(response, 'authentication_rejected');
+  if (response.status === 403) return rejectBitbucketResponse(response, 'insufficient_permissions');
+  if (response.status === 404) return rejectBitbucketResponse(response, 'not_found');
+  if (response.status === 429) return rejectBitbucketResponse(response, 'rate_limited');
   if (response.status >= 500 && response.status <= 599) {
-    throw new BitbucketApiError('provider_unavailable');
+    return rejectBitbucketResponse(response, 'provider_unavailable');
   }
-  if (response.status !== 200) throw new BitbucketApiError('request_failed');
+  if (response.status !== 200) return rejectBitbucketResponse(response, 'request_failed');
 
-  const contentType = response.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
-  if (contentType !== 'application/json') throw new BitbucketApiError('invalid_response');
-
-  const contentLength = response.headers.get('Content-Length');
-  if (contentLength) {
-    if (!/^[0-9]+$/.test(contentLength)) throw new BitbucketApiError('invalid_response');
-    if (Number(contentLength) > BITBUCKET_MAX_RESPONSE_BYTES) {
-      throw new BitbucketApiError('response_too_large');
-    }
-  }
-
-  const payload = await readBoundedJson(response, signal);
+  const payload = await readBitbucketJsonResponse(response, BITBUCKET_MAX_RESPONSE_BYTES, signal);
   const page = BitbucketRepositoryPageSchema.safeParse(payload);
   if (!page.success) throw new BitbucketApiError('invalid_response');
   return page.data;

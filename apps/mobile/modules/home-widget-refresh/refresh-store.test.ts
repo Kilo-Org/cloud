@@ -200,6 +200,47 @@ it('keeps the snapshot early exits inside refreshSnapshot', () => {
   expect(refreshSnapshotBody).toContain('try await session.data(for: request)');
 });
 
+it('skips fresh cached snapshots until refreshAt or a new generation', () => {
+  const retiredIndex = refreshSnapshotBody.indexOf('HomeWidgetUts.isRetiredStagingKey(key)');
+  const snapshotIndex = refreshSnapshotBody.indexOf(
+    'readJSON(defaults, "homeWidgetData")?["snapshot"] is [String: Any]'
+  );
+  expect(retiredIndex).toBeGreaterThanOrEqual(0);
+  expect(snapshotIndex).toBeGreaterThan(retiredIndex);
+
+  const guardBody = refreshSnapshotBody.slice(
+    snapshotIndex,
+    refreshSnapshotBody.indexOf('return (config, generation)')
+  );
+  expect(guardBody).toContain('defaults.double(forKey: "homeWidgetRefreshAt") > HomeWidgetUts.now');
+  expect(guardBody).toContain('defaults.string(forKey: timelineGenerationKey) == generation');
+  expect(guardBody).toContain('defaults.array(forKey: timelineKey) as? [[String: Any]] != nil');
+  expect(guardBody).toContain('return nil');
+
+  const timelineWrite = refreshSnapshotBody.indexOf('defaults.set(entries, forKey: timelineKey)');
+  const generationWrite = refreshSnapshotBody.indexOf(
+    'defaults.set(generation, forKey: timelineGenerationKey)'
+  );
+  expect(timelineWrite).toBeGreaterThanOrEqual(0);
+  expect(generationWrite).toBeGreaterThan(timelineWrite);
+
+  const clearBody = swiftBlock(STORE_SOURCE, 'private static func clearWidgetDataLocked(');
+  expect(clearBody).toContain('timelineGenerationKey');
+  const disableBody = swiftBlock(STORE_SOURCE, 'static func disableBackground()');
+  expect(disableBody).toContain('defaults.removeObject(forKey: timelineGenerationKey)');
+
+  // configure rotates the generation and leaves the timeline generation stale so
+  // the app-published snapshot is fetched and rebuilt into the widget timeline.
+  const configureBody = swiftBlock(STORE_SOURCE, 'static func configure(');
+  expect(configureBody).toContain(
+    'defaults.set(UUID().uuidString, forKey: "homeWidgetGeneration")'
+  );
+  expect(configureBody).not.toContain('timelineGenerationKey');
+
+  const generationKeyBody = swiftBlock(STORE_SOURCE, 'static var timelineGenerationKey: String {');
+  expect(generationKeyBody).toContain('homeWidgetTimelineGeneration');
+});
+
 it('reuses captured refresh state without duplicate lock or keychain reads', () => {
   const tokenBody = swiftBlock(STORE_SOURCE, 'static func widgetToken(');
 

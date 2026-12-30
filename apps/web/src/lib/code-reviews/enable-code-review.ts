@@ -3,9 +3,11 @@ import {
   getAgentConfigForOwner,
   setAgentEnabledForOwner,
   type AgentConfigOwner,
+  type AgentConfigRow,
 } from '@/lib/agent-config/db/agent-configs';
 import { TRPCError } from '@trpc/server';
 import type { DeferredWorkGrantSettlement } from '@/lib/agent-config/db/agent-configs';
+import { CODE_REVIEW_ACTION_REQUIRED_RUNTIME_STATE_KEY } from '@/lib/code-reviews/action-required-shared';
 import { settleFailedCodeReviewWrite } from '@/lib/code-reviews/settle-failed-selection';
 import { enrollSelectedGitLabProjects } from '@/lib/integrations/gitlab-service';
 import {
@@ -42,7 +44,11 @@ export async function setCodeReviewEnabled(params: {
    * repositories without advancing `config_revision` and recording an audit entry.
    */
   allowPartialEnable?: boolean;
-}): Promise<{ changed: boolean; skippedRepositories: SkippedGitLabRepository[] }> {
+}): Promise<{
+  changed: boolean;
+  skippedRepositories: SkippedGitLabRepository[];
+  configRow: AgentConfigRow | null;
+}> {
   const existingConfig = await getAgentConfigForOwner(params.owner, 'code_review', params.platform);
 
   if (existingConfig) {
@@ -154,13 +160,29 @@ export async function setCodeReviewEnabled(params: {
         }
       }
     }
+    let configRow: AgentConfigRow = written;
+    if (params.platform === 'gitlab' && params.isEnabled && written.runtime_state) {
+      // The deferred GitLab enable clears the action-required marker inside the
+      // settlement transaction, after the row was returned by the update.
+      const runtimeState = { ...written.runtime_state };
+      delete runtimeState[CODE_REVIEW_ACTION_REQUIRED_RUNTIME_STATE_KEY];
+      configRow = { ...written, runtime_state: runtimeState };
+    }
+    if (skippedRepositories.length > 0) {
+      // Partial enrollment prunes the skipped repositories from the stored config.
+      configRow =
+        (await getAgentConfigForOwner(params.owner, 'code_review', params.platform)) ?? configRow;
+    }
     return {
       changed: wasEnabled !== params.isEnabled,
       skippedRepositories,
+      configRow,
     };
   }
 
-  if (!params.isEnabled) return { changed: false, skippedRepositories: [] };
+  if (!params.isEnabled) {
+    return { changed: false, skippedRepositories: [], configRow: null };
+  }
 
   await createOrEnableAgentConfigForOwner({
     owner: params.owner,
@@ -170,5 +192,9 @@ export async function setCodeReviewEnabled(params: {
     config: createDefaultCodeReviewConfig(),
     workGrantConsent: params.workGrantConsent,
   });
-  return { changed: true, skippedRepositories: [] };
+  return {
+    changed: true,
+    skippedRepositories: [],
+    configRow: await getAgentConfigForOwner(params.owner, 'code_review', params.platform),
+  };
 }

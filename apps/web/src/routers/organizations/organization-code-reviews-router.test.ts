@@ -107,7 +107,8 @@ describe('organization review agent router: toggleReviewAgent', () => {
       isEnabled: false,
     });
 
-    expect(result).toEqual({ success: true, isEnabled: false });
+    expect(result).toEqual(expect.objectContaining({ success: true, isEnabled: false }));
+    expect(result.config).toEqual(expect.objectContaining({ isEnabled: false }));
     // No config row was created and nothing was disabled, so no state transition to audit.
     expect(await getAgentConfig(organization.id, 'code_review', 'github')).toBeNull();
     expect(await settingsChangeAuditLogs(organization.id)).toHaveLength(0);
@@ -123,7 +124,8 @@ describe('organization review agent router: toggleReviewAgent', () => {
       isEnabled: true,
     });
 
-    expect(result).toEqual({ success: true, isEnabled: true });
+    expect(result).toEqual(expect.objectContaining({ success: true, isEnabled: true }));
+    expect(result.config).toEqual(expect.objectContaining({ isEnabled: true }));
     expect(await getAgentConfig(organization.id, 'code_review', 'github')).not.toBeNull();
     const logs = await settingsChangeAuditLogs(organization.id);
     expect(logs).toEqual([{ message: 'Enabled AI Code Review Agent for github' }]);
@@ -147,7 +149,8 @@ describe('organization review agent router: toggleReviewAgent', () => {
       isEnabled: true,
     });
 
-    expect(result).toEqual({ success: true, isEnabled: true });
+    expect(result).toEqual(expect.objectContaining({ success: true, isEnabled: true }));
+    expect(result.config).toEqual(expect.objectContaining({ isEnabled: true }));
     const logs = await settingsChangeAuditLogs(organization.id);
     expect(logs).toEqual([{ message: 'Enabled AI Code Review Agent for github' }]);
   });
@@ -247,11 +250,19 @@ describe('organization review agent router: toggleReviewAgent', () => {
       allowPartialEnable: true,
     });
 
-    expect(result).toEqual({
-      success: true,
-      isEnabled: true,
-      skippedRepositories: skipped,
-    });
+    expect(result).toEqual(
+      expect.objectContaining({
+        success: true,
+        isEnabled: true,
+        skippedRepositories: skipped,
+      })
+    );
+    expect(result.config).toEqual(
+      expect.objectContaining({
+        isEnabled: true,
+        selectedRepositoryIds: [101],
+      })
+    );
     const stored = await getAgentConfig(organization.id, 'code_review', 'gitlab');
     expect(stored?.is_enabled).toBe(true);
     expect(stored?.config).toEqual(
@@ -1437,6 +1448,8 @@ describe('organization review agent router: patchReviewConfig', () => {
       autoConfigureWebhooks: true,
     });
 
+    expect(result.isEnabled).toBe(false);
+    expect(result.config.selectedRepositoryIds).toEqual([101, 202]);
     expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
       'gitlab-token',
       { secret: 'webhook-secret', integrationId: expect.any(String) },
@@ -1690,6 +1703,138 @@ describe('organization review agent router: patchReviewConfig', () => {
       'https://gitlab.example.com'
     );
     expect(result.webhookSync).toEqual({ created: 0, updated: 0, deleted: 1, errors: [] });
+  });
+
+  it('persists and enables in one patchReviewConfig request and audits the enable transition', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const caller = await createCallerForUser(owner.id);
+
+    const result = await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'github',
+      reviewStyle: 'strict',
+      focusAreas: ['security'],
+      enableAfterSave: true,
+    });
+
+    expect(result).toEqual(
+      expect.objectContaining({
+        success: true,
+        isEnabled: true,
+        config: expect.objectContaining({
+          isEnabled: true,
+          reviewStyle: 'strict',
+          focusAreas: ['security'],
+        }),
+      })
+    );
+    const stored = await getAgentConfig(organization.id, 'code_review', 'github');
+    expect(stored?.is_enabled).toBe(true);
+    expect(stored?.config).toEqual(
+      expect.objectContaining({ review_style: 'strict', focus_areas: ['security'] })
+    );
+    const logs = await settingsChangeAuditLogs(organization.id);
+    expect(logs).toEqual([
+      { message: 'Patched Review Agent configuration for github (style: strict)' },
+      { message: 'Enabled AI Code Review Agent for github' },
+    ]);
+  });
+
+  it('does not add a second enable audit entry when enableAfterSave targets an enabled config', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'github',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'all',
+      },
+      is_enabled: true,
+      created_by: owner.id,
+    });
+    const caller = await createCallerForUser(owner.id);
+
+    const result = await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'github',
+      focusAreas: ['performance'],
+      enableAfterSave: true,
+    });
+
+    expect(result.config).toEqual(
+      expect.objectContaining({ isEnabled: true, focusAreas: ['performance'] })
+    );
+    const logs = await settingsChangeAuditLogs(organization.id);
+    expect(logs).toEqual([
+      { message: 'Patched Review Agent configuration for github (style: balanced)' },
+    ]);
+  });
+
+  it('rejects enableAfterSave for Bitbucket without enabling the agent', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'bitbucket',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+    });
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.reviewAgent.patchReviewConfig({
+        organizationId: organization.id,
+        platform: 'bitbucket',
+        focusAreas: ['security'],
+        enableAfterSave: true,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    const stored = await getAgentConfig(organization.id, 'code_review', 'bitbucket');
+    expect(stored?.is_enabled).toBe(false);
+    expect(stored?.config).toEqual(expect.objectContaining({ focus_areas: [] }));
+  });
+
+  it('does not enable when an enableAfterSave GitLab patch fails repository scope validation', async () => {
+    const previousIssuer = process.env.CODE_REVIEW_WORK_GRANT_ISSUER;
+    delete process.env.CODE_REVIEW_WORK_GRANT_ISSUER;
+    try {
+      const { owner, organization } = await createFixtureOrganization();
+      await db.insert(platform_integrations).values({
+        owned_by_organization_id: organization.id,
+        platform: 'gitlab',
+        integration_type: 'oauth',
+        integration_status: 'active',
+        repositories: [{ id: 101, name: 'one', full_name: 'group/one', private: true }],
+        repositories_synced_at: new Date().toISOString(),
+        metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+      });
+      const caller = await createCallerForUser(owner.id);
+
+      await expect(
+        caller.organizations.reviewAgent.patchReviewConfig({
+          organizationId: organization.id,
+          platform: 'gitlab',
+          selectedRepositoryIds: [999999],
+          enableAfterSave: true,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      const stored = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+      expect(stored?.is_enabled ?? false).toBe(false);
+    } finally {
+      if (previousIssuer !== undefined) process.env.CODE_REVIEW_WORK_GRANT_ISSUER = previousIssuer;
+    }
   });
 
   afterAll(async () => {

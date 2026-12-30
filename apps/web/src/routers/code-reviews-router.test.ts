@@ -2132,7 +2132,8 @@ describe('review agent config REVIEW.md setting', () => {
       isEnabled: true,
     });
 
-    expect(result).toEqual({ success: true, isEnabled: true });
+    expect(result).toEqual(expect.objectContaining({ success: true, isEnabled: true }));
+    expect(result.config).toEqual(expect.objectContaining({ isEnabled: true }));
     const config = await db.query.agent_configs.findFirst({
       where: and(
         eq(agent_configs.agent_type, 'code_review'),
@@ -2215,7 +2216,8 @@ describe('review agent config REVIEW.md setting', () => {
       isEnabled: false,
     });
 
-    expect(result).toEqual({ success: true, isEnabled: false });
+    expect(result).toEqual(expect.objectContaining({ success: true, isEnabled: false }));
+    expect(result.config).toEqual(expect.objectContaining({ isEnabled: false }));
     const config = await db.query.agent_configs.findFirst({
       where: and(
         eq(agent_configs.agent_type, 'code_review'),
@@ -4915,7 +4917,67 @@ describe('personalReviewAgent.patchReviewConfig', () => {
 
     expect(result.success).toBe(true);
     expect(result.webhookSync).toBeNull();
+    expect(result.isEnabled).toBe(false);
+    expect(result.config).toEqual(expect.objectContaining({ focusAreas: ['performance'] }));
     expect(mockSyncWebhooksForRepositories).not.toHaveBeenCalled();
+  });
+
+  it('persists and enables in one patchReviewConfig request when enableAfterSave is true', async () => {
+    await seedPersonalGithubConfig();
+    const caller = await createCallerForUser(testUser.id);
+
+    const result = await caller.personalReviewAgent.patchReviewConfig({
+      platform: 'github',
+      reviewStyle: 'strict',
+      focusAreas: ['security'],
+      enableAfterSave: true,
+    });
+
+    expect(result).toEqual(
+      expect.objectContaining({
+        success: true,
+        isEnabled: true,
+        config: expect.objectContaining({
+          isEnabled: true,
+          reviewStyle: 'strict',
+          focusAreas: ['security'],
+        }),
+      })
+    );
+    expect(result.skippedRepositories).toBeUndefined();
+    const stored = await db.query.agent_configs.findFirst({
+      where: and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.platform, 'github'),
+        eq(agent_configs.owned_by_user_id, testUser.id)
+      ),
+    });
+    expect(stored?.is_enabled).toBe(true);
+    expect(stored?.config).toEqual(
+      expect.objectContaining({ review_style: 'strict', focus_areas: ['security'] })
+    );
+  });
+
+  it('does not enable when an enableAfterSave patch fails validation', async () => {
+    await seedPersonalGithubConfig();
+    const caller = await createCallerForUser(testUser.id);
+
+    await expect(
+      caller.personalReviewAgent.patchReviewConfig({
+        platform: 'github',
+        focusAreas: Array.from({ length: 51 }, () => 'bugs'),
+        enableAfterSave: true,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    const stored = await db.query.agent_configs.findFirst({
+      where: and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.platform, 'github'),
+        eq(agent_configs.owned_by_user_id, testUser.id)
+      ),
+    });
+    expect(stored?.is_enabled).toBe(false);
   });
 
   it('repairs the GitLab forge binding on an enabled non-selection patch', async () => {

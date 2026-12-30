@@ -28,6 +28,7 @@ import {
   getAgentConfig,
   upsertAgentConfig,
   setAgentEnabled,
+  type AgentConfigRow,
 } from '@/lib/agent-config/db/agent-configs';
 
 import {
@@ -823,6 +824,18 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         const capabilities = CODE_REVIEW_PLATFORM_CAPABILITIES[platform];
         const isBitbucket = platform === PLATFORM.BITBUCKET;
         const isGitLab = platform === PLATFORM.GITLAB;
+        const owner = {
+          type: 'org' as const,
+          id: input.organizationId,
+          userId: ctx.user.id,
+        };
+
+        if (input.enableAfterSave && isBitbucket) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: 'Bitbucket Code Reviewer must be enabled with toggleReviewAgent after saving.',
+          });
+        }
 
         if (
           input.selectedRepositoryIds !== undefined &&
@@ -879,6 +892,8 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           organizationId: _orgId,
           platform: _platform,
           selectedRepositoryDelta: _delta,
+          enableAfterSave: _enableAfterSave,
+          allowPartialEnable: _allowPartialEnable,
           ...rest
         } = input;
         const patch: CodeReviewFieldMergePatch = rest;
@@ -1105,9 +1120,55 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           message: `Patched Review Agent configuration for ${platform} (style: ${merged.reviewStyle ?? 'unknown'})${webhookSyncResult ? `, webhooks: ${webhookSyncResult.created} created, ${webhookSyncResult.deleted} deleted` : ''}`,
         });
 
+        let configRow: AgentConfigRow = writtenConfigRow;
+        let enableResult: Awaited<ReturnType<typeof setCodeReviewEnabled>> | null = null;
+        if (input.enableAfterSave) {
+          if (isGitLab) {
+            await requireStoredGitLabReviewConfigScope(
+              { type: 'org', id: input.organizationId },
+              writtenConfigRow.config
+            );
+          }
+          enableResult = await setCodeReviewEnabled({
+            owner,
+            platform,
+            isEnabled: true,
+            createdBy: ctx.user.id,
+            workGrantConsent: reviewWorkGrantConsent(ctx, owner, platform, 'enable'),
+            allowPartialEnable: input.allowPartialEnable === true,
+          });
+          if (enableResult.configRow) configRow = enableResult.configRow;
+          if (enableResult.changed) {
+            const skipped = enableResult.skippedRepositories;
+            await createAuditLog({
+              organization_id: input.organizationId,
+              action: 'organization.settings.change',
+              actor_id: ctx.user.id,
+              actor_email: ctx.user.google_user_email,
+              actor_name: ctx.user.google_user_name,
+              details: {
+                id: 'reviewAgent.platform',
+                platform,
+                ...(skipped.length > 0
+                  ? { skippedProjectIds: skipped.map(repo => repo.projectId) }
+                  : {}),
+              },
+              message:
+                skipped.length > 0
+                  ? `Enabled AI Code Review Agent for ${platform} (turned off ${skipped.length} failing ${skipped.length === 1 ? 'repository' : 'repositories'})`
+                  : `Enabled AI Code Review Agent for ${platform}`,
+            });
+          }
+        }
+
         return {
           success: true,
           webhookSync: webhookSyncResult,
+          config: mapStoredReviewConfig(platform, 'organization', configRow),
+          isEnabled: configRow.is_enabled,
+          ...(enableResult && enableResult.skippedRepositories.length > 0
+            ? { skippedRepositories: enableResult.skippedRepositories }
+            : {}),
         };
       } catch (error) {
         if (error instanceof TRPCError) throw error;
@@ -1204,6 +1265,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         const existingConfig = await getAgentConfig(input.organizationId, 'code_review', platform);
         let didChange = false;
         let skippedRepositories: SkippedGitLabRepository[] = [];
+        let configRow: AgentConfigRow | null = existingConfig;
 
         if (platform === PLATFORM.GITLAB && input.isEnabled && existingConfig) {
           await requireStoredGitLabReviewConfigScope(
@@ -1291,6 +1353,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             true,
             reviewWorkGrantConsent(ctx, owner, platform, 'enable')
           );
+          configRow = { ...freshConfig, is_enabled: true };
           didChange = config.is_enabled !== true;
         } else if (platform === PLATFORM.BITBUCKET) {
           const readiness = await getBitbucketCodeReviewerReadiness(input.organizationId);
@@ -1307,6 +1370,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           } else {
             didChange = false;
           }
+          configRow = existingConfig ? { ...existingConfig, is_enabled: input.isEnabled } : null;
         } else {
           const toggle = await setCodeReviewEnabled({
             owner,
@@ -1321,6 +1385,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           // Re-toggling to the same value is a no-op and must not be audited.
           didChange = toggle.changed;
           skippedRepositories = toggle.skippedRepositories;
+          configRow = toggle.configRow;
         }
 
         // Only audit a real state transition. Disabling a platform that never
@@ -1349,6 +1414,9 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         return {
           success: true,
           isEnabled: input.isEnabled,
+          config: configRow
+            ? mapStoredReviewConfig(platform, 'organization', configRow)
+            : buildDefaultReviewConfig(platform, 'organization'),
           ...(skippedRepositories.length > 0 ? { skippedRepositories } : {}),
         };
       } catch (error) {

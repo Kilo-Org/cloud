@@ -265,6 +265,9 @@ export function buildPatchReviewConfigInputSchema<
   const postTrailingShape = {
     sandboxAllocation: options.sandboxAllocation.nullable().optional(),
     autoConfigureWebhooks: z.boolean().optional(),
+    // Web form: persist the patch and enable the agent in one mutation.
+    enableAfterSave: z.boolean().optional(),
+    allowPartialEnable: z.boolean().optional(),
   };
   const reservedKeys = new Set<keyof typeof preTrailingShape | keyof typeof postTrailingShape>([
     ...keysOfShape(preTrailingShape),

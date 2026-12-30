@@ -55,6 +55,8 @@ const patchKeys = [
   'gateThreshold',
   'sandboxAllocation',
   'autoConfigureWebhooks',
+  'enableAfterSave',
+  'allowPartialEnable',
 ];
 
 describe('review config input schema builders', () => {

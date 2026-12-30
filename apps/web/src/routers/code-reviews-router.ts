@@ -11,6 +11,7 @@ import {
 import {
   getAgentConfigForOwner,
   upsertAgentConfigForOwner,
+  type AgentConfigRow,
 } from '@/lib/agent-config/db/agent-configs';
 import type { CodeReviewAgentConfig, RepositoryModelOverride } from '@/lib/agent-config/core/types';
 import { StoredCodeReviewSandboxAllocationSchema } from '@kilocode/db/schema-types';
@@ -399,6 +400,8 @@ export const personalReviewAgentRouter = createTRPCRouter({
           platform: _ignored,
           selectedRepositoryDelta: _delta,
           sandboxAllocation: _sandboxAllocation,
+          enableAfterSave: _enableAfterSave,
+          allowPartialEnable: _allowPartialEnable,
           ...rest
         } = input;
         const patch: CodeReviewFieldMergePatch = rest;
@@ -530,9 +533,31 @@ export const personalReviewAgentRouter = createTRPCRouter({
           logLabel: 'patchReviewConfig',
         });
 
+        let configRow: AgentConfigRow = writtenConfigRow;
+        let enableResult: Awaited<ReturnType<typeof setCodeReviewEnabled>> | null = null;
+        if (input.enableAfterSave) {
+          if (isGitLab) {
+            await requireStoredGitLabReviewConfigScope(owner, writtenConfigRow.config);
+          }
+          enableResult = await setCodeReviewEnabled({
+            owner,
+            platform,
+            isEnabled: true,
+            createdBy: ctx.user.id,
+            workGrantConsent: reviewWorkGrantConsent(ctx, owner, platform, 'enable'),
+            allowPartialEnable: input.allowPartialEnable === true,
+          });
+          if (enableResult.configRow) configRow = enableResult.configRow;
+        }
+
         return {
           success: true,
           webhookSync: webhookSyncResult,
+          config: mapStoredReviewConfig(platform, 'personal', configRow),
+          isEnabled: configRow.is_enabled,
+          ...(enableResult && enableResult.skippedRepositories.length > 0
+            ? { skippedRepositories: enableResult.skippedRepositories }
+            : {}),
         };
       } catch (error) {
         if (error instanceof TRPCError) throw error;
@@ -634,6 +659,9 @@ export const personalReviewAgentRouter = createTRPCRouter({
         return {
           success: true,
           isEnabled: input.isEnabled,
+          config: toggle.configRow
+            ? mapStoredReviewConfig(platform, 'personal', toggle.configRow)
+            : buildDefaultReviewConfig(platform, 'personal'),
           ...(toggle.skippedRepositories.length > 0
             ? { skippedRepositories: toggle.skippedRepositories }
             : {}),

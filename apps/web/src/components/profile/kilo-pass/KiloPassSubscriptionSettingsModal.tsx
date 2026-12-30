@@ -63,22 +63,18 @@ export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
     onClose();
   };
 
-  const [targetTier, setTargetTier] = useState<KiloPassTier>(subscription.tier);
-  const [targetCadence, setTargetCadence] = useState<KiloPassCadence>(subscription.cadence);
+  const defaultTargetTier = scheduledChange?.toTier ?? subscription.tier;
+  const defaultTargetCadence = scheduledChange?.toCadence ?? subscription.cadence;
+
+  const [targetTier, setTargetTier] = useState<KiloPassTier>(defaultTargetTier);
+  const [targetCadence, setTargetCadence] = useState<KiloPassCadence>(defaultTargetCadence);
 
   useEffect(() => {
     if (isOpen) {
-      setTargetTier(subscription.tier);
-      setTargetCadence(subscription.cadence);
+      setTargetTier(defaultTargetTier);
+      setTargetCadence(defaultTargetCadence);
     }
-  }, [isOpen, subscription.tier, subscription.cadence]);
-
-  useEffect(() => {
-    if (isOpen && scheduledChange) {
-      setTargetTier(scheduledChange.toTier);
-      setTargetCadence(scheduledChange.toCadence);
-    }
-  }, [isOpen, scheduledChange]);
+  }, [isOpen, defaultTargetTier, defaultTargetCadence]);
 
   const isCancelingPendingChange =
     cancelScheduledChange.isPending || isCancelingPendingChangeUntilRefetch;

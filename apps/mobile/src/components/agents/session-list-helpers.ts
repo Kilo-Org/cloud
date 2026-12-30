@@ -19,6 +19,9 @@ export type SessionSection = {
   /** The zone this section's day boundary was computed in, so a row under it
    * names the same day the heading does. */
   timeZone: string;
+  /** The shared local calendar day of the grouping clock, so each row under
+   * this heading reuses it instead of recomputing it. */
+  todayIndex?: number;
 };
 
 /**

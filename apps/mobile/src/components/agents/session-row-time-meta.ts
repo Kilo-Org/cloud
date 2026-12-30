@@ -44,7 +44,7 @@ export type SessionRowTimeMeta = {
 export function sectionAwareTimeMeta(
   timestamp: string | null | undefined,
   sectionTitle: string | null | undefined,
-  options: { nowMs?: number; timeZone?: string } = {}
+  options: { nowMs?: number; timeZone?: string; todayIndex?: number } = {}
 ): SessionRowTimeMeta {
   const date = parseTimestamp(timestamp);
   if (Number.isNaN(date.getTime())) {

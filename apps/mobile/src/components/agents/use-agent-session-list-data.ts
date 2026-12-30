@@ -167,6 +167,7 @@ export function useAgentSessionListData(options: {
       title: group.label,
       data: group.sessions,
       timeZone: groupedIn,
+      todayIndex: group.todayIndex,
     }));
   }, [dateGroups, effectiveSearchQuery, search.dateGroups, search.timeZone, timeZone]);
   const projectOptions = useMemo(

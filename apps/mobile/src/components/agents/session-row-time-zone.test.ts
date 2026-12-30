@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { type StoredSession } from '@/lib/hooks/use-agent-sessions';
 
@@ -65,6 +65,40 @@ describe('a section row names the day its own heading was grouped in', () => {
         timeZone: row.timeZone,
       }).spoken
     ).toBe('yesterday');
+  });
+
+  it('carries the shared current-day index to the row and forwards it', () => {
+    const dayMs = 24 * 60 * 60 * 1000;
+    const nowMs = Date.UTC(2041, 5, 15, 12, 0, 0);
+    const todayIndex = Date.UTC(2041, 5, 15) / dayMs;
+    const rowIso = new Date(nowMs - 2 * dayMs - 60 * 60 * 1000).toISOString();
+    const rows = flattenSessionSections([
+      {
+        title: 'Sunday',
+        data: [{ ...SESSION, created_at: rowIso, updated_at: rowIso }],
+        timeZone: 'UTC',
+        todayIndex,
+      },
+    ]);
+    const row = rows.find(candidate => candidate.kind === 'session');
+    expect(row?.kind).toBe('session');
+    if (row?.kind !== 'session') {
+      return;
+    }
+    expect(row.todayIndex).toBe(todayIndex);
+
+    const formatToParts = vi.spyOn(Intl.DateTimeFormat.prototype, 'formatToParts');
+    try {
+      const meta = sectionAwareTimeMeta(row.session.updated_at, row.sectionTitle, {
+        nowMs,
+        timeZone: row.timeZone,
+        todayIndex: row.todayIndex,
+      });
+      expect(meta.spoken).toBe('2 days ago');
+      expect(formatToParts).toHaveBeenCalledTimes(1);
+    } finally {
+      formatToParts.mockRestore();
+    }
   });
 
   it('would name a different day from another zone, so the zone is what decides', () => {

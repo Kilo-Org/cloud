@@ -101,6 +101,9 @@ type StoredSessionRowProps = {
   /** The zone the section heading above this row was grouped in. Omitting it
    * reads the device zone, which is right only for a row with no heading. */
   timeZone?: string;
+  /** The shared local calendar day of the grouping clock the section heading
+   * was grouped with, so the row does not recompute it. */
+  todayIndex?: number;
 };
 
 export function StoredSessionRow({
@@ -115,6 +118,7 @@ export function StoredSessionRow({
   metaWhileLive = false,
   sectionTitle = null,
   timeZone,
+  todayIndex,
 }: Readonly<StoredSessionRowProps>) {
   const colors = useThemeColors();
   const { t } = useTranslation();
@@ -222,7 +226,11 @@ export function StoredSessionRow({
   // the Yesterday heading) shows its clock time instead, and speaks the same
   // clock time rather than repeating the heading. Otherwise it speaks the same
   // calendar-day label it draws, so the two can never name different days.
-  const timeMeta = sectionAwareTimeMeta(timestamp, sectionTitle, { nowMs: now, timeZone });
+  const timeMeta = sectionAwareTimeMeta(timestamp, sectionTitle, {
+    nowMs: now,
+    timeZone,
+    todayIndex,
+  });
   const visibleMeta = composeStoredSessionVisibleMeta(
     formatSessionTotalCost(session.total_cost_microdollars),
     timeMeta.visible

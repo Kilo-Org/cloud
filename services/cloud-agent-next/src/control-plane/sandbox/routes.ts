@@ -347,16 +347,16 @@ export async function pendingRouteDeadlineAt(db: RouteDatabase): Promise<number 
   return values.length === 0 ? null : Math.max(...values);
 }
 
-/** Earliest attempt deadline among preparing routes, or null when there is none. */
-export async function earliestRouteDeadlineAt(db: RouteDatabase): Promise<number | null> {
-  const rows = await db
-    .select({ at: routesTable.attempt_deadline_at })
-    .from(routesTable)
-    .where(eq(routesTable.state, 'preparing'));
-  const values = rows
-    .map(row => row.at)
-    .filter((value): value is number => typeof value === 'number');
-  return values.length === 0 ? null : Math.min(...values);
+/** Earliest attempt deadline among preparing routes in a loaded snapshot, or null. */
+export function earliestPreparingRouteDeadlineAt(
+  routes: readonly Pick<RouteRecord, 'state' | 'attemptDeadlineAt'>[]
+): number | null {
+  let earliest: number | null = null;
+  for (const route of routes) {
+    if (route.state !== 'preparing') continue;
+    if (earliest === null || route.attemptDeadlineAt < earliest) earliest = route.attemptDeadlineAt;
+  }
+  return earliest;
 }
 
 export type StoredRouteRow = Pick<RouteRow, 'session_id' | 'state' | 'attempt_id' | 'grant'> & {
@@ -882,8 +882,10 @@ export async function failReadyRoutesForScope(
   }
 }
 
-/** Fail preparing routes whose preparation attempt deadline has passed. */
-export async function failExpiredRoutes(ctx: RouteContext): Promise<void> {
+export type RouteNotificationOutcome = PromiseSettledResult<unknown>;
+
+/** Serialized state changes for routes whose preparation attempt deadline has passed. */
+export async function expireOverdueRoutes(ctx: RouteContext): Promise<RouteRecord[]> {
   const now = ctx.now();
   const expired: RouteRecord[] = [];
   for (const candidate of await listRoutes(ctx.db)) {
@@ -902,7 +904,15 @@ export async function failExpiredRoutes(ctx: RouteContext): Promise<void> {
     });
     expired.push(route);
   }
-  const outcomes = await Promise.allSettled(
+  return expired;
+}
+
+/** Notify expired routes concurrently and settle every notification. */
+export async function notifyExpiredRoutes(
+  ctx: Pick<RouteContext, 'notify'>,
+  expired: readonly RouteRecord[]
+): Promise<RouteNotificationOutcome[]> {
+  return Promise.allSettled(
     expired.map(route =>
       ctx.notify(route.sessionId, {
         state: 'failed',
@@ -911,6 +921,30 @@ export async function failExpiredRoutes(ctx: RouteContext): Promise<void> {
       })
     )
   );
+}
+
+/** Routes to notify of settled preparation, or null while one is still preparing. */
+export async function settledWorkspaceRoutes(
+  ctx: Pick<RouteContext, 'db'>
+): Promise<RouteRecord[] | null> {
+  const routes = await listRoutes(ctx.db);
+  return routes.some(route => route.state === 'preparing') ? null : routes;
+}
+
+/** Notify every route that workspace preparation settled, concurrently. */
+export async function notifyWorkspacePreparationSettledRoutes(
+  ctx: Pick<RouteContext, 'notify'>,
+  routes: readonly RouteRecord[]
+): Promise<RouteNotificationOutcome[]> {
+  return Promise.allSettled(
+    routes.map(route => ctx.notify(route.sessionId, { state: 'workspace-preparation-settled' }))
+  );
+}
+
+/** Fail preparing routes whose preparation attempt deadline has passed. */
+export async function failExpiredRoutes(ctx: RouteContext): Promise<void> {
+  const expired = await expireOverdueRoutes(ctx);
+  const outcomes = await notifyExpiredRoutes(ctx, expired);
   if (expired.length > 0) {
     try {
       await notifyWorkspacePreparationSettled(ctx);
@@ -1048,16 +1082,15 @@ export async function onRouteFailed(
 export async function notifyWorkspacePreparationSettled(
   ctx: Pick<RouteContext, 'db' | 'notify'>
 ): Promise<void> {
-  const routes = await listRoutes(ctx.db);
-  if (routes.some(route => route.state === 'preparing')) return;
-  const outcomes = await Promise.allSettled(
-    routes.map(route => ctx.notify(route.sessionId, { state: 'workspace-preparation-settled' }))
-  );
-  throwNotificationFailures(outcomes);
+  const routes = await settledWorkspaceRoutes(ctx);
+  if (routes === null) return;
+  throwNotificationFailures(await notifyWorkspacePreparationSettledRoutes(ctx, routes));
 }
 
 /** Waits for every notification to settle, then reports any failures. */
-function throwNotificationFailures(outcomes: readonly PromiseSettledResult<unknown>[]): void {
+export function throwNotificationFailures(
+  outcomes: readonly PromiseSettledResult<unknown>[]
+): void {
   const failures: unknown[] = [];
   for (const outcome of outcomes) {
     if (outcome.status === 'rejected') failures.push(outcome.reason as unknown);

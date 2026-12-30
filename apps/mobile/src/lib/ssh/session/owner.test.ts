@@ -10,14 +10,19 @@ const { state, getItemAsync, setItemAsync, deleteItemAsync } = vi.hoisted(() => 
     secureStore: new Map<string, string>(),
     getItemGate: null as Promise<string | null> | null,
     onGetItem: null as (() => void) | null,
+    getItemError: false,
     setItemGate: null as Promise<undefined> | null,
     onSetItem: null as (() => void) | null,
+    setItemError: false,
     deleteError: false,
   };
   return {
     state: mirrorState,
     getItemAsync: vi.fn((key: string) => {
       mirrorState.onGetItem?.();
+      if (mirrorState.getItemError) {
+        return Promise.reject(new Error('keychain read failed'));
+      }
       if (mirrorState.getItemGate !== null) {
         const gate = mirrorState.getItemGate;
         mirrorState.getItemGate = null;
@@ -31,6 +36,9 @@ const { state, getItemAsync, setItemAsync, deleteItemAsync } = vi.hoisted(() => 
         const gate = mirrorState.setItemGate;
         mirrorState.setItemGate = null;
         await gate;
+      }
+      if (mirrorState.setItemError) {
+        throw new Error('keychain write failed');
       }
       mirrorState.secureStore.set(key, value);
     }),
@@ -58,8 +66,10 @@ beforeEach(() => {
   state.secureStore.clear();
   state.getItemGate = null;
   state.onGetItem = null;
+  state.getItemError = false;
   state.setItemGate = null;
   state.onSetItem = null;
+  state.setItemError = false;
   state.deleteError = false;
 });
 
@@ -172,5 +182,134 @@ describe('SSH session owner mirror stale-write cancellation', () => {
       protectedData.setProtectedDataAvailable(true);
     }
     expect(protectedData.isProtectedDataAvailable()).toBe(true);
+  });
+});
+
+describe('SSH session owner mirror redundant I/O skipping', () => {
+  it('writes once for repeated identical records and writes again on an owner switch', async () => {
+    const { owner } = await loadModules();
+    await owner.markPreRuntimeSshOwnerVerified();
+
+    await owner.recordSshSessionOwner(OWNER_A);
+    await owner.recordSshSessionOwner(OWNER_A);
+    await owner.recordSshSessionOwner(OWNER_A);
+    expect(setItemAsync).toHaveBeenCalledTimes(1);
+    expect(setItemAsync).toHaveBeenLastCalledWith(SSH_SESSION_OWNER_KEY, OWNER_A);
+
+    await owner.recordSshSessionOwner(OWNER_B);
+    expect(setItemAsync).toHaveBeenCalledTimes(2);
+    expect(setItemAsync).toHaveBeenLastCalledWith(SSH_SESSION_OWNER_KEY, OWNER_B);
+
+    await owner.recordSshSessionOwner(OWNER_A);
+    expect(setItemAsync).toHaveBeenCalledTimes(3);
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe(OWNER_A);
+  });
+
+  it('skips re-recording the owner loaded from the persisted mirror', async () => {
+    const { owner } = await loadModules();
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, OWNER_A);
+
+    expect(await owner.readPreRuntimeSshSessionOwner()).toBe(OWNER_A);
+    await owner.recordSshSessionOwner(OWNER_A);
+    await owner.recordSshSessionOwner(OWNER_A);
+
+    expect(setItemAsync).not.toHaveBeenCalled();
+    expect(deleteItemAsync).not.toHaveBeenCalled();
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe(OWNER_A);
+  });
+
+  it('deletes once for repeated clears after the mirror is known absent', async () => {
+    const { owner } = await loadModules();
+    await owner.markPreRuntimeSshOwnerVerified();
+    await owner.recordSshSessionOwner(OWNER_A);
+
+    await owner.clearCurrentSshSessionOwner();
+    await owner.clearCurrentSshSessionOwner();
+    await owner.clearSshSessionOwner();
+    await owner.clearCurrentSshSessionOwner();
+
+    expect(deleteItemAsync).toHaveBeenCalledTimes(1);
+    expect(deleteItemAsync).toHaveBeenCalledWith(SSH_SESSION_OWNER_KEY);
+    expect(state.secureStore.has(SSH_SESSION_OWNER_KEY)).toBe(false);
+  });
+
+  it('retries an identical write after a failed native write', async () => {
+    const { owner } = await loadModules();
+    await owner.markPreRuntimeSshOwnerVerified();
+    state.setItemError = true;
+
+    await owner.recordSshSessionOwner(OWNER_A);
+    expect(setItemAsync).toHaveBeenCalledTimes(1);
+    expect(state.secureStore.has(SSH_SESSION_OWNER_KEY)).toBe(false);
+
+    state.setItemError = false;
+    await owner.recordSshSessionOwner(OWNER_A);
+    expect(setItemAsync).toHaveBeenCalledTimes(2);
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe(OWNER_A);
+
+    await owner.recordSshSessionOwner(OWNER_A);
+    expect(setItemAsync).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries an identical clear after a failed native delete', async () => {
+    const { owner } = await loadModules();
+    await owner.markPreRuntimeSshOwnerVerified();
+    await owner.recordSshSessionOwner(OWNER_A);
+    state.deleteError = true;
+
+    await owner.clearCurrentSshSessionOwner();
+    expect(deleteItemAsync).toHaveBeenCalledTimes(1);
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe(OWNER_A);
+
+    state.deleteError = false;
+    await owner.clearCurrentSshSessionOwner();
+    expect(deleteItemAsync).toHaveBeenCalledTimes(2);
+    expect(state.secureStore.has(SSH_SESSION_OWNER_KEY)).toBe(false);
+
+    await owner.clearCurrentSshSessionOwner();
+    expect(deleteItemAsync).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not treat a failed initial load as a known-absent mirror', async () => {
+    const { owner } = await loadModules();
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, OWNER_A);
+    state.getItemError = true;
+
+    expect(await owner.readPreRuntimeSshSessionOwner()).toBeNull();
+    await owner.markPreRuntimeSshOwnerVerified();
+    state.getItemError = false;
+
+    await owner.clearCurrentSshSessionOwner();
+    expect(deleteItemAsync).toHaveBeenCalledTimes(1);
+    expect(state.secureStore.has(SSH_SESSION_OWNER_KEY)).toBe(false);
+  });
+
+  it('deletes during a clear completion even when pre-runtime state was reset in memory', async () => {
+    const { owner } = await loadModules();
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, OWNER_A);
+    expect(await owner.readPreRuntimeSshSessionOwner()).toBe(OWNER_A);
+
+    const token = owner.beginSshSessionOwnerClear();
+    await owner.completeSshSessionOwnerClear(token);
+
+    expect(deleteItemAsync).toHaveBeenCalledTimes(1);
+    expect(state.secureStore.has(SSH_SESSION_OWNER_KEY)).toBe(false);
+  });
+
+  it('flushes a deferred different owner once verified and skips an identical flush', async () => {
+    const { owner } = await loadModules();
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, OWNER_A);
+    expect(await owner.readPreRuntimeSshSessionOwner()).toBe(OWNER_A);
+
+    await owner.recordSshSessionOwner(OWNER_B);
+    expect(setItemAsync).not.toHaveBeenCalled();
+
+    await owner.markPreRuntimeSshOwnerVerified();
+    expect(setItemAsync).toHaveBeenCalledTimes(1);
+    expect(setItemAsync).toHaveBeenCalledWith(SSH_SESSION_OWNER_KEY, OWNER_B);
+
+    await owner.markPreRuntimeSshOwnerVerified();
+    expect(setItemAsync).toHaveBeenCalledTimes(1);
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe(OWNER_B);
   });
 });

@@ -6,10 +6,15 @@ const fs = require('node:fs');
 // production helper without referencing test-utils or drizzle directly.
 const EXPLICIT_DB_PRAGMA_RE = /(?:^|\n)\s*(?:\/\/|\/\*)\s*@jest-needs-db\b/;
 
-// Path-level DB indicators: integration tests, packages/db suites, kfactory DB suites,
-// and GitHub adapter DB-backed tests.
+// Explicit pragma for tests that create and own their Postgres databases (for example the
+// KFactory suites that connect to loopback Postgres and create their own factory_* databases).
+// They never use the worker-cloned cloud database.
+const OWN_POSTGRES_PRAGMA_RE = /(?:^|\n)\s*(?:\/\/|\/\*)\s*@jest-own-postgres\b/;
+
+// Path-level DB indicators: integration tests, packages/db suites, and GitHub adapter
+// DB-backed tests.
 const DB_PATH_RE =
-  /(?:\.integration(?:\.test)?\.[cm]?[jt]sx?$|(?:^|\/)packages\/db\/src\/|(?:^|\/)apps\/web\/src\/lib\/kfactory\/|(?:^|\/)apps\/web\/src\/lib\/integrations\/platforms\/github\/(?:adapter(?:\.[^./]+)*|fetch-pull-request-review-decision)\.test\.[cm]?[jt]sx?$)/;
+  /(?:\.integration(?:\.test)?\.[cm]?[jt]sx?$|(?:^|\/)packages\/db\/src\/|(?:^|\/)apps\/web\/src\/lib\/integrations\/platforms\/github\/(?:adapter(?:\.[^./]+)*|fetch-pull-request-review-decision)\.test\.[cm]?[jt]sx?$)/;
 
 // Direct DB helper/module references in test source (strictly linear regex, no quote backtracking).
 const DB_HELPER_RE =
@@ -36,19 +41,15 @@ function hasRuntimeDrizzleImport(source) {
 // Pure-content cache keyed by absolute path within one Jest process.
 const cache = new Map();
 
-/**
- * Determine whether a Jest test file requires a cloned Postgres worker database.
- * Returns `true` when `testPath` is omitted, and classifies synthetic/unreadable paths
- * (e.g. unit tests of timing-sequencer.cjs) by path pattern alone.
- */
-function isDbTestFile(testPath) {
-  if (!testPath) return true;
+function classifyTestFile(testPath) {
+  if (!testPath) return { db: true, ownPostgres: false };
   const normalized = testPath.replace(/\\/g, '/');
   if (cache.has(normalized)) return cache.get(normalized);
 
   if (DB_PATH_RE.test(normalized)) {
-    cache.set(normalized, true);
-    return true;
+    const result = { db: true, ownPostgres: false };
+    cache.set(normalized, result);
+    return result;
   }
 
   let source;
@@ -56,9 +57,9 @@ function isDbTestFile(testPath) {
     source = fs.readFileSync(testPath, 'utf8');
   } catch {
     // Non-existent synthetic path (e.g. timing-sequencer unit test fixtures): fall back to path.
-    const byPath = false;
-    cache.set(normalized, byPath);
-    return byPath;
+    const result = { db: false, ownPostgres: false };
+    cache.set(normalized, result);
+    return result;
   }
 
   const needsDb =
@@ -67,12 +68,36 @@ function isDbTestFile(testPath) {
     (hasRuntimeDrizzleImport(source) &&
       (!DRIZZLE_MOCK_RE.test(source) || DRIZZLE_PARTIAL_MOCK_RE.test(source)));
 
-  cache.set(normalized, needsDb);
-  return needsDb;
+  const result = {
+    db: needsDb,
+    ownPostgres: !needsDb && OWN_POSTGRES_PRAGMA_RE.test(source),
+  };
+  cache.set(normalized, result);
+  return result;
+}
+
+/**
+ * Determine whether a Jest test file requires a cloned Postgres worker database.
+ * Returns `true` when `testPath` is omitted, and classifies synthetic/unreadable paths
+ * (e.g. unit tests of timing-sequencer.cjs) by path pattern alone.
+ */
+function isDbTestFile(testPath) {
+  return classifyTestFile(testPath).db;
+}
+
+/**
+ * Determine whether a non-worker-DB test file creates and owns its own PostgreSQL databases.
+ * Only files that do not need the cloned worker database and declare `// @jest-own-postgres`
+ * qualify, so the worker setup can skip cloning while still failing closed on cloud DB access.
+ */
+function usesOwnPostgres(testPath) {
+  return classifyTestFile(testPath).ownPostgres;
 }
 
 module.exports = {
   isDbTestFile,
+  usesOwnPostgres,
   DB_PATH_RE,
   EXPLICIT_DB_PRAGMA_RE,
+  OWN_POSTGRES_PRAGMA_RE,
 };

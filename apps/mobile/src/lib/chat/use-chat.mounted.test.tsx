@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
+import { chatPlaceOf } from './scope';
 import { forgetState, moveState } from './state';
 import { useChatList, useChatSummary } from './use-chat';
 
@@ -19,6 +20,8 @@ const mock = vi.hoisted(() => {
   return {
     database,
     gate,
+    listChatsPage: vi.fn(),
+    titledByAsked: vi.fn(),
     renameChat: vi.fn(),
     releaseChat: vi.fn(() => Promise.resolve(undefined)),
     forgetQuestions: vi.fn(() => Promise.resolve(undefined)),
@@ -55,7 +58,7 @@ vi.mock('./registry', () => ({
 }));
 vi.mock('./pending', () => ({
   forgetQuestions: mock.forgetQuestions,
-  titledByAsked: vi.fn((rows: unknown[]) => Promise.resolve(rows)),
+  titledByAsked: mock.titledByAsked,
 }));
 vi.mock('./store', async importOriginal => {
   const actual = (await importOriginal()) as Record<string, unknown>;
@@ -63,6 +66,7 @@ vi.mock('./store', async importOriginal => {
     ...actual,
     deleteChat: vi.fn(),
     listChats: vi.fn(() => []),
+    listChatsPage: mock.listChatsPage,
     renameChat: mock.renameChat,
     summaryOfChat: vi.fn(() => null),
   };
@@ -80,9 +84,12 @@ function holdDatabaseOpen(): () => void {
 type ListHook = ReturnType<typeof useChatList>;
 type SummaryHook = ReturnType<typeof useChatSummary>;
 
-function mountList(latest: { value: ListHook | null }) {
+function mountList(
+  latest: { value: ListHook | null },
+  place: ReturnType<typeof chatPlaceOf> = null
+) {
   function Harness() {
-    latest.value = useChatList(null);
+    latest.value = useChatList(place);
     return null;
   }
   return renderWithProviders(createElement(Harness));
@@ -154,6 +161,97 @@ describe('chat rename resolves the session after the database opens', () => {
       queryKey: ['chat-summary', '', 'summary-new'],
     });
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['chats', ''] });
+    unmount();
+  });
+});
+
+describe('chat list next-page merge', () => {
+  beforeEach(() => {
+    mock.gate.pending = null;
+    mock.listChatsPage.mockReset();
+    mock.titledByAsked.mockReset();
+    mock.renameChat.mockReset();
+  });
+
+  it('discards a next page superseded by a rename before it lands', async () => {
+    const place = chatPlaceOf('paging-user', null);
+    expect(place).not.toBeNull();
+    if (place === null) {
+      return;
+    }
+    let currentTitle = 'Old';
+    const cursor = { updatedAt: 200, rowId: 2 };
+    const summary = (
+      sessionId: string,
+      title: string,
+      at: { updatedAt: number; rowId: number }
+    ) => ({
+      sessionId,
+      model: 'model',
+      title,
+      preview: '',
+      updatedAt: at.updatedAt,
+      cursor: at,
+    });
+    const titledNextPage = Promise.withResolvers<ReturnType<typeof summary>[]>();
+    let titledCalls = 0;
+    mock.titledByAsked.mockImplementation((rows: ReturnType<typeof summary>[]) => {
+      titledCalls += 1;
+      if (titledCalls === 2) {
+        return titledNextPage.promise;
+      }
+      return Promise.resolve(rows);
+    });
+    mock.listChatsPage.mockImplementation(
+      (_db: unknown, _scope: string, options?: { cursor?: unknown }) => {
+        if (options?.cursor !== undefined) {
+          return {
+            chats: [
+              summary('chat-a', 'Old', cursor),
+              summary('chat-b', 'Other', { updatedAt: 100, rowId: 1 }),
+            ],
+            nextCursor: null,
+          };
+        }
+        return {
+          chats: [summary('chat-a', currentTitle, cursor)],
+          nextCursor: cursor,
+        };
+      }
+    );
+    mock.renameChat.mockImplementationOnce(() => {
+      currentTitle = 'New';
+    });
+
+    const latest: { value: ListHook | null } = { value: null };
+    const { unmount } = await mountList(latest, place);
+    await vi.waitFor(() => {
+      expect(latest.value?.chats).toHaveLength(1);
+    });
+
+    await act(async () => {
+      latest.value?.loadMore?.();
+      await vi.waitFor(() => {
+        expect(mock.listChatsPage).toHaveBeenCalledTimes(2);
+      });
+    });
+
+    await act(async () => {
+      await latest.value?.rename('chat-a', 'New');
+    });
+
+    act(() => {
+      titledNextPage.resolve([
+        summary('chat-a', 'Old', cursor),
+        summary('chat-b', 'Other', { updatedAt: 100, rowId: 1 }),
+      ]);
+    });
+    await vi.waitFor(() => {
+      expect(latest.value?.isLoadingMore).toBe(false);
+    });
+
+    expect(latest.value?.chats.map(chat => chat.sessionId)).toEqual(['chat-a']);
+    expect(latest.value?.chats[0]?.title).toBe('New');
     unmount();
   });
 });

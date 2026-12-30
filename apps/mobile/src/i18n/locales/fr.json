@@ -1123,6 +1123,23 @@
         "disabled": "La sélection du calcul n'est pas activée pour cette organisation.",
         "notOffered": "Cette allocation de calcul n'est plus proposée."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Le calcul sélectionné est indisponible",
+      "fallbackDefaultReason": "L'allocation de calcul sélectionnée est indisponible.",
+      "fallbackRunsOnDefault": "Les revues de code s'exécutent sur le calcul par défaut de Kilo.",
+      "byocTitle": "Les revues de code utilisent votre calcul cloud",
+      "byocDescription": "Chaque revue de code s'exécute sur {{compute}}. Votre fournisseur cloud facture ce calcul sur votre compte ; les crédits Kilo couvrent uniquement l'utilisation des modèles.",
+      "errorTitle": "La tarification des Cloud Agents est indisponible",
+      "errorDescription": "Les revues de code utilisent des Cloud Agents. Nous n'avons pas pu vérifier la facturation du calcul pour ce compte.",
+      "policyTitle": "Calcul des revues de code",
+      "policyIncluded": "Inclus",
+      "policyRollout": "Sans frais (déploiement)",
+      "policyUnavailable": "Indisponible pour les revues de code",
+      "paidTitle": "Les revues de code utilisent des Cloud Agents payants",
+      "paidDescription": "Chaque revue de code utilise le calcul des Cloud Agents, une ressource payante.",
+      "paidUsage": "Utilisation du calcul : {{rate}}. Les coûts de calcul sont débités de vos crédits Kilo, séparément de l'utilisation des modèles.",
+      "priceUnavailable": "Prix non disponible"
     }
   },
   "securityAgent": {
@@ -5371,6 +5388,7 @@
     "triggers": {
       "title": "Déclencheurs et webhooks",
       "subtitle": "Automatisez les exécutions de Cloud Agent à partir d’un appel webhook ou d’une planification.",
+      "capped": "Affichage des déclencheurs les plus récents.",
       "new": "Nouveau déclencheur",
       "create": "Créer un déclencheur",
       "emptyTitle": "Aucun déclencheur pour l’instant",

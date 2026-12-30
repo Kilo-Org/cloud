@@ -35,6 +35,7 @@ import { buildGitLabPlatformRepositoryId, isDefaultGitLabInstanceUrl } from './i
 import {
   ensureStoredProjectTokensSettledBeforeInstanceChange,
   gitLabCredentialActor,
+  invalidateGitLabCredentialStatusCache,
   settleStoredProjectTokens,
 } from '@/lib/integrations/gitlab-service';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -344,6 +345,8 @@ export async function storeGitLabOAuthIntegration(
         ...credentialValues,
       });
     });
+
+    invalidateGitLabCredentialStatusCache(integrationId);
 
     if (changedAccount) {
       const retirement = await retireProjectCredentialsForReplacedAccount({

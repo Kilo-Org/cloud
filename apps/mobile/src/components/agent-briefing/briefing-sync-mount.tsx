@@ -3,11 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
-import {
-  useBriefingDismissals,
-  useBriefingInvalidation,
-  useBriefingPreferences,
-} from '@/lib/agent-briefing';
+import { useBriefingDismissals } from '@/lib/agent-briefing';
 import {
   briefingAccessDenied,
   briefingReportMissing,
@@ -15,6 +11,7 @@ import {
   readableBriefingOrganizationIds,
 } from '@/lib/agent-briefing-state';
 import { purgeInaccessibleBriefingCache } from '@/lib/agent-briefing-cache';
+import { staleBriefingQueryKeys } from '@/lib/agent-briefing-stale';
 import {
   briefingDismissalKey,
   DISMISSAL_BATCH_CONCURRENCY,
@@ -51,8 +48,6 @@ export function BriefingSyncMount() {
   const { userId } = useCurrentUserId();
   const { isActive } = useAppLifecycle();
   const offline = useOfflineBannerState();
-  const preferences = useBriefingPreferences();
-  useBriefingInvalidation(preferences.error);
   const { data, save } = useBriefingDismissals();
   const { mutateAsync: saveJournal, isPending: savingJournal } = save;
   const memberships = useOrganizationsList();
@@ -293,8 +288,11 @@ export function BriefingSyncMount() {
   ]);
 
   useEffect(() => {
-    if (isActive && !offline) {
-      void reconcileFirstPage(client, trpc.agentBriefing.pathKey());
+    if (!isActive || offline) {
+      return;
+    }
+    for (const queryKey of staleBriefingQueryKeys(client, trpc.agentBriefing.pathKey())) {
+      void reconcileFirstPage(client, queryKey, { exact: true });
     }
   }, [client, isActive, offline, trpc]);
 

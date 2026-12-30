@@ -1711,6 +1711,23 @@
         "disabled": "ለዚህ ድርጅት የኮምፒውት ምርጫ አልነቃም።",
         "notOffered": "ይህ የኮምፒውት ምድብ ከእንግዲህ አይቀርብም።"
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "የተመረጠው ኮምፒውት አይገኝም",
+      "fallbackDefaultReason": "የተመረጠው የኮምፒውት መመደብ አይገኝም።",
+      "fallbackRunsOnDefault": "የኮድ ግምገማዎች በKilo ነባሪ ኮምፒውት ላይ ይሠራሉ።",
+      "byocTitle": "የኮድ ግምገማዎች የእርስዎን የክላውድ ኮምፒውት ይጠቀማሉ",
+      "byocDescription": "እያንዳንዱ የኮድ ግምገማ በ{{compute}} ላይ ይሠራል። የክላውድ አቅራቢዎ ያንን ኮምፒውት ለመለያዎ ይከፍላል፤ የKilo ክሬዲቶች የሞዴል አጠቃቀምን ብቻ ይሸፍናሉ።",
+      "errorTitle": "የCloud Agent ዋጋ አይገኝም",
+      "errorDescription": "የኮድ ግምገማዎች Cloud Agentsን ይጠቀማሉ። የዚህን መለያ የኮምፒውት ክፍያ ማረጋገጥ አልቻልንም።",
+      "policyTitle": "የኮድ ግምገማ ኮምፒውት",
+      "policyIncluded": "ተካትቷል",
+      "policyRollout": "ክፍያ የለም (ማስጀመሪያ)",
+      "policyUnavailable": "ለኮድ ግምገማዎች አይገኝም",
+      "paidTitle": "የኮድ ግምገማዎች የሚከፈሉትን Cloud Agents ይጠቀማሉ",
+      "paidDescription": "እያንዳንዱ የኮድ ግምገማ የCloud Agent ኮምፒውትን ይጠቀማል፤ ይህም የሚከፈልበት ሀብት ነው።",
+      "paidUsage": "የኮምፒውት አጠቃቀም፦ {{rate}}። የኮምፒውት ወጪዎች ከሞዴል አጠቃቀም ራሳቸውን ችለው በKilo ክሬዲቶችዎ ይከፈላሉ።",
+      "priceUnavailable": "ዋጋ አይገኝም"
     }
   },
   "securityAgent": {
@@ -5272,6 +5289,7 @@
     "triggers": {
       "title": "ቀስቅሴዎች እና ዌብሁኮች",
       "subtitle": "የCloud Agent ሩጫዎችን ከዌብሁክ ጥሪ ወይም ከመርሐ ግብር በራስ-ሰር ያድርጉ።",
+      "capped": "የቅርብ ጊዜ ቀስቅሴዎችን በማሳየት ላይ።",
       "new": "አዲስ ቀስቅሴ",
       "create": "ቀስቅሴ ፍጠር",
       "emptyTitle": "እስካሁን ቀስቅሴዎች የሉም",

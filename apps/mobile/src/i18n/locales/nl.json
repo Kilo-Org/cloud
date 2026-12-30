@@ -1149,6 +1149,23 @@
         "disabled": "Het kiezen van compute is niet ingeschakeld voor deze organisatie.",
         "notOffered": "Deze compute-toewijzing wordt niet meer aangeboden."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "De geselecteerde compute is niet beschikbaar",
+      "fallbackDefaultReason": "De geselecteerde compute-toewijzing is niet beschikbaar.",
+      "fallbackRunsOnDefault": "Code reviews draaien op de Kilo-standaardcompute.",
+      "byocTitle": "Code reviews gebruiken je cloud-compute",
+      "byocDescription": "Elke code review draait op {{compute}}. Je cloudprovider factureert die compute aan je account; Kilo-tegoed dekt alleen modelgebruik.",
+      "errorTitle": "Prijzen voor Cloud Agents zijn niet beschikbaar",
+      "errorDescription": "Code reviews gebruiken Cloud Agents. We konden de compute-facturering voor dit account niet verifiëren.",
+      "policyTitle": "Compute voor code reviews",
+      "policyIncluded": "Inbegrepen",
+      "policyRollout": "Geen kosten (uitrol)",
+      "policyUnavailable": "Niet beschikbaar voor code reviews",
+      "paidTitle": "Code reviews gebruiken betaalde Cloud Agents",
+      "paidDescription": "Elke code review gebruikt Cloud Agent-compute, een betaalde resource.",
+      "paidUsage": "Computeverbruik: {{rate}}. Computekosten worden afgeschreven van je Kilo-tegoed, apart van modelgebruik.",
+      "priceUnavailable": "Prijs niet beschikbaar"
     }
   },
   "securityAgent": {
@@ -5272,6 +5289,7 @@
     "triggers": {
       "title": "Triggers en webhooks",
       "subtitle": "Automatiseer Cloud Agent-uitvoeringen via een webhookaanroep of een planning.",
+      "capped": "De meest recente triggers worden weergegeven.",
       "new": "Nieuwe trigger",
       "create": "Trigger aanmaken",
       "emptyTitle": "Nog geen triggers",

@@ -147,7 +147,7 @@ jobs:
       inputs.pinned_worker != 'internal-read-proxy' &&
       inputs.pinned_worker != 'cloud-agent-next'
     name: Deploy pinned ${{ inputs.pinned_worker }}
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 15
     environment: production
     permissions:
@@ -279,7 +279,7 @@ jobs:
       inputs.base_sha != '' &&
       inputs.worker_matrix == '' &&
       github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     # Allow for a cold partial clone and change detection.
     timeout-minutes: 10
     outputs:
@@ -561,7 +561,7 @@ jobs:
   missing-selection:
     needs: deploy-pinned-version
     if: always() && needs.deploy-pinned-version.result == 'skipped' && inputs.worker == '' && inputs.worker_matrix == '' && inputs.base_sha == ''
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Reject a call without a Worker selection
@@ -604,7 +604,7 @@ jobs:
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main'
     name: Admit manual ${{ inputs.worker }} deploy
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -659,6 +659,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Checkout code
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'legacy' }}
@@ -767,7 +773,7 @@ jobs:
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
       needs.admit-manual.result == 'success'
-    runs-on: ${{ inputs.worker == 'services/auto-routing-benchmark' && 'blacksmith-4vcpu-ubuntu-2404' || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    runs-on: ${{ inputs.worker == 'services/auto-routing-benchmark' && 'ubuntu-latest' || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
     timeout-minutes: ${{ inputs.worker == 'services/auto-routing-benchmark' && 60 || 25 }}
     name: Deploy ${{ inputs.worker }}
     environment: ${{ inputs.target_environment }}
@@ -818,6 +824,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
@@ -1027,7 +1039,7 @@ jobs:
       inputs.worker_matrix != '[]' &&
       inputs.worker_matrix != '' &&
       github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ matrix.worker == 'services/auto-routing-benchmark' && 'blacksmith-4vcpu-ubuntu-2404' || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    runs-on: ${{ matrix.worker == 'services/auto-routing-benchmark' && 'ubuntu-latest' || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
     timeout-minutes: ${{ matrix.worker == 'services/auto-routing-benchmark' && 60 || 25 }}
     environment: ${{ inputs.target_environment }}
     permissions:
@@ -1067,6 +1079,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
@@ -1267,7 +1285,7 @@ jobs:
       (inputs.deploy_sts_first != 'true' || needs.deploy-sts-first-sts.result == 'success') &&
       github.repository == 'Kilo-Org/cloud' &&
       inputs.deploy_cloud_agent_after_session_ingest == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 25
     environment: ${{ inputs.target_environment }}
     permissions:
@@ -1303,6 +1321,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
@@ -1437,7 +1461,7 @@ jobs:
       (inputs.deploy_sts_first != 'true' || needs.deploy-sts-first-sts.result == 'success') &&
       github.repository == 'Kilo-Org/cloud' &&
       inputs.deploy_cloud_agent_after_session_sync == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 25
     environment: ${{ inputs.target_environment }}
     permissions:
@@ -1473,6 +1497,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}

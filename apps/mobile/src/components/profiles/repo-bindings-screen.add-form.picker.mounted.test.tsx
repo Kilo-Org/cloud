@@ -4,7 +4,7 @@
 // `repo-bindings-screen.add-form.mounted.test.tsx`.
 
 import { createElement, Fragment, type ReactNode } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
 import {
@@ -129,6 +129,7 @@ vi.mock('@/components/empty-state', () => ({
   StateAction: (props: { label: string; onPress: () => void }) =>
     createElement('StateAction', props),
 }));
+vi.mock('@/components/ui/accessible-status', () => ({ AccessibleStatus: 'AccessibleStatus' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
@@ -147,10 +148,19 @@ vi.mock('@/components/ui/icons', () => ({
 
 const PROFILE: TestProfile = { id: 'profile-1', name: 'Backend debugging', isDefault: false };
 
+let unmountScreen: (() => void) | undefined = undefined;
+
 describe('RepoBindingsScreen add form profile picker', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     Object.assign(h.bindingsQuery, { bindings: [], isLoading: false, isError: false });
+    Object.assign(h.repoOptions, {
+      repositories: [],
+      isLoading: false,
+      isError: false,
+      error: undefined,
+      providers: undefined,
+    });
     Object.assign(h.profileList, {
       profiles: [PROFILE],
       isLoading: false,
@@ -160,10 +170,39 @@ describe('RepoBindingsScreen add form profile picker', () => {
     routerPush.mockReset();
   });
 
+  afterEach(() => {
+    unmountScreen?.();
+    unmountScreen = undefined;
+  });
+
+  it('repo picker shows the resolved provider rows while the sibling is still pending', async () => {
+    Object.assign(h.repoOptions, {
+      repositories: [{ platform: 'github', fullName: 'acme/api', private: false }],
+      isLoading: true,
+      isError: false,
+      error: undefined,
+      providers: {
+        github: { isPending: false, isError: false, hasData: true, error: null },
+        gitlab: { isPending: true, isError: false, hasData: false, error: null },
+      },
+    });
+
+    const { renderer, unmount } = await mountScreen();
+    unmountScreen = unmount;
+    pressButton(renderer.root, 'Add default');
+    pressPressable(renderer.root, 'Select repository…');
+
+    expect(findAll(renderer.root, 'Text').some(node => node.props.children === 'acme/api')).toBe(
+      true
+    );
+    expect(findAll(renderer.root, 'QueryError')).toHaveLength(0);
+  });
+
   it('empty picker: create opens the profile form for this context and returns to it', async () => {
     Object.assign(h.profileList, { profiles: [] });
 
     const { renderer, unmount } = await mountScreen();
+    unmountScreen = unmount;
     pressButton(renderer.root, 'Add default');
     pressPressable(renderer.root, 'Select profile');
 
@@ -181,14 +220,13 @@ describe('RepoBindingsScreen add form profile picker', () => {
     expect(routerPush).toHaveBeenCalledWith(
       '/(app)/profile-management/new?owner=personal&returnTo=back'
     );
-
-    unmount();
   });
 
   it('empty picker: a screen opened from the composer hands the opener to the create form', async () => {
     Object.assign(h.profileList, { profiles: [] });
 
     const { renderer, unmount } = await mountScreen('org-1', 'composer');
+    unmountScreen = unmount;
     pressButton(renderer.root, 'Add default');
     pressPressable(renderer.root, 'Select profile');
 
@@ -201,14 +239,13 @@ describe('RepoBindingsScreen add form profile picker', () => {
     expect(routerPush).toHaveBeenCalledWith(
       '/(app)/profile-management/new?owner=organization&returnTo=back&organizationId=org-1&openedFrom=composer'
     );
-
-    unmount();
   });
 
   it('empty picker: an organization context names an organization profile and creates one', async () => {
     Object.assign(h.profileList, { profiles: [] });
 
     const { renderer, unmount } = await mountScreen('org-1');
+    unmountScreen = unmount;
     pressButton(renderer.root, 'Add default');
     pressPressable(renderer.root, 'Select profile');
 
@@ -222,7 +259,5 @@ describe('RepoBindingsScreen add form profile picker', () => {
     expect(routerPush).toHaveBeenCalledWith(
       '/(app)/profile-management/new?owner=organization&returnTo=back&organizationId=org-1'
     );
-
-    unmount();
   });
 });

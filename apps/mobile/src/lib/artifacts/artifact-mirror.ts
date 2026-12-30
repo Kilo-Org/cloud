@@ -52,6 +52,7 @@ type MirrorVerification = {
   bytes: string;
   verifiedAt: number;
   skippedRuns: number;
+  sessionFiles: ReadonlyMap<string, string>;
 };
 
 /**
@@ -60,9 +61,12 @@ type MirrorVerification = {
  */
 const mirrorVerifications = new Map<string, MirrorVerification>();
 
-function rememberVerification(rootUri: string, bytes: string, verifiedAt: number): void {
+function rememberVerification(
+  rootUri: string,
+  verification: Omit<MirrorVerification, 'skippedRuns'>
+): void {
   mirrorVerifications.delete(rootUri);
-  mirrorVerifications.set(rootUri, { bytes, verifiedAt, skippedRuns: 0 });
+  mirrorVerifications.set(rootUri, { ...verification, skippedRuns: 0 });
   while (mirrorVerifications.size > MAX_CACHED_MIRROR_ROOTS) {
     const oldest = mirrorVerifications.keys().next().value;
     if (oldest === undefined) {
@@ -70,6 +74,18 @@ function rememberVerification(rootUri: string, bytes: string, verifiedAt: number
     }
     mirrorVerifications.delete(oldest);
   }
+}
+
+/**
+ * Stable signature of one session's file-id set, so a manifest-only change does
+ * not walk session folders whose files did not change.
+ */
+function sessionFileSignature(session: ArtifactMirrorSession): string {
+  const fileIds = new Set<string>();
+  for (const file of session.files) {
+    fileIds.add(file.id);
+  }
+  return [...fileIds].sort().join('\0');
 }
 
 /**
@@ -192,18 +208,69 @@ export function applyArtifactSnapshot(
     const manifestFile = new File(root, ARTIFACT_MIRROR_MANIFEST_FILE_NAME);
     const now = Date.now();
     const cached = mirrorVerifications.get(rootUri);
-    if (
-      options.forceRepair !== true &&
-      cached?.bytes === bytes &&
+    const mirrorPresent = root.exists && sessionsDirectory.exists && manifestFile.exists;
+    const withinRepairWindow =
+      cached !== undefined &&
       now >= cached.verifiedAt &&
       now - cached.verifiedAt < ARTIFACT_MIRROR_REPAIR_INTERVAL_MS &&
-      cached.skippedRuns < ARTIFACT_MIRROR_REPAIR_RUN_INTERVAL &&
-      root.exists &&
-      sessionsDirectory.exists &&
-      manifestFile.exists
+      cached.skippedRuns < ARTIFACT_MIRROR_REPAIR_RUN_INTERVAL;
+    if (options.forceRepair !== true && cached?.bytes === bytes) {
+      if (withinRepairWindow && mirrorPresent) {
+        cached.skippedRuns += 1;
+        return false;
+      }
+    } else if (
+      options.forceRepair !== true &&
+      cached !== undefined &&
+      withinRepairWindow &&
+      mirrorPresent
     ) {
-      cached.skippedRuns += 1;
-      return false;
+      const nextSessionFiles = new Map<string, string>();
+      const dirtySessions: ArtifactMirrorSession[] = [];
+      for (const session of safeManifest.sessions) {
+        const signature = sessionFileSignature(session);
+        nextSessionFiles.set(session.id, signature);
+        if (cached.sessionFiles.get(session.id) !== signature) {
+          dirtySessions.push(session);
+        }
+      }
+
+      let repaired = ensureDirectory(root);
+      repaired = ensureDirectory(sessionsDirectory) || repaired;
+      let complete = true;
+      for (const session of dirtySessions) {
+        const sessionDirectory = new Directory(sessionsDirectory, session.id);
+        repaired = ensureDirectory(sessionDirectory) || repaired;
+        const pruned = pruneStaleEntries(
+          sessionDirectory,
+          new Set(session.files.map(file => file.id))
+        );
+        repaired = pruned.pruned || repaired;
+        complete = complete && pruned.complete;
+      }
+      for (const removedSessionId of cached.sessionFiles.keys()) {
+        if (!nextSessionFiles.has(removedSessionId)) {
+          const removed = removeSessionDirectory(sessionsDirectory, removedSessionId);
+          repaired = removed.repaired || repaired;
+          complete = complete && removed.complete;
+        }
+      }
+
+      writeManifest(root, bytes);
+      if (complete) {
+        mirrorVerifications.set(rootUri, {
+          bytes,
+          verifiedAt: cached.verifiedAt,
+          skippedRuns: cached.skippedRuns + 1,
+          sessionFiles: nextSessionFiles,
+        });
+      } else {
+        mirrorVerifications.delete(rootUri);
+      }
+      if (repaired || !complete) {
+        clearMirrorVerifications();
+      }
+      return repaired;
     }
 
     let repaired = ensureDirectory(root);
@@ -213,10 +280,12 @@ export function applyArtifactSnapshot(
     // The index lists exactly the folders below, so a reader never finds a session
     // whose id could not name one.
     const liveSessionIds = new Set<string>();
+    const sessionFiles = new Map<string, string>();
     for (const session of safeManifest.sessions) {
       const sessionDirectory = new Directory(sessionsDirectory, session.id);
       repaired = ensureDirectory(sessionDirectory) || repaired;
       liveSessionIds.add(session.id);
+      sessionFiles.set(session.id, sessionFileSignature(session));
       const pruned = pruneStaleEntries(
         sessionDirectory,
         new Set(session.files.map(file => file.id))
@@ -230,7 +299,7 @@ export function applyArtifactSnapshot(
     complete = complete && prunedSessions.complete;
     writeManifest(root, bytes);
     if (complete) {
-      rememberVerification(rootUri, bytes, now);
+      rememberVerification(rootUri, { bytes, verifiedAt: now, sessionFiles });
     } else {
       mirrorVerifications.delete(rootUri);
     }
@@ -284,6 +353,27 @@ function writeManifest(root: Directory, bytes: string): void {
   const part = new File(root, MANIFEST_PART_FILE_NAME);
   part.writeSync(bytes);
   part.moveSync(target, { overwrite: true });
+}
+
+type RemovedSessionOutcome = {
+  complete: boolean;
+  repaired: boolean;
+};
+
+function removeSessionDirectory(
+  sessionsDirectory: Directory,
+  sessionId: string
+): RemovedSessionOutcome {
+  const sessionDirectory = new Directory(sessionsDirectory, sessionId);
+  if (!sessionDirectory.exists) {
+    return { complete: true, repaired: false };
+  }
+  try {
+    sessionDirectory.delete();
+    return { complete: true, repaired: true };
+  } catch {
+    return { complete: false, repaired: false };
+  }
 }
 
 type PruneOutcome = {

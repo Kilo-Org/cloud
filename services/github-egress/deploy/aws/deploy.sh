@@ -166,7 +166,7 @@ if [[ "$LIVE_POLICY" != "$EXPECTED_POLICY" ]]; then
 fi
 log "verified active stack policy matches ${STACK_POLICY_PATH}"
 
-# 2. Capture pre-deploy stack state, parameters, template, and NAT EIPs.
+# 2. Capture pre-deploy stack state, parameters, and NAT EIPs.
 STACK_JSON="$(
   aws cloudformation describe-stacks \
     --region "$AWS_REGION" \
@@ -197,14 +197,6 @@ LAUNCH_TEMPLATE_ID="$(printf '%s' "$RESOURCES_JSON" | jq -r '.[] | select(.Logic
 if [[ -z "$TARGET_GROUP_ARN" || -z "$LAUNCH_TEMPLATE_ID" ]]; then
   die "failed to resolve TargetGroup or LaunchTemplate from stack ${STACK_NAME}"
 fi
-
-PREV_TEMPLATE_FILE="${TMP_DIR}/prev-template.json"
-aws cloudformation get-template \
-  --region "$AWS_REGION" \
-  --stack-name "$STACK_NAME" \
-  --template-stage Original \
-  --query 'TemplateBody' \
-  --output json >"$PREV_TEMPLATE_FILE"
 
 BUILD_PARAMS_JSON() {
   local target_ami="$1"
@@ -647,6 +639,14 @@ BEFORE_INSTANCE_IDS="$(
     --query 'AutoScalingGroups[].Instances[?LifecycleState==`InService`].InstanceId' \
     --output text | tr '\t\n' '  '
 )"
+
+PREV_TEMPLATE_FILE="${TMP_DIR}/prev-template.json"
+aws cloudformation get-template \
+  --region "$AWS_REGION" \
+  --stack-name "$STACK_NAME" \
+  --template-stage Original \
+  --query 'TemplateBody' \
+  --output json >"$PREV_TEMPLATE_FILE"
 
 log "executing change set ${CS_NAME} (prev AMI=${PREV_AMI_ID} -> new AMI=${AMI_ID})"
 aws cloudformation execute-change-set \

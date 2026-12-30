@@ -76,10 +76,7 @@ import {
   isCodebaseAnalysisRequiredReason,
 } from './remediation-unavailable-copy';
 import { getFindingAnalysisState, toWebTone } from './security-finding-list-presentation';
-import {
-  isActiveFindingAnalysisStatus,
-  useScopedFindingStatusPolling,
-} from './security-findings-polling';
+import { useScopedFindingStatusPolling } from './security-findings-polling';
 import type { SecurityFindingWithRemediation } from '@/lib/security-agent/db/security-remediation';
 import {
   canRestartSecurityAnalysis,
@@ -93,6 +90,7 @@ import {
   getRemediationStatusPresentation,
   getSupersedingFindingId as getSharedSupersedingFindingId,
   hasRegisteredRemediationAttempt as hasRegisteredRemediationAttemptShared,
+  isActiveAnalysisStatus,
   isActiveRemediationStatus,
   isSupersededFinding,
   remediationNeedsAnalysisRefresh as remediationNeedsAnalysisRefreshShared,
@@ -981,7 +979,7 @@ function getAnalysisPresentation({
   const sandbox = analysis?.sandboxAnalysis;
   const triage = analysis?.triage;
 
-  if (isAwaitingAnalysisAdmission || analysisStatus === 'pending' || analysisStatus === 'running') {
+  if (isAwaitingAnalysisAdmission || isActiveAnalysisStatus(analysisStatus)) {
     const queued = isAwaitingAnalysisAdmission || analysisStatus === 'pending';
     return {
       hero: {
@@ -1449,7 +1447,7 @@ function getAnalysisSteps(
       state: 'error',
     });
     return steps;
-  } else if (analysisStatus === 'pending' || analysisStatus === 'running') {
+  } else if (isActiveAnalysisStatus(analysisStatus)) {
     steps.push({
       title: 'Initial review in progress',
       detail: 'Security Agent is gathering evidence for the project-specific result.',
@@ -3029,7 +3027,7 @@ export function FindingDetailDialog({
   const currentEffectiveRemediationStatus =
     currentRemediationAttempts?.[0]?.status ??
     (currentRemediationSummary ? getEffectiveRemediationStatus(currentRemediationSummary) : null);
-  const isFindingAnalysisActive = isActiveFindingAnalysisStatus(currentAnalysisStatus);
+  const isFindingAnalysisActive = isActiveAnalysisStatus(currentAnalysisStatus);
   const isFindingRemediationActive =
     isActiveRemediationStatus(currentEffectiveRemediationStatus) || hasActiveRemediationAttempt;
   const shouldPollFindingStatus =
@@ -3173,8 +3171,7 @@ export function FindingDetailDialog({
     Boolean(remediationCapability?.canRetry) &&
     !isEffectiveRemediationActive &&
     effectiveRemediationStatus !== 'pr_opened';
-  const isAnalyzing =
-    isAwaitingAnalysisAdmission || analysisStatus === 'pending' || analysisStatus === 'running';
+  const isAnalyzing = isAwaitingAnalysisAdmission || isActiveAnalysisStatus(analysisStatus);
   const analysisActionDisabled = isAnalyzing || analysisAtCapacity;
   const canDismissFinding = canDismiss && finding.status === 'open';
   const analysisActionTitle =

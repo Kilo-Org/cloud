@@ -517,7 +517,8 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
             ip: ctx.ip,
             ipCountry: ipCountryFromHeaders(ctx.headersList),
             ja4: ja4FromHeaders(ctx.headersList),
-          }
+          },
+          subscription
         );
       } catch (error) {
         if (error instanceof Error && error.message === KILO_PASS_ORG_CANCELLATION_PENDING) {

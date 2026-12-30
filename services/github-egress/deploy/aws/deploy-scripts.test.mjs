@@ -1765,6 +1765,40 @@ if (args[0] === 'cloudformation' && args[1] === 'describe-change-set') {
     const commands = readCalls().map(c => `${c[0]} ${c[1]}`);
     assert.equal(commands.includes('cloudformation delete-change-set'), true);
     assert.equal(commands.includes('cloudformation execute-change-set'), false);
+    assert.equal(commands.includes('cloudformation get-template'), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('deploy.sh skips fetching the previous template when the change set has no changes', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-no-changes-'));
+  try {
+    const { binDir, readCalls } = makeFakeBin(
+      dir,
+      deployAwsHandler(`
+if (args[0] === 'cloudformation' && args[1] === 'describe-change-set') {
+  console.log(JSON.stringify({
+    Status: 'FAILED',
+    StatusReason: "The submitted information didn't contain changes. Submit different information to create a change set.",
+  }));
+  process.exit(0);
+}
+`)
+    );
+    const result = spawnSync('bash', [deployScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        AMI_ID: 'ami-0a0000000000002',
+        POLL_INTERVAL_SECONDS: '1',
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const commands = readCalls().map(c => `${c[0]} ${c[1]}`);
+    assert.equal(commands.includes('cloudformation get-template'), false);
+    assert.equal(commands.includes('cloudformation execute-change-set'), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -2040,6 +2074,14 @@ test('deploy.sh executes approved change set, verifies live stack, and prunes on
     assert.deepEqual(deletedSnaps, ['snap-3']);
     const pruneDescribe = calls.find(c => c[0] === 'ec2' && c[1] === 'describe-images');
     assert.ok(pruneDescribe.includes('Name=tag:Purpose,Values=github-egress'));
+    const getTemplateIndex = calls.findIndex(
+      c => c[0] === 'cloudformation' && c[1] === 'get-template'
+    );
+    const executeIndex = calls.findIndex(
+      c => c[0] === 'cloudformation' && c[1] === 'execute-change-set'
+    );
+    assert.ok(getTemplateIndex >= 0);
+    assert.ok(executeIndex > getTemplateIndex);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

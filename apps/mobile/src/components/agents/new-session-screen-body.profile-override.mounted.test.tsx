@@ -180,11 +180,14 @@ vi.mock('@/lib/hooks/use-agent-profiles', () => ({
     isRefetching: false,
     refetch: vi.fn(),
   }),
-  useAgentProfileAgents: (profileId: string) => ({
-    data: fixture.agentsByProfile[profileId] ?? [],
-    isLoading: false,
-    isSuccess: true,
-  }),
+  useAgentProfileAgents: (profileId: string | undefined) => {
+    const resolvedProfileId = profileId ?? fixture.profiles.find(profile => profile.isDefault)?.id;
+    return {
+      data: resolvedProfileId ? (fixture.agentsByProfile[resolvedProfileId] ?? []) : [],
+      isLoading: false,
+      isSuccess: true,
+    };
+  },
 }));
 
 vi.mock('@/components/agents/new-session-configure-form', () => ({

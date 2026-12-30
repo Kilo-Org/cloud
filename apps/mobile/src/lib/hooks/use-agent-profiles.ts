@@ -265,25 +265,30 @@ export function useAgentProfileInstruction(
 }
 
 /**
- * A single profile's agents. Both the profile-editor Agents screen and the role
- * picker's custom modes read this one hook. In an organization context the
- * picker can pass `includePersonal: true` so the server also resolves a
- * personal profile referenced from that context, without changing the query
- * key used by callers that stay within one owner.
+ * A profile's agents. Both the profile-editor Agents screen and the role
+ * picker's custom modes read this one hook. Omitting `profileId` reads the
+ * effective default profile for the context; an explicit `profileId` keeps the
+ * existing input and query key, and an empty string keeps the query disabled.
+ * In an organization context the picker can pass `includePersonal: true` so
+ * the server also resolves a personal profile referenced from that context.
  */
 export function useAgentProfileAgents(
-  profileId: string,
+  profileId: string | undefined,
   organizationId: string | undefined,
   options: { enabled?: boolean; includePersonal?: boolean } = {}
 ) {
   const trpc = useTRPC();
   const enabled = options.enabled ?? true;
   const includePersonal = options.includePersonal ?? false;
-  const input = includePersonal
-    ? { profileId, organizationId, includePersonal: true }
-    : { profileId, organizationId };
+  const personalFlag = includePersonal ? { includePersonal: true } : {};
+  const input =
+    profileId === undefined
+      ? { organizationId, ...personalFlag }
+      : { profileId, organizationId, ...personalFlag };
   return useQuery({
-    ...trpc.agentProfiles.agents.queryOptions(input, { enabled: enabled && Boolean(profileId) }),
+    ...trpc.agentProfiles.agents.queryOptions(input, {
+      enabled: enabled && profileId !== '',
+    }),
     ...PROFILE_READ_OPTIONS,
   });
 }

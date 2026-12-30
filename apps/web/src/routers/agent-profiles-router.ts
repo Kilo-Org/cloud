@@ -281,8 +281,8 @@ export const agentProfilesRouter = createTRPCRouter({
     }),
 
   /**
-   * List a single profile's agents.
-   *
+   * List a single profile's agents. When `profileId` is omitted, lists the
+   * effective default profile's agents for the caller's context.
    * The session's role picker maps custom modes from these agents, so it reads
    * this rather than `get`: the rest of the profile (every skill's markdown and
    * companion files) is not part of that decision.
@@ -291,6 +291,7 @@ export const agentProfilesRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
     .input(
       ProfileIdSchema.extend({
+        profileId: z.uuid().optional(),
         organizationId: z.uuid().optional(),
         includePersonal: z.boolean().optional(),
       })
@@ -303,9 +304,11 @@ export const agentProfilesRouter = createTRPCRouter({
         owner.type === 'organization' &&
         ctx.signedOrganizationId === undefined &&
         ctx.utsSignedOrganizationId === undefined;
-      return profileAgentsService.getProfileAgents(db, input.profileId, owner, {
-        personalUserId: includePersonal ? ctx.user.id : undefined,
-      });
+      const options = { personalUserId: includePersonal ? ctx.user.id : undefined };
+      if (input.profileId === undefined) {
+        return profileAgentsService.getEffectiveDefaultProfileAgents(db, owner, options);
+      }
+      return profileAgentsService.getProfileAgents(db, input.profileId, owner, options);
     }),
 
   /**

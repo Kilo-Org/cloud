@@ -6,7 +6,7 @@ import {
 } from '@kilocode/db/schema';
 import { StoredAgentConfigSchema, type AgentConfig } from '@kilocode/db/schema-types';
 import { isReservedAgentSlug } from '@kilocode/app-shared/agent-profile';
-import { and, eq, count, sql } from 'drizzle-orm';
+import { and, eq, count, inArray, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import type { ProfileOwner, ProfileAgentResponse } from './types';
 import {
@@ -150,6 +150,51 @@ export async function getProfileAgents(
       message: 'Profile not found',
     });
   }
+
+  const agents: ProfileAgentResponse[] = [];
+  for (const row of rows) {
+    const agent = row.agent_environment_profile_agents;
+    if (agent) {
+      agents.push(toResponse(agent));
+    }
+  }
+  return agents;
+}
+
+/**
+ * The effective default profile's agents for a context, in one query.
+ *
+ * Personal context reads the user's default; organization context reads the
+ * organization default, or — when `personalUserId` is supplied — whichever of
+ * the organization and that user's personal defaults takes precedence (personal
+ * first). An owner with no default profile yields an empty list.
+ */
+export async function getEffectiveDefaultProfileAgents(
+  db: WorkerDb,
+  owner: ProfileOwner,
+  options: { personalUserId?: string } = {}
+): Promise<ProfileAgentResponse[]> {
+  const personalUserId = owner.type === 'organization' ? options.personalUserId : undefined;
+  const ownership =
+    personalUserId !== undefined
+      ? sql`(${agent_environment_profiles.owned_by_organization_id} = ${owner.id} OR ${agent_environment_profiles.owned_by_user_id} = ${personalUserId})`
+      : buildOwnershipCondition(owner);
+
+  const defaultProfile = db
+    .select({ id: agent_environment_profiles.id })
+    .from(agent_environment_profiles)
+    .where(and(eq(agent_environment_profiles.is_default, true), ownership))
+    .orderBy(
+      sql`case when ${agent_environment_profiles.owned_by_user_id} = ${personalUserId ?? owner.id} then 0 else 1 end`
+    )
+    .limit(1);
+
+  const rows = await db
+    .select()
+    .from(agent_environment_profiles)
+    .leftJoin(agent_environment_profile_agents, profileAgentsJoinCondition)
+    .where(inArray(agent_environment_profiles.id, defaultProfile))
+    .orderBy(agent_environment_profile_agents.slug);
 
   const agents: ProfileAgentResponse[] = [];
   for (const row of rows) {

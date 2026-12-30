@@ -248,6 +248,7 @@ export {
   agentUpdateInputSchema,
   listAgentsForProfile,
   getProfileAgents,
+  getEffectiveDefaultProfileAgents,
   createAgent,
   updateAgent,
   deleteAgent,

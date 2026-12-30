@@ -1,5 +1,3 @@
-import { useQuery } from '@tanstack/react-query';
-
 import {
   customModeOptionsFromProfileAgents,
   dedupeCustomModeOptions,
@@ -7,7 +5,6 @@ import {
   visibleProfileAgents,
 } from '@/components/agents/mode-normalize';
 import { useAgentProfileAgents } from '@/lib/hooks/use-agent-profiles';
-import { useTRPC } from '@/lib/trpc';
 
 export type EffectiveProfileCustomModes = {
   customOptions: ModeOption[];
@@ -18,13 +15,14 @@ export type EffectiveProfileCustomModes = {
 
 /**
  * Read a profile's visible custom agents for the new-session mode picker and
- * model lock. With no `profileId`, that is the effective default profile:
- * personal context uses the first `list` row with `isDefault`; org context uses
- * `listCombined.effectiveDefaultId`. An explicit `profileId` (the session's own
- * recorded or bound profile) wins, so an in-session role picker offers that
- * profile's agents rather than the context default's and reads them immediately
- * without the context lookup. A failed or missing profile degrades to empty
- * custom options (built-ins only), matching web.
+ * model lock. With no `profileId`, the server resolves the effective default
+ * profile and returns its agents in one query: personal context uses the
+ * user's default; org context prefers the personal default (unless the
+ * credential is organization-delegated) over the org default. An explicit
+ * `profileId` (the session's own recorded or bound profile) wins, so an
+ * in-session role picker offers that profile's agents rather than the context
+ * default's. A failed or missing profile degrades to empty custom options
+ * (built-ins only), matching web.
  */
 export function useEffectiveProfileCustomModes(
   organizationId?: string,
@@ -36,42 +34,21 @@ export function useEffectiveProfileCustomModes(
    */
   options: { enabled?: boolean } = {}
 ): EffectiveProfileCustomModes {
-  const trpc = useTRPC();
   const enabled = options.enabled ?? true;
 
-  // An explicit `profileId` already names the profile, so neither list read is
-  // needed: the agents procedure verifies ownership and, in an organization
-  // context, may also resolve the caller's personal profile in one request.
-  const list = useQuery(
-    trpc.agentProfiles.list.queryOptions({}, { enabled: enabled && !organizationId && !profileId })
-  );
-  const listCombined = useQuery(
-    trpc.agentProfiles.listCombined.queryOptions(
-      { organizationId: organizationId ?? '' },
-      { enabled: enabled && Boolean(organizationId) && !profileId }
-    )
-  );
-
-  const effectiveId = organizationId
-    ? (listCombined.data?.effectiveDefaultId ?? null)
-    : (list.data?.find(profile => profile.isDefault)?.id ?? null);
-  const targetProfileId = profileId ?? effectiveId;
-
-  const agentsQuery = useAgentProfileAgents(targetProfileId ?? '', organizationId, {
-    enabled: enabled && Boolean(targetProfileId),
+  // The agents read resolves the effective default profile server-side when
+  // `profileId` is omitted, so there is no profile-list round trip to wait on.
+  const agentsQuery = useAgentProfileAgents(profileId ?? undefined, organizationId, {
+    enabled,
     includePersonal: Boolean(organizationId),
   });
 
-  // A held caller sees no profile agents until its scope resolves, matching the
-  // context read it also holds.
+  // A held caller sees no profile agents until its scope resolves.
   const profileAgents = enabled ? visibleProfileAgents(agentsQuery.data ?? []) : [];
   const customOptions = dedupeCustomModeOptions(customModeOptionsFromProfileAgents(profileAgents));
-  // True once the selected profile's agent list is known. An explicit
-  // `profileId` needs no context lookup; otherwise the context lookup answers
-  // first. A failed read is not settled.
-  const contextResolved =
-    enabled && (Boolean(profileId) || (organizationId ? listCombined.isSuccess : list.isSuccess));
-  const settled = contextResolved && (!targetProfileId || agentsQuery.isSuccess);
+  // True once the targeted (or effective default) profile's agent list is
+  // known. A failed read is not settled.
+  const settled = enabled && agentsQuery.isSuccess;
 
   return {
     customOptions,

@@ -40,6 +40,10 @@ jobs:
           BLACKSMITH_VM_ID: ''
         with:
           ref: refs/heads/main
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: |
+            services/cloud-agent-next/scripts
           # Nothing here pushes, and the repository is public.
           persist-credentials: false
       - name: Verify trusted successful CI run

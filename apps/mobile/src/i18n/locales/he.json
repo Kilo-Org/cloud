@@ -4044,12 +4044,45 @@
       "paidSeat_one": "רישיונות בתשלום: {{displayCount}}",
       "paidSeat": "{{displayCount}} רישיונות משתמש בתשלום",
       "paidSeat_other": "{{displayCount}} רישיונות משתמש בתשלום",
-      "paymentNeedsAttention": "התשלום דורש טיפול",
+      "paymentNeedsAttention": "התשלום דורש תשומת לב",
       "paymentPending": "ממתין לתשלום",
       "processingBlocked": "העיבוד נחסם",
       "processingNeedsReview": "העיבוד דורש בדיקה",
       "retryHint": "מנסה שוב לטעון את מצב Kilo Pass.",
-      "paidSeat_two": "רישיונות בתשלום: {{displayCount}}"
+      "paidSeat_two": "רישיונות בתשלום: {{displayCount}}",
+      "billedAnnually": "חיוב שנתי",
+      "billingCycle": "מחזור חיוב",
+      "condition": {
+        "blocked": {
+          "title": "עיבוד ה-Pass חסום",
+          "description": "יש לבדוק את הקצאות המסלול הבא לפני שתקופת הקרדיט הבאה תתחיל."
+        },
+        "failed": {
+          "title": "עיבוד הקרדיטים מתעכב",
+          "description": "Kilo מנסה שוב אוטומטית. אין צורך בפעולה כרגע."
+        },
+        "manual": {
+          "title": "עיבוד ה-Pass דורש תשומת לב",
+          "description": "Kilo בודק את תקופת הקרדיט הבאה. הקרדיטים הנוכחיים אינם מושפעים."
+        },
+        "overallocated": {
+          "title": "הקצאות ה-Pass חורגות מכמות ה-Pass הזמינה",
+          "description": "יש לעדכן את הקצאות המסלול הבא לפני שתקופת הקרדיט הבאה תתחיל."
+        },
+        "paymentReview": {
+          "title": "התשלום דורש תשומת לב",
+          "description": "יש להשלים את שלב התשלום כדי להפעיל את Kilo Pass לארגונים."
+        }
+      },
+      "coveredThrough": "מכוסה עד",
+      "creditsPerPassLabel": "קרדיטים לכל Pass",
+      "ends": "מסתיים",
+      "price": "מחיר",
+      "waitingForPayment": "ממתין לתשלום",
+      "creditsPerPass": "{{amount}} בחודש",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} בונוס",
+      "priceMonthly": "{{price}} לחודש",
+      "priceYearly": "{{price}} שווה ערך חודשי"
     },
     "memberChildOrgs": {
       "description": "הקצה את חבר האב הזה לצוותי בת.",

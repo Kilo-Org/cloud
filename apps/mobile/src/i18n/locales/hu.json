@@ -3982,11 +3982,44 @@
       "paidSeat_one": "{{displayCount}} fizetett férőhely",
       "paidSeat": "{{displayCount}} fizetett férőhely",
       "paidSeat_other": "{{displayCount}} fizetett férőhely",
-      "paymentNeedsAttention": "A fizetés intézkedést igényel",
+      "paymentNeedsAttention": "A fizetés figyelmet igényel",
       "paymentPending": "A fizetés függőben",
       "processingBlocked": "A feldolgozás blokkolva",
       "processingNeedsReview": "A feldolgozás felülvizsgálatot igényel",
-      "retryHint": "Újra megpróbálja betölteni a Kilo Pass állapotát."
+      "retryHint": "Újra megpróbálja betölteni a Kilo Pass állapotát.",
+      "billedAnnually": "évente számlázva",
+      "billingCycle": "Számlázási ciklus",
+      "condition": {
+        "blocked": {
+          "title": "A bérletfeldolgozás le van tiltva",
+          "description": "A következő kreditidőszak elkezdése előtt tekintse át a következő bérlet-hozzárendeléseket."
+        },
+        "failed": {
+          "title": "A kreditfeldolgozás késik",
+          "description": "A Kilo automatikusan újrapróbálja. Most nincs teendő."
+        },
+        "manual": {
+          "title": "A bérletfeldolgozás figyelmet igényel",
+          "description": "A Kilo felülvizsgálja a következő kreditidőszakot. A jelenlegi krediteket ez nem érinti."
+        },
+        "overallocated": {
+          "title": "A bérlet-hozzárendelések meghaladják az elérhető bérleteket",
+          "description": "A következő kreditidőszak elkezdése előtt frissítse a következő bérlet-hozzárendeléseket."
+        },
+        "paymentReview": {
+          "title": "A fizetés figyelmet igényel",
+          "description": "A szervezeteknek szóló Kilo Pass aktiválásához fejezze be a fizetési lépést."
+        }
+      },
+      "coveredThrough": "Fedezve eddig",
+      "creditsPerPassLabel": "Kreditek bérletenként",
+      "ends": "Vége",
+      "price": "Ár",
+      "waitingForPayment": "Fizetésre vár",
+      "creditsPerPass": "{{amount}} havonta",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} bónusz",
+      "priceMonthly": "{{price}} havonta",
+      "priceYearly": "{{price}} havi egyenérték"
     },
     "memberChildOrgs": {
       "description": "Rendelje hozzá ezt a szülőtagot alcsapatokhoz.",

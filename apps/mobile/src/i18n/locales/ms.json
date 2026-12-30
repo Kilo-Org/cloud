@@ -3923,7 +3923,40 @@
       "processingBlocked": "Pemprosesan disekat",
       "processingNeedsReview": "Pemprosesan memerlukan semakan",
       "retryHint": "Mencuba untuk memuatkan semula status Kilo Pass.",
-      "paidSeat_one": "{{displayCount}} slot pengguna berbayar"
+      "paidSeat_one": "{{displayCount}} slot pengguna berbayar",
+      "billedAnnually": "dibilkan setiap tahun",
+      "billingCycle": "Kitaran pengebilan",
+      "condition": {
+        "blocked": {
+          "title": "Pemprosesan pas disekat",
+          "description": "Semak tugasan pas seterusnya sebelum tempoh kredit seterusnya boleh bermula."
+        },
+        "failed": {
+          "title": "Pemprosesan Kredit ditangguhkan",
+          "description": "Kilo sedang mencuba semula secara automatik. Tiada tindakan diperlukan sekarang."
+        },
+        "manual": {
+          "title": "Pemprosesan pas memerlukan perhatian",
+          "description": "Kilo sedang menyemak tempoh kredit seterusnya. Kredit semasa tidak terjejas."
+        },
+        "overallocated": {
+          "title": "Tugasan pas melebihi pas yang tersedia",
+          "description": "Kemas kini tugasan pas seterusnya sebelum tempoh kredit seterusnya boleh bermula."
+        },
+        "paymentReview": {
+          "title": "Pembayaran memerlukan perhatian",
+          "description": "Lengkapkan langkah pembayaran untuk mengaktifkan Kilo Pass untuk Organisasi."
+        }
+      },
+      "coveredThrough": "Dilindungi hingga",
+      "creditsPerPassLabel": "Kredit setiap pas",
+      "ends": "Tamat",
+      "price": "Harga",
+      "waitingForPayment": "Menunggu pembayaran",
+      "creditsPerPass": "{{amount}} sebulan",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} kredit bonus",
+      "priceMonthly": "{{price}} setiap bulan",
+      "priceYearly": "{{price}} setara bulanan"
     },
     "memberChildOrgs": {
       "description": "Tetapkan ahli induk ini kepada pasukan anak.",

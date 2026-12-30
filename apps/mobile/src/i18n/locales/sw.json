@@ -3982,11 +3982,44 @@
       "paidSeat_one": "Nafasi {{displayCount}} iliyolipwa",
       "paidSeat": "Nafasi {{displayCount}} zilizolipiwa",
       "paidSeat_other": "Nafasi {{displayCount}} zilizolipiwa",
-      "paymentNeedsAttention": "Malipo yanahitaji kushughulikiwa",
+      "paymentNeedsAttention": "Malipo yanahitaji uangalizi",
       "paymentPending": "Malipo yanasubiri",
       "processingBlocked": "Uchakataji umezuiliwa",
       "processingNeedsReview": "Uchakataji unahitaji ukaguzi",
-      "retryHint": "Hujaribu tena kupakia hali ya Kilo Pass."
+      "retryHint": "Hujaribu tena kupakia hali ya Kilo Pass.",
+      "billedAnnually": "hulipiwa kila mwaka",
+      "billingCycle": "Mzunguko wa malipo",
+      "condition": {
+        "blocked": {
+          "title": "Uchakataji wa pasi umezuiwa",
+          "description": "Kagua mgawo wa pasi inayofuata kabla ya kipindi kifuatacho cha salio kuanza."
+        },
+        "failed": {
+          "title": "Uchakataji wa Salio umechelewa",
+          "description": "Kilo inajaribu tena kiotomatiki. Hakuna hatua inayohitajika sasa hivi."
+        },
+        "manual": {
+          "title": "Uchakataji wa pasi unahitaji uangalizi",
+          "description": "Kilo inakagua kipindi kifuatacho cha salio. Salio la sasa haliathiriwi."
+        },
+        "overallocated": {
+          "title": "Mgao wa pasi unazidi pasi zilizopo",
+          "description": "Sasisha mgawo wa pasi inayofuata kabla ya kipindi kifuatacho cha salio kuanza."
+        },
+        "paymentReview": {
+          "title": "Malipo yanahitaji uangalizi",
+          "description": "Kamilisha hatua ya malipo ili kuamilisha Kilo Pass kwa Mashirika."
+        }
+      },
+      "coveredThrough": "Imefunikwa hadi",
+      "creditsPerPassLabel": "Salio kwa kila pasi",
+      "ends": "Inaisha",
+      "price": "Bei",
+      "waitingForPayment": "Inasubiri malipo",
+      "creditsPerPass": "{{amount}} kwa mwezi",
+      "creditsPerPassWithBonus": "{{base}} + bonasi ya {{bonus}}",
+      "priceMonthly": "{{price}} kwa mwezi",
+      "priceYearly": "{{price}} sawa na kiwango cha mwezi"
     },
     "memberChildOrgs": {
       "description": "Weka mwanachama huyu mzazi kwenye timu ndogo.",

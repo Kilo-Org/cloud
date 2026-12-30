@@ -3982,11 +3982,44 @@
       "paidSeat_one": "{{displayCount}} ödənişli yer",
       "paidSeat": "{{displayCount}} ödənişli yer",
       "paidSeat_other": "{{displayCount}} ödənişli yer",
-      "paymentNeedsAttention": "Ödənişi yoxlamaq lazımdır",
+      "paymentNeedsAttention": "Ödəniş diqqət tələb edir",
       "paymentPending": "Ödəniş gözlənilir",
       "processingBlocked": "Emal bloklanıb",
       "processingNeedsReview": "Emalı yoxlamaq lazımdır",
-      "retryHint": "Kilo Pass statusunun yüklənməsinə yenidən cəhd edir."
+      "retryHint": "Kilo Pass statusunun yüklənməsinə yenidən cəhd edir.",
+      "billedAnnually": "illik hesablanır",
+      "billingCycle": "Hesablaşma dövrü",
+      "condition": {
+        "blocked": {
+          "title": "Pass emalı bloklanıb",
+          "description": "Növbəti pass təyinatlarını növbəti kredit dövrü başlaya bilməzdən əvvəl yoxlayın."
+        },
+        "failed": {
+          "title": "Kredit emalı gecikib",
+          "description": "Kilo avtomatik olaraq yenidən cəhd edir. Hazırda heç bir əməliyyat tələb olunmur."
+        },
+        "manual": {
+          "title": "Pass emalı diqqət tələb edir",
+          "description": "Kilo növbəti kredit dövrünü nəzərdən keçirir. Cari kreditlərə təsir göstərilmir."
+        },
+        "overallocated": {
+          "title": "Pass təyinatları mövcud Pass sayını aşır",
+          "description": "Növbəti pass təyinatlarını növbəti kredit dövrü başlaya bilməzdən əvvəl yeniləyin."
+        },
+        "paymentReview": {
+          "title": "Ödəniş diqqət tələb edir",
+          "description": "Təşkilatlar üçün Kilo Pass-ı aktivləşdirmək üçün ödəniş addımını tamamlayın."
+        }
+      },
+      "coveredThrough": "Bu tarixə qədər əhatə olunur",
+      "creditsPerPassLabel": "Pass başına Kreditlər",
+      "ends": "Bitmə tarixi",
+      "price": "Qiymət",
+      "waitingForPayment": "Ödəniş gözlənilir",
+      "creditsPerPass": "{{amount}} aylıq",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} əlavə bonus",
+      "priceMonthly": "{{price}} / ay",
+      "priceYearly": "{{price}} aylıq ekvivalent"
     },
     "memberChildOrgs": {
       "description": "Bu valideyn üzvü alt komandalara təyin edin.",

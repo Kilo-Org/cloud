@@ -3982,11 +3982,44 @@
       "paidSeat_one": "{{displayCount}} შეძენილი ადგილი",
       "paidSeat": "{{displayCount}} ფასიანი ადგილი",
       "paidSeat_other": "{{displayCount}} ფასიანი ადგილი",
-      "paymentNeedsAttention": "გადახდა ყურადღებას საჭიროებს",
+      "paymentNeedsAttention": "გადახდას ყურადღება სჭირდება",
       "paymentPending": "გადახდის მოლოდინში",
       "processingBlocked": "დამუშავება დაბლოკილია",
       "processingNeedsReview": "დამუშავება შემოწმებას საჭიროებს",
-      "retryHint": "ხელახლა ცდილობს Kilo Pass-ის სტატუსის ჩატვირთვას."
+      "retryHint": "ხელახლა ცდილობს Kilo Pass-ის სტატუსის ჩატვირთვას.",
+      "billedAnnually": "წლიური გადახდით",
+      "billingCycle": "გადახდის ციკლი",
+      "condition": {
+        "blocked": {
+          "title": "პასის დამუშავება დაბლოკილია",
+          "description": "გადახედეთ შემდეგი პასის მინიჭებებს, სანამ შემდეგი კრედიტების პერიოდი დაიწყება."
+        },
+        "failed": {
+          "title": "კრედიტების დამუშავება შეფერხებულია",
+          "description": "Kilo ავტომატურად ცდის ხელახლა. ახლა მოქმედება არ არის საჭირო."
+        },
+        "manual": {
+          "title": "პასის დამუშავებას ყურადღება სჭირდება",
+          "description": "Kilo ამოწმებს შემდეგ კრედიტების პერიოდს. მიმდინარე კრედიტები უცვლელია."
+        },
+        "overallocated": {
+          "title": "პასების მინიჭებები აღემატება ხელმისაწვდომ პასებს",
+          "description": "განაახლეთ შემდეგი პასის მინიჭებები, სანამ შემდეგი კრედიტების პერიოდი დაიწყება."
+        },
+        "paymentReview": {
+          "title": "გადახდა ყურადღებას საჭიროებს",
+          "description": "დაასრულეთ გადახდის ნაბიჯი, რომ გააქტიურდეს Kilo Pass ორგანიზაციებისთვის."
+        }
+      },
+      "coveredThrough": "დაფარვა გრძელდება",
+      "creditsPerPassLabel": "კრედიტები პასზე",
+      "ends": "მთავრდება",
+      "price": "ფასი",
+      "waitingForPayment": "გადახდას ველოდებით",
+      "creditsPerPass": "{{amount}} თვეში",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} ბონუსი",
+      "priceMonthly": "{{price}} თვეში",
+      "priceYearly": "{{price}} თვიური ეკვივალენტი"
     },
     "memberChildOrgs": {
       "description": "მიაკუთვნეთ ეს მშობელი წევრი შვილობილ გუნდებს.",

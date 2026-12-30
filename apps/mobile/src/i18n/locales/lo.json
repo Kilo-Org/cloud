@@ -3921,12 +3921,45 @@
       "overallocated": "ຈຳນວນຜູ້ທີ່ໄດ້ຮັບສິດ Kilo Pass ເກີນຈຳນວນສິດຜູ້ໃຊ້ທີ່ຊຳລະແລ້ວ",
       "paidSeat": "ສິດໃຊ້ງານແບບຊຳລະເງິນ {{displayCount}} ສິດ",
       "paidSeat_other": "ສິດໃຊ້ງານແບບຊຳລະເງິນ {{displayCount}} ສິດ",
-      "paymentNeedsAttention": "ຕ້ອງກວດສອບການຊຳລະເງິນ",
+      "paymentNeedsAttention": "ການຊຳລະເງິນຕ້ອງການໃຫ້ກວດສອບ",
       "paymentPending": "ລໍຖ້າການຊຳລະເງິນ",
       "processingBlocked": "ບໍ່ສາມາດປະມວນຜົນຕໍ່ໄດ້",
       "processingNeedsReview": "ຕ້ອງກວດສອບການປະມວນຜົນ",
       "retryHint": "ລອງໂຫຼດສະຖານະ Kilo Pass ອີກຄັ້ງ.",
-      "paidSeat_one": "ສິດຜູ້ໃຊ້ທີ່ຊຳລະແລ້ວ {{displayCount}} ສິດ"
+      "paidSeat_one": "ສິດຜູ້ໃຊ້ທີ່ຊຳລະແລ້ວ {{displayCount}} ສິດ",
+      "billedAnnually": "ເກັບເງິນລາຍປີ",
+      "billingCycle": "ຮອບວຽນການຮຽກເກັບເງິນ",
+      "condition": {
+        "blocked": {
+          "title": "ການປະມວນຜົນບັດຖືກບລັອກ",
+          "description": "ກວດສອບການມອບໝາຍຮອບຕໍ່ໄປ ກ່ອນທີ່ຮອບເຄຣດິດຕໍ່ໄປຈະເລີ່ມຕົ້ນ."
+        },
+        "failed": {
+          "title": "ການປະມວນຜົນເຄຣດິດຖືກເລື່ອນເວລາ",
+          "description": "Kilo ກຳລັງລອງໃໝ່ໂດຍອັດຕະໂນມັດ. ບໍ່ຈຳເປັນຕ້ອງດຳເນີນການໃດໆໃນຕອນນີ້."
+        },
+        "manual": {
+          "title": "ການປະມວນຜົນບັດຕ້ອງການໃຫ້ກວດສອບ",
+          "description": "Kilo ກຳລັງກວດສອບຮອບເຄຣດິດຕໍ່ໄປ. ເຄຣດິດປັດຈຸບັນບໍ່ໄດ້ຮັບຜົນກະທົບ."
+        },
+        "overallocated": {
+          "title": "ການມອບໝາຍບັດຫຼາຍກວ່າບັດທີ່ມີຢູ່",
+          "description": "ອັບເດດການມອບໝາຍຮອບຕໍ່ໄປ ກ່ອນທີ່ຮອບເຄຣດິດຕໍ່ໄປຈະເລີ່ມຕົ້ນ."
+        },
+        "paymentReview": {
+          "title": "ການຊຳລະເງິນຕ້ອງການໃຫ້ກວດສອບ",
+          "description": "ດຳເນີນຂັ້ນຕອນການຊຳລະເງິນໃຫ້ສຳເລັດ ເພື່ອເປີດໃຊ້ Kilo Pass ສຳລັບອົງກອນ."
+        }
+      },
+      "coveredThrough": "ໃຊ້ໄດ້ຮອດ",
+      "creditsPerPassLabel": "ເຄຣດິດຕໍ່ບັດ",
+      "ends": "ສິ້ນສຸດ",
+      "price": "ລາຄາ",
+      "waitingForPayment": "ລໍຖ້າການຊຳລະເງິນ",
+      "creditsPerPass": "{{amount}} ຕໍ່ເດືອນ",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} ໂບນັດ",
+      "priceMonthly": "{{price}} ຕໍ່ເດືອນ",
+      "priceYearly": "{{price}} ທຽບເທົ່າຕໍ່ເດືອນ"
     },
     "memberChildOrgs": {
       "description": "ກຳນົດສະມາຊິກຫຼັກນີ້ໃຫ້ກັບທີມລູກ.",

@@ -3982,11 +3982,44 @@
       "paidSeat_one": "bakka miseensaa kaffalame {{displayCount}}",
       "paidSeat": "Bakkeewwan fayyadamtootaa {{displayCount}} kaffaltiin kaffalameef",
       "paidSeat_other": "Bakkeewwan fayyadamtootaa {{displayCount}} kaffaltiin kaffalameef",
-      "paymentNeedsAttention": "Kaffaltiin xiyyeeffannaa barbaada",
+      "paymentNeedsAttention": "Kaffaltiin xiyyeeffannoo barbaachisa",
       "paymentPending": "Kaffaltiin eegumsarra jira",
       "processingBlocked": "Adeemsi uggurameera",
       "processingNeedsReview": "Adeemsi sakatta'uu barbaada",
-      "retryHint": "Haala Kilo Pass fe'uuf deebi'ee yaala."
+      "retryHint": "Haala Kilo Pass fe'uuf deebi'ee yaala.",
+      "billedAnnually": "waggaatti kaffalama",
+      "billingCycle": "Marsaa kaffaltii",
+      "condition": {
+        "blocked": {
+          "title": "Adeemsi paasii dhorkameera",
+          "description": "Yeroon kiriiditii itti aanu jalqabuu danda'u dura ramaddiiwwan Paasii itti aanu ilaali."
+        },
+        "failed": {
+          "title": "Adeemsi Kiriiditii tureera",
+          "description": "Kilo ofumaan irra deebi'ee yaalaa jira. Amma tarkaanfii hin barbaachisu."
+        },
+        "manual": {
+          "title": "Adeemsi paasii xiyyeeffannoo barbaachisa",
+          "description": "Kilon yeroo kiriiditii itti aanu ilaalaa jira. Kiriiditiin ammaa hin tuqamne."
+        },
+        "overallocated": {
+          "title": "Ramaddiiwwan paasii paasiiwwan argaman caalaa baay'atu",
+          "description": "Yeroon kiriiditii itti aanu jalqabuu danda'u dura ramaddiiwwan Paasii itti aanu haaromsi."
+        },
+        "paymentReview": {
+          "title": "Kaffaltiin xiyyeeffannoo barbaachisa",
+          "description": "Kilo Paasii Dhaabbataaf hojjechiisuuf tarkaanfii kaffaltii xumuri."
+        }
+      },
+      "coveredThrough": "Hammatame hanga",
+      "creditsPerPassLabel": "Kiriiditii paasii tokkoof",
+      "ends": "Xumurama",
+      "price": "Gatii",
+      "waitingForPayment": "Kaffaltii eegaa jira",
+      "creditsPerPass": "{{amount}} ji'aatti",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} dabalataa",
+      "priceMonthly": "{{price}} ji'aatti",
+      "priceYearly": "{{price}} ji'aatti qixxee"
     },
     "memberChildOrgs": {
       "description": "Miseensa maatii kana gara gareewwan ijoollee ramadi.",

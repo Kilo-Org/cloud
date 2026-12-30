@@ -3986,7 +3986,40 @@
       "paymentPending": "Ana jiran biyan kuɗi",
       "processingBlocked": "An toshe sarrafawa",
       "processingNeedsReview": "Ana buƙatar duba yadda ake sarrafawa",
-      "retryHint": "Yana sake gwada loda halin Kilo Pass."
+      "retryHint": "Yana sake gwada loda halin Kilo Pass.",
+      "billedAnnually": "ana biyan kuɗi a shekara",
+      "billingCycle": "Zagayen biyan kuɗi",
+      "condition": {
+        "blocked": {
+          "title": "An toshe sarrafa fas",
+          "description": "Duba ayyukan fas na gaba kafin lokacin kiredit na gaba ya fara."
+        },
+        "failed": {
+          "title": "An jinkirta sarrafa kiredit",
+          "description": "Kilo na sake gwadawa ta atomatik. Ba a buƙatar wani aiki a yanzu."
+        },
+        "manual": {
+          "title": "Sarrafa fas yana buƙatar kulawa",
+          "description": "Kilo yana duba lokacin kiredit na gaba. Kiredit ɗin yanzu ba a shafa su ba."
+        },
+        "overallocated": {
+          "title": "Rabawar fas ta zarce fas ɗin da ake da su",
+          "description": "Sabunta ayyukan fas na gaba kafin lokacin kiredit na gaba ya fara."
+        },
+        "paymentReview": {
+          "title": "Biyan kuɗi yana buƙatar kulawa",
+          "description": "Kammala matakin biyan kuɗi don kunna Kilo Pass don Ƙungiyoyi."
+        }
+      },
+      "coveredThrough": "An rufe har zuwa",
+      "creditsPerPassLabel": "Kiredit kowane fas",
+      "ends": "Yana ƙarewa",
+      "price": "Farashi",
+      "waitingForPayment": "Ana jiran biyan kuɗi",
+      "creditsPerPass": "{{amount}} a kowane wata",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} kyauta",
+      "priceMonthly": "{{price}} kowane wata",
+      "priceYearly": "{{price}} daidai da na wata"
     },
     "memberChildOrgs": {
       "description": "Sanya wannan memban iyaye ga tawagogin yara.",

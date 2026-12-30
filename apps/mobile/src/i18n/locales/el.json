@@ -3982,11 +3982,44 @@
       "paidSeat_one": "{{displayCount}} πληρωμένη θέση",
       "paidSeat": "{{displayCount}} πληρωμένες θέσεις",
       "paidSeat_other": "{{displayCount}} πληρωμένες θέσεις",
-      "paymentNeedsAttention": "Η πληρωμή χρειάζεται έλεγχο",
+      "paymentNeedsAttention": "Η πληρωμή απαιτεί προσοχή",
       "paymentPending": "Η πληρωμή εκκρεμεί",
       "processingBlocked": "Η επεξεργασία έχει μπλοκαριστεί",
       "processingNeedsReview": "Η επεξεργασία χρειάζεται έλεγχο",
-      "retryHint": "Προσπαθεί ξανά να φορτώσει την κατάσταση του Kilo Pass."
+      "retryHint": "Προσπαθεί ξανά να φορτώσει την κατάσταση του Kilo Pass.",
+      "billedAnnually": "χρέωση ετησίως",
+      "billingCycle": "Κύκλος χρέωσης",
+      "condition": {
+        "blocked": {
+          "title": "Η επεξεργασία Pass είναι αποκλεισμένη",
+          "description": "Ελέγξτε τις αναθέσεις του επόμενου Kilo Pass πριν ξεκινήσει η επόμενη περίοδος πιστώσεων."
+        },
+        "failed": {
+          "title": "Η επεξεργασία πιστώσεων καθυστερεί",
+          "description": "Το Kilo δοκιμάζει ξανά αυτόματα. Δεν απαιτείται καμία ενέργεια αυτή τη στιγμή."
+        },
+        "manual": {
+          "title": "Η επεξεργασία Pass χρειάζεται προσοχή",
+          "description": "Το Kilo εξετάζει την επόμενη περίοδο πιστώσεων. Οι τρέχουσες πιστώσεις δεν επηρεάζονται."
+        },
+        "overallocated": {
+          "title": "Οι αναθέσεις Pass υπερβαίνουν τα διαθέσιμα Pass",
+          "description": "Ενημερώστε τις αναθέσεις του επόμενου Kilo Pass πριν ξεκινήσει η επόμενη περίοδος πιστώσεων."
+        },
+        "paymentReview": {
+          "title": "Η πληρωμή χρειάζεται προσοχή",
+          "description": "Ολοκληρώστε το βήμα πληρωμής για να ενεργοποιήσετε το Kilo Pass για Οργανισμούς."
+        }
+      },
+      "coveredThrough": "Καλύπτεται έως",
+      "creditsPerPassLabel": "Πιστώσεις ανά Pass",
+      "ends": "Λήγει",
+      "price": "Τιμή",
+      "waitingForPayment": "Αναμονή πληρωμής",
+      "creditsPerPass": "{{amount}} μηνιαίως",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} μπόνους",
+      "priceMonthly": "{{price}} ανά μήνα",
+      "priceYearly": "{{price}} μηνιαίο ισοδύναμο"
     },
     "memberChildOrgs": {
       "description": "Αναθέστε αυτό το γονικό μέλος σε θυγατρικές ομάδες.",

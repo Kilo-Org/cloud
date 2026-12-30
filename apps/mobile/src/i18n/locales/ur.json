@@ -3986,7 +3986,40 @@
       "paymentPending": "ادائیگی زیر التواء",
       "processingBlocked": "پروسیسنگ مسدود",
       "processingNeedsReview": "پروسیسنگ کا جائزہ درکار ہے",
-      "retryHint": "Kilo Pass کی حالت دوبارہ لوڈ کرنے کی کوشش کرتا ہے۔"
+      "retryHint": "Kilo Pass کی حالت دوبارہ لوڈ کرنے کی کوشش کرتا ہے۔",
+      "billedAnnually": "سالانہ بل کیا جاتا ہے",
+      "billingCycle": "بلنگ سائیکل",
+      "condition": {
+        "blocked": {
+          "title": "پاس پروسیسنگ مسدود ہے",
+          "description": "اگلی کریڈٹ مدت شروع ہونے سے پہلے اگلے پاس کی اسائنمنٹس کا جائزہ لیں۔"
+        },
+        "failed": {
+          "title": "کریڈٹ پروسیسنگ میں تاخیر ہے",
+          "description": "Kilo خودکار طور پر دوبارہ کوشش کر رہا ہے۔ اس وقت کسی کارروائی کی ضرورت نہیں۔"
+        },
+        "manual": {
+          "title": "پاس پروسیسنگ پر توجہ درکار ہے",
+          "description": "Kilo اگلی کریڈٹ مدت کا جائزہ لے رہا ہے۔ موجودہ کریڈٹس متاثر نہیں ہوتے۔"
+        },
+        "overallocated": {
+          "title": "پاس اسائنمنٹس دستیاب پاسز سے زیادہ ہیں",
+          "description": "اگلی کریڈٹ مدت شروع ہونے سے پہلے اگلے پاس کی اسائنمنٹس اپ ڈیٹ کریں۔"
+        },
+        "paymentReview": {
+          "title": "ادائیگی پر توجہ درکار ہے",
+          "description": "Kilo Pass for Organizations کو فعال کرنے کے لیے ادائیگی کا مرحلہ مکمل کریں۔"
+        }
+      },
+      "coveredThrough": "تک کوریج",
+      "creditsPerPassLabel": "فی پاس کریڈٹس",
+      "ends": "ختم ہوتا ہے",
+      "price": "قیمت",
+      "waitingForPayment": "ادائیگی کا انتظار",
+      "creditsPerPass": "{{amount}} ماہانہ",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} بونس",
+      "priceMonthly": "{{price}} فی ماہ",
+      "priceYearly": "{{price}} ماہانہ مساوی"
     },
     "memberChildOrgs": {
       "description": "اس پیرنٹ رکن کو ذیلی ٹیموں میں تفویض کریں۔",

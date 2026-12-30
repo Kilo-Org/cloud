@@ -3982,11 +3982,44 @@
       "paidSeat_one": "{{displayCount}} खरिद गरिएको सिट",
       "paidSeat": "{{displayCount}} भुक्तानी गरिएका सिट",
       "paidSeat_other": "{{displayCount}} भुक्तानी गरिएका सिट",
-      "paymentNeedsAttention": "भुक्तानीमा ध्यान दिन आवश्यक",
+      "paymentNeedsAttention": "भुक्तानीमा ध्यान दिनुपर्छ",
       "paymentPending": "भुक्तानी पर्खाइमा",
       "processingBlocked": "प्रशोधन रोकिएको",
       "processingNeedsReview": "प्रशोधनको समीक्षा आवश्यक",
-      "retryHint": "Kilo Pass को स्थिति लोड गर्न पुनः प्रयास गर्छ।"
+      "retryHint": "Kilo Pass को स्थिति लोड गर्न पुनः प्रयास गर्छ।",
+      "billedAnnually": "वार्षिक रूपमा बिल गरिन्छ",
+      "billingCycle": "बिलिङ चक्र",
+      "condition": {
+        "blocked": {
+          "title": "पास प्रशोधन रोकिएको छ",
+          "description": "अर्को क्रेडिट अवधि सुरु हुनुअघि अर्को पास असाइनमेन्टहरूको समीक्षा गर्नुहोस्।"
+        },
+        "failed": {
+          "title": "क्रेडिट प्रशोधनमा ढिलाइ भएको छ",
+          "description": "Kilo स्वतः पुनः प्रयास गर्दै छ। अहिले कुनै कार्य आवश्यक छैन।"
+        },
+        "manual": {
+          "title": "पास प्रशोधनमा ध्यान आवश्यक छ",
+          "description": "Kilo ले अर्को क्रेडिट अवधिको समीक्षा गर्दै छ। हालका क्रेडिटहरू अप्रभावित छन्।"
+        },
+        "overallocated": {
+          "title": "पास असाइनमेन्टहरू उपलब्ध पासहरूभन्दा बढी छन्",
+          "description": "अर्को क्रेडिट अवधि सुरु हुनुअघि अर्को पास असाइनमेन्टहरू अद्यावधिक गर्नुहोस्।"
+        },
+        "paymentReview": {
+          "title": "भुक्तानीमा ध्यान आवश्यक छ",
+          "description": "संस्थाहरूका लागि Kilo Pass सक्रिय गर्न भुक्तानी चरण पूरा गर्नुहोस्।"
+        }
+      },
+      "coveredThrough": "सम्म कभर गरिएको",
+      "creditsPerPassLabel": "प्रति पास क्रेडिटहरू",
+      "ends": "समाप्त हुन्छ",
+      "price": "मूल्य",
+      "waitingForPayment": "भुक्तानीको प्रतीक्षामा",
+      "creditsPerPass": "मासिक {{amount}}",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} बोनस",
+      "priceMonthly": "{{price}} प्रति महिना",
+      "priceYearly": "{{price}} मासिक समतुल्य"
     },
     "memberChildOrgs": {
       "description": "यस अभिभावक सदस्यलाई बाल टिमहरूमा तोक्नुहोस्।",

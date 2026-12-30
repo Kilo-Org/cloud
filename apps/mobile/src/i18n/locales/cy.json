@@ -4270,7 +4270,40 @@
       "paidSeat_zero": "{{displayCount}} sedd daledig",
       "paidSeat_two": "{{displayCount}} sedd daledig",
       "paidSeat_few": "{{displayCount}} sedd daledig",
-      "paidSeat_many": "{{displayCount}} sedd daledig"
+      "paidSeat_many": "{{displayCount}} sedd daledig",
+      "billedAnnually": "yn cael ei filio'n flynyddol",
+      "billingCycle": "Cylch bilio",
+      "condition": {
+        "blocked": {
+          "title": "Mae prosesu pàs wedi'i rwystro",
+          "description": "Adolygwch aseiniadau'r pas nesaf cyn i'r cyfnod credyd nesaf allu dechrau."
+        },
+        "failed": {
+          "title": "Mae prosesu Credyd wedi'i oedi",
+          "description": "Mae Kilo yn ceisio eto yn awtomatig. Nid oes angen gweithredu ar hyn o bryd."
+        },
+        "manual": {
+          "title": "Mae angen sylw ar brosesu pàs",
+          "description": "Mae Kilo yn adolygu'r cyfnod credyd nesaf. Nid yw'r credydau presennol yn cael eu heffeithio."
+        },
+        "overallocated": {
+          "title": "Mae dyraniadau pàs yn fwy na'r pasau sydd ar gael",
+          "description": "Diweddarwch aseiniadau'r pas nesaf cyn i'r cyfnod credyd nesaf allu dechrau."
+        },
+        "paymentReview": {
+          "title": "Mae angen sylw ar y taliad",
+          "description": "Cwblhewch y cam taliad i actifadu Pàs Kilo ar gyfer Sefydliadau."
+        }
+      },
+      "coveredThrough": "Wedi'i gwmpasu hyd at",
+      "creditsPerPassLabel": "Credydau fesul pàs",
+      "ends": "Yn dod i ben",
+      "price": "Pris",
+      "waitingForPayment": "Yn aros am daliad",
+      "creditsPerPass": "{{amount}} y mis",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} bonws",
+      "priceMonthly": "{{price}} y mis",
+      "priceYearly": "{{price}} cyfwerth misol"
     },
     "memberChildOrgs": {
       "description": "Neilltuo'r aelod rhiant hwn i dimau plant.",

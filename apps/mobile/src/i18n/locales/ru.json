@@ -4114,13 +4114,46 @@
       "paidSeat_one": "{{displayCount}} оплаченное место",
       "paidSeat": "{{displayCount}} оплаченного места",
       "paidSeat_other": "{{displayCount}} оплаченного места",
-      "paymentNeedsAttention": "Нужно проверить оплату",
+      "paymentNeedsAttention": "Оплата требует внимания",
       "paymentPending": "Ожидание оплаты",
       "processingBlocked": "Обработка заблокирована",
       "processingNeedsReview": "Нужно проверить обработку",
       "retryHint": "Повторяет загрузку статуса Kilo Pass.",
       "paidSeat_few": "{{displayCount}} оплаченных места",
-      "paidSeat_many": "{{displayCount}} оплаченных мест"
+      "paidSeat_many": "{{displayCount}} оплаченных мест",
+      "billedAnnually": "при годовой оплате",
+      "billingCycle": "Платёжный цикл",
+      "condition": {
+        "blocked": {
+          "title": "Обработка пропусков заблокирована",
+          "description": "Проверьте назначения следующего пропуска, прежде чем начнётся следующий кредитный период."
+        },
+        "failed": {
+          "title": "Обработка кредитов задерживается",
+          "description": "Kilo автоматически повторяет попытку. Сейчас никаких действий не требуется."
+        },
+        "manual": {
+          "title": "Обработка пропусков требует внимания",
+          "description": "Kilo проверяет следующий кредитный период. Текущие кредиты не затронуты."
+        },
+        "overallocated": {
+          "title": "Назначения пропусков превышают доступное количество пропусков",
+          "description": "Обновите назначения следующего пропуска, прежде чем начнётся следующий кредитный период."
+        },
+        "paymentReview": {
+          "title": "Оплата требует внимания",
+          "description": "Завершите шаг оплаты, чтобы активировать Kilo Pass для организаций."
+        }
+      },
+      "coveredThrough": "Покрыто до",
+      "creditsPerPassLabel": "Кредитов на пропуск",
+      "ends": "Заканчивается",
+      "price": "Цена",
+      "waitingForPayment": "Ожидается оплата",
+      "creditsPerPass": "{{amount}} в месяц",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} бонусных",
+      "priceMonthly": "{{price}} в месяц",
+      "priceYearly": "{{price}} в пересчёте на месяц"
     },
     "memberChildOrgs": {
       "description": "Назначьте этого участника родительской организации дочерним командам.",

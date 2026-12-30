@@ -3910,11 +3910,44 @@
       "overallocated": "Kilo Pass 分配數超過已付費席次",
       "paidSeat": "{{displayCount}} 個付費席次",
       "paidSeat_other": "{{displayCount}} 個付費席次",
-      "paymentNeedsAttention": "付款問題待處理",
+      "paymentNeedsAttention": "付款需要留意",
       "paymentPending": "付款待處理",
       "processingBlocked": "處理受阻",
       "processingNeedsReview": "處理程序待審查",
-      "retryHint": "重新載入 Kilo Pass 狀態。"
+      "retryHint": "重新載入 Kilo Pass 狀態。",
+      "billedAnnually": "按年計費",
+      "billingCycle": "計費週期",
+      "condition": {
+        "blocked": {
+          "title": "通行證處理已封鎖",
+          "description": "請在下一個點數週期開始前檢視下一期的通行證指派。"
+        },
+        "failed": {
+          "title": "點數處理已延遲",
+          "description": "Kilo 正在自動重試。目前無需採取任何行動。"
+        },
+        "manual": {
+          "title": "通行證處理需要留意",
+          "description": "Kilo 正在審核下一個點數週期。目前的點數不受影響。"
+        },
+        "overallocated": {
+          "title": "通行證指派數量超過可用的通行證",
+          "description": "請在下一個點數週期開始前更新下一期的通行證指派。"
+        },
+        "paymentReview": {
+          "title": "付款需要處理",
+          "description": "請完成付款步驟以啟用組織用 Kilo Pass。"
+        }
+      },
+      "coveredThrough": "涵蓋至",
+      "creditsPerPassLabel": "每張通行證的點數",
+      "ends": "結束",
+      "price": "價格",
+      "waitingForPayment": "等待付款",
+      "creditsPerPass": "每月 {{amount}}",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} 獎勵",
+      "priceMonthly": "每月 {{price}}",
+      "priceYearly": "相當於每月 {{price}}"
     },
     "memberChildOrgs": {
       "description": "將此上層成員指派至子團隊。",

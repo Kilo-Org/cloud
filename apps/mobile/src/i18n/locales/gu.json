@@ -3982,11 +3982,44 @@
       "paidSeat_one": "{{displayCount}} ચૂકવણી કરેલી સીટ",
       "paidSeat": "{{displayCount}} ચૂકવણી કરેલી સીટો",
       "paidSeat_other": "{{displayCount}} ચૂકવણી કરેલી સીટો",
-      "paymentNeedsAttention": "ચૂકવણી પર ધ્યાન આપવાની જરૂર છે",
+      "paymentNeedsAttention": "પેમેન્ટ પર ધ્યાન આપવાની જરૂર છે",
       "paymentPending": "ચૂકવણી બાકી",
       "processingBlocked": "પ્રક્રિયા અવરોધિત છે",
       "processingNeedsReview": "પ્રક્રિયાની સમીક્ષા જરૂરી છે",
-      "retryHint": "Kilo Passની સ્થિતિ લોડ કરવા ફરી પ્રયાસ કરે છે."
+      "retryHint": "Kilo Passની સ્થિતિ લોડ કરવા ફરી પ્રયાસ કરે છે.",
+      "billedAnnually": "વાર્ષિક બિલ કરવામાં આવે છે",
+      "billingCycle": "બિલિંગ ચક્ર",
+      "condition": {
+        "blocked": {
+          "title": "પાસ પ્રોસેસિંગ અવરોધિત છે",
+          "description": "આગલો ક્રેડિટ સમયગાળો શરૂ થઈ શકે તે પહેલાં આગલી પાસની સોંપણીઓની સમીક્ષા કરો."
+        },
+        "failed": {
+          "title": "ક્રેડિટ પ્રોસેસિંગમાં વિલંબ છે",
+          "description": "Kilo આપમેળે ફરી પ્રયાસ કરી રહ્યું છે. અત્યારે કોઈ કાર્યવાહીની જરૂર નથી."
+        },
+        "manual": {
+          "title": "પાસ પ્રોસેસિંગ પર ધ્યાન આપવાની જરૂર છે",
+          "description": "કિલો આગલા ક્રેડિટ સમયગાળાની સમીક્ષા કરી રહ્યું છે. હાલના ક્રેડિટ્સ પર અસર થતી નથી."
+        },
+        "overallocated": {
+          "title": "પાસ એસાઇનમેન્ટ્સ ઉપલબ્ધ પાસ કરતાં વધુ છે",
+          "description": "આગલો ક્રેડિટ સમયગાળો શરૂ થઈ શકે તે પહેલાં આગલી પાસની સોંપણીઓ અપડેટ કરો."
+        },
+        "paymentReview": {
+          "title": "પેમેન્ટ પર ધ્યાન આપવાની જરૂર છે",
+          "description": "સંસ્થાઓ માટે Kilo Pass સક્રિય કરવા માટે પેમેન્ટ સ્ટેપ પૂર્ણ કરો."
+        }
+      },
+      "coveredThrough": "આ સુધી કવરેજ",
+      "creditsPerPassLabel": "પ્રતિ પાસ ક્રેડિટ્સ",
+      "ends": "સમાપ્ત થાય છે",
+      "price": "કિંમત",
+      "waitingForPayment": "પેમેન્ટની રાહ જોઈ રહ્યાં છીએ",
+      "creditsPerPass": "{{amount}} માસિક",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} બોનસ",
+      "priceMonthly": "દર મહિને {{price}}",
+      "priceYearly": "{{price}} માસિક સમકક્ષ"
     },
     "memberChildOrgs": {
       "description": "આ પેરેન્ટ સભ્યને ચાઇલ્ડ ટીમોમાં સોંપો.",

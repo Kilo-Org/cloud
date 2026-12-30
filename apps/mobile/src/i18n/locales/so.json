@@ -3982,11 +3982,44 @@
       "paidSeat_one": "{{displayCount}} boos oo la bixiyay",
       "paidSeat": "{{displayCount}} boos oo lacag laga bixiyay",
       "paidSeat_other": "{{displayCount}} boos oo lacag laga bixiyay",
-      "paymentNeedsAttention": "Lacag bixinta waxay u baahan tahay in la hubiyo",
+      "paymentNeedsAttention": "Lacag bixintu waxay u baahan tahay feejignaan",
       "paymentPending": "Lacag bixinta waa la sugayaa",
       "processingBlocked": "Habayntu waa la xannibay",
       "processingNeedsReview": "Habayntu waxay u baahan tahay dib-u-eegis",
-      "retryHint": "Wuxuu mar kale isku dayaa inuu soo shubo xaaladda Kilo Pass."
+      "retryHint": "Wuxuu mar kale isku dayaa inuu soo shubo xaaladda Kilo Pass.",
+      "billedAnnually": "sannadkiiba la biilasha",
+      "billingCycle": "Wareegga biilasha",
+      "condition": {
+        "blocked": {
+          "title": "Habaynta baasasku waa xanniban tahay",
+          "description": "Dib u eeg qoondaynta Pass-ka xiga ka hor intaan xilliga lacagta adeegga ee xiga uusan bilaaban."
+        },
+        "failed": {
+          "title": "Habaynta lacagta adeegga waa daahday",
+          "description": "Kilo si otomaatig ah ayuu dib u isku dayayaa. Hadda wax tallaabo ah looma baahna."
+        },
+        "manual": {
+          "title": "Habaynta baasasku waxay u baahan tahay feejignaan",
+          "description": "Kilo waxay dib u eegaysaa xilliga lacagta adeegga ee xiga. Lacagta adeegga hadda jirta lama saameyn."
+        },
+        "overallocated": {
+          "title": "Qoondaynta baasasku waxay ka badan tahay baasaska la heli karo",
+          "description": "Cusboonaysii qoondaynta Pass-ka xiga ka hor intaan xilliga lacagta adeegga ee xiga uusan bilaaban."
+        },
+        "paymentReview": {
+          "title": "Lacag bixintu waxay u baahan tahay feejignaan",
+          "description": "Dhammee tallaabada lacag bixinta si aad u dhaqaajiso Kilo Pass ee Ururrada."
+        }
+      },
+      "coveredThrough": "La daboolay ilaa",
+      "creditsPerPassLabel": "Lacag adeeg baas kasta",
+      "ends": "Dhammaad",
+      "price": "Qiimo",
+      "waitingForPayment": "La sugayo lacag bixinta",
+      "creditsPerPass": "{{amount}} bille",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} gunno",
+      "priceMonthly": "{{price}} bishii",
+      "priceYearly": "{{price}} u dhigma bille"
     },
     "memberChildOrgs": {
       "description": "U qoondee xubintan waalidka ah kooxaha hoose.",

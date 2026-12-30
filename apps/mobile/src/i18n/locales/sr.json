@@ -4052,12 +4052,45 @@
       "paidSeat_one": "{{displayCount}} plaćeno mesto",
       "paidSeat": "{{displayCount}} plaćenih mesta",
       "paidSeat_other": "{{displayCount}} plaćenih mesta",
-      "paymentNeedsAttention": "Potrebna je provera plaćanja",
+      "paymentNeedsAttention": "Plaćanje zahteva pažnju",
       "paymentPending": "Plaćanje na čekanju",
       "processingBlocked": "Obrada blokirana",
       "processingNeedsReview": "Potrebna je provera obrade",
       "retryHint": "Pokušava ponovo da učita status pretplate Kilo Pass.",
-      "paidSeat_few": "{{displayCount}} plaćena mesta"
+      "paidSeat_few": "{{displayCount}} plaćena mesta",
+      "billedAnnually": "naplaćuje se godišnje",
+      "billingCycle": "Ciklus naplate",
+      "condition": {
+        "blocked": {
+          "title": "Obrada Kilo Pass-a je blokirana",
+          "description": "Pregledajte dodele za sledeći paket pre početka sledećeg kreditnog perioda."
+        },
+        "failed": {
+          "title": "Obrada Kredita je odložena",
+          "description": "Kilo automatski ponovo pokušava. Trenutno nije potrebna nikakva radnja."
+        },
+        "manual": {
+          "title": "Obrada Kilo Pass-a zahteva pažnju",
+          "description": "Kilo pregleda sledeći kreditni period. Trenutni krediti ostaju nepromenjeni."
+        },
+        "overallocated": {
+          "title": "Dodele Kilo Pass-a prevazilaze dostupne Kilo Pass-ove",
+          "description": "Ažurirajte dodele za sledeći paket pre početka sledećeg kreditnog perioda."
+        },
+        "paymentReview": {
+          "title": "Plaćanje zahteva pažnju",
+          "description": "Dovršite korak plaćanja da biste aktivirali Kilo Pass za organizacije."
+        }
+      },
+      "coveredThrough": "Pokriveno do",
+      "creditsPerPassLabel": "Krediti po Kilo Pass-u",
+      "ends": "Završava se",
+      "price": "Cena",
+      "waitingForPayment": "Čeka se plaćanje",
+      "creditsPerPass": "{{amount}} mesečno",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} bonusa",
+      "priceMonthly": "{{price}} mesečno",
+      "priceYearly": "{{price}} mesečni ekvivalent"
     },
     "memberChildOrgs": {
       "description": "Dodelite ovog nadređenog člana podređenim timovima.",

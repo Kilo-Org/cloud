@@ -13,7 +13,10 @@ import {
 } from '@/components/organization/billing-model';
 import { BillingWebSettings } from '@/components/organization/billing-web-settings';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
-import { getOrgKiloPassRowState } from '@/components/organization/org-kilo-pass-row-state';
+import {
+  getOrgKiloPassBillingReadout,
+  type OrgKiloPassSummary,
+} from '@/components/organization/org-kilo-pass-row-state';
 import { OrganizationPlanRefusal } from '@/components/organization/plan-refusal';
 import { PermissionDenied } from '@/components/organization/permission-denied';
 import { ScreenHeader } from '@/components/screen-header';
@@ -63,6 +66,97 @@ function BillingCardError({
       </Button>
     </Card>
   );
+}
+
+/**
+ * The organization's Kilo Pass billing readout: the stored status, plan,
+ * agreed recurring price, billing cycle, credit terms, covered-through or end
+ * date, and any processing condition notice. A condition renders above the
+ * agreement rows without hiding them.
+ */
+export function OrgKiloPassBillingSection({
+  data,
+  isError,
+  isFetching = false,
+  onRetry,
+}: Readonly<{
+  data: OrgKiloPassSummary | undefined;
+  isError: boolean;
+  isFetching?: boolean;
+  onRetry: () => void;
+}>) {
+  const { t } = useTranslation();
+  const readout = getOrgKiloPassBillingReadout({ data, isError });
+  let content: ReactNode = null;
+  if (readout.kind === 'loading') {
+    content = <BillingCardSkeleton rows={5} />;
+  } else if (readout.kind === 'error') {
+    content = <BillingCardError onRetry={onRetry} isRetrying={isFetching} />;
+  } else if (readout.kind === 'none') {
+    content = (
+      <RowGroup>
+        <KvRow
+          label={t('common.status')}
+          value={t('organization.kiloPass.notSubscribed')}
+          valueFace="text"
+          valueEllipsizeMode="tail"
+        />
+      </RowGroup>
+    );
+  } else {
+    content = (
+      <>
+        {readout.condition ? (
+          <View className="gap-1.5 rounded-xl border border-warn-tile-border bg-warn-tile-bg p-4">
+            <Text className="font-medium text-warn">{readout.condition.title}</Text>
+            <Text variant="muted">{readout.condition.description}</Text>
+          </View>
+        ) : null}
+        <RowGroup>
+          <KvRow
+            label={t('common.status')}
+            value={readout.statusLabel}
+            valueFace="text"
+            valueEllipsizeMode="tail"
+            valueTone={readout.statusTone}
+          />
+          <KvRow
+            label={t('organization.hub.plan')}
+            value={readout.planLabel}
+            valueFace="text"
+            valueEllipsizeMode="tail"
+          />
+          <KvRow
+            label={t('organization.kiloPass.price')}
+            value={readout.priceLabel}
+            valueFace="text"
+            valueEllipsizeMode="tail"
+          />
+          <KvRow
+            label={t('organization.kiloPass.billingCycle')}
+            value={readout.cadenceLabel}
+            valueFace="text"
+            valueEllipsizeMode="tail"
+          />
+          <KvRow
+            label={t('organization.kiloPass.creditsPerPassLabel')}
+            value={readout.creditsLabel}
+            valueFace="text"
+            valueEllipsizeMode="tail"
+          />
+          {readout.dateValue === null ? null : (
+            <KvRow
+              label={readout.dateLabel}
+              value={readout.dateValue}
+              valueFace="text"
+              valueEllipsizeMode="tail"
+            />
+          )}
+        </RowGroup>
+      </>
+    );
+  }
+  return <Section label={t('kiloPass.title')}>{content}</Section>;
 }
 
 type OrganizationBillingScreenProps = Readonly<{
@@ -175,13 +269,6 @@ export function OrganizationBillingScreen({
   // keeps the row, which renders its loading state. A failed legacy fallback
   // has no membership payload to settle the link, so the row offers its retry.
   const kiloPassLinkUnavailable = parentLink === undefined && membershipUnavailable;
-  const kiloPassRowState =
-    parentLink != null
-      ? null
-      : getOrgKiloPassRowState({
-          data: kiloPassSummary.data,
-          isError: kiloPassSummary.isError || kiloPassLinkUnavailable,
-        });
 
   const renderSubscriptionState = (): ReactNode => {
     if (subscription.isPending) {
@@ -256,45 +343,24 @@ export function OrganizationBillingScreen({
   };
 
   const renderKiloPassState = () => {
-    if (kiloPassRowState == null) {
+    if (parentLink != null) {
       return null;
     }
     return (
-      <Section label={t('kiloPass.title')}>
-        {kiloPassRowState.loading ? (
-          <BillingCardSkeleton rows={1} />
-        ) : (
-          <RowGroup>
-            <KvRow
-              label={t('common.status')}
-              value={kiloPassRowState.subtitle}
-              valueFace="text"
-              valueTone={kiloPassRowState.tone}
-              trailing={
-                kiloPassRowState.action === 'retry' ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onPress={() => {
-                      if (kiloPassLinkUnavailable) {
-                        void membership.refetch();
-                        return;
-                      }
-                      void kiloPassSummary.refetch();
-                    }}
-                    loading={
-                      kiloPassSummary.isFetching ||
-                      (kiloPassLinkUnavailable && membership.isFetching)
-                    }
-                  >
-                    <Text>{t('common.retry')}</Text>
-                  </Button>
-                ) : undefined
-              }
-            />
-          </RowGroup>
-        )}
-      </Section>
+      <OrgKiloPassBillingSection
+        data={kiloPassSummary.data}
+        isError={kiloPassSummary.isError || kiloPassLinkUnavailable}
+        isFetching={
+          kiloPassSummary.isFetching || (kiloPassLinkUnavailable && membership.isFetching)
+        }
+        onRetry={() => {
+          if (kiloPassLinkUnavailable) {
+            void membership.refetch();
+            return;
+          }
+          void kiloPassSummary.refetch();
+        }}
+      />
     );
   };
 

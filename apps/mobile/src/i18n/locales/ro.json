@@ -4052,12 +4052,45 @@
       "paidSeat_one": "{{displayCount}} loc plătit",
       "paidSeat": "{{displayCount}} de locuri plătite",
       "paidSeat_other": "{{displayCount}} de locuri plătite",
-      "paymentNeedsAttention": "Plata necesită intervenția ta",
+      "paymentNeedsAttention": "Plata necesită atenție",
       "paymentPending": "Plată în așteptare",
       "processingBlocked": "Procesare blocată",
       "processingNeedsReview": "Procesarea necesită verificare",
       "retryHint": "Reîncearcă încărcarea stării Kilo Pass.",
-      "paidSeat_few": "{{displayCount}} locuri plătite"
+      "paidSeat_few": "{{displayCount}} locuri plătite",
+      "billedAnnually": "facturat anual",
+      "billingCycle": "Ciclu de facturare",
+      "condition": {
+        "blocked": {
+          "title": "Procesarea abonamentelor este blocată",
+          "description": "Revizuiți următoarele alocări de pass-uri înainte ca următoarea perioadă de creditare să poată începe."
+        },
+        "failed": {
+          "title": "Procesarea creditelor este întârziată",
+          "description": "Kilo reîncearcă automat. Nu este necesară nicio acțiune acum."
+        },
+        "manual": {
+          "title": "Procesarea abonamentelor necesită atenție",
+          "description": "Kilo verifică următoarea perioadă de creditare. Creditele actuale nu sunt afectate."
+        },
+        "overallocated": {
+          "title": "Alocările de abonamente depășesc abonamentele disponibile",
+          "description": "Actualizați următoarele alocări de pass-uri înainte ca următoarea perioadă de creditare să poată începe."
+        },
+        "paymentReview": {
+          "title": "Plata necesită atenție",
+          "description": "Finalizați pasul de plată pentru a activa Kilo Pass pentru organizații."
+        }
+      },
+      "coveredThrough": "Acoperit până la",
+      "creditsPerPassLabel": "Credite pe abonament",
+      "ends": "Se încheie",
+      "price": "Preț",
+      "waitingForPayment": "Se așteaptă plata",
+      "creditsPerPass": "{{amount}} lunar",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} de bonus",
+      "priceMonthly": "{{price}} pe lună",
+      "priceYearly": "{{price}} echivalent lunar"
     },
     "memberChildOrgs": {
       "description": "Atribuiți acest membru părinte echipelor subordonate.",

@@ -3974,11 +3974,44 @@
       "paidSeat_one": "{{displayCount}} bezahlter Platz",
       "paidSeat": "{{displayCount}} bezahlte Nutzerplätze",
       "paidSeat_other": "{{displayCount}} bezahlte Nutzerplätze",
-      "paymentNeedsAttention": "Handlungsbedarf bei der Zahlung",
+      "paymentNeedsAttention": "Zahlung erfordert Aufmerksamkeit",
       "paymentPending": "Zahlung ausstehend",
       "processingBlocked": "Verarbeitung blockiert",
       "processingNeedsReview": "Verarbeitung muss geprüft werden",
-      "retryHint": "Lädt den Status von Kilo Pass erneut."
+      "retryHint": "Lädt den Status von Kilo Pass erneut.",
+      "billedAnnually": "jährlich abgerechnet",
+      "billingCycle": "Abrechnungszyklus",
+      "condition": {
+        "blocked": {
+          "title": "Passverarbeitung blockiert",
+          "description": "Die Zuweisungen für den nächsten Pass überprüfen, bevor der nächste Guthabenzeitraum beginnen kann."
+        },
+        "failed": {
+          "title": "Guthabenverarbeitung verzögert",
+          "description": "Kilo versucht es automatisch erneut. Derzeit ist keine Aktion erforderlich."
+        },
+        "manual": {
+          "title": "Passverarbeitung erfordert Aufmerksamkeit",
+          "description": "Kilo prüft den nächsten Guthabenzeitraum. Das aktuelle Guthaben ist nicht betroffen."
+        },
+        "overallocated": {
+          "title": "Pass-Zuweisungen überschreiten die verfügbaren Pässe",
+          "description": "Die Zuweisungen für den nächsten Pass aktualisieren, bevor der nächste Guthabenzeitraum beginnen kann."
+        },
+        "paymentReview": {
+          "title": "Zahlung erfordert Aufmerksamkeit",
+          "description": "Schließe den Zahlungsschritt ab, um Kilo Pass für Organisationen zu aktivieren."
+        }
+      },
+      "coveredThrough": "Abgedeckt bis",
+      "creditsPerPassLabel": "Guthaben pro Pass",
+      "ends": "Endet",
+      "price": "Preis",
+      "waitingForPayment": "Warten auf Zahlung",
+      "creditsPerPass": "{{amount}} monatlich",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} Bonus",
+      "priceMonthly": "{{price}} pro Monat",
+      "priceYearly": "{{price}} monatliches Äquivalent"
     },
     "memberChildOrgs": {
       "description": "Weisen Sie dieses übergeordnete Mitglied den Unterteams zu.",

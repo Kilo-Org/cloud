@@ -4122,13 +4122,46 @@
       "paidSeat_one": "{{displayCount}} apmokėta vieta",
       "paidSeat": "{{displayCount}} apmokėtų vietų",
       "paidSeat_other": "{{displayCount}} apmokėtų vietų",
-      "paymentNeedsAttention": "Reikia patikrinti mokėjimą",
+      "paymentNeedsAttention": "Mokėjimas reikalauja dėmesio",
       "paymentPending": "Laukiama mokėjimo",
       "processingBlocked": "Apdorojimas užblokuotas",
       "processingNeedsReview": "Reikia patikrinti apdorojimą",
       "retryHint": "Bando iš naujo įkelti Kilo Pass būseną.",
       "paidSeat_few": "{{displayCount}} apmokėtos vietos",
-      "paidSeat_many": "{{displayCount}} apmokėtos vietos"
+      "paidSeat_many": "{{displayCount}} apmokėtos vietos",
+      "billedAnnually": "atsiskaitoma kasmet",
+      "billingCycle": "Atsiskaitymo ciklas",
+      "condition": {
+        "blocked": {
+          "title": "Leidimų apdorojimas užblokuotas",
+          "description": "Peržiūrėkite kito Kilo Pass priskyrimus, kad galėtų prasidėti kitas kreditų laikotarpis."
+        },
+        "failed": {
+          "title": "Kreditų apdorojimas vėluoja",
+          "description": "Kilo pakartotinai bando automatiškai. Šiuo metu jokių veiksmų atlikti nereikia."
+        },
+        "manual": {
+          "title": "Leidimų apdorojimui reikia dėmesio",
+          "description": "Kilo peržiūri kitą kreditų laikotarpį. Dabartiniai kreditai nepaveikti."
+        },
+        "overallocated": {
+          "title": "Leidimų priskyrimai viršija turimų leidimų skaičių",
+          "description": "Atnaujinkite kito Kilo Pass priskyrimus, kad galėtų prasidėti kitas kreditų laikotarpis."
+        },
+        "paymentReview": {
+          "title": "Mokėjimui reikia dėmesio",
+          "description": "Užbaikite mokėjimo veiksmą, kad aktyvuotumėte „Kilo Pass for Organizations“."
+        }
+      },
+      "coveredThrough": "Padengta iki",
+      "creditsPerPassLabel": "Kreditai vienam leidimui",
+      "ends": "Baigiasi",
+      "price": "Kaina",
+      "waitingForPayment": "Laukiama mokėjimo",
+      "creditsPerPass": "{{amount}} kas mėnesį",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} premija",
+      "priceMonthly": "{{price}} per mėnesį",
+      "priceYearly": "{{price}} mėnesio ekvivalentas"
     },
     "memberChildOrgs": {
       "description": "Priskirkite šį patronuojančios organizacijos narį dukterinėms komandoms.",

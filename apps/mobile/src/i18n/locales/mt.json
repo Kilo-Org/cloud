@@ -4192,14 +4192,47 @@
       "paidSeat_one": "{{displayCount}} post imħallas",
       "paidSeat": "{{displayCount}} postijiet imħallsa",
       "paidSeat_other": "{{displayCount}} postijiet imħallsa",
-      "paymentNeedsAttention": "Il-ħlas għandu bżonn attenzjoni",
+      "paymentNeedsAttention": "Il-ħlas jeħtieġ attenzjoni",
       "paymentPending": "Ħlas pendenti",
       "processingBlocked": "L-ipproċessar imblukkat",
       "processingNeedsReview": "L-ipproċessar għandu bżonn reviżjoni",
       "retryHint": "Jerġa' jipprova jgħabbi l-istatus ta' Kilo Pass.",
       "paidSeat_two": "{{displayCount}} postijiet imħallsa",
       "paidSeat_few": "{{displayCount}} postijiet imħallsa",
-      "paidSeat_many": "{{displayCount}}-il post imħallas"
+      "paidSeat_many": "{{displayCount}}-il post imħallas",
+      "billedAnnually": "iffatturat kull sena",
+      "billingCycle": "Ċiklu tal-fatturazzjoni",
+      "condition": {
+        "blocked": {
+          "title": "L-ipproċessar tal-pass huwa mblokat",
+          "description": "Irrevedi l-assenjazzjonijiet tal-pass li jmissu qabel ma jista' jibda l-perjodu tal-krediti li jmiss."
+        },
+        "failed": {
+          "title": "L-ipproċessar tal-Kreditu huwa ttardjat",
+          "description": "Kilo qed jerġa' jipprova awtomatikament. Bħalissa m'hemm bżonn l-ebda azzjoni."
+        },
+        "manual": {
+          "title": "L-ipproċessar tal-pass jeħtieġ attenzjoni",
+          "description": "Kilo qed tirrevedi l-perjodu tal-krediti li jmiss. Il-krediti attwali mhumiex affettwati."
+        },
+        "overallocated": {
+          "title": "L-assenjazzjonijiet tal-pass jaqbżu l-pass disponibbli",
+          "description": "Aġġorna l-assenjazzjonijiet tal-pass li jmissu qabel ma jista' jibda l-perjodu tal-krediti li jmiss."
+        },
+        "paymentReview": {
+          "title": "Il-ħlas jeħtieġ attenzjoni",
+          "description": "Imla l-pass tal-ħlas biex tattiva Kilo Pass għall-Organizzazzjonijiet."
+        }
+      },
+      "coveredThrough": "Kopert sa",
+      "creditsPerPassLabel": "Krediti għal kull pass",
+      "ends": "Jintemm",
+      "price": "Prezz",
+      "waitingForPayment": "Qed jistenna l-ħlas",
+      "creditsPerPass": "{{amount}} kull xahar",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} premju",
+      "priceMonthly": "{{price}} kull xahar",
+      "priceYearly": "{{price}} ekwivalenti kull xahar"
     },
     "memberChildOrgs": {
       "description": "Assenja dan il-membru prinċipali lit-timijiet sekondarji.",

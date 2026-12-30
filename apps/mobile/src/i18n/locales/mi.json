@@ -3982,11 +3982,44 @@
       "paidSeat_one": "{{displayCount}} raihana kaiwhakamahi kua utua",
       "paidSeat": "{{displayCount}} raihana kaiwhakamahi kua utua",
       "paidSeat_other": "{{displayCount}} raihana kaiwhakamahi kua utua",
-      "paymentNeedsAttention": "Me aro ki te utu",
+      "paymentNeedsAttention": "Me arohia te utu",
       "paymentPending": "Kei te tatari kia utua",
       "processingBlocked": "Kua āraitia te tukatuka",
       "processingNeedsReview": "Me arotake te tukatuka",
-      "retryHint": "Ka whakamātau anō ki te uta i te tūnga Kilo Pass."
+      "retryHint": "Ka whakamātau anō ki te uta i te tūnga Kilo Pass.",
+      "billedAnnually": "ka utua ā-tau",
+      "billingCycle": "Huringa utu",
+      "condition": {
+        "blocked": {
+          "title": "Kua aukatia te whakahaere pāhi",
+          "description": "Arotakehia ngā tohatoha o te pass e whai ake nei kia taea ai te tīmata te wā moni tōmua e whai ake nei."
+        },
+        "failed": {
+          "title": "Kua whakarōroa te whakahaere moni tōmua",
+          "description": "Kei te whakamātau anō a Kilo mā te aunoa. Kāore he mahi e hiahiatia ana i tēnei wā."
+        },
+        "manual": {
+          "title": "E hiahia ana te whakahaere pāhi kia arohia",
+          "description": "Kei te arotake a Kilo i te wā moni tōmua e whai ake nei. Kāore e pāngia ngā moni tōmua o nāianei."
+        },
+        "overallocated": {
+          "title": "Ka nui ake ngā tohatoha pāhi i ngā pāhi e wātea ana",
+          "description": "Whakahōutia ngā tohatoha o te pass e whai ake nei kia taea ai te tīmata te wā moni tōmua e whai ake nei."
+        },
+        "paymentReview": {
+          "title": "E hiahia ana te utu kia arohia",
+          "description": "Whakaotia te mahi utu hei whakahohe i a Kilo Pass mō ngā rōpū."
+        }
+      },
+      "coveredThrough": "E kapi ana ki",
+      "creditsPerPassLabel": "Moni tōmua mō ia pāhi",
+      "ends": "Ka mutu",
+      "price": "Utu",
+      "waitingForPayment": "Kei te tatari mō te utu",
+      "creditsPerPass": "{{amount}} ia marama",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} pōnasi",
+      "priceMonthly": "{{price}} ia marama",
+      "priceYearly": "{{price}} ōrite ia marama"
     },
     "memberChildOrgs": {
       "description": "Tautapahia tēnei mema matua ki ngā kapa tamariki.",

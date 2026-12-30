@@ -3986,7 +3986,40 @@
       "paymentPending": "تادیه په تمه ده",
       "processingBlocked": "پروسس بند شوی",
       "processingNeedsReview": "پروسس بیاکتنې ته اړتیا لري",
-      "retryHint": "د Kilo Pass د حالت د بارولو بیا هڅه کوي."
+      "retryHint": "د Kilo Pass د حالت د بارولو بیا هڅه کوي.",
+      "billedAnnually": "په کلني ډول بل کېږي",
+      "billingCycle": "د بلنې دوره",
+      "condition": {
+        "blocked": {
+          "title": "د پاس پروسه بنده ده",
+          "description": "د راتلونکي کریډیټ مودې له پیلیدو مخکې د راتلونکي پاس ټاکل وګورئ."
+        },
+        "failed": {
+          "title": "د کریډیټ پروسه ځنډېدلې ده",
+          "description": "Kilo په اتومات ډول بیا هڅه کوي. اوس مهال هیڅ کړنې ته اړتیا نشته."
+        },
+        "manual": {
+          "title": "د پاس پروسه پاملرنې ته اړتیا لري",
+          "description": "کیلو د راتلونکې کریډیټ مودې بیاکتنه کوي. اوسني کریډیټونه اغېزمن نه کېږي."
+        },
+        "overallocated": {
+          "title": "د پاس ګمارنې له شته پاسونو ډېرې دي",
+          "description": "د راتلونکي کریډیټ مودې له پیلیدو مخکې د راتلونکي پاس ټاکل تازه کړئ."
+        },
+        "paymentReview": {
+          "title": "تادیه پاملرنې ته اړتیا لري",
+          "description": "د سازمانونو لپاره Kilo Pass فعالولو لپاره د تادیې مرحله بشپړه کړئ."
+        }
+      },
+      "coveredThrough": "تر دې پورې پوښل شوی",
+      "creditsPerPassLabel": "کریډیټ په هر پاس کې",
+      "ends": "پای",
+      "price": "بیه",
+      "waitingForPayment": "د تادیې په تمه",
+      "creditsPerPass": "{{amount}} په میاشت کې",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} بونس",
+      "priceMonthly": "{{price}} په میاشت کې",
+      "priceYearly": "{{price}} د میاشتني معادل"
     },
     "memberChildOrgs": {
       "description": "دا اصلي غړی فرعي ډلو ته وټاکئ.",

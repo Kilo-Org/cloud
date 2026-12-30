@@ -3982,11 +3982,44 @@
       "paidSeat_one": "{{displayCount}} төлбөртэй эрх",
       "paidSeat": "{{displayCount}} төлбөртэй хэрэглэгчийн эрх",
       "paidSeat_other": "{{displayCount}} төлбөртэй хэрэглэгчийн эрх",
-      "paymentNeedsAttention": "Төлбөрийг шалгах шаардлагатай",
+      "paymentNeedsAttention": "Төлбөрт анхаарал шаардлагатай",
       "paymentPending": "Төлбөр хүлээгдэж байна",
       "processingBlocked": "Боловсруулах ажиллагаа зогссон",
       "processingNeedsReview": "Боловсруулах ажиллагааг шалгах шаардлагатай",
-      "retryHint": "Kilo Pass-ийн төлөвийг дахин ачаална."
+      "retryHint": "Kilo Pass-ийн төлөвийг дахин ачаална.",
+      "billedAnnually": "жил бүр нэхэмжилнэ",
+      "billingCycle": "Төлбөрийн цикл",
+      "condition": {
+        "blocked": {
+          "title": "Пасс боловсруулалт блоклогдсон",
+          "description": "Дараагийн кредитийн хугацаа эхлэхээс өмнө дараагийн Pass-ийн хуваарилалтыг хянана уу."
+        },
+        "failed": {
+          "title": "Кредит боловсруулалт хойшлогдсон",
+          "description": "Kilo автоматаар дахин оролдож байна. Одоогоор ямар нэгэн үйлдэл хийх шаардлагагүй."
+        },
+        "manual": {
+          "title": "Пасс боловсруулалтад анхаарал хэрэгтэй",
+          "description": "Kilo дараагийн кредитийн хугацааг хянаж байна. Одоогийн кредитүүд өөрчлөгдөхгүй."
+        },
+        "overallocated": {
+          "title": "Пассын хуваарилалт боломжит пассаас хэтэрсэн",
+          "description": "Дараагийн кредитийн хугацаа эхлэхээс өмнө дараагийн Pass-ийн хуваарилалтыг шинэчилнэ үү."
+        },
+        "paymentReview": {
+          "title": "Төлбөрт анхаарал хэрэгтэй",
+          "description": "Байгууллагын Kilo Pass-ыг идэвхжүүлэхийн тулд төлбөрийн алхмыг дуусгана уу."
+        }
+      },
+      "coveredThrough": "Хамрах хугацаа",
+      "creditsPerPassLabel": "Пасс тутамд кредит",
+      "ends": "Дуусах",
+      "price": "Үнэ",
+      "waitingForPayment": "Төлбөрийг хүлээж байна",
+      "creditsPerPass": "{{amount}} сард",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} урамшуулал",
+      "priceMonthly": "{{price}} сард",
+      "priceYearly": "{{price}} сард харгалзах дүн"
     },
     "memberChildOrgs": {
       "description": "Энэ эцэг гишүүнийг охин багуудад хуваарилна уу.",

@@ -3986,7 +3986,40 @@
       "paymentPending": "ਭੁਗਤਾਨ ਬਕਾਇਆ",
       "processingBlocked": "ਪ੍ਰਕਿਰਿਆ ਰੁਕੀ ਹੋਈ ਹੈ",
       "processingNeedsReview": "ਪ੍ਰਕਿਰਿਆ ਦੀ ਸਮੀਖਿਆ ਦੀ ਲੋੜ ਹੈ",
-      "retryHint": "Kilo Pass ਦੀ ਸਥਿਤੀ ਲੋਡ ਕਰਨ ਦੀ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰਦਾ ਹੈ।"
+      "retryHint": "Kilo Pass ਦੀ ਸਥਿਤੀ ਲੋਡ ਕਰਨ ਦੀ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰਦਾ ਹੈ।",
+      "billedAnnually": "ਸਾਲਾਨਾ ਬਿਲ ਕੀਤਾ ਜਾਂਦਾ ਹੈ",
+      "billingCycle": "ਬਿਲਿੰਗ ਚੱਕਰ",
+      "condition": {
+        "blocked": {
+          "title": "ਪਾਸ ਪ੍ਰੋਸੈਸਿੰਗ ਬਲੌਕ ਕੀਤੀ ਗਈ ਹੈ",
+          "description": "ਅਗਲੀ ਕ੍ਰੈਡਿਟ ਮਿਆਦ ਸ਼ੁਰੂ ਹੋਣ ਤੋਂ ਪਹਿਲਾਂ ਅਗਲੀ ਪਾਸ ਅਸਾਈਨਮੈਂਟਾਂ ਦੀ ਸਮੀਖਿਆ ਕਰੋ।"
+        },
+        "failed": {
+          "title": "ਕ੍ਰੈਡਿਟ ਪ੍ਰੋਸੈਸਿੰਗ ਵਿੱਚ ਦੇਰੀ ਹੈ",
+          "description": "Kilo ਆਪਣੇ ਆਪ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰ ਰਿਹਾ ਹੈ। ਹੁਣ ਕੋਈ ਕਾਰਵਾਈ ਕਰਨ ਦੀ ਲੋੜ ਨਹੀਂ ਹੈ।"
+        },
+        "manual": {
+          "title": "ਪਾਸ ਪ੍ਰੋਸੈਸਿੰਗ ਵੱਲ ਧਿਆਨ ਦੇਣ ਦੀ ਲੋੜ ਹੈ",
+          "description": "Kilo ਅਗਲੀ ਕ੍ਰੈਡਿਟ ਮਿਆਦ ਦੀ ਸਮੀਖਿਆ ਕਰ ਰਿਹਾ ਹੈ। ਮੌਜੂਦਾ ਕ੍ਰੈਡਿਟ ਪ੍ਰਭਾਵਿਤ ਨਹੀਂ ਹਨ।"
+        },
+        "overallocated": {
+          "title": "ਪਾਸ ਅਸਾਈਨਮੈਂਟ ਉਪਲਬਧ ਪਾਸਾਂ ਤੋਂ ਵੱਧ ਹਨ",
+          "description": "ਅਗਲੀ ਕ੍ਰੈਡਿਟ ਮਿਆਦ ਸ਼ੁਰੂ ਹੋਣ ਤੋਂ ਪਹਿਲਾਂ ਅਗਲੀ ਪਾਸ ਅਸਾਈਨਮੈਂਟਾਂ ਅੱਪਡੇਟ ਕਰੋ।"
+        },
+        "paymentReview": {
+          "title": "ਭੁਗਤਾਨ ਵੱਲ ਧਿਆਨ ਦੇਣ ਦੀ ਲੋੜ ਹੈ",
+          "description": "ਸੰਸਥਾਵਾਂ ਲਈ Kilo Pass ਸਰਗਰਮ ਕਰਨ ਲਈ ਭੁਗਤਾਨ ਦਾ ਕਦਮ ਪੂਰਾ ਕਰੋ।"
+        }
+      },
+      "coveredThrough": "ਕਵਰੇਜ ਇਸ ਤੱਕ",
+      "creditsPerPassLabel": "ਪ੍ਰਤੀ ਪਾਸ ਕ੍ਰੈਡਿਟ",
+      "ends": "ਖਤਮ ਹੁੰਦਾ ਹੈ",
+      "price": "ਕੀਮਤ",
+      "waitingForPayment": "ਭੁਗਤਾਨ ਦੀ ਉਡੀਕ ਵਿੱਚ",
+      "creditsPerPass": "{{amount}} ਮਹੀਨਾਵਾਰ",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} ਬੋਨਸ",
+      "priceMonthly": "{{price}} ਪ੍ਰਤੀ ਮਹੀਨਾ",
+      "priceYearly": "{{price}} ਮਹੀਨਾਵਾਰ ਬਰਾਬਰ"
     },
     "memberChildOrgs": {
       "description": "ਇਸ ਪੇਰੈਂਟ ਮੈਂਬਰ ਨੂੰ ਚਾਈਲਡ ਟੀਮਾਂ ਵਿੱਚ ਨਿਯੁਕਤ ਕਰੋ।",

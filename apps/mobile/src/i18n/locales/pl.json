@@ -4114,13 +4114,46 @@
       "paidSeat_one": "{{displayCount}} opłacone miejsce",
       "paidSeat": "{{displayCount}} opłaconego miejsca",
       "paidSeat_other": "{{displayCount}} opłaconego miejsca",
-      "paymentNeedsAttention": "Płatność wymaga działania",
+      "paymentNeedsAttention": "Płatność wymaga uwagi",
       "paymentPending": "Oczekiwanie na płatność",
       "processingBlocked": "Przetwarzanie zablokowane",
       "processingNeedsReview": "Przetwarzanie wymaga sprawdzenia",
       "retryHint": "Ponawia wczytywanie statusu Kilo Pass.",
       "paidSeat_few": "{{displayCount}} opłacone miejsca",
-      "paidSeat_many": "{{displayCount}} opłaconych miejsc"
+      "paidSeat_many": "{{displayCount}} opłaconych miejsc",
+      "billedAnnually": "płatne rocznie",
+      "billingCycle": "Cykl rozliczeniowy",
+      "condition": {
+        "blocked": {
+          "title": "Przetwarzanie przepustek jest zablokowane",
+          "description": "Przejrzyj przypisania karnetów na następny okres przed rozpoczęciem następnego okresu środków."
+        },
+        "failed": {
+          "title": "Przetwarzanie środków jest opóźnione",
+          "description": "Kilo ponawia próbę automatycznie. Obecnie nie jest potrzebne żadne działanie."
+        },
+        "manual": {
+          "title": "Przetwarzanie przepustek wymaga uwagi",
+          "description": "Kilo sprawdza następny okres środków. Bieżące środki pozostają bez zmian."
+        },
+        "overallocated": {
+          "title": "Przypisania przepustek przekraczają liczbę dostępnych przepustek",
+          "description": "Zaktualizuj przypisania karnetów na następny okres przed rozpoczęciem następnego okresu środków."
+        },
+        "paymentReview": {
+          "title": "Płatność wymaga uwagi",
+          "description": "Ukończ krok płatności, aby aktywować Kilo Pass dla organizacji."
+        }
+      },
+      "coveredThrough": "Obowiązuje do",
+      "creditsPerPassLabel": "Środki na przepustkę",
+      "ends": "Kończy się",
+      "price": "Cena",
+      "waitingForPayment": "Oczekiwanie na płatność",
+      "creditsPerPass": "{{amount}} miesięcznie",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} bonusu",
+      "priceMonthly": "{{price}} miesięcznie",
+      "priceYearly": "{{price}} w przeliczeniu na miesiąc"
     },
     "memberChildOrgs": {
       "description": "Przypisz tego członka nadrzędnego do zespołów podrzędnych.",

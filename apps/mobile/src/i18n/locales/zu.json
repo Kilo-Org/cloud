@@ -3986,7 +3986,40 @@
       "paymentPending": "Inkokhelo ilindile",
       "processingBlocked": "Ukucutshungulwa kuvinjiwe",
       "processingNeedsReview": "Ukucutshungulwa kudinga ukuhlolwa",
-      "retryHint": "Iphinda izame ukulayisha isimo se-Kilo Pass."
+      "retryHint": "Iphinda izame ukulayisha isimo se-Kilo Pass.",
+      "billedAnnually": "kukhokhwa ngonyaka",
+      "billingCycle": "Umjikelezo wokukhokha",
+      "condition": {
+        "blocked": {
+          "title": "Ukucutshungulwa kwephasi kuvinjiwe",
+          "description": "Hlola izabelo zepasi elilandelayo ngaphambi kokuba isikhathi sekhredithi esilandelayo siqale."
+        },
+        "failed": {
+          "title": "Ukucutshungulwa kwamakhredithi kubambezelekile",
+          "description": "I-Kilo izama futhi ngokuzenzakalela. Asikho isenzo esidingekayo njengamanje."
+        },
+        "manual": {
+          "title": "Ukucutshungulwa kwephasi kudinga ukunakwa",
+          "description": "I-Kilo ihlola isikhathi sekhredithi esilandelayo. Amakhredithi amanje awathinteki."
+        },
+        "overallocated": {
+          "title": "Izabelo zamaphasi zeqile amaphasi atholakalayo",
+          "description": "Buyekeza izabelo zepasi elilandelayo ngaphambi kokuba isikhathi sekhredithi esilandelayo siqale."
+        },
+        "paymentReview": {
+          "title": "Inkokhelo idinga ukunakwa",
+          "description": "Qedela isinyathelo sokukhokha ukuze uvule i-Kilo Pass yezinhlangano."
+        }
+      },
+      "coveredThrough": "Kuhlanganiswe kuze kube",
+      "creditsPerPassLabel": "Amakhredithi ngephasi ngalinye",
+      "ends": "Kuphela",
+      "price": "Intengo",
+      "waitingForPayment": "Kulindelwe inkokhelo",
+      "creditsPerPass": "{{amount}} ngenyanga",
+      "creditsPerPassWithBonus": "{{base}} + ibhonasi engu-{{bonus}}",
+      "priceMonthly": "{{price}} ngenyanga",
+      "priceYearly": "{{price}} okulingana nenyanga"
     },
     "memberChildOrgs": {
       "description": "Yabela leli lungu elingumzali kumathimba angaphansi.",

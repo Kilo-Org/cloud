@@ -4128,7 +4128,40 @@
       "processingNeedsReview": "Spracovanie si vyžaduje kontrolu",
       "retryHint": "Znova skúša načítať stav Kilo Pass.",
       "paidSeat_few": "{{displayCount}} platené miesta",
-      "paidSeat_many": "{{displayCount}} plateného miesta"
+      "paidSeat_many": "{{displayCount}} plateného miesta",
+      "billedAnnually": "účtované ročne",
+      "billingCycle": "Fakturačný cyklus",
+      "condition": {
+        "blocked": {
+          "title": "Spracovanie priepustiek je zablokované",
+          "description": "Skontrolujte priradenia ďalšieho passu pred začiatkom ďalšieho kreditného obdobia."
+        },
+        "failed": {
+          "title": "Spracovanie kreditov je oneskorené",
+          "description": "Kilo automaticky opakuje pokus. Momentálne nie je potrebná žiadna akcia."
+        },
+        "manual": {
+          "title": "Spracovanie priepustiek vyžaduje pozornosť",
+          "description": "Kilo kontroluje ďalšie kreditné obdobie. Aktuálne kredity nie sú ovplyvnené."
+        },
+        "overallocated": {
+          "title": "Priradenia priepustiek prevyšujú počet dostupných priepustiek",
+          "description": "Aktualizujte priradenia ďalšieho passu pred začiatkom ďalšieho kreditného obdobia."
+        },
+        "paymentReview": {
+          "title": "Platba vyžaduje pozornosť",
+          "description": "Dokončením platobného kroku aktivujte Kilo Pass pre organizácie."
+        }
+      },
+      "coveredThrough": "Pokryté do",
+      "creditsPerPassLabel": "Kredity na priepustku",
+      "ends": "Končí",
+      "price": "Cena",
+      "waitingForPayment": "Čaká sa na platbu",
+      "creditsPerPass": "{{amount}} mesačne",
+      "creditsPerPassWithBonus": "{{base}} + bonus {{bonus}}",
+      "priceMonthly": "{{price}} za mesiac",
+      "priceYearly": "{{price}} mesačný ekvivalent"
     },
     "memberChildOrgs": {
       "description": "Priraďte tohto nadradeného člena k podriadeným tímom.",

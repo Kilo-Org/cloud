@@ -3982,11 +3982,44 @@
       "paidSeat_one": "ගෙවූ සාමාජික ස්ථාන {{displayCount}} ක්",
       "paidSeat": "ගෙවූ පරිශීලක බලපත්‍ර {{displayCount}}ක්",
       "paidSeat_other": "ගෙවූ පරිශීලක බලපත්‍ර {{displayCount}}ක්",
-      "paymentNeedsAttention": "ගෙවීම ගැන අවධානය යොමු කළ යුතුයි",
+      "paymentNeedsAttention": "ගෙවීමට අවධානය අවශ්‍යයි",
       "paymentPending": "ගෙවීම පොරොත්තුවේ",
       "processingBlocked": "සැකසීම අවහිර වී ඇත",
       "processingNeedsReview": "සැකසීම සමාලෝචනය කළ යුතුයි",
-      "retryHint": "Kilo Pass තත්ත්වය පූරණය කිරීමට නැවත උත්සාහ කරයි."
+      "retryHint": "Kilo Pass තත්ත්වය පූරණය කිරීමට නැවත උත්සාහ කරයි.",
+      "billedAnnually": "වාර්ෂිකව බිල්පත් කෙරේ",
+      "billingCycle": "බිල්පත් චක්‍රය",
+      "condition": {
+        "blocked": {
+          "title": "පාස් සැකසීම අවහිර කර ඇත",
+          "description": "ඊළඟ ක්‍රෙඩිට් කාල පරිච්ඡේදය ආරම්භ වීමට පෙර ඊළඟ පාස් පැවරුම් සමාලෝචනය කරන්න."
+        },
+        "failed": {
+          "title": "ක්‍රෙඩිට් සැකසීම ප්‍රමාද වී ඇත",
+          "description": "Kilo ස්වයංක්‍රීයව නැවත උත්සාහ කරමින් පවතී. දැන් කිසිදු ක්‍රියාමාර්ගයක් අවශ්‍ය නැත."
+        },
+        "manual": {
+          "title": "පාස් සැකසීමට අවධානය අවශ්‍යයි",
+          "description": "Kilo ඊළඟ ක්‍රෙඩිට් කාල පරිච්ඡේදය සමාලෝචනය කරමින් සිටී. වර්තමාන ක්‍රෙඩිට් වලට බලපෑමක් නැත."
+        },
+        "overallocated": {
+          "title": "පාස් පැවරුම් පවතින පාස් ප්‍රමාණය ඉක්මවයි",
+          "description": "ඊළඟ ක්‍රෙඩිට් කාල පරිච්ඡේදය ආරම්භ වීමට පෙර ඊළඟ පාස් පැවරුම් යාවත්කාලීන කරන්න."
+        },
+        "paymentReview": {
+          "title": "ගෙවීමට අවධානය අවශ්‍යයි",
+          "description": "සංවිධාන සඳහා Kilo Pass සක්‍රීය කිරීමට ගෙවීමේ පියවර සම්පූර්ණ කරන්න."
+        }
+      },
+      "coveredThrough": "ආවරණය වී ඇත්තේ",
+      "creditsPerPassLabel": "එක් පාස්යකට ක්‍රෙඩිට්",
+      "ends": "අවසන් වේ",
+      "price": "මිල",
+      "waitingForPayment": "ගෙවීම සඳහා බලාපොරොත්තුවෙන්",
+      "creditsPerPass": "මාසිකව {{amount}}",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} බෝනස්",
+      "priceMonthly": "මසකට {{price}}",
+      "priceYearly": "මාසික සමානය {{price}}"
     },
     "memberChildOrgs": {
       "description": "මෙම මව් සාමාජිකයා අනු කණ්ඩායම්වලට පවරන්න.",

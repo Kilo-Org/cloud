@@ -3982,11 +3982,44 @@
       "paidSeat_one": "{{displayCount}} betalt plass",
       "paidSeat": "{{displayCount}} betalte plasser",
       "paidSeat_other": "{{displayCount}} betalte plasser",
-      "paymentNeedsAttention": "Betalingen krever oppfølging",
+      "paymentNeedsAttention": "Betaling krever oppmerksomhet",
       "paymentPending": "Venter på betaling",
       "processingBlocked": "Behandling blokkert",
       "processingNeedsReview": "Behandlingen må kontrolleres",
-      "retryHint": "Prøver å laste inn status for Kilo Pass på nytt."
+      "retryHint": "Prøver å laste inn status for Kilo Pass på nytt.",
+      "billedAnnually": "faktureres årlig",
+      "billingCycle": "Faktureringssyklus",
+      "condition": {
+        "blocked": {
+          "title": "Passbehandling er blokkert",
+          "description": "Se gjennom tildelingene for neste pass før neste kredittperiode kan begynne."
+        },
+        "failed": {
+          "title": "Kredittbehandling er forsinket",
+          "description": "Kilo prøver automatisk på nytt. Du trenger ikke gjøre noe nå."
+        },
+        "manual": {
+          "title": "Passbehandling krever oppmerksomhet",
+          "description": "Kilo gjennomgår neste kredittperiode. Gjeldende kreditter påvirkes ikke."
+        },
+        "overallocated": {
+          "title": "Passtildelinger overstiger tilgjengelige pass",
+          "description": "Oppdater tildelingene for neste pass før neste kredittperiode kan begynne."
+        },
+        "paymentReview": {
+          "title": "Betaling krever oppmerksomhet",
+          "description": "Fullfør betalingstrinnet for å aktivere Kilo Pass for organisasjoner."
+        }
+      },
+      "coveredThrough": "Dekket til og med",
+      "creditsPerPassLabel": "Kreditter per pass",
+      "ends": "Avsluttes",
+      "price": "Pris",
+      "waitingForPayment": "Venter på betaling",
+      "creditsPerPass": "{{amount}} per måned",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} i bonus",
+      "priceMonthly": "{{price}} per måned",
+      "priceYearly": "{{price}} månedlig tilsvarende"
     },
     "memberChildOrgs": {
       "description": "Tildel dette overordnede medlemmet til underteam.",

@@ -4254,7 +4254,7 @@
       "paidSeat_one": "مقعد مدفوع واحد",
       "paidSeat": "المقاعد المدفوعة: {{displayCount}}",
       "paidSeat_other": "المقاعد المدفوعة: {{displayCount}}",
-      "paymentNeedsAttention": "الدفع يتطلب تدخلك",
+      "paymentNeedsAttention": "يتطلب الدفع انتباهًا",
       "paymentPending": "الدفع قيد الانتظار",
       "processingBlocked": "المعالجة متوقفة",
       "processingNeedsReview": "المعالجة تحتاج إلى مراجعة",
@@ -4262,7 +4262,40 @@
       "paidSeat_zero": "عدد المقاعد المدفوعة: {{displayCount}}",
       "paidSeat_two": "مقعدان مدفوعان",
       "paidSeat_few": "{{displayCount}} مقاعد مدفوعة",
-      "paidSeat_many": "{{displayCount}} مقعدًا مدفوعًا"
+      "paidSeat_many": "{{displayCount}} مقعدًا مدفوعًا",
+      "billedAnnually": "تُفوتر سنويًا",
+      "billingCycle": "دورة الفوترة",
+      "condition": {
+        "blocked": {
+          "title": "معالجة التصاريح متوقفة",
+          "description": "راجع تعيينات Kilo Pass التالية قبل أن تبدأ فترة الرصيد التالية."
+        },
+        "failed": {
+          "title": "تأخرت معالجة الرصيد",
+          "description": "تعيد Kilo المحاولة تلقائيًا. لا يلزم اتخاذ أي إجراء الآن."
+        },
+        "manual": {
+          "title": "تتطلب معالجة التصاريح انتباهًا",
+          "description": "تقوم Kilo بمراجعة فترة الرصيد التالية. الرصيد الحالي غير متأثر."
+        },
+        "overallocated": {
+          "title": "تعيينات التصاريح تتجاوز عدد التصاريح المتاحة",
+          "description": "حدّث تعيينات Kilo Pass التالية قبل أن تبدأ فترة الرصيد التالية."
+        },
+        "paymentReview": {
+          "title": "يتطلب الدفع انتباهًا",
+          "description": "أكمل خطوة الدفع لتفعيل Kilo Pass للمؤسسات."
+        }
+      },
+      "coveredThrough": "مغطى حتى",
+      "creditsPerPassLabel": "الرصيد لكل تصريح",
+      "ends": "ينتهي",
+      "price": "السعر",
+      "waitingForPayment": "بانتظار الدفع",
+      "creditsPerPass": "{{amount}} شهريًا",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} مكافأة",
+      "priceMonthly": "{{price}} شهريًا",
+      "priceYearly": "ما يعادل {{price}} شهريًا"
     },
     "memberChildOrgs": {
       "description": "تعيين هذا العضو الرئيسي إلى الفرق التابعة.",

@@ -3984,11 +3984,44 @@
       "paidSeat_one": "చెల్లింపు చేసిన {{displayCount}} సీటు",
       "paidSeat": "చెల్లింపు చేసిన {{displayCount}} సీట్లు",
       "paidSeat_other": "చెల్లింపు చేసిన {{displayCount}} సీట్లు",
-      "paymentNeedsAttention": "చెల్లింపును పరిశీలించాలి",
+      "paymentNeedsAttention": "చెల్లింపుకు శ్రద్ధ అవసరం",
       "paymentPending": "చెల్లింపు పెండింగ్‌లో ఉంది",
       "processingBlocked": "ప్రాసెసింగ్ నిరోధించబడింది",
       "processingNeedsReview": "ప్రాసెసింగ్‌ను సమీక్షించాలి",
-      "retryHint": "Kilo Pass స్థితిని లోడ్ చేయడానికి మళ్లీ ప్రయత్నిస్తుంది."
+      "retryHint": "Kilo Pass స్థితిని లోడ్ చేయడానికి మళ్లీ ప్రయత్నిస్తుంది.",
+      "billedAnnually": "వార్షికంగా బిల్ చేయబడుతుంది",
+      "billingCycle": "బిల్లింగ్ సైకిల్",
+      "condition": {
+        "blocked": {
+          "title": "పాస్ ప్రాసెసింగ్ బ్లాక్ చేయబడింది",
+          "description": "తదుపరి క్రెడిట్ వ్యవధి ప్రారంభమయ్యే ముందు తదుపరి పాస్ కేటాయింపులను సమీక్షించండి."
+        },
+        "failed": {
+          "title": "క్రెడిట్ ప్రాసెసింగ్ ఆలస్యమైంది",
+          "description": "Kilo స్వయంచాలకంగా మళ్లీ ప్రయత్నిస్తోంది. ప్రస్తుతం ఎలాంటి చర్య అవసరం లేదు."
+        },
+        "manual": {
+          "title": "పాస్ ప్రాసెసింగ్‌కు శ్రద్ధ అవసరం",
+          "description": "Kilo తదుపరి క్రెడిట్ వ్యవధిని సమీక్షిస్తోంది. ప్రస్తుత క్రెడిట్‌లు ప్రభావితం కావు."
+        },
+        "overallocated": {
+          "title": "పాస్ కేటాయింపులు అందుబాటులో ఉన్న పాస్‌లను మించిపోయాయి",
+          "description": "తదుపరి క్రెడిట్ వ్యవధి ప్రారంభమయ్యే ముందు తదుపరి పాస్ కేటాయింపులను నవీకరించండి."
+        },
+        "paymentReview": {
+          "title": "చెల్లింపుకు శ్రద్ధ అవసరం",
+          "description": "సంస్థల కోసం Kilo Passని యాక్టివేట్ చేయడానికి చెల్లింపు దశను పూర్తి చేయండి."
+        }
+      },
+      "coveredThrough": "ఇంత వరకు కవర్ చేయబడింది",
+      "creditsPerPassLabel": "పాస్‌కు క్రెడిట్‌లు",
+      "ends": "ముగుస్తుంది",
+      "price": "ధర",
+      "waitingForPayment": "చెల్లింపు కోసం వేచి ఉంది",
+      "creditsPerPass": "{{amount}} నెలవారీ",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} బోనస్",
+      "priceMonthly": "నెలకు {{price}}",
+      "priceYearly": "{{price}} నెలవారీ సమానం"
     },
     "memberChildOrgs": {
       "description": "ఈ పేరెంట్ సభ్యుడిని చైల్డ్ టీమ్‌లకు కేటాయించండి.",

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- mounts the organization billing screen across plan, seats, auto top-up and Kilo Pass readout states. */
 import {
   AUTO_TOP_UP_URL,
   bannerAction,
@@ -352,6 +353,125 @@ describe('OrganizationBillingScreen change plan placement', () => {
 
     expect(renderer.root.findAllByType('OrganizationPlanRefusal' as never).length).toBe(0);
     expect(manageOnWebLink(renderer, SUBSCRIPTIONS_URL)?.props.label).toBe('Change plan');
+    unmount();
+  });
+});
+
+describe('OrganizationBillingScreen Kilo Pass readout', () => {
+  function summary(overrides?: Record<string, unknown>) {
+    return {
+      state: 'active',
+      commercialState: 'active',
+      processingCondition: 'ready',
+      agreement: {
+        tier: 'tier_49',
+        cadence: 'monthly',
+        paidSeatCount: 4,
+        planVersion: 1,
+        paidThrough: '2027-03-01T00:00:00+00:00',
+        terms: {
+          tier: 'tier_49',
+          tierName: 'Pro',
+          pricePerPassUsd: 39.5,
+          baseCreditsPerPassUsd: 45,
+          bonusCreditsPerPassUsd: 7.5,
+          unlockSpendPerPassUsd: 100,
+          bonusMode: 'after_base',
+        },
+      },
+      ...overrides,
+    };
+  }
+
+  function row(renderer: Awaited<ReturnType<typeof mount>>['renderer'], label: string) {
+    // Billing rows appear before the Kilo Pass section, so take its last match.
+    return renderer.root.findAllByType('KvRow').findLast(node => node.props.label === label);
+  }
+
+  it('renders the stored terms, cadence, credits, and date rows', async () => {
+    queries.kiloPass.data = summary();
+
+    const { renderer, unmount } = await mount();
+
+    expect(row(renderer, 'Status')?.props.value).toBe('Active');
+    expect(row(renderer, 'Plan')?.props.value).toBe('Pro · 4 paid seats');
+    expect(row(renderer, 'Price')?.props.value).toBe('$158 per month');
+    expect(row(renderer, 'Billing cycle')?.props.value).toBe('Monthly');
+    expect(row(renderer, 'Credits per pass')?.props.value).toBe('$45 + $7.50 bonus');
+    expect(row(renderer, 'Covered through')?.props.value).toBeTruthy();
+    expect(row(renderer, 'Covered through')?.props.valueFace).toBe('text');
+    expect(row(renderer, 'Covered through')?.props.valueEllipsizeMode).toBe('tail');
+    unmount();
+  });
+
+  it('keeps the agreement rows under a warn-tinted condition notice and warns the status', async () => {
+    queries.kiloPass.data = summary({ processingCondition: 'blocked' });
+
+    const { renderer, unmount } = await mount();
+
+    expect(texts(renderer)).toContain('Pass processing is blocked');
+    expect(texts(renderer)).toContain(
+      'Review the next pass assignments before the next credit period can begin.'
+    );
+    const notice = renderer.root
+      .findAllByType('View' as never)
+      .find(node => String(node.props.className).includes('border-warn-tile-border'));
+    expect(notice?.props.className).toContain('rounded-xl border border-warn-tile-border');
+    expect(notice?.props.className).toContain('bg-warn-tile-bg');
+    expect(notice?.props.className).toContain('p-4');
+    expect(row(renderer, 'Status')?.props.valueTone).toBe('warn');
+    expect(row(renderer, 'Plan')?.props.value).toBe('Pro · 4 paid seats');
+    expect(row(renderer, 'Price')?.props.value).toBe('$158 per month');
+    unmount();
+  });
+
+  it('renders yearly terms and the Ends label', async () => {
+    queries.kiloPass.data = summary({
+      state: 'cancel_at_period_end',
+      commercialState: 'cancel_at_period_end',
+      agreement: {
+        ...summary().agreement,
+        cadence: 'yearly',
+      },
+    });
+
+    const { renderer, unmount } = await mount();
+
+    expect(row(renderer, 'Price')?.props.value).toBe('$158 monthly equivalent');
+    expect(row(renderer, 'Billing cycle')?.props.value).toBe('Yearly · billed annually');
+    expect(row(renderer, 'Ends')?.props.value).toBeTruthy();
+    expect(row(renderer, 'Covered through')).toBeUndefined();
+    unmount();
+  });
+
+  it('renders Not subscribed when the organization has no agreement', async () => {
+    queries.kiloPass.data = summary({
+      state: 'unavailable',
+      commercialState: null,
+      processingCondition: null,
+      agreement: null,
+    });
+
+    const { renderer, unmount } = await mount();
+
+    expect(row(renderer, 'Status')?.props.value).toBe('Not subscribed');
+    expect(row(renderer, 'Price')).toBeUndefined();
+    unmount();
+  });
+
+  it('offers the summary retry on a failed read with no data', async () => {
+    queries.kiloPass.isError = true;
+
+    const { renderer, unmount } = await mount();
+    const retry = onlyButton(renderer);
+    expect(retry.props.loading).toBe(false);
+
+    await act(() => {
+      handlerOf(retry, 'onPress')?.();
+    });
+
+    expect(queries.kiloPass.refetch).toHaveBeenCalledTimes(1);
+    expect(parentLinkQuery.refetch).not.toHaveBeenCalled();
     unmount();
   });
 });

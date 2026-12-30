@@ -3907,12 +3907,45 @@
       "overallocated": "Kilo Pass 배정 수가 유료 라이선스 수를 초과함",
       "paidSeat": "유료 좌석 {{displayCount}}개",
       "paidSeat_other": "유료 좌석 {{displayCount}}개",
-      "paymentNeedsAttention": "결제 확인 필요",
+      "paymentNeedsAttention": "결제에 주의가 필요함",
       "paymentPending": "결제 대기 중",
       "processingBlocked": "처리 차단됨",
       "processingNeedsReview": "처리 검토 필요",
       "retryHint": "Kilo Pass 상태를 다시 불러옵니다.",
-      "paidSeat_one": "유료 라이선스 {{displayCount}}개"
+      "paidSeat_one": "유료 라이선스 {{displayCount}}개",
+      "billedAnnually": "연간 결제",
+      "billingCycle": "결제 주기",
+      "condition": {
+        "blocked": {
+          "title": "패스 처리가 차단됨",
+          "description": "다음 크레딧 기간이 시작되기 전에 다음 패스 배정을 검토하세요."
+        },
+        "failed": {
+          "title": "크레딧 처리 지연됨",
+          "description": "Kilo가 자동으로 재시도 중입니다. 지금은 별도 조치가 필요하지 않습니다."
+        },
+        "manual": {
+          "title": "패스 처리에 주의가 필요함",
+          "description": "Kilo가 다음 크레딧 기간을 검토 중입니다. 현재 크레딧은 영향을 받지 않습니다."
+        },
+        "overallocated": {
+          "title": "패스 할당이 사용 가능한 패스를 초과함",
+          "description": "다음 크레딧 기간이 시작되기 전에 다음 패스 배정을 업데이트하세요."
+        },
+        "paymentReview": {
+          "title": "결제에 주의가 필요함",
+          "description": "조직용 Kilo 패스를 활성화하려면 결제 단계를 완료하세요."
+        }
+      },
+      "coveredThrough": "적용 종료일",
+      "creditsPerPassLabel": "패스당 크레딧",
+      "ends": "종료일",
+      "price": "가격",
+      "waitingForPayment": "결제 대기 중",
+      "creditsPerPass": "월 {{amount}}",
+      "creditsPerPassWithBonus": "{{base}} + 보너스 {{bonus}}",
+      "priceMonthly": "월 {{price}}",
+      "priceYearly": "월 환산 {{price}}"
     },
     "memberChildOrgs": {
       "description": "이 상위 멤버를 하위 팀에 할당합니다.",

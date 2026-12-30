@@ -3910,11 +3910,44 @@
       "overallocated": "パスの割り当てが有料シート数を超えています",
       "paidSeat": "有料シート{{displayCount}}席",
       "paidSeat_other": "有料シート{{displayCount}}席",
-      "paymentNeedsAttention": "支払いへの対応が必要",
+      "paymentNeedsAttention": "支払いの対応が必要です",
       "paymentPending": "お支払い保留中",
       "processingBlocked": "処理がブロックされています",
       "processingNeedsReview": "処理内容の確認が必要",
-      "retryHint": "Kilo Passのステータスの読み込みを再試行します。"
+      "retryHint": "Kilo Passのステータスの読み込みを再試行します。",
+      "billedAnnually": "年払い",
+      "billingCycle": "請求サイクル",
+      "condition": {
+        "blocked": {
+          "title": "パスの処理がブロックされています",
+          "description": "次のクレジット期間を開始する前に、次のパスの割り当てを確認してください。"
+        },
+        "failed": {
+          "title": "クレジットの処理が遅れています",
+          "description": "Kiloが自動的に再試行しています。今すぐの対応は必要ありません。"
+        },
+        "manual": {
+          "title": "パスの処理に対応が必要です",
+          "description": "Kiloが次のクレジット期間を確認しています。現在のクレジットには影響ありません。"
+        },
+        "overallocated": {
+          "title": "パスの割り当てが利用可能なパス数を超えています",
+          "description": "次のクレジット期間を開始する前に、次のパスの割り当てを更新してください。"
+        },
+        "paymentReview": {
+          "title": "支払いに対応が必要です",
+          "description": "Kilo Pass for Organizationsを有効にするには、支払いステップを完了してください。"
+        }
+      },
+      "coveredThrough": "適用期限",
+      "creditsPerPassLabel": "パスあたりのクレジット",
+      "ends": "終了",
+      "price": "料金",
+      "waitingForPayment": "支払い待ち",
+      "creditsPerPass": "{{amount}}（毎月）",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}}（ボーナス）",
+      "priceMonthly": "{{price}}/月",
+      "priceYearly": "{{price}}（月額換算）"
     },
     "memberChildOrgs": {
       "description": "この親メンバーを子チームに割り当てます。",

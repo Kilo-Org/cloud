@@ -3982,11 +3982,44 @@
       "paidSeat_one": "{{displayCount}} bayad na puwesto",
       "paidSeat": "{{displayCount}} na bayad na puwesto",
       "paidSeat_other": "{{displayCount}} na bayad na puwesto",
-      "paymentNeedsAttention": "Kailangang asikasuhin ang pagbabayad",
+      "paymentNeedsAttention": "Nangangailangan ng pansin ang pagbabayad",
       "paymentPending": "Nakabinbin ang pagbabayad",
       "processingBlocked": "Naharang ang pagproseso",
       "processingNeedsReview": "Kailangang suriin ang pagproseso",
-      "retryHint": "Muling sinusubukang i-load ang status ng Kilo Pass."
+      "retryHint": "Muling sinusubukang i-load ang status ng Kilo Pass.",
+      "billedAnnually": "sinisingil taun-taon",
+      "billingCycle": "Siklo ng pagsingil",
+      "condition": {
+        "blocked": {
+          "title": "Naka-block ang pagproseso ng pass",
+          "description": "Suriin ang mga assignment para sa susunod na pass bago magsimula ang susunod na panahon ng kredito."
+        },
+        "failed": {
+          "title": "Naantala ang pagproseso ng Kredito",
+          "description": "Awtomatikong muling sinusubukan ng Kilo. Walang kailangang gawin sa ngayon."
+        },
+        "manual": {
+          "title": "Kailangan ng pansin ang pagproseso ng pass",
+          "description": "Sinusuri ng Kilo ang susunod na panahon ng kredito. Hindi apektado ang kasalukuyang kredito."
+        },
+        "overallocated": {
+          "title": "Lumalampas ang mga pagtatalaga ng pass sa mga magagamit na pass",
+          "description": "I-update ang mga assignment para sa susunod na pass bago magsimula ang susunod na panahon ng kredito."
+        },
+        "paymentReview": {
+          "title": "Kailangan ng pansin ang pagbabayad",
+          "description": "Kumpletuhin ang hakbang sa pagbabayad para ma-activate ang Kilo Pass para sa Mga Organisasyon."
+        }
+      },
+      "coveredThrough": "Saklaw hanggang",
+      "creditsPerPassLabel": "Kredito bawat pass",
+      "ends": "Magtatapos",
+      "price": "Presyo",
+      "waitingForPayment": "Naghihintay ng pagbabayad",
+      "creditsPerPass": "{{amount}} bawat buwan",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} na bonus",
+      "priceMonthly": "{{price}} bawat buwan",
+      "priceYearly": "{{price}} katumbas bawat buwan"
     },
     "memberChildOrgs": {
       "description": "Italaga ang parent member na ito sa mga child team.",

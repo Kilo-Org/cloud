@@ -3982,11 +3982,44 @@
       "paidSeat_one": "{{displayCount}}টি কেনা সিট",
       "paidSeat": "{{displayCount}}টি পেইড সিট",
       "paidSeat_other": "{{displayCount}}টি পেইড সিট",
-      "paymentNeedsAttention": "পেমেন্টের বিষয়টি দেখুন",
+      "paymentNeedsAttention": "পেমেন্টে মনোযোগ প্রয়োজন",
       "paymentPending": "পেমেন্টের অপেক্ষায়",
       "processingBlocked": "প্রক্রিয়াকরণ আটকে আছে",
       "processingNeedsReview": "প্রক্রিয়াকরণ পর্যালোচনা করা প্রয়োজন",
-      "retryHint": "Kilo Pass-এর অবস্থা লোড করার জন্য আবার চেষ্টা করে।"
+      "retryHint": "Kilo Pass-এর অবস্থা লোড করার জন্য আবার চেষ্টা করে।",
+      "billedAnnually": "বার্ষিক বিল করা হয়",
+      "billingCycle": "বিলিং চক্র",
+      "condition": {
+        "blocked": {
+          "title": "পাস প্রক্রিয়াকরণ ব্লক করা হয়েছে",
+          "description": "পরবর্তী ক্রেডিট পিরিয়ড শুরু হওয়ার আগে পরবর্তী পাস অ্যাসাইনমেন্টগুলো পর্যালোচনা করুন।"
+        },
+        "failed": {
+          "title": "ক্রেডিট প্রক্রিয়াকরণ বিলম্বিত হয়েছে",
+          "description": "Kilo স্বয়ংক্রিয়ভাবে পুনরায় চেষ্টা করছে। এখন কোনো পদক্ষেপের প্রয়োজন নেই।"
+        },
+        "manual": {
+          "title": "পাস প্রক্রিয়াকরণে মনোযোগ প্রয়োজন",
+          "description": "Kilo পরবর্তী ক্রেডিট পিরিয়ড পর্যালোচনা করছে। বর্তমান ক্রেডিটগুলো প্রভাবিত হচ্ছে না।"
+        },
+        "overallocated": {
+          "title": "পাস বরাদ্দ উপলব্ধ পাসের চেয়ে বেশি",
+          "description": "পরবর্তী ক্রেডিট পিরিয়ড শুরু হওয়ার আগে পরবর্তী পাস অ্যাসাইনমেন্টগুলো আপডেট করুন।"
+        },
+        "paymentReview": {
+          "title": "পেমেন্টে মনোযোগ প্রয়োজন",
+          "description": "Kilo Pass for Organizations সক্রিয় করতে পেমেন্ট ধাপটি সম্পূর্ণ করুন।"
+        }
+      },
+      "coveredThrough": "কভার করা হয়েছে",
+      "creditsPerPassLabel": "প্রতি পাসে ক্রেডিট",
+      "ends": "শেষ",
+      "price": "মূল্য",
+      "waitingForPayment": "পেমেন্টের অপেক্ষায়",
+      "creditsPerPass": "মাসিক {{amount}}",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} বোনাস",
+      "priceMonthly": "{{price}} প্রতি মাসে",
+      "priceYearly": "{{price}} মাসিক সমতুল্য"
     },
     "memberChildOrgs": {
       "description": "এই প্যারেন্ট সদস্যকে চাইল্ড টিমে নির্ধারণ করুন।",

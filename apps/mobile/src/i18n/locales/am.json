@@ -3982,11 +3982,44 @@
       "paidSeat_one": "{{displayCount}} ክፍያ የተፈጸመለት የተጠቃሚ ፈቃድ",
       "paidSeat": "ክፍያ የተፈጸመላቸው {{displayCount}} የተጠቃሚ ፈቃዶች",
       "paidSeat_other": "ክፍያ የተፈጸመላቸው {{displayCount}} የተጠቃሚ ፈቃዶች",
-      "paymentNeedsAttention": "ክፍያው ትኩረት ይፈልጋል",
+      "paymentNeedsAttention": "ክፍያ ትኩረት ይፈልጋል",
       "paymentPending": "ክፍያው በመጠባበቅ ላይ ነው",
       "processingBlocked": "ሂደቱ ታግዷል",
       "processingNeedsReview": "ሂደቱ ግምገማ ይፈልጋል",
-      "retryHint": "የKilo Pass ሁኔታን ለመጫን እንደገና ይሞክራል።"
+      "retryHint": "የKilo Pass ሁኔታን ለመጫን እንደገና ይሞክራል።",
+      "billedAnnually": "በዓመት ይከፈላል",
+      "billingCycle": "የክፍያ ዑደት",
+      "condition": {
+        "blocked": {
+          "title": "የፓስ ሂደት ታግዷል",
+          "description": "የሚቀጥለው የክሬዲት ወቅት ከመጀመሩ በፊት የሚቀጥለውን የፓስ ምደባዎች ይገምግሙ።"
+        },
+        "failed": {
+          "title": "የክሬዲት ሂደት ዘግይቷል",
+          "description": "Kilo በራስ-ሰር እየሞከረ ነው። አሁን ምንም እርምጃ አያስፈልግም።"
+        },
+        "manual": {
+          "title": "የፓስ ሂደት ትኩረት ይፈልጋል",
+          "description": "ኪሎ የሚቀጥለውን የክሬዲት ወቅት እየገመገመ ነው። የአሁኑ ክሬዲቶች አልተነኩም።"
+        },
+        "overallocated": {
+          "title": "የፓስ ምደባዎች ካሉት ፓሶች በላይ ናቸው",
+          "description": "የሚቀጥለው የክሬዲት ወቅት ከመጀመሩ በፊት የሚቀጥለውን የፓስ ምደባዎች ያዘምኑ።"
+        },
+        "paymentReview": {
+          "title": "ክፍያ ትኩረት ይፈልጋል",
+          "description": "Kilo Pass ለድርጅቶች ለማግበር የክፍያ ደረጃውን ያጠናቅቁ።"
+        }
+      },
+      "coveredThrough": "የተሸፈነው እስከ",
+      "creditsPerPassLabel": "ክሬዲቶች በእያንዳንዱ ፓስ",
+      "ends": "የሚያበቃበት",
+      "price": "ዋጋ",
+      "waitingForPayment": "ለክፍያ በመጠበቅ ላይ",
+      "creditsPerPass": "{{amount}} በወር",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} ጉርሻ",
+      "priceMonthly": "{{price}} በወር",
+      "priceYearly": "{{price}} ወርሃዊ አቻ"
     },
     "memberChildOrgs": {
       "description": "ይህን ወላጅ አባል ወደ ልጅ ቡድኖች መድብ።",

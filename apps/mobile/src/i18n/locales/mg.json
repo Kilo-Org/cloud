@@ -3982,11 +3982,44 @@
       "paidSeat_one": "toerana voaloa {{displayCount}}",
       "paidSeat": "Toerana {{displayCount}} voaloa",
       "paidSeat_other": "Toerana {{displayCount}} voaloa",
-      "paymentNeedsAttention": "Mila jerena ny fandoavam-bola",
+      "paymentNeedsAttention": "Mila fiheverana ny fandoavana",
       "paymentPending": "Miandry fandoavana",
       "processingBlocked": "Voasakana ny fikirakirana",
       "processingNeedsReview": "Mila dinihina ny fikirakirana",
-      "retryHint": "Manandrana maka indray ny satan'ny Kilo Pass."
+      "retryHint": "Manandrana maka indray ny satan'ny Kilo Pass.",
+      "billedAnnually": "faktiorana isan-taona",
+      "billingCycle": "Tsingerin'ny faktiora",
+      "condition": {
+        "blocked": {
+          "title": "Voasakana ny fanodinana ny pas",
+          "description": "Diniho ny fanendrena fandalovana manaraka alohan'ny hanombohan'ny vanim-potoana kireditra manaraka."
+        },
+        "failed": {
+          "title": "Nahemotra ny fanodinana ny kireditra",
+          "description": "Manandrana indray ho azy i Kilo. Tsy misy hetsika ilaina amin'izao fotoana izao."
+        },
+        "manual": {
+          "title": "Mila fiheverana ny fanodinana ny pas",
+          "description": "Ny Kilo dia mandinika ny vanim-potoana kireditra manaraka. Tsy misy fiantraikany amin'ny kireditra ankehitriny."
+        },
+        "overallocated": {
+          "title": "Mihoatra ny pas azo ampiasaina ny fanendrena pas",
+          "description": "Havaozina ny fanendrena fandalovana manaraka alohan'ny hanombohan'ny vanim-potoana kireditra manaraka."
+        },
+        "paymentReview": {
+          "title": "Mila fiheverana ny fandoavana",
+          "description": "Vitao ny dingan'ny fandoavana mba hampandeha ny Kilo Pass ho an'ny Fikambanana."
+        }
+      },
+      "coveredThrough": "Voarakotra hatramin'ny",
+      "creditsPerPassLabel": "Kireditra isaky ny pas",
+      "ends": "Mifarana",
+      "price": "Vidiny",
+      "waitingForPayment": "Miandry fandoavana",
+      "creditsPerPass": "{{amount}} isam-bolana",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} tombony",
+      "priceMonthly": "{{price}} isam-bolana",
+      "priceYearly": "{{price}} mitovy amin'ny isam-bolana"
     },
     "memberChildOrgs": {
       "description": "Ampifandraiso amin'ny vondrona zana ity mpikambana ray ity.",

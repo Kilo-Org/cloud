@@ -4052,12 +4052,45 @@
       "paidSeat_one": "{{displayCount}} llicència de pagament",
       "paidSeat": "{{displayCount}} llicències de pagament",
       "paidSeat_other": "{{displayCount}} llicències de pagament",
-      "paymentNeedsAttention": "Cal revisar el pagament",
+      "paymentNeedsAttention": "El pagament requereix atenció",
       "paymentPending": "Pagament pendent",
       "processingBlocked": "Processament bloquejat",
       "processingNeedsReview": "Cal revisar el processament",
       "retryHint": "Torna a provar de carregar l'estat de Kilo Pass.",
-      "paidSeat_many": "{{displayCount}} llicències de pagament"
+      "paidSeat_many": "{{displayCount}} llicències de pagament",
+      "billedAnnually": "facturat anualment",
+      "billingCycle": "Cicle de facturació",
+      "condition": {
+        "blocked": {
+          "title": "El processament del pass està bloquejat",
+          "description": "Revisa les assignacions del proper pass abans que pugui començar el proper període de crèdit."
+        },
+        "failed": {
+          "title": "El processament de Crèdits està endarrerit",
+          "description": "Kilo ho torna a provar automàticament. Ara mateix no cal cap acció."
+        },
+        "manual": {
+          "title": "El processament del pass necessita atenció",
+          "description": "Kilo està revisant el proper període de crèdit. Els crèdits actuals no es veuen afectats."
+        },
+        "overallocated": {
+          "title": "Les assignacions de pass superen els pass disponibles",
+          "description": "Actualitza les assignacions del proper pass abans que pugui començar el proper període de crèdit."
+        },
+        "paymentReview": {
+          "title": "El pagament necessita atenció",
+          "description": "Completa el pas de pagament per activar Kilo Pass per a Organitzacions."
+        }
+      },
+      "coveredThrough": "Cobert fins a",
+      "creditsPerPassLabel": "Crèdits per pass",
+      "ends": "Finalitza",
+      "price": "Preu",
+      "waitingForPayment": "S'està esperant el pagament",
+      "creditsPerPass": "{{amount}} al mes",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} de bonificació",
+      "priceMonthly": "{{price}} al mes",
+      "priceYearly": "equivalent mensual de {{price}}"
     },
     "memberChildOrgs": {
       "description": "Assigna aquest membre principal als equips filials.",

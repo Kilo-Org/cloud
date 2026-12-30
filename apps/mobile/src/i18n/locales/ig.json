@@ -3922,11 +3922,44 @@
       "overallocated": "Ọnụ ọgụgụ ndị e kenyere Pass karịrị oghere ndị otu akwụgoro ụgwọ",
       "paidSeat": "oghere ndị otu {{displayCount}} akwụgoro ụgwọ",
       "paidSeat_other": "oghere ndị otu {{displayCount}} akwụgoro ụgwọ",
-      "paymentNeedsAttention": "Ịkwụ ụgwọ chọrọ nlebara anya",
+      "paymentNeedsAttention": "Ịgba ụgwọ chọrọ nlebara anya",
       "paymentPending": "Ịkwụ ụgwọ na-echere",
       "processingBlocked": "Egbochiri nhazi",
       "processingNeedsReview": "Nhazi chọrọ nyocha",
-      "retryHint": "Ọ na-anwa ibudata ọnọdụ Kilo Pass ọzọ."
+      "retryHint": "Ọ na-anwa ibudata ọnọdụ Kilo Pass ọzọ.",
+      "billedAnnually": "A na-akwụ ụgwọ kwa afọ",
+      "billingCycle": "Usoro ịgba ụgwọ",
+      "condition": {
+        "blocked": {
+          "title": "Egbochiri nhazi Pass",
+          "description": "Nyochaa nyefe pass ndị na-esote tupu oge kredit na-esote enwee ike ịmalite."
+        },
+        "failed": {
+          "title": "Nhazi Kredit na-egbu oge",
+          "description": "Kilo na-anwa ọzọ na-akpaghị aka. Ọ dịghị ihe ọ bụla ị ga-eme ugbu a."
+        },
+        "manual": {
+          "title": "Nhazi Pass chọrọ nlebara anya",
+          "description": "Kilo na-enyocha oge kredit na-esote. Kredit ndị dị ugbu a emetụtaghị."
+        },
+        "overallocated": {
+          "title": "Ndị e kenyere Pass karịrị Pass ndị dịnụ",
+          "description": "Melite nyefe pass ndị na-esote tupu oge kredit na-esote enwee ike ịmalite."
+        },
+        "paymentReview": {
+          "title": "Ịkwụ ụgwọ chọrọ nlebara anya",
+          "description": "Mechaa nzọụkwụ ịkwụ ụgwọ iji mee ka Kilo Pass rụọ ọrụ maka òtù."
+        }
+      },
+      "coveredThrough": "E kpuchiri ruo",
+      "creditsPerPassLabel": "Kredit kwa Pass",
+      "ends": "Na-agwụ",
+      "price": "Ọnụ ahịa",
+      "waitingForPayment": "Na-eche ịkwụ ụgwọ",
+      "creditsPerPass": "{{amount}} kwa ọnwa",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} mgbakwunye",
+      "priceMonthly": "{{price}} kwa ọnwa",
+      "priceYearly": "{{price}} nha kwa ọnwa"
     },
     "memberChildOrgs": {
       "description": "Kenye onye otu nne a na òtù ụmụ.",

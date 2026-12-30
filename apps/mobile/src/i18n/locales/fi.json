@@ -3982,11 +3982,44 @@
       "paidSeat_one": "{{displayCount}} maksullinen käyttäjäpaikka",
       "paidSeat": "{{displayCount}} maksullista käyttäjäpaikkaa",
       "paidSeat_other": "{{displayCount}} maksullista käyttäjäpaikkaa",
-      "paymentNeedsAttention": "Maksu vaatii toimenpiteitä",
+      "paymentNeedsAttention": "Maksu vaatii huomiota",
       "paymentPending": "Odottaa maksua",
       "processingBlocked": "Käsittely estetty",
       "processingNeedsReview": "Käsittely vaatii tarkistusta",
-      "retryHint": "Yrittää ladata Kilo Passin tilan uudelleen."
+      "retryHint": "Yrittää ladata Kilo Passin tilan uudelleen.",
+      "billedAnnually": "laskutetaan vuosittain",
+      "billingCycle": "Laskutusjakso",
+      "condition": {
+        "blocked": {
+          "title": "Passin käsittely on estetty",
+          "description": "Tarkista seuraavan passin määritykset ennen kuin seuraava krediittikausi voi alkaa."
+        },
+        "failed": {
+          "title": "Krediittien käsittely on viivästynyt",
+          "description": "Kilo yrittää uudelleen automaattisesti. Toimenpiteitä ei tarvita nyt."
+        },
+        "manual": {
+          "title": "Passin käsittely vaatii huomiota",
+          "description": "Kilo tarkastaa seuraavaa krediittikautta. Nykyiset krediitit eivät muutu."
+        },
+        "overallocated": {
+          "title": "Passimääritykset ylittävät saatavilla olevat passit",
+          "description": "Päivitä seuraavan passin määritykset ennen kuin seuraava krediittikausi voi alkaa."
+        },
+        "paymentReview": {
+          "title": "Maksu vaatii huomiota",
+          "description": "Suorita maksuvaihe ottaaksesi Kilo Passin käyttöön organisaatioille."
+        }
+      },
+      "coveredThrough": "Voimassa asti",
+      "creditsPerPassLabel": "Krediittejä per passi",
+      "ends": "Päättyy",
+      "price": "Hinta",
+      "waitingForPayment": "Odotetaan maksua",
+      "creditsPerPass": "{{amount}} kuukaudessa",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} bonusta",
+      "priceMonthly": "{{price}} kuukaudessa",
+      "priceYearly": "{{price}} kuukausivastine"
     },
     "memberChildOrgs": {
       "description": "Määritä tämä ylätason jäsen alatiimeihin.",

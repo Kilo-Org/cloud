@@ -3982,11 +3982,44 @@
       "paidSeat_one": "{{displayCount}} plas peye",
       "paidSeat": "{{displayCount}} plas peye",
       "paidSeat_other": "{{displayCount}} plas peye",
-      "paymentNeedsAttention": "Peman an bezwen atansyon ou",
+      "paymentNeedsAttention": "Peman bezwen atansyon",
       "paymentPending": "Peman annatant",
       "processingBlocked": "Tretman bloke",
       "processingNeedsReview": "Tretman an bezwen verifikasyon",
-      "retryHint": "Eseye chaje estati Kilo Pass la ankò."
+      "retryHint": "Eseye chaje estati Kilo Pass la ankò.",
+      "billedAnnually": "faktire chak ane",
+      "billingCycle": "Sik faktirasyon",
+      "condition": {
+        "blocked": {
+          "title": "Tretman pase bloke",
+          "description": "Revize afektasyon pwochen pase yo anvan pwochen peryòd kredi a ka kòmanse."
+        },
+        "failed": {
+          "title": "Tretman Kredi a retade",
+          "description": "Kilo ap reeseye otomatikman. Okenn aksyon pa nesesè kounye a."
+        },
+        "manual": {
+          "title": "Tretman pase bezwen atansyon",
+          "description": "Kilo ap revize pwochen peryòd kredi a. Kredi aktyèl yo pa afekte."
+        },
+        "overallocated": {
+          "title": "Afektasyon pase yo depase pase ki disponib yo",
+          "description": "Mete ajou afektasyon pwochen pase yo anvan pwochen peryòd kredi a ka kòmanse."
+        },
+        "paymentReview": {
+          "title": "Peman bezwen atansyon",
+          "description": "Konplete etap peman an pou aktive Kilo Pass pou Òganizasyon yo."
+        }
+      },
+      "coveredThrough": "Kouvri jiska",
+      "creditsPerPassLabel": "Kredi pou chak pase",
+      "ends": "Fini",
+      "price": "Pri",
+      "waitingForPayment": "Ap tann peman",
+      "creditsPerPass": "{{amount}} pa mwa",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} bonis",
+      "priceMonthly": "{{price}} pa mwa",
+      "priceYearly": "{{price}} ekivalan mansyèl"
     },
     "memberChildOrgs": {
       "description": "Asiyen manm paran sa a nan ekip pitit yo.",

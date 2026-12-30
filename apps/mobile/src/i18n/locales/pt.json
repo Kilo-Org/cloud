@@ -4128,7 +4128,40 @@
       "processingBlocked": "Processamento bloqueado",
       "processingNeedsReview": "O processamento requer revisão",
       "retryHint": "Volta a tentar carregar o estado do Kilo Pass.",
-      "paidSeat_many": "{{displayCount}} lugares pagos"
+      "paidSeat_many": "{{displayCount}} lugares pagos",
+      "billedAnnually": "faturado anualmente",
+      "billingCycle": "Ciclo de faturação",
+      "condition": {
+        "blocked": {
+          "title": "O processamento do passe está bloqueado",
+          "description": "Reveja as atribuições do próximo passe antes de o próximo período de créditos poder começar."
+        },
+        "failed": {
+          "title": "O processamento de Créditos está atrasado",
+          "description": "O Kilo está a tentar novamente automaticamente. Não é necessária nenhuma ação de momento."
+        },
+        "manual": {
+          "title": "O processamento de passes requer atenção",
+          "description": "A Kilo está a rever o próximo período de créditos. Os créditos atuais não são afetados."
+        },
+        "overallocated": {
+          "title": "As atribuições de passes excedem os passes disponíveis",
+          "description": "Atualize as atribuições do próximo passe antes de o próximo período de créditos poder começar."
+        },
+        "paymentReview": {
+          "title": "O pagamento requer atenção",
+          "description": "Conclua o passo de pagamento para ativar o Kilo Pass para Organizações."
+        }
+      },
+      "coveredThrough": "Coberto até",
+      "creditsPerPassLabel": "Créditos por passe",
+      "ends": "Termina",
+      "price": "Preço",
+      "waitingForPayment": "A aguardar pagamento",
+      "creditsPerPass": "{{amount}} por mês",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} de bónus",
+      "priceMonthly": "{{price}} por mês",
+      "priceYearly": "{{price}} equivalente mensal"
     },
     "memberChildOrgs": {
       "description": "Atribuir este membro principal a equipas subordinadas.",

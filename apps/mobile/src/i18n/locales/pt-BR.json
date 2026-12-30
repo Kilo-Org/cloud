@@ -4115,12 +4115,45 @@
       "paidSeat": "{{displayCount}} licenças pagas",
       "paidSeat_other": "{{displayCount}} licenças pagas",
       "paidSeat_zero": "{{displayCount}} licenças pagas",
-      "paymentNeedsAttention": "O pagamento precisa de atenção",
+      "paymentNeedsAttention": "O pagamento requer atenção",
       "paymentPending": "Pagamento pendente",
       "processingBlocked": "Processamento bloqueado",
       "processingNeedsReview": "O processamento precisa de revisão",
       "retryHint": "Tenta novamente carregar o status do Kilo Pass.",
-      "paidSeat_many": "{{displayCount}} licenças pagas"
+      "paidSeat_many": "{{displayCount}} licenças pagas",
+      "billedAnnually": "cobrado anualmente",
+      "billingCycle": "Ciclo de cobrança",
+      "condition": {
+        "blocked": {
+          "title": "O processamento de passes está bloqueado",
+          "description": "Revise as atribuições do próximo passe antes que o próximo período de créditos possa começar."
+        },
+        "failed": {
+          "title": "O processamento de Créditos está atrasado",
+          "description": "O Kilo está tentando novamente automaticamente. Nenhuma ação é necessária no momento."
+        },
+        "manual": {
+          "title": "O processamento de passes precisa de atenção",
+          "description": "O Kilo está revisando o próximo período de créditos. Os créditos atuais não são afetados."
+        },
+        "overallocated": {
+          "title": "As atribuições de passes excedem os passes disponíveis",
+          "description": "Atualize as atribuições do próximo passe antes que o próximo período de créditos possa começar."
+        },
+        "paymentReview": {
+          "title": "O pagamento precisa de atenção",
+          "description": "Conclua a etapa de pagamento para ativar o Kilo Pass para Organizações."
+        }
+      },
+      "coveredThrough": "Coberto até",
+      "creditsPerPassLabel": "Créditos por passe",
+      "ends": "Termina",
+      "price": "Preço",
+      "waitingForPayment": "Aguardando pagamento",
+      "creditsPerPass": "{{amount}} por mês",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} de bônus",
+      "priceMonthly": "{{price}} por mês",
+      "priceYearly": "{{price}} equivalente mensal"
     },
     "memberChildOrgs": {
       "description": "Atribua este membro pai a equipes filhas.",

@@ -3982,11 +3982,44 @@
       "paidSeat_one": "{{displayCount}} платено место",
       "paidSeat": "{{displayCount}} платени места",
       "paidSeat_other": "{{displayCount}} платени места",
-      "paymentNeedsAttention": "Потребна е проверка на плаќањето",
+      "paymentNeedsAttention": "Плаќањето бара внимание",
       "paymentPending": "Плаќањето е на чекање",
       "processingBlocked": "Обработката е блокирана",
       "processingNeedsReview": "Потребна е проверка на обработката",
-      "retryHint": "Повторно се обидува да го вчита статусот на Kilo Pass."
+      "retryHint": "Повторно се обидува да го вчита статусот на Kilo Pass.",
+      "billedAnnually": "наплаќа се годишно",
+      "billingCycle": "Циклус на наплата",
+      "condition": {
+        "blocked": {
+          "title": "Обработката на пропусниците е блокирана",
+          "description": "Прегледајте ги доделувањата за следната пропусница пред да започне следниот период на кредити."
+        },
+        "failed": {
+          "title": "Обработката на кредитите е одложена",
+          "description": "Kilo автоматски се обидува повторно. Во моментов не е потребно никакво дејство."
+        },
+        "manual": {
+          "title": "Обработката на пропусниците бара внимание",
+          "description": "Kilo го прегледува следниот период на кредити. Тековните кредити не се засегнати."
+        },
+        "overallocated": {
+          "title": "Доделувањата на пропусници ги надминуваат достапните пропусници",
+          "description": "Ажурирајте ги доделувањата за следната пропусница пред да започне следниот период на кредити."
+        },
+        "paymentReview": {
+          "title": "Плаќањето бара внимание",
+          "description": "Завршете го чекорот за плаќање за да го активирате Kilo Pass за организации."
+        }
+      },
+      "coveredThrough": "Покриено до",
+      "creditsPerPassLabel": "Кредити по пропусница",
+      "ends": "Завршува",
+      "price": "Цена",
+      "waitingForPayment": "Се чека плаќање",
+      "creditsPerPass": "{{amount}} месечно",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} бонус",
+      "priceMonthly": "{{price}} месечно",
+      "priceYearly": "{{price}} месечен еквивалент"
     },
     "memberChildOrgs": {
       "description": "Доделете го овој родителски член на подредени тимови.",

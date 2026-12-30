@@ -3982,11 +3982,44 @@
       "paidSeat_one": "{{displayCount}} վճարովի տեղ",
       "paidSeat": "{{displayCount}} վճարովի տեղ",
       "paidSeat_other": "{{displayCount}} վճարովի տեղ",
-      "paymentNeedsAttention": "Վճարումը ձեր ուշադրությունն է պահանջում",
+      "paymentNeedsAttention": "Վճարումը պահանջում է ուշադրություն",
       "paymentPending": "Վճարումը սպասման մեջ է",
       "processingBlocked": "Մշակումն արգելափակված է",
       "processingNeedsReview": "Մշակումը ստուգման կարիք ունի",
-      "retryHint": "Կրկին փորձում է բեռնել Kilo Pass-ի կարգավիճակը։"
+      "retryHint": "Կրկին փորձում է բեռնել Kilo Pass-ի կարգավիճակը։",
+      "billedAnnually": "տարեկան վճարով",
+      "billingCycle": "Վճարման ցիկլ",
+      "condition": {
+        "blocked": {
+          "title": "Pass-ի մշակումը արգելափակված է",
+          "description": "Վերանայեք հաջորդ փուլի նշանակումները, նախքան կրեդիտների հաջորդ ժամանակաշրջանի մեկնարկը։"
+        },
+        "failed": {
+          "title": "Կրեդիտների մշակումը հապաղում է",
+          "description": "Kilo-ն ավտոմատ կերպով կրկին փորձում է։ Այժմ որևէ գործողություն չի պահանջվում։"
+        },
+        "manual": {
+          "title": "Pass-ի մշակումը պահանջում է ուշադրություն",
+          "description": "Kilo-ն վերանայում է կրեդիտների հաջորդ ժամանակաշրջանը։ Ընթացիկ կրեդիտները մնում են անփոփոխ։"
+        },
+        "overallocated": {
+          "title": "Pass-ի նշանակումները գերազանցում են հասանելի Pass-երի քանակը",
+          "description": "Թարմացրեք հաջորդ փուլի նշանակումները, նախքան կրեդիտների հաջորդ ժամանակաշրջանի մեկնարկը։"
+        },
+        "paymentReview": {
+          "title": "Վճարումը պահանջում է ուշադրություն",
+          "description": "Ավարտեք վճարման քայլը՝ Kilo Pass-ը Կազմակերպությունների համար ակտիվացնելու համար։"
+        }
+      },
+      "coveredThrough": "Ծածկված է մինչև",
+      "creditsPerPassLabel": "Կրեդիտներ մեկ Pass-ի համար",
+      "ends": "Ավարտվում է",
+      "price": "Գին",
+      "waitingForPayment": "Սպասում է վճարմանը",
+      "creditsPerPass": "{{amount}} ամսական",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} բոնուս",
+      "priceMonthly": "{{price}} ամսական",
+      "priceYearly": "{{price}} ամսական համարժեք"
     },
     "memberChildOrgs": {
       "description": "Նշանակեք այս ծնող անդամին ենթաթիմերին։",

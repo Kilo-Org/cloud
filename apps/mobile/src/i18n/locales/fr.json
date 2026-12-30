@@ -4044,12 +4044,45 @@
       "paidSeat_one": "{{displayCount}} licence payée",
       "paidSeat": "{{displayCount}} licences payées",
       "paidSeat_other": "{{displayCount}} licences payées",
-      "paymentNeedsAttention": "Paiement à vérifier",
+      "paymentNeedsAttention": "Le paiement nécessite votre attention",
       "paymentPending": "Paiement en attente",
       "processingBlocked": "Traitement bloqué",
       "processingNeedsReview": "Traitement à examiner",
       "retryHint": "Relance le chargement du statut de Kilo Pass.",
-      "paidSeat_many": "{{displayCount}} licences payées"
+      "paidSeat_many": "{{displayCount}} licences payées",
+      "billedAnnually": "facturé annuellement",
+      "billingCycle": "Cycle de facturation",
+      "condition": {
+        "blocked": {
+          "title": "Le traitement du pass est bloqué",
+          "description": "Examinez les affectations de pass pour la prochaine période avant qu'elle puisse commencer."
+        },
+        "failed": {
+          "title": "Le traitement des Crédits est retardé",
+          "description": "Kilo réessaie automatiquement. Aucune action n'est nécessaire pour le moment."
+        },
+        "manual": {
+          "title": "Le traitement du pass nécessite votre attention",
+          "description": "Kilo examine la prochaine période de crédits. Les crédits actuels ne sont pas affectés."
+        },
+        "overallocated": {
+          "title": "Les attributions de pass dépassent les pass disponibles",
+          "description": "Mettez à jour les affectations de pass pour la prochaine période avant qu'elle puisse commencer."
+        },
+        "paymentReview": {
+          "title": "Le paiement nécessite votre attention",
+          "description": "Terminez l'étape de paiement pour activer Kilo Pass pour les organisations."
+        }
+      },
+      "coveredThrough": "Couvert jusqu'au",
+      "creditsPerPassLabel": "Crédits par pass",
+      "ends": "Fin",
+      "price": "Prix",
+      "waitingForPayment": "En attente de paiement",
+      "creditsPerPass": "{{amount}} par mois",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} de bonus",
+      "priceMonthly": "{{price}} par mois",
+      "priceYearly": "{{price}} équivalent mensuel"
     },
     "memberChildOrgs": {
       "description": "Affectez ce membre parent aux équipes enfants.",

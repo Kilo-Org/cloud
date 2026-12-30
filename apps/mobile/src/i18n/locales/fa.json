@@ -3982,11 +3982,44 @@
       "paidSeat_one": "{{displayCount}} مجوز کاربری خریداری‌شده",
       "paidSeat": "{{displayCount}} جایگاه کاربری پولی",
       "paidSeat_other": "{{displayCount}} جایگاه کاربری پولی",
-      "paymentNeedsAttention": "پرداخت نیاز به پیگیری دارد",
+      "paymentNeedsAttention": "پرداخت نیاز به توجه دارد",
       "paymentPending": "در انتظار پرداخت",
       "processingBlocked": "پردازش متوقف شده است",
       "processingNeedsReview": "پردازش نیاز به بررسی دارد",
-      "retryHint": "دوباره برای بارگذاری وضعیت Kilo Pass تلاش می‌کند."
+      "retryHint": "دوباره برای بارگذاری وضعیت Kilo Pass تلاش می‌کند.",
+      "billedAnnually": "با صورتحساب سالانه",
+      "billingCycle": "دوره صورتحساب",
+      "condition": {
+        "blocked": {
+          "title": "پردازش پاس مسدود است",
+          "description": "پیش از آنکه دوره اعتباری بعدی آغاز شود، تخصیص‌های پاس بعدی را بررسی کنید."
+        },
+        "failed": {
+          "title": "پردازش اعتبار به تأخیر افتاده است",
+          "description": "Kilo به‌طور خودکار در حال تلاش مجدد است. در حال حاضر به هیچ اقدامی نیاز نیست."
+        },
+        "manual": {
+          "title": "پردازش پاس نیاز به توجه دارد",
+          "description": "Kilo در حال بررسی دوره اعتباری بعدی است. اعتبارهای فعلی تحت تأثیر قرار نمی‌گیرند."
+        },
+        "overallocated": {
+          "title": "تخصیص‌های پاس از پاس‌های موجود بیشتر است",
+          "description": "پیش از آنکه دوره اعتباری بعدی آغاز شود، تخصیص‌های پاس بعدی را به‌روزرسانی کنید."
+        },
+        "paymentReview": {
+          "title": "پرداخت نیاز به توجه دارد",
+          "description": "برای فعال‌سازی Kilo Pass برای سازمان‌ها، مرحله پرداخت را تکمیل کنید."
+        }
+      },
+      "coveredThrough": "پوشش تا",
+      "creditsPerPassLabel": "اعتبار به‌ازای هر پاس",
+      "ends": "پایان",
+      "price": "قیمت",
+      "waitingForPayment": "در انتظار پرداخت",
+      "creditsPerPass": "{{amount}} ماهانه",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} پاداش",
+      "priceMonthly": "{{price}} در ماه",
+      "priceYearly": "{{price}} معادل ماهانه"
     },
     "memberChildOrgs": {
       "description": "این عضو سازمان والد را به تیم‌های فرزند اختصاص دهید.",

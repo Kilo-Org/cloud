@@ -4049,7 +4049,40 @@
       "processingBlocked": "Procesamiento bloqueado",
       "processingNeedsReview": "El procesamiento requiere revisión",
       "retryHint": "Reintenta la carga del estado de Kilo Pass.",
-      "paidSeat_many": "{{displayCount}} licencias pagadas"
+      "paidSeat_many": "{{displayCount}} licencias pagadas",
+      "billedAnnually": "facturado anualmente",
+      "billingCycle": "Ciclo de facturación",
+      "condition": {
+        "blocked": {
+          "title": "El procesamiento de pases está bloqueado",
+          "description": "Revisa las próximas asignaciones del pase antes de que pueda comenzar el próximo período de créditos."
+        },
+        "failed": {
+          "title": "El procesamiento de Créditos está retrasado",
+          "description": "Kilo lo está reintentando automáticamente. No se requiere ninguna acción en este momento."
+        },
+        "manual": {
+          "title": "El procesamiento de pases requiere atención",
+          "description": "Kilo está revisando el próximo período de créditos. Los créditos actuales no se ven afectados."
+        },
+        "overallocated": {
+          "title": "Las asignaciones de pases superan los pases disponibles",
+          "description": "Actualiza las próximas asignaciones del pase antes de que pueda comenzar el próximo período de créditos."
+        },
+        "paymentReview": {
+          "title": "El pago requiere atención",
+          "description": "Completa el paso de pago para activar Kilo Pass for Organizations."
+        }
+      },
+      "coveredThrough": "Cubierto hasta",
+      "creditsPerPassLabel": "Créditos por pase",
+      "ends": "Finaliza",
+      "price": "Precio",
+      "waitingForPayment": "Esperando el pago",
+      "creditsPerPass": "{{amount}} al mes",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} de bonificación",
+      "priceMonthly": "{{price}} al mes",
+      "priceYearly": "{{price}} equivalente mensual"
     },
     "memberChildOrgs": {
       "description": "Asigna este miembro principal a los equipos hijos.",

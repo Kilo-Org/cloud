@@ -3974,11 +3974,44 @@
       "paidSeat_one": "{{displayCount}} suất đã thanh toán",
       "paidSeat": "{{displayCount}} suất người dùng trả phí",
       "paidSeat_other": "{{displayCount}} suất người dùng trả phí",
-      "paymentNeedsAttention": "Cần kiểm tra thanh toán",
+      "paymentNeedsAttention": "Thanh toán đang cần được xử lý",
       "paymentPending": "Đang chờ xử lý thanh toán",
       "processingBlocked": "Không thể tiếp tục xử lý",
       "processingNeedsReview": "Cần kiểm tra quá trình xử lý",
-      "retryHint": "Thử tải lại trạng thái Kilo Pass."
+      "retryHint": "Thử tải lại trạng thái Kilo Pass.",
+      "billedAnnually": "thanh toán hàng năm",
+      "billingCycle": "Chu kỳ thanh toán",
+      "condition": {
+        "blocked": {
+          "title": "Xử lý suất bị chặn",
+          "description": "Xem lại các phân bổ lượt tiếp theo trước khi kỳ tín dụng tiếp theo có thể bắt đầu."
+        },
+        "failed": {
+          "title": "Xử lý tín dụng bị chậm",
+          "description": "Kilo đang tự động thử lại. Hiện không cần thực hiện hành động nào."
+        },
+        "manual": {
+          "title": "Xử lý suất cần được chú ý",
+          "description": "Kilo đang xem xét kỳ tín dụng tiếp theo. Tín dụng hiện tại không bị ảnh hưởng."
+        },
+        "overallocated": {
+          "title": "Phân bổ suất vượt quá số suất khả dụng",
+          "description": "Cập nhật các phân bổ lượt tiếp theo trước khi kỳ tín dụng tiếp theo có thể bắt đầu."
+        },
+        "paymentReview": {
+          "title": "Thanh toán cần được chú ý",
+          "description": "Hoàn tất bước thanh toán để kích hoạt Kilo Pass cho Tổ chức."
+        }
+      },
+      "coveredThrough": "Được bao gồm đến hết",
+      "creditsPerPassLabel": "Tín dụng mỗi suất",
+      "ends": "Kết thúc",
+      "price": "Giá",
+      "waitingForPayment": "Đang chờ thanh toán",
+      "creditsPerPass": "{{amount}} mỗi tháng",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} thưởng",
+      "priceMonthly": "{{price}} mỗi tháng",
+      "priceYearly": "{{price}} tương đương mỗi tháng"
     },
     "memberChildOrgs": {
       "description": "Gán thành viên cha này cho các nhóm con.",

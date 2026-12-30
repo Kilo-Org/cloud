@@ -3928,7 +3928,40 @@
       "processingBlocked": "A ti dí ìmúṣẹ lọ́wọ́",
       "processingNeedsReview": "Ìmúṣẹ nílò àyẹ̀wò",
       "retryHint": "Ó tún gbìyànjú láti gbé ipò Kilo Pass wọlé.",
-      "paidSeat_one": "ààyè {{displayCount}} tí a san owó rẹ̀"
+      "paidSeat_one": "ààyè {{displayCount}} tí a san owó rẹ̀",
+      "billedAnnually": "ìsanwó lọ́dọọdún",
+      "billingCycle": "Ìyípo ìsanwó",
+      "condition": {
+        "blocked": {
+          "title": "A dí ìlọ́wọ́ Pass",
+          "description": "Ṣàyẹ̀wò àwọn ìpín Pass tó kàn kí àkókò kírẹ́dítì tó kàn tó lè bẹ̀rẹ̀."
+        },
+        "failed": {
+          "title": "Ìlọ́wọ́ Kírẹ́dítì pẹ́",
+          "description": "Kilo ń gbìyànjú lẹ́ẹ̀kan sí i fúnra rẹ̀. Kò nílò ìgbésẹ̀ kankan báyìí."
+        },
+        "manual": {
+          "title": "Ìlọ́wọ́ Pass nílò àkíyèsí",
+          "description": "Kilo ń ṣàyẹ̀wò àkókò kírẹ́dítì tó kàn. Àwọn kírẹ́dítì tó wà lọ́wọ́lọ́wọ́ kò ní ipa."
+        },
+        "overallocated": {
+          "title": "Àwọn ìpín Pass kọjá àwọn Pass tó wà",
+          "description": "Ṣàtúnṣe àwọn ìpín Pass tó kàn kí àkókò kírẹ́dítì tó kàn tó lè bẹ̀rẹ̀."
+        },
+        "paymentReview": {
+          "title": "Ìsanwó nílò àkíyèsí",
+          "description": "Parí ìgbésẹ̀ ìsanwó láti mú Kilo Pass ṣiṣẹ́ fún Àwọn Àjọ."
+        }
+      },
+      "coveredThrough": "A bò ó títí dé",
+      "creditsPerPassLabel": "Kírẹ́dítì fún Pass kọ̀ọ̀kan",
+      "ends": "Ó parí",
+      "price": "Iye",
+      "waitingForPayment": "Ń dúró fún ìsanwó",
+      "creditsPerPass": "{{amount}} lóṣù",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} ẹ̀bùn",
+      "priceMonthly": "{{price}} lóṣù",
+      "priceYearly": "{{price}} tó dọ́gba lóṣù"
     },
     "memberChildOrgs": {
       "description": "Yàn ọmọ ẹgbẹ́ òbí yìí sí àwọn ẹgbẹ́ ọmọ.",

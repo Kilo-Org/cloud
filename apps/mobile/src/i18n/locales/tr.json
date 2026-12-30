@@ -3974,11 +3974,44 @@
       "paidSeat_one": "{{displayCount}} ücretli kullanıcı lisansı",
       "paidSeat": "{{displayCount}} ücretli kullanıcı lisansı",
       "paidSeat_other": "{{displayCount}} ücretli kullanıcı lisansı",
-      "paymentNeedsAttention": "Ödeme için işlem gerekiyor",
+      "paymentNeedsAttention": "Ödeme için dikkat gerekiyor",
       "paymentPending": "Ödeme bekleniyor",
       "processingBlocked": "İşleme engellendi",
       "processingNeedsReview": "İşlemin incelenmesi gerekiyor",
-      "retryHint": "Kilo Pass durumunu yüklemeyi tekrar dener."
+      "retryHint": "Kilo Pass durumunu yüklemeyi tekrar dener.",
+      "billedAnnually": "yıllık faturalandırılır",
+      "billingCycle": "Faturalandırma döngüsü",
+      "condition": {
+        "blocked": {
+          "title": "Pass işlenmesi engellendi",
+          "description": "Bir sonraki kredi dönemi başlamadan önce bir sonraki geçiş atamalarını gözden geçirin."
+        },
+        "failed": {
+          "title": "Kredi işlenmesi gecikti",
+          "description": "Kilo otomatik olarak yeniden deniyor. Şu anda işlem yapmanız gerekmiyor."
+        },
+        "manual": {
+          "title": "Pass işlenmesi dikkat gerektiriyor",
+          "description": "Kilo bir sonraki kredi dönemini gözden geçiriyor. Mevcut krediler etkilenmez."
+        },
+        "overallocated": {
+          "title": "Pass atamaları kullanılabilir Pass sayısını aşıyor",
+          "description": "Bir sonraki kredi dönemi başlamadan önce bir sonraki geçiş atamalarını güncelleyin."
+        },
+        "paymentReview": {
+          "title": "Ödeme dikkat gerektiriyor",
+          "description": "Kuruluşlar için Kilo Pass'i etkinleştirmek için ödeme adımını tamamlayın."
+        }
+      },
+      "coveredThrough": "Şu tarihe kadar geçerli",
+      "creditsPerPassLabel": "Pass başına Kredi",
+      "ends": "Bitiş",
+      "price": "Fiyat",
+      "waitingForPayment": "Ödeme bekleniyor",
+      "creditsPerPass": "{{amount}} aylık",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} bonus kredi",
+      "priceMonthly": "{{price}} / ay",
+      "priceYearly": "{{price}} aylık eşdeğeri"
     },
     "memberChildOrgs": {
       "description": "Bu üst üyeyi alt ekiplere atayın.",

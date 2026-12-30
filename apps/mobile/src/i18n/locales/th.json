@@ -3918,12 +3918,45 @@
       "overallocated": "จำนวนผู้ได้รับ Pass เกินจำนวนสิทธิ์ใช้งานที่ชำระเงินแล้ว",
       "paidSeat": "สิทธิ์ใช้งานแบบชำระเงิน {{displayCount}} สิทธิ์",
       "paidSeat_other": "สิทธิ์ใช้งานแบบชำระเงิน {{displayCount}} สิทธิ์",
-      "paymentNeedsAttention": "ต้องตรวจสอบการชำระเงิน",
+      "paymentNeedsAttention": "การชำระเงินต้องได้รับการดูแล",
       "paymentPending": "รอการชำระเงิน",
       "processingBlocked": "การประมวลผลถูกบล็อก",
       "processingNeedsReview": "ต้องตรวจสอบการประมวลผล",
       "retryHint": "ลองโหลดสถานะ Kilo Pass อีกครั้ง",
-      "paidSeat_one": "สิทธิ์ใช้งานที่ชำระเงินแล้ว {{displayCount}} สิทธิ์"
+      "paidSeat_one": "สิทธิ์ใช้งานที่ชำระเงินแล้ว {{displayCount}} สิทธิ์",
+      "billedAnnually": "เรียกเก็บเงินรายปี",
+      "billingCycle": "รอบการเรียกเก็บเงิน",
+      "condition": {
+        "blocked": {
+          "title": "การประมวลผลพาสถูกบล็อก",
+          "description": "ตรวจสอบการกำหนดแพ็กเกจถัดไปก่อนที่รอบเครดิตถัดไปจะเริ่มต้นได้"
+        },
+        "failed": {
+          "title": "การประมวลผลเครดิตล่าช้า",
+          "description": "Kilo กำลังลองใหม่อัตโนมัติ ไม่จำเป็นต้องดำเนินการใดๆ ในขณะนี้"
+        },
+        "manual": {
+          "title": "การประมวลผลพาสต้องได้รับการตรวจสอบ",
+          "description": "Kilo กำลังตรวจสอบรอบเครดิตถัดไป เครดิตปัจจุบันไม่ได้รับผลกระทบ"
+        },
+        "overallocated": {
+          "title": "จำนวนพาสที่กำหนดเกินพาสที่มีอยู่",
+          "description": "อัปเดตการกำหนดแพ็กเกจถัดไปก่อนที่รอบเครดิตถัดไปจะเริ่มต้นได้"
+        },
+        "paymentReview": {
+          "title": "การชำระเงินต้องได้รับการตรวจสอบ",
+          "description": "ดำเนินการขั้นตอนการชำระเงินให้เสร็จสิ้นเพื่อเปิดใช้งาน Kilo Pass สำหรับองค์กร"
+        }
+      },
+      "coveredThrough": "ครอบคลุมถึง",
+      "creditsPerPassLabel": "เครดิตต่อพาส",
+      "ends": "สิ้นสุด",
+      "price": "ราคา",
+      "waitingForPayment": "กำลังรอการชำระเงิน",
+      "creditsPerPass": "{{amount}} ต่อเดือน",
+      "creditsPerPassWithBonus": "{{base}} + โบนัส {{bonus}}",
+      "priceMonthly": "{{price}} ต่อเดือน",
+      "priceYearly": "{{price}} เทียบเท่ารายเดือน"
     },
     "memberChildOrgs": {
       "description": "กำหนดสมาชิกหลักนี้ให้กับทีมย่อย",

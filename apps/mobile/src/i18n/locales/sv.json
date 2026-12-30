@@ -3982,11 +3982,44 @@
       "paidSeat_one": "{{displayCount}} betald plats",
       "paidSeat": "{{displayCount}} betalda platser",
       "paidSeat_other": "{{displayCount}} betalda platser",
-      "paymentNeedsAttention": "Betalningen behöver åtgärdas",
+      "paymentNeedsAttention": "Betalningen kräver åtgärd",
       "paymentPending": "Väntar på betalning",
       "processingBlocked": "Bearbetningen blockerad",
       "processingNeedsReview": "Bearbetningen kräver granskning",
-      "retryHint": "Försöker läsa in Kilo Pass-status igen."
+      "retryHint": "Försöker läsa in Kilo Pass-status igen.",
+      "billedAnnually": "faktureras årligen",
+      "billingCycle": "Faktureringscykel",
+      "condition": {
+        "blocked": {
+          "title": "Passhanteringen är blockerad",
+          "description": "Granska tilldelningen av nästa pass innan nästa kreditperiod kan börja."
+        },
+        "failed": {
+          "title": "Kredithanteringen är försenad",
+          "description": "Kilo försöker igen automatiskt. Ingen åtgärd behövs just nu."
+        },
+        "manual": {
+          "title": "Passhanteringen kräver åtgärd",
+          "description": "Kilo granskar nästa kreditperiod. Nuvarande krediter påverkas inte."
+        },
+        "overallocated": {
+          "title": "Passtilldelningarna överstiger tillgängliga pass",
+          "description": "Uppdatera tilldelningen av nästa pass innan nästa kreditperiod kan börja."
+        },
+        "paymentReview": {
+          "title": "Betalningen kräver åtgärd",
+          "description": "Slutför betalningssteget för att aktivera Kilo Pass för organisationer."
+        }
+      },
+      "coveredThrough": "Täckt till och med",
+      "creditsPerPassLabel": "Krediter per pass",
+      "ends": "Slutar",
+      "price": "Pris",
+      "waitingForPayment": "Väntar på betalning",
+      "creditsPerPass": "{{amount}} per månad",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} i bonus",
+      "priceMonthly": "{{price}} per månad",
+      "priceYearly": "{{price}} per månad (motsvarighet)"
     },
     "memberChildOrgs": {
       "description": "Tilldela den här överordnade medlemmen till barnteam.",

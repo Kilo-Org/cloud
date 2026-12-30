@@ -4052,12 +4052,45 @@
       "paidSeat_one": "{{displayCount}} apmaksāta vieta",
       "paidSeat": "{{displayCount}} apmaksātas vietas",
       "paidSeat_other": "{{displayCount}} apmaksātas vietas",
-      "paymentNeedsAttention": "Maksājums jāpārbauda",
+      "paymentNeedsAttention": "Maksājums prasa uzmanību",
       "paymentPending": "Maksājums gaida apstiprinājumu",
       "processingBlocked": "Apstrāde bloķēta",
       "processingNeedsReview": "Apstrāde jāpārbauda",
       "retryHint": "Atkārtoti mēģina ielādēt Kilo Pass statusu.",
-      "paidSeat_zero": "{{displayCount}} apmaksātu vietu"
+      "paidSeat_zero": "{{displayCount}} apmaksātu vietu",
+      "billedAnnually": "norēķini reizi gadā",
+      "billingCycle": "Norēķinu cikls",
+      "condition": {
+        "blocked": {
+          "title": "Caurlaidju apstrāde ir bloķēta",
+          "description": "Pārskatiet nākamā perioda piešķīrumus, pirms var sākties nākamais kredītu periods."
+        },
+        "failed": {
+          "title": "Kredītu apstrāde kavējas",
+          "description": "Kilo automātiski atkārto mēģinājumu. Pašlaik darbība nav nepieciešama."
+        },
+        "manual": {
+          "title": "Caurlaidju apstrādei nepieciešama uzmanība",
+          "description": "Kilo pārskata nākamo kredītu periodu. Pašreizējie kredīti nav ietekmēti."
+        },
+        "overallocated": {
+          "title": "Caurlaidju piešķiršana pārsniedz pieejamās caurlaides",
+          "description": "Atjauniniet nākamā perioda piešķīrumus, pirms var sākties nākamais kredītu periods."
+        },
+        "paymentReview": {
+          "title": "Maksājumam nepieciešama uzmanība",
+          "description": "Pabeidziet maksājuma soli, lai aktivizētu Kilo Pass organizācijām."
+        }
+      },
+      "coveredThrough": "Segts līdz",
+      "creditsPerPassLabel": "Kredīti par caurlaidi",
+      "ends": "Beidzas",
+      "price": "Cena",
+      "waitingForPayment": "Gaida maksājumu",
+      "creditsPerPass": "{{amount}} mēnesī",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} bonuss",
+      "priceMonthly": "{{price}} mēnesī",
+      "priceYearly": "{{price}} mēneša ekvivalents"
     },
     "memberChildOrgs": {
       "description": "Piešķiriet šo vecākorganizācijas dalībnieku apakškomandām.",

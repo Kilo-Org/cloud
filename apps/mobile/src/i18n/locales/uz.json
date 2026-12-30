@@ -3982,11 +3982,44 @@
       "paidSeat_one": "{{displayCount}} ta to'langan o'rin",
       "paidSeat": "{{displayCount}} ta pulli o‘rin",
       "paidSeat_other": "{{displayCount}} ta pulli o‘rin",
-      "paymentNeedsAttention": "To'lovni tekshirish kerak",
+      "paymentNeedsAttention": "To'lov e'tibor talab qiladi",
       "paymentPending": "To'lov kutilmoqda",
       "processingBlocked": "Qayta ishlash bloklandi",
       "processingNeedsReview": "Qayta ishlash jarayonini tekshirish kerak",
-      "retryHint": "Kilo Pass holatini qayta yuklaydi."
+      "retryHint": "Kilo Pass holatini qayta yuklaydi.",
+      "billedAnnually": "yillik to'lov",
+      "billingCycle": "Hisob-kitob sikli",
+      "condition": {
+        "blocked": {
+          "title": "Pas qayta ishlash bloklangan",
+          "description": "Keyingi kredit davri boshlanishidan oldin keyingi pass tayinlanishlarini ko'rib chiqing."
+        },
+        "failed": {
+          "title": "Kredit qayta ishlash kechikmoqda",
+          "description": "Kilo avtomatik qayta urinmoqda. Hozir hech qanday amal talab qilinmaydi."
+        },
+        "manual": {
+          "title": "Pas qayta ishlash e'tibor talab qiladi",
+          "description": "Kilo keyingi kredit davrini ko'rib chiqmoqda. Joriy kreditlarga ta'sir qilinmaydi."
+        },
+        "overallocated": {
+          "title": "Pas tayinlari mavjud paslardan oshib ketdi",
+          "description": "Keyingi kredit davri boshlanishidan oldin keyingi pass tayinlanishlarini yangilang."
+        },
+        "paymentReview": {
+          "title": "To'lov e'tibor talab qiladi",
+          "description": "Tashkilotlar uchun Kilo Pass xizmatini faollashtirish uchun to'lov bosqichini yakunlang."
+        }
+      },
+      "coveredThrough": "Shu sanagacha qoplangan",
+      "creditsPerPassLabel": "Har bir pas uchun Kreditlar",
+      "ends": "Tugaydi",
+      "price": "Narx",
+      "waitingForPayment": "To'lov kutilmoqda",
+      "creditsPerPass": "{{amount}} har oyda",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} rag'bat",
+      "priceMonthly": "{{price}} oyiga",
+      "priceYearly": "{{price}} oylik ekvivalenti"
     },
     "memberChildOrgs": {
       "description": "Bu ota a'zoni quyi jamoalarga tayinlang.",

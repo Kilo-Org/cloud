@@ -4095,20 +4095,53 @@
     },
     "kiloPass": {
       "activating": "Activating",
+      "billedAnnually": "billed annually",
+      "billingCycle": "Billing cycle",
       "canceling": "Canceling",
+      "condition": {
+        "blocked": {
+          "title": "Pass processing is blocked",
+          "description": "Review the next pass assignments before the next credit period can begin."
+        },
+        "failed": {
+          "title": "Credit processing is delayed",
+          "description": "Kilo is retrying automatically. No action is needed right now."
+        },
+        "manual": {
+          "title": "Pass processing needs attention",
+          "description": "Kilo is reviewing the next credit period. Current credits are unaffected."
+        },
+        "overallocated": {
+          "title": "Pass assignments exceed available passes",
+          "description": "Update the next pass assignments before the next credit period can begin."
+        },
+        "paymentReview": {
+          "title": "Payment needs attention",
+          "description": "Complete the payment step to activate Kilo Pass for Organizations."
+        }
+      },
       "couldNotLoadStatus": "Could not load status",
+      "coveredThrough": "Covered through",
       "creditProcessingDelayed": "Credit processing delayed · retrying automatically",
+      "creditsPerPass": "{{amount}} monthly",
+      "creditsPerPassLabel": "Credits per pass",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} bonus",
+      "ends": "Ends",
       "ended": "Ended",
       "notSubscribed": "Not subscribed",
       "overallocated": "Pass assignments exceed paid seats",
       "paidSeat_one": "{{displayCount}} paid seat",
       "paidSeat": "{{displayCount}} paid seats",
       "paidSeat_other": "{{displayCount}} paid seats",
-      "paymentNeedsAttention": "Payment needs attention",
+      "paymentNeedsAttention": "Payment requires attention",
       "paymentPending": "Payment pending",
+      "price": "Price",
+      "priceMonthly": "{{price}} per month",
+      "priceYearly": "{{price}} monthly equivalent",
       "processingBlocked": "Processing blocked",
       "processingNeedsReview": "Processing needs review",
-      "retryHint": "Retries loading Kilo Pass status."
+      "retryHint": "Retries loading Kilo Pass status.",
+      "waitingForPayment": "Waiting for payment"
     }
   },
   "authErrors": {

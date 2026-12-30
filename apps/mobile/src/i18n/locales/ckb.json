@@ -3982,11 +3982,44 @@
       "paidSeat_one": "{{displayCount}} شوێنی پارەدراوی ئەندامێتی",
       "paidSeat": "{{displayCount}} شوێنی بەکارهێنەری پارەدراو",
       "paidSeat_other": "{{displayCount}} شوێنی بەکارهێنەری پارەدراو",
-      "paymentNeedsAttention": "پارەدان پێویستی بە بەدواداچوون هەیە",
+      "paymentNeedsAttention": "پارەدان سەرنج دەخوازێت",
       "paymentPending": "پارەدان لە چاوەڕوانیدایە",
       "processingBlocked": "پرۆسەکردن ڕاگیراوە",
       "processingNeedsReview": "پرۆسەکردن پێویستی بە پێداچوونەوە هەیە",
-      "retryHint": "دووبارە هەوڵ دەدات دۆخی Kilo Pass بار بکات."
+      "retryHint": "دووبارە هەوڵ دەدات دۆخی Kilo Pass بار بکات.",
+      "billedAnnually": "ساڵانە پارەدەدرێت",
+      "billingCycle": "خولی پارەدان",
+      "condition": {
+        "blocked": {
+          "title": "پرۆسێسکردنی پاس بلۆک کراوە",
+          "description": "پێداچوونەوە بە دیاریکردنەکانی پاسی داهاتوو بکە پێش ئەوەی ماوەی کرێدیتی داهاتوو دەست پێبکات."
+        },
+        "failed": {
+          "title": "پرۆسێسکردنی کرێدیت دواکەوتووە",
+          "description": "کیلۆ بە شێوەی خۆکار دووبارە هەوڵ دەداتەوە. لە ئێستادا هیچ کردارێک پێویست نییە."
+        },
+        "manual": {
+          "title": "پرۆسێسکردنی پاس پێویستی بە سەرنجە",
+          "description": "Kilo پێداچوونەوە بە ماوەی کرێدیتی داهاتوو دەکات. کرێدیتەکانی ئێستا کاریگەرییان لێ ناکرێت."
+        },
+        "overallocated": {
+          "title": "تەرخانکردنەکانی پاس زیاترن لە پاسە بەردەستەکان",
+          "description": "دیاریکردنەکانی پاسی داهاتوو نوێ بکەرەوە پێش ئەوەی ماوەی کرێدیتی داهاتوو دەست پێبکات."
+        },
+        "paymentReview": {
+          "title": "پارەدان پێویستی بە سەرنجە",
+          "description": "هەنگاوی پارەدان تەواو بکە بۆ چالاککردنی کیلۆ پاس بۆ ڕێکخراوەکان."
+        }
+      },
+      "coveredThrough": "دەگرێتەوە تا",
+      "creditsPerPassLabel": "کرێدیت بۆ هەر پاسێک",
+      "ends": "کۆتایی دێت",
+      "price": "نرخ",
+      "waitingForPayment": "چاوەڕوانی پارەدان",
+      "creditsPerPass": "{{amount}} مانگانە",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} پاداشت",
+      "priceMonthly": "{{price}} لە مانگێکدا",
+      "priceYearly": "{{price}} یەکسان بە مانگانە"
     },
     "memberChildOrgs": {
       "description": "ئەم ئەندامە باوانە بۆ تیمەکانی منداڵ تەرخان بکە.",

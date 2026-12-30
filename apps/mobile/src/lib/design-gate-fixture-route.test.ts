@@ -66,6 +66,15 @@ describe('designGateFixtureRoute', () => {
     }
   );
 
+  it.each(['monthly', 'yearly', 'canceling', 'condition', 'ended', 'empty', 'loading', 'error'])(
+    'routes the organization Kilo Pass fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/org-kilo-pass-fixture/${state}`)).toBe(
+        `/(auth)/org-kilo-pass-fixture?state=${state}`
+      );
+    }
+  );
+
   it('keeps the existing usage scope and Auto routing fixture routes', () => {
     expect(designGateFixtureRoute('/dev/usage-scope-fixture/org-admin')).toBe(
       '/(auth)/usage-scope-fixture?state=org-admin'

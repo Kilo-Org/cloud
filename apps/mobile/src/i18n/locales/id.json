@@ -3912,12 +3912,45 @@
       "overallocated": "Jumlah alokasi Pass melebihi lisensi berbayar",
       "paidSeat": "{{displayCount}} lisensi pengguna berbayar",
       "paidSeat_other": "{{displayCount}} lisensi pengguna berbayar",
-      "paymentNeedsAttention": "Pembayaran perlu ditindaklanjuti",
+      "paymentNeedsAttention": "Pembayaran memerlukan perhatian",
       "paymentPending": "Menunggu pembayaran",
       "processingBlocked": "Pemrosesan terhambat",
       "processingNeedsReview": "Pemrosesan perlu ditinjau",
       "retryHint": "Mencoba memuat ulang status Kilo Pass.",
-      "paidSeat_one": "{{displayCount}} lisensi berbayar"
+      "paidSeat_one": "{{displayCount}} lisensi berbayar",
+      "billedAnnually": "ditagih tahunan",
+      "billingCycle": "Siklus penagihan",
+      "condition": {
+        "blocked": {
+          "title": "Pemrosesan pass diblokir",
+          "description": "Tinjau penetapan pass berikutnya sebelum periode kredit berikutnya dapat dimulai."
+        },
+        "failed": {
+          "title": "Pemrosesan Kredit tertunda",
+          "description": "Kilo mencoba ulang secara otomatis. Tidak ada tindakan yang diperlukan saat ini."
+        },
+        "manual": {
+          "title": "Pemrosesan pass memerlukan perhatian",
+          "description": "Kilo sedang meninjau periode kredit berikutnya. Kredit saat ini tidak terpengaruh."
+        },
+        "overallocated": {
+          "title": "Penetapan pass melebihi pass yang tersedia",
+          "description": "Perbarui penetapan pass berikutnya sebelum periode kredit berikutnya dapat dimulai."
+        },
+        "paymentReview": {
+          "title": "Pembayaran memerlukan perhatian",
+          "description": "Selesaikan langkah pembayaran untuk mengaktifkan Kilo Pass untuk Organisasi."
+        }
+      },
+      "coveredThrough": "Berlaku hingga",
+      "creditsPerPassLabel": "Kredit per pass",
+      "ends": "Berakhir",
+      "price": "Harga",
+      "waitingForPayment": "Menunggu pembayaran",
+      "creditsPerPass": "{{amount}} bulanan",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} bonus kredit",
+      "priceMonthly": "{{price}} per bulan",
+      "priceYearly": "{{price}} setara bulanan"
     },
     "memberChildOrgs": {
       "description": "Tetapkan anggota induk ini ke tim anak.",

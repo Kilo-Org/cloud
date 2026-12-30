@@ -3982,11 +3982,44 @@
       "paidSeat_one": "{{displayCount}} सशुल्क जागा",
       "paidSeat": "{{displayCount}} सशुल्क जागा",
       "paidSeat_other": "{{displayCount}} सशुल्क जागा",
-      "paymentNeedsAttention": "पेमेंटची स्थिती तपासणे आवश्यक आहे",
+      "paymentNeedsAttention": "पेमेंटकडे लक्ष देणे आवश्यक आहे",
       "paymentPending": "पेमेंट प्रलंबित",
       "processingBlocked": "प्रक्रिया अडवली आहे",
       "processingNeedsReview": "प्रक्रिया तपासणे आवश्यक आहे",
-      "retryHint": "Kilo Pass ची स्थिती लोड करण्याचा पुन्हा प्रयत्न करते."
+      "retryHint": "Kilo Pass ची स्थिती लोड करण्याचा पुन्हा प्रयत्न करते.",
+      "billedAnnually": "दरवर्षी बिल केले जाते",
+      "billingCycle": "बिलिंग चक्र",
+      "condition": {
+        "blocked": {
+          "title": "पास प्रक्रिया अवरोधित आहे",
+          "description": "पुढील क्रेडिट कालावधी सुरू होण्यापूर्वी पुढील पास असाइनमेंट्सचे पुनरावलोकन करा."
+        },
+        "failed": {
+          "title": "क्रेडिट प्रक्रियेला विलंब झाला आहे",
+          "description": "Kilo आपोआप पुन्हा प्रयत्न करत आहे. सध्या कोणतीही कृती आवश्यक नाही."
+        },
+        "manual": {
+          "title": "पास प्रक्रियेस लक्ष देणे आवश्यक आहे",
+          "description": "Kilo पुढील क्रेडिट कालावधीचे पुनरावलोकन करत आहे. सध्याच्या क्रेडिट्सवर परिणाम होत नाही."
+        },
+        "overallocated": {
+          "title": "पास असाइनमेंट उपलब्ध पासांपेक्षा जास्त आहेत",
+          "description": "पुढील क्रेडिट कालावधी सुरू होण्यापूर्वी पुढील पास असाइनमेंट्स अद्यतनित करा."
+        },
+        "paymentReview": {
+          "title": "पेमेंटस लक्ष देणे आवश्यक आहे",
+          "description": "संस्थांसाठी Kilo Pass सक्रिय करण्यासाठी पेमेंट चरण पूर्ण करा."
+        }
+      },
+      "coveredThrough": "यापर्यंत समाविष्ट",
+      "creditsPerPassLabel": "प्रति पास क्रेडिट",
+      "ends": "संपते",
+      "price": "किंमत",
+      "waitingForPayment": "पेमेंटच्या प्रतीक्षेत",
+      "creditsPerPass": "{{amount}} मासिक",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} बोनस",
+      "priceMonthly": "{{price}} प्रति महिना",
+      "priceYearly": "{{price}} मासिक समतुल्य"
     },
     "memberChildOrgs": {
       "description": "या पालक सदस्याला चाइल्ड टीम्समध्ये नियुक्त करा.",

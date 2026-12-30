@@ -3908,12 +3908,45 @@
       "overallocated": "Kilo Pass 分配数量超出已付费席位数",
       "paidSeat": "{{displayCount}} 个付费席位",
       "paidSeat_other": "{{displayCount}} 个付费席位",
-      "paymentNeedsAttention": "付款需要处理",
+      "paymentNeedsAttention": "付款需要注意",
       "paymentPending": "付款待处理",
       "processingBlocked": "处理受阻",
       "processingNeedsReview": "处理情况需要审核",
       "retryHint": "重新加载 Kilo Pass 状态。",
-      "paidSeat_one": "{{displayCount}} 个已付费席位"
+      "paidSeat_one": "{{displayCount}} 个已付费席位",
+      "billedAnnually": "按年计费",
+      "billingCycle": "账单周期",
+      "condition": {
+        "blocked": {
+          "title": "Pass 处理已受阻",
+          "description": "请先查看下一期通行证分配，下一额度周期方可开始。"
+        },
+        "failed": {
+          "title": "额度处理已延迟",
+          "description": "Kilo 正在自动重试。目前无需采取任何操作。"
+        },
+        "manual": {
+          "title": "Pass 处理需要注意",
+          "description": "Kilo 正在审核下一额度周期。当前额度不受影响。"
+        },
+        "overallocated": {
+          "title": "Pass 分配数量超过可用 Pass 数量",
+          "description": "请更新下一期通行证分配，下一额度周期方可开始。"
+        },
+        "paymentReview": {
+          "title": "付款需要注意",
+          "description": "完成付款步骤以激活组织版 Kilo Pass。"
+        }
+      },
+      "coveredThrough": "覆盖至",
+      "creditsPerPassLabel": "每个 Pass 的额度",
+      "ends": "结束",
+      "price": "价格",
+      "waitingForPayment": "等待付款",
+      "creditsPerPass": "每月 {{amount}}",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} 奖励",
+      "priceMonthly": "每月 {{price}}",
+      "priceYearly": "{{price}} 折合月价"
     },
     "memberChildOrgs": {
       "description": "将此父级成员分配到子团队。",

@@ -3974,11 +3974,44 @@
       "paidSeat_one": "{{displayCount}} betaalde licentie",
       "paidSeat": "{{displayCount}} betaalde licenties",
       "paidSeat_other": "{{displayCount}} betaalde licenties",
-      "paymentNeedsAttention": "De betaling vereist aandacht",
+      "paymentNeedsAttention": "Betaling vereist aandacht",
       "paymentPending": "Betaling in behandeling",
       "processingBlocked": "Verwerking geblokkeerd",
       "processingNeedsReview": "Verwerking moet worden beoordeeld",
-      "retryHint": "Probeert de Kilo Pass-status opnieuw te laden."
+      "retryHint": "Probeert de Kilo Pass-status opnieuw te laden.",
+      "billedAnnually": "jaarlijks gefactureerd",
+      "billingCycle": "Factureringscyclus",
+      "condition": {
+        "blocked": {
+          "title": "Verwerking van passen is geblokkeerd",
+          "description": "Controleer de toewijzingen voor de volgende pas voordat de volgende tegoedperiode kan beginnen."
+        },
+        "failed": {
+          "title": "Verwerking van tegoed is vertraagd",
+          "description": "Kilo probeert het automatisch opnieuw. Er is nu geen actie nodig."
+        },
+        "manual": {
+          "title": "Verwerking van passen vereist aandacht",
+          "description": "Kilo beoordeelt de volgende tegoedperiode. Huidig tegoed blijft ongewijzigd."
+        },
+        "overallocated": {
+          "title": "Pass-toewijzingen overschrijden de beschikbare passen",
+          "description": "Werk de toewijzingen voor de volgende pas bij voordat de volgende tegoedperiode kan beginnen."
+        },
+        "paymentReview": {
+          "title": "Betaling heeft aandacht nodig",
+          "description": "Voltooi de betalingsstap om Kilo Pass voor Organisaties te activeren."
+        }
+      },
+      "coveredThrough": "Gedekt tot en met",
+      "creditsPerPassLabel": "Tegoed per pas",
+      "ends": "Eindigt",
+      "price": "Prijs",
+      "waitingForPayment": "Wachten op betaling",
+      "creditsPerPass": "{{amount}} per maand",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} bonustegoed",
+      "priceMonthly": "{{price}} per maand",
+      "priceYearly": "{{price}} per maand omgerekend"
     },
     "memberChildOrgs": {
       "description": "Wijs dit bovenliggende lid toe aan subteams.",

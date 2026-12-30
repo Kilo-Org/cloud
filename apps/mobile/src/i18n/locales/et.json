@@ -3986,7 +3986,40 @@
       "paymentPending": "Makse ootel",
       "processingBlocked": "Töötlemine blokeeritud",
       "processingNeedsReview": "Töötlemine vajab ülevaatamist",
-      "retryHint": "Proovib Kilo Passi oleku laadimist uuesti."
+      "retryHint": "Proovib Kilo Passi oleku laadimist uuesti.",
+      "billedAnnually": "arveldatakse aastas",
+      "billingCycle": "Arveldustsükkel",
+      "condition": {
+        "blocked": {
+          "title": "Pääsete töötlemine on blokeeritud",
+          "description": "Enne järgmise krediidiperioodi algust tuleb üle vaadata järgmise passi määramised."
+        },
+        "failed": {
+          "title": "Krediidi töötlemine on hilinenud",
+          "description": "Kilo proovib automaatselt uuesti. Praegu ei ole vaja midagi teha."
+        },
+        "manual": {
+          "title": "Pääsete töötlemine vajab tähelepanu",
+          "description": "Kilo vaatab üle järgmise krediidiperioodi. Praegused krediidid ei muutu."
+        },
+        "overallocated": {
+          "title": "Pääsete määramised ületavad saadaolevate pääsete arvu",
+          "description": "Enne järgmise krediidiperioodi algust tuleb värskendada järgmise passi määramisi."
+        },
+        "paymentReview": {
+          "title": "Makse vajab tähelepanu",
+          "description": "Lõpeta makseetapp, et aktiveerida Kilo Pass for Organizations."
+        }
+      },
+      "coveredThrough": "Kaetud kuni",
+      "creditsPerPassLabel": "Krediiti pääsme kohta",
+      "ends": "Lõpeb",
+      "price": "Hind",
+      "waitingForPayment": "Ootab makset",
+      "creditsPerPass": "{{amount}} kuus",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} boonust",
+      "priceMonthly": "{{price}} kuus",
+      "priceYearly": "{{price}} kuu ekvivalent"
     },
     "memberChildOrgs": {
       "description": "Määra see vanemliige alammeeskondadesse.",

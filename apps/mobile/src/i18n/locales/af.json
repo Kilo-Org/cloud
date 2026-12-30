@@ -3986,7 +3986,40 @@
       "paymentPending": "Betaling hangend",
       "processingBlocked": "Verwerking geblokkeer",
       "processingNeedsReview": "Verwerking vereis hersiening",
-      "retryHint": "Probeer weer om die Kilo Pass-status te laai."
+      "retryHint": "Probeer weer om die Kilo Pass-status te laai.",
+      "billedAnnually": "jaarliks gefaktureer",
+      "billingCycle": "Faktureringsiklus",
+      "condition": {
+        "blocked": {
+          "title": "Pasverwerking is geblokkeer",
+          "description": "Hersien die volgende pastoewysings voordat die volgende krediettydperk kan begin."
+        },
+        "failed": {
+          "title": "Kredietverwerking is vertraag",
+          "description": "Kilo probeer outomaties weer. Geen aksie is tans nodig nie."
+        },
+        "manual": {
+          "title": "Pasverwerking benodig aandag",
+          "description": "Kilo hersien die volgende krediettydperk. Huidige krediete word nie geraak nie."
+        },
+        "overallocated": {
+          "title": "Pastoewysings oorskry beskikbare passe",
+          "description": "Dateer die volgende pastoewysings op voordat die volgende krediettydperk kan begin."
+        },
+        "paymentReview": {
+          "title": "Betaling benodig aandag",
+          "description": "Voltooi die betalingstap om Kilo Pass vir organisasies te aktiveer."
+        }
+      },
+      "coveredThrough": "Gedek tot",
+      "creditsPerPassLabel": "Krediete per pas",
+      "ends": "Eindig",
+      "price": "Prys",
+      "waitingForPayment": "Wag vir betaling",
+      "creditsPerPass": "{{amount}} per maand",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} bonuskrediete",
+      "priceMonthly": "{{price}} per maand",
+      "priceYearly": "{{price}} maandelikse ekwivalent"
     },
     "memberChildOrgs": {
       "description": "Wys hierdie ouerlid aan kinderspanne toe.",

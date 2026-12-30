@@ -3982,11 +3982,44 @@
       "paidSeat_one": "{{displayCount}} praza pagada",
       "paidSeat": "{{displayCount}} prazas pagadas",
       "paidSeat_other": "{{displayCount}} prazas pagadas",
-      "paymentNeedsAttention": "Cómpre revisar o pagamento",
+      "paymentNeedsAttention": "O pago require atención",
       "paymentPending": "Pagamento pendente",
       "processingBlocked": "Procesamento bloqueado",
       "processingNeedsReview": "Cómpre revisar o procesamento",
-      "retryHint": "Volve tentar cargar o estado de Kilo Pass."
+      "retryHint": "Volve tentar cargar o estado de Kilo Pass.",
+      "billedAnnually": "facturado anualmente",
+      "billingCycle": "Ciclo de facturación",
+      "condition": {
+        "blocked": {
+          "title": "O procesamento dos pases está bloqueado",
+          "description": "Revisa as asignacións do seguinte pase antes de que poida comezar o seguinte período de crédito."
+        },
+        "failed": {
+          "title": "O procesamento de créditos está atrasado",
+          "description": "Kilo está reintentando automaticamente. Non é necesaria ningunha acción agora mesmo."
+        },
+        "manual": {
+          "title": "O procesamento de pases require atención",
+          "description": "Kilo está a revisar o seguinte período de crédito. Os créditos actuais non se ven afectados."
+        },
+        "overallocated": {
+          "title": "As asignacións de pases superan os pases dispoñibles",
+          "description": "Actualiza as asignacións do seguinte pase antes de que poida comezar o seguinte período de crédito."
+        },
+        "paymentReview": {
+          "title": "O pago require atención",
+          "description": "Completa o paso de pago para activar Kilo Pass para Organizacións."
+        }
+      },
+      "coveredThrough": "Cuberto ata",
+      "creditsPerPassLabel": "Créditos por pase",
+      "ends": "Remata",
+      "price": "Prezo",
+      "waitingForPayment": "Agardando polo pago",
+      "creditsPerPass": "{{amount}} ao mes",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} de bonificación",
+      "priceMonthly": "{{price}} ao mes",
+      "priceYearly": "{{price}} equivalente mensual"
     },
     "memberChildOrgs": {
       "description": "Asigna este membro pai aos equipos fillos.",

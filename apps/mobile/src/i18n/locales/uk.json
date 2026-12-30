@@ -4114,13 +4114,46 @@
       "paidSeat_one": "{{displayCount}} оплачене місце",
       "paidSeat": "Оплачених місць: {{displayCount}}",
       "paidSeat_other": "Оплачених місць: {{displayCount}}",
-      "paymentNeedsAttention": "Платіж потребує уваги",
+      "paymentNeedsAttention": "Оплата потребує уваги",
       "paymentPending": "Очікування платежу",
       "processingBlocked": "Обробку заблоковано",
       "processingNeedsReview": "Обробка потребує перевірки",
       "retryHint": "Повторює завантаження стану Kilo Pass.",
       "paidSeat_few": "{{displayCount}} оплачені місця",
-      "paidSeat_many": "{{displayCount}} оплачених місць"
+      "paidSeat_many": "{{displayCount}} оплачених місць",
+      "billedAnnually": "оплата щорічно",
+      "billingCycle": "Цикл оплати",
+      "condition": {
+        "blocked": {
+          "title": "Обробку абонементів заблоковано",
+          "description": "Перегляньте призначення для наступного проходу, перш ніж зможе розпочатися наступний кредитний період."
+        },
+        "failed": {
+          "title": "Обробку Кредитів затримано",
+          "description": "Kilo автоматично повторює спробу. Зараз дій не потрібно."
+        },
+        "manual": {
+          "title": "Обробка абонементів потребує уваги",
+          "description": "Kilo переглядає наступний кредитний період. Поточні кредити не змінюються."
+        },
+        "overallocated": {
+          "title": "Призначено більше абонементів, ніж доступно",
+          "description": "Оновіть призначення для наступного проходу, перш ніж зможе розпочатися наступний кредитний період."
+        },
+        "paymentReview": {
+          "title": "Оплата потребує уваги",
+          "description": "Завершіть етап оплати, щоб активувати Kilo Pass для організацій."
+        }
+      },
+      "coveredThrough": "Покрито до",
+      "creditsPerPassLabel": "Кредитів на абонемент",
+      "ends": "Закінчується",
+      "price": "Ціна",
+      "waitingForPayment": "Очікування оплати",
+      "creditsPerPass": "{{amount}} щомісяця",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} бонусних",
+      "priceMonthly": "{{price}} на місяць",
+      "priceYearly": "{{price}} у перерахунку на місяць"
     },
     "memberChildOrgs": {
       "description": "Призначте цього учасника батьківської організації дочірнім командам.",

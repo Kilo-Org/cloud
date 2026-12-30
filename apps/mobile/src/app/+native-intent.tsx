@@ -476,6 +476,15 @@ export function redirectSystemPath({
     if (triggerSandboxFixture) {
       return `/(auth)/trigger-sandbox-fixture?state=${triggerSandboxFixture[1]}`;
     }
+    // Dev-only organization Kilo Pass billing fixture states
+    // (`kiloapp:///dev/org-kilo-pass-fixture/<state>`).
+    const orgKiloPassFixture =
+      /(?:^|\/)dev\/org-kilo-pass-fixture\/(monthly|yearly|canceling|condition|ended|empty|loading|error)\/?$/.exec(
+        path
+      );
+    if (orgKiloPassFixture) {
+      return `/(auth)/org-kilo-pass-fixture?state=${orgKiloPassFixture[1]}`;
+    }
     // Dev-only design-gate fixture states (`dev/usage-scope-fixture/<state>`,
     // `dev/org-auto-routing-fixture/<state>`,
     // `dev/byok-kilo-credits-fallback-fixture/<state>`,

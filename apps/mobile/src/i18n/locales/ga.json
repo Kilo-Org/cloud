@@ -4192,14 +4192,47 @@
       "paidSeat_one": "{{displayCount}} shuíochán íoctha",
       "paidSeat": "{{displayCount}} suíochán íoctha",
       "paidSeat_other": "{{displayCount}} suíochán íoctha",
-      "paymentNeedsAttention": "Tá aird ag teastáil ar an íocaíocht",
+      "paymentNeedsAttention": "Tá aird ag teastáil ón íocaíocht",
       "paymentPending": "Íocaíocht ar feitheamh",
       "processingBlocked": "Próiseáil blocáilte",
       "processingNeedsReview": "Tá athbhreithniú ag teastáil ar an bpróiseáil",
       "retryHint": "Baintear triail eile as stádas Kilo Pass a lódáil.",
       "paidSeat_two": "{{displayCount}} shuíochán íoctha",
       "paidSeat_few": "{{displayCount}} shuíochán íoctha",
-      "paidSeat_many": "{{displayCount}} suíochán íoctha"
+      "paidSeat_many": "{{displayCount}} suíochán íoctha",
+      "billedAnnually": "billeáilte go bliantúil",
+      "billingCycle": "Timthriall billeála",
+      "condition": {
+        "blocked": {
+          "title": "Tá próiseáil pas blocáilte",
+          "description": "Athbhreithnigh sannacháin an chéad phas eile sula féidir leis an gcéad tréimhse creidmheasa eile tosú."
+        },
+        "failed": {
+          "title": "Tá moill ar phróiseáil Creidmheasa",
+          "description": "Tá Kilo ag iarraidh arís go huathoibríoch. Níl aon ghníomh de dhíth faoi láthair."
+        },
+        "manual": {
+          "title": "Tá aird de dhíth ar phróiseáil pas",
+          "description": "Tá Kilo ag athbhreithniú na chéad tréimhse creidmheasa eile. Ní dhéantar difir do na creidmheasanna reatha."
+        },
+        "overallocated": {
+          "title": "Sáraíonn sannadh pas na pas atá ar fáil",
+          "description": "Nuashonraigh sannacháin an chéad phas eile sula féidir leis an gcéad tréimhse creidmheasa eile tosú."
+        },
+        "paymentReview": {
+          "title": "Tá aird de dhíth ar an íocaíocht",
+          "description": "Críochnaigh an chéim íocaíochta chun Kilo Pass d'Eagraíochtaí a ghníomhachtú."
+        }
+      },
+      "coveredThrough": "Clúdaithe go dtí",
+      "creditsPerPassLabel": "Creidmheasanna in aghaidh an phas",
+      "ends": "Críochnaíonn",
+      "price": "Praghas",
+      "waitingForPayment": "Ag fanacht le híocaíocht",
+      "creditsPerPass": "{{amount}} in aghaidh na míosa",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} de bhónas",
+      "priceMonthly": "{{price}} in aghaidh na míosa",
+      "priceYearly": "{{price}} comhionann míosúil"
     },
     "memberChildOrgs": {
       "description": "Sann an ball tuismitheora seo do fhoirne linbh.",

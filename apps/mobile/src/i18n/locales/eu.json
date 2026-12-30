@@ -3982,11 +3982,44 @@
       "paidSeat_one": "Ordaindutako {{displayCount}} lizentzia",
       "paidSeat": "Ordaindutako {{displayCount}} lizentzia",
       "paidSeat_other": "Ordaindutako {{displayCount}} lizentzia",
-      "paymentNeedsAttention": "Ordainketak arreta behar du",
+      "paymentNeedsAttention": "Ordainketak arreta eskatzen du",
       "paymentPending": "Ordainketa egiteko zain",
       "processingBlocked": "Prozesamendua blokeatuta",
       "processingNeedsReview": "Prozesamenduak berrikuspena behar du",
-      "retryHint": "Kilo Pass-en egoera kargatzen saiatzen da berriro."
+      "retryHint": "Kilo Pass-en egoera kargatzen saiatzen da berriro.",
+      "billedAnnually": "urtero fakturatuta",
+      "billingCycle": "Fakturazio-zikloa",
+      "condition": {
+        "blocked": {
+          "title": "Paseen prozesamendua blokeatuta dago",
+          "description": "Berrikusi hurrengo pasearen esleipenak hurrengo kreditu-aldia hasi aurretik."
+        },
+        "failed": {
+          "title": "Kredituen prozesamendua atzeratuta dago",
+          "description": "Kilo automatikoki berriro saiatzen ari da. Oraingoz ez da ekintzarik behar."
+        },
+        "manual": {
+          "title": "Paseen prozesamenduak arreta behar du",
+          "description": "Kilok hurrengo kreditu-aldia berrikusten ari da. Egungo kredituei ez die eragiten."
+        },
+        "overallocated": {
+          "title": "Pase-esleipenek eskuragarri dauden paseak gainditzen dituzte",
+          "description": "Eguneratu hurrengo pasearen esleipenak hurrengo kreditu-aldia hasi aurretik."
+        },
+        "paymentReview": {
+          "title": "Ordainketak arreta behar du",
+          "description": "Osatu ordainketa-urratsa Erakundeentzako Kilo Pass aktibatzeko."
+        }
+      },
+      "coveredThrough": "Estalita",
+      "creditsPerPassLabel": "Kredituak pase bakoitzeko",
+      "ends": "Amaiera",
+      "price": "Prezioa",
+      "waitingForPayment": "Ordainketaren zain",
+      "creditsPerPass": "{{amount}} hilean",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} bonusa",
+      "priceMonthly": "{{price}} hilean",
+      "priceYearly": "{{price}} hileko baliokidea"
     },
     "memberChildOrgs": {
       "description": "Esleitu kide nagusi hau azpitaldeei.",

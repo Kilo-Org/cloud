@@ -3982,11 +3982,44 @@
       "paidSeat_one": "Ақысы төленген {{displayCount}} орын",
       "paidSeat": "{{displayCount}} ақылы орын",
       "paidSeat_other": "{{displayCount}} ақылы орын",
-      "paymentNeedsAttention": "Төлемді тексеру қажет",
+      "paymentNeedsAttention": "Төлемге назар аудару қажет",
       "paymentPending": "Төлем күтілуде",
       "processingBlocked": "Өңдеу бұғатталған",
       "processingNeedsReview": "Өңдеуді тексеру қажет",
-      "retryHint": "Kilo Pass күйін жүктеуді қайталайды."
+      "retryHint": "Kilo Pass күйін жүктеуді қайталайды.",
+      "billedAnnually": "жыл сайын есептеледі",
+      "billingCycle": "Төлем циклі",
+      "condition": {
+        "blocked": {
+          "title": "Pass өңдеуі бұғатталды",
+          "description": "Келесі кредит кезеңі басталғанға дейін келесі Pass тағайындауларын қарап шығыңыз."
+        },
+        "failed": {
+          "title": "Кредиттерді өңдеу кешіктірілуде",
+          "description": "Kilo автоматты түрде қайталап көріп жатыр. Қазір әрекет қажет емес."
+        },
+        "manual": {
+          "title": "Pass өңдеуі назар аударуды қажет етеді",
+          "description": "Kilo келесі кредит кезеңін қарап жатыр. Ағымдағы кредиттерге әсер етпейді."
+        },
+        "overallocated": {
+          "title": "Pass тағайындаулары қолжетімді Pass санынан асып кетті",
+          "description": "Келесі кредит кезеңі басталғанға дейін келесі Pass тағайындауларын жаңартыңыз."
+        },
+        "paymentReview": {
+          "title": "Төлемге назар аудару қажет",
+          "description": "Ұйымдарға арналған Kilo Pass-ті іске қосу үшін төлем қадамын аяқтаңыз."
+        }
+      },
+      "coveredThrough": "Мына күнге дейін қамтылған",
+      "creditsPerPassLabel": "Әр Pass үшін Кредиттер",
+      "ends": "Аяқталады",
+      "price": "Баға",
+      "waitingForPayment": "Төлем күтілуде",
+      "creditsPerPass": "айына {{amount}}",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} бонус",
+      "priceMonthly": "айына {{price}}",
+      "priceYearly": "{{price}} айлық баламасы"
     },
     "memberChildOrgs": {
       "description": "Бұл аталық мүшені еншілес топтарға тағайындаңыз.",

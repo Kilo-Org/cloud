@@ -3982,11 +3982,44 @@
       "paidSeat_one": "{{displayCount}} greitt sæti",
       "paidSeat": "{{displayCount}} greidd sæti",
       "paidSeat_other": "{{displayCount}} greidd sæti",
-      "paymentNeedsAttention": "Athuga þarf greiðsluna",
+      "paymentNeedsAttention": "Greiðsla krefst athygli",
       "paymentPending": "Greiðsla í bið",
       "processingBlocked": "Vinnsla stöðvuð",
       "processingNeedsReview": "Vinnsla þarfnast yfirferðar",
-      "retryHint": "Reynir aftur að hlaða stöðu Kilo Pass."
+      "retryHint": "Reynir aftur að hlaða stöðu Kilo Pass.",
+      "billedAnnually": "reikningsfært árlega",
+      "billingCycle": "Reikningstímabil",
+      "condition": {
+        "blocked": {
+          "title": "Úrvinnsla passa er stöðvuð",
+          "description": "Farið yfir næstu úthlutanir passa áður en næsta inneignstímabil getur hafist."
+        },
+        "failed": {
+          "title": "Úrvinnsla inneignar er seinkuð",
+          "description": "Kilo reynir aftur sjálfkrafa. Ekki þarf að gera neitt núna."
+        },
+        "manual": {
+          "title": "Úrvinnsla passa kallar á athygli",
+          "description": "Kilo er að fara yfir næsta inneignstímabil. Núverandi inneign er óbreytt."
+        },
+        "overallocated": {
+          "title": "Úthlutanir passa eru fleiri en tiltækir passar",
+          "description": "Uppfærið næstu úthlutanir passa áður en næsta inneignstímabil getur hafist."
+        },
+        "paymentReview": {
+          "title": "Greiðsla kallar á athygli",
+          "description": "Ljúkið greiðsluskrefinu til að virkja Kilo Pass fyrir félög."
+        }
+      },
+      "coveredThrough": "Nær til",
+      "creditsPerPassLabel": "Inneignir á hvern pass",
+      "ends": "Lýkur",
+      "price": "Verð",
+      "waitingForPayment": "Bíður greiðslu",
+      "creditsPerPass": "{{amount}} á mánuði",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} í bónus",
+      "priceMonthly": "{{price}} á mánuði",
+      "priceYearly": "{{price}} á mánuði að jafngildi"
     },
     "memberChildOrgs": {
       "description": "Úthluta þessum yfirmeðlim til undirteyma.",

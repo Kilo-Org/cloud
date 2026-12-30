@@ -4128,7 +4128,40 @@
       "processingNeedsReview": "Апрацоўка патрабуе праверкі",
       "retryHint": "Паўтарае загрузку статусу Kilo Pass.",
       "paidSeat_few": "{{displayCount}} аплачаныя месцы",
-      "paidSeat_many": "{{displayCount}} аплачаных месцаў"
+      "paidSeat_many": "{{displayCount}} аплачаных месцаў",
+      "billedAnnually": "аплата штогод",
+      "billingCycle": "Цыкл аплаты",
+      "condition": {
+        "blocked": {
+          "title": "Апрацоўка Kilo Pass заблакавана",
+          "description": "Прагледзьце прызначэнні наступнага пропуску, перш чым зможа пачацца наступны крэдытны перыяд."
+        },
+        "failed": {
+          "title": "Апрацоўка крэдытаў затрымана",
+          "description": "Kilo аўтаматычна паўтарае спробу. Зараз ніякіх дзеянняў не патрабуецца."
+        },
+        "manual": {
+          "title": "Апрацоўка пропускаў патрабуе ўвагі",
+          "description": "Kilo разглядае наступны крэдытны перыяд. Бягучыя крэдыты не закранаюцца."
+        },
+        "overallocated": {
+          "title": "Колькасць прызначэнняў пропускаў перавышае колькасць даступных пропускаў",
+          "description": "Абнавіце прызначэнні наступнага пропуску, перш чым зможа пачацца наступны крэдытны перыяд."
+        },
+        "paymentReview": {
+          "title": "Плацёж патрабуе ўвагі",
+          "description": "Завершыце этап аплаты, каб актываваць Kilo Pass для арганізацый."
+        }
+      },
+      "coveredThrough": "Пакрыта да",
+      "creditsPerPassLabel": "Крэдытаў на пропуск",
+      "ends": "Заканчваецца",
+      "price": "Цана",
+      "waitingForPayment": "Чаканне аплаты",
+      "creditsPerPass": "{{amount}} штомесяц",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} бонусных крэдытаў",
+      "priceMonthly": "{{price}} у месяц",
+      "priceYearly": "{{price}} у пераліку на месяц"
     },
     "memberChildOrgs": {
       "description": "Прызначце гэтага ўдзельніка бацькоўскай арганізацыі ў даччыныя каманды.",

@@ -3982,11 +3982,44 @@
       "paidSeat_one": "{{displayCount}}ଟି ପୈଠ ହୋଇଥିବା ସିଟ୍",
       "paidSeat": "{{displayCount}}ଟି ଦେୟଯୁକ୍ତ ସିଟ୍",
       "paidSeat_other": "{{displayCount}}ଟି ଦେୟଯୁକ୍ତ ସିଟ୍",
-      "paymentNeedsAttention": "ପେମେଣ୍ଟ ଯାଞ୍ଚ କରିବା ଆବଶ୍ୟକ",
+      "paymentNeedsAttention": "ପେମେଣ୍ଟକୁ ଧ୍ୟାନ ଆବଶ୍ୟକ",
       "paymentPending": "ପେମେଣ୍ଟ ଅପେକ୍ଷାରେ",
       "processingBlocked": "ପ୍ରକ୍ରିୟାକରଣ ଅଟକିଛି",
       "processingNeedsReview": "ପ୍ରକ୍ରିୟାକରଣର ସମୀକ୍ଷା ଆବଶ୍ୟକ",
-      "retryHint": "Kilo Pass ସ୍ଥିତି ପୁଣି ଲୋଡ୍ କରିବାକୁ ଚେଷ୍ଟା କରେ।"
+      "retryHint": "Kilo Pass ସ୍ଥିତି ପୁଣି ଲୋଡ୍ କରିବାକୁ ଚେଷ୍ଟା କରେ।",
+      "billedAnnually": "ବାର୍ଷିକ ବିଲିଂ",
+      "billingCycle": "ବିଲିଂ ଚକ୍ର",
+      "condition": {
+        "blocked": {
+          "title": "ପାସ୍ ପ୍ରୋସେସିଂ ଅବରୋଧିତ ଅଛି",
+          "description": "ପରବର୍ତ୍ତୀ କ୍ରେଡିଟ୍ ଅବଧି ଆରମ୍ଭ ହେବା ପୂର୍ବରୁ ପରବର୍ତ୍ତୀ ପାସ୍ ଆବଣ୍ଟନଗୁଡ଼ିକୁ ସମୀକ୍ଷା କରନ୍ତୁ।"
+        },
+        "failed": {
+          "title": "କ୍ରେଡିଟ୍ ପ୍ରୋସେସିଂ ବିଳମ୍ବିତ ହୋଇଛି",
+          "description": "Kilo ସ୍ୱଚାଳିତ ଭାବେ ପୁନଃଚେଷ୍ଟା କରୁଛି। ବର୍ତ୍ତମାନ କୌଣସି ପଦକ୍ଷେପ ଆବଶ୍ୟକ ନାହିଁ।"
+        },
+        "manual": {
+          "title": "ପାସ୍ ପ୍ରୋସେସିଂରେ ଧ୍ୟାନ ଆବଶ୍ୟକ",
+          "description": "କିଲୋ ପରବର୍ତ୍ତୀ କ୍ରେଡିଟ୍ ଅବଧିକୁ ସମୀକ୍ଷା କରୁଛି। ବର୍ତ୍ତମାନର କ୍ରେଡିଟ୍ ପ୍ରଭାବିତ ହେଉନାହିଁ।"
+        },
+        "overallocated": {
+          "title": "ପାସ୍ ଆସାଇନମେଣ୍ଟ ଉପଲବ୍ଧ ପାସ୍ ଅତିକ୍ରମ କରୁଛି",
+          "description": "ପରବର୍ତ୍ତୀ କ୍ରେଡିଟ୍ ଅବଧି ଆରମ୍ଭ ହେବା ପୂର୍ବରୁ ପରବର୍ତ୍ତୀ ପାସ୍ ଆବଣ୍ଟନଗୁଡ଼ିକୁ ଅପଡେଟ୍ କରନ୍ତୁ।"
+        },
+        "paymentReview": {
+          "title": "ପେମେଣ୍ଟକୁ ଧ୍ୟାନ ଆବଶ୍ୟକ",
+          "description": "ସଂଗଠନ ପାଇଁ Kilo Pass ସକ୍ରିୟ କରିବାକୁ ପେମେଣ୍ଟ ଷ୍ଟେପ୍ ସମ୍ପୂର୍ଣ୍ଣ କରନ୍ତୁ।"
+        }
+      },
+      "coveredThrough": "କଭର୍ ଏପର୍ଯ୍ୟନ୍ତ",
+      "creditsPerPassLabel": "ପ୍ରତି ପାସ୍ କ୍ରେଡିଟ୍",
+      "ends": "ଶେଷ ହୁଏ",
+      "price": "ମୂଲ୍ୟ",
+      "waitingForPayment": "ପେମେଣ୍ଟ ଅପେକ୍ଷାରେ",
+      "creditsPerPass": "{{amount}} ମାସିକ",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} ବୋନସ୍",
+      "priceMonthly": "{{price}} ପ୍ରତି ମାସ",
+      "priceYearly": "{{price}} ମାସିକ ସମତୁଲ୍ୟ"
     },
     "memberChildOrgs": {
       "description": "ଏହି ପ୍ୟାରେଣ୍ଟ ସଦସ୍ୟଙ୍କୁ ଚାଇଲ୍ଡ ଟିମ୍‌ରେ ନ୍ୟସ୍ତ କରନ୍ତୁ।",

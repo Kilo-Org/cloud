@@ -3982,11 +3982,44 @@
       "paidSeat_one": "{{displayCount}} платено място",
       "paidSeat": "{{displayCount}} платени места",
       "paidSeat_other": "{{displayCount}} платени места",
-      "paymentNeedsAttention": "Нужна е проверка на плащането",
+      "paymentNeedsAttention": "Плащането изисква внимание",
       "paymentPending": "Плащането е в изчакване",
       "processingBlocked": "Обработката е блокирана",
       "processingNeedsReview": "Нужна е проверка на обработката",
-      "retryHint": "Повтаря зареждането на статуса на Kilo Pass."
+      "retryHint": "Повтаря зареждането на статуса на Kilo Pass.",
+      "billedAnnually": "таксува се годишно",
+      "billingCycle": "Цикъл на таксуване",
+      "condition": {
+        "blocked": {
+          "title": "Обработката на пропуските е блокирана",
+          "description": "Прегледайте следващите разпределения на пропуски, преди да може да започне следващият кредитен период."
+        },
+        "failed": {
+          "title": "Обработката на кредитите е забавена",
+          "description": "Kilo опитва отново автоматично. В момента не е необходимо действие."
+        },
+        "manual": {
+          "title": "Обработката на пропуските изисква внимание",
+          "description": "Kilo преглежда следващия кредитен период. Текущите кредити не са засегнати."
+        },
+        "overallocated": {
+          "title": "Разпределенията на пропуски надвишават наличните пропуски",
+          "description": "Актуализирайте следващите разпределения на пропуски, преди да може да започне следващият кредитен период."
+        },
+        "paymentReview": {
+          "title": "Плащането изисква внимание",
+          "description": "Завършете стъпката за плащане, за да активирате Kilo Pass за организации."
+        }
+      },
+      "coveredThrough": "Покрито до",
+      "creditsPerPassLabel": "Кредити на пропуск",
+      "ends": "Завършва",
+      "price": "Цена",
+      "waitingForPayment": "Очаква се плащане",
+      "creditsPerPass": "{{amount}} месечно",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} бонус",
+      "priceMonthly": "{{price}} на месец",
+      "priceYearly": "{{price}} месечен еквивалент"
     },
     "memberChildOrgs": {
       "description": "Назначете този родителски член към дъщерни екипи.",

@@ -3986,7 +3986,40 @@
       "paymentPending": "Pagesa në pritje",
       "processingBlocked": "Përpunimi i bllokuar",
       "processingNeedsReview": "Përpunimi kërkon shqyrtim",
-      "retryHint": "Riprovon ngarkimin e statusit të Kilo Pass."
+      "retryHint": "Riprovon ngarkimin e statusit të Kilo Pass.",
+      "billedAnnually": "faturuar çdo vit",
+      "billingCycle": "Cikli i faturimit",
+      "condition": {
+        "blocked": {
+          "title": "Përpunimi i kalimeve është bllokuar",
+          "description": "Rishiko caktimet e ardhshme të kalimit përpara se të fillojë periudha e ardhshme e krediteve."
+        },
+        "failed": {
+          "title": "Përpunimi i Krediteve është vonuar",
+          "description": "Kilo po riprovon automatikisht. Nuk kërkohet asnjë veprim tani."
+        },
+        "manual": {
+          "title": "Përpunimi i kalimeve kërkon vëmendje",
+          "description": "Kilo po rishikon periudhën e ardhshme të krediteve. Kreditë aktuale nuk preken."
+        },
+        "overallocated": {
+          "title": "Caktimet e kalimeve tejkalojnë kalimet e disponueshme",
+          "description": "Përditëso caktimet e ardhshme të kalimit përpara se të fillojë periudha e ardhshme e krediteve."
+        },
+        "paymentReview": {
+          "title": "Pagesa kërkon vëmendje",
+          "description": "Përfundoni hapin e pagesës për të aktivizuar Kilo Pass për Organizatat."
+        }
+      },
+      "coveredThrough": "Mbuluar deri më",
+      "creditsPerPassLabel": "Kredite për kalim",
+      "ends": "Përfundon",
+      "price": "Çmimi",
+      "waitingForPayment": "Në pritje të pagesës",
+      "creditsPerPass": "{{amount}} në muaj",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} shtesë",
+      "priceMonthly": "{{price}} në muaj",
+      "priceYearly": "{{price}} ekuivalent mujor"
     },
     "memberChildOrgs": {
       "description": "Cakto këtë anëtar prind në ekipet fëmijë.",

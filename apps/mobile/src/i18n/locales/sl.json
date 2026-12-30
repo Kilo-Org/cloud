@@ -4122,13 +4122,46 @@
       "paidSeat_one": "{{displayCount}} plačano uporabniško mesto",
       "paidSeat": "{{displayCount}} plačanih uporabniških mest",
       "paidSeat_other": "{{displayCount}} plačanih uporabniških mest",
-      "paymentNeedsAttention": "Preveri plačilo",
+      "paymentNeedsAttention": "Plačilo zahteva pozornost",
       "paymentPending": "Čakanje na plačilo",
       "processingBlocked": "Obdelava blokirana",
       "processingNeedsReview": "Potreben je pregled obdelave",
       "retryHint": "Znova poskusi naložiti stanje naročnine Kilo Pass.",
       "paidSeat_two": "{{displayCount}} plačani uporabniški mesti",
-      "paidSeat_few": "{{displayCount}} plačana uporabniška mesta"
+      "paidSeat_few": "{{displayCount}} plačana uporabniška mesta",
+      "billedAnnually": "obračunano letno",
+      "billingCycle": "Obračunsko obdobje",
+      "condition": {
+        "blocked": {
+          "title": "Obdelava prepustov je blokirana",
+          "description": "Preglejte dodelitve naslednjega paketa, preden se lahko začne naslednje kreditno obdobje."
+        },
+        "failed": {
+          "title": "Obdelava kreditov je odložena",
+          "description": "Kilo samodejno znova poskuša. Trenutno ni potreben noben ukrep."
+        },
+        "manual": {
+          "title": "Obdelava prepustov zahteva pozornost",
+          "description": "Kilo pregleduje naslednje kreditno obdobje. Trenutni krediti ostanejo nespremenjeni."
+        },
+        "overallocated": {
+          "title": "Dodelitve prepustov presegajo razpoložljive prepuste",
+          "description": "Posodobite dodelitve naslednjega paketa, preden se lahko začne naslednje kreditno obdobje."
+        },
+        "paymentReview": {
+          "title": "Plačilo zahteva pozornost",
+          "description": "Dokončajte korak plačila, da aktivirate Kilo Pass za organizacije."
+        }
+      },
+      "coveredThrough": "Pokrito do",
+      "creditsPerPassLabel": "Krediti na prepust",
+      "ends": "Konča se",
+      "price": "Cena",
+      "waitingForPayment": "Čakanje na plačilo",
+      "creditsPerPass": "{{amount}} mesečno",
+      "creditsPerPassWithBonus": "{{base}} + {{bonus}} bonusa",
+      "priceMonthly": "{{price}} na mesec",
+      "priceYearly": "{{price}} mesečni ekvivalent"
     },
     "memberChildOrgs": {
       "description": "Tega nadrejenega člana dodelite podrejenim ekipam.",

@@ -201,8 +201,11 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
   let lexerItemRootDepth = 0;
   let lexerByteSkipping = false;
   let lexerSkipKind: LexItemType | null = null;
-  let lexerTrackedDataArray = false;
-  let lexerDataArrayCount = 0;
+  // Exact 1-to-1 FIFO of whether each depth-1 `[` scanned by the byte lexer is
+  // a tracked `$.data` array, consumed by handleToken on each depth-1 `[`.
+  let lexerRootArrays: boolean[] = [];
+  let lexerRootArrayHead = 0;
+  let currentDataArrayTracked = false;
   let lexerItemMissingComma = false;
   // Streaming RFC 3629 UTF-8 state for skipped oversized-item bytes (including held utf8Tail).
   let skipUtf8Rem = 0;
@@ -739,8 +742,6 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
         top.state = 'comma_or_end';
         if (lexerStack.length === 1 && top.pendingKeyIsData && byte === LEFT_BRACKET) {
           isDataArray = true;
-          lexerDataArrayCount += 1;
-          lexerTrackedDataArray = true;
         }
         top.pendingKeyIsData = false;
       } else if (
@@ -749,6 +750,9 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
         (top.state === 'value_or_end' || top.state === 'value' || top.state === 'comma_or_end')
       ) {
         top.state = 'comma_or_end';
+      }
+      if (lexerStack.length === 1 && byte === LEFT_BRACKET) {
+        lexerRootArrays.push(isDataArray);
       }
       lexerStack.push({
         kind: byte === LEFT_BRACE ? '{' : '[',
@@ -771,9 +775,6 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
       const popped = lexerStack.pop();
       if (!popped) {
         return false;
-      }
-      if (popped.isDataArray) {
-        lexerTrackedDataArray = false;
       }
       if (
         validate &&
@@ -925,6 +926,20 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
     }
 
     if (isOpen) {
+      let rootArrayTracked = false;
+      if (depth === 1 && token === TokenType.LEFT_BRACKET) {
+        rootArrayTracked =
+          lexerRootArrayHead < lexerRootArrays.length
+            ? lexerRootArrays[lexerRootArrayHead++]
+            : false;
+        if (lexerRootArrayHead >= lexerRootArrays.length) {
+          lexerRootArrays = [];
+          lexerRootArrayHead = 0;
+        } else if (lexerRootArrayHead >= 1024) {
+          lexerRootArrays = lexerRootArrays.slice(lexerRootArrayHead);
+          lexerRootArrayHead = 0;
+        }
+      }
       const opensDataArray =
         depth === 1 && token === TokenType.LEFT_BRACKET && pendingKey === 'data';
       if (foundDataArray && depth === 2 && token === TokenType.LEFT_BRACKET) {
@@ -942,7 +957,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
       depth++;
 
       if (foundDataArray && depth === 3 && token === TokenType.LEFT_BRACE) {
-        if (lexerDataArrayCount === 0) {
+        if (!currentDataArrayTracked) {
           activeTokenizer = null;
           itemParser = null;
           setParseError('Malformed data array outside tracked byte budget');
@@ -959,6 +974,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
 
       if (opensDataArray) {
         foundDataArray = true;
+        currentDataArrayTracked = rootArrayTracked;
         pendingKey = undefined;
         return;
       }
@@ -970,6 +986,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
     if (isClose) {
       if (foundDataArray && depth === 2 && token === TokenType.RIGHT_BRACKET) {
         foundDataArray = false;
+        currentDataArrayTracked = false;
       }
       depth--;
       return;
@@ -1255,7 +1272,6 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
       const segmentEnd = chunk.length;
       let i = cursor;
       let boundary: 'none' | 'item' | 'token' = 'none';
-      let closingDataArray = false;
 
       while (i < segmentEnd) {
         const byte = chunk[i];
@@ -1278,20 +1294,9 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
             break;
           }
         }
-        const trackedDataBefore = lexerTrackedDataArray;
         stepLexerByte(byte, Boolean(options.validateStructure));
         if (parseError) return;
         i += 1;
-        // Only split on the first tracked $.data array open/close (at most twice
-        // per stream) so duplicate `"data":[]` members stay batched per chunk.
-        if (lexerTrackedDataArray !== trackedDataBefore && lexerDataArrayCount <= 1) {
-          if (trackedDataBefore && !lexerTrackedDataArray) {
-            // Keep lexerTrackedDataArray true while flushing the items that preceded `]`.
-            lexerTrackedDataArray = true;
-            closingDataArray = true;
-          }
-          break;
-        }
       }
 
       if (boundary === 'item') {
@@ -1315,11 +1320,8 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
 
       if (i > cursor) {
         writeSliceToTokenizer(chunk.subarray(cursor, i));
-        if (closingDataArray) lexerTrackedDataArray = false;
         if (parseError) return;
         cursor = i;
-      } else if (closingDataArray) {
-        lexerTrackedDataArray = false;
       }
     }
   }

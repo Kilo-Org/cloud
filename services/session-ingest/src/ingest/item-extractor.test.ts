@@ -789,4 +789,35 @@ describe('createItemExtractor exact byte lexer bounds', () => {
     expect(ext.getParseError()).toBeNull();
     expect(ext.hasUniqueDataArray()).toBe(false);
   });
+
+  it('refuses an untracked data array even when preceded and followed by valid data arrays', () => {
+    const payload = '{"data":[],"a" "data" [{"type":"small"}],"data":[]}';
+    // Single-write form (lexer scans the trailing tracked array before tokenizer sees the middle one)
+    const extSingle = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      observeStructure: true,
+    });
+    extSingle.tokenizer.write(encoder.encode(payload));
+    extSingle.tokenizer.end();
+    expect(extSingle.pending).toEqual([]);
+    expect(extSingle.getParseError()?.message).toBe(
+      'Malformed data array outside tracked byte budget'
+    );
+
+    // Chunked form
+    const extChunked = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      observeStructure: true,
+    });
+    for (let i = 0; i < payload.length; i += 7) {
+      extChunked.tokenizer.write(encoder.encode(payload.slice(i, i + 7)));
+    }
+    extChunked.tokenizer.end();
+    expect(extChunked.pending).toEqual([]);
+    expect(extChunked.getParseError()?.message).toBe(
+      'Malformed data array outside tracked byte budget'
+    );
+  });
 });

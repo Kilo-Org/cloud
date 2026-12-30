@@ -1,7 +1,16 @@
 /* eslint-disable max-lines -- one case per pill state: permission controls, the hidden pill and the reading share these render helpers. */
+import { createElement } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
+import { i18n } from '@/i18n';
+import { formatPercent } from '@/lib/format';
+import { act } from '@/test/renderer';
+
+import * as contextUsageDisplay from './context-usage-display';
+import { clearPillSlotSizersCache } from './context-usage-display';
+import { SessionContextMetrics } from './session-context-metrics';
 import {
+  childrenOf,
   classNameOf,
   expectHiddenPill,
   findAll,
@@ -14,6 +23,7 @@ import {
   pillOf,
   propsOf,
   render,
+  renderMounted,
 } from './session-context-metrics-test-helpers';
 
 vi.mock('react-native', () => ({ Pressable: 'Pressable', View: 'View' }));
@@ -60,18 +70,21 @@ function ringButtonOf(pill: React.ReactElement): React.ReactElement {
  * elements the walk sees are the row it reserves and the ring that ends it.
  */
 function bodyChildrenOf(pill: React.ReactElement): React.ReactElement[] {
-  const body: unknown = propsOf(pill).children;
-  if (body === null || typeof body !== 'object' || !('props' in body)) {
+  const body = childrenOf(pill);
+  if (body.length === 0) {
     throw new Error('expected the pill body');
   }
-  const { props } = body;
-  if (props === null || typeof props !== 'object' || !('children' in props)) {
-    return [];
-  }
-  return Array.isArray(props.children) ? (props.children as React.ReactElement[]) : [];
+  return body;
 }
 
 describe('SessionContextMetrics', () => {
+  it('reads children from React elements as well as rendered instances', () => {
+    const child = createElement('Text', null, 'reading');
+    expect(childrenOf(createElement('View', null, child))).toEqual([child]);
+    expect(childrenOf(createElement('View', null, 'text', child))).toEqual([child]);
+    expect(childrenOf(createElement('View'))).toEqual([]);
+  });
+
   it.each([
     { hasMessages: true, cost: null },
     { hasMessages: true, cost: 150_000 },
@@ -474,5 +487,91 @@ describe('SessionContextMetrics', () => {
     expectCapsule(
       render({ info: undefined, totalCostMicrodollars: 150_000, hasMessages: true, onPress })
     );
+  });
+
+  it('skips formatting work when re-rendered with identical props', () => {
+    clearPillSlotSizersCache();
+    const props = {
+      info: info(),
+      totalCostMicrodollars: 150_000,
+      hasMessages: true,
+      onPress: vi.fn<() => void>(),
+    };
+    const { renderer } = renderMounted(props);
+    const formatToParts = vi.spyOn(Intl.NumberFormat.prototype, 'formatToParts');
+    const format = vi.spyOn(
+      Intl.NumberFormat.prototype as unknown as { readonly format: unknown },
+      'format',
+      'get'
+    );
+    const getSizers = vi.spyOn(contextUsageDisplay, 'getPillSlotSizers');
+    try {
+      act(() => {
+        renderer.update(createElement(SessionContextMetrics, { ...props }));
+      });
+      // This call occurs directly in the pill body, outside its useMemo caches.
+      expect(getSizers).not.toHaveBeenCalled();
+      expect(formatToParts).not.toHaveBeenCalled();
+      expect(format).not.toHaveBeenCalled();
+
+      // A changed callback re-enters the pill body, but the reading and label
+      // still come from their `useMemo` caches, so no formatting runs again.
+      act(() => {
+        renderer.update(
+          createElement(SessionContextMetrics, { ...props, onPress: vi.fn<() => void>() })
+        );
+      });
+      expect(getSizers).toHaveBeenCalledTimes(1);
+      expect(formatToParts).not.toHaveBeenCalled();
+      expect(format).not.toHaveBeenCalled();
+    } finally {
+      formatToParts.mockRestore();
+      format.mockRestore();
+      getSizers.mockRestore();
+    }
+  });
+
+  it('updates the reading, label, and sizers when the language changes', async () => {
+    clearPillSlotSizersCache();
+    try {
+      await i18n.changeLanguage('en');
+      const { renderer } = renderMounted({
+        info: info({ percentage: 16 }),
+        totalCostMicrodollars: 150_000,
+        hasMessages: true,
+        onPress: vi.fn<() => void>(),
+      });
+      const before = renderer.root as unknown as React.ReactElement;
+      expect(propsOf(pillOf(before)).accessibilityLabel).toContain('Context 32,418 of 200,000');
+      const beforeSizers = findAll(
+        before,
+        el => el.type === 'Text' && classNameOf(el).includes('opacity-0')
+      ).map(el => propsOf(el).children);
+      expect(beforeSizers).toContain(formatPercent(99.9, 'en'));
+
+      await act(async () => {
+        await i18n.changeLanguage('de');
+      });
+      const after = renderer.root as unknown as React.ReactElement;
+      const label = propsOf(pillOf(after)).accessibilityLabel ?? '';
+      expect(label).toContain('genutzt');
+      expect(label).toContain(formatPercent(16, 'de'));
+      const visible = findAll(
+        after,
+        el => el.type === 'Text' && !classNameOf(el).includes('opacity-0')
+      );
+      expect(propsOf(visible[0] ?? after).children).toBe(formatPercent(16, 'de'));
+      const afterSizers = findAll(
+        after,
+        el => el.type === 'Text' && classNameOf(el).includes('opacity-0')
+      ).map(el => propsOf(el).children);
+      expect(afterSizers).toContain(formatPercent(99.9, 'de'));
+      expect(afterSizers).not.toContain(formatPercent(99.9, 'en'));
+    } finally {
+      await act(async () => {
+        await i18n.changeLanguage('en');
+      });
+      clearPillSlotSizersCache();
+    }
   });
 });

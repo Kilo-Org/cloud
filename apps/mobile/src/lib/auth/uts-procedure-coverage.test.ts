@@ -305,6 +305,9 @@ describe('mobile UTS procedure coverage', () => {
     expect(MOBILE_UTS_PROCEDURE_SCOPES['cliSessionsV2.getPreviewStatus']).toBe(
       CLOUD_AGENT_SESSIONS_READ_SCOPE
     );
+    expect(MOBILE_UTS_PROCEDURE_SCOPES['cliSessionsV2.getShareIdentity']).toBe(
+      CLOUD_AGENT_SESSIONS_READ_SCOPE
+    );
   });
 
   it('uses only scopes mobile can mint to route its procedures', () => {

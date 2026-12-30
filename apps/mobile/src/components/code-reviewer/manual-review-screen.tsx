@@ -12,7 +12,7 @@ import { ScrollView, type ScrollViewInstance, View } from 'react-native';
 
 import {
   MANUAL_REVIEW_INSTRUCTIONS_MAX_LENGTH,
-  matchesCodeReviewUrlSuffix,
+  parseManualReviewUrl,
 } from '@kilocode/app-shared/code-review';
 import { ModelSelector } from '@/components/agents/model-selector';
 import { EmptyState, StateAction } from '@/components/empty-state';
@@ -62,24 +62,6 @@ const URL_PLACEHOLDER = {
   github: 'https://github.com/owner/repo/pull/123',
   gitlab: 'https://gitlab.com/group/project/-/merge_requests/123',
 } satisfies Record<ManualReviewPlatform, string>;
-
-// The shared check (matchesCodeReviewUrlSuffix, ported from web's
-// code-review-links.ts) reads the PR/MR shape from the URL path and accepts a
-// link copied from a review sub-tab. It isn't anchored to a host or protocol,
-// so on its own it would accept e.g. "ftp://evil.example/owner/repo/pull/123".
-// Mobile keeps this host/protocol anchor locally and combines it with the
-// shared check, rather than adopting the shared pattern unanchored (see
-// isValidManualReviewUrl below). GitLab nests groups arbitrarily deep, so only
-// the protocol is anchored there; the shared check requires the
-// /-/merge_requests/<n> tail.
-const URL_HOST_PATTERN = {
-  github: /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\//,
-  gitlab: /^https:\/\//,
-} satisfies Record<ManualReviewPlatform, RegExp>;
-
-function isValidManualReviewUrl(platform: ManualReviewPlatform, url: string): boolean {
-  return URL_HOST_PATTERN[platform].test(url) && matchesCodeReviewUrlSuffix(platform, url);
-}
 
 // Breathing room kept above the URL section when the body scrolls back to it, so
 // the field label is not flush against the header.
@@ -215,7 +197,7 @@ export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
     () => createReview.isPending,
     settle => {
       const url = urlRef.current.trim();
-      if (!isValidManualReviewUrl(platform, url)) {
+      if (!parseManualReviewUrl(platform, url).ok) {
         setUrlError(
           t(
             platform === 'gitlab'

@@ -16,7 +16,9 @@ import { controlPlaneReadBudgetMs } from '@/lib/control-plane-read-budget';
 import {
   admitsSsoPolicy,
   personalUtsBearerSsoContext,
+  resolveEffectiveOrganizationSsoPoliciesFromRows,
   type EffectiveOrganizationSsoPolicy,
+  type OrganizationSsoPreloadedRow,
   type SsoProof,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
@@ -24,7 +26,7 @@ import {
   resolveEffectiveOrganizationSsoPoliciesOrThrow,
   ssoProofFromContext,
 } from '@/lib/organizations/organization-sso-admission';
-import { loadEffectiveMembershipRowsForUser } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import { loadEffectiveMembershipSsoRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   KILO_MOBILE_CLIENT_ID,
@@ -496,18 +498,52 @@ async function assertAccountWideOrganizationSso(
   deadlineAt?: number
 ): Promise<AccountWideOrganizationSso> {
   const accountWide = await withSsoDeadline<AccountWideOrganizationSso>(deadlineAt, async () => {
-    let memberships: { organizationId: string }[];
+    let memberships: Awaited<ReturnType<typeof loadEffectiveMembershipSsoRows>>;
     try {
-      memberships = await loadEffectiveMembershipRowsForUser(ctx.user.id);
+      memberships = await loadEffectiveMembershipSsoRows(ctx.user.id);
     } catch {
       throw organizationSsoUnavailable();
     }
-    const organizationIds = [...new Set(memberships.map(row => row.organizationId))];
-    // A caller with no organization membership needs no policy read at all.
-    if (organizationIds.length === 0) {
-      return { organizationIds, policies: new Map<string, EffectiveOrganizationSsoPolicy>() };
+    // Direct and inherited memberships can both name the same organization, so
+    // keep one row per lowercased organization id before deciding its policy.
+    const policyRows: OrganizationSsoPreloadedRow[] = [];
+    const canonicalIds: string[] = [];
+    const seenOrganizationIds = new Set<string>();
+    for (const row of memberships) {
+      const organizationId = row.organizationId.toLowerCase();
+      if (seenOrganizationIds.has(organizationId)) continue;
+      seenOrganizationIds.add(organizationId);
+      canonicalIds.push(organizationId);
+      policyRows.push({
+        id: row.organizationId,
+        deletedAt: row.deletedAt,
+        domains: row.domains,
+        parentOrganizationId: row.parentOrganizationId,
+        parentId: row.parentId,
+        parentDeletedAt: row.parentDeletedAt,
+        parentDomains: row.parentDomains,
+        parentParentOrganizationId: row.parentParentOrganizationId,
+        workosOrganizationId: row.workosOrganizationId,
+        parentWorkosOrganizationId: row.parentWorkosOrganizationId,
+        authorityRows: row.authorityRows,
+      });
     }
-    return { organizationIds, policies: await resolveSsoPolicies(organizationIds) };
+    // A caller with no organization membership needs no policy read at all.
+    if (canonicalIds.length === 0) {
+      return {
+        organizationIds: canonicalIds,
+        policies: new Map<string, EffectiveOrganizationSsoPolicy>(),
+      };
+    }
+    try {
+      const policies = await resolveEffectiveOrganizationSsoPoliciesFromRows(
+        policyRows,
+        canonicalIds
+      );
+      return { organizationIds: canonicalIds, policies };
+    } catch {
+      throw organizationSsoUnavailable();
+    }
   });
   const proof = organizationSsoProof(ctx);
   // Iterate the membership ids, not the policy map's keys: an organization

@@ -30,6 +30,7 @@ import { invalidatePaymentMethodInfoCache } from '@/lib/stripePaymentMethodInfo'
 import { getOrganizationAutoTopUpConfigRow } from '@/routers/organizations/organization-auto-top-up-router';
 import { TRPCError } from '@trpc/server';
 import { assertChargeAllowed } from '@kilocode/web-shared/lib/bouncer/charge-gate';
+import { findOrganizationPayerFamily } from '@kilocode/worker-utils/account-access';
 
 // Mock Stripe client to avoid API calls in tests
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
@@ -49,7 +50,24 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
       },
     },
   };
-  return { client, getStripeClient: async () => client };
+  return {
+    client,
+    getStripeClient: async () => client,
+    createStripeCustomer: jest.fn(async (params: { metadata: { organizationId: string } }) => ({
+      id: `cus_test_${params.metadata.organizationId}`,
+    })),
+  };
+});
+
+jest.mock('@kilocode/worker-utils/account-access', () => {
+  const actual = jest.requireActual('@kilocode/worker-utils/account-access');
+  return {
+    ...actual,
+    findOrganizationPayerFamily: jest.fn(
+      (...args: Parameters<typeof actual.findOrganizationPayerFamily>) =>
+        actual.findOrganizationPayerFamily(...args)
+    ),
+  };
 });
 
 jest.mock('@kilocode/web-shared/lib/bouncer/charge-gate', () => ({
@@ -60,6 +78,7 @@ jest.mock('@kilocode/web-shared/lib/bouncer/charge-gate', () => ({
 
 const { client } = jest.requireMock<{ client: Stripe }>('@kilocode/web-shared/lib/stripe-client');
 const mockedAssertChargeAllowed = jest.mocked(assertChargeAllowed);
+const mockedFindOrganizationPayerFamily = jest.mocked(findOrganizationPayerFamily);
 
 describe('organization auto-top-up router', () => {
   let ownerUser: User;
@@ -119,6 +138,7 @@ describe('organization auto-top-up router', () => {
     invalidatePaymentMethodInfoCache();
     mockedAssertChargeAllowed.mockReset();
     mockedAssertChargeAllowed.mockResolvedValue(undefined);
+    mockedFindOrganizationPayerFamily.mockClear();
     jest.mocked(client.checkout.sessions.create).mockClear();
     // Reset org state
     await db
@@ -380,6 +400,7 @@ describe('organization auto-top-up router', () => {
         ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
         expect(mockedAssertChargeAllowed).not.toHaveBeenCalled();
+        expect(mockedFindOrganizationPayerFamily).not.toHaveBeenCalled();
         const config = await db.query.auto_top_up_configs.findFirst({
           where: eq(auto_top_up_configs.owned_by_organization_id, testOrg.id),
         });
@@ -471,6 +492,126 @@ describe('organization auto-top-up router', () => {
       ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
 
       expect(mockedAssertChargeAllowed).not.toHaveBeenCalled();
+      expect(mockedFindOrganizationPayerFamily).not.toHaveBeenCalled();
+    });
+
+    it('resolves the payer family once when enabling without a saved payment method', async () => {
+      const orgBefore = await db.query.organizations.findFirst({
+        where: eq(organizations.id, testOrg.id),
+      });
+      const originalCustomerId = orgBefore?.stripe_customer_id ?? null;
+      await db
+        .update(organizations)
+        .set({ stripe_customer_id: null })
+        .where(eq(organizations.id, testOrg.id));
+
+      try {
+        const caller = await createCallerForUser(ownerUser.id);
+        const result = await caller.organizations.autoTopUp.toggle({
+          organizationId: testOrg.id,
+          currentEnabled: false,
+          amountCents: 50000,
+        });
+
+        expect(result.enabled).toBe(false);
+        expect(mockedFindOrganizationPayerFamily).toHaveBeenCalledTimes(1);
+        expect(mockedFindOrganizationPayerFamily).toHaveBeenCalledWith(
+          expect.anything(),
+          testOrg.id
+        );
+        const rows = await db
+          .select()
+          .from(bouncer_credit_event_outbox)
+          .where(eq(bouncer_credit_event_outbox.user_id, ownerUser.id));
+        expect(rows).toHaveLength(1);
+        expect(rows[0].payload).toEqual(
+          expect.objectContaining({
+            orgId: testOrg.id,
+            accountCreatedAt: new Date(testOrg.created_at).toISOString(),
+            accountUsedMicrodollars: testOrg.microdollars_used,
+          })
+        );
+      } finally {
+        await db
+          .delete(bouncer_credit_event_outbox)
+          .where(eq(bouncer_credit_event_outbox.user_id, ownerUser.id));
+        await db
+          .update(organizations)
+          .set({ stripe_customer_id: originalCustomerId })
+          .where(eq(organizations.id, testOrg.id));
+      }
+    });
+
+    it('resolves the payer family once for a child organization setup checkout', async () => {
+      const child = await createOrganization('Payer Family Child', ownerUser.id);
+      const parentBefore = await db.query.organizations.findFirst({
+        where: eq(organizations.id, testOrg.id),
+      });
+      const originalParentUsed = parentBefore?.microdollars_used ?? 0;
+      await db
+        .update(organizations)
+        .set({
+          parent_organization_id: testOrg.id,
+          microdollars_used: 7890,
+          stripe_customer_id: null,
+        })
+        .where(eq(organizations.id, child.id));
+      await db
+        .update(organizations)
+        .set({ microdollars_used: 123456 })
+        .where(eq(organizations.id, testOrg.id));
+
+      try {
+        const caller = await createCallerForUser(ownerUser.id);
+        const result = await caller.organizations.autoTopUp.toggle({
+          organizationId: child.id,
+          currentEnabled: false,
+        });
+
+        expect(result.enabled).toBe(false);
+        expect(mockedFindOrganizationPayerFamily).toHaveBeenCalledTimes(1);
+        expect(mockedFindOrganizationPayerFamily).toHaveBeenCalledWith(expect.anything(), child.id);
+        const [params] = jest.mocked(client.checkout.sessions.create).mock.calls.at(-1) as [
+          Stripe.Checkout.SessionCreateParams,
+        ];
+        expect(params.metadata).toEqual(
+          expect.objectContaining({ organizationId: child.id, rootOrganizationId: testOrg.id })
+        );
+        expect(params.payment_intent_data?.metadata).toEqual(
+          expect.objectContaining({ organizationId: child.id, rootOrganizationId: testOrg.id })
+        );
+        const rows = await db
+          .select()
+          .from(bouncer_credit_event_outbox)
+          .where(eq(bouncer_credit_event_outbox.user_id, ownerUser.id));
+        expect(rows).toHaveLength(1);
+        expect(rows[0].payload).toEqual(
+          expect.objectContaining({
+            orgId: testOrg.id,
+            accountCreatedAt: new Date(testOrg.created_at).toISOString(),
+            accountUsedMicrodollars: 131346,
+          })
+        );
+      } finally {
+        await db
+          .delete(bouncer_credit_event_outbox)
+          .where(eq(bouncer_credit_event_outbox.user_id, ownerUser.id));
+        await db
+          .update(organizations)
+          .set({ microdollars_used: originalParentUsed })
+          .where(eq(organizations.id, testOrg.id));
+        await db
+          .delete(organization_memberships)
+          .where(eq(organization_memberships.organization_id, child.id));
+        await db
+          .delete(stripe_service_fee_assessments)
+          .where(eq(stripe_service_fee_assessments.organization_id, child.id));
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: null })
+          .where(eq(organizations.id, child.id));
+        await db.delete(organizations).where(eq(organizations.id, child.id));
+      }
     });
 
     it('enables auto-top-up directly when payment method exists', async () => {
@@ -964,6 +1105,7 @@ describe('organization auto-top-up router', () => {
         ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
         expect(mockedAssertChargeAllowed).not.toHaveBeenCalled();
+        expect(mockedFindOrganizationPayerFamily).not.toHaveBeenCalled();
         expect(client.checkout.sessions.create).not.toHaveBeenCalled();
         const rows = await db
           .select()
@@ -1000,6 +1142,38 @@ describe('organization auto-top-up router', () => {
 
       expect(result.redirectUrl).toBeDefined();
       expect(typeof result.redirectUrl).toBe('string');
+      expect(mockedFindOrganizationPayerFamily).toHaveBeenCalledTimes(1);
+    });
+
+    it('resolves the payer family once when changing the payment method without a Stripe customer', async () => {
+      const orgBefore = await db.query.organizations.findFirst({
+        where: eq(organizations.id, testOrg.id),
+      });
+      const originalCustomerId = orgBefore?.stripe_customer_id ?? null;
+      await db
+        .update(organizations)
+        .set({ stripe_customer_id: null })
+        .where(eq(organizations.id, testOrg.id));
+
+      try {
+        const caller = await createCallerForUser(ownerUser.id);
+        const result = await caller.organizations.autoTopUp.changePaymentMethod({
+          organizationId: testOrg.id,
+          amountCents: 50000,
+        });
+
+        expect(result.redirectUrl).toBeDefined();
+        expect(mockedFindOrganizationPayerFamily).toHaveBeenCalledTimes(1);
+        expect(mockedFindOrganizationPayerFamily).toHaveBeenCalledWith(
+          expect.anything(),
+          testOrg.id
+        );
+      } finally {
+        await db
+          .update(organizations)
+          .set({ stripe_customer_id: originalCustomerId })
+          .where(eq(organizations.id, testOrg.id));
+      }
     });
 
     it('rejects invalid amountCents', async () => {
@@ -1010,6 +1184,7 @@ describe('organization auto-top-up router', () => {
         amountCents: 1234,
       });
       await expect(promise).rejects.toThrow(/amountCents/i);
+      expect(mockedFindOrganizationPayerFamily).not.toHaveBeenCalled();
     });
 
     it('keeps the saved amount and threshold in the new setup checkout', async () => {

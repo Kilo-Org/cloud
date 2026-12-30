@@ -1,61 +1,90 @@
 import { randomUUID } from 'node:crypto';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, count, eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import type { KFactoryBlobStore } from './blob-store';
 import {
-  KFactoryContentUnavailableError,
-  KFACTORY_CONTENT_STAGING_CHUNK_SIZE,
+  assertKFactoryContentReadyBatch,
   discardPendingKFactoryContent,
-  publishKFactoryContent,
+  KFACTORY_CONTENT_CLEANUP_CONCURRENCY,
+  KFACTORY_CONTENT_INSERT_BATCH_SIZE,
+  KFACTORY_CONTENT_UPLOAD_CONCURRENCY,
+  KFactoryContentUnavailableError,
   publishKFactoryContentBatch,
-  readKFactoryContent,
-  stageKFactoryContent,
   stageKFactoryContentBatch,
 } from './content';
-import type { KFactoryDatabase } from './database';
+import { kfactoryPgConfig, type KFactoryDatabase, type KFactoryTransaction } from './database';
 import { applyKFactoryMigrations } from './migrate';
 import { contentVersions } from './schema';
 
-jest.setTimeout(120_000);
+type OperationCounts = {
+  inserts: number;
+  updates: number;
+  selects: number;
+  deletes: number;
+};
 
-function createCountingDb(pool: pg.Pool) {
-  const statements: string[] = [];
-  const countingDb = drizzle(pool, {
-    logger: {
-      logQuery: (query: string) => {
-        statements.push(query);
-      },
+function countOperations<T extends KFactoryDatabase | KFactoryTransaction>(
+  database: T,
+  counts: OperationCounts
+): T {
+  return new Proxy(database, {
+    get(target, property, receiver) {
+      const value = Reflect.get(target, property, receiver);
+      if (typeof value !== 'function') return value;
+      if (
+        property === 'insert' ||
+        property === 'update' ||
+        property === 'select' ||
+        property === 'delete'
+      ) {
+        return (...args: unknown[]) => {
+          if (property === 'insert') counts.inserts += 1;
+          else if (property === 'update') counts.updates += 1;
+          else if (property === 'select') counts.selects += 1;
+          else counts.deletes += 1;
+          return value.apply(target, args);
+        };
+      }
+      if (property === 'transaction') {
+        return (callback: (tx: KFactoryTransaction) => Promise<unknown>) =>
+          value.apply(target, [
+            (tx: KFactoryTransaction) =>
+              callback(countOperations(tx, counts) as KFactoryTransaction),
+          ]);
+      }
+      return value.bind(target);
     },
   });
-  return { countingDb: countingDb as KFactoryDatabase, statements };
 }
 
-function countStatements(statements: readonly string[], pattern: RegExp) {
-  return statements.filter(statement => pattern.test(statement)).length;
+function memoryStore() {
+  const objects = new Map<string, string>();
+  let puts = 0;
+  const store: KFactoryBlobStore = {
+    put: async (key, text) => {
+      puts += 1;
+      objects.set(key, text);
+    },
+    get: async key => {
+      const text = objects.get(key);
+      return text === undefined ? null : new Response(text).body;
+    },
+    delete: async key => {
+      objects.delete(key);
+    },
+  };
+  return { objects, store, puts: () => puts };
 }
 
-async function contentStates(db: KFactoryDatabase, ownerId: string) {
+async function pendingRows(db: KFactoryDatabase, ownerId: string) {
   return db
     .select({ id: contentVersions.id, state: contentVersions.state })
     .from(contentVersions)
     .where(eq(contentVersions.ownerId, ownerId));
 }
 
-async function readText(
-  db: KFactoryDatabase,
-  store: KFactoryBlobStore,
-  ownerId: string,
-  id: string
-) {
-  const stream = await readKFactoryContent(db, store, ownerId, id);
-  if (!stream) return null;
-  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
-    new Uint8Array(await new Response(stream).arrayBuffer())
-  );
-}
-
-describe('KFactory content staging and publication with real PostgreSQL', () => {
+describe('KFactory content staging and publication', () => {
   const databaseName = `factory_content_test_${randomUUID().replaceAll('-', '')}`;
   let admin: pg.Client | undefined;
   let client: pg.Client | undefined;
@@ -68,12 +97,8 @@ describe('KFactory content staging and publication with real PostgreSQL', () => 
     if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
       throw new Error('KFactory content tests require loopback PostgreSQL');
     }
-    const config = {
-      host: url.hostname,
-      port: url.port ? Number(url.port) : 5432,
-      user: decodeURIComponent(url.username),
-      password: decodeURIComponent(url.password),
-    };
+    url.pathname = '/factory';
+    const config = kfactoryPgConfig(url.toString());
     admin = new pg.Client({ ...config, database: 'postgres', query_timeout: 0 });
     await admin.connect();
     await admin.query(`CREATE DATABASE "${databaseName}"`);
@@ -96,150 +121,140 @@ describe('KFactory content staging and publication with real PostgreSQL', () => 
     }
   });
 
-  it('stages chunks concurrently in bounded batches and publishes content in one update', async () => {
-    const objects = new Map<string, string>();
-    let activeUploads = 0;
-    let maxActiveUploads = 0;
-    const store: KFactoryBlobStore = {
-      put: async (key, text) => {
-        activeUploads += 1;
-        maxActiveUploads = Math.max(maxActiveUploads, activeUploads);
-        await new Promise<void>(resolve => setImmediate(resolve));
-        objects.set(key, text);
-        activeUploads -= 1;
-      },
-      get: async key => {
-        const text = objects.get(key);
-        return text === undefined ? null : new Response(text).body;
-      },
-      delete: async key => {
-        objects.delete(key);
-      },
-    };
-    const ownerId = `content-owner-${randomUUID()}`;
-    const texts = Array.from(
-      { length: KFACTORY_CONTENT_STAGING_CHUNK_SIZE + 4 },
-      (_, index) => `content body ${index}`
-    );
-    const { countingDb, statements } = createCountingDb(pool!);
+  it('handles empty and single-item staging without extra operations', async () => {
+    const { store } = memoryStore();
+    const ownerId = `owner-${randomUUID()}`;
+    const counts: OperationCounts = { inserts: 0, updates: 0, selects: 0, deletes: 0 };
+    const counted = countOperations(db, counts);
 
-    const ids = await stageKFactoryContentBatch(countingDb, store, ownerId, texts);
+    await expect(stageKFactoryContentBatch(counted, store, ownerId, [])).resolves.toEqual([]);
+    expect(counts.inserts).toBe(0);
 
-    expect(ids).toHaveLength(texts.length);
-    expect(new Set(ids).size).toBe(texts.length);
-    expect(objects.size).toBe(texts.length);
-    expect(maxActiveUploads).toBeGreaterThan(1);
-    expect(maxActiveUploads).toBeLessThanOrEqual(KFACTORY_CONTENT_STAGING_CHUNK_SIZE);
-    expect(countStatements(statements, /insert into "factory"\."content_versions"/i)).toBe(
-      Math.ceil(texts.length / KFACTORY_CONTENT_STAGING_CHUNK_SIZE)
-    );
+    const ids = await stageKFactoryContentBatch(counted, store, ownerId, ['single text']);
+    expect(ids).toHaveLength(1);
+    expect(counts.inserts).toBe(1);
 
-    statements.length = 0;
-    await countingDb.transaction(tx => publishKFactoryContentBatch(tx, ownerId, ids));
-    expect(countStatements(statements, /update "factory"\."content_versions"/i)).toBe(1);
-    for (const [index, id] of ids.entries()) {
-      expect(await readText(db, store, ownerId, id)).toBe(texts[index]);
-    }
+    const rows = await pendingRows(db, ownerId);
+    expect(rows).toEqual([{ id: ids[0], state: 'pending' }]);
+    const singleStream = await store.get(`content/${ids[0]}`);
+    expect(singleStream).not.toBeNull();
+    await expect(new Response(singleStream).text()).resolves.toBe('single text');
   });
 
-  it('skips all database and blob work for empty batch input', async () => {
+  it('batches multi-item inserts into bounded SQL chunks and preserves text order', async () => {
+    const { store } = memoryStore();
+    const ownerId = `owner-${randomUUID()}`;
+    const counts: OperationCounts = { inserts: 0, updates: 0, selects: 0, deletes: 0 };
+    const counted = countOperations(db, counts);
+    const texts = ['first text', 'second text', 'third text', 'fourth text', 'fifth text'];
+
+    const ids = await stageKFactoryContentBatch(counted, store, ownerId, texts);
+    expect(new Set(ids).size).toBe(texts.length);
+    expect(counts.inserts).toBe(1);
+    for (let index = 0; index < ids.length; index++) {
+      const stream = await store.get(`content/${ids[index]}`);
+      expect(stream).not.toBeNull();
+      await expect(new Response(stream).text()).resolves.toBe(texts[index]);
+    }
+
+    const largeTexts = Array.from(
+      { length: KFACTORY_CONTENT_INSERT_BATCH_SIZE * 2 + 1 },
+      (_, index) => `large text ${index}`
+    );
+    const largeOwnerId = `owner-${randomUUID()}`;
+    const largeCounts: OperationCounts = { inserts: 0, updates: 0, selects: 0, deletes: 0 };
+    const largeIds = await stageKFactoryContentBatch(
+      countOperations(db, largeCounts),
+      store,
+      largeOwnerId,
+      largeTexts
+    );
+    expect(largeIds).toHaveLength(largeTexts.length);
+    expect(largeCounts.inserts).toBe(3);
+    expect(new Set(largeIds).size).toBe(largeTexts.length);
+    for (const index of [0, KFACTORY_CONTENT_INSERT_BATCH_SIZE - 1, largeTexts.length - 1]) {
+      const id = largeIds[index];
+      const stream = await store.get(`content/${id}`);
+      expect(stream).not.toBeNull();
+      await expect(new Response(stream).text()).resolves.toBe(largeTexts[index]);
+    }
+    const storedCount = await db
+      .select({ value: count() })
+      .from(contentVersions)
+      .where(eq(contentVersions.ownerId, largeOwnerId));
+    expect(storedCount).toEqual([{ value: largeTexts.length }]);
+  });
+
+  it('bounds concurrent blob uploads to the configured limit', async () => {
+    const ownerId = `owner-${randomUUID()}`;
+    const texts = Array.from(
+      { length: KFACTORY_CONTENT_UPLOAD_CONCURRENCY * 2 + 1 },
+      (_, i) => `upload ${i}`
+    );
+    const pending: Array<() => void> = [];
+    let active = 0;
+    let peakActive = 0;
+    let putCalls = 0;
     const store: KFactoryBlobStore = {
       put: async () => {
-        throw new Error('Unexpected upload');
+        putCalls += 1;
+        active += 1;
+        peakActive = Math.max(peakActive, active);
+        await new Promise<void>(resolve => pending.push(resolve));
+        active -= 1;
       },
       get: async () => null,
-      delete: async () => {
-        throw new Error('Unexpected delete');
-      },
+      delete: async () => undefined,
     };
-    const ownerId = `content-empty-${randomUUID()}`;
-    const { countingDb, statements } = createCountingDb(pool!);
 
-    await expect(stageKFactoryContentBatch(countingDb, store, ownerId, [])).resolves.toEqual([]);
-    expect(statements).toHaveLength(0);
+    const yieldToEventLoop = () => new Promise<void>(resolve => setImmediate(resolve));
+    let finished = false;
+    const staging = stageKFactoryContentBatch(db, store, ownerId, texts).then(ids => {
+      finished = true;
+      return ids;
+    });
+    while (pending.length < KFACTORY_CONTENT_UPLOAD_CONCURRENCY) await yieldToEventLoop();
+    expect(peakActive).toBe(KFACTORY_CONTENT_UPLOAD_CONCURRENCY);
+    expect(putCalls).toBe(KFACTORY_CONTENT_UPLOAD_CONCURRENCY);
+    while (!finished || pending.length > 0) {
+      const release = pending.splice(0);
+      for (const resolve of release) resolve();
+      await yieldToEventLoop();
+      if (finished && pending.length === 0) break;
+    }
+    const ids = await staging;
+    expect(ids).toHaveLength(texts.length);
+    expect(peakActive).toBe(KFACTORY_CONTENT_UPLOAD_CONCURRENCY);
+    expect(putCalls).toBe(texts.length);
   });
 
-  it('waits for in-flight uploads before cleaning up every confirmed pending row on failure', async () => {
+  it('waits for started uploads and cleans every staged object and pending row after partial failure', async () => {
+    const ownerId = `owner-${randomUUID()}`;
     const objects = new Map<string, string>();
-    let putsStarted = 0;
-    let releaseAllPuts!: () => void;
-    const allPutsStarted = new Promise<void>(resolve => {
-      releaseAllPuts = resolve;
-    });
-    let failUpload!: (error: Error) => void;
-    const failGate = new Promise<void>((_, reject) => {
-      failUpload = reject;
-    });
-    let releaseSlowUpload!: () => void;
+    const attemptedKeys = new Set<string>();
+    let deletedUnattemptedKey = false;
+    const texts = ['bad upload', 'slow upload', 'third upload', 'fourth upload', 'fifth upload'];
+    let releaseSlow: () => void = () => undefined;
     const slowGate = new Promise<void>(resolve => {
-      releaseSlowUpload = resolve;
+      releaseSlow = resolve;
     });
+    let markSlowStarted: () => void = () => undefined;
+    const slowStarted = new Promise<void>(resolve => {
+      markSlowStarted = resolve;
+    });
+    let deletedWhileSlowPending = false;
     let slowSettled = false;
-    let deleteBeforeSlowSettled = false;
-    const deletedKeys: string[] = [];
     const store: KFactoryBlobStore = {
       put: async (key, text) => {
-        putsStarted += 1;
-        if (putsStarted === 3) releaseAllPuts();
-        if (text === 'failing upload') {
-          objects.set(key, text);
-          await failGate;
-        } else if (text === 'slow upload') {
+        attemptedKeys.add(key);
+        if (text === 'slow upload') {
+          markSlowStarted();
           await slowGate;
           objects.set(key, text);
           slowSettled = true;
-        } else {
-          objects.set(key, text);
+          return;
         }
-      },
-      get: async key => {
-        const text = objects.get(key);
-        return text === undefined ? null : new Response(text).body;
-      },
-      delete: async key => {
-        if (!slowSettled) deleteBeforeSlowSettled = true;
-        deletedKeys.push(key);
-        objects.delete(key);
-      },
-    };
-    const ownerId = `content-failure-${randomUUID()}`;
-    const { countingDb } = createCountingDb(pool!);
-
-    let settled = false;
-    const staging = stageKFactoryContentBatch(countingDb, store, ownerId, [
-      'failing upload',
-      'slow upload',
-      'quick upload',
-    ]);
-    const observed = staging.then(
-      () => {
-        settled = true;
-      },
-      () => {
-        settled = true;
-      }
-    );
-
-    await allPutsStarted;
-    failUpload(new Error('Blob write confirmation failed'));
-    await new Promise(resolve => setTimeout(resolve, 0));
-    expect(settled).toBe(false);
-    expect(deletedKeys).toHaveLength(0);
-
-    releaseSlowUpload();
-    await expect(staging).rejects.toThrow('Blob write confirmation failed');
-    await observed;
-    expect(slowSettled).toBe(true);
-    expect(deleteBeforeSlowSettled).toBe(false);
-    expect(deletedKeys).toHaveLength(3);
-    expect(objects.size).toBe(0);
-    expect(await contentStates(db, ownerId)).toEqual([]);
-  });
-
-  it('rolls back a partial batch publish when any requested version is not pending and owned', async () => {
-    const objects = new Map<string, string>();
-    const store: KFactoryBlobStore = {
-      put: async (key, text) => {
+        if (text === 'bad upload') throw new Error('Upload failed');
         objects.set(key, text);
       },
       get: async key => {
@@ -247,60 +262,197 @@ describe('KFactory content staging and publication with real PostgreSQL', () => 
         return text === undefined ? null : new Response(text).body;
       },
       delete: async key => {
+        if (!attemptedKeys.has(key)) deletedUnattemptedKey = true;
+        if (!slowSettled && objects.has(key)) deletedWhileSlowPending = true;
         objects.delete(key);
       },
     };
-    const ownerId = `content-rollback-${randomUUID()}`;
-    const otherOwnerId = `content-other-${randomUUID()}`;
-    const first = await stageKFactoryContent(db, store, ownerId, 'first pending');
-    const second = await stageKFactoryContent(db, store, ownerId, 'second pending');
-    const foreign = await stageKFactoryContent(db, store, otherOwnerId, 'foreign pending');
-    const missing = randomUUID();
 
-    for (const invalidId of [foreign, missing]) {
+    let rejected = false;
+    const staging = stageKFactoryContentBatch(db, store, ownerId, texts).catch(error => {
+      rejected = true;
+      return error;
+    });
+    await slowStarted;
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(rejected).toBe(false);
+    releaseSlow();
+    const error = await staging;
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe('Upload failed');
+    expect(deletedWhileSlowPending).toBe(false);
+    expect(deletedUnattemptedKey).toBe(false);
+    expect(objects.size).toBe(0);
+    const rows = await pendingRows(db, ownerId);
+    expect(rows).toEqual([]);
+  });
+
+  it('bounds concurrent cleanup work to the configured limit', async () => {
+    const ownerId = `owner-${randomUUID()}`;
+    const base = memoryStore();
+    let active = 0;
+    let peak = 0;
+    let deletes = 0;
+    const store: KFactoryBlobStore = {
+      ...base.store,
+      delete: async key => {
+        deletes += 1;
+        active += 1;
+        peak = Math.max(peak, active);
+        await Promise.resolve();
+        active -= 1;
+        base.objects.delete(key);
+      },
+    };
+    const texts = Array.from(
+      { length: KFACTORY_CONTENT_CLEANUP_CONCURRENCY * 2 + 1 },
+      (_, index) => `discard ${index}`
+    );
+    const ids = await stageKFactoryContentBatch(db, store, ownerId, texts);
+    const discarded = await discardPendingKFactoryContent(db, store, ownerId, ids);
+    expect(discarded).toBe(texts.length);
+    expect(deletes).toBe(texts.length);
+    expect(peak).toBe(KFACTORY_CONTENT_CLEANUP_CONCURRENCY);
+    expect(await pendingRows(db, ownerId)).toEqual([]);
+  });
+
+  it('keeps rows abandoned when cleanup deletion partially fails after an upload failure', async () => {
+    const ownerId = `owner-${randomUUID()}`;
+    const objects = new Map<string, string>();
+    const store: KFactoryBlobStore = {
+      put: async (key, text) => {
+        if (text === 'upload failure') throw new Error('Upload failed');
+        objects.set(key, text);
+      },
+      get: async key => {
+        const text = objects.get(key);
+        return text === undefined ? null : new Response(text).body;
+      },
+      delete: async key => {
+        if (objects.get(key) === 'stuck cleanup') throw new Error('Delete failed');
+        objects.delete(key);
+      },
+    };
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
       await expect(
-        db.transaction(tx => publishKFactoryContentBatch(tx, ownerId, [first, invalidId]))
-      ).rejects.toBeInstanceOf(KFactoryContentUnavailableError);
-      const states = await contentStates(db, ownerId);
-      expect(states.find(row => row.id === first)?.state).toBe('pending');
-      expect(states.find(row => row.id === second)?.state).toBe('pending');
+        stageKFactoryContentBatch(db, store, ownerId, ['stuck cleanup', 'upload failure'])
+      ).rejects.toThrow('Upload failed');
+      const rows = await pendingRows(db, ownerId);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.state).toBe('abandoned');
+      expect([...objects.values()]).toContain('stuck cleanup');
+      expect(warn).toHaveBeenCalledWith('KFactory staged content cleanup delayed');
+    } finally {
+      warn.mockRestore();
     }
+  });
 
-    const { countingDb, statements } = createCountingDb(pool!);
-    statements.length = 0;
-    await countingDb.transaction(tx => publishKFactoryContentBatch(tx, ownerId, [first]));
-    expect(countStatements(statements, /update "factory"\."content_versions"/i)).toBe(1);
-    expect(
-      await db
-        .select({ id: contentVersions.id })
-        .from(contentVersions)
-        .where(and(eq(contentVersions.ownerId, ownerId), eq(contentVersions.state, 'ready')))
-    ).toEqual([{ id: first }]);
+  it('publishes and verifies batches with deduped IDs in bounded chunks across states and owners', async () => {
+    const { store } = memoryStore();
+    const ownerId = `owner-${randomUUID()}`;
+    const otherOwnerId = `owner-${randomUUID()}`;
+    const counts: OperationCounts = { inserts: 0, updates: 0, selects: 0, deletes: 0 };
 
-    await expect(
-      db.transaction(tx => publishKFactoryContentBatch(tx, ownerId, [first, second]))
-    ).rejects.toBeInstanceOf(KFactoryContentUnavailableError);
-    expect(
-      await db
-        .select({ id: contentVersions.id, state: contentVersions.state })
-        .from(contentVersions)
-        .where(
-          and(eq(contentVersions.ownerId, ownerId), inArray(contentVersions.id, [first, second]))
-        )
-    ).toEqual(
-      expect.arrayContaining([
-        { id: first, state: 'ready' },
-        { id: second, state: 'pending' },
-      ])
+    await db.transaction(tx =>
+      expect(
+        publishKFactoryContentBatch(countOperations(tx, counts), ownerId, [])
+      ).resolves.toBeUndefined()
+    );
+    await db.transaction(tx =>
+      expect(
+        assertKFactoryContentReadyBatch(countOperations(tx, counts), ownerId, [])
+      ).resolves.toEqual([])
+    );
+    expect(counts.updates).toBe(0);
+    expect(counts.selects).toBe(0);
+
+    const [singleId] = await stageKFactoryContentBatch(db, store, ownerId, ['single ready']);
+    if (!singleId) throw new Error('Expected staged content id');
+    await db.transaction(tx =>
+      publishKFactoryContentBatch(countOperations(tx, counts), ownerId, [singleId])
+    );
+    expect(counts.updates).toBe(1);
+    const verified = await db.transaction(tx =>
+      assertKFactoryContentReadyBatch(countOperations(tx, counts), ownerId, [singleId, singleId])
+    );
+    expect(verified).toEqual([{ id: singleId, objectKey: `content/${singleId}` }]);
+    expect(counts.selects).toBe(1);
+
+    const batchSize = KFACTORY_CONTENT_INSERT_BATCH_SIZE;
+    const texts = Array.from({ length: batchSize * 2 + 1 }, (_, index) => `ready ${index}`);
+    const ids = await stageKFactoryContentBatch(db, store, ownerId, texts);
+    const duplicateIds = [...ids, ...ids.slice(0, 3), ids[0]!];
+    const batchCounts: OperationCounts = { inserts: 0, updates: 0, selects: 0, deletes: 0 };
+    await db.transaction(tx =>
+      publishKFactoryContentBatch(countOperations(tx, batchCounts), ownerId, duplicateIds)
+    );
+    expect(batchCounts.updates).toBe(3);
+    const readyRows = await db.transaction(tx =>
+      assertKFactoryContentReadyBatch(countOperations(tx, batchCounts), ownerId, duplicateIds)
+    );
+    expect(readyRows).toHaveLength(ids.length);
+    expect(batchCounts.selects).toBe(3);
+    const stateCounts = await db
+      .select({ state: contentVersions.state, value: count() })
+      .from(contentVersions)
+      .where(eq(contentVersions.ownerId, ownerId))
+      .groupBy(contentVersions.state);
+    expect(stateCounts).toEqual(
+      expect.arrayContaining([{ state: 'ready', value: ids.length + 1 }])
     );
 
-    await db.transaction(tx => publishKFactoryContent(tx, ownerId, second));
-    const abandoned = await stageKFactoryContent(db, store, ownerId, 'abandoned pending');
-    await discardPendingKFactoryContent(db, store, ownerId, [abandoned]);
-    const third = await stageKFactoryContent(db, store, ownerId, 'third pending');
+    const [pendingId] = await stageKFactoryContentBatch(db, store, ownerId, ['still pending']);
+    const [foreignId] = await stageKFactoryContentBatch(db, store, otherOwnerId, [
+      'foreign pending',
+    ]);
+    if (!pendingId || !foreignId) throw new Error('Expected staged content ids');
+    await db.transaction(tx =>
+      publishKFactoryContentBatch(countOperations(tx, counts), otherOwnerId, [foreignId])
+    );
+    const foreignRows = await db.transaction(tx =>
+      assertKFactoryContentReadyBatch(tx, otherOwnerId, [foreignId])
+    );
+    expect(foreignRows).toEqual([{ id: foreignId, objectKey: `content/${foreignId}` }]);
+    const readyId = singleId;
+    const publishFailureCounts: OperationCounts = {
+      inserts: 0,
+      updates: 0,
+      selects: 0,
+      deletes: 0,
+    };
     await expect(
-      db.transaction(tx => publishKFactoryContentBatch(tx, ownerId, [third, abandoned]))
+      db.transaction(tx =>
+        publishKFactoryContentBatch(countOperations(tx, publishFailureCounts), ownerId, [
+          pendingId,
+          foreignId,
+        ])
+      )
     ).rejects.toBeInstanceOf(KFactoryContentUnavailableError);
-    expect((await contentStates(db, ownerId)).find(row => row.id === third)?.state).toBe('pending');
+    await expect(
+      db.transaction(tx => publishKFactoryContentBatch(tx, ownerId, [readyId]))
+    ).rejects.toBeInstanceOf(KFactoryContentUnavailableError);
+    const afterPublishFailure = await db
+      .select({ id: contentVersions.id, state: contentVersions.state })
+      .from(contentVersions)
+      .where(and(eq(contentVersions.ownerId, ownerId), eq(contentVersions.id, pendingId)));
+    expect(afterPublishFailure).toEqual([{ id: pendingId, state: 'pending' }]);
+
+    await expect(
+      db.transaction(tx => assertKFactoryContentReadyBatch(tx, ownerId, [pendingId]))
+    ).rejects.toBeInstanceOf(KFactoryContentUnavailableError);
+    await expect(
+      db.transaction(tx => assertKFactoryContentReadyBatch(tx, ownerId, [foreignId]))
+    ).rejects.toBeInstanceOf(KFactoryContentUnavailableError);
+    await expect(
+      db.transaction(tx => assertKFactoryContentReadyBatch(tx, otherOwnerId, [foreignId]))
+    ).resolves.toEqual([{ id: foreignId, objectKey: `content/${foreignId}` }]);
+    await expect(
+      db.transaction(tx => assertKFactoryContentReadyBatch(tx, ownerId, [readyId, pendingId]))
+    ).rejects.toBeInstanceOf(KFactoryContentUnavailableError);
+    await expect(
+      db.transaction(tx => assertKFactoryContentReadyBatch(tx, ownerId, [randomUUID()]))
+    ).rejects.toBeInstanceOf(KFactoryContentUnavailableError);
   });
 });

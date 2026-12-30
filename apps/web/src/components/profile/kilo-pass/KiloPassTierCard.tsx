@@ -17,7 +17,10 @@ import {
 import type { KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { KiloPassCadence } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { getKiloPassTierDisplayName } from '@kilocode/app-shared/commerce';
-import { formatKiloPassCadenceLabel } from '@/components/subscriptions/helpers';
+import {
+  formatKiloPassCadenceLabel,
+  getKiloPassPriceParts,
+} from '@/components/subscriptions/helpers';
 import { CreditExpiryNotice } from '@/components/payment/CreditExpiryNotice';
 
 export function KiloPassTierCard(props: {
@@ -53,11 +56,7 @@ export function KiloPassTierCard(props: {
     if (pending) return;
     onSelect(tier);
   };
-  const priceLabel =
-    cadence === KiloPassCadence.Monthly
-      ? `$${config.monthlyPriceUsd}`
-      : `$${config.monthlyPriceUsd * 12}`;
-  const cadenceLabel = cadence === KiloPassCadence.Monthly ? '/month' : '/year';
+  const { amount: priceLabel, cadenceLabel } = getKiloPassPriceParts(tier, cadence);
 
   return (
     <div

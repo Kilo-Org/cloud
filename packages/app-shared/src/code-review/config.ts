@@ -138,6 +138,56 @@ export type CodeReviewStoredConfig = Omit<CodeReviewFieldMergePatch, 'customInst
   customInstructions?: string | null;
 };
 
+export type CodeReviewConfigDefaults<TRepositoryId extends number | string = number | string> = {
+  reviewStyle: ReviewStyle;
+  focusAreas: string[];
+  customInstructions: string | null;
+  modelSlug: string;
+  thinkingEffort: string | null;
+  gateThreshold: GateThreshold;
+  selectedRepositoryIds: TRepositoryId[];
+  repositoryModelOverrides: Array<{
+    repositoryId: TRepositoryId;
+    repoFullName: string;
+    modelSlug: string;
+    thinkingEffort: string | null;
+  }>;
+  excludedBaseBranches: string[];
+  repositoryExcludedBaseBranches: RepositoryExcludedBaseBranchesInput[];
+  disableReviewMd: boolean;
+  reviewGuidelineSourceRepositories: string[];
+  skipBotPullRequests: boolean;
+  autoResolveFixedThreads: boolean;
+  sandboxAllocation: null;
+};
+
+/**
+ * Canonical camelCase defaults for a Code Reviewer configuration. Both the
+ * settings forms and the tRPC wire mapper consume these values so their
+ * defaults cannot drift. Every call returns fresh arrays.
+ */
+export function createCodeReviewConfigDefaults<
+  TRepositoryId extends number | string = number | string,
+>(modelSlug: string): CodeReviewConfigDefaults<TRepositoryId> {
+  return {
+    reviewStyle: 'balanced',
+    focusAreas: [],
+    customInstructions: null,
+    modelSlug,
+    thinkingEffort: null,
+    gateThreshold: 'off',
+    selectedRepositoryIds: [],
+    repositoryModelOverrides: [],
+    excludedBaseBranches: [],
+    repositoryExcludedBaseBranches: [],
+    disableReviewMd: true,
+    reviewGuidelineSourceRepositories: [],
+    skipBotPullRequests: true,
+    autoResolveFixedThreads: false,
+    sandboxAllocation: null,
+  };
+}
+
 function assignStoredField<K extends keyof CodeReviewStoredConfig>(
   target: CodeReviewStoredConfig,
   key: K,

@@ -121,6 +121,33 @@ describe('GET /api/cron/microdollar-usage-backfill', () => {
     });
   });
 
+  it.each([
+    { lockAcquiredAt: 43_000, expectedBudgetMs: RUN_BUDGET_MS - 33_000 },
+    { lockAcquiredAt: 100_000, expectedBudgetMs: 0 },
+    { lockAcquiredAt: 5_000, expectedBudgetMs: RUN_BUDGET_MS },
+  ])(
+    'passes the remaining $expectedBudgetMs ms budget after waiting until $lockAcquiredAt',
+    async ({ lockAcquiredAt, expectedBudgetMs }) => {
+      jest.spyOn(console, 'log').mockImplementation(() => {});
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(10_000);
+      jest.mocked(withCronRunLock).mockImplementationOnce(async (_, __, run) => {
+        clock.mockReturnValue(lockAcquiredAt);
+        return { locked: false, value: await run() };
+      });
+      jest.mocked(runUsageBackfill).mockResolvedValueOnce({ status: 'paused' });
+
+      const response = await GET(request(validAuthorization));
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ status: 'paused' });
+      expect(runUsageBackfill).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expectedBudgetMs
+      );
+    }
+  );
+
   it.each(['replication', 'replica_disabled', 'vacuum'] as const)(
     'logs %s waits without paging or estimating an ETA',
     async stop => {

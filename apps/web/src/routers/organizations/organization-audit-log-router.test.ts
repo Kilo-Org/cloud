@@ -8,16 +8,22 @@ import {
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
-  createBearerCallerForUser,
-  createCallerForUser,
-  createSessionCallerForUser,
-} from '@/routers/test-utils';
+  createBearerCallerForRouter,
+  createCallerForRouter,
+  createSessionCallerForRouter,
+} from '@/routers/router-test-caller';
+import { organizationAuditLogRouter } from './organization-audit-log-router';
 import {
   OFF_NETWORK_ADDRESS,
   withAdminStepUpEnabled,
   withEnforcedAdminNetwork,
 } from '@/tests/helpers/admin-network.helper';
+
+const testRouter = createTRPCRouter({
+  organizations: createTRPCRouter({ auditLogs: organizationAuditLogRouter }),
+});
 
 const STAFF_ACTOR = {
   actor_id: 'staff-actor',
@@ -113,7 +119,7 @@ describe('organizations.auditLog.list actor details', () => {
     });
     await addMemberWithRole(organization.id, ownerMember.id, 'owner');
 
-    const caller = await createSessionCallerForUser(ownerMember.id);
+    const caller = await createSessionCallerForRouter(testRouter, ownerMember.id);
     const { logs } = await caller.organizations.auditLogs.list({
       organizationId: organization.id,
     });
@@ -128,7 +134,7 @@ describe('organizations.auditLog.list actor details', () => {
     const organization = await seedOrganizationWithAuditEntries();
     const owner = await insertTestUser();
     await addMemberWithRole(organization.id, owner.id, 'owner');
-    const caller = await createSessionCallerForUser(owner.id);
+    const caller = await createSessionCallerForRouter(testRouter, owner.id);
     const messages = async (actorEmail: string) =>
       (
         await caller.organizations.auditLogs.list({ organizationId: organization.id, actorEmail })
@@ -154,7 +160,9 @@ describe('organizations.auditLog.list actor details', () => {
     await addMemberWithRole(organization.id, admin.id, 'owner');
 
     await withEnforcedAdminNetwork(async () => {
-      const caller = await createCallerForUser(admin.id, { headers: OFF_NETWORK_ADDRESS });
+      const caller = await createCallerForRouter(testRouter, admin.id, {
+        headers: OFF_NETWORK_ADDRESS,
+      });
       const { logs } = await caller.organizations.auditLogs.list({
         organizationId: organization.id,
       });
@@ -172,7 +180,7 @@ describe('organizations.auditLog.list actor details', () => {
 
     await withEnforcedAdminNetwork(() =>
       withAdminStepUpEnabled(async () => {
-        const caller = await createSessionCallerForUser(admin.id, {
+        const caller = await createSessionCallerForRouter(testRouter, admin.id, {
           headers: OFF_NETWORK_ADDRESS,
         });
         const { logs } = await caller.organizations.auditLogs.list({
@@ -195,7 +203,7 @@ describe('organizations.auditLog.list actor details', () => {
     });
     await addMemberWithRole(organization.id, blockedAdmin.id, 'owner');
 
-    const caller = await createCallerForUser(blockedAdmin.id);
+    const caller = await createCallerForRouter(testRouter, blockedAdmin.id);
     const { logs } = await caller.organizations.auditLogs.list({
       organizationId: organization.id,
     });
@@ -210,7 +218,9 @@ describe('organizations.auditLog.list actor details', () => {
     });
 
     await withEnforcedAdminNetwork(async () => {
-      const caller = await createSessionCallerForUser(admin.id, { headers: OFF_NETWORK_ADDRESS });
+      const caller = await createSessionCallerForRouter(testRouter, admin.id, {
+        headers: OFF_NETWORK_ADDRESS,
+      });
       await expect(
         caller.organizations.auditLogs.list({ organizationId: organization.id })
       ).rejects.toMatchObject({
@@ -227,7 +237,7 @@ describe('organizations.auditLog.list actor details', () => {
       is_admin: true,
     });
 
-    const caller = await createBearerCallerForUser(admin.id);
+    const caller = await createBearerCallerForRouter(testRouter, admin.id);
     await expect(
       caller.organizations.auditLogs.list({ organizationId: organization.id })
     ).rejects.toMatchObject({
@@ -255,7 +265,7 @@ describe('organizations.auditLog.list actor details', () => {
     });
 
     try {
-      const caller = await createSessionCallerForUser(admin.id);
+      const caller = await createSessionCallerForRouter(testRouter, admin.id);
       const { logs } = await caller.organizations.auditLogs.list({
         organizationId: organization.id,
       });
@@ -287,7 +297,7 @@ describe('organizations.auditLogs owner and enterprise plan gating', () => {
       });
       await addMemberWithRole(organization.id, user.id, role);
 
-      const caller = await createSessionCallerForUser(user.id);
+      const caller = await createSessionCallerForRouter(testRouter, user.id);
 
       await expect(
         caller.organizations.auditLogs.list({ organizationId: organization.id })
@@ -314,7 +324,7 @@ describe('organizations.auditLogs owner and enterprise plan gating', () => {
       true
     );
 
-    const caller = await createSessionCallerForUser(owner.id);
+    const caller = await createSessionCallerForRouter(testRouter, owner.id);
 
     await expect(
       caller.organizations.auditLogs.list({ organizationId: teamsOrg.id })
@@ -334,7 +344,7 @@ describe('organizations.auditLogs owner and enterprise plan gating', () => {
     });
     await addMemberWithRole(organization.id, owner.id, 'owner');
 
-    const caller = await createSessionCallerForUser(owner.id);
+    const caller = await createSessionCallerForRouter(testRouter, owner.id);
 
     const listed = await caller.organizations.auditLogs.list({
       organizationId: organization.id,

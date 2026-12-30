@@ -4,6 +4,54 @@ export const OSS_TIERS = [1, 2, 3] as const;
 
 export type OssTier = (typeof OSS_TIERS)[number];
 
+export const OSS_SPONSORSHIP_SORT_FIELDS = [
+  'organizationName',
+  'email',
+  'hasKiloAccount',
+  'hasGitHubIntegration',
+  'hasCodeReviewsEnabled',
+  'isOnboardingComplete',
+  'hasCompletedCodeReview',
+  'hasKiloClawInstance',
+  'lastCodeReviewDate',
+  'tier',
+  'monthlyCreditsUsd',
+  'createdAt',
+] as const;
+
+export type OssSponsorshipSortField = (typeof OSS_SPONSORSHIP_SORT_FIELDS)[number];
+
+export type OssSponsorshipSortDirection = 'asc' | 'desc';
+
+export type OssSponsorshipListFilters = {
+  search?: string;
+  tier?: OssTier;
+  hasKiloAccount?: 'yes' | 'no';
+  hasGitHubIntegration?: 'yes' | 'no';
+  hasCodeReviewsEnabled?: 'yes' | 'no';
+  isOnboardingComplete?: 'yes' | 'no';
+  sortField?: OssSponsorshipSortField;
+  sortDirection?: OssSponsorshipSortDirection;
+};
+export function serializeOssSponsorshipListFilters(
+  filters: OssSponsorshipListFilters
+): URLSearchParams {
+  const params = new URLSearchParams();
+  for (const key of [
+    'search',
+    'tier',
+    'hasKiloAccount',
+    'hasGitHubIntegration',
+    'hasCodeReviewsEnabled',
+    'isOnboardingComplete',
+    'sortField',
+    'sortDirection',
+  ] as const) {
+    const value = filters[key];
+    if (value !== undefined && value !== '') params.set(key, String(value));
+  }
+  return params;
+}
 export type OssTierConfig = {
   name: string;
   allowsCredits: boolean;

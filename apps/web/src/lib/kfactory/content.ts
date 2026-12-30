@@ -3,8 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { KFactoryBlobStore } from './blob-store';
 import type { KFactoryDatabase, KFactoryTransaction } from './database';
 import { contentVersions } from './schema';
-
-export const KFACTORY_CONTENT_STAGING_CHUNK_SIZE = 16;
+import { invalidateKFactoryTaskContentReads } from './task-content-reads';
 
 export class KFactoryContentUnavailableError extends Error {
   constructor() {
@@ -12,19 +11,30 @@ export class KFactoryContentUnavailableError extends Error {
   }
 }
 
-function createPendingKFactoryContentVersion(ownerId: string) {
-  const id = randomUUID();
-  return { id, ownerId, objectKey: `content/${id}` };
+export const KFACTORY_CONTENT_INSERT_BATCH_SIZE = 500;
+export const KFACTORY_CONTENT_UPLOAD_CONCURRENCY = 4;
+export const KFACTORY_CONTENT_CLEANUP_CONCURRENCY = 4;
+
+function chunkContentRows<T>(rows: readonly T[]): T[][] {
+  const batches: T[][] = [];
+  for (let index = 0; index < rows.length; index += KFACTORY_CONTENT_INSERT_BATCH_SIZE) {
+    batches.push(rows.slice(index, index + KFACTORY_CONTENT_INSERT_BATCH_SIZE));
+  }
+  return batches;
 }
 
-async function insertPendingKFactoryContentVersions(
+function createPendingKFactoryContentRow(): { id: string; objectKey: string } {
+  const id = randomUUID();
+  return { id, objectKey: `content/${id}` };
+}
+
+async function insertPendingKFactoryContentVersion(
   db: KFactoryDatabase,
-  ownerId: string,
-  count: number
-): Promise<Array<{ id: string; objectKey: string }>> {
-  const rows = Array.from({ length: count }, () => createPendingKFactoryContentVersion(ownerId));
-  await db.insert(contentVersions).values(rows);
-  return rows;
+  ownerId: string
+): Promise<{ id: string; objectKey: string }> {
+  const row = createPendingKFactoryContentRow();
+  await db.insert(contentVersions).values({ id: row.id, ownerId, objectKey: row.objectKey });
+  return row;
 }
 
 export async function stageKFactoryContent(
@@ -33,10 +43,40 @@ export async function stageKFactoryContent(
   ownerId: string,
   text: string
 ): Promise<string> {
-  const [row] = await insertPendingKFactoryContentVersions(db, ownerId, 1);
-  if (!row) throw new Error('KFactory content version was not staged');
-  await store.put(row.objectKey, text);
-  return row.id;
+  const { id, objectKey } = await insertPendingKFactoryContentVersion(db, ownerId);
+  await store.put(objectKey, text);
+  return id;
+}
+
+async function uploadStagedTexts(
+  store: KFactoryBlobStore,
+  staged: ReadonlyArray<{ id: string; objectKey: string }>,
+  texts: readonly string[],
+  attempted: Array<{ id: string; objectKey: string }>
+): Promise<void> {
+  let nextIndex = 0;
+  let failed = false;
+  let firstError: unknown;
+  const worker = async () => {
+    while (!failed) {
+      const index = nextIndex++;
+      if (index >= staged.length) return;
+      const row = staged[index];
+      if (!row) return;
+      try {
+        attempted.push(row);
+        await store.put(row.objectKey, texts[index] ?? '');
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          firstError = error;
+        }
+      }
+    }
+  };
+  const workerCount = Math.min(KFACTORY_CONTENT_UPLOAD_CONCURRENCY, staged.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  if (failed) throw firstError;
 }
 
 export async function stageKFactoryContentBatch(
@@ -47,30 +87,25 @@ export async function stageKFactoryContentBatch(
 ): Promise<string[]> {
   if (texts.length === 0) return [];
   const staged: Array<{ id: string; objectKey: string }> = [];
+  const attempted: Array<{ id: string; objectKey: string }> = [];
   try {
-    for (let offset = 0; offset < texts.length; offset += KFACTORY_CONTENT_STAGING_CHUNK_SIZE) {
-      const chunk = texts.slice(offset, offset + KFACTORY_CONTENT_STAGING_CHUNK_SIZE);
-      const rows = await insertPendingKFactoryContentVersions(db, ownerId, chunk.length);
+    for (let start = 0; start < texts.length; start += KFACTORY_CONTENT_INSERT_BATCH_SIZE) {
+      const count = Math.min(KFACTORY_CONTENT_INSERT_BATCH_SIZE, texts.length - start);
+      const rows = Array.from({ length: count }, createPendingKFactoryContentRow);
+      await db
+        .insert(contentVersions)
+        .values(rows.map(row => ({ id: row.id, ownerId, objectKey: row.objectKey })));
       staged.push(...rows);
-      const results = await Promise.allSettled(
-        chunk.map(async (text, index) => {
-          const row = rows[index];
-          if (!row) throw new Error('KFactory content version was not staged');
-          await store.put(row.objectKey, text);
-        })
-      );
-      const rejected = results.find(
-        (result): result is PromiseRejectedResult => result.status === 'rejected'
-      );
-      if (rejected) throw rejected.reason;
     }
+    await uploadStagedTexts(store, staged, texts, attempted);
     return staged.map(row => row.id);
   } catch (error) {
     await discardPendingKFactoryContent(
       db,
       store,
       ownerId,
-      staged.map(row => row.id)
+      staged.map(row => row.id),
+      { objectKeysToDelete: new Set(attempted.map(row => row.objectKey)) }
     );
     throw error;
   }
@@ -80,7 +115,8 @@ export async function discardPendingKFactoryContent(
   db: KFactoryDatabase,
   store: KFactoryBlobStore,
   ownerId: string,
-  versionIds: readonly string[]
+  versionIds: readonly string[],
+  options?: { objectKeysToDelete?: ReadonlySet<string> }
 ): Promise<number> {
   if (versionIds.length === 0) return 0;
   let claimedRows: Array<{ id: string; objectKey: string }>;
@@ -102,23 +138,37 @@ export async function discardPendingKFactoryContent(
   }
 
   let discarded = 0;
-  for (const row of claimedRows) {
-    try {
-      await store.delete(row.objectKey);
-      await db
-        .delete(contentVersions)
-        .where(
-          and(
-            eq(contentVersions.id, row.id),
-            eq(contentVersions.ownerId, ownerId),
-            eq(contentVersions.state, 'abandoned')
-          )
-        );
-      discarded += 1;
-    } catch {
-      console.warn('KFactory staged content cleanup delayed');
+  let nextIndex = 0;
+  const worker = async () => {
+    while (nextIndex < claimedRows.length) {
+      const index = nextIndex++;
+      const row = claimedRows[index];
+      if (!row) return;
+      try {
+        if (
+          options?.objectKeysToDelete === undefined ||
+          options.objectKeysToDelete.has(row.objectKey)
+        ) {
+          invalidateKFactoryTaskContentReads({ store, ownerId, objectKey: row.objectKey });
+          await store.delete(row.objectKey);
+        }
+        await db
+          .delete(contentVersions)
+          .where(
+            and(
+              eq(contentVersions.id, row.id),
+              eq(contentVersions.ownerId, ownerId),
+              eq(contentVersions.state, 'abandoned')
+            )
+          );
+        discarded += 1;
+      } catch {
+        console.warn('KFactory staged content cleanup delayed');
+      }
     }
-  }
+  };
+  const workerCount = Math.min(KFACTORY_CONTENT_CLEANUP_CONCURRENCY, claimedRows.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
   return discarded;
 }
 
@@ -146,22 +196,30 @@ export async function publishKFactoryContentBatch(
   tx: KFactoryTransaction,
   ownerId: string,
   versionIds: readonly string[]
-) {
+): Promise<void> {
   const uniqueIds = [...new Set(versionIds)];
-  if (uniqueIds.length === 0) return [];
-  const published = await tx
-    .update(contentVersions)
-    .set({ state: 'ready' })
-    .where(
-      and(
-        eq(contentVersions.ownerId, ownerId),
-        inArray(contentVersions.id, uniqueIds),
-        eq(contentVersions.state, 'pending')
+  if (uniqueIds.length === 0) return;
+  const publishedIds = new Set<string>();
+  for (const batch of chunkContentRows(uniqueIds)) {
+    const published = await tx
+      .update(contentVersions)
+      .set({ state: 'ready' })
+      .where(
+        and(
+          eq(contentVersions.ownerId, ownerId),
+          inArray(contentVersions.id, batch),
+          eq(contentVersions.state, 'pending')
+        )
       )
-    )
-    .returning({ id: contentVersions.id });
-  if (published.length !== uniqueIds.length) throw new KFactoryContentUnavailableError();
-  return published;
+      .returning({ id: contentVersions.id });
+    for (const row of published) publishedIds.add(row.id);
+  }
+  if (
+    publishedIds.size !== uniqueIds.length ||
+    uniqueIds.some(versionId => !publishedIds.has(versionId))
+  ) {
+    throw new KFactoryContentUnavailableError();
+  }
 }
 
 export async function assertKFactoryContentReady(
@@ -184,24 +242,83 @@ export async function assertKFactoryContentReady(
   return version;
 }
 
+export async function assertKFactoryContentReadyBatch(
+  tx: KFactoryTransaction,
+  ownerId: string,
+  versionIds: readonly string[]
+): Promise<Array<{ id: string; objectKey: string }>> {
+  const uniqueIds = [...new Set(versionIds)];
+  if (uniqueIds.length === 0) return [];
+  const versions: Array<{ id: string; objectKey: string }> = [];
+  const foundIds = new Set<string>();
+  for (const batch of chunkContentRows(uniqueIds)) {
+    const rows = await tx
+      .select({ id: contentVersions.id, objectKey: contentVersions.objectKey })
+      .from(contentVersions)
+      .where(
+        and(
+          eq(contentVersions.ownerId, ownerId),
+          inArray(contentVersions.id, batch),
+          eq(contentVersions.state, 'ready')
+        )
+      );
+    for (const row of rows) {
+      if (foundIds.has(row.id)) continue;
+      foundIds.add(row.id);
+      versions.push(row);
+    }
+  }
+  if (foundIds.size !== uniqueIds.length || uniqueIds.some(id => !foundIds.has(id))) {
+    throw new KFactoryContentUnavailableError();
+  }
+  return versions;
+}
+
 export async function readKFactoryContent(
   db: KFactoryDatabase,
   store: KFactoryBlobStore,
   ownerId: string,
   versionId: string
 ) {
-  const [version] = await db
-    .select({ key: contentVersions.objectKey })
+  const [stream] = await readKFactoryContents(db, store, ownerId, [versionId]);
+  return stream ?? null;
+}
+
+export async function readKFactoryContents(
+  db: KFactoryDatabase,
+  store: KFactoryBlobStore,
+  ownerId: string,
+  versionIds: readonly string[]
+): Promise<Array<ReadableStream<Uint8Array> | null>> {
+  if (versionIds.length === 0) return [];
+  const uniqueIds = [...new Set(versionIds)];
+  const rows = await db
+    .select({ id: contentVersions.id, key: contentVersions.objectKey })
     .from(contentVersions)
     .where(
       and(
-        eq(contentVersions.id, versionId),
         eq(contentVersions.ownerId, ownerId),
+        inArray(contentVersions.id, uniqueIds),
         eq(contentVersions.state, 'ready')
       )
-    )
-    .limit(1);
-  return version ? store.get(version.key) : null;
+    );
+  const keyById = new Map(rows.map(row => [row.id, row.key]));
+  const results = await Promise.allSettled(
+    versionIds.map(versionId => {
+      const key = keyById.get(versionId);
+      return key === undefined ? Promise.resolve(null) : store.get(key);
+    })
+  );
+  const failure = results.find(result => result.status === 'rejected');
+  if (failure?.status === 'rejected') {
+    await Promise.allSettled(
+      results.map(result =>
+        result.status === 'fulfilled' && result.value ? result.value.cancel() : undefined
+      )
+    );
+    throw failure.reason;
+  }
+  return results.map(result => (result.status === 'fulfilled' ? result.value : null));
 }
 
 export async function cleanAbandonedKFactoryContent(
@@ -234,10 +351,15 @@ export async function cleanAbandonedKFactoryContent(
         inArray(contentVersions.state, ['pending', 'abandoned'])
       )
     )
-    .returning({ id: contentVersions.id, key: contentVersions.objectKey });
+    .returning({
+      id: contentVersions.id,
+      ownerId: contentVersions.ownerId,
+      key: contentVersions.objectKey,
+    });
 
   let deleted = 0;
   for (const row of abandoned) {
+    invalidateKFactoryTaskContentReads({ store, ownerId: row.ownerId, objectKey: row.key });
     await store.delete(row.key);
     await db.delete(contentVersions).where(eq(contentVersions.id, row.id));
     deleted++;

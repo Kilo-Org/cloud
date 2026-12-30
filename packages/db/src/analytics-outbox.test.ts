@@ -169,10 +169,16 @@ describe('purgeExpired', () => {
     const sandbox = recorder.queries[2];
     if (!sandbox) throw new Error('expected sandbox ledger delete query');
     expect(sandbox.kind).toBe('delete');
+    expect(sandbox.sql).toContain('"operation_ledgers"."id" IN (');
+    expect(sandbox.sql).toContain('SELECT "operation_ledgers"."id"');
+    expect(sandbox.sql).toContain('FROM "operation_ledgers"');
     expect(sandbox.sql).toContain(`"operation_ledgers"."domain" = 'sandbox_v1'`);
     expect(sandbox.sql).toContain('"operation_ledgers"."expires_at" < now()');
     expect(sandbox.sql).toContain('(not "operation_ledgers"."status" in (');
     expect(sandbox.sql).toContain('"operation_ledgers"."lease_expires_at" < now()');
+    expect(sandbox.sql).toMatch(/"operation_ledgers"."expires_at" ASC/);
+    expect(sandbox.sql).toMatch(/LIMIT \$\d+/);
+    expect(sandbox.params).toContain(OUTBOX_PURGE_LIMIT);
   });
 
   it('excludes every generation-pinned teardown intent from the generic backstop', async () => {
@@ -193,6 +199,7 @@ describe('purgeExpired', () => {
     const high = recordingPurgeDb([0, 0, 0, 0, 0, 0, 0, 0, 0]);
     await purgeExpired(high.db, OUTBOX_PURGE_LIMIT * 10);
     expect(high.queries[0]?.params).toContain(OUTBOX_PURGE_LIMIT);
+    expect(high.queries[2]?.params).toContain(OUTBOX_PURGE_LIMIT);
     for (const query of high.queries.slice(3, 3 + OPERATION_TERMINAL_STATUSES.length)) {
       expect(query.params).toContain(OUTBOX_PURGE_LIMIT);
     }
@@ -201,6 +208,7 @@ describe('purgeExpired', () => {
     await purgeExpired(low.db, 0);
     expect(low.queries[0]?.params).toContain(1);
     expect(low.queries[1]?.params).toContain(1);
+    expect(low.queries[2]?.params).toContain(1);
     for (const query of low.queries.slice(3, 3 + OPERATION_TERMINAL_STATUSES.length)) {
       expect(query.params).toContain(1);
     }

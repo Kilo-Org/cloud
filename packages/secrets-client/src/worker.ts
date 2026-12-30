@@ -80,14 +80,20 @@ export function workerBrokerProofFromEnv(
 }
 
 /**
- * A Worker's broker proof builder bound to its caller name and environment selector. The
- * selector defaults to production for a Worker that always resolves the production environment.
+ * A Worker's broker proof builder bound to its caller name and environment selector. The caller
+ * may be a static name or resolve per environment. The selector defaults to production for a
+ * Worker that always resolves the production environment.
  */
 export function createWorkerBrokerProof<TEnv extends BrokerProofEnv>(
-  caller: string,
+  caller: string | ((env: TEnv) => string),
   selector: (env: TEnv) => string | undefined = () => 'production'
 ): (env: TEnv) => BrokerProofOptions {
-  return env => workerBrokerProofFromEnv(env, caller, selector(env));
+  return env =>
+    workerBrokerProofFromEnv(
+      env,
+      typeof caller === 'function' ? caller(env) : caller,
+      selector(env)
+    );
 }
 
 /**

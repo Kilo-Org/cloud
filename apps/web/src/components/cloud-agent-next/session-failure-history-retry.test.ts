@@ -1,5 +1,9 @@
 import { describe, expect, it } from '@jest/globals';
-import { isTerminalAccessError, shouldRetryFailureQuery } from './SessionFailureHistory';
+import {
+  isSessionFailureHistoryEnabled,
+  isTerminalAccessError,
+  shouldRetryFailureQuery,
+} from './SessionFailureHistory';
 
 function trpcLikeError(data: Record<string, unknown>): Error {
   return Object.assign(new Error('failed'), { data });
@@ -52,5 +56,23 @@ describe('shouldRetryFailureQuery', () => {
     expect(shouldRetryFailureQuery(1, trpcLikeError({ httpStatus: 503 }))).toBe(true);
     expect(shouldRetryFailureQuery(2, trpcLikeError({ httpStatus: 503 }))).toBe(false);
     expect(shouldRetryFailureQuery(2, new Error('network'))).toBe(false);
+  });
+});
+
+describe('isSessionFailureHistoryEnabled', () => {
+  it.each([
+    'workspace_00000000-0000-4000-8000-000000000001',
+    'agent_00000000-0000-4000-8000-000000000002',
+    'sess_00000000-0000-4000-8000-000000000003',
+  ])('enables failure history for cloud-agent session %s', sessionId => {
+    expect(isSessionFailureHistoryEnabled(sessionId)).toBe(true);
+  });
+
+  it.each([
+    'ses_00000000-0000-4000-8000-000000000004',
+    'worktree_00000000-0000-4000-8000-000000000005',
+    '00000000-0000-4000-8000-000000000006',
+  ])('excludes non-cloud-agent session %s', sessionId => {
+    expect(isSessionFailureHistoryEnabled(sessionId)).toBe(false);
   });
 });

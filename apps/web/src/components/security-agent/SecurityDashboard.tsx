@@ -33,17 +33,26 @@ import {
   SecuritySeverity,
   buildSecurityDashboardMetrics,
   type DashboardMetricKey,
+  getActionPostureCounts,
   getAnalysisIncompleteCount as getSharedAnalysisIncompleteCount,
+  getSlaComplianceTone,
 } from '@kilocode/app-shared/security-agent';
 import { RepositoryFilter } from './RepositoryFilter';
 import { SecurityAgentActionBar, SecurityAgentActionBarField } from './SecurityAgentActionBar';
 import { SecurityAgentGitHubInstallCta } from './SecurityAgentGitHubInstallCta';
 import { useSecurityAgent } from './SecurityAgentContext';
 import { getSecurityAgentBasePath } from './security-agent-setup-state';
+import { SECURITY_CONFIG_DEFAULTS } from './security-config-types';
 import {
   SecurityAgentQueryErrorState,
   SecurityAgentQueryLoadingState,
 } from './SecurityAgentQueryState';
+
+function emptySeverityMttr(
+  slaDays: number
+): DashboardStats['mttr']['bySeverity'][SecuritySeverity] {
+  return { avgDays: null, medianDays: null, count: 0, slaDays };
+}
 
 const emptyDashboardStats: DashboardStats = {
   sla: {
@@ -82,10 +91,10 @@ const emptyDashboardStats: DashboardStats = {
   },
   mttr: {
     bySeverity: {
-      [SecuritySeverity.CRITICAL]: { avgDays: null, medianDays: null, count: 0, slaDays: 15 },
-      [SecuritySeverity.HIGH]: { avgDays: null, medianDays: null, count: 0, slaDays: 30 },
-      [SecuritySeverity.MEDIUM]: { avgDays: null, medianDays: null, count: 0, slaDays: 45 },
-      [SecuritySeverity.LOW]: { avgDays: null, medianDays: null, count: 0, slaDays: 90 },
+      [SecuritySeverity.CRITICAL]: emptySeverityMttr(SECURITY_CONFIG_DEFAULTS.slaCriticalDays),
+      [SecuritySeverity.HIGH]: emptySeverityMttr(SECURITY_CONFIG_DEFAULTS.slaHighDays),
+      [SecuritySeverity.MEDIUM]: emptySeverityMttr(SECURITY_CONFIG_DEFAULTS.slaMediumDays),
+      [SecuritySeverity.LOW]: emptySeverityMttr(SECURITY_CONFIG_DEFAULTS.slaLowDays),
     },
   },
   overdue: [],
@@ -648,7 +657,8 @@ function DeadlinePostureCard({ data, basePath }: { data: DashboardStats; basePat
   const total = data.sla.overall.total;
   const within = data.sla.overall.withinSla;
   const compliance = total > 0 ? Math.round((within / total) * 100) : 100;
-  const postureTone = compliance < 70 ? 'danger' : compliance < 90 ? 'warning' : 'success';
+  const complianceTone = getSlaComplianceTone(compliance);
+  const postureTone = complianceTone === 'neutral' ? 'success' : complianceTone;
 
   return (
     <DashboardSection
@@ -680,7 +690,11 @@ function DeadlinePostureCard({ data, basePath }: { data: DashboardStats; basePat
           const severityCompliance =
             sla.total > 0 ? Math.round((sla.withinSla / sla.total) * 100) : 100;
           const tone =
-            sla.overdue === 0 ? 'success' : severityCompliance < 70 ? 'danger' : 'warning';
+            sla.overdue === 0
+              ? 'success'
+              : getSlaComplianceTone(severityCompliance) === 'danger'
+                ? 'danger'
+                : 'warning';
           return (
             <DeadlineBar
               key={severity}
@@ -714,14 +728,8 @@ function ActionPostureCard({
   basePath: string;
   repoFullName: string | undefined;
 }) {
-  const analysisIncomplete = getAnalysisIncompleteCount(data.analysis);
-  const decisionsPending = data.analysis.needsReview;
-  const total = data.analysis.total;
-  const decisionPercentage = total > 0 ? Math.round((decisionsPending / total) * 100) : 0;
-  const noImmediateAction = Math.max(
-    0,
-    total - data.analysis.exploitable - decisionsPending - analysisIncomplete
-  );
+  const { analysisIncomplete, decisionPercentage, decisionsPending, noImmediateAction, total } =
+    getActionPostureCounts(data.analysis);
 
   return (
     <DashboardSection
@@ -1034,8 +1042,8 @@ function RepositoryActionRow({
   const needsActionPercentage =
     repository.open > 0 ? Math.round((repository.needsAction / repository.open) * 100) : 0;
   const isSlaMeasured = repository.slaComplianceMeasured;
-  const complianceTone =
-    isSlaMeasured && repository.slaCompliancePercent < 70 ? 'danger' : 'success';
+  const slaTone = getSlaComplianceTone(repository.slaCompliancePercent);
+  const complianceTone = isSlaMeasured && slaTone !== 'neutral' ? slaTone : 'success';
   const slaComplianceLabel = isSlaMeasured ? `${repository.slaCompliancePercent}%` : 'Not measured';
   const complianceTextClass = isSlaMeasured
     ? toneTextClass(complianceTone)
@@ -1111,9 +1119,11 @@ function RepositoryActionRow({
 }
 
 function postureLabel(compliance: number): string {
-  if (compliance < 70) return 'At risk';
-  if (compliance < 90) return 'Needs attention';
-  return 'On track';
+  return {
+    danger: 'At risk',
+    warning: 'Needs attention',
+    neutral: 'On track',
+  }[getSlaComplianceTone(compliance)];
 }
 
 function toneTextClass(tone: 'danger' | 'warning' | 'success'): string {

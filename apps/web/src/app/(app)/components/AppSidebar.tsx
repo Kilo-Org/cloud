@@ -56,12 +56,12 @@ export default function AppSidebar({
   const isFooterMenuRoute = isSidebarFooterRoute(pathname);
   const useOrgSidebarForFooterRoute = personalAccountDisabled && !currentOrgId && isFooterMenuRoute;
   const { data: organizations, isPending: isOrganizationsPending } = useQuery(
-    trpc.organizations.list.queryOptions(undefined, {
+    trpc.organizations.listSidebar.queryOptions(undefined, {
       enabled: useOrgSidebarForFooterRoute,
       trpc: { context: { skipBatch: true } },
     })
   );
-  // organizations.list already returns memberships in defaultOrganizationOrderBy
+  // organizations.listSidebar already returns memberships in defaultOrganizationOrderBy
   // order, so the first entry is the canonical default used by redirects too.
   const defaultOrganizationId = organizations?.[0]?.organizationId ?? null;
   const previousSidebarOpen = useRef<boolean | null>(null);

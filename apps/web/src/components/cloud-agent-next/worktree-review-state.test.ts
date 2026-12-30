@@ -516,6 +516,48 @@ it('bounds stalled persistence loop operations with a timeout and recovers later
   }
 });
 
+it('cancels a pending hydration load when discarding a pre-hydration draft', async () => {
+  let resolveLoad!: (value: PersistedWorktreeReviewDraft | null) => void;
+  const loadPromise = new Promise<PersistedWorktreeReviewDraft | null>(resolve => {
+    resolveLoad = resolve;
+  });
+  const clears: string[] = [];
+  const store = createWorktreeReviewStore({
+    load: () => loadPromise,
+    save: async () => {},
+    clear: async key => {
+      clears.push(key);
+    },
+  });
+  const key = worktreeReviewScopeKey(reviewScope);
+  store.setDestination(reviewScope, 'local-destination');
+  store.setOverall(reviewScope, 'Discard local overall');
+  expect(store.getHydration(key)).toBe('pending');
+
+  expect(store.discardDraft(reviewScope)).toBe(true);
+  await flushMicrotasks();
+  expect(store.getHydration(key)).toBe('ready');
+  expect(clears).toEqual([key]);
+
+  resolveLoad({
+    version: 1,
+    comments: [{ id: 'restored', anchor: reviewAnchor, text: 'Restored comment' }],
+    editor: null,
+    overall: 'Restored overall',
+    destinationKiloSessionId: 'restored-destination',
+    allowOlderCapture: true,
+  });
+  await flushMicrotasks();
+
+  const draft = store.getDraft(reviewScope);
+  expect(draft.comments).toEqual([]);
+  expect(draft.editor).toBeNull();
+  expect(draft.overall).toBe('');
+  expect(draft.destinationKiloSessionId).toBeNull();
+  expect(draft.allowOlderCapture).toBe(false);
+  expect(clears).toEqual([key]);
+});
+
 it('passes page-owned review state and submission regressions', () => {
   const result = spawnSync(
     process.execPath,

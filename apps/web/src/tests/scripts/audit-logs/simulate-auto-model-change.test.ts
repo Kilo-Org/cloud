@@ -87,6 +87,53 @@ describe('simulate-auto-model-change error exits', () => {
     expect(createAuditLog).not.toHaveBeenCalled();
   });
 
+  test('writes the canonical auto-change audit entry including structured details', async () => {
+    const org = {
+      id: orgId,
+      name: 'Acme Org',
+      plan: 'enterprise',
+      settings: { provider_allow_list: ['z-ai'] },
+    };
+    const whereLookup = jest.fn().mockResolvedValue([org]);
+    const orderBy = jest.fn().mockReturnValue({ limit: jest.fn().mockResolvedValue([]) });
+    (db.select as jest.Mock)
+      .mockReturnValueOnce({ from: jest.fn().mockReturnValue({ where: whereLookup }) })
+      .mockReturnValueOnce({
+        from: jest.fn().mockReturnValue({
+          where: jest.fn().mockReturnValue({ orderBy }),
+        }),
+      });
+    (createAuditLog as jest.Mock).mockResolvedValue({
+      id: 'log-1',
+      created_at: new Date('2026-01-01T00:00:00.000Z'),
+    });
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+
+    const outcome = await run(orgId, 'added');
+
+    expect(outcome).toBeUndefined();
+    expect(createAuditLog).toHaveBeenCalledTimes(1);
+    const entry = (createAuditLog as jest.Mock).mock.calls[0][0];
+    expect(entry).toMatchObject({
+      action: 'organization.settings.auto_change',
+      actor_id: null,
+      actor_email: null,
+      actor_name: null,
+      organization_id: orgId,
+      details: {
+        id: 'autoRouting.models',
+        added: [
+          {
+            provider: 'z-ai',
+            models: [expect.stringMatching(/^z-ai\/sim-added-/)],
+          },
+        ],
+        removed: [],
+      },
+    });
+    expect(entry.message).toContain('Added models from provider z-ai: z-ai/sim-added-');
+  });
+
   test('returns exit code 1 and skips follow-up queries when an enterprise org has no relevant changes', async () => {
     mockOrganizationLookup([
       {

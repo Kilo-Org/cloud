@@ -1,5 +1,6 @@
 import React from 'react';
 import { HydrationBoundary, QueryClient, hydrate } from '@tanstack/react-query';
+import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 
 const AUTH_RESPONSE = { user: { id: 'user-1' }, authFailedResponse: null };
@@ -230,6 +231,24 @@ describe('PrefetchedGitHubIntegrationDetails', () => {
     expect(
       collectElements(node).some(element => element.type === mockGitHubIntegrationDetails)
     ).toBe(true);
+  });
+
+  it('does not report expected auth refusals during prefetch', async () => {
+    const PrefetchedGitHubIntegrationDetails = await loadGitHubHelper();
+
+    for (const code of ['UNAUTHORIZED', 'FORBIDDEN'] as const) {
+      mockCreateTRPCContext.mockRejectedValueOnce(new TRPCError({ code }));
+      const node = await PrefetchedGitHubIntegrationDetails({ organizationId: ORG_ID });
+      expect(
+        hydratedQueryData(node, [
+          'githubApps',
+          'listOrganizationInstallations',
+          { organizationId: ORG_ID },
+        ])
+      ).toBeUndefined();
+    }
+
+    expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
   it('aborts the in-flight query and renders without data on timeout', async () => {

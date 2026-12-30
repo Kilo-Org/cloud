@@ -1,5 +1,7 @@
 import { describe, test, expect, beforeAll, afterEach } from '@jest/globals';
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter } from '@/routers/router-test-caller';
+import { agentProfilesRouter } from './agent-profiles-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
@@ -55,6 +57,8 @@ jest.mock('@kilocode/cloud-agent-profile', () => {
     updateSkill: (...args: Parameters<typeof realUpdateSkill>) => updateSkillMock(...args),
   };
 });
+
+const testRouter = createTRPCRouter({ agentProfiles: agentProfilesRouter });
 
 const realProfileModule = jest.requireActual<typeof ProfileModule>('@kilocode/cloud-agent-profile');
 const realCreateProfileWithContent = realProfileModule.createProfileWithContent;
@@ -222,7 +226,7 @@ describe('Agent Profiles Router', () => {
   describe('User Profiles', () => {
     describe('create', () => {
       test('should create a new user profile', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
         const result = await caller.agentProfiles.create({
           name: 'My Profile',
@@ -245,7 +249,7 @@ describe('Agent Profiles Router', () => {
       });
 
       test('should create profile without description', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
         const result = await caller.agentProfiles.create({
           name: 'Minimal Profile',
@@ -262,7 +266,7 @@ describe('Agent Profiles Router', () => {
       });
 
       test('should allow an organization member to create a personal profile', async () => {
-        const caller = await createCallerForUser(memberUser.id);
+        const caller = await createCallerForRouter(testRouter, memberUser.id);
 
         const result = await caller.agentProfiles.create({
           name: 'Member Personal Profile',
@@ -306,7 +310,7 @@ describe('Agent Profiles Router', () => {
         }
 
         test('stores vars, commands and the default flag in one create', async () => {
-          const caller = await createCallerForUser(ownerUser.id);
+          const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
           const { id } = await caller.agentProfiles.create({
             name: 'Composite Profile',
@@ -346,7 +350,7 @@ describe('Agent Profiles Router', () => {
         });
 
         test('leaves no profile when a var key is invalid or duplicated', async () => {
-          const caller = await createCallerForUser(ownerUser.id);
+          const caller = await createCallerForRouter(testRouter, ownerUser.id);
           const varsBefore = await countOwnerVars(ownerUser.id);
 
           await expect(
@@ -379,7 +383,7 @@ describe('Agent Profiles Router', () => {
         });
 
         test('stores a network secret with its delivery mode and policy', async () => {
-          const caller = await createCallerForUser(ownerUser.id);
+          const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
           const { id } = await caller.agentProfiles.create({
             name: 'Network Secret Profile',
@@ -439,7 +443,7 @@ describe('Agent Profiles Router', () => {
         });
 
         test('refuses a create past the network secret cap without storing a profile', async () => {
-          const caller = await createCallerForUser(ownerUser.id);
+          const caller = await createCallerForRouter(testRouter, ownerUser.id);
           const varsBefore = await countOwnerVars(ownerUser.id);
           // The environment var cap is higher than the network secret cap, so a
           // payload this long reaches the delivery rule instead of the var cap.
@@ -469,7 +473,7 @@ describe('Agent Profiles Router', () => {
         });
 
         test('leaves the previous default intact when a var write fails', async () => {
-          const caller = await createCallerForUser(ownerUser.id);
+          const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
           const { id: previousDefaultId } = await caller.agentProfiles.create({
             name: 'Previous Default',
@@ -496,7 +500,7 @@ describe('Agent Profiles Router', () => {
         });
 
         test('refuses an over-cap var list without storing a profile', async () => {
-          const caller = await createCallerForUser(ownerUser.id);
+          const caller = await createCallerForRouter(testRouter, ownerUser.id);
           const varsBefore = await countOwnerVars(ownerUser.id);
           const overCapVars = Array.from({ length: MAX_PROFILE_VARS + 1 }, (_, index) => ({
             key: `VAR_${String(index)}`,
@@ -530,7 +534,7 @@ describe('Agent Profiles Router', () => {
         });
 
         test('refuses an over-cap command list without storing a profile', async () => {
-          const caller = await createCallerForUser(ownerUser.id);
+          const caller = await createCallerForRouter(testRouter, ownerUser.id);
           const overCapCommands = Array.from({ length: MAX_PROFILE_COMMANDS + 1 }, () => 'npm ci');
 
           // The routing schema bounds the payload, so a list this long never
@@ -558,7 +562,7 @@ describe('Agent Profiles Router', () => {
         });
 
         test('refuses a command past the length cap without storing a profile', async () => {
-          const caller = await createCallerForUser(ownerUser.id);
+          const caller = await createCallerForRouter(testRouter, ownerUser.id);
           const tooLong = ['x'.repeat(MAX_PROFILE_COMMAND_LENGTH + 1)];
 
           await expect(
@@ -583,7 +587,7 @@ describe('Agent Profiles Router', () => {
         });
 
         test('refuses a duplicate name with CONFLICT and leaves the first profile intact', async () => {
-          const caller = await createCallerForUser(ownerUser.id);
+          const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
           const { id: firstId } = await caller.agentProfiles.create({
             name: 'Duplicate Name Profile',
@@ -622,7 +626,7 @@ describe('Agent Profiles Router', () => {
         });
 
         test('replaces an existing default when a create sets the default', async () => {
-          const caller = await createCallerForUser(ownerUser.id);
+          const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
           const { id: previousDefaultId } = await caller.agentProfiles.create({
             name: 'Existing Default',
@@ -679,7 +683,7 @@ describe('Agent Profiles Router', () => {
         }
 
         test('answers a non-name unique violation without the name sentence', async () => {
-          const caller = await createCallerForUser(ownerUser.id);
+          const caller = await createCallerForRouter(testRouter, ownerUser.id);
           const profilesBefore = await ownerProfileIds(ownerUser.id);
 
           createProfileWithContentMock.mockRejectedValueOnce(
@@ -712,7 +716,7 @@ describe('Agent Profiles Router', () => {
         });
 
         test('keeps the duplicate-name sentence for the profile name index', async () => {
-          const caller = await createCallerForUser(ownerUser.id);
+          const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
           createProfileWithContentMock.mockRejectedValueOnce(
             wrappedConstraintError('23505', 'UQ_agent_env_profiles_user_name')
@@ -737,7 +741,7 @@ describe('Agent Profiles Router', () => {
         ['Drizzle-wrapped error', () => wrappedConstraintError('23505', SKILL_NAME_CONSTRAINT)],
       ] as const) {
         test(`createCustomSkill maps a ${label} to CONFLICT`, async () => {
-          const caller = await createCallerForUser(ownerUser.id);
+          const caller = await createCallerForRouter(testRouter, ownerUser.id);
           const { id: profileId } = await caller.agentProfiles.create({
             name: 'Skill Create Conflict',
           });
@@ -756,7 +760,7 @@ describe('Agent Profiles Router', () => {
         });
 
         test(`updateSkill maps a ${label} to CONFLICT`, async () => {
-          const caller = await createCallerForUser(ownerUser.id);
+          const caller = await createCallerForRouter(testRouter, ownerUser.id);
           const { id: profileId } = await caller.agentProfiles.create({
             name: 'Skill Rename Conflict',
           });
@@ -776,7 +780,7 @@ describe('Agent Profiles Router', () => {
       }
 
       test('skill writes propagate unrelated database errors', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
         const { id: profileId } = await caller.agentProfiles.create({
           name: 'Skill Unrelated Error',
         });
@@ -817,14 +821,14 @@ describe('Agent Profiles Router', () => {
 
     describe('list', () => {
       test('should return empty array when user has no profiles', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
         const result = await caller.agentProfiles.list({});
 
         expect(result).toEqual([]);
       });
 
       test('should return user profiles with counts', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
         // Create a profile
         const { id: profileId } = await caller.agentProfiles.create({
@@ -854,8 +858,8 @@ describe('Agent Profiles Router', () => {
       });
 
       test('should only return profiles owned by the user', async () => {
-        const callerA = await createCallerForUser(ownerUser.id);
-        const callerB = await createCallerForUser(otherUser.id);
+        const callerA = await createCallerForRouter(testRouter, ownerUser.id);
+        const callerB = await createCallerForRouter(testRouter, otherUser.id);
 
         // Create profiles for both users
         await callerA.agentProfiles.create({ name: 'Owner Profile' });
@@ -875,7 +879,7 @@ describe('Agent Profiles Router', () => {
 
     describe('get', () => {
       test('should return profile with vars and commands', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
         const { id: profileId } = await caller.agentProfiles.create({
           name: 'Full Profile',
@@ -924,7 +928,7 @@ describe('Agent Profiles Router', () => {
       test.each(['personal', 'organization'] as const)(
         'should return the latest session activity for a %s profile',
         async ownerType => {
-          const caller = await createCallerForUser(ownerUser.id);
+          const caller = await createCallerForRouter(testRouter, ownerUser.id);
           const organizationId = ownerType === 'organization' ? organizationA.id : undefined;
           const { id: profileId } = await caller.agentProfiles.create({
             name: 'Used Profile',
@@ -967,7 +971,7 @@ describe('Agent Profiles Router', () => {
       );
 
       test('should use session creation when activity has not been recorded', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
         const { id: profileId } = await caller.agentProfiles.create({
           name: 'New Session Profile',
         });
@@ -985,7 +989,7 @@ describe('Agent Profiles Router', () => {
       });
 
       test('should throw NOT_FOUND for non-existent profile', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
         const nonExistentId = '00000000-0000-0000-0000-000000000000';
 
         await expect(caller.agentProfiles.get({ profileId: nonExistentId })).rejects.toThrow(
@@ -994,8 +998,8 @@ describe('Agent Profiles Router', () => {
       });
 
       test('should throw NOT_FOUND when accessing another user profile', async () => {
-        const callerA = await createCallerForUser(ownerUser.id);
-        const callerB = await createCallerForUser(otherUser.id);
+        const callerA = await createCallerForRouter(testRouter, ownerUser.id);
+        const callerB = await createCallerForRouter(testRouter, otherUser.id);
 
         const { id: profileId } = await callerA.agentProfiles.create({
           name: 'Private Profile',
@@ -1007,7 +1011,7 @@ describe('Agent Profiles Router', () => {
 
     describe('overview', () => {
       test('should count a profile collection without transferring it', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
         const { id: profileId } = await caller.agentProfiles.create({
           name: 'Heavy Profile',
@@ -1073,7 +1077,7 @@ describe('Agent Profiles Router', () => {
       });
 
       test('should report the latest session activity for a profile overview', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
         const { id: profileId } = await caller.agentProfiles.create({
           name: 'Used Profile',
         });
@@ -1101,8 +1105,8 @@ describe('Agent Profiles Router', () => {
       });
 
       test('should throw NOT_FOUND when accessing another user profile', async () => {
-        const callerA = await createCallerForUser(ownerUser.id);
-        const callerB = await createCallerForUser(otherUser.id);
+        const callerA = await createCallerForRouter(testRouter, ownerUser.id);
+        const callerB = await createCallerForRouter(testRouter, otherUser.id);
 
         const { id: profileId } = await callerA.agentProfiles.create({ name: 'Private Profile' });
 
@@ -1112,8 +1116,8 @@ describe('Agent Profiles Router', () => {
       });
 
       test('should allow org members to read an org profile overview', async () => {
-        const ownerCaller = await createCallerForUser(ownerUser.id);
-        const memberCaller = await createCallerForUser(memberUser.id);
+        const ownerCaller = await createCallerForRouter(testRouter, ownerUser.id);
+        const memberCaller = await createCallerForRouter(testRouter, memberUser.id);
 
         const { id: profileId } = await ownerCaller.agentProfiles.create({
           organizationId: organizationA.id,
@@ -1137,7 +1141,7 @@ describe('Agent Profiles Router', () => {
 
     describe('agents', () => {
       test('should return only the profile agents', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
         const { id: profileId } = await caller.agentProfiles.create({ name: 'Agent Profile' });
         await caller.agentProfiles.createAgent({
@@ -1159,8 +1163,8 @@ describe('Agent Profiles Router', () => {
       });
 
       test('should throw NOT_FOUND when accessing another user profile', async () => {
-        const callerA = await createCallerForUser(ownerUser.id);
-        const callerB = await createCallerForUser(otherUser.id);
+        const callerA = await createCallerForRouter(testRouter, ownerUser.id);
+        const callerB = await createCallerForRouter(testRouter, otherUser.id);
 
         const { id: profileId } = await callerA.agentProfiles.create({ name: 'Private Profile' });
 
@@ -1172,7 +1176,7 @@ describe('Agent Profiles Router', () => {
 
     describe('section reads', () => {
       test('vars returns the masked list for the profile alone', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
         const { id: profileId } = await caller.agentProfiles.create({ name: 'Vars Profile' });
         await caller.agentProfiles.setVar({
           profileId,
@@ -1205,7 +1209,7 @@ describe('Agent Profiles Router', () => {
       ] as const)(
         '%s keeps answering when another collection holds a row the whole-profile read refuses',
         async procedure => {
-          const caller = await createCallerForUser(ownerUser.id);
+          const caller = await createCallerForRouter(testRouter, ownerUser.id);
           const { id: profileId } = await caller.agentProfiles.create({ name: 'Mixed Profile' });
           await caller.agentProfiles.setVar({
             profileId,
@@ -1230,7 +1234,7 @@ describe('Agent Profiles Router', () => {
       );
 
       test('vars lists six variables including secrets', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
         const { id: profileId } = await caller.agentProfiles.create({ name: 'Full Profile' });
         const keys = ['ALPHA', 'BETA', 'GAMMA', 'DELTA', 'EPSILON', 'ZETA'];
         for (const [index, key] of keys.entries()) {
@@ -1262,7 +1266,7 @@ describe('Agent Profiles Router', () => {
       });
 
       test('instructions lists the rules files ordered by name', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
         const { id: profileId } = await caller.agentProfiles.create({ name: 'Rules Profile' });
         await caller.agentProfiles.createInstruction({
           profileId,
@@ -1295,8 +1299,8 @@ describe('Agent Profiles Router', () => {
         'kiloCommands',
         'instructions',
       ] as const)('%s refuses another user profile', async procedure => {
-        const callerA = await createCallerForUser(ownerUser.id);
-        const callerB = await createCallerForUser(otherUser.id);
+        const callerA = await createCallerForRouter(testRouter, ownerUser.id);
+        const callerB = await createCallerForRouter(testRouter, otherUser.id);
         const { id: profileId } = await callerA.agentProfiles.create({ name: 'Private' });
 
         await expect(callerB.agentProfiles[procedure]({ profileId })).rejects.toThrow(
@@ -1307,7 +1311,7 @@ describe('Agent Profiles Router', () => {
 
     describe('update', () => {
       test('should update profile name and description', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
         const { id: profileId } = await caller.agentProfiles.create({
           name: 'Original Name',
@@ -1329,7 +1333,7 @@ describe('Agent Profiles Router', () => {
 
     describe('delete', () => {
       test('should delete profile and cascade to vars and commands', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
         const { id: profileId } = await caller.agentProfiles.create({
           name: 'To Delete',
@@ -1377,7 +1381,7 @@ describe('Agent Profiles Router', () => {
       });
 
       test('should refuse to delete a profile a webhook trigger references', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
         const { id: profileId } = await caller.agentProfiles.create({
           name: 'Triggered Profile',
@@ -1406,7 +1410,7 @@ describe('Agent Profiles Router', () => {
 
     describe('setAsDefault', () => {
       test('should set profile as default', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
         const { id: profileId } = await caller.agentProfiles.create({
           name: 'Default Profile',
@@ -1420,7 +1424,7 @@ describe('Agent Profiles Router', () => {
       });
 
       test('should clear previous default when setting new default', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
         const { id: profile1Id } = await caller.agentProfiles.create({
           name: 'Profile 1',
@@ -1448,7 +1452,7 @@ describe('Agent Profiles Router', () => {
 
     describe('setVar', () => {
       test('should add a new variable', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
         const { id: profileId } = await caller.agentProfiles.create({
           name: 'Var Test',
@@ -1469,7 +1473,7 @@ describe('Agent Profiles Router', () => {
       });
 
       test('should update existing variable', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
         const { id: profileId } = await caller.agentProfiles.create({
           name: 'Var Update Test',
@@ -1496,7 +1500,7 @@ describe('Agent Profiles Router', () => {
       });
 
       test('should mask secret values in response', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
         const { id: profileId } = await caller.agentProfiles.create({
           name: 'Secret Test',
@@ -1516,7 +1520,7 @@ describe('Agent Profiles Router', () => {
       });
 
       test('should apply the key rules to a new key', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
         const { id: profileId } = await caller.agentProfiles.create({
           name: 'Key Contract Test',
@@ -1536,7 +1540,7 @@ describe('Agent Profiles Router', () => {
       });
 
       test('should apply the reserved-name rule to a new key', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
         const { id: profileId } = await caller.agentProfiles.create({
           name: 'Reserved Key Test',
@@ -1556,7 +1560,7 @@ describe('Agent Profiles Router', () => {
       });
 
       test('should hold a profile at the variable cap', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
         const { id: profileId } = await caller.agentProfiles.create({
           name: 'Var Cap Test',
@@ -1602,7 +1606,7 @@ describe('Agent Profiles Router', () => {
 
     describe('deleteVar', () => {
       test('should delete a variable', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
         const { id: profileId } = await caller.agentProfiles.create({
           name: 'Delete Var Test',
@@ -1626,7 +1630,7 @@ describe('Agent Profiles Router', () => {
       });
 
       test('should throw NOT_FOUND for non-existent variable', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
         const { id: profileId } = await caller.agentProfiles.create({
           name: 'No Var Test',
@@ -1643,7 +1647,7 @@ describe('Agent Profiles Router', () => {
 
     describe('setCommands', () => {
       test('should set commands', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
         const { id: profileId } = await caller.agentProfiles.create({
           name: 'Commands Test',
@@ -1666,7 +1670,7 @@ describe('Agent Profiles Router', () => {
       });
 
       test('round-trips a multi-line script through the stored commands', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
         const { id: profileId } = await caller.agentProfiles.create({
           name: 'Multi-line Command Test',
         });
@@ -1689,7 +1693,7 @@ describe('Agent Profiles Router', () => {
       });
 
       test('should replace existing commands', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
         const { id: profileId } = await caller.agentProfiles.create({
           name: 'Replace Commands Test',
@@ -1712,7 +1716,7 @@ describe('Agent Profiles Router', () => {
       });
 
       test('should clear commands when empty array provided', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
         const { id: profileId } = await caller.agentProfiles.create({
           name: 'Clear Commands Test',
@@ -1734,7 +1738,7 @@ describe('Agent Profiles Router', () => {
       });
 
       test('refuses an over-cap list at the schema and keeps the stored commands', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
         const { id: profileId } = await caller.agentProfiles.create({ name: 'Cap Commands Test' });
 
         await caller.agentProfiles.setCommands({ profileId, commands: ['keep me'] });
@@ -1764,7 +1768,7 @@ describe('Agent Profiles Router', () => {
       });
 
       test('accepts a full list that also carries a blank row', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
         const { id: profileId } = await caller.agentProfiles.create({ name: 'Blank At Cap Test' });
 
         // A stored list can hold a row from before the service dropped blanks,
@@ -1780,7 +1784,7 @@ describe('Agent Profiles Router', () => {
 
     describe('reorderKiloCommands', () => {
       test('persists the requested order', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
         const { id: profileId } = await caller.agentProfiles.create({ name: 'Reorder Test' });
 
         const one = await caller.agentProfiles.createKiloCommand({
@@ -1811,7 +1815,7 @@ describe('Agent Profiles Router', () => {
       });
 
       test('rejects a list longer than the profile command limit', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
         const { id: profileId } = await caller.agentProfiles.create({ name: 'Reorder Limit Test' });
 
         const orderedIds = Array.from(
@@ -1825,7 +1829,7 @@ describe('Agent Profiles Router', () => {
       });
 
       test('rejects a command from another profile and keeps the stored order', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
         const { id: profileId } = await caller.agentProfiles.create({ name: 'Reorder Owner Test' });
         const { id: otherProfileId } = await caller.agentProfiles.create({
           name: 'Reorder Other Test',
@@ -1866,7 +1870,7 @@ describe('Agent Profiles Router', () => {
 
     describe('kiloCommandNameConflicts', () => {
       test('refuses a second command under a name the profile already uses', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
         const { id: profileId } = await caller.agentProfiles.create({ name: 'Command Dup Test' });
 
         await caller.agentProfiles.createKiloCommand({
@@ -1891,7 +1895,7 @@ describe('Agent Profiles Router', () => {
       });
 
       test('refuses a rename onto a name another command owns and keeps the old name', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
         const { id: profileId } = await caller.agentProfiles.create({
           name: 'Command Rename Test',
         });
@@ -1936,7 +1940,7 @@ describe('Agent Profiles Router', () => {
 
     describe('mcpServers', () => {
       test('refuses a second server under a name the profile already uses', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
         const { id: profileId } = await caller.agentProfiles.create({ name: 'MCP Duplicate Test' });
 
         const server = {
@@ -1957,7 +1961,7 @@ describe('Agent Profiles Router', () => {
       });
 
       test('refuses a rename onto a name another server owns and keeps the old name', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
         const { id: profileId } = await caller.agentProfiles.create({ name: 'MCP Rename Test' });
 
         const { id: mcpServerId } = await caller.agentProfiles.createMcp({
@@ -2016,7 +2020,7 @@ describe('Agent Profiles Router', () => {
   describe('Organization Profiles', () => {
     describe('create', () => {
       test('should create organization profile', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
         const result = await caller.agentProfiles.create({
           organizationId: organizationA.id,
@@ -2036,7 +2040,7 @@ describe('Agent Profiles Router', () => {
       });
 
       test('should allow org admins to create profiles', async () => {
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createCallerForRouter(testRouter, adminUser.id);
 
         const result = await caller.agentProfiles.create({
           organizationId: organizationA.id,
@@ -2053,7 +2057,7 @@ describe('Agent Profiles Router', () => {
       });
 
       test('should deny org members creating profiles', async () => {
-        const caller = await createCallerForUser(memberUser.id);
+        const caller = await createCallerForRouter(testRouter, memberUser.id);
         await expect(
           caller.agentProfiles.create({
             organizationId: organizationA.id,
@@ -2065,7 +2069,7 @@ describe('Agent Profiles Router', () => {
       });
 
       test('should deny billing managers creating profiles', async () => {
-        const caller = await createCallerForUser(billingManagerUser.id);
+        const caller = await createCallerForRouter(testRouter, billingManagerUser.id);
 
         await expect(
           caller.agentProfiles.create({
@@ -2078,7 +2082,7 @@ describe('Agent Profiles Router', () => {
       });
 
       test('should throw UNAUTHORIZED for non-members', async () => {
-        const caller = await createCallerForUser(otherUser.id);
+        const caller = await createCallerForRouter(testRouter, otherUser.id);
 
         await expect(
           caller.agentProfiles.create({
@@ -2091,7 +2095,7 @@ describe('Agent Profiles Router', () => {
 
     describe('list', () => {
       test('should list organization profiles', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
         await caller.agentProfiles.create({
           organizationId: organizationA.id,
@@ -2111,7 +2115,7 @@ describe('Agent Profiles Router', () => {
       });
 
       test('should not mix user and org profiles', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
         // Create user profile
         await caller.agentProfiles.create({
@@ -2140,8 +2144,8 @@ describe('Agent Profiles Router', () => {
 
     describe('access control', () => {
       test('should allow all org members to read org profiles', async () => {
-        const ownerCaller = await createCallerForUser(ownerUser.id);
-        const memberCaller = await createCallerForUser(memberUser.id);
+        const ownerCaller = await createCallerForRouter(testRouter, ownerUser.id);
+        const memberCaller = await createCallerForRouter(testRouter, memberUser.id);
 
         const { id: profileId } = await ownerCaller.agentProfiles.create({
           organizationId: organizationA.id,
@@ -2164,8 +2168,8 @@ describe('Agent Profiles Router', () => {
       });
 
       test('should prevent non-members from accessing org profiles', async () => {
-        const ownerCaller = await createCallerForUser(ownerUser.id);
-        const otherCaller = await createCallerForUser(otherUser.id);
+        const ownerCaller = await createCallerForRouter(testRouter, ownerUser.id);
+        const otherCaller = await createCallerForRouter(testRouter, otherUser.id);
 
         const { id: profileId } = await ownerCaller.agentProfiles.create({
           organizationId: organizationA.id,
@@ -2182,7 +2186,7 @@ describe('Agent Profiles Router', () => {
 
       describe('profile mutations are reserved for organization managers', () => {
         async function createOrgProfile(): Promise<string> {
-          const ownerCaller = await createCallerForUser(ownerUser.id);
+          const ownerCaller = await createCallerForRouter(testRouter, ownerUser.id);
           const { id } = await ownerCaller.agentProfiles.create({
             organizationId: organizationA.id,
             name: 'Managed Org Profile',
@@ -2197,7 +2201,7 @@ describe('Agent Profiles Router', () => {
         }
 
         test('update: rejects a member and allows an admin', async () => {
-          const memberCaller = await createCallerForUser(memberUser.id);
+          const memberCaller = await createCallerForRouter(testRouter, memberUser.id);
           const profileId = await createOrgProfile();
 
           await expectMemberRejected(
@@ -2210,8 +2214,8 @@ describe('Agent Profiles Router', () => {
         });
 
         test('delete: rejects a member and allows an admin', async () => {
-          const ownerCaller = await createCallerForUser(ownerUser.id);
-          const memberCaller = await createCallerForUser(memberUser.id);
+          const ownerCaller = await createCallerForRouter(testRouter, ownerUser.id);
+          const memberCaller = await createCallerForRouter(testRouter, memberUser.id);
           const profileId = await createOrgProfile();
 
           await expectMemberRejected(
@@ -2222,8 +2226,8 @@ describe('Agent Profiles Router', () => {
         });
 
         test('setAsDefault and clearDefault: reject a member and allow an admin', async () => {
-          const ownerCaller = await createCallerForUser(ownerUser.id);
-          const memberCaller = await createCallerForUser(memberUser.id);
+          const ownerCaller = await createCallerForRouter(testRouter, ownerUser.id);
+          const memberCaller = await createCallerForRouter(testRouter, memberUser.id);
           const profileId = await createOrgProfile();
 
           await expectMemberRejected(
@@ -2247,8 +2251,8 @@ describe('Agent Profiles Router', () => {
         });
 
         test('setVar and setCommands: reject a member and allow an admin', async () => {
-          const ownerCaller = await createCallerForUser(ownerUser.id);
-          const memberCaller = await createCallerForUser(memberUser.id);
+          const ownerCaller = await createCallerForRouter(testRouter, ownerUser.id);
+          const memberCaller = await createCallerForRouter(testRouter, memberUser.id);
           const profileId = await createOrgProfile();
 
           await expectMemberRejected(
@@ -2283,8 +2287,8 @@ describe('Agent Profiles Router', () => {
         });
 
         test('MCP server create and update: reject a member and allow an admin', async () => {
-          const ownerCaller = await createCallerForUser(ownerUser.id);
-          const memberCaller = await createCallerForUser(memberUser.id);
+          const ownerCaller = await createCallerForRouter(testRouter, ownerUser.id);
+          const memberCaller = await createCallerForRouter(testRouter, memberUser.id);
           const profileId = await createOrgProfile();
 
           await expectMemberRejected(
@@ -2327,7 +2331,7 @@ describe('Agent Profiles Router', () => {
         });
 
         test('MCP masked header values survive an unchanged URL and are refused on a URL change', async () => {
-          const ownerCaller = await createCallerForUser(ownerUser.id);
+          const ownerCaller = await createCallerForRouter(testRouter, ownerUser.id);
           const profileId = await createOrgProfile();
 
           const { id: mcpServerId } = await ownerCaller.agentProfiles.createMcp({
@@ -2384,7 +2388,7 @@ describe('Agent Profiles Router', () => {
         });
 
         test('local command changes and transport changes require fresh MCP values', async () => {
-          const ownerCaller = await createCallerForUser(ownerUser.id);
+          const ownerCaller = await createCallerForRouter(testRouter, ownerUser.id);
           const profileId = await createOrgProfile();
 
           const { id: mcpServerId } = await ownerCaller.agentProfiles.createMcp({
@@ -2459,8 +2463,8 @@ describe('Agent Profiles Router', () => {
         });
 
         test('skills: reject a member and allow an admin', async () => {
-          const ownerCaller = await createCallerForUser(ownerUser.id);
-          const memberCaller = await createCallerForUser(memberUser.id);
+          const ownerCaller = await createCallerForRouter(testRouter, ownerUser.id);
+          const memberCaller = await createCallerForRouter(testRouter, memberUser.id);
           const profileId = await createOrgProfile();
 
           await expectMemberRejected(
@@ -2470,7 +2474,7 @@ describe('Agent Profiles Router', () => {
               source: 'anthropics/skills@frontend-design',
             })
           );
-          const adminCaller = await createCallerForUser(adminUser.id);
+          const adminCaller = await createCallerForRouter(testRouter, adminUser.id);
           await expect(
             adminCaller.agentProfiles.createSkillsShSkill({
               organizationId: organizationA.id,
@@ -2539,8 +2543,8 @@ describe('Agent Profiles Router', () => {
         });
 
         test('agents: reject a member and allow an admin', async () => {
-          const ownerCaller = await createCallerForUser(ownerUser.id);
-          const memberCaller = await createCallerForUser(memberUser.id);
+          const ownerCaller = await createCallerForRouter(testRouter, ownerUser.id);
+          const memberCaller = await createCallerForRouter(testRouter, memberUser.id);
           const profileId = await createOrgProfile();
 
           await expectMemberRejected(
@@ -2591,8 +2595,8 @@ describe('Agent Profiles Router', () => {
         });
 
         test('agents: authority is decided before a duplicate slug is reported', async () => {
-          const ownerCaller = await createCallerForUser(ownerUser.id);
-          const memberCaller = await createCallerForUser(memberUser.id);
+          const ownerCaller = await createCallerForRouter(testRouter, ownerUser.id);
+          const memberCaller = await createCallerForRouter(testRouter, memberUser.id);
           const profileId = await createOrgProfile();
 
           await ownerCaller.agentProfiles.createAgent({
@@ -2615,8 +2619,8 @@ describe('Agent Profiles Router', () => {
         });
 
         test('kilo commands: reject a member and allow an admin', async () => {
-          const ownerCaller = await createCallerForUser(ownerUser.id);
-          const memberCaller = await createCallerForUser(memberUser.id);
+          const ownerCaller = await createCallerForRouter(testRouter, ownerUser.id);
+          const memberCaller = await createCallerForRouter(testRouter, memberUser.id);
           const profileId = await createOrgProfile();
 
           await expectMemberRejected(
@@ -2691,8 +2695,8 @@ describe('Agent Profiles Router', () => {
         });
 
         test('instructions: reject a member and allow an admin', async () => {
-          const ownerCaller = await createCallerForUser(ownerUser.id);
-          const memberCaller = await createCallerForUser(memberUser.id);
+          const ownerCaller = await createCallerForRouter(testRouter, ownerUser.id);
+          const memberCaller = await createCallerForRouter(testRouter, memberUser.id);
           const profileId = await createOrgProfile();
 
           await expectMemberRejected(
@@ -2763,7 +2767,7 @@ describe('Agent Profiles Router', () => {
        * different profile, which is what the client's stale-row state reports.
        */
       test('every listed profile reads back with its own bucket scope', async () => {
-        const caller = await createCallerForUser(ownerUser.id);
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
 
         const { id: orgProfileId } = await caller.agentProfiles.create({
           organizationId: organizationA.id,
@@ -2831,7 +2835,7 @@ describe('Agent Profiles Router', () => {
 
   describe('Repository bindings', () => {
     async function createOrgProfile(): Promise<string> {
-      const ownerCaller = await createCallerForUser(ownerUser.id);
+      const ownerCaller = await createCallerForRouter(testRouter, ownerUser.id);
       const { id } = await ownerCaller.agentProfiles.create({
         organizationId: organizationA.id,
         name: 'Bound Org Profile',
@@ -2849,8 +2853,8 @@ describe('Agent Profiles Router', () => {
     }
 
     test('rejects a member bind and allows an admin bind', async () => {
-      const ownerCaller = await createCallerForUser(ownerUser.id);
-      const memberCaller = await createCallerForUser(memberUser.id);
+      const ownerCaller = await createCallerForRouter(testRouter, ownerUser.id);
+      const memberCaller = await createCallerForRouter(testRouter, memberUser.id);
       const profileId = await createOrgProfile();
 
       await expect(
@@ -2872,8 +2876,8 @@ describe('Agent Profiles Router', () => {
     });
 
     test('rejects a member unbind and allows an admin unbind', async () => {
-      const ownerCaller = await createCallerForUser(ownerUser.id);
-      const memberCaller = await createCallerForUser(memberUser.id);
+      const ownerCaller = await createCallerForRouter(testRouter, ownerUser.id);
+      const memberCaller = await createCallerForRouter(testRouter, memberUser.id);
       const profileId = await createOrgProfile();
       await ownerCaller.agentProfiles.bindToRepo({
         organizationId: organizationA.id,
@@ -2899,8 +2903,8 @@ describe('Agent Profiles Router', () => {
     });
 
     test('denies a member deleting a bound profile but lets an admin', async () => {
-      const ownerCaller = await createCallerForUser(ownerUser.id);
-      const memberCaller = await createCallerForUser(memberUser.id);
+      const ownerCaller = await createCallerForRouter(testRouter, ownerUser.id);
+      const memberCaller = await createCallerForRouter(testRouter, memberUser.id);
       const profileId = await createOrgProfile();
       await ownerCaller.agentProfiles.bindToRepo({
         organizationId: organizationA.id,
@@ -2923,7 +2927,7 @@ describe('Agent Profiles Router', () => {
     });
 
     test('removes the binding when its profile is deleted', async () => {
-      const ownerCaller = await createCallerForUser(ownerUser.id);
+      const ownerCaller = await createCallerForRouter(testRouter, ownerUser.id);
       const profileId = await createOrgProfile();
       await ownerCaller.agentProfiles.bindToRepo({
         organizationId: organizationA.id,
@@ -2938,7 +2942,7 @@ describe('Agent Profiles Router', () => {
     });
 
     test('serializes an admin delete behind a concurrent bind on the profile row lock', async () => {
-      const adminCaller = await createCallerForUser(ownerUser.id);
+      const adminCaller = await createCallerForRouter(testRouter, ownerUser.id);
       const profileId = await createOrgProfile();
       const owner = { type: 'organization' as const, id: organizationA.id };
 
@@ -3013,7 +3017,7 @@ describe('Agent Profiles Router', () => {
     }
 
     test('rejects a create at the cap without storing a row', async () => {
-      const caller = await createCallerForUser(ownerUser.id);
+      const caller = await createCallerForRouter(testRouter, ownerUser.id);
       await seedProfiles({ userId: ownerUser.id }, MAX_OWNER_PROFILES);
 
       await expect(caller.agentProfiles.create({ name: 'One Too Many' })).rejects.toMatchObject({
@@ -3025,7 +3029,7 @@ describe('Agent Profiles Router', () => {
     }, 30000);
 
     test('stores a create one below the cap', async () => {
-      const caller = await createCallerForUser(ownerUser.id);
+      const caller = await createCallerForRouter(testRouter, ownerUser.id);
       await seedProfiles({ userId: ownerUser.id }, MAX_OWNER_PROFILES - 1);
 
       const created = await caller.agentProfiles.create({ name: 'Last Free Slot' });
@@ -3040,8 +3044,8 @@ describe('Agent Profiles Router', () => {
 
     test('lets exactly one of two parallel creates fill the last slot', async () => {
       await seedProfiles({ userId: ownerUser.id }, MAX_OWNER_PROFILES - 1);
-      const firstCaller = await createCallerForUser(ownerUser.id);
-      const secondCaller = await createCallerForUser(ownerUser.id);
+      const firstCaller = await createCallerForRouter(testRouter, ownerUser.id);
+      const secondCaller = await createCallerForRouter(testRouter, ownerUser.id);
 
       const holder = await pool.connect();
       let results: PromiseSettledResult<{ id: string }>[];
@@ -3089,8 +3093,8 @@ describe('Agent Profiles Router', () => {
     }, 30000);
 
     test('counts the cap per owner, so a full owner does not block another', async () => {
-      const fullOwnerCaller = await createCallerForUser(ownerUser.id);
-      const otherCaller = await createCallerForUser(otherUser.id);
+      const fullOwnerCaller = await createCallerForRouter(testRouter, ownerUser.id);
+      const otherCaller = await createCallerForRouter(testRouter, otherUser.id);
       await seedProfiles({ userId: ownerUser.id }, MAX_OWNER_PROFILES);
 
       await expect(
@@ -3104,7 +3108,7 @@ describe('Agent Profiles Router', () => {
     }, 30000);
 
     test('bounds organization profiles at the same cap', async () => {
-      const ownerCaller = await createCallerForUser(ownerUser.id);
+      const ownerCaller = await createCallerForRouter(testRouter, ownerUser.id);
       await seedProfiles({ organizationId: organizationA.id }, MAX_OWNER_PROFILES - 1);
 
       await expect(
@@ -3125,7 +3129,7 @@ describe('Agent Profiles Router', () => {
     }, 30000);
 
     test('keeps an owner at the cap able to read and update its profiles', async () => {
-      const caller = await createCallerForUser(ownerUser.id);
+      const caller = await createCallerForRouter(testRouter, ownerUser.id);
       const [profileId] = await seedProfiles({ userId: ownerUser.id }, MAX_OWNER_PROFILES);
 
       const overview = await caller.agentProfiles.overview({ profileId: profileId! });

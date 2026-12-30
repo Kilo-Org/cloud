@@ -15,6 +15,10 @@ import {
   GitLabProjectPathSchema,
   normalizeGitLabInstanceUrl,
 } from '@kilocode/worker-utils/gitlab-url';
+import {
+  GitLabAuthTypeSchema,
+  type GitLabAuthType,
+} from '@kilocode/worker-utils/gitlab-credential';
 
 export type {
   GitLabCapabilityCredentialSource,
@@ -476,7 +480,7 @@ const GitLabSessionCapabilityClaimsBaseSchema = z.object({
   integrationId: z.string().uuid(),
   instanceOrigin: z.string().url().refine(isCanonicalGitLabInstanceUrl),
   projectPath: GitLabProjectPathSchema,
-  authType: z.enum(['oauth', 'pat']),
+  authType: GitLabAuthTypeSchema,
   identity: GitLabSessionIdentitySchema,
   source: GitLabCapabilityCredentialSourceSchema,
   issuedAt: z.number().int().nonnegative(),
@@ -492,7 +496,6 @@ const GitLabSessionCapabilityClaimsSchema = GitLabSessionCapabilityClaimsBaseSch
     claims => claims.expiresAt - claims.issuedAt <= MAX_GITLAB_SCM_SESSION_CAPABILITY_LIFETIME_MS
   );
 
-export type GitLabAuthType = 'oauth' | 'pat';
 export type GitLabSessionCapabilitySubject = {
   userId: string;
   outboundContainerId: string;

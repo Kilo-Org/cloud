@@ -5525,7 +5525,14 @@
     "billingDateRenewsAt": "Hernu op",
     "attentionPastDue": "Betaling moet voor {{date}} herstel word.",
     "attentionPendingCancellation": "Toegang bly aktief tot {{date}}.",
-    "staleRefresh": "Kon nie jou Koderingsplanne verfris nie."
+    "staleRefresh": "Kon nie jou Koderingsplanne verfris nie.",
+    "cancelDialogTitle": "Kanselleer {{plan}}?",
+    "cancelDialogMessage": "Jou {{plan}}-intekening bly aktief tot {{date}}. Op daardie punt stop fakturering, Kilo verwyder die geïnstalleerde {{provider}}-sleutel as jy dit nie vervang het nie, en herroep die geloofsbrief wat vir hierdie intekening uitgereik is.",
+    "cancelAtPeriodEnd": "Kanselleer aan die einde van die tydperk",
+    "keepSubscription": "Behou intekening",
+    "cancelled": "Koderingsplan-intekening sal aan die einde van die tydperk gekanselleer word",
+    "detailEmptyTitle": "Intekening nie gevind nie",
+    "detailEmptyDescription": "Hierdie Koderingsplan-intekening is nie meer beskikbaar nie."
   },
   "ssh": {
     "title": "SSH",

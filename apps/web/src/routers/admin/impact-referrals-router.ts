@@ -18,11 +18,14 @@ import {
   kilocode_users,
 } from '@kilocode/db/schema';
 import { ImpactReferralProduct, ImpactReferralRewardKind } from '@kilocode/db/schema-types';
+import { IMPACT_REFERRAL_PRODUCT_LABELS } from '@/lib/impact/referral-utils';
 
-const ReferralProductSchema = z.enum([
-  ImpactReferralProduct.KiloClaw,
-  ImpactReferralProduct.KiloPass,
-]);
+const ReferralProductSchema = z.enum(ImpactReferralProduct);
+
+const REWARD_KIND_BY_PRODUCT: Record<ImpactReferralProduct, ImpactReferralRewardKind> = {
+  [ImpactReferralProduct.KiloClaw]: ImpactReferralRewardKind.KiloClawFreeMonth,
+  [ImpactReferralProduct.KiloPass]: ImpactReferralRewardKind.KiloPassBonus,
+};
 
 const CURSOR_TIMESTAMP_PATTERN =
   /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?(?:Z|[+-](\d{2})(?::?(\d{2}))?)$/;
@@ -255,16 +258,6 @@ function queryIf<T>(enabled: boolean, run: () => PromiseLike<T[]>): Promise<T[]>
   return enabled ? Promise.resolve(run()) : Promise.resolve([]);
 }
 
-function getProductLabel(product: ImpactReferralProduct): string {
-  return product === ImpactReferralProduct.KiloPass ? 'Kilo Pass' : 'KiloClaw';
-}
-
-function getRewardKindForProduct(product: ImpactReferralProduct): ImpactReferralRewardKind {
-  return product === ImpactReferralProduct.KiloPass
-    ? ImpactReferralRewardKind.KiloPassBonus
-    : ImpactReferralRewardKind.KiloClawFreeMonth;
-}
-
 async function findReferrer(search: string) {
   const normalizedSearch = search.trim().toLowerCase();
   const [referrer] = await db
@@ -297,8 +290,8 @@ async function investigateReferrer(
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Referrer not found.' });
   }
 
-  const productLabel = getProductLabel(product);
-  const rewardKind = getRewardKindForProduct(product);
+  const productLabel = IMPACT_REFERRAL_PRODUCT_LABELS[product].label;
+  const rewardKind = REWARD_KIND_BY_PRODUCT[product];
   const { limit, cursor } = options;
 
   const cursorFilter = cursor
@@ -616,7 +609,7 @@ async function investigateReferrer(
         referral: {
           id: referral.referralId,
           product: referral.referralProduct,
-          productLabel: getProductLabel(referral.referralProduct),
+          productLabel: IMPACT_REFERRAL_PRODUCT_LABELS[referral.referralProduct].label,
           impactReferralId: referral.impactReferralId,
           createdAt: normalizeTimestamp(referral.referralCreatedAt) ?? referral.referralCreatedAt,
         },

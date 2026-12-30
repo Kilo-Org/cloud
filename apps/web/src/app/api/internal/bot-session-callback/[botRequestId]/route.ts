@@ -348,56 +348,29 @@ async function handleCompletedCallback(
 
   const sessions = trackedGroupSessions;
 
-  const failedSessions = sessions.filter(session => session.status !== 'completed');
-  if (failedSessions.length > 0) {
-    const errorMessage = formatTerminalGroupFailureMessage(sessions);
-    const updated = await failBotRequest({
+  if (sessions.some(session => session.status !== 'completed')) {
+    return await failBotRequestForCallbackProcessingError({
       botRequestId,
-      errorMessage,
-      responseTimeMs: Date.now() - startedAt,
+      platformIntegration,
+      thread,
+      startedAt,
+      errorMessage: formatTerminalGroupFailureMessage(sessions),
+      logMessage: 'Completed callback found failed sibling sessions',
     });
-
-    logCallback('Completed callback found failed sibling sessions', {
-      botRequestId,
-      updated: Boolean(updated),
-      failedSessionIds: failedSessions.map(session => session.cloud_agent_session_id),
-    });
-
-    if (updated) {
-      await postBotThreadMessage({
-        thread,
-        markdown: errorMessage,
-        platformIntegration,
-      });
-    }
-    return Boolean(updated);
   }
 
   let results: CloudAgentResultForPrompt[];
   try {
     results = getStoredCompletedSessionResults(sessions);
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    const updated = await failBotRequest({
+    return await failBotRequestForCallbackProcessingError({
       botRequestId,
-      errorMessage,
-      responseTimeMs: Date.now() - startedAt,
+      platformIntegration,
+      thread,
+      startedAt,
+      errorMessage: error instanceof Error ? error.message : String(error),
+      logMessage: 'Completed callback found missing stored session results',
     });
-
-    logCallback('Completed callback found missing stored session results', {
-      botRequestId,
-      updated: Boolean(updated),
-      errorMessage,
-    });
-
-    if (updated) {
-      await postBotThreadMessage({
-        thread,
-        markdown: errorMessage,
-        platformIntegration,
-      });
-    }
-    return Boolean(updated);
   }
 
   logCallback('Loaded final messages from stored Cloud Agent session rows', {
@@ -528,32 +501,14 @@ async function handleFailedCallback(
     errorMessage,
   });
 
-  const updated = await failBotRequest({
+  return await failBotRequestForCallbackProcessingError({
     botRequestId,
-    errorMessage,
-    responseTimeMs: Date.now() - startedAt,
-  });
-
-  logCallback('Failed callback attempted terminal DB update', {
-    botRequestId,
-    updated: Boolean(updated),
-  });
-
-  if (!updated) {
-    logCallback('Skipping callback message post because failed update returned no row', {
-      botRequestId,
-      requestStatus: requestRow.status,
-      callbackCloudAgentSessionId: payload.cloudAgentSessionId,
-    });
-    return false;
-  }
-
-  await postBotThreadMessage({
-    thread,
-    markdown: errorMessage,
     platformIntegration,
+    thread,
+    startedAt,
+    errorMessage,
+    logMessage: 'Failed callback attempted terminal DB update',
   });
-  return true;
 }
 
 export async function POST(
@@ -898,22 +853,14 @@ export async function POST(
             : undefined,
         });
         if (!authorization) {
-          const updated = await failBotRequest({
+          await failBotRequestForCallbackProcessingError({
             botRequestId,
+            platformIntegration,
+            thread,
+            startedAt,
             errorMessage: REVOKED_ACCESS_MESSAGE,
-            responseTimeMs: Date.now() - startedAt,
+            logMessage: 'Failed bot request because requester access was revoked',
           });
-          logCallback('Failed bot request because requester access was revoked', {
-            botRequestId,
-            updated: Boolean(updated),
-          });
-          if (updated) {
-            await postBotThreadMessage({
-              thread,
-              markdown: REVOKED_ACCESS_MESSAGE,
-              platformIntegration,
-            });
-          }
           return;
         }
 

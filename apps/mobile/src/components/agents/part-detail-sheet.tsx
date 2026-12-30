@@ -24,6 +24,7 @@ import {
   shouldCenterPartDetail,
 } from './part-detail-model';
 import { isPartStreaming, isReasoningPart, isToolPart } from './part-types';
+import { getToolFileAttachments, getToolImageAttachments } from './tool-card-attachments';
 import { useToolCardImageUri } from './tool-card-image-cache';
 import { ToolDetailNotice, ToolPartDetailBoundary } from './tool-part-detail-boundary';
 import { ToolPartDetailBody } from './tool-part-detail-body';
@@ -268,7 +269,8 @@ function PartDetailSheetBody({
     resultModel &&
     resultModel.rows.length > 0 &&
     !centered &&
-    (part.state.attachments?.length ?? 0) === 0
+    getToolImageAttachments(part).length === 0 &&
+    getToolFileAttachments(part).length === 0
   ) {
     return (
       <MonoScrollSheetProvider value={sheetContext}>
@@ -277,6 +279,7 @@ function PartDetailSheetBody({
           rows={resultModel.rows}
           truncated={resultModel.truncated}
           header={previewed ? <ToolDetailNotice /> : undefined}
+          virtualized
         />
       </MonoScrollSheetProvider>
     );

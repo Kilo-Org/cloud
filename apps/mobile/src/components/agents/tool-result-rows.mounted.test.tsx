@@ -96,6 +96,7 @@ describe('ToolResultRows', () => {
         caption: 'Found 500 files',
         rows: rows(500),
         truncated: true,
+        virtualized: true,
       })
     );
 
@@ -123,6 +124,7 @@ describe('ToolResultRows', () => {
         ],
         truncated: true,
         header: createElement('Notice', { key: 'notice' }),
+        virtualized: true,
       })
     );
 
@@ -152,12 +154,13 @@ describe('ToolResultRows', () => {
     });
   });
 
-  it('renders caption and truncation marker for an empty row list', async () => {
+  it('renders caption and truncation marker for an empty virtualized row list', async () => {
     const renderer = await mount(
       createElement(ToolResultRows, {
         caption: 'No files found',
         rows: [],
         truncated: true,
+        virtualized: true,
       })
     );
 
@@ -174,20 +177,66 @@ describe('ToolResultRows', () => {
   });
 
   it('keys by index and tolerates undefined items after the rows shrink', async () => {
-    const renderer = await mount(createElement(ToolResultRows, { rows: rows(5) }));
+    const renderer = await mount(
+      createElement(ToolResultRows, { rows: rows(5), virtualized: true })
+    );
     const longList = listProps(renderer);
     expect(longList.keyExtractor(undefined, 4)).toBe('4');
     expect(longList.renderItem({ item: undefined, index: 4, target: 'Cell' })).toBeNull();
 
     await act(async () => {
       await Promise.resolve();
-      renderer.update(createElement(ToolResultRows, { rows: rows(2) }));
+      renderer.update(createElement(ToolResultRows, { rows: rows(2), virtualized: true }));
     });
     const shortList = listProps(renderer);
     expect(shortList.data).toHaveLength(2);
     expect(shortList.keyExtractor(undefined, 4)).toBe('4');
     expect(shortList.renderItem({ item: undefined, index: 4, target: 'Cell' })).toBeNull();
     expect(hosts(renderer, 'SelectableText')).toHaveLength(2);
+
+    await act(async () => {
+      await Promise.resolve();
+      renderer.unmount();
+    });
+  });
+
+  it('renders every row inline without FlashList in the default mode', async () => {
+    const renderer = await mount(
+      createElement(ToolResultRows, {
+        caption: 'Found 500 files',
+        rows: rows(500),
+        truncated: true,
+        header: createElement('Notice', { key: 'notice' }),
+      })
+    );
+
+    expect(hosts(renderer, 'FlashList')).toHaveLength(0);
+    expect(hosts(renderer, 'Notice')).toHaveLength(1);
+    // Caption plus every row, rendered in a plain View for an inline parent
+    // scroller rather than a nested unbounded FlashList.
+    expect(hosts(renderer, 'SelectableText')).toHaveLength(501);
+    expect(hosts(renderer, 'Text').some(node => node.props.children === 'common.truncated')).toBe(
+      true
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      renderer.unmount();
+    });
+  });
+
+  it('renders an inline empty-result caption without FlashList', async () => {
+    const renderer = await mount(
+      createElement(ToolResultRows, {
+        caption: 'No files found',
+        rows: [],
+      })
+    );
+
+    expect(hosts(renderer, 'FlashList')).toHaveLength(0);
+    expect(
+      hosts(renderer, 'SelectableText').some(node => node.props.children === 'No files found')
+    ).toBe(true);
 
     await act(async () => {
       await Promise.resolve();

@@ -187,6 +187,48 @@ describe('parseGitUrl', () => {
     expect(parseGitUrl('git@github.com:a/b.git')?.repo).toBe('b');
   });
 
+  it('strips query strings, fragments, trailing slashes, and one .git suffix', () => {
+    expect(parseGitUrl('https://github.com/org/repo.git/?tab=readme#install')).toEqual({
+      platform: 'github',
+      owner: 'org',
+      repo: 'repo',
+    });
+    expect(parseGitUrl('git@gitlab.com:group/subgroup/project.git#readme')).toEqual({
+      platform: 'gitlab',
+      owner: 'group/subgroup',
+      repo: 'project',
+    });
+  });
+
+  it('percent-decodes project segments once', () => {
+    expect(parseGitUrl('https://github.com/org/%72epo.git')).toEqual({
+      platform: 'github',
+      owner: 'org',
+      repo: 'repo',
+    });
+    expect(parseGitUrl('https://gitlab.com/group/50%2525-off.git')).toEqual({
+      platform: 'gitlab',
+      owner: 'group',
+      repo: '50%25-off',
+    });
+  });
+
+  it('stops GitLab project paths at a dash resource marker', () => {
+    expect(parseGitUrl('https://gitlab.com/group/subgroup/project/-/merge_requests/1')).toEqual({
+      platform: 'gitlab',
+      owner: 'group/subgroup',
+      repo: 'project',
+    });
+  });
+
+  it('accepts ssh:// URLs', () => {
+    expect(parseGitUrl('ssh://git@github.com/org/repo.git')).toEqual({
+      platform: 'github',
+      owner: 'org',
+      repo: 'repo',
+    });
+  });
+
   it('handles mixed-case hosts and .git suffixes', () => {
     expect(parseGitUrl('git@GitHub.com:Org/Repo.GIT')).toEqual({
       platform: 'github',

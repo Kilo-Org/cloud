@@ -384,6 +384,8 @@ describe('parseGitLabProjectPath', () => {
     ['https://gitlab.com/group/project.git', 'group/project'],
     ['https://gitlab.com/group/project', 'group/project'],
     ['https://gitlab.com/group/project/', 'group/project'],
+    ['https://gitlab.com/group/project.git/', 'group/project'],
+    ['https://gitlab.com/group/proj%65ct.git/', 'group/project'],
     ['https://gitlab.example.com/group/subgroup/project.git', 'group/subgroup/project'],
     ['ssh://git@gitlab.com/group/project.git', 'group/project'],
     ['git@gitlab.com:group/project.git', 'group/project'],
@@ -415,9 +417,18 @@ describe('parseGitLabProjectPath', () => {
   });
 
   it.each([
+    ['https://github.com/owner/repo.git/', 'owner/repo'],
+    ['git@github.com:owner/repo.git/', 'owner/repo'],
+    ['https://github.com/owner/%72epo.git', 'owner/repo'],
+  ])('parses GitHub URL %s into %s', (url, expected) => {
+    expect(parseGitHubRepoFromGitUrl(url)).toBe(expected);
+  });
+
+  it.each([
     'https://github.com/group/subgroup/repo.git',
     'https://github.com/owner/..',
     'https://github.com/./repo',
+    'https://github.com/owner/%2e%2e',
     'https://github.com?x=/owner/repo',
     'https://github.com#/owner/repo',
     'https:/github.com/owner/repo',

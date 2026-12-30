@@ -53,7 +53,11 @@ import {
   type BitbucketRepositoryAccess,
 } from '@/lib/provider-review/bitbucket-authorization';
 import { providerReviewErrorToTrpcError } from '@/lib/provider-review/error-mapping';
-import { normalizeGitUrl } from '@kilocode/worker-utils/normalize-git-url';
+import {
+  detectGitUrlPlatform,
+  parseGitUrlLocation,
+  parseGitUrlProject,
+} from '@kilocode/app-shared/git-url-project';
 import {
   fetchPage,
   repositoryPathGuard,
@@ -67,29 +71,19 @@ export type ProviderBranchHead = { sha: string } | { missing: true };
 
 /** The provider a clone URL belongs to; `git` is any host Kilo does not model. */
 export function providerBranchPlatformForGitUrl(gitUrl: string): ProviderBranchPlatform | 'git' {
-  let hostname: string;
-  try {
-    hostname = new URL(normalizeGitUrl(gitUrl)).hostname.toLowerCase();
-  } catch {
-    return 'git';
-  }
-  if (hostname === 'github.com') return 'github';
-  if (hostname === 'bitbucket.org') return 'bitbucket';
-  if (hostname === 'gitlab.com' || hostname.includes('gitlab')) return 'gitlab';
+  const platform = detectGitUrlPlatform(gitUrl);
+  if (platform) return platform;
+  // Server authorization recognizes self-hosted GitLab instances by host name;
+  // the shared UI detector deliberately leaves those hosts unclassified.
+  const host = parseGitUrlLocation(gitUrl)?.host;
+  if (host?.includes('gitlab')) return 'gitlab';
   return 'git';
 }
 
 /** `owner/repo`, `group/project`, or `workspace/slug`, without a trailing `.git`. */
 export function repositoryFullNameFromGitUrl(gitUrl: string): string | null {
-  try {
-    const path = new URL(normalizeGitUrl(gitUrl)).pathname
-      .replace(/^\/+/, '')
-      .replace(/\/+$/, '')
-      .replace(/\.git$/, '');
-    return path.includes('/') ? path : null;
-  } catch {
-    return null;
-  }
+  const project = parseGitUrlProject(gitUrl);
+  return project ? project.toLowerCase() : null;
 }
 
 export type ProviderBranchListing = {

@@ -1,4 +1,5 @@
 import { isGitHubOwnerName, isGitHubRepositoryName } from '@kilocode/app-shared/cloud-agent';
+import { parseGitUrlLocation, parseGitUrlProject } from '@kilocode/app-shared/git-url-project';
 
 /**
  * Shared utilities for parsing, validating, and sanitizing git remote URLs.
@@ -19,21 +20,11 @@ export type RepoCoordinates = {
   repo: string;
 };
 
-function hostnameOf(urlStr: string): string | null {
-  try {
-    return new URL(urlStr).hostname;
-  } catch {
-    return null;
-  }
-}
-
 function isGitLabHost(host: string, gitlabInstanceUrl?: string): boolean {
   const normalizedHost = host.toLowerCase();
   if (normalizedHost === 'gitlab.com') return true;
-  if (gitlabInstanceUrl && hostnameOf(gitlabInstanceUrl)?.toLowerCase() === normalizedHost) {
-    return true;
-  }
-  return false;
+  if (!gitlabInstanceUrl) return false;
+  return parseGitUrlLocation(gitlabInstanceUrl)?.host === normalizedHost;
 }
 
 /**
@@ -89,22 +80,19 @@ export function sanitizeGitUrl(url: string): string {
  * `repo` set to the final path segment.
  */
 export function parseGitUrl(gitUrl: string, gitlabInstanceUrl?: string): RepoCoordinates | null {
-  // Normalize: strip trailing .git (case-insensitively) and strip embedded
-  // credentials from HTTP(S) URLs.
-  const withoutGitSuffix = /\.git$/i.test(gitUrl) ? gitUrl.slice(0, -4) : gitUrl;
-  const url = stripEmbeddedCredentials(withoutGitSuffix);
-
-  const httpsMatch = url.match(/^https?:\/\/([^/]+)\/(.+)/);
-  if (httpsMatch) {
-    return coordinatesFromHostAndPath(httpsMatch[1], httpsMatch[2], gitlabInstanceUrl);
+  const location = parseGitUrlLocation(gitUrl);
+  if (!location) return null;
+  if (
+    location.protocol !== null &&
+    location.protocol !== 'http' &&
+    location.protocol !== 'https' &&
+    location.protocol !== 'ssh'
+  ) {
+    return null;
   }
-
-  const sshMatch = url.match(/^git@([^:]+):(.+)/);
-  if (sshMatch) {
-    return coordinatesFromHostAndPath(sshMatch[1], sshMatch[2], gitlabInstanceUrl);
-  }
-
-  return null;
+  const project = parseGitUrlProject(gitUrl);
+  if (!project) return null;
+  return coordinatesFromHostAndPath(location.host, project, gitlabInstanceUrl);
 }
 
 /**
@@ -166,27 +154,13 @@ export function parseGitHubOwnerRepo(url: string): { owner: string; repo: string
   return { owner, repo };
 }
 
-function stripEmbeddedCredentials(url: string): string {
-  const authorityMarker = '//';
-  const authorityMarkerIndex = url.indexOf(authorityMarker);
-  if (authorityMarkerIndex === -1) return url;
-
-  const authorityStart = authorityMarkerIndex + authorityMarker.length;
-  const pathStart = url.indexOf('/', authorityStart);
-  const authorityEnd = pathStart === -1 ? url.length : pathStart;
-  const atIndex = url.lastIndexOf('@', authorityEnd - 1);
-  if (atIndex < authorityStart) return url;
-
-  return `${url.slice(0, authorityStart)}${url.slice(atIndex + 1)}`;
-}
-
 function coordinatesFromHostAndPath(
   host: string,
   fullPath: string,
   gitlabInstanceUrl?: string
 ): RepoCoordinates | null {
   const normalizedHost = host.toLowerCase();
-  if (normalizedHost === 'github.com') {
+  if (normalizedHost === 'github.com' || normalizedHost === 'www.github.com') {
     // GitHub clone URLs always have exactly two segments (owner/repo).
     const parts = fullPath.split('/');
     if (parts.length >= 2) {

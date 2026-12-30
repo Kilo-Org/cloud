@@ -8,6 +8,7 @@
  */
 
 import type { ModelSelection, SessionConfig, StoredMessage } from '@kilocode/cloud-agent-sdk';
+import { normalizeGitProjectPath, parseGitUrlLocation } from '@kilocode/app-shared/git-url-project';
 import { parseGitLabBaseUrl, parseGitLabCloneUrl } from '@kilocode/worker-utils/gitlab-url';
 import {
   githubRepoPathSchema,
@@ -288,19 +289,7 @@ function resolvePlatform(
 }
 
 function gitHostOf(url: string): string | null {
-  const trimmed = url.trim();
-  if (!trimmed) {
-    return null;
-  }
-  const scpStyle = /^[^@/]+@([^:]+):.+$/.exec(trimmed);
-  if (scpStyle) {
-    return scpStyle[1].toLowerCase();
-  }
-  try {
-    return new URL(trimmed).hostname.toLowerCase();
-  } catch {
-    return null;
-  }
+  return parseGitUrlLocation(url)?.host ?? null;
 }
 
 /** Extract the raw repository path from a supported clone URL. */
@@ -360,7 +349,7 @@ export function parseGitHubRepoFromGitUrl(url: string): string | null {
   if (path === null) {
     return null;
   }
-  const repo = path.replace(/\.git$/i, '').replace(/\/+$/, '');
+  const repo = normalizeGitProjectPath(path);
   return githubRepoPathSchema.safeParse(repo).success ? repo : null;
 }
 
@@ -374,7 +363,7 @@ export function parseGitLabProjectPath(url: string): string | null {
   if (path === null) {
     return null;
   }
-  const projectPath = path.replace(/\.git$/i, '').replace(/\/+$/, '');
+  const projectPath = normalizeGitProjectPath(path);
   return gitlabProjectPathSchema.safeParse(projectPath).success ? projectPath : null;
 }
 

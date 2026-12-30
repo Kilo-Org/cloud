@@ -77,6 +77,12 @@ describe('buildRepoBrowseUrl', () => {
     );
   });
 
+  test('strips trailing slash, .git suffix, credentials, and query/fragment', () => {
+    expect(buildRepoBrowseUrl('https://github.com/owner/repo.GIT/?tab=readme#install')).toBe(
+      'https://github.com/owner/repo'
+    );
+  });
+
   test('null returns undefined', () => {
     expect(buildRepoBrowseUrl(null)).toBeUndefined();
   });
@@ -209,6 +215,37 @@ describe('extractRepoFromGitUrl', () => {
     expect(extractRepoFromGitUrl('https://bitbucket.org/workspace/repo/pull-requests/1')).toBe(
       'workspace/repo'
     );
+  });
+
+  test('percent-decodes repository path segments once', () => {
+    expect(extractRepoFromGitUrl('https://github.com/org/%E5%B1%B1%E7%94%B0-API.git')).toBe(
+      'org/山田-API'
+    );
+    expect(extractRepoFromGitUrl('https://github.com/org/50%2525-off.git')).toBe('org/50%25-off');
+  });
+
+  test('preserves nested project paths on self-hosted GitLab hosts', () => {
+    expect(extractRepoFromGitUrl('https://gitlab.example.com/group/subgroup/project.git')).toBe(
+      'group/subgroup/project'
+    );
+    expect(extractRepoFromGitUrl('git@example.test:group/subgroup/project.git')).toBe(
+      'group/subgroup/project'
+    );
+    expect(
+      extractRepoFromGitUrl('https://gitlab.example.com/group/subgroup/project/-/merge_requests/1')
+    ).toBe('group/subgroup/project');
+  });
+
+  test('strips a trailing slash after the .git suffix', () => {
+    expect(extractRepoFromGitUrl('https://github.com/owner/repo.git/')).toBe('owner/repo');
+    expect(extractRepoFromGitUrl('https://gitlab.example.com/group/project.git/')).toBe(
+      'group/project'
+    );
+  });
+
+  test('ignores query strings and fragments', () => {
+    expect(extractRepoFromGitUrl('https://github.com/owner/repo.git?ref=main')).toBe('owner/repo');
+    expect(extractRepoFromGitUrl('https://gitlab.com/group/project#readme')).toBe('group/project');
   });
 
   test('null returns undefined', () => {

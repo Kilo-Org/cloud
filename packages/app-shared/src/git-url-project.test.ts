@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { formatGitUrlProject, repositoryNameFromGitUrl } from './git-url-project';
+import {
+  detectGitUrlPlatform,
+  formatGitUrlProject,
+  parseGitUrlLocation,
+  parseGitUrlProject,
+  repositoryNameFromGitUrl,
+} from './git-url-project';
 
 describe('formatGitUrlProject (percent-decoded segments)', () => {
   it('decodes an encoded CJK repository name in an https URL', () => {
@@ -107,6 +113,80 @@ describe('formatGitUrlProject (one project-path pipeline)', () => {
   it('strips a case-insensitive `.git` suffix', () => {
     expect(formatGitUrlProject('https://github.com/owner/repo.GIT')).toBe('owner/repo');
     expect(formatGitUrlProject('git@github.com:owner/repo.Git')).toBe('owner/repo');
+  });
+});
+
+describe('parseGitUrlProject', () => {
+  it('parses scp and protocol URLs through one pipeline', () => {
+    expect(parseGitUrlProject('https://github.com/Owner/Repo.GIT/')).toBe('Owner/Repo');
+    expect(parseGitUrlProject('git@github.com:Owner/Repo.GIT/')).toBe('Owner/Repo');
+    expect(parseGitUrlProject('ssh://git@github.com/Owner/Repo.git?ref=main#top')).toBe(
+      'Owner/Repo'
+    );
+  });
+
+  it('decodes each segment once and strips only one .git suffix', () => {
+    expect(parseGitUrlProject('https://github.com/org/%E5%B1%B1%E7%94%B0-API.git.git')).toBe(
+      'org/山田-API.git'
+    );
+    expect(parseGitUrlProject('https://github.com/org/50%2525-off.git')).toBe('org/50%25-off');
+  });
+
+  it('slices GitHub and Bitbucket browse paths to the first two project segments', () => {
+    expect(parseGitUrlProject('https://github.com/owner/repo/issues/42')).toBe('owner/repo');
+    expect(parseGitUrlProject('https://www.github.com/owner/repo/pull/1')).toBe('owner/repo');
+    expect(parseGitUrlProject('https://bitbucket.org/workspace/repo/pull-requests/1')).toBe(
+      'workspace/repo'
+    );
+  });
+
+  it('keeps nested paths for GitLab and self-hosted hosts until a dash marker', () => {
+    expect(parseGitUrlProject('https://gitlab.com/group/subgroup/project/-/issues/5')).toBe(
+      'group/subgroup/project'
+    );
+    expect(parseGitUrlProject('https://gitlab.example.com/team/subteam/project.git')).toBe(
+      'team/subteam/project'
+    );
+  });
+
+  it('returns null for non-URLs and paths with fewer than two segments', () => {
+    expect(parseGitUrlProject('owner/repo')).toBeNull();
+    expect(parseGitUrlProject('https://github.com/owner')).toBeNull();
+    expect(parseGitUrlProject('git@github.com:/')).toBeNull();
+  });
+});
+
+describe('parseGitUrlLocation', () => {
+  it('extracts normalized host, port, protocol, and raw path', () => {
+    expect(parseGitUrlLocation('https://GitHub.com:8443/Owner/Repo.git?tab=readme#top')).toEqual({
+      protocol: 'https',
+      host: 'github.com',
+      port: '8443',
+      path: 'Owner/Repo.git',
+    });
+    expect(parseGitUrlLocation('git@GitLab.com:Group/Sub/Project.git')).toEqual({
+      protocol: null,
+      host: 'gitlab.com',
+      port: null,
+      path: 'Group/Sub/Project.git',
+    });
+  });
+
+  it('returns null for non-URL values', () => {
+    expect(parseGitUrlLocation('owner/repo')).toBeNull();
+    expect(parseGitUrlLocation('')).toBeNull();
+  });
+});
+
+describe('detectGitUrlPlatform', () => {
+  it('maps only public hosts and leaves self-hosted hosts undefined', () => {
+    expect(detectGitUrlPlatform('git@GitHub.com:Owner/Repo.GIT')).toBe('github');
+    expect(detectGitUrlPlatform('https://www.github.com/Owner/Repo')).toBe('github');
+    expect(detectGitUrlPlatform('https://GitLab.com/Group/Project')).toBe('gitlab');
+    expect(detectGitUrlPlatform('https://bitbucket.org/workspace/repo')).toBe('bitbucket');
+    expect(detectGitUrlPlatform('https://gitlab.example.com/group/project')).toBeUndefined();
+    expect(detectGitUrlPlatform('not-a-url')).toBeUndefined();
+    expect(detectGitUrlPlatform(null)).toBeUndefined();
   });
 });
 

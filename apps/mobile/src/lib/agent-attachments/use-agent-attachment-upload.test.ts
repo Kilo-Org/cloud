@@ -2747,13 +2747,29 @@ describe('useAgentAttachmentUpload — live progress store', () => {
     expect(store.size()).toBe(0);
   });
 
-  it('bounds stored entries by the attachment limit', () => {
+  it('bounds stored entries by the attachment limit and refuses new entries instead of evicting unresolved state', () => {
     const store = createAttachmentProgressStore(AGENT_ATTACHMENT_MAX_FILES);
-    for (let index = 0; index < AGENT_ATTACHMENT_MAX_FILES + 3; index += 1) {
+    for (let index = 0; index < AGENT_ATTACHMENT_MAX_FILES; index += 1) {
       store.publish(`id-${index}`, index / 10);
     }
+    store.publish(`id-${AGENT_ATTACHMENT_MAX_FILES}`, 0.9);
     expect(store.size()).toBe(AGENT_ATTACHMENT_MAX_FILES);
-    expect(store.getSnapshot('id-0', null)).toBeNull();
-    expect(store.getSnapshot(`id-${AGENT_ATTACHMENT_MAX_FILES + 2}`, null)).toBe(0.7);
+    expect(store.getSnapshot('id-0', null)).toBe(0);
+    expect(store.getSnapshot(`id-${AGENT_ATTACHMENT_MAX_FILES}`, null)).toBeNull();
+  });
+
+  it('keeps active progress subscribers attached at capacity', () => {
+    const store = createAttachmentProgressStore(2);
+    const updates: (number | null)[] = [];
+    store.subscribe('active', () => {
+      updates.push(store.getSnapshot('active', null));
+    });
+    store.publish('other', 0.2);
+    store.publish('overflow', 0.3);
+    store.publish('active', 0.5);
+    expect(store.size()).toBe(2);
+    expect(store.getSnapshot('other', null)).toBe(0.2);
+    expect(store.getSnapshot('overflow', null)).toBeNull();
+    expect(updates).toEqual([0.5]);
   });
 });

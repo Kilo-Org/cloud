@@ -1,7 +1,7 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import { AGENT_ATTACHMENT_MAX_FILES } from '@/lib/agent-attachments/constants';
 
-export type AttachmentProgressListener = () => void;
+type AttachmentProgressListener = () => void;
 
 type ProgressEntry = {
   progress: number | null;
@@ -34,17 +34,24 @@ export function createAttachmentProgressStore(
   const limit = Math.max(1, Math.floor(maxEntries));
   const entries = new Map<string, ProgressEntry>();
 
-  function ensureEntry(id: string): ProgressEntry {
+  function ensureEntry(id: string): ProgressEntry | null {
     const existing = entries.get(id);
     if (existing) {
       return existing;
     }
-    while (entries.size >= limit) {
-      const oldest = entries.keys().next().value;
-      if (oldest === undefined) {
-        break;
+    if (entries.size >= limit) {
+      // Never evict an entry with listeners or unresolved progress: that would
+      // silently detach a mounted chip. Retire stale empty entries first, and
+      // otherwise refuse the new entry; lifecycle retirement frees slots.
+      for (const [entryId, entry] of entries) {
+        if (entry.listeners.size === 0 && !entry.hasProgress) {
+          entries.delete(entryId);
+          break;
+        }
       }
-      entries.delete(oldest);
+      if (entries.size >= limit) {
+        return null;
+      }
     }
     const entry: ProgressEntry = {
       progress: null,
@@ -58,6 +65,9 @@ export function createAttachmentProgressStore(
   return {
     subscribe(id, listener) {
       const entry = ensureEntry(id);
+      if (!entry) {
+        return () => undefined;
+      }
       entry.listeners.add(listener);
       return () => {
         const current = entries.get(id);
@@ -76,7 +86,7 @@ export function createAttachmentProgressStore(
     },
     publish(id, progress) {
       const entry = ensureEntry(id);
-      if (entry.hasProgress && entry.progress === progress) {
+      if (!entry || (entry.hasProgress && entry.progress === progress)) {
         return;
       }
       entry.progress = progress;

@@ -459,14 +459,19 @@ function triggerEditability(
   actorRole: OrganizationRole | undefined,
   executionUserId: string | null,
   userId: string
-): { canEdit: boolean; canEditReason: WebhookTriggerEditRestriction | null } {
+): {
+  canEdit: boolean;
+  canEditReason: WebhookTriggerEditRestriction | null;
+  canRun: boolean;
+} {
   const canEdit =
     actorRole !== undefined &&
     TRIGGER_WRITE_ROLES.includes(actorRole) &&
     (!executionUserId || executionUserId === userId);
   // A creator-run trigger names its creator only when that is someone else.
   const creatorRunLock = executionUserId !== null && executionUserId !== userId;
-  return { canEdit, canEditReason: canEdit ? null : creatorRunLock ? 'creator_run' : 'role' };
+  const canEditReason = canEdit ? null : creatorRunLock ? 'creator_run' : 'role';
+  return { canEdit, canEditReason, canRun: canEdit };
 }
 
 /**
@@ -978,21 +983,23 @@ export const webhookTriggersRouter = createTRPCRouter({
       type ProjectedTriggerListRow = (typeof rows)[number] & {
         canEdit: boolean | null;
         canEditReason: WebhookTriggerEditRestriction | null;
+        canRun: boolean | null;
       };
       const projectRow = (
         row: (typeof rows)[number],
         canEdit: boolean | null,
-        canEditReason: WebhookTriggerEditRestriction | null
-      ): ProjectedTriggerListRow => ({ ...row, canEdit, canEditReason });
+        canEditReason: WebhookTriggerEditRestriction | null,
+        canRun: boolean | null
+      ): ProjectedTriggerListRow => ({ ...row, canEdit, canEditReason, canRun });
 
       const organizationId = input.organizationId;
       const readsEditability = organizationId !== undefined && input.withEditability === true;
 
       if (organizationId === undefined) {
-        return rows.map(row => projectRow(row, true, null));
+        return rows.map(row => projectRow(row, true, null, true));
       }
       if (!readsEditability) {
-        return rows.map(row => projectRow(row, null, null));
+        return rows.map(row => projectRow(row, null, null, null));
       }
 
       // KiloClaw Chat triggers cannot carry a creator execution identity, so
@@ -1009,7 +1016,7 @@ export const webhookTriggersRouter = createTRPCRouter({
         const executionUserId =
           row.targetType === 'kiloclaw_chat' ? null : (executionUserIds.get(row.triggerId) ?? null);
         const editability = triggerEditability(actorRole, executionUserId, userId);
-        return projectRow(row, editability.canEdit, editability.canEditReason);
+        return projectRow(row, editability.canEdit, editability.canEditReason, editability.canRun);
       });
     }),
 
@@ -1102,14 +1109,13 @@ export const webhookTriggersRouter = createTRPCRouter({
 
       const executionUserId = workerResult.config.executionUserId ?? null;
       // A trigger of the viewer's own is always theirs to change.
-      const { canEdit, canEditReason } = input.organizationId
+      const { canEdit, canEditReason, canRun } = input.organizationId
         ? triggerEditability(actorRole, executionUserId, userId)
-        : { canEdit: true, canEditReason: null };
-      const canRun = !input.organizationId
-        ? !executionUserId || executionUserId === userId
-        : actorRole !== undefined &&
-          TRIGGER_WRITE_ROLES.includes(actorRole) &&
-          (!executionUserId || executionUserId === userId);
+        : {
+            canEdit: true,
+            canEditReason: null,
+            canRun: !executionUserId || executionUserId === userId,
+          };
 
       const result: typeof workerResult.config & {
         inboundUrl: string;

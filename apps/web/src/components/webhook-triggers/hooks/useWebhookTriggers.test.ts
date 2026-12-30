@@ -3,7 +3,10 @@ import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createRoot, type Root } from 'react-dom/client';
-import type { useInvokeWebhookTrigger as UseInvokeWebhookTrigger } from './useWebhookTriggers';
+import type {
+  useInvokeWebhookTrigger as UseInvokeWebhookTrigger,
+  useWebhookTriggers as UseWebhookTriggers,
+} from './useWebhookTriggers';
 
 const mutationFn = jest.fn();
 const mutationOptions = jest.fn((options: Record<string, unknown>) => ({ ...options, mutationFn }));
@@ -13,10 +16,17 @@ const summaryQueryKey = jest.fn((input: unknown) => [
   'listRequestSummaries',
   input,
 ]);
+const listQueryOptions = jest.fn((input: Record<string, unknown>) => ({
+  queryKey: ['webhookTriggers', 'list', input],
+  queryFn: async () => [],
+}));
+const listQueryKey = jest.fn((input: unknown) => ['webhookTriggers', 'list', input]);
 
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     webhookTriggers: {
+      list: { queryOptions: listQueryOptions, queryKey: listQueryKey },
+      delete: { mutationOptions },
       invoke: { mutationOptions },
       listRequests: { queryKey },
       listRequestSummaries: { queryKey: summaryQueryKey },
@@ -66,9 +76,10 @@ function installDom() {
 }
 
 let useInvokeWebhookTrigger!: typeof UseInvokeWebhookTrigger;
+let useWebhookTriggers!: typeof UseWebhookTriggers;
 
 beforeAll(async () => {
-  ({ useInvokeWebhookTrigger } = await import('./useWebhookTriggers'));
+  ({ useInvokeWebhookTrigger, useWebhookTriggers } = await import('./useWebhookTriggers'));
 });
 
 describe('useInvokeWebhookTrigger', () => {
@@ -84,6 +95,31 @@ describe('useInvokeWebhookTrigger', () => {
     mutationOptions.mockClear();
     queryKey.mockClear();
     summaryQueryKey.mockClear();
+    listQueryOptions.mockClear();
+    listQueryKey.mockClear();
+  });
+
+  it('requests editability so the list receives server-derived canRun values', () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const dom = installDom();
+    cleanup = dom.cleanup;
+    root = createRoot(dom.container);
+
+    function Harness() {
+      useWebhookTriggers('00000000-0000-4000-8000-000000000001');
+      return null;
+    }
+
+    act(() =>
+      root?.render(
+        createElement(QueryClientProvider, { client: queryClient }, createElement(Harness))
+      )
+    );
+
+    expect(listQueryOptions).toHaveBeenCalledWith({
+      organizationId: '00000000-0000-4000-8000-000000000001',
+      withEditability: true,
+    });
   });
 
   it('suppresses immediate repeats and resets after an error while invalidating every request-list limit', async () => {

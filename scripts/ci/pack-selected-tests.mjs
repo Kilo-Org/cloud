@@ -19,10 +19,11 @@ export const PACKED_CONCURRENCY = 2;
 export const VENDOR_CONCURRENCY = 1;
 // Lane budget in seconds. At 70s a packed job ran 68-70s of tests plus
 // ~20s of setup and wait, so a typical PR paid ~90s for its slowest bin.
-// At 18s the planner opens more bins (up to MAX_BINS) and each lane aims
-// at ~18s of measured work; a single member heavier than the target
-// still runs, but alone in its lane (see packMatrix).
-export const TARGET_LANE_SECONDS = 18;
+// At 30s non-workerd workspaces pack into fewer bins (saving runner slots on
+// full/broad runs while staying under 45s wall time); the workerd suites and
+// any member heavier than the target still run solo in their lane (see
+// packMatrix).
+export const TARGET_LANE_SECONDS = 30;
 export const MIN_PACKED_ROWS = 10;
 export const UNKNOWN_WEIGHT_SECONDS = 45;
 export const PACKED_TIMEOUT_MINUTES = 30;
@@ -34,7 +35,7 @@ export const SPECIAL_SUITES = {
   'cloudflare-uts': [...range('shard-', 12), 'repo-script'],
   'auto-routing-benchmark': [...range('vitest-', 4), 'deploy', 'python'],
   'kilo-chat': range('shard-', 3),
-  'kilo-extension': range('shard-', 8),
+  'kilo-extension': range('shard-', 2),
   'cloudflare-session-sync': ['shard-1', 'shard-2', 'scripts'],
 };
 function range(prefix, count) {
@@ -331,9 +332,10 @@ export function packMatrix(
   const perWorkspace = new Map();
   for (const m of rest) perWorkspace.set(m.name, (perWorkspace.get(m.name) ?? 0) + weightFor(m));
   const largestWorkspace = Math.max(0, ...perWorkspace.values());
-  // A member heavier than the lane target gets a lane of its own (below),
-  // so the bin count must also offer at least one lane per heavy member.
-  const heavyCount = rest.filter(m => weightFor(m) > TARGET_LANE_SECONDS).length;
+  // A member heavier than half the lane target cannot pair with another such
+  // member inside TARGET_LANE_SECONDS, so allocate at least one lane per
+  // >half-target member (which strictly includes every >target heavy member).
+  const overHalfCount = rest.filter(m => weightFor(m) > TARGET_LANE_SECONDS / 2).length;
   const restBinCount =
     rest.length === 0
       ? 0
@@ -343,7 +345,7 @@ export function packMatrix(
             Math.ceil(total / (2 * TARGET_LANE_SECONDS)),
             Math.ceil(largestWorkspace / TARGET_LANE_SECONDS),
             Math.ceil(rest.length / MAX_MEMBERS_PER_BIN),
-            Math.ceil(heavyCount / 2),
+            Math.ceil(overHalfCount / 2),
             1
           )
         );
@@ -387,6 +389,11 @@ export function packMatrix(
     // member itself. The other lane of the bin stays free for work that
     // fits beside it. Light members never join a heavy lane.
     let choice = lanes.find(({ bi, lane }) => {
+      if (!hardInvariants({ bi, lane })) return false;
+      if (heavy) return bins[bi].laneCounts[lane] === 0;
+      return !bins[bi].laneHeavy[lane] && bins[bi].loads[lane] + weight <= TARGET_LANE_SECONDS;
+    });
+    choice ??= lanes.find(({ bi, lane }) => {
       if (!hardInvariants({ bi, lane })) return false;
       if (heavy) return bins[bi].laneCounts[lane] === 0;
       return !bins[bi].laneHeavy[lane];

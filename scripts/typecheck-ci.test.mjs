@@ -6806,11 +6806,11 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   assert.equal(extensionShards.env.SUITE, '${{ matrix.workspace.suite }}');
   assert.match(
     extensionShards.run,
-    /SHARD="\$\{SUITE#shard-\}"\s+pnpm --filter kilo-extension exec vitest run --shard="\$SHARD\/8"/
+    /SHARD="\$\{SUITE#shard-\}"\s+pnpm --filter kilo-extension exec vitest run --shard="\$SHARD\/2"/
   );
   assert.match(
     ciJobs.changes.steps.find(step => step.id === 'workspaces').run,
-    /elif \$n == "kilo-extension" then\s+\(\. \+ \{suite:"shard-1", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-2", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-3", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-4", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-5", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-6", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-7", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-8", runner:\$med\}\)/
+    /elif \$n == "kilo-extension" then\s+\(\. \+ \{suite:"shard-1", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-2", runner:\$med\}\)/
   );
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   assert.match(
@@ -7333,7 +7333,7 @@ test('matrix limits apply in the full mode only', () => {
   assert.deepEqual(matrices.sort(), [...Object.keys(limits), 'ci-wiring'].sort());
   assert.deepEqual(ciJobs['ci-wiring'].strategy, {
     'fail-fast': false,
-    matrix: { shard: [1, 2, 3, 4, 5, 6, 7, 8] },
+    matrix: { shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] },
   });
   for (const [name, limit] of Object.entries(limits)) {
     const value = ciJobs[name].strategy['max-parallel'];

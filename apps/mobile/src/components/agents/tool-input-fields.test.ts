@@ -129,19 +129,22 @@ describe('toolInputFields', () => {
     });
   });
 
-  it('excludes NaN numeric fields while preserving valid siblings', () => {
-    const fields = toolInputFields(
-      makePart({
-        filePath: '/a.txt',
-        offset: Number.NaN,
-        limit: 5,
-      })
-    );
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    'excludes non-finite numeric fields (%p) while preserving valid siblings',
+    nonFinite => {
+      const fields = toolInputFields(
+        makePart({
+          filePath: '/a.txt',
+          offset: nonFinite,
+          limit: 5,
+        })
+      );
 
-    expect(fields.offset).toBeUndefined();
-    expect(fields.limit).toBe(5);
-    expect(fields.filePath).toBe('/a.txt');
-  });
+      expect(fields.offset).toBeUndefined();
+      expect(fields.limit).toBe(5);
+      expect(fields.filePath).toBe('/a.txt');
+    }
+  );
 
   it.each([null, 'not-an-object', 42, true, ['/a.txt']])(
     'returns all fields as undefined for non-object input %p',

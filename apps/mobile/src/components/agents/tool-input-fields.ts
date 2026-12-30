@@ -36,7 +36,7 @@ function stringField(value: unknown): string | undefined {
 
 function numberField(value: unknown): number | undefined {
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- each decoded JSON field is independently validated as a finite number
-  return typeof value === 'number' && !Number.isNaN(value) ? value : undefined;
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
 /**

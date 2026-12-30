@@ -29,16 +29,26 @@ function sanitizedErrorName(error: unknown): string {
 /** One structured line per unexpected binding exception: bounded operation and error metadata only. */
 function reportBindingError(operation: BindingOperation, error: unknown): void {
   const errorCode = getPostgresErrorCode(error);
+  const errorName = sanitizedErrorName(error);
   console.error(
     JSON.stringify({
       event: 'uts.binding.error',
       route: ROUTE,
       operation,
-      errorName: sanitizedErrorName(error),
+      errorName,
       ...(errorCode === null ? {} : { errorCode }),
     })
   );
-  captureException(error, { tags: { route: ROUTE, operation } });
+  const reportedError = new Error('UTS browser binding request failed');
+  reportedError.name = errorName;
+  captureException(reportedError, {
+    tags: {
+      route: ROUTE,
+      operation,
+      errorName,
+      ...(errorCode === null ? {} : { errorCode }),
+    },
+  });
 }
 
 export async function POST(request: Request): Promise<Response> {

@@ -256,10 +256,10 @@ LIMIT 1`,
  * scopes still read it, and the column the scope does not pin becomes a cursor column and
  * an exported field.
  *
- * `enrichment_data`, `audiences`, `orb_customer`, `impact_advocate_participants` and
- * `user_feedback` are absent from that table because they have neither reading: none
- * carries an organization column, so all are user-only and an organization export never
- * asks for them. See `USER_ONLY_SOURCES`.
+ * `enrichment_data`, `audiences`, `orb_customer`, `impact_advocate_participants`,
+ * `impact_advocate_reward_redemptions` and `user_feedback` are absent from that table
+ * because they have neither reading: none carries an organization column, so all are
+ * user-only and an organization export never asks for them. See `USER_ONLY_SOURCES`.
  *
  * `code_indexing_search` and `source_embeddings` are the entries whose 0 is a schema
  * guarantee rather than a count: both owner columns are `notNull()` on each table, so no
@@ -1233,6 +1233,43 @@ const impactAdvocateParticipantQuery = singleKeyPageQuery({
 });
 
 /**
+ * Every exported field of an Impact Advocate reward redemption, paired with the reader
+ * for its column. The owner column (`kilo_user_id` in the warehouse, `beneficiary_user_id`
+ * in prod), dedupe and retry bookkeeping are deliberately omitted: the subject already
+ * implies the owner, and the rest is operational state rather than the person's stored
+ * data. `request_payload` carries the beneficiary's lookup identifiers, including their
+ * email address, and the response payloads carry the API replies for that lookup.
+ */
+const IMPACT_ADVOCATE_REWARD_REDEMPTION_FIELDS: Record<string, (value: unknown) => string | null> =
+  {
+    reward_id: warehouseText,
+    state: warehouseText,
+    impact_reward_id: warehouseText,
+    request_payload: jsonValue,
+    lookup_response_payload: jsonValue,
+    redeem_response_payload: jsonValue,
+    redeemed_at: warehouseText,
+  };
+
+/** Cursor first, then the declared fields. */
+const IMPACT_ADVOCATE_REWARD_REDEMPTION_COLUMNS = [
+  'id',
+  ...Object.keys(IMPACT_ADVOCATE_REWARD_REDEMPTION_FIELDS),
+];
+
+/**
+ * The queued/attempted reward redemption for the advocate program, including the stored
+ * request and response payloads. User-only: the table carries no organization column, so
+ * an organization export never asks for it. See `USER_ONLY_SOURCES`. Keyset-paginated by
+ * `id` like every other single-key source.
+ */
+const impactAdvocateRewardRedemptionQuery = singleKeyPageQuery({
+  table: 'impact_advocate_reward_redemptions',
+  columns: IMPACT_ADVOCATE_REWARD_REDEMPTION_COLUMNS,
+  scope: 'user',
+});
+
+/**
  * The marketing view's copy of a person's email. Two columns in the table, one of which is
  * the scope, so `email` is all this returns.
  *
@@ -1960,6 +1997,10 @@ type ImpactAdvocateParticipantRow = {
   id: string;
   fields: { field: string; value: string | null }[];
 };
+type ImpactAdvocateRewardRedemptionRow = {
+  id: string;
+  fields: { field: string; value: string | null }[];
+};
 type ContributorChampionRow = {
   id: string;
   fields: { field: string; value: string | number | boolean | null }[];
@@ -2269,6 +2310,10 @@ export const SOURCE_MANIFEST = {
     warehouseTable: 'impact_advocate_participants',
     queries: [['impactAdvocateParticipantUserQuery', impactAdvocateParticipantQuery]],
   },
+  impact_advocate_reward_redemptions: {
+    warehouseTable: 'impact_advocate_reward_redemptions',
+    queries: [['impactAdvocateRewardRedemptionUserQuery', impactAdvocateRewardRedemptionQuery]],
+  },
   orb_customer: {
     warehouseTable: 'orb_customer',
     queries: [['orbCustomerUserQuery', orbCustomerQuery]],
@@ -2360,6 +2405,8 @@ const { warehouseProfileQuery: profileQueryDefinition, ...warehouseSourceDefinit
  * a Kilo organization and reaches a person only through a derived user id.
  * `impact_advocate_participants` likewise scopes only to a Kilo user, carrying the
  * referral and contact details that person supplied to the advocate program.
+ * `impact_advocate_reward_redemptions` is the same shape: the redemption records for a
+ * person's rewards, including the lookup payload holding their email address.
  * `user_feedback` likewise scopes only to a Kilo user: the feedback they submitted, with
  * no organization column. `app_reported_messages` is the same shape: reported chat
  * messages owned only by the submitting Kilo user.
@@ -3174,6 +3221,43 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
           records: rows.flatMap(row =>
             row.fields.map(({ field, value }) => ({
               source: 'impact_advocate_participants',
+              id: row.id,
+              field,
+              value,
+            }))
+          ),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+        };
+      },
+    },
+    {
+      ...sourceAdapterIdentity('impact_advocate_reward_redemptions'),
+      async readPage(input): Promise<SourcePage> {
+        // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
+        // export reaches a read. A throw rather than an empty page, as with the other
+        // user-only sources: this table has no organization scope to answer with.
+        if (input.subject.type !== 'user') {
+          throw new Error('impact_advocate_reward_redemptions has no organization scope');
+        }
+        const [after] = keyCursorValues(input.cursor, 1);
+        const rows: ImpactAdvocateRewardRedemptionRow[] = await warehouseQuery(
+          impactAdvocateRewardRedemptionQuery.query,
+          [subjectScopeValue(input.subject), after, input.limit]
+        ).then(result =>
+          result.map(row => ({
+            id: requiredString(row.id, 'id'),
+            fields: Object.entries(IMPACT_ADVOCATE_REWARD_REDEMPTION_FIELDS).map(
+              ([field, read]) => ({
+                field,
+                value: read(row[field]),
+              })
+            ),
+          }))
+        );
+        return {
+          records: rows.flatMap(row =>
+            row.fields.map(({ field, value }) => ({
+              source: 'impact_advocate_reward_redemptions',
               id: row.id,
               field,
               value,

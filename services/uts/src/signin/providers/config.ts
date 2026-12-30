@@ -453,12 +453,6 @@ export function readOpenAiBackchannelConfig(
   };
 }
 
-/**
- * Reads the sign-in configuration. It never throws: a value that does not parse makes only its
- * method misconfigured, so a bad sign-in setting cannot fail the token or metadata routes.
- * `SIGNIN_DEV_ENDPOINTS` counts only in development; set anywhere else, or not valid, it makes
- * every provider, SSO and the mail sender misconfigured.
- */
 const GoogleNativeClientIdSchema = z
   .string()
   .regex(/^[0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/);
@@ -479,6 +473,12 @@ function parseGoogleNativeClientIds(
   return { status: 'ok', clientIds: [...unique] };
 }
 
+/**
+ * Reads the sign-in configuration. It never throws: a value that does not parse makes only its
+ * method misconfigured, so a bad sign-in setting cannot fail the token or metadata routes.
+ * `SIGNIN_DEV_ENDPOINTS` counts only in development; set anywhere else, or not valid, it makes
+ * every provider, SSO and the mail sender misconfigured.
+ */
 export function readSignInConfig(input: SignInInput, config: UtsConfig): SignInConfig {
   const dev = devEndpoints(input.vars, config);
   const overrides = dev.status === 'set' ? dev.endpoints : null;

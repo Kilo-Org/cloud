@@ -323,6 +323,19 @@ export type GitHubUserAuthorizationDependencies = {
   repoPushPermissionCache?: GitHubRepoPushPermissionCache;
 };
 
+async function lockGitHubIdentityAndGrant(
+  tx: Parameters<typeof lockGitHubIdentity>[0],
+  kiloUserId: string,
+  expected: GitHubIdentityPrecondition
+): Promise<AuthorizationRow | undefined> {
+  let authorization = await lockGitHubIdentity(tx, kiloUserId, expected);
+  if (!authorization) return undefined;
+  await lockGitHubGrant(tx, authorization.github_user_id);
+  authorization = await lockGitHubIdentity(tx, kiloUserId, expected);
+  if (!authorization) throw new GitHubIdentityConflictError();
+  return authorization;
+}
+
 export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle {
   constructor(
     env: GitHubUserAuthorizationEnv,
@@ -984,11 +997,8 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
     expected: GitHubIdentityPrecondition
   ): Promise<void> {
     await db.transaction(async tx => {
-      let authorization = await lockGitHubIdentity(tx, kiloUserId, expected);
+      const authorization = await lockGitHubIdentityAndGrant(tx, kiloUserId, expected);
       if (!authorization) return;
-      await lockGitHubGrant(tx, authorization.github_user_id);
-      authorization = await lockGitHubIdentity(tx, kiloUserId, expected);
-      if (!authorization) throw new GitHubIdentityConflictError();
       await this.deleteCurrentAuthorization(tx, authorization);
     });
   }
@@ -1023,11 +1033,8 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
   > {
     const attemptId = newGitHubDisconnectReservationId();
     return db.transaction(async tx => {
-      let authorization = await lockGitHubIdentity(tx, kiloUserId, expected);
+      const authorization = await lockGitHubIdentityAndGrant(tx, kiloUserId, expected);
       if (!authorization) return { status: 'deleted' } as const;
-      await lockGitHubGrant(tx, authorization.github_user_id);
-      authorization = await lockGitHubIdentity(tx, kiloUserId, expected);
-      if (!authorization) throw new GitHubIdentityConflictError();
       if (authorization.credential_source === 'provided_token' || authorization.revoked_at) {
         await this.deleteCurrentAuthorization(tx, authorization);
         return { status: 'deleted' } as const;
@@ -1061,11 +1068,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
     return db.transaction(async tx => {
       let authorization: AuthorizationRow | undefined;
       try {
-        const initial = await lockGitHubIdentity(tx, kiloUserId, expected);
-        if (initial) {
-          await lockGitHubGrant(tx, initial.github_user_id);
-          authorization = await lockGitHubIdentity(tx, kiloUserId, expected);
-        }
+        authorization = await lockGitHubIdentityAndGrant(tx, kiloUserId, expected);
       } catch (error) {
         if (!(error instanceof GitHubIdentityConflictError)) throw error;
         await releaseRefreshLease(tx, lease);
@@ -1165,11 +1168,8 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       // Short locked transaction: validate the precondition and delete local-only
       // grants, but never hold the locks across provider or KMS calls.
       const validated = await db.transaction(async tx => {
-        let authorization = await lockGitHubIdentity(tx, kiloUserId, expected);
+        const authorization = await lockGitHubIdentityAndGrant(tx, kiloUserId, expected);
         if (!authorization) return null;
-        await lockGitHubGrant(tx, authorization.github_user_id);
-        authorization = await lockGitHubIdentity(tx, kiloUserId, expected);
-        if (!authorization) throw new GitHubIdentityConflictError();
         if (authorization.credential_source === 'provided_token' || authorization.revoked_at) {
           await this.deleteCurrentAuthorization(tx, authorization);
           return null;

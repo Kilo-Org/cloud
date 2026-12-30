@@ -255,6 +255,50 @@ async function delayOrAbort(ms: number, signal: AbortSignal): Promise<boolean> {
   return cancelled;
 }
 
+type CombinedAbortSignal = {
+  signal: AbortSignal;
+  dispose?: () => void;
+};
+
+/**
+ * Combine two abort signals into one controller without `AbortSignal.any`,
+ * which Hermes lacks. Either source aborts the combined signal with its reason;
+ * dispose removes the listeners once the read that used it settles.
+ */
+function combineAbortSignals(
+  scopeSignal: AbortSignal,
+  callerSignal: AbortSignal | undefined
+): CombinedAbortSignal {
+  if (callerSignal === undefined) {
+    return { signal: scopeSignal };
+  }
+  const controller = new AbortController();
+  const forward = (source: AbortSignal) => () => {
+    if (!controller.signal.aborted) {
+      controller.abort(source.reason);
+    }
+  };
+  const onScopeAbort = forward(scopeSignal);
+  const onCallerAbort = forward(callerSignal);
+  if (scopeSignal.aborted) {
+    onScopeAbort();
+  } else {
+    scopeSignal.addEventListener('abort', onScopeAbort, { once: true });
+  }
+  if (callerSignal.aborted) {
+    onCallerAbort();
+  } else {
+    callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      scopeSignal.removeEventListener('abort', onScopeAbort);
+      callerSignal.removeEventListener('abort', onCallerAbort);
+    },
+  };
+}
+
 /**
  * The first page of a session just cloned onto a remote CLI, re-read while it
  * is empty. The CLI answers `create_session` once the clone is in its own
@@ -750,11 +794,16 @@ export function createMobileAgentSessionManager({
       options: { cursor?: string; signal?: AbortSignal }
     ) => {
       if (!options.cursor && id === awaitingClonedHistory) {
-        const firstPage = await fetchClonedSessionFirstPage(id, readScope.signal);
-        if (firstPage.kind === 'success') {
-          awaitingClonedHistory = null;
+        const { signal, dispose } = combineAbortSignals(readScope.signal, options.signal);
+        try {
+          const firstPage = await fetchClonedSessionFirstPage(id, signal);
+          if (firstPage.kind === 'success') {
+            awaitingClonedHistory = null;
+          }
+          return firstPage;
+        } finally {
+          dispose?.();
         }
-        return firstPage;
       }
       const outcome = await fetchMobileSessionSnapshotPage(id, options);
       return outcome;

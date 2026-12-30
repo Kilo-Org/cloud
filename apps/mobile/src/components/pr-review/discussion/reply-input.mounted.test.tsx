@@ -76,6 +76,8 @@ vi.mock('@/lib/persist/drafts', () => ({
   saveDraft: vi.fn(),
   clearDraft: vi.fn(),
   clearDraftIfStill: vi.fn(),
+  isStringDraft: (value: unknown) => typeof value === 'string',
+  loadDrafts: vi.fn(() => Promise.resolve(new Map())),
   prReplyDraftKey: vi.fn(() => 'pr-reply:key'),
 }));
 

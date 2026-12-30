@@ -2,6 +2,7 @@
 // under the max-lines cap). Expansion state and settle bookkeeping stay in
 // the tab; this file only renders the virtualized list.
 
+import { providerPrScopedKey } from '@kilocode/app-shared/provider-review';
 import { FlashList, type FlashListRef } from '@shopify/flash-list';
 import { useQuery } from '@tanstack/react-query';
 import { type ReactNode, type RefObject, useMemo } from 'react';
@@ -13,6 +14,7 @@ import { CommentRow } from '@/components/pr-review/discussion/comment-row';
 import { DiscussionThread } from '@/components/pr-review/discussion/discussion-thread';
 import { ListFooter } from '@/components/pr-review/discussion/pr-review-discussion-list-footer';
 import { ProviderViewAction } from '@/components/pr-review/discussion/provider-view-action';
+import { ReplyDraftBatchProvider } from '@/components/pr-review/discussion/reply-draft-batch-context';
 import { Card } from '@/components/ui/card';
 import { MessageSquarePlus } from '@/components/ui/icons';
 import { commentAuthorRowTopPadding } from '@/lib/pr-review/comment-trailing-controls';
@@ -23,6 +25,7 @@ import {
   type ReviewThread,
 } from '@/lib/pr-review/discussion/review-discussion-types';
 import { expandedForThread } from '@/lib/pr-review/discussion/thread-expansion';
+import { prReplyDraftKey } from '@/lib/persist/drafts';
 import { useProviderPrQueries } from '@/lib/pr-review/provider-pr-queries';
 import { useProviderPrScope } from '@/lib/pr-review/provider-pr-ref';
 import { useStyleSideInsets } from '@/lib/screen-insets';
@@ -169,6 +172,25 @@ export function PrReviewDiscussionList({
   // body that carries no rows.
   const footerTruncatedCount = visibleEmpty ? null : truncatedConversationCount;
 
+  // Every expanded thread's reply draft is fetched in one batched read by the
+  // provider below; keys match ReplyInput's provider-scoped key exactly.
+  const replyDraftKeys = useMemo(() => {
+    const keys: string[] = [];
+    for (const item of visibleItems) {
+      if (
+        item.kind === 'thread' &&
+        expandedForThread(expansion, item.thread.threadId, item.thread.isResolved)
+      ) {
+        const firstComment = item.thread.comments[0];
+        if (firstComment) {
+          const positionKey = prReplyDraftKey(owner, repo, number, firstComment.commentId);
+          keys.push(providerPrScopedKey(ref, positionKey));
+        }
+      }
+    }
+    return keys;
+  }, [visibleItems, expansion, owner, repo, number, ref]);
+
   // Landscape: side insets keep comment/thread cards clear of the sensor
   // housing (rows keep their px-4 gutter, so the insets add to it); portrait
   // insets are zero, so the style carries explicit zeros and nothing else
@@ -202,117 +224,119 @@ export function PrReviewDiscussionList({
   }
 
   return (
-    <FlashList
-      ref={listRef}
-      data={visibleItems}
-      extraData={expansion}
-      keyExtractor={keyForItem}
-      getItemType={item => item.kind}
-      onScrollBeginDrag={onScrollBeginDrag}
-      // Stays enabled (load-more inserts rows mid-list); the tab disables it
-      // only for the exact commit of a deferred expand — see its comment.
-      maintainVisibleContentPosition={{ disabled: suppressContentPosition }}
-      renderItem={({ item, index }) => {
-        if (item.kind === 'comment') {
+    <ReplyDraftBatchProvider entityKeys={replyDraftKeys}>
+      <FlashList
+        ref={listRef}
+        data={visibleItems}
+        extraData={expansion}
+        keyExtractor={keyForItem}
+        getItemType={item => item.kind}
+        onScrollBeginDrag={onScrollBeginDrag}
+        // Stays enabled (load-more inserts rows mid-list); the tab disables it
+        // only for the exact commit of a deferred expand — see its comment.
+        maintainVisibleContentPosition={{ disabled: suppressContentPosition }}
+        renderItem={({ item, index }) => {
+          if (item.kind === 'comment') {
+            return (
+              <View className="px-4 pb-3">
+                <Card style={CARD_TOP_PADDING} className="gap-2.5">
+                  <CommentRow
+                    comment={item.comment}
+                    owner={owner}
+                    repo={repo}
+                    number={number}
+                    commentKind="conversation"
+                    readOnly
+                    // s6: reactions render only when the provider exposes them;
+                    // a provider without them shows no reaction row at all.
+                    reactionsSupported={queries.capabilities.reactions.supported}
+                    viewerLogin={viewerLogin}
+                    onEditComment={
+                      onEditComment
+                        ? () => {
+                            onEditComment(item.comment, 'conversation');
+                          }
+                        : undefined
+                    }
+                    onDeleteComment={
+                      onDeleteComment
+                        ? () => {
+                            onDeleteComment(item.comment, 'conversation');
+                          }
+                        : undefined
+                    }
+                    onToggleReaction={noopReactionToggle}
+                  />
+                </Card>
+              </View>
+            );
+          }
+          const thread = item.thread;
           return (
             <View className="px-4 pb-3">
-              <Card style={CARD_TOP_PADDING} className="gap-2.5">
-                <CommentRow
-                  comment={item.comment}
-                  owner={owner}
-                  repo={repo}
-                  number={number}
-                  commentKind="conversation"
-                  readOnly
-                  // s6: reactions render only when the provider exposes them;
-                  // a provider without them shows no reaction row at all.
-                  reactionsSupported={queries.capabilities.reactions.supported}
-                  viewerLogin={viewerLogin}
-                  onEditComment={
-                    onEditComment
-                      ? () => {
-                          onEditComment(item.comment, 'conversation');
-                        }
-                      : undefined
-                  }
-                  onDeleteComment={
-                    onDeleteComment
-                      ? () => {
-                          onDeleteComment(item.comment, 'conversation');
-                        }
-                      : undefined
-                  }
-                  onToggleReaction={noopReactionToggle}
-                />
-              </Card>
+              <DiscussionThread
+                owner={owner}
+                repo={repo}
+                number={number}
+                thread={thread}
+                viewerLogin={viewerLogin}
+                expanded={expandedForThread(expansion, thread.threadId, thread.isResolved)}
+                onToggleExpand={() => {
+                  onToggleExpand(thread, index);
+                }}
+                onReplyFocus={() => {
+                  onReplyInputFocus?.(index);
+                }}
+                onEditComment={onEditComment}
+                onDeleteComment={onDeleteComment}
+              />
             </View>
           );
+        }}
+        contentContainerStyle={contentContainerStyle}
+        keyboardShouldPersistTaps="handled"
+        automaticallyAdjustKeyboardInsets
+        onLayout={event => {
+          onViewportLayout?.(event.nativeEvent.layout.height);
+        }}
+        ListEmptyComponent={
+          // Every loaded row can be hidden (blocked/muted authors) while the
+          // tab still counts the discussion as content. Without this the list
+          // renders an empty body under the pinned Comment bar: no rows, no
+          // loading, no message (spot check e7). The copy is the discussion's
+          // existing empty copy — new copy belongs to the translation slice.
+          <EmptyState
+            placement="top"
+            inset="gutter"
+            icon={MessageSquarePlus}
+            title={t('prReview.discussion.noDiscussion')}
+            description={
+              isMergeRequest
+                ? t('prReview.terms.noDiscussionDescription')
+                : t('prReview.discussion.noDiscussionDescription')
+            }
+            // A cut conversation has more to read on the provider's page, and
+            // with no rows to count the state's action is the body's one way out.
+            action={
+              visibleEmpty && (truncatedConversationCount ?? 0) > 0 ? (
+                <ProviderViewAction prRef={ref} />
+              ) : null
+            }
+          />
         }
-        const thread = item.thread;
-        return (
-          <View className="px-4 pb-3">
-            <DiscussionThread
-              owner={owner}
-              repo={repo}
-              number={number}
-              thread={thread}
-              viewerLogin={viewerLogin}
-              expanded={expandedForThread(expansion, thread.threadId, thread.isResolved)}
-              onToggleExpand={() => {
-                onToggleExpand(thread, index);
-              }}
-              onReplyFocus={() => {
-                onReplyInputFocus?.(index);
-              }}
-              onEditComment={onEditComment}
-              onDeleteComment={onDeleteComment}
-            />
-          </View>
-        );
-      }}
-      contentContainerStyle={contentContainerStyle}
-      keyboardShouldPersistTaps="handled"
-      automaticallyAdjustKeyboardInsets
-      onLayout={event => {
-        onViewportLayout?.(event.nativeEvent.layout.height);
-      }}
-      ListEmptyComponent={
-        // Every loaded row can be hidden (blocked/muted authors) while the
-        // tab still counts the discussion as content. Without this the list
-        // renders an empty body under the pinned Comment bar: no rows, no
-        // loading, no message (spot check e7). The copy is the discussion's
-        // existing empty copy — new copy belongs to the translation slice.
-        <EmptyState
-          placement="top"
-          inset="gutter"
-          icon={MessageSquarePlus}
-          title={t('prReview.discussion.noDiscussion')}
-          description={
-            isMergeRequest
-              ? t('prReview.terms.noDiscussionDescription')
-              : t('prReview.discussion.noDiscussionDescription')
-          }
-          // A cut conversation has more to read on the provider's page, and
-          // with no rows to count the state's action is the body's one way out.
-          action={
-            visibleEmpty && (truncatedConversationCount ?? 0) > 0 ? (
-              <ProviderViewAction prRef={ref} />
-            ) : null
-          }
-        />
-      }
-      ListFooterComponent={
-        <ListFooter
-          prRef={ref}
-          hasNextPage={hasNextPage}
-          isFetchingNextPage={isFetchingNextPage}
-          laterPageError={laterPageError}
-          truncatedConversationCount={footerTruncatedCount}
-          onLoadMore={onLoadMore}
-          onRetryLoadMore={onRetryLoadMore}
-        />
-      }
-    />
+        ListFooterComponent={
+          <ListFooter
+            prRef={ref}
+            hasNextPage={hasNextPage}
+            isFetchingNextPage={isFetchingNextPage}
+            laterPageError={laterPageError}
+            truncatedConversationCount={footerTruncatedCount}
+            onLoadMore={onLoadMore}
+            onRetryLoadMore={onRetryLoadMore}
+          />
+        }
+      />
+    </ReplyDraftBatchProvider>
   );
 }
 

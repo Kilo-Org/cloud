@@ -6,6 +6,7 @@ import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import {
   clearDraft,
   draftScope,
+  invalidateDraftReadCacheEntry,
   loadDraft,
   parseSecurityDismissDraftKey,
   reportDraftFailure,
@@ -102,6 +103,7 @@ export function useSecurityDismissDraft(
       return;
     }
     void (async () => {
+      invalidateDraftReadCacheEntry(userId, entityKey);
       const restored = await loadDraft(userId, entityKey, isSecurityDismissDraft);
       if (generationRef.current !== generation) {
         return;

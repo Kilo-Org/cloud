@@ -46,6 +46,8 @@ import { reportableError } from '@/lib/telemetry/reportable-error';
 export const DRAFT_DEBOUNCE_MS = 500;
 export const DRAFT_MAX_BYTES = 64 * 1024;
 export const DRAFT_MAX_ENTRIES = 100;
+export const DRAFT_READ_CACHE_MAX_ENTRIES = DRAFT_MAX_ENTRIES;
+export const DRAFT_READ_CACHE_TTL_MS = 30_000;
 
 // Candidate pages stay bounded so one overflow pass never loads a large scope
 // into JS at once; the partial index keeps the scan to blank-text candidates.
@@ -277,8 +279,80 @@ type PendingSave = {
 
 const pendingSaves = new Map<string, PendingSave>();
 
+type DraftReadCacheEntry = {
+  raw: string | null;
+  expiresAt: number;
+  epoch: number;
+};
+
+// Bounded (max entries + TTL), auth-epoch-fenced cache of raw stored draft
+// values. Batched reply-draft reads on a PR discussion can reuse values across
+// remounts without paying a SQLCipher read per thread. Every mutation path
+// invalidates its affected keys, and keys with a pending debounced save are
+// never cached so a reader never observes a stale pending value.
+const draftReadCache = new Map<string, DraftReadCacheEntry>();
+
 function fullKey(userId: string, entityKey: string): string {
   return `${draftScope(userId)}\u0000${entityKey}`;
+}
+
+function invalidateDraftReadCacheKey(key: string): void {
+  draftReadCache.delete(key);
+}
+
+function invalidateDraftReadCacheScopeKey(scope: string, entityKey: string): void {
+  draftReadCache.delete(`${scope}\u0000${entityKey}`);
+}
+
+/** Drops one entity's cached read so an explicit refresh re-reads storage. */
+export function invalidateDraftReadCacheEntry(userId: string, entityKey: string): void {
+  draftReadCache.delete(fullKey(userId, entityKey));
+}
+
+/** Clears every cached draft read. Call on auth transitions and in tests. */
+export function invalidateDraftReadCache(): void {
+  draftReadCache.clear();
+}
+
+/** Test-only: clears the read cache so each case starts cold. */
+export function resetDraftReadCacheForTests(): void {
+  draftReadCache.clear();
+}
+
+function readCachedDraft(key: string): { hit: true; raw: string | null } | { hit: false } {
+  const entry = draftReadCache.get(key);
+  if (!entry) {
+    return { hit: false };
+  }
+  if (entry.epoch !== currentAuthEpoch() || Date.now() >= entry.expiresAt) {
+    draftReadCache.delete(key);
+    return { hit: false };
+  }
+  // Refresh the LRU position on every hit.
+  draftReadCache.delete(key);
+  draftReadCache.set(key, entry);
+  return { hit: true, raw: entry.raw };
+}
+
+function writeCachedDraft(key: string, raw: string | null): void {
+  // A key with a pending debounced save has a newer value on the way; never
+  // cache the older stored value while that save is in flight.
+  if (pendingSaves.has(key)) {
+    return;
+  }
+  draftReadCache.delete(key);
+  draftReadCache.set(key, {
+    raw,
+    expiresAt: Date.now() + DRAFT_READ_CACHE_TTL_MS,
+    epoch: currentAuthEpoch(),
+  });
+  while (draftReadCache.size > DRAFT_READ_CACHE_MAX_ENTRIES) {
+    const oldest = draftReadCache.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    draftReadCache.delete(oldest);
+  }
 }
 
 /**
@@ -312,6 +386,49 @@ export function reportDraftFailure(
 }
 
 /**
+ * Parses one stored draft value shared by the single-key and batched readers:
+ * enforces the 64 KB cap, validates the parsed JSON with the caller's guard,
+ * reports failures through the shared drafts boundary, and removes corrupt or
+ * oversize entries while their stored value still matches.
+ */
+type LoadedDraftParseInput<T> = {
+  userId: string;
+  entityKey: string;
+  raw: string;
+  isValid: DraftShapeValidator<T>;
+};
+
+async function parseLoadedDraft<T>({
+  userId,
+  entityKey,
+  raw,
+  isValid,
+}: LoadedDraftParseInput<T>): Promise<T | null> {
+  const scope = draftScope(userId);
+  try {
+    if (utf8ByteLength(raw) > DRAFT_MAX_BYTES) {
+      reportDraftFailure(
+        new Error('stored draft exceeds the 64 KB cap'),
+        'read',
+        'draft-read-size-limit'
+      );
+      await clearDraftIfStill(userId, entityKey, raw);
+      return null;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (!isValid(parsed)) {
+      reportShapeMismatch(scope, entityKey);
+      return null;
+    }
+    return parsed;
+  } catch (error) {
+    reportDraftFailure(error, 'read');
+    await clearDraftIfStill(userId, entityKey, raw);
+    return null;
+  }
+}
+
+/**
  * Loads one draft. Returns the parsed JSON value, or null when the key is
  * absent, the value is corrupt/unreadable, the value exceeds the 64 KB cap,
  * or the parsed value fails the caller's shape validator. The corrupt and
@@ -329,36 +446,101 @@ export async function loadDraft<T>(
   if (!userId) {
     return null;
   }
-  // Held outside the try so a failure after the read can drop the exact entry
-  // it could not load; a failed read leaves nothing to drop.
+  const cacheKey = fullKey(userId, entityKey);
+  const cached = readCachedDraft(cacheKey);
+  if (cached.hit) {
+    if (cached.raw === null) {
+      return null;
+    }
+    return parseLoadedDraft({ userId, entityKey, raw: cached.raw, isValid });
+  }
   let raw: string | null = null;
   try {
     raw = await encryptedKv.getItem(draftScope(userId), entityKey);
-    if (raw === null) {
-      return null;
-    }
-    if (utf8ByteLength(raw) > DRAFT_MAX_BYTES) {
-      reportDraftFailure(
-        new Error('stored draft exceeds the 64 KB cap'),
-        'read',
-        'draft-read-size-limit'
-      );
-      await clearDraftIfStill(userId, entityKey, raw);
-      return null;
-    }
-    const parsed: unknown = JSON.parse(raw);
-    if (!isValid(parsed)) {
-      reportShapeMismatch(draftScope(userId), entityKey);
-      return null;
-    }
-    return parsed;
   } catch (error) {
+    // A failed read is transient evidence, not a stored value: never cache it.
     reportDraftFailure(error, 'read');
-    if (raw !== null) {
-      await clearDraftIfStill(userId, entityKey, raw);
-    }
     return null;
   }
+  if (raw === null) {
+    writeCachedDraft(cacheKey, null);
+    return null;
+  }
+  writeCachedDraft(cacheKey, raw);
+  return parseLoadedDraft({ userId, entityKey, raw, isValid });
+}
+
+/**
+ * Loads many drafts for one account in one batched `encryptedKv.getItems()`
+ * call. Cache hits avoid storage entirely; misses are deduplicated and fetched
+ * together, then parsed through the same {@link parseLoadedDraft} path as
+ * {@link loadDraft}. Every requested key is present in the returned map, with
+ * null for an absent key, a shape mismatch, a corrupt/oversize value, or a
+ * failed read. Transient read failures return null for the affected keys and
+ * are never cached.
+ */
+export async function loadDrafts<T>(
+  userId: string,
+  entityKeys: readonly string[],
+  isValid: DraftShapeValidator<T>
+): Promise<Map<string, T | null>> {
+  const results = new Map<string, T | null>();
+  const uniqueKeys = [...new Set(entityKeys)];
+  if (!userId) {
+    for (const entityKey of uniqueKeys) {
+      results.set(entityKey, null);
+    }
+    return results;
+  }
+  const scope = draftScope(userId);
+  const misses: string[] = [];
+  const cacheHitParses: Promise<void>[] = [];
+  for (const entityKey of uniqueKeys) {
+    const cacheKey = fullKey(userId, entityKey);
+    const cached = readCachedDraft(cacheKey);
+    if (!cached.hit) {
+      misses.push(entityKey);
+    } else if (cached.raw === null) {
+      results.set(entityKey, null);
+    } else {
+      const raw = cached.raw;
+      cacheHitParses.push(
+        (async () => {
+          results.set(entityKey, await parseLoadedDraft({ userId, entityKey, raw, isValid }));
+        })()
+      );
+    }
+  }
+  await Promise.all(cacheHitParses);
+  if (misses.length === 0) {
+    return results;
+  }
+  const stored = await encryptedKv.getItems(scope, misses).catch((error: unknown) => {
+    reportDraftFailure(error, 'read');
+    return null;
+  });
+  if (stored === null) {
+    for (const entityKey of misses) {
+      results.set(entityKey, null);
+    }
+    return results;
+  }
+  const missParses: Promise<void>[] = [];
+  for (const entityKey of misses) {
+    const raw = stored.get(entityKey) ?? null;
+    writeCachedDraft(fullKey(userId, entityKey), raw);
+    if (raw === null) {
+      results.set(entityKey, null);
+    } else {
+      missParses.push(
+        (async () => {
+          results.set(entityKey, await parseLoadedDraft({ userId, entityKey, raw, isValid }));
+        })()
+      );
+    }
+  }
+  await Promise.all(missParses);
+  return results;
 }
 
 async function writeDraft({ epoch, userId, entityKey, value }: DraftWritePayload): Promise<void> {
@@ -377,6 +559,7 @@ async function writeDraft({ epoch, userId, entityKey, value }: DraftWritePayload
     // A write replaces whatever could not be read, so the next mismatch on
     // this key is a new value rather than a repeat.
     forgetShapeMismatch(draftScope(userId), entityKey);
+    invalidateDraftReadCacheKey(key);
     await evictOldestBeyondCap(draftScope(userId));
   });
 }
@@ -478,6 +661,7 @@ async function evictOldestBeyondCap(scope: string): Promise<void> {
   await encryptedKv.removeItems(scope, evictedKeys);
   for (const key of evictedKeys) {
     forgetShapeMismatch(scope, key);
+    invalidateDraftReadCacheScopeKey(scope, key);
   }
 }
 
@@ -527,6 +711,8 @@ export function saveDraft(userId: string, entityKey: string, value: unknown): vo
     return;
   }
   const key = fullKey(userId, entityKey);
+  // The debounced value supersedes any cached read of the stored value.
+  invalidateDraftReadCacheKey(key);
   const previous = pendingSaves.get(key);
   if (previous) {
     clearTimeout(previous.timer);
@@ -597,6 +783,8 @@ export async function clearDraft(userId: string, entityKey: string): Promise<boo
     clearTimeout(pending.timer);
     pendingSaves.delete(key);
   }
+  // Explicit clear supersedes any cached read even if the remove fails.
+  invalidateDraftReadCacheKey(key);
   try {
     await chainSave(key, async () => {
       await encryptedKv.removeItem(draftScope(userId), entityKey);
@@ -631,6 +819,9 @@ export async function clearDraftIfStill(
     return;
   }
   const key = fullKey(userId, entityKey);
+  // The conditional clear is a mutation path for this key: drop any cached
+  // read before comparing so a stale cached value cannot mask the settled one.
+  invalidateDraftReadCacheKey(key);
   try {
     await chainSave(key, async () => {
       const current = await encryptedKv.getItem(draftScope(userId), entityKey);
@@ -651,4 +842,5 @@ export function resetDraftTimersForTests(): void {
     clearTimeout(pending.timer);
   }
   pendingSaves.clear();
+  draftReadCache.clear();
 }

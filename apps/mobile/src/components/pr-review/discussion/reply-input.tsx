@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the batched draft loader and standalone fenced fallback share one input body. */
 // Reply input for a single review thread. The input is uncontrolled
 // (iOS ref pattern) per the repo's iOS rule. Submit calls the
 // (non-optimistic) reply mutation and re-fetches the list on settle.
@@ -11,6 +12,7 @@ import { CURRENT_UGC_TERMS_VERSION, UGC_AGE_POSTURE } from '@kilocode/app-shared
 import { providerPrScopedKey } from '@kilocode/app-shared/provider-review';
 
 import { ComposerInlineError } from '@/components/pr-review/composer-inline-error';
+import { useReplyDraftBatchEntry } from '@/components/pr-review/discussion/reply-draft-batch-context';
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
@@ -237,14 +239,18 @@ export function ReplyInput({
   // Provider arms fold the collision-free ref identity into the key (identity
   // rule 17); the GitHub bytes stay exactly as stored before this slice.
   const replyDraftKey = providerPrScopedKey(provider?.ref, positionReplyDraftKey);
-  const draft = useFencedDraftLoad({ userId, isIdentityLoading, entityKey: replyDraftKey });
+  // Batch-loaded inside the discussion list; standalone mounts keep the fenced loader.
+  const batchEntry = useReplyDraftBatchEntry(replyDraftKey);
+  const fencedDraft = useFencedDraftLoad({
+    userId: batchEntry ? undefined : userId,
+    isIdentityLoading: batchEntry ? true : isIdentityLoading,
+    entityKey: replyDraftKey,
+  });
+  const draft = batchEntry ?? fencedDraft;
   useDraftFlushOnBackground(userId, replyDraftKey, true);
 
-  // Seed the field once per identity/thread, during render, before the input
-  // mounts. The settled gate already unmounts the field on an identity/entity
-  // change, so re-seeding here (and resetting to empty when there is no draft)
-  // keeps a reused instance from showing or saving the previous account's or
-  // thread's text under the new key.
+  // Seed once per identity/thread before mount; the settled gate unmounts the
+  // field on change, so resetting to empty avoids reusing stale text.
   const replySeedKey = `${userId ?? 'anonymous'}\u0000${replyDraftKey}`;
   const seededKeyRef = useRef<string | null>(null);
   if (draft.settled && seededKeyRef.current !== replySeedKey) {

@@ -73,6 +73,8 @@ vi.mock('@/components/pr-review/pr-review-reconnect-notice', () => ({
 vi.mock('@/lib/persist/drafts', () => ({
   saveDraft: vi.fn(),
   clearDraft: vi.fn(),
+  isStringDraft: (value: unknown) => typeof value === 'string',
+  loadDrafts: vi.fn(() => Promise.resolve(new Map())),
   prReplyDraftKey: vi.fn(() => 'pr-reply:key'),
   prMergeDraftKey: vi.fn(),
   prCommentDraftKey: vi.fn(),

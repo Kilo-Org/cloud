@@ -55,6 +55,17 @@ vi.mock('@/lib/trpc', () => ({
     githubPrReview: { getPullRequest: { queryOptions: () => ({}) } },
   }),
 }));
+vi.mock('@/lib/hooks/use-current-user-id', () => ({
+  useCurrentUserId: () => ({ userId: 'u1', isLoading: false }),
+}));
+// The batch provider reads drafts; mock the persist chain so this node suite
+// never loads the native encrypted-kv module.
+vi.mock('@/lib/persist/drafts', () => ({
+  isStringDraft: (value: unknown) => typeof value === 'string',
+  loadDrafts: vi.fn(() => Promise.resolve(new Map())),
+  prReplyDraftKey: (...args: [string, string, number, number]) =>
+    `pr-reply:${args[0]}/${args[1]}#${args[2]}:${args[3]}`,
+}));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/empty-state', () => ({

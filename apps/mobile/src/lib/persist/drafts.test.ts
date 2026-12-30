@@ -47,6 +47,9 @@ function compareDraftRows(
 const kvMock = vi.hoisted(() => ({
   isStorageEnvironmentError: vi.fn(isMockStorageEnvironmentError),
   getItem: vi.fn(async (_scope: string, _k: string): Promise<string | null> => null),
+  getItems: vi.fn(
+    async (_scope: string, _keys: readonly string[]): Promise<Map<string, string>> => new Map()
+  ),
   setItem: vi.fn(async (_scope: string, _k: string, _v: string): Promise<void> => undefined),
   removeItem: vi.fn(async (_scope: string, _k: string): Promise<void> => undefined),
   removeItems: vi.fn(async (_scope: string, _keys: readonly string[]): Promise<void> => undefined),
@@ -74,14 +77,19 @@ vi.mock('@sentry/react-native', () => ({
 import {
   agentComposerDraftKey,
   clearDraft,
+  clearDraftIfStill,
   DRAFT_DEBOUNCE_MS,
   DRAFT_MAX_BYTES,
   DRAFT_MAX_ENTRIES,
+  DRAFT_READ_CACHE_MAX_ENTRIES,
+  DRAFT_READ_CACHE_TTL_MS,
   draftScope,
   flushAllDrafts,
   flushDraft,
+  invalidateDraftReadCache,
   isStringDraft,
   loadDraft,
+  loadDrafts,
   NEW_SESSION_DRAFT_KEY,
   newSessionRepositoryDraftKey,
   parseSecurityDismissDraftKey,
@@ -90,6 +98,7 @@ import {
   prMergeDraftKey,
   prReplyDraftKey,
   prReviewDraftKey,
+  resetDraftReadCacheForTests,
   resetDraftTimersForTests,
   resolvePrefillOverDraft,
   saveDraft,
@@ -153,11 +162,22 @@ beforeEach(() => {
   });
   kvStore.clear();
   nextUpdatedAt = 1;
+  resetDraftReadCacheForTests();
   resetDraftTimersForTests();
   forgetShapeMismatchesForTests();
   kvMock.getItem.mockImplementation(
     async (scope, k) => kvStore.get(storageKey(scope, k))?.v ?? null
   );
+  kvMock.getItems.mockImplementation(async (scope, keys) => {
+    const found = new Map<string, string>();
+    for (const key of new Set(keys)) {
+      const row = kvStore.get(storageKey(scope, key));
+      if (row) {
+        found.set(key, row.v);
+      }
+    }
+    return found;
+  });
   kvMock.setItem.mockImplementation(async (scope, k, v) => {
     kvStore.set(storageKey(scope, k), { scope, k, v, updatedAt: nextUpdatedAt });
     nextUpdatedAt += 1;
@@ -924,6 +944,180 @@ describe('write rejection boundary', () => {
     saveDraft('u1', 'k', 'second');
     await flushDraft('u1', 'k');
     expect(kvMock.setItem).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('batched draft reads and bounded read cache', () => {
+  it('loads many drafts in one getItems call with zero per-key getItem calls', async () => {
+    const keys = Array.from({ length: 25 }, (_, index) => `reply-${index}`);
+    for (let index = 0; index < keys.length; index += 1) {
+      if (index % 3 !== 0) {
+        seedStoredValue('draft:u1', keys[index] as string, JSON.stringify(`text-${index}`));
+      }
+    }
+
+    const loaded = await loadDrafts('u1', [...keys, keys[0] as string], isStringDraft);
+
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+    expect(kvMock.getItems).toHaveBeenCalledWith('draft:u1', keys);
+    expect(kvMock.getItem).not.toHaveBeenCalled();
+    expect(loaded.size).toBe(keys.length);
+    for (let index = 0; index < keys.length; index += 1) {
+      expect(loaded.get(keys[index] as string)).toBe(index % 3 === 0 ? null : `text-${index}`);
+    }
+  });
+
+  it('serves repeated batch reads from cache without touching storage', async () => {
+    seedStoredValue('draft:u1', 'a', '"alpha"');
+    seedStoredValue('draft:u1', 'b', '"beta"');
+
+    const first = await loadDrafts('u1', ['a', 'b', 'missing'], isStringDraft);
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+    const second = await loadDrafts('u1', ['a', 'b', 'missing'], isStringDraft);
+
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+    expect(kvMock.getItem).not.toHaveBeenCalled();
+    expect(second).toEqual(first);
+    expect(second.get('a')).toBe('alpha');
+    expect(second.get('b')).toBe('beta');
+    expect(second.get('missing')).toBeNull();
+  });
+
+  it('applies the shared size cap, cleanup, and shape validation to batched reads', async () => {
+    seedStoredValue('draft:u1', 'corrupt', 'not-json{{{');
+    seedStoredValue('draft:u1', 'oversize', `"${'x'.repeat(DRAFT_MAX_BYTES + 1)}"`);
+    seedStoredValue('draft:u1', 'mismatch', '42');
+    seedStoredValue('draft:u1', 'valid', '"ok"');
+
+    const loaded = await loadDrafts(
+      'u1',
+      ['corrupt', 'oversize', 'mismatch', 'valid'],
+      isStringDraft
+    );
+
+    expect(loaded.get('corrupt')).toBeNull();
+    expect(loaded.get('oversize')).toBeNull();
+    expect(loaded.get('mismatch')).toBeNull();
+    expect(loaded.get('valid')).toBe('ok');
+    expect(kvStore.has(storageKey('draft:u1', 'corrupt'))).toBe(false);
+    expect(kvStore.has(storageKey('draft:u1', 'oversize'))).toBe(false);
+    // A shape mismatch is valid JSON another build may read: it stays stored.
+    expect(kvStore.has(storageKey('draft:u1', 'mismatch'))).toBe(true);
+    // Corrupt, oversize, and shape mismatch each report once.
+    expect(Sentry.captureException).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not cache transient read failures and retries the batch', async () => {
+    seedStoredValue('draft:u1', 'a', '"alpha"');
+    kvMock.getItems.mockRejectedValueOnce(new Error('store busy'));
+
+    const failed = await loadDrafts('u1', ['a'], isStringDraft);
+    expect(failed.get('a')).toBeNull();
+
+    const retried = await loadDrafts('u1', ['a'], isStringDraft);
+    expect(retried.get('a')).toBe('alpha');
+    expect(kvMock.getItems).toHaveBeenCalledTimes(2);
+  });
+
+  it('bounds the read cache with LRU eviction', async () => {
+    const max = DRAFT_READ_CACHE_MAX_ENTRIES;
+    for (let index = 0; index <= max; index += 1) {
+      seedStoredValue('draft:u1', `k-${index}`, JSON.stringify(`v-${index}`));
+    }
+    await Promise.all(
+      Array.from({ length: max }, (_, index) => loadDraft('u1', `k-${index}`, isStringDraft))
+    );
+    expect(kvMock.getItem).toHaveBeenCalledTimes(max);
+
+    // Touch k-0 so k-1 becomes the least-recently-used entry.
+    await expect(loadDraft('u1', 'k-0', isStringDraft)).resolves.toBe('v-0');
+    expect(kvMock.getItem).toHaveBeenCalledTimes(max);
+
+    await expect(loadDraft('u1', `k-${max}`, isStringDraft)).resolves.toBe(`v-${max}`);
+    expect(kvMock.getItem).toHaveBeenCalledTimes(max + 1);
+
+    // k-0 survived, k-1 was evicted.
+    await expect(loadDraft('u1', 'k-0', isStringDraft)).resolves.toBe('v-0');
+    expect(kvMock.getItem).toHaveBeenCalledTimes(max + 1);
+    await expect(loadDraft('u1', 'k-1', isStringDraft)).resolves.toBe('v-1');
+    expect(kvMock.getItem).toHaveBeenCalledTimes(max + 2);
+  });
+
+  it('expires read-cache entries after the TTL', async () => {
+    vi.useFakeTimers();
+    seedStoredValue('draft:u1', 'a', '"alpha"');
+
+    await loadDrafts('u1', ['a'], isStringDraft);
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(DRAFT_READ_CACHE_TTL_MS - 1);
+    await loadDrafts('u1', ['a'], isStringDraft);
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(1);
+    await loadDrafts('u1', ['a'], isStringDraft);
+    expect(kvMock.getItems).toHaveBeenCalledTimes(2);
+  });
+
+  it('fences cached reads with the auth epoch and clears explicitly', async () => {
+    seedStoredValue('draft:u1', 'a', '"alpha"');
+    await loadDrafts('u1', ['a'], isStringDraft);
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+
+    bumpAuthEpoch();
+    await loadDrafts('u1', ['a'], isStringDraft);
+    expect(kvMock.getItems).toHaveBeenCalledTimes(2);
+
+    invalidateDraftReadCache();
+    await loadDrafts('u1', ['a'], isStringDraft);
+    expect(kvMock.getItems).toHaveBeenCalledTimes(3);
+  });
+
+  it('never caches a key with a pending debounced save', async () => {
+    vi.useFakeTimers();
+    seedStoredValue('draft:u1', 'a', '"old"');
+    saveDraft('u1', 'a', 'new');
+
+    await expect(loadDraft('u1', 'a', isStringDraft)).resolves.toBe('old');
+    await expect(loadDraft('u1', 'a', isStringDraft)).resolves.toBe('old');
+    // Each read missed the cache while the save was pending.
+    expect(kvMock.getItem).toHaveBeenCalledTimes(2);
+
+    await flushDraft('u1', 'a');
+    await expect(loadDraft('u1', 'a', isStringDraft)).resolves.toBe('new');
+    expect(kvMock.getItem).toHaveBeenCalledTimes(3);
+    // The settled write is cached again.
+    await expect(loadDraft('u1', 'a', isStringDraft)).resolves.toBe('new');
+    expect(kvMock.getItem).toHaveBeenCalledTimes(3);
+  });
+
+  it('invalidates cached reads on write, clear, conditional clear, and eviction', async () => {
+    seedStoredValue('draft:u1', 'write', '"old"');
+    await expect(loadDraft('u1', 'write', isStringDraft)).resolves.toBe('old');
+    saveDraft('u1', 'write', 'new');
+    await flushDraft('u1', 'write');
+    await expect(loadDraft('u1', 'write', isStringDraft)).resolves.toBe('new');
+
+    seedStoredValue('draft:u1', 'clear', '"value"');
+    await expect(loadDraft('u1', 'clear', isStringDraft)).resolves.toBe('value');
+    await clearDraft('u1', 'clear');
+    await expect(loadDraft('u1', 'clear', isStringDraft)).resolves.toBeNull();
+
+    seedStoredValue('draft:u1', 'conditional', '"value"');
+    await expect(loadDraft('u1', 'conditional', isStringDraft)).resolves.toBe('value');
+    await clearDraftIfStill('u1', 'conditional', '"value"');
+    await expect(loadDraft('u1', 'conditional', isStringDraft)).resolves.toBeNull();
+
+    // Seed one more than the cap with evictable old entries, cache the oldest,
+    // then overflow so eviction removes it and the next read cannot serve it.
+    resetDraftReadCacheForTests();
+    kvStore.clear();
+    for (let index = 0; index < DRAFT_MAX_ENTRIES + 1; index += 1) {
+      seedStoredValue('draft:u1', `old-${index}`, JSON.stringify(String(index)));
+    }
+    await expect(loadDraft('u1', 'old-0', isStringDraft)).resolves.toBe('0');
+    saveDraft('u1', 'newest', 'v');
+    await flushDraft('u1', 'newest');
+    await expect(loadDraft('u1', 'old-0', isStringDraft)).resolves.toBeNull();
   });
 });
 

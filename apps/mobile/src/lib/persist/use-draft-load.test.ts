@@ -11,6 +11,9 @@ let nextUpdatedAt = 1;
 
 const kvMock = vi.hoisted(() => ({
   getItem: vi.fn(async (_scope: string, _k: string): Promise<string | null> => null),
+  getItems: vi.fn(
+    async (_scope: string, _keys: readonly string[]): Promise<Map<string, string>> => new Map()
+  ),
   setItem: vi.fn(async (_scope: string, _k: string, _v: string): Promise<void> => undefined),
   removeItem: vi.fn(async (_scope: string, _k: string): Promise<void> => undefined),
   listEntries: vi.fn(async (_scope: string): Promise<{ k: string; updatedAt: number }[]> => []),
@@ -23,7 +26,7 @@ vi.mock('@sentry/react-native', () => ({
 }));
 
 /* eslint-disable import/first */
-import { prMergeDraftKey } from './drafts';
+import { prMergeDraftKey, resetDraftReadCacheForTests } from './drafts';
 import { isMergeDraft } from './merge-draft';
 import { useFencedDraftLoad } from './use-draft-load';
 /* eslint-enable import/first */
@@ -41,6 +44,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   kvStore.clear();
   nextUpdatedAt = 1;
+  resetDraftReadCacheForTests();
   kvMock.getItem.mockImplementation(
     async (scope, k) => kvStore.get(storageKey(scope, k))?.v ?? null
   );

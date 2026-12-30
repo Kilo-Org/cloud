@@ -123,6 +123,70 @@ describe('findBlacklistedEmailHosts', () => {
     expect(matches).toContain(user.id);
   });
 
+  it('matches strict subdomain email_domain rows for private PSL leaves and invalid fallbacks', async () => {
+    const privateSuffixLeafDomain = 'someone.github.io';
+    const invalidFallbackHost = 'sub.localhost';
+    const privateSuffixLeaf = await insertTestUser({
+      google_user_email: `user@${privateSuffixLeafDomain}`,
+      email_domain: privateSuffixLeafDomain,
+    });
+    const invalidFallback = await insertTestUser({
+      google_user_email: `user@${invalidFallbackHost}`,
+      email_domain: `${invalidFallbackHost}.invalid`,
+    });
+
+    expect(await unblockedMatches(['github.io'])).toContain(privateSuffixLeaf.id);
+    expect(await unblockedMatches(['localhost'])).toContain(invalidFallback.id);
+  });
+
+  it('matches invalid fallback rows under a resolvable blacklist parent', async () => {
+    const exactFallback = await insertTestUser({
+      google_user_email: 'user@example.com',
+      email_domain: 'example.com.invalid',
+    });
+    const fallback = await insertTestUser({
+      google_user_email: 'user@sub.example.com',
+      email_domain: 'sub.example.com.invalid',
+    });
+    const other = await insertTestUser({
+      google_user_email: 'user@example.org',
+      email_domain: 'example.org',
+    });
+
+    const matches = await unblockedMatches(['example.com']);
+
+    expect(matches).toContain(exactFallback.id);
+    expect(matches).toContain(fallback.id);
+    expect(matches).not.toContain(other.id);
+  });
+
+  it('does not widen a subdomain blacklist entry to unrelated sibling subdomains', async () => {
+    const unrelated = await insertTestUser({
+      google_user_email: 'a@evil.example.com',
+      email_domain: 'evil.example.com',
+    });
+    const matchingDescendant = await insertTestUser({
+      google_user_email: 'a@sub.mail.example.com',
+      email_domain: 'sub.mail.example.com',
+    });
+
+    const matches = await unblockedMatches(['mail.example.com']);
+
+    expect(matches).not.toContain(unrelated.id);
+    expect(matches).toContain(matchingDescendant.id);
+  });
+
+  it('is case-insensitive on stored email_domain values', async () => {
+    const user = await insertTestUser({
+      google_user_email: 'a@Example.COM',
+      email_domain: 'EXAMPLE.COM',
+    });
+
+    const matches = await unblockedMatches(['example.com']);
+
+    expect(matches).toContain(user.id);
+  });
+
   it('does not match on label-boundary mismatches', async () => {
     const user = await insertTestUser({
       google_user_email: 'a@notmailinator.com',

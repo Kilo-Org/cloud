@@ -40,7 +40,9 @@ import { MAX_LOG_EXPORT_IDS, splitIdList } from '@/lib/admin/log-export-ids';
 export const maxDuration = 1800;
 
 const BATCH_SIZE = 100;
-const BLOB_LOAD_CONCURRENCY = 2;
+const BLOB_LOAD_CONCURRENCY = 8;
+const FLUSH_ENTRY_INTERVAL = 20;
+const FLUSH_BYTE_THRESHOLD = 2 * 1024 * 1024;
 
 type Row = { id: string; created_at: string };
 
@@ -199,6 +201,18 @@ export const GET = auditedAdminRoute(
       writeRows: async (rows, append, flush) => {
         const pending = new Map<number, Promise<LoadedBlob>>();
         let nextIndex = 0;
+        let bufferedEntries = 0;
+        let bufferedBytes = 0;
+        const appendAndMaybeFlush = async (content: string, name: string) => {
+          append(content, name);
+          bufferedEntries += 1;
+          bufferedBytes += content.length;
+          if (bufferedEntries >= FLUSH_ENTRY_INTERVAL || bufferedBytes >= FLUSH_BYTE_THRESHOLD) {
+            bufferedEntries = 0;
+            bufferedBytes = 0;
+            await flush();
+          }
+        };
         const fill = () => {
           while (pending.size < BLOB_LOAD_CONCURRENCY && nextIndex < rows.length) {
             const index = nextIndex++;
@@ -215,15 +229,13 @@ export const GET = auditedAdminRoute(
           fill();
           const prefix = `${formatTimestamp(row.created_at)}_${row.id}`;
           if ('loadError' in blob) {
-            append(blob.loadError, `${prefix}_load-error.txt`);
-            await flush();
+            await appendAndMaybeFlush(blob.loadError, `${prefix}_load-error.txt`);
             continue;
           }
           for (const { kind, value } of blob.files) {
             const { content, isJson } = formatExportPayload(value);
             if (content) {
-              append(content, `${prefix}_${kind}.${isJson ? 'json' : 'txt'}`);
-              await flush();
+              await appendAndMaybeFlush(content, `${prefix}_${kind}.${isJson ? 'json' : 'txt'}`);
             }
           }
         }

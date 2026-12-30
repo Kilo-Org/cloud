@@ -19,10 +19,11 @@ export const PACKED_CONCURRENCY = 2;
 export const VENDOR_CONCURRENCY = 1;
 // Lane budget in seconds. At 70s a packed job ran 68-70s of tests plus
 // ~20s of setup and wait, so a typical PR paid ~90s for its slowest bin.
-// At 18s the planner opens more bins (up to MAX_BINS) and each lane aims
-// at ~18s of measured work; a single member heavier than the target
-// still runs, but alone in its lane (see packMatrix).
-export const TARGET_LANE_SECONDS = 18;
+// At 30s non-workerd workspaces pack into fewer bins (saving runner slots on
+// full/broad runs while staying under 45s wall time); the workerd suites and
+// any member heavier than the target still run solo in their lane (see
+// packMatrix).
+export const TARGET_LANE_SECONDS = 30;
 export const MIN_PACKED_ROWS = 10;
 export const UNKNOWN_WEIGHT_SECONDS = 45;
 export const PACKED_TIMEOUT_MINUTES = 30;
@@ -34,7 +35,7 @@ export const SPECIAL_SUITES = {
   'cloudflare-uts': [...range('shard-', 12), 'repo-script'],
   'auto-routing-benchmark': [...range('vitest-', 4), 'deploy', 'python'],
   'kilo-chat': range('shard-', 3),
-  'kilo-extension': range('shard-', 8),
+  'kilo-extension': range('shard-', 2),
   'cloudflare-session-sync': ['shard-1', 'shard-2', 'scripts'],
 };
 function range(prefix, count) {

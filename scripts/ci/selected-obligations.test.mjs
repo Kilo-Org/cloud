@@ -1769,7 +1769,7 @@ const CASES = [
         rowsByFamily(doc, 'workspace-tests')
           .filter(id => id.startsWith('workspace-tests/kilo-extension#'))
           .sort(),
-        Array.from({ length: 8 }, (_, index) => `workspace-tests/kilo-extension#shard-${index + 1}`)
+        Array.from({ length: 2 }, (_, index) => `workspace-tests/kilo-extension#shard-${index + 1}`)
       );
     },
   },
@@ -3239,7 +3239,7 @@ test('lane metadata: fast rows, isolated rows and kilo-extension execution', () 
   const mgRows = mg.obligations.filter(row => row.id.startsWith('workspace-tests/kilo-extension#'));
   assert.deepEqual(
     mgRows.map(row => row.id).sort(),
-    Array.from({ length: 8 }, (_, index) => `workspace-tests/kilo-extension#shard-${index + 1}`)
+    Array.from({ length: 2 }, (_, index) => `workspace-tests/kilo-extension#shard-${index + 1}`)
   );
   for (const row of mgRows) {
     assert.equal(row.profile.lane, 'isolated');
@@ -3247,7 +3247,7 @@ test('lane metadata: fast rows, isolated rows and kilo-extension execution', () 
   }
 });
 
-test('pull_request omits kilo-extension workspace rows while merge_group keeps all 8 shards', () => {
+test('pull_request omits kilo-extension workspace rows while merge_group keeps both shards', () => {
   for (const changedFile of ['apps/extension/src/index.ts', 'apps/web/src/main.ts']) {
     const doc = buildSelectedObligations(
       baseInput({
@@ -3275,7 +3275,7 @@ test('pull_request omits kilo-extension workspace rows while merge_group keeps a
     rowsByFamily(mergeGroup, 'workspace-tests')
       .filter(id => id.startsWith('workspace-tests/kilo-extension#'))
       .sort(),
-    Array.from({ length: 8 }, (_, index) => `workspace-tests/kilo-extension#shard-${index + 1}`)
+    Array.from({ length: 2 }, (_, index) => `workspace-tests/kilo-extension#shard-${index + 1}`)
   );
 });
 

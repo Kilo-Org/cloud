@@ -2,10 +2,13 @@ import { useCallback, useMemo } from 'react';
 import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { getQueryErrorCode, NON_RETRYABLE_QUERY_ERROR_CODES } from '@/lib/trpc/query-error';
-import type {
-  BreakdownDimension,
-  DashboardErrors,
-  DashboardOutput,
+import {
+  DEFAULT_BREAKDOWN_LIMIT,
+  DEFAULT_TABLE_LIMIT,
+  MAX_USER_LABEL_LOOKUP_IDS,
+  type BreakdownDimension,
+  type DashboardErrors,
+  type DashboardOutput,
 } from '@/routers/usage-analytics-schemas';
 import type { Dimension, Granularity, MetricKey, PeriodOption } from './types';
 import type { DateRange } from './date-range';
@@ -228,7 +231,7 @@ export function useUsageBreakdown(
         ...commonFilters(args),
         dimension: args.dimension,
         metric: args.metric,
-        limit: args.limit ?? 15,
+        limit: args.limit ?? DEFAULT_BREAKDOWN_LIMIT,
       },
       USAGE_QUERY_TRPC_OPTIONS
     ),
@@ -279,7 +282,7 @@ export function useUsageTable(
       {
         ...commonFilters(args),
         groupBy: args.groupBy,
-        limit: args.limit ?? 1000,
+        limit: args.limit ?? DEFAULT_TABLE_LIMIT,
         includeUserLabels: args.includeUserLabels ?? false,
       },
       USAGE_QUERY_TRPC_OPTIONS
@@ -289,8 +292,6 @@ export function useUsageTable(
     staleTime: USAGE_STALE_TIME_MS,
   });
 }
-
-const MAX_EXPORT_USER_LOOKUPS = 1_000;
 
 /**
  * Loads the rows of a CSV export, up to `USAGE_TABLE_EXPORT_ROWS`, and the users
@@ -318,7 +319,7 @@ export function useLoadUsageExport(
     const inlineUserIds = new Set(inlineUsers.map(user => user.id));
     const userIds = [...new Set(rows.flatMap(row => row.dimensions.user || []))]
       .filter(id => !args.isKnownUser(id) && !inlineUserIds.has(id))
-      .slice(0, MAX_EXPORT_USER_LOOKUPS);
+      .slice(0, MAX_USER_LABEL_LOOKUP_IDS);
     if (userIds.length === 0 || args.userOrganizationIds.length === 0) {
       return { rows, users: inlineUsers };
     }

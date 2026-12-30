@@ -204,6 +204,7 @@ import {
 } from '@kilocode/app-shared/cloud-agent-error';
 import { observeArtifactPathRefusal } from '@kilocode/web-shared/lib/trpc/artifact-path-refusal';
 import {
+  CLOUD_AGENT_READ_ERRORS,
   passiveSessionReadTrpcError,
   sessionItemNotFoundError,
   sessionReadNotRegisteredError,
@@ -212,15 +213,6 @@ import {
   throwIfCallerAborted,
 } from '@/lib/session-trpc-errors';
 
-/**
- * Retryable copy for a cloud-agent read that did not settle inside the mobile
- * procedure budget. Fixed text: never the worker's own message.
- */
-const SESSION_STATE_UNAVAILABLE_MESSAGE = 'Session state is temporarily unavailable. Try again.';
-const SESSION_MESSAGES_UNAVAILABLE_MESSAGE =
-  'Session messages are temporarily unavailable. Try again.';
-const WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE =
-  'Workspace artifacts are temporarily unavailable. Try again.';
 const WORKSPACE_ARTIFACT_NOT_FOUND_MESSAGE = 'Workspace artifact not found';
 const SESSION_NOT_FOUND_MESSAGE = WORKER_SESSION_NOT_FOUND_MESSAGE;
 const SESSION_ACCESS_DENIED_MESSAGE = 'Session access denied';
@@ -240,7 +232,6 @@ function organizationWorkerForbiddenError(
   return new TRPCError({ code: 'FORBIDDEN', message: SESSION_ACCESS_DENIED_MESSAGE, cause: error });
 }
 
-const BRANCH_LISTING_UNAVAILABLE_MESSAGE = 'Repository branches took too long to load. Try again.';
 const GITLAB_PROJECT_VALIDATION_UNAVAILABLE_MESSAGE =
   'GitLab is temporarily unavailable or rate limiting requests. Try again in a moment.';
 const GITLAB_PROJECT_VALIDATION_FAILED_MESSAGE =
@@ -640,7 +631,7 @@ function rethrowHostedWorkspaceError(error: unknown): never {
     if (code === 'SERVICE_UNAVAILABLE' || httpStatus === 503) {
       throw new TRPCError({
         code: 'SERVICE_UNAVAILABLE',
-        message: 'Hosted workspace data is temporarily unavailable. Try again.',
+        message: CLOUD_AGENT_READ_ERRORS.hostedWorkspaceData,
         cause: error,
       });
     }
@@ -703,7 +694,7 @@ export async function readOrganizationCloudAgentSessionMessagesPage(
   try {
     return await withControlPlaneReadBudget({
       clock: ctx,
-      message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
+      message: CLOUD_AGENT_READ_ERRORS.sessionMessages,
       read: async budget => {
         if (scopedBrowser) {
           const organizationId = input.organizationId.toLowerCase();
@@ -733,7 +724,7 @@ export async function readOrganizationCloudAgentSessionMessagesPage(
             () =>
               new TRPCError({
                 code: 'SERVICE_UNAVAILABLE',
-                message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
+                message: CLOUD_AGENT_READ_ERRORS.sessionMessages,
               }),
             signal === undefined ? budget : AbortSignal.any([signal, budget])
           );
@@ -768,7 +759,7 @@ export async function readOrganizationCloudAgentSessionMessagesPage(
         error,
         {
           notFound: SESSION_NOT_FOUND_MESSAGE,
-          unavailable: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
+          unavailable: CLOUD_AGENT_READ_ERRORS.sessionMessages,
         },
         { path: ctx.trpcPath, startedAt: readStartedAt }
       ) ??
@@ -1235,7 +1226,10 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       }
       if (scopedBrowserRead) {
         const unavailable = () =>
-          new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Message result unavailable' });
+          new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message: CLOUD_AGENT_READ_ERRORS.messageResult,
+          });
         const organizationId = input.organizationId.toLowerCase();
         const query = await createScopedOrganizationQuery(
           ctx,
@@ -1424,7 +1418,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       } catch (error) {
         throw (
           organizationWorkerForbiddenError(error, ctx.cloudAgentAuthority !== undefined) ??
-          sessionReadNotRegisteredError(error, WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE, {
+          sessionReadNotRegisteredError(error, CLOUD_AGENT_READ_ERRORS.workspaceArtifacts, {
             path: ctx.trpcPath,
             startedAt: readStartedAt,
           }) ??
@@ -1432,7 +1426,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
             error,
             {
               notFound: SESSION_NOT_FOUND_MESSAGE,
-              unavailable: WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE,
+              unavailable: CLOUD_AGENT_READ_ERRORS.workspaceArtifacts,
             },
             { path: ctx.trpcPath, startedAt: readStartedAt }
           ) ??
@@ -1468,7 +1462,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         // artifact or a retired workspace. Only the session state is retryable;
         // the others keep the Worker's own message with a 404.
         throw (
-          sessionReadNotRegisteredError(error, WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE, record, {
+          sessionReadNotRegisteredError(error, CLOUD_AGENT_READ_ERRORS.workspaceArtifacts, record, {
             workerMessage: WORKER_SESSION_NOT_FOUND_MESSAGE,
           }) ??
           sessionItemNotFoundError(error) ??
@@ -1476,7 +1470,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
             error,
             {
               notFound: WORKSPACE_ARTIFACT_NOT_FOUND_MESSAGE,
-              unavailable: WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE,
+              unavailable: CLOUD_AGENT_READ_ERRORS.workspaceArtifacts,
             },
             record
           ) ??
@@ -1791,7 +1785,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       try {
         return await withControlPlaneReadBudget({
           clock: ctx,
-          message: SESSION_STATE_UNAVAILABLE_MESSAGE,
+          message: CLOUD_AGENT_READ_ERRORS.sessionState,
           read: () =>
             client.getWakeup(input.sessionId, {
               signal,
@@ -1803,7 +1797,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       } catch (error) {
         const messages = {
           notFound: SESSION_NOT_FOUND_MESSAGE,
-          unavailable: SESSION_STATE_UNAVAILABLE_MESSAGE,
+          unavailable: CLOUD_AGENT_READ_ERRORS.sessionState,
         };
         const record = { path: ctx.trpcPath, startedAt: readStartedAt };
         throw (
@@ -2021,7 +2015,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         const sessionMessagesUnavailableError = () =>
           new TRPCError({
             code: 'SERVICE_UNAVAILABLE',
-            message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
+            message: CLOUD_AGENT_READ_ERRORS.sessionMessages,
           });
         const [ownership, scopedQuery] = await Promise.allSettled([
           assertOrganizationOwnsSession({
@@ -2087,7 +2081,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       try {
         return await withControlPlaneReadBudget({
           clock: ctx,
-          message: SESSION_STATE_UNAVAILABLE_MESSAGE,
+          message: CLOUD_AGENT_READ_ERRORS.sessionState,
           read: () =>
             client.getBackgroundActivity(input.cloudAgentSessionId, {
               signal,
@@ -2099,7 +2093,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       } catch (error) {
         const messages = {
           notFound: SESSION_NOT_FOUND_MESSAGE,
-          unavailable: SESSION_STATE_UNAVAILABLE_MESSAGE,
+          unavailable: CLOUD_AGENT_READ_ERRORS.sessionState,
         };
         throw (
           organizationWorkerForbiddenError(error, ctx.cloudAgentAuthority !== undefined) ??
@@ -2137,7 +2131,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       try {
         return await withControlPlaneReadBudget({
           clock: ctx,
-          message: SESSION_STATE_UNAVAILABLE_MESSAGE,
+          message: CLOUD_AGENT_READ_ERRORS.sessionState,
           read: () =>
             client.getAgentBoard(input.cloudAgentSessionId, {
               signal,
@@ -2149,7 +2143,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       } catch (error) {
         const messages = {
           notFound: SESSION_NOT_FOUND_MESSAGE,
-          unavailable: SESSION_STATE_UNAVAILABLE_MESSAGE,
+          unavailable: CLOUD_AGENT_READ_ERRORS.sessionState,
         };
         throw (
           organizationWorkerForbiddenError(error, ctx.cloudAgentAuthority !== undefined) ??
@@ -2218,7 +2212,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       try {
         return await withControlPlaneReadBudget({
           clock: ctx,
-          message: SESSION_STATE_UNAVAILABLE_MESSAGE,
+          message: CLOUD_AGENT_READ_ERRORS.sessionState,
           read: () => client.getSession(input.cloudAgentSessionId, input.organizationId),
         });
       } catch (error) {
@@ -2228,7 +2222,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
             error,
             {
               notFound: SESSION_NOT_FOUND_MESSAGE,
-              unavailable: SESSION_STATE_UNAVAILABLE_MESSAGE,
+              unavailable: CLOUD_AGENT_READ_ERRORS.sessionState,
             },
             { path: ctx.trpcPath, startedAt: readStartedAt }
           ) ??
@@ -2297,7 +2291,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       const client = createCloudAgentNextClient(authToken);
       return await withControlPlaneReadBudget({
         clock: ctx,
-        message: 'Sandbox status is temporarily unavailable. Try again.',
+        message: CLOUD_AGENT_READ_ERRORS.sandboxStatus,
         read: () => client.getSandboxStatus(input.cloudAgentSessionId),
       });
     }),
@@ -2497,7 +2491,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .query(async ({ ctx, input }) =>
       withControlPlaneReadBudget({
         clock: ctx,
-        message: BRANCH_LISTING_UNAVAILABLE_MESSAGE,
+        message: CLOUD_AGENT_READ_ERRORS.branchListing,
         read: () =>
           listProviderRepositoryBranches({
             platform: input.platform,

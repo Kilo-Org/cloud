@@ -5,9 +5,13 @@ import { SUBTASK_TYPE_LABELS, TASK_TYPE_LABELS } from '@kilocode/usage-contracts
 import { SAVINGS_BASELINE_ERROR_CODES } from '@/lib/usage-analytics/savings-baseline-policy';
 import {
   BreakdownOutputSchema,
+  DEFAULT_TABLE_LIMIT,
   DimensionSchema,
+  MAX_BREAKDOWN_LIMIT,
   MAX_FILTER_VALUES,
   MAX_SCOPE_ORGANIZATION_IDS,
+  MAX_TABLE_GROUP_BY,
+  MAX_TABLE_LIMIT,
   MetricSchema,
   PROVIDER_DIMENSION_DESCRIPTION,
   refineTimeseriesSpan,
@@ -105,7 +109,7 @@ export const AutoRoutingBreakdownDimensionSchema = z.enum([
 export type AutoRoutingBreakdownDimension = z.infer<typeof AutoRoutingBreakdownDimensionSchema>;
 
 /** Enough rows for every subtask label and `unknown`. */
-export const DEFAULT_AUTO_ROUTING_BREAKDOWN_LIMIT = 100;
+export const DEFAULT_AUTO_ROUTING_BREAKDOWN_LIMIT = MAX_BREAKDOWN_LIMIT;
 
 export const AutoRoutingTimeseriesInputSchema = refineTimeseriesSpan(
   AutoRoutingFiltersSchema.extend({
@@ -128,10 +132,10 @@ export const AutoRoutingBreakdownInputSchema = AutoRoutingFiltersSchema.extend({
     .max(MAX_SCOPE_ORGANIZATION_IDS)
     .default(DEFAULT_AUTO_ROUTING_BREAKDOWN_LIMIT)
     .describe(
-      'Rows to return, largest first. The default includes every subtask label and `unknown`. At most 100, except for the organization dimension.'
+      `Rows to return, largest first. The default includes every subtask label and \`unknown\`. At most ${MAX_BREAKDOWN_LIMIT}, except for the organization dimension.`
     ),
-}).refine(input => input.dimension === 'organization' || input.limit <= 100, {
-  message: 'Limit cannot exceed 100 for this breakdown dimension',
+}).refine(input => input.dimension === 'organization' || input.limit <= MAX_BREAKDOWN_LIMIT, {
+  message: `Limit cannot exceed ${MAX_BREAKDOWN_LIMIT} for this breakdown dimension`,
   path: ['limit'],
 });
 
@@ -199,11 +203,11 @@ export type AutoRoutingSummaryOutput = z.infer<typeof AutoRoutingSummaryOutputSc
 export const AutoRoutingTableInputSchema = AutoRoutingFiltersSchema.extend({
   groupBy: z
     .array(AutoRoutingDimensionSchema)
-    .max(3)
+    .max(MAX_TABLE_GROUP_BY)
     .describe(
       `Up to three task, subtask or usage dimensions. ${PROVIDER_DIMENSION_DESCRIPTION} ${TASK_LABELS_DESCRIPTION}`
     ),
-  limit: z.number().int().min(1).max(10_000).default(1000),
+  limit: z.number().int().min(1).max(MAX_TABLE_LIMIT).default(DEFAULT_TABLE_LIMIT),
 });
 
 /** How daily savings are estimated, published with the output and in the MCP summary. */

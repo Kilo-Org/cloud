@@ -1,5 +1,5 @@
-import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
 import type { CodeReviewTerminalReason } from '@kilocode/db/schema-types';
+import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
 
 export const OWNERSHIP_TYPES = ['all', 'personal', 'organization'] as const;
 export type OwnershipType = (typeof OWNERSHIP_TYPES)[number];
@@ -35,20 +35,21 @@ export function getRetryAccountingUnitLabel(
  * (see apps/web/src/lib/code-reviews/terminal-reason-from-failure.ts). Reading
  * that column is exact, so it is consulted before any message matching.
  *
- * Reasons deliberately absent: cancellation outcomes (user_cancelled,
- * pull_request_closed, superseded) are not failures; sandbox_error and
- * interrupted are generic buckets matched after the message patterns in
- * buildErrorCategoryExpr; unknown carries no structured failure cause.
+ * Reasons deliberately absent are listed in
+ * UNLABELLED_CODE_REVIEW_TERMINAL_REASONS so the partition of the canonical
+ * enum is explicit and stays exhaustive at compile time.
  */
-type ExcludedTerminalReason =
-  | 'user_cancelled'
-  | 'pull_request_closed'
-  | 'superseded'
-  | 'sandbox_error'
-  | 'interrupted'
-  | 'unknown';
+export const UNLABELLED_CODE_REVIEW_TERMINAL_REASONS = [
+  'user_cancelled',
+  'pull_request_closed',
+  'superseded',
+  'interrupted',
+  'sandbox_error',
+  'unknown',
+] as const satisfies readonly CodeReviewTerminalReason[];
 
-type CategorizedTerminalReason = Exclude<CodeReviewTerminalReason, ExcludedTerminalReason>;
+export type UnlabelledCodeReviewTerminalReason =
+  (typeof UNLABELLED_CODE_REVIEW_TERMINAL_REASONS)[number];
 
 export const CODE_REVIEW_TERMINAL_REASON_LABELS = {
   github_installation_required: 'Action Required',
@@ -102,7 +103,11 @@ export const CODE_REVIEW_TERMINAL_REASON_LABELS = {
   timeout: 'Timeout',
   upstream_error: 'Upstream Server Error',
   review_summary_not_published: 'Summary Not Published',
-} as const satisfies Record<CategorizedTerminalReason, string>;
+} as const satisfies Record<
+  | Exclude<CodeReviewTerminalReason, UnlabelledCodeReviewTerminalReason>
+  | 'repeated_repository_clone_timeout',
+  string
+>;
 
 export type TerminalReasonLabel =
   (typeof CODE_REVIEW_TERMINAL_REASON_LABELS)[keyof typeof CODE_REVIEW_TERMINAL_REASON_LABELS];

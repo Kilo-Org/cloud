@@ -1,9 +1,7 @@
 import type { SQL } from 'drizzle-orm';
 import { PgDialect, getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
-import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import * as fs from 'fs';
 import * as path from 'path';
-import * as schema from '../schema';
 
 const MIGRATIONS_DIR = path.join(__dirname, '..', 'migrations');
 
@@ -134,16 +132,4 @@ export function readMigrationJournal(): MigrationJournal {
 
 export function readSnapshot<TIndex = unknown>(idx: number): MigrationSnapshot<TIndex> {
   return JSON.parse(fs.readFileSync(snapshotPath(idx), 'utf-8')) as MigrationSnapshot<TIndex>;
-}
-
-export async function getPendingSchemaDiff(
-  journal: MigrationJournal = readMigrationJournal()
-): Promise<string[]> {
-  const latest = journal.entries.at(-1);
-  if (!latest) throw new Error('journal is empty');
-  const latestSnapshot: Parameters<typeof generateMigration>[0] & { id: string } = JSON.parse(
-    fs.readFileSync(snapshotPath(latest.idx), 'utf-8')
-  );
-  const currentSchema = generateDrizzleJson(schema, latestSnapshot.id);
-  return generateMigration(latestSnapshot, currentSchema);
 }

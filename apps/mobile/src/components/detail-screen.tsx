@@ -135,6 +135,10 @@ export function DetailScreenScrollView({
     },
     [onScroll]
   );
+  // Only the iOS native-inset focused-field reveal reads offsetRef. Leaving
+  // onScroll unset on default screens keeps every scroll frame off the JS
+  // bridge while caller handlers and the reveal keep their existing path.
+  const needsScrollHandler = onScroll != null || reservesImeNatively;
   const refreshBand = props.refreshControl ? (
     <RefreshProgress refreshControl={props.refreshControl} />
   ) : null;
@@ -143,7 +147,7 @@ export function DetailScreenScrollView({
       {...props}
       ref={scrollRef}
       onLayout={handleFrameLayout}
-      onScroll={handleScroll}
+      onScroll={needsScrollHandler ? handleScroll : undefined}
       // The wrapper reserves the IME in the frame itself; the native inset
       // would shrink the visible content a second time.
       automaticallyAdjustKeyboardInsets={false}

@@ -485,9 +485,14 @@ describe('PrReviewFileList pagination gate', () => {
   // round read "1 of 2 files loaded" after a swipe and served no page 2.
   function touchDrag(renderer: TestRenderer.ReactTestRenderer): void {
     const props = renderer.root.find(node => String(node.type) === 'FlashList').props;
+    const onTouchMove = props.onTouchMove as (() => void) | undefined;
     act(() => {
-      (props.onTouchMove as () => void)();
+      onTouchMove?.();
     });
+  }
+
+  function touchMove(renderer: TestRenderer.ReactTestRenderer): unknown {
+    return renderer.root.find(node => String(node.type) === 'FlashList').props.onTouchMove;
   }
 
   it('rests on the partial-load row when the first page fits the viewport', () => {
@@ -518,6 +523,34 @@ describe('PrReviewFileList pagination gate', () => {
     touchDrag(renderer);
     touchDrag(renderer);
     expect(listQueryState.query.fetchNextPage).toHaveBeenCalledOnce();
+  });
+
+  it('detaches onTouchMove once the gate opens and re-arms it for another PR identity', () => {
+    const renderer = mountList();
+    expect(touchMove(renderer)).toBeTypeOf('function');
+    reportEndReached(renderer);
+    expect(touchMove(renderer)).toBeTypeOf('function');
+
+    touchDrag(renderer);
+    expect(touchMove(renderer)).toBeUndefined();
+    expect(listQueryState.query.fetchNextPage).toHaveBeenCalledOnce();
+
+    // A different PR re-arms the touch-move path for its own drag.
+    act(() => {
+      renderer.update(createElement(PrReviewFileList, { ...BASE_PROPS, number: 8 }));
+    });
+    expect(touchMove(renderer)).toBeTypeOf('function');
+    reportEndReached(renderer);
+    touchDrag(renderer);
+    expect(touchMove(renderer)).toBeUndefined();
+    expect(listQueryState.query.fetchNextPage).toHaveBeenCalledTimes(2);
+
+    // Returning to the first PR is another identity change, so its gate and
+    // touch-move path start fresh too.
+    act(() => {
+      renderer.update(createElement(PrReviewFileList, BASE_PROPS));
+    });
+    expect(touchMove(renderer)).toBeTypeOf('function');
   });
 
   it('does not pull a page for a drag that starts before the end is reported', () => {

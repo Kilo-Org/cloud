@@ -14,6 +14,7 @@ import {
   observedRegistrationVersions,
 } from '@/lib/glanceable/unregister-session';
 import { readCachedUserId } from '@/lib/persist/read-cache';
+import { subscribeToProtectedDataChange } from '@/lib/protected-data';
 import { queryClient } from '@/lib/query-client';
 import { LOGOUT_CLEANUP_TOMBSTONE_KEY } from '@/lib/storage-keys';
 import { isKeychainInteractionRefused } from '@/lib/telemetry/secure-store-events';
@@ -236,9 +237,81 @@ export async function readLogoutCleanupStore(): Promise<LogoutCleanupStoreRead> 
   return read;
 }
 
+const READ_ONLY_CACHE_TTL_MS = 30_000;
+
+type ReadOnlyStoreRead = Exclude<LogoutCleanupStoreRead, { status: 'unreadable' }>;
+
+type ReadOnlyFlight = { promise: Promise<LogoutCleanupStoreRead> | null };
+
+let readOnlyCache: { readonly read: ReadOnlyStoreRead; readonly expiresAt: number } | null = null;
+let readOnlyCacheGeneration = 0;
+let readOnlyReadInFlight: Promise<LogoutCleanupStoreRead> | null = null;
+
+function cloneStoreRead(read: LogoutCleanupStoreRead): LogoutCleanupStoreRead {
+  return read.status === 'records' ? { status: 'records', records: [...read.records] } : read;
+}
+
+function invalidateReadOnlyCache(): void {
+  readOnlyCacheGeneration += 1;
+  readOnlyCache = null;
+  readOnlyReadInFlight = null;
+}
+
+function clearReadOnlyInFlight(promise: Promise<LogoutCleanupStoreRead> | null): void {
+  if (readOnlyReadInFlight === promise) {
+    readOnlyReadInFlight = null;
+  }
+}
+
+subscribeToProtectedDataChange(() => {
+  invalidateReadOnlyCache();
+});
+
+/** Test-only: drop the read-only cache so a case starts from a cold process. */
+export function _resetLogoutCleanupCacheForTests(): void {
+  invalidateReadOnlyCache();
+}
+
+/**
+ * Read-only store view backed by a single-entry TTL cache and a single-flight
+ * read. Read-modify-write callers use {@link readLogoutCleanupStore} instead,
+ * so they never consume a cached value. A failed read is never cached, and a
+ * read that started before an invalidation cannot repopulate the cache.
+ */
+export async function readLogoutCleanupStoreReadOnly(): Promise<LogoutCleanupStoreRead> {
+  if (readOnlyCache !== null) {
+    if (readOnlyCache.expiresAt > Date.now()) {
+      return cloneStoreRead(readOnlyCache.read);
+    }
+    readOnlyCache = null;
+  }
+  if (readOnlyReadInFlight !== null) {
+    return cloneStoreRead(await readOnlyReadInFlight);
+  }
+  const generation = readOnlyCacheGeneration;
+  const flight: ReadOnlyFlight = { promise: null };
+  const inFlight: Promise<LogoutCleanupStoreRead> = (async () => {
+    try {
+      const read = await readLogoutCleanupStore();
+      if (read.status !== 'unreadable' && generation === readOnlyCacheGeneration) {
+        readOnlyCache = {
+          read,
+          expiresAt: Date.now() + READ_ONLY_CACHE_TTL_MS,
+        };
+      }
+      return read;
+    } finally {
+      clearReadOnlyInFlight(flight.promise);
+    }
+  })();
+  flight.promise = inFlight;
+  readOnlyReadInFlight = inFlight;
+  return cloneStoreRead(await inFlight);
+}
+
 /** Read-only view of the pending records; an unreadable or unsupported store reads as none. */
 export async function readLogoutCleanupRecords(): Promise<LogoutCleanupRecord[]> {
-  const read = await readLogoutCleanupStore();
+  const read = await readLogoutCleanupStoreReadOnly();
   return read.status === 'records' ? read.records : [];
 }
 
@@ -260,12 +333,19 @@ export async function writeLogoutCleanupRecords(
   records: readonly LogoutCleanupRecord[]
 ): Promise<void> {
   const live = dedupeByOwner(records.filter(record => hasLogoutCleanupObligation(record)));
-  await (live.length === 0
-    ? SecureStore.deleteItemAsync(LOGOUT_CLEANUP_TOMBSTONE_KEY)
-    : SecureStore.setItemAsync(
-        LOGOUT_CLEANUP_TOMBSTONE_KEY,
-        JSON.stringify({ version: LOGOUT_CLEANUP_STORE_VERSION, records: live })
-      ));
+  // Invalidate before the write so a read that started earlier cannot leave a
+  // stale entry behind, and after it so the new value is read fresh.
+  invalidateReadOnlyCache();
+  try {
+    await (live.length === 0
+      ? SecureStore.deleteItemAsync(LOGOUT_CLEANUP_TOMBSTONE_KEY)
+      : SecureStore.setItemAsync(
+          LOGOUT_CLEANUP_TOMBSTONE_KEY,
+          JSON.stringify({ version: LOGOUT_CLEANUP_STORE_VERSION, records: live })
+        ));
+  } finally {
+    invalidateReadOnlyCache();
+  }
   // This write repaired or replaced whatever this process could not read, so a
   // later unreadable state is new information and earns its own report. A
   // failed write throws before here and keeps the claim.

@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
+import {
+  _resetWidgetStoreClassCacheForTests,
+  WIDGET_STORE_CLASS_MARKER,
+} from '@/lib/auth/secure-store-gated';
 import { PERSONAL_ORGANIZATION_SELECTION_MARKER } from '@/lib/organization-selection-value';
 import { setProtectedDataAvailable } from '@/lib/protected-data';
 import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
@@ -45,6 +48,7 @@ function answers(
 }
 
 beforeEach(() => {
+  _resetWidgetStoreClassCacheForTests();
   mocks.getItemAsync.mockReset();
   mocks.hasStoredMobileGrant.mockReset();
   mocks.hasStoredMobileGrant.mockResolvedValue(true);

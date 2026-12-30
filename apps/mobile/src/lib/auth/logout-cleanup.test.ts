@@ -57,10 +57,12 @@ import * as Sentry from '@sentry/react-native';
 import * as SecureStore from 'expo-secure-store';
 
 import {
+  _resetLogoutCleanupCacheForTests,
   hasLogoutCleanupObligation,
   type LogoutCleanupRecord,
   readLogoutCleanupRecords,
   readLogoutCleanupStore,
+  readLogoutCleanupStoreReadOnly,
   unregisterActivityTokensAndTombstone,
   writeLogoutCleanupRecords,
 } from '@/lib/auth/logout-cleanup';
@@ -68,8 +70,10 @@ import { forgetUnreadableStoreReports } from '@/lib/auth/unreadable-store-report
 import {
   attemptLogoutReconciliation,
   hasPendingActivityUnregister,
+  hasPendingPushUnregister,
   resetLogoutReconciliationForTests,
 } from '@/lib/auth/logout-reconciliation';
+import { setProtectedDataAvailable } from '@/lib/protected-data';
 import { queryClient } from '@/lib/query-client';
 import { LOGOUT_CLEANUP_TOMBSTONE_KEY } from '@/lib/storage-keys';
 /* eslint-enable import/first */
@@ -111,6 +115,7 @@ async function storedRecordFor(owner: string | null): Promise<LogoutCleanupRecor
 // The store reports are claimed per process, so every case starts unclaimed.
 beforeEach(() => {
   forgetUnreadableStoreReports();
+  _resetLogoutCleanupCacheForTests();
 });
 
 describe('readLogoutCleanupStore', () => {
@@ -166,6 +171,114 @@ describe('readLogoutCleanupStore', () => {
     store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, 'not-json');
 
     await expect(readLogoutCleanupStore()).resolves.toEqual({ status: 'corrupt' });
+  });
+});
+
+describe('read-only logout cleanup store cache', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    store.clear();
+    forgetUnreadableStoreReports();
+  });
+
+  it('shares one keychain read across concurrent and repeated read-only checks', async () => {
+    seedRecords([
+      makeRecord({ userId: 'u1', pushTokens: ['push-1'], activityTokens: ['activity-1'] }),
+    ]);
+    const { getItemAsync } = await import('expo-secure-store');
+    vi.mocked(getItemAsync).mockClear();
+
+    const [records, activityPending, pushPending] = await Promise.all([
+      readLogoutCleanupRecords(),
+      hasPendingActivityUnregister('u1'),
+      hasPendingPushUnregister('u1', 'push-1'),
+    ]);
+
+    expect(records).toHaveLength(1);
+    expect(activityPending).toBe(true);
+    expect(pushPending).toBe(true);
+    expect(getItemAsync).toHaveBeenCalledTimes(1);
+
+    await readLogoutCleanupRecords();
+    expect(getItemAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns a copied records array so a caller cannot mutate the cache', async () => {
+    seedRecords([makeRecord({ userId: 'u1', activityTokens: ['a1'] })]);
+
+    const first = await readLogoutCleanupRecords();
+    first.length = 0;
+
+    await expect(readLogoutCleanupRecords()).resolves.toHaveLength(1);
+  });
+
+  it('never caches an unreadable read and retries the keychain on the next call', async () => {
+    const { getItemAsync } = await import('expo-secure-store');
+    seedRecords([makeRecord({ userId: 'u1', activityTokens: ['a1'] })]);
+    vi.mocked(getItemAsync).mockRejectedValueOnce(new Error('keychain unavailable'));
+
+    await expect(readLogoutCleanupStoreReadOnly()).resolves.toEqual({ status: 'unreadable' });
+    await expect(readLogoutCleanupStoreReadOnly()).resolves.toMatchObject({ status: 'records' });
+    expect(getItemAsync).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps uncached read-modify-write reads fresh after a read-only cache hit', async () => {
+    seedRecords([makeRecord({ userId: 'u1', activityTokens: ['old'] })]);
+    await readLogoutCleanupRecords();
+    const { getItemAsync } = await import('expo-secure-store');
+    vi.mocked(getItemAsync).mockClear();
+    seedRecords([makeRecord({ userId: 'u1', activityTokens: ['new'] })]);
+
+    await expect(readLogoutCleanupStore()).resolves.toEqual({
+      status: 'records',
+      records: [makeRecord({ userId: 'u1', activityTokens: ['new'] })],
+    });
+    expect(getItemAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidates the cache on writes', async () => {
+    seedRecords([makeRecord({ userId: 'u1', activityTokens: ['old'] })]);
+    await readLogoutCleanupRecords();
+    const { getItemAsync } = await import('expo-secure-store');
+    vi.mocked(getItemAsync).mockClear();
+
+    await writeLogoutCleanupRecords([makeRecord({ userId: 'u1', activityTokens: ['new'] })]);
+
+    await expect(readLogoutCleanupRecords()).resolves.toEqual([
+      makeRecord({ userId: 'u1', activityTokens: ['new'] }),
+    ]);
+    expect(getItemAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('expires the cached read after its TTL', async () => {
+    seedRecords([makeRecord({ userId: 'u1', activityTokens: ['a1'] })]);
+    const now = vi.spyOn(Date, 'now');
+    try {
+      now.mockReturnValue(1_000_000);
+      await readLogoutCleanupRecords();
+      const { getItemAsync } = await import('expo-secure-store');
+      vi.mocked(getItemAsync).mockClear();
+      now.mockReturnValue(1_030_001);
+      await readLogoutCleanupRecords();
+      expect(getItemAsync).toHaveBeenCalledTimes(1);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('invalidates the cache on protected-data transitions', async () => {
+    seedRecords([makeRecord({ userId: 'u1', activityTokens: ['a1'] })]);
+    await readLogoutCleanupRecords();
+    const { getItemAsync } = await import('expo-secure-store');
+    vi.mocked(getItemAsync).mockClear();
+    try {
+      setProtectedDataAvailable(false);
+      setProtectedDataAvailable(true);
+      await readLogoutCleanupRecords();
+      expect(getItemAsync).toHaveBeenCalledTimes(1);
+    } finally {
+      setProtectedDataAvailable(true);
+    }
   });
 });
 
@@ -383,6 +496,7 @@ describe('logout cleanup records', () => {
 
     // A payload that becomes unreadable again is new information.
     store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, 'still-not-json');
+    _resetLogoutCleanupCacheForTests();
     await readLogoutCleanupRecords();
 
     expect(captureException).toHaveBeenCalledTimes(2);
@@ -393,6 +507,7 @@ describe('logout cleanup records', () => {
     store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, 'not-json');
     await readLogoutCleanupRecords();
     store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, JSON.stringify({ version: 4, records: [] }));
+    _resetLogoutCleanupCacheForTests();
 
     await readLogoutCleanupRecords();
     await readLogoutCleanupRecords();

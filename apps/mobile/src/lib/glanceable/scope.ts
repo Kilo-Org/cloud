@@ -1,7 +1,6 @@
 import {
   type GatedReadStore,
   readGatedValueForUpdate,
-  WIDGET_STORE_CLASS_MARKER,
   widgetSecureStore,
 } from '@/lib/auth/secure-store-gated';
 import { organizationIdFromStoredSelection } from '@/lib/organization-selection-value';
@@ -114,23 +113,11 @@ export type SessionRestoreScope =
 export async function readSignedInScope(
   keychain: ScopeKeychain = readStore()
 ): Promise<SignedInScope> {
-  // Both hint reads verify a `null` through the class marker. Share one lookup
-  // within this call so two absent hints do not read the same marker twice.
-  let classMarkerRead: Promise<string | null> | null = null;
-  const perCallKeychain: GatedReadStore = {
-    getItemAsync(key, options) {
-      const read = () =>
-        options === undefined ? keychain.getItemAsync(key) : keychain.getItemAsync(key, options);
-      if (key !== WIDGET_STORE_CLASS_MARKER.key) {
-        return read();
-      }
-      classMarkerRead ??= Promise.resolve(read());
-      return classMarkerRead;
-    },
-  };
+  // Both hint reads verify a `null` through the class marker. The marker check
+  // is single-flight per store, so two absent hints share one keychain read.
   const [userId, organizationId] = await Promise.all([
-    readGatedValueForUpdate(() => perCallKeychain, ACTIVE_USER_ID_KEY),
-    readGatedValueForUpdate(() => perCallKeychain, ORGANIZATION_STORAGE_KEY),
+    readGatedValueForUpdate(() => keychain, ACTIVE_USER_ID_KEY),
+    readGatedValueForUpdate(() => keychain, ORGANIZATION_STORAGE_KEY),
   ]);
   if (userId.status === 'unreadable') {
     return { status: 'unavailable' };

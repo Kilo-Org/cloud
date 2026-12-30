@@ -3,16 +3,45 @@ import { createHash, createPublicKey, randomBytes, randomUUID, verify } from 'no
 import { Buffer } from 'node:buffer';
 import { p256 } from '@noble/curves/nist.js';
 import { bytesToHex } from '@noble/curves/utils.js';
+import { digestStringAsync } from 'expo-crypto';
 import { expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
+import { setProtectedDataAvailable } from '@/lib/protected-data';
+
+import { bumpAuthEpoch } from './auth-epoch';
+import { setSignOutActive } from './sign-out-state';
 import {
+  clearDpopMaterialCache,
   createDpopKey,
   dpopProof,
   dpopThumbprint,
   randomOAuthValue,
   sha256Base64url,
 } from './uts-dpop';
+
+const nobleMocks = vi.hoisted(() => ({ getPublicKey: vi.fn() }));
+
+vi.mock('@noble/curves/nist.js', async importActual => {
+  const actual = (await importActual()) as Record<'p256' | 'p384', object>;
+  const wrapCurve = (curve: object): object =>
+    new Proxy(
+      {},
+      {
+        get(_target, property) {
+          const value = Reflect.get(curve, property, curve) as unknown;
+          if (property === 'getPublicKey' && typeof value === 'function') {
+            return (...args: unknown[]) => {
+              nobleMocks.getPublicKey();
+              return (value as (...callArgs: unknown[]) => unknown)(...args);
+            };
+          }
+          return value;
+        },
+      }
+    );
+  return { ...actual, p256: wrapCurve(actual.p256), p384: wrapCurve(actual.p384) };
+});
 
 vi.mock('expo-crypto', () => ({
   CryptoDigestAlgorithm: { SHA256: 'SHA-256' },
@@ -103,6 +132,105 @@ it('names the server nonce in the proof only when the issuer gave one', async ()
       .parse(JSON.parse(Buffer.from(proof.split('.')[1] ?? '', 'base64url').toString()));
   expect(claimsOf(dpopProof(key, url, 'server-nonce')).nonce).toBe('server-nonce');
   expect(claimsOf(dpopProof(key, url))).not.toHaveProperty('nonce');
+});
+
+it('derives public key material and thumbprint only once per key across proofs and thumbprints', async () => {
+  const key = await createDpopKey();
+  clearDpopMaterialCache();
+  nobleMocks.getPublicKey.mockClear();
+  vi.mocked(digestStringAsync).mockClear();
+
+  const thumbprint = await dpopThumbprint(key);
+  const first = dpopProof(key, 'https://example.test/token');
+  const second = dpopProof(key, 'https://example.test/token', 'server-nonce');
+  expect(await dpopThumbprint(key)).toBe(thumbprint);
+
+  expect(second).not.toBe(first);
+  expect(nobleMocks.getPublicKey).toHaveBeenCalledTimes(1);
+  expect(digestStringAsync).toHaveBeenCalledTimes(1);
+});
+
+it('re-derives material after the cache is cleared', async () => {
+  const key = await createDpopKey();
+  clearDpopMaterialCache();
+  nobleMocks.getPublicKey.mockClear();
+
+  await dpopThumbprint(key);
+  clearDpopMaterialCache();
+  await dpopThumbprint(key);
+
+  expect(nobleMocks.getPublicKey).toHaveBeenCalledTimes(2);
+});
+
+it('bounds cached material to four keys with LRU eviction', async () => {
+  const keys = await Promise.all(Array.from({ length: 5 }, () => createDpopKey()));
+  clearDpopMaterialCache();
+  nobleMocks.getPublicKey.mockClear();
+
+  for (const key of keys.slice(0, 4)) {
+    // eslint-disable-next-line no-await-in-loop -- sequential access defines LRU recency
+    await dpopThumbprint(key);
+  }
+  // Touch the oldest key so the next insert evicts the second key instead.
+  await dpopThumbprint(keys[0] as string);
+  await dpopThumbprint(keys[4] as string);
+  nobleMocks.getPublicKey.mockClear();
+
+  await dpopThumbprint(keys[0] as string);
+  expect(nobleMocks.getPublicKey).not.toHaveBeenCalled();
+  await dpopThumbprint(keys[1] as string);
+  expect(nobleMocks.getPublicKey).toHaveBeenCalledTimes(1);
+});
+
+it('expires cached material after its TTL', async () => {
+  const key = await createDpopKey();
+  clearDpopMaterialCache();
+  nobleMocks.getPublicKey.mockClear();
+  const now = vi.spyOn(Date, 'now');
+  try {
+    now.mockReturnValue(1_000_000);
+    await dpopThumbprint(key);
+    now.mockReturnValue(1_000_000 + 30 * 60 * 1000 + 1);
+    await dpopThumbprint(key);
+    expect(nobleMocks.getPublicKey).toHaveBeenCalledTimes(2);
+  } finally {
+    now.mockRestore();
+  }
+});
+
+it('clears derived material on auth-epoch changes, sign-out activation, and device lock', async () => {
+  const key = await createDpopKey();
+  clearDpopMaterialCache();
+  nobleMocks.getPublicKey.mockClear();
+
+  await dpopThumbprint(key);
+  bumpAuthEpoch();
+  await dpopThumbprint(key);
+  expect(nobleMocks.getPublicKey).toHaveBeenCalledTimes(2);
+
+  setSignOutActive(true);
+  await dpopThumbprint(key);
+  setSignOutActive(false);
+  expect(nobleMocks.getPublicKey).toHaveBeenCalledTimes(3);
+
+  setProtectedDataAvailable(false);
+  setProtectedDataAvailable(true);
+  await dpopThumbprint(key);
+  expect(nobleMocks.getPublicKey).toHaveBeenCalledTimes(4);
+});
+
+it('does not keep a rejected thumbprint promise in the cache', async () => {
+  const key = await createDpopKey();
+  clearDpopMaterialCache();
+  nobleMocks.getPublicKey.mockClear();
+  vi.mocked(digestStringAsync).mockClear();
+  vi.mocked(digestStringAsync).mockRejectedValueOnce(new Error('digest unavailable'));
+
+  await expect(dpopThumbprint(key)).rejects.toThrow('digest unavailable');
+  await expect(dpopThumbprint(key)).resolves.toMatch(/^[A-Za-z0-9_-]{43}$/);
+
+  expect(nobleMocks.getPublicKey).toHaveBeenCalledTimes(2);
+  expect(digestStringAsync).toHaveBeenCalledTimes(2);
 });
 
 it('derives PKCE S256 from independent random base64url values', async () => {

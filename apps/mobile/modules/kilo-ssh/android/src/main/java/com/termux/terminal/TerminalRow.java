@@ -37,6 +37,8 @@ public final class TerminalRow {
      * share the lead cell's start index.
      */
     int[] mColumnStart;
+    /** Whether retained metadata arrays describe an older row content and must be rebuilt in place. */
+    private boolean mMetadataStale;
 
     /** Construct a blank row (containing only whitespace, ' ') with a specified style. */
     public TerminalRow(int columns, long style) {
@@ -81,13 +83,13 @@ public final class TerminalRow {
     public int findStartOfColumn(int column) {
         if (column == mColumns) return getSpaceUsed();
         if (!mHasNonOneWidthOrSurrogateChars) return column;
-        ensureMetadata();
+        if (mCellWidth == null || mMetadataStale) ensureMetadata();
         return mColumnStart[column];
     }
 
     private boolean wideDisplayCharacterStartingAt(int column) {
         if (column < 0 || column >= mColumns || !mHasNonOneWidthOrSurrogateChars) return false;
-        ensureMetadata();
+        if (mCellWidth == null || mMetadataStale) ensureMetadata();
         return mCellWidth[column] == 2;
     }
 
@@ -96,10 +98,14 @@ public final class TerminalRow {
      * characters. Rows with only single-char width-1 cells never allocate these arrays.
      */
     private void ensureMetadata() {
-        if (mCellWidth != null) return;
+        if (mCellWidth != null && mColumnStart != null && !mMetadataStale) return;
 
-        int[] cellWidth = new int[mColumns];
-        int[] columnStart = new int[mColumns];
+        int[] cellWidth = mCellWidth;
+        int[] columnStart = mColumnStart;
+        if (cellWidth == null || columnStart == null) {
+            cellWidth = new int[mColumns];
+            columnStart = new int[mColumns];
+        }
         int charIndex = 0;
         int column = 0;
         while (column < mColumns && charIndex < mSpaceUsed) {
@@ -145,15 +151,15 @@ public final class TerminalRow {
         }
         mCellWidth = cellWidth;
         mColumnStart = columnStart;
+        mMetadataStale = false;
     }
 
     public void clear(long style) {
-        Arrays.fill(mText, ' ');
+        Arrays.fill(mText, 0, mColumns, ' ');
         Arrays.fill(mStyle, style);
         mSpaceUsed = mColumns;
         mHasNonOneWidthOrSurrogateChars = false;
-        mCellWidth = null;
-        mColumnStart = null;
+        mMetadataStale = mCellWidth != null;
     }
 
     // https://github.com/steven676/Android-Terminal-Emulator/commit/9a47042620bec87617f0b4f5d50568535668fe26

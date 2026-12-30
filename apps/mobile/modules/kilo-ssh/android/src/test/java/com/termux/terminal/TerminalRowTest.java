@@ -3,6 +3,7 @@ package com.termux.terminal;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -124,18 +125,55 @@ public class TerminalRowTest {
     }
 
     @Test
-    public void clearReleasesMetadataAndRestoresAsciiFastPath() {
+    public void clearOnlyResetsActiveColumnsAndReusesMetadataArrays() {
         TerminalRow row = new TerminalRow(6, 0);
         row.setChar(0, WIDE, 0);
-        assertNotNull(row.mCellWidth);
-        assertNotNull(row.mColumnStart);
+        row.setChar(2, 'A', 0);
+        int[] cellWidth = row.mCellWidth;
+        int[] columnStart = row.mColumnStart;
+        assertNotNull(cellWidth);
+        assertNotNull(columnStart);
+        assertTrue(row.mText.length > 6);
+        for (int charIndex = 6; charIndex < row.mText.length; charIndex++) {
+            row.mText[charIndex] = 'Z';
+        }
 
-        row.clear(0);
+        row.clear(7);
 
-        assertNull(row.mCellWidth);
-        assertNull(row.mColumnStart);
+        assertSame(cellWidth, row.mCellWidth);
+        assertSame(columnStart, row.mColumnStart);
         assertTrue(!row.mHasNonOneWidthOrSurrogateChars);
         assertEquals(6, row.getSpaceUsed());
+        for (int column = 0; column < 6; column++) assertEquals(' ', row.mText[column]);
+        for (int charIndex = 6; charIndex < row.mText.length; charIndex++) {
+            assertEquals('Z', row.mText[charIndex]);
+        }
+        for (int column = 0; column < 6; column++) assertEquals(7, row.getStyle(column));
         for (int column = 0; column <= 6; column++) assertEquals(column, row.findStartOfColumn(column));
+    }
+
+    @Test
+    public void clearRestoresAsciiFastPathAndRebuildsRetainedMetadataInPlace() {
+        TerminalRow row = new TerminalRow(6, 0);
+        row.setChar(0, WIDE, 0);
+        int[] cellWidth = row.mCellWidth;
+        int[] columnStart = row.mColumnStart;
+
+        row.clear(3);
+        row.setChar(0, 'x', 0);
+        row.setChar(2, WIDE, 0);
+
+        assertSame(cellWidth, row.mCellWidth);
+        assertSame(columnStart, row.mColumnStart);
+        assertEquals(2, row.mCellWidth[2]);
+        assertEquals(0, row.mCellWidth[3]);
+        assertEquals('x', row.mText[0]);
+        assertEquals(' ', row.mText[1]);
+        assertEquals(2, row.mColumnStart[2]);
+        assertEquals(2, row.mColumnStart[3]);
+        assertEquals(2, row.findStartOfColumn(2));
+        assertEquals(2, row.findStartOfColumn(3));
+        assertEquals(4, row.findStartOfColumn(4));
+        assertEquals(5, row.findStartOfColumn(5));
     }
 }

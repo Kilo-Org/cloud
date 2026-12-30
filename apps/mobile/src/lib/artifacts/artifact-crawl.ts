@@ -316,6 +316,13 @@ function releaseQuietly(release: Promise<unknown>): void {
   })();
 }
 
+const ARTIFACT_TIMEOUT_MESSAGE = 'Artifact download timed out';
+
+/** Read the signal through a call so the type checker does not assume it stays false across awaits. */
+function isAbortRequested(signal: AbortSignal): boolean {
+  return signal.aborted;
+}
+
 /**
  * Move one response body into one write stream, releasing both ends on any
  * failure. The two ends are owned here — a reader and a writer acquired
@@ -341,26 +348,47 @@ async function pumpArtifactBody(
 ): Promise<void> {
   const reader = body.getReader();
   const writer = destination.getWriter();
-  let received = 0;
   try {
-    for (;;) {
-      // eslint-disable-next-line no-await-in-loop -- a stream is read one chunk after the previous one, which is the whole point
-      const { done, value } = await raceAgainstAbort(
-        reader.read(),
-        signal,
-        'Artifact download timed out'
-      );
-      if (done) {
-        break;
-      }
-      received += value.byteLength;
-      if (received > MAX_ARTIFACT_BYTES) {
-        throw new ArtifactFetchFailure({ cause: 'too-large', kind: 'terminal', status: null });
-      }
-      // eslint-disable-next-line no-await-in-loop -- a chunk is written only after it fits the cap, so an oversized body never reaches disk
-      await raceAgainstAbort(writer.write(value), signal, 'Artifact download timed out');
-    }
-    await raceAgainstAbort(writer.close(), signal, 'Artifact download timed out');
+    // The whole transfer shares one deadline: race the sequential pump against
+    // the signal once instead of allocating a race and abort listener per chunk.
+    // Each awaited step still checks the signal so a late settlement cannot
+    // continue writing or closing after the deadline abandoned the transfer.
+    await raceAgainstAbort(
+      (async () => {
+        let received = 0;
+        for (;;) {
+          if (isAbortRequested(signal)) {
+            throw new Error(ARTIFACT_TIMEOUT_MESSAGE);
+          }
+          // eslint-disable-next-line no-await-in-loop -- a stream is read one chunk after the previous one, which is the whole point
+          const { done, value } = await reader.read();
+          if (isAbortRequested(signal)) {
+            throw new Error(ARTIFACT_TIMEOUT_MESSAGE);
+          }
+          if (done) {
+            break;
+          }
+          received += value.byteLength;
+          if (received > MAX_ARTIFACT_BYTES) {
+            throw new ArtifactFetchFailure({ cause: 'too-large', kind: 'terminal', status: null });
+          }
+          // eslint-disable-next-line no-await-in-loop -- a chunk is written only after it fits the cap, so an oversized body never reaches disk
+          await writer.write(value);
+          if (isAbortRequested(signal)) {
+            throw new Error(ARTIFACT_TIMEOUT_MESSAGE);
+          }
+        }
+        if (isAbortRequested(signal)) {
+          throw new Error(ARTIFACT_TIMEOUT_MESSAGE);
+        }
+        await writer.close();
+        if (isAbortRequested(signal)) {
+          throw new Error(ARTIFACT_TIMEOUT_MESSAGE);
+        }
+      })(),
+      signal,
+      ARTIFACT_TIMEOUT_MESSAGE
+    );
   } catch (error) {
     // A transfer the deadline raced out has nothing observing its other side, so
     // both ends are released here. Neither release is awaited: the file handle

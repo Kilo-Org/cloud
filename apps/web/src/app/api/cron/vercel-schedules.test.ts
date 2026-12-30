@@ -35,6 +35,14 @@ describe('apps/web/vercel.json schedules', () => {
     });
   });
 
+  it('schedules the advocate registration attempts retention cleanup', () => {
+    expect(vercelConfig.schedules['cleanup-impact-advocate-registration-attempts']).toEqual({
+      schedule: '25 4 * * *',
+      path: '/api/cron/cleanup-impact-advocate-registration-attempts',
+      requestMethod: 'GET',
+    });
+  });
+
   it('schedules the code-indexing search retention cleanup', () => {
     expect(vercelConfig.schedules['cleanup-code-indexing-search']).toEqual({
       schedule: '55 3 * * *',

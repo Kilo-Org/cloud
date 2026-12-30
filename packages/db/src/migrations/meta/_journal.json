@@ -4614,6 +4614,13 @@
       "when": 1798690000000,
       "tag": "0658_cli_sessions_v2_worktree_pr_refresh_index",
       "breakpoints": true
+    },
+    {
+      "idx": 659,
+      "version": "7",
+      "when": 1798691000000,
+      "tag": "0659_slippery_doctor_faustus",
+      "breakpoints": true
     }
   ]
 }

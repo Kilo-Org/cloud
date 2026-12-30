@@ -11,6 +11,7 @@ import {
   CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE,
   CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE,
   CONTRIBUTOR_CHAMPION_EVENT_SCOPE,
+  IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_SCOPE,
   IDENTITY_FIELDS,
   LEGACY_SOURCE_FIELDS,
   SOURCE_MANIFEST,
@@ -123,6 +124,7 @@ describe('warehouse scoping guard', () => {
     [CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE]: /FROM contributor_champion_memberships\b/,
     [CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE]: /FROM contributor_champion_contributors\b/,
     [CONTRIBUTOR_CHAMPION_EVENT_SCOPE]: /FROM contributor_champion_events\b/,
+    [IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_SCOPE]: /FROM impact_advocate_registration_attempts\b/,
   } as const;
 
   it.each(Object.entries(sourceQueries))('%s pairs its predicate with its table', (name, query) => {
@@ -152,6 +154,8 @@ describe('warehouse scoping guard', () => {
           expect(scope).toBe(CONTRIBUTOR_CHAMPION_EVENT_SCOPE);
         } else if (name === 'contributorChampionMembershipUserQuery') {
           expect(scope).toBe(CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE);
+        } else if (name === 'impactAdvocateRegistrationAttemptUserQuery') {
+          expect(scope).toBe(IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_SCOPE);
         } else {
           expect(scope).toBe('kilo_user_id = $1');
         }
@@ -288,6 +292,7 @@ describe('warehouse scoping guard', () => {
     'userAuthProviderUserQuery',
     'orbCustomerUserQuery',
     'impactAdvocateParticipantUserQuery',
+    'impactAdvocateRegistrationAttemptUserQuery',
     'userFeedbackUserQuery',
     'appReportedMessageUserQuery',
     'contributorChampionContributorUserQuery',
@@ -519,6 +524,7 @@ describe('warehouse availability probe', () => {
       'platform_integrations',
       'microdollar_usage_journal',
       'impact_advocate_participants',
+      'impact_advocate_registration_attempts',
       'orb_customer',
       'int_microdollar_usage_enriched',
       'audiences',
@@ -596,6 +602,7 @@ describe('source adapters', () => {
       'platform_integrations',
       'microdollar_usage_journal',
       'impact_advocate_participants',
+      'impact_advocate_registration_attempts',
       'orb_customer',
       'int_microdollar_usage_enriched',
       'audiences',
@@ -2558,6 +2565,168 @@ describe('source adapters', () => {
     await expect(
       requireAdapter(adapters, 'impact_advocate_participants').readPage?.(ORG_READ_PAGE_INPUT)
     ).rejects.toThrow('no organization scope');
+  });
+
+  const IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_ROW = {
+    id: 'attempt-canary-1',
+    program_key: 'kiloclaw',
+    participant_id: 'participant-canary-1',
+    dedupe_key: 'marker-dedupe',
+    opaque_cookie_value: 'marker-opaque',
+    cookie_value_length: 42,
+    delivery_state: 'succeeded',
+    request_payload: { email: 'canary-attempt@example.test', id: 'account-canary' },
+    response_payload: { ok: true, echo: null },
+    response_status_code: 201,
+    attempt_count: 2,
+    next_retry_at: '2026-03-05T09:15:00.000Z',
+    claimed_at: '2026-03-04T09:15:00.000Z',
+    created_at: '2026-03-04T09:15:00.000Z',
+    updated_at: '2026-03-04T09:16:00.000Z',
+  };
+
+  it('emits every stored registration attempt field keyed by the attempt id', async () => {
+    const { adapters } = harness([IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_ROW]);
+
+    const page = await requireAdapter(adapters, 'impact_advocate_registration_attempts').readPage?.(
+      {
+        ...READ_PAGE_INPUT,
+        limit: 1,
+      }
+    );
+
+    expect(page?.records).toEqual([
+      {
+        source: 'impact_advocate_registration_attempts',
+        id: 'attempt-canary-1',
+        field: 'program_key',
+        value: 'kiloclaw',
+      },
+      {
+        source: 'impact_advocate_registration_attempts',
+        id: 'attempt-canary-1',
+        field: 'participant_id',
+        value: 'participant-canary-1',
+      },
+      {
+        source: 'impact_advocate_registration_attempts',
+        id: 'attempt-canary-1',
+        field: 'opaque_cookie_value',
+        value: 'marker-opaque',
+      },
+      {
+        source: 'impact_advocate_registration_attempts',
+        id: 'attempt-canary-1',
+        field: 'cookie_value_length',
+        value: '42',
+      },
+      {
+        source: 'impact_advocate_registration_attempts',
+        id: 'attempt-canary-1',
+        field: 'delivery_state',
+        value: 'succeeded',
+      },
+      {
+        source: 'impact_advocate_registration_attempts',
+        id: 'attempt-canary-1',
+        field: 'request_payload',
+        value: '{"email":"canary-attempt@example.test","id":"account-canary"}',
+      },
+      {
+        source: 'impact_advocate_registration_attempts',
+        id: 'attempt-canary-1',
+        field: 'response_payload',
+        value: '{"ok":true,"echo":null}',
+      },
+      {
+        source: 'impact_advocate_registration_attempts',
+        id: 'attempt-canary-1',
+        field: 'response_status_code',
+        value: '201',
+      },
+      {
+        source: 'impact_advocate_registration_attempts',
+        id: 'attempt-canary-1',
+        field: 'attempt_count',
+        value: '2',
+      },
+    ]);
+    expect(page?.nextCursor).toEqual({ key: ['attempt-canary-1'] });
+    const fields = page?.records.map(record => record.field) ?? [];
+    expect(fields).not.toContain('dedupe_key');
+    expect(fields).not.toContain('created_at');
+    expect(fields).not.toContain('updated_at');
+  });
+
+  it('scopes the registration attempt read to the user through the participant and pages by id', async () => {
+    const { adapters, warehouseCalls } = harness([IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_ROW]);
+
+    await requireAdapter(adapters, 'impact_advocate_registration_attempts').readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['attempt-canary-0'] },
+    });
+
+    expect(warehouseCalls[0].text).toContain(`WHERE ${IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_SCOPE}`);
+    expect(warehouseCalls[0].text).toContain('AND ($2::text IS NULL OR id > $2::text)');
+    expect(warehouseCalls[0].text).not.toContain('organization_id');
+    expect(warehouseCalls[0].values).toEqual(['owner-user', 'attempt-canary-0', 100]);
+  });
+
+  it('refuses an organization read of registration attempts rather than returning nothing', async () => {
+    const { adapters } = harness([IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_ROW]);
+
+    await expect(
+      requireAdapter(adapters, 'impact_advocate_registration_attempts').readPage?.(
+        ORG_READ_PAGE_INPUT
+      )
+    ).rejects.toThrow('impact_advocate_registration_attempts has no organization scope');
+  });
+
+  it('requires participant dependencies for registration attempt availability probing', async () => {
+    const { adapters } = harness();
+    const requirements = new Map(
+      warehouseRequirements(adapters, 'user').map(item => [item.table, item])
+    );
+
+    expect(requirements.get('impact_advocate_registration_attempts')?.dependencies).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          table: 'impact_advocate_participants',
+          requiredColumns: expect.arrayContaining(['id', 'kilo_user_id']),
+        }),
+      ])
+    );
+
+    const calls: Call[] = [];
+    const warehouseQuery: ReplicaQuery = async (text, values) => {
+      calls.push({ text, values });
+      const rows: Record<string, unknown>[] = [];
+      for (const [table, columns] of Object.entries({
+        impact_advocate_registration_attempts: [
+          'id',
+          'program_key',
+          'participant_id',
+          'opaque_cookie_value',
+          'cookie_value_length',
+          'delivery_state',
+          'request_payload',
+          'response_payload',
+          'response_status_code',
+          'attempt_count',
+        ],
+        impact_advocate_participants: ['id'],
+      })) {
+        for (const column of columns) rows.push({ table_name: table, column_name: column });
+      }
+      return rows;
+    };
+
+    const present = await findPresentWarehouseTables(
+      warehouseQuery,
+      warehouseRequirements(adapters, 'user')
+    );
+
+    expect(present.has('impact_advocate_registration_attempts')).toBe(false);
   });
 
   const ORB_ROW = {

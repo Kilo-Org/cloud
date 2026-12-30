@@ -62,6 +62,8 @@ const CONTRIBUTOR_CHAMPION_EVENT_LINK = `SELECT contributor_id FROM contributor_
 export const CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE = `(linked_kilo_user_id = $1 OR contributor_id IN (SELECT id FROM contributor_champion_contributors WHERE ${CONTRIBUTOR_CHAMPION_MANUAL_EMAIL_MATCH}) OR contributor_id IN (${CONTRIBUTOR_CHAMPION_EVENT_LINK}))`;
 export const CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE = `(id IN (${CONTRIBUTOR_CHAMPION_MEMBERSHIP_LINK}) OR ${CONTRIBUTOR_CHAMPION_MANUAL_EMAIL_MATCH} OR id IN (${CONTRIBUTOR_CHAMPION_EVENT_LINK}))`;
 export const CONTRIBUTOR_CHAMPION_EVENT_SCOPE = `(contributor_id IN (${CONTRIBUTOR_CHAMPION_MEMBERSHIP_LINK}) OR ${CONTRIBUTOR_CHAMPION_EVENT_EMAIL_MATCH})`;
+export const IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_SCOPE =
+  'participant_id IN (SELECT id FROM impact_advocate_participants WHERE kilo_user_id = $1)';
 
 export type SourcePage = { records: ExportRecord[]; nextCursor: ExportCursor | null };
 
@@ -1233,6 +1235,54 @@ const impactAdvocateParticipantQuery = singleKeyPageQuery({
 });
 
 /**
+ * Every exported field of an advocate registration attempt, paired with its reader.
+ * Internal deduplication identifiers and operational timestamps are omitted. The owner
+ * is reached through the participant the attempt belongs to.
+ */
+const IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_FIELDS: Record<
+  string,
+  (value: unknown) => string | null
+> = {
+  program_key: warehouseText,
+  participant_id: warehouseText,
+  opaque_cookie_value: warehouseText,
+  cookie_value_length: warehouseIntegerText,
+  delivery_state: warehouseText,
+  request_payload: jsonValue,
+  response_payload: jsonValue,
+  response_status_code: warehouseIntegerText,
+  attempt_count: warehouseIntegerText,
+};
+
+const IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_COLUMNS = [
+  'id',
+  ...Object.keys(IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_FIELDS),
+];
+
+/**
+ * Registration attempts for the advocate program, including stored request and response
+ * payloads. User-only: attempts have no organization column and are scoped through their
+ * participant row. See `USER_ONLY_SOURCES`.
+ */
+const impactAdvocateRegistrationAttemptQuery = {
+  query: `SELECT ${IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_COLUMNS.join(', ')}
+FROM impact_advocate_registration_attempts
+WHERE ${IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_SCOPE}
+  AND ($2::text IS NULL OR id > $2::text)
+ORDER BY id
+LIMIT $3`,
+  scope: IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_SCOPE,
+  table: 'impact_advocate_registration_attempts',
+  columns: IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_COLUMNS,
+  dependencies: [
+    {
+      table: 'impact_advocate_participants',
+      columns: ['id', 'kilo_user_id'],
+    },
+  ],
+} as const satisfies SourceQueryDefinition;
+
+/**
  * The marketing view's copy of a person's email. Two columns in the table, one of which is
  * the scope, so `email` is all this returns.
  *
@@ -1960,6 +2010,10 @@ type ImpactAdvocateParticipantRow = {
   id: string;
   fields: { field: string; value: string | null }[];
 };
+type ImpactAdvocateRegistrationAttemptRow = {
+  id: string;
+  fields: { field: string; value: string | null }[];
+};
 type ContributorChampionRow = {
   id: string;
   fields: { field: string; value: string | number | boolean | null }[];
@@ -2269,6 +2323,12 @@ export const SOURCE_MANIFEST = {
     warehouseTable: 'impact_advocate_participants',
     queries: [['impactAdvocateParticipantUserQuery', impactAdvocateParticipantQuery]],
   },
+  impact_advocate_registration_attempts: {
+    warehouseTable: 'impact_advocate_registration_attempts',
+    queries: [
+      ['impactAdvocateRegistrationAttemptUserQuery', impactAdvocateRegistrationAttemptQuery],
+    ],
+  },
   orb_customer: {
     warehouseTable: 'orb_customer',
     queries: [['orbCustomerUserQuery', orbCustomerQuery]],
@@ -2360,6 +2420,8 @@ const { warehouseProfileQuery: profileQueryDefinition, ...warehouseSourceDefinit
  * a Kilo organization and reaches a person only through a derived user id.
  * `impact_advocate_participants` likewise scopes only to a Kilo user, carrying the
  * referral and contact details that person supplied to the advocate program.
+ * `impact_advocate_registration_attempts` is scoped through the person's participant row,
+ * carrying the registration payloads written for it.
  * `user_feedback` likewise scopes only to a Kilo user: the feedback they submitted, with
  * no organization column. `app_reported_messages` is the same shape: reported chat
  * messages owned only by the submitting Kilo user.
@@ -3184,6 +3246,43 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       },
     },
     {
+      ...sourceAdapterIdentity('impact_advocate_registration_attempts'),
+      async readPage(input): Promise<SourcePage> {
+        // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
+        // export reaches a read. A throw rather than an empty page, as with the other
+        // user-only sources: this table has no organization scope to answer with.
+        if (input.subject.type !== 'user') {
+          throw new Error('impact_advocate_registration_attempts has no organization scope');
+        }
+        const [after] = keyCursorValues(input.cursor, 1);
+        const rows: ImpactAdvocateRegistrationAttemptRow[] = await warehouseQuery(
+          impactAdvocateRegistrationAttemptQuery.query,
+          [subjectScopeValue(input.subject), after, input.limit]
+        ).then(result =>
+          result.map(row => ({
+            id: requiredString(row.id, 'id'),
+            fields: Object.entries(IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_FIELDS).map(
+              ([field, read]) => ({
+                field,
+                value: read(row[field]),
+              })
+            ),
+          }))
+        );
+        return {
+          records: rows.flatMap(row =>
+            row.fields.map(({ field, value }) => ({
+              source: 'impact_advocate_registration_attempts',
+              id: row.id,
+              field,
+              value,
+            }))
+          ),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+        };
+      },
+    },
+    {
       ...sourceAdapterIdentity('orb_customer'),
       async readPage(input): Promise<SourcePage> {
         // Unreachable: `USER_ONLY_SOURCES` drops this before an organization export
@@ -3548,6 +3647,7 @@ export const SCOPE_PREDICATES = [
   CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE,
   CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE,
   CONTRIBUTOR_CHAMPION_EVENT_SCOPE,
+  IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_SCOPE,
 ] as const;
 export type ScopePredicate = (typeof SCOPE_PREDICATES)[number];
 

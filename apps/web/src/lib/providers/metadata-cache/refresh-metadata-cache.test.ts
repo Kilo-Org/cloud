@@ -786,7 +786,7 @@ describe('refreshMetadataCache', () => {
     const now = Date.now();
     const dateNow = jest.spyOn(Date, 'now').mockReturnValue(now);
     try {
-      const freshUpdatedAt = new Date(now - 60_000).toISOString();
+      const freshUpdatedAt = new Date(now - METADATA_CACHE_FRESH_FOR_MS + 1).toISOString();
       const dueUpdatedAt = new Date(now - 10 * 60_000).toISOString();
       const freshEndpointUrl = openRouterEndpointsUrl('vendor/model-0');
       const dueEndpointUrl = openRouterEndpointsUrl('vendor/model-1');
@@ -874,6 +874,38 @@ describe('refreshMetadataCache', () => {
     try {
       const url = openRouterModelsMetadataSource.url;
       await storeRow(url, catalogModels(), new Date(now - 5 * 60_000 + 5_000).toISOString());
+
+      await refreshMetadataCache({ skipFresh: true });
+
+      expect(fetchedUrls()).toContain(url);
+    } finally {
+      dateNow.mockRestore();
+    }
+  });
+
+  it('refreshes a row committed after a budget-limited run at the next tick', async () => {
+    const now = 1_800_000_000_000;
+    const dateNow = jest.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const url = openRouterModelsMetadataSource.url;
+      // The previous run spent its full fetch budget, then committed this row 5s later.
+      const committedAt = now - 5 * 60_000 + REFRESH_BUDGET_MS + 5_000;
+      await storeRow(url, catalogModels(), new Date(committedAt).toISOString());
+
+      await refreshMetadataCache({ skipFresh: true });
+
+      expect(fetchedUrls()).toContain(url);
+    } finally {
+      dateNow.mockRestore();
+    }
+  });
+
+  it('refreshes a row committed at the end of the cron route max duration at the next tick', async () => {
+    const now = 1_800_000_000_000;
+    const dateNow = jest.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const url = openRouterModelsMetadataSource.url;
+      await storeRow(url, catalogModels(), new Date(now - 60_000).toISOString());
 
       await refreshMetadataCache({ skipFresh: true });
 

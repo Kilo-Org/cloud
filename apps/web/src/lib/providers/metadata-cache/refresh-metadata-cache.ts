@@ -48,13 +48,20 @@ const SOURCE_CONCURRENCY = 4;
 const PROVIDER_MODELS_CONCURRENCY = 3;
 const MODEL_ENDPOINTS_CONCURRENCY_PER_GATEWAY = 8;
 const REFRESH_BUDGET_MS = 180_000;
+const CRON_INTERVAL_MS = 5 * 60 * 1000;
+// Matches the cron route's max duration, which leaves one minute after the fetch budget for
+// committing results and persisting validators.
+const MAX_RUN_DURATION_MS = 4 * 60 * 1000;
+const FRESHNESS_MARGIN_MS = 30 * 1000;
 const ESCAPED_NUL_PATTERN = /(?:^|[^\\])(?:\\\\)*\\u0000/;
 const MAX_UPSERT_BATCH_ROWS = 50;
 const MAX_UPSERT_BATCH_BYTES = 2 * 1024 * 1024;
 export const METADATA_CACHE_STALE_AFTER_MS = 24 * 60 * 60 * 1000;
-// The cron runs every 5 minutes and a refresh can spend up to its 3-minute budget, so the next
-// tick can see rows updated at the end of the previous run only 2 minutes old.
-export const METADATA_CACHE_FRESH_FOR_MS = 2 * 60 * 1000;
+// A run can commit rows after its fetch budget expires, so rows written near the previous run's
+// end must not stay fresh into the next tick. Keep a margin below the cron interval minus the max
+// run duration so every row from the previous tick is due again.
+export const METADATA_CACHE_FRESH_FOR_MS =
+  CRON_INTERVAL_MS - MAX_RUN_DURATION_MS - FRESHNESS_MARGIN_MS;
 const MAX_LOGGED_STALE_ENTRIES = 10;
 const VALIDATOR_SNAPSHOT_TTL_SECONDS = 24 * 60 * 60;
 const MAX_VALIDATOR_ENTRIES = 1000;

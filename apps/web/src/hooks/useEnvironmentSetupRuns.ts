@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import {
   isAgentActiveSetupRunStatus,
@@ -9,6 +9,7 @@ import {
 } from '@kilocode/cloud-agent-profile';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { SetupRunResponse } from '@/lib/cloud-agent/environment-setup/response';
+import type { SetupRunCompact } from '@/lib/cloud-agent/environment-setup/read';
 import {
   setupRunFullFetchKeyPart,
   setupRunListFetchKeyPart,
@@ -82,13 +83,20 @@ function useScopedFullQuery<T>(params: {
   scopeKey: string;
   enabled: boolean;
   refetchInterval: (data: T | undefined) => number | false;
+  consumeSeeded?: (queryKey: readonly unknown[]) => boolean;
 }) {
+  const queryClient = useQueryClient();
   const baseQueryFn = params.base.queryFn;
+  const consumeSeeded = params.consumeSeeded;
   return useQuery<FullEnvelope<T>>({
     queryKey: params.queryKey,
     enabled: params.enabled,
     queryFn: async context => {
       if (typeof baseQueryFn !== 'function') throw new Error('Missing setup-run query function');
+      if (consumeSeeded?.(context.queryKey)) {
+        const seeded = queryClient.getQueryData<FullEnvelope<T>>(context.queryKey);
+        if (seeded) return seeded;
+      }
       return { scopeKey: params.scopeKey, data: await baseQueryFn(context as never) };
     },
     refetchInterval: query => {
@@ -133,6 +141,7 @@ export function useEnvironmentSetupRunBySession(
   options: SetupRunReadOptions = {}
 ): UseQueryResult<SetupRunResponse | null> {
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const enabled = options.enabled !== false && !!cloudAgentSessionId;
   const live = options.liveState ?? UNAVAILABLE_SETUP_RUN_LIVE_STATE;
   const input = {
@@ -140,18 +149,89 @@ export function useEnvironmentSetupRunBySession(
     cloudAgentSessionId: cloudAgentSessionId ?? '',
   };
   const scopeKey = `${options.organizationId ?? ''}:${cloudAgentSessionId ?? ''}`;
+  const compactBase = trpc.cloudEnvironments.setupRuns.getBySessionCompact.queryOptions(input);
+  const withCompactBase =
+    trpc.cloudEnvironments.setupRuns.getBySessionWithCompact.queryOptions(input);
+  const fullBase = trpc.cloudEnvironments.setupRuns.getBySession.queryOptions(input);
+
+  const [settledKey, setSettledKey] = useState<string | null>(null);
+  const initialSettled = settledKey === scopeKey;
+  const liveRef = useRef(live);
+  liveRef.current = live;
+  const seededFullKeys = useRef(new Set<string>());
+
+  // The combined initial read fetches the full run and compact token together,
+  // so the first load never waits on a sequential compact-then-full waterfall.
+  const withCompactQuery = useQuery({
+    ...withCompactBase,
+    enabled: enabled && live.available && !initialSettled,
+    staleTime: Infinity,
+    queryFn: async context => {
+      const baseQueryFn = withCompactBase.queryFn;
+      if (typeof baseQueryFn !== 'function') {
+        throw new Error('Missing setup-run with-compact query function');
+      }
+      const liveAtRequest = liveRef.current;
+      const result = (await baseQueryFn(context as never)) as {
+        run: SetupRunResponse | null;
+        compact: {
+          id: string;
+          status: SetupRunResponse['status'];
+          draftEnvironmentId: string | null;
+          targetEnvironmentId: string | null;
+          publishedEnvironmentId: string | null;
+          cloudAgentSessionId: string | null;
+          token: string;
+        } | null;
+      };
+      if (queryClient.getQueryData(compactBase.queryKey) === undefined) {
+        queryClient.setQueryData(compactBase.queryKey, result.compact);
+      }
+      if (result.compact) {
+        const effectiveLive = liveAtRequest.available
+          ? liveAtRequest
+          : UNAVAILABLE_SETUP_RUN_LIVE_STATE;
+        const keyPart = setupRunFullFetchKeyPart({
+          live: effectiveLive,
+          compactToken: result.compact.token,
+        });
+        const fullKey = [...fullBase.queryKey, keyPart];
+        if (queryClient.getQueryData(fullKey) === undefined) {
+          queryClient.setQueryData(fullKey, { scopeKey, data: result.run });
+        }
+        seededFullKeys.current.add(JSON.stringify(fullKey));
+      }
+      return result;
+    },
+  });
+
+  useEffect(() => {
+    if (!enabled || !live.available) return;
+    if (withCompactQuery.isSuccess) {
+      setSettledKey(scopeKey);
+    }
+  }, [enabled, live.available, scopeKey, withCompactQuery.isSuccess]);
+
+  useEffect(() => {
+    seededFullKeys.current.clear();
+  }, [scopeKey]);
 
   const compactQuery = useQuery(
     trpc.cloudEnvironments.setupRuns.getBySessionCompact.queryOptions(input, {
-      enabled: enabled && live.available,
+      enabled: enabled && live.available && initialSettled && withCompactQuery.isSuccess,
+      staleTime: POLL_INTERVAL_MS,
       refetchInterval: query =>
         live.available && isAgentActive(query.state.data?.status) ? POLL_INTERVAL_MS : false,
     })
   );
   // A failed compact read behaves like an unavailable live stream: the full
   // read takes over with its own remote polling so the setup card still loads.
-  const compactLive = live.available && !compactQuery.isError;
-  const compactLoaded = !live.available || compactQuery.isSuccess || compactQuery.isError;
+  const compactLive = live.available && withCompactQuery.isSuccess && !compactQuery.isError;
+  const compactSettled =
+    withCompactQuery.isError ||
+    (withCompactQuery.isSuccess && (compactQuery.isSuccess || compactQuery.isError));
+  const compactLoaded =
+    !live.available || withCompactQuery.isError || (initialSettled && compactSettled);
   const compactAbsent = compactLive && compactQuery.isSuccess && compactQuery.data === null;
   const compactToken =
     compactLive && compactQuery.isSuccess ? (compactQuery.data?.token ?? null) : null;
@@ -159,10 +239,10 @@ export function useEnvironmentSetupRunBySession(
     enabled && compactLoaded && !compactAbsent && (compactToken !== null || !compactLive);
   const effectiveLive = compactLive ? live : UNAVAILABLE_SETUP_RUN_LIVE_STATE;
   const keyPart = setupRunFullFetchKeyPart({ live: effectiveLive, compactToken });
-  const fullBase = trpc.cloudEnvironments.setupRuns.getBySession.queryOptions(input);
+  const fullQueryKey = [...fullBase.queryKey, keyPart];
   const fullQuery = useScopedFullQuery({
     base: fullBase,
-    queryKey: [...fullBase.queryKey, keyPart],
+    queryKey: fullQueryKey,
     scopeKey,
     enabled: fullEnabled,
     refetchInterval: data =>
@@ -170,6 +250,12 @@ export function useEnvironmentSetupRunBySession(
         liveAvailable: effectiveLive.available,
         status: data?.status,
       }),
+    consumeSeeded: queryKey => {
+      const key = JSON.stringify(queryKey);
+      if (!seededFullKeys.current.has(key)) return false;
+      seededFullKeys.current.delete(key);
+      return true;
+    },
   });
 
   const lastRetriedAt = useRef<number | null>(null);
@@ -200,31 +286,86 @@ export function useEnvironmentSetupRunsForEnvironment(
   options: Options = {}
 ): UseQueryResult<SetupRunResponse[]> {
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const enabled = options.enabled !== false && !!environmentId;
   const input = { organizationId: options.organizationId, environmentId: environmentId ?? '' };
   const scopeKey = `${options.organizationId ?? ''}:${environmentId ?? ''}`;
+  const compactBase =
+    trpc.cloudEnvironments.setupRuns.listForEnvironmentCompact.queryOptions(input);
+  const withCompactBase =
+    trpc.cloudEnvironments.setupRuns.listForEnvironmentWithCompact.queryOptions(input);
+  const fullBase = trpc.cloudEnvironments.setupRuns.listForEnvironment.queryOptions(input);
+
+  const [settledKey, setSettledKey] = useState<string | null>(null);
+  const initialSettled = settledKey === scopeKey;
+  const seededFullKeys = useRef(new Set<string>());
+
+  const withCompactQuery = useQuery({
+    ...withCompactBase,
+    enabled: enabled && !initialSettled,
+    staleTime: Infinity,
+    queryFn: async context => {
+      const baseQueryFn = withCompactBase.queryFn;
+      if (typeof baseQueryFn !== 'function') {
+        throw new Error('Missing setup-run list with-compact query function');
+      }
+      const result = (await baseQueryFn(context as never)) as {
+        runs: SetupRunResponse[];
+        compact: { token: string; runs: SetupRunCompact[] };
+      };
+      if (queryClient.getQueryData(compactBase.queryKey) === undefined) {
+        queryClient.setQueryData(compactBase.queryKey, result.compact);
+      }
+      const fullKey = [...fullBase.queryKey, setupRunListFetchKeyPart(result.compact.token)];
+      if (queryClient.getQueryData(fullKey) === undefined) {
+        queryClient.setQueryData(fullKey, { scopeKey, data: result.runs });
+      }
+      seededFullKeys.current.add(JSON.stringify(fullKey));
+      return result;
+    },
+  });
+
+  useEffect(() => {
+    if (!enabled) return;
+    if (withCompactQuery.isSuccess) {
+      setSettledKey(scopeKey);
+    }
+  }, [enabled, scopeKey, withCompactQuery.isSuccess]);
+
+  useEffect(() => {
+    seededFullKeys.current.clear();
+  }, [scopeKey]);
 
   const compactQuery = useQuery(
     trpc.cloudEnvironments.setupRuns.listForEnvironmentCompact.queryOptions(input, {
-      enabled,
+      enabled: enabled && initialSettled && withCompactQuery.isSuccess,
+      staleTime: POLL_INTERVAL_MS,
       refetchInterval: query =>
         query.state.data?.runs.some(run => isAgentActive(run.status)) ? POLL_INTERVAL_MS : false,
     })
   );
-  const compactFailed = compactQuery.isError;
-  const compactLoaded = compactQuery.isSuccess || compactFailed;
+  const compactFailed = withCompactQuery.isError || compactQuery.isError;
+  const compactSettled = compactQuery.isSuccess || compactQuery.isError;
+  const compactLoaded =
+    withCompactQuery.isError || (initialSettled && withCompactQuery.isSuccess && compactSettled);
   const compactToken = compactQuery.isSuccess ? (compactQuery.data?.token ?? null) : null;
-  const fullBase = trpc.cloudEnvironments.setupRuns.listForEnvironment.queryOptions(input);
+  const fullQueryKey = [
+    ...fullBase.queryKey,
+    compactFailed ? 'remote' : setupRunListFetchKeyPart(compactToken),
+  ];
   const fullQuery = useScopedFullQuery({
     base: fullBase,
-    queryKey: [
-      ...fullBase.queryKey,
-      compactFailed ? 'remote' : setupRunListFetchKeyPart(compactToken),
-    ],
+    queryKey: fullQueryKey,
     scopeKey,
-    enabled: enabled && compactLoaded,
+    enabled: enabled && compactLoaded && (compactToken !== null || compactFailed),
     refetchInterval: data =>
       compactFailed && data?.some(run => isAgentActive(run.status)) ? POLL_INTERVAL_MS : false,
+    consumeSeeded: queryKey => {
+      const key = JSON.stringify(queryKey);
+      if (!seededFullKeys.current.has(key)) return false;
+      seededFullKeys.current.delete(key);
+      return true;
+    },
   });
 
   const lastRetriedAt = useRef<number | null>(null);
@@ -284,8 +425,10 @@ export function useEnvironmentSetupRunMutations() {
         trpc.cloudEnvironments.setupRuns.getCompact.queryKey(),
         trpc.cloudEnvironments.setupRuns.getBySession.queryKey(),
         trpc.cloudEnvironments.setupRuns.getBySessionCompact.queryKey(),
+        trpc.cloudEnvironments.setupRuns.getBySessionWithCompact.queryKey(),
         trpc.cloudEnvironments.setupRuns.listForEnvironment.queryKey(),
         trpc.cloudEnvironments.setupRuns.listForEnvironmentCompact.queryKey(),
+        trpc.cloudEnvironments.setupRuns.listForEnvironmentWithCompact.queryKey(),
         trpc.cloudEnvironments.setupRuns.listOpen.queryKey(),
         trpc.cloudEnvironments.list.queryKey(),
         trpc.cloudEnvironments.listAll.queryKey(),

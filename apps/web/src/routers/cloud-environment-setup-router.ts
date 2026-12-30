@@ -51,10 +51,12 @@ import { safeErrorMessage } from '@/lib/cloud-agent/environment-setup/common';
 import { agentSecretEncryption } from '@/lib/cloud-agent/secret-encryption';
 import {
   setupRunBySessionCompact,
+  setupRunBySessionWithCompact,
   setupRunCompact,
   setupRunListResponses,
   setupRunResponse,
   setupRunsForEnvironmentCompact,
+  setupRunsForEnvironmentWithCompact,
 } from '@/lib/cloud-agent/environment-setup/read';
 import { buildSetupPrompt } from '@/lib/cloud-agent/environment-setup/prompt';
 import { ENVIRONMENT_SETUP_SKILL } from '@/lib/cloud-agent/environment-setup/skill';
@@ -311,6 +313,17 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
       const owner = await requireReadOwner(ctx, input.organizationId);
       return setupRunBySessionCompact(input.cloudAgentSessionId, owner);
     }),
+  getBySessionWithCompact: baseProcedure
+    .input(ownerInput.extend({ cloudAgentSessionId: z.string().min(1) }))
+    .query(async ({ ctx, input }) => {
+      const owner = await requireReadOwner(ctx, input.organizationId);
+      return setupRunBySessionWithCompact(
+        input.cloudAgentSessionId,
+        owner,
+        ctx,
+        input.organizationId
+      );
+    }),
   listForEnvironment: baseProcedure
     .input(ownerInput.extend({ environmentId: z.uuid() }))
     .query(async ({ ctx, input }) => {
@@ -323,6 +336,12 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       const owner = await requireReadOwner(ctx, input.organizationId);
       return setupRunsForEnvironmentCompact(input.environmentId, owner);
+    }),
+  listForEnvironmentWithCompact: baseProcedure
+    .input(ownerInput.extend({ environmentId: z.uuid() }))
+    .query(async ({ ctx, input }) => {
+      const owner = await requireReadOwner(ctx, input.organizationId);
+      return setupRunsForEnvironmentWithCompact(input.environmentId, owner);
     }),
   listOpen: baseProcedure.input(ownerInput).query(async ({ ctx, input }) => {
     const owner = await requireReadOwner(ctx, input.organizationId);

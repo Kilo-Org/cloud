@@ -3,9 +3,10 @@ import {
   cloud_agent_environment_setup_runs as runsTable,
   cloud_agent_environment_vars as varsTable,
   cloud_agent_environments as environmentsTable,
+  environmentSetupRunDataSchema,
   type CloudAgentEnvironmentSetupRun,
 } from '@kilocode/db/schema';
-import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
   getEnvironmentNames,
@@ -383,6 +384,85 @@ export async function setupRunCompact(
   return compact;
 }
 
+function environmentTokenSubquery(
+  environmentIdSql: SQL,
+  owner: EnvironmentOwner
+): SQL<string | null> {
+  return sql<string | null>`(select ${environmentTokenSql}
+    from ${environmentsTable}
+    where ${environmentsTable.id} = ${environmentIdSql}
+      and ${environmentOwnerCondition(owner)})`;
+}
+
+type RunWithCompactTokens = CloudAgentEnvironmentSetupRun & {
+  runToken: string;
+  draftEnvironmentToken: string | null;
+  targetEnvironmentToken: string | null;
+};
+
+function runWithCompactTokensSelection(owner: EnvironmentOwner) {
+  return {
+    ...getTableColumns(runsTable),
+    runToken: runTokenSql,
+    draftEnvironmentToken: environmentTokenSubquery(sql`${runsTable.draft_environment_id}`, owner),
+    targetEnvironmentToken: environmentTokenSubquery(
+      sql`coalesce(${runsTable.published_environment_id}, ${runsTable.target_environment_id})`,
+      owner
+    ),
+  };
+}
+
+function compactRunFromTokens(row: RunWithCompactTokens): SetupRunCompact {
+  const targetEnvironmentId = row.published_environment_id ?? row.target_environment_id;
+  return {
+    id: row.id,
+    status: row.status,
+    draftEnvironmentId: row.draft_environment_id,
+    targetEnvironmentId: row.target_environment_id,
+    publishedEnvironmentId: row.published_environment_id,
+    cloudAgentSessionId: row.cloud_agent_session_id,
+    token: setupRunCompactToken({
+      runId: row.id,
+      runToken: row.runToken,
+      draftEnvironmentId: row.draft_environment_id,
+      draftEnvironmentToken: row.draft_environment_id ? row.draftEnvironmentToken : null,
+      targetEnvironmentId,
+      targetEnvironmentToken: targetEnvironmentId ? row.targetEnvironmentToken : null,
+    }),
+  };
+}
+
+function setupRunFromTokens(row: RunWithCompactTokens): CloudAgentEnvironmentSetupRun {
+  const {
+    runToken: _runToken,
+    draftEnvironmentToken: _draft,
+    targetEnvironmentToken: _target,
+    ...run
+  } = row;
+  return { ...run, data: environmentSetupRunDataSchema.parse(run.data) };
+}
+
+export async function setupRunBySessionWithCompact(
+  cloudAgentSessionId: string,
+  owner: EnvironmentOwner,
+  ctx?: TRPCContext,
+  organizationId?: string
+): Promise<{ run: SetupRunResponse | null; compact: SetupRunCompact | null }> {
+  const [row] = await db
+    .select(runWithCompactTokensSelection(owner))
+    .from(runsTable)
+    .where(
+      and(eq(runsTable.cloud_agent_session_id, cloudAgentSessionId), setupRunOwnerCondition(owner))
+    )
+    .limit(1);
+  if (!row) return { run: null, compact: null };
+  const run = setupRunFromTokens(row as RunWithCompactTokens);
+  return {
+    run: await setupRunResponse(run, owner, ctx, organizationId),
+    compact: compactRunFromTokens(row as RunWithCompactTokens),
+  };
+}
+
 export async function setupRunBySessionCompact(
   cloudAgentSessionId: string,
   owner: EnvironmentOwner
@@ -397,6 +477,33 @@ export async function setupRunBySessionCompact(
   if (!row) return null;
   const [compact] = await toCompactRuns([row], owner);
   return compact ?? null;
+}
+
+export async function setupRunsForEnvironmentWithCompact(
+  environmentId: string,
+  owner: EnvironmentOwner
+): Promise<{ runs: SetupRunResponse[]; compact: SetupRunListCompact }> {
+  const rows = await db
+    .select(runWithCompactTokensSelection(owner))
+    .from(runsTable)
+    .where(
+      and(
+        setupRunOwnerCondition(owner),
+        or(
+          eq(runsTable.target_environment_id, environmentId),
+          eq(runsTable.draft_environment_id, environmentId),
+          eq(runsTable.published_environment_id, environmentId)
+        )
+      )
+    )
+    .orderBy(desc(runsTable.created_at))
+    .limit(20);
+  const runs = rows.map(row => setupRunFromTokens(row as RunWithCompactTokens));
+  const compactRuns = rows.map(row => compactRunFromTokens(row as RunWithCompactTokens));
+  return {
+    runs: await setupRunListResponses(runs, owner),
+    compact: { token: setupRunListCompactToken(compactRuns), runs: compactRuns },
+  };
 }
 
 export async function setupRunsForEnvironmentCompact(

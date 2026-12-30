@@ -13,6 +13,7 @@ import type { KFactoryOrganizationErasureOutboxPayload } from '@kilocode/db/sche
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kfactoryBlobStore } from './blob';
 import { kfactorySafeErrorFields } from './database';
+import { invalidateKFactoryTaskContentReads } from './task-content-reads';
 import {
   countKFactoryOwnerBlobRows,
   eraseKFactoryOwnerData,
@@ -86,6 +87,7 @@ export async function eraseKFactoryOrganizationWorkspace(
           throw new KFactoryOrganizationErasureDeadlineError();
         }
         try {
+          invalidateKFactoryTaskContentReads({ store, ownerId, objectKey: row.objectKey });
           await store.delete(row.objectKey);
         } catch (error) {
           if (!isKFactoryBlobMissingError(error)) throw error;

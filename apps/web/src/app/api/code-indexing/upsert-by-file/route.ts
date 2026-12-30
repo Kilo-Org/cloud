@@ -18,7 +18,10 @@ import {
 import { getIndexStorage } from '@/lib/code-indexing/storage';
 import { BoundedBatchPipeline } from '@/lib/code-indexing/batch-pipeline';
 import type { PreparedMilvusBatch } from '@/lib/code-indexing/milvus-storage';
-import type { ChunkWithMetadata } from '@/lib/code-indexing/types';
+import {
+  CodeIndexingOrganizationIdSchema,
+  type ChunkWithMetadata,
+} from '@/lib/code-indexing/types';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { code_indexing_manifest } from '@kilocode/db/schema';
 import {
@@ -40,7 +43,10 @@ const UPSERT_BODY_DEADLINE_MS = 60_000;
 
 const FormDataSchema = z.object({
   file: z.instanceof(File, { message: 'file must be a File object' }),
-  organizationId: z.string().optional().nullable(),
+  organizationId: z.preprocess(
+    value => (value === '' || value === null ? undefined : value),
+    CodeIndexingOrganizationIdSchema
+  ),
   projectId: z.string().min(1, { message: 'projectId is required' }),
   filePath: z.string().min(1, { message: 'filePath is required' }),
   fileHash: z.string().min(1, { message: 'fileHash is required' }),

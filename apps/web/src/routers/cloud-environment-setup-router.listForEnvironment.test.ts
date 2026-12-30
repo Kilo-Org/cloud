@@ -17,6 +17,8 @@ const mockListOpenSetupRunsForOwner = jest.fn<(...args: unknown[]) => Promise<un
 const mockSetupRunCompact = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockSetupRunBySessionCompact = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockSetupRunsForEnvironmentCompact = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockSetupRunBySessionWithToken = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockSetupRunsForEnvironmentWithTokens = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockBuildSetupRunDiff = jest.fn<(...args: unknown[]) => null>();
 const mockUtsRead = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockLegacyMint = jest.fn<(...args: unknown[]) => Promise<unknown>>();
@@ -73,6 +75,9 @@ jest.mock('@/lib/cloud-agent/environment-setup/read', () => {
     setupRunBySessionCompact: (...args: unknown[]) => mockSetupRunBySessionCompact(...args),
     setupRunsForEnvironmentCompact: (...args: unknown[]) =>
       mockSetupRunsForEnvironmentCompact(...args),
+    setupRunBySessionWithToken: (...args: unknown[]) => mockSetupRunBySessionWithToken(...args),
+    setupRunsForEnvironmentWithTokens: (...args: unknown[]) =>
+      mockSetupRunsForEnvironmentWithTokens(...args),
   };
 });
 
@@ -167,6 +172,23 @@ beforeEach(() => {
     token: 'list-token',
     runs: [],
   });
+  mockSetupRunBySessionWithToken.mockResolvedValue({
+    id: 'run-1',
+    status: 'running',
+    environmentName: 'Draft One',
+    compactToken: 'compact-token',
+  });
+  mockSetupRunsForEnvironmentWithTokens.mockResolvedValue([
+    {
+      id: 'run-1',
+      status: 'running',
+      draftEnvironmentId: 'draft-1',
+      environmentName: 'Draft One',
+      diff: null,
+      agentState: null,
+      compactToken: 'compact-token',
+    },
+  ]);
   mockGetEnvironmentNames.mockResolvedValue(new Map([['draft-1', 'Draft One']]));
   mockGetEnvironments.mockResolvedValue(
     new Map([
@@ -274,7 +296,7 @@ test('compact procedures reject a reader that is not allowed to read', async () 
   expect(mockSetupRunsForEnvironmentCompact).not.toHaveBeenCalled();
 });
 
-test('listForEnvironment reads environment names without loading vars or computing diffs', async () => {
+test('listForEnvironment returns token-bearing run responses without loading vars or diffs', async () => {
   const caller = callerFactory({ user } as TRPCContext).cloudEnvironmentSetupRouter;
 
   const result = await caller.listForEnvironment({
@@ -282,9 +304,9 @@ test('listForEnvironment reads environment names without loading vars or computi
   });
 
   expect(mockRequireReadOwner).toHaveBeenCalledWith(expect.objectContaining({ user }), undefined);
-  expect(mockListSetupRunsForEnvironment).toHaveBeenCalledWith({}, inputEnvironmentId, owner);
-  expect(mockGetEnvironmentNames).toHaveBeenCalledTimes(1);
-  expect(mockGetEnvironmentNames).toHaveBeenCalledWith({}, ['draft-1'], owner);
+  expect(mockSetupRunsForEnvironmentWithTokens).toHaveBeenCalledWith(inputEnvironmentId, owner);
+  expect(mockListSetupRunsForEnvironment).not.toHaveBeenCalled();
+  expect(mockGetEnvironmentNames).not.toHaveBeenCalled();
   expect(mockGetEnvironments).not.toHaveBeenCalled();
   expect(mockBuildSetupRunDiff).not.toHaveBeenCalled();
   expect(mockUtsRead).not.toHaveBeenCalled();
@@ -297,5 +319,21 @@ test('listForEnvironment reads environment names without loading vars or computi
     environmentName: 'Draft One',
     diff: null,
     agentState: null,
+    compactToken: 'compact-token',
   });
+});
+
+test('getBySession returns the token-bearing run response with the same read owner', async () => {
+  const caller = callerFactory({ user } as TRPCContext).cloudEnvironmentSetupRouter;
+
+  const result = await caller.getBySession({ cloudAgentSessionId: 'session-1' });
+
+  expect(mockRequireReadOwner).toHaveBeenCalledWith(expect.objectContaining({ user }), undefined);
+  expect(mockSetupRunBySessionWithToken).toHaveBeenCalledWith(
+    'session-1',
+    owner,
+    expect.objectContaining({ user }),
+    undefined
+  );
+  expect(result).toMatchObject({ id: 'run-1', compactToken: 'compact-token' });
 });

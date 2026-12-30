@@ -55,7 +55,8 @@ async function runKindCleanup(
   } catch (error) {
     return {
       deleted,
-      hasMore: lastBatchFull || stoppedByDeadline,
+      // A batch that throws did not finish, so there may be more rows to clean up.
+      hasMore: true,
       failure: kfactorySafeErrorFields(error),
     };
   }
@@ -118,14 +119,16 @@ export async function GET(request: Request) {
     return refusal;
   }
 
-  if (!kfactoryEnabled()) {
-    return skippedResponse();
-  }
-
   const run = createScheduledJobRun({
     jobName: JOB_NAME,
     environment: process.env.VERCEL_ENV ?? process.env.NODE_ENV,
   });
+
+  if (!kfactoryEnabled()) {
+    emitScheduledJobEvent(buildScheduledJobSuccessEvent(run, { skipped: true }));
+    return skippedResponse();
+  }
+
   const deadline = run.startedAt + WORK_BUDGET_MS;
 
   try {

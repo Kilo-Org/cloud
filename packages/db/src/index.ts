@@ -68,7 +68,10 @@ export {
 } from './security-agent-command-repository';
 export {
   activeCanonicalGitHubInstallation,
+  canonicalOrLegacyGitHubInstallationSql,
+  healthyCanonicalGitHubInstallationSql,
   organizationWorkflowGitHubConnectionEligibility,
+  type CanonicalGitHubInstallationOptions,
   organizationWorkflowGitHubConnectionSql,
   organizationWorkflowGitHubPreferenceSql,
 } from './organization-github-connection';
@@ -120,4 +123,15 @@ export {
   activeOrganizationOwnerSql,
   unblockedOrganizationOwnerRecipientSql,
 } from './organization-owner-recipient';
+export {
+  buildOrganizationServiceAccountUserValues,
+  computeOpenRouterDownstreamSafetyIdentifier,
+  computeOpenRouterUpstreamSafetyIdentifier,
+  computeProviderSpecificHash,
+  computeVercelDownstreamSafetyIdentifier,
+  OPENROUTER_PROVIDER_HASH_PEPPER,
+  organizationServiceAccountsLockKey,
+  VERCEL_PROVIDER_HASH_PEPPER,
+  type OrganizationServiceAccountUserValues,
+} from './organization-service-account';
 export { and, eq, inArray, like, lt, ne, or, sql } from 'drizzle-orm';

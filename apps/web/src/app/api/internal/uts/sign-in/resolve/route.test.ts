@@ -1381,6 +1381,45 @@ it('provisions an exact first-time WorkOS user and membership before importing, 
   expect(await (await call(input)).json()).toEqual(response);
 });
 
+it('waits for the existing WorkOS method lookup before observing the live WorkOS connection', async () => {
+  const { id, input } = await seedWorkosMember();
+  let entered!: () => void;
+  let release!: () => void;
+  const methodLookupStarted = new Promise<void>(resolve => {
+    entered = resolve;
+  });
+  const releaseMethodLookup = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  const originalFindFirst = db.query.user_auth_provider.findFirst.bind(db.query.user_auth_provider);
+  const findFirst = originalFindFirst as (
+    ...args: unknown[]
+  ) => ReturnType<typeof originalFindFirst>;
+  const lookup = jest
+    .spyOn(db.query.user_auth_provider, 'findFirst')
+    .mockImplementationOnce((async (...args: unknown[]) => {
+      entered();
+      await releaseMethodLookup;
+      return findFirst(...args);
+    }) as never);
+  try {
+    const responsePromise = call(input);
+    await methodLookupStarted;
+    // Flush pending microtasks and timers so a concurrent workosProof would reach its first
+    // lookup before we assert it has not started.
+    await new Promise(resolve => setImmediate(resolve));
+    expect(mockSsoAuthority).not.toHaveBeenCalled();
+    expect(lookupWorkosConnection).not.toHaveBeenCalled();
+    release();
+    expect(await (await responsePromise).json()).toEqual({ outcome: 'ready', accountId: id });
+    expect(mockSsoAuthority).toHaveBeenCalled();
+    expect(lookupWorkosConnection).toHaveBeenCalledTimes(1);
+  } finally {
+    release();
+    lookup.mockRestore();
+  }
+});
+
 it('refuses first-time WorkOS signup when the connection is no longer active for its Web organization', async () => {
   const input = await seedWorkosSignup();
   jest.mocked(lookupWorkosConnection).mockResolvedValue({

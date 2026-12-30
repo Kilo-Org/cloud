@@ -598,8 +598,6 @@ describe('the UTS configs themselves', () => {
     expect(
       webAuthnRelatedOrigins({
         appUrl: `https://${String(rpId)}`,
-        vercelEnv: 'production',
-        vercelTargetEnv: 'production',
         requestHost: String(rpId),
       })
     ).toEqual({ origins: [UTS_ENDPOINTS.production.issuer] });

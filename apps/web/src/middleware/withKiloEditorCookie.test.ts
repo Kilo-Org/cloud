@@ -39,10 +39,16 @@ describe('withKiloEditorCookie', () => {
     for (const url of [
       'https://example.test/api/auth/uts/start?source=vscode',
       'https://example.test/api/auth/uts/start/?source=vscode',
+      'https://example.test/api/auth/uts/start///?source=vscode',
+      'https://example.test/api/%61uth/uts/start?source=vscode',
+      'https://example.test/api/%61uth/uts/start/?source=vscode',
       'https://example.test/api/auth/uts/start?source=vscode&callbackPath=%2Fprofile',
       'https://example.test/api/auth/uts/start/?source=vscode&callbackPath=%2Fprofile',
       'https://example.test/api/auth/uts/reset-browser?source=vscode',
       'https://example.test/api/auth/uts/reset-browser/?source=vscode',
+      'https://example.test/api/auth/uts/reset-browser///?source=vscode',
+      'https://example.test/api/%61uth/uts/reset-browser?source=vscode',
+      'https://example.test/api/%61uth/uts/reset-browser/?source=vscode',
     ]) {
       const response = await run(url);
       expect(response?.headers.getSetCookie() ?? []).toEqual([]);

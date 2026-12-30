@@ -1,3 +1,7 @@
+import {
+  NOTIFICATION_PREFERENCE_COLUMNS,
+  NOTIFICATION_PREFERENCE_DEFAULTS,
+} from '@kilocode/notifications';
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
@@ -186,7 +190,7 @@ async function readViewerPushStatus(userId: string): Promise<{
   }>(sql`
     SELECT
       (
-        SELECT ${user_notification_preferences.spend_alerts_enabled}
+        SELECT ${user_notification_preferences[NOTIFICATION_PREFERENCE_COLUMNS.spendAlerts]}
         FROM ${user_notification_preferences}
         WHERE ${user_notification_preferences.user_id} = ${userId}
         LIMIT 1
@@ -199,7 +203,7 @@ async function readViewerPushStatus(userId: string): Promise<{
   `);
   const row = rows[0];
   return {
-    pushCategoryEnabled: row?.categoryEnabled ?? true,
+    pushCategoryEnabled: row?.categoryEnabled ?? NOTIFICATION_PREFERENCE_DEFAULTS.spendAlerts,
     pushChannelBlocked: !row?.hasPushToken,
   };
 }

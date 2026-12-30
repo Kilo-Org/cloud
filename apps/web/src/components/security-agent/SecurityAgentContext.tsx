@@ -566,6 +566,7 @@ type SecurityAgentQueryProcedureName = keyof SecurityAgentOrgNamespace &
 
 const SECURITY_AGENT_SCOPE_PROCEDURES = [
   { scope: 'findings', procedure: 'listFindings' },
+  { scope: 'findings', procedure: 'getAnalysisCapacity' },
   { scope: 'findingDetails', procedure: 'getFinding' },
   { scope: 'analysis', procedure: 'getAnalysis' },
   { scope: 'stats', procedure: 'getStats' },

@@ -271,8 +271,21 @@ internal object SessionNotifications {
    * to it, and the Approve record of the newer ask this call built is dropped
    * because nothing shows it. The superseded ask's record is retired only after
    * the newer card is posted.
+   *
+   * The stored card is the one `shownAt` actually drew, so an elapsed quiet
+   * window changes the stored state once rather than on every later post. A
+   * non-forced post whose effective card, retirement marker, and retirement
+   * backlog already match the stored state returns before any commit, rebuild,
+   * notify, sweep, or alarm work. `force` keeps a restore after process death
+   * and a quiet-alarm delivery rebuilding the card and re-arming the alarm even
+   * when storage already matches.
    */
-  fun post(context: Context, card: SessionNotificationCard, dismissAfterMs: Long) {
+  fun post(
+    context: Context,
+    card: SessionNotificationCard,
+    dismissAfterMs: Long,
+    force: Boolean = false
+  ) {
     // One clock read for the whole post: the card drawn now and the quiet
     // alarm must agree on whether the quiet window has passed.
     val nowMs = System.currentTimeMillis()
@@ -282,18 +295,33 @@ internal object SessionNotifications {
     // Approve record must keep answering the ask it shows.
     val previousJson = state(context).getString(KEY_PREFIX + card.sessionId, null)
     val previousApprovalKey = approvalKeyOf(previousJson)
-    val stored = card.toJson()
+    val shown = card.shownAt(nowMs)
+    val stored = shown.toJson()
     if (timeoutMs > 0) {
       stored.put(FINISHED_UNTIL, nowMs + timeoutMs)
     }
-    state(context)
-      .edit()
-      .putString(KEY_PREFIX + card.sessionId, stored.toString())
-      .commitOrReport("Cannot persist the followed session card")
+    val legacyRetired = state(context).getBoolean(LEGACY_RETIRED_PREFIX + card.sessionId, false)
+    val staleRetiring =
+      retiring(context, card.sessionId) - setOfNotNull(card.approvalKey, previousApprovalKey)
+    if (
+      !force &&
+        timeoutMs == 0L &&
+        previousJson == stored.toString() &&
+        legacyRetired &&
+        staleRetiring.isEmpty()
+    ) {
+      return
+    }
+    if (previousJson != stored.toString()) {
+      state(context)
+        .edit()
+        .putString(KEY_PREFIX + card.sessionId, stored.toString())
+        .commitOrReport("Cannot persist the followed session card")
+    }
     // Retire the earlier build's records before this post builds its own, so
     // the retirement can only act on what the earlier build left behind. The
     // per-session marker skips the repeated no-op cleanup on later updates.
-    if (!state(context).getBoolean(LEGACY_RETIRED_PREFIX + card.sessionId, false)) {
+    if (!legacyRetired) {
       cancelLegacy(context, card.sessionId, card)
       state(context)
         .edit()
@@ -301,7 +329,7 @@ internal object SessionNotifications {
         .commitOrReport("Cannot record the retired legacy card")
     }
     try {
-      val builder = builder(context, card.shownAt(nowMs))
+      val builder = builder(context, shown)
       if (timeoutMs > 0 && Build.VERSION.SDK_INT >= 26) {
         builder.setTimeoutAfter(timeoutMs)
       }
@@ -447,6 +475,11 @@ internal object SessionNotifications {
    * entry when the shade holds no card of this session to describe.
    */
   private fun restoreStored(context: Context, sessionId: String, previousJson: String?) {
+    val current = state(context).getString(KEY_PREFIX + sessionId, null)
+    val marker = state(context).getBoolean(LEGACY_RETIRED_PREFIX + sessionId, false)
+    if (current == previousJson && (previousJson != null || !marker)) {
+      return
+    }
     val editor = state(context).edit()
     if (previousJson == null) {
       // No card survives, so the retirement marker must not either: it is only
@@ -505,7 +538,7 @@ internal object SessionNotifications {
     if (quietAtMs <= 0 || card.quietAtMs.toLong() != quietAtMs) {
       return
     }
-    post(context, card, 0)
+    post(context, card, 0, force = true)
   }
 
   fun restore(context: Context, sessionId: String) {
@@ -514,7 +547,7 @@ internal object SessionNotifications {
     if (json.has(FINISHED_UNTIL)) {
       return
     }
-    post(context, SessionNotificationCard().apply { fillFromJson(json) }, 0)
+    post(context, SessionNotificationCard().apply { fillFromJson(json) }, 0, force = true)
   }
 
   private fun quietIntent(context: Context, sessionId: String, quietAtMs: Long): PendingIntent =

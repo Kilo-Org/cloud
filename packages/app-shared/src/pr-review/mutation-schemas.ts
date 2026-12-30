@@ -33,6 +33,12 @@ export const REVIEW_SIDES = ['LEFT', 'RIGHT'] as const;
 export const ReviewSideSchema = z.enum(REVIEW_SIDES);
 export type ReviewSide = z.infer<typeof ReviewSideSchema>;
 
+// A posted PR comment is either an inline review comment or a conversation
+// (issue) comment.
+export const COMMENT_KINDS = ['review', 'conversation'] as const;
+export const CommentKindSchema = z.enum(COMMENT_KINDS);
+export type CommentKind = z.infer<typeof CommentKindSchema>;
+
 // Diff anchor shared by comment positions, provider inline comments, and the
 // mobile composer route parser.
 export const CommentAnchorSchema = z

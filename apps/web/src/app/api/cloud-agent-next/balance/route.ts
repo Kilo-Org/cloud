@@ -9,9 +9,7 @@ import { z } from 'zod';
 import { waitUntil } from '@vercel/functions';
 import { createVerifier, type Verifier } from '@kilocode/verify';
 import {
-  hasInteractiveBrowserSignIn,
-  KILO_WEB_CLIENT_ID,
-  PERSONAL_RUNTIME_CONTROL_LIFETIME_SECONDS,
+  isPersonalRuntimeControlAdmitted,
   PERSONAL_RUNTIME_CONTROL_SCOPES,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
@@ -105,15 +103,14 @@ export async function POST(request: Request): Promise<Response> {
   }
   const { caller, claims } = result;
   if (
-    caller.clientId !== KILO_WEB_CLIENT_ID ||
-    caller.org !== null ||
-    caller.actor !== null ||
-    claims.req !== undefined ||
-    claims.bot_user !== undefined ||
-    claims.cloud_session !== sessionId ||
-    claims.exp - claims.iat > PERSONAL_RUNTIME_CONTROL_LIFETIME_SECONDS ||
-    !hasInteractiveBrowserSignIn(claims.amr) ||
-    request.headers.has('x-kilocode-organizationid')
+    !isPersonalRuntimeControlAdmitted({
+      clientId: caller.clientId,
+      org: caller.org,
+      actor: caller.actor,
+      claims,
+      expectedCloudSession: sessionId,
+      hasOrganizationHeader: request.headers.has('x-kilocode-organizationid'),
+    })
   )
     return status(403);
   const [user, session] = await Promise.all([

@@ -41,7 +41,6 @@ import {
 } from './security-findings-query';
 
 const CAPACITY_POLL_INTERVAL_MS = 5000;
-const CAPACITY_QUERY_PARAMS = { status: 'open' as const, limit: 1, offset: 0 };
 const EMPTY_FINDINGS: SecurityFindingWithRemediation[] = [];
 
 function shouldPatchListFindings(transition: FindingStatusTransitionResult): boolean {
@@ -298,11 +297,8 @@ export function SecurityFindingsPage() {
         ? trpc.organizations.securityAgent.getStats.queryKey(ownerInput)
         : trpc.securityAgent.getStats.queryKey();
       const capacityQueryKey = isOrg
-        ? trpc.organizations.securityAgent.listFindings.queryKey({
-            organizationId: organizationId ?? '',
-            ...CAPACITY_QUERY_PARAMS,
-          })
-        : trpc.securityAgent.listFindings.queryKey(CAPACITY_QUERY_PARAMS);
+        ? trpc.organizations.securityAgent.getAnalysisCapacity.queryKey(ownerInput)
+        : trpc.securityAgent.getAnalysisCapacity.queryKey();
 
       if (invalidation.listFindings) {
         if (shouldPatchListFindings(transition)) {
@@ -314,14 +310,13 @@ export function SecurityFindingsPage() {
           });
           if (needsRefetch) {
             void queryClient.invalidateQueries({ queryKey: listFindingsQueryKey });
-          } else {
-            // The row patch bumps the list's updatedAt; refresh the cached
-            // capacity response so its counters stay authoritative.
-            void queryClient.invalidateQueries({ queryKey: capacityQueryKey, exact: true });
           }
         } else {
           void queryClient.invalidateQueries({ queryKey: listFindingsQueryKey });
         }
+        // Capacity now lives under its own query key, so refresh it explicitly
+        // whenever the findings list changes to keep its counters authoritative.
+        void queryClient.invalidateQueries({ queryKey: capacityQueryKey, exact: true });
       }
       if (invalidation.stats) {
         void queryClient.invalidateQueries({ queryKey: statsQueryKey });
@@ -341,11 +336,10 @@ export function SecurityFindingsPage() {
   const capacityQueryEnabled = findingsEnabled && mainRunningCount + mainOptimisticAdditional > 0;
   const { data: capacityData, dataUpdatedAt: capacityUpdatedAt } = useQuery({
     ...(isOrg
-      ? trpc.organizations.securityAgent.listFindings.queryOptions({
+      ? trpc.organizations.securityAgent.getAnalysisCapacity.queryOptions({
           organizationId: organizationId ?? '',
-          ...CAPACITY_QUERY_PARAMS,
         })
-      : trpc.securityAgent.listFindings.queryOptions(CAPACITY_QUERY_PARAMS)),
+      : trpc.securityAgent.getAnalysisCapacity.queryOptions()),
     enabled: capacityQueryEnabled,
     staleTime: 0,
     refetchInterval: query => {

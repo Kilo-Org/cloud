@@ -17,10 +17,7 @@ import {
   utsAppReturnPath,
 } from '@kilocode/uts-contracts';
 import type { NotificationCategoryKey } from '@kilocode/notifications/schemas';
-import {
-  browserSessionSetup,
-  startUtsBrowserMethodAdd,
-} from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { startUtsBrowserMethodAdd } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   baseProcedure,
   createTRPCRouter,
@@ -196,13 +193,15 @@ import {
   endUtsBrowserSessionsOf,
   requiresUtsSignOutConfirmation,
 } from '@/lib/auth/uts-sign-out-everywhere';
-import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  isSecureBrowserAuthority,
+  utsBrowserSessionServingEnvironment,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   browserReservationIsLive,
   readBrowserAuthority,
   storeBrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { createAutoTopUpSetupCheckoutSession, getStripeInvoicesPage } from '@/lib/stripe';
 import {
   reportChargeAttempted,
@@ -1659,10 +1658,7 @@ export const userRouter = createTRPCRouter({
             });
           }
 
-          const authoritySecure = (browserSessionSetup()?.appOrigin ?? NEXTAUTH_URL).startsWith(
-            'https://'
-          );
-          const secure = NEXTAUTH_URL.startsWith('https://');
+          const secure = isSecureBrowserAuthority();
           const requestCookieHeader = (await headers()).get('cookie');
           const bindingCookie = created.bindingCookie;
           const cookieHeader =
@@ -1671,7 +1667,7 @@ export const userRouter = createTRPCRouter({
               : [requestCookieHeader, `${bindingCookie.name}=${bindingCookie.value}`]
                   .filter((part): part is string => Boolean(part))
                   .join('; ');
-          const selected = await readBrowserAuthority(cookieHeader, authoritySecure);
+          const selected = await readBrowserAuthority(cookieHeader, secure);
           if (
             selected.kind !== 'initial' &&
             !(selected.kind === 'current' && selected.authority.user_id === ctx.user.id)

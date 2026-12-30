@@ -4270,6 +4270,18 @@
           "organization_self_hosted_runners": "write"
         },
         "maxPerHour": 120
+      },
+      {
+        "grant": "github-app-token",
+        "installation": "kwf-readonly",
+        "repositories": [
+          "Kilo-Org/cloud"
+        ],
+        "permissions": {
+          "contents": "read",
+          "pull_requests": "read"
+        },
+        "maxPerHour": 60
       }
     ]
   },

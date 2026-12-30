@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@jest/globals';
+import { describe, expect, it, jest } from '@jest/globals';
 import {
   getSandboxAllocationRequest,
   SELECTABLE_SANDBOX_ALLOCATIONS,
@@ -40,7 +40,11 @@ import {
   cloudAgentTerminalSizeSchema,
   cloudAgentTerminalPtySchema,
   executionStatusNextSchema,
+  type baseListHostedWorkspacesNextSchema,
+  type hostedSessionSummarySchema,
+  type hostedWorkspaceSummarySchema,
 } from './cloud-agent-next-schemas';
+import type * as SessionIngestContracts from '@kilocode/session-ingest-contracts';
 import { MAX_MCP_PLAINTEXT_BYTES } from '@cloud-agent-shared/prepare-session-limits';
 import { SessionMessageCompletionSourceSchema } from '@cloud-agent-shared/session-message-state';
 import {
@@ -50,6 +54,60 @@ import {
   CloudAgentMessageResultBaseOutputSchema,
   CloudAgentMessageResultStatusSchema,
 } from '@kilocode/session-ingest-contracts';
+
+describe('hosted git URL schemas', () => {
+  it('derive their bound from the shared MAX_GIT_URL_LENGTH', async () => {
+    let isolated!: {
+      hostedSessionSummarySchema: typeof hostedSessionSummarySchema;
+      hostedWorkspaceSummarySchema: typeof hostedWorkspaceSummarySchema;
+      baseListHostedWorkspacesNextSchema: typeof baseListHostedWorkspacesNextSchema;
+    };
+    await jest.isolateModulesAsync(async () => {
+      try {
+        jest.doMock('@kilocode/session-ingest-contracts', () => ({
+          ...jest.requireActual<typeof SessionIngestContracts>(
+            '@kilocode/session-ingest-contracts'
+          ),
+          MAX_GIT_URL_LENGTH: 12,
+        }));
+        isolated = await import('./cloud-agent-next-schemas');
+      } finally {
+        jest.dontMock('@kilocode/session-ingest-contracts');
+      }
+    });
+
+    const tooLong = 'a'.repeat(13);
+    const atLimit = 'a'.repeat(12);
+    expect(
+      isolated.hostedSessionSummarySchema.safeParse({
+        kiloSessionId: KILO_SESSION_ID,
+        cloudAgentSessionId: 'session-1',
+        workspaceId: null,
+        userId: 'user-1',
+        organizationId: null,
+        title: null,
+        gitUrl: tooLong,
+        gitBranch: null,
+        profileId: null,
+        createdOnPlatform: 'web',
+        created: 0,
+        updated: 0,
+      }).success
+    ).toBe(false);
+    expect(isolated.hostedWorkspaceSummarySchema.shape.gitUrl.safeParse(tooLong).success).toBe(
+      false
+    );
+    expect(isolated.hostedWorkspaceSummarySchema.shape.gitUrl.safeParse(atLimit).success).toBe(
+      true
+    );
+    expect(
+      isolated.baseListHostedWorkspacesNextSchema.safeParse({ repositoryUrl: tooLong }).success
+    ).toBe(false);
+    expect(
+      isolated.baseListHostedWorkspacesNextSchema.safeParse({ repositoryUrl: atLimit }).success
+    ).toBe(true);
+  });
+});
 
 const MESSAGE_UUID = '12345678-1234-4234-9234-123456789abc';
 const ATTACHMENT_ID = '87654321-4321-4321-8321-cba987654321';

@@ -167,6 +167,8 @@ let nextIdTokenNonceOverride: string | undefined;
 let lastTokenRequestBody: URLSearchParams | undefined;
 
 const originalFetch = global.fetch;
+const originalAppUrlOverride = process.env.APP_URL_OVERRIDE;
+const originalVercel = process.env.VERCEL;
 
 beforeAll(async () => {
   const { publicKey, privateKey } = await generateKeyPair('RS256');
@@ -197,10 +199,16 @@ beforeAll(async () => {
 
 afterAll(() => {
   global.fetch = originalFetch;
+  if (originalAppUrlOverride === undefined) delete process.env.APP_URL_OVERRIDE;
+  else process.env.APP_URL_OVERRIDE = originalAppUrlOverride;
+  if (originalVercel === undefined) delete process.env.VERCEL;
+  else process.env.VERCEL = originalVercel;
 });
 
 beforeEach(() => {
   jest.clearAllMocks();
+  process.env.APP_URL_OVERRIDE = APP_ORIGIN;
+  delete process.env.VERCEL;
   resetDiscoveryCache();
   cookieStore.clear();
   continuations.clear();
@@ -1216,4 +1224,67 @@ describe('standalone OpenAI BYOK connect flow', () => {
       expect(connections.saveOpenAiChatGptConnection).not.toHaveBeenCalled();
     }
   );
+
+  it('derives OpenAI connect cookie security from isSecureBrowserAuthority rather than NEXTAUTH_URL', async () => {
+    const priorOverride = process.env.APP_URL_OVERRIDE;
+    const priorVercel = process.env.VERCEL;
+    try {
+      process.env.APP_URL_OVERRIDE = 'http://app.example.test:3000';
+      delete process.env.VERCEL;
+
+      await authorizeConnect();
+      const startRes = await startRoute(
+        new NextRequest(`${APP_ORIGIN}/api/auth/openai/connect/start`, {
+          method: 'POST',
+          headers: { origin: APP_ORIGIN, host: 'app.kilo.ai', cookie: BINDING_COOKIE },
+        })
+      );
+      expect(startRes.status).toBe(200);
+      expect(browser.readBrowserAuthority).toHaveBeenLastCalledWith(expect.any(String), false);
+      const startCookie = startRes.headers
+        .getSetCookie()
+        .find(c => c.includes('kilo-openai-connect-'));
+      expect(startCookie).toBeDefined();
+      expect(startCookie).not.toMatch(/^__Host-/);
+      expect(startCookie).not.toContain('Secure');
+      const state = new URL(((await startRes.json()) as { url: string }).url).searchParams.get(
+        'state'
+      )!;
+      const binder = startCookie!.split(';')[0];
+
+      browser.readBrowserAuthority.mockResolvedValueOnce({ kind: 'unavailable' } as never);
+      const callbackRes = await callbackRoute(
+        new NextRequest(`${APP_ORIGIN}/auth/openai/callback?code=code-http&state=${state}`, {
+          headers: { cookie: `${BINDING_COOKIE}; ${binder}` },
+        }),
+        {}
+      );
+      expect(browser.readBrowserAuthority).toHaveBeenLastCalledWith(expect.any(String), false);
+      expect(callbackRes.headers.get('set-cookie')).toContain(`${binder.split('=')[0]}=;`);
+      expect(callbackRes.headers.get('set-cookie')).not.toContain('__Host-');
+      expect(callbackRes.headers.get('set-cookie')).not.toContain('Secure');
+
+      process.env.APP_URL_OVERRIDE = 'http://app.example.test:3000';
+      process.env.VERCEL = '1';
+      await authorizeConnect();
+      const vercelRes = await startRoute(
+        new NextRequest(`${APP_ORIGIN}/api/auth/openai/connect/start`, {
+          method: 'POST',
+          headers: { origin: APP_ORIGIN, host: 'app.kilo.ai', cookie: BINDING_COOKIE },
+        })
+      );
+      expect(vercelRes.status).toBe(200);
+      expect(browser.readBrowserAuthority).toHaveBeenLastCalledWith(expect.any(String), true);
+      const vercelCookie = vercelRes.headers
+        .getSetCookie()
+        .find(c => c.includes('kilo-openai-connect-'));
+      expect(vercelCookie).toMatch(/^__Host-kilo-openai-connect-/);
+      expect(vercelCookie).toContain('Secure');
+    } finally {
+      if (priorOverride === undefined) delete process.env.APP_URL_OVERRIDE;
+      else process.env.APP_URL_OVERRIDE = priorOverride;
+      if (priorVercel === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = priorVercel;
+    }
+  });
 });

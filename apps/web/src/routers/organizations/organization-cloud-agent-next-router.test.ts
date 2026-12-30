@@ -1665,6 +1665,26 @@ describe('organizationCloudAgentNextRouter.getSandboxStatus', () => {
     expect(mockGetBalanceForOrganizationUser).not.toHaveBeenCalled();
   });
 
+  it('normalizes an uppercase organizationId before authorization and ownership checks', async () => {
+    await expect(
+      createCaller({ user }).getSandboxStatus({
+        ...input,
+        organizationId: ORGANIZATION_ID.toUpperCase(),
+      })
+    ).resolves.toEqual(snapshot);
+    expect(mockEnsureOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ user }),
+      ORGANIZATION_ID
+    );
+    expect(mockVerifyOrgOwnsSessionV2ByCloudAgentId).toHaveBeenCalledWith(
+      expect.anything(),
+      ORGANIZATION_ID,
+      user.id,
+      cloudAgentSessionId
+    );
+    expect(mockGetSandboxStatus).toHaveBeenCalledWith(cloudAgentSessionId);
+  });
+
   it('returns a retryable error when the Worker read stalls past the mobile read budget', async () => {
     jest.useFakeTimers();
     try {
@@ -2139,6 +2159,30 @@ describe('organizationCloudAgentNextRouter worktree changes access', () => {
         } finally {
           env.restore();
         }
+      });
+
+      it('answers a failed scoped message-result read with the shared retryable copy', async () => {
+        const query = jest.fn<(...args: unknown[]) => Promise<unknown>>(async () => {
+          throw new Error('scoped read failed');
+        });
+        mockCreateScopedOrganizationQuery.mockResolvedValueOnce(query);
+        const caller = createCaller({
+          user: owner,
+          headersList: new Headers(),
+          scopedUtsBrowserSession: true as const,
+        });
+        await expect(
+          caller.getMessageResult({
+            organizationId: organization.id,
+            cloudAgentSessionId: orgSessionId,
+            expectedWorktreeId: worktreeId,
+            messageId: reviewMessageId,
+          })
+        ).rejects.toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Message result is temporarily unavailable. Try again.',
+        });
+        expect(mockGetMessageResult).not.toHaveBeenCalled();
       });
     }
 

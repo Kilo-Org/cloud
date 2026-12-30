@@ -405,7 +405,10 @@ describe('active-sessions-router.list', () => {
 
     const originalSelect = db.select.bind(db);
     const isEnrichmentSelect = (fields: unknown): boolean =>
-      fields !== null && typeof fields === 'object' && 'session_id' in fields;
+      fields !== null &&
+      typeof fields === 'object' &&
+      'session_id' in fields &&
+      !('run_open' in fields);
     let enrichmentSelects = 0;
     const selectSpy = jest.spyOn(db, 'select').mockImplementation((fields?: unknown) => {
       if (isEnrichmentSelect(fields)) enrichmentSelects++;
@@ -476,7 +479,12 @@ describe('active-sessions-router.list', () => {
     // list.
     const originalSelect = db.select.bind(db);
     const selectSpy = jest.spyOn(db, 'select').mockImplementation(fields => {
-      if (fields !== null && typeof fields === 'object' && 'session_id' in fields) {
+      if (
+        fields !== null &&
+        typeof fields === 'object' &&
+        'session_id' in fields &&
+        !('run_open' in fields)
+      ) {
         throw new Error('synthetic enrichment db failure');
       }
       return Reflect.apply(originalSelect, db, fields === undefined ? [] : [fields]);
@@ -781,7 +789,12 @@ describe('active-sessions-router.list', () => {
       const caller = await createCallerForUser(ssoUser.id);
       const originalSelect = db.select.bind(db);
       const selectSpy = jest.spyOn(db, 'select').mockImplementation(fields => {
-        if (fields !== null && typeof fields === 'object' && 'session_id' in fields) {
+        if (
+          fields !== null &&
+          typeof fields === 'object' &&
+          'session_id' in fields &&
+          !('run_open' in fields)
+        ) {
           throw new Error('synthetic enrichment db failure sso');
         }
         return Reflect.apply(originalSelect, db, fields === undefined ? [] : [fields]);
@@ -941,7 +954,10 @@ describe('active-sessions-router.list', () => {
       // enrichment select must throw; auth reads share the same client.
       const originalSelect = db.select.bind(db);
       const isEnrichmentSelect = (fields: unknown): boolean =>
-        fields !== null && typeof fields === 'object' && 'session_id' in fields;
+        fields !== null &&
+        typeof fields === 'object' &&
+        'session_id' in fields &&
+        !('run_open' in fields);
 
       // Unfiltered: best-effort unenriched passthrough (same contract as the
       // existing enrichment-failure test). Match the enrichment projection so

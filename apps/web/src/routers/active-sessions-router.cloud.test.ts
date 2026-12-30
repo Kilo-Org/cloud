@@ -801,9 +801,16 @@ describe('active-sessions-router.list cloud merge', () => {
     const originalSelect = db.select.bind(db);
     const isCloudSelect = (fields: unknown): boolean =>
       fields !== null && typeof fields === 'object' && 'run_open' in fields;
+    const isEnrichmentSelect = (fields: unknown): boolean =>
+      fields !== null &&
+      typeof fields === 'object' &&
+      'session_id' in fields &&
+      !isCloudSelect(fields);
     let cloudSelects = 0;
+    let enrichmentSelects = 0;
     const selectSpy = jest.spyOn(db, 'select').mockImplementation((fields?: unknown) => {
       if (isCloudSelect(fields)) cloudSelects++;
+      if (isEnrichmentSelect(fields)) enrichmentSelects++;
       return Reflect.apply(originalSelect, db, fields === undefined ? [] : [fields]);
     });
 
@@ -814,6 +821,7 @@ describe('active-sessions-router.list cloud merge', () => {
       expect(result.sessions.map(s => s.id)).toEqual([sessionId]);
       // Exactly one cloud-candidates select — enrichment skipped when ids are empty.
       expect(cloudSelects).toBe(1);
+      expect(enrichmentSelects).toBe(0);
     } finally {
       selectSpy.mockRestore();
     }

@@ -177,12 +177,8 @@ export function WorkspaceArtifactsView({
 
   const sandboxNotRunning = isSandboxNotRunning(sandbox?.status);
 
-  if (!open) {
-    return <Sheet modal={false} open={false} onOpenChange={onOpenChange} />;
-  }
-
   return (
-    <Sheet modal={false} open onOpenChange={onOpenChange}>
+    <Sheet modal={false} open={open} onOpenChange={onOpenChange}>
       <SheetContent
         id="workspace-artifacts-panel"
         side="right"

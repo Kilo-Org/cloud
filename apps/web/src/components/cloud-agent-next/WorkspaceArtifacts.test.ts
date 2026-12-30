@@ -69,13 +69,18 @@ jest.mock('@/components/ui/button', () => {
 
 jest.mock('@/components/ui/sheet', () => {
   const react = jest.requireActual<typeof ReactModule>('react');
+  const SheetOpenContext = react.createContext(false);
   const block =
     (tag: string) =>
     ({ children }: { children?: ReactNode }) =>
       react.createElement(tag, null, children);
   return {
-    Sheet: ({ children }: { children?: ReactNode }) =>
-      react.createElement(react.Fragment, null, children),
+    Sheet: ({ children, open = false }: { children?: ReactNode; open?: boolean }) =>
+      react.createElement(
+        SheetOpenContext.Provider,
+        { value: open },
+        react.createElement('div', { 'data-sheet-open': String(open) }, children)
+      ),
     SheetClose: ({ children }: { children?: ReactNode }) =>
       react.createElement(react.Fragment, null, children),
     SheetContent: ({
@@ -85,7 +90,12 @@ jest.mock('@/components/ui/sheet', () => {
     }: React.HTMLAttributes<HTMLDivElement> & {
       children?: ReactNode;
       portalContainer?: unknown;
-    }) => react.createElement('div', props, children),
+    }) => {
+      const open = react.useContext(SheetOpenContext);
+      return open
+        ? react.createElement('div', props, children)
+        : react.createElement('div', { 'data-sheet-content': 'closed' });
+    },
     SheetHeader: block('header'),
     SheetTitle: block('h2'),
   };
@@ -324,10 +334,6 @@ describe('WorkspaceArtifacts', () => {
   it('does not subscribe to sandbox status or render panel content while closed', async () => {
     const session = uniqueId('artifacts_closed');
     let renderCount = 0;
-    function CountingView(props: React.ComponentProps<typeof WorkspaceArtifactsView>) {
-      renderCount++;
-      return createElement(WorkspaceArtifactsView, props);
-    }
     const viewProps = {
       userId: 'user_1',
       cloudAgentSessionId: session,
@@ -340,13 +346,18 @@ describe('WorkspaceArtifacts', () => {
         createElement(
           QueryClientProvider,
           { client: queryClient },
-          createElement(CountingView, viewProps)
+          createElement(
+            React.Profiler,
+            { id: 'workspace-artifacts', onRender: () => renderCount++ },
+            createElement(WorkspaceArtifactsView, viewProps)
+          )
         )
       );
     });
     await settle();
 
     expect(dom.container.querySelector('#workspace-artifacts-panel')).toBeNull();
+    expect(dom.container.querySelector('[data-sheet-open="false"]')).not.toBeNull();
     const rendersAfterMount = renderCount;
     publishSandboxStatusPush({
       scopeId: session,
@@ -358,6 +369,27 @@ describe('WorkspaceArtifacts', () => {
     expect(renderCount).toBe(rendersAfterMount);
     expect(dom.container.querySelector('#workspace-artifacts-panel')).toBeNull();
     expect(mockGetSandboxStatus).not.toHaveBeenCalled();
+  });
+
+  it('keeps the sheet content mounted on close so the exit animation can run', async () => {
+    const session = uniqueId('artifacts_close_transition');
+    const viewProps = {
+      userId: 'user_1',
+      cloudAgentSessionId: session,
+      open: true,
+      readOnly: false,
+      onOpenChange: jest.fn(),
+    };
+    render(createElement(WorkspaceArtifactsView, viewProps));
+    await settle();
+    expect(dom.container.querySelector('#workspace-artifacts-panel')).not.toBeNull();
+
+    render(createElement(WorkspaceArtifactsView, { ...viewProps, open: false }));
+    await settle();
+
+    expect(dom.container.querySelector('[data-sheet-open="false"]')).not.toBeNull();
+    expect(dom.container.querySelector('[data-sheet-content="closed"]')).not.toBeNull();
+    expect(dom.container.querySelector('#workspace-artifacts-panel')).toBeNull();
   });
 
   it('reads the shared sandbox snapshot and skips grouping while closed', async () => {

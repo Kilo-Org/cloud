@@ -1,17 +1,7 @@
-import {
-  ALREADY_OWNS_DEMO,
-  formatAlreadyOwnsDemoMessage,
-  parseAlreadyOwnsDemoMessage,
-} from './sales-demo-conflict';
+import { formatAlreadyOwnsDemoMessage, parseAlreadyOwnsDemoMessage } from './sales-demo-conflict';
 
 describe('sales-demo conflict codec', () => {
   it('formats the colon-delimited wire format', () => {
-    expect(
-      formatAlreadyOwnsDemoMessage({
-        organizationId: 'org-123',
-        organizationName: 'Kilo Enterprise Demo',
-      })
-    ).toBe(`${ALREADY_OWNS_DEMO}:org-123:Kilo Enterprise Demo`);
     expect(
       formatAlreadyOwnsDemoMessage({
         organizationId: 'org-123',

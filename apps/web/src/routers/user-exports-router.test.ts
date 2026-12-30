@@ -57,9 +57,20 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
     ),
   };
 });
+jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
+  const actual = jest.requireActual<typeof organizationsUtils>(
+    '@kilocode/web-shared/routers/organizations/utils'
+  );
+  return {
+    ...actual,
+    signedOrganizationIdFromContext: jest.fn(actual.signedOrganizationIdFromContext),
+  };
+});
 
 import { isDataExportDownloadCodeRateLimited } from '@/lib/auth/data-export-download-code-rate-limit';
 import { sendDataExportDownloadCodeEmail } from '@kilocode/web-shared/lib/email';
+import type * as organizationsUtils from '@kilocode/web-shared/routers/organizations/utils';
+import { signedOrganizationIdFromContext } from '@kilocode/web-shared/routers/organizations/utils';
 import type * as organizationSsoPolicy from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { resolveEffectiveOrganizationSsoPolicies } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
@@ -76,6 +87,10 @@ const mockWorkerDispatch = jest.mocked(dispatchUserDataExport);
 type WorkerDispatchResult = Awaited<ReturnType<typeof dispatchUserDataExport>>;
 const mockWaitUntil = jest.mocked(waitUntil);
 const mockResolveSsoPolicies = jest.mocked(resolveEffectiveOrganizationSsoPolicies);
+const mockSignedOrganizationIdFromContext = jest.mocked(signedOrganizationIdFromContext);
+const actualSignedOrganizationIdFromContext = jest.requireActual<typeof organizationsUtils>(
+  '@kilocode/web-shared/routers/organizations/utils'
+).signedOrganizationIdFromContext;
 
 const OWNER_EMAIL = 'data-export-owner@admin.example.com';
 const EMAIL_CANARY = 'canary-pii-marker@example.com';
@@ -95,6 +110,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockSignedOrganizationIdFromContext.mockImplementation(actualSignedOrganizationIdFromContext);
   mockRateLimited.mockResolvedValue(false);
   mockSendCode.mockResolvedValue({ sent: true });
   mockWorkerDispatch.mockResolvedValue({ kind: 'accepted' });
@@ -1547,6 +1563,26 @@ describe('user exports organization scope and SSO policy', () => {
       });
     }
   );
+
+  it('scopes exports through the canonical signed organization context helper', async () => {
+    const signedOrganization = await createTestOrganization('Export Helper Signed', owner.id, 0);
+    const strayOrganization = await createTestOrganization('Export Helper Stray', owner.id, 0);
+    const signedExportId = await insertReadyOrganizationExport(owner.id, signedOrganization.id);
+    const strayExportId = await insertReadyOrganizationExport(owner.id, strayOrganization.id);
+    mockSignedOrganizationIdFromContext.mockReturnValue(signedOrganization.id);
+    const caller = userExportsRouter.createCaller({
+      user: owner,
+      authViaToken: false,
+      utsSignedOrganizationId: strayOrganization.id,
+    });
+
+    await expect(caller.exportableOrganizations()).resolves.toEqual({
+      organizations: [{ id: signedOrganization.id, name: 'Export Helper Signed' }],
+    });
+    const listed = await caller.list();
+    expect(listed.exports.map(record => record.id)).toEqual([signedExportId]);
+    expect(listed.exports.map(record => record.id)).not.toContain(strayExportId);
+  });
 
   it('prefers signedOrganizationId over utsSignedOrganizationId when both are present', async () => {
     const signedOrganization = await createTestOrganization('Export Signed Primary', owner.id, 0);

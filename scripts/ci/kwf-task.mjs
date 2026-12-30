@@ -4,7 +4,9 @@
 // here as an explicit argv array and spawned with shell: false.
 import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 
 import { LINT_GROUPS, PACKAGE_TYPECHECK_GROUPS } from '../affected-workspaces.mjs';
 import { isMainModule } from '../validate.mjs';
@@ -15,9 +17,33 @@ import { MAX_BINS, MAX_MEMBERS_PER_BIN, commandFor } from './pack-selected-tests
 
 export const MAX_RESULT_BYTES = 64 * 1024;
 export const MAX_ANNOTATIONS = 50;
+export const MAX_AFFECTED_INPUT_BYTES = 16 * 1024;
 const MAX_CAPTURE_BYTES = 256 * 1024;
 const SUITE_NAMES = new Set(['ci', 'kilo-app-ci', 'extension-ci', 'kilo-mcp-catalog']);
 const PROFILES = new Set(['fast', 'normal', 'postgres', 'isolated', 'hosted']);
+const TASK_KEY_RE = /^[a-zA-Z0-9._:/-]{1,256}$/;
+const POSTGRES_BASE_URL = 'postgresql://postgres:postgres@localhost:5432/postgres';
+const POSTGRES_LABEL_URL =
+  'postgresql://postgres:postgres@localhost:5432/manual_request_labels_test';
+const TIMEOUT_GRACE_MS = 1000;
+const AFFECTED_STRING_FIELDS = [
+  'reasons',
+  'full_checks',
+  'dirs',
+  'deploy_dirs',
+  'packages',
+  'test_only_dirs',
+  'test_only_packages',
+  'test_only_files',
+  'own_test_only_dirs',
+  'config_test_dirs',
+];
+const AFFECTED_KEYS = new Set([
+  'base',
+  'base_valid',
+  'full',
+  ...AFFECTED_STRING_FIELDS,
+]);
 
 const KIND_REASONS = Object.freeze({
   'browser-acl': 'requires a Docker-backed privileged PostgreSQL proof',
@@ -47,6 +73,37 @@ function requireObject(value, name) {
 function requireString(value, name) {
   if (typeof value !== 'string' || value === '') fail(`${name} must be a non-empty string`);
   return value;
+}
+
+function requireTaskKey(value, name) {
+  if (typeof value !== 'string' || !TASK_KEY_RE.test(value)) {
+    fail(`${name} must match ${TASK_KEY_RE}`);
+  }
+  return value;
+}
+
+function requireStringArray(value, name) {
+  if (!Array.isArray(value) || value.some(entry => typeof entry !== 'string')) {
+    fail(`${name} must be an array of strings`);
+  }
+  return value;
+}
+
+function validateAffectedSelection(value) {
+  const affected = requireObject(value, 'affected');
+  for (const key of Object.keys(affected)) {
+    if (!AFFECTED_KEYS.has(key)) fail(`affected has unexpected field ${key}`);
+  }
+  if (typeof affected.base !== 'string') fail('affected.base must be a string');
+  requireBoolean(affected.base_valid, 'affected.base_valid');
+  requireBoolean(affected.full, 'affected.full');
+  for (const field of AFFECTED_STRING_FIELDS) {
+    requireStringArray(affected[field], `affected.${field}`);
+  }
+  if (Buffer.byteLength(JSON.stringify(affected), 'utf8') > MAX_AFFECTED_INPUT_BYTES) {
+    fail(`affected selection exceeds ${MAX_AFFECTED_INPUT_BYTES} bytes`);
+  }
+  return affected;
 }
 
 function requireBoolean(value, name) {
@@ -125,7 +182,7 @@ function validateShardInput(input, { total, label }) {
   return { shard, total: actualTotal };
 }
 
-function buildCommands(kind, input) {
+function buildCommands(kind, input, options = {}) {
   switch (kind) {
     case 'format-check':
       validateInputFields(input, []);
@@ -161,25 +218,44 @@ function buildCommands(kind, input) {
       };
     }
     case 'typecheck-group': {
-      validateInputFields(input, ['group']);
+      validateInputFields(input, ['group', 'affected']);
       const group = requireString(input.group, 'group');
       if (!TYPE_CHECK_GROUPS.has(group)) fail(`unknown typecheck group ${group}`);
-      const steps =
-        group === 'trpc'
-          ? [
-              step('pnpm', ['--filter', '@kilocode/trpc', 'build']),
-              step('scripts/typecheck-all.sh', ['--group', 'trpc'], {
-                env: { KILO_TYPECHECK_TRPC_BUILT: '1' },
-              }),
-            ]
-          : [step('scripts/typecheck-all.sh', ['--group', group])];
-      return { steps };
+      const affected = validateAffectedSelection(input.affected);
+      const affectedEnv = { KILO_AFFECTED: JSON.stringify(affected) };
+      if (group === 'trpc') {
+        return {
+          steps: [
+            step('pnpm', ['--filter', '@kilocode/trpc', 'run', 'build']),
+            step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build']),
+            step('scripts/typecheck-all.sh', ['--group', 'trpc'], {
+              env: { ...affectedEnv, KILO_TYPECHECK_TRPC_BUILT: '1' },
+            }),
+          ],
+        };
+      }
+      return {
+        steps: [step('scripts/typecheck-all.sh', ['--group', group], { env: affectedEnv })],
+      };
     }
     case 'lint-group': {
-      validateInputFields(input, ['group']);
+      validateInputFields(input, ['group', 'affected']);
       const group = requireString(input.group, 'group');
       if (!LINT_GROUP_SET.has(group)) fail(`unknown lint group ${group}`);
-      return { steps: [step('scripts/lint-all.sh', ['--group', group])] };
+      const affected = validateAffectedSelection(input.affected);
+      const affectedEnv = { KILO_AFFECTED: JSON.stringify(affected) };
+      if (group === 'trpc') {
+        return {
+          steps: [
+            step('pnpm', ['--filter', '@kilocode/trpc', 'run', 'build']),
+            step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build']),
+            step('scripts/lint-all.sh', ['--group', 'trpc'], { env: affectedEnv }),
+          ],
+        };
+      }
+      return {
+        steps: [step('scripts/lint-all.sh', ['--group', group], { env: affectedEnv })],
+      };
     }
     case 'web-test-shard': {
       validateInputFields(input, ['mode', 'shard', 'shardTotal', 'files']);
@@ -231,7 +307,7 @@ function buildCommands(kind, input) {
               'test',
               ...shardArgs,
               '--findRelatedTests',
-              ...files.map(file => resolve(file)),
+              ...files.map(file => resolve(options.cwd ?? process.cwd(), file)),
               '--passWithNoTests',
             ]),
           ],
@@ -275,9 +351,13 @@ function buildCommands(kind, input) {
           ],
         };
       }
-      return {
-        steps: [migrate, step('pnpm', ['--filter', '@kilocode/worker-utils', 'test:postgres'])],
-      };
+      if (suite === 'worker-utils') {
+        return {
+          steps: [migrate, step('pnpm', ['--filter', '@kilocode/worker-utils', 'test:postgres'])],
+        };
+      }
+      fail(`unknown test-scripts-db suite ${suite}`);
+      break;
     }
     case 'uts-postgres': {
       validateInputFields(input, ['suite']);
@@ -292,13 +372,11 @@ function buildCommands(kind, input) {
       if (identity) {
         return {
           steps: [
-            step('pnpm', [
-              '--filter',
-              'cloudflare-uts',
-              'run',
-              'test:postgres',
-              `--shard=${identity[1]}/4`,
-            ]),
+            step(
+              'node',
+              ['--import', 'tsx', 'scripts/ci-postgres.ts', `identity-store-${identity[1]}`],
+              { cwd: 'services/uts' }
+            ),
           ],
         };
       }
@@ -329,7 +407,14 @@ function buildCommands(kind, input) {
       });
       const targetedFromTestOnly = input.targetedFromTestOnly ?? false;
       requireBoolean(targetedFromTestOnly, 'targetedFromTestOnly');
-      const env = { ROW: row };
+      const workspaceRoot = resolve(options.cwd ?? process.cwd());
+      const runnerTemp = options.runnerTemp ?? tmpdir();
+      const env = {
+        ROW: row,
+        RUNNER_TEMP: runnerTemp,
+        GITHUB_WORKSPACE: workspaceRoot,
+        POSTGRES_URL: POSTGRES_BASE_URL,
+      };
       if (files.length > 0) env.TARGETED_FILES = JSON.stringify(files);
       if (targetedFromTestOnly) env.TARGETED_FROM_TEST_ONLY = 'true';
       return { steps: [step('bash', ['scripts/ci/run-cloud-agent-parts.sh'], { env })] };
@@ -342,7 +427,29 @@ function buildCommands(kind, input) {
       }
       const members = requireMembers(input.members);
       const steps = [];
+      let reason = null;
       for (const member of members) {
+        if (member.name === 'auto-routing-benchmark' && member.suite === 'python') {
+          reason ??= 'auto-routing-benchmark python suite requires a provisioned host Python venv';
+          continue;
+        }
+        if (member.name === 'kilo-extension' && member.suite?.startsWith('shard-')) {
+          const shard = Number(member.suite.slice('shard-'.length));
+          if (!Number.isInteger(shard) || shard < 1 || shard > 2) {
+            fail(`workspace ${member.name} has invalid suite ${member.suite}`);
+          }
+          steps.push(
+            step('pnpm', [
+              '--filter',
+              'kilo-extension',
+              'exec',
+              'vitest',
+              'run',
+              `--shard=${shard}/2`,
+            ])
+          );
+          continue;
+        }
         let argv;
         try {
           argv = commandFor(member);
@@ -354,25 +461,36 @@ function buildCommands(kind, input) {
         }
         steps.push(step(argv[0], argv.slice(1)));
       }
+      return reason ? { steps, reason } : { steps };
+    }
+    case 'mobile-typecheck': {
+      validateInputFields(input, ['trpcOnly']);
+      const trpcOnly = input.trpcOnly ?? false;
+      requireBoolean(trpcOnly, 'trpcOnly');
+      const steps = [
+        step('pnpm', ['--filter', '@kilocode/trpc', 'run', 'build']),
+        step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build']),
+        step('pnpm', ['--filter', 'kilo-app', 'exec', 'expo', 'customize', 'tsconfig.json']),
+        step(
+          ...fixedNodeEval(
+            "const fs=require('node:fs');const t=fs.readFileSync('apps/mobile/.expo/types/router.d.ts','utf8');if(!t.includes('}/login`'))process.exit(1);"
+          )
+        ),
+        step('pnpm', ['--filter', 'kilo-app', 'run', 'typecheck']),
+      ];
+      if (trpcOnly) {
+        steps.push(
+          step('pnpm', ['--filter', 'kilo-app', 'exec', 'expo', 'config', '--type', 'public'])
+        );
+      }
       return { steps };
     }
-    case 'mobile-typecheck':
-      validateInputFields(input, []);
-      return {
-        steps: [
-          step('pnpm', ['--filter', 'kilo-app', 'exec', 'expo', 'customize', 'tsconfig.json']),
-          step(
-            ...fixedNodeEval(
-              "const fs=require('node:fs');const t=fs.readFileSync('apps/mobile/.expo/types/router.d.ts','utf8');if(!t.includes('}/login`'))process.exit(1);"
-            )
-          ),
-          step('pnpm', ['--filter', 'kilo-app', 'run', 'typecheck']),
-        ],
-      };
     case 'mobile-lint':
       validateInputFields(input, []);
       return {
         steps: [
+          step('pnpm', ['--filter', '@kilocode/trpc', 'run', 'build']),
+          step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build']),
           step('./node_modules/.bin/oxlint', [
             '--config',
             'apps/mobile/.oxlintrc.json',
@@ -383,7 +501,7 @@ function buildCommands(kind, input) {
       };
     case 'mobile-test-shard': {
       const shard = validateShardInput(input, { total: 16, label: 'mobile-test' });
-      const steps = [];
+      const steps = [step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build'])];
       if (shard.shard === 1) {
         steps.push(step('pnpm', ['--filter', 'kilo-app', 'run', 'assert:all']));
       }
@@ -428,7 +546,12 @@ function buildCommands(kind, input) {
       };
     case 'mobile-check-unused':
       validateInputFields(input, []);
-      return { steps: [step('pnpm', ['--filter', 'kilo-app', 'run', 'check:unused'])] };
+      return {
+        steps: [
+          step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build']),
+          step('pnpm', ['--filter', 'kilo-app', 'run', 'check:unused']),
+        ],
+      };
     case 'extension-verify':
       validateInputFields(input, []);
       return {
@@ -515,28 +638,68 @@ function buildCommands(kind, input) {
     case 'mobile-diagram-host':
       validateInputFields(input, []);
       return { steps: [] };
-    case 'session-sync-postgres':
-      validateInputFields(input, []);
-      return {
-        steps: [
-          step('node', ['scripts/ci/prepare-postgres-test-db.mjs', 'reset', 'postgres']),
-          step('pnpm', ['drizzle', 'migrate'], { env: { NODE_ENV: 'development' } }),
-          step('node', [
-            'scripts/ci/prepare-postgres-test-db.mjs',
-            'clone',
-            'postgres',
-            'manual_request_labels_test',
-          ]),
-          step('pnpm', ['--filter', 'cloudflare-session-sync', 'test:postgres']),
-          step('node', [
-            'scripts/ci/prepare-postgres-test-db.mjs',
-            'reset',
-            'manual_request_labels_test',
-          ]),
-          step('pnpm', ['drizzle', 'migrate'], { env: { NODE_ENV: 'development' } }),
-          step('pnpm', ['--filter', 'auto-routing', 'test:postgres']),
-        ],
-      };
+    case 'session-sync-postgres': {
+      validateInputFields(input, ['sessionSync', 'autoRoutingPostgres']);
+      const sessionSync = requireBoolean(input.sessionSync, 'sessionSync');
+      const autoRoutingPostgres = requireBoolean(input.autoRoutingPostgres, 'autoRoutingPostgres');
+      if (!sessionSync && !autoRoutingPostgres) {
+        fail('session-sync-postgres requires sessionSync or autoRoutingPostgres');
+      }
+      const steps = [];
+      const baseEnv = { POSTGRES_URL: POSTGRES_BASE_URL };
+      const labelEnv = { POSTGRES_URL: POSTGRES_LABEL_URL };
+      if (sessionSync) {
+        steps.push(
+          step('node', ['scripts/ci/prepare-postgres-test-db.mjs', 'reset', 'postgres'], {
+            env: baseEnv,
+          })
+        );
+        steps.push(
+          step('pnpm', ['drizzle', 'migrate'], {
+            env: { ...baseEnv, NODE_ENV: 'development' },
+          })
+        );
+        if (autoRoutingPostgres) {
+          steps.push(
+            step(
+              'node',
+              [
+                'scripts/ci/prepare-postgres-test-db.mjs',
+                'clone',
+                'postgres',
+                'manual_request_labels_test',
+              ],
+              { env: baseEnv }
+            )
+          );
+        }
+        steps.push(
+          step('pnpm', ['--filter', 'cloudflare-session-sync', 'test:postgres'], {
+            env: baseEnv,
+          })
+        );
+      }
+      if (autoRoutingPostgres) {
+        if (!sessionSync) {
+          steps.push(
+            step(
+              'node',
+              ['scripts/ci/prepare-postgres-test-db.mjs', 'reset', 'manual_request_labels_test'],
+              { env: baseEnv }
+            )
+          );
+          steps.push(
+            step('pnpm', ['drizzle', 'migrate'], {
+              env: { ...labelEnv, NODE_ENV: 'development' },
+            })
+          );
+        }
+        steps.push(
+          step('pnpm', ['--filter', 'auto-routing', 'test:postgres'], { env: labelEnv })
+        );
+      }
+      return { steps };
+    }
     case 'mobile-ssh-rust':
       validateInputFields(input, []);
       return {
@@ -556,12 +719,23 @@ function buildCommands(kind, input) {
       validateInputFields(input, []);
       return {
         steps: [
-          step('./node_modules/.bin/vitest', [
-            'run',
-            '--config',
-            'vitest.workers.config.ts',
-            'test/integration/execution-callback-settlement.test.ts',
-          ]),
+          step(
+            'timeout',
+            [
+              '--signal=TERM',
+              '--kill-after=15s',
+              '300s',
+              './node_modules/.bin/vitest',
+              'run',
+              '--config',
+              'vitest.workers.config.ts',
+              'test/integration/execution-callback-settlement.test.ts',
+            ],
+            {
+              cwd: 'services/webhook-agent-ingest',
+              env: { WRANGLER_SEND_METRICS: 'false' },
+            }
+          ),
         ],
       };
     case 'web-build':
@@ -590,25 +764,55 @@ function buildCommands(kind, input) {
     case 'dependency-cycle-check':
       validateInputFields(input, []);
       return { steps: [step('node', ['scripts/check-web-dependency-cycles.mjs'])] };
-    case 'build-ai-gateway':
+    case 'build-ai-gateway': {
       validateInputFields(input, []);
+      const baseEnv = {
+        CI_SKIP_NEXT_TYPECHECK: '1',
+        CI_SKIP_SENTRY: '1',
+      };
       return {
         steps: [
-          step('pnpm', ['--filter', 'ai-gateway', 'run', 'test:vercel-config']),
-          step('pnpm', ['--filter', 'ai-gateway', 'run', 'build']),
+          step('cp', ['../web/.env', '.env'], { cwd: 'apps/ai-gateway' }),
+          step('cp', ['../web/.env.test', '.env.production.local'], { cwd: 'apps/ai-gateway' }),
+          step('pnpm', ['--filter', 'ai-gateway', 'run', 'test:vercel-config'], {
+            env: baseEnv,
+          }),
+          step('pnpm', ['--filter', 'ai-gateway', 'run', 'build'], {
+            env: {
+              ...baseEnv,
+              NODE_ENV: 'production',
+              VERCEL_ENV: 'production',
+              NEXTAUTH_URL: 'https://ci-build.invalid',
+              POSTGRES_URL: 'postgres://unused:unused@localhost:5432/unused',
+              UPSTASH_REDIS_REST_URL: 'https://redis.test.invalid',
+              UPSTASH_REDIS_REST_TOKEN: 'dummy-test-redis-token',
+              SENTRY_AUTH_TOKEN: '',
+            },
+          }),
         ],
       };
+    }
     case 'build-ai-gateway-secure-proxy':
       validateInputFields(input, []);
       return {
         steps: [
-          step('pnpm', ['--filter', 'ai-gateway-secure-proxy', 'run', 'test:next-config']),
-          step('pnpm', ['--filter', 'ai-gateway-secure-proxy', 'run', 'build']),
+          step('pnpm', ['--filter', 'ai-gateway-secure-proxy', 'run', 'test:next-config'], {
+            env: { CI_SKIP_NEXT_TYPECHECK: '1' },
+          }),
+          step('pnpm', ['--filter', 'ai-gateway-secure-proxy', 'run', 'build'], {
+            env: { CI_SKIP_NEXT_TYPECHECK: '1', NODE_ENV: 'production' },
+          }),
         ],
       };
     case 'drizzle-check':
       validateInputFields(input, []);
-      return { steps: [step('pnpm', ['drizzle', 'check'])] };
+      return {
+        steps: [
+          step('pnpm', ['drizzle', 'check'], {
+            env: { POSTGRES_URL: 'postgresql://unused:unused@localhost:5432/unused' },
+          }),
+        ],
+      };
     default:
       fail(`unknown task kind ${kind}`);
   }
@@ -654,10 +858,10 @@ export const TASK_INPUT_KINDS = Object.freeze([
 
 const TASK_KINDS = new Set(TASK_INPUT_KINDS);
 
-export function resolveTaskCommand(task) {
+export function resolveTaskCommand(task, options = {}) {
   requireObject(task, 'task');
   if (task.version !== undefined && task.version !== 1) fail('version must be 1');
-  const taskKey = requireString(task.taskKey ?? task.key, 'taskKey');
+  const taskKey = requireTaskKey(task.taskKey ?? task.key, 'taskKey');
   const suite = requireString(task.suite, 'suite');
   if (!SUITE_NAMES.has(suite)) fail(`unknown suite ${suite}`);
   const profile = requireString(task.profile, 'profile');
@@ -665,18 +869,29 @@ export function resolveTaskCommand(task) {
   const input = requireObject(task.input, 'input');
   const kind = requireString(input.kind, 'input.kind');
   if (!TASK_KINDS.has(kind)) fail(`unknown task kind ${kind}`);
-  const built = buildCommands(kind, input);
-  let unsupportedReason = built.reason ?? KIND_REASONS[kind] ?? null;
-  if (!unsupportedReason && (profile === 'isolated' || profile === 'hosted')) {
-    unsupportedReason = `profile ${profile} requires a capability unavailable to the native shadow sandbox`;
+  const profileReason =
+    profile === 'isolated' || profile === 'hosted'
+      ? `profile ${profile} requires a capability unavailable to the native shadow sandbox`
+      : null;
+  if (profileReason) {
+    return {
+      taskKey,
+      suite,
+      profile,
+      kind,
+      supported: false,
+      unsupportedReason: profileReason,
+      steps: [],
+    };
   }
-  const supported = unsupportedReason === null;
+  const built = buildCommands(kind, input, options);
+  const unsupportedReason = built.reason ?? KIND_REASONS[kind] ?? null;
   return {
     taskKey,
     suite,
     profile,
     kind,
-    supported,
+    supported: unsupportedReason === null,
     unsupportedReason,
     steps: built.steps,
   };
@@ -737,9 +952,22 @@ export function parseFailureAnnotations(output, cwd = process.cwd()) {
       add(match[1], Number(match[2]), Number(match[3]), match[4] ?? 'error', match[5]);
       continue;
     }
-    match = /^\s+at\s+.*\((.+?):(\d+):(\d+)\)\s*$/.exec(line);
-    if (match) {
-      add(match[1], Number(match[2]), Number(match[3]), 'error', 'test failure');
+    if (/^\s+at\s+/.test(line)) {
+      const trimmed = line.trim();
+      const location = /:(\d+):(\d+)\)?$/.exec(trimmed);
+      if (location) {
+        let framePath = trimmed.slice(0, location.index).replace(/^at\s+/, '');
+        const openParen = framePath.indexOf(' (');
+        if (openParen !== -1) framePath = framePath.slice(openParen + 2);
+        else if (framePath.startsWith('(')) framePath = framePath.slice(1);
+        add(
+          framePath,
+          Number(location[1]),
+          Number(location[2]),
+          'error',
+          'test failure'
+        );
+      }
       continue;
     }
     match = /^\s*FAIL\s+(.+?)\s*$/.exec(line);
@@ -757,9 +985,19 @@ export function parseFailureAnnotations(output, cwd = process.cwd()) {
   return annotations.slice(0, MAX_ANNOTATIONS);
 }
 
-function summarize(status, exitCode, annotations, unsupportedReason, errorMessage) {
+function summarize(
+  status,
+  exitCode,
+  annotations,
+  unsupportedReason,
+  errorMessage,
+  timeoutSeconds
+) {
   if (status === 'unsupported') return unsupportedReason ?? 'task capability is unsupported';
   if (status === 'success') return 'passed';
+  if (status === 'timed_out') {
+    return `task timed out${timeoutSeconds === undefined ? '' : ` after ${timeoutSeconds}s`}`;
+  }
   if (status === 'error') return errorMessage ?? 'task execution error';
   const first = annotations[0];
   if (first) return `${first.path}:${first.line}:${first.message}`.slice(0, 512);
@@ -778,6 +1016,10 @@ function truncateUtf8(text, maxBytes) {
   return text.slice(0, low);
 }
 
+function serializeResult(result) {
+  return `${JSON.stringify(result)}\n`;
+}
+
 function boundResult(result) {
   const bounded = {
     ...result,
@@ -789,7 +1031,7 @@ function boundResult(result) {
     summary: result.summary.slice(0, 2048),
     outputTail: truncateUtf8(result.outputTail ?? '', 8192),
   };
-  while (Buffer.byteLength(JSON.stringify(bounded), 'utf8') > MAX_RESULT_BYTES) {
+  while (Buffer.byteLength(serializeResult(bounded), 'utf8') > MAX_RESULT_BYTES) {
     if (bounded.annotations.length > 0) {
       bounded.annotations.pop();
       continue;
@@ -809,7 +1051,7 @@ function boundResult(result) {
     bounded.annotations = [];
     break;
   }
-  if (Buffer.byteLength(JSON.stringify(bounded), 'utf8') > MAX_RESULT_BYTES) {
+  if (Buffer.byteLength(serializeResult(bounded), 'utf8') > MAX_RESULT_BYTES) {
     return {
       version: 1,
       taskKey: result.taskKey,
@@ -825,72 +1067,164 @@ function boundResult(result) {
 
 function validateEnvelope(task) {
   requireObject(task, 'task');
-  const allowed = new Set(['version', 'taskKey', 'suite', 'profile', 'input']);
+  const allowed = new Set(['version', 'taskKey', 'suite', 'profile', 'input', 'timeoutSeconds']);
   for (const key of Object.keys(task)) {
     if (!allowed.has(key)) fail(`unexpected task field ${key}`);
   }
   if (task.version !== 1) fail('version must be 1');
-  requireString(task.taskKey, 'taskKey');
+  requireTaskKey(task.taskKey, 'taskKey');
   requireString(task.suite, 'suite');
   requireString(task.profile, 'profile');
   requireObject(task.input, 'input');
+  if (task.timeoutSeconds !== undefined) {
+    if (
+      !Number.isInteger(task.timeoutSeconds) ||
+      task.timeoutSeconds < 1 ||
+      task.timeoutSeconds > 3600
+    ) {
+      fail('timeoutSeconds must be an integer between 1 and 3600');
+    }
+  }
   return task;
 }
 
-function runStep(command, args, { cwd, env, streamOut, streamErr }) {
+function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs }) {
   return new Promise(resolvePromise => {
+    let settled = false;
     let child;
+    let termTimer = null;
+    let killTimer = null;
+    let timedOut = false;
+    const finish = outcome => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(termTimer);
+      clearTimeout(killTimer);
+      resolvePromise(outcome);
+    };
+    if (timeoutMs !== undefined && timeoutMs <= 0) {
+      finish({ code: 124, signal: null, error: null, timedOut: true, output: '' });
+      return;
+    }
     try {
       child = spawn(command, args, {
         cwd,
         env: { ...process.env, ...env },
         shell: false,
         stdio: ['ignore', 'pipe', 'pipe'],
+        detached: process.platform !== 'win32',
       });
     } catch (error) {
-      resolvePromise({
+      finish({
         code: 1,
         signal: null,
         error: error instanceof Error ? error.message : String(error),
+        timedOut: false,
         output: '',
       });
       return;
     }
     const chunks = [];
     let captured = 0;
-    let overflowDropped = '';
-    const collect = chunk => {
-      const text = chunk.toString('utf8');
+    let overflowTail = '';
+    let overflowed = false;
+    const decoders = {
+      stdout: new StringDecoder('utf8'),
+      stderr: new StringDecoder('utf8'),
+    };
+    const collect = text => {
+      if (!text) return;
       const remaining = MAX_CAPTURE_BYTES - captured;
       if (remaining > 0) {
-        const piece = text.slice(0, remaining);
-        chunks.push(piece);
-        captured += Buffer.byteLength(piece, 'utf8');
+        const bytes = Buffer.byteLength(text, 'utf8');
+        if (bytes <= remaining) {
+          chunks.push(text);
+          captured += bytes;
+          return;
+        }
+        const piece = truncateUtf8(text, remaining);
+        if (piece) {
+          chunks.push(piece);
+          captured += Buffer.byteLength(piece, 'utf8');
+        }
+        const rest = text.slice(piece.length);
+        if (rest) {
+          overflowed = true;
+          overflowTail = truncateUtf8(`${overflowTail}${rest}`, 8192);
+        }
+        return;
       }
-      overflowDropped = (overflowDropped + text).slice(-8192);
+      overflowed = true;
+      overflowTail = truncateUtf8(`${overflowTail}${text}`, 8192);
+    };
+    const forward = (source, chunk, target) => {
+      if (!target) return;
+      let written = true;
+      try {
+        written = target.write(chunk);
+      } catch {
+        return;
+      }
+      if (written === false) {
+        source.pause();
+        target.once('drain', () => source.resume());
+      }
     };
     child.stdout.on('data', chunk => {
-      collect(chunk);
-      if (streamOut) streamOut.write(chunk);
+      collect(decoders.stdout.write(chunk));
+      forward(child.stdout, chunk, streamOut);
     });
     child.stderr.on('data', chunk => {
-      collect(chunk);
-      if (streamErr) streamErr.write(chunk);
+      collect(decoders.stderr.write(chunk));
+      forward(child.stderr, chunk, streamErr);
     });
+    const killTree = signal => {
+      if (!child?.pid) return;
+      if (process.platform !== 'win32') {
+        try {
+          process.kill(-child.pid, signal);
+          return;
+        } catch {
+          // Fall back to the direct child below.
+        }
+      }
+      try {
+        child.kill(signal);
+      } catch {
+        // The child may already be gone.
+      }
+    };
+    if (timeoutMs !== undefined) {
+      termTimer = setTimeout(() => {
+        termTimer = null;
+        timedOut = true;
+        killTree('SIGTERM');
+        killTimer = setTimeout(() => {
+          killTimer = null;
+          killTree('SIGKILL');
+        }, TIMEOUT_GRACE_MS);
+      }, timeoutMs);
+    }
     child.on('error', error => {
-      resolvePromise({
+      const finalOut = `${chunks.join('')}${decoders.stdout.end()}${decoders.stderr.end()}`;
+      finish({
         code: 1,
         signal: null,
         error: error.message,
-        output: chunks.join(''),
+        timedOut,
+        output: finalOut,
       });
     });
     child.on('close', (code, signal) => {
-      resolvePromise({
+      const drained = `${decoders.stdout.end()}${decoders.stderr.end()}`;
+      collect(drained);
+      const tail = overflowed && overflowTail ? truncateUtf8(`\n${overflowTail}`, 8192) : '';
+      finish({
         code: code ?? 1,
         signal,
         error: null,
-        output: `${chunks.join('')}${overflowDropped ? `\n${overflowDropped}` : ''}`,
+        timedOut,
+        output: `${chunks.join('')}${tail}`,
       });
     });
   });
@@ -899,9 +1233,11 @@ function runStep(command, args, { cwd, env, streamOut, streamErr }) {
 export async function executeTask(rawTask, { cwd = process.cwd(), stream = true } = {}) {
   const task = validateEnvelope(rawTask);
   const started = Date.now();
+  const deadline =
+    task.timeoutSeconds === undefined ? null : started + task.timeoutSeconds * 1000;
   let resolved;
   try {
-    resolved = resolveTaskCommand(task);
+    resolved = resolveTaskCommand(task, { cwd, runnerTemp: tmpdir() });
   } catch (error) {
     return boundResult({
       version: 1,
@@ -927,34 +1263,58 @@ export async function executeTask(rawTask, { cwd = process.cwd(), stream = true 
     });
   }
   let combined = '';
+  let failureOutput = '';
+  let failureCwd = cwd;
   let status = 'success';
   let exitCode = 0;
   let errorMessage = null;
   for (const current of resolved.steps) {
     const stepCwd = current.cwd ? resolve(cwd, current.cwd) : cwd;
+    const remaining = deadline === null ? undefined : deadline - Date.now();
+    if (remaining !== undefined && remaining <= 0) {
+      status = 'timed_out';
+      exitCode = 124;
+      failureCwd = stepCwd;
+      failureOutput = '';
+      break;
+    }
     const outcome = await runStep(current.command, current.args, {
       cwd: stepCwd,
       env: current.env ?? {},
       streamOut: stream ? process.stdout : null,
       streamErr: stream ? process.stderr : null,
+      timeoutMs: remaining,
     });
     combined += outcome.output;
-    if (combined.length > MAX_CAPTURE_BYTES) combined = combined.slice(-MAX_CAPTURE_BYTES);
-    if (outcome.error || outcome.code !== 0) {
-      status = outcome.error ? 'error' : 'failure';
-      exitCode = outcome.code ?? 1;
-      errorMessage = outcome.error;
+    if (Buffer.byteLength(combined, 'utf8') > MAX_CAPTURE_BYTES) {
+      combined = truncateUtf8(combined, MAX_CAPTURE_BYTES);
+    }
+    if (outcome.timedOut || outcome.error || outcome.code !== 0) {
+      failureOutput = outcome.output;
+      failureCwd = stepCwd;
+      if (outcome.timedOut) {
+        status = 'timed_out';
+        exitCode = 124;
+      } else if (outcome.error) {
+        status = 'error';
+        exitCode = outcome.code ?? 1;
+        errorMessage = outcome.error;
+      } else {
+        status = 'failure';
+        exitCode = outcome.code ?? 1;
+      }
       break;
     }
   }
-  const annotations = status === 'success' ? [] : parseFailureAnnotations(combined, cwd);
+  const annotations =
+    status === 'success' ? [] : parseFailureAnnotations(failureOutput, failureCwd);
   return boundResult({
     version: 1,
     taskKey: resolved.taskKey,
     status,
     exitCode: status === 'success' ? 0 : exitCode,
     durationMs: Date.now() - started,
-    summary: summarize(status, exitCode, annotations, null, errorMessage),
+    summary: summarize(status, exitCode, annotations, null, errorMessage, task.timeoutSeconds),
     annotations,
     outputTail: combined.slice(-8192),
   });
@@ -992,7 +1352,7 @@ if (isMainModule(import.meta.url, process.argv[1])) {
     const { resultOut } = parseArgs(process.argv.slice(2));
     const task = readStdinJson();
     const result = await executeTask(task, { stream: resultOut !== null });
-    const serialized = `${JSON.stringify(result, null, 2)}\n`;
+    const serialized = serializeResult(result);
     if (resultOut) writeFileSync(resultOut, serialized);
     else process.stdout.write(serialized);
     process.exitCode = result.status === 'success' ? 0 : 1;

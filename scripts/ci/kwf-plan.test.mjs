@@ -113,12 +113,14 @@ const FIXTURE_WORKSPACES = [
   ['services/session-sync', 'cloudflare-session-sync', []],
   ['services/sts', 'cloudflare-sts', []],
   ['services/uts', 'cloudflare-uts', []],
+  ['services/auto-routing-benchmark', 'auto-routing-benchmark', []],
 ];
 
 const COPIED_SCRIPTS = [
   'scripts/affected-workspaces.mjs',
   'scripts/validate.mjs',
   'scripts/changed-dependencies.mjs',
+  'scripts/changed-workspaces.sh',
   'scripts/ci/resolve-base-sha.mjs',
 ];
 
@@ -345,9 +347,25 @@ const CASES = [
     },
   },
   {
+    name: 'mobile tRPC-only pull request',
+    event: 'pull_request',
+    mutate: { 'packages/trpc/src/index.ts': 'export const trpc = 2;\n' },
+    spot: plan => {
+      const obligations = normalizeSuites(plan)['kilo-app-ci'].obligations;
+      assert.ok(obligations.includes('mobile/mobile-typecheck'));
+      assert.ok(obligations.includes('mobile/mobile-lint'));
+      assert.ok(obligations.includes('mobile/check-unused'));
+      assert.ok(!obligations.some(id => id.startsWith('mobile/mobile-test-')));
+      assert.ok(!obligations.includes('mobile/i18n-leftover'));
+      const typecheck = plan.tasks.find(task => task.input.kind === 'mobile-typecheck');
+      assert.equal(typecheck.input.trpcOnly, true);
+    },
+  },
+  {
     name: 'CI planner self-modification pull request',
     event: 'pull_request',
     mutate: { 'scripts/ci/kwf-plan.mjs': '// touched planner\n' },
+    catalog: ['catalog/pr'],
     spot: plan => {
       const suites = normalizeSuites(plan);
       for (const identity of MOBILE_IDENTITIES) {
@@ -370,6 +388,20 @@ const CASES = [
       }
       assert.ok(suites.ci.obligations.includes('dedicated/sts-db-lease-postgres'));
       assert.equal(suites['extension-ci'].disposition, 'unsupported');
+      assert.equal(suites['kilo-mcp-catalog'].disposition, 'execute');
+      assert.deepEqual(suites['kilo-mcp-catalog'].obligations, ['catalog/pr']);
+    },
+  },
+  {
+    name: 'changed-workspaces policy file pull request',
+    event: 'pull_request',
+    mutate: { 'scripts/changed-workspaces.sh': '#!/usr/bin/env bash\n# touched\n' },
+    catalog: ['catalog/pr'],
+    spot: plan => {
+      const suites = normalizeSuites(plan);
+      assert.equal(suites['kilo-app-ci'].obligations.length, MOBILE_IDENTITIES.length);
+      assert.equal(suites['extension-ci'].obligations.length, EXTENSION_IDENTITIES.length);
+      assert.equal(suites.ci.obligations.filter(id => id.startsWith('web-test/shard-')).length, 56);
     },
   },
   {
@@ -377,11 +409,14 @@ const CASES = [
     event: 'push',
     forceFull: true,
     mutate: { 'packages/db/src/index.ts': 'export const db = 3;\n' },
+    catalog: ['catalog/main-publish'],
     spot: plan => {
       const suites = normalizeSuites(plan);
       assert.equal(suites['kilo-app-ci'].obligations.length, MOBILE_IDENTITIES.length);
       assert.equal(suites['extension-ci'].obligations.length, EXTENSION_IDENTITIES.length);
       assert.equal(suites.ci.obligations.filter(id => id.startsWith('web-test/shard-')).length, 56);
+      assert.equal(suites['kilo-mcp-catalog'].disposition, 'unsupported');
+      assert.deepEqual(suites['kilo-mcp-catalog'].obligations, ['catalog/main-publish']);
     },
   },
   {
@@ -433,7 +468,9 @@ for (const caseDef of CASES) {
     const effectiveFull =
       caseDef.forceFull === true ||
       changedFiles.some(file =>
-        /^(?:\.github\/workflows\/.+|scripts\/ci\/.+|scripts\/affected-workspaces\.mjs)$/.test(file)
+        /^(?:\.github\/workflows\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh)$/.test(
+          file
+        )
       );
     const input = {
       version: 1,
@@ -619,4 +656,125 @@ test('validateNativePlan rejects missing coverage, cycles and duplicate keys', (
   result = validateNativePlan(unknownSuite);
   assert.equal(result.ok, false);
   assert.ok(result.problems.some(problem => problem.includes('suite kilo-mcp-catalog is missing')));
+
+  for (const key of ['bad key', 'x'.repeat(257)]) {
+    const badKey = structuredClone(basePlan);
+    badKey.tasks[0].key = key;
+    result = validateNativePlan(badKey);
+    assert.equal(result.ok, false);
+    assert.ok(result.problems.some(problem => problem.includes('invalid key')));
+  }
+
+  for (const value of [123, ['a'.repeat(40)], null]) {
+    const badSha = structuredClone(basePlan);
+    badSha.testedSha = value;
+    result = validateNativePlan(badSha);
+    assert.equal(result.ok, false, `testedSha ${JSON.stringify(value)} is rejected`);
+    assert.ok(result.problems.some(problem => problem.includes('testedSha must be')));
+  }
+
+  const malformed = structuredClone(basePlan);
+  malformed.tasks.push(
+    null,
+    'not-a-task',
+    {
+      key: 42,
+      suite: 'ci',
+      profile: 'fast',
+      requires: 'not-an-array',
+      obligations: 'not-an-array',
+      timeoutSeconds: '60',
+      input: null,
+    }
+  );
+  assert.doesNotThrow(() => validateNativePlan(malformed));
+  result = validateNativePlan(malformed);
+  assert.equal(result.ok, false);
+  assert.ok(result.problems.length > 0);
+});
+
+test('invalid base selection keeps baseValid false and does not force full identities', () => {
+  const root = mkdtempSync(join(tmpdir(), 'kwf-plan-invalid-base-'));
+  try {
+    const invalid = makeFixture(root);
+    const plan = buildNativePlan(
+      {
+        version: 1,
+        event: 'pull_request',
+        repo: 'Kilo-Org/cloud',
+        testedSha: invalid.base,
+        baseSha: 'f'.repeat(40),
+        policySha: invalid.base,
+        prNumber: 9,
+      },
+      { cwd: invalid.dir, policyRoot: repoRoot }
+    );
+    assert.equal(plan.baseSha, null);
+    const suites = normalizeSuites(plan);
+    assert.ok(suites.ci.obligations.includes('dedicated/format-check'));
+    assert.ok(!suites['extension-ci'].obligations.includes('extension/verify'));
+    assert.ok(suites['extension-ci'].obligations.includes('extension/e2e-chrome-1/4'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('buildNativePlan fails closed when the tested checkout or git diff is broken', () => {
+  const root = mkdtempSync(join(tmpdir(), 'kwf-plan-git-'));
+  try {
+    const broken = makeFixture(root);
+    const baseInput = {
+      version: 1,
+      event: 'push',
+      repo: 'Kilo-Org/cloud',
+      testedSha: broken.base,
+      baseSha: broken.base,
+      policySha: broken.base,
+    };
+    assert.throws(
+      () =>
+        buildNativePlan({ ...baseInput, testedSha: 'f'.repeat(40) }, {
+          cwd: broken.dir,
+          policyRoot: repoRoot,
+        }),
+      /testedSha .* is not a commit/
+    );
+    broken.git(['reset', '--quiet', '--hard', broken.base]);
+    writeFileSync(join(broken.dir, 'docs/note.md'), '# changed\n');
+    broken.git(['add', '-A']);
+    broken.git(['commit', '--quiet', '-m', 'head moved']);
+    assert.throws(
+      () => buildNativePlan(baseInput, { cwd: broken.dir, policyRoot: repoRoot }),
+      /does not equal testedSha/
+    );
+
+    const diffRoot = mkdtempSync(join(tmpdir(), 'kwf-plan-diff-'));
+    try {
+      const diffBroken = makeFixture(diffRoot);
+      const tree = diffBroken.git(['rev-parse', `${diffBroken.base}^{tree}`]).trim();
+      const objectPath = join(diffBroken.dir, '.git', 'objects', tree.slice(0, 2), tree.slice(2));
+      if (existsSync(objectPath)) {
+        rmSync(objectPath, { force: true });
+        assert.throws(
+          () =>
+            buildNativePlan(
+              {
+                version: 1,
+                event: 'push',
+                repo: 'Kilo-Org/cloud',
+                testedSha: diffBroken.base,
+                baseSha: diffBroken.base,
+                policySha: diffBroken.base,
+              },
+              { cwd: diffBroken.dir, policyRoot: repoRoot }
+            ),
+          /git diff failed/
+        );
+      }
+    } finally {
+      rmSync(diffRoot, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

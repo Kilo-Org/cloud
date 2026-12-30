@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test, { after, before } from 'node:test';
@@ -10,6 +18,7 @@ import { buildNativePlan } from './kwf-plan.mjs';
 import {
   MAX_ANNOTATIONS,
   MAX_RESULT_BYTES,
+  executeTask,
   parseFailureAnnotations,
   resolveTaskCommand,
 } from './kwf-task.mjs';
@@ -35,6 +44,7 @@ const TASK_FIXTURE_WORKSPACES = [
   ['services/sts', 'cloudflare-sts', []],
   ['services/uts', 'cloudflare-uts', []],
   ['services/auto-routing', 'auto-routing', []],
+  ['services/auto-routing-benchmark', 'auto-routing-benchmark', []],
 ];
 
 function makeTaskFixture(root) {
@@ -95,6 +105,7 @@ function resolvePlanTasks(plan) {
   );
   const resolved = new Map();
   for (const task of plan.tasks) {
+    assert.match(task.key, /^[a-zA-Z0-9._:/-]{1,256}$/, `task key ${task.key} fits the wire contract`);
     const command = resolveTaskCommand(task);
     assert.equal(command.taskKey, task.key);
     assert.equal(command.kind, task.input.kind);
@@ -186,6 +197,14 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
     hosted.some(command => command.kind === 'extension-e2e-shard'),
     'extension e2e is unsupported on the native sandbox'
   );
+  const pythonTask = fullPlan.tasks.find(task =>
+    task.input.members?.some(
+      member => member.name === 'auto-routing-benchmark' && member.suite === 'python'
+    )
+  );
+  assert.ok(pythonTask, 'full plan includes the auto-routing-benchmark python suite');
+  assert.equal(resolvedFull.get(pythonTask.key).supported, false);
+  assert.match(resolvedFull.get(pythonTask.key).unsupportedReason, /profile isolated|Python/i);
 
   // Pull request catalog plan also emits catalog-pr and a related web shard.
   git(['reset', '--quiet', '--hard', base]);
@@ -214,10 +233,81 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
   const catalogCommand = resolveTaskCommand(catalogTask);
   assert.equal(catalogCommand.supported, true);
   assert.ok(catalogCommand.steps.some(step => step.command === 'node'));
+
+  // Merge-group extension change emits both kilo-extension special suites.
+  git(['reset', '--quiet', '--hard', base]);
+  git(['clean', '--quiet', '-f']);
+  writeFileSync(join(dir, 'apps/extension/src/index.ts'), 'export const ext = 2;\n');
+  git(['add', '-A']);
+  git(['commit', '--quiet', '-m', 'extension change']);
+  const extHead = git(['rev-parse', 'HEAD']).trim();
+  const extPlan = buildNativePlan(
+    {
+      version: 1,
+      event: 'merge_group',
+      repo: 'Kilo-Org/cloud',
+      testedSha: extHead,
+      baseSha: base,
+      policySha: base,
+      mergeGroupBaseSha: base,
+    },
+    { cwd: dir, policyRoot: repoRoot }
+  );
+  const resolvedExt = resolvePlanTasks(extPlan);
+  const extensionMembers = extPlan.tasks.flatMap(task => task.input.members ?? []);
+  assert.ok(
+    extensionMembers.some(
+      member => member.name === 'kilo-extension' && member.suite === 'shard-1'
+    )
+  );
+  assert.ok(
+    extensionMembers.some(
+      member => member.name === 'kilo-extension' && member.suite === 'shard-2'
+    )
+  );
+  for (const task of extPlan.tasks.filter(entry =>
+    entry.input.members?.some(member => member.name === 'kilo-extension')
+  )) {
+    assert.equal(resolvedExt.get(task.key).supported, false);
+  }
+  const extensionShard = resolveTaskCommand(
+    {
+      version: 1,
+      taskKey: 'ci/workspace-tests/kilo-extension--shard-1',
+      suite: 'ci',
+      profile: 'normal',
+      input: {
+        kind: 'workspace-packed-bin',
+        bin: null,
+        members: [{ name: 'kilo-extension', dir: 'apps/extension', suite: 'shard-1' }],
+      },
+    },
+    { cwd: '/workspace/repo', runnerTemp: '/tmp' }
+  );
+  assert.equal(extensionShard.supported, true);
+  assert.deepEqual(extensionShard.steps[0], {
+    command: 'pnpm',
+    args: ['--filter', 'kilo-extension', 'exec', 'vitest', 'run', '--shard=1/2'],
+  });
 });
 
 test('resolveTaskCommand rejects unknown kinds, shell strings and invalid shard indices', () => {
   const base = { version: 1, taskKey: 'k', suite: 'ci', profile: 'normal' };
+  const affected = {
+    base: 'a'.repeat(40),
+    base_valid: true,
+    full: false,
+    reasons: [],
+    full_checks: [],
+    dirs: ['apps/web'],
+    deploy_dirs: ['apps/web'],
+    packages: ['web'],
+    test_only_dirs: [],
+    test_only_packages: [],
+    test_only_files: [],
+    own_test_only_dirs: [],
+    config_test_dirs: [],
+  };
   const rejects = (input, pattern, message) => {
     assert.throws(
       () => resolveTaskCommand({ ...base, input }),
@@ -231,8 +321,20 @@ test('resolveTaskCommand rejects unknown kinds, shell strings and invalid shard 
   };
   rejects({ kind: 'shell', command: 'rm -rf /' }, /unknown task kind/, 'unknown task kind');
   rejects({ kind: 'format-check', command: 'rm -rf /' }, /unexpected input field command/);
-  rejects({ kind: 'typecheck-group', group: 'web; touch /tmp/x' }, /unknown typecheck group/);
-  rejects({ kind: 'lint-group', group: 'trpc;id' }, /unknown lint group/);
+  rejects(
+    { kind: 'typecheck-group', group: 'web; touch /tmp/x', affected },
+    /unknown typecheck group/
+  );
+  rejects({ kind: 'lint-group', group: 'trpc;id', affected }, /unknown lint group/);
+  rejects(
+    { kind: 'typecheck-group', group: 'web' },
+    /affected must be an object/,
+    'missing affected selection'
+  );
+  rejects(
+    { kind: 'typecheck-group', group: 'web', affected: { ...affected, extra: [] } },
+    /unexpected field extra/
+  );
   rejects({ kind: 'ci-wiring-shard', shard: '1; rm', total: 12 }, /positive integer/);
   rejects({ kind: 'ci-wiring-shard', shard: 13, total: 12 }, /out of range/);
   rejects({ kind: 'ci-wiring-shard', shard: 1, total: 11 }, /total must be 12/);
@@ -279,6 +381,32 @@ test('resolveTaskCommand rejects unknown kinds, shell strings and invalid shard 
   rejects({ kind: 'catalog-pr', catalog: false, tooling: false }, /requires catalog or tooling/);
   rejects({ kind: 'catalog-pr', catalog: 'true', tooling: false }, /must be a boolean/);
   rejects({ kind: 'drizzle-check', env: { PATH: '/' } }, /unexpected input field env/);
+  assert.throws(
+    () =>
+      resolveTaskCommand({
+        ...base,
+        taskKey: 'bad#key',
+        input: { kind: 'format-check' },
+      }),
+    /taskKey must match/
+  );
+  assert.throws(
+    () =>
+      resolveTaskCommand({
+        ...base,
+        taskKey: 'x'.repeat(257),
+        input: { kind: 'format-check' },
+      }),
+    /taskKey must match/
+  );
+  assert.throws(
+    () =>
+      resolveTaskCommand({
+        ...base,
+        input: { kind: 'typecheck-group', group: 'web', affected: { ...affected, full: 'yes' } },
+      }),
+    /affected\.full must be a boolean/
+  );
   assert.throws(
     () =>
       resolveTaskCommand({
@@ -363,6 +491,87 @@ test('kwf-task CLI executes a fast task and writes a bounded result', () => {
   assert.deepEqual(result.annotations, []);
   assert.ok(Number.isInteger(result.durationMs) && result.durationMs >= 0);
   assert.ok(Buffer.byteLength(readFileSync(resultPath)) <= MAX_RESULT_BYTES);
+  assert.equal(result.outputTail, 'formatted ok\n');
+});
+
+test('kwf-task CLI enforces timeoutSeconds and terminates the child', () => {
+  const workDir = join(rootDir, 'timeout-fixture');
+  mkdirSync(workDir, { recursive: true });
+  writeFileSync(
+    join(workDir, 'package.json'),
+    `${JSON.stringify(
+      {
+        name: 'timeout-fixture',
+        private: true,
+        scripts: { 'format:check': 'node hang.js' },
+      },
+      null,
+      2
+    )}\n`
+  );
+  writeFileSync(
+    join(workDir, 'hang.js'),
+    [
+      "process.on('SIGTERM', () => {});",
+      "console.log('started');",
+      'setInterval(() => {}, 1000);',
+      '',
+    ].join('\n')
+  );
+  const resultPath = join(workDir, 'result.json');
+  const task = {
+    version: 1,
+    taskKey: 'ci/dedicated/format-check',
+    suite: 'ci',
+    profile: 'normal',
+    timeoutSeconds: 1,
+    input: { kind: 'format-check' },
+  };
+  const run = spawnSync(process.execPath, [taskScript, '--result-out', resultPath], {
+    cwd: workDir,
+    encoding: 'utf8',
+    input: JSON.stringify(task),
+    timeout: 15000,
+  });
+  assert.equal(run.status, 1);
+  const result = JSON.parse(readFileSync(resultPath, 'utf8'));
+  assert.equal(result.status, 'timed_out');
+  assert.equal(result.exitCode, 124);
+  assert.match(result.summary, /timed out/);
+  assert.ok(result.durationMs < 10000);
+  assert.equal(result.annotations.length, 0);
+});
+
+test('executeTask parses annotations with the failing step cwd and paren paths', async () => {
+  const workDir = join(rootDir, 'cwd-annotation');
+  const stepDir = join(workDir, 'services/webhook-agent-ingest');
+  mkdirSync(join(stepDir, 'node_modules/.bin'), { recursive: true });
+  const vitest = join(stepDir, 'node_modules/.bin/vitest');
+  writeFileSync(
+    vitest,
+    [
+      '#!/usr/bin/env node',
+      `console.error('    at Object.<anonymous> (${stepDir}/src/(group)/broken.test.ts:7:2)');`,
+      'process.exit(1);',
+      '',
+    ].join('\n')
+  );
+  chmodSync(vitest, 0o755);
+  const result = await executeTask(
+    {
+      version: 1,
+      taskKey: 'ci/dedicated/webhook-execution-callbacks',
+      suite: 'ci',
+      profile: 'normal',
+      input: { kind: 'webhook-execution-callbacks' },
+    },
+    { cwd: workDir, stream: false }
+  );
+  assert.equal(result.status, 'failure');
+  assert.equal(result.annotations.length, 1);
+  assert.equal(result.annotations[0].path, 'src/(group)/broken.test.ts');
+  assert.equal(result.annotations[0].line, 7);
+  assert.equal(result.annotations[0].column, 2);
 });
 
 test('kwf-task CLI bounds annotations and output for a failing task', () => {
@@ -417,6 +626,392 @@ test('kwf-task CLI bounds annotations and output for a failing task', () => {
   assert.match(result.annotations[0].message, /TS9999/);
   assert.ok(typeof result.summary === 'string' && result.summary.length > 0);
   assert.ok(result.summary.length <= 2048);
+});
+
+test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () => {
+  const ci = readFileSync(join(repoRoot, '.github/workflows/ci.yml'), 'utf8');
+  const mobile = readFileSync(join(repoRoot, '.github/workflows/kilo-app-ci.yml'), 'utf8');
+  const cloudAgentRunner = readFileSync(
+    join(repoRoot, 'scripts/ci/run-cloud-agent-parts.sh'),
+    'utf8'
+  );
+  const harnessAction = readFileSync(
+    join(repoRoot, '.github/actions/harness-sdk-build/action.yml'),
+    'utf8'
+  );
+  const affected = {
+    base: 'a'.repeat(40),
+    base_valid: true,
+    full: false,
+    reasons: ['changed-file'],
+    full_checks: [],
+    dirs: ['apps/web'],
+    deploy_dirs: ['apps/web'],
+    packages: ['web'],
+    test_only_dirs: [],
+    test_only_packages: [],
+    test_only_files: [],
+    own_test_only_dirs: [],
+    config_test_dirs: [],
+  };
+  const task = (overrides = {}) => ({
+    version: 1,
+    taskKey: 'ci/contract',
+    suite: 'ci',
+    profile: 'normal',
+    ...overrides,
+  });
+  const options = { cwd: '/workspace/repo', runnerTemp: '/tmp' };
+
+  for (const group of ['web', 'trpc']) {
+    const resolved = resolveTaskCommand(
+      task({ input: { kind: 'typecheck-group', group, affected } }),
+      options
+    );
+    const drive = resolved.steps.at(-1);
+    assert.equal(drive.command, 'scripts/typecheck-all.sh');
+    assert.deepEqual(drive.args, ['--group', group]);
+    assert.equal(drive.env.KILO_AFFECTED, JSON.stringify(affected));
+  }
+  for (const group of ['web-1', 'trpc']) {
+    const resolved = resolveTaskCommand(
+      task({ input: { kind: 'lint-group', group, affected } }),
+      options
+    );
+    const drive = resolved.steps.at(-1);
+    assert.equal(drive.command, 'scripts/lint-all.sh');
+    assert.deepEqual(drive.args, ['--group', group]);
+    assert.equal(drive.env.KILO_AFFECTED, JSON.stringify(affected));
+  }
+  const trpcLint = resolveTaskCommand(
+    task({ input: { kind: 'lint-group', group: 'trpc', affected } })
+  );
+  assert.deepEqual(
+    trpcLint.steps.slice(0, 2).map(entry => entry.args),
+    [
+      ['--filter', '@kilocode/trpc', 'run', 'build'],
+      ['--filter', '@kilocode/harness-sdk', 'run', 'build'],
+    ]
+  );
+  for (const snippet of [
+    'KILO_AFFECTED: ${{ needs.changes.outputs.affected }}',
+    'scripts/typecheck-all.sh --group',
+    'scripts/lint-all.sh --group',
+  ]) {
+    assert.ok(ci.includes(snippet), `ci.yml carries ${snippet}`);
+  }
+  assert.ok(harnessAction.includes('pnpm --filter @kilocode/harness-sdk run build'));
+
+  const webhook = resolveTaskCommand(
+    task({ input: { kind: 'webhook-execution-callbacks' } }),
+    options
+  );
+  assert.equal(webhook.steps.length, 1);
+  assert.equal(webhook.steps[0].command, 'timeout');
+  assert.deepEqual(webhook.steps[0].args.slice(0, 3), [
+    '--signal=TERM',
+    '--kill-after=15s',
+    '300s',
+  ]);
+  assert.equal(webhook.steps[0].cwd, 'services/webhook-agent-ingest');
+  assert.equal(webhook.steps[0].env.WRANGLER_SEND_METRICS, 'false');
+  for (const snippet of [
+    'working-directory: services/webhook-agent-ingest',
+    "WRANGLER_SEND_METRICS: 'false'",
+    'timeout --signal=TERM --kill-after=15s 300s',
+  ]) {
+    assert.ok(ci.includes(snippet), `ci.yml carries ${snippet}`);
+  }
+
+  const both = resolveTaskCommand(
+    task({
+      input: {
+        kind: 'session-sync-postgres',
+        sessionSync: true,
+        autoRoutingPostgres: true,
+      },
+    })
+  );
+  const describe = resolved =>
+    resolved.steps.map(entry => ({
+      command: entry.command,
+      args: entry.args,
+      env: entry.env,
+    }));
+  const baseUrl = 'postgresql://postgres:postgres@localhost:5432/postgres';
+  const labelUrl =
+    'postgresql://postgres:postgres@localhost:5432/manual_request_labels_test';
+  assert.deepEqual(describe(both), [
+    {
+      command: 'node',
+      args: ['scripts/ci/prepare-postgres-test-db.mjs', 'reset', 'postgres'],
+      env: { POSTGRES_URL: baseUrl },
+    },
+    {
+      command: 'pnpm',
+      args: ['drizzle', 'migrate'],
+      env: { POSTGRES_URL: baseUrl, NODE_ENV: 'development' },
+    },
+    {
+      command: 'node',
+      args: [
+        'scripts/ci/prepare-postgres-test-db.mjs',
+        'clone',
+        'postgres',
+        'manual_request_labels_test',
+      ],
+      env: { POSTGRES_URL: baseUrl },
+    },
+    {
+      command: 'pnpm',
+      args: ['--filter', 'cloudflare-session-sync', 'test:postgres'],
+      env: { POSTGRES_URL: baseUrl },
+    },
+    {
+      command: 'pnpm',
+      args: ['--filter', 'auto-routing', 'test:postgres'],
+      env: { POSTGRES_URL: labelUrl },
+    },
+  ]);
+  assert.ok(
+    !both.steps.some(
+      step =>
+        step.command === 'node' &&
+        step.args[0] === 'scripts/ci/prepare-postgres-test-db.mjs' &&
+        step.args[1] === 'reset' &&
+        step.args[2] === 'manual_request_labels_test'
+    ),
+    'cloned label database is not reset again when both selectors run'
+  );
+  const autoOnly = resolveTaskCommand(
+    task({
+      input: {
+        kind: 'session-sync-postgres',
+        sessionSync: false,
+        autoRoutingPostgres: true,
+      },
+    })
+  );
+  assert.deepEqual(describe(autoOnly), [
+    {
+      command: 'node',
+      args: ['scripts/ci/prepare-postgres-test-db.mjs', 'reset', 'manual_request_labels_test'],
+      env: { POSTGRES_URL: baseUrl },
+    },
+    {
+      command: 'pnpm',
+      args: ['drizzle', 'migrate'],
+      env: { POSTGRES_URL: labelUrl, NODE_ENV: 'development' },
+    },
+    {
+      command: 'pnpm',
+      args: ['--filter', 'auto-routing', 'test:postgres'],
+      env: { POSTGRES_URL: labelUrl },
+    },
+  ]);
+  for (const snippet of [
+    'POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/manual_request_labels_test',
+    'prepare-postgres-test-db.mjs clone postgres manual_request_labels_test',
+    'pnpm --filter auto-routing test:postgres',
+  ]) {
+    assert.ok(ci.includes(snippet), `ci.yml carries ${snippet}`);
+  }
+
+  const aiGateway = resolveTaskCommand(task({ input: { kind: 'build-ai-gateway' } }));
+  const buildStep = aiGateway.steps.at(-1);
+  assert.equal(buildStep.env.NODE_ENV, 'production');
+  assert.equal(buildStep.env.VERCEL_ENV, 'production');
+  assert.equal(buildStep.env.CI_SKIP_NEXT_TYPECHECK, '1');
+  assert.equal(buildStep.env.CI_SKIP_SENTRY, '1');
+  for (const snippet of [
+    'cp ../web/.env .env',
+    'CI_SKIP_NEXT_TYPECHECK:',
+    'CI_SKIP_SENTRY:',
+    'NEXTAUTH_URL: https://ci-build.invalid',
+    'UPSTASH_REDIS_REST_URL: https://redis.test.invalid',
+  ]) {
+    assert.ok(ci.includes(snippet), `ci.yml carries ${snippet}`);
+  }
+  const drizzle = resolveTaskCommand(task({ input: { kind: 'drizzle-check' } }));
+  assert.equal(
+    drizzle.steps[0].env.POSTGRES_URL,
+    'postgresql://unused:unused@localhost:5432/unused'
+  );
+  assert.ok(ci.includes('POSTGRES_URL: postgresql://unused:unused@localhost:5432/unused'));
+  const uts = resolveTaskCommand(
+    task({ input: { kind: 'uts-postgres', suite: 'identity-store-2' } })
+  );
+  assert.deepEqual(uts.steps[0], {
+    command: 'node',
+    args: ['--import', 'tsx', 'scripts/ci-postgres.ts', 'identity-store-2'],
+    cwd: 'services/uts',
+  });
+  assert.ok(ci.includes('node --import tsx scripts/ci-postgres.ts "$SUITE"'));
+
+  const cloudAgent = resolveTaskCommand(
+    task({
+      input: { kind: 'cloud-agent-row', row: 'other', targetedFiles: [] },
+    }),
+    options
+  );
+  const agentEnv = cloudAgent.steps[0].env;
+  assert.equal(agentEnv.GITHUB_WORKSPACE, '/workspace/repo');
+  assert.equal(agentEnv.RUNNER_TEMP, '/tmp');
+  assert.equal(agentEnv.POSTGRES_URL, baseUrl);
+  assert.ok(cloudAgentRunner.includes('$RUNNER_TEMP/wrapper-build'));
+  assert.ok(cloudAgentRunner.includes('$GITHUB_WORKSPACE/services/cloud-agent-next'));
+
+  const mobileTypecheck = resolveTaskCommand(task({ input: { kind: 'mobile-typecheck' } }));
+  assert.deepEqual(
+    mobileTypecheck.steps.slice(0, 2).map(entry => entry.args),
+    [
+      ['--filter', '@kilocode/trpc', 'run', 'build'],
+      ['--filter', '@kilocode/harness-sdk', 'run', 'build'],
+    ]
+  );
+  const mobileLint = resolveTaskCommand(task({ input: { kind: 'mobile-lint' } }));
+  assert.deepEqual(
+    mobileLint.steps.slice(0, 2).map(entry => entry.args),
+    [
+      ['--filter', '@kilocode/trpc', 'run', 'build'],
+      ['--filter', '@kilocode/harness-sdk', 'run', 'build'],
+    ]
+  );
+  const webRelated = resolveTaskCommand(
+    task({
+      input: {
+        kind: 'web-test-shard',
+        mode: 'related',
+        files: ['apps/web/src/example.test.ts'],
+        shard: 1,
+        shardTotal: 1,
+      },
+    }),
+    { cwd: '/workspace/repo', runnerTemp: '/tmp' }
+  );
+  assert.ok(
+    webRelated.steps[0].args.includes('/workspace/repo/apps/web/src/example.test.ts'),
+    'related web test files resolve against executeTask cwd'
+  );
+  const trpcOnlyTypecheck = resolveTaskCommand(
+    task({ input: { kind: 'mobile-typecheck', trpcOnly: true } })
+  );
+  assert.deepEqual(trpcOnlyTypecheck.steps.at(-1).args, [
+    '--filter',
+    'kilo-app',
+    'exec',
+    'expo',
+    'config',
+    '--type',
+    'public',
+  ]);
+  const fullTypecheck = resolveTaskCommand(
+    task({ input: { kind: 'mobile-typecheck', trpcOnly: false } })
+  );
+  assert.ok(
+    !fullTypecheck.steps.some(step => step.args.includes('config')),
+    'expo config is only read for tRPC-only mobile changes'
+  );
+  assert.ok(
+    mobile.includes("if: needs.mobile-changes.outputs.trpc_only == 'true'"),
+    'kilo-app-ci.yml carries the conditional Expo config validation'
+  );
+  const workerUtils = resolveTaskCommand(
+    task({ input: { kind: 'test-scripts-db', suite: 'worker-utils' } })
+  );
+  assert.deepEqual(workerUtils.steps[1].args, [
+    '--filter',
+    '@kilocode/worker-utils',
+    'test:postgres',
+  ]);
+  const mobileTest = resolveTaskCommand(
+    task({ input: { kind: 'mobile-test-shard', shard: 1, total: 16 } })
+  );
+  assert.deepEqual(mobileTest.steps[0].args, [
+    '--filter',
+    '@kilocode/harness-sdk',
+    'run',
+    'build',
+  ]);
+  for (const snippet of [
+    'uses: ./.github/actions/trpc-declarations',
+    'uses: ./.github/actions/harness-sdk-build',
+  ]) {
+    assert.ok(mobile.includes(snippet), `kilo-app-ci.yml carries ${snippet}`);
+  }
+
+  const python = resolveTaskCommand(
+    task({
+      input: {
+        kind: 'workspace-packed-bin',
+        bin: null,
+        members: [{ name: 'auto-routing-benchmark', dir: 'services/auto-routing-benchmark', suite: 'python' }],
+      },
+    }),
+    options
+  );
+  assert.equal(python.supported, false);
+  assert.match(python.unsupportedReason, /Python/i);
+  assert.ok(ci.includes('pnpm --filter auto-routing-benchmark run test:python'));
+});
+
+test('kwf-task wire output is compact and strictly bounded with multibyte annotations', () => {
+  const workDir = join(rootDir, 'wire-budget');
+  mkdirSync(workDir, { recursive: true });
+  writeFileSync(
+    join(workDir, 'package.json'),
+    `${JSON.stringify(
+      {
+        name: 'wire-budget-fixture',
+        private: true,
+        scripts: { 'format:check': 'node fail.js' },
+      },
+      null,
+      2
+    )}\n`
+  );
+  writeFileSync(
+    join(workDir, 'fail.js'),
+    [
+      "const path = 'a'.repeat(180);",
+      'for (let i = 0; i < 50; i++) {',
+      "  console.error(`src/${path}${i}.ts(2,3): error TS9999: ${'é'.repeat(600)}`);",
+      '}',
+      'process.exitCode = 1;',
+      '',
+    ].join('\n')
+  );
+  const resultPath = join(workDir, 'result.json');
+  const task = {
+    version: 1,
+    taskKey: 'ci/dedicated/format-check',
+    suite: 'ci',
+    profile: 'normal',
+    input: { kind: 'format-check' },
+  };
+  const withFile = spawnSync(process.execPath, [taskScript, '--result-out', resultPath], {
+    cwd: workDir,
+    encoding: 'utf8',
+    input: JSON.stringify(task),
+  });
+  assert.equal(withFile.status, 1);
+  const fileBytes = readFileSync(resultPath);
+  assert.ok(fileBytes.length <= MAX_RESULT_BYTES, `file bytes ${fileBytes.length}`);
+  const fileResult = JSON.parse(fileBytes.toString('utf8'));
+  assert.equal(fileResult.status, 'failure');
+  assert.ok(fileResult.annotations.length <= MAX_ANNOTATIONS);
+
+  const stdoutRun = spawnSync(process.execPath, [taskScript], {
+    cwd: workDir,
+    input: JSON.stringify(task),
+    maxBuffer: 1024 * 1024,
+  });
+  assert.equal(stdoutRun.status, 1);
+  assert.ok(stdoutRun.stdout.length <= MAX_RESULT_BYTES, `stdout bytes ${stdoutRun.stdout.length}`);
+  const stdoutText = stdoutRun.stdout.toString('utf8');
+  assert.ok(stdoutText.endsWith('\n'));
+  assert.ok(!stdoutText.slice(0, -1).includes('\n'), 'stdout uses the compact serialization');
+  assert.equal(JSON.parse(stdoutText).status, 'failure');
 });
 
 test('kwf-task CLI reports unsupported capabilities as non-green without spawning', () => {

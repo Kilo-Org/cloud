@@ -49,6 +49,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   // kilo-api:agent-briefing.write
   'agentBriefing.dismiss': KILO_API_UTS_SCOPES.agentBriefingWrite,
   'agentBriefing.dismissBatch': KILO_API_UTS_SCOPES.agentBriefingWrite,
+  'agentBriefing.open': KILO_API_UTS_SCOPES.agentBriefingWrite,
   'agentBriefing.read': KILO_API_UTS_SCOPES.agentBriefingWrite,
   'agentBriefing.updateContextPreferences': KILO_API_UTS_SCOPES.agentBriefingWrite,
   'agentBriefing.updatePreferences': KILO_API_UTS_SCOPES.agentBriefingWrite,

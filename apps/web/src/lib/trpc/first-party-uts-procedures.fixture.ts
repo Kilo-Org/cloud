@@ -43,6 +43,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
     ],
     'kilo-api:agent-briefing.write': [
       'agentBriefing.dismiss',
+      'agentBriefing.open',
       'agentBriefing.read',
       'agentBriefing.updateContextPreferences',
       'agentBriefing.updatePreferences',

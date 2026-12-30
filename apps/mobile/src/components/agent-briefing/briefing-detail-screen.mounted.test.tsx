@@ -44,18 +44,22 @@ const state = vi.hoisted(() => ({
   options: undefined as
     | undefined
     | {
+        queryKey?: unknown;
+        queryFn?: (context: { signal: AbortSignal }) => Promise<BriefingReport>;
         refetchInterval: (query: { state: { data?: BriefingReport } }) => number | false;
+        networkMode?: string;
       },
   timestamp: vi.fn(() => ({ text: 'formatted source time', timeZone: 'Europe/Berlin' })),
 }));
 const router = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn() }));
 const organization = vi.hoisted(() => ({ setOrganizationId: vi.fn() }));
 const openExternalUrl = vi.hoisted(() => vi.fn());
-const readMark = vi.hoisted(() => ({
+const openReport = vi.hoisted(() => ({
   mutate: vi.fn(),
-  options: undefined as
-    | undefined
-    | { onError?: (error: Error, variables: { reportId: string }) => void },
+  queryKey: vi.fn((input: { reportId: string }) => [
+    ['agentBriefing', 'get'],
+    { input, type: 'query' },
+  ]),
 }));
 const announce = vi.hoisted(() => ({ error: vi.fn() }));
 const sonner = vi.hoisted(() => ({ error: vi.fn() }));
@@ -80,10 +84,6 @@ vi.mock('@tanstack/react-query', () => ({
       dataUpdatedAt: state.dataUpdatedAt,
     };
   },
-  useMutation: (options: typeof readMark.options) => {
-    readMark.options = options;
-    return { mutate: readMark.mutate };
-  },
   useQueryClient: () => ({ removeQueries: vi.fn() }),
 }));
 vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: announce }));
@@ -97,10 +97,10 @@ vi.mock('@/lib/agent-briefing', () => ({
   useBriefingInvalidation: vi.fn(),
 }));
 vi.mock('@/lib/trpc', () => ({
+  trpcClient: { agentBriefing: { open: { mutate: openReport.mutate } } },
   useTRPC: () => ({
     agentBriefing: {
-      get: { queryOptions: () => ({}), queryKey: () => [] },
-      read: { mutationOptions: (options: unknown) => options },
+      get: { queryKey: openReport.queryKey },
     },
   }),
 }));
@@ -163,10 +163,14 @@ beforeEach(() => {
   state.report = report;
   state.dataUpdatedAt = 1;
   state.options = undefined;
-  readMark.options = undefined;
   flashListState.props = undefined;
   flashListState.renderedIds = [];
   vi.clearAllMocks();
+  openReport.mutate.mockReset();
+  openReport.mutate.mockImplementation(() => ({
+    report: state.report,
+    readMarkFailed: false,
+  }));
 });
 afterEach(() => act(() => renderer?.unmount()));
 function mount() {
@@ -315,51 +319,50 @@ it('keeps the sources section label and an empty list for activity with no sourc
 
 const unreadReport: BriefingReport = { ...report, readAt: null };
 
-it('announces one localized failure when the read mark fails', () => {
+it('loads and marks an unread report through one open mutation under the read query key', async () => {
   state.report = unreadReport;
   mount();
-  readMark.options?.onError?.(new Error('read mark failed'), { reportId: 'report-1' });
+  expect(state.options?.queryKey).toEqual([
+    ['agentBriefing', 'get'],
+    { input: { reportId: 'report-1' }, type: 'query' },
+  ]);
+  expect(state.options?.networkMode).toBeUndefined();
+  const signal = new AbortController().signal;
+  const result = await state.options?.queryFn?.({ signal });
+  expect(openReport.mutate).toHaveBeenCalledTimes(1);
+  expect(openReport.mutate).toHaveBeenCalledWith({ reportId: 'report-1' }, { signal });
+  expect(result).toBe(unreadReport);
+  expect(announce.error).not.toHaveBeenCalled();
+});
+
+it('announces one localized failure when the open reports a failed read mark', async () => {
+  state.report = unreadReport;
+  openReport.mutate.mockResolvedValue({ report: unreadReport, readMarkFailed: true });
+  mount();
+  const signal = new AbortController().signal;
+  await state.options?.queryFn?.({ signal });
+  await state.options?.queryFn?.({ signal });
   expect(announce.error).toHaveBeenCalledTimes(1);
   expect(announce.error).toHaveBeenCalledWith('agentBriefing.readMarkFailed');
   expect(announce.error).not.toHaveBeenCalledWith('common.somethingWentWrong');
   expect(sonner.error).not.toHaveBeenCalled();
 });
 
-it('announces a failing mark once per report in the visit', () => {
+it('does not announce a failed read mark after the request aborts or the screen unmounts', async () => {
   state.report = unreadReport;
-  mount();
-  readMark.options?.onError?.(new Error('first failure'), { reportId: 'report-1' });
-  readMark.options?.onError?.(new Error('second failure'), { reportId: 'report-1' });
-  expect(announce.error).toHaveBeenCalledTimes(1);
-});
-
-it('does not announce the same report again after a later payload fails', () => {
-  state.report = unreadReport;
+  openReport.mutate.mockResolvedValue({ report: unreadReport, readMarkFailed: true });
   const mounted = mount();
-  readMark.options?.onError?.(new Error('first failure'), { reportId: 'report-1' });
-  state.dataUpdatedAt = 2;
+  const aborted = new AbortController();
+  aborted.abort();
+  await state.options?.queryFn?.({ signal: aborted.signal });
+  expect(announce.error).not.toHaveBeenCalled();
+  const options = state.options;
   act(() => {
-    mounted.update(createElement(BriefingDetailScreen));
+    mounted.unmount();
   });
-  expect(readMark.mutate).toHaveBeenCalledTimes(2);
-  readMark.options?.onError?.(new Error('polled failure'), { reportId: 'report-1' });
-  expect(announce.error).toHaveBeenCalledTimes(1);
-});
-
-it('marks an unread report once per mount and payload, then again after refetch', () => {
-  state.report = unreadReport;
-  const mounted = mount();
-  expect(readMark.mutate).toHaveBeenCalledTimes(1);
-  expect(readMark.mutate).toHaveBeenCalledWith({ reportId: 'report-1' });
-  act(() => {
-    mounted.update(createElement(BriefingDetailScreen));
-  });
-  expect(readMark.mutate).toHaveBeenCalledTimes(1);
-  state.dataUpdatedAt = 2;
-  act(() => {
-    mounted.update(createElement(BriefingDetailScreen));
-  });
-  expect(readMark.mutate).toHaveBeenCalledTimes(2);
+  renderer = undefined;
+  await options?.queryFn?.({ signal: new AbortController().signal });
+  expect(announce.error).not.toHaveBeenCalled();
 });
 
 function openSource(source: BriefingReport['sources'][number]) {

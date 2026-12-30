@@ -16,11 +16,14 @@ source "$script_dir/local-postgres.env"
 
 container="${UTS_PG_CONTAINER:-uts-store-postgres}"
 port="${UTS_PG_PORT:-$DEFAULT_UTS_PG_PORT}"
+admin_database="${UTS_PG_DATABASE:-$LOCAL_ADMIN_DATABASE}"
+admin_user="${UTS_ADMIN_USER:-$LOCAL_ADMIN_USER}"
+admin_login="${UTS_ADMIN_PASSWORD:-$LOCAL_ADMIN_PASSWORD}"
+superuser_password="${UTS_PG_SUPERUSER_PASSWORD:-uts-local-superuser}"
 default_image="postgres:17.12"
 # OCI index digest for postgres:17.12, used by the CI service container.
 pinned_image="postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9"
 image="${UTS_PG_IMAGE:-$default_image}"
-superuser_password="uts-local-superuser"
 
 case "${1:-}" in
   up)
@@ -32,6 +35,7 @@ case "${1:-}" in
       fi
     else
       docker run --detach --name "$container" \
+        --label "kilo.isolated.instance=${KILO_ISOLATED_INSTANCE:-none}" \
         --publish "${LOCAL_ADMIN_HOST}:${port}:5432" \
         --env POSTGRES_PASSWORD="$superuser_password" \
         "$image" -c max_connections=200 >/dev/null
@@ -43,9 +47,9 @@ case "${1:-}" in
     done
     docker exec --interactive "$container" \
       psql --quiet --set ON_ERROR_STOP=1 --host "$LOCAL_ADMIN_HOST" --username postgres \
-        --set admin_user="$LOCAL_ADMIN_USER" \
-        --set admin_login="$LOCAL_ADMIN_PASSWORD" \
-        --set admin_database="$LOCAL_ADMIN_DATABASE" <<'SQL'
+        --set admin_user="$admin_user" \
+        --set admin_login="$admin_login" \
+        --set admin_database="$admin_database" <<'SQL'
 SELECT format('CREATE ROLE %I LOGIN CREATEROLE CREATEDB PASSWORD %L', :'admin_user', :'admin_login')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'admin_user')
 \gexec
@@ -53,8 +57,8 @@ SELECT format('CREATE DATABASE %I OWNER %I', :'admin_database', :'admin_user')
 WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'admin_database')
 \gexec
 SQL
-    admin_userinfo="${LOCAL_ADMIN_USER}:${LOCAL_ADMIN_PASSWORD}"
-    echo "UTS_MIGRATION_DATABASE_URL=postgres://${admin_userinfo}@${LOCAL_ADMIN_HOST}:${port}/${LOCAL_ADMIN_DATABASE}"
+    admin_userinfo="${admin_user}:${admin_login}"
+    echo "UTS_MIGRATION_DATABASE_URL=postgres://${admin_userinfo}@${LOCAL_ADMIN_HOST}:${port}/${admin_database}"
     ;;
   down)
     docker rm --force "$container" >/dev/null

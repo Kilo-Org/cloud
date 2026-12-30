@@ -9,7 +9,7 @@ import { parseJsonc } from '../env-sync/parse';
 import { getWranglerRegistryPath } from '../wrangler-registry';
 import { localBrokerCallerKey, localDirectBrokerCallers } from './broker-keys';
 import { localWorkloads } from './local-workloads';
-import { identityDbPort, stsOrigin, utsOrigin } from './paths';
+import { identityDatabaseName, identityRolePasswords, localAuthOrigins } from './paths';
 import {
   localFactoryIdentityVars,
   localGitAssertionJwks,
@@ -38,6 +38,19 @@ const configSchema = z.looseObject({
     .optional(),
 });
 
+const LOCAL_BASE_PORTS = new Set([
+  3000, 3010, 5432, 6379, 8079, 8787, 8794, 8800, 8801, 8802, 8804, 8808, 8809, 8810, 8811, 8813,
+  8815, 8816, 8817, 8818, 8821, 8825, 8826, 8828, 8900, 55432,
+]);
+
+export function rewriteLocalBasePorts(value: string, portOffset: number): string {
+  if (portOffset === 0) return value;
+  return value.replace(/http:\/\/localhost:(\d+)/g, (match, portText: string) => {
+    const port = Number(portText);
+    return LOCAL_BASE_PORTS.has(port) ? `http://localhost:${port + portOffset}` : match;
+  });
+}
+
 type LocalWorker = {
   caller?: string;
   profile?: 'dev' | 'local';
@@ -45,6 +58,24 @@ type LocalWorker = {
   useDevVars?: true;
   vars?: Record<string, string | number | boolean>;
 };
+
+const workerVarOverridesSchema = z.record(
+  z.string().min(1),
+  z.union([z.string(), z.number(), z.boolean()])
+);
+
+export function parseWorkerVarOverrides(
+  raw: string | undefined
+): Record<string, string | number | boolean> {
+  if (raw === undefined || raw === '') return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('KILO_DEV_VAR_OVERRIDES must be a JSON object of scalar values');
+  }
+  return workerVarOverridesSchema.parse(parsed);
+}
 
 export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   sts: { profile: 'local' },
@@ -148,9 +179,10 @@ export function renderLocalWorker(
   localAppEnv?: {
     fileVars?: Record<string, string>;
     env?: Record<string, string | undefined>;
-  }
+  },
+  localOverride?: LocalWorker
 ) {
-  const local = localWorkers[service];
+  const local = localOverride ?? localWorkers[service];
   if (!local) throw new Error(`No strict local configuration for ${service}`);
   if (local.caller !== undefined && !Object.hasOwn(localWorkloads, local.caller))
     throw new Error(`No local workload policy for ${local.caller}`);
@@ -176,9 +208,10 @@ export function renderLocalWorker(
         }
   );
   const isAuthWorker = service === 'sts' || service === 'uts' || service === 'uts-feed';
+  const authOrigins = localAuthOrigins(portOffset);
   const port = config.dev?.port;
   if (port === undefined) throw new Error(`Missing dev.port for ${service}`);
-  const localPort = isAuthWorker ? port : port + portOffset;
+  const localPort = port + portOffset;
   const origin = `http://localhost:${localPort}`;
   const servicePort = (name: string) => {
     const candidate = servicePortConfigSchema.parse(
@@ -189,7 +222,11 @@ export function renderLocalWorker(
   };
   const web = `http://localhost:${3000 + portOffset}`;
   const gateway = resolveAiGatewayOrigin({ KILO_PORT_OFFSET: String(portOffset) });
-  const vars = { ...config.vars, ...local.vars };
+  const vars: Record<string, string | number | boolean> = {
+    ...((config.vars as Record<string, string | number | boolean> | undefined) ?? {}),
+    ...(local.vars ?? {}),
+    KILO_PORT_OFFSET: String(portOffset),
+  };
   for (const [key, value] of Object.entries(vars)) {
     if (key.endsWith('_AUTH') && value === 'legacy') delete vars[key];
     if (typeof value !== 'string' || !value.startsWith('https://')) continue;
@@ -223,6 +260,12 @@ export function renderLocalWorker(
     vars.SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL = origin;
   }
   if (service === 'uts') {
+    if (typeof vars.WEBAUTHN_ORIGINS === 'string') {
+      vars.WEBAUTHN_ORIGINS = vars.WEBAUTHN_ORIGINS.replaceAll(
+        `http://localhost:8800`,
+        authOrigins.utsOrigin
+      );
+    }
     // Local QA mints `/v1` sandbox PATs through the web BFF for any fixture account.
     vars.SANDBOX_V1_ENABLED_IDS = '*';
     const { d: _private, ...publicKey } = localWebJwk();
@@ -242,12 +285,16 @@ export function renderLocalWorker(
   if (!isAuthWorker) {
     vars.WORKER_ENV = 'development';
     vars.STS_ENVIRONMENT = 'development';
-    vars.STS_ISSUER = stsOrigin;
+    vars.STS_ISSUER = authOrigins.stsOrigin;
     vars.STS_RESOURCE_ORIGIN = origin;
     vars.SECRETS_SOURCE = 'sts';
   }
+  if (service === 'sts') {
+    vars.STS_ENVIRONMENT = 'development';
+    vars.STS_ISSUER = authOrigins.stsOrigin;
+  }
   if (service === 'kilo-mcp') {
-    vars.UTS_TOKEN_ENDPOINT = `${utsOrigin}/token`;
+    vars.UTS_TOKEN_ENDPOINT = `${authOrigins.utsOrigin}/token`;
     vars.KILO_MCP_PUBLIC_URL = origin;
   }
   if (service === 'sts') {
@@ -262,6 +309,9 @@ export function renderLocalWorker(
     );
   } else if (local.caller !== undefined) {
     vars.STS_BROKER_CALLER_HMAC_KEY = localBrokerCallerKey(local.caller);
+  }
+  for (const [key, value] of Object.entries(vars)) {
+    if (typeof value === 'string') vars[key] = rewriteLocalBasePorts(value, portOffset);
   }
   const bindings = (config.services ?? []).filter(
     binding => binding.binding !== 'STS' && binding.binding !== 'UTS_FEED'
@@ -348,16 +398,27 @@ async function main() {
     .min(0)
     .max(5000)
     .parse(process.env.KILO_PORT_OFFSET ?? 0);
-  const config = renderLocalWorker(dir, offset, service);
-  const configDir = join(
-    dir,
-    '.wrangler',
-    'dev-auth',
-    ...(service === 'fake-llm' ? [service] : [])
-  );
+  const varOverrides = parseWorkerVarOverrides(process.env.KILO_DEV_VAR_OVERRIDES);
+  const rendered = renderLocalWorker(dir, offset, service) as Record<string, unknown>;
+  rendered.vars = {
+    ...((rendered.vars as Record<string, unknown> | undefined) ?? {}),
+    ...varOverrides,
+  };
+  const config = rendered;
+  const configRoot = process.env.KILO_DEV_CONFIG_DIR;
+  const configDir = configRoot
+    ? join(resolve(configRoot), service)
+    : join(dir, '.wrangler', 'dev-auth', ...(service === 'fake-llm' ? [service] : []));
   mkdirSync(configDir, { recursive: true });
   const configPath = join(configDir, 'wrangler.dev.jsonc');
   writeFileSync(configPath, JSON.stringify(config), { mode: 0o600 });
+  const stateRoot = process.env.KILO_DEV_STATE_ROOT;
+  const persistTo = stateRoot
+    ? join(resolve(stateRoot), service)
+    : isAuthWorker
+      ? join(configDir, 'state')
+      : join(dir, '.wrangler', 'state');
+  const registryPath = process.env.KILO_DEV_REGISTRY_PATH || getWranglerRegistryPath(root);
   const devVars = localWorkers[service]?.useDevVars
     ? [join(dir, '.dev.vars.dev'), join(dir, '.dev.vars')].find(existsSync)
     : undefined;
@@ -409,11 +470,20 @@ async function main() {
     );
     writeFileSync(varsPath, `UTS_DEV_FIXTURE_HANDOFF=${handoff}\n`);
   }
+  const { identityDbPort } = localAuthOrigins(offset);
+  const identityDatabase = identityDatabaseName();
+  const identityPasswords = identityRolePasswords();
+  const identityLogins: ReadonlyArray<readonly [string, string, string]> = [
+    ['IDENTITY_STORE', 'uts_app_a', identityPasswords.app],
+    ['IDENTITY_STORE_PAT', 'uts_pat_a', identityPasswords.pat],
+    ['IDENTITY_STORE_REPLICA', 'uts_reader_a', identityPasswords.reader],
+    ['IDENTITY_STORE_IMPORT', 'uts_import', identityPasswords.import],
+  ];
   const env = {
     PATH: process.env.PATH,
     HOME: process.env.HOME,
     WRANGLER_SEND_METRICS: 'false',
-    WRANGLER_REGISTRY_PATH: getWranglerRegistryPath(root),
+    WRANGLER_REGISTRY_PATH: registryPath,
     MINIFLARE_CONTAINER_EGRESS_IMAGE: process.env.MINIFLARE_CONTAINER_EGRESS_IMAGE,
     ...Object.fromEntries(
       Object.entries(process.env).filter(
@@ -426,14 +496,9 @@ async function main() {
     ),
     ...(service === 'uts'
       ? Object.fromEntries(
-          [
-            ['IDENTITY_STORE', 'app'],
-            ['IDENTITY_STORE_PAT', 'pat'],
-            ['IDENTITY_STORE_REPLICA', 'reader'],
-            ['IDENTITY_STORE_IMPORT', 'import'],
-          ].map(([binding, role]) => [
+          identityLogins.map(([binding, login, password]) => [
             `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_${binding}`,
-            `postgres://uts_${role}${role === 'import' ? '' : '_a'}:uts-local-${role}@127.0.0.1:${identityDbPort}/uts`,
+            `postgres://${login}:${encodeURIComponent(password)}@127.0.0.1:${identityDbPort}/${encodeURIComponent(identityDatabase)}`,
           ])
         )
       : {}),
@@ -448,7 +513,7 @@ async function main() {
       '--env-file',
       varsPath,
       '--persist-to',
-      isAuthWorker ? join(configDir, 'state') : join(dir, '.wrangler', 'state'),
+      persistTo,
       '--ip',
       isAuthWorker || service === 'fake-llm' || factory?.FACTORY_IDENTITY_DEV_SECRET
         ? '127.0.0.1'

@@ -1,16 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/../../../services/uts"
-export UTS_PG_CONTAINER=kilo-dev-identity-postgres UTS_PG_PORT=55432
+export UTS_PG_CONTAINER="${UTS_PG_CONTAINER:-kilo-dev-identity-postgres}"
+export UTS_PG_PORT="${UTS_PG_PORT:-55432}"
+export UTS_PG_DATABASE="${UTS_PG_DATABASE:-uts}"
+export UTS_PG_APP_A_PASSWORD="${UTS_PG_APP_A_PASSWORD:-uts-local-app}"
+export UTS_PG_PAT_A_PASSWORD="${UTS_PG_PAT_A_PASSWORD:-uts-local-pat}"
+export UTS_PG_READER_A_PASSWORD="${UTS_PG_READER_A_PASSWORD:-uts-local-reader}"
+export UTS_PG_IMPORT_PASSWORD="${UTS_PG_IMPORT_PASSWORD:-uts-local-import}"
 bash scripts/local-db.sh up >/dev/null
 ../../node_modules/.bin/tsx scripts/migrate-local.ts --apply
 # This container is not the UTS test suite's container; its role passwords persist across restarts.
 docker exec --interactive "$UTS_PG_CONTAINER" \
-  psql --quiet --set ON_ERROR_STOP=1 --username postgres --dbname uts <<'SQL'
-ALTER ROLE uts_app_a PASSWORD 'uts-local-app';
-ALTER ROLE uts_import PASSWORD 'uts-local-import';
-ALTER ROLE uts_pat_a PASSWORD 'uts-local-pat';
-ALTER ROLE uts_reader_a PASSWORD 'uts-local-reader';
+  psql --quiet --set ON_ERROR_STOP=1 --username postgres --dbname "$UTS_PG_DATABASE" \
+    --set app_password="$UTS_PG_APP_A_PASSWORD" \
+    --set pat_password="$UTS_PG_PAT_A_PASSWORD" \
+    --set reader_password="$UTS_PG_READER_A_PASSWORD" \
+    --set import_password="$UTS_PG_IMPORT_PASSWORD" <<'SQL'
+ALTER ROLE uts_app_a PASSWORD :'app_password';
+ALTER ROLE uts_import PASSWORD :'import_password';
+ALTER ROLE uts_pat_a PASSWORD :'pat_password';
+ALTER ROLE uts_reader_a PASSWORD :'reader_password';
 INSERT INTO uts.accounts (id, primary_email)
 VALUES ('dev:uts-local', 'local-developer@example.test') ON CONFLICT (id) DO NOTHING;
 

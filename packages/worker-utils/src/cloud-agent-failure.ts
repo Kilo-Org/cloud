@@ -5,6 +5,7 @@ import { ClientErrorSchema } from './client-error';
 export type { CloudAgentSessionFailureStage } from '@kilocode/db/schema';
 
 import {
+  CLOUD_AGENT_FAILURE_NULL_DEFAULTS,
   CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
   type CloudAgentFailureResponsibility,
 } from '@kilocode/app-shared/cloud-agent';
@@ -286,6 +287,24 @@ export const CLOUD_AGENT_FAILURE_REASONS = [
 ] as const;
 export const CloudAgentFailureReasonSchema = z.enum(CLOUD_AGENT_FAILURE_REASONS);
 export type CloudAgentFailureReason = z.infer<typeof CloudAgentFailureReasonSchema>;
+
+/**
+ * Compile-time guard: canonical null defaults must stay valid labels for both
+ * failure sources, so taxonomy removals or typos fail the build here.
+ */
+type CloudAgentFailureNullDefaults = Record<
+  'setup' | 'run',
+  {
+    stage: string;
+    code: string;
+    responsibility: CloudAgentFailureResponsibility;
+    reason: CloudAgentFailureReason;
+  }
+>;
+
+const cloudAgentFailureNullDefaults =
+  CLOUD_AGENT_FAILURE_NULL_DEFAULTS satisfies CloudAgentFailureNullDefaults;
+void cloudAgentFailureNullDefaults;
 
 export const CLOUD_AGENT_PROVIDER_OWNERSHIPS = ['managed', 'byok', 'unknown'] as const;
 export const CloudAgentProviderOwnershipSchema = z.enum(CLOUD_AGENT_PROVIDER_OWNERSHIPS);

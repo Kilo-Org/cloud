@@ -408,6 +408,7 @@ it('forwards an optional bot_user_id filter when listing bot keys and OIDC polic
   mockMembershipRole.mockReturnValue('owner');
   mockMint.mockResolvedValue({ kind: 'ok', value: await accountBearer(BOT_SCOPE, ORG) });
   const botUserId = `bot-sa-${randomUUID()}`;
+  const legacyBotUserId = 'bot-user-1';
   const listRequest = (query: string) =>
     new Request(`${WEB}/api/organizations/${ORG}/bot-keys${query}`, {
       headers: {
@@ -421,6 +422,18 @@ it('forwards an optional bot_user_id filter when listing bot keys and OIDC polic
   expect(filteredKeys.status).toBe(200);
   expect(fetch).toHaveBeenLastCalledWith(
     `${UTS}/account/orgs/${ORG}/bot-keys?bot_user_id=${botUserId}`,
+    expect.objectContaining({ method: 'GET' })
+  );
+
+  jest.mocked(fetch).mockResolvedValueOnce(Response.json({ bot_keys: [] }));
+  const legacyFilteredKeys = await manage(
+    listRequest(`?bot_user_id=${legacyBotUserId}`),
+    bot,
+    list
+  );
+  expect(legacyFilteredKeys.status).toBe(200);
+  expect(fetch).toHaveBeenLastCalledWith(
+    `${UTS}/account/orgs/${ORG}/bot-keys?bot_user_id=${legacyBotUserId}`,
     expect.objectContaining({ method: 'GET' })
   );
 
@@ -441,6 +454,18 @@ it('forwards an optional bot_user_id filter when listing bot keys and OIDC polic
   );
 
   jest.mocked(fetch).mockResolvedValueOnce(Response.json({ policies: [] }));
+  const legacyFilteredPolicies = await manageOidc(
+    listRequest(`?bot_user_id=${legacyBotUserId}`),
+    ORG,
+    list
+  );
+  expect(legacyFilteredPolicies.status).toBe(200);
+  expect(fetch).toHaveBeenLastCalledWith(
+    `${UTS}/account/orgs/${ORG}/oidc-policies?bot_user_id=${legacyBotUserId}`,
+    expect.objectContaining({ method: 'GET' })
+  );
+
+  jest.mocked(fetch).mockResolvedValueOnce(Response.json({ policies: [] }));
   const unfilteredPolicies = await manageOidc(listRequest(''), ORG, list);
   expect(unfilteredPolicies.status).toBe(200);
   expect(fetch).toHaveBeenLastCalledWith(
@@ -451,7 +476,7 @@ it('forwards an optional bot_user_id filter when listing bot keys and OIDC polic
 
 it('rejects malformed bot_user_id list filters before minting or calling UTS', async () => {
   mockMembershipRole.mockReturnValue('owner');
-  const malformed = ['?bot_user_id=', '?bot_user_id=not-a-bot', `?bot_user_id=${'x'.repeat(129)}`];
+  const malformed = ['?bot_user_id=', `?bot_user_id=${'x'.repeat(129)}`];
   for (const query of malformed) {
     const request = new Request(`${WEB}/api/organizations/${ORG}/bot-keys${query}`, {
       headers: {

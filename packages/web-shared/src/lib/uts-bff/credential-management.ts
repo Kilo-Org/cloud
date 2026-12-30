@@ -10,7 +10,7 @@ import {
   OidcTrustPolicyListSchema,
   OidcTrustPolicySummarySchema,
   PatListSchema,
-  ServiceAccountUserIdSchema,
+  StoredServiceAccountUserIdSchema,
   isSandboxV1Scope,
   readSandboxV1Allowlist,
   sandboxV1AllowlistAdmits,
@@ -450,7 +450,7 @@ export async function manageAccountCredential(
   if (target.kind === 'bot' && operation.action === 'list') {
     const raw = new URL(request.url).searchParams.get('bot_user_id');
     if (raw !== null) {
-      const parsed = ServiceAccountUserIdSchema.safeParse(raw);
+      const parsed = StoredServiceAccountUserIdSchema.safeParse(raw);
       if (!parsed.success) return credentialError(400, 'invalid_credential');
       botUserId = parsed.data;
     }
@@ -597,7 +597,7 @@ export async function manageOrgOidcPolicies(
   if (operation.action === 'list') {
     const raw = new URL(request.url).searchParams.get('bot_user_id');
     if (raw !== null) {
-      const parsed = ServiceAccountUserIdSchema.safeParse(raw);
+      const parsed = StoredServiceAccountUserIdSchema.safeParse(raw);
       if (!parsed.success) return credentialError(400, 'invalid_credential');
       botUserId = parsed.data;
     }

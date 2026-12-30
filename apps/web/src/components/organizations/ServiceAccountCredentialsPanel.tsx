@@ -263,7 +263,7 @@ export function ServiceAccountCredentialsPanel({
         return;
       }
       const data = (await res.json()) as { keys?: BotKeyRow[] };
-      setKeys(data.keys ?? []);
+      setKeys((data.keys ?? []).filter(row => row.bot_user_id === botUserId));
     } catch {
       setKeysError('Network error loading API keys.');
     } finally {
@@ -302,7 +302,7 @@ export function ServiceAccountCredentialsPanel({
         return;
       }
       const data = (await res.json()) as { policies?: OidcPolicyRow[] };
-      setPolicies(data.policies ?? []);
+      setPolicies((data.policies ?? []).filter(row => row.bot_user_id === botUserId));
     } catch {
       setPoliciesError('Network error loading OIDC trust policies.');
     } finally {

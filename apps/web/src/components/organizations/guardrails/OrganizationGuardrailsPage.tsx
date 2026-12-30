@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, ChevronDown } from 'lucide-react';
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
@@ -34,7 +34,6 @@ import { useDebouncedValue } from './mcp-and-skills/use-debounced-value';
 import { EnkryptDetectorList, type UpdateEnkryptDetector } from './EnkryptDetectorList';
 import {
   configKey,
-  draftsEqual,
   fromDraft,
   fromDraftDetectors,
   getEnkryptGuardrailsIssues,
@@ -142,14 +141,30 @@ function GuardrailsForm({
 }) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
+  const savedKey = useMemo(() => configKey(saved), [saved]);
   const [savedDraft, setSavedDraft] = useState(() => toDraft(saved));
   const [draft, setDraft] = useState(savedDraft);
-  const [syncedKey, setSyncedKey] = useState(() => configKey(saved));
+  const [syncedKey, setSyncedKey] = useState(savedKey);
   const debouncedDraft = useDebouncedValue(draft, AUTOSAVE_DELAY_MS);
   const attemptedKey = useRef<string | null>(null);
   const failedKey = useRef<string | null>(null);
-  const issues = getEnkryptGuardrailsIssues(draft);
-  const isDirty = !draftsEqual(draft, savedDraft);
+  const draftConfig = useMemo(() => fromDraft(draft), [draft]);
+  const draftKey = useMemo(() => configKey(draftConfig), [draftConfig]);
+  const savedDraftKey = useMemo(() => configKey(fromDraft(savedDraft)), [savedDraft]);
+  const issues = useMemo(() => getEnkryptGuardrailsIssues(draft), [draft]);
+  const debouncedConfig = useMemo(
+    () => (debouncedDraft === draft ? draftConfig : fromDraft(debouncedDraft)),
+    [debouncedDraft, draft, draftConfig]
+  );
+  const debouncedKey = useMemo(
+    () => (debouncedDraft === draft ? draftKey : configKey(debouncedConfig)),
+    [debouncedDraft, draft, draftKey, debouncedConfig]
+  );
+  const debouncedIssues = useMemo(
+    () => (debouncedDraft === draft ? issues : getEnkryptGuardrailsIssues(debouncedDraft)),
+    [debouncedDraft, draft, issues]
+  );
+  const isDirty = draftKey !== savedDraftKey;
   const firstIssue = issues.values().next().value;
 
   const saveMutation = useMutation(
@@ -185,7 +200,6 @@ function GuardrailsForm({
 
   // A refetch that brings a configuration saved elsewhere moves the baseline. Edits that have not
   // been saved yet win, because the next autosave replaces the newer settings.
-  const savedKey = configKey(saved);
   if (savedKey !== syncedKey) {
     const next = toDraft(saved);
     setSyncedKey(savedKey);
@@ -194,8 +208,9 @@ function GuardrailsForm({
   }
 
   const save = (toSave: EnkryptGuardrailsDraft) => {
-    const config = fromDraft(toSave);
-    attemptedKey.current = configKey(config);
+    const config = toSave === draft ? draftConfig : fromDraft(toSave);
+    const key = toSave === draft ? draftKey : configKey(config);
+    attemptedKey.current = key;
     failedKey.current = null;
     saveMutation.mutate({ organizationId, ...config });
   };
@@ -207,15 +222,22 @@ function GuardrailsForm({
   const { isPending, mutate } = saveMutation;
   useEffect(() => {
     if (isPending) return;
-    if (!draftsEqual(debouncedDraft, draft)) return;
-    if (draftsEqual(debouncedDraft, savedDraft)) return;
-    if (getEnkryptGuardrailsIssues(debouncedDraft).size > 0) return;
-    const config = fromDraft(debouncedDraft);
-    const key = configKey(config);
-    if (key === failedKey.current) return;
-    attemptedKey.current = key;
-    mutate({ organizationId, ...config });
-  }, [debouncedDraft, draft, savedDraft, isPending, mutate, organizationId]);
+    if (debouncedKey !== draftKey) return;
+    if (debouncedKey === savedDraftKey) return;
+    if (debouncedIssues.size > 0) return;
+    if (debouncedKey === failedKey.current) return;
+    attemptedKey.current = debouncedKey;
+    mutate({ organizationId, ...debouncedConfig });
+  }, [
+    debouncedKey,
+    draftKey,
+    savedDraftKey,
+    debouncedIssues,
+    debouncedConfig,
+    isPending,
+    mutate,
+    organizationId,
+  ]);
 
   const updateDetector: UpdateEnkryptDetector = (id, patch) =>
     setDraft(current => ({

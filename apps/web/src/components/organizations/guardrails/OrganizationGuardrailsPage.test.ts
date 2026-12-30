@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires -- @swc/jest does not hoist `jest.mock` above imports, so the mocked module is required after the mock registers. */
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { QueryClient, QueryClientProvider, type UseMutationOptions } from '@tanstack/react-query';
 import { createRequire } from 'node:module';
@@ -7,9 +8,11 @@ import {
   createEmptyEnkryptOutputDetectors,
   createDefaultEnkryptInputDetectors,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
-import type { EnkryptGuardrailsConfig, GuardrailGroup } from './enkrypt-guardrails-draft';
+import type * as EnkryptGuardrailsDraftModule from './enkrypt-guardrails-draft';
 import type { OrganizationGuardrailsPage as PageComponent } from './OrganizationGuardrailsPage';
 
+type EnkryptGuardrailsConfig = EnkryptGuardrailsDraftModule.EnkryptGuardrailsConfig;
+type GuardrailGroup = EnkryptGuardrailsDraftModule.GuardrailGroup;
 type GuardrailsResponse = EnkryptGuardrailsConfig & {
   groups: GuardrailGroup[];
   output: { enabled: false; detectors: ReturnType<typeof createEmptyEnkryptOutputDetectors> };
@@ -27,6 +30,20 @@ const support = { id: 'cccccccc-3333-4333-8333-333333333333', name: 'Support' };
 const queryKey = ['organization-guardrails', organizationId];
 let mockConfig: GuardrailsResponse;
 const mockUpdate = jest.fn<(input: GuardrailsUpdate) => Promise<GuardrailsResponse>>();
+
+jest.mock('./enkrypt-guardrails-draft', () => {
+  const actual = jest.requireActual<typeof EnkryptGuardrailsDraftModule>(
+    './enkrypt-guardrails-draft'
+  );
+  return {
+    ...actual,
+    configKey: jest.fn(actual.configKey),
+    fromDraft: jest.fn(actual.fromDraft),
+    getEnkryptGuardrailsIssues: jest.fn(actual.getEnkryptGuardrailsIssues),
+  };
+});
+const { configKey, fromDraft, getEnkryptGuardrailsIssues } =
+  require('./enkrypt-guardrails-draft') as typeof EnkryptGuardrailsDraftModule;
 
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
@@ -134,6 +151,9 @@ describe('OrganizationGuardrailsPage', () => {
       invalid_saved_detectors: false,
       invalid_saved_output_detectors: false,
     };
+    jest.mocked(configKey).mockClear();
+    jest.mocked(fromDraft).mockClear();
+    jest.mocked(getEnkryptGuardrailsIssues).mockClear();
     mockUpdate.mockReset().mockImplementation(async input => {
       mockConfig = {
         ...mockConfig,
@@ -591,6 +611,47 @@ describe('OrganizationGuardrailsPage', () => {
       detectors: mockConfig.detectors,
     });
     expect(container.textContent).not.toContain("Saved input detector settings can't be read");
+  });
+
+  it('recomputes canonical keys and validation only when a referenced configuration changes', async () => {
+    let resolveUpdate: (() => void) | undefined;
+    mockUpdate.mockImplementationOnce(
+      input =>
+        new Promise(resolve => {
+          resolveUpdate = () => {
+            mockConfig = {
+              ...mockConfig,
+              enabled: input.enabled,
+              group_id: input.group_id,
+              detectors: input.detectors,
+              invalid_saved_detectors: false,
+            };
+            resolve(mockConfig);
+          };
+        })
+    );
+
+    render();
+    expect(jest.mocked(getEnkryptGuardrailsIssues)).toHaveBeenCalledTimes(1);
+    expect(jest.mocked(fromDraft)).toHaveBeenCalledTimes(2);
+    expect(jest.mocked(configKey)).toHaveBeenCalledTimes(3);
+
+    jest.mocked(getEnkryptGuardrailsIssues).mockClear();
+    jest.mocked(fromDraft).mockClear();
+    jest.mocked(configKey).mockClear();
+
+    choose('Prompt injection', 'Block');
+    expect(jest.mocked(getEnkryptGuardrailsIssues)).toHaveBeenCalledTimes(2);
+    expect(jest.mocked(fromDraft)).toHaveBeenCalledTimes(2);
+    expect(jest.mocked(configKey)).toHaveBeenCalledTimes(2);
+
+    await advance();
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+    expect(jest.mocked(getEnkryptGuardrailsIssues)).toHaveBeenCalledTimes(2);
+    expect(jest.mocked(fromDraft)).toHaveBeenCalledTimes(2);
+    expect(jest.mocked(configKey)).toHaveBeenCalledTimes(2);
+
+    await act(async () => resolveUpdate?.());
   });
 
   it('keeps failed autosaves paused until a manual retry', async () => {

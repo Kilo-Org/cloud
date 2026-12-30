@@ -1037,6 +1037,14 @@ for (const [kind, target] of cases) {
     eager: computeCheckCacheKey({ ...base, scan: eagerScan }),
   };
 }
+const dotRefsLazy = lazyScan.referencesFor(['.']);
+const dotRefsStandalone = relativeReferences(['.']);
+if (JSON.stringify(dotRefsLazy) !== JSON.stringify(dotRefsStandalone)) {
+  throw new Error('lazy referencesFor(["."]) diverged from relativeReferences(["."])');
+}
+if (dotRefsLazy.length === 0) {
+  throw new Error('expected non-empty references for "."');
+}
 console.log(JSON.stringify(out));
 `
   );

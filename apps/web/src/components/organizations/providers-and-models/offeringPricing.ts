@@ -29,17 +29,29 @@ export function getOfferingPricing(
   );
 }
 
+/**
+ * Prices per region. The surcharge compares them with the global price `getOfferingPricing` shows,
+ * which can be OpenRouter's and higher than Vercel's.
+ */
 export function getOfferingRegionalPrices(
-  { vercel_regional_pricing }: Pick<OpenRouterEndpoint, 'vercel_regional_pricing'>,
+  {
+    pricing: endpointPricing,
+    vercel_regional_pricing,
+  }: Pick<OpenRouterEndpoint, 'pricing' | 'vercel_regional_pricing'>,
   outputModalities: readonly string[]
 ): OfferingRegionalPrices {
+  const globalPricing = getModelDisplayPricing(endpointPricing) ?? endpointPricing;
   const prices: OfferingRegionalPrices = {};
   for (const region of OrganizationDataRegionSchema.options) {
     const pricing = vercel_regional_pricing?.[region];
     if (!pricing) continue;
+    const surcharges = (['prompt', 'completion'] as const).map(key => {
+      const globalPrice = Number(globalPricing[key]);
+      return globalPrice > 0 ? Number(pricing[key]) / globalPrice - 1 : 0;
+    });
     prices[region] = {
       ...formatModelPrices(pricing, outputModalities, '/1M'),
-      surchargePercent: pricing.surcharge_percent,
+      surchargePercent: Math.round(Math.max(...surcharges) * 100),
     };
   }
   return prices;

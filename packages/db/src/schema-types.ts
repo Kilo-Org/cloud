@@ -3473,14 +3473,6 @@ export function toCatalogProviderDataPolicy({
   return { ...rest, training: noTraining !== true, retainsPrompts: zdr !== true };
 }
 
-const RegionalPricingSchema = z.object({
-  prompt: z.string(),
-  completion: z.string(),
-  /** How much more the region costs than the provider's highest global price on Vercel, in percent. */
-  surcharge_percent: z.number(),
-});
-export type RegionalPricing = z.infer<typeof RegionalPricingSchema>;
-
 export type OpenRouterEndpoint = z.infer<typeof OpenRouterEndpoint>;
 export const OpenRouterEndpoint = z.object({
   provider_display_name: z.string(),
@@ -3498,7 +3490,10 @@ export const OpenRouterEndpoint = z.object({
   vercel_inference_regions: z.array(OrganizationDataRegionSchema).optional().catch(undefined),
   /** What Vercel charges for inference pinned to each of those regions, where it reports a price. */
   vercel_regional_pricing: z
-    .partialRecord(OrganizationDataRegionSchema, RegionalPricingSchema)
+    .partialRecord(
+      OrganizationDataRegionSchema,
+      z.object({ prompt: z.string(), completion: z.string() })
+    )
     .optional()
     .catch(undefined),
   /** Unavailable at this provider when an organization disables OpenRouter: only OpenRouter serves

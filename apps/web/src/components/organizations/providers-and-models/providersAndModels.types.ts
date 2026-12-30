@@ -47,7 +47,10 @@ export type OfferingPricing = {
   completionPrice: string;
 };
 
-/** Prices for inference pinned to a region, for the regions where Vercel reports one. */
+/**
+ * Prices for inference pinned to a region, for the regions where Vercel reports one.
+ * `surchargePercent` is relative to the global price shown.
+ */
 export type OfferingRegionalPrices = Partial<
   Record<OrganizationDataRegion, OfferingPricing & { surchargePercent: number }>
 >;

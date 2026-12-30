@@ -41,8 +41,11 @@ export function useRetrySecurityAgentSettings(
     } else if (repositoriesMode === 'list') {
       keys.push(
         isPersonal
-          ? trpc.securityAgent.getRepositories.queryKey()
-          : trpc.organizations.securityAgent.getRepositories.queryKey({ organizationId: scope })
+          ? trpc.securityAgent.getRepositories.queryKey({ includeDependabotAlerts: false })
+          : trpc.organizations.securityAgent.getRepositories.queryKey({
+              organizationId: scope,
+              includeDependabotAlerts: false,
+            })
       );
     }
     if (!isPersonal) {
@@ -77,7 +80,10 @@ export function useRetrySecurityAgentConfig(scope: string) {
 export function useRetrySecurityAgentRepositories(scope: string) {
   const trpc = useTRPC();
   const queryKey = isPersonalSecurityScope(scope)
-    ? trpc.securityAgent.getRepositories.queryKey()
-    : trpc.organizations.securityAgent.getRepositories.queryKey({ organizationId: scope });
+    ? trpc.securityAgent.getRepositories.queryKey({ includeDependabotAlerts: false })
+    : trpc.organizations.securityAgent.getRepositories.queryKey({
+        organizationId: scope,
+        includeDependabotAlerts: false,
+      });
   return usePausedReadRetry(queryKey);
 }

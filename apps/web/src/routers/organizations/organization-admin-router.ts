@@ -72,12 +72,10 @@ import {
   clearOrganizationMembershipRemoval,
   lockOrganizationMembershipMutation,
   markOrganizationAsDeleted,
-  mutateOrganizationSettings,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import {
   OrganizationPlanSchema,
   OrganizationRoleSchema,
-  type OrganizationPlan,
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { OrganizationIdInputSchema } from '@kilocode/web-shared/routers/organizations/utils';
 import {
@@ -383,6 +381,97 @@ const OrganizationMetricsSchema = z.object({
   enterpriseCount: z.number(),
   totalSeats: z.number(),
 });
+
+const ORGANIZATION_BOOLEAN_SETTING_COLUMNS = {
+  suppress_trial_messaging: sql<
+    boolean | null
+  >`${organizations.settings}->'suppress_trial_messaging'`,
+  github_egress_enabled: sql<boolean | null>`${organizations.settings}->'github_egress_enabled'`,
+  kilo_encrypt: sql<boolean | null>`${organizations.settings}->'kilo_encrypt'`,
+  allow_non_sso_sign_in_methods: sql<
+    boolean | null
+  >`${organizations.settings}->'allow_non_sso_sign_in_methods'`,
+} as const;
+
+type OrganizationBooleanSettingKey = keyof typeof ORGANIZATION_BOOLEAN_SETTING_COLUMNS;
+
+async function setOrganizationBooleanSetting(
+  organizationId: string,
+  key: OrganizationBooleanSettingKey,
+  value: boolean
+): Promise<boolean | null> {
+  const previous = await db.transaction(async tx => {
+    const [organization] = await tx
+      .select({ previous: ORGANIZATION_BOOLEAN_SETTING_COLUMNS[key] })
+      .from(organizations)
+      .where(eq(organizations.id, organizationId))
+      .for('update');
+    if (!organization) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+    }
+
+    await tx
+      .update(organizations)
+      .set({
+        settings: sql`${organizations.settings} || ${JSON.stringify({ [key]: value })}::jsonb`,
+      })
+      .where(eq(organizations.id, organizationId));
+
+    return organization.previous;
+  });
+  invalidateOrganizationEntitlementCache(organizationId);
+
+  return previous;
+}
+
+async function loadDirectoryChildAndParent(organizationId: string, action: 'bound' | 'unbound') {
+  const parentOrganization = alias(organizations, 'parent_organizations');
+  const [row] = await db
+    .select({
+      organizationId: organizations.id,
+      parentOrganizationId: organizations.parent_organization_id,
+      directoryGroupId: organizations.directory_group_id,
+      organizationDeletedAt: organizations.deleted_at,
+      parentId: parentOrganization.id,
+      parentDirectoryId: parentOrganization.directory_id,
+      parentDeletedAt: parentOrganization.deleted_at,
+    })
+    .from(organizations)
+    .leftJoin(parentOrganization, eq(parentOrganization.id, organizations.parent_organization_id))
+    .where(eq(organizations.id, organizationId))
+    .limit(1);
+
+  if (!row || row.organizationDeletedAt) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+  }
+  if (!row.parentOrganizationId) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: `Only a direct child of a directory-managed organization can be ${action}`,
+    });
+  }
+  if (!row.parentId || row.parentDeletedAt) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Parent organization not found' });
+  }
+  if (!row.parentDirectoryId) {
+    throw new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message: 'Parent organization is not managed by a directory',
+    });
+  }
+
+  return {
+    organization: {
+      id: row.organizationId,
+      parentOrganizationId: row.parentOrganizationId,
+      directoryGroupId: row.directoryGroupId,
+    },
+    parent: {
+      id: row.parentId,
+      directoryId: row.parentDirectoryId,
+    },
+  };
+}
 
 const AddMemberInputSchema = OrganizationIdInputSchema.extend({
   userId: z.string(),
@@ -763,47 +852,13 @@ export const organizationAdminRouter = createTRPCRouter({
     })
     .input(BindDirectoryGroupInputSchema)
     .mutation(async ({ input, ctx }) => {
-      const [organization] = await db
-        .select({
-          id: organizations.id,
-          parent_organization_id: organizations.parent_organization_id,
-          directory_group_id: organizations.directory_group_id,
-          deleted_at: organizations.deleted_at,
-        })
-        .from(organizations)
-        .where(eq(organizations.id, input.organizationId))
-        .limit(1);
-      if (!organization || organization.deleted_at) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-      }
-      if (!organization.parent_organization_id) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'Only a direct child of a directory-managed organization can be bound',
-        });
-      }
-
-      const [parent] = await db
-        .select({
-          id: organizations.id,
-          directory_id: organizations.directory_id,
-          deleted_at: organizations.deleted_at,
-        })
-        .from(organizations)
-        .where(eq(organizations.id, organization.parent_organization_id))
-        .limit(1);
-      if (!parent || parent.deleted_at) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Parent organization not found' });
-      }
-      if (!parent.directory_id) {
-        throw new TRPCError({
-          code: 'PRECONDITION_FAILED',
-          message: 'Parent organization is not managed by a directory',
-        });
-      }
+      const { organization, parent } = await loadDirectoryChildAndParent(
+        input.organizationId,
+        'bound'
+      );
       if (
-        organization.directory_group_id &&
-        organization.directory_group_id !== input.directoryGroupId
+        organization.directoryGroupId &&
+        organization.directoryGroupId !== input.directoryGroupId
       ) {
         throw new TRPCError({
           code: 'PRECONDITION_FAILED',
@@ -823,7 +878,7 @@ export const organizationAdminRouter = createTRPCRouter({
           }
           throw error;
         });
-      if (group.directoryId !== parent.directory_id) {
+      if (group.directoryId !== parent.directoryId) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: "Directory group belongs to a different organization's directory",
@@ -833,10 +888,10 @@ export const organizationAdminRouter = createTRPCRouter({
       try {
         const { updated: bound } = await bindDirectorySubOrganization({
           organizationId: organization.id,
-          directoryId: parent.directory_id,
+          directoryId: parent.directoryId,
           directoryGroupId: input.directoryGroupId,
           directoryIdpId: group.idpId,
-          expectedParentOrganizationId: organization.parent_organization_id,
+          expectedParentOrganizationId: organization.parentOrganizationId,
           requiredParentOrganizationId: parent.id,
           markAdopted: true,
         });
@@ -881,45 +936,7 @@ export const organizationAdminRouter = createTRPCRouter({
     })
     .input(OrganizationIdInputSchema)
     .mutation(async ({ input, ctx }) => {
-      const [organization] = await db
-        .select({
-          id: organizations.id,
-          parent_organization_id: organizations.parent_organization_id,
-          directory_group_id: organizations.directory_group_id,
-          directory_idp_id: organizations.directory_idp_id,
-          deleted_at: organizations.deleted_at,
-        })
-        .from(organizations)
-        .where(eq(organizations.id, input.organizationId))
-        .limit(1);
-      if (!organization || organization.deleted_at) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-      }
-      if (!organization.parent_organization_id) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'Only a direct child of a directory-managed organization can be unbound',
-        });
-      }
-
-      const [parent] = await db
-        .select({
-          id: organizations.id,
-          directory_id: organizations.directory_id,
-          deleted_at: organizations.deleted_at,
-        })
-        .from(organizations)
-        .where(eq(organizations.id, organization.parent_organization_id))
-        .limit(1);
-      if (!parent || parent.deleted_at) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Parent organization not found' });
-      }
-      if (!parent.directory_id) {
-        throw new TRPCError({
-          code: 'PRECONDITION_FAILED',
-          message: 'Parent organization is not managed by a directory',
-        });
-      }
+      const { organization } = await loadDirectoryChildAndParent(input.organizationId, 'unbound');
 
       const unbound = await unbindDirectorySubOrganization(organization.id);
       if (!unbound) {
@@ -1030,28 +1047,11 @@ export const organizationAdminRouter = createTRPCRouter({
       setAdminAuditTarget(organizationActionTarget(input.organizationId));
       const { organizationId, suppress_trial_messaging } = input;
 
-      const previousSuppressTrialMessaging = await db.transaction(async tx => {
-        const [organization] = await tx
-          .select({
-            previous: sql<boolean | null>`${organizations.settings}->'suppress_trial_messaging'`,
-          })
-          .from(organizations)
-          .where(eq(organizations.id, organizationId))
-          .for('update');
-        if (!organization) {
-          throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-        }
-
-        await tx
-          .update(organizations)
-          .set({
-            settings: sql`${organizations.settings} || ${JSON.stringify({ suppress_trial_messaging })}::jsonb`,
-          })
-          .where(eq(organizations.id, organizationId));
-
-        return organization.previous;
-      });
-      invalidateOrganizationEntitlementCache(organizationId);
+      const previousSuppressTrialMessaging = await setOrganizationBooleanSetting(
+        organizationId,
+        'suppress_trial_messaging',
+        suppress_trial_messaging
+      );
 
       await recordAdminAction(ctx, {
         action: 'organization.trial_messaging.set',
@@ -1074,28 +1074,11 @@ export const organizationAdminRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       setAdminAuditTarget(organizationActionTarget(input.organizationId));
       const { organizationId, github_egress_enabled } = input;
-      const previousGitHubEgressEnabled = await db.transaction(async tx => {
-        const [organization] = await tx
-          .select({
-            previous: sql<boolean | null>`${organizations.settings}->'github_egress_enabled'`,
-          })
-          .from(organizations)
-          .where(eq(organizations.id, organizationId))
-          .for('update');
-        if (!organization) {
-          throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-        }
-
-        await tx
-          .update(organizations)
-          .set({
-            settings: sql`${organizations.settings} || ${JSON.stringify({ github_egress_enabled })}::jsonb`,
-          })
-          .where(eq(organizations.id, organizationId));
-
-        return organization.previous;
-      });
-      invalidateOrganizationEntitlementCache(organizationId);
+      const previousGitHubEgressEnabled = await setOrganizationBooleanSetting(
+        organizationId,
+        'github_egress_enabled',
+        github_egress_enabled
+      );
 
       await recordAdminAction(ctx, {
         action: 'organization.github_egress.set',
@@ -1116,24 +1099,18 @@ export const organizationAdminRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       setAdminAuditTarget(organizationActionTarget(input.organizationId));
       const { organizationId, kilo_encrypt } = input;
-      const organization = await db.query.organizations.findFirst({
-        where: eq(organizations.id, organizationId),
-      });
-      if (!organization) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-      }
-
-      await mutateOrganizationSettings(organizationId, current => ({
-        ...current.settings,
-        kilo_encrypt,
-      }));
+      const previousKiloEncrypt = await setOrganizationBooleanSetting(
+        organizationId,
+        'kilo_encrypt',
+        kilo_encrypt
+      );
 
       await recordAdminAction(ctx, {
         action: 'organization.kilo_encrypt.set',
         target: organizationActionTarget(organizationId),
         message: kilo_encrypt ? 'Enabled AI Guardrails' : 'Disabled AI Guardrails',
         metadata: {
-          previousKiloEncrypt: organization.settings.kilo_encrypt ?? null,
+          previousKiloEncrypt,
           kiloEncrypt: kilo_encrypt,
         },
       });
@@ -1154,17 +1131,11 @@ export const organizationAdminRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       setAdminAuditTarget(organizationActionTarget(input.organizationId));
       const { organizationId, allow_non_sso_sign_in_methods } = input;
-      const organization = await db.query.organizations.findFirst({
-        where: eq(organizations.id, organizationId),
-      });
-      if (!organization) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-      }
-
-      await mutateOrganizationSettings(organizationId, current => ({
-        ...current.settings,
-        allow_non_sso_sign_in_methods,
-      }));
+      const previousAllowNonSsoSignInMethods = await setOrganizationBooleanSetting(
+        organizationId,
+        'allow_non_sso_sign_in_methods',
+        allow_non_sso_sign_in_methods
+      );
 
       await recordAdminAction(ctx, {
         action: 'organization.sso.sign_in_methods_policy.set',
@@ -1173,8 +1144,7 @@ export const organizationAdminRouter = createTRPCRouter({
           ? 'Allowed SSO members to link other sign-in methods'
           : 'Stopped SSO members from linking other sign-in methods',
         metadata: {
-          previousAllowNonSsoSignInMethods:
-            organization.settings.allow_non_sso_sign_in_methods ?? null,
+          previousAllowNonSsoSignInMethods,
           allowNonSsoSignInMethods: allow_non_sso_sign_in_methods,
         },
       });
@@ -1731,34 +1701,27 @@ export const organizationAdminRouter = createTRPCRouter({
       )`
     );
 
-    const [activeResult] = await db
-      .select({ orgCount: count() })
-      .from(organizations)
-      .where(payingCondition);
+    const planOptions = new Set<string>(OrganizationPlanSchema.options);
 
-    const planCountRows = await db
-      .select({ plan: organizations.plan, orgCount: count() })
-      .from(organizations)
-      .where(and(payingCondition, inArray(organizations.plan, OrganizationPlanSchema.options)))
-      .groupBy(organizations.plan);
-
-    const planCounts: Record<OrganizationPlan, number> = Object.fromEntries(
-      OrganizationPlanSchema.options.map(plan => [plan, 0])
-    ) as Record<OrganizationPlan, number>;
-    for (const row of planCountRows) {
-      planCounts[row.plan] = row.orgCount;
-    }
-
-    const [seatsResult] = await db
-      .select({ totalSeats: sql<number>`COALESCE(SUM(${organizations.seat_count}), 0)::int` })
+    const [metrics] = await db
+      .select({
+        activeOrgCount: count(),
+        totalSeats: sql<number>`COALESCE(SUM(${organizations.seat_count}), 0)::int`,
+        teamsCount: planOptions.has('teams')
+          ? sql<number>`COUNT(*) FILTER (WHERE ${organizations.plan} = 'teams')::int`
+          : sql<number>`0`,
+        enterpriseCount: planOptions.has('enterprise')
+          ? sql<number>`COUNT(*) FILTER (WHERE ${organizations.plan} = 'enterprise')::int`
+          : sql<number>`0`,
+      })
       .from(organizations)
       .where(payingCondition);
 
     return {
-      activeOrgCount: activeResult?.orgCount ?? 0,
-      teamsCount: planCounts.teams ?? 0,
-      enterpriseCount: planCounts.enterprise ?? 0,
-      totalSeats: seatsResult?.totalSeats ?? 0,
+      activeOrgCount: metrics?.activeOrgCount ?? 0,
+      teamsCount: metrics?.teamsCount ?? 0,
+      enterpriseCount: metrics?.enterpriseCount ?? 0,
+      totalSeats: metrics?.totalSeats ?? 0,
     };
   }),
 

@@ -629,6 +629,59 @@ describe('admin organization mutation cache invalidation', () => {
   );
 
   it.each([
+    { name: 'binding', useHook: () => adminHooks.useBindDirectoryGroup('org-1') },
+    { name: 'unbinding', useHook: () => adminHooks.useUnbindDirectoryGroup('org-1') },
+  ])(
+    'invalidates parent and child hierarchies and only child membership and details after $name a child directory group',
+    ({ useHook }) => {
+      const seededKeys = [
+        organizationHierarchyQueryKey,
+        otherOrganizationHierarchyQueryKey,
+        organizationMembersQueryKey,
+        otherOrganizationMembersQueryKey,
+        organizationDetailsQueryKey,
+        otherOrganizationDetailsQueryKey,
+        organizationScopedQueryKey,
+        organizationTrialStatusQueryKey,
+        adminListQueryKey,
+        usageAnalyticsQueryKey,
+      ];
+      for (const key of seededKeys) seedQuery(key);
+      const mutation = readMutationOptions(useHook);
+
+      mutation.onSuccess?.(undefined, { organizationId: 'org-2' });
+
+      for (const key of [
+        organizationHierarchyQueryKey,
+        otherOrganizationHierarchyQueryKey,
+        otherOrganizationMembersQueryKey,
+        otherOrganizationDetailsQueryKey,
+        adminListQueryKey,
+      ]) {
+        expectQueryInvalidated(key);
+      }
+      for (const key of [
+        organizationMembersQueryKey,
+        organizationDetailsQueryKey,
+        organizationScopedQueryKey,
+        organizationTrialStatusQueryKey,
+        usageAnalyticsQueryKey,
+      ]) {
+        expectQueryNotInvalidated(key);
+      }
+      for (const key of [organizationHierarchyQueryKey, otherOrganizationHierarchyQueryKey]) {
+        expect(
+          invalidatedKeys().filter(
+            invalidatedKey => JSON.stringify(invalidatedKey) === JSON.stringify(key)
+          )
+        ).toHaveLength(1);
+      }
+      expectNoRootOrganizationInvalidation();
+      expectNoLegacyOrganizationKeys();
+    }
+  );
+
+  it.each([
     {
       name: 'updating Kilo Encrypt',
       useHook: () => organizationHooks.useUpdateKiloEncrypt(),

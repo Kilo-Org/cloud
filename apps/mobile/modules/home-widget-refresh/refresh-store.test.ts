@@ -107,24 +107,50 @@ it('speaks stale status in the native label without changing the visual status l
   expect(refreshSnapshotBody).toContain('labelInput["statusLine"] = props["statusLine"]');
 });
 
-it('awaits the bounded revocation batch before refresh returns on every path', () => {
-  // No unstructured fire-and-forget task: WidgetKit may suspend the extension
-  // as soon as refresh() returns, cutting an unawaited revocation short.
+it('keeps timeline refresh and terminal rendering off the revocation drain', () => {
+  const terminalBody = swiftBlock(STORE_SOURCE, 'static func terminal(');
+
+  // refresh() delegates solely to refreshSnapshot() and never starts or awaits
+  // a revocation, so a slow revoke cannot delay timeline completion.
+  expect(refreshBody).toContain('await refreshSnapshot()');
+  expect(refreshBody).not.toContain('revokeRetired');
+  expect(refreshBody).not.toContain('async let');
   expect(refreshBody).not.toMatch(/\bTask(?:\s*<[^>]*>)?(?:\s*\.\s*detached)?\s*[({]/);
-
-  // The snapshot fetch and the bounded revocation batch run concurrently under
-  // structured concurrency, and the batch is awaited before refresh() finishes.
-  const startsRevocations = refreshBody.search(
-    /\basync\s+let\s+revocations\s*:\s*Void\s*=\s*revokeRetired\s*\(\s*limit\s*:\s*2\s*\)/
-  );
-  const refreshSnapshot = refreshBody.indexOf('await refreshSnapshot()');
-  const awaitsRevocations = refreshBody.search(/\bawait\s+revocations\b/);
-  expect(startsRevocations).toBeGreaterThanOrEqual(0);
-  expect(refreshSnapshot).toBeGreaterThan(startsRevocations);
-  expect(awaitsRevocations).toBeGreaterThan(refreshSnapshot);
-
-  // Every early exit belongs in refreshSnapshot so no return can skip the await.
   expect(refreshBody).not.toMatch(/\breturn\b/);
+
+  // terminal() stays synchronous: it latches/writes the signed-out timeline and
+  // leaves queued revocations to the app-side detached drains.
+  expect(STORE_SOURCE).not.toMatch(/static func terminal\([^)]*\)\s+async\s*\{/);
+  expect(terminalBody).not.toContain('revokeRetired');
+  expect(terminalBody).not.toMatch(/\bawait\b/);
+  expect(terminalBody).toContain('retireLocked(defaults, config)');
+  expect(terminalBody).toContain('forKey: timelineKey');
+
+  // No call site awaits terminal(), since it is synchronous.
+  expect(STORE_SOURCE).not.toMatch(/\bawait\s+terminal\s*\(/);
+});
+
+it('performs zero revocation work on the widget timeline path', () => {
+  const terminalBody = swiftBlock(STORE_SOURCE, 'static func terminal(');
+  const providerBody = swiftBlock(PROVIDER_SOURCE, 'func getTimeline(');
+  const timelinePath = [refreshBody, refreshSnapshotBody, terminalBody];
+  const revocationCalls = timelinePath.reduce(
+    (count, body) => count + (body.match(/\brevokeRetired\b/g) ?? []).length,
+    0
+  );
+
+  // Structural work count: the synchronous timeline path schedules 0 revocations,
+  // while each app-side detached drain still schedules 1.
+  expect(revocationCalls).toBe(0);
+  expect(providerBody).not.toContain('revokeRetired');
+  expect(providerBody).toContain('await HomeWidgetRefreshStore.refresh()');
+
+  const configureBody = swiftBlock(MODULE_SOURCE, 'AsyncFunction("configure")');
+  const clearBody = swiftBlock(MODULE_SOURCE, 'AsyncFunction("clear")');
+  const deleteBody = swiftBlock(MODULE_SOURCE, 'AsyncFunction("deleteUtsWidgetKey")');
+  for (const body of [configureBody, clearBody, deleteBody]) {
+    expect(body.match(/await HomeWidgetRefreshStore\.revokeRetired\(\)/g) ?? []).toHaveLength(1);
+  }
 });
 
 it('keeps the snapshot early exits inside refreshSnapshot', () => {
@@ -258,7 +284,7 @@ it('holds a cleared grant revocation until its push-token unregister finishes', 
   );
 
   // The hold is persisted in the shared revocation queue with a bounded TTL and
-  // skipped by any drain (app configure or widget refresh) while still active.
+  // skipped by any app-side drain while still active.
   expect(STORE_SOURCE).toMatch(/static let unregisterHoldTTL: Double = [0-9_]+/);
   expect(queueBody).toContain('entry["heldUntil"] = HomeWidgetUts.now + unregisterHoldTTL');
   const holdIndex = revokeBody.indexOf('heldUntil');

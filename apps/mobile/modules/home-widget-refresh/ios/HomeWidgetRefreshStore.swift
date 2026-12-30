@@ -505,7 +505,7 @@ enum HomeWidgetRefreshStore {
     } ?? nil
   }
 
-  static func terminal(_ config: [String: Any], _ generation: String) async {
+  static func terminal(_ config: [String: Any], _ generation: String) {
     locked { defaults in
       guard current(defaults, config, generation) else { return }
       if let grant = HomeWidgetUts.grant(config) {
@@ -532,7 +532,6 @@ enum HomeWidgetRefreshStore {
       defaults.set([["timestamp": Int(HomeWidgetUts.now), "props": props]], forKey: timelineKey)
       defaults.synchronize()
     }
-    await revokeRetired()
   }
 
   static var timelineKey: String { "__expo_widgets_\(widgetName)_timeline" }
@@ -566,11 +565,9 @@ enum HomeWidgetRefreshStore {
   }
 
   static func refresh() async {
-    // Drain one bounded revocation batch off the snapshot path and await it before
-    // finishing, so WidgetKit cannot suspend the extension mid-revocation.
-    async let revocations: Void = revokeRetired(limit: 2)
+    // Revocations drain from the app's detached paths; the timeline path only
+    // renders the snapshot so slow revocations cannot delay WidgetKit.
     await refreshSnapshot()
-    await revocations
   }
 
   /// Fetches and stores one snapshot for the active configuration, if any.
@@ -606,7 +603,7 @@ enum HomeWidgetRefreshStore {
       let (bytes, response) = try await session.data(for: request)
       guard let http = response as? HTTPURLResponse else { return }
       if http.statusCode == 401 || (HomeWidgetUts.grant(config) != nil && http.statusCode == 403) {
-        await terminal(config, generation)
+        terminal(config, generation)
         return
       }
       guard http.statusCode == 200, bytes.count <= 262_144,
@@ -711,7 +708,7 @@ enum HomeWidgetRefreshStore {
         defaults.synchronize()
       }
     } catch HomeWidgetUts.Failure.refused {
-      await terminal(config, generation)
+      terminal(config, generation)
     } catch {
       // Keep the confirmed cache and its checkedAt on every transport/parse failure.
     }
@@ -767,11 +764,11 @@ enum HomeWidgetRefreshStore {
       let (_, response) = try await session.data(for: request)
       if HomeWidgetUts.grant(config) != nil, let http = response as? HTTPURLResponse,
          [401, 403].contains(http.statusCode) {
-        await terminal(config, generation)
+        terminal(config, generation)
         return
       }
     } catch HomeWidgetUts.Failure.refused {
-      await terminal(config, generation)
+      terminal(config, generation)
       return
     } catch { return }
     if locked({ current($0, config, generation) }) != true {

@@ -1,4 +1,5 @@
 import Darwin
+import Dispatch
 import FileProvider
 import UniformTypeIdentifiers
 
@@ -20,6 +21,8 @@ import UniformTypeIdentifiers
  `Self.writeRefused`, and no item declares a writing, deleting or renaming
  capability, so the Files app offers no write action.
  */
+typealias ArtifactFileAttributes = (size: Int?, modified: Date?)
+
 final class ArtifactsFileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
   private let mirror = ArtifactMirror()
 
@@ -47,6 +50,7 @@ final class ArtifactsFileProviderExtension: NSObject, NSFileProviderReplicatedEx
    */
   func invalidate() {
     mirror.invalidateCache()
+    StagedCopyReaper.shared.reset()
     try? FileManager.default.removeItem(at: Self.stagingRoot)
   }
 
@@ -60,23 +64,22 @@ final class ArtifactsFileProviderExtension: NSObject, NSFileProviderReplicatedEx
     case .root:
       completionHandler(ArtifactItem.root, nil)
     case .session(let sessionId):
-      guard let session = mirror.session(id: sessionId) else {
+      guard let session = mirror.sessionItem(id: sessionId) else {
         completionHandler(nil, NSFileProviderError(.noSuchItem))
         return progress
       }
       completionHandler(ArtifactItem(session: session), nil)
     case .file(let sessionId, let fileId):
-      guard let file = mirror.file(sessionId: sessionId, fileId: fileId) else {
+      guard let lookup = mirror.fileItem(sessionId: sessionId, fileId: fileId) else {
         completionHandler(nil, NSFileProviderError(.noSuchItem))
         return progress
       }
-      let modified = mirror.fileAttributes(sessionId: sessionId, fileId: fileId)?.modified
       completionHandler(
         ArtifactItem(
-          file: file,
+          file: lookup.file,
           sessionId: sessionId,
-          filename: resolvedFilename(file: file, sessionId: sessionId),
-          contentModificationDate: modified
+          filename: lookup.filename,
+          contentModificationDate: lookup.attributes?.modified
         ),
         nil
       )
@@ -95,20 +98,18 @@ final class ArtifactsFileProviderExtension: NSObject, NSFileProviderReplicatedEx
   ) -> Progress {
     let progress = Progress(totalUnitCount: 1)
     guard case .file(let sessionId, let fileId) = ArtifactItemIdentifier(itemIdentifier),
-      let file = mirror.file(sessionId: sessionId, fileId: fileId),
-      let source = mirror.fileURL(sessionId: sessionId, fileId: fileId),
+      let lookup = mirror.fetchItem(sessionId: sessionId, fileId: fileId),
+      let source = lookup.source,
       FileManager.default.fileExists(atPath: source.path)
     else {
       completionHandler(nil, nil, NSFileProviderError(.noSuchItem))
       return progress
     }
-    let attributes = mirror.fileAttributes(sessionId: sessionId, fileId: fileId)
-    let modified = attributes?.modified
     let item = ArtifactItem(
-      file: file,
+      file: lookup.file,
       sessionId: sessionId,
-      filename: resolvedFilename(file: file, sessionId: sessionId),
-      contentModificationDate: modified
+      filename: lookup.filename,
+      contentModificationDate: lookup.attributes?.modified
     )
     // The requested version is the system's pinned copy of this file: serving
     // different bytes against it would hand the Files app content that does
@@ -131,18 +132,6 @@ final class ArtifactsFileProviderExtension: NSObject, NSFileProviderReplicatedEx
       completionHandler(nil, nil, error)
     }
     return progress
-  }
-
-  /**
-   The safe, single-component filename this extension hands out for a manifest
-   entry: the canonical manifest name validated as a single component, or a
-   deterministic fallback when a stale index carries an unsafe name, exactly as
-   enumeration resolves them, so the item's filename and the staged URL agree.
-   The mirror resolves the whole session once per manifest stamp and serves both
-   enumeration and per-item lookups from that cache.
-   */
-  private func resolvedFilename(file: ArtifactManifest.File, sessionId: String) -> String {
-    mirror.resolvedFilename(for: file, inSession: sessionId)
   }
 
   func createItem(
@@ -224,9 +213,11 @@ final class ArtifactsFileProviderExtension: NSObject, NSFileProviderReplicatedEx
     let stagedName = ArtifactFileName.resolve(filename)
     let root = Self.stagingRoot
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    reapStagedCopies(in: root)
+    StagedCopyReaper.shared.requestReap(in: root)
     let directory = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    StagedCopyReaper.shared.markActive(directory)
+    defer { StagedCopyReaper.shared.unmarkActive(directory) }
     let destination = directory.appendingPathComponent(stagedName, isDirectory: false)
     try FileManager.default.copyItem(at: source, to: destination)
     return destination
@@ -243,35 +234,130 @@ final class ArtifactsFileProviderExtension: NSObject, NSFileProviderReplicatedEx
       .appendingPathComponent("ArtifactsFileProvider", isDirectory: true)
   }
 
-  /**
-   How long a staged copy may wait before the reaper removes it.
+}
 
-   The system takes a returned URL within moments of the completion handler, so
-   this only bounds a copy the system never took, measured from the moment it
-   was staged.
-   */
-  private static let stagedCopyLifetime: TimeInterval = 15 * 60
+/**
+ Removes staged copies the system never took, off the fetch path.
 
-  /**
-   Delete the staged copies the system has long since taken. Creation date is
-   what ages a staging directory, so moving a copy out — which the system does
-   when it takes one — cannot keep the directory alive.
-   */
-  private static func reapStagedCopies(in root: URL) {
+ `fetchContents` requests a reap on every fetch, but the directory scan runs on
+ a background queue and is throttled: at most once per `reapInterval`, sooner
+ after a failed cleanup, and never while a previously scheduled scan is still
+ running. A scan skips directories an in-flight staging call still owns and
+ keeps `stagedCopyLifetime` as the minimum age before removal. `reset` drops the
+ throttle state and invalidates an older in-flight scan when the extension tears
+ down.
+ */
+final class StagedCopyReaper: @unchecked Sendable {
+  static let shared = StagedCopyReaper()
+  static let stagedCopyLifetime: TimeInterval = 15 * 60
+  static let reapInterval: TimeInterval = 60
+  static let retryInterval: TimeInterval = 5
+
+  private let lock = NSLock()
+  private let queue = DispatchQueue(
+    label: "com.kilocode.artifacts-file-provider.staging-reaper",
+    qos: .utility
+  )
+  private var lastAttempt: Date?
+  private var scheduled = false
+  private var retryNeeded = false
+  private var generation: UInt64 = 0
+  private var activeDirectories: Set<URL> = []
+
+  func markActive(_ directory: URL) {
+    let key = directory.standardizedFileURL
+    lock.lock()
+    activeDirectories.insert(key)
+    lock.unlock()
+  }
+
+  func unmarkActive(_ directory: URL) {
+    let key = directory.standardizedFileURL
+    lock.lock()
+    activeDirectories.remove(key)
+    lock.unlock()
+  }
+
+  func requestReap(in root: URL, now: Date = Date()) {
+    lock.lock()
+    if scheduled {
+      lock.unlock()
+      return
+    }
+    let interval = retryNeeded ? Self.retryInterval : Self.reapInterval
+    if let lastAttempt, now.timeIntervalSince(lastAttempt) >= 0,
+      now.timeIntervalSince(lastAttempt) < interval
+    {
+      lock.unlock()
+      return
+    }
+    lastAttempt = now
+    scheduled = true
+    let generation = self.generation
+    lock.unlock()
+    queue.async { [weak self] in
+      guard let self else {
+        return
+      }
+      let failed = self.reap(root: root, generation: generation)
+      self.lock.lock()
+      if self.generation == generation {
+        self.scheduled = false
+        self.retryNeeded = failed
+        if failed {
+          self.lastAttempt = Date()
+        }
+      }
+      self.lock.unlock()
+    }
+  }
+
+  private func reap(root: URL, generation: UInt64) -> Bool {
     let manager = FileManager.default
-    let cutoff = Date().addingTimeInterval(-Self.stagedCopyLifetime)
-    let entries =
-      (try? manager.contentsOfDirectory(
+    guard manager.fileExists(atPath: root.path) else {
+      return false
+    }
+    let entries: [URL]
+    do {
+      entries = try manager.contentsOfDirectory(
         at: root,
         includingPropertiesForKeys: [.creationDateKey]
-      )) ?? []
+      )
+    } catch {
+      return true
+    }
+    let cutoff = Date().addingTimeInterval(-Self.stagedCopyLifetime)
+    var failed = false
     for entry in entries {
       let created =
         (try? entry.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? Date()
       if created < cutoff {
-        try? manager.removeItem(at: entry)
+        let standardized = entry.standardizedFileURL
+        lock.lock()
+        let active = activeDirectories.contains(standardized)
+        let staleGeneration = self.generation != generation
+        lock.unlock()
+        if active || staleGeneration {
+          continue
+        }
+        do {
+          try manager.removeItem(at: entry)
+        } catch {
+          failed = true
+        }
       }
     }
+    return failed
+  }
+
+  func reset() {
+    lock.lock()
+    generation &+= 1
+    lastAttempt = nil
+    scheduled = false
+    retryNeeded = false
+    activeDirectories.removeAll()
+    lock.unlock()
   }
 }
 
@@ -610,9 +696,96 @@ final class ArtifactMirror: @unchecked Sendable {
     let createdAt: Date
   }
 
+  /** The session and file dictionaries built once for one manifest decode. */
+  private struct ManifestIndexes {
+    let sessionsById: [String: ArtifactManifest.Session]
+    let filesBySessionId: [String: [String: ArtifactManifest.File]]
+
+    init(manifest: ArtifactManifest) {
+      var sessions: [String: ArtifactManifest.Session] = [:]
+      var files: [String: [String: ArtifactManifest.File]] = [:]
+      for session in manifest.sessions {
+        guard sessions[session.id] == nil else {
+          continue
+        }
+        sessions[session.id] = session
+        var byId: [String: ArtifactManifest.File] = [:]
+        for file in session.files where byId[file.id] == nil {
+          byId[file.id] = file
+        }
+        files[session.id] = byId
+      }
+      self.sessionsById = sessions
+      self.filesBySessionId = files
+    }
+  }
+
+  /**
+   One immutable manifest decode and its indexes.
+
+   A lookup takes one snapshot and resolves session, file and filenames from
+   it, so a rewrite between two steps can never mix entries from two manifests.
+   The dictionaries preserve first-match behavior for duplicate session and
+   file ids. `generation` identifies the published snapshot; nil marks an
+   uncached read that must not seed any cache.
+   */
+  private struct ManifestSnapshot {
+    let manifest: ArtifactManifest
+    let stamp: ManifestStamp?
+    let generation: UInt64?
+    let createdAt: Date
+    let indexes: ManifestIndexes
+
+    init(
+      manifest: ArtifactManifest,
+      stamp: ManifestStamp?,
+      generation: UInt64?,
+      createdAt: Date,
+      indexes: ManifestIndexes
+    ) {
+      self.manifest = manifest
+      self.stamp = stamp
+      self.generation = generation
+      self.createdAt = createdAt
+      self.indexes = indexes
+    }
+
+    init(manifest: ArtifactManifest, stamp: ManifestStamp?, generation: UInt64?, createdAt: Date) {
+      self.init(
+        manifest: manifest,
+        stamp: stamp,
+        generation: generation,
+        createdAt: createdAt,
+        indexes: ManifestIndexes(manifest: manifest)
+      )
+    }
+
+    func withGeneration(_ generation: UInt64) -> ManifestSnapshot {
+      ManifestSnapshot(
+        manifest: manifest,
+        stamp: stamp,
+        generation: generation,
+        createdAt: createdAt,
+        indexes: indexes
+      )
+    }
+
+    func sessionMatching(id: String) -> ArtifactManifest.Session? {
+      indexes.sessionsById[id]
+    }
+
+    func fileMatching(sessionId: String, fileId: String) -> ArtifactManifest.File? {
+      indexes.filesBySessionId[sessionId]?[fileId]
+    }
+  }
+
+  /** How long one decoded snapshot may be served before its file is reread. */
+  static let snapshotCacheTTL: TimeInterval = 5 * 60
+
   private let lock = NSLock()
-  private var cachedManifest: ArtifactManifest?
-  private var cachedStamp: ManifestStamp?
+  private var cachedSnapshot: ManifestSnapshot?
+  /** Incremented on every publication, invalidation and cache clear. */
+  private var cacheGeneration: UInt64 = 0
   private var filenameCache: [String: FilenameCacheEntry] = [:]
   private var filenameCacheOrder: [String] = []
 
@@ -621,60 +794,112 @@ final class ArtifactMirror: @unchecked Sendable {
    not mirrored yet). An unreadable or unknown-version index reads as absent:
    the mirror is derived data, so a reader shows nothing rather than failing.
 
-   The decoded index is memoized on the stamp of the file it was read from. A
-   cache hit needs a stamp of its own, so an absent file — which has none — can
-   never compare equal to the stamp a decode was stored under. Every path that
-   does not end in a manifest that passed the version gate clears the entry, so
-   a first run that has not mirrored yet never pins an empty location, and no
-   decode is ever served for a file nothing backs.
+   The lock-state probe, file stamp, disk read, decode and index construction
+   all run outside the mirror lock; only the cache check and publication are
+   synchronized. A snapshot is published only when the generation captured
+   before the read is still current, the file identity is unchanged across the
+   read, and the lock state is still readable, so invalidation, lock withholding
+   or a concurrent rewrite cannot be overwritten by an older read.
    */
-  func manifest() -> ArtifactManifest? {
-    lock.lock()
-    defer { lock.unlock() }
-    return manifestWithStampLocked()?.manifest
-  }
-
-  /**
-   The memoized manifest together with the stamp of the file it was decoded
-   from, captured under the caller's held lock.
-
-   A lookup that pairs decoded content with per-session cached filenames needs
-   both from the same read: taking the session through `manifest()` and the
-   stamp under a second lock acquisition could pair one rewrite's session with
-   another rewrite's cached names.
-   */
-  private func manifestWithStampLocked() -> (manifest: ArtifactManifest, stamp: ManifestStamp?)? {
+  private func loadSnapshot() -> ManifestSnapshot? {
     if ArtifactLockState.isWithheld() {
-      clearFilenameCacheLocked()
-      cachedManifest = nil
-      cachedStamp = nil
+      clearCache()
       return nil
     }
     guard let url = Self.manifestURL() else {
-      clearFilenameCacheLocked()
-      cachedManifest = nil
-      cachedStamp = nil
+      clearCache()
       return nil
     }
-    let stamp = Self.stamp(of: url)
-    if let cached = cachedManifest, let stamp, cachedStamp == stamp {
-      return (cached, stamp)
+    guard let stamp = Self.stamp(of: url) else {
+      clearCache()
+      return nil
     }
-    // A changed stamp means every resolved filename keyed to the old one is
-    // stale, so drop it before decoding the new manifest.
+    let now = Date()
+    lock.lock()
+    if let cached = cachedSnapshot, cached.stamp == stamp,
+      now.timeIntervalSince(cached.createdAt) >= 0,
+      now.timeIntervalSince(cached.createdAt) < Self.snapshotCacheTTL
+    {
+      let result = cached
+      lock.unlock()
+      return result
+    }
+    let startGeneration = cacheGeneration
+    lock.unlock()
+    return readSnapshot(url: url, startGeneration: startGeneration, now: now)
+  }
+
+  private func readSnapshot(
+    url: URL,
+    startGeneration: UInt64,
+    now: Date
+  ) -> ManifestSnapshot? {
+    var decoded: (manifest: ArtifactManifest, stamp: ManifestStamp)?
+    for _ in 0..<2 {
+      guard let before = Self.stamp(of: url) else {
+        clearCache()
+        return nil
+      }
+      guard let data = try? Data(contentsOf: url) else {
+        clearCache()
+        return nil
+      }
+      let after = Self.stamp(of: url)
+      guard let after, after == before else {
+        continue
+      }
+      guard let manifest = try? JSONDecoder().decode(ArtifactManifest.self, from: data),
+        manifest.version == Self.supportedManifestVersion
+      else {
+        clearCache()
+        return nil
+      }
+      decoded = (manifest, after)
+      break
+    }
+    guard let decoded else {
+      clearCache()
+      return nil
+    }
+    if ArtifactLockState.isWithheld() {
+      clearCache()
+      return nil
+    }
+    let indexes = ManifestIndexes(manifest: decoded.manifest)
+    let pending = ManifestSnapshot(
+      manifest: decoded.manifest,
+      stamp: decoded.stamp,
+      generation: nil,
+      createdAt: now,
+      indexes: indexes
+    )
+    lock.lock()
+    if cacheGeneration == startGeneration {
+      cacheGeneration &+= 1
+      let published = pending.withGeneration(cacheGeneration)
+      cachedSnapshot = published
+      clearFilenameCacheLocked()
+      lock.unlock()
+      return published
+    }
+    let current = cachedSnapshot
+    lock.unlock()
+    // A newer snapshot or an invalidation won the race; never overwrite it.
+    if let current, current.stamp == decoded.stamp,
+      now.timeIntervalSince(current.createdAt) >= 0,
+      now.timeIntervalSince(current.createdAt) < Self.snapshotCacheTTL
+    {
+      return current
+    }
+    return pending
+  }
+
+  private func clearCache() {
+    lock.lock()
+    cacheGeneration &+= 1
+    cachedSnapshot = nil
     clearFilenameCacheLocked()
-    guard let data = try? Data(contentsOf: url),
-      let manifest = try? JSONDecoder().decode(ArtifactManifest.self, from: data),
-      manifest.version == Self.supportedManifestVersion
-    else {
-      clearFilenameCacheLocked()
-      cachedManifest = nil
-      cachedStamp = nil
-      return nil
-    }
-    cachedManifest = manifest
-    cachedStamp = stamp
-    return (manifest, stamp)
+    lock.unlock()
   }
 
   /**
@@ -683,11 +908,11 @@ final class ArtifactMirror: @unchecked Sendable {
    readable.
    */
   func invalidateCache() {
-    lock.lock()
-    defer { lock.unlock() }
-    cachedManifest = nil
-    cachedStamp = nil
-    clearFilenameCacheLocked()
+    clearCache()
+  }
+
+  func manifest() -> ArtifactManifest? {
+    loadSnapshot()?.manifest
   }
 
   private func clearFilenameCacheLocked() {
@@ -740,25 +965,23 @@ final class ArtifactMirror: @unchecked Sendable {
    One session's resolved filenames in manifest order, cached against the
    manifest stamp that produced them.
 
-   Both the cache hit and the store validate against the stamp the session was
-   read under, so a session from one rewrite can never be paired with names
-   cached for another. The hit path is checked under the lock and touched for
-   LRU order. A miss computes outside the lock, then re-validates that the
-   cached manifest is still non-nil and carries the snapshot stamp before
-   storing, so a lock withholding, explicit invalidation, or manifest rewrite
-   racing the computation can never publish stale names.
+   Both the cache hit and the store validate that the snapshot generation the
+   names were derived from is still the current published snapshot, so a lock
+   withholding, explicit invalidation, or manifest replacement racing the
+   computation can never publish stale names. The hit path is checked under
+   the lock and touched for LRU order; a miss computes outside the lock.
    */
   private func resolvedFilenames(
     for session: ArtifactManifest.Session,
     sessionId: String,
-    stamp: ManifestStamp?,
+    snapshot: ManifestSnapshot,
     now: Date = Date()
   ) -> ResolvedFilenames {
-    guard let stamp else {
+    guard let stamp = snapshot.stamp, let generation = snapshot.generation else {
       return Self.computeResolvedFilenames(files: session.files)
     }
     lock.lock()
-    if cachedManifest != nil, cachedStamp == stamp,
+    if cachedSnapshot?.generation == generation, cachedSnapshot?.stamp == stamp,
       let entry = filenameCache[sessionId], entry.stamp == stamp
     {
       let elapsed = now.timeIntervalSince(entry.createdAt)
@@ -775,7 +998,7 @@ final class ArtifactMirror: @unchecked Sendable {
     let resolved = Self.computeResolvedFilenames(files: session.files)
     lock.lock()
     defer { lock.unlock() }
-    if cachedManifest != nil, cachedStamp == stamp {
+    if cachedSnapshot?.generation == generation, cachedSnapshot?.stamp == stamp {
       storeFilenameCacheLocked(
         sessionId: sessionId,
         stamp: stamp,
@@ -792,38 +1015,78 @@ final class ArtifactMirror: @unchecked Sendable {
    enumeration of a session.
    */
   func resolvedFilename(for file: ArtifactManifest.File, inSession sessionId: String) -> String {
-    guard let snapshot = sessionWithStamp(id: sessionId) else {
+    guard let snapshot = loadSnapshot(),
+      let session = snapshot.sessionMatching(id: sessionId)
+    else {
       return ArtifactFileName.resolve(file.name)
     }
     let filenames = resolvedFilenames(
-      for: snapshot.session,
+      for: session,
       sessionId: sessionId,
-      stamp: snapshot.stamp
+      snapshot: snapshot
     )
     return filenames.byId[file.id] ?? ArtifactFileName.resolve(file.name)
   }
 
-  /**
-   A session together with the manifest stamp it was read under, captured in
-   one locked read so resolving its filenames never mixes rewrites.
-   */
-  private func sessionWithStamp(id: String) -> (session: ArtifactManifest.Session, stamp: ManifestStamp?)? {
-    lock.lock()
-    defer { lock.unlock() }
-    guard let snapshot = manifestWithStampLocked(),
-      let session = snapshot.manifest.sessions.first(where: { $0.id == id })
-    else {
-      return nil
-    }
-    return (session, snapshot.stamp)
+  func session(id: String) -> ArtifactManifest.Session? {
+    loadSnapshot()?.sessionMatching(id: id)
   }
 
-  func session(id: String) -> ArtifactManifest.Session? {
-    manifest()?.sessions.first { $0.id == id }
+  func sessionItem(id: String) -> ArtifactManifest.Session? {
+    loadSnapshot()?.sessionMatching(id: id)
   }
 
   func file(sessionId: String, fileId: String) -> ArtifactManifest.File? {
-    session(id: sessionId)?.files.first { $0.id == fileId }
+    loadSnapshot()?.fileMatching(sessionId: sessionId, fileId: fileId)
+  }
+
+  /**
+   One item's file, resolved filename and attributes from a single manifest
+   snapshot, so a rewrite between steps cannot pair metadata from one index
+   with a filename from another.
+   */
+  func fileItem(
+    sessionId: String,
+    fileId: String
+  ) -> (file: ArtifactManifest.File, filename: String, attributes: ArtifactFileAttributes?)? {
+    guard let snapshot = loadSnapshot(),
+      let session = snapshot.sessionMatching(id: sessionId),
+      let file = snapshot.fileMatching(sessionId: sessionId, fileId: fileId)
+    else {
+      return nil
+    }
+    let filenames = resolvedFilenames(for: session, sessionId: sessionId, snapshot: snapshot)
+    let filename = filenames.byId[file.id] ?? ArtifactFileName.resolve(file.name)
+    let attributes = fileURL(sessionId: sessionId, fileId: fileId).flatMap {
+      Self.attributes(at: $0)
+    }
+    return (file: file, filename: filename, attributes: attributes)
+  }
+
+  /**
+   Everything `fetchContents` needs from one snapshot: the entry, its resolved
+   filename, the source URL and the file attributes.
+   */
+  func fetchItem(
+    sessionId: String,
+    fileId: String
+  ) -> (
+    file: ArtifactManifest.File,
+    filename: String,
+    source: URL?,
+    attributes: ArtifactFileAttributes?
+  )? {
+    guard let snapshot = loadSnapshot(),
+      let session = snapshot.sessionMatching(id: sessionId),
+      let file = snapshot.fileMatching(sessionId: sessionId, fileId: fileId)
+    else {
+      return nil
+    }
+    let filenames = resolvedFilenames(for: session, sessionId: sessionId, snapshot: snapshot)
+    let filename = filenames.byId[file.id] ?? ArtifactFileName.resolve(file.name)
+    let source = fileURL(sessionId: sessionId, fileId: fileId)
+    let attributes = source.flatMap { Self.attributes(at: $0) }
+    return (file: file, filename: filename, source: source, attributes: attributes)
   }
 
   /** The bytes a manifest entry addresses, or nil when they are not on disk. */
@@ -846,21 +1109,40 @@ final class ArtifactMirror: @unchecked Sendable {
   func items(in container: ArtifactItemIdentifier) -> [ArtifactItem] {
     switch container {
     case .root:
-      return (manifest()?.sessions ?? []).map { ArtifactItem(session: $0) }
-    case .session(let sessionId):
-      guard let snapshot = sessionWithStamp(id: sessionId) else {
+      guard let snapshot = loadSnapshot() else {
         return []
       }
-      // Names are resolved once per session stamp, so the item the
+      return snapshot.manifest.sessions.map { ArtifactItem(session: $0) }
+    case .session(let sessionId):
+      guard let snapshot = loadSnapshot(),
+        let session = snapshot.sessionMatching(id: sessionId)
+      else {
+        return []
+      }
+      // Names are resolved once per session snapshot, so the item the
       // enumeration hands out and the URL `fetchContents` stages agree on one
       // safe filename per entry without re-sanitizing every entry per lookup.
       let filenames = resolvedFilenames(
-        for: snapshot.session,
+        for: session,
         sessionId: sessionId,
-        stamp: snapshot.stamp
+        snapshot: snapshot
       )
-      return snapshot.session.files.enumerated().map { index, file in
-        let modified = fileAttributes(sessionId: sessionId, fileId: file.id)?.modified
+      let root = Self.rootURL()
+      let sessionDirectory = root.flatMap { root -> URL? in
+        guard ArtifactPath.isSafeComponent(sessionId) else {
+          return nil
+        }
+        return root
+          .appendingPathComponent(Self.sessionsDirectoryName, isDirectory: true)
+          .appendingPathComponent(sessionId, isDirectory: true)
+      }
+      let attributes = Self.bulkAttributes(
+        sessionId: sessionId,
+        files: session.files,
+        sessionDirectory: sessionDirectory
+      )
+      return session.files.enumerated().map { index, file in
+        let modified: Date? = attributes[file.id]?.modified
         return ArtifactItem(
           file: file,
           sessionId: sessionId,
@@ -874,12 +1156,95 @@ final class ArtifactMirror: @unchecked Sendable {
   }
 
   /**
+   Batch one session's directory metadata by the parent directory each entry
+   needs, listing each directory once with prefetched attributes. Safe paths
+   are checked before any URL is built; a missing entry or a failed listing
+   falls back to the per-file lookup so existing timestamps and nil behavior
+   stay identical.
+   */
+  private static func bulkAttributes(
+    sessionId: String,
+    files: [ArtifactManifest.File],
+    sessionDirectory: URL?
+  ) -> [String: ArtifactFileAttributes] {
+    var result: [String: ArtifactFileAttributes] = [:]
+    guard let sessionDirectory else {
+      return result
+    }
+    struct Pending {
+      let fileId: String
+      let url: URL
+    }
+    var seen = Set<String>()
+    var byParent: [URL: [Pending]] = [:]
+    for file in files where seen.insert(file.id).inserted {
+      guard ArtifactPath.isSafePath(sessionId: sessionId, fileId: file.id) else {
+        continue
+      }
+      var url = sessionDirectory
+      for segment in file.id.split(separator: "/") {
+        url.appendPathComponent(String(segment), isDirectory: false)
+      }
+      byParent[url.deletingLastPathComponent(), default: []].append(
+        Pending(fileId: file.id, url: url)
+      )
+    }
+    let manager = FileManager.default
+    let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey]
+    for (parent, pendingFiles) in byParent {
+      var listed: [URL: ArtifactFileAttributes] = [:]
+      var entriesByURL: [URL: URL] = [:]
+      do {
+        let entries = try manager.contentsOfDirectory(
+          at: parent,
+          includingPropertiesForKeys: Array(keys),
+          options: []
+        )
+        for entry in entries {
+          let standardized = entry.standardizedFileURL
+          entriesByURL[standardized] = entry
+          if let values = try? entry.resourceValues(forKeys: keys) {
+            listed[standardized] = (values.fileSize, values.contentModificationDate)
+          }
+        }
+      } catch {
+        for pending in pendingFiles {
+          if let attributes = Self.attributes(at: pending.url) {
+            result[pending.fileId] = attributes
+          }
+        }
+        continue
+      }
+      for pending in pendingFiles {
+        let standardized = pending.url.standardizedFileURL
+        if let attributes = listed[standardized] {
+          result[pending.fileId] = attributes
+        } else if let entry = entriesByURL[standardized],
+          let values = try? entry.resourceValues(forKeys: keys)
+        {
+          result[pending.fileId] = (values.fileSize, values.contentModificationDate)
+        } else if let attributes = Self.attributes(at: pending.url) {
+          result[pending.fileId] = attributes
+        }
+      }
+    }
+    return result
+  }
+
+  /**
    The mirror file's size and modification date, or nil when the file is not
    on disk or its attributes cannot be read. The version fields and the
    Files-app timestamp both come from this.
    */
-  func fileAttributes(sessionId: String, fileId: String) -> (size: Int?, modified: Date?)? {
-    guard let url = fileURL(sessionId: sessionId, fileId: fileId),
+  func fileAttributes(sessionId: String, fileId: String) -> ArtifactFileAttributes? {
+    guard let url = fileURL(sessionId: sessionId, fileId: fileId) else {
+      return nil
+    }
+    return Self.attributes(at: url)
+  }
+
+  private static func attributes(at url: URL) -> ArtifactFileAttributes? {
+    guard
       let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
     else {
       return nil

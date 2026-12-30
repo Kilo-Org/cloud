@@ -135,12 +135,17 @@ describe('artifacts File Provider extension contract', () => {
     // from the shared app group defaults before touching the cache or disk.
     expect(extensionSource).toContain('enum ArtifactLockState {');
     expect(extensionSource).toContain('static func isWithheld(now: Date = Date()) -> Bool {');
-    const guardIndex = manifestWithStampBody.indexOf('ArtifactLockState.isWithheld()');
+    const guardIndex = manifestSnapshotBody.indexOf('ArtifactLockState.isWithheld()');
     expect(guardIndex).toBeGreaterThan(-1);
-    expect(guardIndex).toBeLessThan(manifestWithStampBody.indexOf('Self.manifestURL()'));
-    expect(guardIndex).toBeLessThan(manifestWithStampBody.indexOf('cachedStamp == stamp'));
-    expect(manifestWithStampBody).toMatch(
-      /if ArtifactLockState\.isWithheld\(\) \{[\s\S]*?cachedManifest = nil[\s\S]*?cachedStamp = nil[\s\S]*?return nil/
+    expect(guardIndex).toBeLessThan(manifestSnapshotBody.indexOf('Self.manifestURL()'));
+    expect(guardIndex).toBeLessThan(manifestSnapshotBody.indexOf('cachedSnapshot'));
+    expect(manifestSnapshotBody).toMatch(
+      /if ArtifactLockState\.isWithheld\(\) \{[\s\S]*?clearCache\(\)[\s\S]*?return nil/
+    );
+    // An in-flight read rechecks the lock state after disk I/O, before
+    // publishing, so a lock that engages during the read cannot be bypassed.
+    expect(readSnapshotBody).toMatch(
+      /if ArtifactLockState\.isWithheld\(\) \{[\s\S]*?clearCache\(\)[\s\S]*?return nil/
     );
 
     const lockStateBody = swiftFunctionBody('static func isWithheld(now: Date = Date()) -> Bool {');
@@ -364,8 +369,8 @@ describe('artifacts File Provider extension contract', () => {
     expect(uniqueBody).toContain('truncated(parts.stem, toBytes: stemBudget)');
     expect(uniqueBody).toContain('maxBytes');
     expect(itemsBody).toContain('resolvedFilenames(');
-    expect(itemsBody).toContain('for: snapshot.session,');
-    expect(itemsBody).toContain('stamp: snapshot.stamp');
+    expect(itemsBody).toContain('for: session,');
+    expect(itemsBody).toContain('snapshot: snapshot');
     expect(itemsBody).not.toContain('ArtifactFileName.sanitize(');
     expect(itemsBody).not.toContain('ArtifactFileName.unique(');
     // The stage path holds the invariant at the boundary: the component it
@@ -498,9 +503,26 @@ describe('artifacts File Provider extension contract', () => {
     expect(extensionSource).toContain(
       '.appendingPathComponent("ArtifactsFileProvider", isDirectory: true)'
     );
-    expect(extensionSource).toContain('reapStagedCopies(in: root)');
-    expect(extensionSource).toContain('try? manager.removeItem(at: entry)');
+    // Staging schedules a throttled off-path reap instead of scanning the
+    // staging directory synchronously on every fetch.
+    expect(extensionSource).toContain('StagedCopyReaper.shared.requestReap(in: root)');
+    expect(extensionSource).not.toContain('reapStagedCopies(in: root)');
+    expect(extensionSource).toContain('try manager.removeItem(at: entry)');
     expect(extensionSource).toContain('try? FileManager.default.removeItem(at: Self.stagingRoot)');
+    expect(extensionSource).toContain('static let stagedCopyLifetime: TimeInterval = 15 * 60');
+    expect(extensionSource).toContain('static let reapInterval: TimeInterval = 60');
+    expect(extensionSource).toContain('static let retryInterval: TimeInterval = 5');
+    const reaperBody = swiftFunctionBody('final class StagedCopyReaper: @unchecked Sendable {');
+    expect(reaperBody).toContain('queue.async');
+    expect(reaperBody).toContain('if scheduled {');
+    expect(reaperBody).toContain('if let lastAttempt, now.timeIntervalSince(lastAttempt) >= 0,');
+    expect(reaperBody).toContain('retryNeeded ? Self.retryInterval : Self.reapInterval');
+    expect(reaperBody).toContain('self.retryNeeded = failed');
+    expect(reaperBody).toContain('self.generation != generation');
+    expect(reaperBody).toContain('activeDirectories.contains(standardized)');
+    expect(reaperBody).toContain('func reset() {');
+    expect(reaperBody).toContain('generation &+= 1');
+    expect(swiftFunctionBody('func invalidate() {')).toContain('StagedCopyReaper.shared.reset()');
   });
 
   it('expires the sync anchor so the system discards it and re-enumerates', () => {
@@ -978,12 +1000,10 @@ function providerModuleBody(signature: string): string {
 }
 
 const manifestBody = swiftFunctionBody('func manifest() -> ArtifactManifest? {');
-const manifestWithStampBody = swiftFunctionBody(
-  'private func manifestWithStampLocked() -> (manifest: ArtifactManifest, stamp: ManifestStamp?)? {'
+const manifestSnapshotBody = swiftFunctionBody(
+  'private func loadSnapshot() -> ManifestSnapshot? {'
 );
-const sessionWithStampBody = swiftFunctionBody(
-  'private func sessionWithStamp(id: String) -> (session: ArtifactManifest.Session, stamp: ManifestStamp?)? {'
-);
+const readSnapshotBody = swiftFunctionBody('private func readSnapshot(');
 const sessionBody = swiftFunctionBody('func session(id: String) -> ArtifactManifest.Session? {');
 const fileBody = swiftFunctionBody(
   'func file(sessionId: String, fileId: String) -> ArtifactManifest.File? {'
@@ -996,7 +1016,7 @@ const fetchContentsBody = swiftFunctionBody(
 );
 
 describe('artifacts File Provider manifest memoization', () => {
-  it('holds the cache on the mirror reference behind a lock', () => {
+  it('holds one immutable snapshot on the mirror reference behind a lock', () => {
     // A reference type so one decode survives the item callbacks that share one
     // mirror, `@unchecked Sendable` like `KiloAppActionBridge` because the lock
     // is the whole synchronization story.
@@ -1004,14 +1024,34 @@ describe('artifacts File Provider manifest memoization', () => {
     expect(extensionSource).toMatch(/\bfinal class ArtifactMirror\b[^{]*\{/u);
     expect(extensionSource).toContain('@unchecked Sendable');
     expect(extensionSource).toContain('private let lock = NSLock()');
-    expect(manifestBody).toContain('lock.lock()');
-    expect(manifestBody).toContain('defer { lock.unlock() }');
-    expect(manifestBody).toContain('manifestWithStampLocked()');
-    expect(sessionWithStampBody).toContain('lock.lock()');
-    expect(sessionWithStampBody).toContain('defer { lock.unlock() }');
-    expect(sessionWithStampBody).toContain('manifestWithStampLocked()');
-    expect(extensionSource).toContain('private var cachedManifest: ArtifactManifest?');
+    expect(manifestBody).toContain('loadSnapshot()?.manifest');
+    expect(manifestSnapshotBody).toContain('lock.lock()');
+    expect(manifestSnapshotBody).toContain('lock.unlock()');
+    expect(extensionSource).toContain('private var cachedSnapshot: ManifestSnapshot?');
+    expect(extensionSource).toContain('private struct ManifestSnapshot {');
+    expect(extensionSource).toContain('private struct ManifestIndexes {');
+    expect(extensionSource).toContain('static let snapshotCacheTTL: TimeInterval = 5 * 60');
     expect(extensionSource).toMatch(/private struct ManifestStamp: Equatable \{/u);
+    // One decode site builds the session and file dictionaries once, preserving
+    // first-match behavior for duplicate ids.
+    expect(extensionSource).toContain('sessionsById: [String: ArtifactManifest.Session]');
+    expect(extensionSource).toContain(
+      'filesBySessionId: [String: [String: ArtifactManifest.File]]'
+    );
+    expect(extensionSource).toContain('guard sessions[session.id] == nil else {');
+    expect(extensionSource).toContain('for file in session.files where byId[file.id] == nil {');
+    const sessionIndexBody = swiftFunctionBody(
+      'func session(id: String) -> ArtifactManifest.Session? {'
+    );
+    const fileIndexBody = swiftFunctionBody(
+      'func file(sessionId: String, fileId: String) -> ArtifactManifest.File? {'
+    );
+    expect(sessionIndexBody).toContain('loadSnapshot()?.sessionMatching(id: id)');
+    expect(fileIndexBody).toContain(
+      'loadSnapshot()?.fileMatching(sessionId: sessionId, fileId: fileId)'
+    );
+    expect(sessionIndexBody).not.toContain('.first');
+    expect(fileIndexBody).not.toContain('.first');
   });
 
   it('keys the cache on the manifest file stamp the mirror rewrites', () => {
@@ -1020,41 +1060,74 @@ describe('artifacts File Provider manifest memoization', () => {
     expect(extensionSource).toContain('forKeys: [.contentModificationDateKey, .fileSizeKey]');
     expect(extensionSource).toContain('.contentModificationDateKey');
     expect(extensionSource).toContain('.fileSizeKey');
-    expect(manifestWithStampBody).toContain('cachedStamp = stamp');
+    expect(manifestSnapshotBody).toContain('guard let stamp = Self.stamp(of: url) else {');
+    expect(manifestSnapshotBody).toContain('cached.stamp == stamp');
   });
 
-  it('returns the cached manifest when the stamp matches and re-reads when it changes', () => {
+  it('returns the cached snapshot when the stamp matches and re-reads when it changes', () => {
     // The stamp comparison is the cache-hit return path and it sits before the
-    // read, so a matching stamp never touches the file.
-    const comparison = manifestWithStampBody.indexOf('cachedStamp == stamp');
-    const read = manifestWithStampBody.indexOf('Data(contentsOf: url)');
+    // read, so a matching stamp never touches the file. The stamp itself is
+    // read before taking the lock.
+    const stampRead = manifestSnapshotBody.indexOf('Self.stamp(of: url)');
+    const lock = manifestSnapshotBody.indexOf('lock.lock()');
+    const comparison = manifestSnapshotBody.indexOf('cached.stamp == stamp');
+    const read = readSnapshotBody.indexOf('Data(contentsOf: url)');
+    expect(stampRead).toBeGreaterThan(-1);
+    expect(lock).toBeGreaterThan(-1);
     expect(comparison).toBeGreaterThan(-1);
     expect(read).toBeGreaterThan(-1);
-    expect(comparison).toBeLessThan(read);
+    expect(stampRead).toBeLessThan(lock);
+    expect(lock).toBeLessThan(comparison);
+    expect(comparison).toBeLessThan(manifestSnapshotBody.indexOf('readSnapshot('));
   });
 
   it('serves a decode only while a stamp backs it, and drops it otherwise', () => {
-    // The cache-hit guard binds a non-nil stamp first, so an absent read — which
-    // reports no stamp — can never compare equal to the stamp a decode was
-    // stored under. The unreachable container and the failed
-    // read/decode/version gate are the only other ways out, and both clear the
-    // entry: a missing, undecodable or unknown-version index holds nothing
-    // instead of leaving the last decode to be served when the stamp matches
-    // again.
-    expect(manifestWithStampBody).toContain(
-      'if let cached = cachedManifest, let stamp, cachedStamp == stamp'
+    // Every failure path clears the cached snapshot and filename cache, so a
+    // missing, undecodable or unknown-version index holds nothing instead of
+    // leaving the last decode to be served when the stamp matches again.
+    expect(manifestSnapshotBody).toContain(
+      'if let cached = cachedSnapshot, cached.stamp == stamp,'
     );
-    expect(manifestWithStampBody.match(/cachedManifest = nil/gu)).toHaveLength(3);
-    expect(manifestWithStampBody.match(/cachedStamp = nil/gu)).toHaveLength(3);
-    expect(manifestWithStampBody).toMatch(
-      /if ArtifactLockState\.isWithheld\(\) \{[\s\S]*?cachedManifest = nil[\s\S]*?cachedStamp = nil[\s\S]*?return nil/u
-    );
-    expect(manifestWithStampBody).toMatch(
-      /guard let url = Self\.manifestURL\(\) else \{[\s\S]*?cachedManifest = nil[\s\S]*?cachedStamp = nil/u
-    );
-    expect(manifestWithStampBody).toMatch(
-      /guard let data = try\? Data\(contentsOf: url\),[\s\S]*?manifest\.version == Self\.supportedManifestVersion[\s\S]*?else \{[\s\S]*?cachedManifest = nil[\s\S]*?cachedStamp = nil/u
-    );
+    expect(manifestSnapshotBody).not.toContain('Data(contentsOf:');
+    expect(manifestSnapshotBody).not.toContain('JSONDecoder()');
+    expect(readSnapshotBody).toContain('Data(contentsOf: url)');
+    expect(readSnapshotBody).toContain('manifest.version == Self.supportedManifestVersion');
+    expect(readSnapshotBody.match(/clearCache\(\)/gu)?.length ?? 0).toBeGreaterThanOrEqual(5);
+    const clearBody = swiftFunctionBody('private func clearCache() {');
+    expect(clearBody).toContain('cacheGeneration &+= 1');
+    expect(clearBody).toContain('cachedSnapshot = nil');
+    expect(clearBody).toContain('clearFilenameCacheLocked()');
+  });
+
+  it('keeps blocking probes, reads and decoding outside the mirror lock', () => {
+    // Only the cache check/publication sit inside the lock; the lock-state
+    // probe, manifest URL/stamp, disk read, JSON decode and index construction
+    // run outside it.
+    const snapshotFirstLock = manifestSnapshotBody.indexOf('lock.lock()');
+    const snapshotFirstUnlock = manifestSnapshotBody.indexOf('lock.unlock()', snapshotFirstLock);
+    const cacheCheck = manifestSnapshotBody.slice(snapshotFirstLock, snapshotFirstUnlock);
+    expect(cacheCheck).not.toContain('isWithheld');
+    expect(cacheCheck).not.toContain('Data(contentsOf:');
+    expect(cacheCheck).not.toContain('JSONDecoder');
+    expect(cacheCheck).not.toContain('stamp(of:');
+    const firstLock = readSnapshotBody.indexOf('lock.lock()');
+    const firstUnlock = readSnapshotBody.indexOf('lock.unlock()', firstLock);
+    const publishRegion = readSnapshotBody.slice(firstLock, firstUnlock);
+    expect(publishRegion).not.toContain('Data(contentsOf:');
+    expect(publishRegion).not.toContain('JSONDecoder');
+    expect(publishRegion).not.toContain('stamp(of:');
+    expect(readSnapshotBody.slice(firstLock)).toContain('cacheGeneration == startGeneration');
+    // The identity is checked around the read, and a stale generation cannot
+    // overwrite a newer snapshot.
+    const before = readSnapshotBody.indexOf('let before = Self.stamp(of: url)');
+    const read = readSnapshotBody.indexOf('Data(contentsOf: url)');
+    const after = readSnapshotBody.indexOf('let after = Self.stamp(of: url)');
+    expect(before).toBeGreaterThan(-1);
+    expect(read).toBeGreaterThan(before);
+    expect(after).toBeGreaterThan(read);
+    expect(readSnapshotBody).toContain('after == before');
+    expect(readSnapshotBody).toContain('if cacheGeneration == startGeneration {');
+    expect(readSnapshotBody).not.toContain('override');
   });
 
   it('decodes ArtifactManifest at exactly one site', () => {
@@ -1064,20 +1137,26 @@ describe('artifacts File Provider manifest memoization', () => {
       ...extensionSource.matchAll(/JSONDecoder\(\)\.decode\(\s*ArtifactManifest\.self/gu),
     ];
     expect(decodeSites).toHaveLength(1);
-    expect(manifestWithStampBody).toContain('JSONDecoder().decode(ArtifactManifest.self');
+    expect(readSnapshotBody).toContain('JSONDecoder().decode(ArtifactManifest.self');
   });
 
-  it('resolves every lookup through the memoized manifest', () => {
-    // No lookup reads or decodes on its own; they all funnel through
-    // `manifest()`, so one enumeration decodes once.
+  it('resolves every lookup through the immutable indexed snapshot', () => {
+    // No lookup reads or decodes on its own; they all funnel through one
+    // snapshot per lookup, so one enumeration decodes once.
     for (const body of [sessionBody, fileBody, itemsBody]) {
       expect(body).not.toContain('Data(contentsOf:');
       expect(body).not.toContain('JSONDecoder()');
     }
-    expect(sessionBody).toContain('manifest()?.sessions.first');
-    expect(fileBody).toContain('session(id: sessionId)?.files.first');
-    expect(itemsBody).toContain('manifest()?.sessions ?? []');
-    expect(itemsBody).toContain('guard let snapshot = sessionWithStamp(id: sessionId) else');
+    expect(sessionBody).toContain('loadSnapshot()?.sessionMatching(id: id)');
+    expect(fileBody).toContain(
+      'loadSnapshot()?.fileMatching(sessionId: sessionId, fileId: fileId)'
+    );
+    expect(itemsBody).toContain('snapshot.manifest.sessions.map');
+    expect(itemsBody).toContain('guard let snapshot = loadSnapshot(),');
+    expect(sessionBody).not.toContain('.first');
+    expect(fileBody).not.toContain('.first');
+    expect(extensionSource).not.toContain('sessions.first(where:');
+    expect(extensionSource).not.toContain('files.first {');
   });
 });
 
@@ -1104,7 +1183,8 @@ describe('artifacts File Provider per-session filename cache', () => {
     expect(resolverBody).toContain('lock.lock()');
     expect(resolverBody).toContain('lock.unlock()');
     expect(resolverBody).toContain('filenameCache[sessionId]');
-    expect(resolverBody).toContain('cachedStamp == stamp');
+    expect(resolverBody).toContain('cachedSnapshot?.generation == generation');
+    expect(resolverBody).toContain('cachedSnapshot?.stamp == stamp');
     expect(resolverBody).toContain('entry.stamp == stamp');
     expect(resolverBody).toContain('elapsed >= 0 && elapsed < Self.filenameCacheTTL');
     expect(resolverBody).toContain('touchFilenameCacheLocked(sessionId)');
@@ -1117,23 +1197,33 @@ describe('artifacts File Provider per-session filename cache', () => {
     const singleBody = swiftFunctionBody(
       'func resolvedFilename(for file: ArtifactManifest.File, inSession sessionId: String) -> String {'
     );
-    expect(singleBody).toContain('sessionWithStamp(id: sessionId)');
+    expect(singleBody).toContain('loadSnapshot()');
     expect(singleBody).toContain('resolvedFilenames(');
-    expect(singleBody).toContain('for: snapshot.session,');
-    expect(singleBody).toContain('stamp: snapshot.stamp');
+    expect(singleBody).toContain('for: session,');
+    expect(singleBody).toContain('snapshot: snapshot');
     expect(singleBody).toContain('filenames.byId[file.id]');
 
     expect(itemsBody).toContain('resolvedFilenames(');
-    expect(itemsBody).toContain('for: snapshot.session,');
-    expect(itemsBody).toContain('stamp: snapshot.stamp');
+    expect(itemsBody).toContain('for: session,');
+    expect(itemsBody).toContain('snapshot: snapshot');
     expect(itemsBody).toContain('filenames.ordered[index]');
 
-    const delegateBody = swiftFunctionBody(
-      'private func resolvedFilename(file: ArtifactManifest.File, sessionId: String) -> String {'
+    const fileItemBody = swiftFunctionBody('func fileItem(');
+    expect(fileItemBody).toContain('guard let snapshot = loadSnapshot(),');
+    expect(fileItemBody).toContain(
+      'let filenames = resolvedFilenames(for: session, sessionId: sessionId, snapshot: snapshot)'
     );
-    expect(delegateBody).toContain('mirror.resolvedFilename(for: file, inSession: sessionId)');
-    expect(delegateBody).not.toContain('mirror.session');
-    expect(delegateBody).not.toContain('ArtifactFileName.unique');
+    expect(fileItemBody).toContain('filenames.byId[file.id]');
+    expect(fileItemBody).not.toContain('ArtifactFileName.unique');
+    const fetchItemBody = swiftFunctionBody('func fetchItem(');
+    expect(fetchItemBody).toContain('guard let snapshot = loadSnapshot(),');
+    expect(fetchItemBody).toContain(
+      'let filenames = resolvedFilenames(for: session, sessionId: sessionId, snapshot: snapshot)'
+    );
+    expect(fetchItemBody).toContain('let source = fileURL(sessionId: sessionId, fileId: fileId)');
+    // Per-item callbacks resolve file, filename and attributes from one snapshot.
+    expect(extensionSource).toContain('mirror.fileItem(sessionId: sessionId, fileId: fileId)');
+    expect(extensionSource).toContain('mirror.fetchItem(sessionId: sessionId, fileId: fileId)');
 
     // Enumeration and item callbacks share the extension's mirror instance so
     // enumeration warms the caches the later callbacks read.
@@ -1151,37 +1241,98 @@ describe('artifacts File Provider per-session filename cache', () => {
     // path clears the filename cache.
     const extensionInvalidateBody = swiftFunctionBody('func invalidate() {');
     expect(extensionInvalidateBody).toContain('mirror.invalidateCache()');
+    expect(extensionInvalidateBody).toContain('StagedCopyReaper.shared.reset()');
     const invalidateCacheBody = swiftFunctionBody('func invalidateCache() {');
-    expect(invalidateCacheBody).toContain('cachedManifest = nil');
-    expect(invalidateCacheBody).toContain('cachedStamp = nil');
-    expect(invalidateCacheBody).toContain('clearFilenameCacheLocked()');
-    expect(manifestWithStampBody.match(/clearFilenameCacheLocked\(\)/gu)).toHaveLength(4);
+    expect(invalidateCacheBody).toContain('clearCache()');
+    const clearCacheBody = swiftFunctionBody('private func clearCache() {');
+    expect(clearCacheBody).toContain('cacheGeneration &+= 1');
+    expect(clearCacheBody).toContain('cachedSnapshot = nil');
+    expect(clearCacheBody).toContain('clearFilenameCacheLocked()');
+    expect(readSnapshotBody.match(/clearFilenameCacheLocked\(\)/gu)).toHaveLength(1);
     expect(extensionSource).toContain(
-      'if ArtifactLockState.isWithheld() {\n      clearFilenameCacheLocked()\n      cachedManifest = nil'
+      'if ArtifactLockState.isWithheld() {\n      clearCache()\n      return nil'
     );
   });
 
-  it('reads each session and its manifest stamp under one lock', () => {
-    // `session` and filename resolution are separate lock acquisitions, so the
-    // resolution path must take a snapshot that carries the manifest stamp it
-    // was read under and validate that exact stamp on both cache hit and store.
-    expect(sessionWithStampBody).toContain('lock.lock()');
-    expect(sessionWithStampBody).toContain('defer { lock.unlock() }');
-    expect(sessionWithStampBody).toContain('manifestWithStampLocked()');
-    expect(sessionWithStampBody).toContain('return (session, snapshot.stamp)');
+  it('keeps filename publication tied to the current snapshot generation', () => {
+    // Filename resolution derives from one snapshot and validates that its
+    // generation is still the published one on both cache hit and store, so an
+    // invalidation, lock withholding or rewrite racing the computation cannot
+    // publish stale names.
+    expect(extensionSource).toContain('let generation: UInt64?');
+    expect(extensionSource).toContain(
+      'func withGeneration(_ generation: UInt64) -> ManifestSnapshot {'
+    );
+    expect(manifestSnapshotBody).toContain('let startGeneration = cacheGeneration');
+    expect(readSnapshotBody).toContain('if cacheGeneration == startGeneration {');
+    expect(readSnapshotBody).toContain('cacheGeneration &+= 1');
+    expect(readSnapshotBody).toContain('pending.withGeneration(cacheGeneration)');
+    expect(readSnapshotBody).toContain('let current = cachedSnapshot');
+    expect(readSnapshotBody).toContain('return pending');
 
-    expect(itemsBody).toContain('guard let snapshot = sessionWithStamp(id: sessionId) else');
-    expect(itemsBody).toContain('stamp: snapshot.stamp');
+    expect(itemsBody).toContain('guard let snapshot = loadSnapshot(),');
+    expect(itemsBody).toContain('snapshot: snapshot');
 
     const singleBody = swiftFunctionBody(
       'func resolvedFilename(for file: ArtifactManifest.File, inSession sessionId: String) -> String {'
     );
-    expect(singleBody).toContain('guard let snapshot = sessionWithStamp(id: sessionId) else');
-    expect(singleBody).toContain('stamp: snapshot.stamp');
+    expect(singleBody).toContain('guard let snapshot = loadSnapshot(),');
+    expect(singleBody).toContain('snapshot: snapshot');
 
     const resolverBody = swiftFunctionBody('private func resolvedFilenames(');
-    expect(resolverBody).toContain('stamp: ManifestStamp?');
-    expect(resolverBody).not.toContain('let snapshotStamp');
-    expect(resolverBody.match(/if cachedManifest != nil, cachedStamp == stamp/gu)).toHaveLength(2);
+    expect(resolverBody).toContain('snapshot: ManifestSnapshot');
+    expect(resolverBody).toContain(
+      'guard let stamp = snapshot.stamp, let generation = snapshot.generation else'
+    );
+    expect(
+      resolverBody.match(
+        /if cachedSnapshot\?\.generation == generation, cachedSnapshot\?\.stamp == stamp/gu
+      )
+    ).toHaveLength(2);
+    expect(resolverBody).not.toContain('cachedManifest');
+  });
+});
+
+describe('artifacts File Provider enumeration batching and staging throttling', () => {
+  it('batches session metadata by parent directory with per-file fallback', () => {
+    const bulkBody = swiftFunctionBody('private static func bulkAttributes(');
+    expect(bulkBody).toContain(
+      'guard ArtifactPath.isSafePath(sessionId: sessionId, fileId: file.id) else {'
+    );
+    expect(bulkBody).toContain('byParent[url.deletingLastPathComponent(), default: []].append(');
+    expect(bulkBody).toContain('manager.contentsOfDirectory(');
+    expect(bulkBody).toContain('includingPropertiesForKeys: Array(keys)');
+    expect(bulkBody).toContain('for (parent, pendingFiles) in byParent {');
+    expect(bulkBody).toContain('for pending in pendingFiles {');
+    expect(bulkBody).toContain('Self.attributes(at: pending.url)');
+    expect(itemsBody).toContain('let root = Self.rootURL()');
+    expect(itemsBody).toContain('Self.bulkAttributes(');
+    expect(itemsBody).not.toContain('fileAttributes(sessionId: sessionId, fileId: file.id)');
+    expect(itemsBody).not.toContain('fileURL(');
+    expect(bulkBody).not.toContain('rootURL()');
+  });
+
+  it('schedules staging cleanup instead of scanning synchronously on every fetch', () => {
+    const stageBody = swiftFunctionBody(
+      'private static func stage(source: URL, filename: String) throws -> URL {'
+    );
+    expect(stageBody).toContain('StagedCopyReaper.shared.requestReap(in: root)');
+    expect(stageBody).toContain('StagedCopyReaper.shared.markActive(directory)');
+    expect(stageBody).toContain('defer { StagedCopyReaper.shared.unmarkActive(directory) }');
+    expect(stageBody).not.toContain('contentsOfDirectory');
+    expect(stageBody).not.toContain('removeItem');
+    const reaperBody = swiftFunctionBody('final class StagedCopyReaper: @unchecked Sendable {');
+    expect(reaperBody).toContain('queue.async');
+    expect(reaperBody).toContain('private var lastAttempt: Date?');
+    expect(reaperBody).toContain('private var scheduled = false');
+    expect(reaperBody).toContain('private var retryNeeded = false');
+    expect(reaperBody).toContain('private var generation: UInt64 = 0');
+    expect(reaperBody).toContain(
+      'let cutoff = Date().addingTimeInterval(-Self.stagedCopyLifetime)'
+    );
+    expect(reaperBody).toContain('if created < cutoff {');
+    expect(reaperBody).toContain('if active || staleGeneration {');
+    expect(reaperBody).toContain('catch {\n      return true\n    }');
+    expect(reaperBody).toContain('func reset() {');
   });
 });

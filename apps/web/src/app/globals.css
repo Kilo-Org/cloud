@@ -70,6 +70,14 @@
   --color-status-neutral-icon: var(--status-neutral-icon);
   --color-status-neutral-surface: var(--status-neutral-surface);
   --color-status-neutral-border: var(--status-neutral-border);
+  --color-kfactory-success: var(--kfactory-success);
+  --color-kfactory-success-icon: var(--kfactory-success-icon);
+  --color-kfactory-success-surface: var(--kfactory-success-surface);
+  --color-kfactory-success-border: var(--kfactory-success-border);
+  --color-kfactory-warning: var(--kfactory-warning);
+  --color-kfactory-warning-icon: var(--kfactory-warning-icon);
+  --color-kfactory-warning-surface: var(--kfactory-warning-surface);
+  --color-kfactory-warning-border: var(--kfactory-warning-border);
   --color-syntax-plain: var(--syntax-plain);
   --color-syntax-comment: var(--syntax-comment);
   --color-syntax-keyword: var(--syntax-keyword);
@@ -309,6 +317,14 @@
   --status-neutral-icon: var(--foreground-muted);
   --status-neutral-surface: var(--surface-overlay);
   --status-neutral-border: var(--border-default);
+  --kfactory-success: #6fa889;
+  --kfactory-success-icon: #5c9674;
+  --kfactory-success-surface: #5c96741a;
+  --kfactory-success-border: #5c967433;
+  --kfactory-warning: #b79a5e;
+  --kfactory-warning-icon: #a98b4f;
+  --kfactory-warning-surface: #a98b4f1a;
+  --kfactory-warning-border: #a98b4f33;
 
   --syntax-plain: #e8e8e8;
   --syntax-comment: #7a7a7a;

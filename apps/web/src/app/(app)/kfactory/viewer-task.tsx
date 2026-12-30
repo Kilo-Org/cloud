@@ -10,8 +10,6 @@ import {
   CircleDashed,
   CircleSlash,
   GitFork,
-  List,
-  Waypoints,
   X,
 } from 'lucide-react';
 import Link from 'next/link';
@@ -41,6 +39,7 @@ import type {
 import { JournalBlock } from './viewer-journal';
 import { DependencyDiagram } from './viewer-diagram';
 import { FileBrowser } from './viewer-files';
+import { TaskProgressBadge } from './viewer-progress';
 import { ViewerTabs } from './viewer-tabs';
 import {
   CodeText,
@@ -119,35 +118,35 @@ function WaitingReasons({ reasons }: { reasons: readonly WaitingReason[] }) {
       {reasons.map((reason, index) => (
         <li
           key={`${reason.kind}-${index}`}
-          className="min-w-0 space-y-1 rounded-md border border-status-warning-border bg-status-warning-surface px-3 py-2"
+          className="min-w-0 space-y-1 rounded-md border border-kfactory-warning-border bg-kfactory-warning-surface px-3 py-2"
         >
           {reason.kind === 'condition' ? (
             <>
-              <p className="type-body text-status-warning">
+              <p className="type-body text-kfactory-warning">
                 Condition <CodeText>{reason.conditionId}</CodeText> is {reason.status}.
               </p>
-              <p className="text-xs text-status-warning">
+              <p className="text-xs text-kfactory-warning">
                 <CodeText>{formatReasonCode(reason.reason)}</CodeText>
               </p>
             </>
           ) : reason.kind === 'dependency' ? (
             <>
-              <p className="type-body text-status-warning">
+              <p className="type-body text-kfactory-warning">
                 Waiting for <CodeText>{reason.workItemId}</CodeText> to reach {reason.expectedState}{' '}
                 (currently {reason.currentState ?? 'unknown'}).
               </p>
-              <p className="text-xs text-status-warning">
+              <p className="text-xs text-kfactory-warning">
                 Condition <CodeText>{reason.condition}</CodeText> ·{' '}
                 <CodeText>{formatReasonCode(reason.reason)}</CodeText>
               </p>
             </>
           ) : (
             <>
-              <p className="type-body text-status-warning">
+              <p className="type-body text-kfactory-warning">
                 Drift on <CodeText>{reason.documentId}</CodeText>: pinned publication v
                 {reason.pinnedPublicationVersion} → latest v{reason.latestPublicationVersion}.
               </p>
-              <p className="text-xs text-status-warning">
+              <p className="text-xs text-kfactory-warning">
                 Policy <CodeText>{reason.policy}</CodeText>, required action{' '}
                 <CodeText>{reason.requiredAction}</CodeText>, acknowledged{' '}
                 {reason.acknowledged ? 'yes' : 'no'} ·{' '}
@@ -448,7 +447,7 @@ function GraphBlock({
                   {reasons.map((reason, index) => (
                     <li
                       key={`${reason.workItemId}-${reason.expectedState}-${index}`}
-                      className="break-words text-status-warning"
+                      className="break-words text-kfactory-warning"
                     >
                       Waiting for {reason.workItemId} to reach {reason.expectedState} (currently{' '}
                       {reason.currentState ?? 'unknown'})
@@ -1599,7 +1598,7 @@ function UnitList({
                 aria-hidden
                 className={cn(
                   'mt-0.5 shrink-0 sm:mt-0',
-                  complete || !waiting ? 'text-status-success-icon' : 'text-status-warning-icon'
+                  complete || !waiting ? 'text-kfactory-success-icon' : 'text-kfactory-warning-icon'
                 )}
               />
               <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 text-sm">
@@ -1626,7 +1625,7 @@ function UnitList({
                 )}
                 {waiting && (
                   <span
-                    className="text-xs text-status-warning"
+                    className="text-xs text-kfactory-warning"
                     title={waitingReasons
                       .map(
                         reason =>
@@ -1646,6 +1645,28 @@ function UnitList({
         );
       })}
     </ul>
+  );
+}
+
+function UnitProgressSummary({ units }: { units: KFactoryTaskUnit[] }) {
+  const total = units.length;
+  const done = units.filter(unit => unit.state === 'done').length;
+  const running = units.filter(unit => unit.state === 'in-progress').length;
+  if (total > 0 && done === total) {
+    return (
+      <div className="text-kfactory-success text-xs whitespace-nowrap tabular-nums">
+        all {total} {total === 1 ? 'task' : 'tasks'} completed
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-x-1 gap-y-1 text-xs whitespace-nowrap tabular-nums">
+      <span className="text-kfactory-warning">{running} running</span>
+      <span className="text-muted-foreground">,</span>
+      <span className="text-kfactory-success">{done} completed</span>
+      <span className="text-muted-foreground">,</span>
+      <span className="text-muted-foreground">{total} total</span>
+    </div>
   );
 }
 
@@ -1671,36 +1692,14 @@ function Execution({
     const milestone = units.some(unit => unit.id === id) ? query.milestone : undefined;
     return `${unitHref(query, id, milestone, basePath)}#unit-detail`;
   };
-  const toggleClass =
-    'inline-flex min-h-11 items-center gap-1.5 px-3 text-sm text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-[current=page]:bg-surface-raised aria-[current=page]:text-foreground md:min-h-9';
   return (
     <>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold">
-          Work units{' '}
-          <span className="ml-1 font-mono text-xs text-muted-foreground">{units.length}</span>
-        </h3>
-        <nav aria-label="Execution view" className="flex divide-x overflow-clip rounded-lg border">
-          <Link
-            prefetch={false}
-            href={buildKFactoryViewerHref(query, { view: null }, basePath)}
-            aria-current={!query.view ? 'page' : undefined}
-            className={toggleClass}
-          >
-            <List size={15} aria-hidden />
-            List
-          </Link>
-          <Link
-            prefetch={false}
-            href={buildKFactoryViewerHref(query, { view: 'diagram' }, basePath)}
-            aria-current={query.view ? 'page' : undefined}
-            className={toggleClass}
-          >
-            <Waypoints size={15} aria-hidden />
-            Diagram
-          </Link>
-        </nav>
-      </div>
+      {!query.view ? (
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+          <h3 className="text-sm font-semibold">Work units</h3>
+          <UnitProgressSummary units={units} />
+        </div>
+      ) : null}
       {data.promptRevision.kind === 'revision' && (
         <Notice tone="empty">
           Viewing task version {snapshot.version}.{' '}
@@ -1753,7 +1752,7 @@ function Execution({
               {selectedWaitingReasons.map(reason => (
                 <div
                   key={`${reason.workItemId}:${reason.expectedState}`}
-                  className="rounded-md border border-status-warning-border bg-status-warning-surface px-3 py-2 text-sm text-status-warning"
+                  className="rounded-md border border-kfactory-warning-border bg-kfactory-warning-surface px-3 py-2 text-sm text-kfactory-warning"
                 >
                   <p className="font-medium">
                     Waiting for{' '}
@@ -1824,40 +1823,54 @@ export function TaskSection({
   const milestone = snapshot.milestones.find(m => m.id === query.milestone);
   const units = snapshot.units.filter(unit => !milestone || unit.milestoneId === milestone.id);
   const scope = { task: task.id, milestone: milestone?.id };
-  const title = milestone
-    ? milestone.id
-    : snapshot.prompt
-        .trim()
-        .split(/[\r\n]/, 1)[0]
-        .slice(0, 110);
+  const progress = {
+    total: units.length,
+    done: units.filter(unit => unit.state === 'done').length,
+    inProgress: units.filter(unit => unit.state === 'in-progress').length,
+  };
+  const taskTitle = snapshot.prompt.trim().split(/[\r\n]/, 1)[0];
+  const milestoneTitle = milestone
+    ? (milestone.plan ?? '')
+        .replace(/\r\n/g, '\n')
+        .split('\n')
+        .map(line => line.trim())
+        .find(Boolean) ||
+      (milestone.exitCriteria ?? '')
+        .replace(/\r\n/g, '\n')
+        .split('\n')
+        .map(line => line.trim())
+        .find(Boolean) ||
+      'Untitled milestone'
+    : '';
   return (
-    <>
-      <header className="min-w-0">
-        <div className="min-w-0 space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <Link
-              prefetch={false}
-              href={taskHref(query, task.id, undefined, basePath)}
-              className="font-mono hover:text-link"
-            >
-              Task {task.id.slice(0, 8)}
-            </Link>
-            {milestone && <span>/ Milestone</span>}
-            <span className="rounded border px-1.5 py-0.5 wrap-anywhere">
-              {milestone
-                ? milestone.outline
-                  ? 'Outline'
-                  : `${units.length} ${units.length === 1 ? 'unit' : 'units'}`
-                : snapshot.state}
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-hidden p-4 md:p-6">
+      <header className="min-w-0 shrink-0">
+        {milestone ? (
+          <div className="flex min-w-0 items-start gap-2.5">
+            <span className="inline-flex h-7 shrink-0 items-center rounded-md border border-border bg-surface-raised px-2 font-mono text-sm font-semibold tracking-wide text-muted-foreground">
+              {milestone.id}
             </span>
+            <TaskProgressBadge progress={progress} className="mt-1" />
+            <h2
+              className="line-clamp-2 min-w-0 text-xl font-semibold wrap-anywhere"
+              title={milestoneTitle}
+            >
+              {milestoneTitle}
+            </h2>
           </div>
-          <h2 className="text-xl font-semibold wrap-anywhere">{title || 'Untitled task'}</h2>
-          {milestone?.plan && (
-            <p className="line-clamp-2 text-sm wrap-anywhere text-muted-foreground">
-              {milestone.plan}
-            </p>
-          )}
-        </div>
+        ) : (
+          <div className="min-w-0 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <span className="rounded border px-1.5 py-0.5 wrap-anywhere">{snapshot.state}</span>
+            </div>
+            <h2
+              className="line-clamp-2 text-xl font-semibold wrap-anywhere"
+              title={taskTitle}
+            >
+              {taskTitle.slice(0, 110) || 'Untitled task'}
+            </h2>
+          </div>
+        )}
       </header>
       {data.promptRevision.kind === 'stale' && (
         <Notice tone="stale">
@@ -1866,9 +1879,15 @@ export function TaskSection({
         </Notice>
       )}
       <ViewerTabs
-        active={query.tab ?? 'documents'}
+        active={query.tab === 'execution' ? (query.view ? 'diagram' : 'tasks') : 'documents'}
         documentsHref={buildKFactoryViewerHref(scope, {}, basePath)}
-        executionHref={buildKFactoryViewerHref({ ...scope, tab: 'execution' }, {}, basePath)}
+        tasksHref={buildKFactoryViewerHref({ ...scope, tab: 'execution' }, {}, basePath)}
+        diagramHref={buildKFactoryViewerHref(
+          { ...scope, tab: 'execution', view: 'diagram' },
+          {},
+          basePath
+        )}
+        tasksProgress={progress}
       >
         {query.tab === 'execution' ? (
           <Execution data={data} units={units} query={query} basePath={basePath} />
@@ -1880,17 +1899,7 @@ export function TaskSection({
             basePath={basePath}
           />
         )}
-        {milestone ? (
-          <Disclosure title="Milestone plan and exit criteria" meta="milestone">
-            {milestone.plan && <InertPre label="Milestone plan" text={milestone.plan} />}
-            {milestone.exitCriteria && (
-              <InertPre label="Exit criteria" text={milestone.exitCriteria} />
-            )}
-            {!milestone.plan && !milestone.exitCriteria && (
-              <Notice tone="empty">No plan or exit criteria yet.</Notice>
-            )}
-          </Disclosure>
-        ) : (
+        {!milestone ? (
           <Disclosure
             title="Task details and prompt history"
             meta={`${task.revisions.length} prompt ${task.revisions.length === 1 ? 'version' : 'versions'}`}
@@ -1898,8 +1907,8 @@ export function TaskSection({
           >
             <TaskRecord task={data} query={query} basePath={basePath} />
           </Disclosure>
-        )}
+        ) : null}
       </ViewerTabs>
-    </>
+    </div>
   );
 }

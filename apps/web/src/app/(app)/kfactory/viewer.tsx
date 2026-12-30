@@ -1,12 +1,12 @@
-import { ChevronRight, Layers, Milestone, Settings2, SquareStack } from 'lucide-react';
+import { Layers, Settings2 } from 'lucide-react';
 import Link from 'next/link';
 import { SetPageActions } from '@/components/SetPageActions';
 import { SetPageTitle } from '@/components/SetPageTitle';
-import { cn } from '@/lib/utils';
 import { ConfigurationSection } from './viewer-configuration';
 import type { KFactoryViewerData } from './viewer-data';
 import { TaskSection } from './viewer-task';
 import { TaskNavigation, ViewerRefreshButton } from './viewer-tabs';
+import { TaskTreeLinks, type TaskTreeLinkItem } from './viewer-task-tree';
 import { Notice, ViewerLink } from './viewer-ui';
 import {
   configurationHref,
@@ -71,68 +71,31 @@ function TaskTree({
   query: KFactoryViewerQuery;
   basePath: string;
 }) {
+  const items: TaskTreeLinkItem[] = data.tasks.map(item => {
+    const active = query.task === item.id;
+    return {
+      id: item.id,
+      title: item.title,
+      href: taskHref(query, item.id, undefined, basePath),
+      active: active && !query.milestone,
+      defaultOpen: active || data.tasks.length <= 4,
+      progress: item.progress,
+      milestones: item.milestones.map(milestone => ({
+        id: milestone.id,
+        title: milestone.title,
+        href: taskHref(query, item.id, milestone.id, basePath),
+        active: active && query.milestone === milestone.id,
+        progress: milestone.progress,
+      })),
+    };
+  });
   return (
     <nav
       aria-label="Task explorer"
       className="min-h-0 min-w-0 overflow-y-auto border-b bg-surface-inset p-3 md:border-r md:border-b-0"
     >
       <TaskNavigation key={query.task} initiallyOpen={!query.task}>
-        <ul className="max-h-56 space-y-1 overflow-y-auto py-2 md:max-h-none md:overflow-visible">
-          {data.tasks.map(item => {
-            const active = query.task === item.id;
-            const label = `Task ${item.id.slice(0, 8)}`;
-            const link = (
-              <Link
-                prefetch={false}
-                className={cn(treeLink, 'flex-1')}
-                href={taskHref(query, item.id, undefined, basePath)}
-                aria-current={active && !query.milestone ? 'page' : undefined}
-                title={item.id}
-              >
-                <SquareStack aria-hidden size={15} className="shrink-0" />
-                <span className="truncate font-medium">{label}</span>
-                <span className="ml-auto shrink-0 text-xs text-muted-foreground">
-                  v{item.version}
-                </span>
-              </Link>
-            );
-            return (
-              <li key={item.id}>
-                {item.milestoneIds.length === 0 ? (
-                  <div className="pl-5">{link}</div>
-                ) : (
-                  <details className="group" open={active || data.tasks.length <= 4}>
-                    <summary className="flex cursor-pointer list-none items-center gap-1 rounded-md focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
-                      <ChevronRight
-                        aria-hidden
-                        size={16}
-                        className="shrink-0 text-muted-foreground group-open:rotate-90"
-                      />
-                      <span className="sr-only">Milestones for {label}</span>
-                      {link}
-                    </summary>
-                    <ul className="mt-1 ml-[35px] space-y-0.5 border-l pl-2">
-                      {item.milestoneIds.map(id => (
-                        <li key={id}>
-                          <Link
-                            prefetch={false}
-                            className={treeLink}
-                            href={taskHref(query, item.id, id, basePath)}
-                            aria-current={active && query.milestone === id ? 'page' : undefined}
-                            title={id}
-                          >
-                            <Milestone size={15} className="shrink-0" aria-hidden />
-                            <span className="truncate">{id}</span>
-                          </Link>
-                        </li>
-                      ))}
-                    </ul>
-                  </details>
-                )}
-              </li>
-            );
-          })}
-        </ul>
+        <TaskTreeLinks items={items} />
       </TaskNavigation>
     </nav>
   );
@@ -233,29 +196,34 @@ export function KFactoryViewer({
           ) : (
             <TaskTree data={data} query={query} basePath={basePath} />
           )}
-          <div className="min-h-0 min-w-0 space-y-4 overflow-y-auto p-4 md:p-6">
+          <div className="flex min-h-0 min-w-0 flex-col overflow-hidden">
             {profiles ? (
-              <ConfigurationSection
-                tasks={data.tasks}
-                configuration={data.configuration}
-                query={query}
-                basePath={basePath}
-              />
-            ) : null}
-            {data.task.kind === 'stale' ? (
-              <Notice>
-                The selected plan is not available.{' '}
-                <ViewerLink href={basePath}>Clear plan selection</ViewerLink>
-              </Notice>
-            ) : !profiles && data.task.kind === 'ready' ? (
+              <div className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6">
+                <ConfigurationSection
+                  tasks={data.tasks}
+                  configuration={data.configuration}
+                  query={query}
+                  basePath={basePath}
+                />
+              </div>
+            ) : data.task.kind === 'stale' ? (
+              <div className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6">
+                <Notice>
+                  The selected plan is not available.{' '}
+                  <ViewerLink href={basePath}>Clear plan selection</ViewerLink>
+                </Notice>
+              </div>
+            ) : data.task.kind === 'ready' ? (
               <TaskSection task={data.task} query={query} basePath={basePath} />
-            ) : !profiles ? (
-              <Notice tone="empty">
-                {data.tasks.length
-                  ? 'Choose a task or milestone.'
-                  : 'No KFactory plans yet. Create a task through the KFactory API to get started.'}
-              </Notice>
-            ) : null}
+            ) : (
+              <div className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6">
+                <Notice tone="empty">
+                  {data.tasks.length
+                    ? 'Choose a task or milestone.'
+                    : 'No KFactory plans yet. Create a task through the KFactory API to get started.'}
+                </Notice>
+              </div>
+            )}
           </div>
         </div>
       )}

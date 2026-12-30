@@ -185,9 +185,9 @@ export function Notice({
       className={cn(
         'type-body rounded-md border px-3 py-2',
         tone === 'unavailable'
-          ? 'border-status-warning-border bg-status-warning-surface text-status-warning'
+          ? 'border-kfactory-warning-border bg-kfactory-warning-surface text-kfactory-warning'
           : tone === 'stale'
-            ? 'border-status-warning-border bg-status-warning-surface text-status-warning'
+            ? 'border-kfactory-warning-border bg-kfactory-warning-surface text-kfactory-warning'
             : 'border-border bg-surface-raised text-muted-foreground'
       )}
     >
@@ -257,7 +257,7 @@ export function Pagination({
   return (
     <nav aria-label={`${label} pagination`} className="flex flex-wrap items-center gap-3">
       {cursorStale ? (
-        <span className="type-label text-status-warning">
+        <span className="type-label text-kfactory-warning">
           The requested page is no longer available; showing the first page.
         </span>
       ) : null}

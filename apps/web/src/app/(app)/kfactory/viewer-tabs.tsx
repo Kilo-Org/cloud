@@ -1,10 +1,12 @@
 'use client';
 
-import { ChevronRight, Files, Layers, RefreshCw, Workflow } from 'lucide-react';
+import { ChevronRight, Layers, RefreshCw } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useState, useTransition, type ReactNode } from 'react';
 import { buttonVariants } from '@/components/ui/button-variants';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import type { KFactoryTaskProgress } from '@/lib/kfactory/tasks';
+import { TaskProgressRange } from './viewer-progress';
 
 export function ViewerRefreshButton() {
   const router = useRouter();
@@ -59,34 +61,64 @@ export function TaskNavigation({
 export function ViewerTabs({
   active,
   documentsHref,
-  executionHref,
+  tasksHref,
+  diagramHref,
+  tasksProgress,
   children,
 }: {
-  active: 'documents' | 'execution';
+  active: 'documents' | 'tasks' | 'diagram';
   documentsHref: string;
-  executionHref: string;
+  tasksHref: string;
+  diagramHref: string;
+  tasksProgress: KFactoryTaskProgress;
   children: ReactNode;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
+  const hrefByTab = { documents: documentsHref, tasks: tasksHref, diagram: diagramHref };
   return (
     <Tabs
+      className="flex min-h-0 min-w-0 flex-1 flex-col"
       value={active}
       activationMode="manual"
       onValueChange={tab =>
         startTransition(() =>
-          router.push(tab === 'documents' ? documentsHref : executionHref, { scroll: false })
+          router.push(hrefByTab[tab as keyof typeof hrefByTab], { scroll: false })
         )
       }
     >
-      <TabsList aria-label="Task views" className="h-11 w-full sm:h-9 sm:w-auto">
-        <TabsTrigger value="documents" className="h-full flex-1 gap-2">
-          <Files size={15} aria-hidden />
+      <TabsList aria-label="Task views" className="h-11 w-full sm:h-9 sm:w-auto sm:self-start">
+        <TabsTrigger
+          value="documents"
+          className="h-full flex-1 border border-transparent data-[state=active]:border-border"
+        >
           Documents
         </TabsTrigger>
-        <TabsTrigger value="execution" className="h-full flex-1 gap-2">
-          <Workflow size={15} aria-hidden />
-          Execution
+        <TabsTrigger
+          value="tasks"
+          className="h-full flex-1 gap-2 border border-transparent data-[state=active]:border-border"
+        >
+          Tasks
+          <TaskProgressRange progress={tasksProgress} widthClassName="w-10" />
+          {tasksProgress.total > 0 && tasksProgress.done === tasksProgress.total ? (
+            <span className="text-kfactory-success text-[11px] leading-none whitespace-nowrap">
+              all {tasksProgress.total} {tasksProgress.total === 1 ? 'task' : 'tasks'} completed
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 text-[11px] leading-none whitespace-nowrap tabular-nums">
+              <span className="text-kfactory-warning">{tasksProgress.inProgress} running</span>
+              <span className="text-muted-foreground">,</span>
+              <span className="text-kfactory-success">{tasksProgress.done} completed</span>
+              <span className="text-muted-foreground">,</span>
+              <span className="text-muted-foreground">{tasksProgress.total} total</span>
+            </span>
+          )}
+        </TabsTrigger>
+        <TabsTrigger
+          value="diagram"
+          className="h-full flex-1 border border-transparent data-[state=active]:border-border"
+        >
+          Diagram
         </TabsTrigger>
       </TabsList>
       {pending ? (
@@ -98,7 +130,7 @@ export function ViewerTabs({
         key={active}
         value={active}
         aria-busy={pending}
-        className="mt-5 min-w-0 space-y-5 transition-opacity aria-busy:opacity-60"
+        className="mt-5 flex min-h-0 min-w-0 flex-1 flex-col gap-5 overflow-y-auto transition-opacity aria-busy:opacity-60"
       >
         {children}
       </TabsContent>

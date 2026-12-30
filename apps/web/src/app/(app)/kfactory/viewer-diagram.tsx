@@ -153,7 +153,7 @@ export function DependencyDiagram({
                   <span
                     className={cn(
                       'size-1.5 rounded-full',
-                      isReady ? 'bg-status-success-icon' : 'bg-status-warning-icon'
+                      isReady ? 'bg-kfactory-success-icon' : 'bg-kfactory-warning-icon'
                     )}
                   />
                   {status}

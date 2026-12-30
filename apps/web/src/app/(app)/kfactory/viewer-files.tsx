@@ -1,9 +1,19 @@
-import { ChevronRight, FileText, Folder, History } from 'lucide-react';
+import { FileText, Folder } from 'lucide-react';
 import Link from 'next/link';
 import type { KFactoryDocumentSummary } from '@/lib/kfactory/documents';
 import type { KFactoryViewerDocumentSelection } from './viewer-data';
+import { DocumentMenu } from './viewer-document-menu';
+import { ViewerMarkdown } from './viewer-markdown';
 import { documentHref, folderHref, type KFactoryViewerQuery } from './viewer-query';
-import { CodeText, InertPre, Notice, ViewerLink, ViewerTimestamp } from './viewer-ui';
+import { Notice, ViewerLink, ViewerTimestamp } from './viewer-ui';
+
+const firstCrumbShape =
+  'polygon(0 0, calc(100% - 8px) 0, 100% 50%, calc(100% - 8px) 100%, 0 100%)';
+const nextCrumbShape =
+  'polygon(0 0, calc(100% - 8px) 0, 100% 50%, calc(100% - 8px) 100%, 0 100%, 8px 50%)';
+const crumbSegment =
+  'inline-flex h-7 shrink-0 items-center justify-center px-3 text-xs font-medium whitespace-nowrap transition-colors';
+const crumbLink = `${crumbSegment} bg-surface-raised text-muted-foreground hover:bg-surface-hover hover:text-foreground`;
 
 function FilePath({
   path,
@@ -18,22 +28,39 @@ function FilePath({
 }) {
   const parts = path ? path.split('/') : [];
   return (
-    <nav aria-label="Document path" className="flex flex-wrap items-center gap-1 text-sm">
-      <ViewerLink href={folderHref(query, '', basePath)}>Files</ViewerLink>
-      {parts.map((part, index) => (
-        <span className="flex min-w-0 items-center gap-1 break-all" key={index}>
-          <ChevronRight size={14} className="shrink-0 text-muted-foreground" aria-hidden />
-          <ViewerLink href={folderHref(query, parts.slice(0, index + 1).join('/'), basePath)}>
+    <nav
+      aria-label="Document path"
+      className="flex max-w-full items-center overflow-x-auto py-0.5 text-sm"
+    >
+      <div className="flex shrink-0 items-center">
+        <Link
+          prefetch={false}
+          href={folderHref(query, '', basePath)}
+          className={crumbLink}
+          style={{ clipPath: firstCrumbShape }}
+        >
+          /
+        </Link>
+        {parts.map((part, index) => (
+          <Link
+            key={index}
+            prefetch={false}
+            href={folderHref(query, parts.slice(0, index + 1).join('/'), basePath)}
+            className={`${crumbLink} -ml-[7px]`}
+            style={{ clipPath: nextCrumbShape }}
+          >
             {part}
-          </ViewerLink>
-        </span>
-      ))}
-      {file ? (
-        <>
-          <ChevronRight size={14} aria-hidden />
-          <span className="break-all font-medium">{file}</span>
-        </>
-      ) : null}
+          </Link>
+        ))}
+        {file ? (
+          <span
+            className={`${crumbSegment} bg-surface-selected -ml-[7px] font-semibold text-foreground`}
+            style={{ clipPath: nextCrumbShape }}
+          >
+            {file}
+          </span>
+        ) : null}
+      </div>
     </nav>
   );
 }
@@ -50,48 +77,32 @@ function FilePreview({
   const { document, revision } = selection;
   const path = document.name.split('/');
   const file = path.pop();
+  const revisionEntries = document.revisions.toReversed().map(entry => ({
+    id: entry.id,
+    version: entry.version,
+    href: documentHref(query, document.id, entry.id, basePath),
+    createdAt: entry.createdAt,
+    isCurrent: entry.id === document.currentRevision.id,
+    isSelected: revision.kind !== 'stale' && entry.id === revision.revision.id,
+  }));
   return (
-    <div className="space-y-4">
-      <FilePath path={path.join('/')} query={query} file={file} basePath={basePath} />
-      <article aria-label="Document detail" className="overflow-clip rounded-lg border">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b bg-surface-inset px-4 py-3 text-xs text-muted-foreground">
-          <FileText size={16} aria-hidden />
-          {document.retiredAt && <span>Retired</span>}
-          {revision.kind !== 'stale' && (
-            <>
-              <span className="text-foreground">v{revision.revision.version}</span>
-              <span>{revision.revision.mediaType}</span>
-              <span>{revision.revision.role}</span>
-              <ViewerTimestamp value={revision.revision.createdAt} />
-            </>
-          )}
-          <details className="group ml-auto basis-auto open:basis-full">
-            <summary className="cursor-pointer list-none rounded text-sm text-link hover:underline">
-              <History size={14} aria-hidden className="mr-1 inline" />
-              Version history
-            </summary>
-            <div className="mt-3 break-all">
-              Document ID: <CodeText>{document.id}</CodeText>
-            </div>
-            <ul className="mt-2 divide-y">
-              {document.revisions.toReversed().map(entry => (
-                <li key={entry.id} className="flex flex-wrap items-center gap-2 py-2">
-                  <ViewerLink
-                    href={documentHref(query, document.id, entry.id, basePath)}
-                    ariaLabel={`Inspect document version ${entry.version}`}
-                  >
-                    v{entry.version}
-                  </ViewerLink>
-                  <CodeText>{entry.id}</CodeText>
-                  {entry.id === document.currentRevision.id && 'Current'}
-                  {revision.kind !== 'stale' && entry.id === revision.revision.id && ' Selected'}
-                  <span className="break-all">{entry.createdBy}</span>
-                  <ViewerTimestamp value={entry.createdAt} />
-                </li>
-              ))}
-            </ul>
-          </details>
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <FilePath path={path.join('/')} query={query} file={file} basePath={basePath} />
         </div>
+        <div className="text-muted-foreground flex shrink-0 items-center gap-3 text-xs">
+          {document.retiredAt ? <span>Retired</span> : null}
+          {revision.kind !== 'stale' ? (
+            <>
+              <ViewerTimestamp value={revision.revision.createdAt} />
+              <span>{revision.revision.mediaType}</span>
+            </>
+          ) : null}
+          <DocumentMenu revisions={revisionEntries} />
+        </div>
+      </div>
+      <article aria-label="Document detail" className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
         {revision.kind === 'stale' ? (
           <Notice>
             The selected document version is not available.{' '}
@@ -99,13 +110,17 @@ function FilePreview({
               Show current version
             </ViewerLink>
           </Notice>
-        ) : (
-          <div className="space-y-3 p-4">
-            <div className="break-all text-xs text-muted-foreground">
-              Revision <CodeText>{revision.revision.id}</CodeText>
-            </div>
-            <InertPre label="Document content" text={revision.revision.content} />
+        ) : revision.revision.mediaType === 'text/markdown' ? (
+          <div aria-label="Document content" className="min-h-0 flex-1 overflow-auto">
+            <ViewerMarkdown content={revision.revision.content} />
           </div>
+        ) : (
+          <pre
+            aria-label="Document content"
+            className="type-body min-h-0 flex-1 overflow-auto font-mono text-xs break-words whitespace-pre-wrap text-foreground"
+          >
+            {revision.revision.content}
+          </pre>
         )}
       </article>
     </div>
@@ -144,17 +159,13 @@ export function FileBrowser({
     'group flex min-h-11 items-center gap-3 px-4 py-2 text-sm transition-colors hover:bg-surface-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring';
   const scope = query.unit ? 'unit' : query.milestone ? 'milestone' : 'task';
   return (
-    <section aria-label={`${scope} files`} className="space-y-3">
+    <section aria-label={`${scope} files`} className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
       <FilePath path={path} query={query} basePath={basePath} />
       {selection.kind === 'stale' && (
         <Notice>The selected document is not available in this {scope}.</Notice>
       )}
-      <div className="overflow-clip rounded-lg border">
-        <div className="flex items-center justify-between gap-3 border-b bg-surface-inset px-4 py-2.5 text-xs font-medium text-muted-foreground">
-          <span>Name</span>
-          <span>Last updated</span>
-        </div>
-        <ul className="divide-y">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <ul className="min-h-0 flex-1 divide-y overflow-y-auto">
           {path && (
             <li>
               <Link

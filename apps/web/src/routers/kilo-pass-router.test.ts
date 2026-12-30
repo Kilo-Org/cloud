@@ -1055,6 +1055,82 @@ describe('kiloPassRouter', () => {
       );
     });
 
+    it('derives the projected streak from issuance history when a yearly plan switches to monthly', async () => {
+      freezeKiloPassClock('2026-11-05T12:00:00.000Z');
+      const stripeMock = getStripeMock();
+      const stripeSubscriptionId = `sub_get_state_yearly_to_monthly_${crypto.randomUUID()}`;
+      const periodStartSeconds = Math.floor(Date.parse('2025-11-10T00:00:00.000Z') / 1000);
+      const periodEndSeconds = Math.floor(Date.parse('2026-11-10T00:00:00.000Z') / 1000);
+      stripeMock.subscriptions.retrieve.mockResolvedValue({
+        id: stripeSubscriptionId,
+        status: 'active',
+        items: {
+          data: [
+            {
+              current_period_start: periodStartSeconds,
+              current_period_end: periodEndSeconds,
+            },
+          ],
+        },
+      });
+
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-get-state-yearly-to-monthly-bonus@example.com',
+      });
+      const startedAt = '2025-11-10T00:00:00.000Z';
+      const { id: subscriptionId } = await insertSubscription({
+        kiloUserId: user.id,
+        stripeSubscriptionId,
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Yearly,
+        status: 'active',
+        currentStreakMonths: 0,
+        nextYearlyIssueAt: '2026-11-10T00:00:00.000Z',
+        startedAt,
+      });
+      for (let index = 0; index < 12; index++) {
+        const month = new Date(Date.UTC(2025, 10 + index, 1));
+        const issueMonthMonth = String(month.getUTCMonth() + 1).padStart(2, '0');
+        const issueMonth = `${month.getUTCFullYear()}-${issueMonthMonth}-01`;
+        await insertBaseCreditsIssuance({
+          subscriptionId,
+          kiloUserId: user.id,
+          issueMonth,
+          stripeInvoiceId: `in_yearly_to_monthly_${index}_${crypto.randomUUID()}`,
+        });
+      }
+      await db.insert(kilo_pass_scheduled_changes).values({
+        id: crypto.randomUUID(),
+        kilo_user_id: user.id,
+        stripe_subscription_id: stripeSubscriptionId,
+        from_tier: KiloPassTier.Tier19,
+        from_cadence: KiloPassCadence.Yearly,
+        to_tier: KiloPassTier.Tier49,
+        to_cadence: KiloPassCadence.Monthly,
+        stripe_schedule_id: `sched_get_state_yearly_to_monthly_${crypto.randomUUID()}`,
+        effective_at: '2026-11-10T00:00:00.000Z',
+        status: KiloPassScheduledChangeStatus.Active,
+      });
+
+      const caller = await createCallerForUser(user.id);
+      const result = await caller.kiloPass.getState();
+
+      const nextTier = KiloPassTier.Tier49;
+      const expectedBonusPercent = computeMonthlyCadenceBonusPercent({
+        tier: nextTier,
+        streakMonths: 13,
+        isFirstTimeSubscriberEver: false,
+        subscriptionStartedAtIso: startedAt,
+      });
+      const expectedBonusUsd =
+        Math.round(Math.round(getMonthlyPriceUsd(nextTier) * 100) * expectedBonusPercent) / 100;
+      expect(expectedBonusPercent).toBe(0.4);
+      expect(result.subscription?.nextBonusCreditsUsd).toBe(expectedBonusUsd);
+      expect(result.subscription?.nextBonusCreditsUsd).not.toBe(
+        Math.round(Math.round(getMonthlyPriceUsd(nextTier) * 100) * 0.05) / 100
+      );
+    });
+
     it('answers an ended pass from stored state without reading the provider', async () => {
       const stripeMock = getStripeMock();
       const user = await insertTestUser({

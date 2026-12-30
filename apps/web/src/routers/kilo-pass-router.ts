@@ -142,6 +142,7 @@ import { dayjs } from '@kilocode/web-shared/lib/kilo-pass/dayjs';
 import { computeChurnkeyAuthHash } from '@/lib/churnkey/auth';
 import { closePauseEvent } from '@kilocode/web-shared/lib/kilo-pass/pause-events';
 import { abandonCollectibleInvoicesForStripeSubscription } from '@/lib/kilo-pass/abandon-collectible-invoices';
+import { computeMonthlyKiloPassStreak } from '@/lib/kilo-pass/subscription-accounting';
 import { getPurchasePresentationForUser } from '@/lib/kilo-pass/purchase-presentation';
 import {
   canCancelKiloPassSubscription,
@@ -445,14 +446,14 @@ function getNextBillingAtFromSubscriptionStart(subscription: {
     .toISOString();
 }
 
-function getNextKiloPassBonusCreditsUsd(params: {
+async function getNextKiloPassBonusCreditsUsd(params: {
   subscription: KiloPassSubscriptionState;
   scheduledChange: KiloPassSubscriptionStateResponse['scheduledChange'];
   refillAt: string | null;
   isFirstTimeSubscriberEver: boolean;
   welcomePromoPolicy: KiloPassWelcomePromoPolicy;
   welcomePromoEligibilityReason: KiloPassWelcomePromoEligibilityReason | null;
-}): number {
+}): Promise<number> {
   const shouldApplyScheduledChangeToNextRenew =
     params.scheduledChange !== null &&
     (params.subscription.cadence === KiloPassCadence.Monthly ||
@@ -469,11 +470,24 @@ function getNextKiloPassBonusCreditsUsd(params: {
       ? params.scheduledChange.toCadence
       : params.subscription.cadence;
 
+  const switchesToMonthly =
+    cadence === KiloPassCadence.Monthly &&
+    params.subscription.cadence !== KiloPassCadence.Monthly &&
+    params.refillAt !== null &&
+    dayjs(params.refillAt).utc().isValid();
+  const streakMonths = switchesToMonthly
+    ? await computeMonthlyKiloPassStreak(db, {
+        subscriptionId: params.subscription.subscriptionId,
+        issueMonth: computeIssueMonth(dayjs(params.refillAt).utc()),
+        assumeIssueMonthIssued: true,
+      })
+    : Math.max(1, params.subscription.currentStreakMonths + 1);
+
   return computeKiloPassBonusCreditsUsd({
     tier,
     cadence,
     startedAtIso: params.subscription.startedAt,
-    streakMonths: Math.max(1, params.subscription.currentStreakMonths + 1),
+    streakMonths,
     isFirstTimeSubscriberEver: params.isFirstTimeSubscriberEver,
     welcomePromoPolicy: params.welcomePromoPolicy,
     welcomePromoEligibilityReason: params.welcomePromoEligibilityReason,
@@ -1186,7 +1200,7 @@ async function buildActiveKiloPassSubscriptionState(params: {
   return {
     ...params.subscription,
     endedAt: params.subscription.endedAt ?? null,
-    nextBonusCreditsUsd: getNextKiloPassBonusCreditsUsd({
+    nextBonusCreditsUsd: await getNextKiloPassBonusCreditsUsd({
       subscription: params.subscription,
       scheduledChange,
       refillAt,

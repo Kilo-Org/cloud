@@ -1,7 +1,7 @@
 import { kilo_pass_issuances, kilocode_users } from '@kilocode/db/schema';
 import { and, desc, eq, lte, sql } from 'drizzle-orm';
 
-import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import type { DrizzleConnection, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import { getPausedMonthSet } from '@kilocode/web-shared/lib/kilo-pass/pause-events';
 import { getPreviousIssueMonth } from '@kilocode/web-shared/lib/kilo-pass/issue-month';
@@ -60,15 +60,16 @@ export async function resolveKiloPassStreakMonths(
 }
 
 export async function computeMonthlyKiloPassStreak(
-  tx: DrizzleTransaction,
+  dbOrTx: DrizzleConnection,
   params: {
     subscriptionId: string;
     issueMonth: string;
     maxMonthsBack?: number;
+    assumeIssueMonthIssued?: boolean;
   }
 ): Promise<number> {
   const maxMonthsBack = params.maxMonthsBack ?? 36;
-  const monthlyIssuanceMonths = await tx
+  const monthlyIssuanceMonths = await dbOrTx
     .select({ issueMonth: kilo_pass_issuances.issue_month })
     .from(kilo_pass_issuances)
     .where(
@@ -81,7 +82,10 @@ export async function computeMonthlyKiloPassStreak(
     .limit(maxMonthsBack);
 
   const issueMonthSet = new Set(monthlyIssuanceMonths.map(row => row.issueMonth));
-  const pausedMonthSet = await getPausedMonthSet(tx, {
+  if (params.assumeIssueMonthIssued) {
+    issueMonthSet.add(params.issueMonth);
+  }
+  const pausedMonthSet = await getPausedMonthSet(dbOrTx, {
     kiloPassSubscriptionId: params.subscriptionId,
     fromIssueMonth: params.issueMonth,
     maxMonthsBack,

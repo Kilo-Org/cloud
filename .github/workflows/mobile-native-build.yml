@@ -581,7 +581,8 @@ jobs:
   android:
     needs: [gate, prepare-harness-sdk, prepare-trpc]
     if: needs.gate.outputs.need_android == 'true'
-    runs-on: ubuntu-latest
+    # Temporary allowlisted Blacksmith runner until switched to KWF.
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     # The Gradle build cross-compiles the SSH module's Rust core for four ABIs
     # before the variant's preBuild, which is several minutes of extra compile.
     timeout-minutes: 90

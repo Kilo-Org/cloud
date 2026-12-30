@@ -10,9 +10,9 @@ import { waitedSinceFor } from '@/lib/launcher-surfaces';
 import { useOrganization } from '@/lib/organization-context';
 import { type SessionAttentionHydration } from '@/lib/session-attention';
 
-export type WaitingSession = { id: string; waitedSince: number };
+type WaitingSession = { id: string; waitedSince: number };
 
-export type LiveSessionAttentionValue = {
+type LiveSessionAttentionValue = {
   organizationId: string | null;
   orgLoaded: boolean;
   activeSessions: ActiveSession[];

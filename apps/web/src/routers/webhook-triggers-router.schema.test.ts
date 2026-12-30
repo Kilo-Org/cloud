@@ -3226,7 +3226,9 @@ describe('webhook trigger list editability', () => {
   it('marks personal rows writable without any worker request', async () => {
     const rows = await createCaller({ user }).list({ withEditability: true });
 
-    expect(rows).toEqual([expect.objectContaining({ canEdit: true, canEditReason: null })]);
+    expect(rows).toEqual([
+      expect.objectContaining({ canEdit: true, canEditReason: null, canRun: true }),
+    ]);
     expect(mockGetOrgWorkerTriggerExecutionUserIds).not.toHaveBeenCalled();
     expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
   });
@@ -3246,7 +3248,9 @@ describe('webhook trigger list editability', () => {
 
     const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
 
-    expect(rows).toEqual([expect.objectContaining({ canEdit: true, canEditReason: null })]);
+    expect(rows).toEqual([
+      expect.objectContaining({ canEdit: true, canEditReason: null, canRun: true }),
+    ]);
     expect(mockGetOrgWorkerTriggerExecutionUserIds).not.toHaveBeenCalled();
     expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
   });
@@ -3273,8 +3277,8 @@ describe('webhook trigger list editability', () => {
     ]);
     expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
     expect(rows).toHaveLength(2);
-    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
-    expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
+    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null, canRun: true });
+    expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run', canRun: false });
   });
 
   it('falls back to per-trigger worker reads for workers without the batch endpoint', async () => {
@@ -3294,21 +3298,25 @@ describe('webhook trigger list editability', () => {
 
     expect(mockGetOrgWorkerTriggerExecutionUserIds).toHaveBeenCalledTimes(1);
     expect(mockGetWorkerTrigger).toHaveBeenCalledTimes(2);
-    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
-    expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
+    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null, canRun: true });
+    expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run', canRun: false });
   });
 
   it('marks a personal row writable without reading the worker', async () => {
     const rows = await createCaller({ user }).list({});
 
-    expect(rows).toEqual([expect.objectContaining({ canEdit: true, canEditReason: null })]);
+    expect(rows).toEqual([
+      expect.objectContaining({ canEdit: true, canEditReason: null, canRun: true }),
+    ]);
     expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
   });
 
   it('reports unknown editability when the caller does not ask for it', async () => {
     const rows = await createCaller({ user }).list({ organizationId });
 
-    expect(rows).toEqual([expect.objectContaining({ canEdit: null, canEditReason: null })]);
+    expect(rows).toEqual([
+      expect.objectContaining({ canEdit: null, canEditReason: null, canRun: null }),
+    ]);
     expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
   });
 
@@ -3321,7 +3329,7 @@ describe('webhook trigger list editability', () => {
     const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
 
     expect(rows).toEqual([
-      expect.objectContaining({ canEdit: false, canEditReason: 'creator_run' }),
+      expect.objectContaining({ canEdit: false, canEditReason: 'creator_run', canRun: false }),
     ]);
   });
 
@@ -3333,7 +3341,11 @@ describe('webhook trigger list editability', () => {
     for (const role of ['owner', 'admin'] as const) {
       mockEnsureOrganizationAccess.mockResolvedValueOnce(role);
       const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
-      expect(rows[0]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
+      expect(rows[0]).toMatchObject({
+        canEdit: false,
+        canEditReason: 'creator_run',
+        canRun: false,
+      });
     }
   });
 
@@ -3344,7 +3356,7 @@ describe('webhook trigger list editability', () => {
       executionUserIds: new Map([['trigger-id', user.id]]),
     });
     const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
-    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
+    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null, canRun: true });
   });
 
   it('refuses every row for a role outside the write roles', async () => {
@@ -3354,7 +3366,7 @@ describe('webhook trigger list editability', () => {
 
     const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
 
-    expect(rows[0]).toMatchObject({ canEdit: false, canEditReason: 'role' });
+    expect(rows[0]).toMatchObject({ canEdit: false, canEditReason: 'role', canRun: false });
     expect(mockEnsureOrganizationAccess.mock.calls.map(call => call[2])).toEqual([
       ['owner', 'admin', 'member'],
       undefined,
@@ -3368,7 +3380,7 @@ describe('webhook trigger list editability', () => {
 
     const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
 
-    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
+    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null, canRun: true });
     expect(mockEnsureOrganizationAccess.mock.calls.map(call => call[2])).toEqual([
       ['owner', 'admin', 'member'],
     ]);
@@ -3380,7 +3392,7 @@ describe('webhook trigger list editability', () => {
 
     const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
 
-    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
+    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null, canRun: true });
     expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
   });
 
@@ -3400,8 +3412,8 @@ describe('webhook trigger list editability', () => {
     const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
 
     expect(rows).toHaveLength(2);
-    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
-    expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
+    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null, canRun: true });
+    expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run', canRun: false });
   });
 
   it("keeps the rest of the list when a fallback row's worker read rejects", async () => {
@@ -3419,8 +3431,8 @@ describe('webhook trigger list editability', () => {
     const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
 
     expect(rows).toHaveLength(2);
-    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
-    expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
+    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null, canRun: true });
+    expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run', canRun: false });
   });
 });
 

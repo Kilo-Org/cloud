@@ -93,7 +93,10 @@ export function WebhookTriggersListContent({ organizationId }: WebhookTriggersLi
     [invokeTargetId, triggers]
   );
   const canInvokeTarget =
-    !isDeleting && invokeTarget?.activationMode === 'scheduled' && invokeTarget.isActive === true;
+    !isDeleting &&
+    invokeTarget?.activationMode === 'scheduled' &&
+    invokeTarget.isActive === true &&
+    invokeTarget.canRun === true;
 
   const handleConfirmInvoke = useCallback(async () => {
     if (!invokeTarget || !canInvokeTarget || isInvoking) return false;
@@ -146,6 +149,8 @@ export function WebhookTriggersListContent({ organizationId }: WebhookTriggersLi
           triggers={filteredTriggers.map(t => ({
             ...t,
             activationMode: t.activationMode === 'scheduled' ? 'scheduled' : 'webhook',
+            cronExpression: t.cronExpression ?? null,
+            cronTimezone: t.cronTimezone ?? null,
           }))}
           onCopyUrl={handleCopyUrl}
           onDelete={handleDeleteClick}

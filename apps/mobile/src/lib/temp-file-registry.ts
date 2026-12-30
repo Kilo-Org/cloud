@@ -13,39 +13,101 @@ const tempFileEntrySchema = z.object({
 
 const registrySchema = z.array(tempFileEntrySchema);
 
-type TempFileEntry = z.infer<typeof tempFileEntrySchema>;
+/** In-memory registry (uri -> createdAt), lazily loaded from disk on first use. */
+let entries: Map<string, number> | null = null;
 
-/** In-memory registry, lazily loaded from disk on first use. */
-let entries: TempFileEntry[] | null = null;
+/** True when an in-memory mutation has not been flushed to disk yet. */
+let dirty = false;
+/** True when a microtask flush has been scheduled but not started. */
+let scheduled = false;
+/** True while an async write is in flight. */
+let writing = false;
+/** Incremented by test resets so stale microtasks/writes are ignored. */
+let generation = 0;
 
 function registryFile(): File {
   return new File(Paths.cache, REGISTRY_FILENAME);
 }
 
-function loadEntries(): TempFileEntry[] {
+function loadEntries(): Map<string, number> {
   if (entries !== null) {
     return entries;
   }
+  const loaded = new Map<string, number>();
   try {
     const file = registryFile();
     if (file.exists) {
       const parsed = registrySchema.safeParse(JSON.parse(file.textSync()));
-      entries = parsed.success ? parsed.data : [];
-      return entries;
+      if (parsed.success) {
+        for (const entry of parsed.data) {
+          loaded.set(entry.uri, entry.createdAt);
+        }
+      }
     }
   } catch {
     // A missing, corrupt, or unreadable registry starts empty. Never throws.
   }
-  entries = [];
-  return entries;
+  entries = loaded;
+  return loaded;
 }
 
-function persistEntries(): void {
-  try {
-    registryFile().writeSync(JSON.stringify(entries ?? []));
-  } catch {
-    // Best-effort: the in-memory list stays authoritative for this session.
+function serializeEntries(current: Map<string, number>): string {
+  const list: { uri: string; createdAt: number }[] = [];
+  for (const [uri, createdAt] of current) {
+    list.push({ uri, createdAt });
   }
+  return JSON.stringify(list);
+}
+
+function completeFlush(flushGeneration: number): void {
+  if (flushGeneration !== generation) {
+    return;
+  }
+  writing = false;
+  if (dirty) {
+    schedulePersist();
+  }
+}
+
+function flush(): void {
+  if (writing || !dirty) {
+    return;
+  }
+  const flushGeneration = generation;
+  dirty = false;
+  writing = true;
+  let payload = '';
+  try {
+    payload = serializeEntries(entries ?? new Map<string, number>());
+  } catch {
+    writing = false;
+    return;
+  }
+  void (async () => {
+    try {
+      await registryFile().write(payload);
+    } catch {
+      // Best-effort: failures leave the in-memory map authoritative.
+    } finally {
+      completeFlush(flushGeneration);
+    }
+  })();
+}
+
+function schedulePersist(): void {
+  dirty = true;
+  if (scheduled || writing) {
+    return;
+  }
+  scheduled = true;
+  const scheduledGeneration = generation;
+  queueMicrotask(() => {
+    if (scheduledGeneration !== generation) {
+      return;
+    }
+    scheduled = false;
+    flush();
+  });
 }
 
 type TempFileDeleteObserver = (uri: string) => void;
@@ -90,7 +152,7 @@ function deleteRegisteredFile(uri: string): void {
  * cache filename, so re-sharing the same file rewrites that URI and the TTL
  * must run from the newest write. Keeping the first timestamp would let the
  * next reap delete a copy the receiving app is still reading. Empty batches
- * are a no-op; all non-empty batches persist at most once.
+ * are a no-op; non-empty mutations persist once per coalesced burst.
  */
 export function registerTempFiles(uris: readonly string[]): void {
   if (uris.length === 0) {
@@ -98,29 +160,10 @@ export function registerTempFiles(uris: readonly string[]): void {
   }
   const current = loadEntries();
   const now = Date.now();
-  if (uris.length === 1) {
-    const uri = uris[0] as string;
-    const existing = current.find(entry => entry.uri === uri);
-    if (existing) {
-      existing.createdAt = now;
-    } else {
-      current.push({ uri, createdAt: now });
-    }
-    persistEntries();
-    return;
-  }
-  const byUri = new Map(current.map(entry => [entry.uri, entry]));
   for (const uri of uris) {
-    const existing = byUri.get(uri);
-    if (existing) {
-      existing.createdAt = now;
-    } else {
-      const entry = { uri, createdAt: now };
-      current.push(entry);
-      byUri.set(uri, entry);
-    }
+    current.set(uri, now);
   }
-  persistEntries();
+  schedulePersist();
 }
 
 /** Register a single app-owned temp file for later reaping. */
@@ -141,33 +184,13 @@ export function replaceTempFile(previousUri: string, nextUri: string): void {
   const current = loadEntries();
   const now = Date.now();
   if (previousUri === nextUri) {
-    const existing = current.find(entry => entry.uri === nextUri);
-    if (existing) {
-      existing.createdAt = now;
-    } else {
-      current.push({ uri: nextUri, createdAt: now });
-    }
-    persistEntries();
+    current.set(nextUri, now);
+    schedulePersist();
     return;
   }
-  const previousIndex = current.findIndex(entry => entry.uri === previousUri);
-  const nextIndex = current.findIndex(entry => entry.uri === nextUri);
-  const previous = current[previousIndex];
-  const next = current[nextIndex];
-  if (previous) {
-    if (next) {
-      next.createdAt = now;
-      current.splice(previousIndex, 1);
-    } else {
-      previous.uri = nextUri;
-      previous.createdAt = now;
-    }
-  } else if (next) {
-    next.createdAt = now;
-  } else {
-    current.push({ uri: nextUri, createdAt: now });
-  }
-  persistEntries();
+  current.delete(previousUri);
+  current.set(nextUri, now);
+  schedulePersist();
   notifyTempFileDeleted(previousUri);
 }
 
@@ -179,25 +202,28 @@ export function replaceTempFile(previousUri: string, nextUri: string): void {
 export function reapTempFiles({ all = false }: { all?: boolean } = {}): void {
   const current = loadEntries();
   const now = Date.now();
-  const remaining: TempFileEntry[] = [];
-  for (const entry of current) {
-    const expired = all || now - entry.createdAt > TEMP_FILE_TTL_MS;
+  let removed = false;
+  for (const [uri, createdAt] of current) {
+    const expired = all || now - createdAt > TEMP_FILE_TTL_MS;
     if (expired) {
-      deleteRegisteredFile(entry.uri);
-    } else {
-      remaining.push(entry);
+      current.delete(uri);
+      removed = true;
+      deleteRegisteredFile(uri);
     }
   }
-  if (remaining.length === current.length) {
+  if (!removed) {
     // Nothing expired. Skipping the write keeps every cold start and every
     // foreground from rewriting the registry with identical content.
     return;
   }
-  entries = remaining;
-  persistEntries();
+  schedulePersist();
 }
 
 /** Test-only: wipe the in-memory registry between cases. */
 export function __resetTempFileRegistryForTests(): void {
+  generation += 1;
   entries = null;
+  dirty = false;
+  scheduled = false;
+  writing = false;
 }

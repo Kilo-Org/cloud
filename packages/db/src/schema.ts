@@ -4638,6 +4638,12 @@ export const organizations = pgTable(
         sql`${table.settings}->>'oss_sponsorship_tier' IS NOT NULL AND ${table.deleted_at} IS NULL`
       )
       .concurrently(),
+    index('IDX_organizations_active_oss_sponsorship_created_at_id')
+      .on(table.created_at.desc().nullsFirst(), table.id.desc().nullsFirst())
+      .where(
+        sql`${table.settings}->>'oss_sponsorship_tier' IS NOT NULL AND ${table.deleted_at} IS NULL`
+      )
+      .concurrently(),
     index('IDX_organizations_live_enterprise_id')
       .on(table.id)
       .where(sql`${table.plan} = 'enterprise' AND ${table.deleted_at} IS NULL`)

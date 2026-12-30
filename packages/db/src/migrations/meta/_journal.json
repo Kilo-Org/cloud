@@ -4502,6 +4502,13 @@
       "when": 1798600053406,
       "tag": "0642_cli_sessions_v2_user_org_updated_index",
       "breakpoints": true
+    },
+    {
+      "idx": 643,
+      "version": "7",
+      "when": 1798601053406,
+      "tag": "0643_organizations_active_oss_sponsorship_created_at_id_index",
+      "breakpoints": true
     }
   ]
 }

@@ -116,6 +116,69 @@ describe('applyVoiceRecognitionResult', () => {
     expect(state.interim).toBe('');
     expect(state.transcript).toBe('');
   });
+
+  it('reuses the cached joined finals for interim updates without re-joining', () => {
+    let state = createVoiceTranscriptState();
+    state = applyVoiceRecognitionResult(state, { isFinal: true, transcript: 'hello' });
+    state = applyVoiceRecognitionResult(state, { isFinal: true, transcript: 'there' });
+
+    const finalSegments = state.finalSegments;
+    const originalJoin = finalSegments.join.bind(finalSegments);
+    let joinCount = 0;
+    finalSegments.join = (...args: Parameters<string[]['join']>) => {
+      joinCount += 1;
+      return originalJoin(...args);
+    };
+
+    const next = applyVoiceRecognitionResult(state, { isFinal: false, transcript: 'friend' });
+
+    expect(next.finalSegments).toBe(finalSegments);
+    expect(next.interim).toBe('friend');
+    expect(next.transcript).toBe('hello there friend');
+    expect(joinCount).toBe(0);
+
+    const appended = applyVoiceRecognitionResult(next, { isFinal: true, transcript: 'again' });
+    expect(appended.finalSegments).toEqual(['hello', 'there', 'again']);
+    expect(appended.interim).toBe('');
+    expect(appended.transcript).toBe('hello there again');
+  });
+
+  it('returns the existing state for an unchanged interim and clean whitespace-only final', () => {
+    let state = applyVoiceRecognitionResult(createVoiceTranscriptState(), {
+      isFinal: true,
+      transcript: 'hello',
+    });
+    state = applyVoiceRecognitionResult(state, { isFinal: false, transcript: 'draft' });
+
+    const finalSegments = state.finalSegments;
+    const originalJoin = finalSegments.join.bind(finalSegments);
+    let joinCount = 0;
+    finalSegments.join = (...args: Parameters<string[]['join']>) => {
+      joinCount += 1;
+      return originalJoin(...args);
+    };
+
+    const unchanged = applyVoiceRecognitionResult(state, {
+      isFinal: false,
+      transcript: '  draft  ',
+    });
+    expect(unchanged).toBe(state);
+    expect(joinCount).toBe(0);
+
+    const cleared = applyVoiceRecognitionResult(state, { isFinal: true, transcript: '   ' });
+    expect(cleared).not.toBe(state);
+    expect(cleared.finalSegments).toBe(finalSegments);
+    expect(cleared.interim).toBe('');
+    expect(cleared.transcript).toBe('hello');
+    expect(joinCount).toBe(0);
+
+    const alreadyClean = applyVoiceRecognitionResult(cleared, {
+      isFinal: true,
+      transcript: '   ',
+    });
+    expect(alreadyClean).toBe(cleared);
+    expect(joinCount).toBe(0);
+  });
 });
 
 describe('isVoiceTranscriptWhitespace', () => {

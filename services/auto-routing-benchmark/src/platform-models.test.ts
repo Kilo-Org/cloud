@@ -547,7 +547,7 @@ describe('platform catalog expansion', () => {
     const server = createServer((_request, response) => {
       response.writeHead(200, { 'content-type': 'application/json' });
       response.write('{"data":[');
-      finishBody = setTimeout(() => response.end('{"id":"m"}]}'), 12_000);
+      finishBody = setTimeout(() => response.end('{"id":"m"}]}'), 1_000);
     });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();

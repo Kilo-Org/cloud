@@ -228,9 +228,16 @@ export async function createUtsFixture(
     },
     setHeadAgeSeconds(age) {
       headAgeSeconds = age;
+      headClockOffsetSeconds = 0;
     },
     advanceHeadClockSeconds(seconds = 1) {
-      headClockOffsetSeconds += seconds;
+      if (headAgeSeconds >= seconds) {
+        headAgeSeconds -= seconds;
+        return;
+      }
+      const remaining = seconds - headAgeSeconds;
+      headAgeSeconds = 0;
+      headClockOffsetSeconds += remaining;
     },
     async setRevokedSessions(sids) {
       revokedSessions = sids;

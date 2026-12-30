@@ -1272,6 +1272,54 @@ describe('ManualReviewScreen URL validation', () => {
 
     unmount();
   });
+
+  it.each([
+    'http://github.com/drain-e2e-labs/notes/pull/42',
+    'https://github.com/drain-e2e-labs/notes/pull/0',
+  ] as const)('rejects a GitHub URL the server would refuse: %s', async invalidUrl => {
+    platformState.OS = 'android';
+    const { renderer, unmount } = await renderScreen();
+
+    act(() => {
+      (propOf(findUrlField(renderer.root), 'onChangeText') as (next: string) => void)(invalidUrl);
+    });
+    const action = only(findAllOfType(renderer.root, 'Button'), 'primary action');
+    act(() => {
+      (propOf(action, 'onPress') as () => void)();
+    });
+
+    const [statusText] = findVisibleStatusTexts(renderer.root);
+    expect(statusText?.props.children).toBe(i18n.t('codeReviewer.manualReview.invalidUrl'));
+    expect(status.mutate).not.toHaveBeenCalled();
+
+    unmount();
+  });
+
+  it.each([
+    'http://gitlab.com/group/project/-/merge_requests/42',
+    'https://gitlab.com/group/project/-/merge_requests/0',
+  ] as const)('rejects a GitLab URL the server would refuse: %s', async invalidUrl => {
+    platformState.OS = 'android';
+    status.connected = false;
+    status.gitlabConnected = true;
+    const { renderer, unmount } = await renderScreen();
+
+    act(() => {
+      (propOf(findUrlField(renderer.root), 'onChangeText') as (next: string) => void)(invalidUrl);
+    });
+    const action = only(findAllOfType(renderer.root, 'Button'), 'primary action');
+    act(() => {
+      (propOf(action, 'onPress') as () => void)();
+    });
+
+    const [statusText] = findVisibleStatusTexts(renderer.root);
+    expect(statusText?.props.children).toBe(
+      i18n.t('codeReviewer.manualReview.invalidMergeRequestUrl')
+    );
+    expect(status.mutate).not.toHaveBeenCalled();
+
+    unmount();
+  });
 });
 
 describe('ManualReviewScreen instructions field', () => {

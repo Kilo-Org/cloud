@@ -98,6 +98,13 @@ export const watchPrCiInboxRedisKey = (input: {
 /** Held while a run of the cron `name` is in progress; see `withCronRunLock`. */
 export const cronRunLockRedisKey = (name: string) => redisKey(`cron-run-lock:v1:${name}`);
 
+/**
+ * UTC day (`YYYY-MM-DD`) on which the anonymous safety identifier backfill completed a full
+ * historical scan. Expiring; see the backfill cron route.
+ */
+export const anonymousSafetyIdentifierFullScanDayRedisKey = (day: string) =>
+  redisKey(`anonymous-safety-identifier:full-scan-day:v1:${day}`);
+
 /** Bounded snapshot of upstream HTTP validators for stored metadata; see refresh-metadata-cache. */
 export const METADATA_CACHE_VALIDATORS_REDIS_KEY = redisKey('metadata-cache:validators:v1');
 

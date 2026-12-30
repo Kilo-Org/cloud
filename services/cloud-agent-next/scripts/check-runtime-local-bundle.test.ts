@@ -1,16 +1,23 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FRESH_ALLOCATION_VERSION } from '../src/shared/control-plane-runtime-contract.js';
 import type { ArtifactObjectStore } from '../src/sandbox-control/runtime-artifact-keys.js';
+import type * as RuntimePublishStore from './runtime-publish-store.js';
 import { fixtureRuntime } from '../test/runtime-installer/fixtures.js';
 import { publishRuntimeRelease } from './publish-runtime.js';
 import { verifyRuntimeLocalBundle } from './check-runtime-local-bundle.js';
+import { localR2ArtifactStore } from './runtime-publish-store.js';
 import {
   RUNTIME_LOCAL_BUNDLE_DECLARED_DEVIATION,
   exportRuntimeLocalBundle,
 } from './runtime-local-bundle.js';
+
+vi.mock('./runtime-publish-store.js', async importOriginal => {
+  const actual = await importOriginal<typeof RuntimePublishStore>();
+  return { ...actual, localR2ArtifactStore: vi.fn(actual.localR2ArtifactStore) };
+});
 
 const temporary: string[] = [];
 afterEach(async () => {
@@ -68,7 +75,11 @@ describe('local runtime bundle production-path check', () => {
     { timeout: 60_000 },
     async () => {
       const bundle = await verifiedBundle();
+      const unrelatedRoot = path.join(path.dirname(bundle.bundleDir), 'unrelated-root');
+      await fs.mkdir(unrelatedRoot);
+      await fs.writeFile(path.join(unrelatedRoot, 'sentinel'), 'keep');
       const evidence = await verifyRuntimeLocalBundle({ bundleDir: bundle.bundleDir });
+      await expect(fs.readFile(path.join(unrelatedRoot, 'sentinel'), 'utf8')).resolves.toBe('keep');
       expect(evidence.declaredDeviation).toEqual(RUNTIME_LOCAL_BUNDLE_DECLARED_DEVIATION);
       expect(evidence.bundle).toEqual({
         sandboxRevision: 'sandbox-rev-check',
@@ -113,12 +124,17 @@ describe('local runtime bundle production-path check', () => {
           existingDescriptorAndObjectKeys: true,
           storedByteReverification: true,
         },
+        payloadIntegrity: {
+          verified: true,
+          functions: ['verifyStoredRuntime'],
+          sizes: true,
+          digests: true,
+        },
         loader: {
           verified: true,
           functions: ['loadRuntimeRelease', 'loadFreshAllocationRelease'],
           descriptorIdentity: true,
-          payloadSizes: true,
-          payloadDigests: true,
+          artifactSizes: true,
         },
         downloadedStartup: {
           verified: true,
@@ -142,7 +158,7 @@ describe('local runtime bundle production-path check', () => {
           declaredDeviationRecorded: true,
         },
       });
-      expect(evidence.cleanup).toEqual({ ownedRootsRemoved: 2, unownedSiblingPreserved: true });
+      expect(evidence.cleanup).toEqual({ ownedRootsRemoved: 2, temporaryWorkspaceRemoved: true });
     }
   );
 
@@ -151,8 +167,23 @@ describe('local runtime bundle production-path check', () => {
     const manifestPath = path.join(bundle.bundleDir, 'manifest.json');
     const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as Record<string, unknown>;
     await fs.writeFile(manifestPath, JSON.stringify({ ...manifest, lane: 'cloud' }));
+    vi.mocked(localR2ArtifactStore).mockClear();
     await expect(verifyRuntimeLocalBundle({ bundleDir: bundle.bundleDir })).rejects.toThrow(
       /Unsupported runtime local bundle lane: cloud/
     );
+    expect(localR2ArtifactStore).not.toHaveBeenCalled();
+  });
+
+  it('rejects a non-regular manifest before creating local roots', async () => {
+    const bundle = await verifiedBundle();
+    const manifestPath = path.join(bundle.bundleDir, 'manifest.json');
+    const regularPath = path.join(bundle.bundleDir, 'manifest-regular.json');
+    await fs.rename(manifestPath, regularPath);
+    await fs.symlink(regularPath, manifestPath);
+    vi.mocked(localR2ArtifactStore).mockClear();
+    await expect(verifyRuntimeLocalBundle({ bundleDir: bundle.bundleDir })).rejects.toThrow(
+      /manifest\.json is not a regular file/
+    );
+    expect(localR2ArtifactStore).not.toHaveBeenCalled();
   });
 });

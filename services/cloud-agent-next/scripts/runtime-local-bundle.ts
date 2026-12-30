@@ -450,21 +450,25 @@ export type ImportedRuntimeLocalBundle = {
   declaredDeviation: RuntimeLocalBundleDeviation;
 };
 
+export async function readRuntimeLocalBundleManifest(
+  bundleDir: string,
+  lane?: unknown
+): Promise<RuntimeLocalBundleManifest> {
+  const manifestBytes = await readBundleFile(
+    path.join(path.resolve(bundleDir), 'manifest.json'),
+    'manifest.json',
+    { maxBytes: RUNTIME_LOCAL_BUNDLE_METADATA_MAX_BYTES }
+  );
+  return parseRuntimeLocalBundleManifest(new TextDecoder().decode(manifestBytes), lane);
+}
+
 export async function importRuntimeLocalBundle(input: {
   store: ArtifactObjectStore;
   bundleDir: string;
   lane?: unknown;
 }): Promise<ImportedRuntimeLocalBundle> {
   const bundleDir = path.resolve(input.bundleDir);
-  const manifestBytes = await readBundleFile(
-    path.join(bundleDir, 'manifest.json'),
-    'manifest.json',
-    { maxBytes: RUNTIME_LOCAL_BUNDLE_METADATA_MAX_BYTES }
-  );
-  const manifest = parseRuntimeLocalBundleManifest(
-    new TextDecoder().decode(manifestBytes),
-    input.lane
-  );
+  const manifest = await readRuntimeLocalBundleManifest(bundleDir, input.lane);
 
   const verifiedObjects = new Map<string, Uint8Array>();
   const verifiedDescriptors = new Map<string, Uint8Array>();

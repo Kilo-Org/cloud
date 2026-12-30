@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
+import { shellQuote } from '../src/kilo/utils.js';
 import { FRESH_ALLOCATION_VERSION } from '../src/shared/control-plane-runtime-contract.js';
 import {
   RUNTIME_ARTIFACT_HTTP_PREFIX,
@@ -31,10 +32,11 @@ import {
   RUNTIME_LOCAL_BUNDLE_DECLARED_DEVIATION,
   RUNTIME_LOCAL_BUNDLE_STATE_METADATA_FORMAT,
   importRuntimeLocalBundle,
-  parseRuntimeLocalBundleManifest,
+  readRuntimeLocalBundleManifest,
   readRuntimeLocalBundleStateMetadata,
   readRuntimeLocalStateVars,
   runtimeStateRootMetadataPath,
+  runtimeStateRootVarsPath,
   writeRuntimeLocalBundleState,
   type RuntimeLocalBundleManifest,
   type RuntimeLocalBundleRelease,
@@ -81,21 +83,41 @@ function verifyBootstrap(input: {
     'Downloaded startup bootstrap command shape changed'
   );
   check(bootstrap.deadlineAt === input.deadlineAt, 'Downloaded startup deadline changed');
-  const command = bootstrap.argv.join('\n');
+  const lines = bootstrap.argv[2].split('\n');
   check(
-    command.includes(RUNTIME_ARTIFACT_HTTP_PREFIX),
-    'Bootstrap lacks the production artifact path'
+    lines.some(line => line.startsWith('bootstrap_config=')),
+    'Bootstrap lacks its bootstrap_config assignment'
+  );
+  const shellScript = lines.filter(line => !line.startsWith('bootstrap_config=')).join('\n');
+  const preflightLine = shellScript.split('\n').find(line => line.startsWith('preflight_out=$('));
+  const installLine = shellScript.split('\n').find(line => line.startsWith('install_out=$('));
+  const probeLine = shellScript.split('\n').find(line => line.includes('"$cli_path"'));
+  check(
+    preflightLine !== undefined &&
+      preflightLine.includes('KILO_RUNTIME_BOOTSTRAP="$bootstrap_config"') &&
+      shellScript.includes('preflight) || preflight_rc=$?'),
+    'Bootstrap preflight does not invoke the production installer with the config'
   );
   check(
-    command.includes(input.descriptor.cliVersion),
-    'Bootstrap lacks the descriptor CLI version'
+    installLine !== undefined &&
+      installLine.includes('KILO_RUNTIME_BOOTSTRAP="$bootstrap_config"') &&
+      shellScript.includes('install) || install_rc=$?'),
+    'Bootstrap install does not invoke the production installer with the config'
   );
-  for (const artifact of input.descriptor.artifacts) {
-    check(
-      command.includes(artifact.sha256),
-      `Bootstrap lacks ${artifact.role} digest verification`
-    );
-  }
+  check(
+    shellScript.includes(
+      'if (length !== artifact.transferBytes || hash(bytes) !== artifact.sha256)'
+    ) && shellScript.includes('process.stdout.write(safePath(cli, C.descriptor.cliExecutable));'),
+    'Production installer no longer verifies artifact transfer size/digest or returns the CLI path'
+  );
+  check(
+    probeLine !== undefined &&
+      probeLine.includes(shellQuote(input.descriptor.cliVersion)) &&
+      probeLine.includes(shellQuote(String(input.deadlineAt))) &&
+      shellScript.includes('spawnSync(cli,') &&
+      shellScript.includes('if (result.status !== 0 || result.stdout.trim() !== version)'),
+    'Production startup probe is missing its CLI version, deadline, or exact output check'
+  );
 }
 
 function releaseEvidence(input: {
@@ -263,11 +285,18 @@ async function verifyRoot(input: {
       packageRoot: input.packageRoot,
       stateRoot: input.stateRoot,
     });
+    const rawVars: unknown = JSON.parse(
+      await fs.readFile(runtimeStateRootVarsPath(input.stateRoot), 'utf8')
+    );
     check(
-      isDeepStrictEqual(vars, imported.vars) &&
-        vars.RUNTIME_STARTUP_MODE === 'downloaded' &&
-        vars.NATIVE_RUNTIME_IMAGE === 'runtime-free',
-      'Local state vars do not select the downloaded runtime-free runtime'
+      typeof rawVars === 'object' &&
+        rawVars !== null &&
+        !Array.isArray(rawVars) &&
+        isDeepStrictEqual(rawVars, imported.vars) &&
+        (rawVars as Record<string, unknown>).RUNTIME_STARTUP_MODE === 'downloaded' &&
+        (rawVars as Record<string, unknown>).NATIVE_RUNTIME_IMAGE === 'runtime-free' &&
+        isDeepStrictEqual(vars, imported.vars),
+      'Local state vars file does not select the downloaded runtime-free runtime'
     );
 
     const releases = [];
@@ -316,8 +345,7 @@ export async function verifyRuntimeLocalBundle(input: {
 }) {
   const packageRoot = path.resolve(input.packageRoot ?? serviceRoot);
   const bundleDir = path.resolve(input.bundleDir);
-  const manifestText = await fs.readFile(path.join(bundleDir, 'manifest.json'), 'utf8');
-  const manifest = parseRuntimeLocalBundleManifest(manifestText);
+  const manifest = await readRuntimeLocalBundleManifest(bundleDir);
   const verificationNow = input.now ?? Date.now();
   const productionManifestPath = path.join(packageRoot, 'runtime-targets.json');
   const productionManifestBefore = await fs.readFile(productionManifestPath);
@@ -326,10 +354,12 @@ export async function verifyRuntimeLocalBundle(input: {
   const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-local-bundle-check-'));
   const rootA = path.join(parent, 'root-a');
   const rootB = path.join(parent, 'root-b');
-  const unownedSibling = path.join(parent, 'unowned-sibling');
+  let verified: {
+    declaredDeviation: RuntimeLocalBundleStateMetadata['declaredDeviation'];
+    bundle: { sandboxRevision: string; releases: ReturnType<typeof releaseEvidence>[] };
+    verification: Record<string, unknown>;
+  };
   try {
-    await fs.mkdir(unownedSibling);
-    await fs.writeFile(path.join(unownedSibling, 'sentinel'), 'keep');
     const first = await verifyRoot({
       bundleDir,
       expectedManifest: manifest,
@@ -360,14 +390,10 @@ export async function verifyRuntimeLocalBundle(input: {
     await fs.rm(rootA, { recursive: true, force: true });
     await fs.rm(rootB, { recursive: true, force: true });
     check(
-      !(await pathExists(rootA)) &&
-        !(await pathExists(rootB)) &&
-        (await pathExists(unownedSibling)) &&
-        (await fs.readFile(path.join(unownedSibling, 'sentinel'), 'utf8')) === 'keep',
-      'Owned-root cleanup removed an unowned path or left an owned root'
+      !(await pathExists(rootA)) && !(await pathExists(rootB)),
+      'Owned-root cleanup left a root behind'
     );
-    return {
-      check: 'runtime-local-bundle-production-path',
+    verified = {
       declaredDeviation: first.metadata.declaredDeviation,
       bundle: {
         sandboxRevision: manifest.sandboxRevision,
@@ -381,12 +407,17 @@ export async function verifyRuntimeLocalBundle(input: {
           existingDescriptorAndObjectKeys: true,
           storedByteReverification: true,
         },
+        payloadIntegrity: {
+          verified: true,
+          functions: ['verifyStoredRuntime'],
+          sizes: true,
+          digests: true,
+        },
         loader: {
           verified: true,
           functions: ['loadRuntimeRelease', 'loadFreshAllocationRelease'],
           descriptorIdentity: true,
-          payloadSizes: true,
-          payloadDigests: true,
+          artifactSizes: true,
         },
         downloadedStartup: {
           verified: true,
@@ -406,11 +437,16 @@ export async function verifyRuntimeLocalBundle(input: {
           declaredDeviationRecorded: true,
         },
       },
-      cleanup: { ownedRootsRemoved: 2, unownedSiblingPreserved: true },
     };
   } finally {
     await fs.rm(parent, { recursive: true, force: true });
   }
+  check(!(await pathExists(parent)), 'Owned temporary workspace was not removed');
+  return {
+    check: 'runtime-local-bundle-production-path',
+    ...verified,
+    cleanup: { ownedRootsRemoved: 2, temporaryWorkspaceRemoved: true },
+  };
 }
 
 function argValue(argv: string[], name: string): string | undefined {

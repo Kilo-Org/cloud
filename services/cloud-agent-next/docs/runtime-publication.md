@@ -60,12 +60,13 @@ with its sanitized state summary.
 running stack, signed-in client, fixture provider, fixture auth or handoff, direct account/profile
 writes, minted token, `NEXTAUTH_SECRET`, `E2E_ACCESS_*`, shared cookies, `skipBalanceCheck`, custom
 runtime endpoint, or production behavior branch. It imports the bundle into two fresh temporary
-local Wrangler R2 roots and verifies existing descriptor/object keys and stored bytes with
-`publishImmutableObject`, loader descriptor identity and payload sizes/digests through
-`loadRuntimeRelease` and `loadFreshAllocationRelease`, downloaded runtime-free startup selection for
-the supported providers and harnesses, and production bootstrap rendering. It validates production
-target-catalog defaults, checks that both roots match, removes only its owned temporary roots, and
-prints sanitized evidence including the declared packaging deviation. The authenticated metered
+local Wrangler R2 roots and verifies existing descriptor/object keys and stored bytes (including
+payload sizes and digests) with `publishImmutableObject` and `verifyStoredRuntime`, loader descriptor
+identity and artifact sizes through `loadRuntimeRelease` and `loadFreshAllocationRelease`, downloaded
+runtime-free startup selection for the supported providers and harnesses, and production bootstrap
+rendering. It validates production target-catalog defaults, checks that both roots match, removes its
+owned temporary workspace and roots, and prints sanitized evidence including the declared packaging
+deviation. The authenticated metered
 turn and owned sandbox teardown are separate isolated-environment acceptance owned by #440; this
 check establishes local packaging only.
 

@@ -17,6 +17,7 @@ import {
   uploadApiRequestLogBlob,
   type EnkryptRequestLog,
 } from '@kilocode/web-shared/lib/r2/api-request-log';
+import * as logExport from '@/lib/admin/log-export';
 import { GET, maxDuration } from './route';
 
 jest.mock('next/server', () => {
@@ -43,6 +44,43 @@ jest.mock('@kilocode/web-shared/lib/r2/create-client', () =>
     }>('@kilocode/web-shared/tests/helpers/fake-r2.helper')
     .createFakeR2ClientModule()
 );
+
+type StreamBatchedZipExport = typeof logExport.streamBatchedZipExport;
+
+jest.mock('@/lib/admin/log-export', () => {
+  const actual = jest.requireActual<typeof logExport>('@/lib/admin/log-export');
+  const state: { wrapper: StreamBatchedZipExport | null } = { wrapper: null };
+  return {
+    ...actual,
+    __realStreamBatchedZipExport: actual.streamBatchedZipExport,
+    __flushObserver: state,
+    streamBatchedZipExport: ((options: Parameters<StreamBatchedZipExport>[0]) =>
+      state.wrapper
+        ? state.wrapper(options)
+        : actual.streamBatchedZipExport(options)) as StreamBatchedZipExport,
+  };
+});
+
+const logExportMock = logExport as unknown as {
+  __realStreamBatchedZipExport: StreamBatchedZipExport;
+  __flushObserver: { wrapper: StreamBatchedZipExport | null };
+};
+
+function observeStreamFlushes(onFlush: () => void) {
+  const real = logExportMock.__realStreamBatchedZipExport;
+  logExportMock.__flushObserver.wrapper = options =>
+    real({
+      ...options,
+      writeRows: (rows, append, flush) =>
+        options.writeRows(rows, append, async () => {
+          onFlush();
+          await flush();
+        }),
+    });
+  return () => {
+    logExportMock.__flushObserver.wrapper = null;
+  };
+}
 
 const { fakeR2 } = jest.requireMock<FakeR2ClientModule>(
   '@kilocode/web-shared/lib/r2/create-client'
@@ -690,8 +728,8 @@ describe('GET /admin/api/api-request-log/download', () => {
   });
 
   it('caps concurrent R2 blob reads per batch', async () => {
-    for (let index = 0; index < 5; index++) {
-      await insertLog({ created_at: `2026-08-01T12:00:0${index}.000Z` });
+    for (let index = 0; index < 11; index++) {
+      await insertLog({ created_at: new Date(Date.UTC(2026, 7, 1, 12, 0, index)).toISOString() });
     }
     const send = fakeR2.send.bind(fakeR2);
     let active = 0;
@@ -710,7 +748,76 @@ describe('GET /admin/api/api-request-log/download', () => {
 
     await downloadEntries();
 
-    expect(maxActive).toBe(2);
+    expect(maxActive).toBe(8);
+  });
+
+  it('batches stream flushes by entry count instead of per small entry', async () => {
+    for (let index = 0; index < 25; index++) {
+      await insertLog(
+        { created_at: new Date(Date.UTC(2026, 7, 1, 12, 0, index)).toISOString() },
+        JSON.stringify({ version: 2, request: { index }, response: null, error: null })
+      );
+    }
+    let flushes = 0;
+    const restore = observeStreamFlushes(() => {
+      flushes += 1;
+    });
+    try {
+      const entries = await downloadEntries({ userId: '' });
+      expect(exportedIds(entries)).toHaveLength(25);
+      expect(flushes).toBe(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it('batches load-error flushes by entry count', async () => {
+    for (let index = 0; index < 25; index++) {
+      await insertLog(
+        { created_at: new Date(Date.UTC(2026, 7, 1, 12, 0, index)).toISOString() },
+        null
+      );
+    }
+    let flushes = 0;
+    const restore = observeStreamFlushes(() => {
+      flushes += 1;
+    });
+    try {
+      const entries = await downloadEntries({ userId: '' });
+      expect(Object.keys(entries).filter(name => name.endsWith('_load-error.txt'))).toHaveLength(
+        25
+      );
+      expect(flushes).toBe(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it('flushes immediately when an entry exceeds the byte threshold', async () => {
+    await insertLog(
+      { created_at: new Date(Date.UTC(2026, 7, 1, 12, 0, 0)).toISOString() },
+      JSON.stringify({
+        version: 2,
+        request: { payload: 'x'.repeat(2 * 1024 * 1024) },
+        response: null,
+        error: null,
+      })
+    );
+    await insertLog(
+      { created_at: new Date(Date.UTC(2026, 7, 1, 12, 0, 1)).toISOString() },
+      JSON.stringify({ version: 2, request: { small: true }, response: null, error: null })
+    );
+    let flushes = 0;
+    const restore = observeStreamFlushes(() => {
+      flushes += 1;
+    });
+    try {
+      const entries = await downloadEntries({ userId: '' });
+      expect(exportedIds(entries)).toHaveLength(2);
+      expect(flushes).toBe(1);
+    } finally {
+      restore();
+    }
   });
 
   it('passes structured blob fields directly to formatting without extra JSON passes', async () => {

@@ -27,10 +27,11 @@ it('resolves one coupled ttsc compiler and @ttsc/unplugin transform release', ()
   const compiler = manifest('ttsc');
   const unplugin = manifest('@ttsc/unplugin');
   const compilerVersion = versionOf(compiler);
+  const compilerCatalogVersion = catalogVersion('ttsc');
 
-  expect(catalogVersion('ttsc')).toBe('0.40.3');
-  expect(catalogVersion('@ttsc/unplugin')).toBe('0.40.3');
-  expect(compilerVersion).toBe('0.40.3');
+  expect(compilerCatalogVersion).toBeDefined();
+  expect(catalogVersion('@ttsc/unplugin')).toBe(compilerCatalogVersion);
+  expect(compilerVersion).toBe(compilerCatalogVersion);
   expect(versionOf(unplugin)).toBe(compilerVersion);
   expect(peerRangeOf(unplugin)).toBe(`^${compilerVersion ?? ''}`);
 });

@@ -447,13 +447,31 @@ function getNextBillingAtFromSubscriptionStart(subscription: {
 
 function getNextKiloPassBonusCreditsUsd(params: {
   subscription: KiloPassSubscriptionState;
+  scheduledChange: KiloPassSubscriptionStateResponse['scheduledChange'];
+  refillAt: string | null;
   isFirstTimeSubscriberEver: boolean;
   welcomePromoPolicy: KiloPassWelcomePromoPolicy;
   welcomePromoEligibilityReason: KiloPassWelcomePromoEligibilityReason | null;
 }): number {
+  const shouldApplyScheduledChangeToNextRenew =
+    params.scheduledChange !== null &&
+    (params.subscription.cadence === KiloPassCadence.Monthly ||
+      (params.refillAt !== null &&
+        dayjs(params.scheduledChange.effectiveAt).utc().isValid() &&
+        dayjs(params.scheduledChange.effectiveAt).utc().isSame(dayjs(params.refillAt).utc())));
+
+  const tier =
+    shouldApplyScheduledChangeToNextRenew && params.scheduledChange?.toTier
+      ? params.scheduledChange.toTier
+      : params.subscription.tier;
+  const cadence =
+    shouldApplyScheduledChangeToNextRenew && params.scheduledChange?.toCadence
+      ? params.scheduledChange.toCadence
+      : params.subscription.cadence;
+
   return computeKiloPassBonusCreditsUsd({
-    tier: params.subscription.tier,
-    cadence: params.subscription.cadence,
+    tier,
+    cadence,
     startedAtIso: params.subscription.startedAt,
     streakMonths: Math.max(1, params.subscription.currentStreakMonths + 1),
     isFirstTimeSubscriberEver: params.isFirstTimeSubscriberEver,
@@ -1150,6 +1168,10 @@ async function buildActiveKiloPassSubscriptionState(params: {
   const isBonusAvailableToUnlock = userBilling.hasKiloPassThreshold && !isBonusUnlocked;
   const { isFirstTimeSubscriberEver, welcomePromoPolicy, welcomePromoEligibilityReason } =
     welcomePromoAccountContext;
+  const refillAt =
+    params.subscription.cadence === KiloPassCadence.Yearly
+      ? (params.subscription.nextYearlyIssueAt ?? params.nextBillingAt)
+      : params.nextBillingAt;
 
   const projectedAmountUsd =
     isBonusUnlocked || isBonusAvailableToUnlock
@@ -1166,6 +1188,8 @@ async function buildActiveKiloPassSubscriptionState(params: {
     endedAt: params.subscription.endedAt ?? null,
     nextBonusCreditsUsd: getNextKiloPassBonusCreditsUsd({
       subscription: params.subscription,
+      scheduledChange,
+      refillAt,
       isFirstTimeSubscriberEver,
       welcomePromoPolicy,
       welcomePromoEligibilityReason,
@@ -1184,10 +1208,7 @@ async function buildActiveKiloPassSubscriptionState(params: {
     },
     isBonusUnlocked,
     isBonusAvailableToUnlock,
-    refillAt:
-      params.subscription.cadence === KiloPassCadence.Yearly
-        ? (params.subscription.nextYearlyIssueAt ?? params.nextBillingAt)
-        : params.nextBillingAt,
+    refillAt,
     scheduledChange,
   };
 }

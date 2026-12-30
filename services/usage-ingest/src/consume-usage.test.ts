@@ -4,13 +4,14 @@ import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker from './index';
 import { parseQueuedUsage } from './queued-usage';
-import type { Env } from './publish-usage';
+import { handleFetch, type Env } from './publish-usage';
 import { toUsageRecordWireBody } from '@kilocode/usage-contracts';
 import { usage, wireUsage } from './usage.test-fixture';
 import { enkryptMessage, enkryptRecord } from './enkrypt-usage.test-fixture';
 import { exaMessage, exaRecord } from './exa-usage.test-fixture';
 import { USAGE_WRITER_TIMEOUT_MS } from '@kilocode/worker-utils/usage-writer-client';
 import { WRITER_TEST_TOKEN, writerTokenBinding } from './writer-credential.test-fixture';
+import { taggedUsagePublishSecret } from './tagged-usage-ingress.test-fixture';
 import { createWriterCredentials } from './writer-auth';
 import type * as WriterAuth from './writer-auth';
 
@@ -2734,6 +2735,67 @@ describe('tagged trace context propagation', () => {
         log => log.event === 'usage_ingest_processing' && log.usage_kind === kind
       );
       expect(processed).toMatchObject({ usage_id: record.id, trace_id: TRACE_ID });
+    }
+  });
+
+  it('carries ingress trace context through the queue to the Enkrypt batch writer', async () => {
+    const { fetch, processingLogs } = setup();
+    const second = {
+      ...enkryptRecord,
+      id: '00000000-0000-4000-8000-000000000002',
+      microdollarUsageId: '00000000-0000-4000-8000-000000000102',
+    };
+    fetch.mockImplementation(async (_url, init) => {
+      const body = JSON.parse(init?.body as string) as { records: { id: string }[] };
+      return Response.json({
+        results: body.records.map(record => ({ status: 'recorded', usageId: record.id })),
+      });
+    });
+    const send = vi.fn().mockResolvedValue(undefined);
+    const ingressEnv = {
+      ...env,
+      STS_ENVIRONMENT: 'development',
+      USAGE_INGEST_PUBLISH_SECRET: taggedUsagePublishSecret,
+      USAGE_INGEST_ENKRYPT_QUEUE: { send },
+    } as unknown as Env;
+    const response = await handleFetch(
+      new Request('https://test.invalid/enkrypt-usage', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${taggedUsagePublishSecret}`,
+          traceparent: TRACEPARENT,
+          tracestate: TRACESTATE,
+        },
+        body: JSON.stringify({ records: [enkryptRecord, second] }),
+      }),
+      ingressEnv
+    );
+    expect(response.status).toBe(202);
+    const envelope = send.mock.calls[0][0];
+    expect(envelope).toEqual({
+      kind: 'enkrypt_usage_batch',
+      v: 1,
+      record: { records: [enkryptRecord, second] },
+      trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+    });
+    const msg = message(envelope);
+    await worker.queue(batch([msg]), env);
+
+    expect(msg.ack).toHaveBeenCalledExactlyOnceWith();
+    const [, init] = fetch.mock.calls[0];
+    expect(init?.headers).toMatchObject({ traceparent: TRACEPARENT, tracestate: TRACESTATE });
+    const writerBody = JSON.parse(init?.body as string);
+    expect(writerBody).toEqual({ records: [enkryptRecord, second] });
+    expect(writerBody).not.toHaveProperty('trace_context');
+    for (const event of [
+      'usage_ingest_enqueue_start',
+      'usage_ingest_enqueue',
+      'usage_ingest_handler_entry',
+      'usage_ingest_processing',
+    ]) {
+      expect(processingLogs().find(log => log.event === event)).toMatchObject({
+        trace_id: TRACE_ID,
+      });
     }
   });
 

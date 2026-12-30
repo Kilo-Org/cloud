@@ -548,4 +548,23 @@ describe('DeletionQueueContent email filter', () => {
     expect(tabUrl.has('email')).toBe(false);
     expect(urlsExposeCanary(canary)).toBe(false);
   });
+
+  it('does not navigate when clicking the active tab', async () => {
+    await renderWithSearchParams(new URLSearchParams({ tab: 'completed' }));
+
+    await clickTab('Completed');
+
+    expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  it('does not navigate when clicking the active tab after scrubbing a legacy email', async () => {
+    const canary = 'active-tab-canary@example.com';
+    await renderWithSearchParams(new URLSearchParams({ email: canary }));
+    expect(mockReplace).toHaveBeenCalledTimes(1);
+
+    await clickTab('Open');
+
+    expect(mockReplace).toHaveBeenCalledTimes(1);
+    expect(urlsExposeCanary(canary)).toBe(false);
+  });
 });

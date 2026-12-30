@@ -128,11 +128,13 @@ export function DeletionQueueContent() {
 
   const setTab = useCallback(
     (nextTab: DeletionQueueTab) => {
-      const params = new URLSearchParams(searchParams.toString());
-      params.delete('email');
+      const currentParams = new URLSearchParams(searchParams.toString());
+      currentParams.delete('email');
+      const params = new URLSearchParams(currentParams);
       if (nextTab === 'open') params.delete('tab');
       else params.set('tab', nextTab);
       const query = params.toString();
+      if (query === currentParams.toString()) return;
       router.replace(`${pathname}${query ? `?${query}` : ''}`, { scroll: false });
     },
     [pathname, router, searchParams]

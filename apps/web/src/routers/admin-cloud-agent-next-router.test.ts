@@ -1436,7 +1436,7 @@ describe('adminCloudAgentNextRouter', () => {
     }
   });
 
-  it('executes a single windowed query and returns empty results when no sessions match', async () => {
+  it('bounds latest-run hydration to the page and returns empty results when no sessions match', async () => {
     const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const {
       result: sessions,
@@ -1452,10 +1452,30 @@ describe('adminCloudAgentNextRouter', () => {
     expect(sessions.totalSessions).toBe(1);
     expect(queries).toHaveLength(0);
     expect(executeQueries).toHaveLength(1);
-    expect(executeQueries[0].sql).toMatch(/ROW_NUMBER\(\)/i);
-    expect(executeQueries[0].sql).toMatch(/COUNT\(\*\) OVER \(\)/i);
-    expect(executeQueries[0].sql).toMatch(/\bLIMIT\b/i);
+    const sql = executeQueries[0].sql;
+    expect(sql).toMatch(/ROW_NUMBER\(\)/i);
+    expect(sql).toMatch(/COUNT\(\*\) OVER \(\)/i);
+    expect(sql).toMatch(/\bLIMIT\b/i);
     expect(executeQueries[0].params).toContain(matchingError.code);
+
+    const matchingStart = sql.search(/matching_sessions as \(/i);
+    const pageStart = sql.search(/\bpage as \(/i);
+    const latestStart = sql.search(/\blatest as \(/i);
+    expect(matchingStart).toBeGreaterThanOrEqual(0);
+    expect(pageStart).toBeGreaterThan(matchingStart);
+    expect(latestStart).toBeGreaterThan(pageStart);
+    const matchingQuery = sql.slice(matchingStart, pageStart);
+    const pageQuery = sql.slice(pageStart, latestStart);
+    const latestQuery = sql.slice(latestStart);
+    for (const query of [matchingQuery, pageQuery]) {
+      expect(query).not.toContain('error_message_redacted');
+      expect(query).not.toContain('kilo_session_id');
+      expect(query).not.toContain('sandbox_id');
+      expect(query).not.toContain('message_id');
+      expect(query).not.toContain('wrapper_run_id');
+    }
+    expect(latestQuery).toMatch(/JOIN\s+page\b/i);
+    expect(latestQuery).toMatch(/page\.cloud_agent_session_id/i);
 
     const empty = await captureSelectQueries(() =>
       caller.admin.cloudAgentNext.listHealthErrorSessions({
@@ -1468,5 +1488,54 @@ describe('adminCloudAgentNextRouter', () => {
     expect(empty.result).toEqual({ totalSessions: 0, limit: 100, rows: [] });
     expect(empty.queries).toHaveLength(0);
     expect(empty.executeQueries).toHaveLength(1);
+    expect(empty.executeQueries[0].sql).toMatch(/JOIN\s+page\b/i);
+  });
+
+  it('counts setup sessions in the same single query as the page without buffering diagnostics', async () => {
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
+    const { result: sessions, queries } = await captureSelectQueries(() =>
+      caller.admin.cloudAgentNext.listHealthErrorSessions({
+        ...interval(),
+        source: 'setup',
+        stage: 'initial_admission',
+        code: 'initial_admission_rejected',
+        responsibility: 'unknown',
+        reason: 'initial_admission_unknown',
+      })
+    );
+
+    expect(sessions.totalSessions).toBe(1);
+    expect(sessions.rows).toEqual([
+      expect.objectContaining({
+        cloudAgentSessionId: ids.setupFailed,
+        diagnostic: 'Initial admission failed',
+        matchingEvents: 1,
+      }),
+    ]);
+    expect(queries).toHaveLength(1);
+    expect(queries[0].sql).toMatch(/COUNT\(\*\) OVER/i);
+    const subqueryStart = queries[0].sql.indexOf('from (select');
+    const subqueryEnd = queries[0].sql.indexOf(') as', subqueryStart);
+    expect(subqueryStart).toBeGreaterThanOrEqual(0);
+    const setupPageQuery = queries[0].sql.slice(subqueryStart, subqueryEnd);
+    expect(setupPageQuery).toMatch(/COUNT\(\*\) OVER/i);
+    expect(setupPageQuery).not.toContain('error_message_redacted');
+    expect(setupPageQuery).not.toContain('kilo_session_id');
+
+    const empty = await captureSelectQueries(() =>
+      caller.admin.cloudAgentNext.listHealthErrorSessions({
+        startDate: '2035-01-12T00:00:00.000Z',
+        endDate: '2035-01-13T00:00:00.000Z',
+        source: 'setup',
+        stage: 'initial_admission',
+        code: 'initial_admission_rejected',
+        responsibility: 'unknown',
+        reason: 'initial_admission_unknown',
+      })
+    );
+
+    expect(empty.result).toEqual({ totalSessions: 0, limit: 100, rows: [] });
+    expect(empty.queries).toHaveLength(1);
+    expect(empty.queries[0].sql).toMatch(/COUNT\(\*\) OVER/i);
   });
 });

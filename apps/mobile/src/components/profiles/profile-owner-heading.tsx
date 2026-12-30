@@ -1,3 +1,4 @@
+import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { type ProfileSectionKey } from '@/components/profiles/profile-list-model';
@@ -15,15 +16,18 @@ import { Eyebrow } from '@/components/ui/eyebrow';
  */
 export function useProfileOwnerLabel(): (owner: ProfileSectionKey) => string {
   const { t } = useTranslation();
-  return owner => {
-    const isOrganization = owner === 'organization';
-    return t(
-      isOrganization ? 'profiles.list.organizationHeading' : 'profiles.list.personalHeading',
-      {
-        defaultValue: t(isOrganization ? 'common.organization' : 'common.personal'),
-      }
-    );
-  };
+  return useCallback(
+    owner => {
+      const isOrganization = owner === 'organization';
+      return t(
+        isOrganization ? 'profiles.list.organizationHeading' : 'profiles.list.personalHeading',
+        {
+          defaultValue: t(isOrganization ? 'common.organization' : 'common.personal'),
+        }
+      );
+    },
+    [t]
+  );
 }
 
 /**

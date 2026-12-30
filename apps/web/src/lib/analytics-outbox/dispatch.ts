@@ -53,7 +53,8 @@ export async function dispatchQueuedAnalyticsEvents(params?: {
   limit?: number;
 }): Promise<AnalyticsOutboxDispatchSummary> {
   // Reclaim `sending` claims left behind by crashed drainers.
-  const reclaimed = await reclaimStaleSendingEvents(db);
+  const dispatchLimit = params?.limit ?? DEFAULT_CLAIM_LIMIT;
+  const reclaimed = await reclaimStaleSendingEvents(db, dispatchLimit);
   for (const row of reclaimed) {
     logWarning('Reclaimed stale analytics outbox claim', outboxLogFields(row));
   }
@@ -61,7 +62,7 @@ export async function dispatchQueuedAnalyticsEvents(params?: {
   // Claim due `pending` rows in bounded batches and send each to PostHog.
   const counts: Record<OutboxDispatchOutcome, number> = { delivered: 0, retried: 0, failed: 0 };
   let claimedTotal = 0;
-  let remaining = params?.limit ?? DEFAULT_CLAIM_LIMIT;
+  let remaining = dispatchLimit;
   while (remaining > 0) {
     const claimed = await claimDueOutboxEvents(db, remaining);
     if (claimed.length === 0) {

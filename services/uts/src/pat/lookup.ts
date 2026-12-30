@@ -17,7 +17,7 @@ import {
   resolvePersonalDomainSsoMode,
   type PersonalDomainSsoMode,
 } from '../grants/personal-domain-sso-mode';
-import { personalGrantSsoAllows } from '../grants/personal-sso';
+import { observePersonalDomainSso, personalGrantSsoAllows } from '../grants/personal-sso';
 import {
   type OrgAuthority,
   type SsoAuthority,
@@ -570,7 +570,36 @@ export type PatLookupSsoOptions = {
   observeTimeoutMs?: number;
 };
 
-const OBSERVE_DOMAIN_SSO_TIMEOUT = Symbol('observe-pat-domain-sso-timeout');
+const PRIMARY_EMAIL_LOOKUP_TIMED_OUT = Symbol('observe-pat-primary-email-timeout');
+
+function reportObservePatDomainSsoTimeout(connection: string | null, timeoutMs: number): void {
+  console.warn(
+    JSON.stringify({
+      event: 'uts.grant.personal_domain_sso_timeout',
+      flow: 'pat_lookup',
+      mode: 'observe',
+      hasProof: connection !== null,
+      clientKind: 'first_party',
+      timeoutMs,
+    })
+  );
+}
+
+async function lookupPrimaryEmailWithinDeadline(
+  lookup: () => Promise<string | null>,
+  deadlineAt: number
+): Promise<string | null | typeof PRIMARY_EMAIL_LOOKUP_TIMED_OUT> {
+  const remainingMs = deadlineAt - Date.now();
+  if (remainingMs <= 0) return PRIMARY_EMAIL_LOOKUP_TIMED_OUT;
+  const started = lookup();
+  const timedOut = Promise.withResolvers<typeof PRIMARY_EMAIL_LOOKUP_TIMED_OUT>();
+  const timer = setTimeout(() => timedOut.resolve(PRIMARY_EMAIL_LOOKUP_TIMED_OUT), remainingMs);
+  try {
+    return await Promise.race([started, timedOut.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** Runs an `observe`-mode personal-domain SSO probe fail-open under a short deadline. */
 async function probeObserveDomainSso(
@@ -582,88 +611,53 @@ async function probeObserveDomainSso(
   options: PatLookupSsoOptions
 ): Promise<void> {
   const timeoutMs = options.observeTimeoutMs ?? PAT_OBSERVE_DOMAIN_SSO_TIMEOUT_MS;
-  const controller = new AbortController();
   const deadlineAt = Date.now() + timeoutMs;
-  let didTimeOut = false;
-  const timedOut = Promise.withResolvers<typeof OBSERVE_DOMAIN_SSO_TIMEOUT>();
-  const triggerTimeout = () => {
-    if (didTimeOut) return;
-    didTimeOut = true;
-    const error = new Error('Observe-mode personal domain SSO probe timed out');
-    error.name = 'TimeoutError';
-    controller.abort(error);
-    timedOut.resolve(OBSERVE_DOMAIN_SSO_TIMEOUT);
+  const proof = { connection, organization };
+  const meta = {
+    flow: 'pat_lookup' as const,
+    clientKind: 'first_party' as const,
+    grantId: row.patId,
   };
-  const resolveDomain = async (): Promise<
-    OrgAuthority | null | undefined | typeof OBSERVE_DOMAIN_SSO_TIMEOUT
-  > => {
-    let primaryEmail: string | null | undefined = row.primaryEmail;
-    if (primaryEmail === undefined && options.primaryEmailLookup !== undefined) {
-      if (didTimeOut || controller.signal.aborted) return OBSERVE_DOMAIN_SSO_TIMEOUT;
-      if (Date.now() >= deadlineAt) {
-        triggerTimeout();
-        return OBSERVE_DOMAIN_SSO_TIMEOUT;
-      }
-      primaryEmail = await options.primaryEmailLookup(row.accountId, timeoutMs);
-      if (didTimeOut || controller.signal.aborted) return OBSERVE_DOMAIN_SSO_TIMEOUT;
-      if (Date.now() >= deadlineAt) {
-        triggerTimeout();
-        return OBSERVE_DOMAIN_SSO_TIMEOUT;
-      }
+  let primaryEmail: string | null | undefined = row.primaryEmail;
+  if (primaryEmail === undefined && options.primaryEmailLookup !== undefined) {
+    if (timeoutMs <= 0) {
+      reportObservePatDomainSsoTimeout(connection, timeoutMs);
+      return;
     }
-    const domain = primaryEmail == null ? null : mailboxDomain(primaryEmail);
-    if (domain === null) return null;
-    if (ssoAuthority === undefined) return undefined;
-    if (didTimeOut || controller.signal.aborted) return undefined;
-    const remainingMs = deadlineAt - Date.now();
-    if (remainingMs <= 0) {
-      triggerTimeout();
-      return OBSERVE_DOMAIN_SSO_TIMEOUT;
-    }
-    return await ssoAuthorityForDomain(ssoAuthority, domain, {
-      allowCachedDomainMiss: true,
-      signal: controller.signal,
-      timeoutMs: remainingMs,
-    });
-  };
-  let domainSso: OrgAuthority | null | undefined;
-  const timer = setTimeout(triggerTimeout, timeoutMs);
-  try {
-    const lookup = Promise.resolve()
-      .then(() => resolveDomain())
-      .catch(
-        (error: unknown): OrgAuthority | null | undefined | typeof OBSERVE_DOMAIN_SSO_TIMEOUT => {
-          if (error instanceof Error && error.name === 'TimeoutError') {
-            triggerTimeout();
-            return OBSERVE_DOMAIN_SSO_TIMEOUT;
-          }
-          return { kind: 'unavailable' };
-        }
+    const emailLookup = options.primaryEmailLookup;
+    try {
+      const resolved = await lookupPrimaryEmailWithinDeadline(
+        () => emailLookup(row.accountId, timeoutMs),
+        deadlineAt
       );
-    const raced = await Promise.race([lookup, timedOut.promise]);
-    if (raced === OBSERVE_DOMAIN_SSO_TIMEOUT || didTimeOut) {
-      console.warn(
-        JSON.stringify({
-          event: 'uts.grant.personal_domain_sso_timeout',
-          flow: 'pat_lookup',
-          mode: 'observe',
-          hasProof: connection !== null,
-          clientKind: 'first_party',
-          timeoutMs,
-        })
+      if (resolved === PRIMARY_EMAIL_LOOKUP_TIMED_OUT) {
+        reportObservePatDomainSsoTimeout(connection, timeoutMs);
+        return;
+      }
+      primaryEmail = resolved;
+    } catch (error) {
+      if (error instanceof Error && error.name === 'TimeoutError') {
+        reportObservePatDomainSsoTimeout(connection, timeoutMs);
+        return;
+      }
+      personalGrantSsoAllows(
+        { mode: 'observe', sessionSso, domainSso: { kind: 'unavailable' } },
+        proof,
+        meta
       );
       return;
     }
-    domainSso = raced;
-  } catch {
-    domainSso = { kind: 'unavailable' };
-  } finally {
-    clearTimeout(timer);
   }
-  personalGrantSsoAllows(
-    { mode: 'observe', sessionSso, domainSso },
-    { connection, organization },
-    { flow: 'pat_lookup', clientKind: 'first_party', grantId: row.patId }
+  if (primaryEmail == null) return;
+  if (ssoAuthority === undefined) return;
+  const remainingMs = deadlineAt - Date.now();
+  if (remainingMs <= 0) {
+    reportObservePatDomainSsoTimeout(connection, timeoutMs);
+    return;
+  }
+  await observePersonalDomainSso(
+    { sso: ssoAuthority },
+    { primaryEmail, sessionSso, proof, meta, timeoutMs: remainingMs }
   );
 }
 

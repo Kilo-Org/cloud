@@ -7,8 +7,10 @@ import {
   getItems,
   removeItem,
   removeItemIfValue,
+  removeItems,
   removeKeyPrefix,
   setItem,
+  setItems,
 } from '@/lib/persist/encrypted-kv';
 
 import { EFFORTS } from './effort';
@@ -307,20 +309,36 @@ async function writeKept(sessionId: string, kept: readonly Displaced[]): Promise
      entry names yet rather than an entry naming a row that is not there. */
   if (fresh.length > 0) {
     try {
-      await Promise.all(
-        fresh.map(({ key, image }) =>
-          setItem(IMAGE_SCOPE, key, JSON.stringify({ media: image.media, data: image.data }))
-        )
+      await setItems(
+        IMAGE_SCOPE,
+        fresh.map(({ key, image }) => ({
+          k: key,
+          value: JSON.stringify({ media: image.media, data: image.data }),
+        }))
       );
     } catch (error) {
-      await Promise.allSettled(fresh.map(({ key }) => removeItem(IMAGE_SCOPE, key)));
+      try {
+        await removeItems(
+          IMAGE_SCOPE,
+          fresh.map(({ key }) => key)
+        );
+      } catch {
+        // Best-effort rollback: the original write error still wins.
+      }
       throw error;
     }
   }
   try {
     await setItem(KEPT_SCOPE, sessionId, JSON.stringify(metadata));
   } catch (error) {
-    await Promise.allSettled(fresh.map(({ key }) => removeItem(IMAGE_SCOPE, key)));
+    try {
+      await removeItems(
+        IMAGE_SCOPE,
+        fresh.map(({ key }) => key)
+      );
+    } catch {
+      // Best-effort rollback: the original write error still wins.
+    }
     throw error;
   }
   for (const [image, ref] of assigned) {
@@ -331,10 +349,14 @@ async function writeKept(sessionId: string, kept: readonly Displaced[]): Promise
   const keptRefs = new Set(assigned.values());
   const orphanRefs = [...previousRefs].filter(ref => !keptRefs.has(ref));
   if (orphanRefs.length > 0) {
-    // An orphan row left behind is picked up when the chat is forgotten.
-    await Promise.allSettled(
-      orphanRefs.map(ref => removeItem(IMAGE_SCOPE, imageKey(sessionId, ref)))
-    );
+    try {
+      await removeItems(
+        IMAGE_SCOPE,
+        orphanRefs.map(ref => imageKey(sessionId, ref))
+      );
+    } catch {
+      // An orphan row left behind is picked up when the chat is forgotten.
+    }
   }
 }
 

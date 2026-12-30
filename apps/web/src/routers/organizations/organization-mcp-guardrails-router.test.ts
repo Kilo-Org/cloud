@@ -1460,6 +1460,36 @@ describe('organization guardrails router', () => {
       ]);
     });
 
+    it('breaks equal-timestamp ties deterministically by decision and client', async () => {
+      await db.insert(organization_mcp_connect_events).values([
+        event({
+          decision: 'denied',
+          client: 'vscode',
+          target: { kind: 'package', ecosystem: 'npm', identifier: 'denied-tie' },
+          server_name: 'denied-tie',
+          created_at: '2026-10-01T10:00:00Z',
+        }),
+        event({
+          decision: 'allowed',
+          client: 'cli',
+          target: { kind: 'package', ecosystem: 'npm', identifier: 'allowed-tie' },
+          server_name: 'allowed-tie',
+          created_at: '2026-10-01T10:00:00Z',
+        }),
+      ]);
+      const caller = await createCallerForRouter(testRouter, owner.id);
+
+      const result = await caller.organizations.mcpGuardrails.listConnections({ organizationId });
+
+      expect(result.connections).toEqual([
+        expect.objectContaining({
+          identityKey: 'remote:https://mcp.example.com/mcp',
+          target: { kind: 'package', ecosystem: 'npm', identifier: 'allowed-tie' },
+          serverName: 'allowed-tie',
+        }),
+      ]);
+    });
+
     it('filters by decision and client', async () => {
       await seedEvents();
       const caller = await createCallerForRouter(testRouter, owner.id);
@@ -1831,6 +1861,25 @@ describe('organization guardrails router', () => {
           }),
         })
       ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      for (const lastSeenAt of ['0000-01-01T00:00:00.000000Z', '0000-02-29T00:00:00.000000Z']) {
+        await expect(
+          caller.organizations.mcpGuardrails.listConnections({
+            organizationId,
+            cursor: encode({ lastSeenAt, identityKey: 'npm:left-pad-mcp' }),
+          })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      }
+      for (const identityKey of ['\u0000', 'npm:\u0000left-pad-mcp']) {
+        await expect(
+          caller.organizations.mcpGuardrails.listConnections({
+            organizationId,
+            cursor: encode({
+              lastSeenAt: '2026-10-01T10:00:00.000000Z',
+              identityKey,
+            }),
+          })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      }
       const nonCanonical = Buffer.from(
         JSON.stringify(
           { lastSeenAt: '2026-10-01T10:00:00.000000Z', identityKey: 'npm:left-pad-mcp' },

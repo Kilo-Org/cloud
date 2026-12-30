@@ -75,7 +75,20 @@ const McpCatalogSourceSchema = z.enum(['kilo_marketplace', 'mcp_registry']);
 
 const GuardrailNameSchema = z.string().trim().min(1).max(MAX_ORGANIZATION_GUARDRAIL_NAME_LENGTH);
 const GuardrailDescriptionSchema = z.string().trim().max(500);
-const McpIdentityKeySchema = z.string().min(1).max(MAX_MCP_IDENTITY_KEY_LENGTH);
+/** PostgreSQL rejects NUL in text parameters and control characters never occur in real keys. */
+function hasControlCharacter(value: string): boolean {
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+const McpIdentityKeySchema = z
+  .string()
+  .min(1)
+  .max(MAX_MCP_IDENTITY_KEY_LENGTH)
+  .refine(value => !hasControlCharacter(value), 'Invalid identity key.');
 const VersionSpecInputSchema = z.string().max(MAX_SEMVER_LENGTH).nullable().optional();
 
 const GuardrailIdInputSchema = OrganizationIdInputSchema.extend({ guardrailId: z.uuid() });
@@ -695,7 +708,7 @@ function isValidKeysetTimestamp(value: string): boolean {
   const hour = Number(match[4]);
   const minute = Number(match[5]);
   const second = Number(match[6]);
-  if (month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 59) {
+  if (year < 1 || month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 59) {
     return false;
   }
   const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
@@ -1139,6 +1152,11 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
         input.decision !== undefined ? sql`AND ${events.decision} = ${input.decision}` : sql``;
       const eventClientFilter =
         input.client !== undefined ? sql`AND ${events.client} = ${input.client}` : sql``;
+      // Keyset pagination avoids the legacy OFFSET skip and bounds the rows
+      // returned, but finding each identity's latest timestamp still enumerates
+      // every distinct identity (or matching decision/client combo) in the
+      // organization. Page work is therefore O(distinct identities), independent
+      // of cursor depth, until a per-identity latest-timestamp index exists.
       const identityCtes = filtered
         ? sql`
             connection_combos AS (
@@ -1298,7 +1316,7 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
                   ? sql`AND ${events.decision} = p.decision AND ${events.client} = p.client`
                   : sql``
               }
-            ORDER BY ${events.created_at} DESC
+            ORDER BY ${events.created_at} DESC, ${events.decision} ASC, ${events.client} ASC
             LIMIT 1
           ) latest
         ),

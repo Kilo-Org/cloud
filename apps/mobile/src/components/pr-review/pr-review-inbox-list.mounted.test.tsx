@@ -7,7 +7,7 @@ import {
   metadataText,
   mountInboxList,
 } from './pr-review-inbox-list.test-helpers';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { act, type TestRenderer } from '@/test/renderer';
 import { createElement } from 'react';
 import { PrReviewInboxList } from './pr-review-inbox-list';
@@ -217,6 +217,11 @@ describe('PrReviewInboxList organization access state', () => {
     inboxState.organizationScopeAccess = 'granted';
     inboxState.githubNeedsReconnect = false;
     inboxState.setOrganizationId.mockClear();
+  });
+
+  afterEach(() => {
+    inboxState.organizationScopeAccess = 'granted';
+    inboxState.githubNeedsReconnect = false;
   });
 
   it('explains a removed membership and drops the rows read under it', () => {

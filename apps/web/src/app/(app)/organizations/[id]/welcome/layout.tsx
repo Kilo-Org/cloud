@@ -1,6 +1,6 @@
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 import { renderOrgAuthFailure } from '@/components/organizations/render-org-auth-failure';
-import { OrganizationContextProvider } from '@/components/organizations/OrganizationContext';
+import { OrganizationAdminContextProvider } from '@/components/organizations/OrganizationContextWrapper';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 
 export default async function WelcomeLayout({
@@ -21,8 +21,6 @@ export default async function WelcomeLayout({
   const { user } = result.data;
 
   return (
-    <OrganizationContextProvider value={{ userRole: user.role, isKiloAdmin: user.is_admin }}>
-      {children}
-    </OrganizationContextProvider>
+    <OrganizationAdminContextProvider role={user.role}>{children}</OrganizationAdminContextProvider>
   );
 }

@@ -6,6 +6,13 @@ import { ReadMarkdownBody } from './read-markdown-body';
 import '@/i18n';
 import type * as ReactI18next from 'react-i18next';
 
+vi.mock('react', async importOriginal => {
+  const actual = await importOriginal<typeof React>();
+  return {
+    ...actual,
+    useMemo: <T>(fn: () => T): T => fn(),
+  };
+});
 vi.mock('react-i18next', async importOriginal => {
   const actual = await importOriginal<typeof ReactI18next>();
   return {
@@ -94,6 +101,26 @@ describe('ReadMarkdownBody', () => {
     expect(texts.some(el => (el.props as { children?: unknown }).children === 'Truncated')).toBe(
       true
     );
+  });
+
+  it('balances fences on the capped visible text for a read body even when untruncated', () => {
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = ReadMarkdownBody({
+      body: { text: '```ts\nconst x = 1;', footer: undefined, balanceFences: true },
+    }) as unknown as React.ReactElement;
+    const markdown = findByType(root, 'ChatMarkdownText')[0];
+    expect((markdown?.props as { value?: string } | undefined)?.value).toBe(
+      '```ts\nconst x = 1;\n```'
+    );
+  });
+
+  it('keeps an unflagged write body balanced only when truncated', () => {
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = ReadMarkdownBody({
+      body: { text: '```ts\nconst x = 1;', footer: undefined },
+    }) as unknown as React.ReactElement;
+    const markdown = findByType(root, 'ChatMarkdownText')[0];
+    expect((markdown?.props as { value?: string } | undefined)?.value).toBe('```ts\nconst x = 1;');
   });
 
   it('renders the footer text when present', () => {

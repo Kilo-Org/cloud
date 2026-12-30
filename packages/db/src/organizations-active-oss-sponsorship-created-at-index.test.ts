@@ -11,7 +11,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as schema from './schema';
 
-const MIGRATION_FILE = '0649_organizations_active_oss_sponsorship_created_at_id_index.sql';
+const MIGRATION_FILE = '0650_organizations_active_oss_sponsorship_created_at_id_index.sql';
 const INDEX_NAME = 'IDX_organizations_active_oss_sponsorship_created_at_id';
 const PREDICATE_SQL = `"organizations"."settings"->>'oss_sponsorship_tier' IS NOT NULL AND "organizations"."deleted_at" IS NULL`;
 const PAGE_SIZE = 200;

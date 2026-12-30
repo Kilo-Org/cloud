@@ -63,8 +63,12 @@ it('uses the counted transcript budget for generation and reported truncation', 
   expect(responseLimitSource).toContain('model.tokenCount(for:');
   expect(responseLimitSource).toContain('AppleModelBudget.responseLimit');
   expect(responseLimitSource).toContain('reason: "context_window_exceeded"');
+  expect(responseLimitSource).toContain('AppleModelCountedInput');
+  expect(responseLimitSource).toContain('entries.map');
 
-  expect(swiftFunctionSource('availability')).toContain('AppleModelBudget.outputCeiling');
+  const availabilitySource = swiftFunctionSource('availability');
+  expect(availabilitySource).toContain('AppleModelBudget.outputCeiling');
+  expect(availabilitySource).toContain('"accounting": true');
 
   const inferSource = swiftFunctionSource('infer');
   expect(inferSource).toContain('options.maximumResponseTokens');
@@ -72,18 +76,32 @@ it('uses the counted transcript budget for generation and reported truncation', 
   expect(inferSource).toContain('outputTokens >= responseLimit');
   expect(inferSource).toContain('completion.stop = "maxTokens"');
   expect(inferSource).toContain('AppleModelStreamDelta.appendOnlyDelta');
-  expect(inferSource).toContain('AppleModelBudget.reusableInputTokens');
-  expect(inferSource).toContain('responseLimit.inputTokens');
-  expect(inferSource).toContain('responseLimit.inputEntryCount');
+  expect(inferSource).toContain('emitDelta(delta, id: request.id, emit: emit)');
+  expect(inferSource).not.toContain('"kind": "delta"');
+  expect(inferSource).toContain('flushPendingDelta(id: request.id, emit: emit)');
+  expect(inferSource).toContain('responseLimit.counted');
+  expect(inferSource).toContain('inputTokens(model: model, counted: counted, consumed: consumed)');
   const inferDefer = /defer \{[^}]*\}/.exec(inferSource)?.[0] ?? '';
+  expect(inferDefer).toContain('cancelPendingDelta()');
   expect(inferDefer).toContain('abandonRound(token)');
   expect(inferDefer).toContain('retry = AppleModelRetry()');
   expect(inferDefer).toContain('toolCallCache.reset()');
+  expect(inferDefer).toContain('accounting = nil');
 
   const answerSource = swiftFunctionSource('answer');
   expect(answerSource).toContain('open.index.claim(name: name, arguments: arguments)');
   expect(answerSource).toContain('newestCalls(in: reference)');
+  expect(answerSource).toContain('flushPendingDelta(id: current.id, emit: current.emit)');
+  expect(answerSource).toContain('toolRoundAccounting(reference: reference)');
+  expect(answerSource).toContain('event["inputTokens"] = reported.tokens');
+  expect(answerSource).toContain('event["inputKey"] = reported.key');
+  expect(answerSource.indexOf('flushPendingDelta')).toBeLessThan(
+    answerSource.indexOf('latest.emit(event)')
+  );
   expect(normalizedModuleSource).toMatch(/@available\(iOS 26\.0, \*\) fileprivate func answer\(/);
+  expect(normalizedModuleSource).toMatch(
+    /@available\(iOS 26\.0, \*\) private func toolRoundAccounting\(/
+  );
 
   const newestCallsSource = swiftFunctionSource('newestCalls');
   expect(newestCallsSource).toContain('toolCallCache.newest(in: session.transcript');
@@ -95,11 +113,27 @@ it('uses the counted transcript budget for generation and reported truncation', 
   );
   expect(streamDeltaSource).toContain('withUTF8');
   expect(streamDeltaSource).toContain('memcmp');
+  expect(streamDeltaSource).toContain('struct AppleModelDeltaCoalescer');
+  expect(streamDeltaSource).toContain('coalesceIntervalNanoseconds');
   expect(streamDeltaSource).not.toContain('next.utf8.starts(with: output.utf8)');
   expect(streamDeltaSource).not.toContain('next.utf8.dropFirst');
 
   const budgetSource = readFileSync(new URL('ios/AppleModelBudget.swift', import.meta.url), 'utf8');
-  expect(budgetSource).toContain('static func reusableInputTokens(');
+  expect(budgetSource).toContain('static func inputPlan(');
+  expect(budgetSource).toContain('static func compositionIsExact(');
+  expect(budgetSource).toContain('static func requestIdentity(');
+
+  const inputTokensSource = swiftFunctionSource('inputTokens');
+  expect(inputTokensSource).toContain('AppleModelBudget.inputPlan');
+  expect(inputTokensSource).toContain('tokenCount(for: Array(consumed[start...]))');
+  expect(inputTokensSource).toContain('tokenCount(for: consumed)');
+  expect(inputTokensSource).toContain('transcriptCountsCompose');
+
+  const composeSource = swiftFunctionSource('transcriptCountsCompose');
+  expect(composeSource).toContain('AppleModelBudget.compositionIsExact');
+  expect(composeSource).toContain('tokenCount(for: anchor + appended)');
+  expect(normalizedModuleSource).toContain('AppleModelBudget.requestIdentity');
+  expect(normalizedModuleSource).toContain('resumedInputKey');
 
   const toolRoundSource = readFileSync(
     new URL('ios/AppleModelToolRound.swift', import.meta.url),
@@ -107,6 +141,9 @@ it('uses the counted transcript budget for generation and reported truncation', 
   );
   expect(toolRoundSource).toContain('struct AppleModelNewestToolCallCache');
   expect(toolRoundSource).toContain('final class AppleModelToolCallIndex');
+  expect(normalizedModuleSource).toContain('deltaFlushTask');
+  expect(normalizedModuleSource).toContain('AppleModelDeltaCoalescer');
+  expect(normalizedModuleSource).toContain('cancelPendingDelta()');
 
   const toolsSource = swiftFunctionSource('tools');
   expect(toolsSource).toContain('ToolSchema.decodeBounded');

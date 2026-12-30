@@ -18,7 +18,7 @@ jobs:
       github.event.comment.user.login == 'kilo-code-bot[bot]' &&
       github.event.comment.user.type == 'Bot' &&
       contains(github.event.comment.body, '<!-- meta-janitor-approve:v1 head=')
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     # The STS policy pins this workflow file, refs/heads/main, this environment
     # and the issue_comment event, and grants only a Kilo-Org/cloud pull_requests:

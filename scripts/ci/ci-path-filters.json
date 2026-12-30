@@ -236,6 +236,7 @@
     "apps/extension/scripts/resolve-e2e-ports.mjs",
     "apps/ai-gateway/scripts/dev.sh",
     "apps/web/next.config*.mjs",
+    "packages/web-shared/sentry-next-config.mjs",
     "apps/web/src/app/**/route.ts",
     "apps/ai-gateway/src/app/**/route.ts",
     "apps/web/src/lib/load-env.ts",

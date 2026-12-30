@@ -38,7 +38,7 @@ vi.mock('@/components/agents/mobile-session-page-adapter', () => ({
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     cliSessionsV2: {
-      get: {
+      getPreviewStatus: {
         queryOptions: (input: { session_id: string }) => ({
           queryKey: ['session-row', input.session_id],
           queryFn: () => new Promise<never>(() => undefined),

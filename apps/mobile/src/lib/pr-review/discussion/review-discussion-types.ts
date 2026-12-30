@@ -7,12 +7,13 @@
 //   2. `selectThreadAnchorLabel` — turns a thread's nullable anchor
 //      (file-level vs line-anchored vs outdated) into the label shown
 //      in the thread header. Pure, no React.
-//   3. `applyResolveToggle` and `applyReactionToggle` — pure cache
-//      reducers that flip a single thread / comment in the
+//   3. `applyResolveToggle` / `applyReactionToggle` / `applyReactionState`
+//      — pure cache reducers that flip a single thread / comment in the
 //      `InfiniteData<{threads, nextCursor}>` cache used by the
 //      `listReviewThreads` infinite query. Used by the optimistic
-//      `onMutate` of the resolve / unresolve / reaction mutations and
-//      by the rollback in `onError`.
+//      `onMutate` of the resolve / unresolve / reaction mutations, the
+//      rollback in `onError`, and the success-time recovery that
+//      re-asserts an idempotent result over a concurrent refetch.
 //
 // Keeping these pure (no React, no trpc, no expo) means they can be
 // unit-tested in plain Node and reused by the diff viewer if it later
@@ -298,6 +299,45 @@ export function applyResolveToggle(
   return changed ? { ...data, pages: nextPages } : data;
 }
 
+/** Walk cached pages to the matching thread comment and rewrite its reactions. */
+function updateCommentReaction(args: {
+  data: ReviewThreadsInfiniteData | undefined;
+  threadId: string;
+  commentNodeId: string;
+  content: string;
+  update: (comment: ReviewComment) => ReviewComment['reactions'] | null;
+}): ReviewThreadsInfiniteData | undefined {
+  const { data, threadId, commentNodeId, update } = args;
+  if (!data) {
+    return data;
+  }
+  const nextPages = data.pages.map(page => {
+    const nextThreads = page.threads.map(thread => {
+      if (thread.threadId !== threadId) {
+        return thread;
+      }
+      const nextComments = thread.comments.map(comment => {
+        if (comment.nodeId !== commentNodeId) {
+          return comment;
+        }
+        const reactions = update(comment);
+        return reactions === null ? comment : { ...comment, reactions };
+      });
+      const commentsChanged = nextComments.some(
+        (comment, index) => comment !== thread.comments[index]
+      );
+      return commentsChanged ? { ...thread, comments: nextComments } : thread;
+    });
+    const pageChanged = nextThreads.some((thread, index) => thread !== page.threads[index]);
+    return pageChanged ? { ...page, threads: nextThreads } : page;
+  });
+  const changed = nextPages.some((page, index) => page !== data.pages[index]);
+  if (!changed) {
+    return data;
+  }
+  return { ...data, pages: nextPages };
+}
+
 /**
  * Toggle a single reaction in a single comment. When the viewer is
  * already reacted, the reaction is removed (count -1, viewerHasReacted
@@ -314,62 +354,71 @@ export function applyReactionToggle(args: {
   commentNodeId: string;
   content: string;
 }): ReviewThreadsInfiniteData | undefined {
-  const { data, threadId, commentNodeId, content } = args;
-  if (!data) {
-    return data;
-  }
-  const nextPages = data.pages.map(page => {
-    const nextThreads = page.threads.map(thread => {
-      if (thread.threadId !== threadId) {
-        return thread;
+  const { content } = args;
+  return updateCommentReaction({
+    ...args,
+    update: comment => {
+      const existing = comment.reactions.find(r => r.content === content);
+      if (existing) {
+        if (existing.viewerHasReacted) {
+          // Remove: count -1, clear viewer flag. Guard against
+          // underflow if the server count was already 0.
+          return comment.reactions.map(r =>
+            r.content === content
+              ? {
+                  ...r,
+                  count: Math.max(0, r.count - 1),
+                  viewerHasReacted: false,
+                }
+              : r
+          );
+        }
+        return comment.reactions.map(r =>
+          r.content === content ? { ...r, count: r.count + 1, viewerHasReacted: true } : r
+        );
       }
-      const nextComments = thread.comments.map(comment => {
-        if (comment.nodeId !== commentNodeId) {
-          return comment;
-        }
-        const existing = comment.reactions.find(r => r.content === content);
-        if (existing) {
-          if (existing.viewerHasReacted) {
-            // Remove: count -1, clear viewer flag. Guard against
-            // underflow if the server count was already 0.
-            return {
-              ...comment,
-              reactions: comment.reactions.map(r =>
-                r.content === content
-                  ? {
-                      ...r,
-                      count: Math.max(0, r.count - 1),
-                      viewerHasReacted: false,
-                    }
-                  : r
-              ),
-            };
-          }
-          return {
-            ...comment,
-            reactions: comment.reactions.map(r =>
-              r.content === content ? { ...r, count: r.count + 1, viewerHasReacted: true } : r
-            ),
-          };
-        }
-        return {
-          ...comment,
-          reactions: [...comment.reactions, { content, count: 1, viewerHasReacted: true }],
-        };
-      });
-      const commentsChanged = nextComments.some(
-        (comment, index) => comment !== thread.comments[index]
-      );
-      return commentsChanged ? { ...thread, comments: nextComments } : thread;
-    });
-    const pageChanged = nextThreads.some((thread, index) => thread !== page.threads[index]);
-    return pageChanged ? { ...page, threads: nextThreads } : page;
+      return [...comment.reactions, { content, count: 1, viewerHasReacted: true }];
+    },
   });
-  const changed = nextPages.some((page, index) => page !== data.pages[index]);
-  if (!changed) {
-    return data;
-  }
-  return { ...data, pages: nextPages };
+}
+
+/**
+ * Set one reaction's viewer state to an explicit target, both adding and
+ * removing. Unlike {@link applyReactionToggle}, applying this twice is a
+ * no-op on the second call, so a successful mutation can re-assert its result
+ * after a concurrent page-one refetch overwrote the optimistic cache.
+ */
+export function applyReactionState(args: {
+  data: ReviewThreadsInfiniteData | undefined;
+  threadId: string;
+  commentNodeId: string;
+  content: string;
+  viewerHasReacted: boolean;
+}): ReviewThreadsInfiniteData | undefined {
+  const { content, viewerHasReacted } = args;
+  return updateCommentReaction({
+    ...args,
+    update: comment => {
+      const existing = comment.reactions.find(r => r.content === content);
+      if (!existing) {
+        return viewerHasReacted
+          ? [...comment.reactions, { content, count: 1, viewerHasReacted: true }]
+          : null;
+      }
+      if (existing.viewerHasReacted === viewerHasReacted) {
+        return null;
+      }
+      return comment.reactions.map(r =>
+        r.content === content
+          ? {
+              ...r,
+              count: viewerHasReacted ? r.count + 1 : Math.max(0, r.count - 1),
+              viewerHasReacted,
+            }
+          : r
+      );
+    },
+  });
 }
 
 /**

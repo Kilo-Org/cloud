@@ -3,6 +3,7 @@ import { openRouterModelsMetadataSource } from '@kilocode/web-shared/lib/ai-gate
 import {
   assertMinimumCount,
   getMetadata,
+  readStoredMetadata,
   type MetadataSource,
 } from '@kilocode/web-shared/lib/ai-gateway/metadata-cache';
 import {
@@ -81,7 +82,11 @@ import {
   getModelDisplayPricing,
   getUndiscountedDisplayRates,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
-import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+import {
+  normalizeInferenceProviderId,
+  normalizeInferenceProviderIds,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+import { fetchLatestModelsByProviderSnapshotFromDb } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import { getUnavailableModelIds } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import {
   getVercelModelIdOverrides,
@@ -117,6 +122,71 @@ export const openRouterProvidersSource: MetadataSource<OpenRouterProvider[]> = {
     return providers;
   },
 };
+
+export const PROVIDER_SLUGS_CACHE_TTL_MS = 5 * 60_000;
+
+type ProviderSlugsCacheEntry = {
+  slugs: string[];
+  fetchedAtMs: number;
+};
+
+type ProviderSlugsInFlight = {
+  promise: Promise<string[] | null>;
+};
+
+// Bounded single-entry cache of the derived provider slug list. It holds only non-null results;
+// `null` (no snapshot yet) and rejected loads are never cached.
+let providerSlugsCache: ProviderSlugsCacheEntry | null = null;
+let providerSlugsInFlight: ProviderSlugsInFlight | null = null;
+let providerSlugsCacheGeneration = 0;
+
+/** Drops the cached slugs and the in-flight handle so a read started earlier cannot repopulate it. */
+export function invalidateProviderSlugsCache(): void {
+  providerSlugsCacheGeneration += 1;
+  providerSlugsCache = null;
+  providerSlugsInFlight = null;
+}
+
+async function loadExistingProviderSlugs(): Promise<string[] | null> {
+  const [snapshot, openRouterProviders] = await Promise.all([
+    fetchLatestModelsByProviderSnapshotFromDb(),
+    readStoredMetadata(openRouterProvidersSource, readDb),
+  ]);
+  if (!snapshot) return null;
+  return normalizeInferenceProviderIds([
+    ...snapshot.providers.filter(provider => !provider.byokOnly).map(provider => provider.slug),
+    ...(openRouterProviders ?? []).map(provider => provider.slug),
+  ]);
+}
+
+/** The normalized slugs the next provider sync finds without creating them, or null before the first sync. */
+export async function getExistingProviderSlugs(): Promise<string[] | null> {
+  const nowMs = Date.now();
+  if (
+    providerSlugsCache &&
+    nowMs >= providerSlugsCache.fetchedAtMs &&
+    nowMs - providerSlugsCache.fetchedAtMs < PROVIDER_SLUGS_CACHE_TTL_MS
+  ) {
+    return providerSlugsCache.slugs;
+  }
+  if (providerSlugsInFlight) return providerSlugsInFlight.promise;
+
+  const generation = providerSlugsCacheGeneration;
+  const promise = loadExistingProviderSlugs()
+    .then(slugs => {
+      if (slugs !== null && generation === providerSlugsCacheGeneration) {
+        providerSlugsCache = { slugs, fetchedAtMs: Date.now() };
+      }
+      return slugs;
+    })
+    .finally(() => {
+      if (providerSlugsInFlight?.promise === promise) {
+        providerSlugsInFlight = null;
+      }
+    });
+  providerSlugsInFlight = { promise };
+  return promise;
+}
 
 /**
  * Reads the stored list and every stored endpoints row in one query. A missing or unusable list or
@@ -649,6 +719,8 @@ export async function applySnapshotChangesAndAudit(params: {
     await tx.delete(modelsByProvider).where(lt(modelsByProvider.id, results[0].id));
     return { row: results[0], previousSnapshot, diff };
   });
+
+  invalidateProviderSlugsCache();
 
   try {
     await logAutoModelChangesForAllOrgs(diff);

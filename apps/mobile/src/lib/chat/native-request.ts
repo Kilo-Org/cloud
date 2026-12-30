@@ -1,3 +1,4 @@
+/* eslint-disable no-bitwise -- the request identity uses a 32-bit digest matching the native module */
 import { type ModelRequest, type ToolDefinition } from '@kilocode/harness-sdk';
 
 import { type NativeTool, nativeTools } from './native-tool-schema';
@@ -119,7 +120,108 @@ export type NativeRequest = {
   readonly tools?: readonly NativeTool[];
 };
 
-export type NativeToolResult = { readonly callId: string; readonly body: string };
+export type NativeToolResult = {
+  readonly callId: string;
+  readonly body: string;
+  /**
+   * Optional request identity sent with a resumed round so native accounting
+   * can verify the input being counted.
+   */
+  readonly accounting?: string;
+};
+
+const HASH_OFFSET = 2166136261;
+const HASH_PRIME = 16777619;
+const HASH_ALT = 2654435769;
+
+/**
+ * A stable identity for the native request input. Native and JavaScript
+ * compute the same digest from the same canonical fields, so a resumed round
+ * can prove its request matches the transcript being counted instead of
+ * trusting an entry count.
+ */
+export function nativeRequestAccounting(native: NativeRequest): string {
+  let low = HASH_OFFSET;
+  let high = (HASH_OFFSET ^ HASH_ALT) >>> 0;
+  const mix = (value: number): void => {
+    const v = value >>> 0;
+    low = Math.imul(low ^ v, HASH_PRIME) >>> 0;
+    high = Math.imul(high ^ ((v + 2246822507) >>> 0), HASH_PRIME) >>> 0;
+  };
+  const feedString = (value = ''): void => {
+    const text = value;
+    let count = 0;
+    for (let index = 0; index < text.length;) {
+      // Advance by a full scalar, matching Swift's unicodeScalars.
+      const codePoint = text.codePointAt(index) ?? 0;
+      index += codePoint > 65535 ? 2 : 1;
+      count += 1;
+    }
+    mix(count);
+    for (const scalar of text) {
+      mix(scalar.codePointAt(0) ?? 0);
+    }
+  };
+  const hex = (value: number): string => (value >>> 0).toString(16).padStart(8, '0');
+
+  feedString(native.system);
+  const tools = native.tools ?? [];
+  mix(tools.length);
+  for (const tool of tools) {
+    feedString(tool.name);
+    feedString(tool.description);
+    feedString(tool.parameters);
+  }
+  mix(native.messages.length);
+  for (const message of native.messages) {
+    feedString(message.role);
+    feedString('text' in message ? message.text : '');
+    const images = 'images' in message ? (message.images ?? []) : [];
+    mix(images.length);
+    for (const image of images) {
+      feedString(image.media);
+      feedString(image.data);
+    }
+    const calls = 'calls' in message ? message.calls : [];
+    mix(calls.length);
+    for (const call of calls) {
+      feedString(call.id);
+      feedString(call.name);
+      feedString(call.arguments);
+    }
+    feedString('callId' in message ? message.callId : '');
+    feedString('name' in message ? message.name : '');
+  }
+  return hex(low) + hex(high);
+}
+
+/**
+ * The provider's counted input tokens for a tool round, accepted only when its
+ * request identity matches the input this round is counting. A legacy module
+ * without an identity can only vouch for the first round.
+ */
+export function matchingToolRoundInputTokens(
+  event: { readonly inputTokens?: number; readonly inputKey?: string },
+  accountedKey: () => string,
+  resumed: boolean
+): number | undefined {
+  const count = event.inputTokens;
+  if (count === undefined || !Number.isSafeInteger(count) || count < 0) {
+    return undefined;
+  }
+  if (event.inputKey === undefined) {
+    return resumed ? undefined : count;
+  }
+  return event.inputKey === accountedKey() ? count : undefined;
+}
+
+/** Attaches the request identity to the first resumed result, keeping older shapes intact. */
+export function withRequestAccounting(
+  results: readonly NativeToolResult[],
+  accounting: string
+): readonly NativeToolResult[] {
+  return results.map((result, index) => (index === 0 ? { ...result, accounting } : result));
+}
 
 type RequestOptions = {
   readonly id: string;

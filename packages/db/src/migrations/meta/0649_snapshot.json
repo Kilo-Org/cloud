@@ -19068,6 +19068,50 @@
           "method": "btree",
           "with": {}
         },
+        "IDX_external_side_effect_outbox_invite_terminal_cleanup": {
+          "name": "IDX_external_side_effect_outbox_invite_terminal_cleanup",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"external_side_effect_outbox\".\"operation\" = 'send_org_invite_email' AND \"external_side_effect_outbox\".\"status\" IN ('delivered', 'failed')",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_external_side_effect_outbox_invite_terminal_redact": {
+          "name": "IDX_external_side_effect_outbox_invite_terminal_redact",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"external_side_effect_outbox\".\"operation\" = 'send_org_invite_email' AND \"external_side_effect_outbox\".\"status\" IN ('delivered', 'failed') AND (coalesce(\"external_side_effect_outbox\".\"payload\"->>'redacted', 'false') <> 'true' OR \"external_side_effect_outbox\".\"last_error\" IS NOT NULL)",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
         "IDX_external_side_effect_outbox_pending_claim": {
           "name": "IDX_external_side_effect_outbox_pending_claim",
           "columns": [
@@ -36561,28 +36605,6 @@
           ],
           "isUnique": false,
           "where": "\"organizations\".\"next_credit_expiration_at\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_organizations_active_oss_sponsorship_created_at_id": {
-          "name": "IDX_organizations_active_oss_sponsorship_created_at_id",
-          "columns": [
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"organizations\".\"settings\"->>'oss_sponsorship_tier' IS NOT NULL AND \"organizations\".\"deleted_at\" IS NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}

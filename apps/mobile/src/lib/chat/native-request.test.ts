@@ -7,6 +7,7 @@ import {
   NATIVE_TOOL_SCHEMA_CACHE_MAX_KEY_LENGTH,
   NATIVE_TOOL_SCHEMA_CACHE_TTL_MS,
   nativeRequest,
+  nativeRequestAccounting,
 } from './native-request';
 import type * as NativeToolSchema from './native-tool-schema';
 import { nativeTools } from './native-tool-schema';
@@ -77,6 +78,24 @@ beforeEach(() => {
   clearNativeToolSchemaCache();
   nativeToolsSpy.mockClear();
   vi.useRealTimers();
+});
+
+describe('the native request identity', () => {
+  it('matches the shared canonical vector', () => {
+    expect(
+      nativeRequestAccounting({
+        id: 'canonical',
+        system: 'Be brief.',
+        maxTokens: 1000,
+        tools: [{ name: 'time', description: 'Current time', parameters: '{}' }],
+        messages: [
+          { role: 'user', text: 'Hi' },
+          { role: 'toolCalls', calls: [{ id: 'c1', name: 'time', arguments: '{}' }] },
+          { role: 'toolOutput', callId: 'c1', name: 'time', text: 'noon' },
+        ],
+      })
+    ).toBe('a2e4cec8fa2ef9a0');
+  });
 });
 
 describe('the converted native tool schema cache', () => {

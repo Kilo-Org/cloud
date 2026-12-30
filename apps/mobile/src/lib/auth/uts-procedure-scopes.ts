@@ -171,6 +171,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'activeSessions.list': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'activeSessions.listInstances': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cliSessionsV2.get': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.getPreviewStatus': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cliSessionsV2.getSessionDiff': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cliSessionsV2.getSessionMessagesPage': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cliSessionsV2.getSharedSession': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,

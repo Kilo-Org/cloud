@@ -127,7 +127,10 @@ describe('spend alert schema', () => {
 
   it('generates a migration that creates every spend alert table', () => {
     const migrationsDir = path.join(__dirname, 'migrations');
-    const sqlFiles = fs.readdirSync(migrationsDir).filter(file => file.endsWith('.sql'));
+    const sqlFiles = fs
+      .readdirSync(migrationsDir)
+      .filter(file => file.endsWith('.sql'))
+      .map(file => fs.readFileSync(path.join(migrationsDir, file), 'utf8'));
     expect(sqlFiles.length).toBeGreaterThan(0);
 
     const tables = [
@@ -138,9 +141,7 @@ describe('spend alert schema', () => {
     ];
 
     for (const table of tables) {
-      const matchingFiles = sqlFiles.filter(file =>
-        fs.readFileSync(path.join(migrationsDir, file), 'utf8').includes(`CREATE TABLE "${table}"`)
-      );
+      const matchingFiles = sqlFiles.filter(sql => sql.includes(`CREATE TABLE "${table}"`));
       expect(matchingFiles).not.toHaveLength(0);
     }
   });

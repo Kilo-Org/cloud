@@ -4,7 +4,6 @@ import { i18n } from '@/i18n';
 import { formatNumber } from '@/lib/format';
 
 import {
-  balanceCodeFences,
   parseReadFileDisplay,
   parseReadOutputFallback,
   type ReadFileDisplay,
@@ -19,10 +18,16 @@ export {
 export type { ReadFileDisplay } from './read-tool-markdown-parse';
 
 export type MarkdownBody = {
-  /** Full markdown for the sheet body, code fences balanced. */
+  /** Full markdown for the sheet body; fences are balanced on the visible cap. */
   text: string;
   /** e.g. 'lines 201–400 of 1,450'. Undefined for a complete, untruncated read. */
   footer: string | undefined;
+  /**
+   * True for a read display, which balances code fences on the capped visible
+   * text even when it is not truncated. Write passes an unflagged body so its
+   * existing truncation-only balancing stays intact.
+   */
+  balanceFences?: boolean;
 };
 
 export type ReadCodeBody = {
@@ -130,7 +135,7 @@ export function invalidateReadDisplayCache(): void {
 }
 
 /** Shared completed-status display lookup for the markdown and code bodies. */
-function resolveReadDisplay(part: ToolPart): ReadFileDisplay | undefined {
+export function resolveReadFileDisplay(part: ToolPart): ReadFileDisplay | undefined {
   if (part.state.status !== 'completed') {
     return undefined;
   }
@@ -151,20 +156,28 @@ function resolveReadDisplay(part: ToolPart): ReadFileDisplay | undefined {
   return display;
 }
 
+export function buildMarkdownBody(display: ReadFileDisplay): MarkdownBody {
+  return { text: display.text, footer: buildFooter(display), balanceFences: true };
+}
+
+export function buildReadCodeBody(display: ReadFileDisplay): ReadCodeBody {
+  return { text: display.text, path: display.path, footer: buildFooter(display) };
+}
+
 export function resolveMarkdownBody(part: ToolPart): MarkdownBody | undefined {
-  const display = resolveReadDisplay(part);
+  const display = resolveReadFileDisplay(part);
   if (!display) {
     return undefined;
   }
 
-  return { text: balanceCodeFences(display.text), footer: buildFooter(display) };
+  return buildMarkdownBody(display);
 }
 
 export function resolveReadCodeBody(part: ToolPart): ReadCodeBody | undefined {
-  const display = resolveReadDisplay(part);
+  const display = resolveReadFileDisplay(part);
   if (!display) {
     return undefined;
   }
 
-  return { text: display.text, path: display.path, footer: buildFooter(display) };
+  return buildReadCodeBody(display);
 }

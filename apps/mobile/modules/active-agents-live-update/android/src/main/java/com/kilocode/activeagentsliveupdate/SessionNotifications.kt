@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -79,11 +80,15 @@ internal object SessionNotifications {
   fun prune(context: Context, keepJson: String) {
     val keep = JSONArray(keepJson).let { array -> (0 until array.length()).map(array::getString) }
     val keepSet = keep.toSet()
-    for (sessionId in storedSessionIds(context)) {
-      if (!keepSet.contains(sessionId)) {
-        cancel(context, sessionId)
-      }
+    val stale = storedSessionIds(context).filterNot { keepSet.contains(it) }
+    if (stale.isEmpty()) {
+      return
     }
+    val editor = state(context).edit()
+    for (sessionId in stale) {
+      cancelWithEditor(context, sessionId, editor)
+    }
+    editor.commitOrReport("Cannot forget the cancelled session card")
   }
 
   /**
@@ -98,6 +103,21 @@ internal object SessionNotifications {
    * it again retires them once more.
    */
   fun cancel(context: Context, sessionId: String) {
+    val editor = state(context).edit()
+    cancelWithEditor(context, sessionId, editor)
+    editor.commitOrReport("Cannot forget the cancelled session card")
+  }
+
+  /**
+   * Cancel one session's card and records through the shared [editor]. The
+   * caller commits once after every session it cancels, so pruning a batch of
+   * stale cards pays for a single synchronous SharedPreferences commit.
+   */
+  private fun cancelWithEditor(
+    context: Context,
+    sessionId: String,
+    editor: SharedPreferences.Editor
+  ) {
     // Read the card first: its own deep link and approval key are what name the
     // Open and Approve records, and the removal below drops them.
     val card = storedCard(context, sessionId)
@@ -105,16 +125,14 @@ internal object SessionNotifications {
       SessionNotificationIdentity.tag(sessionId),
       SessionNotificationIdentity.NOTIFICATION_ID
     )
-    state(context)
-      .edit()
+    editor
       .remove(KEY_PREFIX + sessionId)
       .remove(LEGACY_RETIRED_PREFIX + sessionId)
-      .commitOrReport("Cannot forget the cancelled session card")
     alarms(context).cancel(quietIntent(context, sessionId, 0))
     cancelActions(context, sessionId, card)
     // A superseded ask a crash left recorded is not named by the card, so the
     // teardown retires it from its own record.
-    sweepRetiring(context, sessionId)
+    sweepRetiring(context, sessionId, editor = editor)
     cancelLegacy(context, sessionId, card)
   }
 
@@ -380,7 +398,8 @@ internal object SessionNotifications {
   private fun sweepRetiring(
     context: Context,
     sessionId: String,
-    keep: Set<String> = emptySet()
+    keep: Set<String> = emptySet(),
+    editor: SharedPreferences.Editor? = null
   ) {
     val cancelled = retiring(context, sessionId) - keep
     if (cancelled.isEmpty()) {
@@ -389,7 +408,7 @@ internal object SessionNotifications {
     for (key in cancelled) {
       ApprovalGate.cancel(context, APPROVE_REQUEST_CODE, sessionId, key)
     }
-    updateRetiring(context, sessionId) { keys -> keys - cancelled }
+    updateRetiring(context, sessionId, editor) { keys -> keys - cancelled }
   }
 
   /** The superseded asks of one session that a later pass still has to retire. */
@@ -408,16 +427,19 @@ internal object SessionNotifications {
   private fun updateRetiring(
     context: Context,
     sessionId: String,
+    editor: SharedPreferences.Editor? = null,
     change: (Set<String>) -> Set<String>
   ) {
     val keys = change(retiring(context, sessionId))
-    val editor = state(context).edit()
+    val target = editor ?: state(context).edit()
     if (keys.isEmpty()) {
-      editor.remove(RETIRING_PREFIX + sessionId)
+      target.remove(RETIRING_PREFIX + sessionId)
     } else {
-      editor.putString(RETIRING_PREFIX + sessionId, JSONArray(keys.toList()).toString())
+      target.putString(RETIRING_PREFIX + sessionId, JSONArray(keys.toList()).toString())
     }
-    editor.commitOrReport("Cannot record the retired session ask")
+    if (editor == null) {
+      target.commitOrReport("Cannot record the retired session ask")
+    }
   }
 
   /**

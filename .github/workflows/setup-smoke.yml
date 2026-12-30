@@ -234,7 +234,7 @@ jobs:
       needs.setup-smoke.result == 'failure' &&
       github.repository == 'Kilo-Org/cloud' &&
       github.event_name != 'pull_request'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       issues: write

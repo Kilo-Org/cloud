@@ -1,5 +1,5 @@
 // oxlint-disable max-lines
-import { type ToolPart } from '@kilocode/cloud-agent-sdk';
+import { type FilePart, type ToolPart } from '@kilocode/cloud-agent-sdk';
 import * as React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ReadToolMarkdownModule from '../read-tool-markdown';
@@ -40,6 +40,7 @@ vi.mock('react', async importOriginal => {
     // `SelectableText` is invoked directly by the pure walker, outside a React
     // render, so the real `useContext` would throw on the null dispatcher.
     useContext: () => undefined,
+    useMemo: <T>(fn: () => T): T => fn(),
   };
 });
 vi.mock('@/components/ui/icons', () => ({
@@ -79,19 +80,21 @@ const {
   getToolImageAttachments,
   getToolFileAttachments,
   isMarkdownPath,
-  resolveMarkdownBody,
-  resolveReadCodeBody,
+  resolveReadFileDisplay,
+  buildMarkdownBody,
+  buildReadCodeBody,
   openSpy,
   getToolDisplay,
   toolPartHasDetails,
   buildResultRowsModel,
   buildTodoListModel,
 } = vi.hoisted(() => ({
-  getToolImageAttachments: vi.fn((): unknown[] => []),
-  getToolFileAttachments: vi.fn(() => []),
+  getToolImageAttachments: vi.fn(() => [] as FilePart[]),
+  getToolFileAttachments: vi.fn(() => [] as FilePart[]),
   isMarkdownPath: vi.fn(() => false),
-  resolveMarkdownBody: vi.fn(),
-  resolveReadCodeBody: vi.fn(),
+  resolveReadFileDisplay: vi.fn(),
+  buildMarkdownBody: vi.fn(),
+  buildReadCodeBody: vi.fn(),
   openSpy: vi.fn(),
   getToolDisplay: vi.fn(),
   toolPartHasDetails: vi.fn(),
@@ -99,11 +102,17 @@ const {
   buildTodoListModel: vi.fn(),
 }));
 vi.mock('../tool-card-attachments', () => ({ getToolImageAttachments, getToolFileAttachments }));
-// The real read model keeps its helpers; the three resolvers are spies so the
-// read body's routing can be driven and asserted.
+// The real read model keeps its helpers; the display lookup and body builders
+// are spies so the read body's routing can be driven and asserted.
 vi.mock('../read-tool-markdown', async importOriginal => {
   const actual = await importOriginal<typeof ReadToolMarkdownModule>();
-  return { ...actual, isMarkdownPath, resolveMarkdownBody, resolveReadCodeBody };
+  return {
+    ...actual,
+    isMarkdownPath,
+    resolveReadFileDisplay,
+    buildMarkdownBody,
+    buildReadCodeBody,
+  };
 });
 
 /**
@@ -241,8 +250,9 @@ describe('tool-card output caps removed', () => {
   beforeEach(() => {
     buildResultRowsModel.mockReset();
     buildTodoListModel.mockReset();
-    resolveReadCodeBody.mockReset();
-    resolveMarkdownBody.mockReset();
+    resolveReadFileDisplay.mockReset();
+    buildMarkdownBody.mockReset();
+    buildReadCodeBody.mockReset();
     isMarkdownPath.mockReset();
     getToolDisplay.mockReset();
     toolPartHasDetails.mockReset();
@@ -426,7 +436,16 @@ describe('tool-card output caps removed', () => {
   });
 
   it('routes a completed code read through CodeBlock with the full text and the read cap', () => {
-    resolveReadCodeBody.mockReturnValue({
+    const display = {
+      path: 'src/main.ts',
+      text: longOutput,
+      lineStart: 1,
+      lineEnd: 1,
+      totalLines: 1,
+      truncated: false,
+    };
+    resolveReadFileDisplay.mockReturnValue(display);
+    buildReadCodeBody.mockReturnValue({
       text: longOutput,
       path: 'src/main.ts',
       footer: undefined,
@@ -443,12 +462,24 @@ describe('tool-card output caps removed', () => {
     expect((codeBlock.props as { code?: unknown }).code).toBe(longOutput);
     expect((codeBlock.props as { maxLength?: unknown }).maxLength).toBe(READ_CODE_CHARACTER_CAP);
     expect(findByType(root, 'MonoScrollBlock')).toHaveLength(0);
+    expect(resolveReadFileDisplay).toHaveBeenCalledWith(part);
+    expect(buildReadCodeBody).toHaveBeenCalledWith(display);
+    expect(buildMarkdownBody).not.toHaveBeenCalled();
   });
 
   it('routes a markdown read to ReadMarkdownBody with the full body and no mono block', () => {
     isMarkdownPath.mockReturnValue(true);
+    const display = {
+      path: '/repo/README.md',
+      text: '# Full',
+      lineStart: 1,
+      lineEnd: 1,
+      totalLines: 1,
+      truncated: false,
+    };
     const markdownBody = { text: '# Full', footer: undefined };
-    resolveMarkdownBody.mockReturnValue(markdownBody);
+    resolveReadFileDisplay.mockReturnValue(display);
+    buildMarkdownBody.mockReturnValue(markdownBody);
     const part = makeCompletedPart('read', { filePath: 'README.md' });
     // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
     const root = ReadToolCardBody({ part }) as unknown as React.ReactElement;
@@ -459,24 +490,15 @@ describe('tool-card output caps removed', () => {
       throw new Error('body not found');
     }
     expect((bodyElement.props as { body?: unknown }).body).toBe(markdownBody);
-    expect(resolveReadCodeBody).not.toHaveBeenCalled();
+    expect(buildReadCodeBody).not.toHaveBeenCalled();
     expect(findByType(root, 'MonoScrollBlock')).toHaveLength(0);
-  });
-
-  it('skips resolving the code body for image reads', () => {
-    isMarkdownPath.mockReturnValue(false);
-    getToolImageAttachments.mockReturnValue([{ id: 'image-1' }]);
-    const part = makeCompletedPart('read', { filePath: 'image.png' });
-    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
-    const root = ReadToolCardBody({ part }) as unknown as React.ReactElement;
-    expect(resolveReadCodeBody).not.toHaveBeenCalled();
-    expect(findByType(root, 'CodeBlock')).toHaveLength(0);
-    expect(findByType(root, 'ReadMarkdownBody')).toHaveLength(0);
+    expect(resolveReadFileDisplay).toHaveBeenCalledWith(part);
+    expect(buildMarkdownBody).toHaveBeenCalledWith(display);
+    expect(buildReadCodeBody).not.toHaveBeenCalled();
   });
 
   it('keeps the error text and renders no body for an error read', () => {
     isMarkdownPath.mockReturnValue(true);
-    resolveMarkdownBody.mockReturnValue(undefined);
     const part: ToolPart = {
       id: 'read-error-1',
       sessionID: 'session-1',
@@ -493,16 +515,27 @@ describe('tool-card output caps removed', () => {
     };
     // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
     const root = ReadToolCardBody({ part }) as unknown as React.ReactElement;
-    expect(resolveMarkdownBody).toHaveBeenCalledWith(part);
+    expect(resolveReadFileDisplay).toHaveBeenCalledWith(part);
     // `SelectableText` renders a read-only `TextInput` whose text flows
     // through the `value` prop, not a `Text` element with children.
     const inputs = findByType(root, 'TextInput');
     expect(inputs.some(el => (el.props as { value?: unknown }).value === 'boom')).toBe(true);
     expect(findByType(root, 'ReadMarkdownBody')).toHaveLength(0);
+    expect(buildMarkdownBody).not.toHaveBeenCalled();
+    expect(buildReadCodeBody).not.toHaveBeenCalled();
   });
 
   it('renders This file is empty. for an empty completed read', () => {
-    resolveReadCodeBody.mockReturnValue({ text: '', path: 'src/empty.ts', footer: undefined });
+    const display = {
+      path: 'src/empty.ts',
+      text: '',
+      lineStart: 1,
+      lineEnd: 0,
+      totalLines: 0,
+      truncated: false,
+    };
+    resolveReadFileDisplay.mockReturnValue(display);
+    buildReadCodeBody.mockReturnValue({ text: '', path: 'src/empty.ts', footer: undefined });
     const part = makeCompletedPart('read', { filePath: 'src/empty.ts' });
     // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
     const root = ReadToolCardBody({ part }) as unknown as React.ReactElement;
@@ -515,10 +548,39 @@ describe('tool-card output caps removed', () => {
     expect(emptyTexts).toHaveLength(1);
     expect(findByType(root, 'CodeBlock')).toHaveLength(0);
     expect(findByType(root, 'ReadMarkdownBody')).toHaveLength(0);
+    expect(buildReadCodeBody).toHaveBeenCalledWith(display);
+  });
+
+  it('skips the code body for an image read', () => {
+    getToolImageAttachments.mockReturnValue([
+      {
+        id: 'image-1',
+        sessionID: 'session-1',
+        messageID: 'message-1',
+        type: 'file',
+        mime: 'image/png',
+        url: '',
+      },
+    ]);
+    resolveReadFileDisplay.mockReturnValue({
+      path: 'image.png',
+      text: 'Image read successfully',
+      lineStart: 1,
+      lineEnd: 1,
+      totalLines: 1,
+      truncated: false,
+    });
+    const part = makeCompletedPart('read', { filePath: 'image.png' });
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = ReadToolCardBody({ part }) as unknown as React.ReactElement;
+    expect(resolveReadFileDisplay).toHaveBeenCalledWith(part);
+    expect(buildReadCodeBody).not.toHaveBeenCalled();
+    expect(findByType(root, 'CodeBlock')).toHaveLength(0);
+    expect(findByType(root, 'ReadMarkdownBody')).toHaveLength(0);
   });
 
   it('falls back to the raw output CodeBlock when the read display is malformed', () => {
-    resolveReadCodeBody.mockReturnValue(undefined);
+    resolveReadFileDisplay.mockReturnValue(undefined);
     const part = makeCompletedPart('read', { filePath: 'src/main.ts' });
     // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
     const root = ReadToolCardBody({ part }) as unknown as React.ReactElement;
@@ -531,6 +593,7 @@ describe('tool-card output caps removed', () => {
     expect((codeBlock.props as { code?: unknown }).code).toBe(longOutput);
     expect((codeBlock.props as { maxLength?: unknown }).maxLength).toBe(READ_CODE_CHARACTER_CAP);
     expect(findByType(root, 'ReadMarkdownBody')).toHaveLength(0);
+    expect(buildReadCodeBody).not.toHaveBeenCalled();
   });
 
   it.each([

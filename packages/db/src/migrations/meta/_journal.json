@@ -4548,8 +4548,15 @@
     {
       "idx": 649,
       "version": "7",
+      "when": 1798682001000,
+      "tag": "0649_external_side_effect_outbox_invite_terminal_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 650,
+      "version": "7",
       "when": 1798683000000,
-      "tag": "0649_organizations_active_oss_sponsorship_created_at_id_index",
+      "tag": "0650_organizations_active_oss_sponsorship_created_at_id_index",
       "breakpoints": true
     }
   ]

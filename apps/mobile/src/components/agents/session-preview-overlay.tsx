@@ -123,7 +123,7 @@ function SessionPreviewContent({
   // The DB row carries the status and cost a live preview keeps updating. A
   // non-live, hidden, or finished target polls nothing.
   const liveRowQuery = useQuery({
-    ...trpc.cliSessionsV2.get.queryOptions({ session_id: sessionId }),
+    ...trpc.cliSessionsV2.getPreviewStatus.queryOptions({ session_id: sessionId }),
     enabled: live && visible,
     refetchInterval: query => liveRowPollInterval({ live, visible, row: query.state.data }),
     refetchIntervalInBackground: false,

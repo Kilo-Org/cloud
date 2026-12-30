@@ -412,18 +412,16 @@ describe('SessionPreviewOverlay transcript serialization', () => {
     await flushQueries();
     expect(pending).toHaveLength(1);
 
-    act(() => {
-      client.setQueryData(ROW_QUERY_KEY, RUNNING_ROW);
-    });
-    await flushQueries();
-    expect(pending).toHaveLength(1);
-
     const initial = pending[0];
     if (!initial) {
       throw new Error('missing initial read');
     }
     await settleFailure(initial);
 
+    act(() => {
+      client.setQueryData(ROW_QUERY_KEY, RUNNING_ROW);
+    });
+    await flushQueries();
     expect(pending).toHaveLength(1);
   });
 
@@ -618,7 +616,9 @@ describe('SessionPreviewOverlay transcript serialization', () => {
       closeSessionPreviewStore();
     });
     await flushQueries();
-    expect(renderer).toBeDefined();
+    const snapshot = getSessionPreviewSnapshot();
+    expect(snapshot.target).not.toBeNull();
+    expect(snapshot.visible).toBe(false);
 
     await settleSuccess(initial);
     expect(pending).toHaveLength(1);

@@ -1,6 +1,7 @@
 import 'server-only';
 
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { buildServiceAccountProvisionRows } from '@kilocode/db';
 import {
   kilocode_users,
   organization_memberships,
@@ -11,21 +12,11 @@ import {
   type OrganizationServiceAccount,
   type OrganizationServiceAccountStatus,
 } from '@kilocode/db/schema';
-import {
-  generateOpenRouterDownstreamSafetyIdentifier,
-  generateOpenRouterUpstreamSafetyIdentifier,
-  generateVercelDownstreamSafetyIdentifier,
-} from '@kilocode/web-shared/lib/ai-gateway/providerHash';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
-import {
-  SERVICE_ACCOUNT_EMAIL_DOMAIN,
-  SERVICE_ACCOUNT_USER_ID_PREFIX,
-  isServiceAccountUserId,
-  serviceAccountEmail,
-  serviceAccountUserId,
-} from '@kilocode/uts-contracts';
+import { SERVICE_ACCOUNT_USER_ID_PREFIX, isServiceAccountUserId } from '@kilocode/uts-contracts';
 import { updateOrganizationUserLimit } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import {
   lockLiveOrganizationForServiceAccountMutation,
@@ -37,11 +28,10 @@ import { alias } from 'drizzle-orm/pg-core';
 
 export {
   SERVICE_ACCOUNT_EMAIL_DOMAIN,
-  SERVICE_ACCOUNT_USER_ID_PREFIX,
-  isServiceAccountUserId,
   serviceAccountEmail,
   serviceAccountUserId,
-};
+} from '@kilocode/uts-contracts';
+export { SERVICE_ACCOUNT_USER_ID_PREFIX, isServiceAccountUserId };
 export {
   SERVICE_ACCOUNT_DELETED_REASON,
   SERVICE_ACCOUNT_SUSPENDED_REASON,
@@ -245,42 +235,22 @@ export async function createOrganizationServiceAccount(input: {
     }
 
     const id = deterministicId ?? randomUUID();
-    const kiloUserId = serviceAccountUserId(id);
-    const email = serviceAccountEmail(id);
-
-    await tx.insert(kilocode_users).values({
-      id: kiloUserId,
-      google_user_email: email,
-      normalized_email: email,
-      email_domain: SERVICE_ACCOUNT_EMAIL_DOMAIN,
-      google_user_name: trimmedName,
-      google_user_image_url: '',
-      is_bot: true,
-      api_token_pepper: randomBytes(32).toString('hex'),
-      stripe_customer_id: `bot_stripe_${kiloUserId}`,
-      openrouter_upstream_safety_identifier: generateOpenRouterUpstreamSafetyIdentifier(kiloUserId),
-      openrouter_downstream_safety_identifier:
-        generateOpenRouterDownstreamSafetyIdentifier(kiloUserId),
-      vercel_downstream_safety_identifier: generateVercelDownstreamSafetyIdentifier(kiloUserId),
+    const provision = buildServiceAccountProvisionRows({
+      id,
+      organizationId: input.organizationId,
+      name: trimmedName,
+      description: trimmedDescription,
+      createdByUserId: input.createdByUserId,
+      openRouterOrgId: getEnvVariable('OPENROUTER_ORG_ID'),
     });
+    const kiloUserId = provision.kiloUserId;
 
-    await tx.insert(organization_memberships).values({
-      organization_id: input.organizationId,
-      kilo_user_id: kiloUserId,
-      role: 'member',
-    });
+    await tx.insert(kilocode_users).values(provision.user);
+    await tx.insert(organization_memberships).values(provision.membership);
 
     const [created] = await tx
       .insert(organization_service_accounts)
-      .values({
-        id,
-        organization_id: input.organizationId,
-        kilo_user_id: kiloUserId,
-        name: trimmedName,
-        description: trimmedDescription,
-        status: 'active',
-        created_by_user_id: input.createdByUserId,
-      })
+      .values(provision.serviceAccount)
       .returning();
 
     if (!created) {

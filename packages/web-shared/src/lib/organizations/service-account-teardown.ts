@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { serviceAccountMutationLockSql } from '@kilocode/db';
 import {
   kilocode_users,
   organization_memberships,
@@ -30,9 +31,7 @@ export async function lockOrganizationServiceAccountMutations(
   tx: DrizzleTransaction,
   organizationId: string
 ): Promise<void> {
-  await tx.execute(
-    sql`SELECT pg_advisory_xact_lock(hashtextextended('org_service_accounts:' || ${organizationId.toLowerCase()}, 0))`
-  );
+  await tx.execute(serviceAccountMutationLockSql(organizationId));
 }
 
 /**

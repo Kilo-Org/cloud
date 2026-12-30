@@ -1,23 +1,33 @@
-import crypto from 'crypto';
+import {
+  generateOpenRouterDownstreamSafetyIdentifier,
+  generateOpenRouterUpstreamSafetyIdentifier as generateOpenRouterUpstreamSafetyIdentifierForOrg,
+  generateProviderSafetyHash,
+  generateVercelDownstreamSafetyIdentifier,
+  OPENROUTER_HASH_TAG,
+  VERCEL_HASH_TAG,
+} from '@kilocode/db';
 import { type Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
-import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
-import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { isGatewayBackend } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+
+export { generateOpenRouterDownstreamSafetyIdentifier, generateVercelDownstreamSafetyIdentifier };
+
+export function generateOpenRouterUpstreamSafetyIdentifier(userId: string): string | null {
+  return generateOpenRouterUpstreamSafetyIdentifierForOrg(
+    userId,
+    getEnvVariable('OPENROUTER_ORG_ID')
+  );
+}
 
 export function generateProviderSpecificHash(payload: string, provider: Provider): string {
-  const salt = 'd20250815';
   const pepper =
     provider.type === 'vercel'
-      ? 'vercel'
+      ? VERCEL_HASH_TAG
       : provider.type === 'openrouter'
-        ? 'henk is a boss'
+        ? OPENROUTER_HASH_TAG
         : provider.apiUrl;
-  return crypto
-    .createHash('sha256')
-    .update(salt + pepper + payload)
-    .digest('base64');
+  return generateProviderSafetyHash(payload, pepper);
 }
 
 export function generateProviderSpecificSessionHash(
@@ -26,31 +36,6 @@ export function generateProviderSpecificSessionHash(
   provider: Provider
 ): string {
   return generateProviderSpecificHash(userId + '-' + sessionId, provider);
-}
-
-export function generateOpenRouterDownstreamSafetyIdentifier(userId: string): string {
-  return generateProviderSpecificHash(userId, OPENROUTER);
-}
-
-export function generateVercelDownstreamSafetyIdentifier(userId: string): string {
-  return generateProviderSpecificHash(userId, VERCEL_AI_GATEWAY);
-}
-
-export function generateOpenRouterUpstreamSafetyIdentifier(userId: string): string | null {
-  const orgId = getEnvVariable('OPENROUTER_ORG_ID');
-  if (!orgId) {
-    console.error(
-      '[generateOpenRouterUpstreamSafetyIdentifier] OPENROUTER_ORG_ID is not set, please set it in .env.local'
-    );
-    return null;
-  }
-  const userHash = generateOpenRouterDownstreamSafetyIdentifier(userId);
-  // OpenRouter combines organization, user, and safety_identifier with hyphens for its identifier.
-  // applyTrackingIds sends the same downstream hash for both request fields, requiring both copies.
-  return crypto
-    .createHash('sha256')
-    .update(orgId + '-' + userHash + '-' + userHash)
-    .digest('hex');
 }
 
 // OpenAI rejects longer keys with `string_above_max_length`.

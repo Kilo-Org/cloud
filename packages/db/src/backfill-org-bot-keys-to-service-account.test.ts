@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import type { jest as JestGlobal } from '@jest/globals';
 
@@ -12,6 +13,10 @@ jest.mock('pg', () => {
 
 import { Pool } from 'pg';
 import { main } from './backfill-org-bot-keys-to-service-account';
+import {
+  generateOpenRouterDownstreamSafetyIdentifier,
+  generateVercelDownstreamSafetyIdentifier,
+} from './service-account-mutations';
 
 const APP_URL = 'postgres://app.example/db';
 const UTS_URL = 'postgres://uts.example/db';
@@ -81,6 +86,14 @@ function createAppHandler(options: {
     }
     return { rows: [] };
   };
+}
+
+function expectedUpstreamSafetyIdentifier(userId: string): string {
+  const userHash = generateOpenRouterDownstreamSafetyIdentifier(userId);
+  return crypto
+    .createHash('sha256')
+    .update('synthetic-org-' + userHash + '-' + userHash)
+    .digest('hex');
 }
 
 function createUtsHandler(unboundOrgs: UnboundOrgRow[], boundCount = 0): QueryHandler {
@@ -155,6 +168,7 @@ function installPools(appHandler: QueryHandler, utsHandler: QueryHandler) {
 const originalArgv = [...process.argv];
 const originalPostgresUrl = process.env.POSTGRES_URL;
 const originalUtsPostgresUrl = process.env.UTS_POSTGRES_URL;
+const originalOpenRouterOrgId = process.env.OPENROUTER_ORG_ID;
 let logs: string[] = [];
 let logSpy: { mockRestore(): void };
 
@@ -176,6 +190,8 @@ afterEach(() => {
   else process.env.POSTGRES_URL = originalPostgresUrl;
   if (originalUtsPostgresUrl === undefined) delete process.env.UTS_POSTGRES_URL;
   else process.env.UTS_POSTGRES_URL = originalUtsPostgresUrl;
+  if (originalOpenRouterOrgId === undefined) delete process.env.OPENROUTER_ORG_ID;
+  else process.env.OPENROUTER_ORG_ID = originalOpenRouterOrgId;
 });
 
 describe('backfill-org-bot-keys-to-service-account', () => {
@@ -226,6 +242,10 @@ describe('backfill-org-bot-keys-to-service-account', () => {
     expect(appQueries.some(record => record.sql.includes('INSERT INTO'))).toBe(false);
     const lockQuery = appQueries.find(record => record.sql.includes('pg_advisory_xact_lock'));
     expect(lockQuery?.params).toEqual([`org_service_accounts:${ORG_ID.toLowerCase()}`]);
+    const lockIndex = appQueries.indexOf(lockQuery!);
+    const orgLockIndex = appQueries.findIndex(record => record.sql.includes('FOR SHARE'));
+    expect(lockIndex).toBeGreaterThanOrEqual(0);
+    expect(orgLockIndex).toBeGreaterThan(lockIndex);
 
     expect(pools.uts.clients).toHaveLength(2);
     const writeQueries = pools.uts.clients[1]!.queries;
@@ -238,6 +258,7 @@ describe('backfill-org-bot-keys-to-service-account', () => {
   });
 
   it('creates a default service account atomically in apply mode before binding keys', async () => {
+    delete process.env.OPENROUTER_ORG_ID;
     process.argv.push('--apply');
     const pools = installPools(
       createAppHandler({ existingServiceAccount: false }),
@@ -258,9 +279,23 @@ describe('backfill-org-bot-keys-to-service-account', () => {
     expect(userInsert).toBeDefined();
     expect(membershipInsert).toBeDefined();
     expect(accountInsert).toBeDefined();
+    expect(userInsert?.sql).toEqual(
+      expect.stringContaining('openrouter_upstream_safety_identifier')
+    );
+    expect(userInsert?.sql).toEqual(
+      expect.stringContaining('openrouter_downstream_safety_identifier')
+    );
+    expect(userInsert?.sql).toEqual(expect.stringContaining('vercel_downstream_safety_identifier'));
     const botUserId = userInsert?.params?.[0];
     expect(typeof botUserId).toBe('string');
-    expect(membershipInsert?.params).toEqual([ORG_ID, botUserId]);
+    expect(userInsert?.params?.[9]).toBeNull();
+    expect(userInsert?.params?.[10]).toBe(
+      generateOpenRouterDownstreamSafetyIdentifier(String(botUserId))
+    );
+    expect(userInsert?.params?.[11]).toBe(
+      generateVercelDownstreamSafetyIdentifier(String(botUserId))
+    );
+    expect(membershipInsert?.params).toEqual([ORG_ID, botUserId, 'member']);
     expect(accountInsert?.params?.slice(1, 3)).toEqual([ORG_ID, botUserId]);
     expect(logs).toContain(
       `[APPLY] org=${ORG_ID} created Default Service Account (${String(botUserId)})`
@@ -274,6 +309,22 @@ describe('backfill-org-bot-keys-to-service-account', () => {
     expect(logs).toContain(
       `[APPLY] org=${ORG_ID} bound 4 legacy org_bot_keys row(s) to ${String(botUserId)}`
     );
+  });
+
+  it('populates the OpenRouter upstream safety identifier when OPENROUTER_ORG_ID is set', async () => {
+    process.env.OPENROUTER_ORG_ID = 'synthetic-org';
+    process.argv.push('--apply');
+    const pools = installPools(
+      createAppHandler({ existingServiceAccount: false }),
+      createUtsHandler([{ org_id: ORG_ID, key_count: '1' }], 1)
+    );
+
+    await main();
+
+    const appQueries = pools.app.clients[0]!.queries;
+    const userInsert = appQueries.find(record => record.sql.includes('INSERT INTO kilocode_users'));
+    const botUserId = String(userInsert?.params?.[0]);
+    expect(userInsert?.params?.[9]).toBe(expectedUpstreamSafetyIdentifier(botUserId));
   });
 
   it('skips a missing or deleted organization in apply mode without account queries or UTS writes', async () => {

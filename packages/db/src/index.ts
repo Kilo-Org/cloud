@@ -1,4 +1,18 @@
 export * from './schema';
+export {
+  buildServiceAccountProvisionRows,
+  generateOpenRouterDownstreamSafetyIdentifier,
+  generateOpenRouterUpstreamSafetyIdentifier,
+  generateProviderSafetyHash,
+  generateVercelDownstreamSafetyIdentifier,
+  OPENROUTER_HASH_TAG,
+  PROVIDER_HASH_PREFIX,
+  provisionServiceAccountSql,
+  serviceAccountMutationLockName,
+  serviceAccountMutationLockSql,
+  VERCEL_HASH_TAG,
+  type ServiceAccountProvisionInput,
+} from './service-account-mutations';
 export * from './schema-types';
 export * from './kiloclaw-pricing-catalog';
 export * from './kiloclaw-commit-retirement';

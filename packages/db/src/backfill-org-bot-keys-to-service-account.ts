@@ -1,7 +1,12 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { logPoolError } from './pool-error';
-import { serviceAccountEmail, serviceAccountUserId } from '../../uts-contracts/src/bot-identities';
+import {
+  lockLiveOrganizationForServiceAccountMutationSql,
+  provisionServiceAccountSql,
+  SERVICE_ACCOUNT_MUTATION_LOCK_RAW_SQL,
+  serviceAccountMutationLockName,
+} from './service-account-mutations';
 
 const DEFAULT_SERVICE_ACCOUNT_NAME = 'Default Service Account';
 const DEFAULT_SERVICE_ACCOUNT_DESCRIPTION =
@@ -105,15 +110,12 @@ export async function main() {
         let botUserId: string | null = null;
         try {
           await appClient.query('BEGIN');
-          const lockKey = `org_service_accounts:${orgId.toLowerCase()}`;
-          await appClient.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [lockKey]);
+          await appClient.query(SERVICE_ACCOUNT_MUTATION_LOCK_RAW_SQL, [
+            serviceAccountMutationLockName(orgId),
+          ]);
 
           const lockedOrg = await appClient.query<{ id: string }>(
-            `SELECT id::text AS id
-             FROM organizations
-             WHERE id = $1::uuid
-               AND deleted_at IS NULL
-             FOR SHARE`,
+            lockLiveOrganizationForServiceAccountMutationSql,
             [orgId]
           );
 
@@ -133,65 +135,18 @@ export async function main() {
             if (lockedExisting.rows[0]) {
               botUserId = lockedExisting.rows[0].kilo_user_id;
             } else {
-              const saId = randomUUID();
-              const kiloUserId = serviceAccountUserId(saId);
-              const email = serviceAccountEmail(saId);
-              const pepper = randomBytes(32).toString('hex');
+              const provision = provisionServiceAccountSql({
+                id: randomUUID(),
+                organizationId: orgId,
+                name: DEFAULT_SERVICE_ACCOUNT_NAME,
+                description: DEFAULT_SERVICE_ACCOUNT_DESCRIPTION,
+              });
+              for (const statement of provision.statements) {
+                await appClient.query(statement.sql, statement.params);
+              }
 
-              await appClient.query(
-                `INSERT INTO kilocode_users (
-                  id,
-                  google_user_email,
-                  normalized_email,
-                  email_domain,
-                  google_user_name,
-                  google_user_image_url,
-                  stripe_customer_id,
-                  api_token_pepper,
-                  is_bot
-                )
-                VALUES ($1, $2, $2, split_part($2, '@', 2), $3, '', $4, $5, true)`,
-                [
-                  kiloUserId,
-                  email,
-                  DEFAULT_SERVICE_ACCOUNT_NAME,
-                  `bot_stripe_${kiloUserId}`,
-                  pepper,
-                ]
-              );
-
-              await appClient.query(
-                `INSERT INTO organization_memberships (
-                  organization_id,
-                  kilo_user_id,
-                  role
-                )
-                VALUES ($1::uuid, $2, 'member')
-                ON CONFLICT DO NOTHING`,
-                [orgId, kiloUserId]
-              );
-
-              await appClient.query(
-                `INSERT INTO organization_service_accounts (
-                  id,
-                  organization_id,
-                  kilo_user_id,
-                  name,
-                  description,
-                  status
-                )
-                VALUES ($1::uuid, $2::uuid, $3, $4, $5, 'active')`,
-                [
-                  saId,
-                  orgId,
-                  kiloUserId,
-                  DEFAULT_SERVICE_ACCOUNT_NAME,
-                  DEFAULT_SERVICE_ACCOUNT_DESCRIPTION,
-                ]
-              );
-
-              botUserId = kiloUserId;
-              console.log(`[APPLY] org=${orgId} created Default Service Account (${kiloUserId})`);
+              botUserId = provision.kiloUserId;
+              console.log(`[APPLY] org=${orgId} created Default Service Account (${botUserId})`);
             }
           }
 

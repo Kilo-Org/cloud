@@ -9,8 +9,10 @@ import { CREDIT_CAMPAIGN_CATEGORY_PREFIX } from '@/lib/credit-campaigns-shared';
 import { parseStoreCreditRefundCategory } from '@/lib/credits/store-credit-contract';
 import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
 import {
+  closedCreditGrantIds,
   computeExpiration,
   computeCreditLotAllocations,
+  CREDIT_EXPIRATION_CLOSURE_CATEGORIES,
   type ExpiringTransaction,
 } from '@kilocode/db/credit-expiration';
 import { toNonNullish } from '@/lib/utils';
@@ -137,17 +139,8 @@ export async function getCreditBlocks(
   const isFirstPurchase = paidTransactionsCount === 0;
 
   // Build lookup sets for processed transactions
-  const processedById = new Set<string>();
-
-  for (const t of transactions) {
-    if (
-      t.credit_category === 'credits_expired' ||
-      t.credit_category === 'orb_credit_expired' ||
-      t.credit_category === 'orb_credit_voided'
-    ) {
-      if (t.original_transaction_id) processedById.add(t.original_transaction_id);
-    }
-  }
+  const processedById = closedCreditGrantIds(transactions);
+  const closureCategories = new Set<string>(CREDIT_EXPIRATION_CLOSURE_CATEGORIES);
 
   // Filter to unprocessed transactions with expiry dates
   const all_expiring_transactions = transactions.filter(
@@ -222,11 +215,11 @@ export async function getCreditBlocks(
       // The row's own category decides: only a closed grant expires or is
       // voided, and every other deduction is neither.
       const expiry: 'expired' | 'voided' | null =
-        tx.credit_category === 'credits_expired' || tx.credit_category === 'orb_credit_expired'
-          ? 'expired'
-          : tx.credit_category === 'orb_credit_voided'
+        tx.credit_category !== null && closureCategories.has(tx.credit_category)
+          ? tx.credit_category === 'orb_credit_voided'
             ? 'voided'
-            : null;
+            : 'expired'
+          : null;
       // Not every expiring source is a purchase: promotional, referral, Pass,
       // and admin credits are grants the user did not pay for directly. The
       // pair needs the grant's own free flag and recorded source to label it,
@@ -344,9 +337,9 @@ const INTERNAL_CREDIT_CATEGORIES: Readonly<Record<string, true>> = {
   orb_migration_accounting_adjustment: true,
   manual_decrement: true,
   orb_manual_decrement: true,
-  orb_credit_expired: true,
-  orb_credit_voided: true,
-  credits_expired: true,
+  ...Object.fromEntries(
+    CREDIT_EXPIRATION_CLOSURE_CATEGORIES.map(category => [category, true] as const)
+  ),
   'admin-cancel-refund-kilo-pass': true,
   'admin-cancel-kilo-pass-no-refund': true,
   organization_custom: true,

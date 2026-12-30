@@ -1,19 +1,8 @@
 import type { WorkerDb } from './client';
 import { credit_transactions, type CreditTransaction } from './schema';
 import { creditOwnerCondition, type CreditOwner } from './credit-expiration';
-import {
-  and,
-  asc,
-  eq,
-  getTableColumns,
-  inArray,
-  isNotNull,
-  isNull,
-  lte,
-  or,
-  sql,
-  type SQL,
-} from 'drizzle-orm';
+import { and, asc, eq, getTableColumns, isNotNull, lte, sql, type SQL } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 
 type DrizzleTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
 
@@ -50,19 +39,8 @@ export type RefundDebtPartition = {
   reversals: RefundDebtReversal[];
 };
 
-function correlatedOwnerCondition(alias: 'refund_allocation' | 'refund_reversal') {
-  return sql.raw(`(
-    (
-      "credit_transactions"."organization_id" is not null
-      and "${alias}"."organization_id" = "credit_transactions"."organization_id"
-    )
-    or (
-      "credit_transactions"."organization_id" is null
-      and "${alias}"."organization_id" is null
-      and "${alias}"."kilo_user_id" = "credit_transactions"."kilo_user_id"
-    )
-  )`);
-}
+const refundAllocation = alias(credit_transactions, 'refund_allocation');
+const refundReversal = alias(credit_transactions, 'refund_reversal');
 
 async function loadOutstandingRefundDebts(
   tx: DrizzleTransaction,
@@ -80,7 +58,7 @@ async function loadOutstandingRefundDebts(
           select sum("refund_allocation"."retired_microdollars" + "refund_allocation"."consumed_microdollars")
           from "credit_transactions" as "refund_allocation"
           where "refund_allocation"."credit_category" = 'refund_debt_absorbed:' || ${credit_transactions.id}::text
-            and ${correlatedOwnerCondition('refund_allocation')}
+            and ${creditOwnerCondition(refundAllocation)}
         ), 0)
       )`.mapWith(Number),
     })
@@ -97,7 +75,7 @@ async function loadOutstandingRefundDebts(
           where "refund_reversal"."source_transaction_id" = ${credit_transactions.id}
             and "refund_reversal"."refund_principal_microdollars" is not null
             and "refund_reversal"."refund_principal_microdollars" > 0
-            and ${correlatedOwnerCondition('refund_reversal')}
+            and ${creditOwnerCondition(refundReversal)}
         )`
       )
     )
@@ -163,12 +141,6 @@ export async function outstandingRefundDebtsForOwners(
   tx: DrizzleTransaction,
   owners: CreditOwner[]
 ): Promise<Map<string, OutstandingRefundDebt[]>> {
-  const uniqueOwners = [...new Map(owners.map(owner => [creditOwnerKey(owner), owner])).values()];
-  const organizationIds = uniqueOwners
-    .filter(owner => owner.type === 'organization')
-    .map(owner => owner.id.toLowerCase());
-  const userIds = uniqueOwners.filter(owner => owner.type === 'user').map(owner => owner.id);
-
   const debtsByOwner = new Map<string, OutstandingRefundDebt[]>();
   const collect = (debts: OutstandingRefundDebt[]) => {
     for (const debt of debts) {
@@ -178,23 +150,9 @@ export async function outstandingRefundDebtsForOwners(
       else debtsByOwner.set(key, [debt]);
     }
   };
-  const scopes: SQL[] = [];
-  if (organizationIds.length > 0) {
-    const organizationScope = and(
-      inArray(credit_transactions.organization_id, organizationIds),
-      isNotNull(credit_transactions.organization_id)
-    );
-    if (organizationScope) scopes.push(organizationScope);
-  }
-  if (userIds.length > 0) {
-    const userScope = and(
-      inArray(credit_transactions.kilo_user_id, userIds),
-      isNull(credit_transactions.organization_id)
-    );
-    if (userScope) scopes.push(userScope);
-  }
-  if (scopes.length === 0) return debtsByOwner;
-  collect(await loadOutstandingRefundDebts(tx, scopes.length === 1 ? scopes[0] : or(...scopes)));
+  const scope = creditOwnerCondition(owners);
+  if (!scope) return debtsByOwner;
+  collect(await loadOutstandingRefundDebts(tx, scope));
   return debtsByOwner;
 }
 

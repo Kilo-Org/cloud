@@ -5,8 +5,8 @@ import {
   organizations,
 } from './schema';
 import type { WorkerDb } from './client';
-import { and, eq, gt, inArray, isNotNull, isNull, notExists, sql, type SQL } from 'drizzle-orm';
-import { alias } from 'drizzle-orm/pg-core';
+import { and, eq, gt, inArray, isNotNull, isNull, notExists, or, sql, type SQL } from 'drizzle-orm';
+import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
 
 /**
  * The columns the expiration computation reads, declared once. The loader
@@ -541,13 +541,52 @@ export function computeExpiration(
 }
 export type CreditOwner = { type: 'user' | 'organization'; id: string };
 
-export function creditOwnerCondition(owner: CreditOwner) {
-  return owner.type === 'organization'
-    ? eq(creditTransactionsTable.organization_id, owner.id)
-    : and(
-        eq(creditTransactionsTable.kilo_user_id, owner.id),
-        isNull(creditTransactionsTable.organization_id)
-      );
+export type CreditOwnerColumns = {
+  organization_id: AnyPgColumn;
+  kilo_user_id: AnyPgColumn;
+};
+
+export function creditOwnerCondition(
+  owner: CreditOwner | CreditOwner[] | CreditOwnerColumns,
+  table: CreditOwnerColumns = creditTransactionsTable
+): SQL | undefined {
+  if (!Array.isArray(owner)) {
+    if ('type' in owner) {
+      return owner.type === 'organization'
+        ? eq(table.organization_id, owner.id)
+        : and(eq(table.kilo_user_id, owner.id), isNull(table.organization_id));
+    }
+    return (
+      or(
+        and(isNotNull(table.organization_id), eq(owner.organization_id, table.organization_id)),
+        and(
+          isNull(table.organization_id),
+          isNull(owner.organization_id),
+          eq(owner.kilo_user_id, table.kilo_user_id)
+        )
+      ) ?? sql`false`
+    );
+  }
+  const ids = (type: CreditOwner['type']) => [
+    ...new Set(
+      owner
+        .filter(item => item.type === type)
+        .map(item => (type === 'organization' ? item.id.toLowerCase() : item.id))
+    ),
+  ];
+  const organizations = ids('organization');
+  const users = ids('user');
+  const organizationScope =
+    organizations.length > 0
+      ? and(inArray(table.organization_id, organizations), isNotNull(table.organization_id))
+      : undefined;
+  const userScope =
+    users.length > 0
+      ? and(inArray(table.kilo_user_id, users), isNull(table.organization_id))
+      : undefined;
+  if (!organizationScope) return userScope;
+  if (!userScope) return organizationScope;
+  return or(organizationScope, userScope);
 }
 export type CreditExpirationOwnerState = OrganizationForExpiration;
 

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MOBILE_CLIENT_ID,
+  UTS_ATTESTATION_REFUSAL_HEADER,
   UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
   UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS,
   UTS_NATIVE_OIDC_CHALLENGE_LIFETIME_SECONDS,
@@ -859,13 +860,18 @@ describe('native email start attestation', () => {
       },
     };
     const listed = { ...deps, methods: { ...deps.methods, email: allowList } };
-    // A bogus challenge gets the challenge refusal, never the allow-list answer.
-    const bogus = await call(
-      listed,
+    // A bogus challenge gets the challenge refusal, never the allow-list answer or device refusal header.
+    const bogusResponse = await handleNativeSignInRequest(
+      jsonRequest(
+        UTS_NATIVE_EMAIL_START_PATH,
+        emailStartBody({ challenge_id: 'A'.repeat(43), challenge: 'B'.repeat(43) })
+      ),
       UTS_NATIVE_EMAIL_START_PATH,
-      emailStartBody({ challenge_id: 'A'.repeat(43), challenge: 'B'.repeat(43) })
+      listed
     );
-    expect(bogus).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
+    expect(bogusResponse?.status).toBe(400);
+    expect(bogusResponse?.headers.get(UTS_ATTESTATION_REFUSAL_HEADER)).toBeNull();
+    expect(await bogusResponse?.json()).toMatchObject({ error: 'invalid_grant' });
     // A spent, valid challenge for an address outside the list gets the recipient refusal.
     const challenge = await issueEmailChallenge(listed);
     const refused = await call(listed, UTS_NATIVE_EMAIL_START_PATH, emailStartBody(challenge));
@@ -894,6 +900,53 @@ describe('native email start attestation', () => {
     if (registered?.method !== 'registerAppAttestKey') throw new Error('the key was not stored');
     expect(registered.publicKey).toHaveLength(65);
     expect(provider.calls.filter(call => call.method === 'startEmail')).toHaveLength(1);
+  });
+
+  it('sets X-Kilo-Attestation-Refused on malformed or refused Play Integrity email start proofs', async () => {
+    const store = keyStore();
+    const service = await verifiedAttestation(store.access, async () => ({
+      status: 'decoded',
+      verdict: {
+        ...playVerdict({
+          requestHash: '0'.repeat(64),
+          packageName: PACKAGE,
+          certificateDigest: Buffer.from(DIGEST).toString('base64url'),
+          appRecognitionVerdict: 'UNRECOGNIZED_VERSION',
+          deviceRecognitionVerdict: [],
+        }),
+        requestDetails: {
+          requestPackageName: PACKAGE,
+          requestHash: '0'.repeat(64),
+          timestampMillis: Date.now(),
+        },
+      },
+    }));
+    const { deps } = emailStartDeps({ attestation: service.attestation });
+    const c1 = await issueEmailChallenge(deps);
+    const malformed = await handleNativeSignInRequest(
+      jsonRequest(
+        UTS_NATIVE_EMAIL_START_PATH,
+        emailStartBody(c1, { type: 'play_integrity', proof: 'not-a-jwe' })
+      ),
+      UTS_NATIVE_EMAIL_START_PATH,
+      deps
+    );
+    expect(malformed?.status).toBe(400);
+    expect(malformed?.headers.get(UTS_ATTESTATION_REFUSAL_HEADER)).toBe('1');
+    expect(await malformed?.json()).toMatchObject({ error: 'invalid_grant' });
+
+    const c2 = await issueEmailChallenge(deps);
+    const refused = await handleNativeSignInRequest(
+      jsonRequest(
+        UTS_NATIVE_EMAIL_START_PATH,
+        emailStartBody(c2, { type: 'play_integrity', proof: playIntegrityToken() })
+      ),
+      UTS_NATIVE_EMAIL_START_PATH,
+      deps
+    );
+    expect(refused?.status).toBe(400);
+    expect(refused?.headers.get(UTS_ATTESTATION_REFUSAL_HEADER)).toBe('1');
+    expect(await refused?.json()).toMatchObject({ error: 'invalid_grant' });
   });
 
   it('asks for a new key when the assertion names one UTS does not hold, and spends the challenge', async () => {

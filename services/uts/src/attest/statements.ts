@@ -46,6 +46,7 @@ type ClaimRow = {
 const MAX_CLAIM_ATTEMPTS = 2;
 const NON_CLAIMED_OUTCOMES = [
   'attested',
+  'browser_verified',
   'proof_required',
   'unknown_key',
   'busy',
@@ -73,9 +74,11 @@ function claimDecision(proofType: string | null, tail: SQL): SQL {
       case when b.code_status = 'consumed' then 'reused' else 'invalid_grant' end
     when b.claim_state in ('attested', 'exempt') then 'attested'
     when b.claim_state = 'refused' then 'refused'
-    when b.code_status = 'consumed' then 'invalid_grant'
+    when b.code_status = 'consumed' then
+      case when b.mobile_browser_verified and b.claim_state is null then 'reused' else 'invalid_grant' end
     when b.busy then 'busy'
-    when ${proofType}::text is null then 'proof_required'
+    when ${proofType}::text is null then
+      case when b.mobile_browser_verified and b.claim_state is null then 'browser_verified' else 'proof_required' end
     ${tail}
   end`;
 }
@@ -123,6 +126,7 @@ async function readClaimDecision(
         (c.code_hash is not null) as code_found,
         ${codeMatches(input)} is true as matches,
         c.status::text as code_status,
+        coalesce(c.mobile_browser_verified, false) as mobile_browser_verified,
         a.state::text as claim_state,
         coalesce(a.claimed_at > ${expiredLease}, false) as busy
       from (select 1) anchor
@@ -162,6 +166,7 @@ export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promis
       select
         c.status::text as status,
         c.account_id::text as account_id,
+        c.mobile_browser_verified as mobile_browser_verified,
         ${codeMatches(input)} is true as matches
       from ${code} c
       where c.code_hash = ${hash}
@@ -181,6 +186,7 @@ export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promis
         exists (select 1 from locked_code) as code_found,
         (select status from locked_code) as code_status,
         (select account_id from locked_code) as account_id,
+        coalesce((select mobile_browser_verified from locked_code), false) as mobile_browser_verified,
         coalesce((select matches from locked_code), false) as matches,
         (select state from locked_claim) as claim_state,
         coalesce((select busy from locked_claim), false) as busy
@@ -240,7 +246,7 @@ export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promis
         else d.outcome
       end as outcome,
       (
-        d.outcome in ('proof_required', 'unknown_key')
+        d.outcome in ('browser_verified', 'proof_required', 'unknown_key')
         or (d.outcome = 'claimed' and not exists (select 1 from upserted))
         or (d.outcome = 'invalid_grant' and d.consumed_recheck)
       ) as recheck,

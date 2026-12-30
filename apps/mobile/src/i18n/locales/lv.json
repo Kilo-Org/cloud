@@ -1718,6 +1718,19 @@
       "disconnectTitle": "Atvienot Bitbucket?",
       "disconnectMessage": "Kilo pārtrauks pārskatīt šīs organizācijas Bitbucket pull pieprasījumus. Tu vari atkal izveidot savienojumu jebkurā laikā.",
       "disconnectFailed": "Neizdevās atvienot Bitbucket. Mēģini vēlreiz."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Pārvaldīto webhook neizdevās noņemt automātiski; dzēs to GitLab vai sinhronizē webhook atkārtoti.",
+      "followUp": "Izlabo piekļuvi vai projekta iestatījumus GitLab, pēc tam izvēlies tos vēlreiz un saglabā.",
+      "toast_zero": "Koda pārskatītājs iespējots; {{count}} repozitoriju tika izslēgts. Pārskatiet informāciju zemāk.",
+      "toast_other": "Koda pārskatītājs iespējots; {{count}} repozitoriji tika izslēgti. Pārskatiet informāciju zemāk.",
+      "title_zero": "{{count}} repozitoriju tika izslēgti, iespējojot Koda pārskatītāju",
+      "title_other": "{{count}} repozitoriji tika izslēgti, iespējojot Koda pārskatītāju",
+      "description_zero": "Koda pārskatītājs ir iespējots taviem pārējiem atlasītajiem repozitorijiem. Tālāk norādītos repozitorijus neizdevās iestatīt, un tie tika noņemti no tavas atlases:",
+      "description_one": "Koda pārskatītājs ir iespējots taviem pārējiem atlasītajiem repozitorijiem. Tālāk norādīto repozitoriju neizdevās iestatīt, un tas tika noņemts no tavas atlases:",
+      "description_other": "Koda pārskatītājs ir iespējots taviem pārējiem atlasītajiem repozitorijiem. Tālāk norādītos repozitorijus neizdevās iestatīt, un tie tika noņemti no tavas atlases:",
+      "toast_one": "Koda pārskatītājs iespējots; {{count}} repozitorijs tika izslēgts. Pārskati detaļas zemāk.",
+      "title_one": "{{count}} repozitorijs tika izslēgts, iespējojot koda pārskatītāju"
     }
   },
   "securityAgent": {

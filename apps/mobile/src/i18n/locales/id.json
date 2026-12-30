@@ -1120,6 +1120,13 @@
       "disconnectTitle": "Putuskan Bitbucket?",
       "disconnectMessage": "Kilo akan berhenti meninjau pull request Bitbucket untuk organisasi ini. Anda dapat menghubungkan kembali kapan saja.",
       "disconnectFailed": "Tidak dapat memutuskan Bitbucket. Coba lagi."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Webhook yang dikelola tidak dapat dihapus secara otomatis; hapus di GitLab atau sinkronkan ulang webhook.",
+      "followUp": "Perbaiki akses atau pengaturan proyek di GitLab, lalu pilih kembali dan simpan.",
+      "toast_other": "Peninjau Kode diaktifkan; {{count}} repositori dinonaktifkan. Tinjau detail di bawah ini.",
+      "title_other": "{{count}} repositori dinonaktifkan saat mengaktifkan Code Reviewer",
+      "description_other": "Code Reviewer diaktifkan untuk repositori lain yang kamu pilih. Repositori di bawah ini tidak dapat disiapkan dan telah dihapus dari pilihanmu:"
     }
   },
   "securityAgent": {

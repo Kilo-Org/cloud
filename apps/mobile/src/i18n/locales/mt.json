@@ -1780,6 +1780,25 @@
       "disconnectTitle": "Tiskonnettja Bitbucket?",
       "disconnectMessage": "Kilo se jieqaf jirrevedi pull requests ta' Bitbucket għal din l-organizzazzjoni. Tista' terġa' tqabbad f'kull ħin.",
       "disconnectFailed": "Ma setgħetx tiġi skonnettjata Bitbucket. Erġa' pprova."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Il-webhook immaniġġjat ma setax jitneħħa awtomatikament; ħassru f'GitLab jew erġa' sinkronizza l-webhooks.",
+      "followUp": "Irranġa l-aċċess jew is-settings tal-proġett f'GitLab, imbagħad agħżelhom mill-ġdid u ssejvja.",
+      "toast_two": "Ir-Reviżur tal-kodiċi attivat; {{count}} repożitorji ġew mitfija. Iċċekkja d-dettalji hawn taħt.",
+      "toast_few": "Ir-Reviżur tal-kodiċi attivat; {{count}} repożitorji ġew mitfija. Iċċekkja d-dettalji hawn taħt.",
+      "toast_many": "Ir-Reviżur tal-kodiċi attivat; {{count}} repożitorji ġew mitfija. Iċċekkja d-dettalji hawn taħt.",
+      "toast_other": "Ir-Reviżur tal-kodiċi attivat; {{count}} repożitorji ġew mitfija. Iċċekkja d-dettalji hawn taħt.",
+      "title_two": "{{count}} repożitorji ġew mitfija waqt li qed tixgħel ir-Reviżur tal-kodiċi",
+      "title_few": "{{count}} repożitorji ġew mitfija waqt li qed tixgħel ir-Reviżur tal-kodiċi",
+      "title_many": "{{count}} repożitorji ġew mitfija waqt li qed tixgħel ir-Reviżur tal-kodiċi",
+      "title_other": "{{count}} repożitorji ġew mitfija waqt li qed tixgħel ir-Reviżur tal-kodiċi",
+      "description_one": "Ir-Reviżur tal-kodiċi huwa mixgħul għar-repożitorji l-oħra li għażilt. Ir-repożitorju hawn taħt ma setax jiġi konfigurat u tneħħa mill-għażla tiegħek:",
+      "description_two": "Ir-Reviżur tal-kodiċi huwa mixgħul għar-repożitorji l-oħra li għażilt. Ir-repożitorji hawn taħt ma setgħux jiġu konfigurati u tneħħew mill-għażla tiegħek:",
+      "description_few": "Ir-Reviżur tal-kodiċi huwa mixgħul għar-repożitorji l-oħra li għażilt. Ir-repożitorji hawn taħt ma setgħux jiġu konfigurati u tneħħew mill-għażla tiegħek:",
+      "description_many": "Ir-Reviżur tal-kodiċi huwa mixgħul għar-repożitorji l-oħra li għażilt. Ir-repożitorji hawn taħt ma setgħux jiġu konfigurati u tneħħew mill-għażla tiegħek:",
+      "description_other": "Ir-Reviżur tal-kodiċi huwa mixgħul għar-repożitorji l-oħra li għażilt. Ir-repożitorji hawn taħt ma setgħux jiġu konfigurati u tneħħew mill-għażla tiegħek:",
+      "toast_one": "Ir-Reviżur tal-kodiċi ġie attivat; {{count}} repożitorju ġie mitfi. Irrevedi d-dettalji hawn taħt.",
+      "title_one": "{{count}} repożitorju ġie mitfi waqt l-attivazzjoni tar-Reviżur tal-kodiċi"
     }
   },
   "securityAgent": {

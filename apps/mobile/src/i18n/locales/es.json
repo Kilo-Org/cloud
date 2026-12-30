@@ -1130,6 +1130,19 @@
       "disconnectTitle": "¿Desconectar Bitbucket?",
       "disconnectMessage": "Kilo dejará de revisar las solicitudes de extracción de Bitbucket para esta organización. Puedes volver a conectarlo en cualquier momento.",
       "disconnectFailed": "No se pudo desconectar Bitbucket. Inténtalo de nuevo."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "El webhook gestionado no se pudo eliminar automáticamente; elimínalo en GitLab o vuelve a sincronizar los webhooks.",
+      "followUp": "Corrige el acceso o la configuración del proyecto en GitLab, vuelve a seleccionarlos y guarda.",
+      "toast_many": "Revisor de código activado; se desactivaron {{count}} repositorios. Revisa los detalles abajo.",
+      "toast_other": "Revisor de código activado; se desactivaron {{count}} repositorios. Revisa los detalles abajo.",
+      "title_many": "Se desactivaron {{count}} repositorios al activar Code Reviewer",
+      "title_other": "Se desactivaron {{count}} repositorios al activar Code Reviewer",
+      "description_one": "Code Reviewer está activado para tus otros repositorios seleccionados. El repositorio siguiente no se pudo configurar y se eliminó de tu selección:",
+      "description_many": "Code Reviewer está activado para tus otros repositorios seleccionados. Los repositorios siguientes no se pudieron configurar y se eliminaron de tu selección:",
+      "description_other": "Code Reviewer está activado para tus otros repositorios seleccionados. Los repositorios siguientes no se pudieron configurar y se eliminaron de tu selección:",
+      "toast_one": "Revisor de código activado; se desactivó {{count}} repositorio. Revisa los detalles a continuación.",
+      "title_one": "Se desactivó {{count}} repositorio al activar el Revisor de código"
     }
   },
   "securityAgent": {

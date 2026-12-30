@@ -1687,6 +1687,16 @@
       "disconnectTitle": "Dekonekte Bitbucket?",
       "disconnectMessage": "Kilo ap sispann revize demand pull Bitbucket pou òganizasyon sa a. Ou ka konekte ankò nenpòt lè.",
       "disconnectFailed": "Nou pa t ka dekonekte Bitbucket. Eseye ankò."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Nou pa t ka retire webhook jere a otomatikman; efase l nan GitLab oswa resenkronize webhook yo.",
+      "followUp": "Ranje aksè oswa paramèt pwojè a nan GitLab, epi chwazi yo ankò epi anrejistre.",
+      "toast_other": "Revizè kòd la aktive; yo te etenn {{count}} depo. Revize detay yo anba a.",
+      "title_other": "Yo te etenn {{count}} depo pandan ou t ap aktive Revizè kòd la",
+      "description_one": "Revizè kòd la aktive pou lòt depo ou chwazi yo. Depo ki anba a pa t ka konfigire epi yo retire l nan seleksyon ou:",
+      "description_other": "Revizè kòd la aktive pou lòt depo ou chwazi yo. Depo sa yo ki anba a pa t ka konfigire epi yo retire yo nan seleksyon ou:",
+      "toast_one": "Revizè kòd aktive; {{count}} depo te etenn. Gade detay yo anba a.",
+      "title_one": "{{count}} depo te etenn pandan y ap aktive Revizè kòd la"
     }
   },
   "securityAgent": {

@@ -1749,6 +1749,22 @@
       "disconnectTitle": "Desligar o Bitbucket?",
       "disconnectMessage": "O Kilo vai deixar de rever pedidos de fusão do Bitbucket para esta organização. Podes voltar a ligar a qualquer momento.",
       "disconnectFailed": "Não foi possível desligar o Bitbucket. Tenta novamente."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Não foi possível remover automaticamente o webhook gerido; elimina-o no GitLab ou sincroniza novamente os webhooks.",
+      "followUp": "Corrige o acesso ou as definições do projeto no GitLab e, em seguida, seleciona-os novamente e guarda.",
+      "toast_many": "Revisor de código ativado; {{count}} repositórios foram desativados. Revê os detalhes abaixo.",
+      "toast_other": "Revisor de código ativado; {{count}} repositórios foram desativados. Revê os detalhes abaixo.",
+      "title_many": "{{count}} repositórios foram desativados ao ativar o Revisor de código",
+      "title_other": "{{count}} repositórios foram desativados ao ativar o Revisor de código",
+      "description_one": "O Revisor de código está ativado para os outros repositórios selecionados. Não foi possível configurar o repositório abaixo e este foi removido da tua seleção:",
+      "description_many": "O Revisor de código está ativado para os outros repositórios selecionados. Não foi possível configurar os repositórios abaixo e estes foram removidos da tua seleção:",
+      "description_other": "O Revisor de código está ativado para os outros repositórios selecionados. Não foi possível configurar os repositórios abaixo e estes foram removidos da tua seleção:",
+      "toast_one": "Revisor de código ativado; {{count}} repositório foi desativado. Revê os detalhes abaixo.",
+      "title_one": "{{count}} repositório foi desativado ao ativar o Revisor de código",
+      "toast_zero": "Revisor de código ativado; {{count}} repositórios foram desativados. Revê os detalhes abaixo.",
+      "title_zero": "{{count}} repositórios foram desativados ao ativar o Revisor de código",
+      "description_zero": "O Revisor de código está ativado para os outros repositórios selecionados. Não foi possível configurar os repositórios abaixo e estes foram removidos da tua seleção:"
     }
   },
   "securityAgent": {

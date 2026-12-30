@@ -1749,6 +1749,22 @@
       "disconnectTitle": "Odpojit Bitbucket?",
       "disconnectMessage": "Kilo přestane pro tuto organizaci kontrolovat pull requesty v Bitbucketu. Kdykoli se můžete znovu připojit.",
       "disconnectFailed": "Bitbucket se nepodařilo odpojit. Zkuste to znovu."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Spravovaný webhook se nepodařilo automaticky odebrat; odstraňte ho v GitLabu nebo znovu synchronizujte webhooky.",
+      "followUp": "Opravte přístup nebo nastavení projektu v GitLabu, poté je znovu vyberte a uložte.",
+      "toast_few": "Recenzent kódu je zapnutý; {{count}} repozitáře byly vypnuty. Zkontrolujte podrobnosti níže.",
+      "toast_many": "Recenzent kódu je zapnutý; {{count}} repozitářů bylo vypnuto. Zkontrolujte podrobnosti níže.",
+      "toast_other": "Recenzent kódu je zapnutý; {{count}} repozitáře bylo vypnuto. Zkontrolujte podrobnosti níže.",
+      "title_few": "Při zapínání Code Reviewer byly vypnuty {{count}} repozitáře",
+      "title_many": "Při zapínání Code Reviewer bylo vypnuto {{count}} repozitáře",
+      "title_other": "Při zapínání Code Reviewer bylo vypnuto {{count}} repozitářů",
+      "description_one": "Code Reviewer je povolen pro vaše ostatní vybrané repozitáře. Níže uvedený repozitář se nepodařilo nastavit a byl odebrán z vašeho výběru:",
+      "description_few": "Code Reviewer je povolen pro vaše ostatní vybrané repozitáře. Níže uvedené repozitáře se nepodařilo nastavit a byly odebrány z vašeho výběru:",
+      "description_many": "Code Reviewer je povolen pro vaše ostatní vybrané repozitáře. Níže uvedené repozitáře se nepodařilo nastavit a byly odebrány z vašeho výběru:",
+      "description_other": "Code Reviewer je povolen pro vaše ostatní vybrané repozitáře. Níže uvedené repozitáře se nepodařilo nastavit a byly odebrány z vašeho výběru:",
+      "toast_one": "Kontrola kódu je zapnutá; {{count}} repozitář byl vypnut. Zkontrolujte podrobnosti níže.",
+      "title_one": "Při zapnutí kontroly kódu byl vypnut {{count}} repozitář"
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,16 @@
       "disconnectTitle": "Kas katkestada Bitbucketi ühendus?",
       "disconnectMessage": "Kilo lõpetab selle organisatsiooni Bitbucketi tõmbetaotluste ülevaatamise. Saad igal ajal uuesti ühendada.",
       "disconnectFailed": "Bitbucketi ühendust ei õnnestunud katkestada. Proovi uuesti."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Hallatavat veebikonksu ei õnnestunud automaatselt eemaldada; kustuta see GitLabis või sünkrooni veebikonksud uuesti.",
+      "followUp": "Paranda GitLabis juurdepääs või projektiseaded, vali need seejärel uuesti ja salvesta.",
+      "toast_other": "Koodiülevaataja on sisse lülitatud; {{count}} hoidlat lülitati välja. Vaata üksikasju allpool.",
+      "title_other": "Koodiülevaataja lubamisel lülitati välja {{count}} hoidlat",
+      "description_one": "Koodiülevaataja on lubatud sinu muude valitud hoidlate jaoks. Allolevat hoidlat ei õnnestunud seadistada ja see eemaldati sinu valikust:",
+      "description_other": "Koodiülevaataja on lubatud sinu muude valitud hoidlate jaoks. Allolevaid hoidlaid ei õnnestunud seadistada ja need eemaldati sinu valikust:",
+      "toast_one": "Koodiülevaataja on sisse lülitatud; {{count}} hoidla lülitati välja. Vaata üksikasju allpool.",
+      "title_one": "{{count}} hoidla lülitati välja Koodiülevaataja sisselülitamisel"
     }
   },
   "securityAgent": {

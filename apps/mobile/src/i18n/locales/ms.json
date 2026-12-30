@@ -1660,6 +1660,13 @@
       "disconnectTitle": "Putuskan sambungan Bitbucket?",
       "disconnectMessage": "Kilo akan berhenti menyemak PR Bitbucket untuk organisasi ini. Anda boleh menyambung semula pada bila-bila masa.",
       "disconnectFailed": "Tidak dapat memutuskan sambungan Bitbucket. Cuba lagi."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Webhook terurus tidak dapat dibuang secara automatik; padamkannya di GitLab atau selaraskan semula webhook.",
+      "followUp": "Betulkan akses atau tetapan projek di GitLab, kemudian pilihnya semula dan simpan.",
+      "toast_other": "Penyemak kod diaktifkan; {{count}} repositori telah dimatikan. Semak butiran di bawah.",
+      "title_other": "{{count}} repositori telah dimatikan semasa mendayakan Penyemak kod",
+      "description_other": "Penyemak kod didayakan untuk repositori lain yang anda pilih. Repositori di bawah tidak dapat disediakan dan telah dibuang daripada pilihan anda:"
     }
   },
   "securityAgent": {

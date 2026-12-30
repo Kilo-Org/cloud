@@ -1687,6 +1687,16 @@
       "disconnectTitle": "Bitbucket uzilsinmi?",
       "disconnectMessage": "Kilo ushbu tashkilot uchun Bitbucket pull so‘rovlarini ko‘rib chiqishni to‘xtatadi. Istalgan vaqtda qayta ulashingiz mumkin.",
       "disconnectFailed": "Bitbucketni uzib bo‘lmadi. Qayta urinib ko‘ring."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Boshqariladigan webhookni avtomatik ravishda olib tashlab bo‘lmadi; uni GitLabda o‘chiring yoki webhooklarni qayta sinxronlang.",
+      "followUp": "GitLabdagi kirish huquqlari yoki loyiha sozlamalarini tuzating, so‘ng ularni qayta tanlab saqlang.",
+      "toast_other": "Kod tekshiruvchisi yoqildi; {{count}} ta repozitoriya o‘chirib qo‘yildi. Tafsilotlarni quyida ko‘rib chiqing.",
+      "title_other": "Kod tekshiruvchisini yoqishda {{count}} ta repozitoriya o‘chirib qo‘yildi",
+      "description_one": "Kod tekshiruvchisi boshqa tanlangan repozitoriyalaringiz uchun yoqildi. Quyidagi repozitoriyani sozlab bo‘lmadi va u tanlovingizdan olib tashlandi:",
+      "description_other": "Kod tekshiruvchisi boshqa tanlangan repozitoriyalaringiz uchun yoqildi. Quyidagi repozitoriyalarni sozlab bo‘lmadi va ular tanlovingizdan olib tashlandi:",
+      "toast_one": "Kod tekshiruvchisi yoqildi; {{count}} repozitoriya o'chirib qo'yildi. Tafsilotlarni quyida ko'rib chiqing.",
+      "title_one": "Kod tekshiruvchisini yoqishda {{count}} repozitoriya o'chirib qo'yildi"
     }
   },
   "securityAgent": {

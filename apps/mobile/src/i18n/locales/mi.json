@@ -1687,6 +1687,16 @@
       "disconnectTitle": "Momotu a Bitbucket?",
       "disconnectMessage": "Ka whakamutu a Kilo i te arotake i ngā tono kume Bitbucket mō tēnei rōpū. Ka taea e koe te hono anō i ngā wā katoa.",
       "disconnectFailed": "Kāore i taea te momotu i a Bitbucket. Whakamātau anō."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Kāore i taea te tango aunoa i te webhook kua whakahaeretia; mukua i GitLab, ka whakatukutahi anō rānei i ngā webhook.",
+      "followUp": "Whakatikahia te uru, ngā tautuhinga kaupapa rānei i GitLab, kātahi ka kōwhiri anō i aua mea, ka penapena.",
+      "toast_other": "Kua whakahohea te Kaiarotake waehere; kua whakawetohia {{count}} pūranga. Arotakehia ngā taipitopito i raro nei.",
+      "title_other": "I whakawetohia ngā pūranga {{count}} i te wā e whakahohetia ana te Kaiarotake waehere",
+      "description_one": "Kua whakahohetia te Kaiarotake waehere mō ētahi atu o ō pūranga kua kōwhiria. Kāore i taea te whakarite te pūranga i raro nei, ā, kua tangohia i tō kōwhiringa:",
+      "description_other": "Kua whakahohetia te Kaiarotake waehere mō ētahi atu o ō pūranga kua kōwhiria. Kāore i taea te whakarite ngā pūranga i raro nei, ā, kua tangohia i tō kōwhiringa:",
+      "toast_one": "Kua whakahohea te Kaiarotake waehere; kua whakawetohia {{count}} pūranga. Arotakehia ngā taipitopito i raro nei.",
+      "title_one": "I whakawetohia {{count}} pūranga i te wā e whakahohea ana te Kaiarotake waehere"
     }
   },
   "securityAgent": {

@@ -34,6 +34,7 @@ const viewedFileEntrySchema = z.object({
 });
 const viewedFileMetadataSchema = z.object({
   headSha: z.string(),
+  generation: z.string().optional(),
 });
 const rawViewedFileMapSchema = z.record(z.string(), z.unknown());
 
@@ -90,6 +91,9 @@ type CachedShard = {
   headSha: string | null;
   pathSet: Set<string>;
   paths: string[] | null;
+  // Path-row generation stored in the metadata row. `null` is the legacy
+  // unversioned layout whose path rows are keyed directly under the PR prefix.
+  generation: string | null;
   // True while disk state is a legacy `{ headSha, viewedPaths }` blob or a
   // failed write left the compact metadata and path rows out of sync, so the
   // next toggle rewrites the full path set before replacing the metadata row.
@@ -213,7 +217,7 @@ function parseMap(raw: string | null): ViewedFileMap {
 
 type ParsedStoredEntry =
   | { kind: 'legacy'; headSha: string; viewedPaths: string[] }
-  | { kind: 'compact'; headSha: string }
+  | { kind: 'compact'; headSha: string; generation: string | null }
   | null;
 
 function parseStoredEntry(raw: string | null): ParsedStoredEntry {
@@ -237,7 +241,13 @@ function parseStoredEntry(raw: string | null): ParsedStoredEntry {
         : null;
     }
     const metadata = viewedFileMetadataSchema.safeParse(parsed);
-    return metadata.success ? { kind: 'compact', headSha: metadata.data.headSha } : null;
+    return metadata.success
+      ? {
+          kind: 'compact',
+          headSha: metadata.data.headSha,
+          generation: metadata.data.generation ?? null,
+        }
+      : null;
   } catch {
     return null;
   }
@@ -249,6 +259,68 @@ function viewedPathsPrefix(key: string): string {
 
 function viewedPathRowKey(key: string, path: string): string {
   return `${viewedPathsPrefix(key)}${path}`;
+}
+
+// NUL cannot appear in a POSIX file path, so a leading NUL safely marks a
+// generation-scoped path row without colliding with the legacy row layout.
+const PATH_GENERATION_MARKER = '\u0000';
+
+let generationCounter = 0;
+
+function createGeneration(): string {
+  generationCounter += 1;
+  return `${Date.now().toString(36)}-${generationCounter.toString(36)}`;
+}
+
+function viewedGenerationPrefix(key: string, generation: string): string {
+  return `${viewedPathsPrefix(key)}${PATH_GENERATION_MARKER}${generation}:`;
+}
+
+function viewedPathRowKeyFor(key: string, path: string, generation: string | null): string {
+  return generation === null
+    ? viewedPathRowKey(key, path)
+    : `${viewedGenerationPrefix(key, generation)}${path}`;
+}
+
+function metadataValue(headSha: string, generation: string | null): string {
+  return JSON.stringify(generation === null ? { headSha } : { headSha, generation });
+}
+
+async function removeGenerationPrefix(kv: ViewedFilesKv, generation: string): Promise<void> {
+  try {
+    await kv.removeKeyPrefix(VIEWED_PATHS_SCOPE, generation);
+  } catch {
+    // Orphan rows from the uncommitted generation are swept on a later write.
+  }
+}
+
+// Removes path rows that the active metadata row no longer references:
+// previous generations after a rewrite, and orphan rows left behind by a
+// failed write. Best-effort because the metadata row already points at the
+// new generation; the next rewrite or eviction sweeps any remainder.
+async function sweepStalePathRows(
+  kv: ViewedFilesKv,
+  key: string,
+  activeGeneration: string | null
+): Promise<void> {
+  const prefix = viewedPathsPrefix(key);
+  const activePrefix =
+    activeGeneration === null ? null : viewedGenerationPrefix(key, activeGeneration);
+  try {
+    const rowKeys = await kv.listKeysByPrefix(VIEWED_PATHS_SCOPE, prefix);
+    const stale = rowKeys.filter(rowKey => {
+      const suffix = rowKey.slice(prefix.length);
+      if (suffix.startsWith(PATH_GENERATION_MARKER)) {
+        return activePrefix === null || !rowKey.startsWith(activePrefix);
+      }
+      return activeGeneration !== null;
+    });
+    if (stale.length > 0) {
+      await kv.removeItems(VIEWED_PATHS_SCOPE, stale);
+    }
+  } catch {
+    // The active generation is already readable; a later sweep retries.
+  }
 }
 
 function toJsonString(map: ViewedFileMap): string {
@@ -330,12 +402,48 @@ async function evictOverflowPrs(kv: ViewedFilesKv, currentKey: string | null): P
   if (evictedKeys.length === 0) {
     return 0;
   }
-  await kv.removeItems(PR_REVIEW_VIEWED_KEY, evictedKeys);
+  let evicted = 0;
   for (const evictedKey of evictedKeys) {
-    // eslint-disable-next-line no-await-in-loop -- each delete is scoped to one evicted PR prefix
+    // Drop the cache entry before touching disk so an evicted shard cannot be
+    // served from memory until its TTL.
+    shardCache.delete(evictedKey);
+    if (lastTouchedKey === evictedKey) {
+      lastTouchedKey = null;
+    }
+    // Delete path rows before the metadata row: a failed prefix delete leaves
+    // the metadata row for the next eviction pass to retry instead of
+    // stranding orphan rows that no scan would ever revisit.
+    // eslint-disable-next-line no-await-in-loop -- each eviction is scoped to one PR prefix
     await kv.removeKeyPrefix(VIEWED_PATHS_SCOPE, viewedPathsPrefix(evictedKey));
+    // eslint-disable-next-line no-await-in-loop -- delete metadata only after its path rows are gone
+    await kv.removeItem(PR_REVIEW_VIEWED_KEY, evictedKey);
+    evicted += 1;
   }
-  return evictedKeys.length;
+  return evicted;
+}
+
+async function writeMigratedShard(
+  kv: ViewedFilesKv,
+  key: string,
+  entry: ViewedFileEntry
+): Promise<boolean> {
+  const generation = createGeneration();
+  const generationPrefix = viewedGenerationPrefix(key, generation);
+  try {
+    await kv.removeKeyPrefix(VIEWED_PATHS_SCOPE, viewedPathsPrefix(key));
+    if (entry.viewedPaths.length > 0) {
+      await kv.setItems(
+        VIEWED_PATHS_SCOPE,
+        entry.viewedPaths.map(path => ({ k: `${generationPrefix}${path}`, value: '1' }))
+      );
+    }
+    await kv.setItem(PR_REVIEW_VIEWED_KEY, key, metadataValue(entry.headSha, generation));
+    return true;
+  } catch {
+    // The outer failure leaves the legacy map intact; sweep later.
+    await removeGenerationPrefix(kv, generationPrefix);
+    return false;
+  }
 }
 
 async function writeLegacyMapToKv(
@@ -354,21 +462,11 @@ async function writeLegacyMapToKv(
       // overwrite it with stale legacy data.
       // eslint-disable-next-line no-await-in-loop -- per-key sequential writes keep the clear-epoch check between shards
       const existing = await kv.getItem(PR_REVIEW_VIEWED_KEY, key);
-      if (existing === null) {
-        const prefix = viewedPathsPrefix(key);
-        // Path rows must land before the compact metadata row so a partial
-        // write leaves the legacy SecureStore map intact and retries.
-        // eslint-disable-next-line no-await-in-loop -- per-key sequential writes keep the clear-epoch check between shards
-        await kv.removeKeyPrefix(VIEWED_PATHS_SCOPE, prefix);
-        if (entry.viewedPaths.length > 0) {
-          // eslint-disable-next-line no-await-in-loop -- per-key sequential writes keep the clear-epoch check between shards
-          await kv.setItems(
-            VIEWED_PATHS_SCOPE,
-            entry.viewedPaths.map(path => ({ k: `${prefix}${path}`, value: '1' }))
-          );
-        }
-        // eslint-disable-next-line no-await-in-loop -- per-key sequential writes keep the clear-epoch check between shards
-        await kv.setItem(PR_REVIEW_VIEWED_KEY, key, JSON.stringify({ headSha: entry.headSha }));
+      // Path rows must land before the compact metadata row so a partial
+      // write leaves the legacy SecureStore map intact and retries.
+      // eslint-disable-next-line no-await-in-loop -- per-key sequential writes keep the clear-epoch check between shards
+      if (existing === null && !(await writeMigratedShard(kv, key, entry))) {
+        return 'error';
       }
     }
     if (entries.length > 0) {
@@ -810,12 +908,20 @@ export async function getViewedFiles(ref: ViewedFilesRef, headSha: string): Prom
     const parsed = parseStoredEntry(raw);
     let shard: CachedShard | null = null;
     if (parsed === null) {
-      shard = { headSha: null, pathSet: new Set(), paths: [], legacyBlob: false, expiresAt: 0 };
+      shard = {
+        headSha: null,
+        pathSet: new Set(),
+        paths: [],
+        generation: null,
+        legacyBlob: false,
+        expiresAt: 0,
+      };
     } else if (parsed.kind === 'legacy') {
       shard = {
         headSha: parsed.headSha,
         pathSet: new Set(parsed.viewedPaths),
         paths: parsed.viewedPaths,
+        generation: null,
         legacyBlob: true,
         expiresAt: 0,
       };
@@ -828,12 +934,21 @@ export async function getViewedFiles(ref: ViewedFilesRef, headSha: string): Prom
         return [];
       }
     } else {
-      const prefix = viewedPathsPrefix(key);
+      const rowPrefix =
+        parsed.generation === null
+          ? viewedPathsPrefix(key)
+          : viewedGenerationPrefix(key, parsed.generation);
       let paths: string[] = [];
       try {
         // eslint-disable-next-line no-await-in-loop -- retry cadence: the path listing must settle before the epoch check
-        const rowKeys = await kv.listKeysByPrefix(VIEWED_PATHS_SCOPE, prefix);
-        paths = rowKeys.map(rowKey => rowKey.slice(prefix.length));
+        const rowKeys = await kv.listKeysByPrefix(VIEWED_PATHS_SCOPE, rowPrefix);
+        paths = rowKeys
+          .filter(
+            rowKey =>
+              parsed.generation !== null ||
+              !rowKey.slice(rowPrefix.length).startsWith(PATH_GENERATION_MARKER)
+          )
+          .map(rowKey => rowKey.slice(rowPrefix.length));
       } catch {
         return [];
       }
@@ -845,6 +960,7 @@ export async function getViewedFiles(ref: ViewedFilesRef, headSha: string): Prom
           headSha: parsed.headSha,
           pathSet: new Set(paths),
           paths,
+          generation: parsed.generation,
           legacyBlob: false,
           expiresAt: 0,
         };
@@ -890,32 +1006,36 @@ type ShardWriteArgs = {
 
 async function writeFullShard(
   kv: ViewedFilesKv,
-  { key, headSha, pathSet, startClearEpoch }: ShardWriteArgs
+  { key, headSha, pathSet, startClearEpoch, generation }: ShardWriteArgs & { generation: string }
 ): Promise<ShardWriteResult> {
-  const prefix = viewedPathsPrefix(key);
+  const generationPrefix = viewedGenerationPrefix(key, generation);
   try {
-    await kv.removeKeyPrefix(VIEWED_PATHS_SCOPE, prefix);
-    if (startClearEpoch !== clearEpoch) {
-      return 'cleared';
-    }
     if (pathSet.size > 0) {
       await kv.setItems(
         VIEWED_PATHS_SCOPE,
-        [...pathSet].map(path => ({ k: `${prefix}${path}`, value: '1' }))
+        [...pathSet].map(path => ({ k: `${generationPrefix}${path}`, value: '1' }))
       );
       if (startClearEpoch !== clearEpoch) {
         return 'cleared';
       }
     }
-    await kv.setItem(PR_REVIEW_VIEWED_KEY, key, JSON.stringify({ headSha }));
-    return 'ok';
+    // The metadata swap is the commit point: before it the prior metadata
+    // still references its own generation, so a failure never truncates the
+    // previously readable set.
+    await kv.setItem(PR_REVIEW_VIEWED_KEY, key, metadataValue(headSha, generation));
   } catch {
+    await removeGenerationPrefix(kv, generationPrefix);
     return 'failed';
   }
+  if (startClearEpoch !== clearEpoch) {
+    return 'ok';
+  }
+  await sweepStalePathRows(kv, key, generation);
+  return 'ok';
 }
 
-// Brand-new or SHA-reset shard: drop any orphaned path rows for the prefix,
-// write the single path row, then the compact metadata row.
+// Brand-new or SHA-reset shard: write the new generation's single path row,
+// swap the metadata row to commit it, then sweep stale generations.
 type FreshShardWriteArgs = {
   key: string;
   path: string;
@@ -925,27 +1045,39 @@ type FreshShardWriteArgs = {
 
 async function writeFreshShard(
   kv: ViewedFilesKv,
-  { key, path, headSha, startClearEpoch }: FreshShardWriteArgs
+  { key, path, headSha, startClearEpoch, generation }: FreshShardWriteArgs & { generation: string }
 ): Promise<ShardWriteResult> {
+  const generationPrefix = viewedGenerationPrefix(key, generation);
   try {
-    await kv.removeKeyPrefix(VIEWED_PATHS_SCOPE, viewedPathsPrefix(key));
+    await kv.setItem(VIEWED_PATHS_SCOPE, `${generationPrefix}${path}`, '1');
     if (startClearEpoch !== clearEpoch) {
       return 'cleared';
     }
-    await kv.setItem(VIEWED_PATHS_SCOPE, viewedPathRowKey(key, path), '1');
-    if (startClearEpoch !== clearEpoch) {
-      return 'cleared';
-    }
-    await kv.setItem(PR_REVIEW_VIEWED_KEY, key, JSON.stringify({ headSha }));
-    return 'ok';
+    // Commit by swapping the metadata row; any prior generation stays readable
+    // until this write succeeds.
+    await kv.setItem(PR_REVIEW_VIEWED_KEY, key, metadataValue(headSha, generation));
   } catch {
+    await removeGenerationPrefix(kv, generationPrefix);
     return 'failed';
   }
+  if (startClearEpoch !== clearEpoch) {
+    return 'ok';
+  }
+  await sweepStalePathRows(kv, key, generation);
+  return 'ok';
 }
 
-async function touchMetadataRow(kv: ViewedFilesKv, key: string, headSha: string): Promise<boolean> {
+async function touchMetadataRow(
+  kv: ViewedFilesKv,
+  key: string,
+  metadata: { headSha: string; generation: string | null }
+): Promise<boolean> {
   try {
-    await kv.setItem(PR_REVIEW_VIEWED_KEY, key, JSON.stringify({ headSha }));
+    await kv.setItem(
+      PR_REVIEW_VIEWED_KEY,
+      key,
+      metadataValue(metadata.headSha, metadata.generation)
+    );
     return true;
   } catch {
     return false;
@@ -954,26 +1086,31 @@ async function touchMetadataRow(kv: ViewedFilesKv, key: string, headSha: string)
 
 // Runs the bounded L2 LRU trim after a successful metadata write. Failures
 // drop the fast path so the next toggle retries the check.
+type EvictAfterTouchResult = 'ok' | 'evicted' | 'failed';
+
 async function evictAfterTouch(
   kv: ViewedFilesKv,
   key: string,
   startClearEpoch: number
-): Promise<boolean> {
+): Promise<EvictAfterTouchResult> {
   try {
     const evicted = await evictOverflowPrs(kv, key);
     if (startClearEpoch !== clearEpoch) {
-      return false;
+      return 'failed';
     }
     if (evicted > 0) {
       shardCache.clear();
       lastTouchedKey = null;
-    } else {
-      lastTouchedKey = key;
+      return 'evicted';
     }
-    return true;
+    lastTouchedKey = key;
+    return 'ok';
   } catch {
+    // A partially completed eviction may have removed rows for keys still in
+    // the cache; drop it rather than serving an evicted shard until TTL.
+    shardCache.clear();
     lastTouchedKey = null;
-    return false;
+    return 'failed';
   }
 }
 
@@ -991,11 +1128,13 @@ async function finishFullWrite(
   if (headSha === null) {
     return;
   }
+  const generation = createGeneration();
   const result = await writeFullShard(kv, {
     key,
     headSha,
     pathSet: shard.pathSet,
     startClearEpoch,
+    generation,
   });
   if (result === 'cleared') {
     return;
@@ -1013,6 +1152,7 @@ async function finishFullWrite(
   if (startClearEpoch !== clearEpoch) {
     return;
   }
+  shard.generation = generation;
   shard.legacyBlob = false;
   await evictAfterTouch(kv, key, startClearEpoch);
   if (startClearEpoch !== clearEpoch) {
@@ -1032,7 +1172,14 @@ async function finishFreshWrite(
   if (headSha === null) {
     return;
   }
-  const result = await writeFreshShard(kv, { key, path, headSha, startClearEpoch });
+  const generation = createGeneration();
+  const result = await writeFreshShard(kv, {
+    key,
+    path,
+    headSha,
+    startClearEpoch,
+    generation,
+  });
   if (result === 'cleared') {
     return;
   }
@@ -1049,6 +1196,7 @@ async function finishFreshWrite(
   if (startClearEpoch !== clearEpoch) {
     return;
   }
+  shard.generation = generation;
   shard.legacyBlob = false;
   await evictAfterTouch(kv, key, startClearEpoch);
   if (startClearEpoch !== clearEpoch) {
@@ -1087,7 +1235,7 @@ async function toggleWarmCachedShard(
     return;
   }
 
-  const pathRow = viewedPathRowKey(key, path);
+  const pathRow = viewedPathRowKeyFor(key, path, shard.generation);
   try {
     await (existed
       ? kv.removeItem(VIEWED_PATHS_SCOPE, pathRow)
@@ -1112,7 +1260,7 @@ async function toggleWarmCachedShard(
     writeEpoch += 1;
     return;
   }
-  if (!(await touchMetadataRow(kv, key, headSha))) {
+  if (!(await touchMetadataRow(kv, key, { headSha, generation: shard.generation }))) {
     lastTouchedKey = null;
     if (startClearEpoch !== clearEpoch) {
       return;
@@ -1139,14 +1287,15 @@ type ColdCompactToggleArgs = {
   key: string;
   headSha: string;
   path: string;
+  generation: string | null;
   startClearEpoch: number;
 };
 
 async function toggleColdCompactShard(
   kv: ViewedFilesKv,
-  { key, headSha, path, startClearEpoch }: ColdCompactToggleArgs
+  { key, headSha, path, generation, startClearEpoch }: ColdCompactToggleArgs
 ): Promise<void> {
-  const pathRow = viewedPathRowKey(key, path);
+  const pathRow = viewedPathRowKeyFor(key, path, generation);
   let present = false;
   try {
     present = (await kv.getItem(VIEWED_PATHS_SCOPE, pathRow)) !== null;
@@ -1167,20 +1316,26 @@ async function toggleColdCompactShard(
     return;
   }
   writeEpoch += 1;
+  // A concurrent cold read may have cached the pre-toggle path set before the
+  // epoch bump; drop it so later reads observe the committed mutation.
+  shardCache.delete(key);
   if (lastTouchedKey === key) {
     return;
   }
-  if (!(await touchMetadataRow(kv, key, headSha))) {
+  if (!(await touchMetadataRow(kv, key, { headSha, generation }))) {
     lastTouchedKey = null;
     return;
   }
   if (startClearEpoch !== clearEpoch) {
     return;
   }
-  await evictAfterTouch(kv, key, startClearEpoch);
-  // Bump after the overflow trim so a cold read that raced with an eviction
-  // cannot re-cache an evicted PR using the pre-eviction epoch.
-  writeEpoch += 1;
+  const evictResult = await evictAfterTouch(kv, key, startClearEpoch);
+  // Only an eviction needs the extra bump: a cold read that raced with it must
+  // not re-cache an evicted PR using the pre-eviction epoch. Bumping on every
+  // touch would starve unrelated cold reads' retry budget.
+  if (evictResult !== 'ok') {
+    writeEpoch += 1;
+  }
 }
 
 async function applyToggleToColdShard(
@@ -1256,13 +1411,20 @@ export async function toggleViewedFile(input: ToggleViewedFileInput): Promise<vo
     }
     const parsed = parseStoredEntry(raw);
     if (parsed?.kind === 'compact' && parsed.headSha === headSha) {
-      await toggleColdCompactShard(kv, { key, headSha, path, startClearEpoch });
+      await toggleColdCompactShard(kv, {
+        key,
+        headSha,
+        path,
+        generation: parsed.generation,
+        startClearEpoch,
+      });
       return;
     }
     let shard: CachedShard = {
       headSha: null,
       pathSet: new Set(),
       paths: [],
+      generation: null,
       legacyBlob: false,
       expiresAt: 0,
     };
@@ -1271,6 +1433,7 @@ export async function toggleViewedFile(input: ToggleViewedFileInput): Promise<vo
         headSha: parsed.headSha,
         pathSet: new Set(parsed.viewedPaths),
         paths: parsed.viewedPaths,
+        generation: null,
         legacyBlob: true,
         expiresAt: 0,
       };
@@ -1279,6 +1442,7 @@ export async function toggleViewedFile(input: ToggleViewedFileInput): Promise<vo
         headSha: parsed.headSha,
         pathSet: new Set(),
         paths: [],
+        generation: parsed.generation,
         legacyBlob: true,
         expiresAt: 0,
       };

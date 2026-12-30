@@ -157,6 +157,18 @@ function viewedRowKey(prKey: string, path: string): string {
   return `${viewedPrefix(prKey)}${path}`;
 }
 
+function viewedGeneratedRowKey(prKey: string, generation: string, path: string): string {
+  return `${viewedPrefix(prKey)}\u0000${generation}:${path}`;
+}
+
+function expectCompactMetadata(prKey: string, headSha: string): void {
+  const metadata = getKvMetadata(prKey);
+  expect(metadata?.headSha).toBe(headSha);
+  expect(Object.keys(metadata ?? {}).every(key => key === 'headSha' || key === 'generation')).toBe(
+    true
+  );
+}
+
 function setKvMetadata(prKey: string, headSha: string, updatedAt?: number): void {
   kvStore.set(kvStorageKey(SCOPE, prKey), {
     scope: SCOPE,
@@ -190,7 +202,14 @@ function getKvPaths(prKey: string): string[] {
   const prefix = viewedPrefix(prKey);
   return [...kvStore.values()]
     .filter(row => row.scope === PATHS_SCOPE && row.k.startsWith(prefix))
-    .map(row => row.k.slice(prefix.length))
+    .map(row => {
+      const suffix = row.k.slice(prefix.length);
+      if (!suffix.startsWith('\u0000')) {
+        return suffix;
+      }
+      const rest = suffix.slice(1);
+      return rest.slice(rest.indexOf(':') + 1);
+    })
     .sort();
 }
 
@@ -308,17 +327,15 @@ describe('viewed-files', () => {
 
     await toggleViewedFile({ ...other, headSha: SHA1, path: 'src/b.ts' });
 
-    expect(kvMock.setItem).toHaveBeenCalledWith(
-      PATHS_SCOPE,
-      viewedRowKey('octocat/other-repo#7', 'src/b.ts'),
-      '1'
-    );
+    const otherMetadata = getKvMetadata('octocat/other-repo#7');
+    expect(otherMetadata?.headSha).toBe(SHA1);
+    expect(typeof otherMetadata?.generation).toBe('string');
     expect(kvMock.setItem).toHaveBeenCalledWith(
       SCOPE,
       'octocat/other-repo#7',
-      JSON.stringify({ headSha: SHA1 })
+      JSON.stringify(otherMetadata)
     );
-    expect(getKvMetadata('octocat/hello-world#42')).toEqual({ headSha: SHA1 });
+    expectCompactMetadata('octocat/hello-world#42', SHA1);
     expect(getKvPaths('octocat/hello-world#42')).toEqual(['src/a.ts']);
     expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
   });
@@ -398,9 +415,9 @@ describe('viewed-files', () => {
 
     await expect(getViewedFiles(REF, SHA1)).resolves.toEqual(['a.ts']);
 
-    expect(getKvMetadata('octocat/hello-world#42')).toEqual({ headSha: SHA1 });
+    expectCompactMetadata('octocat/hello-world#42', SHA1);
     expect(getKvPaths('octocat/hello-world#42')).toEqual(['a.ts']);
-    expect(getKvMetadata('octocat/other-repo#7')).toEqual({ headSha: SHA1 });
+    expectCompactMetadata('octocat/other-repo#7', SHA1);
     expect(getKvPaths('octocat/other-repo#7')).toEqual(['b.ts']);
     expect(store.has('pr-review-viewed')).toBe(false);
   });
@@ -416,7 +433,7 @@ describe('viewed-files', () => {
     // A failed migration is not memoized: the next read retries and succeeds.
     await expect(getViewedFiles(REF, SHA1)).resolves.toEqual(['a.ts']);
     expect(store.has('pr-review-viewed')).toBe(false);
-    expect(getKvMetadata('octocat/hello-world#42')).toEqual({ headSha: SHA1 });
+    expectCompactMetadata('octocat/hello-world#42', SHA1);
     expect(getKvPaths('octocat/hello-world#42')).toEqual(['a.ts']);
   });
 
@@ -590,7 +607,7 @@ describe('viewed-files', () => {
       });
       // The write landed on the SAME legacy key, not a suffixed one.
       expect(kvScopeRows(SCOPE).map(row => row.k)).toEqual(['octocat/hello-world#42']);
-      expect(getKvMetadata('octocat/hello-world#42')).toEqual({ headSha: SHA1 });
+      expectCompactMetadata('octocat/hello-world#42', SHA1);
       expect(getKvPaths('octocat/hello-world#42')).toEqual(['a.ts', 'b.ts']);
     });
 
@@ -769,7 +786,7 @@ describe('viewed-files', () => {
     releaseRead.resolve(undefined);
 
     await expect(reading).resolves.toEqual(['a.ts']);
-    expect(getKvMetadata('octocat/hello-world#42')).toEqual({ headSha: SHA1 });
+    expectCompactMetadata('octocat/hello-world#42', SHA1);
     expect(getKvPaths('octocat/hello-world#42')).toEqual(['a.ts']);
     // The toggle added a 21st PR, so the oldest shard was evicted.
     expect(getKvMetadata('octocat/repo-0#1')).toBeUndefined();
@@ -859,17 +876,17 @@ describe('viewed-files', () => {
       const [readResult] = await Promise.all([getViewedFiles(REF, SHA1), vi.runAllTimersAsync()]);
       expect(readResult).toEqual(['old.ts']);
       expect(store.has('pr-review-viewed')).toBe(true);
-      expect(getKvMetadata('octocat/hello-world#42')).toEqual({ headSha: SHA1 });
+      expectCompactMetadata('octocat/hello-world#42', SHA1);
       expect(getKvPaths('octocat/hello-world#42')).toEqual(['old.ts']);
 
       await toggleViewedFile({ ...REF, headSha: SHA2, path: 'new.ts' });
-      expect(getKvMetadata('octocat/hello-world#42')).toEqual({ headSha: SHA2 });
+      expectCompactMetadata('octocat/hello-world#42', SHA2);
       expect(getKvPaths('octocat/hello-world#42')).toEqual(['new.ts']);
 
       // Simulate the next launch with the stale legacy blob still present.
       resetViewedFilesCacheForTests();
       await expect(getViewedFiles(REF, SHA2)).resolves.toEqual(['new.ts']);
-      expect(getKvMetadata('octocat/hello-world#42')).toEqual({ headSha: SHA2 });
+      expectCompactMetadata('octocat/hello-world#42', SHA2);
       expect(getKvPaths('octocat/hello-world#42')).toEqual(['new.ts']);
     } finally {
       vi.useRealTimers();
@@ -1196,8 +1213,13 @@ describe('viewed-files', () => {
 
     await toggleViewedFile({ ...REF, headSha: SHA1, path: 'c.ts' });
 
+    const generation = getKvMetadata(prKey)?.generation;
+    if (typeof generation !== 'string') {
+      throw new Error('expected a persisted generation');
+    }
+    const generatedKey = (path: string): string => viewedGeneratedRowKey(prKey, generation, path);
     expect(kvMock.setItem).toHaveBeenCalledTimes(1);
-    expect(kvMock.setItem).toHaveBeenCalledWith(PATHS_SCOPE, viewedRowKey(prKey, 'c.ts'), '1');
+    expect(kvMock.setItem).toHaveBeenCalledWith(PATHS_SCOPE, generatedKey('c.ts'), '1');
     expect(kvMock.setItems).not.toHaveBeenCalled();
     expect(kvMock.listEntries).not.toHaveBeenCalled();
     await expect(getViewedFiles(REF, SHA1)).resolves.toEqual(['a.ts', 'b.ts', 'c.ts']);
@@ -1207,7 +1229,7 @@ describe('viewed-files', () => {
     await toggleViewedFile({ ...REF, headSha: SHA1, path: 'b.ts' });
 
     expect(kvMock.removeItem).toHaveBeenCalledTimes(1);
-    expect(kvMock.removeItem).toHaveBeenCalledWith(PATHS_SCOPE, viewedRowKey(prKey, 'b.ts'));
+    expect(kvMock.removeItem).toHaveBeenCalledWith(PATHS_SCOPE, generatedKey('b.ts'));
     expect(kvMock.setItem).not.toHaveBeenCalled();
     await expect(getViewedFiles(REF, SHA1)).resolves.toEqual(['a.ts', 'c.ts']);
 
@@ -1252,10 +1274,6 @@ describe('viewed-files', () => {
     expect(kvMock.removeKeyPrefix).not.toHaveBeenCalled();
 
     const order: string[] = [];
-    kvMock.removeKeyPrefix.mockImplementation(async (scope, prefix) => {
-      order.push('remove');
-      await removeKvKeyPrefix(scope, prefix);
-    });
     kvMock.setItems.mockImplementation(async (scope, items) => {
       order.push('paths');
       await writeKvItems(scope, items);
@@ -1270,8 +1288,10 @@ describe('viewed-files', () => {
 
     await toggleViewedFile({ ...REF, headSha: SHA1, path: 'c.ts' });
 
-    expect(order).toEqual(['remove', 'paths', 'metadata']);
-    expect(getKvMetadata(prKey)).toEqual({ headSha: SHA1 });
+    // Both generations are written before the metadata swap commits the new
+    // one, so a failure can never truncate the previously readable shard.
+    expect(order).toEqual(['paths', 'metadata']);
+    expectCompactMetadata(prKey, SHA1);
     expect(getKvPaths(prKey)).toEqual(['a.ts', 'b.ts', 'c.ts']);
   });
 
@@ -1292,7 +1312,7 @@ describe('viewed-files', () => {
     expect(getKvMetadata(prKey)).toEqual({ headSha: SHA1, viewedPaths: ['a.ts'] });
 
     await toggleViewedFile({ ...REF, headSha: SHA1, path: 'c.ts' });
-    expect(getKvMetadata(prKey)).toEqual({ headSha: SHA1 });
+    expectCompactMetadata(prKey, SHA1);
     expect(getKvPaths(prKey)).toEqual(['a.ts', 'b.ts', 'c.ts']);
     resetViewedFilesCacheForTests();
     await expect(getViewedFiles(REF, SHA1)).resolves.toEqual(['a.ts', 'b.ts', 'c.ts']);
@@ -1312,7 +1332,7 @@ describe('viewed-files', () => {
     await expect(getViewedFiles(REF, SHA1)).resolves.toEqual([]);
 
     await toggleViewedFile({ ...REF, headSha: SHA1, path: 'new.ts' });
-    expect(getKvMetadata(prKey)).toEqual({ headSha: SHA1 });
+    expectCompactMetadata(prKey, SHA1);
     expect(getKvPaths(prKey)).toEqual(['new.ts']);
   });
 
@@ -1339,6 +1359,121 @@ describe('viewed-files', () => {
     expect(getKvPaths(prKey)).toEqual(['new.ts']);
   });
 
+  it('drops a stale cached shard when a cold compact toggle races a read', async () => {
+    const prKey = 'octocat/hello-world#42';
+    setKvMetadata(prKey, SHA1);
+    setKvPaths(prKey, ['a.ts']);
+    resetViewedFilesCacheForTests();
+
+    const togglePathReadEntered = Promise.withResolvers<undefined>();
+    const releaseTogglePathRead = Promise.withResolvers<undefined>();
+    const originalGetItem = readKvItem;
+    let gated = false;
+    kvMock.getItem.mockImplementation(async (scope, k) => {
+      const value = await originalGetItem(scope, k);
+      if (!gated && scope === PATHS_SCOPE && k === viewedRowKey(prKey, 'b.ts')) {
+        gated = true;
+        togglePathReadEntered.resolve(undefined);
+        await releaseTogglePathRead.promise;
+      }
+      return value;
+    });
+
+    const toggling = toggleViewedFile({ ...REF, headSha: SHA1, path: 'b.ts' });
+    await togglePathReadEntered.promise;
+    // A cold read caches the pre-toggle set while the toggle is paused.
+    await expect(getViewedFiles(REF, SHA1)).resolves.toEqual(['a.ts']);
+
+    releaseTogglePathRead.resolve(undefined);
+    await toggling;
+
+    await expect(getViewedFiles(REF, SHA1)).resolves.toEqual(['a.ts', 'b.ts']);
+  });
+
+  it('preserves the prior compact shard when a full rewrite metadata write fails', async () => {
+    const prKey = 'octocat/hello-world#42';
+    setKvMetadata(prKey, SHA1);
+    setKvPaths(prKey, ['a.ts']);
+    resetViewedFilesCacheForTests();
+    const originalSetItem = writeKvItem;
+    let failed = false;
+    kvMock.setItem.mockImplementation(async (scope, k, v) => {
+      if (!failed && scope === SCOPE) {
+        failed = true;
+        throw new Error('disk full');
+      }
+      await originalSetItem(scope, k, v);
+    });
+
+    await toggleViewedFile({ ...REF, headSha: SHA2, path: 'new.ts' });
+
+    expect(getKvMetadata(prKey)).toMatchObject({ headSha: SHA1 });
+    expect(getKvPaths(prKey)).toEqual(['a.ts']);
+    resetViewedFilesCacheForTests();
+    await expect(getViewedFiles(REF, SHA1)).resolves.toEqual(['a.ts']);
+    await expect(getViewedFiles(REF, SHA2)).resolves.toEqual([]);
+  });
+
+  it('preserves the prior SHA rows when a fresh rewrite metadata write fails', async () => {
+    const prKey = 'octocat/hello-world#42';
+    setKvMetadata(prKey, SHA1);
+    setKvPaths(prKey, ['a.ts']);
+    await expect(getViewedFiles(REF, SHA1)).resolves.toEqual(['a.ts']);
+    const originalSetItem = writeKvItem;
+    let failed = false;
+    kvMock.setItem.mockImplementation(async (scope, k, v) => {
+      if (!failed && scope === SCOPE) {
+        failed = true;
+        throw new Error('disk full');
+      }
+      await originalSetItem(scope, k, v);
+    });
+
+    await toggleViewedFile({ ...REF, headSha: SHA2, path: 'new.ts' });
+
+    expect(getKvMetadata(prKey)).toMatchObject({ headSha: SHA1 });
+    expect(getKvPaths(prKey)).toEqual(['a.ts']);
+    resetViewedFilesCacheForTests();
+    await expect(getViewedFiles(REF, SHA1)).resolves.toEqual(['a.ts']);
+    await expect(getViewedFiles(REF, SHA2)).resolves.toEqual([]);
+  });
+
+  it('deletes evicted path rows before metadata and clears the cache on failure', async () => {
+    for (let index = 0; index < 20; index += 1) {
+      const prKey = `octocat/repo-${index}#1`;
+      setKvMetadata(prKey, SHA1);
+      setKvPaths(prKey, [`kept-${index}.ts`]);
+    }
+    await expect(
+      getViewedFiles({ owner: 'octocat', repo: 'repo-0', number: 1 }, SHA1)
+    ).resolves.toEqual(['kept-0.ts']);
+    const originalRemoveKeyPrefix = removeKvKeyPrefix;
+    let failed = false;
+    kvMock.removeKeyPrefix.mockImplementation(async (scope, prefix) => {
+      if (!failed && scope === PATHS_SCOPE && prefix === viewedPrefix('octocat/repo-0#1')) {
+        failed = true;
+        await originalRemoveKeyPrefix(scope, prefix);
+        throw new Error('database locked');
+      }
+      await originalRemoveKeyPrefix(scope, prefix);
+    });
+
+    await toggleViewedFile({
+      owner: 'octocat',
+      repo: 'brand-new-repo',
+      number: 1,
+      headSha: SHA1,
+      path: 'a.ts',
+    });
+
+    // The failed prefix delete left the metadata row for the next eviction
+    // pass, and the cached copy must not be served after the failure.
+    expect(getKvMetadata('octocat/repo-0#1')).toBeDefined();
+    await expect(
+      getViewedFiles({ owner: 'octocat', repo: 'repo-0', number: 1 }, SHA1)
+    ).resolves.toEqual([]);
+  });
+
   it('never evicts the currently toggled PR on same-millisecond updatedAt ties', async () => {
     const keys = Array.from({ length: 21 }, (_, index) => `octocat/repo-${index}#1`);
     for (const [index, prKey] of keys.entries()) {
@@ -1346,8 +1481,10 @@ describe('viewed-files', () => {
       setKvPaths(prKey, [`kept-${index}.ts`]);
     }
     resetViewedFilesCacheForTests();
-    nextUpdatedAt = 100;
-    kvMock.removeItems.mockClear();
+    // The path-row write consumes 99 so the metadata touch itself lands on
+    // 100, tying every other PR's metadata row.
+    nextUpdatedAt = 99;
+    kvMock.removeItem.mockClear();
     kvMock.removeKeyPrefix.mockClear();
 
     await toggleViewedFile({
@@ -1359,13 +1496,17 @@ describe('viewed-files', () => {
     });
 
     const currentKey = keys[0] ?? '';
-    const evictedKey = keys[1] ?? '';
-    expect(getKvMetadata(currentKey)).toEqual({ headSha: SHA1 });
+    expectCompactMetadata(currentKey, SHA1);
     expect(getKvPaths(currentKey)).toEqual(['kept-0.ts', 'new.ts']);
-    expect(getKvMetadata(evictedKey)).toBeUndefined();
+    const remaining = keys.filter(prKey => getKvMetadata(prKey) !== undefined);
+    expect(remaining).toContain(currentKey);
+    expect(remaining).toHaveLength(20);
+    const evicted = keys.filter(prKey => getKvMetadata(prKey) === undefined);
+    expect(evicted).toHaveLength(1);
+    const evictedKey = evicted[0] ?? '';
     expect(getKvPaths(evictedKey)).toEqual([]);
-    expect(kvMock.removeItems).toHaveBeenCalledWith(SCOPE, [evictedKey]);
     expect(kvMock.removeKeyPrefix).toHaveBeenCalledWith(PATHS_SCOPE, viewedPrefix(evictedKey));
+    expect(kvMock.removeItem).toHaveBeenCalledWith(SCOPE, evictedKey);
   });
 
   it('keeps path rows isolated when one PR key is a prefix of another', async () => {

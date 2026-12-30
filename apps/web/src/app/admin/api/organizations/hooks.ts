@@ -41,7 +41,7 @@ export function useDeleteOrganization() {
   );
 }
 
-function useInvalidateOrganizationCredits() {
+export function useInvalidateOrganizationCredits() {
   const queryClient = useQueryClient();
   const trpc = useTRPC();
 

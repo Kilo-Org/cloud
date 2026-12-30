@@ -1239,12 +1239,10 @@ async function loadSnapshotRows(
   let conditionRows: Awaited<ReturnType<typeof loadConditions>>;
   let checklistRows: Awaited<ReturnType<typeof loadChecklist>>;
   if (options.parallelChildQueries) {
-    [milestoneRows, unitRows, conditionRows, checklistRows] = await Promise.all([
-      loadMilestones(),
-      loadUnits(),
-      loadConditions(),
-      loadChecklist(),
-    ]);
+    // The KFactory pool has max: 2 connections, so fan out in waves of two to
+    // avoid queuing a checkout for connectionTimeoutMillis (2s).
+    [milestoneRows, unitRows] = await Promise.all([loadMilestones(), loadUnits()]);
+    [conditionRows, checklistRows] = await Promise.all([loadConditions(), loadChecklist()]);
   } else {
     milestoneRows = await loadMilestones();
     unitRows = await loadUnits();

@@ -16,6 +16,7 @@ import {
   invalidateKFactoryTaskContentReads,
   KFACTORY_TASK_CONTENT_IN_FLIGHT_TTL_MS,
   KFACTORY_TASK_CONTENT_MAX_CONCURRENCY,
+  readKFactoryTaskContentTexts,
 } from './task-content-reads';
 import { loadTaskCurrentState, readKFactoryTaskRevision } from './tasks';
 
@@ -239,7 +240,7 @@ afterEach(() => {
 });
 
 describe('KFactory task revision reads', () => {
-  it('runs the four historical child queries concurrently after the owner-scoped revision', async () => {
+  it('bounds historical child query concurrency to the two-connection pool', async () => {
     const fixture = createFixture();
     const childTables = new Set<unknown>([
       taskRevisionMilestones,
@@ -248,25 +249,21 @@ describe('KFactory task revision reads', () => {
       taskRevisionUnitChecklist,
     ]);
     const started: unknown[] = [];
-    const allStarted = deferred<void>();
+    let activeChildren = 0;
+    let maxActiveChildren = 0;
     const db = createFakeDb(fixture, {
       resolve(info) {
         if (childTables.has(info.table)) {
           started.push(info.table);
-          if (started.length === childTables.size) allStarted.resolve();
-          const timeout = deferred<never>();
-          const timer = setTimeout(
-            () => timeout.reject(new Error('child queries did not start concurrently')),
-            200
-          );
-          return Promise.race([allStarted.promise, timeout.promise])
-            .finally(() => clearTimeout(timer))
-            .then(() => {
-              if (info.table === taskRevisionMilestones) return fixture.milestones;
-              if (info.table === taskRevisionUnits) return fixture.units;
-              if (info.table === taskRevisionUnitConditions) return fixture.conditions;
-              return fixture.checklist;
-            });
+          activeChildren++;
+          maxActiveChildren = Math.max(maxActiveChildren, activeChildren);
+          return delay(2).then(() => {
+            activeChildren--;
+            if (info.table === taskRevisionMilestones) return fixture.milestones;
+            if (info.table === taskRevisionUnits) return fixture.units;
+            if (info.table === taskRevisionUnitConditions) return fixture.conditions;
+            return fixture.checklist;
+          });
         }
         if (info.table === tasks) return [fixture.taskRow];
         if (info.table === taskRevisions) return [fixture.revisionRow];
@@ -288,6 +285,7 @@ describe('KFactory task revision reads', () => {
     );
 
     expect(started).toHaveLength(childTables.size);
+    expect(maxActiveChildren).toBe(2);
     expect(revision).toMatchObject({
       id: fixture.revisionId,
       taskId: fixture.taskId,
@@ -633,6 +631,48 @@ describe('KFactory task revision reads', () => {
     expect(secondRevision?.prompt).toBe('new');
     expect(thirdRevision?.prompt).toBe('new');
     expect(gets).toBe(2);
+  });
+
+  it('keeps coalescing a read that waits in the slot queue past the TTL', async () => {
+    let now = 1_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const namespace = `queued-expiry-${randomUUID()}`;
+    const pending: Array<ReturnType<typeof deferred<string | null>>> = [];
+    const getsByKey = new Map<string, number>();
+    const store: KFactoryBlobStore = {
+      namespace,
+      put: async () => {},
+      get: async objectKey => {
+        getsByKey.set(objectKey, (getsByKey.get(objectKey) ?? 0) + 1);
+        const request = deferred<string | null>();
+        pending.push(request);
+        const value = await request.promise;
+        return value === null ? null : streamOf(value);
+      },
+      delete: async () => {},
+    };
+    const db = {};
+
+    const blockers = Array.from({ length: KFACTORY_TASK_CONTENT_MAX_CONCURRENCY }, (_, index) =>
+      readKFactoryTaskContentTexts(db, store, 'owner-a', [[`block-${index}`, `block-${index}`]])
+    );
+    await waitFor(() => pending.length >= KFACTORY_TASK_CONTENT_MAX_CONCURRENCY);
+
+    const first = readKFactoryTaskContentTexts(db, store, 'owner-a', [['target', 'target']]);
+    now += KFACTORY_TASK_CONTENT_IN_FLIGHT_TTL_MS + 1;
+    const second = readKFactoryTaskContentTexts(db, store, 'owner-a', [['target', 'target']]);
+
+    for (let index = 0; index < KFACTORY_TASK_CONTENT_MAX_CONCURRENCY; index++) {
+      pending[index]!.resolve(`block-${index}`);
+    }
+    await Promise.all(blockers);
+    await waitFor(() => pending.length === KFACTORY_TASK_CONTENT_MAX_CONCURRENCY + 1);
+    pending[KFACTORY_TASK_CONTENT_MAX_CONCURRENCY]!.resolve('value');
+
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    expect(firstResult.get('target')).toBe('value');
+    expect(secondResult.get('target')).toBe('value');
+    expect(getsByKey.get('target')).toBe(1);
   });
 
   it('expires in-flight reads and never retains fulfilled content', async () => {

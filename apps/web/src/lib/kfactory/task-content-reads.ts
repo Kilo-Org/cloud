@@ -119,22 +119,18 @@ function readTaskContentShared(
     invalidateEntry(oldest[0], oldest[1]);
   }
 
-  const promise = (async () => {
-    await acquireReadSlot();
-    try {
-      const stream = await store.get(objectKey);
-      if (!stream) throw new Error('KFactory task content is unavailable');
-      return await new Response(stream).text();
-    } finally {
-      releaseReadSlot();
-    }
-  })();
+  let resolveRead!: (text: string) => void;
+  let rejectRead!: (error: unknown) => void;
+  const promise = new Promise<string>((resolve, reject) => {
+    resolveRead = resolve;
+    rejectRead = reject;
+  });
   const entry: InFlightContentRead = {
     promise,
     storeNamespaceKey: namespace,
     ownerId,
     objectKey,
-    expiresAt: now + KFACTORY_TASK_CONTENT_IN_FLIGHT_TTL_MS,
+    expiresAt: Number.POSITIVE_INFINITY,
     invalidated: false,
   };
   inFlightReads.set(key, entry);
@@ -142,6 +138,21 @@ function readTaskContentShared(
     () => settleEntry(key, entry),
     () => settleEntry(key, entry)
   );
+  void (async () => {
+    await acquireReadSlot();
+    // Start the TTL when the read actually begins so queued reads are not
+    // treated as expired (defeating coalescing) while waiting for a slot.
+    entry.expiresAt = Date.now() + KFACTORY_TASK_CONTENT_IN_FLIGHT_TTL_MS;
+    try {
+      const stream = await store.get(objectKey);
+      if (!stream) throw new Error('KFactory task content is unavailable');
+      resolveRead(await new Response(stream).text());
+    } catch (error) {
+      rejectRead(error);
+    } finally {
+      releaseReadSlot();
+    }
+  })();
   return promise;
 }
 

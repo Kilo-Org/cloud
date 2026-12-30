@@ -202,6 +202,63 @@ describe('fetchMetadata', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it('returns response validators without changing the raw and parsed body', async () => {
+    fetchSpy.mockResolvedValue(
+      Response.json(
+        { models: ['live'] },
+        {
+          headers: {
+            etag: '"v1"',
+            'last-modified': 'Wed, 01 Jan 2026 00:00:00 GMT',
+          },
+        }
+      )
+    );
+
+    await expect(fetchMetadata(source)).resolves.toEqual({
+      raw: { models: ['live'] },
+      data: { models: ['live'] },
+      validators: { etag: '"v1"', lastModified: 'Wed, 01 Jan 2026 00:00:00 GMT' },
+    });
+  });
+
+  it('sends matching validators and returns notModified for a 304 response', async () => {
+    fetchSpy.mockResolvedValue(new Response(null, { status: 304, headers: { etag: '"v1"' } }));
+
+    await expect(
+      fetchMetadata(source, {
+        validators: { etag: '"v1"', lastModified: 'Wed, 01 Jan 2026 00:00:00 GMT' },
+      })
+    ).resolves.toEqual({ notModified: true, validators: { etag: '"v1"' } });
+
+    const init = fetchSpy.mock.calls[0][1];
+    expect(new Headers(init?.headers).get('if-none-match')).toBe('"v1"');
+    expect(new Headers(init?.headers).get('if-modified-since')).toBe(
+      'Wed, 01 Jan 2026 00:00:00 GMT'
+    );
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test-key');
+  });
+
+  it('returns the new validators when a conditional request gets a 200 response', async () => {
+    fetchSpy.mockResolvedValue(
+      Response.json({ models: ['changed'] }, { headers: { etag: '"v2"' } })
+    );
+
+    await expect(fetchMetadata(source, { validators: { etag: '"v1"' } })).resolves.toEqual({
+      raw: { models: ['changed'] },
+      data: { models: ['changed'] },
+      validators: { etag: '"v2"' },
+    });
+    const init = fetchSpy.mock.calls[0][1];
+    expect(new Headers(init?.headers).get('if-none-match')).toBe('"v1"');
+  });
+
+  it('still rejects a 304 response when no validators were sent', async () => {
+    fetchSpy.mockResolvedValue(new Response(null, { status: 304 }));
+
+    await expect(fetchMetadata(source)).rejects.toThrow('304');
+  });
+
   it('sends nothing when the caller has already aborted', async () => {
     const headers = jest.fn(() => ({ authorization: 'Bearer test-key' }));
     const caller = new AbortController();

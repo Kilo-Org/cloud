@@ -16,6 +16,7 @@ export type KFactorySafeErrorFields = {
 };
 
 const DEFAULT_KFACTORY_CONNECT_TIMEOUT_MS = 2_000;
+export const KFACTORY_PG_POOL_MAX = 2;
 const SAFE_ERROR_NAME_RE = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
 const SAFE_ERROR_CODE_RE = /^(?:[0-9A-Z]{5}|E[A-Z]{2}[A-Z0-9_]{0,29}|ERR_[A-Z0-9_]{2,28})$/;
 const SAFE_TLS_ERROR_CODES: Readonly<Record<string, true>> = {
@@ -133,7 +134,7 @@ export function kfactoryPgConfig(
       enableChannelBinding: !local,
       connectionTimeoutMillis: resolveConnectionTimeoutMillis(options?.connectionTimeoutMillis),
       idleTimeoutMillis: 5_000,
-      max: 2,
+      max: KFACTORY_PG_POOL_MAX,
       query_timeout: 4_000,
     };
   } catch {

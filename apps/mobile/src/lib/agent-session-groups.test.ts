@@ -149,11 +149,11 @@ describe('groupAgentSessionsByDate', () => {
   });
 
   it('does not format calendar days for rows older than the weekday window', () => {
-    const recent: FakeSession = {
-      session_id: 'recent',
-      created_at: iso(3, 8),
-      updated_at: iso(3, 8),
-    };
+    const recent = (hour: number): FakeSession => ({
+      session_id: `recent-${hour}`,
+      created_at: iso(3, hour),
+      updated_at: iso(3, hour),
+    });
     const oldRows = (count: number): FakeSession[] =>
       Array.from({ length: count }, (_, index) => ({
         session_id: `old-${index}`,
@@ -162,19 +162,20 @@ describe('groupAgentSessionsByDate', () => {
       }));
 
     const formatToParts = vi.spyOn(Intl.DateTimeFormat.prototype, 'formatToParts');
-    groupAgentSessionsByDate([recent, ...oldRows(5)], 'updated_at', {
-      now: NOW,
-      timeZone: 'UTC',
+    groupAgentSessionsByDate([recent(8), ...oldRows(5)], 'updated_at', {
+      now: new Date(NOW),
+      timeZone: 'Australia/Sydney',
     });
     const fewer = formatToParts.mock.calls.length;
 
     formatToParts.mockClear();
-    groupAgentSessionsByDate([recent, ...oldRows(50)], 'updated_at', {
-      now: NOW,
-      timeZone: 'UTC',
+    groupAgentSessionsByDate([recent(9), ...oldRows(50)], 'updated_at', {
+      now: new Date(NOW.getTime() + 60_000),
+      timeZone: 'Australia/Sydney',
     });
     const more = formatToParts.mock.calls.length;
 
+    expect(fewer).toBeGreaterThan(0);
     expect(more).toBe(fewer);
   });
 
@@ -216,8 +217,8 @@ describe('groupAgentSessionsByDate', () => {
   it('computes calendar-day indices only for the in-window prefix', () => {
     const recent: FakeSession = {
       session_id: 'recent',
-      created_at: iso(0, 8),
-      updated_at: iso(0, 8),
+      created_at: iso(0, 7),
+      updated_at: iso(0, 7),
     };
     const old: FakeSession = {
       session_id: 'old',
@@ -228,7 +229,7 @@ describe('groupAgentSessionsByDate', () => {
     const count = countAgentSessionsInWeekdayWindow(prepared, NOW.getTime());
 
     const formatToParts = vi.spyOn(Intl.DateTimeFormat.prototype, 'formatToParts');
-    const indices = computeInWindowDayIndices(prepared, count, 'UTC');
+    const indices = computeInWindowDayIndices(prepared, count, 'America/Chicago');
 
     expect(formatToParts).toHaveBeenCalledTimes(count);
     expect(indices).toHaveLength(count);
@@ -237,11 +238,104 @@ describe('groupAgentSessionsByDate', () => {
       todayIndex: calendarDayIndex(NOW, 'UTC'),
       inWindowCount: count,
       inWindowDayIndices: indices,
-      timeZone: 'UTC',
+      timeZone: 'America/Chicago',
     });
     expect(groups.map(group => group.label)).toContain('Older');
     const today = groups.find(group => group.label === 'Today');
     expect(today?.sessions.map(session => session.session_id)).toEqual(['recent']);
+  });
+
+  it('formats calendar-day indices once per distinct day, not once per row', () => {
+    const preparedForCount = (count: number) => {
+      const base = Date.UTC(2035, 4, 12, 18, 0, 0);
+      return prepareAgentSessionsForDateGrouping(
+        Array.from({ length: count }, (_, index) => {
+          const stamp = new Date(base - index * 60_000).toISOString();
+          return { session_id: `s-${index}`, created_at: stamp, updated_at: stamp };
+        }),
+        'updated_at'
+      );
+    };
+
+    const formatToParts = vi.spyOn(Intl.DateTimeFormat.prototype, 'formatToParts');
+    const five = preparedForCount(5);
+    computeInWindowDayIndices(five, five.length, 'UTC');
+    const fiveCalls = formatToParts.mock.calls.length;
+
+    formatToParts.mockClear();
+    const fifty = preparedForCount(50);
+    computeInWindowDayIndices(fifty, fifty.length, 'UTC');
+    const fiftyCalls = formatToParts.mock.calls.length;
+
+    expect(fiveCalls).toBeGreaterThan(0);
+    expect(fiftyCalls).toBe(fiveCalls);
+    expect(fiftyCalls).toBeLessThanOrEqual(2);
+  });
+
+  it('formats a single-row day once', () => {
+    const prepared = prepareAgentSessionsForDateGrouping(
+      [
+        {
+          session_id: 'only',
+          created_at: '2035-04-12T18:00:00.000Z',
+          updated_at: '2035-04-12T18:00:00.000Z',
+        },
+      ],
+      'updated_at'
+    );
+    const formatToParts = vi.spyOn(Intl.DateTimeFormat.prototype, 'formatToParts');
+    computeInWindowDayIndices(prepared, prepared.length, 'Asia/Kolkata');
+    expect(formatToParts).toHaveBeenCalledTimes(1);
+  });
+
+  it('matches per-row calendar days across midnight, DST, half-hour zones, and bad dates', () => {
+    const timestamps = [
+      Date.UTC(2028, 0, 2, 9, 0),
+      Date.UTC(2027, 2, 14, 6, 30),
+      Date.UTC(2027, 2, 14, 7, 30),
+      Date.UTC(2027, 2, 14, 5, 30),
+      Date.UTC(2027, 2, 15, 0, 0),
+      Date.UTC(2027, 2, 14, 23, 59),
+      Date.UTC(2027, 10, 7, 5, 30),
+      Date.UTC(2027, 10, 7, 6, 30),
+      Date.UTC(2027, 10, 7, 4, 30),
+      Date.UTC(2027, 2, 15, 18, 29),
+      Date.UTC(2027, 2, 15, 18, 30),
+      Date.UTC(2018, 10, 4, 15, 0),
+      Date.UTC(2018, 10, 4, 16, 0),
+      Date.UTC(2018, 10, 4, 14, 0),
+      Number.NaN,
+    ];
+    const prepared = timestamps.map(ms => {
+      const stamp = Number.isNaN(ms) ? 'nope' : new Date(ms).toISOString();
+      return {
+        session: { created_at: stamp, updated_at: stamp },
+        ms,
+      };
+    });
+    // eslint-disable-next-line unicorn/no-array-sort -- test-local list; ordering mirrors prepareAgentSessionsForDateGrouping
+    prepared.sort((a, b) => {
+      const aUnreadable = Number.isNaN(a.ms);
+      const bUnreadable = Number.isNaN(b.ms);
+      if (aUnreadable || bUnreadable) {
+        if (aUnreadable && bUnreadable) {
+          return 0;
+        }
+        return aUnreadable ? 1 : -1;
+      }
+      return b.ms - a.ms;
+    });
+
+    for (const timeZone of [
+      'UTC',
+      'America/New_York',
+      'Asia/Kolkata',
+      'America/Sao_Paulo',
+      'Pacific/Kiritimati',
+    ]) {
+      const expected = prepared.map(entry => calendarDayIndex(new Date(entry.ms), timeZone));
+      expect(computeInWindowDayIndices(prepared, prepared.length, timeZone)).toEqual(expected);
+    }
   });
 
   it('formats each distinct weekday label once per grouping call', () => {

@@ -1697,6 +1697,37 @@
       "description_other": "Mkaguzi wa Msimbo umewezeshwa kwa hazina zako nyingine zilizochaguliwa. Hazina zilizo hapa chini hazikuweza kusanidiwa na ziliondolewa kwenye uteuzi wako:",
       "toast_one": "Mkaguzi wa msimbo amewashwa; hazina {{count}} imezimwa. Kagua maelezo hapa chini.",
       "title_one": "Hazina {{count}} imezimwa wakati wa kuwasha Mkaguzi wa msimbo"
+    },
+    "compute": {
+      "description": "Chagua mashine ambayo kila ukaguzi wa msimbo unaendeshwa nayo. Chaguo-msingi la Kilo hutumia kompyuta maalum ya ukaguzi.",
+      "kiloDefaultDescription": "Kompyuta maalum ya ukaguzi",
+      "rowTitle": "Ugawaji",
+      "rowLabel": "Kompyuta: {{value}}",
+      "savedUnavailable": "Ugawaji wa kompyuta uliohifadhiwa haupatikani. Chagua chaguo la msingi la Kilo au chaguo lingine.",
+      "loadFailed": "Imeshindikana kupakia chaguo za kompyuta.",
+      "reason": {
+        "kiloHosted": "Ukubwa wa kontena unaohifadhiwa na Kilo haupatikani kwa ukaguzi wa msimbo. Chagua chaguo-msingi la Kilo au ugawaji wa BYOC.",
+        "unsupportedProvider": "Mtoa huduma huyu wa kompyuta hapatikani kwa ukaguzi wa msimbo. Chagua chaguo-msingi la Kilo au ugawaji wa BYOC unaotumika.",
+        "disabled": "Uteuzi wa kompyuta haujawashwa kwa shirika hili.",
+        "notOffered": "Ugawaji huu wa kompyuta hautolewi tena."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Kompyuta iliyochaguliwa haipatikani",
+      "fallbackDefaultReason": "Ugawaji wa kompyuta uliochaguliwa haupatikani.",
+      "fallbackRunsOnDefault": "Ukaguzi wa msimbo huendeshwa kwenye kompyuta chaguo-msingi ya Kilo.",
+      "byocTitle": "Ukaguzi wa msimbo hutumia kompyuta yako ya wingu",
+      "byocDescription": "Kila ukaguzi wa msimbo huendeshwa kwenye {{compute}}. Mtoa huduma wako wa wingu hutoza kompyuta hiyo kwenye akaunti yako; krediti za Kilo hugharamia matumizi ya modeli tu.",
+      "errorTitle": "Bei ya Wakala wa Wingu haipatikani",
+      "errorDescription": "Ukaguzi wa msimbo hutumia Mawakala wa Wingu. Hatukuweza kuthibitisha malipo ya kompyuta kwa akaunti hii.",
+      "policyTitle": "Kompyuta ya ukaguzi wa msimbo",
+      "policyIncluded": "Imejumuishwa",
+      "policyRollout": "Hakuna malipo (wakati wa uzinduzi)",
+      "policyUnavailable": "Haipatikani kwa ukaguzi wa msimbo",
+      "paidTitle": "Ukaguzi wa msimbo hutumia Mawakala wa Wingu wanaolipwa",
+      "paidDescription": "Kila ukaguzi wa msimbo hutumia kompyuta ya Wakala wa Wingu, rasilimali inayolipwa.",
+      "paidUsage": "Matumizi ya kompyuta: {{rate}}. Gharama za kompyuta hutozwa kwenye krediti zako za Kilo, tofauti na matumizi ya modeli.",
+      "priceUnavailable": "Bei haipatikani"
     }
   },
   "securityAgent": {
@@ -5091,7 +5122,8 @@
     "metadataFailureProvider": "hitilafu ya mtoa huduma",
     "metadataFailureTool": "hitilafu ya zana",
     "metadataStopped": "Zamu ya mwisho ilisimamishwa",
-    "metadataFailureOther": "hitilafu isiyojulikana"
+    "metadataFailureOther": "hitilafu isiyojulikana",
+    "capped": "Inaonyesha ripoti za hivi karibuni."
   },
   "systemSearch": {
     "couldNotOpenResult": "Imeshindikana kufungua matokeo haya ya utafutaji"
@@ -5257,6 +5289,7 @@
     "triggers": {
       "title": "Vichocheo na ndoano za wavuti",
       "subtitle": "Endesha utekelezaji wa Cloud Agent kiotomatiki kutoka kwa mwito wa ndoano ya wavuti au kwa ratiba.",
+      "capped": "Inaonyesha vichocheo vya hivi karibuni.",
       "new": "Kichocheo kipya",
       "create": "Unda kichocheo",
       "emptyTitle": "Hakuna vichocheo bado",
@@ -5478,7 +5511,24 @@
     "enableNewModels": "Washa modeli mpya kwa chaguo-msingi",
     "enableNewModelsNote": "Wanachama wanaweza kutumia modeli mpya mara tu mtoa huduma aliyewashwa anapozitoa.",
     "disableNewModelsNote": "Modeli mpya hubaki zimezimwa hadi msimamizi azishe kwenye kichupo cha Modeli. Kila modeli mpya huorodheshwa katika kumbukumbu za ukaguzi.",
-    "newModelsAutoTierRefusal": "Badilisha kiwango chochote cha Organization Auto kinachotumika kama njia au mbadala kabla ya kuzima modeli mpya kwa chaguo-msingi."
+    "newModelsAutoTierRefusal": "Badilisha kiwango chochote cha Organization Auto kinachotumika kama njia au mbadala kabla ya kuzima modeli mpya kwa chaguo-msingi.",
+    "providersFilteredEmpty": "Hakuna watoa huduma wanaolingana na vichujio hivi.",
+    "providerFiltersTitle": "Vichujio vya watoa huduma",
+    "providerFiltersOpen": "Vichujio",
+    "providerFilterNoTraining": "Hakuna mafunzo",
+    "providerFilterZdr": "Uhifadhi wa data wa sifuri (ZDR)",
+    "providerFilterReported": "Imeripotiwa",
+    "providerFilterNotGuaranteed": "Haijahakikishwa",
+    "providerFilterLocation": "Makao makuu",
+    "providerFilterLocationEmpty": "Hakuna taarifa za makao makuu zinazopatikana.",
+    "providerFilterChipNoTraining": "Hakuna mafunzo: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Eneo: {{value}}",
+    "providerFilterRemove": "Ondoa {{filter}}",
+    "providerMetadataError": "Maelezo ya mtoa huduma hayakuweza kupakiwa.",
+    "providerMetadataErrorDescription": "Jaribu tena ili kuona beji za sera na vichujio vya makao makuu.",
+    "providerBadgeSafetyOnly": "Usalama pekee",
+    "providerBadgeByokRequired": "BYOK inahitajika"
   },
   "settingsSearch": {
     "placeholder": "Utafutaji wa mapendeleo",
@@ -5511,7 +5561,14 @@
     "billingDateRenewsAt": "Inasasishwa tarehe",
     "attentionPastDue": "Urejeshaji wa malipo unahitajika kabla ya {{date}}.",
     "attentionPendingCancellation": "Ufikiaji unabaki hai hadi {{date}}.",
-    "staleRefresh": "Imeshindwa kusasisha Mipango yako ya Uandishi wa Programu."
+    "staleRefresh": "Imeshindwa kusasisha Mipango yako ya Uandishi wa Programu.",
+    "cancelDialogTitle": "Ghairi {{plan}}?",
+    "cancelDialogMessage": "Usajili wako wa {{plan}} unabaki hai hadi {{date}}. Wakati huo, malipo yanasimama, Kilo hufuta ufunguo wa {{provider}} uliosakinishwa ikiwa hujauibadilisha, na kubatilisha kitambulisho kilichotolewa kwa usajili huu.",
+    "cancelAtPeriodEnd": "Ghairi mwishoni mwa kipindi",
+    "keepSubscription": "Endeleza usajili",
+    "cancelled": "Usajili wa Mpango wa Uandishi wa Programu utaghairiwa mwishoni mwa kipindi",
+    "detailEmptyTitle": "Usajili haukupatikana",
+    "detailEmptyDescription": "Usajili huu wa Mpango wa Uandishi wa Programu haupatikani tena."
   },
   "ssh": {
     "title": "SSH",

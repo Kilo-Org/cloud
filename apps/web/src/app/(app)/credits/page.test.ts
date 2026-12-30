@@ -461,6 +461,69 @@ describe('CreditsPage top-up return', () => {
     expect(fetchedKeys()).not.toContain('purchaseHistory');
   });
 
+  it('refetches purchase history once when a fresh hydrated balance is newer than purchase history', async () => {
+    mockUseRealQueries = true;
+    const client = createQueryClient();
+    const state = buildHydratedState([
+      {
+        key: ['creditSummary', {}],
+        data: { totalBalance_mUsd: 5_000_000, expiringCreditGroups: [], isFirstPurchase: false },
+      },
+    ]);
+    const now = Date.now();
+    for (const query of state.queries) {
+      if (query.queryKey[0] === 'creditSummary') query.state.dataUpdatedAt = now;
+      if (query.queryKey[0] === 'purchaseHistory') query.state.dataUpdatedAt = now - 1000;
+    }
+
+    mountCreditsPage('?topup-status=pending', client, state);
+    await flush();
+
+    expect(fetchedKeys().filter(key => key === 'purchaseHistory')).toHaveLength(1);
+
+    act(() => {
+      client.setQueryData(['creditSummary', {}], {
+        totalBalance_mUsd: 5_000_000,
+        expiringCreditGroups: [],
+        isFirstPurchase: false,
+      });
+    });
+    await flush();
+
+    expect(fetchedKeys().filter(key => key === 'purchaseHistory')).toHaveLength(1);
+  });
+
+  it('refetches purchase history when the first pending balance arrives after fresh purchase history', async () => {
+    mockUseRealQueries = true;
+    const client = createQueryClient();
+    const state = buildHydratedState();
+    state.queries = state.queries.filter(query => query.queryKey[0] !== 'creditSummary');
+    for (const query of state.queries) {
+      if (query.queryKey[0] === 'purchaseHistory') query.state.dataUpdatedAt = Date.now() - 5000;
+    }
+    mockQueryFetch.mockImplementationOnce(async () => ({
+      totalBalance_mUsd: 5_000_000,
+      expiringCreditGroups: [],
+      isFirstPurchase: false,
+    }));
+
+    mountCreditsPage('?topup-status=pending', client, state);
+    await flush();
+
+    expect(fetchedKeys().filter(key => key === 'purchaseHistory')).toHaveLength(1);
+
+    act(() => {
+      client.setQueryData(['creditSummary', {}], {
+        totalBalance_mUsd: 5_000_000,
+        expiringCreditGroups: [],
+        isFirstPurchase: false,
+      });
+    });
+    await flush();
+
+    expect(fetchedKeys().filter(key => key === 'purchaseHistory')).toHaveLength(1);
+  });
+
   it('refetches purchase history once when the pending balance changes', async () => {
     mockUseRealQueries = true;
     const client = createQueryClient();

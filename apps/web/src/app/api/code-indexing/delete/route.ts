@@ -19,12 +19,11 @@ import {
   organizationRestAccessContext,
   StaffRequestRefusal,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import * as z from 'zod';
-import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import {
   codeIndexingGoneResponse,
   isCodeIndexingEnabled,
 } from '@/lib/code-indexing/availability.server';
+import { readCodeIndexingRequestBody } from '@/lib/code-indexing/request-body';
 import { codeIndexingSsoContext, codeIndexingUtsRoute } from '@/lib/code-indexing/uts';
 import {
   CodebaseIndexingDeleteRequestSchema,
@@ -66,39 +65,14 @@ export async function POST(request: NextRequest) {
     return codeIndexingGoneResponse();
   }
 
-  let body: unknown;
-  try {
-    body = await readBoundedJson(request, MAX_DELETE_BODY_BYTES);
-  } catch (error) {
-    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
-    return NextResponse.json(
-      { error: 'Request body too large', message: 'Request body too large' },
-      { status: 413 }
-    );
-  }
-  if (body === undefined) {
-    return NextResponse.json(
-      { error: 'Invalid JSON body', message: 'Invalid JSON body' },
-      { status: 400 }
-    );
-  }
+  // Only the organization is read before the gates, to bind a UTS token; the file list is
+  // validated after them, where the tRPC adapter validated it.
+  const parsed = await readCodeIndexingRequestBody(request, MAX_DELETE_BODY_BYTES);
+  if (!parsed.ok) return parsed.response;
+  const { body } = parsed;
 
   try {
-    // Only the organization is read before the gates, to bind a UTS token; the file list is
-    // validated after them, where the tRPC adapter validated it.
-    const bodyOrganizationId = z
-      .uuid()
-      .nullable()
-      .optional()
-      .safeParse(
-        typeof body === 'object' && body !== null && 'organizationId' in body
-          ? body.organizationId
-          : undefined
-      );
-    const uts = codeIndexingUtsRoute(
-      'delete',
-      bodyOrganizationId.success ? bodyOrganizationId.data : null
-    );
+    const uts = codeIndexingUtsRoute('delete', parsed.organizationId);
     const auth = await readContextAuth({
       headersList: request.headers,
       requestPathname: request.nextUrl.pathname,

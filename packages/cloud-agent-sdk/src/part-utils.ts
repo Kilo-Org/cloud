@@ -2,8 +2,9 @@ import {
   repairCompletedToolMetadata,
   repairPartPatchFiles,
   repairPartText,
+  storedSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
-import type { Part, FilePart, StepFinishPart, ToolPart, ToolState } from './types';
+import type { Part, FilePart, KiloSessionId, StepFinishPart, ToolPart, ToolState } from './types';
 
 function isFilePart(part: Part): part is FilePart {
   return part.type === 'file';
@@ -279,4 +280,27 @@ export function getStepFinishRoutedModel(part: StepFinishPart): RoutedModelRef |
   if (typeof providerID !== 'string' || providerID.length === 0) return undefined;
   if (typeof modelID !== 'string' || modelID.length === 0) return undefined;
   return { providerID, modelID };
+}
+
+/**
+ * Extract the child session ID from a task tool part's
+ * `state.metadata.sessionId`. Shared by web and mobile so both surfaces accept
+ * the same statuses (`running`, `completed`, `error`) and storage-safe IDs
+ * (including legacy short IDs) while rejecting malformed metadata.
+ */
+export function getTaskToolSessionId(part: ToolPart): KiloSessionId | undefined {
+  if (part.tool !== 'task') return undefined;
+  const { state } = part;
+  if (state.status !== 'running' && state.status !== 'completed' && state.status !== 'error') {
+    return undefined;
+  }
+  const metadata = state.metadata;
+  if (typeof metadata !== 'object' || metadata === null || Array.isArray(metadata)) {
+    return undefined;
+  }
+  const sessionId = (metadata as Record<string, unknown>)['sessionId'];
+  if (typeof sessionId !== 'string') return undefined;
+  return storedSessionIdSchema.safeParse(sessionId).success
+    ? (sessionId as KiloSessionId)
+    : undefined;
 }

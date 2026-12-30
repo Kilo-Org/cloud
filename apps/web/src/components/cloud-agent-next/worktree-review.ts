@@ -121,6 +121,50 @@ function getDiffLineText(lines: string[], lineIndex: number): string {
   return text;
 }
 
+type DerivedDiff = {
+  rows: UnifiedRow[];
+  normalizedRows: string[];
+  normalizedIndex?: NormalizedRowIndex;
+};
+
+const derivedDiffCache = new WeakMap<FileDiffMetadata, DerivedDiff>();
+
+function getDerivedDiff(diff: FileDiffMetadata): DerivedDiff {
+  const cached = derivedDiffCache.get(diff);
+  if (cached) return cached;
+  const rows = collectUnifiedRows(diff);
+  const derived: DerivedDiff = {
+    rows,
+    normalizedRows: new Array<string>(rows.length),
+  };
+  derivedDiffCache.set(diff, derived);
+  return derived;
+}
+
+function getNormalizedRowText(derived: DerivedDiff, rowIndex: number): string {
+  const cached = derived.normalizedRows[rowIndex];
+  if (cached !== undefined) return cached;
+  const normalized = normalizeReviewQuoteText(derived.rows[rowIndex]?.text ?? '');
+  derived.normalizedRows[rowIndex] = normalized;
+  return normalized;
+}
+
+function getNormalizedRowIndex(derived: DerivedDiff): NormalizedRowIndex {
+  if (derived.normalizedIndex) return derived.normalizedIndex;
+  const normalizedIndex: NormalizedRowIndex = new Map();
+  for (let index = 0; index < derived.rows.length; index += 1) {
+    const normalized = getNormalizedRowText(derived, index);
+    const positions = normalizedIndex.get(normalized);
+    if (positions) {
+      positions.push(index);
+    } else {
+      normalizedIndex.set(normalized, [index]);
+    }
+  }
+  derived.normalizedIndex = normalizedIndex;
+  return normalizedIndex;
+}
+
 function collectUnifiedRows(diff: FileDiffMetadata): UnifiedRow[] {
   const rows: UnifiedRow[] = [];
   iterateOverDiff({
@@ -280,7 +324,7 @@ export function createWorktreeReviewAnchor({
   if (fileError) return { ok: false, error: fileError };
   let rows: UnifiedRow[];
   try {
-    rows = collectUnifiedRows(diff);
+    rows = getDerivedDiff(diff).rows;
   } catch {
     return { ok: false, error: 'The selected lines cannot be read from this saved diff.' };
   }
@@ -482,16 +526,17 @@ export function rebaseWorktreeReviewComment(
   if (getWorktreeReviewCaptureError(capture)) return null;
   const fileError = fileDiffError(capture, file, diff);
   if (fileError) return null;
-  let rows: UnifiedRow[];
+  let derived: DerivedDiff;
   try {
-    rows = collectUnifiedRows(diff);
+    derived = getDerivedDiff(diff);
   } catch {
     return null;
   }
+  const rows = derived.rows;
   const savedLines = comment.anchor.quote.lines;
   const savedNormalized = savedLines.map(line => normalizeReviewQuoteText(line?.text ?? ''));
   const matchStart = findUniqueQuoteMatchKmp(rows.length, savedNormalized, rowIndex =>
-    normalizeReviewQuoteText(rows[rowIndex]?.text ?? '')
+    getNormalizedRowText(derived, rowIndex)
   );
   if (matchStart === null) return null;
   return createRebasedReviewComment(comment, capture, file, diff, rows, savedLines, matchStart);
@@ -518,24 +563,15 @@ export function rebaseWorktreeReviewCommentsForFile(
   if (candidates.length === 0) return [...comments];
   if (getWorktreeReviewCaptureError(capture)) return [...comments];
   if (fileDiffError(capture, file, diff)) return [...comments];
-  let rows: UnifiedRow[];
+  let derived: DerivedDiff;
   try {
-    rows = collectUnifiedRows(diff);
+    derived = getDerivedDiff(diff);
   } catch {
     return [...comments];
   }
-  const normalizedRows = new Array<string>(rows.length);
-  const normalizedIndex: NormalizedRowIndex = new Map();
-  for (let index = 0; index < rows.length; index += 1) {
-    const normalized = normalizeReviewQuoteText(rows[index]?.text ?? '');
-    normalizedRows[index] = normalized;
-    const positions = normalizedIndex.get(normalized);
-    if (positions) {
-      positions.push(index);
-    } else {
-      normalizedIndex.set(normalized, [index]);
-    }
-  }
+  const rows = derived.rows;
+  const normalizedRows = derived.normalizedRows;
+  const normalizedIndex = getNormalizedRowIndex(derived);
   const result = [...comments];
   for (const { index, comment } of candidates) {
     const savedLines = comment.anchor.quote.lines;

@@ -120,7 +120,7 @@ export function ProviderConnectGate({
   // union of two queryOptions types is not assignable to one useQuery.
   const personalGitlabStatus = useQuery({
     ...trpc.personalReviewAgent.getGitLabStatus.queryOptions(),
-    enabled: platform === 'gitlab' && organizationId === null,
+    enabled: platform === 'gitlab' && organizationId === null && organizationSelectionLoaded,
   });
   const organizationGitlabStatus = useQuery({
     ...trpc.organizations.reviewAgent.getGitLabStatus.queryOptions({

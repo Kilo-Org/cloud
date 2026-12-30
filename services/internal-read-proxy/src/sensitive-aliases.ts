@@ -49,9 +49,6 @@ const CALL_KINDS: Record<string, 'counting' | 'numeric'> = {
   variance: 'numeric',
   varianceif: 'numeric',
 };
-/** LLM usage columns (`inputTokens`, `usage.total_tokens`) are measurements, not credentials. */
-const USAGE_MEASURE_RE =
-  /^(?:usage[_.]?)?(?:(?:total_?)?(?:(?:input|output|prompt|completion|total|cached?|reasoning|(?:cache_?(?:read|write|hit|creation)|(?:un)?cached)(?:_?(?:input|output))?)|usage)_?tokens)$/i;
 const TOKENS_SUFFIX_RE = /tokens$/i;
 
 type CallKind = 'counting' | 'numeric' | null;
@@ -276,7 +273,7 @@ function readNames(expression: readonly ExpressionToken[]): ReadonlySet<string> 
       part.includes('-') ? [part, ...part.split('-')] : [part]
     );
     for (const piece of pieces) {
-      if (!isSensitiveFieldKey(piece) || USAGE_MEASURE_RE.test(piece)) continue;
+      if (!isSensitiveFieldKey(piece)) continue;
       if (call === 'numeric' && TOKENS_SUFFIX_RE.test(piece)) continue;
       return null;
     }

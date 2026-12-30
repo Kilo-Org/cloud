@@ -1,3 +1,4 @@
+import { AWS_SETUP_UNAVAILABLE_CODE } from '@kilocode/app-shared/cloud-agent-error';
 import {
   assertEncryptedEnvelope,
   decryptKeyedEnvelope,
@@ -74,7 +75,7 @@ function requireAwsSetupEnrollment(env: Env, owner: AwsSetupOwner): void {
     enrolledByocOwner(env.BYOC_AWS_IDS, { userId: owner.userId, orgId: owner.organizationId }) ===
     undefined
   )
-    throw new AwsSetupError('byoc_aws_setup_unavailable');
+    throw new AwsSetupError(AWS_SETUP_UNAVAILABLE_CODE);
 }
 
 /**
@@ -86,9 +87,9 @@ export async function awsEc2ApprovedImages(
   ctx?: SecretsExecutionContext
 ): Promise<string> {
   const images = await readAwsEc2HostAmiIds(env, ctx).catch(() => {
-    throw new AwsSetupError('byoc_aws_setup_unavailable');
+    throw new AwsSetupError(AWS_SETUP_UNAVAILABLE_CODE);
   });
-  if (images.trim() === '') throw new AwsSetupError('byoc_aws_setup_unavailable');
+  if (images.trim() === '') throw new AwsSetupError(AWS_SETUP_UNAVAILABLE_CODE);
   return images;
 }
 
@@ -101,7 +102,7 @@ export function assertAwsEc2ApprovedImage(
   approvedImages: string
 ): void {
   if (!isApprovedAwsEc2Image(approvedImages, config.imageId))
-    throw new AwsSetupError('byoc_aws_setup_unavailable');
+    throw new AwsSetupError(AWS_SETUP_UNAVAILABLE_CODE);
 }
 
 /**
@@ -181,7 +182,7 @@ function kiloOrigin(env: Env): string {
     origin.password ||
     origin.pathname !== '/'
   )
-    throw new AwsSetupError('byoc_aws_setup_unavailable');
+    throw new AwsSetupError(AWS_SETUP_UNAVAILABLE_CODE);
   return origin.origin;
 }
 
@@ -786,7 +787,7 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
           error instanceof EncryptionConfigurationError ||
           error instanceof GcpKmsAuthError
         ) {
-          throw new AwsSetupError('byoc_aws_setup_unavailable');
+          throw new AwsSetupError(AWS_SETUP_UNAVAILABLE_CODE);
         }
         throw new AwsSetupError('byoc_aws_secret_unavailable');
       }

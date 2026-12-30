@@ -200,3 +200,24 @@ it('rejects tar field overflow instead of truncating names or numbers', () => {
     writeTarEntries([{ path: 'file', mode: Number.MAX_SAFE_INTEGER, bytes: Buffer.from('x') }])
   ).toThrow('numeric');
 });
+
+describe('local runtime bundle publication flags', () => {
+  it.each([
+    [['--local', '--bundle', '/tmp/out'], '--bundle requires an explicit --sandbox-revision'],
+    [
+      ['--out', '/tmp/out', '--bundle', '/tmp/bundle', '--sandbox-revision', 'rev'],
+      '--bundle is supported only with --local',
+    ],
+    [['--local', '--sandbox-revision', 'rev'], '--sandbox-revision requires --bundle'],
+    [
+      ['--out', '/tmp/out', '--state-root', '/tmp/state'],
+      '--state-root is supported only with --local',
+    ],
+    [
+      ['--local', '--bundle', '/tmp/bundle', '--sandbox-revision', '../client'],
+      'sandbox revision must be a safe identifier',
+    ],
+  ])('rejects invalid options before building: %j', async (args, message) => {
+    await expect(main(args)).rejects.toThrow(message);
+  });
+});

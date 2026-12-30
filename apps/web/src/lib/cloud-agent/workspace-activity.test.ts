@@ -14,6 +14,7 @@ import {
   isWorkspaceTimestampFresh,
   selectVisibleWorkspaceGroups,
   workspaceDestination,
+  workspaceRowComparator,
   workspaceStaleStatusCutoffIso,
   workspaceSessionStatus,
   workspaceStatusInSql,
@@ -25,6 +26,7 @@ import {
   WORKSPACE_OPEN_RUN_STATUSES,
   WORKSPACE_RUNNING_STATUSES,
   WORKSPACE_STALE_STATUS_MS,
+  type WorkspaceOrderRow,
   type WorkspaceSessionActivity,
 } from './workspace-activity';
 
@@ -280,4 +282,35 @@ it('selects the last fifty stacks by any layer activity and reports folder total
     root: { ...group.root, destination: { kind: 'smart' as const, preset: 'needs_you' as const } },
   }));
   expect(selectVisibleWorkspaceGroups(needsYou).groups).toHaveLength(501);
+});
+
+it('prepares each workspace order row once per comparator', () => {
+  const makeRow = (index: number) => {
+    const reads = { createdAt: 0, lastActivityAt: 0 };
+    const row: WorkspaceOrderRow = {
+      worktreeId: String(index),
+      get createdAt() {
+        reads.createdAt += 1;
+        return new Date(index * 1000).toISOString();
+      },
+      get lastActivityAt() {
+        reads.lastActivityAt += 1;
+        return new Date(index * 2000).toISOString();
+      },
+      sidebarPosition: null,
+    };
+    return { row, reads };
+  };
+
+  const activityRows = Array.from({ length: 32 }, (_, index) => makeRow(index));
+  [...activityRows.map(entry => entry.row)].sort(workspaceRowComparator('activity'));
+  for (const { reads } of activityRows) {
+    expect(reads).toEqual({ createdAt: 1, lastActivityAt: 1 });
+  }
+
+  const manualRows = Array.from({ length: 32 }, (_, index) => makeRow(index));
+  [...manualRows.map(entry => entry.row)].sort(workspaceRowComparator('manual'));
+  for (const { reads } of manualRows) {
+    expect(reads).toEqual({ createdAt: 1, lastActivityAt: 0 });
+  }
 });

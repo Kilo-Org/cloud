@@ -147,8 +147,19 @@ describe('GET /api/integrations/linear/connect', () => {
     );
   });
 
-  test('redirects org authorization failures without creating an OAuth URL', async () => {
-    mockedEnsureMemberOrganizationAccess.mockRejectedValue(new Error('unauthorized'));
+  test('membership denial wins over concurrent SSO and subscription failures', async () => {
+    mockedEnsureMemberOrganizationAccess.mockRejectedValue(
+      new TRPCError({
+        code: 'UNAUTHORIZED',
+        message: 'You do not have access to this organization',
+      })
+    );
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+    mockedRequireActiveSubscriptionOrTrial.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Trial expired' })
+    );
 
     const response = await callLinearConnect(
       makeRequest(
@@ -160,15 +171,25 @@ describe('GET /api/integrations/linear/connect', () => {
     expect(location).toBeTruthy();
     const url = new URL(location ?? '');
     expect(`${url.pathname}${url.search}`).toBe(
-      '/organizations/de96a4cb-f8ee-4597-9b27-c8acdf818b14/integrations/linear?error=oauth_init_failed'
+      '/organizations/de96a4cb-f8ee-4597-9b27-c8acdf818b14/integrations/linear?error=organization_access_required'
     );
-    expect(mockedRequireActiveSubscriptionOrTrial).not.toHaveBeenCalled();
+    expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
+      expect.objectContaining({ browserSso: {} }),
+      'de96a4cb-f8ee-4597-9b27-c8acdf818b14'
+    );
+    expect(mockedCaptureException).not.toHaveBeenCalled();
+    expect(mockedRequireActiveSubscriptionOrTrial).toHaveBeenCalledWith(
+      'de96a4cb-f8ee-4597-9b27-c8acdf818b14'
+    );
     expect(mockedGetLinearOAuthUrl).not.toHaveBeenCalled();
   });
 
   test('refuses an organization connect when the live SSO policy denies a non-SSO session', async () => {
     mockAssertOrganizationSso.mockRejectedValueOnce(
       new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+    mockedRequireActiveSubscriptionOrTrial.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Trial expired' })
     );
 
     const response = await callLinearConnect(
@@ -195,12 +216,14 @@ describe('GET /api/integrations/linear/connect', () => {
     expect(mockedEnsureMemberOrganizationAccess.mock.invocationCallOrder[0]!).toBeLessThan(
       mockAssertOrganizationSso.mock.invocationCallOrder[0]!
     );
-    expect(mockedRequireActiveSubscriptionOrTrial).not.toHaveBeenCalled();
+    expect(mockedRequireActiveSubscriptionOrTrial).toHaveBeenCalledWith(
+      'DE96A4CB-F8EE-4597-9B27-C8ACDF818B14'
+    );
     expect(mockedGetLinearOAuthUrl).not.toHaveBeenCalled();
     expect(mockedCaptureException).not.toHaveBeenCalled();
   });
 
-  test('fails closed before subscription checks when the SSO policy lookup is unavailable', async () => {
+  test('runs subscription checks concurrently and fails closed when the SSO policy lookup is unavailable', async () => {
     mockAssertOrganizationSso.mockRejectedValueOnce(
       new TRPCError({
         code: 'SERVICE_UNAVAILABLE',
@@ -220,7 +243,9 @@ describe('GET /api/integrations/linear/connect', () => {
     expect(`${url.pathname}${url.search}`).toBe(
       '/organizations/de96a4cb-f8ee-4597-9b27-c8acdf818b14/integrations/linear?error=oauth_init_failed'
     );
-    expect(mockedRequireActiveSubscriptionOrTrial).not.toHaveBeenCalled();
+    expect(mockedRequireActiveSubscriptionOrTrial).toHaveBeenCalledWith(
+      'de96a4cb-f8ee-4597-9b27-c8acdf818b14'
+    );
     expect(mockedGetLinearOAuthUrl).not.toHaveBeenCalled();
     expect(mockedCaptureException).toHaveBeenCalled();
   });

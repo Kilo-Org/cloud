@@ -5,6 +5,7 @@ import { createSignedToken } from '@/lib/signed-token';
 import {
   getMergeRestrictions,
   getPullRequest,
+  getPullRequestStateAndHead,
   getFileLines,
   invalidateTaskEvidenceCache,
   listChangedFiles,
@@ -310,6 +311,47 @@ beforeEach(() => {
 
 afterEach(() => {
   jest.restoreAllMocks();
+});
+
+describe('getPullRequestStateAndHead', () => {
+  it('reads only the PR detail and returns state and source.commit.hash', async () => {
+    const result = await getPullRequestStateAndHead(ORG_OWNER, 'acme', 'repo', 12);
+
+    expect(result).toEqual({ state: 'open', headSha: prDetail.source.commit.hash });
+    const apiRequests = fetchMock.mock.calls
+      .map(entry => new URL(String(entry[0])))
+      .filter(url => url.hostname === 'api.bitbucket.org');
+    expect(apiRequests).toHaveLength(1);
+    expect(apiRequests[0].pathname).toBe('/2.0/repositories/acme/repo/pullrequests/12');
+  });
+
+  it('maps merged and declined states and defaults a missing head commit to empty', async () => {
+    const baseFetch = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const parsed = new URL(url.toString());
+      if (parsed.hostname !== 'api.bitbucket.org') return baseFetch(url);
+      return jsonResponse({
+        ...prDetail,
+        state: 'DECLINED',
+        source: { branch: { name: 'feature' } },
+      });
+    });
+    await expect(getPullRequestStateAndHead(ORG_OWNER, 'acme', 'repo', 12)).resolves.toEqual({
+      state: 'closed',
+      headSha: '',
+    });
+
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const parsed = new URL(url.toString());
+      if (parsed.hostname === 'api.bitbucket.org') {
+        return jsonResponse({ ...prDetail, state: 'MERGED' });
+      }
+      return baseFetch(url);
+    });
+    await expect(getPullRequestStateAndHead(ORG_OWNER, 'acme', 'repo', 12)).resolves.toMatchObject({
+      state: 'merged',
+    });
+  });
 });
 
 describe('getPullRequest', () => {

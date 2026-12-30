@@ -113,41 +113,10 @@ export class GitLabCredentialCrypto {
     /** Row identity that owns the cached DEK, used to invalidate on refresh or revocation. */
     credentialId?: string;
   }): Promise<GitLabCredentialDecryptionResult> {
-    // A `gcp-kms` envelope carries no per-credential scheme: `input.scheme` binds a
-    // KMS row only through `input.aad`, whose GitLab builders embed the scheme. A row
-    // sealed under one credential type's AAD fails under another's at Cloud KMS.
-    if (classifyEnvelope(input.ciphertext) === 'gcp-kms') {
-      const result = await decryptGitTokenKmsEnvelope(this.env, input.ciphertext, input.aad, {
-        dekCacheStore: gitTokenKmsDekCacheStoreFor(
-          input.credentialId === undefined
-            ? 'gitlab:unscoped'
-            : gitTokenKmsDekCacheScope('gitlab', input.credentialId)
-        ),
-      });
-      if (result.status === 'available') return { status: 'available', token: result.plaintext };
-      if (result.status === 'unreadable') return { status: 'unreadable' };
-      return { status: 'temporarily_unavailable' };
-    }
-    if (this.env.KMS_GCP) return { status: 'unreadable' };
-
-    const key = await this.loadActiveKey();
-    if (key.status !== 'available') return key;
-
-    try {
-      const envelope = parseKeyedEnvelope(input.ciphertext, input.scheme);
-      if (envelope.keyId !== key.keyId) return { status: 'unreadable' };
-      return {
-        status: 'available',
-        token: decryptKeyedEnvelope(
-          input.ciphertext,
-          input.scheme,
-          { active: { keyId: key.keyId, privateKeyPem: key.privateKeyPem } },
-          input.aad
-        ),
-      };
-    } catch {
-      return { status: 'unreadable' };
-    }
+    const result = await this.decryptEnvelope(input, true);
+    if (result.status === 'available') return result;
+    if (result.status === 'configuration_error') return { status: 'temporarily_unavailable' };
+    return { status: 'unreadable' };
   }
 
   async auditDecrypt(input: {
@@ -155,10 +124,38 @@ export class GitLabCredentialCrypto {
     scheme: GitLabCredentialEnvelopeScheme;
     aad: string;
   }): Promise<GitLabCredentialAuditDecryptionResult> {
+    // Audit reads stay intentionally uncached: verify live decryptability against
+    // Cloud KMS so a disabled key version or revoked permission is observed now.
+    return this.decryptEnvelope(input, false);
+  }
+
+  private async decryptEnvelope(
+    input: {
+      ciphertext: string;
+      scheme: GitLabCredentialEnvelopeScheme;
+      aad: string;
+      credentialId?: string;
+    },
+    cacheDek: boolean
+  ): Promise<GitLabCredentialAuditDecryptionResult> {
+    // A `gcp-kms` envelope carries no per-credential scheme: `input.scheme` binds a
+    // KMS row only through `input.aad`, whose GitLab builders embed the scheme. A row
+    // sealed under one credential type's AAD fails under another's at Cloud KMS.
     if (classifyEnvelope(input.ciphertext) === 'gcp-kms') {
-      // Audit reads stay intentionally uncached: verify live decryptability against
-      // Cloud KMS so a disabled key version or revoked permission is observed now.
-      const result = await decryptGitTokenKmsEnvelope(this.env, input.ciphertext, input.aad);
+      const result = await decryptGitTokenKmsEnvelope(
+        this.env,
+        input.ciphertext,
+        input.aad,
+        cacheDek
+          ? {
+              dekCacheStore: gitTokenKmsDekCacheStoreFor(
+                input.credentialId === undefined
+                  ? 'gitlab:unscoped'
+                  : gitTokenKmsDekCacheScope('gitlab', input.credentialId)
+              ),
+            }
+          : undefined
+      );
       if (result.status === 'available') return { status: 'available', token: result.plaintext };
       if (result.status === 'unreadable') return { status: 'decrypt_failed' };
       return { status: 'configuration_error' };

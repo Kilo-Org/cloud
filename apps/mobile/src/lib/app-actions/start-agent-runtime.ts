@@ -15,6 +15,12 @@ import { detectRepositoryPlatform } from '@/components/agents/new-session-reposi
 import { i18n } from '@/i18n';
 import { type ParsedActionRepository } from '@/lib/app-actions/app-action-contract';
 import { getKey, rotateKey } from '@/lib/app-actions/start-agent-operation-key';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import {
+  confirmAuthenticatedOwner,
+  getAuthenticatedOwner,
+  isCurrentOwner,
+} from '@/lib/context-scope';
 import {
   type LastSelectedModel,
   type ModelPreferenceEntry,
@@ -40,6 +46,42 @@ import { trpcClient } from '@/lib/trpc';
 
 /** How far back the "most recent repository" lookup searches, in days. */
 const RECENT_REPOSITORY_DAYS = 30;
+
+/** How long a parsed personal model catalogue stays reusable, in milliseconds. */
+const MODEL_CATALOG_CACHE_TTL_MS = 5 * 60 * 1000;
+
+/** Maximum number of language-keyed catalogue entries retained at once. */
+const MODEL_CATALOG_CACHE_MAX_ENTRIES = 8;
+
+type ModelCatalogCacheEntry = {
+  authEpoch: number;
+  expiresAt: number;
+  options: ModelOption[];
+};
+
+const modelCatalogCache = new Map<string, ModelCatalogCacheEntry>();
+
+/** Test-only reset so suites sharing the module start from a cold cache. */
+export function _resetModelCatalogCacheForTests(): void {
+  modelCatalogCache.clear();
+}
+
+function modelCatalogCacheKey(authEpoch: number, language: string): string {
+  return `${authEpoch}:${language}`;
+}
+
+/**
+ * Drop expired entries and entries left behind by a previous auth epoch so an
+ * account switch or sign-out can never serve a catalogue fetched for another
+ * account, and the cache stays bounded by its fixed TTL.
+ */
+function pruneModelCatalogCache(authEpoch: number, now: number): void {
+  for (const [key, entry] of modelCatalogCache) {
+    if (entry.authEpoch !== authEpoch || entry.expiresAt <= now) {
+      modelCatalogCache.delete(key);
+    }
+  }
+}
 
 /** The server's canonical last-selected model read, or a failed read. */
 export type ServerModelPreferenceRead =
@@ -93,7 +135,15 @@ export { getKey, rotateKey };
 
 /** The signed-in user's id, or null when the response carries none. */
 export async function currentUserId(): Promise<string | null> {
+  const capturedOwner = getAuthenticatedOwner();
+  if (capturedOwner.userId !== null && isCurrentOwner(capturedOwner)) {
+    return capturedOwner.userId;
+  }
   const me = await trpcClient.user.getMe.query();
+  if (!me.id) {
+    return null;
+  }
+  confirmAuthenticatedOwner(capturedOwner, me.id);
   return me.id;
 }
 
@@ -148,6 +198,14 @@ export function mirrorModelPreference(entry: ModelPreferenceEntry): void {
  * organization, so the personal catalogue is the one the form would show.
  */
 export async function modelCatalog(): Promise<ModelOption[] | null> {
+  const authEpoch = currentAuthEpoch();
+  const language = i18n.language;
+  const now = Date.now();
+  pruneModelCatalogCache(authEpoch, now);
+  const cached = modelCatalogCache.get(modelCatalogCacheKey(authEpoch, language));
+  if (cached !== undefined) {
+    return cached.options;
+  }
   try {
     // Loading the gateway adapter also loads the native UTS credential store; this headless
     // module must not pull it in at import time.
@@ -157,7 +215,27 @@ export async function modelCatalog(): Promise<ModelOption[] | null> {
       return null;
     }
     const catalog = OpenRouterModelsResponseSchema.parse(await response.json());
-    return toModelOptions(catalog, i18n.language);
+    const options = toModelOptions(catalog, language);
+    // A fetch that finishes after an auth epoch change belongs to the prior
+    // account: it may be returned for this intent, but it must not seed the
+    // next account's cache.
+    if (isCurrentAuthEpoch(authEpoch)) {
+      const storedAt = Date.now();
+      pruneModelCatalogCache(authEpoch, storedAt);
+      modelCatalogCache.set(modelCatalogCacheKey(authEpoch, language), {
+        authEpoch,
+        expiresAt: storedAt + MODEL_CATALOG_CACHE_TTL_MS,
+        options,
+      });
+      while (modelCatalogCache.size > MODEL_CATALOG_CACHE_MAX_ENTRIES) {
+        const oldestKey = modelCatalogCache.keys().next().value;
+        if (oldestKey === undefined) {
+          break;
+        }
+        modelCatalogCache.delete(oldestKey);
+      }
+    }
+    return options;
   } catch {
     return null;
   }

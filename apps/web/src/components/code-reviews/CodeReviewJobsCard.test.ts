@@ -128,6 +128,7 @@ jest.mock('@/components/cloud-agent/hooks/useOrganizationModels', () => ({
     return {
       modelOptions: [{ id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', variants: [] }],
       isLoadingModels: false,
+      isCatalogLoaded: true,
       defaultModel: undefined,
     };
   },

@@ -216,4 +216,60 @@ describe('resolveSessionContextInfo', () => {
       percentage: undefined,
     });
   });
+
+  it('reuses the built index for repeated resolutions with the same options array', () => {
+    let optionReads = 0;
+    const tracked = new Proxy(
+      gatewayOption({ id: 'anthropic/claude-sonnet-4', contextWindow: 200_000 }),
+      {
+        get(target, property, receiver) {
+          optionReads += 1;
+          return Reflect.get(target, property, receiver);
+        },
+      }
+    );
+    const options = [tracked];
+
+    const first = resolveSessionContextInfo(kiloUsage, options);
+    const readsAfterFirst = optionReads;
+    const second = resolveSessionContextInfo({ ...kiloUsage, contextTokens: 100_000 }, options);
+
+    expect(first?.contextWindow).toBe(200_000);
+    expect(second).toEqual({
+      contextTokens: 100_000,
+      providerID: 'kilo',
+      modelID: 'anthropic/claude-sonnet-4',
+      contextWindow: 200_000,
+      percentage: 50,
+    });
+    expect(readsAfterFirst).toBeGreaterThan(0);
+    expect(optionReads).toBe(readsAfterFirst);
+  });
+
+  it('rebuilds the index when the options array reference changes', () => {
+    const original = [gatewayOption({ id: 'anthropic/claude-sonnet-4', contextWindow: 200_000 })];
+    expect(resolveSessionContextInfo(kiloUsage, original)?.contextWindow).toBe(200_000);
+
+    const changedWindow = [
+      gatewayOption({ id: 'anthropic/claude-sonnet-4', contextWindow: 120_000 }),
+    ];
+    expect(resolveSessionContextInfo(kiloUsage, changedWindow)?.contextWindow).toBe(120_000);
+
+    const newlyAdded = [
+      gatewayOption({ id: 'other/model', contextWindow: 8_000 }),
+      gatewayOption({ id: 'anthropic/claude-sonnet-4', contextWindow: 200_000 }),
+    ];
+    expect(resolveSessionContextInfo(kiloUsage, newlyAdded)?.contextWindow).toBe(200_000);
+
+    const nowUnavailable = [
+      gatewayOption({ id: 'anthropic/claude-sonnet-4', contextWindow: 200_000, unavailable: true }),
+    ];
+    expect(resolveSessionContextInfo(kiloUsage, nowUnavailable)?.contextWindow).toBeUndefined();
+
+    const conflicting = [
+      gatewayOption({ id: 'anthropic/claude-sonnet-4', contextWindow: 200_000 }),
+      gatewayOption({ id: 'anthropic/claude-sonnet-4', contextWindow: 80_000 }),
+    ];
+    expect(resolveSessionContextInfo(kiloUsage, conflicting)?.contextWindow).toBeUndefined();
+  });
 });

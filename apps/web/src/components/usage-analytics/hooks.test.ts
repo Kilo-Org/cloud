@@ -15,8 +15,10 @@ const mockQueryClient = {
   query: jest.fn(),
 };
 const mockUseQuery = jest.fn();
+const mockGetDashboardQueryFn = jest.fn();
 const mockGetDashboardQueryOptions = jest.fn((input: unknown) => ({
   queryKey: ['getDashboard', input],
+  queryFn: mockGetDashboardQueryFn,
 }));
 const mockGetTimeseriesQueryOptions = jest.fn((input: unknown) => ({
   queryKey: ['getTimeseries', input],
@@ -63,8 +65,6 @@ const {
   USAGE_QUERY_TRPC_OPTIONS,
   useLoadUsageExport,
   useUsageDashboard,
-  useUsageTable,
-  useUsageTimeseries,
 } = createRequire(__filename)('./hooks') as typeof HooksModule;
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -294,6 +294,45 @@ describe('useLoadUsageExport', () => {
     expect(mockResolveOrgUsersQueryOptions).not.toHaveBeenCalled();
     expect(mockQueryClient.query).toHaveBeenCalledTimes(1);
   });
+
+  it('reuses inline table user labels and omits them from the follow-up lookup', async () => {
+    const rows = [
+      { dimensions: { user: 'inline-user' } },
+      { dimensions: { user: 'missing-user' } },
+    ];
+    const inlineUsers = [{ id: 'inline-user', name: 'Inline', email: 'inline@example.test' }];
+    const resolvedUsers = [{ id: 'missing-user', name: 'Missing', email: 'missing@example.test' }];
+    mockQueryClient.query
+      .mockResolvedValueOnce({ rows, users: inlineUsers })
+      .mockResolvedValueOnce({ users: resolvedUsers });
+    const args = exportArgs();
+
+    await expect(useLoadUsageExport(args)()).resolves.toEqual({
+      rows,
+      users: [...inlineUsers, ...resolvedUsers],
+    });
+
+    expect(mockResolveOrgUsersQueryOptions).toHaveBeenCalledTimes(1);
+    expect(mockResolveOrgUsersQueryOptions).toHaveBeenCalledWith(
+      { organizationIds: ['org-1'], userIds: ['missing-user'] },
+      USAGE_TRPC_OPTIONS
+    );
+  });
+
+  it('omits the follow-up lookup when inline table labels cover every user', async () => {
+    const rows = [{ dimensions: { user: 'inline-a' } }, { dimensions: { user: 'inline-b' } }];
+    const inlineUsers = [
+      { id: 'inline-a', name: 'Inline A', email: 'inline-a@example.test' },
+      { id: 'inline-b', name: 'Inline B', email: 'inline-b@example.test' },
+    ];
+    mockQueryClient.query.mockResolvedValueOnce({ rows, users: inlineUsers });
+    const args = exportArgs();
+
+    await expect(useLoadUsageExport(args)()).resolves.toEqual({ rows, users: inlineUsers });
+
+    expect(mockResolveOrgUsersQueryOptions).not.toHaveBeenCalled();
+    expect(mockQueryClient.query).toHaveBeenCalledTimes(1);
+  });
 });
 
 type PersonalPrefetchArgs = Parameters<typeof personalUsageQueryInputs>[0];
@@ -344,8 +383,18 @@ function personalHookArgs(overrides: Partial<UsageQueryCommonArgs> = {}): UsageQ
   };
 }
 
-function lastUseQueryOptions(): { queryKey: readonly unknown[] } {
-  return mockUseQuery.mock.calls.at(-1)?.[0] as { queryKey: readonly unknown[] };
+function lastUseQueryOptions(): {
+  queryKey: readonly unknown[];
+  queryFn: (context?: unknown) => Promise<Record<string, unknown>>;
+  retry: boolean;
+  staleTime: number | ((query: { state: { data: unknown } }) => number);
+} {
+  return mockUseQuery.mock.calls.at(-1)?.[0] as {
+    queryKey: readonly unknown[];
+    queryFn: (context?: unknown) => Promise<Record<string, unknown>>;
+    retry: boolean;
+    staleTime: number | ((query: { state: { data: unknown } }) => number);
+  };
 }
 
 describe('usage hook query parity with SSR prefetch', () => {
@@ -354,7 +403,7 @@ describe('usage hook query parity with SSR prefetch', () => {
   });
 
   it.each(['personal-only', 'include-orgs'] as const)(
-    'matches the SSR dashboard prefetch input and hydrated query key for %s',
+    'matches the SSR consolidated dashboard input and hydrated query key for %s',
     personalScope => {
       const prefetchArgs = personalPrefetchArgs({ personalScope });
       const inputs = personalUsageQueryInputs(prefetchArgs);
@@ -378,6 +427,10 @@ describe('usage hook query parity with SSR prefetch', () => {
         useUsageDashboard({
           ...personalHookArgs({ personalScope }),
           includeUserBreakdown: false,
+          metric: prefetchArgs.chartMetric,
+          splitBy: prefetchArgs.groupBy === 'none' ? undefined : prefetchArgs.groupBy,
+          tableGroupBy: prefetchArgs.groupBy === 'none' ? [] : [prefetchArgs.groupBy],
+          tableLimit: USAGE_BREAKDOWN_LIMITS.table,
           ...(limits ?? {}),
         });
 
@@ -394,50 +447,282 @@ describe('usage hook query parity with SSR prefetch', () => {
   );
 
   it.each(['none', 'model'] as const)(
-    'matches the SSR timeseries and table prefetch inputs and query keys for groupBy %s',
+    'requests timeseries, table, metric, and grouping through one dashboard query for groupBy %s',
     groupBy => {
       const prefetchArgs = personalPrefetchArgs({ groupBy });
       const inputs = personalUsageQueryInputs(prefetchArgs);
       const queryClient = new QueryClient();
-      const seededTimeseries = { timeseries: [{ date: '2026-01-02', requests: 3 }] };
-      const seededTable = { rows: [{ dimensions: { model: 'kilo/model' } }] };
-      const timeseriesPrefetchOptions = mockGetTimeseriesQueryOptions(inputs.timeseries);
-      const tablePrefetchOptions = mockGetTableQueryOptions(inputs.table);
-      queryClient.setQueryData(timeseriesPrefetchOptions.queryKey, seededTimeseries);
-      queryClient.setQueryData(tablePrefetchOptions.queryKey, seededTable);
+      const seededData = { summary: { requestCount: 7 } };
+      const prefetchOptions = mockGetDashboardQueryOptions(inputs.dashboard);
+      queryClient.setQueryData(prefetchOptions.queryKey, seededData);
 
-      mockGetTimeseriesQueryOptions.mockClear();
+      mockGetDashboardQueryOptions.mockClear();
       mockUseQuery.mockClear();
-      useUsageTimeseries({
+      useUsageDashboard({
         ...personalHookArgs(),
+        includeUserBreakdown: false,
         metric: prefetchArgs.chartMetric,
         splitBy: groupBy === 'none' ? undefined : groupBy,
+        tableGroupBy: groupBy === 'none' ? [] : [groupBy],
       });
 
-      expect(mockGetTimeseriesQueryOptions).toHaveBeenCalledTimes(1);
-      expect(mockGetTimeseriesQueryOptions).toHaveBeenCalledWith(
-        inputs.timeseries,
+      expect(mockGetDashboardQueryOptions).toHaveBeenCalledTimes(1);
+      expect(mockGetDashboardQueryOptions).toHaveBeenCalledWith(
+        inputs.dashboard,
         USAGE_QUERY_TRPC_OPTIONS
       );
-      expect(mockGetTimeseriesQueryOptions.mock.calls[0]?.[0]).toStrictEqual(inputs.timeseries);
-      expect(lastUseQueryOptions().queryKey).toEqual(timeseriesPrefetchOptions.queryKey);
-      expect(queryClient.getQueryData(lastUseQueryOptions().queryKey)).toBe(seededTimeseries);
-
-      mockGetTableQueryOptions.mockClear();
-      mockUseQuery.mockClear();
-      useUsageTable({
-        ...personalHookArgs(),
-        groupBy: groupBy === 'none' ? [] : [groupBy],
-        limit: USAGE_BREAKDOWN_LIMITS.table,
-      });
-
-      expect(mockGetTableQueryOptions).toHaveBeenCalledTimes(1);
-      expect(mockGetTableQueryOptions).toHaveBeenCalledWith(inputs.table, USAGE_QUERY_TRPC_OPTIONS);
-      expect(mockGetTableQueryOptions.mock.calls[0]?.[0]).toStrictEqual(inputs.table);
-      expect(lastUseQueryOptions().queryKey).toEqual(tablePrefetchOptions.queryKey);
-      expect(queryClient.getQueryData(lastUseQueryOptions().queryKey)).toBe(seededTable);
+      expect(mockGetDashboardQueryOptions.mock.calls[0]?.[0]).toStrictEqual(inputs.dashboard);
+      expect(mockGetTimeseriesQueryOptions).not.toHaveBeenCalled();
+      expect(mockGetTableQueryOptions).not.toHaveBeenCalled();
+      expect(lastUseQueryOptions().queryKey).toEqual(prefetchOptions.queryKey);
+      expect(queryClient.getQueryData(lastUseQueryOptions().queryKey)).toBe(seededData);
     }
   );
+});
+
+describe('useUsageDashboard widget error retries', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockGetDashboardQueryFn.mockReset();
+  });
+
+  const retryableWidgetError = {
+    timeseries: { code: 'INTERNAL_SERVER_ERROR', message: 'Usage data temporarily unavailable' },
+  };
+
+  it('retries retryable widget errors twice with bounded backoff and returns recovered data', async () => {
+    jest.useFakeTimers();
+    try {
+      const recovered = { summary: { requestCount: 7 } };
+      mockGetDashboardQueryFn
+        .mockResolvedValueOnce({ errors: retryableWidgetError })
+        .mockResolvedValueOnce({
+          errors: {
+            table: { code: 'TIMEOUT', message: 'Usage data temporarily unavailable' },
+          },
+        })
+        .mockResolvedValueOnce(recovered);
+      useUsageDashboard({
+        ...personalHookArgs(),
+        includeUserBreakdown: false,
+        metric: 'cost',
+      });
+
+      const result = lastUseQueryOptions().queryFn({});
+      expect(mockGetDashboardQueryFn).toHaveBeenCalledTimes(1);
+
+      await jest.advanceTimersByTimeAsync(999);
+      expect(mockGetDashboardQueryFn).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(mockGetDashboardQueryFn).toHaveBeenCalledTimes(2);
+      await jest.advanceTimersByTimeAsync(2000);
+      await expect(result).resolves.toBe(recovered);
+      expect(mockGetDashboardQueryFn).toHaveBeenCalledTimes(3);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('shares the retry budget with retry transport failures and preserves partial data', async () => {
+    jest.useFakeTimers();
+    try {
+      const partial = { summary: { requestCount: 7 }, errors: retryableWidgetError };
+      mockGetDashboardQueryFn
+        .mockResolvedValueOnce(partial)
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      useUsageDashboard({
+        ...personalHookArgs(),
+        includeUserBreakdown: false,
+        metric: 'cost',
+      });
+
+      const result = lastUseQueryOptions().queryFn({});
+      expect(mockGetDashboardQueryFn).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(1000);
+      expect(mockGetDashboardQueryFn).toHaveBeenCalledTimes(2);
+      await jest.advanceTimersByTimeAsync(2000);
+      await expect(result).resolves.toBe(partial);
+      expect(mockGetDashboardQueryFn).toHaveBeenCalledTimes(3);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('rethrows a non-retryable error from a widget retry instead of returning stale partial data', async () => {
+    jest.useFakeTimers();
+    try {
+      const partial = { summary: { requestCount: 7 }, errors: retryableWidgetError };
+      const unauthorized = { data: { code: 'UNAUTHORIZED' } };
+      mockGetDashboardQueryFn.mockResolvedValueOnce(partial).mockRejectedValueOnce(unauthorized);
+      useUsageDashboard({
+        ...personalHookArgs(),
+        includeUserBreakdown: false,
+        metric: 'cost',
+      });
+
+      const result = lastUseQueryOptions().queryFn({});
+      const rejection = expect(result).rejects.toBe(unauthorized);
+      await jest.advanceTimersByTimeAsync(1000);
+      await rejection;
+      expect(mockGetDashboardQueryFn).toHaveBeenCalledTimes(2);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('shares one retry budget across initial transport failures and widget retries', async () => {
+    jest.useFakeTimers();
+    try {
+      const partial = { summary: { requestCount: 7 }, errors: retryableWidgetError };
+      mockGetDashboardQueryFn
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        .mockResolvedValueOnce(partial);
+      useUsageDashboard({
+        ...personalHookArgs(),
+        includeUserBreakdown: false,
+        metric: 'cost',
+      });
+
+      const options = lastUseQueryOptions();
+      expect(options.retry).toBe(false);
+      const result = options.queryFn({});
+      expect(mockGetDashboardQueryFn).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(1000);
+      expect(mockGetDashboardQueryFn).toHaveBeenCalledTimes(2);
+      await jest.advanceTimersByTimeAsync(2000);
+      await expect(result).resolves.toBe(partial);
+      expect(mockGetDashboardQueryFn).toHaveBeenCalledTimes(3);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('rejects the last transport error when initial retries exhaust without partial data', async () => {
+    jest.useFakeTimers();
+    try {
+      const networkError = new TypeError('Failed to fetch');
+      mockGetDashboardQueryFn
+        .mockRejectedValueOnce(networkError)
+        .mockRejectedValueOnce(networkError)
+        .mockRejectedValueOnce(networkError);
+      useUsageDashboard({
+        ...personalHookArgs(),
+        includeUserBreakdown: false,
+        metric: 'cost',
+      });
+
+      const result = lastUseQueryOptions().queryFn({});
+      const rejection = expect(result).rejects.toBe(networkError);
+      await jest.advanceTimersByTimeAsync(1000);
+      await jest.advanceTimersByTimeAsync(2000);
+      await rejection;
+      expect(mockGetDashboardQueryFn).toHaveBeenCalledTimes(3);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('fails fast on a non-retryable initial transport error', async () => {
+    const unauthorized = { data: { code: 'UNAUTHORIZED' } };
+    mockGetDashboardQueryFn.mockRejectedValue(unauthorized);
+    useUsageDashboard({
+      ...personalHookArgs(),
+      includeUserBreakdown: false,
+      metric: 'cost',
+    });
+
+    await expect(lastUseQueryOptions().queryFn({})).rejects.toBe(unauthorized);
+    expect(mockGetDashboardQueryFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns the final partial dashboard after exhausting retries and marks it stale', async () => {
+    jest.useFakeTimers();
+    try {
+      const partial = { summary: { requestCount: 7 }, errors: retryableWidgetError };
+      mockGetDashboardQueryFn.mockResolvedValue(partial);
+      useUsageDashboard({
+        ...personalHookArgs(),
+        includeUserBreakdown: false,
+        metric: 'cost',
+      });
+
+      const options = lastUseQueryOptions();
+      const result = options.queryFn({});
+      await jest.advanceTimersByTimeAsync(1000);
+      await jest.advanceTimersByTimeAsync(2000);
+      await expect(result).resolves.toBe(partial);
+      expect(mockGetDashboardQueryFn).toHaveBeenCalledTimes(3);
+      expect(typeof options.staleTime).toBe('function');
+      if (typeof options.staleTime !== 'function') throw new Error('staleTime function missing');
+      expect(options.staleTime({ state: { data: partial } })).toBe(0);
+      expect(options.staleTime({ state: { data: { summary: { requestCount: 7 } } } })).toBe(
+        USAGE_STALE_TIME_MS
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('does not retry non-retryable widget errors', async () => {
+    const partial = {
+      errors: { summary: { code: 'UNAUTHORIZED', message: 'Unauthorized' } },
+    };
+    mockGetDashboardQueryFn.mockResolvedValue(partial);
+    useUsageDashboard({
+      ...personalHookArgs(),
+      includeUserBreakdown: false,
+      metric: 'cost',
+    });
+
+    await expect(lastUseQueryOptions().queryFn({})).resolves.toBe(partial);
+    expect(mockGetDashboardQueryFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels the pending widget retry timer when the query signal aborts', async () => {
+    jest.useFakeTimers();
+    try {
+      mockGetDashboardQueryFn.mockResolvedValue({ errors: retryableWidgetError });
+      useUsageDashboard({
+        ...personalHookArgs(),
+        includeUserBreakdown: false,
+        metric: 'cost',
+      });
+
+      const controller = new AbortController();
+      const result = lastUseQueryOptions().queryFn({ signal: controller.signal });
+      await jest.advanceTimersByTimeAsync(500);
+      expect(mockGetDashboardQueryFn).toHaveBeenCalledTimes(1);
+
+      controller.abort();
+      await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+
+      await jest.advanceTimersByTimeAsync(5000);
+      expect(jest.getTimerCount()).toBe(0);
+      expect(mockGetDashboardQueryFn).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('does not fetch when the query signal is already aborted', async () => {
+    useUsageDashboard({
+      ...personalHookArgs(),
+      includeUserBreakdown: false,
+      metric: 'cost',
+    });
+
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      lastUseQueryOptions().queryFn({ signal: controller.signal })
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(mockGetDashboardQueryFn).not.toHaveBeenCalled();
+  });
 });
 
 describe('shouldRetryUsageQuery', () => {

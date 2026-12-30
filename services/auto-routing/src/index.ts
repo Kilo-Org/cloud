@@ -39,6 +39,9 @@ export { AutoRoutingModeConfigDO } from './routing-mode';
 
 export const app = new Hono<HonoEnv>();
 
+// Capture the caller's W3C trace context for every route, including the credential-free ones.
+app.use('*', (c, next) => runWithTraceContext(parseTraceContext(c.req.raw.headers), () => next()));
+
 // Advertise only the credential families currently configured; otherwise keep the existing guard.
 app.use(RESOURCE_METADATA_PATH, async (c, next) => {
   const metadata =
@@ -48,9 +51,6 @@ app.use(RESOURCE_METADATA_PATH, async (c, next) => {
   if (metadata !== null) return metadata;
   await next();
 });
-
-// Capture the caller's W3C trace context for every route, including the credential-free ones.
-app.use('*', (c, next) => runWithTraceContext(parseTraceContext(c.req.raw.headers), () => next()));
 
 // Static liveness, ahead of the guard: it needs no credential and reads none.
 app.get('/health', c => c.json({ status: 'ok', service: 'auto-routing' }));

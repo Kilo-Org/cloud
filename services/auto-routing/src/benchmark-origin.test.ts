@@ -509,7 +509,7 @@ describe('routing-table reads over BENCHMARK_SERVICE', () => {
   it('propagates the ambient trace context on every BENCHMARK_SERVICE hop', async () => {
     const { env, fetch } = routingTablesEnv();
     fetch.mockImplementation(async (url: string) => {
-      if (url.includes(CUSTOM_ROUTER_TABLE_PATH)) {
+      if (new URL(url).pathname === CUSTOM_ROUTER_TABLE_PATH) {
         return Response.json({
           table: null,
           servingPins: {},

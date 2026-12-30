@@ -71,15 +71,15 @@ export function useSecurityAgentRepositories(scope: string) {
   return isPersonalSecurityScope(scope) ? personal : organization;
 }
 
-export function useSecurityAgentRepositoryCount(scope: string) {
+export function useSecurityAgentRepositoryCount(scope: string, options?: { enabled?: boolean }) {
   const trpc = useTRPC();
   const personal = useQuery({
     ...trpc.securityAgent.getRepositoryCount.queryOptions(),
-    enabled: isPersonalSecurityScope(scope),
+    enabled: options?.enabled !== false && isPersonalSecurityScope(scope),
   });
   const organization = useQuery({
     ...trpc.organizations.securityAgent.getRepositoryCount.queryOptions({ organizationId: scope }),
-    enabled: !isPersonalSecurityScope(scope),
+    enabled: options?.enabled !== false && !isPersonalSecurityScope(scope),
   });
   return isPersonalSecurityScope(scope) ? personal : organization;
 }

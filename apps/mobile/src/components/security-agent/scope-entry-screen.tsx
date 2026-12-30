@@ -77,13 +77,19 @@ export function ScopeEntryScreen({ scope }: Readonly<{ scope: string }>) {
   const scopeTitle = useSecurityScopeTitle(scope);
   const permission = useSecurityAgentPermissionStatus(scope);
   const config = useSecurityAgentConfig(scope);
-  const repositories = useSecurityAgentRepositoryCount(scope);
+  const isOrganizationScope = !isPersonalSecurityScope(scope);
+  // The repository count only participates in the organization access check;
+  // personal entries that resolve to disabled settings read it in
+  // SettingsOverviewScreen.
+  const repositories = useSecurityAgentRepositoryCount(scope, {
+    enabled: isOrganizationScope,
+  });
   const capability = useSecurityAgentCapability(scope);
   const recovery = useRetrySecurityAgentSettings(scope, { repositories: 'count' });
   const connectivity = useCommittedConnectivityStatus();
   const isConnectivityKnown = connectivity !== 'unknown';
   const access = classifyOrganizationScopeAccess({
-    isOrganizationScope: !isPersonalSecurityScope(scope),
+    isOrganizationScope,
     errors: [permission.error, config.error, repositories.error],
   });
 

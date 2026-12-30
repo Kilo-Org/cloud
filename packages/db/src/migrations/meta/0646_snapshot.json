@@ -11318,27 +11318,6 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_cloud_agent_session_runs_session_retention_at": {
-          "name": "IDX_cloud_agent_session_runs_session_retention_at",
-          "columns": [
-            {
-              "expression": "cloud_agent_session_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "coalesce(\"queued_at\", \"terminal_at\") DESC",
-              "isExpression": true,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
         "IDX_cloud_agent_session_runs_latest": {
           "name": "IDX_cloud_agent_session_runs_latest",
           "columns": [
@@ -39490,6 +39469,33 @@
           ],
           "isUnique": false,
           "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_referral_code_usages_referring_created_id": {
+          "name": "IDX_referral_code_usages_referring_created_id",
+          "columns": [
+            {
+              "expression": "referring_kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
           "method": "btree",
           "with": {}
         }

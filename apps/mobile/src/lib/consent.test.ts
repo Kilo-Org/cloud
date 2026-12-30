@@ -58,6 +58,7 @@ vi.mock('@/lib/analytics/posthog', () => ({
 import * as SecureStore from 'expo-secure-store';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { chainSave } from '@/lib/hooks/save-chain';
+import { ProtectedDataUnavailableError, setProtectedDataAvailable } from '@/lib/protected-data';
 /* eslint-enable import/first */
 
 async function flushMicrotasks(): Promise<void> {
@@ -65,6 +66,53 @@ async function flushMicrotasks(): Promise<void> {
     setImmediate(resolve);
   });
 }
+
+function keyForTest(userId: string): string {
+  return `consent-accepted-${[...new TextEncoder().encode(userId)]
+    .map(byte => byte.toString(16).padStart(2, '0'))
+    .join('')}`;
+}
+
+function currentRecord(optional: boolean): string {
+  return JSON.stringify({ v: 3, optional });
+}
+
+function deferred<T>() {
+  return Promise.withResolvers<T>();
+}
+
+function readCount(): number {
+  return vi.mocked(SecureStore.getItemAsync).mock.calls.length;
+}
+
+function installDefaultStoreMocks(): void {
+  const getItem = vi.mocked(SecureStore.getItemAsync);
+  getItem.mockReset();
+  getItem.mockImplementation(async (key: string) => {
+    await Promise.resolve();
+    return store.get(key) ?? null;
+  });
+  const setItem = vi.mocked(SecureStore.setItemAsync);
+  setItem.mockReset();
+  setItem.mockImplementation(async (key: string, value: string) => {
+    await Promise.resolve();
+    store.set(key, value);
+  });
+  const deleteItem = vi.mocked(SecureStore.deleteItemAsync);
+  deleteItem.mockReset();
+  deleteItem.mockImplementation(async (key: string) => {
+    await Promise.resolve();
+    store.delete(key);
+  });
+}
+
+beforeEach(async () => {
+  store.clear();
+  installDefaultStoreMocks();
+  setProtectedDataAvailable(true);
+  const { _resetConsentReadCacheForTests } = await import('./consent');
+  _resetConsentReadCacheForTests();
+});
 
 describe('consent storage', () => {
   beforeEach(() => {
@@ -394,6 +442,480 @@ describe('consent storage', () => {
     // Revoke is authoritative: the queued optional update must not recreate it.
     expect(await hasAcceptedConsent('user-1')).toBe(false);
     expect(store.has('consent-accepted-757365722d31')).toBe(false);
+  });
+});
+
+describe('consent read caching', () => {
+  it('reuses sequential reads for a non-sliding TTL and expires on clock jumps', async () => {
+    const { readConsent } = await import('./consent');
+    store.set(keyForTest('user-1'), currentRecord(true));
+    const now = vi.spyOn(Date, 'now').mockReturnValue(10_000);
+    try {
+      expect(await readConsent('user-1')).toEqual({
+        mandatory: true,
+        optional: true,
+        previousOptional: undefined,
+      });
+      expect(await readConsent('user-1')).toEqual({
+        mandatory: true,
+        optional: true,
+        previousOptional: undefined,
+      });
+      expect(readCount()).toBe(1);
+
+      // Reading inside the window does not extend it.
+      now.mockReturnValue(10_500);
+      await readConsent('user-1');
+      expect(readCount()).toBe(1);
+
+      now.mockReturnValue(11_000);
+      await readConsent('user-1');
+      expect(readCount()).toBe(2);
+
+      // A backward clock jump expires the entry even though it looks fresh.
+      now.mockReturnValue(10_000);
+      await readConsent('user-1');
+      expect(readCount()).toBe(3);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('isolates cached reads per user id', async () => {
+    const { readConsent } = await import('./consent');
+    store.set(keyForTest('user-1'), currentRecord(false));
+    store.set(keyForTest('user-2'), currentRecord(true));
+
+    expect(await readConsent('user-1')).toEqual({
+      mandatory: true,
+      optional: false,
+      previousOptional: undefined,
+    });
+    expect(await readConsent('user-1')).toEqual({
+      mandatory: true,
+      optional: false,
+      previousOptional: undefined,
+    });
+    expect(readCount()).toBe(1);
+
+    expect(await readConsent('user-2')).toEqual({
+      mandatory: true,
+      optional: true,
+      previousOptional: undefined,
+    });
+    expect(await readConsent('user-2')).toEqual({
+      mandatory: true,
+      optional: true,
+      previousOptional: undefined,
+    });
+    expect(readCount()).toBe(2);
+  });
+
+  it('deduplicates concurrent reads for the same user', async () => {
+    const { readConsent } = await import('./consent');
+    const gate = deferred<string | null>();
+    vi.mocked(SecureStore.getItemAsync).mockImplementationOnce(() => gate.promise);
+
+    const first = readConsent('user-1');
+    const second = readConsent('user-1');
+    await flushMicrotasks();
+    expect(readCount()).toBe(1);
+
+    gate.resolve(currentRecord(false));
+    expect(await Promise.all([first, second])).toEqual([
+      { mandatory: true, optional: false, previousOptional: undefined },
+      { mandatory: true, optional: false, previousOptional: undefined },
+    ]);
+    expect(readCount()).toBe(1);
+  });
+
+  it('bounds the cache and bypasses caching for new users at capacity', async () => {
+    const { readConsent } = await import('./consent');
+    for (let index = 0; index < 40; index += 1) {
+      store.set(keyForTest(`user-${index}`), currentRecord(false));
+      // eslint-disable-next-line no-await-in-loop -- fill the cache in a deterministic order
+      await readConsent(`user-${index}`);
+    }
+    expect(readCount()).toBe(40);
+
+    await readConsent('user-0');
+    expect(readCount()).toBe(40);
+
+    await readConsent('user-39');
+    expect(readCount()).toBe(41);
+    await readConsent('user-39');
+    expect(readCount()).toBe(42);
+
+    await readConsent('user-0');
+    expect(readCount()).toBe(42);
+  });
+
+  it('prunes expired entries before enforcing the cache capacity', async () => {
+    const { readConsent } = await import('./consent');
+    const now = vi.spyOn(Date, 'now').mockReturnValue(10_000);
+    try {
+      for (let index = 0; index < 32; index += 1) {
+        store.set(keyForTest(`user-${index}`), currentRecord(false));
+        // eslint-disable-next-line no-await-in-loop -- fill the cache in a deterministic order
+        await readConsent(`user-${index}`);
+      }
+      expect(readCount()).toBe(32);
+
+      now.mockReturnValue(11_000);
+      store.set(keyForTest('user-32'), currentRecord(false));
+      await readConsent('user-32');
+      expect(readCount()).toBe(33);
+
+      await readConsent('user-32');
+      expect(readCount()).toBe(33);
+
+      await readConsent('user-0');
+      expect(readCount()).toBe(34);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('lets retries start a fresh read after an in-flight read stalls past its dedup window', async () => {
+    const { readConsent } = await import('./consent');
+    store.set(keyForTest('user-1'), currentRecord(false));
+    const stalled = deferred<string | null>();
+    vi.mocked(SecureStore.getItemAsync).mockImplementationOnce(() => stalled.promise);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(10_000);
+    try {
+      const first = readConsent('user-1');
+      await flushMicrotasks();
+      expect(readCount()).toBe(1);
+
+      const joined = readConsent('user-1');
+      await flushMicrotasks();
+      expect(readCount()).toBe(1);
+
+      now.mockReturnValue(20_000);
+      expect(await readConsent('user-1')).toEqual({
+        mandatory: true,
+        optional: false,
+        previousOptional: undefined,
+      });
+      expect(readCount()).toBe(2);
+
+      stalled.resolve(currentRecord(false));
+      expect(await Promise.all([first, joined])).toEqual([
+        { mandatory: true, optional: false, previousOptional: undefined },
+        { mandatory: true, optional: false, previousOptional: undefined },
+      ]);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('bypasses deduplication at the in-flight capacity without dropping parked reads', async () => {
+    const { readConsent } = await import('./consent');
+    const pendingByKey = new Map<string, ReturnType<typeof deferred<string | null>>>();
+    let overflowReads = 0;
+    store.set(keyForTest('overflow'), currentRecord(false));
+    vi.mocked(SecureStore.getItemAsync).mockImplementation(key => {
+      if (key === keyForTest('overflow')) {
+        overflowReads += 1;
+        return Promise.resolve(store.get(key) ?? null);
+      }
+      const gate = deferred<string | null>();
+      pendingByKey.set(key, gate);
+      return gate.promise;
+    });
+
+    const parked = Array.from({ length: 32 }, (_, index) => readConsent(`parked-${index}`));
+    await flushMicrotasks();
+    expect(pendingByKey.size).toBe(32);
+
+    const overflowFirst = readConsent('overflow');
+    const overflowSecond = readConsent('overflow');
+    await flushMicrotasks();
+    expect(overflowReads).toBe(2);
+
+    for (const gate of pendingByKey.values()) {
+      gate.resolve(currentRecord(false));
+    }
+    const results = await Promise.all([...parked, overflowFirst, overflowSecond]);
+    expect(results.every(state => state.mandatory)).toBe(true);
+  });
+
+  it('caches missing, old, and corrupt results with their existing semantics', async () => {
+    const { readConsent } = await import('./consent');
+    store.set(keyForTest('old-user'), JSON.stringify({ v: 2, optional: true }));
+    store.set(keyForTest('corrupt-user'), '{not-json');
+
+    expect(await readConsent('missing-user')).toEqual({
+      mandatory: false,
+      optional: false,
+      previousOptional: undefined,
+    });
+    expect(await readConsent('missing-user')).toEqual({
+      mandatory: false,
+      optional: false,
+      previousOptional: undefined,
+    });
+    expect(readCount()).toBe(2);
+
+    expect(await readConsent('old-user')).toEqual({
+      mandatory: false,
+      optional: false,
+      previousOptional: true,
+    });
+    expect(await readConsent('old-user')).toEqual({
+      mandatory: false,
+      optional: false,
+      previousOptional: true,
+    });
+    expect(readCount()).toBe(4);
+
+    expect(await readConsent('corrupt-user')).toEqual({
+      mandatory: false,
+      optional: false,
+      previousOptional: undefined,
+    });
+    expect(await readConsent('corrupt-user')).toEqual({
+      mandatory: false,
+      optional: false,
+      previousOptional: undefined,
+    });
+    expect(readCount()).toBe(6);
+  });
+
+  it('never caches a rejected read and retries storage on the next call', async () => {
+    const { readConsent } = await import('./consent');
+    store.set(keyForTest('user-1'), currentRecord(false));
+    let fail = true;
+    vi.mocked(SecureStore.getItemAsync).mockImplementation(async (key: string) => {
+      await Promise.resolve();
+      if (fail) {
+        throw new Error('keychain unavailable');
+      }
+      return store.get(key) ?? null;
+    });
+
+    await expect(readConsent('user-1')).rejects.toThrow('keychain unavailable');
+    fail = false;
+    expect(await readConsent('user-1')).toEqual({
+      mandatory: true,
+      optional: false,
+      previousOptional: undefined,
+    });
+    expect(readCount()).toBe(2);
+
+    await readConsent('user-1');
+    expect(readCount()).toBe(2);
+  });
+
+  it('does not cache a result whose legacy cleanup failed, and retries cleanup', async () => {
+    const { readConsent } = await import('./consent');
+    store.set('consent-accepted-user1', JSON.stringify({ v: 1, optional: false }));
+    vi.mocked(SecureStore.deleteItemAsync).mockRejectedValueOnce(new Error('delete failed'));
+
+    expect(await readConsent('user-1')).toEqual({
+      mandatory: false,
+      optional: false,
+      previousOptional: undefined,
+    });
+    expect(store.has('consent-accepted-user1')).toBe(true);
+    expect(readCount()).toBe(2);
+
+    expect(await readConsent('user-1')).toEqual({
+      mandatory: false,
+      optional: false,
+      previousOptional: undefined,
+    });
+    expect(store.has('consent-accepted-user1')).toBe(false);
+    expect(readCount()).toBe(4);
+
+    await readConsent('user-1');
+    expect(readCount()).toBe(4);
+  });
+
+  it('invalidates cached reads on accept, optional update, and revoke', async () => {
+    const { acceptConsent, readConsent, revokeConsent, setOptionalConsent } =
+      await import('./consent');
+    store.set(keyForTest('user-1'), currentRecord(false));
+
+    await readConsent('user-1');
+    await readConsent('user-1');
+    expect(readCount()).toBe(1);
+
+    await acceptConsent('user-1', true);
+    const afterAccept = readCount();
+    const afterAcceptState = await readConsent('user-1');
+    expect(afterAcceptState.optional).toBe(true);
+    expect(readCount()).toBe(afterAccept + 1);
+
+    await setOptionalConsent('user-1', false);
+    const afterOptional = readCount();
+    const afterOptionalState = await readConsent('user-1');
+    expect(afterOptionalState.optional).toBe(false);
+    expect(readCount()).toBe(afterOptional + 1);
+
+    await revokeConsent('user-1');
+    const afterRevoke = readCount();
+    const afterRevokeState = await readConsent('user-1');
+    expect(afterRevokeState.mandatory).toBe(false);
+    expect(readCount()).toBeGreaterThan(afterRevoke);
+  });
+
+  it('invalidates cached reads when a mutation fails', async () => {
+    const { acceptConsent, readConsent, revokeConsent, setOptionalConsent } =
+      await import('./consent');
+    store.set(keyForTest('user-1'), currentRecord(false));
+    await readConsent('user-1');
+
+    vi.mocked(SecureStore.setItemAsync).mockRejectedValueOnce(new Error('write failed'));
+    await expect(acceptConsent('user-1', true)).rejects.toThrow('write failed');
+    const afterFailedAccept = readCount();
+    expect(await readConsent('user-1')).toEqual({
+      mandatory: true,
+      optional: false,
+      previousOptional: undefined,
+    });
+    expect(readCount()).toBe(afterFailedAccept + 1);
+
+    vi.mocked(SecureStore.setItemAsync).mockRejectedValueOnce(new Error('optional failed'));
+    await expect(setOptionalConsent('user-1', true)).rejects.toThrow('optional failed');
+    const afterFailedOptional = readCount();
+    const afterFailedOptionalState = await readConsent('user-1');
+    expect(afterFailedOptionalState.optional).toBe(false);
+    expect(readCount()).toBe(afterFailedOptional + 1);
+
+    vi.mocked(SecureStore.deleteItemAsync).mockImplementationOnce((key: string) => {
+      store.delete(key);
+      return Promise.resolve();
+    });
+    vi.mocked(SecureStore.deleteItemAsync).mockImplementationOnce(() =>
+      Promise.reject(new Error('legacy delete failed'))
+    );
+    await expect(revokeConsent('user-1')).rejects.toThrow('legacy delete failed');
+    expect(store.has(keyForTest('user-1'))).toBe(false);
+    const afterFailedRevoke = readCount();
+    const afterFailedRevokeState = await readConsent('user-1');
+    expect(afterFailedRevokeState.mandatory).toBe(false);
+    expect(readCount()).toBe(afterFailedRevoke + 2);
+  });
+
+  it('waits for queued writes before reading without entering the write chain', async () => {
+    const { acceptConsent, readConsent } = await import('./consent');
+    store.set(keyForTest('user-1'), currentRecord(false));
+    const gate = deferred<boolean>();
+    const blocker = chainSave(keyForTest('user-1'), async () => {
+      await gate.promise;
+    });
+    const queuedWrite = acceptConsent('user-1', true);
+    const read = readConsent('user-1');
+    let readSettled = false;
+    // eslint-disable-next-line promise/prefer-await-to-then, promise/always-return
+    void read.then(() => {
+      readSettled = true;
+    });
+
+    await flushMicrotasks();
+    expect(readCount()).toBe(0);
+    expect(readSettled).toBe(false);
+
+    gate.resolve(true);
+    await Promise.all([blocker, queuedWrite]);
+    expect(await read).toEqual({
+      mandatory: true,
+      optional: true,
+      previousOptional: undefined,
+    });
+    expect(readCount()).toBe(2);
+  });
+
+  it('fences a stale in-flight read after a mutation and returns the settled state', async () => {
+    const { acceptConsent, readConsent } = await import('./consent');
+    store.set(keyForTest('user-1'), currentRecord(false));
+    const staleGate = deferred<string | null>();
+    vi.mocked(SecureStore.getItemAsync).mockImplementationOnce(() => staleGate.promise);
+
+    const staleRead = readConsent('user-1');
+    await flushMicrotasks();
+    expect(readCount()).toBe(1);
+
+    await acceptConsent('user-1', true);
+    expect(store.get(keyForTest('user-1'))).toBe(currentRecord(true));
+    const callsBeforeStaleResolve = readCount();
+
+    staleGate.resolve(currentRecord(false));
+    expect(await staleRead).toEqual({
+      mandatory: true,
+      optional: true,
+      previousOptional: undefined,
+    });
+    expect(readCount()).toBe(callsBeforeStaleResolve + 1);
+
+    const callsAfterRetry = readCount();
+    await readConsent('user-1');
+    expect(readCount()).toBe(callsAfterRetry);
+  });
+
+  it('rejects cache hits while locked and invalidates across lock/unlock transitions', async () => {
+    const { readConsent } = await import('./consent');
+    store.set(keyForTest('user-1'), currentRecord(true));
+    await readConsent('user-1');
+    expect(readCount()).toBe(1);
+
+    setProtectedDataAvailable(false);
+    await expect(readConsent('user-1')).rejects.toBeInstanceOf(ProtectedDataUnavailableError);
+
+    setProtectedDataAvailable(true);
+    expect(await readConsent('user-1')).toEqual({
+      mandatory: true,
+      optional: true,
+      previousOptional: undefined,
+    });
+    expect(readCount()).toBe(2);
+  });
+
+  it('fences an in-flight read across a lock transition', async () => {
+    const { readConsent } = await import('./consent');
+    store.set(keyForTest('user-1'), currentRecord(true));
+    const gate = deferred<string | null>();
+    vi.mocked(SecureStore.getItemAsync).mockImplementationOnce(() => gate.promise);
+
+    const read = readConsent('user-1');
+    await flushMicrotasks();
+    setProtectedDataAvailable(false);
+    gate.resolve(currentRecord(true));
+    await expect(read).rejects.toBeInstanceOf(ProtectedDataUnavailableError);
+
+    setProtectedDataAvailable(true);
+    const afterUnlock = await readConsent('user-1');
+    expect(afterUnlock.mandatory).toBe(true);
+  });
+
+  it('invalidates cached and in-flight reads across auth-epoch changes', async () => {
+    const { readConsent } = await import('./consent');
+    store.set(keyForTest('user-1'), currentRecord(false));
+    await readConsent('user-1');
+    expect(readCount()).toBe(1);
+
+    bumpAuthEpoch();
+    expect(await readConsent('user-1')).toEqual({
+      mandatory: true,
+      optional: false,
+      previousOptional: undefined,
+    });
+    expect(readCount()).toBe(2);
+
+    const staleGate = deferred<string | null>();
+    vi.mocked(SecureStore.getItemAsync).mockImplementationOnce(() => staleGate.promise);
+    const staleRead = readConsent('user-2');
+    await flushMicrotasks();
+    store.set(keyForTest('user-2'), currentRecord(true));
+    bumpAuthEpoch();
+    staleGate.resolve(currentRecord(false));
+
+    expect(await staleRead).toEqual({
+      mandatory: true,
+      optional: true,
+      previousOptional: undefined,
+    });
   });
 });
 

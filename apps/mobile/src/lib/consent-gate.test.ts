@@ -25,9 +25,11 @@ vi.mock('@/lib/analytics/posthog', () => ({
 }));
 
 describe('consent gate', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     store.clear();
     shouldReject.value = false;
+    const { _resetConsentReadCacheForTests } = await import('./consent');
+    _resetConsentReadCacheForTests();
   });
 
   it('returns needs-consent when consent has not been accepted', async () => {

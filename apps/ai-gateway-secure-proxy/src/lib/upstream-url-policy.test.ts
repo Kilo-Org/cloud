@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import type { OutgoingHttpHeaders, RequestListener } from 'node:http';
+import type { ClientRequest, OutgoingHttpHeaders, RequestListener } from 'node:http';
 import {
   Agent as HttpsAgent,
   createServer as createHttpsServer,
@@ -98,6 +98,20 @@ async function startHttpsServer(
       await closed.promise;
     },
   };
+}
+
+async function closesWithin(promise: Promise<void>, timeoutMs: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise.then(() => true),
+      new Promise<boolean>(resolve => {
+        timer = setTimeout(() => resolve(false), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 describe('validateAndResolveUpstreamUrl', () => {
@@ -530,7 +544,6 @@ describe('pinnedHttpsRequest end-to-end TLS wire behavior', () => {
 
   it('fails closed if pinnedHttpsRequest is called directly with a non-public IP or HTTP URL', async () => {
     const factory = vi.fn<HttpsRequestFactory>();
-    const lookup = createPinnedLookup(TLS_HOST, [PUBLIC_IPV4]);
 
     await expect(
       pinnedHttpsRequest(
@@ -538,7 +551,6 @@ describe('pinnedHttpsRequest end-to-end TLS wire behavior', () => {
           url: new URL(`https://${TLS_HOST}/v1`),
           hostname: TLS_HOST,
           addresses: ['127.0.0.1'],
-          lookup,
           method: 'POST',
           headers: new Headers(),
           body: '{}',
@@ -554,7 +566,6 @@ describe('pinnedHttpsRequest end-to-end TLS wire behavior', () => {
           url: new URL(`http://${TLS_HOST}/v1`),
           hostname: TLS_HOST,
           addresses: [PUBLIC_IPV4],
-          lookup,
           method: 'POST',
           headers: new Headers(),
           body: '{}',
@@ -566,6 +577,138 @@ describe('pinnedHttpsRequest end-to-end TLS wire behavior', () => {
 
     expect(factory).not.toHaveBeenCalled();
   });
+
+  function rawPinnedRequest(
+    port: number,
+    signal: AbortSignal = new AbortController().signal
+  ): PinnedUpstreamRequest {
+    return {
+      url: new URL(`https://${TLS_HOST}:${port}/v1`),
+      hostname: TLS_HOST,
+      addresses: [PUBLIC_IPV4],
+      method: 'POST',
+      headers: new Headers(),
+      body: '{}',
+      signal,
+    };
+  }
+
+  it('tears down a malformed chunked HTTP 205 response without an unhandled error', async () => {
+    const uncaught: unknown[] = [];
+    const onUncaught = (error: unknown) => {
+      uncaught.push(error);
+    };
+    process.on('uncaughtException', onUncaught);
+    const socketClosed = Promise.withResolvers<void>();
+    const upstream = await startHttpsServer(req => {
+      req.socket.once('close', () => socketClosed.resolve());
+      req.socket.write(
+        'HTTP/1.1 205 Reset Content\r\nTransfer-Encoding: chunked\r\n\r\nZZ\r\nnot-hex\r\n'
+      );
+    });
+
+    try {
+      const response = await pinnedHttpsRequest(
+        rawPinnedRequest(upstream.port),
+        loopbackTlsFactory(PUBLIC_IPV4, {})
+      );
+      expect(response.status).toBe(205);
+      expect(response.body).toBeNull();
+      await expect(closesWithin(socketClosed.promise, 1_000)).resolves.toBe(true);
+      await new Promise(resolve => setTimeout(resolve, 25));
+      expect(uncaught).toEqual([]);
+    } finally {
+      process.off('uncaughtException', onUncaught);
+      await upstream.close();
+    }
+  });
+
+  it('tears down a truncated HTTP 205 response when the client aborts', async () => {
+    const uncaught: unknown[] = [];
+    const onUncaught = (error: unknown) => {
+      uncaught.push(error);
+    };
+    process.on('uncaughtException', onUncaught);
+    const socketClosed = Promise.withResolvers<void>();
+    const upstream = await startHttpsServer(req => {
+      req.socket.once('close', () => socketClosed.resolve());
+      req.socket.write('HTTP/1.1 205 Reset Content\r\nContent-Length: 100\r\n\r\npartial');
+    });
+
+    try {
+      const controller = new AbortController();
+      const response = await pinnedHttpsRequest(
+        rawPinnedRequest(upstream.port, controller.signal),
+        loopbackTlsFactory(PUBLIC_IPV4, {})
+      );
+      expect(response.status).toBe(205);
+      expect(response.body).toBeNull();
+      controller.abort();
+      await expect(closesWithin(socketClosed.promise, 1_000)).resolves.toBe(true);
+      await new Promise(resolve => setTimeout(resolve, 25));
+      expect(uncaught).toEqual([]);
+    } finally {
+      process.off('uncaughtException', onUncaught);
+      await upstream.close();
+    }
+  });
+
+  it('closes an open-ended HTTP 205 response instead of draining it in the background', async () => {
+    const socketClosed = Promise.withResolvers<void>();
+    const upstream = await startHttpsServer(req => {
+      req.socket.once('close', () => socketClosed.resolve());
+      req.socket.write('HTTP/1.1 205 Reset Content\r\n\r\n');
+    });
+
+    try {
+      const response = await pinnedHttpsRequest(
+        rawPinnedRequest(upstream.port),
+        loopbackTlsFactory(PUBLIC_IPV4, {})
+      );
+      expect(response.status).toBe(205);
+      expect(response.body).toBeNull();
+      await expect(closesWithin(socketClosed.promise, 1_000)).resolves.toBe(true);
+    } finally {
+      await upstream.close();
+    }
+  });
+
+  it.each([204, 304])(
+    'returns a null-body HTTP %i response and tolerates an IncomingMessage error event',
+    async status => {
+      const incoming = new EventEmitter() as EventEmitter & {
+        rawHeaders: string[];
+        statusCode: number;
+        statusMessage: string;
+        resume: ReturnType<typeof vi.fn>;
+        destroy: ReturnType<typeof vi.fn>;
+      };
+      incoming.rawHeaders = ['x-test', 'value'];
+      incoming.statusCode = status;
+      incoming.statusMessage = status === 204 ? 'No Content' : 'Not Modified';
+      incoming.resume = vi.fn();
+      incoming.destroy = vi.fn();
+
+      const upstream = new EventEmitter() as EventEmitter & {
+        end: (body: Buffer) => void;
+        destroy: ReturnType<typeof vi.fn>;
+      };
+      upstream.end = () => {
+        queueMicrotask(() => upstream.emit('response', incoming));
+      };
+      upstream.destroy = vi.fn();
+
+      const factory: HttpsRequestFactory = () => upstream as unknown as ClientRequest;
+      const response = await pinnedHttpsRequest(rawPinnedRequest(443), factory);
+
+      expect(response.status).toBe(status);
+      expect(response.body).toBeNull();
+      expect(response.headers.get('x-test')).toBe('value');
+      expect(incoming.resume).toHaveBeenCalledTimes(1);
+      expect(incoming.destroy).not.toHaveBeenCalled();
+      expect(() => incoming.emit('error', new Error('upstream stream reset'))).not.toThrow();
+    }
+  );
 });
 
 describe('DNS resolution cache and in-flight coalescing', () => {
@@ -794,7 +937,6 @@ describe('pinnedHttpsRequest keep-alive agent pool', () => {
       url: new URL(url),
       hostname,
       addresses,
-      lookup: createPinnedLookup(hostname, addresses),
       method: 'POST',
       headers: new Headers(),
       body: '{}',

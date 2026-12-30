@@ -15,6 +15,7 @@ import { statusMeta } from '@/components/code-reviewer/review-list-rows';
 import {
   findingsEmptyCopyKey,
   flattenCouncilFindings,
+  isRejectedGitLabCredentialError,
   reviewCancellationCopy,
   reviewFailureCopy,
   selectRetryAction,
@@ -42,6 +43,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { TabScreenScrollView } from '@/components/tab-screen';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
+import { connectedServicesHref } from '@/lib/profile-navigation';
 import { encodeRouteSegment } from '@/lib/route-params';
 import { i18n } from '@/i18n';
 import { resolveCodeReviewerOpenPrDestination } from '@/lib/code-reviewer-open-pr-destination';
@@ -50,7 +52,9 @@ import { openExternalUrl } from '@/lib/external-link';
 import { formatNumber, formatPrefixedMoney } from '@/lib/format';
 import { isPersonal, useReviewConfig } from '@/lib/hooks/use-code-reviewer';
 import { useRelativeTimeNow } from '@/lib/hooks/use-now-ticker';
+import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
+import { canManageProvider } from '@/lib/integrations/provider-catalog';
 import { classifyProviderError } from '@/lib/code-reviewer-status';
 import { useCancelReview, useRetriggerReview, useReviewDetail } from '@/lib/hooks/use-code-reviews';
 import { useTRPC } from '@/lib/trpc';
@@ -106,6 +110,11 @@ export function ReviewDetailScreen({
   // review, without an effect that would also fire on a plain re-render.
   const [transcriptReviewId, setTranscriptReviewId] = useState<string | null>(null);
   const loadedReview = data?.success ? data.review : undefined;
+  // The recovery role is resolved for the review's own organization, never the
+  // unrelated active organization selection; a personal review passes no id and
+  // its recovery ignores the role anyway.
+  const recoveryOrgId = loadedReview?.owned_by_organization_id ?? undefined;
+  const gitLabOrganization = useOrgBoundary(recoveryOrgId);
   // Only a retriggerable automatic review needs the reviewer config, and a
   // review a newer commit replaced can never be retried. Bitbucket is org-only,
   // and a personal Bitbucket query would throw in toPersonalPlatform.
@@ -162,6 +171,12 @@ export function ReviewDetailScreen({
         },
       }
     );
+  }
+
+  function reconnectGitLab() {
+    // The integrations screen is the app's native surface for connecting the
+    // provider; the review refreshes from its foreground listener on return.
+    pushOnce(connectedServicesHref(recoveryOrgId));
   }
 
   // One header for every state. The subtitle is the review's repository, which
@@ -242,6 +257,23 @@ export function ReviewDetailScreen({
         config: configQueryEnabled ? reviewConfig.data : undefined,
       })
     : null;
+  const gitLabReconnectEligible =
+    review.status === 'failed' &&
+    canRetriggerReview(review) &&
+    isRejectedGitLabCredentialError(review.error_message);
+  const canReconnectGitLab =
+    gitLabReconnectEligible &&
+    canManageProvider({
+      provider: 'gitlab',
+      scope: recoveryOrgId ? 'organization' : 'personal',
+      role: gitLabOrganization.role,
+      action: 'connect',
+    });
+  const showGitLabReconnectAdminCopy =
+    gitLabReconnectEligible &&
+    !canReconnectGitLab &&
+    Boolean(recoveryOrgId) &&
+    !gitLabOrganization.isResolving;
 
   const allFindings = flattenCouncilFindings(review.council_result);
   const visibleFindings = allFindings.slice(0, visibleCount);
@@ -322,7 +354,7 @@ export function ReviewDetailScreen({
               own block at the body's section gap it floated equidistant from
               the PR title above it and FINDINGS below. The outcome word rides
               the header's badge, so this block carries only the reason. */}
-          {reviewMessage || retryAction ? (
+          {reviewMessage || retryAction || gitLabReconnectEligible ? (
             // A failure keeps the danger tile under it: the red ink alone on
             // the card surface read as ordinary copy, and the tint is the
             // palette's own danger token, not a hand-built card fill. The tint
@@ -391,6 +423,22 @@ export function ReviewDetailScreen({
                     />
                   </View>
                 </>
+              ) : null}
+              {canReconnectGitLab ? (
+                <View className="self-start">
+                  <StateAction
+                    testID="review-detail-reconnect-gitlab"
+                    label={t('prReview.connect.reconnectTitleGitLab')}
+                    icon={Settings}
+                    emphasis="quiet"
+                    onPress={reconnectGitLab}
+                  />
+                </View>
+              ) : null}
+              {showGitLabReconnectAdminCopy ? (
+                <Text variant="muted" className="text-xs">
+                  {t('prReview.connect.reconnectAdminOnlyDescription')}
+                </Text>
               ) : null}
               {/* A superseded review has no head to re-review and a review still
                   loading its config is not known to be retryable, so both get no

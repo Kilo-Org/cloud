@@ -409,12 +409,10 @@ it.each(['UTS', 'PAT'] as const)(
   'closes a running %s authorization after feed revocation',
   async kind => {
     // The verifier only accepts a different list under a later signed head.
-    const nextHead = () => new Promise(resolve => setTimeout(resolve, 1_100));
-    await nextHead();
     const pat = await personalAccessToken();
     const auth = await admit(kind === 'PAT' ? pat.token : await interactive());
     expect(await auth?.revalidate()).toBe(true);
-    await nextHead();
+    fixture.advanceHeadClockSeconds(1);
     if (kind === 'PAT') await fixture.setRevokedPats([pat.patId]);
     else await fixture.setRevokedSessions([interactiveSession]);
     expect(await auth?.revalidate()).toBe(false);
@@ -2843,9 +2841,6 @@ it('refuses deleted sandbox, chat or message data during HTTP replay', async () 
 it.each(['expired UTS', 'revoked UTS', 'revoked PAT'] as const)(
   'ends a real NDJSON stream with an %s credential',
   async authority => {
-    // Feed snapshots need distinct timestamped heads.
-    const nextHead = () => new Promise(resolve => setTimeout(resolve, 1_100));
-    await nextHead();
     const { control } = installWorkspace();
     const pat = await personalAccessToken();
     const expiresAt = Math.floor(Date.now() / 1000) + 30;
@@ -2877,7 +2872,7 @@ it.each(['expired UTS', 'revoked UTS', 'revoked PAT'] as const)(
       if (authority === 'expired UTS') {
         vi.spyOn(Date, 'now').mockReturnValue(expiresAt * 1000);
       } else {
-        await nextHead();
+        fixture.advanceHeadClockSeconds(1);
         if (authority === 'revoked PAT') await fixture.setRevokedPats([pat.patId]);
         else await fixture.setRevokedSessions([interactiveSession]);
         vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5_100);

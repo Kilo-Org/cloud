@@ -2,28 +2,46 @@ import React from 'react';
 import { HydrationBoundary, QueryClient, hydrate } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 
+const AUTH_RESPONSE = { user: { id: 'user-1' }, authFailedResponse: null };
 const mockCaptureException = jest.fn();
-const mockCreateTRPCContext = jest.fn<() => Promise<unknown>>();
-const mockGetBitbucketStatus = jest.fn<() => Promise<unknown>>();
+const mockGetServerComponentAuth = jest.fn<() => Promise<unknown>>();
+const mockGetServerComponentUserOrRedirect = jest.fn<(redirectTo?: string) => Promise<unknown>>();
+const mockCreateTRPCContext = jest.fn<(opts?: { resolvedAuth?: unknown }) => Promise<unknown>>();
+const mockGetBitbucketStatus = jest.fn<(signal?: AbortSignal) => Promise<unknown>>();
 const mockBitbucketIntegrationDetails = jest.fn((_props: unknown) => null);
+const mockQueryOptions = jest.fn(
+  (
+    input: { organizationId: string; includeRepositoriesPreview?: boolean },
+    _options?: { trpc?: { abortOnUnmount?: boolean } }
+  ) => ({
+    queryKey: ['organizations', 'bitbucket', 'getStatus', input],
+    queryFn: ({ signal }: { signal: AbortSignal }) => mockGetBitbucketStatus(signal),
+  })
+);
 const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
   organizations: {
     bitbucket: {
       getStatus: {
-        queryOptions: (input: { organizationId: string }) => ({
-          queryKey: ['organizations', 'bitbucket', 'getStatus', input],
-          queryFn: () => mockGetBitbucketStatus(),
-        }),
+        queryOptions: mockQueryOptions,
       },
     },
   },
 }));
 
-const STATUS_QUERY_KEY = ['organizations', 'bitbucket', 'getStatus', { organizationId: 'org-1' }];
+const STATUS_QUERY_KEY = [
+  'organizations',
+  'bitbucket',
+  'getStatus',
+  { organizationId: 'org-1', includeRepositoriesPreview: true },
+];
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 jest.mock('@sentry/nextjs', () => ({ captureException: mockCaptureException }));
+jest.mock('@/lib/auth/server-component-auth', () => ({
+  getServerComponentAuth: mockGetServerComponentAuth,
+  getServerComponentUserOrRedirect: mockGetServerComponentUserOrRedirect,
+}));
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
   createTRPCContext: mockCreateTRPCContext,
 }));
@@ -77,6 +95,11 @@ describe('PrefetchedBitbucketIntegrationDetails', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockGetServerComponentAuth.mockResolvedValue(AUTH_RESPONSE);
+    mockGetServerComponentUserOrRedirect.mockResolvedValue({
+      auth: AUTH_RESPONSE,
+      user: { id: 'user-1' },
+    });
     mockCreateTRPCContext.mockResolvedValue({ user: { id: 'user-1' } });
     mockGetBitbucketStatus.mockResolvedValue(status);
   });
@@ -89,10 +112,16 @@ describe('PrefetchedBitbucketIntegrationDetails', () => {
       error: 'unauthorized',
     });
 
+    expect(mockGetServerComponentAuth).toHaveBeenCalledTimes(1);
+    expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth: AUTH_RESPONSE });
     expect(mockCreateTRPCOptionsProxy).toHaveBeenCalledWith(
       expect.objectContaining({
         ctx: { user: { id: 'user-1' } },
       })
+    );
+    expect(mockQueryOptions).toHaveBeenCalledWith(
+      { organizationId: 'org-1', includeRepositoriesPreview: true },
+      { trpc: { abortOnUnmount: true } }
     );
     expect(hydratedQueryData(node, STATUS_QUERY_KEY)).toEqual(status);
     const details = collectElements(node).find(
@@ -117,18 +146,61 @@ describe('PrefetchedBitbucketIntegrationDetails', () => {
 
   it('renders the client query when the server prefetch exceeds its timeout', async () => {
     jest.useFakeTimers();
-    mockGetBitbucketStatus.mockReturnValue(new Promise(() => undefined));
+    let statusSignal: AbortSignal | undefined;
+    mockGetBitbucketStatus.mockImplementationOnce(signal => {
+      statusSignal = signal;
+      return new Promise((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(new Error('aborted')));
+      });
+    });
     try {
       const PrefetchedBitbucketIntegrationDetails = await loadHelper();
       const pending = PrefetchedBitbucketIntegrationDetails({ organizationId: 'org-1' });
 
+      await jest.advanceTimersByTimeAsync(0);
+      expect(statusSignal).toBeDefined();
+      expect(statusSignal?.aborted).toBe(false);
+
       await jest.advanceTimersByTimeAsync(1500);
       const node = await pending;
 
+      expect(statusSignal?.aborted).toBe(true);
+      expect(mockQueryOptions).toHaveBeenCalledWith(
+        { organizationId: 'org-1', includeRepositoriesPreview: true },
+        { trpc: { abortOnUnmount: true } }
+      );
+      expect(mockCaptureException).not.toHaveBeenCalled();
       expect(hydratedQueryData(node, STATUS_QUERY_KEY)).toBeUndefined();
       expect(
         collectElements(node).some(element => element.type === mockBitbucketIntegrationDetails)
       ).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('shares the request auth read with the user detail page', async () => {
+    const { UserIntegrationDetailPage } = await import('./IntegrationDetailPage');
+
+    await UserIntegrationDetailPage({
+      platform: 'github',
+      searchParams: Promise.resolve({}),
+    });
+
+    expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledTimes(1);
+    expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledWith('/users/sign_in');
+    expect(mockGetServerComponentAuth).not.toHaveBeenCalled();
+  });
+
+  it('leaves no request-scoped query gc timers after a successful prefetch', async () => {
+    jest.useFakeTimers();
+    try {
+      const PrefetchedBitbucketIntegrationDetails = await loadHelper();
+
+      const node = await PrefetchedBitbucketIntegrationDetails({ organizationId: 'org-1' });
+
+      expect(jest.getTimerCount()).toBe(0);
+      expect(hydratedQueryData(node, STATUS_QUERY_KEY)).toEqual(status);
     } finally {
       jest.useRealTimers();
     }

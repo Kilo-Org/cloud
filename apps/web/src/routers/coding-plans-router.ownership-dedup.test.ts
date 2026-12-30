@@ -164,10 +164,12 @@ jest.mock('@/lib/coding-plans', () => ({
   uploadKeysToInventory: jest.fn(),
 }));
 
+const mockGetCodingPlanUsageResponse = jest.fn();
+
 jest.mock('@/lib/coding-plans/usage', () => ({
   canQueryCodingPlanUsage: jest.fn(() => true),
   CodingPlanUsageEligibilityError: class extends Error {},
-  getCodingPlanUsageResponse: jest.fn(),
+  getCodingPlanUsageResponse: (...args: unknown[]) => mockGetCodingPlanUsageResponse(...args),
 }));
 
 jest.mock('@/lib/coding-plans/revocation', () => ({
@@ -201,14 +203,37 @@ async function waitFor(predicate: () => boolean) {
 
 const testUser = { id: USER_ID } as User;
 
-function callDetailAndBillingHistoryBatch() {
-  const url = new URL('https://example.test/api/trpc/getSubscriptionDetail,getBillingHistory');
+const usageResponse = {
+  schemaVersion: 1 as const,
+  fetchedAt: '2026-01-02T00:00:00.000Z',
+  subscription: {
+    id: SUBSCRIPTION_ID,
+    planId: 'minimax-token-plan-plus' as const,
+    planName: 'MiniMax Token Plan Plus',
+    providerId: 'minimax' as const,
+    providerName: 'MiniMax',
+    windows: [
+      {
+        id: 'five_hour',
+        remainingPercent: 75,
+        resetsAt: '2026-01-02T05:00:00.000Z',
+        period: { unit: 'hour' as const, value: 5 },
+      },
+    ],
+  },
+};
+
+function callDetailBillingAndUsageBatch() {
+  const url = new URL(
+    'https://example.test/api/trpc/getSubscriptionDetail,getBillingHistory,getUsage'
+  );
   url.searchParams.set('batch', '1');
   url.searchParams.set(
     'input',
     JSON.stringify({
       0: { subscriptionId: SUBSCRIPTION_ID },
       1: { subscriptionId: SUBSCRIPTION_ID },
+      2: { subscriptionId: SUBSCRIPTION_ID },
     })
   );
   return fetchRequestHandler({
@@ -239,35 +264,41 @@ describe('coding plans ownership lookup deduplication', () => {
     billingRunCount = 0;
     mockSelect.mockClear();
     mockAssertSignedOrganizationScope.mockClear();
+    mockGetCodingPlanUsageResponse.mockReset();
+    mockGetCodingPlanUsageResponse.mockResolvedValue(usageResponse);
     caller = codingPlansRouter.createCaller({
       user: testUser,
       requestCache: {},
     });
   });
 
-  test('shares one ownership query across a production tRPC batch and starts billing concurrently', async () => {
+  test('shares one ownership query across a production detail, billing, and usage batch', async () => {
     const gate = deferred();
     ownershipGate = gate.promise;
 
-    const responsePromise = callDetailAndBillingHistoryBatch();
-    await waitFor(() => mockAssertSignedOrganizationScope.mock.calls.length === 2);
+    const responsePromise = callDetailBillingAndUsageBatch();
+    await waitFor(() => mockAssertSignedOrganizationScope.mock.calls.length === 3);
     await flushEventLoop();
 
     // Billing history must not wait for ownership verification before querying its own rows.
     expect(billingSelectCount).toBe(1);
-    // Both procedures share a single ownership lookup despite per-procedure context copies.
+    // All three procedures share a single ownership lookup despite per-procedure context copies.
     expect(ownershipSelectCount).toBe(1);
     expect(ownershipRunCount).toBe(1);
+    expect(mockGetCodingPlanUsageResponse).not.toHaveBeenCalled();
 
     gate.resolve();
     const response = await responsePromise;
     expect(response.status).toBe(200);
     const body = (await response.json()) as Array<{ result: { data: Record<string, unknown> } }>;
 
+    expect(body).toHaveLength(3);
     expect(body[0].result.data.id).toBe(SUBSCRIPTION_ID);
     expect(body[1].result.data).toEqual({ entries: [], hasMore: false, cursor: null });
+    expect(body[2].result.data).toEqual(usageResponse);
     expect(ownershipRunCount).toBe(1);
     expect(billingRunCount).toBe(1);
+    expect(mockGetCodingPlanUsageResponse).toHaveBeenCalledTimes(1);
   });
 
   test('queries fresh ownership state for sequential calls after a lookup settles', async () => {

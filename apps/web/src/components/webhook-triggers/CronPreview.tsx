@@ -1,9 +1,9 @@
 'use client';
 
 import { memo, useMemo } from 'react';
-import { Cron } from 'croner';
 import { format } from 'date-fns';
 import { Clock } from 'lucide-react';
+import { nextCronOccurrence } from './cron-occurrences';
 
 type CronPreviewProps = {
   expression: string;
@@ -23,11 +23,10 @@ export const CronPreview = memo(function CronPreview({
   const runs = useMemo(() => {
     if (!expression.trim()) return [];
     try {
-      const job = new Cron(expression, { timezone });
       const results: Date[] = [];
       let cursor: Date | undefined;
       for (let i = 0; i < count; i++) {
-        const next = job.nextRun(cursor);
+        const next = nextCronOccurrence(expression, timezone, cursor);
         if (!next) break;
         results.push(next);
         cursor = next;

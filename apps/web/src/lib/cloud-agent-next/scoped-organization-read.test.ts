@@ -1,6 +1,7 @@
 import type { User } from '@kilocode/db/schema';
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { TRPCError } from '@trpc/server';
+import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
 import {
   createScopedOrganizationQuery,
   queryScopedOrganizationSessionMessagesPage,
@@ -228,6 +229,72 @@ it('evicts rejected SSO and delegation authority promises so failures are not ca
   ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
   await createScopedOrganizationQuery(retryContext, offers, unavailable);
   expect(mockDelegation).toHaveBeenCalledTimes(3);
+});
+
+it('starts the Worker query budget when the query is issued, not during grant setup', async () => {
+  const timeoutControllers: AbortController[] = [];
+  const timeoutSpy = jest.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
+    const controller = new AbortController();
+    timeoutControllers.push(controller);
+    return controller.signal;
+  });
+  try {
+    const query = await createScopedOrganizationQuery(context, offers, unavailable);
+    expect(timeoutSpy).toHaveBeenCalledTimes(1);
+    // The grant-setup budget may expire while the ownership check is still running.
+    timeoutControllers[0].abort(new DOMException('setup budget elapsed', 'TimeoutError'));
+
+    let requestSignal: AbortSignal | null | undefined;
+    fetchSpy.mockImplementationOnce(async (_url, init) => {
+      requestSignal = init?.signal;
+      return Response.json({ result: { data: {} } });
+    });
+    await query(
+      'getSandboxSelectionOptions',
+      {
+        kilocodeOrganizationId: org,
+        repositoryType: 'github',
+        repositoryFullName: 'owner/repo',
+      },
+      { signal: new AbortController().signal }
+    );
+
+    expect(timeoutSpy).toHaveBeenCalledTimes(2);
+    expect(timeoutSpy).toHaveBeenLastCalledWith(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(requestSignal).toBeInstanceOf(AbortSignal);
+    expect(requestSignal?.aborted).toBe(false);
+
+    timeoutControllers[1].abort(new DOMException('query budget elapsed', 'TimeoutError'));
+    expect(requestSignal?.aborted).toBe(true);
+  } finally {
+    timeoutSpy.mockRestore();
+  }
+});
+
+it('composes a per-query cancellation signal into the scoped Worker fetch', async () => {
+  const query = await createScopedOrganizationQuery(context, offers, unavailable);
+  let requestSignal: AbortSignal | null | undefined;
+  fetchSpy.mockImplementationOnce(async (_url, init) => {
+    requestSignal = init?.signal;
+    return Response.json({ result: { data: {} } });
+  });
+  const controller = new AbortController();
+  await query(
+    'getSandboxSelectionOptions',
+    {
+      kilocodeOrganizationId: org,
+      repositoryType: 'github',
+      repositoryFullName: 'owner/repo',
+    },
+    { signal: controller.signal }
+  );
+
+  expect(requestSignal).toBeInstanceOf(AbortSignal);
+  expect(requestSignal).not.toBe(controller.signal);
+  expect(requestSignal?.aborted).toBe(false);
+  controller.abort();
+  expect(requestSignal?.aborted).toBe(true);
 });
 
 it('mints organization history hydration for the exact organization and names it in the request', async () => {

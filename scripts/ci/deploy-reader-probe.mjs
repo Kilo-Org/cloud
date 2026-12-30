@@ -1,16 +1,19 @@
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   CANONICAL_REPOSITORY,
   CANONICAL_WORKFLOW_PATH,
+  collectEvidence,
+  collectSuiteNodes,
+  decideAdmission,
+  decideLatestAdmitted,
   firstParentChainFromGit,
   isSha,
 } from './deploy-candidate.mjs';
 
 const api = 'https://api.github.com';
 const repo = `${api}/repos/${CANONICAL_REPOSITORY}`;
-const sizes = [31, 61, 141, 301];
 const elapsed = start => Math.round(performance.now() - start) / 1000;
 const positive = n => Number.isSafeInteger(n) && n > 0;
 const nodeId = id => typeof id === 'string' && /^[A-Za-z0-9_+=/-]{1,256}$/.test(id);
@@ -128,8 +131,8 @@ export function client(
   return {
     deadline,
     rest: (path, label, signal) => request(repo + path, label, undefined, undefined, signal),
-    graph: (query, variables, record) =>
-      request(api + '/graphql', 'graphql', { query, variables }, record),
+    graph: (query, variables, record, signal) =>
+      request(api + '/graphql', 'graphql', { query, variables }, record, signal),
   };
 }
 
@@ -142,24 +145,6 @@ function endpoint(url) {
   if (path.pathname.endsWith('/ci.yml')) return 'workflow';
   if (path.pathname.endsWith('/git/ref/heads/main')) return 'tip';
   throw new ProbeError('reader-endpoint-changed');
-}
-
-// Instrument the checked-out module in memory. Keep its real Git walk, retries and decisions.
-async function measuredReader(cap) {
-  const source = readFileSync(new URL('./deploy-candidate.mjs', import.meta.url), 'utf8');
-  const limit = 'const MAX_REQUESTS = 100;';
-  const walk = 'const chain = firstParentChain ?? firstParentChainFromGit(cwd, deadline);';
-  check(
-    source.split(limit).length === 2 && source.split(walk).length === 2,
-    'reader-shape-changed'
-  );
-  const measured = source
-    .replace(limit, `const MAX_REQUESTS = ${cap}; export const walks=[];`)
-    .replace(
-      walk,
-      `const start=performance.now(); ${walk} walks.push({ms:performance.now()-start,tip:chain[0]});`
-    );
-  return import('data:text/javascript;base64,' + Buffer.from(measured).toString('base64'));
 }
 
 export function walkExtent(back, chain, baseline, decision) {
@@ -188,42 +173,55 @@ export function projectRequests(rows, back) {
   if (previous) return Math.ceil((previous.rest * (back + 1)) / (previous.stoppedAt + 1));
 }
 
-async function latest(http, report, back, chain, ordinary) {
-  const cap = back === 140 ? 600 : 300;
-  const reader = await measuredReader(cap);
-  reader.walks.length = 0;
+export function readerFailureReason(error, failure) {
+  if (failure) return failure;
+  const message = error instanceof Error ? error.message : '';
+  return /^[A-Za-z0-9_-]+$/.test(message) ? message : 'reader-failed';
+}
+
+export async function integrated(http, rows, back, chain, ordinary, exact, firstParentChain) {
   const row = {
     back,
-    cap,
+    mode: exact ? 'exact' : 'latest',
     rest: 0,
+    graphql: 0,
+    graphqlPoints: 0,
     byEndpoint: {},
     admittedDistance: null,
     ordinarySuccessDistance: null,
+    restarts: 0,
+    coveredPositions: null,
   };
-  report.latest.push(row);
+  rows.push(row);
   const start = performance.now();
   let failure;
   try {
-    const evidence = await reader.collectEvidence({
+    const evidence = await collectEvidence({
       token: process.env.GITHUB_TOKEN,
       repository: CANONICAL_REPOSITORY,
-      deadline: http.deadline,
-      baselineSha: chain[back],
+      deadline: start + 45_000,
+      ...(firstParentChain ? { firstParentChain } : {}),
+      ...(exact ? { sha: chain[back] } : { baselineSha: chain[back] }),
       fetchFn: async (url, options) => {
-        const name = endpoint(url);
         try {
+          if (url === api + '/graphql') {
+            row.graphql++;
+            row.byEndpoint.graphql = (row.byEndpoint.graphql ?? 0) + 1;
+            const body = JSON.parse(options.body);
+            const record = {};
+            const data = await http.graph(body.query, body.variables, record, options.signal);
+            row.graphqlPoints += record.cost ?? 0;
+            return { status: 200, json: async () => ({ data }) };
+          }
+          const name = endpoint(url);
           check(url.startsWith(repo + '/'), 'unexpected-reader-url');
-          const before = report.requests.core;
-          const pending = http.rest(
+          row.rest++;
+          row.byEndpoint[name] = (row.byEndpoint[name] ?? 0) + 1;
+          const body = await http.rest(
             url.slice(repo.length),
-            'latest-' + back + '-' + name,
+            `${exact ? 'exact' : 'latest'}-${back}-${name}`,
             options.signal
           );
-          if (report.requests.core > before) {
-            row.rest++;
-            row.byEndpoint[name] = (row.byEndpoint[name] ?? 0) + 1;
-          }
-          const body = await pending;
           return { status: 200, json: async () => body };
         } catch (error) {
           failure = reason(error);
@@ -231,38 +229,38 @@ async function latest(http, report, back, chain, ordinary) {
         }
       },
     });
-    const decision = reader.decideLatestAdmitted({
-      mode: 'enforce',
-      baselineSha: chain[back],
-      evidence,
-    });
+    row.rest = evidence.counts.restRequests;
+    row.graphql = evidence.counts.graphqlRequests;
+    row.graphqlPoints = evidence.counts.graphqlPoints;
+    row.restarts = evidence.counts.restarts;
+    row.coveredPositions = evidence.counts.coveredPositions;
+    const decision = exact
+      ? decideAdmission({ mode: 'enforce', sha: chain[back], evidence })
+      : decideLatestAdmitted({ mode: 'enforce', baselineSha: chain[back], evidence });
     row.result = decision.kind;
     if (decision.kind === 'admitted')
       row.admittedDistance = evidence.firstParentChain.indexOf(decision.sha);
     else row.reason = decision.reason;
-    Object.assign(row, walkExtent(back, evidence.firstParentChain, chain[back], decision));
+    const extentDecision =
+      decision.reason === 'main-run-pending' ? { ...decision, sha: chain[back] } : decision;
+    Object.assign(row, walkExtent(back, evidence.firstParentChain, chain[back], extentDecision));
     const distance = evidence.firstParentChain.findIndex(sha => ordinary.has(sha));
     if (distance >= 0) row.ordinarySuccessDistance = distance;
   } catch (error) {
     row.result = 'error';
-    row.reason =
-      failure ??
-      (/^(github-api-[a-z-]+|decision-deadline-exceeded|main-tip-changed|trusted-head-not-on-main)$/.test(
-        error.message
-      )
-        ? error.message
-        : 'reader-failed');
+    if (error.counts) {
+      row.rest = error.counts.restRequests;
+      row.graphql = error.counts.graphqlRequests;
+      row.graphqlPoints = error.counts.graphqlPoints;
+      row.restarts = error.counts.restarts;
+      row.coveredPositions = error.counts.coveredPositions;
+    }
+    row.reason = readerFailureReason(error, failure);
   } finally {
     row.seconds = elapsed(start);
     row.over45s = row.seconds > 45;
-    row.restarts = Math.max(0, reader.walks.length - 1);
-    row.gitSeconds = reader.walks.reduce((sum, w) => sum + w.ms, 0) / 1000;
-    if (reader.walks.at(-1)?.tip === chain[0]) {
-      const distance = chain.findIndex(sha => ordinary.has(sha));
-      if (distance >= 0) row.ordinarySuccessDistance = distance;
-    }
     if (row.result === 'error') Object.assign(row, walkExtent(back, [], chain[back], row));
-    if (!row.reachedBaseline) row.linearProjection = projectRequests(report.latest, back);
+    if (!exact && !row.reachedBaseline) row.linearProjection = projectRequests(rows, back);
   }
 }
 
@@ -346,7 +344,7 @@ export function closingQuery(shas) {
     ref(qualifiedName:"refs/heads/main"){target{oid}}
     ${shas.map((sha, i) => `c${i}:object(oid:"${sha}"){... on Commit {...Evidence}}`).join('\n')}
   }} fragment Evidence on Commit {
-    oid checkSuites(first:100,filterBy:{appId:${githubActionsAppId}}){ totalCount pageInfo{hasNextPage} nodes{
+    oid checkSuites(first:100,filterBy:{appId:${githubActionsAppId}}){ totalCount pageInfo{hasNextPage endCursor} nodes{
       id branch{name} status conclusion workflowRun{id event runAttempt workflow{id}}
     }}
   }`;
@@ -460,6 +458,12 @@ const tipQuery = `query { rateLimit { cost } repository(owner:"Kilo-Org",name:"c
   ref(qualifiedName:"refs/heads/main"){target{oid}}
 }}`;
 
+export const probeGraphqlQueries = {
+  closing: shas => closingQuery(shas),
+  checkCounts: checkQuery,
+  tip: tipQuery,
+};
+
 export async function closure(http, shas, found, paged) {
   const start = performance.now();
   const calls = [];
@@ -509,6 +513,37 @@ export async function closure(http, shas, found, paged) {
         /^c\d+$/.test(key)
       ).length;
       check(call.returnedPositions === page.length, 'incomplete-page');
+      call.requests = 1;
+      const post = async (text, variables) => {
+        const record = {};
+        call.requests++;
+        try {
+          const follow = await http.graph(text, variables, record);
+          const tipOid = follow?.repository?.ref?.target?.oid;
+          check(isSha(tipOid), 'inaccessible-main-ref');
+          call.tipMoved ||= tipOid !== shas[0];
+          row.tipMoved ||= call.tipMoved;
+          return follow;
+        } finally {
+          call.cost = (call.cost ?? 0) + (record.cost ?? 0);
+        }
+      };
+      try {
+        for (const [index, sha] of page.entries()) {
+          const commit = data.repository['c' + index];
+          if (commit?.checkSuites?.pageInfo?.hasNextPage) {
+            const nodes = await collectSuiteNodes(post, sha, commit, null);
+            commit.checkSuites = {
+              nodes,
+              totalCount: nodes.length,
+              pageInfo: { hasNextPage: false, endCursor: null },
+            };
+          }
+        }
+      } catch (error) {
+        if (error instanceof ProbeError) throw error;
+        throw new ProbeError(readerFailureReason(error));
+      }
       const counts = compare(data, page, found.workflow, found.runs, false);
       for (const field of Object.keys(counts)) row[field] += counts[field];
     });
@@ -523,7 +558,10 @@ export async function closure(http, shas, found, paged) {
     });
   }
   row.seconds = elapsed(start);
-  row.requests = calls.filter(call => call.seconds !== undefined).length;
+  row.requests = calls.reduce(
+    (sum, call) => sum + (call.seconds !== undefined ? (call.requests ?? 1) : 0),
+    0
+  );
   row.cost = calls.every(c => c.cost !== undefined)
     ? calls.reduce((sum, c) => sum + c.cost, 0)
     : null;
@@ -676,17 +714,19 @@ async function runMain(http, report) {
   const access = report.access.suites.complete && report.access.checks.complete;
   appendFileSync(process.env.GITHUB_OUTPUT, `sample=${JSON.stringify({ sample, access })}\n`);
   report.closures = [];
-  for (const size of sizes) {
-    const shas = chain.slice(0, size);
-    for (const paged of [false, true])
-      report.closures.push(await closure(http, shas, found, paged));
-  }
+  for (const size of [141, 301])
+    report.closures.push(await closure(http, chain.slice(0, size), found, true));
   report.closuresWithMovedTip = report.closures.filter(row => row.tipMoved).length;
   report.closuresWithActiveChanges = report.closures.filter(row => row.activeChanges > 0).length;
   report.cancellations = {};
   await measure(report.cancellations, () => cancellations(http, report, found));
+  report.exact = [];
+  for (const back of [20, 60, 140])
+    await integrated(http, report.exact, back, chain, ordinary, true);
   report.latest = [];
-  for (const back of [20, 60, 140]) await latest(http, report, back, chain, ordinary);
+  for (const back of [20, 60, 140])
+    await integrated(http, report.latest, back, chain, ordinary, false);
+  await integrated(http, report.exact, 300, chain, ordinary, true);
 }
 
 export function assess(report) {
@@ -715,12 +755,19 @@ export function assess(report) {
       timings.push(`${row.size}: ${row.seconds} s (${comparison})`);
     }
   }
-  if (!report.closures.at(-1).gaps) diagnostics.push('no-first-parent-gaps-sampled');
+  if (report.closures.length && !report.closures.at(-1).gaps)
+    diagnostics.push('no-first-parent-gaps-sampled');
   if (!report.cancellations.complete)
     diagnostics.push(`cancellations: ${report.cancellations.error}`);
+  for (const row of report.exact ?? []) {
+    if (row.result === 'error') diagnostics.push(`exact ${row.back}: ${row.reason}`);
+  }
   for (const row of report.latest) {
     if (row.result === 'error') diagnostics.push(`reader ${row.back}: ${row.reason}`);
   }
+  const integratedRows = [...(report.exact ?? []), ...report.latest];
+  if (integratedRows.length && integratedRows.every(row => row.result === 'error'))
+    required.push('all-integrated-reads-failed');
   return {
     error: required.length ? required.join('; ') : undefined,
     diagnostics,

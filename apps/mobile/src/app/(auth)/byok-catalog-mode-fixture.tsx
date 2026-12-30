@@ -69,6 +69,7 @@ export default function ByokCatalogModeFixtureRoute() {
           deleting={false}
           changingCatalogMode={false}
           canEdit
+          canReorder
           onTest={noop}
           onToggle={noop}
           onEdit={noop}

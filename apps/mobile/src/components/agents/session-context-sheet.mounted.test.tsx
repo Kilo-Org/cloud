@@ -52,6 +52,7 @@ vi.mock('@/lib/trpc', () => {
       activeSessions: { listInstances: { queryOptions: () => ({}) } },
       cliSessionsV2: {
         get: { queryOptions: () => ({}), queryKey: () => ['get'] },
+        getShareIdentity: { queryOptions: () => ({}), queryKey: () => ['getShareIdentity'] },
         share: { mutationOptions: () => ({}) },
         unshare: { mutationOptions: () => ({}) },
       },
@@ -762,6 +763,37 @@ describe('SessionContextSheet copy row values', () => {
       await unmount(renderer);
     }
   );
+});
+
+it('marks a known read-only session on the changes route', async () => {
+  holder.utsUserId = 'fixture-user';
+  const renderer = await mountSheet({ cloudAgentSessionId: null });
+  pressByTestID(renderer, 'session-context-sheet-view-changes');
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(routerPush).toHaveBeenCalledWith({
+    pathname: '/(app)/session-changes/[session-id]',
+    params: {
+      'session-id': 'ses-123',
+      readOnly: '1',
+    },
+  });
+});
+
+it('omits the read-only hint while the session row is unresolved', async () => {
+  holder.utsUserId = 'fixture-user';
+  const renderer = await mountSheet({ cloudAgentSessionId: undefined });
+  pressByTestID(renderer, 'session-context-sheet-view-changes');
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(routerPush).toHaveBeenCalledWith({
+    pathname: '/(app)/session-changes/[session-id]',
+    params: {
+      'session-id': 'ses-123',
+    },
+  });
 });
 
 it('opens the release changes route for the sheet session', async () => {

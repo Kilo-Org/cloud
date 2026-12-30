@@ -1,4 +1,4 @@
-import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
+import { isSnapshotProgressPart, type StoredMessage } from '@kilocode/cloud-agent-sdk';
 
 import { i18n } from '@/i18n';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
@@ -8,11 +8,12 @@ import {
   childSessionCallbackCopyText,
   parseChildSessionCallbackMessage,
 } from './child-session-callback';
-import { collectCopyableText, messageTextParts } from './collect-copyable-text';
+import { collectCopyableText, hasCopyableText, messageTextParts } from './collect-copyable-text';
 import { formatCost } from './context-usage-display';
 import { type MessageDeliveryStatement, selectMessageFailure } from './message-failure-state';
 import { resolveMessageDisplayModel } from './message-model-label';
 import { isPartStreaming } from './part-types';
+import { parseRuntimeContinuationMessage } from './runtime-continuation';
 import { friendlyModelName } from './session-model-display';
 
 type MessageDetailsTokenRow = {
@@ -56,26 +57,49 @@ export function getMessageDetailsContent(
       ? i18n.t('agentChat.messageDetails.roleUser')
       : i18n.t('agentChat.messageDetails.roleAssistant');
   const sentTimeLabel = formatMessageSentTime(message.info.time.created);
-  // The select-text view renders every copyable part — the thinking block and
-  // the tool output included — so manual selection still sees the whole
-  // message. Only the Copy action (below) is scoped to the message's own text.
-  const selectable = collectCopyableText(message);
+  const continuation = parseRuntimeContinuationMessage(message, deliveryState);
   // Copy message copies the message's own text only. The details sheet shows
   // the thinking block above an assistant reply as its own row; the clipboard
   // must start with the reply, so reasoning and tool parts are not collected.
   // A child-session callback row copies its result or failure copy rather than
   // the generated wrapper and JSON.
-  const callback = parseChildSessionCallbackMessage(message);
-  const copyable = callback
-    ? (childSessionCallbackCopyText(callback) ?? '')
-    : collectCopyableText({ parts: messageTextParts(message.parts) });
+  const callback = continuation ? null : parseChildSessionCallbackMessage(message);
+  let copyable = continuation
+    ? ''
+    : messageTextParts(message.parts)
+        .filter(part => !isSnapshotProgressPart(part))
+        .map(part => part.text)
+        .filter(text => text.length > 0)
+        .join('\n\n');
+  if (callback) {
+    copyable = childSessionCallbackCopyText(callback) ?? '';
+  }
   const failureCopyDetail =
     selectMessageFailure({ deliveryState, info: message.info })?.copyDetail ?? '';
-  const copyableText = selectable.length > 0 ? selectable : null;
   const fullCopy = [copyable, failureCopyDetail].filter(text => text.length > 0).join('\n\n');
   const copyText = fullCopy.length > 0 ? fullCopy : null;
+  // The select-text view renders every copyable part — the thinking block and
+  // the tool output included — so manual selection still sees the whole
+  // message. Only the Copy action (above) is scoped to the message's own text.
+  // A runtime continuation's synthetic prompt is never selectable or copyable.
+  // The full text is only needed when the Select text view opens, so it is
+  // materialized on first read (which serializes tool inputs) and cached for
+  // the lifetime of this projection.
+  let selectableText: string | null = null;
+  let isSelectableTextResolved = false;
+  const getSelectableText = (): string | null => {
+    if (!isSelectableTextResolved) {
+      isSelectableTextResolved = true;
+      if (continuation === null) {
+        const text = collectCopyableText(message);
+        selectableText = text.length > 0 ? text : null;
+      }
+    }
+    return selectableText;
+  };
   const canSelectText =
-    copyableText !== null &&
+    continuation === null &&
+    hasCopyableText(message) &&
     !message.parts.some(part => isPartInFlightForSelect(part, message.info.role));
 
   if (message.info.role !== 'assistant') {
@@ -85,7 +109,9 @@ export function getMessageDetailsContent(
       modelLabel: null,
       costLabel: null,
       tokenRows: null,
-      copyableText,
+      get copyableText() {
+        return getSelectableText();
+      },
       copyText,
       canSelectText,
     };
@@ -114,7 +140,9 @@ export function getMessageDetailsContent(
           { label: i18n.t('agentChat.messageDetails.total'), value: usage.total },
         ]
       : null,
-    copyableText,
+    get copyableText() {
+      return getSelectableText();
+    },
     copyText,
     canSelectText,
   };

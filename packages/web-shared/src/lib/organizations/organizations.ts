@@ -28,6 +28,7 @@ import {
 import { findEffectiveOrganizationMemberRole } from '@kilocode/worker-utils/organization-membership';
 import {
   type OrganizationRole,
+  type SidebarOrganization,
   type UserOrganizationWithSeats,
   type OrganizationMember,
   type PublicOrganizationMember,
@@ -109,6 +110,7 @@ import {
   latestBillingOrganizationSeatPurchaseStatus,
 } from '@kilocode/db/organization-entitlement';
 import { invalidateOrganizationEntitlementCache } from './organization-entitlement-cache';
+import { invalidateProfileRedirectPathCache } from './profile-redirect-path-cache';
 import type {
   OrganizationEntitlementOrganization,
   OrganizationEntitlementSettings,
@@ -203,6 +205,30 @@ export async function userHasEnterpriseOrganization(
     )
     .limit(1);
   return row != null;
+}
+
+/**
+ * Lean organization query for the authenticated app shell: reads only the
+ * identity and membership fields the sidebar renders, in canonical default
+ * order, without billing joins, seat-purchase subqueries, or member/invitation
+ * seat counts.
+ */
+export async function getUserOrganizationsForSidebar(
+  userId: User['id']
+): Promise<Array<Pick<SidebarOrganization, 'organizationId' | 'organizationName' | 'role'>>> {
+  return db
+    .select({
+      organizationId: organizations.id,
+      organizationName: organizations.name,
+      role: organization_memberships.role,
+    })
+    .from(organizations)
+    .innerJoin(
+      organization_memberships,
+      eq(organization_memberships.organization_id, organizations.id)
+    )
+    .where(userMembershipInLiveOrganization(userId))
+    .orderBy(...defaultOrganizationOrderBy());
 }
 
 export async function getUserOrganizationsWithSeats(
@@ -689,7 +715,9 @@ export async function createOrganization(
   };
 
   if (!userId || !addUserAsOwner) return db.transaction(create);
-  return withWebAuthorityWriter(create);
+  const organization = await withWebAuthorityWriter(create);
+  invalidateProfileRedirectPathCache(userId);
+  return organization;
 }
 
 /**
@@ -796,9 +824,13 @@ export async function addUserToOrganization(
   options?: { skipGroupPolicyRevision?: boolean }
 ): Promise<boolean> {
   if (txn) return insertOrganizationMembership(txn, { organizationId, userId, role }, options);
-  return withWebAuthorityWriter(tx =>
+  const added = await withWebAuthorityWriter(tx =>
     insertOrganizationMembership(tx, { organizationId, userId, role }, options)
   );
+  if (added) {
+    invalidateProfileRedirectPathCache(userId);
+  }
+  return added;
 }
 
 export async function clearOrganizationMembershipRemoval(
@@ -947,6 +979,11 @@ export async function tryLockOrganizationMembershipMutation(
   return result.rows[0]?.locked === true;
 }
 
+/**
+ * Adds an SSO-authenticated user to an organization. A caller-supplied `tx`
+ * keeps the caller's commit boundary and must call `invalidateProfileRedirectPathCache`
+ * for the user after commit when this reports `true`.
+ */
 export async function addSsoUserToOrganization(
   organizationId: Organization['id'],
   userId: User['id'],
@@ -1054,11 +1091,21 @@ export async function addSsoUserToOrganization(
   };
 
   if (options?.tx) return join(options.tx);
-  if (!webAuthorityEnabled()) return db.transaction(join);
+  if (!webAuthorityEnabled()) {
+    const added = await db.transaction(join);
+    if (added) {
+      invalidateProfileRedirectPathCache(userId);
+    }
+    return added;
+  }
   // Skip opening a Web authority writer transaction for no-op sign-ins. Recheck under
   // the membership lock after admission because membership or eligibility can change.
   if (!(await db.transaction(canJoin))) return false;
-  return withWebAuthorityWriter(join);
+  const added = await withWebAuthorityWriter(join);
+  if (added) {
+    invalidateProfileRedirectPathCache(userId);
+  }
+  return added;
 }
 
 export class OrganizationRoleUpdateLimitError extends Error {
@@ -2242,6 +2289,7 @@ export async function acceptOrganizationInvite(
     });
 
     if (result.success && result.membershipInserted) {
+      invalidateProfileRedirectPathCache(userId);
       if (joinedDistinctId) {
         captureOrganizationMemberJoined(joinedDistinctId, result.role);
       }

@@ -101,10 +101,16 @@ export const POST = auditedAdminRoute(
       return warnAndCreateErrorResponse('Invalid credit kind');
     }
     const creditKind: 'paid' | 'promotional' = rawCreditKind;
+    const rawNeverExpire = requestData?.never_expire;
+    if (rawNeverExpire !== undefined && typeof rawNeverExpire !== 'boolean') {
+      return warnAndCreateErrorResponse('never_expire must be a boolean');
+    }
+    const neverExpire = rawNeverExpire === true;
+    const ignoresPromotionalExpiry = creditKind === 'promotional' && neverExpire;
     const rawCreditExpiryDate = requestData?.credit_expiry_date ?? requestData?.creditExpiryDate;
     const credit_expiry_date =
       typeof rawCreditExpiryDate === 'string' ? rawCreditExpiryDate : undefined;
-    if (creditKind === 'promotional' && credit_expiry_date) {
+    if (creditKind === 'promotional' && !ignoresPromotionalExpiry && credit_expiry_date) {
       const expiryTime = new Date(credit_expiry_date).getTime();
       if (Number.isNaN(expiryTime)) {
         return warnAndCreateErrorResponse('Credit expiry date is not a valid date');
@@ -144,6 +150,7 @@ export const POST = auditedAdminRoute(
     // the supplied expiry, so its supplied hours have no effect here.
     if (
       creditKind === 'promotional' &&
+      !ignoresPromotionalExpiry &&
       requested_expiry_hours != null &&
       (amount_usd == null || amount_usd > 0)
     ) {
@@ -164,13 +171,16 @@ export const POST = auditedAdminRoute(
       creditKind,
       description,
       credit_expiry_date:
-        creditKind === 'promotional' && credit_expiry_date
+        creditKind === 'promotional' && !ignoresPromotionalExpiry && credit_expiry_date
           ? new Date(credit_expiry_date)
           : undefined,
       expiry_hours:
-        creditKind === 'promotional' && typeof requested_expiry_hours === 'number'
+        creditKind === 'promotional' &&
+        !ignoresPromotionalExpiry &&
+        typeof requested_expiry_hours === 'number'
           ? requested_expiry_hours
           : undefined,
+      never_expire: neverExpire,
       credit_category: credit_category,
       counts_as_selfservice: false,
       created_by_kilo_user_id: operator.id,
@@ -232,6 +242,10 @@ export const POST = auditedAdminRoute(
       });
     }
     const result = await grantCreditForCategory(user, options);
+    const effectiveExpiryDate = result.success
+      ? (result.expiry_date ?? null)
+      : (options.credit_expiry_date?.toISOString() ?? null);
+    const effectiveNeverExpire = ignoresPromotionalExpiry && !effectiveExpiryDate;
 
     console.log(
       redactEmailAddressesInAuditText(
@@ -239,8 +253,18 @@ export const POST = auditedAdminRoute(
           result.success ? '[SUCCESS]' : '[FAILURE]',
           `Recipient user id: ${user.id}`,
           `Credit amount: $${options.amount_usd}`,
-          `Credit expiry date: ${options.credit_expiry_date?.toISOString() ?? '<no expiry>'}`,
-          `Expiry hours: ${options.expiry_hours ?? '<no expiry hours>'}`,
+          `Credit expiry date: ${
+            effectiveExpiryDate ?? (effectiveNeverExpire ? '<never expire>' : '<no expiry>')
+          }`,
+          `Expiry hours: ${
+            effectiveNeverExpire
+              ? '<never expire>'
+              : options.expiry_hours != null
+                ? options.expiry_hours
+                : effectiveExpiryDate
+                  ? '<from expiry date>'
+                  : '<no expiry hours>'
+          }`,
           `Credit Category: ${options.credit_category ?? '<no credit category>'}`,
           `Message: ${result.message}`,
         ].join(' | ')

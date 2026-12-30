@@ -7,6 +7,7 @@ import { resetSelectedBranchOverrides } from '@/components/agents/new-session-re
 import { clearSessionAutoApprove } from '@/components/agents/session-auto-approve';
 import { clearUserSessionTitles } from '@/components/agents/session-detail-rename-state';
 import { clearSessionGoalCollapseState } from '@/components/agents/session-goal-collapse';
+import { clearProjectOptionCache } from '@/components/agents/session-list-helpers';
 import { clearSessionPreviewStore } from '@/components/agents/session-preview-state';
 import { clearCondenseTranscriptCache } from '@/components/agents/session-transcript';
 import { clearToolCardImageCache } from '@/components/agents/tool-card-image-cache';
@@ -40,6 +41,7 @@ import { clearLauncherSurfaces } from '@/lib/native-launcher-surfaces';
 import { clearSystemSearchIndex } from '@/lib/native-system-search';
 import { clearNeedsInputPresentationState } from '@/lib/needs-input-presentation';
 import { clearAllNeedsInputReplyDrafts } from '@/lib/needs-input-reply-draft';
+import { clearReplyDraftCache } from '@/lib/persist/reply-draft-cache';
 import { clearConversationRetention } from '@/lib/pr-review/discussion/conversation-retention';
 import { clearHighlightCache } from '@/lib/pr-review/diff/highlight';
 import { clearDiffFileSliceCache } from '@/lib/pr-review/diff/pr-diff-file-slice-cache';
@@ -191,8 +193,8 @@ async function clearRecentPrsBestEffort(): Promise<void> {
  * the retained PR discussion conversation, highlighted private PR diff text, the
  * typed PR link, the merge-result banners, inline needs-input reply drafts, the
  * open session preview, new-session repo/branch metadata and route picker slots,
- * the staged share deliveries, the derived live-session search cache, the
- * phone's own search index, the OS launcher
+ * the staged share deliveries, the derived live-session search cache and
+ * repository option cache, the phone's own search index, the OS launcher
  * shortcuts and tile, the per-organization code reviewer analytics platform and
  * period selection, the durable last-opened-session and last-route records, the
  * remembered Code Reviewer scope names, and live SSH sessions, port forwards,
@@ -228,6 +230,9 @@ export async function clearSessionScopedState(): Promise<void> {
     // session identity and active language, so they are dropped with the other
     // account-scoped session state.
     clearLiveSessionFilterCache,
+    // The repository option cache holds account-scoped repository URLs and
+    // labels, so it is dropped at the same boundary as the search cache.
+    clearProjectOptionCache,
     clearToolCardImageCache,
     clearFilePartCache,
     clearDocumentPreviewCache,
@@ -262,6 +267,10 @@ export async function clearSessionScopedState(): Promise<void> {
     clearDiffFileSliceCache,
     clearSideBySideRowCache,
     clearAllNeedsInputReplyDrafts,
+    // Reply drafts are cached decrypted in memory, so the account boundary drops
+    // the cache and invalidates active readers rather than waiting for a later
+    // load to notice the auth-epoch change.
+    clearReplyDraftCache,
     resetSelectedBranchOverrides,
     clearAllRouteSlots,
     clearSessionAutoApprove,

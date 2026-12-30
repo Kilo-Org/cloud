@@ -409,11 +409,17 @@ describe('IdleAuth provider chrome parity', () => {
       expect(classes).toContain('w-full');
       expect(classes).not.toContain('border-neutral-300');
       expect(classes).not.toContain('dark:border-neutral-700');
-      expect(classes).not.toContain('dark:bg-secondary-fill');
-      // No border override: the row keeps Button variant="outline"'s shared
-      // `border-input` control boundary, matching the email FormField instead
-      // of the quieter decorative `or` divider.
-      expect(classes).not.toMatch(/(?:^|\s)(?:dark:)?border-(?!input(?:\s|$))/);
+      // Provider rows override the outline Button's `border-input` control
+      // boundary and inherited surface with the quieter hairline border and
+      // filled neutral surface, distinguishing them from the email FormField.
+      expect(classes).not.toContain('border-input');
+      for (const providerClass of [
+        'border-border',
+        'bg-secondary-fill',
+        'dark:bg-secondary-fill',
+      ]) {
+        expect(classes.split(/\s+/)).toContain(providerClass);
+      }
     }
     expect(apple.props.className).toBe(google.props.className);
     expect(apple.props.className).toBe(passkey.props.className);
@@ -421,9 +427,10 @@ describe('IdleAuth provider chrome parity', () => {
     // Apple's HIG mark replaces the native chrome, drawn inside the button.
     expect(apple.findByType('AppleLogo')).toBeTruthy();
 
-    // Continue keeps the primary Button role even while empty; its muted
-    // neutral fill keeps it quieter than the provider controls without
-    // changing the control's semantic variant.
+    // Continue keeps the primary Button role even while empty; its
+    // disabled-primary fill keeps it quieter than the provider controls
+    // while staying legible against the background without changing the
+    // control's semantic variant.
     expect(filledPrimaryLabels(renderer.root)).toEqual(['Continue with email']);
 
     act(() => {
@@ -438,19 +445,22 @@ describe('IdleAuth provider chrome parity', () => {
     const more = findButton(renderer.root, 'More sign-in options');
 
     // The outline Button paints bg-card in light mode and dark:bg-secondary in
-    // dark mode; the provider class keeps that inherited fill and border-input
-    // boundary so the outlined rows match light/dark hierarchy without
-    // overriding the surface or the shared control border.
+    // dark mode; the provider class overrides both with the filled neutral
+    // surface and hairline border so the tappable rows stay distinct from the
+    // email FormField's bg-card surface and border-input boundary.
     expect(apple.props.variant).toBe('outline');
     const providerClasses = String(apple.props.className).split(/\s+/);
-    expect(providerClasses).not.toContain('dark:bg-secondary-fill');
+    expect(providerClasses).toEqual(
+      expect.arrayContaining(['border-border', 'bg-secondary-fill', 'dark:bg-secondary-fill'])
+    );
+    expect(providerClasses).not.toContain('border-input');
     for (const fill of ['bg-card', 'bg-secondary', 'bg-muted', 'bg-transparent']) {
       expect(providerClasses).not.toContain(fill);
     }
     const fieldClasses = String(field.props.className).split(/\s+/);
     expect(fieldClasses).toEqual(expect.arrayContaining(['bg-card', 'dark:bg-card']));
     expect(String(findButton(renderer.root, 'Continue with email').props.className)).toContain(
-      'bg-muted'
+      'bg-primary-disabled'
     );
     expect(String(more.props.className).split(/\s+/)).toContain('bg-transparent');
     expect(String(more.props.className).split(/\s+/)).not.toContain('bg-secondary');
@@ -906,7 +916,7 @@ describe('IdleAuth email continue emphasis', () => {
     providers.googleConfigured = false;
   });
 
-  it('recedes Continue onto the muted neutral pair until an address is entered', async () => {
+  it('recedes Continue onto the disabled-primary pair until an address is entered', async () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
     const field = renderer.root.findByType('FormField');
 
@@ -919,8 +929,8 @@ describe('IdleAuth email continue emphasis', () => {
     expect(empty.props.variant).toBe('default');
     expect(empty.props.size).toBe('lg');
     expect(empty.props.disabled).toBe(false);
-    expect(empty.props.className).toBe('bg-muted shadow-none');
-    expect(String(labelText(empty).props.className)).toBe('text-muted-foreground');
+    expect(empty.props.className).toBe('bg-primary-disabled shadow-none');
+    expect(String(labelText(empty).props.className)).toBe('text-primary-foreground');
 
     act(() => {
       (field.props.onChangeText as (value: string) => void)('   ');
@@ -928,8 +938,8 @@ describe('IdleAuth email continue emphasis', () => {
     const whitespace = findButton(renderer.root, 'Continue with email');
     expect(whitespace.props.variant).toBe('default');
     expect(whitespace.props.size).toBe('lg');
-    expect(whitespace.props.className).toBe('bg-muted shadow-none');
-    expect(String(labelText(whitespace).props.className)).toBe('text-muted-foreground');
+    expect(whitespace.props.className).toBe('bg-primary-disabled shadow-none');
+    expect(String(labelText(whitespace).props.className)).toBe('text-primary-foreground');
 
     act(() => {
       (field.props.onChangeText as (value: string) => void)('user@example.com');
@@ -946,8 +956,8 @@ describe('IdleAuth email continue emphasis', () => {
     const cleared = findButton(renderer.root, 'Continue with email');
     expect(cleared.props.variant).toBe('default');
     expect(cleared.props.size).toBe('lg');
-    expect(cleared.props.className).toBe('bg-muted shadow-none');
-    expect(String(labelText(cleared).props.className)).toBe('text-muted-foreground');
+    expect(cleared.props.className).toBe('bg-primary-disabled shadow-none');
+    expect(String(labelText(cleared).props.className)).toBe('text-primary-foreground');
 
     act(() => {
       renderer.unmount();
@@ -972,16 +982,16 @@ describe('IdleAuth email continue emphasis', () => {
     });
   });
 
-  it('keeps the empty Continue on the muted neutral pair when another action disables it', async () => {
+  it('keeps the empty Continue on the disabled-primary pair when another action disables it', async () => {
     nativeAuth.busy = 'passkey';
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
 
     const button = findButton(renderer.root, 'Continue with email');
     expect(button.props.variant).toBe('default');
     expect(button.props.disabled).toBe(true);
-    expect(button.props.className).toBe('bg-muted shadow-none');
+    expect(button.props.className).toBe('bg-primary-disabled shadow-none');
     const label = button.find(n => typeof n.type === 'string' && (n.type as string) === 'Text');
-    expect(String(label.props.className)).toBe('text-muted-foreground');
+    expect(String(label.props.className)).toBe('text-primary-foreground');
 
     act(() => {
       renderer.unmount();
@@ -1573,11 +1583,11 @@ describe('IdleAuth sign-in hierarchy', () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
     const field = renderer.root.findByType('FormField');
 
-    // Empty email: the inactive Continue recedes onto the muted neutral pair
+    // Empty email: the inactive Continue recedes onto the disabled-primary pair
     // while the active disclosure and legal links stay out of the brand accent.
     const continueButton = findButton(renderer.root, 'Continue with email');
     expect(continueButton.props.variant).toBe('default');
-    expect(continueButton.props.className).toBe('bg-muted shadow-none');
+    expect(continueButton.props.className).toBe('bg-primary-disabled shadow-none');
 
     const moreButton = findButton(renderer.root, 'More sign-in options');
     expect(String(moreButton.props.className)).toContain('bg-transparent');
@@ -1635,7 +1645,7 @@ describe('IdleAuth sign-in hierarchy', () => {
     expect(tallControls?.props.className).toBe('gap-4');
     const tallFooter = legalCaption(tall.root).parent;
     expect(tallFooter?.props.className).toBe(
-      'gap-1 border-t-[0.5px] border-hair-soft pt-3 mt-auto'
+      'gap-1 border-t-[0.5px] border-neutral-300 pt-3 dark:border-neutral-700 mt-auto'
     );
     expect(tallFooter?.parent).toBe(tallColumn);
     for (const link of linkPressables(tall.root)) {
@@ -1661,7 +1671,9 @@ describe('IdleAuth sign-in hierarchy', () => {
     expect(String(compactControls?.props.className)).not.toContain('grow');
     expect(String(compactControls?.props.className)).not.toContain('justify-center');
     const compactFooter = legalCaption(compact.root).parent;
-    expect(compactFooter?.props.className).toBe('gap-1 border-t-[0.5px] border-hair-soft pt-3');
+    expect(compactFooter?.props.className).toBe(
+      'gap-1 border-t-[0.5px] border-neutral-300 pt-3 dark:border-neutral-700'
+    );
     expect(compactFooter?.parent).toBe(compactColumn);
     for (const link of linkPressables(compact.root)) {
       expect(String(labelText(link).props.className)).toContain('underline');
@@ -1692,7 +1704,9 @@ describe('IdleAuth sign-in hierarchy', () => {
       throw new Error('expected the sign-in controls group');
     }
     expect(controls.props.className).toBe('gap-4');
-    expect(footer.props.className).toBe('gap-1 border-t-[0.5px] border-hair-soft pt-3 mt-auto');
+    expect(footer.props.className).toBe(
+      'gap-1 border-t-[0.5px] border-neutral-300 pt-3 dark:border-neutral-700 mt-auto'
+    );
 
     const field = renderer.root.findByType('FormField');
     const below = belowFieldBlock(renderer.root);
@@ -1821,7 +1835,9 @@ describe('IdleAuth sign-in hierarchy', () => {
     expect(emailSection).toBe(emailForm);
 
     const footer = directViewChildren(column)[1];
-    expect(footer?.props.className).toBe('gap-1 border-t-[0.5px] border-hair-soft pt-3');
+    expect(footer?.props.className).toBe(
+      'gap-1 border-t-[0.5px] border-neutral-300 pt-3 dark:border-neutral-700'
+    );
 
     act(() => {
       renderer.unmount();
@@ -1838,7 +1854,7 @@ describe('IdleAuth sign-in hierarchy', () => {
     expect(tallChildren[0]?.props.className).toBe('grow justify-center');
     expect(tallChildren[1]).toBe(legalCaption(tall.root).parent);
     expect(tallChildren[1]?.props.className).toBe(
-      'gap-1 border-t-[0.5px] border-hair-soft pt-3 mt-auto'
+      'gap-1 border-t-[0.5px] border-neutral-300 pt-3 dark:border-neutral-700 mt-auto'
     );
     const tallCentered = tallChildren[0];
     if (!tallCentered) {
@@ -1862,7 +1878,7 @@ describe('IdleAuth sign-in hierarchy', () => {
     expect(compactChildren[0]?.props.className).toBe('gap-3');
     expect(compactChildren[1]).toBe(legalCaption(compact.root).parent);
     expect(compactChildren[1]?.props.className).toBe(
-      'gap-1 border-t-[0.5px] border-hair-soft pt-3'
+      'gap-1 border-t-[0.5px] border-neutral-300 pt-3 dark:border-neutral-700'
     );
     const compactGroup = compactChildren[0];
     if (!compactGroup) {
@@ -2077,7 +2093,9 @@ describe('IdleAuth sign-in hierarchy', () => {
     if (!footer) {
       throw new Error('expected the legal footer group');
     }
-    expect(footer.props.className).toBe('gap-1 border-t-[0.5px] border-hair-soft pt-3');
+    expect(footer.props.className).toBe(
+      'gap-1 border-t-[0.5px] border-neutral-300 pt-3 dark:border-neutral-700'
+    );
     expect(footer.findAll(n => n === more)).toHaveLength(0);
 
     for (const link of linkPressables(renderer.root)) {

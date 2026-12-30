@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useReducer, useState } from 'react';
+import { useEffect, useMemo, useReducer, useState } from 'react';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/Button';
@@ -586,12 +586,16 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
   // it never appears here with edit, toggle, test or delete controls.
   const listedKeys = keys?.filter(key => key.provider_id !== OPENAI_CHATGPT_PROVIDER_ID);
   const listedKeyIds = listedKeys?.map(key => key.id) ?? [];
-  const catalogModePrivateModelIds =
-    listedKeys
-      ?.filter(key => isByokPrivateProviderId(key.provider_id))
-      .flatMap(key =>
-        getCatalogModeModelIds(key.private_provider?.models ?? [], key.serve_catalog_models)
-      ) ?? [];
+  const catalogModePrivateModelIds = useMemo(
+    () =>
+      keys
+        ?.filter(key => key.provider_id !== OPENAI_CHATGPT_PROVIDER_ID)
+        .filter(key => isByokPrivateProviderId(key.provider_id))
+        .flatMap(key =>
+          getCatalogModeModelIds(key.private_provider?.models ?? [], key.serve_catalog_models)
+        ) ?? [],
+    [keys]
+  );
   const privateProviderCatalogModelIds = usePrivateProviderCatalogModelIds(
     organizationId ?? '',
     catalogModePrivateModelIds,

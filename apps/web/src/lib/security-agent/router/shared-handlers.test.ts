@@ -255,7 +255,7 @@ beforeEach(() => {
   // have narrowed this one to the missing-permission branch.
   mockHasSecurityReviewPermissions.mockImplementation(() => true);
   mockGetSecurityAgentConfigWithStatus.mockResolvedValue(null);
-  mockGetRemediationAttemptHistory.mockResolvedValue([]);
+  mockGetRemediationAttemptHistory.mockResolvedValue({ attempts: [], hasMore: false });
   mockEnqueueBacklogFindings.mockResolvedValue(0);
   mockSaveSecurityAgentConfigWithRevision.mockResolvedValue({ newRevision: 1 });
   mockCheckDependabotAlertsAvailability.mockResolvedValue([]);
@@ -469,7 +469,9 @@ describe('getRepositories', () => {
   it('includes Dependabot alerts availability for each repository', async () => {
     mockCheckDependabotAlertsAvailability.mockResolvedValueOnce([{ id: 1, status: 'disabled' }]);
 
-    await expect(createHandlers().getRepositories({ ctx: context, input: {} })).resolves.toEqual([
+    await expect(
+      createHandlers().getRepositories.handler({ ctx: context, input: {} })
+    ).resolves.toEqual([
       {
         id: 1,
         fullName: 'kilo/repo',
@@ -497,9 +499,40 @@ describe('getRepositories', () => {
   it('keeps repository selection available when the availability check fails', async () => {
     mockCheckDependabotAlertsAvailability.mockRejectedValueOnce(new Error('GitHub unavailable'));
 
-    await expect(createHandlers().getRepositories({ ctx: context, input: {} })).resolves.toEqual([
-      expect.objectContaining({ id: 1, dependabotAlerts: 'unknown' }),
+    await expect(
+      createHandlers().getRepositories.handler({ ctx: context, input: {} })
+    ).resolves.toEqual([expect.objectContaining({ id: 1, dependabotAlerts: 'unknown' })]);
+  });
+
+  it('skips the Dependabot availability probe when includeDependabotAlerts is false', async () => {
+    await expect(
+      createHandlers().getRepositories.handler({
+        ctx: context,
+        input: { includeDependabotAlerts: false },
+      })
+    ).resolves.toEqual([
+      {
+        id: 1,
+        fullName: 'kilo/repo',
+        name: 'repo',
+        private: true,
+        dependabotAlerts: 'unknown',
+      },
     ]);
+
+    expect(mockCheckDependabotAlertsAvailability).not.toHaveBeenCalled();
+  });
+
+  it('still probes when includeDependabotAlerts is true', async () => {
+    mockCheckDependabotAlertsAvailability.mockResolvedValueOnce([{ id: 1, status: 'enabled' }]);
+
+    await expect(
+      createHandlers().getRepositories.handler({
+        ctx: context,
+        input: { includeDependabotAlerts: true },
+      })
+    ).resolves.toEqual([expect.objectContaining({ id: 1, dependabotAlerts: 'enabled' })]);
+    expect(mockCheckDependabotAlertsAvailability).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -664,7 +697,7 @@ describe('getConfig', () => {
       autoDismissConfidenceThreshold: 'high',
       autoAnalysisMinSeverity: 'high',
       autoRemediationMinSeverity: 'high',
-      autoRemediationRequireApproval: true,
+      autoRemediationRequireApproval: false,
     });
   });
 
@@ -1502,6 +1535,42 @@ describe('getAnalysis remediation timeline', () => {
     ]);
   });
 
+  it('bounds the timeline to the most recent 100 events while keeping ascending order', async () => {
+    const occurredAt = (index: number) => {
+      const at = new Date(Date.UTC(2026, 3, 29, 1, 0, index));
+      return at.toISOString().replace('T', ' ').replace('Z', '+00');
+    };
+    await db.insert(security_audit_log).values(
+      Array.from({ length: 105 }, (_, index) => ({
+        owned_by_organization_id: orgId,
+        owned_by_user_id: null,
+        action: SecurityAuditLogAction.RemediationQueued,
+        resource_type: 'security_finding',
+        resource_id: findingId,
+        finding_id: findingId,
+        occurred_at: occurredAt(index),
+        created_at: occurredAt(index),
+      }))
+    );
+
+    const result = await createHandlers().getAnalysis.handler({
+      ctx: context,
+      input: { findingId },
+    });
+
+    expect(result.remediationTimeline).toHaveLength(100);
+    expect(result.remediationTimeline[0]).toEqual({
+      action: 'security.remediation.queued',
+      occurredAt: '2026-04-29T01:00:05.000Z',
+    });
+    expect(result.remediationTimeline[99]).toEqual({
+      action: 'security.remediation.queued',
+      occurredAt: '2026-04-29T01:01:44.000Z',
+    });
+    const timestamps = result.remediationTimeline.map(event => event.occurredAt);
+    expect(timestamps).toEqual([...timestamps].sort());
+  });
+
   it('returns an empty timeline when no remediation audit rows exist, keeping the original shape valid', async () => {
     const result = await createHandlers().getAnalysis.handler({
       ctx: context,
@@ -1513,7 +1582,57 @@ describe('getAnalysis remediation timeline', () => {
       findingState: { status: 'open' },
       status: 'completed',
       remediationAttempts: [],
+      remediationAttemptsHasMore: false,
     });
+  });
+
+  it('returns remediation history truncation metadata', async () => {
+    mockGetRemediationAttemptHistory.mockResolvedValue({
+      attempts: [{ id: 'attempt-1' }],
+      hasMore: true,
+    });
+
+    const result = await createHandlers().getAnalysis.handler({
+      ctx: context,
+      input: { findingId },
+    });
+
+    expect(result).toMatchObject({
+      remediationAttempts: [{ id: 'attempt-1' }],
+      remediationAttemptsHasMore: true,
+    });
+  });
+
+  it('selects the deterministic boundary when occurred_at and created_at tie', async () => {
+    const effectiveAt = '2026-04-29 03:00:00.000+00';
+    await db.insert(security_audit_log).values(
+      Array.from({ length: 105 }, (_, index) => ({
+        id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+        owned_by_organization_id: orgId,
+        owned_by_user_id: null,
+        action:
+          index % 2 === 0
+            ? SecurityAuditLogAction.RemediationQueued
+            : SecurityAuditLogAction.RemediationFailed,
+        resource_type: 'security_finding',
+        resource_id: findingId,
+        finding_id: findingId,
+        occurred_at: effectiveAt,
+        created_at: effectiveAt,
+      }))
+    );
+
+    const result = await createHandlers().getAnalysis.handler({
+      ctx: context,
+      input: { findingId },
+    });
+
+    expect(result.remediationTimeline).toHaveLength(100);
+    const expectedActions = Array.from({ length: 100 }, (_, offset) => {
+      const index = offset + 5;
+      return index % 2 === 0 ? 'security.remediation.queued' : 'security.remediation.failed';
+    });
+    expect(result.remediationTimeline.map(event => event.action)).toEqual(expectedActions);
   });
 });
 
@@ -1577,7 +1696,12 @@ describe('setEnabled precondition markers', () => {
 
 describe('triggerSync precondition markers', () => {
   it('marks a rejection with no repository in the sync scope', async () => {
-    const error = await createHandlers()
+    const error = await createHandlersWithIntegrationFields({
+      id: 'integration-123',
+      integration_status: 'active',
+      platform_installation_id: 'installation-123',
+      repositories: [],
+    })
       .triggerSync.handler({ ctx: context, input: {} })
       .catch((thrown: unknown) => thrown);
 
@@ -3552,7 +3676,7 @@ describe('cached repository snapshot', () => {
 
     const repositories = await createHandlersWithRepositorySnapshot(
       unreadableSnapshot
-    ).getRepositories({ ctx: context, input: {} });
+    ).getRepositories.handler({ ctx: context, input: {} });
 
     expect(repositories).toEqual([
       {
@@ -3573,7 +3697,7 @@ describe('cached repository snapshot', () => {
 
     const repositories = await createHandlersWithRepositorySnapshot([], {
       repositories_synced_at: '2026-01-01T00:00:00.000Z',
-    }).getRepositories({ ctx: context, input: {} });
+    }).getRepositories.handler({ ctx: context, input: {} });
 
     expect(repositories).toEqual([]);
     expect(mockFetchGitHubRepositories).not.toHaveBeenCalled();
@@ -3593,7 +3717,7 @@ describe('cached repository snapshot', () => {
 
       const repositories = await createHandlersWithRepositorySnapshot(testCase.snapshot, {
         repositories_synced_at: testCase.syncedAt,
-      }).getRepositories({ ctx: context, input: {} });
+      }).getRepositories.handler({ ctx: context, input: {} });
 
       expect(repositories.map(repository => repository.fullName)).toEqual(['kilo/late']);
       expect(mockUpdateRepositoriesForIntegration).toHaveBeenCalledWith('integration-123', fetched);
@@ -3642,7 +3766,9 @@ describe('cached repository snapshot with an unreadable id', () => {
     mockFetchGitHubRepositories.mockResolvedValue(fetched);
     mockUpdateRepositoriesForIntegration.mockResolvedValue();
 
-    const repositories = await createHandlersWithRepositorySnapshot(mixedSnapshot).getRepositories({
+    const repositories = await createHandlersWithRepositorySnapshot(
+      mixedSnapshot
+    ).getRepositories.handler({
       ctx: context,
       input: {},
     });
@@ -3661,7 +3787,9 @@ describe('cached repository snapshot with an unreadable id', () => {
     const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
     mockFetchGitHubRepositories.mockRejectedValue(new Error('GitHub unavailable'));
 
-    const repositories = await createHandlersWithRepositorySnapshot(mixedSnapshot).getRepositories({
+    const repositories = await createHandlersWithRepositorySnapshot(
+      mixedSnapshot
+    ).getRepositories.handler({
       ctx: context,
       input: {},
     });

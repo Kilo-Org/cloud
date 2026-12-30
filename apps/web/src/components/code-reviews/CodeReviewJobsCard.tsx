@@ -48,7 +48,6 @@ import { CodeReviewStreamView } from './CodeReviewStreamView';
 import { useOrganizationModels } from '@/components/cloud-agent/hooks/useOrganizationModels';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
-import { useFeatureFlagEnabled } from 'posthog-js/react';
 import { Switch } from '@/components/ui/switch';
 import {
   COUNCIL_AGGREGATION_STRATEGIES,
@@ -66,8 +65,11 @@ import {
   defaultCouncilSelections,
   type CouncilSpecialistSelection,
 } from '@/lib/code-reviews/core/council-selection';
-import { CODE_REVIEW_COUNCIL_FLAG } from '@kilocode/app-shared/feature-flags';
-import { thinkingEffortLabel } from '@/lib/code-reviews/core/model-variants';
+import {
+  getModelVariants,
+  resolveThinkingEffort,
+  thinkingEffortLabel,
+} from '@/lib/code-reviews/core/model-variants';
 import {
   getCodeReviewActionRequiredCopy,
   getCodeReviewActionRequiredRecoveryHref,
@@ -101,8 +103,8 @@ type CodeReviewJobsCardProps = {
   localCodeReviewDevelopmentEnabled?: boolean;
   defaultModelSlug?: string | null;
   defaultThinkingEffort?: string | null;
-  /** Whether this owner is entitled to council (enterprise + active). */
-  councilEntitled?: boolean;
+  /** Whether the council UI availability gate is enabled for this owner. */
+  councilUiEnabled?: boolean;
 };
 
 const PAGE_SIZE = 10;
@@ -135,19 +137,14 @@ function selectInitialManualJobThinkingEffort(
   configuredThinkingEffort: string | null | undefined,
   modelSlug: string,
   modelOptions: ModelOption[],
-  isLoadingModels: boolean
+  isCatalogLoaded: boolean
 ): string | null {
-  if (!configuredThinkingEffort) {
-    return null;
-  }
-  if (isLoadingModels) {
-    return configuredThinkingEffort;
-  }
-  return modelOptions
-    .find(model => model.id === modelSlug)
-    ?.variants?.includes(configuredThinkingEffort)
-    ? configuredThinkingEffort
-    : null;
+  return resolveThinkingEffort({
+    thinkingEffort: configuredThinkingEffort,
+    modelSlug,
+    modelOptions,
+    catalogLoaded: isCatalogLoaded,
+  });
 }
 
 export function CodeReviewJobsCard({
@@ -156,7 +153,7 @@ export function CodeReviewJobsCard({
   localCodeReviewDevelopmentEnabled = false,
   defaultModelSlug,
   defaultThinkingEffort,
-  councilEntitled = false,
+  councilUiEnabled = false,
 }: CodeReviewJobsCardProps) {
   const [expandedReviewId, setExpandedReviewId] = useState<string | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
@@ -179,11 +176,7 @@ export function CodeReviewJobsCard({
   const [manualJobSubmitError, setManualJobSubmitError] = useState<string | null>(null);
 
   const capabilities = CODE_REVIEW_PLATFORM_CAPABILITIES[platform];
-  // Council UI shows in local dev, or for entitled enterprise orgs with the rollout flag.
-  const councilFlagEnabled = useFeatureFlagEnabled(CODE_REVIEW_COUNCIL_FLAG);
-  const councilUiEnabled =
-    capabilities.council &&
-    (localCodeReviewDevelopmentEnabled || (councilEntitled && !!councilFlagEnabled));
+  const councilControlsEnabled = capabilities.council && councilUiEnabled;
   const manualJobCouncilEnabledCount = countEnabledSelections(manualJobCouncilSelections);
   const manualJobCouncilBelowMin =
     manualJobCouncilEnabled && manualJobCouncilEnabledCount < COUNCIL_MIN_SPECIALISTS;
@@ -191,22 +184,22 @@ export function CodeReviewJobsCard({
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const router = useRouter();
-  const { modelOptions, isLoadingModels, defaultModel } = useOrganizationModels(
+  const manualJobSupported = capabilities.manualReview;
+  const { modelOptions, isLoadingModels, isCatalogLoaded, defaultModel } = useOrganizationModels(
     organizationId,
-    'shared_services'
+    'shared_services',
+    manualJobSupported && manualJobDialogOpen
   );
 
   const offset = (currentPage - 1) * PAGE_SIZE;
   const prLabel = platform === 'gitlab' ? 'merge requests' : 'pull requests';
   const changeLabel = platform === 'gitlab' ? 'merge request' : 'pull request';
   const platformLabel = capabilities.label;
-  const manualJobSupported = capabilities.manualReview;
   const urlPlaceholder =
     platform === 'gitlab'
       ? 'https://gitlab.com/group/project/-/merge_requests/123'
       : 'https://github.com/owner/repo/pull/123';
-  const manualJobAvailableThinkingEfforts =
-    modelOptions.find(model => model.id === manualJobModelSlug)?.variants ?? [];
+  const manualJobAvailableThinkingEfforts = getModelVariants(modelOptions, manualJobModelSlug);
   const manualJobUrlError = isManualReviewPlatform(platform)
     ? getManualJobUrlError(manualJobUrl, platform, localCodeReviewDevelopmentEnabled)
     : null;
@@ -280,16 +273,19 @@ export function CodeReviewJobsCard({
     manualJobCouncilBelowMin;
 
   useEffect(() => {
-    if (isLoadingModels) return;
+    if (!manualJobDialogOpen || !isCatalogLoaded) return;
     if (
       manualJobThinkingEffort &&
-      !modelOptions
-        .find(model => model.id === manualJobModelSlug)
-        ?.variants?.includes(manualJobThinkingEffort)
+      !manualJobAvailableThinkingEfforts.includes(manualJobThinkingEffort)
     ) {
       setManualJobThinkingEffort(null);
     }
-  }, [isLoadingModels, manualJobModelSlug, manualJobThinkingEffort, modelOptions]);
+  }, [
+    isCatalogLoaded,
+    manualJobAvailableThinkingEfforts,
+    manualJobDialogOpen,
+    manualJobThinkingEffort,
+  ]);
 
   useEffect(() => {
     if (!manualJobDialogOpen || modelOptions.length === 0 || manualJobModelAllowed) {
@@ -307,14 +303,14 @@ export function CodeReviewJobsCard({
         defaultThinkingEffort,
         nextModelSlug,
         modelOptions,
-        isLoadingModels
+        isCatalogLoaded
       )
     );
   }, [
     defaultModel,
     defaultModelSlug,
     defaultThinkingEffort,
-    isLoadingModels,
+    isCatalogLoaded,
     manualJobDialogOpen,
     manualJobModelAllowed,
     modelOptions,
@@ -334,7 +330,7 @@ export function CodeReviewJobsCard({
         defaultThinkingEffort,
         nextModelSlug,
         modelOptions,
-        isLoadingModels
+        isCatalogLoaded
       )
     );
     setManualJobInstructions('');
@@ -410,7 +406,7 @@ export function CodeReviewJobsCard({
     }
 
     const council =
-      councilUiEnabled && manualJobCouncilEnabled
+      councilControlsEnabled && manualJobCouncilEnabled
         ? {
             enabled: true,
             aggregation_strategy: manualJobCouncilAggregation,
@@ -580,7 +576,7 @@ export function CodeReviewJobsCard({
               </p>
             </div>
 
-            {councilUiEnabled && (
+            {councilControlsEnabled && (
               <div className="space-y-3 rounded-md border p-3">
                 <div className="flex items-start justify-between gap-3">
                   <div className="grid gap-1 leading-none">
@@ -607,6 +603,7 @@ export function CodeReviewJobsCard({
                       onChange={setManualJobCouncilSelections}
                       modelOptions={modelOptions}
                       isLoadingModels={isLoadingModels}
+                      isCatalogLoaded={isCatalogLoaded}
                       disabled={isManualJobSubmitting}
                       defaultModelSlug={manualJobModelSlug}
                       modal
@@ -809,9 +806,15 @@ export function CodeReviewJobsCard({
                     platform
                   )
                 : null;
+              const terminalReasonCopy = getCodeReviewTerminalReasonCopy(review.terminal_reason, {
+                platform: review.platform,
+                organizationId,
+              });
               const failureRecovery = actionRequiredReason
                 ? null
-                : getCodeReviewFailureRecovery(review.error_message, organizationId);
+                : (getCodeReviewFailureRecovery(review.error_message, organizationId) ??
+                  terminalReasonCopy?.recovery ??
+                  null);
               const repositoryUrl = toSafeHttpUrl(
                 getCodeReviewRepositoryUrl(platform, review.pr_url)
               );
@@ -913,11 +916,10 @@ export function CodeReviewJobsCard({
                           plainly and nothing is broken on our side. Cancelled
                           and interrupted rows get the same treatment. */}
                       {(() => {
-                        const reasonCopy = getCodeReviewTerminalReasonCopy(review.terminal_reason);
-                        if (reasonCopy) {
+                        if (terminalReasonCopy) {
                           return (
                             <div className="text-muted-foreground mt-1 text-xs">
-                              {reasonCopy.label}: {reasonCopy.message}
+                              {terminalReasonCopy.label}: {terminalReasonCopy.message}
                             </div>
                           );
                         }
@@ -1041,7 +1043,14 @@ export function CodeReviewJobsCard({
 
                   {/* Streaming View (Expanded) */}
                   {isExpanded && canShowStream && (
-                    <CodeReviewStreamView reviewId={review.id} onComplete={handleStreamComplete} />
+                    <CodeReviewStreamView
+                      reviewId={review.id}
+                      reviewStatusHint={review.status}
+                      agentVersionHint={review.agent_version}
+                      organizationIdHint={review.owned_by_organization_id ?? undefined}
+                      isOrganizationReviewHint={Boolean(review.owned_by_organization_id)}
+                      onComplete={handleStreamComplete}
+                    />
                   )}
                 </div>
               );

@@ -24,8 +24,8 @@ import { useTRPC } from '@/lib/trpc';
  * same NOT_FOUND a deleted merge request produces, and Bitbucket does the same
  * for its workspace failures, so the state cannot tell the two apart. A retry
  * re-runs the read; the connection check re-reads the integration status and,
- * when connected, invalidates `providerReview` so every surface below it
- * refetches.
+ * when connected, reconciles page one of that provider's `providerReview`
+ * queries so every surface below it refetches.
  *
  * The check always ends in a visible outcome. When the connection cannot serve
  * this item — none at all, or one on another GitLab instance — the gate above

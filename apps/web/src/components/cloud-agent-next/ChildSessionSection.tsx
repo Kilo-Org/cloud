@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { atom, useAtomValue, type Atom } from 'jotai';
+import { atom, useAtomValue, useStore, type Atom } from 'jotai';
 import { ChevronRight, ChevronDown, Bot, CornerDownRight } from 'lucide-react';
 import { StatusSpinner } from '@/components/shared/StatusSpinner';
 import { Button } from '@/components/ui/button';
@@ -19,7 +19,6 @@ import {
   type ToolPartCountSnapshot,
 } from './child-session-status';
 import type { SessionStatus } from '@kilocode/cloud-agent-sdk/schemas';
-import { sessionIdSchema } from '@kilocode/session-ingest-contracts';
 
 const MAX_NESTING_DEPTH = 5;
 const EMPTY_CHILD_MESSAGES: StoredMessage[] = [];
@@ -65,6 +64,17 @@ type ChildSessionSectionProps = {
   onOpenChildSession?: OpenChildSession;
 };
 
+function useSessionAtomValue<T>(
+  sourceAtom: Atom<(sessionId: string) => T>,
+  sessionId: KiloSessionId
+): T {
+  const sessionAtom = useMemo(
+    () => atom(get => get(sourceAtom)(sessionId)),
+    [sourceAtom, sessionId]
+  );
+  return useAtomValue(sessionAtom);
+}
+
 export function ChildSessionSection(props: ChildSessionSectionProps) {
   const manager = useOptionalManager();
   const childMessagesAtom = manager?.atoms.childMessages;
@@ -81,7 +91,28 @@ export function ChildSessionSection(props: ChildSessionSectionProps) {
       />
     );
   }
-  return <ChildSessionSectionBody {...props} />;
+  return <FallbackChildSessionSection {...props} />;
+}
+
+function FallbackChildSessionSection({
+  childMessages,
+  sessionId,
+  getChildMessages,
+  ...props
+}: ChildSessionSectionProps) {
+  const resolvedChildMessages = useMemo(() => {
+    if (childMessages !== undefined) return childMessages;
+    if (!sessionId || !getChildMessages) return EMPTY_CHILD_MESSAGES;
+    return getChildMessages(sessionId);
+  }, [childMessages, sessionId, getChildMessages]);
+  return (
+    <ChildSessionSectionBody
+      {...props}
+      sessionId={sessionId}
+      childMessages={resolvedChildMessages}
+      getChildMessages={getChildMessages}
+    />
+  );
 }
 
 function LiveChildSessionSection({
@@ -100,14 +131,24 @@ function LiveChildSessionSection({
   hydrateChildSession?: (sessionId: KiloSessionId) => Promise<void>;
   sessionId: KiloSessionId;
 }) {
-  const getChildMessages = useAtomValue(childMessagesAtom);
-  const getChildStatus = useAtomValue(childSessionStatusAtom ?? emptyChildSessionStatusAtom);
-  const getChildError = useAtomValue(childSessionErrorAtom ?? emptyChildSessionErrorAtom);
-  const getChildHydrationState = useAtomValue(
-    childSessionHydrationStateAtom ?? emptyChildSessionHydrationStateAtom
+  const store = useStore();
+  const getChildMessages = useMemo(
+    () => (targetSessionId: string) => store.get(childMessagesAtom)(targetSessionId),
+    [store, childMessagesAtom]
   );
-  const childMessages = useMemo(() => getChildMessages(sessionId), [getChildMessages, sessionId]);
-  const sessionStatus = getChildStatus(sessionId);
+  const childMessages = useSessionAtomValue(childMessagesAtom, sessionId);
+  const sessionStatus = useSessionAtomValue(
+    childSessionStatusAtom ?? emptyChildSessionStatusAtom,
+    sessionId
+  );
+  const childError = useSessionAtomValue(
+    childSessionErrorAtom ?? emptyChildSessionErrorAtom,
+    sessionId
+  );
+  const hydrationState = useSessionAtomValue(
+    childSessionHydrationStateAtom ?? emptyChildSessionHydrationStateAtom,
+    sessionId
+  );
   const taskToolPart = props.taskToolPart;
   useEffect(() => {
     if (sessionStatus || childMessages.length > 0 || !isBackgroundChildTask(taskToolPart)) return;
@@ -119,8 +160,8 @@ function LiveChildSessionSection({
       sessionId={sessionId}
       childMessages={childMessages}
       sessionStatus={sessionStatus}
-      childError={getChildError(sessionId)}
-      hydrationState={getChildHydrationState(sessionId)}
+      childError={childError}
+      hydrationState={hydrationState}
       getChildMessages={getChildMessages}
     />
   );
@@ -330,21 +371,6 @@ function getTaskModel(toolPart?: ToolPart): string | undefined {
   if (typeof providerID !== 'string' || providerID.length === 0) return undefined;
   if (typeof modelID !== 'string' || modelID.length === 0) return undefined;
   return formatModelRefName({ providerID, modelID });
-}
-
-/**
- * Extract the child session ID from a task tool part.
- * The session ID is stored in state.metadata.sessionId.
- */
-export function getTaskToolSessionId(toolPart: ToolPart): KiloSessionId | undefined {
-  if (toolPart.tool !== 'task') return undefined;
-  const state = toolPart.state;
-  if (state.status === 'running' || state.status === 'completed') {
-    const metadata = state.metadata;
-    const sessionId = getStringProperty(metadata, 'sessionId');
-    return sessionIdSchema.safeParse(sessionId).success ? (sessionId as KiloSessionId) : undefined;
-  }
-  return undefined;
 }
 
 function getLatestToolActivity(childMessages: StoredMessage[]): string | undefined {

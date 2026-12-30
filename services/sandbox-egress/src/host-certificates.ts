@@ -11,6 +11,8 @@ const LEAF_LIFETIME_MS = 2 * 24 * 60 * 60_000;
 const LEAF_RENEW_MS = 24 * 60 * 60_000;
 /** A sandbox clock slightly behind the proxy must still accept a fresh leaf. */
 const LEAF_BACKDATE_MS = 60 * 60_000;
+/** Covers one grant's 256 allowlist hosts, 200 network secret hosts, and standard SCM hosts. */
+export const DEFAULT_MAX_CACHED_HOSTS = 1024;
 
 function asn1Time(at: number) {
   return new Date(at).toISOString().replace(/[-:T]|\.\d{3}/g, '');
@@ -93,7 +95,7 @@ export async function createHostCertificates(
     now?: () => number;
   } = {}
 ) {
-  const maxCachedHosts = limits.cachedHosts ?? 128;
+  const maxCachedHosts = limits.cachedHosts ?? DEFAULT_MAX_CACHED_HOSTS;
   const maxPendingHosts = limits.pendingHosts ?? 8;
   const maxConcurrentSignings = Math.max(1, Math.floor(limits.signingConcurrency ?? 2));
   const now = limits.now ?? Date.now;

@@ -10,15 +10,17 @@ Use **Gateway → Monitoring → Usage backfill** (`/admin/gateway?tab=usage-bac
 to enable, pause or resume the cron. The first enable creates the checkpoint on
 the primary.
 
-The default pace is 500 rows every 5 seconds, ten batches per run. Check replica
-lag, WAL and vacuum progress before changing the batch size or minimum start
-interval. A change ends the current run after any in-flight batch and applies on
+The default pace is 500 rows every 5 seconds, up to 12 batches per run. Check
+replica lag, WAL and vacuum progress before changing the batch size or minimum
+start interval. A change ends the current run after any in-flight batch and applies on
 the next run. Allowed ranges are in `apps/web/src/lib/usage-backfill-pacing.ts`.
 
 ## Safety stops
 
-A safety stop ends the current run without changing `paused`. The cron rechecks
-every minute and resumes at the saved pace when it is safe.
+A safety stop halts copying without changing `paused`. On a `replication` stop,
+the cron waits 5 seconds and reruns the safety checks within the same run while
+the budget allows. Copying resumes at the saved pace only once all checks pass.
+Disabled replicas, vacuum and ingest stops end the run immediately.
 
 | Area | Stops on | Limits defined in |
 |---|---|---|
@@ -32,8 +34,14 @@ an ingest stop, the job needs healthy observations in two adjacent UTC minutes.
 ## Monitor progress
 
 In the Axiom `vercel` dataset, filter parsed `message.type` on
-`microdollar_usage_backfill` and group by `runId`. The summary ETA uses planner
-estimates and the current scheduled rate, not a full ledger count.
+`microdollar_usage_backfill` and group by `runId`. A `replication_retry` event
+marks each wait for replication to recover. Each minute's invocation can
+wait up to 40 seconds for the previous run to release its lock (`lockWaitMs`).
+A `locked` summary means it skipped that tick. The 58-second budget for starting
+batches includes handoff, health checks and retry waits. Compare `totalScanned`
+on two `batch` events over elapsed wall time to account for skipped ticks and
+safety stops. The summary ETA uses a planner estimate and the current run's
+rate over at least one minute, excluding the handoff wait.
 
 ## Replay a gap
 

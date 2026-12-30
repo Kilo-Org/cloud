@@ -1,11 +1,12 @@
 import { GET, POST } from './route';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
+import { getProfileBalance } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { NextResponse } from 'next/server';
 import type { User } from '@kilocode/db/schema';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { queryPersonalRuntimeControlTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
+import { invalidateAllOrganizationSsoPolicyCache } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 
 const mockVerify = jest.fn();
 const mockResolveOrganizationSsoPolicy = jest.fn();
@@ -24,7 +25,7 @@ jest.mock('@kilocode/worker-utils/cloud-agent-session-access', () => ({
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
-  getBalanceAndOrgSettings: jest.fn(),
+  getProfileBalance: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
   resolveEffectiveOrganizationSsoPolicy: (...args: unknown[]) =>
@@ -32,9 +33,10 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
 }));
 
 const auth = jest.mocked(getUserFromAuth);
-const balance = jest.mocked(getBalanceAndOrgSettings);
+const balance = jest.mocked(getProfileBalance);
 
 beforeEach(() => {
+  invalidateAllOrganizationSsoPolicyCache();
   mockUtsEnvironmentTransport.mockReturnValue({
     status: 'configured',
     transport: { environment: 'production' },
@@ -51,9 +53,7 @@ it('requires Cloud Agent audience authentication and uses the authorized organiz
     status: 'not_required',
     organizationId: 'org_123',
   });
-  balance.mockResolvedValue({ balance: 12 } as Awaited<
-    ReturnType<typeof getBalanceAndOrgSettings>
-  >);
+  balance.mockResolvedValue(12);
 
   const response = await GET();
 
@@ -63,12 +63,33 @@ it('requires Cloud Agent audience authentication and uses the authorized organiz
   expect(await response.json()).toEqual({ balance: 12, isDepleted: false });
 });
 
+it('reuses the cached SSO policy across repeated org-scoped requests while authorizing and reading balances each time', async () => {
+  const user = { id: 'user_123' };
+  auth.mockResolvedValue({ user, organizationId: 'org_123' } as Awaited<
+    ReturnType<typeof getUserFromAuth>
+  >);
+  mockResolveOrganizationSsoPolicy.mockResolvedValue({
+    status: 'not_required',
+    organizationId: 'org_123',
+  });
+  balance.mockResolvedValue(12);
+
+  const first = await GET();
+  const second = await GET();
+
+  expect(first.status).toBe(200);
+  expect(second.status).toBe(200);
+  expect(await second.json()).toEqual({ balance: 12, isDepleted: false });
+  expect(auth).toHaveBeenCalledTimes(2);
+  expect(balance).toHaveBeenCalledTimes(2);
+  expect(mockResolveOrganizationSsoPolicy).toHaveBeenCalledTimes(1);
+  expect(mockResolveOrganizationSsoPolicy).toHaveBeenCalledWith('org_123');
+});
+
 it('skips organization SSO checks for personal balances', async () => {
   const user = { id: 'user_123' };
   auth.mockResolvedValue({ user } as Awaited<ReturnType<typeof getUserFromAuth>>);
-  balance.mockResolvedValue({ balance: 12 } as Awaited<
-    ReturnType<typeof getBalanceAndOrgSettings>
-  >);
+  balance.mockResolvedValue(12);
 
   const response = await GET();
 
@@ -84,9 +105,7 @@ it('admits an organization-bound non-UTS token', async () => {
     organizationId: 'org_123',
     signedOrganizationId: 'org_123',
   } as Awaited<ReturnType<typeof getUserFromAuth>>);
-  balance.mockResolvedValue({ balance: 12 } as Awaited<
-    ReturnType<typeof getBalanceAndOrgSettings>
-  >);
+  balance.mockResolvedValue(12);
 
   const response = await GET();
 
@@ -202,7 +221,7 @@ describe('scoped continuation balance', () => {
         kiloSessionId: 'test-session',
         worktreeId: 'test-worktree',
       });
-      balance.mockResolvedValue({ balance: 12 });
+      balance.mockResolvedValue(12);
       expect((await POST(request())).status).toBe(204);
       expect(mockVerify).toHaveBeenCalledWith(
         'Bearer fixture',
@@ -247,7 +266,7 @@ describe('scoped continuation balance', () => {
 
     resolveUser(user as User);
     resolveSession({ kiloSessionId: 'test-session', worktreeId: 'test-worktree' });
-    balance.mockResolvedValue({ balance: 1 });
+    balance.mockResolvedValue(1);
 
     expect((await responsePromise).status).toBe(204);
   });
@@ -353,7 +372,7 @@ describe('scoped continuation balance', () => {
       kiloSessionId: 'test-session',
       worktreeId: 'test-worktree',
     });
-    balance.mockResolvedValue({ balance: 0 });
+    balance.mockResolvedValue(0);
 
     const response = await POST(request());
 

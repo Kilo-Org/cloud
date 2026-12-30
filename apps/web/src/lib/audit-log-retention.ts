@@ -7,6 +7,7 @@ import {
   buildScheduledJobSuccessEvent,
   createScheduledJobRun,
   emitScheduledJobEvent,
+  type ScheduledJobMetadata,
 } from '@kilocode/worker-utils/scheduled-job-observability';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { cronAuthorizationRefusal } from '@/lib/cron-auth';
@@ -27,6 +28,12 @@ export type AuditLogRetentionTable = {
   table: PgTable;
   id: AnyPgColumn;
   createdAt: AnyPgColumn;
+};
+
+/** A retention source that reports its deleted rows in the response body. */
+export type AuditLogRetentionSource = AuditLogRetentionTable & {
+  deletedCountField: string;
+  responseCountField?: string;
 };
 
 /**
@@ -65,12 +72,26 @@ async function deleteExpiredBatch(
  * rows left; `timed_out` says which. `deletedCountField` names the
  * table-specific count in the scheduled-job success event.
  */
-export function auditLogRetentionCron(params: {
+type AuditLogRetentionCronParams = {
   jobName: string;
-  deletedCountField: string;
   retentionDays?: number;
-  source: AuditLogRetentionTable;
-}): (request: Request) => Promise<Response> {
+  maxBatches?: number;
+} & (
+  | {
+      deletedCountField: string;
+      source: AuditLogRetentionTable;
+      sources?: never;
+    }
+  | {
+      sources: AuditLogRetentionSource[];
+      deletedCountField?: never;
+      source?: never;
+    }
+);
+
+export function auditLogRetentionCron(
+  params: AuditLogRetentionCronParams
+): (request: Request) => Promise<Response> {
   return async function GET(request: Request) {
     const refusal = await cronAuthorizationRefusal(request);
     if (refusal) return refusal;
@@ -86,8 +107,70 @@ export function auditLogRetentionCron(params: {
       const cutoffDate = new Date(startedAt - retentionDays * 24 * 60 * 60 * 1_000).toISOString();
       const deadline = startedAt + RETENTION_TIME_BUDGET_MS;
 
+      if (params.sources) {
+        const sourceResults: Array<{
+          source: AuditLogRetentionSource;
+          deletedCount: number;
+          hasMore: boolean;
+        }> = [];
+        let batchesRun = 0;
+        let timedOut = false;
+        let stopped = false;
+
+        for (const source of params.sources) {
+          if (stopped || Date.now() >= deadline) {
+            stopped = true;
+            sourceResults.push({ source, deletedCount: 0, hasMore: true });
+            continue;
+          }
+
+          const outcome = await runRetentionBatches({
+            deadline,
+            maxBatches: params.maxBatches,
+            runBatch: remainingMs => deleteExpiredBatch(source, cutoffDate, remainingMs),
+          });
+          batchesRun += outcome.batchesRun;
+          timedOut ||= outcome.timedOut;
+          sourceResults.push({
+            source,
+            deletedCount: outcome.deletedCount,
+            hasMore: outcome.hasMore,
+          });
+          if (outcome.timedOut) stopped = true;
+        }
+
+        const deletedCount = sourceResults.reduce((sum, result) => sum + result.deletedCount, 0);
+        const hasMore = sourceResults.some(result => result.hasMore);
+        const eventFields: ScheduledJobMetadata = {
+          deleted_count: deletedCount,
+          batch_size: BATCH_SIZE,
+          batches_run: batchesRun,
+          has_more: hasMore,
+          timed_out: timedOut,
+        };
+        const responseBody: Record<string, unknown> = {
+          deletedCount,
+          batchSize: BATCH_SIZE,
+          batchesRun,
+          hasMore,
+          timedOut,
+          cutoffDate,
+          timestamp: new Date().toISOString(),
+        };
+        for (const result of sourceResults) {
+          eventFields[result.source.deletedCountField] = result.deletedCount;
+          if (result.source.responseCountField) {
+            responseBody[result.source.responseCountField] = result.deletedCount;
+          }
+        }
+
+        emitScheduledJobEvent(buildScheduledJobSuccessEvent(run, eventFields));
+        return NextResponse.json(responseBody);
+      }
+
       const { deletedCount, batchesRun, hasMore, timedOut } = await runRetentionBatches({
         deadline,
+        maxBatches: params.maxBatches,
         runBatch: remainingMs => deleteExpiredBatch(params.source, cutoffDate, remainingMs),
       });
 

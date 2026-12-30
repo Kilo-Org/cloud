@@ -465,7 +465,11 @@
         "disableConfirm": "Käytä tarjoajan mallitunnuksia",
         "enabled": "Avain tarjoaa nyt Kilo-katalogin mallitunnuksia",
         "disabled": "Avain tarjoaa nyt tarjoajan mallitunnuksia"
-      }
+      },
+      "priority": "Prioriteetti {{position}}",
+      "moveUp": "Siirrä {{provider}} ylöspäin",
+      "moveDown": "Siirrä {{provider}} alaspäin",
+      "reordered": "{{provider}} siirretty prioriteetille {{position}}/{{total}}."
     },
     "dataExport": {
       "title": "Tietosi",
@@ -1382,6 +1386,7 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucketin vetopyyntö muuttui, joten tämä katselmointi korvattiin.",
       "cancelReasonCancelled": "Tämä katselmointi peruttiin.",
       "cancelReasonInterrupted": "Tämä katselmointi keskeytyi.",
+      "gitlabCredentialRejected": "GitLab hylkäsi yhdistetyn tunnistetiedon tätä katselmointia valmisteltaessa.",
       "selectAttempt": "Valitse yritys",
       "attemptNumber": "Yritys {{number}}"
     },
@@ -1649,6 +1654,83 @@
       "title": "Ratkaise korjatut katselmointisäikeet",
       "githubSubtitle": "Kun myöhempi katselmointi vahvistaa, että aiempi Kilon havainto on korjattu, ratkaise kyseinen katselmointisäie. Tämä koskee myös manuaalista katselmointia, joka julkaistaan PR:ään. Säikeet, joihin on vastattu, muiden tekijöiden säikeet ja havainnot ilman varmaa näyttöä jäävät avoimiksi.",
       "gitlabSubtitle": "Kun myöhempi katselmointi vahvistaa, että aiempi Kilon havainto on korjattu, ratkaise kyseinen katselmointisäie. Vain automaattiset katselmoinnit ratkaisevat säikeitä; manuaalinen katselmointi jättää ne avoimiksi. Säikeet, joihin on vastattu, muiden tekijöiden säikeet ja havainnot ilman varmaa näyttöä jäävät avoimiksi."
+    },
+    "excludedBranches": {
+      "title": "Ohitetut perushaarat",
+      "hint": "Koodikatselmoija ei katselmoi automaattisesti pull-pyyntöjä näistä perushaaroista missään koodivarastossa. Nimien on oltava täsmälleen samat, ja kirjainkoko on merkitsevä.",
+      "fieldLabel": "Haaran nimi",
+      "placeholder": "haaran-nimi",
+      "listLabel": "Ohitetut haarat",
+      "add": "Lisää",
+      "remove": "Poista {{branch}}",
+      "emptyTitle": "Ei ohitettuja haaroja",
+      "invalid": "Käytä 1–255 merkin pituista haaran nimeä, jossa ei ole välilyöntejä tai ohjausmerkkejä.",
+      "limit": "Voit ohittaa enintään {{max}} haaraa kaikissa koodivarastoissa.",
+      "count_one": "{{displayCount}} haara",
+      "count_other": "{{displayCount}} haaraa"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket-yhteys",
+      "attentionTitle": "Bitbucket-käyttöoikeus vaatii huomiota",
+      "attentionOverviewDescription": "Tämä Bitbucket-yhteys vaatii huomiota, ennen kuin koodivarastot ovat saatavilla.",
+      "reconnectDescription": "Bitbucket OAuth -yhteys ei voi käyttää nykyistä tunnistettaan. Katkaise Bitbucket-yhteys Kilosta ja yhdistä se sitten uudelleen OAuthilla.",
+      "readOnlyTitle": "Vain luku -organisaatiointegraatio",
+      "readOnlyWorkspaceSelection": "Voit tarkastella Bitbucket-yhteyttä. Organisaation omistajan tai laskutuksen hallinnoijan on valittava työtila, ennen kuin koodivarastojen käyttöoikeus on saatavilla.",
+      "readOnlyReconnect": "Voit tarkastella Bitbucket-yhteyttä. Organisaation omistajan tai laskutuksen hallinnoijan on katkaistava Bitbucket-yhteys ja yhdistettävä se uudelleen OAuthilla.",
+      "waitingOtherUserTitle": "Työtilan valinta odottaa toista käyttäjää",
+      "waitingOtherUserDescription": "Vain Bitbucket-yhteyden luonut käyttäjä voi valita työtilan. Pyydä häntä valitsemaan se, ennen kuin koodivarastojen käyttöoikeus on saatavilla.",
+      "noWorkspacesTitle": "Bitbucket-työtiloja ei ole saatavilla",
+      "noWorkspacesDescription": "Katkaise Bitbucket-yhteys ja yhdistä OAuth sitten uudelleen tilillä, jolla on pääsy työtilaan.",
+      "chooseWorkspaceTitle": "Valitse työtila",
+      "chooseWorkspaceDescription": "Valitse Bitbucket-työtila, jota tämän Kilo-organisaation tulisi käyttää.",
+      "workspaceGroupLabel": "Bitbucket-työtila",
+      "selectWorkspace": "Valitse työtila",
+      "selectFailed": "Bitbucket-työtilaa ei voitu valita. Yritä uudelleen.",
+      "manageConnection": "Hallinnoi yhteyttä",
+      "disconnectTitle": "Katkaistaanko Bitbucket-yhteys?",
+      "disconnectMessage": "Kilo lopettaa Bitbucket-pull-pyyntöjen katselmoinnin tälle organisaatiolle. Voit yhdistää uudelleen milloin tahansa.",
+      "disconnectFailed": "Bitbucket-yhteyttä ei voitu katkaista. Yritä uudelleen."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Hallinnoitua webhookia ei voitu poistaa automaattisesti; poista se GitLabissa tai synkronoi webhookit uudelleen.",
+      "followUp": "Korjaa käyttöoikeudet tai projektiasetukset GitLabissa, valitse ne sitten uudelleen ja tallenna.",
+      "toast_other": "Koodikatselmoija otettu käyttöön; {{count}} koodivarastoa poistettiin käytöstä. Tarkista tiedot alta.",
+      "title_other": "{{count}} koodivarastoa poistettiin käytöstä, kun koodikatselmoija otettiin käyttöön",
+      "description_one": "Koodikatselmoija on käytössä muissa valituissa koodivarastoissasi. Alla olevaa koodivarastoa ei voitu määrittää, ja se poistettiin valinnastasi:",
+      "description_other": "Koodikatselmoija on käytössä muissa valituissa koodivarastoissasi. Alla olevia koodivarastoja ei voitu määrittää, ja ne poistettiin valinnastasi:",
+      "toast_one": "Koodikatselmoija otettiin käyttöön; {{count}} koodivarasto poistettiin käytöstä. Tarkista tiedot alta.",
+      "title_one": "{{count}} koodivarasto poistettiin käytöstä Koodikatselmoijan käyttöönoton yhteydessä"
+    },
+    "compute": {
+      "description": "Valitse kone, jolla jokainen koodikatselmointi suoritetaan. $t(organization.auditLog.detail.dataCollection.followSetting) käyttää erillistä katselmointilaskentaa.",
+      "kiloDefaultDescription": "Koodikatselmointiin tarkoitettu laskentaympäristö",
+      "rowTitle": "Allokaatio",
+      "rowLabel": "Laskentaympäristö: {{value}}",
+      "savedUnavailable": "Tallennettu laskenta-allokaatio ei ole käytettävissä. Valitse Kilon oletusarvo tai toinen vaihtoehto.",
+      "loadFailed": "Laskentaympäristövaihtoehtoja ei voitu ladata.",
+      "reason": {
+        "kiloHosted": "Kilon ylläpitämiä konttikokoja ei ole saatavilla koodikatselmointeihin. Valitse Kilon oletus tai BYOC-varaus.",
+        "unsupportedProvider": "Tämä laskentaympäristön tarjoaja ei ole saatavilla koodikatselmointeihin. Valitse Kilon oletus tai tuettu BYOC-varaus.",
+        "disabled": "Laskentaympäristön valinta ei ole käytössä tässä organisaatiossa.",
+        "notOffered": "Tätä laskentaympäristövarausta ei enää tarjota."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Valittu laskentaympäristö ei ole saatavilla",
+      "fallbackDefaultReason": "Valittu laskentaympäristön varaus ei ole käytettävissä.",
+      "fallbackRunsOnDefault": "Koodikatselmoinnit ajetaan Kilon oletuslaskentaympäristössä.",
+      "byocTitle": "Koodikatselmoinnit käyttävät sinun pilvilaskentaympäristöäsi",
+      "byocDescription": "Jokainen koodikatselmointi ajetaan kohteessa {{compute}}. Pilvipalveluntarjoajasi laskuttaa kyseisen laskentaympäristön tilillesi; Kilo-krediitit kattavat vain mallien käytön.",
+      "errorTitle": "Cloud Agent -hinnoittelu ei ole saatavilla",
+      "errorDescription": "Koodikatselmoinnit käyttävät Cloud Agenteja. Emme voineet vahvistaa tämän tilin laskentaympäristön laskutusta.",
+      "policyTitle": "Koodikatselmoinnin laskentaympäristö",
+      "policyIncluded": "Sisältyy",
+      "policyRollout": "Ei veloitusta (käyttöönotto)",
+      "policyUnavailable": "Ei saatavilla koodikatselmointeihin",
+      "paidTitle": "Koodikatselmoinnit käyttävät maksullisia Cloud Agenteja",
+      "paidDescription": "Jokainen koodikatselmointi käyttää Cloud Agent -laskentaympäristöä, joka on maksullinen resurssi.",
+      "paidUsage": "Laskentaympäristön käyttö: {{rate}}. Laskentaympäristön kustannukset veloitetaan Kilo-krediiteistäsi erillään mallien käytöstä.",
+      "priceUnavailable": "Hinta ei ole saatavilla"
     }
   },
   "securityAgent": {
@@ -2651,7 +2733,13 @@
         "header": "Otsikko",
         "question": "Kysymys",
         "options": "Vaihtoehdot"
-      }
+      },
+      "fileDiagnostics": "Tiedoston diagnostiikka",
+      "diagnosticError": "Virhe",
+      "loadingFullOutput": "Näytetään esikatselu. Ladataan koko tulostetta…",
+      "fullOutputUnavailable": "Koko tuloste ei ole enää saatavilla. Näytetään esikatselu.",
+      "fullOutputTooLarge": "Koko tuloste on liian suuri näytettäväksi tässä. Näytetään esikatselu.",
+      "fullOutputFailed": "Koko tulostetta ei voitu ladata. Näytetään esikatselu."
     },
     "messageErrorBoundary": {
       "failedToRender": "Sisällön näyttäminen epäonnistui."
@@ -3118,6 +3206,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Tulos katkaistu."
+    },
+    "runtimeContinuation": {
+      "title": "Jatkettiin automaattisesti",
+      "interrupted": "Edellinen vastaus keskeytettiin.",
+      "restarted": "Palvelin käynnistyi uudelleen agentin työskennellessä.",
+      "output-limit": "Vastaus saavutti tulostustokenien rajan."
     }
   },
   "bootstrap": {
@@ -3334,7 +3428,51 @@
     "productsUnavailablePlay": "Google Play -tuotteet eivät ole saatavilla",
     "purchaseDifferentAccountPlay": "Tämä Google Play -osto ei ole liitetty Kilo-tiliisi. Kirjaudu sisään ostoon käytetylle Google-tilille ja yritä uudelleen.",
     "purchaseMissingPurchaseToken": "Google Play -osto ei sisältänyt ostotunnusta.",
-    "shareReferral": "Jaa suosittelu"
+    "shareReferral": "Jaa suosittelu",
+    "referrals": {
+      "appliedBonusValue": "Hyvitetyn bonuksen arvo",
+      "appliedRewards": "Hyvitetyt palkinnot",
+      "eligibilityActiveDescription": "Voit jakaa nyt. Ansaitut palkinnot pysyvät odottavina seuraavaan kelpoiseen henkilökohtaiseen kuukausittaiseen Kilo Pass -perusmyöntöön asti, minkä jälkeen vanhin odottava palkinto hyvitetään automaattisesti.",
+      "eligibilityActiveTitle": "Valmis seuraavaan kelpoiseen kuukausittaiseen myöntöön.",
+      "eligibilityInactiveDescription": "Voit jatkaa jakamista. Ansaitut palkinnot pysyvät odottavina, kunnes kelpoinen henkilökohtainen kuukausittainen Kilo Pass -perusmyöntö luodaan, minkä jälkeen vanhin odottava palkinto hyvitetään automaattisesti.",
+      "eligibilityInactiveTitle": "Palkinnot pysyvät odottavina, kunnes kuukausittainen Kilo Pass -tilauksesi aktivoituu.",
+      "eligibilityLabel": "Kelpoisuus",
+      "eligibilityNoPassDescription": "Jokainen palkinto hyvitetään automaattisesti seuraavaan kelpoiseen kuukausittaiseen krediittibonukseesi, kun sinulla on aktiivinen kuukausittainen Kilo Pass.",
+      "eligibilityNoPassTitle": "Kuka tahansa Kilo-käyttäjä voi suositella — palkinto vaatii aktiivisen Kilo Passin.",
+      "eligibilityPausedDescription": "Peruutetut tai keskeytetyt tilaukset pitävät ansaitut palkinnot odottavina, kunnes kuukausittainen Kilo Pass -tilaus jatkuu tai uusiutuu kelpoisella perusmyönnöllä, minkä jälkeen vanhin odottava palkinto hyvitetään automaattisesti.",
+      "eligibilityPausedTitle": "Palkinnot odottavat seuraavaa kelpoista kuukausittaista myöntöäsi.",
+      "eligibilityYearlyDescription": "Voit jatkaa jakamista ja ansaitsemista. Odottavat palkinnot hyvitetään automaattisesti vain tulevaan kelpoiseen kuukausittaiseen Kilo Pass -myöntöön.",
+      "eligibilityYearlyTitle": "Vuosisuunnitelmat eivät voi vielä hyvittää suosittelupalkintoja.",
+      "errorTitle": "Suosittelupalkintoja ei voitu ladata",
+      "historyLabel": "Palkintohistoria",
+      "loadingLabel": "Ladataan Kilo Pass -suosittelupalkintoja",
+      "noRewardsDescription": "Jaa Kilo Pass -suosittelulinkkisi ansaitaksesi tulevan kuukausibonuksen, joka pysyy odottavana, kunnes se hyvitetään automaattisesti.",
+      "noRewardsTitle": "Ei vielä suosittelupalkintoja",
+      "pendingBonusValue": "Odottavan bonuksen arvo",
+      "pendingRewards": "Odottavat palkinnot",
+      "referrerCapReachedDescription": "{{granted}}/{{limit}} suosittelijapalkintoa myönnetty. Voit jatkaa jakamista — kelpoiset kutsutut voivat yhä ansaita palkintonsa, mutta sinä et ansaitse enää uutta suosittelijapalkintoa.",
+      "referrerCapReachedTitle": "Suosittelupalkintojen enimmäismäärä saavutettu",
+      "referrerRewardsGranted": "Myönnetyt suosittelijapalkinnot",
+      "referrerRewardsGrantedValue": "{{granted}}/{{limit}}",
+      "rewardApplied": "Hyvitetty {{date}}",
+      "rewardEarned": "Ansattu {{date}}",
+      "rewardExpires": "Vanhenee {{date}}",
+      "rewardReviewRequired": "Tuen tarkistus vaaditaan ennen kuin tämä palkinto muuttuu.",
+      "roleReferee": "Käyttämäsi suosittelu",
+      "roleReferrer": "Jakamasi suosittelu",
+      "rowTitle": "Suosittelupalkinnot",
+      "statusApplied": "Hyvitetty",
+      "statusCanceled": "Palkinto peruttu",
+      "statusExpired": "Vanhentunut palkinto",
+      "statusPending": "Odottaa myöntöä",
+      "statusReviewRequired": "Tarkistus vaaditaan",
+      "statusReversed": "Kumottu",
+      "summaryLabel": "Palkintoyhteenveto",
+      "tierUnknown": "Kilo Pass -suunnitelma",
+      "title": "Kilo Pass -suosittelut",
+      "totalBonusValue": "Bonuksen kokonaisarvo",
+      "totalRewards": "Palkinnot yhteensä"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -4987,7 +5125,8 @@
     "metadataFailureProvider": "palveluntarjoajan virhe",
     "metadataFailureTool": "työkalun virhe",
     "metadataStopped": "Viimeisin vuoro pysäytettiin",
-    "metadataFailureOther": "määrittämätön virhe"
+    "metadataFailureOther": "määrittämätön virhe",
+    "capped": "Näytetään uusimmat katsaukset."
   },
   "systemSearch": {
     "couldNotOpenResult": "Tämän hakutuloksen avaaminen epäonnistui"
@@ -5076,7 +5215,28 @@
     },
     "topProjects": "Käytetyimmät projektit",
     "topUsers": "Käytetyimmät käyttäjät",
-    "unattributed": "Kohdistamaton"
+    "unattributed": "Kohdistamaton",
+    "activeUsers": "Aktiiviset käyttäjät",
+    "activeBots": "Aktiiviset botit",
+    "activeBotsCount_one": "+ {{displayCount}} botti",
+    "activeBotsCount_other": "+ {{displayCount}} bottia",
+    "featureAdoption": {
+      "title": "Ominaisuuksien käyttöönotto",
+      "description": "Katso, mitkä organisaation ominaisuudet on määritetty tai joita on käytetty.",
+      "featuresAdopted": "ominaisuutta käyttöönotettu",
+      "progressA11y": "{{percent}}% ominaisuuksista käyttöönotettu",
+      "emptyTitle": "Ei vielä ominaisuuksien käyttöönottotietoja",
+      "emptyDescription": "Käyttöönottotiedot näkyvät, kun organisaatio määrittää tai käyttää Enterprise-ominaisuutta.",
+      "notEnabled": "Ei otettu käyttöön",
+      "notUsed": "Ei käytetty",
+      "sourceControlTitle": "Lähdekoodin hallinta",
+      "sourceControlDescription": "Yhdistä GitHub tai GitLab tuodaksesi tietovarastot ja kehitystyönkulut Kiloon.",
+      "codeReviewerDescription": "Suorita tekoälyn avustamia katselmointeja pull- tai merge-pyyntöihin.",
+      "securityAgentDescription": "Seuraa tietovarastoja tietoturvalöydösten ja korjausmahdollisuuksien varalta.",
+      "teamWorkflowTitle": "Tiimin työnkulku",
+      "teamWorkflowDescription": "Yhdistä Slack, Discord tai Linear tuodaksesi Kilon tiimisi työnkulkuun.",
+      "cloudAgentDescription": "Aloita Cloud Agent -istunto organisaation kehitystyötä varten."
+    }
   },
   "integrations": {
     "title": "Integraatiot",
@@ -5132,6 +5292,7 @@
     "triggers": {
       "title": "Liipaisimet ja verkkokoukut",
       "subtitle": "Automatisoi Cloud Agent -ajot verkkokoukun kutsusta tai aikataulusta.",
+      "capped": "Näytetään uusimmat liipaisimet.",
       "new": "Uusi liipaisin",
       "create": "Luo liipaisin",
       "emptyTitle": "Ei liipaisimia vielä",
@@ -5209,7 +5370,18 @@
         "authHeaderRequired": "Anna otsakkeen nimi.",
         "authSecretRequired": "Anna jaettu salaisuus.",
         "authSecretTooShort": "Käytä vähintään 16 merkkiä."
-      }
+      },
+      "skipIfRunning": "Ohita, jos edellinen ajo on vielä käynnissä",
+      "skipIfRunningDescriptionWebhook": "Verkkokoukkupyynnöt kuitataan ja ohitetaan, kun ajo on käynnissä.",
+      "skipIfRunningDescriptionScheduled": "Ajastetut ajot ohitetaan, kunnes nykyinen ajo päättyy.",
+      "sandboxHelp": "Automaattinen käyttää Cloud Agent -tietovarastoasi ja organisaation oletusasetuksia. Hiekkalaatikon valinta voi vaikuttaa laskentakuluihin.",
+      "sandboxLoading": "Ladataan hiekkalaatikkovaihtoehtoja...",
+      "sandboxLoadFailed": "Hiekkalaatikkovaihtoehtoja ei voitu ladata. Yritä uudelleen hiekkalaatikon vaihtamiseksi tai valitse Automaattinen.",
+      "sandboxUnavailableSaved": "Tallennettua hiekkalaatikkoa ei enää tarjota. Se säilytetään, ellet valitse toista hiekkalaatikkoa tai Automaattinen.",
+      "sandboxUnavailableSelected": "Valittu hiekkalaatikko ei ole käytettävissä. Valitse toinen hiekkalaatikko tai Automaattinen.",
+      "sandboxRetry": "Yritä ladata hiekkalaatikkovaihtoehdot uudelleen",
+      "sandboxDedicatedLegacy": "Dedicated Standard (vanha)",
+      "sandboxUnavailableSuffix": "(ei käytettävissä)"
     }
   },
   "sessionShare": {
@@ -5338,7 +5510,28 @@
     "autoRoutingModeDescription": "Valitse Paras tarkkuus euroa kohden, Paras tarkkuus tai Halvin, tai peri jokaisen jäsenen tila.",
     "customRoutersTitle": "Mukautetut reitittimet",
     "customRoutersDescription": "Reititä pyynnöt valitsemaasi mallijoukkoon, ja näet merkintöjen tilan ja benchmarkin edistymisen.",
-    "openAutoRouting": "Avaa automaattinen reititys"
+    "openAutoRouting": "Avaa automaattinen reititys",
+    "enableNewModels": "Ota uudet mallit oletuksena käyttöön",
+    "enableNewModelsNote": "Jäsenet voivat käyttää uusia malleja heti, kun käytössä oleva palveluntarjoaja tarjoaa niitä.",
+    "disableNewModelsNote": "Uudet mallit pysyvät poissa käytöstä, kunnes ylläpitäjä ottaa ne käyttöön Mallit-välilehdellä. Jokainen uusi malli kirjataan tarkastuslokiin.",
+    "newModelsAutoTierRefusal": "Korvaa kaikki reittinä tai varareittinä käytetyt organisaation automaattiset tasot ennen kuin poistat uudet mallit oletuksena käytöstä.",
+    "providersFilteredEmpty": "Yksikään palveluntarjoaja ei vastaa näitä suodattimia.",
+    "providerFiltersTitle": "Palveluntarjoajien suodattimet",
+    "providerFiltersOpen": "Suodattimet",
+    "providerFilterNoTraining": "Ei koulutusta",
+    "providerFilterZdr": "Ei tietojen säilytystä (ZDR)",
+    "providerFilterReported": "Ilmoitettu",
+    "providerFilterNotGuaranteed": "Ei taattu",
+    "providerFilterLocation": "Pääkonttori",
+    "providerFilterLocationEmpty": "Pääkonttoritietoja ei ole saatavilla.",
+    "providerFilterChipNoTraining": "Ei koulutusta: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Sijainti: {{value}}",
+    "providerFilterRemove": "Poista {{filter}}",
+    "providerMetadataError": "Palveluntarjoajan tietoja ei voitu ladata.",
+    "providerMetadataErrorDescription": "Yritä uudelleen nähdäksesi käytäntömerkit ja pääkonttorisuodattimet.",
+    "providerBadgeSafetyOnly": "Vain turvallisuus",
+    "providerBadgeByokRequired": "BYOK vaaditaan"
   },
   "settingsSearch": {
     "placeholder": "Hae asetuksia",
@@ -5371,7 +5564,14 @@
     "billingDateRenewsAt": "Uusiutuu",
     "attentionPastDue": "Maksun on oltava kunnossa ennen {{date}}.",
     "attentionPendingCancellation": "Käyttöoikeus pysyy aktiivisena {{date}} asti.",
-    "staleRefresh": "Koodaussuunnitelmiesi päivittäminen epäonnistui."
+    "staleRefresh": "Koodaussuunnitelmiesi päivittäminen epäonnistui.",
+    "cancelDialogTitle": "Peruutetaanko {{plan}}?",
+    "cancelDialogMessage": "{{plan}}-tilauksesi pysyy aktiivisena {{date}} asti. Silloin laskutus päättyy, Kilo poistaa asennetun {{provider}}-avaimen, jos et ole korvannut sitä, ja peruu tälle tilaukselle myönnetyn tunnistetiedon.",
+    "cancelAtPeriodEnd": "Peruuta laskutuskauden lopussa",
+    "keepSubscription": "Säilytä tilaus",
+    "cancelled": "Koodaussuunnitelman tilaus peruutetaan laskutuskauden lopussa",
+    "detailEmptyTitle": "Tilausta ei löytynyt",
+    "detailEmptyDescription": "Tämä Koodaussuunnitelman tilaus ei ole enää saatavilla."
   },
   "ssh": {
     "title": "SSH",

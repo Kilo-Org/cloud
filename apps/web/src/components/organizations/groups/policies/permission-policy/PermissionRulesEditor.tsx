@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   MAX_PERMISSION_POLICY_RULES,
   MAX_PERMISSION_POLICY_TOOLS,
@@ -82,8 +82,27 @@ function toolDefault(entry: ToolEntry | undefined): Action | undefined {
   return typeof entry === 'string' ? entry : entry?.fallback;
 }
 
+const emptyRules: V2ShellRule[] = [];
+const emptyOrder: V2ShellRule[] = [];
+
 function toolRules(entry: ToolEntry | undefined): V2ShellRule[] {
-  return typeof entry === 'object' ? entry.rules : [];
+  return typeof entry === 'object' ? entry.rules : emptyRules;
+}
+
+function createPatternRule(): V2ShellRule {
+  return { pattern: '', action: 'ask' };
+}
+
+function exceedsToolLimit(tools: V2PermissionSet['tools'], keys: string[]) {
+  const current = tools ?? {};
+  return (
+    Object.keys(current).length + keys.filter(key => !Object.hasOwn(current, key)).length >
+    MAX_PERMISSION_POLICY_TOOLS
+  );
+}
+
+function overRuleLimit(rules: V2ShellRule[], incoming = 0) {
+  return rules.length + incoming > MAX_PERMISSION_POLICY_RULES;
 }
 
 function nextToolEntry(
@@ -112,6 +131,142 @@ function withToolEntry(
   return setV2PermissionScope(document, scope, next);
 }
 
+type PatternToolSectionProps = {
+  tool: PatternTool;
+  permissionSets: Record<PermissionScope, V2PermissionSet>;
+  order: V2ShellRule[];
+  filter: PermissionScope;
+  query: string;
+  labelMatches: boolean;
+  editedRule: V2ShellRule | null;
+  disabled: boolean;
+  addDisabled: boolean;
+  onEdit: (rule: V2ShellRule | null) => void;
+  onToolOrderChange: (key: string, order: V2ShellRule[]) => void;
+  onToolRulesChange: (key: string, scope: PermissionScope, rules: V2ShellRule[]) => void;
+  onToolMoveRule: (
+    key: string,
+    row: PermissionPatternRow,
+    destination: PermissionScope,
+    destinationIndex: number
+  ) => void;
+  updateToolDefault: (scope: PermissionScope, keys: string[], fallback: Action | undefined) => void;
+};
+
+function patternToolPropsEqual(prev: PatternToolSectionProps, next: PatternToolSectionProps) {
+  const { permissionSets: prevSets, ...prevRest } = prev;
+  const { permissionSets: nextSets, ...nextRest } = next;
+  return (
+    Object.keys(prevRest).every(
+      key => prevRest[key as keyof typeof prevRest] === nextRest[key as keyof typeof nextRest]
+    ) &&
+    permissionScopes.every(
+      scope =>
+        prevSets[scope].tools?.[prev.tool.key] === nextSets[scope].tools?.[next.tool.key] &&
+        exceedsToolLimit(prevSets[scope].tools, [prev.tool.key]) ===
+          exceedsToolLimit(nextSets[scope].tools, [next.tool.key])
+    )
+  );
+}
+
+const PatternToolSection = memo(function PatternToolSection({
+  tool,
+  permissionSets,
+  order,
+  filter,
+  query,
+  labelMatches,
+  editedRule,
+  disabled,
+  addDisabled,
+  onEdit,
+  onToolOrderChange,
+  onToolRulesChange,
+  onToolMoveRule,
+  updateToolDefault,
+}: PatternToolSectionProps) {
+  const rules = permissionScopes.map(scope => toolRules(permissionSets[scope].tools?.[tool.key]));
+  const rowsRef = useRef<{ rules: V2ShellRule[][]; rows: PermissionPatternRow[] } | null>(null);
+  const cachedRows = rowsRef.current;
+  const rows =
+    cachedRows && cachedRows.rules.every((ruleSet, index) => ruleSet === rules[index])
+      ? cachedRows.rows
+      : (rowsRef.current = {
+          rules,
+          rows: permissionScopes.flatMap((scope, index) =>
+            rules[index].map((rule, idx) => ({ rule, os: scope, index: idx }))
+          ),
+        }).rows;
+  const matchesRule = useMemo(() => {
+    if (labelMatches) return undefined;
+    return (rule: V2ShellRule) =>
+      editedRule === rule ||
+      !query ||
+      rule.pattern.toLowerCase().includes(query) ||
+      rule.action.toLowerCase().includes(query);
+  }, [labelMatches, query, editedRule]);
+  const visibleScopes = useMemo(
+    () => permissionScopes.filter(scope => filter === 'all' || scope === 'all' || scope === filter),
+    [filter]
+  );
+  const handleOrderChange = useCallback(
+    (nextOrder: V2ShellRule[]) => onToolOrderChange(tool.key, nextOrder),
+    [onToolOrderChange, tool.key]
+  );
+  const handleRulesChange = useCallback(
+    (scope: PermissionScope, rules: V2ShellRule[]) => onToolRulesChange(tool.key, scope, rules),
+    [onToolRulesChange, tool.key]
+  );
+  const handleMoveScope = useCallback(
+    (row: PermissionPatternRow, destination: PermissionScope, destinationIndex: number) =>
+      onToolMoveRule(tool.key, row, destination, destinationIndex),
+    [onToolMoveRule, tool.key]
+  );
+
+  return (
+    <PermissionSectionCard
+      title={tool.label}
+      description={`${tool.description} Within each OS scope, the last matching rule wins.`}
+    >
+      <PermissionPatternRulesTable
+        name={tool.label}
+        noun={tool.noun}
+        createRule={createPatternRule}
+        rules={rows}
+        order={order}
+        filter={filter}
+        addScope={filter}
+        addDisabled={addDisabled}
+        matchesRule={matchesRule}
+        disabled={disabled}
+        embedded
+        onEdit={onEdit}
+        onOrderChange={handleOrderChange}
+        onChange={handleRulesChange}
+        onMoveScope={handleMoveScope}
+      >
+        {visibleScopes.map(scope => {
+          const entry = permissionSets[scope].tools?.[tool.key];
+          if (scope !== 'all' && entry === undefined) return null;
+          const fallback = toolDefault(entry);
+          return (
+            <DefaultRuleRow
+              key={scope}
+              label={`${scope === 'all' ? 'All paths (*)' : `All paths (${permissionScopeLabels[scope]})`}`}
+              target={`default for ${tool.label}${scope === 'all' ? '' : ` in ${permissionScopeLabels[scope]}`}`}
+              value={fallback}
+              options={permissionActions}
+              disabled={disabled || exceedsToolLimit(permissionSets[scope].tools, [tool.key])}
+              onChange={action => updateToolDefault(scope, [tool.key], action)}
+              onReset={() => updateToolDefault(scope, [tool.key], undefined)}
+            />
+          );
+        })}
+      </PermissionPatternRulesTable>
+    </PermissionSectionCard>
+  );
+}, patternToolPropsEqual);
+
 export function PermissionRulesEditor({
   document,
   disabled,
@@ -131,170 +286,167 @@ export function PermissionRulesEditor({
   const [patternOrder, setPatternOrder] = useState<Record<string, V2ShellRule[]>>({});
   const [moveError, setMoveError] = useState<string | null>(null);
   const query = search.trim().toLowerCase();
-  const common = getV2PermissionScope(document, 'all');
-  const scopes = permissionScopes.map(scope => ({
-    scope,
-    value: getV2PermissionScope(document, scope),
-  }));
-  const visibleScopes = scopes.filter(
-    ({ scope }) => filter === 'all' || scope === 'all' || scope === filter
+  const permissionSets = useMemo(
+    () =>
+      Object.fromEntries(
+        permissionScopes.map(scope => [scope, getV2PermissionScope(document, scope)])
+      ) as Record<PermissionScope, V2PermissionSet>,
+    [document]
   );
-  const matches = (...values: (string | undefined)[]) =>
-    !query || values.some(value => value?.toLowerCase().includes(query));
-  const exceedsToolLimit = (tools: V2PermissionSet['tools'], keys: string[]) => {
-    const current = tools ?? {};
-    return (
-      Object.keys(current).length + keys.filter(key => !Object.hasOwn(current, key)).length >
-      MAX_PERMISSION_POLICY_TOOLS
-    );
-  };
-  const overRuleLimit = (rules: V2ShellRule[], incoming = 0) =>
-    rules.length + incoming > MAX_PERMISSION_POLICY_RULES;
+  const common = permissionSets.all;
+  const visibleScopes = useMemo(
+    () =>
+      permissionScopes
+        .filter(scope => filter === 'all' || scope === 'all' || scope === filter)
+        .map(scope => ({ scope, value: permissionSets[scope] })),
+    [permissionSets, filter]
+  );
+  const matches = useCallback(
+    (...values: (string | undefined)[]) =>
+      !query || values.some(value => value?.toLowerCase().includes(query)),
+    [query]
+  );
+  const latest = useRef({ document, filter, onChange });
+  latest.current = { document, filter, onChange };
 
-  function updateToolDefault(scope: PermissionScope, keys: string[], fallback: Action | undefined) {
-    const permissionSet = getV2PermissionScope(document, scope);
-    if (fallback !== undefined && exceedsToolLimit(permissionSet.tools, keys)) {
-      setMoveError(`This would exceed the permissions limit for ${permissionScopeLabels[scope]}.`);
-      return;
-    }
-    let next = document;
-    for (const key of keys) {
-      const entry = getV2PermissionScope(next, scope).tools?.[key];
-      next = withToolEntry(next, scope, key, nextToolEntry(entry, toolRules(entry), fallback));
-    }
-    setMoveError(null);
-    onChange(next);
-  }
+  const updateToolDefault = useCallback(
+    (scope: PermissionScope, keys: string[], fallback: Action | undefined) => {
+      const { document: currentDocument, onChange: notify } = latest.current;
+      const permissionSet = getV2PermissionScope(currentDocument, scope);
+      if (fallback !== undefined && exceedsToolLimit(permissionSet.tools, keys)) {
+        setMoveError(
+          `This would exceed the permissions limit for ${permissionScopeLabels[scope]}.`
+        );
+        return;
+      }
+      let next = currentDocument;
+      for (const key of keys) {
+        const entry = getV2PermissionScope(next, scope).tools?.[key];
+        next = withToolEntry(next, scope, key, nextToolEntry(entry, toolRules(entry), fallback));
+      }
+      setMoveError(null);
+      notify(next);
+    },
+    []
+  );
 
-  function updateToolRules(scope: PermissionScope, key: string, rules: V2ShellRule[]) {
-    const permissionSet = getV2PermissionScope(document, scope);
-    if (overRuleLimit(rules) || (rules.length && exceedsToolLimit(permissionSet.tools, [key]))) {
-      setMoveError(`This would exceed the permissions limit for ${permissionScopeLabels[scope]}.`);
-      return;
-    }
-    const entry = permissionSet.tools?.[key];
-    setMoveError(null);
-    onChange(withToolEntry(document, scope, key, nextToolEntry(entry, rules, toolDefault(entry))));
-  }
-
-  function moveToolRule(
-    key: string,
-    row: PermissionPatternRow,
-    destination: PermissionScope,
-    destinationIndex: number
-  ) {
-    const sourceEntry = getV2PermissionScope(document, row.os).tools?.[key];
-    const destinationSet = getV2PermissionScope(document, destination);
-    const destinationEntry = destinationSet.tools?.[key];
-    const sourceRules = [...toolRules(sourceEntry)];
-    const [rule] = sourceRules.splice(row.index, 1);
-    if (!rule) {
-      setMoveError('The selected rule no longer exists.');
-      return;
-    }
-    const destinationRules = [...toolRules(destinationEntry)];
-    if (overRuleLimit(destinationRules, 1) || exceedsToolLimit(destinationSet.tools, [key])) {
-      setMoveError(
-        `Moving this rule would exceed the permissions limit for ${permissionScopeLabels[destination]}.`
+  const updateToolRules = useCallback(
+    (key: string, scope: PermissionScope, rules: V2ShellRule[]) => {
+      const { document: currentDocument, onChange: notify } = latest.current;
+      const permissionSet = getV2PermissionScope(currentDocument, scope);
+      if (overRuleLimit(rules) || (rules.length && exceedsToolLimit(permissionSet.tools, [key]))) {
+        setMoveError(
+          `This would exceed the permissions limit for ${permissionScopeLabels[scope]}.`
+        );
+        return;
+      }
+      const entry = permissionSet.tools?.[key];
+      setMoveError(null);
+      notify(
+        withToolEntry(currentDocument, scope, key, nextToolEntry(entry, rules, toolDefault(entry)))
       );
-      return;
-    }
-    destinationRules.splice(destinationIndex, 0, rule);
-    let next = withToolEntry(
-      document,
-      row.os,
-      key,
-      nextToolEntry(sourceEntry, sourceRules, toolDefault(sourceEntry))
-    );
-    next = withToolEntry(
-      next,
-      destination,
-      key,
-      nextToolEntry(destinationEntry, destinationRules, toolDefault(destinationEntry))
-    );
-    setMoveError(null);
-    onChange(next);
-    if (filter !== 'all' && destination !== filter) {
-      requestAnimationFrame(() => searchInput.current?.focus({ preventScroll: true }));
-    }
-  }
+    },
+    []
+  );
 
-  function patternRows(key: string): PermissionPatternRow[] {
-    return scopes.flatMap(({ scope, value }) =>
-      toolRules(value.tools?.[key]).map((rule, index) => ({ rule, os: scope, index }))
-    );
-  }
+  const moveToolRule = useCallback(
+    (
+      key: string,
+      row: PermissionPatternRow,
+      destination: PermissionScope,
+      destinationIndex: number
+    ) => {
+      const { document: currentDocument, filter: currentFilter, onChange: notify } = latest.current;
+      const sourceEntry = getV2PermissionScope(currentDocument, row.os).tools?.[key];
+      const destinationSet = getV2PermissionScope(currentDocument, destination);
+      const destinationEntry = destinationSet.tools?.[key];
+      const sourceRules = [...toolRules(sourceEntry)];
+      const [rule] = sourceRules.splice(row.index, 1);
+      if (!rule) {
+        setMoveError('The selected rule no longer exists.');
+        return;
+      }
+      const destinationRules = [...toolRules(destinationEntry)];
+      if (overRuleLimit(destinationRules, 1) || exceedsToolLimit(destinationSet.tools, [key])) {
+        setMoveError(
+          `Moving this rule would exceed the permissions limit for ${permissionScopeLabels[destination]}.`
+        );
+        return;
+      }
+      destinationRules.splice(destinationIndex, 0, rule);
+      let next = withToolEntry(
+        currentDocument,
+        row.os,
+        key,
+        nextToolEntry(sourceEntry, sourceRules, toolDefault(sourceEntry))
+      );
+      next = withToolEntry(
+        next,
+        destination,
+        key,
+        nextToolEntry(destinationEntry, destinationRules, toolDefault(destinationEntry))
+      );
+      setMoveError(null);
+      notify(next);
+      if (currentFilter !== 'all' && destination !== currentFilter) {
+        requestAnimationFrame(() => searchInput.current?.focus({ preventScroll: true }));
+      }
+    },
+    []
+  );
 
-  function renderPatternTool(tool: PatternTool) {
-    const rows = patternRows(tool.key);
-    const addScopeValue = getV2PermissionScope(document, filter);
+  const setToolOrder = useCallback((key: string, order: V2ShellRule[]) => {
+    setPatternOrder(current => ({ ...current, [key]: order }));
+  }, []);
+
+  const patternSections = patternTools.map(tool => {
     const labelMatches = matches(
       tool.key,
       tool.label,
       tool.description,
       ...visibleScopes.map(({ value }) => toolDefault(value.tools?.[tool.key]))
     );
-    const matchesRule = labelMatches
-      ? undefined
-      : (rule: V2ShellRule) => editedRule === rule || matches(rule.pattern, rule.action);
-    if (
-      matchesRule &&
-      !rows.some(row => (filter === 'all' || row.os === filter) && matchesRule(row.rule))
-    ) {
-      return null;
+    if (!labelMatches) {
+      const matchesRule = (rule: V2ShellRule) =>
+        editedRule === rule || matches(rule.pattern, rule.action);
+      const matchingScopes =
+        filter === 'all' ? permissionScopes : permissionScopes.filter(scope => scope === filter);
+      if (
+        !matchingScopes.some(scope =>
+          toolRules(permissionSets[scope].tools?.[tool.key]).some(matchesRule)
+        )
+      ) {
+        return null;
+      }
     }
     return (
-      <PermissionSectionCard
+      <PatternToolSection
         key={tool.key}
-        title={tool.label}
-        description={`${tool.description} Within each OS scope, the last matching rule wins.`}
-      >
-        <PermissionPatternRulesTable
-          name={tool.label}
-          noun={tool.noun}
-          createRule={() => ({ pattern: '', action: 'ask' })}
-          rules={rows}
-          order={patternOrder[tool.key] ?? []}
-          filter={filter}
-          addScope={filter}
-          addDisabled={exceedsToolLimit(addScopeValue.tools, [tool.key])}
-          matchesRule={matchesRule}
-          disabled={disabled}
-          embedded
-          onEdit={rule => setEditedRule(rule)}
-          onOrderChange={order => setPatternOrder(current => ({ ...current, [tool.key]: order }))}
-          onChange={(scope, rules) => updateToolRules(scope, tool.key, rules)}
-          onMoveScope={(row, destination, index) => moveToolRule(tool.key, row, destination, index)}
-        >
-          {visibleScopes.map(({ scope, value }) => {
-            const entry = value.tools?.[tool.key];
-            const fallback = toolDefault(entry);
-            if (scope !== 'all' && entry === undefined) return null;
-            return (
-              <DefaultRuleRow
-                key={scope}
-                label={`${scope === 'all' ? 'All paths (*)' : `All paths (${permissionScopeLabels[scope]})`}`}
-                target={`default for ${tool.label}${scope === 'all' ? '' : ` in ${permissionScopeLabels[scope]}`}`}
-                value={fallback}
-                options={permissionActions}
-                disabled={disabled || exceedsToolLimit(value.tools, [tool.key])}
-                onChange={action => updateToolDefault(scope, [tool.key], action)}
-                onReset={() => updateToolDefault(scope, [tool.key], undefined)}
-              />
-            );
-          })}
-        </PermissionPatternRulesTable>
-      </PermissionSectionCard>
+        tool={tool}
+        permissionSets={permissionSets}
+        order={patternOrder[tool.key] ?? emptyOrder}
+        filter={filter}
+        query={query}
+        labelMatches={labelMatches}
+        editedRule={labelMatches ? null : editedRule}
+        disabled={disabled}
+        addDisabled={exceedsToolLimit(permissionSets[filter].tools, [tool.key])}
+        onEdit={setEditedRule}
+        onToolOrderChange={setToolOrder}
+        onToolRulesChange={updateToolRules}
+        onToolMoveRule={moveToolRule}
+        updateToolDefault={updateToolDefault}
+      />
     );
-  }
-
-  const patternSections = patternTools.map(renderPatternTool);
+  });
   const scalarRows = toolRows.flatMap(row => {
     if (
       row.keys.length === 1 ||
-      scopes.every(({ value }) =>
+      permissionScopes.every(scope =>
         row.keys.every(
-          key => toolDefault(value.tools?.[key]) === toolDefault(value.tools?.[row.keys[0]])
+          key =>
+            toolDefault(permissionSets[scope].tools?.[key]) ===
+            toolDefault(permissionSets[scope].tools?.[row.keys[0]])
         )
       )
     ) {
@@ -342,10 +494,10 @@ export function PermissionRulesEditor({
     : (rule: V2ShellRule) => editedRule === rule || matches(rule.pattern, rule.action);
   const showShell =
     shellMatches ||
-    scopes.some(
-      ({ scope, value }) =>
+    permissionScopes.some(
+      scope =>
         (filter === 'all' || scope === filter) &&
-        (shellRuleMatches ? value.shell?.rules.some(shellRuleMatches) : false)
+        (shellRuleMatches ? permissionSets[scope].shell?.rules.some(shellRuleMatches) : false)
     );
   const showUnrestricted = matches('unrestricted mode', common.unrestricted_mode);
 

@@ -4,7 +4,9 @@ import {
   CLOUDFLARE_CONTAINERS_DEFAULT_INSTANCE,
   CLOUDFLARE_CONTAINERS_SETUP_ALLOCATION,
   CLOUDFLARE_SANDBOX_SMALL_NATIVE_ALLOCATION,
+  KILO_HOSTED_REVIEW_COMPUTE_REASON,
   SELECTABLE_SANDBOX_ALLOCATIONS,
+  UNSUPPORTED_REVIEW_COMPUTE_PROVIDER_REASON,
   allocationSupportsMultiRepository,
   getAwsEc2AllocationInstanceType,
   getSandboxAllocationInstance,
@@ -14,9 +16,11 @@ import {
   sandboxAllocationInputSchema,
   sandboxAllocationRequestSchema,
   selectableSandboxAllocationInputSchema,
+  isReviewComputeAllocation,
   isSelectableSandboxAllocation,
   isSandboxAllocationAvailable,
   normalizeSandboxAllocation,
+  reviewComputeAllocationReason,
   sandboxAllocationRequiresControlPlane,
   sandboxAllocationSchema,
   sandboxDestinationSchema,
@@ -318,4 +322,32 @@ describe('multi-repository allocation support', () => {
     );
     expect(rejected).toEqual(['cloudflare-shared']);
   });
+});
+
+describe('review compute eligibility', () => {
+  it.each(['aws-ec2-4g', 'aws-ec2-8g', 'aws-ec2-8g-4vcpu', 'aws-ec2-16g'] as const)(
+    'accepts BYOC allocation %s for reviews',
+    allocation => {
+      expect(isReviewComputeAllocation(allocation)).toBe(true);
+      expect(reviewComputeAllocationReason(allocation)).toBeUndefined();
+    }
+  );
+
+  it.each(['cloudflare-containers-standard-3', 'cloudflare-containers-standard-4'] as const)(
+    'refuses hosted allocation %s with the shared hosted reason',
+    allocation => {
+      expect(isReviewComputeAllocation(allocation)).toBe(false);
+      expect(reviewComputeAllocationReason(allocation)).toBe(KILO_HOSTED_REVIEW_COMPUTE_REASON);
+    }
+  );
+
+  it.each(['cloudflare-single', 'cloudflare-shared', 'vercel-small', undefined] as const)(
+    'refuses ineligible allocation %s with the unsupported reason',
+    allocation => {
+      expect(isReviewComputeAllocation(allocation)).toBe(false);
+      expect(reviewComputeAllocationReason(allocation)).toBe(
+        UNSUPPORTED_REVIEW_COMPUTE_PROVIDER_REASON
+      );
+    }
+  );
 });

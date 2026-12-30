@@ -404,6 +404,97 @@ it('requires an actual owner/admin of the selected organization; a platform role
   expect(fetch).not.toHaveBeenCalled();
 });
 
+it('forwards an optional bot_user_id filter when listing bot keys and OIDC policies', async () => {
+  mockMembershipRole.mockReturnValue('owner');
+  mockMint.mockResolvedValue({ kind: 'ok', value: await accountBearer(BOT_SCOPE, ORG) });
+  const botUserId = `bot-sa-${randomUUID()}`;
+  const legacyBotUserId = 'bot-user-1';
+  const listRequest = (query: string) =>
+    new Request(`${WEB}/api/organizations/${ORG}/bot-keys${query}`, {
+      headers: {
+        origin: WEB,
+        [CREDENTIAL_SESSION_HEADER]: credentialSessionRef(fixtureGeneration.authority.generation),
+      },
+    });
+
+  jest.mocked(fetch).mockResolvedValueOnce(Response.json({ bot_keys: [] }));
+  const filteredKeys = await manage(listRequest(`?bot_user_id=${botUserId}`), bot, list);
+  expect(filteredKeys.status).toBe(200);
+  expect(fetch).toHaveBeenLastCalledWith(
+    `${UTS}/account/orgs/${ORG}/bot-keys?bot_user_id=${botUserId}`,
+    expect.objectContaining({ method: 'GET' })
+  );
+
+  jest.mocked(fetch).mockResolvedValueOnce(Response.json({ bot_keys: [] }));
+  const legacyFilteredKeys = await manage(
+    listRequest(`?bot_user_id=${legacyBotUserId}`),
+    bot,
+    list
+  );
+  expect(legacyFilteredKeys.status).toBe(200);
+  expect(fetch).toHaveBeenLastCalledWith(
+    `${UTS}/account/orgs/${ORG}/bot-keys?bot_user_id=${legacyBotUserId}`,
+    expect.objectContaining({ method: 'GET' })
+  );
+
+  jest.mocked(fetch).mockResolvedValueOnce(Response.json({ bot_keys: [] }));
+  const unfilteredKeys = await manage(listRequest(''), bot, list);
+  expect(unfilteredKeys.status).toBe(200);
+  expect(fetch).toHaveBeenLastCalledWith(
+    `${UTS}/account/orgs/${ORG}/bot-keys`,
+    expect.objectContaining({ method: 'GET' })
+  );
+
+  jest.mocked(fetch).mockResolvedValueOnce(Response.json({ policies: [] }));
+  const filteredPolicies = await manageOidc(listRequest(`?bot_user_id=${botUserId}`), ORG, list);
+  expect(filteredPolicies.status).toBe(200);
+  expect(fetch).toHaveBeenLastCalledWith(
+    `${UTS}/account/orgs/${ORG}/oidc-policies?bot_user_id=${botUserId}`,
+    expect.objectContaining({ method: 'GET' })
+  );
+
+  jest.mocked(fetch).mockResolvedValueOnce(Response.json({ policies: [] }));
+  const legacyFilteredPolicies = await manageOidc(
+    listRequest(`?bot_user_id=${legacyBotUserId}`),
+    ORG,
+    list
+  );
+  expect(legacyFilteredPolicies.status).toBe(200);
+  expect(fetch).toHaveBeenLastCalledWith(
+    `${UTS}/account/orgs/${ORG}/oidc-policies?bot_user_id=${legacyBotUserId}`,
+    expect.objectContaining({ method: 'GET' })
+  );
+
+  jest.mocked(fetch).mockResolvedValueOnce(Response.json({ policies: [] }));
+  const unfilteredPolicies = await manageOidc(listRequest(''), ORG, list);
+  expect(unfilteredPolicies.status).toBe(200);
+  expect(fetch).toHaveBeenLastCalledWith(
+    `${UTS}/account/orgs/${ORG}/oidc-policies`,
+    expect.objectContaining({ method: 'GET' })
+  );
+});
+
+it('rejects malformed bot_user_id list filters before minting or calling UTS', async () => {
+  mockMembershipRole.mockReturnValue('owner');
+  const malformed = ['?bot_user_id=', `?bot_user_id=${'x'.repeat(129)}`];
+  for (const query of malformed) {
+    const request = new Request(`${WEB}/api/organizations/${ORG}/bot-keys${query}`, {
+      headers: {
+        origin: WEB,
+        [CREDENTIAL_SESSION_HEADER]: credentialSessionRef(fixtureGeneration.authority.generation),
+      },
+    });
+    const keysResponse = await manage(request, bot, list);
+    expect(keysResponse.status).toBe(400);
+    expect(await keysResponse.json()).toEqual({ error: 'invalid_credential' });
+    const policiesResponse = await manageOidc(request, ORG, list);
+    expect(policiesResponse.status).toBe(400);
+    expect(await policiesResponse.json()).toEqual({ error: 'invalid_credential' });
+  }
+  expect(mockMint).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 it('keeps an organization key by id only under its scoped browser session and honours the Tier B gate', async () => {
   mockMembershipRole.mockReturnValue('admin');
   mockMint.mockResolvedValue({ kind: 'ok', value: await accountBearer(BOT_SCOPE, ORG) });
@@ -1459,5 +1550,25 @@ describe('manageDeviceGrants', () => {
     const ok = await manageDevices(deviceRequest('DELETE'), { action: 'revoke', id: KEY });
     expect(ok.status).toBe(204);
     expect(mockRevokeDevice).toHaveBeenCalledWith(HANDLE, KEY);
+  });
+
+  it('refuses personal PAT creation when personal_account_disabled is true', async () => {
+    mockAuth.mockResolvedValue({
+      ...fixtureAuth,
+      user: { ...fixtureAuth.user, personal_account_disabled: true },
+    });
+    const req = new Request(`${WEB}/api/account/pats`, {
+      method: 'POST',
+      headers: {
+        origin: WEB,
+        'sec-fetch-site': 'same-origin',
+        'content-type': 'application/json',
+        'x-kilo-credential-session': credentialSessionRef(fixtureAuth.utsBrowserSession.generation),
+      },
+      body: JSON.stringify({ name: 'Personal CI', expires_in_days: 90 }),
+    });
+    const res = await manage(req, { kind: 'pat' }, { action: 'create' });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: 'credential_access_denied' });
   });
 });

@@ -337,6 +337,18 @@ const ANNOUNCEMENT_TTL_MS = 5000;
 
 const HOLD_POLL_MS = 10;
 
+/**
+ * Short windows for a test that runs on real timers: production leaves them unset and pays the constants above.
+ * A function resolves per use so a test may switch to fake timers and keep the production windows it advances.
+ */
+export interface DownloadHoldTimings {
+  readonly announcementTtlMs?: number;
+  readonly attributionWaitMs?: number;
+  readonly holdPollMs?: number;
+  readonly settleQuietMs?: number;
+  readonly tripwireMs?: number;
+}
+
 /** The page identity two urls are compared by: `origin` plus `pathname`. */
 const pageOf = (url: string | undefined): string | undefined => {
   try {
@@ -506,6 +518,7 @@ export const createDownloadHold = ({
   onReport,
   onSpent,
   search,
+  timings,
 }: {
   readonly cancel: (itemId: number) => Promise<void>;
   readonly now?: () => number;
@@ -514,7 +527,14 @@ export const createDownloadHold = ({
   /** Called the moment an armed approval is spent, so a record keeps the one file it bought spent across a restart. */
   readonly onSpent?: ((need: ApprovalNeed) => void) | undefined;
   readonly search?: ((itemId: number) => Promise<readonly DownloadHoldItem[]>) | undefined;
+  readonly timings?: (() => DownloadHoldTimings | undefined) | undefined;
 }): DownloadHold => {
+  const timingOf = <Key extends keyof DownloadHoldTimings>(key: Key, fallback: number): number => {
+    const overrides = timings?.();
+    const value = overrides?.[key];
+
+    return value ?? fallback;
+  };
   const needs = new Map<string, ApprovalNeed>();
   const tracked = new Map<number, TrackedDownload>();
   const owed = new Map<string, DownloadHoldReport[]>();
@@ -597,7 +617,7 @@ export const createDownloadHold = ({
     }
 
     const live = (settledFiles.get(tabId) ?? []).filter(
-      entry => entry.since + ANNOUNCEMENT_TTL_MS >= file.since
+      entry => entry.since + timingOf('announcementTtlMs', ANNOUNCEMENT_TTL_MS) >= file.since
     );
 
     settledFiles.set(tabId, [...live, file]);
@@ -618,7 +638,8 @@ export const createDownloadHold = ({
     const files = settledFiles.get(tabId) ?? [];
     const near = files.filter(
       entry =>
-        entry.url === download.url && Math.abs(startedAt - entry.since) <= ANNOUNCEMENT_TTL_MS
+        entry.url === download.url &&
+        Math.abs(startedAt - entry.since) <= timingOf('announcementTtlMs', ANNOUNCEMENT_TTL_MS)
     );
 
     if (guid === undefined || near.some(entry => entry.guid === guid)) {
@@ -662,7 +683,9 @@ export const createDownloadHold = ({
   /** Forgets announcements past their window: an item that lands later opens a fresh decision. */
   const pruneAnnouncements = (at: number): void => {
     for (const [tabId, list] of announcements) {
-      const live = list.filter(entry => entry.startedAt + ANNOUNCEMENT_TTL_MS >= at);
+      const live = list.filter(
+        entry => entry.startedAt + timingOf('announcementTtlMs', ANNOUNCEMENT_TTL_MS) >= at
+      );
 
       if (live.length === 0) {
         announcements.delete(tabId);
@@ -683,7 +706,11 @@ export const createDownloadHold = ({
     }
 
     if (entry.swallowed) {
-      return url !== undefined && entry.url === url && now() - entry.startedAt <= TRIPWIRE_MS;
+      return (
+        url !== undefined &&
+        entry.url === url &&
+        now() - entry.startedAt <= timingOf('tripwireMs', TRIPWIRE_MS)
+      );
     }
 
     return (
@@ -1019,7 +1046,7 @@ export const createDownloadHold = ({
   /** Waits up to {@link ATTRIBUTION_WAIT_MS} for an announcement to name the item's tab. */
   const waitForAnnouncement = async (item: DownloadHoldItem): Promise<number | undefined> => {
     const url = item.url === undefined || item.url === '' ? undefined : item.url;
-    const until = now() + ATTRIBUTION_WAIT_MS;
+    const until = now() + timingOf('attributionWaitMs', ATTRIBUTION_WAIT_MS);
 
     for (;;) {
       const tabId = tabAnnouncing(entry => claimable(entry, url));
@@ -1159,41 +1186,44 @@ export const createDownloadHold = ({
     }
 
     watched.add(key);
-    setTimeout(() => {
-      watched.delete(key);
+    setTimeout(
+      () => {
+        watched.delete(key);
 
-      const session = tabs.get(download.tabId)?.session;
-      const open = announcements
-        .get(download.tabId)
-        ?.some(entry => !entry.claimed && !entry.swallowed && announcementKey(entry) === key);
+        const session = tabs.get(download.tabId)?.session;
+        const open = announcements
+          .get(download.tabId)
+          ?.some(entry => !entry.claimed && !entry.swallowed && announcementKey(entry) === key);
 
-      if (session === undefined || open !== true) {
-        return;
-      }
+        if (session === undefined || open !== true) {
+          return;
+        }
 
-      // No item ever claimed it: the browser raised the item where this guard could
-      // not see it, or never raised one at all. Either way the file may exist.
-      const need = needs.get(session) ?? {
-        expiresAt: now(),
-        kind: 'armed' as const,
-        session,
-        step: tabs.get(download.tabId)?.step,
-        tabId: download.tabId,
-        target: targetOf(download.url ?? ''),
-      };
+        // No item ever claimed it: the browser raised the item where this guard could
+        // not see it, or never raised one at all. Either way the file may exist.
+        const need = needs.get(session) ?? {
+          expiresAt: now(),
+          kind: 'armed' as const,
+          session,
+          step: tabs.get(download.tabId)?.step,
+          tabId: download.tabId,
+          target: targetOf(download.url ?? ''),
+        };
 
-      report({
-        filename:
-          download.suggestedFilename ?? requestedName(download.url) ?? 'the downloaded file',
-        itemId: undefined,
-        kind: 'escaped',
-        need,
-        reason: 'unobserved',
-        since: now(),
-        tabId: download.tabId,
-        url: download.url,
-      });
-    }, TRIPWIRE_MS);
+        report({
+          filename:
+            download.suggestedFilename ?? requestedName(download.url) ?? 'the downloaded file',
+          itemId: undefined,
+          kind: 'escaped',
+          need,
+          reason: 'unobserved',
+          since: now(),
+          tabId: download.tabId,
+          url: download.url,
+        });
+      },
+      timingOf('tripwireMs', TRIPWIRE_MS)
+    );
   };
 
   return {
@@ -1319,7 +1349,8 @@ export const createDownloadHold = ({
         // One gesture can hand the browser several files: a decision that stopped the first is not the whole answer
         // While the click's other item is still on its way, so the call keeps listening until the gesture has been
         // Quiet for the window, or the call's own bound is spent.
-        const quiet = decidedAt !== undefined && at - decidedAt >= SETTLE_QUIET_MS;
+        const quiet =
+          decidedAt !== undefined && at - decidedAt >= timingOf('settleQuietMs', SETTLE_QUIET_MS);
 
         if (decidedCount > 0 && decidedCount === stateCount && (at >= until || quiet)) {
           return 'decided';
@@ -1356,13 +1387,13 @@ export const createDownloadHold = ({
         let delay = until - at;
 
         if (decidedCount > 0 && decidedCount === stateCount && decidedAt !== undefined) {
-          delay = Math.min(delay, decidedAt + SETTLE_QUIET_MS - at);
+          delay = Math.min(delay, decidedAt + timingOf('settleQuietMs', SETTLE_QUIET_MS) - at);
         } else if (stateCount === 0 && !signed) {
           if (graceUntil > at) {
             delay = Math.min(delay, graceUntil - at);
           } else if (sign === 'pending') {
             // An external Document is still answering: re-check its sign on a bounded cadence until the deadline.
-            delay = Math.min(delay, HOLD_POLL_MS);
+            delay = Math.min(delay, timingOf('holdPollMs', HOLD_POLL_MS));
           }
         }
 

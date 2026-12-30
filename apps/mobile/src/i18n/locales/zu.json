@@ -465,7 +465,11 @@
         "disableConfirm": "Sebenzisa ama-ID emodeli omhlinzeki",
         "enabled": "Ukhiye manje uhlinzeka ngama-ID emodeli ekhathalogi ye-Kilo",
         "disabled": "Ukhiye manje uhlinzeka ngama-ID emodeli omhlinzeki"
-      }
+      },
+      "priority": "Ukubaluleka {{position}}",
+      "moveUp": "Hambisa {{provider}} phezulu",
+      "moveDown": "Hambisa {{provider}} phansi",
+      "reordered": "{{provider}} uhambiswe ekubalulekeni {{position}} kwezingu-{{total}}."
     },
     "dataExport": {
       "title": "Idatha yakho",
@@ -1382,6 +1386,7 @@
       "cancelReasonBitbucketPullRequestChanged": "Isicelo sokudonsa se-Bitbucket sashintsha, ngakho-ke lolu hlolo lwathathwa indawo.",
       "cancelReasonCancelled": "Lolu hlolo lwakhanselwa.",
       "cancelReasonInterrupted": "Lolu hlolo lwaphazanyiswa.",
+      "gitlabCredentialRejected": "I-GitLab yenqabe imininingwane yokufinyelela exhunyiwe ngenkathi ilungiselela lokhu kuhlolwa.",
       "selectAttempt": "Khetha umzamo",
       "attemptNumber": "Umzamo {{number}}"
     },
@@ -1649,6 +1654,83 @@
       "title": "Xazulula imicu yokuhlola elungisiwe",
       "githubSubtitle": "Uma ukuhlolwa kwakamuva kuqinisekisa ukuthi okutholakele kwe-Kilo kwangaphambili sekulungisiwe, xazulula leyo micu yokuhlola. Lokhu kufaka ukuhlolwa okwenziwe ngesandla okushicilela ku-PR. Imicu enezimpendulo, imicu evela kwabanye ababhali, kanye nokutholakele okungenabufakazi obuqinisekile kuhlala kuvuliwe.",
       "gitlabSubtitle": "Uma ukuhlolwa kwakamuva kuqinisekisa ukuthi okutholakele kwe-Kilo kwangaphambili sekulungisiwe, xazulula leyo micu yokuhlola. Ukuphela kokuhlolwa okuzenzakalelayo okuxazulula imicu; ukuhlolwa okwenziwe ngesandla kuzishiya zivuliwe. Imicu enezimpendulo, imicu evela kwabanye ababhali, kanye nokutholakele okungenabufakazi obuqinisekile kuhlala kuvuliwe."
+    },
+    "excludedBranches": {
+      "title": "Amagatsha ayisisekelo ashiwe",
+      "hint": "Umhloli wekhodi ngeke ahlole ngokuzenzakalelayo ama-PR avela kula magatsha kunoma yisiphi isinqolobane sekhodi. Amagama anembile futhi anaka ushalofu.",
+      "fieldLabel": "Igama legatsha",
+      "placeholder": "igama-legatsha",
+      "listLabel": "Amagatsha ashiwe",
+      "add": "Engeza",
+      "remove": "Susa {{branch}}",
+      "emptyTitle": "Awakho amagatsha ashiwe",
+      "invalid": "Sebenzisa igama legatsha elinezinhlamvu ezingu-1-255 futhi elingenazo izikhala noma izinhlamvu zokulawula.",
+      "limit": "Ungashiya amagatsha angafika ku-{{max}} kuzo zonke izinqolobane zekhodi.",
+      "count_one": "{{displayCount}} igatsha",
+      "count_other": "{{displayCount}} amagatsha"
+    },
+    "bitbucketOAuth": {
+      "title": "Uxhumano lwe-Bitbucket",
+      "attentionTitle": "Ukufinyelela ku-Bitbucket kudinga ukunakwa",
+      "attentionOverviewDescription": "Lolu xhumano lwe-Bitbucket ludinga ukunakwa ngaphambi kokuba izinqolobane zekhodi zitholakale.",
+      "reconnectDescription": "Uxhumano lwe-OAuth lwe-Bitbucket alukwazi ukusebenzisa imininingwane yalo yamanje yokuqinisekisa. Qhawula i-Bitbucket ku-Kilo, bese uyixhuma futhi nge-OAuth.",
+      "readOnlyTitle": "Ukuhlanganiswa kwenhlangano okufundwayo kuphela",
+      "readOnlyWorkspaceSelection": "Ungabuka uxhumano lwe-Bitbucket. Umnikazi wenhlangano noma umphathi wokukhokha kufanele akhethe indawo yokusebenza ngaphambi kokuba ukufinyelela ezinqolobaneni zekhodi kutholakale.",
+      "readOnlyReconnect": "Ungabuka uxhumano lwe-Bitbucket. Umnikazi wenhlangano noma umphathi wokukhokha kufanele aqhawule i-Bitbucket futhi ayixhume kabusha nge-OAuth.",
+      "waitingOtherUserTitle": "Ukukhethwa kwendawo yokusebenza kulindele omunye umsebenzisi",
+      "waitingOtherUserDescription": "Umsebenzisi oxhumile i-Bitbucket kuphela ongakhetha indawo yokusebenza. Mcele ukuthi ayikhethe ngaphambi kokuba ukufinyelela ezinqolobaneni zekhodi kutholakale.",
+      "noWorkspacesTitle": "Azikho izindawo zokusebenza ze-Bitbucket ezitholakalayo",
+      "noWorkspacesDescription": "Qhawula i-Bitbucket, bese uxhuma i-OAuth futhi nge-akhawunti ekwazi ukufinyelela endaweni yokusebenza.",
+      "chooseWorkspaceTitle": "Khetha indawo yokusebenza",
+      "chooseWorkspaceDescription": "Khetha indawo yokusebenza ye-Bitbucket okufanele isetshenziswe yile nhlangano ye-Kilo.",
+      "workspaceGroupLabel": "Indawo yokusebenza ye-Bitbucket",
+      "selectWorkspace": "Khetha indawo yokusebenza",
+      "selectFailed": "Akukwazekanga ukukhetha indawo yokusebenza ye-Bitbucket. Zama futhi.",
+      "manageConnection": "Phatha uxhumano",
+      "disconnectTitle": "Qhawula i-Bitbucket?",
+      "disconnectMessage": "I-Kilo izoyeka ukuhlola izicelo zokudonsa ze-Bitbucket zale nhlangano. Ungaxhuma futhi noma nini.",
+      "disconnectFailed": "Akukwazekanga ukuqhawula i-Bitbucket. Zama futhi."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "I-webhook ephethwe ayikwazanga ukususwa ngokuzenzakalelayo; yisuse ku-GitLab noma uphinde uvumelanise ama-webhook.",
+      "followUp": "Lungisa ukufinyelela noma izilungiselelo zephrojekthi ku-GitLab, bese uzikhetha futhi ugcine.",
+      "toast_other": "Umhloli wekhodi uvuliwe; izinqolobane zekhodi ezingu-{{count}} zivaliwe. Hlola imininingwane engezansi.",
+      "title_other": "Izinqolobane zekhodi ezingu-{{count}} zavalwa ngenkathi kuvulwa umhloli wekhodi",
+      "description_one": "Umhloli wekhodi uvuliwe kwezinye izinqolobane zekhodi ozikhethile. Inqolobane yekhodi engezansi ayikwazanga ukulungiselelwa futhi yasuswa ekukhetheni kwakho:",
+      "description_other": "Umhloli wekhodi uvuliwe kwezinye izinqolobane zekhodi ozikhethile. Izinqolobane zekhodi ezingezansi azikwazanga ukulungiselelwa futhi zasuswa ekukhetheni kwakho:",
+      "toast_one": "Umhloli wekhodi uvuliwe; {{count}} isinqolobane sekhodi savalwa. Hlola imininingwane ngezansi.",
+      "title_one": "{{count}} isinqolobane sekhodi savalwa ngenkathi kuvulwa uMhloli wekhodi"
+    },
+    "compute": {
+      "description": "Khetha umshini okusebenza kuwo ukuhlolwa kwekhodi ngakunye. $t(organization.auditLog.detail.dataCollection.followSetting) kusetshenziswa ikhompuyutha yokuhlola enikezelwe.",
+      "kiloDefaultDescription": "Ikhompiyutha yokuhlola enikezelwe",
+      "rowTitle": "Isabelo",
+      "rowLabel": "Ikhompiyutha: {{value}}",
+      "savedUnavailable": "Isabelo sokubala esigciniwe asitholakali. Khetha okumisiwe kwe-Kilo noma enye inketho.",
+      "loadFailed": "Asikwazanga ukulayisha izinketho zekhompiyutha.",
+      "reason": {
+        "kiloHosted": "Usayizi weziqukathi ezisingathwa yi-Kilo awatholakali ekuhloleni kwekhodi. Khetha okuzenzakalelayo kwe-Kilo noma isabelo se-BYOC.",
+        "unsupportedProvider": "Lo mhlinzeki wekhompiyutha akatholakali ekuhloleni kwekhodi. Khetha okuzenzakalelayo kwe-Kilo noma isabelo se-BYOC esisekelwayo.",
+        "disabled": "Ukukhetha ikhompiyutha akunikwe amandla kule nhlangano.",
+        "notOffered": "Lesi sabelo sekhompiyutha asisanikezwa."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Ikhompyutha ekhethiwe ayitholakali",
+      "fallbackDefaultReason": "Isabelo sekhompyutha esikhethiwe asitholakali.",
+      "fallbackRunsOnDefault": "Ukuhlolwa kwekhodi kusebenza kukhompyutha okuzenzakalelayo kwe-Kilo.",
+      "byocTitle": "Ukuhlolwa kwekhodi kusebenzisa ikhompyutha yakho yefu",
+      "byocDescription": "Ukuhlolwa kwekhodi ngakunye kusebenza ku-{{compute}}. Umhlinzeki wakho wefu ukhokhisa leyo khompyutha kwi-akhawunti yakho; amakhredithi e-Kilo amboza ukusetshenziswa kwemodeli kuphela.",
+      "errorTitle": "Intengo ye-Cloud Agent ayitholakali",
+      "errorDescription": "Ukuhlolwa kwekhodi kusebenzisa ama-Cloud Agent. Asikwazanga ukuqinisekisa ukukhokhiswa kwekhompyutha kule akhawunti.",
+      "policyTitle": "Ikhompyutha yokuhlolwa kwekhodi",
+      "policyIncluded": "Kufakiwe",
+      "policyRollout": "Akukho mali ekhokhwayo (ukusatshalaliswa)",
+      "policyUnavailable": "Akutholakali ekuhlolweni kwekhodi",
+      "paidTitle": "Ukuhlolwa kwekhodi kusebenzisa ama-Cloud Agent akhokhwayo",
+      "paidDescription": "Ukuhlolwa kwekhodi ngakunye kusebenzisa ikhompyutha ye-Cloud Agent, insiza ekhokhwayo.",
+      "paidUsage": "Ukusetshenziswa kwekhompyutha: {{rate}}. Izindleko zekhompyutha zikhokhiswa kumakhredithi akho e-Kilo, ngokuhlukene nokusetshenziswa kwemodeli.",
+      "priceUnavailable": "Intengo ayitholakali"
     }
   },
   "securityAgent": {
@@ -2651,7 +2733,13 @@
         "header": "Isihloko",
         "question": "Umbuzo",
         "options": "Izinketho"
-      }
+      },
+      "fileDiagnostics": "Ukuxilonga amafayela",
+      "diagnosticError": "Iphutha",
+      "loadingFullOutput": "Kuboniswa isibonakaliso. Kulayisha okukhiphayo okugcwele…",
+      "fullOutputUnavailable": "Okukhiphayo okugcwele akusatholakali. Kuboniswa isibonakaliso.",
+      "fullOutputTooLarge": "Okukhiphayo okugcwele kukhulu kakhulu ukuthi kungaboniswa lapha. Kuboniswa isibonakaliso.",
+      "fullOutputFailed": "Asikwazanga ukulayisha okukhiphayo okugcwele. Kuboniswa isibonakaliso."
     },
     "messageErrorBoundary": {
       "failedToRender": "Asikwazanga ukubonisa okuqukethwe."
@@ -3118,6 +3206,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Umphumela unqanyuliwe."
+    },
+    "runtimeContinuation": {
+      "title": "Kuqhubekile ngokuzenzakalelayo",
+      "interrupted": "Impendulo yangaphambilini yaphazanyiswa.",
+      "restarted": "Iseva yaqala kabusha ngenkathi i-agent isebenza.",
+      "output-limit": "Impendulo ifinyelele umkhawulo wamathokheni okukhiphayo."
     }
   },
   "bootstrap": {
@@ -3334,7 +3428,51 @@
     "productsUnavailablePlay": "Imikhiqizo ye-Google Play ayitholakali",
     "purchaseDifferentAccountPlay": "Lokhu kuthengwa kwe-Google Play akuxhunyiwe ku-akhawunti yakho ye-Kilo. Ngena nge-Google Account esetshenziselwe ukuthenga, bese uzama futhi.",
     "purchaseMissingPurchaseToken": "Ukuthenga kwe-Google Play akufakanga i-purchase token.",
-    "shareReferral": "Yabelana ngesimemo"
+    "shareReferral": "Yabelana ngesimemo",
+    "referrals": {
+      "appliedBonusValue": "Inani lebhonasi elisetshenzisiwe",
+      "appliedRewards": "Imiklomelo esetshenzisiwe",
+      "eligibilityActiveDescription": "Ungabelana manje. Imiklomelo ezuziwe ihlala ilindile kuze kube ukukhishwa okuyisisekelo kwe-Kilo Pass yanyanga zonke yomuntu siqu okufanelekile okulandelayo, bese umklomelo omdala olindile usetshenziswa ngokuzenzakalelayo.",
+      "eligibilityActiveTitle": "Ulungele ukukhishwa kwakho kwanyanga zonke okufanelekile okulandelayo.",
+      "eligibilityInactiveDescription": "Ungaqhubeka nokwabelana. Imiklomelo ezuziwe ihlala ilindile kuze kube ukukhishwa okuyisisekelo kwe-Kilo Pass yanyanga zonke yomuntu siqu okufanelekile kwakhiwe, bese umklomelo omdala olindile usetshenziswa ngokuzenzakalelayo.",
+      "eligibilityInactiveTitle": "Imiklomelo ihlala ilindile kuze kube i-Kilo Pass yakho yanyanga zonke iqala ukusebenza.",
+      "eligibilityLabel": "Ukufaneleka",
+      "eligibilityNoPassDescription": "Umklomelo ngamunye usetshenziswa ngokuzenzakalelayo ebhonasi yakho yamakhredithi yanyanga zonke efanelekile elandelayo uma une-Kilo Pass yanyanga zonke esebenzayo.",
+      "eligibilityNoPassTitle": "Noma yimuphi umsebenzisi we-Kilo angamema — umklomelo udinga i-Kilo Pass esebenzayo.",
+      "eligibilityPausedDescription": "Amapulani akhanseliwe noma amiswe agcina imiklomelo ezuziwe ilindile kuze kube i-Kilo Pass yanyanga zonke iqhubeka noma ivuselelwa ngokukhishwa okuyisisekelo okufanelekile, bese umklomelo omdala olindile usetshenziswa ngokuzenzakalelayo.",
+      "eligibilityPausedTitle": "Imiklomelo ilindela ukukhishwa kwakho kwanyanga zonke okufanelekile okulandelayo.",
+      "eligibilityYearlyDescription": "Ungaqhubeka nokwabelana nokuzuza. Imiklomelo elindile isetshenziswa ngokuzenzakalelayo kuphela ekukhishweni kwe-Kilo Pass yanyanga zonke okufanelekile kwesikhathi esizayo.",
+      "eligibilityYearlyTitle": "Amapulani onyaka awakwazi ukusebenzisa imiklomelo yezimemo okwamanje.",
+      "errorTitle": "Ayikwazanga ukulayisha imiklomelo yezimemo",
+      "historyLabel": "Umlando wemiklomelo",
+      "loadingLabel": "Kulayishwa imiklomelo yezimemo ze-Kilo Pass",
+      "noRewardsDescription": "Yabelana ngesixhumanisi sakho sesimemo se-Kilo Pass ukuze uzuzise ibhonasi yanyanga zonke yesikhathi esizayo ehlala ilindile kuze kube isetshenziswa ngokuzenzakalelayo.",
+      "noRewardsTitle": "Awukabi nemiklomelo yezimemo",
+      "pendingBonusValue": "Inani lebhonasi elindile",
+      "pendingRewards": "Imiklomelo elindile",
+      "referrerCapReachedDescription": "Kunikezwe imiklomelo yommemeli engu-{{granted}} kwengu-{{limit}}. Ungaqhubeka nokwabelana — abamemiwe abafanelekile basengazuza umklomelo wabo, kodwa ngeke uzuzise omunye umklomelo wommemeli.",
+      "referrerCapReachedTitle": "Umkhawulo wemiklomelo yommemeli ufinyelelwe",
+      "referrerRewardsGranted": "Imiklomelo yommemeli enikeziwe",
+      "referrerRewardsGrantedValue": "{{granted}} kwengu-{{limit}}",
+      "rewardApplied": "Kusetshenziswe {{date}}",
+      "rewardEarned": "Kuzuziwe {{date}}",
+      "rewardExpires": "Kuphelelwa yisikhathi {{date}}",
+      "rewardReviewRequired": "Ukubuyekezwa yithimba lokusekela kuyadingeka ngaphambi kokuba lo mklomelo ushintshe.",
+      "roleReferee": "Isimemo osisebenzisile",
+      "roleReferrer": "Isimemo osabelane ngaso",
+      "rowTitle": "Imiklomelo yezimemo",
+      "statusApplied": "Kusetshenziswe",
+      "statusCanceled": "Umklomelo ukhanseliwe",
+      "statusExpired": "Umklomelo ophelelwe yisikhathi",
+      "statusPending": "Kulindelwe ukukhishwa",
+      "statusReviewRequired": "Kudingeka ukubuyekezwa",
+      "statusReversed": "Kuhoxisiwe",
+      "summaryLabel": "Isifinyezo semiklomelo",
+      "tierUnknown": "Ipulani ye-Kilo Pass",
+      "title": "Izimemo ze-Kilo Pass",
+      "totalBonusValue": "Inani lebhonasi lilonke",
+      "totalRewards": "Isamba semiklomelo"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -4987,7 +5125,8 @@
     "metadataFailureProvider": "iphutha lomhlinzeki",
     "metadataFailureTool": "iphutha lethuluzi",
     "metadataStopped": "Umjikelezo wokugcina umisiwe",
-    "metadataFailureOther": "iphutha elingacacisiwe"
+    "metadataFailureOther": "iphutha elingacacisiwe",
+    "capped": "Kuboniswa imibiko yakamuva."
   },
   "systemSearch": {
     "couldNotOpenResult": "Asikwazanga ukuvula leli phumela lokusesha"
@@ -5076,7 +5215,28 @@
     },
     "topProjects": "Amaphrojekthi aphezulu",
     "topUsers": "Abasebenzisi abaphezulu",
-    "unattributed": "Okungabelwe"
+    "unattributed": "Okungabelwe",
+    "activeUsers": "Abasebenzisi abakhuthele",
+    "activeBots": "Amabhothi akhuthele",
+    "activeBotsCount_one": "+ {{displayCount}} ibhothi",
+    "activeBotsCount_other": "+ {{displayCount}} amabhothi",
+    "featureAdoption": {
+      "title": "Ukwamukelwa kwezici",
+      "description": "Bona ukuthi yiziphi izici zenhlangano ezilungiselelwe noma esezisetshenzisiwe.",
+      "featuresAdopted": "izici ezamukelwe",
+      "progressA11y": "{{percent}}% yezici ezamukelwe",
+      "emptyTitle": "Ayikho idatha yokwamukelwa kwezici okwamanje",
+      "emptyDescription": "Imininingwane yokwamukelwa ibonakala uma inhlangano ilungiselela noma isebenzisa isici se-Enterprise.",
+      "notEnabled": "Akukuvunyelwe",
+      "notUsed": "Akusetshenziswanga",
+      "sourceControlTitle": "Ukulawulwa komthombo",
+      "sourceControlDescription": "Xhuma i-GitHub noma i-GitLab ukuze ulethe izindawo zokugcina nemigudu yokusebenza yokuthuthukisa ku-Kilo.",
+      "codeReviewerDescription": "Sebenzisa ukubuyekezwa okusizwa yi-AI kuzicelo zokudonsa noma izicelo zokuhlanganisa.",
+      "securityAgentDescription": "Qapha izindawo zokugcina ukuze uthole izinto ezitholakele kwezokuphepha namathuba okulungisa.",
+      "teamWorkflowTitle": "Umjikelezo wokusebenza weqembu",
+      "teamWorkflowDescription": "Xhuma i-Slack, i-Discord, noma i-Linear ukuletha i-Kilo kumjikelezo wokusebenza weqembu lakho.",
+      "cloudAgentDescription": "Qala iseshini ye-Cloud Agent yomsebenzi wokuthuthukisa wenhlangano."
+    }
   },
   "integrations": {
     "title": "Ukuhlanganiswa",
@@ -5132,6 +5292,7 @@
     "triggers": {
       "title": "Izibangeli nama-webhook",
       "subtitle": "Yenza kuzenzekele ukusebenza kwe-Cloud Agent kusuka ocingweni lwe-webhook noma ohlelweni lwesikhathi.",
+      "capped": "Kuboniswa izibangeli zakamuva.",
       "new": "Isibangeli esisha",
       "create": "Dala isibangeli",
       "emptyTitle": "Azikho izibangeli okwamanje",
@@ -5209,7 +5370,18 @@
         "authHeaderRequired": "Faka igama leheda.",
         "authSecretRequired": "Faka imfihlo eyabiwe.",
         "authSecretTooShort": "Sebenzisa okungenani izinhlamvu eziyi-16."
-      }
+      },
+      "skipIfRunning": "Yeqa uma ukusebenza kwangaphambilini kusaqhubeka",
+      "skipIfRunningDescriptionWebhook": "Izicelo ze-webhook ziyamukelwa futhi ziyeqwa uma ukusebenza kusaqhubeka.",
+      "skipIfRunningDescriptionScheduled": "Ukusebenza okuhleliwe kuyeqwa kuze kuphele ukusebenza kwamanje.",
+      "sandboxHelp": "Okuzenzakalelayo kusebenzisa irepository ye-Cloud Agent yakho kanye nezimiso eziyisisekelo zenhlangano. Ukukhetha isandbox kungase kuthinte izindleko ze-Compute.",
+      "sandboxLoading": "Kulayishwa izinketho zesandbox...",
+      "sandboxLoadFailed": "Izinketho zesandbox azikwazekanga ukulayishwa. Zama futhi ukuze ushintshe isandbox, noma ukhethe Okuzenzakalelayo.",
+      "sandboxUnavailableSaved": "Isandbox egciniwe ayisanikezwa. Iyagcinwa ngaphandle uma ukhetha esinye isandbox noma Okuzenzakalelayo.",
+      "sandboxUnavailableSelected": "Isandbox ekhethiwe ayitholakali. Khetha esinye isandbox noma Okuzenzakalelayo.",
+      "sandboxRetry": "Zama futhi izinketho zesandbox",
+      "sandboxDedicatedLegacy": "I-Dedicated Standard (legacy)",
+      "sandboxUnavailableSuffix": "(ayitholakali)"
     }
   },
   "sessionShare": {
@@ -5338,7 +5510,28 @@
     "autoRoutingModeDescription": "Khetha Ukunemba okuhle kakhulu ngokwedola, Ukunemba okuhle kakhulu, noma Okushibhile kakhulu, noma uthole imodi yelungu ngalinye njengefa.",
     "customRoutersTitle": "Amaroutha angokwezifiso",
     "customRoutersDescription": "Dlulisa izicelo kuqoqo lamamodeli owakhethayo, nesimo sokungena nenqubekela phambili ye-benchmark.",
-    "openAutoRouting": "Vula ukuhlela okuzenzakalelayo"
+    "openAutoRouting": "Vula ukuhlela okuzenzakalelayo",
+    "enableNewModels": "Vula amamodeli amasha ngokuzenzakalela",
+    "enableNewModelsNote": "Amalungu angasebenzisa amamodeli amasha ngokushesha lapho umhlinzeki ovunyelwe ewatholakalisa khona.",
+    "disableNewModelsNote": "Amamodeli amasha ahlala ecishiwe aze umlawuli awavule kuthebhu yamaModeli. Imodeli ngayinye entsha ibhalwe kulogu yokuhlola.",
+    "newModelsAutoTierRefusal": "Shintsha noma yiluphi izinga le-Organization Auto elisetshenziswa njenge-routa noma i-fallback ngaphambi kokucisha amamodeli amasha ngokuzenzakalela.",
+    "providersFilteredEmpty": "Abekho abahlinzeki abahambisana nalezi zihlungi.",
+    "providerFiltersTitle": "Izihlungi zabahlinzeki",
+    "providerFiltersOpen": "Izihlungi",
+    "providerFilterNoTraining": "Akukho ukuqeqeshwa",
+    "providerFilterZdr": "Ukugcinwa kwedatha okuyiziro (ZDR)",
+    "providerFilterReported": "Kubikiwe",
+    "providerFilterNotGuaranteed": "Akuqinisekisiwe",
+    "providerFilterLocation": "Ikomkhulu",
+    "providerFilterLocationEmpty": "Akukho lwazi lwekomkhulu olutholakalayo.",
+    "providerFilterChipNoTraining": "Akukho ukuqeqeshwa: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Indawo: {{value}}",
+    "providerFilterRemove": "Susa {{filter}}",
+    "providerMetadataError": "Imininingwane yomhlinzeki ayikwazanga ukulayishwa.",
+    "providerMetadataErrorDescription": "Zama futhi ukuze ubone amabheji enqubomgomo nezihlungi zekomkhulu.",
+    "providerBadgeSafetyOnly": "Ukuphepha kuphela",
+    "providerBadgeByokRequired": "Kudingeka i-BYOK"
   },
   "settingsSearch": {
     "placeholder": "Sesha okuncamelayo",
@@ -5371,7 +5564,14 @@
     "billingDateRenewsAt": "Kuvuselelwa ngo",
     "attentionPastDue": "Kudingeka ukubuyiselwa kwenkokhelo ngaphambi kwe-{{date}}.",
     "attentionPendingCancellation": "Ukufinyelela kuhlala kusebenza kuze kube {{date}}.",
-    "staleRefresh": "Asikwazanga ukuvuselela izinhlelo zakho zokubhala amakhodi."
+    "staleRefresh": "Asikwazanga ukuvuselela izinhlelo zakho zokubhala amakhodi.",
+    "cancelDialogTitle": "Khansela {{plan}}?",
+    "cancelDialogMessage": "Ibhaliso lakho le-{{plan}} lihlala lisebenza kuze kube {{date}}. Ngaleso sikhathi, ukukhokhiswa kuyama, i-Kilo isusa ukhiye we-{{provider}} ofakiwe uma ungakafaki okunye esikhundleni sakho, futhi ihoxisa imvume ekhishwe yile bhaliso.",
+    "cancelAtPeriodEnd": "Khansela ekupheleni kwenkathi",
+    "keepSubscription": "Gcina ibhaliso",
+    "cancelled": "Ibhaliso lohlelo lokubhala amakhodi lizokhanselwa ekupheleni kwenkathi",
+    "detailEmptyTitle": "Ibhaliso alitholakalanga",
+    "detailEmptyDescription": "Leli bhaliso lohlelo lokubhala amakhodi alisatholakali."
   },
   "ssh": {
     "title": "SSH",

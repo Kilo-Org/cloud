@@ -465,7 +465,11 @@
         "disableConfirm": "Tumia vitambulisho vya modeli vya mtoa huduma",
         "enabled": "Ufunguo sasa unatumikia vitambulisho vya modeli vya katalogi ya Kilo",
         "disabled": "Ufunguo sasa unatumikia vitambulisho vya modeli vya mtoa huduma"
-      }
+      },
+      "priority": "Kipaumbele {{position}}",
+      "moveUp": "Sogeza {{provider}} juu",
+      "moveDown": "Sogeza {{provider}} chini",
+      "reordered": "{{provider}} imesogezwa hadi kipaumbele {{position}} kati ya {{total}}."
     },
     "dataExport": {
       "title": "Data yako",
@@ -1382,6 +1386,7 @@
       "cancelReasonBitbucketPullRequestChanged": "Ombi la kuvuta la Bitbucket limebadilika, kwa hivyo ukaguzi huu umebadilishwa.",
       "cancelReasonCancelled": "Ukaguzi huu umeghairiwa.",
       "cancelReasonInterrupted": "Ukaguzi huu umekatizwa.",
+      "gitlabCredentialRejected": "GitLab ilikataa kitambulisho kilichounganishwa wakati wa kuandaa ukaguzi huu.",
       "selectAttempt": "Chagua jaribio",
       "attemptNumber": "Jaribio {{number}}"
     },
@@ -1649,6 +1654,83 @@
       "title": "Tatua nyuzi za ukaguzi zilizorekebishwa",
       "githubSubtitle": "Wakati ukaguzi wa baadaye unathibitisha kuwa tatizo la awali la Kilo limerekebishwa, tatua uzi huo wa ukaguzi. Hii inajumuisha ukaguzi wa mkono unaochapisha kwenye ombi la kuvuta. Nyuzi zenye majibu, nyuzi kutoka kwa waandishi wengine, na matatizo yasiyo na ushahidi wa uhakika hubaki wazi.",
       "gitlabSubtitle": "Wakati ukaguzi wa baadaye unathibitisha kuwa tatizo la awali la Kilo limerekebishwa, tatua uzi huo wa ukaguzi. Ukaguzi wa kiotomatiki pekee hutatua nyuzi; ukaguzi wa mkono huacha nyuzi wazi. Nyuzi zenye majibu, nyuzi kutoka kwa waandishi wengine, na matatizo yasiyo na ushahidi wa uhakika hubaki wazi."
+    },
+    "excludedBranches": {
+      "title": "Matawi ya msingi yaliyorukwa",
+      "hint": "Mkaguzi wa msimbo hatakagua kiotomatiki PR kutoka kwenye matawi haya katika hazina yoyote. Majina ni halisi na yanazingatia herufi kubwa na ndogo.",
+      "fieldLabel": "Jina la tawi",
+      "placeholder": "jina-la-tawi",
+      "listLabel": "Matawi yaliyorukwa",
+      "add": "Ongeza",
+      "remove": "Ondoa {{branch}}",
+      "emptyTitle": "Hakuna matawi yaliyorukwa",
+      "invalid": "Tumia jina la tawi lenye vibambo 1-255 bila nafasi au vibambo vya kudhibiti.",
+      "limit": "Unaweza kuruka hadi {{max}} matawi katika hazina zote.",
+      "count_one": "tawi {{displayCount}}",
+      "count_other": "matawi {{displayCount}}"
+    },
+    "bitbucketOAuth": {
+      "title": "Muunganisho wa Bitbucket",
+      "attentionTitle": "Ufikiaji wa Bitbucket unahitaji uangalizi",
+      "attentionOverviewDescription": "Muunganisho huu wa Bitbucket unahitaji uangalizi kabla ya hazina kupatikana.",
+      "reconnectDescription": "Muunganisho wa Bitbucket OAuth hauwezi kutumia kitambulisho chake cha sasa. Tenganisha Bitbucket na Kilo, kisha iunganishe tena kwa OAuth.",
+      "readOnlyTitle": "Muunganisho wa shirika wa kusoma tu",
+      "readOnlyWorkspaceSelection": "Unaweza kuona muunganisho wa Bitbucket. Mmiliki wa shirika au msimamizi wa malipo lazima achague nafasi ya kazi kabla ya ufikiaji wa hazina kupatikana.",
+      "readOnlyReconnect": "Unaweza kuona muunganisho wa Bitbucket. Mmiliki wa shirika au msimamizi wa malipo lazima atenganishe Bitbucket na kuiunganisha tena kwa OAuth.",
+      "waitingOtherUserTitle": "Uchaguzi wa nafasi ya kazi unasubiri mtumiaji mwingine",
+      "waitingOtherUserDescription": "Ni mtumiaji pekee aliyeunganisha Bitbucket anayeweza kuchagua nafasi ya kazi. Mwombe aichague kabla ya ufikiaji wa hazina kupatikana.",
+      "noWorkspacesTitle": "Hakuna nafasi za kazi za Bitbucket zinazopatikana",
+      "noWorkspacesDescription": "Tenganisha Bitbucket, kisha unganisha tena OAuth kwa akaunti inayoweza kufikia nafasi ya kazi.",
+      "chooseWorkspaceTitle": "Chagua nafasi ya kazi",
+      "chooseWorkspaceDescription": "Chagua nafasi ya kazi ya Bitbucket ambayo shirika hili la Kilo linapaswa kutumia.",
+      "workspaceGroupLabel": "Nafasi ya kazi ya Bitbucket",
+      "selectWorkspace": "Chagua nafasi ya kazi",
+      "selectFailed": "Imeshindikana kuchagua nafasi ya kazi ya Bitbucket. Jaribu tena.",
+      "manageConnection": "Simamia muunganisho",
+      "disconnectTitle": "Tenganisha Bitbucket?",
+      "disconnectMessage": "Kilo itaacha kukagua maombi ya kuvuta ya Bitbucket kwa shirika hili. Unaweza kuunganisha tena wakati wowote.",
+      "disconnectFailed": "Imeshindikana kutenganisha Bitbucket. Jaribu tena."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Webhook iliyosimamiwa haikuweza kuondolewa kiotomatiki; iondoe kwenye GitLab au usawazishe webhook tena.",
+      "followUp": "Rekebisha ufikiaji au mipangilio ya mradi kwenye GitLab, kisha zichague tena na uhifadhi.",
+      "toast_other": "Mkaguzi wa msimbo amewashwa; hazina {{count}} zilizimwa. Pitia maelezo hapa chini.",
+      "title_other": "Hazina {{count}} zilizimwa wakati wa kuwezesha Mkaguzi wa Msimbo",
+      "description_one": "Mkaguzi wa Msimbo umewezeshwa kwa hazina zako nyingine zilizochaguliwa. Hazina iliyo hapa chini haikuweza kusanidiwa na iliondolewa kwenye uteuzi wako:",
+      "description_other": "Mkaguzi wa Msimbo umewezeshwa kwa hazina zako nyingine zilizochaguliwa. Hazina zilizo hapa chini hazikuweza kusanidiwa na ziliondolewa kwenye uteuzi wako:",
+      "toast_one": "Mkaguzi wa msimbo amewashwa; hazina {{count}} imezimwa. Kagua maelezo hapa chini.",
+      "title_one": "Hazina {{count}} imezimwa wakati wa kuwasha Mkaguzi wa msimbo"
+    },
+    "compute": {
+      "description": "Chagua mashine ambayo kila ukaguzi wa msimbo unaendeshwa nayo. $t(organization.auditLog.detail.dataCollection.followSetting) hutumia kompyuta maalum ya ukaguzi.",
+      "kiloDefaultDescription": "Kompyuta maalum ya ukaguzi",
+      "rowTitle": "Ugawaji",
+      "rowLabel": "Kompyuta: {{value}}",
+      "savedUnavailable": "Ugawaji wa kompyuta uliohifadhiwa haupatikani. Chagua chaguo la msingi la Kilo au chaguo lingine.",
+      "loadFailed": "Imeshindikana kupakia chaguo za kompyuta.",
+      "reason": {
+        "kiloHosted": "Ukubwa wa kontena unaohifadhiwa na Kilo haupatikani kwa ukaguzi wa msimbo. Chagua chaguo-msingi la Kilo au ugawaji wa BYOC.",
+        "unsupportedProvider": "Mtoa huduma huyu wa kompyuta hapatikani kwa ukaguzi wa msimbo. Chagua chaguo-msingi la Kilo au ugawaji wa BYOC unaotumika.",
+        "disabled": "Uteuzi wa kompyuta haujawashwa kwa shirika hili.",
+        "notOffered": "Ugawaji huu wa kompyuta hautolewi tena."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Kompyuta iliyochaguliwa haipatikani",
+      "fallbackDefaultReason": "Ugawaji wa kompyuta uliochaguliwa haupatikani.",
+      "fallbackRunsOnDefault": "Ukaguzi wa msimbo huendeshwa kwenye kompyuta chaguo-msingi ya Kilo.",
+      "byocTitle": "Ukaguzi wa msimbo hutumia kompyuta yako ya wingu",
+      "byocDescription": "Kila ukaguzi wa msimbo huendeshwa kwenye {{compute}}. Mtoa huduma wako wa wingu hutoza kompyuta hiyo kwenye akaunti yako; krediti za Kilo hugharamia matumizi ya modeli tu.",
+      "errorTitle": "Bei ya Wakala wa Wingu haipatikani",
+      "errorDescription": "Ukaguzi wa msimbo hutumia Mawakala wa Wingu. Hatukuweza kuthibitisha malipo ya kompyuta kwa akaunti hii.",
+      "policyTitle": "Kompyuta ya ukaguzi wa msimbo",
+      "policyIncluded": "Imejumuishwa",
+      "policyRollout": "Hakuna malipo (wakati wa uzinduzi)",
+      "policyUnavailable": "Haipatikani kwa ukaguzi wa msimbo",
+      "paidTitle": "Ukaguzi wa msimbo hutumia Mawakala wa Wingu wanaolipwa",
+      "paidDescription": "Kila ukaguzi wa msimbo hutumia kompyuta ya Wakala wa Wingu, rasilimali inayolipwa.",
+      "paidUsage": "Matumizi ya kompyuta: {{rate}}. Gharama za kompyuta hutozwa kwenye krediti zako za Kilo, tofauti na matumizi ya modeli.",
+      "priceUnavailable": "Bei haipatikani"
     }
   },
   "securityAgent": {
@@ -2651,7 +2733,13 @@
         "header": "Kichwa",
         "question": "Swali",
         "options": "Chaguo"
-      }
+      },
+      "fileDiagnostics": "Uchunguzi wa faili",
+      "diagnosticError": "Hitilafu",
+      "loadingFullOutput": "Inaonyesha onyesho la awali. Inapakia matokeo kamili…",
+      "fullOutputUnavailable": "Matokeo kamili hayapatikani tena. Inaonyesha onyesho la awali.",
+      "fullOutputTooLarge": "Matokeo kamili ni makubwa mno kuonyeshwa hapa. Inaonyesha onyesho la awali.",
+      "fullOutputFailed": "Imeshindikana kupakia matokeo kamili. Inaonyesha onyesho la awali."
     },
     "messageErrorBoundary": {
       "failedToRender": "Imeshindikana kuonyesha maudhui."
@@ -3118,6 +3206,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Matokeo yamekatwa."
+    },
+    "runtimeContinuation": {
+      "title": "Imeendelea kiotomatiki",
+      "interrupted": "Jibu lililotangulia lilikatika.",
+      "restarted": "Seva ilianzishwa upya wakati wakala alikuwa akifanya kazi.",
+      "output-limit": "Jibu limefikia kikomo cha tokeni za matokeo."
     }
   },
   "bootstrap": {
@@ -3334,7 +3428,51 @@
     "productsUnavailablePlay": "Bidhaa za Google Play hazipatikani",
     "purchaseDifferentAccountPlay": "Ununuzi huu wa Google Play haujaunganishwa na akaunti yako ya Kilo. Ingia na Akaunti ya Google iliyotumika kwa ununuzi, kisha ujaribu tena.",
     "purchaseMissingPurchaseToken": "Ununuzi wa Google Play haukujumuisha tokeni ya ununuzi.",
-    "shareReferral": "Shiriki rufaa"
+    "shareReferral": "Shiriki rufaa",
+    "referrals": {
+      "appliedBonusValue": "Thamani ya bonasi iliyotumika",
+      "appliedRewards": "Zawadi zilizotumika",
+      "eligibilityActiveDescription": "Unaweza kushiriki sasa. Zawadi ulizozipata zinabaki zinasubiri hadi utolewaji wa msingi wa Kilo Pass yako binafsi wa kila mwezi unaostahiki ujao, kisha zawadi ya zamani zaidi inayosubiri hutumika kiotomatiki.",
+      "eligibilityActiveTitle": "Tayari kwa utolewaji wako ujao wa kila mwezi unaostahiki.",
+      "eligibilityInactiveDescription": "Unaweza kuendelea kushiriki. Zawadi zilizopatikana zinabaki zinasubiri hadi utolewaji wa msingi wa Kilo Pass yako binafsi wa kila mwezi unaostahiki utolewe, kisha zawadi ya zamani zaidi inayosubiri hutumika kiotomatiki.",
+      "eligibilityInactiveTitle": "Zawadi zinabaki zinasubiri hadi pass yako ya kila mwezi ianze kutumika.",
+      "eligibilityLabel": "Kustahiki",
+      "eligibilityNoPassDescription": "Kila zawadi hutumika kiotomatiki kwa bonasi yako ya salio ya kila mwezi inayostahiki wakati unayo Kilo Pass ya kila mwezi inayotumika.",
+      "eligibilityNoPassTitle": "Mtumiaji yeyote wa Kilo anaweza kurejelea — zawadi inahitaji Kilo Pass inayotumika.",
+      "eligibilityPausedDescription": "Mipango iliyoghairiwa au iliyosimamishwa huweka zawadi zilizopatikana zikisubiri hadi pass ya kila mwezi ianze tena au ihuishwe na utolewaji wa msingi unaostahiki, kisha zawadi ya zamani zaidi inayosubiri hutumika kiotomatiki.",
+      "eligibilityPausedTitle": "Zawadi zinasubiri utolewaji wako ujao wa kila mwezi unaostahiki.",
+      "eligibilityYearlyDescription": "Unaweza kuendelea kushiriki na kupata. Zawadi zinazosubiri hutumika kiotomatiki tu kwa utolewaji wa baadaye wa Kilo Pass ya kila mwezi unaostahiki.",
+      "eligibilityYearlyTitle": "Mipango ya mwaka haiwezi kutumia zawadi za marejeleo bado.",
+      "errorTitle": "Imeshindwa kupakia zawadi za marejeleo",
+      "historyLabel": "Historia ya zawadi",
+      "loadingLabel": "Inapakia zawadi za marejeleo za Kilo Pass",
+      "noRewardsDescription": "Shiriki kiungo chako cha marejeleo cha Kilo Pass ili kupata bonasi ya baadaye ya kila mwezi ambayo inabaki ikisubiri hadi itumike kiotomatiki.",
+      "noRewardsTitle": "Bado hakuna zawadi za marejeleo",
+      "pendingBonusValue": "Thamani ya bonasi inayosubiri",
+      "pendingRewards": "Zawadi zinazosubiri",
+      "referrerCapReachedDescription": "{{granted}} kati ya {{limit}} zawadi za mtoa marejeleo zimetolewa. Unaweza kuendelea kushiriki — waliorejelewa wanaostahiki bado wanaweza kupata zawadi yao, lakini hutapata zawadi nyingine ya mtoa marejeleo.",
+      "referrerCapReachedTitle": "Kikomo cha zawadi za marejeleo kimefikiwa",
+      "referrerRewardsGranted": "Zawadi za mtoa marejeleo zilizotolewa",
+      "referrerRewardsGrantedValue": "{{granted}} kati ya {{limit}}",
+      "rewardApplied": "Imetumika {{date}}",
+      "rewardEarned": "Imepatikana {{date}}",
+      "rewardExpires": "Inaisha {{date}}",
+      "rewardReviewRequired": "Uhakiki wa usaidizi unahitajika kabla ya zawadi hii kubadilika.",
+      "roleReferee": "Marejeleo uliyoyatumia",
+      "roleReferrer": "Marejeleo uliyoshiriki",
+      "rowTitle": "Zawadi za marejeleo",
+      "statusApplied": "Imetumika",
+      "statusCanceled": "Zawadi imeghairiwa",
+      "statusExpired": "Zawadi imeisha muda",
+      "statusPending": "Inasubiri utolewaji",
+      "statusReviewRequired": "Uhakiki unahitajika",
+      "statusReversed": "Imerejeshwa",
+      "summaryLabel": "Muhtasari wa zawadi",
+      "tierUnknown": "Mpango wa Kilo Pass",
+      "title": "Marejeleo ya Kilo Pass",
+      "totalBonusValue": "Jumla ya thamani ya bonasi",
+      "totalRewards": "Jumla ya zawadi"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -4987,7 +5125,8 @@
     "metadataFailureProvider": "hitilafu ya mtoa huduma",
     "metadataFailureTool": "hitilafu ya zana",
     "metadataStopped": "Zamu ya mwisho ilisimamishwa",
-    "metadataFailureOther": "hitilafu isiyojulikana"
+    "metadataFailureOther": "hitilafu isiyojulikana",
+    "capped": "Inaonyesha ripoti za hivi karibuni."
   },
   "systemSearch": {
     "couldNotOpenResult": "Imeshindikana kufungua matokeo haya ya utafutaji"
@@ -5076,7 +5215,28 @@
     },
     "topProjects": "Miradi inayoongoza",
     "topUsers": "Watumiaji wanaoongoza",
-    "unattributed": "Bila kuhusishwa"
+    "unattributed": "Bila kuhusishwa",
+    "activeUsers": "Watumiaji amilifu",
+    "activeBots": "Boti amilifu",
+    "activeBotsCount_one": "+ {{displayCount}} boti",
+    "activeBotsCount_other": "+ {{displayCount}} boti",
+    "featureAdoption": {
+      "title": "Kupitishwa kwa vipengele",
+      "description": "Tazama ni vipengele gani vya shirika vilivyowekwa au vilivyotumika.",
+      "featuresAdopted": "vipengele vilivyopitishwa",
+      "progressA11y": "{{percent}}% ya vipengele vimepitishwa",
+      "emptyTitle": "Hakuna data ya kupitishwa kwa vipengele bado",
+      "emptyDescription": "Maelezo ya kupitishwa yanaonekana mara shirika linapoweka au kutumia kipengele cha Enterprise.",
+      "notEnabled": "Hakijawashwa",
+      "notUsed": "Hakijatumika",
+      "sourceControlTitle": "Udhibiti wa vyanzo",
+      "sourceControlDescription": "Unganisha GitHub au GitLab ili kuleta repositori na mitiririko ya kazi ya uendelezaji ndani ya Kilo.",
+      "codeReviewerDescription": "Endesha ukaguzi unaosaidiwa na AI kwenye maombi ya kuvuta au maombi ya kuunganisha.",
+      "securityAgentDescription": "Fuatilia repositori kwa Ugunduzi wa Usalama na fursa za kurekebisha.",
+      "teamWorkflowTitle": "Mtiririko wa kazi wa timu",
+      "teamWorkflowDescription": "Unganisha Slack, Discord, au Linear ili kuleta Kilo katika mtiririko wa kazi wa timu yako.",
+      "cloudAgentDescription": "Anzisha kikao cha Wakala wa Wingu kwa kazi ya uendelezaji ya shirika."
+    }
   },
   "integrations": {
     "title": "Miunganisho",
@@ -5132,6 +5292,7 @@
     "triggers": {
       "title": "Vichocheo na ndoano za wavuti",
       "subtitle": "Endesha utekelezaji wa Cloud Agent kiotomatiki kutoka kwa mwito wa ndoano ya wavuti au kwa ratiba.",
+      "capped": "Inaonyesha vichocheo vya hivi karibuni.",
       "new": "Kichocheo kipya",
       "create": "Unda kichocheo",
       "emptyTitle": "Hakuna vichocheo bado",
@@ -5209,7 +5370,18 @@
         "authHeaderRequired": "Weka jina la kichwa.",
         "authSecretRequired": "Weka siri inayoshirikiwa.",
         "authSecretTooShort": "Tumia angalau herufi 16."
-      }
+      },
+      "skipIfRunning": "Ruka ikiwa utekelezaji wa awali bado unaendelea",
+      "skipIfRunningDescriptionWebhook": "Maombi ya ndoano ya wavuti hupokelewa na kurukwa wakati utekelezaji unaendelea.",
+      "skipIfRunningDescriptionScheduled": "Utekelezaji ulioratibiwa hurukwa hadi utekelezaji wa sasa uishe.",
+      "sandboxHelp": "Kiotomatiki hutumia chaguo-msingi za hazina na shirika za Cloud Agent yako. Uteuzi wa sandbox unaweza kuathiri gharama za Compute.",
+      "sandboxLoading": "Inapakia chaguo za sandbox...",
+      "sandboxLoadFailed": "Chaguo za sandbox hazikuweza kupakiwa. Jaribu tena ili kubadilisha sandbox, au chagua Kiotomatiki.",
+      "sandboxUnavailableSaved": "Sandbox iliyohifadhiwa haitolewi tena. Inaendelea kuhifadhiwa isipokuwa uchague sandbox nyingine au Kiotomatiki.",
+      "sandboxUnavailableSelected": "Sandbox iliyochaguliwa haipatikani. Chagua sandbox nyingine au Kiotomatiki.",
+      "sandboxRetry": "Jaribu tena chaguo za sandbox",
+      "sandboxDedicatedLegacy": "Kiwango Maalum (cha zamani)",
+      "sandboxUnavailableSuffix": "(haipatikani)"
     }
   },
   "sessionShare": {
@@ -5338,7 +5510,28 @@
     "autoRoutingModeDescription": "Chagua Usahihi bora kwa dola, Usahihi bora, au Nafuu zaidi, au urithi hali ya kila mwanachama.",
     "customRoutersTitle": "Vipanga njia maalum",
     "customRoutersDescription": "Elekeza maombi kwenye kundi la modeli unazochagua, pamoja na hali ya kuingia na maendeleo ya kipimo.",
-    "openAutoRouting": "Fungua Uelekezaji otomatiki"
+    "openAutoRouting": "Fungua Uelekezaji otomatiki",
+    "enableNewModels": "Washa modeli mpya kwa chaguo-msingi",
+    "enableNewModelsNote": "Wanachama wanaweza kutumia modeli mpya mara tu mtoa huduma aliyewashwa anapozitoa.",
+    "disableNewModelsNote": "Modeli mpya hubaki zimezimwa hadi msimamizi azishe kwenye kichupo cha Modeli. Kila modeli mpya huorodheshwa katika kumbukumbu za ukaguzi.",
+    "newModelsAutoTierRefusal": "Badilisha kiwango chochote cha Organization Auto kinachotumika kama njia au mbadala kabla ya kuzima modeli mpya kwa chaguo-msingi.",
+    "providersFilteredEmpty": "Hakuna watoa huduma wanaolingana na vichujio hivi.",
+    "providerFiltersTitle": "Vichujio vya watoa huduma",
+    "providerFiltersOpen": "Vichujio",
+    "providerFilterNoTraining": "Hakuna mafunzo",
+    "providerFilterZdr": "Uhifadhi wa data wa sifuri (ZDR)",
+    "providerFilterReported": "Imeripotiwa",
+    "providerFilterNotGuaranteed": "Haijahakikishwa",
+    "providerFilterLocation": "Makao makuu",
+    "providerFilterLocationEmpty": "Hakuna taarifa za makao makuu zinazopatikana.",
+    "providerFilterChipNoTraining": "Hakuna mafunzo: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Eneo: {{value}}",
+    "providerFilterRemove": "Ondoa {{filter}}",
+    "providerMetadataError": "Maelezo ya mtoa huduma hayakuweza kupakiwa.",
+    "providerMetadataErrorDescription": "Jaribu tena ili kuona beji za sera na vichujio vya makao makuu.",
+    "providerBadgeSafetyOnly": "Usalama pekee",
+    "providerBadgeByokRequired": "BYOK inahitajika"
   },
   "settingsSearch": {
     "placeholder": "Utafutaji wa mapendeleo",
@@ -5371,7 +5564,14 @@
     "billingDateRenewsAt": "Inasasishwa tarehe",
     "attentionPastDue": "Urejeshaji wa malipo unahitajika kabla ya {{date}}.",
     "attentionPendingCancellation": "Ufikiaji unabaki hai hadi {{date}}.",
-    "staleRefresh": "Imeshindwa kusasisha Mipango yako ya Uandishi wa Programu."
+    "staleRefresh": "Imeshindwa kusasisha Mipango yako ya Uandishi wa Programu.",
+    "cancelDialogTitle": "Ghairi {{plan}}?",
+    "cancelDialogMessage": "Usajili wako wa {{plan}} unabaki hai hadi {{date}}. Wakati huo, malipo yanasimama, Kilo hufuta ufunguo wa {{provider}} uliosakinishwa ikiwa hujauibadilisha, na kubatilisha kitambulisho kilichotolewa kwa usajili huu.",
+    "cancelAtPeriodEnd": "Ghairi mwishoni mwa kipindi",
+    "keepSubscription": "Endeleza usajili",
+    "cancelled": "Usajili wa Mpango wa Uandishi wa Programu utaghairiwa mwishoni mwa kipindi",
+    "detailEmptyTitle": "Usajili haukupatikana",
+    "detailEmptyDescription": "Usajili huu wa Mpango wa Uandishi wa Programu haupatikani tena."
   },
   "ssh": {
     "title": "SSH",

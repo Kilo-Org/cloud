@@ -10,31 +10,90 @@ import {
   exportUsageTableCsv,
 } from './usage-csv-export';
 
+type FakeWriter = {
+  aborted: boolean;
+  closed: boolean;
+  write: ReturnType<typeof vi.fn>;
+  close: ReturnType<typeof vi.fn>;
+  abort: ReturnType<typeof vi.fn>;
+};
+
+type FakeFileRecord = {
+  uri: string;
+  content: string;
+  chunks: string[];
+  order: string[];
+  created: boolean;
+  create: ReturnType<typeof vi.fn>;
+  write: ReturnType<typeof vi.fn>;
+  writableStream: ReturnType<typeof vi.fn>;
+  delete: ReturnType<typeof vi.fn>;
+  writers: FakeWriter[];
+};
+
 const fsState = vi.hoisted(() => ({
-  files: [] as {
-    uri: string;
-    content: string;
-    write: ReturnType<typeof vi.fn>;
-    delete: ReturnType<typeof vi.fn>;
-  }[],
+  files: [] as FakeFileRecord[],
   failWrite: false,
+  failStreamWriteAt: 0,
+  onWriterWrite: null as ((record: FakeFileRecord, writeCount: number) => void) | null,
   failDelete: false,
 }));
 
 vi.mock('expo-file-system', () => {
   class FakeFile {
     uri: string;
+    private readonly record: FakeFileRecord;
+    create = vi.fn(() => {
+      this.record.created = true;
+      this.record.order.push('create');
+    });
     write = vi.fn((content: string): Promise<void> => {
+      this.record.order.push('file.write');
       if (fsState.failWrite) {
         return Promise.reject(new Error('write failed'));
       }
-      const record = fsState.files.find(entry => entry.uri === this.uri);
-      if (record !== undefined) {
-        record.content = content;
-      }
+      this.record.content = content;
+      this.record.chunks = [content];
       return Promise.resolve();
     });
+    writableStream = vi.fn(() => {
+      this.record.order.push('writableStream');
+      if (!this.record.created) {
+        throw new Error('writableStream requires create first');
+      }
+      const record = this.record;
+      let writeCount = 0;
+      const writer: FakeWriter = {
+        aborted: false,
+        closed: false,
+        write: vi.fn((chunk: Uint8Array | string): Promise<void> => {
+          record.order.push('stream.write');
+          writeCount += 1;
+          const text = typeof chunk === 'string' ? chunk : new TextDecoder().decode(chunk);
+          if (fsState.failWrite || writeCount === fsState.failStreamWriteAt) {
+            return Promise.reject(new Error('write failed'));
+          }
+          record.content += text;
+          record.chunks.push(text);
+          fsState.onWriterWrite?.(record, writeCount);
+          return Promise.resolve();
+        }),
+        close: vi.fn((): Promise<void> => {
+          record.order.push('close');
+          writer.closed = true;
+          return Promise.resolve();
+        }),
+        abort: vi.fn((): Promise<void> => {
+          record.order.push('abort');
+          writer.aborted = true;
+          return Promise.resolve();
+        }),
+      };
+      record.writers.push(writer);
+      return { getWriter: () => writer };
+    });
     delete = vi.fn(() => {
+      this.record.order.push('delete');
       if (fsState.failDelete) {
         throw new Error('delete failed');
       }
@@ -42,12 +101,19 @@ vi.mock('expo-file-system', () => {
 
     constructor(_directory: unknown, name: string) {
       this.uri = `file:///cache/${name}`;
-      fsState.files.push({
+      this.record = {
         uri: this.uri,
         content: '',
+        chunks: [],
+        order: [],
+        created: false,
+        create: this.create,
         write: this.write,
+        writableStream: this.writableStream,
         delete: this.delete,
-      });
+        writers: [],
+      };
+      fsState.files.push(this.record);
     }
   }
   return { File: FakeFile, Paths: { cache: { uri: 'file:///cache/' } } };
@@ -119,6 +185,8 @@ const buildCsv = (
 beforeEach(() => {
   fsState.files = [];
   fsState.failWrite = false;
+  fsState.failStreamWriteAt = 0;
+  fsState.onWriterWrite = null;
   fsState.failDelete = false;
   setSignOutActive(false);
   shareState.shareLocalFile.mockReset();
@@ -222,15 +290,101 @@ describe('buildUsageCsvFilename', () => {
 });
 
 describe('exportUsageTableCsv', () => {
+  const makeRows = (count: number): UsageTableRow[] =>
+    Array.from({ length: count }, (_, index) => ({
+      ...ROWS[0],
+      datetime: `2026-12-18T12:00:${String(index % 60).padStart(2, '0')}.000Z`,
+      dimensions: { model: `model-${index}` },
+    }));
+
   it('writes to a unique cache file, shares the CSV, registers it and keeps it on success', async () => {
     await exportCsv();
     expect(fsState.files).toHaveLength(1);
-    const uri = fsState.files[0]?.uri;
+    const record = fsState.files[0];
+    const uri = record?.uri;
     expect(uri).toMatch(/^file:\/\/\/cache\/usage-test-[a-z0-9]+\.csv$/);
-    expect(fsState.files[0]?.content).toContain('Date,Model,Cost (USD)');
+    expect(record?.create).toHaveBeenCalledWith({ intermediates: true, overwrite: true });
+    expect(record?.order.indexOf('create')).toBeLessThan(
+      record?.order.indexOf('writableStream') ?? -1
+    );
+    expect(record?.content).toContain('Date,Model,Cost (USD)');
+    expect(record?.writers[0]?.closed).toBe(true);
     expect(shareState.shareLocalFile).toHaveBeenCalledWith(uri, { mimeType: 'text/csv' });
     expect(tempState.registerTempFile).toHaveBeenCalledWith(uri);
-    expect(fsState.files[0]?.delete).not.toHaveBeenCalled();
+    expect(record?.delete).not.toHaveBeenCalled();
+  });
+
+  it('produces byte-for-byte identical output to buildUsageTableCsv for empty and multi-batch rows', async () => {
+    const tableArgs = {
+      groupBy: ['model'] as const,
+      granularity: 'day' as const,
+      labelForDimensionValue,
+    };
+    const emptyRows: UsageTableRow[] = [];
+    await exportCsv({ ...tableArgs, rows: emptyRows, filename: 'usage-empty.csv' });
+    expect(fsState.files[0]?.content).toBe(buildUsageTableCsv({ ...tableArgs, rows: emptyRows }));
+    expect(fsState.files[0]?.content.endsWith('\n')).toBe(false);
+    expect(fsState.files[0]?.chunks).toHaveLength(1);
+
+    const rows = makeRows(600);
+    await exportCsv({ ...tableArgs, rows, filename: 'usage-multi.csv' });
+    const record = fsState.files[1];
+    expect(record?.content).toBe(buildUsageTableCsv({ ...tableArgs, rows }));
+    expect(record?.content.endsWith('\n')).toBe(false);
+    expect(record?.chunks).toHaveLength(4);
+    expect(record?.chunks[1]?.slice(1).split('\n')).toHaveLength(250);
+    expect(record?.chunks[2]?.slice(1).split('\n')).toHaveLength(250);
+    expect(record?.chunks[3]?.slice(1).split('\n')).toHaveLength(100);
+  });
+
+  it('writes batches of at most 250 rows and yields only between batches', async () => {
+    const timeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      await exportCsv({ rows: makeRows(250), filename: 'usage-250.csv' });
+      const atBoundary = fsState.files[0];
+      expect(atBoundary?.chunks).toHaveLength(2);
+      expect(timeoutSpy.mock.calls.filter(([, delay]) => delay === 0)).toHaveLength(0);
+
+      timeoutSpy.mockClear();
+      await exportCsv({ rows: makeRows(251), filename: 'usage-251.csv' });
+      const overBoundary = fsState.files[1];
+      expect(overBoundary?.chunks).toHaveLength(3);
+      expect(timeoutSpy.mock.calls.filter(([, delay]) => delay === 0)).toHaveLength(1);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
+
+  it('cancels, aborts the writer and deletes the partial file when sign-out starts mid-export', async () => {
+    fsState.onWriterWrite = (_record, writeCount) => {
+      if (writeCount === 2) {
+        setSignOutActive(true);
+      }
+    };
+    await expect(
+      exportCsv({ rows: makeRows(600), filename: 'usage-mid-signout.csv' })
+    ).resolves.toBe('cancelled');
+    const record = fsState.files[0];
+    expect(record?.writers[0]?.aborted).toBe(true);
+    expect(record?.writers[0]?.closed).toBe(false);
+    expect(record?.chunks).toHaveLength(2);
+    expect(record?.delete).toHaveBeenCalledTimes(1);
+    expect(record?.order.indexOf('abort')).toBeLessThan(record?.order.indexOf('delete') ?? -1);
+    expect(shareState.shareLocalFile).not.toHaveBeenCalled();
+    expect(tempState.registerTempFile).not.toHaveBeenCalled();
+  });
+
+  it('aborts the writer and deletes the partial file when an inter-batch write fails', async () => {
+    fsState.failStreamWriteAt = 2;
+    await expect(
+      exportCsv({ rows: makeRows(600), filename: 'usage-mid-write-fail.csv' })
+    ).rejects.toThrow('write failed');
+    const record = fsState.files[0];
+    expect(record?.writers[0]?.aborted).toBe(true);
+    expect(record?.delete).toHaveBeenCalledTimes(1);
+    expect(record?.order.indexOf('abort')).toBeLessThan(record?.order.indexOf('delete') ?? -1);
+    expect(shareState.shareLocalFile).not.toHaveBeenCalled();
+    expect(tempState.registerTempFile).not.toHaveBeenCalled();
   });
 
   it('gives each export attempt a distinct file so a failure cannot remove an earlier share', async () => {
@@ -259,6 +413,7 @@ describe('exportUsageTableCsv', () => {
       'write failed'
     );
     expect(fsState.files[0]?.delete).toHaveBeenCalledTimes(1);
+    expect(fsState.files[0]?.writers[0]?.aborted).toBe(true);
     expect(shareState.shareLocalFile).not.toHaveBeenCalled();
   });
 

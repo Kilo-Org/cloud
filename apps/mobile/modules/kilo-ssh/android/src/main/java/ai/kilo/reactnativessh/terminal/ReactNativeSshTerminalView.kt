@@ -30,6 +30,7 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
   private var sourceId: String? = null
   private var source: TerminalByteSource? = null
   private var fontSizePx = dpSize(DEFAULT_FONT_SIZE_DP)
+  private var appliedFontFamily: String? = null
   private var theme = TerminalTheme()
   private var appliedColumns = 0
   private var appliedRows = 0
@@ -41,7 +42,11 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
 
   private val outputQueue = BoundedOutputQueue(
     scheduleDrain = { runnable -> mainHandler.post(runnable) },
-    deliverData = { bytes, offset, count -> session.appendOutput(bytes, offset, count) },
+    deliverData = { bytes, offset, count -> session.appendOutputDeferred(bytes, offset, count) },
+    deliverContinuation = { bytes, offset, count ->
+      session.appendOutputContinuation(bytes, offset, count)
+    },
+    deliverDrainComplete = { session.notifyOutputDrained() },
     deliverClosed = { exitStatus, error ->
       // One transport closes once: the notice and the event are skipped for
       // every later close report, and a rebound source starts a new cycle.
@@ -136,11 +141,16 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
   }
 
   fun applyFontFamily(fontFamily: String?) {
-    terminal.setTypeface(resolveTypeface(fontFamily))
+    val normalizedFontFamily = fontFamily?.takeIf { it.isNotEmpty() }
+    if (normalizedFontFamily == appliedFontFamily) return
+    appliedFontFamily = normalizedFontFamily
+    terminal.setTypeface(resolveTypeface(normalizedFontFamily))
   }
 
   fun applyFontSize(fontSizeDp: Double) {
-    fontSizePx = dpSize(fontSizeDp.coerceIn(MIN_FONT_SIZE_DP, MAX_FONT_SIZE_DP))
+    val nextFontSizePx = dpSize(fontSizeDp.coerceIn(MIN_FONT_SIZE_DP, MAX_FONT_SIZE_DP))
+    if (nextFontSizePx == fontSizePx) return
+    fontSizePx = nextFontSizePx
     terminal.setTextSize(fontSizePx)
   }
 
@@ -305,8 +315,7 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
     val nextDp = (currentDp + deltaDp).coerceIn(MIN_FONT_SIZE_DP.toInt(), MAX_FONT_SIZE_DP.toInt())
     if (nextDp == currentDp) return
 
-    fontSizePx = dpSize(nextDp.toDouble())
-    terminal.setTextSize(fontSizePx)
+    applyFontSize(nextDp.toDouble())
     TerminalViewEvents.emit(this, "onFontSizeChange", Bundle().apply { putInt("fontSize", nextDp) })
     scaleAccumulator = 1f
   }

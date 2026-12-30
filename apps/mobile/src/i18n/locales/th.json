@@ -464,7 +464,11 @@
         "disableConfirm": "ใช้ ID โมเดลของผู้ให้บริการ",
         "enabled": "คีย์นี้ให้บริการ ID โมเดลในแคตตาล็อก Kilo แล้ว",
         "disabled": "คีย์นี้ให้บริการ ID โมเดลของผู้ให้บริการแล้ว"
-      }
+      },
+      "priority": "ลำดับความสำคัญ {{position}}",
+      "moveUp": "เลื่อน {{provider}} ขึ้น",
+      "moveDown": "เลื่อน {{provider}} ลง",
+      "reordered": "{{provider}} ถูกย้ายไปยังลำดับความสำคัญ {{position}} จาก {{total}}."
     },
     "dataExport": {
       "title": "ข้อมูลของคุณ",
@@ -1357,6 +1361,7 @@
       "cancelReasonBitbucketPullRequestChanged": "pull request ของ Bitbucket มีการเปลี่ยนแปลง การตรวจสอบนี้จึงถูกแทนที่",
       "cancelReasonCancelled": "การตรวจสอบนี้ถูกยกเลิก",
       "cancelReasonInterrupted": "การตรวจสอบนี้ถูกขัดจังหวะ",
+      "gitlabCredentialRejected": "GitLab ปฏิเสธข้อมูลรับรองที่เชื่อมต่อไว้ขณะเตรียมการตรวจสอบนี้",
       "selectAttempt": "เลือกความพยายาม",
       "attemptNumber": "ความพยายามครั้งที่ {{number}}"
     },
@@ -1622,6 +1627,79 @@
       "title": "ปิดเธรดการตรวจสอบที่แก้ไขแล้ว",
       "githubSubtitle": "เมื่อการตรวจสอบครั้งหลังยืนยันว่าข้อค้นพบของ Kilo ก่อนหน้านี้ได้รับการแก้ไขแล้ว ให้ปิดเธรดการตรวจสอบนั้น ซึ่งรวมถึงการตรวจสอบด้วยตนเองที่เผยแพร่ไปยัง PR ด้วย เธรดที่มีการตอบกลับ เธรดจากผู้เขียนรายอื่น และข้อค้นพบที่ไม่มีหลักฐานที่แน่ชัดจะยังคงเปิดอยู่.",
       "gitlabSubtitle": "เมื่อการตรวจสอบครั้งหลังยืนยันว่าข้อค้นพบของ Kilo ก่อนหน้านี้ได้รับการแก้ไขแล้ว ให้ปิดเธรดการตรวจสอบนั้น เฉพาะการตรวจสอบอัตโนมัติเท่านั้นที่ปิดเธรดได้ การตรวจสอบด้วยตนเองจะทำให้เธรดเหล่านั้นยังคงเปิดอยู่ เธรดที่มีการตอบกลับ เธรดจากผู้เขียนรายอื่น และข้อค้นพบที่ไม่มีหลักฐานที่แน่ชัดจะยังคงเปิดอยู่."
+    },
+    "excludedBranches": {
+      "title": "สาขาพื้นฐานที่ถูกข้าม",
+      "hint": "ตัวตรวจสอบโค้ดจะไม่ตรวจสอบ PR จากสาขาเหล่านี้โดยอัตโนมัติในคลังโค้ดใดก็ตาม ชื่อต้องตรงทุกตัวอักษรและแยกตัวพิมพ์เล็ก-ใหญ่",
+      "fieldLabel": "ชื่อสาขา",
+      "placeholder": "ชื่อสาขา",
+      "listLabel": "สาขาที่ถูกข้าม",
+      "add": "เพิ่ม",
+      "remove": "ลบ {{branch}}",
+      "emptyTitle": "ไม่มีสาขาที่ถูกข้าม",
+      "invalid": "ใช้ชื่อสาขาความยาว 1-255 ตัวอักษร โดยไม่มีช่องว่างหรืออักขระควบคุม",
+      "limit": "คุณสามารถข้ามได้สูงสุด {{max}} สาขาในทุกคลังโค้ด",
+      "count_other": "{{displayCount}} สาขา"
+    },
+    "bitbucketOAuth": {
+      "title": "การเชื่อมต่อ Bitbucket",
+      "attentionTitle": "การเข้าถึง Bitbucket ต้องได้รับการดูแล",
+      "attentionOverviewDescription": "การเชื่อมต่อ Bitbucket นี้ต้องได้รับการดูแลก่อนที่จะใช้คลังโค้ดได้",
+      "reconnectDescription": "การเชื่อมต่อ Bitbucket OAuth ไม่สามารถใช้ข้อมูลรับรองปัจจุบันได้ ยกเลิกการเชื่อมต่อ Bitbucket จาก Kilo แล้วเชื่อมต่ออีกครั้งด้วย OAuth",
+      "readOnlyTitle": "การเชื่อมต่อองค์กรแบบอ่านอย่างเดียว",
+      "readOnlyWorkspaceSelection": "คุณสามารถดูการเชื่อมต่อ Bitbucket ได้ เจ้าขององค์กรหรือผู้จัดการการเรียกเก็บเงินต้องเลือกพื้นที่ทำงานก่อนที่จะใช้สิทธิ์เข้าถึงคลังโค้ดได้",
+      "readOnlyReconnect": "คุณสามารถดูการเชื่อมต่อ Bitbucket ได้ เจ้าขององค์กรหรือผู้จัดการการเรียกเก็บเงินต้องยกเลิกการเชื่อมต่อ Bitbucket และเชื่อมต่ออีกครั้งด้วย OAuth",
+      "waitingOtherUserTitle": "การเลือกพื้นที่ทำงานกำลังรอผู้ใช้อื่น",
+      "waitingOtherUserDescription": "เฉพาะผู้ใช้ที่เชื่อมต่อ Bitbucket เท่านั้นที่เลือกพื้นที่ทำงานได้ ขอให้ผู้ใช้รายนั้นเลือกก่อนที่จะใช้สิทธิ์เข้าถึงคลังโค้ดได้",
+      "noWorkspacesTitle": "ไม่มีพื้นที่ทำงาน Bitbucket ที่ใช้งานได้",
+      "noWorkspacesDescription": "ยกเลิกการเชื่อมต่อ Bitbucket แล้วเชื่อมต่อ OAuth อีกครั้งด้วยบัญชีที่เข้าถึงพื้นที่ทำงานได้",
+      "chooseWorkspaceTitle": "เลือกพื้นที่ทำงาน",
+      "chooseWorkspaceDescription": "เลือกพื้นที่ทำงาน Bitbucket ที่องค์กร Kilo นี้ควรใช้",
+      "workspaceGroupLabel": "พื้นที่ทำงาน Bitbucket",
+      "selectWorkspace": "เลือกพื้นที่ทำงาน",
+      "selectFailed": "ไม่สามารถเลือกพื้นที่ทำงาน Bitbucket ได้ ลองอีกครั้ง",
+      "manageConnection": "จัดการการเชื่อมต่อ",
+      "disconnectTitle": "ยกเลิกการเชื่อมต่อ Bitbucket หรือไม่?",
+      "disconnectMessage": "Kilo จะหยุดตรวจสอบ pull request ของ Bitbucket สำหรับองค์กรนี้ คุณสามารถเชื่อมต่ออีกครั้งได้ทุกเมื่อ",
+      "disconnectFailed": "ไม่สามารถยกเลิกการเชื่อมต่อ Bitbucket ได้ ลองอีกครั้ง"
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "ไม่สามารถลบเว็บฮุคที่จัดการไว้ได้โดยอัตโนมัติ; โปรดลบใน GitLab หรือซิงค์เว็บฮุคใหม่",
+      "followUp": "แก้ไขสิทธิ์การเข้าถึงหรือการตั้งค่าโปรเจกต์ใน GitLab จากนั้นเลือกอีกครั้งแล้วบันทึก",
+      "toast_other": "เปิดใช้งานตัวตรวจสอบโค้ดแล้ว ปิดคลังโค้ดไป {{count}} แห่ง ตรวจสอบรายละเอียดด้านล่าง",
+      "title_other": "ปิดใช้งานคลังโค้ด {{count}} แห่งระหว่างเปิดใช้งานตัวตรวจสอบโค้ด",
+      "description_other": "ตัวตรวจสอบโค้ดเปิดใช้งานสำหรับคลังโค้ดอื่นที่คุณเลือกแล้ว คลังโค้ดด้านล่างไม่สามารถตั้งค่าได้และถูกนำออกจากการเลือกของคุณ:"
+    },
+    "compute": {
+      "description": "เลือกเครื่องที่ใช้รันการตรวจสอบโค้ดแต่ละครั้ง $t(organization.auditLog.detail.dataCollection.followSetting) ใช้คอมพิวต์เฉพาะสำหรับการตรวจสอบ",
+      "kiloDefaultDescription": "ทรัพยากรประมวลผลเฉพาะสำหรับการตรวจสอบ",
+      "rowTitle": "การจัดสรร",
+      "rowLabel": "ทรัพยากรประมวลผล: {{value}}",
+      "savedUnavailable": "การจัดสรร compute ที่บันทึกไว้ไม่พร้อมใช้งาน โปรดเลือกค่าเริ่มต้นของ Kilo หรือตัวเลือกอื่น",
+      "loadFailed": "ไม่สามารถโหลดตัวเลือกทรัพยากรประมวลผลได้",
+      "reason": {
+        "kiloHosted": "ขนาดคอนเทนเนอร์ที่โฮสต์โดย Kilo ไม่พร้อมใช้งานสำหรับการตรวจสอบโค้ด โปรดเลือกค่าเริ่มต้นของ Kilo หรือการจัดสรรแบบ BYOC",
+        "unsupportedProvider": "ผู้ให้บริการทรัพยากรประมวลผลนี้ไม่พร้อมใช้งานสำหรับการตรวจสอบโค้ด โปรดเลือกค่าเริ่มต้นของ Kilo หรือการจัดสรรแบบ BYOC ที่รองรับ",
+        "disabled": "การเลือกทรัพยากรประมวลผลไม่ได้เปิดใช้งานสำหรับองค์กรนี้",
+        "notOffered": "ทรัพยากรประมวลผลนี้ไม่มีการให้บริการแล้ว"
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "คอมพิวต์ที่เลือกไม่พร้อมใช้งาน",
+      "fallbackDefaultReason": "การจัดสรรคอมพิวต์ที่เลือกไม่พร้อมใช้งาน",
+      "fallbackRunsOnDefault": "การตรวจสอบโค้ดทำงานบนคอมพิวต์เริ่มต้นของ Kilo",
+      "byocTitle": "การตรวจสอบโค้ดใช้คอมพิวต์คลาวด์ของคุณ",
+      "byocDescription": "การตรวจสอบโค้ดแต่ละครั้งทำงานบน {{compute}} ผู้ให้บริการคลาวด์ของคุณจะเรียกเก็บค่าคอมพิวต์นั้นกับบัญชีของคุณ เครดิต Kilo ครอบคลุมเฉพาะการใช้งานโมเดล",
+      "errorTitle": "ราคาของ Cloud Agent ไม่พร้อมใช้งาน",
+      "errorDescription": "การตรวจสอบโค้ดใช้ Cloud Agents เราไม่สามารถตรวจสอบการเรียกเก็บค่าคอมพิวต์สำหรับบัญชีนี้ได้",
+      "policyTitle": "คอมพิวต์สำหรับการตรวจสอบโค้ด",
+      "policyIncluded": "รวมอยู่แล้ว",
+      "policyRollout": "ไม่มีค่าใช้จ่าย (ช่วงเริ่มใช้งาน)",
+      "policyUnavailable": "ไม่พร้อมใช้งานสำหรับการตรวจสอบโค้ด",
+      "paidTitle": "การตรวจสอบโค้ดใช้ Cloud Agents แบบชำระเงิน",
+      "paidDescription": "การตรวจสอบโค้ดแต่ละครั้งใช้คอมพิวต์ของ Cloud Agent ซึ่งเป็นทรัพยากรแบบชำระเงิน",
+      "paidUsage": "การใช้งานคอมพิวต์: {{rate}} ค่าใช้จ่ายคอมพิวต์จะถูกเรียกเก็บจากเครดิต Kilo ของคุณ แยกต่างหากจากการใช้งานโมเดล",
+      "priceUnavailable": "ราคาไม่พร้อมใช้งาน"
     }
   },
   "securityAgent": {
@@ -2603,7 +2681,13 @@
         "header": "หัวข้อ",
         "question": "คำถาม",
         "options": "ตัวเลือก"
-      }
+      },
+      "fileDiagnostics": "การวินิจฉัยไฟล์",
+      "diagnosticError": "ข้อผิดพลาด",
+      "loadingFullOutput": "กำลังแสดงตัวอย่าง กำลังโหลดเอาต์พุตทั้งหมด…",
+      "fullOutputUnavailable": "เอาต์พุตทั้งหมดไม่พร้อมใช้งานแล้ว กำลังแสดงตัวอย่าง",
+      "fullOutputTooLarge": "เอาต์พุตทั้งหมดมีขนาดใหญ่เกินกว่าจะแสดงที่นี่ กำลังแสดงตัวอย่าง",
+      "fullOutputFailed": "ไม่สามารถโหลดเอาต์พุตทั้งหมดได้ กำลังแสดงตัวอย่าง"
     },
     "messageErrorBoundary": {
       "failedToRender": "ไม่สามารถแสดงเนื้อหาได้"
@@ -3064,6 +3148,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ผลลัพธ์ถูกตัดทอน"
+    },
+    "runtimeContinuation": {
+      "title": "ดำเนินการต่อโดยอัตโนมัติ",
+      "interrupted": "การตอบกลับก่อนหน้าถูกขัดจังหวะ",
+      "restarted": "เซิร์ฟเวอร์รีสตาร์ทขณะที่เอเจนต์กำลังทำงาน",
+      "output-limit": "การตอบกลับถึงขีดจำกัดโทเค็นเอาต์พุต"
     }
   },
   "bootstrap": {
@@ -3278,7 +3368,51 @@
     "productsUnavailablePlay": "ผลิตภัณฑ์ Google Play ไม่พร้อมใช้งาน",
     "purchaseDifferentAccountPlay": "การซื้อใน Google Play นี้ไม่ได้เชื่อมโยงกับบัญชี Kilo ของคุณ ลงชื่อเข้า Google Account ที่ใช้สำหรับการซื้อ แล้วลองอีกครั้ง",
     "purchaseMissingPurchaseToken": "การซื้อใน Google Play ไม่มี purchase token",
-    "shareReferral": "แชร์การแนะนำ"
+    "shareReferral": "แชร์การแนะนำ",
+    "referrals": {
+      "appliedBonusValue": "มูลค่าโบนัสที่นำไปใช้แล้ว",
+      "appliedRewards": "รางวัลที่นำไปใช้แล้ว",
+      "eligibilityActiveDescription": "คุณแชร์ได้แล้ว รางวัลที่ได้รับจะอยู่ในสถานะรอจนกว่าจะมีการออกเครดิตพื้นฐานรายเดือน Kilo Pass ส่วนตัวครั้งถัดไปที่เข้าเงื่อนไข จากนั้นรางวัลที่รออยู่นานที่สุดจะถูกนำไปใช้โดยอัตโนมัติ",
+      "eligibilityActiveTitle": "พร้อมสำหรับการออกรายเดือนครั้งถัดไปที่เข้าเงื่อนไข",
+      "eligibilityInactiveDescription": "คุณยังแชร์ต่อได้ รางวัลที่ได้รับจะอยู่ในสถานะรอจนกว่าจะมีการสร้างการออกเครดิตพื้นฐานรายเดือน Kilo Pass ส่วนตัวที่เข้าเงื่อนไข จากนั้นรางวัลที่รออยู่นานที่สุดจะถูกนำไปใช้โดยอัตโนมัติ",
+      "eligibilityInactiveTitle": "รางวัลจะอยู่ในสถานะรอจนกว่า Kilo Pass รายเดือนของคุณจะเปิดใช้งาน",
+      "eligibilityLabel": "เงื่อนไขสิทธิ์",
+      "eligibilityNoPassDescription": "รางวัลแต่ละรายการจะถูกนำไปใช้โดยอัตโนมัติกับโบนัสเครดิตรายเดือนครั้งถัดไปที่เข้าเงื่อนไข เมื่อคุณมี Kilo Pass รายเดือนที่ใช้งานอยู่",
+      "eligibilityNoPassTitle": "ผู้ใช้ Kilo ทุกคนสามารถแนะนำได้ — แต่การรับรางวัลต้องมี Kilo Pass ที่ใช้งานอยู่",
+      "eligibilityPausedDescription": "แพ็กเกจที่ยกเลิกหรือหยุดชั่วคราวจะเก็บรางวัลที่ได้รับไว้ในสถานะรอจนกว่า Kilo Pass รายเดือนจะกลับมาใช้งานหรือต่ออายุด้วยการออกเครดิตพื้นฐานที่เข้าเงื่อนไข จากนั้นรางวัลที่รออยู่นานที่สุดจะถูกนำไปใช้โดยอัตโนมัติ",
+      "eligibilityPausedTitle": "รางวัลจะรอการออกรายเดือนครั้งถัดไปที่เข้าเงื่อนไขของคุณ",
+      "eligibilityYearlyDescription": "คุณยังแชร์และรับรางวัลต่อได้ รางวัลที่รออยู่จะถูกนำไปใช้โดยอัตโนมัติกับการออก Kilo Pass รายเดือนในอนาคตที่เข้าเงื่อนไขเท่านั้น",
+      "eligibilityYearlyTitle": "แพ็กเกจรายปียังไม่สามารถใช้รางวัลการแนะนำได้",
+      "errorTitle": "ไม่สามารถโหลดรางวัลการแนะนำได้",
+      "historyLabel": "ประวัติรางวัล",
+      "loadingLabel": "กำลังโหลดรางวัลการแนะนำ Kilo Pass",
+      "noRewardsDescription": "แชร์ลิงก์การแนะนำ Kilo Pass ของคุณเพื่อรับโบนัสรายเดือนในอนาคตซึ่งจะอยู่ในสถานะรอจนกว่าจะถูกนำไปใช้โดยอัตโนมัติ",
+      "noRewardsTitle": "ยังไม่มีรางวัลการแนะนำ",
+      "pendingBonusValue": "มูลค่าโบนัสที่รออยู่",
+      "pendingRewards": "รางวัลที่รออยู่",
+      "referrerCapReachedDescription": "มอบรางวัลผู้แนะนำแล้ว {{granted}} จาก {{limit}} คุณยังแชร์ต่อได้ — ผู้ที่ได้รับคำแนะนำที่เข้าเงื่อนไขยังคงได้รับรางวัล แต่คุณจะไม่ได้รับรางวัลผู้แนะนำเพิ่มเติม",
+      "referrerCapReachedTitle": "ถึงขีดจำกัดรางวัลการแนะนำแล้ว",
+      "referrerRewardsGranted": "รางวัลผู้แนะนำที่มอบแล้ว",
+      "referrerRewardsGrantedValue": "{{granted}} จาก {{limit}}",
+      "rewardApplied": "นำไปใช้เมื่อ {{date}}",
+      "rewardEarned": "ได้รับเมื่อ {{date}}",
+      "rewardExpires": "หมดอายุ {{date}}",
+      "rewardReviewRequired": "ต้องมีการตรวจสอบโดยฝ่ายสนับสนุนก่อนที่รางวัลนี้จะเปลี่ยนแปลง",
+      "roleReferee": "การแนะนำที่คุณใช้",
+      "roleReferrer": "การแนะนำที่คุณแชร์",
+      "rowTitle": "รางวัลการแนะนำ",
+      "statusApplied": "นำไปใช้แล้ว",
+      "statusCanceled": "รางวัลถูกยกเลิก",
+      "statusExpired": "รางวัลหมดอายุ",
+      "statusPending": "รอการออก",
+      "statusReviewRequired": "ต้องตรวจสอบ",
+      "statusReversed": "ถูกย้อนกลับ",
+      "summaryLabel": "สรุปรางวัล",
+      "tierUnknown": "แพ็กเกจ Kilo Pass",
+      "title": "การแนะนำ Kilo Pass",
+      "totalBonusValue": "มูลค่าโบนัสรวม",
+      "totalRewards": "รางวัลทั้งหมด"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -4901,7 +5035,8 @@
     "metadataFailureProvider": "ข้อผิดพลาดผู้ให้บริการ",
     "metadataFailureTool": "ข้อผิดพลาดเครื่องมือ",
     "metadataStopped": "รอบล่าสุดถูกหยุด",
-    "metadataFailureOther": "ข้อผิดพลาดที่ไม่ระบุ"
+    "metadataFailureOther": "ข้อผิดพลาดที่ไม่ระบุ",
+    "capped": "กำลังแสดงรายงานล่าสุด"
   },
   "systemSearch": {
     "couldNotOpenResult": "ไม่สามารถเปิดผลการค้นหานี้ได้"
@@ -4990,7 +5125,27 @@
     },
     "topProjects": "โปรเจกต์ที่ใช้มากที่สุด",
     "topUsers": "ผู้ใช้ที่มีการใช้งานมากที่สุด",
-    "unattributed": "ไม่ได้ระบุ"
+    "unattributed": "ไม่ได้ระบุ",
+    "activeUsers": "ผู้ใช้ที่ใช้งานอยู่",
+    "activeBots": "บอทที่ใช้งานอยู่",
+    "activeBotsCount_other": "+ {{displayCount}} บอท",
+    "featureAdoption": {
+      "title": "การนำฟีเจอร์ไปใช้",
+      "description": "ดูว่าฟีเจอร์ขององค์กรใดบ้างที่ได้รับการกำหนดค่าหรือถูกใช้งานแล้ว",
+      "featuresAdopted": "ฟีเจอร์ที่นำไปใช้",
+      "progressA11y": "{{percent}}% ของฟีเจอร์ที่นำไปใช้",
+      "emptyTitle": "ยังไม่มีข้อมูลการนำฟีเจอร์ไปใช้",
+      "emptyDescription": "รายละเอียดการนำไปใช้จะแสดงเมื่อองค์กรกำหนดค่าหรือใช้ฟีเจอร์ Enterprise",
+      "notEnabled": "ไม่ได้เปิดใช้งาน",
+      "notUsed": "ไม่ได้ใช้งาน",
+      "sourceControlTitle": "การควบคุมซอร์สโค้ด",
+      "sourceControlDescription": "เชื่อมต่อ GitHub หรือ GitLab เพื่อนำที่เก็บโค้ดและเวิร์กโฟลว์การพัฒนามาไว้ใน Kilo",
+      "codeReviewerDescription": "ใช้ AI ช่วยรีวิว pull request หรือ merge request",
+      "securityAgentDescription": "ตรวจสอบที่เก็บโค้ดสำหรับ Security Findings และโอกาสในการแก้ไข",
+      "teamWorkflowTitle": "เวิร์กโฟลว์ของทีม",
+      "teamWorkflowDescription": "เชื่อมต่อ Slack, Discord หรือ Linear เพื่อนำ Kilo เข้าสู่เวิร์กโฟลว์ของทีม",
+      "cloudAgentDescription": "เริ่มเซสชัน Cloud Agent สำหรับงานพัฒนาขององค์กร"
+    }
   },
   "integrations": {
     "title": "การเชื่อมต่อ",
@@ -5046,6 +5201,7 @@
     "triggers": {
       "title": "ทริกเกอร์และเว็บฮุค",
       "subtitle": "ทำให้การรัน Cloud Agent เป็นอัตโนมัติจากการเรียกเว็บฮุคหรือตามกำหนดเวลา",
+      "capped": "กำลังแสดงทริกเกอร์ล่าสุด",
       "new": "ทริกเกอร์ใหม่",
       "create": "สร้างทริกเกอร์",
       "emptyTitle": "ยังไม่มีทริกเกอร์",
@@ -5123,7 +5279,18 @@
         "authHeaderRequired": "กรอกชื่อเฮดเดอร์",
         "authSecretRequired": "กรอกความลับที่ใช้ร่วมกัน",
         "authSecretTooShort": "ใช้อักขระอย่างน้อย 16 ตัว"
-      }
+      },
+      "skipIfRunning": "ข้ามหากการรันก่อนหน้ายังดำเนินอยู่",
+      "skipIfRunningDescriptionWebhook": "คำขอเว็บฮุคจะถูกตอบรับและข้ามในขณะที่การรันกำลังดำเนินอยู่.",
+      "skipIfRunningDescriptionScheduled": "การรันตามกำหนดเวลาจะถูกข้ามจนกว่าการรันปัจจุบันจะเสร็จสิ้น.",
+      "sandboxHelp": "อัตโนมัติจะใช้ค่าเริ่มต้นของที่เก็บโค้ด Cloud Agent และองค์กรของคุณ การเลือกแซนด์บ็อกซ์อาจมีผลต่อค่าใช้จ่ายคอมพิวต์",
+      "sandboxLoading": "กำลังโหลดตัวเลือกแซนด์บ็อกซ์...",
+      "sandboxLoadFailed": "โหลดตัวเลือกแซนด์บ็อกซ์ไม่ได้. ลองอีกครั้งเพื่อเปลี่ยนแซนด์บ็อกซ์ หรือเลือกอัตโนมัติ.",
+      "sandboxUnavailableSaved": "แซนด์บ็อกซ์ที่บันทึกไว้ไม่มีให้บริการแล้ว. ระบบจะเก็บไว้เว้นแต่คุณเลือกแซนด์บ็อกซ์อื่นหรืออัตโนมัติ.",
+      "sandboxUnavailableSelected": "แซนด์บ็อกซ์ที่เลือกไม่พร้อมใช้งาน. เลือกแซนด์บ็อกซ์อื่นหรืออัตโนมัติ.",
+      "sandboxRetry": "ลองโหลดตัวเลือกแซนด์บ็อกซ์อีกครั้ง",
+      "sandboxDedicatedLegacy": "Dedicated Standard (แบบเก่า)",
+      "sandboxUnavailableSuffix": "(ไม่พร้อมใช้งาน)"
     }
   },
   "sessionShare": {
@@ -5252,7 +5419,28 @@
     "autoRoutingModeDescription": "เลือกความแม่นยำสูงสุดต่อค่าใช้จ่าย, ความแม่นยำสูงสุด หรือประหยัดที่สุด หรือสืบทอดโหมดของสมาชิกแต่ละราย",
     "customRoutersTitle": "เราเตอร์กำหนดเอง",
     "customRoutersDescription": "กำหนดเส้นทางคำขอผ่านกลุ่มโมเดลที่คุณเลือก พร้อมสถานะรายการและความคืบหน้าของการทดสอบประสิทธิภาพ",
-    "openAutoRouting": "เปิดการกำหนดเส้นทางอัตโนมัติ"
+    "openAutoRouting": "เปิดการกำหนดเส้นทางอัตโนมัติ",
+    "enableNewModels": "เปิดใช้งานโมเดลใหม่ตามค่าเริ่มต้น",
+    "enableNewModelsNote": "สมาชิกสามารถใช้โมเดลใหม่ได้ทันทีที่ผู้ให้บริการที่เปิดใช้งานมีโมเดลเหล่านั้นให้ใช้",
+    "disableNewModelsNote": "โมเดลใหม่จะยังคงปิดใช้งานจนกว่าผู้ดูแลระบบจะเปิดใช้งานบนแท็บโมเดล โมเดลใหม่แต่ละรายการจะแสดงอยู่ในบันทึกการตรวจสอบ",
+    "newModelsAutoTierRefusal": "แทนที่ระดับ Organization Auto ใดก็ตามที่ใช้เป็นเส้นทางหรือทางสำรองก่อนปิดใช้งานโมเดลใหม่ตามค่าเริ่มต้น",
+    "providersFilteredEmpty": "ไม่มีผู้ให้บริการที่ตรงกับตัวกรองเหล่านี้",
+    "providerFiltersTitle": "ตัวกรองผู้ให้บริการ",
+    "providerFiltersOpen": "ตัวกรอง",
+    "providerFilterNoTraining": "ไม่มีการฝึกโมเดล",
+    "providerFilterZdr": "ไม่เก็บข้อมูล (ZDR)",
+    "providerFilterReported": "รายงานแล้ว",
+    "providerFilterNotGuaranteed": "ไม่รับประกัน",
+    "providerFilterLocation": "สำนักงานใหญ่",
+    "providerFilterLocationEmpty": "ไม่มีข้อมูลสำนักงานใหญ่",
+    "providerFilterChipNoTraining": "ไม่มีการฝึกโมเดล: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "ที่ตั้ง: {{value}}",
+    "providerFilterRemove": "ลบ {{filter}}",
+    "providerMetadataError": "ไม่สามารถโหลดรายละเอียดผู้ให้บริการได้",
+    "providerMetadataErrorDescription": "ลองอีกครั้งเพื่อดูป้ายนโยบายและตัวกรองสำนักงานใหญ่",
+    "providerBadgeSafetyOnly": "เฉพาะความปลอดภัย",
+    "providerBadgeByokRequired": "ต้องใช้ BYOK"
   },
   "settingsSearch": {
     "placeholder": "ค้นหาการตั้งค่า",
@@ -5285,7 +5473,14 @@
     "billingDateRenewsAt": "ต่ออายุเมื่อ",
     "attentionPastDue": "ต้องชำระเงินให้เรียบร้อยก่อน {{date}}",
     "attentionPendingCancellation": "สิทธิ์การเข้าถึงยังใช้งานได้จนถึง {{date}}",
-    "staleRefresh": "ไม่สามารถรีเฟรชแผนการเขียนโค้ดของคุณได้"
+    "staleRefresh": "ไม่สามารถรีเฟรชแผนการเขียนโค้ดของคุณได้",
+    "cancelDialogTitle": "ยกเลิก {{plan}}?",
+    "cancelDialogMessage": "การสมัครใช้ {{plan}} ของคุณยังคงใช้งานได้จนถึง {{date}} เมื่อถึงเวลานั้นจะหยุดเรียกเก็บเงิน Kilo จะลบคีย์ {{provider}} ที่ติดตั้งไว้หากคุณยังไม่ได้เปลี่ยนคีย์ และจะเพิกถอนข้อมูลรับรองที่ออกให้สำหรับการสมัครใช้นี้",
+    "cancelAtPeriodEnd": "ยกเลิกเมื่อสิ้นสุดรอบบิล",
+    "keepSubscription": "คงการสมัครใช้ไว้",
+    "cancelled": "การสมัครใช้แผนการเขียนโค้ดจะถูกยกเลิกเมื่อสิ้นสุดรอบบิล",
+    "detailEmptyTitle": "ไม่พบการสมัครใช้",
+    "detailEmptyDescription": "การสมัครใช้แผนการเขียนโค้ดนี้ไม่พร้อมใช้งานแล้ว"
   },
   "ssh": {
     "title": "SSH",

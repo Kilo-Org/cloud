@@ -87,7 +87,7 @@ type BitbucketAuthorizationEnv = Pick<CloudflareEnv, 'HYPERDRIVE' | 'STS' | 'BIT
     BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY?: string;
   };
 
-type ActiveAuthorization = {
+export type ActiveAuthorization = {
   credential: BitbucketOAuthCredentialRow;
   integrationId: string;
   owner: BitbucketAuthorizationOwner;
@@ -98,7 +98,7 @@ type ActiveAuthorization = {
 const BITBUCKET_OAUTH_TOKEN_TIMEOUT_MS = 10_000;
 
 type BitbucketRefreshOutcome =
-  | { status: 'available'; authorization: ActiveAuthorization }
+  | { status: 'available'; authorization: ActiveAuthorization; accessToken?: string }
   | Exclude<BitbucketAuthorizationResult, { status: 'available' }>;
 
 type CredentialKind = 'access' | 'refresh';
@@ -291,6 +291,63 @@ export function buildBitbucketAuthorizationQuery(
     .limit(1);
 }
 
+export type BitbucketAuthorizationRow = {
+  credential: unknown;
+  integrationId: string;
+  integrationStatus: string | null;
+  suspendedAt: string | null;
+  authInvalidAt: string | null;
+  installationId: string | null;
+  accountId: string | null;
+  accountLogin: string | null;
+  scopes: string[] | null;
+  metadata: unknown;
+};
+
+export function parseBitbucketAuthorizationRow(
+  row: BitbucketAuthorizationRow | undefined,
+  owner: BitbucketAuthorizationOwner
+):
+  | { status: 'available'; authorization: ActiveAuthorization }
+  | Exclude<BitbucketAuthorizationResult, { status: 'available' }> {
+  if (!row) return { status: 'not_connected' };
+  const credential = BitbucketOAuthCredentialRowSchema.safeParse(row.credential);
+  if (!credential.success || credential.data.revoked_at) {
+    return { status: 'reconnect_required' };
+  }
+
+  const metadata = BitbucketIntegrationMetadataSchema.safeParse(row.metadata);
+  if (!metadata.success) return { status: 'reconnect_required' };
+  if (
+    row.integrationStatus === 'pending' &&
+    metadata.data.state === 'workspace_selection_required'
+  ) {
+    return { status: 'workspace_selection_required' };
+  }
+  if (
+    row.integrationStatus !== 'active' ||
+    row.suspendedAt != null ||
+    row.authInvalidAt != null ||
+    metadata.data.state !== 'active' ||
+    row.installationId !== metadata.data.workspace.uuid ||
+    row.accountId !== metadata.data.workspace.uuid ||
+    row.accountLogin !== metadata.data.workspace.slug ||
+    !hasRequiredStoredScopes(row.scopes)
+  ) {
+    return { status: 'reconnect_required' };
+  }
+  return {
+    status: 'available',
+    authorization: {
+      credential: credential.data,
+      integrationId: row.integrationId,
+      owner,
+      scopes: row.scopes,
+      workspace: metadata.data.workspace,
+    },
+  };
+}
+
 function credentialAad(
   credential: BitbucketOAuthCredentialRow,
   owner: BitbucketAuthorizationOwner,
@@ -321,14 +378,43 @@ export class BitbucketAuthorizationService {
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString, { statement_timeout: 10_000 });
     const loaded = await this.loadAuthorization(db, owner);
     if (loaded.status !== 'available') return loaded;
+    return this.authorizeLoaded(db, owner, loaded.authorization, minimumValidityMs);
+  }
 
-    let authorization = loaded.authorization;
+  async authorizePreloadedRow(
+    db: WorkerDb,
+    owner: BitbucketAuthorizationOwner,
+    row: BitbucketAuthorizationRow,
+    minimumValidityMs = BITBUCKET_API_MINIMUM_VALIDITY_MS
+  ): Promise<BitbucketAuthorizationResult> {
+    if (!this.env.HYPERDRIVE) return { status: 'temporarily_unavailable' };
+    const loaded = parseBitbucketAuthorizationRow(row, owner);
+    if (loaded.status !== 'available') return loaded;
+    return this.authorizeLoaded(db, owner, loaded.authorization, minimumValidityMs);
+  }
+
+  private async authorizeLoaded(
+    db: WorkerDb,
+    owner: BitbucketAuthorizationOwner,
+    loadedAuthorization: ActiveAuthorization,
+    minimumValidityMs: number
+  ): Promise<BitbucketAuthorizationResult> {
+    let authorization = loadedAuthorization;
     const accessTokenExpiresAt = authorization.credential.access_token_expires_at;
     if (!accessTokenExpiresAt) return { status: 'reconnect_required' };
     if (new Date(accessTokenExpiresAt).getTime() - Date.now() < minimumValidityMs) {
       const refreshed = await this.refreshWithLock(db, authorization, minimumValidityMs);
       if (refreshed.status !== 'available') return refreshed;
       authorization = refreshed.authorization;
+      if (refreshed.accessToken !== undefined) {
+        return {
+          status: 'available',
+          token: refreshed.accessToken,
+          integrationId: authorization.integrationId,
+          credentialId: authorization.credential.id,
+          workspace: authorization.workspace,
+        };
+      }
     }
 
     const decrypted = await this.decryptCredential(authorization, 'access');
@@ -404,42 +490,7 @@ export class BitbucketAuthorizationService {
     | Exclude<BitbucketAuthorizationResult, { status: 'available' }>
   > {
     const [row] = await buildBitbucketAuthorizationQuery(db, owner);
-    if (!row) return { status: 'not_connected' };
-    const credential = BitbucketOAuthCredentialRowSchema.safeParse(row.credential);
-    if (!credential.success || credential.data.revoked_at) {
-      return { status: 'reconnect_required' };
-    }
-
-    const metadata = BitbucketIntegrationMetadataSchema.safeParse(row.metadata);
-    if (!metadata.success) return { status: 'reconnect_required' };
-    if (
-      row.integrationStatus === 'pending' &&
-      metadata.data.state === 'workspace_selection_required'
-    ) {
-      return { status: 'workspace_selection_required' };
-    }
-    if (
-      row.integrationStatus !== 'active' ||
-      row.suspendedAt != null ||
-      row.authInvalidAt != null ||
-      metadata.data.state !== 'active' ||
-      row.installationId !== metadata.data.workspace.uuid ||
-      row.accountId !== metadata.data.workspace.uuid ||
-      row.accountLogin !== metadata.data.workspace.slug ||
-      !hasRequiredStoredScopes(row.scopes)
-    ) {
-      return { status: 'reconnect_required' };
-    }
-    return {
-      status: 'available',
-      authorization: {
-        credential: credential.data,
-        integrationId: row.integrationId,
-        owner,
-        scopes: row.scopes,
-        workspace: metadata.data.workspace,
-      },
-    };
+    return parseBitbucketAuthorizationRow(row, owner);
   }
 
   private async refreshWithLock(
@@ -746,6 +797,7 @@ export class BitbucketAuthorizationService {
     return {
       status: 'available',
       authorization: { ...authorization, credential: credential.data, scopes: refreshed.scopes },
+      accessToken: refreshed.accessToken,
     };
   }
 

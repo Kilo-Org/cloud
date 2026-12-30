@@ -1,5 +1,5 @@
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
+import { getProfileBalance } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { normalizeOrganizationId } from '@kilocode/app-shared/organizations';
 import { meetsCloudAgentMinimumBalance } from '@kilocode/app-shared/cloud-agent';
 import { interactiveSsoProof, NO_SSO_PROOF } from '@kilocode/app-shared/organizations/sso-policy';
@@ -21,6 +21,7 @@ import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { enforceOrganizationSsoPolicy } from '@/lib/organizations/organization-sso-admission';
+import { resolveCachedOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { queryPersonalRuntimeControlTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
 
@@ -123,7 +124,7 @@ export async function POST(request: Request): Promise<Response> {
     return unauthorized('invalid_token');
   }
   if (!session) return status(403);
-  const { balance } = await getBalanceAndOrgSettings(undefined, user);
+  const balance = await getProfileBalance(undefined, user);
   return status(meetsCloudAgentMinimumBalance(balance) ? 204 : 402);
 }
 
@@ -159,12 +160,13 @@ export async function GET(): Promise<
         organizationId: canonicalOrganizationId,
         proof: ssoProof,
         deniedError: 'This organization requires SSO sign-in',
+        resolvePolicy: resolveCachedOrganizationSsoPolicy,
       });
       if (refusal) return refusal;
     }
   }
 
-  const { balance } = await getBalanceAndOrgSettings(organizationId, user);
+  const balance = await getProfileBalance(organizationId, user);
 
   return NextResponse.json({ balance, isDepleted: balance <= 0 });
 }

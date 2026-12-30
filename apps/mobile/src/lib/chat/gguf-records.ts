@@ -205,29 +205,63 @@ export function removeQuietly(storage: GgufStorage, name: string): void {
   }
 }
 
+/** Reads only the field that names a file, so an entry of another shape still protects it. */
+const mentionedRecord = z.object({ fileId: z.string().min(1) }).loose();
+
+/** Everything the saved list says, read once from its text. */
+type ParsedModelIndex = {
+  readonly readable: boolean;
+  readonly fullyParsed: boolean;
+  readonly records: readonly GgufModelRecord[];
+  readonly mentionedNames: ReadonlySet<string>;
+};
+
+function mention(names: Set<string>, fileId: string): void {
+  names.add(ggufModelName(fileId));
+  names.add(ggufProjectorName(fileId));
+}
+
+/**
+ * Reads the saved list in one parse and one strict validation pass per entry.
+ * An entry that fails strict validation still contributes the fileId it names
+ * through the lightweight fallback, so cleanup protects its files.
+ */
+export function parseModelIndex(text: string | null): ParsedModelIndex {
+  let parsed: unknown = undefined;
+  try {
+    parsed = JSON.parse(text ?? '[]');
+  } catch {
+    return { readable: false, fullyParsed: false, records: [], mentionedNames: new Set() };
+  }
+  if (!Array.isArray(parsed)) {
+    return { readable: false, fullyParsed: false, records: [], mentionedNames: new Set() };
+  }
+  const records: GgufModelRecord[] = [];
+  const mentionedNames = new Set<string>();
+  let fullyParsed = true;
+  for (const entry of parsed) {
+    const record = modelRecord.safeParse(entry);
+    if (record.success) {
+      records.push(record.data);
+      mention(mentionedNames, record.data.fileId);
+    } else {
+      fullyParsed = false;
+      const mentioned = mentionedRecord.safeParse(entry);
+      if (mentioned.success) {
+        mention(mentionedNames, mentioned.data.fileId);
+      }
+    }
+  }
+  return { readable: true, fullyParsed, records, mentionedNames };
+}
+
 /**
  * The saved list, which is file input: an entry this build cannot read is
  * dropped and the others are kept. Dropping all of them would delete every
  * downloaded model on the next cleanup, which no user action can undo.
  */
 export function readModelIndex(text: string | null): readonly GgufModelRecord[] {
-  let parsed: unknown = undefined;
-  try {
-    parsed = JSON.parse(text ?? '[]');
-  } catch {
-    return [];
-  }
-  if (!Array.isArray(parsed)) {
-    return [];
-  }
-  const records: GgufModelRecord[] = [];
-  for (const entry of parsed) {
-    const record = modelRecord.safeParse(entry);
-    if (record.success) {
-      records.push(record.data);
-    }
-  }
-  return records;
+  return parseModelIndex(text).records;
 }
 
 /**
@@ -235,15 +269,8 @@ export function readModelIndex(text: string | null): readonly GgufModelRecord[] 
  * not evidence that nothing is downloaded, so cleanup must not run on it.
  */
 export function modelIndexIsReadable(text: string | null): boolean {
-  try {
-    return Array.isArray(JSON.parse(text ?? '[]'));
-  } catch {
-    return false;
-  }
+  return parseModelIndex(text).readable;
 }
-
-/** Reads only the field that names a file, so an entry of another shape still protects it. */
-const mentionedRecord = z.object({ fileId: z.string().min(1) }).loose();
 
 /**
  * Every model and projector file the saved list names, read without trusting
@@ -255,24 +282,7 @@ const mentionedRecord = z.object({ fileId: z.string().min(1) }).loose();
  * the moment a record shape changed.
  */
 export function modelIndexMentionedNames(text: string | null): ReadonlySet<string> {
-  const names = new Set<string>();
-  let parsed: unknown = undefined;
-  try {
-    parsed = JSON.parse(text ?? '[]');
-  } catch {
-    return names;
-  }
-  if (!Array.isArray(parsed)) {
-    return names;
-  }
-  for (const entry of parsed) {
-    const record = mentionedRecord.safeParse(entry);
-    if (record.success) {
-      names.add(ggufModelName(record.data.fileId));
-      names.add(ggufProjectorName(record.data.fileId));
-    }
-  }
-  return names;
+  return parseModelIndex(text).mentionedNames;
 }
 
 /**
@@ -283,16 +293,7 @@ export function modelIndexMentionedNames(text: string | null): ReadonlySet<strin
  * drop that entry, and the next launch would then delete the file it names.
  */
 export function modelIndexFullyParsed(text: string | null): boolean {
-  let parsed: unknown = undefined;
-  try {
-    parsed = JSON.parse(text ?? '[]');
-  } catch {
-    return false;
-  }
-  if (!Array.isArray(parsed)) {
-    return false;
-  }
-  return parsed.every(entry => modelRecord.safeParse(entry).success);
+  return parseModelIndex(text).fullyParsed;
 }
 
 /**
@@ -302,6 +303,22 @@ export function modelIndexFullyParsed(text: string | null): boolean {
  * nothing. Neither does an entry this build cannot parse delete its own file,
  * because a shape change would otherwise destroy every download at once.
  */
+function orphanedFiles(input: {
+  readonly names: readonly string[];
+  readonly parsed: ParsedModelIndex;
+  readonly kept: readonly GgufModelRecord[];
+  readonly partialNames: readonly string[];
+}): readonly string[] {
+  const { names, parsed, kept, partialNames } = input;
+  if (!parsed.readable) {
+    return [];
+  }
+  const keep = new Set([...kept.flatMap(record => recordFileNames(record)), ...partialNames]);
+  return names.filter(
+    name => name.includes('.gguf') && !keep.has(name) && !parsed.mentionedNames.has(name)
+  );
+}
+
 export function orphanedModelFiles(input: {
   readonly names: readonly string[];
   readonly index: string | null;
@@ -309,13 +326,12 @@ export function orphanedModelFiles(input: {
   /** The partial files of the download in progress, which survive the cleanup. */
   readonly partialNames: readonly string[];
 }): readonly string[] {
-  const { names, index, kept, partialNames } = input;
-  if (!modelIndexIsReadable(index)) {
-    return [];
-  }
-  const keep = new Set([...kept.flatMap(record => recordFileNames(record)), ...partialNames]);
-  const mentioned = modelIndexMentionedNames(index);
-  return names.filter(name => name.includes('.gguf') && !keep.has(name) && !mentioned.has(name));
+  return orphanedFiles({
+    names: input.names,
+    parsed: parseModelIndex(input.index),
+    kept: input.kept,
+    partialNames: input.partialNames,
+  });
 }
 
 /**
@@ -323,18 +339,18 @@ export function orphanedModelFiles(input: {
  * files the saved list never names. A model whose projector is gone is not the
  * model that was verified. The download in progress owns its partial files.
  */
-export function keepStoredModels(input: {
+export function keepStoredModelsFromIndex(input: {
   readonly storage: GgufStorage;
-  readonly index: string | null;
+  readonly parsed: ParsedModelIndex;
   readonly partialNames: readonly string[];
 }): readonly GgufModelRecord[] {
   const names = input.storage.list();
-  const kept = readModelIndex(input.index).filter(model =>
+  const kept = input.parsed.records.filter(model =>
     recordFileNames(model).every(name => names.includes(name))
   );
-  const orphans = orphanedModelFiles({
+  const orphans = orphanedFiles({
     names,
-    index: input.index,
+    parsed: input.parsed,
     kept,
     partialNames: input.partialNames,
   });

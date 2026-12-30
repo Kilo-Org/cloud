@@ -1,7 +1,9 @@
-import {
-  matchesCodeReviewUrlSuffix,
-  type ManualReviewPlatform,
-} from '@kilocode/app-shared/code-review';
+import { parseManualReviewUrl, type ManualReviewPlatform } from '@kilocode/app-shared/code-review';
+
+const GITHUB_URL_ERROR =
+  'Enter a GitHub pull request URL like https://github.com/owner/repo/pull/123.';
+const GITLAB_URL_ERROR =
+  'Enter a GitLab merge request URL like https://gitlab.com/group/project/-/merge_requests/123.';
 
 /**
  * The message a manual Code Reviewer job form shows for a URL it cannot start
@@ -21,31 +23,24 @@ export function getManualJobUrlError(
       : 'Enter a GitHub pull request URL.';
   }
 
-  let parsedUrl: URL;
-  try {
-    parsedUrl = new URL(trimmed);
-  } catch {
-    return 'Enter a valid URL.';
+  const parsed = parseManualReviewUrl(platform, trimmed);
+  if (!parsed.ok) {
+    switch (parsed.reason) {
+      case 'invalid-url':
+        return 'Enter a valid URL.';
+      case 'insecure-protocol':
+      case 'unsupported-protocol':
+        return 'URL must use https.';
+      default:
+        return platform === 'gitlab' ? GITLAB_URL_ERROR : GITHUB_URL_ERROR;
+    }
   }
 
-  if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
-    return 'URL must use http or https.';
-  }
-
-  if (platform === 'github') {
-    const isGitHubPullRequest =
-      parsedUrl.hostname === 'github.com' && matchesCodeReviewUrlSuffix('github', trimmed);
-    return isGitHubPullRequest
-      ? null
-      : 'Enter a GitHub pull request URL like https://github.com/owner/repo/pull/123.';
-  }
-
-  const isGitLabMergeRequest = matchesCodeReviewUrlSuffix(platform, trimmed);
-  if (!isGitLabMergeRequest) {
-    return 'Enter a GitLab merge request URL like https://gitlab.com/group/project/-/merge_requests/123.';
-  }
-
-  if (localCodeReviewDevelopmentEnabled && parsedUrl.hostname !== 'gitlab.com') {
+  if (
+    platform === 'gitlab' &&
+    localCodeReviewDevelopmentEnabled &&
+    parsed.hostname !== 'gitlab.com'
+  ) {
     return 'Local GitLab jobs require a public gitlab.com merge request URL.';
   }
 

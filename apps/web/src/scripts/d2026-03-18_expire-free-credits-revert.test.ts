@@ -13,7 +13,8 @@
 import '../lib/load-env';
 
 import { execSync } from 'node:child_process';
-import { readdirSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { db, closeAllDrizzleConnections } from '@kilocode/web-shared/lib/drizzle';
 import { credit_transactions, kilocode_users } from '@kilocode/db/schema';
@@ -26,6 +27,7 @@ import {
   makeUser,
   type AssertionResult,
 } from './lib/expire-credits-test-helpers';
+import { isExpireFreeCreditsMutationLogFile } from './lib/expire-credits-script-utils';
 
 // ── Test user IDs ────────────────────────────────────────────────────────────
 
@@ -113,11 +115,8 @@ async function setup() {
   console.log(`  Inserted ${ALL_USER_IDS.length} users and ${insertedCreditIds.length} credits\n`);
 }
 
-function findLatestMutationsFile(): string {
-  const outputDir = path.join(__dirname, 'output');
-  const files = readdirSync(outputDir)
-    .filter(f => f.includes('.mutations.jsonl'))
-    .sort();
+function findLatestMutationsFile(outputDir = path.join(__dirname, 'output')): string {
+  const files = readdirSync(outputDir).filter(isExpireFreeCreditsMutationLogFile).sort();
   if (files.length === 0) throw new Error('No mutations file found');
   return path.join(outputDir, files[files.length - 1]);
 }
@@ -222,7 +221,31 @@ async function main() {
   }
 }
 
-void main().catch(err => {
-  console.error('Fatal error:', err);
-  process.exit(1);
-});
+if (process.env.JEST_WORKER_ID) {
+  describe('findLatestMutationsFile', () => {
+    it('selects only expire-free-credits mutation logs', () => {
+      const outputDir = mkdtempSync(path.join(tmpdir(), 'expire-credits-logs-'));
+      try {
+        writeFileSync(
+          path.join(outputDir, 'expire-internal-free-credits-2026-01-03.mutations.jsonl'),
+          ''
+        );
+        writeFileSync(
+          path.join(outputDir, 'expire-internal-free-credits-2026-01-04.internal-mutations.jsonl'),
+          ''
+        );
+        const expected = path.join(outputDir, 'expire-free-credits-2026-01-02.mutations.jsonl');
+        writeFileSync(expected, '');
+
+        expect(findLatestMutationsFile(outputDir)).toBe(expected);
+      } finally {
+        rmSync(outputDir, { recursive: true, force: true });
+      }
+    });
+  });
+} else {
+  void main().catch(err => {
+    console.error('Fatal error:', err);
+    process.exit(1);
+  });
+}

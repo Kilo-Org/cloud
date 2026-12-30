@@ -1119,3 +1119,54 @@ describe('AWS setup transitions', () => {
     expect(markup).not.toContain('Sign in &amp; launch stack in AWS');
   });
 });
+
+describe('AWS launch instructions cache bounds', () => {
+  it('expires, isolates owners and generations, evicts oldest and clears on invalidation', async () => {
+    const {
+      AWS_LAUNCH_INSTRUCTIONS_CACHE_MAX_ENTRIES,
+      AWS_LAUNCH_INSTRUCTIONS_CACHE_TTL_MS,
+      clearCachedAwsLaunchInstructions,
+      getCachedAwsLaunchInstructions,
+      setCachedAwsLaunchInstructions,
+    } = await import('./aws-launch-instructions-cache');
+    const instructions = {
+      launchUrl: 'https://example.com/cloudformation',
+      accountId,
+      stackName,
+      templateVersion: 1,
+    };
+    const now = 1_000_000;
+    const generation = '00000000-0000-4000-8000-000000000001';
+
+    const get = (owner: string | undefined, generationId: string, at: number) =>
+      getCachedAwsLaunchInstructions(queryClient, owner, generationId, at);
+
+    setCachedAwsLaunchInstructions(queryClient, undefined, generation, instructions, now);
+    expect(get(undefined, generation, now + 1)).toEqual(instructions);
+    expect(get('org-example', generation, now + 1)).toBeNull();
+    expect(get(undefined, '00000000-0000-4000-8000-000000000002', now + 1)).toBeNull();
+    expect(get(undefined, generation, now + AWS_LAUNCH_INSTRUCTIONS_CACHE_TTL_MS)).toBeNull();
+
+    for (let index = 0; index < AWS_LAUNCH_INSTRUCTIONS_CACHE_MAX_ENTRIES; index += 1) {
+      setCachedAwsLaunchInstructions(
+        queryClient,
+        undefined,
+        `generation-${index}`,
+        { ...instructions, stackName: `kilo-${String(index).repeat(32).slice(0, 32)}` },
+        now
+      );
+    }
+    setCachedAwsLaunchInstructions(
+      queryClient,
+      undefined,
+      'generation-overflow',
+      instructions,
+      now
+    );
+    expect(get(undefined, 'generation-0', now + 1)).toBeNull();
+    expect(get(undefined, 'generation-overflow', now + 1)).toEqual(instructions);
+
+    clearCachedAwsLaunchInstructions(queryClient, undefined);
+    expect(get(undefined, 'generation-overflow', now + 1)).toBeNull();
+  });
+});

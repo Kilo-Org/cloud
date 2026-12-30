@@ -10,6 +10,12 @@ type SqliteD1Result = {
 };
 
 export function applyBenchmarkMigrations(sqlite: DatabaseSync) {
+  // These databases are throwaway test files: durability buys nothing, and
+  // with SQLite defaults every migration waits on a disk flush per test.
+  // The rollback journal stays in memory, so in-connection rollbacks behave
+  // exactly as with an on-disk journal.
+  sqlite.exec('PRAGMA synchronous = OFF');
+  sqlite.exec('PRAGMA journal_mode = MEMORY');
   const directory = new URL('../migrations/', import.meta.url);
   for (const name of readdirSync(directory)
     .filter(name => name.endsWith('.sql'))

@@ -381,6 +381,17 @@ describe('verifyGitLabReviewSummaryPublication', () => {
     });
   });
 
+  it('confirms missing when the latest note is the GitLab clone-failure notice', () => {
+    const gitlabCloneNotice = getCodeReviewTerminalReasonCopy('repository_clone_failed', {
+      platform: 'gitlab',
+    })?.summaryBody;
+    if (!gitlabCloneNotice) throw new Error('expected GitLab clone-failure copy');
+    expect(gitlabCloneNotice.startsWith(KILO_REVIEW_MARKER)).toBe(true);
+    expect(verify({ trustedNotes: [{ noteId: 15, body: gitlabCloneNotice }] })).toEqual({
+      kind: 'missing',
+    });
+  });
+
   it('does not fall back to an older genuine note behind a newer authored notice', () => {
     expect(
       verify({

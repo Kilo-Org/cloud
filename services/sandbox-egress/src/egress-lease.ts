@@ -2,8 +2,8 @@ import type {
   AwsStackProxyEgressCount,
   AwsStackProxyGrant,
 } from '@kilocode/worker-utils/aws-stack-proxy';
-import { isAllowedEgressUrl } from '@kilocode/worker-utils/egress-allowlist';
 import type { EgressAuditRequest } from '@kilocode/worker-utils/egress-audit';
+import { isCanonicalEgressHostname } from '@kilocode/worker-utils/egress-allowlist';
 
 /** The grant fields that egress admission reads. */
 export type EgressPolicy = Pick<
@@ -16,6 +16,43 @@ export type EgressPolicy = Pick<
   | 'interceptedHosts'
   | 'networkSecretHosts'
 >;
+
+type HostPolicy = {
+  allowlist?: readonly string[];
+  interceptedHosts?: readonly string[];
+  networkSecretHosts?: readonly string[];
+};
+
+const compiledHosts: unique symbol = Symbol('compiledEgressHosts');
+type CompiledHostSets = {
+  allowlist?: ReadonlySet<string>;
+  interceptedHosts?: ReadonlySet<string>;
+  networkSecretHosts?: ReadonlySet<string>;
+};
+type WithCompiledHosts = { [compiledHosts]?: CompiledHostSets };
+
+function compiledHostSet(policy: object, key: keyof CompiledHostSets) {
+  return (policy as WithCompiledHosts)[compiledHosts]?.[key];
+}
+
+/**
+ * Compiles a policy's immutable host arrays into Sets for O(1) admission checks. The non-enumerable
+ * Symbol keeps spread overrides, JSON output, and key iteration free of derived state.
+ */
+export function compileEgressPolicy<T extends HostPolicy>(policy: T): T {
+  const compiled: CompiledHostSets = {};
+  if (policy.allowlist !== undefined) compiled.allowlist = new Set(policy.allowlist);
+  if (policy.interceptedHosts !== undefined)
+    compiled.interceptedHosts = new Set(policy.interceptedHosts);
+  if (policy.networkSecretHosts !== undefined)
+    compiled.networkSecretHosts = new Set(policy.networkSecretHosts);
+  Object.defineProperty(policy, compiledHosts, {
+    value: compiled,
+    enumerable: false,
+    configurable: true,
+  });
+  return policy;
+}
 
 /** The Worker link cannot decide now. Egress that needs a decision fails closed. */
 export class ControlPlaneUnavailable extends Error {
@@ -44,8 +81,6 @@ export class EgressLeaseError extends ControlPlaneUnavailable {
  */
 export type EgressLease = {
   policy(): EgressPolicy;
-  /** A managed SCM request reads the current policy here before it is forwarded. */
-  refresh(): Promise<EgressPolicy>;
   /** Resolves only after the control plane accepts the row, so audited egress fails closed. */
   audit(row: EgressAuditRequest, signal: AbortSignal): Promise<void>;
   forwardScm(request: Request, signal: AbortSignal): Promise<Response>;
@@ -66,19 +101,24 @@ export type EgressLeases = {
 };
 
 export function permitted(policy: Pick<EgressPolicy, 'allowlist'>, hostname: string) {
-  return (
-    policy.allowlist === undefined ||
-    isAllowedEgressUrl(new URL(`https://${hostname}/`), policy.allowlist)
-  );
+  if (!isCanonicalEgressHostname(hostname)) return false;
+  if (policy.allowlist === undefined) return true;
+  const compiled = compiledHostSet(policy, 'allowlist');
+  return compiled ? compiled.has(hostname) : policy.allowlist.includes(hostname);
 }
 
 export function intercepted(policy: Pick<EgressPolicy, 'interceptedHosts'>, hostname: string) {
-  return policy.interceptedHosts.includes(hostname);
+  if (!isCanonicalEgressHostname(hostname)) return false;
+  const compiled = compiledHostSet(policy, 'interceptedHosts');
+  return compiled ? compiled.has(hostname) : policy.interceptedHosts.includes(hostname);
 }
 
 /** A network secret host is TLS-terminated so its placeholders can be replaced. */
 export function secretHost(policy: Pick<EgressPolicy, 'networkSecretHosts'>, hostname: string) {
-  return policy.networkSecretHosts?.includes(hostname) === true;
+  if (!isCanonicalEgressHostname(hostname)) return false;
+  if (policy.networkSecretHosts === undefined) return false;
+  const compiled = compiledHostSet(policy, 'networkSecretHosts');
+  return compiled ? compiled.has(hostname) : policy.networkSecretHosts.includes(hostname);
 }
 
 /**
@@ -93,11 +133,14 @@ export function connectionInvalidated(
   next: EgressPolicy,
   hostname: string
 ) {
-  return (
-    !permitted(next, hostname) ||
+  if (
     previous.allocationRef !== next.allocationRef ||
     previous.audit !== next.audit ||
-    (previous.allowlist === undefined) !== (next.allowlist === undefined) ||
+    (previous.allowlist === undefined) !== (next.allowlist === undefined)
+  )
+    return true;
+  return (
+    !permitted(next, hostname) ||
     intercepted(previous, hostname) !== intercepted(next, hostname) ||
     secretHost(previous, hostname) !== secretHost(next, hostname)
   );

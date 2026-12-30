@@ -52,6 +52,22 @@ describe('briefing schedule', () => {
       nextBriefingTime('02:30', 'America/New_York', new Date('2026-03-08T05:00:00Z')).toISOString()
     ).toBe('2026-03-08T07:30:00.000Z');
   });
+  it('shifts a nonexistent briefing time by the gap while keeping its minute', () => {
+    expect(
+      nextBriefingTime('02:15', 'America/New_York', new Date('2026-03-08T05:00:00Z')).toISOString()
+    ).toBe('2026-03-08T07:15:00.000Z');
+  });
+  it('keeps the shifted spring time when the cursor is after the gap end', () => {
+    expect(
+      nextBriefingTime('02:30', 'America/New_York', new Date('2026-03-08T07:00:00Z')).toISOString()
+    ).toBe('2026-03-08T07:30:00.000Z');
+    expect(
+      nextBriefingTime('02:30', 'America/New_York', new Date('2026-03-08T07:15:00Z')).toISOString()
+    ).toBe('2026-03-08T07:30:00.000Z');
+    expect(
+      nextBriefingTime('02:30', 'America/New_York', new Date('2026-03-08T07:30:00Z')).toISOString()
+    ).toBe('2026-03-09T06:30:00.000Z');
+  });
   it('derives the previous configured overnight window from a due morning across DST', () => {
     expect(scheduledBriefingWindow(defaults, new Date('2026-10-25T07:00:00Z'))).toEqual({
       nightStartAt: '2026-10-24T20:00:00.000Z',

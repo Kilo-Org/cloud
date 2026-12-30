@@ -20,6 +20,13 @@ import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';
 import { useTRPC } from '@/lib/trpc';
 import { useBriefingLocale } from './briefing-locale';
 
+function isCurrentPreferencesMutation(context: { generation: number } | undefined): boolean {
+  return (
+    context === undefined ||
+    isLatestMutationGeneration(BRIEFING_PREFERENCES_GENERATION_KEY, context.generation)
+  );
+}
+
 function useBriefingNotificationSwitch() {
   const trpc = useTRPC();
   const client = useQueryClient();
@@ -41,6 +48,25 @@ function useBriefingNotificationSwitch() {
         );
         return { previous, generation };
       },
+      onSuccess: (data, _input, context) => {
+        if (!isCurrentPreferencesMutation(context)) {
+          // A newer mutation owns the cache, so this response must not overwrite
+          // it, but its successful write still has to reconcile with the server.
+          void client.invalidateQueries({ queryKey: trpc.agentBriefing.preferences.pathKey() });
+          return;
+        }
+        let updated = 0;
+        client.setQueriesData<BriefingPreferences>(
+          { queryKey: trpc.agentBriefing.preferences.pathKey() },
+          () => {
+            updated += 1;
+            return data;
+          }
+        );
+        if (updated === 0) {
+          void client.invalidateQueries({ queryKey: trpc.agentBriefing.preferences.pathKey() });
+        }
+      },
       onError: (_error, _input, context) => {
         if (
           context &&
@@ -51,8 +77,6 @@ function useBriefingNotificationSwitch() {
           }
         }
         toast.error(t('common.couldNotSaveSetting'));
-      },
-      onSettled: () => {
         void client.invalidateQueries({ queryKey: trpc.agentBriefing.preferences.pathKey() });
       },
     })

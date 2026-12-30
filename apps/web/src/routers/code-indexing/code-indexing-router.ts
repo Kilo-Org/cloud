@@ -8,10 +8,12 @@ import {
 
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
-import { code_indexing_search, code_indexing_manifest } from '@kilocode/db/schema';
+import { code_indexing_search, code_indexing_manifest, kilocode_users } from '@kilocode/db/schema';
+import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
+import { captureException } from '@sentry/nextjs';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { getTableName, sql } from 'drizzle-orm';
+import { eq, getTableName, sql } from 'drizzle-orm';
 import {
   assertSignedOrganizationScope,
   resolveOrganizationAccessAndFetchOrg,
@@ -38,6 +40,7 @@ import { getIndexStorage } from '@/lib/code-indexing/storage';
 import {
   CodebaseIndexingManifestResponseSchema,
   CodebaseIndexingSearchResponseSchema,
+  type SearchResult,
 } from '@/lib/code-indexing/types';
 import { getUserUUID, requireStaffAuthorityForRequest } from '@kilocode/web-shared/lib/user/server';
 
@@ -52,6 +55,7 @@ import {
   isCodeIndexingEnabled,
 } from '@/lib/code-indexing/availability.server';
 import { codeIndexingSsoContext } from '@/lib/code-indexing/uts';
+import { runAfterResponse } from '@/lib/after-response';
 import {
   trackCodeIndexingSearch,
   trackCodeIndexingDelete,
@@ -482,6 +486,82 @@ async function resolveOrganizationIdWithOverride(
   return await getCodeIndexOrganizationId(ctx, input, { actionClass: 'platform_read' });
 }
 
+function reportCodeIndexingSearchAuditFailure(error: unknown): void {
+  const errorName =
+    error instanceof Error && /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(error.name)
+      ? error.name
+      : 'UnknownError';
+  const errorCode =
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    typeof error.code === 'string' &&
+    /^[0-9A-Za-z_]{1,16}$/.test(error.code)
+      ? error.code
+      : undefined;
+  try {
+    captureException(new Error('Code indexing search audit write failed'), {
+      tags: {
+        operation: 'code_indexing_search_audit',
+        error_name: errorName,
+        ...(errorCode ? { error_code: errorCode } : {}),
+      },
+    });
+  } catch {
+    // Reporting is best-effort; a completed search is never failed by it.
+  }
+}
+
+// A blocked or slow audit table holds a pooled connection for at most this
+// long per search, never until the platform's request deadline.
+const SEARCH_AUDIT_STATEMENT_TIMEOUT_MS = 3_000;
+
+/**
+ * Persists one search audit row after the response is sent. Locks the user row
+ * `FOR SHARE` in the insert's transaction so a concurrent account erasure's
+ * `FOR UPDATE` lock serializes with it; a missing or gone/deleting account is
+ * skipped so a deferred write never restores erased user data.
+ */
+async function persistCodeIndexingSearchAudit(input: {
+  organizationId: string;
+  kiloUserId: string;
+  query: string;
+  projectId: string;
+  path: string | undefined;
+  preferBranch: string | undefined;
+  fallbackBranch: string;
+  excludeFiles: string[];
+  results: SearchResult[];
+}): Promise<void> {
+  await db.transaction(async tx => {
+    // PostgreSQL rejects a parameterized SET; the value is a constant.
+    await tx.execute(
+      sql.raw(`SET LOCAL statement_timeout = '${SEARCH_AUDIT_STATEMENT_TIMEOUT_MS}'`)
+    );
+    const [subject] = await tx
+      .select({ blockedReason: kilocode_users.blocked_reason })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, input.kiloUserId))
+      .for('share')
+      .limit(1);
+    if (!subject || isGoneOrDeletingBlockedReason(subject.blockedReason)) return;
+
+    await tx.insert(code_indexing_search).values({
+      organization_id: input.organizationId,
+      kilo_user_id: input.kiloUserId,
+      query: input.query,
+      project_id: input.projectId,
+      metadata: {
+        results: input.results,
+        path: input.path,
+        preferBranch: input.preferBranch,
+        fallbackBranch: input.fallbackBranch,
+        excludeFiles: input.excludeFiles,
+      },
+    });
+  });
+}
+
 export const codeIndexingRouter = createTRPCRouter({
   search: codeIndexingProcedure
     .input(CodebaseIndexingSearchRequestSchema)
@@ -501,20 +581,6 @@ export const codeIndexingRouter = createTRPCRouter({
         excludeFiles: input.excludeFiles,
       });
 
-      await db.insert(code_indexing_search).values({
-        organization_id: organizationId,
-        kilo_user_id: ctx.user.id,
-        query: input.query,
-        project_id: input.projectId,
-        metadata: {
-          results: finalResults,
-          path: input.path,
-          preferBranch: input.preferBranch,
-          fallbackBranch: input.fallbackBranch,
-          excludeFiles: input.excludeFiles,
-        },
-      });
-
       trackCodeIndexingSearch({
         organizationId,
         userId: ctx.user.id,
@@ -527,6 +593,26 @@ export const codeIndexingRouter = createTRPCRouter({
         resultsCount: finalResults.length,
         hasResults: finalResults.length > 0,
       });
+
+      const auditInput = {
+        organizationId,
+        kiloUserId: ctx.user.id,
+        query: input.query,
+        projectId: input.projectId,
+        path: input.path,
+        preferBranch: input.preferBranch,
+        fallbackBranch: input.fallbackBranch,
+        excludeFiles: input.excludeFiles,
+        results: finalResults,
+      };
+      try {
+        await runAfterResponse(
+          () => persistCodeIndexingSearchAudit(auditInput),
+          reportCodeIndexingSearchAuditFailure
+        );
+      } catch (error) {
+        reportCodeIndexingSearchAuditFailure(error);
+      }
 
       return finalResults;
     }),
@@ -695,29 +781,41 @@ export const codeIndexingRouter = createTRPCRouter({
         ? sql`AND file_path ILIKE ${'%' + input.fileSearch + '%'}`
         : sql``;
 
-      // Both queries read the same manifest slice and do not depend on each other.
-      const [countResult, { rows }] = await Promise.all([
-        // Use a subquery to get unique file stats to avoid double-counting when a file exists in multiple branches
-        db.execute(sql`
+      // Scan the manifest slice once; totals use the latest row per file while
+      // the page groups every matching row per file.
+      const { rows } = await db.execute(sql`
+        WITH filtered AS MATERIALIZED (
+          SELECT
+            file_path,
+            git_branch,
+            chunk_count,
+            total_lines,
+            total_ai_lines,
+            created_at
+          FROM ${sql.identifier(manifestTableName)}
+          WHERE organization_id = ${organizationId}
+            AND project_id = ${input.projectId}
+            ${branchFilter}
+            ${fileSearchFilter}
+        ),
+        -- Use the latest row per file to avoid double-counting across branches
+        unique_files AS (
+          SELECT DISTINCT ON (file_path)
+            file_path,
+            total_lines,
+            total_ai_lines
+          FROM filtered
+          ORDER BY file_path, created_at DESC
+        ),
+        totals AS (
           SELECT
             COUNT(*)::int as total,
             COALESCE(SUM(total_lines), 0)::int as total_lines,
             COALESCE(SUM(total_ai_lines), 0)::int as total_ai_lines
-          FROM (
-            SELECT DISTINCT ON (file_path)
-              file_path,
-              total_lines,
-              total_ai_lines
-            FROM ${sql.identifier(manifestTableName)}
-            WHERE organization_id = ${organizationId}
-              AND project_id = ${input.projectId}
-              ${branchFilter}
-              ${fileSearchFilter}
-            ORDER BY file_path, created_at DESC
-          ) unique_files
-        `),
-        // Use MAX for total_lines and total_ai_lines since they should be the same across branches for the same file
-        db.execute(sql`
+          FROM unique_files
+        ),
+        -- Use MAX for total_lines and total_ai_lines since they should be the same across branches for the same file
+        page_files AS (
           SELECT
             file_path,
             SUM(chunk_count)::int as chunk_count,
@@ -725,39 +823,50 @@ export const codeIndexingRouter = createTRPCRouter({
             ARRAY_AGG(DISTINCT git_branch ORDER BY git_branch) as branches,
             COALESCE(MAX(total_lines), 0)::int as total_lines,
             COALESCE(MAX(total_ai_lines), 0)::int as total_ai_lines
-          FROM ${sql.identifier(manifestTableName)}
-          WHERE organization_id = ${organizationId}
-            AND project_id = ${input.projectId}
-            ${branchFilter}
-            ${fileSearchFilter}
+          FROM filtered
           GROUP BY file_path
           ORDER BY SUM(chunk_count) DESC
           LIMIT ${input.pageSize}
           OFFSET ${offset}
-        `),
-      ]);
+        )
+        SELECT
+          t.total,
+          t.total_lines,
+          t.total_ai_lines,
+          p.file_path,
+          p.chunk_count,
+          p.size_kb,
+          p.branches,
+          p.total_lines as page_total_lines,
+          p.total_ai_lines as page_total_ai_lines
+        FROM totals t
+        LEFT JOIN page_files p ON TRUE
+        ORDER BY p.chunk_count DESC NULLS LAST
+      `);
 
-      const total = Number(countResult.rows[0]?.total || 0);
+      const total = Number(rows[0]?.total || 0);
       const totalPages = Math.ceil(total / input.pageSize);
-      const totalLines = Number(countResult.rows[0]?.total_lines || 0);
-      const totalAILines = Number(countResult.rows[0]?.total_ai_lines || 0);
+      const totalLines = Number(rows[0]?.total_lines || 0);
+      const totalAILines = Number(rows[0]?.total_ai_lines || 0);
       const percentageOfAILines = totalLines > 0 ? (totalAILines / totalLines) * 100 : 0;
 
-      const files = rows.map(row => {
-        const fileTotalLines = Number(row.total_lines || 0);
-        const fileTotalAILines = Number(row.total_ai_lines || 0);
-        const filePercentageOfAILines =
-          fileTotalLines > 0 ? (fileTotalAILines / fileTotalLines) * 100 : 0;
-        return {
-          file_path: String(row.file_path),
-          chunk_count: Number(row.chunk_count),
-          size_kb: Number(row.size_kb),
-          branches: row.branches as string[],
-          total_lines: fileTotalLines,
-          total_ai_lines: fileTotalAILines,
-          percentage_of_ai_lines: filePercentageOfAILines,
-        };
-      });
+      const files = rows
+        .filter(row => row.file_path != null)
+        .map(row => {
+          const fileTotalLines = Number(row.page_total_lines || 0);
+          const fileTotalAILines = Number(row.page_total_ai_lines || 0);
+          const filePercentageOfAILines =
+            fileTotalLines > 0 ? (fileTotalAILines / fileTotalLines) * 100 : 0;
+          return {
+            file_path: String(row.file_path),
+            chunk_count: Number(row.chunk_count),
+            size_kb: Number(row.size_kb),
+            branches: row.branches as string[],
+            total_lines: fileTotalLines,
+            total_ai_lines: fileTotalAILines,
+            percentage_of_ai_lines: filePercentageOfAILines,
+          };
+        });
 
       const response = {
         files,

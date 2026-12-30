@@ -1,13 +1,20 @@
 import { ToolFailure } from '@kilocode/harness-sdk';
 import { type MobileRouter } from '@kilocode/trpc/mobile';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
+import { hashKey } from '@tanstack/react-query';
 import { Effect } from 'effect';
 import { z } from 'zod';
 
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   type NotificationCategoryKey,
   type NotificationPreferences,
 } from '@/lib/hooks/agent-push-preference';
+import {
+  isLatestMutationGeneration,
+  nextMutationGeneration,
+} from '@/lib/hooks/mutation-generations';
 import { queryClient } from '@/lib/query-client';
 import { trpcClient } from '@/lib/trpc';
 
@@ -42,7 +49,20 @@ type CachedNotificationPreferences = NotificationPreferences & Readonly<{ capabi
 export async function updateNotificationPreferences(
   patch: NotificationPreferencesUpdate
 ): Promise<void> {
+  // Fence cache publication to the account and write that started this call:
+  // the shared query cache outlives sign-out/account switches, and a slower
+  // older response must not overwrite a newer preference write.
+  const authEpoch = currentAuthEpoch();
+  const generationKey = hashKey(NOTIFICATION_PREFERENCES_QUERY_KEY);
+  const generation = nextMutationGeneration(generationKey);
   const updated = await trpcClient.user.setNotificationPreferences.mutate(patch);
+  if (
+    !isCurrentAuthEpoch(authEpoch) ||
+    isSignOutActive() ||
+    !isLatestMutationGeneration(generationKey, generation)
+  ) {
+    return;
+  }
   const cached = queryClient.getQueryData<CachedNotificationPreferences>(
     NOTIFICATION_PREFERENCES_QUERY_KEY
   );

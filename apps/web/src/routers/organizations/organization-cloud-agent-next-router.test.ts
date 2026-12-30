@@ -1665,6 +1665,26 @@ describe('organizationCloudAgentNextRouter.getSandboxStatus', () => {
     expect(mockGetBalanceForOrganizationUser).not.toHaveBeenCalled();
   });
 
+  it('normalizes an uppercase organizationId before authorization and ownership checks', async () => {
+    await expect(
+      createCaller({ user }).getSandboxStatus({
+        ...input,
+        organizationId: ORGANIZATION_ID.toUpperCase(),
+      })
+    ).resolves.toEqual(snapshot);
+    expect(mockEnsureOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ user }),
+      ORGANIZATION_ID
+    );
+    expect(mockVerifyOrgOwnsSessionV2ByCloudAgentId).toHaveBeenCalledWith(
+      expect.anything(),
+      ORGANIZATION_ID,
+      user.id,
+      cloudAgentSessionId
+    );
+    expect(mockGetSandboxStatus).toHaveBeenCalledWith(cloudAgentSessionId);
+  });
+
   it('returns a retryable error when the Worker read stalls past the mobile read budget', async () => {
     jest.useFakeTimers();
     try {

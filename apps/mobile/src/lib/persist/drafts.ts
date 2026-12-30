@@ -318,10 +318,52 @@ export function reportDraftFailure(
 }
 
 /**
+ * Outcome of a draft read for callers that must tell an absent entry apart
+ * from one that could not be used but may still be stored. `missing` means
+ * nothing usable remains stored; `unreadable` means a read failed or the
+ * stored value is a shape this build does not accept, so the previous value
+ * may still be there.
+ */
+export type DraftLoadOutcome<T> =
+  | { readonly status: 'loaded'; readonly value: T }
+  | { readonly status: 'missing' }
+  | { readonly status: 'unreadable' };
+
+/**
  * Parses and validates one stored draft value shared by the single and batched
  * reads: the size cap, shape mismatch report, corrupt-value report, and
  * value-scoped removal of an unloadable entry all behave identically.
  */
+// eslint-disable-next-line max-params -- the user, key, stored value and shape validator are the inputs of the shared decoder
+async function decodeStoredDraftOutcome<T>(
+  userId: string,
+  entityKey: string,
+  raw: string,
+  isValid: DraftShapeValidator<T>
+): Promise<DraftLoadOutcome<T>> {
+  if (utf8ByteLength(raw) > DRAFT_MAX_BYTES) {
+    reportDraftFailure(
+      new Error('stored draft exceeds the 64 KB cap'),
+      'read',
+      'draft-read-size-limit'
+    );
+    const cleared = await clearDraftIfStill(userId, entityKey, raw);
+    return cleared === 'removed' ? { status: 'missing' } : { status: 'unreadable' };
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isValid(parsed)) {
+      reportShapeMismatch(draftScope(userId), entityKey);
+      return { status: 'unreadable' };
+    }
+    return { status: 'loaded', value: parsed };
+  } catch (error) {
+    reportDraftFailure(error, 'read');
+    const cleared = await clearDraftIfStill(userId, entityKey, raw);
+    return cleared === 'removed' ? { status: 'missing' } : { status: 'unreadable' };
+  }
+}
+
 // eslint-disable-next-line max-params -- the user, key, stored value and shape validator are the inputs of the shared decoder
 async function decodeStoredDraft<T>(
   userId: string,
@@ -329,27 +371,8 @@ async function decodeStoredDraft<T>(
   raw: string,
   isValid: DraftShapeValidator<T>
 ): Promise<T | null> {
-  if (utf8ByteLength(raw) > DRAFT_MAX_BYTES) {
-    reportDraftFailure(
-      new Error('stored draft exceeds the 64 KB cap'),
-      'read',
-      'draft-read-size-limit'
-    );
-    await clearDraftIfStill(userId, entityKey, raw);
-    return null;
-  }
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!isValid(parsed)) {
-      reportShapeMismatch(draftScope(userId), entityKey);
-      return null;
-    }
-    return parsed;
-  } catch (error) {
-    reportDraftFailure(error, 'read');
-    await clearDraftIfStill(userId, entityKey, raw);
-    return null;
-  }
+  const outcome = await decodeStoredDraftOutcome(userId, entityKey, raw, isValid);
+  return outcome.status === 'loaded' ? outcome.value : null;
 }
 
 /**
@@ -367,20 +390,35 @@ export async function loadDraft<T>(
   entityKey: string,
   isValid: DraftShapeValidator<T>
 ): Promise<T | null> {
+  const outcome = await loadDraftOutcome(userId, entityKey, isValid);
+  return outcome.status === 'loaded' ? outcome.value : null;
+}
+
+/**
+ * Reads one draft while preserving the difference between an absent entry and
+ * one whose stored value could not be read. Read-modify-write callers use
+ * this so a transient read failure or an unrecognized shape never looks like
+ * an absent draft and drops pending work meant to clean up the stored value.
+ */
+export async function loadDraftOutcome<T>(
+  userId: string,
+  entityKey: string,
+  isValid: DraftShapeValidator<T>
+): Promise<DraftLoadOutcome<T>> {
   if (!userId) {
-    return null;
+    return { status: 'missing' };
   }
   let raw: string | null = null;
   try {
     raw = await encryptedKv.getItem(draftScope(userId), entityKey);
   } catch (error) {
     reportDraftFailure(error, 'read');
-    return null;
+    return { status: 'unreadable' };
   }
   if (raw === null) {
-    return null;
+    return { status: 'missing' };
   }
-  return decodeStoredDraft(userId, entityKey, raw, isValid);
+  return decodeStoredDraftOutcome(userId, entityKey, raw, isValid);
 }
 
 /**
@@ -421,23 +459,24 @@ export async function loadDrafts(
   return values;
 }
 
-async function writeDraft({ epoch, userId, entityKey, value }: DraftWritePayload): Promise<void> {
+function writeDraft({ epoch, userId, entityKey, value }: DraftWritePayload): Promise<boolean> {
   const serialized = serializeDraft(value);
   if (serialized === null) {
-    return;
+    return Promise.resolve(false);
   }
   const key = fullKey(userId, entityKey);
-  await chainSave(key, async () => {
+  return chainSave(key, async () => {
     // The authoritative fence lives inside the chained run: a write queued
     // before a sign-out/sign-in must never land after the epoch moved.
     if (!isCurrentAuthEpoch(epoch)) {
-      return;
+      return false;
     }
     await encryptedKv.setItem(draftScope(userId), entityKey, serialized);
     // A write replaces whatever could not be read, so the next mismatch on
     // this key is a new value rather than a repeat.
     forgetShapeMismatch(draftScope(userId), entityKey);
     await evictOldestBeyondCap(draftScope(userId));
+    return true;
   });
 }
 
@@ -446,13 +485,16 @@ async function writeDraft({ epoch, userId, entityKey, value }: DraftWritePayload
  * is reported to Sentry and swallowed, so the debounced timer and the
  * fire-and-forget flush/clear call sites can never leak an unhandled
  * rejection, and the composer stays usable (the previous stored value, if
- * any, is left untouched).
+ * any, is left untouched). Returns whether the value actually reached
+ * storage, so a read-modify-write caller can keep pending cleanup until it
+ * has been confirmed persisted.
  */
-async function writeDraftSafely(payload: DraftWritePayload): Promise<void> {
+async function writeDraftSafely(payload: DraftWritePayload): Promise<boolean> {
   try {
-    await writeDraft(payload);
+    return await writeDraft(payload);
   } catch (error) {
     reportDraftFailure(error, 'write');
+    return false;
   }
 }
 
@@ -599,6 +641,20 @@ export function saveDraft(userId: string, entityKey: string, value: unknown): vo
   pendingSaves.set(key, { timer, epoch, userId, entityKey, value });
 }
 
+function flushDraftInternal(userId: string, entityKey: string): Promise<boolean> {
+  if (!userId) {
+    return Promise.resolve(false);
+  }
+  const key = fullKey(userId, entityKey);
+  const pending = pendingSaves.get(key);
+  if (!pending) {
+    return Promise.resolve(false);
+  }
+  clearTimeout(pending.timer);
+  pendingSaves.delete(key);
+  return writeDraftSafely(pending);
+}
+
 /**
  * Forces the pending debounced write for the full key to run now (AppState
  * background, unmount, and tests). A no-op when no write is pending. Write
@@ -606,17 +662,17 @@ export function saveDraft(userId: string, entityKey: string, value: unknown): vo
  * fire-and-forget.
  */
 export async function flushDraft(userId: string, entityKey: string): Promise<void> {
-  if (!userId) {
-    return;
-  }
-  const key = fullKey(userId, entityKey);
-  const pending = pendingSaves.get(key);
-  if (!pending) {
-    return;
-  }
-  clearTimeout(pending.timer);
-  pendingSaves.delete(key);
-  await writeDraftSafely(pending);
+  await flushDraftInternal(userId, entityKey);
+}
+
+/**
+ * Forces the pending debounced write like {@link flushDraft}, and resolves
+ * true only when the value was serialized, written under the current auth
+ * epoch, and stored. Callers that must not forget cleanup work until the
+ * stored draft reflects it use this confirmation instead of the void flush.
+ */
+export function flushDraftWithResult(userId: string, entityKey: string): Promise<boolean> {
+  return flushDraftInternal(userId, entityKey);
 }
 
 /**

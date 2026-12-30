@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  __awaitSharePayloadBoundaryRewritesForTests,
   __resetSharePayloadStoreForTests,
   __setCheckFileExistsForTests,
   __setDeleteCachedFileForTests,
@@ -592,6 +593,7 @@ describe('share payload durable persistence', () => {
     const barrier = persistSharePayloadsNow();
     clearAccountStagedSharePayloads();
     await barrier;
+    await __awaitSharePayloadBoundaryRewritesForTests();
 
     __resetSharePayloadStoreForTests();
     setSharePersistUserId('u1');
@@ -609,12 +611,136 @@ describe('share payload durable persistence', () => {
     const barrier = persistSharePayloadsNow();
     clearAccountStagedSharePayloads();
     await barrier;
+    // Wait for the boundary rewrite itself, not just the persist barrier, so
+    // the assertions below cover the boundary path before resetting storage.
+    await __awaitSharePayloadBoundaryRewritesForTests();
+
+    const draft = await loadDraft('u1', SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft);
+    expect(draft?.entries[taken]).toBeUndefined();
+    expect(draft?.entries[retained]?.text).toBe('retained');
 
     __resetSharePayloadStoreForTests();
     setSharePersistUserId('u1');
     await restoreSharePayloads('u1');
     expect(peekSharePayload(taken)).toBeNull();
     expect(peekSharePayload(retained)?.text).toBe('retained');
+  });
+
+  it('revalidates the account scope after waiting behind an in-flight draft write', async () => {
+    armDraftStorage();
+    setSharePersistUserId('userA');
+    const retained = putSharePayload({ text: 'retained', files: [], failedFiles: [] });
+    await persistSharePayloadsNow();
+
+    const baseGetItem = kvMock.getItem.getMockImplementation();
+    const releaseRead = Promise.withResolvers<boolean>();
+    let holdNextRead = true;
+    kvMock.getItem.mockImplementation(async (scope, k) => {
+      if (holdNextRead) {
+        holdNextRead = false;
+        await releaseRead.promise;
+      }
+      return baseGetItem?.(scope, k) ?? null;
+    });
+
+    clearAccountStagedSharePayloads();
+    await vi.waitFor(() => {
+      expect(holdNextRead).toBe(false);
+    });
+
+    // The new share's snapshot queues behind the parked boundary rewrite.
+    const fresh = putSharePayload({ text: 'fresh', files: [], failedFiles: [] });
+    await drainAsync();
+    // A second boundary clears the new share and advances the revision while
+    // the snapshot is still waiting for the account's write queue.
+    clearAccountStagedSharePayloads();
+
+    releaseRead.resolve(true);
+    await __awaitSharePayloadBoundaryRewritesForTests();
+
+    const draft = await loadDraft('userA', SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft);
+    expect(draft?.entries[retained]?.text).toBe('retained');
+    expect(draft?.entries[fresh]).toBeUndefined();
+  });
+
+  it('keeps a pending removal until the snapshot write is confirmed', async () => {
+    armDraftStorage();
+    setSharePersistUserId('userA');
+    const consumed = putSharePayload({ text: 'consumed', files: [], failedFiles: [] });
+    await persistSharePayloadsNow();
+
+    expect(takeSharePayload(consumed)?.payload.text).toBe('consumed');
+    // The allowed share text can exceed the 64 KB draft cap, so this snapshot
+    // is skipped by serializeDraft and never reaches storage.
+    putSharePayload({ text: 'x'.repeat(70_000), files: [], failedFiles: [] });
+    await persistSharePayloadsNow();
+
+    clearAccountStagedSharePayloads();
+    await __awaitSharePayloadBoundaryRewritesForTests();
+
+    __resetSharePayloadStoreForTests();
+    setSharePersistUserId('userA');
+    await restoreSharePayloads('userA');
+    expect(peekSharePayload(consumed)).toBeNull();
+  });
+
+  it('keeps a pending removal when the stored draft cannot be decoded', async () => {
+    armDraftStorage();
+    setSharePersistUserId('userA');
+    const consumed = putSharePayload({ text: 'consumed', files: [], failedFiles: [] });
+    await persistSharePayloadsNow();
+    const scope = draftScope('userA');
+    const stored = kvStore.get(storageKey(scope, SHARE_PAYLOADS_DRAFT_KEY));
+    if (stored === undefined) {
+      throw new Error('expected a stored share draft');
+    }
+    expect(takeSharePayload(consumed)?.payload.text).toBe('consumed');
+    // A shape this build cannot decode must not look like an absent draft.
+    kvStore.set(storageKey(scope, SHARE_PAYLOADS_DRAFT_KEY), {
+      scope,
+      k: SHARE_PAYLOADS_DRAFT_KEY,
+      v: '{"unexpected":true}',
+      updatedAt: 99,
+    });
+
+    clearAccountStagedSharePayloads();
+    await __awaitSharePayloadBoundaryRewritesForTests();
+    await drainAsync();
+
+    // Restore the valid stored draft and let the boundary retry the removal.
+    kvStore.set(storageKey(scope, SHARE_PAYLOADS_DRAFT_KEY), stored);
+    clearAccountStagedSharePayloads();
+    await __awaitSharePayloadBoundaryRewritesForTests();
+
+    __resetSharePayloadStoreForTests();
+    setSharePersistUserId('userA');
+    await restoreSharePayloads('userA');
+    expect(peekSharePayload(consumed)).toBeNull();
+  });
+
+  it('settles pending persist waiters when the store resets', async () => {
+    armDraftStorage();
+    setSharePersistUserId('userA');
+    const baseSetItem = kvMock.setItem.getMockImplementation();
+    const release = Promise.withResolvers<undefined>();
+    let writes = 0;
+    kvMock.setItem.mockImplementation(async (scope, k, v) => {
+      writes += 1;
+      if (writes === 1) {
+        await release.promise;
+      }
+      await baseSetItem?.(scope, k, v);
+    });
+
+    putSharePayload({ text: 'held', files: [], failedFiles: [] });
+    await vi.waitFor(() => {
+      expect(writes).toBe(1);
+    });
+    const waiter = persistSharePayloadsNow();
+    __resetSharePayloadStoreForTests();
+    await expect(waiter).resolves.toBeUndefined();
+    release.resolve(undefined);
+    await drainAsync();
   });
 
   it('keeps account snapshots separate during an in-flight write race', async () => {

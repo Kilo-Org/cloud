@@ -1,7 +1,6 @@
 import {
   INTERNAL_READ_PROXY_AXIOM_ALLOWED_DATASETS,
   INTERNAL_READ_PROXY_AXIOM_MAX_COLUMNS,
-  INTERNAL_READ_PROXY_AXIOM_MAX_SPAN_MS,
   INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
   INTERNAL_READ_PROXY_REDACTION_PLACEHOLDERS,
   INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS,
@@ -325,7 +324,7 @@ async function executeAxiomAplWithSignal(
  * the guard's own message, or the future-endTime fence — instead of the generic route text.
  * Message-only: `parse` stays the sole accept/refuse decision, and no request text is echoed.
  */
-function describeInvalidAxiomBody(value: unknown, error: z.ZodError): string | undefined {
+function describeInvalidAxiomBody(_value: unknown, error: z.ZodError): string | undefined {
   const aplIssue = error.issues.find(issue => issue.code === 'custom' && issue.path[0] === 'apl');
   if (aplIssue !== undefined) {
     return aplIssue.message === INVALID_AXIOM_APL_MESSAGE ? undefined : aplIssue.message;
@@ -333,20 +332,7 @@ function describeInvalidAxiomBody(value: unknown, error: z.ZodError): string | u
   const endTimeIssue = error.issues.find(
     issue => issue.code === 'custom' && issue.path[0] === 'endTime'
   );
-  if (endTimeIssue === undefined) return undefined;
-  if (typeof value === 'object' && value !== null) {
-    const { startTime, endTime } = value as { startTime?: unknown; endTime?: unknown };
-    if (typeof startTime === 'string' && typeof endTime === 'string') {
-      const spanMs = Date.parse(endTime) - Date.parse(startTime);
-      if (spanMs > INTERNAL_READ_PROXY_AXIOM_MAX_SPAN_MS || spanMs <= 0) {
-        return endTimeIssue.message;
-      }
-      if (Date.parse(endTime) > Date.now() + MAX_FUTURE_MS) {
-        return endTimeIssue.message;
-      }
-    }
-  }
-  return undefined;
+  return endTimeIssue?.message;
 }
 
 export const axiomAplRoute: ProxyRouteDefinition<'axiom', PreparedRequest> = {

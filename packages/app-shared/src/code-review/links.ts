@@ -1,4 +1,5 @@
 import type { CodeReviewPlatform } from './enums';
+import type { ManualReviewPlatform } from './platform-capabilities';
 
 // A review URL names the repository path, the platform's review segment, and
 // optionally a sub-page of that review: GitHub `/pull/<n>/files`, GitLab
@@ -9,9 +10,9 @@ import type { CodeReviewPlatform } from './enums';
 // and the server re-reads the review from the provider, so a wrong segment
 // costs a lookup, not a wrong review.
 const REVIEW_PATH_PATTERNS: Record<CodeReviewPlatform, RegExp> = {
-  github: /^(\/[^/]+\/[^/]+)\/pull\/\d+(?:\/[^/]+)*\/?$/,
-  gitlab: /^(\/[^/]+(?:\/[^/]+)*?)\/-\/merge_requests\/\d+(?:\/[^/]+)*\/?$/,
-  bitbucket: /^(\/[^/]+\/[^/]+)\/pull-requests\/\d+(?:\/[^/]+)*\/?$/,
+  github: /^(\/[^/]+\/[^/]+)\/pull\/([^/]+)(?:\/[^/]+)*\/?$/,
+  gitlab: /^(\/[^/]+(?:\/[^/]+)*?)\/-\/merge_requests\/([^/]+)(?:\/[^/]+)*\/?$/,
+  bitbucket: /^(\/[^/]+\/[^/]+)\/pull-requests\/([^/]+)(?:\/[^/]+)*\/?$/,
 };
 
 type CodeReviewUrlParts = {
@@ -32,28 +33,151 @@ function splitCodeReviewUrl(url: string): CodeReviewUrlParts {
   return { head, path: beforeQuery.slice(head.length) };
 }
 
+function parsePositiveReviewNumber(value: string): number | null {
+  if (!/^\d+$/.test(value)) {
+    return null;
+  }
+  const number = Number(value);
+  return Number.isSafeInteger(number) && number >= 1 ? number : null;
+}
+
+function matchReviewPathShape(
+  platform: CodeReviewPlatform,
+  path: string
+): { repositoryPath: string; reviewNumberText: string } | null {
+  const match = REVIEW_PATH_PATTERNS[platform].exec(path);
+  if (!match) {
+    return null;
+  }
+  return { repositoryPath: match[1] ?? '', reviewNumberText: match[2] ?? '' };
+}
+
 export function getCodeReviewRepositoryUrl(
   platform: CodeReviewPlatform,
   reviewUrl: string
 ): string {
   const { head, path } = splitCodeReviewUrl(reviewUrl);
-  const match = REVIEW_PATH_PATTERNS[platform].exec(path);
-  const repositoryPath = match?.[1];
-  if (repositoryPath === undefined) {
+  const shape = matchReviewPathShape(platform, path);
+  if (shape === null || parsePositiveReviewNumber(shape.reviewNumberText) === null) {
     return reviewUrl;
   }
   // The query and fragment address the review view — a sub-tab, a comment
   // anchor — not the repository, so the derived link stops at the repository
   // path.
-  return `${head}${repositoryPath}`;
+  return `${head}${shape.repositoryPath}`;
 }
 
 // Exposes the path-shape check underlying getCodeReviewRepositoryUrl as a
-// standalone predicate — used by mobile's manual-review-screen.tsx as the
-// PR/MR-shape half of its URL validation (combined there with a host/protocol
-// anchor mobile keeps local; see that file for why the anchor isn't dropped).
+// standalone predicate. Manual-review validation uses parseManualReviewUrl
+// below; this predicate stays path-only for repository-link derivation.
 export function matchesCodeReviewUrlSuffix(platform: CodeReviewPlatform, url: string): boolean {
-  return REVIEW_PATH_PATTERNS[platform].test(splitCodeReviewUrl(url).path);
+  const shape = matchReviewPathShape(platform, splitCodeReviewUrl(url).path);
+  return shape !== null && parsePositiveReviewNumber(shape.reviewNumberText) !== null;
+}
+
+export type ManualReviewUrlParseErrorReason =
+  | 'invalid-url'
+  | 'unsupported-protocol'
+  | 'insecure-protocol'
+  | 'wrong-host'
+  | 'invalid-path'
+  | 'invalid-review-number';
+
+export type ParsedManualReviewUrl =
+  | {
+      ok: true;
+      platform: 'github';
+      origin: string;
+      hostname: string;
+      owner: string;
+      repo: string;
+      reviewNumber: number;
+    }
+  | {
+      ok: true;
+      platform: 'gitlab';
+      origin: string;
+      hostname: string;
+      projectPath: string;
+      reviewNumber: number;
+    };
+
+export type ManualReviewUrlParseResult =
+  | ParsedManualReviewUrl
+  | { ok: false; reason: ManualReviewUrlParseErrorReason };
+
+const URL_AUTHORITY_PATTERN = /^(?:[^@/\s]*@)?(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9._-]+)(?::(\d+))?$/;
+
+/**
+ * The single manual-review URL validator shared by the web and mobile forms
+ * and the server. Accepts only HTTPS review URLs: GitHub URLs must use
+ * github.com, GitLab URLs may use any connected HTTPS host, review numbers
+ * must be positive safe integers, and links copied from a review sub-page
+ * stay valid.
+ */
+export function parseManualReviewUrl(
+  platform: ManualReviewPlatform,
+  url: string
+): ManualReviewUrlParseResult {
+  const { head, path } = splitCodeReviewUrl(url.trim());
+  const schemeMatch = /^([a-z][a-z\d+.-]*):\/\//i.exec(head);
+  const schemeText = schemeMatch?.[1];
+  if (!schemeMatch || !schemeText) {
+    return { ok: false, reason: 'invalid-url' };
+  }
+  const scheme = schemeText.toLowerCase();
+  const authority = head.slice(schemeMatch[0].length);
+  const authorityMatch = URL_AUTHORITY_PATTERN.exec(authority);
+  const hostnameText = authorityMatch?.[1];
+  if (!authorityMatch || !hostnameText) {
+    return { ok: false, reason: 'invalid-url' };
+  }
+  const hostname = hostnameText.toLowerCase();
+  const port = authorityMatch[2];
+  if (hostname.length === 0 || (port !== undefined && (Number(port) < 1 || Number(port) > 65535))) {
+    return { ok: false, reason: 'invalid-url' };
+  }
+  if (scheme !== 'https') {
+    return { ok: false, reason: scheme === 'http' ? 'insecure-protocol' : 'unsupported-protocol' };
+  }
+  if (platform === 'github' && hostname !== 'github.com') {
+    return { ok: false, reason: 'wrong-host' };
+  }
+  const shape = matchReviewPathShape(platform, path);
+  if (shape === null) {
+    return { ok: false, reason: 'invalid-path' };
+  }
+  const reviewNumber = parsePositiveReviewNumber(shape.reviewNumberText);
+  if (reviewNumber === null) {
+    return { ok: false, reason: 'invalid-review-number' };
+  }
+  const origin =
+    port !== undefined && port !== '443' ? `https://${hostname}:${port}` : `https://${hostname}`;
+  if (platform === 'github') {
+    const repositoryMatch = /^\/([^/]+)\/([^/]+)$/.exec(shape.repositoryPath);
+    const owner = repositoryMatch?.[1];
+    const repo = repositoryMatch?.[2];
+    if (!repositoryMatch || !owner || !repo) {
+      return { ok: false, reason: 'invalid-path' };
+    }
+    return {
+      ok: true,
+      platform: 'github',
+      origin,
+      hostname,
+      owner,
+      repo,
+      reviewNumber,
+    };
+  }
+  return {
+    ok: true,
+    platform: 'gitlab',
+    origin,
+    hostname,
+    projectPath: shape.repositoryPath.slice(1),
+    reviewNumber,
+  };
 }
 
 export function getCodeReviewJobsHref(

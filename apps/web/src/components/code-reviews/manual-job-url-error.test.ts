@@ -29,6 +29,18 @@ describe('getManualJobUrlError', () => {
         GITHUB_ERROR
       );
     });
+
+    it('rejects an http pull request URL', () => {
+      expect(getManualJobUrlError('http://github.com/owner/repo/pull/123', 'github', false)).toBe(
+        'URL must use https.'
+      );
+    });
+
+    it('rejects review number zero', () => {
+      expect(getManualJobUrlError('https://github.com/owner/repo/pull/0', 'github', false)).toBe(
+        GITHUB_ERROR
+      );
+    });
   });
 
   describe('gitlab', () => {
@@ -80,6 +92,22 @@ describe('getManualJobUrlError', () => {
           true
         )
       ).toBe('Local GitLab jobs require a public gitlab.com merge request URL.');
+    });
+
+    it('rejects an http merge request URL', () => {
+      expect(
+        getManualJobUrlError(
+          'http://gitlab.com/group/project/-/merge_requests/123',
+          'gitlab',
+          false
+        )
+      ).toBe('URL must use https.');
+    });
+
+    it('rejects merge request number zero', () => {
+      expect(
+        getManualJobUrlError('https://gitlab.com/group/project/-/merge_requests/0', 'gitlab', false)
+      ).toBe(GITLAB_ERROR);
     });
   });
 

@@ -4,6 +4,7 @@ import {
   getCodeReviewJobsHref,
   getCodeReviewRepositoryUrl,
   matchesCodeReviewUrlSuffix,
+  parseManualReviewUrl,
 } from './links';
 
 // Moved from apps/web/src/lib/code-reviews/code-review-links.test.ts —
@@ -127,6 +128,50 @@ describe('matchesCodeReviewUrlSuffix', () => {
     expect(matchesCodeReviewUrlSuffix('github', 'ftp://evil.example/owner/repo/pull/123')).toBe(
       true
     );
+  });
+});
+
+describe('parseManualReviewUrl', () => {
+  it('parses canonical and sub-page review URLs on both platforms', () => {
+    expect(parseManualReviewUrl('github', 'https://github.com/owner/repo/pull/123')).toEqual({
+      ok: true,
+      platform: 'github',
+      origin: 'https://github.com',
+      hostname: 'github.com',
+      owner: 'owner',
+      repo: 'repo',
+      reviewNumber: 123,
+    });
+    expect(
+      parseManualReviewUrl('github', 'https://github.com/owner/repo/pull/123/files?tab=diff')
+    ).toMatchObject({ ok: true, owner: 'owner', repo: 'repo', reviewNumber: 123 });
+    expect(
+      parseManualReviewUrl(
+        'gitlab',
+        'https://gitlab.example.com/group/sub/project/-/merge_requests/42/diffs'
+      )
+    ).toEqual({
+      ok: true,
+      platform: 'gitlab',
+      origin: 'https://gitlab.example.com',
+      hostname: 'gitlab.example.com',
+      projectPath: 'group/sub/project',
+      reviewNumber: 42,
+    });
+  });
+
+  it.each([
+    ['github', 'http://github.com/owner/repo/pull/123', 'insecure-protocol'],
+    ['gitlab', 'http://gitlab.com/group/project/-/merge_requests/123', 'insecure-protocol'],
+    ['github', 'ftp://github.com/owner/repo/pull/123', 'unsupported-protocol'],
+    ['github', 'https://gitlab.com/owner/repo/pull/123', 'wrong-host'],
+    ['github', 'https://github.com/owner/repo/pull/0', 'invalid-review-number'],
+    ['gitlab', 'https://gitlab.com/group/project/-/merge_requests/0', 'invalid-review-number'],
+    ['github', 'https://github.com/owner/repo/pull/9007199254740992', 'invalid-review-number'],
+    ['github', 'not a url', 'invalid-url'],
+    ['github', 'https://github.com/owner/repo/issues?q=/pull/123', 'invalid-path'],
+  ] as const)('rejects %s %j with %s', (platform, url, reason) => {
+    expect(parseManualReviewUrl(platform, url)).toEqual({ ok: false, reason });
   });
 });
 

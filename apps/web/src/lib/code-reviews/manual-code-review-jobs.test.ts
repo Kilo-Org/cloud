@@ -111,6 +111,28 @@ beforeEach(() => {
   mockAssertCouncilCreationAllowed.mockResolvedValue(undefined);
 });
 
+describe('createManualCodeReviewJob URL validation', () => {
+  it.each([
+    [
+      'github',
+      'http://github.com/owner/repo/pull/123',
+      'Enter an HTTPS pull request or merge request URL.',
+    ],
+    ['github', 'https://github.com/owner/repo/pull/0', 'Invalid pull request number.'],
+    [
+      'gitlab',
+      'http://gitlab.com/group/project/-/merge_requests/123',
+      'Enter an HTTPS pull request or merge request URL.',
+    ],
+    ['gitlab', 'https://gitlab.com/group/project/-/merge_requests/0', 'Invalid merge request IID.'],
+  ] as const)('rejects %s %s before reading the provider', async (platform, url, message) => {
+    const error = await captureError({ platform, url });
+    expect(error).toBeInstanceOf(TRPCError);
+    expect((error as TRPCError).code).toBe('BAD_REQUEST');
+    expect((error as TRPCError).message).toBe(message);
+  });
+});
+
 describe('createManualCodeReviewJob provider failures', () => {
   afterEach(() => {
     jest.restoreAllMocks();

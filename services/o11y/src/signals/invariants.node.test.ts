@@ -244,6 +244,24 @@ describe('monitored jobs match the repository', () => {
     return maxInterval;
   }
 
+  it('monitors the abandoned KFactory upload cleanup at its hourly schedule', () => {
+    const slug = 'reap-abandoned-kfactory-uploads';
+    const entry = scheduledJobs().get(slug);
+    if (entry === undefined) throw new Error(`expected ${slug} to be scheduled`);
+    expect(entry).toEqual({
+      jobName: 'web.reap_abandoned_kfactory_uploads',
+      schedule: '37 * * * *',
+    });
+    expect(cronMaxIntervalMinutes(entry.schedule)).toBe(60);
+    const monitored = MONITORED_JOBS.find(
+      job => job.jobName === 'web.reap_abandoned_kfactory_uploads'
+    );
+    expect(monitored).toEqual({
+      jobName: 'web.reap_abandoned_kfactory_uploads',
+      maxGapMinutes: 180,
+    });
+  });
+
   it('lists exactly the scheduled emitted jobs, each tolerating one missed run', () => {
     const scheduled = scheduledJobs();
     const monitoredByName = new Map(MONITORED_JOBS.map(job => [job.jobName, job]));

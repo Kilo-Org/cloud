@@ -569,7 +569,9 @@ describe('hosted workspace GitHub repository RPCs', () => {
 
   it('normalizes an uppercase organizationId UUID before installation lookup', async () => {
     githubFetch.mockResolvedValueOnce(inventory([primary]));
-    const uppercaseOrganizationId = scope.organizationId.toUpperCase();
+    const lowercaseOrganizationId = '00000000-0000-4000-8000-00000000000a';
+    const uppercaseOrganizationId = lowercaseOrganizationId.toUpperCase();
+    expect(uppercaseOrganizationId).not.toBe(lowercaseOrganizationId);
 
     await expect(
       createEntrypoint().listHostedWorkspaceGitHubRepositories({
@@ -580,7 +582,7 @@ describe('hosted workspace GitHub repository RPCs', () => {
     ).resolves.toEqual({ success: true, repositories: [] });
     expect(
       InstallationLookupService.prototype.findHostedWorkspaceInstallation
-    ).toHaveBeenCalledExactlyOnceWith(lookupScope);
+    ).toHaveBeenCalledExactlyOnceWith({ ...lookupScope, orgId: lowercaseOrganizationId });
   });
 
   it('does not attempt login repair when the primary is outside stored repository access', async () => {

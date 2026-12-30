@@ -171,8 +171,8 @@ export function CreditsCard({ enabled, orgList }: Readonly<CreditsCardProps>) {
   if (balanceOptions.queryKey.length !== 2) {
     throw new Error('getContextBalance query key must stay 2-element ([path, input])');
   }
-  const personalCreditOptions = trpc.user.getCreditBlocks.queryOptions({});
-  const orgCreditOptions = trpc.organizations.getCreditBlocks.queryOptions({
+  const personalCreditOptions = trpc.user.getCreditSummary.queryOptions({});
+  const orgCreditOptions = trpc.organizations.getExpiringCredits.queryOptions({
     organizationId: selectedOrgId ?? '',
   });
 
@@ -355,7 +355,7 @@ export function CreditsCard({ enabled, orgList }: Readonly<CreditsCardProps>) {
       failed={creditsFailed || identityReadBlocked}
       retryable={identityReadBlocked && paintsOrgListBalance}
       pending={creditsPending}
-      creditBlocks={creditsNoteShown ? creditData.creditBlocks : undefined}
+      creditBlocks={creditsNoteShown ? creditData.expiringCreditGroups : undefined}
       hiddenAmount={hideBalance || !hideBalanceLoaded ? HIDDEN_BALANCE : undefined}
       emptyMessage={t('credits.noExpiringCredits')}
       onRetry={retryBalance}

@@ -74,12 +74,27 @@ export function filterRepositoryOptions(
   return filterRepoPickerOptions({ repositories: [...repositories], search: query });
 }
 
-/** The bindings that belong to one profile, for the Overview pins section. */
-export function bindingsForProfile<T extends RepoBindingLike>(
+/** The number of pinned repository rows the Overview mounts per page. */
+export const PROFILE_REPO_PINS_PAGE_SIZE = 20;
+
+/** The visible subset of pinned rows and whether further rows remain. */
+export type VisibleRepoBindings<T> = Readonly<{ visible: readonly T[]; hasMore: boolean }>;
+
+/**
+ * The pinned repository rows to mount for the current page. The bindings query
+ * is already filtered by `profileId` on the server, so this only takes the
+ * visible prefix and never scans the full response; when every binding fits it
+ * returns the input array without copying it.
+ */
+export function visibleRepoBindings<T>(
   bindings: readonly T[],
-  profileId: string
-): T[] {
-  return bindings.filter(binding => binding.profileId === profileId);
+  visibleCount: number
+): VisibleRepoBindings<T> {
+  const pageSize = Math.max(0, visibleCount);
+  if (pageSize >= bindings.length) {
+    return { visible: bindings, hasMore: false };
+  }
+  return { visible: bindings.slice(0, pageSize), hasMore: true };
 }
 
 /** The two-letter provider badge the web dialog renders (`GH`/`GL`). */

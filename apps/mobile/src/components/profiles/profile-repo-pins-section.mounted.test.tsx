@@ -128,6 +128,7 @@ vi.mock('@/components/empty-state', () => ({
   StateAction: 'StateAction',
 }));
 vi.mock('@/components/ui/accessible-status', () => ({ AccessibleStatus: 'AccessibleStatus' }));
+vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({
   Text: 'Text',
@@ -160,6 +161,22 @@ function pressPressable(root: ReactTestInstance, label: string): void {
   act(() => {
     (pressable.props as { onPress: () => void }).onPress();
   });
+}
+
+function pressButton(root: ReactTestInstance, label: string): void {
+  const button = findAll(root, 'Button').find(node => node.props.accessibilityLabel === label);
+  if (!button) {
+    throw new Error(`button ${label} was not rendered`);
+  }
+  act(() => {
+    (button.props as { onPress: () => void }).onPress();
+  });
+}
+
+function rowLabels(root: ReactTestInstance): unknown[] {
+  return findAll(root, 'View')
+    .filter(node => node.props.accessibilityRole === 'text' && node.props.accessible === true)
+    .map(node => node.props.accessibilityLabel);
 }
 
 // eslint-disable-next-line typescript-eslint/promise-function-async -- returning the harness promise unchanged
@@ -305,7 +322,7 @@ describe('ProfileRepoPinsSection', () => {
     unmount();
   });
 
-  it('happy: lists only this profile’s bindings and unbinds one', async () => {
+  it('happy: lists the server-filtered bindings and unbinds one', async () => {
     Object.assign(h.bindingsQuery, {
       isLoading: false,
       bindings: [
@@ -315,12 +332,6 @@ describe('ProfileRepoPinsSection', () => {
           profileId: 'profile-1',
           profileName: 'Mine',
         },
-        {
-          repoFullName: 'acme/other',
-          platform: 'github',
-          profileId: 'profile-2',
-          profileName: 'Theirs',
-        },
       ],
     });
     h.mutations.unbind.mutateAsync.mockResolvedValue({ success: true });
@@ -329,7 +340,6 @@ describe('ProfileRepoPinsSection', () => {
 
     const texts = findAll(renderer.root, 'Text').map(node => node.props.children);
     expect(texts).toContain('acme/api');
-    expect(texts).not.toContain('acme/other');
 
     pressPressable(renderer.root, 'Unbind acme/api');
     await waitFor(() => h.mutations.unbind.mutateAsync.mock.calls.length > 0);
@@ -337,6 +347,90 @@ describe('ProfileRepoPinsSection', () => {
       repoFullName: 'acme/api',
       platform: 'github',
     });
+
+    unmount();
+  });
+
+  it('paginates: mounts one page at a time and reveals the next page on Load more', async () => {
+    Object.assign(h.bindingsQuery, {
+      isLoading: false,
+      bindings: Array.from({ length: 45 }, (_, index) => ({
+        repoFullName: `acme/repo-${index}`,
+        platform: 'github',
+        profileId: 'profile-1',
+        profileName: 'Mine',
+      })),
+    });
+
+    const { renderer, unmount } = await mountSection();
+
+    expect(rowLabels(renderer.root)).toHaveLength(20);
+    expect(rowLabels(renderer.root)).not.toContain('acme/repo-20, GitHub');
+    expect(findAll(renderer.root, 'Button').map(node => node.props.accessibilityLabel)).toEqual([
+      'Load more',
+    ]);
+
+    pressButton(renderer.root, 'Load more');
+    expect(rowLabels(renderer.root)).toHaveLength(40);
+    expect(rowLabels(renderer.root)).toContain('acme/repo-20, GitHub');
+    expect(rowLabels(renderer.root)).not.toContain('acme/repo-40, GitHub');
+    expect(findAll(renderer.root, 'Button').map(node => node.props.accessibilityLabel)).toEqual([
+      'Load more',
+    ]);
+
+    pressButton(renderer.root, 'Load more');
+    expect(rowLabels(renderer.root)).toHaveLength(45);
+    expect(rowLabels(renderer.root)).toContain('acme/repo-44, GitHub');
+    expect(
+      findAll(renderer.root, 'Button').some(node => node.props.accessibilityLabel === 'Load more')
+    ).toBe(false);
+
+    unmount();
+  });
+
+  it('pagination: resets the visible page when the profile changes', async () => {
+    Object.assign(h.bindingsQuery, {
+      isLoading: false,
+      bindings: Array.from({ length: 25 }, (_, index) => ({
+        repoFullName: `acme/old-${index}`,
+        platform: 'github',
+        profileId: 'profile-1',
+        profileName: 'Old',
+      })),
+    });
+
+    const { renderer, queryClient, unmount } = await mountSection();
+    pressButton(renderer.root, 'Load more');
+    expect(rowLabels(renderer.root)).toHaveLength(25);
+    expect(
+      findAll(renderer.root, 'Button').some(node => node.props.accessibilityLabel === 'Load more')
+    ).toBe(false);
+
+    Object.assign(h.bindingsQuery, {
+      bindings: Array.from({ length: 30 }, (_, index) => ({
+        repoFullName: `acme/new-${index}`,
+        platform: 'github',
+        profileId: 'profile-2',
+        profileName: 'New',
+      })),
+    });
+    await act(async () => {
+      renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(ProfileRepoPinsSection, { profileId: 'profile-2', canManage: true })
+        )
+      );
+      await Promise.resolve();
+    });
+
+    expect(rowLabels(renderer.root)).toHaveLength(20);
+    expect(rowLabels(renderer.root)).toContain('acme/new-0, GitHub');
+    expect(rowLabels(renderer.root)).not.toContain('acme/new-20, GitHub');
+    expect(
+      findAll(renderer.root, 'Button').some(node => node.props.accessibilityLabel === 'Load more')
+    ).toBe(true);
 
     unmount();
   });

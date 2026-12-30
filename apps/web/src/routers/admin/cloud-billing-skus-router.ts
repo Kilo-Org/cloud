@@ -692,16 +692,26 @@ export const cloudBillingSkusRouter = createTRPCRouter({
       if (input.skuId) {
         sharedPredicates.push(eq(container_usage_interval.cloud_billing_sku_id, input.skuId));
       }
-      const statusPredicate = input.status
-        ? eq(container_usage_interval.status, input.status)
-        : input.closeReason
-          ? eq(container_usage_interval.status, 'closed')
-          : inArray(container_usage_interval.status, ['open', 'closed']);
-      const rows = await db
-        .select()
-        .from(container_usage_interval)
-        .where(and(statusPredicate, ...sharedPredicates))
-        .orderBy(desc(container_usage_interval.last_seen_at), desc(container_usage_interval.id))
+      if (input.status || input.closeReason) {
+        const statusPredicate = eq(container_usage_interval.status, input.status ?? 'closed');
+        const rows = await db
+          .select()
+          .from(container_usage_interval)
+          .where(and(statusPredicate, ...sharedPredicates))
+          .orderBy(desc(container_usage_interval.last_seen_at), desc(container_usage_interval.id))
+          .limit(input.limit);
+        return { items: rows.map(serializeUsageInterval), nextCursor: null };
+      }
+      const recentByStatus = (status: 'open' | 'closed') =>
+        db
+          .select()
+          .from(container_usage_interval)
+          .where(and(eq(container_usage_interval.status, status), ...sharedPredicates))
+          .orderBy(desc(container_usage_interval.last_seen_at), desc(container_usage_interval.id))
+          .limit(input.limit);
+      const rows = await recentByStatus('open')
+        .unionAll(recentByStatus('closed'))
+        .orderBy(sql`"last_seen_at" DESC`, sql`"id" DESC`)
         .limit(input.limit);
       return { items: rows.map(serializeUsageInterval), nextCursor: null };
     }

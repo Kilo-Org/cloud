@@ -429,7 +429,7 @@ describe('external side-effect outbox partial indexes and retention', () => {
 
   it('keeps the pending due index migration retry-safe', () => {
     const sql = fs.readFileSync(
-      path.join(__dirname, 'migrations', '0648_external_side_effect_outbox_pending_due_index.sql'),
+      path.join(__dirname, 'migrations', '0649_external_side_effect_outbox_pending_due_index.sql'),
       'utf-8'
     );
     expect(sql.split('--> statement-breakpoint').map(statement => statement.trim())).toEqual([

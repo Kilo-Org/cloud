@@ -40,6 +40,8 @@ const state = vi.hoisted(() => ({
   client: null as QueryClient | null,
   dismiss: vi.fn<(input: { reportId: string }) => Promise<unknown>>(),
   saveJournal: vi.fn<(update: JournalUpdate) => Promise<unknown>>(),
+  briefingPreferences: vi.fn(() => ({ error: null })),
+  briefingInvalidation: vi.fn(),
   journalFails: 0,
   authEpoch: 1,
   signOut: false,
@@ -50,8 +52,8 @@ const state = vi.hoisted(() => ({
 
 vi.mock('sonner-native', () => ({ toast: { error: state.toastError, success: vi.fn() } }));
 vi.mock('@/lib/agent-briefing', () => ({
-  useBriefingPreferences: () => ({ error: null }),
-  useBriefingInvalidation: () => undefined,
+  useBriefingPreferences: state.briefingPreferences,
+  useBriefingInvalidation: state.briefingInvalidation,
   useBriefingDismissals: () => ({
     data: state.dismissals,
     save: { mutateAsync: state.saveJournal, mutate: state.saveJournal, isPending: false },
@@ -141,6 +143,11 @@ describe('BriefingSyncMount dismissal drain', () => {
   it('keeps the drain journal key aligned with the shared dismissal cache key', () => {
     expect(briefingDismissalsQueryKey('user-1')).toEqual(DISMISSALS_KEY);
     expect(briefingDismissalsQueryKey(undefined)).toEqual(['agent-briefing-dismissals', undefined]);
+  });
+
+  it('does not observe briefing preferences at the app root', () => {
+    expect(state.briefingPreferences).not.toHaveBeenCalled();
+    expect(state.briefingInvalidation).not.toHaveBeenCalled();
   });
 
   let unmount: () => void = () => undefined;
@@ -677,7 +684,7 @@ describe('BriefingSyncMount dismissal drain', () => {
     expect(state.toastError).not.toHaveBeenCalled();
   });
 
-  it('reconciles only page one on activation, refetches finite siblings, and drops unmounted infinite entries', async () => {
+  it('reconciles only stale page one on activation and leaves fresh entries untouched', async () => {
     const client = mountedClient();
     state.dismissals = [];
     client.setQueryData(DISMISSALS_KEY, []);
@@ -693,6 +700,7 @@ describe('BriefingSyncMount dismissal drain', () => {
       },
       initialPageParam: undefined,
       getNextPageParam: () => undefined,
+      staleTime: 60_000,
     });
     const unsubscribeList = listObserver.subscribe(() => undefined);
     await advance(0);
@@ -705,6 +713,10 @@ describe('BriefingSyncMount dismissal drain', () => {
       ],
       pageParams: [undefined, 'cursor-2', 'cursor-3'],
     });
+    client
+      .getQueryCache()
+      .find({ queryKey: listKey, exact: true })
+      ?.setState({ dataUpdatedAt: Date.now() - 120_000 });
     pageCalls.length = 0;
 
     const finiteKey = ['agentBriefing', 'preferences'];
@@ -715,11 +727,28 @@ describe('BriefingSyncMount dismissal drain', () => {
         finiteCalls += 1;
         return Promise.resolve({ ok: true });
       },
+      staleTime: 60_000,
     });
     const unsubscribeFinite = finiteObserver.subscribe(() => undefined);
     await advance(0);
     expect(finiteCalls).toBeGreaterThan(0);
     finiteCalls = 0;
+
+    const failedKey = ['agentBriefing', 'detail', 'report-failed'];
+    let failedCalls = 0;
+    const failedObserver = new InfiniteQueryObserver(client, {
+      queryKey: failedKey,
+      queryFn: () => {
+        failedCalls += 1;
+        return Promise.reject(new Error('offline'));
+      },
+      initialPageParam: undefined,
+      getNextPageParam: () => undefined,
+    });
+    const unsubscribeFailed = failedObserver.subscribe(() => undefined);
+    await advance(0);
+    expect(failedCalls).toBe(1);
+    failedCalls = 0;
 
     const droppedKey = ['agentBriefing', 'list', 'filtered'];
     const droppedObserver = new InfiniteQueryObserver(client, {
@@ -727,6 +756,7 @@ describe('BriefingSyncMount dismissal drain', () => {
       queryFn: () => Promise.resolve({ reports: [], nextCursor: null }),
       initialPageParam: undefined,
       getNextPageParam: () => undefined,
+      staleTime: 60_000,
     });
     const unsubscribeDropped = droppedObserver.subscribe(() => undefined);
     await advance(0);
@@ -734,7 +764,13 @@ describe('BriefingSyncMount dismissal drain', () => {
       pages: [{ reports: [], nextCursor: null }],
       pageParams: [undefined],
     });
+    client
+      .getQueryCache()
+      .find({ queryKey: droppedKey, exact: true })
+      ?.setState({ dataUpdatedAt: Date.now() - 120_000, isInvalidated: true });
     unsubscribeDropped();
+
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
 
     state.isActive = false;
     await rerender();
@@ -743,12 +779,56 @@ describe('BriefingSyncMount dismissal drain', () => {
     await advance(0);
 
     expect(pageCalls).toEqual([undefined]);
-    expect(finiteCalls).toBe(1);
+    expect(finiteCalls).toBe(0);
+    expect(failedCalls).toBe(1);
+    expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([
+      listKey,
+      failedKey,
+      droppedKey,
+    ]);
+    expect(invalidate.mock.calls.every(([filters]) => filters?.exact === true)).toBe(true);
+    expect(invalidate.mock.calls.some(([filters]) => filters?.queryKey === finiteKey)).toBe(false);
     expect(client.getQueryData(droppedKey)).toBeUndefined();
     expect((client.getQueryData(listKey) as { pages: unknown[] }).pages).toHaveLength(1);
 
     unsubscribeList();
     unsubscribeFinite();
+    unsubscribeFailed();
+  });
+
+  it('drops an unmounted retained briefing list on activation even when it was never invalidated', async () => {
+    const client = mountedClient();
+    state.dismissals = [];
+    client.setQueryData(DISMISSALS_KEY, []);
+    await rerender();
+
+    const listKey = ['agentBriefing', 'list'];
+    const listObserver = new InfiniteQueryObserver(client, {
+      queryKey: listKey,
+      queryFn: () => Promise.resolve({ reports: [], nextCursor: null }),
+      initialPageParam: undefined,
+      getNextPageParam: () => undefined,
+      staleTime: 60_000,
+    });
+    const unsubscribe = listObserver.subscribe(() => undefined);
+    await advance(0);
+    client.setQueryData(listKey, {
+      pages: [
+        { reports: [{ id: 'report-1' }], nextCursor: 'cursor-2' },
+        { reports: [{ id: 'report-2' }], nextCursor: null },
+      ],
+      pageParams: [undefined, 'cursor-2'],
+    });
+    unsubscribe();
+    expect(client.getQueryData(listKey)).toBeDefined();
+
+    state.isActive = false;
+    await rerender();
+    state.isActive = true;
+    await rerender();
+    await advance(0);
+
+    expect(client.getQueryData(listKey)).toBeUndefined();
   });
 
   it('refreshes only page one of a mounted briefing list after a dismissal batch settles', async () => {

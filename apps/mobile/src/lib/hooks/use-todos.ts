@@ -54,6 +54,9 @@ export type TodoInvalidationTarget =
       archivedChanged: boolean;
       emojiChanged: boolean;
       gitUrlChanged: boolean;
+      modeChanged: boolean;
+      modelChanged: boolean;
+      variantChanged: boolean;
     }
   | { kind: 'lists.move'; organizationId: string | null }
   | { kind: 'lists.delete'; organizationId: string | null; listId: string }
@@ -127,7 +130,15 @@ export async function invalidateTodoQueries(
       if (target.nameChanged) {
         add(trpc.todos.items.forSession.pathFilter());
       }
-      if (target.nameChanged || target.archivedChanged || target.emojiChanged) {
+      if (
+        target.nameChanged ||
+        target.archivedChanged ||
+        target.emojiChanged ||
+        target.gitUrlChanged ||
+        target.modeChanged ||
+        target.modelChanged ||
+        target.variantChanged
+      ) {
         addUpNext();
       }
       if (target.nameChanged || target.archivedChanged || target.gitUrlChanged) {
@@ -449,6 +460,15 @@ export function useTodoListMutations(
             gitUrlChanged:
               input.gitUrl !== undefined &&
               (existing === undefined || input.gitUrl !== existing.gitUrl),
+            modeChanged:
+              input.mode !== undefined &&
+              (existing === undefined || input.mode !== (existing.mode ?? null)),
+            modelChanged:
+              input.model !== undefined &&
+              (existing === undefined || input.model !== (existing.model ?? null)),
+            variantChanged:
+              input.variant !== undefined &&
+              (existing === undefined || input.variant !== (existing.variant ?? null)),
           };
         }
       )
@@ -730,3 +750,5 @@ export function useTodoItemMutations(listId: string) {
 
   return { create, update, move, linkSession, unlinkSession, removeWithUndo };
 }
+
+export type TodoItemMutations = ReturnType<typeof useTodoItemMutations>;

@@ -185,13 +185,16 @@ function visibleCostAmount(
  * (U+2066 … U+2069) because `$` is a neutral character a right-to-left
  * paragraph would otherwise move behind the number.
  */
-function prefixedVisibleCost(microdollars: number | null | undefined): string | null {
+function prefixedVisibleCost(
+  microdollars: number | null | undefined,
+  locale: string = i18n.language
+): string | null {
   const amount = visibleCostAmount(microdollars);
   if (amount === null) {
     return null;
   }
   return isolateLtrBidiText(
-    formatPrefixedUsd(amount.usd, i18n.language, {
+    formatPrefixedUsd(amount.usd, locale, {
       minimumFractionDigits: amount.fractionDigits,
       maximumFractionDigits: amount.fractionDigits,
     })
@@ -218,8 +221,11 @@ function prefixedVisibleCost(microdollars: number | null | undefined): string | 
  * LTR isolate (U+2066 … U+2069) because `$` is a neutral character an RTL
  * paragraph would otherwise move behind the number.
  */
-export function formatSessionTotalCost(microdollars: number | null | undefined): string | null {
-  return prefixedVisibleCost(microdollars);
+export function formatSessionTotalCost(
+  microdollars: number | null | undefined,
+  locale: string = i18n.language
+): string | null {
+  return prefixedVisibleCost(microdollars, locale);
 }
 
 /**
@@ -228,8 +234,11 @@ export function formatSessionTotalCost(microdollars: number | null | undefined):
  * digits and separators the language's own, the run in an LTR isolate), kept
  * as its own slot-named export so the pill names the value it shows.
  */
-export function formatSessionCostBadge(microdollars: number | null | undefined): string | null {
-  return prefixedVisibleCost(microdollars);
+export function formatSessionCostBadge(
+  microdollars: number | null | undefined,
+  locale: string = i18n.language
+): string | null {
+  return prefixedVisibleCost(microdollars, locale);
 }
 
 /**

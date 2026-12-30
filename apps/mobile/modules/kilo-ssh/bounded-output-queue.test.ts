@@ -35,6 +35,17 @@ function runSwiftChecks([command, ...compilerArgs]: SwiftToolchain): void {
   }
 }
 
+describe('Android terminal bounded output queue contract', () => {
+  it('executes the Kotlin BoundedOutputQueue checks', () => {
+    const output = execFileSync(
+      process.execPath,
+      [fileURLToPath(new URL('tests/run-bounded-output-queue-checks.mjs', import.meta.url))],
+      { encoding: 'utf8' }
+    );
+    expect(output).toContain('all checks passed');
+  });
+});
+
 describe('iOS terminal bounded output queue contract', () => {
   it('routes terminal and feed output through BoundedOutputQueue with per-binding generations', () => {
     expect(terminalViewSource).toContain('BoundedOutputQueue(');

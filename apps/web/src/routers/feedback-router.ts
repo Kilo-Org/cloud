@@ -5,11 +5,16 @@ import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { FeedbackFor, FeedbackSource } from '@/lib/feedback/enums';
+import {
+  MAX_FEEDBACK_CONTEXT_BYTES,
+  MAX_FEEDBACK_LABEL_LENGTH,
+  MAX_FEEDBACK_TEXT_LENGTH,
+} from '@/lib/feedback/limits';
 import { isFeedbackRateLimitError } from '@/lib/feedback/rate-limit';
 import { isFeedbackTooLargeError, submitUserFeedback } from '@/lib/feedback/submit';
 import { boundedJsonObject } from './bounded-json-object';
 
-const feedbackLabelField = z.string().min(1).max(256);
+const feedbackLabelField = z.string().min(1).max(MAX_FEEDBACK_LABEL_LENGTH);
 
 /**
  * MCP-facing feedback entry point. `feedback.submit` is the tRPC twin of the
@@ -19,11 +24,14 @@ const feedbackLabelField = z.string().min(1).max(256);
  * `UNAUTHORIZED` before this procedure runs.
  */
 export const SubmitFeedbackInputSchema = z.object({
-  feedback_text: z.string().max(32_000).optional().default(''),
+  feedback_text: z.string().max(MAX_FEEDBACK_TEXT_LENGTH).optional().default(''),
   feedback_for: feedbackLabelField.default(FeedbackFor.Unknown),
   feedback_batch: feedbackLabelField.optional(),
   source: feedbackLabelField.default(FeedbackSource.Web),
-  context_json: boundedJsonObject({ maxBytes: 64 * 1024, maxDepth: 32 }).default({}),
+  context_json: boundedJsonObject({
+    maxBytes: MAX_FEEDBACK_CONTEXT_BYTES,
+    maxDepth: 32,
+  }).default({}),
 });
 
 export async function submitUserFeedbackForTrpc(

@@ -53,9 +53,22 @@ describe('POST /feedback', () => {
     await expect(response.json()).resolves.toEqual({ id: 'feedback-1' });
   });
 
+  it('accepts feedback at the service bounds when the JSON body exceeds 64 KiB', async () => {
+    const response = await post(
+      {
+        feedback_text: 'x'.repeat(50_000),
+        context_json: { log: 'x'.repeat(60_000) },
+      },
+      { authorization: 'Bearer synthetic-token' }
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedSubmit).toHaveBeenCalledTimes(1);
+  });
+
   it('refuses a body over the byte bound with 413', async () => {
     const response = await post(
-      { context_json: { log: 'x'.repeat(64 * 1024) } },
+      { context_json: { log: 'x'.repeat(128 * 1024) } },
       { authorization: 'Bearer synthetic-token' }
     );
 
@@ -77,7 +90,7 @@ describe('POST /feedback', () => {
   });
 
   it.each([
-    ['feedback_text', 32_001],
+    ['feedback_text', 50_001],
     ['feedback_for', 257],
     ['feedback_batch', 1_001],
     ['source', 257],

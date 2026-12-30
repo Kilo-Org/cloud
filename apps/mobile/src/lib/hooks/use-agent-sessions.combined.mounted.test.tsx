@@ -256,6 +256,30 @@ describe('combined and live refresh callers', () => {
     }
   );
 
+  it('refetches only stored sessions via refetchStored and both via combined refetch', async () => {
+    await render();
+    await act(async () => {
+      await flush();
+    });
+    state.stored.mockClear();
+    state.active.mockClear();
+
+    await act(async () => {
+      await combined().refetchStored();
+      await flush();
+    });
+    expect(state.stored.mock.calls).toHaveLength(1);
+    expect(state.active).not.toHaveBeenCalled();
+
+    state.stored.mockClear();
+    await act(async () => {
+      await combined().refetch();
+      await flush();
+    });
+    expect(state.stored.mock.calls).toHaveLength(1);
+    expect(state.active).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps stored refetch behind an in-flight next page', async () => {
     client.setQueryData(STORED_KEY, {
       pages: [{ ...history('Old history'), nextCursor: 'next' }],

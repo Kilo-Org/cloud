@@ -1736,6 +1736,12 @@ describe('contributor champions service', () => {
     });
     await insertContributor({ login: 'other-contributor', allTimeContributions: 30 });
     expect(user.id).toBeTruthy();
+    mockedGrantCredit.mockResolvedValue({
+      success: true,
+      message: 'ok',
+      amount_usd: 100,
+      credit_transaction_id: 'test-tx',
+    });
 
     const executeSpy = jest.spyOn(db, 'execute');
     try {

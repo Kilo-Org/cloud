@@ -3,8 +3,10 @@ import type { SlackBotStatsResponse } from '@/lib/admin/slack-bot-stats';
 // The admin Slack bot page polls the stats endpoint every 60 seconds. Keep a
 // bounded, short-lived cache of the seven-query aggregation so repeated polls
 // and concurrent admin tabs share one replica read without serving stale data
-// for long.
-export const SLACK_BOT_STATS_CACHE_TTL_MS = 60_000;
+// for long. The TTL exceeds the 60s poll interval because React Query restarts
+// the interval only after the response completes, so an entry created at load
+// completion must still be live for the next scheduled poll.
+export const SLACK_BOT_STATS_CACHE_TTL_MS = 65_000;
 export const SLACK_BOT_STATS_CACHE_MAX_ENTRIES = 100;
 
 type CacheEntry = {

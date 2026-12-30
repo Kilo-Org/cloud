@@ -13,6 +13,7 @@ import {
   getCachedSlackBotStats,
   invalidateSlackBotStatsCache,
   SLACK_BOT_STATS_CACHE_MAX_ENTRIES,
+  SLACK_BOT_STATS_CACHE_TTL_MS,
 } from '@/lib/admin/slack-bot-stats-cache';
 import { GET } from './route';
 
@@ -411,5 +412,49 @@ describe('slack bot stats cache', () => {
 
     await getCachedSlackBotStats(1, SLACK_BOT_STATS_CACHE_MAX_ENTRIES + 1, loader);
     expect(loader).toHaveBeenCalledTimes(SLACK_BOT_STATS_CACHE_MAX_ENTRIES + 2);
+  });
+
+  it('keeps a recently accessed key across eviction, including the last-entry fast path', async () => {
+    const loader = jest.fn(async () => emptyStats());
+
+    for (let index = 0; index < SLACK_BOT_STATS_CACHE_MAX_ENTRIES; index += 1) {
+      await getCachedSlackBotStats(1, index + 1, loader);
+    }
+    expect(loader).toHaveBeenCalledTimes(SLACK_BOT_STATS_CACHE_MAX_ENTRIES);
+
+    // Re-hit the oldest key through the map lookup path and then the
+    // last-entry fast path so it becomes most recently used.
+    await getCachedSlackBotStats(1, 1, loader);
+    await getCachedSlackBotStats(1, 1, loader);
+    await getCachedSlackBotStats(1, SLACK_BOT_STATS_CACHE_MAX_ENTRIES + 1, loader);
+
+    await getCachedSlackBotStats(1, 1, loader);
+    expect(loader).toHaveBeenCalledTimes(SLACK_BOT_STATS_CACHE_MAX_ENTRIES + 1);
+
+    // The least recently used key (2) was evicted instead.
+    await getCachedSlackBotStats(1, 2, loader);
+    expect(loader).toHaveBeenCalledTimes(SLACK_BOT_STATS_CACHE_MAX_ENTRIES + 2);
+  });
+
+  it('keeps serving the next 60s poll and reloads after the cache TTL expires', async () => {
+    jest.useFakeTimers();
+    try {
+      const loader = jest.fn(async () => emptyStats());
+
+      await getCachedSlackBotStats(30, 10, loader);
+      jest.advanceTimersByTime(60_000);
+      await getCachedSlackBotStats(30, 10, loader);
+      expect(loader).toHaveBeenCalledTimes(1);
+
+      jest.advanceTimersByTime(SLACK_BOT_STATS_CACHE_TTL_MS - 60_000 - 1);
+      await getCachedSlackBotStats(30, 10, loader);
+      expect(loader).toHaveBeenCalledTimes(1);
+
+      jest.advanceTimersByTime(1);
+      await getCachedSlackBotStats(30, 10, loader);
+      expect(loader).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

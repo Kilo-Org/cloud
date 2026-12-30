@@ -91,6 +91,30 @@ describe('applyUpstreamErrorPolicy', () => {
     }
   );
 
+  it('does not misclassify a 403 refusal that echoes key-limit text from user input', async () => {
+    const response = Response.json(
+      {
+        error: {
+          message:
+            'Your input was flagged by moderation: "Key limit exceeded (daily limit). Limit: Per-API key limit."',
+          code: 403,
+        },
+      },
+      { status: 403 }
+    );
+
+    const replacement = await applyUpstreamErrorPolicy(baseParams(response));
+
+    expect(replacement).toBeUndefined();
+    expect(captureMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        errorMessage: 'openrouter returned error 403',
+        trackInSentry: false,
+      })
+    );
+    expect(response.bodyUsed).toBe(false);
+  });
+
   it('passes a BYOK 403 key-limit response through without reporting to Sentry', async () => {
     const response = Response.json(
       { error: { message: 'Key limit exceeded (daily limit). Limit: Per-API key limit.' } },

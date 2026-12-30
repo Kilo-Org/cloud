@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach } from '@jest/globals';
+import { after } from 'next/server';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { applyUpstreamErrorPolicy } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-policy';
 import { captureProxyError } from './proxy-error-capture';
@@ -137,6 +138,10 @@ describe('captureProxyError', () => {
       { error: { code: 403, message: leakedMessage, metadata: { provider_name: 'upstage' } } },
       { status: 403 }
     );
+    let deferred: (() => Promise<unknown>) | Promise<unknown> | undefined;
+    jest.mocked(after).mockImplementationOnce((work: unknown) => {
+      deferred = work as (() => Promise<unknown>) | Promise<unknown>;
+    });
 
     const replacement = await applyUpstreamErrorPolicy({
       response,
@@ -148,6 +153,10 @@ describe('captureProxyError', () => {
       model: 'upstage/solar-mini-4-5',
       gatewayModel: 'upstage/solar-mini-4-5-free',
     });
+    // Simulate Next.js `after()`: the handler cancels the original upstream body before `after()`
+    // runs its diagnostic read.
+    await response.body?.cancel();
+    await (typeof deferred === 'function' ? deferred() : deferred);
 
     const data = await capturedErrorData();
     expect(replacement?.status).toBe(503);

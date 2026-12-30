@@ -6384,23 +6384,25 @@ describe('kilo-auto/efficient classifier billing', () => {
           bypassAccessCheck: true,
         })
       );
+      const upstreamResponse = upstreamJsonResponse(
+        {
+          error: {
+            message:
+              'Key limit exceeded (daily limit). Manage it using https://openrouter.ai/workspaces/default/keys/synthetic-key-hash $250.02 of $250.00 used; resets 2026-12-31T00:00:00.000Z. Limit: Per-API key limit.',
+            code: 403,
+          },
+        },
+        403
+      );
       mockedUpstreamRequest.mockResolvedValue({
         type: 'success',
-        response: upstreamJsonResponse(
-          {
-            error: {
-              message:
-                'Key limit exceeded (daily limit). Manage it using https://openrouter.ai/workspaces/default/keys/synthetic-key-hash $250.02 of $250.00 used; resets 2026-12-31T00:00:00.000Z. Limit: Per-API key limit.',
-              code: 403,
-            },
-          },
-          403
-        ),
+        response: upstreamResponse,
       });
 
       const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
 
       expect(response.status).toBe(503);
+      expect(upstreamResponse.bodyUsed).toBe(true);
       const body = await response.json();
       expect(body).toEqual({
         error: 'Service Unavailable',

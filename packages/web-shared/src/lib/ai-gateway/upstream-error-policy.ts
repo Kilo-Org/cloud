@@ -40,9 +40,19 @@ export async function readUpstreamErrorMessage(response: Response): Promise<stri
 export type PlatformAccountLimitKind = 'payment_required' | 'key_limit_exceeded';
 
 // OpenRouter answers HTTP 403 (not 402) when a per-API-key daily, weekly, monthly, or total spend
-// limit is reached ("Key limit exceeded (...). Manage it using ... Limit: Per-API key limit.").
-const KEY_LIMIT_EXCEEDED_PATTERN =
-  /\b(?:api\s+)?key\s+(?:spending\s+)?limit\s+exceeded\b|\bper-api\s+key\s+limit\b/i;
+// limit is reached ("Key limit exceeded (...). Manage it using https://openrouter.ai/... Limit:
+// Per-API key limit."). Anchoring at the start of the message prevents a moderation 403 that echoes
+// user prompt text from being misclassified as a platform outage.
+const KEY_LIMIT_EXCEEDED_PREFIX = /^key limit exceeded\b/i;
+const KEY_LIMIT_EXCEEDED_EXACT = /^key limit exceeded\.?$/i;
+const KEY_LIMIT_EXCEEDED_DETAIL =
+  /\bmanage it using https:\/\/openrouter\.ai\/|\blimit:\s*per-api key limit\b/i;
+
+function isOpenRouterKeyLimitMessage(message: string): boolean {
+  const trimmed = message.trim();
+  if (!KEY_LIMIT_EXCEEDED_PREFIX.test(trimmed)) return false;
+  return KEY_LIMIT_EXCEEDED_EXACT.test(trimmed) || KEY_LIMIT_EXCEEDED_DETAIL.test(trimmed);
+}
 
 /**
  * Classifies an upstream response as a platform-managed account or key spend limit that must be
@@ -58,7 +68,7 @@ export async function classifyPlatformAccountLimit(
   if (response.status === 402) return 'payment_required';
   if (response.status === 403) {
     const message = await readUpstreamErrorMessage(response);
-    if (message && KEY_LIMIT_EXCEEDED_PATTERN.test(message)) return 'key_limit_exceeded';
+    if (message && isOpenRouterKeyLimitMessage(message)) return 'key_limit_exceeded';
   }
   return null;
 }

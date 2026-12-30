@@ -590,8 +590,12 @@ function ActiveExportsPoller({
   const pollQuery = useQuery({
     queryKey: pollQueryKey,
     queryFn: ({ signal }): Promise<PolledActiveExports> =>
-      pollActiveExports(activeExportIdsRef.current, cursor =>
-        trpcClient.userExports.list.query(cursor ? { cursor } : undefined, { signal })
+      pollActiveExports(
+        activeExportIdsRef.current,
+        cursor => trpcClient.userExports.list.query(cursor ? { cursor } : undefined, { signal }),
+        async exportIds =>
+          (await trpcClient.userExports.statuses.query({ exportIds: [...exportIds] }, { signal }))
+            .exports
       ),
     initialData: initialPollData,
     initialDataUpdatedAt,

@@ -279,6 +279,26 @@ describe('user exports router guards and serialization', () => {
     );
   });
 
+  it('returns fresh statuses only for requested exports visible to the caller', async () => {
+    const ownId = await insertReadyExport(owner.id);
+    const strangerId = await insertReadyExport(stranger.id);
+    const caller = await createCallerForUser(owner.id);
+
+    const result = await caller.userExports.statuses({
+      exportIds: [ownId, strangerId, ownId],
+    });
+
+    expect(result.exports.map(record => record.id)).toEqual([ownId]);
+    expect(result.exports[0]?.status).toBe('ready');
+  });
+
+  it('resolves an empty status lookup without enumerating exports', async () => {
+    await insertReadyExport(owner.id);
+    const caller = await createCallerForUser(owner.id);
+
+    expect(await caller.userExports.statuses({ exportIds: [] })).toEqual({ exports: [] });
+  });
+
   it('uses the fixed August 2 08:40 UTC data cutoff for new exports', async () => {
     const caller = await createCallerForUser(owner.id);
 

@@ -11,7 +11,10 @@ import { waitUntil } from '@vercel/functions';
 import { TRPCError } from '@trpc/server';
 import { sql } from 'drizzle-orm';
 import * as z from 'zod';
-import { DOWNLOAD_CODE_PATTERN } from '@/app/(app)/data-exports/data-export-contract';
+import {
+  DOWNLOAD_CODE_PATTERN,
+  MAX_ACTIVE_EXPORT_RECONCILE_IDS,
+} from '@/app/(app)/data-exports/data-export-contract';
 import { isDataExportDownloadCodeRateLimited } from '@/lib/auth/data-export-download-code-rate-limit';
 import {
   consumeDataExportDownloadCode,
@@ -56,6 +59,9 @@ const DownloadInputSchema = z.object({
   challengeId: z.string().uuid(),
 });
 const ListInputSchema = z.object({ cursor: z.string().uuid().optional() }).optional();
+const StatusesInputSchema = z.object({
+  exportIds: z.array(z.string().uuid()).max(MAX_ACTIVE_EXPORT_RECONCILE_IDS),
+});
 const PAGE_SIZE = 20;
 const EXPORT_DATA_CUTOFF = '2026-08-02T08:40:00.000Z';
 
@@ -509,6 +515,30 @@ function downloadCodeError(result: Exclude<ReserveDownloadCodeResult, 'ok'>): TR
   }
 }
 
+/**
+ * Exports visible to the caller: their own personal exports when the credential is
+ * unscoped, plus exports of organizations they may currently export. Shared by the
+ * paged list and direct status lookups so both apply the same visibility rules.
+ */
+async function visibleExportsFilter(ctx: TRPCContext) {
+  const organizationIds = (await exportableOrganizations(ctx)).map(organization => organization.id);
+  const organizationFilter =
+    organizationIds.length > 0
+      ? sql`(exports.subject_type = 'organization' AND exports.organization_id = ANY(${sql`ARRAY[${sql.join(
+          organizationIds.map(id => sql`${id}::uuid`),
+          sql`, `
+        )}]`}))`
+      : null;
+  const signedOrganizationId = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+  const personalFilter =
+    signedOrganizationId === undefined
+      ? sql`(exports.subject_type = 'user' AND exports.kilo_user_id = ${ctx.user.id})`
+      : null;
+  return personalFilter && organizationFilter
+    ? sql`(${personalFilter} OR ${organizationFilter})`
+    : (personalFilter ?? organizationFilter ?? sql`FALSE`);
+}
+
 export const userExportsRouter = createTRPCRouter({
   uiAccess: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
@@ -559,25 +589,7 @@ export const userExportsRouter = createTRPCRouter({
       // automatically visible: if the organization is SSO-enforced, out of the
       // credential's signed scope, or the role was revoked, its metadata must not be
       // exposed. Personal exports are visible only to personal (unscoped) credentials.
-      const organizationIds = (await exportableOrganizations(ctx)).map(
-        organization => organization.id
-      );
-      const organizationFilter =
-        organizationIds.length > 0
-          ? sql`(exports.subject_type = 'organization' AND exports.organization_id = ANY(${sql`ARRAY[${sql.join(
-              organizationIds.map(id => sql`${id}::uuid`),
-              sql`, `
-            )}]`}))`
-          : null;
-      const signedOrganizationId = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
-      const personalFilter =
-        signedOrganizationId === undefined
-          ? sql`(exports.subject_type = 'user' AND exports.kilo_user_id = ${ctx.user.id})`
-          : null;
-      const visibleFilter =
-        personalFilter && organizationFilter
-          ? sql`(${personalFilter} OR ${organizationFilter})`
-          : (personalFilter ?? organizationFilter ?? sql`FALSE`);
+      const visibleFilter = await visibleExportsFilter(ctx);
       // The cursor is resolved under the same visibility predicate as the page itself.
       // Without it, any export id in the table resolves to a position, which pages the
       // caller's own rows relative to a row they cannot see — an ordering and existence
@@ -606,6 +618,34 @@ export const userExportsRouter = createTRPCRouter({
         exports: page.map(serialize),
         nextCursor: rows.length > PAGE_SIZE ? (page.at(-1)?.id ?? null) : null,
       };
+    }),
+
+  /**
+   * Fresh records for a bounded set of export ids visible to the caller. The UI
+   * poller uses this to reconcile active exports that fell off page 1 without
+   * scanning every later history page; ids the caller cannot see are omitted.
+   */
+  statuses: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
+    .input(StatusesInputSchema)
+    .query(async ({ ctx, input }) => {
+      requireSignedInSession(ctx);
+      const exportIds = [...new Set(input.exportIds)];
+      if (exportIds.length === 0) {
+        return { exports: [] };
+      }
+      const visibleFilter = await visibleExportsFilter(ctx);
+      const { rows } = await db.execute<UserExportRow>(sql`
+        SELECT ${EXPORT_COLUMNS}
+        FROM user_data_exports exports
+        LEFT JOIN organizations orgs ON orgs.id = exports.organization_id
+        WHERE ${visibleFilter}
+          AND exports.id IN (${sql.join(
+            exportIds.map(id => sql`${id}::uuid`),
+            sql`, `
+          )})
+      `);
+      return { exports: rows.map(serialize) };
     }),
 
   /**

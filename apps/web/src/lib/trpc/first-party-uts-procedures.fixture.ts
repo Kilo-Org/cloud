@@ -33,6 +33,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'userExports.list',
       'userExports.request',
       'userExports.requestDownloadCode',
+      'userExports.statuses',
       'userExports.uiAccess',
     ],
     'kilo-api:agent-briefing.read': [

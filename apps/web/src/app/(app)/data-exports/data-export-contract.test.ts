@@ -9,7 +9,7 @@ import {
   hasActiveExports,
   isActiveUserExportStatus,
   isFreshPolledExports,
-  MAX_ACTIVE_EXPORT_SCAN_PAGES,
+  MAX_ACTIVE_EXPORT_RECONCILE_IDS,
   mergePolledExportsPage,
   pollActiveExports,
   USER_EXPORTS_POLL_INTERVAL_MS,
@@ -165,115 +165,102 @@ describe('pollActiveExports', () => {
     exports,
     nextCursor,
   });
-  const makeFetch = (responses: Map<string | null, UserExportsList>) => {
-    const calls: Array<string | null> = [];
-    const fetchPage = async (cursor: string | null) => {
-      calls.push(cursor);
-      const response = responses.get(cursor);
-      if (!response) throw new Error(`unexpected cursor ${String(cursor)}`);
-      return response;
+  const makeRecords = (available: UserExport[]) => {
+    const calls: Array<readonly string[]> = [];
+    const fetchRecords = async (exportIds: readonly string[]) => {
+      calls.push(exportIds);
+      return available.filter(record => exportIds.includes(record.id));
     };
-    return { calls, fetchPage };
+    return { calls, fetchRecords };
   };
 
-  it('finds an active export pushed past page one by scanning later pages', async () => {
+  it('looks up a tracked export that fell off page one directly', async () => {
     const freshActive = makeUserExport({ id: 'active', status: 'ready' });
     const other = makeUserExport({ id: 'other', status: 'ready' });
-    const { calls, fetchPage } = makeFetch(
-      new Map([
-        [null, page([other], 'cursor-page-2')],
-        ['cursor-page-2', page([freshActive], 'cursor-page-3')],
-      ])
-    );
+    const { calls, fetchRecords } = makeRecords([freshActive, other]);
 
-    const polled = await pollActiveExports(['active', 'other'], fetchPage);
+    const polled = await pollActiveExports(
+      ['active', 'other'],
+      async () => page([other], 'cursor-page-2'),
+      fetchRecords
+    );
 
     expect(polled.reconciliation.records).toEqual([freshActive]);
     expect(polled.reconciliation.missingIds).toEqual([]);
-    expect(calls).toEqual([null, 'cursor-page-2']);
+    expect(calls).toEqual([['active']]);
   });
 
-  it('reports tracked active exports missing after scanning the whole list', async () => {
-    const { calls, fetchPage } = makeFetch(
-      new Map([
-        [null, page([makeUserExport({ id: 'newer' })], 'cursor-page-2')],
-        ['cursor-page-2', page([makeUserExport({ id: 'older' })])],
-      ])
-    );
+  it('reports tracked active exports that the status lookup does not return', async () => {
+    const { calls, fetchRecords } = makeRecords([]);
 
-    const polled = await pollActiveExports(['hidden'], fetchPage);
+    const polled = await pollActiveExports(
+      ['hidden'],
+      async () => page([makeUserExport({ id: 'newer' })], 'cursor-page-2'),
+      fetchRecords
+    );
 
     expect(polled.reconciliation.missingIds).toEqual(['hidden']);
-    expect(calls).toEqual([null, 'cursor-page-2']);
-  });
-
-  it('stops on a repeated cursor without deleting unvisited active exports', async () => {
-    const { calls, fetchPage } = makeFetch(
-      new Map([
-        [null, page([makeUserExport({ id: 'newer' })], 'cursor-a')],
-        ['cursor-a', page([], 'cursor-b')],
-        ['cursor-b', page([], 'cursor-a')],
-      ])
-    );
-
-    const polled = await pollActiveExports(['unvisited'], fetchPage);
-
-    expect(polled.reconciliation.missingIds).toEqual([]);
-    expect(calls).toEqual([null, 'cursor-a', 'cursor-b']);
+    expect(calls).toEqual([['hidden']]);
   });
 
   it('does not treat an export added while page one is in flight as missing', async () => {
     const activeIds = ['existing'];
+    const { calls, fetchRecords } = makeRecords([]);
 
-    const polled = await pollActiveExports(activeIds, async cursor => {
-      if (cursor === null) {
+    const polled = await pollActiveExports(
+      activeIds,
+      async () => {
         // Simulates React committing a new active export before page 1 resolves.
         activeIds.push('newly-added');
         return page([makeUserExport({ id: 'existing', status: 'ready' })]);
-      }
-      throw new Error('should not fetch later pages');
-    });
+      },
+      fetchRecords
+    );
 
     expect(polled.reconciliation.missingIds).toEqual([]);
     expect(polled.reconciliation.records).toEqual([]);
-  });
-
-  it('bounds the later-page scan and treats unvisited ids as unknown', async () => {
-    const { calls, fetchPage } = makeFetch(
-      new Map([
-        [null, page([makeUserExport({ id: 'newer' })], 'cursor-page-2')],
-        ['cursor-page-2', page([], 'cursor-page-3')],
-        ['cursor-page-3', page([makeUserExport({ id: 'deep', status: 'ready' })])],
-      ])
-    );
-
-    const polled = await pollActiveExports(['deep'], fetchPage, 1);
-
-    expect(MAX_ACTIVE_EXPORT_SCAN_PAGES).toBeGreaterThan(0);
-    expect(calls).toEqual([null, 'cursor-page-2']);
-    expect(polled.reconciliation).toEqual({ records: [], missingIds: [] });
+    expect(calls).toEqual([]);
   });
 
   it('deduplicates tracked ids and reconciles each found record once', async () => {
     const completed = makeUserExport({ id: 'active', status: 'ready' });
-    const { calls, fetchPage } = makeFetch(
-      new Map([
-        [null, page([makeUserExport({ id: 'newer' })], 'cursor-page-2')],
-        ['cursor-page-2', page([completed])],
-      ])
-    );
+    const { calls, fetchRecords } = makeRecords([completed, completed]);
 
-    const polled = await pollActiveExports(['active', 'active'], fetchPage);
+    const polled = await pollActiveExports(
+      ['active', 'active'],
+      async () => page([makeUserExport({ id: 'newer' })], 'cursor-page-2'),
+      fetchRecords
+    );
 
     expect(polled.reconciliation.records).toEqual([completed]);
     expect(polled.reconciliation.missingIds).toEqual([]);
-    expect(calls).toEqual([null, 'cursor-page-2']);
+    expect(calls).toEqual([['active']]);
+  });
+
+  it('reconciles every tracked id in bounded batches so none are left stale', async () => {
+    const ids = Array.from(
+      { length: MAX_ACTIVE_EXPORT_RECONCILE_IDS + 1 },
+      (_, index) => `export-${index}`
+    );
+    const available = ids.map(id => makeUserExport({ id, status: 'ready' }));
+    const { calls, fetchRecords } = makeRecords(available);
+
+    const polled = await pollActiveExports(ids, async () => page([]), fetchRecords);
+
+    expect(MAX_ACTIVE_EXPORT_RECONCILE_IDS).toBeGreaterThan(0);
+    expect(calls.map(batch => batch.length)).toEqual([MAX_ACTIVE_EXPORT_RECONCILE_IDS, 1]);
+    expect(polled.reconciliation.records).toHaveLength(ids.length);
+    expect(polled.reconciliation.missingIds).toEqual([]);
   });
 
   it('reports a duplicated missing id only once', async () => {
-    const { fetchPage } = makeFetch(new Map([[null, page([])]]));
+    const { fetchRecords } = makeRecords([]);
 
-    const polled = await pollActiveExports(['hidden', 'hidden'], fetchPage);
+    const polled = await pollActiveExports(
+      ['hidden', 'hidden'],
+      async () => page([]),
+      fetchRecords
+    );
 
     expect(polled.reconciliation.missingIds).toEqual(['hidden']);
   });

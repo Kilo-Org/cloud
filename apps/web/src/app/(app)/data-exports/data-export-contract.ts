@@ -74,8 +74,8 @@ export type PolledActiveExports = {
   reconciliation: ExportsPollReconciliation;
 };
 
-/** Cap on later pages visited per poll so long histories do not cause full scans. */
-export const MAX_ACTIVE_EXPORT_SCAN_PAGES = 5;
+/** Cap on ids reconciled per request when tracked exports fall off page 1. */
+export const MAX_ACTIVE_EXPORT_RECONCILE_IDS = 100;
 
 /**
  * A cached poll result may be applied only when it is newer than the list data
@@ -94,37 +94,27 @@ export function isFreshPolledExports(
  *
  * `activeExportIds` is deduplicated and snapshotted before the page-1 request
  * is awaited, so an export created while that request is in flight cannot be
- * mistaken for one that disappeared. Later pages are scanned for the remaining
- * ids, bounded to `maxScanPages` pages; if the cap or a repeated cursor stops
- * the scan early, unvisited ids are treated as unknown rather than missing so
- * cached records are never deleted from pages we never inspected.
+ * mistaken for one that disappeared. Remaining ids are looked up directly in
+ * bounded batches rather than scanning later history pages, so long histories
+ * cannot leave a tracked export unreconciled or cause full scans on every poll.
  */
 export async function pollActiveExports(
   activeExportIds: readonly string[],
   fetchPage: (cursor: string | null) => Promise<UserExportsList>,
-  maxScanPages = MAX_ACTIVE_EXPORT_SCAN_PAGES
+  fetchRecords: (exportIds: readonly string[]) => Promise<readonly UserExport[]>
 ): Promise<PolledActiveExports> {
   const missingIds = new Set(activeExportIds);
   const page = await fetchPage(null);
   for (const record of page.exports) missingIds.delete(record.id);
   const records: UserExport[] = [];
-  const visitedCursors = new Set<string>();
-  let cursor = page.nextCursor;
-  let pagesScanned = 0;
-  while (missingIds.size > 0 && cursor) {
-    if (pagesScanned >= maxScanPages || visitedCursors.has(cursor)) {
-      // The scan ended before inspecting the remaining pages; do not report
-      // unvisited ids as missing.
-      missingIds.clear();
-      break;
+  const ids = [...missingIds];
+  for (let index = 0; index < ids.length; index += MAX_ACTIVE_EXPORT_RECONCILE_IDS) {
+    const batch = ids.slice(index, index + MAX_ACTIVE_EXPORT_RECONCILE_IDS);
+    const requested = new Set(batch);
+    const found = await fetchRecords(batch);
+    for (const record of found) {
+      if (requested.has(record.id) && missingIds.delete(record.id)) records.push(record);
     }
-    visitedCursors.add(cursor);
-    const nextPage = await fetchPage(cursor);
-    pagesScanned += 1;
-    for (const record of nextPage.exports) {
-      if (missingIds.delete(record.id)) records.push(record);
-    }
-    cursor = nextPage.nextCursor;
   }
   return { page, reconciliation: { records, missingIds: [...missingIds] } };
 }

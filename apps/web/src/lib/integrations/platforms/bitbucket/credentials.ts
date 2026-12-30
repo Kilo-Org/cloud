@@ -13,6 +13,7 @@ import {
   buildBitbucketOAuthCredentialAad,
   buildBitbucketOwnerCredentialLockKey,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import { unblockedAccountSql } from '@kilocode/db';
 import {
   kilocode_users,
   organization_memberships,
@@ -20,7 +21,7 @@ import {
   platform_oauth_credentials,
   type NewPlatformOAuthCredential,
 } from '@kilocode/db/schema';
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { BitbucketOAuthTokens, BitbucketUser } from './adapter';
 import { requirePlatformCredentialEncryptionKey } from '../credential-encryption-key';
 import { BitbucketIntegrationMetadataSchema, type BitbucketWorkspace } from './metadata';
@@ -183,13 +184,7 @@ export async function storeBitbucketIntegration(
           name: kilocode_users.google_user_name,
         })
         .from(kilocode_users)
-        .where(
-          and(
-            eq(kilocode_users.id, input.authorizedByUserId),
-            isNull(kilocode_users.blocked_at),
-            isNull(kilocode_users.blocked_reason)
-          )
-        )
+        .where(and(eq(kilocode_users.id, input.authorizedByUserId), unblockedAccountSql()))
         .for('update');
       if (!authorizer) {
         throw new BitbucketIntegrationAuthorizationError(

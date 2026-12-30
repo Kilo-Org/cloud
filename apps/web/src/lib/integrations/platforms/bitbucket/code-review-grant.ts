@@ -12,7 +12,8 @@ import {
   type DrizzleConnection,
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
-import { and, eq, exists, inArray, isNull, sql } from 'drizzle-orm';
+import { bitbucketCodeReviewIntegrationAdmissionSql } from '@kilocode/db';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { bitbucketCodeReviewerLifecycleLockKey } from '@/lib/code-reviews/db/code-reviews';
 import { platformIntegrationHealthSql } from '@/lib/integrations/core/health';
 import { createGitForgeGrant, endBitbucketCodeReviewWorkflowGrant } from '../git-forge-grants';
@@ -114,36 +115,18 @@ export async function resolveBitbucketCodeReviewGrant(input: {
 
   // Never enrolled: recheck the receiver's own admission so an enrollment, reconnect or repository
   // deselection between the Web read and dispatch converges here too.
-  const repository = input.repository;
-  const selected =
-    repository &&
-    db
-      .select({ id: agent_configs.id })
-      .from(agent_configs)
-      .where(
-        and(
-          eq(agent_configs.owned_by_organization_id, input.organizationId),
-          eq(agent_configs.agent_type, 'code_review'),
-          eq(agent_configs.platform, 'bitbucket'),
-          eq(agent_configs.is_enabled, true),
-          sql`${agent_configs.config}->'selected_repository_ids' @> jsonb_build_array(${repository.repositoryUuid}::text)`
-        )
-      );
   const [integration] = await db
     .select({ id: platform_integrations.id })
     .from(platform_integrations)
     .where(
       and(
         eq(platform_integrations.id, input.workspace.integrationId),
-        eq(platform_integrations.owned_by_organization_id, input.organizationId),
-        eq(platform_integrations.platform, 'bitbucket'),
-        eq(platform_integrations.integration_type, 'workspace_access_token'),
-        platformIntegrationHealthSql(),
-        eq(platform_integrations.platform_account_id, input.workspace.workspaceUuid),
-        eq(platform_integrations.platform_account_login, input.workspace.workspaceSlug),
-        repository &&
-          sql`${platform_integrations.repositories} @> jsonb_build_array(jsonb_build_object('id', ${repository.repositoryUuid}::text, 'full_name', ${repository.repositoryFullName}::text))`,
-        selected && exists(selected)
+        bitbucketCodeReviewIntegrationAdmissionSql({
+          organizationId: input.organizationId,
+          workspaceUuid: input.workspace.workspaceUuid,
+          workspaceSlug: input.workspace.workspaceSlug,
+          repository: input.repository,
+        })
       )
     )
     .limit(1);

@@ -1,6 +1,6 @@
+import { bitbucketCodeReviewIntegrationAdmissionSql } from '@kilocode/db';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
-  agent_configs,
   bitbucket_code_review_grants,
   kilocode_users,
   organization_memberships,
@@ -8,7 +8,8 @@ import {
   platform_integrations,
 } from '@kilocode/db/schema';
 import { bitbucketCodeReviewerSubject } from '@kilocode/uts-contracts';
-import { and, eq, exists, isNull, notExists, sql } from 'drizzle-orm';
+import { and, eq, isNull, notExists } from 'drizzle-orm';
+import { availableAccountCondition } from './account-availability';
 
 /**
  * The binding a Bitbucket Code Reviewer UTS token must match: its `sid` (the workflow grant), its
@@ -28,21 +29,6 @@ export function buildBitbucketCodeReviewGrantQuery(
   db: WorkerDb,
   binding: BitbucketCodeReviewGrantBinding
 ) {
-  const { repository } = binding;
-  const selected =
-    repository &&
-    db
-      .select({ id: agent_configs.id })
-      .from(agent_configs)
-      .where(
-        and(
-          eq(agent_configs.owned_by_organization_id, binding.organizationId),
-          eq(agent_configs.agent_type, 'code_review'),
-          eq(agent_configs.platform, 'bitbucket'),
-          eq(agent_configs.is_enabled, true),
-          sql`${agent_configs.config}->'selected_repository_ids' @> jsonb_build_array(${repository.repositoryUuid}::text)`
-        )
-      );
   return db
     .select({ id: bitbucket_code_review_grants.id })
     .from(bitbucket_code_review_grants)
@@ -66,22 +52,15 @@ export function buildBitbucketCodeReviewGrantQuery(
         eq(bitbucket_code_review_grants.platform_integration_id, binding.integrationId),
         eq(bitbucket_code_review_grants.workspace_uuid, binding.workspaceUuid),
         isNull(bitbucket_code_review_grants.revoked_at),
-        eq(platform_integrations.owned_by_organization_id, binding.organizationId),
-        isNull(platform_integrations.owned_by_user_id),
-        eq(platform_integrations.platform, 'bitbucket'),
-        eq(platform_integrations.integration_type, 'workspace_access_token'),
-        eq(platform_integrations.integration_status, 'active'),
-        isNull(platform_integrations.suspended_at),
-        isNull(platform_integrations.auth_invalid_at),
-        eq(platform_integrations.platform_account_id, binding.workspaceUuid),
-        eq(platform_integrations.platform_account_login, binding.workspaceSlug),
+        bitbucketCodeReviewIntegrationAdmissionSql({
+          organizationId: binding.organizationId,
+          workspaceUuid: binding.workspaceUuid,
+          workspaceSlug: binding.workspaceSlug,
+          repository: binding.repository,
+        }),
         eq(kilocode_users.is_bot, true),
-        isNull(kilocode_users.blocked_at),
-        isNull(kilocode_users.blocked_reason),
-        isNull(organizations.deleted_at),
-        repository &&
-          sql`${platform_integrations.repositories} @> jsonb_build_array(jsonb_build_object('id', ${repository.repositoryUuid}::text, 'full_name', ${repository.repositoryFullName}::text))`,
-        selected && exists(selected)
+        availableAccountCondition(),
+        isNull(organizations.deleted_at)
       )
     )
     .limit(1);
@@ -104,21 +83,6 @@ export function buildUnenrolledBitbucketCodeReviewQuery(
     repository?: { repositoryUuid: string; repositoryFullName: string };
   }
 ) {
-  const repository = input.repository;
-  const selected =
-    repository &&
-    db
-      .select({ id: agent_configs.id })
-      .from(agent_configs)
-      .where(
-        and(
-          eq(agent_configs.owned_by_organization_id, input.organizationId),
-          eq(agent_configs.agent_type, 'code_review'),
-          eq(agent_configs.platform, 'bitbucket'),
-          eq(agent_configs.is_enabled, true),
-          sql`${agent_configs.config}->'selected_repository_ids' @> jsonb_build_array(${repository.repositoryUuid}::text)`
-        )
-      );
   const existingGrant = db
     .select({ id: bitbucket_code_review_grants.id })
     .from(bitbucket_code_review_grants)
@@ -131,18 +95,12 @@ export function buildUnenrolledBitbucketCodeReviewQuery(
       and(
         eq(platform_integrations.id, input.integrationId),
         isNull(organizations.deleted_at),
-        eq(platform_integrations.owned_by_organization_id, input.organizationId),
-        isNull(platform_integrations.owned_by_user_id),
-        eq(platform_integrations.platform, 'bitbucket'),
-        eq(platform_integrations.integration_type, 'workspace_access_token'),
-        eq(platform_integrations.integration_status, 'active'),
-        isNull(platform_integrations.suspended_at),
-        isNull(platform_integrations.auth_invalid_at),
-        eq(platform_integrations.platform_account_id, input.workspaceUuid),
-        eq(platform_integrations.platform_account_login, input.workspaceSlug),
-        repository &&
-          sql`${platform_integrations.repositories} @> jsonb_build_array(jsonb_build_object('id', ${repository.repositoryUuid}::text, 'full_name', ${repository.repositoryFullName}::text))`,
-        selected && exists(selected),
+        bitbucketCodeReviewIntegrationAdmissionSql({
+          organizationId: input.organizationId,
+          workspaceUuid: input.workspaceUuid,
+          workspaceSlug: input.workspaceSlug,
+          repository: input.repository,
+        }),
         notExists(existingGrant)
       )
     )

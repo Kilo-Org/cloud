@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { unblockedAccountSql } from '@kilocode/db';
 import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
 import { BITBUCKET_INTEGRATION_MANAGEMENT_DENIED_MESSAGE } from '@kilocode/app-shared/integrations-errors';
 import {
@@ -54,11 +55,7 @@ export async function lockBitbucketWorkspaceAccessTokenOrganization(
 }
 
 function liveBitbucketActor(userId: string) {
-  return and(
-    eq(kilocode_users.id, userId),
-    isNull(kilocode_users.blocked_at),
-    isNull(kilocode_users.blocked_reason)
-  );
+  return and(eq(kilocode_users.id, userId), unblockedAccountSql());
 }
 
 // SCIM takes FOR UPDATE on these users before locking any organization. Match the FK's

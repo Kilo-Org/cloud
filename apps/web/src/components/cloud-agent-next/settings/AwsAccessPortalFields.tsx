@@ -11,11 +11,16 @@ import {
 import { z } from 'zod';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { awsAccessPortalRoleName, awsAccessPortalStartUrl } from '@/lib/byoc/aws-access-portal';
+import {
+  AWS_ACCESS_PORTAL_LEGACY_STORAGE_KEY,
+  awsAccessPortalRoleName,
+  awsAccessPortalStartUrl,
+  clearLegacyAwsAccessPortalStorage,
+} from '@/lib/byoc/aws-access-portal';
 
 export type AwsAccessPortal = { portalUrl: string; roleName: string };
 
-const LEGACY_STORAGE_KEY = 'cloud-agent:aws-access-portal';
+const LEGACY_STORAGE_KEY = AWS_ACCESS_PORTAL_LEGACY_STORAGE_KEY;
 const EMPTY: AwsAccessPortal = { portalUrl: '', roleName: '' };
 const storedSchema = z.object({ portalUrl: z.string().max(2048), roleName: z.string().max(128) });
 
@@ -81,11 +86,7 @@ export function useAwsAccessPortal({
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    try {
-      window.localStorage.removeItem(LEGACY_STORAGE_KEY);
-    } catch (error) {
-      console.warn(`Error removing localStorage key “${LEGACY_STORAGE_KEY}”:`, error);
-    }
+    clearLegacyAwsAccessPortalStorage();
     if (!storageKey) {
       valueRef.current = EMPTY;
       setState({ key: scopeKey, value: EMPTY });

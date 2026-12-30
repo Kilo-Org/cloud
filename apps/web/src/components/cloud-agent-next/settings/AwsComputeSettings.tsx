@@ -75,7 +75,7 @@ export function AwsComputeSettings({
 }) {
   return (
     <AwsComputeForm
-      key={`${currentUserId ?? ''}:${organizationId ?? 'personal'}`}
+      key={JSON.stringify([currentUserId ?? null, organizationId ?? null])}
       organizationId={organizationId}
       currentUserId={currentUserId}
     />

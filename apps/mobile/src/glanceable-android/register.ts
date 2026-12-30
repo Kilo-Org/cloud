@@ -54,7 +54,7 @@ registerGlanceableSink(persistGlanceableSink);
  * The two session-follow entries this file calls. The module loads on demand:
  * a widget redraw must not carry the notification graph.
  */
-type SessionFollowLazy = { endAllSessionCards: () => void };
+type SessionFollowLazy = { endAllSessionCards: (options?: { skipTokenRelease?: boolean }) => void };
 
 type SessionFollowStorageLazy = { restoreFollowedSessionCardsFromStorage: () => Promise<boolean> };
 
@@ -71,7 +71,9 @@ function sessionFollowStorage(): SessionFollowStorageLazy {
 // A sign-out, an account change, or a privacy lock blanks every surface; the
 // followed session notifications are not snapshot sinks, so they end here.
 subscribeGlanceableTerminalEnd(() => {
-  sessionFollow().endAllSessionCards();
+  // The terminal blank already deleted the scope's session token rows in one
+  // batch, so skip the redundant per-session native reads and deletes.
+  sessionFollow().endAllSessionCards({ skipTokenRelease: true });
 });
 
 // A Live Update the permission blocked starts once the user grants it, which

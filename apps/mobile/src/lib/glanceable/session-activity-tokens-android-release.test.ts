@@ -117,6 +117,30 @@ describe('releasing a row written by an earlier process', () => {
     });
   });
 
+  it('reads no device token when a recorded identity names the row after a restart', async () => {
+    await registerAndroidSessionToken(FOLLOW);
+    await vi.waitFor(() => {
+      expect(stored.get(SESSION_TOKEN_IDENTITY_KEY)).toContain('ExponentPushToken[device]');
+    });
+
+    _resetAndroidSessionTokensForTests();
+    _resetSessionTokenIdentityForTests();
+    _setSessionTokenIdentityStoreForTests(identityStore);
+    setAndroidSessionScope(CTX);
+    let tokenReads = 0;
+    _setDevicePushTokenReaderForTests(() => {
+      tokenReads += 1;
+      return Promise.resolve(mocks.deviceToken);
+    });
+
+    await releaseAndroidSessionToken('session-1');
+
+    expect(tokenReads).toBe(0);
+    expect(mocks.unregister).toHaveBeenCalledExactlyOnceWith({
+      registrations: [{ id: 'reg:ExponentPushToken[device]:session-1', updatedAt: '1' }],
+    });
+  });
+
   it('deletes both tokens when a restart re-registers after a rotation', async () => {
     await registerAndroidSessionToken(FOLLOW);
     await vi.waitFor(() => {

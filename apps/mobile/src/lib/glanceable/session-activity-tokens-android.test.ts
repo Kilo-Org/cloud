@@ -19,6 +19,10 @@ import {
   retryAndroidSessionTokens,
   setAndroidSessionScope,
 } from './session-activity-tokens-android';
+import {
+  _resetSessionTokenIdentityForTests,
+  _setSessionTokenIdentityStoreForTests,
+} from './session-token-identity';
 import { enqueueTokenMutation, resetTokenMutationQueue } from './token-mutation-queue';
 
 const mocks = vi.hoisted(() => ({
@@ -64,19 +68,29 @@ beforeEach(() => {
   mocks.unregister.mockResolvedValue({ success: true });
   mocks.lookup.mockImplementation(async ({ activityTokens }: { activityTokens: string[] }) => {
     await Promise.resolve();
-    const activity = activityTokens.map(token => {
+    const activity = activityTokens.flatMap(token => {
       const registered = mocks.register.mock.calls
         .map(([input]) => input)
-        .find(input => input.token === token);
-      let sessionId: string | null = 'session-9';
-      if (registered !== undefined) {
-        sessionId = typeof registered.sessionId === 'string' ? registered.sessionId : null;
+        .filter(input => input.token === token);
+      if (registered.length === 0) {
+        return [
+          {
+            id: `reg:${token}:session-9`,
+            updatedAt: '1',
+            token,
+            sessionId: 'session-9',
+          },
+        ];
       }
-      return { id: `reg:${token}:${sessionId ?? ''}`, updatedAt: '1', token, sessionId };
+      return registered.map(input => {
+        const sessionId = typeof input.sessionId === 'string' ? input.sessionId : null;
+        return { id: `reg:${token}:${sessionId ?? ''}`, updatedAt: '1', token, sessionId };
+      });
     });
     return { expo: null, activity };
   });
   _resetAndroidSessionTokensForTests();
+  _resetSessionTokenIdentityForTests();
   resetTokenMutationQueue();
   setAndroidSessionScope(CTX);
   _setDevicePushTokenReaderForTests(async () => {
@@ -391,12 +405,14 @@ describe('a release while the registration is in flight', () => {
 
 describe('a release and a re-follow commute: the later call wins', () => {
   /** A device-token reader whose first read waits for `open()`; later reads answer at once. */
-  function slowFirstTokenRead(): { open: () => void } {
+  function slowFirstTokenRead(): { open: () => void; whenStarted: Promise<undefined> } {
     const { promise, resolve } = Promise.withResolvers<undefined>();
+    const { promise: started, resolve: markStarted } = Promise.withResolvers<undefined>();
     let first = true;
     _setDevicePushTokenReaderForTests(async () => {
       if (first) {
         first = false;
+        markStarted(undefined);
         await promise;
       }
       return mocks.deviceToken;
@@ -405,6 +421,7 @@ describe('a release and a re-follow commute: the later call wins', () => {
       open: () => {
         resolve(undefined);
       },
+      whenStarted: started,
     };
   }
 
@@ -413,6 +430,7 @@ describe('a release and a re-follow commute: the later call wins', () => {
     // token first; the re-follow's upsert overtakes it in the FIFO.
     const read = slowFirstTokenRead();
     const release = releaseAndroidSessionToken('session-1');
+    await read.whenStarted;
     await registerAndroidSessionToken(FOLLOW);
     expect(mocks.register).toHaveBeenCalledTimes(1);
 
@@ -430,6 +448,7 @@ describe('a release and a re-follow commute: the later call wins', () => {
   it('a release made after the re-follow still deletes the row', async () => {
     const read = slowFirstTokenRead();
     const firstRelease = releaseAndroidSessionToken('session-1');
+    await read.whenStarted;
     await registerAndroidSessionToken(FOLLOW);
     // The user unfollows again: this release is now the latest call.
     await releaseAndroidSessionToken('session-1');
@@ -541,15 +560,18 @@ describe('the per-session generation map', () => {
     // Then the race again: a release whose token read lets a re-follow's
     // upsert overtake its delete must not delete the re-follow's row.
     const { promise, resolve } = Promise.withResolvers<undefined>();
+    const { promise: started, resolve: markStarted } = Promise.withResolvers<undefined>();
     let first = true;
     _setDevicePushTokenReaderForTests(async () => {
       if (first) {
         first = false;
+        markStarted(undefined);
         await promise;
       }
       return mocks.deviceToken;
     });
     const release = releaseAndroidSessionToken('session-1');
+    await started;
     await registerAndroidSessionToken(FOLLOW);
     resolve(undefined);
     await release;
@@ -569,6 +591,108 @@ describe('releaseAndroidSessionToken', () => {
     expect(mocks.unregister).toHaveBeenCalledExactlyOnceWith({
       registrations: [{ id: 'reg:ExponentPushToken[device]:session-1', updatedAt: '1' }],
     });
+  });
+
+  it('skips the device token read when a recorded identity names the row', async () => {
+    await registerAndroidSessionToken(FOLLOW);
+    let tokenReads = 0;
+    _setDevicePushTokenReaderForTests(() => {
+      tokenReads += 1;
+      return Promise.resolve(mocks.deviceToken);
+    });
+
+    await releaseAndroidSessionToken('session-1');
+
+    expect(tokenReads).toBe(0);
+    expect(mocks.unregister).toHaveBeenCalledExactlyOnceWith({
+      registrations: [{ id: 'reg:ExponentPushToken[device]:session-1', updatedAt: '1' }],
+    });
+  });
+
+  it('returns before reading the fallback token when a re-follow superseded the identity read', async () => {
+    const gate = Promise.withResolvers<string | null>();
+    _setSessionTokenIdentityStoreForTests({
+      getItemAsync: () => gate.promise,
+      setItemAsync: () => Promise.resolve(),
+    });
+    let trackFallbackRead = false;
+    let tokenReads = 0;
+    _setDevicePushTokenReaderForTests(() => {
+      if (trackFallbackRead) {
+        tokenReads += 1;
+      }
+      return Promise.resolve(mocks.deviceToken);
+    });
+    const release = releaseAndroidSessionToken('session-1');
+    await Promise.resolve();
+    await registerAndroidSessionToken(FOLLOW);
+    trackFallbackRead = true;
+    gate.resolve(null);
+
+    await release;
+
+    expect(tokenReads).toBe(0);
+    expect(mocks.unregister).not.toHaveBeenCalled();
+    expect(mocks.register).toHaveBeenCalledTimes(1);
+    expect(isAndroidSessionTokenPending('session-1')).toBe(false);
+  });
+
+  it('returns before deleting when a re-follow superseded the fallback token read', async () => {
+    const { promise: tokenGate, resolve: openTokenRead } = Promise.withResolvers<string | null>();
+    const { promise: started, resolve: markStarted } = Promise.withResolvers<undefined>();
+    let first = true;
+    _setDevicePushTokenReaderForTests(() => {
+      if (first) {
+        first = false;
+        markStarted(undefined);
+        return tokenGate;
+      }
+      return Promise.resolve(mocks.deviceToken);
+    });
+    const release = releaseAndroidSessionToken('session-1');
+    await started;
+    await registerAndroidSessionToken(FOLLOW);
+    openTokenRead(mocks.deviceToken);
+
+    await release;
+
+    expect(mocks.unregister).not.toHaveBeenCalled();
+    expect(mocks.register).toHaveBeenCalledTimes(1);
+    expect(isAndroidSessionTokenPending('session-1')).toBe(false);
+  });
+
+  it('shares one fallback device token read across concurrent empty-identity releases', async () => {
+    await Promise.all(
+      ['session-1', 'session-2', 'session-3'].map(sessionId =>
+        registerAndroidSessionToken({ ...FOLLOW, sessionId })
+      )
+    );
+    _resetAndroidSessionTokensForTests();
+    _resetSessionTokenIdentityForTests();
+    setAndroidSessionScope(CTX);
+    const { promise: tokenGate, resolve: openTokenRead } = Promise.withResolvers<string | null>();
+    let tokenReads = 0;
+    _setDevicePushTokenReaderForTests(() => {
+      tokenReads += 1;
+      return tokenGate;
+    });
+
+    const releases = Promise.all([
+      releaseAndroidSessionToken('session-1'),
+      releaseAndroidSessionToken('session-2'),
+      releaseAndroidSessionToken('session-3'),
+    ]);
+    await vi.waitFor(() => {
+      expect(tokenReads).toBe(1);
+    });
+    openTokenRead(mocks.deviceToken);
+    await releases;
+
+    expect(tokenReads).toBe(1);
+    expect(mocks.unregister).toHaveBeenCalledTimes(3);
+
+    await releaseAndroidSessionToken('session-4');
+    expect(tokenReads).toBe(2);
   });
 
   it('reads the device token when this process never registered the session', async () => {

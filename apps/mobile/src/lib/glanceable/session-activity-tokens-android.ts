@@ -8,6 +8,12 @@ import {
 import { trpcClient } from '@/lib/trpc';
 
 import {
+  _resetFallbackDeviceTokenReadForTests,
+  _setDevicePushTokenReaderForTests,
+  getDevicePushToken,
+  readFallbackDeviceToken,
+} from './session-device-token';
+import {
   forgetSessionTokenIdentity,
   readSessionTokenIdentity,
   rememberSessionTokenIdentity,
@@ -18,6 +24,8 @@ import {
   noteObservedRegistration,
   readUnregisterAuthToken,
 } from './unregister-session';
+
+export { _setDevicePushTokenReaderForTests };
 
 /**
  * The push-token rows of the followed sessions on Android
@@ -124,31 +132,6 @@ function isCurrent(scope: PendingRegistration): boolean {
     isCurrentAuthEpoch(scope.authEpoch) &&
     !isSignOutActive()
   );
-}
-
-/** A suite's device-token reader: a lazy `require` is not reachable by `vi.mock`. */
-let deviceTokenReaderForTests: (() => Promise<string | null>) | null = null;
-
-export function _setDevicePushTokenReaderForTests(
-  reader: (() => Promise<string | null>) | null
-): void {
-  deviceTokenReaderForTests = reader;
-}
-
-/** The device's Expo push token, loaded lazily so pure tests never load the native module. */
-async function getDevicePushToken(): Promise<string | null> {
-  try {
-    if (deviceTokenReaderForTests !== null) {
-      return await deviceTokenReaderForTests();
-    }
-    // eslint-disable-next-line typescript-eslint/no-require-imports, typescript-eslint/no-var-requires, unicorn/prefer-module -- lazy native load
-    const { getDevicePushToken: read } = require('@/lib/notifications') as {
-      getDevicePushToken: () => Promise<string | null>;
-    };
-    return await read();
-  } catch {
-    return null;
-  }
 }
 
 /** One registration attempt. Resolves true when the server holds the row. */
@@ -377,18 +360,26 @@ export async function releaseAndroidSessionToken(sessionId: string): Promise<voi
   pending.delete(sessionId);
   const known = tokensBySession.get(sessionId);
   tokensBySession.delete(sessionId);
-  /* The device-token read starts where it always did, before anything is looked
-     up: a release asks the device for its token when it is made, not after the
-     record read. */
-  const readNow = known === undefined ? getDevicePushToken() : Promise.resolve(null);
   try {
     const identity = await readSessionTokenIdentity(sessionId, registeredScope);
+    // A later register or release superseded this one: its delete would name a
+    // row the newer call owns.
+    if (generations.get(sessionId) !== generation) {
+      return;
+    }
     const tokens = [
       ...new Set([known, ...(identity?.tokens ?? [])].filter(token => isToken(token))),
     ];
     // Only a process that has no identity for this session falls back to the
     // token it reads now; a recorded token names the row that exists.
-    const candidates = tokens.length > 0 ? tokens : [await readNow].filter(token => isToken(token));
+    let candidates = tokens;
+    if (candidates.length === 0) {
+      const readNow = await readFallbackDeviceToken();
+      if (generations.get(sessionId) !== generation) {
+        return;
+      }
+      candidates = isToken(readNow) ? [readNow] : [];
+    }
     if (candidates.length > 0) {
       const remaining = await deleteSessionRow(sessionId, candidates, generation);
       /* A re-follow during the delete owns the session now: its identity is not
@@ -445,4 +436,5 @@ export function _resetAndroidSessionTokensForTests(): void {
   generations.clear();
   releasesInFlight.clear();
   androidSessionActivityTokens.clear();
+  _resetFallbackDeviceTokenReadForTests();
 }

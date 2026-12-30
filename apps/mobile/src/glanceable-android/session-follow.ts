@@ -273,11 +273,19 @@ export function dismissFinishedSessionCard(sessionId: string): void {
 
 /**
  * End every followed notification: sign-out, an account or organization change,
- * a lost organization, and the in-app switch turned off.
+ * a lost organization, and the in-app switch turned off. A terminal blank that
+ * already retired the scope tokens skips the per-session releases.
  */
-export function endAllSessionCards(): void {
+export function endAllSessionCards(options: { skipTokenRelease?: boolean } = {}): void {
   // The native prune also cancels the finished cards still in their window.
   pruneSessionCards([]);
+  if (options.skipTokenRelease === true) {
+    if (followed.size > 0) {
+      followed.clear();
+      emit();
+    }
+    return;
+  }
   // `endFollow` deletes its entry before its first await, which a Map
   // iteration allows.
   for (const sessionId of followed.keys()) {

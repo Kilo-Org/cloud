@@ -318,6 +318,38 @@ describe('unfollowSession and endAllSessionCards', () => {
     ).toEqual(['session-1', 'session-2']);
     expect(followedSessionCounts().running).toBe(0);
   });
+
+  it('a terminal blank that already retired scope tokens clears follows without per-session releases', () => {
+    followSession(RUNNING, CTX, NOW);
+    followSession({ ...RUNNING, id: 'session-2' }, CTX, NOW);
+    const listener = vi.fn<() => void>();
+    const unsubscribe = subscribeSessionFollows(listener);
+    const revision = getSessionFollowsRevision();
+
+    endAllSessionCards({ skipTokenRelease: true });
+
+    expect(mocks.pruneSessionCards).toHaveBeenCalledWith([]);
+    expect(mocks.releaseAndroidSessionToken).not.toHaveBeenCalled();
+    expect(isSessionFollowed('session-1')).toBe(false);
+    expect(isSessionFollowed('session-2')).toBe(false);
+    expect(followedSessionCounts().running).toBe(0);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(getSessionFollowsRevision()).toBeGreaterThan(revision);
+    unsubscribe();
+  });
+
+  it('skipping token release emits nothing when no session is followed', () => {
+    _resetSessionFollowForTests();
+    const listener = vi.fn<() => void>();
+    const unsubscribe = subscribeSessionFollows(listener);
+
+    endAllSessionCards({ skipTokenRelease: true });
+
+    expect(mocks.pruneSessionCards).toHaveBeenCalledWith([]);
+    expect(mocks.releaseAndroidSessionToken).not.toHaveBeenCalled();
+    expect(listener).not.toHaveBeenCalled();
+    unsubscribe();
+  });
 });
 
 describe('restoreFollowedSessionCards', () => {

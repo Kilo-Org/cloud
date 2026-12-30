@@ -3936,6 +3936,7 @@ export const api_request_log_2 = pgTable(
   },
   table => [
     index('idx_api_request_log_2_created_at').on(table.created_at),
+    index('idx_api_request_log_2_created_at_id').on(table.created_at, table.id).concurrently(),
     index('idx_api_request_log_2_generation_id')
       .on(table.generation_id)
       .where(isNotNull(table.generation_id)),

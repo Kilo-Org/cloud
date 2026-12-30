@@ -677,6 +677,34 @@ describe('concurrent index migrations', () => {
     expect(indexedWork * 2).toBeLessThan(unindexedWork);
   });
 
+  it('keeps the api_request_log_2 created_at id keyset index concurrent and non-partial', () => {
+    const latest = readJournalEntries().at(-1);
+    if (!latest) throw new Error('migration journal is empty');
+    const snapshotPath = path.join(
+      META_DIR,
+      `${latest.idx.toString().padStart(4, '0')}_snapshot.json`
+    );
+    const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf-8')) as {
+      tables: Record<string, { indexes: Record<string, SnapshotIndex> }>;
+    };
+
+    const indexes = snapshot.tables['public.api_request_log_2']?.indexes ?? {};
+    expect(indexes['idx_api_request_log_2_created_at_id']).toEqual({
+      name: 'idx_api_request_log_2_created_at_id',
+      columns: [
+        { expression: 'created_at', isExpression: false, asc: true, nulls: 'last' },
+        { expression: 'id', isExpression: false, asc: true, nulls: 'last' },
+      ],
+      isUnique: false,
+      concurrently: true,
+      method: 'btree',
+      with: {},
+    });
+    expect(indexes['idx_api_request_log_2_created_at']?.name).toBe(
+      'idx_api_request_log_2_created_at'
+    );
+  });
+
   // Canonical pure-suite global schema-diff guard: do not duplicate this check in per-migration tests.
   it('has no pending schema diff against the latest migration snapshot', async () => {
     const entries = readJournalEntries();

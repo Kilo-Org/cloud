@@ -17,7 +17,6 @@ import { evaluateFilters, matchesFilterPattern } from './match-path-filters.mjs'
 import { DB_SUITES } from './full-inventory.mjs';
 import { logicalId, packMatrix } from './pack-selected-tests.mjs';
 import { isValidCommit } from './resolve-base-sha.mjs';
-import { isSensitivePath } from './sensitive-paths.mjs';
 import { buildSelectedObligations, validateSelectedObligations } from './selected-obligations.mjs';
 
 export const NATIVE_PLAN_VERSION = 1;
@@ -1005,9 +1004,7 @@ export function buildNativePlan(rawInput, options = {}) {
     input.changedFiles !== undefined
       ? [...input.changedFiles]
       : changedFilesFromGit(baseSha, input.testedSha, repoDir);
-  const policyChanged = changedFiles.some(
-    file => POLICY_FILE_RE.test(file) || isSensitivePath(file)
-  );
+  const policyChanged = changedFiles.some(file => POLICY_FILE_RE.test(file));
   const effectiveFull = input.forceFull || policyChanged;
   const ttscPluginMissing = input.event === 'push';
 

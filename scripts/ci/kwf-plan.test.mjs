@@ -16,7 +16,6 @@ import { fileURLToPath } from 'node:url';
 
 import { EXTENSION_IDENTITIES, MOBILE_IDENTITIES } from './full-inventory.mjs';
 import { evaluateFilters, matchesFilterPattern } from './match-path-filters.mjs';
-import { isSensitivePath } from './sensitive-paths.mjs';
 import { buildSelectedObligations, rowsByFamily } from './selected-obligations.mjs';
 import { buildNativePlan, validateNativePlan } from './kwf-plan.mjs';
 
@@ -437,6 +436,24 @@ const CASES = [
     },
   },
   {
+    name: 'session-named app file stays incremental',
+    event: 'pull_request',
+    mutate: { 'apps/mobile/src/components/session-list.tsx': 'export const sessionList = [];\n' },
+    spot: plan => {
+      const suites = normalizeSuites(plan);
+      assert.ok(
+        !MOBILE_IDENTITIES.every(id => suites['kilo-app-ci'].obligations.includes(`mobile/${id}`)),
+        'session-named mobile component does not force full mobile planning'
+      );
+      assert.equal(
+        suites.ci.obligations.filter(id => id.startsWith('web-test/shard-')).length,
+        0,
+        'session-named mobile component does not force full web planning'
+      );
+      assert.deepEqual(suites['kilo-mcp-catalog'].obligations, []);
+    },
+  },
+  {
     name: 'catalog PR',
     event: 'pull_request',
     mutate: { 'apps/web/src/routers/example.ts': 'export const router = {};\n' },
@@ -482,11 +499,10 @@ for (const caseDef of CASES) {
       .split('\0')
       .filter(Boolean);
 
-    const policyChanged = changedFiles.some(
-      file =>
-        /^(?:\.github\/(?:workflows|actions)\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/.test(
-          file
-        ) || isSensitivePath(file)
+    const policyChanged = changedFiles.some(file =>
+      /^(?:\.github\/(?:workflows|actions)\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/.test(
+        file
+      )
     );
     const effectiveFull = caseDef.forceFull === true || policyChanged;
     const input = {

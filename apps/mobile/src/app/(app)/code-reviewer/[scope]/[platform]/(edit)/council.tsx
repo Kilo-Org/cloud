@@ -9,6 +9,7 @@ import { View } from 'react-native';
 
 import { CouncilLabelsSection } from '@/components/code-reviewer/council-labels-section';
 import { CouncilRefusalScreen } from '@/components/code-reviewer/council-refusal-screen';
+import { CouncilRepositoriesSection } from '@/components/code-reviewer/council-repositories-section';
 import { CouncilSpecialistsSection } from '@/components/code-reviewer/council-specialists-section';
 import { ReviewerErrorScreen } from '@/components/code-reviewer/reviewer-error-screen';
 import { ReviewerHeader } from '@/components/code-reviewer/reviewer-header';
@@ -22,7 +23,6 @@ import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { Section } from '@/components/ui/section';
 import { TabScreenScrollView } from '@/components/tab-screen';
-import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { PLATFORM_CAPABILITIES, type ReviewerPlatform } from '@/lib/code-reviewer-config';
 import {
@@ -31,6 +31,7 @@ import {
   STRATEGY_DESCRIPTION_KEYS,
   STRATEGY_LABEL_KEYS,
 } from '@/lib/code-reviewer-council';
+import { councilQueriesEnabled } from '@/lib/code-reviewer-council-view';
 import { formatNumber } from '@/lib/format';
 import {
   isPersonal,
@@ -84,11 +85,20 @@ function CouncilScreen({
     platformSupportsCouncil: capabilities.council,
   });
   const councilUiEnabled = surface === 'editor';
-  const config = useReviewConfig(scope, platform, { enabled: councilUiEnabled });
+  // Start the config and repository reads alongside the entitlement read on a
+  // supported organization, so the editor does not wait through a serial round
+  // trip. Refused, personal, flag-off, and Bitbucket surfaces keep them off.
+  const councilReadsEnabled = councilQueriesEnabled({
+    pending: gate.pending,
+    allowed: gate.allowed,
+    platformSupportsCouncil: capabilities.council,
+    personal: isPersonal(scope),
+  });
+  const config = useReviewConfig(scope, platform, { enabled: councilReadsEnabled });
   const configBody = useQueryBodyState(config, { restartable: councilUiEnabled });
   const councilSave = useCouncilConfigSave(scope, platform);
-  const githubRepos = useGitHubRepositories(scope, councilUiEnabled && platform === 'github');
-  const gitlabRepos = useGitLabRepositories(scope, councilUiEnabled && platform === 'gitlab');
+  const githubRepos = useGitHubRepositories(scope, councilReadsEnabled && platform === 'github');
+  const gitlabRepos = useGitLabRepositories(scope, councilReadsEnabled && platform === 'gitlab');
   const stored = config.data?.council ?? null;
   // The switch reads the stored state: an organization that never saved a
   // council has none switched on, so a first visit starts from the default
@@ -170,7 +180,11 @@ function CouncilScreen({
   return (
     <View className="flex-1 bg-background">
       <ReviewerHeader title={t('codeReviewer.council.title')} subtitle={scopeTitle} />
-      <TabScreenScrollView className="flex-1" contentContainerClassName={SCREEN_BODY_CLASS}>
+      <TabScreenScrollView
+        nestedScrollEnabled
+        className="flex-1"
+        contentContainerClassName={SCREEN_BODY_CLASS}
+      >
         <Section>
           <RowGroup leadingTile>
             <PreferenceRow
@@ -196,28 +210,14 @@ function CouncilScreen({
           ) : null}
         </Section>
 
-        <Section label={t('common.repositories')}>
-          {selectedRepositories.length === 0 ? (
-            <Text variant="muted" className="text-xs">
-              {t('codeReviewer.council.noRepositories')}
-            </Text>
-          ) : (
-            <RowGroup>
-              {selectedRepositories.map(repository => (
-                <ChoiceRow
-                  key={repository.id}
-                  multi
-                  label={repository.fullName}
-                  selected={councilRepoIdSet.has(repository.id)}
-                  disabled={disabled || !councilOn}
-                  onPress={() => {
-                    setRepositoryEnabled(repository.id, !councilRepoIdSet.has(repository.id));
-                  }}
-                />
-              ))}
-            </RowGroup>
-          )}
-        </Section>
+        <CouncilRepositoriesSection
+          repositories={selectedRepositories}
+          selectedIds={councilRepoIdSet}
+          disabled={disabled || !councilOn}
+          onToggle={(repositoryId, nextSelected) => {
+            setRepositoryEnabled(repositoryId, nextSelected);
+          }}
+        />
 
         <CouncilSpecialistsSection council={council} disabled={disabled} onWrite={writeCouncil} />
 

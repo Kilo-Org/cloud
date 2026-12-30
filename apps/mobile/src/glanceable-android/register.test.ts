@@ -413,20 +413,27 @@ describe('WorkManager Home-only refresh', () => {
     );
     await handleHomeWidgetRefresh({ response: {}, ...CONTEXT });
     expect(drawn).toHaveLength(2);
-    expect(mocks.refresh.isCurrent).toHaveBeenCalledTimes(4);
+    expect(mocks.refresh.isCurrent).toHaveBeenCalledTimes(2);
     expect(mocks.native.startOrUpdate).not.toHaveBeenCalled();
     expect(mocks.native.update).not.toHaveBeenCalled();
   });
 
-  it('checks the native generation again after widget enumeration', async () => {
+  it('checks the native generation once per widget and skips the rest once stale', async () => {
     const { handleHomeWidgetRefresh } = await registerAfterRestart(snapshotFor());
     const home = await import('@/lib/glanceable/home-widget-data');
     home.rememberHomeWidgetData({ snapshot: snapshotFor(), details: emptyHomeWidgetDetails() });
     mocks.applyResponse.mockResolvedValue(true);
-    mocks.getWidgetInfo.mockResolvedValue([WIDGET]);
-    mocks.refresh.isCurrent.mockResolvedValue(false);
+    mocks.getWidgetInfo.mockResolvedValue([WIDGET, { ...WIDGET, widgetId: 2 }]);
+    mocks.refresh.isCurrent.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const drawn: unknown[] = [];
+    mocks.requestById.mockImplementation(
+      async ({ renderWidget }: { renderWidget: (info: typeof WIDGET) => Promise<unknown> }) => {
+        drawn.push(await renderWidget(WIDGET));
+      }
+    );
     await handleHomeWidgetRefresh({ response: {}, ...CONTEXT });
-    expect(mocks.requestById).not.toHaveBeenCalled();
+    expect(drawn).toHaveLength(1);
+    expect(mocks.refresh.isCurrent).toHaveBeenCalledTimes(2);
   });
 
   it('cancels native scheduling when no widget remains', async () => {
@@ -480,7 +487,7 @@ it('aborts an obsolete generation inside the final draw callback without an unha
   home.rememberHomeWidgetData({ snapshot: snapshotFor(), details: emptyHomeWidgetDetails() });
   mocks.applyResponse.mockResolvedValue(true);
   mocks.getWidgetInfo.mockResolvedValue([WIDGET]);
-  mocks.refresh.isCurrent.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  mocks.refresh.isCurrent.mockResolvedValue(false);
   const drawn: unknown[] = [];
   mocks.requestById.mockImplementation(
     async ({ renderWidget }: { renderWidget: (info: typeof WIDGET) => Promise<unknown> }) => {
@@ -489,7 +496,7 @@ it('aborts an obsolete generation inside the final draw callback without an unha
   );
   await handleHomeWidgetRefresh({ response: {}, ...CONTEXT });
   expect(drawn).toEqual([]);
-  expect(mocks.refresh.isCurrent).toHaveBeenCalledTimes(2);
+  expect(mocks.refresh.isCurrent).toHaveBeenCalledTimes(1);
 });
 
 it('updates native widget membership without trying to draw a deleted widget', async () => {

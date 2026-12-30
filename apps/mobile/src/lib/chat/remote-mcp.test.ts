@@ -14,6 +14,7 @@ import {
   remoteServerToolNames,
   remoteServerTools,
   resetWorld,
+  subscribeRemoteMcp,
   whenReleased,
   world,
 } from './remote-mcp.world.test-helpers';
@@ -363,5 +364,98 @@ describe('the discovered state', () => {
     ]);
     expect(remoteServerTools()).toEqual([]);
     expect(remoteServerToolNames()).toEqual([]);
+  });
+});
+
+describe('the published identities', () => {
+  it('suppresses listener notifications and reuses identities on duplicate publishes', async () => {
+    const alpha = server({ id: 'alpha' });
+    world.servers = [alpha];
+    await ensureRemoteMcp(place);
+    const states = remoteMcpState();
+    const tools = remoteServerTools();
+    const names = remoteServerToolNames();
+    let notifications = 0;
+    const unsubscribe = subscribeRemoteMcp(() => {
+      notifications += 1;
+    });
+
+    emitServers();
+    emitServers();
+
+    expect(notifications).toBe(0);
+    expect(remoteMcpState()).toBe(states);
+    expect(remoteServerTools()).toBe(tools);
+    expect(remoteServerToolNames()).toBe(names);
+    unsubscribe();
+  });
+
+  it('keeps identities and stays silent for a token-only server edit', async () => {
+    world.servers = [server({ id: 'alpha', auth: { type: 'bearer', token: 'old' } })];
+    await ensureRemoteMcp(place);
+    const states = remoteMcpState();
+    const tools = remoteServerTools();
+    const names = remoteServerToolNames();
+    let notifications = 0;
+    const unsubscribe = subscribeRemoteMcp(() => {
+      notifications += 1;
+    });
+
+    world.servers = [server({ id: 'alpha', auth: { type: 'bearer', token: 'new' } })];
+    emitServers();
+
+    expect(notifications).toBe(0);
+    expect(remoteMcpState()).toBe(states);
+    expect(remoteServerTools()).toBe(tools);
+    expect(remoteServerToolNames()).toBe(names);
+    unsubscribe();
+  });
+
+  it('notifies once and replaces only the changed publication parts', async () => {
+    const alpha = server({ id: 'alpha' });
+    world.servers = [alpha];
+    await ensureRemoteMcp(place);
+    const states = remoteMcpState();
+    const tools = remoteServerTools();
+    let notifications = 0;
+    const unsubscribe = subscribeRemoteMcp(() => {
+      notifications += 1;
+    });
+
+    world.servers = [{ ...alpha, name: 'Renamed' }];
+    emitServers();
+
+    expect(notifications).toBe(1);
+    expect(remoteMcpState()).not.toBe(states);
+    expect(remoteMcpState()[0]?.name).toBe('Renamed');
+    expect(remoteServerTools()).toBe(tools);
+
+    notifications = 0;
+    world.servers = [{ ...alpha, name: 'Renamed', enabled: false }];
+    emitServers();
+
+    expect(notifications).toBe(1);
+    expect(remoteServerTools()).toEqual([]);
+    unsubscribe();
+  });
+
+  it('does not notify for a reset that leaves the published state unchanged', async () => {
+    const alpha = server({ id: 'alpha' });
+    world.servers = [alpha];
+    await ensureRemoteMcp(place);
+    forgetRemoteMcp();
+    const states = remoteMcpState();
+    const tools = remoteServerTools();
+    let notifications = 0;
+    const unsubscribe = subscribeRemoteMcp(() => {
+      notifications += 1;
+    });
+
+    forgetRemoteMcp();
+
+    expect(notifications).toBe(0);
+    expect(remoteMcpState()).toBe(states);
+    expect(remoteServerTools()).toBe(tools);
+    unsubscribe();
   });
 });

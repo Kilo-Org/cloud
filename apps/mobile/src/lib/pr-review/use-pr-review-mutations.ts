@@ -2,7 +2,7 @@
 // review batch submit, s6: provider-aware through the `providerReview` seam.
 // The pattern mirrors the existing S8 merge mutations:
 //   - `onError` toasts the message
-//   - `onSuccess` refreshes the PR review queries that the
+//   - `onSuccess` fire-and-forget refreshes the PR review queries that the
 //     mutation could have changed (overview `getPullRequest` for
 //     `submitReview` because reviewDecision may flip; page one of the
 //     thread list for both because a new thread lands immediately)
@@ -174,12 +174,14 @@ export function useCreateReviewCommentMutation(ref: ReviewWriteRef) {
         throw mapPrOperationError(error, 'create-comment');
       }
     },
-    onSuccess: async () => {
+    onSuccess: () => {
       // Bare success announcement beside the composer's existing success
       // effect (haptic + dismiss). The inline composer error box owns the
       // persistent inline error; the toast owns the failure announcement.
       announceForA11y(i18n.t('prReview.announce.commentPosted'));
-      await invalidateReviewCaches(queryClient, keys);
+      // Fire-and-forget: the write already committed, so a slow or blocked
+      // page-one refetch must not pin the composer's dismiss on mutateAsync.
+      void invalidateReviewCaches(queryClient, keys);
     },
     onError: (error: { message: string }) => {
       announcingToast.error(prOperationToastMessage(error, 'create-comment'));
@@ -238,11 +240,13 @@ export function useSubmitReviewMutation(ref: ReviewWriteRef) {
         throw mapPrOperationError(error, 'submit-review');
       }
     },
-    onSuccess: async () => {
+    onSuccess: () => {
       // Bare success announcement beside the submit sheet's existing
       // success effect (queue clear + haptic + dismiss).
       announceForA11y(i18n.t('prReview.announce.reviewSubmitted'));
-      await invalidateReviewCaches(queryClient, keys);
+      // Fire-and-forget: the review already committed, so a slow or blocked
+      // page-one refetch must not pin the sheet's dismiss on mutateAsync.
+      void invalidateReviewCaches(queryClient, keys);
     },
     onError: (error: { message: string }) => {
       announcingToast.error(prOperationToastMessage(error, 'submit-review'));

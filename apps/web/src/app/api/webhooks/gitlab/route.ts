@@ -28,6 +28,8 @@ import {
 import type { Owner } from '@/lib/integrations/core/types';
 import { redactSensitiveHeaders } from '@kilocode/worker-utils/redact-headers';
 import { readBoundedRequestBytes } from '@/lib/auth/bounded-json';
+import { safeDbErrorLog } from '@/lib/auth/safe-db-error-log';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 
 /** GitLab payloads carry full merge request and note bodies, like GitHub's. */
 const MAX_WEBHOOK_BODY_BYTES = 4 * 1024 * 1024;
@@ -50,6 +52,7 @@ const projectWebhookMetadata = z.object({
  */
 export async function POST(request: NextRequest) {
   let claimedDelivery: { event: WebhookEventRef; signature: string } | undefined;
+  let webhookToken: string | null = null;
 
   const releaseClaimedDelivery = async () => {
     if (!claimedDelivery) return;
@@ -58,8 +61,8 @@ export async function POST(request: NextRequest) {
     try {
       await releaseWebhookEvent(event, signature);
     } catch (error) {
-      logExceptInTest('Error releasing webhook event:', error);
-      captureException(error, {
+      logExceptInTest('Error releasing webhook event:', safeDbErrorLog(error));
+      captureException(sanitizeErrorForTelemetry(error, webhookToken ? [webhookToken] : []), {
         tags: { source: 'gitlab_webhook_event_release' },
       });
     }
@@ -67,7 +70,7 @@ export async function POST(request: NextRequest) {
 
   try {
     // 1. Get the webhook token from header
-    const webhookToken = request.headers.get('x-gitlab-token');
+    webhookToken = request.headers.get('x-gitlab-token');
 
     if (!webhookToken) {
       logExceptInTest('Missing X-Gitlab-Token header');
@@ -248,8 +251,8 @@ export async function POST(request: NextRequest) {
         }
         return { isDuplicate: false, webhookEvent: event };
       } catch (error) {
-        logExceptInTest('Error logging webhook event:', error);
-        captureException(error, {
+        logExceptInTest('Error logging webhook event:', safeDbErrorLog(error));
+        captureException(sanitizeErrorForTelemetry(error, webhookToken ? [webhookToken] : []), {
           tags: { source: 'gitlab_webhook_event_logging' },
           extra: { event_type: eventType, event_action: action },
         });
@@ -280,8 +283,8 @@ export async function POST(request: NextRequest) {
           errors: null,
         });
       } catch (error) {
-        logExceptInTest('Error updating webhook event:', error);
-        captureException(error, {
+        logExceptInTest('Error updating webhook event:', safeDbErrorLog(error));
+        captureException(sanitizeErrorForTelemetry(error, webhookToken ? [webhookToken] : []), {
           tags: { source: 'gitlab_webhook_event_update' },
           extra: {
             event_id: logResult.webhookEvent.id,
@@ -303,8 +306,8 @@ export async function POST(request: NextRequest) {
     return result;
   } catch (error) {
     await releaseClaimedDelivery();
-    logExceptInTest('GitLab webhook error:', error);
-    captureException(error, {
+    logExceptInTest('GitLab webhook error:', safeDbErrorLog(error));
+    captureException(sanitizeErrorForTelemetry(error, webhookToken ? [webhookToken] : []), {
       tags: { source: 'gitlab_webhook_handler' },
     });
     return new NextResponse('Internal Server Error', { status: 500 });

@@ -241,10 +241,14 @@ export function ServiceAccountCredentialsPanel({
         setKeysError('Sign in again to view or mint organization bot keys.');
         return;
       }
-      const res = await fetch(`/api/organizations/${organizationId}/bot-keys`, {
-        cache: 'no-store',
-        headers: { [CREDENTIAL_SESSION_HEADER]: sessionRef },
-      });
+      const params = new URLSearchParams({ bot_user_id: botUserId });
+      const res = await fetch(
+        `/api/organizations/${organizationId}/bot-keys?${params.toString()}`,
+        {
+          cache: 'no-store',
+          headers: { [CREDENTIAL_SESSION_HEADER]: sessionRef },
+        }
+      );
       if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as { error?: string };
         if (err.error === 'org_sso_required') {
@@ -259,7 +263,7 @@ export function ServiceAccountCredentialsPanel({
         return;
       }
       const data = (await res.json()) as { keys?: BotKeyRow[] };
-      setKeys((data.keys ?? []).filter(k => k.bot_user_id === botUserId));
+      setKeys(data.keys ?? []);
     } catch {
       setKeysError('Network error loading API keys.');
     } finally {
@@ -276,10 +280,14 @@ export function ServiceAccountCredentialsPanel({
         setPoliciesError('Sign in again to view or manage OIDC trust policies.');
         return;
       }
-      const res = await fetch(`/api/organizations/${organizationId}/oidc-policies`, {
-        cache: 'no-store',
-        headers: { [CREDENTIAL_SESSION_HEADER]: sessionRef },
-      });
+      const params = new URLSearchParams({ bot_user_id: botUserId });
+      const res = await fetch(
+        `/api/organizations/${organizationId}/oidc-policies?${params.toString()}`,
+        {
+          cache: 'no-store',
+          headers: { [CREDENTIAL_SESSION_HEADER]: sessionRef },
+        }
+      );
       if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as { error?: string };
         if (err.error === 'org_sso_required') {
@@ -294,7 +302,7 @@ export function ServiceAccountCredentialsPanel({
         return;
       }
       const data = (await res.json()) as { policies?: OidcPolicyRow[] };
-      setPolicies((data.policies ?? []).filter(p => p.bot_user_id === botUserId));
+      setPolicies(data.policies ?? []);
     } catch {
       setPoliciesError('Network error loading OIDC trust policies.');
     } finally {

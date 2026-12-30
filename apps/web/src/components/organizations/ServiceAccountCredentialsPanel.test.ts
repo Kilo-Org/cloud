@@ -176,6 +176,18 @@ describe('ServiceAccountCredentialsPanel', () => {
     });
   });
 
+  it('requests bot keys and OIDC policies filtered by the panel bot user', async () => {
+    mount();
+    act(() => button('API Keys (kilo_bot_)')?.click());
+    await flush();
+    act(() => button('OIDC Trust Policies')?.click());
+    await flush();
+
+    const urls = requests('GET').map(request => request.url);
+    expect(urls).toContain('/api/organizations/org_123/bot-keys?bot_user_id=bot_123');
+    expect(urls).toContain('/api/organizations/org_123/oidc-policies?bot_user_id=bot_123');
+  });
+
   it('uses canonical OIDC TTL bounds and accepts policies up to the shared maximum', async () => {
     mount();
     act(() => button('OIDC Trust Policies')?.click());

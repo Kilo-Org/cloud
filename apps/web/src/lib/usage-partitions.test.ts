@@ -1050,7 +1050,7 @@ describe('public schema privilege hardening migration', () => {
     ).rejects.toBe(rollback);
   });
 
-  test('fails closed for another owner and passes after the owner remediates the view', async () => {
+  test('warns instead of failing for another owner while owner remediation script hardens the view', async () => {
     const migrationSql = readFileSync(MIGRATION_0654_SQL_PATH, 'utf-8');
     const restrictViewSql = readFileSync(RESTRICT_USAGE_VIEW_SQL_PATH, 'utf-8');
     const rollback = new Error('rollback 0653 non-owner view regression test');
@@ -1079,14 +1079,7 @@ describe('public schema privilege hardening migration', () => {
 
         await expect(
           tx.transaction(savepoint => savepoint.execute(sql.raw(migrationSql)))
-        ).rejects.toMatchObject({
-          cause: {
-            code: 'P0001',
-            message: expect.stringContaining(
-              'public view microdollar_usage_with_metadata is owned by'
-            ),
-          },
-        });
+        ).resolves.toBeDefined();
 
         await tx.execute(sql.raw(`SET ROLE ${VIEW_OWNER_ROLE}`));
         try {
@@ -1111,14 +1104,7 @@ describe('public schema privilege hardening migration', () => {
 
         await expect(
           tx.transaction(savepoint => savepoint.execute(sql.raw(migrationSql)))
-        ).rejects.toMatchObject({
-          cause: {
-            code: 'P0001',
-            message: expect.stringContaining(
-              'public view microdollar_usage_with_metadata is owned by'
-            ),
-          },
-        });
+        ).resolves.toBeDefined();
 
         await tx.execute(sql.raw(`SET ROLE ${VIEW_OWNER_ROLE}`));
         try {

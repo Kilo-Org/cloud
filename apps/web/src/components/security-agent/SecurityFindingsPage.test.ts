@@ -53,6 +53,7 @@ const mockSecurityAgentState = {
   organizationId: undefined,
   isOrg: false,
   configData: { slaEnabled: true } as { slaEnabled: boolean } | undefined,
+  configError: null as unknown,
   hasIntegration: true,
   isEnabled: true as boolean | undefined,
   filteredRepositories: [],
@@ -305,6 +306,7 @@ beforeEach(() => {
   mockSecurityAgentState.organizationId = undefined;
   mockSecurityAgentState.isOrg = false;
   mockSecurityAgentState.configData = { slaEnabled: true };
+  mockSecurityAgentState.configError = null;
   mockSecurityAgentState.isEnabled = true;
   mockSecurityAgentState.startingAnalysisIds = new Set<string>();
   mockSecurityAgentState.handleStartAnalysis = jest.fn();
@@ -517,6 +519,47 @@ describe('SecurityFindingsPage findings query gating', () => {
       expect(queries.length).toBeGreaterThan(0);
       expect(queries.every(query => query.options.enabled === false)).toBe(true);
     }
+  });
+
+  it('keeps findings queries and hydrated findings disabled when config loading fails', () => {
+    mockSecurityAgentState.isEnabled = undefined;
+    mockSecurityAgentState.configData = undefined;
+    mockSecurityAgentState.configError = new Error('config unavailable');
+    mockQueryDataByLabel.listFindings = {
+      findings: [makeFinding()],
+      totalCount: 1,
+      runningCount: 0,
+      concurrencyLimit: 3,
+    };
+    mockSearchParams = new URLSearchParams(`findingId=${FINDING_ID}`);
+
+    renderPage();
+
+    for (const label of ['listFindings', 'getStats', 'getLastSyncTime', 'getFinding']) {
+      const queries = capturedQueries(label);
+      expect(queries.length).toBeGreaterThan(0);
+      expect(queries.every(query => query.options.enabled === false)).toBe(true);
+    }
+    expect(mockFindingsCardProps.value.findings).toEqual([]);
+    expect(mockFindingsCardProps.value.totalCount).toBe(0);
+  });
+
+  it('keeps severity_asc ungated and preserves its direction when SLA tracking is off', () => {
+    mockSecurityAgentState.isEnabled = undefined;
+    mockSecurityAgentState.configData = undefined;
+    mockSecurityAgentState.configError = null;
+    mockSearchParams = new URLSearchParams('sortBy=severity_asc');
+
+    renderPage();
+    expect(mainListFindingsQuery()?.options.enabled).toBe(true);
+    expect(mainListFindingsInput()).toMatchObject({ sortBy: 'severity_asc' });
+
+    mockSecurityAgentState.isEnabled = true;
+    mockSecurityAgentState.configData = { slaEnabled: false };
+    renderPage();
+    expect(mainListFindingsQuery()?.options.enabled).toBe(true);
+    expect(mainListFindingsInput()).toMatchObject({ sortBy: 'severity_asc' });
+    expect(mockFindingsCardProps.value.sortBy).toBe('severity_asc');
   });
 
   it('waits for config only for SLA-only lists and applies the resolved SLA setting', () => {

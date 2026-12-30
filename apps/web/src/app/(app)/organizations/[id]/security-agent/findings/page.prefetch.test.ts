@@ -1,8 +1,46 @@
 import React, { Suspense } from 'react';
+import type { AsyncLocalStorage as AsyncLocalStorageType } from 'node:async_hooks';
+import type * as ReactModule from 'react';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
 import { QueryClient } from '@tanstack/react-query';
 import { collectElements, hydratedQueryData } from '@/tests/helpers/react-tree.helper';
+
+type CacheStorage = Map<unknown, Map<string, unknown>>;
+
+jest.mock('react', () => {
+  const actual = jest.requireActual('react') as typeof ReactModule;
+  const { AsyncLocalStorage } = jest.requireActual('node:async_hooks') as {
+    AsyncLocalStorage: typeof AsyncLocalStorageType;
+  };
+  const storage = new AsyncLocalStorage<CacheStorage>();
+  return {
+    ...actual,
+    cache:
+      <Args extends unknown[], Result>(fn: (...args: Args) => Result) =>
+      (...args: Args): Result => {
+        const cache = storage.getStore();
+        if (!cache) return fn(...args);
+        const key = JSON.stringify(args);
+        const byFunction = cache.get(fn) ?? new Map<string, unknown>();
+        if (byFunction.has(key)) return byFunction.get(key) as Result;
+        const value = fn(...args);
+        byFunction.set(key, value);
+        cache.set(fn, byFunction);
+        return value;
+      },
+    __cacheStorage: storage,
+  };
+});
+
+const reactMock = jest.requireMock('react') as {
+  __cacheStorage: AsyncLocalStorageType<CacheStorage>;
+};
+const cacheStorage = reactMock.__cacheStorage;
+
+function withinServerRender<T>(fn: () => Promise<T>): Promise<T> {
+  return cacheStorage.run(new Map(), fn);
+}
 
 Object.assign(globalThis, { React });
 
@@ -451,7 +489,7 @@ describe('Org findings page prefetch', () => {
     }
   });
 
-  it('still prefetches listFindings when config loading fails', async () => {
+  it('skips SLA-resolved listFindings when config loading fails', async () => {
     mockConfigResolver = async () => {
       throw new Error('config read failed');
     };
@@ -459,14 +497,7 @@ describe('Org findings page prefetch', () => {
     const page = await loadPage({ search: { overdue: 'true' } });
 
     expect(mockCaptureException).toHaveBeenCalledWith(expect.any(Error));
-    expect(mockListFindingsQueryOptions).toHaveBeenCalledWith(
-      expect.objectContaining({
-        organizationId: CANONICAL_ORG_ID,
-        overdue: true,
-        sortBy: 'sla_due_at_asc',
-      }),
-      { trpc: { abortOnUnmount: true } }
-    );
+    expect(mockListFindingsQueryOptions).not.toHaveBeenCalled();
     expect(
       hydratedQueryData(page, [
         'securityAgent',
@@ -480,6 +511,125 @@ describe('Org findings page prefetch', () => {
           offset: 0,
         },
       ])
-    ).toEqual(LIST_FINDINGS);
+    ).toBeUndefined();
+    expect(
+      hydratedQueryData(page, ['securityAgent', 'getStats', { organizationId: CANONICAL_ORG_ID }])
+    ).toEqual(STATS);
+  });
+
+  it('prefetches non-SLA severity_asc lists without resolving config', async () => {
+    await loadPage({ search: { sortBy: 'severity_asc' } });
+
+    expect(mockGetConfigQueryOptions).not.toHaveBeenCalled();
+    expect(mockListFindingsQueryOptions).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: CANONICAL_ORG_ID,
+        sortBy: 'severity_asc',
+      }),
+      { trpc: { abortOnUnmount: true } }
+    );
+  });
+
+  it('reuses a fulfilled layout config promise without querying config again', async () => {
+    await withinServerRender(async () => {
+      const { rememberRequestSecurityAgentConfigPromise } =
+        await import('@/lib/security-agent/server-prefetch-cache');
+      rememberRequestSecurityAgentConfigPromise(CANONICAL_ORG_ID, Promise.resolve(CONFIG));
+      const page = await loadPage({ search: { overdue: 'true' } });
+
+      expect(mockGetConfigQueryOptions).not.toHaveBeenCalled();
+      expect(mockListFindingsQueryOptions).toHaveBeenCalledTimes(1);
+      expect(
+        hydratedQueryData(page, [
+          'securityAgent',
+          'listFindings',
+          {
+            organizationId: CANONICAL_ORG_ID,
+            status: 'open',
+            overdue: true,
+            sortBy: 'sla_due_at_asc',
+            limit: 10,
+            offset: 0,
+          },
+        ])
+      ).toEqual(LIST_FINDINGS);
+    });
+  });
+
+  it('reuses a rejected layout config promise without re-reporting or hydrating the SLA list', async () => {
+    await withinServerRender(async () => {
+      const { rememberRequestSecurityAgentConfigPromise } =
+        await import('@/lib/security-agent/server-prefetch-cache');
+      rememberRequestSecurityAgentConfigPromise(
+        CANONICAL_ORG_ID,
+        Promise.reject(new Error('shared config read failed'))
+      );
+
+      const page = await loadPage({ search: { overdue: 'true' } });
+
+      expect(mockGetConfigQueryOptions).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(mockListFindingsQueryOptions).not.toHaveBeenCalled();
+      expect(
+        hydratedQueryData(page, ['securityAgent', 'getStats', { organizationId: CANONICAL_ORG_ID }])
+      ).toEqual(STATS);
+    });
+  });
+
+  it('reuses a layout config rejection that settles before the page reads it', async () => {
+    await withinServerRender(async () => {
+      const { rememberRequestSecurityAgentConfigPromise } =
+        await import('@/lib/security-agent/server-prefetch-cache');
+      rememberRequestSecurityAgentConfigPromise(
+        CANONICAL_ORG_ID,
+        Promise.reject(new Error('settled config read failed'))
+      );
+      await flushMicrotasks();
+
+      const page = await loadPage({ search: { overdue: 'true' } });
+
+      expect(mockGetConfigQueryOptions).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(mockListFindingsQueryOptions).not.toHaveBeenCalled();
+      expect(
+        hydratedQueryData(page, ['securityAgent', 'getStats', { organizationId: CANONICAL_ORG_ID }])
+      ).toEqual(STATS);
+    });
+  });
+
+  it('does not return early when config finishes after the deadline but before the timeout fires', async () => {
+    let now = 1000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    mockConfigResolver = async () => {
+      now += 5000;
+      return CONFIG;
+    };
+    try {
+      const page = await loadPage({ search: { overdue: 'true' } });
+      expect(mockListFindingsQueryOptions).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organizationId: CANONICAL_ORG_ID,
+          overdue: true,
+          sortBy: 'sla_due_at_asc',
+        }),
+        { trpc: { abortOnUnmount: true } }
+      );
+      expect(
+        hydratedQueryData(page, [
+          'securityAgent',
+          'listFindings',
+          {
+            organizationId: CANONICAL_ORG_ID,
+            status: 'open',
+            overdue: true,
+            sortBy: 'sla_due_at_asc',
+            limit: 10,
+            offset: 0,
+          },
+        ])
+      ).toEqual(LIST_FINDINGS);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

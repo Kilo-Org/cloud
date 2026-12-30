@@ -13,6 +13,7 @@ import { getServerComponentAuth } from '@/lib/auth/server-component-auth';
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 import { rootRouter } from '@/routers/root-router';
 import { reportServerPrefetchError, runBoundedServerPrefetch } from '@/lib/trpc/server-prefetch';
+import { getRequestSecurityAgentConfigPromise } from '@/lib/security-agent/server-prefetch-cache';
 import { GetFindingInputSchema } from '@/lib/security-agent/core/schemas';
 import { SecurityFindingsPage } from '@/components/security-agent/SecurityFindingsPage';
 import {
@@ -41,7 +42,7 @@ const EMPTY_HYDRATION_STATE: DehydratedState = { mutations: [], queries: [] };
 
 function settleQuery<T>(
   promise: Promise<T>,
-  options?: { ignoreNotFound?: boolean }
+  options?: { ignoreNotFound?: boolean; reportError?: boolean }
 ): Promise<QueryOutcome<T>> {
   return promise.then(
     value => ({ status: 'fulfilled', value }),
@@ -49,7 +50,7 @@ function settleQuery<T>(
       if (options?.ignoreNotFound && reason instanceof TRPCError && reason.code === 'NOT_FOUND') {
         return { status: 'rejected', reason };
       }
-      reportServerPrefetchError(reason);
+      if (options?.reportError !== false) reportServerPrefetchError(reason);
       return { status: 'rejected', reason };
     }
   );
@@ -150,12 +151,15 @@ async function prefetchOrgFindings({
         return;
       }
 
+      const sharedConfigPromise = getRequestSecurityAgentConfigPromise(organizationId);
       const configResult = await settleQuery(
-        queryClient.query(
-          trpc.organizations.securityAgent.getConfig.queryOptions(ownerInput, queryOptions)
-        )
+        sharedConfigPromise ??
+          queryClient.query(
+            trpc.organizations.securityAgent.getConfig.queryOptions(ownerInput, queryOptions)
+          ),
+        { reportError: sharedConfigPromise === undefined }
       );
-      if (isTimedOut() || Date.now() >= deadlineAt) return;
+      if (isTimedOut()) return;
 
       if (
         configResult.status === 'fulfilled' &&
@@ -166,10 +170,16 @@ async function prefetchOrgFindings({
         return;
       }
 
-      const slaEnabled =
-        configResult.status === 'fulfilled' && isSecurityConfigStatus(configResult.value)
-          ? (configResult.value.slaEnabled ?? true)
-          : true;
+      if (configResult.status === 'rejected') {
+        // The client treats a config read failure as an unknown agent state and
+        // keeps findings queries disabled, so do not hydrate an SLA-resolved list.
+        await Promise.all([statsResult, lastSyncResult, ...(findingResult ? [findingResult] : [])]);
+        return;
+      }
+
+      const slaEnabled = isSecurityConfigStatus(configResult.value)
+        ? (configResult.value.slaEnabled ?? true)
+        : true;
       const listResult = prefetchListFindings(slaEnabled);
       await Promise.all([
         statsResult,

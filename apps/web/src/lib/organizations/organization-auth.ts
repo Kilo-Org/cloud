@@ -1,5 +1,6 @@
 import 'server-only';
 import { headers } from 'next/headers';
+import { cache } from 'react';
 import { getUserFromAuth, type GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
 import type { KiloApiUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
@@ -151,7 +152,7 @@ async function membershipSnapshot(tx: DrizzleTransaction, userId: string, organi
   return { memberRows, membershipSso };
 }
 
-export async function getAuthorizedOrgContext(
+async function resolveAuthorizedOrgContext(
   id: Organization['id'],
   roles?: readonly OrganizationRole[],
   options: {
@@ -492,6 +493,59 @@ function roleForAccess(
     });
   }
   return supportStandInRole(entry);
+}
+
+const getCachedServerComponentAuthorizedOrgContext = cache(
+  (
+    id: Organization['id'],
+    rolesKey: string | null,
+    resolvedAuth: GetAuthResponse
+  ): Promise<DataOrNextError<AuthorizedOrgData>> => {
+    // `null` encodes an unrestricted lookup and `''` an explicit empty role
+    // list, which are distinct authorization inputs even though both currently
+    // fall back to the default role set.
+    const roles =
+      rolesKey === null
+        ? undefined
+        : rolesKey === ''
+          ? []
+          : (rolesKey.split(',') as readonly OrganizationRole[]);
+    return resolveAuthorizedOrgContext(id, roles, { surface: 'server-component', resolvedAuth });
+  }
+);
+
+/**
+ * Server-component pages and their layouts run in the same request render and
+ * often authorize the same organization independently. React.cache shares the
+ * first result with every matching read in that render, while REST routes and
+ * other callers keep their existing uncached behavior.
+ */
+export async function getAuthorizedOrgContext(
+  id: Organization['id'],
+  roles?: readonly OrganizationRole[],
+  options: NonNullable<Parameters<typeof resolveAuthorizedOrgContext>[2]> = {}
+): Promise<DataOrNextError<AuthorizedOrgData>> {
+  const resolvedAuth = options.resolvedAuth;
+  const canShareAcrossRequest =
+    options.surface === 'server-component' &&
+    resolvedAuth !== undefined &&
+    options.uts === undefined &&
+    options.utsAlternate === undefined &&
+    options.getUserFromAuthOverride === undefined &&
+    options.requestHeaders === undefined &&
+    options.requestMethod === undefined &&
+    options.supportKey === undefined &&
+    options.requiredActionClass === undefined &&
+    options.membershipOnly === undefined &&
+    options.includeMembershipSso === undefined;
+  if (canShareAcrossRequest && resolvedAuth !== undefined) {
+    return getCachedServerComponentAuthorizedOrgContext(
+      id,
+      roles === undefined ? null : roles.join(','),
+      resolvedAuth
+    );
+  }
+  return resolveAuthorizedOrgContext(id, roles, options);
 }
 
 /**

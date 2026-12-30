@@ -141,6 +141,7 @@ export function SecurityFindingsPage() {
     organizationId,
     isOrg,
     configData,
+    configError,
     hasIntegration,
     isEnabled,
     filteredRepositories,
@@ -164,12 +165,14 @@ export function SecurityFindingsPage() {
   const searchParams = useSearchParams();
   const [state, dispatch] = useReducer(pageReducer, undefined, createInitialPageState);
   const localAnalysisReservationIdsRef = useRef<Set<string> | null>(null);
-  const findingsEnabled = isEnabled !== false;
+  const configSettled = configData !== undefined || configError != null;
+  const findingsEnabled = isEnabled === true || (isEnabled === undefined && configError == null);
   const slaEnabled = configData?.slaEnabled ?? true;
   const { filters, findingIdParam } = parseSecurityFindingsRouteState(searchParams);
   const hasSlaOnlyFilter = hasSlaOnlySecurityFindingFilter(filters);
-  const listFindingsEnabled = findingsEnabled && (!hasSlaOnlyFilter || configData !== undefined);
-  const effectiveSortBy = slaEnabled ? filters.sortBy : 'severity_desc';
+  const listFindingsEnabled = findingsEnabled && (!hasSlaOnlyFilter || configSettled);
+  const effectiveSortBy =
+    slaEnabled || filters.sortBy !== 'sla_due_at_asc' ? filters.sortBy : 'severity_desc';
   const filterKey = JSON.stringify([
     filters.status,
     filters.severity,
@@ -236,7 +239,7 @@ export function SecurityFindingsPage() {
     enabled: findingsEnabled,
   });
 
-  const findings = findingsData?.findings ?? EMPTY_FINDINGS;
+  const findings = findingsEnabled ? (findingsData?.findings ?? EMPTY_FINDINGS) : EMPTY_FINDINGS;
   const activeVisibleFindingIds = getActiveVisibleFindingIds(findings);
   const findingStatusesQueryOptions =
     activeVisibleFindingIds.length > 0
@@ -284,8 +287,8 @@ export function SecurityFindingsPage() {
   });
 
   const findingsById = new Map(findings.map(finding => [finding.id, finding]));
-  const mainRunningCount = findingsData?.runningCount ?? 0;
-  const mainConcurrencyLimit = findingsData?.concurrencyLimit ?? 3;
+  const mainRunningCount = findingsEnabled ? (findingsData?.runningCount ?? 0) : 0;
+  const mainConcurrencyLimit = findingsEnabled ? (findingsData?.concurrencyLimit ?? 3) : 3;
   const mainOptimisticAdditional = countOptimisticAdditionalAnalyses({
     startingAnalysisIds,
     findingsById,
@@ -443,7 +446,7 @@ export function SecurityFindingsPage() {
     );
   }
 
-  const stats = statsData ?? EMPTY_SECURITY_FINDINGS_SUMMARY;
+  const stats = (findingsEnabled ? statsData : undefined) ?? EMPTY_SECURITY_FINDINGS_SUMMARY;
 
   return (
     <>
@@ -472,7 +475,7 @@ export function SecurityFindingsPage() {
         findings={findings}
         repositories={filteredRepositories}
         stats={stats}
-        totalCount={findingsData?.totalCount ?? 0}
+        totalCount={findingsEnabled ? (findingsData?.totalCount ?? 0) : 0}
         page={page}
         pageSize={SECURITY_FINDINGS_PAGE_SIZE}
         onPageChange={nextPage => dispatch({ type: 'set-page', page: nextPage, filterKey })}

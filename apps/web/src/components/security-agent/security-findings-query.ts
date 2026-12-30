@@ -54,11 +54,11 @@ export function parseSecurityFindingsRouteState(
 
 /**
  * Whether the requested list needs the resolved SLA configuration before it
- * can be fetched: the overdue filter and the default overdue sort both depend
- * on whether SLA tracking is enabled.
+ * can be fetched: the overdue filter and the SLA due-date sort depend on
+ * whether SLA tracking is enabled.
  */
 export function hasSlaOnlySecurityFindingFilter(filters: SecurityFindingFilters): boolean {
-  return filters.overdue === true || filters.sortBy !== 'severity_desc';
+  return filters.overdue === true || filters.sortBy === 'sla_due_at_asc';
 }
 
 export function buildSecurityFindingsListInput({
@@ -75,7 +75,7 @@ export function buildSecurityFindingsListInput({
     severity: filters.severity === 'all' ? undefined : filters.severity,
     outcomeFilter: filters.outcome === 'all' ? undefined : filters.outcome,
     overdue: slaEnabled ? filters.overdue : undefined,
-    sortBy: slaEnabled ? filters.sortBy : 'severity_desc',
+    sortBy: slaEnabled || filters.sortBy !== 'sla_due_at_asc' ? filters.sortBy : 'severity_desc',
     repoFullName: filters.repoFullName ?? undefined,
     limit: SECURITY_FINDINGS_PAGE_SIZE,
     offset: (page - 1) * SECURITY_FINDINGS_PAGE_SIZE,

@@ -1324,6 +1324,9 @@ public final class TerminalView extends View {
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
 
+        if (mAccessibilityContentDescriptionRefreshPending) {
+            refreshAccessibilityContentDescription();
+        }
         removeCallbacks(mAccessibilityContentDescriptionRefresh);
         mAccessibilityContentDescriptionRefreshPending = false;
 

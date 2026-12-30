@@ -308,19 +308,21 @@ function createHarness(options: { accessibilityEnabled?: boolean } = {}): Thrott
   );
 
   function advance(ms: number): void {
-    clock.now += ms;
-    let hasDueTask = true;
-    while (hasDueTask) {
-      hasDueTask = false;
+    const target = clock.now + ms;
+    for (;;) {
       const dueTask = tasks
-        .filter(task => task.dueAt <= clock.now)
+        .filter(task => task.dueAt <= target)
         .sort((left, right) => left.dueAt - right.dueAt)[0];
-      if (dueTask) {
-        tasks = tasks.filter(task => task !== dueTask);
-        dueTask.runnable.run();
-        hasDueTask = true;
+      if (!dueTask) {
+        break;
       }
+      if (dueTask.dueAt > clock.now) {
+        clock.now = dueTask.dueAt;
+      }
+      tasks = tasks.filter(task => task !== dueTask);
+      dueTask.runnable.run();
     }
+    clock.now = target;
   }
 
   return {
@@ -383,7 +385,7 @@ describe('Android TerminalView accessibility content-description throttling', ()
     expect(harness.getTextCalls).toBe(2);
     expect(harness.postDelayedCalls).toHaveLength(2);
     expect(harness.postDelayedCalls[1]?.runnable).toBe(harness.runnable);
-    expect(harness.postDelayedCalls[1]?.delay).toBe(throttleMs - 5);
+    expect(harness.postDelayedCalls[1]?.delay).toBe(throttleMs - 95);
     expect(harness.pendingTasks()).toHaveLength(1);
   });
 
@@ -426,7 +428,7 @@ describe('Android TerminalView accessibility content-description throttling', ()
     expect(harness.invalidateCalls).toBe(0);
   });
 
-  it('removes pending refresh callbacks and clears pending state on detach', () => {
+  it('flushes the pending refresh and clears pending state on detach', () => {
     const harness = createHarness();
 
     harness.updateScreen();
@@ -439,10 +441,12 @@ describe('Android TerminalView accessibility content-description throttling', ()
     expect(harness.removeCallbacksCalls).toContain(harness.runnable);
     expect(harness.pendingTasks()).toHaveLength(0);
     expect(harness.state.pendingRefresh).toBe(false);
+    expect(harness.getTextCalls).toBe(2);
+    expect(harness.setContentDescriptionCalls).toEqual(['screen-1', 'screen-2']);
 
     harness.advance(500);
-    expect(harness.getTextCalls).toBe(1);
-    expect(harness.setContentDescriptionCalls).toEqual(['screen-1']);
+    expect(harness.getTextCalls).toBe(2);
+    expect(harness.setContentDescriptionCalls).toEqual(['screen-1', 'screen-2']);
     expect(harness.pendingTasks()).toHaveLength(0);
   });
 });

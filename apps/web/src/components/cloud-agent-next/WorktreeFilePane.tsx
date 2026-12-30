@@ -131,7 +131,6 @@ export function WorktreeFilePane({
   const reviewCapture: WorktreeReviewCapture | undefined =
     review &&
     reviewScope &&
-    reviewScope.organizationId !== undefined &&
     reviewScope.organizationId === organizationId &&
     isControlPlaneSessionId(cloudAgentSessionId) &&
     'file' in state &&

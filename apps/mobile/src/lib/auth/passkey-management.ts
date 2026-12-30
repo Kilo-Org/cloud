@@ -100,16 +100,16 @@ function proofFailure(
     case PASSKEY_MANAGEMENT_ERROR_CODES.deviceUnsupported: {
       return 'device-unsupported';
     }
-    case 'INVALID_CODE': {
+    case PASSKEY_MANAGEMENT_ERROR_CODES.invalidCode: {
       return 'invalid-code';
     }
-    case 'INVALID_TICKET': {
+    case PASSKEY_MANAGEMENT_ERROR_CODES.invalidTicket: {
       return 'invalid-ticket';
     }
-    case 'CODE_IN_PROGRESS': {
+    case PASSKEY_MANAGEMENT_ERROR_CODES.codeInProgress: {
       return 'in-progress';
     }
-    case 'TOO_MANY_ATTEMPTS': {
+    case PASSKEY_MANAGEMENT_ERROR_CODES.tooManyAttempts: {
       return 'too-many-attempts';
     }
     case ADMISSION_REQUIRED: {
@@ -120,7 +120,7 @@ function proofFailure(
       // refusal itself was retryable, so asking again is the retry.
       return 'retryable';
     }
-    case 'SSO_ERROR': {
+    case PASSKEY_MANAGEMENT_ERROR_CODES.ssoError: {
       // The account's domain refused this proof. Only a 403 that names the
       // organization requiring SSO is the browser handoff: a 503 is that
       // domain's SSO policy or provider being unreachable right now, and the
@@ -233,7 +233,7 @@ export async function requestManagementCode(_email: string): Promise<ManagementC
     if (result.errorCode === 'RATE_LIMITED' || result.errorCode === 'SIGNUP-RATE-LIMITED') {
       return { status: 'error', failure: 'rate-limited' };
     }
-    if (result.errorCode === 'TOO_MANY_ATTEMPTS') {
+    if (result.errorCode === PASSKEY_MANAGEMENT_ERROR_CODES.tooManyAttempts) {
       return { status: 'error', failure: 'too-many-attempts' };
     }
     // A send failure has three answers the panel acts on: the domain needs the
@@ -335,10 +335,10 @@ function ssoFailure(errorCode: string | undefined): SsoApprovalFailure {
       // client parses.
       return 'retryable';
     }
-    case 'SSO_APPROVAL_INVALID': {
+    case PASSKEY_MANAGEMENT_ERROR_CODES.ssoApprovalInvalid: {
       return 'expired';
     }
-    case 'SSO_NOT_REQUIRED': {
+    case PASSKEY_MANAGEMENT_ERROR_CODES.ssoNotRequired: {
       return 'sso-not-required';
     }
     case PASSKEY_MANAGEMENT_ERROR_CODES.deviceUnsupported: {
@@ -355,7 +355,7 @@ function ssoFailure(errorCode: string | undefined): SsoApprovalFailure {
     case 'BLOCKED': {
       return 'blocked';
     }
-    case 'SSO_ERROR': {
+    case PASSKEY_MANAGEMENT_ERROR_CODES.ssoError: {
       return 'sso-unavailable';
     }
     default: {
@@ -416,7 +416,10 @@ export async function collectPasskeyManagementSso(params: {
     headers
   );
   if (!result.ok) {
-    if (result.errorCode === 'SSO_APPROVAL_PENDING' || result.httpStatus === 425) {
+    if (
+      result.errorCode === PASSKEY_MANAGEMENT_ERROR_CODES.ssoApprovalPending ||
+      result.httpStatus === 425
+    ) {
       return { status: 'pending' };
     }
     return { status: 'error', failure: ssoFailure(result.errorCode) };

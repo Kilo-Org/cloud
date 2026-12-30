@@ -8,6 +8,7 @@ export * from './sign-in-methods';
 export * from './native-auth-contract';
 export * from './pending-link-contract';
 export * from './passkey-management-error-codes';
+export * from './passkey-options-envelope';
 export * from './passkey-management-operation';
 export * from './signin-page';
 export * from './app-shell';

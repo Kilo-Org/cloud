@@ -1,5 +1,6 @@
 import type { PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/browser';
 import { z } from 'zod';
+import { passkeyOptionsEnvelopeSchema } from '@kilocode/app-shared/auth';
 import { PASSKEY_STEP_UP_ERROR_CODES } from '@kilocode/web-shared/lib/auth/passkey-step-up-error-codes';
 
 /** The WebAuthn request options a passkey route mints, as `@simplewebauthn/browser` reads them. */
@@ -29,8 +30,7 @@ const PasskeyRequestOptionsSchema = z.object({
 });
 
 /** A passkey route's `{ action: 'options' }` answer: the challenge and the options it binds. */
-export const PasskeyOptionsResponseSchema = z.object({
-  challengeId: z.string().min(1),
+export const PasskeyOptionsResponseSchema = passkeyOptionsEnvelopeSchema.extend({
   options: PasskeyRequestOptionsSchema,
 });
 

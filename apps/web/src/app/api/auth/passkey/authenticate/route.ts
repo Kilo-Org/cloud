@@ -4,6 +4,7 @@ import { NextResponse } from 'next/server';
 import * as z from 'zod';
 import { captureException } from '@sentry/nextjs';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import type { PasskeyOptionsEnvelope } from '@kilocode/app-shared/auth';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 
 import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
@@ -140,7 +141,7 @@ async function scopedPasskeyRequest(
       });
       return bff.browserSessionResponse({
         status: 200,
-        json: { challengeId, options },
+        json: { challengeId, options } satisfies PasskeyOptionsEnvelope<typeof options>,
         setCookies: staleBrowserAuthorityCookies(selected, cookieHeader, secure),
       });
     }
@@ -243,7 +244,10 @@ async function authenticate(
 
       if (web !== null) return await scopedPasskeyRequest(request, web, parsed.data);
       const { challengeId, options } = await createAuthenticationOptions();
-      return NextResponse.json({ challengeId, options });
+      return NextResponse.json({
+        challengeId,
+        options,
+      } satisfies PasskeyOptionsEnvelope<typeof options>);
     }
 
     const limit = await checkFirewallRateLimit(VERIFY_RATE_LIMIT_ID, {

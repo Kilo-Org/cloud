@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 
+import { PASSKEY_MANAGEMENT_ERROR_CODES } from '@kilocode/app-shared/auth';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import {
   createSignInCode,
@@ -87,7 +88,10 @@ export const POST = withRestTiming(EMAIL_CODE_PATH, async (request: Request) => 
   const result = await sendSignInCodeEmail(codeEmail, code);
   if (!result.sent) {
     await deleteSignInCode(codeEmail, code, MAGIC_LINK_TOKEN_PURPOSE.passkeyManagement);
-    return NextResponse.json({ error: 'EMAIL_DELIVERY_FAILED' }, { status: 500 });
+    return NextResponse.json(
+      { error: PASSKEY_MANAGEMENT_ERROR_CODES.emailDeliveryFailed },
+      { status: 500 }
+    );
   }
 
   return NextResponse.json(

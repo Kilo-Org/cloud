@@ -92,9 +92,10 @@ function uiThreadBlocks(source: string): string[] {
   let remaining = source;
   let index = remaining.indexOf('UiThreadUtil.runOnUiThread');
   while (index >= 0) {
+    const open = remaining.indexOf('{', index);
     const block = swiftBlock(remaining.slice(index), 'UiThreadUtil.runOnUiThread');
     blocks.push(block);
-    remaining = remaining.slice(0, index) + remaining.slice(index + block.length);
+    remaining = remaining.slice(0, index) + remaining.slice(open + block.length);
     index = remaining.indexOf('UiThreadUtil.runOnUiThread');
   }
   return blocks;
@@ -104,8 +105,9 @@ function withoutUiThreadBlocks(source: string): string {
   let remaining = source;
   let index = remaining.indexOf('UiThreadUtil.runOnUiThread');
   while (index >= 0) {
+    const open = remaining.indexOf('{', index);
     const block = swiftBlock(remaining.slice(index), 'UiThreadUtil.runOnUiThread');
-    remaining = remaining.slice(0, index) + remaining.slice(index + block.length);
+    remaining = remaining.slice(0, index) + remaining.slice(open + block.length);
     index = remaining.indexOf('UiThreadUtil.runOnUiThread');
   }
   return remaining;
@@ -411,10 +413,10 @@ it('validates and converts the widget payload off the Android UI thread', () => 
   // the ReactContext is available, before any UI-thread task start.
   expect(onWorkerThread.match(/HomeWidgetStore\.current\(/g) ?? []).toHaveLength(1);
   expect(onWorkerThread.match(/writableMap\(payload\)/g) ?? []).toHaveLength(1);
-  expect(onWorkerThread.indexOf('ready.await(60, TimeUnit.SECONDS)')).toBeLessThan(
+  expect(onWorkerThread.indexOf('ready.await(readyRemaining, TimeUnit.NANOSECONDS)')).toBeLessThan(
     onWorkerThread.indexOf('writableMap(payload)')
   );
-  expect(onWorkerThread.indexOf('ready.await(60, TimeUnit.SECONDS)')).toBeLessThan(
+  expect(onWorkerThread.indexOf('ready.await(readyRemaining, TimeUnit.NANOSECONDS)')).toBeLessThan(
     onWorkerThread.indexOf('HomeWidgetStore.current(')
   );
   expect(onWorkerThread).toContain('val map = writableMap(payload)');
@@ -441,9 +443,10 @@ it('validates and converts the widget payload off the Android UI thread', () => 
   expect(startTaskBody).not.toContain('Arguments.makeNativeMap');
   expect(startTaskBody).not.toContain('JSONObject');
 
-  // The context wait, task completion wait, finish-id match and cleanup stay intact.
-  expect(renderBody).toContain('ready.await(60, TimeUnit.SECONDS)');
-  expect(renderBody).toContain('finished.await(60, TimeUnit.SECONDS)');
+  // One deadline bounds the whole render across the context and task waits.
+  expect(renderBody).toContain('val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)');
+  expect(renderBody).toContain('ready.await(readyRemaining, TimeUnit.NANOSECONDS)');
+  expect(renderBody).toContain('finished.await(taskRemaining, TimeUnit.NANOSECONDS)');
   expect(renderBody).toContain('if (id == taskId) finished.countDown()');
   expect(renderBody).toContain('payload.getString("scopeKey")');
   expect(renderBody).toContain('payload.getLong("accountEpoch")');

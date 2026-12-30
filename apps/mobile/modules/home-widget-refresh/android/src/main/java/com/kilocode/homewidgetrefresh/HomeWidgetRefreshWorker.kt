@@ -39,6 +39,7 @@ class HomeWidgetRefreshWorker(context: Context, params: WorkerParameters) : Work
   }
 
   private fun render(payload: JSONObject) {
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
     val host = (applicationContext as? ReactApplication)?.reactHost ?: return
     val readyContext = AtomicReference<ReactContext?>(null)
     val ready = CountDownLatch(1)
@@ -69,7 +70,8 @@ class HomeWidgetRefreshWorker(context: Context, params: WorkerParameters) : Work
         } else host.start()
       }
     }
-    if (!ready.await(60, TimeUnit.SECONDS) || released) return
+    val readyRemaining = deadline - System.nanoTime()
+    if (readyRemaining <= 0 || !ready.await(readyRemaining, TimeUnit.NANOSECONDS) || released) return
     val context = readyContext.get() ?: return
     val map = writableMap(payload)
     val current = HomeWidgetStore.current(applicationContext, payload.getString("scopeKey"), payload.getLong("accountEpoch"), payload.getString("generation"))
@@ -91,7 +93,8 @@ class HomeWidgetRefreshWorker(context: Context, params: WorkerParameters) : Work
       listener = null
       startTask(tasks, events, map)
     }
-    finished.await(60, TimeUnit.SECONDS)
+    val taskRemaining = deadline - System.nanoTime()
+    if (taskRemaining > 0) finished.await(taskRemaining, TimeUnit.NANOSECONDS)
   }
 
   private fun startTask(tasks: HeadlessJsTaskContext, events: HeadlessJsTaskEventListener, payload: WritableMap) {

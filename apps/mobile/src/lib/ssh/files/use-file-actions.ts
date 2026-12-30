@@ -6,6 +6,7 @@ import { toast } from 'sonner-native';
 
 import { type ConfirmDialogRequest } from '@/components/ui/dialog';
 import { shareLocalFile } from '@/lib/share-remote-file';
+import { registerTempFile } from '@/lib/temp-file-registry';
 
 import { type FilePreview } from '@/components/ssh/files/file-preview-sheet';
 import { trackSshSftpTransfer } from '../analytics';
@@ -120,6 +121,7 @@ export function useFileActions({
       }
       void (async () => {
         try {
+          registerTempFile(uri);
           await shareLocalFile(uri);
         } catch {
           toast.error(t('ssh.files.shareFailed'));

@@ -1,5 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import {
+  __resetTempFileRegistryForTests,
+  reapTempFiles,
+  registerTempFile,
+} from '@/lib/temp-file-registry';
+import {
   clearFinishedTransfers,
   PROGRESS_COALESCE_MS,
   retryTransfer,
@@ -77,6 +82,7 @@ function startTestUpload(fields: Partial<Parameters<typeof startUpload>[0]> = {}
 afterEach(() => {
   clearAllTransfers();
   clearFinishedTransfers();
+  __resetTempFileRegistryForTests();
   fakeFs.reset();
   vi.clearAllMocks();
 });
@@ -161,6 +167,53 @@ it('deletes only evicted finished download cache files when pruning', async () =
     expect(fakeFs.files.has(kept.uri)).toBe(true);
   }
   expect(fakeFs.files.has(newest.uri)).toBe(true);
+});
+
+it('defers deleting a shared download cache file to the temp-file reaper on clear', async () => {
+  const download = startTestDownload({ name: 'shared.txt' });
+  await vi.waitFor(() => {
+    expect(transfersSnapshot().find(row => row.id === download.id)?.status).toBe('done');
+  });
+  fakeFs.files.set(download.uri, 'downloaded');
+  registerTempFile(download.uri);
+
+  clearFinishedTransfers();
+
+  expect(transfers.has(download.id)).toBe(false);
+  expect(fakeFs.files.has(download.uri)).toBe(true);
+
+  reapTempFiles({ all: true });
+  expect(fakeFs.files.has(download.uri)).toBe(false);
+});
+
+it('defers deleting a shared download cache file to the temp-file reaper on prune', async () => {
+  const downloads = Array.from({ length: 20 }, (_, index) =>
+    startTestDownload({ name: `file-${index}` })
+  );
+  await vi.waitFor(() => {
+    expect(transfersSnapshot().filter(row => row.status === 'done')).toHaveLength(20);
+  });
+  for (const download of downloads) {
+    fakeFs.files.set(download.uri, 'downloaded');
+  }
+  const oldest = downloads[0];
+  expect(oldest).toBeDefined();
+  if (oldest === undefined) {
+    return;
+  }
+  registerTempFile(oldest.uri);
+
+  const newest = startTestDownload({ name: 'file-newest' });
+  await vi.waitFor(() => {
+    expect(transfersSnapshot().find(row => row.id === newest.id)?.status).toBe('done');
+  });
+  fakeFs.files.set(newest.uri, 'downloaded');
+
+  expect(transfers.has(oldest.id)).toBe(false);
+  expect(fakeFs.files.has(oldest.uri)).toBe(true);
+
+  reapTempFiles({ all: true });
+  expect(fakeFs.files.has(oldest.uri)).toBe(false);
 });
 
 it('deletes download cache files when clearing all transfers without touching uploads', async () => {

@@ -1,6 +1,7 @@
 import { Directory, File, Paths } from 'expo-file-system';
 
 import { getSafeCacheFilename } from '@/lib/share-remote-file';
+import { isTempFileRegistered } from '@/lib/temp-file-registry';
 
 import { trackSshSftpTransfer } from '../analytics';
 import { nativeErrorCode, sshPackage } from '../native';
@@ -45,6 +46,11 @@ function cancelPendingProgress(): void {
 /** Deletes the cache file owned by a removed download; uploads never own their source. */
 function deleteCachedDownload(record: { transfer: SshTransfer; target: TransferTarget }): void {
   if (record.transfer.kind !== 'download') {
+    return;
+  }
+  // A shared download may still be read by the receiving app after the share
+  // sheet closes; the temp-file reaper owns its deletion from then on.
+  if (isTempFileRegistered(record.target.localUri)) {
     return;
   }
   try {

@@ -69,6 +69,7 @@ describe('Coding Plan subscription helpers', () => {
       })
     ).toBe('past_due');
     expect(getCodingPlanBillingDate({ ...activeSubscription, cancelAtPeriodEnd: true })).toEqual({
+      kind: 'access-ends',
       label: 'Access ends',
       date: activeSubscription.currentPeriodEnd,
     });
@@ -81,14 +82,18 @@ describe('Coding Plan subscription helpers', () => {
         status: 'past_due',
         paymentGraceExpiresAt: '2026-05-27T08:00:00.000Z',
       })
-    ).toEqual({ label: 'Grace expires', date: '2026-05-27T08:00:00.000Z' });
+    ).toEqual({
+      kind: 'grace',
+      label: 'Grace expires',
+      date: '2026-05-27T08:00:00.000Z',
+    });
     expect(
       getCodingPlanBillingDate({
         ...activeSubscription,
         status: 'canceled',
         canceledAt: '2026-05-27T08:00:00.000Z',
       })
-    ).toEqual({ label: 'Ended at', date: '2026-05-27T08:00:00.000Z' });
+    ).toEqual({ kind: 'ended', label: 'Ended at', date: '2026-05-27T08:00:00.000Z' });
     expect(isCodingPlanTerminal('canceled')).toBe(true);
     expect(isCodingPlanTerminal('active')).toBe(false);
   });

@@ -35,9 +35,9 @@ export function getCodingPlanBillingDate(params: {
   creditRenewalAt: string;
   paymentGraceExpiresAt: string | null;
   canceledAt: string | null;
-}): { label: string; date: string } {
+}): { kind: CodingPlanBillingDateKind; label: string; date: string } {
   const { kind, date } = getSharedCodingPlanBillingDate(params);
-  return { label: CODING_PLAN_BILLING_DATE_LABELS[kind], date };
+  return { kind, label: CODING_PLAN_BILLING_DATE_LABELS[kind], date };
 }
 
 export function getCodingPlanPriceParts(

@@ -320,11 +320,16 @@ describe('indexed fingerprint ledger', () => {
     expect(body).toContain('identifier.substring(qualifiedSeparator + 1)');
     expect(body).toContain('identifier.startsWith(APP_SCHEME_PREFIX)');
     expect(body).toContain('candidates += "$APP_GROUP_PREFIX$path"');
+    expect(MODULE_SOURCE).toContain('/(app)/(tabs)/(3_profile)/security-agent/');
+    expect(body).toContain('MOVED_HREF_PREFIXES');
 
     // Deterministic model of the same constant-size candidate derivation and
     // existing match/return precedence.
     const appScheme = 'kiloapp://';
     const appGroup = '/(app)/';
+    const movedPrefixes = [
+      ['/(app)/(tabs)/(3_profile)/security-agent/', '/(app)/security-agent/'],
+    ] as const;
     const candidateDocumentIds = (identifier: string): string[] => {
       const candidates = new Set([identifier]);
       const separator = identifier.indexOf('#');
@@ -337,7 +342,32 @@ describe('indexed fingerprint ledger', () => {
           candidates.add(`${appGroup}${path}`);
         }
       }
+      for (const candidate of new Set(candidates)) {
+        for (const [legacy, canonical] of movedPrefixes) {
+          if (candidate.startsWith(canonical)) {
+            candidates.add(`${legacy}${candidate.slice(canonical.length)}`);
+          }
+        }
+      }
       return [...candidates];
+    };
+    const canonicalMovedHref = (id: string): string => {
+      const separator = id.indexOf('#');
+      let offset = -1;
+      if (id.startsWith(appGroup)) {
+        offset = 0;
+      } else if (separator !== -1) {
+        offset = separator + 1;
+      }
+      if (offset < 0) {
+        return id;
+      }
+      for (const [legacy, canonical] of movedPrefixes) {
+        if (id.slice(offset).startsWith(legacy)) {
+          return `${id.slice(0, offset)}${canonical}${id.slice(offset + legacy.length)}`;
+        }
+      }
+      return id;
     };
     type Doc = { id: string; route: string };
     const qualifiedId = (id: string) => `com.example$kilo-system-search/kilo#${id}`;
@@ -349,9 +379,15 @@ describe('indexed fingerprint ledger', () => {
       if (identifier.startsWith(appScheme)) {
         return stored.some(doc => doc.route === identifier) ? identifier : null;
       }
+      const canonicalIdentifier = canonicalMovedHref(identifier);
       const matched =
         stored.find(doc => doc.id === identifier || doc.route === identifier) ??
-        stored.find(doc => qualifiedId(doc.id) === identifier);
+        stored.find(doc => qualifiedId(doc.id) === identifier) ??
+        stored.find(
+          doc =>
+            canonicalMovedHref(doc.id) === canonicalIdentifier ||
+            canonicalMovedHref(qualifiedId(doc.id)) === canonicalIdentifier
+        );
       const matchedRoute = matched?.route;
       if (matchedRoute) {
         return matchedRoute;
@@ -372,6 +408,22 @@ describe('indexed fingerprint ledger', () => {
     const emptyRoute: Doc = { id: '/(app)/pr-review/owner/repo/1', route: '' };
     expect(resolve(emptyRoute.id, [emptyRoute])).toBe(emptyRoute.id);
 
+    // Entries indexed before the security-agent route moved keep a legacy id
+    // while their route carries the canonical link; taps on all canonical id
+    // forms must still resolve to that screen until the next sync replaces it.
+    const legacyFinding: Doc = {
+      id: '/(app)/(tabs)/(3_profile)/security-agent/org/findings/f-1',
+      route: 'kiloapp://security-agent/org/findings/f-1',
+    };
+    expect(resolve(legacyFinding.route, [legacyFinding])).toBe(legacyFinding.route);
+    expect(resolve('/(app)/security-agent/org/findings/f-1', [legacyFinding])).toBe(
+      legacyFinding.route
+    );
+    expect(resolve(qualifiedId('/(app)/security-agent/org/findings/f-1'), [legacyFinding])).toBe(
+      legacyFinding.route
+    );
+    expect(resolve(legacyFinding.id, [legacyFinding])).toBe(legacyFinding.route);
+
     const identifiers = [
       session.id,
       qualifiedId(session.id),
@@ -379,7 +431,7 @@ describe('indexed fingerprint ledger', () => {
       '/(app)/security-agent/org/findings/f-1',
     ];
     for (const identifier of identifiers) {
-      expect(candidateDocumentIds(identifier).length).toBeLessThanOrEqual(2);
+      expect(candidateDocumentIds(identifier).length).toBeLessThanOrEqual(3);
     }
     // Resolution reads the same bounded candidate set no matter how large the index is.
     const smallIndex = [session];

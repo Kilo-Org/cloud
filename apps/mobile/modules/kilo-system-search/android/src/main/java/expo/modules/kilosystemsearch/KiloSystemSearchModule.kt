@@ -89,6 +89,15 @@ private const val PROPERTY_FINGERPRINT = "fingerprint"
 private const val PROPERTY_ROUTE = "route"
 private const val APP_SCHEME_PREFIX = "kiloapp://"
 private const val APP_GROUP_PREFIX = "/(app)/"
+
+// Prefixes of ids the app indexed before a family's route moved, paired as
+// (legacy in-app href prefix, canonical in-app href prefix). Mirrors
+// `MOVED_HREF_PREFIXES` in `src/lib/system-search-families.ts`: an entry
+// indexed before the move keeps the legacy id until the next sync replaces it,
+// so a tap on its canonical link must still find the stored document.
+private val MOVED_HREF_PREFIXES = listOf(
+  "/(app)/(tabs)/(3_profile)/security-agent/" to "/(app)/security-agent/",
+)
 private const val GLOBAL_SEARCH_PACKAGE = "com.google.android.googlequicksearchbox"
 private const val PAGE_SIZE = 100
 private const val TIMEOUT_SECONDS = 30L
@@ -543,9 +552,27 @@ class KiloSystemSearchModule : Module() {
     if (identifier.startsWith(APP_SCHEME_PREFIX)) {
       return identifier.takeIf { link -> stored.any { it.route == link } }
     }
+    val canonicalIdentifier = canonicalMovedHref(identifier)
     val matched = stored.firstOrNull { it.id == identifier || it.route == identifier }
       ?: stored.firstOrNull { qualifiedDocumentId(it.id) == identifier }
+      ?: stored.firstOrNull {
+        canonicalMovedHref(it.id) == canonicalIdentifier ||
+          qualifiedDocumentId(it.id)?.let(::canonicalMovedHref) == canonicalIdentifier
+      }
     return matched?.route?.takeIf { it.isNotEmpty() } ?: matched?.id ?: identifier
+  }
+
+  /** Rewrites a legacy moved-prefix href, bare or inside a qualified id, to the route shown today. */
+  private fun canonicalMovedHref(id: String): String {
+    val qualifiedSeparator = id.indexOf('#')
+    val offset = if (id.startsWith(APP_GROUP_PREFIX)) 0 else if (qualifiedSeparator >= 0) qualifiedSeparator + 1 else -1
+    if (offset < 0) return id
+    for ((legacy, canonical) in MOVED_HREF_PREFIXES) {
+      if (id.startsWith(legacy, offset)) {
+        return id.substring(0, offset) + canonical + id.substring(offset + legacy.length)
+      }
+    }
+    return id
   }
 
   /**
@@ -567,6 +594,15 @@ class KiloSystemSearchModule : Module() {
       val path = identifier.removePrefix(APP_SCHEME_PREFIX)
       if (path.isNotEmpty()) {
         candidates += "$APP_GROUP_PREFIX$path"
+      }
+    }
+    // An entry indexed before its family's route moved is stored under its
+    // legacy id, so include that id when the canonical href is a candidate.
+    for (candidate in candidates.toList()) {
+      for ((legacy, canonical) in MOVED_HREF_PREFIXES) {
+        if (candidate.startsWith(canonical)) {
+          candidates += legacy + candidate.removePrefix(canonical)
+        }
       }
     }
     return candidates

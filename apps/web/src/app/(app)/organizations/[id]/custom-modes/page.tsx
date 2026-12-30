@@ -8,13 +8,17 @@ import { rootRouter } from '@/routers/root-router';
 import { reportServerPrefetchError, runBoundedServerPrefetch } from '@/lib/trpc/server-prefetch';
 import { OrganizationByPageLayout } from '@/components/organizations/OrganizationByPageLayout';
 import { CustomModesLayout } from '@/components/organizations/custom-modes/CustomModesLayout';
+import { toClientOrganizationSettings } from '@/lib/organizations/client-organization';
+import type { Organization } from '@kilocode/db/schema';
 
 async function OrganizationCustomModesPageContent({
   organizationId,
   role,
+  initialOrganization,
 }: {
   organizationId: string;
   role: OrganizationRole;
+  initialOrganization: Pick<Organization, 'plan' | 'settings'>;
 }) {
   // Seed the modes query so a deep-link reload paints the mode lists on first
   // render instead of flashing loading or error states. A failed or slow
@@ -43,7 +47,11 @@ async function OrganizationCustomModesPageContent({
 
   return (
     <HydrationBoundary state={dehydrate(queryClient)}>
-      <CustomModesLayout organizationId={organizationId} role={role} />
+      <CustomModesLayout
+        organizationId={organizationId}
+        role={role}
+        initialOrganization={initialOrganization}
+      />
     </HydrationBoundary>
   );
 }
@@ -58,7 +66,14 @@ export default async function OrganizationCustomModesPage({
       params={params}
       render={({ organization, role }) => (
         <Suspense>
-          <OrganizationCustomModesPageContent organizationId={organization.id} role={role} />
+          <OrganizationCustomModesPageContent
+            organizationId={organization.id}
+            role={role}
+            initialOrganization={{
+              plan: organization.plan,
+              settings: toClientOrganizationSettings(organization.plan, organization.settings),
+            }}
+          />
         </Suspense>
       )}
     />

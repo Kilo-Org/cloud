@@ -39,12 +39,14 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
 import { ORGANIZATION_AUTO_MODEL_FLAG } from '@kilocode/app-shared/feature-flags';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+import type { Organization } from '@kilocode/db/schema';
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import { useEffectiveOrganizationRole } from '../OrganizationContextWrapper';
 
 type CustomModesLayoutProps = {
   organizationId: string;
   role: OrganizationRole;
+  initialOrganization?: Pick<Organization, 'plan' | 'settings'>;
 };
 
 type DisplayMode = OrganizationMode & {
@@ -213,10 +215,17 @@ function ModesList({
   );
 }
 
-export function CustomModesLayout({ organizationId, role }: CustomModesLayoutProps) {
+export function CustomModesLayout({
+  organizationId,
+  role,
+  initialOrganization,
+}: CustomModesLayoutProps) {
   const { userRole: currentRole, isKiloAdmin } = useEffectiveOrganizationRole(role);
   const { data, isLoading, error, refetch } = useOrganizationModes(organizationId);
-  const { data: organizationData } = useOrganizationSummary(organizationId);
+  const { data: organizationData } = useOrganizationSummary(organizationId, {
+    enabled: !initialOrganization,
+  });
+  const organization = organizationData ?? initialOrganization;
   const deleteMutation = useDeleteOrganizationMode();
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [modeToDelete, setModeToDelete] = useState<DisplayMode | null>(null);
@@ -229,10 +238,10 @@ export function CustomModesLayout({ organizationId, role }: CustomModesLayoutPro
   const isDefaultModelConfigEnabled = isDevelopment || isDefaultModelFeatureEnabled === true;
   const canMaintainRoutedMode = canManageOrganization(currentRole) || isKiloAdmin;
   const canSetDefaultModel =
-    isOrganizationAutoEligible(organizationData) &&
+    isOrganizationAutoEligible(organization) &&
     isDefaultModelConfigEnabled &&
     canMaintainRoutedMode;
-  const isOrganizationAutoDefaultActive = isOrganizationAutoEnabled(organizationData);
+  const isOrganizationAutoDefaultActive = isOrganizationAutoEnabled(organization);
   const readonly = isReadOnly;
 
   // Separate built-in modes and custom modes
@@ -252,8 +261,8 @@ export function CustomModesLayout({ organizationId, role }: CustomModesLayoutPro
           ...customMode,
           isDefault: true,
           isOverridden: true,
-          routeModel: organizationData
-            ? getOrganizationAutoRoute(organizationData.settings, customMode.slug)
+          routeModel: organization
+            ? getOrganizationAutoRoute(organization.settings, customMode.slug)
             : undefined,
         };
       } else {
@@ -265,8 +274,8 @@ export function CustomModesLayout({ organizationId, role }: CustomModesLayoutPro
           slug: defaultMode.slug,
           name: defaultMode.name,
           config: defaultMode.config,
-          routeModel: organizationData
-            ? getOrganizationAutoRoute(organizationData.settings, defaultMode.slug)
+          routeModel: organization
+            ? getOrganizationAutoRoute(organization.settings, defaultMode.slug)
             : undefined,
           created_by: '',
           created_at: new Date().toISOString(),
@@ -285,8 +294,8 @@ export function CustomModesLayout({ organizationId, role }: CustomModesLayoutPro
         ...mode,
         isDefault: false,
         isOverridden: false,
-        routeModel: organizationData
-          ? getOrganizationAutoRoute(organizationData.settings, mode.slug)
+        routeModel: organization
+          ? getOrganizationAutoRoute(organization.settings, mode.slug)
           : undefined,
       }))
       .sort((a, b) => a.name.localeCompare(b.name));
@@ -295,7 +304,7 @@ export function CustomModesLayout({ organizationId, role }: CustomModesLayoutPro
       builtInModes: builtInDisplayModes,
       customModes: customDisplayModes,
     };
-  }, [data?.modes, organizationData?.settings, organizationId]);
+  }, [data?.modes, organization?.settings, organizationId]);
 
   const handleDelete = async () => {
     if (!modeToDelete) return;

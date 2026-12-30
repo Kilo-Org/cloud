@@ -75,8 +75,9 @@ const MESSAGE_PAGE_SIZE = 20;
 const JOURNAL_PAGE_SIZE = 20;
 const PUBLICATION_PAGE_SIZE = 20;
 
-type RawJournalEntry = Awaited<
-  ReturnType<typeof readKFactoryTaskJournalForOwner>
+type RawJournalEntry = Extract<
+  Awaited<ReturnType<typeof readKFactoryTaskJournalForOwner>>,
+  { status: 'ok' }
 >['entries'][number];
 
 export type KFactoryViewerJournalEntry = Omit<RawJournalEntry, 'timestamp'> & {
@@ -566,6 +567,7 @@ async function loadTaskSection(
           limit: JOURNAL_PAGE_SIZE,
           ...(cursor !== undefined ? { cursor } : {}),
         });
+        if (page.status === 'not_found') return { items: [], nextCursor: null };
         return {
           items: page.entries.map(serializeJournalEntry),
           nextCursor: page.nextCursor,

@@ -357,6 +357,170 @@ describe('affiliate-events', () => {
     expect(rows.find(row => row.event_type === 'trial_start')?.delivery_state).toBe('blocked');
   });
 
+  it('records a new attribution and queues its parent event in a single database round trip', async () => {
+    const user = await insertTestUser();
+    const { recordAffiliateAttributionIfAbsentAndQueueParentEvent } =
+      await import('@/lib/impact/affiliate-events');
+    const { db: moduleDb } = await import('@kilocode/web-shared/lib/drizzle');
+    const executeSpy = jest.spyOn(moduleDb, 'execute');
+
+    const result = await recordAffiliateAttributionIfAbsentAndQueueParentEvent({
+      userId: user.id,
+      provider: 'impact',
+      trackingId: 'impact-click-new',
+      customerEmail: user.google_user_email,
+      eventDate: new Date('2026-04-09T10:00:00.000Z'),
+    });
+
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+    expect(result.attributionInserted).toBe(true);
+    expect(result.event).not.toBeNull();
+    expect(result.event?.user_id).toBe(user.id);
+    expect(result.event?.event_type).toBe('signup');
+    expect(result.event?.delivery_state).toBe('queued');
+    expect(result.event?.payload_json.trackingId).toBe('impact-click-new');
+
+    const attributions = await db
+      .select()
+      .from(user_affiliate_attributions)
+      .where(eq(user_affiliate_attributions.user_id, user.id));
+    expect(attributions).toHaveLength(1);
+    expect(attributions[0]?.tracking_id).toBe('impact-click-new');
+
+    const events = await getUserAffiliateEvents(user.id);
+    expect(events).toHaveLength(1);
+    expect(events[0]?.dedupe_key).toBe(`affiliate:impact:signup:${user.id}`);
+  });
+
+  it('performs zero database work for empty tracking IDs', async () => {
+    const user = await insertTestUser();
+    const { recordAffiliateAttributionIfAbsentAndQueueParentEvent } =
+      await import('@/lib/impact/affiliate-events');
+    const { db: moduleDb } = await import('@kilocode/web-shared/lib/drizzle');
+    const executeSpy = jest.spyOn(moduleDb, 'execute');
+
+    const result = await recordAffiliateAttributionIfAbsentAndQueueParentEvent({
+      userId: user.id,
+      provider: 'impact',
+      trackingId: '   ',
+      customerEmail: user.google_user_email,
+      eventDate: new Date('2026-04-09T10:00:00.000Z'),
+    });
+
+    expect(result).toEqual({ attributionInserted: false, event: null });
+    expect(executeSpy).not.toHaveBeenCalled();
+    const attributions = await db
+      .select()
+      .from(user_affiliate_attributions)
+      .where(eq(user_affiliate_attributions.user_id, user.id));
+    expect(attributions).toHaveLength(0);
+    expect(await getUserAffiliateEvents(user.id)).toHaveLength(0);
+  });
+
+  it('returns no event and preserves both rows when an attribution already exists', async () => {
+    const user = await insertTestUser();
+    const { recordAffiliateAttributionIfAbsentAndQueueParentEvent } =
+      await import('@/lib/impact/affiliate-events');
+
+    const first = await recordAffiliateAttributionIfAbsentAndQueueParentEvent({
+      userId: user.id,
+      provider: 'impact',
+      trackingId: 'impact-click-first',
+      customerEmail: user.google_user_email,
+      eventDate: new Date('2026-04-09T10:00:00.000Z'),
+    });
+    expect(first.attributionInserted).toBe(true);
+    const parentEventId = first.event!.id;
+    const [eventBefore] = await db
+      .select({
+        id: user_affiliate_events.id,
+        payload_json: user_affiliate_events.payload_json,
+        delivery_state: user_affiliate_events.delivery_state,
+        xmin: sql<string>`xmin::text`,
+      })
+      .from(user_affiliate_events)
+      .where(eq(user_affiliate_events.id, parentEventId));
+
+    const { db: moduleDb } = await import('@kilocode/web-shared/lib/drizzle');
+    const executeSpy = jest.spyOn(moduleDb, 'execute');
+    const second = await recordAffiliateAttributionIfAbsentAndQueueParentEvent({
+      userId: user.id,
+      provider: 'impact',
+      trackingId: 'impact-click-second',
+      customerEmail: user.google_user_email,
+      eventDate: new Date('2026-04-09T10:00:00.000Z'),
+    });
+
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+    expect(second).toEqual({ attributionInserted: false, event: null });
+
+    const [attribution] = await db
+      .select()
+      .from(user_affiliate_attributions)
+      .where(eq(user_affiliate_attributions.user_id, user.id));
+    expect(attribution?.tracking_id).toBe('impact-click-first');
+
+    const [eventAfter] = await db
+      .select({
+        id: user_affiliate_events.id,
+        payload_json: user_affiliate_events.payload_json,
+        delivery_state: user_affiliate_events.delivery_state,
+        xmin: sql<string>`xmin::text`,
+      })
+      .from(user_affiliate_events)
+      .where(eq(user_affiliate_events.id, parentEventId));
+    expect(eventAfter).toEqual(eventBefore);
+    expect(await getUserAffiliateEvents(user.id)).toHaveLength(1);
+  });
+
+  it('inserts a missing attribution and preserves a pre-existing parent event', async () => {
+    const user = await insertTestUser();
+    const { recordAffiliateAttributionIfAbsentAndQueueParentEvent } =
+      await import('@/lib/impact/affiliate-events');
+    const dedupeKey = `affiliate:impact:signup:${user.id}`;
+    const existingPayload = {
+      trackingId: 'impact-click-original',
+      customerId: user.id,
+      customerEmailHash: 'original-email-hash',
+      orderId: 'IR_AN_64_TS',
+      eventDate: '2026-04-08T10:00:00.000Z',
+    };
+    const [existingEvent] = await db
+      .insert(user_affiliate_events)
+      .values({
+        user_id: user.id,
+        provider: 'impact',
+        event_type: 'signup',
+        dedupe_key: dedupeKey,
+        delivery_state: 'delivered',
+        payload_json: existingPayload,
+      })
+      .returning();
+
+    const { db: moduleDb } = await import('@kilocode/web-shared/lib/drizzle');
+    const executeSpy = jest.spyOn(moduleDb, 'execute');
+    const result = await recordAffiliateAttributionIfAbsentAndQueueParentEvent({
+      userId: user.id,
+      provider: 'impact',
+      trackingId: 'impact-click-new',
+      customerEmail: user.google_user_email,
+      eventDate: new Date('2026-04-09T10:00:00.000Z'),
+    });
+
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+    expect(result.attributionInserted).toBe(true);
+    expect(result.event?.id).toBe(existingEvent!.id);
+    expect(result.event?.payload_json).toEqual(existingPayload);
+    expect(result.event?.delivery_state).toBe('delivered');
+
+    const [attribution] = await db
+      .select()
+      .from(user_affiliate_attributions)
+      .where(eq(user_affiliate_attributions.user_id, user.id));
+    expect(attribution?.tracking_id).toBe('impact-click-new');
+    expect(await getUserAffiliateEvents(user.id)).toHaveLength(1);
+  });
+
   it('delivers a parent event before its blocked child and leaves the child queued until the processing gap passes', async () => {
     const user = await insertTestUser();
     const {

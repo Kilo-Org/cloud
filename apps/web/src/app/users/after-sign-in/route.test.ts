@@ -22,12 +22,8 @@ jest.mock('@/lib/user/profile-redirect-path', () => ({
   getProfileRedirectPath: jest.fn(async () => '/profile'),
 }));
 
-jest.mock('@/lib/affiliate-attribution', () => ({
-  getAffiliateAttribution: jest.fn(),
-}));
-
 jest.mock('@/lib/impact/affiliate-events', () => ({
-  recordAffiliateAttributionAndQueueParentEvent: jest.fn(),
+  recordAffiliateAttributionIfAbsentAndQueueParentEvent: jest.fn(),
 }));
 
 jest.mock('@/lib/impact/referral', () => ({
@@ -53,8 +49,7 @@ jest.mock('@/lib/credit-campaigns', () => ({
   lookupCampaignBySlug: jest.fn(),
 }));
 
-import { getAffiliateAttribution } from '@/lib/affiliate-attribution';
-import { recordAffiliateAttributionAndQueueParentEvent } from '@/lib/impact/affiliate-events';
+import { recordAffiliateAttributionIfAbsentAndQueueParentEvent } from '@/lib/impact/affiliate-events';
 import {
   IMPACT_APP_TRACKED_CLICK_ID_COOKIE,
   IMPACT_CLICK_ID_COOKIE,
@@ -85,9 +80,8 @@ function proofCookie(url: string, userId = 'user-after-sign-in'): string {
   return `${AFTER_SIGN_IN_ATTRIBUTION_PROOF_COOKIE}=${token}`;
 }
 
-const mockGetAffiliateAttribution = jest.mocked(getAffiliateAttribution);
-const mockRecordAffiliateAttributionAndQueueParentEvent = jest.mocked(
-  recordAffiliateAttributionAndQueueParentEvent
+const mockRecordAffiliateAttributionIfAbsentAndQueueParentEvent = jest.mocked(
+  recordAffiliateAttributionIfAbsentAndQueueParentEvent
 );
 const mockGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockQueueImpactAdvocateParticipantRegistration = jest.mocked(
@@ -111,6 +105,10 @@ async function flushAfterCallbacks() {
 describe('GET /users/after-sign-in', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockRecordAffiliateAttributionIfAbsentAndQueueParentEvent.mockResolvedValue({
+      attributionInserted: true,
+      event: null,
+    });
     mockGetUserFromAuth.mockResolvedValue({
       user: {
         id: 'user-after-sign-in',
@@ -199,7 +197,9 @@ describe('GET /users/after-sign-in', () => {
 
   it('continues redirect flow when affiliate attribution lookup fails', async () => {
     const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
-    mockGetAffiliateAttribution.mockRejectedValueOnce(new Error('affiliate lookup unavailable'));
+    mockRecordAffiliateAttributionIfAbsentAndQueueParentEvent.mockRejectedValueOnce(
+      new Error('affiliate lookup unavailable')
+    );
 
     const url = 'https://app.kilo.ai/users/after-sign-in?im_ref=impact-click-123';
     const response = await GET(new NextRequest(url, { headers: { cookie: proofCookie(url) } }));
@@ -208,9 +208,9 @@ describe('GET /users/after-sign-in', () => {
     expect(response.headers.get('location')).toBe(
       'http://localhost:3000/users/continue?to=%2Fprofile'
     );
-    expect(mockGetAffiliateAttribution).not.toHaveBeenCalled();
+    expect(mockRecordAffiliateAttributionIfAbsentAndQueueParentEvent).not.toHaveBeenCalled();
     await flushAfterCallbacks();
-    expect(mockRecordAffiliateAttributionAndQueueParentEvent).not.toHaveBeenCalled();
+    expect(mockRecordAffiliateAttributionIfAbsentAndQueueParentEvent).toHaveBeenCalledTimes(1);
     expect(consoleError).toHaveBeenCalledWith(
       '[after-sign-in] failed to persist affiliate attribution',
       expect.objectContaining({
@@ -237,8 +237,7 @@ describe('GET /users/after-sign-in', () => {
 
     expect(response.status).toBe(307);
     expect(response.headers.get('location')).toBe(`${APP_URL}/users/continue?to=%2Fprofile`);
-    expect(mockGetAffiliateAttribution).not.toHaveBeenCalled();
-    expect(mockRecordAffiliateAttributionAndQueueParentEvent).not.toHaveBeenCalled();
+    expect(mockRecordAffiliateAttributionIfAbsentAndQueueParentEvent).not.toHaveBeenCalled();
     expect(mockRecordImpactAffiliateTouch).not.toHaveBeenCalled();
     expect(after).not.toHaveBeenCalled();
   });
@@ -283,8 +282,7 @@ describe('GET /users/after-sign-in', () => {
     );
     expect(expired.status).toBe(307);
 
-    expect(mockGetAffiliateAttribution).not.toHaveBeenCalled();
-    expect(mockRecordAffiliateAttributionAndQueueParentEvent).not.toHaveBeenCalled();
+    expect(mockRecordAffiliateAttributionIfAbsentAndQueueParentEvent).not.toHaveBeenCalled();
     expect(mockRecordImpactAffiliateTouch).not.toHaveBeenCalled();
     expect(after).not.toHaveBeenCalled();
   });
@@ -398,15 +396,14 @@ describe('GET /users/after-sign-in', () => {
     expect(response.status).toBe(307);
     expect(response.headers.get('location')).toBe(`${APP_URL}/subscriptions/kilo-pass/refer`);
     expect(mockRecordImpactAffiliateTouch).not.toHaveBeenCalled();
-    expect(mockGetAffiliateAttribution).not.toHaveBeenCalled();
-    expect(mockRecordAffiliateAttributionAndQueueParentEvent).not.toHaveBeenCalled();
+    expect(mockRecordAffiliateAttributionIfAbsentAndQueueParentEvent).not.toHaveBeenCalled();
     expect(after).toHaveBeenCalled();
 
     await flushAfterCallbacks();
 
     expect(mockRecordImpactAffiliateTouch).toHaveBeenCalled();
-    expect(mockGetAffiliateAttribution).toHaveBeenCalledWith('user-after-sign-in', 'impact');
-    expect(mockRecordAffiliateAttributionAndQueueParentEvent).toHaveBeenCalledWith(
+    expect(mockRecordAffiliateAttributionIfAbsentAndQueueParentEvent).toHaveBeenCalledTimes(1);
+    expect(mockRecordAffiliateAttributionIfAbsentAndQueueParentEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         userId: 'user-after-sign-in',
         provider: 'impact',
@@ -426,8 +423,8 @@ describe('GET /users/after-sign-in', () => {
     );
 
     expect(response.status).toBe(307);
-    expect(mockGetAffiliateAttribution).toHaveBeenCalledWith('user-after-sign-in', 'impact');
-    expect(mockRecordAffiliateAttributionAndQueueParentEvent).toHaveBeenCalledWith(
+    expect(mockRecordAffiliateAttributionIfAbsentAndQueueParentEvent).toHaveBeenCalledTimes(1);
+    expect(mockRecordAffiliateAttributionIfAbsentAndQueueParentEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         userId: 'user-after-sign-in',
         provider: 'impact',
@@ -445,7 +442,9 @@ describe('GET /users/after-sign-in', () => {
 
   it('leaves the app marker unset when cookie-derived attribution fails so the next sign-in retries', async () => {
     const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
-    mockGetAffiliateAttribution.mockRejectedValueOnce(new Error('affiliate lookup unavailable'));
+    mockRecordAffiliateAttributionIfAbsentAndQueueParentEvent.mockRejectedValueOnce(
+      new Error('affiliate lookup unavailable')
+    );
 
     const url = 'https://app.kilo.ai/users/after-sign-in';
     const headers = {
@@ -459,7 +458,6 @@ describe('GET /users/after-sign-in', () => {
         .getSetCookie()
         .some(cookie => cookie.startsWith(`${IMPACT_APP_TRACKED_CLICK_ID_COOKIE}=`))
     ).toBe(false);
-    expect(mockRecordAffiliateAttributionAndQueueParentEvent).not.toHaveBeenCalled();
     expect(consoleError).toHaveBeenCalledWith(
       '[after-sign-in] failed to persist affiliate attribution',
       expect.objectContaining({
@@ -470,8 +468,7 @@ describe('GET /users/after-sign-in', () => {
 
     const retried = await GET(new NextRequest(url, { headers }));
     expect(retried.status).toBe(307);
-    expect(mockGetAffiliateAttribution).toHaveBeenCalledTimes(2);
-    expect(mockRecordAffiliateAttributionAndQueueParentEvent).toHaveBeenCalledTimes(1);
+    expect(mockRecordAffiliateAttributionIfAbsentAndQueueParentEvent).toHaveBeenCalledTimes(2);
     expect(
       retried.headers
         .getSetCookie()

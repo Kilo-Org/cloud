@@ -112,6 +112,11 @@ type RecordAffiliateAttributionAndQueueParentParams = {
   eventDate: Date;
 };
 
+type RecordAffiliateAttributionIfAbsentAndQueueParentResult = {
+  attributionInserted: boolean;
+  event: AffiliateEventRow | null;
+};
+
 type FindOrCreateParentEventParams = {
   database?: DatabaseClient;
   userId: string;
@@ -921,6 +926,174 @@ export async function recordAffiliateAttributionAndQueueParentEvent(
     customerEmailHash: hashEmailForImpact(params.customerEmail),
     eventDate: params.eventDate,
   });
+}
+
+export async function recordAffiliateAttributionIfAbsentAndQueueParentEvent(
+  params: RecordAffiliateAttributionAndQueueParentParams
+): Promise<RecordAffiliateAttributionIfAbsentAndQueueParentResult> {
+  const database = getDatabaseClient(params.database);
+  const trackingId = params.trackingId.trim();
+
+  logImpactReferralDebug('Recording affiliate attribution and queueing parent event', {
+    userId: params.userId,
+    affiliateProvider: params.provider,
+    trackingIdPresent: Boolean(trackingId),
+    trackingIdLength: trackingId.length,
+  });
+
+  if (!trackingId) {
+    logWarning('Skipped affiliate attribution enqueue because tracking ID was empty', {
+      user_id: params.userId,
+      affiliate_provider: params.provider,
+    });
+    logImpactReferralDebug('Skipped affiliate attribution enqueue because tracking ID was empty', {
+      userId: params.userId,
+      affiliateProvider: params.provider,
+    });
+    return { attributionInserted: false, event: null };
+  }
+
+  const eventType = getParentEventType(params.provider);
+  const dedupeKey = buildParentEventDedupeKey(params.userId, params.provider);
+  const payloadJson = JSON.stringify(
+    buildAffiliateEventPayload({
+      trackingId,
+      customerId: params.userId,
+      customerEmailHash: hashEmailForImpact(params.customerEmail),
+      eventDate: params.eventDate,
+      orderId: IMPACT_ORDER_ID_MACRO,
+    })
+  );
+
+  const result = await database.execute<{
+    attribution_inserted: boolean;
+    event_inserted: boolean | null;
+    id: string | null;
+    user_id: string | null;
+    provider: AffiliateProvider | null;
+    event_type: AffiliateEventType | null;
+    dedupe_key: string | null;
+    parent_event_id: string | null;
+    delivery_state: AffiliateEventDeliveryState | null;
+    payload_json: AffiliateEventRow['payload_json'] | null;
+    stripe_charge_id: string | null;
+    impact_action_id: string | null;
+    impact_submission_uri: string | null;
+    attempt_count: number | null;
+    next_retry_at: string | null;
+    claimed_at: string | null;
+    created_at: string | null;
+  }>(sql`
+    WITH inserted_attribution AS (
+      INSERT INTO ${user_affiliate_attributions} (user_id, provider, tracking_id)
+      VALUES (${params.userId}, ${params.provider}, ${trackingId})
+      ON CONFLICT (user_id, provider) DO NOTHING
+      RETURNING user_id
+    ),
+    upserted_event AS (
+      INSERT INTO ${user_affiliate_events} (
+        user_id,
+        provider,
+        event_type,
+        dedupe_key,
+        delivery_state,
+        payload_json
+      )
+      SELECT
+        ${params.userId},
+        ${params.provider},
+        ${eventType},
+        ${dedupeKey},
+        'queued',
+        ${payloadJson}::jsonb
+      FROM inserted_attribution
+      ON CONFLICT (dedupe_key) DO UPDATE
+        SET dedupe_key = ${user_affiliate_events.dedupe_key}
+      RETURNING
+        id,
+        user_id,
+        provider,
+        event_type,
+        dedupe_key,
+        parent_event_id,
+        delivery_state,
+        payload_json,
+        stripe_charge_id,
+        impact_action_id,
+        impact_submission_uri,
+        attempt_count,
+        next_retry_at,
+        claimed_at,
+        created_at,
+        (xmax = 0) AS inserted
+    )
+    SELECT
+      EXISTS (SELECT 1 FROM inserted_attribution) AS attribution_inserted,
+      ue.inserted AS event_inserted,
+      ue.id,
+      ue.user_id,
+      ue.provider,
+      ue.event_type,
+      ue.dedupe_key,
+      ue.parent_event_id,
+      ue.delivery_state,
+      ue.payload_json,
+      ue.stripe_charge_id,
+      ue.impact_action_id,
+      ue.impact_submission_uri,
+      ue.attempt_count,
+      ue.next_retry_at,
+      ue.claimed_at,
+      ue.created_at
+    FROM (SELECT 1) AS anchor
+    LEFT JOIN upserted_event ue ON TRUE
+  `);
+
+  const row = result.rows[0];
+  if (!row) {
+    throw new Error(`Affiliate attribution result missing: ${dedupeKey}`);
+  }
+
+  if (!row.attribution_inserted || row.id === null) {
+    logInfo('Affiliate attribution already exists', {
+      user_id: params.userId,
+      affiliate_provider: params.provider,
+    });
+    logImpactReferralDebug('Affiliate attribution already exists', {
+      userId: params.userId,
+      affiliateProvider: params.provider,
+    });
+    return { attributionInserted: false, event: null };
+  }
+
+  const event: AffiliateEventRow = {
+    id: row.id,
+    user_id: row.user_id as string,
+    provider: row.provider as AffiliateProvider,
+    event_type: row.event_type as AffiliateEventType,
+    dedupe_key: row.dedupe_key as string,
+    parent_event_id: row.parent_event_id,
+    delivery_state: row.delivery_state as AffiliateEventDeliveryState,
+    payload_json: row.payload_json as AffiliateEventRow['payload_json'],
+    stripe_charge_id: row.stripe_charge_id,
+    impact_action_id: row.impact_action_id,
+    impact_submission_uri: row.impact_submission_uri,
+    attempt_count: row.attempt_count as number,
+    next_retry_at: row.next_retry_at,
+    claimed_at: row.claimed_at,
+    created_at: row.created_at as string,
+  };
+
+  const inserted = Boolean(row.event_inserted);
+  logInfo(inserted ? 'Enqueued affiliate parent event' : 'Affiliate parent event already exists', {
+    ...buildAffiliateEventLogFields(event),
+  });
+  logImpactReferralDebug(
+    inserted ? 'Enqueued affiliate parent event' : 'Affiliate parent event already exists',
+    buildAffiliateEventLogFields(event)
+  );
+
+  return { attributionInserted: true, event };
 }
 
 export async function enqueueAffiliateEventForUser(

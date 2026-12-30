@@ -10,8 +10,7 @@ import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import { maybeInterceptWithSurvey } from '@/lib/survey-redirect';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
-import { getAffiliateAttribution } from '@/lib/affiliate-attribution';
-import { recordAffiliateAttributionAndQueueParentEvent } from '@/lib/impact/affiliate-events';
+import { recordAffiliateAttributionIfAbsentAndQueueParentEvent } from '@/lib/impact/affiliate-events';
 import { logImpactReferralDebug } from '@/lib/impact/debug';
 import {
   IMPACT_APP_TRACKED_CLICK_ID_COOKIE,
@@ -276,23 +275,22 @@ export async function GET(request: NextRequest) {
     const customerEmail = user.google_user_email;
     const persistAffiliateAttribution = async (): Promise<boolean> => {
       try {
-        const existingAttribution = await getAffiliateAttribution(userId, 'impact');
-
-        logImpactReferralDebug('After sign-in checked Impact affiliate attribution row', {
-          userId,
-          existingAttributionPresent: Boolean(existingAttribution),
-          trackingIdLength: trackingId.length,
-        });
-
-        if (!existingAttribution) {
-          await recordAffiliateAttributionAndQueueParentEvent({
+        const { attributionInserted } = await recordAffiliateAttributionIfAbsentAndQueueParentEvent(
+          {
             userId,
             provider: 'impact',
             trackingId,
             customerEmail,
             eventDate: new Date(),
-          });
-        }
+          }
+        );
+
+        logImpactReferralDebug('After sign-in checked Impact affiliate attribution row', {
+          userId,
+          existingAttributionPresent: !attributionInserted,
+          trackingIdLength: trackingId.length,
+        });
+
         return true;
       } catch (error) {
         console.error('[after-sign-in] failed to persist affiliate attribution', {

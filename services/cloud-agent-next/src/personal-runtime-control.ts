@@ -6,8 +6,7 @@ import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import { createUtsUserGate } from '@kilocode/worker-uts-auth';
 import {
-  hasInteractiveBrowserSignIn,
-  KILO_WEB_CLIENT_ID,
+  isPersonalRuntimeControlAdmitted,
   PERSONAL_RUNTIME_CONTROL_SCOPES,
   type PersonalRuntimeControl,
 } from '@kilocode/uts-contracts';
@@ -77,13 +76,14 @@ export async function admitPersonalRuntimeControl(
   const { caller, claims } = decision;
   const cloudSession = sessionIdSchema.safeParse(claims.cloud_session);
   if (
-    caller.clientId !== KILO_WEB_CLIENT_ID ||
     !cloudSession.success ||
-    claims.act !== undefined ||
-    claims.req !== undefined ||
-    claims.bot_user !== undefined ||
-    !hasInteractiveBrowserSignIn(claims.amr) ||
-    c.req.header('x-kilocode-organizationid') !== undefined
+    !isPersonalRuntimeControlAdmitted({
+      clientId: caller.clientId,
+      org: caller.org,
+      actor: claims.act,
+      claims,
+      hasOrganizationHeader: c.req.header('x-kilocode-organizationid') !== undefined,
+    })
   )
     return buildTrpcErrorResponse(403, 'Runtime control access denied', operation);
 

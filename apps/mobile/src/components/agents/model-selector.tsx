@@ -63,6 +63,12 @@ type ModelSelectorProps = {
   onOpen?: () => void;
   disabled?: boolean;
   isLoading?: boolean;
+  /**
+   * Options are fetched only once the picker opens. While deferred and empty,
+   * the selector keeps the unselected placeholder, stays pressable, and marks
+   * the published bridge loading so the picker shows progress.
+   */
+  optionsDeferred?: boolean;
   /** Agent name that pins the model; when set with `disabled`, the chip is locked. */
   lockLabel?: string;
   /** Refetches the model catalog; the picker's empty state offers it as Retry. */
@@ -140,6 +146,8 @@ export function openModelPicker(
     selectionScope?: ModelPickerSelectionScopeContextValue;
     /** Refetches the catalog the picker lists; the picker's empty state offers it as Retry. */
     onRetryModels?: () => void;
+    /** True while a deferred catalog fetch has not produced rows yet. */
+    isLoading?: boolean;
   }
 ) {
   const {
@@ -150,6 +158,7 @@ export function openModelPicker(
     onSelect,
     selectionScope = UNFENCED_SELECTION_CONTEXT,
     onRetryModels,
+    isLoading,
   } = params;
   const routeKey = selectionScope.selectionScope.sessionId;
   modelPickerSlot.set(routeKey, {
@@ -163,6 +172,7 @@ export function openModelPicker(
       onSelect(selection.option.id, selection.variant, selection);
     },
     retryCatalog: onRetryModels,
+    isLoading: isLoading === true,
   });
   // The sheet anchors over the keyboard only at its first layout and never
   // re-anchors when the keyboard hides afterwards: opened while the composer
@@ -182,6 +192,7 @@ export function ModelSelector({
   onOpen,
   disabled = false,
   isLoading = false,
+  optionsDeferred = false,
   lockLabel,
   onRetryModels,
   presentation = 'chip',
@@ -195,7 +206,7 @@ export function ModelSelector({
     [options]
   );
 
-  if (isLoading) {
+  if (isLoading && !optionsDeferred) {
     const loadingBar = (
       <View
         accessible
@@ -268,7 +279,8 @@ export function ModelSelector({
   // while the catalog read fails, so only a pill with nothing chosen states the
   // empty catalog in the value slot. The empty state rides the spoken name and
   // the sheet for a named model.
-  const shownLabel = catalogEmpty && nothingChosen ? t('common.noModelsAvailable') : label;
+  const shownLabel =
+    catalogEmpty && nothingChosen && !optionsDeferred ? t('common.noModelsAvailable') : label;
   const chipParts = [
     shownLabel,
     collectsData ? freeModelDataLabel() : undefined,
@@ -276,8 +288,11 @@ export function ModelSelector({
   ].filter((part): part is string => part !== undefined);
   const modelLabel = formatList(chipParts, i18n.language);
   // A pinned variant is meaningful even when the locked option carries a single
-  // variant, so surface the badge whenever a lock label is present.
-  const showVariantBadge = variantLabel !== '' && (hasVariants || Boolean(lockLabel));
+  // variant, so surface the badge whenever a lock label is present. A stored
+  // variant whose option has not matched yet (catalog deferred or missing) also
+  // stays visible rather than disappearing until the picker opens.
+  const showVariantBadge =
+    variantLabel !== '' && (hasVariants || Boolean(lockLabel) || selectedModel === undefined);
   // The spoken name follows the drawn badge: the effort is announced exactly
   // when the chip draws it, so the one state never contradicts the other.
   const spokenModel =
@@ -294,7 +309,9 @@ export function ModelSelector({
   // it, so a composer disabled by that same failed read still reaches it; a
   // locked chip, or one whose caller offers no retry, keeps refusing.
   const retryBehindEmptyCatalog = catalogEmpty && onRetryModels !== undefined;
-  const chipDisabled = disabled && !(retryBehindEmptyCatalog && lockLabel === undefined);
+  const deferredPlaceholderOpen = optionsDeferred && nothingChosen && lockLabel === undefined;
+  const chipDisabled =
+    disabled && !(retryBehindEmptyCatalog && lockLabel === undefined) && !deferredPlaceholderOpen;
   const accessibilityLabel = [
     // "Not selected" alone would not say what is not selected.
     nothingChosen ? t('common.model') : undefined,
@@ -302,7 +319,7 @@ export function ModelSelector({
     // The pill names the model it still has, so an empty catalog is spoken here
     // rather than drawn over that name. A pill with nothing chosen already
     // draws the words, so it does not say them twice.
-    catalogEmpty && !nothingChosen ? t('common.noModelsAvailable') : undefined,
+    catalogEmpty && !nothingChosen && !optionsDeferred ? t('common.noModelsAvailable') : undefined,
     selectedUnavailable ? t('agentChat.modelSelector.unavailable') : undefined,
     lockLabel && disabled
       ? t('agentChat.modelSelector.lockedByAgent', { agent: lockLabel })
@@ -315,7 +332,6 @@ export function ModelSelector({
     if (chipDisabled) {
       return;
     }
-    onOpen?.();
     openModelPicker(pushOnce, {
       options: pickerOptions,
       value,
@@ -324,7 +340,9 @@ export function ModelSelector({
       onSelect,
       selectionScope: selectionContext,
       onRetryModels,
+      isLoading: pickerOptions.length === 0 && (isLoading || optionsDeferred),
     });
+    onOpen?.();
   }
 
   const selectorBody = (

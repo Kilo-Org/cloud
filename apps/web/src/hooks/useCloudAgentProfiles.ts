@@ -391,6 +391,27 @@ function patchProfileNamedRows<T extends ProfileNamedRow>(
   return changed ? patched : rows;
 }
 
+type ProfileSkillEnabledRow = {
+  id: string;
+  enabled: boolean;
+  updatedAt: string;
+};
+
+function patchSkillEnabledRows<T extends ProfileSkillEnabledRow>(
+  skills: T[],
+  skillId: string,
+  enabled: boolean,
+  updatedAt: string
+): T[] {
+  let changed = false;
+  const patched = skills.map(skill => {
+    if (skill.id !== skillId || skill.enabled === enabled) return skill;
+    changed = true;
+    return { ...skill, enabled, updatedAt } as T;
+  });
+  return changed ? patched : skills;
+}
+
 function patchCachedQueryData<T>(
   queryClient: QueryClient,
   queryKey: readonly unknown[],
@@ -481,6 +502,29 @@ function patchCachedProfileUpdate(
     queryClient,
     trpc.agentProfiles.listRepoBindings.queryKey({ organizationId: ownerOrganizationId }),
     data => patchProfileNamedRows(data, profileId, name)
+  );
+}
+
+function patchCachedSkillEnabled(
+  queryClient: QueryClient,
+  trpc: ReturnType<typeof useTRPC>,
+  variables: { profileId: string; skillId: string; enabled: boolean },
+  ownerOrganizationId: string | undefined
+) {
+  const { profileId, skillId, enabled } = variables;
+  const updatedAt = new Date().toISOString();
+  patchCachedQueryData<ProfileSkill[]>(
+    queryClient,
+    trpc.agentProfiles.skills.queryKey({ profileId, organizationId: ownerOrganizationId }),
+    data => patchSkillEnabledRows(data, skillId, enabled, updatedAt)
+  );
+  patchCachedQueryData<ProfileDetails>(
+    queryClient,
+    trpc.agentProfiles.get.queryKey({ profileId, organizationId: ownerOrganizationId }),
+    data => {
+      const skills = patchSkillEnabledRows(data.skills, skillId, enabled, updatedAt);
+      return skills === data.skills ? data : { ...data, skills };
+    }
   );
 }
 
@@ -615,6 +659,12 @@ type ProfileMutationCoreOptions = {
     organizationId: string | undefined,
     collection: ProfileCollectionName
   ) => Promise<void>;
+  patchSkillEnabled: (
+    profileId: string,
+    organizationId: string | undefined,
+    skillId: string,
+    enabled: boolean
+  ) => void;
   invalidateDeleteSettings: (organizationId: string | undefined) => Promise<void>;
   isSkillImportBatchActive: () => boolean;
 };
@@ -816,13 +866,14 @@ function createProfileMutationBuilders(getOptions: () => ProfileMutationCoreOpti
       });
     },
     setSkillEnabled: () => {
-      const { trpc, invalidateProfileCollection } = getOptions();
+      const { trpc, patchSkillEnabled } = getOptions();
       return trpc.agentProfiles.setSkillEnabled.mutationOptions({
-        onSuccess: async (_data, variables) => {
-          await invalidateProfileCollection(
+        onSuccess: (_data, variables) => {
+          patchSkillEnabled(
             variables.profileId,
             variables.organizationId,
-            'skills'
+            variables.skillId,
+            variables.enabled
           );
         },
       });
@@ -1255,6 +1306,8 @@ export function useProfileMutations(options: UseProfileMutationsOptions = {}) {
       invalidateProfile(profileId, collections),
     invalidateProfileCollection: (profileId, _organizationId, collection) =>
       invalidateProfileCollection(profileId, collection),
+    patchSkillEnabled: (profileId, _organizationId, skillId, enabled) =>
+      patchCachedSkillEnabled(queryClient, trpc, { profileId, skillId, enabled }, organizationId),
     invalidateDeleteSettings: () => invalidateSettings(),
     isSkillImportBatchActive,
   });
@@ -1416,6 +1469,8 @@ export function useCombinedProfileMutations(options: UseCombinedProfileMutations
     invalidateProfile: (profileId, profileOrgId, collections = []) =>
       invalidateProfile(profileId, profileOrgId, collections),
     invalidateProfileCollection,
+    patchSkillEnabled: (profileId, profileOrgId, skillId, enabled) =>
+      patchCachedSkillEnabled(queryClient, trpc, { profileId, skillId, enabled }, profileOrgId),
     invalidateDeleteSettings: profileOrgId =>
       profileOrgId ? invalidateOrgSettings() : invalidatePersonalSettings(),
     isSkillImportBatchActive,

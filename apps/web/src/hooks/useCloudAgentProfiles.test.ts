@@ -7,7 +7,12 @@ import { observable } from '@trpc/server/observable';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import type { RootRouter } from '@/routers/root-router';
 import { TRPCProvider } from '@/lib/trpc/utils';
-import { useCombinedProfileMutations, useProfileMutations } from './useCloudAgentProfiles';
+import {
+  useCombinedProfileMutations,
+  useProfileMutations,
+  type ProfileDetails,
+  type ProfileSkill,
+} from './useCloudAgentProfiles';
 
 let queryClient: QueryClient;
 let trpcClient: TRPCClient<RootRouter>;
@@ -56,6 +61,22 @@ function captureInvalidations() {
     return Promise.resolve();
   });
   return keys;
+}
+
+function profileSkill(overrides: Partial<ProfileSkill>): ProfileSkill {
+  return {
+    id: 'skill-1',
+    name: 'skill',
+    description: null,
+    sourceType: 'custom',
+    sourceUrl: null,
+    rawMarkdown: '# skill',
+    files: {},
+    enabled: true,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...overrides,
+  };
 }
 
 const profileId = 'profile-1';
@@ -111,16 +132,6 @@ const toggleCases: ToggleCase[] = [
         ...base,
         mcpServerId: 'mcp-server-1',
         enabled: true,
-      }),
-  },
-  {
-    name: 'setSkillEnabled',
-    collection: 'skills',
-    run: (mutations, base) =>
-      mutations.setSkillEnabled.mutateAsync({
-        ...base,
-        skillId: 'skill-1',
-        enabled: false,
       }),
   },
   {
@@ -189,6 +200,69 @@ describe.each(contexts)('$name', context => {
       }
     }
   );
+
+  it('patches skill enabled toggles in place without invalidating', async () => {
+    const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+    const keys = captureInvalidations();
+    const mutations = renderMutations(context.useHook);
+    const { organizationId: profileOrgId } = context;
+    const skillsKey = trpc.agentProfiles.skills.queryKey({
+      profileId,
+      organizationId: profileOrgId,
+    });
+    const profileKey = trpc.agentProfiles.get.queryKey({
+      profileId,
+      organizationId: profileOrgId,
+    });
+    const first = profileSkill({ id: 'skill-1', name: 'first', enabled: true });
+    const second = profileSkill({ id: 'skill-2', name: 'second', enabled: true });
+    const cachedSkills = [first, second];
+    const cachedProfile = {
+      id: profileId,
+      name: 'profile',
+      skills: cachedSkills,
+    } as unknown as ProfileDetails;
+    queryClient.setQueryData(skillsKey, cachedSkills);
+    queryClient.setQueryData(profileKey, cachedProfile);
+
+    await mutations.setSkillEnabled.mutateAsync({
+      profileId,
+      ...(context.includeOrganizationIdInInput ? { organizationId } : {}),
+      skillId: 'skill-2',
+      enabled: false,
+    });
+
+    expect(keys).toEqual([]);
+    const patchedSkills = queryClient.getQueryData<ProfileSkill[]>(skillsKey);
+    expect(patchedSkills).not.toBe(cachedSkills);
+    expect(patchedSkills?.[0]).toBe(first);
+    expect(patchedSkills?.[1]).not.toBe(second);
+    expect(patchedSkills?.[1]).toMatchObject({
+      id: 'skill-2',
+      name: 'second',
+      enabled: false,
+    });
+    expect(patchedSkills?.[1]?.updatedAt).not.toBe(second.updatedAt);
+    const patchedProfile = queryClient.getQueryData<ProfileDetails>(profileKey);
+    expect(patchedProfile).not.toBe(cachedProfile);
+    expect(patchedProfile?.skills[0]).toBe(first);
+    expect(patchedProfile?.skills[1]).toMatchObject({
+      id: 'skill-2',
+      name: 'second',
+      enabled: false,
+    });
+    expect(patchedProfile?.skills[1]?.updatedAt).toBe(patchedSkills?.[1]?.updatedAt);
+
+    await expect(
+      mutations.setSkillEnabled.mutateAsync({
+        profileId: 'missing-profile',
+        ...(context.includeOrganizationIdInInput ? { organizationId } : {}),
+        skillId: 'missing-skill',
+        enabled: false,
+      })
+    ).resolves.toEqual({ success: true });
+    expect(keys).toEqual([]);
+  });
 
   it('keeps overview and list invalidation for collection count changes', async () => {
     const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });

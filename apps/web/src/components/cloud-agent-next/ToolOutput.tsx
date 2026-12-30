@@ -9,6 +9,7 @@ import { toSafeHttpUrl } from '@/lib/safe-http-url';
 import { cn } from '@/lib/utils';
 import { createMarkdownParseCachePlugin, useMarkdownParseCache } from './markdown-parse-cache';
 import { useToolDetail } from './ToolPartDetail';
+import { useStreamingCoalescedText } from './use-streaming-coalesced-text';
 
 type ToolCodeBlockProps = {
   content: string;
@@ -34,6 +35,7 @@ export function ToolCodeBlock({
   onScroll,
 }: ToolCodeBlockProps) {
   const detail = useToolDetail();
+  const displayedContent = useStreamingCoalescedText(content, isStreaming);
   // Until the complete call loads, copying takes only the visible preview.
   const copiesPreview = detail !== null && detail.state.status !== 'complete';
   const copyButton = (
@@ -80,7 +82,7 @@ export function ToolCodeBlock({
           compact && 'min-w-0 flex-1'
         )}
       >
-        <code>{content}</code>
+        <code>{displayedContent}</code>
       </pre>
       {compact && copyButton}
     </div>
@@ -127,6 +129,7 @@ export const ToolMarkdown = memo(function ToolMarkdown({
   streaming?: boolean;
 }) {
   const parseCache = useMarkdownParseCache();
+  const displayedContent = useStreamingCoalescedText(content, streaming);
   const plugins = useMemo(
     () =>
       parseCache ? [remarkGfm, createMarkdownParseCachePlugin(parseCache)] : baseRemarkPlugins,
@@ -145,7 +148,7 @@ export const ToolMarkdown = memo(function ToolMarkdown({
       )}
     >
       {streaming ? (
-        <div className="whitespace-pre-wrap">{content}</div>
+        <div className="whitespace-pre-wrap">{displayedContent}</div>
       ) : (
         <ReactMarkdown
           remarkPlugins={plugins}

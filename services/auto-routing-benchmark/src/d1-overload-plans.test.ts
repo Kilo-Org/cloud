@@ -41,7 +41,7 @@ import {
   getLatestSummariesByModel,
   laneCancelledCaseCounts,
   listPaidRequestedPairs,
-  listPausedBenchmarksForRouters,
+  listLatestBenchmarkSummariesForRouters,
   listPendingCurrentProfiles,
   listRuns,
   markProfilesFailedForEntries,
@@ -2917,13 +2917,17 @@ describe('D1 query-path indexes and pushed-down latest summaries', () => {
     insertRequestCase('paused-b', { model: 'vendor/beta', caseId: 'case-b', status: 'paused' });
 
     const captured: string[] = [];
-    const paused = await listPausedBenchmarksForRouters(capturingD1(captured), {
+    const summaries = await listLatestBenchmarkSummariesForRouters(capturingD1(captured), {
       ownerType: 'user',
       ownerId: 'user-1',
       routerIds: ['router-a', 'router-b'],
     });
-    expect(paused.get('router-a')).toBeUndefined();
-    expect(paused.get('router-b')).toEqual({ reason: null, pausedModels: ['vendor/beta'] });
+    expect(summaries.paused.get('router-a')).toBeUndefined();
+    expect(summaries.paused.get('router-b')).toEqual({
+      reason: null,
+      pausedModels: ['vendor/beta'],
+    });
+    expect(summaries.active.size).toBe(0);
 
     const latestSql = captured.find(statement =>
       statement.includes('FROM json_each(?) AS requested')

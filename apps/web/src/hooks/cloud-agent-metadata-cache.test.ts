@@ -493,6 +493,9 @@ it.each(['personal', 'organization'] as const)(
     const combinedMetadataKeys = ['org-1', 'org-2'].map(organizationId =>
       trpc.agentProfiles.listCombinedMetadata.queryKey({ organizationId })
     );
+    const selectorKeys = ['org-1', 'org-2'].map(organizationId =>
+      trpc.agentProfiles.listSelector.queryKey({ organizationId })
+    );
     for (const key of [...combinedKeys, ...combinedMetadataKeys]) {
       queryClient.setQueryData(key, {
         orgProfiles: [],
@@ -500,6 +503,7 @@ it.each(['personal', 'organization'] as const)(
         effectiveDefaultId: null,
       });
     }
+    for (const key of selectorKeys) queryClient.setQueryData(key, []);
 
     let changeDefault: (() => Promise<unknown>) | undefined;
     renderHook(() => {
@@ -512,7 +516,7 @@ it.each(['personal', 'organization'] as const)(
     if (!changeDefault) throw new Error('Profile mutation was not registered');
     await changeDefault();
 
-    for (const key of [...combinedKeys, ...combinedMetadataKeys]) {
+    for (const key of [...combinedKeys, ...combinedMetadataKeys, ...selectorKeys]) {
       expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
     }
   }
@@ -523,6 +527,7 @@ it('invalidates profile metadata caches when a repository binding is added', asy
   const keys = [
     trpc.agentProfiles.listMetadata.queryKey({ organizationId: 'org-1' }),
     trpc.agentProfiles.listCombinedMetadata.queryKey({ organizationId: 'org-1' }),
+    trpc.agentProfiles.listSelector.queryKey({ organizationId: 'org-1' }),
   ];
   for (const key of keys) queryClient.setQueryData(key, []);
 
@@ -550,6 +555,7 @@ it('invalidates profile metadata caches when a repository binding is removed', a
   const keys = [
     trpc.agentProfiles.listMetadata.queryKey({ organizationId: 'org-1' }),
     trpc.agentProfiles.listCombinedMetadata.queryKey({ organizationId: 'org-1' }),
+    trpc.agentProfiles.listSelector.queryKey({ organizationId: 'org-1' }),
   ];
   for (const key of keys) queryClient.setQueryData(key, []);
 
@@ -619,6 +625,7 @@ it('starts combined profile and settings cache invalidations concurrently and aw
     trpc.agentProfiles.overview.queryKey({ profileId: 'profile-1', organizationId: 'org-1' }),
     trpc.agentProfiles.listCombined.queryKey(),
     trpc.agentProfiles.listCombinedMetadata.queryKey(),
+    trpc.agentProfiles.listSelector.queryKey(),
     trpc.agentProfiles.list.queryKey({ organizationId: 'org-1' }),
     trpc.agentProfiles.list.queryKey({ organizationId: undefined }),
     trpc.agentProfiles.listMetadata.queryKey({ organizationId: 'org-1' }),
@@ -741,6 +748,7 @@ function expectedProfileInvalidationKeys(
       trpc.agentProfiles.vars.queryKey({ profileId, organizationId: undefined }),
       trpc.agentProfiles.list.queryKey({ organizationId: undefined }),
       trpc.agentProfiles.listMetadata.queryKey({ organizationId: undefined }),
+      trpc.agentProfiles.listSelector.queryKey(),
       trpc.agentProfiles.listCombined.queryKey(),
       trpc.agentProfiles.listCombinedMetadata.queryKey(),
     ];
@@ -751,6 +759,7 @@ function expectedProfileInvalidationKeys(
     trpc.agentProfiles.vars.queryKey({ profileId, organizationId: 'org-1' }),
     trpc.agentProfiles.listCombined.queryKey(),
     trpc.agentProfiles.listCombinedMetadata.queryKey(),
+    trpc.agentProfiles.listSelector.queryKey(),
     trpc.agentProfiles.list.queryKey({ organizationId: 'org-1' }),
     trpc.agentProfiles.list.queryKey({ organizationId: undefined }),
     trpc.agentProfiles.listMetadata.queryKey({ organizationId: 'org-1' }),
@@ -1231,6 +1240,7 @@ function seedProfileUpdateCaches(organizationId: string | undefined) {
     profileName: 'Other',
     allocation: null,
   };
+  const selectorListData = listData;
   const settingsData: any = { repositories: [matchingSettingsRow, otherSettingsRow] };
   const bindingsData = [
     {
@@ -1252,6 +1262,9 @@ function seedProfileUpdateCaches(organizationId: string | undefined) {
     overview: trpc.agentProfiles.overview.queryKey({ profileId: updateProfileId, organizationId }),
     list: trpc.agentProfiles.list.queryKey({ organizationId }),
     listMetadata: trpc.agentProfiles.listMetadata.queryKey({ organizationId }),
+    listSelector: trpc.agentProfiles.listSelector.queryKey({
+      organizationId: organizationId ?? updateOrgId,
+    }),
     listCombined: trpc.agentProfiles.listCombined.queryKey({ organizationId: updateOrgId }),
     listCombinedMetadata: trpc.agentProfiles.listCombinedMetadata.queryKey({
       organizationId: updateOrgId,
@@ -1264,6 +1277,7 @@ function seedProfileUpdateCaches(organizationId: string | undefined) {
   queryClient.setQueryData(keys.overview, matchingOverview);
   queryClient.setQueryData(keys.list, listData);
   queryClient.setQueryData(keys.listMetadata, metadataListData);
+  queryClient.setQueryData(keys.listSelector, selectorListData);
   queryClient.setQueryData(keys.listCombined, combinedListData);
   queryClient.setQueryData(keys.listCombinedMetadata, combinedMetadataData);
   queryClient.setQueryData(keys.settings, settingsData);
@@ -1276,6 +1290,7 @@ function seedProfileUpdateCaches(organizationId: string | undefined) {
     matchingDetails,
     listData,
     metadataListData,
+    selectorListData,
     combinedListData,
     combinedMetadataData,
     settingsData,
@@ -1353,6 +1368,20 @@ it.each([
       description: 'New description',
       updatedAt: updatedDetails.updatedAt,
     });
+
+    const updatedSelectorList = queryClient.getQueryData<any[]>(seeded.keys.listSelector);
+    if (organizationId !== undefined) {
+      expect(updatedSelectorList?.map(profile => profile.name)).toEqual(['Other', 'Renamed']);
+      expect(updatedSelectorList?.[0]).toEqual(seeded.selectorListData[1]);
+      expect(updatedSelectorList?.[1]).toMatchObject({
+        id: updateProfileId,
+        name: 'Renamed',
+        description: 'New description',
+        updatedAt: updatedDetails.updatedAt,
+      });
+    } else {
+      expect(updatedSelectorList).toEqual(seeded.selectorListData);
+    }
 
     const updatedCombined = queryClient.getQueryData<any>(seeded.keys.listCombined);
     expect(updatedCombined[seeded.ownerKey].map((profile: any) => profile.name)).toEqual([
@@ -1642,6 +1671,7 @@ it('patches caches for the update input organization', async () => {
     }),
     list: trpc.agentProfiles.list.queryKey({ organizationId: updateOrgId }),
     listMetadata: trpc.agentProfiles.listMetadata.queryKey({ organizationId: updateOrgId }),
+    listSelector: trpc.agentProfiles.listSelector.queryKey({ organizationId: updateOrgId }),
     settings: trpc.cloudAgentSettings.get.queryKey({ organizationId: updateOrgId }),
     bindings: trpc.agentProfiles.listRepoBindings.queryKey({ organizationId: updateOrgId }),
   };
@@ -1681,6 +1711,9 @@ it('patches caches for the update input organization', async () => {
   ]);
   queryClient.setQueryData(orgKeys.listMetadata, [
     metadataProfile(updateProfileId, 'Org profile', 'Org description'),
+  ]);
+  queryClient.setQueryData(orgKeys.listSelector, [
+    summaryProfile(updateProfileId, 'Org profile', 'Org description'),
   ]);
   queryClient.setQueryData(orgKeys.settings, orgSettingsData);
   queryClient.setQueryData(orgKeys.bindings, orgBindingsData);
@@ -1729,6 +1762,10 @@ it('patches caches for the update input organization', async () => {
     description: 'Org description',
   });
   expect(queryClient.getQueryData<any[]>(orgKeys.listMetadata)?.[0]).toMatchObject({
+    name: 'Org profile',
+    description: 'Org description',
+  });
+  expect(queryClient.getQueryData<any[]>(orgKeys.listSelector)?.[0]).toMatchObject({
     name: 'Org profile',
     description: 'Org description',
   });

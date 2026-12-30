@@ -181,6 +181,9 @@ describe.each(contexts)('$name', context => {
         trpc.agentProfiles.overview.queryKey({ profileId, organizationId: profileOrgId }),
         trpc.agentProfiles.list.queryKey({ organizationId: profileOrgId }),
         trpc.agentProfiles.listMetadata.queryKey({ organizationId: profileOrgId }),
+        ...(profileOrgId
+          ? [trpc.agentProfiles.listSelector.queryKey({ organizationId: profileOrgId })]
+          : [trpc.agentProfiles.listSelector.queryKey()]),
         trpc.agentProfiles.listCombined.queryKey(),
         trpc.agentProfiles.listCombinedMetadata.queryKey(),
       ].map(serialize);
@@ -218,5 +221,6 @@ describe.each(contexts)('$name', context => {
     expect(serialized).toContain(
       JSON.stringify(trpc.agentProfiles.listMetadata.queryKey({ organizationId: profileOrgId }))
     );
+    expect(serialized).toContain(JSON.stringify(trpc.agentProfiles.listSelector.queryKey()));
   });
 });

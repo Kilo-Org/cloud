@@ -9,6 +9,7 @@ import {
   getEffectiveDefaultProfileId,
   getProfileOverview,
   listProfileMetadata,
+  listProfileSelectorSummaries,
   listProfiles,
   resolveEffectiveDefaultProfileId,
 } from './profile-service';
@@ -96,6 +97,40 @@ describe('profile listing queries', () => {
     expect(queries).toHaveLength(1);
     expect(queries[0].table).toBe(agent_environment_profiles);
     expect(renderQuerySql(queries[0].selection, queries[0].table)).not.toContain('count(*)');
+  });
+
+  test('listProfileSelectorSummaries counts only vars and commands in one SELECT', async () => {
+    const summaryRow = {
+      ...metadataRow,
+      varCount: '2',
+      commandCount: 1,
+    };
+    const { db, queries } = createSelectTestDb([summaryRow]);
+
+    await expect(listProfileSelectorSummaries(db, OWNER)).resolves.toEqual([
+      {
+        ...metadataRow,
+        varCount: 2,
+        commandCount: 1,
+      },
+    ]);
+
+    expect(queries).toHaveLength(1);
+    expect(queries[0].table).toBe(agent_environment_profiles);
+    const rendered = renderQuerySql(queries[0].selection, queries[0].table);
+    expect(rendered.match(/count\(\*\)::int/g)).toHaveLength(2);
+    expect(rendered).toContain(
+      `where "agent_environment_profile_vars"."profile_id" = "agent_environment_profiles"."id"`
+    );
+    expect(rendered).toContain(
+      `where "agent_environment_profile_commands"."profile_id" = "agent_environment_profiles"."id"`
+    );
+    for (const table of CHILD_TABLES.filter(
+      name =>
+        name !== 'agent_environment_profile_vars' && name !== 'agent_environment_profile_commands'
+    )) {
+      expect(rendered).not.toContain(table);
+    }
   });
 
   test('listProfiles folds all child-table counts into one parent SELECT', async () => {

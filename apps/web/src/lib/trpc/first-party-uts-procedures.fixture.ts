@@ -60,6 +60,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'agentProfiles.listCombinedMetadata',
       'agentProfiles.listMetadata',
       'agentProfiles.listRepoBindings',
+      'agentProfiles.listSelector',
       'agentProfiles.mcpServers',
       'agentProfiles.overview',
       'agentProfiles.skills',

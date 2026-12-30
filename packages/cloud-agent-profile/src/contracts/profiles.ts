@@ -30,9 +30,13 @@ export const profileMetadataWithOwnerSchema = profileMetadataSchema.extend({
   ownerType: profileOwnerTypeSchema,
 });
 
-export const profileSummarySchema = profileMetadataSchema.extend({
+/** Selector list row for org-only pickers: metadata plus the two rendered counts. */
+export const profileSelectorSummarySchema = profileMetadataSchema.extend({
   varCount: z.number(),
   commandCount: z.number(),
+});
+
+export const profileSummarySchema = profileSelectorSummarySchema.extend({
   mcpServerCount: z.number(),
   skillCount: z.number(),
   agentCount: z.number(),

@@ -139,6 +139,7 @@ describe('agentProfilesRouter signed organization scope', () => {
       ...cases.map(entry => entry.name),
       'listCombined',
       'listCombinedMetadata',
+      'listSelector',
     ].sort();
     expect(Object.keys(agentProfilesRouter._def.procedures).sort()).toEqual(expected);
   });

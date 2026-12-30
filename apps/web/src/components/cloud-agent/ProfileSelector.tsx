@@ -29,6 +29,7 @@ import {
 import {
   useProfiles,
   useCombinedProfiles,
+  useProfileSelectorSummaries,
   type ProfileSummaryWithOwner,
 } from '@/hooks/useCloudAgentProfiles';
 import { ProfilesListDialog } from './ProfilesListDialog';
@@ -63,29 +64,56 @@ export const ProfileSelector = memo(function ProfileSelector({
   savedSelectionLabel,
 }: ProfileSelectorProps) {
   const [showManageDialog, setShowManageDialog] = useState(false);
+  const orgOnly = Boolean(organizationId && orgProfilesOnly && !onProfileApplied);
 
+  const selectorQuery = useProfileSelectorSummaries({
+    organizationId: organizationId ?? '',
+    enabled: orgOnly,
+  });
   const combinedQuery = useCombinedProfiles({
     organizationId: organizationId ?? '',
-    enabled: !!organizationId,
+    enabled: !!organizationId && !orgOnly,
   });
   const regularQuery = useProfiles({
     organizationId: undefined,
     enabled: !organizationId,
   });
 
-  const isLoading = organizationId ? combinedQuery.isLoading : regularQuery.isLoading;
-  const error = organizationId ? combinedQuery.error : regularQuery.error;
+  const isLoading = organizationId
+    ? orgOnly
+      ? selectorQuery.isLoading
+      : combinedQuery.isLoading
+    : regularQuery.isLoading;
+  const error = organizationId
+    ? orgOnly
+      ? selectorQuery.error
+      : combinedQuery.error
+    : regularQuery.error;
 
-  const orgProfiles = organizationId ? (combinedQuery.data?.orgProfiles ?? []) : [];
+  const combinedOrgProfiles = combinedQuery.data?.orgProfiles ?? [];
+  const orgProfiles: ProfileSelectorProfile[] = organizationId
+    ? orgOnly
+      ? (selectorQuery.data ?? []).map(p => ({
+          id: p.id,
+          name: p.name,
+          varCount: p.varCount,
+          commandCount: p.commandCount,
+          isDefault: p.isDefault,
+          ownerType: 'organization' as const,
+        }))
+      : combinedOrgProfiles
+    : [];
   const personalProfiles = organizationId
     ? orgProfilesOnly
       ? []
       : (combinedQuery.data?.personalProfiles ?? [])
     : (regularQuery.data ?? []).map(p => ({ ...p, ownerType: 'user' as const }));
   const effectiveDefaultId = organizationId
-    ? (combinedQuery.data?.effectiveDefaultId ?? null)
+    ? orgOnly
+      ? (orgProfiles.find(p => p.isDefault)?.id ?? null)
+      : (combinedQuery.data?.effectiveDefaultId ?? null)
     : null;
-  const allProfiles = [...orgProfiles, ...personalProfiles];
+  const allProfiles = [...combinedOrgProfiles, ...personalProfiles];
   const selectorOrganizationId = organizationId || undefined;
   const { groups, selectedProfile, selectedIsEffectiveDefault } = buildProfileSelectorModel({
     organizationId: selectorOrganizationId,

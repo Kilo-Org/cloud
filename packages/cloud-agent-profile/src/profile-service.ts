@@ -21,6 +21,7 @@ import type {
   ProfileOwner,
   ProfileMetadata,
   ProfileOverview,
+  ProfileSelectorSummary,
   ProfileSummary,
   ProfileResponse,
 } from './types';
@@ -164,14 +165,18 @@ const lastUsedAtForProfile = sql<
   string | Date | null
 >`(select max(coalesce(${cli_sessions_v2}.${sql.identifier(cli_sessions_v2.last_activity_at.name)}, ${cli_sessions_v2}.${sql.identifier(cli_sessions_v2.created_at.name)})) from ${cli_sessions_v2} where ${cli_sessions_v2}.${sql.identifier(cli_sessions_v2.profile_id.name)} = ${agent_environment_profiles}.${sql.identifier(agent_environment_profiles.id.name)})`;
 
-/** The metadata and collection counts a list row and the Overview screen render. */
-const profileSummarySelection = {
+const profileMetadataSelection = {
   id: agent_environment_profiles.id,
   name: agent_environment_profiles.name,
   description: agent_environment_profiles.description,
   isDefault: agent_environment_profiles.is_default,
   createdAt: agent_environment_profiles.created_at,
   updatedAt: agent_environment_profiles.updated_at,
+};
+
+/** The metadata plus the two counts the org-only selector renders. */
+const profileSelectorSummarySelection = {
+  ...profileMetadataSelection,
   varCount: countForProfile(
     agent_environment_profile_vars,
     agent_environment_profile_vars.profile_id
@@ -180,6 +185,11 @@ const profileSummarySelection = {
     agent_environment_profile_commands,
     agent_environment_profile_commands.profile_id
   ),
+};
+
+/** The metadata and collection counts a list row and the Overview screen render. */
+const profileSummarySelection = {
+  ...profileSelectorSummarySelection,
   mcpServerCount: countForProfile(
     agent_environment_profile_mcp_servers,
     agent_environment_profile_mcp_servers.profile_id
@@ -202,7 +212,7 @@ const profileSummarySelection = {
   ),
 };
 
-type ProfileSummaryRow = {
+type ProfileSelectorSummaryRow = {
   id: string;
   name: string;
   description: string | null;
@@ -211,6 +221,9 @@ type ProfileSummaryRow = {
   updatedAt: string;
   varCount: number | string;
   commandCount: number | string;
+};
+
+type ProfileSummaryRow = ProfileSelectorSummaryRow & {
   mcpServerCount: number | string;
   skillCount: number | string;
   agentCount: number | string;
@@ -218,8 +231,8 @@ type ProfileSummaryRow = {
   instructionCount: number | string;
 };
 
-/** Map one summary row, preserving exact keys and numeric count types. */
-function toProfileSummary(profile: ProfileSummaryRow): ProfileSummary {
+/** Map one selector row, preserving exact keys and numeric count types. */
+function toProfileSelectorSummary(profile: ProfileSelectorSummaryRow): ProfileSelectorSummary {
   return {
     id: profile.id,
     name: profile.name,
@@ -229,6 +242,13 @@ function toProfileSummary(profile: ProfileSummaryRow): ProfileSummary {
     updatedAt: profile.updatedAt,
     varCount: Number(profile.varCount),
     commandCount: Number(profile.commandCount),
+  };
+}
+
+/** Map one summary row, preserving exact keys and numeric count types. */
+function toProfileSummary(profile: ProfileSummaryRow): ProfileSummary {
+  return {
+    ...toProfileSelectorSummary(profile),
     mcpServerCount: Number(profile.mcpServerCount),
     skillCount: Number(profile.skillCount),
     agentCount: Number(profile.agentCount),
@@ -263,17 +283,27 @@ export async function listProfileMetadata(
   owner: ProfileOwner
 ): Promise<ProfileMetadata[]> {
   return await db
-    .select({
-      id: agent_environment_profiles.id,
-      name: agent_environment_profiles.name,
-      description: agent_environment_profiles.description,
-      isDefault: agent_environment_profiles.is_default,
-      createdAt: agent_environment_profiles.created_at,
-      updatedAt: agent_environment_profiles.updated_at,
-    })
+    .select(profileMetadataSelection)
     .from(agent_environment_profiles)
     .where(buildOwnershipCondition(owner))
     .orderBy(agent_environment_profiles.name);
+}
+
+/**
+ * List an owner's selector rows: metadata plus only the variable and command
+ * counts, for pickers that render those two badges and nothing else.
+ */
+export async function listProfileSelectorSummaries(
+  db: WorkerDb,
+  owner: ProfileOwner
+): Promise<ProfileSelectorSummary[]> {
+  const profiles = await db
+    .select(profileSelectorSummarySelection)
+    .from(agent_environment_profiles)
+    .where(buildOwnershipCondition(owner))
+    .orderBy(agent_environment_profiles.name);
+
+  return profiles.map(toProfileSelectorSummary);
 }
 
 /**

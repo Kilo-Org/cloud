@@ -60,6 +60,8 @@ const NATIVE_ONLY_PATHS: Record<string, true> = {
   // for MCP callers; withhold the bulk form so a web-editor batching optimization does not widen
   // the MCP secret-writing surface.
   'agentProfiles.setVars': true,
+  // Org-only profile selectors read a narrow summary; MCP callers keep the full agentProfiles.list.
+  'agentProfiles.listSelector': true,
   'activeSessions.widgetCredential': true,
   // Installed native builds still take the relay token and the app-shell hand-off here; both are
   // credential issuers a person's app calls, not MCP actions.

@@ -41,6 +41,7 @@ import {
   profileMetadataSchema as ProfileMetadataSchema,
   profileOverviewSchema as ProfileOverviewSchema,
   profileResponseSchema as ProfileResponseSchema,
+  profileSelectorSummarySchema as ProfileSelectorSummarySchema,
   profileSkillResponseSchema as ProfileSkillResponseSchema,
   profileSummarySchema as ProfileSummarySchema,
   profileVarInputSchema,
@@ -178,6 +179,18 @@ export const agentProfilesRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       return profileService.listProfileMetadata(db, owner);
+    }),
+
+  /**
+   * List organization profile selector rows with only the rendered counts.
+   */
+  listSelector: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
+    .input(z.object({ organizationId: z.uuid() }))
+    .output(z.array(ProfileSelectorSummarySchema))
+    .query(async ({ ctx, input }) => {
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
+      return profileService.listProfileSelectorSummaries(db, owner);
     }),
 
   /**

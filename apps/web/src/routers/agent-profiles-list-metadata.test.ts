@@ -12,6 +12,10 @@ const mockListProfiles =
   jest.fn<
     (db: unknown, owner: { type: 'user' | 'organization'; id: string }) => Promise<unknown[]>
   >();
+const mockListProfileSelectorSummaries =
+  jest.fn<
+    (db: unknown, owner: { type: 'user' | 'organization'; id: string }) => Promise<unknown[]>
+  >();
 const mockEnsureOrganizationAccess =
   jest.fn<(ctx: unknown, organizationId: string, roles?: readonly string[]) => Promise<string>>();
 
@@ -34,6 +38,10 @@ jest.mock('@kilocode/cloud-agent-profile', () => {
       mockListProfileMetadata(db, owner),
     listProfiles: (db: unknown, owner: { type: 'user' | 'organization'; id: string }) =>
       mockListProfiles(db, owner),
+    listProfileSelectorSummaries: (
+      db: unknown,
+      owner: { type: 'user' | 'organization'; id: string }
+    ) => mockListProfileSelectorSummaries(db, owner),
   };
 });
 
@@ -63,6 +71,7 @@ function caller(scope: Record<string, unknown> = {}): Caller {
 beforeEach(() => {
   mockListProfileMetadata.mockReset().mockResolvedValue([]);
   mockListProfiles.mockReset().mockResolvedValue([]);
+  mockListProfileSelectorSummaries.mockReset().mockResolvedValue([]);
   mockEnsureOrganizationAccess.mockReset().mockResolvedValue('member');
 });
 
@@ -103,6 +112,73 @@ describe('agentProfiles.listMetadata', () => {
       code: 'FORBIDDEN',
     });
     expect(mockListProfileMetadata).not.toHaveBeenCalled();
+  });
+});
+
+describe('agentProfiles.listSelector', () => {
+  test('reads organization selector summaries only', async () => {
+    const row = {
+      ...metadata('00000000-0000-4000-8000-000000000008', true),
+      varCount: 2,
+      commandCount: 1,
+    };
+    mockListProfileSelectorSummaries.mockResolvedValue([row]);
+
+    await expect(caller().listSelector({ organizationId: ORG_ID })).resolves.toEqual([row]);
+
+    expect(mockEnsureOrganizationAccess).toHaveBeenCalledWith(expect.anything(), ORG_ID, undefined);
+    expect(mockListProfileSelectorSummaries).toHaveBeenCalledWith(expect.anything(), {
+      type: 'organization',
+      id: ORG_ID,
+    });
+    expect(mockListProfiles).not.toHaveBeenCalled();
+    expect(mockListProfileMetadata).not.toHaveBeenCalled();
+  });
+
+  test.each(['signedOrganizationId', 'utsSignedOrganizationId'] as const)(
+    'keeps %s callers isolated to their organization collection',
+    async scopeKey => {
+      const row = {
+        ...metadata('00000000-0000-4000-8000-000000000009'),
+        varCount: 0,
+        commandCount: 0,
+      };
+      mockListProfileSelectorSummaries.mockResolvedValue([row]);
+
+      await expect(
+        caller({ [scopeKey]: ORG_ID }).listSelector({ organizationId: ORG_ID })
+      ).resolves.toEqual([row]);
+
+      expect(mockListProfileSelectorSummaries).toHaveBeenCalledWith(expect.anything(), {
+        type: 'organization',
+        id: ORG_ID,
+      });
+    }
+  );
+
+  test('fails when organization access is denied', async () => {
+    mockEnsureOrganizationAccess.mockRejectedValue(
+      new TRPCError({ code: 'FORBIDDEN', message: 'denied' })
+    );
+
+    await expect(caller().listSelector({ organizationId: ORG_ID })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(mockListProfileSelectorSummaries).not.toHaveBeenCalled();
+  });
+
+  test('refuses other organizations and personal-only credentials', async () => {
+    const otherOrgId = '00000000-0000-4000-8000-000000000012';
+    await expect(
+      caller({ signedOrganizationId: ORG_ID }).listSelector({ organizationId: otherOrgId })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      caller({ utsSignedOrganizationId: ORG_ID }).listSelector({ organizationId: otherOrgId })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      caller({ utsPersonalScopeOnly: true }).listSelector({ organizationId: ORG_ID })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockListProfileSelectorSummaries).not.toHaveBeenCalled();
   });
 });
 

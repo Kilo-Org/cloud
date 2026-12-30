@@ -146,18 +146,17 @@ function graphqlCommitsResponse(
 }
 
 function sqlTemplateText(query: unknown): string {
-  const chunks = (query as { queryChunks?: unknown[] }).queryChunks ?? [];
-  return chunks
-    .map(chunk => {
-      if (typeof chunk === 'string') return chunk;
-      if (chunk && typeof chunk === 'object' && 'value' in chunk) {
-        const value = (chunk as { value: unknown }).value;
-        if (Array.isArray(value)) return value.map(String).join('');
-        return typeof value === 'string' ? value : '?';
-      }
-      return '?';
-    })
-    .join('');
+  if (typeof query === 'string') return query;
+  if (query && typeof query === 'object' && 'queryChunks' in query) {
+    const chunks = (query as { queryChunks: unknown[] }).queryChunks;
+    return chunks.map(chunk => sqlTemplateText(chunk)).join('');
+  }
+  if (query && typeof query === 'object' && 'value' in query) {
+    const value = (query as { value: unknown }).value;
+    if (Array.isArray(value)) return value.map(String).join('');
+    return typeof value === 'string' || typeof value === 'number' ? String(value) : '?';
+  }
+  return '?';
 }
 
 async function runWithTransactionOperationCounts<T>(
@@ -439,6 +438,140 @@ describe('contributor champions service', () => {
 
     const reviewQueueAfter = await getContributorChampionReviewQueue();
     expect(reviewQueueAfter.map(row => row.contributorId)).not.toContain(contributorId);
+  });
+
+  it('scans contributor events once and preserves email fallback and zero counts', async () => {
+    const eventlessId = await insertContributor({
+      login: 'eventless-contributor',
+      allTimeContributions: 1,
+      manualEmail: 'manual-fallback@example.com',
+    });
+    const nullEmailId = await insertContributor({
+      login: 'null-email-contributor',
+      allTimeContributions: 1,
+      manualEmail: 'null-email-fallback@example.com',
+    });
+    const latestEmailId = await insertContributor({
+      login: 'latest-email-contributor',
+      allTimeContributions: 1,
+    });
+
+    nextEventPrNumber += 1;
+    await insertEvent({
+      contributorId: nullEmailId,
+      prNumber: nextEventPrNumber,
+      mergedAt: daysAgo(2),
+      login: 'null-email-contributor',
+      email: null,
+    });
+    nextEventPrNumber += 1;
+    await insertEvent({
+      contributorId: latestEmailId,
+      prNumber: nextEventPrNumber,
+      mergedAt: daysAgo(40),
+      login: 'latest-email-contributor',
+      email: 'older-email@example.com',
+    });
+    nextEventPrNumber += 1;
+    await insertEvent({
+      contributorId: latestEmailId,
+      prNumber: nextEventPrNumber,
+      mergedAt: daysAgo(1),
+      login: 'latest-email-contributor',
+      email: 'latest-email@example.com',
+    });
+
+    const executeSpy = jest.spyOn(db, 'execute');
+    try {
+      const leaderboard = await getContributorChampionLeaderboard();
+      const byId = new Map(leaderboard.map(row => [row.contributorId, row]));
+
+      expect(byId.get(eventlessId)?.email).toBe('manual-fallback@example.com');
+      expect(byId.get(eventlessId)?.contributions30d).toBe(0);
+      expect(byId.get(eventlessId)?.contributions90d).toBe(0);
+      expect(byId.get(nullEmailId)?.email).toBe('null-email-fallback@example.com');
+      expect(byId.get(nullEmailId)?.contributions30d).toBe(1);
+      expect(byId.get(latestEmailId)?.email).toBe('latest-email@example.com');
+      expect(byId.get(latestEmailId)?.contributions30d).toBe(1);
+      expect(byId.get(latestEmailId)?.contributions90d).toBe(2);
+
+      const queryText = executeSpy.mock.calls.map(call => sqlTemplateText(call[0])).join('\n');
+      const eventScanMatches = queryText.match(/FROM\s+contributor_champion_events\b/g) ?? [];
+      expect(eventScanMatches).toHaveLength(1);
+      expect(queryText).toContain('event_stats');
+      expect(queryText).toMatch(
+        /count\(\*\) FILTER \(WHERE merged_at >= now\(\) - interval '30 days'\)/
+      );
+      expect(queryText).toMatch(
+        /count\(\*\) FILTER \(WHERE merged_at >= now\(\) - interval '90 days'\)/
+      );
+      expect(queryText).toContain('array_agg(github_author_email ORDER BY merged_at DESC)');
+      expect(queryText).not.toMatch(/DISTINCT ON/i);
+    } finally {
+      executeSpy.mockRestore();
+    }
+  });
+
+  it('scopes enrollment and tier upgrade lookups to the target contributor', async () => {
+    const contributorId = await insertContributor({
+      login: 'scoped-lookup-contributor',
+      allTimeContributions: 5,
+    });
+    nextEventPrNumber += 1;
+    await insertEvent({
+      contributorId,
+      prNumber: nextEventPrNumber,
+      mergedAt: daysAgo(2),
+      login: 'scoped-lookup-contributor',
+      email: 'scoped-lookup@example.com',
+    });
+    await db.insert(contributor_champion_memberships).values({
+      contributor_id: contributorId,
+      selected_tier: 'contributor',
+      enrolled_tier: 'contributor',
+      enrolled_at: daysAgo(10),
+    });
+
+    const executeSpy = jest.spyOn(db, 'execute');
+    try {
+      await enrollContributorChampion({ contributorId, tier: 'ambassador' });
+      await upgradeContributorChampionTier({ contributorId, newTier: 'champion' });
+
+      const leaderboardQueries = executeSpy.mock.calls
+        .map(call => sqlTemplateText(call[0]))
+        .filter(queryText => queryText.includes('WITH event_stats AS'));
+      expect(leaderboardQueries).toHaveLength(2);
+      for (const queryText of leaderboardQueries) {
+        expect(queryText).toContain(`WHERE contributor_id = ${contributorId}`);
+        expect(queryText).toContain(`WHERE c.id = ${contributorId}`);
+      }
+
+      const eventScanMatches =
+        leaderboardQueries[0]?.match(/FROM\s+contributor_champion_events\b/g) ?? [];
+      expect(eventScanMatches).toHaveLength(1);
+    } finally {
+      executeSpy.mockRestore();
+    }
+  });
+
+  it('filters team-email contributors from scoped enrollment lookups', async () => {
+    process.env.CONTRIBUTOR_CHAMPION_TEAM_EMAILS = 'team-member@example.com';
+    const contributorId = await insertContributor({
+      login: 'team-email-contributor',
+      allTimeContributions: 20,
+    });
+    nextEventPrNumber += 1;
+    await insertEvent({
+      contributorId,
+      prNumber: nextEventPrNumber,
+      mergedAt: daysAgo(2),
+      login: 'team-email-contributor',
+      email: 'team-member@example.com',
+    });
+
+    await expect(enrollContributorChampion({ contributorId, tier: 'ambassador' })).rejects.toThrow(
+      'Contributor not found'
+    );
   });
 
   it.each([

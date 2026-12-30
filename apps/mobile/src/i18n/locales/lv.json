@@ -1413,7 +1413,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer tika izslēgts Bitbucket, tāpēc šī pārskatīšana tika atcelta. Ieslēdziet to atkārtoti un pēc tam atkārtojiet pārskatīšanu.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket izmaiņu pieprasījums tika mainīts, tāpēc šī pārskatīšana tika aizstāta.",
       "cancelReasonCancelled": "Šī pārskatīšana tika atcelta.",
-      "cancelReasonInterrupted": "Šī pārskatīšana tika pārtraukta."
+      "cancelReasonInterrupted": "Šī pārskatīšana tika pārtraukta.",
+      "gitlabCredentialRejected": "GitLab noraidīja pievienotos akreditācijas datus, gatavojot šo pārskatīšanu."
     },
     "reviewMemory": {
       "title": "Pārskatīšanas atmiņa",
@@ -1745,6 +1746,23 @@
         "disabled": "Šai organizācijai nav iespējota skaitļošanas atlase.",
         "notOffered": "Šis skaitļošanas piešķīrums vairs netiek piedāvāts."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Izvēlētie skaitļošanas resursi nav pieejami",
+      "fallbackDefaultReason": "Izvēlētais skaitļošanas piešķīrums nav pieejams.",
+      "fallbackRunsOnDefault": "Koda pārskatīšana notiek Kilo noklusējuma skaitļošanas resursos.",
+      "byocTitle": "Koda pārskatīšana izmanto tavus mākoņa skaitļošanas resursus",
+      "byocDescription": "Katra koda pārskatīšana notiek uz {{compute}}. Tavs mākoņa pakalpojumu sniedzējs par šo skaitļošanu izraksta rēķinu tavam kontam; Kilo kredīti sedz tikai modeļa izmantošanu.",
+      "errorTitle": "Cloud Agent cenas nav pieejamas",
+      "errorDescription": "Koda pārskatīšana izmanto Cloud Agents. Mēs nevarējām pārbaudīt šī konta skaitļošanas norēķinus.",
+      "policyTitle": "Koda pārskatīšanas skaitļošana",
+      "policyIncluded": "Iekļauts",
+      "policyRollout": "Bez maksas (ieviešana)",
+      "policyUnavailable": "Nav pieejams koda pārskatīšanai",
+      "paidTitle": "Koda pārskatīšana izmanto maksas Cloud Agents",
+      "paidDescription": "Katra koda pārskatīšana izmanto Cloud Agent skaitļošanu, kas ir maksas resurss.",
+      "paidUsage": "Skaitļošanas lietojums: {{rate}}. Skaitļošanas izmaksas tiek iekasētas no taviem Kilo kredītiem, atsevišķi no modeļa lietojuma.",
+      "priceUnavailable": "Cena nav pieejama"
     }
   },
   "securityAgent": {
@@ -5203,7 +5221,8 @@
     "metadataFailureProvider": "nodrošinātāja kļūda",
     "metadataFailureTool": "rīka kļūda",
     "metadataStopped": "Pēdējais gājiens tika apturēts",
-    "metadataFailureOther": "nenorādīta kļūda"
+    "metadataFailureOther": "nenorādīta kļūda",
+    "capped": "Tiek rādītas jaunākās atskaites."
   },
   "systemSearch": {
     "couldNotOpenResult": "Neizdevās atvērt šo meklēšanas rezultātu"
@@ -5370,6 +5389,7 @@
     "triggers": {
       "title": "Trigeri un tīmekļa āķi",
       "subtitle": "Automatizējiet Cloud Agent palaišanu ar tīmekļa āķa izsaukumu vai pēc grafika.",
+      "capped": "Tiek rādīti jaunākie trigeri.",
       "new": "Jauns trigeris",
       "create": "Izveidot trigeri",
       "emptyTitle": "Vēl nav trigeru",

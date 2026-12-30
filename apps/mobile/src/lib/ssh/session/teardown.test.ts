@@ -233,8 +233,10 @@ describe('SSH account-boundary teardown owner verification', () => {
     const { rehydrateSshSessions } = await import('./rehydrate');
 
     // Verify the persisted owner first so the rehydration write suspends on the
-    // secure-store gate before any owner verification runs.
+    // secure-store gate before any owner verification runs. Move the tracked
+    // mirror away from user-a so rehydration performs a real write.
     await markPreRuntimeSshOwnerVerified();
+    await recordSshSessionOwner('user-b');
     const setGate = Promise.withResolvers<undefined>();
     const setStarted = Promise.withResolvers<undefined>();
     state.setItemGate = setGate.promise;

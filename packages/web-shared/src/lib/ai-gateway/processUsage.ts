@@ -153,7 +153,10 @@ import {
   type UsageEvent,
 } from '@kilocode/web-shared/lib/bouncer/client';
 import { deliverBouncerUsageEventNow } from '@kilocode/web-shared/lib/bouncer/dispatch-usage-event-outbox';
-import { enqueueBouncerUsageEvent } from '@kilocode/db/bouncer-usage-event-outbox';
+import {
+  enqueueBouncerUsageEvent,
+  enqueueBouncerUsageEvents,
+} from '@kilocode/db/bouncer-usage-event-outbox';
 import type { BouncerUsageEventEnqueue, LlmUsageQueueMessage } from '@kilocode/usage-contracts';
 import type { AiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
 import { classifySystemPrompt } from '@kilocode/web-shared/lib/ai-gateway/system-prompt-kind';
@@ -1848,16 +1851,19 @@ async function insertUsageBatchTransaction(items: UsageRecordBatchInput[]): Prom
       }
     }
 
-    for (const item of items) {
-      if (!inserted.has(batchItemId(item))) continue;
-      if (item.bouncer_usage_event) {
-        await enqueueBouncerUsageEvent(tx, {
-          requestId: item.bouncer_usage_event.request_id,
-          userId: item.core.kilo_user_id,
-          payload: item.bouncer_usage_event.payload,
-        });
-      }
-    }
+    await enqueueBouncerUsageEvents(
+      tx,
+      items.flatMap(item => {
+        if (!inserted.has(batchItemId(item)) || !item.bouncer_usage_event) return [];
+        return [
+          {
+            requestId: item.bouncer_usage_event.request_id,
+            userId: item.core.kilo_user_id,
+            payload: item.bouncer_usage_event.payload,
+          },
+        ];
+      })
+    );
 
     const organizationItems = items
       .filter(

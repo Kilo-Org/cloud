@@ -1362,7 +1362,8 @@
       "cancelReasonBitbucketReviewerDisabled": "A gbanyụrụ Code Reviewer maka Bitbucket, ya mere e kagbuola nyocha a. Gbanye ya ọzọ, wee na-eme nyocha ahụ ọzọ.",
       "cancelReasonBitbucketPullRequestChanged": "Arịrịọ ijikọ koodu nke Bitbucket gbanwere, ya mere a gbanwere nyocha a.",
       "cancelReasonCancelled": "E kagbuola nyocha a.",
-      "cancelReasonInterrupted": "A kwụsịrị nyocha a n'etiti."
+      "cancelReasonInterrupted": "A kwụsịrị nyocha a n'etiti.",
+      "gitlabCredentialRejected": "GitLab jụrụ njirimara ejikọrọ ahụ mgbe ọ na-akwadebe nyocha a."
     },
     "reviewMemory": {
       "title": "Ncheta nyocha",
@@ -1682,6 +1683,23 @@
         "disabled": "Nhọrọ kọmputa agbanyụghị maka otu a.",
         "notOffered": "A naghịzi enye nhazi kọmputa a."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Mgbako ahọpụtara adịghị",
+      "fallbackDefaultReason": "Oke mgbako ahọpụtara adịghị.",
+      "fallbackRunsOnDefault": "Nyocha koodu na-eji mgbako ndabara Kilo.",
+      "byocTitle": "Nyocha koodu na-eji mgbako igwe ojii gị",
+      "byocDescription": "Nyocha koodu ọ bụla na-agba na {{compute}}. Onye na-enye gị igwe ojii na-akwụ ụgwọ mgbako ahụ na akaụntụ gị; kredit Kilo na-ekpuchi naanị ojiji model.",
+      "errorTitle": "Ọnụ ahịa Cloud Agent adịghị",
+      "errorDescription": "Nyocha koodu na-eji Cloud Agents. Anyị enweghị ike ịlele ụgwọ mgbako maka akaụntụ a.",
+      "policyTitle": "Mgbako nyocha koodu",
+      "policyIncluded": "Etinyere",
+      "policyRollout": "Ọ nweghị ụgwọ (mgbasa)",
+      "policyUnavailable": "Adịghị maka nyocha koodu",
+      "paidTitle": "Nyocha koodu na-eji Cloud Agents a na-akwụ ụgwọ",
+      "paidDescription": "Nyocha koodu ọ bụla na-eji mgbako Cloud Agent, akụrụngwa a na-akwụ ụgwọ.",
+      "paidUsage": "Ojiji mgbako: {{rate}}. A na-ana ụgwọ mgbako na kredit Kilo gị, iche na ojiji model.",
+      "priceUnavailable": "Ọnụ ahịa adịghị"
     }
   },
   "securityAgent": {
@@ -5019,7 +5037,8 @@
     "metadataFailureProvider": "njehie onye na-enye ọrụ",
     "metadataFailureTool": "njehie ngwa ọrụ",
     "metadataStopped": "A kwụsịrị ntụgharị ikpeazụ",
-    "metadataFailureOther": "njehie a na-akọwaghị"
+    "metadataFailureOther": "njehie a na-akọwaghị",
+    "capped": "Na-egosi akụkọ ndị kachasị ọhụrụ."
   },
   "systemSearch": {
     "couldNotOpenResult": "Enweghị ike imepe nsonaazụ ọchụchọ a"
@@ -5184,6 +5203,7 @@
     "triggers": {
       "title": "Ihe mkpalite na webhook",
       "subtitle": "Mee ka ọsọ Cloud Agent na-akpaghị aka site na oku webhook ma ọ bụ nhazi oge.",
+      "capped": "Na-egosi ihe mkpalite kachasị ọhụrụ.",
       "new": "Ihe mkpalite ọhụrụ",
       "create": "Mepụta ihe mkpalite",
       "emptyTitle": "Enwebeghị ihe mkpalite",

@@ -886,7 +886,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Der Code-Prüfer wurde für Bitbucket deaktiviert, daher wurde dieses Review abgebrochen. Aktiviere ihn wieder und führe das Review erneut aus.",
       "cancelReasonBitbucketPullRequestChanged": "Der Bitbucket-Pull-Request wurde geändert, daher wurde dieses Review ersetzt.",
       "cancelReasonCancelled": "Dieses Review wurde abgebrochen.",
-      "cancelReasonInterrupted": "Dieses Review wurde unterbrochen."
+      "cancelReasonInterrupted": "Dieses Review wurde unterbrochen.",
+      "gitlabCredentialRejected": "GitLab hat die verbundene Anmeldeinformation beim Vorbereiten dieser Prüfung abgelehnt."
     },
     "reviewList": {
       "configureProvider": "Anbieter konfigurieren",
@@ -1149,6 +1150,23 @@
         "disabled": "Die Compute-Auswahl ist für diese Organisation nicht aktiviert.",
         "notOffered": "Diese Compute-Zuweisung wird nicht mehr angeboten."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Ausgewähltes Compute ist nicht verfügbar",
+      "fallbackDefaultReason": "Die ausgewählte Compute-Zuteilung ist nicht verfügbar.",
+      "fallbackRunsOnDefault": "Code-Reviews werden auf dem Kilo-Standard-Compute ausgeführt.",
+      "byocTitle": "Code-Reviews verwenden dein Cloud-Compute",
+      "byocDescription": "Jedes Code-Review läuft auf {{compute}}. Dein Cloud-Anbieter rechnet dieses Compute mit deinem Konto ab; Kilo-Credits decken nur die Modellnutzung ab.",
+      "errorTitle": "Cloud-Agent-Preise sind nicht verfügbar",
+      "errorDescription": "Code-Reviews verwenden Cloud-Agents. Wir konnten die Compute-Abrechnung für dieses Konto nicht überprüfen.",
+      "policyTitle": "Compute für Code-Reviews",
+      "policyIncluded": "Enthalten",
+      "policyRollout": "Keine Kosten (Rollout)",
+      "policyUnavailable": "Für Code-Reviews nicht verfügbar",
+      "paidTitle": "Code-Reviews verwenden kostenpflichtige Cloud-Agents",
+      "paidDescription": "Jedes Code-Review verwendet Cloud-Agent-Compute, eine kostenpflichtige Ressource.",
+      "paidUsage": "Compute-Nutzung: {{rate}}. Compute-Kosten werden von deinen Kilo-Credits abgebucht, getrennt von der Modellnutzung.",
+      "priceUnavailable": "Preis nicht verfügbar"
     }
   },
   "securityAgent": {
@@ -5105,7 +5123,8 @@
     "metadataFailureProvider": "Anbieterfehler",
     "metadataFailureTool": "Tool-Fehler",
     "metadataStopped": "Letzter Durchlauf gestoppt",
-    "metadataFailureOther": "Unspezifischer Fehler"
+    "metadataFailureOther": "Unspezifischer Fehler",
+    "capped": "Es werden die neuesten Briefings angezeigt."
   },
   "systemSearch": {
     "couldNotOpenResult": "Dieses Suchergebnis konnte nicht geöffnet werden"
@@ -5271,6 +5290,7 @@
     "triggers": {
       "title": "Auslöser & Webhooks",
       "subtitle": "Automatisiere Läufe von Cloud Agent per Webhook-Aufruf oder Zeitplan.",
+      "capped": "Es werden die neuesten Auslöser angezeigt.",
       "new": "Neuer Auslöser",
       "create": "Auslöser erstellen",
       "emptyTitle": "Noch keine Auslöser",

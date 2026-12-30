@@ -26,7 +26,7 @@ import {
   resolveCloneImportFailure,
 } from '@/lib/hooks/remote-instance-spawn-classifier';
 import { useHoistedOperationKey } from '@/lib/operation-key';
-import { resolveLiveInstance } from '@/lib/resolve-live-instance';
+import { resolveFreshLiveInstance, resolveLiveInstance } from '@/lib/resolve-live-instance';
 import { remoteSpawnRetryableToast, resolveRemoteSpawnFailure } from '@/lib/remote-submit-outcome';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { resolveRemoteSpawnAdmission } from '@/lib/remote-spawn-admission';
@@ -66,6 +66,7 @@ export function useRemoteSpawnDispatch({
   setRunOnInstance,
   refetchInstances,
   instanceList,
+  instancesDataUpdatedAt,
   directory,
   getSubmitPayload,
   cloneFromKiloSessionId,
@@ -120,6 +121,9 @@ export function useRemoteSpawnDispatch({
   // check "is my selection still the current one?" against real current
   // state, not a stale snapshot.
   const runOnInstanceRef = useLatestRef(runOnInstance);
+  // Freshness of the cached list, read at press time through a ref so
+  // `onStart` stays stable while always seeing the route's latest timestamp.
+  const updatedAtRef = useLatestRef(instancesDataUpdatedAt);
 
   // The reader's part in a trial refusal: the sentence follows the role, and
   // the step exists only for a role the server would let change the plan.
@@ -219,15 +223,24 @@ export function useRemoteSpawnDispatch({
         setIsResolvingInstance(false);
       };
       try {
-        // Refetch the live instance list so a rebooted host's new
-        // connectionId replaces the stale selection before spawn.
-        const freshList = await refetchInstanceList(refetchInstances, instanceList);
-        // A retry committed while this tail was awaiting owns the state now:
-        // this stale attempt's failure must not disarm its draft marker.
-        if (attemptRef.current !== attempt) {
-          return;
+        // Skip the pre-spawn refetch only when the route's cached list was
+        // fetched within the stale window AND still resolves the selection.
+        // Anything else (stale/unknown timestamp, a host that rebooted off
+        // the cached list, or a route that omits the timestamp) refetches
+        // exactly as before.
+        let freshList = instanceList;
+        let live = resolveFreshLiveInstance(updatedAtRef.current, runOnInstance, instanceList);
+        if (live === null) {
+          // Refetch the live instance list so a rebooted host's new
+          // connectionId replaces the stale selection before spawn.
+          freshList = await refetchInstanceList(refetchInstances, instanceList);
+          // A retry committed while this tail was awaiting owns the state now:
+          // this stale attempt's failure must not disarm its draft marker.
+          if (attemptRef.current !== attempt) {
+            return;
+          }
+          live = resolveLiveInstance(runOnInstance, freshList);
         }
-        const live = resolveLiveInstance(runOnInstance, freshList);
         if (live === null) {
           // No live row matches the selection (neither the connectionId nor
           // the name + projectName pair). Surface the retryable copy and let
@@ -375,6 +388,7 @@ export function useRemoteSpawnDispatch({
     clearWatchdog,
     getSubmitPayloadRef,
     instanceList,
+    updatedAtRef,
     onCloneImportFailureRef,
     onSpawnAdmittedRef,
     onSpawnFailedRef,

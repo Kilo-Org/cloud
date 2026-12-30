@@ -5,7 +5,7 @@ import type {
   ServiceTokensExecutionContext,
 } from '@kilocode/service-token-client';
 import { requireWorkerEnvironment } from '@kilocode/sts-contracts';
-import { readStsToken, type StsTokenUnavailableReason } from './sts-sender.js';
+import { readStsToken, type StsTokenUnavailableReason } from './sts-sender';
 
 /** The resolved credential as the header a request carries. */
 export type PlatformCredential = { header: string; value: string };

@@ -6,6 +6,7 @@ import {
   type GlanceableAgentsSnapshot,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import {
   confirmGlanceableOrgMembership,
@@ -17,9 +18,11 @@ import {
   _resetGlanceablePersistForTests,
   _setLastGlanceableSnapshotForTests,
   _setSecureStoreForTests,
+  adoptGlanceableScopeKey,
   getLastGlanceableSnapshot,
   getLocalScopeKey,
   persistGlanceableSink,
+  restorePersistedGlanceable,
 } from '@/lib/glanceable/persist';
 import { _setScopeStoreForTests } from '@/lib/glanceable/scope';
 import {
@@ -37,6 +40,7 @@ import {
 import {
   _setGlanceableSinksLoaderForTests,
   applyGlanceablePushData,
+  type runBackgroundNotificationTask,
   runGlanceableBackgroundRefresh,
   setupNotificationBackgroundHandler,
 } from './notifications';
@@ -1947,6 +1951,58 @@ describe('glanceable publication storage fences', () => {
     expect(sink.surface.context).toEqual({ userId: 'u1', organizationId: null });
   });
 
+  it('reuses the restored signed-in scope without reading identity hints again', async () => {
+    _setLastGlanceableSnapshotForTests(null);
+    secureStore.set('glanceable-snapshot', JSON.stringify(glanceableSnapshot({ revision: 1 })));
+    secureStore.set('glanceable-scope-key', SCOPE_KEY);
+    secureStore.set(ACTIVE_USER_ID_KEY, 'u1');
+    secureStore.set(ORGANIZATION_STORAGE_KEY, 'org-9');
+    await restorePersistedGlanceable();
+    mocks.getItemAsync.mockClear();
+
+    const applied = await applyGlanceablePushData(
+      activeGlanceablePush({ updatedAt: '2026-01-02T00:00:00.000Z', running: 9 })
+    );
+
+    expect(applied).toBe(true);
+    expect(sink.surface.widget).toMatchObject({ scopeKey: SCOPE_KEY, running: 9 });
+    expect(mocks.getItemAsync).not.toHaveBeenCalledWith(ACTIVE_USER_ID_KEY);
+    expect(mocks.getItemAsync).not.toHaveBeenCalledWith(ORGANIZATION_STORAGE_KEY);
+  });
+
+  it('drops a push when a restored known scope does not rebuild the local scope', async () => {
+    // A live publish already set this process's scope to SCOPE_KEY. The
+    // restored record belongs to u2/org-9, and the identity hints match that
+    // record, so the restore retains a known scope that rebuilds a different
+    // key. The push matches the local scope key, so it reaches the restored
+    // scope rebuild check rather than the earlier local-scope-key fence.
+    const persistedScope = buildOpaqueScopeKey({ userId: 'u2', organizationId: 'org-9' });
+    _setLastGlanceableSnapshotForTests(null);
+    adoptGlanceableScopeKey(SCOPE_KEY);
+    secureStore.set(
+      'glanceable-snapshot',
+      JSON.stringify(glanceableSnapshot({ revision: 1, scopeKey: persistedScope }))
+    );
+    secureStore.set('glanceable-scope-key', persistedScope);
+    secureStore.set(ACTIVE_USER_ID_KEY, 'u2');
+    secureStore.set(ORGANIZATION_STORAGE_KEY, 'org-9');
+    await restorePersistedGlanceable();
+    mocks.getItemAsync.mockClear();
+    expect(getLocalScopeKey()).toBe(SCOPE_KEY);
+    const current = getLastGlanceableSnapshot();
+
+    const applied = await applyGlanceablePushData(
+      activeGlanceablePush({ updatedAt: '2026-01-02T00:00:00.000Z', running: 9 })
+    );
+
+    expect(applied).toBe(false);
+    expect(getLastGlanceableSnapshot()).toBe(current);
+    expect(sink.surface.widget).toBeNull();
+    expect(sink.surface.activity).toBeNull();
+    expect(mocks.getItemAsync).not.toHaveBeenCalledWith(ACTIVE_USER_ID_KEY);
+    expect(mocks.getItemAsync).not.toHaveBeenCalledWith(ORGANIZATION_STORAGE_KEY);
+  });
+
   it.each([
     [null, 'org-9'],
     ['u2', 'org-9'],
@@ -2488,6 +2544,38 @@ describe('setupNotificationBackgroundHandler', () => {
 });
 
 describe('runBackgroundNotificationTask', () => {
+  type TaskBody = Parameters<typeof runBackgroundNotificationTask>[0];
+
+  function responseBody(
+    actionIdentifier: string,
+    data?: Record<string, unknown>,
+    userText?: string
+  ) {
+    const payload = data ?? {
+      type: 'cloud_agent_session',
+      cliSessionId: 'ses_1',
+      category: 'attention',
+      attentionKind: 'permission',
+    };
+    return {
+      data: {
+        actionIdentifier,
+        ...(userText === undefined ? {} : { userText }),
+        notification: {
+          request: {
+            identifier: 'fcm-remote-action',
+            content: { data: payload },
+          },
+        },
+      },
+      error: null,
+      executionInfo: {
+        eventId: 'e-action',
+        taskName: 'active-agents-glanceable-background-task',
+      },
+    } as unknown as TaskBody;
+  }
+
   it('loads the platform sinks in the headless runner', async () => {
     // Only the headless runner registers the iOS widget/Live Activity sink; a
     // foreground start leaves it to the root layout's mount effect.
@@ -2632,6 +2720,103 @@ describe('runBackgroundNotificationTask', () => {
 
     expect(getNotificationPermissionGranted()).toBe(true);
   });
+
+  it('skips glanceable setup for a body tap while stashing its destination', async () => {
+    mocks.languageResolved = 'de';
+    const loaded = await loadNotifications();
+    const platformLoader = vi.fn<() => void>();
+    loaded._setGlanceableSinksLoaderForTests(platformLoader);
+
+    const result = await loaded.runBackgroundNotificationTask(
+      responseBody('expo.modules.notifications.actions.DEFAULT')
+    );
+
+    expect(result).toBe(1);
+    expect(loaded.pending.getPendingDeepLinkSnapshot()).toBe('/(app)/agent-chat/ses_1?via=push');
+    expect(platformLoader).not.toHaveBeenCalled();
+    expect(mocks.setNotificationChannelAsync).not.toHaveBeenCalled();
+    expect(mocks.deleteNotificationChannelAsync).not.toHaveBeenCalled();
+    expect(mocks.getPermissionsAsync).not.toHaveBeenCalled();
+    expect(mocks.whenLanguagePreferenceLoaded).not.toHaveBeenCalled();
+  });
+
+  it('skips glanceable setup for an unknown action identifier', async () => {
+    mocks.languageResolved = 'de';
+    const loaded = await loadNotifications();
+    const platformLoader = vi.fn<() => void>();
+    loaded._setGlanceableSinksLoaderForTests(platformLoader);
+
+    const result = await loaded.runBackgroundNotificationTask(responseBody('kilo:not-an-action'));
+
+    expect(result).toBe(1);
+    expect(loaded.pending.getPendingDeepLinkSnapshot()).toBe('/(app)/agent-chat/ses_1?via=push');
+    expect(platformLoader).not.toHaveBeenCalled();
+    expect(mocks.setNotificationChannelAsync).not.toHaveBeenCalled();
+    expect(mocks.deleteNotificationChannelAsync).not.toHaveBeenCalled();
+    expect(mocks.getPermissionsAsync).not.toHaveBeenCalled();
+    expect(mocks.whenLanguagePreferenceLoaded).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'kilo:open-pr',
+      { prUrl: 'https://github.com/org/repo/pull/7' },
+      '/(app)/pr-review/org/repo/7?via=push',
+    ],
+    ['kilo:open-session', {}, '/(app)/agent-chat/ses_1?via=push'],
+  ])(
+    'skips glanceable setup for %s while stashing its destination',
+    async (actionIdentifier, extraData, expectedDestination) => {
+      mocks.languageResolved = 'de';
+      const loaded = await loadNotifications();
+      const platformLoader = vi.fn<() => void>();
+      loaded._setGlanceableSinksLoaderForTests(platformLoader);
+
+      const result = await loaded.runBackgroundNotificationTask(
+        responseBody(actionIdentifier, {
+          type: 'cloud_agent_session',
+          cliSessionId: 'ses_1',
+          category: 'attention',
+          attentionKind: 'permission',
+          ...extraData,
+        })
+      );
+
+      expect(result).toBe(0);
+      expect(loaded.pending.getPendingDeepLinkSnapshot()).toBe(expectedDestination);
+      expect(platformLoader).not.toHaveBeenCalled();
+      expect(mocks.setNotificationChannelAsync).not.toHaveBeenCalled();
+      expect(mocks.deleteNotificationChannelAsync).not.toHaveBeenCalled();
+      expect(mocks.getPermissionsAsync).not.toHaveBeenCalled();
+      expect(mocks.whenLanguagePreferenceLoaded).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['kilo:approve', 'kilo:reply'])(
+    'prepares the glanceable runtime before dispatching %s',
+    async actionIdentifier => {
+      mocks.runNeedsInputInteraction.mockResolvedValue('ok');
+      const loaded = await loadNotifications();
+      const platformLoader = vi.fn<() => void>();
+      loaded._setGlanceableSinksLoaderForTests(platformLoader);
+
+      const result = await loaded.runBackgroundNotificationTask(
+        responseBody(
+          actionIdentifier,
+          undefined,
+          actionIdentifier === 'kilo:reply' ? 'ship it' : undefined
+        )
+      );
+
+      expect(result).toBe(0);
+      expect(platformLoader).toHaveBeenCalledTimes(1);
+      expect(mocks.setNotificationChannelAsync.mock.calls.map(call => call[0])).toContain(
+        'needs-input'
+      );
+      expect(mocks.getPermissionsAsync).toHaveBeenCalled();
+      expect(mocks.whenLanguagePreferenceLoaded).toHaveBeenCalled();
+    }
+  );
 });
 
 describe('a headless session_live_update push', () => {
@@ -2708,6 +2893,17 @@ describe('a headless session_live_update push', () => {
 
     expect(sessionPush.releaseAndroidSessionToken).not.toHaveBeenCalled();
   });
+
+  it('delivers without reading the glanceable snapshot', async () => {
+    // applySessionLiveUpdate depends only on the followed-session map, so the
+    // session push path must not pay for the persisted glanceable restore.
+    mocks.getItemAsync.mockClear();
+
+    await deliver('session-1');
+
+    expect(mocks.getItemAsync).not.toHaveBeenCalledWith('glanceable-snapshot');
+    expect(sessionPush.restoreFollowedSessionsFromStorage).toHaveBeenCalled();
+  });
 });
 
 describe('runGlanceableBackgroundRefresh', () => {
@@ -2737,6 +2933,13 @@ describe('runGlanceableBackgroundRefresh', () => {
     });
   }
 
+  function useMockPersistStore() {
+    _setSecureStoreForTests({
+      getItemAsync: mocks.getItemAsync,
+      setItemAsync: mocks.setItemAsync,
+    });
+  }
+
   function registerRefreshSink() {
     _setGlanceableSinksLoaderForTests(() => undefined);
     const sink = makeFakeSink();
@@ -2755,6 +2958,181 @@ describe('runGlanceableBackgroundRefresh', () => {
       unregisterGlanceableSink(sink);
     }
   }
+
+  it('reuses the restored signed-in scope without repeating either identity hint read', async () => {
+    _resetGlanceablePersistForTests();
+    useMockPersistStore();
+    _setGlanceableSinksLoaderForTests(() => undefined);
+    const sink = makeFakeSink();
+    registerGlanceableSink(sink);
+    let activeUserReads = 0;
+    let organizationReads = 0;
+    mocks.getItemAsync.mockImplementation((key: string) => {
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return WIDGET_STORE_CLASS_MARKER.value;
+      }
+      if (key === ACTIVE_USER_ID_KEY) {
+        activeUserReads += 1;
+        return 'u1';
+      }
+      if (key === ORGANIZATION_STORAGE_KEY) {
+        organizationReads += 1;
+        return 'org-9';
+      }
+      return null;
+    });
+    mocks.activeSessionsList.mockResolvedValue({
+      sessions: [{ id: 'ses_run', status: 'busy' }],
+    });
+
+    try {
+      const result = await runGlanceableBackgroundRefresh();
+
+      expect(result).toBe(SUCCESS);
+      expect(activeUserReads).toBe(1);
+      expect(organizationReads).toBe(1);
+      expect(mocks.activeSessionsList).toHaveBeenCalledWith(
+        expect.objectContaining({ organizationId: 'org-9', includeCloudAgentSessions: true })
+      );
+      expect(sink.surface.context).toEqual({ userId: 'u1', organizationId: 'org-9' });
+    } finally {
+      unregisterGlanceableSink(sink);
+    }
+  });
+
+  it('takes the signed-out path from the restored absent scope without another read', async () => {
+    _resetGlanceablePersistForTests();
+    useMockPersistStore();
+    _setGlanceableSinksLoaderForTests(() => undefined);
+    const sink = makeFakeSink();
+    registerGlanceableSink(sink);
+    let activeUserReads = 0;
+    let organizationReads = 0;
+    mocks.getItemAsync.mockImplementation((key: string) => {
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return WIDGET_STORE_CLASS_MARKER.value;
+      }
+      if (key === ACTIVE_USER_ID_KEY) {
+        activeUserReads += 1;
+      }
+      if (key === ORGANIZATION_STORAGE_KEY) {
+        organizationReads += 1;
+      }
+      return null;
+    });
+
+    try {
+      const result = await runGlanceableBackgroundRefresh();
+
+      expect(result).toBe(SUCCESS);
+      expect(activeUserReads).toBe(1);
+      expect(organizationReads).toBe(1);
+      expect(mocks.activeSessionsList).not.toHaveBeenCalled();
+      expect(sink.publish).not.toHaveBeenCalled();
+    } finally {
+      unregisterGlanceableSink(sink);
+    }
+  });
+
+  it('starts both fallback identity reads concurrently when the restored scope is unavailable', async () => {
+    _resetGlanceablePersistForTests();
+    useMockPersistStore();
+    _setGlanceableSinksLoaderForTests(() => undefined);
+    const sink = makeFakeSink();
+    registerGlanceableSink(sink);
+    const userGate = deferred();
+    const orgGate = deferred();
+    const fallbackUserStarted = deferred();
+    const fallbackOrgStarted = deferred();
+    let activeUserReads = 0;
+    let organizationReads = 0;
+    // The first pair is the restore's own concurrent read (the unreadable
+    // snapshot returns before retaining it); the second pair is the fallback.
+    mocks.getItemAsync.mockImplementation(async (key: string) => {
+      if (key === ACTIVE_USER_ID_KEY) {
+        activeUserReads += 1;
+        if (activeUserReads === 2) {
+          fallbackUserStarted.resolve();
+          await userGate.promise;
+        }
+        return 'u1';
+      }
+      if (key === ORGANIZATION_STORAGE_KEY) {
+        organizationReads += 1;
+        if (organizationReads === 2) {
+          fallbackOrgStarted.resolve();
+          await orgGate.promise;
+        }
+        return 'org-9';
+      }
+      return null;
+    });
+    mocks.activeSessionsList.mockResolvedValue({
+      sessions: [{ id: 'ses_run', status: 'busy' }],
+    });
+
+    try {
+      const pending = runGlanceableBackgroundRefresh();
+      await fallbackUserStarted.promise;
+      // A serial fallback would still be waiting on the user read here.
+      expect(organizationReads).toBe(2);
+      await fallbackOrgStarted.promise;
+      userGate.resolve();
+      orgGate.resolve();
+
+      expect(await pending).toBe(SUCCESS);
+      expect(mocks.activeSessionsList).toHaveBeenCalledWith(
+        expect.objectContaining({ organizationId: 'org-9' })
+      );
+      expect(sink.surface.context).toEqual({ userId: 'u1', organizationId: 'org-9' });
+    } finally {
+      userGate.resolve();
+      orgGate.resolve();
+      unregisterGlanceableSink(sink);
+    }
+  });
+
+  it('does not publish after the auth epoch changes while a fallback organization read is pending', async () => {
+    _resetGlanceablePersistForTests();
+    useMockPersistStore();
+    _setGlanceableSinksLoaderForTests(() => undefined);
+    const sink = makeFakeSink();
+    registerGlanceableSink(sink);
+    const orgReadStarted = deferred();
+    const orgReadGate = deferred();
+    let organizationReads = 0;
+    // The first organization read belongs to the restore; the second is the
+    // fallback read the epoch fence must cover.
+    mocks.getItemAsync.mockImplementation(async (key: string) => {
+      if (key === ACTIVE_USER_ID_KEY) {
+        return 'u1';
+      }
+      if (key === ORGANIZATION_STORAGE_KEY) {
+        organizationReads += 1;
+        if (organizationReads === 2) {
+          orgReadStarted.resolve();
+          await orgReadGate.promise;
+        }
+        return 'org-9';
+      }
+      return null;
+    });
+    mocks.activeSessionsList.mockResolvedValue({ sessions: [] });
+
+    try {
+      const pending = runGlanceableBackgroundRefresh();
+      await orgReadStarted.promise;
+      bumpAuthEpoch();
+      orgReadGate.resolve();
+
+      expect(await pending).toBe(FAILED);
+      expect(mocks.activeSessionsList).not.toHaveBeenCalled();
+      expect(sink.publish).not.toHaveBeenCalled();
+    } finally {
+      orgReadGate.resolve();
+      unregisterGlanceableSink(sink);
+    }
+  });
 
   it('publishes the tray it reads to every sink for the stored scope', async () => {
     mockSecureStoreKeys();

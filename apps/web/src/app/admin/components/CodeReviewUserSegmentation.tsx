@@ -1,5 +1,6 @@
 'use client';
 
+import type { inferRouterOutputs } from '@trpc/server';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import {
   Table,
@@ -9,33 +10,11 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import type { RootRouter } from '@/routers/root-router';
 import { formatCodeReviewSeconds } from './code-review-format';
 
-type SegmentationData = {
-  ownershipBreakdown: {
-    type: string;
-    count: number;
-    completed: number;
-    failed: number;
-    waitStartedCount: number;
-    avgWaitSeconds: number;
-    p95WaitSeconds: number;
-  }[];
-  topUsers: {
-    userId: string | null;
-    email: string | null;
-    name: string | null;
-    reviewCount: number;
-    completedCount: number;
-  }[];
-  topOrgs: {
-    orgId: string | null;
-    name: string | null;
-    plan: string | null;
-    reviewCount: number;
-    completedCount: number;
-  }[];
-};
+type SegmentationData =
+  inferRouterOutputs<RootRouter>['admin']['codeReviews']['getUserSegmentation'];
 
 type Props = {
   data: SegmentationData;

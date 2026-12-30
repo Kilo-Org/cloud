@@ -181,7 +181,7 @@ async function mountSessionPage(
 ) {
   const { sessions, legacyMessages = [] } = options;
   let policyDelay: Promise<void> | null = options.policyDelay ?? null;
-  let policyMaxAgeSeconds: number | undefined = options.policyMaxAgeSeconds;
+  const policyMaxAgeSeconds: number | undefined = options.policyMaxAgeSeconds;
   let policyFails = false;
   let policyRequestCount = 0;
   await page.routeWebSocket('**', async socket => {
@@ -607,15 +607,15 @@ test.describe('Cloud web session dollar visibility', () => {
     page,
     permissionFixture,
   }, testInfo) => {
-    const { disabled, member } = permissionFixture;
-    const organizationSession = hostedSession('Flag-off organization session', disabled.id);
+    const { unmanaged, member } = permissionFixture;
+    const organizationSession = hostedSession('Organization without policy session', unmanaged.id);
     const personalSession = hostedSession('Personal session', null);
     await mountSessionPage(page, { sessions: [organizationSession, personalSession] });
     await signInAs(page.context(), member.email);
 
     await openSession(
       page,
-      `/organizations/${disabled.id}/cloud/chat?sessionId=${organizationSession.id}`,
+      `/organizations/${unmanaged.id}/cloud/chat?sessionId=${organizationSession.id}`,
       organizationSession.id
     );
     await expect(page.getByRole('button', { name: /Session cost \$1\.25\./ })).toBeVisible({
@@ -709,12 +709,12 @@ test.describe('Cloud web session dollar visibility', () => {
     page,
     permissionFixture,
   }, testInfo) => {
-    const { managed, disabled, member } = permissionFixture;
+    const { managed, unmanaged, member } = permissionFixture;
     await permissionFixture.attachDefaultClientConfiguration(managed.id, {
       hide_session_dollar_values: true,
     });
     const restricted = hostedSession('Restricted organization session', managed.id);
-    const unrestricted = hostedSession('Unrestricted organization session', disabled.id);
+    const unrestricted = hostedSession('Unrestricted organization session', unmanaged.id);
     await permissionFixture.seedSession({
       userId: member.id,
       organizationId: managed.id,
@@ -724,7 +724,7 @@ test.describe('Cloud web session dollar visibility', () => {
     });
     await permissionFixture.seedSession({
       userId: member.id,
-      organizationId: disabled.id,
+      organizationId: unmanaged.id,
       sessionId: unrestricted.id,
       title: unrestricted.title,
       cloudAgentSessionId: unrestricted.cloudId,
@@ -741,11 +741,11 @@ test.describe('Cloud web session dollar visibility', () => {
     await expectNoVisibleOrAccessibleDollars(page);
 
     await page.getByRole('button', { name: `${managed.name} Member`, exact: true }).click();
-    await page.getByRole('menuitem', { name: `${disabled.name} Member`, exact: true }).click();
-    await page.locator(`a[href="/organizations/${disabled.id}/cloud"]`).click();
+    await page.getByRole('menuitem', { name: `${unmanaged.name} Member`, exact: true }).click();
+    await page.locator(`a[href="/organizations/${unmanaged.id}/cloud"]`).click();
     await page.getByText(unrestricted.title, { exact: true }).click();
     await expect(page).toHaveURL(
-      `/organizations/${disabled.id}/cloud/chat?sessionId=${unrestricted.id}`
+      `/organizations/${unmanaged.id}/cloud/chat?sessionId=${unrestricted.id}`
     );
     await waitForSessionContent(page, unrestricted.id);
     await expect(page.getByRole('button', { name: /Session cost \$1\.25\./ })).toBeVisible({
@@ -754,7 +754,7 @@ test.describe('Cloud web session dollar visibility', () => {
     expect(await originalDocument.evaluate(node => node === document)).toBe(true);
     await capture(page, testInfo, 'scope-switch-unrestricted');
 
-    await page.getByRole('button', { name: `${disabled.name} Member`, exact: true }).click();
+    await page.getByRole('button', { name: `${unmanaged.name} Member`, exact: true }).click();
     await page.getByRole('menuitem', { name: `${managed.name} Member`, exact: true }).click();
     await page.locator(`a[href="/organizations/${managed.id}/cloud"]`).click();
     await page.getByText(restricted.title, { exact: true }).click();

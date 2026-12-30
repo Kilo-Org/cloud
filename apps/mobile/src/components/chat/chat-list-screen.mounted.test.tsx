@@ -28,6 +28,11 @@ const state = vi.hoisted(() => ({
   toastError: vi.fn<(message: string, options?: unknown) => void>(),
   toastDismiss: vi.fn<(id?: string | number) => void>(),
   chats: [] as { sessionId: string; model: string; title: string; updatedAt: number }[],
+  hasMore: false,
+  isLoadingMore: false,
+  loadMoreError: false,
+  loadMore: vi.fn<() => void>(),
+  retryLoadMore: vi.fn<() => void>(),
   backends: [] as StoredChatBackend[],
   // The list read's own answer: only an answered list may say there are no
   // chats (see `selectChatListSurface`).
@@ -64,6 +69,14 @@ vi.mock('@/lib/chat/use-chat', () => ({
     remove: async () => {
       await Promise.resolve();
     },
+    rename: async () => {
+      await Promise.resolve();
+    },
+    hasMore: state.hasMore,
+    isLoadingMore: state.isLoadingMore,
+    loadMoreError: state.loadMoreError,
+    loadMore: state.loadMore,
+    retryLoadMore: state.retryLoadMore,
   }),
 }));
 vi.mock('@/lib/chat/layers', () => ({ rememberModelFacts: () => undefined }));
@@ -161,6 +174,9 @@ let view: Awaited<ReturnType<typeof renderWithProviders>> | undefined = undefine
 beforeEach(() => {
   vi.clearAllMocks();
   state.chats = [];
+  state.hasMore = false;
+  state.isLoadingMore = false;
+  state.loadMoreError = false;
   state.backends = [];
   state.listAnswered = true;
   state.listFailed = false;
@@ -325,6 +341,38 @@ describe('the list body names what it knows', () => {
     expect(error?.props.variant).toBe('server');
     expect(typeof error?.props.onRetry).toBe('function');
     expect(bodyNodes(tree, 'EmptyState')).toHaveLength(0);
+  });
+
+  it('loads another page on end reached and keeps its failure retryable', async () => {
+    state.chats = [
+      { sessionId: 's1', model: 'm1', title: 'First chat', updatedAt: 2 },
+      { sessionId: 's2', model: 'm1', title: 'Older chat', updatedAt: 1 },
+    ];
+    state.hasMore = true;
+    const tree = await mount();
+    const list = bodyNodes(tree, 'FlashList')[0];
+    if (list === undefined) {
+      throw new Error('missing FlashList');
+    }
+    (list.props.onEndReached as () => void)();
+    expect(state.loadMore).toHaveBeenCalledTimes(1);
+
+    view?.unmount();
+    state.loadMoreError = true;
+    const failed = await mount();
+    const failedList = bodyNodes(failed, 'FlashList')[0];
+    if (failedList === undefined) {
+      throw new Error('missing FlashList');
+    }
+    expect(failedList.props.data).toHaveLength(2);
+    (failedList.props.onEndReached as () => void)();
+    expect(state.loadMore).toHaveBeenCalledTimes(1);
+    const footer = failedList.props.ListFooterComponent as {
+      props: { onPress?: () => void };
+    };
+    expect(footer.props.onPress).toBeTypeOf('function');
+    footer.props.onPress?.();
+    expect(state.retryLoadMore).toHaveBeenCalledTimes(1);
   });
 
   it('passes the chat list array to FlashList without copying it across renders', async () => {

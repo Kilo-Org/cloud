@@ -781,6 +781,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `AUDIT_DO_JURISDICTION` | `worker:audit-relay` | — | `none` | Cloudflare Worker Wrangler non-secret variable `AUDIT_DO_JURISDICTION`. |
 | `AUDIT_ENVIRONMENT` | `worker:audit-relay-local` | — | `development` | Cloudflare Worker Wrangler non-secret variable `AUDIT_ENVIRONMENT`. |
 | `AUDIT_ENVIRONMENT_AUDIT_RELAY` | `worker:audit-relay` (`AUDIT_ENVIRONMENT`) | — | `production` | Cloudflare Worker Wrangler non-secret variable `AUDIT_ENVIRONMENT`. |
+| `AUTO_ROUTING_TURN_COMPARISON_ENABLED` | `vercel:kilocode-app` | — | `false` | Enable the organization turn comparison tRPC procedure. |
 | `AUTO_ROUTING_WORKER_URL` | `vercel:kilocode-app`, `vercel:kilocode-ai-gateway` | — | `https://auto-routing.kiloapps.io` | Production Auto-Routing Cloudflare Worker base URL. |
 | `AWS_BYOC_RELEASE_BAKE_ROLE_ARN` | `github-env:byoc-image-bake` | — | `arn:aws:iam::481448018896:role/byoc-release-bootstrap-BakeRol…` | IAM role ARN assumed by the byoc-image-bake environment when baking BYOC release images. |
 | `AWS_BYOC_RELEASE_BAKE_SECURITY_GROUP_ID` | `github:repo` | — | `sg-08982d88be617ec6f` | Security group ID used when baking BYOC release images. |
@@ -1129,7 +1130,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `RUNNER_DEFAULT_LABEL` | `github:repo` | — | `blacksmith-2vcpu-ubuntu-2404-arm` | Default GitHub Actions runner label. |
 | `RUNNER_LARGE_LABEL` | `github:repo` | — | `blacksmith-8vcpu-ubuntu-2404-arm` | Large GitHub Actions runner label. |
 | `RUNNER_MEDIUM_LABEL` | `github:repo` | — | `blacksmith-4vcpu-ubuntu-2404-arm` | Medium GitHub Actions runner label. |
-| `RUNNER_X64_LABEL` | `github:repo` | — | `blacksmith-4vcpu-ubuntu-2404` | Linux x64 runner label for jobs that must build x86_64 artifacts such as pnpm seed preparation; production must stay an x64 Blacksmith label. Run the variable sync after merge. |
+| `RUNNER_X64_LABEL` | `github:repo` | — | `blacksmith-4vcpu-ubuntu-2404` | Linux x64 runner label for jobs that must build x86_64 artifacts such as pnpm seed preparation; temporary Blacksmith label until KWF replaces all allowlisted runners. Run the variable sync after merge. |
 | `RUNTIME_HANDLE_ISSUER` | `worker:cloud-agent-next` | — | `legacy` | Cloudflare Worker Wrangler non-secret variable `RUNTIME_HANDLE_ISSUER`. |
 | `SANDBOX_GRANT_ISSUER` | `worker:cloud-agent-next` | — | `legacy` | Cloudflare Worker Wrangler non-secret variable `SANDBOX_GRANT_ISSUER`. |
 | `SANDBOX_SELECTION_IDS` | `worker:cloud-agent-next-dev` | — | `*` | Cloudflare Worker Wrangler non-secret variable `SANDBOX_SELECTION_IDS`. |

@@ -626,6 +626,30 @@ export type BrowserSessionState =
   | (ActiveBrowserSession<string> & { isNewUser: boolean })
   | BrowserSessionFailure;
 
+function browserSessionStateFromResolution(
+  result: BrowserSessionResolution | null
+): BrowserSessionState {
+  if (result === null) return { status: 'signed_out' };
+  switch (result.status) {
+    case 'signed_in':
+      if (result.expires === null) throw new Error('Browser session has no verified expiry');
+      return {
+        status: result.status,
+        family: result.family,
+        expires: result.expires,
+        isNewUser: result.auth.isNewUser === true,
+      };
+    case 'signed_out':
+      return result.retirement === undefined
+        ? { status: result.status }
+        : { status: result.status, retirement: result.retirement };
+    case 'unavailable':
+      return { status: result.status, retryAfterSeconds: result.retryAfterSeconds };
+    case 'refused':
+      return { status: result.status, httpStatus: result.httpStatus };
+  }
+}
+
 export type BrowserSessionStateReadOptions = {
   /** Reuse a browser-authority snapshot already read for the same request. */
   authorityRead?: BrowserAuthorityRead;
@@ -645,31 +669,49 @@ async function resolveBrowserSessionState(options: BrowserSessionStateReadOption
     authorityRead: options.authorityRead,
   });
   if (result === null) return { state: { status: 'signed_out' } };
-  const { status, authorityRead } = result;
-  switch (status) {
-    case 'signed_in':
-      if (result.expires === null) throw new Error('Browser session has no verified expiry');
+  return {
+    state: browserSessionStateFromResolution(result),
+    authorityRead: result.authorityRead,
+    ...(result.status === 'signed_in' ? { user: result.auth.user } : {}),
+  };
+}
+
+/**
+ * Resolves the scoped UTS browser session when the request has a current scoped UTS authority,
+ * and otherwise returns the browser-session state from the same single resolution. A fallback
+ * UTS cookie that is not backed by the current scoped authority is never returned as a session.
+ */
+export async function readScopedUtsBrowserSessionOrState(
+  requestHeaders: Headers
+): Promise<
+  | { kind: 'session'; session: ScopedUtsBrowserSession }
+  | { kind: 'state'; state: BrowserSessionState }
+> {
+  const result = await resolveBrowserSession({ adminOnly: false }, requestHeaders.get('cookie'), {
+    includeVerifiedExpiry: true,
+    requestHeaders,
+  });
+  if (result?.authorityRead?.kind === 'current') {
+    if (result.status === 'refused' && result.restrictedSession) {
+      return { kind: 'session', session: result.restrictedSession };
+    }
+    if (result.status === 'signed_in' && result.family === 'uts' && result.auth.webSessionId) {
+      const { user, webSessionId, ssoSourceOrganizationId, browserSessionSsoOrganization } =
+        result.auth;
       return {
-        state: {
-          status,
-          family: result.family,
-          expires: result.expires,
-          isNewUser: result.auth.isNewUser === true,
+        kind: 'session',
+        session: {
+          status: 'active',
+          user,
+          userId: user.id,
+          sessionId: webSessionId,
+          ...(ssoSourceOrganizationId === undefined ? {} : { ssoSourceOrganizationId }),
+          ...(browserSessionSsoOrganization === undefined ? {} : { browserSessionSsoOrganization }),
         },
-        authorityRead,
-        user: result.auth.user,
       };
-    case 'signed_out':
-      return {
-        state:
-          result.retirement === undefined ? { status } : { status, retirement: result.retirement },
-        authorityRead,
-      };
-    case 'unavailable':
-      return { state: { status, retryAfterSeconds: result.retryAfterSeconds }, authorityRead };
-    case 'refused':
-      return { state: { status, httpStatus: result.httpStatus }, authorityRead };
+    }
   }
+  return { kind: 'state', state: browserSessionStateFromResolution(result) };
 }
 
 export async function getBrowserSessionState(
@@ -776,6 +818,11 @@ export type RequiredPermissions = {
    * is returned for a credential exchange that would otherwise repeat the verification.
    */
   verifyBearerForPolicy?: true;
+  /**
+   * Runs after stateless bearer verification and before the first primary account read, so a
+   * route can parse its request body before that read observes account revocation state.
+   */
+  beforeVerifiedBearerPolicyRead?: () => Promise<void>;
 };
 
 /**
@@ -788,6 +835,7 @@ type VerifiedCloudAgentBearerContext = {
     readonly exp: number;
     readonly env?: string;
     readonly apiTokenPepper?: string | null;
+    readonly deviceSessionId?: string;
     readonly cloudAgentAuthority?: CloudAgentAuthority;
   };
 };
@@ -802,6 +850,7 @@ export type VerifiedCloudAgentBearerAuth = {
   readonly verifiedBearer: VerifiedCloudAgentBearerContext;
   readonly user: User;
   readonly directOrganizationId: string | null;
+  readonly verifiedDeviceSessionId: string | null;
   readonly bearerDigest: string;
 };
 
@@ -822,6 +871,7 @@ function mintVerifiedCloudAgentBearerAuth(proof: {
   verifiedBearer: VerifiedKiloBearerContext;
   user: User;
   directOrganizationId: string | null;
+  verifiedDeviceSessionId: string | null;
   bearerDigest: string;
 }): VerifiedCloudAgentBearerAuth {
   const auth = Object.freeze({ ...proof });
@@ -2379,6 +2429,7 @@ async function resolveUserFromVerifiedBearerPolicy(
 
   const kiloUserId = verified.userId;
   const deviceSessionId = claims.deviceSessionId;
+  await opts.beforeVerifiedBearerPolicyRead?.();
   return withLegacyAccountCheck(async () => {
     const user = await findUserById(kiloUserId, db);
     if (!user) {
@@ -2439,19 +2490,19 @@ async function resolveUserFromVerifiedBearerPolicy(
         : undefined;
     let verifiedCloudAgentAuth: VerifiedCloudAgentBearerAuth | undefined;
     if (
-      scope !== undefined &&
       (opts.expectedAudience ?? KILO_API_AUDIENCE) === KILO_API_AUDIENCE &&
       !opts.allowRefusedAccountSelfCleanup &&
       !opts.DANGEROUS_allowBlockedUsers &&
       verified.userId === result.user.id &&
       claims.env === process.env.NODE_ENV &&
       claims.apiTokenPepper === result.user.api_token_pepper &&
-      (organizationId ?? null) === scope.organizationId
+      (scope === undefined || (organizationId ?? null) === scope.organizationId)
     ) {
       verifiedCloudAgentAuth = mintVerifiedCloudAgentBearerAuth({
         verifiedBearer: verified,
         user: result.user,
-        directOrganizationId: scope.organizationId,
+        directOrganizationId: scope?.organizationId ?? null,
+        verifiedDeviceSessionId: claims.deviceSessionId ?? null,
         bearerDigest: createHash('sha256').update(credential).digest('hex'),
       });
     }

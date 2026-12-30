@@ -2501,8 +2501,8 @@ secrets: [APP_TWO_SECRET]
     expect(policyIndex.get('development', 'o11y')).toBeNull();
     expect(policyIndex.get('development', 'audit-relay')).toBeNull();
     expect(policyIndex.has('audit-relay')).toBe(true);
-    // The runtime reads of each callback consumer, production only: both grant the canonical
-    // shared callback row alongside the rollout fallback.
+    // The webhook-agent-ingest consumer reads both callback names in production; security
+    // auto-analysis authenticates callbacks over the service binding and grants only NEXTAUTH_SECRET.
     const callbackSecrets = [
       'CALLBACK_TOKEN_SECRET',
       'NEXTAUTH_SECRET',
@@ -2511,9 +2511,10 @@ secrets: [APP_TWO_SECRET]
     expect(policyIndex.get('production', 'cloudflare-webhook-agent-ingest')?.secrets).toEqual(
       callbackSecrets
     );
-    expect(policyIndex.get('production', 'security-auto-analysis')?.secrets).toEqual(
-      callbackSecrets
-    );
+    expect(policyIndex.get('production', 'security-auto-analysis')?.secrets).toEqual([
+      'NEXTAUTH_SECRET',
+    ]);
+    expect(policyIndex.get('production', 'security-auto-analysis')?.environmentGrants).toEqual({});
     expect(policyIndex.get('development', 'cloudflare-webhook-agent-ingest')).toBeNull();
     expect(policyIndex.get('production', 'not-a-workload')).toBeNull();
   });
@@ -3169,7 +3170,16 @@ describe('the shipped KWF security workload policies', () => {
       'kwf-publisher',
       '105242345012212103847',
       ['uts:bot-token.mint'],
-      publisherGrants,
+      [
+        ...publisherGrants,
+        {
+          grant: 'github-app-token',
+          installation: 'kwf-publisher',
+          repositories: ['Kilo-Org/cloud'],
+          permissions: { checks: 'write' },
+          maxPerHour: 240,
+        },
+      ],
       ['KWF_GPG_SIGNING_KEY', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
     ],
     [

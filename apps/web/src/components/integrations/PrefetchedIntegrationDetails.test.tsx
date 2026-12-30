@@ -18,7 +18,7 @@ const mockGetGitLabInstallation = jest.fn<(signal?: AbortSignal) => Promise<unkn
 const mockGitHubIntegrationDetails = jest.fn((_props: unknown) => null);
 const mockGitLabIntegrationDetails = jest.fn((_props: unknown) => null);
 
-type QueryInput = { organizationId: string } | undefined;
+type QueryInput = { organizationId?: string; includeRepositoriesPreview?: boolean } | undefined;
 type QueryOptionsInput = { trpc?: { abortOnUnmount?: boolean } } | undefined;
 
 const mockGitHubGetInstallationOptions = jest.fn(
@@ -132,9 +132,10 @@ describe('PrefetchedGitHubIntegrationDetails', () => {
     expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
     expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth: AUTH_RESPONSE });
     expect(mockGitHubGetInstallationOptions).toHaveBeenCalledTimes(1);
-    expect(mockGitHubGetInstallationOptions).toHaveBeenCalledWith(undefined, {
-      trpc: { abortOnUnmount: true },
-    });
+    expect(mockGitHubGetInstallationOptions).toHaveBeenCalledWith(
+      { includeRepositoriesPreview: true },
+      { trpc: { abortOnUnmount: true } }
+    );
     expect(mockListOrganizationInstallationsOptions).not.toHaveBeenCalled();
     expect(mockGetGitHubInstallation).toHaveBeenCalledTimes(1);
     expect(hydratedQueryData(node, ['githubApps', 'getInstallation', 'personal'])).toEqual(
@@ -204,7 +205,7 @@ describe('PrefetchedGitHubIntegrationDetails', () => {
 
     expect(mockGitHubGetInstallationOptions).toHaveBeenCalledTimes(1);
     expect(mockGitHubGetInstallationOptions).toHaveBeenCalledWith(
-      { organizationId: ORG_ID },
+      { organizationId: ORG_ID, includeRepositoriesPreview: true },
       { trpc: { abortOnUnmount: true } }
     );
     expect(mockListOrganizationInstallationsOptions).not.toHaveBeenCalled();

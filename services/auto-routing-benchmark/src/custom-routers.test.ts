@@ -11,6 +11,7 @@ import type {
   BenchmarkConfig,
   ClientCustomRouterEntry,
   CustomRouterBenchmarkContext,
+  CustomRouterStatusRequest,
   CustomRoutingTable,
   GatewayCustomRouterEntry,
 } from '@kilocode/auto-routing-contracts';
@@ -433,6 +434,7 @@ describe('custom router tables and statuses (real SQLite)', () => {
     expect((await lookupCustomRouterStatuses(db, CONFIG, context, pinnedSource)).entries).toEqual([
       {
         key: `gateway:${alias}`,
+        aliasTarget: 'vendor/gw',
         variants: [
           {
             variant: null,
@@ -481,6 +483,7 @@ describe('custom router tables and statuses (real SQLite)', () => {
     expect((await lookupCustomRouterStatuses(db, CONFIG, context, pinnedSource)).entries).toEqual([
       {
         key: `gateway:${alias}`,
+        aliasTarget: 'vendor/gw',
         variants: [
           {
             variant: null,
@@ -493,6 +496,26 @@ describe('custom router tables and statuses (real SQLite)', () => {
         ],
       },
     ]);
+  });
+
+  it('reports an explicit null alias target when the catalog cannot resolve an alias', async () => {
+    const alias = '~vendor/unresolved';
+    const missingSource = {
+      ...source,
+      fetchImpl: (async () => Response.json({ data: [] })) as typeof fetch,
+    };
+    const context: CustomRouterStatusRequest = {
+      ownerType: 'user',
+      ownerId: 'user-1',
+      baseRouter: 'efficient',
+      entries: [{ kind: 'gateway', model: alias }],
+      clientEvalEntryKeys: [],
+    };
+    const status = await lookupCustomRouterStatuses(db, CONFIG, context, missingSource);
+    expect(status.entries[0]).toMatchObject({
+      key: `gateway:${alias}`,
+      aliasTarget: null,
+    });
   });
 
   it('keeps the deployed concrete candidate for an un-pinned legacy alias, and not the alias id', async () => {

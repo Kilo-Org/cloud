@@ -5,6 +5,7 @@ import { GET } from './route';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import type { User } from '@kilocode/db/schema';
 import type * as OrganizationSsoPolicyModule from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { invalidateAllOrganizationSsoPolicyCache } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 import { GET as getGenericBalance } from '@/app/api/profile/balance/route';
 
 // Keep getUserFromAuth and validateAuthorizationHeader real; substitute only
@@ -107,6 +108,7 @@ function controlToken(overrides: Record<string, unknown> = {}, secret = 'balance
 beforeEach(() => {
   jest.replaceProperty(process, 'env', { ...process.env, NEXTAUTH_SECRET: 'balance-test-secret' });
   jest.clearAllMocks();
+  invalidateAllOrganizationSsoPolicyCache();
   mockFindUser.mockResolvedValue(user);
   mockMembership.mockResolvedValue(true);
   mockBalance.mockResolvedValue({ balance: 12 });

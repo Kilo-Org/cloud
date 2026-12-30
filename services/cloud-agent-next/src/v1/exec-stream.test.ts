@@ -1,7 +1,12 @@
 import nodeProcess from 'node:process';
 import { beforeEach, expect, it, vi } from 'vitest';
 
-vi.mock('../sandbox-control/diagnostics.js', () => ({ logControlDiagnostic: vi.fn() }));
+import type * as Diagnostics from '../sandbox-control/diagnostics.js';
+
+vi.mock('../sandbox-control/diagnostics.js', async importOriginal => {
+  const actual = await importOriginal<typeof Diagnostics>();
+  return { ...actual, logControlDiagnostic: vi.fn() };
+});
 
 import type { SandboxProcessRecord } from '../control-plane/sandbox/sandbox-processes.js';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
@@ -493,7 +498,12 @@ it('times out a stalled backend read as stream_unavailable without leaking timer
 
     expect(logControlDiagnostic).toHaveBeenCalledWith(
       'cloud_agent_sandbox_v1_stream_terminated',
-      { route: 'exec', reason: 'stream_unavailable' },
+      {
+        route: 'exec',
+        reason: 'stream_unavailable',
+        errorName: 'ExecStreamError',
+        errorCode: 'read_timeout',
+      },
       'warn'
     );
     expect(vi.getTimerCount()).toBe(0);

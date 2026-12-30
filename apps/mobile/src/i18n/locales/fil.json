@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Naka-off ang Code Reviewer para sa Bitbucket, kaya kinansela ang pagsusuring ito. I-enable ito muli, pagkatapos ay patakbuhin muli ang pagsusuri.",
       "cancelReasonBitbucketPullRequestChanged": "Nagbago ang pull request sa Bitbucket, kaya napalitan ang pagsusuring ito.",
       "cancelReasonCancelled": "Kinansela ang pagsusuring ito.",
-      "cancelReasonInterrupted": "Naputol ang pagsusuring ito."
+      "cancelReasonInterrupted": "Naputol ang pagsusuring ito.",
+      "gitlabCredentialRejected": "Tinanggihan ng GitLab ang konektadong kredensyal habang inihahanda ang pagsusuring ito."
     },
     "reviewMemory": {
       "title": "Memorya ng pagsusuri",
@@ -1711,6 +1712,23 @@
         "disabled": "Hindi naka-enable ang pagpili ng compute para sa organisasyong ito.",
         "notOffered": "Hindi na inaalok ang compute allocation na ito."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Hindi available ang napiling compute",
+      "fallbackDefaultReason": "Hindi available ang napiling alokasyon ng compute.",
+      "fallbackRunsOnDefault": "Tumatakbo ang mga pagsusuri ng code sa default na compute ng Kilo.",
+      "byocTitle": "Ginagamit ng mga pagsusuri ng code ang iyong cloud compute",
+      "byocDescription": "Bawat pagsusuri ng code ay tumatakbo sa {{compute}}. Sinisingil ng iyong cloud provider ang compute na iyon sa iyong account; ang mga credit ng Kilo ay sumasaklaw sa paggamit ng model lamang.",
+      "errorTitle": "Hindi available ang pagpepresyo ng Cloud Agent",
+      "errorDescription": "Gumagamit ang mga pagsusuri ng code ng Cloud Agents. Hindi namin ma-verify ang pagsingil ng compute para sa account na ito.",
+      "policyTitle": "Compute para sa pagsusuri ng code",
+      "policyIncluded": "Kasama",
+      "policyRollout": "Walang singil (rollout)",
+      "policyUnavailable": "Hindi available para sa mga pagsusuri ng code",
+      "paidTitle": "Gumagamit ang mga pagsusuri ng code ng bayad na Cloud Agents",
+      "paidDescription": "Bawat pagsusuri ng code ay gumagamit ng compute ng Cloud Agent, isang bayad na resource.",
+      "paidUsage": "Paggamit ng compute: {{rate}}. Ang mga gastos sa compute ay sinisingil sa iyong mga credit ng Kilo, hiwalay sa paggamit ng model.",
+      "priceUnavailable": "Hindi available ang presyo"
     }
   },
   "securityAgent": {
@@ -5105,7 +5123,8 @@
     "metadataFailureProvider": "error ng provider",
     "metadataFailureTool": "error ng tool",
     "metadataStopped": "Inihinto ang huling turn",
-    "metadataFailureOther": "hindi tinukoy na error"
+    "metadataFailureOther": "hindi tinukoy na error",
+    "capped": "Ipinapakita ang mga pinakabagong briefing."
   },
   "systemSearch": {
     "couldNotOpenResult": "Hindi mabuksan ang resulta ng paghahanap na ito"
@@ -5271,6 +5290,7 @@
     "triggers": {
       "title": "Mga pampapagana at webhook",
       "subtitle": "Gawing awtomatiko ang mga pagtakbo ng Cloud Agent mula sa tawag na webhook o iskedyul.",
+      "capped": "Ipinapakita ang mga pinakabagong pampapagana.",
       "new": "Bagong pampapagana",
       "create": "Gumawa ng pampapagana",
       "emptyTitle": "Wala pang pampapagana",

@@ -136,10 +136,10 @@ export default {
       return Response.json(await qaStub(env, sandboxId).qaSnapshot());
     }
     if (url.pathname === '/qa/prepare') {
-      const body = (await request.json()) as {
+      const body = await request.json<{
         sandboxId?: string;
         input: ControlPlanePrepareInput;
-      };
+      }>();
       if (body.sandboxId === undefined) return new Response('sandboxId required', { status: 400 });
       return Response.json(await qaStub(env, body.sandboxId).qaPrepare(body.input));
     }

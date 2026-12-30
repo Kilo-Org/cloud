@@ -17,6 +17,7 @@ vi.mock('./tool-card-image-cache', () => ({
   isToolCardImagePending: () => false,
   useToolCardImageUri: (id: string) => cache.get(id),
 }));
+vi.mock('@shopify/flash-list', () => ({ FlashList: 'FlashList' }));
 vi.mock('react-native', () => ({
   I18nManager: { isRTL: false },
   Modal: 'Modal',

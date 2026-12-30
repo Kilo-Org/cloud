@@ -781,29 +781,41 @@ export const codeIndexingRouter = createTRPCRouter({
         ? sql`AND file_path ILIKE ${'%' + input.fileSearch + '%'}`
         : sql``;
 
-      // Both queries read the same manifest slice and do not depend on each other.
-      const [countResult, { rows }] = await Promise.all([
-        // Use a subquery to get unique file stats to avoid double-counting when a file exists in multiple branches
-        db.execute(sql`
+      // Scan the manifest slice once; totals use the latest row per file while
+      // the page groups every matching row per file.
+      const { rows } = await db.execute(sql`
+        WITH filtered AS MATERIALIZED (
+          SELECT
+            file_path,
+            git_branch,
+            chunk_count,
+            total_lines,
+            total_ai_lines,
+            created_at
+          FROM ${sql.identifier(manifestTableName)}
+          WHERE organization_id = ${organizationId}
+            AND project_id = ${input.projectId}
+            ${branchFilter}
+            ${fileSearchFilter}
+        ),
+        -- Use the latest row per file to avoid double-counting across branches
+        unique_files AS (
+          SELECT DISTINCT ON (file_path)
+            file_path,
+            total_lines,
+            total_ai_lines
+          FROM filtered
+          ORDER BY file_path, created_at DESC
+        ),
+        totals AS (
           SELECT
             COUNT(*)::int as total,
             COALESCE(SUM(total_lines), 0)::int as total_lines,
             COALESCE(SUM(total_ai_lines), 0)::int as total_ai_lines
-          FROM (
-            SELECT DISTINCT ON (file_path)
-              file_path,
-              total_lines,
-              total_ai_lines
-            FROM ${sql.identifier(manifestTableName)}
-            WHERE organization_id = ${organizationId}
-              AND project_id = ${input.projectId}
-              ${branchFilter}
-              ${fileSearchFilter}
-            ORDER BY file_path, created_at DESC
-          ) unique_files
-        `),
-        // Use MAX for total_lines and total_ai_lines since they should be the same across branches for the same file
-        db.execute(sql`
+          FROM unique_files
+        ),
+        -- Use MAX for total_lines and total_ai_lines since they should be the same across branches for the same file
+        page_files AS (
           SELECT
             file_path,
             SUM(chunk_count)::int as chunk_count,
@@ -811,39 +823,50 @@ export const codeIndexingRouter = createTRPCRouter({
             ARRAY_AGG(DISTINCT git_branch ORDER BY git_branch) as branches,
             COALESCE(MAX(total_lines), 0)::int as total_lines,
             COALESCE(MAX(total_ai_lines), 0)::int as total_ai_lines
-          FROM ${sql.identifier(manifestTableName)}
-          WHERE organization_id = ${organizationId}
-            AND project_id = ${input.projectId}
-            ${branchFilter}
-            ${fileSearchFilter}
+          FROM filtered
           GROUP BY file_path
           ORDER BY SUM(chunk_count) DESC
           LIMIT ${input.pageSize}
           OFFSET ${offset}
-        `),
-      ]);
+        )
+        SELECT
+          t.total,
+          t.total_lines,
+          t.total_ai_lines,
+          p.file_path,
+          p.chunk_count,
+          p.size_kb,
+          p.branches,
+          p.total_lines as page_total_lines,
+          p.total_ai_lines as page_total_ai_lines
+        FROM totals t
+        LEFT JOIN page_files p ON TRUE
+        ORDER BY p.chunk_count DESC NULLS LAST
+      `);
 
-      const total = Number(countResult.rows[0]?.total || 0);
+      const total = Number(rows[0]?.total || 0);
       const totalPages = Math.ceil(total / input.pageSize);
-      const totalLines = Number(countResult.rows[0]?.total_lines || 0);
-      const totalAILines = Number(countResult.rows[0]?.total_ai_lines || 0);
+      const totalLines = Number(rows[0]?.total_lines || 0);
+      const totalAILines = Number(rows[0]?.total_ai_lines || 0);
       const percentageOfAILines = totalLines > 0 ? (totalAILines / totalLines) * 100 : 0;
 
-      const files = rows.map(row => {
-        const fileTotalLines = Number(row.total_lines || 0);
-        const fileTotalAILines = Number(row.total_ai_lines || 0);
-        const filePercentageOfAILines =
-          fileTotalLines > 0 ? (fileTotalAILines / fileTotalLines) * 100 : 0;
-        return {
-          file_path: String(row.file_path),
-          chunk_count: Number(row.chunk_count),
-          size_kb: Number(row.size_kb),
-          branches: row.branches as string[],
-          total_lines: fileTotalLines,
-          total_ai_lines: fileTotalAILines,
-          percentage_of_ai_lines: filePercentageOfAILines,
-        };
-      });
+      const files = rows
+        .filter(row => row.file_path != null)
+        .map(row => {
+          const fileTotalLines = Number(row.page_total_lines || 0);
+          const fileTotalAILines = Number(row.page_total_ai_lines || 0);
+          const filePercentageOfAILines =
+            fileTotalLines > 0 ? (fileTotalAILines / fileTotalLines) * 100 : 0;
+          return {
+            file_path: String(row.file_path),
+            chunk_count: Number(row.chunk_count),
+            size_kb: Number(row.size_kb),
+            branches: row.branches as string[],
+            total_lines: fileTotalLines,
+            total_ai_lines: fileTotalAILines,
+            percentage_of_ai_lines: filePercentageOfAILines,
+          };
+        });
 
       const response = {
         files,

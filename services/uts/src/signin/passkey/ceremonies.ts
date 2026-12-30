@@ -2,11 +2,15 @@ import type * as WebAuthn from '@simplewebauthn/server';
 import type { RegistrationResponseJSON } from '@simplewebauthn/server';
 import {
   PASSKEY_REGISTRATION_ALGORITHMS,
+  PASSKEY_RP_NAME,
   PASSKEY_TRANSPORTS,
   UTS_PASSKEY_STEP_UP_CONTEXT_HEADER,
   aaguidOrNull,
   describePasskeyAuthenticator,
   isDefaultPasskeyName,
+  optionalNativePasskeyField,
+  passkeyAuthenticatorAttachmentSchema,
+  passkeyClientExtensionResultsSchema,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
@@ -24,13 +28,11 @@ import type { SignInMethods } from '../flows';
 import type { PasskeyDescriptor, SignInStore, StepUpPurpose } from '../store';
 import {
   AuthenticationResponseSchema,
-  AuthenticatorAttachmentSchema,
-  ClientExtensionResultsSchema,
+  Base64Url,
   PASSKEY_CEREMONY_TIMEOUT_MS,
   type ResponseChallenge,
   challengeHashOf,
   newChallenge,
-  optionalNativeField,
   sessionHashOf,
   signInWithPasskeyAssertion,
   verifyStepUpAssertion,
@@ -60,7 +62,6 @@ const webauthn = () => (library ??= import('@simplewebauthn/server'));
  * party comes from configuration (`WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGINS`), never from the request.
  */
 
-const RP_NAME = 'Kilo';
 /**
  * The step-up context: `device` marks the device approval's step-up, whose refusal may offer the
  * SSO recovery; `staff` marks the staff step-up page (src/signin/passkey-step-up.ts), the one
@@ -78,25 +79,20 @@ function stepUpPurposeOf(request: Request): StepUpPurpose {
 /** A passkey request body holds one authenticator response; a larger body is refused unread. */
 const MAX_BODY_BYTES = 16 * 1024;
 
-const Base64Url = z
-  .string()
-  .regex(/^[A-Za-z0-9_-]+$/)
-  .max(8192);
-
 /** The authenticator's attestation, as the platform's WebAuthn API or a native bridge returns it. */
 export const RegistrationResponseSchema = z.strictObject({
   id: Base64Url,
   rawId: Base64Url,
   type: z.literal('public-key'),
-  authenticatorAttachment: AuthenticatorAttachmentSchema,
-  clientExtensionResults: ClientExtensionResultsSchema,
+  authenticatorAttachment: passkeyAuthenticatorAttachmentSchema,
+  clientExtensionResults: passkeyClientExtensionResultsSchema,
   response: z.strictObject({
     clientDataJSON: Base64Url,
     attestationObject: Base64Url,
-    authenticatorData: optionalNativeField(Base64Url),
-    transports: optionalNativeField(z.array(z.enum(PASSKEY_TRANSPORTS)).max(8)),
-    publicKeyAlgorithm: optionalNativeField(z.number().int()),
-    publicKey: optionalNativeField(Base64Url),
+    authenticatorData: optionalNativePasskeyField(Base64Url),
+    transports: optionalNativePasskeyField(z.array(z.enum(PASSKEY_TRANSPORTS)).max(8)),
+    publicKeyAlgorithm: optionalNativePasskeyField(z.number().int()),
+    publicKey: optionalNativePasskeyField(Base64Url),
   }),
 });
 
@@ -260,7 +256,7 @@ export async function handlePasskeyOptions(
       const { generateRegistrationOptions } = await webauthn();
       const options = await generateRegistrationOptions({
         supportedAlgorithmIDs: PASSKEY_REGISTRATION_ALGORITHMS,
-        rpName: RP_NAME,
+        rpName: PASSKEY_RP_NAME,
         rpID: rpId,
         userName: created.registration.accountEmail,
         userID: new Uint8Array(created.registration.userHandle),

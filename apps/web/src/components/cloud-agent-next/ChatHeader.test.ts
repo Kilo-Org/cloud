@@ -346,7 +346,7 @@ describe('SessionInfoDialog compute charge polling', () => {
           },
         },
       })
-    ).toBe(15_000);
+    ).toBe(60_000);
 
     expect(
       refetchInterval?.({
@@ -357,13 +357,13 @@ describe('SessionInfoDialog compute charge polling', () => {
           },
         },
       })
-    ).toBe(15_000);
+    ).toBe(60_000);
   });
 
   it('keeps polling an active session before the first compute run is recorded', () => {
     const refetchInterval = renderSessionInfoQuery({ sessionActive: true });
-    expect(refetchInterval?.({ state: {} })).toBe(15_000);
-    expect(refetchInterval?.({ state: { data: terminalCharges } })).toBe(15_000);
+    expect(refetchInterval?.({ state: {} })).toBe(60_000);
+    expect(refetchInterval?.({ state: { data: terminalCharges } })).toBe(60_000);
   });
 
   it('stops polling when loaded data is absent and the session is not active', () => {

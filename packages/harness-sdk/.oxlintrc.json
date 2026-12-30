@@ -141,7 +141,8 @@
         "src/plugins/remote-mcp/remote-mcp-oauth-fixture.ts",
         "src/plugins/conformance.test.ts",
         "src/core/resume-fixture.ts",
-        "src/core/image.test.ts"
+        "src/core/image.test.ts",
+        "src/compiler-toolchain.test.ts"
       ],
       "rules": {
         "import/no-nodejs-modules": "off"

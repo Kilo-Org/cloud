@@ -21,6 +21,33 @@ const runPageCode = async (
   return value as WorkflowScriptEnvelope;
 };
 
+/*
+ * Runs a page script under fake timers and advances the clock far enough for
+ * the script's waits to settle, failing loudly if they did not.
+ */
+const runPageCodeWithTimers = async (
+  script: string,
+  advanceMs: number,
+  options?: { dryRun?: boolean; input?: unknown }
+): Promise<WorkflowScriptEnvelope> => {
+  vi.useFakeTimers();
+  try {
+    let settled = false;
+    const pending = (async () => {
+      const envelope = await runPageCode(script, options);
+      settled = true;
+      return envelope;
+    })();
+    // eslint-disable-next-line promise/prefer-await-to-then -- mark the promise handled before advancing so a surprise rejection cannot go unhandled
+    void pending.catch(() => {});
+    await vi.advanceTimersByTimeAsync(advanceMs);
+    expect(settled).toBe(true);
+    return await pending;
+  } finally {
+    vi.useRealTimers();
+  }
+};
+
 beforeEach(() => {
   document.body.innerHTML = '';
   // Jsdom has no layout: give every element a visible rect.
@@ -82,8 +109,10 @@ describe('clickText', () => {
   it('fails with a clear error when nothing matches', async () => {
     document.body.innerHTML = '<button>Other</button>';
 
-    const result = await runPageCode(
-      'await page.clickText("Missing"); return { done: true, result: null };'
+    // Auto-wait polls every 100ms for 3000ms before giving up.
+    const result = await runPageCodeWithTimers(
+      'await page.clickText("Missing"); return { done: true, result: null };',
+      3100
     );
 
     expect(result.ok).toBe(false);
@@ -131,8 +160,10 @@ describe('fillLabel', () => {
   });
 
   it('fails with a clear error when no input matches', async () => {
-    const result = await runPageCode(
-      'await page.fillLabel("Missing", "x"); return { done: true, result: null };'
+    // Auto-wait polls every 100ms for 3000ms before giving up.
+    const result = await runPageCodeWithTimers(
+      'await page.fillLabel("Missing", "x"); return { done: true, result: null };',
+      3100
     );
 
     expect(result.ok).toBe(false);
@@ -188,8 +219,9 @@ describe('waitForText', () => {
   });
 
   it('times out with a clear error when the text never appears', async () => {
-    const result = await runPageCode(
-      'await page.waitForText("never", 300); return { done: true, result: "ok" };'
+    const result = await runPageCodeWithTimers(
+      'await page.waitForText("never", 300); return { done: true, result: "ok" };',
+      350
     );
 
     expect(result.ok).toBe(false);
@@ -259,8 +291,10 @@ describe('dry-run recording', () => {
   });
 
   it('fails hard on a missing target before any recorded action', async () => {
-    const result = await runPageCode(
+    // Auto-wait polls every 100ms for 3000ms before giving up.
+    const result = await runPageCodeWithTimers(
       'await page.clickText("Missing"); return { done: true, result: null };',
+      3100,
       { dryRun: true }
     );
 
@@ -573,8 +607,9 @@ describe('waitForText mutation-driven waiting', () => {
 
     let result: WorkflowScriptEnvelope | null = null;
     try {
-      result = await runPageCode(
-        'await page.waitForText("never appears", 120); return { done: true, result: "ok" };'
+      result = await runPageCodeWithTimers(
+        'await page.waitForText("never appears", 120); return { done: true, result: "ok" };',
+        150
       );
     } finally {
       if (desc) {
@@ -658,8 +693,9 @@ describe('waitForText mutation-driven waiting', () => {
 
     let result: WorkflowScriptEnvelope | null = null;
     try {
-      result = await runPageCode(
-        'await page.waitForText("missing", 40); return { done: true, result: "ok" };'
+      result = await runPageCodeWithTimers(
+        'await page.waitForText("missing", 40); return { done: true, result: "ok" };',
+        60
       );
     } finally {
       MutationObserver.prototype.observe = originalObserve;
@@ -729,8 +765,9 @@ describe('waitForText mutation-driven waiting', () => {
 
     let result: WorkflowScriptEnvelope | null = null;
     try {
-      result = await runPageCode(
-        'await page.waitForText("secret-token", 80); return { done: true, result: "ok" };'
+      result = await runPageCodeWithTimers(
+        'await page.waitForText("secret-token", 80); return { done: true, result: "ok" };',
+        100
       );
     } finally {
       if (bodyDesc) {
@@ -756,17 +793,35 @@ describe('navigation and sleep guards', () => {
   });
 
   it('waitFor with a number sleeps instead of querying', async () => {
-    const start = Date.now();
-    const result = await runPageCode(
-      'await page.waitFor(150); return { done: true, result: null };'
-    );
+    vi.useFakeTimers();
+    try {
+      let settled = false;
+      const pending = (async () => {
+        const value = await runPageCode(
+          'await page.waitFor(150); return { done: true, result: null };'
+        );
+        settled = true;
+        return value;
+      })();
+      // eslint-disable-next-line promise/prefer-await-to-then -- mark the promise handled before advancing so a surprise rejection cannot go unhandled
+      void pending.catch(() => {});
+      await vi.advanceTimersByTimeAsync(140);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(settled).toBe(true);
+      const result = await pending;
 
-    expect(result.ok).toBe(true);
-    expect(Date.now() - start).toBeGreaterThanOrEqual(140);
+      expect(result.ok).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('page.sleep caps the delay', async () => {
-    const result = await runPageCode('await page.sleep(50); return { done: true, result: "ok" };');
+    const result = await runPageCodeWithTimers(
+      'await page.sleep(50); return { done: true, result: "ok" };',
+      50
+    );
 
     expect(result.ok).toBe(true);
   });

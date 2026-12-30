@@ -1,11 +1,9 @@
 import { isPersonalSecurityScope } from '@kilocode/app-shared/security-agent';
-import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
-import { useCallback, useState } from 'react';
+import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 
 import { classifyPermission } from '@/lib/code-reviewer-status';
 import { type SecurityAgentConfig } from '@/lib/security-agent';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
-import { retryPausedRead, usePausedReadRetry } from '@/lib/query/retry-paused-read';
 import {
   getSecurityAnalysisCapacityState,
   SECURITY_ANALYSIS_CAPACITY_POLL_MS,
@@ -61,99 +59,41 @@ export function useSecurityAgentConfig(scope: string): UseQueryResult<SecurityAg
 export function useSecurityAgentRepositories(scope: string) {
   const trpc = useTRPC();
   const personal = useQuery({
-    ...trpc.securityAgent.getRepositories.queryOptions(),
+    ...trpc.securityAgent.getRepositories.queryOptions({ includeDependabotAlerts: false }),
     enabled: isPersonalSecurityScope(scope),
   });
   const organization = useQuery({
-    ...trpc.organizations.securityAgent.getRepositories.queryOptions({ organizationId: scope }),
+    ...trpc.organizations.securityAgent.getRepositories.queryOptions({
+      organizationId: scope,
+      includeDependabotAlerts: false,
+    }),
     enabled: !isPersonalSecurityScope(scope),
   });
   return isPersonalSecurityScope(scope) ? personal : organization;
 }
 
-export function useSecurityAgentRepositoryCount(scope: string) {
+export function useSecurityAgentRepositoryCount(scope: string, options?: { enabled?: boolean }) {
   const trpc = useTRPC();
   const personal = useQuery({
     ...trpc.securityAgent.getRepositoryCount.queryOptions(),
-    enabled: isPersonalSecurityScope(scope),
+    enabled: options?.enabled !== false && isPersonalSecurityScope(scope),
   });
   const organization = useQuery({
     ...trpc.organizations.securityAgent.getRepositoryCount.queryOptions({ organizationId: scope }),
-    enabled: !isPersonalSecurityScope(scope),
+    enabled: options?.enabled !== false && !isPersonalSecurityScope(scope),
   });
   return isPersonalSecurityScope(scope) ? personal : organization;
 }
 
-export function useRetrySecurityAgentSettings(
-  scope: string,
-  options: { repositories?: 'list' | 'count' } = {}
-) {
-  const trpc = useTRPC();
-  const queryClient = useQueryClient();
-  const [isRetrying, setIsRetrying] = useState(false);
-  // Whether the last deliberate attempt still ended in a failed fetch. The
-  // entry screen turns that into a distinguishable "still failing" state: an
-  // identical error screen after a retry is indistinguishable from a retry
-  // that never ran.
-  const [lastAttemptFailed, setLastAttemptFailed] = useState(false);
-  const repositoriesMode = options.repositories ?? 'list';
-  const retry = async () => {
-    if (isRetrying) {
-      return;
-    }
-    setIsRetrying(true);
-    setLastAttemptFailed(false);
-    const keys = isPersonalSecurityScope(scope)
-      ? [
-          trpc.securityAgent.getPermissionStatus.queryKey(),
-          trpc.securityAgent.getConfig.queryKey(),
-          repositoriesMode === 'count'
-            ? trpc.securityAgent.getRepositoryCount.queryKey()
-            : trpc.securityAgent.getRepositories.queryKey(),
-        ]
-      : [
-          trpc.organizations.securityAgent.getPermissionStatus.queryKey({ organizationId: scope }),
-          trpc.organizations.securityAgent.getConfig.queryKey({ organizationId: scope }),
-          repositoriesMode === 'count'
-            ? trpc.organizations.securityAgent.getRepositoryCount.queryKey({
-                organizationId: scope,
-              })
-            : trpc.organizations.securityAgent.getRepositories.queryKey({ organizationId: scope }),
-          trpc.organizations.list.queryKey(),
-        ];
-    const attempts = await Promise.allSettled(
-      keys.map(queryKey => retryPausedRead(queryClient, queryKey))
-    );
-    // Each query retains its own error; wait for every request to settle before
-    // allowing another attempt. The existing tRPC transport bounds request time.
-    setLastAttemptFailed(attempts.some(attempt => attempt.status === 'rejected'));
-    setIsRetrying(false);
-  };
-  const clearLastAttemptFailed = useCallback(() => {
-    setLastAttemptFailed(false);
-  }, []);
-  return { retry, isRetrying, lastAttemptFailed, clearLastAttemptFailed };
-}
-
-// Per-read retry for the one paused surface: the settings config read, vs the
-// settings-wide attempt above. It mirrors the query key that read uses.
-export function useRetrySecurityAgentConfig(scope: string) {
-  const trpc = useTRPC();
-  const queryKey = isPersonalSecurityScope(scope)
-    ? trpc.securityAgent.getConfig.queryKey()
-    : trpc.organizations.securityAgent.getConfig.queryKey({ organizationId: scope });
-  return usePausedReadRetry(queryKey);
-}
-
-// Per-read retry for the one query the repository picker's banner waits on, vs
-// the settings-wide attempt above. It mirrors the query key that read uses.
-export function useRetrySecurityAgentRepositories(scope: string) {
-  const trpc = useTRPC();
-  const queryKey = isPersonalSecurityScope(scope)
-    ? trpc.securityAgent.getRepositories.queryKey()
-    : trpc.organizations.securityAgent.getRepositories.queryKey({ organizationId: scope });
-  return usePausedReadRetry(queryKey);
-}
+// Retry hooks (settings-wide recovery and per-read retries) live in
+// use-security-agent-retry.ts — split out to stay under the 300-line file
+// limit. Re-exported here so existing call sites importing from this module are
+// unaffected.
+export {
+  useRetrySecurityAgentConfig,
+  useRetrySecurityAgentRepositories,
+  useRetrySecurityAgentSettings,
+} from '@/lib/hooks/use-security-agent-retry';
 
 export function useSecurityAgentDashboardStats(scope: string, repoFullName?: string) {
   const trpc = useTRPC();

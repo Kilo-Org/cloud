@@ -11,6 +11,10 @@ import { BitbucketOverview } from '@/components/code-reviewer/bitbucket-overview
 import { ComputeAllocationSection } from '@/components/code-reviewer/compute-allocation-section';
 import { GitLabSkippedRepositoriesBanner } from '@/components/code-reviewer/gitlab-skipped-repositories-banner';
 import {
+  CodeReviewComputeNoticeCard,
+  useCodeReviewComputeNotice,
+} from '@/components/code-reviewer/code-review-compute-notice';
+import {
   buildOverviewRows,
   resolveRowOnPress,
 } from '@/components/code-reviewer/platform-overview-rows';
@@ -41,6 +45,7 @@ import { selectReducedMotionEntrance, useMotionPolicy } from '@/lib/a11y/motion'
 import { useQueryBodyState } from '@/lib/hooks/use-query-body-state';
 import {
   classifyProviderState,
+  reviewerOrganizationId,
   useGitHubStatus,
   useGitLabSkippedRepositories,
   useGitLabStatus,
@@ -80,6 +85,28 @@ export function PlatformOverviewScreen({
   // error with retry, or a loading state. Bitbucket renders its own overview,
   // which owns its restart, so this screen must not run a second one.
   const configBody = useQueryBodyState(config, { restartable: platform !== 'bitbucket' });
+  const status = platform === 'gitlab' ? gitlabStatus : githubStatus;
+  const providerState = classifyProviderState({
+    isLoading: status.isLoading,
+    isError: status.isError,
+    isFetching: status.isFetching,
+    connected: status.data?.connected,
+    hasData: status.data !== undefined,
+    refetch: () => void status.refetch(),
+    error: status.error,
+  });
+  const noticeEnabled =
+    platform !== 'bitbucket' &&
+    permission.status !== 'error' &&
+    providerState.status === 'connected' &&
+    configBody.body.status === 'ready' &&
+    config.data != null;
+  const computeNotice = useCodeReviewComputeNotice({
+    organizationId: reviewerOrganizationId(scope),
+    repositoryType: platform,
+    allocation: config.data?.sandboxAllocation ?? null,
+    enabled: noticeEnabled,
+  });
 
   if (permission.status === 'error') {
     return (
@@ -105,17 +132,6 @@ export function PlatformOverviewScreen({
       />
     );
   }
-
-  const status = platform === 'gitlab' ? gitlabStatus : githubStatus;
-  const providerState = classifyProviderState({
-    isLoading: status.isLoading,
-    isError: status.isError,
-    isFetching: status.isFetching,
-    connected: status.data?.connected,
-    hasData: status.data !== undefined,
-    refetch: () => void status.refetch(),
-    error: status.error,
-  });
 
   if (providerState.status === 'error') {
     return (
@@ -243,9 +259,11 @@ export function PlatformOverviewScreen({
           {/* Every read state paints something: while connectivity is unsettled a
              paused read keeps the skeleton, and a pending read that nothing is
              fetching also keeps it until its restart runs. */}
-          {(isLoading || configBody.body.status === 'loading') && <PlatformOverviewSkeleton />}
+          {(isLoading || configBody.body.status === 'loading' || computeNotice.isLoading) && (
+            <PlatformOverviewSkeleton />
+          )}
 
-          {!isLoading && data != null && rows != null && (
+          {!isLoading && !computeNotice.isLoading && data != null && rows != null && (
             <Animated.View
               entering={selectReducedMotionEntrance(reducedMotion, FadeIn.duration(200))}
               className="gap-6"
@@ -290,6 +308,15 @@ export function PlatformOverviewScreen({
                   canEdit={canEdit}
                   onRefreshConfig={() => void config.refetch()}
                   onOpenModelPicker={openReviewerModelPicker}
+                />
+              )}
+
+              {computeNotice.state !== null && (
+                <CodeReviewComputeNoticeCard
+                  state={computeNotice.state}
+                  onRetry={() => {
+                    computeNotice.onRetry();
+                  }}
                 />
               )}
 

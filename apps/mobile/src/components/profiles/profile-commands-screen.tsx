@@ -86,9 +86,9 @@ function ProfileCommandsScreenContent({
 
   // The screen owns the ordered list — `setCommands` replaces the whole list,
   // so a move/delete/edit works on a local copy. The canonical draft record
-  // owns the rows, the last reconciled or persisted baseline, the field
-  // generation and the last observed server snapshot, so edits, the save
-  // queue, reconciliation and remount seeding all read and write one place.
+  // owns the rows, their stable row ids, the last reconciled or persisted
+  // baseline and the last observed server snapshot, so edits, the save queue,
+  // reconciliation and remount seeding all read and write one place.
   const draftScope = `profiles:commands:${organizationId ?? 'personal'}:${profileId}`;
   const serverList = commandsQuery.data === undefined ? null : serverCommands;
   const { save, isSaving } = useProfileCommandsSave({
@@ -161,10 +161,16 @@ function ProfileCommandsScreenContent({
       if (sameCommands(next, current.commands)) {
         return;
       }
+      const target = Math.max(0, Math.min(current.commands.length - 1, index + delta));
+      const nextRowIds = [...current.rowIds];
+      const [movedId] = nextRowIds.splice(index, 1);
+      if (movedId !== undefined) {
+        nextRowIds.splice(target, 0, movedId);
+      }
       updateDraft(record => ({
         ...record,
         commands: next,
-        generation: record.generation + 1,
+        rowIds: nextRowIds,
       }));
       void saveRef.current(next);
     },
@@ -181,7 +187,7 @@ function ProfileCommandsScreenContent({
       updateDraft(record => ({
         ...record,
         commands: next,
-        generation: record.generation + 1,
+        rowIds: current.rowIds.filter((_, rowIndex) => rowIndex !== index),
       }));
       void saveRef.current(next);
     },
@@ -189,11 +195,18 @@ function ProfileCommandsScreenContent({
   );
 
   const add = useCallback(() => {
-    updateDraft(current => ({
-      ...current,
-      commands: addCommand(current.commands),
-      generation: current.generation + 1,
-    }));
+    updateDraft(current => {
+      const next = addCommand(current.commands);
+      if (next.length === current.commands.length) {
+        return current;
+      }
+      return {
+        ...current,
+        commands: next,
+        rowIds: [...current.rowIds, current.nextRowId],
+        nextRowId: current.nextRowId + 1,
+      };
+    });
   }, [updateDraft]);
 
   /**
@@ -267,7 +280,7 @@ function ProfileCommandsScreenContent({
         <RowGroup>
           {commands.map((command, index) => (
             <ProfileCommandRow
-              key={`${draft.generation}-${index}`}
+              key={draft.rowIds[index] ?? index}
               command={command}
               index={index}
               count={commands.length}

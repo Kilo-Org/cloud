@@ -1262,16 +1262,14 @@ describe('CloudChatPage route-aware transcript phase', () => {
   });
 
   it('invalidates the cached resume anchor when any grouping input changes', () => {
-    const staticMessages = [anchorMessage('msg_1')] as unknown as StoredMessage[];
-    const dynamicMessages = [anchorMessage('msg_2')] as unknown as StoredMessage[];
+    const messages = [anchorMessage('msg_1'), anchorMessage('msg_2')] as unknown as StoredMessage[];
     const preparationByMessageId = new Map();
     const commitsAfterMessage = new Map();
     mockResumeAnchorForTranscript.mockReturnValue({ groupIndex: 0, selectorIds: ['msg_1'] });
 
     const first = cachedResumeAnchorForTranscript(
       null,
-      staticMessages,
-      dynamicMessages,
+      messages,
       preparationByMessageId,
       commitsAfterMessage,
       'msg_1'
@@ -1279,8 +1277,7 @@ describe('CloudChatPage route-aware transcript phase', () => {
     expect(
       cachedResumeAnchorForTranscript(
         first,
-        staticMessages,
-        dynamicMessages,
+        messages,
         preparationByMessageId,
         commitsAfterMessage,
         'msg_1'
@@ -1291,40 +1288,16 @@ describe('CloudChatPage route-aware transcript phase', () => {
     const variants: (typeof first)[] = [
       cachedResumeAnchorForTranscript(
         first,
-        [...staticMessages],
-        dynamicMessages,
+        [...messages],
         preparationByMessageId,
         commitsAfterMessage,
         'msg_1'
       ),
+      cachedResumeAnchorForTranscript(first, messages, new Map(), commitsAfterMessage, 'msg_1'),
+      cachedResumeAnchorForTranscript(first, messages, preparationByMessageId, new Map(), 'msg_1'),
       cachedResumeAnchorForTranscript(
         first,
-        staticMessages,
-        [...dynamicMessages],
-        preparationByMessageId,
-        commitsAfterMessage,
-        'msg_1'
-      ),
-      cachedResumeAnchorForTranscript(
-        first,
-        staticMessages,
-        dynamicMessages,
-        new Map(),
-        commitsAfterMessage,
-        'msg_1'
-      ),
-      cachedResumeAnchorForTranscript(
-        first,
-        staticMessages,
-        dynamicMessages,
-        preparationByMessageId,
-        new Map(),
-        'msg_1'
-      ),
-      cachedResumeAnchorForTranscript(
-        first,
-        staticMessages,
-        dynamicMessages,
+        messages,
         preparationByMessageId,
         commitsAfterMessage,
         'msg_2'
@@ -1334,7 +1307,7 @@ describe('CloudChatPage route-aware transcript phase', () => {
     for (const variant of variants) {
       expect(variant).not.toBe(first);
     }
-    expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(6);
+    expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(5);
   });
 
   it('waits for a resume-requested older page without regrouping or scanning while it loads', () => {
@@ -1487,20 +1460,39 @@ describe('CloudChatPage route-aware transcript phase', () => {
     expect(mockResumeAnchorForTranscript.mock.calls[3][0]).not.toBe(thirdCombined);
   });
 
+  it('resolves resume anchors against the rendered transcript, excluding hidden messages', () => {
+    mockAtParam = 'msg_visible';
+    mockResumeAnchorForTranscript.mockReturnValue({
+      groupIndex: 0,
+      selectorIds: ['msg_visible'],
+    });
+    mockPlanResumeAttempt.mockReturnValue('wait');
+    mockAtomValues.fetchedSessionData = { kiloSessionId: 'ses_b', organizationId: null };
+    mockAtomValues.staticMessages = [anchorMessage('msg_hidden'), anchorMessage('msg_visible')];
+    mockAtomValues.resolvedDeliveryFailures = new Set(['msg_hidden']);
+    mockAtomValues.isLoading = false;
+    render();
+
+    expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(1);
+    const anchorMessages = mockResumeAnchorForTranscript.mock.calls[0][0] as {
+      info: { id: string };
+    }[];
+    expect(anchorMessages.map(message => message.info.id)).toEqual(['msg_visible']);
+  });
+
   it.each(['scroll', 'follow-tail'] as const)(
     'releases the cached resume transcript after %s completes',
     async completionStep => {
       const { useCloudThreadScroll } = await import('./assistant-ui/use-cloud-thread-scroll');
       const emptyPreparations = new Map();
       const emptyCommits = new Map();
-      const dynamicMessages: StoredMessage[] = [];
 
       function ResumeScrollHarness({
-        staticMessages,
+        messages,
         hasOlderMessages,
         transcriptVisible,
       }: {
-        staticMessages: StoredMessage[];
+        messages: StoredMessage[];
         hasOlderMessages: boolean;
         transcriptVisible: boolean;
       }) {
@@ -1511,8 +1503,7 @@ describe('CloudChatPage route-aware transcript phase', () => {
           chatTabActive: true,
           transcriptVisible,
           transcriptReady: true,
-          staticMessages,
-          dynamicMessages,
+          messages,
           hasOlderMessages,
           isLoadingOlderMessages: false,
           olderMessagesError: null,
@@ -1523,21 +1514,21 @@ describe('CloudChatPage route-aware transcript phase', () => {
         return createElement(
           'div',
           { ref: scroll.scrollContainerRef, 'data-resume-scroller': true },
-          ...staticMessages.map(message =>
+          ...messages.map(message =>
             createElement('div', { key: message.info.id, 'data-message-id': message.info.id })
           )
         );
       }
 
       const renderHarness = (
-        staticMessages: StoredMessage[],
+        messages: StoredMessage[],
         hasOlderMessages: boolean,
         transcriptVisible = true
       ) => {
         act(() =>
           root.render(
             createElement(ResumeScrollHarness, {
-              staticMessages,
+              messages,
               hasOlderMessages,
               transcriptVisible,
             })
@@ -1556,18 +1547,18 @@ describe('CloudChatPage route-aware transcript phase', () => {
       renderHarness([], false);
 
       let message: StoredMessage | null = anchorMessage('msg_1') as unknown as StoredMessage;
-      let staticMessages: StoredMessage[] | null = [message];
+      let messages: StoredMessage[] | null = [message];
       const weakMessage = new WeakRef(message);
-      renderHarness(staticMessages, false);
+      renderHarness(messages, false);
       expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(1);
 
       mockPlanResumeAttempt.mockReturnValue(completionStep);
-      renderHarness(staticMessages, true);
+      renderHarness(messages, true);
       expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(1);
 
       // The resume is done: fresh transcript arrays must not keep the previous
-      // combined transcript (and rows trimmed from storage) reachable.
-      staticMessages = null;
+      // rendered transcript (and rows trimmed from storage) reachable.
+      messages = null;
       message = null;
       mockResumeAnchorForTranscript.mockReset().mockReturnValue(null);
       mockPlanResumeAttempt.mockReset().mockReturnValue('wait');

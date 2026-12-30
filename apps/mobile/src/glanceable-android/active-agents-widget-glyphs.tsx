@@ -4,53 +4,56 @@
 // Metro turns a static image import into the asset id the widget host resolves,
 // the same value `require` would give; vitest resolves it to a URL instead.
 import LOGO from '../../assets/images/logo-widget.png';
-import { type ReactNode } from 'react';
-import { FlexWidget, type HexColor, ImageWidget, OverlapWidget } from 'react-native-android-widget';
 
-import { type Frame, place, shape, tenth } from './active-agents-widget-parts';
+import {
+  type Frame,
+  place,
+  type SceneColor,
+  type SceneNode,
+  shape,
+  tenth,
+} from './active-agents-widget-parts';
 
 /** The Kilo mark (yellow tile, black glyphs) with 22% corners, the same in both palettes. */
-export function logo(f: Frame, spec: { x: number; y: number; size: number }) {
-  return (
-    <ImageWidget
-      key="logo"
-      image={LOGO}
-      imageWidth={spec.size}
-      imageHeight={spec.size}
-      radius={tenth(spec.size * 0.22)}
-      style={place(f, { x: spec.x, y: spec.y, width: spec.size, height: spec.size })}
-    />
-  );
+export function logo(f: Frame, spec: { x: number; y: number; size: number }): SceneNode {
+  return {
+    type: 'image',
+    key: 'logo',
+    image: LOGO,
+    imageWidth: spec.size,
+    imageHeight: spec.size,
+    radius: tenth(spec.size * 0.22),
+    style: place(f, { x: spec.x, y: spec.y, width: spec.size, height: spec.size }),
+  };
 }
 
 /** A round-capped stroke inside a glyph box: centre, length and angle in degrees. */
 function stroke(
   key: string,
-  spec: { cx: number; cy: number; length: number; angle: number; color: HexColor; width?: number }
-) {
+  spec: { cx: number; cy: number; length: number; angle: number; color: SceneColor; width?: number }
+): SceneNode {
   const width = spec.width ?? 2.2;
   const long = spec.length + width;
-  return (
-    <FlexWidget
-      key={key}
-      style={{
-        marginLeft: tenth(spec.cx - long / 2),
-        marginTop: tenth(spec.cy - width / 2),
-        width: tenth(long),
-        height: width,
-        borderRadius: width / 2,
-        backgroundColor: spec.color,
-        ...(spec.angle === 0 ? {} : { rotation: spec.angle }),
-      }}
-    />
-  );
+  return {
+    type: 'flex',
+    key,
+    style: {
+      marginLeft: tenth(spec.cx - long / 2),
+      marginTop: tenth(spec.cy - width / 2),
+      width: tenth(long),
+      height: width,
+      borderRadius: width / 2,
+      backgroundColor: spec.color,
+      ...(spec.angle === 0 ? {} : { rotation: spec.angle }),
+    },
+  };
 }
 
 /** A `+` drawn from two strokes, centred in a box of `size`. */
 export function plusStrokes(
   key: string,
-  spec: { size: number; arm: number; color: HexColor; width?: number }
-) {
+  spec: { size: number; arm: number; color: SceneColor; width?: number }
+): SceneNode[] {
   const centre = spec.size / 2;
   const base = {
     cx: centre,
@@ -64,45 +67,42 @@ export function plusStrokes(
 
 export type GlyphKind = 'create' | 'approve' | 'approving';
 
-function glyphStrokes(f: Frame, kind: GlyphKind, r: number): ReactNode[] {
-  const { palette } = f.paint;
+function glyphStrokes(kind: GlyphKind, r: number): SceneNode[] {
   if (kind === 'create') {
-    return plusStrokes('plus', { size: r * 2, arm: r / 2, color: palette.foreground });
+    return plusStrokes('plus', { size: r * 2, arm: r / 2, color: 'foreground' });
   }
   if (kind === 'approve') {
     // The design path: from (-a, 0) down to (-0.2a, 0.8a), then up to (1.2a, -0.8a).
     const a = r * 0.42;
-    const color = palette.primaryForeground;
     return [
       stroke('check-short', {
         cx: r - 0.6 * a,
         cy: r + 0.4 * a,
         length: Math.hypot(0.8 * a, 0.8 * a),
         angle: 45,
-        color,
+        color: 'primaryForeground',
       }),
       stroke('check-long', {
         cx: r + 0.5 * a,
         cy: r,
         length: Math.hypot(1.4 * a, 1.6 * a),
         angle: -49,
-        color,
+        color: 'primaryForeground',
       }),
     ];
   }
-  return [-5, 0, 5].map(dx => (
-    <FlexWidget
-      key={`dot-${dx}`}
-      style={{
-        marginLeft: tenth(r + dx - 1.8),
-        marginTop: tenth(r - 1.8),
-        width: 3.6,
-        height: 3.6,
-        borderRadius: 1.8,
-        backgroundColor: palette.muted,
-      }}
-    />
-  ));
+  return [-5, 0, 5].map((dx): SceneNode => ({
+    type: 'flex',
+    key: `dot-${dx}`,
+    style: {
+      marginLeft: tenth(r + dx - 1.8),
+      marginTop: tenth(r - 1.8),
+      width: 3.6,
+      height: 3.6,
+      borderRadius: 1.8,
+      backgroundColor: 'muted',
+    },
+  }));
 }
 
 /**
@@ -110,25 +110,26 @@ function glyphStrokes(f: Frame, kind: GlyphKind, r: number): ReactNode[] {
  * and three muted dots while an approve is in flight. Glyph strokes are not
  * mirrored in RTL; only the circle's position is.
  */
-export function glyph(f: Frame, kind: GlyphKind, spec: { cx: number; cy: number; r: number }) {
+export function glyph(
+  f: Frame,
+  kind: GlyphKind,
+  spec: { cx: number; cy: number; r: number }
+): SceneNode {
   const { cx, cy, r } = spec;
-  const fill = kind === 'approve' ? f.paint.palette.primary : f.paint.palette.secondary;
-  return (
-    <OverlapWidget
-      key={`${kind}-glyph`}
-      style={{
-        ...place(f, { x: cx - r, y: cy - r, width: r * 2, height: r * 2 }),
-        backgroundColor: fill,
-        borderRadius: r,
-      }}
-    >
-      {glyphStrokes(f, kind, r)}
-    </OverlapWidget>
-  );
+  return {
+    type: 'overlap',
+    key: `${kind}-glyph`,
+    style: {
+      ...place(f, { x: cx - r, y: cy - r, width: r * 2, height: r * 2 }),
+      backgroundColor: kind === 'approve' ? 'primary' : 'secondary',
+      borderRadius: r,
+    },
+    children: glyphStrokes(kind, r),
+  };
 }
 
 /** A padlock from two shapes: a stroked shackle sitting on a rounded body. */
-export function lock(f: Frame, spec: { cx: number; cy: number; size: number }) {
+export function lock(f: Frame, spec: { cx: number; cy: number; size: number }): SceneNode[] {
   const { cx, cy, size } = spec;
   const body = size * 0.62;
   const weight = Math.max(2, size * 0.13);
@@ -136,9 +137,10 @@ export function lock(f: Frame, spec: { cx: number; cy: number; size: number }) {
   const bodyTop = cy - size / 2 + size - body;
   const rise = (size - body) * 0.45 + (shackle - weight) / 2 + weight / 2;
   return [
-    <FlexWidget
-      key="lock-shackle"
-      style={{
+    {
+      type: 'flex',
+      key: 'lock-shackle',
+      style: {
         // The legs run into the body by one stroke so the two shapes read as one.
         ...place(f, {
           x: cx - shackle / 2,
@@ -148,11 +150,11 @@ export function lock(f: Frame, spec: { cx: number; cy: number; size: number }) {
         }),
         borderWidth: tenth(weight),
         borderBottomWidth: 0,
-        borderColor: f.paint.palette.foreground,
+        borderColor: 'foreground',
         borderTopLeftRadius: tenth(shackle / 2),
         borderTopRightRadius: tenth(shackle / 2),
-      }}
-    />,
+      },
+    },
     shape(f, 'lock-body', {
       x: cx - size * 0.43,
       y: bodyTop,

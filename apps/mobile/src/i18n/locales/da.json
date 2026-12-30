@@ -1385,7 +1385,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Kodegennemgang blev slået fra for Bitbucket, så denne gennemgang blev annulleret. Slå den til igen, og kør gennemgangen igen.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-pull requesten blev ændret, så denne gennemgang blev erstattet.",
       "cancelReasonCancelled": "Denne gennemgang blev annulleret.",
-      "cancelReasonInterrupted": "Denne gennemgang blev afbrudt."
+      "cancelReasonInterrupted": "Denne gennemgang blev afbrudt.",
+      "gitlabCredentialRejected": "GitLab afviste den tilknyttede legitimationsoplysning, mens denne gennemgang blev forberedt."
     },
     "reviewMemory": {
       "title": "Hukommelse for gennemgange",
@@ -1711,6 +1712,23 @@
         "disabled": "Compute-valg er ikke aktiveret for denne organisation.",
         "notOffered": "Denne compute-tildeling tilbydes ikke længere."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Den valgte compute er ikke tilgængelig",
+      "fallbackDefaultReason": "Den valgte compute-allokering er ikke tilgængelig.",
+      "fallbackRunsOnDefault": "Kodegennemgange kører på Kilos standard-compute.",
+      "byocTitle": "Kodegennemgange bruger din cloud-compute",
+      "byocDescription": "Hver kodegennemgang kører på {{compute}}. Din cloud-udbyder fakturerer den compute til din konto; Kilo-kreditter dækker kun modelbrug.",
+      "errorTitle": "Prisen for Cloud Agents er ikke tilgængelig",
+      "errorDescription": "Kodegennemgange bruger Cloud Agents. Vi kunne ikke bekræfte compute-faktureringen for denne konto.",
+      "policyTitle": "Compute til kodegennemgang",
+      "policyIncluded": "Inkluderet",
+      "policyRollout": "Ingen gebyr (udrulning)",
+      "policyUnavailable": "Ikke tilgængelig for kodegennemgange",
+      "paidTitle": "Kodegennemgange bruger betalte Cloud Agents",
+      "paidDescription": "Hver kodegennemgang bruger Cloud Agent-compute, en betalt ressource.",
+      "paidUsage": "Forbrug af compute: {{rate}}. Compute-omkostninger opkræves på dine Kilo-kreditter, adskilt fra modelbrug.",
+      "priceUnavailable": "Prisen er ikke tilgængelig"
     }
   },
   "securityAgent": {
@@ -5105,7 +5123,8 @@
     "metadataFailureProvider": "udbyderfejl",
     "metadataFailureTool": "værktøjsfejl",
     "metadataStopped": "Seneste kørsel blev stoppet",
-    "metadataFailureOther": "uspecificeret fejl"
+    "metadataFailureOther": "uspecificeret fejl",
+    "capped": "Viser de seneste briefinger."
   },
   "systemSearch": {
     "couldNotOpenResult": "Kunne ikke åbne dette søgeresultat"
@@ -5271,6 +5290,7 @@
     "triggers": {
       "title": "Udløsere og webhooks",
       "subtitle": "Automatiser Cloud Agent-kørsler fra et webhook-kald eller en tidsplan.",
+      "capped": "Viser de seneste udløsere.",
       "new": "Ny udløser",
       "create": "Opret udløser",
       "emptyTitle": "Ingen udløsere endnu",

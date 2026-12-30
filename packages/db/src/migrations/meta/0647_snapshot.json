@@ -7521,6 +7521,28 @@
           "method": "btree",
           "with": {}
         },
+        "IDX_cli_sessions_v2_user_org_briefing_excerpt": {
+          "name": "IDX_cli_sessions_v2_user_org_briefing_excerpt",
+          "columns": [
+            {
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"cli_sessions_v2\".\"briefing_excerpt\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
         "IDX_cli_sessions_v2_user_created": {
           "name": "IDX_cli_sessions_v2_user_created",
           "columns": [
@@ -11315,27 +11337,6 @@
           ],
           "isUnique": false,
           "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_cloud_agent_session_runs_session_retention_at": {
-          "name": "IDX_cloud_agent_session_runs_session_retention_at",
-          "columns": [
-            {
-              "expression": "cloud_agent_session_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "coalesce(\"queued_at\", \"terminal_at\") DESC",
-              "isExpression": true,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": true,
           "method": "btree",
           "with": {}
         },

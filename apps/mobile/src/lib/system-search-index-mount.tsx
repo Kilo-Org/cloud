@@ -70,8 +70,9 @@ function applySessionCatalog(sessions: readonly SessionCatalogEntry[]): Promise<
  *
  * It mounts inside the signed-in `(app)` group, so unmounting at sign-out
  * drops the cache subscription; `isEnabled` also folds in the sign-out flag so
- * an in-flight teardown never re-indexes. Each return to `active` re-runs the
- * sync, which is the retry for a native write that failed.
+ * an in-flight teardown never re-indexes. Each return to `active` runs the
+ * changed-only resume path, which picks up cache changes and retries a native
+ * write that failed without rescanning when nothing changed.
  *
  * The same run publishes the App Intents session catalog. It is not a second
  * subscription: the catalog is the session rows of the same collection, it
@@ -98,7 +99,7 @@ export function SystemSearchIndexMount(): null {
     const detach = sync.attach();
     const appStateSubscription = AppState.addEventListener('change', nextState => {
       if (nextState === 'active') {
-        void sync.syncNow();
+        void sync.syncOnResume();
       }
     });
     return () => {

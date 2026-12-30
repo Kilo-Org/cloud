@@ -93,6 +93,7 @@ jest.mock('@/components/organizations/OrganizationPageHeader', () => ({
 jest.mock('@/components/organizations/groups/drawer/OrganizationGroupsDrawerStack', () => ({
   OrganizationGroupsDrawerStackProvider: ({ children }: { children?: React.ReactNode }) => children,
   useOrganizationGroupsDrawerStack: () => ({ open: jest.fn() }),
+  useOrganizationGroupsDrawerActions: () => ({ open: jest.fn() }),
 }));
 
 const previousReact = Reflect.get(globalThis, 'React');

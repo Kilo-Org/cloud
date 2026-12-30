@@ -1,6 +1,7 @@
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
 import {
+  GITLAB_FORGE_GRANT_METADATA_KEY,
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
   GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME,
   GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME,
@@ -14,8 +15,11 @@ import { GitLabCredentialCrypto } from './gitlab-credential-crypto.js';
 import {
   GITLAB_ENROLLMENT_READ_COMPAT_UNTIL_MS,
   GitLabCredentialService,
+  classifyGitLabForgeGrantState,
   type GitLabCredentialFence,
+  type GitLabCredentialParent,
   type GitLabCredentialStore,
+  type GitLabForgeGrantState,
 } from './gitlab-credential-service.js';
 import {
   GITLAB_OAUTH_REFRESH_BUFFER_MS,
@@ -91,7 +95,7 @@ function encryptedProjectTokenFixture() {
     privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
   });
   const aad = buildGitLabProjectAccessTokenAad({
-    credentialId: 'project-credential-1',
+    credentialId: '00000000-0000-4000-8000-000000000001',
     integrationId: 'integration-1',
     providerBaseUrl: 'https://gitlab.example.com',
     owner: { type: 'user', id: 'user-1' },
@@ -366,9 +370,10 @@ describe('GitLabCredentialService', () => {
           ownedByOrganizationId: null,
           providerBaseUrl: 'https://gitlab.example.com',
           providerSubjectId: '123',
+          forgeGrantState: { status: 'absent' },
         },
         credential: {
-          id: 'project-credential-1',
+          id: '00000000-0000-4000-8000-000000000001',
           platform_integration_id: 'integration-1',
           token_encrypted: fixture.tokenEncrypted,
           expires_at: null,
@@ -406,7 +411,7 @@ describe('GitLabCredentialService', () => {
       instanceUrl: 'https://gitlab.example.com',
       integrationId: 'integration-1',
       glabIsOAuth2: false,
-      credentialId: 'project-credential-1',
+      credentialId: '00000000-0000-4000-8000-000000000001',
       credentialVersion: 3,
       source: { type: 'project', projectId: '42' },
     });
@@ -431,9 +436,10 @@ describe('GitLabCredentialService', () => {
             ownedByOrganizationId: null,
             providerBaseUrl: 'https://gitlab.example.com',
             providerSubjectId: '123',
+            forgeGrantState: { status: 'absent' },
           },
           credential: {
-            id: 'project-credential-1',
+            id: '00000000-0000-4000-8000-000000000001',
             platform_integration_id: 'integration-1',
             token_encrypted: fixture.tokenEncrypted,
             expires_at: null,
@@ -482,9 +488,10 @@ describe('GitLabCredentialService', () => {
           ownedByOrganizationId: null,
           providerBaseUrl: 'https://gitlab.example.com',
           providerSubjectId: '123',
+          forgeGrantState: { status: 'absent' },
         },
         credential: {
-          id: 'project-credential-1',
+          id: '00000000-0000-4000-8000-000000000001',
           platform_integration_id: 'integration-1',
           token_encrypted: fixture.tokenEncrypted,
           expires_at: null,
@@ -739,7 +746,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
   const grantId = '0b6b2a43-4e55-4d9a-9d5e-9a0f4c7a1d11';
   const otherOrg = '6f1c1c9e-3b7a-4f7e-8a3c-1f2b3c4d5e6f';
   const projectSource = {
-    credential_id: 'project-credential-1',
+    credential_id: '00000000-0000-4000-8000-000000000001',
     credential_version: 3,
     token_digest: createHash('sha256').update('glpat-project-secret').digest('hex'),
   };
@@ -754,6 +761,31 @@ describe('GitLabCredentialService workflow grant reads', () => {
   };
 
   const enrollmentReadNow = Date.parse('2026-12-24T12:00:00.000Z');
+
+  describe('classifyGitLabForgeGrantState', () => {
+    it.each([
+      ['metadata without the grant key', {}, { status: 'absent' }],
+      ['non-object metadata', null, { status: 'absent' }],
+      ['the null tombstone', { [GITLAB_FORGE_GRANT_METADATA_KEY]: null }, { status: 'tombstone' }],
+      [
+        'a live binding',
+        { [GITLAB_FORGE_GRANT_METADATA_KEY]: grant },
+        { status: 'live', binding: grant },
+      ],
+      [
+        'an invalid binding object',
+        { [GITLAB_FORGE_GRANT_METADATA_KEY]: {} },
+        { status: 'invalid' },
+      ],
+      [
+        'an undefined binding value',
+        { [GITLAB_FORGE_GRANT_METADATA_KEY]: undefined },
+        { status: 'invalid' },
+      ],
+    ])('classifies %s', (_name, metadata, expected) => {
+      expect(classifyGitLabForgeGrantState(metadata)).toEqual(expected);
+    });
+  });
 
   function serviceFor(
     parent: Partial<Parameters<typeof parentWith>[0]> = {},
@@ -771,7 +803,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
       findCredential: async () => ({
         parent: parentWith(parent),
         credential: {
-          id: 'project-credential-1',
+          id: '00000000-0000-4000-8000-000000000001',
           platform_integration_id: 'integration-1',
           token_encrypted: fixture.tokenEncrypted,
           expires_at: null,
@@ -801,12 +833,10 @@ describe('GitLabCredentialService workflow grant reads', () => {
   }
 
   function parentWith(overrides: {
-    forgeGrant?: GitLabForgeGrantBinding | null;
+    forgeGrantState?: GitLabForgeGrantState;
     providerSubjectId?: string | null;
-    hasForgeGrantKey?: boolean;
-    forgeGrantState?: 'absent' | 'tombstone' | 'live' | 'invalid';
     projectSelected?: boolean;
-  }) {
+  }): GitLabCredentialParent {
     return {
       integrationId: 'integration-1',
       platform: 'gitlab',
@@ -816,7 +846,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
       ownedByOrganizationId: null,
       providerBaseUrl: 'https://gitlab.example.com',
       providerSubjectId: '77',
-      forgeGrant: grant,
+      forgeGrantState: { status: 'live', binding: grant },
       ...overrides,
     };
   }
@@ -835,19 +865,30 @@ describe('GitLabCredentialService workflow grant reads', () => {
 
   it.each([
     ['another grant', {}, { userId: 'user-1' }, project, '2c5e1c9a-6a77-4a55-9a43-5c1d1e0f9b22'],
-    ['no stored grant', { forgeGrant: null }, { userId: 'user-1' }, project, grantId],
+    [
+      'no stored grant',
+      { forgeGrantState: { status: 'absent' } },
+      { userId: 'user-1' },
+      project,
+      grantId,
+    ],
     ['a subject that is not the grant subject', {}, { userId: 'user-2' }, project, grantId],
     ['another tenant', {}, { userId: 'user-1', orgId: otherOrg }, project, grantId],
     [
       'a project outside the grant',
-      { forgeGrant: { ...grant, projects: {} } },
+      { forgeGrantState: { status: 'live', binding: { ...grant, projects: {} } } },
       { userId: 'user-1' },
       project,
       grantId,
     ],
     [
       'a different source version',
-      { forgeGrant: { ...grant, projects: { '42': { ...projectSource, credential_version: 2 } } } },
+      {
+        forgeGrantState: {
+          status: 'live',
+          binding: { ...grant, projects: { '42': { ...projectSource, credential_version: 2 } } },
+        },
+      },
       { userId: 'user-1' },
       project,
       grantId,
@@ -855,9 +896,12 @@ describe('GitLabCredentialService workflow grant reads', () => {
     [
       'a different token under the same source version',
       {
-        forgeGrant: {
-          ...grant,
-          projects: { '42': { ...projectSource, token_digest: '0'.repeat(64) } },
+        forgeGrantState: {
+          status: 'live',
+          binding: {
+            ...grant,
+            projects: { '42': { ...projectSource, token_digest: '0'.repeat(64) } },
+          },
         },
       },
       { userId: 'user-1' },
@@ -886,7 +930,10 @@ describe('GitLabCredentialService workflow grant reads', () => {
 
   it('keeps the legacy read unchanged without a grant', async () => {
     await expect(
-      serviceFor({ forgeGrant: null }).getCredential({ userId: 'user-1' }, project)
+      serviceFor({ forgeGrantState: { status: 'absent' } }).getCredential(
+        { userId: 'user-1' },
+        project
+      )
     ).resolves.toMatchObject({ status: 'available' });
   });
 
@@ -896,7 +943,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
       const fixture = encryptedProjectTokenFixture();
       const store: GitLabCredentialStore = {
         findCredential: async () => ({
-          parent: parentWith({ forgeGrant: null, hasForgeGrantKey: false }),
+          parent: parentWith({ forgeGrantState: { status: 'absent' } }),
           credential,
         }),
         hasProjectCredentialCandidates: async () => true,
@@ -922,8 +969,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
       const store: GitLabCredentialStore = {
         findCredential: async () => ({
           parent: parentWith({
-            forgeGrant: null,
-            hasForgeGrantKey: false,
+            forgeGrantState: { status: 'absent' },
             projectSelected: true,
           }),
           credential,
@@ -944,27 +990,24 @@ describe('GitLabCredentialService workflow grant reads', () => {
   );
 
   it.each([
-    [
-      'an explicit retired binding',
-      { forgeGrant: null, hasForgeGrantKey: true, forgeGrantState: 'tombstone' },
-    ],
-    ['an implicit retired binding', { forgeGrant: null, hasForgeGrantKey: true }],
-    [
-      'a malformed binding',
-      { forgeGrant: null, hasForgeGrantKey: true, forgeGrantState: 'invalid' },
-    ],
-    [
-      'a contradictory absent state with a grant key',
-      { forgeGrant: null, hasForgeGrantKey: true, forgeGrantState: 'absent' },
-    ],
-    ['a deselected project', { forgeGrant: null, hasForgeGrantKey: false, projectSelected: false }],
+    ['a retired binding', { forgeGrantState: { status: 'tombstone' } }],
+    ['a malformed binding', { forgeGrantState: { status: 'invalid' } }],
+    ['a missing binding state', { forgeGrantState: undefined }],
+    ['a deselected project', { forgeGrantState: { status: 'absent' }, projectSelected: false }],
     [
       'a live binding for a different account',
-      { forgeGrant: { ...grant, provider_account_id: '78' } },
+      {
+        forgeGrantState: {
+          status: 'live',
+          binding: { ...grant, provider_account_id: '78' },
+        },
+      },
     ],
     [
       'a live binding for a different organization',
-      { forgeGrant: { ...grant, organization_id: otherOrg } },
+      {
+        forgeGrantState: { status: 'live', binding: { ...grant, organization_id: otherOrg } },
+      },
     ],
   ] as const)('refuses a non-workflow project read for %s', async (_name, parent) => {
     await expect(serviceFor(parent).getCredential({ userId: 'user-1' }, project)).resolves.toEqual({
@@ -974,7 +1017,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
 
   it('refuses an expired non-workflow project credential', async () => {
     const service = serviceFor(
-      { forgeGrant: null, hasForgeGrantKey: false },
+      { forgeGrantState: { status: 'absent' } },
       async () => true,
       '2026-01-01'
     );
@@ -985,7 +1028,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
 
   it('attaches the absent-binding fence to a never-enrolled non-workflow project read', async () => {
     const fences: GitLabCredentialFence[] = [];
-    const service = serviceFor({ forgeGrant: null, hasForgeGrantKey: false }, async fence => {
+    const service = serviceFor({ forgeGrantState: { status: 'absent' } }, async fence => {
       fences.push(fence);
       return true;
     });
@@ -1015,7 +1058,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
 
   it('releases an enrolled project credential for an older enrollment read when the binding matches', async () => {
     const fences: GitLabCredentialFence[] = [];
-    const service = serviceFor({ hasForgeGrantKey: true, projectSelected: true }, async fence => {
+    const service = serviceFor({ projectSelected: true }, async fence => {
       fences.push(fence);
       return true;
     });
@@ -1041,7 +1084,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
   it('releases a retired binding credential for an older enrollment read', async () => {
     const fences: GitLabCredentialFence[] = [];
     const service = serviceFor(
-      { forgeGrant: null, hasForgeGrantKey: true, projectSelected: true },
+      { forgeGrantState: { status: 'tombstone' }, projectSelected: true },
       async fence => {
         fences.push(fence);
         return true;
@@ -1066,27 +1109,22 @@ describe('GitLabCredentialService workflow grant reads', () => {
   });
 
   it.each([
-    ['a deselected project', { hasForgeGrantKey: true, projectSelected: false }],
-    ['an unconfirmed selection', { hasForgeGrantKey: true }],
-    [
-      'a replaced GitLab account',
-      { hasForgeGrantKey: true, projectSelected: true, providerSubjectId: '78' },
-    ],
+    ['a deselected project', { projectSelected: false }],
+    ['an unconfirmed selection', {}],
+    ['a replaced GitLab account', { projectSelected: true, providerSubjectId: '78' }],
     [
       'a malformed binding value',
-      {
-        hasForgeGrantKey: true,
-        projectSelected: true,
-        forgeGrant: null,
-        forgeGrantState: 'invalid',
-      },
+      { forgeGrantState: { status: 'invalid' }, projectSelected: true },
     ],
+    ['a missing binding state', { forgeGrantState: undefined, projectSelected: true }],
     [
       'a different binding account',
       {
-        hasForgeGrantKey: true,
+        forgeGrantState: {
+          status: 'live',
+          binding: { ...grant, provider_account_id: '78' },
+        },
         projectSelected: true,
-        forgeGrant: { ...grant, provider_account_id: '78' },
       },
     ],
   ] as const)('refuses an older enrollment read for %s', async (_name, parent) => {
@@ -1103,14 +1141,15 @@ describe('GitLabCredentialService workflow grant reads', () => {
       { ...grant, projects: { '42': { ...projectSource, credential_version: 2 } } },
       { ...grant, projects: {} },
     ];
-    for (const forgeGrant of forgeGrants) {
+    for (const binding of forgeGrants) {
       await expect(
-        serviceFor({ hasForgeGrantKey: true, projectSelected: true, forgeGrant }).getCredential(
-          { userId: 'user-1' },
-          project,
-          undefined,
-          { unenrolledFallback: true, enrollmentRead: true }
-        )
+        serviceFor({
+          forgeGrantState: { status: 'live', binding },
+          projectSelected: true,
+        }).getCredential({ userId: 'user-1' }, project, undefined, {
+          unenrolledFallback: true,
+          enrollmentRead: true,
+        })
       ).resolves.toMatchObject({ status: 'available' });
     }
   });
@@ -1118,7 +1157,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
   it('closes the older enrollment read lane after the rollout window', async () => {
     await expect(
       serviceFor(
-        { hasForgeGrantKey: true, projectSelected: true },
+        { projectSelected: true },
         async () => true,
         '2027-07-13',
         async () => true,
@@ -1131,11 +1170,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
   });
 
   it('refuses an expired older enrollment credential', async () => {
-    const service = serviceFor(
-      { hasForgeGrantKey: true, projectSelected: true },
-      async () => true,
-      '2026-01-01'
-    );
+    const service = serviceFor({ projectSelected: true }, async () => true, '2026-01-01');
     await expect(
       service.getCredential({ userId: 'user-1' }, project, undefined, {
         unenrolledFallback: true,
@@ -1145,17 +1180,15 @@ describe('GitLabCredentialService workflow grant reads', () => {
   });
 
   it('refuses the claimed unenrolled fallback once the integration carries a grant key', async () => {
-    for (const hasForgeGrantKey of [true, undefined]) {
+    const nonAbsentStates: Array<GitLabForgeGrantState | undefined> = [
+      { status: 'live', binding: grant },
+      { status: 'tombstone' },
+      { status: 'invalid' },
+      undefined,
+    ];
+    for (const forgeGrantState of nonAbsentStates) {
       await expect(
-        serviceFor({ forgeGrant: null, hasForgeGrantKey, projectSelected: true }).getCredential(
-          { userId: 'user-1' },
-          project,
-          undefined,
-          { unenrolledFallback: true }
-        )
-      ).resolves.toEqual({ status: 'reconnect_required' });
-      await expect(
-        serviceFor({ hasForgeGrantKey, projectSelected: true }).getCredential(
+        serviceFor({ forgeGrantState, projectSelected: true }).getCredential(
           { userId: 'user-1' },
           project,
           undefined,
@@ -1169,8 +1202,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
     'refuses the project fallback unless the enabled reviewer selects the project (projectSelected %s)',
     async projectSelected => {
       const service = serviceFor({
-        forgeGrant: null,
-        hasForgeGrantKey: false,
+        forgeGrantState: { status: 'absent' },
         projectSelected,
       });
       await expect(
@@ -1183,7 +1215,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
 
   it('refuses an expired project fallback credential', async () => {
     const service = serviceFor(
-      { forgeGrant: null, hasForgeGrantKey: false, projectSelected: true },
+      { forgeGrantState: { status: 'absent' }, projectSelected: true },
       async () => true,
       '2026-01-01'
     );
@@ -1197,7 +1229,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
   it('releases the project credential for a never-enrolled integration', async () => {
     const fences: GitLabCredentialFence[] = [];
     const service = serviceFor(
-      { forgeGrant: null, hasForgeGrantKey: false, projectSelected: true },
+      { forgeGrantState: { status: 'absent' }, projectSelected: true },
       async fence => {
         fences.push(fence);
         return true;
@@ -1219,7 +1251,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
   it('refuses when an enrollment or deselection commits before the last-use fence', async () => {
     let verifies = 0;
     const service = serviceFor(
-      { forgeGrant: null, hasForgeGrantKey: false, projectSelected: true },
+      { forgeGrantState: { status: 'absent' }, projectSelected: true },
       async () => false,
       '2027-07-13',
       async () => {
@@ -1238,7 +1270,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
   it('refuses when the fence changes before the last-use update matches zero rows', async () => {
     let verifies = 0;
     const service = serviceFor(
-      { forgeGrant: null, hasForgeGrantKey: false, projectSelected: true },
+      { forgeGrantState: { status: 'absent' }, projectSelected: true },
       async () => false,
       '2027-07-13',
       async () => {
@@ -1257,7 +1289,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
   it('treats a zero-row last-use update as a concurrent timestamp win when the fence still holds', async () => {
     let verifies = 0;
     const service = serviceFor(
-      { forgeGrant: null, hasForgeGrantKey: false, projectSelected: true },
+      { forgeGrantState: { status: 'absent' }, projectSelected: true },
       async () => false,
       '2027-07-13',
       async () => {
@@ -1276,7 +1308,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
   it('returns temporarily_unavailable when markUsed throws on a stale credential', async () => {
     let verifies = 0;
     const service = serviceFor(
-      { forgeGrant: null, hasForgeGrantKey: false, projectSelected: true },
+      { forgeGrantState: { status: 'absent' }, projectSelected: true },
       async () => {
         throw new Error('markUsed failed');
       },
@@ -1297,7 +1329,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
   it('returns temporarily_unavailable when the zero-row fallback verifyFence throws', async () => {
     let verifies = 0;
     const service = serviceFor(
-      { forgeGrant: null, hasForgeGrantKey: false, projectSelected: true },
+      { forgeGrantState: { status: 'absent' }, projectSelected: true },
       async () => false,
       '2027-07-13',
       async () => {
@@ -1320,12 +1352,11 @@ describe('GitLabCredentialService workflow grant reads', () => {
     const store: GitLabCredentialStore = {
       findCredential: async () => ({
         parent: parentWith({
-          forgeGrant: null,
-          hasForgeGrantKey: false,
+          forgeGrantState: { status: 'absent' },
           projectSelected: true,
         }),
         credential: {
-          id: 'project-credential-1',
+          id: '00000000-0000-4000-8000-000000000001',
           platform_integration_id: 'integration-1',
           token_encrypted: fixture.tokenEncrypted,
           expires_at: null,
@@ -1374,12 +1405,11 @@ describe('GitLabCredentialService workflow grant reads', () => {
     const store: GitLabCredentialStore = {
       findCredential: async () => ({
         parent: parentWith({
-          forgeGrant: null,
-          hasForgeGrantKey: false,
+          forgeGrantState: { status: 'absent' },
           projectSelected: true,
         }),
         credential: {
-          id: 'project-credential-1',
+          id: '00000000-0000-4000-8000-000000000001',
           platform_integration_id: 'integration-1',
           token_encrypted: fixture.tokenEncrypted,
           expires_at: null,

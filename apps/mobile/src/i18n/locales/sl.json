@@ -1441,7 +1441,8 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer je bil izklopljen za Bitbucket, zato je bil ta pregled preklican. Znova ga omogoči in nato znova zaženi pregled.",
       "cancelReasonBitbucketPullRequestChanged": "Pull request v Bitbucku se je spremenil, zato je bil ta pregled zamenjan.",
       "cancelReasonCancelled": "Ta pregled je bil preklican.",
-      "cancelReasonInterrupted": "Ta pregled je bil prekinjen."
+      "cancelReasonInterrupted": "Ta pregled je bil prekinjen.",
+      "gitlabCredentialRejected": "GitLab je med pripravo tega pregleda zavrnil povezane poverilnice."
     },
     "reviewMemory": {
       "title": "Spomin pregledovalca",
@@ -1779,6 +1780,23 @@
         "disabled": "Izbira računske zmogljivosti za to organizacijo ni omogočena.",
         "notOffered": "Ta dodelitev računske zmogljivosti ni več v ponudbi."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Izbrana računska zmogljivost ni na voljo",
+      "fallbackDefaultReason": "Izbrana dodelitev računske zmogljivosti ni na voljo.",
+      "fallbackRunsOnDefault": "Pregledi kode se izvajajo na privzeti računski zmogljivosti Kilo.",
+      "byocTitle": "Pregledi kode uporabljajo tvojo računsko zmogljivost v oblaku",
+      "byocDescription": "Vsak pregled kode se izvaja na {{compute}}. Tvoj ponudnik oblaka to računsko zmogljivost zaračuna na tvoj račun; krediti Kilo krijejo samo uporabo modela.",
+      "errorTitle": "Cenik storitve Cloud Agent ni na voljo",
+      "errorDescription": "Pregledi kode uporabljajo Cloud Agents. Za ta račun nismo mogli preveriti obračuna računske zmogljivosti.",
+      "policyTitle": "Računska zmogljivost za pregled kode",
+      "policyIncluded": "Vključeno",
+      "policyRollout": "Brez stroškov (postopna uvedba)",
+      "policyUnavailable": "Ni na voljo za preglede kode",
+      "paidTitle": "Pregledi kode uporabljajo plačljive Cloud Agents",
+      "paidDescription": "Vsak pregled kode uporablja računsko zmogljivost Cloud Agent, ki je plačljiv vir.",
+      "paidUsage": "Uporaba računske zmogljivosti: {{rate}}. Stroški računske zmogljivosti se zaračunajo v breme tvojih kreditov Kilo, ločeno od uporabe modela.",
+      "priceUnavailable": "Cena ni na voljo"
     }
   },
   "securityAgent": {
@@ -5301,7 +5319,8 @@
     "metadataFailureProvider": "napaka ponudnika",
     "metadataFailureTool": "napaka orodja",
     "metadataStopped": "Zadnji krog je bil ustavljen",
-    "metadataFailureOther": "nedoločena napaka"
+    "metadataFailureOther": "nedoločena napaka",
+    "capped": "Prikazana so najnovejša poročila."
   },
   "systemSearch": {
     "couldNotOpenResult": "Ni bilo mogoče odpreti tega rezultata iskanja"
@@ -5469,6 +5488,7 @@
     "triggers": {
       "title": "Sprožilci in spletni kavlji",
       "subtitle": "Avtomatizirajte izvajanja Cloud Agent s klicem spletnega kavlja ali po urniku.",
+      "capped": "Prikazani so najnovejši sprožilci.",
       "new": "Nov sprožilec",
       "create": "Ustvari sprožilec",
       "emptyTitle": "Ni še nobenega sprožilca",

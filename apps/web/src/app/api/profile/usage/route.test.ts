@@ -466,6 +466,23 @@ describe('GET /api/profile/usage', () => {
     );
   });
 
+  it('groups an enabled dimension omitted from orderBy', async () => {
+    const coverage = await getUsageCoverage();
+    const usage = await readProfileUsage(db, {
+      userId,
+      scope: { kind: 'all' },
+      since: null,
+      groupBy: { organization: true },
+      coverage,
+      orderBy: [],
+    });
+
+    expect(usage).toHaveLength(3);
+    expect(usage.reduce((sum, row) => sum + row.total_cost, 0)).toBe(
+      PERSONAL_COST + ORGANIZATION_A_COST + ORGANIZATION_B_COST
+    );
+  });
+
   it.each(['personal', 'all'])(
     'rejects bot credentials on the %s view with 403',
     async viewType => {

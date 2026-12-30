@@ -136,6 +136,15 @@ export const CODE_REVIEW_EXPORT_BASE_COLUMNS = [
   'session_id',
 ] as const;
 
+export const CODE_REVIEW_EXPORT_MAX_ROWS = 10_000;
+export const CODE_REVIEW_EXPORT_PAGE_SIZE = 500;
+
+export type CodeReviewExportCursor = {
+  createdAt: string;
+  id: string;
+  attemptNumber?: number;
+};
+
 export const CODE_REVIEW_EXPORT_ATTEMPT_COLUMNS = [
   'attempt_id',
   'attempt_number',

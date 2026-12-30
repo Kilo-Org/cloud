@@ -1,4 +1,5 @@
 import { after, NextResponse, type NextRequest } from 'next/server';
+import { captureMessage } from '@sentry/nextjs';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { z } from 'zod';
 import { getGatewayUserFromAuth, resolveGatewayBearer } from '../handlers/gateway-bearer';
@@ -604,11 +605,21 @@ export async function handleSystemOneRequest(request: NextRequest) {
     );
     if (platformAccountLimit !== null) {
       await response.body?.cancel();
-      errorExceptInTest(
-        `${isVercelRoute ? 'Vercel AI Gateway' : 'OpenRouter'} System One ${
-          platformAccountLimit === 'payment_required' ? 'balance' : 'key limit'
-        } exhausted`
-      );
+      const limitMessage = `${isVercelRoute ? 'Vercel AI Gateway' : 'OpenRouter'} System One ${
+        platformAccountLimit === 'payment_required' ? 'balance' : 'key limit'
+      } exhausted`;
+      errorExceptInTest(limitMessage);
+      captureMessage(limitMessage, {
+        level: 'error',
+        tags: { source: 'systemone-proxy' },
+        extra: {
+          status: response.status,
+          provider: route.provider.type,
+          model: requestedModel,
+          ...(organizationId && { organizationId }),
+        },
+        user: { id: user.id },
+      });
     }
     emitMetrics(response.status, ttfbMs);
     // The row reports the provider's own answer, so it agrees with the metrics

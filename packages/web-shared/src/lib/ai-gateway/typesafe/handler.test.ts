@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { z } from 'zod';
-import { captureException } from '@sentry/nextjs';
+import { captureException, captureMessage } from '@sentry/nextjs';
 import type * as Sentry from '@sentry/nextjs';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { TypeSafeClient, choice, noul, score } from '@typesafe-ai/sdk';
@@ -105,6 +105,7 @@ jest.mock('@kilocode/web-shared/lib/r2/create-client', () =>
 jest.mock('@sentry/nextjs', () => ({
   ...jest.requireActual<typeof Sentry>('@sentry/nextjs'),
   captureException: jest.fn(),
+  captureMessage: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   errorExceptInTest: jest.fn(),
@@ -1588,6 +1589,21 @@ describe('handleSystemOneRequest', () => {
     expect(JSON.stringify(body)).not.toContain('openrouter.ai');
     expect(JSON.stringify(body)).not.toContain('synthetic-key-hash');
     expect(errorExceptInTest).toHaveBeenCalledWith('OpenRouter System One key limit exhausted');
+    expect(captureMessage).toHaveBeenCalledWith(
+      'OpenRouter System One key limit exhausted',
+      expect.objectContaining({
+        level: 'error',
+        tags: { source: 'systemone-proxy' },
+        extra: expect.objectContaining({
+          status: 403,
+          provider: 'openrouter',
+          model: TYPESAFE_MODEL,
+        }),
+      })
+    );
+    expect(JSON.stringify(jest.mocked(captureMessage).mock.calls)).not.toContain(
+      'synthetic-key-hash'
+    );
     expect(wrapInSafeNextResponse).not.toHaveBeenCalled();
     await runAfter();
     expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
@@ -1616,6 +1632,18 @@ describe('handleSystemOneRequest', () => {
       error_type: 'upstream_error',
     });
     expect(errorExceptInTest).toHaveBeenCalledWith('OpenRouter System One balance exhausted');
+    expect(captureMessage).toHaveBeenCalledWith(
+      'OpenRouter System One balance exhausted',
+      expect.objectContaining({
+        level: 'error',
+        tags: { source: 'systemone-proxy' },
+        extra: expect.objectContaining({
+          status: 402,
+          provider: 'openrouter',
+          model: TYPESAFE_MODEL,
+        }),
+      })
+    );
     expect(wrapInSafeNextResponse).not.toHaveBeenCalled();
     await runAfter();
     expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(

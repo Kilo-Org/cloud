@@ -1619,6 +1619,45 @@ describe('handleSystemOneRequest', () => {
     );
   });
 
+  it('still alerts Sentry, records usage, and returns 503 when cancelling a 402 body rejects', async () => {
+    const cancel = jest.fn(() => Promise.reject(new Error('upstream socket reset')));
+    mockedFetch.mockResolvedValue(new Response(new ReadableStream({ cancel }), { status: 402 }));
+
+    const response = await handleSystemOneRequest(makeRequest());
+
+    expect(response.status).toBe(503);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(await response.json()).toEqual({
+      message: 'Service temporarily unavailable',
+      error_type: 'upstream_error',
+    });
+    expect(errorExceptInTest).toHaveBeenCalledWith('OpenRouter System One balance exhausted');
+    expect(captureMessage).toHaveBeenCalledWith(
+      'OpenRouter System One balance exhausted',
+      expect.objectContaining({
+        level: 'error',
+        tags: { source: 'systemone-proxy' },
+        extra: expect.objectContaining({
+          status: 402,
+          provider: 'openrouter',
+          model: TYPESAFE_MODEL,
+        }),
+      })
+    );
+    await runAfter();
+    expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        messageId: null,
+        hasError: true,
+        cancelled: false,
+        status_code: 402,
+        cost_mUsd: 0,
+        market_cost: 0,
+      }),
+      expect.objectContaining({ api_kind: 'systemone', status_code: 402 })
+    );
+  });
+
   it('cancels the upstream body on credit exhaustion and records the attempt row', async () => {
     const cancel = jest.fn();
     mockedFetch.mockResolvedValue(new Response(new ReadableStream({ cancel }), { status: 402 }));

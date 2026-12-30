@@ -604,7 +604,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
       isByok
     );
     if (platformAccountLimit !== null) {
-      await response.body?.cancel();
+      void response.body?.cancel().catch(() => undefined);
       const limitMessage = `${isVercelRoute ? 'Vercel AI Gateway' : 'OpenRouter'} System One ${
         platformAccountLimit === 'payment_required' ? 'balance' : 'key limit'
       } exhausted`;

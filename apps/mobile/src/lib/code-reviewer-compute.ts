@@ -7,8 +7,11 @@ import {
   isSelectableSandboxAllocation,
   type SandboxAllocation,
   sandboxDescriptorForDestination,
+  type SelectableSandboxAllocation,
 } from '@kilocode/app-shared/cloud-agent';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
+
+type ReviewComputeAllocation = Extract<SelectableSandboxAllocation, `aws-ec2-${string}`>;
 
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
 
@@ -48,7 +51,7 @@ type ReviewComputeChoice = Readonly<{
  */
 export function isReviewComputeAllocation(
   allocation: SandboxAllocation | undefined
-): allocation is SandboxAllocation {
+): allocation is ReviewComputeAllocation {
   return (
     allocation !== undefined &&
     isSelectableSandboxAllocation(allocation) &&

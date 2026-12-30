@@ -10,7 +10,6 @@
  */
 
 import {
-  type DefaultSandboxDescription,
   describeDefaultSandbox,
   formatSandboxCapacity,
   formatSandboxDestination,
@@ -46,7 +45,6 @@ export {
   getSandboxSelectionOptions,
   groupChoicesByProvider,
   isSelectableSandboxAllocation,
-  type DefaultSandboxDescription,
   type SandboxAllocationChoice,
   type SandboxAllocationGroup,
 };

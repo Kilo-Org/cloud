@@ -1,4 +1,11 @@
 import * as z from 'zod';
+import { AWS_EC2_INSTANCE_TYPES, type AwsEc2InstanceType } from './aws-ec2-instance-types';
+
+export {
+  AWS_EC2_INSTANCE_TYPE,
+  AWS_EC2_INSTANCE_TYPES,
+  type AwsEc2InstanceType,
+} from './aws-ec2-instance-types';
 
 /**
  * Canonical sandbox presentation contract shared by web, mobile, and the
@@ -26,22 +33,6 @@ export type SandboxAllocation = z.infer<typeof sandboxAllocationSchema>;
 
 /** Sandbox provider ids in the allocation catalog. */
 export type SandboxProviderId = 'cloudflare' | 'vercel' | 'cloudflare-containers' | 'aws-ec2';
-
-/** The launch template default, and the size every pinned configuration from before size tiers keeps. */
-export const AWS_EC2_INSTANCE_TYPE = 'm7i.large';
-
-/**
- * Instance types a sandbox launch may request. The stack's controller role allows
- * exactly this set in its RunInstances condition.
- */
-export const AWS_EC2_INSTANCE_TYPES = [
-  AWS_EC2_INSTANCE_TYPE,
-  'c7i.large',
-  'c7i.xlarge',
-  'm7i.xlarge',
-] as const;
-
-export type AwsEc2InstanceType = (typeof AWS_EC2_INSTANCE_TYPES)[number];
 
 /** x86 sizes the picker and sandbox info show. The instance itself reports its type. */
 export const AWS_EC2_INSTANCE_CAPACITY: Readonly<
@@ -701,6 +692,7 @@ const DESTINATION_DESCRIPTOR_KEYS: Partial<
 export function sandboxDescriptorForDestination(
   destination: SandboxDestinationLike
 ): SandboxDescriptor | null {
+  if (!Object.hasOwn(DESTINATION_DESCRIPTOR_KEYS, destination.instanceType)) return null;
   const key =
     DESTINATION_DESCRIPTOR_KEYS[destination.instanceType as SandboxDestination['instanceType']];
   return key ? SANDBOX_DESCRIPTORS[key] : null;
@@ -749,11 +741,15 @@ function getSandboxInstanceLabels(destination: SandboxDestinationLike): {
   capacity: string;
   tier?: string;
 } {
-  const awsCapacity = AWS_EC2_INSTANCE_CAPACITY[destination.instanceType as AwsEc2InstanceType];
+  const awsCapacity = Object.hasOwn(AWS_EC2_INSTANCE_CAPACITY, destination.instanceType)
+    ? AWS_EC2_INSTANCE_CAPACITY[destination.instanceType as AwsEc2InstanceType]
+    : undefined;
   const descriptor = sandboxDescriptorForDestination(destination);
   const destinationLabel = descriptor
     ? descriptor.label
-    : RETIRED_DESTINATION_LABELS[destination.instanceType as RetiredDestinationInstance];
+    : Object.hasOwn(RETIRED_DESTINATION_LABELS, destination.instanceType)
+      ? RETIRED_DESTINATION_LABELS[destination.instanceType as RetiredDestinationInstance]
+      : undefined;
   const name = awsCapacity
     ? `${awsCapacity.vcpus} vCPU · ${awsCapacity.memoryGib} GiB`
     : (destinationLabel ?? destination.instanceType);
@@ -814,20 +810,27 @@ export function getSandboxSelectionOptions<T extends SandboxSelectionOptionLike>
       option =>
         option.unavailableReason === undefined && option.repositoryUnavailableReason === undefined
     )
-    .map((option, index) => ({
-      option,
-      index,
-      allocation: getSandboxAllocation(option.allocation),
-    }))
+    .map((option, index) => {
+      const allocation = getSandboxAllocation(option.allocation);
+      if (allocation !== undefined) {
+        return { option, index, provider: ALLOCATION_REQUESTS[allocation].provider };
+      }
+      const destination = destinationLikeSchema.safeParse(option.allocation);
+      return {
+        option,
+        index,
+        provider: destination.success ? destination.data.provider : null,
+      };
+    })
     .sort((left, right) => {
-      if (!left.allocation || !right.allocation) return left.index - right.index;
-      const leftProvider = ALLOCATION_REQUESTS[left.allocation].provider;
-      const rightProvider = ALLOCATION_REQUESTS[right.allocation].provider;
-      return (
-        Number(leftProvider.account !== 'byoc') - Number(rightProvider.account !== 'byoc') ||
-        leftProvider.id.localeCompare(rightProvider.id) ||
-        left.index - right.index
-      );
+      const leftRank = left.provider === null ? 2 : left.provider.account === 'byoc' ? 0 : 1;
+      const rightRank = right.provider === null ? 2 : right.provider.account === 'byoc' ? 0 : 1;
+      if (leftRank !== rightRank) return leftRank - rightRank;
+      if (left.provider !== null && right.provider !== null) {
+        const providerOrder = left.provider.id.localeCompare(right.provider.id);
+        if (providerOrder !== 0) return providerOrder;
+      }
+      return left.index - right.index;
     })
     .map(entry => entry.option);
 }

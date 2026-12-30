@@ -2,7 +2,11 @@ import { useCallback, useMemo } from 'react';
 import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { getQueryErrorCode, NON_RETRYABLE_QUERY_ERROR_CODES } from '@/lib/trpc/query-error';
-import type { BreakdownDimension } from '@/routers/usage-analytics-schemas';
+import type {
+  BreakdownDimension,
+  DashboardErrors,
+  DashboardOutput,
+} from '@/routers/usage-analytics-schemas';
 import type { Dimension, Granularity, MetricKey, PeriodOption } from './types';
 import type { DateRange } from './date-range';
 import {
@@ -314,6 +318,59 @@ export function useLoadUsageExport(
   }, [trpc, queryClient, args]);
 }
 
+function firstRetryableDashboardWidgetError(
+  errors: DashboardErrors | undefined
+): DashboardErrors[keyof DashboardErrors] {
+  if (!errors) return undefined;
+  for (const error of Object.values(errors)) {
+    if (error !== undefined && shouldRetryUsageQuery(0, { data: { code: error.code } })) {
+      return error;
+    }
+  }
+  return undefined;
+}
+
+export function hasRetryableUsageDashboardWidgetError(
+  data: Pick<DashboardOutput, 'errors'> | undefined
+): boolean {
+  return firstRetryableDashboardWidgetError(data?.errors) !== undefined;
+}
+
+const USAGE_DASHBOARD_WIDGET_RETRY_BASE_DELAY_MS = 1_000;
+const USAGE_DASHBOARD_WIDGET_RETRY_MAX_DELAY_MS = 30_000;
+
+function usageDashboardWidgetRetryDelayMs(failureCount: number): number {
+  return Math.min(
+    USAGE_DASHBOARD_WIDGET_RETRY_BASE_DELAY_MS * 2 ** failureCount,
+    USAGE_DASHBOARD_WIDGET_RETRY_MAX_DELAY_MS
+  );
+}
+
+function usageDashboardAbortError(signal: AbortSignal): unknown {
+  return (
+    signal.reason ??
+    Object.assign(new Error('Usage dashboard request aborted'), { name: 'AbortError' })
+  );
+}
+
+function waitForUsageDashboardRetry(delayMs: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(usageDashboardAbortError(signal));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(usageDashboardAbortError(signal as AbortSignal));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, delayMs);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 export function useUsageDashboard(
   args: CommonArgs & {
     includeUserBreakdown: boolean;
@@ -329,25 +386,66 @@ export function useUsageDashboard(
   }
 ) {
   const trpc = useTRPC();
+  const queryOptions = trpc.usageAnalytics.getDashboard.queryOptions(
+    {
+      ...commonFilters(args),
+      metric: args.metric,
+      splitBy: args.splitBy,
+      tableGroupBy: args.tableGroupBy,
+      tableLimit: args.tableLimit ?? USAGE_BREAKDOWN_LIMITS.table,
+      includeUserBreakdown: args.includeUserBreakdown,
+      featureLimit: args.featureLimit ?? USAGE_BREAKDOWN_LIMITS.feature,
+      modelLimit: args.modelLimit ?? USAGE_BREAKDOWN_LIMITS.model,
+      projectLimit: args.projectLimit ?? USAGE_BREAKDOWN_LIMITS.project,
+      userLimit: args.userLimit ?? USAGE_BREAKDOWN_LIMITS.user,
+    },
+    USAGE_QUERY_TRPC_OPTIONS
+  );
+  const fetchDashboard = queryOptions.queryFn;
   return useQuery({
-    ...trpc.usageAnalytics.getDashboard.queryOptions(
-      {
-        ...commonFilters(args),
-        metric: args.metric,
-        splitBy: args.splitBy,
-        tableGroupBy: args.tableGroupBy,
-        tableLimit: args.tableLimit ?? USAGE_BREAKDOWN_LIMITS.table,
-        includeUserBreakdown: args.includeUserBreakdown,
-        featureLimit: args.featureLimit ?? USAGE_BREAKDOWN_LIMITS.feature,
-        modelLimit: args.modelLimit ?? USAGE_BREAKDOWN_LIMITS.model,
-        projectLimit: args.projectLimit ?? USAGE_BREAKDOWN_LIMITS.project,
-        userLimit: args.userLimit ?? USAGE_BREAKDOWN_LIMITS.user,
-      },
-      USAGE_QUERY_TRPC_OPTIONS
-    ),
+    ...queryOptions,
+    // Per-widget failures arrive inside a successful dashboard response, so
+    // React Query's `retry` only sees transport failures. Retry retryable
+    // widget errors here with the same bounded backoff so a transient read
+    // failure recovers before rendering or caching the error.
+    queryFn: async context => {
+      if (typeof fetchDashboard !== 'function') {
+        throw new Error('Dashboard query function is unavailable');
+      }
+      const { signal } = context;
+      if (signal?.aborted) {
+        throw usageDashboardAbortError(signal);
+      }
+      let data = await fetchDashboard(context);
+      let failureCount = 0;
+      let pendingError: unknown;
+      for (;;) {
+        if (pendingError === undefined) {
+          const retryableError = firstRetryableDashboardWidgetError(data.errors);
+          if (!retryableError) return data;
+          pendingError = { data: { code: retryableError.code } };
+        }
+        // Widget failures and retry transport failures share one bounded
+        // attempt budget, and keep the last partial dashboard when exhausted.
+        if (!shouldRetryUsageQuery(failureCount, pendingError)) return data;
+        await waitForUsageDashboardRetry(usageDashboardWidgetRetryDelayMs(failureCount), signal);
+        if (signal?.aborted) {
+          throw usageDashboardAbortError(signal);
+        }
+        try {
+          data = await fetchDashboard(context);
+          pendingError = undefined;
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          pendingError = error;
+        }
+        failureCount += 1;
+      }
+    },
     enabled: args.enabled ?? true,
     retry: shouldRetryUsageQuery,
-    staleTime: USAGE_STALE_TIME_MS,
+    staleTime: query =>
+      hasRetryableUsageDashboardWidgetError(query.state.data) ? 0 : USAGE_STALE_TIME_MS,
   });
 }
 

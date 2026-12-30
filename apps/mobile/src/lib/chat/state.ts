@@ -268,7 +268,7 @@ export function notifyChatsChanged(affected: readonly string[] = []): void {
   scheduleListNotification(affected);
 }
 
-export type ChatListWatcher = (changed: readonly string[]) => void;
+type ChatListWatcher = (changed: readonly string[]) => void;
 
 export function watchChats(watcher: ChatListWatcher): () => void {
   listWatchers.add(watcher);

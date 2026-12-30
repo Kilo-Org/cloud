@@ -375,7 +375,7 @@ export function useChatList(place: ChatPlace | null): ChatList {
 }
 
 /** The conversation header's own summary, read for one session rather than a page. */
-export type ChatHeader = {
+type ChatHeader = {
   readonly summary: ChatSummary | null;
   readonly rename: (title: string) => Promise<void>;
 };

@@ -94,26 +94,26 @@ export type ChatPageItem = ChatSummary & {
 };
 
 /** One bounded page of chats, newest first. */
-export type ChatPage = {
+type ChatPage = {
   readonly chats: readonly ChatPageItem[];
   /** Null once this page reached the end of the scope. */
   readonly nextCursor: ChatPageCursor | null;
 };
 
-export type ChatPageOptions = {
+type ChatPageOptions = {
   /** How many rows the page holds; one extra row may be read to detect more. */
   readonly pageSize?: number;
   readonly cursor?: ChatPageCursor | null;
 };
 
 /** One page slice in list order, with whether another row exists below it. */
-export type ChatPageSlice = {
+type ChatPageSlice = {
   readonly chats: readonly ChatPageItem[];
   readonly hasMore: boolean;
 };
 
 /** Merged loaded rows and whether an older page still exists. */
-export type ChatPageRows = {
+type ChatPageRows = {
   readonly rows: readonly ChatPageItem[];
   readonly hasMore: boolean;
 };
@@ -188,7 +188,7 @@ function summaryOfRow(row: SummaryRow): ChatPageItem {
 }
 
 /** Whether `a` is newer than `b` in the list order (descending updated_at, then rowid). */
-export function compareChatOrder(a: ChatPageItem, b: ChatPageItem): number {
+function compareChatOrder(a: ChatPageItem, b: ChatPageItem): number {
   return b.cursor.updatedAt - a.cursor.updatedAt || b.cursor.rowId - a.cursor.rowId;
 }
 

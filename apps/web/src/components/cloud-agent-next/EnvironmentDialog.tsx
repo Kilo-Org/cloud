@@ -356,6 +356,20 @@ export function EnvironmentDraftBadge({ className }: { className?: string }) {
   );
 }
 
+function samePlainVars(
+  plainVars: Record<string, string>,
+  savedPlainVars: readonly { key: string; value: string }[]
+): boolean {
+  const keys = Object.keys(plainVars);
+  return (
+    keys.length === savedPlainVars.length &&
+    savedPlainVars.every(
+      variable =>
+        Object.hasOwn(plainVars, variable.key) && plainVars[variable.key] === variable.value
+    )
+  );
+}
+
 function isEditorPage(value: string): value is EnvironmentEditorPage {
   return (
     value === 'overview' ||
@@ -548,7 +562,9 @@ function EnvironmentForm({
           environmentId: existing.id,
           ...(savedNameChanged ? { name: savedName } : {}),
           repositories: repositoriesChanged ? repositories : undefined,
-          plainVars: variables.plainVars,
+          ...(samePlainVars(variables.plainVars, savedVariables.plainVars)
+            ? {}
+            : { plainVars: variables.plainVars }),
           secrets: variables.secrets,
           networkSecrets: networkSecretChanges,
           commands,

@@ -484,8 +484,13 @@ test('pr-test-flake-gate path filters cover every stress runner entry', () => {
   assert.ok(Array.isArray(paths) && paths.length > 0, 'flake gate filters pull_request paths');
   for (const required of [
     '.github/workflows/pr-test-flake-gate.yml',
+    '.github/actions/ci-tools/action.yml',
+    '.github/actions/pnpm-store/action.yml',
     'scripts/ci/stress-changed-tests.mjs',
     'scripts/ci/resolve-base-sha.mjs',
+    'scripts/ci/run-packed-tests.mjs',
+    'scripts/ci-wiring-suites.mjs',
+    'scripts/validate.mjs',
   ]) {
     assert.ok(
       paths.some(pattern => posix.matchesGlob(required, pattern)),

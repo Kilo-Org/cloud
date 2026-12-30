@@ -1793,6 +1793,27 @@ describe('candidate-scoped organization models', () => {
     expect(mockAvailability.mock.calls[0][0].map(model => model.id)).toEqual(['openai/gpt-5.5']);
   });
 
+  it('tags a connection before an enterprise-dependent BYOK-only rule', async () => {
+    mockProviderRoutes = {
+      'anthropic/claude-opus-5': new Set(['anthropic']),
+    };
+    mockCatalog = {
+      fixtureCatalogMarker: 'preserved',
+      data: [catalogModel('anthropic/claude-opus-5')],
+    };
+    mockTagClaude.mockImplementationOnce(async (_owner, models) =>
+      models.map(model =>
+        model.id === 'anthropic/claude-opus-5' ? { ...model, hasUserByokAvailable: true } : model
+      )
+    );
+    mockIsNonTrialEnterprise.mockRejectedValueOnce(new Error('entitlement lookup failed'));
+
+    const ids = await candidateResultIds(['anthropic/claude-opus-5']);
+
+    expect(ids).toEqual(['anthropic/claude-opus-5']);
+    expect(mockIsNonTrialEnterprise).not.toHaveBeenCalled();
+  });
+
   it('tags availability only for candidates refused by gateway settings', async () => {
     mockContext.organization.settings = { data_region: 'eu' };
     mockKiloRouteIneligible = ['provider/us-only'];

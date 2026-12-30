@@ -26,7 +26,8 @@ function visibleConcreteModelIds(models: Iterable<string>, availableModelIds: Re
 
 export async function addAutoRoutingModels(
   models: OpenRouterModelsResponse['data'],
-  revisionParts?: unknown[]
+  revisionParts?: unknown[],
+  preloadedAutoFreeCandidates?: readonly string[] | null
 ): Promise<OpenRouterModelsResponse['data']> {
   const availableModelIds = new Set(models.map(model => model.id));
   if (
@@ -44,10 +45,14 @@ export async function addAutoRoutingModels(
         AUTO_SMALL_TARGET_MODELS.paid.map(target => resolveOpenRouterModelAlias(target))
       ).then(ids => [AUTO_SMALL_TARGET_MODELS.free, ...ids.filter(id => !isLatestAliasId(id))])
     : Promise.resolve([]);
+  const autoFreeCandidatesPromise =
+    preloadedAutoFreeCandidates === undefined
+      ? getAutoFreeCandidates(null).catch(() => null)
+      : Promise.resolve(preloadedAutoFreeCandidates);
   const [table, frontierTable, autoFreeCandidates, smallTargets] = await Promise.all([
     getCachedRoutingTable(),
     getCachedRoutingTable('frontier'),
-    getAutoFreeCandidates(null).catch(() => null),
+    autoFreeCandidatesPromise,
     smallTargetsPromise,
   ]);
   if (revisionParts !== undefined) {

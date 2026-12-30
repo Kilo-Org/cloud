@@ -2,9 +2,10 @@ import 'server-only';
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { captureException } from '@sentry/nextjs';
 import { z } from 'zod';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { auto_routing_custom_routers, user_model_preferences } from '@kilocode/db/schema';
 import {
+  MAX_CUSTOM_ROUTERS_PER_OWNER,
   customRouterModelId,
   isCustomRouterModelId,
   parseCustomRouterModelId,
@@ -79,12 +80,8 @@ async function getAllowedModelIdsForOrg(
       rows = await db
         .select({ slug: auto_routing_custom_routers.slug })
         .from(auto_routing_custom_routers)
-        .where(
-          and(
-            eq(auto_routing_custom_routers.owned_by_organization_id, organizationId),
-            inArray(auto_routing_custom_routers.slug, [...orgCustomRouterSlugs])
-          )
-        );
+        .where(eq(auto_routing_custom_routers.owned_by_organization_id, organizationId))
+        .limit(MAX_CUSTOM_ROUTERS_PER_OWNER);
     } catch (error) {
       captureException(error, {
         tags: { endpoint: 'organizations/models' },
@@ -92,20 +89,25 @@ async function getAllowedModelIdsForOrg(
       });
     }
     for (const row of rows) {
-      allowed.add(customRouterModelId('org', row.slug));
+      if (orgCustomRouterSlugs.has(row.slug)) {
+        allowed.add(customRouterModelId('org', row.slug));
+      }
     }
   }
 
   if (catalogCandidateIds.size === 0) return allowed;
 
   let useFullCatalog = false;
+  let autoFreeCandidates: readonly string[] | null | undefined;
   const candidateIdsWithAutoRouting = new Set(catalogCandidateIds);
   if (candidateIdsWithAutoRouting.has(KILO_AUTO_FREE_MODEL.id)) {
     try {
-      for (const id of await getAutoFreeCandidates(null)) {
+      autoFreeCandidates = await getAutoFreeCandidates(null);
+      for (const id of autoFreeCandidates) {
         candidateIdsWithAutoRouting.add(id);
       }
     } catch {
+      autoFreeCandidates = null;
       // Without the free candidate list, compose the full catalog so the
       // auto-routing visibility check sees exactly what the picker sees.
       useFullCatalog = true;
@@ -124,7 +126,7 @@ async function getAllowedModelIdsForOrg(
     }
   );
   const data = catalogCandidateIds.has(KILO_AUTO_FREE_MODEL.id)
-    ? await addAutoRoutingModels(result.data)
+    ? await addAutoRoutingModels(result.data, undefined, autoFreeCandidates)
     : result.data;
   for (const model of data) {
     allowed.add(model.id);

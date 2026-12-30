@@ -48,6 +48,7 @@ import {
   compileByokOnlyRules,
   hasNonVirtualProvider,
   isBlockedByByokOnlyRules,
+  isExhaustedByByokOnlyRules,
 } from '@kilocode/web-shared/lib/ai-gateway/kilo-routes-exhausted';
 import { kiloRouteIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
 import { getOrganizationGatewaySettings } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
@@ -371,6 +372,25 @@ async function getCandidateScopedAvailableModels({
     const config = await getByokOnlyProvidersConfig();
     if (config.rules.length > 0) {
       const rules = compileByokOnlyRules(config);
+      const enterpriseDependentIndices: number[] = [];
+      for (let i = 0; i < currentModels.length; i++) {
+        const model = currentModels[i];
+        if (model.hasUserByokAvailable === true) continue;
+        const routes = providersFor(model);
+        if (!hasNonVirtualProvider(routes)) continue;
+        if (
+          !customLlmIds.has(model.id) &&
+          isExhaustedByByokOnlyRules(rules.all, model.id, routes) &&
+          !isExhaustedByByokOnlyRules(rules.nonTrialEnterprise, model.id, routes)
+        ) {
+          enterpriseDependentIndices.push(i);
+        }
+      }
+      const availabilityTaggedIndices = new Set<number>();
+      if (enterpriseDependentIndices.length > 0) {
+        currentModels = await tagAvailabilityAt(currentModels, enterpriseDependentIndices);
+        for (const index of enterpriseDependentIndices) availabilityTaggedIndices.add(index);
+      }
       for (let i = 0; i < currentModels.length; i++) {
         const model = currentModels[i];
         if (model.hasUserByokAvailable === true) continue;
@@ -380,13 +400,17 @@ async function getCandidateScopedAvailableModels({
           byokOnlyBlockedIndices.add(i);
         }
       }
+      if (byokOnlyBlockedIndices.size > 0) {
+        const untaggedBlockedIndices = [...byokOnlyBlockedIndices].filter(
+          index => !availabilityTaggedIndices.has(index)
+        );
+        currentModels = await tagAvailabilityAt(currentModels, untaggedBlockedIndices);
+        currentModels = currentModels.filter(
+          (model, index) =>
+            !byokOnlyBlockedIndices.has(index) || model.hasUserByokAvailable === true
+        );
+      }
     }
-  }
-  if (byokOnlyBlockedIndices.size > 0) {
-    currentModels = await tagAvailabilityAt(currentModels, [...byokOnlyBlockedIndices]);
-    currentModels = currentModels.filter(
-      (model, index) => !byokOnlyBlockedIndices.has(index) || model.hasUserByokAvailable === true
-    );
   }
 
   const { openRouterDisabled, dataRegion } = getOrganizationGatewaySettings(organization);

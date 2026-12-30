@@ -242,7 +242,6 @@ export async function storeGitLabOAuthIntegration(
             changedInstance || changedAccount
               ? generateWebhookSecret()
               : (currentWebhookSecret ?? generateWebhookSecret()),
-          auth_type: 'oauth',
           ...oauthMetadata.set,
           ...(retirement.set ?? {}),
         },
@@ -368,7 +367,6 @@ export async function storeGitLabOAuthIntegration(
 
   const metadata: Record<string, unknown> = {
     webhook_secret: generateWebhookSecret(),
-    auth_type: 'oauth',
     ...gitLabOAuthMetadataFields(input).set,
   };
 

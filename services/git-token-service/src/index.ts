@@ -2274,10 +2274,9 @@ export class GitTokenRPCEntrypoint
   }
 
   #getGitLabAuthType(integration: GitLabLookupSuccess): GitLabAuthType | null {
-    if (integration.integrationType === 'oauth' || integration.integrationType === 'pat') {
-      return integration.integrationType;
-    }
-    return integration.metadata.auth_type ?? null;
+    return integration.integrationType === 'oauth' || integration.integrationType === 'pat'
+      ? integration.integrationType
+      : null;
   }
 
   #getGitLabSessionIdentity(integration: GitLabLookupSuccess): GitLabSessionIdentity | null {

@@ -20,7 +20,6 @@ export type GitLabLookupParams = {
 
 export type GitLabIntegrationMetadata = {
   gitlab_instance_url?: string;
-  auth_type?: 'oauth' | 'pat';
 };
 
 export type AuthorizedGitLabIntegration = {
@@ -54,7 +53,6 @@ export type GitLabRepositoryMatch = AuthorizedGitLabIntegration & {
 const GitLabMetadataSchema = z
   .object({
     gitlab_instance_url: z.string().optional(),
-    auth_type: z.enum(['oauth', 'pat']).optional(),
   })
   .passthrough();
 

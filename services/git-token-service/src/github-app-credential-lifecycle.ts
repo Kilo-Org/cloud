@@ -755,25 +755,9 @@ export class GitHubAppCredentialLifecycle {
       attemptId,
     });
     if (!holdsLease) return 'transient_failure';
-    const [authorization] = await tx
-      .select()
-      .from(user_github_app_tokens)
-      .where(eq(user_github_app_tokens.id, candidate.id))
-      .limit(1);
-    if (!authorization) {
-      this.invalidateCredentialCaches(candidate.id);
-      return 'transient_failure';
-    }
-    if (authorization.revoked_at) {
-      this.invalidateCredentialCaches(candidate.id);
-      return 'terminal_rejection';
-    }
-    if (authorization.credential_source !== 'github_app') return 'refreshed';
-    if (authorization.credential_version !== candidate.credential_version) {
-      // A concurrent refresh committed the new secrets while this request
-      // waited on the token endpoint: its credential is current and healthy.
-      return 'refreshed';
-    }
+    const selected = await this.selectAuthorizationForRefresh(tx, candidate, { force: true });
+    if (typeof selected !== 'object') return selected;
+    const { authorization } = selected;
     if (refreshed.status !== 'available') return refreshed.status;
     if (!this.writerMatches(writer, authorization)) return 'transient_failure';
 

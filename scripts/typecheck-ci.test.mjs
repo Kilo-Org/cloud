@@ -10315,6 +10315,27 @@ test('cache restore and save slots cover exactly the supported bin width', () =>
     );
 });
 
+test('check-md-table-padding sparse-checks out every markdown file without blobs', () => {
+  const workflow = loadWorkflow(
+    readFileSync(
+      new URL('../.github/workflows/check-md-table-padding.yml', import.meta.url),
+      'utf8'
+    )
+  );
+  const checkouts = workflow.jobs.check.steps.filter(step =>
+    String(step.uses ?? '').includes('/checkout@')
+  );
+  assert.equal(checkouts.length, 1);
+  const checkout = checkouts[0];
+  assert.equal(checkout.with.ref, '${{ github.event.pull_request.head.sha || github.sha }}');
+  assert.equal(checkout.with.filter, 'blob:none');
+  assert.equal(checkout.with['sparse-checkout-cone-mode'], false);
+  assert.equal(
+    checkout.with['sparse-checkout'],
+    '/*.md\n/**/*.md\n/.nvmrc\n/script/check-md-table-padding.ts\n'
+  );
+});
+
 test('selected workspace skips and missing bin receipts fail the required check', () => {
   const step = ciJobs.test.steps.find(s => s.name === 'Check test results');
   assert.equal(step.env.WORKSPACE_EXPECTED, '${{ needs.changes.outputs.workspace_expected }}');

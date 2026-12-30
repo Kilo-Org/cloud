@@ -121,16 +121,29 @@ export function useClosedWorktreeChatTabs(
   const refresh = useCallback(
     async (worktreeIds: readonly string[]) => {
       const ids = [...new Set(worktreeIds)].map(id => cloudAgentWorktreeIdSchema.parse(id));
-      const refreshTabQueries = refreshWorkspaceTabQueries(queryClient, {
+      const tabFilter = {
         ...trpc.cliSessionsV2.workspaceChats.pathFilter(),
-        predicate: query => {
+        predicate: (query: { queryKey: readonly unknown[] }) => {
           const input = sidebarQueryInput(query.queryKey);
           return (
             sidebarQueryMatchesScope(query.queryKey, organizationId, userId) &&
             ids.some(id => id === input?.worktreeId)
           );
         },
-      });
+      };
+      const refreshTabQueries = (async () => {
+        // Let non-pagination fetches that started before a local mutation settle so the refresh
+        // rereads the server state instead of accepting their older response.
+        const pending = queryClient
+          .getQueryCache()
+          .findAll(tabFilter)
+          .filter(
+            query => query.state.fetchStatus === 'fetching' && !query.state.fetchMeta?.fetchMore
+          )
+          .map(query => query.promise);
+        if (pending.length > 0) await Promise.allSettled(pending);
+        await refreshWorkspaceTabQueries(queryClient, tabFilter);
+      })();
       const refreshSummaries = (async () => {
         for (let offset = 0; offset < ids.length; offset += 200) {
           const queryOptions = trpc.cliSessionsV2.workspaceSummaries.queryOptions({

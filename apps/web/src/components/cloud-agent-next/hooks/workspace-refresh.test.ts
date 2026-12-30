@@ -538,3 +538,68 @@ it('does not trim or refetch an infinite query that becomes inactive while a fet
     queryClient.clear();
   }
 });
+
+it('joins a non-pagination fetch that is already in flight', async () => {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  const queryKey = ['workspaceSummaries', 'in-flight'];
+  const pending = Promise.withResolvers<{ value: string }>();
+  const queryFn = jest.fn(() => pending.promise);
+  const observer = new QueryObserver(queryClient, {
+    queryKey,
+    queryFn,
+  });
+  const unsubscribe = observer.subscribe(() => undefined);
+  try {
+    for (let attempt = 0; attempt < 20 && queryFn.mock.calls.length === 0; attempt++) {
+      await Promise.resolve();
+    }
+    expect(queryFn).toHaveBeenCalledTimes(1);
+
+    const refresh = refreshWorkspaceTabQueries(queryClient, { queryKey });
+    pending.resolve({ value: 'fresh' });
+    await refresh;
+
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryData(queryKey)).toEqual({ value: 'fresh' });
+  } finally {
+    unsubscribe();
+    observer.destroy();
+    queryClient.clear();
+  }
+});
+
+it('evaluates the filter predicate once per cached query', async () => {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  const activeKey = ['workspaceSummaries', 'active'];
+  const inactiveKey = ['workspaceSummaries', 'inactive'];
+  const unrelatedKey = ['otherSummaries'];
+  queryClient.setQueryData(inactiveKey, { value: 'inactive' });
+  queryClient.setQueryData(unrelatedKey, { value: 'unrelated' });
+  const activeFn = jest.fn(async () => ({ value: 'fresh' }));
+  const observer = new QueryObserver(queryClient, {
+    queryKey: activeKey,
+    queryFn: activeFn,
+    initialData: { value: 'stale' },
+  });
+  const unsubscribe = observer.subscribe(() => undefined);
+  try {
+    const predicate = jest.fn(
+      (query: { queryKey: readonly unknown[] }) => query.queryKey[0] === 'workspaceSummaries'
+    );
+    await refreshWorkspaceTabQueries(queryClient, { predicate });
+
+    expect(predicate).toHaveBeenCalledTimes(3);
+    expect(activeFn).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryData(activeKey)).toEqual({ value: 'fresh' });
+    expect(queryClient.getQueryState(inactiveKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(unrelatedKey)?.isInvalidated).toBe(false);
+  } finally {
+    unsubscribe();
+    observer.destroy();
+    queryClient.clear();
+  }
+});

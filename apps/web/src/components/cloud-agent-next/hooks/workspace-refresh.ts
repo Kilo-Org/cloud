@@ -10,11 +10,15 @@ export async function refreshWorkspaceTabQueries(
   canRefetch = () => true
 ) {
   const cache = queryClient.getQueryCache();
-  const active = cache.findAll({ ...filter, type: 'active' });
-  await queryClient.invalidateQueries({ ...filter, refetchType: 'none' });
+  const matched = cache.findAll(filter);
+  for (const query of matched) query.invalidate();
+  const active = matched.filter(query => query.isActive());
   const results = await Promise.allSettled(
     active.map(async query => {
-      const pending = query.state.fetchStatus === 'fetching' ? query.promise : undefined;
+      const pending =
+        query.state.fetchStatus === 'fetching' && query.state.fetchMeta?.fetchMore
+          ? query.promise
+          : undefined;
       // Preserve a pending next page, but do not let its older response absorb this refresh.
       if (pending) await Promise.allSettled([pending]);
       if (

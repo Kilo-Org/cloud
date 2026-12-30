@@ -41,6 +41,7 @@ export {
 export {
   computeDatabaseUrl,
   DatabaseTlsPolicyError,
+  MissingDatabaseConfigError,
   getDatabaseClientConfig,
   postgresConnectionTarget,
   selectedPostgresUrlVariable,

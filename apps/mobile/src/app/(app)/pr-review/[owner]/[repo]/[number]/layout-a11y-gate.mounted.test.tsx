@@ -44,7 +44,12 @@ const identity = vi.hoisted(() => {
 
 const stackState = vi.hoisted(() => ({
   mounts: 0,
+  renders: 0,
   screenOptions: [] as unknown[],
+}));
+
+const pendingProviderState = vi.hoisted(() => ({
+  userIds: [] as (string | undefined)[],
 }));
 
 vi.mock('@/lib/hooks/use-current-user-id', async () => {
@@ -60,7 +65,16 @@ vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
 }));
 vi.mock('@/lib/pr-review/pending-review-provider', () => ({
   pendingReviewDraftKey: (...parts: string[]) => parts.join(':'),
-  PendingReviewProvider: ({ children }: { children: ReactElement }) => children,
+  PendingReviewProvider: ({
+    children,
+    userId,
+  }: {
+    children: ReactElement;
+    userId: string | undefined;
+  }) => {
+    pendingProviderState.userIds.push(userId);
+    return children;
+  },
 }));
 vi.mock('@/lib/form-sheet', () => ({
   useFormSheetScreenOptions: () => ({
@@ -119,6 +133,7 @@ vi.mock('expo-router', async () => {
     screenOptions: unknown;
     children?: ReactNode;
   }) => {
+    stackState.renders += 1;
     stackState.screenOptions.push(screenOptions);
     useEffect(() => {
       stackState.mounts += 1;
@@ -156,7 +171,9 @@ beforeEach(() => {
   scene.setFocused(true);
   identity.reset();
   stackState.mounts = 0;
+  stackState.renders = 0;
   stackState.screenOptions.length = 0;
+  pendingProviderState.userIds.length = 0;
 });
 
 it('hides the PR review overview when a review sheet covers it', () => {
@@ -217,18 +234,26 @@ it('keeps the Stack mounted with stable screen options across identity changes',
   const mergeOptions = screenOptionsFor('merge');
   const stackScreenOptions = stackState.screenOptions.at(-1);
   expect(stackState.mounts).toBe(1);
+  expect(pendingProviderState.userIds.at(-1)).toBeUndefined();
 
   act(() => {
     identity.set('user-a');
   });
+  expect(pendingProviderState.userIds.at(-1)).toBe('user-a');
   act(() => {
     identity.set(undefined);
   });
+  expect(pendingProviderState.userIds.at(-1)).toBeUndefined();
   act(() => {
     identity.set('user-b');
   });
+  expect(pendingProviderState.userIds.at(-1)).toBe('user-b');
 
   expect(stackState.mounts).toBe(1);
+  // Identity updates re-render only the gate below the layout: the Stack
+  // element is not recreated at all, so it is not even re-rendered.
+  expect(stackState.renders).toBe(1);
+  expect(pendingProviderState.userIds).toEqual([undefined, 'user-a', undefined, 'user-b']);
   expect(screenOptionsFor('comment-composer')).toBe(sheetOptions);
   expect(screenOptionsFor('merge')).toBe(mergeOptions);
   expect(stackState.screenOptions.at(-1)).toBe(stackScreenOptions);
@@ -253,4 +278,9 @@ it('keeps the Stack mounted with stable screen options across identity changes',
     'merge',
     'file-navigator',
   ]);
+
+  act(() => {
+    renderer.unmount();
+  });
+  expect(scene.listenerCount()).toBe(0);
 });

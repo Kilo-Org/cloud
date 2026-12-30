@@ -15,6 +15,7 @@ import {
 import { prMergeSheetOptions } from '@/lib/pr-review/merge/merge-sheet-options';
 import { githubPrRef } from '@/lib/pr-review/provider-pr-ref';
 import { useFormSheetScreenOptions } from '@/lib/form-sheet';
+import { useStableFormSheetScreenOptions } from '@/lib/form-sheet-options';
 import { parseParam, parsePositiveIntParam } from '@/lib/route-params';
 
 type Params = {
@@ -67,41 +68,10 @@ export default function PrReviewNumberLayout() {
   const owner = parseParam(params.owner);
   const repo = parseParam(params.repo);
   const number = parsePositiveIntParam(params.number);
-  const baseSheetOptions = useFormSheetScreenOptions();
-  const {
-    presentation,
-    sheetAllowedDetents,
-    sheetGrabberVisible,
-    headerShown,
-    sheetShouldOverflowTopInset,
-    contentStyle,
-  } = baseSheetOptions;
-  // `useFormSheetScreenOptions` returns fresh objects/arrays on every call;
-  // key the memo on the primitives that can actually change so identity or
-  // connectivity re-renders keep the exact option object the router holds.
-  const detentFirst = sheetAllowedDetents[0];
-  const detentSecond = sheetAllowedDetents[1];
-  const sheetBackground = contentStyle.backgroundColor;
-  const sheetOptions = useMemo(
-    () => ({
-      presentation,
-      sheetAllowedDetents: [detentFirst, detentSecond] as [number, number],
-      sheetGrabberVisible,
-      headerShown,
-      sheetShouldOverflowTopInset,
-      contentStyle: { backgroundColor: sheetBackground },
-      sheetInitialDetentIndex: 'last' as const,
-    }),
-    [
-      presentation,
-      detentFirst,
-      detentSecond,
-      sheetGrabberVisible,
-      headerShown,
-      sheetShouldOverflowTopInset,
-      sheetBackground,
-    ]
-  );
+  const sheetOptions = useStableFormSheetScreenOptions({
+    ...useFormSheetScreenOptions(),
+    sheetInitialDetentIndex: 'last' as const,
+  });
   const mergeSheetOptions = useMemo(
     () => prMergeSheetOptions(sheetOptions, Platform.OS),
     [sheetOptions]

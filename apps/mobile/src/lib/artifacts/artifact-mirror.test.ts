@@ -17,6 +17,11 @@ import {
   type ArtifactMirrorManifest,
 } from '@/lib/artifacts/artifact-mirror-manifest';
 import {
+  currentMirrorVerificationGeneration,
+  hasFreshMirrorVerification,
+  rememberMirrorVerification,
+} from '@/lib/artifacts/artifact-mirror-verification';
+import {
   ARTIFACT_APP_GROUP_ID,
   ARTIFACT_MIRROR_DIR_NAME,
 } from '@/lib/artifacts/artifact-mirror-paths';
@@ -514,6 +519,134 @@ describe('applyArtifactSnapshot', () => {
     expect(fakeFs.listCalls.length).toBeGreaterThan(0);
   });
 
+  it('repairs only dirty, new, and removed session folders when a snapshot changes', () => {
+    const initial = snapshotOf([
+      { id: 's1', files: ['f1'] },
+      { id: 's2', files: ['f2-old'] },
+      { id: 's3' },
+      { id: 's4' },
+    ]);
+    applyArtifactSnapshot(initial);
+    fakeFs.seedFile(`${SESSIONS_DIR}/s2/stale`, 'stale');
+    fakeFs.listCalls.length = 0;
+
+    const changed = snapshotOf([
+      { id: 's2', files: ['f2'] },
+      { id: 's3' },
+      { id: 's4', files: ['f4'] },
+      { id: 's5' },
+    ]);
+    expect(applyArtifactSnapshot(changed)).toBe(true);
+
+    expect(fakeFs.has(`${SESSIONS_DIR}/s1`)).toBe(false);
+    expect(fakeFs.has(`${SESSIONS_DIR}/s2/stale`)).toBe(false);
+    expect(fakeFs.has(`${SESSIONS_DIR}/s3`)).toBe(true);
+    expect(fakeFs.has(`${SESSIONS_DIR}/s4`)).toBe(true);
+    expect(fakeFs.has(`${SESSIONS_DIR}/s5`)).toBe(true);
+    expect(fakeFs.listCalls).toEqual([
+      `${SESSIONS_DIR}/s2`,
+      `${SESSIONS_DIR}/s4`,
+      `${SESSIONS_DIR}/s5`,
+    ]);
+    expect(readArtifactMirror()).toEqual(changed);
+  });
+
+  it('updates only the index when a snapshot changes outside its file sets', () => {
+    const initial = snapshotOf([{ id: 's1', files: ['f1'] }, { id: 's2' }]);
+    applyArtifactSnapshot(initial);
+    const renamed: ArtifactMirrorManifest = {
+      ...initial,
+      sessions: initial.sessions.map(session => ({
+        id: session.id,
+        title: `${session.title} renamed`,
+        updatedAt: session.updatedAt,
+        files: session.files,
+      })),
+    };
+    fakeFs.listCalls.length = 0;
+
+    expect(applyArtifactSnapshot(renamed)).toBe(false);
+
+    expect(fakeFs.listCalls).toEqual([]);
+    expect(fakeFs.indexReplacements.at(-1)?.staged).toBe(JSON.stringify(renamed));
+    expect(readArtifactMirror()).toEqual(renamed);
+
+    // The cached bytes advanced with the index, so repeating it still skips.
+    expect(applyArtifactSnapshot(renamed)).toBe(false);
+    expect(fakeFs.listCalls).toEqual([]);
+  });
+
+  it('still performs periodic full repair when every snapshot changes', () => {
+    let now = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const initial = snapshotOf([
+      { id: 's1', files: ['keep'] },
+      { id: 's2', files: ['f0'] },
+    ]);
+    applyArtifactSnapshot(initial);
+    fakeFs.seedFile(`${SESSIONS_DIR}/s1/stale`, 'stale');
+
+    for (let run = 0; run < ARTIFACT_MIRROR_REPAIR_RUN_INTERVAL; run += 1) {
+      now += 1;
+      fakeFs.listCalls.length = 0;
+      const next = snapshotOf([
+        { id: 's1', files: ['keep'] },
+        { id: 's2', files: [`f${run + 1}`] },
+      ]);
+      expect(applyArtifactSnapshot(next)).toBe(false);
+      expect(fakeFs.listCalls).toEqual([`${SESSIONS_DIR}/s2`]);
+    }
+    expect(fakeFs.has(`${SESSIONS_DIR}/s1/stale`)).toBe(true);
+
+    fakeFs.listCalls.length = 0;
+    now += 1;
+    const repairedSnapshot = snapshotOf([
+      { id: 's1', files: ['keep'] },
+      { id: 's2', files: ['final'] },
+    ]);
+    expect(applyArtifactSnapshot(repairedSnapshot)).toBe(true);
+    expect(fakeFs.listCalls).toContain(SESSIONS_DIR);
+    expect(fakeFs.listCalls).toContain(`${SESSIONS_DIR}/s1`);
+    expect(fakeFs.has(`${SESSIONS_DIR}/s1/stale`)).toBe(false);
+  });
+
+  it('invalidates the cache and forces full repair after refusing to delete a removed session', () => {
+    const initial = snapshotOf([{ id: 's1' }, { id: 's2' }]);
+    applyArtifactSnapshot(initial);
+    const key = 'session-verification-removed';
+    rememberMirrorVerification({
+      key,
+      verifiedAt: 1_000,
+      generation: currentMirrorVerificationGeneration(),
+    });
+    fakeFs.refuseDelete(`${SESSIONS_DIR}/s2`);
+
+    const removed = snapshotOf([{ id: 's1' }]);
+    expect(applyArtifactSnapshot(removed)).toBe(false);
+    expect(fakeFs.has(`${SESSIONS_DIR}/s2`)).toBe(true);
+    expect(hasFreshMirrorVerification(key, 1_000)).toBe(false);
+
+    fakeFs.restoreDelete(`${SESSIONS_DIR}/s2`);
+    fakeFs.listCalls.length = 0;
+    expect(applyArtifactSnapshot(removed)).toBe(true);
+    expect(fakeFs.has(`${SESSIONS_DIR}/s2`)).toBe(false);
+    expect(fakeFs.listCalls).toContain(SESSIONS_DIR);
+  });
+
+  it('forces full repair after a changed session folder cannot be listed', () => {
+    const initial = snapshotOf([{ id: 's1' }, { id: 's2', files: ['f1'] }]);
+    applyArtifactSnapshot(initial);
+    fakeFs.seedFile(`${SESSIONS_DIR}/s2`, 'not a dir');
+
+    const changed = snapshotOf([{ id: 's1' }, { id: 's2', files: ['f2'] }]);
+    expect(applyArtifactSnapshot(changed)).toBe(false);
+    expect(fakeFs.readFile(MANIFEST_URI)).toBe(JSON.stringify(changed));
+
+    fakeFs.listCalls.length = 0;
+    expect(applyArtifactSnapshot(changed)).toBe(false);
+    expect(fakeFs.listCalls).toContain(SESSIONS_DIR);
+  });
+
   it('skips unchanged snapshots across several sync intervals within the repair window', () => {
     let now = 1_000_000;
     vi.spyOn(Date, 'now').mockImplementation(() => now);
@@ -579,6 +712,32 @@ describe('applyArtifactSnapshot', () => {
     expect(applyArtifactSnapshot(snapshot)).toBe(true);
     expect(fakeFs.listCalls.length).toBeGreaterThan(0);
     expect(fakeFs.has(`${SESSIONS_DIR}/s1/stale-clock`)).toBe(false);
+  });
+
+  it('invalidates cached disk verifications when it repairs or clears the mirror', () => {
+    const snapshot = snapshotOf([{ id: 's1', files: ['keep'] }]);
+    applyArtifactSnapshot(snapshot);
+
+    const key = 'session-verification';
+    rememberMirrorVerification({
+      key,
+      verifiedAt: 1_000,
+      generation: currentMirrorVerificationGeneration(),
+    });
+    expect(hasFreshMirrorVerification(key, 1_000)).toBe(true);
+
+    fakeFs.seedFile(`${SESSIONS_DIR}/s1/stale`, 'stale');
+    expect(applyArtifactSnapshot(snapshot, { forceRepair: true })).toBe(true);
+    expect(hasFreshMirrorVerification(key, 1_000)).toBe(false);
+
+    const keyAfterRepair = 'session-verification-after-repair';
+    rememberMirrorVerification({
+      key: keyAfterRepair,
+      verifiedAt: 1_000,
+      generation: currentMirrorVerificationGeneration(),
+    });
+    clearArtifactMirror();
+    expect(hasFreshMirrorVerification(keyAfterRepair, 1_000)).toBe(false);
   });
 
   it('invalidates the verification cache after a refused delete or clear', () => {

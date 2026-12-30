@@ -1,4 +1,13 @@
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createSessionCallerForRouter,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import {
+  adminBotRequestsRouter,
+  buildBotRequestsListQuery,
+  buildNewUsersPerDayQuery,
+} from './admin-bot-requests-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -10,7 +19,11 @@ import {
 } from '@kilocode/db/schema';
 import { and, eq, inArray } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
-import { buildBotRequestsListQuery, buildNewUsersPerDayQuery } from './admin-bot-requests-router';
+const testRouter = createTRPCRouter({
+  admin: createTRPCRouter({ botRequests: adminBotRequestsRouter }),
+});
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 describe('adminBotRequestsRouter.getById', () => {
   let adminUser: User;

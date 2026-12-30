@@ -1,7 +1,7 @@
 import { type TFunction } from 'i18next';
 import { describe, expect, it, vi } from 'vitest';
 
-import { convertHtmlToMarkdown } from './markdown-html-convert';
+import { convertHtmlToMarkdown, convertHtmlToMarkdownWithTail } from './markdown-html-convert';
 import { scanMarkdownCode } from './markdown-html-scan';
 import { findMarkdownImages, gateMarkdownImages } from './markdown-image-gate';
 import { countMarkdownWork } from './markdown-work-counter.test-helpers';
@@ -118,6 +118,53 @@ describe('convertHtmlToMarkdown generated fixtures', () => {
     expect(converted).toBe('**t**'.repeat(siblings));
   });
 
+  it('keeps no-angle code-only markdown unchanged', () => {
+    const block = '```ts\nconst x = 1;\n```';
+    const inline = 'run `pnpm test`';
+    expect(convertHtmlToMarkdown(block)).toBe(block);
+    expect(convertHtmlToMarkdown(inline)).toBe(inline);
+  });
+
+  it('keeps streaming tail boundaries for no-angle code-only markdown', () => {
+    const block = 'intro\n```ts\nconst x = 1';
+    expect(convertHtmlToMarkdownWithTail(block)).toEqual({ markdown: block, tailStart: 6 });
+    const inline = 'use `x`\nnext';
+    expect(convertHtmlToMarkdownWithTail(inline)).toEqual({ markdown: inline, tailStart: 8 });
+  });
+
+  it('skips the HTML parse for no-angle code-only markdown', () => {
+    const value = `\`\`\`ts\n${'const x = 1;\n'.repeat(2_000)}\`\`\``;
+    const nativeLastIndexOf = Reflect.get(String.prototype, 'lastIndexOf') as (
+      this: string,
+      search: string,
+      from?: number
+    ) => number;
+    let tagSearches = 0;
+    let result: ReturnType<typeof convertHtmlToMarkdownWithTail> = {
+      markdown: '',
+      tailStart: 0,
+    };
+    const lastIndexOfSpy = vi
+      .spyOn(String.prototype, 'lastIndexOf')
+      .mockImplementation(function countLastIndexOf(
+        this: string,
+        search: string,
+        from?: number
+      ): number {
+        if (search === '<') {
+          tagSearches += 1;
+        }
+        return nativeLastIndexOf.call(this, search, from);
+      } as never);
+    try {
+      result = convertHtmlToMarkdownWithTail(value);
+    } finally {
+      lastIndexOfSpy.mockRestore();
+    }
+    expect(result).toEqual({ markdown: value, tailStart: 0 });
+    expect(tagSearches).toBe(0);
+  });
+
   it('gates many distinct images in work linear in the input', () => {
     const count = 12_000;
     const imageMarkdown = (images: number): string =>
@@ -179,6 +226,23 @@ describe('scanMarkdownCode', () => {
     expect(scanMarkdownCode('`a\\`<b>`')).toEqual([
       { start: 0, end: 4 },
       { start: 7, end: 8, unclosed: true },
+    ]);
+  });
+
+  it('does not index paragraph breaks when there are no code spans', () => {
+    const value = 'plain text without any code spans\n\n'.repeat(2_000);
+    scanMarkdownCode('plain');
+    const work = countMarkdownWork(() => void scanMarkdownCode(value)).readUnits;
+    expect(work).toBeLessThan(value.length * 1.5);
+  });
+
+  it('keeps inline-run limits for spans after separators and blocks', () => {
+    const fence = '```\ncode\n```';
+    const value = `${fence}\n\n\`a\`b\n\n\`\`x`;
+    expect(scanMarkdownCode(value)).toEqual([
+      { start: 0, end: fence.length, block: true },
+      { start: fence.length + 2, end: fence.length + 5 },
+      { start: value.length - 3, end: value.length, unclosed: true },
     ]);
   });
 });

@@ -75,11 +75,11 @@ function historyPage(
 async function importAdapter(): Promise<{
   fetchMobileSessionSnapshotPage: (
     kiloSessionId: KiloSessionId,
-    options: { cursor?: string }
+    options: { cursor?: string; signal?: AbortSignal }
   ) => Promise<SessionSnapshotPageOutcome>;
   readMobileSessionSnapshotPage: (
     kiloSessionId: KiloSessionId,
-    options: { cursor?: string }
+    options: { cursor?: string; signal?: AbortSignal }
   ) => Promise<{ outcome: SessionSnapshotPageOutcome; parentSessionId?: string | null }>;
 }> {
   const adapter = await import('@/components/agents/mobile-session-page-adapter');
@@ -148,6 +148,37 @@ describe('fetchMobileSessionSnapshotPage', () => {
     // a non-positive length string anyway, and the manager only sets
     // `nextCursor: null` once the history is fully read.
     expect(mocks.getSessionMessagesPageQuery).toHaveBeenCalledWith({ session_id: 'ses_123' });
+  });
+
+  it('forwards the caller signal as query options without leaking it into the input', async () => {
+    mocks.getSessionMessagesPageQuery.mockResolvedValueOnce({
+      kiloSessionId: 'ses_123',
+      history: historyPage({ nextCursor: null }),
+    });
+    const controller = new AbortController();
+
+    const { fetchMobileSessionSnapshotPage } = await importAdapter();
+    await fetchMobileSessionSnapshotPage(kiloSessionId('ses_123'), {
+      cursor: 'opaque-cursor',
+      signal: controller.signal,
+    });
+
+    expect(mocks.getSessionMessagesPageQuery).toHaveBeenCalledWith(
+      { session_id: 'ses_123', cursor: 'opaque-cursor' },
+      { signal: controller.signal }
+    );
+  });
+
+  it('propagates an abort rejection unchanged', async () => {
+    const abortError = new DOMException('The operation was aborted.', 'AbortError');
+    mocks.getSessionMessagesPageQuery.mockRejectedValueOnce(abortError);
+    const controller = new AbortController();
+    controller.abort();
+
+    const { fetchMobileSessionSnapshotPage } = await importAdapter();
+    await expect(
+      fetchMobileSessionSnapshotPage(kiloSessionId('ses_123'), { signal: controller.signal })
+    ).rejects.toBe(abortError);
   });
 
   it('maps a freshly-created cloud-agent session with no messages (BUG 3, history:null) to an empty success page', async () => {

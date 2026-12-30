@@ -1,10 +1,13 @@
 // @jest-needs-db
-import { cp, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Pool } from 'pg';
-import { drizzle } from 'drizzle-orm/node-postgres';
-import { migrate } from 'drizzle-orm/node-postgres/migrator';
+import {
+  cloneWorkerDatabase,
+  ensureTemplateDatabase,
+  templateDbNameFor,
+} from '../../tests/setup/template-db';
 
 const migrationTags = [
   '0187_modern_colonel_america',
@@ -12,21 +15,34 @@ const migrationTags = [
   '0596_drop_kfactory_admin_check',
 ];
 
+const recreatedConstraintNames = [
+  'kilocode_users_is_super_admin_requires_admin_check',
+  'kilocode_users_can_view_sessions_requires_admin_check',
+  'kilocode_users_can_access_factory_requires_admin_check',
+];
+
+const recreatedColumnNames = ['is_super_admin', 'can_view_sessions', 'can_access_factory'];
+
 describe('admin permissions migration', () => {
   it('backfills only eligible Superadmins and validates default-off KFactory access alongside writes', async () => {
-    const baseUrl = new URL(process.env.POSTGRES_URL ?? '');
+    const originalUrl = process.env.POSTGRES_URL ?? '';
+    const baseUrl = new URL(originalUrl);
     if (!['localhost', '127.0.0.1'].includes(baseUrl.hostname)) {
       throw new Error('Migration test requires the local Docker PostgreSQL instance');
     }
 
-    const databaseName = `admin_permissions_migration_${crypto.randomUUID().replaceAll('-', '')}`;
+    const setupFlagDir =
+      process.env.KILO_JEST_SETUP_TMP_DIR || path.join(tmpdir(), `kilo-web-jest-${process.ppid}`);
+    await ensureTemplateDatabase(originalUrl, setupFlagDir);
+    const targetDbName = baseUrl.pathname.slice(1);
+    const templateName = templateDbNameFor(targetDbName);
+
+    const databaseName = `admin_perm_mig_${crypto.randomUUID().replaceAll('-', '')}`;
     const adminUrl = new URL(baseUrl);
     adminUrl.pathname = '/postgres';
     const databaseUrl = new URL(baseUrl);
     databaseUrl.pathname = `/${databaseName}`;
     const migrationsSource = path.resolve(__dirname, '../../../../../packages/db/src/migrations');
-    const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), 'admin-permissions-migration-'));
-    const previousMigrations = path.join(temporaryRoot, 'migrations');
     const adminPool = new Pool({ connectionString: adminUrl.toString() });
     // Every raw `pg.Pool` here needs an 'error' listener, same as the app's pools in
     // `drizzle.ts`: without one, an error emitted by an idle client crashes Node with
@@ -37,17 +53,11 @@ describe('admin permissions migration', () => {
     let testPool: Pool | undefined;
 
     try {
-      await adminPool.query(`CREATE DATABASE "${databaseName}"`);
-      await cp(migrationsSource, previousMigrations, { recursive: true });
-      for (const tag of migrationTags) await unlink(path.join(previousMigrations, `${tag}.sql`));
-
-      const journalPath = path.join(previousMigrations, 'meta', '_journal.json');
-      const journal = JSON.parse(await readFile(journalPath, 'utf8')) as {
-        entries: Array<{ tag: string }>;
-      };
-      journal.entries = journal.entries.filter(entry => !migrationTags.includes(entry.tag));
-      await writeFile(journalPath, JSON.stringify(journal, null, 2));
-
+      await cloneWorkerDatabase({
+        adminClient: adminPool,
+        dbName: databaseName,
+        templateName,
+      });
       testPool = new Pool({ connectionString: databaseUrl.toString() });
       // This pool's own database is dropped with `DROP DATABASE ... WITH (FORCE)`
       // below, which force-terminates any backend still associated with it.
@@ -60,7 +70,40 @@ describe('admin permissions migration', () => {
       testPool.on('error', err => {
         console.error('Unexpected error on idle admin migration test client', err);
       });
-      await migrate(drizzle(testPool), { migrationsFolder: previousMigrations });
+
+      // The cloned template already has the migrations applied. Remove exactly the
+      // schema these three migrations introduced, without CASCADE, so the replay below
+      // is non-vacuous and any unexpected dependent object fails loudly.
+      for (const constraint of recreatedConstraintNames) {
+        await testPool.query(
+          `ALTER TABLE "kilocode_users" DROP CONSTRAINT IF EXISTS "${constraint}"`
+        );
+      }
+      await testPool.query(
+        `ALTER TABLE "kilocode_users"
+           DROP COLUMN "is_super_admin",
+           DROP COLUMN "can_view_sessions",
+           DROP COLUMN "can_access_factory"`
+      );
+
+      const remainingColumns = await testPool.query<{ column_name: string }>(
+        `SELECT column_name FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'kilocode_users'
+            AND column_name = ANY($1::text[])
+          ORDER BY column_name`,
+        [recreatedColumnNames]
+      );
+      expect(remainingColumns.rows).toEqual([]);
+      const remainingConstraints = await testPool.query<{ conname: string }>(
+        `SELECT conname FROM pg_constraint
+          WHERE conrelid = 'public.kilocode_users'::regclass
+            AND conname = ANY($1::text[])
+          ORDER BY conname`,
+        [recreatedConstraintNames]
+      );
+      expect(remainingConstraints.rows).toEqual([]);
+
       await testPool.query(
         `INSERT INTO kilocode_users
           (id, google_user_email, google_user_name, google_user_image_url, stripe_customer_id, hosted_domain, is_admin, blocked_reason)
@@ -170,9 +213,6 @@ describe('admin permissions migration', () => {
       await testPool?.end();
       await adminPool.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
       await adminPool.end();
-      await rm(temporaryRoot, { recursive: true, force: true });
     }
-    // Runs the full migration set on a fresh database; fork PRs run on slower
-    // GitHub-hosted runners where this exceeds 60s (vs ~20s on Blacksmith).
   }, 300_000);
 });

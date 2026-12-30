@@ -456,11 +456,17 @@ describe('SSH rehydration ownership teardown invariants', () => {
     ];
     const setGate = Promise.withResolvers<undefined>();
     const setStarted = Promise.withResolvers<undefined>();
+    const { currentAuthEpoch } = await import('@/lib/auth/auth-epoch');
+    const { markPreRuntimeSshOwnerVerified, recordSshSessionOwner } = await import('./owner');
+
+    // Move the tracked mirror away from user-a so rehydration has a real owner
+    // write to suspend on rather than an identical-value no-op.
+    await markPreRuntimeSshOwnerVerified();
+    await recordSshSessionOwner('user-b');
     state.setItemGate = setGate.promise;
     state.onSetItem = () => {
       setStarted.resolve(undefined);
     };
-    const { currentAuthEpoch } = await import('@/lib/auth/auth-epoch');
     const store = await import('./session-store');
     const { closeSession } = await import('./manager');
     const { live } = await import('./live');

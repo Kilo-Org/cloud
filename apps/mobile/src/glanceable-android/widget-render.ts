@@ -6,15 +6,8 @@
  * snapshot and its deadline instead of drawing cached props.
  */
 
-import {
-  GLANCEABLE_STALE_MS,
-  type GlanceableAgentsSnapshot,
-} from '@kilocode/app-shared/glanceable-agents-snapshot';
-import {
-  buildHomeWidgetPresentationTimeline,
-  type HomeWidgetData,
-} from '@kilocode/app-shared/home-widget';
-import { parseTimestamp } from '@kilocode/app-shared/utils';
+import { type GlanceableAgentsSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { type HomeWidgetData } from '@kilocode/app-shared/home-widget';
 import { type TOptions } from 'i18next';
 import { requestWidgetUpdate } from 'react-native-android-widget';
 
@@ -35,6 +28,7 @@ import {
   getStoredWidgetSnapshot,
   getWidgetSnapshotWriteEpoch,
 } from './live-update';
+import { widgetRedrawBoundaries } from './widget-boundaries';
 import { type AndroidWidgetProps, buildCurrentWidgetProps } from './widget-props';
 
 /** Translated copy for the widget and the card's terminal line. */
@@ -69,40 +63,17 @@ export function invalidateWidgetPropsCache(): void {
   widgetPropsCache = null;
 }
 
-function nextLocalMidnight(at: number): number {
-  const date = new Date(at);
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime();
-}
-
 function validUntilFor(
   snapshot: GlanceableAgentsSnapshot,
   homeData: HomeWidgetData,
   builtAt: number
 ): number {
   let validUntil = builtAt + WIDGET_PROPS_CACHE_TTL_MS;
-  const clamp = (boundary: number): void => {
-    if (Number.isFinite(boundary) && boundary > builtAt && boundary < validUntil) {
+  for (const boundary of widgetRedrawBoundaries(snapshot, homeData, builtAt)) {
+    if (boundary < validUntil) {
       validUntil = boundary;
     }
-  };
-  if (snapshot.status === 'happy' || snapshot.status === 'stale') {
-    clamp(parseTimestamp(snapshot.expiresAt).getTime());
-    if (snapshot.status === 'happy') {
-      const updatedAt = parseTimestamp(snapshot.updatedAt).getTime();
-      if (Number.isFinite(updatedAt)) {
-        clamp(updatedAt + GLANCEABLE_STALE_MS);
-      }
-    }
   }
-  for (const entry of buildHomeWidgetPresentationTimeline(homeData, builtAt)) {
-    clamp(entry.at);
-  }
-  for (const agent of homeData.details.scheduledAgents) {
-    if (agent.scheduledAt !== null) {
-      clamp(parseTimestamp(agent.scheduledAt).getTime());
-    }
-  }
-  clamp(nextLocalMidnight(builtAt));
   return validUntil;
 }
 

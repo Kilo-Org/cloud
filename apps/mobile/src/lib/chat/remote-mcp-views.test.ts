@@ -281,6 +281,42 @@ describe('the document a view is drawn from', () => {
     expect(await readRemoteMcpView(view)).toEqual({ kind: 'tooLarge' });
   });
 
+  it('counts surrogate pairs as four bytes against the cap', async () => {
+    answering('😀'.repeat(MAX_VIEW_BYTES / 4 + 1), undefined);
+    const view = await discoveredWithChart();
+
+    expect(await readRemoteMcpView(view)).toEqual({ kind: 'tooLarge' });
+  });
+
+  it('rejects an over-cap document without scanning it by length', async () => {
+    answering('x'.repeat(MAX_VIEW_BYTES + 1), undefined);
+    const view = await discoveredWithChart();
+    const charCodeAt = vi.spyOn(String.prototype, 'charCodeAt');
+    try {
+      expect(await readRemoteMcpView(view)).toEqual({ kind: 'tooLarge' });
+      expect(charCodeAt).not.toHaveBeenCalled();
+    } finally {
+      charCodeAt.mockRestore();
+    }
+  });
+
+  it('scans an accepted document once before caching it', async () => {
+    const html = `<html><head></head><body>${'x'.repeat(4000)}</body></html>`;
+    answering(html, undefined);
+    const view = await discoveredWithChart();
+    const charCodeAt = vi.spyOn(String.prototype, 'charCodeAt');
+    try {
+      const read = await readRemoteMcpView(view);
+      expect(read.kind).toBe('ready');
+      // The raw HTML is scanned once, then the small inserted policy meta once;
+      // counting the whole wrapped document again would exceed this bound.
+      expect(charCodeAt.mock.calls.length).toBeGreaterThanOrEqual(html.length);
+      expect(charCodeAt.mock.calls.length).toBeLessThan(html.length + 1024);
+    } finally {
+      charCodeAt.mockRestore();
+    }
+  });
+
   it('is drawn when the document is exactly at the cap', async () => {
     answering('x'.repeat(MAX_VIEW_BYTES), undefined);
     const view = await discoveredWithChart();
@@ -538,6 +574,35 @@ describe('the document a view is drawn from', () => {
 
     await readRemoteMcpView(viewAt(0));
     expect(world.clients).toHaveLength(count + 1);
+  });
+
+  it('counts the inserted policy bytes against the cache byte budget', async () => {
+    const text = 'x'.repeat(MAX_VIEW_BYTES);
+    const held = Array.from({ length: 4 }, (_, index) =>
+      viewTool(`mcp_alpha_tool_${index}`, `tool_${index}`, `ui://alpha/${index}.html`)
+    );
+    world.servers = [server({ id: 'alpha' })];
+    answers.tools = () => Effect.succeed(held);
+    answering(text, undefined);
+    await ensureRemoteMcp(place);
+    const viewAt = (index: number) => {
+      const found = remoteServerView(`mcp_alpha_tool_${index}`);
+      if (found === undefined) {
+        throw new Error('the tool carries no view');
+      }
+      return found;
+    };
+
+    for (let index = 0; index < held.length; index += 1) {
+      // eslint-disable-next-line no-await-in-loop -- order decides which entry is evicted.
+      await readRemoteMcpView(viewAt(index));
+    }
+    // Four raw documents are exactly the budget, but the inserted policy bytes
+    // put the oldest entry over it, so reading it again fetches a fresh copy.
+    expect(world.clients).toHaveLength(4);
+
+    await readRemoteMcpView(viewAt(0));
+    expect(world.clients).toHaveLength(5);
   });
 });
 

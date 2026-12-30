@@ -10,7 +10,11 @@ import {
   flushQueryUpdates as flush,
   makeTestQueryClient,
 } from '@/lib/active-sessions-live-sync.test-helpers';
-import { useAgentSessions, useAgentSessionSearch } from '@/lib/hooks/use-agent-sessions';
+import {
+  useAgentSessions,
+  useAgentSessionSearch,
+  useAgentSessionsSelector,
+} from '@/lib/hooks/use-agent-sessions';
 
 const NOW_MS = Date.UTC(2026, 11, 25, 12, 0, 0);
 const MINUTE_MS = 60 * 1000;
@@ -134,6 +138,8 @@ let latest:
       search: ReturnType<typeof useAgentSessionSearch>;
     }
   | undefined = undefined;
+let gate: ReturnType<typeof useAgentSessionsSelector> | undefined = undefined;
+let gateRenders = 0;
 
 function Probe() {
   const combined = useAgentSessions({ refetchOnWindowFocus: false });
@@ -142,7 +148,14 @@ function Probe() {
   return null;
 }
 
+function GateProbe() {
+  gateRenders += 1;
+  gate = useAgentSessionsSelector({ refetchOnWindowFocus: false });
+  return null;
+}
+
 const { render, unmount } = createQueryProbe(Probe, () => client);
+const { render: renderGate, unmount: unmountGate } = createQueryProbe(GateProbe, () => client);
 
 function seed(rows: Row[]) {
   client.setQueryData(ACTIVE_KEY, { sessions: [] });
@@ -179,11 +192,14 @@ beforeEach(() => {
   clock.set(NOW_MS);
   client = makeTestQueryClient();
   latest = undefined;
+  gate = undefined;
+  gateRenders = 0;
 });
 
 afterEach(async () => {
   await act(async () => {
     unmount();
+    unmountGate();
     client.clear();
     await flush();
   });
@@ -252,5 +268,105 @@ describe('useAgentSessions clock ticks', () => {
     expect(current().combined.dateGroups).toBe(initialCombined);
     expect(current().search.dateGroups).toBe(initialSearch);
     formatToParts.mockRestore();
+  });
+
+  it('keeps the gate selector idle across ticks and reads no row timestamps', async () => {
+    let storedStampReads = 0;
+    const storedRows = ['s1', 's2', 's3'].map(id => ({
+      session_id: id,
+      title: id,
+      get created_at() {
+        storedStampReads += 1;
+        return '2026-12-25T10:00:00.000Z';
+      },
+      get updated_at() {
+        storedStampReads += 1;
+        return '2026-12-25T10:00:00.000Z';
+      },
+    }));
+    let activeCreatedReads = 0;
+    const activeRows = [
+      {
+        id: 'later',
+        status: 'running',
+        title: 'later',
+        connectionId: 'c1',
+        organizationId: null,
+        createdOnPlatform: 'cli',
+        get createdAt() {
+          activeCreatedReads += 1;
+          return '2026-12-25T11:00:00.000Z';
+        },
+      },
+      {
+        id: 'earlier',
+        status: 'running',
+        title: 'earlier',
+        connectionId: 'c1',
+        organizationId: null,
+        createdOnPlatform: 'cli',
+        get createdAt() {
+          activeCreatedReads += 1;
+          return '2026-12-25T09:00:00.000Z';
+        },
+      },
+    ];
+    client.setQueryData(ACTIVE_KEY, { sessions: activeRows });
+    client.setQueryData(STORED_KEY, {
+      pages: [{ cliSessions: storedRows, nextCursor: null }],
+      pageParams: [null],
+    });
+    state.active.mockReset().mockResolvedValue({ sessions: activeRows });
+    state.stored.mockReset().mockResolvedValue({ cliSessions: storedRows, nextCursor: null });
+    state.search.mockReset();
+
+    await renderGate();
+    const mounted = gate;
+    const rendersAfterMount = gateRenders;
+    expect(mounted).toBeDefined();
+    expect(rendersAfterMount).toBeGreaterThan(0);
+    const storedAfterMount = mounted?.storedSessions;
+    expect(storedAfterMount?.map(row => row.session_id)).toEqual(['s1', 's2', 's3']);
+    expect(storedAfterMount?.[0]).toBe(storedRows[0]);
+    expect(mounted?.activeSessions.map(row => row.id)).toEqual(['later', 'earlier']);
+    expect([...(mounted?.activeSessionIds ?? [])]).toEqual(['later', 'earlier']);
+    expect(storedStampReads).toBe(0);
+    expect(activeCreatedReads).toBe(0);
+
+    await act(async () => {
+      clock.set(NOW_MS + MINUTE_MS);
+      await flush();
+    });
+
+    expect(gateRenders).toBe(rendersAfterMount);
+    expect(gate?.storedSessions).toBe(storedAfterMount);
+    expect(gate?.activeSessions).toBe(mounted?.activeSessions);
+    expect(gate?.activeSessionIds).toBe(mounted?.activeSessionIds);
+    expect(storedStampReads).toBe(0);
+    expect(activeCreatedReads).toBe(0);
+  });
+
+  it('refetches page one and the active list through the gate selector', async () => {
+    const rows: Row[] = [
+      {
+        session_id: 's1',
+        title: 's1',
+        created_at: '2026-12-25T10:00:00.000Z',
+        updated_at: '2026-12-25T10:00:00.000Z',
+      },
+    ];
+    seed(rows);
+    await renderGate();
+    state.stored.mockClear();
+    state.active.mockClear();
+
+    await act(async () => {
+      await gate?.refetch();
+      await flush();
+    });
+
+    expect(state.stored).toHaveBeenCalledTimes(1);
+    expect(state.stored.mock.calls[0]?.[0]).toMatchObject({ pageParam: null });
+    expect(state.active).toHaveBeenCalledTimes(1);
   });
 });

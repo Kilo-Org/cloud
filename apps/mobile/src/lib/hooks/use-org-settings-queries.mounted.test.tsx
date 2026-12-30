@@ -295,6 +295,47 @@ describe('organization settings saves refresh the audit log', () => {
     unmount();
   });
 
+  it('guardrails save updates its cached read without refetching the membership roster', async () => {
+    const saved = { output_available: false };
+    rpc.guardrailsUpdate.mockResolvedValue(saved);
+    reconcileFirstPageMock.mockClear();
+    const { renderer, queryClient, unmount } = await mountWith(
+      () => useSaveOrgGuardrails('org-1', true),
+      {
+        organizationId: 'org-1',
+        enabled: false,
+        detectors: {
+          injection_attack: { enabled: false, action: 'block' },
+          pii: { enabled: false, action: 'log', groups: ['api_key', 'credentials'] },
+          keyword_detector: { enabled: false, action: 'block', banned_keywords: [] },
+          topic_detector: { enabled: false, topic: [] },
+          policy_violation: {
+            enabled: false,
+            action: 'block',
+            format: 'policy_text',
+            policy_text: '',
+            rules: [],
+          },
+          toxicity: { enabled: false },
+          nsfw: { enabled: false },
+          bias: { enabled: false, action: 'block' },
+          sponge_attack: { enabled: false },
+        },
+      }
+    );
+    const setQueryData = vi.spyOn(queryClient, 'setQueryData');
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+    await pressFire(renderer);
+    await waitFor(() => reconcileFirstPageMock.mock.calls.length > 0);
+
+    expect(setQueryData).toHaveBeenCalledWith(
+      [['organizations', 'guardrails', 'get'], { organizationId: 'org-1' }],
+      saved
+    );
+    expect(invalidate).not.toHaveBeenCalled();
+    unmount();
+  });
+
   it('model access save reconciles the audit log page one', async () => {
     rpc.updateAllowLists.mockResolvedValue({ success: true });
     const { queryClient, unmount } = await pressSave(() => useSaveOrgModelAccess('org-1', true), {

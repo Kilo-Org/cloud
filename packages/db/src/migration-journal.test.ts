@@ -11,7 +11,40 @@
  */
 import { describe, expect, it } from '@jest/globals';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
+
+const SNAPSHOT_HEADER_BYTES = 512;
+
+/**
+ * Snapshot documents are over a megabyte, but the chain only needs `id` and
+ * `prevId`, which drizzle writes at the top of the file. Read just the header
+ * and fall back to full parsing when the keys are not both in the prefix.
+ */
+function readSnapshotHeader(filePath: string): { id?: string; prevId?: string } {
+  const buffer = Buffer.allocUnsafe(SNAPSHOT_HEADER_BYTES);
+  const fd = fs.openSync(filePath, 'r');
+  let bytesRead = 0;
+  try {
+    bytesRead = fs.readSync(fd, buffer, 0, SNAPSHOT_HEADER_BYTES, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  const prefix = buffer.toString('utf-8', 0, bytesRead);
+  // Only top-level keys count: stop before the first nested object or array.
+  const nested = prefix.slice(1).search(/[[{]/);
+  const header = nested === -1 ? prefix : prefix.slice(0, nested + 1);
+  const id = /(?:^\{|[\n,])\s*"id"\s*:\s*"([^"]+)"/.exec(header)?.[1];
+  const prevId = /(?:^\{|[\n,])\s*"prevId"\s*:\s*"([^"]+)"/.exec(header)?.[1];
+  if (id !== undefined && prevId !== undefined) {
+    return { id, prevId };
+  }
+  const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as {
+    id?: string;
+    prevId?: string;
+  };
+  return { id: parsed.id, prevId: parsed.prevId };
+}
 
 describe('migration journal', () => {
   it('keeps a newly appended migration newer than every entry before it', () => {
@@ -133,8 +166,9 @@ describe('migration journal', () => {
       entries: { idx: number; tag: string }[];
     };
 
-    // A snapshot document is over a megabyte. Read each one, keep only the two
-    // ids the chain needs, and let the parsed document go.
+    // A snapshot document is over a megabyte. Read just the header needed for
+    // the chain instead of parsing every snapshot; the newest entries still get
+    // a full parse so a truncated or conflicted recent snapshot is caught.
     const snapshotByIdx = new Map<number, { id: string; prevId: string }>();
     const missing: number[] = [];
     for (const entry of journal.entries) {
@@ -143,11 +177,16 @@ describe('migration journal', () => {
         missing.push(entry.idx);
         continue;
       }
-      const { id, prevId } = JSON.parse(fs.readFileSync(file, 'utf-8')) as {
-        id: string;
-        prevId: string;
-      };
+      const { id, prevId } = readSnapshotHeader(file);
+      if (id === undefined || prevId === undefined) {
+        throw new Error(`snapshot ${entry.idx} is missing its id or prevId`);
+      }
       snapshotByIdx.set(entry.idx, { id, prevId });
+    }
+    for (const entry of journal.entries.slice(-5)) {
+      const file = path.join(metaDir, `${entry.idx.toString().padStart(4, '0')}_snapshot.json`);
+      if (!fs.existsSync(file)) continue;
+      JSON.parse(fs.readFileSync(file, 'utf-8'));
     }
 
     const ids = new Set([...snapshotByIdx.values()].map(snapshot => snapshot.id));
@@ -183,6 +222,31 @@ describe('migration journal', () => {
         idx: current,
         prevId: previousSnapshot.id,
       });
+    }
+  });
+
+  it('reads snapshot headers from the prefix and falls back to full JSON parsing', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'migration-journal-'));
+    try {
+      const fastPath = path.join(dir, 'fast.json');
+      fs.writeFileSync(
+        fastPath,
+        `{\n  "id": "id-1",\n  "prevId": "prev-1",\n  "version": "7",\n  "tables": {}\n}\n`
+      );
+      expect(readSnapshotHeader(fastPath)).toEqual({ id: 'id-1', prevId: 'prev-1' });
+
+      const lateKeys = path.join(dir, 'late-keys.json');
+      fs.writeFileSync(
+        lateKeys,
+        `{\n  "version": "7",\n  "pad": "${'x'.repeat(SNAPSHOT_HEADER_BYTES)}",\n  "id": "id-late",\n  "prevId": "prev-late"\n}\n`
+      );
+      expect(readSnapshotHeader(lateKeys)).toEqual({ id: 'id-late', prevId: 'prev-late' });
+
+      const malformed = path.join(dir, 'malformed.json');
+      fs.writeFileSync(malformed, '{\n  "id": "id-malformed",\n  "prevId": ');
+      expect(() => readSnapshotHeader(malformed)).toThrow(SyntaxError);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

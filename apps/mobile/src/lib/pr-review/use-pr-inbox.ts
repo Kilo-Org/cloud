@@ -32,7 +32,8 @@ export function buildPrInboxQueryOptions(
       enabled,
       staleTime: 30_000,
       ...(options.retry === false ? { retry: false } : {}),
-      getNextPageParam: lastPage => lastPage.nextCursor ?? undefined,
+      getNextPageParam: (lastPage, allPages) =>
+        allPages.length >= INBOX_MAX_PAGES ? undefined : (lastPage.nextCursor ?? undefined),
       maxPages: INBOX_MAX_PAGES,
     }
   );

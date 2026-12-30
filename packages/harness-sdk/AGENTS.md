@@ -136,7 +136,7 @@ does not control. See the model run below, where served models range from 0.28 t
 Measured on the SSE hot path, per streamed token, 200k events, Node v24.14.1,
 macOS arm64:
 
-| | codegen allowed | codegen blocked |
+|  | codegen allowed | codegen blocked |
 |---|---|---|
 | zod 4, three schemas per event | 11.3 us | not measured |
 | typia, boolean checks | 0.25 us | 0.25 us |
@@ -156,7 +156,7 @@ builds its checks at run time.
 Marginal cost through `openSession`, `ask`, the gateway and a fake transport,
 200 turns of history:
 
-| | us / token |
+|  | us / token |
 |---|---:|
 | the whole path | 7.1 |
 | the gateway alone | 7.6 |
@@ -199,7 +199,7 @@ goes back exactly as it came" for why the list is not two fields.
 
 Identifiers, measured the same day:
 
-| | us |
+|  | us |
 |---|---:|
 | one identifier, through `Effect.runSync` | 0.86 |
 | two identifiers, which is one question | 1.69 |
@@ -232,7 +232,7 @@ to this path argues from data, in either direction.
 Everything one question costs on this side, for a 200 turn session and a 200
 rule system prompt, measured 2026-09-04 on the same machine:
 
-| | us |
+|  | us |
 |---|---:|
 | `assemble` | 16.8 |
 | `messagesWire.toBody` | 5.8 |
@@ -1343,7 +1343,7 @@ say so" — so `pnpm test:e2e:tool-matrix full` is the measurement below.
 
 Measured on 2026-09-04, eleven models, every shipped tool:
 
-| | question | subagent | time | todo |
+|  | question | subagent | time | todo |
 |---|---:|---:|---:|---:|
 | Called the tool | 11 of 11 | 11 of 11 | 11 of 11 | 11 of 11 |
 | Sent a payload the schema accepted | 11 of 11 | 11 of 11 | — | 11 of 11 |
@@ -1362,7 +1362,7 @@ One model does not always see the tools it was sent. Measured on 2026-09-05,
 round in eight and then gives a date from around its training cutoff, with the
 tool plainly in the request. What was tried, on `chat_completions`:
 
-| | Called |
+|  | Called |
 |---|---:|
 | A one-line description: "Answers with the current date and time." | 2 of 6 |
 | The shipped description | 7 of 8 |
@@ -2127,7 +2127,7 @@ Add a row when you turn one off, and give the reason.
 | `import/max-dependencies` | Off for tests only. A test wires every plugin it exercises. |
 | `import/no-namespace` | Off for the two barrel tests only, `src/index.test.ts` and `src/plugins/tools/index.test.ts`. Asking what a barrel exports needs the namespace; there is no other way to read it. |
 | `typescript/no-unsafe-type-assertion` | Off for `src/plugins/remote-mcp/validator.ts` only. The permissive validator hands its `unknown` input back as the SDK's generic `T`, and an assertion is how it returns the value unchanged. |
-| `import/no-nodejs-modules` | Off for the files the override names: `src/plugins/store/node.ts`, every store test matched by the glob `src/plugins/store/*.test.ts`, `src/plugins/store/expo-fixture.ts`, the two remote-mcp fixtures, `src/plugins/conformance.test.ts`, `src/core/resume-fixture.ts` and `src/core/image.test.ts`. The store-test glob deliberately covers every store test, so a new one is exempt without an edit to this row. The store opens `node:sqlite` and the remote-mcp fixtures serve over `node:http`. The store is the package's own `/plugins/store/node` entry point, which a caller chooses to run on Node; the others are tests and fixtures. The root barrel reaches none of them. |
+| `import/no-nodejs-modules` | Off for the files the override names: `src/plugins/store/node.ts`, every store test matched by the glob `src/plugins/store/*.test.ts`, `src/plugins/store/expo-fixture.ts`, the two remote-mcp fixtures, `src/plugins/conformance.test.ts`, `src/core/resume-fixture.ts`, `src/core/image.test.ts` and `src/compiler-toolchain.test.ts`. The store-test glob deliberately covers every store test, so a new one is exempt without an edit to this row. The store opens `node:sqlite` and the remote-mcp fixtures serve over `node:http`. The store is the package's own `/plugins/store/node` entry point, which a caller chooses to run on Node; the others are tests and fixtures. The root barrel reaches none of them. `compiler-toolchain.test.ts` reads the workspace catalog and installed manifests with `node:fs`. |
 | `unicorn/no-null` | Off for `src/plugins/remote-mcp/app.ts` and `src/plugins/store/sqlite.ts`. `AppBridge` names `null` as the value of its first argument when the caller registers the handlers by hand, and this file does exactly that, so the argument is the SDK's `null` and not one this package invents. `sqlite.ts` binds SQL `NULL` for each optional column a part does not carry, and its row mapper is the one place that shape belongs. |
 | `max-lines` | Off for `src/plugins/store/expo.test.ts` and `src/plugins/store/sqlite.test.ts` only. Each drives a whole store implementation through the shared conformance cases and store-specific behavior; the suite would be less readable split along arbitrary lines. |
 

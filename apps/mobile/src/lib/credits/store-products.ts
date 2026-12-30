@@ -87,6 +87,8 @@ export function getStoreCreditExpiryCaption(
   return { key: first, expires: first === 'credits.playOneYearExpiry' };
 }
 
+const EMPTY_STORE_CREDIT_PRODUCTS: StoreCreditProduct[] = [];
+
 export function joinStoreCreditProducts(params: {
   /**
    * Part of the loader contract this mirrors from the Kilo Pass join. The
@@ -125,10 +127,10 @@ export function getStoreCreditProductsState(params: {
   queryErrorMessage: string | null;
 }) {
   const isError = params.storeErrorMessage !== null || params.isError;
-  const hasStorePrices = (params.data ?? []).some(product => product.storeProductId !== null);
+  const hasStorePrices = params.data?.some(product => product.storeProductId !== null) ?? false;
 
   return {
-    products: isError ? [] : (params.data ?? []),
+    products: isError ? EMPTY_STORE_CREDIT_PRODUCTS : (params.data ?? EMPTY_STORE_CREDIT_PRODUCTS),
     isError,
     errorMessageKey: params.storeErrorMessage ?? params.queryErrorMessage,
     // True when the store failed to answer or priced no pack at all. A partial

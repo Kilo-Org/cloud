@@ -1,6 +1,8 @@
-import React, { createElement } from 'react';
+import React, { act, createElement } from 'react';
 import type * as ReactModule from 'react';
+import type { ComponentProps } from 'react';
 import type * as ReactQuery from '@tanstack/react-query';
+import { createRequire } from 'node:module';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import {
@@ -9,6 +11,9 @@ import {
 } from '@/components/profile/account-query-retry';
 import type * as OrganizationHooks from '@/app/api/organizations/hooks';
 import type { CustomModesLayout as CustomModesLayoutComponent } from './CustomModesLayout';
+import type * as ModeFormModule from './ModeForm';
+import type { ModeTemplate } from './useModeTemplates';
+import type { OrganizationMode } from '@/lib/organizations/organization-modes';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -25,6 +30,98 @@ type ErrorCardProps = {
   onRetry: () => void;
 };
 
+const mockModeTemplates: ModeTemplate[] = [
+  {
+    id: 'template-1',
+    name: 'Template One',
+    description: 'A template',
+    config: {
+      name: 'Template Mode',
+      slug: 'template-slug',
+      roleDefinition: 'Template role',
+      description: 'Template description',
+      groups: ['read'],
+    },
+  },
+];
+
+const mockUseModeTemplates = jest.fn(() => ({
+  data: mockModeTemplates,
+  isLoading: false,
+}));
+
+jest.mock('./useModeTemplates', () => ({
+  useModeTemplates: () => mockUseModeTemplates(),
+}));
+
+jest.mock('@/lib/hooks/use-openrouter-models', () => ({
+  useModelSelectorList: () => ({ data: { data: [] }, isLoading: false, error: null }),
+}));
+
+jest.mock('@/components/ui/input', () => {
+  const React = jest.requireActual<typeof ReactModule>('react');
+  return {
+    Input: ({ onChange, ...props }: ComponentProps<'input'>) =>
+      React.createElement('input', { ...props, onInput: onChange }),
+  };
+});
+
+jest.mock('@/components/ui/textarea', () => {
+  const React = jest.requireActual<typeof ReactModule>('react');
+  return {
+    Textarea: ({ onChange, ...props }: ComponentProps<'textarea'>) =>
+      React.createElement('textarea', { ...props, onInput: onChange }),
+  };
+});
+
+jest.mock('@/components/ui/label', () => {
+  const React = jest.requireActual<typeof ReactModule>('react');
+  return {
+    Label: ({ children, ...props }: { children?: React.ReactNode }) =>
+      React.createElement('label', props, children),
+  };
+});
+
+jest.mock('@/components/ui/checkbox', () => {
+  const React = jest.requireActual<typeof ReactModule>('react');
+  return {
+    Checkbox: ({ checked }: { checked?: boolean }) =>
+      React.createElement('input', { type: 'checkbox', checked: checked === true, readOnly: true }),
+  };
+});
+
+jest.mock('@/components/ui/select', () => {
+  const React = jest.requireActual<typeof ReactModule>('react');
+  const SelectContext = React.createContext<(value: string) => void>(() => {});
+  return {
+    Select: ({
+      value,
+      onValueChange,
+      children,
+    }: {
+      value?: string;
+      onValueChange?: (value: string) => void;
+      children?: React.ReactNode;
+    }) =>
+      React.createElement(
+        SelectContext.Provider,
+        { value: (nextValue: string) => onValueChange?.(nextValue) },
+        React.createElement('div', { 'data-select-value': value }, children)
+      ),
+    SelectContent: ({ children }: { children?: React.ReactNode }) =>
+      React.createElement(React.Fragment, null, children),
+    SelectItem: ({ value, children }: { value: string; children?: React.ReactNode }) => {
+      const onSelect = React.useContext(SelectContext);
+      return React.createElement(
+        'div',
+        { role: 'button', 'data-select-item': value, onClick: () => onSelect(value) },
+        children
+      );
+    },
+    SelectTrigger: () => null,
+    SelectValue: () => null,
+  };
+});
 const mockUseQuery = jest.fn();
 const mockModesListQueryOptions = jest.fn((input: unknown, options?: QueryOptionsInput) => ({
   queryKey: ['organizations', 'modes', 'list', input],
@@ -43,6 +140,7 @@ let mockOrganizationData:
     }
   | undefined;
 let CustomModesLayout: typeof CustomModesLayoutComponent;
+let ModeForm: typeof ModeFormModule.ModeForm;
 
 jest.mock('@tanstack/react-query', () => ({
   ...jest.requireActual<typeof ReactQuery>('@tanstack/react-query'),
@@ -170,6 +268,7 @@ jest.mock('./EditModeForm', () => ({
 describe('CustomModesLayout', () => {
   beforeAll(async () => {
     ({ CustomModesLayout } = await import('./CustomModesLayout'));
+    ({ ModeForm } = await import('./ModeForm'));
   });
 
   beforeEach(() => {
@@ -293,5 +392,233 @@ describe('CustomModesLayout', () => {
 
     expect(html).toContain('Saved Organization Auto route (inactive)');
     expect(html).not.toContain('Organization Auto route<');
+  });
+});
+
+type LinkedomModule = {
+  parseHTML: (html: string) => { window: typeof globalThis; document: Document };
+};
+
+function installDom() {
+  const requireFromHere = createRequire(__filename);
+  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+  const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
+    '<html><body><div id="root"></div></body></html>'
+  );
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const previous = new Map<string, unknown>();
+  for (const name of [
+    'window',
+    'document',
+    'HTMLElement',
+    'HTMLInputElement',
+    'HTMLTextAreaElement',
+    'Element',
+    'Node',
+    'DocumentFragment',
+    'Event',
+    'IS_REACT_ACT_ENVIRONMENT',
+  ]) {
+    previous.set(name, globals[name]);
+  }
+  const DocumentFragment = function DocumentFragment() {
+    return document.createDocumentFragment();
+  };
+  Object.assign(globals, {
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    HTMLInputElement: window.HTMLInputElement,
+    HTMLTextAreaElement: window.HTMLTextAreaElement,
+    Element: window.Element,
+    Node: window.Node,
+    DocumentFragment,
+    Event: window.Event,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  const container = document.getElementById('root');
+  if (!container) throw new Error('Missing test root');
+  return {
+    window,
+    document,
+    container,
+    cleanup: () => {
+      for (const [name, value] of previous) {
+        if (value === undefined) Reflect.deleteProperty(globals, name);
+        else globals[name] = value;
+      }
+    },
+  };
+}
+
+function existingMode(slug: string): OrganizationMode {
+  return {
+    id: `mode-${slug}`,
+    organization_id: 'org-1',
+    slug,
+    name: slug,
+    config: { roleDefinition: '', groups: [] },
+    created_by: '',
+    created_at: '',
+    updated_at: '',
+  };
+}
+
+function setInputValue(field: HTMLInputElement, value: string) {
+  field.value = value;
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+function clickSelectItem(container: HTMLElement, value: string) {
+  const item = container.querySelector<HTMLElement>(`[data-select-item="${value}"]`);
+  if (!item) throw new Error(`Missing select item: ${value}`);
+  item.dispatchEvent(new Event('click', { bubbles: true }));
+}
+
+async function withModeForm(
+  props: Partial<React.ComponentProps<typeof ModeFormModule.ModeForm>>,
+  run: (
+    container: HTMLElement,
+    rerender: (
+      nextProps: Partial<React.ComponentProps<typeof ModeFormModule.ModeForm>>
+    ) => Promise<void>
+  ) => Promise<void>
+) {
+  const dom = installDom();
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(dom.container);
+  const baseProps: React.ComponentProps<typeof ModeFormModule.ModeForm> = {
+    organizationId: 'org-1',
+    onSubmit: jest.fn(async () => {}),
+    isSubmitting: false,
+    ...props,
+  };
+  const render = async (nextProps = baseProps) => {
+    await act(async () => {
+      root.render(createElement(ModeForm, nextProps));
+    });
+  };
+  try {
+    await render();
+    await run(dom.container, async nextProps => {
+      await render({ ...baseProps, ...nextProps });
+    });
+  } finally {
+    await act(async () => root.unmount());
+    dom.cleanup();
+  }
+}
+
+function inputByLabel(container: HTMLElement, label: string): HTMLInputElement {
+  const field = Array.from(container.querySelectorAll<HTMLInputElement>('input')).find(
+    input => input.id === label
+  );
+  if (!field) throw new Error(`Missing input: ${label}`);
+  return field;
+}
+
+describe('ModeForm slug derivation', () => {
+  it('preserves a template-provided slug when a template is selected', async () => {
+    await withModeForm({ existingModes: [existingMode('existing-slug')] }, async container => {
+      await act(async () => {
+        clickSelectItem(container, 'template-1');
+      });
+
+      expect(inputByLabel(container, 'name').value).toBe('Template Mode');
+      expect(inputByLabel(container, 'slug').value).toBe('template-slug');
+    });
+  });
+
+  it('keeps a manual slug edit until the mode name is edited', async () => {
+    await withModeForm({}, async container => {
+      const name = inputByLabel(container, 'name');
+      const slug = inputByLabel(container, 'slug');
+
+      await act(async () => {
+        setInputValue(name, 'Initial Name');
+      });
+      expect(slug.value).toBe('initial-name');
+
+      await act(async () => {
+        setInputValue(slug, 'custom-slug');
+      });
+      expect(slug.value).toBe('custom-slug');
+
+      await act(async () => {
+        setInputValue(name, 'Renamed Mode');
+      });
+      expect(slug.value).toBe('renamed-mode');
+    });
+  });
+
+  it('regenerates and dedupes the slug from a name edit against existing modes', async () => {
+    await withModeForm({ existingModes: [existingMode('security-reviewer')] }, async container => {
+      const name = inputByLabel(container, 'name');
+      const slug = inputByLabel(container, 'slug');
+
+      await act(async () => {
+        setInputValue(name, 'Security Reviewer');
+      });
+
+      expect(slug.value).toBe('security-reviewer-2');
+    });
+  });
+
+  it('does not derive a slug when editing an existing mode', async () => {
+    await withModeForm(
+      {
+        mode: {
+          ...existingMode('existing-mode'),
+          name: 'Existing Mode',
+        },
+      },
+      async container => {
+        const name = inputByLabel(container, 'name');
+        const slug = inputByLabel(container, 'slug');
+
+        await act(async () => {
+          setInputValue(name, 'Renamed Existing Mode');
+        });
+
+        expect(slug.value).toBe('existing-mode');
+      }
+    );
+  });
+
+  it('leaves the current slug intact when the mode name is cleared', async () => {
+    await withModeForm({}, async container => {
+      const name = inputByLabel(container, 'name');
+      const slug = inputByLabel(container, 'slug');
+
+      await act(async () => {
+        setInputValue(name, 'Initial Name');
+      });
+      expect(slug.value).toBe('initial-name');
+
+      await act(async () => {
+        setInputValue(name, '');
+      });
+      expect(slug.value).toBe('initial-name');
+    });
+  });
+
+  it('keeps a manual slug edit when the existing modes list changes', async () => {
+    await withModeForm({ existingModes: [] }, async (container, rerender) => {
+      const name = inputByLabel(container, 'name');
+      const slug = inputByLabel(container, 'slug');
+
+      await act(async () => {
+        setInputValue(name, 'Initial Name');
+      });
+      expect(slug.value).toBe('initial-name');
+
+      await act(async () => {
+        setInputValue(slug, 'manual-slug');
+      });
+      expect(slug.value).toBe('manual-slug');
+
+      await rerender({ existingModes: [existingMode('initial-name')] });
+      expect(inputByLabel(container, 'slug').value).toBe('manual-slug');
+    });
   });
 });

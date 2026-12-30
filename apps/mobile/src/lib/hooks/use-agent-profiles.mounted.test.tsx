@@ -707,12 +707,13 @@ describe('useAgentProfileMutations', () => {
       await current(holder).deleteProfile.mutateAsync({ profileId: 'profile-1' });
     });
 
-    await waitFor(() => invalidateSpy.mock.calls.length === 3);
+    await waitFor(() => invalidateSpy.mock.calls.length === 4);
     const keys = invalidateSpy.mock.calls.map(([arg]) => invalidateArg.parse(arg).queryKey);
     expect(keys).toEqual([
       ['agentProfiles', 'list', { organizationId: undefined }],
       ['agentProfiles', 'listCombined'],
       ['agentProfiles', 'listRepoBindings', { organizationId: undefined }],
+      ['agentProfiles', 'listMetadata', { organizationId: undefined }],
     ]);
     for (const key of keys) {
       expect([
@@ -741,11 +742,12 @@ describe('useAgentProfileMutations', () => {
       await current(holder).create.mutateAsync({ name: 'Org profile' });
     });
 
-    await waitFor(() => invalidateSpy.mock.calls.length === 2);
+    await waitFor(() => invalidateSpy.mock.calls.length === 3);
     const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
     expect(keys).toEqual([
       ['agentProfiles', 'list', { organizationId: 'org-1' }],
       ['agentProfiles', 'listCombined', { organizationId: 'org-1' }],
+      ['agentProfiles', 'listMetadata', { organizationId: 'org-1' }],
     ]);
     unmount();
   });
@@ -761,11 +763,12 @@ describe('useAgentProfileMutations', () => {
       await current(holder).create.mutateAsync({ name: 'Personal profile' });
     });
 
-    await waitFor(() => invalidateSpy.mock.calls.length === 2);
+    await waitFor(() => invalidateSpy.mock.calls.length === 3);
     const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
     expect(keys).toEqual([
       ['agentProfiles', 'list', { organizationId: undefined }],
       ['agentProfiles', 'listCombined'],
+      ['agentProfiles', 'listMetadata', { organizationId: undefined }],
     ]);
     unmount();
   });
@@ -781,11 +784,12 @@ describe('useAgentProfileMutations', () => {
       await current(holder).create.mutateAsync({ name: 'Org profile', organizationId: 'org-1' });
     });
 
-    await waitFor(() => invalidateSpy.mock.calls.length === 2);
+    await waitFor(() => invalidateSpy.mock.calls.length === 3);
     const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
     expect(keys).toEqual([
       ['agentProfiles', 'list', { organizationId: 'org-1' }],
       ['agentProfiles', 'listCombined', { organizationId: 'org-1' }],
+      ['agentProfiles', 'listMetadata', { organizationId: 'org-1' }],
     ]);
     unmount();
   });
@@ -801,11 +805,12 @@ describe('useAgentProfileMutations', () => {
       await current(holder).create.mutateAsync({ name: 'Org profile', setAsDefault: true });
     });
 
-    await waitFor(() => invalidateSpy.mock.calls.length === 4);
+    await waitFor(() => invalidateSpy.mock.calls.length === 5);
     const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
     expect(keys).toEqual([
       ['agentProfiles', 'list', { organizationId: 'org-1' }],
       ['agentProfiles', 'listCombined', { organizationId: 'org-1' }],
+      ['agentProfiles', 'listMetadata', { organizationId: 'org-1' }],
       ['agentProfiles', 'overview', { organizationId: 'org-1' }],
       ['agentProfiles', 'get', { organizationId: 'org-1' }],
     ]);
@@ -823,7 +828,7 @@ describe('useAgentProfileMutations', () => {
       await current(holder).update.mutateAsync({ profileId: 'profile-1', name: 'Renamed' });
     });
 
-    await waitFor(() => invalidateSpy.mock.calls.length === 5);
+    await waitFor(() => invalidateSpy.mock.calls.length === 6);
     const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
     expect(keys).toEqual([
       ['agentProfiles', 'list', { organizationId: 'org-1' }],
@@ -831,6 +836,7 @@ describe('useAgentProfileMutations', () => {
       ['agentProfiles', 'listRepoBindings', { organizationId: 'org-1' }],
       ['agentProfiles', 'overview', { profileId: 'profile-1', organizationId: 'org-1' }],
       ['agentProfiles', 'get', { profileId: 'profile-1', organizationId: 'org-1' }],
+      ['agentProfiles', 'listMetadata', { organizationId: 'org-1' }],
     ]);
     unmount();
   });

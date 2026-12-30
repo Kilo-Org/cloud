@@ -27,7 +27,8 @@ import { isPartStreaming, isReasoningPart, isToolPart } from './part-types';
 import { useToolCardImageUri } from './tool-card-image-cache';
 import { ToolDetailNotice, ToolPartDetailBoundary } from './tool-part-detail-boundary';
 import { ToolPartDetailBody } from './tool-part-detail-body';
-import { buildResultRowsModel, type ResultRowsKind } from './tool-list-model';
+import { buildResultRowsModel, buildTodoListModel, type ResultRowsKind } from './tool-list-model';
+import { buildToolPatchModel } from './tool-patch-model';
 import { useIsUntrustedTranscript } from './untrusted-transcript-context';
 import { usePartDetailAutoScroll } from './use-part-detail-auto-scroll';
 import { VanishedPartState } from './vanished-part-state';
@@ -250,26 +251,49 @@ function PartDetailSheetBody({
     () => (resultKind && resultOutput ? buildResultRowsModel(resultOutput, resultKind) : undefined),
     [resultKind, resultOutput]
   );
+  const toolPart = isToolPart(part) ? part : null;
+  const patchModel = useMemo(() => (toolPart ? buildToolPatchModel(toolPart) : null), [toolPart]);
+  const todoModel = useMemo(
+    () =>
+      isToolPart(part) && (part.tool === 'todoread' || part.tool === 'todowrite')
+        ? buildTodoListModel(part)
+        : undefined,
+    [part]
+  );
   const attachmentUri = useToolCardImageUri(part.id, !untrusted);
   const imageFailed =
     failedImage !== null && failedImage.partId === part.id && failedImage.uri === attachmentUri;
   const centered =
     !previewed &&
-    shouldCenterPartDetail(part, attachmentUri !== undefined, { imageFailed, resultModel });
+    shouldCenterPartDetail(part, attachmentUri !== undefined, {
+      imageFailed,
+      resultModel,
+      todoModel,
+    });
   const sheetContext = useMemo(
     () => ({ mode: textMode, track: trackMonoBlock }),
     [textMode, trackMonoBlock]
   );
+  const toolPartId = toolPart?.id;
+  const handleImageError = useCallback(
+    (uri: string) => {
+      if (toolPartId !== undefined) {
+        onImageError(toolPartId, uri);
+      }
+    },
+    [onImageError, toolPartId]
+  );
+  const previewNotice = useMemo(() => (previewed ? <ToolDetailNotice /> : null), [previewed]);
   const content = (
     <MonoScrollSheetProvider value={sheetContext}>
-      {isToolPart(part) ? (
+      {toolPart ? (
         <ToolPartDetailBody
-          part={part}
+          part={toolPart}
           resultModel={resultModel}
+          todoModel={todoModel}
           imageFailed={imageFailed}
-          onImageError={uri => {
-            onImageError(part.id, uri);
-          }}
+          onImageError={handleImageError}
+          patchModel={patchModel}
         />
       ) : (
         renderPartContent(part)
@@ -281,6 +305,21 @@ function PartDetailSheetBody({
       <CenteredState contentContainerClassName="px-4">
         <View className="items-center py-6">{content}</View>
       </CenteredState>
+    );
+  }
+  if (toolPart && patchModel) {
+    return (
+      <MonoScrollSheetProvider value={sheetContext}>
+        <ToolPartDetailBody
+          part={toolPart}
+          resultModel={resultModel}
+          todoModel={todoModel}
+          imageFailed={imageFailed}
+          onImageError={handleImageError}
+          patchModel={patchModel}
+          previewNotice={previewNotice}
+        />
+      </MonoScrollSheetProvider>
     );
   }
   return (

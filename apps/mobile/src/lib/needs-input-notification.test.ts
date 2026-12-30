@@ -48,6 +48,28 @@ function notifiedRow(over: Partial<NeedsInputNotificationRow> = {}): NeedsInputN
   };
 }
 
+function deferred() {
+  let resolve: () => void = () => {
+    throw new Error('deferred resolver used before initialization');
+  };
+  let reject: (reason?: unknown) => void = () => {
+    throw new Error('deferred rejecter used before initialization');
+  };
+  const promise = new Promise<void>((_resolve, _reject) => {
+    resolve = _resolve;
+    reject = _reject;
+  });
+  return { promise, resolve, reject };
+}
+
+function flushMicrotasks(): Promise<void> {
+  return new Promise(resolve => {
+    setTimeout(() => {
+      resolve();
+    }, 0);
+  });
+}
+
 beforeEach(() => {
   setSignOutActive(false);
   setTelemetrySink(null);
@@ -932,6 +954,143 @@ describe('applyNeedsInputNotifications', () => {
         updates: [],
       })
     ).resolves.toEqual({ published: [row], dismissed: [] });
+  });
+
+  it('runs dismissals and publications concurrently within the phase barrier', async () => {
+    const dismissA = deferred();
+    const dismissB = deferred();
+    const dismissByIdentifier = new Map<string, Promise<void>>([
+      ['needs-input:ses_old_a', dismissA.promise],
+      ['needs-input:ses_old_b', dismissB.promise],
+    ]);
+    mocks.dismissNotificationAsync.mockImplementation((identifier: string) =>
+      dismissByIdentifier.get(identifier)
+    );
+    const postA = deferred();
+    const postB = deferred();
+    const postByIdentifier = new Map<string, Promise<void>>([
+      ['needs-input:ses_1', postA.promise],
+      ['needs-input:ses_2', postB.promise],
+    ]);
+    mocks.scheduleNotificationAsync.mockImplementation((request: { identifier: string }) =>
+      postByIdentifier.get(request.identifier)
+    );
+    const rowA = notifiedRow({ previews: 'full' });
+    const rowB = notifiedRow({ sessionId: 'ses_2', previews: 'full' });
+
+    const pending = applyNeedsInputNotifications({
+      publish: [rowA, rowB],
+      dismiss: ['needs-input:ses_old_a', 'needs-input:ses_old_b'],
+      updates: [],
+    });
+    await flushMicrotasks();
+
+    // Both dismissals are in flight before either settles, and no post starts
+    // while any dismissal remains pending.
+    expect(mocks.dismissNotificationAsync.mock.calls).toHaveLength(2);
+    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
+
+    // Resolving out of order still holds the publication barrier until every
+    // dismissal settles.
+    dismissB.resolve();
+    await flushMicrotasks();
+    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
+    dismissA.resolve();
+    await flushMicrotasks();
+
+    expect(mocks.scheduleNotificationAsync.mock.calls).toHaveLength(2);
+    // Publications also overlap; resolve out of order to pin plan-order results.
+    postB.resolve();
+    await flushMicrotasks();
+    postA.resolve();
+
+    await expect(pending).resolves.toEqual({
+      published: [rowA, rowB],
+      dismissed: ['needs-input:ses_old_a', 'needs-input:ses_old_b'],
+    });
+  });
+
+  it('waits for a dismissal before posting the same session and isolates failures', async () => {
+    const events: TelemetryEvent[] = [];
+    setTelemetrySink(event => {
+      events.push(event);
+    });
+    const dismissOld = deferred();
+    const dismissSameSession = deferred();
+    const dismissByIdentifier = new Map<string, Promise<void>>([
+      ['needs-input:ses_old', dismissOld.promise],
+      ['needs-input:ses_1', dismissSameSession.promise],
+    ]);
+    mocks.dismissNotificationAsync.mockImplementation((identifier: string) => {
+      const pending = dismissByIdentifier.get(identifier);
+      return pending ?? Promise.resolve();
+    });
+    const postA = deferred();
+    const postB = deferred();
+    const postByIdentifier = new Map<string, Promise<void>>([
+      ['needs-input:ses_1', postA.promise],
+      ['needs-input:ses_3', postB.promise],
+    ]);
+    mocks.scheduleNotificationAsync.mockImplementation((request: { identifier: string }) =>
+      postByIdentifier.get(request.identifier)
+    );
+    const rowA = notifiedRow({ previews: 'full' });
+    const rowB = notifiedRow({ sessionId: 'ses_3', previews: 'full' });
+    const repost = notifiedRow({ sessionId: 'ses_1', kind: 'permission', previews: 'full' });
+
+    const pending = applyNeedsInputNotifications({
+      publish: [rowA, rowB],
+      dismiss: ['needs-input:ses_old', 'needs-input:ses_1'],
+      updates: [],
+    });
+    await flushMicrotasks();
+    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
+
+    dismissOld.reject(new Error('no presenter'));
+    dismissSameSession.resolve();
+    await flushMicrotasks();
+    expect(mocks.scheduleNotificationAsync.mock.calls).toHaveLength(2);
+
+    postA.resolve();
+    postB.reject(new Error('permission revoked'));
+
+    await expect(pending).resolves.toEqual({
+      published: [rowA],
+      dismissed: ['needs-input:ses_1'],
+    });
+    expect(events.map(event => event.tags?.['error.operation'])).toEqual([
+      'needs_input_dismiss',
+      'needs_input_publish',
+    ]);
+
+    // A plan that dismisses and reposts the same session still posts after the
+    // dismissal barrier and alerts again because the dismissal landed.
+    mocks.dismissNotificationAsync.mockImplementation(() => Promise.resolve());
+    mocks.scheduleNotificationAsync.mockImplementation(() => Promise.resolve());
+    mocks.dismissNotificationAsync.mockClear();
+    mocks.scheduleNotificationAsync.mockClear();
+    await applyNeedsInputNotifications({
+      publish: [repost],
+      dismiss: ['needs-input:ses_1'],
+      updates: [],
+    });
+    expect(mocks.dismissNotificationAsync.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.scheduleNotificationAsync.mock.invocationCallOrder[0] ?? 0
+    );
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ content: expect.not.objectContaining({ sound: false }) })
+    );
+  });
+
+  it('does not check notification permission when nothing is published', async () => {
+    await applyNeedsInputNotifications({
+      publish: [],
+      dismiss: ['needs-input:ses_old'],
+      updates: [],
+    });
+
+    expect(mocks.dismissNotificationAsync).toHaveBeenCalledWith('needs-input:ses_old');
+    expect(mocks.getPermissionsAsync).not.toHaveBeenCalled();
   });
 });
 

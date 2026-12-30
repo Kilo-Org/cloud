@@ -104,6 +104,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'codingPlans.getSubscriptionDetail': KILO_API_UTS_SCOPES.billingRead,
   'codingPlans.listSubscriptions': KILO_API_UTS_SCOPES.billingRead,
   'computeBilling.charges': KILO_API_UTS_SCOPES.billingRead,
+  'computeBilling.codeReviewRate': KILO_API_UTS_SCOPES.billingRead,
   'computeBilling.rates': KILO_API_UTS_SCOPES.billingRead,
   'computeBilling.sessionCharges': KILO_API_UTS_SCOPES.billingRead,
   'credits.getMobileStoreProducts': KILO_API_UTS_SCOPES.billingRead,
@@ -123,6 +124,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'user.getCreditGrantHistory': KILO_API_UTS_SCOPES.billingRead,
   'user.getCreditPurchaseHistory': KILO_API_UTS_SCOPES.billingRead,
   'user.getCreditPurchaseReceipt': KILO_API_UTS_SCOPES.billingRead,
+  'user.getCreditSummary': KILO_API_UTS_SCOPES.billingRead,
   'user.invoicesPage': KILO_API_UTS_SCOPES.billingRead,
   // kilo-api:billing.write
   'codingPlans.cancel': KILO_API_UTS_SCOPES.billingWrite,

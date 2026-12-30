@@ -24,7 +24,12 @@ jest.mock('@/lib/cloud-agent-session-history', () => ({
 }));
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createSessionCallerForRouter,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { adminRouter } from './admin-router';
 import {
   getSessionContainerMetrics,
   getSessionContainerMetricsForInfo,
@@ -40,6 +45,10 @@ import {
   cloud_billing_sku,
   container_usage_interval,
 } from '@kilocode/db/schema';
+
+const testRouter = createTRPCRouter({ admin: adminRouter });
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 async function insertAdmin(overrides: Parameters<typeof insertTestUser>[0] = {}) {
   return insertTestUser({ is_admin: true, ...overrides });

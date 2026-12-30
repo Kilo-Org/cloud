@@ -9,9 +9,14 @@ import {
 } from '@kilocode/harness-sdk/plugins/remote-mcp';
 import { Effect } from 'effect';
 
-import { utf8ByteLength } from '@/lib/utf8-utils';
+import { utf8ByteLength, utf8ByteLengthWithin } from '@/lib/utf8-utils';
 
-import { contentSecurityPolicy, MAX_VIEW_BYTES, viewDocument } from './remote-mcp-app';
+import {
+  contentSecurityPolicy,
+  MAX_VIEW_BYTES,
+  viewDocument,
+  viewPolicyMeta,
+} from './remote-mcp-app';
 import { type RemoteMcpToolView } from './remote-mcp-state';
 
 /**
@@ -56,6 +61,11 @@ type CachedViewDocument = {
   readonly document: RemoteMcpViewDocument;
   readonly bytes: number;
   readonly expiresAt: number;
+};
+
+type FetchedViewDocument = {
+  readonly document: RemoteMcpViewDocument;
+  readonly bytes: number;
 };
 
 type ViewDocumentRead = {
@@ -114,7 +124,8 @@ function cacheViewDocument(
     key,
     serverId,
     document,
-  }: Pick<CachedViewDocument, 'serverId'> & {
+    bytes,
+  }: Pick<CachedViewDocument, 'serverId' | 'bytes'> & {
     readonly key: string;
     readonly document: RemoteMcpViewDocument;
   },
@@ -123,7 +134,6 @@ function cacheViewDocument(
   if (document.kind === 'unavailable') {
     return;
   }
-  const bytes = document.kind === 'ready' ? utf8ByteLength(document.html) : 0;
   if (bytes > MAX_VIEW_DOCUMENT_BYTES) {
     return;
   }
@@ -160,7 +170,7 @@ async function fetchViewDocument(
   source: RemoteMcpViewSource,
   view: RemoteMcpToolView,
   signal: NonNullable<RemoteMcpClientDeps['signal']>
-): Promise<RemoteMcpViewDocument> {
+): Promise<FetchedViewDocument> {
   try {
     const read = await Effect.runPromise(
       remoteMcpClient(source.server, { ...source.deps, signal })
@@ -173,22 +183,24 @@ async function fetchViewDocument(
         )
     );
     if (!read.ok) {
-      return { kind: 'unavailable' };
+      return { document: { kind: 'unavailable' }, bytes: 0 };
     }
     const html = read.resource.text;
     if (html === undefined || html.trim() === '') {
-      return { kind: 'empty' };
+      return { document: { kind: 'empty' }, bytes: 0 };
     }
-    if (utf8ByteLength(html) > MAX_VIEW_BYTES) {
-      return { kind: 'tooLarge' };
+    const htmlBytes = utf8ByteLengthWithin(html, MAX_VIEW_BYTES);
+    if (htmlBytes === null) {
+      return { document: { kind: 'tooLarge' }, bytes: 0 };
     }
+    const policy = contentSecurityPolicy(read.resource._meta);
     return {
-      kind: 'ready',
-      html: viewDocument(html, contentSecurityPolicy(read.resource._meta)),
+      document: { kind: 'ready', html: viewDocument(html, policy) },
+      bytes: htmlBytes + utf8ByteLength(viewPolicyMeta(policy)),
     };
   } catch {
     // A read that threw rather than failed is still nothing to draw.
-    return { kind: 'unavailable' };
+    return { document: { kind: 'unavailable' }, bytes: 0 };
   }
 }
 
@@ -209,7 +221,7 @@ function startViewRead(
   viewReads.set(key, entry);
   entry.promise = (async (): Promise<RemoteMcpViewDocument> => {
     try {
-      const document = await fetchViewDocument(
+      const { document, bytes } = await fetchViewDocument(
         { ...source, deps: { ...source.deps, signal: controller.signal } },
         view,
         controller.signal
@@ -217,7 +229,7 @@ function startViewRead(
       if (entry.fenced) {
         return { kind: 'unavailable' };
       }
-      cacheViewDocument({ key, serverId: entry.serverId, document }, performance.now());
+      cacheViewDocument({ key, serverId: entry.serverId, document, bytes }, performance.now());
       return document;
     } catch {
       return { kind: 'unavailable' };

@@ -1421,6 +1421,8 @@ describe('user exports organization scope and SSO policy', () => {
         issuedAt: Date.now(),
         expiresAt: Date.now() + 60_000,
       },
+      // Non-interactive UTS grant metadata does not supply browser SSO proof.
+      browserSso: { ssoOrganizationId: crypto.randomUUID() },
     });
 
     expect((await caller.exportableOrganizations()).organizations.map(item => item.id)).toContain(

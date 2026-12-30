@@ -613,23 +613,39 @@ export async function getKFactoryDocument(
   if (current.contentObjectKey === null) {
     throw new Error('KFactory document content is unavailable');
   }
-  const [revisionRows, stream] = await Promise.all([
-    db
-      .select({
-        id: documentRevisions.id,
-        version: documentRevisions.version,
-        role: documentRevisions.role,
-        mediaType: documentRevisions.mediaType,
-        createdBy: documentRevisions.createdBy,
-        createdAt: documentRevisions.createdAt,
-      })
-      .from(documentRevisions)
-      .where(
-        and(eq(documentRevisions.documentId, documentId), eq(documentRevisions.taskId, taskId))
-      )
-      .orderBy(asc(documentRevisions.version)),
-    store.get(current.contentObjectKey),
-  ]);
+  const revisionPromise = db
+    .select({
+      id: documentRevisions.id,
+      version: documentRevisions.version,
+      role: documentRevisions.role,
+      mediaType: documentRevisions.mediaType,
+      createdBy: documentRevisions.createdBy,
+      createdAt: documentRevisions.createdAt,
+    })
+    .from(documentRevisions)
+    .where(and(eq(documentRevisions.documentId, documentId), eq(documentRevisions.taskId, taskId)))
+    .orderBy(asc(documentRevisions.version));
+  const streamPromise = store.get(current.contentObjectKey);
+  let acquiredStream: ReadableStream<Uint8Array> | null | undefined;
+  const trackedStreamPromise = streamPromise.then(value => {
+    acquiredStream = value;
+    return value;
+  });
+  let revisionRows: Awaited<typeof revisionPromise>;
+  let stream: ReadableStream<Uint8Array> | null;
+  try {
+    [revisionRows, stream] = await Promise.all([revisionPromise, trackedStreamPromise]);
+  } catch (error) {
+    if (acquiredStream) {
+      await acquiredStream.cancel().catch(() => {});
+    } else {
+      void trackedStreamPromise.then(
+        value => value?.cancel().catch(() => {}),
+        () => {}
+      );
+    }
+    throw error;
+  }
   if (!stream) throw new Error('KFactory document content is unavailable');
   const content = await readDocumentTextStream(stream);
   return {

@@ -50,6 +50,7 @@ function createHarness(options: {
   revisionRows?: unknown[];
   blobText?: string | null;
   holdRevision?: boolean;
+  revisionError?: Error;
 }) {
   let selectCount = 0;
   let leftJoinCondition: unknown;
@@ -87,8 +88,13 @@ function createHarness(options: {
             resolveRevisionStarted();
             const rows = options.revisionRows ?? [];
             const result = options.holdRevision
-              ? revisionGate.then(() => rows)
-              : Promise.resolve(rows);
+              ? revisionGate.then(() => {
+                  if (options.revisionError) throw options.revisionError;
+                  return rows;
+                })
+              : options.revisionError
+                ? Promise.reject(options.revisionError)
+                : Promise.resolve(rows);
             return result.then(onFulfilled, onRejected);
           }
           return Promise.resolve([]).then(onFulfilled, onRejected);
@@ -152,6 +158,28 @@ describe('getKFactoryDocument detail loading', () => {
       ],
       content: 'Document body\nПривет',
     });
+  });
+
+  it('cancels a resolved blob stream when revision loading fails', async () => {
+    const harness = createHarness({
+      documentRows: [documentRow()],
+      holdRevision: true,
+      revisionError: new Error('revision query failed'),
+    });
+    let canceled = false;
+    harness.store.get = async () =>
+      new ReadableStream<Uint8Array>({
+        cancel() {
+          canceled = true;
+        },
+      });
+
+    const read = getKFactoryDocument(harness.db, harness.store, ownerId, taskId, documentId);
+    await harness.revisionStarted;
+    harness.releaseRevision();
+
+    await expect(read).rejects.toThrow('revision query failed');
+    expect(canceled).toBe(true);
   });
 
   it('returns null for a missing document without reading revisions or blob content', async () => {

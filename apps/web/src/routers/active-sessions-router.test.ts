@@ -40,6 +40,8 @@ const mockMintAccountToken = jest.fn<(...args: unknown[]) => Promise<unknown>>()
 const mockEffectiveMemberships = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockResolveEffectiveOrganizationSsoPolicies =
   jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockResolveEffectiveOrganizationSsoPoliciesFromRows =
+  jest.fn<(...args: unknown[]) => Promise<unknown>>();
 
 jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => {
   const actual = jest.requireActual<Record<string, unknown>>(
@@ -47,7 +49,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => {
   );
   return {
     ...actual,
-    loadEffectiveMembershipRowsForUser: (...args: unknown[]) => mockEffectiveMemberships(...args),
+    loadEffectiveMembershipSsoRows: (...args: unknown[]) => mockEffectiveMemberships(...args),
   };
 });
 
@@ -59,14 +61,16 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
     ...actual,
     resolveEffectiveOrganizationSsoPolicies: (...args: unknown[]) =>
       mockResolveEffectiveOrganizationSsoPolicies(...args),
+    resolveEffectiveOrganizationSsoPoliciesFromRows: (...args: unknown[]) =>
+      mockResolveEffectiveOrganizationSsoPoliciesFromRows(...args),
   };
 });
 
 const actualEffectiveMemberships = jest.requireActual<{
-  loadEffectiveMembershipRowsForUser: (...args: unknown[]) => Promise<unknown>;
+  loadEffectiveMembershipSsoRows: (...args: unknown[]) => Promise<unknown>;
 }>('@kilocode/web-shared/lib/organizations/effective-membership');
 const actualOrganizationSsoPolicy = jest.requireActual<{
-  resolveEffectiveOrganizationSsoPolicies: (...args: unknown[]) => Promise<unknown>;
+  resolveEffectiveOrganizationSsoPoliciesFromRows: (...args: unknown[]) => Promise<unknown>;
 }>('@kilocode/web-shared/lib/organizations/organization-sso-policy');
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
@@ -191,11 +195,12 @@ describe('active-sessions-router', () => {
   beforeEach(() => {
     mockEffectiveMemberships.mockReset();
     mockEffectiveMemberships.mockImplementation((...args: unknown[]) =>
-      actualEffectiveMemberships.loadEffectiveMembershipRowsForUser(...args)
+      actualEffectiveMemberships.loadEffectiveMembershipSsoRows(...args)
     );
     mockResolveEffectiveOrganizationSsoPolicies.mockReset();
-    mockResolveEffectiveOrganizationSsoPolicies.mockImplementation((...args: unknown[]) =>
-      actualOrganizationSsoPolicy.resolveEffectiveOrganizationSsoPolicies(...args)
+    mockResolveEffectiveOrganizationSsoPoliciesFromRows.mockReset();
+    mockResolveEffectiveOrganizationSsoPoliciesFromRows.mockImplementation((...args: unknown[]) =>
+      actualOrganizationSsoPolicy.resolveEffectiveOrganizationSsoPoliciesFromRows(...args)
     );
   });
 
@@ -444,7 +449,7 @@ describe('active-sessions-router', () => {
     it('fails closed with SERVICE_UNAVAILABLE when an organization SSO policy cannot be resolved', async () => {
       const fetchSpy = jest.spyOn(global, 'fetch');
       const caller = await createCallerForUser(regularUser.id);
-      mockResolveEffectiveOrganizationSsoPolicies.mockRejectedValueOnce(
+      mockResolveEffectiveOrganizationSsoPoliciesFromRows.mockRejectedValueOnce(
         new Error('sso policy db unavailable')
       );
 
@@ -630,13 +635,41 @@ describe('active-sessions-router', () => {
         .spyOn(global, 'fetch')
         .mockResolvedValue(Response.json({ instances: [] }));
       mockEffectiveMemberships.mockResolvedValueOnce([]);
-      const resolveSpy = mockResolveEffectiveOrganizationSsoPolicies.mockResolvedValueOnce(
-        new Map()
-      );
       const caller = await createCallerForUser(noOrgUser.id);
 
       await expect(caller.activeSessions.listInstances()).resolves.toEqual({ instances: [] });
-      expect(resolveSpy).not.toHaveBeenCalled();
+      expect(mockEffectiveMemberships).toHaveBeenCalledTimes(1);
+      expect(mockResolveEffectiveOrganizationSsoPolicies).not.toHaveBeenCalled();
+      expect(mockResolveEffectiveOrganizationSsoPoliciesFromRows).not.toHaveBeenCalled();
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('reads memberships with inline SSO inputs once and deduplicates repeated organization rows', async () => {
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValue(Response.json({ instances: [] }));
+      const rows = (await actualEffectiveMemberships.loadEffectiveMembershipSsoRows(
+        regularUser.id
+      )) as Array<{ organizationId: string; [key: string]: unknown }>;
+      const [firstRow] = rows;
+      if (!firstRow) throw new Error('expected effective membership rows');
+      const duplicate = {
+        ...firstRow,
+        organizationId: firstRow.organizationId.toUpperCase(),
+      };
+      mockEffectiveMemberships.mockResolvedValueOnce([...rows, duplicate]);
+      const caller = await createCallerForUser(regularUser.id);
+
+      await expect(caller.activeSessions.listInstances()).resolves.toEqual({ instances: [] });
+      expect(mockEffectiveMemberships).toHaveBeenCalledTimes(1);
+      expect(mockEffectiveMemberships).toHaveBeenCalledWith(regularUser.id);
+      expect(mockResolveEffectiveOrganizationSsoPolicies).not.toHaveBeenCalled();
+      expect(mockResolveEffectiveOrganizationSsoPoliciesFromRows).toHaveBeenCalledTimes(1);
+      const fromRowsCall = mockResolveEffectiveOrganizationSsoPoliciesFromRows.mock.calls[0];
+      const policyRows = fromRowsCall?.[0] as Array<{ id: string }>;
+      const canonicalIds = fromRowsCall?.[1] as string[];
+      expect(policyRows).toHaveLength(rows.length);
+      expect(canonicalIds).toEqual(rows.map(row => row.organizationId.toLowerCase()));
       expect(fetchSpy).toHaveBeenCalledTimes(1);
     });
 

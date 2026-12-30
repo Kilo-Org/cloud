@@ -25,12 +25,12 @@ import {
 import {
   type SsoDecision,
   accountSignInDenied,
+  assertCurrentSignInSso,
   authorityUnavailable,
   bytes,
   col,
   lockAccount,
   openBrowserSession,
-  signInSsoFenceOf,
   ssoDomain,
 } from '../identity-settlement';
 import type {
@@ -489,10 +489,11 @@ export async function completeSignIn(
   const accountId = row.account_id;
   if (!accountId) return { outcome: 'counter_conflict' };
   if (row.status !== 'active' || row.email === null) return { outcome: 'account_inactive' };
-  // The policy was read before the account's lock. Verify domain match here; `openBrowserSession`
-  // fences `uts.authority_holds` and newer `subject_operations` purely in SQL (zero in-tx HTTP).
+  // The policy was read before the account's lock. Verify the account and domain match, then
+  // re-read the live domain policy under the lock when it was not required at prefetch time.
   if (sso.checkedAccountId !== accountId || ssoDomain(row.email) !== sso.checkedDomain)
     throw authorityUnavailable();
+  await assertCurrentSignInSso(sso);
   if (sso.required) {
     await accountSignInDenied(tx, input.environment, accountId, 'sso_required', {
       method: 'passkey',
@@ -500,14 +501,9 @@ export async function completeSignIn(
     });
     return { outcome: 'sso_required', email: row.email };
   }
-  const session = await openBrowserSession(
-    tx,
-    input,
-    accountId,
-    'passkey',
-    { passkeyId: input.passkeyId },
-    { ssoFence: signInSsoFenceOf(sso) }
-  );
+  const session = await openBrowserSession(tx, input, accountId, 'passkey', {
+    passkeyId: input.passkeyId,
+  });
   return {
     outcome: 'signed_in',
     session: { accountId, sessionId: session.id, authTime: session.authTime, amr: ['passkey'] },

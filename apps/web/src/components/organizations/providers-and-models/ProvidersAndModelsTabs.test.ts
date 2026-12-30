@@ -1,6 +1,8 @@
 import { afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
+import type * as ModelAccessModule from '@kilocode/app-shared/organizations/model-access';
 import { OrganizationGroupModelAccessPolicySchema } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.schema';
+import type * as InferenceProviderIdModule from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import type { OrganizationGroupModelAccessPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies';
 import React, { act, createElement, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -11,7 +13,35 @@ import type { ModelAccessPolicyEditor as ModelAccessPolicyEditorComponent } from
 import { buildProviderRows } from './providerRows';
 import { NO_POLICY_FILTERS } from './policyFilters';
 import type { ModelRow, ProviderRow } from './providersAndModels.types';
+import type * as PolicyFiltersModule from './policyFilters';
 
+jest.mock('./policyFilters', () => {
+  const actual = jest.requireActual<typeof PolicyFiltersModule>('./policyFilters');
+  return {
+    ...actual,
+    filterModelRows: jest.fn(actual.filterModelRows),
+  };
+});
+jest.mock('@kilocode/app-shared/organizations/model-access', () => {
+  const actual = jest.requireActual<typeof ModelAccessModule>(
+    '@kilocode/app-shared/organizations/model-access'
+  );
+  return {
+    ...actual,
+    normalizeModelId: jest.fn((modelId: string) => actual.normalizeModelId(modelId)),
+  };
+});
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id', () => {
+  const actual = jest.requireActual<typeof InferenceProviderIdModule>(
+    '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id'
+  );
+  return {
+    ...actual,
+    normalizeInferenceProviderId: jest.fn((providerId: string) =>
+      actual.normalizeInferenceProviderId(providerId)
+    ),
+  };
+});
 jest.mock('@/components/organizations/LockableContainer', () => ({
   LockableContainer: ({ children }: { children: React.ReactNode }) => children,
 }));
@@ -43,23 +73,46 @@ jest.mock('@/components/ui/tabs', () => ({
   TabsList: ({ children }: { children: React.ReactNode }) => children,
   TabsTrigger: ({ children }: { children: React.ReactNode }) => children,
 }));
-jest.mock('@tanstack/react-query', () => ({
-  useQuery: ({ query }: { query: string }) => ({
-    isLoading: false,
-    isFetching: false,
-    isError: query === 'editor' && mockCatalogError !== null,
-    error: query === 'editor' ? mockCatalogError : null,
-    refetch: mockRefetch,
-    data: {
-      preferred: mockPreferredModels,
-      editor: mockCatalogError
-        ? undefined
-        : { policyType: 'model_access', catalog: { providers: mockProviders } },
-      gateway: { available: true },
-      byokRules: mockByokRules && { rules: mockByokRules },
-    }[query],
-  }),
-}));
+jest.mock('@tanstack/react-query', () => {
+  const cache = new Map<string, { deps: readonly unknown[]; result: unknown }>();
+  return {
+    useQuery: ({ query }: { query: string }) => {
+      const deps =
+        query === 'preferred'
+          ? [mockPreferredModels]
+          : query === 'editor'
+            ? [mockCatalogError, mockProviders]
+            : query === 'byokRules'
+              ? [mockByokRules]
+              : [];
+      const cached = cache.get(query);
+      if (
+        cached &&
+        cached.deps.length === deps.length &&
+        cached.deps.every((dep, index) => Object.is(dep, deps[index]))
+      ) {
+        return cached.result;
+      }
+      const result = {
+        isLoading: false,
+        isFetching: false,
+        isError: query === 'editor' && mockCatalogError !== null,
+        error: query === 'editor' ? mockCatalogError : null,
+        refetch: mockRefetch,
+        data: {
+          preferred: mockPreferredModels,
+          editor: mockCatalogError
+            ? undefined
+            : { policyType: 'model_access', catalog: { providers: mockProviders } },
+          gateway: { available: true },
+          byokRules: mockByokRules && { rules: mockByokRules },
+        }[query],
+      };
+      cache.set(query, { deps, result });
+      return result;
+    },
+  };
+});
 
 const defaultProviders = [
   {
@@ -1392,6 +1445,171 @@ describe('providers and models tabs', () => {
       const both = mountEditor({ model_allow_list: [], provider_allow_list: ['one', 'virtual'] });
       expect(enabledCount(both.container)).toBe('1');
       expect(both.container.textContent).not.toContain(warning);
+    });
+
+    it('counts selected, granted, duplicate, and endpoint models per provider', () => {
+      mockProviders = [
+        {
+          ...storedProviders[0],
+          slug: 'one',
+          displayName: 'Provider One',
+          models: [
+            { slug: 'vendor/selected', name: 'Selected', endpoint: {} },
+            { slug: 'vendor/selected', name: 'Selected duplicate', endpoint: {} },
+            { slug: 'vendor/granted', name: 'Granted', endpoint: {} },
+            {
+              slug: 'vendor/non-endpoint',
+              name: 'Non endpoint',
+              endpoint: undefined as unknown as {},
+            },
+          ],
+        },
+        {
+          ...storedProviders[0],
+          slug: 'two',
+          displayName: 'Provider Two',
+          models: [
+            { slug: 'vendor/granted', name: 'Granted', endpoint: {} },
+            { slug: 'vendor/ignored', name: 'Ignored', endpoint: undefined as unknown as {} },
+          ],
+        },
+      ];
+      const { container } = mountEditor({
+        model_allow_list: ['vendor/selected', 'vendor/non-endpoint'],
+        provider_allow_list: ['two'],
+      });
+      const rows = container.querySelectorAll('[aria-label="Providers"] tbody tr');
+      const counts = Array.from(rows, row => row.querySelector('td:last-child')?.textContent);
+      expect(counts).toEqual(['2', '1']);
+    });
+
+    it('keeps the first provider when normalized slugs repeat, even without endpoints', () => {
+      mockProviders = [
+        {
+          ...storedProviders[0],
+          slug: 'Shown-Provider',
+          displayName: 'Earlier provider',
+          models: [
+            {
+              slug: 'vendor/shown-model',
+              name: 'Shown model',
+              endpoint: undefined as unknown as {},
+            },
+          ],
+        },
+        {
+          ...storedProviders[0],
+          slug: 'shown-provider',
+          displayName: 'Later provider',
+          models: [{ slug: 'vendor/shown-model', name: 'Shown model', endpoint: {} }],
+        },
+      ];
+      const { container } = mountEditor({
+        model_allow_list: ['vendor/shown-model'],
+        provider_allow_list: ['shown-provider'],
+      });
+      const rows = Array.from(container.querySelectorAll('[aria-label="Providers"] tbody tr'));
+      expect(rows).toHaveLength(1);
+      expect(rows[0].textContent).toContain('Later provider');
+      expect(rows[0].querySelector('td:last-child')?.textContent).toBe('0');
+    });
+
+    it('keeps filtered models stable on selection toggles while enabled-only is off', async () => {
+      mockProviders = catalog;
+      const { container } = mountEditor({
+        model_allow_list: [],
+        provider_allow_list: [],
+      });
+      const filterSpy = jest.mocked((await import('./policyFilters')).filterModelRows);
+      filterSpy.mockClear();
+
+      const modelCheckbox = container.querySelector<HTMLInputElement>(
+        '[aria-label="Models"] tbody input[type="checkbox"]'
+      );
+      if (!modelCheckbox) throw new Error('Model checkbox missing');
+      Object.defineProperty(modelCheckbox, 'checked', { value: true, writable: true });
+      click(modelCheckbox);
+      expect(filterSpy).not.toHaveBeenCalled();
+
+      const providerCheckbox = container.querySelector<HTMLInputElement>(
+        '[aria-label="Providers"] tbody input[type="checkbox"]'
+      );
+      if (!providerCheckbox) throw new Error('Provider checkbox missing');
+      Object.defineProperty(providerCheckbox, 'checked', { value: true, writable: true });
+      click(providerCheckbox);
+      expect(filterSpy).not.toHaveBeenCalled();
+
+      showEnabledModelsOnly(container);
+      expect(filterSpy).toHaveBeenCalledTimes(1);
+      expect(modelTable(container).map(row => row.name)).toEqual(['alpha', 'beta']);
+
+      filterSpy.mockClear();
+      const selectedModelCheckbox = container.querySelector<HTMLInputElement>(
+        '[aria-label="Models"] tbody input[type="checkbox"]'
+      );
+      if (!selectedModelCheckbox) throw new Error('Selected model checkbox missing');
+      Object.defineProperty(selectedModelCheckbox, 'checked', { value: false, writable: true });
+      click(selectedModelCheckbox);
+      expect(filterSpy).toHaveBeenCalledTimes(1);
+      expect(modelTable(container).map(row => row.name)).toEqual(['alpha', 'beta']);
+
+      filterSpy.mockClear();
+      const selectedProviderCheckbox = container.querySelector<HTMLInputElement>(
+        '[aria-label="Providers"] tbody input[type="checkbox"]'
+      );
+      if (!selectedProviderCheckbox) throw new Error('Selected provider checkbox missing');
+      Object.defineProperty(selectedProviderCheckbox, 'checked', { value: false, writable: true });
+      click(selectedProviderCheckbox);
+      expect(filterSpy).toHaveBeenCalledTimes(1);
+      expect(modelTable(container).map(row => row.name)).toEqual([]);
+    });
+
+    it('normalizes provider and model IDs linearly and not again on selection toggles', async () => {
+      const providerCount = 40;
+      const modelsPerProvider = 3;
+      mockProviders = Array.from({ length: providerCount }, (_, providerIndex) =>
+        catalogProvider(
+          `provider-${providerIndex}`,
+          `Provider ${providerIndex}`,
+          Array.from(
+            { length: modelsPerProvider },
+            (_, modelIndex) => `model-${providerIndex}-${modelIndex}`
+          )
+        )
+      );
+      const totalModels = providerCount * modelsPerProvider;
+      const modelAccessModule = await import('@kilocode/app-shared/organizations/model-access');
+      const inferenceProviderIdModule =
+        await import('@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id');
+      const modelSpy = jest.mocked(modelAccessModule.normalizeModelId);
+      const providerSpy = jest.mocked(inferenceProviderIdModule.normalizeInferenceProviderId);
+      modelSpy.mockClear();
+      providerSpy.mockClear();
+      try {
+        const { container } = mountEditor({
+          model_allow_list: ['vendor/model-0-0'],
+          provider_allow_list: ['provider-0'],
+        });
+        expect(providerSpy.mock.calls.length).toBeLessThanOrEqual(
+          3 * totalModels + 6 * providerCount
+        );
+        expect(modelSpy.mock.calls.length).toBeLessThanOrEqual(3 * totalModels + 30);
+
+        providerSpy.mockClear();
+        modelSpy.mockClear();
+        const checkbox = container.querySelector<HTMLInputElement>(
+          '[aria-label="Models"] tbody input[type="checkbox"]'
+        );
+        if (!checkbox) throw new Error('Model checkbox missing');
+        Object.defineProperty(checkbox, 'checked', { value: true, writable: true });
+        click(checkbox);
+
+        expect(providerSpy).not.toHaveBeenCalled();
+        expect(modelSpy.mock.calls.length).toBeLessThanOrEqual(2);
+      } finally {
+        modelSpy.mockClear();
+        providerSpy.mockClear();
+      }
     });
 
     it('counts only catalog selections and keeps the others in the saved policy', () => {

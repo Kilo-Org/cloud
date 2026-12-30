@@ -71,6 +71,39 @@ function codeAt(value: string, at: number): number {
   return value.codePointAt(at) ?? -1;
 }
 
+/** Every ECMAScript whitespace or line-terminator character. */
+const HTML_WHITESPACE_CHARS = new Set([
+  '\t',
+  '\n',
+  '\v',
+  '\f',
+  '\r',
+  ' ',
+  '\u00A0',
+  '\u1680',
+  '\u2000',
+  '\u2001',
+  '\u2002',
+  '\u2003',
+  '\u2004',
+  '\u2005',
+  '\u2006',
+  '\u2007',
+  '\u2008',
+  '\u2009',
+  '\u200A',
+  '\u2028',
+  '\u2029',
+  '\u202F',
+  '\u205F',
+  '\u3000',
+  '\uFEFF',
+]);
+
+function isHtmlWhitespaceChar(char: string): boolean {
+  return HTML_WHITESPACE_CHARS.has(char);
+}
+
 /** True for every ECMAScript whitespace or line-terminator code unit. */
 function isHtmlWhitespaceCode(code: number): boolean {
   return (
@@ -274,8 +307,17 @@ function htmlEmptinessPrecheck(value: string): boolean | undefined {
  * renderer-visible content is never hidden.
  */
 export function htmlSanitizesToEmpty(value: string): boolean {
-  // A repeated part value is pure, so a warm memo hit must stay cheaper than
-  // any scan; check it before the streaming visibility precheck.
+  // Streaming publishes ask about every growing prefix. A leading visible code
+  // point (all HTML whitespace and '<' are BMP) can never be removed by a later
+  // pass, so reject it in O(1) before the full-value cache lookup hashes the
+  // whole key on every new prefix.
+  const first = value[0];
+  if (first !== undefined && first !== '<' && !isHtmlWhitespaceChar(first)) {
+    return false;
+  }
+  // A repeated part value is pure, so a warm memo hit of a whitespace-, '<'-,
+  // or empty-leading value must stay cheaper than any scan; check it before the
+  // streaming visibility precheck.
   const cached = emptinessCache.get(value);
   if (cached !== undefined) {
     return cached;

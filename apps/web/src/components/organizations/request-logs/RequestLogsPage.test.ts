@@ -11,6 +11,19 @@ let RequestLogsPage: typeof RequestLogsPageComponent;
 let EnkryptUsageTab: typeof EnkryptUsageTabComponent;
 const mockListQueryOptions = jest.fn<(input: object) => object>(() => ({}));
 const mockPersonalListQueryOptions = jest.fn<(input: object) => object>(() => ({}));
+type MockQueryOptions = {
+  staleTime?: number;
+  enabled?: boolean;
+  [key: string]: unknown;
+};
+const mockUseQuery = jest.fn((_options: MockQueryOptions) => ({
+  data: mockQueryData,
+  dataUpdatedAt: 0,
+  isPending: false,
+  isFetching: false,
+  error: null,
+  refetch: jest.fn(),
+}));
 const mockReplaceState = jest.fn();
 const mockRequestLogDetailsSheet = jest.fn<
   (props: { row: { id: string; model: string | null } | null }) => null
@@ -24,14 +37,7 @@ jest.mock('next/navigation', () => ({
 }));
 
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({
-    data: mockQueryData,
-    dataUpdatedAt: 0,
-    isPending: false,
-    isFetching: false,
-    error: null,
-    refetch: jest.fn(),
-  }),
+  useQuery: (options: MockQueryOptions) => mockUseQuery(options),
 }));
 
 jest.mock('@/lib/trpc/utils', () => ({
@@ -42,7 +48,7 @@ jest.mock('@/lib/trpc/utils', () => ({
 }));
 
 jest.mock('@/app/api/organizations/hooks', () => ({
-  useOrganizationWithMembers: () => ({ data: { members: [] } }),
+  useOrganizationPublicMembers: () => ({ data: [] }),
 }));
 
 jest.mock('@/components/organizations/OrganizationPageHeader', () => ({
@@ -117,6 +123,14 @@ beforeEach(() => {
   mockSearchParams = new URLSearchParams();
   mockQueryData = [];
   jest.clearAllMocks();
+  mockUseQuery.mockImplementation(() => ({
+    data: mockQueryData,
+    dataUpdatedAt: 0,
+    isPending: false,
+    isFetching: false,
+    error: null,
+    refetch: jest.fn(),
+  }));
 });
 
 function render(enkryptEnabled: boolean) {
@@ -167,6 +181,37 @@ describe('RequestLogsPage filters', () => {
     );
   });
 
+  it('syncs the model input from external URL changes without writing the stale value back', async () => {
+    mockSearchParams = new URLSearchParams({ model: 'anthropic/' });
+    const container = testDocument.getElementById('root');
+    if (!container) throw new Error('Test root missing');
+    const { createRoot } = await import('react-dom/client');
+    const root = createRoot(container);
+    const page = () =>
+      createElement(RequestLogsPage, {
+        scope: { kind: 'organization', organizationId: 'org-1', enkryptEnabled: false },
+      });
+    const input = () => container.querySelector<HTMLInputElement>('#request-logs-model');
+
+    jest.useFakeTimers();
+    try {
+      act(() => root.render(page()));
+      expect(input()?.value).toBe('anthropic/');
+
+      mockSearchParams = new URLSearchParams({ model: 'openai/' });
+      act(() => root.render(page()));
+      act(() => {
+        jest.advanceTimersByTime(300);
+      });
+
+      expect(input()?.value).toBe('openai/');
+      expect(mockReplaceState).not.toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
+      jest.useRealTimers();
+    }
+  });
+
   it('combines an exact project ID with URL filters and preserves a clear across a tab switch', async () => {
     mockSearchParams = new URLSearchParams('task=implementation');
     const container = testDocument.getElementById('root');
@@ -203,10 +248,19 @@ describe('RequestLogsPage filters', () => {
       );
 
       editProject('');
+      act(() => {
+        jest.advanceTimersByTime(300);
+      });
+      expect(mockListQueryOptions).toHaveBeenLastCalledWith(
+        expect.objectContaining({ projectId: undefined, taskType: 'implementation' })
+      );
       mockSearchParams = new URLSearchParams('tab=enkrypt&task=implementation');
       act(() => root.render(page()));
       expect(container.textContent).toContain('Enkrypt usage content');
-      expect(container.querySelector('#request-logs-project')).toBeNull();
+      const hiddenRequestsPanel = container.querySelector('[role="tabpanel"][hidden]');
+      expect(hiddenRequestsPanel?.hasAttribute('hidden')).toBe(true);
+      expect(hiddenRequestsPanel?.getAttribute('data-state')).toBe('inactive');
+      expect(container.querySelector('#request-logs-project')).not.toBeNull();
 
       mockSearchParams = new URLSearchParams('task=implementation');
       act(() => root.render(page()));
@@ -424,6 +478,146 @@ describe('RequestLogsPage selected row derivation', () => {
     } finally {
       act(() => root.unmount());
     }
+  });
+});
+
+describe('RequestLogsPage tab retention', () => {
+  it('retains activated tabs hidden and preserves their state across repeated tab switches', async () => {
+    mockSearchParams = new URLSearchParams();
+    const container = testDocument.getElementById('root');
+    if (!container) throw new Error('Test root missing');
+    const { createRoot } = await import('react-dom/client');
+    const root = createRoot(container);
+    const page = () =>
+      createElement(RequestLogsPage, {
+        scope: { kind: 'organization', organizationId: 'org-1', enkryptEnabled: true },
+      });
+    const setActiveTab = (tab: 'requests' | 'enkrypt') => {
+      mockSearchParams =
+        tab === 'requests' ? new URLSearchParams() : new URLSearchParams('tab=enkrypt');
+      act(() => root.render(page()));
+    };
+
+    jest.useFakeTimers();
+    try {
+      act(() => root.render(page()));
+      expect(EnkryptUsageTab).not.toHaveBeenCalled();
+      const requestsInput = container.querySelector('#request-logs-project');
+      if (!(requestsInput instanceof testWindow.HTMLInputElement)) {
+        throw new Error('Project filter missing');
+      }
+      act(() => {
+        requestsInput.value = 'Team/Repo';
+        requestsInput.dispatchEvent(new testWindow.Event('input', { bubbles: true }));
+      });
+
+      // Activating Enkrypt mounts it while keeping Requests mounted but hidden.
+      setActiveTab('enkrypt');
+      expect(EnkryptUsageTab).toHaveBeenCalled();
+      expect(container.querySelector('[role="tabpanel"][hidden] #request-logs-project')).toBe(
+        requestsInput
+      );
+      const hiddenRequestsPanel = container.querySelector('[role="tabpanel"][hidden]');
+      expect(hiddenRequestsPanel?.getAttribute('data-state')).toBe('inactive');
+      expect(requestsInput.value).toBe('Team/Repo');
+      const enkryptPanel = container.querySelector('[role="tabpanel"][data-state="active"]');
+      expect(enkryptPanel?.textContent).toBe('Enkrypt usage content');
+      if (!enkryptPanel) throw new Error('Enkrypt panel missing');
+
+      // Returning to Requests preserves both mounted panes without remounting Enkrypt.
+      setActiveTab('requests');
+      expect(container.querySelector('#request-logs-project')).toBe(requestsInput);
+      expect(
+        container.querySelector('[role="tabpanel"][data-state="active"] #request-logs-project')
+      ).toBe(requestsInput);
+      expect(container.querySelector('[role="tabpanel"][hidden] #request-logs-project')).toBeNull();
+      expect(container.querySelectorAll('[role="tabpanel"]')).toHaveLength(2);
+      expect(container.querySelector('[role="tabpanel"][hidden]')).toBe(enkryptPanel);
+
+      // Repeated switches keep the structural mount work bounded.
+      setActiveTab('enkrypt');
+      setActiveTab('requests');
+      setActiveTab('enkrypt');
+      expect(container.querySelector('#request-logs-project')).toBe(requestsInput);
+      expect(container.querySelectorAll('[role="tabpanel"]')).toHaveLength(2);
+      expect(container.querySelector('[role="tabpanel"][data-state="active"]')).toBe(enkryptPanel);
+    } finally {
+      act(() => root.unmount());
+      jest.useRealTimers();
+    }
+  });
+
+  it('resets retained tabs and remounts Enkrypt when the scope changes', async () => {
+    mockSearchParams = new URLSearchParams();
+    const container = testDocument.getElementById('root');
+    if (!container) throw new Error('Test root missing');
+    const { createRoot } = await import('react-dom/client');
+    const root = createRoot(container);
+    const page = (organizationId: string) =>
+      createElement(RequestLogsPage, {
+        scope: { kind: 'organization', organizationId, enkryptEnabled: true },
+      });
+
+    try {
+      act(() => root.render(page('org-1')));
+      expect(EnkryptUsageTab).not.toHaveBeenCalled();
+
+      mockSearchParams = new URLSearchParams('tab=enkrypt');
+      act(() => root.render(page('org-1')));
+      expect(EnkryptUsageTab).toHaveBeenCalled();
+      expect(container.querySelectorAll('[role="tabpanel"]')).toHaveLength(2);
+
+      // Switching organizations while Enkrypt is active remounts the tab content.
+      const firstOrgEnkryptContent = container.querySelector(
+        '[role="tabpanel"][data-state="active"] > div'
+      );
+      act(() => root.render(page('org-2')));
+      const secondOrgEnkryptContent = container.querySelector(
+        '[role="tabpanel"][data-state="active"] > div'
+      );
+      expect(firstOrgEnkryptContent).not.toBeNull();
+      expect(secondOrgEnkryptContent).not.toBe(firstOrgEnkryptContent);
+
+      // Another organization defaults to Requests and must not mount hidden Enkrypt.
+      jest.mocked(EnkryptUsageTab).mockClear();
+      mockSearchParams = new URLSearchParams();
+      act(() => root.render(page('org-3')));
+      expect(container.querySelectorAll('[role="tabpanel"]')).toHaveLength(1);
+      expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe(
+        'Requests'
+      );
+      expect(container.textContent).not.toContain('Enkrypt usage content');
+      expect(EnkryptUsageTab).not.toHaveBeenCalled();
+
+      // Returning to the first organization also starts fresh with only Requests mounted.
+      act(() => root.render(page('org-1')));
+      expect(container.querySelectorAll('[role="tabpanel"]')).toHaveLength(1);
+      expect(container.textContent).not.toContain('Enkrypt usage content');
+      expect(EnkryptUsageTab).not.toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('sets a finite positive staleTime on organization and personal list queries', () => {
+    render(true);
+    const organizationQuery = mockUseQuery.mock.calls
+      .map(([options]) => options)
+      .find(options => options.enabled === true);
+    expect(organizationQuery).toBeDefined();
+    expect(Number.isFinite(organizationQuery?.staleTime)).toBe(true);
+    expect(organizationQuery?.staleTime).toBeGreaterThan(0);
+    expect(organizationQuery?.staleTime).toBeLessThanOrEqual(5 * 60_000);
+
+    mockUseQuery.mockClear();
+    renderPersonal();
+    const personalQuery = mockUseQuery.mock.calls
+      .map(([options]) => options)
+      .find(options => options.enabled === true);
+    expect(personalQuery).toBeDefined();
+    expect(Number.isFinite(personalQuery?.staleTime)).toBe(true);
+    expect(personalQuery?.staleTime).toBeGreaterThan(0);
+    expect(personalQuery?.staleTime).toBeLessThanOrEqual(5 * 60_000);
   });
 });
 

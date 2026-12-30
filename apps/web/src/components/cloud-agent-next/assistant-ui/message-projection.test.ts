@@ -1,7 +1,9 @@
+import type { MessagePartState } from '@assistant-ui/react';
 import type { PreparationAttempt, SessionCommit } from '@kilocode/cloud-agent-sdk';
 import type { AssistantMessage } from '@/types/opencode';
 import type { Part, StoredMessage, ToolPart, TextPart } from '../types';
 import { groupConversationMessages } from '../message-presentation';
+import { findCloudPartPresentation } from './cloud-presentation-context';
 import { createCloudMessageProjector } from './message-projection';
 import { cloudRuntimeGates, type CloudProjectionInput } from './presentation-types';
 
@@ -732,6 +734,56 @@ it('projects historical shared segments without live activity and recomputes on 
   ]);
 });
 
+it('does not read tool durations when streaming projection computes a working summary', () => {
+  let timeReads = 0;
+  const state = {
+    status: 'completed' as const,
+    input: { command: 'pnpm test' },
+    output: 'ok',
+    title: 'shell',
+    metadata: {},
+    time: { start: 1, end: 4001 },
+  };
+  Object.defineProperty(state, 'time', {
+    enumerable: true,
+    get() {
+      timeReads++;
+      return { start: 1, end: 4001 };
+    },
+  });
+  const completedTool: ToolPart = {
+    id: 'completed-tool',
+    type: 'tool',
+    sessionID: 'ses-fixture',
+    messageID: 'a',
+    callID: 'call-completed',
+    tool: 'bash',
+    state,
+  };
+  const streamingReasoning: Part = {
+    id: 'reasoning-stream',
+    type: 'reasoning',
+    sessionID: 'ses-fixture',
+    messageID: 'a',
+    text: 'Inspecting',
+    time: { start: 5 },
+  };
+
+  const [row] = createCloudMessageProjector()({
+    messages: [assistant('a', { time: { created: 1 } }, [completedTool, streamingReasoning])],
+    isStreaming: true,
+  });
+
+  expect(timeReads).toBe(0);
+  expect(row.presentation.segments).toMatchObject([
+    {
+      type: 'agent-work',
+      working: true,
+      summary: 'Working · 1 tool call · reasoning',
+    },
+  ]);
+});
+
 it('projects streaming reasoning as thinking activity with working summary', () => {
   const hiddenStep: Part = {
     id: 'step',
@@ -931,6 +983,304 @@ it('matches fresh projection across incremental updates and full-rebuild fallbac
     text('pl', 'late'),
   ]);
   check(parentProject, { messages: [x, y, late], isStreaming: false });
+});
+
+it('reuses unchanged part wrappers and segments while updating a streamed final text part', () => {
+  const project = createCloudMessageProjector();
+  let prefixReads = 0;
+  const countedPart = <T extends Part>(part: T): T =>
+    new Proxy(part, {
+      get(target, property, receiver) {
+        if (typeof property === 'string') prefixReads += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+
+  const prefixParts: Part[] = [];
+  for (let index = 0; index < 32; index++) {
+    prefixParts.push(countedPart(text(`prefix-${index}`, 'a', `value-${index}`)));
+  }
+  const toolPart = countedPart({
+    ...tool('completed'),
+    id: 'prefix-tool',
+    messageID: 'a',
+    callID: 'prefix-call',
+  });
+  prefixParts.push(toolPart);
+  const initialPart: TextPart = { ...text('stream', 'a', 'chunk-0'), time: { start: 1 } };
+  const source = assistant('a', { time: { created: 1 } }, [...prefixParts, initialPart]);
+  const initial = project({ messages: [source], isStreaming: true })[0];
+  const initialParts = initial.presentation.parts;
+  const initialVisible = initial.presentation.visibleParts;
+  const initialSegments = initial.presentation.segments;
+  const initialContent = initial.message.content;
+  const toolWrapper = initialParts.find(part => part.id === 'prefix-tool');
+  expect(initialSegments).toHaveLength(3);
+  expect(toolWrapper).toBeDefined();
+
+  prefixReads = 0;
+  let latest = initial;
+  for (let token = 1; token <= 20; token++) {
+    const nextPart: TextPart = { ...text('stream', 'a', `chunk-${token}`), time: { start: 1 } };
+    const updated = { ...source, parts: [...prefixParts, nextPart] };
+    latest = project({ messages: [updated], isStreaming: true })[0];
+    expect(prefixReads).toBe(0);
+    expect(latest).not.toBe(initial);
+    expect(latest.presentation.id).toBe(initial.presentation.id);
+    for (let index = 0; index < initialParts.length - 1; index++) {
+      expect(latest.presentation.parts[index]).toBe(initialParts[index]);
+      expect(latest.presentation.visibleParts[index]).toBe(initialVisible[index]);
+      expect(latest.message.content[index]).toBe(initialContent[index]);
+    }
+    expect(latest.presentation.parts.at(-1)?.source).toBe(nextPart);
+    expect(latest.presentation.segments[0]).toBe(initialSegments[0]);
+    expect(latest.presentation.segments[1]).toBe(initialSegments[1]);
+    expect(latest.presentation.segments[2]).not.toBe(initialSegments[2]);
+    expect(latest.presentation.segments[2]?.parts.at(-1)).toBe(nextPart);
+    const tailWrapper = latest.presentation.parts.at(-1);
+    expect(
+      findCloudPartPresentation(latest.presentation, {
+        type: 'text',
+        id: 'stream',
+      } as unknown as MessagePartState)
+    ).toBe(tailWrapper);
+    expect(
+      findCloudPartPresentation(latest.presentation, {
+        type: 'text',
+        id: 'prefix-0',
+      } as unknown as MessagePartState)
+    ).toBe(initialParts[0]);
+    expect(
+      findCloudPartPresentation(latest.presentation, {
+        type: 'tool-call',
+        toolCallId: 'prefix-call',
+      } as unknown as MessagePartState)
+    ).toBe(toolWrapper);
+    expect(prefixReads).toBe(0);
+  }
+
+  expect(initial.presentation.parts.at(-1)?.source).toBe(initialPart);
+  expect(initial.presentation.visibleParts.at(-1)).toBe(initialPart);
+  expect(initial.presentation.segments[2]?.parts.at(-1)).toBe(initialPart);
+  expect(initial.message.content.at(-1)).toEqual({
+    type: 'text',
+    id: 'stream',
+    text: 'chunk-0',
+    status: { type: 'running' },
+  });
+  expect(
+    findCloudPartPresentation(initial.presentation, {
+      type: 'text',
+      id: 'stream',
+    } as unknown as MessagePartState)
+  ).toBe(initialParts.at(-1));
+  expect(latest.presentation.segments[0]).toBe(initialSegments[0]);
+});
+
+it('does not reprocess unchanged assistant group members during streamed tail updates', () => {
+  const project = createCloudMessageProjector();
+  let earlierReads = 0;
+  const countedPart = <T extends Part>(part: T): T =>
+    new Proxy(part, {
+      get(target, property, receiver) {
+        if (typeof property === 'string') earlierReads += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+  const earlierParts: Part[] = [
+    countedPart(text('early-1', 'early', 'Earlier')),
+    countedPart({
+      ...tool('completed'),
+      id: 'early-tool',
+      messageID: 'early',
+      callID: 'early-call',
+    }),
+  ];
+  const earlier = assistant(
+    'early',
+    { sessionID: 's', parentID: 'u', time: { created: 1 } },
+    earlierParts
+  );
+  const lastPrefix = text('late-prefix', 'late', 'Prefix');
+  const initialPart: TextPart = { ...text('late-stream', 'late', 'chunk-0'), time: { start: 1 } };
+  const lastBase = assistant('late', { sessionID: 's', parentID: 'u', time: { created: 2 } }, [
+    lastPrefix,
+    initialPart,
+  ]);
+  const initial = project({ messages: [earlier, lastBase], isStreaming: true })[0];
+  expect(initial.presentation.messageIds).toEqual(['early', 'late']);
+  const initialParts = initial.presentation.parts;
+  const initialSegments = initial.presentation.segments;
+
+  earlierReads = 0;
+  let latest = initial;
+  for (let token = 1; token <= 10; token++) {
+    const nextPart: TextPart = {
+      ...text('late-stream', 'late', `chunk-${token}`),
+      time: { start: 1 },
+    };
+    const updatedLast = { ...lastBase, parts: [lastPrefix, nextPart] };
+    latest = project({ messages: [earlier, updatedLast], isStreaming: true })[0];
+    expect(earlierReads).toBe(0);
+    expect(latest.presentation.id).toBe('early');
+    expect(latest.presentation.messageIds).toEqual(['early', 'late']);
+    expect(latest.presentation.parts[0]).toBe(initialParts[0]);
+    expect(latest.presentation.parts[1]).toBe(initialParts[1]);
+    expect(latest.presentation.segments[0]).toBe(initialSegments[0]);
+    expect(latest.presentation.segments[1]).toBe(initialSegments[1]);
+    expect(latest.presentation.segments.at(-1)?.parts.at(-1)).toBe(nextPart);
+    expect(
+      findCloudPartPresentation(latest.presentation, {
+        type: 'text',
+        id: 'early-1',
+      } as unknown as MessagePartState)
+    ).toBe(initialParts[0]);
+  }
+  expect(earlierReads).toBe(0);
+  expect(initial.presentation.parts.at(-1)?.source).toBe(initialPart);
+  expect(latest.presentation.parts.at(-1)?.source).not.toBe(initialPart);
+});
+
+it('matches fresh projection across repeated streamed text updates and fallback transitions', () => {
+  const history: CloudProjectionInput[] = [];
+  const check = (
+    project: ReturnType<typeof createCloudMessageProjector>,
+    input: CloudProjectionInput
+  ) => {
+    const actual = project(input);
+    const fresh = createCloudMessageProjector();
+    for (const past of history) fresh(past);
+    const fullInput: CloudProjectionInput = {
+      ...input,
+      messageGroups:
+        input.messageGroups ??
+        groupConversationMessages(
+          [...input.messages],
+          input.preparationByMessageId ?? new Map(),
+          input.commitsAfterMessage ?? new Map()
+        ),
+    };
+    expect(actual).toEqual(fresh(fullInput));
+    history.push(input);
+    return actual;
+  };
+
+  const project = createCloudMessageProjector();
+  const prefix = text('stable-part', 'a', 'Stable');
+  const initialPart: TextPart = { ...text('stream-part', 'a', 'chunk-0'), time: { start: 1 } };
+  const base = assistant('a', { time: { created: 1 } }, [prefix, initialPart]);
+  check(project, { messages: [base], isStreaming: true });
+
+  let currentPart: Part = initialPart;
+  for (let token = 1; token <= 10; token++) {
+    currentPart = {
+      ...text('stream-part', 'a', `chunk-${token}`),
+      time: { start: 1 },
+    };
+    check(project, { messages: [{ ...base, parts: [prefix, currentPart] }], isStreaming: true });
+  }
+
+  const whitespace = text('stream-part', 'a', '   ');
+  check(project, { messages: [{ ...base, parts: [prefix, whitespace] }], isStreaming: true });
+  const restored = { ...text('stream-part', 'a', 'Restored'), time: { start: 1 } };
+  check(project, { messages: [{ ...base, parts: [prefix, restored] }], isStreaming: true });
+
+  const completedPart = { ...text('stream-part', 'a', 'Complete'), time: { start: 1, end: 2 } };
+  check(project, { messages: [{ ...base, parts: [prefix, completedPart] }], isStreaming: true });
+  check(project, { messages: [{ ...base, parts: [prefix, restored] }], isStreaming: true });
+  check(project, {
+    messages: [{ ...base, parts: [prefix, restored, text('appended', 'a', 'Extra')] }],
+    isStreaming: true,
+  });
+  check(project, { messages: [{ ...base, parts: [restored] }], isStreaming: true });
+  check(project, {
+    messages: [
+      base,
+      assistant('b', { parentID: 'user-1', time: { created: 2 } }, [
+        { ...text('b-stream', 'b', 'Next'), time: { start: 2 } },
+      ]),
+    ],
+    isStreaming: true,
+  });
+  check(project, { messages: [base], isStreaming: true });
+
+  const completedBase = assistant('a', { time: { created: 1, completed: 5 } }, [
+    prefix,
+    { ...text('stream-part', 'a', 'Streaming'), time: { start: 1 } },
+  ]);
+  check(project, { messages: [completedBase], isStreaming: true });
+  const completedMessage = {
+    ...completedBase,
+    parts: [prefix, { ...text('stream-part', 'a', 'Streaming'), time: { start: 1, end: 2 } }],
+  };
+  check(project, { messages: [completedMessage], isStreaming: true });
+
+  // Toggling streaming while a completed message retains a streaming prefix part
+  // must recompute the row instead of reusing stale incremental streaming state.
+  const completedPrefixPart: TextPart = {
+    ...text('completed-prefix', 'completed-a', 'Prefix'),
+    time: { start: 2 },
+  };
+  const completedWithStreamingPrefix = assistant(
+    'completed-a',
+    { time: { created: 2, completed: 5 } },
+    [
+      completedPrefixPart,
+      { ...text('completed-tail', 'completed-a', 'Tail 1'), time: { start: 3, end: 4 } },
+    ]
+  );
+  check(project, { messages: [completedWithStreamingPrefix], isStreaming: false });
+  const completedTailUpdated = {
+    ...completedWithStreamingPrefix,
+    parts: [
+      completedPrefixPart,
+      { ...text('completed-tail', 'completed-a', 'Tail 2'), time: { start: 3, end: 4 } },
+    ],
+  };
+  const toggled = check(project, {
+    messages: [completedTailUpdated],
+    isStreaming: true,
+  })[0];
+  expect(toggled.presentation.isStreaming).toBe(true);
+  expect(toggled.message.status).toEqual({ type: 'running' });
+
+  const regrouped = assistant('a', { parentID: 'different-parent', time: { created: 1 } }, [
+    prefix,
+    { ...text('stream-part', 'a', 'Regrouped'), time: { start: 1 } },
+  ]);
+  check(project, { messages: [regrouped], isStreaming: true });
+});
+
+it('preserves first-match lookup semantics for duplicate part ids on incremental snapshots', () => {
+  const project = createCloudMessageProjector();
+  const duplicatePrefix = text('duplicate', 'a', 'First wins');
+  const initialTail: TextPart = { ...text('duplicate', 'a', 'chunk-0'), time: { start: 1 } };
+  const source = assistant('a', { time: { created: 1 } }, [duplicatePrefix, initialTail]);
+  const initial = project({ messages: [source], isStreaming: true })[0];
+  const firstWrapper = initial.presentation.parts[0];
+  const initialTailWrapper = initial.presentation.parts[1];
+
+  const nextTail: TextPart = { ...text('duplicate', 'a', 'chunk-1'), time: { start: 1 } };
+  const next = project({
+    messages: [{ ...source, parts: [duplicatePrefix, nextTail] }],
+    isStreaming: true,
+  })[0];
+  expect(next.presentation.parts[0]).toBe(firstWrapper);
+  expect(next.presentation.parts[1]).not.toBe(initialTailWrapper);
+  expect(next.presentation.parts[1]?.source).toBe(nextTail);
+  expect(
+    findCloudPartPresentation(next.presentation, {
+      type: 'text',
+      id: 'duplicate',
+    } as unknown as MessagePartState)
+  ).toBe(firstWrapper);
+  expect(
+    findCloudPartPresentation(initial.presentation, {
+      type: 'text',
+      id: 'duplicate',
+    } as unknown as MessagePartState)
+  ).toBe(firstWrapper);
+  expect(initial.presentation.parts[1]).toBe(initialTailWrapper);
 });
 
 describe('Consecutive assistant grouping mode', () => {

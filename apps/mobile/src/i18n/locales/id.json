@@ -1120,6 +1120,44 @@
       "disconnectTitle": "Putuskan Bitbucket?",
       "disconnectMessage": "Kilo akan berhenti meninjau pull request Bitbucket untuk organisasi ini. Anda dapat menghubungkan kembali kapan saja.",
       "disconnectFailed": "Tidak dapat memutuskan Bitbucket. Coba lagi."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Webhook yang dikelola tidak dapat dihapus secara otomatis; hapus di GitLab atau sinkronkan ulang webhook.",
+      "followUp": "Perbaiki akses atau pengaturan proyek di GitLab, lalu pilih kembali dan simpan.",
+      "toast_other": "Peninjau Kode diaktifkan; {{count}} repositori dinonaktifkan. Tinjau detail di bawah ini.",
+      "title_other": "{{count}} repositori dinonaktifkan saat mengaktifkan Code Reviewer",
+      "description_other": "Code Reviewer diaktifkan untuk repositori lain yang kamu pilih. Repositori di bawah ini tidak dapat disiapkan dan telah dihapus dari pilihanmu:"
+    },
+    "compute": {
+      "description": "Pilih mesin tempat setiap tinjauan kode dijalankan. Default Kilo menggunakan komputasi tinjauan khusus.",
+      "kiloDefaultDescription": "Komputasi tinjauan khusus",
+      "rowTitle": "Alokasi",
+      "rowLabel": "Komputasi: {{value}}",
+      "savedUnavailable": "Alokasi komputasi yang disimpan tidak tersedia. Pilih default Kilo atau opsi lain.",
+      "loadFailed": "Tidak dapat memuat opsi komputasi.",
+      "reason": {
+        "kiloHosted": "Ukuran kontainer yang dihosting Kilo tidak tersedia untuk tinjauan kode. Pilih Default Kilo atau alokasi BYOC.",
+        "unsupportedProvider": "Penyedia komputasi ini tidak tersedia untuk tinjauan kode. Pilih Default Kilo atau alokasi BYOC yang didukung.",
+        "disabled": "Pemilihan komputasi tidak diaktifkan untuk organisasi ini.",
+        "notOffered": "Alokasi komputasi ini tidak lagi ditawarkan."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Komputasi yang dipilih tidak tersedia",
+      "fallbackDefaultReason": "Alokasi komputasi yang dipilih tidak tersedia.",
+      "fallbackRunsOnDefault": "Tinjauan kode berjalan pada komputasi default Kilo.",
+      "byocTitle": "Tinjauan kode menggunakan komputasi cloud Anda",
+      "byocDescription": "Setiap tinjauan kode berjalan di {{compute}}. Penyedia cloud Anda menagihkan komputasi tersebut ke akun Anda; kredit Kilo hanya menanggung penggunaan model.",
+      "errorTitle": "Harga Cloud Agent tidak tersedia",
+      "errorDescription": "Tinjauan kode menggunakan Cloud Agent. Kami tidak dapat memverifikasi penagihan komputasi untuk akun ini.",
+      "policyTitle": "Komputasi tinjauan kode",
+      "policyIncluded": "Termasuk",
+      "policyRollout": "Tanpa biaya (peluncuran)",
+      "policyUnavailable": "Tidak tersedia untuk peninjauan kode",
+      "paidTitle": "Tinjauan kode menggunakan Cloud Agent berbayar",
+      "paidDescription": "Setiap tinjauan kode menggunakan komputasi Cloud Agent, sumber daya berbayar.",
+      "paidUsage": "Penggunaan komputasi: {{rate}}. Biaya komputasi dibebankan ke kredit Kilo Anda, terpisah dari penggunaan model.",
+      "priceUnavailable": "Harga tidak tersedia"
     }
   },
   "securityAgent": {
@@ -2103,7 +2141,11 @@
         "options": "Pilihan"
       },
       "fileDiagnostics": "Diagnostik file",
-      "diagnosticError": "Kesalahan"
+      "diagnosticError": "Kesalahan",
+      "loadingFullOutput": "Menampilkan pratinjau. Memuat output lengkap…",
+      "fullOutputUnavailable": "Output lengkap tidak lagi tersedia. Menampilkan pratinjau.",
+      "fullOutputTooLarge": "Output lengkap terlalu besar untuk ditampilkan di sini. Menampilkan pratinjau.",
+      "fullOutputFailed": "Tidak dapat memuat output lengkap. Menampilkan pratinjau."
     },
     "messageErrorBoundary": {
       "failedToRender": "Gagal menampilkan konten."
@@ -2564,6 +2606,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Hasil dipotong."
+    },
+    "runtimeContinuation": {
+      "title": "Dilanjutkan otomatis",
+      "interrupted": "Respons sebelumnya terputus.",
+      "restarted": "Server dimulai ulang saat agen sedang bekerja.",
+      "output-limit": "Respons mencapai batas token keluaran."
     }
   },
   "bootstrap": {
@@ -2778,7 +2826,51 @@
     "productsUnavailablePlay": "Produk Google Play tidak tersedia",
     "purchaseDifferentAccountPlay": "Pembelian Google Play ini tidak tertaut ke akun Kilo Anda. Masuk dengan Akun Google yang digunakan untuk pembelian, lalu coba lagi.",
     "purchaseMissingPurchaseToken": "Pembelian Google Play tidak menyertakan token pembelian.",
-    "shareReferral": "Bagikan referral"
+    "shareReferral": "Bagikan referral",
+    "referrals": {
+      "appliedBonusValue": "Nilai bonus yang diterapkan",
+      "appliedRewards": "Hadiah yang diterapkan",
+      "eligibilityActiveDescription": "Anda dapat berbagi sekarang. Hadiah yang diperoleh tetap tertunda hingga penerbitan dasar Kilo Pass bulanan pribadi berikutnya yang memenuhi syarat, lalu hadiah tertunda yang paling lama diterapkan secara otomatis.",
+      "eligibilityActiveTitle": "Siap untuk penerbitan bulanan berikutnya yang memenuhi syarat.",
+      "eligibilityInactiveDescription": "Anda tetap dapat berbagi. Hadiah yang diperoleh tetap tertunda hingga penerbitan dasar Kilo Pass bulanan pribadi yang memenuhi syarat dibuat, lalu hadiah tertunda yang paling lama diterapkan secara otomatis.",
+      "eligibilityInactiveTitle": "Hadiah tetap tertunda hingga Kilo Pass bulanan Anda aktif.",
+      "eligibilityLabel": "Kelayakan",
+      "eligibilityNoPassDescription": "Setiap hadiah diterapkan secara otomatis ke bonus kredit bulanan berikutnya yang memenuhi syarat saat Anda memiliki Kilo Pass bulanan yang aktif.",
+      "eligibilityNoPassTitle": "Semua pengguna Kilo dapat mereferensikan — hadiah memerlukan Kilo Pass aktif.",
+      "eligibilityPausedDescription": "Paket yang dibatalkan atau dijeda membuat hadiah yang diperoleh tetap tertunda hingga Kilo Pass bulanan dilanjutkan atau diperpanjang dengan penerbitan dasar yang memenuhi syarat, lalu hadiah tertunda yang paling lama diterapkan secara otomatis.",
+      "eligibilityPausedTitle": "Hadiah menunggu penerbitan bulanan berikutnya yang memenuhi syarat.",
+      "eligibilityYearlyDescription": "Anda dapat terus berbagi dan memperoleh hadiah. Hadiah tertunda hanya diterapkan secara otomatis ke penerbitan Kilo Pass bulanan mendatang yang memenuhi syarat.",
+      "eligibilityYearlyTitle": "Paket tahunan belum dapat menerapkan hadiah rujukan.",
+      "errorTitle": "Tidak dapat memuat hadiah rujukan",
+      "historyLabel": "Riwayat hadiah",
+      "loadingLabel": "Memuat hadiah rujukan Kilo Pass",
+      "noRewardsDescription": "Bagikan tautan rujukan Kilo Pass Anda untuk memperoleh bonus bulanan mendatang yang tetap tertunda hingga diterapkan secara otomatis.",
+      "noRewardsTitle": "Belum ada hadiah rujukan",
+      "pendingBonusValue": "Nilai bonus tertunda",
+      "pendingRewards": "Hadiah tertunda",
+      "referrerCapReachedDescription": "{{granted}} dari {{limit}} hadiah pemberi rujukan telah diberikan. Anda dapat terus berbagi — penerima rujukan yang memenuhi syarat masih dapat memperoleh hadiahnya, tetapi Anda tidak akan memperoleh hadiah pemberi rujukan lagi.",
+      "referrerCapReachedTitle": "Batas hadiah pemberi rujukan tercapai",
+      "referrerRewardsGranted": "Hadiah pemberi rujukan diberikan",
+      "referrerRewardsGrantedValue": "{{granted}} dari {{limit}}",
+      "rewardApplied": "Diterapkan {{date}}",
+      "rewardEarned": "Diperoleh {{date}}",
+      "rewardExpires": "Kedaluwarsa {{date}}",
+      "rewardReviewRequired": "Peninjauan dukungan diperlukan sebelum hadiah ini berubah.",
+      "roleReferee": "Rujukan yang Anda gunakan",
+      "roleReferrer": "Rujukan yang Anda bagikan",
+      "rowTitle": "Hadiah rujukan",
+      "statusApplied": "Diterapkan",
+      "statusCanceled": "Hadiah dibatalkan",
+      "statusExpired": "Hadiah kedaluwarsa",
+      "statusPending": "Menunggu penerbitan",
+      "statusReviewRequired": "Perlu peninjauan",
+      "statusReversed": "Dikembalikan",
+      "summaryLabel": "Ringkasan hadiah",
+      "tierUnknown": "Paket Kilo Pass",
+      "title": "Rujukan Kilo Pass",
+      "totalBonusValue": "Total nilai bonus",
+      "totalRewards": "Total hadiah"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -4942,7 +5034,8 @@
     "metadataFailureProvider": "kesalahan penyedia",
     "metadataFailureTool": "kesalahan alat",
     "metadataStopped": "Giliran terakhir dihentikan",
-    "metadataFailureOther": "kesalahan tidak diketahui"
+    "metadataFailureOther": "kesalahan tidak diketahui",
+    "capped": "Menampilkan laporan terbaru."
   },
   "systemSearch": {
     "couldNotOpenResult": "Tidak dapat membuka hasil pencarian ini"
@@ -5034,7 +5127,24 @@
     "unattributed": "Belum ditetapkan",
     "activeUsers": "Pengguna aktif",
     "activeBots": "Bot aktif",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "featureAdoption": {
+      "title": "Adopsi fitur",
+      "description": "Lihat fitur organisasi yang telah dikonfigurasi atau digunakan.",
+      "featuresAdopted": "fitur diadopsi",
+      "progressA11y": "{{percent}}% fitur diadopsi",
+      "emptyTitle": "Belum ada data adopsi fitur",
+      "emptyDescription": "Detail adopsi muncul setelah organisasi mengonfigurasi atau menggunakan fitur Enterprise.",
+      "notEnabled": "Tidak diaktifkan",
+      "notUsed": "Tidak digunakan",
+      "sourceControlTitle": "Kontrol sumber",
+      "sourceControlDescription": "Hubungkan GitHub atau GitLab untuk membawa repositori dan alur kerja pengembangan ke Kilo.",
+      "codeReviewerDescription": "Jalankan tinjauan berbantuan AI pada pull request atau merge request.",
+      "securityAgentDescription": "Pantau repositori untuk Temuan Keamanan dan peluang remediasi.",
+      "teamWorkflowTitle": "Alur kerja tim",
+      "teamWorkflowDescription": "Hubungkan Slack, Discord, atau Linear untuk membawa Kilo ke alur kerja tim Anda.",
+      "cloudAgentDescription": "Mulai sesi Cloud Agent untuk pekerjaan pengembangan organisasi."
+    }
   },
   "integrations": {
     "title": "Integrasi",
@@ -5090,6 +5200,7 @@
     "triggers": {
       "title": "Pemicu & webhook",
       "subtitle": "Otomatiskan eksekusi Cloud Agent dari panggilan webhook atau jadwal.",
+      "capped": "Menampilkan pemicu terbaru.",
       "new": "Pemicu baru",
       "create": "Buat pemicu",
       "emptyTitle": "Belum ada pemicu",
@@ -5167,7 +5278,18 @@
         "authHeaderRequired": "Masukkan nama header.",
         "authSecretRequired": "Masukkan rahasia bersama.",
         "authSecretTooShort": "Gunakan setidaknya 16 karakter."
-      }
+      },
+      "skipIfRunning": "Lewati jika eksekusi sebelumnya masih berlangsung",
+      "skipIfRunningDescriptionWebhook": "Permintaan webhook dikonfirmasi dan dilewati saat eksekusi sedang berlangsung.",
+      "skipIfRunningDescriptionScheduled": "Eksekusi terjadwal dilewati hingga eksekusi saat ini selesai.",
+      "sandboxHelp": "Otomatis menggunakan default repositori dan organisasi Cloud Agent Anda. Pemilihan sandbox dapat memengaruhi biaya compute.",
+      "sandboxLoading": "Memuat opsi sandbox...",
+      "sandboxLoadFailed": "Opsi sandbox tidak dapat dimuat. Coba lagi untuk mengubah sandbox, atau pilih Otomatis.",
+      "sandboxUnavailableSaved": "Sandbox yang disimpan tidak lagi ditawarkan. Sandbox ini dipertahankan kecuali Anda memilih sandbox lain atau Otomatis.",
+      "sandboxUnavailableSelected": "Sandbox yang dipilih tidak tersedia. Pilih sandbox lain atau Otomatis.",
+      "sandboxRetry": "Coba lagi opsi sandbox",
+      "sandboxDedicatedLegacy": "Dedicated Standard (lama)",
+      "sandboxUnavailableSuffix": "(tidak tersedia)"
     }
   },
   "sessionShare": {
@@ -5296,7 +5418,28 @@
     "autoRoutingModeDescription": "Pilih Akurasi terbaik per dolar, Akurasi terbaik, atau Termurah, atau warisi mode setiap anggota.",
     "customRoutersTitle": "Perute kustom",
     "customRoutersDescription": "Rutekan permintaan melalui kumpulan model yang Anda pilih, dengan status entri dan kemajuan benchmark.",
-    "openAutoRouting": "Buka Perutean otomatis"
+    "openAutoRouting": "Buka Perutean otomatis",
+    "enableNewModels": "Aktifkan model baru secara bawaan",
+    "enableNewModelsNote": "Anggota dapat menggunakan model baru begitu penyedia yang diaktifkan menawarkannya.",
+    "disableNewModelsNote": "Model baru tetap dinonaktifkan hingga admin mengaktifkannya di tab Model. Setiap model baru dicatat dalam log audit.",
+    "newModelsAutoTierRefusal": "Ganti tingkat Organization Auto yang digunakan sebagai rute atau cadangan sebelum menonaktifkan model baru secara bawaan.",
+    "providersFilteredEmpty": "Tidak ada penyedia yang cocok dengan filter ini.",
+    "providerFiltersTitle": "Filter penyedia",
+    "providerFiltersOpen": "Filter",
+    "providerFilterNoTraining": "Tanpa pelatihan",
+    "providerFilterZdr": "Retensi data nol (ZDR)",
+    "providerFilterReported": "Dilaporkan",
+    "providerFilterNotGuaranteed": "Tidak dijamin",
+    "providerFilterLocation": "Kantor pusat",
+    "providerFilterLocationEmpty": "Tidak ada informasi kantor pusat yang tersedia.",
+    "providerFilterChipNoTraining": "Tanpa pelatihan: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Lokasi: {{value}}",
+    "providerFilterRemove": "Hapus {{filter}}",
+    "providerMetadataError": "Detail penyedia tidak dapat dimuat.",
+    "providerMetadataErrorDescription": "Coba lagi untuk melihat lencana kebijakan dan filter kantor pusat.",
+    "providerBadgeSafetyOnly": "Hanya keamanan",
+    "providerBadgeByokRequired": "BYOK diperlukan"
   },
   "settingsSearch": {
     "placeholder": "Cari preferensi",
@@ -5329,7 +5472,14 @@
     "billingDateRenewsAt": "Diperpanjang pada",
     "attentionPastDue": "Pemulihan pembayaran diperlukan sebelum {{date}}.",
     "attentionPendingCancellation": "Akses tetap aktif hingga {{date}}.",
-    "staleRefresh": "Tidak dapat menyegarkan Paket Coding Anda."
+    "staleRefresh": "Tidak dapat menyegarkan Paket Coding Anda.",
+    "cancelDialogTitle": "Batalkan {{plan}}?",
+    "cancelDialogMessage": "Langganan {{plan}} Anda tetap aktif hingga {{date}}. Pada saat itu, penagihan berhenti, Kilo menghapus kunci {{provider}} yang terpasang jika Anda belum menggantinya, dan mencabut kredensial yang diterbitkan untuk langganan ini.",
+    "cancelAtPeriodEnd": "Batalkan pada akhir periode",
+    "keepSubscription": "Pertahankan langganan",
+    "cancelled": "Langganan Paket Coding akan dibatalkan pada akhir periode",
+    "detailEmptyTitle": "Langganan tidak ditemukan",
+    "detailEmptyDescription": "Langganan Paket Coding ini sudah tidak tersedia."
   },
   "ssh": {
     "title": "SSH",

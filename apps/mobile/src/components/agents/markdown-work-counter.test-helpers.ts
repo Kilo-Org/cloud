@@ -21,13 +21,20 @@ import { vi } from 'vitest';
  * - `atReceiverUnits` adds the receiver length for every
  *   `String.prototype.at`, `charCodeAt` and `codePointAt`, because those reads
  *   cost their position in a large value rather than a fixed unit.
+ * - `stringConcatUnitsCopied` adds both operand lengths for every string
+ *   concatenation in a module the test transform instruments, because a
+ *   runtime that copies on `+` moves the receiver on every append even where
+ *   no prototype method is called.
  *
- * `copiedUnits` is those three copying terms together: the fixtures that
+ * `copiedUnits` is those copying terms together: the fixtures that
  * convert compare it, since their conversion pass copies rather than searches,
  * and the fixture that gates images compares `readUnits`, since its copies are
  * zero on every revision and the rewrite's own search is what varies.
  */
 export type MarkdownWork = { readonly readUnits: number; readonly copiedUnits: number };
+
+/** The global hook the instrumented markdown modules call on every concatenation. */
+const MARKDOWN_WORK_CONCAT_HOOK = Symbol.for('kilo.markdownWorkConcat');
 
 // The natives, captured before the spies replace them. `Reflect.get` reads the
 // function value without forming an unbound method reference.
@@ -73,8 +80,14 @@ function sliceStartIndex(length: number, start: number | undefined): number {
 export function countMarkdownWork(run: () => void): MarkdownWork {
   let readUnits = 0;
   let stringUnitsCopied = 0;
+  let stringConcatUnitsCopied = 0;
   let arrayElementsCopied = 0;
   let atReceiverUnits = 0;
+  const previousConcatHook = Reflect.get(globalThis, MARKDOWN_WORK_CONCAT_HOOK);
+  const concatHook = (units: number) => {
+    stringConcatUnitsCopied += units;
+  };
+  Reflect.set(globalThis, MARKDOWN_WORK_CONCAT_HOOK, concatHook);
 
   const indexSpy = vi.spyOn(String.prototype, 'indexOf');
   indexSpy.mockImplementation(function countRead(this: string, search: string, from = 0): number {
@@ -136,6 +149,11 @@ export function countMarkdownWork(run: () => void): MarkdownWork {
   try {
     run();
   } finally {
+    if (previousConcatHook === undefined) {
+      Reflect.deleteProperty(globalThis, MARKDOWN_WORK_CONCAT_HOOK);
+    } else {
+      Reflect.set(globalThis, MARKDOWN_WORK_CONCAT_HOOK, previousConcatHook);
+    }
     indexSpy.mockRestore();
     execSpy.mockRestore();
     stringSliceSpy.mockRestore();
@@ -144,5 +162,9 @@ export function countMarkdownWork(run: () => void): MarkdownWork {
     charCodeAtSpy.mockRestore();
     codePointAtSpy.mockRestore();
   }
-  return { readUnits, copiedUnits: stringUnitsCopied + arrayElementsCopied + atReceiverUnits };
+  return {
+    readUnits,
+    copiedUnits:
+      stringUnitsCopied + stringConcatUnitsCopied + arrayElementsCopied + atReceiverUnits,
+  };
 }

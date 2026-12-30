@@ -35,6 +35,16 @@ export function UserAdminTabbedSections(
   const searchParams = useSearchParams();
   const tabParam = searchParams.get('tab');
   const [activeTab, setActiveTab] = useState<Tab>(() => resolveTab(tabParam));
+  const [visitedTabs, setVisitedTabs] = useState<ReadonlySet<Tab>>(() => new Set([activeTab]));
+
+  useEffect(() => {
+    setVisitedTabs(prev => {
+      if (prev.has(activeTab)) return prev;
+      const next = new Set(prev);
+      next.add(activeTab);
+      return next;
+    });
+  }, [activeTab]);
 
   useEffect(() => {
     setActiveTab(resolveTab(tabParam));
@@ -91,7 +101,12 @@ export function UserAdminTabbedSections(
           </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="billing" className="mt-4">
+        <TabsContent
+          value="billing"
+          forceMount={visitedTabs.has('billing') || undefined}
+          hidden={activeTab !== 'billing'}
+          className="mt-4 data-[state=inactive]:hidden"
+        >
           <div className="grid grid-cols-1 gap-8 lg:grid-cols-4">
             <UserAdminUsageBilling {...user} />
             <UserAdminCreditGrant {...user} promoCreditCategories={user.promoCreditCategories} />
@@ -102,25 +117,40 @@ export function UserAdminTabbedSections(
           </div>
         </TabsContent>
 
-        <TabsContent value="organizations" className="mt-4">
+        <TabsContent
+          value="organizations"
+          forceMount={visitedTabs.has('organizations') || undefined}
+          hidden={activeTab !== 'organizations'}
+          className="mt-4 data-[state=inactive]:hidden"
+        >
           <div className="grid grid-cols-1 gap-8 lg:grid-cols-4">
             <UserAdminOrganizations organization_memberships={user.organization_memberships} />
           </div>
         </TabsContent>
 
-        <TabsContent value="kiloclaw" className="mt-4">
+        <TabsContent
+          value="kiloclaw"
+          forceMount={visitedTabs.has('kiloclaw') || undefined}
+          hidden={activeTab !== 'kiloclaw'}
+          className="mt-4 data-[state=inactive]:hidden"
+        >
           <div className="grid grid-cols-1 gap-8 lg:grid-cols-4">
             <UserAdminKiloClaw userId={user.id} />
           </div>
         </TabsContent>
 
-        <TabsContent value="admin-tools" className="mt-4">
+        <TabsContent
+          value="admin-tools"
+          forceMount={visitedTabs.has('admin-tools') || undefined}
+          hidden={activeTab !== 'admin-tools'}
+          className="mt-4 data-[state=inactive]:hidden"
+        >
           <div className="grid grid-cols-1 gap-8 lg:grid-cols-2">
-            <UserAdminNotes {...user} />
+            <UserAdminNotes key={`notes-${user.id}`} {...user} />
             <UserAdminStytchFingerprints {...user} />
             <UserAdminReferrals kilo_user_id={user.id} />
             <ReleaseEmailAddressButton userId={user.id} email={user.google_user_email} />
-            <UserAdminGdprRemoval {...user} />
+            <UserAdminGdprRemoval key={`gdpr-${user.id}`} {...user} />
           </div>
         </TabsContent>
       </Tabs>

@@ -1120,6 +1120,44 @@
       "disconnectTitle": "断开 Bitbucket？",
       "disconnectMessage": "Kilo 将停止为此组织审查 Bitbucket 拉取请求。你可以随时再次连接。",
       "disconnectFailed": "无法断开 Bitbucket。请重试。"
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "无法自动移除托管 Webhook；请在 GitLab 中将其删除，或重新同步 Webhook。",
+      "followUp": "在 GitLab 中修复访问权限或项目设置，然后重新选择并保存。",
+      "toast_other": "代码审查器已启用；{{count}} 个仓库已关闭。请在下方查看详情。",
+      "title_other": "启用代码审查时，有 {{count}} 个仓库被关闭",
+      "description_other": "代码审查已为你选择的其他仓库启用。以下仓库无法完成设置，已从你的选择中移除："
+    },
+    "compute": {
+      "description": "选择每次审查运行所在的机器。Kilo 默认使用专用的审查计算资源。",
+      "kiloDefaultDescription": "专用审查计算资源",
+      "rowTitle": "分配",
+      "rowLabel": "计算资源：{{value}}",
+      "savedUnavailable": "已保存的计算分配不可用。请选择 Kilo 默认或其他选项。",
+      "loadFailed": "无法加载计算资源选项。",
+      "reason": {
+        "kiloHosted": "Kilo 托管的容器规格不可用于审查。请选择 Kilo 默认或 BYOC 分配。",
+        "unsupportedProvider": "此计算资源提供商不可用于审查。请选择 Kilo 默认或受支持的 BYOC 分配。",
+        "disabled": "此组织未启用计算资源选择。",
+        "notOffered": "此计算资源分配不再提供。"
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "所选计算资源不可用",
+      "fallbackDefaultReason": "所选计算资源分配不可用。",
+      "fallbackRunsOnDefault": "代码审查在 Kilo 默认计算资源上运行。",
+      "byocTitle": "代码审查使用你的云端计算资源",
+      "byocDescription": "每次代码审查都在 {{compute}} 上运行。你的云提供商会将该计算资源费用计入你的账户；Kilo 额度仅涵盖模型使用量。",
+      "errorTitle": "Cloud Agent 定价不可用",
+      "errorDescription": "代码审查使用 Cloud Agents。我们无法验证此账户的计算资源账单。",
+      "policyTitle": "代码审查计算资源",
+      "policyIncluded": "已包含",
+      "policyRollout": "不收费（推广期间）",
+      "policyUnavailable": "无法用于代码审查",
+      "paidTitle": "代码审查使用付费 Cloud Agents",
+      "paidDescription": "每次代码审查都会使用 Cloud Agent 计算资源，这是一项付费资源。",
+      "paidUsage": "计算资源使用量：{{rate}}。计算资源费用会从你的 Kilo 额度中扣除，与模型使用量分开计费。",
+      "priceUnavailable": "暂无价格"
     }
   },
   "securityAgent": {
@@ -2102,7 +2140,11 @@
         "options": "选项"
       },
       "fileDiagnostics": "文件诊断",
-      "diagnosticError": "错误"
+      "diagnosticError": "错误",
+      "loadingFullOutput": "当前显示预览。正在加载完整输出…",
+      "fullOutputUnavailable": "完整输出已不可用。当前显示预览。",
+      "fullOutputTooLarge": "完整输出过大，无法在此显示。当前显示预览。",
+      "fullOutputFailed": "无法加载完整输出。当前显示预览。"
     },
     "messageErrorBoundary": {
       "failedToRender": "无法显示内容。"
@@ -2562,6 +2604,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "结果已截断。"
+    },
+    "runtimeContinuation": {
+      "title": "已自动继续",
+      "interrupted": "上一条回复被中断。",
+      "restarted": "代理工作期间服务器已重启。",
+      "output-limit": "回复已达到输出 token 上限。"
     }
   },
   "bootstrap": {
@@ -2776,7 +2824,51 @@
     "productsUnavailablePlay": "Google Play 产品不可用",
     "purchaseDifferentAccountPlay": "此 Google Play 购买项目未关联到你的 Kilo 账户。请使用购买时所用的 Google 账户登录，然后重试。",
     "purchaseMissingPurchaseToken": "Google Play 购买未包含购买令牌。",
-    "shareReferral": "分享推荐"
+    "shareReferral": "分享推荐",
+    "referrals": {
+      "appliedBonusValue": "已应用奖励金额",
+      "appliedRewards": "已应用奖励",
+      "eligibilityActiveDescription": "你现在可以分享。已获得的奖励将保持待生效，直到下一次符合条件的个人月度 Kilo Pass 基础发放，届时最早的一笔待生效奖励会自动应用。",
+      "eligibilityActiveTitle": "下一次符合条件的月度发放已就绪。",
+      "eligibilityInactiveDescription": "你可以继续分享。已获得的奖励将保持待生效，直到创建符合条件的个人月度 Kilo Pass 基础发放，届时最早的一笔待生效奖励会自动应用。",
+      "eligibilityInactiveTitle": "奖励将保持待生效，直到你的月度 Kilo Pass 激活。",
+      "eligibilityLabel": "资格",
+      "eligibilityNoPassDescription": "当你拥有生效中的月度 Kilo Pass 时，每笔奖励都会自动应用到下一次符合条件的月度积分奖励。",
+      "eligibilityNoPassTitle": "任何 Kilo 用户都可以推荐——但奖励需要生效中的 Kilo Pass。",
+      "eligibilityPausedDescription": "正在取消或已暂停的方案会让已获得的奖励保持待生效，直到月度 Kilo Pass 恢复或续订并产生符合条件的基础发放，届时最早的一笔待生效奖励会自动应用。",
+      "eligibilityPausedTitle": "奖励将等待你的下一次符合条件的月度发放。",
+      "eligibilityYearlyDescription": "你可以继续分享并获得奖励。待生效奖励只会自动应用到未来符合条件的月度 Kilo Pass 发放。",
+      "eligibilityYearlyTitle": "年度方案暂时无法应用推荐奖励。",
+      "errorTitle": "无法加载推荐奖励",
+      "historyLabel": "奖励记录",
+      "loadingLabel": "正在加载 Kilo Pass 推荐奖励",
+      "noRewardsDescription": "分享你的 Kilo Pass 推荐链接，即可获得未来的月度奖励，该奖励会保持待生效，直到自动应用。",
+      "noRewardsTitle": "暂无推荐奖励",
+      "pendingBonusValue": "待生效奖励金额",
+      "pendingRewards": "待生效奖励",
+      "referrerCapReachedDescription": "已发放 {{granted}} 个（共 {{limit}} 个）推荐人奖励。你可以继续分享——符合条件的被推荐人仍可获得奖励，但你不会再获得推荐人奖励。",
+      "referrerCapReachedTitle": "已达到推荐奖励上限",
+      "referrerRewardsGranted": "已发放推荐人奖励",
+      "referrerRewardsGrantedValue": "{{granted}}/{{limit}}",
+      "rewardApplied": "已于 {{date}} 应用",
+      "rewardEarned": "已于 {{date}} 获得",
+      "rewardExpires": "将于 {{date}} 过期",
+      "rewardReviewRequired": "此奖励发生变更前需要客服审核。",
+      "roleReferee": "你使用的推荐",
+      "roleReferrer": "你分享的推荐",
+      "rowTitle": "推荐奖励",
+      "statusApplied": "已应用",
+      "statusCanceled": "奖励已取消",
+      "statusExpired": "奖励已过期",
+      "statusPending": "等待发放",
+      "statusReviewRequired": "需要审核",
+      "statusReversed": "已撤销",
+      "summaryLabel": "奖励摘要",
+      "tierUnknown": "Kilo Pass 方案",
+      "title": "Kilo Pass 推荐",
+      "totalBonusValue": "奖励总金额",
+      "totalRewards": "奖励总数"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -4938,7 +5030,8 @@
     "metadataFailureProvider": "提供商错误",
     "metadataFailureTool": "工具错误",
     "metadataStopped": "上一轮已停止",
-    "metadataFailureOther": "未指定错误"
+    "metadataFailureOther": "未指定错误",
+    "capped": "仅显示最近的简报。"
   },
   "systemSearch": {
     "couldNotOpenResult": "无法打开此搜索结果"
@@ -5030,7 +5123,24 @@
     "unattributed": "未归属",
     "activeUsers": "活跃用户",
     "activeBots": "活跃机器人",
-    "activeBotsCount_other": "+ {{displayCount}} 个机器人"
+    "activeBotsCount_other": "+ {{displayCount}} 个机器人",
+    "featureAdoption": {
+      "title": "功能采用情况",
+      "description": "查看哪些组织功能已配置或已使用。",
+      "featuresAdopted": "项功能已采用",
+      "progressA11y": "已采用 {{percent}}% 的功能",
+      "emptyTitle": "尚无功能采用数据",
+      "emptyDescription": "组织配置或使用企业版功能后，将显示采用详情。",
+      "notEnabled": "未启用",
+      "notUsed": "未使用",
+      "sourceControlTitle": "源代码管理",
+      "sourceControlDescription": "连接 GitHub 或 GitLab，将仓库和开发工作流引入 Kilo。",
+      "codeReviewerDescription": "对拉取请求或合并请求运行 AI 辅助审查。",
+      "securityAgentDescription": "监控仓库中的安全发现和修复机会。",
+      "teamWorkflowTitle": "团队工作流",
+      "teamWorkflowDescription": "连接 Slack、Discord 或 Linear，将 Kilo 融入你的团队工作流。",
+      "cloudAgentDescription": "为组织开发工作启动 Cloud Agent 会话。"
+    }
   },
   "integrations": {
     "title": "集成",
@@ -5086,6 +5196,7 @@
     "triggers": {
       "title": "触发器和 Webhook",
       "subtitle": "通过 Webhook 调用或计划自动运行 Cloud Agent。",
+      "capped": "仅显示最近的触发器。",
       "new": "新建触发器",
       "create": "创建触发器",
       "emptyTitle": "还没有触发器",
@@ -5163,7 +5274,18 @@
         "authHeaderRequired": "请输入请求头名称。",
         "authSecretRequired": "请输入共享密钥。",
         "authSecretTooShort": "请使用至少 16 个字符。"
-      }
+      },
+      "skipIfRunning": "如果上一次运行仍在进行，则跳过",
+      "skipIfRunningDescriptionWebhook": "运行进行期间，Webhook 请求会被确认并跳过。",
+      "skipIfRunningDescriptionScheduled": "在当前运行完成之前，计划运行会被跳过。",
+      "sandboxHelp": "自动模式会使用你的 Cloud Agent 仓库和组织默认设置。选择沙盒可能会影响计算资源费用。",
+      "sandboxLoading": "正在加载沙盒选项...",
+      "sandboxLoadFailed": "无法加载沙盒选项。请重试以更改沙盒，或选择自动模式。",
+      "sandboxUnavailableSaved": "已保存的沙盒不再提供。除非你选择其他沙盒或自动模式，否则会保留它。",
+      "sandboxUnavailableSelected": "所选沙盒不可用。请选择其他沙盒或自动模式。",
+      "sandboxRetry": "重试沙盒选项",
+      "sandboxDedicatedLegacy": "专用标准（旧版）",
+      "sandboxUnavailableSuffix": "（不可用）"
     }
   },
   "sessionShare": {
@@ -5292,7 +5414,28 @@
     "autoRoutingModeDescription": "选择每美元最佳准确度、最佳准确度或最便宜，或继承每个成员的模式。",
     "customRoutersTitle": "自定义路由器",
     "customRoutersDescription": "在你选择的模型池中路由请求，并显示条目状态和基准测试进度。",
-    "openAutoRouting": "打开自动路由"
+    "openAutoRouting": "打开自动路由",
+    "enableNewModels": "默认启用新模型",
+    "enableNewModelsNote": "只要已启用的提供商提供新模型，成员即可立即使用。",
+    "disableNewModelsNote": "新模型会保持禁用，直到管理员在“模型”选项卡中启用。每个新模型都会记录在审计日志中。",
+    "newModelsAutoTierRefusal": "在默认禁用新模型之前，请先替换任何用作路由或回退的组织自动层级。",
+    "providersFilteredEmpty": "没有匹配这些筛选条件的提供商。",
+    "providerFiltersTitle": "提供商筛选器",
+    "providerFiltersOpen": "筛选器",
+    "providerFilterNoTraining": "不训练",
+    "providerFilterZdr": "零数据保留 (ZDR)",
+    "providerFilterReported": "已报告",
+    "providerFilterNotGuaranteed": "不保证",
+    "providerFilterLocation": "总部",
+    "providerFilterLocationEmpty": "没有可用的总部信息。",
+    "providerFilterChipNoTraining": "不训练：{{value}}",
+    "providerFilterChipZdr": "ZDR：{{value}}",
+    "providerFilterChipLocation": "位置：{{value}}",
+    "providerFilterRemove": "移除 {{filter}}",
+    "providerMetadataError": "提供商详情无法加载。",
+    "providerMetadataErrorDescription": "重试以查看政策徽章和总部筛选条件。",
+    "providerBadgeSafetyOnly": "仅安全",
+    "providerBadgeByokRequired": "需要 BYOK"
   },
   "settingsSearch": {
     "placeholder": "搜索偏好设置",
@@ -5325,7 +5468,14 @@
     "billingDateRenewsAt": "续订于",
     "attentionPastDue": "需在 {{date}} 前恢复付款。",
     "attentionPendingCancellation": "访问权限持续有效至 {{date}}。",
-    "staleRefresh": "无法刷新你的编程计划。"
+    "staleRefresh": "无法刷新你的编程计划。",
+    "cancelDialogTitle": "取消 {{plan}}？",
+    "cancelDialogMessage": "你的 {{plan}} 订阅将继续生效至 {{date}}。届时将停止计费，如果你尚未替换已安装的 {{provider}} 密钥，Kilo 会将其删除，并撤销为此订阅颁发的凭据。",
+    "cancelAtPeriodEnd": "在周期结束时取消",
+    "keepSubscription": "保留订阅",
+    "cancelled": "编程计划订阅将在周期结束时取消",
+    "detailEmptyTitle": "未找到订阅",
+    "detailEmptyDescription": "此编程计划订阅已不可用。"
   },
   "ssh": {
     "title": "SSH",

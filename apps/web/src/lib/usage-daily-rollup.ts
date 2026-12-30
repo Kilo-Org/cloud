@@ -1,9 +1,10 @@
 import { sql } from 'drizzle-orm';
 
-import { invalidateLeaderboardWindowUsageCache } from '@/lib/leaderboard-window-usage';
 import {
   USAGE_HOURLY_START,
   USAGE_HOURS_PER_DAY,
+  buildLeaderboardUsageDeleteQuery,
+  buildLeaderboardUsageRebuildQuery,
   buildUsageDailyDaysToBuildQuery,
   buildUsageDailyDeleteQuery,
   buildUsageDailyLockQuery,
@@ -24,8 +25,8 @@ export const MIN_DAY_START_BUDGET_MS = 15_000;
 /**
  * The UTC days to build, newest first, as `YYYY-MM-DD`: the days from
  * `USAGE_HOURLY_START` with all 24 hours recorded in `usage_hourly_hours` that
- * are either not built yet, or were built before one of their hours was
- * rebuilt.
+ * are not built yet, were built before one of their hours was rebuilt, or whose
+ * `leaderboard_usage_daily` rows are missing or from another build.
  */
 export async function usageDailyDaysToBuild(db: DrizzleDatabase): Promise<string[]> {
   const result = await db.execute<{ day: string }>(
@@ -38,8 +39,8 @@ export type UsageDailyDayBuild = { rows: number; durationMs: number };
 
 /**
  * Replaces one UTC day of `usage_daily` with the sums of its `usage_hourly`
- * rows and records the day in `usage_daily_days`, in one transaction. `day` is
- * `YYYY-MM-DD`. The rows, the row count and the `hours_built_at` the day is
+ * rows, records the day in `usage_daily_days` and replaces the day of
+ * `leaderboard_usage_daily`, in one transaction. `day` is `YYYY-MM-DD`. The rows, the row count and the `hours_built_at` the day is
  * recorded with come from one statement, so they read the same snapshot of
  * `usage_hourly`. Throws, writing nothing, when the day does not have all 24
  * hours recorded. A failure is logged with the day, then rethrown.
@@ -75,6 +76,8 @@ export async function rebuildUsageDailyDay(
           `usage_hourly_hours does not have all ${USAGE_HOURS_PER_DAY} hours of ${day}`
         );
       }
+      await tx.execute(buildLeaderboardUsageDeleteQuery(day));
+      await tx.execute(buildLeaderboardUsageRebuildQuery(day));
       return Number(recordedDay.rows);
     });
     const build = { rows, durationMs: Date.now() - startedAt };
@@ -145,10 +148,6 @@ export async function buildUsageDailyDays({
       // Already logged with the day.
       failed.push(day);
     }
-  }
-
-  if (built.length > 0) {
-    await invalidateLeaderboardWindowUsageCache();
   }
 
   return {

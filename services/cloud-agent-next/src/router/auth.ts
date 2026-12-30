@@ -63,6 +63,8 @@ const KILO_API_READ_PROCEDURES: Readonly<Record<string, true>> = {
   getWorktreeFile: true,
   listPreviewServices: true,
   getWorkspaceSnapshotRecovery: true,
+  listWorkspaceArtifacts: true,
+  getWorkspaceArtifactDownloadUrl: true,
 };
 
 function utsIdentityFor(path: string, customerPath?: string): boolean {

@@ -2,21 +2,13 @@
 
 import Script from 'next/script';
 import { useEffect, useRef, useState } from 'react';
+import { preload } from 'react-dom';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 
 const telemetryJsUri =
   process.env.NEXT_PUBLIC_STYTCH_PROJECT_ENV === 'test'
     ? 'https://login-test.kilo.ai/telemetry.js'
     : 'https://login.kilo.ai/telemetry.js';
-
-function isSafeRelativeRedirect(url: unknown): url is string {
-  return (
-    typeof url === 'string' &&
-    url.startsWith('/') &&
-    !url.startsWith('//') &&
-    !url.startsWith('/\\')
-  );
-}
 
 export const StytchClient = ({ children }: React.PropsWithChildren) => {
   const [freshTelemetryId, setFreshTelemetryId] = useState<string | null>(null);
@@ -50,7 +42,7 @@ export const StytchClient = ({ children }: React.PropsWithChildren) => {
           data && typeof data === 'object' && 'redirectUrl' in data
             ? (data as { redirectUrl?: unknown }).redirectUrl
             : undefined;
-        if (!isSafeRelativeRedirect(redirectUrl)) return;
+        if (typeof redirectUrl !== 'string' || !isValidCallbackPath(redirectUrl)) return;
         window.location.replace(redirectUrl);
       } catch (error) {
         console.error('Failed to complete account verification:', error);
@@ -64,6 +56,8 @@ export const StytchClient = ({ children }: React.PropsWithChildren) => {
   }, [freshTelemetryId]);
 
   if (freshTelemetryId) return <>{children}</>;
+
+  preload(telemetryJsUri, { as: 'script' });
 
   return (
     <>

@@ -9,6 +9,7 @@ import {
 import {
   INTERNAL_READ_PROXY_MINT_ACTION,
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+  KILO_GATEWAY_AUDIENCE,
   SECRET_CRUD_APPROVAL_ACTIONS,
   SECRET_CRUD_EXECUTE_WRITE_ACTION,
   STS_SECRET_CRUD,
@@ -119,7 +120,7 @@ export function isValidRuntimeDelegationClaim(claims: RuntimeDelegationClaims): 
   return (
     claims.dlg === undefined ||
     (claims.act?.sub === 'cloud-agent-next' &&
-      claims.aud === 'kilo-gateway' &&
+      claims.aud === KILO_GATEWAY_AUDIENCE &&
       claims.scope === KILO_GATEWAY_INFERENCE_SCOPE &&
       claims.req === undefined &&
       claims.workflow_root === undefined)
@@ -255,7 +256,7 @@ function withUtsAccessTokenRefinements<T extends z.ZodObject<typeof UtsAccessTok
         (claims.workflow_root !== undefined &&
           claims.workflow_source !== claims.workflow_root &&
           claims.workflow_source !== claims.sid &&
-          claims.aud === 'kilo-gateway' &&
+          claims.aud === KILO_GATEWAY_AUDIENCE &&
           claims.scope === KILO_GATEWAY_INFERENCE_SCOPE &&
           claims.act?.sub === 'cloud-agent-next' &&
           claims.req === 'cloud-agent-next'),

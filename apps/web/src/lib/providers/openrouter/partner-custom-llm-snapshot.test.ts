@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { expect, test } from '@jest/globals';
 import type { CustomLlmDefinition } from '@kilocode/db/schema-types';
 import type { CustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';

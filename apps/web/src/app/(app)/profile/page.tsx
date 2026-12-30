@@ -11,7 +11,6 @@ import {
   getUserFromSessionForCredentialIssuance,
   userOrRedirect,
 } from '@kilocode/web-shared/lib/user/server';
-import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { getOAuthDisplayNames } from '@/lib/user';
 import { isManagedAvatarUrl } from '@/lib/user/avatar';
 import { getExtensionUrl } from '@/components/auth/getExtensionUrl';
@@ -35,6 +34,7 @@ import { CustomRoutersCard } from '@/components/auto-routing/CustomRoutersCard';
 import { AutoRoutingModeCard } from '@/components/auto-routing/AutoRoutingModeCard';
 import { smartAppBannerItunes } from '@/lib/smart-app-banner';
 import { DeleteAccountDialog } from '@/components/profile/DeleteAccountDialog';
+import { ResetAPITokenDialog } from '@/components/profile/ResetAPITokenDialog';
 import { AccountCredentialsCard } from '@/components/auth/AccountCredentialsCard';
 import { SignedInDevicesCard } from '@/components/auth/SignedInDevicesCard';
 import {
@@ -82,6 +82,7 @@ async function prefetchProfileQueries(
       ),
       queryClient.fetchQuery(trpc.user.getCreditSummary.queryOptions({})),
       queryClient.fetchQuery(trpc.user.getPaidCreditPolicy.queryOptions()),
+      queryClient.fetchQuery(trpc.user.getAutoTopUpPaymentMethod.queryOptions()),
     ]);
     for (const result of results) {
       if (result.status === 'rejected') reportProfilePrefetchError(result.reason);
@@ -141,7 +142,6 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
 
   const [
     sandboxAccess,
-    legacyKiloToken,
     paymentsSummary,
     oauthDisplayNames,
     orgs,
@@ -150,9 +150,6 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
     initialKeys,
   ] = await Promise.all([
     getSandboxCredentialAccess(user.id),
-    // D54: released clients still read the legacy profile key, and a user needs self-service reset
-    // to invalidate one that leaked. It stays available beside the UTS credential card.
-    generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
     summarizeUserPayments(user.id),
     getOAuthDisplayNames(user.id),
     getRequestUserOrganizationsWithSeats(user.id),
@@ -234,11 +231,9 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
 
         {params.source && (
           <SupportCard
-            kiloToken={legacyKiloToken}
             ideName={ideName}
             logoSrc={logoSrc}
             isProminent={true}
-            legacyApiKey
             downloadActionVariant="secondary"
           />
         )}
@@ -249,11 +244,9 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
 
         {!params.source && (
           <SupportCard
-            kiloToken={legacyKiloToken}
             ideName={ideName}
             logoSrc={logoSrc}
             isProminent={false}
-            legacyApiKey
             downloadActionVariant="secondary"
           />
         )}
@@ -263,6 +256,8 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
           sessionRef={sessionRef}
           canSignIn={servesUtsBrowserSignIn()}
           sandboxAccess={sandboxAccess}
+          personalAccountDisabled={user.personal_account_disabled}
+          footerAction={<ResetAPITokenDialog />}
           initialKeys={initialKeys?.keys}
           initialKeysFetchedAt={initialKeys?.fetchedAt}
         />

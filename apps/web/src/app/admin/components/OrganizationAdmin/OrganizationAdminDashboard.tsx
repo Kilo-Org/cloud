@@ -53,7 +53,13 @@ function OrganizationDetailAdminPage({
   return <AdminPage breadcrumbs={breadcrumbs}>{children}</AdminPage>;
 }
 
-export function OrganizationAdminDashboard({ organizationId }: { organizationId: string }) {
+export function OrganizationAdminDashboard({
+  organizationId,
+  initialPlan,
+}: {
+  organizationId: string;
+  initialPlan?: string;
+}) {
   return (
     <OrganizationContextProvider value={{ userRole: 'owner', isKiloAdmin: true }}>
       <OrganizationDetailAdminPage organizationId={organizationId}>
@@ -77,7 +83,7 @@ export function OrganizationAdminDashboard({ organizationId }: { organizationId:
                 <OrganizationAdminCreditNullify organizationId={organizationId} />
                 <OrganizationAdminSalesDemoReset organizationId={organizationId} />
                 <OrganizationAdminServiceFeeExemption organizationId={organizationId} />
-                <OrganizationWorkOSCard organizationId={organizationId} />
+                <OrganizationWorkOSCard organizationId={organizationId} initialPlan={initialPlan} />
               </div>
               <div className="space-y-8 lg:col-span-2">
                 <SeatUsageCard organizationId={organizationId} />

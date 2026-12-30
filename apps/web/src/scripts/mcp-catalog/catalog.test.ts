@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { z } from 'zod';
 import { rootRouter } from '@/routers/root-router';
 import { isDenylistedPath } from '@/lib/trpc/mcp-catalog-policy';
+import { STORED_SESSION_ID_MAX_LENGTH } from '@kilocode/session-ingest-contracts';
 import {
   CATALOG_JSON_DISPLAY_PATH,
   CATALOG_JSON_PATH,
@@ -61,6 +62,14 @@ describe('mcp-catalog catalog', () => {
       expect([...rows, ...missing].some(row => row.path === path)).toBe(false);
     }
   );
+  it('withholds cliSessionsV2.getResumeTarget from generic MCP calls', () => {
+    const path = 'cliSessionsV2.getResumeTarget';
+    const leaves = collectCatalogLeaves(rootRouter);
+    expect(leaves.some(leaf => leaf.path === path && leaf.mcpExcluded === true)).toBe(true);
+    const { rows, missing } = buildCatalogRows(leaves, readCommittedSummaries());
+    expect([...rows, ...missing].some(row => row.path === path)).toBe(false);
+  });
+
   describe('collectCatalogLeaves', () => {
     it('yields leaves from the real rootRouter', () => {
       const leaves = collectCatalogLeaves(rootRouter);
@@ -289,6 +298,17 @@ describe('mcp-catalog catalog', () => {
           'autoRouting.customRouterEvalCase',
         ])
       );
+    });
+
+    it('withholds web-only organization summary projections from the MCP catalog', () => {
+      const withheld = ['organizations.getSummary', 'organizations.getPaymentSummary'];
+      const leaves = collectCatalogLeaves(rootRouter);
+      for (const path of withheld) {
+        expect(leaves).toContainEqual(expect.objectContaining({ path, mcpExcluded: true }));
+      }
+      const { rows, missing } = buildCatalogRows(leaves, readCommittedSummaries());
+      const paths = [...rows, ...missing].map(row => row.path);
+      for (const path of withheld) expect(paths).not.toContain(path);
     });
 
     it('withholds paid benchmark confirmation while keeping reads and pause', () => {
@@ -710,8 +730,23 @@ describe('mcp-catalog catalog', () => {
       expect(catalog['activeSessions.list']?.inputSchema?.properties?.['sessionId']).toMatchObject({
         type: 'string',
         minLength: 1,
-        maxLength: 200,
+        maxLength: STORED_SESSION_ID_MAX_LENGTH,
       });
+    });
+
+    it('publishes the optional includeSummary switch for paginated credit transactions', () => {
+      const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
+        string,
+        | {
+            inputSchema?: { properties?: Record<string, unknown>; required?: string[] };
+            tags?: string[];
+          }
+        | undefined
+      >;
+      const schema = catalog['organizations.creditTransactionsPage']?.inputSchema;
+      expect(schema?.properties?.['includeSummary']).toMatchObject({ type: 'boolean' });
+      expect(schema?.required ?? []).not.toContain('includeSummary');
+      expect(catalog['organizations.creditTransactionsPage']?.tags).toContain('includesummary');
     });
 
     it('publishes the optional profileId filter for agentProfiles.listRepoBindings', () => {

@@ -42,7 +42,20 @@ export async function GET(
     }
   }
 
-  const page = await getAdminCreditTransactionsForUserPage(kilo_user_id, { cursor, limit });
+  const includeSummaryParam = searchParams.get('include_summary');
+  let includeSummary = true;
+  if (includeSummaryParam !== null) {
+    if (includeSummaryParam !== 'true' && includeSummaryParam !== 'false') {
+      return NextResponse.json({ error: 'include_summary must be true or false' }, { status: 400 });
+    }
+    includeSummary = includeSummaryParam === 'true';
+  }
+
+  const page = await getAdminCreditTransactionsForUserPage(kilo_user_id, {
+    cursor,
+    limit,
+    includeSummary,
+  });
 
   return NextResponse.json({
     credit_transactions: page.entries,

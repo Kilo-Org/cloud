@@ -169,6 +169,31 @@ it('converts v1 persisted UI messages into logs and a structured transcript', as
   expect(fetchSessionSnapshot).not.toHaveBeenCalled();
 });
 
+it('returns only error logs for v1 blobs when errorsOnly is set', async () => {
+  mockLimit.mockResolvedValueOnce([{ blobUrl: 'blob-key' }]);
+  jest.mocked(getBlobContent).mockResolvedValue([
+    { ts: 1, type: 'say', say: 'user_feedback', text: 'review this' },
+    { ts: 2, type: 'say', say: 'text', text: 'looking' },
+    { ts: 3, type: 'say', say: 'error', text: 'boom' },
+  ]);
+  const result = await getWebhookRequestLogs('oauth/owner', undefined, 'trigger', requestId, {
+    errorsOnly: true,
+  });
+  expect(result.logsReady).toBe(true);
+  expect(result.logs).toEqual([
+    { timestamp: new Date(3).toISOString(), eventType: 'error', message: 'Error: boom' },
+  ]);
+  expect(result.nextCursor?.startsWith('k2:')).toBe(true);
+  expect(result.transcript).toEqual({
+    version: 'v1',
+    messages: expect.arrayContaining([
+      expect.objectContaining({ type: 'user', text: 'review this' }),
+      expect.objectContaining({ type: 'assistant', say: 'text', text: 'looking' }),
+      expect.objectContaining({ type: 'assistant', say: 'error', text: 'boom' }),
+    ]),
+  });
+});
+
 it('labels v1 say:tool entries so legacy bubbles have a tool summary', async () => {
   mockLimit.mockResolvedValueOnce([{ blobUrl: 'blob-key' }]);
   jest.mocked(getBlobContent).mockResolvedValue([
@@ -965,6 +990,99 @@ it('returns empty when a v1 blob is missing', async () => {
   const result = await readLogs();
   expect(result.logsReady).toBe(false);
   expect(result.transcript).toBeNull();
+});
+
+it('returns only error logs and an error-scoped cursor for v2 snapshots when errorsOnly is set', async () => {
+  mockLimit
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([{ sessionId: 'ses_logs', userId: 'owner' }]);
+  jest.mocked(fetchSessionSnapshot).mockResolvedValue({
+    info: { id: 'ses_logs' },
+    messages: [
+      {
+        info: {
+          id: 'msg_1',
+          sessionID: 'ses_logs',
+          role: 'user',
+          time: { created: 1 },
+          agent: 'build',
+          model: { providerID: 'fixture', modelID: 'fixture' },
+        },
+        parts: [
+          {
+            id: 'prt_1',
+            sessionID: 'ses_logs',
+            messageID: 'msg_1',
+            type: 'text',
+            text: 'first request',
+          },
+        ],
+      },
+      {
+        info: {
+          id: 'msg_2',
+          sessionID: 'ses_logs',
+          parentID: 'msg_1',
+          role: 'assistant',
+          time: { created: 2 },
+          modelID: 'fixture',
+          providerID: 'fixture',
+          mode: 'build',
+          agent: 'build',
+          path: { cwd: '/workspace', root: '/workspace' },
+          cost: 0,
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        },
+        parts: [
+          {
+            id: 'prt_2',
+            sessionID: 'ses_logs',
+            messageID: 'msg_2',
+            type: 'text',
+            text: 'first response',
+          },
+          {
+            id: 'prt_3',
+            sessionID: 'ses_logs',
+            messageID: 'msg_2',
+            type: 'tool',
+            tool: 'read',
+            callID: 'call_1',
+            state: {
+              status: 'error',
+              input: { path: 'src/app.ts' },
+              error: 'missing file',
+              time: { start: 2, end: 3 },
+            },
+          },
+        ],
+      },
+    ],
+  } as never);
+
+  const result = await getWebhookRequestLogs('oauth/owner', undefined, 'trigger', requestId, {
+    errorsOnly: true,
+  });
+  expect(result.logsReady).toBe(true);
+  expect(result.logs).toEqual([
+    {
+      timestamp: new Date(2).toISOString(),
+      eventType: 'error',
+      message: 'Tool: read — error',
+      content: 'missing file',
+    },
+  ]);
+  expect(result.nextCursor?.startsWith('k2:')).toBe(true);
+  expect(result.transcript?.messages).toHaveLength(2);
+
+  mockLimit
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([{ sessionId: 'ses_logs', userId: 'owner' }]);
+  const mismatched = await getWebhookRequestLogs('oauth/owner', undefined, 'trigger', requestId, {
+    cursor: result.nextCursor,
+  });
+  expect(mismatched.incremental).toBe(false);
+  expect(mismatched.nextCursor?.startsWith('k1:')).toBe(true);
 });
 
 it('returns incremental deltas for matching cursors and falls back on invalid cursors', async () => {

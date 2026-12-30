@@ -28,6 +28,7 @@ export const MAX_GRAPHQL_POINTS = 120;
 export const MAX_POSITIONS = 301;
 export const GRAPHQL_PAGE_SIZE = 50;
 const CONCURRENCY = 4;
+const JOB_PAGE_SIZE = 30;
 const GRAPHQL_CONCURRENCY = 2;
 const MAX_WINDOWS = 3;
 const DEADLINE_MS = 45_000;
@@ -350,22 +351,25 @@ function pageRows(payload, key) {
   return rows;
 }
 
+function jobPage(run, page) {
+  return `/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=${JOB_PAGE_SIZE}&page=${page}`;
+}
+
 // Only an attempt's jobs require a complete, stable list.
 // Never require a stable total across the repository's entire push history.
-async function completeList(get, url, key) {
-  const size = 30;
-  const width = CONCURRENCY;
-  const fetchPage = page => get(`${url}per_page=${size}&page=${page}`);
+async function completeJobs(get, run) {
+  const size = JOB_PAGE_SIZE;
+  const fetchPage = page => get(jobPage(run, page));
   const first = await fetchPage(1);
-  const rows = pageRows(first, key);
+  const rows = pageRows(first, 'jobs');
   const total = first.total_count;
   if (rows.length !== Math.min(size, total)) throw new Error('github-api-list-incomplete');
   const pages = Math.ceil(total / size);
-  for (let page = 2; page <= pages; page += width) {
-    const count = Math.min(width, pages - page + 1);
+  for (let page = 2; page <= pages; page += CONCURRENCY) {
+    const count = Math.min(CONCURRENCY, pages - page + 1);
     const batch = await Promise.all(Array.from({ length: count }, (_, i) => fetchPage(page + i)));
     for (const payload of batch) {
-      const items = pageRows(payload, key);
+      const items = pageRows(payload, 'jobs');
       if (payload.total_count !== total) throw new Error('github-api-total-count-changed');
       if (items.length !== Math.min(size, total - rows.length))
         throw new Error('github-api-list-incomplete');
@@ -406,7 +410,7 @@ async function hydrateRun(get, run, candidate, zeroCheckRunIds = new Set()) {
       if (run.conclusion === 'cancelled' && run.run_attempt === 1 && zeroCheckRunIds.has(run.id)) {
         run.jobs = [];
       } else {
-        run.jobs = await completeList(get, `${path}${run.run_attempt}/jobs?`, 'jobs');
+        run.jobs = await completeJobs(get, run);
       }
     }
     if (run.run_attempt === 1 || classifyAttempt(run) !== 'ignored') return;
@@ -418,9 +422,15 @@ async function hydrateRun(get, run, candidate, zeroCheckRunIds = new Set()) {
 }
 
 class WindowChanged extends Error {}
+class LookupError extends Error {}
 
 const CHECK_COUNTS_QUERY = `query($ids:[ID!]!){rateLimit{cost} nodes(ids:$ids){... on CheckSuite{
  id commit{oid} workflowRun{id runAttempt} checkRuns(first:1,filterBy:{checkType:ALL}){totalCount}
+}}}`;
+
+const SUCCESS_COUNTS_QUERY = `query($ids:[ID!]!){rateLimit{cost} nodes(ids:$ids){... on CheckSuite{
+ id commit{oid} workflowRun{id runAttempt}
+ checkRuns(first:1,filterBy:{checkType:ALL,checkName:"${VERDICT_JOB_NAME}",conclusions:[SUCCESS]}){totalCount}
 }}}`;
 
 const TIP_QUERY = `query { rateLimit { cost } repository(owner:"Kilo-Org",name:"cloud") {
@@ -489,20 +499,20 @@ async function discoverRuns(get, workflow, positions, bound) {
   return groups;
 }
 
-async function zeroCheckRunIds(post, candidates) {
+async function zeroCheckRunIds(post, candidates, query = CHECK_COUNTS_QUERY) {
   const zero = new Set();
   for (let offset = 0; offset < candidates.length; offset += 100) {
     const sample = candidates.slice(offset, offset + 100);
     for (const run of sample) {
       if (!isNodeId(run.node_id) || !isNodeId(run.check_suite_node_id)) {
-        throw new Error('missing-run-node-identity');
+        throw new LookupError('missing-run-node-identity');
       }
     }
-    const data = await post(CHECK_COUNTS_QUERY, {
+    const data = await post(query, {
       ids: sample.map(run => run.check_suite_node_id),
     });
     if (!Array.isArray(data?.nodes) || data.nodes.length !== sample.length) {
-      throw new Error('github-graphql-check-counts-incomplete');
+      throw new LookupError('github-graphql-check-counts-incomplete');
     }
     for (const [index, run] of sample.entries()) {
       const suite = data.nodes[index];
@@ -514,16 +524,82 @@ async function zeroCheckRunIds(post, candidates) {
         throw new WindowChanged('github-api-run-window-changed');
       }
       if (!identityMatches || suite?.workflowRun?.runAttempt !== run.run_attempt) {
-        throw new Error('github-graphql-check-counts-mismatch');
+        throw new LookupError('github-graphql-check-counts-mismatch');
       }
       const count = suite?.checkRuns?.totalCount;
       if (!Number.isSafeInteger(count) || count < 0) {
-        throw new Error('github-graphql-check-counts-incomplete');
+        throw new LookupError('github-graphql-check-counts-incomplete');
       }
       if (count === 0) zero.add(run.id);
     }
   }
   return zero;
+}
+
+function singleSuccess(group) {
+  return group?.length === 1 && group[0].run_attempt === 1 && group[0].conclusion === 'success';
+}
+
+// A zero can only withhold admission. Read every earlier position through REST
+// if any older success could qualify, even if the earlier count said zero.
+async function successHints(post, groups, chain, start, bound) {
+  const candidates = [];
+  let required = 0;
+  for (let i = start; i <= bound; i++) {
+    const group = groups.get(chain[i]);
+    if (!group) continue;
+    if (group.some(run => BLOCKING_CONCLUSIONS.has(run.conclusion))) break;
+    if (singleSuccess(group)) candidates.push(group[0]);
+    else if (group.some(run => run.conclusion === 'success')) required = candidates.length;
+  }
+  const hints = new Map();
+  if (!candidates.length) return hints;
+  let zeros;
+  try {
+    zeros = await zeroCheckRunIds(post, candidates, SUCCESS_COUNTS_QUERY);
+  } catch (error) {
+    if (!(error instanceof LookupError || error instanceof WindowChanged)) throw error;
+    return hints;
+  }
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    const id = candidates[i].id;
+    if (zeros.has(id)) hints.set(id, i < required ? 'verify' : 'skip');
+    else required = Math.max(required, i);
+  }
+  return hints;
+}
+
+// Start a later run only after charging every page of the current one.
+// Longer lists resume ordinary pagination without competing for the budget.
+function prefetchJobs(get, candidates, signal) {
+  const pages = new Map();
+  function start(index, page) {
+    const path = jobPage(candidates[index], page);
+    const pending = get(path, signal).then(
+      body => {
+        if (
+          page === 1 &&
+          !signal.aborted &&
+          Number.isSafeInteger(body?.total_count) &&
+          body.total_count <= 2 * JOB_PAGE_SIZE
+        ) {
+          if (body.total_count > JOB_PAGE_SIZE) start(index, 2);
+          if (index + 1 < candidates.length) start(index + 1, 1);
+        }
+        return { body };
+      },
+      error => ({ error })
+    );
+    pages.set(path, pending);
+  }
+  start(0, 1);
+  return async path => {
+    const pending = pages.get(path);
+    if (!pending) return get(path);
+    const result = await pending;
+    if (result.error) throw result.error;
+    return result.body;
+  };
 }
 
 function compareSuites(sha, nodes, workflow, groupedWindow) {
@@ -650,6 +726,7 @@ export const readerGraphqlQueries = {
   closing: shas => closingQuery(shas),
   suitePage: sha => suitePageQuery(sha),
   checkCounts: CHECK_COUNTS_QUERY,
+  successCounts: SUCCESS_COUNTS_QUERY,
   recheck: RECHECK_QUERY,
   tip: TIP_QUERY,
 };
@@ -715,35 +792,70 @@ async function readWindow(get, post, workflow, chain, sha, baselineSha) {
   let checkedThrough = -1;
   const runs = [];
   const groupedWindow = new Map();
+  let hints;
+  let prefetchedThrough = -1;
+  let fetchJobs = get;
   let decision;
-  for (let i = 0; i <= bound && !decision; i++) {
-    const head = chain[i];
-    const group = groups.get(head) ?? [];
-    groupedWindow.set(head, group);
-    const candidate = sha === null || sha === head;
-    const red = group.find(run => BLOCKING_CONCLUSIONS.has(run.conclusion));
-    if (red) {
-      runs.push(red);
-      decision = { ...held('newer-or-equal-main-run-is-red'), sha: head, runId: red.id };
-    } else {
-      const firstCancelled = run => run.conclusion === 'cancelled' && run.run_attempt === 1;
-      if (i > checkedThrough && group.some(firstCancelled)) {
-        const batch = [...group];
-        for (checkedThrough = i; checkedThrough < bound; checkedThrough++) {
-          const next = groups.get(chain[checkedThrough + 1]) ?? [];
-          const canSettle = run =>
-            BLOCKING_CONCLUSIONS.has(run.conclusion) ||
-            (sha === null && run.conclusion === 'success');
-          if (next.some(canSettle)) break;
-          batch.push(...next);
+  let readAhead;
+  try {
+    for (let i = 0; i <= bound && !decision; i++) {
+      const head = chain[i];
+      const group = groups.get(head) ?? [];
+      groupedWindow.set(head, group);
+      const candidate = sha === null || sha === head;
+      const red = group.find(run => BLOCKING_CONCLUSIONS.has(run.conclusion));
+      if (red) {
+        runs.push(red);
+        decision = { ...held('newer-or-equal-main-run-is-red'), sha: head, runId: red.id };
+      } else {
+        const firstCancelled = run => run.conclusion === 'cancelled' && run.run_attempt === 1;
+        if (i > checkedThrough && group.some(firstCancelled)) {
+          const batch = [...group];
+          for (checkedThrough = i; checkedThrough < bound; checkedThrough++) {
+            const next = groups.get(chain[checkedThrough + 1]) ?? [];
+            const canSettle = run =>
+              BLOCKING_CONCLUSIONS.has(run.conclusion) ||
+              (sha === null && run.conclusion === 'success');
+            if (next.some(canSettle)) break;
+            batch.push(...next);
+          }
+          for (const id of await zeroCheckRunIds(post, batch.filter(firstCancelled)))
+            zeroChecks.add(id);
         }
-        for (const id of await zeroCheckRunIds(post, batch.filter(firstCancelled)))
-          zeroChecks.add(id);
+        if (i > prefetchedThrough && hints?.get(group[0]?.id) === 'verify') {
+          const batch = [group[0]];
+          while (batch.length < CONCURRENCY && i + batch.length <= bound) {
+            const next = groups.get(chain[i + batch.length]);
+            if (!singleSuccess(next)) break;
+            batch.push(next[0]);
+            if (!hints.has(next[0].id)) break;
+          }
+          if (batch.length > 1) {
+            readAhead ??= new AbortController();
+            fetchJobs = prefetchJobs(get, batch, readAhead.signal);
+            prefetchedThrough = i + batch.length - 1;
+          }
+        }
+        for (const run of group) {
+          if (hints?.get(run.id) === 'skip') run.jobs = [];
+          else
+            await hydrateRun(i <= prefetchedThrough ? fetchJobs : get, run, candidate, zeroChecks);
+        }
+        runs.push(...group);
+        decision = decidePosition(group, candidate);
+        // The first success often qualifies. Avoid a lookup until it does not.
+        if (
+          sha === null &&
+          !decision &&
+          !hints &&
+          group.some(run => run.conclusion === 'success')
+        ) {
+          hints = await successHints(post, groups, chain, i + 1, bound);
+        }
       }
-      for (const run of group) await hydrateRun(get, run, candidate, zeroChecks);
-      runs.push(...group);
-      decision = decidePosition(group, candidate);
     }
+  } finally {
+    readAhead?.abort();
   }
   if (!decision && bound === MAX_POSITIONS - 1 && wanted > bound && chain.length > MAX_POSITIONS) {
     throw new Error('deploy-window-exhausted');
@@ -820,15 +932,18 @@ export async function collectEvidence({
       inFlight--;
     }
   };
-  const get = async path => {
+  const get = async (path, readAhead) => {
     remaining(deadline);
-    if (++counts.restRequests > MAX_REST_REQUESTS) throw new Error('github-api-request-limit');
+    if (counts.restRequests >= MAX_REST_REQUESTS) throw new Error('github-api-request-limit');
+    counts.restRequests++;
+    const requestSignal = readAhead ? AbortSignal.any([signal, readAhead]) : signal;
     return tracked(() =>
-      fetchJson(fetchFn, `${apiBase}/repos/${CANONICAL_REPOSITORY}${path}`, token, signal)
+      fetchJson(fetchFn, `${apiBase}/repos/${CANONICAL_REPOSITORY}${path}`, token, requestSignal)
     );
   };
   const post = async (query, variables) => {
     remaining(deadline);
+    if (counts.graphqlPoints >= MAX_GRAPHQL_POINTS) throw new Error('github-graphql-points-limit');
     if (++counts.graphqlRequests > MAX_GRAPHQL_REQUESTS) {
       throw new Error('github-graphql-request-limit');
     }
@@ -848,28 +963,30 @@ export async function collectEvidence({
           body: JSON.stringify({ query, variables }),
         });
       } catch {
-        throw new Error('github-api-request-failed');
+        remaining(deadline);
+        throw new LookupError('github-api-request-failed');
       }
       if (!isRecord(response) || typeof response.status !== 'number') {
-        throw new Error('github-api-response-invalid');
+        throw new LookupError('github-api-response-invalid');
       }
-      if (response.status !== 200) throw new Error(`github-api-status-${response.status}`);
+      if (response.status !== 200) throw new LookupError(`github-api-status-${response.status}`);
       let payload;
       try {
         payload = await response.json();
       } catch {
-        throw new Error('github-api-json-invalid');
+        remaining(deadline);
+        throw new LookupError('github-api-json-invalid');
       }
-      if (!isRecord(payload)) throw new Error('github-graphql-response-invalid');
+      if (!isRecord(payload)) throw new LookupError('github-graphql-response-invalid');
       if (payload.errors !== undefined) {
-        if (!Array.isArray(payload.errors)) throw new Error('github-graphql-errors');
-        if (payload.errors.length) throw new Error('github-graphql-errors');
+        if (!Array.isArray(payload.errors)) throw new LookupError('github-graphql-errors');
+        if (payload.errors.length) throw new LookupError('github-graphql-errors');
       }
-      if (!isRecord(payload.data)) throw new Error('github-graphql-response-invalid');
+      if (!isRecord(payload.data)) throw new LookupError('github-graphql-response-invalid');
       return payload.data;
     });
     const cost = data?.rateLimit?.cost;
-    if (!positive(cost)) throw new Error('github-graphql-cost-invalid');
+    if (!positive(cost)) throw new LookupError('github-graphql-cost-invalid');
     counts.graphqlPoints += cost;
     if (counts.graphqlPoints > MAX_GRAPHQL_POINTS) throw new Error('github-graphql-points-limit');
     return data;

@@ -1,7 +1,5 @@
 import { type NextRequest, NextResponse } from 'next/server';
 
-import { referral_codes } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import {
   IMPACT_ADVOCATE_VERIFIED_ACCESS_TOKEN_TTL_SECONDS,
@@ -9,26 +7,8 @@ import {
   getImpactAdvocateWidgetId,
   issueImpactAdvocateVerifiedAccessToken,
 } from '@/lib/impact/advocate';
-import {
-  countryCodeFromHeaders,
-  localeFromHeaders,
-  queueImpactAdvocateSelfRegistration,
-} from '@/lib/impact/referral';
+import { prepareImpactAdvocateReferralSharing } from '@/lib/impact/referral';
 import { ImpactReferralProduct } from '@kilocode/db/schema-types';
-
-/**
- * Internal Kilo referral code (kept for legacy/internal attribution flows in
- * `referral_codes`). This is intentionally NOT linked to
- * `impact_advocate_participants.opaque_referral_identifier` anymore — that
- * column is now reserved for the SaaSquatch-issued referral code so the
- * conversion lifecycle's referrer-resolution lookup actually works.
- */
-async function ensureInternalReferralCode(userId: string): Promise<void> {
-  await db
-    .insert(referral_codes)
-    .values({ kilo_user_id: userId, code: crypto.randomUUID() })
-    .onConflictDoNothing({ target: [referral_codes.kilo_user_id] });
-}
 
 // Kilo Pass is the only live Advocate referral program; `kiloclaw` is rejected
 // rather than silently served a Kilo Pass token.
@@ -77,15 +57,11 @@ export async function GET(request: NextRequest) {
     // reads the SaaSquatch-issued code out of the response and persists it as
     // `participants.opaque_referral_identifier`. Idempotent across repeat
     // page loads via dedupe key.
-    await Promise.all([
-      ensureInternalReferralCode(user.id),
-      queueImpactAdvocateSelfRegistration({
-        programKey,
-        user,
-        locale: localeFromHeaders(request.headers),
-        countryCode: countryCodeFromHeaders(request.headers),
-      }),
-    ]);
+    await prepareImpactAdvocateReferralSharing({
+      programKey,
+      user,
+      headers: request.headers,
+    });
   } catch (error) {
     console.error('[impact-advocate-token] failed to prepare referral sharing identity', {
       userId: user.id,

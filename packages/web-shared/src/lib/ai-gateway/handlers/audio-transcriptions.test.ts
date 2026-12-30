@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { describe, it, expect, beforeEach, afterEach, afterAll } from '@jest/globals';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { after, NextResponse } from 'next/server';

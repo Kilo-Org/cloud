@@ -16,7 +16,16 @@ function createCodeReviewDependencies(
     getIntegrationStatus?: () => 'available' | 'reconnect_required' | 'not_connected';
     instanceUrl?: string;
     credentialVersion?: number;
-    hasProjectCredentialCandidates?: () => Promise<boolean>;
+    hasProjectCredentialCandidates?: (
+      actor: unknown,
+      integrationId: string,
+      authorizedIntegration?: unknown
+    ) => Promise<boolean>;
+    findProjectCredentialCandidateIntegrationIds?: (
+      actor: unknown,
+      integrationIds: string[],
+      authorizedIntegrations?: unknown
+    ) => Promise<string[]>;
     projectLookupTimeoutMs?: number;
     projectIdCache?: ReturnType<typeof createGitLabProjectIdCache>;
   } = {}
@@ -54,6 +63,12 @@ function createCodeReviewDependencies(
     ...(overrides.hasProjectCredentialCandidates
       ? { hasProjectCredentialCandidates: overrides.hasProjectCredentialCandidates }
       : {}),
+    ...(overrides.findProjectCredentialCandidateIntegrationIds
+      ? {
+          findProjectCredentialCandidateIntegrationIds:
+            overrides.findProjectCredentialCandidateIntegrationIds,
+        }
+      : {}),
   };
   const lookupService = {
     findGitLabIntegration: vi.fn(),
@@ -90,6 +105,14 @@ function projectIdentityResponse(id: number): Response {
     status: 200,
     headers: { 'content-type': 'application/json' },
   });
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(res => {
+    resolve = res;
+  });
+  return { promise, resolve };
 }
 
 afterEach(() => {
@@ -505,6 +528,133 @@ describe('resolveGitLabRuntimeToken GitLab project-ID caching', () => {
     expect(cache.size()).toBe(0);
   });
 
+  it('forwards the canonical authorized integration snapshot with passthrough metadata to every code-review read step', async () => {
+    const fetchMock = vi.fn(async () => projectIdentityResponse(4242));
+    vi.stubGlobal('fetch', fetchMock);
+    const forgeGrant = { grant_id: 'grant-1' };
+    const hasCandidates = vi.fn(
+      async (_actor: unknown, _integrationId: string, _authorizedIntegration?: unknown) => true
+    );
+    const { dependencies } = createCodeReviewDependencies({
+      hasProjectCredentialCandidates: hasCandidates,
+    });
+    dependencies.lookupService.findAuthorizedGitLabIntegrations.mockResolvedValue({
+      success: true,
+      integrations: [
+        {
+          integrationId,
+          integrationType: 'oauth',
+          accountId: '42',
+          accountLogin: 'octocat',
+          metadata: { gitlab_instance_url: instanceUrl, uts_forge_grant: forgeGrant },
+        },
+      ],
+    });
+
+    await expect(
+      resolveGitLabRuntimeToken(
+        { userId: 'user-1', repositoryUrl, createdOnPlatform: 'code-review' },
+        dependencies
+      )
+    ).resolves.toMatchObject({ success: true });
+
+    const expected = {
+      integrationId,
+      integrationType: 'oauth',
+      accountId: '42',
+      accountLogin: 'octocat',
+      metadata: { gitlab_instance_url: instanceUrl, uts_forge_grant: forgeGrant },
+    };
+    expect(hasCandidates).toHaveBeenCalledTimes(1);
+    expect(hasCandidates).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 'user-1' }),
+      integrationId,
+      expected
+    );
+    const candidateSnapshot = hasCandidates.mock.calls[0]?.[2] as Record<string, unknown>;
+    expect(Object.keys(candidateSnapshot).sort()).toEqual([
+      'accountId',
+      'accountLogin',
+      'integrationId',
+      'integrationType',
+      'metadata',
+    ]);
+    expect(candidateSnapshot).not.toHaveProperty('instanceUrl');
+    expect(candidateSnapshot).not.toHaveProperty('projectPath');
+
+    const calls = dependencies.credentialResolver.getCredential.mock.calls as unknown as Array<
+      [
+        unknown,
+        { credential: string },
+        unknown,
+        { authorizedIntegration?: Record<string, unknown> },
+      ]
+    >;
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.[1].credential).toBe('integration');
+    expect(calls[0]?.[3].authorizedIntegration).toEqual(expected);
+    expect(calls[1]?.[1].credential).toBe('project-exact');
+    expect(calls[1]?.[3].authorizedIntegration).toEqual(expected);
+    expect(Object.keys(calls[0]?.[3].authorizedIntegration ?? {}).sort()).toEqual([
+      'accountId',
+      'accountLogin',
+      'integrationId',
+      'integrationType',
+      'metadata',
+    ]);
+  });
+
+  it('forwards the canonical authorized integration snapshot on the non-code-review path without the lookup envelope', async () => {
+    const credentialResolver = {
+      getCredential: vi.fn().mockResolvedValue({
+        status: 'available',
+        token: 'encrypted-oauth-token',
+        instanceUrl,
+        glabIsOAuth2: true,
+        integrationId,
+        credentialId,
+        credentialVersion: 4,
+        source: { type: 'integration' },
+      }),
+    };
+    const lookupService = {
+      findGitLabIntegration: vi.fn().mockResolvedValue({
+        success: true,
+        integrationId,
+        integrationType: 'oauth',
+        accountId: '42',
+        accountLogin: 'octocat',
+        metadata: { gitlab_instance_url: instanceUrl, uts_forge_grant: { grant_id: 'grant-1' } },
+      }),
+      findAuthorizedGitLabIntegrations: vi.fn(),
+    };
+
+    await expect(
+      resolveGitLabRuntimeToken({ userId: 'user-1' }, { lookupService, credentialResolver })
+    ).resolves.toMatchObject({ success: true });
+
+    expect(lookupService.findGitLabIntegration).toHaveBeenCalledTimes(1);
+    expect(lookupService.findAuthorizedGitLabIntegrations).not.toHaveBeenCalled();
+    const options = credentialResolver.getCredential.mock.calls[0]?.[3] as {
+      authorizedIntegration?: Record<string, unknown>;
+    };
+    expect(options.authorizedIntegration).toEqual({
+      integrationId,
+      integrationType: 'oauth',
+      accountId: '42',
+      accountLogin: 'octocat',
+      metadata: { gitlab_instance_url: instanceUrl, uts_forge_grant: { grant_id: 'grant-1' } },
+    });
+    expect(Object.keys(options.authorizedIntegration ?? {}).sort()).toEqual([
+      'accountId',
+      'accountLogin',
+      'integrationId',
+      'integrationType',
+      'metadata',
+    ]);
+    expect(options.authorizedIntegration).not.toHaveProperty('success');
+  });
+
   it('invalidates the default cache through the exported integration invalidator', async () => {
     const fetchMock = vi.fn(async () => projectIdentityResponse(4242));
     vi.stubGlobal('fetch', fetchMock);
@@ -521,5 +671,255 @@ describe('resolveGitLabRuntimeToken GitLab project-ID caching', () => {
       source: { type: 'project', projectId: 4242 },
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('coalesces concurrent project-ID cache misses for the same key into one upstream lookup', async () => {
+    const response = deferred<Response>();
+    const fetchMock = vi.fn(() => response.promise);
+    vi.stubGlobal('fetch', fetchMock);
+    const cache = createGitLabProjectIdCache();
+    const { dependencies } = createCodeReviewDependencies({ projectIdCache: cache });
+    const params = { userId: 'user-1', repositoryUrl, createdOnPlatform: 'code-review' };
+
+    const first = resolveGitLabRuntimeToken(params, dependencies);
+    const second = resolveGitLabRuntimeToken(params, dependencies);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    response.resolve(projectIdentityResponse(4242));
+
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      expect.objectContaining({
+        success: true,
+        source: expect.objectContaining({ type: 'project', projectId: 4242 }),
+      }),
+      expect.objectContaining({
+        success: true,
+        source: expect.objectContaining({ type: 'project', projectId: 4242 }),
+      }),
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(cache.size()).toBe(1);
+  });
+
+  it('keeps single-flight loads isolated by cache key and bounds in-flight entries', async () => {
+    const cache = createGitLabProjectIdCache({ maxEntries: 2 });
+    const gate = deferred<number | null>();
+    const sharedLoader = vi.fn(() => gate.promise);
+    const first = cache.getOrLoad!('key-a', 'i1', sharedLoader);
+    const second = cache.getOrLoad!('key-a', 'i1', sharedLoader);
+    expect(sharedLoader).toHaveBeenCalledTimes(1);
+
+    const isolatedLoader = vi.fn(async () => 22);
+    await expect(cache.getOrLoad!('key-b', 'i2', isolatedLoader)).resolves.toBe(22);
+    expect(isolatedLoader).toHaveBeenCalledTimes(1);
+    gate.resolve(11);
+    await expect(Promise.all([first, second])).resolves.toEqual([11, 11]);
+    expect(cache.get('key-a')).toBe(11);
+    expect(cache.get('key-b')).toBe(22);
+  });
+
+  it('does not let invalidated or cleared in-flight loads repopulate the cache', async () => {
+    const cache = createGitLabProjectIdCache();
+    const invalidatedGate = deferred<number | null>();
+    const invalidated = cache.getOrLoad!('invalidated', 'i1', () => invalidatedGate.promise);
+    cache.invalidateIntegration('i1');
+    invalidatedGate.resolve(7);
+    await expect(invalidated).resolves.toBe(7);
+    expect(cache.get('invalidated')).toBeUndefined();
+    expect(cache.size()).toBe(0);
+
+    const clearedGate = deferred<number | null>();
+    const cleared = cache.getOrLoad!('cleared', 'i1', () => clearedGate.promise);
+    cache.clear();
+    clearedGate.resolve(8);
+    await expect(cleared).resolves.toBe(8);
+    expect(cache.get('cleared')).toBeUndefined();
+    expect(cache.size()).toBe(0);
+  });
+
+  it('respects negativeTtlMs <= 0 for single-flight loads', async () => {
+    const cache = createGitLabProjectIdCache({ negativeTtlMs: 0 });
+    const firstLoader = vi.fn(async () => null);
+    await expect(cache.getOrLoad!('key', 'i1', firstLoader)).resolves.toBeNull();
+    expect(cache.size()).toBe(0);
+    const secondLoader = vi.fn(async () => null);
+    await expect(cache.getOrLoad!('key', 'i1', secondLoader)).resolves.toBeNull();
+    expect(firstLoader).toHaveBeenCalledTimes(1);
+    expect(secondLoader).toHaveBeenCalledTimes(1);
+  });
+
+  it('batches project candidate checks across code-review integrations', async () => {
+    const secondIntegrationId = 'second-integration-id';
+    const fetchMock = vi.fn(async () => projectIdentityResponse(4242));
+    vi.stubGlobal('fetch', fetchMock);
+    const hasProjectCredentialCandidates = vi.fn(async () => true);
+    const findProjectCredentialCandidateIntegrationIds = vi.fn(
+      async (_actor: unknown, _ids: string[], _integrations?: unknown) => [integrationId]
+    );
+    const { dependencies } = createCodeReviewDependencies({
+      hasProjectCredentialCandidates,
+      findProjectCredentialCandidateIntegrationIds,
+    });
+    dependencies.lookupService.findAuthorizedGitLabIntegrations.mockResolvedValue({
+      success: true,
+      integrations: [
+        {
+          integrationId,
+          integrationType: 'oauth',
+          accountId: '42',
+          accountLogin: 'octocat',
+          metadata: { gitlab_instance_url: instanceUrl },
+        },
+        {
+          integrationId: secondIntegrationId,
+          integrationType: 'oauth',
+          accountId: '43',
+          accountLogin: 'other',
+          metadata: { gitlab_instance_url: instanceUrl },
+        },
+      ],
+    });
+
+    await expect(
+      resolveGitLabRuntimeToken(
+        { userId: 'user-1', repositoryUrl, createdOnPlatform: 'code-review' },
+        dependencies
+      )
+    ).resolves.toMatchObject({ success: true, integrationId });
+
+    expect(findProjectCredentialCandidateIntegrationIds).toHaveBeenCalledTimes(1);
+    expect(findProjectCredentialCandidateIntegrationIds).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 'user-1' }),
+      [integrationId, secondIntegrationId],
+      [
+        {
+          integrationId,
+          integrationType: 'oauth',
+          accountId: '42',
+          accountLogin: 'octocat',
+          metadata: { gitlab_instance_url: instanceUrl },
+        },
+        {
+          integrationId: secondIntegrationId,
+          integrationType: 'oauth',
+          accountId: '43',
+          accountLogin: 'other',
+          metadata: { gitlab_instance_url: instanceUrl },
+        },
+      ]
+    );
+    expect(hasProjectCredentialCandidates).not.toHaveBeenCalled();
+    expect(dependencies.credentialResolver.getCredential).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates cached project IDs when the batched candidate lookup rules out an integration', async () => {
+    const fetchMock = vi.fn(async () => projectIdentityResponse(4242));
+    vi.stubGlobal('fetch', fetchMock);
+    const cache = createGitLabProjectIdCache();
+    let candidateIds = [integrationId];
+    const { dependencies } = createCodeReviewDependencies({
+      projectIdCache: cache,
+      findProjectCredentialCandidateIntegrationIds: vi.fn(async () => candidateIds),
+    });
+    const params = { userId: 'user-1', repositoryUrl, createdOnPlatform: 'code-review' };
+
+    await expect(resolveGitLabRuntimeToken(params, dependencies)).resolves.toMatchObject({
+      success: true,
+    });
+    expect(cache.size()).toBe(1);
+
+    candidateIds = [];
+    await expect(resolveGitLabRuntimeToken(params, dependencies)).resolves.toEqual({
+      success: false,
+      reason: 'no_project_token',
+    });
+    expect(cache.size()).toBe(0);
+  });
+});
+
+describe('resolveGitLabRuntimeToken combined ordinary lookup', () => {
+  it('combines integration authorization and credential fetch on the ordinary path', async () => {
+    const lookupService = {
+      findGitLabIntegration: vi.fn(),
+      findAuthorizedGitLabIntegrations: vi.fn(),
+    };
+    const credentialResolver = {
+      getCredential: vi.fn(),
+      getAuthorizedIntegrationCredential: vi.fn().mockResolvedValue({
+        status: 'available',
+        token: 'combined-token',
+        instanceUrl,
+        glabIsOAuth2: true,
+        integrationId,
+        credentialId,
+        credentialVersion: 2,
+        source: { type: 'integration' },
+      }),
+    };
+
+    await expect(
+      resolveGitLabRuntimeToken(
+        { userId: 'user-1', orgId: 'org-1' },
+        { lookupService, credentialResolver }
+      )
+    ).resolves.toEqual({
+      success: true,
+      token: 'combined-token',
+      instanceUrl,
+      glabIsOAuth2: true,
+      integrationId,
+      source: { type: 'integration', credentialId },
+    });
+    expect(credentialResolver.getAuthorizedIntegrationCredential).toHaveBeenCalledWith({
+      userId: 'user-1',
+      orgId: 'org-1',
+    });
+    expect(lookupService.findGitLabIntegration).not.toHaveBeenCalled();
+    expect(credentialResolver.getCredential).not.toHaveBeenCalled();
+  });
+
+  it('preserves lookup and credential failure reasons without falling back', async () => {
+    const lookupBase = {
+      findGitLabIntegration: vi.fn(),
+      findAuthorizedGitLabIntegrations: vi.fn(),
+    };
+    const lookupFailureCases = [
+      'no_integration_found',
+      'database_not_configured',
+      'invalid_org_id',
+    ] as const;
+    for (const reason of lookupFailureCases) {
+      const credentialResolver = {
+        getCredential: vi.fn(),
+        getAuthorizedIntegrationCredential: vi.fn().mockResolvedValue({ status: reason }),
+      };
+      await expect(
+        resolveGitLabRuntimeToken(
+          { userId: 'user-1' },
+          { lookupService: lookupBase, credentialResolver }
+        )
+      ).resolves.toEqual({ success: false, reason });
+      expect(lookupBase.findGitLabIntegration).not.toHaveBeenCalled();
+    }
+
+    const credentialFailureCases = [
+      ['not_connected', 'no_token'],
+      ['reconnect_required', 'no_token'],
+      ['temporarily_unavailable', 'token_refresh_failed'],
+      ['invalid_request', 'invalid_org_id'],
+    ] as const;
+    for (const [status, reason] of credentialFailureCases) {
+      const credentialResolver = {
+        getCredential: vi.fn(),
+        getAuthorizedIntegrationCredential: vi.fn().mockResolvedValue({ status }),
+      };
+      await expect(
+        resolveGitLabRuntimeToken(
+          { userId: 'user-1' },
+          { lookupService: lookupBase, credentialResolver }
+        )
+      ).resolves.toEqual({ success: false, reason });
+      expect(lookupBase.findGitLabIntegration).not.toHaveBeenCalled();
+    }
   });
 });

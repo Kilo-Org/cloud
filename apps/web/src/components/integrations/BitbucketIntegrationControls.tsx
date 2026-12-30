@@ -32,7 +32,6 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { SecretTokenInput } from '@/components/ui/secret-token-input';
 import { useTRPC } from '@/lib/trpc/utils';
-import { buildConnectedWorkspaceAccessTokenStatus } from './BitbucketConnectSetup';
 import {
   getBitbucketIntegrationQueryKeys,
   invalidateBitbucketIntegrationQueries,
@@ -43,7 +42,6 @@ const REVOKE_WORKSPACE_TOKEN_URL =
 
 type RouterOutputs = inferRouterOutputs<RootRouter>;
 type BitbucketStatus = RouterOutputs['organizations']['bitbucket']['getStatus'];
-type RecoveryAction = 'replace_token' | 'disconnect_and_connect' | null;
 
 type BitbucketIntegrationControlsProps = {
   organizationId: string;
@@ -52,7 +50,7 @@ type BitbucketIntegrationControlsProps = {
 
 export function getBitbucketIntegrationControlsDescription(
   method: BitbucketStatus['method'],
-  recoveryAction: RecoveryAction
+  recoveryAction: BitbucketStatus['recoveryAction']
 ): string | null {
   if (method === 'oauth') return null;
   if (recoveryAction === 'disconnect_and_connect') {
@@ -79,17 +77,13 @@ function ReplaceTokenDialog({
   const [error, setError] = useState<string | null>(null);
   const mutationResetRef = useRef<() => void>(() => undefined);
   const queryKeys = getBitbucketIntegrationQueryKeys(trpc, organizationId);
-  const statusQueryKey = queryKeys.status;
   const mutation = useMutation(
     trpc.organizations.bitbucket.replaceToken.mutationOptions({
       gcTime: 0,
-      onSuccess: result => {
+      onSuccess: () => {
         setToken('');
         setError(null);
         setOpen(false);
-        queryClient.setQueryData<BitbucketStatus>(statusQueryKey, current =>
-          current ? buildConnectedWorkspaceAccessTokenStatus(result, current.canManage) : current
-        );
         void invalidateBitbucketIntegrationQueries(queryClient, queryKeys);
         toast.success('Bitbucket token replaced');
       },

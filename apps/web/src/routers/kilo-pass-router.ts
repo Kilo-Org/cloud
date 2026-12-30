@@ -142,6 +142,7 @@ import { dayjs } from '@kilocode/web-shared/lib/kilo-pass/dayjs';
 import { computeChurnkeyAuthHash } from '@/lib/churnkey/auth';
 import { closePauseEvent } from '@kilocode/web-shared/lib/kilo-pass/pause-events';
 import { abandonCollectibleInvoicesForStripeSubscription } from '@/lib/kilo-pass/abandon-collectible-invoices';
+import { computeMonthlyKiloPassStreak } from '@/lib/kilo-pass/subscription-accounting';
 import { getPurchasePresentationForUser } from '@/lib/kilo-pass/purchase-presentation';
 import {
   canCancelKiloPassSubscription,
@@ -445,17 +446,48 @@ function getNextBillingAtFromSubscriptionStart(subscription: {
     .toISOString();
 }
 
-function getNextKiloPassBonusCreditsUsd(params: {
+async function getNextKiloPassBonusCreditsUsd(params: {
   subscription: KiloPassSubscriptionState;
+  scheduledChange: KiloPassSubscriptionStateResponse['scheduledChange'];
+  refillAt: string | null;
   isFirstTimeSubscriberEver: boolean;
   welcomePromoPolicy: KiloPassWelcomePromoPolicy;
   welcomePromoEligibilityReason: KiloPassWelcomePromoEligibilityReason | null;
-}): number {
+}): Promise<number> {
+  const shouldApplyScheduledChangeToNextRenew =
+    params.scheduledChange !== null &&
+    (params.subscription.cadence === KiloPassCadence.Monthly ||
+      (params.refillAt !== null &&
+        dayjs(params.scheduledChange.effectiveAt).utc().isValid() &&
+        dayjs(params.scheduledChange.effectiveAt).utc().isSame(dayjs(params.refillAt).utc())));
+
+  const tier =
+    shouldApplyScheduledChangeToNextRenew && params.scheduledChange?.toTier
+      ? params.scheduledChange.toTier
+      : params.subscription.tier;
+  const cadence =
+    shouldApplyScheduledChangeToNextRenew && params.scheduledChange?.toCadence
+      ? params.scheduledChange.toCadence
+      : params.subscription.cadence;
+
+  const switchesToMonthly =
+    cadence === KiloPassCadence.Monthly &&
+    params.subscription.cadence !== KiloPassCadence.Monthly &&
+    params.refillAt !== null &&
+    dayjs(params.refillAt).utc().isValid();
+  const streakMonths = switchesToMonthly
+    ? await computeMonthlyKiloPassStreak(db, {
+        subscriptionId: params.subscription.subscriptionId,
+        issueMonth: computeIssueMonth(dayjs(params.refillAt).utc()),
+        assumeIssueMonthIssued: true,
+      })
+    : Math.max(1, params.subscription.currentStreakMonths + 1);
+
   return computeKiloPassBonusCreditsUsd({
-    tier: params.subscription.tier,
-    cadence: params.subscription.cadence,
+    tier,
+    cadence,
     startedAtIso: params.subscription.startedAt,
-    streakMonths: Math.max(1, params.subscription.currentStreakMonths + 1),
+    streakMonths,
     isFirstTimeSubscriberEver: params.isFirstTimeSubscriberEver,
     welcomePromoPolicy: params.welcomePromoPolicy,
     welcomePromoEligibilityReason: params.welcomePromoEligibilityReason,
@@ -1150,6 +1182,10 @@ async function buildActiveKiloPassSubscriptionState(params: {
   const isBonusAvailableToUnlock = userBilling.hasKiloPassThreshold && !isBonusUnlocked;
   const { isFirstTimeSubscriberEver, welcomePromoPolicy, welcomePromoEligibilityReason } =
     welcomePromoAccountContext;
+  const refillAt =
+    params.subscription.cadence === KiloPassCadence.Yearly
+      ? (params.subscription.nextYearlyIssueAt ?? params.nextBillingAt)
+      : params.nextBillingAt;
 
   const projectedAmountUsd =
     isBonusUnlocked || isBonusAvailableToUnlock
@@ -1164,8 +1200,10 @@ async function buildActiveKiloPassSubscriptionState(params: {
   return {
     ...params.subscription,
     endedAt: params.subscription.endedAt ?? null,
-    nextBonusCreditsUsd: getNextKiloPassBonusCreditsUsd({
+    nextBonusCreditsUsd: await getNextKiloPassBonusCreditsUsd({
       subscription: params.subscription,
+      scheduledChange,
+      refillAt,
       isFirstTimeSubscriberEver,
       welcomePromoPolicy,
       welcomePromoEligibilityReason,
@@ -1184,10 +1222,7 @@ async function buildActiveKiloPassSubscriptionState(params: {
     },
     isBonusUnlocked,
     isBonusAvailableToUnlock,
-    refillAt:
-      params.subscription.cadence === KiloPassCadence.Yearly
-        ? (params.subscription.nextYearlyIssueAt ?? params.nextBillingAt)
-        : params.nextBillingAt,
+    refillAt,
     scheduledChange,
   };
 }
@@ -1685,14 +1720,70 @@ const personalKiloPassProcedure = baseProcedure.use(({ ctx, next }) => {
   return next();
 });
 
-export async function resolveKiloPassStateForQuery(
-  ctx: Pick<TRPCContext, 'user' | 'preloadedKiloPassState'>
+type KiloPassStateQueryContext = Pick<
+  TRPCContext,
+  'user' | 'preloadedKiloPassState' | 'requestCache'
+>;
+
+type KiloPassStateRead = {
+  userId: string;
+  promise: Promise<KiloPassSubscriptionState | null>;
+};
+
+const inFlightKiloPassState = new WeakMap<
+  object,
+  KiloPassStateRead | Map<string, KiloPassStateRead>
+>();
+
+/**
+ * Coalesces concurrent Kilo Pass state reads within one request so tRPC procedures in the same
+ * batch share a single query. Keys on the request-scoped `requestCache` object, which survives the
+ * per-procedure context copies middleware `next({ ctx })` shallow-merges create. Entries are
+ * removed as soon as the promise settles, so sequential calls always observe fresh database state.
+ */
+export function resolveKiloPassStateForQuery(
+  ctx: KiloPassStateQueryContext
 ): Promise<KiloPassSubscriptionState | null> {
   const preloaded = ctx.preloadedKiloPassState;
   if (preloaded && preloaded.userId === ctx.user.id) {
-    return preloaded.state;
+    return Promise.resolve(preloaded.state);
   }
-  return getKiloPassStateForUser(db, ctx.user.id);
+
+  const userId = ctx.user.id;
+  const cacheKey = ctx.requestCache ?? ctx;
+  const cached = inFlightKiloPassState.get(cacheKey);
+  let existing: KiloPassStateRead | undefined;
+  if (cached instanceof Map) {
+    existing = cached.get(userId);
+  } else if (cached?.userId === userId) {
+    existing = cached;
+  }
+  if (existing) return existing.promise;
+
+  const promise = getKiloPassStateForUser(db, userId);
+  const entry: KiloPassStateRead = { userId, promise };
+  const cleanup = () => {
+    const current = inFlightKiloPassState.get(cacheKey);
+    if (current === entry) {
+      inFlightKiloPassState.delete(cacheKey);
+    } else if (current instanceof Map && current.get(userId) === entry) {
+      current.delete(userId);
+    }
+  };
+  promise.then(cleanup, cleanup);
+
+  if (!cached) {
+    inFlightKiloPassState.set(cacheKey, entry);
+  } else if (cached instanceof Map) {
+    cached.set(userId, entry);
+  } else {
+    const byUserId = new Map<string, KiloPassStateRead>([
+      [cached.userId, cached],
+      [userId, entry],
+    ]);
+    inFlightKiloPassState.set(cacheKey, byUserId);
+  }
+  return promise;
 }
 
 async function getAverageMonthlyUsageLast3MonthsUsd(params: {
@@ -1830,6 +1921,7 @@ export const kiloPassRouter = createTRPCRouter({
     }),
 
   getReferralRewardSummary: personalKiloPassProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .output(KiloPassReferralRewardSummaryOutputSchema)
     .query(async ({ ctx }) => {
       const [rewardRows, capRows, subscription] = await Promise.all([

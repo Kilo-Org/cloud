@@ -194,7 +194,7 @@ export function useChatStackInfo({
   const parentSessionId = parentWorkspace?.latestSessionId;
   const parentSession = useQuery(
     trpc.cliSessionsV2.get.queryOptions(
-      enabled && !parentSummaryCloudId && parentSessionId
+      enabled && stackMenuOpen && !parentSummaryCloudId && parentSessionId
         ? { session_id: parentSessionId }
         : skipToken,
       { staleTime: 30_000, retry: false }
@@ -295,9 +295,6 @@ export function useChatStackInfo({
         ? () => {
             setStackedWorkspaceTarget({
               worktreeId: stackedWorktreeId,
-              branch: stackedBranch,
-              repository: repository || currentWorkspace?.gitUrl || gitUrl || '',
-              prNumber: currentWorkspace?.pr?.number ?? null,
               organizationId: organizationId ?? null,
             });
             if (pathname !== basePath) router.push(basePath);

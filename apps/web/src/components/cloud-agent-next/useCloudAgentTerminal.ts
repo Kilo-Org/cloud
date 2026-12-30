@@ -2,10 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
-import { useMutation } from '@tanstack/react-query';
 import type { FitAddon, Terminal } from 'ghostty-web';
 import { CLOUD_AGENT_NEXT_WS_URL } from '@kilocode/web-shared/lib/constants';
-import { useTRPC } from '@/lib/trpc/utils';
+import { useRawTRPCClient } from '@/lib/trpc/utils';
 import {
   SANDBOX_STATUS_DETAIL_MESSAGES,
   type SandboxLifecycleStatus,
@@ -47,7 +46,135 @@ const RESIZE_DEBOUNCE_MS = 150;
 const MAX_PENDING_RAW_INPUT = 1024;
 const MAX_RESTORED_PTY_RETRIES = 1;
 const PERSISTENT_REPLAY_TIMEOUT_MS = 10_000;
+const MAX_DEFERRED_OUTPUT_BYTES = 64 * 1024;
+const MAX_DEFERRED_OUTPUT_CHUNKS = 64;
 const reportedTerminalFailures = new Set<TerminalClientFailureCode>();
+
+// kwf:deferred-output-start
+/**
+ * Buffers terminal output for a hidden pane, bounded by both byte count and
+ * chunk count. Flushes coalesce adjacent writes of the same kind so a burst of
+ * hidden frames reaches the emulator in far fewer calls, without reordering
+ * writes relative to emulator resizes.
+ */
+export function createDeferredTerminalOutput(options: {
+  maxBytes: number;
+  maxChunks: number;
+  onWrite: (data: string | Uint8Array, suppressResponses?: boolean) => void;
+  onResize: (cols: number, rows: number) => void;
+}) {
+  type WriteOp = { data: string | Uint8Array; suppressResponses: boolean };
+  type ResizeOp = { cols: number; rows: number };
+  const maxBytes = options.maxBytes;
+  const maxChunks = options.maxChunks;
+  let items: Array<WriteOp | ResizeOp> = [];
+  let bytes = 0;
+
+  function isResize(item: WriteOp | ResizeOp): item is ResizeOp {
+    return !('data' in item);
+  }
+
+  function utf8Length(value: string): number {
+    let length = 0;
+    for (let index = 0; index < value.length; index++) {
+      const code = value.charCodeAt(index);
+      if (code < 0x80) length += 1;
+      else if (code < 0x800) length += 2;
+      else if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length) {
+        const next = value.charCodeAt(index + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          length += 4;
+          index += 1;
+          continue;
+        }
+        length += 3;
+      } else length += 3;
+    }
+    return length;
+  }
+
+  function dataBytes(data: string | Uint8Array): number {
+    return typeof data === 'string' ? utf8Length(data) : data.byteLength;
+  }
+
+  function emitWrite(writeItems: Array<string | Uint8Array>, suppressResponses: boolean) {
+    if (writeItems.length === 0) return;
+    if (writeItems.length === 1) {
+      options.onWrite(writeItems[0], suppressResponses);
+      return;
+    }
+    if (typeof writeItems[0] === 'string') {
+      let joined = '';
+      for (const item of writeItems) joined += item as string;
+      options.onWrite(joined, suppressResponses);
+      return;
+    }
+    let total = 0;
+    for (const item of writeItems) total += (item as Uint8Array).byteLength;
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const item of writeItems) {
+      const chunk = item as Uint8Array;
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    options.onWrite(merged, suppressResponses);
+  }
+
+  function flush() {
+    if (items.length === 0) return;
+    const pending = items;
+    items = [];
+    bytes = 0;
+    let writeItems: Array<string | Uint8Array> = [];
+    let writeKind: 'string' | 'bytes' | null = null;
+    let writeSuppress = false;
+    const flushWrites = () => {
+      emitWrite(writeItems, writeSuppress);
+      writeItems = [];
+      writeKind = null;
+    };
+    for (const item of pending) {
+      if (isResize(item)) {
+        flushWrites();
+        options.onResize(item.cols, item.rows);
+        continue;
+      }
+      const kind = typeof item.data === 'string' ? 'string' : 'bytes';
+      if (writeKind !== null && (writeKind !== kind || writeSuppress !== item.suppressResponses)) {
+        flushWrites();
+      }
+      writeKind = kind;
+      writeSuppress = item.suppressResponses;
+      writeItems.push(item.data);
+    }
+    flushWrites();
+  }
+
+  return {
+    write(data: string | Uint8Array, suppressResponses = false) {
+      const size = dataBytes(data);
+      if (size > maxBytes) {
+        flush();
+        options.onWrite(data, suppressResponses);
+        return;
+      }
+      if (items.length >= maxChunks || bytes + size > maxBytes) flush();
+      items.push({ data, suppressResponses });
+      bytes += size;
+    },
+    resize(cols: number, rows: number) {
+      if (items.length >= maxChunks) flush();
+      items.push({ cols, rows });
+    },
+    flush,
+    clear() {
+      items = [];
+      bytes = 0;
+    },
+  };
+}
+// kwf:deferred-output-end
 
 /**
  * How one connection streams. A Kilo v2 terminal opens with a snapshot and
@@ -74,7 +201,7 @@ export function useCloudAgentTerminal({
   restoredPtyId?: string;
   onPtyIdChange?: (ptyId: string | null) => void;
 }): CloudAgentTerminalResult {
-  const trpc = useTRPC();
+  const trpcClient = useRawTRPCClient();
   const [status, setStatus] = useState<TerminalStatus>('disconnected');
   const [statusText, setStatusText] = useState('Disconnected');
   // The status subscription ends on a refused ticket. A user recovery restarts it,
@@ -93,6 +220,7 @@ export function useCloudAgentTerminal({
   const activeRef = useRef(active);
   const reconnectNowRef = useRef<() => void>(() => {});
   const refitRef = useRef<() => void>(() => {});
+  const flushDeferredOutputRef = useRef<() => void>(() => {});
   const applySandboxStatusRef = useRef<(status: SandboxLifecycleStatus) => void>(() => {});
   const sleepingRef = useRef(false);
   const resumeWhenActiveRef = useRef(false);
@@ -104,82 +232,61 @@ export function useCloudAgentTerminal({
   restoredPtyIdRef.current = restoredPtyId;
   onPtyIdChangeRef.current = onPtyIdChange;
 
-  const personalCreate = useMutation(trpc.cloudAgentNext.createTerminal.mutationOptions());
-  const orgCreate = useMutation(trpc.organizations.cloudAgentNext.createTerminal.mutationOptions());
-  const personalRefreshTicket = useMutation(
-    trpc.cloudAgentNext.refreshTerminalTicket.mutationOptions()
-  );
-  const orgRefreshTicket = useMutation(
-    trpc.organizations.cloudAgentNext.refreshTerminalTicket.mutationOptions()
-  );
-  const personalResize = useMutation(trpc.cloudAgentNext.resizeTerminal.mutationOptions());
-  const orgResize = useMutation(trpc.organizations.cloudAgentNext.resizeTerminal.mutationOptions());
-  const personalClose = useMutation(trpc.cloudAgentNext.closeTerminal.mutationOptions());
-  const orgClose = useMutation(trpc.organizations.cloudAgentNext.closeTerminal.mutationOptions());
-  const reportFailure = useMutation(
-    trpc.cloudAgentNext.reportTerminalClientFailure.mutationOptions({ retry: false })
-  );
-
-  const personalCreateRef = useRef(personalCreate.mutateAsync);
-  const orgCreateRef = useRef(orgCreate.mutateAsync);
-  const personalRefreshTicketRef = useRef(personalRefreshTicket.mutateAsync);
-  const orgRefreshTicketRef = useRef(orgRefreshTicket.mutateAsync);
-  const personalResizeRef = useRef(personalResize.mutate);
-  const orgResizeRef = useRef(orgResize.mutate);
-  const personalCloseRef = useRef(personalClose.mutate);
-  const orgCloseRef = useRef(orgClose.mutate);
-  const reportFailureRef = useRef(reportFailure.mutate);
-
-  personalCreateRef.current = personalCreate.mutateAsync;
-  orgCreateRef.current = orgCreate.mutateAsync;
-  personalRefreshTicketRef.current = personalRefreshTicket.mutateAsync;
-  orgRefreshTicketRef.current = orgRefreshTicket.mutateAsync;
-  personalResizeRef.current = personalResize.mutate;
-  orgResizeRef.current = orgResize.mutate;
-  personalCloseRef.current = personalClose.mutate;
-  orgCloseRef.current = orgClose.mutate;
-  reportFailureRef.current = reportFailure.mutate;
+  const reportFailureRef = useRef<(input: { code: TerminalClientFailureCode }) => void>(() => {});
+  reportFailureRef.current = input => {
+    void trpcClient.cloudAgentNext.reportTerminalClientFailure.mutate(input).catch(() => {});
+  };
 
   const createTerminal = useCallback(
     (input: { cloudAgentSessionId: string; cols?: number; rows?: number }) => {
       if (organizationId) {
-        return orgCreateRef.current({ ...input, organizationId });
+        return trpcClient.organizations.cloudAgentNext.createTerminal.mutate({
+          ...input,
+          organizationId,
+        });
       }
-      return personalCreateRef.current(input);
+      return trpcClient.cloudAgentNext.createTerminal.mutate(input);
     },
-    [organizationId]
+    [organizationId, trpcClient]
   );
 
   const refreshTerminalTicket = useCallback(
     (input: { cloudAgentSessionId: string; ptyId: string }) => {
       if (organizationId) {
-        return orgRefreshTicketRef.current({ ...input, organizationId });
+        return trpcClient.organizations.cloudAgentNext.refreshTerminalTicket.mutate({
+          ...input,
+          organizationId,
+        });
       }
-      return personalRefreshTicketRef.current(input);
+      return trpcClient.cloudAgentNext.refreshTerminalTicket.mutate(input);
     },
-    [organizationId]
+    [organizationId, trpcClient]
   );
 
   const resizeTerminal = useCallback(
     (input: { cloudAgentSessionId: string; ptyId: string; cols: number; rows: number }) => {
-      if (organizationId) {
-        orgResizeRef.current({ ...input, organizationId });
-        return;
-      }
-      personalResizeRef.current(input);
+      const request = organizationId
+        ? trpcClient.organizations.cloudAgentNext.resizeTerminal.mutate({
+            ...input,
+            organizationId,
+          })
+        : trpcClient.cloudAgentNext.resizeTerminal.mutate(input);
+      void request.catch(() => {});
     },
-    [organizationId]
+    [organizationId, trpcClient]
   );
 
   const closeTerminal = useCallback(
     (input: { cloudAgentSessionId: string; ptyId: string }) => {
-      if (organizationId) {
-        orgCloseRef.current({ ...input, organizationId });
-        return;
-      }
-      personalCloseRef.current(input);
+      const request = organizationId
+        ? trpcClient.organizations.cloudAgentNext.closeTerminal.mutate({
+            ...input,
+            organizationId,
+          })
+        : trpcClient.cloudAgentNext.closeTerminal.mutate(input);
+      void request.catch(() => {});
     },
-    [organizationId]
+    [organizationId, trpcClient]
   );
 
   const reconnect = useCallback(() => {
@@ -192,6 +299,7 @@ export function useCloudAgentTerminal({
   useEffect(() => {
     if (!active || !cloudAgentSessionId) return;
 
+    flushDeferredOutputRef.current();
     const frame = requestAnimationFrame(() => refitRef.current());
 
     return () => cancelAnimationFrame(frame);
@@ -222,6 +330,7 @@ export function useCloudAgentTerminal({
     let reachedPty: string | null = null;
     let connectionReplaced = false;
     let replayTimer: ReturnType<typeof setTimeout> | undefined;
+    let outputQueue: ReturnType<typeof createDeferredTerminalOutput> | null = null;
 
     function clearReplayDeadline() {
       clearTimeout(replayTimer);
@@ -288,7 +397,11 @@ export function useCloudAgentTerminal({
       if (ws?.readyState === WebSocket.OPEN) ws.send(frame);
     }
 
-    function writeOutput(term: Terminal, data: Uint8Array) {
+    function writeOutput(term: Terminal, data: string | Uint8Array, suppressResponses = false) {
+      if (!suppressResponses) {
+        term.write(data);
+        return;
+      }
       // ghostty-web answers terminal queries while it writes; the PTY service already answered them.
       writing = true;
       try {
@@ -298,10 +411,41 @@ export function useCloudAgentTerminal({
       }
     }
 
+    function writeTerminalOutput(
+      term: Terminal,
+      data: string | Uint8Array,
+      suppressResponses = false
+    ) {
+      if (!outputQueue) {
+        writeOutput(term, data, suppressResponses);
+        return;
+      }
+      if (activeRef.current) {
+        outputQueue.flush();
+        writeOutput(term, data, suppressResponses);
+        return;
+      }
+      outputQueue.write(data, suppressResponses);
+    }
+
+    function resizeTerminalEmulator(term: Terminal, cols: number, rows: number) {
+      if (!outputQueue) {
+        term.resize(cols, rows);
+        return;
+      }
+      if (activeRef.current) {
+        outputQueue.flush();
+        term.resize(cols, rows);
+        return;
+      }
+      outputQueue.resize(cols, rows);
+    }
+
     function applyEffects(term: Terminal, effects: PersistentTerminalEffect[]) {
       for (const effect of effects) {
-        if (effect.type === 'resize') term.resize(effect.size.cols, effect.size.rows);
-        else if (effect.type === 'write') writeOutput(term, effect.data);
+        if (effect.type === 'resize') {
+          resizeTerminalEmulator(term, effect.size.cols, effect.size.rows);
+        } else if (effect.type === 'write') writeTerminalOutput(term, effect.data, true);
         else if (effect.type === 'send') sendFrame(effect.frame);
         else if (effect.type === 'exited') {
           stopInput(term);
@@ -340,6 +484,7 @@ export function useCloudAgentTerminal({
         const term = terminalInstanceRef.current;
         const fitAddon = fitAddonRef.current;
         if (disposed || !activeRef.current || !term || !fitAddon) return;
+        outputQueue?.flush();
         fitPane(term, fitAddon);
       }, RESIZE_DEBOUNCE_MS);
     }
@@ -444,15 +589,17 @@ export function useCloudAgentTerminal({
           if (typeof event.data === 'string') {
             applyEffects(term, protocol.message(event.data));
             if (!protocol.awaitsReplay()) clearReplayDeadline();
-          } else if (protocol.acceptsOutput()) writeOutput(term, new Uint8Array(event.data));
+          } else if (protocol.acceptsOutput()) {
+            writeTerminalOutput(term, new Uint8Array(event.data), true);
+          }
           return;
         }
         if (isPtyControlFrame(event.data)) return;
         if (event.data instanceof ArrayBuffer) {
-          term.write(new Uint8Array(event.data));
+          writeTerminalOutput(term, new Uint8Array(event.data));
           return;
         }
-        term.write(event.data);
+        writeTerminalOutput(term, event.data);
       };
 
       ws.onclose = event => {
@@ -630,6 +777,14 @@ export function useCloudAgentTerminal({
       term.open(container);
       fitAddon.fit();
 
+      outputQueue = createDeferredTerminalOutput({
+        maxBytes: MAX_DEFERRED_OUTPUT_BYTES,
+        maxChunks: MAX_DEFERRED_OUTPUT_CHUNKS,
+        onWrite: (data, suppressResponses) => writeOutput(term, data, suppressResponses),
+        onResize: (cols, rows) => term.resize(cols, rows),
+      });
+      flushDeferredOutputRef.current = () => outputQueue?.flush();
+
       terminalInstanceRef.current = term;
       fitAddonRef.current = fitAddon;
       applySandboxStatusRef.current = status => {
@@ -637,6 +792,7 @@ export function useCloudAgentTerminal({
       };
       refitRef.current = () => {
         if (disposed) return;
+        outputQueue?.flush();
         fitPane(term, fitAddon);
         const dims = fitAddon.proposeDimensions();
         if (dims) sendResize(dims.cols, dims.rows);
@@ -696,8 +852,12 @@ export function useCloudAgentTerminal({
       wsRef.current?.close(1000, 'Terminal closed');
       const ptyId = ptyIdRef.current;
       if (ptyId && !connectionReplaced && !isUnreachedRestoredPty()) {
+        setPtyId(null);
         closeTerminal({ cloudAgentSessionId: capturedSessionId, ptyId });
       }
+      outputQueue?.clear();
+      outputQueue = null;
+      flushDeferredOutputRef.current = () => {};
       wsRef.current = null;
       ptyIdRef.current = null;
       terminalInstanceRef.current?.dispose();

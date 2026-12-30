@@ -29,7 +29,7 @@ const baseStatus = (): BackfillStatus => ({
   lastStartedAt: null,
   batchRows: 500,
   intervalMs: 5_000,
-  maxBatches: 10,
+  maxBatches: 12,
 });
 
 const mockMutate = jest.fn();
@@ -184,10 +184,10 @@ describe('UsageBackfillContent', () => {
       render();
 
       expect(saveButton().disabled).toBe(true);
-      expect(container.textContent).toContain('Up to 5,000 rows/min');
+      expect(container.textContent).toContain('Up to 6,000 rows/min');
       fill('backfill-rows', '2125');
       fill('backfill-interval', '625');
-      expect(container.textContent).toContain('Up to 170,000 rows/min');
+      expect(container.textContent).toContain('Up to 197,625 rows/min');
       expect(container.textContent).toContain('500 rows per batch · 5s between starts');
       expect(mockSetPacing).not.toHaveBeenCalled();
 
@@ -215,7 +215,7 @@ describe('UsageBackfillContent', () => {
     expect(saveButton().disabled).toBe(true);
     fill('backfill-interval', '500');
     expect(saveButton().disabled).toBe(false);
-    expect(container.textContent).toContain('Up to 500,000 rows/min');
+    expect(container.textContent).toContain('Up to 580,000 rows/min');
   });
 
   it('keeps a draft editable when the same operator pauses before saving', () => {
@@ -240,7 +240,7 @@ describe('UsageBackfillContent', () => {
     mockStatusQuery.data = { ...baseStatus(), state: 'running', enabled: true };
     render();
     fill('backfill-rows', '250');
-    mockStatusQuery.data = { ...mockStatusQuery.data, intervalMs: 10_000, maxBatches: 5 };
+    mockStatusQuery.data = { ...mockStatusQuery.data, intervalMs: 10_000, maxBatches: 6 };
     render();
     fill('backfill-interval', '2000');
     act(() => saveButton().click());
@@ -254,7 +254,7 @@ describe('UsageBackfillContent', () => {
       await mockPacingOptions.mock.calls[0][0].onSettled(undefined, { data: { code: 'CONFLICT' } });
     });
     expect(mockInvalidate).toHaveBeenCalledWith({ queryKey: ['usage-backfill'] });
-    expect(container.textContent).toContain('Up to 2,500 rows/min');
+    expect(container.textContent).toContain('Up to 3,000 rows/min');
     expect(saveButton().disabled).toBe(true);
   });
 

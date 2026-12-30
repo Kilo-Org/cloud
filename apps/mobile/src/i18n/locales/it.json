@@ -1096,6 +1096,50 @@
       "disconnectTitle": "Disconnettere Bitbucket?",
       "disconnectMessage": "Kilo smetterà di esaminare le pull request di Bitbucket per questa organizzazione. Puoi riconnettere in qualsiasi momento.",
       "disconnectFailed": "Impossibile disconnettere Bitbucket. Riprova."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Impossibile rimuovere automaticamente il webhook gestito; eliminalo in GitLab o risincronizza i webhook.",
+      "followUp": "Correggi l'accesso o le impostazioni del progetto in GitLab, poi selezionali di nuovo e salva.",
+      "toast_many": "Revisore del codice attivato; {{count}} repository sono stati disattivati. Controlla i dettagli di seguito.",
+      "toast_other": "Revisore del codice attivato; {{count}} repository sono stati disattivati. Controlla i dettagli di seguito.",
+      "title_many": "{{count}} repository sono stati disattivati durante l'abilitazione di Code Reviewer",
+      "title_other": "{{count}} repository sono stati disattivati durante l'abilitazione di Code Reviewer",
+      "description_one": "Code Reviewer è abilitato per gli altri repository selezionati. Non è stato possibile configurare il repository seguente ed è stato rimosso dalla selezione:",
+      "description_many": "Code Reviewer è abilitato per gli altri repository selezionati. Non è stato possibile configurare i repository seguenti e sono stati rimossi dalla selezione:",
+      "description_other": "Code Reviewer è abilitato per gli altri repository selezionati. Non è stato possibile configurare i repository seguenti e sono stati rimossi dalla selezione:",
+      "toast_one": "Revisore del codice abilitato; {{count}} repository è stato disattivato. Controlla i dettagli qui sotto.",
+      "title_one": "{{count}} repository è stato disattivato durante l'abilitazione del Revisore del codice"
+    },
+    "compute": {
+      "description": "Scegli la macchina su cui viene eseguita ogni revisione del codice. L'opzione predefinita di Kilo usa le risorse di calcolo dedicate alle revisioni.",
+      "kiloDefaultDescription": "Risorse di calcolo dedicate alle revisioni",
+      "rowTitle": "Allocazione",
+      "rowLabel": "Calcolo: {{value}}",
+      "savedUnavailable": "L'allocazione di calcolo salvata non è disponibile. Scegli l'opzione predefinita di Kilo o un'altra opzione.",
+      "loadFailed": "Impossibile caricare le opzioni di calcolo.",
+      "reason": {
+        "kiloHosted": "Le dimensioni dei container ospitati da Kilo non sono disponibili per le revisioni del codice. Scegli l'opzione predefinita di Kilo o un'allocazione BYOC.",
+        "unsupportedProvider": "Questo provider di calcolo non è disponibile per le revisioni del codice. Scegli l'opzione predefinita di Kilo o un'allocazione BYOC supportata.",
+        "disabled": "La selezione del calcolo non è abilitata per questa organizzazione.",
+        "notOffered": "Questa allocazione di calcolo non è più disponibile."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Il compute selezionato non è disponibile",
+      "fallbackDefaultReason": "L'allocazione di calcolo selezionata non è disponibile.",
+      "fallbackRunsOnDefault": "Le revisioni del codice vengono eseguite sul compute predefinito di Kilo.",
+      "byocTitle": "Le revisioni del codice usano il tuo compute cloud",
+      "byocDescription": "Ogni revisione del codice viene eseguita su {{compute}}. Il tuo provider cloud addebita quel compute al tuo account; i crediti Kilo coprono solo l'utilizzo dei modelli.",
+      "errorTitle": "Il prezzo di Cloud Agents non è disponibile",
+      "errorDescription": "Le revisioni del codice usano Cloud Agents. Non è stato possibile verificare la fatturazione del compute per questo account.",
+      "policyTitle": "Compute per la revisione del codice",
+      "policyIncluded": "Incluso",
+      "policyRollout": "Nessun addebito (rilascio graduale)",
+      "policyUnavailable": "Non disponibile per le revisioni del codice",
+      "paidTitle": "Le revisioni del codice usano Cloud Agents a pagamento",
+      "paidDescription": "Ogni revisione del codice usa il compute di Cloud Agent, una risorsa a pagamento.",
+      "paidUsage": "Utilizzo del compute: {{rate}}. I costi del compute vengono addebitati sui tuoi crediti Kilo, separatamente dall'utilizzo dei modelli.",
+      "priceUnavailable": "Prezzo non disponibile"
     }
   },
   "securityAgent": {
@@ -2123,7 +2167,11 @@
         "options": "Opzioni"
       },
       "fileDiagnostics": "Diagnostica dei file",
-      "diagnosticError": "Errore"
+      "diagnosticError": "Errore",
+      "loadingFullOutput": "Visualizzazione dell'anteprima. Caricamento dell'output completo…",
+      "fullOutputUnavailable": "L'output completo non è più disponibile. Visualizzazione dell'anteprima.",
+      "fullOutputTooLarge": "L'output completo è troppo grande per essere mostrato qui. Visualizzazione dell'anteprima.",
+      "fullOutputFailed": "Impossibile caricare l'output completo. Visualizzazione dell'anteprima."
     },
     "messageErrorBoundary": {
       "failedToRender": "Impossibile visualizzare il contenuto."
@@ -2598,6 +2646,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Risultato troncato."
+    },
+    "runtimeContinuation": {
+      "title": "Continuato automaticamente",
+      "interrupted": "La risposta precedente è stata interrotta.",
+      "restarted": "Il server è stato riavviato mentre l'agente stava lavorando.",
+      "output-limit": "La risposta ha raggiunto il limite di token di output."
     }
   },
   "bootstrap": {
@@ -2850,7 +2904,51 @@
     "productsUnavailablePlay": "Prodotti di Google Play non disponibili",
     "purchaseDifferentAccountPlay": "Questo acquisto di Google Play non è collegato al tuo account Kilo. Accedi con l'account Google usato per l'acquisto, poi riprova.",
     "purchaseMissingPurchaseToken": "L'acquisto su Google Play non includeva un purchase token.",
-    "shareReferral": "Condividi invito"
+    "shareReferral": "Condividi invito",
+    "referrals": {
+      "appliedBonusValue": "Valore bonus applicato",
+      "appliedRewards": "Premi applicati",
+      "eligibilityActiveDescription": "Ora puoi condividere. I premi guadagnati restano in attesa fino alla prossima emissione base mensile personale idonea del Kilo Pass, poi il premio in attesa più vecchio viene applicato automaticamente.",
+      "eligibilityActiveTitle": "Pronto per la tua prossima emissione mensile idonea.",
+      "eligibilityInactiveDescription": "Puoi continuare a condividere. I premi guadagnati restano in attesa finché non viene creata un'emissione base mensile personale idonea del Kilo Pass, poi il premio in attesa più vecchio viene applicato automaticamente.",
+      "eligibilityInactiveTitle": "I premi restano in attesa finché il tuo pass mensile non si attiva.",
+      "eligibilityLabel": "Idoneità",
+      "eligibilityNoPassDescription": "Ogni premio viene applicato automaticamente al tuo prossimo bonus crediti mensile idoneo quando hai un Kilo Pass mensile attivo.",
+      "eligibilityNoPassTitle": "Qualsiasi utente Kilo può invitare — un premio richiede un Kilo Pass attivo.",
+      "eligibilityPausedDescription": "I piani annullati o in pausa mantengono i premi guadagnati in attesa finché il pass mensile non riprende o si rinnova con un'emissione base idonea, poi il premio in attesa più vecchio viene applicato automaticamente.",
+      "eligibilityPausedTitle": "I premi attendono la tua prossima emissione mensile idonea.",
+      "eligibilityYearlyDescription": "Puoi continuare a condividere e guadagnare. I premi in attesa vengono applicati automaticamente solo a una futura emissione mensile idonea del Kilo Pass.",
+      "eligibilityYearlyTitle": "I piani annuali non possono ancora applicare i premi invito.",
+      "errorTitle": "Impossibile caricare i premi invito",
+      "historyLabel": "Cronologia premi",
+      "loadingLabel": "Caricamento dei premi invito di Kilo Pass",
+      "noRewardsDescription": "Condividi il tuo link di invito Kilo Pass per guadagnare un futuro bonus mensile che resta in attesa finché non viene applicato automaticamente.",
+      "noRewardsTitle": "Ancora nessun premio invito",
+      "pendingBonusValue": "Valore bonus in attesa",
+      "pendingRewards": "Premi in attesa",
+      "referrerCapReachedDescription": "{{granted}} di {{limit}} premi invitante assegnati. Puoi continuare a condividere — gli invitati idonei possono comunque guadagnare il loro premio, ma tu non guadagnerai un altro premio invitante.",
+      "referrerCapReachedTitle": "Limite premi invito raggiunto",
+      "referrerRewardsGranted": "Premi invitante assegnati",
+      "referrerRewardsGrantedValue": "{{granted}} di {{limit}}",
+      "rewardApplied": "Applicato il {{date}}",
+      "rewardEarned": "Guadagnato il {{date}}",
+      "rewardExpires": "Scade il {{date}}",
+      "rewardReviewRequired": "È necessaria una verifica dell'assistenza prima che questo premio cambi.",
+      "roleReferee": "Invito che hai usato",
+      "roleReferrer": "Invito che hai condiviso",
+      "rowTitle": "Premi invito",
+      "statusApplied": "Applicato",
+      "statusCanceled": "Premio annullato",
+      "statusExpired": "Premio scaduto",
+      "statusPending": "In attesa di emissione",
+      "statusReviewRequired": "Verifica necessaria",
+      "statusReversed": "Stornato",
+      "summaryLabel": "Riepilogo premi",
+      "tierUnknown": "Piano Kilo Pass",
+      "title": "Inviti Kilo Pass",
+      "totalBonusValue": "Valore bonus totale",
+      "totalRewards": "Premi totali"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -5122,7 +5220,8 @@
     "metadataFailureProvider": "errore del provider",
     "metadataFailureTool": "errore dello strumento",
     "metadataStopped": "Ultimo turno interrotto",
-    "metadataFailureOther": "errore non specificato"
+    "metadataFailureOther": "errore non specificato",
+    "capped": "Vengono mostrati i briefing più recenti."
   },
   "systemSearch": {
     "couldNotOpenResult": "Impossibile aprire questo risultato di ricerca"
@@ -5216,7 +5315,24 @@
     "activeBots": "Bot attivi",
     "activeBotsCount_one": "+ {{displayCount}} bot attivo",
     "activeBotsCount_many": "+ {{displayCount}} bot attivi",
-    "activeBotsCount_other": "+ {{displayCount}} bot attivi"
+    "activeBotsCount_other": "+ {{displayCount}} bot attivi",
+    "featureAdoption": {
+      "title": "Adozione delle funzionalità",
+      "description": "Scopri quali funzionalità dell'organizzazione sono configurate o sono state usate.",
+      "featuresAdopted": "funzionalità adottate",
+      "progressA11y": "{{percent}}% delle funzionalità adottate",
+      "emptyTitle": "Ancora nessun dato sull'adozione delle funzionalità",
+      "emptyDescription": "I dettagli sull'adozione vengono visualizzati quando l'organizzazione configura o utilizza una funzionalità Enterprise.",
+      "notEnabled": "Non abilitata",
+      "notUsed": "Non usata",
+      "sourceControlTitle": "Controllo del codice sorgente",
+      "sourceControlDescription": "Collega GitHub o GitLab per portare repository e flussi di lavoro di sviluppo in Kilo.",
+      "codeReviewerDescription": "Esegui revisioni assistite dall'IA su pull request o merge request.",
+      "securityAgentDescription": "Monitora i repository per rilevare Security Findings e opportunità di correzione.",
+      "teamWorkflowTitle": "Flusso di lavoro del team",
+      "teamWorkflowDescription": "Collega Slack, Discord o Linear per portare Kilo nel flusso di lavoro del tuo team.",
+      "cloudAgentDescription": "Avvia una sessione di Cloud Agent per il lavoro di sviluppo dell'organizzazione."
+    }
   },
   "integrations": {
     "title": "Integrazioni",
@@ -5272,6 +5388,7 @@
     "triggers": {
       "title": "Attivatori e webhook",
       "subtitle": "Automatizza le esecuzioni di Cloud Agent da una chiamata webhook o da una pianificazione.",
+      "capped": "Vengono mostrati gli attivatori più recenti.",
       "new": "Nuovo attivatore",
       "create": "Crea attivatore",
       "emptyTitle": "Nessun attivatore per ora",
@@ -5349,7 +5466,18 @@
         "authHeaderRequired": "Inserisci il nome dell'intestazione.",
         "authSecretRequired": "Inserisci il segreto condiviso.",
         "authSecretTooShort": "Usa almeno 16 caratteri."
-      }
+      },
+      "skipIfRunning": "Salta se un'esecuzione precedente è ancora in corso",
+      "skipIfRunningDescriptionWebhook": "Le richieste webhook vengono confermate e saltate mentre un'esecuzione è in corso.",
+      "skipIfRunningDescriptionScheduled": "Le esecuzioni pianificate vengono saltate finché l'esecuzione corrente non termina.",
+      "sandboxHelp": "Automatico usa i valori predefiniti del repository e dell'organizzazione di Cloud Agent. La scelta della sandbox può influire sui costi di Compute.",
+      "sandboxLoading": "Caricamento delle opzioni sandbox...",
+      "sandboxLoadFailed": "Impossibile caricare le opzioni sandbox. Riprova per cambiare la sandbox oppure scegli Automatico.",
+      "sandboxUnavailableSaved": "La sandbox salvata non è più disponibile. Viene mantenuta a meno che tu non scelga un'altra sandbox o Automatico.",
+      "sandboxUnavailableSelected": "La sandbox selezionata non è disponibile. Scegli un'altra sandbox o Automatico.",
+      "sandboxRetry": "Riprova opzioni sandbox",
+      "sandboxDedicatedLegacy": "Standard dedicata (legacy)",
+      "sandboxUnavailableSuffix": "(non disponibile)"
     }
   },
   "sessionShare": {
@@ -5478,7 +5606,28 @@
     "autoRoutingModeDescription": "Scegli Precisione migliore per costo, Precisione migliore o Più economico, oppure eredita la modalità di ogni membro.",
     "customRoutersTitle": "Router personalizzati",
     "customRoutersDescription": "Instrada le richieste tra un pool di modelli che scegli tu, con lo stato di ogni voce e l'avanzamento del benchmark.",
-    "openAutoRouting": "Apri Instradamento automatico"
+    "openAutoRouting": "Apri Instradamento automatico",
+    "enableNewModels": "Attiva i nuovi modelli per impostazione predefinita",
+    "enableNewModelsNote": "I membri possono usare i nuovi modelli non appena un fornitore attivo li offre.",
+    "disableNewModelsNote": "I nuovi modelli restano disattivati finché un amministratore non li attiva nella scheda Modelli. Ogni nuovo modello compare nel registro di controllo.",
+    "newModelsAutoTierRefusal": "Sostituisci qualsiasi livello Organization Auto usato come route o fallback prima di disattivare i nuovi modelli per impostazione predefinita.",
+    "providersFilteredEmpty": "Nessun fornitore corrisponde a questi filtri.",
+    "providerFiltersTitle": "Filtri fornitori",
+    "providerFiltersOpen": "Filtri",
+    "providerFilterNoTraining": "Nessun addestramento",
+    "providerFilterZdr": "Conservazione dei dati zero (ZDR)",
+    "providerFilterReported": "Dichiarato",
+    "providerFilterNotGuaranteed": "Non garantito",
+    "providerFilterLocation": "Sede principale",
+    "providerFilterLocationEmpty": "Non sono disponibili informazioni sulla sede.",
+    "providerFilterChipNoTraining": "Nessun addestramento: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Sede: {{value}}",
+    "providerFilterRemove": "Rimuovi {{filter}}",
+    "providerMetadataError": "Impossibile caricare i dettagli del fornitore.",
+    "providerMetadataErrorDescription": "Riprova per visualizzare i badge delle policy e i filtri per sede.",
+    "providerBadgeSafetyOnly": "Solo sicurezza",
+    "providerBadgeByokRequired": "BYOK obbligatorio"
   },
   "settingsSearch": {
     "placeholder": "Cerca nelle preferenze",
@@ -5511,7 +5660,14 @@
     "billingDateRenewsAt": "Rinnovo il",
     "attentionPastDue": "È necessario ripristinare il pagamento entro il {{date}}.",
     "attentionPendingCancellation": "L'accesso rimane attivo fino al {{date}}.",
-    "staleRefresh": "Impossibile aggiornare i tuoi Piani Coding."
+    "staleRefresh": "Impossibile aggiornare i tuoi Piani Coding.",
+    "cancelDialogTitle": "Annullare {{plan}}?",
+    "cancelDialogMessage": "Il tuo abbonamento {{plan}} rimane attivo fino al {{date}}. A quel punto la fatturazione si interrompe, Kilo elimina la chiave {{provider}} installata se non l'hai sostituita e revoca la credenziale emessa per questo abbonamento.",
+    "cancelAtPeriodEnd": "Annulla alla fine del periodo",
+    "keepSubscription": "Mantieni abbonamento",
+    "cancelled": "L'abbonamento al Piano Coding verrà annullato alla fine del periodo",
+    "detailEmptyTitle": "Abbonamento non trovato",
+    "detailEmptyDescription": "Questo abbonamento al Piano Coding non è più disponibile."
   },
   "ssh": {
     "title": "SSH",

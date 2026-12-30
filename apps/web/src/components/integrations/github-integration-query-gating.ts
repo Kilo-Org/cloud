@@ -1,3 +1,5 @@
+import { PENDING_APPROVAL_STATUS } from '@/lib/integrations/core/constants';
+
 export type InstallationQueryData =
   | {
       installed?: boolean;
@@ -14,7 +16,9 @@ export function isModelCatalogEnabled(
   if (installationData === undefined) return true;
   const installation = installationData.installation;
   return Boolean(
-    installationData.installed && installation && installation.status !== 'awaiting_installation'
+    installationData.installed &&
+    installation &&
+    installation.status !== PENDING_APPROVAL_STATUS.AWAITING_INSTALLATION
   );
 }
 
@@ -26,7 +30,7 @@ export function isPendingInstallationCheckEnabled(
   if (isMismatchLanding || isFromAppOutcomeLanding) return false;
   if (installationData === undefined) return true;
   const installation = installationData.installation;
-  const isPendingApproval = installation?.status === 'awaiting_installation';
+  const isPendingApproval = installation?.status === PENDING_APPROVAL_STATUS.AWAITING_INSTALLATION;
   return !isPendingApproval && !(installationData.installed && installation);
 }
 

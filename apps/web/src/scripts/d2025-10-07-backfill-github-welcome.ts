@@ -28,7 +28,9 @@ async function run() {
   const filePathArg = process.argv.find(arg => arg.startsWith('--file='));
   if (!filePathArg) {
     console.error('Error: Please specify a file path using --file=<path>');
-    console.error(`Usage: node script.js --file=/path/to/userids.txt [${SCRIPT_APPLY_FLAG}]`);
+    console.error(
+      `Usage: pnpm --filter web script src/scripts/d2025-10-07-backfill-github-welcome.ts --file=/path/to/userids.txt [${SCRIPT_APPLY_FLAG}]`
+    );
     process.exit(1);
   }
 

@@ -717,7 +717,7 @@ function SessionChangesRow({
             pathname: '/(app)/session-changes/[session-id]',
             params: {
               'session-id': sessionId,
-              ...(cloudAgentSessionId === null ? {} : { cloudAgentSessionId }),
+              ...(cloudAgentSessionId === null ? { readOnly: '1' } : { cloudAgentSessionId }),
               ...(organizationId === undefined ? {} : { organizationId }),
             },
           });

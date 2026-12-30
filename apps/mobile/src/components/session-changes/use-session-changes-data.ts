@@ -28,6 +28,7 @@ export function useSessionChangesData(
   initialScope?: {
     readonly initialCloudAgentSessionId?: string | null;
     readonly initialOrganizationId?: string;
+    readonly initialReadOnly?: boolean;
   }
 ) {
   const trpc = useTRPC();
@@ -53,6 +54,15 @@ export function useSessionChangesData(
     ? parseOrganizationScope(sessionQuery.data.organization_id)
     : initialOrganizationId;
   const readOnly = sessionQuery.isSuccess && cloudAgentSessionId === null;
+  // The route may already know a session has no Cloud Agent (the context sheet
+  // sends that hint). While metadata is still pending, the hint lets the
+  // session diff start beside the metadata read; once metadata settles, it is
+  // authoritative and the hint is ignored.
+  const diffEnabled =
+    readOnly ||
+    (sessionQuery.isPending &&
+      initialScope?.initialReadOnly === true &&
+      initialCloudAgentSessionId === null);
   const cloudSessionQuery = sessionQuery;
   const cloudSession = sessionQuery.data?.runtimeState ?? undefined;
 
@@ -84,11 +94,11 @@ export function useSessionChangesData(
   // build without a UTS identity keeps the Web procedure it has always called.
   const directDiffQuery = useQuery({
     ...personalSessionDiffQuery(utsUserId, sessionId),
-    enabled: readOnly && personalDiffAvailable,
+    enabled: diffEnabled && personalDiffAvailable,
   });
   const webDiffQuery = useQuery({
     ...trpc.cliSessionsV2.getSessionDiff.queryOptions({ session_id: sessionId }),
-    enabled: readOnly && !personalDiffAvailable,
+    enabled: diffEnabled && !personalDiffAvailable,
   });
   const legacyDiffQuery = personalDiffAvailable ? directDiffQuery : webDiffQuery;
 
@@ -159,15 +169,15 @@ export function useSessionChangesData(
 
   const legacyFiles = useMemo(
     () =>
-      legacyDiffQuery.data?.kind === 'files'
+      readOnly && legacyDiffQuery.data?.kind === 'files'
         ? legacyDiffQuery.data.files.map(sessionDiffFileToPrReviewFile)
         : null,
-    [legacyDiffQuery.data]
+    [legacyDiffQuery.data, readOnly]
   );
   // A restored grant may predate the diff scope. Retrying the read cannot mint it, so the
   // screen offers a new authorization instead of a retry that would loop forever.
   const legacyReauthorizationRequired =
-    legacyDiffQuery.error instanceof SessionDiffReauthorizationRequiredError;
+    readOnly && legacyDiffQuery.error instanceof SessionDiffReauthorizationRequiredError;
   const [reauthorizing, setReauthorizing] = useState(false);
   const [reauthorizeError, setReauthorizeError] = useState<string | null>(null);
   const reauthorize = useCallback(async () => {

@@ -24,12 +24,16 @@ import {
   WebSearchToolCardBody,
   WriteToolCardBody,
 } from './tool-cards';
-import { type ResultRowsModel } from './tool-list-model';
+import { type ResultRowsModel, type TodoListModel } from './tool-list-model';
 import { buildToolPatchModel, type ToolPatchModel } from './tool-patch-model';
 import { ToolPatchPreview } from './tool-patch-preview';
 import { resolveToolPresentationKind } from './tool-presentation';
 
-function renderToolBody(part: ToolPart, resultModel?: ResultRowsModel): ReactNode {
+function renderToolBody(
+  part: ToolPart,
+  resultModel?: ResultRowsModel,
+  todoModel?: TodoListModel | null
+): ReactNode {
   const kind = resolveToolPresentationKind(part.tool);
   switch (kind) {
     case 'read': {
@@ -60,7 +64,7 @@ function renderToolBody(part: ToolPart, resultModel?: ResultRowsModel): ReactNod
       return <PatchToolCardBody part={part} />;
     }
     case 'todo': {
-      return <TodoToolCardBody part={part} />;
+      return <TodoToolCardBody part={part} todoModel={todoModel} />;
     }
     case 'task': {
       return <TaskToolCardBody part={part} />;
@@ -82,6 +86,7 @@ function renderToolBody(part: ToolPart, resultModel?: ResultRowsModel): ReactNod
 export function ToolPartDetailBody({
   part,
   resultModel,
+  todoModel,
   imageFailed,
   onImageError,
   previewNotice,
@@ -89,6 +94,7 @@ export function ToolPartDetailBody({
 }: Readonly<{
   part: ToolPart;
   resultModel?: ResultRowsModel;
+  todoModel?: TodoListModel | null;
   imageFailed?: boolean;
   onImageError?: (uri: string) => void;
   /** Sheet-level notice rendered above the patch list header. */
@@ -171,7 +177,7 @@ export function ToolPartDetailBody({
         />
       ) : null}
       {getToolFileAttachments(part).length > 0 ? <ToolCardFileAttachments part={part} /> : null}
-      {renderToolBody(part, resultModel)}
+      {renderToolBody(part, resultModel, todoModel)}
     </View>
   );
 }

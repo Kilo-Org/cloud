@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "pakkuja viga",
     "metadataFailureTool": "tööriista viga",
     "metadataStopped": "Viimane voor peatati",
-    "metadataFailureOther": "täpsustamata viga"
+    "metadataFailureOther": "täpsustamata viga",
+    "capped": "Kuvatakse kõige hiljutisemad ülevaated."
   },
   "systemSearch": {
     "couldNotOpenResult": "Otsingutulemust ei õnnestunud avada"

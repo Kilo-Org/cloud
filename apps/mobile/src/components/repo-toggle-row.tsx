@@ -1,7 +1,8 @@
-import { Lock } from '@/components/ui/icons';
+import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
+import { Lock } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
 import { ChoiceRow } from '@/components/ui/choice-row';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -11,7 +12,7 @@ import { cn } from '@/lib/utils';
  * Repository checkbox row (lock icon for private repos + full name + check)
  * shared by code-reviewer's and security-agent's repository pickers.
  */
-export function RepoToggleRow({
+export const RepoToggleRow = memo(function RepoToggleRow({
   repo,
   selected,
   disabled,
@@ -70,4 +71,4 @@ export function RepoToggleRow({
       </View>
     </ChoiceRow>
   );
-}
+});

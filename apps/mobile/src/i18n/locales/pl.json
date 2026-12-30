@@ -5301,7 +5301,8 @@
     "metadataFailureProvider": "błąd dostawcy",
     "metadataFailureTool": "błąd narzędzia",
     "metadataStopped": "Ostatnia tura zatrzymana",
-    "metadataFailureOther": "nieokreślony błąd"
+    "metadataFailureOther": "nieokreślony błąd",
+    "capped": "Wyświetlane są najnowsze raporty."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nie udało się otworzyć tego wyniku wyszukiwania"

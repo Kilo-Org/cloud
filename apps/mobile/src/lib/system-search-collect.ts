@@ -19,7 +19,6 @@ import { type Query, type QueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 
 import { AGENT_SESSION_LIST_NARROWING_KEYS } from '@/lib/agent-session-input';
-import { collectUnfilteredPages } from '@/lib/agent-session-pages';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { getRecentPrsForIndex, subscribeRecentPrsChanges } from '@/lib/pr-review/recent-prs';
 import { dedupeBy } from '@/lib/query/dedupe-by-id';
@@ -97,9 +96,7 @@ const storedSessionRowSchema = z.object({
   updated_at: sessionTimestampSchema,
 });
 
-const storedSessionsDataSchema = z.object({
-  pages: z.array(z.object({ cliSessions: z.array(z.unknown()) })),
-});
+const storedSessionsPageSchema = z.object({ cliSessions: z.array(z.unknown()) });
 
 const activeSessionRowSchema = z.object({
   id: z.string(),
@@ -118,9 +115,7 @@ const inboxItemRowSchema = z.object({
   title: z.string().nullish(),
 });
 
-const inboxDataSchema = z.object({
-  pages: z.array(z.object({ items: z.array(z.unknown()) })),
-});
+const inboxPageSchema = z.object({ items: z.array(z.unknown()) });
 
 // The GitLab/Bitbucket inbox row carries its own ref, so the document can
 // route through the row's provider instead of a fixed platform.
@@ -157,9 +152,7 @@ const findingRowSchema = z.object({
   repo_full_name: z.string().nullish(),
 });
 
-const findingsDataSchema = z.object({
-  pages: z.array(z.object({ findings: z.array(z.unknown()) })),
-});
+const findingsPageSchema = z.object({ findings: z.array(z.unknown()) });
 
 const queryKeyMetaSchema = z.object({ input: z.unknown().optional() });
 const organizationScopeInputSchema = z.object({ organizationId: z.string() });
@@ -249,10 +242,10 @@ type SessionCatalogCandidate = SessionCatalogEntry & {
 const SESSION_CATALOG_MAX_ENTRIES = 50;
 
 /**
- * One query's collected documents, memoized against the payload identity that
- * produced them. `data`, `status` and `maxPages` are exactly the query fields
- * the decode reads, so a change to any of them invalidates the entry and the
- * query is decoded once more.
+ * One query's collected documents. `data`, `status` and `maxPages` are the
+ * query fields the decode reads: a changed `status` or `maxPages` invalidates
+ * the query memo, while a changed `data` wrapper rebuilds the combined output
+ * from the per-page WeakMap caches so retained pages are decoded once.
  */
 type QueryCollectionMemo = {
   data: unknown;
@@ -262,6 +255,34 @@ type QueryCollectionMemo = {
   sessions: SessionCatalogCandidate[];
   sessionsSettled: boolean;
   observedSource: string | null;
+  /**
+   * Per-page caches keyed by the retained page object identity. WeakMaps so a
+   * page React Query drops can be collected, while a page retained across an
+   * outer `{ pages }` append reuses its decoded rows and documents.
+   */
+  storedSessionPages: WeakMap<object, StoredSessionPage | null>;
+  inboxPages: WeakMap<object, InboxPage | null>;
+  providerInboxPages: WeakMap<object, InboxPage | null>;
+  findingsPages: WeakMap<object, FindingsPage | null>;
+};
+
+/** One decoded stored-session page: rows reduced to their document and catalog candidate. */
+type StoredSessionPage = {
+  entries: {
+    sessionId: string;
+    document: SystemSearchDocument | null;
+    session: SessionCatalogCandidate | null;
+  }[];
+};
+
+/** One decoded inbox page: the documents its rows build. */
+type InboxPage = { documents: SystemSearchDocument[] };
+
+/** One decoded findings page: its documents and its completeness counters. */
+type FindingsPage = {
+  documents: SystemSearchDocument[];
+  findingsCount: number | null;
+  totalCount: number | null;
 };
 
 /**
@@ -403,6 +424,50 @@ function collectionsFor(queryClient: QueryClient): Map<string, QueryCollectionMe
   return created;
 }
 
+function createQueryCollectionMemo(query: Query): QueryCollectionMemo {
+  return {
+    data: query.state.data,
+    status: query.state.status,
+    maxPages: query.options.maxPages,
+    documents: [],
+    sessions: [],
+    sessionsSettled: false,
+    observedSource: null,
+    storedSessionPages: new WeakMap(),
+    inboxPages: new WeakMap(),
+    providerInboxPages: new WeakMap(),
+    findingsPages: new WeakMap(),
+  };
+}
+
+/**
+ * Decode a page once per retained page object identity and keep the result
+ * (including a malformed-page failure) in the memo's WeakMap. A cache hit
+ * returns without touching any property on the page object.
+ */
+function memoizedPage<TPage>(
+  cache: WeakMap<object, TPage | null>,
+  page: unknown,
+  decode: (page: unknown) => TPage | null
+): TPage | null {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- page objects come from the untyped react-query cache
+  if (typeof page !== 'object' || page === null) {
+    return null;
+  }
+  if (cache.has(page)) {
+    return cache.get(page) ?? null;
+  }
+  const decoded = decode(page);
+  cache.set(page, decoded);
+  return decoded;
+}
+
+/** The shallow outer infinite-query envelope: only `pages` is read here. */
+function pageList(data: unknown): unknown[] | null {
+  const parsed = pagesDataSchema.safeParse(data);
+  return parsed.success ? parsed.data.pages : null;
+}
+
 /**
  * One query's documents: reused from the memo when the payload identity it
  * decoded is unchanged, decoded and memoized otherwise. `data`, `status` and
@@ -414,28 +479,42 @@ function collectOrReuse(
   query: Query,
   queryHash: string
 ): QueryDocuments {
-  const memo = collections.get(queryHash);
+  const existing = collections.get(queryHash);
   if (
-    memo !== undefined &&
-    memo.data === query.state.data &&
-    memo.status === query.state.status &&
-    memo.maxPages === query.options.maxPages
+    existing !== undefined &&
+    existing.status === query.state.status &&
+    existing.maxPages === query.options.maxPages
   ) {
-    // The payload is the same object this entry decoded, so its documents and
-    // their fingerprints are reused rather than rebuilt.
-    return memo;
+    if (existing.data === query.state.data) {
+      // The payload is the same object this entry decoded, so its documents and
+      // their fingerprints are reused rather than rebuilt.
+      return existing;
+    }
+    // The outer `{ pages }` wrapper changed (for example a pagination append)
+    // while the query's status and page window did not: keep the per-page
+    // caches so retained pages are not decoded again.
+    return refreshQueryCollectionMemo(existing, query);
   }
-  const collected = documentsFromQuery(query);
-  collections.set(queryHash, {
-    data: query.state.data,
-    status: query.state.status,
-    maxPages: query.options.maxPages,
-    documents: collected.documents,
-    sessions: collected.sessions,
-    sessionsSettled: collected.sessionsSettled,
-    observedSource: collected.observedSource,
-  });
-  return collected;
+  // A status or maxPages change invalidates the query-level memo (and its
+  // per-page caches) exactly as it invalidated the old outer memo. The memo is
+  // stored only after the decode succeeds, so a throwing decode leaves no
+  // stale entry behind for later collections to reuse.
+  const memo = createQueryCollectionMemo(query);
+  const refreshed = refreshQueryCollectionMemo(memo, query);
+  collections.set(queryHash, refreshed);
+  return refreshed;
+}
+
+function refreshQueryCollectionMemo(memo: QueryCollectionMemo, query: Query): QueryCollectionMemo {
+  const collected = documentsFromQuery(query, memo);
+  memo.data = query.state.data;
+  memo.status = query.state.status;
+  memo.maxPages = query.options.maxPages;
+  memo.documents = collected.documents;
+  memo.sessions = collected.sessions;
+  memo.sessionsSettled = collected.sessionsSettled;
+  memo.observedSource = collected.observedSource;
+  return memo;
 }
 
 /**
@@ -494,39 +573,51 @@ const findingsCountPageSchema = z.object({
 
 type QueryInput = z.infer<typeof queryInputSchema>;
 
-function documentsFromQuery(query: Query): QueryDocuments {
+function documentsFromQuery(query: Query, memo: QueryCollectionMemo): QueryDocuments {
   const queryKey = query.queryKey;
   const data = query.state.data;
   const path = queryKeyPath(queryKey);
   if (path === 'cliSessionsV2.list') {
-    const parsed = storedSessionsDataSchema.safeParse(data);
-    if (!parsed.success) {
+    const pages = pageList(data);
+    if (pages === null) {
       return NOT_ENUMERATED;
     }
-    // The stored list is the cursor-paginated cliSessions shape the shared
-    // page collector already flattens and dedupes by session id.
-    const pages = parsed.data.pages.map(page => ({
-      cliSessions: decodedRows(page.cliSessions, storedSessionRowSchema),
-    }));
-    const rows = collectUnfilteredPages(pages);
+    // The stored list is the cursor-paginated cliSessions shape, deduped by
+    // session id with the first page's occurrence winning. Only a page object
+    // this query has not decoded before is validated and built.
+    const seenSessionIds = new Set<string>();
+    const documents: SystemSearchDocument[] = [];
+    const sessions: SessionCatalogCandidate[] = [];
+    for (const page of pages) {
+      const decoded = memoizedPage(memo.storedSessionPages, page, storedSessionPage);
+      if (decoded === null) {
+        return NOT_ENUMERATED;
+      }
+      for (const entry of decoded.entries) {
+        if (seenSessionIds.has(entry.sessionId)) {
+          // eslint-disable-next-line no-continue -- duplicate session ids keep the first page's occurrence
+          continue;
+        }
+        seenSessionIds.add(entry.sessionId);
+        if (entry.document !== null) {
+          documents.push(entry.document);
+        }
+        if (entry.session !== null) {
+          sessions.push(entry.session);
+        }
+      }
+    }
     return {
-      documents: rows.flatMap(row => presentOrEmpty(storedSessionSearchDocument(row))),
-      sessions: namedSessions(
-        rows.map(row => ({
-          id: row.session_id,
-          title: row.title,
-          updatedAt: row.updated_at,
-          organizationId: row.organization_id ?? null,
-        }))
-      ),
+      documents,
+      sessions,
       // A page-less payload is an infinite query the app has built and not
       // fetched, which is the cold-launch state; a narrowed list is one
       // platform's or repository's subset of the account's sessions. Neither is
       // the whole answer the catalog replaces the device's list with.
       sessionsSettled:
-        parsed.data.pages.length > 0 &&
+        pages.length > 0 &&
         !hasNarrowingFilter(queryInput(queryKey), AGENT_SESSION_LIST_NARROWING_KEYS),
-      observedSource: sessionObservedSource(query),
+      observedSource: sessionObservedSource(query, pages),
     };
   }
   if (path === 'activeSessions.list') {
@@ -560,8 +651,8 @@ function documentsFromQuery(query: Query): QueryDocuments {
     };
   }
   if (path === 'githubPrReview.listInbox') {
-    const parsed = inboxDataSchema.safeParse(data);
-    if (!parsed.success) {
+    const pages = pageList(data);
+    if (pages === null) {
       return NOT_ENUMERATED;
     }
     // The GitHub inbox is the whole GitHub provider list (`{}` is its only
@@ -569,14 +660,23 @@ function documentsFromQuery(query: Query): QueryDocuments {
     // from both is genuinely gone. A non-empty input is a filtered inbox.
     const input = queryInput(queryKey);
     const isDefaultInput = input !== null && Object.keys(input).length === 0;
+    const documents: SystemSearchDocument[] = [];
+    for (const page of pages) {
+      const decoded = memoizedPage(memo.inboxPages, page, githubInboxPage);
+      if (decoded === null) {
+        return NOT_ENUMERATED;
+      }
+      documents.push(...decoded.documents);
+    }
     return {
-      documents: parsed.data.pages
-        .flatMap(page => decodedRows(page.items, inboxItemRowSchema))
-        .map(row => inboxPrSearchDocument(row, systemSearchSourceKey('pullRequests', 'github'))),
+      documents,
       sessions: [],
       sessionsSettled: false,
       observedSource: isDefaultInput
-        ? untrimmedSource(query, systemSearchSourceKey('pullRequests', 'github'), cursorHasMore)
+        ? untrimmedSource(query, systemSearchSourceKey('pullRequests', 'github'), {
+            pages,
+            hasMore: cursorHasMore,
+          })
         : null,
     };
   }
@@ -585,48 +685,57 @@ function documentsFromQuery(query: Query): QueryDocuments {
     // GitHub inbox keeps its own query), so without this branch those rows
     // were only ever indexed when they were also recents. Each row carries
     // its ref, so the document routes through the row's own provider.
-    const parsed = inboxDataSchema.safeParse(data);
-    if (!parsed.success) {
+    const pages = pageList(data);
+    if (pages === null) {
       return NOT_ENUMERATED;
     }
     const provider = providerInboxProvider(queryInput(queryKey));
     const organizationId = providerInboxOrganizationId(queryInput(queryKey));
+    const documents: SystemSearchDocument[] = [];
+    for (const page of pages) {
+      const decoded = memoizedPage(memo.providerInboxPages, page, p =>
+        providerInboxPage(p, organizationId)
+      );
+      if (decoded === null) {
+        return NOT_ENUMERATED;
+      }
+      documents.push(...decoded.documents);
+    }
     return {
-      documents: parsed.data.pages
-        .flatMap(page => decodedRows(page.items, providerInboxItemRowSchema))
-        .map(row =>
-          providerPrSearchDocument(
-            row.ref,
-            row.title ?? '',
-            providerInboxSourceScope(row.ref.platform, organizationId)
-          )
-        ),
+      documents,
       sessions: [],
       sessionsSettled: false,
       observedSource:
         provider === null
           ? null
-          : untrimmedSource(
-              query,
-              providerInboxSourceScope(provider, organizationId),
-              cursorHasMore
-            ),
+          : untrimmedSource(query, providerInboxSourceScope(provider, organizationId), {
+              pages,
+              hasMore: cursorHasMore,
+            }),
     };
   }
   if (path === 'securityAgent.listFindings') {
-    return findingsFromQuery(query, PERSONAL_SECURITY_SCOPE);
+    return findingsFromQuery(query, PERSONAL_SECURITY_SCOPE, memo);
   }
   if (path === 'organizations.securityAgent.listFindings') {
     const organization = organizationScope(queryKey);
-    return organization === null ? NOT_ENUMERATED : findingsFromQuery(query, organization);
+    return organization === null ? NOT_ENUMERATED : findingsFromQuery(query, organization, memo);
   }
   return NOT_ENUMERATED;
 }
 
-function findingsFromQuery(query: Query, scope: string): QueryDocuments {
-  const parsed = findingsDataSchema.safeParse(query.state.data);
-  if (!parsed.success) {
+function findingsFromQuery(query: Query, scope: string, memo: QueryCollectionMemo): QueryDocuments {
+  const pages = pageList(query.state.data);
+  if (pages === null) {
     return NOT_ENUMERATED;
+  }
+  const pageEntries: FindingsPage[] = [];
+  for (const page of pages) {
+    const decoded = memoizedPage(memo.findingsPages, page, p => findingsPage(p, scope));
+    if (decoded === null) {
+      return NOT_ENUMERATED;
+    }
+    pageEntries.push(decoded);
   }
   // The findings list is filtered by status/severity/outcome by default, so a
   // query with any of those keys enumerates only a subset and must not speak
@@ -636,14 +745,15 @@ function findingsFromQuery(query: Query, scope: string): QueryDocuments {
     SECURITY_FINDING_QUERY_NARROWING_KEYS
   );
   return {
-    documents: parsed.data.pages
-      .flatMap(page => decodedRows(page.findings, findingRowSchema))
-      .map(row => findingSearchDocument(row, scope)),
+    documents: pageEntries.flatMap(entry => entry.documents),
     sessions: [],
     sessionsSettled: false,
     observedSource: filtered
       ? null
-      : untrimmedSource(query, systemSearchSourceKey('findings', scope), findingsHasMore),
+      : untrimmedSource(query, systemSearchSourceKey('findings', scope), {
+          pages: pageEntries,
+          hasMore: findingsHasMore,
+        }),
   };
 }
 
@@ -675,7 +785,7 @@ function sessionListOrganizationId(queryKey: readonly unknown[]): string | null 
  * input narrows the list (a platform or repository filter) so it only carries
  * a subset of its scope.
  */
-function sessionObservedSource(query: Query): string | null {
+function sessionObservedSource(query: Query, pages: readonly unknown[]): string | null {
   const input = queryInput(query.queryKey);
   if (hasNarrowingFilter(input, AGENT_SESSION_LIST_NARROWING_KEYS)) {
     return null;
@@ -685,7 +795,7 @@ function sessionObservedSource(query: Query): string | null {
   return untrimmedSource(
     query,
     systemSearchSourceKey('sessions', organizationId ?? PERSONAL_SOURCE_SCOPE),
-    cursorHasMore
+    { pages, hasMore: cursorHasMore }
   );
 }
 
@@ -697,20 +807,16 @@ function sessionObservedSource(query: Query): string | null {
  * refresh then holds only a prefix of the source, so its rows are a subset and
  * its success must not authorise removing the rest.
  */
-function untrimmedSource(
+function untrimmedSource<TPage>(
   query: Query,
   source: string,
-  hasMore: (pages: readonly unknown[]) => boolean
+  probe: { pages: readonly TPage[]; hasMore: (pages: readonly TPage[]) => boolean }
 ): string | null {
   const bound = maxPagesSchema.safeParse(query.options.maxPages);
-  const pages = pagesDataSchema.safeParse(query.state.data);
-  if (!pages.success) {
+  if (bound.success && probe.pages.length >= bound.data) {
     return null;
   }
-  if (bound.success && pages.data.pages.length >= bound.data) {
-    return null;
-  }
-  return hasMore(pages.data.pages) ? null : source;
+  return probe.hasMore(probe.pages) ? null : source;
 }
 
 /**
@@ -730,19 +836,87 @@ function cursorHasMore(pages: readonly unknown[]): boolean {
  * count, or a window whose rows fall short of it, is not a complete
  * enumeration.
  */
-function findingsHasMore(pages: readonly unknown[]): boolean {
-  const last = findingsCountPageSchema.safeParse(pages.at(-1));
-  if (!last.success) {
+function findingsHasMore(pages: readonly FindingsPage[]): boolean {
+  const last = pages.at(-1);
+  if (last?.totalCount == null) {
     return true;
   }
   let loaded = 0;
   for (const page of pages) {
-    const parsed = findingsCountPageSchema.safeParse(page);
-    if (parsed.success) {
-      loaded += parsed.data.findings.length;
+    if (page.findingsCount !== null) {
+      loaded += page.findingsCount;
     }
   }
-  return loaded < last.data.totalCount;
+  return loaded < last.totalCount;
+}
+
+/** Decode one stored-session page, dropping malformed rows alone. */
+function storedSessionPage(page: unknown): StoredSessionPage | null {
+  const parsed = storedSessionsPageSchema.safeParse(page);
+  if (!parsed.success) {
+    return null;
+  }
+  return {
+    entries: decodedRows(parsed.data.cliSessions, storedSessionRowSchema).map(row => ({
+      sessionId: row.session_id,
+      document: storedSessionSearchDocument(row),
+      session:
+        namedSessions([
+          {
+            id: row.session_id,
+            title: row.title,
+            updatedAt: row.updated_at,
+            organizationId: row.organization_id ?? null,
+          },
+        ])[0] ?? null,
+    })),
+  };
+}
+
+/** Decode one GitHub inbox page, dropping malformed rows alone. */
+function githubInboxPage(page: unknown): InboxPage | null {
+  const parsed = inboxPageSchema.safeParse(page);
+  if (!parsed.success) {
+    return null;
+  }
+  return {
+    documents: decodedRows(parsed.data.items, inboxItemRowSchema).map(row =>
+      inboxPrSearchDocument(row, systemSearchSourceKey('pullRequests', 'github'))
+    ),
+  };
+}
+
+/** Decode one provider inbox page, dropping malformed rows alone. */
+function providerInboxPage(page: unknown, organizationId: string | undefined): InboxPage | null {
+  const parsed = inboxPageSchema.safeParse(page);
+  if (!parsed.success) {
+    return null;
+  }
+  return {
+    documents: decodedRows(parsed.data.items, providerInboxItemRowSchema).map(row =>
+      providerPrSearchDocument(
+        row.ref,
+        row.title ?? '',
+        providerInboxSourceScope(row.ref.platform, organizationId)
+      )
+    ),
+  };
+}
+
+/** Decode one findings page, dropping malformed rows alone. */
+function findingsPage(page: unknown, scope: string): FindingsPage | null {
+  const parsed = findingsPageSchema.safeParse(page);
+  if (!parsed.success) {
+    return null;
+  }
+  const counted = findingsCountPageSchema.safeParse(page);
+  return {
+    documents: decodedRows(parsed.data.findings, findingRowSchema).map(row =>
+      findingSearchDocument(row, scope)
+    ),
+    findingsCount: counted.success ? counted.data.findings.length : null,
+    totalCount: counted.success ? counted.data.totalCount : null,
+  };
 }
 
 /** Whether the query's input carries any of the narrowing filter keys. */

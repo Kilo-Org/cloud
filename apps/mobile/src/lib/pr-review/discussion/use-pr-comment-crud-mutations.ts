@@ -16,9 +16,10 @@
 //     rides the input and `pr-operation-ledger.ts` is untouched.
 //
 //   - The reducer runs on `onMutate`, the snapshot is restored on `onError`,
-//     and page one of the mutated PR's list is reconciled after the outcome
-//     (fire-and-forget on failure) so a re-fetch matches the server's
-//     eventual state even when a response was lost.
+//     and page one of the mutated PR's list is reconciled after a failure
+//     (fire-and-forget), so a re-fetch matches the server's eventual state
+//     even when a response was lost. Success needs no reconcile: the
+//     optimistic reducer already applied the server-confirmed change.
 //
 // GitHub-only: the two procedures live on `githubPrReview` only (GitLab and
 // Bitbucket have no note-edit seam), so the UI slices withhold the affordance
@@ -140,7 +141,8 @@ function commentGenerationKey(input: { owner: string; repo: string; number: numb
 /**
  * Edit a posted comment the viewer owns. Optimistic: the cached body is
  * replaced on `onMutate`, the snapshot restored on `onError`, and page one
- * of the mutated PR's list reconciled on success or after a failure rollback.
+ * of the mutated PR's list reconciled after a failure rollback. Success only
+ * announces the result; the optimistic body is already the confirmed state.
  */
 export function useUpdatePrCommentMutation() {
   const queryClient = useQueryClient();
@@ -164,12 +166,8 @@ export function useUpdatePrCommentMutation() {
       );
       return { previous, generation };
     },
-    onSuccess: (_data, input) => {
+    onSuccess: () => {
       announceForA11y(i18n.t('prReview.announce.commentUpdated'));
-      // Fire-and-forget, like the discussion hooks: a blocked/offline network
-      // hangs the refetch the reconcile triggers, and an awaited reconcile
-      // would pin the success settle on that hang.
-      void reconcileFirstPage(queryClient, threadsQueryKey(trpc, input));
     },
     onError: (error, input, context) => {
       if (context && isLatestMutationGeneration(commentGenerationKey(input), context.generation)) {
@@ -190,7 +188,8 @@ export function useUpdatePrCommentMutation() {
  * Delete a posted comment the viewer owns. Optimistic: the row (or the whole
  * review thread, when the root comment goes) is removed on `onMutate`, the
  * snapshot restored on `onError`, and page one of the mutated PR's list
- * reconciled on success or after a failure rollback.
+ * reconciled after a failure rollback. Success only announces the result; the
+ * optimistic removal is already the confirmed state.
  *
  * A retryable failure keeps the retry affordance the sheet's moderation
  * actions use: the native alert's Retry re-runs the same mutation. The replay
@@ -215,9 +214,8 @@ export function useDeletePrCommentMutation() {
       );
       return { previous, generation };
     },
-    onSuccess: (_data, input) => {
+    onSuccess: () => {
       announceForA11y(i18n.t('prReview.announce.commentDeleted'));
-      void reconcileFirstPage(queryClient, threadsQueryKey(trpc, input));
     },
     onError: (error, input, context) => {
       if (context && isLatestMutationGeneration(commentGenerationKey(input), context.generation)) {

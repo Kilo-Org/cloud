@@ -13,6 +13,7 @@ import {
   materializeArtifact,
   type MaterializedArtifact,
   MAX_ARTIFACT_BYTES,
+  MIRROR_SESSION_LIMIT,
   type MirrorMessagePage,
   type MirrorSessionRow,
 } from '@/lib/artifacts/artifact-crawl';
@@ -31,13 +32,24 @@ import {
   serializeArtifactMirrorManifest,
 } from '@/lib/artifacts/artifact-mirror-manifest';
 import { notifyArtifactsChanged } from '@/lib/artifacts/artifact-provider-native';
+import {
+  clearMirrorVerifications,
+  currentMirrorVerificationGeneration,
+  forgetMirrorVerifications,
+  hasFreshMirrorVerification,
+  mirrorResolverIdentity,
+  type MirrorVerificationContext,
+  mirrorVerificationKey,
+  mirrorVerificationSessionPrefix,
+  rememberMirrorVerification,
+} from '@/lib/artifacts/artifact-mirror-verification';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import * as encryptedKv from '@/lib/persist/encrypted-kv';
 import { readCachedUserId, readCacheScope } from '@/lib/persist/read-cache';
 import { queryClient } from '@/lib/query-client';
 
-export { MIRROR_SESSION_LIMIT } from '@/lib/artifacts/artifact-crawl';
+export { MIRROR_SESSION_LIMIT };
 
 /**
  * The engine that keeps the artifact mirror in step with the signed-in user's
@@ -236,7 +248,27 @@ type SyncRun = {
   generation: number;
   /** The run's clock reading, stamped on each session it advances. */
   now: number;
+  /** Verifications proven this run, committed only after a published state. */
+  pendingVerifications: Map<string, PendingVerification>;
   states: Record<string, MirrorSyncSessionState>;
+  verification: MirrorVerificationContext;
+};
+
+/** A disk check that succeeded this run but waits for publication to be kept. */
+type PendingVerification = {
+  fileIds: string[];
+  key: string;
+  sessionId: string;
+  verifiedAt: number;
+};
+
+/** Cache context for one reconciliation pass. */
+type ReconcileContext = {
+  context: MirrorVerificationContext;
+  deps: ArtifactMirrorSyncDeps;
+  dirty: Set<string>;
+  now: number;
+  pending: Map<string, PendingVerification>;
 };
 
 /** One session being advanced, plus the ids already proven materialized. */
@@ -264,6 +296,9 @@ function artifactNote(overrides: Partial<ArtifactNote> = {}): ArtifactNote {
 // the memo without the older run's completion clearing a newer run's memo.
 let inFlight: Promise<ArtifactMirrorSyncOutcome> | null = null;
 let inFlightGeneration = 0;
+// Last user whose run populated the verification cache, so an account switch
+// drops the previous user's entries instead of only missing on them.
+let lastVerificationUserId: string | null = null;
 
 /**
  * Bring the mirror in line with the signed-in user's sessions. While a run is
@@ -286,6 +321,8 @@ export function syncArtifactMirror(
 export function resetArtifactMirrorSyncState(): void {
   inFlightGeneration += 1;
   inFlight = null;
+  lastVerificationUserId = null;
+  clearMirrorVerifications();
 }
 
 async function runSync(
@@ -317,6 +354,16 @@ async function runSyncOnce(
   if (userId === null) {
     return { status: 'skipped', reason: 'no-user' };
   }
+  if (lastVerificationUserId !== null && lastVerificationUserId !== userId) {
+    clearMirrorVerifications();
+  }
+  lastVerificationUserId = userId;
+  const verification: MirrorVerificationContext = {
+    generation: currentMirrorVerificationGeneration(),
+    epoch,
+    resolverId: mirrorResolverIdentity(deps.mirrorSessionDir),
+    userId,
+  };
 
   const scope = readCacheScope(userId);
   const metaKey = syncMetaItemKey(userId);
@@ -332,6 +379,7 @@ async function runSyncOnce(
     return { status: 'skipped', reason: 'interval' };
   }
   if (!canPublish(epoch)) {
+    clearMirrorVerifications();
     return { status: 'discarded' };
   }
   // The crawl and the publication are the parts that can throw (a transport
@@ -392,10 +440,16 @@ async function runSyncOnce(
 
     // Reconcile only once the run is going ahead, and only the listed sessions'
     // rows: a run the interval gate skips must not pay for disk probes.
+    const pendingVerifications = new Map<string, PendingVerification>();
     const reconciled = reconcileWithDisk(
       { lastRunAt: meta.lastRunAt, sessions: previousSessions },
-      deps,
-      dirty
+      {
+        context: verification,
+        deps,
+        dirty,
+        now,
+        pending: pendingVerifications,
+      }
     );
     const run: SyncRun = {
       budget: { artifacts: MAX_ARTIFACTS_PER_RUN, bytes: MIRROR_BYTE_BUDGET },
@@ -404,14 +458,17 @@ async function runSyncOnce(
       epoch,
       generation,
       now,
+      pendingVerifications,
       states: nextSessionStates(rows, reconciled.sessions, dirty),
+      verification,
     };
     const advanced = await advanceSessions(rows, run);
     if (advanced.discarded || !canPublish(epoch)) {
+      clearMirrorVerifications();
       return { status: 'discarded' };
     }
 
-    const snapshot = applyByteBudget(rows, run.states, dirty);
+    const snapshot = applyByteBudget(rows, run);
     // The index already on disk, read once: comparing against it is what lets an
     // unchanged tree keep its bytes (and its `updatedAt`) instead of being
     // rewritten and re-announced every run.
@@ -430,7 +487,12 @@ async function runSyncOnce(
     const published: ArtifactMirrorManifest =
       previous !== null && !changed ? { ...candidate, updatedAt: previous.updatedAt } : candidate;
     const repaired = deps.applySnapshot(published);
+    if (repaired) {
+      clearMirrorVerifications();
+      run.pendingVerifications.clear();
+    }
     if (!canPublish(epoch)) {
+      clearMirrorVerifications();
       return { status: 'discarded' };
     }
     const items = [
@@ -444,14 +506,41 @@ async function runSyncOnce(
     ];
     await deps.writeStateItems(scope, items);
     if (!canPublish(epoch)) {
+      clearMirrorVerifications();
       return { status: 'discarded' };
     }
     if (removeKeys.length > 0) {
       await deps.removeStateItems(scope, removeKeys);
       if (!canPublish(epoch)) {
+        clearMirrorVerifications();
         return { status: 'discarded' };
       }
     }
+    // Only keep checks whose verified file set still matches what was just
+    // published and persisted; a run that changed a session already dropped its
+    // pending entry before materializing.
+    const publishedSessions = new Map(published.sessions.map(session => [session.id, session]));
+    for (const pending of run.pendingVerifications.values()) {
+      const state = run.states[pending.sessionId];
+      const session = publishedSessions.get(pending.sessionId);
+      if (state !== undefined && session !== undefined) {
+        const stateMatches =
+          state.files.length === pending.fileIds.length &&
+          pending.fileIds.every((id, index) => state.files[index]?.id === id);
+        const sessionMatches =
+          session.files.length === pending.fileIds.length &&
+          pending.fileIds.every((id, index) => session.files[index]?.id === id);
+        if (stateMatches && sessionMatches) {
+          rememberMirrorVerification({
+            generation: verification.generation,
+            key: pending.key,
+            maxEntries: MIRROR_SESSION_LIMIT,
+            verifiedAt: pending.verifiedAt,
+          });
+        }
+      }
+    }
+    run.pendingVerifications.clear();
     // The provider is told to re-query when the tree moved in any of three
     // ways: the index differs from the document on disk (the first index, an
     // added or dropped artifact), the run materialized bytes, or the applied
@@ -479,6 +568,7 @@ async function runSyncOnce(
       failed: advanced.failed,
     };
   } catch {
+    clearMirrorVerifications();
     await recordFailedAttempt({ deps, epoch, metaKey, now, scope });
     return { status: 'failed' };
   }
@@ -568,6 +658,10 @@ async function advanceSessions(rows: MirrorSessionRow[], run: SyncRun): Promise<
     // so it must not be first in line again next run.
     state.lastAdvancedAt = run.now;
     run.dirty.add(row.id);
+    // Materializing into this session can create or replace files, so its
+    // verification must be dropped before the first write lands.
+    run.pendingVerifications.delete(row.id);
+    forgetMirrorVerifications(mirrorVerificationSessionPrefix(run.verification, row.id));
     // eslint-disable-next-line no-await-in-loop -- sessions advance one page at a time
     const materialized = await advanceSession(row, state, run);
     outcome.failed += materialized.failed;
@@ -719,9 +813,34 @@ async function materializePage(
     }
   }
 
+  // The session folder is shared by every artifact on the page, so resolve it
+  // and create it lazily at most once, on the first candidate that gets staged.
+  // A failure is memoized too: every candidate on the page then fails as
+  // retryable instead of repeating the same synchronous filesystem error.
+  function resolvePageDirectory(): { directory: Directory | null } | { error: unknown } {
+    try {
+      const directory = advance.deps.mirrorSessionDir(advance.sessionId);
+      directory?.create({ idempotent: true, intermediates: true });
+      return { directory };
+    } catch (error) {
+      return { error };
+    }
+  }
+  let pageDirectory: ReturnType<typeof resolvePageDirectory> | undefined = undefined;
+  function sessionDirectory(): Directory | null {
+    pageDirectory ??= resolvePageDirectory();
+    if ('error' in pageDirectory) {
+      throw pageDirectory.error;
+    }
+    return pageDirectory.directory;
+  }
+
   function prepareStagedTarget(candidate: PageArtifact): StagedTarget | null {
     try {
-      const staged = mirrorStagedTarget(advance.sessionId, candidate.artifact, advance);
+      const staged = mirrorStagedTarget(advance.sessionId, candidate.artifact, {
+        generation: advance.generation,
+        resolveSessionDirectory: sessionDirectory,
+      });
       if (staged === null) {
         candidate.note = artifactNote();
       }
@@ -885,19 +1004,18 @@ type StagedTarget = { canonical: File; staging: File };
 function mirrorStagedTarget(
   sessionId: string,
   artifact: CrawledArtifact,
-  advance: SessionAdvance
+  target: { generation: number; resolveSessionDirectory: () => Directory | null }
 ): StagedTarget | null {
   if (!isSafeMirrorPathSegment(sessionId) || !isSafeMirrorPathSegment(artifact.id)) {
     return null;
   }
-  const directory = advance.deps.mirrorSessionDir(sessionId);
+  const directory = target.resolveSessionDirectory();
   if (directory === null) {
     return null;
   }
-  directory.create({ idempotent: true, intermediates: true });
   return {
     canonical: new File(directory, artifact.id),
-    staging: new File(directory, stagingFileName(artifact.id, advance.generation)),
+    staging: new File(directory, stagingFileName(artifact.id, target.generation)),
   };
 }
 
@@ -1002,11 +1120,8 @@ function withoutAttempts(attempts: MirrorSyncSessionState['attempts'], artifactI
 }
 
 /** The snapshot the run applies, and the crawl state after the budget's eviction. */
-function applyByteBudget(
-  rows: MirrorSessionRow[],
-  states: Record<string, MirrorSyncSessionState>,
-  dirty: Set<string>
-): ArtifactMirrorSession[] {
+function applyByteBudget(rows: MirrorSessionRow[], run: SyncRun): ArtifactMirrorSession[] {
+  const { states, dirty } = run;
   const artifactsBySession = new Map<string, MaterializedArtifact[]>();
   for (const [id, state] of Object.entries(states)) {
     if (state.files.length > 0) {
@@ -1027,6 +1142,8 @@ function applyByteBudget(
       const kept = new Set(session.files.map(file => file.id));
       state.files = state.files.filter(file => kept.has(file.id));
       dirty.add(session.id);
+      run.pendingVerifications.delete(session.id);
+      forgetMirrorVerifications(mirrorVerificationSessionPrefix(run.verification, session.id));
     }
   }
   return snapshot;
@@ -1053,18 +1170,14 @@ function canPublish(epoch: number): boolean {
  * it cannot inspect keeps its stored state, because this probe reads the
  * filesystem and must not fail a run.
  */
-function reconcileWithDisk(
-  state: MirrorSyncState,
-  deps: ArtifactMirrorSyncDeps,
-  dirty: Set<string>
-): MirrorSyncState {
+function reconcileWithDisk(state: MirrorSyncState, reconcile: ReconcileContext): MirrorSyncState {
   const sessions: Record<string, MirrorSyncSessionState> = {};
   for (const [sessionId, session] of Object.entries(state.sessions)) {
     if (isSafeMirrorPathSegment(sessionId)) {
-      const reconciled = reconcileSession(sessionId, session, deps);
+      const reconciled = reconcileSession(sessionId, session, reconcile);
       sessions[sessionId] = reconciled;
       if (reconciled !== session) {
-        dirty.add(sessionId);
+        reconcile.dirty.add(sessionId);
       }
     }
   }
@@ -1083,23 +1196,55 @@ function reconcileWithDisk(
 function reconcileSession(
   sessionId: string,
   session: MirrorSyncSessionState,
-  deps: ArtifactMirrorSyncDeps
+  reconcile: ReconcileContext
 ): MirrorSyncSessionState {
+  const { context, deps, now, pending } = reconcile;
   const safeFiles = session.files.filter(file => isSafeMirrorPathSegment(file.id));
   if (safeFiles.length === 0) {
     return reconciledSession(session, safeFiles);
   }
-  let present = safeFiles;
+  let directory: Directory | null = null;
   try {
-    const directory = deps.mirrorSessionDir(sessionId);
-    // No browsable container means nothing was ever materialized there, so the
-    // state is kept as it is. A deleted session folder means the crawl restarts
-    // from the first page.
-    if (directory !== null) {
-      present = directory.exists ? presentStoredFiles(directory, safeFiles) : [];
+    directory = deps.mirrorSessionDir(sessionId);
+  } catch {
+    return reconciledSession(session, safeFiles);
+  }
+  // No browsable container means nothing was ever materialized there, so the
+  // state is kept as it is without caching it as verified.
+  if (directory === null) {
+    return reconciledSession(session, safeFiles);
+  }
+  const cacheable = safeFiles.length === session.files.length;
+  const key = cacheable
+    ? mirrorVerificationKey(context, sessionId, {
+        directoryUri: directory.uri,
+        fileIds: safeFiles.map(file => file.id),
+        updatedAt: session.updatedAt,
+      })
+    : null;
+  if (key !== null && hasFreshMirrorVerification(key, now)) {
+    return session;
+  }
+  let present = safeFiles;
+  let listed = false;
+  try {
+    // A deleted session folder means the crawl restarts from the first page.
+    if (directory.exists) {
+      present = presentStoredFiles(directory, safeFiles);
+      listed = true;
+    } else {
+      present = [];
     }
   } catch {
     present = safeFiles;
+  }
+  if (key !== null && listed && present.length === safeFiles.length) {
+    pending.set(sessionId, {
+      fileIds: safeFiles.map(file => file.id),
+      key,
+      sessionId,
+      verifiedAt: now,
+    });
   }
   return reconciledSession(session, present);
 }

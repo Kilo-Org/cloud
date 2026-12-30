@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "leverantörsfel",
     "metadataFailureTool": "verktygsfel",
     "metadataStopped": "Förra omgången stoppades",
-    "metadataFailureOther": "ospecificerat fel"
+    "metadataFailureOther": "ospecificerat fel",
+    "capped": "Visar de senaste rapporterna."
   },
   "systemSearch": {
     "couldNotOpenResult": "Kunde inte öppna det här sökresultatet"

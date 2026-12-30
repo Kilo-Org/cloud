@@ -2,7 +2,7 @@ import { type Href } from 'expo-router';
 
 import { ScreenHeader, type ScreenHeaderSlot } from '@/components/screen-header';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useAgentProfileOverview } from '@/lib/hooks/use-agent-profiles';
+import { useAgentProfileMetadataList } from '@/lib/hooks/use-agent-profiles';
 
 /**
  * The header every profile-editor section screen shares.
@@ -13,9 +13,9 @@ import { useAgentProfileOverview } from '@/lib/hooks/use-agent-profiles';
  * profile name goes under the title as the header's subtitle, in the same
  * normal-case treatment the Overview header gives it.
  *
- * The name comes from the Overview read, which is the query the screen above
- * this one already runs: a section pushed from there renders it from cache, and
- * a cold deep link pays one small summary read. The subtitle line is reserved
+ * The name comes from the aggregate-free metadata list read, selecting the
+ * matching profile rather than the Overview read's collection counts and
+ * session-usage aggregate. The subtitle line is reserved
  * whether or not the name is known yet, so the arrival of a long name cannot
  * move the body, and while that read is in flight the line holds a placeholder
  * bar instead of reading as an empty slot.
@@ -45,13 +45,14 @@ export function ProfileSectionHeader({
   /** The section's own create control, forwarded to the header's trailing slot. */
   headerRight?: ScreenHeaderSlot;
 }>) {
-  const overview = useAgentProfileOverview(profileId, organizationId);
+  const metadata = useAgentProfileMetadataList(organizationId);
+  const profile = metadata.profiles.find(item => item.id === profileId);
   return (
     <ScreenHeader
       title={title}
-      subtitle={overview.data?.name}
+      subtitle={profile?.name}
       subtitlePlaceholder={
-        overview.isPending ? <Skeleton className="h-3.5 w-24 rounded-full" /> : undefined
+        metadata.isLoading ? <Skeleton className="h-3.5 w-24 rounded-full" /> : undefined
       }
       reserveSubtitle
       backFallback={backFallback}

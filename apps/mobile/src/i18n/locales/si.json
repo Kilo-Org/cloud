@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "සැපයුම්කරු දෝෂය",
     "metadataFailureTool": "මෙවලම් දෝෂය",
     "metadataStopped": "පසුගිය වටය නතර කරන ලදී",
-    "metadataFailureOther": "නිශ්චිත නොවන දෝෂය"
+    "metadataFailureOther": "නිශ්චිත නොවන දෝෂය",
+    "capped": "නවතම වාර්තා පෙන්වයි."
   },
   "systemSearch": {
     "couldNotOpenResult": "මෙම සෙවුම් ප්‍රතිඵලය විවෘත කිරීමට නොහැකි විය"

@@ -1,7 +1,5 @@
 'use no memo';
 
-import { type ReactNode } from 'react';
-
 import { canCreate, newAgentPill, pillActions } from './active-agents-widget-actions';
 import {
   brand,
@@ -14,7 +12,16 @@ import {
   HEADER_BOTTOM,
   locked,
 } from './active-agents-widget-card';
-import { bar, boxTop, CARD_PAD, dot, type Frame, label } from './active-agents-widget-parts';
+import {
+  bar,
+  boxTop,
+  CARD_PAD,
+  dot,
+  type Frame,
+  label,
+  type SceneChild,
+  type SceneNode,
+} from './active-agents-widget-parts';
 import { stackedStatus } from './active-agents-widget-status';
 import { fitRows, phaseOf, stack } from './active-agents-widget-stack';
 
@@ -23,7 +30,11 @@ import { fitRows, phaseOf, stack } from './active-agents-widget-stack';
 const DESIGN = { top: HEADER_BOTTOM, bottom: CARD_DESIGN_BOTTOM };
 
 /** A Medium row: dot, 13dp title, 11dp reason or time, 42dp apart. */
-function mediumRow(f: Frame, entry: Entry, spec: { index: number; x: number; baseline: number }) {
+function mediumRow(
+  f: Frame,
+  entry: Entry,
+  spec: { index: number; x: number; baseline: number }
+): SceneNode[] {
   const { index, baseline } = spec;
   const x = spec.x + 12;
   const width = f.width - CARD_PAD - x;
@@ -45,7 +56,7 @@ function mediumRow(f: Frame, entry: Entry, spec: { index: number; x: number; bas
   ];
 }
 
-function placeholders(f: Frame, x: number) {
+function placeholders(f: Frame, x: number): SceneNode[] {
   return stack({
     blocks: [
       {
@@ -67,7 +78,7 @@ function placeholders(f: Frame, x: number) {
   }).draw();
 }
 
-function empty(f: Frame) {
+function empty(f: Frame): SceneNode[] {
   const value = f.copy.status ?? '';
   return stack({
     blocks: [
@@ -106,7 +117,7 @@ function column(
   f: Frame,
   spec: { x: number; rows: Entry[]; count: number },
   dy: number
-): ReactNode[] {
+): SceneNode[] {
   const { copy } = f;
   const { x } = spec;
   if (spec.rows.length > 0) {
@@ -140,7 +151,7 @@ function column(
   ];
 }
 
-export function medium(f: Frame): ReactNode[] {
+export function medium(f: Frame): SceneChild[] {
   const phase = phaseOf(f.copy);
   if (phase === 'locked') {
     return locked(f, {

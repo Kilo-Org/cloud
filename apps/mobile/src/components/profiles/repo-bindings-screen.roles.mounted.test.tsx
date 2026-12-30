@@ -64,17 +64,21 @@ vi.mock('@shopify/flash-list', () => ({
     data?: unknown[];
     keyExtractor?: (item: unknown, index: number) => string;
     renderItem?: (info: { item: unknown; index: number }) => ReactNode;
+    ListFooterComponent?: ReactNode;
   }) =>
     createElement(
       'FlashList',
       { ...props, ref: undefined },
-      (props.data ?? []).map((item, index) =>
-        createElement(
-          Fragment,
-          { key: props.keyExtractor?.(item, index) ?? index },
-          props.renderItem?.({ item, index }) ?? null
-        )
-      )
+      (props.data ?? [])
+        .slice(0, 8)
+        .map((item, index) =>
+          createElement(
+            Fragment,
+            { key: props.keyExtractor?.(item, index) ?? index },
+            props.renderItem?.({ item, index }) ?? null
+          )
+        ),
+      props.ListFooterComponent ?? null
     ),
 }));
 vi.mock('@/lib/hooks/use-repo-bindings', () => ({
@@ -116,7 +120,11 @@ vi.mock('@/components/screen-header', () => ({
   ScreenHeader: ({ headerRight }: { headerRight?: ReactNode }) =>
     createElement('ScreenHeader', null, headerRight),
 }));
-vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'ScrollView' }));
+vi.mock('@/components/tab-screen', () => ({
+  TabScreenScrollView: 'ScrollView',
+  TAB_SCREEN_TRAILING_GAP: 16,
+  useTabScreenFrame: () => ({ frameStyle: {}, measureFrame: () => undefined }),
+}));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/components/empty-state', () => ({
   EmptyState: 'EmptyState',

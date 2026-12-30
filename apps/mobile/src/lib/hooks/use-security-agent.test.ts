@@ -116,6 +116,25 @@ describe('useSecurityAgentRepositoryCount', () => {
       expect(result).toEqual(org);
     }
   );
+
+  it('disables the personal count query when enabled is false', () => {
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- mocked hooks have no React state
+    const result = useSecurityAgentRepositoryCount('personal', { enabled: false });
+    const personal = { procedure: 'personalCount', enabled: false };
+    const org = { procedure: 'orgCount', enabled: false, input: { organizationId: 'personal' } };
+    expect(queryState.options).toEqual([personal, org]);
+    expect(result).toEqual(personal);
+  });
+
+  it('disables both organization count queries when enabled is false', () => {
+    const organizationId = '00000000-0000-4000-8000-000000000001';
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- mocked hooks have no React state
+    const result = useSecurityAgentRepositoryCount(organizationId, { enabled: false });
+    const personal = { procedure: 'personalCount', enabled: false };
+    const org = { procedure: 'orgCount', enabled: false, input: { organizationId } };
+    expect(queryState.options).toEqual([personal, org]);
+    expect(result).toEqual(org);
+  });
 });
 
 describe('useSecurityAgentCapability status derivation', () => {

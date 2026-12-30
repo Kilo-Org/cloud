@@ -6,13 +6,19 @@ import { isPartStreaming, isReasoningPart, isToolPart } from './part-types';
 import { isMarkdownPath, resolveReadCodeBody } from './read-tool-markdown';
 import { getToolFileAttachments, getToolImageAttachments } from './tool-card-attachments';
 import { getToolDisplay } from './tool-card-display';
-import { buildResultRowsModel, buildTodoListModel, type ResultRowsModel } from './tool-list-model';
+import {
+  buildResultRowsModel,
+  buildTodoListModel,
+  type ResultRowsModel,
+  type TodoListModel,
+} from './tool-list-model';
 import { toolInputFields } from './tool-input-fields';
 import { toolPartInput } from './tool-part-input';
 
 export type ShouldCenterPartDetailOptions = {
   imageFailed?: boolean;
   resultModel?: ResultRowsModel;
+  todoModel?: TodoListModel | null;
 };
 
 export function shouldCenterPartDetail(
@@ -23,6 +29,7 @@ export function shouldCenterPartDetail(
   const imageFailed =
     options === true || options === false ? options : (options.imageFailed ?? false);
   const resultModel = options === true || options === false ? undefined : options.resultModel;
+  const todoModel = options === true || options === false ? undefined : options.todoModel;
   if (!isToolPart(part)) {
     return false;
   }
@@ -55,7 +62,7 @@ export function shouldCenterPartDetail(
     }
     case 'todoread':
     case 'todowrite': {
-      const model = buildTodoListModel(part);
+      const model = todoModel !== undefined ? todoModel : buildTodoListModel(part);
       return model ? model.tasks.length === 0 : hasState && !output;
     }
     case 'glob':

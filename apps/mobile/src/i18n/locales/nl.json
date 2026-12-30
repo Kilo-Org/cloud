@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "providerfout",
     "metadataFailureTool": "toolfout",
     "metadataStopped": "Laatste beurt gestopt",
-    "metadataFailureOther": "onbekende fout"
+    "metadataFailureOther": "onbekende fout",
+    "capped": "De meest recente briefings worden weergegeven."
   },
   "systemSearch": {
     "couldNotOpenResult": "Dit zoekresultaat kon niet worden geopend"

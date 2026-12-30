@@ -228,6 +228,21 @@ it('finishes local clear synchronously and detaches unregister before revocation
   expect(revokeIndex).toBeGreaterThan(releaseIndex);
 });
 
+it('retires the widget key before detaching its revocation drain', () => {
+  const deleteBody = swiftBlock(MODULE_SOURCE, 'AsyncFunction("deleteUtsWidgetKey")');
+  const taskBody = swiftBlock(deleteBody, 'Task.detached');
+
+  // Local key retirement stays durable and synchronous; the best-effort grant
+  // revocation drain runs detached and never captures the module instance.
+  const retireIndex = deleteBody.indexOf('try HomeWidgetRefreshStore.retireUtsKey(id)');
+  expect(retireIndex).toBeGreaterThanOrEqual(0);
+  expect(retireIndex).toBeLessThan(deleteBody.indexOf('Task.detached'));
+  expect(taskBody).not.toMatch(/\bself\b/);
+  const outsideTask = deleteBody.replace(taskBody, '');
+  expect(outsideTask).not.toMatch(/\bawait\b/);
+  expect(taskBody).toContain('await HomeWidgetRefreshStore.revokeRetired()');
+});
+
 it('holds a cleared grant revocation until its push-token unregister finishes', () => {
   const admitBody = swiftBlock(MODULE_SOURCE, 'private func admitClear(');
   const queueBody = swiftBlock(STORE_SOURCE, 'private static func queueRevocationLocked(');
@@ -321,7 +336,7 @@ it('keeps Android mutable widget state only in dedicated preferences', () => {
     [...mutableKeys.matchAll(/"([^"]+)"/g)]
       .map(match => match[1] ?? '')
       .sort((a, b) => a.localeCompare(b))
-  ).toEqual(['data', 'refreshAt', 'refreshDelay']);
+  ).toEqual(['data', 'home', 'presentationTimeline', 'refreshAt', 'refreshDelay']);
 
   const readBody = swiftBlock(ANDROID_STORE_SOURCE, 'private fun readProtected(');
   expect(readBody).toContain(

@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "प्रदाता त्रुटी",
     "metadataFailureTool": "साधन त्रुटी",
     "metadataStopped": "शेवटची फेरी थांबली",
-    "metadataFailureOther": "अनिर्दिष्ट त्रुटी"
+    "metadataFailureOther": "अनिर्दिष्ट त्रुटी",
+    "capped": "सर्वात अलीकडचे आढावे दाखवले जात आहेत."
   },
   "systemSearch": {
     "couldNotOpenResult": "हा शोध परिणाम उघडता आले नाही"

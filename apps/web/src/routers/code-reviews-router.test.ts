@@ -152,11 +152,19 @@ import {
   GitLabAuthenticationError,
   GitLabProjectAccessTokenRequestError,
 } from '@/lib/integrations/platforms/gitlab/adapter';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
-  createCallerForUser,
-  createSessionCallerForUser,
-  createUtsBearerCallerForUser,
-} from '@/routers/test-utils';
+  createCallerForRouter,
+  createSessionCallerForRouter,
+  createUtsBearerCallerForRouter,
+  type CallerForRouterOptions,
+  type SessionCallerForRouterOptions,
+  type UtsBearerCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { codeReviewRouter } from './code-reviews/code-reviews-router';
+import { personalReviewAgentRouter } from './code-reviews-router';
+import { organizationReviewAgentRouter } from './organizations/organization-code-reviews-router';
+import { gitlabRouter } from './gitlab-router';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
 import { createOrEnableAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import { runWithConcurrentAgentConfigWrite } from '@/lib/agent-config/db/agent-config-lock-waiter';
@@ -183,6 +191,20 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { and, eq, inArray, or } from 'drizzle-orm';
+
+const testRouter = createTRPCRouter({
+  codeReviews: codeReviewRouter,
+  personalReviewAgent: personalReviewAgentRouter,
+  organizations: createTRPCRouter({ reviewAgent: organizationReviewAgentRouter }),
+  gitlab: gitlabRouter,
+});
+
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
+const createUtsBearerCallerForUser = (userId: string, opts?: UtsBearerCallerForRouterOptions) =>
+  createUtsBearerCallerForRouter(testRouter, userId, opts);
 
 const REPO = `test-org/code-reviews-cancel-${Date.now()}`;
 const BITBUCKET_WORKSPACE_UUID = '11111111-1111-4111-8111-111111111111';

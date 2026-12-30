@@ -48,7 +48,10 @@ vi.mock('@/lib/hooks/use-can-manage-profiles', () => ({
 
 vi.mock('@/lib/hooks/use-agent-profiles', () => ({
   useAgentProfileKiloCommands: () => h.query,
-  useAgentProfileOverview: () => ({ data: { name: 'Team profile' } }),
+  useAgentProfileMetadataList: () => ({
+    profiles: [{ id: 'profile-1', name: 'Team profile' }],
+    isLoading: false,
+  }),
   useAgentProfileSectionMutations: () => h.mutations,
 }));
 vi.mock('sonner-native', () => ({ toast: { error: h.error } }));

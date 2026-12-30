@@ -5014,7 +5014,8 @@
     "metadataFailureProvider": "プロバイダーエラー",
     "metadataFailureTool": "ツールエラー",
     "metadataStopped": "前回のターンが停止されました",
-    "metadataFailureOther": "不明なエラー"
+    "metadataFailureOther": "不明なエラー",
+    "capped": "最新のブリーフィングを表示しています。"
   },
   "systemSearch": {
     "couldNotOpenResult": "この検索結果を開けませんでした"

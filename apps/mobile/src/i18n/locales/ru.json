@@ -5301,7 +5301,8 @@
     "metadataFailureProvider": "ошибка провайдера",
     "metadataFailureTool": "ошибка инструмента",
     "metadataStopped": "Последний ход остановлен",
-    "metadataFailureOther": "неизвестная ошибка"
+    "metadataFailureOther": "неизвестная ошибка",
+    "capped": "Показаны последние сводки."
   },
   "systemSearch": {
     "couldNotOpenResult": "Не удалось открыть результат поиска"

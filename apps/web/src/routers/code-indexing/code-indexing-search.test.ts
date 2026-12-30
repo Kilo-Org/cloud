@@ -9,11 +9,17 @@ import {
 } from '@kilocode/db/user-soft-delete-reasons';
 import * as drizzle from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter, type CallerForRouterOptions } from '@/routers/router-test-caller';
+import { codeIndexingRouter } from './code-indexing-router';
 import { runAfterResponse } from '@/lib/after-response';
 import { getIndexStorage } from '@/lib/code-indexing/storage';
 import { trackCodeIndexingSearch } from '@/lib/code-indexing/posthog-tracking';
 import type { SearchParams, SearchResult } from '@/lib/code-indexing/types';
+
+const testRouter = createTRPCRouter({ codeIndexing: codeIndexingRouter });
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
 
 const { cleanupDbForTest, db } = drizzle;
 

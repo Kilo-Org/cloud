@@ -1,14 +1,17 @@
 /* eslint-disable max-lines -- cohesive unit suite for read-tool-markdown pure functions */
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 
 import {
   balanceCodeFences,
+  invalidateReadDisplayCache,
   isMarkdownPath,
   parseReadFileDisplay,
   parseReadOutputFallback,
+  READ_DISPLAY_CACHE_MAX_ENTRIES,
+  READ_DISPLAY_CACHE_TTL_MS,
   resolveMarkdownBody,
   resolveReadCodeBody,
 } from './read-tool-markdown';
@@ -454,5 +457,147 @@ describe('resolveReadCodeBody', () => {
   it('is undefined when no display parses', () => {
     const part = makeCompletedPart({ output: 'no content here', metadata: {} });
     expect(resolveReadCodeBody(part)).toBeUndefined();
+  });
+});
+
+const validDisplay = {
+  type: 'file',
+  path: '/repo/README.md',
+  text: '# Title',
+  lineStart: 1,
+  lineEnd: 1,
+  totalLines: 1,
+};
+
+function makeCountingPart(
+  reads: { count: number },
+  display?: typeof validDisplay,
+  output?: string
+): ToolPart {
+  const metadata = {
+    get display() {
+      reads.count += 1;
+      return display;
+    },
+  };
+  return makeCompletedPart({ metadata, output });
+}
+
+describe('completed read display cache', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    invalidateReadDisplayCache();
+  });
+
+  it('parses completed metadata once across repeated markdown and code resolutions', () => {
+    const reads = { count: 0 };
+    const part = makeCountingPart(reads, validDisplay);
+
+    expect(resolveMarkdownBody(part)?.text).toBe('# Title');
+    const readsAfterFirst = reads.count;
+    expect(readsAfterFirst).toBeGreaterThan(0);
+
+    expect(resolveReadCodeBody(part)).toEqual({
+      text: '# Title',
+      path: '/repo/README.md',
+      footer: undefined,
+    });
+    resolveMarkdownBody(part);
+    resolveReadCodeBody(part);
+
+    expect(reads.count).toBe(readsAfterFirst);
+  });
+
+  it('runs the output fallback once across repeated resolutions', () => {
+    const reads = { count: 0 };
+    const part = makeCountingPart(reads, undefined, COMPLETE);
+
+    expect(resolveReadCodeBody(part)?.text).toBe('# Title\n\n- item');
+    const readsAfterFirst = reads.count;
+    expect(readsAfterFirst).toBeGreaterThan(0);
+
+    expect(resolveMarkdownBody(part)?.text).toBe('# Title\n\n- item');
+    resolveReadCodeBody(part);
+
+    expect(reads.count).toBe(readsAfterFirst);
+  });
+
+  it('reparses a distinct part object with identical state', () => {
+    const reads = { count: 0 };
+    const first = makeCountingPart(reads, validDisplay);
+    const second = makeCountingPart(reads, validDisplay);
+
+    resolveReadCodeBody(first);
+    const readsAfterFirst = reads.count;
+    resolveReadCodeBody(second);
+
+    expect(reads.count).toBeGreaterThan(readsAfterFirst);
+  });
+
+  it('evicts the oldest entry once the capacity is reached', () => {
+    const reads = { count: 0 };
+    const parts = Array.from({ length: READ_DISPLAY_CACHE_MAX_ENTRIES + 1 }, () =>
+      makeCountingPart(reads, validDisplay)
+    );
+    const oldest = parts[0];
+    const newest = parts.at(-1);
+    if (!oldest || !newest) {
+      throw new Error('expected cache capacity parts');
+    }
+
+    for (const part of parts.slice(0, READ_DISPLAY_CACHE_MAX_ENTRIES)) {
+      resolveReadCodeBody(part);
+    }
+    resolveReadCodeBody(newest);
+
+    const readsBefore = reads.count;
+    resolveReadCodeBody(oldest);
+    expect(reads.count).toBeGreaterThan(readsBefore);
+
+    const cachedBefore = reads.count;
+    resolveReadCodeBody(newest);
+    expect(reads.count).toBe(cachedBefore);
+  });
+
+  it('prunes expired cache entries when caching a distinct part', () => {
+    const reads = { count: 0 };
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    const parts = Array.from({ length: READ_DISPLAY_CACHE_MAX_ENTRIES }, () =>
+      makeCountingPart(reads, validDisplay)
+    );
+    for (const part of parts) {
+      resolveReadCodeBody(part);
+    }
+
+    now.mockReturnValue(1_000 + READ_DISPLAY_CACHE_TTL_MS);
+    const deleteSpy = vi.spyOn(WeakMap.prototype, 'delete');
+    const fresh = makeCountingPart(reads, validDisplay);
+    expect(resolveReadCodeBody(fresh)?.text).toBe('# Title');
+    expect(deleteSpy.mock.calls.length).toBeGreaterThanOrEqual(READ_DISPLAY_CACHE_MAX_ENTRIES);
+  });
+
+  it('expires an entry after the TTL', () => {
+    const reads = { count: 0 };
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    const part = makeCountingPart(reads, validDisplay);
+
+    resolveReadCodeBody(part);
+    const readsAfterFirst = reads.count;
+    now.mockReturnValue(1_000 + READ_DISPLAY_CACHE_TTL_MS);
+    resolveReadCodeBody(part);
+
+    expect(reads.count).toBeGreaterThan(readsAfterFirst);
+  });
+
+  it('reparses after explicit invalidation', () => {
+    const reads = { count: 0 };
+    const part = makeCountingPart(reads, validDisplay);
+
+    resolveReadCodeBody(part);
+    const readsAfterFirst = reads.count;
+    invalidateReadDisplayCache();
+    resolveReadCodeBody(part);
+
+    expect(reads.count).toBeGreaterThan(readsAfterFirst);
   });
 });

@@ -5203,7 +5203,8 @@
     "metadataFailureProvider": "eroare de furnizor",
     "metadataFailureTool": "eroare de instrument",
     "metadataStopped": "Ultima rundă a fost oprită",
-    "metadataFailureOther": "eroare nespecificată"
+    "metadataFailureOther": "eroare nespecificată",
+    "capped": "Se afișează cele mai recente rapoarte."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nu s-a putut deschide acest rezultat de căutare"

@@ -261,11 +261,17 @@ type WorkspaceOrderGroupShape = {
   layers: readonly { lastActivityAt: string }[];
 };
 
-type PreparedWorkspaceOrderGroup<G extends WorkspaceOrderGroupShape> = {
-  group: G;
+type PreparedWorkspaceOrder = {
+  worktreeId: string;
+  sidebarPosition?: string | null;
   createdAt: number;
   rootActivity: number;
   maxActivity: number;
+};
+
+type PreparedWorkspaceOrderGroup<G extends WorkspaceOrderGroupShape> = {
+  group: G;
+  fields: PreparedWorkspaceOrder;
 };
 
 function workspaceTime(value: string | undefined): number {
@@ -273,31 +279,46 @@ function workspaceTime(value: string | undefined): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+function prepareWorkspaceOrder(
+  root: WorkspaceOrderRoot,
+  layers: readonly { lastActivityAt: string }[],
+  order: WorkspaceOrder
+): PreparedWorkspaceOrder {
+  const createdAt = workspaceTime(root.createdAt);
+  const prepared = {
+    worktreeId: root.worktreeId,
+    sidebarPosition: root.sidebarPosition,
+    createdAt,
+    rootActivity: 0,
+    maxActivity: 0,
+  };
+  if (order === 'manual') return prepared;
+  prepared.rootActivity = workspaceTime(root.lastActivityAt);
+  prepared.maxActivity =
+    order === 'activity'
+      ? layers.reduce(
+          (max, layer) => Math.max(max, workspaceTime(layer.lastActivityAt)),
+          prepared.rootActivity
+        )
+      : 0;
+  return prepared;
+}
+
 function prepareWorkspaceOrderGroup<G extends WorkspaceOrderGroupShape>(
   group: G,
   order: WorkspaceOrder
 ): PreparedWorkspaceOrderGroup<G> {
-  const createdAt = workspaceTime(group.root.createdAt);
-  if (order === 'manual') return { group, createdAt, rootActivity: 0, maxActivity: 0 };
-  const rootActivity = workspaceTime(group.root.lastActivityAt);
-  const maxActivity =
-    order === 'activity'
-      ? group.layers.reduce(
-          (max, layer) => Math.max(max, workspaceTime(layer.lastActivityAt)),
-          rootActivity
-        )
-      : 0;
-  return { group, createdAt, rootActivity, maxActivity };
+  return { group, fields: prepareWorkspaceOrder(group.root, group.layers, order) };
 }
 
-function compareWorkspaceOrder<G extends WorkspaceOrderGroupShape>(
-  a: PreparedWorkspaceOrderGroup<G>,
-  b: PreparedWorkspaceOrderGroup<G>,
+function compareWorkspaceOrder(
+  a: PreparedWorkspaceOrder,
+  b: PreparedWorkspaceOrder,
   order: WorkspaceOrder
 ): number {
   if (order === 'manual') {
-    const aPosition = a.group.root.sidebarPosition;
-    const bPosition = b.group.root.sidebarPosition;
+    const aPosition = a.sidebarPosition;
+    const bPosition = b.sidebarPosition;
     const aValid = isValidPositionKey(aPosition);
     const bValid = isValidPositionKey(bPosition);
     if (aValid !== bValid) return aValid ? 1 : -1;
@@ -309,10 +330,7 @@ function compareWorkspaceOrder<G extends WorkspaceOrderGroupShape>(
     const activity = b.maxActivity - a.maxActivity || b.rootActivity - a.rootActivity;
     if (activity !== 0) return activity;
   }
-  return (
-    b.createdAt - a.createdAt ||
-    comparePositionKeys(a.group.root.worktreeId, b.group.root.worktreeId)
-  );
+  return b.createdAt - a.createdAt || comparePositionKeys(a.worktreeId, b.worktreeId);
 }
 
 export function sortWorkspaceGroups<G extends WorkspaceOrderGroupShape>(
@@ -321,19 +339,23 @@ export function sortWorkspaceGroups<G extends WorkspaceOrderGroupShape>(
 ): G[] {
   return groups
     .map(group => prepareWorkspaceOrderGroup(group, order))
-    .sort((a, b) => compareWorkspaceOrder(a, b, order))
+    .sort((a, b) => compareWorkspaceOrder(a.fields, b.fields, order))
     .map(item => item.group);
 }
 
 export function workspaceRowComparator(
   order: WorkspaceOrder
 ): (a: WorkspaceOrderRow, b: WorkspaceOrderRow) => number {
-  return (a, b) =>
-    compareWorkspaceOrder(
-      prepareWorkspaceOrderGroup({ root: a, layers: [] }, order),
-      prepareWorkspaceOrderGroup({ root: b, layers: [] }, order),
-      order
-    );
+  const preparedRows = new WeakMap<WorkspaceOrderRow, PreparedWorkspaceOrder>();
+  const prepare = (row: WorkspaceOrderRow): PreparedWorkspaceOrder => {
+    let fields = preparedRows.get(row);
+    if (!fields) {
+      fields = prepareWorkspaceOrder(row, [], order);
+      preparedRows.set(row, fields);
+    }
+    return fields;
+  };
+  return (a, b) => compareWorkspaceOrder(prepare(a), prepare(b), order);
 }
 
 export function selectVisibleWorkspaceGroups<

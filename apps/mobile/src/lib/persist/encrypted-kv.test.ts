@@ -327,6 +327,7 @@ import {
   getItem,
   getItems,
   isValidDbKey,
+  keyPrefixUpperBound,
   listBlankStringCandidates,
   listEntries,
   listEntryValues,
@@ -337,6 +338,7 @@ import {
   removeItem,
   removeItemIfValue,
   removeItems,
+  removeKeyPrefix,
   resetEncryptedKvOpenForTests,
   setItem,
   setItems,
@@ -391,6 +393,7 @@ describe('scope and key validation', () => {
     await expect(removeItemIfValue('', 'k', 'v')).rejects.toThrow(TypeError);
     await expect(clearScope('')).rejects.toThrow(TypeError);
     await expect(clearScopePrefix('')).rejects.toThrow(TypeError);
+    await expect(removeKeyPrefix('', 'p')).rejects.toThrow(TypeError);
     await expect(listEntries('')).rejects.toThrow(TypeError);
     await expect(listEntryValues('')).rejects.toThrow(TypeError);
     await expect(listValues('')).rejects.toThrow(TypeError);
@@ -404,6 +407,7 @@ describe('scope and key validation', () => {
     await expect(removeItem('s', '')).rejects.toThrow(TypeError);
     await expect(removeItems('s', [''])).rejects.toThrow(TypeError);
     await expect(removeItemIfValue('s', '', 'v')).rejects.toThrow(TypeError);
+    await expect(removeKeyPrefix('s', '')).rejects.toThrow(TypeError);
   });
 
   it('rejects a non-string value', async () => {
@@ -416,6 +420,9 @@ describe('scope and key validation', () => {
 
   it('validates before opening the database', async () => {
     await expect(getItem('', 'k')).rejects.toThrow(TypeError);
+    expect(SQLite.openDatabaseSync).not.toHaveBeenCalled();
+    await expect(removeKeyPrefix('', 'p')).rejects.toThrow(TypeError);
+    await expect(removeKeyPrefix('s', '')).rejects.toThrow(TypeError);
     expect(SQLite.openDatabaseSync).not.toHaveBeenCalled();
   });
 
@@ -1736,6 +1743,61 @@ describe('kv behavior', () => {
     await clearScopePrefix('cache:u1:1');
     await expect(getItem('cache:u1:1', 'a')).resolves.toBeNull();
     await expect(getItem('cache:u12:1', 'a')).resolves.toBe('y');
+  });
+
+  it('removeKeyPrefix removes every key with the prefix in one statement and isolates scopes', async () => {
+    await setItem('s', 'session:ref-1', 'x');
+    await setItem('s', 'session:ref-2', 'y');
+    await setItem('s', 'session:other:a', 'z');
+    await setItem('s', 'session-extra:ref-1', 'keep');
+    await setItem('s', 'other', 'keep');
+    await setItem('other-scope', 'session:ref-1', 'keep');
+    sqlLog.length = 0;
+
+    await removeKeyPrefix('s', 'session:');
+
+    expect(sqlLog).toHaveLength(1);
+    await expect(getItem('s', 'session:ref-1')).resolves.toBeNull();
+    await expect(getItem('s', 'session:ref-2')).resolves.toBeNull();
+    await expect(getItem('s', 'session:other:a')).resolves.toBeNull();
+    await expect(getItem('s', 'session-extra:ref-1')).resolves.toBe('keep');
+    await expect(getItem('s', 'other')).resolves.toBe('keep');
+    await expect(getItem('other-scope', 'session:ref-1')).resolves.toBe('keep');
+  });
+
+  it('removeKeyPrefix matches SQL wildcard characters literally', async () => {
+    await setItem('s', 'a%:one', 'x');
+    await setItem('s', 'ax:one', 'keep');
+    await setItem('s', 'a_:one', 'y');
+    await setItem('s', 'ay:one', 'keep');
+
+    await removeKeyPrefix('s', 'a%:');
+    await expect(getItem('s', 'a%:one')).resolves.toBeNull();
+    await expect(getItem('s', 'ax:one')).resolves.toBe('keep');
+
+    await removeKeyPrefix('s', 'a_:');
+    await expect(getItem('s', 'a_:one')).resolves.toBeNull();
+    await expect(getItem('s', 'ay:one')).resolves.toBe('keep');
+  });
+
+  it('removeKeyPrefix handles Unicode boundaries and the maximum code point', async () => {
+    expect(keyPrefixUpperBound('ab')).toBe('ac');
+    expect(keyPrefixUpperBound('\u{D7FF}')).toBe('\u{E000}');
+    expect(keyPrefixUpperBound('\u{10FFFF}')).toBeNull();
+
+    await setItem('s', '\u{D7FF}a', 'x');
+    await setItem('s', '\u{E000}a', 'keep');
+    await removeKeyPrefix('s', '\u{D7FF}');
+    await expect(getItem('s', '\u{D7FF}a')).resolves.toBeNull();
+    await expect(getItem('s', '\u{E000}a')).resolves.toBe('keep');
+
+    await setItem('s', '\u{10FFFF}a', 'x');
+    await setItem('s', '\u{10FFFF}', 'y');
+    await setItem('s', '\u{FFFD}', 'keep');
+    await removeKeyPrefix('s', '\u{10FFFF}');
+    await expect(getItem('s', '\u{10FFFF}a')).resolves.toBeNull();
+    await expect(getItem('s', '\u{10FFFF}')).resolves.toBeNull();
+    await expect(getItem('s', '\u{FFFD}')).resolves.toBe('keep');
   });
 
   it('evictOldestEntries validates scope and maxEntries before opening the database', async () => {

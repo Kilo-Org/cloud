@@ -5,6 +5,8 @@ import { TableCell } from '@/components/ui/table';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { InferenceRegionFlags } from './InferenceRegionFlags';
+import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
+import { ORGANIZATION_DATA_REGION_NAMES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import type { OfferingPricing, ProviderOffering, ProviderRow } from './providersAndModels.types';
 
 const PILL_BASE =
@@ -29,6 +31,18 @@ export function DataPrivacyLegend() {
       data retention. “Safety only” means data may be kept to monitor abuse.{' '}
       <span className="md:hidden">Both include no training. </span>Legal exceptions may apply. Based
       on public sources. Not verified by Anaconda.
+    </p>
+  );
+}
+
+/** Says which prices a details dialog shows, for organizations that can set an inference region. */
+export function RegionalPricingLegend({ region }: { region: OrganizationDataRegion | null }) {
+  return (
+    <p className="text-muted-foreground text-xs">
+      <strong>Prices:</strong>{' '}
+      {region
+        ? `for your organization’s inference region, ${ORGANIZATION_DATA_REGION_NAMES[region]}.`
+        : 'for global inference. A percentage next to a region is how much more it costs if you select it as the inference region in Advanced policies.'}
     </p>
   );
 }
@@ -241,22 +255,44 @@ function OfferingPrice({ price }: { price: string }) {
   );
 }
 
+type PricedOffering = OfferingPricing &
+  Pick<ProviderOffering, 'inferenceRegions' | 'regionalPrices'>;
+
+/** The prices to show, or the text that replaces them. */
+function getShownPrices(
+  offering: PricedOffering,
+  byok: boolean | undefined,
+  region: OrganizationDataRegion | null
+): OfferingPricing | string {
+  // The inference region does not apply to the organization's own keys.
+  if (byok) return 'Billed by provider';
+  if (!region) return offering;
+  if (!offering.inferenceRegions.includes(region)) {
+    return `Not available in ${ORGANIZATION_DATA_REGION_NAMES[region]}`;
+  }
+  return offering.regionalPrices?.[region] ?? offering;
+}
+
 export function OfferingPriceCells({
-  pricing,
+  offering,
   byok,
+  region,
   className,
 }: {
-  pricing: OfferingPricing;
+  offering: PricedOffering;
   byok?: boolean;
+  /** The organization's inference region. */
+  region: OrganizationDataRegion | null;
   className?: string;
 }) {
-  if (byok)
+  const pricing = getShownPrices(offering, byok, region);
+  if (typeof pricing === 'string')
     return (
       <TableCell
         colSpan={2}
-        className={cn('text-muted-foreground text-right text-xs whitespace-nowrap', className)}
+        className={cn('text-muted-foreground min-w-28 text-right text-xs', className)}
       >
-        Billed by provider
+        {pricing}
       </TableCell>
     );
   return (
@@ -275,29 +311,34 @@ export function OfferingPriceCells({
 export function OfferingSummary({
   offering,
   byok,
+  region,
   showRegions,
 }: {
-  offering: OfferingPricing &
-    Pick<ProviderOffering, 'noTraining' | 'zdr' | 'safetyRetention' | 'inferenceRegions'>;
+  offering: PricedOffering & Pick<ProviderOffering, 'noTraining' | 'zdr' | 'safetyRetention'>;
   byok?: boolean;
+  region: OrganizationDataRegion | null;
   showRegions: boolean;
 }) {
+  const pricing = getShownPrices(offering, byok, region);
   return (
     <div className="mt-1 space-y-1.5 md:hidden">
       <div className="text-muted-foreground text-xs font-normal whitespace-normal tabular-nums">
-        {byok ? (
-          'Billed by provider'
+        {typeof pricing === 'string' ? (
+          pricing
         ) : (
           <>
-            In <OfferingPrice price={offering.promptPrice} /> • Out{' '}
-            <OfferingPrice price={offering.completionPrice} />
+            In <OfferingPrice price={pricing.promptPrice} /> • Out{' '}
+            <OfferingPrice price={pricing.completionPrice} />
           </>
         )}
       </div>
       <div className="flex flex-wrap items-center gap-1.5 empty:hidden">
         <ProviderPolicyTags provider={offering} />
         {showRegions && offering.inferenceRegions.length > 0 && (
-          <InferenceRegionFlags regions={offering.inferenceRegions} />
+          <InferenceRegionFlags
+            regions={offering.inferenceRegions}
+            prices={byok ? undefined : offering.regionalPrices}
+          />
         )}
       </div>
     </div>

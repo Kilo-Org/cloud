@@ -25,16 +25,12 @@ jest.mock('@kilocode/web-shared/lib/auth/magic-link-tokens', () => ({
   commitSignInCode: jest.fn(),
   releaseSignInCode: jest.fn(),
 }));
-jest.mock('@/lib/auth/passkey-management', () => ({
-  ...(jest.requireActual('@/lib/auth/passkey-management') as object),
-  discardPasskeyManagementAuthorization: jest.fn(),
-}));
 jest.mock('@/lib/auth/passkey', () => ({
   ...(jest.requireActual('@/lib/auth/passkey') as object),
   consumeSignInTicket: jest.fn(),
 }));
 
-import { captureException } from '@sentry/nextjs';
+import { captureException, captureMessage } from '@sentry/nextjs';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { findUserBySignInCodeEmail } from '@/lib/user';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
@@ -63,11 +59,7 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type * as CounterRedisModule from '@/tests/helpers/counter-redis.helper';
 import { counterRedis } from '@/tests/helpers/counter-redis.helper';
-import {
-  discardPasskeyManagementAuthorization,
-  validatePasskeyManagementAuthorization,
-} from '@/lib/auth/passkey-management';
-import type * as PasskeyManagementModule from '@/lib/auth/passkey-management';
+import { validatePasskeyManagementAuthorization } from '@/lib/auth/passkey-management';
 import { POST } from './route';
 
 const mockGetUserFromAuth = jest.mocked(getUserFromAuth);
@@ -76,12 +68,10 @@ const mockCheckDomainSignInEligibility = jest.mocked(checkDomainSignInEligibilit
 const mockVerifyAdmissionAsync = jest.mocked(verifyAdmissionAsync);
 const mockPersistAttestedKey = jest.mocked(persistAttestedKey);
 const mockCaptureException = jest.mocked(captureException);
+const mockCaptureMessage = jest.mocked(captureMessage);
 const mockCommitSignInCode = jest.mocked(commitSignInCode);
 const mockReleaseSignInCode = jest.mocked(releaseSignInCode);
 const mockConsumeSignInTicket = jest.mocked(consumeSignInTicket);
-const mockDiscardPasskeyManagementAuthorization = jest.mocked(
-  discardPasskeyManagementAuthorization
-);
 
 const realCommitSignInCode = jest.requireActual<typeof MagicLinkTokensModule>(
   '@kilocode/web-shared/lib/auth/magic-link-tokens'
@@ -91,9 +81,6 @@ const realReleaseSignInCode = jest.requireActual<typeof MagicLinkTokensModule>(
 ).releaseSignInCode;
 
 const realPasskeyModule = jest.requireActual<typeof PasskeyModule>('@/lib/auth/passkey');
-const realPasskeyManagementModule = jest.requireActual<typeof PasskeyManagementModule>(
-  '@/lib/auth/passkey-management'
-);
 const realNativeAdmissionModule = jest.requireActual<typeof NativeAdmissionModule>(
   '@/lib/auth/native-admission'
 );
@@ -211,9 +198,6 @@ describe('POST /api/auth/passkey/management/authorize', () => {
     mockPersistAttestedKey.mockImplementation(realNativeAdmissionModule.persistAttestedKey);
     mockCommitSignInCode.mockImplementation(realCommitSignInCode);
     mockReleaseSignInCode.mockImplementation(realReleaseSignInCode);
-    mockDiscardPasskeyManagementAuthorization.mockImplementation(
-      realPasskeyManagementModule.discardPasskeyManagementAuthorization
-    );
     mockConsumeSignInTicket.mockImplementation(realPasskeyModule.consumeSignInTicket);
   });
 
@@ -499,31 +483,7 @@ describe('POST /api/auth/passkey/management/authorize', () => {
     await expect(grantCount(user.id)).resolves.toBe(0);
   });
 
-  it('does not leave a usable grant when the code cannot be settled', async () => {
-    const user = await insertTestUser();
-    const deviceSessionId = await insertNativeSession(user.id);
-    authenticate(user, deviceSessionId);
-    mockFindUserBySignInCodeEmail.mockResolvedValue(user);
-    const { code, challengeId } = await createSignInCode(user.google_user_email);
-    mockCommitSignInCode.mockResolvedValue(false);
-
-    const response = await POST(
-      createRequest({
-        proof: 'email',
-        operation: 'remove',
-        email: user.google_user_email,
-        code,
-        challengeId,
-        admission,
-      })
-    );
-
-    expect(response.status).toBe(401);
-    await expect(response.json()).resolves.toEqual({ error: 'INVALID_CODE' });
-    await expect(grantCount(user.id)).resolves.toBe(0);
-  });
-
-  it('releases the reservation and drops the grant when settlement throws', async () => {
+  it('releases the reservation when settlement throws', async () => {
     const user = await insertTestUser();
     const deviceSessionId = await insertNativeSession(user.id);
     authenticate(user, deviceSessionId);
@@ -857,14 +817,13 @@ describe('POST /api/auth/passkey/management/authorize', () => {
     await expect(grantCount(user.id)).resolves.toBe(1);
   });
 
-  it('returns INVALID_CODE when the grant cannot be discarded after a lapsed reservation', async () => {
+  it('returns INVALID_CODE without cleanup when the code cannot be settled', async () => {
     const user = await insertTestUser();
     const deviceSessionId = await insertNativeSession(user.id);
     authenticate(user, deviceSessionId);
     mockFindUserBySignInCodeEmail.mockResolvedValue(user);
     const { code, challengeId } = await createSignInCode(user.google_user_email);
     mockCommitSignInCode.mockResolvedValue(false);
-    mockDiscardPasskeyManagementAuthorization.mockRejectedValue(new Error('discard down'));
     const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
 
     try {
@@ -881,27 +840,15 @@ describe('POST /api/auth/passkey/management/authorize', () => {
 
       expect(response.status).toBe(401);
       await expect(response.json()).resolves.toEqual({ error: 'INVALID_CODE' });
-      expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toEqual({
-        event: 'passkey_management_authorize.cleanup_failed',
-        route: '/api/auth/passkey/management/authorize',
-        operation: 'discard_authorization',
-        reason: 'email_commit_lapsed',
-        errorName: 'Error',
-      });
-      expect(mockCaptureException).toHaveBeenCalledTimes(1);
-      expect(mockCaptureException).toHaveBeenCalledWith(expect.any(Error), {
-        tags: {
-          route: '/api/auth/passkey/management/authorize',
-          operation: 'discard_authorization',
-          reason: 'email_commit_lapsed',
-        },
-      });
+      await expect(grantCount(user.id)).resolves.toBe(0);
+      expect(errorSpy).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
     } finally {
       errorSpy.mockRestore();
     }
   });
 
-  it('reports both failed cleanups after an email settlement error without leaking proof secrets', async () => {
+  it('reports a failed release after an email settlement error without leaking proof secrets', async () => {
     const user = await insertTestUser();
     const deviceSessionId = await insertNativeSession(user.id);
     authenticate(user, deviceSessionId);
@@ -916,11 +863,6 @@ describe('POST /api/auth/passkey/management/authorize', () => {
       params: [code, user.google_user_email, challengeId],
     });
     mockReleaseSignInCode.mockRejectedValue(releaseError);
-    let mintedId: string | undefined;
-    mockDiscardPasskeyManagementAuthorization.mockImplementation(async (id: string) => {
-      mintedId = id;
-      throw new Error(`discard failed for ${id}`);
-    });
 
     const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
@@ -937,9 +879,9 @@ describe('POST /api/auth/passkey/management/authorize', () => {
         )
       ).rejects.toBe(primaryError);
 
-      expect(mintedId).toBeDefined();
+      await expect(grantCount(user.id)).resolves.toBe(0);
       const logs = errorSpy.mock.calls.map(call => String(call[0]));
-      expect(logs).toHaveLength(2);
+      expect(logs).toHaveLength(1);
       expect(JSON.parse(logs[0]!)).toEqual({
         event: 'passkey_management_authorize.cleanup_failed',
         route: '/api/auth/passkey/management/authorize',
@@ -948,20 +890,12 @@ describe('POST /api/auth/passkey/management/authorize', () => {
         errorName: 'DrizzleQueryError',
         code: '40001',
       });
-      expect(JSON.parse(logs[1]!)).toEqual({
-        event: 'passkey_management_authorize.cleanup_failed',
-        route: '/api/auth/passkey/management/authorize',
-        operation: 'discard_authorization',
-        reason: 'email_settlement_error',
-        errorName: 'Error',
-      });
       for (const log of logs) {
         expect(log).not.toContain(code);
         expect(log).not.toContain(user.google_user_email);
         expect(log).not.toContain(challengeId);
-        expect(log).not.toContain(mintedId);
       }
-      expect(mockCaptureException).toHaveBeenCalledTimes(2);
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
       const [capturedError, context] = mockCaptureException.mock.calls[0]!;
       const captured = capturedError as Error & { code?: string; params?: unknown[] };
       expect(captured.message).not.toContain(code);
@@ -978,23 +912,12 @@ describe('POST /api/auth/passkey/management/authorize', () => {
           reason: 'email_settlement_error',
         },
       });
-      const [discardCapturedError, discardContext] = mockCaptureException.mock.calls[1]!;
-      const discardCaptured = discardCapturedError as Error;
-      expect(discardCaptured.message).not.toContain(mintedId);
-      expect(discardCaptured.message).toContain('[redacted]');
-      expect(discardContext).toEqual({
-        tags: {
-          route: '/api/auth/passkey/management/authorize',
-          operation: 'discard_authorization',
-          reason: 'email_settlement_error',
-        },
-      });
     } finally {
       errorSpy.mockRestore();
     }
   });
 
-  it('refuses a ticket another request redeemed first without reporting a successful discard', async () => {
+  it('refuses a ticket another request redeemed first without minting a grant', async () => {
     const user = await insertTestUser();
     const deviceSessionId = await insertNativeSession(user.id);
     authenticate(user, deviceSessionId);
@@ -1009,7 +932,6 @@ describe('POST /api/auth/passkey/management/authorize', () => {
 
       expect(response.status).toBe(401);
       await expect(response.json()).resolves.toEqual({ error: 'INVALID_TICKET' });
-      expect(mockDiscardPasskeyManagementAuthorization).toHaveBeenCalledTimes(1);
       await expect(grantCount(user.id)).resolves.toBe(0);
       expect(errorSpy).not.toHaveBeenCalled();
       expect(mockCaptureException).not.toHaveBeenCalled();
@@ -1018,48 +940,11 @@ describe('POST /api/auth/passkey/management/authorize', () => {
     }
   });
 
-  it('reports a failed discard when the passkey ticket was redeemed first', async () => {
+  it('leaves no grant when redeeming the ticket throws', async () => {
     const user = await insertTestUser();
     const deviceSessionId = await insertNativeSession(user.id);
     authenticate(user, deviceSessionId);
     const ticket = await createSignInTicket(user.id);
-    mockConsumeSignInTicket.mockResolvedValueOnce(null);
-    mockDiscardPasskeyManagementAuthorization.mockRejectedValue(new Error('discard down'));
-    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
-
-    try {
-      const response = await POST(
-        createRequest({ proof: 'passkey', operation: 'remove', ticket, admission })
-      );
-
-      expect(response.status).toBe(401);
-      await expect(response.json()).resolves.toEqual({ error: 'INVALID_TICKET' });
-      expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toEqual({
-        event: 'passkey_management_authorize.cleanup_failed',
-        route: '/api/auth/passkey/management/authorize',
-        operation: 'discard_authorization',
-        reason: 'passkey_ticket_lost_race',
-        errorName: 'Error',
-      });
-      expect(mockCaptureException).toHaveBeenCalledWith(expect.any(Error), {
-        tags: {
-          route: '/api/auth/passkey/management/authorize',
-          operation: 'discard_authorization',
-          reason: 'passkey_ticket_lost_race',
-        },
-      });
-    } finally {
-      errorSpy.mockRestore();
-    }
-  });
-
-  it('drops the grant when redeeming the ticket throws', async () => {
-    const user = await insertTestUser();
-    const deviceSessionId = await insertNativeSession(user.id);
-    authenticate(user, deviceSessionId);
-    const ticket = await createSignInTicket(user.id);
-    // The mint commits before the redemption, so a redemption that throws would
-    // leave a usable grant behind unless the handler discards it first.
     mockConsumeSignInTicket.mockRejectedValueOnce(new Error('ticket store down'));
 
     await expect(
@@ -1069,38 +954,71 @@ describe('POST /api/auth/passkey/management/authorize', () => {
     await expect(grantCount(user.id)).resolves.toBe(0);
   });
 
-  it('reports a failed discard when redeeming the passkey ticket throws', async () => {
+  it('keeps an email code usable when minting the grant fails', async () => {
     const user = await insertTestUser();
     const deviceSessionId = await insertNativeSession(user.id);
     authenticate(user, deviceSessionId);
-    const ticket = await createSignInTicket(user.id);
-    const redemptionError = new Error('ticket store down');
-    mockConsumeSignInTicket.mockRejectedValueOnce(redemptionError);
-    mockDiscardPasskeyManagementAuthorization.mockRejectedValue(new Error('discard down'));
-    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    mockFindUserBySignInCodeEmail.mockResolvedValue(user);
+    const { code, challengeId } = await createSignInCode(user.google_user_email);
 
+    const refusedInserts = await refuseManagementGrantInserts();
     try {
       await expect(
-        POST(createRequest({ proof: 'passkey', operation: 'remove', ticket, admission }))
-      ).rejects.toBe(redemptionError);
-
-      expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toEqual({
-        event: 'passkey_management_authorize.cleanup_failed',
-        route: '/api/auth/passkey/management/authorize',
-        operation: 'discard_authorization',
-        reason: 'passkey_redemption_error',
-        errorName: 'Error',
-      });
-      expect(mockCaptureException).toHaveBeenCalledWith(expect.any(Error), {
-        tags: {
-          route: '/api/auth/passkey/management/authorize',
-          operation: 'discard_authorization',
-          reason: 'passkey_redemption_error',
-        },
-      });
+        POST(
+          createRequest({
+            proof: 'email',
+            operation: 'remove',
+            email: user.google_user_email,
+            code,
+            challengeId,
+            admission,
+          })
+        )
+      ).rejects.toThrow();
     } finally {
-      errorSpy.mockRestore();
+      await refusedInserts.drop();
     }
+
+    await expect(grantCount(user.id)).resolves.toBe(0);
+    const retried = await POST(
+      createRequest({
+        proof: 'email',
+        operation: 'remove',
+        email: user.google_user_email,
+        code,
+        challengeId,
+        admission,
+      })
+    );
+    expect(retried.status).toBe(200);
+    await expect(grantCount(user.id)).resolves.toBe(1);
+  });
+
+  it('falls back to a legacy sign_in_code challenge and reports the fallback', async () => {
+    const user = await insertTestUser();
+    const deviceSessionId = await insertNativeSession(user.id);
+    authenticate(user, deviceSessionId);
+    mockFindUserBySignInCodeEmail.mockResolvedValue(user);
+    const { code, challengeId } = await createSignInCode(user.google_user_email, {
+      purpose: 'sign_in_code',
+    });
+
+    const response = await POST(
+      createRequest({
+        proof: 'email',
+        operation: 'enroll',
+        email: user.google_user_email,
+        code,
+        challengeId,
+        admission,
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockCaptureMessage).toHaveBeenCalledWith(
+      'passkey_management_legacy_sign_in_code_fallback: 1'
+    );
+    await expect(grantCount(user.id)).resolves.toBe(1);
   });
 
   it('authorizes a passkey_management email code and rejects account_deletion/account_link codes', async () => {

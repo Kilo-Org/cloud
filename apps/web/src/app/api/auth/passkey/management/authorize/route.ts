@@ -6,11 +6,14 @@ import { passkeyManagementOperationSchema } from '@kilocode/app-shared/auth';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import {
   commitSignInCode,
-  findEmailCodeChallengePurpose,
   releaseSignInCode,
-  reserveSignInCode,
+  reserveSignInCodeForPurposes,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
-import { MAGIC_LINK_TOKEN_PURPOSE } from '@kilocode/web-shared/lib/auth/email-code-policy';
+import {
+  MAGIC_LINK_TOKEN_PURPOSE,
+  type EmailCodePurpose,
+} from '@kilocode/web-shared/lib/auth/email-code-policy';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { findUserBySignInCodeEmail } from '@/lib/user';
 import { consumeSignInTicket, readSignInTicket } from '@/lib/auth/passkey';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
@@ -25,9 +28,7 @@ import { safeDbErrorLog } from '@/lib/auth/safe-db-error-log';
 import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 import {
   admitPasskeyManagementCaller,
-  discardPasskeyManagementAuthorization,
   mintPasskeyManagementAuthorization,
-  type MintedPasskeyManagementAuthorization,
 } from '@/lib/auth/passkey-management';
 
 const AUTHORIZE_PATH = '/api/auth/passkey/management/authorize';
@@ -35,36 +36,28 @@ const MAX_AUTHORIZE_BODY_BYTES = 64 * 1024;
 
 const operationSchema = passkeyManagementOperationSchema;
 
-type CleanupOperation = 'discard_authorization' | 'release_sign_in_code';
-type CleanupReason =
-  | 'email_commit_lapsed'
-  | 'email_settlement_error'
-  | 'passkey_ticket_lost_race'
-  | 'passkey_redemption_error';
-
 /**
- * Best-effort cleanup failures must stay observable without leaking the email,
- * sign-in code, challenge id, or minted grant id that triggered them.
+ * Best-effort reservation release failures must stay observable without
+ * leaking the email, sign-in code, or challenge id that triggered them.
  */
-function reportCleanupError(
-  operation: CleanupOperation,
-  reason: CleanupReason,
-  error: unknown,
-  secrets: readonly string[]
-) {
+function reportReleaseError(error: unknown, secrets: readonly string[]) {
   const { errorName, code } = safeDbErrorLog(error);
   console.error(
     JSON.stringify({
       event: 'passkey_management_authorize.cleanup_failed',
       route: AUTHORIZE_PATH,
-      operation,
-      reason,
+      operation: 'release_sign_in_code',
+      reason: 'email_settlement_error',
       errorName,
       ...(code ? { code } : {}),
     })
   );
   captureException(sanitizeErrorForTelemetry(error, secrets), {
-    tags: { route: AUTHORIZE_PATH, operation, reason },
+    tags: {
+      route: AUTHORIZE_PATH,
+      operation: 'release_sign_in_code',
+      reason: 'email_settlement_error',
+    },
   });
 }
 
@@ -178,93 +171,62 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
     );
   }
 
-  let settlement: {
-    commit: () => Promise<boolean>;
-    releaseOnError?: () => Promise<void>;
-    invalidError: 'INVALID_CODE' | 'INVALID_TICKET';
-    lostRaceReason: CleanupReason;
-    settlementErrorReason: CleanupReason;
-  };
+  let emailCodePurpose: EmailCodePurpose = MAGIC_LINK_TOKEN_PURPOSE.passkeyManagement;
 
   if (data.proof === 'email') {
     // ponytail: remove legacy 'sign_in_code' fallback once a new store-released
     // mobile version strictly above pre-fix 1.0.18 builds (e.g. >= 1.0.19) is
     // enforced by app_min_versions and passkey_management_legacy_sign_in_code_fallback
     // drains to 0; contract to strictly ['passkey_management'].
-    const emailCodePurpose =
-      (await findEmailCodeChallengePurpose(data.email, data.challengeId, [
-        MAGIC_LINK_TOKEN_PURPOSE.passkeyManagement,
-        MAGIC_LINK_TOKEN_PURPOSE.signInCode,
-      ])) ?? MAGIC_LINK_TOKEN_PURPOSE.passkeyManagement;
+    const reserved = await reserveSignInCodeForPurposes(data.email, data.code, data.challengeId, [
+      MAGIC_LINK_TOKEN_PURPOSE.passkeyManagement,
+      MAGIC_LINK_TOKEN_PURPOSE.signInCode,
+    ]);
+    emailCodePurpose = reserved.purpose;
     if (emailCodePurpose === MAGIC_LINK_TOKEN_PURPOSE.signInCode) {
       captureMessage('passkey_management_legacy_sign_in_code_fallback: 1');
     }
-
-    const reserved = await reserveSignInCode(
-      data.email,
-      data.code,
-      data.challengeId,
-      emailCodePurpose
-    );
-    if (reserved === 'invalid') {
+    if (reserved.result === 'invalid') {
       return NextResponse.json({ error: 'INVALID_CODE' }, { status: 401 });
     }
-    if (reserved === 'too_many_attempts') {
+    if (reserved.result === 'too_many_attempts') {
       return NextResponse.json({ error: 'TOO_MANY_ATTEMPTS' }, { status: 429 });
     }
-    if (reserved === 'in_progress') {
+    if (reserved.result === 'in_progress') {
       return NextResponse.json({ error: 'CODE_IN_PROGRESS' }, { status: 425 });
     }
-
-    settlement = {
-      commit: () => commitSignInCode(data.email, data.code, data.challengeId, emailCodePurpose),
-      // Nothing was delivered. Release the reservation (a settlement failure
-      // must not cost the user an attempt) before dropping any minted grant.
-      releaseOnError: async () => {
-        await releaseSignInCode(data.email, data.code, data.challengeId, emailCodePurpose).catch(
-          error =>
-            reportCleanupError('release_sign_in_code', 'email_settlement_error', error, [
-              data.email,
-              data.code,
-              data.challengeId,
-            ])
-        );
-      },
-      invalidError: 'INVALID_CODE',
-      lostRaceReason: 'email_commit_lapsed',
-      settlementErrorReason: 'email_settlement_error',
-    };
-  } else {
-    settlement = {
-      // Redeem the ticket the account check above read. A concurrent request can
-      // win the single redemption between the read and here; that request mints
-      // its own grant, so this one is dropped.
-      commit: async () => {
-        const redeemed = await consumeSignInTicket(data.ticket);
-        return Boolean(redeemed) && redeemed?.kilo_user_id === user.id;
-      },
-      invalidError: 'INVALID_TICKET',
-      lostRaceReason: 'passkey_ticket_lost_race',
-      settlementErrorReason: 'passkey_redemption_error',
-    };
   }
 
-  let minted: MintedPasskeyManagementAuthorization | undefined;
   try {
-    minted = await mintPasskeyManagementAuthorization({
-      userId: user.id,
-      binding,
-      operation: data.operation,
+    // Redeem the proof and mint the grant atomically: a lost redemption or a
+    // failed grant insert leaves the proof unconsumed and no grant behind.
+    const minted = await db.transaction(async tx => {
+      if (data.proof === 'email') {
+        const committed = await commitSignInCode(
+          data.email,
+          data.code,
+          data.challengeId,
+          emailCodePurpose,
+          tx
+        );
+        if (!committed) return undefined;
+      } else {
+        const redeemed = await consumeSignInTicket(data.ticket, tx);
+        if (!redeemed || redeemed.kilo_user_id !== user.id) return undefined;
+      }
+      return mintPasskeyManagementAuthorization({
+        userId: user.id,
+        binding,
+        operation: data.operation,
+        fromDb: tx,
+      });
     });
-    const mintedId = minted.id;
-    const settled = await settlement.commit();
-    if (!settled) {
-      // The proof could not be settled (lapsed reservation or lost ticket
-      // race): the grant minted for it must not survive.
-      await discardPasskeyManagementAuthorization(mintedId).catch(error =>
-        reportCleanupError('discard_authorization', settlement.lostRaceReason, error, [mintedId])
+
+    if (!minted) {
+      return NextResponse.json(
+        { error: data.proof === 'email' ? 'INVALID_CODE' : 'INVALID_TICKET' },
+        { status: 401 }
       );
-      return NextResponse.json({ error: settlement.invalidError }, { status: 401 });
     }
 
     return NextResponse.json(
@@ -276,15 +238,12 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
       { status: 200, headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (error) {
-    // Nothing was delivered. Release any reservation and drop any grant minted
-    // for it, so a failed settlement never leaves a usable authorization behind.
-    await settlement.releaseOnError?.();
-    if (minted) {
-      const mintedId = minted.id;
-      await discardPasskeyManagementAuthorization(mintedId).catch(error =>
-        reportCleanupError('discard_authorization', settlement.settlementErrorReason, error, [
-          mintedId,
-        ])
+    // The settlement transaction rolled back, so the only side effect left is
+    // the email-code reservation made before it. Release it so a failed
+    // settlement never costs the user an attempt.
+    if (data.proof === 'email') {
+      await releaseSignInCode(data.email, data.code, data.challengeId, emailCodePurpose).catch(
+        releaseError => reportReleaseError(releaseError, [data.email, data.code, data.challengeId])
       );
     }
     throw error;

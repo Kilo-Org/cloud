@@ -768,7 +768,7 @@ describe('executeReadOnlyQueryEncoded byte-identical streaming assembly', () => 
         expect(plain.status).toBe('ok');
         if (encoded.result.status !== 'ok' || plain.status !== 'ok') return;
         expect(encoded.preEncodedBody).toBeDefined();
-        expect(encoded.result.rows).toEqual([]);
+        expect('rows' in encoded.result).toBe(false);
         expect(encoded.result.rowCount).toBe(plain.rowCount);
         expect(encoded.result.truncated).toBe(plain.truncated);
         expect(encoded.result.columns).toEqual(plain.columns);

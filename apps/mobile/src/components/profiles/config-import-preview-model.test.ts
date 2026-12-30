@@ -78,7 +78,14 @@ function issue(
   severity: ImportPreviewInput['issues'][number]['severity'],
   message: string
 ): ImportPreviewInput['issues'][number] {
-  return { severity, code: 'parse', category: 'archive', path: null, field: null, message };
+  return {
+    severity,
+    code: 'invalid-archive',
+    category: 'archive',
+    path: null,
+    field: null,
+    message,
+  };
 }
 
 const populated = makePreview({

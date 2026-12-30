@@ -85,10 +85,10 @@ describe('GET /api/internal/byoc/connections', () => {
     ['invalid setup status', { setup_status: 'unknown' }],
     ['missing owner', { organization_id: null, user_id: null }],
     ['invalid credential id', { id: 'not-a-uuid' }],
-  ])('returns 500 for a corrupt row with %s', async (_label, override) => {
+  ])('returns 422 for a corrupt row with %s', async (_label, override) => {
     mockFindFirst.mockResolvedValue(row(override));
     const response = await GET(request(`provider=aws-ec2&organizationId=${ownerId}`));
-    expect(response.status).toBe(500);
+    expect(response.status).toBe(422);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
   });
 });

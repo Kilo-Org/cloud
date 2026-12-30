@@ -69,6 +69,6 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       : { userId: row.user_id }),
   });
   if (!connection.success)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500, headers });
+    return NextResponse.json({ error: 'Connection payload is invalid' }, { status: 422, headers });
   return NextResponse.json(connection.data, { headers });
 }

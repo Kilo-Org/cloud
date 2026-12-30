@@ -84,6 +84,10 @@ export async function fetchAwsByocConnection(
     void response.body?.cancel().catch(() => undefined);
     throw new ByocAwsProviderError('byoc_credential_missing');
   }
+  if (response.status === 422) {
+    void response.body?.cancel().catch(() => undefined);
+    throw lookupFailure('contract', { httpStatus: response.status });
+  }
   if (!response.ok) {
     void response.body?.cancel().catch(() => undefined);
     throw lookupFailure('response', { httpStatus: response.status });

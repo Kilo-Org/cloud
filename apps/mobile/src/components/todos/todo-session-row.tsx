@@ -10,6 +10,7 @@ import { IconButton } from '@/components/ui/icon-button';
 import { RowChevron } from '@/components/ui/row-chevron';
 import { MoreHorizontal } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
+import { useRelativeTimeBucketNow } from '@/lib/hooks/use-now-ticker';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useThemedActionSheetOptions } from '@/lib/hooks/use-themed-action-sheet';
 import { type TodoItemDetail, type TodoLinkedSession } from '@/lib/todos/todo-types';
@@ -18,8 +19,6 @@ import { parseTimestamp, timeAgo } from '@/lib/utils';
 type TodoSessionRowProps = {
   todo: TodoItemDetail;
   session: TodoLinkedSession;
-  /** The screen's one-minute clock tick, so a relative label never freezes. */
-  now: number;
   /** Unlink the session from the to-do; the mutation owns error handling. */
   onUnlink: (sessionId: string) => void;
 };
@@ -29,13 +28,17 @@ type TodoSessionRowProps = {
  * lives in the trailing overflow, and unlinking confirms that the session
  * itself is kept.
  */
-export function TodoSessionRow({ todo, session, now, onUnlink }: Readonly<TodoSessionRowProps>) {
+export function TodoSessionRow({ todo, session, onUnlink }: Readonly<TodoSessionRowProps>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
   const { showActionSheetWithOptions } = useActionSheet();
   const themedSheet = useThemedActionSheetOptions();
   const { confirm, dialog } = useConfirmDialog();
   const navigateToSession = useAgentSessionNavigator();
+  // This row alone subscribes to the relative-time clock, quantized to the
+  // session's own active unit, so a tick leaves the rest of the detail screen
+  // mounted and untouched unless this row's label would actually change.
+  const now = useRelativeTimeBucketNow(session.linkedAt);
 
   const ownTitle = namedSessionTitle(session.title, session.sessionId);
   let title = t('todos.item.untitledLinkedSession');

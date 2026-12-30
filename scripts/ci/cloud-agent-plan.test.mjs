@@ -1299,6 +1299,127 @@ test('partial cloud-agent-next selections never widen a pair partner', () => {
   }
 });
 
+test('Cloud Agent planner command line validates CLOUD_AGENT_LANES and selects laned rows only for pull_request and merge_group', () => {
+  const parseOutputs = stdout =>
+    Object.fromEntries(
+      stdout
+        .trim()
+        .split('\n')
+        .map(line => {
+          const index = line.indexOf('=');
+          return [line.slice(0, index), line.slice(index + 1)];
+        })
+    );
+  const run = (args, overrides = {}) =>
+    spawnSync(process.execPath, [plannerScript, ...args], {
+      input: '{}',
+      encoding: 'utf8',
+      env: cliEnv(overrides),
+    });
+
+  const absent = run([], {
+    CLOUD_AGENT_LANES: undefined,
+    CLOUD_AGENT_OWN: 'true',
+  });
+  assert.equal(absent.status, 0, absent.stderr);
+  const absentRows = JSON.parse(parseOutputs(absent.stdout).rows);
+  assert.deepEqual(absentRows, fullRows);
+  assert.ok(absentRows.every(row => !row.includes('|')));
+
+  for (const args of [[], ['--full']]) {
+    for (const value of ['', 'TRUE', 'FALSE', 'yes', 'on', '1', '0', ' true ', 'false ']) {
+      const result = run(args, {
+        CLOUD_AGENT_LANES: value,
+        CLOUD_AGENT_OWN: 'true',
+      });
+      const label = JSON.stringify({ args, value });
+      assert.notEqual(result.status, 0, label);
+      assert.match(result.stderr, /CLOUD_AGENT_LANES/, label);
+    }
+  }
+
+  const falseResult = run([], {
+    CLOUD_AGENT_LANES: 'false',
+    CLOUD_AGENT_OWN: 'true',
+  });
+  assert.equal(falseResult.status, 0, falseResult.stderr);
+  const falseRows = JSON.parse(parseOutputs(falseResult.stdout).rows);
+  assert.deepEqual(falseRows, fullRows);
+  assert.ok(falseRows.every(row => !row.includes('|')));
+
+  for (const scenario of [
+    {
+      label: 'pull_request',
+      overrides: {
+        GITHUB_EVENT_NAME: 'pull_request',
+        CLOUD_AGENT_OWN: 'true',
+        CLOUD_AGENT_LANES: 'true',
+      },
+    },
+    {
+      label: 'merge_group',
+      overrides: {
+        GITHUB_EVENT_NAME: 'merge_group',
+        CLOUD_AGENT_NEXT_CHANGED: 'true',
+        CLOUD_AGENT_LANES: 'true',
+      },
+    },
+  ]) {
+    const result = run([], scenario.overrides);
+    assert.equal(result.status, 0, `${scenario.label}: ${result.stderr}`);
+    const outputs = parseOutputs(result.stdout);
+    const parts = JSON.parse(outputs.parts);
+    const rows = JSON.parse(outputs.rows);
+    assert.deepEqual(parts, [...CLOUD_AGENT_FULL_PARTS], scenario.label);
+    assert.equal(isValidCloudAgentRows(rows), true, scenario.label);
+    assert.deepEqual(
+      rows,
+      packCloudAgentParts(CLOUD_AGENT_FULL_PARTS, { lanes: true }),
+      scenario.label
+    );
+    assert.ok(
+      rows.some(row => row.includes('|')),
+      scenario.label
+    );
+    assert.ok(rows.length < fullRows.length, scenario.label);
+    assert.deepEqual(
+      [...logicalPartsFromRows(rows)].sort(),
+      [...CLOUD_AGENT_FULL_PARTS].sort(),
+      scenario.label
+    );
+  }
+
+  for (const scenario of [
+    {
+      label: 'push',
+      args: [],
+      overrides: {
+        GITHUB_EVENT_NAME: 'push',
+        CLOUD_AGENT_NEXT_CHANGED: 'true',
+        CLOUD_AGENT_LANES: 'true',
+      },
+    },
+    {
+      label: 'full',
+      args: ['--full'],
+      overrides: {
+        GITHUB_EVENT_NAME: 'pull_request',
+        CLOUD_AGENT_OWN: 'true',
+        CLOUD_AGENT_LANES: 'true',
+      },
+    },
+  ]) {
+    const result = run(scenario.args, scenario.overrides);
+    assert.equal(result.status, 0, `${scenario.label}: ${result.stderr}`);
+    const rows = JSON.parse(parseOutputs(result.stdout).rows);
+    assert.deepEqual(rows, fullRows, scenario.label);
+    assert.ok(
+      rows.every(row => !row.includes('|')),
+      scenario.label
+    );
+  }
+});
+
 test('full planner CLI emits 68 physical rows covering 69 logical obligations', () => {
   const result = spawnSync(process.execPath, [plannerScript], {
     input: '{}',

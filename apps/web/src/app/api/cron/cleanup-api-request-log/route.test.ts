@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { eq } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
 beforeEach(() => {
@@ -15,29 +16,54 @@ jest.mock('@kilocode/worker-utils/scheduled-job-observability', () => ({
   emitScheduledJobEvent: jest.fn(),
 }));
 
+type MockR2Options = { abortSignal?: AbortSignal };
+
 const mockR2Objects = new Map<string, string>();
+const mockR2DeleteCalls: { keys: string[]; abortSignal?: AbortSignal }[] = [];
+let mockR2DeleteInterceptor:
+  | ((keys: string[], options?: MockR2Options) => Promise<void> | void)
+  | undefined;
+
 const mockR2Send = jest.fn(
-  async (command: {
-    constructor: { name: string };
-    input: {
-      Bucket: string;
-      Key?: string;
-      Body?: string;
-      Delete?: { Objects?: { Key?: string }[] };
-    };
-  }) => {
+  async (
+    command: {
+      constructor: { name: string };
+      input: {
+        Bucket: string;
+        Key?: string;
+        Body?: string;
+        Delete?: { Objects?: { Key?: string }[] };
+      };
+    },
+    options?: MockR2Options
+  ) => {
     const name = command.constructor.name;
     if (name === 'PutObjectCommand' && command.input.Key !== undefined) {
       mockR2Objects.set(command.input.Key, command.input.Body ?? '');
     }
     if (name === 'DeleteObjectsCommand') {
-      for (const object of command.input.Delete?.Objects ?? []) {
-        if (object.Key !== undefined) mockR2Objects.delete(object.Key);
+      const keys = (command.input.Delete?.Objects ?? [])
+        .map(object => object.Key)
+        .filter((key): key is string => key !== undefined);
+      mockR2DeleteCalls.push({ keys, abortSignal: options?.abortSignal });
+      if (mockR2DeleteInterceptor) {
+        await mockR2DeleteInterceptor(keys, options);
       }
+      for (const key of keys) mockR2Objects.delete(key);
     }
     return {};
   }
 );
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
 
 jest.mock('@kilocode/web-shared/lib/r2/create-client', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/r2/create-client');
@@ -71,6 +97,10 @@ function makeRequest(headers?: Record<string, string>) {
     method: 'GET',
     headers,
   });
+}
+
+function makeAuthorizedRequest() {
+  return makeRequest({ authorization: `Bearer ${process.env.CRON_SECRET}` });
 }
 
 function logRecord(created_at: string) {
@@ -141,6 +171,8 @@ describe('GET /api/cron/cleanup-api-request-log', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     mockR2Objects.clear();
+    mockR2DeleteCalls.length = 0;
+    mockR2DeleteInterceptor = undefined;
     await db.delete(api_request_log_2).where(sql`true`);
     await db.delete(ai_gateway_request_logging_opt_ins).where(sql`true`);
   });
@@ -262,12 +294,196 @@ describe('GET /api/cron/cleanup-api-request-log', () => {
     expect(mockR2Objects.has(recentKey)).toBe(true);
   });
 
+  it('closes the selection transaction before blob deletion is attempted', async () => {
+    await insertApiRequestLogRecord(daysAgo(45));
+    const sendStarted = deferred<void>();
+    const releaseSend = deferred<void>();
+    mockR2DeleteInterceptor = async () => {
+      sendStarted.resolve();
+      await releaseSend.promise;
+    };
+
+    const originalTransaction = db.transaction.bind(db) as unknown as (
+      callback: never
+    ) => Promise<unknown>;
+    let openTransactions = 0;
+    const trackTransaction = async (callback: (tx: never) => Promise<unknown>) => {
+      openTransactions++;
+      try {
+        return await originalTransaction(callback as never);
+      } finally {
+        openTransactions--;
+      }
+    };
+    const transaction = jest.spyOn(db, 'transaction').mockImplementation(trackTransaction as never);
+
+    const request = GET(makeAuthorizedRequest());
+    void request.catch(() => undefined);
+    try {
+      await sendStarted.promise;
+      expect(openTransactions).toBe(0);
+      releaseSend.resolve();
+      const response = await request;
+
+      expect(response.status).toBe(200);
+      expect((await response.json()).deletedCount).toBe(1);
+      expect(mockR2DeleteCalls).toHaveLength(1);
+      const remaining = await db.select({ id: api_request_log_2.id }).from(api_request_log_2);
+      expect(remaining).toEqual([]);
+    } finally {
+      releaseSend.resolve();
+      transaction.mockRestore();
+    }
+  });
+
+  it('keeps rows when a later blob chunk fails and retries missing blobs on the next run', async () => {
+    await insertApiRequestLogRecords(1_001, daysAgo(45));
+    let deleteCalls = 0;
+    mockR2DeleteInterceptor = async () => {
+      deleteCalls++;
+      if (deleteCalls === 2) throw new Error('storage unavailable');
+    };
+
+    await expect(GET(makeAuthorizedRequest())).rejects.toThrow('storage unavailable');
+    expect(mockR2DeleteCalls.map(call => call.keys.length)).toEqual([1_000, 1]);
+    const remainingAfterFailure = await db
+      .select({ id: api_request_log_2.id })
+      .from(api_request_log_2);
+    expect(remainingAfterFailure).toHaveLength(1_001);
+    expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ outcome: 'failed' })
+    );
+
+    mockR2DeleteInterceptor = undefined;
+    mockR2DeleteCalls.length = 0;
+    mockEmitScheduledJobEvent.mockClear();
+
+    const response = await GET(makeAuthorizedRequest());
+    expect(response.status).toBe(200);
+    expect((await response.json()).deletedCount).toBe(1_001);
+    expect(mockR2DeleteCalls.map(call => call.keys.length)).toEqual([1_000, 1]);
+    expect(await db.select({ id: api_request_log_2.id }).from(api_request_log_2)).toEqual([]);
+  });
+
+  it('aborts blob deletion at the batch storage deadline without deleting rows', async () => {
+    const ids = [{ id: crypto.randomUUID(), created_at: daysAgo(45) }];
+    const { transaction, batches } = mockBatches(() => ids, ids.length);
+    const sendStarted = deferred<void>();
+    let capturedSignal: AbortSignal | undefined;
+    mockR2DeleteInterceptor = async (_keys, options) => {
+      capturedSignal = options?.abortSignal;
+      sendStarted.resolve();
+      await new Promise<void>((_, reject) => {
+        const signal = options?.abortSignal;
+        if (!signal) {
+          reject(new Error('missing abort signal'));
+          return;
+        }
+        if (signal.aborted) {
+          reject(signal.reason);
+          return;
+        }
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    };
+
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    const request = GET(makeAuthorizedRequest());
+    void request.catch(() => undefined);
+    try {
+      await sendStarted.promise;
+      expect(capturedSignal).toBeInstanceOf(AbortSignal);
+      expect(capturedSignal?.aborted).toBe(false);
+      expect(batches).toHaveLength(1);
+      jest.advanceTimersByTime(TIME_BUDGET_MS);
+      await expect(request).rejects.toThrow('cleanup_api_request_log_storage_timeout');
+    } finally {
+      jest.useRealTimers();
+      transaction.mockRestore();
+    }
+
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(batches).toHaveLength(1);
+    expect(batches[0].deleteWhere).not.toHaveBeenCalled();
+    expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ outcome: 'failed' })
+    );
+  });
+
+  it('does not delete rows when the run budget expires during blob deletion', async () => {
+    const row = await insertApiRequestLogRecord(daysAgo(45));
+    let now = Date.now();
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    mockR2DeleteInterceptor = async () => {
+      now += TIME_BUDGET_MS + 1_000;
+    };
+
+    try {
+      await expect(GET(makeAuthorizedRequest())).rejects.toThrow(
+        'cleanup_api_request_log_time_budget_exhausted'
+      );
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    const remaining = await db.select({ id: api_request_log_2.id }).from(api_request_log_2);
+    expect(remaining).toEqual([{ id: row.id }]);
+    expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ outcome: 'failed' })
+    );
+  });
+
+  it('does not delete a replacement row with the same id and a different timestamp', async () => {
+    const id = crypto.randomUUID();
+    const originalCreatedAt = daysAgo(45);
+    const replacementCreatedAt = daysAgo(40);
+    await db.insert(api_request_log_2).values({
+      ...logRecord(originalCreatedAt),
+      id,
+      created_at: originalCreatedAt,
+    });
+    const sendStarted = deferred<void>();
+    const releaseSend = deferred<void>();
+    mockR2DeleteInterceptor = async () => {
+      sendStarted.resolve();
+      await releaseSend.promise;
+    };
+
+    const request = GET(makeAuthorizedRequest());
+    void request.catch(() => undefined);
+    try {
+      await sendStarted.promise;
+      await db.delete(api_request_log_2).where(eq(api_request_log_2.id, id));
+      await db.insert(api_request_log_2).values({
+        ...logRecord(replacementCreatedAt),
+        id,
+        created_at: replacementCreatedAt,
+      });
+      releaseSend.resolve();
+      const response = await request;
+
+      expect(response.status).toBe(200);
+      expect((await response.json()).deletedCount).toBe(0);
+    } finally {
+      releaseSend.resolve();
+    }
+
+    const remaining = await db
+      .select({ id: api_request_log_2.id, created_at: api_request_log_2.created_at })
+      .from(api_request_log_2);
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]?.id).toBe(id);
+    expect(new Date(remaining[0]!.created_at).getTime()).toBe(
+      new Date(replacementCreatedAt).getTime()
+    );
+  });
+
   it('still enforces log retention when persisted opt-in state cannot be parsed', async () => {
     await insertApiRequestLogRecord(daysAgo(45));
     const recent = await insertApiRequestLogRecord(daysAgo(1));
     await db.insert(ai_gateway_request_logging_opt_ins).values({ opt_ins: [{ id: 'invalid' }] });
 
-    await expect(GET(makeRequest({ authorization: 'Bearer cron-secret' }))).rejects.toThrow();
+    await expect(GET(makeAuthorizedRequest())).rejects.toThrow();
 
     const remaining = await db.select({ id: api_request_log_2.id }).from(api_request_log_2);
     expect(remaining).toEqual([{ id: recent.id }]);
@@ -283,7 +499,7 @@ describe('GET /api/cron/cleanup-api-request-log', () => {
     const recent1 = await insertApiRequestLogRecord(daysAgo(1));
     const recent2 = await insertApiRequestLogRecord(new Date().toISOString());
 
-    const response = await GET(makeRequest({ authorization: 'Bearer cron-secret' }));
+    const response = await GET(makeAuthorizedRequest());
 
     expect(response.status).toBe(200);
     const body = await response.json();
@@ -304,7 +520,7 @@ describe('GET /api/cron/cleanup-api-request-log', () => {
     const { transaction, batches } = mockBatches(() => [], 0);
 
     try {
-      const response = await GET(makeRequest({ authorization: 'Bearer cron-secret' }));
+      const response = await GET(makeAuthorizedRequest());
 
       expect(response.status).toBe(200);
       expect(batches.filter(batch => batch.statements.length > 0)).toHaveLength(1);
@@ -320,7 +536,7 @@ describe('GET /api/cron/cleanup-api-request-log', () => {
     const { transaction, batches } = mockBatches(() => [], 0);
 
     try {
-      const response = await GET(makeRequest({ authorization: 'Bearer cron-secret' }));
+      const response = await GET(makeAuthorizedRequest());
       const body = await response.json();
 
       expect(body.deletedCount).toBe(0);
@@ -340,13 +556,15 @@ describe('GET /api/cron/cleanup-api-request-log', () => {
     const { transaction, batches } = mockBatches(() => ids, BATCH_SIZE);
 
     try {
-      const response = await GET(makeRequest({ authorization: 'Bearer cron-secret' }));
+      const response = await GET(makeAuthorizedRequest());
       const body = await response.json();
 
-      const batchTransactions = batches.filter(batch => batch.statements.length > 0);
+      const selectTransactions = batches.filter(batch => batch.selectLimit.mock.calls.length > 0);
+      const deleteTransactions = batches.filter(batch => batch.deleteWhere.mock.calls.length > 0);
       expect(response.status).toBe(200);
-      expect(transaction).toHaveBeenCalledTimes(MAX_BATCHES_PER_RUN + 1);
-      expect(batchTransactions).toHaveLength(MAX_BATCHES_PER_RUN);
+      expect(transaction).toHaveBeenCalledTimes(MAX_BATCHES_PER_RUN * 2 + 1);
+      expect(selectTransactions).toHaveLength(MAX_BATCHES_PER_RUN);
+      expect(deleteTransactions).toHaveLength(MAX_BATCHES_PER_RUN);
       expect(body.deletedCount).toBe(BATCH_SIZE * MAX_BATCHES_PER_RUN);
       expect(body.batchesRun).toBe(MAX_BATCHES_PER_RUN);
       expect(body.hasMore).toBe(true);
@@ -369,7 +587,7 @@ describe('GET /api/cron/cleanup-api-request-log', () => {
       .mockReturnValue(startedAt + TIME_BUDGET_MS);
 
     try {
-      const response = await GET(makeRequest({ authorization: 'Bearer cron-secret' }));
+      const response = await GET(makeAuthorizedRequest());
       const body = await response.json();
 
       expect(body.deletedCount).toBe(BATCH_SIZE);
@@ -405,7 +623,7 @@ describe('GET /api/cron/cleanup-api-request-log', () => {
         .mockRejectedValueOnce(Object.assign(new Error('canceling statement'), { code }));
 
       try {
-        const response = await GET(makeRequest({ authorization: 'Bearer cron-secret' }));
+        const response = await GET(makeAuthorizedRequest());
 
         expect(response.status).toBe(500);
         const body = await response.json();
@@ -429,9 +647,7 @@ describe('GET /api/cron/cleanup-api-request-log', () => {
       .spyOn(db, 'transaction')
       .mockRejectedValueOnce(new Error('database unavailable'));
 
-    await expect(GET(makeRequest({ authorization: 'Bearer cron-secret' }))).rejects.toThrow(
-      'database unavailable'
-    );
+    await expect(GET(makeAuthorizedRequest())).rejects.toThrow('database unavailable');
     expect(mockEmitScheduledJobEvent).toHaveBeenCalledTimes(1);
     expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith({
       outcome: 'failed',

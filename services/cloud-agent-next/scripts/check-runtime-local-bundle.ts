@@ -1,37 +1,417 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { SandboxStatusSnapshotSchema } from '../src/shared/sandbox-status.js';
-import { loadDevVars } from '../test/e2e/auth.js';
+import { isDeepStrictEqual } from 'node:util';
+import { FRESH_ALLOCATION_VERSION } from '../src/shared/control-plane-runtime-contract.js';
 import {
-  collectUntilTerminal,
-  getMessageResult,
-  isMessageCompleted,
-  openConnectedStream,
-  sendMessage,
-  trpcCall,
-  type DriverConfig,
-} from '../test/e2e/client.js';
+  RUNTIME_ARTIFACT_HTTP_PREFIX,
+  parseRuntimeRelease,
+  runtimeReleaseHarness,
+  serializeRuntimeRelease,
+  type RuntimeReleaseDescriptor,
+} from '../src/sandbox-control/runtime-release.js';
 import {
-  ProviderCleanupRequest,
-  ProviderPrepareRequest,
-  SCHEMA_VERSION,
-} from '../test/e2e/fixture-contract.js';
-import { cleanupFixture, prepareFixture, scopeForRun } from '../test/e2e/fixture-provider.js';
+  runtimeArtifactObjectKey,
+  runtimeArtifactReleaseKey,
+} from '../src/sandbox-control/runtime-artifact-keys.js';
 import {
-  FAKE_MODEL,
-  createCloudResources,
-  scopedDirective,
-} from '../test/e2e/fixture-resources.js';
-import { discoverLocalStack } from '../test/e2e/fixture-stack.js';
+  invalidateRuntimeReleaseCache,
+  loadRuntimeRelease,
+} from '../src/sandbox-control/runtime-release-loader.js';
+import { loadFreshAllocationRelease } from '../src/sandbox-control/downloaded-startup.js';
+import { renderRuntimeBootstrap } from '../src/sandbox-control/runtime-bootstrap.js';
+import { selectStartup } from '../src/sandbox-control/startup-selection.js';
+import type { AgentSandboxProvider } from '../src/types.js';
+import { publishImmutableObject, sha256 } from './runtime-publication.js';
+import { verifyStoredRuntime } from './runtime-handoff.js';
+import { localR2ArtifactStore } from './runtime-publish-store.js';
+import { selectRuntimeTarget } from './runtime-target.js';
 import {
-  defaultRuntimeStateRoot,
-  expectedSandboxRuntimeVersions,
+  RUNTIME_LOCAL_BUNDLE_DECLARED_DEVIATION,
+  RUNTIME_LOCAL_BUNDLE_STATE_METADATA_FORMAT,
+  importRuntimeLocalBundle,
   parseRuntimeLocalBundleManifest,
+  readRuntimeLocalBundleStateMetadata,
+  readRuntimeLocalStateVars,
   runtimeStateRootMetadataPath,
+  writeRuntimeLocalBundleState,
+  type RuntimeLocalBundleManifest,
+  type RuntimeLocalBundleRelease,
+  type RuntimeLocalBundleStateMetadata,
+  type RuntimeLocalBundleVars,
 } from './runtime-local-bundle.js';
+
+const serviceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const startupProviders: readonly AgentSandboxProvider[] = ['cloudflare-containers', 'aws-ec2'];
+const verificationOrigin = 'http://127.0.0.1:8794';
+
+function check(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+async function pathExists(target: string): Promise<boolean> {
+  try {
+    await fs.lstat(target);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+function verifyBootstrap(input: {
+  descriptor: RuntimeReleaseDescriptor;
+  descriptorHash: string;
+  deadlineAt: number;
+}) {
+  const bootstrap = renderRuntimeBootstrap({
+    descriptor: new TextDecoder().decode(serializeRuntimeRelease(input.descriptor)),
+    artifactBaseUrl: new URL(RUNTIME_ARTIFACT_HTTP_PREFIX, verificationOrigin).toString(),
+    reportUrl: new URL(
+      `/sandbox-control/local-runtime-bundle-check/${input.descriptorHash}/startup-failure`,
+      verificationOrigin
+    ).toString(),
+    allocationId: 'local-runtime-bundle-check',
+    grant: '',
+    deadlineAt: input.deadlineAt,
+  });
+  check(
+    bootstrap.argv[0] === '/bin/sh' && bootstrap.argv[1] === '-c' && bootstrap.argv.length === 3,
+    'Downloaded startup bootstrap command shape changed'
+  );
+  check(bootstrap.deadlineAt === input.deadlineAt, 'Downloaded startup deadline changed');
+  const command = bootstrap.argv.join('\n');
+  check(
+    command.includes(RUNTIME_ARTIFACT_HTTP_PREFIX),
+    'Bootstrap lacks the production artifact path'
+  );
+  check(
+    command.includes(input.descriptor.cliVersion),
+    'Bootstrap lacks the descriptor CLI version'
+  );
+  for (const artifact of input.descriptor.artifacts) {
+    check(
+      command.includes(artifact.sha256),
+      `Bootstrap lacks ${artifact.role} digest verification`
+    );
+  }
+}
+
+function releaseEvidence(input: {
+  release: RuntimeLocalBundleRelease;
+  descriptor: RuntimeReleaseDescriptor;
+}) {
+  return {
+    harness: input.release.harness,
+    descriptorSha256: input.release.descriptorSha256,
+    cliVersion: input.descriptor.cliVersion,
+    observedCliVersion: input.release.observedCliVersion,
+    wrapperVersion: input.release.wrapperVersion,
+    wrapperSdkVersion: input.descriptor.wrapperSdkVersion,
+    protocol: input.descriptor.protocol,
+    freshAllocation: input.descriptor.freshAllocation === FRESH_ALLOCATION_VERSION,
+    artifacts: input.descriptor.artifacts.map(artifact => ({
+      role: artifact.role,
+      sha256: artifact.sha256,
+      transferBytes: artifact.transferBytes,
+    })),
+  };
+}
+
+async function verifyRelease(input: {
+  store: Awaited<ReturnType<typeof localR2ArtifactStore>>['store'];
+  bucket: R2Bucket;
+  release: RuntimeLocalBundleRelease;
+}) {
+  const { store, bucket, release } = input;
+  const releaseKey = runtimeArtifactReleaseKey(release.descriptorSha256);
+  const descriptorBytes = await store.getBytes(releaseKey);
+  check(descriptorBytes !== null, `Imported descriptor ${release.descriptorSha256} is missing`);
+  const storedRelease = await publishImmutableObject(
+    store,
+    releaseKey,
+    descriptorBytes,
+    'application/json'
+  );
+  check(
+    !storedRelease.created &&
+      storedRelease.sha256 === release.descriptorSha256 &&
+      storedRelease.size === descriptorBytes.byteLength,
+    `Imported descriptor ${release.descriptorSha256} did not verify as an existing immutable object`
+  );
+  const descriptor = parseRuntimeRelease(descriptorBytes);
+  check(
+    sha256(serializeRuntimeRelease(descriptor)) === release.descriptorSha256,
+    `Imported descriptor ${release.descriptorSha256} is not canonical`
+  );
+  const verified = await verifyStoredRuntime(store, release.descriptorSha256);
+  check(
+    isDeepStrictEqual(verified, descriptor),
+    `Imported descriptor ${release.descriptorSha256} changed after stored verification`
+  );
+  check(
+    runtimeReleaseHarness(descriptor) === release.harness &&
+      descriptor.cliVersion === release.cliVersion &&
+      descriptor.wrapperSdkVersion === release.wrapperSdkVersion &&
+      descriptor.protocol === release.protocol,
+    `Imported descriptor ${release.descriptorSha256} does not match bundle metadata`
+  );
+
+  for (const artifact of descriptor.artifacts) {
+    const objectKey = runtimeArtifactObjectKey(artifact.sha256);
+    const bytes = await store.getBytes(objectKey);
+    check(
+      bytes !== null &&
+        bytes.byteLength === artifact.transferBytes &&
+        sha256(bytes) === artifact.sha256,
+      `Imported artifact ${artifact.role} ${artifact.sha256} is missing or corrupt`
+    );
+    const storedArtifact = await publishImmutableObject(
+      store,
+      objectKey,
+      bytes,
+      'application/zstd'
+    );
+    check(
+      !storedArtifact.created &&
+        storedArtifact.sha256 === artifact.sha256 &&
+        storedArtifact.size === artifact.transferBytes,
+      `Imported artifact ${artifact.role} ${artifact.sha256} did not verify as an existing immutable object`
+    );
+  }
+
+  invalidateRuntimeReleaseCache();
+  const loaded = await loadRuntimeRelease(release.descriptorSha256, bucket);
+  check(
+    isDeepStrictEqual(loaded, descriptor),
+    `Production loader changed descriptor ${release.descriptorSha256}`
+  );
+  const fresh = await loadFreshAllocationRelease(release.descriptorSha256, bucket, release.harness);
+  check(
+    isDeepStrictEqual(fresh, descriptor),
+    `Fresh-allocation loader changed descriptor ${release.descriptorSha256}`
+  );
+  return descriptor;
+}
+
+function verifyStartup(input: {
+  vars: RuntimeLocalBundleVars;
+  release: RuntimeLocalBundleRelease;
+  descriptor: RuntimeReleaseDescriptor;
+  now: number;
+}) {
+  for (const provider of startupProviders) {
+    const selection = selectStartup(input.vars, provider, undefined, input.release.harness);
+    check(
+      selection.mode === 'downloaded' &&
+        selection.image === 'runtime-free' &&
+        selection.descriptor === input.release.descriptorSha256,
+      `Startup selection for ${provider}/${input.release.harness} did not select the imported downloaded runtime-free release`
+    );
+  }
+  verifyBootstrap({
+    descriptor: input.descriptor,
+    descriptorHash: input.release.descriptorSha256,
+    deadlineAt: input.now + 60_000,
+  });
+}
+
+async function verifyRoot(input: {
+  bundleDir: string;
+  expectedManifest: RuntimeLocalBundleManifest;
+  packageRoot: string;
+  stateRoot: string;
+  now: number;
+}) {
+  const target = await localR2ArtifactStore(input.packageRoot, { stateRoot: input.stateRoot });
+  try {
+    const imported = await importRuntimeLocalBundle({
+      store: target.store,
+      bundleDir: input.bundleDir,
+    });
+    check(
+      isDeepStrictEqual(imported.manifest, input.expectedManifest),
+      'Imported manifest does not match the bundle manifest'
+    );
+    check(
+      isDeepStrictEqual(imported.declaredDeviation, RUNTIME_LOCAL_BUNDLE_DECLARED_DEVIATION),
+      'Import did not return the declared local-only packaging deviation'
+    );
+    const writtenMetadata = await writeRuntimeLocalBundleState({
+      packageRoot: input.packageRoot,
+      stateRoot: input.stateRoot,
+      manifest: imported.manifest,
+      vars: imported.vars,
+    });
+    const metadata = await readRuntimeLocalBundleStateMetadata(input.stateRoot);
+    check(
+      isDeepStrictEqual(metadata, writtenMetadata) &&
+        metadata.metadataFormat === RUNTIME_LOCAL_BUNDLE_STATE_METADATA_FORMAT &&
+        isDeepStrictEqual(metadata.manifest, input.expectedManifest) &&
+        isDeepStrictEqual(metadata.declaredDeviation, RUNTIME_LOCAL_BUNDLE_DECLARED_DEVIATION),
+      'Local state metadata does not record the manifest and declared packaging deviation'
+    );
+    const rawMetadata = JSON.parse(
+      await fs.readFile(runtimeStateRootMetadataPath(input.stateRoot), 'utf8')
+    ) as RuntimeLocalBundleStateMetadata;
+    check(
+      isDeepStrictEqual(rawMetadata, metadata),
+      'Local state metadata file differs from the validated metadata'
+    );
+    const vars = await readRuntimeLocalStateVars({
+      packageRoot: input.packageRoot,
+      stateRoot: input.stateRoot,
+    });
+    check(
+      isDeepStrictEqual(vars, imported.vars) &&
+        vars.RUNTIME_STARTUP_MODE === 'downloaded' &&
+        vars.NATIVE_RUNTIME_IMAGE === 'runtime-free',
+      'Local state vars do not select the downloaded runtime-free runtime'
+    );
+
+    const releases = [];
+    for (const release of imported.manifest.releases) {
+      const descriptor = await verifyRelease({
+        store: target.store,
+        bucket: target.bucket,
+        release,
+      });
+      verifyStartup({
+        vars,
+        release,
+        descriptor,
+        now: input.now,
+      });
+      releases.push(releaseEvidence({ release, descriptor }));
+    }
+    return {
+      vars,
+      releases,
+      metadata,
+      descriptorHashes: imported.descriptorHashes,
+    };
+  } finally {
+    await target.dispose();
+  }
+}
+
+async function verifyProductionDefaults(manifestBytes: Uint8Array) {
+  const raw: unknown = JSON.parse(new TextDecoder().decode(manifestBytes));
+  const selected = ['production', 'dev', 'isolated'].map(environment => {
+    const target = selectRuntimeTarget(raw, environment);
+    check(
+      target.mode === 'downloaded' && target.image === 'runtime-free',
+      `Runtime target ${environment} is not downloaded/runtime-free`
+    );
+    return { environment, mode: target.mode, image: target.image };
+  });
+  return selected;
+}
+
+export async function verifyRuntimeLocalBundle(input: {
+  bundleDir: string;
+  packageRoot?: string;
+  now?: number;
+}) {
+  const packageRoot = path.resolve(input.packageRoot ?? serviceRoot);
+  const bundleDir = path.resolve(input.bundleDir);
+  const manifestText = await fs.readFile(path.join(bundleDir, 'manifest.json'), 'utf8');
+  const manifest = parseRuntimeLocalBundleManifest(manifestText);
+  const verificationNow = input.now ?? Date.now();
+  const productionManifestPath = path.join(packageRoot, 'runtime-targets.json');
+  const productionManifestBefore = await fs.readFile(productionManifestPath);
+  const defaults = await verifyProductionDefaults(productionManifestBefore);
+
+  const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-local-bundle-check-'));
+  const rootA = path.join(parent, 'root-a');
+  const rootB = path.join(parent, 'root-b');
+  const unownedSibling = path.join(parent, 'unowned-sibling');
+  try {
+    await fs.mkdir(unownedSibling);
+    await fs.writeFile(path.join(unownedSibling, 'sentinel'), 'keep');
+    const first = await verifyRoot({
+      bundleDir,
+      expectedManifest: manifest,
+      packageRoot,
+      stateRoot: rootA,
+      now: verificationNow,
+    });
+    const second = await verifyRoot({
+      bundleDir,
+      expectedManifest: manifest,
+      packageRoot,
+      stateRoot: rootB,
+      now: verificationNow,
+    });
+    const productionManifestAfter = await fs.readFile(productionManifestPath);
+    check(
+      productionManifestAfter.equals(productionManifestBefore),
+      'Local bundle verification changed the production manifest'
+    );
+    check(
+      isDeepStrictEqual(first.releases, second.releases) &&
+        isDeepStrictEqual(first.metadata, second.metadata) &&
+        isDeepStrictEqual(first.vars, second.vars) &&
+        isDeepStrictEqual(first.descriptorHashes, second.descriptorHashes),
+      'Fresh local roots do not match after importing the same bundle'
+    );
+
+    await fs.rm(rootA, { recursive: true, force: true });
+    await fs.rm(rootB, { recursive: true, force: true });
+    check(
+      !(await pathExists(rootA)) &&
+        !(await pathExists(rootB)) &&
+        (await pathExists(unownedSibling)) &&
+        (await fs.readFile(path.join(unownedSibling, 'sentinel'), 'utf8')) === 'keep',
+      'Owned-root cleanup removed an unowned path or left an owned root'
+    );
+    return {
+      check: 'runtime-local-bundle-production-path',
+      declaredDeviation: first.metadata.declaredDeviation,
+      bundle: {
+        sandboxRevision: manifest.sandboxRevision,
+        releases: first.releases,
+      },
+      verification: {
+        freshLocalRoots: 2,
+        immutablePublication: {
+          verified: true,
+          function: 'publishImmutableObject',
+          existingDescriptorAndObjectKeys: true,
+          storedByteReverification: true,
+        },
+        loader: {
+          verified: true,
+          functions: ['loadRuntimeRelease', 'loadFreshAllocationRelease'],
+          descriptorIdentity: true,
+          payloadSizes: true,
+          payloadDigests: true,
+        },
+        downloadedStartup: {
+          verified: true,
+          mode: 'downloaded',
+          image: 'runtime-free',
+          providers: startupProviders,
+          freshAllocation: true,
+          bootstrapRendered: true,
+          grantMinted: false,
+        },
+        productionDefaults: {
+          targets: defaults,
+          productionManifestUnchanged: true,
+        },
+        stateMetadata: {
+          metadataFormat: RUNTIME_LOCAL_BUNDLE_STATE_METADATA_FORMAT,
+          declaredDeviationRecorded: true,
+        },
+      },
+      cleanup: { ownedRootsRemoved: 2, unownedSiblingPreserved: true },
+    };
+  } finally {
+    await fs.rm(parent, { recursive: true, force: true });
+  }
+}
 
 function argValue(argv: string[], name: string): string | undefined {
   const index = argv.indexOf(name);
@@ -41,151 +421,14 @@ function argValue(argv: string[], name: string): string | undefined {
   return value;
 }
 
-const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const stateRootArg = argValue(process.argv.slice(2), '--state-root');
-const stateRoot =
-  stateRootArg === undefined
-    ? path.resolve(defaultRuntimeStateRoot(packageRoot))
-    : path.resolve(stateRootArg);
-const metadataPath = runtimeStateRootMetadataPath(stateRoot);
-let metadataText: string;
-try {
-  metadataText = await fs.readFile(metadataPath, 'utf8');
-} catch {
-  throw new Error(
-    `Imported runtime bundle metadata is missing at ${metadataPath}; import a bundle into ${stateRoot} first`
-  );
-}
-const manifest = parseRuntimeLocalBundleManifest(metadataText);
-const expected = expectedSandboxRuntimeVersions(manifest, 'kilo');
-const stack = await discoverLocalStack();
-const cloud = createCloudResources({ stack });
-const runId = `bundle-${Date.now().toString(36)}`;
-const identity = await cloud.identity(runId);
-const devVars = loadDevVars(stack.service);
-const config: DriverConfig = {
-  workerUrl: stack.worker,
-  user: identity.user,
-  nextAuthSecret: devVars.NEXTAUTH_SECRET,
-  bearerToken: identity.token,
-  skipBalanceCheck: true,
-  internalApiSecret: devVars.INTERNAL_API_SECRET,
-  expectControlPlane: true,
-  gitUrl: '',
-  model: FAKE_MODEL,
-  fakeLlmUrl: stack.fake,
-};
-const runRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-bundle-check-'));
-const scope = scopeForRun(runId);
-const descriptorPath = path.join(runRoot, 'descriptor.json');
-const prepareRequest = ProviderPrepareRequest.parse({
-  schemaVersion: SCHEMA_VERSION,
-  operation: 'prepare',
-  runId,
-  lane: 'cloud',
-  scenarioId: 'prompt.stream',
-  fakeLlmScope: scope,
-  descriptorPath,
-  projectDir: path.join(runRoot, 'project'),
-  state: {
-    data: path.join(runRoot, 'state', 'data'),
-    config: path.join(runRoot, 'state', 'config'),
-    state: path.join(runRoot, 'state', 'state'),
-    cache: path.join(runRoot, 'state', 'cache'),
-  },
-});
-const cleanupRequest = ProviderCleanupRequest.parse({
-  schemaVersion: SCHEMA_VERSION,
-  operation: 'cleanup',
-  runId,
-  descriptorPath,
-  descriptorPresent: true,
-});
-let descriptor: Awaited<ReturnType<typeof prepareFixture>> | undefined;
-let cleaned = false;
-try {
-  descriptor = await prepareFixture({ request: prepareRequest, cloud });
-  const cloudAgentSessionId = descriptor.resources.cloudSessionId;
-  if (cloudAgentSessionId === undefined)
-    throw new Error('Prepared Cloud fixture did not create a cloud session');
-  const token = `bundle-${Date.now().toString(36)}`;
-  const sent = await sendMessage(config, {
-    cloudAgentSessionId,
-    prompt: scopedDirective(scope, `echo:${token}`),
-  });
-  const stream = await openConnectedStream(config, cloudAgentSessionId);
-  let completed = false;
-  try {
-    const turn = await collectUntilTerminal(stream, sent.messageId, 240_000);
-    completed = isMessageCompleted(turn.terminal, sent.messageId);
-  } finally {
-    stream.close();
-  }
-  const message = await getMessageResult(config, cloudAgentSessionId, sent.messageId);
-  if (!completed || message.status !== 'completed')
-    throw new Error(`Deterministic turn did not complete (status=${message.status})`);
-  if (!message.assistant?.text?.includes(token))
-    throw new Error('Deterministic echo turn did not return the requested token');
-
-  const readStatus = () =>
-    trpcCall(
-      config,
-      'getSandboxStatus',
-      { cloudAgentSessionId },
-      { method: 'GET', signal: AbortSignal.timeout(30_000) }
-    ).then(raw => SandboxStatusSnapshotSchema.parse(raw));
-  let observed = await readStatus();
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    if (
-      observed.runtime?.kiloCliVersion === expected.kiloCliVersion &&
-      observed.runtime.wrapperVersion === expected.wrapperVersion
-    )
-      break;
-    await delay(500);
-    observed = await readStatus();
-  }
-  if (
-    observed.runtime?.kiloCliVersion !== expected.kiloCliVersion ||
-    observed.runtime?.wrapperVersion !== expected.wrapperVersion
-  )
+export async function main(argv = process.argv.slice(2)): Promise<void> {
+  const bundleArg = argValue(argv, '--bundle');
+  if (!bundleArg)
     throw new Error(
-      `Observed sandbox runtime ${JSON.stringify(observed.runtime)} does not match bundle metadata ${JSON.stringify(expected)}`
+      'usage: check-runtime-local-bundle.ts --bundle <directory> (imports into two temporary local roots and verifies the production publication, loader and downloaded-startup paths)'
     );
-
-  const cleanup = await cleanupFixture({ request: cleanupRequest, descriptor, cloud });
-  if (cleanup.status !== 'clean' || cleanup.leftovers.length > 0)
-    throw new Error(`Owned fixture cleanup was not clean: ${JSON.stringify(cleanup)}`);
-  const retry = await cleanupFixture({ request: cleanupRequest, descriptor, cloud });
-  if (retry.status !== 'clean' || retry.leftovers.length > 0)
-    throw new Error(`Repeated teardown was not clean: ${JSON.stringify(retry)}`);
-  cleaned = true;
-  console.log(
-    JSON.stringify(
-      {
-        stateRoot,
-        sandboxRevision: manifest.sandboxRevision,
-        bundleReleases: manifest.releases.map(release => release.harness),
-        expected,
-        observed: observed.runtime,
-        deterministicTurn: { messageId: sent.messageId, status: message.status },
-        cleanup: {
-          removed: cleanup.removed.length,
-          repeatedRemoved: retry.removed.length,
-          repeatedStatus: retry.status,
-        },
-      },
-      null,
-      2
-    )
-  );
-} finally {
-  if (descriptor !== undefined && !cleaned) {
-    await cleanupFixture({ request: cleanupRequest, descriptor, cloud }).catch(error => {
-      console.error(
-        `Best-effort fixture cleanup failed: ${error instanceof Error ? error.message : String(error)}`
-      );
-    });
-  }
-  await cloud.close();
-  await fs.rm(runRoot, { recursive: true, force: true });
+  console.log(JSON.stringify(await verifyRuntimeLocalBundle({ bundleDir: bundleArg }), null, 2));
 }
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))
+  await main();

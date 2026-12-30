@@ -8,6 +8,45 @@ const DAY_PART_OPTIONS: Intl.DateTimeFormatOptions = {
   day: '2-digit',
 };
 
+/** How long a computed calendar-day index stays reusable. */
+const CALENDAR_DAY_CACHE_TTL_MS = 5 * 60 * 1000;
+/** Maximum cached calendar-day indices before the oldest entry is evicted. */
+const CALENDAR_DAY_CACHE_MAX_ENTRIES = 256;
+
+type CalendarDayEntry = Readonly<{ index: number; createdAt: number }>;
+
+const calendarDayCache = new Map<string, CalendarDayEntry>();
+let activeCalendarTimeZone: string | undefined = undefined;
+
+function cachedCalendarDayIndex(timeZone: string, time: number, now: number): number | undefined {
+  if (activeCalendarTimeZone !== timeZone) {
+    calendarDayCache.clear();
+    activeCalendarTimeZone = timeZone;
+  }
+  const entry = calendarDayCache.get(`${timeZone}\u0000${time}`);
+  if (
+    entry === undefined ||
+    now < entry.createdAt ||
+    now - entry.createdAt >= CALENDAR_DAY_CACHE_TTL_MS
+  ) {
+    return undefined;
+  }
+  return entry.index;
+}
+
+function cacheCalendarDayIndex(timeZone: string, time: number, entry: CalendarDayEntry): void {
+  const key = `${timeZone}\u0000${time}`;
+  if (calendarDayCache.has(key)) {
+    calendarDayCache.delete(key);
+  } else if (calendarDayCache.size >= CALENDAR_DAY_CACHE_MAX_ENTRIES) {
+    const oldest = calendarDayCache.keys().next().value;
+    if (oldest !== undefined) {
+      calendarDayCache.delete(oldest);
+    }
+  }
+  calendarDayCache.set(key, entry);
+}
+
 /**
  * The calendar date of `date` in `timeZone`, as a whole number of days from the
  * epoch, so two dates on the same local day compare equal and one local day
@@ -17,17 +56,34 @@ const DAY_PART_OPTIONS: Intl.DateTimeFormatOptions = {
  * inside a list.
  */
 export function calendarDayIndex(date: Date, timeZone: string): number {
-  if (Number.isNaN(date.getTime())) {
+  const time = date.getTime();
+  if (Number.isNaN(time)) {
     return Number.NaN;
   }
+  const now = Date.now();
+  const cached = cachedCalendarDayIndex(timeZone, time, now);
+  if (cached !== undefined) {
+    return cached;
+  }
   const parts = dateTimeFormat('en-US', { ...DAY_PART_OPTIONS, timeZone }).formatToParts(date);
-  const year = Number(parts.find(part => part.type === 'year')?.value);
-  const month = Number(parts.find(part => part.type === 'month')?.value);
-  const day = Number(parts.find(part => part.type === 'day')?.value);
+  let year = Number.NaN;
+  let month = Number.NaN;
+  let day = Number.NaN;
+  for (const part of parts) {
+    if (part.type === 'year') {
+      year = Number(part.value);
+    } else if (part.type === 'month') {
+      month = Number(part.value);
+    } else if (part.type === 'day') {
+      day = Number(part.value);
+    }
+  }
   if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) {
     return Number.NaN;
   }
-  return Date.UTC(year, month - 1, day) / DAY_MS;
+  const index = Date.UTC(year, month - 1, day) / DAY_MS;
+  cacheCalendarDayIndex(timeZone, time, { index, createdAt: now });
+  return index;
 }
 
 /**

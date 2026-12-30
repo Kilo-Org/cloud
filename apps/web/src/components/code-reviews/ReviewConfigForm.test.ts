@@ -189,11 +189,13 @@ let mockModelOptions = [
   { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', variants: [] as string[] },
 ];
 let mockIsLoadingModels = false;
+let mockIsCatalogLoaded = true;
 
 jest.mock('@/components/cloud-agent/hooks/useOrganizationModels', () => ({
   useOrganizationModels: () => ({
     modelOptions: mockModelOptions,
     isLoadingModels: mockIsLoadingModels,
+    isCatalogLoaded: mockIsCatalogLoaded,
   }),
 }));
 
@@ -384,6 +386,7 @@ describe('ReviewConfigForm', () => {
       { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', variants: [] as string[] },
     ];
     mockIsLoadingModels = false;
+    mockIsCatalogLoaded = true;
     queryStates.config = { data: organizationConfig, isLoading: false, error: null };
     queryStates.repos = { data: repositories, isLoading: false, error: null };
     queryStates.compute = { data: computeOptions, isLoading: false, error: null };
@@ -1675,8 +1678,8 @@ describe('ReviewConfigForm', () => {
     const normalized: NormalizedSavedReviewConfig = normalizeSavedConfig(source, {
       selectionModePicker: true,
       selectedRepositoryIds: [1],
-      savedModelVariants: [],
-      isLoadingModels: false,
+      modelOptions: [],
+      isCatalogLoaded: true,
     });
 
     expect(normalized.thinkingEffort).toBeNull();

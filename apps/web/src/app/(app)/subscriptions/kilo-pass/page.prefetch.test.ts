@@ -223,4 +223,35 @@ describe('KiloPassSubscriptionPage prefetch', () => {
     expect(mockRedirect).toHaveBeenCalledWith('/subscriptions');
     expect(mockCreateTRPCContext).not.toHaveBeenCalled();
   });
+
+  it('skips prefetch when the timeout elapses before the context resolves', async () => {
+    jest.useFakeTimers();
+    try {
+      let resolveContext: (ctx: Record<string, unknown>) => void = () => {};
+      mockCreateTRPCContext.mockImplementation(
+        () =>
+          new Promise(resolve => {
+            resolveContext = resolve;
+          })
+      );
+      const Page = await loadPage();
+      const pagePromise = Page();
+
+      await jest.advanceTimersByTimeAsync(0);
+      expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+
+      await jest.advanceTimersByTimeAsync(1500);
+      const page = await pagePromise;
+      resolveContext({ user: { id: 'user-1' } });
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(detailProps(page).initialPaymentProvider).toBe(KiloPassPaymentProvider.Stripe);
+      expect(hydratedQueryData(page, ['kiloPass', 'state'])).toBeUndefined();
+      expect(hydratedQueryData(page, ['kiloPass', 'creditHistory'])).toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

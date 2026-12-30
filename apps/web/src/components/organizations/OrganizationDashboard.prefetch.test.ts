@@ -472,4 +472,33 @@ describe('OrganizationByIdPage prefetch', () => {
       mounted.client.clear();
     }
   });
+
+  it('reports a context rejection that arrives after the deadline', async () => {
+    jest.useFakeTimers();
+    try {
+      let rejectContext: (error: Error) => void = () => {};
+      mockCreateTRPCContext.mockImplementation(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectContext = reject;
+          })
+      );
+      const pageElement = await loadPageElement();
+      const contentPromise = resolveContent(pageElement);
+
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(1500);
+      const content = await contentPromise;
+
+      rejectContext(new Error('late context failure'));
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+      expect(collectElements(content).some(element => element.type === mockDashboard)).toBe(true);
+      expect(hydratedQueryData(content, withMembersQueryKey(ORG_ID))).toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

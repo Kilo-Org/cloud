@@ -367,6 +367,34 @@ describe('PersonalBYOKPage prefetch', () => {
     expect(mockCreateTRPCContext).not.toHaveBeenCalled();
   });
 
+  it('skips prefetch when the timeout elapses before the context resolves', async () => {
+    jest.useFakeTimers();
+    try {
+      let resolveContext: (ctx: Record<string, unknown>) => void = () => {};
+      mockCreateTRPCContext.mockImplementation(
+        () =>
+          new Promise(resolve => {
+            resolveContext = resolve;
+          })
+      );
+      const { contentPromise } = await startPageContent();
+
+      await jest.advanceTimersByTimeAsync(0);
+      expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+
+      await jest.advanceTimersByTimeAsync(1500);
+      const content = await contentPromise;
+      resolveContext({ user: { id: 'user-1' } });
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(hydratedQueryData(content, ['byok', 'list', {}])).toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('forwards abortOnUnmount to all four prefetched queries', async () => {
     await renderPageContent();
 

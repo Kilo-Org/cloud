@@ -150,4 +150,39 @@ describe('OrganizationProvidersAndModelsPage prefetch', () => {
     expect(mockGatewaySettingsQueryOptions).not.toHaveBeenCalled();
     expect(collectElements(content).some(element => element.type === mockPage)).toBe(true);
   });
+
+  it('reports a genuine query failure even when the sibling query times out', async () => {
+    jest.useFakeTimers();
+    try {
+      const queryError = new Error('Failed to load BYOK rules');
+      mockByokRulesQueryOptions.mockReturnValueOnce({
+        queryKey: [
+          'organizations',
+          'settings',
+          'getKiloByokOnlyProviderRules',
+          { organizationId: ORG_ID },
+        ],
+        queryFn: () => Promise.reject(queryError),
+      });
+      mockGatewaySettingsQueryOptions.mockReturnValueOnce({
+        queryKey: ['organizations', 'settings', 'getGatewaySettings', { organizationId: ORG_ID }],
+        queryFn: ({ signal }) =>
+          new Promise((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(new Error('aborted')));
+          }),
+      });
+      const pageElement = await loadPageElement();
+      const contentPromise = resolveContent(pageElement);
+
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(1500);
+      const content = await contentPromise;
+
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+      expect(mockCaptureException).toHaveBeenCalledWith(queryError);
+      expect(collectElements(content).some(element => element.type === mockPage)).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

@@ -150,4 +150,41 @@ describe('server-prefetch', () => {
       jest.useRealTimers();
     }
   });
+
+  it('leaves in-flight queries running after timeout when cancelOnTimeout is false', async () => {
+    jest.useFakeTimers();
+    const queryClient = new QueryClient();
+    try {
+      let signalAborted = false;
+      const pending = Promise.withResolvers<string>();
+
+      const run = runBoundedServerPrefetch({
+        queryClient,
+        timeoutMs: 200,
+        cancelOnTimeout: false,
+        prefetch: async () => {
+          await queryClient.prefetchQuery({
+            queryKey: ['uncancelled'],
+            queryFn: ({ signal }: { signal: AbortSignal }) => {
+              signal.addEventListener('abort', () => {
+                signalAborted = true;
+              });
+              return pending.promise;
+            },
+          });
+        },
+      });
+
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(200);
+      await run;
+
+      expect(signalAborted).toBe(false);
+      pending.resolve('late');
+      await jest.advanceTimersByTimeAsync(0);
+    } finally {
+      queryClient.clear();
+      jest.useRealTimers();
+    }
+  });
 });

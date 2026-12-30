@@ -120,4 +120,73 @@ describe('OrganizationCustomModesPage prefetch', () => {
     );
     expect(rendered?.props).toMatchObject({ organizationId: ORG_ID, role: 'owner' });
   });
+
+  it('skips prefetch when the timeout elapses before auth resolves', async () => {
+    jest.useFakeTimers();
+    try {
+      let resolveAuth: (auth: typeof mockResolvedAuth) => void = () => {};
+      mockGetServerComponentAuth.mockImplementation(
+        () =>
+          new Promise(resolve => {
+            resolveAuth = resolve;
+          })
+      );
+      const pageElement = await loadPageElement();
+      const contentPromise = resolveContent(pageElement);
+
+      await jest.advanceTimersByTimeAsync(0);
+      expect(mockGetServerComponentAuth).toHaveBeenCalledTimes(1);
+
+      await jest.advanceTimersByTimeAsync(1500);
+      const content = await contentPromise;
+      resolveAuth(mockResolvedAuth);
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(mockCreateTRPCContext).not.toHaveBeenCalled();
+      expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(collectElements(content).some(element => element.type === mockCustomModesLayout)).toBe(
+        true
+      );
+      expect(
+        hydratedQueryData(content, ['organizations', 'modes', 'list', { organizationId: ORG_ID }])
+      ).toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('skips prefetch when the timeout elapses before the context resolves', async () => {
+    jest.useFakeTimers();
+    try {
+      let resolveContext: (ctx: Record<string, unknown>) => void = () => {};
+      mockCreateTRPCContext.mockImplementation(
+        () =>
+          new Promise(resolve => {
+            resolveContext = resolve;
+          })
+      );
+      const pageElement = await loadPageElement();
+      const contentPromise = resolveContent(pageElement);
+
+      await jest.advanceTimersByTimeAsync(0);
+      expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+
+      await jest.advanceTimersByTimeAsync(1500);
+      const content = await contentPromise;
+      resolveContext({ user: { id: 'user-1' } });
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(collectElements(content).some(element => element.type === mockCustomModesLayout)).toBe(
+        true
+      );
+      expect(
+        hydratedQueryData(content, ['organizations', 'modes', 'list', { organizationId: ORG_ID }])
+      ).toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

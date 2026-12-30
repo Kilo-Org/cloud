@@ -441,6 +441,96 @@ describe('Organization review agent page prefetch', () => {
     }
   });
 
+  it('reports a genuine query failure even when a sibling query times out', async () => {
+    jest.useFakeTimers();
+    try {
+      const queryError = new Error('GitHub status failed');
+      mockGetGitHubStatusOptions.mockReturnValueOnce({
+        queryKey: githubKey({ organizationId: ORG_ID }),
+        queryFn: () => Promise.reject(queryError),
+      });
+      mockGetBitbucketReadinessOptions.mockReturnValueOnce({
+        queryKey: bitbucketKey({ organizationId: ORG_ID }),
+        queryFn: ({ signal }) =>
+          new Promise((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(new Error('aborted')));
+          }),
+      });
+      const pageElement = await loadPageElement({});
+      const contentPromise = resolveContent(pageElement);
+
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(1500);
+      const content = await contentPromise;
+
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+      expect(mockCaptureException).toHaveBeenCalledWith(queryError);
+      expect(hydratedQueryData(content, githubKey({ organizationId: ORG_ID }))).toBeUndefined();
+      expect(hydratedQueryData(content, bitbucketKey({ organizationId: ORG_ID }))).toBeUndefined();
+      expect(findClientProps(content)).toMatchObject({ organizationId: ORG_ID });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('reports a late context failure after the timeout', async () => {
+    jest.useFakeTimers();
+    try {
+      let rejectContext: (reason: unknown) => void = () => {};
+      mockCreateTRPCContext.mockImplementation(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectContext = reject;
+          })
+      );
+      const pageElement = await loadPageElement({});
+      const contentPromise = resolveContent(pageElement);
+
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(1500);
+      const content = await contentPromise;
+      const lateError = new Error('late context failure');
+      rejectContext(lateError);
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+      expect(mockCaptureException).toHaveBeenCalledWith(lateError);
+      expect(hydratedQueryData(content, githubKey({ organizationId: ORG_ID }))).toBeUndefined();
+      expect(findClientProps(content)).toMatchObject({ organizationId: ORG_ID });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('skips prefetch when the timeout elapses before the context resolves', async () => {
+    jest.useFakeTimers();
+    try {
+      let resolveContext: (ctx: Record<string, unknown>) => void = () => {};
+      mockCreateTRPCContext.mockImplementation(
+        () =>
+          new Promise(resolve => {
+            resolveContext = resolve;
+          })
+      );
+      const pageElement = await loadPageElement({});
+      const contentPromise = resolveContent(pageElement);
+
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(1500);
+      const content = await contentPromise;
+      resolveContext({ user: { id: 'user-1' } });
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(hydratedQueryData(content, githubKey({ organizationId: ORG_ID }))).toBeUndefined();
+      expect(findClientProps(content)).toMatchObject({ organizationId: ORG_ID });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('does not prefetch when organization authorization fails', async () => {
     mockAuthorized = false;
     const pageElement = await loadPageElement({});

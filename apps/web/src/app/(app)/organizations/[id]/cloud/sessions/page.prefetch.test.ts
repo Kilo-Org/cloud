@@ -148,4 +148,40 @@ describe('OrganizationSessionsPage prefetch', () => {
     );
     expect(hydratedQueryData(content, ['cliSessionsV2', 'list', expectedInput])).toBeUndefined();
   });
+
+  it('skips prefetch when the timeout elapses before the context resolves', async () => {
+    jest.useFakeTimers();
+    try {
+      let resolveContext: (ctx: Record<string, unknown>) => void = () => {};
+      mockCreateTRPCContext.mockImplementation(
+        () =>
+          new Promise(resolve => {
+            resolveContext = resolve;
+          })
+      );
+      const pageElement = await loadPageElement();
+      const contentPromise = resolveContent(pageElement);
+
+      await jest.advanceTimersByTimeAsync(0);
+      expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+
+      await jest.advanceTimersByTimeAsync(1500);
+      const content = await contentPromise;
+      resolveContext({ user: { id: 'user-1' } });
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(mockGetServerComponentAuth).toHaveBeenCalledTimes(1);
+      expect(mockCreateTRPCContext).toHaveBeenCalledWith({
+        resolvedAuth: { user: { id: 'user-1' } },
+      });
+      expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(
+        collectElements(content).some(element => element.type === mockSessionsPageContent)
+      ).toBe(true);
+      expect(hydratedQueryData(content, ['cliSessionsV2', 'list', expectedInput])).toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

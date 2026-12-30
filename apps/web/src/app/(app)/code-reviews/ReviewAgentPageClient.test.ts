@@ -7,6 +7,16 @@ import type { ReviewAgentPageClient as ReviewAgentPageClientComponent } from './
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 const mockPush = jest.fn<(href: string) => void>();
+const mockSearchListeners = new Set<() => void>();
+let mockSearch = '';
+const setMockSearch = (search: string) => {
+  mockSearch = search;
+  for (const listener of mockSearchListeners) listener();
+};
+const mockReplace = jest.fn((href: string, _options?: { scroll?: boolean }) => {
+  const url = new URL(href, 'https://example.test');
+  setMockSearch(url.search);
+});
 
 type QueryRoute = 'githubStatus' | 'gitlabStatus' | 'config';
 
@@ -30,8 +40,23 @@ const mockRefetchByRoute = {
   config: jest.fn<() => Promise<unknown>>(() => Promise.resolve(undefined)),
 };
 
+const mockQueryEnabledByRoute: Partial<Record<QueryRoute, boolean | undefined>> = {};
+
 jest.mock('next/navigation', () => ({
-  useRouter: () => ({ push: mockPush }),
+  useRouter: () => ({ push: mockPush, replace: mockReplace }),
+  useSearchParams: () => {
+    React.useSyncExternalStore(
+      listener => {
+        mockSearchListeners.add(listener);
+        return () => {
+          mockSearchListeners.delete(listener);
+        };
+      },
+      () => mockSearch,
+      () => mockSearch
+    );
+    return new URLSearchParams(mockSearch);
+  },
 }));
 type MockElementProps = Record<string, unknown> & { children?: React.ReactNode };
 
@@ -58,7 +83,10 @@ jest.mock('@tanstack/react-query', () => ({
 }));
 jest.mock('@/lib/trpc/utils', () => {
   const queryFor = (route: QueryRoute) => ({
-    queryOptions: () => ({ queryKey: [route], __query: route }),
+    queryOptions: (_input?: unknown, options?: { enabled?: boolean }) => {
+      mockQueryEnabledByRoute[route] = options?.enabled;
+      return { queryKey: [route], __query: route, __enabled: options?.enabled };
+    },
     queryKey: () => [route],
   });
   return {
@@ -225,6 +253,7 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
 
   beforeEach(() => {
     mockPush.mockReset();
+    mockReplace.mockClear();
     mockRefetchByRoute.githubStatus.mockClear();
     mockRefetchByRoute.gitlabStatus.mockClear();
     mockRefetchByRoute.config.mockClear();
@@ -246,6 +275,8 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
       isError: false,
       error: null,
     };
+    mockQueryEnabledByRoute.githubStatus = undefined;
+    mockQueryEnabledByRoute.gitlabStatus = undefined;
   });
 
   function resetClient() {
@@ -268,8 +299,10 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
   }
 
   async function renderClient(
-    props: Partial<React.ComponentProps<typeof ReviewAgentPageClientComponent>> = {}
+    props: Partial<React.ComponentProps<typeof ReviewAgentPageClientComponent>> = {},
+    search = ''
   ) {
+    mockSearch = search;
     const dom = installDom();
     container = dom.container;
     cleanup = dom.cleanup;
@@ -419,7 +452,7 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
   });
 
   it('focuses the disconnected GitLab screen on setup at ?platform=gitlab', async () => {
-    await renderClient({ initialPlatform: 'gitlab' });
+    await renderClient({}, '?platform=gitlab');
 
     const setupCta = container.querySelector<HTMLAnchorElement>('a[href="/integrations/gitlab"]');
     expect(setupCta).not.toBeNull();
@@ -574,7 +607,7 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
       isError: false,
       error: null,
     };
-    await renderClient({ initialPlatform: 'gitlab' });
+    await renderClient({}, '?platform=gitlab');
 
     const gitlabTabList = container.querySelector<HTMLElement>(
       '[role="tablist"][aria-label="Code Reviewer sections"]'
@@ -695,7 +728,7 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
         data: { code: 'INTERNAL_SERVER_ERROR' },
       }),
     };
-    await renderClient({ initialPlatform: 'gitlab' });
+    await renderClient({}, '?platform=gitlab');
 
     expect(container.textContent).not.toContain('Could not check GitLab connection');
     expect(container.querySelector('a[href="/integrations/gitlab"]')).toBeNull();
@@ -796,7 +829,27 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
     expect(mockRefetchByRoute.config).toHaveBeenCalledTimes(1);
   });
 
-  it('switches provider tabs client-side without navigating and syncs the URL in place', async () => {
+  it('enables only the active provider status query and flips it when switching tabs', async () => {
+    await renderClient({}, '');
+    expect(mockQueryEnabledByRoute.githubStatus).toBe(true);
+    expect(mockQueryEnabledByRoute.gitlabStatus).toBe(false);
+
+    await activateProviderTab(providerTab('GitLab'));
+    expect(mockQueryEnabledByRoute.githubStatus).toBe(false);
+    expect(mockQueryEnabledByRoute.gitlabStatus).toBe(true);
+
+    await activateProviderTab(providerTab('GitHub'));
+    expect(mockQueryEnabledByRoute.githubStatus).toBe(true);
+    expect(mockQueryEnabledByRoute.gitlabStatus).toBe(false);
+
+    resetClient();
+
+    await renderClient({}, '?platform=gitlab');
+    expect(mockQueryEnabledByRoute.githubStatus).toBe(false);
+    expect(mockQueryEnabledByRoute.gitlabStatus).toBe(true);
+  });
+
+  it('switches provider tabs through the URL while preserving unrelated query parameters', async () => {
     mockQueryStates.githubStatus = {
       data: { connected: false },
       isLoading: false,
@@ -816,13 +869,15 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
       error: null,
     };
 
-    await renderClient({ initialPlatform: 'github' });
-    expect(window.location.search).toBe('');
+    await renderClient({}, '?returnTo=%2Fsettings%3Fx%3D1');
 
     await activateProviderTab(providerTab('GitLab'));
 
     expect(mockPush).not.toHaveBeenCalled();
-    expect(window.location.search).toBe('?platform=gitlab');
+    expect(mockReplace).toHaveBeenLastCalledWith(
+      '/code-reviews?returnTo=%2Fsettings%3Fx%3D1&platform=gitlab',
+      { scroll: false }
+    );
     const gitlabConfig = container.querySelector<HTMLElement>('[data-testid="review-config"]');
     expect(gitlabConfig).not.toBeNull();
     expect(gitlabConfig?.getAttribute('data-platform')).toBe('gitlab');
@@ -830,51 +885,31 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
     await activateProviderTab(providerTab('GitHub'));
 
     expect(mockPush).not.toHaveBeenCalled();
-    expect(window.location.search).toBe('');
+    expect(mockReplace).toHaveBeenLastCalledWith('/code-reviews?returnTo=%2Fsettings%3Fx%3D1', {
+      scroll: false,
+    });
     const githubConfig = container.querySelector<HTMLElement>('[data-testid="review-config"]');
     expect(githubConfig).not.toBeNull();
     expect(githubConfig?.getAttribute('data-platform')).toBe('github');
   });
 
-  it('keeps provider switching working when history updates are unavailable', async () => {
-    await renderClient({ initialPlatform: 'github' });
-
-    const originalReplaceState = window.history.replaceState;
-    window.history.replaceState = () => {
-      throw new Error('history unavailable');
-    };
-    try {
-      await activateProviderTab(providerTab('GitLab'));
-
-      expect(mockPush).not.toHaveBeenCalled();
-      const gitlabConfig = container.querySelector<HTMLElement>('[data-testid="review-config"]');
-      expect(gitlabConfig?.getAttribute('data-platform')).toBe('gitlab');
-    } finally {
-      window.history.replaceState = originalReplaceState;
-    }
-  });
-
-  it('resyncs the selected platform when the initialPlatform prop changes', async () => {
-    await renderClient({ initialPlatform: 'github' });
+  it('derives the rendered provider from the URL query parameter', async () => {
+    mockReplace.mockImplementationOnce(() => {});
+    await renderClient({}, '?platform=gitlab');
     expect(
       container
         .querySelector<HTMLElement>('[data-testid="review-config"]')
         ?.getAttribute('data-platform')
-    ).toBe('github');
+    ).toBe('gitlab');
 
-    await act(async () => {
-      root?.render(
-        createElement(ReviewAgentPageClient, {
-          userId: 'user-1',
-          userName: 'Test User',
-          initialPlatform: 'gitlab',
-        })
-      );
-    });
-    await flush();
+    await activateProviderTab(providerTab('GitHub'));
 
-    const config = container.querySelector<HTMLElement>('[data-testid="review-config"]');
-    expect(config?.getAttribute('data-platform')).toBe('gitlab');
+    expect(mockReplace).toHaveBeenLastCalledWith('/code-reviews', { scroll: false });
+    expect(
+      container
+        .querySelector<HTMLElement>('[data-testid="review-config"]')
+        ?.getAttribute('data-platform')
+    ).toBe('gitlab');
   });
 
   it('shows the config error inside pre-install settings for disconnected users', async () => {

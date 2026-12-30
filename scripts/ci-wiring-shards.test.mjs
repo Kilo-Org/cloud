@@ -29,7 +29,7 @@ import { splitSuiteProblems } from './ci/split-suite-guard.mjs';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 
-for (const count of [1, 2, 3, 4, 5, 6, 7, 8]) {
+for (const count of [1, 2, 3, 4, 5, 6, 7, 8, WIRING_SHARD_COUNT]) {
   test(`every suite and extra lands in exactly one of ${count} shards`, () => {
     const shards = wiringShards(count);
     const expected = wiringSuites.flatMap(file => {
@@ -393,14 +393,18 @@ test('at most MAX_CONCURRENT_INVOCATIONS invocations run at once', async () => {
 
 test('the leg names follow the shard count', () => {
   assert.deepEqual(wiringLegNames(), [
-    'ci-wiring (1/8)',
-    'ci-wiring (2/8)',
-    'ci-wiring (3/8)',
-    'ci-wiring (4/8)',
-    'ci-wiring (5/8)',
-    'ci-wiring (6/8)',
-    'ci-wiring (7/8)',
-    'ci-wiring (8/8)',
+    'ci-wiring (1/12)',
+    'ci-wiring (2/12)',
+    'ci-wiring (3/12)',
+    'ci-wiring (4/12)',
+    'ci-wiring (5/12)',
+    'ci-wiring (6/12)',
+    'ci-wiring (7/12)',
+    'ci-wiring (8/12)',
+    'ci-wiring (9/12)',
+    'ci-wiring (10/12)',
+    'ci-wiring (11/12)',
+    'ci-wiring (12/12)',
   ]);
   assert.deepEqual(wiringLegNames(2), ['ci-wiring (1/2)', 'ci-wiring (2/2)']);
 });

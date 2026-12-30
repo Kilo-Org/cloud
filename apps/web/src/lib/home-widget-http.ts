@@ -33,7 +33,9 @@ export async function homeWidgetRequest(
               ? 400
               : error.code === 'CONFLICT'
                 ? 409
-                : 503;
+                : error.code === 'TOO_MANY_REQUESTS'
+                  ? 429
+                  : 503;
       return homeWidgetJson(
         { error: status === 401 || status === 403 ? 'Unauthorized' : 'Widget request failed' },
         status

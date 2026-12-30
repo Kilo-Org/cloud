@@ -64,6 +64,8 @@ const EXPECTED_SUITES = [
   'scripts/ci/check-cache-key.test.mjs',
   'scripts/ci/pack-selected-tests.test.mjs',
   'scripts/ci/selected-obligations.test.mjs',
+  'scripts/ci/kwf-plan.test.mjs',
+  'scripts/ci/kwf-task.test.mjs',
   'scripts/ci/run-packed-tests.test.mjs',
   'scripts/ci/check-uts-migrations-needed.test.mjs',
   'scripts/ci/cancel-destroyed-merge-group.test.mjs',
@@ -85,7 +87,8 @@ const EXPECTED_PARTS = {
   'scripts/ci/execution-record.test.mjs': 12,
   'scripts/ci/scan-commit-range-trufflehog.test.mjs': 3,
   'scripts/ci/selected-obligations.test.mjs': 8,
-  'scripts/deployment-workflows.test.mjs': 4,
+  'scripts/deployment-workflows.test.mjs': 8,
+  'scripts/vercel-app-decision.test.mjs': 4,
 };
 
 const partCounts = parts =>
@@ -150,8 +153,11 @@ function validateWiringJob(ci) {
   assert.deepEqual(job, {
     needs: 'changes',
     if: "needs.changes.outputs.wiring == 'true'",
-    name: 'ci-wiring (${{ matrix.shard }}/8)',
-    strategy: { 'fail-fast': false, matrix: { shard: [1, 2, 3, 4, 5, 6, 7, 8] } },
+    name: 'ci-wiring (${{ matrix.shard }}/12)',
+    strategy: {
+      'fail-fast': false,
+      matrix: { shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] },
+    },
     'timeout-minutes': 10,
   });
   // The exact step also rules out a condition, `continue-on-error`, another

@@ -1,3 +1,7 @@
+import {
+  computeHourlyUsdFromCentsPerSecond,
+  isComputeRunActive,
+} from '@kilocode/app-shared/cloud-agent';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
@@ -13,7 +17,6 @@ import {
 } from '@/lib/format';
 import { useComputeRates } from '@/lib/hooks/use-session-compute';
 import {
-  computeHourlyUsdFromCentsPerSecond,
   type SessionComputeCharges,
   type SessionComputeRate,
   type SessionComputeRun,
@@ -255,7 +258,7 @@ export function SessionComputeSectionView({
 function ComputeRunRow({ run }: Readonly<{ run: SessionComputeRun }>) {
   const locale = i18n.language;
   const start = parseTimestamp(run.startedAt);
-  const stopped = run.running || run.stoppedAt === null ? null : parseTimestamp(run.stoppedAt);
+  const stopped = isComputeRunActive(run) ? null : parseTimestamp(run.stoppedAt);
   const end =
     stopped === null ? i18n.t('cloudAgent.compute.now') : formatClockTime(stopped, locale);
   const today = formatDate(new Date(), locale, { dateStyle: 'short' });

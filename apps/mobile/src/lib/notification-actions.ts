@@ -198,6 +198,16 @@ export function isNeedsInputActionIdentifier(actionIdentifier: string): boolean 
   return NEEDS_INPUT_ACTION_IDENTIFIER_SET.has(actionIdentifier);
 }
 
+const NEEDS_INPUT_ANSWER_ACTION_IDENTIFIER_SET: ReadonlySet<string> = new Set([
+  NEEDS_INPUT_ACTION_IDS.approve,
+  NEEDS_INPUT_ACTION_IDS.reply,
+]);
+
+/** Whether the action identifier answers a raise (Approve or Reply). */
+export function isNeedsInputAnswerActionIdentifier(actionIdentifier: string): boolean {
+  return NEEDS_INPUT_ANSWER_ACTION_IDENTIFIER_SET.has(actionIdentifier);
+}
+
 // Expo wraps the data payload in a JSON string on the headless background path
 // (same envelope as the glanceable task); decode before parsing.
 const headlessDataEnvelopeSchema = z.object({ dataString: z.string() });

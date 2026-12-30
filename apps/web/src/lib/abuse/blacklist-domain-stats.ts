@@ -31,25 +31,102 @@ export const hasLocalPartSql = sql<boolean>`${atSignCountSql} > 0`;
 // still reports the accounts it stops.
 export const emailHostSql = sql<string>`lower(split_part(${kilocode_users.google_user_email}, '@', ${atSignCountSql} + 1))`;
 
+export const EMAIL_HOST_COUNTS_CACHE_TTL_MS = 60_000;
+export const EMAIL_HOST_COUNTS_CACHE_MAX_ENTRIES = 2;
+export const EMAIL_HOST_COUNTS_MAX_CACHED_HOSTS = 50_000;
+
+type DatabaseClient = DrizzleClient['db'];
+
+type CacheEntry = {
+  value: EmailHostCount[];
+  expiresAt: number;
+};
+
+type InFlightEntry = {
+  generation: number;
+  promise: Promise<EmailHostCount[]>;
+};
+
+const cache = new Map<DatabaseClient, CacheEntry>();
+const inFlight = new Map<DatabaseClient, InFlightEntry>();
+let cacheGeneration = 0;
+
+function queryUsersByEmailHost(database: DatabaseClient): Promise<EmailHostCount[]> {
+  return Promise.resolve().then(() =>
+    database
+      .select({
+        email_host: emailHostSql,
+        has_local_part: hasLocalPartSql,
+        count: count(),
+      })
+      .from(kilocode_users)
+      .groupBy(emailHostSql, hasLocalPartSql)
+  );
+}
+
 /**
  * Reads one grouped count of users per email host. A report builds its
  * per-entry totals from this single statement, whatever the configured list
  * size: the grouped rows are bounded by the distinct hosts in the table, not by
  * the list.
  *
+ * The grouped rows do not depend on the configured blacklist, so results are
+ * cached per database client for a short TTL, coalescing concurrent misses.
  * Pass `readDb` for read-only reports. The caller owns the choice of pool.
  */
-export async function countUsersByEmailHost(
-  database: DrizzleClient['db']
-): Promise<EmailHostCount[]> {
-  return database
-    .select({
-      email_host: emailHostSql,
-      has_local_part: hasLocalPartSql,
-      count: count(),
+export async function countUsersByEmailHost(database: DatabaseClient): Promise<EmailHostCount[]> {
+  const now = Date.now();
+
+  const cached = cache.get(database);
+  if (cached) {
+    if (cached.expiresAt > now) {
+      // Refresh LRU position.
+      cache.delete(database);
+      cache.set(database, cached);
+      return cached.value;
+    }
+    cache.delete(database);
+  }
+
+  const pending = inFlight.get(database);
+  if (pending && pending.generation === cacheGeneration) {
+    return pending.promise;
+  }
+
+  const startGeneration = cacheGeneration;
+  const promise = queryUsersByEmailHost(database)
+    .then(value => {
+      if (
+        startGeneration === cacheGeneration &&
+        value.length <= EMAIL_HOST_COUNTS_MAX_CACHED_HOSTS
+      ) {
+        cache.delete(database);
+        cache.set(database, {
+          value,
+          expiresAt: Date.now() + EMAIL_HOST_COUNTS_CACHE_TTL_MS,
+        });
+        while (cache.size > EMAIL_HOST_COUNTS_CACHE_MAX_ENTRIES) {
+          const oldestKey = cache.keys().next().value;
+          if (oldestKey === undefined) break;
+          cache.delete(oldestKey);
+        }
+      }
+      return value;
     })
-    .from(kilocode_users)
-    .groupBy(emailHostSql, hasLocalPartSql);
+    .finally(() => {
+      if (inFlight.get(database)?.promise === promise) {
+        inFlight.delete(database);
+      }
+    });
+
+  inFlight.set(database, { generation: startGeneration, promise });
+  return promise;
+}
+
+export function invalidateEmailHostCountsCache(): void {
+  cacheGeneration += 1;
+  cache.clear();
+  inFlight.clear();
 }
 
 /**

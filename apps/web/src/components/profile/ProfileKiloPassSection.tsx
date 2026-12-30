@@ -13,11 +13,29 @@ import { KiloPassReferralButton } from '@/components/referrals/KiloPassReferralB
 import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
 import { recommendKiloPassTierFromAverageMonthlyUsageUsd } from '@/lib/kilo-pass/recommend-tier';
 
-export function ProfileKiloPassSection() {
+export function ProfileKiloPassSection({
+  usageUnavailable = false,
+}: {
+  usageUnavailable?: boolean;
+}) {
   const trpc = useTRPC();
-  const query = useQuery(
-    trpc.kiloPass.getState.queryOptions({ includeAverageMonthlyUsageLast3Months: true })
-  );
+  const query = useQuery(trpc.kiloPass.getState.queryOptions());
+  const subscription = query.data?.subscription ?? null;
+  const activeSubscription =
+    subscription != null && !isStripeSubscriptionEnded(subscription.status) ? subscription : null;
+  const usageQuery = useQuery({
+    ...trpc.kiloPass.getAverageMonthlyUsageLast3Months.queryOptions(),
+    enabled:
+      !usageUnavailable &&
+      !query.isPending &&
+      !query.isError &&
+      query.data != null &&
+      activeSubscription == null,
+    // The server prefetches this optional rollup; do not re-issue the expensive query
+    // on mount when the server already loaded it or found it unavailable.
+    retry: false,
+    refetchOnMount: false,
+  });
 
   const [cadence, setCadence] = useState<KiloPassCadence>(KiloPassCadence.Monthly);
 
@@ -44,14 +62,12 @@ export function ProfileKiloPassSection() {
     return null;
   }
 
-  const subscription = query.data.subscription;
-  const activeSubscription =
-    subscription != null && !isStripeSubscriptionEnded(subscription.status) ? subscription : null;
-
   if (!activeSubscription) {
     const pending = checkoutMutation.isPending;
     const showFirstMonthPromo = query.data.isEligibleForFirstMonthPromo;
-    const averageMonthlyUsageUsd = query.data.averageMonthlyUsageUsd;
+    const averageMonthlyUsageUsd = usageQuery.isError
+      ? null
+      : (usageQuery.data?.averageMonthlyUsageUsd ?? null);
     const recommendedTier =
       typeof averageMonthlyUsageUsd === 'number'
         ? recommendKiloPassTierFromAverageMonthlyUsageUsd({ averageMonthlyUsageUsd })

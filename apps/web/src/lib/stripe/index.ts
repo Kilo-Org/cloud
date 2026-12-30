@@ -3075,14 +3075,17 @@ export async function handleUpdateSeatCount(
     ip?: string | null;
     ipCountry?: string | null;
     ja4?: string | null;
-  }
+  },
+  prefetchedSubscription?: Stripe.Subscription
 ): Promise<UpdateSeatCountResult> {
   const isIncreasingSeats = currentSeatCount < newSeatCount;
   const idempotencyKey = `sub-update-${randomUUID()}`;
   const now = feeDeps.now ?? new Date();
   const prorationDate = Math.floor(now.getTime() / 1000);
   const client = await getStripeClient();
-  const subscription = await client.subscriptions.retrieve(subscriptionStripeId);
+  const subscription =
+    prefetchedSubscription ??
+    (await client.subscriptions.retrieve(subscriptionStripeId, { expand: ['schedule'] }));
 
   // Find the paid seat item by known price ID, not blindly using items[0]
   // which could be a free-seat line item (Finding #5).

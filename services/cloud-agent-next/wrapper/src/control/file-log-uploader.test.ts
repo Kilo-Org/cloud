@@ -523,7 +523,7 @@ describe('control-plane file log archive', () => {
           const timer = setTimeout(() => {
             delivered = true;
             resolve(new Response(null, { status: 204 }));
-          }, 2_500);
+          }, 800);
           init.signal?.addEventListener(
             'abort',
             () => {
@@ -540,13 +540,13 @@ describe('control-plane file log archive', () => {
       client,
       wrapperLogPath: files.wrapperLogPath,
       homeRoots: [files.homeRoot],
-      uploadTimeoutMs: 1_000,
+      uploadTimeoutMs: 300,
     });
     uploaders.push(uploader);
     const inFlight = uploader.uploadNow();
-    await Promise.race([started.promise, Bun.sleep(500)]);
+    await Promise.race([started.promise, Bun.sleep(100)]);
 
-    await uploader.finalize(6_000);
+    await uploader.finalize(2_000);
 
     expect(requests).toBe(1);
     expect(abortedBeforeDelivery).toBe(false);

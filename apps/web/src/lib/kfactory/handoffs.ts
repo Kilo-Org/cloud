@@ -5,8 +5,8 @@ import { getUniqueViolationConstraint } from '@/lib/db-errors';
 import type { KFactoryBlobStore } from './blob-store';
 import {
   discardPendingKFactoryContent,
-  publishKFactoryContent,
-  readKFactoryContent,
+  publishKFactoryContentBatch,
+  readKFactoryContents,
   stageKFactoryContentBatch,
 } from './content';
 import type { KFactoryDatabase } from './database';
@@ -34,7 +34,12 @@ import {
   KFACTORY_IMPLEMENTATION_REF_KINDS,
   type KFactoryImplementationRef,
 } from './handoff-schema';
-import { loadKFactoryTaskContext, lockKFactoryTaskContext } from './task-context';
+import {
+  kfactoryTaskRevisionContainsUnits,
+  loadKFactoryTaskContext,
+  loadKFactoryTaskRevisionContext,
+  lockKFactoryTaskContext,
+} from './task-context';
 
 export const MAX_KFACTORY_HANDOFF_REQUEST_BYTES = 2 * 1024 * 1024;
 export const MAX_KFACTORY_HANDOFF_TEXT_CHARS = 100_000;
@@ -248,6 +253,8 @@ type HandoffCurrentRow = HandoffRow & {
   currentRevisionImplementationRefs: unknown;
   currentRevisionCreatedBy: string;
   currentRevisionCreatedAt: Date;
+  currentRevisionSummaryContentId: string;
+  currentRevisionNotesContentId: string;
 };
 
 const handoffRevisionJoin = and(
@@ -271,6 +278,8 @@ const handoffSelection = {
   currentRevisionImplementationRefs: handoffRevisions.implementationRefs,
   currentRevisionCreatedBy: handoffRevisions.createdBy,
   currentRevisionCreatedAt: handoffRevisions.createdAt,
+  currentRevisionSummaryContentId: handoffRevisions.summaryContentId,
+  currentRevisionNotesContentId: handoffRevisions.notesContentId,
 };
 
 function parseKind(value: string): KFactoryHandoffKind {
@@ -421,16 +430,20 @@ async function loadOutputPublications(
     .filter((value): value is KFactoryArtifactPublicationSummary => value !== undefined);
 }
 
-async function readHandoffText(
+async function readHandoffTexts(
   db: KFactoryDatabase,
   store: KFactoryBlobStore,
   ownerId: string,
-  contentId: string
+  contentIds: readonly string[]
 ) {
-  const stream = await readKFactoryContent(db, store, ownerId, contentId);
-  if (!stream) throw new Error('KFactory handoff content is unavailable');
-  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
-  return utf8Decoder.decode(bytes);
+  const streams = await readKFactoryContents(db, store, ownerId, contentIds);
+  return Promise.all(
+    streams.map(async stream => {
+      if (!stream) throw new Error('KFactory handoff content is unavailable');
+      const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+      return utf8Decoder.decode(bytes);
+    })
+  );
 }
 
 export async function publishKFactoryHandoff(
@@ -599,8 +612,7 @@ export async function publishKFactoryHandoff(
         const revisionId = randomUUID();
         const handoffId = current?.id ?? randomUUID();
         const version = input.input.expectedVersion + 1;
-        await publishKFactoryContent(tx, input.ownerId, summaryContentId);
-        await publishKFactoryContent(tx, input.ownerId, notesContentId);
+        await publishKFactoryContentBatch(tx, input.ownerId, [summaryContentId, notesContentId]);
         if (!current) {
           await tx.insert(handoffs).values({
             id: handoffId,
@@ -641,18 +653,22 @@ export async function publishKFactoryHandoff(
           createdBy: actorUserId,
           createdAt: now,
         });
-        for (const [position, publicationId] of outputPublicationIds.entries()) {
-          const publication = publicationById.get(publicationId);
-          if (!publication) throw new KFactoryHandoffNotFoundError();
-          await tx.insert(handoffRevisionOutputs).values({
-            revisionId,
-            taskId: input.taskId,
-            producerUnitId: input.input.unitId,
-            position,
-            publicationId,
-            documentId: publication.documentId,
-            documentRevisionId: publication.documentRevisionId,
-          });
+        if (outputPublicationIds.length > 0) {
+          await tx.insert(handoffRevisionOutputs).values(
+            outputPublicationIds.map((publicationId, position) => {
+              const publication = publicationById.get(publicationId);
+              if (!publication) throw new KFactoryHandoffNotFoundError();
+              return {
+                revisionId,
+                taskId: input.taskId,
+                producerUnitId: input.input.unitId,
+                position,
+                publicationId,
+                documentId: publication.documentId,
+                documentRevisionId: publication.documentRevisionId,
+              };
+            })
+          );
         }
         await appendKFactoryJournalEntry(tx, {
           ownerId: input.ownerId,
@@ -741,9 +757,12 @@ export async function listKFactoryHandoffs(
     return { status: 'invalid_request' };
   }
 
-  const context = await loadKFactoryTaskContext(db, ownerId, taskId);
+  const context = await loadKFactoryTaskRevisionContext(db, ownerId, taskId);
   if (!context) return { status: 'not_found' };
-  if (input.unitId !== undefined && !context.unitIds.has(input.unitId)) {
+  if (
+    input.unitId !== undefined &&
+    !(await kfactoryTaskRevisionContainsUnits(db, context.currentRevisionId, [input.unitId]))
+  ) {
     return { status: 'not_found' };
   }
 
@@ -800,35 +819,23 @@ export async function getKFactoryHandoff(
 ): Promise<KFactoryHandoff | null> {
   const current = await loadHandoffCurrentRow(db, { ownerId, taskId, handoffId });
   if (!current) return null;
-  const [currentRevisionDetails] = await db
-    .select({
-      summaryContentId: handoffRevisions.summaryContentId,
-      notesContentId: handoffRevisions.notesContentId,
-    })
-    .from(handoffRevisions)
-    .where(
-      and(
-        eq(handoffRevisions.id, current.currentRevisionRowId),
-        eq(handoffRevisions.handoffId, current.id),
-        eq(handoffRevisions.taskId, taskId)
-      )
-    )
-    .limit(1);
-  if (!currentRevisionDetails) throw new Error('KFactory handoff revision is unavailable');
-  const revisionRows = await loadRevisionRows(db, { ownerId, taskId, handoffId });
-  const outputIds = await loadOutputPublicationIds(
-    db,
-    revisionRows.map(row => row.id)
-  );
+  const [revisionData, [summary, notes]] = await Promise.all([
+    loadRevisionRows(db, { ownerId, taskId, handoffId }).then(async revisionRows => ({
+      revisionRows,
+      outputIds: await loadOutputPublicationIds(
+        db,
+        revisionRows.map(row => row.id)
+      ),
+    })),
+    readHandoffTexts(db, store, ownerId, [
+      current.currentRevisionSummaryContentId,
+      current.currentRevisionNotesContentId,
+    ]),
+  ]);
+  const { revisionRows, outputIds } = revisionData;
   const revisions = revisionRows.map(row => toRevisionSummary(row, outputIds.get(row.id) ?? []));
   const currentOutputIds = outputIds.get(current.currentRevisionRowId) ?? [];
-  const summary = await readHandoffText(
-    db,
-    store,
-    ownerId,
-    currentRevisionDetails.summaryContentId
-  );
-  const notes = await readHandoffText(db, store, ownerId, currentRevisionDetails.notesContentId);
+  const outputs = await loadOutputPublications(db, ownerId, taskId, currentOutputIds);
   return {
     id: current.id,
     taskId: current.taskId,
@@ -852,7 +859,7 @@ export async function getKFactoryHandoff(
       ),
       summary,
       notes,
-      outputs: await loadOutputPublications(db, ownerId, taskId, currentOutputIds),
+      outputs,
     },
     revisions,
     createdAt: current.createdAt.toISOString(),
@@ -898,15 +905,17 @@ export async function getKFactoryHandoffRevision(
     )
     .limit(1);
   if (!row) return null;
-  const outputIds = await loadOutputPublicationIds(db, [row.id]);
+  const [outputIds, [summary, notes]] = await Promise.all([
+    loadOutputPublicationIds(db, [row.id]),
+    readHandoffTexts(db, store, ownerId, [row.summaryContentId, row.notesContentId]),
+  ]);
   const currentOutputIds = outputIds.get(row.id) ?? [];
-  const summary = await readHandoffText(db, store, ownerId, row.summaryContentId);
-  const notes = await readHandoffText(db, store, ownerId, row.notesContentId);
+  const outputs = await loadOutputPublications(db, ownerId, taskId, currentOutputIds);
   return {
     ...toRevisionSummary(row, currentOutputIds),
     summary,
     notes,
-    outputs: await loadOutputPublications(db, ownerId, taskId, currentOutputIds),
+    outputs,
   };
 }
 
@@ -917,9 +926,8 @@ export async function getKFactoryUnitDiscovery(
   unitId: string
 ): Promise<KFactoryUnitDiscoveryResult | null> {
   if (!kfactoryDocumentUnitIdSchema.safeParse(unitId).success) return null;
-  const context = await loadKFactoryTaskContext(db, ownerId, taskId);
+  const context = await loadKFactoryTaskRevisionContext(db, ownerId, taskId);
   if (!context) return null;
-  if (!context.unitIds.has(unitId)) return null;
 
   const units = await db
     .select({
@@ -931,26 +939,25 @@ export async function getKFactoryUnitDiscovery(
     .from(taskRevisionUnits)
     .where(eq(taskRevisionUnits.revisionId, context.currentRevisionId))
     .orderBy(asc(taskRevisionUnits.position));
-
-  const conditions = await db
-    .select({
-      prerequisiteUnitId: taskRevisionUnitConditions.prerequisiteUnitId,
-      prerequisiteState: taskRevisionUnitConditions.prerequisiteState,
-      position: taskRevisionUnitConditions.position,
-    })
-    .from(taskRevisionUnitConditions)
-    .where(
-      and(
-        eq(taskRevisionUnitConditions.revisionId, context.currentRevisionId),
-        eq(taskRevisionUnitConditions.unitId, unitId)
-      )
-    )
-    .orderBy(asc(taskRevisionUnitConditions.position));
+  if (!units.some(unit => unit.unitId === unitId)) return null;
 
   const unitIds = units.map(unit => unit.unitId);
-  const handoffByUnit = new Map<string, KFactoryHandoffSummary>();
-  if (unitIds.length > 0) {
-    const handoffRows = await db
+  const [conditions, handoffRows, references] = await Promise.all([
+    db
+      .select({
+        prerequisiteUnitId: taskRevisionUnitConditions.prerequisiteUnitId,
+        prerequisiteState: taskRevisionUnitConditions.prerequisiteState,
+        position: taskRevisionUnitConditions.position,
+      })
+      .from(taskRevisionUnitConditions)
+      .where(
+        and(
+          eq(taskRevisionUnitConditions.revisionId, context.currentRevisionId),
+          eq(taskRevisionUnitConditions.unitId, unitId)
+        )
+      )
+      .orderBy(asc(taskRevisionUnitConditions.position)),
+    db
       .select(handoffSelection)
       .from(handoffs)
       .innerJoin(handoffRevisions, handoffRevisionJoin)
@@ -960,24 +967,43 @@ export async function getKFactoryUnitDiscovery(
           eq(handoffs.taskId, taskId),
           inArray(handoffs.producerUnitId, unitIds)
         )
-      );
-    const outputIds = await loadOutputPublicationIds(
+      ),
+    loadKFactoryLatestArtifactReferences(db, {
+      ownerId,
+      taskId,
+      producerUnitIds: unitIds,
+    }),
+  ]);
+
+  const targetHandoffRow = handoffRows.find(row => row.producerUnitId === unitId);
+  const loadRevisionSummaries = async (): Promise<KFactoryHandoffRevisionSummary[]> => {
+    if (!targetHandoffRow) return [];
+    const rows = await loadRevisionRows(db, {
+      ownerId,
+      taskId,
+      handoffId: targetHandoffRow.id,
+    });
+    const revisionOutputIds = await loadOutputPublicationIds(
+      db,
+      rows.map(row => row.id)
+    );
+    return rows.map(row => toRevisionSummary(row, revisionOutputIds.get(row.id) ?? []));
+  };
+  const [outputIds, revisions] = await Promise.all([
+    loadOutputPublicationIds(
       db,
       handoffRows.map(row => row.currentRevisionRowId)
-    );
-    for (const row of handoffRows) {
-      handoffByUnit.set(
-        row.producerUnitId,
-        toHandoffSummaryFromCurrent(row, outputIds.get(row.currentRevisionRowId) ?? [])
-      );
-    }
-  }
+    ),
+    loadRevisionSummaries(),
+  ]);
 
-  const references = await loadKFactoryLatestArtifactReferences(db, {
-    ownerId,
-    taskId,
-    producerUnitIds: unitIds,
-  });
+  const handoffByUnit = new Map<string, KFactoryHandoffSummary>();
+  for (const row of handoffRows) {
+    handoffByUnit.set(
+      row.producerUnitId,
+      toHandoffSummaryFromCurrent(row, outputIds.get(row.currentRevisionRowId) ?? [])
+    );
+  }
   const outputsByUnit = new Map<string, KFactoryArtifactPublicationReference[]>();
   for (const reference of references) {
     const list = outputsByUnit.get(reference.producerUnitId) ?? [];
@@ -986,15 +1012,6 @@ export async function getKFactoryUnitDiscovery(
   }
 
   const handoff = handoffByUnit.get(unitId) ?? null;
-  let revisions: KFactoryHandoffRevisionSummary[] = [];
-  if (handoff) {
-    const rows = await loadRevisionRows(db, { ownerId, taskId, handoffId: handoff.id });
-    const outputIds = await loadOutputPublicationIds(
-      db,
-      rows.map(row => row.id)
-    );
-    revisions = rows.map(row => toRevisionSummary(row, outputIds.get(row.id) ?? []));
-  }
 
   return {
     taskId,

@@ -7,6 +7,8 @@ import {
   ENKRYPT_PII_GROUPS,
   ENKRYPT_REVISE_DETECTOR_ACTIONS,
   ENKRYPT_RULE_FRAMEWORKS,
+  enkryptGuardrailsConfigKey,
+  enkryptGuardrailsConfigsEqual,
   EnkryptGuardrailsFormDraftSchema,
   EnkryptPiiGroupSchema,
   EnkryptPolicyRuleSchema,
@@ -350,5 +352,69 @@ describe('Enkrypt detector contracts', () => {
     expect(hasRequiredPiiGroups({ enabled: true, groups: ['api_key'] })).toBe(true);
     expect(hasUniquePiiGroups(['api_key', 'credentials'])).toBe(true);
     expect(hasUniquePiiGroups(['api_key', 'api_key'])).toBe(false);
+  });
+});
+
+describe('shared guardrails config identity', () => {
+  const baseConfig = (ruleText = 'First rule') => ({
+    enabled: true,
+    group_id: null as string | null,
+    detectors: {
+      injection_attack: { enabled: true, action: 'log' as const },
+      pii: { enabled: true, action: 'log' as const, groups: ['api_key', 'credentials'] },
+      policy_violation: {
+        enabled: true,
+        action: 'block' as const,
+        format: 'rules' as const,
+        policy_text: '',
+        rules: [
+          {
+            id: 'rule-1',
+            display_text: 'Rule one',
+            text: ruleText,
+            risk_category: 'privacy_data_protection' as const,
+            applicability: 'user' as const,
+            severity: 'high' as const,
+            frameworks: ['gdpr' as const],
+          },
+        ],
+      },
+    },
+  });
+
+  it('ignores PII group order and object key order in keys and equality', () => {
+    const saved = baseConfig();
+    const reordered = {
+      ...saved,
+      detectors: {
+        ...saved.detectors,
+        pii: {
+          ...saved.detectors.pii,
+          groups: [...saved.detectors.pii.groups].reverse(),
+        },
+      },
+    };
+
+    expect(enkryptGuardrailsConfigKey(reordered)).toBe(enkryptGuardrailsConfigKey(saved));
+    expect(enkryptGuardrailsConfigsEqual(reordered, saved)).toBe(true);
+  });
+
+  it('treats a null and an empty group id as equivalent', () => {
+    const saved = baseConfig();
+    const withoutGroup = { ...saved, group_id: '' };
+
+    expect(enkryptGuardrailsConfigKey(withoutGroup)).toBe(enkryptGuardrailsConfigKey(saved));
+    expect(enkryptGuardrailsConfigsEqual(withoutGroup, saved)).toBe(true);
+  });
+
+  it('detects field changes generically without enumerating detectors or rule fields', () => {
+    const saved = baseConfig();
+    const changedRule = baseConfig('Changed rule');
+    const changedDetector = baseConfig();
+    (changedDetector.detectors as Record<string, unknown>).extra_detector = { enabled: true };
+
+    expect(enkryptGuardrailsConfigsEqual(saved, changedRule)).toBe(false);
+    expect(enkryptGuardrailsConfigKey(saved)).not.toBe(enkryptGuardrailsConfigKey(changedRule));
+    expect(enkryptGuardrailsConfigsEqual(saved, changedDetector)).toBe(false);
   });
 });

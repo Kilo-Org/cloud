@@ -51,11 +51,39 @@ export function getAnalysisIncompleteCount(analysis: DashboardStats['analysis'])
   return analysis.triageComplete + analysis.analyzing + analysis.notAnalyzed + analysis.failed;
 }
 
-function complianceTone(compliance: number): DashboardMetricTone {
+export function getSlaComplianceTone(compliance: number): DashboardMetricTone {
   if (compliance < 70) {
     return 'danger';
   }
   return compliance < 90 ? 'warning' : 'neutral';
+}
+
+export type SecurityActionPostureCounts = {
+  total: number;
+  exploitable: number;
+  decisionsPending: number;
+  analysisIncomplete: number;
+  noImmediateAction: number;
+  decisionPercentage: number;
+};
+
+export function getActionPostureCounts(
+  analysis: DashboardStats['analysis']
+): SecurityActionPostureCounts {
+  const total = analysis.total;
+  const decisionsPending = analysis.needsReview;
+  const analysisIncomplete = getAnalysisIncompleteCount(analysis);
+  return {
+    total,
+    exploitable: analysis.exploitable,
+    decisionsPending,
+    analysisIncomplete,
+    noImmediateAction: Math.max(
+      0,
+      total - analysis.exploitable - decisionsPending - analysisIncomplete
+    ),
+    decisionPercentage: total > 0 ? Math.round((decisionsPending / total) * 100) : 0,
+  };
 }
 
 export type SecuritySeverityBreakdown = {
@@ -131,7 +159,7 @@ export function buildSecurityDashboardMetricValues(
       percentage,
       withinSla: data.sla.overall.withinSla,
       total: data.sla.overall.total,
-      tone: percentage === null ? 'neutral' : complianceTone(percentage),
+      tone: percentage === null ? 'neutral' : getSlaComplianceTone(percentage),
     },
     deadlinePassed: {
       count: data.sla.overall.overdue,

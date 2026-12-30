@@ -20,6 +20,13 @@ import {
 } from './SecurityAgentContext';
 import { getSecurityAgentHelpContent, getSecurityAgentNavItems } from './SecurityAgentLayout';
 import {
+  SECURITY_AGENT_ROUTES,
+  getSecurityAgentRoutePath,
+  matchSecurityAgentRoute,
+  matchSecurityAgentRouteRemainder,
+  type SecurityAgentRouteKey,
+} from './security-agent-setup-state';
+import {
   buildSecurityConfigSavePayload,
   buildSecurityConfigFormState,
   type SecurityConfigSavePayload,
@@ -168,6 +175,90 @@ describe('Security Agent help content', () => {
     expect(getSecurityAgentHelpContent('/another-page', personalBasePath).title).toBe(
       'Security Agent help'
     );
+  });
+
+  it('keeps the route table, paths, help, navigation, and query scope aligned', () => {
+    const basePath = '/security-agent';
+    const expected: Record<
+      SecurityAgentRouteKey,
+      {
+        segment: string;
+        helpTitle: string;
+        queryScope: { shouldQueryRepositories: boolean; shouldQueryActiveCommands: boolean };
+      }
+    > = {
+      dashboard: {
+        segment: '',
+        helpTitle: 'Dashboard help',
+        queryScope: { shouldQueryRepositories: true, shouldQueryActiveCommands: true },
+      },
+      findings: {
+        segment: 'findings',
+        helpTitle: 'Findings help',
+        queryScope: { shouldQueryRepositories: true, shouldQueryActiveCommands: true },
+      },
+      auditReport: {
+        segment: 'audit-report',
+        helpTitle: 'Audit report help',
+        queryScope: { shouldQueryRepositories: false, shouldQueryActiveCommands: false },
+      },
+      config: {
+        segment: 'config',
+        helpTitle: 'Settings help',
+        queryScope: { shouldQueryRepositories: true, shouldQueryActiveCommands: false },
+      },
+    };
+    const routeKeys = Object.keys(expected) as SecurityAgentRouteKey[];
+    expect(Object.keys(SECURITY_AGENT_ROUTES).sort()).toEqual([...routeKeys].sort());
+
+    for (const route of routeKeys) {
+      const { segment, helpTitle, queryScope } = expected[route];
+      const path = segment === '' ? basePath : `${basePath}/${segment}`;
+
+      expect(SECURITY_AGENT_ROUTES[route].segment).toBe(segment);
+      expect(getSecurityAgentRoutePath(basePath, route)).toBe(path);
+      expect(matchSecurityAgentRoute(path, basePath)).toBe(route);
+      expect(getSecurityAgentHelpContent(path, basePath).title).toBe(helpTitle);
+      expect(
+        getSecurityAgentNavItems({ basePath, showSetupOnly: false, isEnabled: true }).some(
+          item => item.href === path
+        )
+      ).toBe(true);
+      expect(
+        selectSecurityAgentRouteQueryScope({
+          isOrg: false,
+          organizationId: undefined,
+          hasIntegration: true,
+          isLoadingPermission: false,
+          isLoadingConfig: false,
+          permissionError: null,
+          configError: null,
+          isEnabled: true,
+          hasConfig: true,
+          pathname: path,
+        })
+      ).toEqual(queryScope);
+    }
+  });
+
+  it('matches only exact route segments and avoids prototype keys', () => {
+    const basePath = '/security-agent';
+
+    expect(matchSecurityAgentRoute(basePath, basePath)).toBe('dashboard');
+    expect(matchSecurityAgentRoute(`${basePath}/`, basePath)).toBe('dashboard');
+    expect(matchSecurityAgentRouteRemainder([])).toBe('dashboard');
+    expect(matchSecurityAgentRouteRemainder([''])).toBe('dashboard');
+    expect(matchSecurityAgentRoute(`${basePath}/findings/finding-1`, basePath)).toBe('findings');
+    expect(matchSecurityAgentRoute(`${basePath}/audit-report/2026`, basePath)).toBe('auditReport');
+    expect(matchSecurityAgentRoute(`${basePath}/config/repositories`, basePath)).toBe('config');
+    expect(matchSecurityAgentRoute(`${basePath}/dashboard`, basePath)).toBeNull();
+    expect(matchSecurityAgentRoute(`${basePath}-other/config`, basePath)).toBeNull();
+    expect(matchSecurityAgentRoute(`${basePath}/findings-extra`, basePath)).toBeNull();
+    expect(matchSecurityAgentRoute(`${basePath}//findings`, basePath)).toBeNull();
+    expect(matchSecurityAgentRoute(`${basePath}/unknown`, basePath)).toBeNull();
+    expect(matchSecurityAgentRoute(`${basePath}/toString`, basePath)).toBeNull();
+    expect(matchSecurityAgentRouteRemainder(['toString'])).toBeNull();
+    expect(matchSecurityAgentRouteRemainder(['', 'findings'])).toBeNull();
   });
 });
 
@@ -558,6 +649,10 @@ describe('SecurityAgentProvider queries', () => {
     ['/security-agent/config', false, true, false],
     ['/security-agent/config/repositories', true, true, false],
     ['/security-agent/audit-report', true, false, false],
+    ['/security-agent//findings', true, false, false],
+    ['/security-agent/findings-extra', true, false, false],
+    ['/security-agent/toString', true, false, false],
+    ['/security-agent/dashboard', true, false, false],
     ['/security-agent-other/config', true, false, false],
     ['/unrelated', true, false, false],
     [null, true, false, false],

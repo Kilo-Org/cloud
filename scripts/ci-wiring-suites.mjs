@@ -70,6 +70,8 @@ export const wiringSuites = [
   'scripts/ci/check-cache-key.test.mjs',
   'scripts/ci/pack-selected-tests.test.mjs',
   'scripts/ci/selected-obligations.test.mjs',
+  'scripts/ci/kwf-plan.test.mjs',
+  'scripts/ci/kwf-task.test.mjs',
   'scripts/ci/run-packed-tests.test.mjs',
   'scripts/ci/check-uts-migrations-needed.test.mjs',
   'scripts/ci/cancel-destroyed-merge-group.test.mjs',
@@ -104,7 +106,7 @@ export const wiringSuiteSeconds = {
   'scripts/sync-eas-secrets.test.mjs': 1,
   'scripts/preserve-kiloclaw-image.test.mjs': 1,
   'scripts/vercel-live-commit.test.mjs': 1,
-  'scripts/vercel-app-decision.test.mjs': 15,
+  'scripts/vercel-app-decision.test.mjs': 11,
   'scripts/workflow-fingerprint.test.mjs': 1,
   'scripts/main-workflow-failure.test.mjs': 1,
   'scripts/production-deploy-failure.test.mjs': 1,
@@ -112,7 +114,7 @@ export const wiringSuiteSeconds = {
   'scripts/mobile-sbom-workflow.test.mjs': 1,
   'scripts/sts-deployment-watch.test.mjs': 1,
   'scripts/wrangler-nonproduction-fence.test.mjs': 1,
-  'scripts/sts-deploy-token.test.mjs': 14,
+  'scripts/sts-deploy-token.test.mjs': 3,
   'scripts/inherit-secret-bindings.test.mjs': 3,
   'scripts/r2-temp-credentials.test.mjs': 1,
   'scripts/sts-bundle-action.test.mjs': 4,
@@ -129,14 +131,16 @@ export const wiringSuiteSeconds = {
   'scripts/ci/match-path-filters.test.mjs': 2,
   'scripts/ci/cloud-agent-plan.test.mjs': 4,
   'scripts/ci/full-inventory.test.mjs': 2,
-  'scripts/ci/full-verdict.test.mjs': 17,
+  'scripts/ci/full-verdict.test.mjs': 8,
   'scripts/ci/deploy-batch.test.mjs': 1,
   'scripts/ci/deploy-candidate.test.mjs': 1,
   'scripts/ci/deploy-reader-probe.test.mjs': 1,
   'scripts/pnpm-store-node-cache.test.mjs': 1,
-  'scripts/ci/check-cache-key.test.mjs': 17,
+  'scripts/ci/check-cache-key.test.mjs': 4,
   'scripts/ci/pack-selected-tests.test.mjs': 1,
   'scripts/ci/selected-obligations.test.mjs': 66,
+  'scripts/ci/kwf-plan.test.mjs': 7,
+  'scripts/ci/kwf-task.test.mjs': 8,
   'scripts/ci/run-packed-tests.test.mjs': 3,
   'scripts/ci/check-uts-migrations-needed.test.mjs': 1,
   'scripts/ci/cancel-destroyed-merge-group.test.mjs': 1,
@@ -155,7 +159,7 @@ export const wiringSuiteParts = {
     defaultSeconds: 0.5,
   },
   'scripts/deployment-workflows.test.mjs': {
-    parts: 4,
+    parts: 8,
     // The harness runs tests on a worker pool, so part weights approximate
     // measured test seconds divided by the runner's four worker slots.
     defaultSeconds: 0.25,
@@ -191,17 +195,17 @@ export const wiringSuiteParts = {
   'scripts/ci/execution-record.test.mjs': {
     parts: 12,
     testSeconds: {
-      'wrapper exits when the child fills stderr and both pipes are unread, including rerun': 12,
-      'wrapper exits with child status when the record write stalls on an unread pipe (exit 0)': 12,
-      'wrapper exits with child status when the record write stalls on an unread pipe (exit 7)': 12,
-      'wrapper exits with child status when the record write stalls on an unread pipe (both unread, exit 0)': 12,
-      'wrapper exits with child status when the record write stalls on an unread pipe (both unread, exit 7)': 12,
-      'run-test-scripts exits when records stall on an unread pipe and flushes failure report (unread stdout, passing)': 12,
-      'run-test-scripts exits when records stall on an unread pipe and flushes failure report (unread stdout, failing)': 12,
-      'run-test-scripts exits when records stall on an unread pipe and flushes failure report (slow stderr drain)': 12,
-      'run-test-scripts exits when records stall on an unread pipe and flushes failure report (both unread, passing)': 12,
-      'run-test-scripts exits when records stall on an unread pipe and flushes failure report (both unread, failing)': 12,
-      'run-test-scripts exits when records stall on an unread pipe and flushes failure report (stdout closed mid-drain)': 4,
+      'wrapper exits when the child fills stderr and both pipes are unread, including rerun': 1,
+      'wrapper exits with child status when the record write stalls on an unread pipe (exit 0)': 1,
+      'wrapper exits with child status when the record write stalls on an unread pipe (exit 7)': 1,
+      'wrapper exits with child status when the record write stalls on an unread pipe (both unread, exit 0)': 1,
+      'wrapper exits with child status when the record write stalls on an unread pipe (both unread, exit 7)': 1,
+      'run-test-scripts exits when records stall on an unread pipe and flushes failure report (unread stdout, passing)': 1,
+      'run-test-scripts exits when records stall on an unread pipe and flushes failure report (unread stdout, failing)': 5,
+      'run-test-scripts exits when records stall on an unread pipe and flushes failure report (slow stderr drain)': 5,
+      'run-test-scripts exits when records stall on an unread pipe and flushes failure report (both unread, passing)': 1,
+      'run-test-scripts exits when records stall on an unread pipe and flushes failure report (both unread, failing)': 1,
+      'run-test-scripts exits when records stall on an unread pipe and flushes failure report (stdout closed mid-drain)': 3,
       'closed stdout pipe keeps the wrapped exit status with recording on': 2,
       'real vitest fixture project records controlled failed-file recovery': 2,
     },
@@ -217,6 +221,15 @@ export const wiringSuiteParts = {
       'scanCommitRange deepens only the history needed to complete a shallow range': 3,
       'scanCommitRange deepens a long base history when the branch reaches the root': 2,
       'scanCommitRange deepens both endpoints for an unmerged branch': 2,
+    },
+  },
+  'scripts/vercel-app-decision.test.mjs': {
+    parts: 4,
+    defaultSeconds: 0.3,
+    testSeconds: {
+      'a config/env change stages only the Vercel app whose resolved production vars changed': 5,
+      'a GitHub-only manifest change without Vercel targets stages neither Vercel app': 2,
+      'removing a Vercel env var changes the target digest and stages only that app': 2,
     },
   },
 };
@@ -244,7 +257,7 @@ export const wiringExtras = [
   },
 ];
 
-export const WIRING_SHARD_COUNT = 8;
+export const WIRING_SHARD_COUNT = 12;
 
 export const wiringShardCommand = 'node scripts/ci-wiring-suites.mjs --shard "$SHARD"';
 

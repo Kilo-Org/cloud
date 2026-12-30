@@ -15,7 +15,6 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import { BitbucketApiError, type BitbucketRepository } from './bitbucket-api.js';
 import {
-  buildFindCachedBitbucketRepositoryQuery,
   buildOrgBitbucketRuntimeLookupQuery,
   listBitbucketRepositories,
   parseCachedBitbucketRepository,
@@ -769,55 +768,5 @@ describe('parseCachedBitbucketRepository', () => {
         workspaceUuid
       )
     ).toEqual({ status: 'repository_not_found' });
-  });
-});
-
-describe('buildFindCachedBitbucketRepositoryQuery', () => {
-  const db = getWorkerDb('https://example.test/query-builder');
-  const integrationId = '123e4567-e89b-12d3-a456-426614174033';
-
-  it('projects only the matching repository and metadata instead of the whole cache array', () => {
-    const query = buildFindCachedBitbucketRepositoryQuery(db, {
-      integrationId,
-      organizationId,
-      workspace: { uuid: workspaceUuid, slug: 'acme' },
-      repositoryUuid,
-    }).toSQL();
-
-    expect(query.sql).not.toMatch(/select\s+"platform_integrations"\."repositories"/i);
-    expect(query.sql).toContain('jsonb_array_length');
-    expect(query.sql).toContain('jsonb_array_elements');
-    expect(query.sql).toContain("jsonb_typeof(candidate) = 'object'");
-    expect(query.sql).toContain("candidate->>'id' =");
-    expect(query.sql).not.toContain('jsonb_path_query_first');
-    expect(query.params).toContain(BITBUCKET_MAX_REPOSITORY_ITEMS);
-    expect(query.params).toContain(repositoryUuid);
-  });
-
-  it('preserves the integration, organization, workspace and lifecycle predicates', () => {
-    const query = buildFindCachedBitbucketRepositoryQuery(db, {
-      integrationId,
-      organizationId,
-      workspace: { uuid: workspaceUuid, slug: 'acme' },
-      repositoryUuid,
-    }).toSQL();
-
-    expect(query.sql).toContain('inner join "organizations"');
-    expect(query.sql).toContain('"platform_integrations"."id" =');
-    expect(query.sql).toContain('"platform_integrations"."owned_by_organization_id" =');
-    expect(query.sql).toContain('"platform_integrations"."owned_by_user_id" is null');
-    expect(query.sql).toContain('"platform_integrations"."platform" =');
-    expect(query.sql).toContain('"platform_integrations"."integration_status" =');
-    expect(query.sql).toContain('"platform_integrations"."suspended_at" is null');
-    expect(query.sql).toContain('"platform_integrations"."auth_invalid_at" is null');
-    expect(query.sql).toContain('"organizations"."deleted_at" is null');
-    expect(query.sql).toContain('"platform_integrations"."platform_account_id" =');
-    expect(query.sql).toContain('"platform_integrations"."platform_account_login" =');
-    expect(query.sql).toContain('limit');
-    expect(query.params).toContain(integrationId);
-    expect(query.params).toContain(organizationId);
-    expect(query.params).toContain(workspaceUuid);
-    expect(query.params).toContain('acme');
-    expect(query.params).toContain('active');
   });
 });

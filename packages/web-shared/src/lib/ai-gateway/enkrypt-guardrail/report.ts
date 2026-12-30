@@ -274,6 +274,11 @@ export const EnkryptGuardrailReportSchema = z.object({
    * from reports written before it was configurable, when it was always `ENKRYPT_GUARDRAIL_TIMEOUT_MS`.
    */
   deadline_ms: z.number().optional(),
+  /**
+   * The most characters a scan can send in one call, from the gateway configuration's Enkrypt
+   * limits. Absent from reports written before it was configurable, when it was always 100,000.
+   */
+  max_scan_characters: z.number().optional(),
   scans: z.array(EnkryptInputScanReportSchema),
 });
 

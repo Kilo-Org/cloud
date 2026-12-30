@@ -2,8 +2,7 @@ import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations
 import type { Organization } from '@kilocode/db/schema';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import type { GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
-import { getMostRecentSeatPurchase } from '@kilocode/web-shared/lib/organizations/organization-seat-purchases';
-import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
+import { readCachedOrganizationEntitlement } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import {
   classifyOrganizationEntitlement,
   getOrganizationTrialEndDate,
@@ -77,26 +76,12 @@ function hasRowLevelEntitlementBypass(organization: Organization): boolean {
   );
 }
 
-async function classifyBillingOrganizationRow(
-  billingOrganization: Organization
-): Promise<OrganizationEntitlementClassification> {
-  let latestSeatPurchaseStatus: string | null = null;
-  if (!hasRowLevelEntitlementBypass(billingOrganization)) {
-    const latestPurchase = await getMostRecentSeatPurchase(billingOrganization.id);
-    latestSeatPurchaseStatus = latestPurchase?.subscription_status ?? null;
-  }
-  return classifyOrganizationEntitlement({
-    organization: billingOrganization,
-    latestSeatPurchaseStatus,
-    now: new Date(),
-  });
-}
-
 /**
  * Computes the `organizations.trialStatus` payload from the organization row and
- * request auth already resolved for an SSR page load. Root organizations use the
- * loaded row directly, and row-level entitlements that already guarantee a
- * subscription skip the seat-purchase read.
+ * request auth already resolved for an SSR page load. Root organizations whose
+ * loaded row has a row-level entitlement bypass skip all entitlement reads;
+ * every other organization reuses the bounded entitlement cache so repeated
+ * prefetches and child-organization pages avoid uncached Postgres reads.
  */
 export async function resolveOrganizationTrialStatus({
   organization,
@@ -125,15 +110,28 @@ export async function resolveOrganizationTrialStatus({
     surface: 'server-component',
   }) as unknown as TRPCContext;
 
-  const billingOrganization = organization.parent_organization_id
-    ? await getOrganizationById(organization.parent_organization_id)
-    : organization;
-  if (!billingOrganization) {
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'Billing organization unavailable' });
+  let billingOrganization: Organization;
+  let classification: OrganizationEntitlementClassification;
+  if (!organization.parent_organization_id && hasRowLevelEntitlementBypass(organization)) {
+    billingOrganization = organization;
+    classification = classifyOrganizationEntitlement({
+      organization,
+      latestSeatPurchaseStatus: null,
+      now: new Date(),
+    });
+  } else {
+    const entitlement = await readCachedOrganizationEntitlement(organization.id);
+    signal?.throwIfAborted();
+    if (!entitlement) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+    }
+    if (!entitlement.billingOrganization) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Billing organization unavailable' });
+    }
+    billingOrganization = entitlement.billingOrganization;
+    classification = entitlement;
   }
 
-  signal?.throwIfAborted();
-  const classification = await classifyBillingOrganizationRow(billingOrganization);
   const isParentManaged = billingOrganization.id !== organizationId.toLowerCase();
   let canCheckout = false;
   if (access.kind === 'member') {

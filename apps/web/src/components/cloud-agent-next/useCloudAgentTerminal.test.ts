@@ -25,17 +25,37 @@ jest.mock('@/lib/cloud-agent-next/websocket-manager', () => ({
   createWebSocketManager: jest.fn(),
 }));
 jest.mock('@/lib/trpc/utils', () => {
-  const mutationOptions = (key: string) => ({ meta: { key } });
-  const cloudAgentNext = {
-    createTerminal: { mutationOptions: () => mutationOptions('createTerminal') },
-    refreshTerminalTicket: { mutationOptions: () => mutationOptions('refreshTerminalTicket') },
-    resizeTerminal: { mutationOptions: () => mutationOptions('resizeTerminal') },
-    closeTerminal: { mutationOptions: () => mutationOptions('closeTerminal') },
-    reportTerminalClientFailure: {
-      mutationOptions: () => mutationOptions('reportTerminalClientFailure'),
+  type Scope = 'personal' | 'organization';
+  type RawCall = { scope: Scope; procedure: string; input: unknown };
+  const calls: RawCall[] = [];
+  const procedures = [
+    'createTerminal',
+    'refreshTerminalTicket',
+    'resizeTerminal',
+    'closeTerminal',
+    'reportTerminalClientFailure',
+  ] as const;
+  const makeProcedure = (scope: Scope, procedure: (typeof procedures)[number]) => ({
+    mutate: (input: unknown) => {
+      calls.push({ scope, procedure, input });
+      const { __run } = jest.requireMock<{
+        __run: (procedure: string, input: unknown) => unknown;
+      }>('@tanstack/react-query');
+      return Promise.resolve().then(() => __run(procedure, input));
     },
+  });
+  const makeClient = (scope: Scope) => ({
+    createTerminal: makeProcedure(scope, 'createTerminal'),
+    refreshTerminalTicket: makeProcedure(scope, 'refreshTerminalTicket'),
+    resizeTerminal: makeProcedure(scope, 'resizeTerminal'),
+    closeTerminal: makeProcedure(scope, 'closeTerminal'),
+    reportTerminalClientFailure: makeProcedure(scope, 'reportTerminalClientFailure'),
+  });
+  const client = {
+    cloudAgentNext: makeClient('personal'),
+    organizations: { cloudAgentNext: makeClient('organization') },
   };
-  return { useTRPC: () => ({ cloudAgentNext, organizations: { cloudAgentNext } }) };
+  return { __rawCalls: calls, useRawTRPCClient: () => client };
 });
 jest.mock('@tanstack/react-query', () => {
   const actual = jest.requireActual<Record<string, unknown>>('@tanstack/react-query');
@@ -48,13 +68,10 @@ jest.mock('@tanstack/react-query', () => {
   return {
     ...actual,
     __mutations: mutations,
-    useMutation: (options: { meta?: { key?: string } }) => {
-      const key = options.meta?.key ?? 'unknown';
-      return {
-        mutate: (input: unknown) => run(key, input),
-        mutateAsync: (input: unknown) => Promise.resolve(run(key, input)),
-      };
-    },
+    __run: run,
+    useMutation: jest.fn(() => {
+      throw new Error('useMutation should not be used for terminal RPCs');
+    }),
   };
 });
 jest.mock('ghostty-web', () => {
@@ -106,9 +123,13 @@ jest.mock('ghostty-web', () => {
 });
 jest.mock('./ghostty-wasm', () => ({ loadGhostty: jest.fn(async () => ({})) }));
 
-const { __mutations: mutations } = jest.requireMock<{
+const { __mutations: mutations, useMutation: mockUseMutation } = jest.requireMock<{
   __mutations: Map<string, (input: unknown) => unknown>;
+  useMutation: jest.Mock;
 }>('@tanstack/react-query');
+const { __rawCalls: rawCalls } = jest.requireMock<{
+  __rawCalls: Array<{ scope: 'personal' | 'organization'; procedure: string; input: unknown }>;
+}>('@/lib/trpc/utils');
 const { subscribeSandboxStatus } =
   jest.requireMock<typeof SandboxStatusPush>('./sandbox-status-push');
 const mockSubscribeSandboxStatus = jest.mocked(subscribeSandboxStatus);
@@ -207,6 +228,9 @@ describe('useCloudAgentTerminal sandbox observation', () => {
   let queryClient: QueryClient;
   let latest: ReturnType<typeof UseCloudAgentTerminal> | undefined;
   let currentActive = false;
+  let currentOrganizationId: string | undefined;
+  let currentRestoredPtyId: string | undefined;
+  const onPtyIdChange = jest.fn<(ptyId: string | null) => void>();
   const connect = jest.fn();
   const disconnect = jest.fn();
   const createManager = jest.mocked(createWebSocketManager);
@@ -214,8 +238,11 @@ describe('useCloudAgentTerminal sandbox observation', () => {
   function Harness() {
     latest = useCloudAgentTerminal({
       cloudAgentSessionId: 'workspace_test',
+      organizationId: currentOrganizationId,
+      restoredPtyId: currentRestoredPtyId,
       enabled: true,
       active: currentActive,
+      onPtyIdChange,
     });
     return createElement('div', { ref: latest.terminalRef });
   }
@@ -247,6 +274,7 @@ describe('useCloudAgentTerminal sandbox observation', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    rawCalls.length = 0;
     mutations.clear();
     mutations.set('createTerminal', jest.fn());
     mutations.set('refreshTerminalTicket', jest.fn());
@@ -267,6 +295,8 @@ describe('useCloudAgentTerminal sandbox observation', () => {
     terminalInstances.length = 0;
     FakeWebSocket.instances.length = 0;
     currentActive = false;
+    currentOrganizationId = undefined;
+    currentRestoredPtyId = undefined;
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     dom = installDom();
     root = createRoot(dom.container);
@@ -494,5 +524,132 @@ describe('useCloudAgentTerminal sandbox observation', () => {
     await settle();
 
     expect(createTerminal).toHaveBeenCalledTimes(2);
+  });
+
+  it('dispatches terminal RPCs without creating mutation observers on render', async () => {
+    await connectTerminal();
+
+    expect(mockUseMutation).not.toHaveBeenCalled();
+    expect(rawCalls).toContainEqual({
+      scope: 'personal',
+      procedure: 'createTerminal',
+      input: { cloudAgentSessionId: 'workspace_test', cols: 80, rows: 24 },
+    });
+
+    const callsBeforeRender = rawCalls.length;
+    currentActive = true;
+    render();
+    render();
+
+    expect(mockUseMutation).not.toHaveBeenCalled();
+    expect(rawCalls).toHaveLength(callsBeforeRender);
+  });
+
+  it('includes organizationId on organization-scoped create, resize, and close calls', async () => {
+    currentOrganizationId = 'org-123';
+    const { ws } = await connectTerminal();
+
+    expect(rawCalls).toContainEqual({
+      scope: 'organization',
+      procedure: 'createTerminal',
+      input: {
+        cloudAgentSessionId: 'workspace_test',
+        cols: 80,
+        rows: 24,
+        organizationId: 'org-123',
+      },
+    });
+
+    emit(ws, '\u0000');
+    expect(rawCalls).toContainEqual({
+      scope: 'organization',
+      procedure: 'resizeTerminal',
+      input: {
+        cloudAgentSessionId: 'workspace_test',
+        ptyId: 'pty-1',
+        cols: 80,
+        rows: 24,
+        organizationId: 'org-123',
+      },
+    });
+
+    act(() => root.unmount());
+    root = createRoot(dom.container);
+
+    expect(rawCalls).toContainEqual({
+      scope: 'organization',
+      procedure: 'closeTerminal',
+      input: { cloudAgentSessionId: 'workspace_test', ptyId: 'pty-1', organizationId: 'org-123' },
+    });
+  });
+
+  it('routes terminal ticket refresh to personal or organization procedures', async () => {
+    mutations.set(
+      'refreshTerminalTicket',
+      jest.fn(async () => ({ wsUrl: 'wss://worker.test/terminal' }))
+    );
+    currentRestoredPtyId = 'pty-restored';
+    render();
+    await settle();
+
+    expect(rawCalls).toContainEqual({
+      scope: 'personal',
+      procedure: 'refreshTerminalTicket',
+      input: { cloudAgentSessionId: 'workspace_test', ptyId: 'pty-restored' },
+    });
+
+    act(() => root.unmount());
+    root = createRoot(dom.container);
+    rawCalls.length = 0;
+    FakeWebSocket.instances.length = 0;
+    terminalInstances.length = 0;
+    currentOrganizationId = 'org-123';
+    render();
+    await settle();
+
+    expect(rawCalls).toContainEqual({
+      scope: 'organization',
+      procedure: 'refreshTerminalTicket',
+      input: {
+        cloudAgentSessionId: 'workspace_test',
+        ptyId: 'pty-restored',
+        organizationId: 'org-123',
+      },
+    });
+  });
+
+  it('absorbs rejections from fire-and-forget resize and close calls', async () => {
+    const reject = () => Promise.reject(new Error('terminal rpc failed'));
+    mutations.set('resizeTerminal', jest.fn(reject));
+    mutations.set('closeTerminal', jest.fn(reject));
+    const { ws } = await connectTerminal();
+
+    emit(ws, '\u0000');
+    await settle();
+
+    act(() => root.unmount());
+    root = createRoot(dom.container);
+    await settle();
+
+    expect(mutations.get('resizeTerminal')).toHaveBeenCalled();
+    expect(mutations.get('closeTerminal')).toHaveBeenCalled();
+  });
+
+  it('clears the persisted terminal pty id after closing the server pty on unmount', async () => {
+    const closeTerminal = jest.fn();
+    mutations.set('closeTerminal', closeTerminal);
+    await connectTerminal();
+    expect(onPtyIdChange).toHaveBeenLastCalledWith('pty-1');
+
+    onPtyIdChange.mockClear();
+    act(() => root.unmount());
+    root = createRoot(dom.container);
+    await settle();
+
+    expect(closeTerminal).toHaveBeenCalledWith({
+      cloudAgentSessionId: 'workspace_test',
+      ptyId: 'pty-1',
+    });
+    expect(onPtyIdChange).toHaveBeenCalledWith(null);
   });
 });

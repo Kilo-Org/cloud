@@ -24,8 +24,13 @@ const buildSearchCalls = vi.hoisted(() => ({ values: [] as string[] }));
 const listCommitLengths = vi.hoisted(() => ({ values: [] as number[] }));
 
 // A stable favorites array (its identity is part of the rows memo's deps) so
-// the derivation only runs when the deferred query actually changes.
-const preferences = vi.hoisted(() => ({ favorites: [] as string[] }));
+// the derivation only runs when the deferred query actually changes. The
+// favorite writers are stable spies so row callback identity can be asserted.
+const preferences = vi.hoisted(() => ({
+  favorites: [] as string[],
+  addFavorite: vi.fn<(variables: { model: string }) => void>(),
+  removeFavorite: vi.fn<(variables: { model: string }) => void>(),
+}));
 
 const slotState = vi.hoisted(() => ({ bridge: undefined as unknown }));
 
@@ -70,8 +75,8 @@ vi.mock('@/lib/hooks/use-model-preferences', () => ({
   useModelPreferences: () => ({
     favorites: preferences.favorites,
     favoritesError: null,
-    addFavorite: vi.fn(),
-    removeFavorite: vi.fn(),
+    addFavorite: preferences.addFavorite,
+    removeFavorite: preferences.removeFavorite,
   }),
 }));
 
@@ -1030,6 +1035,181 @@ describe('ModelPickerContent selected row', () => {
     /* eslint-enable typescript-eslint/no-unsafe-member-access */
 
     expect(selectedIds).toEqual(['remote-model-17']);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+});
+
+function modelRowProps(node: TestRenderer.ReactTestInstance): {
+  option: SessionModelOption;
+  selected: boolean;
+  selectedVariant: string;
+  acceptsVariant: boolean;
+  isFavorite: boolean;
+  showProvider: boolean;
+  onSelectModel: (option: SessionModelOption) => void;
+  onSelectVariant: (variant: string) => void;
+  onToggleFavorite: (option: SessionModelOption) => void;
+} {
+  /* eslint-disable typescript-eslint/no-unsafe-member-access -- react-test-renderer props are an index signature */
+  return {
+    option: node.props.option as SessionModelOption,
+    selected: node.props.selected as boolean,
+    selectedVariant: node.props.selectedVariant as string,
+    acceptsVariant: node.props.acceptsVariant as boolean,
+    isFavorite: node.props.isFavorite as boolean,
+    showProvider: node.props.showProvider as boolean,
+    onSelectModel: node.props.onSelectModel as (option: SessionModelOption) => void,
+    onSelectVariant: node.props.onSelectVariant as (variant: string) => void,
+    onToggleFavorite: node.props.onToggleFavorite as (option: SessionModelOption) => void,
+  };
+  /* eslint-enable typescript-eslint/no-unsafe-member-access */
+}
+
+function rowsById(
+  renderer: TestRenderer.ReactTestRenderer
+): Map<string, ReturnType<typeof modelRowProps>> {
+  return new Map(
+    findByType(renderer.root, 'ModelPickerOptionRow').map(node => {
+      const props = modelRowProps(node);
+      return [props.option.id, props];
+    })
+  );
+}
+
+// Interactive selection, effort and favorite changes must not invalidate every
+// mounted row: the row is memoized, its callbacks keep stable identities, and
+// only the selected row receives the active effort. These assertions pin the
+// prop identity contract that lets React skip unchanged rows, rather than
+// measuring wall-clock render time.
+describe('ModelPickerContent row prop stability', () => {
+  const optionA: SessionModelOption = {
+    ...makeOption(0),
+    id: 'model-a',
+    displayId: 'model-a',
+    variants: ['low', 'high'],
+  };
+  const optionB: SessionModelOption = {
+    ...makeOption(1),
+    id: 'model-b',
+    displayId: 'model-b',
+    variants: ['low'],
+  };
+  const optionC: SessionModelOption = {
+    ...makeOption(2),
+    id: 'model-c',
+    displayId: 'model-c',
+  };
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    buildSearchCalls.values.length = 0;
+    listCommitLengths.values.length = 0;
+    slotState.bridge = {
+      ...makeBridge(),
+      options: [optionA, optionB, optionC],
+      currentValue: optionA.id,
+      currentVariant: 'high',
+    };
+    preferences.favorites = [];
+    preferences.addFavorite.mockReset();
+    preferences.removeFavorite.mockReset();
+    routerBack.mockClear();
+  });
+
+  it('keeps row callbacks stable and scopes selectedVariant to the selected row', async () => {
+    const renderer = await mount();
+    const before = rowsById(renderer);
+    expect(before.get(optionA.id)?.selectedVariant).toBe('high');
+    expect(before.get(optionB.id)?.selectedVariant).toBe('');
+    expect(before.get(optionC.id)?.selectedVariant).toBe('');
+
+    const beforeB = before.get(optionB.id);
+    if (!beforeB) {
+      throw new Error('option B row was not rendered');
+    }
+
+    await act(async () => {
+      beforeB.onSelectModel(optionB);
+      await Promise.resolve();
+    });
+
+    const after = rowsById(renderer);
+    for (const id of [optionA.id, optionB.id, optionC.id]) {
+      const previous = before.get(id);
+      const next = after.get(id);
+      expect(next?.onSelectModel).toBe(previous?.onSelectModel);
+      expect(next?.onSelectVariant).toBe(previous?.onSelectVariant);
+      expect(next?.onToggleFavorite).toBe(previous?.onToggleFavorite);
+    }
+
+    const afterA = after.get(optionA.id);
+    const afterB = after.get(optionB.id);
+    const afterC = after.get(optionC.id);
+    expect(afterA?.selected).toBe(false);
+    expect(afterA?.selectedVariant).toBe('');
+    expect(afterB?.selected).toBe(true);
+    expect(afterB?.selectedVariant).toBe('low');
+    expect(afterC?.selectedVariant).toBe('');
+
+    // The untouched row keeps every prop identity, not just its values, so the
+    // memoized row can bail out of rendering.
+    const beforeC = before.get(optionC.id);
+    expect(afterC?.option).toBe(beforeC?.option);
+    expect(afterC?.selected).toBe(beforeC?.selected);
+    expect(afterC?.selectedVariant).toBe(beforeC?.selectedVariant);
+    expect(afterC?.acceptsVariant).toBe(beforeC?.acceptsVariant);
+    expect(afterC?.isFavorite).toBe(beforeC?.isFavorite);
+    expect(afterC?.showProvider).toBe(beforeC?.showProvider);
+    expect(afterC?.onSelectModel).toBe(beforeC?.onSelectModel);
+    expect(afterC?.onSelectVariant).toBe(beforeC?.onSelectVariant);
+    expect(afterC?.onToggleFavorite).toBe(beforeC?.onToggleFavorite);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('keeps the favorite callback stable and reads the latest favorites', async () => {
+    preferences.addFavorite.mockImplementation(({ model }) => {
+      preferences.favorites = [model];
+    });
+    preferences.removeFavorite.mockImplementation(({ model }) => {
+      preferences.favorites = preferences.favorites.filter(id => id !== model);
+    });
+
+    const renderer = await mount();
+    const before = rowsById(renderer);
+    const beforeB = before.get(optionB.id);
+    const beforeC = before.get(optionC.id);
+    if (!beforeB || !beforeC) {
+      throw new Error('expected option rows were not rendered');
+    }
+
+    await act(async () => {
+      beforeC.onToggleFavorite(optionC);
+      await Promise.resolve();
+    });
+    expect(preferences.addFavorite).toHaveBeenCalledWith({ model: optionC.id });
+
+    // A later state update publishes the new favorites to the row through the
+    // same toggle callback identity.
+    await act(async () => {
+      beforeB.onSelectModel(optionB);
+      await Promise.resolve();
+    });
+    const after = rowsById(renderer);
+    const afterC = after.get(optionC.id);
+    expect(afterC?.onToggleFavorite).toBe(beforeC.onToggleFavorite);
+    expect(afterC?.isFavorite).toBe(true);
+
+    await act(async () => {
+      beforeC.onToggleFavorite(optionC);
+      await Promise.resolve();
+    });
+    expect(preferences.removeFavorite).toHaveBeenCalledWith({ model: optionC.id });
 
     act(() => {
       renderer.unmount();

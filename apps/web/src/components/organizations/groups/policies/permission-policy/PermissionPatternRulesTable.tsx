@@ -24,6 +24,7 @@ import {
   Search,
   Trash2,
   X,
+  type LucideIcon,
 } from 'lucide-react';
 import { Button, type ButtonProps } from '@/components/ui/button';
 import {
@@ -57,6 +58,7 @@ import {
   TooltipRoot,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
+import { type AgentPermissionAction } from '@kilocode/app-shared/cloud-agent';
 import { MAX_PERMISSION_POLICY_RULES } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
 import { cn } from '@/lib/utils';
 import {
@@ -68,7 +70,11 @@ import {
 
 const secondaryIcon = 'text-muted-foreground hover:text-muted-foreground';
 const controlCell = 'border-border border-l p-0 text-center';
-export const permissionActions = ['ask', 'allow', 'deny'] as const;
+export const permissionActions = [
+  'ask',
+  'allow',
+  'deny',
+] as const satisfies readonly AgentPermissionAction[];
 const actionStyles = {
   ask: {
     label: 'Ask',
@@ -88,8 +94,11 @@ const actionStyles = {
     color:
       'hover:bg-status-destructive-surface hover:text-status-destructive data-[active=true]:bg-status-destructive-surface data-[active=true]:text-status-destructive',
   },
-} as const;
-type Action = (typeof permissionActions)[number];
+} satisfies Record<
+  AgentPermissionAction,
+  { label: string; icon: LucideIcon | null; color: string }
+>;
+type Action = AgentPermissionAction;
 export type PatternRule = { pattern: string; action: Action };
 export type PermissionPatternRow<RuleType extends PatternRule = Rule> = {
   rule: RuleType;

@@ -1,4 +1,4 @@
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import type { KFactoryDatabase } from './database';
 import { documentRevisions, documents } from './schema';
 import {
@@ -12,7 +12,7 @@ import {
   handoffRevisions,
   handoffs,
 } from './handoff-schema';
-import { loadKFactoryTaskContext } from './task-context';
+import { loadKFactoryTaskContext, type KFactoryTaskContext } from './task-context';
 
 export type KFactoryHandoffPresenceCondition = {
   satisfies: boolean;
@@ -35,6 +35,16 @@ export type KFactoryArtifactAcceptanceCondition = {
   acceptedAt: string | null;
 };
 
+const QUERY_PARAMETER_CHUNK = 1000;
+
+function chunkValues<T>(values: readonly T[], size = QUERY_PARAMETER_CHUNK): T[][] {
+  const chunks: T[][] = [];
+  for (let index = 0; index < values.length; index += size) {
+    chunks.push(values.slice(index, index + size));
+  }
+  return chunks;
+}
+
 const handoffRevisionJoin = and(
   eq(handoffRevisions.id, handoffs.currentRevisionId),
   eq(handoffRevisions.handoffId, handoffs.id),
@@ -55,9 +65,18 @@ const publicationRevisionJoin = and(
 
 export async function readKFactoryHandoffPresence(
   db: Pick<KFactoryDatabase, 'select'>,
-  input: { ownerId: string; taskId: string; unitId: string; kind: KFactoryHandoffKind }
+  input: {
+    ownerId: string;
+    taskId: string;
+    unitId: string;
+    kind: KFactoryHandoffKind;
+    context?: KFactoryTaskContext | null;
+  }
 ): Promise<KFactoryHandoffPresenceCondition | null> {
-  const context = await loadKFactoryTaskContext(db, input.ownerId, input.taskId);
+  const context =
+    input.context === undefined
+      ? await loadKFactoryTaskContext(db, input.ownerId, input.taskId)
+      : input.context;
   if (!context || !context.unitIds.has(input.unitId)) return null;
   const [row] = await db
     .select({
@@ -95,76 +114,152 @@ export async function readKFactoryHandoffPresence(
   };
 }
 
+type ArtifactAcceptancePublicationRow = {
+  publicationId: string;
+  publicationVersion: number;
+  documentRevisionId: string;
+  createdAt: Date;
+  role: string | null;
+};
+
+type LatestAcceptanceRow = {
+  version: number;
+  action: string;
+  createdAt: Date;
+};
+
+export async function readKFactoryArtifactAcceptances(
+  db: Pick<KFactoryDatabase, 'select'>,
+  input: {
+    ownerId: string;
+    taskId: string;
+    roles: readonly string[];
+    context?: KFactoryTaskContext | null;
+  }
+): Promise<Map<string, KFactoryArtifactAcceptanceCondition | null>> {
+  const uniqueRoles = [...new Set(input.roles)];
+  const results = new Map<string, KFactoryArtifactAcceptanceCondition | null>();
+  for (const role of uniqueRoles) results.set(role, null);
+  if (uniqueRoles.length === 0) return results;
+  const validRoles = uniqueRoles.filter(role => kfactoryWorkflowNameSchema.safeParse(role).success);
+  if (validRoles.length === 0) return results;
+  const context =
+    input.context === undefined
+      ? await loadKFactoryTaskContext(db, input.ownerId, input.taskId)
+      : input.context;
+  if (!context) return results;
+
+  const publications: ArtifactAcceptancePublicationRow[] = [];
+  for (const roleChunk of chunkValues(validRoles)) {
+    const rows = await db
+      .select({
+        publicationId: artifactPublications.id,
+        publicationVersion: artifactPublications.version,
+        documentRevisionId: artifactPublications.documentRevisionId,
+        createdAt: artifactPublications.createdAt,
+        role: documentRevisions.role,
+      })
+      .from(artifactPublications)
+      .innerJoin(documents, publicationDocumentJoin)
+      .innerJoin(documentRevisions, publicationRevisionJoin)
+      .where(
+        and(
+          eq(artifactPublications.ownerId, input.ownerId),
+          eq(artifactPublications.taskId, input.taskId),
+          inArray(documentRevisions.role, roleChunk)
+        )
+      )
+      .orderBy(desc(artifactPublications.createdAt), desc(artifactPublications.id));
+    publications.push(...rows);
+  }
+
+  const publicationIds = [...new Set(publications.map(row => row.publicationId))];
+  const latestAcceptanceByPublication = new Map<string, LatestAcceptanceRow>();
+  for (const publicationChunk of chunkValues(publicationIds)) {
+    const rows = await db
+      .select({
+        publicationId: artifactAcceptances.publicationId,
+        version: artifactAcceptances.version,
+        action: artifactAcceptances.action,
+        createdAt: artifactAcceptances.createdAt,
+      })
+      .from(artifactAcceptances)
+      .where(
+        and(
+          eq(artifactAcceptances.ownerId, input.ownerId),
+          eq(artifactAcceptances.taskId, input.taskId),
+          inArray(artifactAcceptances.publicationId, publicationChunk)
+        )
+      );
+    for (const row of rows) {
+      const existing = latestAcceptanceByPublication.get(row.publicationId);
+      if (!existing || row.version > existing.version) {
+        latestAcceptanceByPublication.set(row.publicationId, {
+          version: row.version,
+          action: row.action,
+          createdAt: row.createdAt,
+        });
+      }
+    }
+  }
+
+  const states = new Map<
+    string,
+    {
+      latest?: ArtifactAcceptancePublicationRow;
+      accepted?: { publication: ArtifactAcceptancePublicationRow; acceptance: LatestAcceptanceRow };
+    }
+  >();
+  for (const role of validRoles) states.set(role, {});
+  for (const publication of publications) {
+    if (publication.role === null) continue;
+    const state = states.get(publication.role);
+    if (!state) continue;
+    if (!state.latest) state.latest = publication;
+    const acceptance = latestAcceptanceByPublication.get(publication.publicationId);
+    if (!state.accepted && acceptance && acceptance.action === 'accept') {
+      state.accepted = { publication, acceptance };
+    }
+  }
+
+  for (const role of validRoles) {
+    const state = states.get(role);
+    const latest = state?.latest;
+    const accepted = state?.accepted;
+    results.set(role, {
+      satisfies: accepted !== undefined,
+      role,
+      latestPublicationId: latest?.publicationId ?? null,
+      latestPublicationVersion: latest?.publicationVersion ?? null,
+      latestPublicationAccepted:
+        latest !== undefined &&
+        accepted !== undefined &&
+        latest.publicationId === accepted.publication.publicationId,
+      acceptedPublicationId: accepted?.publication.publicationId ?? null,
+      acceptedPublicationVersion: accepted?.publication.publicationVersion ?? null,
+      acceptedDocumentRevisionId: accepted?.publication.documentRevisionId ?? null,
+      acceptanceVersion: accepted?.acceptance.version ?? null,
+      acceptedAt: accepted ? accepted.acceptance.createdAt.toISOString() : null,
+    });
+  }
+  return results;
+}
+
 export async function readKFactoryArtifactAcceptance(
   db: Pick<KFactoryDatabase, 'select'>,
-  input: { ownerId: string; taskId: string; role: string }
+  input: {
+    ownerId: string;
+    taskId: string;
+    role: string;
+    context?: KFactoryTaskContext | null;
+  }
 ): Promise<KFactoryArtifactAcceptanceCondition | null> {
   if (!kfactoryWorkflowNameSchema.safeParse(input.role).success) return null;
-  const context = await loadKFactoryTaskContext(db, input.ownerId, input.taskId);
-  if (!context) return null;
-
-  const [latest] = await db
-    .select({
-      publicationId: artifactPublications.id,
-      publicationVersion: artifactPublications.version,
-    })
-    .from(artifactPublications)
-    .innerJoin(documents, publicationDocumentJoin)
-    .innerJoin(documentRevisions, publicationRevisionJoin)
-    .where(
-      and(
-        eq(artifactPublications.ownerId, input.ownerId),
-        eq(artifactPublications.taskId, input.taskId),
-        eq(documentRevisions.role, input.role)
-      )
-    )
-    .orderBy(desc(artifactPublications.createdAt), desc(artifactPublications.id))
-    .limit(1);
-
-  const [accepted] = await db
-    .select({
-      publicationId: artifactPublications.id,
-      publicationVersion: artifactPublications.version,
-      documentRevisionId: artifactPublications.documentRevisionId,
-      acceptanceVersion: artifactAcceptances.version,
-      acceptedAt: artifactAcceptances.createdAt,
-    })
-    .from(artifactPublications)
-    .innerJoin(documents, publicationDocumentJoin)
-    .innerJoin(documentRevisions, publicationRevisionJoin)
-    .innerJoin(
-      artifactAcceptances,
-      and(
-        eq(artifactAcceptances.publicationId, artifactPublications.id),
-        eq(artifactAcceptances.taskId, artifactPublications.taskId),
-        eq(artifactAcceptances.ownerId, artifactPublications.ownerId)
-      )
-    )
-    .where(
-      and(
-        eq(artifactPublications.ownerId, input.ownerId),
-        eq(artifactPublications.taskId, input.taskId),
-        eq(documentRevisions.role, input.role),
-        eq(artifactAcceptances.action, 'accept'),
-        sql`${artifactAcceptances.version} = (select max(latest_acceptance.version) from factory.artifact_acceptances latest_acceptance where latest_acceptance.publication_id = ${artifactPublications.id})`
-      )
-    )
-    .orderBy(desc(artifactPublications.createdAt), desc(artifactPublications.id))
-    .limit(1);
-
-  return {
-    satisfies: accepted !== undefined,
-    role: input.role,
-    latestPublicationId: latest?.publicationId ?? null,
-    latestPublicationVersion: latest?.publicationVersion ?? null,
-    latestPublicationAccepted:
-      latest !== undefined &&
-      accepted !== undefined &&
-      latest.publicationId === accepted.publicationId,
-    acceptedPublicationId: accepted?.publicationId ?? null,
-    acceptedPublicationVersion: accepted?.publicationVersion ?? null,
-    acceptedDocumentRevisionId: accepted?.documentRevisionId ?? null,
-    acceptanceVersion: accepted?.acceptanceVersion ?? null,
-    acceptedAt: accepted ? accepted.acceptedAt.toISOString() : null,
-  };
+  const results = await readKFactoryArtifactAcceptances(db, {
+    ownerId: input.ownerId,
+    taskId: input.taskId,
+    roles: [input.role],
+    ...(input.context !== undefined ? { context: input.context } : {}),
+  });
+  return results.get(input.role) ?? null;
 }

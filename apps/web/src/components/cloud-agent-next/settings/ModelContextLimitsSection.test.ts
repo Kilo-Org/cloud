@@ -295,14 +295,27 @@ describe('ModelContextLimitsSection', () => {
     expect(input().getAttribute('max')).toBe('10000000');
   });
 
-  it('removes only the selected cap', async () => {
+  it('removes only the selected cap when the canonical settings prop updates', async () => {
     await render({ [MODEL]: 30_000, [LARGE_MODEL]: 100_000 });
     click(`[aria-label="Remove context limit for ${MODEL}"]`);
     expect(mockMutate).toHaveBeenCalledWith(
       { limits: { [LARGE_MODEL]: 100_000 } },
       expect.anything()
     );
+    expect(container.querySelector(`[aria-label="Context limit for ${MODEL}"]`)).not.toBeNull();
+
+    await render({ [LARGE_MODEL]: 100_000 });
     expect(container.querySelector(`[aria-label="Context limit for ${MODEL}"]`)).toBeNull();
+  });
+
+  it('adds a row only when the canonical settings prop updates', async () => {
+    await render();
+    click(`[aria-label="Add ${MODEL}"]`);
+    expect(mockMutate).toHaveBeenCalledWith({ limits: { [MODEL]: 32_000 } }, expect.anything());
+    expect(container.querySelector(`[aria-label="Context limit for ${MODEL}"]`)).toBeNull();
+
+    await render({ [MODEL]: 32_000 });
+    expect(container.querySelector(`[aria-label="Context limit for ${MODEL}"]`)).not.toBeNull();
   });
 
   it('hides the picker when all 50 slots are in use', async () => {
@@ -389,13 +402,17 @@ describe('ModelContextLimitsSection', () => {
     );
   });
 
-  it('restores the saved limit and reports a rejected mutation', async () => {
+  it('follows canonical settings updates and reports a rejected mutation', async () => {
     await render({ [MODEL]: 30_000 });
     edit('20000');
     expect(input().value).toBe('20000');
     const call = mockMutate.mock.calls[0];
     if (!call) throw new Error('No save attempted');
 
+    await render({ [MODEL]: 20_000 });
+    expect(input().value).toBe('20000');
+
+    await render({ [MODEL]: 30_000 });
     React.act(() => {
       call[1].onError(new Error('Unable to save the limit'));
     });

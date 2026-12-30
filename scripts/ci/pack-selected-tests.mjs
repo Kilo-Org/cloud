@@ -63,6 +63,9 @@ export const HEAVY_WORKERD_SUITES = new Set(['cloudflare-sts', 'cloudflare-uts']
 export const UNPACKED_CAPPED = new Set(['cloudflare-uts#repo-script']);
 
 // Measured successful command-step durations (seconds) from the broad run.
+// Measured on 2026-12-30 post-#25922/#25992/#26317/#26340 (rescaled to the
+// CI baseline): kilo-code-review-worker, cloudflare-usage-ingest,
+// notifications, @kilocode/encryption, cloudflare-git-token-service.
 export const WEIGHTS = {};
 {
   const put = (name, suite, seconds) => (WEIGHTS[suite ? `${name}#${suite}` : name] = seconds);
@@ -88,18 +91,18 @@ export const WEIGHTS = {};
     'cloudflare-ai-attribution': 5,
     '@kilocode/worker-utils': 12,
     'cloudflare-audit-relay': 31,
-    'kilo-code-review-worker': 39,
+    'kilo-code-review-worker': 26,
     'container-usage-meter': 5,
     'auto-routing': 21,
     'cloudflare-gmail-push': 6,
-    'cloudflare-git-token-service': 34,
+    'cloudflare-git-token-service': 18,
     'cloudflare-internal-read-proxy#shard-1': 20,
     'cloudflare-internal-read-proxy#shard-2': 20,
     'kiloclaw-billing': 11,
     'cloudflare-model-eval-ingest': 6,
     kiloclaw: 24,
     'cloudflare-o11y': 35,
-    notifications: 40,
+    notifications: 36,
     'github-app-relay': 24,
     '@kilocode/sandbox-egress': 10,
     'cloudflare-security-auto-analysis': 18,
@@ -108,7 +111,7 @@ export const WEIGHTS = {};
     'cloudflare-session-ingest': 24,
     'cloudflare-models-health-check': 2,
     'cloudflare-scim-sync': 3,
-    'cloudflare-usage-ingest': 24,
+    'cloudflare-usage-ingest': 22,
     'user-data-export': 6,
     'cloudflare-uts-feed': 16,
     'cloudflare-webhook-agent-ingest': 13,
@@ -122,7 +125,7 @@ export const WEIGHTS = {};
     '@kilocode/auto-routing-contracts': 4,
     '@kilocode/cloud-agent-sdk': 7,
     '@kilocode/container-usage': 1,
-    '@kilocode/encryption': 4,
+    '@kilocode/encryption': 3,
     '@kilocode/env-config': 3,
     '@kilocode/event-service': 2,
     '@kilocode/github-egress': 20,
@@ -328,24 +331,49 @@ export function packMatrix(
   const solo = eligible.filter(m => HEAVY_WORKERD_SUITES.has(m.name));
   const rest = eligible.filter(m => !HEAVY_WORKERD_SUITES.has(m.name));
   if (solo.length > MAX_BINS) throw new Error('heavy workerd suites exceed packed bin capacity');
-  const total = rest.reduce((a, m) => a + weightFor(m), 0);
-  const perWorkspace = new Map();
-  for (const m of rest) perWorkspace.set(m.name, (perWorkspace.get(m.name) ?? 0) + weightFor(m));
-  const largestWorkspace = Math.max(0, ...perWorkspace.values());
-  // A member heavier than half the lane target cannot pair with another such
-  // member inside TARGET_LANE_SECONDS, so allocate at least one lane per
-  // >half-target member (which strictly includes every >target heavy member).
-  const overHalfCount = rest.filter(m => weightFor(m) > TARGET_LANE_SECONDS / 2).length;
+  // Heavy rows (>TARGET_LANE_SECONDS) occupy a lane of their own; their
+  // solo-lane seconds are not packable, so the exact lane demand is heavy
+  // lanes plus packed light lanes.
+  const heavy = rest.filter(m => weightFor(m) > TARGET_LANE_SECONDS);
+  const light = rest.filter(m => weightFor(m) <= TARGET_LANE_SECONDS);
+  const heavyCount = heavy.length;
+  const heavyBins = Math.ceil(heavyCount / 2);
+  const heavyByWorkspace = new Map();
+  for (const m of heavy) heavyByWorkspace.set(m.name, (heavyByWorkspace.get(m.name) ?? 0) + 1);
+  const lightByWorkspace = new Map();
+  for (const m of light)
+    lightByWorkspace.set(m.name, (lightByWorkspace.get(m.name) ?? 0) + weightFor(m));
+  let maxHeavyPerWorkspace = 0;
+  let maxSameWorkspaceBins = 0;
+  for (const [name, count] of heavyByWorkspace) {
+    maxHeavyPerWorkspace = Math.max(maxHeavyPerWorkspace, count);
+    // A heavy lane stays alone, and same-workspace rows cannot run in
+    // parallel lanes of one bin, so same-workspace lights need a bin
+    // without that workspace's heavy rows.
+    maxSameWorkspaceBins = Math.max(
+      maxSameWorkspaceBins,
+      count + (lightByWorkspace.has(name) ? 1 : 0)
+    );
+  }
+  const lightTotal = light.reduce((a, m) => a + weightFor(m), 0);
+  const lightLanes = Math.ceil(lightTotal / TARGET_LANE_SECONDS);
+  const binsForLanes = Math.ceil((heavyCount + lightLanes) / 2);
+  let maxLightWorkspaceBins = 0;
+  for (const total of lightByWorkspace.values())
+    maxLightWorkspaceBins = Math.max(maxLightWorkspaceBins, Math.ceil(total / TARGET_LANE_SECONDS));
+  const memberCapBins = Math.ceil(rest.length / MAX_MEMBERS_PER_BIN);
   const restBinCount =
     rest.length === 0
       ? 0
       : Math.min(
           MAX_BINS - solo.length,
           Math.max(
-            Math.ceil(total / (2 * TARGET_LANE_SECONDS)),
-            Math.ceil(largestWorkspace / TARGET_LANE_SECONDS),
-            Math.ceil(rest.length / MAX_MEMBERS_PER_BIN),
-            Math.ceil(overHalfCount / 2),
+            heavyBins,
+            maxHeavyPerWorkspace,
+            maxSameWorkspaceBins,
+            binsForLanes,
+            maxLightWorkspaceBins,
+            memberCapBins,
             1
           )
         );
@@ -373,7 +401,7 @@ export function packMatrix(
   );
   for (const member of sorted) {
     const weight = weightFor(member);
-    const heavy = weight > TARGET_LANE_SECONDS;
+    const isHeavy = weight > TARGET_LANE_SECONDS;
     const hardInvariants = ({ bi, lane }) => {
       const bin = bins[bi];
       if (bin.members.length >= MAX_MEMBERS_PER_BIN) return false;
@@ -388,16 +416,29 @@ export function packMatrix(
     // behind a 61s suite would push the bin's wall past the heavy
     // member itself. The other lane of the bin stays free for work that
     // fits beside it. Light members never join a heavy lane.
-    let choice = lanes.find(({ bi, lane }) => {
-      if (!hardInvariants({ bi, lane })) return false;
-      if (heavy) return bins[bi].laneCounts[lane] === 0;
-      return !bins[bi].laneHeavy[lane] && bins[bi].loads[lane] + weight <= TARGET_LANE_SECONDS;
-    });
-    choice ??= lanes.find(({ bi, lane }) => {
-      if (!hardInvariants({ bi, lane })) return false;
-      if (heavy) return bins[bi].laneCounts[lane] === 0;
-      return !bins[bi].laneHeavy[lane];
-    });
+    let choice = null;
+    if (isHeavy) {
+      choice = lanes.find(
+        ({ bi, lane }) => hardInvariants({ bi, lane }) && bins[bi].laneCounts[lane] === 0
+      );
+    } else {
+      // Stack light members into an already-started non-heavy lane that
+      // still fits the target before opening a fresh zero-load lane.
+      // Best fit keeps fresh lanes open for heavier members.
+      const started = lanes
+        .filter(
+          ({ bi, lane }) =>
+            bins[bi].members.length > 0 &&
+            !bins[bi].laneHeavy[lane] &&
+            bins[bi].loads[lane] + weight <= TARGET_LANE_SECONDS &&
+            hardInvariants({ bi, lane })
+        )
+        .sort((a, b) => b.load - a.load || a.bi - b.bi || a.lane - b.lane);
+      choice = started[0];
+      choice ??= lanes.find(
+        ({ bi, lane }) => hardInvariants({ bi, lane }) && !bins[bi].laneHeavy[lane]
+      );
+    }
     // When MAX_BINS is saturated with heavy lanes (for example a run of
     // unknown-weight workspaces), the alone-in-lane preference yields to
     // the hard invariants instead of failing planning.
@@ -408,7 +449,7 @@ export function packMatrix(
     bin.members.push({ ...member, lane: choice.lane });
     bin.loads[choice.lane] += weight;
     bin.laneCounts[choice.lane] += 1;
-    if (heavy) bin.laneHeavy[choice.lane] = true;
+    if (isHeavy) bin.laneHeavy[choice.lane] = true;
   }
   const usedBins = [...soloBins, ...bins.filter(b => b.members.length > 0)];
   const packed = usedBins.map((bin, i) => ({

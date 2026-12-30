@@ -32,7 +32,7 @@ function broad() {
     'cloudflare-ai-attribution:services/ai-attribution',
     '@kilocode/worker-utils:packages/worker-utils',
     'cloudflare-audit-relay:services/audit-relay',
-    'kilo-code-review-worker:services/code-review-worker',
+    'kilo-code-review-worker:services/code-review-infra',
     'container-usage-meter:services/container-usage-meter',
     'auto-routing:services/auto-routing',
     'cloudflare-gmail-push:services/gmail-push',
@@ -113,9 +113,9 @@ test('broad selection preserves every logical workspace and suite exactly once',
     commands(rows.filter(m => m.suite !== 'python' && m.name !== 'kilo-extension' && !m.fast))
   );
   const packed = matrix.filter(r => r.bin);
-  assert.equal(packed.length, 47);
+  assert.equal(packed.length, 43);
   assert.equal(matrix.filter(r => !r.bin).length, 5);
-  assert.equal(Object.keys(expected).length, 47);
+  assert.equal(Object.keys(expected).length, 43);
   // Shard denominators are logical identity: /12 must survive.
   assert.ok(commands(flat(matrix)).some(c => c.includes('--shard=12/12')));
   assert.ok(!commands(flat(matrix)).some(c => c.includes('/11')));
@@ -161,7 +161,7 @@ test('push and disabled packing preserve the original expanded matrix', () => {
     },
     () => {}
   );
-  assert.equal(on.matrix.filter(r => r.bin).length, 46);
+  assert.equal(on.matrix.filter(r => r.bin).length, 42);
 });
 
 test('full mode never packs, whatever the event or variable', () => {
@@ -316,6 +316,38 @@ test('heavy workerd suites never share a packed bin', () => {
     );
   }
   assert.equal(workerd, 29);
+});
+
+test('mixed heavy and light selection packs without counting heavy solo-lane seconds', () => {
+  // Two heavy rows (63s + 59s, same workspace) plus eight light rows (66s).
+  // Counting the heavy solo-lane seconds as packable over-allocated 5 bins;
+  // the exact lane bounds pack the selection into 3 bins.
+  const rows = [
+    row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'vitest-3'),
+    row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'deploy'),
+    row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'vitest-4'),
+    row('@kilocode/cloud-agent-profile', 'packages/cloud-agent-profile', null, DEF),
+    row('@kilocode/worker-utils', 'packages/worker-utils', null, DEF),
+    row('cloudflare-ai-attribution', 'services/ai-attribution', null, DEF),
+    row('container-usage-meter', 'services/container-usage-meter', null, DEF),
+    row('cloudflare-gmail-push', 'services/gmail-push', null, DEF),
+    row('cloudflare-models-health-check', 'services/models-health-check', null, DEF),
+    row('cloudflare-web-health-check', 'services/web-health-check', null, DEF),
+  ];
+  const { matrix } = packMatrix(rows, { enabled: true, runnerMedium: MED, runnerDefault: DEF });
+  const packed = matrix.filter(r => r.bin);
+  assert.ok(packed.length >= 1 && packed.length <= 3, `packed into ${packed.length} bins`);
+  assert.deepEqual(ids(flat(matrix)), ids(rows));
+  for (const bin of packed) {
+    assert.ok(bin.members.length >= 1 && bin.members.length <= MAX_MEMBERS_PER_BIN);
+    assert.ok(bin.predictedSeconds <= 68, `bin ${bin.bin} predicted ${bin.predictedSeconds}`);
+    const laneByName = new Map();
+    for (const m of bin.members) {
+      if (laneByName.has(m.name))
+        assert.equal(laneByName.get(m.name), m.lane, `${m.name} in bin ${bin.bin}`);
+      laneByName.set(m.name, m.lane);
+    }
+  }
 });
 
 test('saturated heavy lanes fall back to hard invariants instead of failing planning', () => {

@@ -12,7 +12,10 @@ import { waitUntil } from '@vercel/functions';
 import { TRPCError } from '@trpc/server';
 import { sql } from 'drizzle-orm';
 import * as z from 'zod';
-import { DOWNLOAD_CODE_PATTERN } from '@/app/(app)/data-exports/data-export-contract';
+import {
+  DOWNLOAD_CODE_PATTERN,
+  USER_EXPORTS_STATUS_BATCH_LIMIT,
+} from '@/app/(app)/data-exports/data-export-contract';
 import { isDataExportDownloadCodeRateLimited } from '@/lib/auth/data-export-download-code-rate-limit';
 import {
   consumeDataExportDownloadCode,
@@ -57,6 +60,9 @@ const DownloadInputSchema = z.object({
   challengeId: z.string().uuid(),
 });
 const ListInputSchema = z.object({ cursor: z.string().uuid().optional() }).optional();
+const StatusesInputSchema = z.object({
+  ids: z.array(z.string().uuid()).max(USER_EXPORTS_STATUS_BATCH_LIMIT),
+});
 const PAGE_SIZE = 20;
 const EXPORT_DATA_CUTOFF = '2026-08-02T08:40:00.000Z';
 
@@ -76,6 +82,19 @@ type UserExportRow = {
   row_count: number | string | null;
   failure_message: string | null;
   dispatch_generation: number;
+};
+
+type UserExportStatusRow = {
+  id: string;
+  subject_type: 'user' | 'organization';
+  organization_id: string | null;
+  status: UserDataExportStatus;
+  started_at: string | null;
+  completed_at: string | null;
+  expires_at: string | null;
+  size_bytes: number | string | null;
+  row_count: number | string | null;
+  failure_message: string | null;
 };
 
 function toIso(value: string | null): string | null {
@@ -113,6 +132,23 @@ const EXPORT_COLUMNS = sql`exports.id, exports.subject_type, exports.organizatio
   exports.status, exports.requested_at, exports.started_at, exports.completed_at, exports.expires_at,
   exports.size_bytes, exports.row_count, exports.last_error_redacted AS failure_message,
   exports.dispatch_generation`;
+
+const STATUS_COLUMNS = sql`exports.id, exports.subject_type, exports.organization_id, exports.status,
+  exports.started_at, exports.completed_at, exports.expires_at, exports.size_bytes,
+  exports.row_count, exports.last_error_redacted AS failure_message`;
+
+function serializeStatus(row: UserExportStatusRow) {
+  return {
+    id: row.id,
+    status: row.status,
+    startedAt: toIso(row.started_at),
+    completedAt: toIso(row.completed_at),
+    expiresAt: toIso(row.expires_at),
+    sizeBytes: toNumber(row.size_bytes),
+    rowCount: toNumber(row.row_count),
+    failureMessage: row.failure_message,
+  };
+}
 
 /**
  * Organizations the caller may export.
@@ -184,10 +220,10 @@ async function exportableOrganizations(
   return filterOrganizationsBySsoPolicy(ctx, scopedRows);
 }
 
-async function filterOrganizationsBySsoPolicy(
+async function filterOrganizationsBySsoPolicy<T extends { id: string }>(
   ctx: OrganizationSsoProofContext,
-  organizations: { id: string; name: string }[]
-): Promise<{ id: string; name: string }[]> {
+  organizations: T[]
+): Promise<T[]> {
   if (organizations.length === 0) return organizations;
 
   // Mirrors assertOrganizationSso / assertOrganizationsSso: an interactive UTS bearer
@@ -603,6 +639,84 @@ export const userExportsRouter = createTRPCRouter({
       return {
         exports: page.map(serialize),
         nextCursor: rows.length > PAGE_SIZE ? (page.at(-1)?.id ?? null) : null,
+      };
+    }),
+
+  /**
+   * Live status for a bounded batch of visible exports. This replaces refetching
+   * every loaded history page: personal rows are scoped by owner in SQL with no
+   * organization or SSO lookups, while organization rows check live export access
+   * in SQL and only run the SSO policy filter on the distinct organizations
+   * returned. Missing or unauthorized ids are omitted rather than reported, so the
+   * response is not an existence oracle.
+   */
+  statuses: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite, mcpExcluded: true })
+    .input(StatusesInputSchema)
+    .query(async ({ ctx, input }) => {
+      requireSignedInSession(ctx);
+      const ids = [...new Set(input.ids)];
+      if (ids.length === 0) return { exports: [] };
+      const idArray = sql`ARRAY[${sql.join(
+        ids.map(id => sql`${id}::uuid`),
+        sql`, `
+      )}]`;
+      const signedOrganizationId = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+      const personalFilter =
+        signedOrganizationId === undefined
+          ? sql`(exports.subject_type = 'user' AND exports.kilo_user_id = ${ctx.user.id})`
+          : sql`FALSE`;
+      const signedOrganizationFilter =
+        signedOrganizationId === undefined
+          ? sql``
+          : sql`AND lower(exports.organization_id::text) = lower(${signedOrganizationId})`;
+      const organizationFilter = sql`(
+        exports.subject_type = 'organization'
+        AND exports.organization_id IS NOT NULL
+        ${signedOrganizationFilter}
+        AND ${organizationExportAccess({
+          kiloUserId: ctx.user.id,
+          organizationId: sql`exports.organization_id`,
+        })}
+      )`;
+      const { rows } = await db.execute<UserExportStatusRow>(sql`
+        SELECT ${STATUS_COLUMNS}
+        FROM user_data_exports exports
+        WHERE exports.id = ANY(${idArray})
+          AND (${personalFilter} OR ${organizationFilter})
+      `);
+
+      const organizationIds = [
+        ...new Set(
+          rows.flatMap(row =>
+            row.subject_type === 'organization' && row.organization_id ? [row.organization_id] : []
+          )
+        ),
+      ];
+      let admittedOrganizationIds: Set<string> | null = null;
+      if (organizationIds.length > 0) {
+        const admitted = await filterOrganizationsBySsoPolicy(
+          ctx,
+          organizationIds.map(id => ({ id }))
+        );
+        admittedOrganizationIds = new Set(admitted.map(organization => organization.id));
+      }
+
+      const visibleById = new Map(
+        rows
+          .filter(
+            row =>
+              row.subject_type === 'user' ||
+              (row.organization_id !== null &&
+                admittedOrganizationIds?.has(row.organization_id) === true)
+          )
+          .map(row => [row.id, row])
+      );
+      return {
+        exports: ids.flatMap(id => {
+          const row = visibleById.get(id);
+          return row ? [serializeStatus(row)] : [];
+        }),
       };
     }),
 

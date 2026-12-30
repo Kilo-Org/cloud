@@ -10,7 +10,10 @@ jest.mock('@vercel/functions', () => {
 });
 import { eq, sql } from 'drizzle-orm';
 import { waitUntil } from '@vercel/functions';
-import { DOWNLOAD_CODE_LENGTH } from '@/app/(app)/data-exports/data-export-contract';
+import {
+  DOWNLOAD_CODE_LENGTH,
+  USER_EXPORTS_STATUS_BATCH_LIMIT,
+} from '@/app/(app)/data-exports/data-export-contract';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   magic_link_tokens,
@@ -1622,5 +1625,142 @@ describe('user exports organization scope and SSO policy', () => {
     await expect(caller.list()).rejects.toMatchObject({
       code: 'SERVICE_UNAVAILABLE',
     });
+  });
+});
+
+describe('user exports statuses polling', () => {
+  it('requires a signed-in session', async () => {
+    const caller = userExportsRouter.createCaller({ user: stranger, authViaToken: true });
+
+    await expect(caller.statuses({ ids: [crypto.randomUUID()] })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+
+  it('returns deduplicated live status for visible exports and omits other owners', async () => {
+    const organization = await createTestOrganization('Export Status Org', owner.id, 0);
+    const personalExportId = await insertReadyExport(owner.id);
+    const organizationExportId = await insertReadyOrganizationExport(owner.id, organization.id);
+    const strangerExportId = await insertReadyExport(stranger.id);
+    const startedAt = new Date().toISOString();
+    await db
+      .update(user_data_exports)
+      .set({ status: 'processing', started_at: startedAt })
+      .where(eq(user_data_exports.id, personalExportId));
+
+    const caller = userExportsRouter.createCaller({ user: owner, authViaToken: false });
+    const result = await caller.statuses({
+      ids: [personalExportId, organizationExportId, personalExportId, strangerExportId],
+    });
+
+    expect(result.exports.map(record => record.id)).toEqual([
+      personalExportId,
+      organizationExportId,
+    ]);
+    expect(result.exports[0]).toMatchObject({
+      id: personalExportId,
+      status: 'processing',
+      startedAt: new Date(startedAt).toISOString(),
+    });
+    expect(result.exports.map(record => record.id)).not.toContain(strangerExportId);
+    expect(mockResolveSsoPolicies).not.toHaveBeenCalled();
+  });
+
+  it('runs no SSO lookup for a personal-only poll even when an SSO organization exists', async () => {
+    const organization = await createTestOrganization('Export Status SSO Personal', owner.id, 0);
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `${crypto.randomUUID()}.sso.example`,
+    });
+    const personalExportId = await insertReadyExport(owner.id);
+    const caller = userExportsRouter.createCaller({
+      user: owner,
+      authViaToken: false,
+      browserSso: {},
+    });
+
+    const result = await caller.statuses({ ids: [personalExportId] });
+
+    expect(result.exports.map(record => record.id)).toEqual([personalExportId]);
+    expect(mockResolveSsoPolicies).not.toHaveBeenCalled();
+  });
+
+  it('applies the SSO policy filter to the distinct organization ids returned', async () => {
+    const organization = await createTestOrganization('Export Status SSO Hidden', owner.id, 0);
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `${crypto.randomUUID()}.sso.example`,
+    });
+    const personalExportId = await insertReadyExport(owner.id);
+    const organizationExportId = await insertReadyOrganizationExport(owner.id, organization.id);
+    const caller = userExportsRouter.createCaller({
+      user: owner,
+      authViaToken: false,
+      browserSso: {},
+    });
+
+    const hidden = await caller.statuses({ ids: [personalExportId, organizationExportId] });
+    expect(hidden.exports.map(record => record.id)).toEqual([personalExportId]);
+    expect(mockResolveSsoPolicies).toHaveBeenCalledTimes(1);
+    expect(mockResolveSsoPolicies).toHaveBeenCalledWith([organization.id.toLowerCase()]);
+
+    mockResolveSsoPolicies.mockClear();
+    const matching = userExportsRouter.createCaller({
+      user: owner,
+      authViaToken: false,
+      browserSso: { ssoOrganizationId: organization.id },
+    });
+    const visible = await matching.statuses({ ids: [organizationExportId] });
+    expect(visible.exports.map(record => record.id)).toEqual([organizationExportId]);
+    expect(mockResolveSsoPolicies).toHaveBeenCalledTimes(1);
+    expect(mockResolveSsoPolicies).toHaveBeenCalledWith([organization.id.toLowerCase()]);
+  });
+
+  it('omits organization exports after access is revoked or the organization is deleted', async () => {
+    const revokedOrganization = await createTestOrganization('Export Status Revoked', owner.id, 0);
+    const deletedOrganization = await createTestOrganization('Export Status Deleted', owner.id, 0);
+    const revokedExportId = await insertReadyOrganizationExport(owner.id, revokedOrganization.id);
+    const deletedExportId = await insertReadyOrganizationExport(owner.id, deletedOrganization.id);
+    await db
+      .update(organization_memberships)
+      .set({ role: 'member' })
+      .where(eq(organization_memberships.organization_id, revokedOrganization.id));
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, deletedOrganization.id));
+
+    const caller = userExportsRouter.createCaller({ user: owner, authViaToken: false });
+    const result = await caller.statuses({ ids: [revokedExportId, deletedExportId] });
+
+    expect(result.exports).toEqual([]);
+  });
+
+  it('limits signed organization credentials to the signed organization and excludes personal exports', async () => {
+    const signedOrganization = await createTestOrganization('Export Status Signed', owner.id, 0);
+    const foreignOrganization = await createTestOrganization('Export Status Foreign', owner.id, 0);
+    const signedExportId = await insertReadyOrganizationExport(owner.id, signedOrganization.id);
+    const foreignExportId = await insertReadyOrganizationExport(owner.id, foreignOrganization.id);
+    const personalExportId = await insertReadyExport(owner.id);
+    const caller = userExportsRouter.createCaller({
+      user: owner,
+      authViaToken: false,
+      signedOrganizationId: signedOrganization.id.toUpperCase(),
+    });
+
+    const result = await caller.statuses({
+      ids: [signedExportId, foreignExportId, personalExportId],
+    });
+
+    expect(result.exports.map(record => record.id)).toEqual([signedExportId]);
+  });
+
+  it('rejects a status batch over the limit', async () => {
+    const caller = userExportsRouter.createCaller({ user: owner, authViaToken: false });
+    const ids = Array.from({ length: USER_EXPORTS_STATUS_BATCH_LIMIT + 1 }, () =>
+      crypto.randomUUID()
+    );
+
+    await expect(caller.statuses({ ids })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 });

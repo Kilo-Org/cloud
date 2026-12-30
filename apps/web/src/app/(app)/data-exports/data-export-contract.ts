@@ -62,6 +62,23 @@ export type UserExportsList = {
   nextCursor: string | null;
 };
 
+/** User-safe status fields refreshed by `userExports.statuses`. */
+export type UserExportStatusUpdate = Pick<
+  UserExport,
+  | 'id'
+  | 'status'
+  | 'startedAt'
+  | 'completedAt'
+  | 'expiresAt'
+  | 'sizeBytes'
+  | 'rowCount'
+  | 'failureMessage'
+>;
+
+export type UserExportStatuses = {
+  exports: UserExportStatusUpdate[];
+};
+
 /** An organization the signed in person may export, from `exportableOrganizations`. */
 export type ExportableOrganization = { id: string; name: string };
 
@@ -104,6 +121,11 @@ export function findReadyExport(
 /** Poll only while at least one visible export is still active. */
 export const USER_EXPORTS_POLL_INTERVAL_MS = 5000;
 
+/** Maximum number of export ids accepted by one status poll. */
+export const USER_EXPORTS_STATUS_BATCH_LIMIT = 100;
+
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
 /**
  * Statuses the UI renders. `finalizing` is an internal lifecycle step between
  * processing and ready; the UI presents it as "Processing".
@@ -120,6 +142,89 @@ export function hasActiveExports(records: readonly UserExport[] | null | undefin
 
 export function getRefetchInterval(data: UserExportsList | undefined): number | false {
   return hasActiveExports(data?.exports) ? USER_EXPORTS_POLL_INTERVAL_MS : false;
+}
+
+/**
+ * Deduplicated ids of active exports to poll, capped at the batch limit so a long
+ * history cannot turn one status poll into an unbounded lookup.
+ */
+export function getActiveExportIds(
+  records: readonly Pick<UserExport, 'id' | 'status'>[] | null | undefined
+): string[] {
+  if (!records) return [];
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const record of records) {
+    if (!isActiveUserExportStatus(record.status)) continue;
+    if (seen.has(record.id)) continue;
+    seen.add(record.id);
+    ids.push(record.id);
+    if (ids.length >= USER_EXPORTS_STATUS_BATCH_LIMIT) break;
+  }
+  return ids;
+}
+
+/**
+ * Delay until the next ready export expires, for a bounded local timer that flips
+ * display status without refetching the history pages.
+ */
+export function getNextReadyExpiryDelayMs(
+  records: readonly Pick<UserExport, 'status' | 'expiresAt'>[] | null | undefined,
+  now = Date.now()
+): number | null {
+  if (!records) return null;
+  let nextExpiry: number | null = null;
+  for (const record of records) {
+    if (record.status !== 'ready' || record.expiresAt === null) continue;
+    const expiresAt = Date.parse(record.expiresAt);
+    if (!Number.isFinite(expiresAt) || expiresAt <= now) continue;
+    if (nextExpiry === null || expiresAt < nextExpiry) nextExpiry = expiresAt;
+  }
+  if (nextExpiry === null) return null;
+  return Math.min(MAX_TIMEOUT_MS, Math.max(1, nextExpiry - now));
+}
+
+const STATUS_UPDATE_FIELDS = [
+  'status',
+  'startedAt',
+  'completedAt',
+  'expiresAt',
+  'sizeBytes',
+  'rowCount',
+  'failureMessage',
+] as const;
+
+/**
+ * Merge live status updates into already-loaded records, preserving order and
+ * returning the same array reference when nothing changed so cache writes can be
+ * skipped.
+ */
+export function mergeExportStatusUpdates(
+  records: readonly UserExport[],
+  updates: readonly UserExportStatusUpdate[]
+): UserExport[] {
+  if (updates.length === 0) return records as UserExport[];
+  const updatesById = new Map(updates.map(update => [update.id, update]));
+  let changed = false;
+  const next = records.map(record => {
+    const update = updatesById.get(record.id);
+    if (!update) return record;
+    if (STATUS_UPDATE_FIELDS.every(field => record[field] === update[field])) {
+      return record;
+    }
+    changed = true;
+    return {
+      ...record,
+      status: update.status,
+      startedAt: update.startedAt,
+      completedAt: update.completedAt,
+      expiresAt: update.expiresAt,
+      sizeBytes: update.sizeBytes,
+      rowCount: update.rowCount,
+      failureMessage: update.failureMessage,
+    };
+  });
+  return changed ? next : (records as UserExport[]);
 }
 
 /**

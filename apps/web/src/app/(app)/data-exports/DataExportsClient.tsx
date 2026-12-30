@@ -3,7 +3,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { format } from 'date-fns';
 import { AlertCircle, Download, Loader2, RefreshCw } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -19,17 +19,40 @@ import {
   canReuseDownloadCodeChallenge,
   findActiveExport,
   findReadyExport,
+  getActiveExportIds,
   getDisplayStatus,
-  getRefetchInterval,
+  getNextReadyExpiryDelayMs,
+  mergeExportStatusUpdates,
+  USER_EXPORTS_POLL_INTERVAL_MS,
   USER_EXPORT_STATUS_COPY,
   type DownloadCodeChallenge,
   type ExportableOrganization,
   type UserExport,
   type UserExportDisplayStatus,
+  type UserExportStatusUpdate,
+  type UserExportsList,
 } from './data-export-contract';
 import { DownloadCodeDialog } from './DownloadCodeDialog';
 
 type BadgeVariant = React.ComponentProps<typeof Badge>['variant'];
+
+type UserExportsInfiniteData = {
+  pages: UserExportsList[];
+  pageParams: unknown[];
+};
+
+function toStatusUpdate(record: UserExport): UserExportStatusUpdate {
+  return {
+    id: record.id,
+    status: record.status,
+    startedAt: record.startedAt,
+    completedAt: record.completedAt,
+    expiresAt: record.expiresAt,
+    sizeBytes: record.sizeBytes,
+    rowCount: record.rowCount,
+    failureMessage: record.failureMessage,
+  };
+}
 
 const SUPPORT_URL = `${LANDING_URL}/support`;
 
@@ -84,26 +107,79 @@ export function DataExportsClient() {
 
   const listQuery = useInfiniteQuery({
     queryKey: listQueryKey,
-    queryFn: ({ pageParam }) =>
-      trpcClient.userExports.list.query(pageParam ? { cursor: pageParam } : undefined),
+    queryFn: ({ pageParam, signal }) =>
+      trpcClient.userExports.list.query(pageParam ? { cursor: pageParam } : undefined, {
+        signal,
+      }),
     initialPageParam: null as string | null,
     getNextPageParam: page => page.nextCursor ?? undefined,
-    refetchInterval: query => {
-      const records = query.state.data?.pages.flatMap(page => page.exports);
-      const activeInterval = getRefetchInterval(
-        records ? { exports: records, nextCursor: null } : undefined
-      );
-      if (activeInterval !== false) return activeInterval;
-      const now = Date.now();
-      const nextExpiry = records
-        ?.map(record => (record.status === 'ready' ? record.expiresAt : null))
-        .filter((expiresAt): expiresAt is string => expiresAt !== null)
-        .map(expiresAt => Date.parse(expiresAt))
-        .filter(expiresAt => Number.isFinite(expiresAt) && expiresAt > now)
-        .sort((left, right) => left - right)[0];
-      return nextExpiry ? Math.min(2_147_483_647, Math.max(1_000, nextExpiry - now)) : false;
-    },
   });
+
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const exports = useMemo(
+    () => listQuery.data?.pages.flatMap(page => page.exports),
+    [listQuery.data]
+  );
+  const activeExportIds = useMemo(() => getActiveExportIds(exports), [exports]);
+
+  const statusQuery = useQuery({
+    queryKey: trpc.userExports.statuses.queryKey({ ids: activeExportIds }),
+    queryFn: async ({ signal }) => {
+      const result = await trpcClient.userExports.statuses.query(
+        { ids: activeExportIds },
+        { signal }
+      );
+      if (signal.aborted) {
+        throw new DOMException('The operation was aborted.', 'AbortError');
+      }
+      return result;
+    },
+    enabled: activeExportIds.length > 0 && !listQuery.isFetching,
+    refetchInterval: activeExportIds.length > 0 ? USER_EXPORTS_POLL_INTERVAL_MS : false,
+    staleTime: USER_EXPORTS_POLL_INTERVAL_MS,
+    initialData:
+      activeExportIds.length > 0
+        ? {
+            exports: (exports ?? [])
+              .filter(record => activeExportIds.includes(record.id))
+              .map(toStatusUpdate),
+          }
+        : undefined,
+    initialDataUpdatedAt: listQuery.dataUpdatedAt > 0 ? listQuery.dataUpdatedAt : undefined,
+  });
+
+  useEffect(() => {
+    const updates = statusQuery.data?.exports;
+    if (!updates) return;
+    const returnedIds = new Set(updates.map(update => update.id));
+    if (activeExportIds.some(id => !returnedIds.has(id))) {
+      void queryClient.invalidateQueries({ queryKey: listQueryKey, exact: true });
+    }
+    if (updates.length === 0) return;
+    queryClient.setQueryData<UserExportsInfiniteData>(listQueryKey, previous => {
+      if (!previous) return previous;
+      let pagesChanged = false;
+      const pages = previous.pages.map(page => {
+        const merged = mergeExportStatusUpdates(page.exports, updates);
+        if (merged === page.exports) return page;
+        pagesChanged = true;
+        return { ...page, exports: merged };
+      });
+      return pagesChanged ? { ...previous, pages } : previous;
+    });
+  }, [statusQuery.data, activeExportIds, queryClient, listQueryKey]);
+
+  useEffect(() => {
+    setNowMs(Date.now());
+  }, [listQuery.dataUpdatedAt]);
+
+  const now = new Date(nowMs);
+  const nextReadyExpiryDelayMs = getNextReadyExpiryDelayMs(exports, nowMs);
+  useEffect(() => {
+    if (nextReadyExpiryDelayMs === null) return;
+    const timer = setTimeout(() => setNowMs(Date.now()), nextReadyExpiryDelayMs);
+    return () => clearTimeout(timer);
+  }, [nextReadyExpiryDelayMs]);
 
   // Empty for anyone who is not an owner or admin somewhere, which is what hides the
   // organization section entirely rather than showing a control that always fails.
@@ -180,12 +256,11 @@ export function DataExportsClient() {
     })
   );
 
-  const exports = listQuery.data?.pages.flatMap(page => page.exports);
   const organizations: ExportableOrganization[] = organizationsQuery.data?.organizations ?? [];
   const personalActiveExport = findActiveExport(exports, null);
-  const personalReadyExport = findReadyExport(exports, null);
+  const personalReadyExport = findReadyExport(exports, null, now);
   const personalActiveCopy = personalActiveExport
-    ? USER_EXPORT_STATUS_COPY[getDisplayStatus(personalActiveExport)]
+    ? USER_EXPORT_STATUS_COPY[getDisplayStatus(personalActiveExport, now)]
     : null;
   // A ready/downloadable export must not block requesting a new one — only disable
   // while a request is in flight, the list is refetching, or an export is actively
@@ -286,7 +361,8 @@ export function DataExportsClient() {
                 key={organization.id}
                 organization={organization}
                 activeExport={findActiveExport(exports, organization.id)}
-                readyExport={findReadyExport(exports, organization.id)}
+                readyExport={findReadyExport(exports, organization.id, now)}
+                now={now}
                 isPending={
                   requestOrganizationMutation.isPending &&
                   requestOrganizationMutation.variables?.organizationId === organization.id
@@ -353,6 +429,7 @@ export function DataExportsClient() {
                 <ExportHistoryRow
                   key={record.id}
                   record={record}
+                  now={now}
                   isPreparingThisDownload={
                     requestCodeMutation.isPending &&
                     requestCodeMutation.variables?.exportId === record.id
@@ -404,6 +481,7 @@ type OrganizationExportRowProps = {
   organization: ExportableOrganization;
   activeExport: UserExport | undefined;
   readyExport: UserExport | undefined;
+  now: Date;
   isPending: boolean;
   isBusy: boolean;
   onRequest: () => void;
@@ -413,11 +491,14 @@ function OrganizationExportRow({
   organization,
   activeExport,
   readyExport,
+  now,
   isPending,
   isBusy,
   onRequest,
 }: OrganizationExportRowProps) {
-  const activeCopy = activeExport ? USER_EXPORT_STATUS_COPY[getDisplayStatus(activeExport)] : null;
+  const activeCopy = activeExport
+    ? USER_EXPORT_STATUS_COPY[getDisplayStatus(activeExport, now)]
+    : null;
   const hintId = `data-exports-org-hint-${organization.id}`;
   const hint = activeCopy
     ? `An export is already ${activeCopy.label.toLowerCase()}. Another can be requested when it finishes.`
@@ -457,12 +538,18 @@ function OrganizationExportRow({
 
 type ExportHistoryRowProps = {
   record: UserExport;
+  now: Date;
   isPreparingThisDownload: boolean;
   onDownload: () => void;
 };
 
-function ExportHistoryRow({ record, isPreparingThisDownload, onDownload }: ExportHistoryRowProps) {
-  const displayStatus = getDisplayStatus(record);
+function ExportHistoryRow({
+  record,
+  now,
+  isPreparingThisDownload,
+  onDownload,
+}: ExportHistoryRowProps) {
+  const displayStatus = getDisplayStatus(record, now);
   const copy = USER_EXPORT_STATUS_COPY[displayStatus];
   const requestedLabel = formatExportTimestamp(record.requestedAt);
   const detailItems = getExportDetailItems(record, displayStatus);

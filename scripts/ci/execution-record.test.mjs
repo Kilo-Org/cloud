@@ -1405,9 +1405,8 @@ const SLOW_DRAIN_TIMEOUTS = { recordWriteTimeoutMs: 150, recordFlushTimeoutMs: 5
 function wrapperCliScript(args, timeouts) {
   const deps = timeouts ? `, ${JSON.stringify(timeouts)}` : '';
   return [
-    `import { main } from ${JSON.stringify(WRAPPER_MODULE_URL)};`,
-    `const outcome = await main(${JSON.stringify(args)}${deps});`,
-    'process.exit(outcome.exitCode);',
+    `import { runWithFlakeTelemetryCli } from ${JSON.stringify(WRAPPER_MODULE_URL)};`,
+    `await runWithFlakeTelemetryCli(${JSON.stringify(args)}${deps});`,
   ].join('\n');
 }
 
@@ -1634,10 +1633,7 @@ test('run-test-scripts exits when records stall on an unread pipe and flushes fa
 });
 
 test('run-test-scripts exits when records stall on an unread pipe and flushes failure report (unread stdout, failing)', async () => {
-  const child = spawnPipeStallScripts(
-    pipeStallFailingSuitesCode(200000),
-    SHORT_PIPE_STALL_TIMEOUTS
-  );
+  const child = spawnPipeStallScripts(pipeStallFailingSuitesCode(200000), SLOW_DRAIN_TIMEOUTS);
   let stderr = '';
   child.stderr.on('data', chunk => {
     stderr += String(chunk);

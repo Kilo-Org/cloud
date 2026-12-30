@@ -780,7 +780,11 @@ function isMainModule() {
 // awaited inside runWithFlakeTelemetry with its own 5,000 ms limit), then
 // process.exit(status) ALWAYS. There is no natural-exit branch, so no
 // output-stream wait outlives this point.
-if (isMainModule()) {
-  const outcome = await main(process.argv.slice(2));
+export async function runWithFlakeTelemetryCli(argv = process.argv.slice(2), deps = {}) {
+  const outcome = await main(argv, deps);
   process.exit(outcome.exitCode);
+}
+
+if (isMainModule()) {
+  await runWithFlakeTelemetryCli();
 }

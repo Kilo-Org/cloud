@@ -18,7 +18,7 @@ describe('server-prefetch', () => {
     jest.clearAllMocks();
   });
 
-  it('reports unexpected errors to Sentry and suppresses UNAUTHORIZED, FORBIDDEN, and cancelled errors', () => {
+  it('reports unexpected errors to Sentry and suppresses UNAUTHORIZED, FORBIDDEN, cancelled, and aborted errors', () => {
     const boom = new Error('backend unavailable');
     reportServerPrefetchError(boom);
     expect(mockCaptureException).toHaveBeenCalledTimes(1);
@@ -28,6 +28,9 @@ describe('server-prefetch', () => {
     reportServerPrefetchError(new TRPCError({ code: 'UNAUTHORIZED' }));
     reportServerPrefetchError(new TRPCError({ code: 'FORBIDDEN' }));
     reportServerPrefetchError(new CancelledError());
+    const abortError = new Error('The operation was aborted');
+    abortError.name = 'AbortError';
+    reportServerPrefetchError(abortError);
     expect(mockCaptureException).not.toHaveBeenCalled();
 
     const serviceUnavailable = new TRPCError({ code: 'SERVICE_UNAVAILABLE' });

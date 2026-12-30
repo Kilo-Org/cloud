@@ -299,6 +299,17 @@ describe('mcp-catalog catalog', () => {
       );
     });
 
+    it('withholds web-only organization summary projections from the MCP catalog', () => {
+      const withheld = ['organizations.getSummary', 'organizations.getPaymentSummary'];
+      const leaves = collectCatalogLeaves(rootRouter);
+      for (const path of withheld) {
+        expect(leaves).toContainEqual(expect.objectContaining({ path, mcpExcluded: true }));
+      }
+      const { rows, missing } = buildCatalogRows(leaves, readCommittedSummaries());
+      const paths = [...rows, ...missing].map(row => row.path);
+      for (const path of withheld) expect(paths).not.toContain(path);
+    });
+
     it('withholds paid benchmark confirmation while keeping reads and pause', () => {
       const leaves = collectCatalogLeaves(rootRouter).filter(leaf =>
         leaf.path.startsWith('customRouterBenchmarks.')

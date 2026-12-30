@@ -36,7 +36,6 @@ function broad() {
     'auto-routing:services/auto-routing',
     'cloudflare-gmail-push:services/gmail-push',
     'cloudflare-git-token-service:services/git-token-service',
-    'cloudflare-internal-read-proxy:services/internal-read-proxy',
     'kiloclaw-billing:services/kiloclaw-billing',
     'cloudflare-model-eval-ingest:services/model-eval-ingest',
     'kiloclaw:services/kiloclaw',
@@ -62,7 +61,9 @@ function broad() {
   });
   rows.push(row('cloudflare-sts', 'services/sts', 'mint'));
   for (let i = 1; i <= 12; i++) rows.push(row('cloudflare-sts', 'services/sts', `rest-${i}`));
-  for (let i = 1; i <= 2; i++) rows.push(row('cloudflare-sts', 'services/sts', `node-${i}`));
+  for (let i = 1; i <= 4; i++) rows.push(row('cloudflare-sts', 'services/sts', `node-${i}`));
+  for (let i = 1; i <= 2; i++)
+    rows.push(row('cloudflare-internal-read-proxy', 'services/internal-read-proxy', `shard-${i}`));
   for (let i = 1; i <= 12; i++) rows.push(row('cloudflare-uts', 'services/uts', `shard-${i}`));
   rows.push(row('cloudflare-uts', 'services/uts', 'repo-script'));
   for (let i = 1; i <= 4; i++)
@@ -98,7 +99,7 @@ const commands = list =>
 
 test('broad selection preserves every logical workspace and suite exactly once', () => {
   const rows = broad();
-  assert.equal(rows.length, 75);
+  assert.equal(rows.length, 78);
   const { matrix, expected } = packMatrix(rows, {
     enabled: true,
     runnerMedium: MED,
@@ -200,6 +201,8 @@ test('repository-only STS and UTS selections never widen', () => {
   const rows = [
     row('cloudflare-sts', 'services/sts', 'node-1'),
     row('cloudflare-sts', 'services/sts', 'node-2'),
+    row('cloudflare-sts', 'services/sts', 'node-3'),
+    row('cloudflare-sts', 'services/sts', 'node-4'),
     row('cloudflare-uts', 'services/uts', 'repo-script'),
     row('@kilocode/db', 'packages/db', null, DEF),
   ];

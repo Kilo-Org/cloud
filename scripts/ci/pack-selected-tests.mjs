@@ -27,7 +27,8 @@ export const PACKED_TIMEOUT_MINUTES = 30;
 export const MEMBER_TIMEOUT_MINUTES = 8;
 
 export const SPECIAL_SUITES = {
-  'cloudflare-sts': ['mint', ...range('rest-', 12), ...range('node-', 2)],
+  'cloudflare-sts': ['mint', ...range('rest-', 12), ...range('node-', 4)],
+  'cloudflare-internal-read-proxy': range('shard-', 2),
   'cloudflare-uts': [...range('shard-', 12), 'repo-script'],
   'auto-routing-benchmark': [...range('vitest-', 4), 'deploy', 'python'],
   'kilo-chat': range('shard-', 3),
@@ -60,7 +61,7 @@ export const WEIGHTS = {};
   [29, 58, 68, 36, 52, 60, 59, 31, 33, 39, 59, 22].forEach((s, i) =>
     put('cloudflare-sts', `rest-${i + 1}`, s)
   );
-  [41, 46].forEach((s, i) => put('cloudflare-sts', `node-${i + 1}`, s));
+  [22, 22, 22, 22].forEach((s, i) => put('cloudflare-sts', `node-${i + 1}`, s));
   [53, 27, 40, 40, 34, 61, 32, 40, 32, 44, 49, 23].forEach((s, i) =>
     put('cloudflare-uts', `shard-${i + 1}`, s)
   );
@@ -83,7 +84,8 @@ export const WEIGHTS = {};
     'auto-routing': 21,
     'cloudflare-gmail-push': 6,
     'cloudflare-git-token-service': 34,
-    'cloudflare-internal-read-proxy': 51,
+    'cloudflare-internal-read-proxy#shard-1': 20,
+    'cloudflare-internal-read-proxy#shard-2': 20,
     'kiloclaw-billing': 11,
     'cloudflare-model-eval-ingest': 6,
     kiloclaw: 24,
@@ -177,8 +179,10 @@ export function commandFor(member, scriptsFiles = null) {
         `--shard=${shard('rest-')}/12`,
       ];
     if (suite?.startsWith('node-'))
-      return ['pnpm', '--filter', name, 'run', 'test:node', `--shard=${shard('node-')}/2`];
+      return ['pnpm', '--filter', name, 'run', 'test:node', `--shard=${shard('node-')}/4`];
   }
+  if (name === 'cloudflare-internal-read-proxy' && suite?.startsWith('shard-'))
+    return ['pnpm', '--filter', name, 'exec', 'vitest', 'run', `--shard=${shard('shard-')}/2`];
   if (name === 'cloudflare-uts') {
     if (suite?.startsWith('shard-'))
       return ['pnpm', '--filter', name, 'run', 'test:workers', `--shard=${shard('shard-')}/12`];

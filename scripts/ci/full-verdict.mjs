@@ -212,6 +212,7 @@ function workspaceSteps(identity) {
     return ['Run auto-routing-benchmark vitest tests'];
   }
   if (name === 'kilo-chat') return ['Run kilo-chat tests'];
+  if (name === 'cloudflare-internal-read-proxy') return ['Run internal-read-proxy test shards'];
   if (name === 'cloudflare-session-sync') {
     return suite === 'scripts'
       ? ['Run session-sync script tests']

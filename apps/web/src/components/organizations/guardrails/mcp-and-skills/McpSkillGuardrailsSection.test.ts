@@ -19,6 +19,7 @@ type ListQueryState = {
 const mockListQuery: { current: ListQueryState } = {
   current: { isPending: true, isError: false },
 };
+let mockCardAuditMode: boolean | undefined;
 const mockPrefetchCalls: unknown[] = [];
 const mockInfiniteQueryCalls: unknown[] = [];
 const mockPrefetchInfiniteQuery = jest.fn(async (options: unknown) => {
@@ -85,9 +86,23 @@ jest.mock('@/components/ui/select', () => {
   };
 });
 jest.mock('@/components/organizations/guardrails/mcp-and-skills/McpSkillGuardrailsCards', () => {
+  const McpGuardrailsCard = ({
+    enforcement,
+    children,
+  }: {
+    enforcement?: string;
+    children?: React.ReactNode | ((auditMode: boolean) => React.ReactNode);
+  }) =>
+    React.createElement(
+      'div',
+      null,
+      typeof children === 'function'
+        ? children(mockCardAuditMode ?? enforcement === 'shadow')
+        : children
+    );
   const Box = ({ children }: { children?: React.ReactNode }) =>
     React.createElement('div', null, children);
-  return { McpGuardrailsCard: Box, SkillGuardrailsCard: Box };
+  return { McpGuardrailsCard, SkillGuardrailsCard: Box };
 });
 jest.mock('@/components/organizations/guardrails/mcp-and-skills/McpGuardrailsTable', () => ({
   McpGuardrailsTable: () => null,
@@ -147,6 +162,7 @@ async function renderSection(organizationId = 'org-1') {
 
 afterEach(() => {
   mockListQuery.current = { isPending: true, isError: false };
+  mockCardAuditMode = undefined;
   mockPrefetchCalls.length = 0;
   mockInfiniteQueryCalls.length = 0;
   mockPrefetchInfiniteQuery.mockClear();
@@ -292,6 +308,44 @@ describe('McpSkillGuardrailsSection audit-log prefetch', () => {
     try {
       expect(mockPrefetchInfiniteQuery).not.toHaveBeenCalled();
       expect(container.textContent).toContain('Allowed MCP servers');
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test('renders empty-state copy matching the card-supplied auditMode when it differs from cached enforcement', async () => {
+    mockListQuery.current = {
+      isPending: false,
+      isError: false,
+      data: {
+        enforcement: { mcp: 'enforce', skill: { enabled: false, scanBeforeUse: false } },
+        guardrails: [],
+      },
+    };
+    mockCardAuditMode = true;
+    const { container, cleanup } = await renderSection('org-1');
+    try {
+      expect(container.textContent).toContain('Nothing is blocked while audit mode is on.');
+      expect(container.textContent).not.toContain('every MCP server is blocked');
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test('renders blocked empty-state copy when the card supplies auditMode false for cached shadow enforcement', async () => {
+    mockListQuery.current = {
+      isPending: false,
+      isError: false,
+      data: {
+        enforcement: { mcp: 'shadow', skill: { enabled: false, scanBeforeUse: false } },
+        guardrails: [],
+      },
+    };
+    mockCardAuditMode = false;
+    const { container, cleanup } = await renderSection('org-1');
+    try {
+      expect(container.textContent).toContain('every MCP server is blocked');
+      expect(container.textContent).not.toContain('Nothing is blocked while audit mode is on.');
     } finally {
       await cleanup();
     }

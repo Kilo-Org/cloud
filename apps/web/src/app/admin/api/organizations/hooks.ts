@@ -35,6 +35,16 @@ export function useDeleteOrganization() {
             organizationId: variables.organizationId,
           }),
         });
+        void queryClient.invalidateQueries({
+          queryKey: trpc.organizations.getSummary.queryKey({
+            organizationId: variables.organizationId,
+          }),
+        });
+        void queryClient.invalidateQueries({
+          queryKey: trpc.organizations.getPaymentSummary.queryKey({
+            organizationId: variables.organizationId,
+          }),
+        });
         void queryClient.invalidateQueries({ queryKey: trpc.organizations.admin.list.pathKey() });
       },
     })
@@ -48,6 +58,12 @@ function useInvalidateOrganizationCredits() {
   return ({ organizationId }: { organizationId: string }) => {
     void queryClient.invalidateQueries({
       queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
+    });
+    void queryClient.invalidateQueries({
+      queryKey: trpc.organizations.getSummary.queryKey({ organizationId }),
+    });
+    void queryClient.invalidateQueries({
+      queryKey: trpc.organizations.getPaymentSummary.queryKey({ organizationId }),
     });
     void queryClient.invalidateQueries({
       queryKey: trpc.organizations.admin.getDetails.queryKey({ organizationId }),

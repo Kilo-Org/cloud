@@ -1,5 +1,7 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createSessionCallerForRouter } from '@/routers/router-test-caller';
+import { adminCloudAgentNextRouter } from '@/routers/admin-cloud-agent-next-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   cloud_agent_session_runs,
@@ -8,6 +10,10 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { and, eq, inArray, sql } from 'drizzle-orm';
+
+const testRouter = createTRPCRouter({
+  admin: createTRPCRouter({ cloudAgentNext: adminCloudAgentNextRouter }),
+});
 
 const START_DATE = '2035-01-10T00:00:00.000Z';
 const END_DATE = '2035-01-11T00:00:00.000Z';
@@ -229,8 +235,8 @@ describe('adminCloudAgentNextRouter', () => {
   });
 
   it('requires admin access and rejects invalid or overlong intervals', async () => {
-    const regularCaller = await createSessionCallerForUser(regularUser.id);
-    const adminCaller = await createSessionCallerForUser(adminUser.id);
+    const regularCaller = await createSessionCallerForRouter(testRouter, regularUser.id);
+    const adminCaller = await createSessionCallerForRouter(testRouter, adminUser.id);
     await expect(regularCaller.admin.cloudAgentNext.getHealthOverview(interval())).rejects.toThrow(
       'Admin access required'
     );
@@ -275,7 +281,7 @@ describe('adminCloudAgentNextRouter', () => {
   });
 
   it('summarizes health and ranks operational errors without interruptions', async () => {
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const health = await caller.admin.cloudAgentNext.getHealthOverview(interval());
 
     expect(health.summary).toEqual({
@@ -348,7 +354,7 @@ describe('adminCloudAgentNextRouter', () => {
   });
 
   it('serves summary and top errors separately with the same results as the overview', async () => {
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const { result: summary, queries: summaryQueries } = await captureSelectQueries(() =>
       caller.admin.cloudAgentNext.getHealthSummary(interval())
     );
@@ -408,7 +414,7 @@ describe('adminCloudAgentNextRouter', () => {
       error_message_redacted: 'Legacy classification diagnostic',
       error_expires_at: DIAGNOSTIC_EXPIRES_AT,
     });
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const health = await caller.admin.cloudAgentNext.getHealthOverview(interval());
     const unknownHealth = await caller.admin.cloudAgentNext.getHealthOverview({
       ...interval(),
@@ -492,7 +498,7 @@ describe('adminCloudAgentNextRouter', () => {
       failure_responsibility: 'provider',
       failure_reason: 'provider_unavailable',
     });
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const allHealth = await caller.admin.cloudAgentNext.getHealthOverview(interval());
     const providerHealth = await caller.admin.cloudAgentNext.getHealthOverview({
       ...interval(),
@@ -537,7 +543,7 @@ describe('adminCloudAgentNextRouter', () => {
       .update(cloud_agent_sessions)
       .set({ failure_responsibility: 'provider', failure_reason: 'provider_unavailable' })
       .where(eq(cloud_agent_sessions.cloud_agent_session_id, ids.setupFailed));
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const health = await caller.admin.cloudAgentNext.getHealthOverview(interval());
     const providerHealth = await caller.admin.cloudAgentNext.getHealthOverview({
       ...interval(),
@@ -577,7 +583,7 @@ describe('adminCloudAgentNextRouter', () => {
         message_id: `msg_admin_repeated_${index}`,
       }))
     );
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const health = await caller.admin.cloudAgentNext.getHealthOverview(interval());
     const sessions = await caller.admin.cloudAgentNext.listHealthErrorSessions({
       ...interval(),
@@ -633,7 +639,7 @@ describe('adminCloudAgentNextRouter', () => {
   });
 
   it('excludes runs whose session falls outside the 90-day retention window', async () => {
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const health = await caller.admin.cloudAgentNext.getHealthOverview(interval());
 
     expect(health.summary.failedRuns).toBe(2);
@@ -672,7 +678,7 @@ describe('adminCloudAgentNextRouter', () => {
   ] as const)(
     'filters top errors by $responsibility without changing the global summary',
     async ({ responsibility, events, groups, diagnostics }) => {
-      const caller = await createSessionCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
       const allHealth = await caller.admin.cloudAgentNext.getHealthOverview(interval());
       const health = await caller.admin.cloudAgentNext.getHealthOverview({
         ...interval(),
@@ -720,7 +726,7 @@ describe('adminCloudAgentNextRouter', () => {
       { ...matchingRun, message_id: 'msg_admin_top_group_repeat_1' },
       { ...matchingRun, message_id: 'msg_admin_top_group_repeat_2' },
     ]);
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const health = await caller.admin.cloudAgentNext.getHealthOverview(interval());
     const platformHealth = await caller.admin.cloudAgentNext.getHealthOverview({
       ...interval(),
@@ -737,7 +743,7 @@ describe('adminCloudAgentNextRouter', () => {
   });
 
   it('returns null rates when there are no assessed outcomes', async () => {
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const health = await caller.admin.cloudAgentNext.getHealthOverview({
       startDate: '2035-01-12T00:00:00.000Z',
       endDate: '2035-01-13T00:00:00.000Z',
@@ -771,7 +777,7 @@ describe('adminCloudAgentNextRouter', () => {
       .update(cloud_agent_sessions)
       .set({ failure_at: END_DATE })
       .where(eq(cloud_agent_sessions.cloud_agent_session_id, ids.setupFailedLater));
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const health = await caller.admin.cloudAgentNext.getHealthOverview(interval());
     const sessions = await caller.admin.cloudAgentNext.listHealthErrorSessions({
       ...interval(),
@@ -829,7 +835,7 @@ describe('adminCloudAgentNextRouter', () => {
           error_expires_at: DIAGNOSTIC_EXPIRES_AT,
         },
       ]);
-      const caller = await createSessionCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
       const error = {
         source: 'run',
         stage,
@@ -892,7 +898,7 @@ describe('adminCloudAgentNextRouter', () => {
           terminal_at: at(9),
         },
       ]);
-      const caller = await createSessionCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
       const { result: sessions, queries } = await captureSelectQueries(() =>
         caller.admin.cloudAgentNext.listHealthErrorSessions({
           ...interval(),
@@ -973,7 +979,7 @@ describe('adminCloudAgentNextRouter', () => {
         terminal_at: END_DATE,
       },
     ]);
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const sessions = await caller.admin.cloudAgentNext.listHealthErrorSessions({
       ...interval(),
       ...matchingError,
@@ -1015,7 +1021,7 @@ describe('adminCloudAgentNextRouter', () => {
         error_message_redacted: diagnostic,
         error_expires_at: expiresAt,
       });
-      const caller = await createSessionCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
       const sessions = await caller.admin.cloudAgentNext.listHealthErrorSessions({
         ...interval(),
         ...matchingError,
@@ -1074,7 +1080,7 @@ describe('adminCloudAgentNextRouter', () => {
         .update(cloud_agent_sessions)
         .set({ error_message_redacted: diagnostic, error_expires_at: expiresAt })
         .where(eq(cloud_agent_sessions.cloud_agent_session_id, ids.setupFailed));
-      const caller = await createSessionCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
       const sessions = await caller.admin.cloudAgentNext.listHealthErrorSessions({
         ...interval(),
         source: 'setup',
@@ -1150,7 +1156,7 @@ describe('adminCloudAgentNextRouter', () => {
         failure_reason: 'rate_limited',
       },
     ]);
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const setupSessions = await caller.admin.cloudAgentNext.listHealthErrorSessions({
       ...interval(),
       source: 'setup',
@@ -1259,7 +1265,7 @@ describe('adminCloudAgentNextRouter', () => {
         error_expires_at: DIAGNOSTIC_EXPIRES_AT,
       })
       .where(eq(cloud_agent_sessions.cloud_agent_session_id, ids.setupFailedLater));
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const health = await caller.admin.cloudAgentNext.getHealthOverview(interval());
 
     expect(health.topErrors).toContainEqual(
@@ -1293,7 +1299,7 @@ describe('adminCloudAgentNextRouter', () => {
         error_expires_at: DIAGNOSTIC_EXPIRES_AT,
       },
     ]);
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const health = await caller.admin.cloudAgentNext.getHealthOverview(interval());
 
     expect(health.topErrors).toContainEqual(
@@ -1321,7 +1327,7 @@ describe('adminCloudAgentNextRouter', () => {
         error_expires_at: DIAGNOSTIC_EXPIRES_AT,
       },
     ]);
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const health = await caller.admin.cloudAgentNext.getHealthOverview(interval());
 
     expect(health.topErrors).toContainEqual(
@@ -1347,7 +1353,7 @@ describe('adminCloudAgentNextRouter', () => {
         error_expires_at: DIAGNOSTIC_EXPIRES_AT,
       },
     ]);
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const health = await caller.admin.cloudAgentNext.getHealthOverview(interval());
 
     expect(health.topErrors).toContainEqual(
@@ -1369,7 +1375,7 @@ describe('adminCloudAgentNextRouter', () => {
           eq(cloud_agent_session_runs.message_id, 'msg_admin_failed_predispatch')
         )
       );
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const health = await caller.admin.cloudAgentNext.getHealthOverview(interval());
 
     expect(health.topErrors).toContainEqual(
@@ -1380,7 +1386,7 @@ describe('adminCloudAgentNextRouter', () => {
   });
 
   it('defers diagnostic lookups and counts distinct sessions without a duplicate query', async () => {
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
 
     const overviewSelect = jest.spyOn(db, 'select');
     const overviewExecute = jest.spyOn(db, 'execute');
@@ -1410,7 +1416,7 @@ describe('adminCloudAgentNextRouter', () => {
   });
 
   it('aggregates only narrow page keys and skips hydration when no sessions match', async () => {
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const { result: sessions, queries } = await captureSelectQueries(() =>
       caller.admin.cloudAgentNext.listHealthErrorSessions({
         ...interval(),

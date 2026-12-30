@@ -8,7 +8,7 @@ import {
   withAdminEdgePathGuard,
 } from './middleware/withAdminEdgePathGuard';
 import { withAuthenticatedAdminApiRoutes } from './middleware/withAuthenticatedAdminApiRoutes';
-import { withKiloEditorCookie } from './middleware/withKiloEditorCookie';
+import { normalizeRequestPathname, withKiloEditorCookie } from './middleware/withKiloEditorCookie';
 import { withPaymentReturnUrlCookie } from './middleware/withPaymentReturnUrlCookie';
 import { addressedOrigin } from '@/lib/auth/same-origin';
 import { getConfiguredContentSecurityPolicyHeader } from '@/lib/security-headers';
@@ -16,6 +16,12 @@ import {
   canonicalAdminPath,
   classifyAdminEdgePath,
 } from '@kilocode/web-shared/lib/admin/admin-network-policy';
+import {
+  KILO_WEB_CALLBACK_PATH,
+  KILO_WEB_RESET_BROWSER_PATH,
+  KILO_WEB_SSO_INITIATE_PATH,
+  KILO_WEB_START_PATH,
+} from '@kilocode/uts-contracts';
 
 /**
  * The self-contained UTS HTML documents (`browserSessionResponse`/`renderUtsHtmlPage` in
@@ -23,10 +29,10 @@ import {
  * the wire, so the proxy's generic CSP must not be layered over it (not even in enforce mode).
  */
 const UTS_SELF_CONTAINED_HTML_PATHS: Record<string, true> = {
-  '/api/auth/uts/start': true,
-  '/api/auth/uts/callback': true,
-  '/api/auth/uts/reset-browser': true,
-  '/api/auth/uts/sso/initiate': true,
+  [KILO_WEB_START_PATH]: true,
+  [KILO_WEB_CALLBACK_PATH]: true,
+  [KILO_WEB_RESET_BROWSER_PATH]: true,
+  [KILO_WEB_SSO_INITIATE_PATH]: true,
   '/kfactory-auth': true,
   '/pages-auth': true,
 };
@@ -222,13 +228,7 @@ export function baseProxy(request: NextRequest) {
     },
   });
 
-  let decodedPath = pathname;
-  try {
-    decodedPath = decodeURIComponent(decodedPath);
-  } catch {
-    // Keep the raw pathname when percent-encoding is malformed.
-  }
-  const normalizedPath = decodedPath.replace(/\/+$/, '') || '/';
+  const normalizedPath = normalizeRequestPathname(pathname);
 
   // Every magic-link privacy header keys on the one normalized path, so a
   // trailing-slash or percent-encoded spelling of the verification page gets

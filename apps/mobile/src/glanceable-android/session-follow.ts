@@ -345,10 +345,16 @@ export function syncFollowedSessionCards(
         previous: stored.content ?? undefined,
       });
       if (isLiveKind(content.statusKind)) {
-        if (drawsSameContent(stored.content, content)) {
-          // Advance the freshness stamp without reposting or emitting.
+        const current = stored.content;
+        if (current !== null && drawsSameContent(current, content)) {
+          // Advance the freshness stamp without reposting or emitting, but never
+          // move it backwards: server-stamped content may be newer than the
+          // device clock this tray sync was stamped with.
           followed.set(sessionId, {
-            content,
+            content:
+              content.updatedAt >= current.updatedAt
+                ? content
+                : { ...content, updatedAt: current.updatedAt },
             approvalKey: content.approvalKey,
             ctx: stored.ctx,
           });

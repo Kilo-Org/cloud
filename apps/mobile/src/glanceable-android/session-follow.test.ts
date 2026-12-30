@@ -219,6 +219,42 @@ describe('syncFollowedSessionCards', () => {
     });
   });
 
+  it('does not move the freshness stamp backwards when a tray sync is older than a push', async () => {
+    followSession(RUNNING, CTX, NOW);
+    const newerStamp = new Date(NOW + 120_000).toISOString();
+    await applySessionLiveUpdate('update', {
+      sessionId: 'session-1',
+      title: 'Migrate the billing webhooks',
+      statusKind: 'running',
+      statusSince: '2026-10-12T09:48:00.000Z',
+      scheduledAt: null,
+      awaitingPermission: false,
+      approvalKey: null,
+      updatedAt: newerStamp,
+    });
+    mocks.postSessionCard.mockClear();
+
+    syncFollowedSessionCards([RUNNING], NOW + 60_000);
+
+    expect(mocks.postSessionCard).not.toHaveBeenCalled();
+    expect(_peekFollowedContentForTests('session-1')?.updatedAt).toBe(newerStamp);
+
+    await applySessionLiveUpdate('update', {
+      sessionId: 'session-1',
+      title: 'Migrate the billing webhooks',
+      statusKind: 'needsInput',
+      statusSince: '2026-10-12T09:55:00.000Z',
+      scheduledAt: null,
+      awaitingPermission: false,
+      approvalKey: null,
+      updatedAt: new Date(NOW + 30_000).toISOString(),
+    });
+    expect(_peekFollowedContentForTests('session-1')).toMatchObject({
+      statusKind: 'running',
+      updatedAt: newerStamp,
+    });
+  });
+
   it('ends a finished session after the finished window', () => {
     followSession(RUNNING, CTX, NOW);
     mocks.postSessionCard.mockClear();

@@ -458,7 +458,12 @@ export function useAgentSessions(options?: UseAgentSessionsOptions) {
     // flag for the same reason.
     isFetchNextPageError: stored.isFetchNextPageError,
     fetchNextPage,
-    // Pull-to-refresh, retry and the Share Gate's refresh reconcile page one.
+    // Stored-only reconcile for surfaces that own their refresh lifecycle and
+    // already share the live cache (history focus, foreground, pull). Never
+    // overlaps a next-page fetch on the same infinite query.
+    refetchStored: storedReconcile,
+    // Retry paths and callers such as the Share Gate refresh both stored and
+    // active sessions.
     refetch: async () => {
       await Promise.all([storedReconcile(), active.refetch()]);
     },

@@ -7,30 +7,35 @@
  * way into its configuration and its deliveries.
  */
 
+import { FlashList } from '@shopify/flash-list';
 import { type Href, useRouter } from 'expo-router';
+import { type ReactNode, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { type ReactNode } from 'react';
-import { Pressable, View } from 'react-native';
+import { Pressable, View, type ViewStyle } from 'react-native';
 
 import { EmptyState } from '@/components/empty-state';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
 import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
-import { TabScreenScrollView } from '@/components/tab-screen';
+import { Button } from '@/components/ui/button';
 import { ConfigureRow } from '@/components/ui/configure-row';
 import { Copy, Plus, Workflow } from '@/components/ui/icons';
 import { IconButton } from '@/components/ui/icon-button';
-import { RowGroup } from '@/components/ui/row-group';
+import { RowGroup, RowGroupItem, rowGroupPosition } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { renderRowTrailing } from '@/components/ui/row-trailing';
 import { Section } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
 import { ICON_TARGET_BOX_CLASS, TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { copyWebhookUrl } from '@/lib/cloud-triggers/copy-webhook-url';
-import { useCloudTriggers, useTriggerMutations } from '@/lib/cloud-triggers/use-cloud-triggers';
+import {
+  TRIGGERS_PAGE_SIZE,
+  useCloudTriggers,
+  useTriggerMutations,
+} from '@/lib/cloud-triggers/use-cloud-triggers';
 import { type CloudTriggerListRow } from '@/lib/cloud-triggers/trigger-draft';
 import { triggerCreateHref, triggerDetailHref } from '@/lib/cloud-triggers/trigger-routes';
-import { SCREEN_BODY_CLASS } from '@/lib/layout';
+import { SCREEN_GUTTER_DP } from '@/lib/layout';
 import { cn } from '@/lib/utils';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
@@ -38,12 +43,12 @@ import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refr
 
 const SKELETON_ROWS = [0, 1];
 
-/**
- * The floor the pending band already occupies: two skeleton rows. Every state
- * that is not the list keeps it, so the list never moves when the two
- * placeholders are replaced by the settled state.
- */
-const BODY_BAND_CLASS = 'min-h-32';
+const listStyle = { flex: 1 } satisfies ViewStyle;
+const listContentContainerStyle = {
+  paddingHorizontal: SCREEN_GUTTER_DP,
+  paddingTop: SCREEN_GUTTER_DP,
+  paddingBottom: 24,
+} satisfies ViewStyle;
 
 type TriggersListScreenProps = Readonly<{
   /** Organization scope from the route; absent is the caller's own triggers. */
@@ -155,7 +160,52 @@ export function TriggersListScreen({ organizationId }: TriggersListScreenProps) 
   const scopeResolved = !isOrgScope || (!boundary.isResolving && boundary.org != null);
   useRouteForegroundRefresh([[['webhookTriggers']]]);
   const list = useCloudTriggers(organizationId, scopeResolved);
+  // Read the paging flags before the render branches narrow `list` by status:
+  // a next-page failure still leaves cached pages on screen, so the footer and
+  // the end-of-list guard need the flag rather than the narrowed literal.
+  const { hasNextPage, isFetchingNextPage, isFetchNextPageError } = list;
   const { setActive } = useTriggerMutations(null, organizationId);
+  const triggers = useMemo(() => {
+    const seen = new Set<string>();
+    const rows: CloudTriggerListRow[] = [];
+    for (const page of list.data?.pages ?? []) {
+      for (const trigger of page.slice(0, TRIGGERS_PAGE_SIZE)) {
+        if (!seen.has(trigger.id)) {
+          seen.add(trigger.id);
+          rows.push(trigger);
+        }
+      }
+    }
+    return rows;
+  }, [list.data?.pages]);
+  const pendingTriggerId = setActive.isPending ? setActive.variables.triggerId : undefined;
+  // FlashList re-renders rows only when `data` or `extraData` changes; the
+  // switch busy state and row grouping depend on values outside the row item.
+  const listExtraData = useMemo(
+    () => ({ pendingTriggerId, rowCount: triggers.length }),
+    [pendingTriggerId, triggers.length]
+  );
+  let listFooter: ReactNode = null;
+  if (isFetchNextPageError) {
+    listFooter = (
+      <View className="items-center py-3">
+        <Button
+          variant="ghost"
+          onPress={() => {
+            void list.fetchNextPage();
+          }}
+        >
+          <Text>{t('common.retryLoadingMore')}</Text>
+        </Button>
+      </View>
+    );
+  } else if (isFetchingNextPage) {
+    listFooter = (
+      <View className="px-4 py-3">
+        <RowSkeleton tile subtitle />
+      </View>
+    );
+  }
 
   if (!scopeResolved) {
     return (
@@ -166,7 +216,7 @@ export function TriggersListScreen({ organizationId }: TriggersListScreenProps) 
     );
   }
 
-  const isEmpty = !list.isPending && !list.isError && list.data.length === 0;
+  const isEmpty = !list.isPending && !list.isError && triggers.length === 0;
   // An empty or failed list is the whole surface. While the list is empty the
   // header's "+" is the one create control and the intro would repeat the
   // state's own description, so both the intro and the inline button wait for
@@ -200,28 +250,6 @@ export function TriggersListScreen({ organizationId }: TriggersListScreenProps) 
         description={t('cloudAgent.triggers.emptyDescription')}
       />
     );
-  } else {
-    body = (
-      <RowGroup leadingTile>
-        {list.data.map(trigger => (
-          <TriggerRow
-            key={trigger.id}
-            trigger={trigger}
-            busy={setActive.isPending && setActive.variables.triggerId === trigger.triggerId}
-            onOpen={() => {
-              router.push(triggerDetailHref(trigger.triggerId, organizationId) as Href);
-            }}
-            onToggle={isActive => {
-              setActive.mutate({
-                triggerId: trigger.triggerId,
-                isActive,
-                ...(organizationId === undefined ? {} : { organizationId }),
-              });
-            }}
-          />
-        ))}
-      </RowGroup>
-    );
   }
 
   return (
@@ -242,18 +270,56 @@ export function TriggersListScreen({ organizationId }: TriggersListScreenProps) 
       {wholeSurface ? (
         body
       ) : (
-        <TabScreenScrollView
-          className="flex-1"
-          contentContainerClassName={SCREEN_BODY_CLASS}
-          showsVerticalScrollIndicator={false}
-        >
-          <Section>
-            <Text variant="muted">{t('cloudAgent.triggers.subtitle')}</Text>
-            <View className={BODY_BAND_CLASS} testID="triggers-list-body">
-              {body}
+        <FlashList
+          style={listStyle}
+          data={triggers}
+          extraData={listExtraData}
+          refreshing={list.isRefetching}
+          onRefresh={() => {
+            void list.refetch();
+          }}
+          keyExtractor={trigger => trigger.id}
+          renderItem={({ item, index }) => (
+            <RowGroupItem
+              leadingTile
+              position={rowGroupPosition({
+                first: index === 0,
+                last: index === triggers.length - 1,
+              })}
+            >
+              <TriggerRow
+                trigger={item}
+                busy={pendingTriggerId === item.triggerId}
+                onOpen={() => {
+                  router.push(triggerDetailHref(item.triggerId, organizationId) as Href);
+                }}
+                onToggle={isActive => {
+                  setActive.mutate({
+                    triggerId: item.triggerId,
+                    isActive,
+                    ...(organizationId === undefined ? {} : { organizationId }),
+                  });
+                }}
+              />
+            </RowGroupItem>
+          )}
+          onEndReached={() => {
+            if (hasNextPage && !isFetchingNextPage && !isFetchNextPageError) {
+              void list.fetchNextPage();
+            }
+          }}
+          onEndReachedThreshold={0.5}
+          ListFooterComponent={listFooter}
+          ListHeaderComponent={
+            <View className="pb-3">
+              <Section>
+                <Text variant="muted">{t('cloudAgent.triggers.subtitle')}</Text>
+              </Section>
             </View>
-          </Section>
-        </TabScreenScrollView>
+          }
+          contentContainerStyle={listContentContainerStyle}
+          showsVerticalScrollIndicator={false}
+        />
       )}
     </View>
   );

@@ -7,7 +7,13 @@
  * the detail screen never disagree about what a trigger is.
  */
 
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  type InfiniteData,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 
 import { i18n } from '@/i18n';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
@@ -15,9 +21,20 @@ import {
   isLatestMutationGeneration,
   nextMutationGeneration,
 } from '@/lib/hooks/mutation-generations';
+import {
+  hasRetentionBudget,
+  INFINITE_QUERY_MAX_PAGES,
+  withInfiniteRetention,
+} from '@/lib/query/infinite-retention';
 import { useTRPC } from '@/lib/trpc';
 
 import { type CloudTriggerListRow } from './trigger-draft';
+
+/** Rows kept per loaded page; page one asks for one extra row as a lookahead. */
+export const TRIGGERS_PAGE_SIZE = 25;
+const TRIGGERS_PAGE_REQUEST_SIZE = TRIGGERS_PAGE_SIZE + 1;
+
+type TriggerListData = InfiniteData<CloudTriggerListRow[], string | undefined>;
 
 /** The procedures' scope input: an organization, or the caller's own triggers. */
 function triggerScope(organizationId: string | undefined): { organizationId?: string } {
@@ -35,13 +52,26 @@ function triggerListInput(organizationId: string | undefined) {
     ...triggerScope(organizationId),
     targetType: 'cloud_agent' as const,
     withEditability: true,
+    limit: TRIGGERS_PAGE_REQUEST_SIZE,
   };
 }
 
 export function useCloudTriggers(organizationId: string | undefined, enabled: boolean) {
   const trpc = useTRPC();
-  return useQuery(
-    trpc.webhookTriggers.list.queryOptions(triggerListInput(organizationId), { enabled })
+  return useInfiniteQuery(
+    withInfiniteRetention(
+      trpc.webhookTriggers.list.infiniteQueryOptions(triggerListInput(organizationId), {
+        enabled,
+        // The lookahead row proves another page exists without adding a `hasMore`
+        // field to the procedure's long-standing array response.
+        getNextPageParam: (lastPage, pages) =>
+          hasRetentionBudget(pages.length, INFINITE_QUERY_MAX_PAGES) &&
+          lastPage.length > TRIGGERS_PAGE_SIZE
+            ? lastPage[TRIGGERS_PAGE_SIZE - 1]?.id
+            : undefined,
+      }),
+      INFINITE_QUERY_MAX_PAGES
+    )
   );
 }
 
@@ -88,7 +118,7 @@ export function useTriggerMutations(triggerId: string | null, organizationId: st
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const scope = triggerScope(organizationId);
-  const listKey = trpc.webhookTriggers.list.queryKey(triggerListInput(organizationId));
+  const listKey = trpc.webhookTriggers.list.infiniteQueryKey(triggerListInput(organizationId));
   // One key per list, so a rollback knows whether a newer toggle has landed since.
   const listGenerationKey = `webhook-triggers-list:${organizationId ?? 'personal'}`;
 
@@ -101,13 +131,20 @@ export function useTriggerMutations(triggerId: string | null, organizationId: st
       onMutate: async input => {
         await queryClient.cancelQueries({ queryKey: listKey });
         const generation = nextMutationGeneration(listGenerationKey);
-        const previous = queryClient.getQueryData<CloudTriggerListRow[]>(listKey);
-        queryClient.setQueryData<CloudTriggerListRow[]>(listKey, rows =>
-          rows?.map(row =>
-            row.triggerId === input.triggerId
-              ? { ...row, isActive: input.isActive ?? row.isActive }
-              : row
-          )
+        const previous = queryClient.getQueryData<TriggerListData>(listKey);
+        queryClient.setQueryData<TriggerListData>(listKey, data =>
+          data === undefined
+            ? data
+            : {
+                ...data,
+                pages: data.pages.map(page =>
+                  page.map(row =>
+                    row.triggerId === input.triggerId
+                      ? { ...row, isActive: input.isActive ?? row.isActive }
+                      : row
+                  )
+                ),
+              }
         );
         return { generation, previous };
       },
@@ -119,7 +156,7 @@ export function useTriggerMutations(triggerId: string | null, organizationId: st
           isLatestMutationGeneration(listGenerationKey, context.generation) &&
           context.previous !== undefined
         ) {
-          queryClient.setQueryData(listKey, context.previous);
+          queryClient.setQueryData<TriggerListData>(listKey, context.previous);
         }
         announcingToast.error(error.message);
       },

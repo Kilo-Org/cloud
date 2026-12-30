@@ -10,7 +10,7 @@
  * accessible node, and the press beside it opens the trigger's detail screen.
  */
 
-import { createElement, type ElementType } from 'react';
+import { createElement, type ElementType, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
@@ -56,12 +56,44 @@ const rows = [
   },
 ];
 
+const listState = vi.hoisted(() => ({
+  pages: [] as unknown[][],
+  hasNextPage: false,
+  isFetchingNextPage: false,
+  isFetchNextPageError: false,
+  fetchNextPage: vi.fn(),
+}));
 const copyWebhookUrl = vi.hoisted(() => vi.fn());
 const router = vi.hoisted(() => ({ push: vi.fn() }));
 const setActive = vi.hoisted(() => ({
   isPending: false,
   variables: { triggerId: 'trigger-a' },
   mutate: vi.fn(),
+}));
+listState.pages = [rows];
+
+vi.mock('@shopify/flash-list', () => ({
+  FlashList: ({
+    data,
+    renderItem,
+    keyExtractor,
+    ListHeaderComponent,
+    ListFooterComponent,
+    ...props
+  }: {
+    data: readonly unknown[];
+    renderItem: (info: { item: unknown; index: number }) => ReactNode;
+    keyExtractor: (item: unknown, index: number) => string;
+    ListHeaderComponent?: ReactNode;
+    ListFooterComponent?: ReactNode;
+  }) =>
+    createElement(
+      'FlashList',
+      { data, keyExtractor, ...props },
+      ListHeaderComponent ?? null,
+      ...data.map((item, index) => renderItem({ item, index })),
+      ListFooterComponent ?? null
+    ),
 }));
 
 vi.mock('react-native', () => ({
@@ -90,11 +122,17 @@ vi.mock('@/lib/hooks/use-organization-queries', () => ({
 }));
 vi.mock('@/lib/cloud-triggers/copy-webhook-url', () => ({ copyWebhookUrl }));
 vi.mock('@/lib/cloud-triggers/use-cloud-triggers', () => ({
+  TRIGGERS_PAGE_SIZE: 25,
   useCloudTriggers: () => ({
     isPending: false,
     isError: false,
     isFetching: false,
-    data: rows,
+    isRefetching: false,
+    data: { pages: listState.pages, pageParams: listState.pages.map(() => undefined) },
+    hasNextPage: listState.hasNextPage,
+    isFetchingNextPage: listState.isFetchingNextPage,
+    isFetchNextPageError: listState.isFetchNextPageError,
+    fetchNextPage: listState.fetchNextPage,
     refetch: vi.fn(),
   }),
   useTriggerMutations: () => ({
@@ -106,7 +144,6 @@ vi.mock('@/components/organization/organization-boundary', () => ({
 }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
-vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'ScrollView' }));
 vi.mock('@/components/empty-state', () => ({
   EmptyState: 'EmptyState',
   StateAction: 'StateAction',
@@ -123,7 +160,16 @@ vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/switch', () => ({ Switch: 'Switch' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/section', () => ({ Section: 'Section' }));
-vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
+vi.mock('@/components/ui/row-group', () => ({
+  RowGroup: 'RowGroup',
+  RowGroupItem: 'RowGroupItem',
+  rowGroupPosition: ({ first, last }: { first: boolean; last: boolean }) => {
+    if (first) {
+      return last ? 'only' : 'first';
+    }
+    return last ? 'last' : 'middle';
+  },
+}));
 vi.mock('@/components/ui/row-skeleton', () => ({ RowSkeleton: 'RowSkeleton' }));
 vi.mock('@/components/ui/icon-tile', () => ({ IconTile: 'IconTile' }));
 vi.mock('@/components/ui/row-chevron', () => ({ RowChevron: 'RowChevron' }));
@@ -148,6 +194,11 @@ async function mount(): Promise<ReactTestRenderer['root']> {
 afterEach(() => {
   act(() => renderer?.unmount());
   renderer = undefined;
+  listState.pages = [rows];
+  listState.hasNextPage = false;
+  listState.isFetchingNextPage = false;
+  listState.isFetchNextPageError = false;
+  listState.fetchNextPage.mockReset();
   copyWebhookUrl.mockClear();
   router.push.mockClear();
   setActive.mutate.mockClear();
@@ -269,5 +320,137 @@ describe('TriggersListScreen rows', () => {
       (first.props.onValueChange as (next: boolean) => void)(false);
     });
     expect(setActive.mutate).toHaveBeenCalledWith({ triggerId: 'trigger-a', isActive: false });
+  });
+
+  it('renders a loading footer and a retry control when the next page fails', async () => {
+    listState.hasNextPage = true;
+    listState.isFetchingNextPage = true;
+    const loadingRoot = await mount();
+    const loadingList = loadingRoot.findAll(node => Object.is(node.type, 'FlashList'))[0];
+    if (!loadingList) {
+      throw new Error('missing FlashList');
+    }
+    expect(loadingList.props.ListFooterComponent).not.toBeNull();
+    expect(loadingList.props.extraData).toBeDefined();
+
+    act(() => renderer?.unmount());
+    listState.isFetchingNextPage = false;
+    listState.isFetchNextPageError = true;
+    const failedRoot = await mount();
+    const failedList = failedRoot.findAll(node => Object.is(node.type, 'FlashList'))[0];
+    if (!failedList) {
+      throw new Error('missing FlashList');
+    }
+    const retry = failedList.findAll(
+      node =>
+        Object.is(node.type, 'Button') &&
+        node.findAll(
+          child => Object.is(child.type, TEXT) && child.props.children === 'Retry loading more'
+        ).length > 0
+    );
+    expect(retry).toHaveLength(1);
+    const retryButton = retry[0];
+    if (!retryButton) {
+      throw new Error('missing retry control');
+    }
+    act(() => {
+      (retryButton.props.onPress as () => void)();
+    });
+    expect(listState.fetchNextPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders rows through a direct-child FlashList keyed by trigger id', async () => {
+    const root = await mount();
+    const lists = root.findAll(node => Object.is(node.type, 'FlashList'));
+    expect(lists).toHaveLength(1);
+    expect(root.findAll(node => Object.is(node.type, 'ScrollView'))).toHaveLength(0);
+    const list = lists[0];
+    if (!list) {
+      throw new Error('missing FlashList');
+    }
+    for (let ancestor = list.parent; ancestor != null; ancestor = ancestor.parent) {
+      expect(ancestor.type).not.toBe('ScrollView');
+    }
+    const keyExtractor = list.props.keyExtractor as (item: unknown) => string;
+    expect(keyExtractor(rows[0])).toBe('row-a');
+    expect(list.props.data).toEqual(rows);
+  });
+
+  it('slices lookahead rows and deduplicates retained pages', async () => {
+    const pageOne = Array.from({ length: 26 }, (_, index) => ({
+      ...rows[0],
+      id: `row-${index}`,
+      triggerId: `trigger-${index}`,
+      inboundUrl: `https://Inbound.example/trigger-${index}`,
+    }));
+    const duplicate = pageOne[24];
+    const next = {
+      ...rows[0],
+      id: 'row-26',
+      triggerId: 'trigger-26',
+      inboundUrl: 'https://Inbound.example/trigger-26',
+    };
+    listState.pages = [pageOne, [duplicate, next]];
+
+    const root = await mount();
+    const list = root.findAll(node => Object.is(node.type, 'FlashList'))[0];
+    if (!list) {
+      throw new Error('missing FlashList');
+    }
+    const shown = list.props.data as { id: string }[];
+    expect(shown).toHaveLength(26);
+    expect(shown.map(row => row.id)).not.toContain('row-25');
+    expect(new Set(shown.map(row => row.id)).size).toBe(shown.length);
+    expect(shown.map(row => row.id)).toEqual(expect.arrayContaining(['row-0', 'row-24', 'row-26']));
+  });
+
+  it('guards onEndReached when there is no next page or a fetch is in flight', async () => {
+    const firstRoot = await mount();
+    const firstList = firstRoot.findAll(node => Object.is(node.type, 'FlashList'))[0];
+    if (!firstList) {
+      throw new Error('missing FlashList');
+    }
+    act(() => {
+      (firstList.props.onEndReached as () => void)();
+    });
+    expect(listState.fetchNextPage).not.toHaveBeenCalled();
+
+    act(() => renderer?.unmount());
+    listState.hasNextPage = true;
+    listState.isFetchingNextPage = true;
+    const loadingRoot = await mount();
+    const loadingList = loadingRoot.findAll(node => Object.is(node.type, 'FlashList'))[0];
+    if (!loadingList) {
+      throw new Error('missing FlashList');
+    }
+    act(() => {
+      (loadingList.props.onEndReached as () => void)();
+    });
+    expect(listState.fetchNextPage).not.toHaveBeenCalled();
+
+    act(() => renderer?.unmount());
+    listState.isFetchingNextPage = false;
+    listState.isFetchNextPageError = true;
+    const failedRoot = await mount();
+    const failedList = failedRoot.findAll(node => Object.is(node.type, 'FlashList'))[0];
+    if (!failedList) {
+      throw new Error('missing FlashList');
+    }
+    act(() => {
+      (failedList.props.onEndReached as () => void)();
+    });
+    expect(listState.fetchNextPage).not.toHaveBeenCalled();
+
+    act(() => renderer?.unmount());
+    listState.isFetchNextPageError = false;
+    const readyRoot = await mount();
+    const readyList = readyRoot.findAll(node => Object.is(node.type, 'FlashList'))[0];
+    if (!readyList) {
+      throw new Error('missing FlashList');
+    }
+    act(() => {
+      (readyList.props.onEndReached as () => void)();
+    });
+    expect(listState.fetchNextPage).toHaveBeenCalledTimes(1);
   });
 });

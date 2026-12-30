@@ -48,7 +48,7 @@ import {
   type EnvironmentResponse,
 } from '@kilocode/cloud-agent-profile';
 import { TRPCError } from '@trpc/server';
-import { and, desc, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import pLimit from 'p-limit';
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -911,6 +911,14 @@ export const webhookTriggersRouter = createTRPCRouter({
    * the web list, which does not, keeps its single database read. Without the
    * flag an organization row reports `canEdit: null` (unknown), never a guessed
    * `false`.
+   *
+   * Callers may page with `limit` and `cursor`. Rows are ordered by
+   * `(created_at, id)` ascending, and a cursor names the last row already seen;
+   * the cursor lookup uses the same owner scope as the list so another user's or
+   * organization's trigger id cannot be probed. The row-value comparison runs
+   * entirely in PostgreSQL so the cursor keeps the column's full sub-millisecond
+   * precision and same-timestamp ties advance by id. An unpaginated call still
+   * returns every matching row, as before.
    */
   list: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.webhooksRead })
@@ -920,6 +928,8 @@ export const webhookTriggersRouter = createTRPCRouter({
         targetType: webhookTriggerTargetSchema.optional(),
         activationMode: z.enum(['webhook', 'scheduled']).optional(),
         withEditability: z.boolean().optional(),
+        limit: z.number().int().min(1).max(100).optional(),
+        cursor: z.string().uuid().optional(),
       })
     )
     .query(async ({ ctx, input }) => {
@@ -946,7 +956,19 @@ export const webhookTriggersRouter = createTRPCRouter({
         filters.push(eq(cloud_agent_webhook_triggers.activation_mode, input.activationMode));
       const whereClause = and(...filters);
 
-      const triggers = await db
+      const pageWhere =
+        input.cursor === undefined
+          ? whereClause
+          : and(
+              whereClause,
+              // Compare the cursor in SQL at the column's full microsecond
+              // precision. A cursor whose row is missing or outside this
+              // scope yields a NULL subquery row, so the comparison matches
+              // nothing instead of exposing whether the id exists elsewhere.
+              sql`(${cloud_agent_webhook_triggers.created_at}, ${cloud_agent_webhook_triggers.id}) > (select ${cloud_agent_webhook_triggers.created_at}, ${cloud_agent_webhook_triggers.id} from ${cloud_agent_webhook_triggers} where ${and(whereClause, eq(cloud_agent_webhook_triggers.id, input.cursor))})`
+            );
+
+      const pageQuery = db
         .select({
           id: cloud_agent_webhook_triggers.id,
           triggerId: cloud_agent_webhook_triggers.trigger_id,
@@ -961,8 +983,14 @@ export const webhookTriggersRouter = createTRPCRouter({
           updatedAt: cloud_agent_webhook_triggers.updated_at,
         })
         .from(cloud_agent_webhook_triggers)
-        .where(whereClause)
-        .orderBy(cloud_agent_webhook_triggers.created_at);
+        .where(pageWhere)
+        .orderBy(
+          asc(cloud_agent_webhook_triggers.created_at),
+          asc(cloud_agent_webhook_triggers.id)
+        );
+
+      const triggers =
+        input.limit === undefined ? await pageQuery : await pageQuery.limit(input.limit);
 
       const rows = triggers.map(trigger => ({
         ...trigger,

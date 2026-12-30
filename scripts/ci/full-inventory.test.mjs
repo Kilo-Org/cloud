@@ -127,7 +127,7 @@ test('full inventory covers every family with the real base preserved', () => {
   const inventory = fullInventory({ base, baseValid: true, workspaceRows: fakeRows });
   assert.equal(inventory.base, base);
   assert.equal(inventory.baseValid, true);
-  assert.equal(inventory.families.web.length, 36);
+  assert.equal(inventory.families.web.length, 56);
   assert.deepEqual(inventory.families['cloud-agent'], [...CLOUD_AGENT_FULL_PARTS]);
   assert.equal(inventory.cloudAgentLogical, 69);
   assert.equal(inventory.cloudAgentPhysical, CLOUD_AGENT_FULL_ROWS.length);
@@ -141,7 +141,16 @@ test('full inventory covers every family with the real base preserved', () => {
   assert.ok(inventory.families.workspaces.includes('cloudflare-sts#mint'));
   assert.ok(inventory.families.workspaces.includes('cloudflare-uts#repo-script'));
   assert.ok(inventory.families.dedicated.includes('webhook-execution-callbacks'));
-  for (const leg of ['ci-wiring (1/4)', 'ci-wiring (2/4)', 'ci-wiring (3/4)', 'ci-wiring (4/4)']) {
+  for (const leg of [
+    'ci-wiring (1/8)',
+    'ci-wiring (2/8)',
+    'ci-wiring (3/8)',
+    'ci-wiring (4/8)',
+    'ci-wiring (5/8)',
+    'ci-wiring (6/8)',
+    'ci-wiring (7/8)',
+    'ci-wiring (8/8)',
+  ]) {
     assert.ok(inventory.families.dedicated.includes(leg), leg);
   }
   assert.ok(!inventory.families.dedicated.includes('ci-wiring'));
@@ -288,9 +297,9 @@ test('the ci-wiring rule names the matrix legs and the step that runs the suites
 test('validator requires every ci-wiring leg', () => {
   const inventory = fullInventory({ workspaceRows: fakeRows });
   inventory.families.dedicated = inventory.families.dedicated.filter(
-    check => check !== 'ci-wiring (4/4)'
+    check => check !== 'ci-wiring (8/8)'
   );
-  assert.ok(missingObligations(inventory).includes('dedicated:ci-wiring (4/4)'));
+  assert.ok(missingObligations(inventory).includes('dedicated:ci-wiring (8/8)'));
 });
 
 test('validator requires the mobile ssh rust integration check', () => {
@@ -401,8 +410,8 @@ test('workflow coverage rejects a special suite split the inventory does not kno
 
 test('workflow coverage rejects a removed wiring shard', () => {
   const inputs = workflowInputs();
-  inputs.wiringShards = inputs.wiringShards.filter(shard => shard !== '4/4');
-  assert.ok(workflowCoverageProblems(inputs).some(problem => problem.includes('4/4')));
+  inputs.wiringShards = inputs.wiringShards.filter(shard => shard !== '8/8');
+  assert.ok(workflowCoverageProblems(inputs).some(problem => problem.includes('8/8')));
 });
 
 test('workflow coverage rejects a removed workspace exclude', () => {
@@ -418,10 +427,10 @@ test('format record carries family counts', () => {
       'full-inventory '.length
     )
   );
-  assert.equal(record.counts.web, 36);
+  assert.equal(record.counts.web, 56);
   assert.equal(record.counts['cloud-agent'], 69);
   assert.equal(record.counts.db, 4);
-  assert.equal(record.counts.mobile, 15);
+  assert.equal(record.counts.mobile, 21);
   assert.equal(record.counts.extension, 6);
 });
 

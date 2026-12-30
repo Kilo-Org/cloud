@@ -5327,7 +5327,15 @@
       },
       "skipIfRunning": "Tsy ataovy raha mbola mandeha ny fanatanterahana teo aloha",
       "skipIfRunningDescriptionWebhook": "Ekena ary tsy tanterahina ny fangatahana Webhook raha mbola mandeha ny fanatanterahana.",
-      "skipIfRunningDescriptionScheduled": "Tsy tanterahina ny fanatanterahana voalahatra mandra-pahavitan'ny fanatanterahana ankehitriny."
+      "skipIfRunningDescriptionScheduled": "Tsy tanterahina ny fanatanterahana voalahatra mandra-pahavitan'ny fanatanterahana ankehitriny.",
+      "sandboxHelp": "Ny Avy ho azy dia mampiasa ny repository Cloud Agent anao sy ny safidy mahazatra amin'ny fikambanana. Mety hisy fiantraikany amin'ny saran'ny Compute ny safidy sandbox.",
+      "sandboxLoading": "Eo am-pampidirana ny safidy sandbox...",
+      "sandboxLoadFailed": "Tsy nety nampidirina ny safidy sandbox. Andramo indray mba hanova ny sandbox, na fidio ny Avy ho azy.",
+      "sandboxUnavailableSaved": "Tsy atolotra intsony ny sandbox voatahiry. Tehirizina izy raha tsy misafidy sandbox hafa na Avy ho azy ianao.",
+      "sandboxUnavailableSelected": "Tsy misy ny sandbox voafidy. Misafidiana sandbox hafa na Avy ho azy.",
+      "sandboxRetry": "Andramo indray ny safidy sandbox",
+      "sandboxDedicatedLegacy": "Standard natokana (legacy)",
+      "sandboxUnavailableSuffix": "(tsy misy)"
     }
   },
   "sessionShare": {

@@ -5327,7 +5327,15 @@
       },
       "skipIfRunning": "Ohita, jos edellinen ajo on vielä käynnissä",
       "skipIfRunningDescriptionWebhook": "Verkkokoukkupyynnöt kuitataan ja ohitetaan, kun ajo on käynnissä.",
-      "skipIfRunningDescriptionScheduled": "Ajastetut ajot ohitetaan, kunnes nykyinen ajo päättyy."
+      "skipIfRunningDescriptionScheduled": "Ajastetut ajot ohitetaan, kunnes nykyinen ajo päättyy.",
+      "sandboxHelp": "Automaattinen käyttää Cloud Agent -tietovarastoasi ja organisaation oletusasetuksia. Hiekkalaatikon valinta voi vaikuttaa laskentakuluihin.",
+      "sandboxLoading": "Ladataan hiekkalaatikkovaihtoehtoja...",
+      "sandboxLoadFailed": "Hiekkalaatikkovaihtoehtoja ei voitu ladata. Yritä uudelleen hiekkalaatikon vaihtamiseksi tai valitse Automaattinen.",
+      "sandboxUnavailableSaved": "Tallennettua hiekkalaatikkoa ei enää tarjota. Se säilytetään, ellet valitse toista hiekkalaatikkoa tai Automaattinen.",
+      "sandboxUnavailableSelected": "Valittu hiekkalaatikko ei ole käytettävissä. Valitse toinen hiekkalaatikko tai Automaattinen.",
+      "sandboxRetry": "Yritä ladata hiekkalaatikkovaihtoehdot uudelleen",
+      "sandboxDedicatedLegacy": "Dedicated Standard (vanha)",
+      "sandboxUnavailableSuffix": "(ei käytettävissä)"
     }
   },
   "sessionShare": {

@@ -5327,7 +5327,15 @@
       },
       "skipIfRunning": "Saltatu aurreko exekuzio bat oraindik abian bada",
       "skipIfRunningDescriptionWebhook": "Webhook eskaerak jasotzat ematen dira eta saltatzen dira exekuzio bat abian den bitartean.",
-      "skipIfRunningDescriptionScheduled": "Programatutako exekuzioak saltatzen dira uneko exekuzioa amaitu arte."
+      "skipIfRunningDescriptionScheduled": "Programatutako exekuzioak saltatzen dira uneko exekuzioa amaitu arte.",
+      "sandboxHelp": "Automatikoak zure Cloud Agent biltegiaren eta erakundearen lehenetsiak erabiltzen ditu. Sandbox aukeraketak konputazio-kobrantzetan eragin dezake.",
+      "sandboxLoading": "Sandbox aukerak kargatzen...",
+      "sandboxLoadFailed": "Ezin izan dira sandbox aukerak kargatu. Saiatu berriro sandboxa aldatzeko, edo aukeratu Automatikoa.",
+      "sandboxUnavailableSaved": "Gordetako sandboxa ez da jada eskaintzen. Mantendu egingo da beste sandbox bat edo Automatikoa aukeratu ezean.",
+      "sandboxUnavailableSelected": "Hautatutako sandboxa ez dago eskuragarri. Aukeratu beste sandbox bat edo Automatikoa.",
+      "sandboxRetry": "Saiatu berriro sandbox aukerak kargatzen",
+      "sandboxDedicatedLegacy": "Dedicated Standard (zaharkitua)",
+      "sandboxUnavailableSuffix": "(ez dago eskuragarri)"
     }
   },
   "sessionShare": {

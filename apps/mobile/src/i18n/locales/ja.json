@@ -5238,7 +5238,15 @@
       },
       "skipIfRunning": "前の実行がまだ進行中の場合はスキップ",
       "skipIfRunningDescriptionWebhook": "実行が進行中の間、ウェブフックリクエストは確認応答され、スキップされます。",
-      "skipIfRunningDescriptionScheduled": "スケジュール実行は、現在の実行が完了するまでスキップされます。"
+      "skipIfRunningDescriptionScheduled": "スケジュール実行は、現在の実行が完了するまでスキップされます。",
+      "sandboxHelp": "自動では、Cloud Agentのリポジトリと組織のデフォルトが使用されます。サンドボックスの選択により、コンピュート料金が変わる場合があります。",
+      "sandboxLoading": "サンドボックスのオプションを読み込み中...",
+      "sandboxLoadFailed": "サンドボックスのオプションを読み込めませんでした。サンドボックスを変更するには再試行するか、自動を選択してください。",
+      "sandboxUnavailableSaved": "保存されたサンドボックスは提供されなくなりました。別のサンドボックスまたは自動を選択しない限り、そのまま保持されます。",
+      "sandboxUnavailableSelected": "選択したサンドボックスは利用できません。別のサンドボックスまたは自動を選択してください。",
+      "sandboxRetry": "サンドボックスのオプションを再試行",
+      "sandboxDedicatedLegacy": "Dedicated Standard（レガシー）",
+      "sandboxUnavailableSuffix": "（利用不可）"
     }
   },
   "sessionShare": {

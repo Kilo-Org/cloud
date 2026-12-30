@@ -5327,7 +5327,15 @@
       },
       "skipIfRunning": "Slaan oor as ’n vorige lopie nog aan die gang is",
       "skipIfRunningDescriptionWebhook": "Webhaakversoeke word erken en oorgeslaan terwyl ’n lopie aan die gang is.",
-      "skipIfRunningDescriptionScheduled": "Geskeduleerde lopies word oorgeslaan totdat die huidige lopie klaar is."
+      "skipIfRunningDescriptionScheduled": "Geskeduleerde lopies word oorgeslaan totdat die huidige lopie klaar is.",
+      "sandboxHelp": "Outomaties gebruik jou Cloud Agent-bergplek en organisasie-verstandaardwaardes. Sandboxkeuse kan compute-koste beïnvloed.",
+      "sandboxLoading": "Laai sandbox-opsies...",
+      "sandboxLoadFailed": "Sandbox-opsies kon nie gelaai word nie. Probeer weer om die sandbox te verander, of kies Outomaties.",
+      "sandboxUnavailableSaved": "Die gestoorde sandbox word nie meer aangebied nie. Dit word behou tensy jy ’n ander sandbox of Outomaties kies.",
+      "sandboxUnavailableSelected": "Gekose sandbox is nie beskikbaar nie. Kies ’n ander sandbox of Outomaties.",
+      "sandboxRetry": "Probeer sandbox-opsies weer",
+      "sandboxDedicatedLegacy": "Toegewyde Standaard (erfenis)",
+      "sandboxUnavailableSuffix": "(onbeskikbaar)"
     }
   },
   "sessionShare": {

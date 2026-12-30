@@ -5245,7 +5245,15 @@
       },
       "skipIfRunning": "Fò ó kọjá bí ìṣiṣẹ́ ìṣáájú kan bá ṣì ń lọ",
       "skipIfRunningDescriptionWebhook": "A ń gbà àwọn ìbéèrè wẹ́ẹ̀bùhóòkù tán, a sì ń fò wọ́n kọjá nígbà tí ìṣiṣẹ́ kan bá ń lọ.",
-      "skipIfRunningDescriptionScheduled": "A ń fò àwọn ìṣiṣẹ́ ìtòlẹ́sẹẹsẹ kọjá títí di ìgbà tí ìṣiṣẹ́ lọ́wọ́lọ́wọ́ bá parí."
+      "skipIfRunningDescriptionScheduled": "A ń fò àwọn ìṣiṣẹ́ ìtòlẹ́sẹẹsẹ kọjá títí di ìgbà tí ìṣiṣẹ́ lọ́wọ́lọ́wọ́ bá parí.",
+      "sandboxHelp": "Àdáṣe ń lo àkóhùn Cloud Agent rẹ àti àwọn ìpìlẹ̀ àjọ rẹ. Yíyan sandbox lè nípa lórí àwọn ìsanwó Compute.",
+      "sandboxLoading": "Ń gbé àwọn àṣàyàn sandbox wọlé...",
+      "sandboxLoadFailed": "A kò lè gbé àwọn àṣàyàn sandbox wọlé. Tún gbìyànjú láti yí sandbox padà, tàbí yan Àdáṣe.",
+      "sandboxUnavailableSaved": "A kò tún pèsè sandbox tí a ti fipamọ́ náà mọ́. A ó máa tọ́jú rẹ̀ àyàfi tí o bá yan sandbox mìíràn tàbí Àdáṣe.",
+      "sandboxUnavailableSelected": "Sandbox tí o yan kò wà. Yan sandbox mìíràn tàbí Àdáṣe.",
+      "sandboxRetry": "Tún gbìyànjú àwọn àṣàyàn sandbox",
+      "sandboxDedicatedLegacy": "Standard Ìyàsọ́tọ̀ (àtijó)",
+      "sandboxUnavailableSuffix": "(kò wà)"
     }
   },
   "sessionShare": {

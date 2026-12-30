@@ -5327,7 +5327,15 @@
       },
       "skipIfRunning": "Önceki bir çalıştırma hâlâ sürüyorsa atla",
       "skipIfRunningDescriptionWebhook": "Bir çalıştırma sürerken web kancası istekleri onaylanır ve atlanır.",
-      "skipIfRunningDescriptionScheduled": "Geçerli çalıştırma tamamlanana kadar zamanlanmış çalıştırmalar atlanır."
+      "skipIfRunningDescriptionScheduled": "Geçerli çalıştırma tamamlanana kadar zamanlanmış çalıştırmalar atlanır.",
+      "sandboxHelp": "Otomatik, Cloud Agent deponuzu ve kuruluş varsayılanlarınızı kullanır. Kum havuzu seçimi işlem gücü ücretlerini etkileyebilir.",
+      "sandboxLoading": "Kum havuzu seçenekleri yükleniyor...",
+      "sandboxLoadFailed": "Kum havuzu seçenekleri yüklenemedi. Kum havuzunu değiştirmek için tekrar deneyin veya Otomatik'i seçin.",
+      "sandboxUnavailableSaved": "Kaydedilen kum havuzu artık sunulmuyor. Başka bir kum havuzu veya Otomatik seçmediğiniz sürece korunur.",
+      "sandboxUnavailableSelected": "Seçilen kum havuzu kullanılamıyor. Başka bir kum havuzu veya Otomatik seçin.",
+      "sandboxRetry": "Kum havuzu seçeneklerini yeniden dene",
+      "sandboxDedicatedLegacy": "Ayrılmış Standart (eski)",
+      "sandboxUnavailableSuffix": "(kullanılamıyor)"
     }
   },
   "sessionShare": {

@@ -5243,7 +5243,15 @@
       },
       "skipIfRunning": "Wụpụ ma ọ bụrụ na ọsọ gara aga ka na-aga n'ihu",
       "skipIfRunningDescriptionWebhook": "A na-anabata ma na-ewepụ arịrịọ webhook mgbe ọsọ na-aga n'ihu.",
-      "skipIfRunningDescriptionScheduled": "A na-ewepụ ọsọ ndị a haziri ruo mgbe ọsọ ugbu a gwụchara."
+      "skipIfRunningDescriptionScheduled": "A na-ewepụ ọsọ ndị a haziri ruo mgbe ọsọ ugbu a gwụchara.",
+      "sandboxHelp": "Akpaaka na-eji ebe nchekwa Cloud Agent gị na ndabara nke nzukọ. Nhọrọ Sandbox nwere ike imetụta ụgwọ Compute.",
+      "sandboxLoading": "Na-ebudata nhọrọ Sandbox...",
+      "sandboxLoadFailed": "Enweghị ike ibudata nhọrọ Sandbox. Nwaa ọzọ iji gbanwee Sandbox, ma ọ bụ họrọ Akpaaka.",
+      "sandboxUnavailableSaved": "A naghịzi enye Sandbox echekwara. A na-edebe ya belụsọ ma ị họrọ Sandbox ọzọ ma ọ bụ Akpaaka.",
+      "sandboxUnavailableSelected": "Sandbox ahọpụtara adịghị. Họrọ Sandbox ọzọ ma ọ bụ Akpaaka.",
+      "sandboxRetry": "Nwaa nhọrọ Sandbox ọzọ",
+      "sandboxDedicatedLegacy": "Standard raara nye (nke ochie)",
+      "sandboxUnavailableSuffix": "(adịghị)"
     }
   },
   "sessionShare": {

@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 import { execFileSync, spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
+import { wiringSuiteParts } from '../ci-wiring-suites.mjs';
 import { isMainModule } from '../validate.mjs';
 
 export const DEFAULT_RUNS = 10;
 export const DEFAULT_BUDGET_MS = 35_000;
+export const DEFAULT_PER_RUN_TIMEOUT_MS = 180_000;
 export const DEFAULT_LIMIT = 5;
 export const SKIP_MESSAGE = 'No changed pure unit test files; skipping flake stress gate.';
 
@@ -69,6 +71,10 @@ const RUNNER_ENTRIES = [SCRIPT_ENTRY, ...WORKSPACE_ENTRIES];
 const DENIED_SEGMENT =
   /(?:^|[/._-])(?:db|database|postgres|postgresql|pg|pg\d+|e2e|integration|playwright|docker|migrations?|live|browser[-_]?acl)(?:[/._-]|$)/i;
 
+// Pre-sharded ci-wiring suites run huge fixtures, need the wiring job's extra
+// workspace installs, and already run across the eight ci-wiring shards.
+const PRE_SHARDED_WIRING_SUITES = new Set(Object.keys(wiringSuiteParts));
+
 const SHA_RE = /^[0-9a-f]{40}$/;
 
 export function normalizeFilePath(file) {
@@ -82,7 +88,7 @@ function entryForFile(file) {
 export function isPureUnitTestFile(file) {
   const path = normalizeFilePath(file);
   if (path === '' || path.startsWith('/') || path.split('/').includes('..')) return false;
-  if (DENIED_SEGMENT.test(path)) return false;
+  if (DENIED_SEGMENT.test(path) || PRE_SHARDED_WIRING_SUITES.has(path)) return false;
   return entryForFile(path) !== undefined;
 }
 
@@ -152,6 +158,7 @@ export function runStress({
   root = process.cwd(),
   runs = DEFAULT_RUNS,
   budgetMs = DEFAULT_BUDGET_MS,
+  perRunTimeoutMs = Number(process.env.STRESS_PER_RUN_TIMEOUT_MS) || DEFAULT_PER_RUN_TIMEOUT_MS,
   limit = DEFAULT_LIMIT,
   spawn = spawnSync,
   now = () => Date.now(),
@@ -182,7 +189,7 @@ export function runStress({
         cwd: runner.cwd,
         env: { ...process.env, ...runner.env, BLACKSMITH_TEST_SELECTION: '0' },
         encoding: 'utf8',
-        timeout: Math.max(budgetMs, DEFAULT_BUDGET_MS),
+        timeout: Math.max(budgetMs, perRunTimeoutMs),
         maxBuffer: 16 * 1024 * 1024,
       });
       const failed = Boolean(result.error) || result.status !== 0 || Boolean(result.signal);

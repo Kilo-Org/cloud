@@ -5327,7 +5327,15 @@
       },
       "skipIfRunning": "Spring over, hvis en tidligere kørsel stadig er i gang",
       "skipIfRunningDescriptionWebhook": "Webhook-anmodninger kvitteres og springes over, mens en kørsel er i gang.",
-      "skipIfRunningDescriptionScheduled": "Planlagte kørsler springes over, indtil den aktuelle kørsel er færdig."
+      "skipIfRunningDescriptionScheduled": "Planlagte kørsler springes over, indtil den aktuelle kørsel er færdig.",
+      "sandboxHelp": "Automatisk bruger dit Cloud Agent-repository og organisationens standardindstillinger. Valg af sandbox kan påvirke compute-omkostningerne.",
+      "sandboxLoading": "Indlæser sandbox-muligheder...",
+      "sandboxLoadFailed": "Sandbox-mulighederne kunne ikke indlæses. Prøv igen for at skifte sandbox, eller vælg Automatisk.",
+      "sandboxUnavailableSaved": "Den gemte sandbox tilbydes ikke længere. Den bevares, medmindre du vælger en anden sandbox eller Automatisk.",
+      "sandboxUnavailableSelected": "Den valgte sandbox er ikke tilgængelig. Vælg en anden sandbox eller Automatisk.",
+      "sandboxRetry": "Prøv at indlæse sandbox-muligheder igen",
+      "sandboxDedicatedLegacy": "Dedikeret Standard (legacy)",
+      "sandboxUnavailableSuffix": "(ikke tilgængelig)"
     }
   },
   "sessionShare": {

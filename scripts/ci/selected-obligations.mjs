@@ -630,7 +630,9 @@ function mobileRows({ mobile, full }) {
     if (!mobile.trpcOnly) add('i18n-leftover');
     add('check-unused');
     if (!mobile.lintOnly && !mobile.trpcOnly) {
-      for (const shard of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) add(`mobile-test-${shard}/10`);
+      for (const identity of MOBILE_IDENTITIES) {
+        if (identity.startsWith('mobile-test-')) add(identity);
+      }
     }
   }
   if (mobile.forceFull || (mobile.catalogs && (!selected || mobile.trpcOnly))) add('i18n-catalogs');
@@ -828,7 +830,7 @@ export function buildSelectedObligations(input = {}) {
     );
   }
 
-  // Web tests. Full mode fans out to the 36 shards; related modes name the
+  // Web tests. Full mode fans out to the 56 shards; related modes name the
   // related files (plus the source guards Jest cannot discover) before the
   // shard packing Jest --shard performs.
   const webFromTestOnly =
@@ -862,7 +864,7 @@ export function buildSelectedObligations(input = {}) {
         (shards.length !== FULL_WEB_SHARDS.length ||
           shards.some((shard, index) => shard !== FULL_WEB_SHARDS[index]))
       ) {
-        fail('filters.web_test_shards must be the 36 known shards in full web mode');
+        fail('filters.web_test_shards must be the 56 known shards in full web mode');
       }
       for (const shard of shards) {
         add(makeRow('web-test', `web-test/shard-${shard}`, 'broad-fallback'));
@@ -1011,14 +1013,17 @@ export function buildSelectedObligations(input = {}) {
   // A row with a file list survives only when one of its files still
   // differs from the base. A row without one survives only when one of
   // the prior document's changed files still differs. A broad document
-  // replaces earlier rows outright, and a full 36-shard web selection
+  // replaces earlier rows outright, and a full 56-shard web selection
   // replaces earlier web file rows. File lists merged from earlier rows
   // keep only files that still differ from the base.
   const changedSet = new Set(changedFiles);
   const priorStillDiffers = priorChangedFiles.some(file => changedSet.has(file));
   const fullWeb =
-    obligations.filter(row => row.id.startsWith('web-test/shard-')).length >= 36 &&
-    obligations.some(row => row.id === 'web-test/shard-36');
+    obligations.filter(row => row.id.startsWith('web-test/shard-')).length >=
+      FULL_WEB_SHARDS.length &&
+    obligations.some(
+      row => row.id === `web-test/shard-${FULL_WEB_SHARDS[FULL_WEB_SHARDS.length - 1]}`
+    );
   const byId = new Map(obligations.map(row => [row.id, row]));
   for (const prior of priorRows) {
     const existing = byId.get(prior.id);

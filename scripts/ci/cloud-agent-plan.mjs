@@ -113,13 +113,13 @@ export const CLOUD_AGENT_DEFAULT_PART_SECONDS = 45;
 export const CLOUD_AGENT_ROW_CAP_SECONDS = 75;
 // Planner pairing target in measured seconds. At the 75s row cap a paired
 // row (e.g. workers-2 32s + workers-44 43s) ran a 68-75s step plus ~20s of
-// setup, so one physical job took 86-89s. At 35s no two measured worker or
+// setup, so one physical job took 86-89s. At 22s no two measured worker or
 // unit shards pair (the lightest sums exceed it), so each part runs in its
 // own parallel job bounded by its own seconds; a single part over the
-// target still runs alone, and wrapper-other pairs <=35s keep packing.
+// target still runs alone, and wrapper-other pairs <=22s keep packing.
 // Follow-up: turning CI_PACK_AGENT_LANES on (config/env/github.yaml, owned
 // outside this change) gives each row two concurrent lanes instead.
-export const CLOUD_AGENT_PACK_TARGET_SECONDS = 35;
+export const CLOUD_AGENT_PACK_TARGET_SECONDS = 22;
 
 export function cloudAgentPartSeconds(part) {
   return CLOUD_AGENT_PART_SECONDS[part] ?? CLOUD_AGENT_DEFAULT_PART_SECONDS;

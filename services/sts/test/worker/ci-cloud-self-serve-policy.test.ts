@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
-import { createProvider, providerFetch, signToken } from './support';
+import { providerFetch, sharedProvider, signToken } from './support';
 
 const STS_ISSUER = 'https://sts.test';
 const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
@@ -34,7 +34,7 @@ function claims({
 }
 
 async function verify(body: Record<string, string>): Promise<VerifyOutcome> {
-  const github = await createProvider(GITHUB_ISSUER, STS_ISSUER);
+  const github = await sharedProvider(GITHUB_ISSUER, STS_ISSUER);
   const verifier = new IdentityVerifier({
     policies: policyIndex.all(),
     environment: 'production',

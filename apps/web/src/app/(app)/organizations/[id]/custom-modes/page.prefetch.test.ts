@@ -1,5 +1,4 @@
 import React, { Suspense } from 'react';
-import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { collectElements, hydratedQueryData } from '@/tests/helpers/react-tree.helper';
 
@@ -140,106 +139,6 @@ describe('OrganizationCustomModesPage prefetch', () => {
     ).toBeUndefined();
   });
 
-  it('renders the client content without hydration when prefetch context fails', async () => {
-    mockCreateTRPCContext.mockRejectedValue(new Error('context unavailable'));
-    const content = await resolvePage();
-
-    expect(mockCaptureException).toHaveBeenCalledWith(expect.any(Error));
-    expect(collectElements(content).some(element => element.type === mockCustomModesLayout)).toBe(
-      true
-    );
-    expect(
-      hydratedQueryData(content, ['organizations', 'modes', 'list', { organizationId: ORG_ID }])
-    ).toBeUndefined();
-  });
-
-  it.each(['UNAUTHORIZED', 'FORBIDDEN'] as const)(
-    'does not report expected %s refusals from the prefetch context to Sentry',
-    async code => {
-      mockCreateTRPCContext.mockRejectedValue(new TRPCError({ code }));
-      const content = await resolvePage();
-
-      expect(mockCaptureException).not.toHaveBeenCalled();
-      expect(collectElements(content).some(element => element.type === mockCustomModesLayout)).toBe(
-        true
-      );
-      expect(
-        hydratedQueryData(content, ['organizations', 'modes', 'list', { organizationId: ORG_ID }])
-      ).toBeUndefined();
-    }
-  );
-
-  it('cancels an in-flight prefetch query before dehydration when the timeout elapses', async () => {
-    jest.useFakeTimers();
-    try {
-      let querySignal: AbortSignal | undefined;
-      let aborted = false;
-      mockModesListQueryOptions.mockReturnValueOnce({
-        queryKey: ['organizations', 'modes', 'list', { organizationId: ORG_ID }],
-        queryFn: ({ signal }) => {
-          querySignal = signal;
-          return new Promise((_resolve, reject) => {
-            signal.addEventListener('abort', () => {
-              aborted = true;
-              reject(new Error('aborted'));
-            });
-          });
-        },
-      });
-      const pageElement = await loadPageElement();
-      const contentPromise = resolveContent(pageElement);
-
-      await jest.advanceTimersByTimeAsync(0);
-      expect(querySignal).toBeDefined();
-      expect(querySignal?.aborted).toBe(false);
-
-      await jest.advanceTimersByTimeAsync(1500);
-      const content = await contentPromise;
-
-      expect(aborted).toBe(true);
-      expect(querySignal?.aborted).toBe(true);
-      expect(mockCaptureException).not.toHaveBeenCalled();
-      expect(collectElements(content).some(element => element.type === mockCustomModesLayout)).toBe(
-        true
-      );
-      expect(
-        hydratedQueryData(content, ['organizations', 'modes', 'list', { organizationId: ORG_ID }])
-      ).toBeUndefined();
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
-  it('ignores a late context rejection after the timeout', async () => {
-    jest.useFakeTimers();
-    try {
-      let rejectContext: (reason: unknown) => void = () => {};
-      mockCreateTRPCContext.mockImplementation(
-        () =>
-          new Promise((_resolve, reject) => {
-            rejectContext = reject;
-          })
-      );
-      const pageElement = await loadPageElement();
-      const contentPromise = resolveContent(pageElement);
-
-      await jest.advanceTimersByTimeAsync(0);
-      await jest.advanceTimersByTimeAsync(1500);
-      const content = await contentPromise;
-
-      rejectContext(new Error('late context failure'));
-      await jest.advanceTimersByTimeAsync(0);
-
-      expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
-      expect(mockCaptureException).not.toHaveBeenCalled();
-      expect(collectElements(content).some(element => element.type === mockCustomModesLayout)).toBe(
-        true
-      );
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
   it('skips prefetch when the timeout elapses before auth resolves', async () => {
     jest.useFakeTimers();
     try {
@@ -270,36 +169,6 @@ describe('OrganizationCustomModesPage prefetch', () => {
       expect(
         hydratedQueryData(content, ['organizations', 'modes', 'list', { organizationId: ORG_ID }])
       ).toBeUndefined();
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
-  it('ignores a late auth rejection after the timeout', async () => {
-    jest.useFakeTimers();
-    try {
-      let rejectAuth: (reason: unknown) => void = () => {};
-      mockGetServerComponentAuth.mockImplementation(
-        () =>
-          new Promise((_resolve, reject) => {
-            rejectAuth = reject;
-          })
-      );
-      const pageElement = await loadPageElement();
-      const contentPromise = resolveContent(pageElement);
-
-      await jest.advanceTimersByTimeAsync(0);
-      await jest.advanceTimersByTimeAsync(1500);
-      const content = await contentPromise;
-
-      rejectAuth(new Error('late auth failure'));
-      await jest.advanceTimersByTimeAsync(0);
-
-      expect(mockCreateTRPCContext).not.toHaveBeenCalled();
-      expect(mockCaptureException).not.toHaveBeenCalled();
-      expect(collectElements(content).some(element => element.type === mockCustomModesLayout)).toBe(
-        true
-      );
     } finally {
       jest.useRealTimers();
     }

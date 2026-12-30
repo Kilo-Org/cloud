@@ -36,8 +36,8 @@ import {
 export { PACKED_CONCURRENCY, VENDOR_CONCURRENCY };
 export const MEMBER_TIMEOUT_MS = 8 * 60 * 1000;
 // The bin must finish (records, save flags, summary) before the 30-minute
-// job timeout, so the executor stops at 24 minutes whatever is left.
-export const BIN_DEADLINE_MS = 24 * 60 * 1000;
+// job timeout, so the executor stops at 25 minutes whatever is left.
+export const BIN_DEADLINE_MS = 25 * 60 * 1000;
 
 // Per-member timeout from the member's measured weight: four times the
 // expected seconds, at least 3 minutes, at most 8. The heaviest packed

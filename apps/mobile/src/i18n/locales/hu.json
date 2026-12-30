@@ -5327,7 +5327,15 @@
       },
       "skipIfRunning": "Kihagyás, ha egy korábbi futtatás még folyamatban van",
       "skipIfRunningDescriptionWebhook": "Amíg egy futtatás folyamatban van, a webhookkérések nyugtázásra és kihagyásra kerülnek.",
-      "skipIfRunningDescriptionScheduled": "Az ütemezett futtatások kimaradnak, amíg az aktuális futtatás be nem fejeződik."
+      "skipIfRunningDescriptionScheduled": "Az ütemezett futtatások kimaradnak, amíg az aktuális futtatás be nem fejeződik.",
+      "sandboxHelp": "Az Automatikus a Cloud Agent-tároló és a szervezeti alapértelmezéseket használja. A homokozó kiválasztása hatással lehet a Compute-díjakra.",
+      "sandboxLoading": "Homokozóbeállítások betöltése...",
+      "sandboxLoadFailed": "Nem sikerült betölteni a homokozóbeállításokat. Próbálja újra a homokozó módosításához, vagy válassza az Automatikust.",
+      "sandboxUnavailableSaved": "A mentett homokozó már nem érhető el. Megmarad, hacsak nem választ egy másik homokozót vagy az Automatikust.",
+      "sandboxUnavailableSelected": "A kiválasztott homokozó nem érhető el. Válasszon másik homokozót vagy az Automatikust.",
+      "sandboxRetry": "Homokozóbeállítások újrapróbálása",
+      "sandboxDedicatedLegacy": "Dedikált Standard (örökölt)",
+      "sandboxUnavailableSuffix": "(nem elérhető)"
     }
   },
   "sessionShare": {

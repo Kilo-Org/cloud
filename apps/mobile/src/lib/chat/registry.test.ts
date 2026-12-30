@@ -623,7 +623,7 @@ const {
   stopChat,
 } = await import('./registry');
 const { chatFlagValueOf } = await import('./chat-flag');
-const { change, snapshotOf, watchChats } = await import('./state');
+const { change, snapshotOf, watch, watchChats } = await import('./state');
 const { chatPlaceOf } = await import('./scope');
 const { askedIn, firstQuestionIn, forgetAsked, keptIn } = await import('./pending');
 
@@ -4442,5 +4442,87 @@ describe('tool visibility while reading', () => {
     });
     finish?.();
     await settled();
+  });
+});
+
+describe('streaming an answer', () => {
+  it('coalesces streamed chunks per frame and publishes tool transitions immediately', async () => {
+    const entries: { readonly callback: FrameRequestCallback; cancelled: boolean; ran: boolean }[] =
+      [];
+    let nextId = 1;
+    vi.stubGlobal('requestAnimationFrame', (frame: FrameRequestCallback) => {
+      const id = nextId;
+      nextId += 1;
+      entries.push({ callback: frame, cancelled: false, ran: false });
+      return id;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+      const entry = entries[id - 1];
+      if (entry !== undefined) {
+        entry.cancelled = true;
+      }
+    });
+    const flushFrames = () => {
+      const due = entries.filter(entry => !entry.cancelled && !entry.ran);
+      for (const entry of due) {
+        entry.ran = true;
+      }
+      for (const entry of due) {
+        entry.callback(0);
+      }
+    };
+    const watcher = vi.fn<() => void>();
+    const stop = watch(opened, watcher);
+    try {
+      await say(opened, { text: 'stream me', images: [] }, { model: 'kilo/one', effort: null });
+      await settled();
+      flushFrames();
+      expect(snapshotOf(opened).answering[0]).toMatchObject({ type: 'text', text: 'ok' });
+      watcher.mockClear();
+
+      emitEvent?.({ kind: 'delta', text: ' more' });
+      emitEvent?.({ kind: 'delta', text: ' now' });
+      await settled();
+      expect(watcher).not.toHaveBeenCalled();
+      expect(entries.filter(entry => !entry.cancelled && !entry.ran)).toHaveLength(1);
+
+      flushFrames();
+      expect(watcher).toHaveBeenCalledTimes(1);
+      expect(snapshotOf(opened).answering[0]).toMatchObject({
+        type: 'text',
+        text: 'ok more now',
+      });
+      watcher.mockClear();
+
+      emitEvent?.({
+        kind: 'toolCall',
+        call: { id: 'c1', name: 'web_search', arguments: '{"query":"today"}' },
+      });
+      await settled();
+      expect(watcher).toHaveBeenCalledTimes(1);
+      expect(
+        asMessages(snapshotOf(opened))
+          .at(-1)
+          ?.parts.map(part => part.type)
+      ).toEqual(['text', 'tool']);
+      watcher.mockClear();
+
+      emitEvent?.({ kind: 'delta', text: ' after tool' });
+      await settled();
+      expect(watcher).not.toHaveBeenCalled();
+      await stopChat(opened);
+      await settled();
+      const afterStop = watcher.mock.calls.length;
+      expect(afterStop).toBeGreaterThan(0);
+      flushFrames();
+      expect(watcher).toHaveBeenCalledTimes(afterStop);
+      expect(snapshotOf(opened)).toMatchObject({
+        status: 'idle',
+        askedAnswer: 'ok more now\n\n after tool',
+      });
+    } finally {
+      stop();
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -577,7 +577,7 @@ describe('getAdmission', () => {
     expect(breadcrumbs).toEqual([
       {
         category: 'auth',
-        message: 'Play Integrity provider recovery',
+        message: 'Play Integrity provider retry',
         level: 'warning',
         data: {
           'play_integrity.step': 'requestIntegrityCheck',

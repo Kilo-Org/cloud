@@ -126,9 +126,10 @@ function nativeTags(step: PlayIntegrityNativeStep, error: unknown): PlayIntegrit
 }
 
 /**
- * Record a recovered `PROVIDER_INVALID` replacement as a breadcrumb, never an
- * event: the prepared provider went stale and the one-shot replacement covers
- * it unless the replacement also fails.
+ * Record a `PROVIDER_INVALID` replacement retry as a breadcrumb, never an
+ * event: the prepared provider went stale and the one-shot replacement runs
+ * next, explaining a follow-up failure event without filing a separate error
+ * when the retry succeeds.
  */
 export function recordPlayIntegrityRecoveryBreadcrumb(
   step: PlayIntegrityNativeStep,
@@ -136,7 +137,7 @@ export function recordPlayIntegrityRecoveryBreadcrumb(
 ): void {
   addTelemetryBreadcrumb({
     category: 'auth',
-    message: 'Play Integrity provider recovery',
+    message: 'Play Integrity provider retry',
     level: 'warning',
     data: nativeTags(step, error),
   });

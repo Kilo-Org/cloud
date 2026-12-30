@@ -8,9 +8,10 @@
  *    drop keeps it out of the issue stream entirely. A keychain call skipped
  *    on a locked device (`ProtectedDataUnavailableError`) is dropped too: the
  *    lock is expected, not a defect.
- * 2. Project an App Attest diagnostic to its allowlisted fields (see
- *    lib/telemetry/app-attest-events). That event reports a native proof
- *    failure and must not inherit scope identity, breadcrumbs or contexts.
+ * 2. Project App Attest and Play Integrity diagnostics to their allowlisted
+ *    fields (see lib/telemetry/app-attest-events and play-integrity-events).
+ *    Those events report native proof failures and must not inherit scope
+ *    identity, breadcrumbs or contexts.
  * 3. Project a roster refresh-storm summary the same way (see
  *    lib/telemetry/active-sessions-storm): it is counts only, and the scope's
  *    user, tags, contexts and breadcrumbs must not ride along.

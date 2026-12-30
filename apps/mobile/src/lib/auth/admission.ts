@@ -204,15 +204,7 @@ const PROVIDER_INVALID_CODE = 'ERR_APP_INTEGRITY_PROVIDER_INVALID';
 
 const providerInvalidErrorSchema = z.object({ code: z.literal(PROVIDER_INVALID_CODE) });
 
-/**
- * One token request on the shared provider.
- *
- * The Expo module keeps whichever provider it prepared, so Play Integrity's
- * `PROVIDER_INVALID` would fail every later request the same way. That exact
- * promise is dropped before rethrowing, and only that one: a replacement
- * another caller already started survives. Every other failure keeps the
- * provider as it was.
- */
+/** Prepare the shared Play Integrity provider once and report a prepare failure once per attempt. */
 async function prepareIntegrityProvider(projectNumber: string): Promise<void> {
   try {
     await AppIntegrity.prepareIntegrityTokenProviderAsync(projectNumber);
@@ -222,6 +214,15 @@ async function prepareIntegrityProvider(projectNumber: string): Promise<void> {
   }
 }
 
+/**
+ * One token request on the shared provider.
+ *
+ * The Expo module keeps whichever provider it prepared, so Play Integrity's
+ * `PROVIDER_INVALID` would fail every later request the same way. That exact
+ * promise is dropped before rethrowing, and only that one: a replacement
+ * another caller already started survives. Every other failure keeps the
+ * provider as it was.
+ */
 async function requestIntegrityToken(
   projectNumber: string,
   requestHash: string,

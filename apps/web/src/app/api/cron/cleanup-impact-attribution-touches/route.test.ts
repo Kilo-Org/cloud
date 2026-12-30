@@ -15,7 +15,11 @@ jest.mock('@kilocode/worker-utils/scheduled-job-observability', () => ({
 }));
 
 import { cronAuthorizationRefusal } from '@/lib/cron-auth';
-import { impact_attribution_touches, impact_referrals } from '@kilocode/db/schema';
+import {
+  impact_attribution_touch_suppressions,
+  impact_attribution_touches,
+  impact_referrals,
+} from '@kilocode/db/schema';
 import { db, cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { emitScheduledJobEvent } from '@kilocode/worker-utils/scheduled-job-observability';
@@ -141,5 +145,38 @@ describe('GET /api/cron/cleanup-impact-attribution-touches', () => {
       .where(eq(impact_referrals.referee_user_id, user.id));
     expect(referral).toBeDefined();
     expect(referral.source_touch_id).toBeNull();
+  });
+
+  it('preserves a Kilo Pass suppression signal for expired user touches', async () => {
+    const user = await insertTestUser();
+    await db.insert(impact_attribution_touches).values([
+      touch({
+        user_id: user.id,
+        product: 'kilo_pass',
+        program_key: 'kilo_pass',
+        touch_type: 'referral',
+        provider: 'impact_advocate',
+        landing_path: '/canary-kilo-pass-landing',
+        utm_source: 'canary-kilo-pass-source',
+        expires_at: relativeDays(-1),
+      }),
+      touch({
+        user_id: user.id,
+        product: 'kiloclaw',
+        expires_at: relativeDays(-1),
+      }),
+    ]);
+
+    const response = await GET(makeRequest());
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.deletedCount).toBe(2);
+    expect(JSON.stringify(body)).not.toContain('canary');
+    expect(JSON.stringify(mockEmitScheduledJobEvent.mock.calls)).not.toContain('canary');
+    expect(await db.select().from(impact_attribution_touches)).toEqual([]);
+    expect(await db.select().from(impact_attribution_touch_suppressions)).toEqual([
+      expect.objectContaining({ user_id: user.id, product: 'kilo_pass' }),
+    ]);
   });
 });

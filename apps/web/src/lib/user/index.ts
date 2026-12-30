@@ -209,6 +209,7 @@ import {
   contributor_champion_memberships,
   contributor_champion_contributors,
   credit_campaigns,
+  impact_attribution_touch_suppressions,
   impact_attribution_touches,
   impact_advocate_participants,
   impact_referrals,
@@ -2708,6 +2709,9 @@ export async function anonymizeCloudUserData(
     .where(eq(user_affiliate_attributions.user_id, userId));
   await tx.delete(user_affiliate_events).where(eq(user_affiliate_events.user_id, userId));
   await tx.delete(impact_attribution_touches).where(eq(impact_attribution_touches.user_id, userId));
+  await tx
+    .delete(impact_attribution_touch_suppressions)
+    .where(eq(impact_attribution_touch_suppressions.user_id, userId));
   await tx
     .delete(impact_advocate_participants)
     .where(eq(impact_advocate_participants.user_id, userId));

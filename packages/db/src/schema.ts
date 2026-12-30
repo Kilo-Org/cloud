@@ -2133,6 +2133,33 @@ export const impact_attribution_touches = pgTable(
 
 export type ImpactAttributionTouch = typeof impact_attribution_touches.$inferSelect;
 
+// Minimal suppression signal retained when expired attribution touches are cleaned up.
+// It preserves the Kilo Pass affiliate fallback suppression invariant.
+export const impact_attribution_touch_suppressions = pgTable(
+  'impact_attribution_touch_suppressions',
+  {
+    user_id: text()
+      .notNull()
+      .references(() => kilocode_users.id, { onDelete: 'cascade', onUpdate: 'cascade' }),
+    product: text()
+      .notNull()
+      .$type<ImpactReferralProduct>()
+      .default(ImpactReferralProduct.KiloClaw),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+  },
+  table => [
+    primaryKey({ columns: [table.user_id, table.product] }),
+    enumCheck(
+      'impact_attribution_touch_suppressions_product_check',
+      table.product,
+      ImpactReferralProduct
+    ),
+  ]
+);
+
+export type ImpactAttributionTouchSuppression =
+  typeof impact_attribution_touch_suppressions.$inferSelect;
+
 export const impact_advocate_participants = pgTable(
   'impact_advocate_participants',
   {
@@ -2336,6 +2363,9 @@ export const impact_referral_conversions = pgTable(
     ),
     index('IDX_impact_referral_conversions_referee_user_id').on(table.referee_user_id),
     index('IDX_impact_referral_conversions_referrer_user_id').on(table.referrer_user_id),
+    index('IDX_impact_referral_conversions_source_touch_id')
+      .on(table.source_touch_id)
+      .concurrently(),
     enumCheck('impact_referral_conversions_product_check', table.product, ImpactReferralProduct),
     enumCheck(
       'impact_referral_conversions_winning_touch_type_check',

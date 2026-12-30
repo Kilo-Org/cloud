@@ -19,6 +19,7 @@ import { KILO_PASS_TIER_CONFIG } from '@kilocode/web-shared/lib/kilo-pass/consta
 import {
   deleted_user_email_tombstones,
   impact_advocate_participants,
+  impact_attribution_touch_suppressions,
   impact_attribution_touches,
   impact_conversion_reports,
   impact_referral_conversions,
@@ -107,6 +108,24 @@ async function findAcceptedUserTouches(params: {
       asc(impact_attribution_touches.touched_at),
       asc(impact_attribution_touches.created_at)
     );
+}
+
+async function hasImpactAttributionTouchSuppression(params: {
+  userId: string;
+  database: DatabaseClient;
+}): Promise<boolean> {
+  const [suppression] = await params.database
+    .select({ userId: impact_attribution_touch_suppressions.user_id })
+    .from(impact_attribution_touch_suppressions)
+    .where(
+      and(
+        eq(impact_attribution_touch_suppressions.user_id, params.userId),
+        eq(impact_attribution_touch_suppressions.product, ImpactReferralProduct.KiloPass)
+      )
+    )
+    .limit(1);
+
+  return Boolean(suppression);
 }
 
 async function hasHistoricalImpactAffiliateAttribution(params: {
@@ -558,10 +577,12 @@ export async function processPersonalKiloPassStripePaidConversion(params: {
 
     // Preserve legacy first-touch Impact affiliate attribution for Kilo Pass SALE reporting
     // when no product-scoped touch exists, per the affiliate spec. Expired scoped touches
-    // still suppress this fallback so they cannot bypass the referral attribution window.
+    // still suppress this fallback so they cannot bypass the referral attribution window,
+    // including after cleanup replaces them with a minimal suppression signal.
     if (
       resolution.winner === 'none' &&
       touches.length === 0 &&
+      !(await hasImpactAttributionTouchSuppression({ userId: params.userId, database: tx })) &&
       (await hasHistoricalImpactAffiliateAttribution({ userId: params.userId, database: tx }))
     ) {
       const conversionId = await insertConversion({

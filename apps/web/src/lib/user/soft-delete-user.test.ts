@@ -112,6 +112,7 @@ import {
   environmentSetupRunDataSchema,
   deleted_user_email_tombstones,
   blocked_openai_identities,
+  impact_attribution_touch_suppressions,
   impact_attribution_touches,
   impact_advocate_participants,
   impact_advocate_registration_attempts,
@@ -446,6 +447,7 @@ describe('User', () => {
     await db.delete(user_auth_provider);
     await db.delete(user_affiliate_attributions);
     await db.delete(user_affiliate_events);
+    await db.delete(impact_attribution_touch_suppressions);
     await db.delete(impact_attribution_touches);
     await db.delete(impact_advocate_registration_attempts);
     await db.delete(impact_advocate_participants);
@@ -3295,6 +3297,33 @@ describe('User', () => {
           .select({ count: count() })
           .from(user_affiliate_attributions)
           .where(eq(user_affiliate_attributions.user_id, user2.id))
+          .then(r => r[0].count)
+      ).toBe(1);
+    });
+
+    it('should delete impact attribution touch suppressions for the user', async () => {
+      const user1 = await insertTestUser();
+      const user2 = await insertTestUser();
+
+      await db.insert(impact_attribution_touch_suppressions).values([
+        { user_id: user1.id, product: 'kilo_pass' },
+        { user_id: user2.id, product: 'kilo_pass' },
+      ]);
+
+      await softDeleteUser(user1.id);
+
+      expect(
+        await db
+          .select({ count: count() })
+          .from(impact_attribution_touch_suppressions)
+          .where(eq(impact_attribution_touch_suppressions.user_id, user1.id))
+          .then(r => r[0].count)
+      ).toBe(0);
+      expect(
+        await db
+          .select({ count: count() })
+          .from(impact_attribution_touch_suppressions)
+          .where(eq(impact_attribution_touch_suppressions.user_id, user2.id))
           .then(r => r[0].count)
       ).toBe(1);
     });

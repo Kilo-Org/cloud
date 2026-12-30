@@ -9,7 +9,7 @@ import {
   emitScheduledJobEvent,
   type ScheduledJobMetadata,
 } from '@kilocode/worker-utils/scheduled-job-observability';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import {
   RETENTION_TIME_BUDGET_MS,
@@ -28,6 +28,7 @@ export type AuditLogRetentionTable = {
   table: PgTable;
   id: AnyPgColumn;
   createdAt: AnyPgColumn;
+  beforeDelete?: (params: { tx: DrizzleTransaction; ids: string[] }) => Promise<void>;
 };
 
 /** A retention source that reports its deleted rows in the response body. */
@@ -42,7 +43,7 @@ export type AuditLogRetentionSource = AuditLogRetentionTable & {
  * server after the batch timeout, which rolls the batch back.
  */
 async function deleteExpiredBatch(
-  { table, id, createdAt }: AuditLogRetentionTable,
+  { table, id, createdAt, beforeDelete }: AuditLogRetentionTable,
   cutoffDate: string,
   remainingMs: number
 ): Promise<RetentionBatchResult> {
@@ -57,7 +58,10 @@ async function deleteExpiredBatch(
       .orderBy(asc(createdAt))
       .limit(BATCH_SIZE + 1);
 
-    const batchIds = expiredRows.slice(0, BATCH_SIZE).map(row => row.id);
+    const batchIds = expiredRows.slice(0, BATCH_SIZE).map(row => row.id as string);
+    if (beforeDelete && batchIds.length > 0) {
+      await beforeDelete({ tx, ids: batchIds });
+    }
     const result = batchIds.length > 0 ? await tx.delete(table).where(inArray(id, batchIds)) : null;
 
     return { deletedCount: result?.rowCount ?? 0, hasMore: expiredRows.length > BATCH_SIZE };

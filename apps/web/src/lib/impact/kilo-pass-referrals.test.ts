@@ -75,6 +75,7 @@ import {
   deleted_user_email_tombstones,
   impact_advocate_participants,
   impact_advocate_reward_redemptions,
+  impact_attribution_touch_suppressions,
   impact_attribution_touches,
   impact_conversion_reports,
   impact_referral_conversions,
@@ -709,6 +710,33 @@ describe('Kilo Pass Impact referral conversions', () => {
     });
 
     expect(expiredReferralDisposition).toEqual(
+      expect.objectContaining({
+        shouldEnqueueAffiliateSale: false,
+        winningTouchType: ImpactReferralWinningTouchType.None,
+        disqualificationReason: 'referral_no_valid_attribution',
+      })
+    );
+  });
+
+  test('cleanup suppression signal continues to suppress affiliate SALE after expired touch deletion', async () => {
+    const referee = await insertTestUser({ created_at: '2026-01-02T00:00:00.000Z' });
+    await db.insert(user_affiliate_attributions).values({
+      user_id: referee.id,
+      provider: 'impact',
+      tracking_id: 'historical-affiliate-click',
+    });
+    await db.insert(impact_attribution_touch_suppressions).values({
+      user_id: referee.id,
+      product: ImpactReferralProduct.KiloPass,
+    });
+    const subscriptionId = await insertKiloPassSubscription({ userId: referee.id });
+
+    const disposition = await processInvoice({
+      refereeId: referee.id,
+      subscriptionId,
+    });
+
+    expect(disposition).toEqual(
       expect.objectContaining({
         shouldEnqueueAffiliateSale: false,
         winningTouchType: ImpactReferralWinningTouchType.None,

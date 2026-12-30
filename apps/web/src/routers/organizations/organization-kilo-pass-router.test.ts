@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import type * as AppSharedCommerce from '@kilocode/app-shared/commerce';
 import type { Organization, User } from '@kilocode/db/schema';
 import {
   kilo_pass_org_agreements,
@@ -35,11 +34,6 @@ jest.mock('@/lib/kilo-pass-org/stripe-adapter', () => ({
   createOrganizationKiloPassCheckout: jest.fn(),
   resumeOrganizationKiloPassCancellation: jest.fn(),
   scheduleOrganizationKiloPassCancellation: jest.fn(),
-}));
-
-jest.mock('@kilocode/app-shared/commerce', () => ({
-  ...jest.requireActual<typeof AppSharedCommerce>('@kilocode/app-shared/commerce'),
-  KILO_PASS_CADENCES: ['monthly', 'yearly', 'quarterly'],
 }));
 
 jest.mock('@kilocode/web-shared/lib/bouncer/charge-gate', () => ({
@@ -261,16 +255,29 @@ describe('organization Kilo Pass router', () => {
     };
     const caller = await createCallerForUser(owner.id);
 
+    for (const cadence of ['monthly', 'yearly'] as const) {
+      mockCadence(cadence);
+      await expect(
+        caller.organizations.kiloPass.summary({ organizationId: parent.id })
+      ).resolves.toMatchObject({ agreement: { cadence } });
+      await expect(
+        caller.organizations.kiloPass.setup({ organizationId: parent.id })
+      ).resolves.toMatchObject({ cadence });
+      await expect(
+        caller.organizations.kiloPass.detail({ organizationId: parent.id })
+      ).resolves.toMatchObject({ cadence });
+    }
+
     mockCadence('quarterly');
     await expect(
       caller.organizations.kiloPass.summary({ organizationId: parent.id })
-    ).resolves.toMatchObject({ agreement: { cadence: 'quarterly' } });
+    ).rejects.toThrow();
     await expect(
       caller.organizations.kiloPass.setup({ organizationId: parent.id })
-    ).resolves.toMatchObject({ cadence: 'quarterly' });
+    ).rejects.toThrow();
     await expect(
       caller.organizations.kiloPass.detail({ organizationId: parent.id })
-    ).resolves.toMatchObject({ cadence: 'quarterly' });
+    ).rejects.toThrow();
 
     mockCadence('weekly');
     await expect(

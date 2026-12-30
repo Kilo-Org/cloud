@@ -80,7 +80,6 @@ jest.mock('@/lib/workos', () => {
 
 const { __getGroup: getWorkOsGroup } = jest.requireMock<{ __getGroup: jest.Mock }>('@/lib/workos');
 
-import type * as AppSharedCommerce from '@kilocode/app-shared/commerce';
 import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { KiloPassOrgBonusMode, OrganizationPlanSchema } from '@kilocode/db/schema-types';
 import { fetchExpiringTransactionsForOrganization } from '@kilocode/web-shared/lib/creditExpiration';
@@ -90,11 +89,6 @@ import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants'
 jest.mock('@/lib/organizations/organization-billing', () => ({
   getOrCreateStripeCustomerIdForOrganization: jest.fn().mockResolvedValue('cus_test_admin_org'),
   syncOrganizationStripeRootMetadata: jest.fn().mockResolvedValue(undefined),
-}));
-
-jest.mock('@kilocode/app-shared/commerce', () => ({
-  ...jest.requireActual<typeof AppSharedCommerce>('@kilocode/app-shared/commerce'),
-  KILO_PASS_CADENCES: ['monthly', 'yearly', 'quarterly'],
 }));
 
 import { syncOrganizationStripeRootMetadata } from '@/lib/organizations/organization-billing';
@@ -231,8 +225,11 @@ describe('organization admin router', () => {
         },
       });
 
-    const accepted = parseCadence('quarterly');
-    expect(accepted.success && accepted.data.agreement?.cadence).toBe('quarterly');
+    const monthly = parseCadence('monthly');
+    expect(monthly.success && monthly.data.agreement?.cadence).toBe('monthly');
+    const yearly = parseCadence('yearly');
+    expect(yearly.success && yearly.data.agreement?.cadence).toBe('yearly');
+    expect(parseCadence('quarterly').success).toBe(false);
     expect(parseCadence('weekly').success).toBe(false);
   });
 

@@ -68,6 +68,13 @@ describe('mcp-catalog catalog', () => {
     const { rows, missing } = buildCatalogRows(leaves, readCommittedSummaries());
     expect([...rows, ...missing].some(row => row.path === path)).toBe(false);
   });
+  it('withholds models.aliasTargets from generic MCP calls', () => {
+    const path = 'models.aliasTargets';
+    const leaves = collectCatalogLeaves(rootRouter);
+    expect(leaves.some(leaf => leaf.path === path && leaf.mcpExcluded === true)).toBe(true);
+    const { rows, missing } = buildCatalogRows(leaves, readCommittedSummaries());
+    expect([...rows, ...missing].some(row => row.path === path)).toBe(false);
+  });
 
   describe('collectCatalogLeaves', () => {
     it('yields leaves from the real rootRouter', () => {

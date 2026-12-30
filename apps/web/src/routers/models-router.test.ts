@@ -249,6 +249,21 @@ describe('modelsRouter.aliasTargets', () => {
     expect(mockLoadAvailableModelsForOrganization).not.toHaveBeenCalled();
     expect(mockGetPersonalModelList).not.toHaveBeenCalled();
   });
+
+  it('rejects empty or oversized alias ids and oversized alias lists', async () => {
+    await expect(caller().aliasTargets({ aliases: [''] })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    await expect(caller().aliasTargets({ aliases: ['x'.repeat(201)] })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    await expect(
+      caller().aliasTargets({
+        aliases: Array.from({ length: 101 }, (_, index) => `~vendor/alias-${index}`),
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(mockGetLatestAliasTargets).not.toHaveBeenCalled();
+  });
 });
 
 describe('modelsRouter.byProvider', () => {

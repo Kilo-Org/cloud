@@ -62,13 +62,15 @@ export const modelsRouter = createTRPCRouter({
    * The stored target slug for gateway alias IDs. Custom-router clients only
    * need this narrow mapping to explain a pin that lags the current alias
    * target; the full model catalog, policy context, and BYOK settings are not
-   * involved.
+   * involved. Withheld from the MCP catalog: this serves the app-shell
+   * auto-routing panel, not agent tool calls.
    */
   aliasTargets: baseProcedure
+    .meta({ mcpExcluded: true })
     .input(
       z
         .object({
-          aliases: z.array(z.string()).optional(),
+          aliases: z.array(z.string().min(1).max(200)).max(100).optional(),
         })
         .optional()
     )

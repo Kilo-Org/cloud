@@ -586,6 +586,10 @@ export const credit_transactions = pgTable(
       .on(table.credit_category, table.created_at.desc().nullsFirst())
       .where(sql`${table.is_free} = true`)
       .concurrently(),
+    index('IDX_credit_transactions_user_free_created_category')
+      .on(table.kilo_user_id, table.created_at, table.credit_category)
+      .where(sql`${table.is_free} = true`)
+      .concurrently(),
     index('IDX_credit_transactions_org_created_id_desc')
       .on(table.organization_id, table.created_at.desc().nullsFirst(), table.id.desc().nullsFirst())
       .where(sql`${table.organization_id} IS NOT NULL`)
@@ -15794,6 +15798,10 @@ export const stripe_service_fee_assessments = pgTable(
       .where(
         sql`${table.outcome} = 'charged' AND ${table.settled_at} IS NULL AND ${table.charged_fee_minor} > 0`
       )
+      .concurrently(),
+    index('IDX_stripe_service_fee_assessments_settled_at')
+      .on(table.settled_at)
+      .where(isNotNull(table.settled_at))
       .concurrently(),
     enumCheck('stripe_service_fee_assessments_flow_check', table.flow, StripeServiceFeeFlow),
     enumCheck(

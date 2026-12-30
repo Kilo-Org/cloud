@@ -44,7 +44,13 @@ export async function getRevenueKpiData(
     await getRevenueKpiMultiplierCategoryLists(includeFirstTopupCategories);
   const query = sql`
     WITH credit_rows AS (
-        SELECT *, ${isPaidCreditReportingSql} AS is_paid_reporting,
+        SELECT
+            created_at,
+            kilo_user_id,
+            amount_microdollars,
+            is_free,
+            paid_credit_policy,
+            ${isPaidCreditReportingSql} AS is_paid_reporting,
             ${paidCreditPrincipalSql} AS paid_principal
         FROM public.credit_transactions
         WHERE created_at >= ${startDate}::date::timestamptz

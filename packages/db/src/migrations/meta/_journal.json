@@ -4551,6 +4551,13 @@
       "when": 1798682001000,
       "tag": "0649_external_side_effect_outbox_invite_terminal_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 650,
+      "version": "7",
+      "when": 1798682002000,
+      "tag": "0650_revenue_kpi_partial_indexes",
+      "breakpoints": true
     }
   ]
 }

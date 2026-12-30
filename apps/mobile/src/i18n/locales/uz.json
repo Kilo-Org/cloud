@@ -5289,6 +5289,7 @@
     "triggers": {
       "title": "Ishga tushirgichlar va vebhooklar",
       "subtitle": "Cloud Agent ishga tushirishlarini vebhook chaqiruvi yoki jadval boʻyicha avtomatlashtiring.",
+      "capped": "Eng so'nggi ishga tushirgichlar ko'rsatilmoqda.",
       "new": "Yangi ishga tushirgich",
       "create": "Ishga tushirgich yarating",
       "emptyTitle": "Hozircha ishga tushirgichlar yoʻq",

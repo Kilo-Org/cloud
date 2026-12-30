@@ -5289,6 +5289,7 @@
     "triggers": {
       "title": "Utlösare och webhooks",
       "subtitle": "Automatisera Cloud Agent-körningar från ett webhookanrop eller enligt ett schema.",
+      "capped": "Visar de senaste utlösarna.",
       "new": "Ny utlösare",
       "create": "Skapa utlösare",
       "emptyTitle": "Inga utlösare än",

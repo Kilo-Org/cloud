@@ -11873,6 +11873,7 @@ describe('Enkrypt input guardrail', () => {
       unavailable_reason: null,
       added_latency_ms: expect.any(Number),
       deadline_ms: 60_000,
+      max_scan_characters: 100_000,
       scans: [
         expect.objectContaining({
           scan: 'blocking',

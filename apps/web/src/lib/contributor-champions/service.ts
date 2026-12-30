@@ -1068,15 +1068,91 @@ export async function getContributorChampionReviewQueue(): Promise<LeaderboardRo
   return leaderboard.filter(isReviewQueueContributorRow);
 }
 
+type ContributorChampionTarget = {
+  selectedTier: ContributorChampionTier | null;
+  enrolledTier: ContributorChampionTier | null;
+  suggestedTier: ContributorChampionTier | null;
+  linkedKiloUserId: string | null;
+};
+
+async function getContributorChampionTarget(
+  contributorId: string,
+  options: { includeContributions90d: boolean }
+): Promise<ContributorChampionTarget> {
+  const rows = await db.execute<{
+    contributor_id: string;
+    email: string | null;
+    contributions_all_time: number;
+    contributions_90d: number;
+    selected_tier: string | null;
+    enrolled_tier: string | null;
+    linked_kilo_user_id: string | null;
+  }>(sql`
+    SELECT
+      c.id AS contributor_id,
+      COALESCE(le.github_author_email, c.manual_email) AS email,
+      c.all_time_contributions AS contributions_all_time,
+      ${
+        options.includeContributions90d
+          ? sql`(
+              SELECT count(*)::int
+              FROM contributor_champion_events e90
+              WHERE e90.contributor_id = c.id
+                AND e90.merged_at >= now() - interval '90 days'
+            )`
+          : sql`0`
+      } AS contributions_90d,
+      m.selected_tier,
+      m.enrolled_tier,
+      COALESCE(m.linked_kilo_user_id, u.id) AS linked_kilo_user_id
+    FROM contributor_champion_contributors c
+    LEFT JOIN contributor_champion_memberships m ON m.contributor_id = c.id
+    LEFT JOIN LATERAL (
+      SELECT e.github_author_email
+      FROM contributor_champion_events e
+      WHERE e.contributor_id = c.id
+        AND e.github_author_email IS NOT NULL
+      ORDER BY e.merged_at DESC
+      LIMIT 1
+    ) le ON true
+    LEFT JOIN kilocode_users u
+      ON m.linked_kilo_user_id IS NULL
+      AND le.github_author_email IS NOT NULL
+      AND lower(u.google_user_email) = lower(le.github_author_email)
+    WHERE c.id = ${contributorId}
+    LIMIT 1
+  `);
+
+  const row = rows.rows[0];
+  if (!row) {
+    throw new Error('Contributor not found');
+  }
+
+  const teamEmails = await readTeamEmails();
+  if (isTeamEmail(row.email, teamEmails)) {
+    throw new Error('Contributor not found');
+  }
+
+  return {
+    selectedTier: parseContributorTier(row.selected_tier),
+    enrolledTier: parseContributorTier(row.enrolled_tier),
+    suggestedTier: options.includeContributions90d
+      ? getContributorTierSuggestion({
+          contributionsAllTime: Number(row.contributions_all_time),
+          contributions90d: Number(row.contributions_90d),
+        })
+      : null,
+    linkedKiloUserId: row.linked_kilo_user_id,
+  };
+}
+
 export async function enrollContributorChampion(input: {
   contributorId: string;
   tier: ContributorChampionTier | null;
 }): Promise<EnrollResult> {
-  const leaderboard = await getContributorChampionLeaderboard();
-  const row = leaderboard.find(value => value.contributorId === input.contributorId);
-  if (!row) {
-    throw new Error('Contributor not found');
-  }
+  const row = await getContributorChampionTarget(input.contributorId, {
+    includeContributions90d: input.tier === null,
+  });
 
   const resolvedTier = input.tier ?? row.selectedTier ?? row.suggestedTier;
   if (!resolvedTier) {
@@ -1085,9 +1161,7 @@ export async function enrollContributorChampion(input: {
 
   const creditAmountUsd = TIER_CREDIT_USD[resolvedTier];
   const creditAmountMicrodollars = toMicrodollars(creditAmountUsd);
-  // Prefer the explicit membership link (set during manual enrollment) over the
-  // email-derived match so re-enrolling a manually enrolled contributor still grants credits.
-  const linkedKiloUserId = row.linkedKiloUserId ?? row.linkedUserId;
+  const linkedKiloUserId = row.linkedKiloUserId;
 
   const creditGranted = await enrollContributorMembershipWithCredit({
     contributorId: input.contributorId,
@@ -1118,12 +1192,12 @@ export async function upgradeContributorChampionTier(input: {
   contributorId: string;
   newTier: ContributorChampionTier;
 }): Promise<UpgradeResult> {
-  const leaderboard = await getContributorChampionLeaderboard();
-  const row = leaderboard.find(value => value.contributorId === input.contributorId);
-  if (!row) throw new Error('Contributor not found');
+  const row = await getContributorChampionTarget(input.contributorId, {
+    includeContributions90d: false,
+  });
   if (!row.enrolledTier) throw new Error('Contributor is not enrolled');
 
-  // Coarse pre-check using the leaderboard snapshot. The authoritative check
+  // Coarse pre-check using the targeted membership lookup. The authoritative check
   // happens inside the transaction after the row lock is acquired.
   const newCreditUsd = TIER_CREDIT_USD[input.newTier];
   if (newCreditUsd <= TIER_CREDIT_USD[row.enrolledTier]) {
@@ -1133,8 +1207,7 @@ export async function upgradeContributorChampionTier(input: {
   }
 
   const newCreditAmountMicrodollars = toMicrodollars(newCreditUsd);
-  // Prefer the explicit membership link over the email-derived match, same as enrollContributorChampion.
-  const linkedKiloUserId = row.linkedKiloUserId ?? row.linkedUserId;
+  const linkedKiloUserId = row.linkedKiloUserId;
 
   const result = await db.transaction(async tx => {
     // Lock the contributor row to serialize concurrent upgrade requests.

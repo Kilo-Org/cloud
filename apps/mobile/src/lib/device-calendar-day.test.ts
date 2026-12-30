@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { calendarDayIndex, calendarDaysBetween, calendarDayStartMs } from './device-calendar-day';
-
-afterEach(() => {
-  vi.restoreAllMocks();
-});
+import {
+  calendarDayCandidate,
+  calendarDayIndex,
+  calendarDaysBetween,
+  calendarDayStartMs,
+  isCalendarDayStartInDay,
+} from './device-calendar-day';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -136,6 +138,38 @@ describe('calendarDayIndex', () => {
     }
     calendarDayIndex(first, 'UTC');
     expect(partsSpy).toHaveBeenCalledTimes(302);
+  });
+});
+
+describe('calendarDayCandidate', () => {
+  it('resolves the day and a verified start in a half-hour zone', () => {
+    const instant = new Date('2036-06-15T12:00:00.000Z');
+    const candidate = calendarDayCandidate(instant, 'Asia/Kolkata');
+    expect(candidate).toBeDefined();
+    expect(candidate?.index).toBe(calendarDayIndex(instant, 'Asia/Kolkata'));
+    // Local midnight in UTC+05:30 is 18:30 UTC on the previous UTC date.
+    expect(candidate?.startMs).toBe(Date.UTC(2036, 5, 14, 18, 30));
+    expect(candidate && isCalendarDayStartInDay(candidate, 'Asia/Kolkata')).toBe(true);
+  });
+
+  it('verifies a guard that lands after midnight on a fall-back day', () => {
+    const instant = new Date('2027-11-07T16:00:00.000Z');
+    const candidate = calendarDayCandidate(instant, 'America/New_York');
+    expect(candidate).toBeDefined();
+    expect(candidate?.index).toBe(calendarDayIndex(instant, 'America/New_York'));
+    expect(candidate && isCalendarDayStartInDay(candidate, 'America/New_York')).toBe(true);
+  });
+
+  it('rejects a guard that belongs to the previous local day across a midnight transition', () => {
+    const instant = new Date('2018-11-04T15:00:00.000Z');
+    const candidate = calendarDayCandidate(instant, 'America/Sao_Paulo');
+    expect(candidate).toBeDefined();
+    expect(candidate?.index).toBe(calendarDayIndex(instant, 'America/Sao_Paulo'));
+    expect(candidate && isCalendarDayStartInDay(candidate, 'America/Sao_Paulo')).toBe(false);
+  });
+
+  it('returns no candidate for an unreadable date', () => {
+    expect(calendarDayCandidate(new Date('not a date'), 'UTC')).toBeUndefined();
   });
 });
 

@@ -69,45 +69,51 @@ elif [[ -d ".git" || -f ".git" ]]; then
   NODE_METADATA_GIT_DIR="."
 fi
 
-if [[ -z "${NVMRC_PATH:-}" ]]; then
-  if [[ -f "${REPO_ROOT}/.nvmrc" ]]; then
-    NVMRC_PATH="${REPO_ROOT}/.nvmrc"
-  elif [[ -f ".nvmrc" ]]; then
-    NVMRC_PATH=".nvmrc"
-  fi
-fi
-if [[ -n "${NVMRC_PATH:-}" ]]; then
-  if [[ ! -f "$NVMRC_PATH" ]]; then
-    die "Node version file not found at ${NVMRC_PATH}"
-  fi
-  NODE_VERSION="$(tr -d '[:space:]' < "$NVMRC_PATH")"
-  NODE_VERSION_SOURCE="$NVMRC_PATH"
-elif [[ -n "$NODE_METADATA_GIT_DIR" ]] && git -C "$NODE_METADATA_GIT_DIR" show "HEAD:.nvmrc" >/dev/null 2>&1; then
-  NODE_VERSION="$(git -C "$NODE_METADATA_GIT_DIR" show "HEAD:.nvmrc" | tr -d '[:space:]')"
-  NODE_VERSION_SOURCE="git HEAD:.nvmrc"
-else
-  die "Node version file not found at ${REPO_ROOT}/.nvmrc"
-fi
+resolve_metadata_file() {
+  local explicit_path="$1"
+  local label="$2"
+  local candidate1="$3"
+  local candidate2="$4"
+  local missing_path="$5"
 
-if [[ -z "${NODE_CHECKSUMS_PATH:-}" ]]; then
-  if [[ -f "${REPO_ROOT}/.github/actions/pnpm-store/node-cache/checksums.json" ]]; then
-    NODE_CHECKSUMS_PATH="${REPO_ROOT}/.github/actions/pnpm-store/node-cache/checksums.json"
-  elif [[ -f ".github/actions/pnpm-store/node-cache/checksums.json" ]]; then
-    NODE_CHECKSUMS_PATH=".github/actions/pnpm-store/node-cache/checksums.json"
+  RESOLVED_SOURCE=""
+  RESOLVED_CONTENT=""
+
+  if [[ -n "$explicit_path" ]]; then
+    if [[ ! -f "$explicit_path" ]]; then
+      die "${label} not found at ${explicit_path}"
+    fi
+    RESOLVED_SOURCE="$explicit_path"
+  elif [[ -f "$candidate1" ]]; then
+    RESOLVED_SOURCE="$candidate1"
+  elif [[ -f "$candidate2" ]]; then
+    RESOLVED_SOURCE="$candidate2"
+  elif [[ -n "$NODE_METADATA_GIT_DIR" ]] && RESOLVED_CONTENT="$(git -C "$NODE_METADATA_GIT_DIR" show "HEAD:${candidate2}" 2>/dev/null)"; then
+    RESOLVED_SOURCE="git HEAD:${candidate2}"
+    return
+  else
+    die "${label} not found at ${missing_path}"
   fi
-fi
-if [[ -n "${NODE_CHECKSUMS_PATH:-}" ]]; then
-  if [[ ! -f "$NODE_CHECKSUMS_PATH" ]]; then
-    die "Node checksum manifest not found at ${NODE_CHECKSUMS_PATH}"
-  fi
-  NODE_CHECKSUMS_SOURCE="$NODE_CHECKSUMS_PATH"
-  NODE_CHECKSUMS_JSON="$(cat "$NODE_CHECKSUMS_PATH")"
-elif [[ -n "$NODE_METADATA_GIT_DIR" ]] && git -C "$NODE_METADATA_GIT_DIR" show "HEAD:.github/actions/pnpm-store/node-cache/checksums.json" >/dev/null 2>&1; then
-  NODE_CHECKSUMS_SOURCE="git HEAD:.github/actions/pnpm-store/node-cache/checksums.json"
-  NODE_CHECKSUMS_JSON="$(git -C "$NODE_METADATA_GIT_DIR" show "HEAD:.github/actions/pnpm-store/node-cache/checksums.json")"
-else
-  die "Node checksum manifest not found at ${REPO_ROOT}/.github/actions/pnpm-store/node-cache/checksums.json"
-fi
+  RESOLVED_CONTENT="$(cat "$RESOLVED_SOURCE")"
+}
+
+resolve_metadata_file \
+  "${NVMRC_PATH:-}" \
+  "Node version file" \
+  "${REPO_ROOT}/.nvmrc" \
+  ".nvmrc" \
+  "${REPO_ROOT}/.nvmrc"
+NODE_VERSION="${RESOLVED_CONTENT//[[:space:]]/}"
+NODE_VERSION_SOURCE="$RESOLVED_SOURCE"
+
+resolve_metadata_file \
+  "${NODE_CHECKSUMS_PATH:-}" \
+  "Node checksum manifest" \
+  "${REPO_ROOT}/.github/actions/pnpm-store/node-cache/checksums.json" \
+  ".github/actions/pnpm-store/node-cache/checksums.json" \
+  "${REPO_ROOT}/.github/actions/pnpm-store/node-cache/checksums.json"
+NODE_CHECKSUMS_SOURCE="$RESOLVED_SOURCE"
+NODE_CHECKSUMS_JSON="$RESOLVED_CONTENT"
 
 if [[ ! "$NODE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   die "invalid Node version in ${NODE_VERSION_SOURCE}: ${NODE_VERSION}"
@@ -124,25 +130,14 @@ fi
 # staging prefix, and builder Purpose tag enforced on bake-ami.sh's AWS calls. Resolve and validate
 # all three before any AWS request so policy drift fails closed without staging or launching.
 BOOTSTRAP_TEMPLATE_PATH="${BOOTSTRAP_TEMPLATE_PATH:-}"
-BOOTSTRAP_TEMPLATE_SOURCE=""
-if [[ -n "$BOOTSTRAP_TEMPLATE_PATH" ]]; then
-  if [[ ! -f "$BOOTSTRAP_TEMPLATE_PATH" ]]; then
-    die "CI bootstrap template not found at ${BOOTSTRAP_TEMPLATE_PATH}"
-  fi
-  BOOTSTRAP_TEMPLATE_SOURCE="$BOOTSTRAP_TEMPLATE_PATH"
-  BOOTSTRAP_TEMPLATE_JSON="$(cat "$BOOTSTRAP_TEMPLATE_PATH")"
-elif [[ -f "${SCRIPT_DIR}/template.ci-bootstrap.json" ]]; then
-  BOOTSTRAP_TEMPLATE_SOURCE="${SCRIPT_DIR}/template.ci-bootstrap.json"
-  BOOTSTRAP_TEMPLATE_JSON="$(cat "$BOOTSTRAP_TEMPLATE_SOURCE")"
-elif [[ -f "services/github-egress/deploy/aws/template.ci-bootstrap.json" ]]; then
-  BOOTSTRAP_TEMPLATE_SOURCE="services/github-egress/deploy/aws/template.ci-bootstrap.json"
-  BOOTSTRAP_TEMPLATE_JSON="$(cat "$BOOTSTRAP_TEMPLATE_SOURCE")"
-elif [[ -n "$NODE_METADATA_GIT_DIR" ]] && git -C "$NODE_METADATA_GIT_DIR" show "HEAD:services/github-egress/deploy/aws/template.ci-bootstrap.json" >/dev/null 2>&1; then
-  BOOTSTRAP_TEMPLATE_SOURCE="git HEAD:services/github-egress/deploy/aws/template.ci-bootstrap.json"
-  BOOTSTRAP_TEMPLATE_JSON="$(git -C "$NODE_METADATA_GIT_DIR" show "HEAD:services/github-egress/deploy/aws/template.ci-bootstrap.json")"
-else
-  die "CI bootstrap template not found at ${SCRIPT_DIR}/template.ci-bootstrap.json"
-fi
+resolve_metadata_file \
+  "$BOOTSTRAP_TEMPLATE_PATH" \
+  "CI bootstrap template" \
+  "${SCRIPT_DIR}/template.ci-bootstrap.json" \
+  "services/github-egress/deploy/aws/template.ci-bootstrap.json" \
+  "${SCRIPT_DIR}/template.ci-bootstrap.json"
+BOOTSTRAP_TEMPLATE_SOURCE="$RESOLVED_SOURCE"
+BOOTSTRAP_TEMPLATE_JSON="$RESOLVED_CONTENT"
 
 if ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$BOOTSTRAP_TEMPLATE_JSON"; then
   die "invalid CI bootstrap template JSON from ${BOOTSTRAP_TEMPLATE_SOURCE}"

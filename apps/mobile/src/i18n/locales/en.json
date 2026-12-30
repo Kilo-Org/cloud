@@ -5315,6 +5315,7 @@
     "triggers": {
       "title": "Triggers & webhooks",
       "subtitle": "Automate Cloud Agent runs from a webhook call or a schedule.",
+      "capped": "Showing the most recent triggers.",
       "new": "New trigger",
       "create": "Create trigger",
       "emptyTitle": "No triggers yet",

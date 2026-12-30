@@ -5289,6 +5289,7 @@
     "triggers": {
       "title": "Snellers en webhake",
       "subtitle": "Automatiseer Cloud Agent-lopies vanaf ’n webhaakoproep of ’n skedule.",
+      "capped": "Die mees onlangse snellers word gewys.",
       "new": "Nuwe sneller",
       "create": "Skep sneller",
       "emptyTitle": "Nog geen snellers nie",

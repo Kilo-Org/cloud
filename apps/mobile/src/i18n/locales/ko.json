@@ -5195,6 +5195,7 @@
     "triggers": {
       "title": "트리거 및 웹훅",
       "subtitle": "웹훅 호출 또는 일정으로 Cloud Agent 실행을 자동화하세요.",
+      "capped": "최근 트리거를 표시합니다.",
       "new": "새 트리거",
       "create": "트리거 만들기",
       "emptyTitle": "아직 트리거가 없습니다",

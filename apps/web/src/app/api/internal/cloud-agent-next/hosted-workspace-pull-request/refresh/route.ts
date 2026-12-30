@@ -10,16 +10,17 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   parseTraceContext,
   runWithTraceContext,
-  traceHeaders,
-  type TraceContext,
 } from '@kilocode/web-shared/lib/observability/trace-context';
-import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { NextResponse } from 'next/server';
 import type { z } from 'zod';
 import { authorizeInternalRouteRequest } from '@/lib/internal-api-auth';
-import { rootRouter } from '@/routers/root-router';
+import {
+  associatedPrRefreshRowSelect,
+  joinedMixedSessionAssociatedPrRefresh,
+  refreshAssociatedPullRequestForSession,
+} from '@/routers/cli-sessions-v2-router';
 
 export const maxDuration = 120;
 
@@ -29,14 +30,12 @@ const requestSchema = hostedWorkspacePullRequestRefreshRequestSchema;
 
 type RefreshResult = z.infer<typeof hostedWorkspacePullRequestRefreshResultSchema>;
 
-const createCaller = createCallerFactory(rootRouter);
-
 export function POST(request: Request): Promise<Response> {
   const traceContext = parseTraceContext(request.headers);
-  return runWithTraceContext(traceContext, () => handlePost(request, traceContext));
+  return runWithTraceContext(traceContext, () => handlePost(request));
 }
 
-async function handlePost(request: Request, traceContext: TraceContext | undefined) {
+async function handlePost(request: Request) {
   const auth = await authorizeInternalRouteRequest(
     request,
     'hosted_workspace_refresh',
@@ -57,16 +56,18 @@ async function handlePost(request: Request, traceContext: TraceContext | undefin
   const { workspaceId, userId, organizationId } = parsed.data;
 
   const sessions = await db
-    .select({ sessionId: cli_sessions_v2.session_id })
+    .select(associatedPrRefreshRowSelect)
     .from(cli_sessions_v2)
     .innerJoin(
       cloud_agent_worktrees,
       and(
         eq(cloud_agent_worktrees.worktree_id, cli_sessions_v2.cloud_agent_worktree_id),
         eq(cloud_agent_worktrees.kilo_user_id, cli_sessions_v2.kilo_user_id),
-        sql`${cloud_agent_worktrees.organization_id} is not distinct from ${cli_sessions_v2.organization_id}`
+        sql`${cloud_agent_worktrees.organization_id} is not distinct from ${cli_sessions_v2.organization_id}`,
+        isNull(cloud_agent_worktrees.deletion_started_at)
       )
     )
+    .leftJoinLateral(joinedMixedSessionAssociatedPrRefresh, sql`true`)
     .where(
       and(
         eq(cli_sessions_v2.cloud_agent_worktree_id, workspaceId),
@@ -93,16 +94,13 @@ async function handlePost(request: Request, traceContext: TraceContext | undefin
   if (!user) {
     return NextResponse.json({ error: 'Workspace not found' }, { status: 404 });
   }
-  const caller = createCaller({
-    user,
-    headersList: new Headers(traceHeaders(traceContext)),
-    internalApiUse: true,
-  });
 
   try {
-    const result = await caller.cliSessionsV2.refreshAssociatedPullRequest({
-      sessionId: candidate.sessionId,
-    });
+    const result = await refreshAssociatedPullRequestForSession(
+      userId,
+      candidate,
+      candidate.session.session_id
+    );
     return NextResponse.json<RefreshResult>({
       status: result.associatedPr === null ? 'no_pr' : 'refreshed',
       retryAt: null,

@@ -287,6 +287,20 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
     'extension-ci.yml:e2e-chrome',
     'ci.yml:deploy-gate',
   ]);
+  // Public-repository GitHub-hosted runners are free and need no warm-pool slot.
+  // These utility and meta jobs are tiny, credential-free or single-purpose,
+  // and keep their own canonical-repository guards.
+  const ubuntuUtilityJobs = new Set([
+    'cancel-destroyed-merge-group.yml:cancel',
+    'stale-prs.yaml:stale',
+    'notify-main-failure.yml:notify',
+    'notify-production-deploy-failure.yml:notify',
+    'sbom.yml:source-sbom',
+    'meta-janitor-approve.yml:approve',
+    'kilo-app-changelog-history.yml:rewrite',
+    'kilo-app-changelog-history.yml:open-pr',
+    'setup-smoke.yml:notify-failure',
+  ]);
   const fastAggregatorRunner =
     "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || 'ubuntu-latest' }}";
   const x64Runner = "${{ vars.RUNNER_X64_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}";
@@ -301,9 +315,11 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
       const allowedUbuntuAggregator =
         ubuntuAggregatorJobs.has(location) &&
         (runner === 'ubuntu-latest' || runner === fastAggregatorRunner);
+      const allowedUbuntuUtility = ubuntuUtilityJobs.has(location) && runner === 'ubuntu-latest';
       if (
         !reuse &&
         !allowedUbuntuAggregator &&
+        !allowedUbuntuUtility &&
         (typeof runner !== 'string' ||
           (runner !== utsWarmRunner &&
             runner !== x64Runner &&
@@ -329,6 +345,9 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
 
 const migratedKwfJobs = [
   ['ci', 'full-tests', 'fast', mediumFallback],
+  ['mobile-native-build', 'gate', 'fast', defaultFallback],
+  ['mobile-native-build', 'prepare-harness-sdk', 'warm', defaultFallback],
+  ['mobile-native-build', 'prepare-trpc', 'warm', defaultFallback],
   ['kilo-mcp-catalog', 'catalog-prepare', 'warm', largeFallback],
   ['kilo-mcp-catalog', 'catalog-verify', 'warm', largeFallback],
   ['kilo-mcp-catalog', 'catalog-merge', 'fast', defaultFallback],
@@ -1184,6 +1203,12 @@ test('deploy jobs use the pinned Blacksmith checkout and keep its required optio
     'fetch-depth': 0,
     filter: 'blob:none',
     'persist-credentials': false,
+    'sparse-checkout-cone-mode': false,
+    'sparse-checkout':
+      '/.github/actions/require-deploy-gate/\n' +
+      '/scripts/ci/deploy-candidate.mjs\n' +
+      '/scripts/ci/deploy-identical-inputs.mjs\n' +
+      '/scripts/ci/deploy-hold.jq\n',
   });
 });
 
@@ -3504,6 +3529,13 @@ function assertGatePair(pair, { file, sha, extraIf = '' }) {
   assert.equal(pair.checkout['continue-on-error'], undefined);
   assert.equal(pair.require['continue-on-error'], undefined);
   assert.equal(pair.checkout.with['persist-credentials'], false);
+  assert.equal(pair.checkout.with['sparse-checkout-cone-mode'], false);
+  assert.deepEqual(pair.checkout.with['sparse-checkout'].trim().split('\n'), [
+    '/.github/actions/require-deploy-gate/',
+    '/scripts/ci/deploy-candidate.mjs',
+    '/scripts/ci/deploy-identical-inputs.mjs',
+    '/scripts/ci/deploy-hold.jq',
+  ]);
   assert.equal(pair.require.uses, './.deploy-gate-trusted/.github/actions/require-deploy-gate');
   assert.equal(pair.require.with.sha, sha);
   if (sha === '${{ steps.entry.outputs.source-sha }}') {
@@ -3896,7 +3928,16 @@ test('every privileged workflow job admits its source or has a current exemption
         assert.equal(pair.checkout.with.ref, '${{ github.sha }}');
         assert.equal(pair.checkout.with.path, '.deploy-gate-trusted');
         assert.equal(pair.checkout.with['persist-credentials'], false);
-        assert.equal(pair.checkout.with['sparse-checkout'], '.github/actions/require-deploy-gate');
+        assert.equal(pair.checkout.with['fetch-depth'], 0);
+        assert.equal(pair.checkout.with.filter, 'blob:none');
+        assert.equal(pair.checkout.with['sparse-checkout-cone-mode'], false);
+        assert.equal(
+          pair.checkout.with['sparse-checkout'],
+          '/.github/actions/require-deploy-gate/\n' +
+            '/scripts/ci/deploy-candidate.mjs\n' +
+            '/scripts/ci/deploy-identical-inputs.mjs\n' +
+            '/scripts/ci/deploy-hold.jq\n'
+        );
         assert.equal(pair.checkout.if, DEPLOY_GATE_NONLEGACY_IF);
         assert.equal(pair.require.if, pair.checkout.if);
         assert.equal(pair.require['continue-on-error'], undefined);
@@ -13160,6 +13201,34 @@ test('the BYOC image release keeps baking and publication in separate roles', ()
     )
   );
   assert.deepEqual([...variables].toSorted(), [...named].toSorted());
+});
+
+test('every trusted deploy gate reader uses the minimal blobless sparse checkout', () => {
+  const requiredPaths = [
+    '/.github/actions/require-deploy-gate/',
+    '/scripts/ci/deploy-candidate.mjs',
+    '/scripts/ci/deploy-identical-inputs.mjs',
+    '/scripts/ci/deploy-hold.jq',
+  ];
+  let count = 0;
+  for (const [file, doc] of allWorkflows()) {
+    for (const [jobName, job] of Object.entries(doc.jobs)) {
+      for (const step of job.steps ?? []) {
+        if (step.name !== 'Checkout trusted deploy gate reader') continue;
+        count++;
+        const label = `${file}/${jobName}`;
+        assert.equal(step.uses, blacksmithCheckout, label);
+        assert.equal(step.with.ref, '${{ github.sha }}', label);
+        assert.equal(step.with.path, '.deploy-gate-trusted', label);
+        assert.equal(step.with['fetch-depth'], 0, label);
+        assert.equal(step.with.filter, 'blob:none', label);
+        assert.equal(step.with['persist-credentials'], false, label);
+        assert.equal(step.with['sparse-checkout-cone-mode'], false, label);
+        assert.deepEqual(step.with['sparse-checkout'].trim().split('\n'), requiredPaths, label);
+      }
+    }
+  }
+  assert.ok(count >= 41, `expected at least 41 trusted checkouts, found ${count}`);
 });
 
 if (!isMainThread) {

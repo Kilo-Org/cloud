@@ -13,6 +13,7 @@ import {
   type OpenerPositions,
   PAREN,
   SQUARE,
+  type SquareFallbackCache,
   type TailOpenerIndex,
   updateOpener,
 } from './code-block-tail-opener-index';
@@ -30,6 +31,7 @@ type OpenSearch = {
   readonly previousLength: number;
   readonly openers: ReadonlyMap<string, OpenerPositions>;
   readonly settled: MutableOpenerIndex['settled'];
+  readonly squareFallback: SquareFallbackCache;
   readonly index: number;
 };
 
@@ -49,9 +51,18 @@ function firstOpenerBefore(search: OpenSearch, opener: string): number {
 function latestSquareOpenerBefore(search: CloserSearch): number {
   // Resolve the earliest unescaped opener of the label itself: the latest `[`
   // can be nested inside the label or sit in the destination after the closing
-  // `]`, and either would leave stale tokens in the reused prefix.
+  // `]`, and either would leave stale tokens in the reused prefix. Cache the
+  // result for this closing `]` so repeated appended `)` characters do not
+  // rescan a long label on every append.
+  const cached = search.squareFallback;
+  if (cached.closerIndex === search.index) {
+    return cached.offset >= 0 && cached.offset < search.previousLength ? cached.offset : -1;
+  }
   const match = findMatchingBracketOpen(search.text, search.index, { ...SQUARE, minIndex: 0 });
-  return match !== null && match.offset < search.previousLength ? match.offset : -1;
+  const offset = match !== null ? match.offset : -1;
+  cached.closerIndex = search.index;
+  cached.offset = offset;
+  return offset >= 0 && offset < search.previousLength ? offset : -1;
 }
 
 function fallbackOpenerBefore(search: CloserSearch): number {
@@ -267,6 +278,7 @@ export function findCloserOpenerToken(
               previousLength,
               openers: working.positions,
               settled: working.settled,
+              squareFallback: working.squareFallback,
               index: offset,
               char,
               pair,

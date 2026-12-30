@@ -15,6 +15,7 @@ import {
   CODE_FIRST_PAINT_CHUNKS,
   tokenizeCodeLines,
 } from './code-block-model';
+import { createTailOpenerIndex, findCloserOpenerToken } from './code-block-tail-openers';
 
 // Wrap the real per-line highlighter so the tests can count how many source
 // lines a fence's mount batches actually tokenize.
@@ -428,6 +429,47 @@ describe('chunkCodeLines streamed fence extension', () => {
       const text = source.slice(0, length);
       const page = chunkCodeLines(text, 'markdown', Number.POSITIVE_INFINITY);
       expect(page.chunks).toEqual(chunkTokenLines(tokenizeCodeLines(text, 'markdown')));
+    }
+  });
+
+  it('caches a far square opener across repeated appended closers', () => {
+    const label = 'a'.repeat(2000);
+    const base = `[${label}](/x)`;
+    let text = base;
+    let openers = createTailOpenerIndex(base);
+    const reads: number[] = [];
+    for (let step = 0; step < 4; step += 1) {
+      const nextText = `${text})`;
+      let readCount = 0;
+      const countedText = new Proxy(
+        { length: nextText.length },
+        {
+          get(_target, property) {
+            if (property === 'length') {
+              return nextText.length;
+            }
+            if (typeof property === 'string') {
+              const index = Number(property);
+              if (Number.isInteger(index) && index >= 0) {
+                readCount += 1;
+                return nextText[index];
+              }
+            }
+            return undefined;
+          },
+        }
+      ) as unknown as string;
+      const found = findCloserOpenerToken([], countedText, {
+        previousLength: text.length,
+        openers,
+      });
+      reads.push(readCount);
+      openers = found.openers;
+      text = nextText;
+    }
+    expect(reads[0]).toBeGreaterThan(label.length);
+    for (const count of reads.slice(1)) {
+      expect(count).toBeLessThan(label.length / 2);
     }
   });
 

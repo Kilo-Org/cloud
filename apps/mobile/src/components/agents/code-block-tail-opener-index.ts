@@ -9,6 +9,11 @@ type SettledOpener = {
   readonly offset: number;
 };
 
+export type SquareFallbackCache = {
+  closerIndex: number;
+  offset: number;
+};
+
 /**
  * Where each potential lookahead opener last appeared in a growing tail line.
  * Carried with `TailReuse` so a closer appended farther than the bounded
@@ -18,12 +23,14 @@ export type TailOpenerIndex = {
   readonly positions: ReadonlyMap<string, OpenerPositions>;
   readonly trailingBackslashParity: boolean;
   readonly settled: ReadonlyMap<string, SettledOpener>;
+  readonly squareFallback: SquareFallbackCache;
 };
 
 export type MutableOpenerIndex = {
   positions: Map<string, OpenerPositions>;
   trailingBackslashParity: boolean;
   settled: Map<string, SettledOpener>;
+  squareFallback: SquareFallbackCache;
 };
 
 export type CloserOpener = { readonly opener: string; readonly sameChar: boolean };
@@ -60,6 +67,7 @@ export function cloneOpenerIndex(index: TailOpenerIndex): MutableOpenerIndex {
     positions,
     trailingBackslashParity: index.trailingBackslashParity,
     settled,
+    squareFallback: { ...index.squareFallback },
   };
 }
 
@@ -93,6 +101,7 @@ export function createTailOpenerIndex(text: string): TailOpenerIndex {
     positions: new Map(),
     trailingBackslashParity: false,
     settled: new Map(),
+    squareFallback: { closerIndex: -1, offset: -1 },
   };
   for (let offset = 0; offset < text.length; offset += 1) {
     const char = text[offset] ?? '';

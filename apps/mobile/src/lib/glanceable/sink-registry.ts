@@ -157,6 +157,16 @@ export type GlanceableActivity = Pick<LiveActivity, 'getPushToken' | 'addPushTok
  */
 export type ActivityTokenLifetime = 'scope' | 'activity' | 'session';
 
+/** One token read, or a batch of token reads retired in one cleanup pass. */
+export type ActivityTokenCleanupInput = Promise<string | null> | readonly Promise<string | null>[];
+
+/** True when the cleanup input is a batch of token reads rather than one read. */
+export function isActivityTokenBatch(
+  input: ActivityTokenCleanupInput | undefined
+): input is readonly Promise<string | null>[] {
+  return Array.isArray(input);
+}
+
 export type GlanceableDelivery = {
   registerScopeTokens(organizationId: string | null, userId: string | null): void;
   registerTokens(
@@ -166,14 +176,14 @@ export type GlanceableDelivery = {
     activity?: GlanceableActivity
   ): void;
   /** Retire a lifetime and tombstone failures. The optional lookup starts before native end. */
-  cleanupTokens(lifetime: ActivityTokenLifetime, activityToken?: Promise<string | null>): void;
+  cleanupTokens(lifetime: ActivityTokenLifetime, activityToken?: ActivityTokenCleanupInput): void;
   /**
    * Reports only the tokens whose unregister failed, so logout can tombstone
    * the failed tokens and retry them later.
    */
   unregisterTokens(
     lifetime?: ActivityTokenLifetime,
-    activityToken?: Promise<string | null>,
+    activityToken?: ActivityTokenCleanupInput,
     retiringUserId?: string | null
   ): Promise<{ ok: boolean; tokens: string[] }>;
 };

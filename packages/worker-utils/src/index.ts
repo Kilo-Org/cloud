@@ -14,12 +14,13 @@ export {
 export type { DurableObjectFailureKind } from './durable-object-failure';
 
 export { withTimeout } from './timeout';
-export { fetchWithTimeout, withTimeoutSignal } from './fetch-timeout';
+export { createTimeoutSignal, fetchWithTimeout, withTimeoutSignal } from './fetch-timeout';
 
 export { createR2Client } from './r2-client';
 export type { R2Client, R2ClientConfig } from './r2-client';
 
 export { resSuccess, resError } from './res';
+export type { TimeoutSignal } from './fetch-timeout';
 export type { SuccessResponse, ErrorResponse, ApiResponse } from './res';
 
 export { zodJsonValidator } from './zod-json-validator';

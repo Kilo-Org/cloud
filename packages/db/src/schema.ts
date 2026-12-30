@@ -2742,6 +2742,12 @@ export const kilo_pass_subscriptions = pgTable(
       table.payment_provider,
       table.provider_subscription_id
     ),
+    index('IDX_kilo_pass_subscriptions_stripe_yearly_due')
+      .on(table.next_yearly_issue_at)
+      .where(
+        sql`${table.cadence} = 'yearly' AND ${table.status} IN ('active', 'paused') AND ${table.payment_provider} = 'stripe' AND ${table.stripe_subscription_id} IS NOT NULL AND ${table.next_yearly_issue_at} IS NOT NULL`
+      )
+      .concurrently(),
     check(
       'kilo_pass_subscriptions_current_streak_months_non_negative_check',
       sql`${table.current_streak_months} >= 0`

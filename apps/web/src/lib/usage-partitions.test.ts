@@ -19,9 +19,9 @@ const TEST_API_ROLES = ['anon', 'authenticated', 'service_role'] as const;
 const TEST_RUNTIME_ROLES = ['kilocode_web', 'kilocode_worker'] as const;
 const API_ROLE_FILTER =
   "SELECT oid FROM pg_catalog.pg_roles WHERE rolname IN ('anon', 'authenticated', 'service_role')";
-const MIGRATION_0653_SQL_PATH = join(
+const MIGRATION_0654_SQL_PATH = join(
   __dirname,
-  '../../../../packages/db/src/migrations/0653_harden_public_schema_default_and_post_0549_privileges.sql'
+  '../../../../packages/db/src/migrations/0654_harden_public_schema_default_and_post_0549_privileges.sql'
 );
 const RESTRICT_USAGE_VIEW_SQL_PATH = join(
   __dirname,
@@ -830,7 +830,7 @@ describe('daily usage partitions', () => {
 
 describe('public schema privilege hardening migration', () => {
   test('revokes global defaults and post-0549 object privileges while preserving runtime routine access', async () => {
-    const migrationSql = readFileSync(MIGRATION_0653_SQL_PATH, 'utf-8');
+    const migrationSql = readFileSync(MIGRATION_0654_SQL_PATH, 'utf-8');
     const rollback = new Error('rollback 0653 privilege regression test');
     await expect(
       db.transaction(async tx => {
@@ -1051,7 +1051,7 @@ describe('public schema privilege hardening migration', () => {
   });
 
   test('fails closed for another owner and passes after the owner remediates the view', async () => {
-    const migrationSql = readFileSync(MIGRATION_0653_SQL_PATH, 'utf-8');
+    const migrationSql = readFileSync(MIGRATION_0654_SQL_PATH, 'utf-8');
     const restrictViewSql = readFileSync(RESTRICT_USAGE_VIEW_SQL_PATH, 'utf-8');
     const rollback = new Error('rollback 0653 non-owner view regression test');
     await expect(

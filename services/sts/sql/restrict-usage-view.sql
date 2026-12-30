@@ -1,5 +1,5 @@
 -- Run as the owner of public.microdollar_usage_with_metadata (postgres in
--- production) before applying 0653_harden_public_schema_default_and_post_0549_privileges.
+-- production) before applying 0654_harden_public_schema_default_and_post_0549_privileges.
 -- Drizzle migrations run as kilocode_app, which cannot alter a postgres-owned view
 -- or revoke its grants.
 DO $$

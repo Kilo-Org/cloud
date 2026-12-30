@@ -34,6 +34,7 @@ import {
   userActionTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { superadminProcedure } from '@/lib/trpc/admin-procedures';
+import { isCurrentUserSuperadmin } from '@/lib/admin/admin-permissions';
 
 export const BULK_AUDIT_FLUSH_SIZE = 50;
 
@@ -102,6 +103,7 @@ export async function runBulkCancelAndRefundKiloPass({
   refundLatestPayment,
   onResult,
   concurrency = 5,
+  assertActorAuthorized,
 }: {
   emails: readonly string[];
   reason: string;
@@ -112,6 +114,8 @@ export async function runBulkCancelAndRefundKiloPass({
   onResult?: (row: KiloPassBulkCancelResultRow) => Promise<void>;
   /** Maximum external Stripe calls that run in parallel. */
   concurrency?: number;
+  /** Re-checks actor authorization before each account; defaults to a primary superadmin read. */
+  assertActorAuthorized?: () => Promise<void>;
 }): Promise<{
   results: KiloPassBulkCancelResultRow[];
   summary: {
@@ -340,15 +344,38 @@ export async function runBulkCancelAndRefundKiloPass({
     activeIndexes.length,
     Math.max(1, Math.floor(Number.isFinite(concurrency) ? concurrency : 5))
   );
+  const checkActorAuthorized =
+    assertActorAuthorized ??
+    (async () => {
+      if (!(await isCurrentUserSuperadmin(adminKiloUserId))) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Superadmin access required' });
+      }
+    });
   let nextActiveIndex = 0;
+  const stopState: { stopped: boolean; error: unknown } = { stopped: false, error: null };
   async function worker(): Promise<void> {
     while (true) {
+      if (stopState.stopped) return;
+      if (nextActiveIndex >= activeIndexes.length) return;
+      try {
+        await checkActorAuthorized();
+      } catch (error) {
+        if (!stopState.stopped) {
+          stopState.stopped = true;
+          stopState.error = error;
+        }
+        return;
+      }
+      if (stopState.stopped) return;
       const index = nextActiveIndex++;
       if (index >= activeIndexes.length) return;
       await processAccount(index);
     }
   }
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  if (stopState.stopped) {
+    throw stopState.error;
+  }
 
   const summary = results.reduce(
     (acc, row) => {
@@ -456,6 +483,15 @@ export const adminKiloPassRouter = createTRPCRouter({
             stripe: await getStripeClient(),
             reason,
             refundLatestPayment: input.refundLatestPayment,
+            assertActorAuthorized: async () => {
+              if (
+                !(await isCurrentUserSuperadmin(ctx.user.id, {
+                  webSessionPepper: ctx.webSessionPepper,
+                }))
+              ) {
+                throw new TRPCError({ code: 'FORBIDDEN', message: 'Superadmin access required' });
+              }
+            },
             onResult: async row => {
               const entry = bulkAuditEntry(row, {
                 batchId,

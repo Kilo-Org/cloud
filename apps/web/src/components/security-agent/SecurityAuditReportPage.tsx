@@ -386,7 +386,9 @@ export function SecurityAuditReportPage() {
     ...queryOptions,
     enabled: canLoadReport,
     retry: shouldRetryAuditReportQuery,
+    staleTime: 60_000,
     refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
   const isPermissionError = isReportError && isAuditReportPermissionError(reportError);
   const showPermissionNotice = !canViewAuditReport || isPermissionError;

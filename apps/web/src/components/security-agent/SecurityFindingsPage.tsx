@@ -440,9 +440,8 @@ export function SecurityFindingsPage() {
       }
     }
     const query = params.toString();
-    router.replace(query ? `${basePath}/findings?${query}` : `${basePath}/findings`, {
-      scroll: false,
-    });
+    const nextUrl = query ? `${basePath}/findings?${query}` : `${basePath}/findings`;
+    window.history.replaceState(window.history.state, '', nextUrl);
   };
 
   const handleFiltersChange = (next: CardFilters) => {
@@ -468,7 +467,11 @@ export function SecurityFindingsPage() {
     const params = new URLSearchParams(searchParams.toString());
     params.set('findingId', findingId);
     dispatch({ type: 'open-deep-link' });
-    router.replace(`${basePath}/findings?${params.toString()}`);
+    window.history.replaceState(
+      window.history.state,
+      '',
+      `${basePath}/findings?${params.toString()}`
+    );
   };
   const installUrl = isOrg
     ? `/organizations/${organizationId}/integrations`

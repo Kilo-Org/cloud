@@ -3,14 +3,38 @@ import {
   clearFinishedTransfers,
   PROGRESS_COALESCE_MS,
   retryTransfer,
+  sessionTransfersSnapshot,
   startUpload,
+  subscribeSessionTransfers,
   subscribeTransfers,
   transfersSnapshot,
 } from './transfers';
-import { clearAllTransfers, transfers } from './transfers-state';
+import { clearAllTransfers, publishTransfers, transfers } from './transfers-state';
 const ssh = vi.hoisted(() => ({
   upload: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
 }));
+function putTransfer(
+  id: string,
+  sessionId: string,
+  fields: { status?: 'active' | 'done'; bytes?: number; name?: string } = {}
+): void {
+  const name = fields.name ?? id;
+  transfers.set(id, {
+    transfer: {
+      id,
+      sessionId,
+      kind: 'download',
+      name,
+      remotePath: `/${name}`,
+      bytes: fields.bytes ?? 0,
+      total: 100,
+      status: fields.status ?? 'active',
+      code: null,
+    },
+    target: { sftpId: 'channel', localUri: `file:///${name}` },
+    controller: null,
+  });
+}
 vi.mock('@/lib/analytics/posthog', () => ({ captureEvent: vi.fn() }));
 vi.mock('../native', () => ({
   sshPackage: () => Promise.resolve(ssh),
@@ -316,6 +340,69 @@ it('clears retry metadata of failed transfers when clearing all transfers', asyn
   expect(ssh.upload).toHaveBeenCalledTimes(1);
   expect(transfersSnapshot()).toEqual([]);
 });
+it('keeps per-session snapshots isolated and stable when another session progresses', () => {
+  putTransfer('a-1', 'session-a');
+  putTransfer('a-2', 'session-a');
+  putTransfer('b-1', 'session-b');
+  publishTransfers();
+
+  expect(transfersSnapshot().map(row => row.id)).toEqual(['b-1', 'a-2', 'a-1']);
+  expect(sessionTransfersSnapshot('session-a').map(row => row.id)).toEqual(['a-2', 'a-1']);
+  expect(sessionTransfersSnapshot('session-b').map(row => row.id)).toEqual(['b-1']);
+
+  const aBefore = sessionTransfersSnapshot('session-a');
+  const bBefore = sessionTransfersSnapshot('session-b');
+  const aListener = vi.fn<() => void>();
+  const bListener = vi.fn<() => void>();
+  const unsubscribeA = subscribeSessionTransfers('session-a', aListener);
+  const unsubscribeB = subscribeSessionTransfers('session-b', bListener);
+
+  putTransfer('a-1', 'session-a', { bytes: 25 });
+  publishTransfers();
+
+  expect(aListener).toHaveBeenCalledTimes(1);
+  expect(bListener).not.toHaveBeenCalled();
+  expect(sessionTransfersSnapshot('session-a')).not.toBe(aBefore);
+  expect(sessionTransfersSnapshot('session-a')[1]?.bytes).toBe(25);
+  expect(sessionTransfersSnapshot('session-b')).toBe(bBefore);
+
+  unsubscribeA();
+  unsubscribeB();
+});
+
+it('notifies the affected session when clearing finished rows or clearing all rows', () => {
+  putTransfer('a-done', 'session-a', { status: 'done' });
+  putTransfer('a-active', 'session-a');
+  putTransfer('b-done', 'session-b', { status: 'done' });
+  publishTransfers();
+  const aListener = vi.fn<() => void>();
+  const bListener = vi.fn<() => void>();
+  const unsubscribeA = subscribeSessionTransfers('session-a', aListener);
+  const unsubscribeB = subscribeSessionTransfers('session-b', bListener);
+
+  for (let index = 0; index < 20; index += 1) {
+    putTransfer(`b-done-${index}`, 'session-b', { status: 'done' });
+  }
+  publishTransfers();
+  expect(bListener).toHaveBeenCalledTimes(1);
+  expect(aListener).not.toHaveBeenCalled();
+
+  clearFinishedTransfers();
+  expect(sessionTransfersSnapshot('session-b')).toEqual([]);
+  expect(sessionTransfersSnapshot('session-a').map(row => row.id)).toEqual(['a-active']);
+  expect(aListener).toHaveBeenCalledTimes(1);
+  expect(bListener).toHaveBeenCalledTimes(2);
+
+  clearAllTransfers();
+  expect(sessionTransfersSnapshot('session-a')).toEqual([]);
+  expect(sessionTransfersSnapshot('session-b')).toEqual([]);
+  expect(aListener).toHaveBeenCalledTimes(2);
+  expect(bListener).toHaveBeenCalledTimes(2);
+
+  unsubscribeA();
+  unsubscribeB();
+});
+
 it('clears retry metadata of aborted active transfers when clearing all transfers', async () => {
   const uploadOptions: { signal?: AbortSignal } = {};
   ssh.upload.mockImplementationOnce((...args: unknown[]) => {

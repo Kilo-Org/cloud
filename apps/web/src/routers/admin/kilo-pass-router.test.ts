@@ -72,7 +72,10 @@ function getStripeMock(): StripeMock {
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-let createSessionCallerForUser: (userId: string) => Promise<any>;
+let createSessionCallerForUser: (
+  userId: string,
+  opts?: { webSessionPepper?: string | null }
+) => Promise<any>;
 let runBulkCancelAndRefundKiloPass: typeof RunBulkCancelAndRefundKiloPass;
 let runWithBulkAudit: typeof RunWithBulkAudit;
 
@@ -1082,6 +1085,94 @@ describe('admin.kiloPass.cancelAndRefundKiloPassBulk', () => {
 
     expect(result?.summary.cancelled).toBe(7);
     expect(maxActive).toBe(3);
+  });
+
+  it('stops claiming accounts when superadmin authorization is revoked mid-batch', async () => {
+    const stripeMock = getStripeMock();
+    setupHappyPathStripe(stripeMock);
+    const emails: string[] = [];
+    for (let i = 0; i < 8; i++) {
+      const email = `bulk-revoke-helper-${i}@example.com`;
+      const target = await insertTestUser({ google_user_email: email });
+      await insertActiveKiloPass(target.id, `sub_revoke_helper_${i}`);
+      emails.push(email);
+    }
+    let revoked = false;
+    stripeMock.subscriptions.cancel.mockImplementation(async () => {
+      if (!revoked) {
+        revoked = true;
+        await db
+          .update(kilocode_users)
+          .set({ is_super_admin: false })
+          .where(eq(kilocode_users.id, adminUser.id));
+      }
+      return {};
+    });
+
+    await expect(
+      runBulkCancelAndRefundKiloPass({
+        emails,
+        reason: 'revoked-mid-batch',
+        adminKiloUserId: adminUser.id,
+        stripe: stripeMock as unknown as Parameters<
+          typeof runBulkCancelAndRefundKiloPass
+        >[0]['stripe'],
+        refundLatestPayment: false,
+        concurrency: 1,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Superadmin access required' });
+
+    const cancelCalls = stripeMock.subscriptions.cancel.mock.calls.length;
+    expect(cancelCalls).toBe(1);
+    const subscriptions = await db.select().from(kilo_pass_subscriptions);
+    expect(subscriptions.filter(row => row.status === 'active')).toHaveLength(emails.length - 1);
+  });
+
+  it('stops starting accounts and flushes audits when the superadmin web session is revoked mid-batch', async () => {
+    const stripeMock = getStripeMock();
+    setupHappyPathStripe(stripeMock);
+    await db
+      .update(kilocode_users)
+      .set({ web_session_pepper: 'current-session-pepper' })
+      .where(eq(kilocode_users.id, adminUser.id));
+    const emails: string[] = [];
+    for (let i = 0; i < 8; i++) {
+      const email = `bulk-revoke-router-${i}@example.com`;
+      const target = await insertTestUser({ google_user_email: email });
+      await insertActiveKiloPass(target.id, `sub_revoke_router_${i}`);
+      emails.push(email);
+    }
+    let revoked = false;
+    stripeMock.subscriptions.cancel.mockImplementation(async () => {
+      if (!revoked) {
+        revoked = true;
+        await db
+          .update(kilocode_users)
+          .set({ web_session_pepper: 'rotated-session-pepper' })
+          .where(eq(kilocode_users.id, adminUser.id));
+      }
+      return {};
+    });
+
+    const caller = await createSessionCallerForUser(adminUser.id, {
+      webSessionPepper: 'current-session-pepper',
+    });
+    await expect(
+      caller.admin.kiloPass.cancelAndRefundKiloPassBulk({
+        emails,
+        reason: 'revoked-session-mid-batch',
+        refundLatestPayment: false,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Superadmin access required' });
+
+    const cancelCalls = stripeMock.subscriptions.cancel.mock.calls.length;
+    expect(cancelCalls).toBeGreaterThan(0);
+    expect(cancelCalls).toBeLessThan(emails.length);
+    expect(await refundAuditRows()).toHaveLength(cancelCalls);
+    const subscriptions = await db.select().from(kilo_pass_subscriptions);
+    expect(subscriptions.filter(row => row.status === 'active')).toHaveLength(
+      emails.length - cancelCalls
+    );
   });
 
   it('preserves input order in results when active cancellations finish out of order', async () => {

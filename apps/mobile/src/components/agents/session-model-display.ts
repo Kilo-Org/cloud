@@ -1,7 +1,18 @@
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 
 /** The provider id Kilo's own gateway catalog rows are matched and named by. */
-const KILO_PROVIDER_ID = 'kilo';
+export const KILO_PROVIDER_ID = 'kilo';
+
+/**
+ * Name a resolved model from an already-matched catalog option, falling back
+ * to the raw model ID with trailing date suffixes stripped.
+ */
+export function modelDisplayNameFromMatch(
+  modelID: string,
+  match: SessionModelOption | undefined
+): string {
+  return match ? match.name : stripDateSuffix(modelID);
+}
 
 /**
  * Resolve the display name and provider of a reported (providerID, modelID)
@@ -16,7 +27,7 @@ export function resolveModelDisplay(
 ) {
   const match = findMatchingOption(providerID, modelID, options);
   return {
-    model: match ? match.name : stripDateSuffix(modelID),
+    model: modelDisplayNameFromMatch(modelID, match),
     provider: match?.provider?.name ?? (providerID === KILO_PROVIDER_ID ? 'Kilo' : providerID),
   };
 }
@@ -86,10 +97,10 @@ export function resolveSelectionModelDisplay(selectionId: string, options: Sessi
  * Find the catalog option matching a (providerID, modelID) pair. Matches via
  * the modelRef when present, or via the kilo-auto gateway metadata path.
  */
-function findMatchingOption(
+export function findMatchingOption(
   providerID: string,
   modelID: string,
-  options: SessionModelOption[]
+  options: readonly SessionModelOption[]
 ): SessionModelOption | undefined {
   return options.find(
     option =>

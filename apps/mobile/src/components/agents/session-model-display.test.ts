@@ -130,6 +130,29 @@ describe('resolveModelDisplay', () => {
       provider: 'openrouter',
     });
   });
+
+  it('keeps the first matching option when duplicate catalog entries overlap', () => {
+    const gatewayFirst: SessionModelOption = {
+      ...catalogOption,
+      id: 'claude-sonnet-4',
+      name: 'Gateway First',
+      showGatewayMetadata: true,
+      provider: { id: 'kilo', name: 'Kilo' },
+      modelRef: undefined,
+    };
+    const referenceSecond: SessionModelOption = {
+      ...catalogOption,
+      name: 'Reference Second',
+      provider: { id: 'kilo', name: 'Kilo' },
+      modelRef: { providerID: 'kilo', modelID: 'claude-sonnet-4' },
+    };
+    expect(resolveModelDisplay('kilo', 'claude-sonnet-4', [gatewayFirst, referenceSecond])).toEqual(
+      { model: 'Gateway First', provider: 'Kilo' }
+    );
+    expect(resolveModelDisplay('kilo', 'claude-sonnet-4', [referenceSecond, gatewayFirst])).toEqual(
+      { model: 'Reference Second', provider: 'Kilo' }
+    );
+  });
 });
 
 describe('resolveModelProviderName', () => {

@@ -1,5 +1,4 @@
 import { getStepFinishRoutedModel } from '@kilocode/cloud-agent-sdk/part-utils';
-import { z } from 'zod';
 
 import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
 
@@ -12,11 +11,22 @@ import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
  * no longer renders a per-message model label.
  */
 
-type ResolvedModel = { providerID: string; modelID: string };
+export type ResolvedModel = { providerID: string; modelID: string };
 
-// Stored messages can predate `providerID`/`modelID` being required fields;
-// tolerate legacy records that are missing or blank them.
-const nonEmptyStringSchema = z.string().min(1);
+/** Resolve the info-level assistant model, tolerating legacy blank fields. */
+export function resolveMessageInfoModel(message: StoredMessage): ResolvedModel | null {
+  if (message.info.role !== 'assistant') {
+    return null;
+  }
+  // Stored messages can predate `providerID`/`modelID` being required fields;
+  // missing or blank legacy values are falsy here.
+  const providerID = message.info.providerID;
+  const modelID = message.info.modelID;
+  if (providerID && modelID) {
+    return { providerID, modelID };
+  }
+  return null;
+}
 
 /**
  * Pick the (providerID, modelID) that should be displayed for an assistant
@@ -47,10 +57,5 @@ export function resolveMessageDisplayModel(message: StoredMessage): ResolvedMode
   }
 
   // Fall back to the info-level model the message was created with.
-  const providerID = nonEmptyStringSchema.safeParse(message.info.providerID).data;
-  const modelID = nonEmptyStringSchema.safeParse(message.info.modelID).data;
-  if (providerID && modelID) {
-    return { providerID, modelID };
-  }
-  return null;
+  return resolveMessageInfoModel(message);
 }

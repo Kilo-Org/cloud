@@ -154,7 +154,12 @@ export {
   type WebhookTriggerListCursor,
 } from './webhook-trigger-rules';
 
-export { isIpAddress, isPublicIp } from './ip-address';
+export {
+  isIpAddress,
+  isPrivateHostname,
+  isPublicIp,
+  PRIVATE_HOSTNAME_SUFFIXES,
+} from './ip-address';
 
 export {
   TODO_LIST_EMOJI_MAX_LENGTH,

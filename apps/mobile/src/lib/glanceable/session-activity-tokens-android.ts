@@ -15,7 +15,7 @@ import {
   readSessionTokenIdentity,
   rememberSessionTokenIdentity,
 } from './session-token-identity';
-import { enqueueTokenMutation } from './token-mutation-queue';
+import { enqueueTokenMutation, getTokenMutationVersion } from './token-mutation-queue';
 import {
   deleteActivityTokens,
   deleteSessionActivityTokens,
@@ -128,6 +128,22 @@ function isCurrent(scope: PendingRegistration): boolean {
     registeredScope.organizationId === scope.organizationId &&
     isCurrentAuthEpoch(scope.authEpoch) &&
     !isSignOutActive()
+  );
+}
+
+/** True when a registered scope is unchanged (including both being absent). */
+function isSameRegisteredScope(
+  expected: { userId: string; organizationId: string | null } | null,
+  actual: { userId: string; organizationId: string | null } | null
+): boolean {
+  if (expected === actual) {
+    return true;
+  }
+  return (
+    expected !== null &&
+    actual !== null &&
+    expected.userId === actual.userId &&
+    expected.organizationId === actual.organizationId
   );
 }
 
@@ -376,10 +392,12 @@ async function observeExistingRegistrations(
     return false;
   }
   try {
-    // Hold the global barrier across the lookup, the pending-unregister check,
-    // and the claims: an in-flight delete settles before the read, and no
-    // release or re-follow can start between the read and the claim.
-    return await enqueueTokenMutation(async () => {
+    // The lookup holds the global barrier so an in-flight delete settles before
+    // the read. The pending-unregister check runs outside the barrier so a scope
+    // teardown waiting on it can never deadlock with the store cleanup this
+    // check awaits; the claims then enter a fresh barrier and proceed only when
+    // no other token mutation ran in the gap.
+    const lookedUp = await enqueueTokenMutation(async () => {
       const active = needing.filter(
         scope =>
           isCurrent(scope) &&
@@ -387,7 +405,7 @@ async function observeExistingRegistrations(
           pending.get(scope.sessionId) === scope
       );
       if (active.length === 0) {
-        return false;
+        return null;
       }
       const { activity } = await trpcClient.user.lookupDeliveryRegistrations.query({
         activityTokens: [token],
@@ -403,25 +421,38 @@ async function observeExistingRegistrations(
           rowsBySession.set(row.sessionId, { id: row.id, updatedAt: row.updatedAt });
         }
       }
-      const matching = active.filter(scope => rowsBySession.has(scope.sessionId));
-      if (matching.length === 0) {
-        return false;
+      return { active, rowsBySession, version: getTokenMutationVersion() };
+    }, undefined);
+    if (lookedUp === null) {
+      return false;
+    }
+    const { active, rowsBySession } = lookedUp;
+    const matching = active.filter(scope => rowsBySession.has(scope.sessionId));
+    // Compute pending state for every active scope's users even when no row
+    // matched, so an unregister that appeared during the lookup still parks the
+    // batch's upserts.
+    const userIds = [...new Set(active.map(scope => scope.userId))];
+    const pendingByUser = new Map<string, boolean>();
+    await Promise.all(
+      userIds.map(async userId => {
+        let userPending = false;
+        try {
+          userPending = await hasPendingActivityUnregister(userId);
+        } catch {
+          // A store that cannot be read may still hold a pending unregister.
+          userPending = true;
+        }
+        pendingByUser.set(userId, userPending);
+      })
+    );
+    const pendingUnregisterObserved = [...pendingByUser.values()].some(Boolean);
+    if (matching.length === 0 || pendingUnregisterObserved) {
+      return pendingUnregisterObserved;
+    }
+    return await enqueueTokenMutation(() => {
+      if (getTokenMutationVersion() !== lookedUp.version + 1) {
+        return Promise.resolve(pendingUnregisterObserved);
       }
-      const userIds = [...new Set(matching.map(scope => scope.userId))];
-      const pendingByUser = new Map<string, boolean>();
-      await Promise.all(
-        userIds.map(async userId => {
-          let userPending = false;
-          try {
-            userPending = await hasPendingActivityUnregister(userId);
-          } catch {
-            // A store that cannot be read may still hold a pending unregister.
-            userPending = true;
-          }
-          pendingByUser.set(userId, userPending);
-        })
-      );
-      const pendingUnregisterObserved = [...pendingByUser.values()].some(Boolean);
       const claims: { scope: PendingRegistration; row: { id: string; updatedAt: string } }[] = [];
       for (const scope of matching) {
         const row = rowsBySession.get(scope.sessionId);
@@ -450,7 +481,7 @@ async function observeExistingRegistrations(
         }
         pruneGeneration(scope.sessionId);
       }
-      return pendingUnregisterObserved;
+      return Promise.resolve(pendingUnregisterObserved);
     }, undefined);
   } catch {
     // The lookup failed: every follow keeps its pending entry and upserts normally.
@@ -534,18 +565,28 @@ export function isAndroidSessionTokenPending(sessionId: string): boolean {
  * upsert may already have run ahead of this delete in the FIFO. Answers the
  * tokens this delete did not remove, which are the ones still naming a row.
  */
-async function deleteSessionRow(
-  sessionId: string,
-  tokens: readonly string[],
-  generation: number
-): Promise<readonly string[]> {
+async function deleteSessionRow({
+  sessionId,
+  tokens,
+  generation,
+  releaseAuthEpoch,
+  releaseScope,
+}: {
+  sessionId: string;
+  tokens: readonly string[];
+  generation: number;
+  releaseAuthEpoch: number;
+  releaseScope: { userId: string; organizationId: string | null } | null;
+}): Promise<readonly string[]> {
   let remaining: readonly string[] = tokens;
+  const scopeUnchanged = (): boolean =>
+    isCurrentAuthEpoch(releaseAuthEpoch) && isSameRegisteredScope(releaseScope, registeredScope);
   await enqueueTokenMutation(async () => {
-    if (generations.get(sessionId) !== generation) {
+    if (generations.get(sessionId) !== generation || !scopeUnchanged()) {
       return;
     }
     const authToken = await readUnregisterAuthToken();
-    if (authToken === null) {
+    if (authToken === null || !scopeUnchanged()) {
       return;
     }
     remaining = await deleteActivityTokens(
@@ -575,6 +616,8 @@ function isToken(value: string | null | undefined): value is string {
  * reads now, exactly as before.
  */
 export async function releaseAndroidSessionToken(sessionId: string): Promise<void> {
+  const releaseAuthEpoch = currentAuthEpoch();
+  const releaseScope = registeredScope === null ? null : { ...registeredScope };
   const generation = nextGeneration(sessionId);
   releasesInFlight.set(sessionId, (releasesInFlight.get(sessionId) ?? 0) + 1);
   pending.delete(sessionId);
@@ -585,7 +628,7 @@ export async function releaseAndroidSessionToken(sessionId: string): Promise<voi
      record read. */
   const readNow = known === undefined ? getDevicePushToken() : Promise.resolve(null);
   try {
-    const identity = await readSessionTokenIdentity(sessionId, registeredScope);
+    const identity = await readSessionTokenIdentity(sessionId, releaseScope);
     const tokens = [
       ...new Set([known, ...(identity?.tokens ?? [])].filter(token => isToken(token))),
     ];
@@ -593,7 +636,13 @@ export async function releaseAndroidSessionToken(sessionId: string): Promise<voi
     // token it reads now; a recorded token names the row that exists.
     const candidates = tokens.length > 0 ? tokens : [await readNow].filter(token => isToken(token));
     if (candidates.length > 0) {
-      const remaining = await deleteSessionRow(sessionId, candidates, generation);
+      const remaining = await deleteSessionRow({
+        sessionId,
+        tokens: candidates,
+        generation,
+        releaseAuthEpoch,
+        releaseScope,
+      });
       /* A re-follow during the delete owns the session now: its identity is not
          the one this release meant to retire, so it stays recorded. */
       if (
@@ -627,6 +676,8 @@ export async function releaseAndroidSessionTokens(sessionIds: readonly string[])
   if (ids.length === 0) {
     return;
   }
+  const releaseAuthEpoch = currentAuthEpoch();
+  const releaseScope = registeredScope === null ? null : { ...registeredScope };
   const entries = ids.map(sessionId => {
     const generation = nextGeneration(sessionId);
     releasesInFlight.set(sessionId, (releasesInFlight.get(sessionId) ?? 0) + 1);
@@ -636,21 +687,28 @@ export async function releaseAndroidSessionTokens(sessionIds: readonly string[])
     return { sessionId, generation, known };
   });
   try {
+    /* One shared fallback read starts when the release is made, before any
+       identity is looked up: a later rotation cannot replace the token this
+       release must name, and N sessions do not trigger N native reads. */
+    const fallbackRead = entries.some(entry => entry.known === undefined)
+      ? getDevicePushToken()
+      : null;
     const prepared = await Promise.all(
       entries.map(async entry => {
         try {
-          const identity = await readSessionTokenIdentity(entry.sessionId, registeredScope);
+          const identity = await readSessionTokenIdentity(entry.sessionId, releaseScope);
           const tokens = [
             ...new Set([entry.known, ...(identity?.tokens ?? [])].filter(token => isToken(token))),
           ];
           // Only a process that has no identity for this session falls back to the
           // token it reads now; a recorded token names the row that exists.
-          const candidates =
-            tokens.length > 0
-              ? tokens
-              : [await (entry.known === undefined ? getDevicePushToken() : null)].filter(token =>
-                  isToken(token)
-                );
+          const fallback =
+            tokens.length === 0 && entry.known === undefined && fallbackRead !== null
+              ? await fallbackRead
+              : null;
+          const candidates = (tokens.length > 0 ? tokens : [fallback]).filter(token =>
+            isToken(token)
+          );
           return { ...entry, identity, candidates };
         } catch {
           // One session's failed preparation must not block the other releases.
@@ -666,6 +724,9 @@ export async function releaseAndroidSessionTokens(sessionIds: readonly string[])
     }
     let failedTargets: readonly SessionActivityTokenTarget[] = targets;
     if (targets.length > 0) {
+      const scopeUnchanged = (): boolean =>
+        isCurrentAuthEpoch(releaseAuthEpoch) &&
+        isSameRegisteredScope(releaseScope, registeredScope);
       await enqueueTokenMutation(async () => {
         const active = new Set(
           prepared
@@ -677,8 +738,14 @@ export async function releaseAndroidSessionTokens(sessionIds: readonly string[])
           failedTargets = [];
           return;
         }
+        if (!scopeUnchanged()) {
+          // The account changed while this release waited: keep its identities
+          // for the cleanup path that owns the leaving account.
+          failedTargets = activeTargets;
+          return;
+        }
         const authToken = await readUnregisterAuthToken();
-        if (authToken === null) {
+        if (authToken === null || !scopeUnchanged()) {
           failedTargets = activeTargets;
           return;
         }

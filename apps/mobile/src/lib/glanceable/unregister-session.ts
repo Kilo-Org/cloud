@@ -330,6 +330,7 @@ export async function deleteActivityTokens(
     if (registration.conflict) {
       for (const token of registration.owners) {
         failed.add(token);
+        forgetObservations(token, sessionId);
       }
     }
   }
@@ -660,6 +661,8 @@ export async function deleteSessionActivityTokens(
     if (registration.conflict) {
       for (const owner of registration.owners) {
         failedKeys.add(owner);
+        const separator = owner.indexOf('\u0000');
+        forgetObservations(owner.slice(0, separator), owner.slice(separator + 1));
       }
     }
   }
@@ -729,12 +732,33 @@ export async function deleteSessionActivityTokens(
   for (const target of uniqueTargets) {
     if (!failedTokens.has(target.token)) {
       const remainingRows = remainingRowIdsByToken.get(target.token);
-      /* A token with no recorded lookup (observed only) may still name rows this
-         process cannot enumerate, and a token whose lookup left an aggregate or
-         another session row must stay recorded for the scope teardown. */
+      /* A token whose lookup left an aggregate or another session row must stay
+         recorded for the scope teardown. */
       if (remainingRows?.size === 0) {
         removeTargetToken(target.token);
       }
+    }
+  }
+  /* Observed-only targets skip the lookup, so verify once that no other row
+     (an aggregate or another session) still shares the token before dropping
+     it from the record sets. */
+  const verifyTokens = [...new Set(uniqueTargets.map(target => target.token))].filter(
+    token => !failedTokens.has(token) && !remainingRowIdsByToken.has(token)
+  );
+  for (const chunkTokens of chunk(verifyTokens, LOOKUP_TOKENS_PER_REQUEST)) {
+    try {
+      // eslint-disable-next-line no-await-in-loop -- bounded chunks keep request order deterministic
+      const { activity } = await trpcClient.user.lookupDeliveryRegistrations.query({
+        activityTokens: [...chunkTokens],
+      });
+      const remainingTokens = new Set(activity.map(row => canonicalizeApnsDeviceToken(row.token)));
+      for (const token of chunkTokens) {
+        if (!remainingTokens.has(canonicalizeApnsDeviceToken(token))) {
+          removeTargetToken(token);
+        }
+      }
+    } catch {
+      // Unable to confirm no rows remain: keep the token recorded for teardown.
     }
   }
   return failedTargets;

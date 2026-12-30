@@ -10,6 +10,15 @@
 let globalTail: Promise<void> | null = null;
 const keyTails = new Map<string, Promise<void>>();
 const NOOP = (): void => undefined;
+let mutationVersion = 0;
+
+/**
+ * Counts settled token mutations. A snapshot taken across an `await` lets a
+ * later mutation check whether another one ran in the gap.
+ */
+export function getTokenMutationVersion(): number {
+  return mutationVersion;
+}
 
 function createGate() {
   let release: () => void = NOOP;
@@ -39,6 +48,7 @@ export async function enqueueTokenMutation<T>(op: () => Promise<T>, key?: string
   try {
     return await op();
   } finally {
+    mutationVersion += 1;
     release();
     if (key === undefined) {
       if (globalTail === gate) {
@@ -54,4 +64,5 @@ export async function enqueueTokenMutation<T>(op: () => Promise<T>, key?: string
 export function resetTokenMutationQueue(): void {
   globalTail = null;
   keyTails.clear();
+  mutationVersion = 0;
 }

@@ -287,4 +287,61 @@ describe('deleteSessionActivityTokens', () => {
     });
     expect(recorded.size).toBe(0);
   });
+
+  it('forgets conflicting observations so the next attempt re-reads current versions', async () => {
+    noteObservedRegistration(TOKEN, 'ses_1', { id: 'row-shared', updatedAt: '1' });
+    noteObservedRegistration(TOKEN, 'ses_2', { id: 'row-shared', updatedAt: '2' });
+    const targets = [
+      { token: TOKEN, sessionId: 'ses_1' },
+      { token: TOKEN, sessionId: 'ses_2' },
+    ];
+    const recorded = new Set([TOKEN]);
+
+    await expect(deleteSessionActivityTokens(targets, 'auth', [recorded])).resolves.toEqual(
+      targets
+    );
+    expect(lookup).not.toHaveBeenCalled();
+    expect(unregister).not.toHaveBeenCalled();
+
+    lookup.mockResolvedValueOnce({
+      activity: [rowFor(TOKEN, 'ses_1', '3'), rowFor(TOKEN, 'ses_2', '3')],
+    });
+    await expect(deleteSessionActivityTokens(targets, 'auth', [recorded])).resolves.toEqual([]);
+
+    expect(lookup).toHaveBeenCalledExactlyOnceWith({ activityTokens: [TOKEN] });
+    expect(unregister).toHaveBeenCalledExactlyOnceWith({
+      registrations: [
+        { id: `row-${TOKEN}-ses_1`, updatedAt: '3' },
+        { id: `row-${TOKEN}-ses_2`, updatedAt: '3' },
+      ],
+    });
+  });
+
+  it('verifies an observed-only delete and drops the token once no rows remain', async () => {
+    noteObservedRegistration(TOKEN, 'ses_1', { id: 'row-ses_1', updatedAt: '1' });
+    lookup.mockResolvedValueOnce({ activity: [] });
+    const recorded = new Set([TOKEN]);
+
+    await expect(
+      deleteSessionActivityTokens([{ token: TOKEN, sessionId: 'ses_1' }], 'auth', [recorded])
+    ).resolves.toEqual([]);
+
+    expect(unregister).toHaveBeenCalledExactlyOnceWith({
+      registrations: [{ id: 'row-ses_1', updatedAt: '1' }],
+    });
+    expect(lookup).toHaveBeenCalledExactlyOnceWith({ activityTokens: [TOKEN] });
+    expect(recorded.size).toBe(0);
+  });
+
+  it('keeps an observed-only token recorded while another row still shares it', async () => {
+    noteObservedRegistration(TOKEN, 'ses_1', { id: 'row-ses_1', updatedAt: '1' });
+    lookup.mockResolvedValueOnce({ activity: [rowFor(TOKEN, null, '1')] });
+    const recorded = new Set([TOKEN]);
+
+    await expect(
+      deleteSessionActivityTokens([{ token: TOKEN, sessionId: 'ses_1' }], 'auth', [recorded])
+    ).resolves.toEqual([]);
+
+    expect(recorded).toEqual(new Set([TOKEN]));
+  });
 });

@@ -450,6 +450,28 @@ describe('syncFollowedSessionCards', () => {
     });
     expect(lastCard().subText).toBe(i18n.t('glanceable.planProgress', { done: '3', total: '4' }));
   });
+
+  it('retires a finished session before a changed live session renders and notifies', () => {
+    followSession(RUNNING, CTX, NOW);
+    followSession({ ...RUNNING, id: 'session-2' }, CTX, NOW);
+    const followedDuringEmit: boolean[] = [];
+    const unsubscribe = subscribeSessionFollows(() => {
+      followedDuringEmit.push(isSessionFollowed('session-1'));
+    });
+
+    syncFollowedSessionCards(
+      [
+        { ...RUNNING, status: 'idle' },
+        { ...RUNNING, id: 'session-2', status: 'question' },
+      ],
+      NOW + 60_000
+    );
+    unsubscribe();
+
+    expect(followedDuringEmit.length).toBeGreaterThan(0);
+    expect(followedDuringEmit).toEqual(followedDuringEmit.map(() => false));
+    expect(mocks.releaseAndroidSessionTokens).toHaveBeenCalledExactlyOnceWith(['session-1']);
+  });
 });
 
 describe('unfollowSession and endAllSessionCards', () => {

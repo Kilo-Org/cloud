@@ -341,6 +341,14 @@ export function syncFollowedSessionCards(
   }
   const updatedAt = new Date(checkedAt).toISOString();
   const ended: string[] = [];
+  const liveUpdates: {
+    content: SessionLiveActivityContentState;
+    ctx: SessionFollowContext;
+  }[] = [];
+  const finishedCards: {
+    content: SessionLiveActivityContentState;
+    ctx: SessionFollowContext;
+  }[] = [];
   for (const [sessionId, stored] of followed) {
     const row = rowsById.get(sessionId);
     if (row !== undefined) {
@@ -371,22 +379,32 @@ export function syncFollowedSessionCards(
             ctx: stored.ctx,
           });
         } else {
-          render(content, stored.ctx);
+          liveUpdates.push({ content, ctx: stored.ctx });
         }
       } else {
-        postSessionCard(
-          buildSessionNotificationCard(content, stored.ctx),
-          SESSION_FINISHED_DISMISS_MS
-        );
+        finishedCards.push({ content, ctx: stored.ctx });
         ended.push(sessionId);
       }
     }
   }
+  // Retire finished sessions before any render or post notifies subscribers: a
+  // subscriber re-following one must not see it still followed and return early.
   if (ended.length > 0) {
     for (const sessionId of ended) {
       followed.delete(sessionId);
     }
     void releaseAndroidSessionTokens(ended);
+  }
+  for (const update of liveUpdates) {
+    render(update.content, update.ctx);
+  }
+  for (const finished of finishedCards) {
+    postSessionCard(
+      buildSessionNotificationCard(finished.content, finished.ctx),
+      SESSION_FINISHED_DISMISS_MS
+    );
+  }
+  if (ended.length > 0) {
     emit();
   }
 }

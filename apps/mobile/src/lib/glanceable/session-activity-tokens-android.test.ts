@@ -18,6 +18,7 @@ import {
   isAndroidSessionTokenPending,
   registerAndroidSessionToken,
   registerAndroidSessionTokens,
+  releaseAndroidSessionScope,
   releaseAndroidSessionToken,
   releaseAndroidSessionTokens,
   retryAndroidSessionTokens,
@@ -28,6 +29,7 @@ import {
   _setSessionTokenIdentityStoreForTests,
   readSessionTokenIdentity,
 } from './session-token-identity';
+import { _resetUnregisterSessionForTests } from './unregister-session';
 import { enqueueTokenMutation, resetTokenMutationQueue } from './token-mutation-queue';
 
 const mocks = vi.hoisted(() => ({
@@ -109,6 +111,7 @@ beforeEach(() => {
   _resetSessionTokenIdentityForTests();
   _setSessionTokenIdentityStoreForTests(identityStore);
   _resetAndroidSessionTokensForTests();
+  _resetUnregisterSessionForTests();
   resetTokenMutationQueue();
   setAndroidSessionScope(CTX);
   _setDevicePushTokenReaderForTests(async () => {
@@ -202,7 +205,8 @@ describe('registerAndroidSessionTokens', () => {
     expect(tokenReads).toBe(1);
     expect(attemptLogoutReconciliation).toHaveBeenCalledTimes(1);
     expect(awaitLogoutReconciliationSettled).toHaveBeenCalledTimes(1);
-    expect(hasPendingActivityUnregister).toHaveBeenCalledTimes(1);
+    // One batch check, plus the post-lookup revalidation of the active user.
+    expect(hasPendingActivityUnregister).toHaveBeenCalledTimes(2);
     expect(mocks.register).toHaveBeenCalledTimes(3);
     expect(isAndroidSessionTokenPending('session-1')).toBe(false);
     expect(isAndroidSessionTokenPending('session-2')).toBe(false);
@@ -255,7 +259,8 @@ describe('registerAndroidSessionTokens', () => {
     expect(tokenReads).toBe(1);
     expect(attemptLogoutReconciliation).toHaveBeenCalledTimes(1);
     expect(awaitLogoutReconciliationSettled).toHaveBeenCalledTimes(1);
-    expect(hasPendingActivityUnregister).toHaveBeenCalledTimes(1);
+    // The shared batch check plus one post-lookup revalidation per retry wave.
+    expect(hasPendingActivityUnregister).toHaveBeenCalledTimes(3);
     expect(mocks.register).toHaveBeenCalledTimes(3);
     expect(isAndroidSessionTokenPending('session-1')).toBe(false);
     expect(isAndroidSessionTokenPending('session-2')).toBe(false);
@@ -379,7 +384,8 @@ describe('retryAndroidSessionTokens batching', () => {
     expect(tokenReads).toBe(1);
     expect(attemptLogoutReconciliation).toHaveBeenCalledTimes(1);
     expect(awaitLogoutReconciliationSettled).toHaveBeenCalledTimes(1);
-    expect(hasPendingActivityUnregister).toHaveBeenCalledTimes(1);
+    // One batch check, plus the post-lookup revalidation of the active user.
+    expect(hasPendingActivityUnregister).toHaveBeenCalledTimes(2);
     expect(mocks.register).toHaveBeenCalledTimes(3);
   });
 
@@ -580,6 +586,141 @@ describe('retryAndroidSessionTokens batching', () => {
     await Promise.all([release, refollow]);
 
     expect(mocks.lookup).toHaveBeenCalledTimes(1);
+    expect(mocks.register).toHaveBeenCalledExactlyOnceWith({
+      token: 'ExponentPushToken[device]',
+      kind: 'android_session_ongoing',
+      platform: 'android',
+      organizationId: null,
+      sessionId: 'session-1',
+    });
+    expect(isAndroidSessionTokenPending('session-1')).toBe(false);
+  });
+
+  it('does not deadlock with a scope teardown waiting on the lookup barrier', async () => {
+    const lookupGate = Promise.withResolvers<{
+      expo: null;
+      activity: {
+        id: string;
+        updatedAt: string;
+        token: string;
+        sessionId: string;
+      }[];
+    }>();
+    mocks.lookup.mockReturnValueOnce(lookupGate.promise);
+    let teardown: Promise<void> | null = null;
+    const pendingMock = vi.mocked(hasPendingActivityUnregister);
+    pendingMock.mockResolvedValueOnce(false);
+    pendingMock.mockImplementationOnce(async () => {
+      await teardown;
+      return false;
+    });
+
+    const register = registerAndroidSessionTokens([FOLLOW]);
+    await vi.waitFor(() => {
+      expect(mocks.lookup).toHaveBeenCalledTimes(1);
+    });
+    releaseAndroidSessionScope();
+    teardown = releaseAndroidSessionTokens(['session-1']);
+    lookupGate.resolve({
+      expo: null,
+      activity: [
+        {
+          id: 'reg:ExponentPushToken[device]:session-1',
+          updatedAt: '1',
+          token: mocks.deviceToken ?? '',
+          sessionId: 'session-1',
+        },
+      ],
+    });
+    await Promise.all([register, teardown]);
+
+    expect(isAndroidSessionTokenPending('session-1')).toBe(false);
+  });
+
+  it('propagates a pending unregister that appears when the lookup matches no rows', async () => {
+    const pendingMock = vi.mocked(hasPendingActivityUnregister);
+    pendingMock.mockResolvedValueOnce(false);
+    pendingMock.mockResolvedValueOnce(true);
+    const lookupGate = Promise.withResolvers<{ expo: null; activity: [] }>();
+    mocks.lookup.mockReturnValueOnce(lookupGate.promise);
+
+    const register = registerAndroidSessionTokens([FOLLOW]);
+    await vi.waitFor(() => {
+      expect(mocks.lookup).toHaveBeenCalledTimes(1);
+    });
+    lookupGate.resolve({ expo: null, activity: [] });
+    await register;
+
+    expect(isAndroidSessionTokenPending('session-1')).toBe(true);
+    expect(mocks.register).not.toHaveBeenCalled();
+  });
+
+  it('does not claim a cold-restore row when another token mutation ran before the claim', async () => {
+    mocks.lookup.mockResolvedValueOnce({
+      expo: null,
+      activity: [
+        {
+          id: 'reg:ExponentPushToken[device]:session-1',
+          updatedAt: '1',
+          token: mocks.deviceToken,
+          sessionId: 'session-1',
+        },
+      ],
+    });
+    const pendingMock = vi.mocked(hasPendingActivityUnregister);
+    pendingMock.mockResolvedValueOnce(false);
+    pendingMock.mockImplementationOnce(async () => {
+      await enqueueTokenMutation(async () => {
+        await Promise.resolve();
+      });
+      return false;
+    });
+
+    await registerAndroidSessionTokens([FOLLOW]);
+
+    expect(mocks.register).toHaveBeenCalledExactlyOnceWith({
+      token: 'ExponentPushToken[device]',
+      kind: 'android_session_ongoing',
+      platform: 'android',
+      organizationId: null,
+      sessionId: 'session-1',
+    });
+    expect(isAndroidSessionTokenPending('session-1')).toBe(false);
+  });
+
+  it('does not claim a cold-restore row when a sync-throwing mutation settled right after the lookup', async () => {
+    const lookupGate = Promise.withResolvers<{
+      expo: null;
+      activity: {
+        id: string;
+        updatedAt: string;
+        token: string;
+        sessionId: string;
+      }[];
+    }>();
+    mocks.lookup.mockReturnValueOnce(lookupGate.promise);
+
+    const register = registerAndroidSessionTokens([FOLLOW]);
+    await vi.waitFor(() => {
+      expect(mocks.lookup).toHaveBeenCalledTimes(1);
+    });
+    const queued = enqueueTokenMutation(() => {
+      throw new Error('sync mutation');
+    });
+    const queuedRejection = expect(queued).rejects.toThrow('sync mutation');
+    lookupGate.resolve({
+      expo: null,
+      activity: [
+        {
+          id: 'reg:ExponentPushToken[device]:session-1',
+          updatedAt: '1',
+          token: mocks.deviceToken ?? '',
+          sessionId: 'session-1',
+        },
+      ],
+    });
+    await Promise.all([register, queuedRejection]);
+
     expect(mocks.register).toHaveBeenCalledExactlyOnceWith({
       token: 'ExponentPushToken[device]',
       kind: 'android_session_ongoing',
@@ -970,6 +1111,97 @@ describe('releaseAndroidSessionToken', () => {
 });
 
 describe('releaseAndroidSessionTokens', () => {
+  it('reads the fallback device token once when several sessions have no identity', async () => {
+    let reads = 0;
+    const tokenGate = Promise.withResolvers<string | null>();
+    _setDevicePushTokenReaderForTests(() => {
+      reads += 1;
+      return tokenGate.promise;
+    });
+    mocks.lookup.mockResolvedValueOnce({
+      expo: null,
+      activity: [
+        {
+          id: 'reg:ExponentPushToken[rotated]:session-1',
+          updatedAt: '1',
+          token: 'ExponentPushToken[rotated]',
+          sessionId: 'session-1',
+        },
+        {
+          id: 'reg:ExponentPushToken[rotated]:session-2',
+          updatedAt: '1',
+          token: 'ExponentPushToken[rotated]',
+          sessionId: 'session-2',
+        },
+      ],
+    });
+
+    const release = releaseAndroidSessionTokens(['session-1', 'session-2']);
+    expect(reads).toBe(1);
+    tokenGate.resolve('ExponentPushToken[rotated]');
+    await release;
+
+    expect(reads).toBe(1);
+    expect(mocks.lookup).toHaveBeenCalledExactlyOnceWith({
+      activityTokens: ['ExponentPushToken[rotated]'],
+    });
+  });
+
+  it('does not leak a rejected fallback token read when identities are already recorded', async () => {
+    await registerAndroidSessionTokens([FOLLOW]);
+    releaseAndroidSessionScope();
+    mocks.unregister.mockClear();
+    _setDevicePushTokenReaderForTests(() => Promise.reject(new Error('token read failed')));
+
+    await releaseAndroidSessionTokens(['session-1']);
+
+    expect(mocks.unregister).toHaveBeenCalledExactlyOnceWith({
+      registrations: [{ id: 'reg:ExponentPushToken[device]:session-1', updatedAt: '1' }],
+    });
+    await expect(readSessionTokenIdentity('session-1', CTX)).resolves.toBeNull();
+  });
+
+  it('keeps identities when the auth epoch changes before the delete runs', async () => {
+    await registerAndroidSessionToken(FOLLOW);
+    mocks.unregister.mockClear();
+    const gate = Promise.withResolvers<undefined>();
+    const blocker = enqueueTokenMutation(async () => {
+      await gate.promise;
+    });
+
+    const release = releaseAndroidSessionTokens(['session-1']);
+    bumpAuthEpoch();
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+    gate.resolve(undefined);
+    await blocker;
+    await release;
+
+    expect(mocks.unregister).not.toHaveBeenCalled();
+    await expect(readSessionTokenIdentity('session-1', CTX)).resolves.not.toBeNull();
+  });
+
+  it('keeps identities when the scope changes before the delete runs', async () => {
+    await registerAndroidSessionToken(FOLLOW);
+    mocks.unregister.mockClear();
+    const gate = Promise.withResolvers<undefined>();
+    const blocker = enqueueTokenMutation(async () => {
+      await gate.promise;
+    });
+
+    const release = releaseAndroidSessionTokens(['session-1']);
+    releaseAndroidSessionScope();
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+    gate.resolve(undefined);
+    await blocker;
+    await release;
+
+    expect(mocks.unregister).not.toHaveBeenCalled();
+    await expect(readSessionTokenIdentity('session-1', CTX)).resolves.not.toBeNull();
+  });
   it('deletes several sessions with one lookup and one mutation, leaving other rows alone', async () => {
     await Promise.all(
       ['session-1', 'session-2', 'session-3'].map(sessionId =>

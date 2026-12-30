@@ -1,6 +1,6 @@
 /* eslint-disable max-lines, require-await, @typescript-eslint/require-await -- one suite pins every notification-action outcome; the injectable fakes settle without await */
 import { atom, createStore, type PrimitiveAtom } from 'jotai';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   type ActiveSessionType,
@@ -8,7 +8,7 @@ import {
   type SessionActivity,
 } from '@kilocode/cloud-agent-sdk';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
-import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import { _signOutActiveListenerCountForTests, setSignOutActive } from '@/lib/auth/sign-out-state';
 import { beginAuthenticatedOwner } from '@/lib/context-scope';
 import {
   type NeedsInputSessionManager,
@@ -1400,7 +1400,7 @@ describe('runNeedsInputInteraction', () => {
       expect(ack).toHaveBeenCalledWith(SESSION_ID, 'permission', PRESENTED);
     });
 
-    it('returns unavailable for a stale raise after one poll instead of spending the wait budget', async () => {
+    it('returns unavailable for a stale raise after the bounded wait and settle window', async () => {
       const fake = createFakeManager({
         onSwitch: seeds => {
           seeds.store.set(seeds.activity, { type: 'idle' });
@@ -1436,7 +1436,7 @@ describe('runNeedsInputInteraction', () => {
       expect(fake.respondToPermission).not.toHaveBeenCalled();
       expect(ack).toHaveBeenCalledWith(SESSION_ID, 'permission', PRESENTED);
       expect(getSession).toHaveBeenCalledTimes(1);
-      expect(clock.now()).toBeLessThan(WAIT_BUDGET_MS);
+      expect(clock.now()).toBe(WAIT_BUDGET_MS + POLL_INTERVAL_MS);
     });
 
     it('reports a vanished session on a read-only session as unavailable without sending', async () => {
@@ -1950,6 +1950,150 @@ describe('runNeedsInputInteraction', () => {
       await expect(run).resolves.toBe('retryable');
       expect(getSession).not.toHaveBeenCalled();
       expect(fake.respondToPermission).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('subscription-driven wait', () => {
+    const PRESENTED = '2026-09-18T21:00:00.000Z';
+
+    afterEach(() => {
+      setSignOutActive(false);
+      vi.useRealTimers();
+    });
+
+    it('wakes promptly for a delayed raise without probing the session or polling the atom', async () => {
+      vi.useFakeTimers({ now: 0 });
+      const fake = createFakeManager();
+      const getSession = vi.fn(async () => ({
+        organization_id: 'org-1',
+        status: 'permission',
+        status_updated_at: PRESENTED,
+      }));
+      const ack =
+        vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
+      let pendingReads = 0;
+      const pendingAtoms = new Set<unknown>([fake.activePermission, fake.activeQuestion]);
+      const originalGet = fake.store.get.bind(fake.store);
+      fake.store.get = ((pendingAtom: Parameters<typeof originalGet>[0]) => {
+        if (pendingAtoms.has(pendingAtom)) {
+          pendingReads += 1;
+        }
+        return originalGet(pendingAtom);
+      }) as unknown as typeof fake.store.get;
+
+      const run = runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        raiseId: PRESENTED,
+        deps: {
+          createManager: () => fake.manager,
+          store: fake.store,
+          getSession,
+          ack,
+          waitBudgetMs: 1000,
+          pollIntervalMs: 10,
+          missingRaiseSettleMs: POLL_INTERVAL_MS,
+        },
+      });
+
+      await vi.advanceTimersByTimeAsync(500);
+      expect(getSession).not.toHaveBeenCalled();
+      expect(fake.respondToPermission).not.toHaveBeenCalled();
+
+      fake.store.set(fake.activePermission, { requestId: 'perm-delayed' });
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(run).resolves.toBe('ok');
+
+      expect(fake.respondToPermission).toHaveBeenCalledWith('perm-delayed', 'once');
+      expect(getSession).toHaveBeenCalledTimes(1);
+      expect(pendingReads).toBeLessThanOrEqual(5);
+      expect(vi.getTimerCount()).toBe(0);
+
+      const readsAfterOutcome = pendingReads;
+      fake.store.set(fake.activePermission, { requestId: 'perm-after' });
+      expect(pendingReads).toBe(readsAfterOutcome);
+    });
+
+    it('resolves a stale named raise unavailable after the bound and settle while acking only that raise', async () => {
+      vi.useFakeTimers({ now: 0 });
+      const fake = createFakeManager();
+      const getSession = vi.fn(async () => ({
+        organization_id: 'org-1',
+        status: 'idle',
+        status_updated_at: '2026-09-18T21:05:00.000Z',
+      }));
+      const ack =
+        vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
+
+      let resolved = false;
+      const run = (async () => {
+        const outcome = await runNeedsInputInteraction({
+          kiloSessionId: SESSION_ID,
+          action: 'approve',
+          raiseId: PRESENTED,
+          deps: {
+            createManager: () => fake.manager,
+            store: fake.store,
+            getSession,
+            ack,
+            waitBudgetMs: WAIT_BUDGET_MS,
+            missingRaiseSettleMs: POLL_INTERVAL_MS,
+          },
+        });
+        resolved = true;
+        return outcome;
+      })();
+
+      await vi.advanceTimersByTimeAsync(WAIT_BUDGET_MS);
+      expect(resolved).toBe(false);
+      expect(getSession).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS - 1);
+      expect(resolved).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(run).resolves.toBe('unavailable');
+      expect(fake.respondToPermission).not.toHaveBeenCalled();
+      expect(ack).toHaveBeenCalledTimes(1);
+      expect(ack).toHaveBeenCalledWith(SESSION_ID, 'permission', PRESENTED);
+      expect(getSession).toHaveBeenCalledTimes(1);
+      expect(fake.destroy).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('aborts a pending subscription wait promptly on sign-out and cleans up its listeners', async () => {
+      vi.useFakeTimers({ now: 0 });
+      const fake = createFakeManager();
+      const getSession = vi.fn(async () => ({ organization_id: 'org-1' }));
+      const ack =
+        vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
+      const baselineListeners = _signOutActiveListenerCountForTests();
+
+      const run = runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        raiseId: PRESENTED,
+        deps: {
+          createManager: () => fake.manager,
+          store: fake.store,
+          getSession,
+          ack,
+          waitBudgetMs: WAIT_BUDGET_MS,
+          missingRaiseSettleMs: POLL_INTERVAL_MS,
+        },
+      });
+
+      await vi.advanceTimersByTimeAsync(10);
+      setSignOutActive(true);
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(run).resolves.toBe('retryable');
+
+      expect(getSession).not.toHaveBeenCalled();
+      expect(fake.respondToPermission).not.toHaveBeenCalled();
+      expect(ack).not.toHaveBeenCalled();
+      expect(fake.destroy).toHaveBeenCalledTimes(1);
+      expect(_signOutActiveListenerCountForTests()).toBe(baselineListeners);
+      expect(vi.getTimerCount()).toBe(0);
     });
   });
 });

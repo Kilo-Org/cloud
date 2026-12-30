@@ -14,7 +14,12 @@
  * compared then, and the caller keeps its earlier behaviour.
  */
 import { type Atom } from 'jotai';
-import { type JotaiStore } from '@kilocode/cloud-agent-sdk';
+import {
+  type ActiveSessionType,
+  type AgentStatus,
+  type JotaiStore,
+  type SessionActivity,
+} from '@kilocode/cloud-agent-sdk';
 import { isNeedsInputAttentionKind, type NeedsInputAttentionKind } from '@kilocode/notifications';
 
 import { sameRaise } from '@/lib/session-attention';
@@ -135,11 +140,34 @@ type RaiseWaitManager = {
   };
 };
 
+export type SettleWaitManager = {
+  atoms: RaiseWaitManager['atoms'] & {
+    activity: Atom<SessionActivity>;
+    sessionType: Atom<ActiveSessionType | null>;
+    isReadOnly: Atom<boolean>;
+    agentStatus: Atom<AgentStatus>;
+  };
+};
+
+export type MissingRaiseWaitOutcome =
+  | { kind: 'answered'; requestId: string }
+  | { kind: 'retryable' }
+  | { kind: 'aborted' }
+  | { kind: 'expired' };
+
 type PendingWaitResult =
   | { kind: 'found'; requestId: string }
   | { kind: 'timeout' }
-  | { kind: 'stale' }
   | { kind: 'aborted' };
+
+export type ScheduleTimeout = (ms: number, onTimeout: () => void) => () => void;
+
+function defaultScheduleTimeout(ms: number, onTimeout: () => void): () => void {
+  const timer = setTimeout(onTimeout, ms);
+  return () => {
+    clearTimeout(timer);
+  };
+}
 
 /**
  * Read the request id of the pending raise that matches `action`, or null when
@@ -154,102 +182,203 @@ export function readPendingRequestId(
   return store.get(atom)?.requestId ?? null;
 }
 
+function subscribeUntil<T>(args: {
+  subscribe: ((listener: () => void) => () => void)[];
+  evaluate: () => T | null;
+  onTimeout: () => T;
+  timeoutMs: number;
+  scheduleTimeout: ScheduleTimeout;
+}): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const state = { settled: false };
+    const isSettled = (): boolean => state.settled;
+    let cancelTimer: (() => void) | undefined = undefined;
+    const unsubscribes: (() => void)[] = [];
+    const finish = (result: T) => {
+      if (isSettled()) {
+        return;
+      }
+      state.settled = true;
+      cancelTimer?.();
+      for (const unsubscribe of unsubscribes.splice(0)) {
+        unsubscribe();
+      }
+      resolve(result);
+    };
+    const fail = (error: unknown) => {
+      if (isSettled()) {
+        return;
+      }
+      state.settled = true;
+      cancelTimer?.();
+      for (const unsubscribe of unsubscribes.splice(0)) {
+        unsubscribe();
+      }
+      reject(error instanceof Error ? error : new Error(String(error)));
+    };
+    const check = (): boolean => {
+      if (isSettled()) {
+        return true;
+      }
+      try {
+        const result = args.evaluate();
+        if (result !== null) {
+          finish(result);
+          return true;
+        }
+      } catch (error) {
+        fail(error);
+        return true;
+      }
+      return false;
+    };
+    if (check()) {
+      return;
+    }
+    for (const subscribe of args.subscribe) {
+      unsubscribes.push(
+        subscribe(() => {
+          check();
+        })
+      );
+    }
+    if (check()) {
+      return;
+    }
+    try {
+      cancelTimer = args.scheduleTimeout(args.timeoutMs, () => {
+        if (check()) {
+          return;
+        }
+        try {
+          finish(args.onTimeout());
+        } catch (error) {
+          fail(error);
+        }
+      });
+    } catch (error) {
+      fail(error);
+      return;
+    }
+    if (isSettled()) {
+      cancelTimer();
+    }
+  });
+}
+
 /**
- * Wait for the matching raise to reach the atoms the in-app card reads. Polling
- * (rather than an atom subscription) keeps the whole wait on the injectable
- * clock, so tests settle deterministically. After one poll interval with no
- * matching raise, `checkStale` probes the row once so a stale tap returns
- * unavailable instead of spending the whole budget.
+ * Wait for the matching raise to reach the atoms the in-app card reads. The
+ * wait subscribes to the matching atom (with an initial read and a
+ * post-subscription recheck so a change between them cannot be missed) and
+ * resolves on a bounded deadline timer instead of polling.
+ *
+ * The stale-row lookup is deferred to the caller: a cold session may still be
+ * connecting, and probing the row early can block a request that arrives during
+ * the read. Owner and sign-out changes wake the wait promptly through
+ * `subscribeInvalidation`.
  */
-export async function waitForPendingRequestId(args: {
+export function waitForPendingRequestId(args: {
   store: JotaiStore;
   manager: RaiseWaitManager;
   action: 'approve' | 'reply';
   now: () => number;
-  sleep: (ms: number) => Promise<void>;
   waitBudgetMs: number;
-  pollIntervalMs: number;
   isCurrent: () => boolean;
-  checkStale: () => Promise<boolean>;
+  subscribeInvalidation?: (listener: () => void) => () => void;
+  scheduleTimeout?: ScheduleTimeout;
 }): Promise<PendingWaitResult> {
-  const { store, manager, action, now, sleep, waitBudgetMs, pollIntervalMs, isCurrent } = args;
+  const { store, manager, action, now, waitBudgetMs, isCurrent } = args;
+  const atom = action === 'approve' ? manager.atoms.activePermission : manager.atoms.activeQuestion;
   const deadlineMs = now() + waitBudgetMs;
-  let probed = false;
-  let wasPolled = false;
-  for (;;) {
-    if (!isCurrent()) {
+  const subscribe: ((listener: () => void) => () => void)[] = [
+    listener => store.sub(atom, listener),
+  ];
+  if (args.subscribeInvalidation) {
+    subscribe.push(args.subscribeInvalidation);
+  }
+  return subscribeUntil<PendingWaitResult>({
+    subscribe,
+    evaluate: () => {
+      if (!isCurrent()) {
+        return { kind: 'aborted' };
+      }
+      const requestId = readPendingRequestId(store, manager, action);
+      return requestId === null ? null : { kind: 'found', requestId };
+    },
+    onTimeout: () => ({ kind: 'timeout' }),
+    timeoutMs: Math.max(0, deadlineMs - now()),
+    scheduleTimeout: args.scheduleTimeout ?? defaultScheduleTimeout,
+  });
+}
+
+/**
+ * Whether the live transport opened and its snapshot landed, making its empty
+ * raise atoms authoritative.
+ */
+export function liveSnapshotLanded(store: JotaiStore, manager: SettleWaitManager): boolean {
+  return (
+    !liveSnapshotImpossible(store, manager) &&
+    store.get(manager.atoms.activity).type !== 'connecting'
+  );
+}
+
+function liveSnapshotImpossible(store: JotaiStore, manager: SettleWaitManager): boolean {
+  const sessionType = store.get(manager.atoms.sessionType);
+  const agentStatus = store.get(manager.atoms.agentStatus).type;
+  return (
+    (sessionType !== 'remote' && sessionType !== 'cloud-agent') ||
+    store.get(manager.atoms.isReadOnly) ||
+    agentStatus === 'error' ||
+    agentStatus === 'disconnected'
+  );
+}
+
+/**
+ * Watch the manager's atoms and invalidation changes through the settle window
+ * so a raise that trails a snapshot replay is returned instead of misread gone.
+ */
+export function waitForMissingRaise(args: {
+  store: JotaiStore;
+  manager: SettleWaitManager;
+  action: 'approve' | 'reply';
+  missingRaiseSettleMs: number;
+  subscribeInvalidation: (listener: () => void) => () => void;
+  scheduleTimeout: ScheduleTimeout;
+  isCurrent: () => boolean;
+  onTimeout: () => MissingRaiseWaitOutcome;
+}): Promise<MissingRaiseWaitOutcome> {
+  const { store, manager, action, missingRaiseSettleMs, subscribeInvalidation, scheduleTimeout } =
+    args;
+  const anyRaisePending = () =>
+    store.get(manager.atoms.activePermission) !== null ||
+    store.get(manager.atoms.activeQuestion) !== null;
+  const evaluate = (): MissingRaiseWaitOutcome | null => {
+    if (!args.isCurrent()) {
       return { kind: 'aborted' };
     }
     const requestId = readPendingRequestId(store, manager, action);
     if (requestId !== null) {
-      return { kind: 'found', requestId };
+      return { kind: 'answered', requestId };
     }
-    if (wasPolled && !probed) {
-      probed = true;
-      // eslint-disable-next-line no-await-in-loop -- one stale probe per wait
-      if (await args.checkStale()) {
-        return { kind: 'stale' };
-      }
-      if (!isCurrent()) {
-        return { kind: 'aborted' };
-      }
+    if (anyRaisePending() || liveSnapshotImpossible(store, manager)) {
+      return { kind: 'retryable' };
     }
-    if (now() >= deadlineMs) {
-      return { kind: 'timeout' };
-    }
-    // eslint-disable-next-line no-await-in-loop -- bounded poll cadence
-    await sleep(pollIntervalMs);
-    if (!isCurrent()) {
-      return { kind: 'aborted' };
-    }
-    wasPolled = true;
-  }
-}
-
-/**
- * Whether an empty atom wait has proved the presented raise gone. A payload
- * that named no raise has no identity to check, so the wait keeps its budget.
- */
-export function presentedRaiseStaleChecker(args: {
-  getSession: (kiloSessionId: string) => Promise<SessionRaiseRow>;
-  kiloSessionId: string;
-  action: 'approve' | 'reply';
-  raiseId: string | undefined;
-  ack: (kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void;
-}): () => Promise<boolean> {
-  return async () => {
-    if (args.raiseId === undefined) {
-      return false;
-    }
-    return (await presentedRaiseGate(args)) === 'unavailable';
+    return null;
   };
-}
-
-/**
- * No matching request reached the atoms. For a notification that names its
- * raise, still check the row so a stale or vanished raise ends as unavailable
- * instead of staying retryable. This never sends an answer.
- */
-export async function unavailableWhenRaiseStale(args: {
-  getSession: (kiloSessionId: string) => Promise<SessionRaiseRow>;
-  kiloSessionId: string;
-  action: 'approve' | 'reply';
-  raiseId: string | undefined;
-  ack: (kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void;
-  isCurrent: () => boolean;
-}): Promise<'unavailable' | 'retryable'> {
-  if (args.raiseId === undefined) {
-    return 'retryable';
-  }
-  const gate = await presentedRaiseGate({
-    getSession: args.getSession,
-    kiloSessionId: args.kiloSessionId,
-    action: args.action,
-    raiseId: args.raiseId,
-    ack: args.ack,
+  const { atoms } = manager;
+  return subscribeUntil({
+    subscribe: [
+      listener => store.sub(atoms.activePermission, listener),
+      listener => store.sub(atoms.activeQuestion, listener),
+      listener => store.sub(atoms.activity, listener),
+      listener => store.sub(atoms.sessionType, listener),
+      listener => store.sub(atoms.isReadOnly, listener),
+      listener => store.sub(atoms.agentStatus, listener),
+      subscribeInvalidation,
+    ],
+    evaluate,
+    onTimeout: args.onTimeout,
+    timeoutMs: Math.max(0, missingRaiseSettleMs),
+    scheduleTimeout,
   });
-  if (!args.isCurrent()) {
-    return 'retryable';
-  }
-  return gate === 'unavailable' ? 'unavailable' : 'retryable';
 }

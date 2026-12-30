@@ -19,9 +19,9 @@
  * carries no identity and keeps the earlier path, including the initial session
  * read that supplies its organization scope and ack identity. With a raise id
  * that initial read is skipped: the manager resolves its own organization
- * scope, and the raise is checked just before answering, or after one poll
- * interval without a request, so a stale notification opens the session before
- * it is reported unavailable and nothing is sent.
+ * scope, and the raise is checked just before answering, or after the bounded
+ * wait and settle window resolve no request, so a stale notification opens the
+ * session before it is reported unavailable and nothing is sent.
  *
  * Outcomes:
  * - `ok` — the matching raise was answered and acked; or an approve found the
@@ -80,11 +80,12 @@ import {
 } from '@/lib/context-scope';
 import {
   attentionKindForAction,
+  liveSnapshotLanded,
   presentedRaiseGate,
-  presentedRaiseStaleChecker,
   readPendingRequestId,
   readPresentedRaiseState,
-  unavailableWhenRaiseStale,
+  type ScheduleTimeout,
+  waitForMissingRaise,
   waitForPendingRequestId,
 } from '@/lib/notification-raise';
 import { ackSessionAttention } from '@/lib/session-attention';
@@ -180,10 +181,12 @@ export type NeedsInputInteractionDeps = {
   ack?: (kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void;
   /** Clock the wait for the raise is bounded by. */
   now?: () => number;
+  /** Optional injected clock sleep retained for callers that provide one. */
   sleep?: (ms: number) => Promise<void>;
   waitBudgetMs?: number;
+  /** Retained for callers that configure the old polling cadence. */
   pollIntervalMs?: number;
-  /** Re-poll window for a raise that trails the live snapshot (see the constant). */
+  /** Settle window for a raise that trails the live snapshot (see the constant). */
   missingRaiseSettleMs?: number;
 };
 
@@ -205,9 +208,8 @@ export type NeedsInputInteractionInput = {
 
 /** Bounded wait for the raise to reach the manager's atoms. */
 const DEFAULT_WAIT_BUDGET_MS = 8000;
-const DEFAULT_POLL_INTERVAL_MS = 100;
 /**
- * Extra time re-polled for a raise that trails the live snapshot. The transport
+ * Extra time watched for a raise that trails the live snapshot. The transport
  * clears the pending sets on connect and replays whatever is still pending as
  * its own events right after, so a short settle window keeps that replay from
  * being misread as an absent raise.
@@ -256,15 +258,47 @@ export async function runNeedsInputInteraction({
   }
 
   const now = deps?.now ?? Date.now;
-  const sleep = deps?.sleep ?? defaultSleep;
+  const injectedSleep = deps?.sleep;
   const store = deps?.store ?? createStore();
   const ack = deps?.ack ?? ackSessionAttention;
   const getSession = deps?.getSession ?? defaultGetSession;
   const getUserId = deps?.getUserId ?? defaultGetUserId;
   const createManager = deps?.createManager ?? defaultCreateManager;
   const waitBudgetMs = deps?.waitBudgetMs ?? DEFAULT_WAIT_BUDGET_MS;
-  const pollIntervalMs = deps?.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
   const missingRaiseSettleMs = deps?.missingRaiseSettleMs ?? DEFAULT_MISSING_RAISE_SETTLE_MS;
+  // Tests drive the injected clock; production uses real bounded timers.
+  const scheduleTimeout: ScheduleTimeout = injectedSleep
+    ? (ms, onTimeout) => {
+        let cancelled = false;
+        const wait = async () => {
+          try {
+            await injectedSleep(ms);
+          } catch {
+            // A rejected sleep still delivers the deadline callback.
+          }
+          if (!cancelled) {
+            onTimeout();
+          }
+        };
+        void wait();
+        return () => {
+          cancelled = true;
+        };
+      }
+    : (ms, onTimeout) => {
+        const timer = setTimeout(onTimeout, ms);
+        return () => {
+          clearTimeout(timer);
+        };
+      };
+  const subscribeInvalidation = (listener: () => void): (() => void) => {
+    const unsubscribeOwner = subscribeAuthenticatedOwner(listener);
+    const unsubscribeSignOut = subscribeSignOutActive(listener);
+    return () => {
+      unsubscribeOwner();
+      unsubscribeSignOut();
+    };
+  };
   const fencedAck = (sessionId: string, status: string, statusUpdatedAt?: string | null): void => {
     if (isFenceCurrent()) {
       ack(sessionId, status, statusUpdatedAt);
@@ -335,20 +369,13 @@ export async function runNeedsInputInteraction({
         manager,
         action,
         now,
-        sleep,
         waitBudgetMs,
-        pollIntervalMs,
         isCurrent: isFenceCurrent,
-        checkStale: presentedRaiseStaleChecker({
-          getSession,
-          kiloSessionId,
-          action,
-          raiseId,
-          ack: fencedAck,
-        }),
+        subscribeInvalidation,
+        scheduleTimeout,
       });
-      if (wait.kind === 'aborted' || wait.kind === 'stale') {
-        return wait.kind === 'stale' && isFenceCurrent() ? 'unavailable' : 'retryable';
+      if (wait.kind === 'aborted') {
+        return 'retryable';
       }
       let requestId = wait.kind === 'found' ? wait.requestId : null;
       if (requestId === null) {
@@ -358,9 +385,9 @@ export async function runNeedsInputInteraction({
           action,
           kiloSessionId,
           raiseId,
-          sleep,
-          pollIntervalMs,
           missingRaiseSettleMs,
+          subscribeInvalidation,
+          scheduleTimeout,
           getSession,
           isCurrent: isFenceCurrent,
           // A raise that cannot be answered ends the raise for the user: it
@@ -422,34 +449,32 @@ export async function runNeedsInputInteraction({
 }
 
 /**
- * Whether the manager holds positive evidence that a live transport opened and
- * its snapshot landed, which is what makes the empty raise atoms authoritative.
- *
- * Activity no longer being `connecting` is NOT that evidence on its own: a
- * failed `resolveSession` and a transport that could not be created both land
- * `idle` with no live socket at all, and a `read-only` (historical) resolution
- * never opens one. All of the following are required:
- * - a live transport kind (`remote` / `cloud-agent`) — never `read-only`, and
- *   never the `null` a failed resolve leaves behind;
- * - `isReadOnly` false, so the resolved session can actually accept an answer;
- * - the agent status is neither `error` nor `disconnected`, the two ways a
- *   resolved session fails before its snapshot ever lands;
- * - activity left `connecting`: a live transport processed its connect, which
- *   clears the pending sets and then replays whatever is still pending.
+ * No matching request reached the atoms. For a notification that names its
+ * raise, still check the row so a stale or vanished raise ends as unavailable
+ * instead of staying retryable. This never sends an answer.
  */
-function liveSnapshotLanded(store: JotaiStore, manager: NeedsInputSessionManager): boolean {
-  const sessionType = store.get(manager.atoms.sessionType);
-  if (sessionType !== 'remote' && sessionType !== 'cloud-agent') {
-    return false;
+async function unavailableWhenRaiseStale(args: {
+  getSession: (kiloSessionId: string) => Promise<SessionRow>;
+  kiloSessionId: string;
+  action: NeedsInputAction;
+  raiseId: string | undefined;
+  ack: (kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void;
+  isCurrent: () => boolean;
+}): Promise<'unavailable' | 'retryable'> {
+  if (args.raiseId === undefined) {
+    return 'retryable';
   }
-  if (store.get(manager.atoms.isReadOnly)) {
-    return false;
+  const gate = await presentedRaiseGate({
+    getSession: args.getSession,
+    kiloSessionId: args.kiloSessionId,
+    action: args.action,
+    raiseId: args.raiseId,
+    ack: args.ack,
+  });
+  if (!args.isCurrent()) {
+    return 'retryable';
   }
-  const agentStatus = store.get(manager.atoms.agentStatus).type;
-  if (agentStatus === 'error' || agentStatus === 'disconnected') {
-    return false;
-  }
-  return store.get(manager.atoms.activity).type !== 'connecting';
+  return gate === 'unavailable' ? 'unavailable' : 'retryable';
 }
 
 /**
@@ -477,7 +502,7 @@ function liveSnapshotLanded(store: JotaiStore, manager: NeedsInputSessionManager
  *   `unavailable` ("no longer waiting").
  *
  * That replay follows the snapshot as its own events, so the atoms are
- * re-polled for a short settle window first and a matching raise that lands
+ * watched through a short settle window first and a matching raise that lands
  * with it is returned instead of being misread as gone.
  */
 async function resolveMissingRequestId(args: {
@@ -487,9 +512,9 @@ async function resolveMissingRequestId(args: {
   kiloSessionId: string;
   /** The raise the notification presented, when its payload named one. */
   raiseId: string | undefined;
-  sleep: (ms: number) => Promise<void>;
-  pollIntervalMs: number;
   missingRaiseSettleMs: number;
+  subscribeInvalidation: (listener: () => void) => () => void;
+  scheduleTimeout: ScheduleTimeout;
   /** Fresh session read that yields the raise's current server-side status. */
   getSession: (kiloSessionId: string) => Promise<SessionRow>;
   /** Whether the captured auth epoch and owner are still current. */
@@ -511,9 +536,9 @@ async function resolveMissingRequestId(args: {
     action,
     kiloSessionId,
     raiseId,
-    sleep,
-    pollIntervalMs,
     missingRaiseSettleMs,
+    subscribeInvalidation,
+    scheduleTimeout,
     getSession,
     isCurrent,
     ackGone,
@@ -521,26 +546,38 @@ async function resolveMissingRequestId(args: {
   const anyRaisePending = () =>
     store.get(manager.atoms.activePermission) !== null ||
     store.get(manager.atoms.activeQuestion) !== null;
+  const outcome = await waitForMissingRaise({
+    store,
+    manager,
+    action,
+    missingRaiseSettleMs,
+    subscribeInvalidation,
+    scheduleTimeout,
+    isCurrent,
+    onTimeout: () => {
+      if (!isCurrent()) {
+        return { kind: 'aborted' };
+      }
+      const requestId = readPendingRequestId(store, manager, action);
+      if (requestId !== null) {
+        return { kind: 'answered', requestId };
+      }
+      if (!liveSnapshotLanded(store, manager) || anyRaisePending()) {
+        return { kind: 'retryable' };
+      }
+      return { kind: 'expired' };
+    },
+  });
 
-  const polls = pollIntervalMs > 0 ? Math.ceil(missingRaiseSettleMs / pollIntervalMs) : 0;
-  for (let poll = 0; poll < polls; poll += 1) {
-    if (!isCurrent()) {
-      return { kind: 'aborted' };
-    }
-    // eslint-disable-next-line no-await-in-loop -- bounded settle poll cadence
-    await sleep(pollIntervalMs);
-    if (!isCurrent()) {
-      return { kind: 'aborted' };
-    }
-    const requestId = readPendingRequestId(store, manager, action);
-    if (requestId !== null) {
-      return { kind: 'answered', requestId };
-    }
-    if (!liveSnapshotLanded(store, manager) || anyRaisePending()) {
-      return { kind: 'retryable' };
-    }
+  if (outcome.kind === 'aborted') {
+    return { kind: 'aborted' };
   }
-
+  if (outcome.kind === 'answered') {
+    return outcome;
+  }
+  if (outcome.kind === 'retryable') {
+    return { kind: 'retryable' };
+  }
   if (!isCurrent()) {
     return { kind: 'aborted' };
   }
@@ -574,7 +611,7 @@ async function resolveMissingRequestId(args: {
   return { kind: 'ended', outcome: 'unavailable' };
 }
 
-/* eslint-disable require-await -- thin trpc / stored-value / timer passthroughs */
+/* eslint-disable require-await -- thin trpc / stored-value passthroughs */
 async function defaultGetSession(kiloSessionId: string): Promise<SessionRow> {
   return trpcClient.cliSessionsV2.get.query({ session_id: kiloSessionId });
 }
@@ -591,11 +628,6 @@ async function defaultGetUserId(): Promise<string | null> {
   return readStoredValue(ACTIVE_USER_ID_KEY);
 }
 
-async function defaultSleep(ms: number): Promise<void> {
-  await new Promise<void>(resolve => {
-    setTimeout(resolve, ms);
-  });
-}
 /* eslint-enable require-await */
 
 /**

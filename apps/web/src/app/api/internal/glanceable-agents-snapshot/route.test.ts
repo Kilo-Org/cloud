@@ -510,25 +510,29 @@ describe('POST /api/internal/glanceable-agents-snapshot', () => {
       for (let i = 0; i < 50 && mockedBuild.mock.calls.length === 0; i += 1) {
         await new Promise(resolve => setImmediate(resolve));
       }
+      expect(mockedBuild).toHaveBeenCalledTimes(1);
+      expect(mockedBuild).toHaveBeenCalledWith(
+        { userId: 'oauth/user-1', organizationId: 'org-1' },
+        expect.any(AbortSignal)
+      );
+      const signal = mockedBuild.mock.calls[0]?.[1];
+      expect(signal?.aborted).toBe(false);
+
       try {
-        expect(mockedBuild).toHaveBeenCalledTimes(1);
-        expect(mockedBuild).toHaveBeenCalledWith({
-          userId: 'oauth/user-1',
-          organizationId: 'org-1',
-        });
+        accessGate.resolve();
+        const response = await responsePromise;
+        expect(signal?.aborted).toBe(true);
+        expect(response.status).toBe(403);
+        expect(await response.json()).toEqual({ error: 'Unauthorized' });
+        // Give the discarded snapshot rejection a turn to surface if unhandled.
+        await Promise.resolve();
       } finally {
         accessGate.resolve();
       }
-
-      const response = await responsePromise;
-      expect(response.status).toBe(403);
-      expect(await response.json()).toEqual({ error: 'Unauthorized' });
-      // Give the discarded snapshot rejection a turn to surface if unhandled.
-      await Promise.resolve();
     }
   );
 
-  it('answers 500 when the access check itself fails and handles an in-flight snapshot rejection', async () => {
+  it('aborts the snapshot build when the access check itself fails', async () => {
     // The worker ends every session card on a 403, so a database failure must
     // not look like a lost scope.
     mockedAccess.mockRejectedValue(new Error('connection reset'));
@@ -537,6 +541,8 @@ describe('POST /api/internal/glanceable-agents-snapshot', () => {
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ error: 'Organization access check failed' });
     expect(mockedBuild).toHaveBeenCalledTimes(1);
+    const signal = mockedBuild.mock.calls[0]?.[1];
+    expect(signal?.aborted).toBe(true);
   });
 
   it('starts the snapshot build concurrently with the membership check', async () => {

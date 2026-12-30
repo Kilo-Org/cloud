@@ -419,6 +419,29 @@ describe('RepoPickerSheet repository list', () => {
     expect(nodesOfType('EmptyState')).toHaveLength(0);
   });
 
+  it('keeps the skeleton when the active search matches none of a resolved provider while the sibling is pending', async () => {
+    mountSheet(connectedServicesHref(), {
+      repositories: repositories.slice(0, 1),
+      providers: {
+        github: { isPending: false, isError: false, hasData: true, error: null },
+        gitlab: { isPending: true, isError: false, hasData: false, error: null },
+      },
+    });
+
+    const [field] = nodesOfType('SearchField');
+    if (!field) {
+      throw new Error('the search field did not render');
+    }
+    const { onChangeText } = field.props as SearchFieldProps;
+    await act(async () => {
+      onChangeText?.('nothing-matches');
+      await Promise.resolve();
+    });
+
+    expect(nodesOfType('RowSkeleton').length).toBeGreaterThan(0);
+    expect(nodesOfType('EmptyState')).toHaveLength(0);
+  });
+
   it('keeps the resolved rows and offers a retry banner when the sibling fails', () => {
     const onRetry = vi.fn<() => void>();
     mountSheet(connectedServicesHref(), {

@@ -146,16 +146,22 @@ export function RepoPickerSheet({
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const connectivity = useCommittedConnectivityStatus();
+  const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
+  const visibleRepos = useMemo(
+    () => filterRepositoryOptions(repositories, deferredSearch),
+    [repositories, deferredSearch]
+  );
   const providerView = providers === undefined ? null : selectRepoPickerView(providers);
-  // A succeeded provider with no rows must not show the empty state while its
-  // sibling is still pending: there may be rows on the way.
+  // A succeeded provider with no matching rows must not show the empty state
+  // while its sibling is still pending: there may be matching rows on the way.
   const anyProviderPending =
     providers !== undefined && (providers.github.isPending || providers.gitlab.isPending);
   const showLoading =
     providerView === null
       ? isLoading
       : providerView.kind === 'loading' ||
-        (providerView.kind === 'list' && repositories.length === 0 && anyProviderPending);
+        (providerView.kind === 'list' && visibleRepos.length === 0 && anyProviderPending);
   const showError = providerView === null ? isError : providerView.kind === 'error';
   const effectiveError = providerView?.kind === 'error' ? providerView.error : error;
   const readError = selectProfileReadErrorView({ error: effectiveError, connectivity });
@@ -164,8 +170,6 @@ export function RepoPickerSheet({
     providerView?.kind === 'list' &&
     providers !== undefined &&
     (providers.github.isError || providers.gitlab.isError);
-  const [search, setSearch] = useState('');
-  const deferredSearch = useDeferredValue(search);
   // The sheet presents in place and the caller unmounts it from `onClose`, so
   // the dismissal animation needs a `visible` of its own: closing sets it false,
   // the native sheet slides out, and the caller's close runs from the dismissal
@@ -196,10 +200,6 @@ export function RepoPickerSheet({
       router.push(then);
     }
   };
-  const visibleRepos = useMemo(
-    () => filterRepositoryOptions(repositories, deferredSearch),
-    [repositories, deferredSearch]
-  );
   const isSearching = deferredSearch.trim().length > 0;
   const handleSelect = useCallback(
     (repo: RepoOption) => {

@@ -24,9 +24,12 @@ import {
  * its own server row, so one card's token never replaces another's, and the
  * aggregate card's single `ios_activity` registration is never touched.
  *
- * Registration shares the activity-token FIFO and the logout fences with the
- * aggregate card. Deletes go through the delivery (`cleanupTokens('session')`),
- * so a failed delete is tombstoned like every other activity token, and a scope
+ * Registrations of distinct cards run concurrently under per-card FIFO keys
+ * (`ios-session:${activityId}`), while rotations of one card stay strictly
+ * ordered and the logout fences are shared with the aggregate card. Deletes go
+ * through the delivery (`cleanupTokens('session')`) and unkeyed mutations, so
+ * an unkeyed barrier waits for in-flight card registrations before deleting,
+ * a failed delete is tombstoned like every other activity token, and a scope
  * teardown deletes these tokens with the rest before the device session is
  * revoked.
  */
@@ -107,7 +110,7 @@ async function registerToken(
       tokenSessionIds.set(token, registration.sessionId);
       registration.registeredToken = token;
       return previous;
-    });
+    }, `ios-session:${activityId}`);
     if (rotatedFrom !== null) {
       // iOS rotated the card's token. The new row is live, so the old row is
       // retired; outside the queue, because the delete runs through it.

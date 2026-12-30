@@ -4579,6 +4579,13 @@
       "when": 1798686000000,
       "tag": "0653_kilo_pass_subscriptions_stripe_yearly_due_index",
       "breakpoints": true
+    },
+    {
+      "idx": 654,
+      "version": "7",
+      "when": 1798687000000,
+      "tag": "0654_harden_public_schema_default_and_post_0549_privileges",
+      "breakpoints": true
     }
   ]
 }

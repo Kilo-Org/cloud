@@ -12,7 +12,7 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { eq } from 'drizzle-orm';
-import { briefingReportSchema } from '@kilocode/app-shared/agent-briefing';
+import { briefingListItemSchema, briefingReportSchema } from '@kilocode/app-shared/agent-briefing';
 import { briefingFactsSchema, buildBriefingSnapshot } from '@/lib/agent-briefing/evidence';
 import { emptySummary } from '@/lib/agent-briefing/store';
 import { verifyBriefingEstimate } from '@/lib/agent-briefing/summary';
@@ -573,6 +573,8 @@ it('serves personal list and get without organization queries and validates once
   });
   const caller = agentBriefingRouter.createCaller({ user });
   const select = jest.spyOn(db, 'select');
+  const listItemParse = jest.spyOn(briefingListItemSchema, 'parse');
+  const listItemSafeParse = jest.spyOn(briefingListItemSchema, 'safeParse');
   const reportParse = jest.spyOn(briefingReportSchema, 'parse');
   const reportSafeParse = jest.spyOn(briefingReportSchema, 'safeParse');
   const factsParse = jest.spyOn(briefingFactsSchema, 'parse');
@@ -580,24 +582,35 @@ it('serves personal list and get without organization queries and validates once
   try {
     const listed = await caller.list({ scope: 'personal' });
     expect(listed.reports.map(item => item.id)).toEqual([report.id]);
+    expect(listed.reports[0]).not.toHaveProperty('sessions');
+    expect(listed.reports[0]).not.toHaveProperty('sources');
+    expect(listed.reports[0]).not.toHaveProperty('coverage');
+    expect(listed.reports[0]).not.toHaveProperty('truncated');
     expect(select).toHaveBeenCalledTimes(1);
-    expect(reportSafeParse).toHaveBeenCalledTimes(1);
+    expect(listItemSafeParse).toHaveBeenCalledTimes(1);
+    expect(listItemParse).not.toHaveBeenCalled();
+    expect(reportSafeParse).not.toHaveBeenCalled();
     expect(reportParse).not.toHaveBeenCalled();
     expect(factsParse).not.toHaveBeenCalled();
     expect(factsSafeParse).not.toHaveBeenCalled();
     expect(mockResolveEffectiveOrganizationSsoPolicies).not.toHaveBeenCalled();
 
     select.mockClear();
+    listItemSafeParse.mockClear();
     reportSafeParse.mockClear();
     const fetched = await caller.get({ reportId: report.id });
     expect(fetched.id).toBe(report.id);
     expect(select).toHaveBeenCalledTimes(1);
+    expect(listItemSafeParse).not.toHaveBeenCalled();
+    expect(reportSafeParse).not.toHaveBeenCalled();
     expect(reportParse).toHaveBeenCalledTimes(1);
     expect(factsParse).not.toHaveBeenCalled();
     expect(factsSafeParse).not.toHaveBeenCalled();
     expect(mockResolveEffectiveOrganizationSsoPolicies).not.toHaveBeenCalled();
   } finally {
     select.mockRestore();
+    listItemParse.mockRestore();
+    listItemSafeParse.mockRestore();
     reportParse.mockRestore();
     reportSafeParse.mockRestore();
     factsParse.mockRestore();

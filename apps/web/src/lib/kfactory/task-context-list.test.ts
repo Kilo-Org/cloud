@@ -319,6 +319,7 @@ describe('KFactory list task context with real PostgreSQL', () => {
   it('avoids workflow and full unit-set queries for list requests', async () => {
     const store = memoryStore();
     const ownerId = `work-owner-${randomUUID()}`;
+    const otherOwnerId = `work-other-${randomUUID()}`;
     const task = await createTask(db, store, ownerId, { units: ['A', 'B', 'C'] });
     const document = await createDocument(db, store, ownerId, task.id, {
       name: 'contract.md',
@@ -355,6 +356,19 @@ describe('KFactory list task context with real PostgreSQL', () => {
       },
     });
     if (handoff.status !== 'applied') throw new Error('Expected applied handoff');
+    const finalHandoff = await publishKFactoryHandoff(db, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `handoff-${randomUUID()}`,
+      input: {
+        unitId: 'B',
+        expectedVersion: 0,
+        kind: 'final',
+        summary: 'Final handoff summary.',
+        notes: 'Final handoff notes.',
+      },
+    });
+    if (finalHandoff.status !== 'applied') throw new Error('Expected applied final handoff');
     const link = await createKFactoryContextLink(db, {
       ownerId,
       taskId: task.id,
@@ -400,11 +414,88 @@ describe('KFactory list task context with real PostgreSQL', () => {
     expect(filteredConsumptions.selects).toBe(3);
 
     const handoffs = await measure(() => listKFactoryHandoffs(countedDb, ownerId, task.id));
-    expect(handoffs.selects).toBe(3);
+    expect(handoffs.selects).toBe(1);
+    expect(handoffs.result).toMatchObject({ status: 'ok', nextCursor: null });
+    if (handoffs.result.status !== 'ok') throw new Error('Expected ok handoff list');
+    expect(handoffs.result.handoffs).toHaveLength(2);
     const filteredHandoffs = await measure(() =>
       listKFactoryHandoffs(countedDb, ownerId, task.id, { unitId: 'A' })
     );
-    expect(filteredHandoffs.selects).toBe(4);
+    expect(filteredHandoffs.selects).toBe(1);
+    expect(filteredHandoffs.result).toMatchObject({
+      status: 'ok',
+      handoffs: [
+        {
+          id: handoff.response.id,
+          currentRevision: { outputPublicationIds: [publication.response.id] },
+        },
+      ],
+      nextCursor: null,
+    });
+    const kindFilteredHandoffs = await measure(() =>
+      listKFactoryHandoffs(countedDb, ownerId, task.id, { kind: 'final' })
+    );
+    expect(kindFilteredHandoffs.selects).toBe(1);
+    expect(kindFilteredHandoffs.result).toMatchObject({
+      status: 'ok',
+      handoffs: [{ id: finalHandoff.response.id }],
+      nextCursor: null,
+    });
+    const firstPage = await measure(() =>
+      listKFactoryHandoffs(countedDb, ownerId, task.id, { limit: 1 })
+    );
+    expect(firstPage.selects).toBe(1);
+    expect(firstPage.result.status).toBe('ok');
+    if (firstPage.result.status !== 'ok') throw new Error('Expected ok first handoff page');
+    expect(firstPage.result.handoffs).toHaveLength(1);
+    expect(firstPage.result.nextCursor).toBe(firstPage.result.handoffs[0]?.id ?? null);
+    if (!firstPage.result.nextCursor) throw new Error('Expected handoff next cursor');
+    const firstCursor = firstPage.result.nextCursor;
+    const secondPage = await measure(() =>
+      listKFactoryHandoffs(countedDb, ownerId, task.id, {
+        limit: 1,
+        cursor: firstCursor,
+      })
+    );
+    expect(secondPage.selects).toBe(1);
+    expect(secondPage.result.status).toBe('ok');
+    if (secondPage.result.status !== 'ok') throw new Error('Expected ok second handoff page');
+    expect(secondPage.result.handoffs).toHaveLength(1);
+    expect(secondPage.result.handoffs[0]?.id).not.toBe(firstPage.result.handoffs[0]?.id);
+    expect(secondPage.result.nextCursor).toBeNull();
+    const lastHandoffId = secondPage.result.handoffs[0]?.id;
+    if (!lastHandoffId) throw new Error('Expected last handoff id');
+    const exhaustedPage = await measure(() =>
+      listKFactoryHandoffs(countedDb, ownerId, task.id, {
+        limit: 1,
+        cursor: lastHandoffId,
+      })
+    );
+    expect(exhaustedPage.selects).toBe(1);
+    expect(exhaustedPage.result).toEqual({ status: 'ok', handoffs: [], nextCursor: null });
+
+    selectCount = 0;
+    await expect(
+      listKFactoryHandoffs(countedDb, ownerId, task.id, {
+        unitId: 'A',
+        cursor: finalHandoff.response.id,
+      })
+    ).rejects.toBeInstanceOf(KFactoryHandoffCursorError);
+    expect(selectCount).toBe(1);
+    selectCount = 0;
+    await expect(
+      listKFactoryHandoffs(countedDb, ownerId, task.id, {
+        kind: 'final',
+        cursor: handoff.response.id,
+      })
+    ).rejects.toBeInstanceOf(KFactoryHandoffCursorError);
+    expect(selectCount).toBe(1);
+    expect(await listKFactoryHandoffs(db, otherOwnerId, task.id, { cursor: 'not-a-uuid' })).toEqual(
+      { status: 'not_found' }
+    );
+    await expect(
+      listKFactoryHandoffs(db, ownerId, task.id, { cursor: 'not-a-uuid' })
+    ).rejects.toBeInstanceOf(KFactoryHandoffCursorError);
 
     const links = await measure(() => listKFactoryContextLinks(countedDb, ownerId, task.id));
     expect(links.selects).toBe(2);

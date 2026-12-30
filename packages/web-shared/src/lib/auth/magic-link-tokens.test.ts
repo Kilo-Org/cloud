@@ -9,6 +9,7 @@ import {
   getMagicLinkUrl,
   releaseSignInCode,
   reserveSignInCode,
+  reserveSignInCodeForPurposes,
   SIGN_IN_CODE_EXPIRY_MINUTES,
   SIGN_IN_CODE_MAX_ATTEMPTS,
   verifyAndConsumeMagicLinkToken,
@@ -1287,6 +1288,38 @@ describe('Magic Link Tokens', () => {
       expect(
         await commitSignInCode(testEmail, signIn.code, signIn.challengeId, 'sign_in_code')
       ).toBe(true);
+    });
+
+    it('returns invalid without touching a code when no purpose is allowed', async () => {
+      const passkey = await createSignInCode(testEmail, { purpose: 'passkey_management' });
+
+      const reserved = await reserveSignInCodeForPurposes(
+        testEmail,
+        passkey.code,
+        passkey.challengeId,
+        []
+      );
+
+      expect(reserved.result).toBe('invalid');
+      expect(
+        await reserveSignInCode(testEmail, passkey.code, passkey.challengeId, 'passkey_management')
+      ).toBe('ok');
+    });
+
+    it('does not reserve a passkey management code when it is not allowed', async () => {
+      const passkey = await createSignInCode(testEmail, { purpose: 'passkey_management' });
+
+      const reserved = await reserveSignInCodeForPurposes(
+        testEmail,
+        passkey.code,
+        passkey.challengeId,
+        ['account_deletion', 'account_link']
+      );
+
+      expect(reserved.result).toBe('invalid');
+      expect(
+        await reserveSignInCode(testEmail, passkey.code, passkey.challengeId, 'passkey_management')
+      ).toBe('ok');
     });
   });
 });

@@ -55,7 +55,10 @@ const refreshSnapshotBody = swiftBlock(
   STORE_SOURCE,
   'private static func refreshSnapshot() async {'
 );
-const uploadPushTokenBody = swiftBlock(STORE_SOURCE, 'static func uploadPushToken(');
+const pushRegistrationBody = swiftBlock(
+  STORE_SOURCE,
+  'private static func makePushRegistrationCoordinator('
+);
 const runBody = swiftBlock(DRAIN_SOURCE, 'static func run(');
 const claimBody = swiftBlock(DRAIN_SOURCE, 'static func claim(');
 const reconcileBody = swiftBlock(DRAIN_SOURCE, 'static func reconcile(');
@@ -90,10 +93,10 @@ it('routes snapshot and push-token refusals through the non-draining terminal pa
   expect(refreshSnapshotBody).toContain('await terminal(config, generation)');
   expect(refreshSnapshotBody).not.toContain('revokeRetired');
 
-  expect(uploadPushTokenBody).toContain('[401, 403].contains(http.statusCode)');
-  expect(uploadPushTokenBody).toContain('await terminal(config, generation)');
-  expect(uploadPushTokenBody).toContain('catch HomeWidgetUts.Failure.refused');
-  expect(uploadPushTokenBody).not.toContain('revokeRetired');
+  expect(pushRegistrationBody).toContain('[401, 403].contains(http.statusCode)');
+  expect(pushRegistrationBody).toContain('await terminal(config, snapshot.generation)');
+  expect(pushRegistrationBody).toContain('catch HomeWidgetUts.Failure.refused');
+  expect(pushRegistrationBody).not.toContain('revokeRetired');
 });
 
 it('claims one bounded batch under a nonblocking advisory lock held through reconciliation', () => {

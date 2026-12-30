@@ -279,6 +279,166 @@ async function rollbackAfterClaimFailure(
   }
 }
 
+type AcquireClaimOutcome =
+  | { outcome: 'acquired'; expectedEgressIp: string; hadPrivateIp: boolean }
+  | { outcome: 'yielded'; ownerEni: string };
+
+async function acquireClaimWithoutTakeover(
+  deps: ProxyClaimDeps,
+  input: {
+    interfaceId: string;
+    primaryPrivateIp: string;
+    yieldedFile: string;
+    sleep: (ms: number) => Promise<void>;
+    now: () => number;
+    onAddressDescribed?: (publicIp: string | undefined) => Promise<void>;
+  }
+): Promise<AcquireClaimOutcome> {
+  const { interfaceId, yieldedFile, sleep, now } = input;
+  const instanceId = deps.identity.instanceId;
+  const proxyAddress = deps.config.proxyAddress;
+  let claimedPrivateIp = false;
+  let newlyAssignedPrivateIp = false;
+  let awaitingImdsOwnership = false;
+
+  const yieldToPeer = async (
+    ownerEni: string,
+    observedHolders: Array<{ networkInterfaceId: string }>
+  ): Promise<AcquireClaimOutcome> => {
+    await deps.writeClaimYielded(yieldedFile);
+    await deps.removeLocalAddress(proxyAddress).catch(() => {});
+    if (
+      shouldReleasePrivateIp({
+        observedHolders,
+        interfaceId,
+        claimedPrivateIp,
+      })
+    ) {
+      await deps.aws.unassignPrivateIpAddress(interfaceId, proxyAddress).catch(() => {});
+      newlyAssignedPrivateIp = false;
+    }
+    return { outcome: 'yielded', ownerEni };
+  };
+
+  try {
+    const { holders, address } = await describeClaimState(deps);
+    claimedPrivateIp = holders.some(eni => eni.networkInterfaceId === interfaceId);
+    await input.onAddressDescribed?.(address?.publicIp);
+    const ownerEni = peerClaimOwner({ holders, address, interfaceId, instanceId });
+    if (ownerEni) return yieldToPeer(ownerEni, holders);
+    if (!address) {
+      throw new Error(`Elastic IP ${deps.config.egressAllocationId} was not found`);
+    }
+    const hadPrivateIp = claimedPrivateIp;
+    const expectedEgressIp = address.publicIp;
+
+    if (!claimedPrivateIp) {
+      try {
+        // Never pass AllowReassignment=true so we cannot steal from a healthy peer.
+        await deps.aws.assignPrivateIpAddress(interfaceId, proxyAddress, false);
+        claimedPrivateIp = true;
+        newlyAssignedPrivateIp = true;
+      } catch (error) {
+        // A replacement may win the race between DescribeNetworkInterfaces and Assign. Re-check
+        // both addresses before surfacing the error so a lost race yields cleanly.
+        const raced = await describeClaimState(deps);
+        const racedOwner = peerClaimOwner({
+          holders: raced.holders,
+          address: raced.address,
+          interfaceId,
+          instanceId,
+        });
+        if (racedOwner) return yieldToPeer(racedOwner, raced.holders);
+        throw error;
+      }
+    }
+
+    // Re-verify both resources immediately before AssociateAddress: a concurrent replacement
+    // may have taken .10 or the Elastic IP since our initial Describe.
+    const verified = await describeClaimState(deps);
+    const verifiedOwner = peerClaimOwner({
+      holders: verified.holders,
+      address: verified.address,
+      interfaceId,
+      instanceId,
+    });
+    if (verifiedOwner) return yieldToPeer(verifiedOwner, verified.holders);
+    if (!verified.address) {
+      throw new Error(`Elastic IP ${deps.config.egressAllocationId} was not found`);
+    }
+    if (!verified.holders.some(eni => eni.networkInterfaceId === interfaceId)) {
+      throw new Error(`Network interface ${interfaceId} no longer holds ${proxyAddress}`);
+    }
+
+    const associatedWithOurPrimaryIp =
+      verified.address.networkInterfaceId === interfaceId &&
+      verified.address.privateIpAddress === input.primaryPrivateIp;
+    if (!associatedWithOurPrimaryIp) {
+      try {
+        // Never pass AllowReassociation=true here: EC2 rejects the call if a replacement owns
+        // the Elastic IP, so this path yields instead of stealing it.
+        await deps.aws.associateAddress(
+          deps.config.egressAllocationId,
+          interfaceId,
+          input.primaryPrivateIp,
+          false
+        );
+      } catch (error) {
+        // A replacement may win the EIP between DescribeAddress and Associate. Re-check both
+        // addresses before surfacing the error so a lost race yields cleanly.
+        const raced = await describeClaimState(deps);
+        const racedOwner = peerClaimOwner({
+          holders: raced.holders,
+          address: raced.address,
+          interfaceId,
+          instanceId,
+        });
+        if (racedOwner) return yieldToPeer(racedOwner, raced.holders);
+        throw error;
+      }
+    }
+
+    await deps.configureLocalAddress(proxyAddress);
+    awaitingImdsOwnership = true;
+    try {
+      await waitForImdsOwnership({
+        networkState: deps.networkState,
+        proxyAddress,
+        expectedEgressIp,
+        timeoutMs: deps.imdsConfirmTimeoutMs ?? 30_000,
+        sleep,
+        now,
+      });
+    } catch (error) {
+      await deps.removeLocalAddress(proxyAddress).catch(() => {});
+      awaitingImdsOwnership = false;
+      const raced = await describeClaimState(deps).catch(() => undefined);
+      if (raced) {
+        const racedOwner = peerClaimOwner({
+          holders: raced.holders,
+          address: raced.address,
+          interfaceId,
+          instanceId,
+        });
+        if (racedOwner) return yieldToPeer(racedOwner, raced.holders);
+      }
+      throw error;
+    }
+    awaitingImdsOwnership = false;
+    newlyAssignedPrivateIp = false;
+    return { outcome: 'acquired', expectedEgressIp, hadPrivateIp };
+  } catch (error) {
+    if (awaitingImdsOwnership) {
+      await deps.removeLocalAddress(proxyAddress).catch(() => {});
+    }
+    if (newlyAssignedPrivateIp) {
+      newlyAssignedPrivateIp = false;
+      await deps.aws.unassignPrivateIpAddress(interfaceId, proxyAddress).catch(() => {});
+    }
+    throw error;
+  }
+}
+
 export type ProxyClaimBootResult =
   | { interfaceId: string; expectedEgressIp: string }
   | { skipped: 'reconcile-confirmed' }
@@ -303,35 +463,6 @@ async function proxyClaimPostSignalBoot(
   const { expectedFile, yieldedFile, sleep, now } = input;
   const state = await deps.networkState();
   const storedExpectedIp = await deps.readExpectedEgressIp(expectedFile);
-  let claimedPrivateIp = false;
-  let newlyAssignedPrivateIp = false;
-  let awaitingImdsOwnership = false;
-  const yieldToPeer = async (
-    observedHolders: Array<{ networkInterfaceId: string }>
-  ): Promise<ProxyClaimBootResult> => {
-    await deps.writeClaimYielded(yieldedFile);
-    await deps.removeLocalAddress(deps.config.proxyAddress).catch(() => {});
-    if (
-      shouldReleasePrivateIp({
-        observedHolders,
-        interfaceId: state.interfaceId,
-        claimedPrivateIp,
-      })
-    ) {
-      await deps.aws
-        .unassignPrivateIpAddress(state.interfaceId, deps.config.proxyAddress)
-        .catch(() => {});
-      newlyAssignedPrivateIp = false;
-    }
-    return { skipped: 'yielded' };
-  };
-  const rollbackNewAssignment = async () => {
-    if (!newlyAssignedPrivateIp) return;
-    newlyAssignedPrivateIp = false;
-    await deps.aws
-      .unassignPrivateIpAddress(state.interfaceId, deps.config.proxyAddress)
-      .catch(() => {});
-  };
 
   if (state.localIpv4s.includes(deps.config.proxyAddress) && state.publicIp) {
     let expectedEgressIp = storedExpectedIp;
@@ -350,119 +481,16 @@ async function proxyClaimPostSignalBoot(
     }
   }
 
-  try {
-    const { holders, address } = await describeClaimState(deps);
-    const otherHolder = holders.find(eni => eni.networkInterfaceId !== state.interfaceId);
-    if (otherHolder) return yieldToPeer(holders);
-    if (!address) {
-      throw new Error(`Elastic IP ${deps.config.egressAllocationId} was not found`);
-    }
-    claimedPrivateIp = holders.some(eni => eni.networkInterfaceId === state.interfaceId);
-    if (addressOwnedByPeer(address, state.interfaceId, deps.identity.instanceId)) {
-      return yieldToPeer(holders);
-    }
-    const expectedEgressIp = address.publicIp;
-    if (!claimedPrivateIp) {
-      try {
-        await deps.aws.assignPrivateIpAddress(state.interfaceId, deps.config.proxyAddress, false);
-        claimedPrivateIp = true;
-        newlyAssignedPrivateIp = true;
-      } catch (error) {
-        // A replacement may win the claim between DescribeNetworkInterfaces and Assign. Re-check
-        // both addresses before surfacing the error so a lost race yields cleanly instead of
-        // retrying blindly.
-        const raced = await describeClaimState(deps);
-        const racedOwner = peerClaimOwner({
-          holders: raced.holders,
-          address: raced.address,
-          interfaceId: state.interfaceId,
-          instanceId: deps.identity.instanceId,
-        });
-        if (racedOwner) return yieldToPeer(raced.holders);
-        throw error;
-      }
-    }
-
-    // Re-verify both resources immediately before AssociateAddress: a concurrent replacement
-    // may have taken .10 or the Elastic IP since our initial Describe.
-    const verified = await describeClaimState(deps);
-    const verifiedOwner = peerClaimOwner({
-      holders: verified.holders,
-      address: verified.address,
-      interfaceId: state.interfaceId,
-      instanceId: deps.identity.instanceId,
-    });
-    if (verifiedOwner) return yieldToPeer(verified.holders);
-    if (!verified.address) {
-      throw new Error(`Elastic IP ${deps.config.egressAllocationId} was not found`);
-    }
-    if (!verified.holders.some(eni => eni.networkInterfaceId === state.interfaceId)) {
-      throw new Error(
-        `Network interface ${state.interfaceId} no longer holds ${deps.config.proxyAddress}`
-      );
-    }
-    const associatedWithOurPrimaryIp =
-      verified.address.networkInterfaceId === state.interfaceId &&
-      verified.address.privateIpAddress === state.primaryPrivateIp;
-    if (!associatedWithOurPrimaryIp) {
-      try {
-        // Never forcibly take the Elastic IP back from a peer: the post-signal path must yield
-        // instead, and keep AllowReassociation=false so a concurrent claim cannot be stolen.
-        await deps.aws.associateAddress(
-          deps.config.egressAllocationId,
-          state.interfaceId,
-          state.primaryPrivateIp,
-          false
-        );
-      } catch (error) {
-        const raced = await describeClaimState(deps);
-        const racedOwner = peerClaimOwner({
-          holders: raced.holders,
-          address: raced.address,
-          interfaceId: state.interfaceId,
-          instanceId: deps.identity.instanceId,
-        });
-        if (racedOwner) return yieldToPeer(raced.holders);
-        throw error;
-      }
-    }
-    await deps.configureLocalAddress(deps.config.proxyAddress);
-    awaitingImdsOwnership = true;
-    try {
-      await waitForImdsOwnership({
-        networkState: deps.networkState,
-        proxyAddress: deps.config.proxyAddress,
-        expectedEgressIp,
-        timeoutMs: deps.imdsConfirmTimeoutMs ?? 30_000,
-        sleep,
-        now,
-      });
-    } catch (error) {
-      await deps.removeLocalAddress(deps.config.proxyAddress).catch(() => {});
-      awaitingImdsOwnership = false;
-      const raced = await describeClaimState(deps).catch(() => undefined);
-      if (raced) {
-        const racedOwner = peerClaimOwner({
-          holders: raced.holders,
-          address: raced.address,
-          interfaceId: state.interfaceId,
-          instanceId: deps.identity.instanceId,
-        });
-        if (racedOwner) return yieldToPeer(raced.holders);
-      }
-      throw error;
-    }
-    awaitingImdsOwnership = false;
-    newlyAssignedPrivateIp = false;
-    await deps.writeExpectedEgressIp(expectedFile, expectedEgressIp);
-    return { interfaceId: state.interfaceId, expectedEgressIp };
-  } catch (error) {
-    if (awaitingImdsOwnership) {
-      await deps.removeLocalAddress(deps.config.proxyAddress).catch(() => {});
-    }
-    await rollbackNewAssignment();
-    throw error;
-  }
+  const result = await acquireClaimWithoutTakeover(deps, {
+    interfaceId: state.interfaceId,
+    primaryPrivateIp: state.primaryPrivateIp,
+    yieldedFile,
+    sleep,
+    now,
+  });
+  if (result.outcome === 'yielded') return { skipped: 'yielded' };
+  await deps.writeExpectedEgressIp(expectedFile, result.expectedEgressIp);
+  return { interfaceId: state.interfaceId, expectedEgressIp: result.expectedEgressIp };
 }
 
 /**
@@ -672,153 +700,26 @@ export async function proxyClaimReconcile(deps: ProxyClaimDeps): Promise<ProxyRe
   await deps.removeReadyMarker(readyFile).catch(() => {});
   await deps.removeLocalAddress(deps.config.proxyAddress).catch(() => {});
 
-  const { holders, address } = await describeClaimState(deps);
-  const liveExpectedIp = address?.publicIp ?? expectedEgressIp;
-  if (liveExpectedIp !== expectedEgressIp) {
-    await deps.writeExpectedEgressIp(expectedFile, liveExpectedIp);
-  }
-
-  const weHoldPrivateIp = holders.some(eni => eni.networkInterfaceId === state.interfaceId);
-  let claimedPrivateIp = weHoldPrivateIp;
-  let newlyAssignedPrivateIp = false;
-  const yieldToPeer = async (
-    ownerEni: string,
-    observedHolders: Array<{ networkInterfaceId: string }>
-  ): Promise<ProxyReconcileResult> => {
-    // The release updater restarts the proxy, which retries the failed claim unit. Record the
-    // yield so that retry does not pass AllowReassignment=true and take .10 back.
-    await deps.writeClaimYielded(yieldedFile);
-    if (
-      shouldReleasePrivateIp({
-        observedHolders,
-        interfaceId: state.interfaceId,
-        claimedPrivateIp,
-      })
-    ) {
-      await deps.aws
-        .unassignPrivateIpAddress(state.interfaceId, deps.config.proxyAddress)
-        .catch(() => {});
-      newlyAssignedPrivateIp = false;
-    }
-    return { action: 'yielded', ownerEni };
-  };
-
-  const ownerEni = peerClaimOwner({
-    holders,
-    address,
+  const result = await acquireClaimWithoutTakeover(deps, {
     interfaceId: state.interfaceId,
-    instanceId: deps.identity.instanceId,
+    primaryPrivateIp: state.primaryPrivateIp,
+    yieldedFile,
+    sleep,
+    now,
+    onAddressDescribed: async publicIp => {
+      if (publicIp && publicIp !== expectedEgressIp) {
+        expectedEgressIp = publicIp;
+        await deps.writeExpectedEgressIp(expectedFile, publicIp);
+      }
+    },
   });
-  if (ownerEni) return yieldToPeer(ownerEni, holders);
-
-  try {
-    if (!weHoldPrivateIp) {
-      try {
-        // Never pass AllowReassignment=true during reclaim so we cannot steal from a healthy peer.
-        await deps.aws.assignPrivateIpAddress(state.interfaceId, deps.config.proxyAddress, false);
-        claimedPrivateIp = true;
-        newlyAssignedPrivateIp = true;
-      } catch (error) {
-        // A replacement may win the race between DescribeNetworkInterfaces and Assign. Re-check
-        // both addresses before surfacing the error so a lost race yields cleanly.
-        const raced = await describeClaimState(deps);
-        const racedOwner = peerClaimOwner({
-          holders: raced.holders,
-          address: raced.address,
-          interfaceId: state.interfaceId,
-          instanceId: deps.identity.instanceId,
-        });
-        if (racedOwner) return yieldToPeer(racedOwner, raced.holders);
-        throw error;
-      }
-    }
-
-    // Re-verify both resources immediately before AssociateAddress: a concurrent replacement
-    // may have taken .10 or the Elastic IP since our initial Describe.
-    const verified = await describeClaimState(deps);
-    const verifiedOwner = peerClaimOwner({
-      holders: verified.holders,
-      address: verified.address,
-      interfaceId: state.interfaceId,
-      instanceId: deps.identity.instanceId,
-    });
-    if (verifiedOwner) return yieldToPeer(verifiedOwner, verified.holders);
-    if (!verified.address) {
-      throw new Error(`Elastic IP ${deps.config.egressAllocationId} was not found`);
-    }
-    if (!verified.holders.some(eni => eni.networkInterfaceId === state.interfaceId)) {
-      throw new Error(
-        `Network interface ${state.interfaceId} no longer holds ${deps.config.proxyAddress}`
-      );
-    }
-
-    const associatedWithOurPrimaryIp =
-      verified.address.networkInterfaceId === state.interfaceId &&
-      verified.address.privateIpAddress === state.primaryPrivateIp;
-    if (!associatedWithOurPrimaryIp) {
-      try {
-        // Keep AllowReassociation=false so EC2 rejects the call if a replacement owns the EIP.
-        await deps.aws.associateAddress(
-          deps.config.egressAllocationId,
-          state.interfaceId,
-          state.primaryPrivateIp,
-          false
-        );
-      } catch (error) {
-        // A replacement may win the EIP between DescribeAddress and Associate. Re-check both
-        // addresses before surfacing the error so a lost race yields cleanly.
-        const raced = await describeClaimState(deps);
-        const racedOwner = peerClaimOwner({
-          holders: raced.holders,
-          address: raced.address,
-          interfaceId: state.interfaceId,
-          instanceId: deps.identity.instanceId,
-        });
-        if (racedOwner) return yieldToPeer(racedOwner, raced.holders);
-        throw error;
-      }
-    }
-
-    await deps.configureLocalAddress(deps.config.proxyAddress);
-    try {
-      await waitForImdsOwnership({
-        networkState: deps.networkState,
-        proxyAddress: deps.config.proxyAddress,
-        expectedEgressIp: liveExpectedIp,
-        timeoutMs: deps.imdsConfirmTimeoutMs ?? 30_000,
-        sleep,
-        now,
-      });
-    } catch (error) {
-      await deps.removeLocalAddress(deps.config.proxyAddress).catch(() => {});
-      const raced = await describeClaimState(deps).catch(() => undefined);
-      if (raced) {
-        const racedOwner = peerClaimOwner({
-          holders: raced.holders,
-          address: raced.address,
-          interfaceId: state.interfaceId,
-          instanceId: deps.identity.instanceId,
-        });
-        if (racedOwner) return yieldToPeer(racedOwner, raced.holders);
-      }
-      throw error;
-    }
-    newlyAssignedPrivateIp = false;
-    // Ownership is confirmed. Record it before the restart pulls in a failed claim unit, so its
-    // retry cannot reassign the address while this ENI owns it.
-    await deps.writeClaimConfirmed(confirmedFile);
-    await deps.removeClaimYielded(yieldedFile).catch(() => {});
-    await deps.restartProxy();
-    return { action: weHoldPrivateIp ? 'reassociated_eip' : 'reclaimed' };
-  } catch (error) {
-    if (newlyAssignedPrivateIp) {
-      newlyAssignedPrivateIp = false;
-      await deps.aws
-        .unassignPrivateIpAddress(state.interfaceId, deps.config.proxyAddress)
-        .catch(() => {});
-    }
-    throw error;
-  }
+  if (result.outcome === 'yielded') return { action: 'yielded', ownerEni: result.ownerEni };
+  // Ownership is confirmed. Record it before the restart pulls in a failed claim unit, so its
+  // retry cannot reassign the address while this ENI owns it.
+  await deps.writeClaimConfirmed(confirmedFile);
+  await deps.removeClaimYielded(yieldedFile).catch(() => {});
+  await deps.restartProxy();
+  return { action: result.hadPrivateIp ? 'reassociated_eip' : 'reclaimed' };
 }
 
 async function defaultNetworkDevice(): Promise<string> {

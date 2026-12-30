@@ -75,18 +75,19 @@ export function postedRaiseChanged(
 /**
  * Read the presented raise's current server-side state at outcome time: the
  * session may wait on another raise by the time the tap runs, which is what
- * separates an ended raise from a gone one. A failed read proves neither way,
- * so it reports `unknown` and the caller keeps the actions.
+ * separates an ended raise from a gone one. A `NOT_FOUND` read proves the
+ * session gone; any other failed read proves neither way, so it reports
+ * `unknown` and the caller keeps the actions.
  */
 export async function readPresentedRaiseState(args: {
   getSession: (kiloSessionId: string) => Promise<SessionRaiseRow>;
   kiloSessionId: string;
   raiseId: string | undefined;
-}): Promise<'raised' | 'moved' | 'unknown'> {
+}): Promise<'raised' | 'moved' | 'unknown' | 'not_found'> {
   try {
     return presentedRaiseState(await args.getSession(args.kiloSessionId), args.raiseId);
-  } catch {
-    return 'unknown';
+  } catch (error) {
+    return readTrpcErrorField(error, 'code') === 'NOT_FOUND' ? 'not_found' : 'unknown';
   }
 }
 /**
@@ -158,8 +159,10 @@ export function readPendingRequestId(
  * Wait for the matching raise to reach the atoms the in-app card reads. Polling
  * (rather than an atom subscription) keeps the whole wait on the injectable
  * clock, so tests settle deterministically. After one poll interval with no
- * matching raise, `checkStale` probes the row once so a stale tap returns
- * unavailable instead of spending the whole budget.
+ * matching raise, `checkStale` probes the row once in the background so a
+ * stale tap returns unavailable promptly while local atom reads keep polling.
+ * The probe is side-effect free and may settle after the wait ends; its result
+ * is only consumed while this wait is still running.
  */
 export async function waitForPendingRequestId(args: {
   store: JotaiStore;
@@ -176,6 +179,42 @@ export async function waitForPendingRequestId(args: {
   const deadlineMs = now() + waitBudgetMs;
   let probed = false;
   let wasPolled = false;
+  type ProbeState =
+    | { status: 'idle' }
+    | { status: 'pending'; promise: Promise<boolean> }
+    | { status: 'done'; stale: boolean };
+  type ProbeHolder = { state: ProbeState };
+  const probe: ProbeHolder = { state: { status: 'idle' } };
+  const readProbeState = (): ProbeState => probe.state;
+  const swallowRejection = async (promise: Promise<void>): Promise<void> => {
+    try {
+      await promise;
+    } catch {
+      // An abandoned poll tick may fail after the wait already returned.
+    }
+  };
+  const runProbe = async (): Promise<boolean> => {
+    try {
+      const stale = await args.checkStale();
+      probe.state = { status: 'done', stale };
+      return stale;
+    } catch {
+      probe.state = { status: 'done', stale: false };
+      return false;
+    }
+  };
+  const raceProbe = (
+    pendingProbe: Promise<boolean>,
+    sleepPromise: Promise<void>
+  ): Promise<'sleep' | 'stale' | 'current'> => {
+    const sleepWon = (async () => {
+      await sleepPromise;
+      return 'sleep' as const;
+    })();
+    const probeWon = (async () =>
+      (await pendingProbe) ? ('stale' as const) : ('current' as const))();
+    return Promise.race([sleepWon, probeWon]);
+  };
   for (;;) {
     if (!isCurrent()) {
       return { kind: 'aborted' };
@@ -186,19 +225,41 @@ export async function waitForPendingRequestId(args: {
     }
     if (wasPolled && !probed) {
       probed = true;
-      // eslint-disable-next-line no-await-in-loop -- one stale probe per wait
-      if (await args.checkStale()) {
-        return { kind: 'stale' };
-      }
-      if (!isCurrent()) {
-        return { kind: 'aborted' };
-      }
+      probe.state = { status: 'pending', promise: runProbe() };
+    }
+    const probeState = readProbeState();
+    if (probeState.status === 'done' && probeState.stale) {
+      return { kind: 'stale' };
     }
     if (now() >= deadlineMs) {
       return { kind: 'timeout' };
     }
     // eslint-disable-next-line no-await-in-loop -- bounded poll cadence
-    await sleep(pollIntervalMs);
+    const sleepPromise = sleep(pollIntervalMs);
+    if (probeState.status === 'pending') {
+      // eslint-disable-next-line no-await-in-loop -- race the one stale probe against the poll tick
+      const winner = await raceProbe(probeState.promise, sleepPromise);
+      if (winner === 'stale') {
+        if (!isCurrent()) {
+          void swallowRejection(sleepPromise);
+          return { kind: 'aborted' };
+        }
+        void swallowRejection(sleepPromise);
+        return { kind: 'stale' };
+      }
+      if (winner === 'current') {
+        if (!isCurrent()) {
+          void swallowRejection(sleepPromise);
+          return { kind: 'aborted' };
+        }
+        // The probe found the raise still current; keep the poll cadence.
+        // eslint-disable-next-line no-await-in-loop -- bounded poll cadence
+        await sleepPromise;
+      }
+    } else {
+      // eslint-disable-next-line no-await-in-loop -- bounded poll cadence
+      await sleepPromise;
+    }
     if (!isCurrent()) {
       return { kind: 'aborted' };
     }
@@ -221,7 +282,18 @@ export function presentedRaiseStaleChecker(args: {
     if (args.raiseId === undefined) {
       return false;
     }
-    return (await presentedRaiseGate(args)) === 'unavailable';
+    // The background probe must be side-effect free: a losing probe can settle
+    // after the interaction moved on, so the caller acknowledges the raise only
+    // when this stale result is consumed under the current auth fence.
+    return (
+      (await presentedRaiseGate({
+        getSession: args.getSession,
+        kiloSessionId: args.kiloSessionId,
+        action: args.action,
+        raiseId: args.raiseId,
+        ack: () => undefined,
+      })) === 'unavailable'
+    );
   };
 }
 

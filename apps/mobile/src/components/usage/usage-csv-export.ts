@@ -11,6 +11,8 @@ import { type UsageDimension } from './usage-filters';
 
 const FORMULA_INJECTION_PREFIX = /^\s*[=+\-@\t\r]/;
 const CSV_QUOTE_PATTERN = /[",\r\n]/;
+const CSV_EXPORT_BATCH_SIZE = 250;
+const CSV_ENCODER = new TextEncoder();
 
 /** One field that a spreadsheet cannot interpret as a formula or a new column. */
 export function escapeCsvField(value: string): string {
@@ -100,6 +102,44 @@ type UsageTableCsvArgs = Readonly<{
   labels?: UsageCsvLabels;
 }>;
 
+function formatCsvHeaderLine(
+  labels: UsageCsvLabels,
+  groupBy: readonly UsageDimension[],
+  granularity: UsageTable['effectiveGranularity']
+): string {
+  const headers = [
+    labels.datetime(granularity),
+    ...groupBy.map(dimension => labels.dimension(dimension)),
+    labels.cost,
+    labels.requests,
+    labels.inputTokens,
+    labels.outputTokens,
+  ];
+  return headers.map(value => escapeCsvField(value)).join(',');
+}
+
+type CsvRowFormat = Readonly<{
+  groupBy: readonly UsageDimension[];
+  granularity: UsageTable['effectiveGranularity'];
+  labelForDimensionValue: (dimension: UsageDimension, value: string) => string;
+}>;
+
+function formatCsvRowLine(row: UsageTableRow, format: CsvRowFormat): string {
+  const dimensions = row.dimensions;
+  const values = [
+    datetimeForCsv(row.datetime, format.granularity),
+    ...format.groupBy.map(dimension => {
+      const raw = dimensions[dimension] ?? '';
+      return raw === '' ? '' : format.labelForDimensionValue(dimension, raw);
+    }),
+    usdForCsv(row.costMicrodollars),
+    String(row.requestCount),
+    String(row.inputTokens),
+    String(row.outputTokens),
+  ];
+  return values.map(value => escapeCsvField(value)).join(',');
+}
+
 /**
  * Builds the spreadsheet-safe CSV matching the visible table columns. The cost
  * is written as a decimal USD amount, and request and token counts stay raw
@@ -112,29 +152,10 @@ export function buildUsageTableCsv({
   labelForDimensionValue,
   labels = DEFAULT_CSV_LABELS,
 }: UsageTableCsvArgs): string {
-  const headers = [
-    labels.datetime(granularity),
-    ...groupBy.map(dimension => labels.dimension(dimension)),
-    labels.cost,
-    labels.requests,
-    labels.inputTokens,
-    labels.outputTokens,
-  ];
-  const lines: string[] = [headers.map(value => escapeCsvField(value)).join(',')];
+  const rowFormat: CsvRowFormat = { groupBy, granularity, labelForDimensionValue };
+  const lines: string[] = [formatCsvHeaderLine(labels, groupBy, granularity)];
   for (const row of rows) {
-    const dimensions = row.dimensions;
-    const values = [
-      datetimeForCsv(row.datetime, granularity),
-      ...groupBy.map(dimension => {
-        const raw = dimensions[dimension] ?? '';
-        return raw === '' ? '' : labelForDimensionValue(dimension, raw);
-      }),
-      usdForCsv(row.costMicrodollars),
-      String(row.requestCount),
-      String(row.inputTokens),
-      String(row.outputTokens),
-    ];
-    lines.push(values.map(value => escapeCsvField(value)).join(','));
+    lines.push(formatCsvRowLine(row, rowFormat));
   }
   return lines.join('\n');
 }
@@ -179,6 +200,25 @@ function uniqueCacheFilename(filename: string): string {
   return `${filename.slice(0, extensionStart)}-${token}${filename.slice(extensionStart)}`;
 }
 
+function yieldToMacrotask(): Promise<void> {
+  return new Promise(resolve => {
+    setTimeout(resolve, 0);
+  });
+}
+
+async function abortWriterQuietly(
+  writer: WritableStreamDefaultWriter<Uint8Array> | null
+): Promise<void> {
+  if (writer === null) {
+    return;
+  }
+  try {
+    await writer.abort();
+  } catch {
+    // The original failure or cancellation is what the caller must observe.
+  }
+}
+
 /**
  * Writes the table to a cache file under a fresh name per attempt, hands it to
  * the platform share sheet and registers the file for the temp-file reap. A
@@ -195,11 +235,54 @@ export async function exportUsageTableCsv({
   if (!isCurrent()) {
     return 'cancelled';
   }
-  const content = buildUsageTableCsv(tableArgs);
-  const baseFilename = filename ?? buildUsageCsvFilename({ range, groupBy: tableArgs.groupBy });
+  const {
+    rows,
+    groupBy,
+    granularity,
+    labelForDimensionValue,
+    labels = DEFAULT_CSV_LABELS,
+  } = tableArgs;
+  const baseFilename = filename ?? buildUsageCsvFilename({ range, groupBy });
   const file = new File(Paths.cache, uniqueCacheFilename(baseFilename));
+  let writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
   try {
-    await file.write(content);
+    if (!isCurrent()) {
+      return 'cancelled';
+    }
+    const rowFormat: CsvRowFormat = { groupBy, granularity, labelForDimensionValue };
+    file.create({ intermediates: true, overwrite: true });
+    writer = file.writableStream().getWriter();
+    // eslint-disable-next-line no-await-in-loop -- the header is written before any row batch can be streamed
+    await writer.write(CSV_ENCODER.encode(formatCsvHeaderLine(labels, groupBy, granularity)));
+    let cancelled = false;
+    for (let start = 0; start < rows.length; start += CSV_EXPORT_BATCH_SIZE) {
+      const end = Math.min(start + CSV_EXPORT_BATCH_SIZE, rows.length);
+      const batchLines: string[] = [];
+      for (let index = start; index < end; index += 1) {
+        const row = rows[index];
+        if (row !== undefined) {
+          batchLines.push(formatCsvRowLine(row, rowFormat));
+        }
+      }
+      // eslint-disable-next-line no-await-in-loop -- each bounded batch is written after the previous one completes
+      await writer.write(CSV_ENCODER.encode(`\n${batchLines.join('\n')}`));
+      if (end < rows.length) {
+        // eslint-disable-next-line no-await-in-loop -- yielding between batches keeps the JS thread responsive
+        await yieldToMacrotask();
+        if (!isCurrent()) {
+          cancelled = true;
+          break;
+        }
+      }
+    }
+    if (cancelled) {
+      await abortWriterQuietly(writer);
+      writer = null;
+      deleteQuietly(file);
+      return 'cancelled';
+    }
+    await writer.close();
+    writer = null;
     if (!isCurrent()) {
       deleteQuietly(file);
       return 'cancelled';
@@ -212,6 +295,10 @@ export async function exportUsageTableCsv({
     registerTempFile(file.uri);
     return undefined;
   } catch (error) {
+    if (writer !== null) {
+      await abortWriterQuietly(writer);
+      writer = null;
+    }
     deleteQuietly(file);
     if (!isCurrent()) {
       return 'cancelled';

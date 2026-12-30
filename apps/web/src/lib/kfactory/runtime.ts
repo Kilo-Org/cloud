@@ -13,7 +13,7 @@ import * as kfactoryDocuments from './documents';
 import * as kfactoryMessagesModule from './messages';
 import * as kfactoryTasks from './tasks';
 import * as kfactoryTransitions from './transitions';
-import { readKFactoryContent } from './content';
+import { hasReadyKFactoryContent, readKFactoryContent } from './content';
 import { openKFactoryDatabase, type KFactoryDatabase } from './database';
 import {
   artifactAcknowledgments,
@@ -26,7 +26,7 @@ import {
   handoffs,
 } from './handoff-schema';
 import { readKFactoryInstructions } from './instructions';
-import { readKFactoryJournalPage } from './journal';
+import { readKFactoryJournalPage, readKFactoryTaskJournalPage } from './journal';
 import {
   bindKFactoryConfigurationProfile,
   type KFactoryConfigurationProfileInput,
@@ -360,6 +360,10 @@ export function downloadKFactoryContent(ownerId: string, versionId: string) {
   );
 }
 
+export function hasKFactoryContentForOwner(ownerId: string, versionId: string) {
+  return withKFactoryDatabase(db => hasReadyKFactoryContent(db, ownerId, versionId));
+}
+
 export function listKFactoryConfigurationsForOwner(ownerId: string) {
   return withKFactoryDatabase(db => kfactoryConfigurations.listKFactoryConfigurations(db, ownerId));
 }
@@ -502,8 +506,11 @@ export function publishKFactoryConfigurationProfileForOwner(
   );
 }
 
-export function listKFactoryTasksForOwner(ownerId: string) {
-  return withKFactoryDatabase(db => kfactoryTasks.listKFactoryTasks(db, ownerId));
+export function listKFactoryTasksForOwner(
+  ownerId: string,
+  input?: kfactoryTasks.ListKFactoryTasksInput
+) {
+  return withKFactoryDatabase(db => kfactoryTasks.listKFactoryTasks(db, ownerId, input));
 }
 
 export function listKFactoryTaskTreeForOwner(ownerId: string) {
@@ -591,7 +598,7 @@ export function readKFactoryTaskJournalForOwner(
   taskId: string,
   input: { limit?: number; cursor?: string | null }
 ) {
-  return withKFactoryDatabase(db => readKFactoryJournalPage(db, { ownerId, taskId, ...input }));
+  return withKFactoryDatabase(db => readKFactoryTaskJournalPage(db, { ownerId, taskId, ...input }));
 }
 
 export function listKFactoryDocumentsForOwner(

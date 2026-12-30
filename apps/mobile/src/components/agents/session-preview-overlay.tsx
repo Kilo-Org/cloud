@@ -1,7 +1,7 @@
 /* eslint-disable max-lines -- one preview surface: the backdrop, the card's open/close gesture, the polled live row, the action menu and the delete/rename confirmations read as one component */
 import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { Portal } from '@rn-primitives/portal';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { BlurView } from 'expo-blur';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -96,13 +96,19 @@ function SessionPreviewContent({
   // ignored by Android).
   useModalSurfaceHold();
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
   const scheme = useColorScheme();
   const { sessionId, live } = target;
+  const transcriptQueryOptions = useMemo(
+    () => sessionTranscriptQueryOptions(sessionId),
+    [sessionId]
+  );
+  const transcriptQueryKey = transcriptQueryOptions.queryKey;
 
   const transcriptQuery = useQuery({
-    ...sessionTranscriptQueryOptions(sessionId),
+    ...transcriptQueryOptions,
     // Shared with the gesture-start prefetch, so a reopen paints from cache.
     staleTime: SESSION_TRANSCRIPT_STALE_TIME_MS,
     // A failed read shows its error state; it is never retried without bound.
@@ -117,28 +123,97 @@ function SessionPreviewContent({
   // The DB row carries the status and cost a live preview keeps updating. A
   // non-live, hidden, or finished target polls nothing.
   const liveRowQuery = useQuery({
-    ...trpc.cliSessionsV2.get.queryOptions({ session_id: sessionId }),
+    ...trpc.cliSessionsV2.getPreviewStatus.queryOptions({ session_id: sessionId }),
+    // A failed status poll stops polling; it is never retried without bound.
+    retry: false,
     enabled: live && visible,
-    refetchInterval: query => liveRowPollInterval({ live, visible, row: query.state.data }),
+    refetchInterval: query =>
+      liveRowPollInterval({
+        live,
+        visible,
+        row: query.state.data,
+        hasError: query.state.status === 'error',
+      }),
     refetchIntervalInBackground: false,
   });
   const liveRow = live ? liveRowQuery.data : undefined;
   const activityKey = liveRowActivityKey(liveRow);
   const lastActivityKeyRef = useRef<string | null>(null);
+  // Activity observed while a transcript read is already in flight is
+  // reconciled once that read settles instead of canceling and restarting it.
+  const pendingReconcileRef = useRef<string | null>(null);
   const { refetch: refetchTranscript } = transcriptQuery;
+  const transcriptFetching = transcriptQuery.isFetching;
+  const transcriptError = transcriptQuery.isError;
+  const transcriptSuccess = transcriptQuery.isSuccess;
 
   useEffect(() => {
+    if (!visible || !live) {
+      pendingReconcileRef.current = null;
+    }
+  }, [visible, live]);
+
+  useEffect(() => {
+    const previousKey = lastActivityKeyRef.current;
     const decision = liveRowActivityRefetch({
-      previousKey: lastActivityKeyRef.current,
+      previousKey,
       nextKey: activityKey,
       live,
       visible,
     });
     lastActivityKeyRef.current = decision.nextKey;
-    if (decision.refetch) {
-      void refetchTranscript();
+    if (!decision.refetch) {
+      return;
     }
-  }, [activityKey, live, visible, refetchTranscript]);
+    if (
+      transcriptFetching ||
+      queryClient.getQueryState(transcriptQueryKey)?.fetchStatus === 'fetching'
+    ) {
+      pendingReconcileRef.current = decision.nextKey;
+      return;
+    }
+    // A failed initial read is surfaced to the user, not retried just because
+    // the first live row arrived.
+    if (previousKey === null && transcriptError) {
+      pendingReconcileRef.current = null;
+      return;
+    }
+    pendingReconcileRef.current = null;
+    void refetchTranscript();
+  }, [
+    activityKey,
+    live,
+    visible,
+    transcriptFetching,
+    transcriptError,
+    refetchTranscript,
+    queryClient,
+    transcriptQueryKey,
+  ]);
+
+  useEffect(() => {
+    if (
+      transcriptFetching ||
+      pendingReconcileRef.current === null ||
+      queryClient.getQueryState(transcriptQueryKey)?.fetchStatus === 'fetching'
+    ) {
+      return;
+    }
+    pendingReconcileRef.current = null;
+    if (!live || !visible || !transcriptSuccess) {
+      return;
+    }
+    // The pending activity raced the settled read; read once more, serially.
+    void refetchTranscript();
+  }, [
+    transcriptFetching,
+    transcriptSuccess,
+    live,
+    visible,
+    refetchTranscript,
+    queryClient,
+    transcriptQueryKey,
+  ]);
 
   // The paged read returns the same `StoredMessage` rows the full snapshot did.
   const messages = transcriptQuery.data ?? EMPTY_MESSAGES;

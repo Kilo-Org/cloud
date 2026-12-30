@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   FORWARDED_UPSTREAM_HEADERS,
   INFERENCE_BODY_LIMIT,
@@ -11,6 +11,9 @@ import {
   isIpAddress,
   isPublicIp,
   normalizeUpstreamHostname,
+  pickSystemResolverError,
+  resolveUpstreamHostWithRetry,
+  validateUpstreamUrlHost,
 } from './index';
 
 describe('inference body limit', () => {
@@ -119,5 +122,74 @@ describe('shared upstream IP and hostname policy helpers', () => {
     expect(isPublicIp('fd00:ec2::254')).toBe(false);
     expect(isPublicIp('2001:100::1')).toBe(false);
     expect(normalizeUpstreamHostname('LLM.Example.COM.')).toBe('llm.example.com');
+  });
+
+  it('validates public hosts and rejects local or non-public literals', () => {
+    expect(validateUpstreamUrlHost('LLM.Example.COM.')).toEqual({
+      allowed: true,
+      hostname: 'llm.example.com',
+      literalAddress: null,
+    });
+    const publicIpv6 = ['2606', '4700', '4700', '0', '0', '0', '0', '1111'].join(':');
+    expect(validateUpstreamUrlHost(`[${publicIpv6}]`)).toEqual({
+      allowed: true,
+      hostname: `[${publicIpv6}]`,
+      literalAddress: publicIpv6,
+    });
+    expect(validateUpstreamUrlHost('localhost')).toEqual({
+      allowed: false,
+      violation: 'non_public_host',
+    });
+    expect(validateUpstreamUrlHost('api.localhost')).toEqual({
+      allowed: false,
+      violation: 'non_public_host',
+    });
+    expect(validateUpstreamUrlHost('127.0.0.1')).toEqual({
+      allowed: false,
+      violation: 'non_public_host',
+    });
+  });
+});
+
+describe('upstream DNS retry policy', () => {
+  it('retries a transient resolver failure once and returns the addresses', async () => {
+    const resolve = vi
+      .fn<(hostname: string, signal: AbortSignal) => Promise<string[]>>()
+      .mockRejectedValueOnce(Object.assign(new Error('servfail'), { code: 'SERVFAIL' }))
+      .mockResolvedValueOnce(['2001:db8::1']);
+
+    await expect(
+      resolveUpstreamHostWithRetry('llm.example.com', resolve, undefined)
+    ).resolves.toEqual(['2001:db8::1']);
+    expect(resolve).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retry a definitive no-records answer', async () => {
+    const resolve = vi
+      .fn<(hostname: string, signal: AbortSignal) => Promise<string[]>>()
+      .mockRejectedValue(Object.assign(new Error('not found'), { code: 'ENOTFOUND' }));
+
+    await expect(
+      resolveUpstreamHostWithRetry('missing.example.com', resolve, undefined)
+    ).resolves.toBeNull();
+    expect(resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects immediately when the caller signal is aborted', async () => {
+    const resolve = vi.fn<(hostname: string, signal: AbortSignal) => Promise<string[]>>();
+    const reason = new Error('cancelled');
+
+    await expect(
+      resolveUpstreamHostWithRetry('llm.example.com', resolve, AbortSignal.abort(reason))
+    ).rejects.toBe(reason);
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it('prioritizes a transient resolver failure over a no-records answer', () => {
+    const noRecords = Object.assign(new Error('not found'), { code: 'ENODATA' });
+    const transient = Object.assign(new Error('servfail'), { code: 'SERVFAIL' });
+
+    expect(pickSystemResolverError('llm.example.com', [noRecords, transient])).toBe(transient);
+    expect(pickSystemResolverError('llm.example.com', [])).toMatchObject({ code: 'ENODATA' });
   });
 });

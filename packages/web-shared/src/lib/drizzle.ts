@@ -26,7 +26,7 @@ import { sql as drizzleSql } from 'drizzle-orm';
 import { attachDatabasePool } from '@vercel/functions';
 import { parseIPv6 } from '@kilocode/web-shared/lib/cloudflare-ip';
 import { firstForwardedHop } from '@kilocode/web-shared/lib/http/forwarded-hop';
-export { markDbTouched, resetDbTouched, wasDbTouched } from './db-touch';
+export { getTouchedDbNames, markDbTouched, resetDbTouched, wasDbTouched } from './db-touch';
 export const Client = pg.Client;
 export const Pool = pg.Pool;
 const { VERCEL_REGION, NODE_ENV } = process.env;

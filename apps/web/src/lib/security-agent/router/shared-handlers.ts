@@ -127,6 +127,7 @@ import {
   GetCommandStatusesInputSchema,
   DeleteFindingsByRepoInputSchema,
   GetDashboardStatsInputSchema,
+  GetRepositoriesInputSchema,
   TrackSecurityAgentUiInteractionInputSchema,
   type SaveSecurityConfigInput,
   type ListFindingsInput,
@@ -144,6 +145,7 @@ import {
   type GetCommandStatusesInput,
   type DeleteFindingsByRepoInput,
   type GetDashboardStatsInput,
+  type GetRepositoriesInput,
   type TrackSecurityAgentUiInteractionInput,
 } from '@/lib/security-agent/core/schemas';
 import {
@@ -1600,55 +1602,68 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
       },
     },
 
-    getRepositories: async ({ ctx, input }: { ctx: TRPCContext; input: unknown }) => {
-      const extra = toExtra(input);
-      const owner = deps.resolveOwner(ctx, extra);
-      const integration = await deps.getIntegration(ctx, extra);
+    getRepositories: {
+      inputSchema: GetRepositoriesInputSchema,
+      handler: async ({
+        ctx,
+        input: rawInput,
+      }: {
+        ctx: TRPCContext;
+        input?: GetRepositoriesInput & TExtra;
+      }) => {
+        const input = rawInput ?? ({} as GetRepositoriesInput & TExtra);
+        const owner = deps.resolveOwner(ctx, input);
+        const integration = await deps.getIntegration(ctx, input);
 
-      if (!integration || integration.integration_status !== 'active') {
-        return [];
-      }
+        if (!integration || integration.integration_status !== 'active') {
+          return [];
+        }
 
-      const repos = await loadRepositoriesForIntegration(owner, integration);
+        const repos = await loadRepositoriesForIntegration(owner, integration);
 
-      const repositoryDetails = repos.map(repo => ({
-        id: repo.id,
-        fullName: repo.full_name,
-        name: repo.name,
-        private: repo.private,
-      }));
-      const installationId = integration.platform_installation_id;
-      if (!installationId || !hasSecurityReviewPermissions(integration)) {
+        const repositoryDetails = repos.map(repo => ({
+          id: repo.id,
+          fullName: repo.full_name,
+          name: repo.name,
+          private: repo.private,
+        }));
+        const installationId = integration.platform_installation_id;
+        if (
+          input.includeDependabotAlerts === false ||
+          !installationId ||
+          !hasSecurityReviewPermissions(integration)
+        ) {
+          return repositoryDetails.map(repository => ({
+            ...repository,
+            dependabotAlerts: 'unknown' as const,
+          }));
+        }
+
+        const appType = integration.github_app_type || 'standard';
+        let availability: Awaited<ReturnType<typeof checkDependabotAlertsAvailability>>;
+        try {
+          availability = await checkDependabotAlertsAvailability(
+            installationId,
+            appType,
+            repositoryDetails,
+            integration.id
+          );
+        } catch (error) {
+          console.error('Failed to check Dependabot alerts availability', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return repositoryDetails.map(repository => ({
+            ...repository,
+            dependabotAlerts: 'unknown' as const,
+          }));
+        }
+        const availabilityById = new Map(availability.map(result => [result.id, result.status]));
+
         return repositoryDetails.map(repository => ({
           ...repository,
-          dependabotAlerts: 'unknown' as const,
+          dependabotAlerts: availabilityById.get(repository.id) ?? ('unknown' as const),
         }));
-      }
-
-      const appType = integration.github_app_type || 'standard';
-      let availability: Awaited<ReturnType<typeof checkDependabotAlertsAvailability>>;
-      try {
-        availability = await checkDependabotAlertsAvailability(
-          installationId,
-          appType,
-          repositoryDetails,
-          integration.id
-        );
-      } catch (error) {
-        console.error('Failed to check Dependabot alerts availability', {
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return repositoryDetails.map(repository => ({
-          ...repository,
-          dependabotAlerts: 'unknown' as const,
-        }));
-      }
-      const availabilityById = new Map(availability.map(result => [result.id, result.status]));
-
-      return repositoryDetails.map(repository => ({
-        ...repository,
-        dependabotAlerts: availabilityById.get(repository.id) ?? ('unknown' as const),
-      }));
+      },
     },
 
     getRepositoryCount: async ({ ctx, input }: { ctx: TRPCContext; input: unknown }) => {

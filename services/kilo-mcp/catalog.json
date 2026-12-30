@@ -36,7 +36,7 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         }
       }
     },
@@ -11556,7 +11556,7 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         }
       },
       "required": [
@@ -12089,7 +12089,7 @@
           "items": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 200
+            "maxLength": 255
           }
         },
         "sessionOrderByWorktree": {
@@ -12104,7 +12104,7 @@
             "items": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 200
+              "maxLength": 255
             }
           }
         }
@@ -12603,7 +12603,7 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         }
       },
       "required": [
@@ -12648,14 +12648,14 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         },
         "beforeSessionId": {
           "anyOf": [
             {
               "type": "string",
               "minLength": 1,
-              "maxLength": 200
+              "maxLength": 255
             },
             {
               "type": "null"
@@ -12707,12 +12707,12 @@
         "oldSessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         },
         "newSessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         }
       },
       "required": [
@@ -13045,12 +13045,12 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         },
         "includeSessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         }
       },
       "required": [
@@ -20696,7 +20696,7 @@
   "githubApps.getInstallation": {
     "path": "githubApps.getInstallation",
     "kind": "query",
-    "summary": "Get the GitHub app installation for the current user or organization, including install status, permissions, and repositories.",
+    "summary": "Get the GitHub app installation for the current user or organization, including install status, permissions, and repositories. Set includeRepositoriesPreview to request a bounded 10-repository preview instead of the full repository list.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -20705,15 +20705,19 @@
           "type": "string",
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "includeRepositoriesPreview": {
+          "type": "boolean"
         }
       }
     },
     "tags": [
       "githubapps",
       "getinstallation",
-      "organizationid"
+      "organizationid",
+      "includerepositoriespreview"
     ],
-    "searchBlob": "githubApps.getInstallation Get the GitHub app installation for the current user or organization, including install status, permissions, and repositories. githubapps getinstallation organizationid organizationId"
+    "searchBlob": "githubApps.getInstallation Get the GitHub app installation for the current user or organization, including install status, permissions, and repositories. Set includeRepositoriesPreview to request a bounded 10-repository preview instead of the full repository list. githubapps getinstallation organizationid includerepositoriespreview organizationId includeRepositoriesPreview"
   },
   "githubApps.getUserAuthorization": {
     "path": "githubApps.getUserAuthorization",
@@ -27258,7 +27262,7 @@
   "organizations.bitbucket.getStatus": {
     "path": "organizations.bitbucket.getStatus",
     "kind": "query",
-    "summary": "Get the organization's Bitbucket integration status including workspace access token and OAuth connection state.",
+    "summary": "Get the organization's Bitbucket integration status including workspace access token and OAuth connection state. Set includeRepositoriesPreview to request a bounded 50-repository preview of the cached repositories instead of the full list.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -27267,6 +27271,9 @@
           "type": "string",
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "includeRepositoriesPreview": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -27277,9 +27284,10 @@
       "organizations",
       "bitbucket",
       "getstatus",
-      "organizationid"
+      "organizationid",
+      "includerepositoriespreview"
     ],
-    "searchBlob": "organizations.bitbucket.getStatus Get the organization's Bitbucket integration status including workspace access token and OAuth connection state. organizations bitbucket getstatus organizationid organizationId"
+    "searchBlob": "organizations.bitbucket.getStatus Get the organization's Bitbucket integration status including workspace access token and OAuth connection state. Set includeRepositoriesPreview to request a bounded 50-repository preview of the cached repositories instead of the full list. organizations bitbucket getstatus organizationid includerepositoriespreview organizationId includeRepositoriesPreview"
   },
   "organizations.bitbucket.refreshRepositories": {
     "path": "organizations.bitbucket.refreshRepositories",
@@ -39763,10 +39771,24 @@
           "maxLength": 50
         },
         "cursor": {
-          "default": 0,
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 9007199254740991
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "string",
+                  "maxLength": 4096
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -42669,6 +42691,9 @@
           "type": "string",
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "includeDependabotAlerts": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -42679,9 +42704,10 @@
       "organizations",
       "securityagent",
       "getrepositories",
-      "organizationid"
+      "organizationid",
+      "includedependabotalerts"
     ],
-    "searchBlob": "organizations.securityAgent.getRepositories List repositories connected to the organization's security agent. organizations securityagent getrepositories organizationid organizationId"
+    "searchBlob": "organizations.securityAgent.getRepositories List repositories connected to the organization's security agent. organizations securityagent getrepositories organizationid includedependabotalerts organizationId includeDependabotAlerts"
   },
   "organizations.securityAgent.getRepositoryCount": {
     "path": "organizations.securityAgent.getRepositoryCount",
@@ -43453,14 +43479,28 @@
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
         },
         "before": {
-          "type": "string",
-          "format": "date-time",
-          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:(?:\\d\\d(?:[2468][048]|[13579][26]|0[48])|(?:[2468][048]|[13579][26]|0[48])00)-02-29|(?:[1-9]\\d{3}|0[1-9]\\d{2}|00[1-9]\\d|000[1-9])-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|02-(?:0[1-9]|1\\d|2[0-8])))T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?Z$"
+            },
+            {
+              "type": "string",
+              "pattern": "^(?:(?:\\d\\d(?:[2468][048]|[13579][26]|0[48])|(?:[2468][048]|[13579][26]|0[48])00)-02-29|(?:[1-9]\\d{3}|0[1-9]\\d{2}|00[1-9]\\d|000[1-9])-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|02-(?:0[1-9]|1\\d|2[0-8])))T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?Z\\|(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          ]
         },
         "after": {
-          "type": "string",
-          "format": "date-time",
-          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:(?:\\d\\d(?:[2468][048]|[13579][26]|0[48])|(?:[2468][048]|[13579][26]|0[48])00)-02-29|(?:[1-9]\\d{3}|0[1-9]\\d{2}|00[1-9]\\d|000[1-9])-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|02-(?:0[1-9]|1\\d|2[0-8])))T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?Z$"
+            },
+            {
+              "type": "string",
+              "pattern": "^(?:(?:\\d\\d(?:[2468][048]|[13579][26]|0[48])|(?:[2468][048]|[13579][26]|0[48])00)-02-29|(?:[1-9]\\d{3}|0[1-9]\\d{2}|00[1-9]\\d|000[1-9])-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|02-(?:0[1-9]|1\\d|2[0-8])))T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?Z\\|(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          ]
         },
         "action": {
           "type": "array",
@@ -49348,12 +49388,21 @@
     "path": "securityAgent.getRepositories",
     "kind": "query",
     "summary": "List all repositories connected to or managed by the security agent.",
-    "inputSchema": {},
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "includeDependabotAlerts": {
+          "type": "boolean"
+        }
+      }
+    },
     "tags": [
       "securityagent",
-      "getrepositories"
+      "getrepositories",
+      "includedependabotalerts"
     ],
-    "searchBlob": "securityAgent.getRepositories List all repositories connected to or managed by the security agent. securityagent getrepositories"
+    "searchBlob": "securityAgent.getRepositories List all repositories connected to or managed by the security agent. securityagent getrepositories includedependabotalerts includeDependabotAlerts"
   },
   "securityAgent.getRepositoryCount": {
     "path": "securityAgent.getRepositoryCount",
@@ -49967,14 +50016,28 @@
       "type": "object",
       "properties": {
         "before": {
-          "type": "string",
-          "format": "date-time",
-          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:(?:\\d\\d(?:[2468][048]|[13579][26]|0[48])|(?:[2468][048]|[13579][26]|0[48])00)-02-29|(?:[1-9]\\d{3}|0[1-9]\\d{2}|00[1-9]\\d|000[1-9])-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|02-(?:0[1-9]|1\\d|2[0-8])))T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?Z$"
+            },
+            {
+              "type": "string",
+              "pattern": "^(?:(?:\\d\\d(?:[2468][048]|[13579][26]|0[48])|(?:[2468][048]|[13579][26]|0[48])00)-02-29|(?:[1-9]\\d{3}|0[1-9]\\d{2}|00[1-9]\\d|000[1-9])-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|02-(?:0[1-9]|1\\d|2[0-8])))T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?Z\\|(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          ]
         },
         "after": {
-          "type": "string",
-          "format": "date-time",
-          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:(?:\\d\\d(?:[2468][048]|[13579][26]|0[48])|(?:[2468][048]|[13579][26]|0[48])00)-02-29|(?:[1-9]\\d{3}|0[1-9]\\d{2}|00[1-9]\\d|000[1-9])-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|02-(?:0[1-9]|1\\d|2[0-8])))T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?Z$"
+            },
+            {
+              "type": "string",
+              "pattern": "^(?:(?:\\d\\d(?:[2468][048]|[13579][26]|0[48])|(?:[2468][048]|[13579][26]|0[48])00)-02-29|(?:[1-9]\\d{3}|0[1-9]\\d{2}|00[1-9]\\d|000[1-9])-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|02-(?:0[1-9]|1\\d|2[0-8])))T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?Z\\|(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          ]
         },
         "action": {
           "type": "array",
@@ -50757,7 +50820,7 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         }
       },
       "required": [
@@ -50854,7 +50917,7 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         }
       },
       "required": [
@@ -50911,7 +50974,7 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         },
         "origin": {
           "type": "string",
@@ -51031,7 +51094,7 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         }
       },
       "required": [
@@ -52765,6 +52828,10 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 10000
+        },
+        "includeUserLabels": {
+          "default": true,
+          "type": "boolean"
         }
       },
       "required": [
@@ -52805,9 +52872,10 @@
       "excludedinferenceproviders",
       "excludedprojects",
       "groupby",
-      "limit"
+      "limit",
+      "includeuserlabels"
     ],
-    "searchBlob": "usageAnalytics.getTable Return a tabular grid of usage rows (cost, tokens, errors) grouped by any combination of feature, model, mode, user, provider, and project dimensions over time. usageanalytics gettable startdate enddate granularity costsource organizationid organizationids personalscope viewas accounttype features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects groupby limit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs accountType features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects groupBy limit"
+    "searchBlob": "usageAnalytics.getTable Return a tabular grid of usage rows (cost, tokens, errors) grouped by any combination of feature, model, mode, user, provider, and project dimensions over time. usageanalytics gettable startdate enddate granularity costsource organizationid organizationids personalscope viewas accounttype features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects groupby limit includeuserlabels startDate endDate granularity costSource organizationId organizationIds personalScope viewAs accountType features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects groupBy limit includeUserLabels"
   },
   "usageAnalytics.getTimeseries": {
     "path": "usageAnalytics.getTimeseries",
@@ -53051,6 +53119,10 @@
             "inferenceProvider"
           ],
           "description": "`provider` is deprecated: it is the gateway that relayed the request. Use `inferenceProvider`, the provider that served it."
+        },
+        "includeUserLabels": {
+          "default": true,
+          "type": "boolean"
         }
       },
       "required": [
@@ -53091,9 +53163,10 @@
       "excludedinferenceproviders",
       "excludedprojects",
       "metric",
-      "splitby"
+      "splitby",
+      "includeuserlabels"
     ],
-    "searchBlob": "usageAnalytics.getTimeseries Get a metric (requests, cost, tokens, latency, etc.) bucketed over time for a date range, optionally split into per-dimension series. usageanalytics gettimeseries startdate enddate granularity costsource organizationid organizationids personalscope viewas accounttype features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects metric splitby startDate endDate granularity costSource organizationId organizationIds personalScope viewAs accountType features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects metric splitBy"
+    "searchBlob": "usageAnalytics.getTimeseries Get a metric (requests, cost, tokens, latency, etc.) bucketed over time for a date range, optionally split into per-dimension series. usageanalytics gettimeseries startdate enddate granularity costsource organizationid organizationids personalscope viewas accounttype features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects metric splitby includeuserlabels startDate endDate granularity costSource organizationId organizationIds personalScope viewAs accountType features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects metric splitBy includeUserLabels"
   },
   "usageAnalytics.resolveOrgUsers": {
     "path": "usageAnalytics.resolveOrgUsers",
@@ -53734,7 +53807,7 @@
         "sessionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 255
         }
       },
       "required": [
@@ -54216,7 +54289,7 @@
             "sessionId": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 200
+              "maxLength": 255
             }
           },
           "required": [
@@ -55006,6 +55079,22 @@
         },
         "withEditability": {
           "type": "boolean"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "order": {
+          "type": "string",
+          "enum": [
+            "asc",
+            "desc"
+          ]
         }
       }
     },
@@ -55015,9 +55104,12 @@
       "organizationid",
       "targettype",
       "activationmode",
-      "witheditability"
+      "witheditability",
+      "limit",
+      "cursor",
+      "order"
     ],
-    "searchBlob": "webhookTriggers.list List webhook triggers owned by the current user or organization, with optional filtering by target type or activation mode, including their inbound webhook URLs. webhooktriggers list organizationid targettype activationmode witheditability organizationId targetType activationMode withEditability"
+    "searchBlob": "webhookTriggers.list List webhook triggers owned by the current user or organization, with optional filtering by target type or activation mode, including their inbound webhook URLs. webhooktriggers list organizationid targettype activationmode witheditability limit cursor order organizationId targetType activationMode withEditability limit cursor order"
   },
   "webhookTriggers.listChatTargets": {
     "path": "webhookTriggers.listChatTargets",

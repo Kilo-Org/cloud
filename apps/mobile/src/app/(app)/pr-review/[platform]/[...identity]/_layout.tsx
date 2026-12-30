@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import {
   type Href,
   Redirect,
@@ -5,7 +6,7 @@ import {
   useGlobalSearchParams,
   useLocalSearchParams,
 } from 'expo-router';
-import { useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import { Platform } from 'react-native';
 
 import { appScreenLayout } from '@/components/app-screen-layout';
@@ -26,6 +27,7 @@ import {
   providerPrRoutePath,
   ProviderPrScopeProvider,
 } from '@/lib/pr-review/provider-pr-ref';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { parseParam } from '@/lib/route-params';
 
 type Params = {
@@ -74,7 +76,12 @@ export default function ProviderPrReviewLayout() {
   const sheetOptions = { ...useFormSheetScreenOptions(), sheetInitialDetentIndex: 'last' as const };
   const mergeSheetOptions = prMergeSheetOptions(sheetOptions, Platform.OS);
   const { userId } = useCurrentUserId();
-  useRouteForegroundRefresh([[['providerReview']]]);
+  const queryClient = useQueryClient();
+  const refresh = useCallback(
+    () => reconcileFirstPage(queryClient, [['providerReview']]),
+    [queryClient]
+  );
+  useRouteForegroundRefresh([[['providerReview']]], { onRefresh: refresh });
 
   const ref = useMemo(
     () =>

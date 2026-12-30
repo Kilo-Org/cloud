@@ -57,10 +57,10 @@ import {
   MAX_SCOPE_ORGANIZATION_IDS,
   SummaryOutputSchema,
   TableInputSchema,
-  TableOutputSchema,
   TimeseriesInputSchema,
-  TimeseriesOutputSchema,
   UsageAnalyticsFiltersSchema,
+  UsageTableOutputSchema,
+  UsageTimeseriesOutputSchema,
   type BreakdownDimension,
   type CoverageOutput,
   type DashboardErrors,
@@ -68,6 +68,8 @@ import {
   type DashboardWidgetError,
   type Dimension,
   type SummaryOutput,
+  type TableOutputSchema,
+  type TimeseriesOutputSchema,
   type UsageAnalyticsFilters,
 } from '@/routers/usage-analytics-schemas';
 import { assertTimeseriesRowLimit, TIMESERIES_QUERY_LIMIT } from '@/routers/timeseries-limits';
@@ -100,6 +102,8 @@ export {
   TimeseriesInputSchema,
   TimeseriesOutputSchema,
   UsageAnalyticsFiltersSchema,
+  UsageTableOutputSchema,
+  UsageTimeseriesOutputSchema,
 } from '@/routers/usage-analytics-schemas';
 export type {
   BenchmarkChargesOutput,
@@ -183,6 +187,8 @@ type TableQueryInput = z.infer<typeof TableInputSchema>;
 type BreakdownOutput = z.infer<typeof BreakdownOutputSchema>;
 type TimeseriesOutput = z.infer<typeof TimeseriesOutputSchema>;
 type TableOutput = z.infer<typeof TableOutputSchema>;
+type UsageTimeseriesOutput = z.infer<typeof UsageTimeseriesOutputSchema>;
+type UsageTableOutput = z.infer<typeof UsageTableOutputSchema>;
 type BenchmarkChargesOutput = z.infer<typeof BenchmarkChargesOutputSchema>;
 type BreakdownValues = { values: { key: string; value: number }[]; totalValue: number };
 
@@ -268,8 +274,9 @@ async function computeTimeseries(
   ctx: TRPCContext,
   input: TimeseriesQueryInput,
   plan: UsagePlan | null,
-  route: string
-): Promise<TimeseriesOutput> {
+  route: string,
+  resolveUsers = false
+): Promise<UsageTimeseriesOutput> {
   if (!plan) return { timeseries: [], effectiveGranularity: input.granularity };
 
   const { splitBy } = input;
@@ -295,16 +302,35 @@ async function computeTimeseries(
   );
   assertTimeseriesRowLimit(rows.length);
 
+  const timeseries = rows.map(row => {
+    const label = splitBy ? row[dimensionColumn(splitBy)] : undefined;
+    return {
+      datetime: stringValue(row.bucket),
+      value: toSafeNumber(row.value),
+      label: typeof label === 'string' ? label : undefined,
+    };
+  });
+
+  if (!resolveUsers || splitBy !== 'user') {
+    return { timeseries, effectiveGranularity: input.granularity };
+  }
+  const organizationIds = scopeOrganizationIds(input);
+  const userIds = [
+    ...new Set(timeseries.map(point => point.label ?? '').filter(label => label !== '')),
+  ].slice(0, MAX_USER_LABEL_LOOKUP_IDS);
+  if (!organizationIds || userIds.length === 0) {
+    return { timeseries, effectiveGranularity: input.granularity };
+  }
+  const userLabelsById = await resolveBreakdownUserLabels({
+    organizationIds,
+    userIds,
+    canSeeAllMembers: plan.canSeeAllMembers,
+    callerUserId: ctx.user.id,
+  });
   return {
-    timeseries: rows.map(row => {
-      const label = splitBy ? row[dimensionColumn(splitBy)] : undefined;
-      return {
-        datetime: stringValue(row.bucket),
-        value: toSafeNumber(row.value),
-        label: typeof label === 'string' ? label : undefined,
-      };
-    }),
+    timeseries,
     effectiveGranularity: input.granularity,
+    users: [...userLabelsById.values()],
   };
 }
 
@@ -370,8 +396,9 @@ async function computeTable(
   ctx: TRPCContext,
   input: TableQueryInput,
   plan: UsagePlan | null,
-  route: string
-): Promise<TableOutput> {
+  route: string,
+  resolveUsers = false
+): Promise<UsageTableOutput> {
   if (!plan) return { rows: [], effectiveGranularity: input.granularity };
 
   const groupBy: Dimension[] = [...new Set(input.groupBy)];
@@ -403,25 +430,44 @@ async function computeTable(
       })
   );
 
+  const tableRows = rows.map(row => {
+    const dimensions: Record<string, string> = {};
+    for (const dimension of groupBy) {
+      dimensions[dimension] = stringValue(row[dimensionColumn(dimension)]);
+    }
+    return {
+      datetime: stringValue(row.bucket),
+      dimensions,
+      costMicrodollars: toSafeNumber(row.cost),
+      requestCount: toSafeNumber(row.request_count),
+      inputTokens: toSafeNumber(row.input_tokens),
+      outputTokens: toSafeNumber(row.output_tokens),
+      cacheWriteTokens: toSafeNumber(row.cache_write_tokens),
+      cacheHitTokens: toSafeNumber(row.cache_hit_tokens),
+      errorCount: toSafeNumber(row.error_count),
+    };
+  });
+
+  if (!resolveUsers || !groupBy.includes('user')) {
+    return { rows: tableRows, effectiveGranularity: input.granularity };
+  }
+  const organizationIds = scopeOrganizationIds(input);
+  const userIds = [
+    ...new Set(tableRows.map(row => row.dimensions.user ?? '').filter(userId => userId !== '')),
+  ].slice(0, MAX_USER_LABEL_LOOKUP_IDS);
+  if (!organizationIds || userIds.length === 0) {
+    return { rows: tableRows, effectiveGranularity: input.granularity };
+  }
+  const userLabelsById = await resolveBreakdownUserLabels({
+    organizationIds,
+    userIds,
+    canSeeAllMembers: plan.canSeeAllMembers,
+    callerUserId: ctx.user.id,
+  });
   return {
-    rows: rows.map(row => {
-      const dimensions: Record<string, string> = {};
-      for (const dimension of groupBy) {
-        dimensions[dimension] = stringValue(row[dimensionColumn(dimension)]);
-      }
-      return {
-        datetime: stringValue(row.bucket),
-        dimensions,
-        costMicrodollars: toSafeNumber(row.cost),
-        requestCount: toSafeNumber(row.request_count),
-        inputTokens: toSafeNumber(row.input_tokens),
-        outputTokens: toSafeNumber(row.output_tokens),
-        cacheWriteTokens: toSafeNumber(row.cache_write_tokens),
-        cacheHitTokens: toSafeNumber(row.cache_hit_tokens),
-        errorCount: toSafeNumber(row.error_count),
-      };
-    }),
+    rows: tableRows,
     effectiveGranularity: input.granularity,
+    users: [...userLabelsById.values()],
   };
 }
 
@@ -684,11 +730,11 @@ export const usageAnalyticsRouter = createTRPCRouter({
   getTimeseries: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(TimeseriesInputSchema)
-    .output(TimeseriesOutputSchema)
-    .query(async ({ input, ctx }): Promise<TimeseriesOutput> => {
+    .output(UsageTimeseriesOutputSchema)
+    .query(async ({ input, ctx }): Promise<UsageTimeseriesOutput> => {
       const route = 'usageAnalytics.getTimeseries';
       const plan = await authorizeAndPlan(ctx, input, route);
-      return computeTimeseries(ctx, input, plan, route);
+      return computeTimeseries(ctx, input, plan, route, input.includeUserLabels);
     }),
 
   getBreakdown: baseProcedure
@@ -720,11 +766,11 @@ export const usageAnalyticsRouter = createTRPCRouter({
   getTable: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(TableInputSchema)
-    .output(TableOutputSchema)
-    .query(async ({ input, ctx }): Promise<TableOutput> => {
+    .output(UsageTableOutputSchema)
+    .query(async ({ input, ctx }): Promise<UsageTableOutput> => {
       const route = 'usageAnalytics.getTable';
       const plan = await authorizeAndPlan(ctx, input, route);
-      return computeTable(ctx, input, plan, route);
+      return computeTable(ctx, input, plan, route, input.includeUserLabels);
     }),
 
   /**
@@ -894,7 +940,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
                         parsed.error.issues[0]?.message ?? 'Invalid timeseries dashboard input',
                     });
                   }
-                  timeseries = await computeTimeseries(ctx, parsed.data, plan, route);
+                  timeseries = await computeTimeseries(ctx, parsed.data, plan, route, false);
                 } catch (error) {
                   recordError('timeseries', error);
                 }
@@ -919,7 +965,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
                       message: parsed.error.issues[0]?.message ?? 'Invalid table dashboard input',
                     });
                   }
-                  table = await computeTable(ctx, parsed.data, plan, route);
+                  table = await computeTable(ctx, parsed.data, plan, route, false);
                 } catch (error) {
                   recordError('table', error);
                 }

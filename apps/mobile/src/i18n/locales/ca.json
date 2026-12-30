@@ -1745,6 +1745,23 @@
         "disabled": "La selecció de computació no està habilitada per a aquesta organització.",
         "notOffered": "Aquesta assignació de computació ja no s'ofereix."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "El còmput seleccionat no està disponible",
+      "fallbackDefaultReason": "L'assignació de còmput seleccionada no està disponible.",
+      "fallbackRunsOnDefault": "Les revisions de codi s'executen amb el còmput predeterminat de Kilo.",
+      "byocTitle": "Les revisions de codi utilitzen el teu còmput al núvol",
+      "byocDescription": "Cada revisió de codi s'executa a {{compute}}. El teu proveïdor al núvol factura aquest còmput al teu compte; els crèdits de Kilo només cobreixen l'ús dels models.",
+      "errorTitle": "Els preus de Cloud Agent no estan disponibles",
+      "errorDescription": "Les revisions de codi utilitzen Cloud Agents. No hem pogut verificar la facturació del còmput per a aquest compte.",
+      "policyTitle": "Còmput de les revisions de codi",
+      "policyIncluded": "Inclòs",
+      "policyRollout": "Sense càrrec (desplegament)",
+      "policyUnavailable": "No disponible per a les revisions de codi",
+      "paidTitle": "Les revisions de codi utilitzen Cloud Agents de pagament",
+      "paidDescription": "Cada revisió de codi utilitza còmput de Cloud Agent, un recurs de pagament.",
+      "paidUsage": "Ús de còmput: {{rate}}. Els costos de còmput es carreguen als teus crèdits de Kilo, per separat de l'ús dels models.",
+      "priceUnavailable": "Preu no disponible"
     }
   },
   "securityAgent": {
@@ -5203,7 +5220,8 @@
     "metadataFailureProvider": "error del proveïdor",
     "metadataFailureTool": "error d'eina",
     "metadataStopped": "L'últim torn s'ha aturat",
-    "metadataFailureOther": "error no especificat"
+    "metadataFailureOther": "error no especificat",
+    "capped": "Es mostren els informes més recents."
   },
   "systemSearch": {
     "couldNotOpenResult": "No s'ha pogut obrir aquest resultat de la cerca"
@@ -5370,6 +5388,7 @@
     "triggers": {
       "title": "Disparadors i ganxos web",
       "subtitle": "Automatitza execucions del Cloud Agent a partir d'una crida de ganxo web o d'una programació.",
+      "capped": "Es mostren els disparadors més recents.",
       "new": "Disparador nou",
       "create": "Crea disparador",
       "emptyTitle": "Encara no hi ha disparadors",
@@ -5591,7 +5610,24 @@
     "enableNewModels": "Activa els models nous per defecte",
     "enableNewModelsNote": "Els membres poden utilitzar els models nous tan bon punt un proveïdor activat els ofereixi.",
     "disableNewModelsNote": "Els models nous romanen desactivats fins que un administrador els activi a la pestanya Models. Cada model nou apareix al registre d'auditoria.",
-    "newModelsAutoTierRefusal": "Substitueix qualsevol nivell Auto de l'organització utilitzat com a ruta o alternativa abans de desactivar els models nous per defecte."
+    "newModelsAutoTierRefusal": "Substitueix qualsevol nivell Auto de l'organització utilitzat com a ruta o alternativa abans de desactivar els models nous per defecte.",
+    "providersFilteredEmpty": "Cap proveïdor coincideix amb aquests filtres.",
+    "providerFiltersTitle": "Filtres de proveïdors",
+    "providerFiltersOpen": "Filtres",
+    "providerFilterNoTraining": "Sense entrenament",
+    "providerFilterZdr": "Retenció zero de dades (ZDR)",
+    "providerFilterReported": "Reportat",
+    "providerFilterNotGuaranteed": "No garantit",
+    "providerFilterLocation": "Seu central",
+    "providerFilterLocationEmpty": "No hi ha informació disponible sobre la seu central.",
+    "providerFilterChipNoTraining": "Sense entrenament: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Ubicació: {{value}}",
+    "providerFilterRemove": "Elimina {{filter}}",
+    "providerMetadataError": "No s'han pogut carregar els detalls del proveïdor.",
+    "providerMetadataErrorDescription": "Torna-ho a provar per veure les insígnies de política i els filtres de seu central.",
+    "providerBadgeSafetyOnly": "Només seguretat",
+    "providerBadgeByokRequired": "BYOK obligatori"
   },
   "settingsSearch": {
     "placeholder": "Cerca a les preferències",

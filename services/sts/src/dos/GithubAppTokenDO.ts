@@ -1,5 +1,6 @@
 import {
   GITHUB_APP_JWT_LIFETIME_SECONDS,
+  GITHUB_APP_TOKEN_MAX_REPOSITORIES,
   GithubAppPermissionMapSchema,
   GithubAppTokenPermissionMetadataSchema,
   GithubRepositoryNameSchema,
@@ -100,7 +101,7 @@ const GithubAppTokenMintRequestSchema = z.strictObject({
   policyIdentityDigest: z.string().length(43).optional(),
   caller: GithubAppTokenCallerSchema,
   grant: GithubAppTokenGrantSchema,
-  repositories: z.array(GithubRepositoryNameSchema).min(1).max(32),
+  repositories: z.array(GithubRepositoryNameSchema).min(1).max(GITHUB_APP_TOKEN_MAX_REPOSITORIES),
   permissions: GithubAppPermissionMapSchema,
   attestationJti: z.string().min(1).max(256).optional(),
   attestationExp: z.number().positive().optional(),
@@ -167,7 +168,9 @@ const SealedPayloadSchema = z.strictObject({
   iv: z.string().min(1),
   ciphertext: z.string().min(1),
 });
-const RepositoriesSchema = z.array(GithubRepositoryNameSchema).max(32);
+const RepositoriesSchema = z
+  .array(GithubRepositoryNameSchema)
+  .max(GITHUB_APP_TOKEN_MAX_REPOSITORIES);
 const SealedRevocationSchema = z.strictObject({
   sealed: SealedPayloadSchema,
   workload: z.string().min(1),

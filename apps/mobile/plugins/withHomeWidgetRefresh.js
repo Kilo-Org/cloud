@@ -17,6 +17,7 @@ const CONTRACT_FILE = 'HomeWidgetContract.swift';
 const MODULE_FILES = [
   'HomeWidgetRefreshStore.swift',
   'HomeWidgetRevocationDrain.swift',
+  'HomeWidgetPushRegistration.swift',
   CONTRACT_FILE,
   'HomeWidgetAccessibilityLabel.swift',
   'HomeWidgetUts.swift',

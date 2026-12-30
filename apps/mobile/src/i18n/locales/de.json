@@ -1149,6 +1149,23 @@
         "disabled": "Die Compute-Auswahl ist für diese Organisation nicht aktiviert.",
         "notOffered": "Diese Compute-Zuweisung wird nicht mehr angeboten."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Ausgewähltes Compute ist nicht verfügbar",
+      "fallbackDefaultReason": "Die ausgewählte Compute-Zuteilung ist nicht verfügbar.",
+      "fallbackRunsOnDefault": "Code-Reviews werden auf dem Kilo-Standard-Compute ausgeführt.",
+      "byocTitle": "Code-Reviews verwenden dein Cloud-Compute",
+      "byocDescription": "Jedes Code-Review läuft auf {{compute}}. Dein Cloud-Anbieter rechnet dieses Compute mit deinem Konto ab; Kilo-Credits decken nur die Modellnutzung ab.",
+      "errorTitle": "Cloud-Agent-Preise sind nicht verfügbar",
+      "errorDescription": "Code-Reviews verwenden Cloud-Agents. Wir konnten die Compute-Abrechnung für dieses Konto nicht überprüfen.",
+      "policyTitle": "Compute für Code-Reviews",
+      "policyIncluded": "Enthalten",
+      "policyRollout": "Keine Kosten (Rollout)",
+      "policyUnavailable": "Für Code-Reviews nicht verfügbar",
+      "paidTitle": "Code-Reviews verwenden kostenpflichtige Cloud-Agents",
+      "paidDescription": "Jedes Code-Review verwendet Cloud-Agent-Compute, eine kostenpflichtige Ressource.",
+      "paidUsage": "Compute-Nutzung: {{rate}}. Compute-Kosten werden von deinen Kilo-Credits abgebucht, getrennt von der Modellnutzung.",
+      "priceUnavailable": "Preis nicht verfügbar"
     }
   },
   "securityAgent": {
@@ -5105,7 +5122,8 @@
     "metadataFailureProvider": "Anbieterfehler",
     "metadataFailureTool": "Tool-Fehler",
     "metadataStopped": "Letzter Durchlauf gestoppt",
-    "metadataFailureOther": "Unspezifischer Fehler"
+    "metadataFailureOther": "Unspezifischer Fehler",
+    "capped": "Es werden die neuesten Briefings angezeigt."
   },
   "systemSearch": {
     "couldNotOpenResult": "Dieses Suchergebnis konnte nicht geöffnet werden"
@@ -5271,6 +5289,7 @@
     "triggers": {
       "title": "Auslöser & Webhooks",
       "subtitle": "Automatisiere Läufe von Cloud Agent per Webhook-Aufruf oder Zeitplan.",
+      "capped": "Es werden die neuesten Auslöser angezeigt.",
       "new": "Neuer Auslöser",
       "create": "Auslöser erstellen",
       "emptyTitle": "Noch keine Auslöser",
@@ -5492,7 +5511,24 @@
     "enableNewModels": "Neue Modelle standardmäßig aktivieren",
     "enableNewModelsNote": "Mitglieder können neue Modelle nutzen, sobald ein aktivierter Anbieter sie anbietet.",
     "disableNewModelsNote": "Neue Modelle bleiben deaktiviert, bis ein Admin sie im Tab „Modelle“ aktiviert. Jedes neue Modell wird im Audit-Log aufgeführt.",
-    "newModelsAutoTierRefusal": "Ersetze jede Organization-Auto-Stufe, die als Route oder Fallback verwendet wird, bevor du neue Modelle standardmäßig deaktivierst."
+    "newModelsAutoTierRefusal": "Ersetze jede Organization-Auto-Stufe, die als Route oder Fallback verwendet wird, bevor du neue Modelle standardmäßig deaktivierst.",
+    "providersFilteredEmpty": "Keine Anbieter entsprechen diesen Filtern.",
+    "providerFiltersTitle": "Anbieterfilter",
+    "providerFiltersOpen": "Filter",
+    "providerFilterNoTraining": "Kein Training",
+    "providerFilterZdr": "Keine Datenaufbewahrung (ZDR)",
+    "providerFilterReported": "Gemeldet",
+    "providerFilterNotGuaranteed": "Nicht garantiert",
+    "providerFilterLocation": "Hauptsitz",
+    "providerFilterLocationEmpty": "Keine Informationen zum Hauptsitz verfügbar.",
+    "providerFilterChipNoTraining": "Kein Training: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Standort: {{value}}",
+    "providerFilterRemove": "{{filter}} entfernen",
+    "providerMetadataError": "Anbieterdetails konnten nicht geladen werden.",
+    "providerMetadataErrorDescription": "Versuche es erneut, um Richtlinien-Badges und Hauptsitzfilter anzuzeigen.",
+    "providerBadgeSafetyOnly": "Nur Sicherheit",
+    "providerBadgeByokRequired": "BYOK erforderlich"
   },
   "settingsSearch": {
     "placeholder": "Einstellungen suchen",

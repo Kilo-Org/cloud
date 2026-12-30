@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { backendFailureKey } from './backend-target';
 import { type GgufContext, ggufModelClient } from './gguf-client';
 import { type GgufModelFile } from './gguf-records';
+import { DeltaAccumulator } from './gguf-stream';
 
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 
@@ -202,6 +203,91 @@ describe('an answer over a downloaded model', () => {
     expect(calls[1]?.name).toBe('time');
     expect(calls[1]?.id).toMatch(/^gguf-\d+-call-1$/);
     expect(doneOf(events)?.stop).toBe('tools');
+  });
+
+  it('streams raw token callbacks directly and emits only the final remainder', async () => {
+    const { context } = contextOf(PLAIN_TEMPLATE, async (_params, onToken) => {
+      onToken?.({ token: 'Hel' });
+      onToken?.({ token: '' });
+      onToken?.({ token: 'lo' });
+      return { text: 'Hello there', tokens_evaluated: 2, tokens_predicted: 3, stopped_eos: true };
+    });
+
+    const events = await collect(clientWith([context]).client.stream(request));
+
+    expect(textOf(events)).toEqual(['Hel', 'lo', ' there']);
+  });
+
+  it('ignores parser snapshots that do not strictly extend the emitted text', async () => {
+    const { context } = contextOf(TOOL_TEMPLATE, async (_params, onToken) => {
+      onToken?.({ token: 'Hel', content: 'Hel', accumulated_text: 'Hel' });
+      onToken?.({ token: 'lo', content: 'Hello', accumulated_text: 'Hello' });
+      onToken?.({ token: 'X', content: 'Hell', accumulated_text: 'Hell' });
+      onToken?.({ token: 'Y', content: 'Helpxxx', accumulated_text: 'Helpxxx' });
+      return {
+        text: 'Hello',
+        content: 'Hello',
+        accumulated_text: 'Hello',
+        tool_calls: [],
+        tokens_evaluated: 2,
+        tokens_predicted: 2,
+        stopped_eos: true,
+      };
+    });
+
+    const events = await collect(clientWith([context]).client.stream(request));
+
+    expect(textOf(events)).toEqual(['Hel', 'lo']);
+  });
+
+  it('does not count empty raw tokens as a started answer when completion fails', async () => {
+    const { context } = contextOf(PLAIN_TEMPLATE, async (_params, onToken) => {
+      onToken?.({ token: '' });
+      throw new Error('native failure');
+    });
+
+    const outcome = await Effect.runPromise(
+      Effect.result(Stream.runCollect(clientWith([context]).client.stream(request)))
+    );
+
+    expect(Result.isFailure(outcome)).toBe(true);
+    if (Result.isFailure(outcome)) {
+      expect(outcome.failure).toMatchObject({ reason: 'unsupported' });
+    }
+  });
+});
+
+describe('the delta accumulator', () => {
+  it('appends raw deltas with linear work and no per-token prefix scan', () => {
+    const accumulator = new DeltaAccumulator();
+    const tokens = Array.from({ length: 2000 }, () => 'abcd');
+    const emitted: string[] = [];
+    for (const token of tokens) {
+      const delta = accumulator.appendDelta(token);
+      if (delta.length > 0) {
+        emitted.push(delta);
+      }
+    }
+
+    expect(emitted.join('')).toBe(tokens.join(''));
+    expect(accumulator.emittedLength).toBe(8000);
+    expect(accumulator.workCount).toBe(8000);
+    expect(accumulator.acceptSnapshot(tokens.join(''))).toBe('');
+    expect(accumulator.workCount).toBe(8000);
+  });
+
+  it('accepts only strict prefix extensions of cumulative snapshots', () => {
+    const accumulator = new DeltaAccumulator();
+
+    expect(accumulator.acceptSnapshot('abc')).toBe('abc');
+    expect(accumulator.acceptSnapshot('ab')).toBe('');
+    expect(accumulator.acceptSnapshot('abx')).toBe('');
+    expect(accumulator.acceptSnapshot('abx!')).toBe('');
+    expect(accumulator.acceptSnapshot('abcd')).toBe('d');
+    expect(accumulator.acceptSnapshot('abcd')).toBe('');
+    expect(accumulator.appendDelta('!')).toBe('!');
+    expect(accumulator.acceptSnapshot('abcd!!')).toBe('!');
+    expect(accumulator.emittedLength).toBe(6);
   });
 });
 

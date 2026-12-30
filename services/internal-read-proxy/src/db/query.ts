@@ -30,7 +30,13 @@ export const DB_MAX_HARD_BUDGET_MS =
   INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS + DB_CONNECT_TIMEOUT_MS + DB_TEARDOWN_BUDGET_MS;
 const MAX_SINGLE_ROW_WIRE_BYTES = 262_144; // 256 KiB text wire size per row
 // Internal wrapper columns added by the bounded SELECT (`rn`, `len`, `cum`, `more`).
-export const INTERNAL_QUERY_COLUMN_COUNT = 4;
+export const INTERNAL_QUERY_COLUMN_OFFSETS = {
+  rn: 0,
+  len: 1,
+  cum: 2,
+  more: 3,
+} as const;
+export const INTERNAL_QUERY_COLUMN_COUNT = Object.keys(INTERNAL_QUERY_COLUMN_OFFSETS).length;
 // Conservative worst-case RowDescription budget per returned column (~1 KiB + envelope slack).
 const ROW_DESCRIPTION_BYTES_PER_COLUMN = 1_024;
 const ROW_DESCRIPTION_ENVELOPE_BYTES = 5_000;
@@ -261,10 +267,21 @@ type DbErrorResult =
   | { status: 'query_error'; code: string; message: string };
 
 /** Maps a thrown `pg` failure to the caller's result for the query and explain routes. */
-function pgErrorResult(error: unknown, flags: PgErrorFlags): DbErrorResult {
-  if (flags.hardDeadlineFired) return { status: 'timeout' };
-  if (flags.wireTripped) return { status: 'response_too_large' };
+function pgErrorResult(
+  error: unknown,
+  flags: PgErrorFlags,
+  onErrorCode?: (code: string) => void
+): DbErrorResult {
+  if (flags.hardDeadlineFired) {
+    onErrorCode?.('57014');
+    return { status: 'timeout' };
+  }
+  if (flags.wireTripped) {
+    onErrorCode?.('ROW_TOO_LARGE');
+    return { status: 'response_too_large' };
+  }
   const mapped = mapPgError(error);
+  onErrorCode?.(mapped.code);
   if (mapped.status === 'timeout') return { status: 'timeout' };
   if (mapped.status === 'response_too_large') return { status: 'response_too_large' };
   if (mapped.status === 'unavailable') return { status: 'unavailable', retryAfterSeconds: 10 };
@@ -314,6 +331,7 @@ async function withReadOnlyClient<R>(options: {
       ? Math.min(defaultHardBudgetMs, options.executeOptions.hardDeadlineMs - startedAt)
       : defaultHardBudgetMs;
   if (hardBudgetMs <= 1_000) {
+    options.executeOptions.onErrorCode?.('57014');
     return { status: 'timeout' };
   }
   const timeoutMs = Math.min(requestedTimeoutMs, Math.max(1_000, hardBudgetMs - 1_000));
@@ -371,7 +389,10 @@ async function withReadOnlyClient<R>(options: {
   try {
     await client.connect();
     const afterConnectMs = remainingMs();
-    if (afterConnectMs === null) return { status: 'timeout' };
+    if (afterConnectMs === null) {
+      options.executeOptions.onErrorCode?.('57014');
+      return { status: 'timeout' };
+    }
     wireLimit = attachWireByteLimit(client, options.maxWireBytes);
     // One simple-query exchange for the whole trusted preamble (was 4 sequential exchanges).
     await runWithReadTimeout(() =>
@@ -380,7 +401,10 @@ async function withReadOnlyClient<R>(options: {
       )
     );
     inTransaction = true;
-    if (remainingMs() === null) return { status: 'timeout' };
+    if (remainingMs() === null) {
+      options.executeOptions.onErrorCode?.('57014');
+      return { status: 'timeout' };
+    }
     return await options.run({
       client,
       wireLimit,
@@ -391,10 +415,14 @@ async function withReadOnlyClient<R>(options: {
       runWithReadTimeout,
     });
   } catch (error) {
-    return pgErrorResult(error, {
-      hardDeadlineFired: hardDeadline.fired() || readTimeoutFired,
-      wireTripped: wireLimit?.tripped() ?? false,
-    });
+    return pgErrorResult(
+      error,
+      {
+        hardDeadlineFired: hardDeadline.fired() || readTimeoutFired,
+        wireTripped: wireLimit?.tripped() ?? false,
+      },
+      options.executeOptions.onErrorCode
+    );
   } finally {
     // Only issue ROLLBACK when the transaction actually opened and the transport is still
     // usable and within budget; bound it with a short timer so cleanup can never hang.
@@ -480,6 +508,8 @@ export type ExecuteQueryOptions = {
   waitUntil?: (promise: Promise<unknown>) => void;
   /** Exposes the bounded teardown promise so callers can hold resources until it settles. */
   onTeardown?: (promise: Promise<unknown>) => void;
+  /** Reports the bounded failure code for `query.failed` audit events without changing results. */
+  onErrorCode?: (code: string) => void;
 };
 
 type ExecutedDbQueryInternal = {
@@ -513,6 +543,7 @@ async function executeReadOnlyQueryInternal(
     run: async ({ client, sql, startedAt, remainingMs, destroySocket }) => {
       const deadlineBudgetMs = remainingMs();
       if (deadlineBudgetMs === null) {
+        options.onErrorCode?.('57014');
         return { result: { status: 'timeout' } };
       }
       // Single-shot byte-budgeted SELECT using streaming WindowAgg (`ROWS UNBOUNDED PRECEDING`)
@@ -572,7 +603,7 @@ async function executeReadOnlyQueryInternal(
 
       const initColumns = (fields: readonly pg.FieldDef[]): boolean => {
         if (columns !== null) return true;
-        userFieldCount = Math.max(0, fields.length - 4);
+        userFieldCount = Math.max(0, fields.length - INTERNAL_QUERY_COLUMN_COUNT);
         if (userFieldCount > INTERNAL_READ_PROXY_DB_MAX_COLUMNS) {
           earlyOutcome = {
             result: {
@@ -673,11 +704,14 @@ async function executeReadOnlyQueryInternal(
           return;
         }
         // Defense-in-depth contiguity guard: never silently skip a missing middle row.
-        if (Number(rawRow[userFieldCount]) !== emittedRowCount + 1) {
+        if (
+          Number(rawRow[userFieldCount + INTERNAL_QUERY_COLUMN_OFFSETS.rn]) !==
+          emittedRowCount + 1
+        ) {
           tripCap();
           return;
         }
-        const hasMore = Boolean(rawRow[userFieldCount + 3]);
+        const hasMore = Boolean(rawRow[userFieldCount + INTERNAL_QUERY_COLUMN_OFFSETS.more]);
         const serializedRow = new Array<unknown>(userFieldCount);
         for (let c = 0; c < userFieldCount; c += 1) {
           serializedRow[c] = serializeCell(rawRow[c]);
@@ -690,6 +724,7 @@ async function executeReadOnlyQueryInternal(
           const rowBytes = rowChunk.byteLength + 1;
           if (approxBytes + rowBytes > INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES) {
             if (emittedRowCount === 0) {
+              options.onErrorCode?.('ROW_TOO_LARGE');
               earlyOutcome = { result: { status: 'response_too_large' } };
               destroySocket();
               finishOk();
@@ -705,6 +740,7 @@ async function executeReadOnlyQueryInternal(
           const rowBytes = utf8ByteLength(rowJson) + 1;
           if (approxBytes + rowBytes > INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES) {
             if (emittedRowCount === 0) {
+              options.onErrorCode?.('ROW_TOO_LARGE');
               earlyOutcome = { result: { status: 'response_too_large' } };
               destroySocket();
               finishOk();
@@ -727,6 +763,7 @@ async function executeReadOnlyQueryInternal(
       }
 
       if (remainingMs() === null) {
+        options.onErrorCode?.('57014');
         return { result: { status: 'timeout' } };
       }
 
@@ -769,6 +806,7 @@ async function executeReadOnlyQueryInternal(
           totalBytes += rowChunks.length - 1; // comma separators between encoded rows
         }
         if (totalBytes > INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES) {
+          options.onErrorCode?.('ROW_TOO_LARGE');
           return { result: { status: 'response_too_large' } };
         }
         const preEncodedBody = new Uint8Array(totalBytes);
@@ -856,7 +894,10 @@ export async function executeReadOnlyExplain(
           queryMode: 'extended',
         })
       );
-      if (remainingMs() === null) return { status: 'timeout' };
+      if (remainingMs() === null) {
+        options.onErrorCode?.('57014');
+        return { status: 'timeout' };
+      }
       const firstRow = explained.rows[0];
       const plan: unknown = firstRow === undefined ? null : (firstRow['QUERY PLAN'] ?? null);
       return {

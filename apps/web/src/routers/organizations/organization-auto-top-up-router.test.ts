@@ -1,4 +1,5 @@
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter, type CallerForRouterOptions } from '@/routers/router-test-caller';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   auto_top_up_configs,
@@ -27,10 +28,19 @@ import {
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
 import type Stripe from 'stripe';
 import { invalidatePaymentMethodInfoCache } from '@/lib/stripePaymentMethodInfo';
-import { getOrganizationAutoTopUpConfigRow } from '@/routers/organizations/organization-auto-top-up-router';
+import {
+  getOrganizationAutoTopUpConfigRow,
+  organizationAutoTopUpRouter,
+} from '@/routers/organizations/organization-auto-top-up-router';
 import { TRPCError } from '@trpc/server';
 import { assertChargeAllowed } from '@kilocode/web-shared/lib/bouncer/charge-gate';
 import { findOrganizationPayerFamily } from '@kilocode/worker-utils/account-access';
+
+const testRouter = createTRPCRouter({
+  organizations: createTRPCRouter({ autoTopUp: organizationAutoTopUpRouter }),
+});
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
 
 // Mock Stripe client to avoid API calls in tests
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => {

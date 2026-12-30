@@ -15,6 +15,7 @@ const notificationsMock = vi.hoisted(() => ({
 
 const trpcMock = vi.hoisted(() => ({
   getMyPushTokens: { query: vi.fn() },
+  lookupDeliveryRegistrations: { query: vi.fn() },
   registerPushToken: { mutate: vi.fn() },
   unregisterPushToken: { mutate: vi.fn() },
 }));
@@ -99,6 +100,7 @@ describe('attemptPushRegistrationReconciliation', () => {
 
     expect(outcome).toEqual({ kind: 'no-permission' });
     expect(trpcMock.getMyPushTokens.query).not.toHaveBeenCalled();
+    expect(trpcMock.lookupDeliveryRegistrations.query).not.toHaveBeenCalled();
     expect(trpcMock.registerPushToken.mutate).not.toHaveBeenCalled();
   });
 
@@ -109,6 +111,7 @@ describe('attemptPushRegistrationReconciliation', () => {
 
     expect(outcome).toEqual({ kind: 'lookup-failed' });
     expect(trpcMock.getMyPushTokens.query).not.toHaveBeenCalled();
+    expect(trpcMock.lookupDeliveryRegistrations.query).not.toHaveBeenCalled();
     expect(trpcMock.registerPushToken.mutate).not.toHaveBeenCalled();
   });
 
@@ -118,14 +121,19 @@ describe('attemptPushRegistrationReconciliation', () => {
       token: 'push-1',
     });
     // A null locale is English, and English is the active language.
-    trpcMock.getMyPushTokens.query.mockResolvedValue([
-      { token: 'push-1', platform: 'ios', locale: null, appVersion: '1.0.4' },
-    ]);
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({
+      expo: { id: 1, updatedAt: 'v1', locale: null, appVersion: '1.0.4' },
+      activity: [],
+    });
     trpcMock.registerPushToken.mutate.mockResolvedValue({ success: true });
 
     const outcome = await attemptPushRegistrationReconciliation('u1');
 
     expect(outcome).toEqual({ kind: 'already-registered' });
+    expect(trpcMock.lookupDeliveryRegistrations.query).toHaveBeenCalledWith({
+      expoToken: 'push-1',
+    });
+    expect(trpcMock.getMyPushTokens.query).not.toHaveBeenCalled();
     expect(trpcMock.registerPushToken.mutate).not.toHaveBeenCalled();
     expect(queryClientMock.invalidateQueries).not.toHaveBeenCalled();
   });
@@ -138,9 +146,10 @@ describe('attemptPushRegistrationReconciliation', () => {
       kind: 'token',
       token: 'push-1',
     });
-    trpcMock.getMyPushTokens.query.mockResolvedValue([
-      { token: 'push-1', platform: 'android', locale: 'en', appVersion: '1.0.10' },
-    ]);
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({
+      expo: { id: 1, updatedAt: 'v1', locale: 'en', appVersion: '1.0.10' },
+      activity: [],
+    });
     trpcMock.registerPushToken.mutate.mockResolvedValue({ success: true });
     notificationsMock.getPlatform.mockReturnValue('android');
     appMetadataMock.nativeApplicationVersion = '1.0.11';
@@ -163,9 +172,10 @@ describe('attemptPushRegistrationReconciliation', () => {
     });
     // A row written before the version column existed, or by a build that could
     // not state one.
-    trpcMock.getMyPushTokens.query.mockResolvedValue([
-      { token: 'push-1', platform: 'android', locale: 'en', appVersion: null },
-    ]);
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({
+      expo: { id: 1, updatedAt: 'v1', locale: 'en', appVersion: null },
+      activity: [],
+    });
     trpcMock.registerPushToken.mutate.mockResolvedValue({ success: true });
     notificationsMock.getPlatform.mockReturnValue('android');
     appMetadataMock.nativeApplicationVersion = '1.0.11';
@@ -186,9 +196,10 @@ describe('attemptPushRegistrationReconciliation', () => {
       kind: 'token',
       token: 'push-1',
     });
-    trpcMock.getMyPushTokens.query.mockResolvedValue([
-      { token: 'push-1', platform: 'android', locale: 'en', appVersion: '1.0.11' },
-    ]);
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({
+      expo: { id: 1, updatedAt: 'v1', locale: 'en', appVersion: '1.0.11' },
+      activity: [],
+    });
     trpcMock.registerPushToken.mutate.mockResolvedValue({ success: true });
     appMetadataMock.nativeApplicationVersion = null;
 
@@ -206,9 +217,10 @@ describe('attemptPushRegistrationReconciliation', () => {
       kind: 'token',
       token: 'push-1',
     });
-    trpcMock.getMyPushTokens.query.mockResolvedValue([
-      { token: 'push-1', platform: 'ios', locale: 'de' },
-    ]);
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({
+      expo: { id: 1, updatedAt: 'v1', locale: 'de', appVersion: '1.0.4' },
+      activity: [],
+    });
     trpcMock.registerPushToken.mutate.mockResolvedValue({ success: true });
 
     const outcome = await attemptPushRegistrationReconciliation('u2');
@@ -227,7 +239,7 @@ describe('attemptPushRegistrationReconciliation', () => {
       kind: 'token',
       token: 'push-1',
     });
-    trpcMock.getMyPushTokens.query.mockResolvedValue([]);
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({ expo: null, activity: [] });
     trpcMock.registerPushToken.mutate.mockResolvedValue({ success: true });
 
     const outcome = await attemptPushRegistrationReconciliation('u1');
@@ -247,7 +259,7 @@ describe('attemptPushRegistrationReconciliation', () => {
       kind: 'token',
       token: 'push-1',
     });
-    trpcMock.getMyPushTokens.query.mockRejectedValue(new Error('server 500'));
+    trpcMock.lookupDeliveryRegistrations.query.mockRejectedValue(new Error('server 500'));
 
     const outcome = await attemptPushRegistrationReconciliation('u1');
 
@@ -261,7 +273,7 @@ describe('attemptPushRegistrationReconciliation', () => {
       kind: 'token',
       token: 'push-1',
     });
-    trpcMock.getMyPushTokens.query.mockResolvedValue([]);
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({ expo: null, activity: [] });
     trpcMock.registerPushToken.mutate.mockRejectedValue(new Error('server 500'));
 
     const outcome = await attemptPushRegistrationReconciliation('u1');
@@ -275,7 +287,7 @@ describe('attemptPushRegistrationReconciliation', () => {
       kind: 'token',
       token: 'push-1',
     });
-    trpcMock.getMyPushTokens.query.mockResolvedValue([]);
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({ expo: null, activity: [] });
     trpcMock.registerPushToken.mutate.mockResolvedValue({ success: true });
 
     const first = await attemptPushRegistrationReconciliation('u1');
@@ -290,7 +302,7 @@ describe('attemptPushRegistrationReconciliation', () => {
       kind: 'token',
       token: 'push-1',
     });
-    trpcMock.getMyPushTokens.query.mockResolvedValue([]);
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({ expo: null, activity: [] });
     trpcMock.registerPushToken.mutate.mockResolvedValue({ success: true });
 
     const first = await attemptPushRegistrationReconciliation('u1');
@@ -312,7 +324,7 @@ describe('attemptPushRegistrationReconciliation', () => {
       await readGate;
       return { kind: 'token', token: 'push-1' };
     });
-    trpcMock.getMyPushTokens.query.mockResolvedValue([]);
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({ expo: null, activity: [] });
     trpcMock.registerPushToken.mutate.mockResolvedValue({ success: true });
 
     const first = attemptPushRegistrationReconciliation('u1');
@@ -333,7 +345,7 @@ describe('attemptPushRegistrationReconciliation', () => {
       await readGate;
       return { kind: 'token', token: 'push-1' };
     });
-    trpcMock.getMyPushTokens.query.mockResolvedValue([]);
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({ expo: null, activity: [] });
     trpcMock.registerPushToken.mutate.mockResolvedValue({ success: true });
 
     const first = attemptPushRegistrationReconciliation('u1');
@@ -357,7 +369,7 @@ describe('attemptPushRegistrationReconciliation', () => {
       kind: 'token',
       token: 'push-1',
     });
-    trpcMock.getMyPushTokens.query.mockResolvedValue([]);
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({ expo: null, activity: [] });
     const gate = { release: null as (() => void) | null };
     const registerGate = new Promise<void>(resolve => {
       gate.release = resolve;
@@ -388,7 +400,7 @@ describe('attemptPushRegistrationReconciliation', () => {
       kind: 'token',
       token: 'push-1',
     });
-    trpcMock.getMyPushTokens.query.mockResolvedValue([]);
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({ expo: null, activity: [] });
     trpcMock.registerPushToken.mutate.mockResolvedValue({ success: true });
 
     const gate = { release: null as (() => void) | null };
@@ -408,7 +420,7 @@ describe('attemptPushRegistrationReconciliation', () => {
       setTimeout(resolve, 0);
     });
 
-    expect(trpcMock.getMyPushTokens.query).not.toHaveBeenCalled();
+    expect(trpcMock.lookupDeliveryRegistrations.query).not.toHaveBeenCalled();
     expect(trpcMock.registerPushToken.mutate).not.toHaveBeenCalled();
 
     gate.release?.();
@@ -427,15 +439,15 @@ describe('attemptPushRegistrationReconciliation', () => {
     const lookupGate = new Promise<void>(resolve => {
       gate.release = resolve;
     });
-    trpcMock.getMyPushTokens.query.mockImplementation(async () => {
+    trpcMock.lookupDeliveryRegistrations.query.mockImplementation(async () => {
       await lookupGate;
-      return [];
+      return { expo: null, activity: [] };
     });
     trpcMock.registerPushToken.mutate.mockResolvedValue({ success: true });
 
     const attempt = attemptPushRegistrationReconciliation('u1');
     await vi.waitFor(() => {
-      expect(trpcMock.getMyPushTokens.query).toHaveBeenCalled();
+      expect(trpcMock.lookupDeliveryRegistrations.query).toHaveBeenCalled();
     });
 
     // A sign-out advanced the epoch after the lookup but before the mutate:
@@ -455,7 +467,7 @@ describe('attemptPushRegistrationReconciliation', () => {
       kind: 'token',
       token: 'push-1',
     });
-    trpcMock.getMyPushTokens.query.mockResolvedValue([]);
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({ expo: null, activity: [] });
     trpcMock.registerPushToken.mutate.mockResolvedValue({ success: true });
 
     const first = await attemptPushRegistrationReconciliation('u1');
@@ -478,9 +490,10 @@ describe('attemptPushRegistrationReconciliation', () => {
       kind: 'token',
       token: 'push-1',
     });
-    trpcMock.getMyPushTokens.query.mockResolvedValue([
-      { token: 'push-1', platform: 'ios', locale: null, appVersion: '1.0.4' },
-    ]);
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({
+      expo: { id: 1, updatedAt: 'v1', locale: null, appVersion: '1.0.4' },
+      activity: [],
+    });
     trpcMock.registerPushToken.mutate.mockResolvedValue({ success: true });
 
     const first = await attemptPushRegistrationReconciliation('u1');
@@ -503,7 +516,7 @@ describe('attemptPushRegistrationReconciliation', () => {
       kind: 'token',
       token: 'push-1',
     });
-    trpcMock.getMyPushTokens.query.mockResolvedValue([]);
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({ expo: null, activity: [] });
     trpcMock.registerPushToken.mutate.mockRejectedValueOnce(new Error('server 500'));
 
     languageMock.getResolvedLanguage.mockReturnValue('es');
@@ -547,7 +560,7 @@ describe('subscribeToPushTokenRotation', () => {
       kind: 'token',
       token: 'push-1',
     });
-    trpcMock.getMyPushTokens.query.mockResolvedValue([]);
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({ expo: null, activity: [] });
     trpcMock.registerPushToken.mutate.mockResolvedValue({ success: true });
 
     const unsubscribe = subscribeToPushTokenRotation('u1');
@@ -588,7 +601,7 @@ describe('subscribeToPushTokenRotation', () => {
       kind: 'token',
       token: 'push-1',
     });
-    trpcMock.getMyPushTokens.query.mockResolvedValue([]);
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({ expo: null, activity: [] });
     trpcMock.registerPushToken.mutate.mockResolvedValue({ success: true });
 
     subscribeToPushTokenRotation('u1');
@@ -621,6 +634,7 @@ describe('subscribeToPushTokenRotation', () => {
 
     expect(notificationsMock.getDevicePushTokenOutcome).not.toHaveBeenCalled();
     expect(trpcMock.getMyPushTokens.query).not.toHaveBeenCalled();
+    expect(trpcMock.lookupDeliveryRegistrations.query).not.toHaveBeenCalled();
   });
 
   it('cancels all pending rotation timeouts and ignores late events after unsubscribe', async () => {
@@ -643,5 +657,6 @@ describe('subscribeToPushTokenRotation', () => {
 
     expect(notificationsMock.getDevicePushTokenOutcome).not.toHaveBeenCalled();
     expect(trpcMock.getMyPushTokens.query).not.toHaveBeenCalled();
+    expect(trpcMock.lookupDeliveryRegistrations.query).not.toHaveBeenCalled();
   });
 });

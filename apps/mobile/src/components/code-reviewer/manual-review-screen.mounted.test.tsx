@@ -44,6 +44,8 @@ const status = vi.hoisted(() => ({
   connected: true,
   gitlabConnected: false,
   loading: false,
+  githubLoading: null as boolean | null,
+  gitlabLoading: null as boolean | null,
   errorCode: null as string | null,
   pending: false,
   mutate: vi.fn(),
@@ -236,7 +238,7 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
   PERSONAL_SCOPE: 'personal',
   useGitHubStatus: () => ({
     data: { connected: status.connected },
-    isLoading: status.loading,
+    isLoading: status.githubLoading ?? status.loading,
     isError: status.errorCode !== null,
     error: { data: { code: status.errorCode } },
     isFetching: false,
@@ -244,7 +246,7 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
   }),
   useGitLabStatus: () => ({
     data: { connected: status.gitlabConnected },
-    isLoading: status.loading,
+    isLoading: status.gitlabLoading ?? status.loading,
     isError: status.errorCode !== null,
     error: { data: { code: status.errorCode } },
     isFetching: false,
@@ -391,6 +393,8 @@ beforeEach(() => {
   status.connected = true;
   status.gitlabConnected = false;
   status.loading = false;
+  status.githubLoading = null;
+  status.gitlabLoading = null;
   status.errorCode = null;
   status.pending = false;
   status.mutate.mockReset();
@@ -612,6 +616,81 @@ describe('ManualReviewScreen query gating', () => {
 
     expect(hookCalls.reviewConfigCalls.every(call => call.enabled === false)).toBe(true);
     expect(hookCalls.reviewerModelsCalls.every(call => call.enabled === false)).toBe(true);
+
+    unmount();
+  });
+
+  it('keeps cached connected status and the form after a background refetch error', async () => {
+    status.connected = true;
+    status.gitlabConnected = false;
+    status.errorCode = 'INTERNAL_SERVER_ERROR';
+    const { renderer, unmount } = await renderScreen();
+
+    expect(findAllOfType(renderer.root, 'QueryError')).toHaveLength(0);
+    expect(findAllOfType(renderer.root, 'ScrollView').length).toBeGreaterThan(0);
+    expect(hookCalls.reviewConfigCalls.filter(call => call.enabled === true)).toEqual([
+      { scope: 'personal', platform: 'github', enabled: true },
+    ]);
+    expect(hookCalls.reviewerModelsCalls.some(call => call.enabled === true)).toBe(true);
+
+    unmount();
+  });
+
+  it('starts the config and model queries when GitHub settles connected while GitLab still loads', async () => {
+    status.githubLoading = false;
+    status.gitlabLoading = true;
+    status.connected = true;
+    status.gitlabConnected = false;
+    const { renderer, unmount } = await renderScreen();
+
+    expect(hookCalls.reviewConfigCalls.filter(call => call.enabled === true)).toEqual([
+      { scope: 'personal', platform: 'github', enabled: true },
+    ]);
+    expect(hookCalls.reviewerModelsCalls.some(call => call.enabled === true)).toBe(true);
+    expect(findAllOfType(renderer.root, 'ScrollView')).toHaveLength(0);
+
+    unmount();
+  });
+
+  it('starts the GitLab config and model queries when GitLab settles connected while GitHub still loads', async () => {
+    status.githubLoading = true;
+    status.gitlabLoading = false;
+    status.connected = false;
+    status.gitlabConnected = true;
+    const { renderer, unmount } = await renderScreen();
+
+    expect(hookCalls.reviewConfigCalls.filter(call => call.enabled === true)).toEqual([
+      { scope: 'personal', platform: 'gitlab', enabled: true },
+    ]);
+    expect(hookCalls.reviewerModelsCalls.some(call => call.enabled === true)).toBe(true);
+    expect(findAllOfType(renderer.root, 'ScrollView')).toHaveLength(0);
+
+    unmount();
+  });
+
+  it('keeps both queries disabled when one status settles disconnected while the other loads', async () => {
+    status.githubLoading = false;
+    status.gitlabLoading = true;
+    status.connected = false;
+    status.gitlabConnected = true;
+    const { unmount } = await renderScreen();
+
+    expect(hookCalls.reviewConfigCalls.every(call => call.enabled === false)).toBe(true);
+    expect(hookCalls.reviewerModelsCalls.every(call => call.enabled === false)).toBe(true);
+
+    unmount();
+  });
+
+  it('does not treat cached connected data on a loading status as connected', async () => {
+    status.githubLoading = true;
+    status.gitlabLoading = false;
+    status.connected = true;
+    status.gitlabConnected = false;
+    const { renderer, unmount } = await renderScreen();
+
+    expect(hookCalls.reviewConfigCalls.every(call => call.enabled === false)).toBe(true);
+    expect(hookCalls.reviewerModelsCalls.every(call => call.enabled === false)).toBe(true);
+    expect(findAllOfType(renderer.root, 'ScrollView')).toHaveLength(0);
 
     unmount();
   });

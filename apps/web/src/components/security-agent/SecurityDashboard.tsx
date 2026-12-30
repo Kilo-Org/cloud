@@ -36,6 +36,7 @@ import {
   getActionPostureCounts,
   getAnalysisIncompleteCount as getSharedAnalysisIncompleteCount,
   getSlaComplianceTone,
+  isActiveAnalysisStatus,
 } from '@kilocode/app-shared/security-agent';
 import { RepositoryFilter } from './RepositoryFilter';
 import { SecurityAgentActionBar, SecurityAgentActionBarField } from './SecurityAgentActionBar';
@@ -546,7 +547,7 @@ function AttentionCard({
     heading = `${severity} finding needs analysis`;
     description =
       'Advisory severity is known, but project risk is not. Review code usage before choosing remediation or dismissal.';
-  } else if (finding.analysisStatus === 'pending' || finding.analysisStatus === 'running') {
+  } else if (isActiveAnalysisStatus(finding.analysisStatus)) {
     heading = `${severity} finding analysis is in progress`;
     description = 'Open the finding to review current analysis status and source details.';
   } else if (finding.isExploitable === true) {

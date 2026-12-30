@@ -2965,7 +2965,8 @@ describe('user router - self-serve avatars', () => {
       .where(eq(user_avatars.user_id, user.id));
     expect(rowsAfterSecond).toEqual([{ id: secondId }]);
 
-    await caller.user.removeAvatar();
+    const removed = await caller.user.removeAvatar();
+    expect(removed).toEqual({ success: true, image_url: null });
 
     const rowsAfterRemove = await db
       .select({ id: user_avatars.id })

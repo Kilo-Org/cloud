@@ -671,6 +671,20 @@ test('stops property initializer slices at top-level semicolons', () => {
   assert.deepEqual(violations([['scripts/semicolon.kt', source]], []), []);
 });
 
+test('HomeWidgetStore waivers match its current unguarded parses', () => {
+  const files = [...trackedSources()];
+  const homeWidget = files.filter(([path]) => path === HOME_WIDGET_STORE);
+  assert.deepEqual(violations(homeWidget, []), [
+    `Unwaived unguarded-prefs-json ${HOME_WIDGET_STORE}:86`,
+    `Unwaived unguarded-prefs-json ${HOME_WIDGET_STORE}:232`,
+    `Unwaived unguarded-prefs-json ${HOME_WIDGET_STORE}:263`,
+    `Unwaived unguarded-prefs-json ${HOME_WIDGET_STORE}:308`,
+    `Unwaived unguarded-prefs-json ${HOME_WIDGET_STORE}:354`,
+    `Unwaived unguarded-prefs-json ${HOME_WIDGET_STORE}:386`,
+  ]);
+  assert.deepEqual(violations(files), []);
+});
+
 test('tracked Android Kotlin modules match the exact baseline inventory', () => {
   const files = [...trackedSources()];
   const paths = files.map(([path]) => path);
@@ -679,5 +693,16 @@ test('tracked Android Kotlin modules match the exact baseline inventory', () => 
     paths.includes(SESSION_NOTIFICATIONS),
     'trackedSources must include SessionNotifications.kt'
   );
-  assert.deepEqual(violations(files), []);
+  const unwaived = violations(files, []);
+  for (const line of [64, 142, 500, 513]) {
+    assert.ok(
+      unwaived.includes(`Unwaived unguarded-prefs-json ${SESSION_NOTIFICATIONS}:${line}`),
+      `SessionNotifications.kt:${line} must be reported as an unguarded parse`
+    );
+  }
+  assert.deepEqual(
+    violations(files),
+    [],
+    'the baseline must waive every current occurrence without any stale line entries'
+  );
 });

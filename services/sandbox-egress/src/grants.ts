@@ -174,8 +174,6 @@ export function createGrantRegistry(
       }
       return {
         policy: current,
-        // The link pushes every change in order, so the current grant is already the newest one.
-        refresh: async () => current(),
         audit: async (row, auditSignal) => {
           const grant = current();
           try {

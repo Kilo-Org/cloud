@@ -25,6 +25,7 @@ type SessionQueryContext = {
   markdownParseCache?: MarkdownParseCache | null;
 };
 type SessionOutputs = inferRouterOutputs<RootRouter>['cliSessionsV2'];
+type ActiveSessionsOutput = inferRouterOutputs<RootRouter>['activeSessions']['list'];
 type RemoveDeletedSessionInput = SessionQueryContext & {
   sessionId: string;
 };
@@ -36,14 +37,16 @@ export function getWorktreeDeletionRedirect(
   url: URL,
   worktreeId: string,
   deletedSessionIds: readonly string[],
-  organizationId?: string
+  organizationId?: string,
+  currentSessionWorktreeId?: string | null
 ): string | null {
   const basePath = organizationId ? `/organizations/${organizationId}/cloud` : '/cloud';
   if (url.pathname !== `${basePath}/chat`) return null;
 
   const sessionId = url.searchParams.get('sessionId');
   const isDeletedSelection = sessionId
-    ? deletedSessionIds.includes(sessionId)
+    ? deletedSessionIds.includes(sessionId) ||
+      (!!currentSessionWorktreeId && currentSessionWorktreeId === worktreeId)
     : url.searchParams.get('worktreeId') === worktreeId;
   return isDeletedSelection ? basePath : null;
 }
@@ -133,8 +136,8 @@ export async function removeDeletedSession({
           }
         : current
   );
-  queryClient.setQueryData(
-    trpc.activeSessions.list.queryKey(),
+  queryClient.setQueriesData<ActiveSessionsOutput>(
+    trpc.activeSessions.list.pathFilter(),
     current =>
       current && {
         ...current,
@@ -218,7 +221,7 @@ export type SessionDeletionFlowDependencies = {
   deleteWorktree: (input: {
     worktreeId: CloudAgentWorktreeId;
     organizationId: string | null;
-    onlyIfSoleSessionId: string;
+    onlyIfSoleSessionId?: string;
   }) => Promise<{
     success: true;
     deletedSessionIds: string[];
@@ -239,6 +242,10 @@ export type SessionDeletionFlowDependencies = {
 export type SessionDeletionFlow = {
   deleteSession: (
     target: SessionDeletionTarget,
+    dependencies: SessionDeletionFlowDependencies
+  ) => Promise<boolean>;
+  deleteWorktree: (
+    worktreeId: string,
     dependencies: SessionDeletionFlowDependencies
   ) => Promise<boolean>;
   isActive: () => boolean;
@@ -316,23 +323,18 @@ async function finishDeletion(
   }
 }
 
-async function deleteWorkspace(
-  target: SessionDeletionTarget,
-  dependencies: SessionDeletionFlowDependencies
+async function executeWorkspaceDeletion(
+  worktreeId: string,
+  dependencies: SessionDeletionFlowDependencies,
+  session?: { sessionId: string; onlyIfSoleSessionId: string }
 ): Promise<boolean> {
-  if (!target.worktreeId) return false;
-
-  const confirmed = await dependencies.confirm(getWorkspaceDeletionConfirmation(target));
-  if (!confirmed) return false;
-
-  const worktreeId = target.worktreeId;
-  dependencies.setSessionPending(target.sessionId, true);
+  if (session) dependencies.setSessionPending(session.sessionId, true);
   dependencies.setWorktreePending(worktreeId, true);
   try {
     const result = await dependencies.deleteWorktree({
       worktreeId: cloudAgentWorktreeIdSchema.parse(worktreeId),
       organizationId: dependencies.organizationId ?? null,
-      onlyIfSoleSessionId: target.sessionId,
+      ...(session ? { onlyIfSoleSessionId: session.onlyIfSoleSessionId } : {}),
     });
     await finishDeletion(dependencies, {
       scope: 'workspace',
@@ -345,7 +347,7 @@ async function deleteWorkspace(
     if (isDeletionNotFoundError(error)) {
       await finishDeletion(dependencies, {
         scope: 'workspace',
-        deletedSessionIds: [target.sessionId],
+        deletedSessionIds: session ? [session.sessionId] : [],
         worktreeId,
         cleanup: 'pending',
       });
@@ -355,9 +357,24 @@ async function deleteWorkspace(
     dependencies.notifyError('Could not delete the workspace', getDeletionErrorMessage(error));
     return false;
   } finally {
-    dependencies.setSessionPending(target.sessionId, false);
+    if (session) dependencies.setSessionPending(session.sessionId, false);
     dependencies.setWorktreePending(worktreeId, false);
   }
+}
+
+async function deleteWorkspace(
+  target: SessionDeletionTarget,
+  dependencies: SessionDeletionFlowDependencies
+): Promise<boolean> {
+  if (!target.worktreeId) return false;
+
+  const confirmed = await dependencies.confirm(getWorkspaceDeletionConfirmation(target));
+  if (!confirmed) return false;
+
+  return executeWorkspaceDeletion(target.worktreeId, dependencies, {
+    sessionId: target.sessionId,
+    onlyIfSoleSessionId: target.sessionId,
+  });
 }
 
 async function performSessionDeletion(
@@ -403,19 +420,27 @@ async function performSessionDeletion(
 
 export function createSessionDeletionFlow(): SessionDeletionFlow {
   let active = false;
+  const runGuarded = async (action: () => Promise<boolean>): Promise<boolean> => {
+    if (active) return false;
+    active = true;
+    try {
+      return await action();
+    } finally {
+      active = false;
+    }
+  };
 
   return {
     isActive: () => active,
-    async deleteSession(target, dependencies) {
-      if (active) return false;
-      active = true;
-      try {
+    deleteSession(target, dependencies) {
+      return runGuarded(async () => {
         const confirmed = await dependencies.confirm(getSessionDeletionConfirmation(target));
         if (!confirmed) return false;
-        return await performSessionDeletion(target, dependencies);
-      } finally {
-        active = false;
-      }
+        return performSessionDeletion(target, dependencies);
+      });
+    },
+    deleteWorktree(worktreeId, dependencies) {
+      return runGuarded(() => executeWorkspaceDeletion(worktreeId, dependencies));
     },
   };
 }

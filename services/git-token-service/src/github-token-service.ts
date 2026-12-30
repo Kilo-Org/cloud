@@ -49,39 +49,46 @@ export type GitHubAppType = 'standard' | 'lite';
 // All organization permissions (such as members:read) and unused or high-risk repository
 // permissions (such as repository_hooks, deployments, administration, secrets) are omitted.
 const SESSION_REPOSITORY_PERMISSION_CEILING = {
-  actions: 'read',
-  checks: 'read',
-  contents: 'write',
-  issues: 'write',
-  metadata: 'read',
-  packages: 'read',
-  pull_requests: 'write',
-  statuses: 'read',
-  workflows: 'write',
+  actions: ['read'],
+  checks: ['read'],
+  contents: ['read', 'write'],
+  issues: ['read', 'write'],
+  metadata: ['read'],
+  packages: ['read'],
+  pull_requests: ['read', 'write'],
+  statuses: ['read'],
+  workflows: ['write'],
 } as const;
 
-const sessionRepositoryPermissionInputSchema = z.object({
-  actions: z.enum(['read', 'write']).optional(),
-  checks: z.enum(['read', 'write']).optional(),
-  contents: z.enum(['read', 'write']).optional(),
-  issues: z.enum(['read', 'write']).optional(),
-  metadata: z.enum(['read', 'write']).optional(),
-  packages: z.enum(['read', 'write']).optional(),
-  pull_requests: z.enum(['read', 'write']).optional(),
-  statuses: z.enum(['read', 'write']).optional(),
-  workflows: z.literal('write').optional(),
-});
+type SessionPermissionKey = keyof typeof SESSION_REPOSITORY_PERMISSION_CEILING;
+type SessionPermissionLevel = 'read' | 'write';
+const SESSION_PERMISSION_KEYS = Object.keys(
+  SESSION_REPOSITORY_PERMISSION_CEILING
+) as SessionPermissionKey[];
+
+function isPermissionLevelAllowed(
+  allowed: readonly SessionPermissionLevel[],
+  level: SessionPermissionLevel
+): boolean {
+  return allowed.includes(level);
+}
+
+const sessionRepositoryPermissionInputSchema = z.object(
+  Object.fromEntries(
+    SESSION_PERMISSION_KEYS.map(key => {
+      const allowed = SESSION_REPOSITORY_PERMISSION_CEILING[key];
+      return [
+        key,
+        isPermissionLevelAllowed(allowed, 'read')
+          ? z.enum(['read', 'write']).optional()
+          : z.literal('write').optional(),
+      ];
+    })
+  ) as z.ZodRawShape
+);
 
 export type SessionRepositoryPermissions = {
-  actions?: 'read';
-  checks?: 'read';
-  contents?: 'read' | 'write';
-  issues?: 'read' | 'write';
-  metadata?: 'read';
-  packages?: 'read';
-  pull_requests?: 'read' | 'write';
-  statuses?: 'read';
-  workflows?: 'write';
+  [K in SessionPermissionKey]?: (typeof SESSION_REPOSITORY_PERMISSION_CEILING)[K][number];
 };
 type RepositoryPermissions = SessionRepositoryPermissions;
 
@@ -90,24 +97,15 @@ export function narrowSessionRepositoryPermissions(
 ): SessionRepositoryPermissions | null {
   const parsed = sessionRepositoryPermissionInputSchema.safeParse(installationPermissions);
   if (!parsed.success) return null;
-  const granted = parsed.data;
+  const granted = parsed.data as Record<SessionPermissionKey, SessionPermissionLevel | undefined>;
   const narrowed: SessionRepositoryPermissions = {};
-  if (granted.actions !== undefined)
-    narrowed.actions = SESSION_REPOSITORY_PERMISSION_CEILING.actions;
-  if (granted.checks !== undefined) narrowed.checks = SESSION_REPOSITORY_PERMISSION_CEILING.checks;
-  if (granted.contents !== undefined) narrowed.contents = granted.contents;
-  if (granted.issues !== undefined) narrowed.issues = granted.issues;
-  if (granted.metadata !== undefined) {
-    narrowed.metadata = SESSION_REPOSITORY_PERMISSION_CEILING.metadata;
+  for (const key of SESSION_PERMISSION_KEYS) {
+    const value = granted[key];
+    if (value === undefined) continue;
+    const allowed: readonly SessionPermissionLevel[] = SESSION_REPOSITORY_PERMISSION_CEILING[key];
+    const level = isPermissionLevelAllowed(allowed, value) ? value : allowed[0];
+    Object.assign(narrowed, { [key]: level });
   }
-  if (granted.packages !== undefined) {
-    narrowed.packages = SESSION_REPOSITORY_PERMISSION_CEILING.packages;
-  }
-  if (granted.pull_requests !== undefined) narrowed.pull_requests = granted.pull_requests;
-  if (granted.statuses !== undefined) {
-    narrowed.statuses = SESSION_REPOSITORY_PERMISSION_CEILING.statuses;
-  }
-  if (granted.workflows !== undefined) narrowed.workflows = granted.workflows;
   return Object.keys(narrowed).length > 0 ? narrowed : null;
 }
 

@@ -109,6 +109,11 @@ export type UtsFixture = {
   setAvailable(available: boolean): void;
   /** Sets the age of newly signed heads, including the head in the next cold bootstrap. */
   setHeadAgeSeconds(age: number): void;
+  /**
+   * Advances newly signed heads past the wall clock so a test can sign strictly newer heads
+   * inside one wall second. Keep the total inside the verifier's future-head tolerance.
+   */
+  advanceHeadClockSeconds(seconds?: number): void;
   /** Replaces the extra revoked sessions in the next signed feed snapshot. */
   setRevokedSessions(sids: readonly string[]): Promise<void>;
   setRevokedKids(kids: readonly string[]): Promise<void>;
@@ -158,13 +163,17 @@ export async function createUtsFixture(
   const calls = { head: 0, list: 0, bootstrap: 0, jwks: 0 };
   let available = true;
   let headAgeSeconds = 0;
+  let headClockOffsetSeconds = 0;
   const unavailable = { status: 'unavailable', retryAfterSeconds: 5 } as const;
 
   const head = () =>
     signJws(
       feedKey,
       { alg: 'EdDSA', typ: 'kilo-feed-head+jwt' },
-      { iat: Math.floor(Date.now() / 1000) - headAgeSeconds, list_hash: list.hash }
+      {
+        iat: Math.floor(Date.now() / 1000) - headAgeSeconds + headClockOffsetSeconds,
+        list_hash: list.hash,
+      }
     );
 
   const feed: UtsFeedBinding = {
@@ -219,6 +228,16 @@ export async function createUtsFixture(
     },
     setHeadAgeSeconds(age) {
       headAgeSeconds = age;
+      headClockOffsetSeconds = 0;
+    },
+    advanceHeadClockSeconds(seconds = 1) {
+      if (headAgeSeconds >= seconds) {
+        headAgeSeconds -= seconds;
+        return;
+      }
+      const remaining = seconds - headAgeSeconds;
+      headAgeSeconds = 0;
+      headClockOffsetSeconds += remaining;
     },
     async setRevokedSessions(sids) {
       revokedSessions = sids;

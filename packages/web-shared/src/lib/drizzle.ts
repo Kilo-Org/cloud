@@ -25,59 +25,10 @@ import { sql as drizzleSql } from 'drizzle-orm';
 import { attachDatabasePool } from '@vercel/functions';
 import { parseIPv6 } from '@kilocode/web-shared/lib/cloudflare-ip';
 import { firstForwardedHop } from '@kilocode/web-shared/lib/http/forwarded-hop';
+export { markDbTouched, resetDbTouched, wasDbTouched } from './db-touch';
 export const Client = pg.Client;
 export const Pool = pg.Pool;
 const { VERCEL_REGION, NODE_ENV } = process.env;
-
-// Shared through globalThis so jest.resetModules() / jest.isolateModules() cannot lose
-// dirty-database tracking: a module copy dropped from the registry still leaves the flag.
-const DB_TOUCHED = Symbol.for('kilocode.test.dbTouched');
-const PG_TOUCH_TRACKED = Symbol.for('kilocode.test.pgTouchTracked');
-
-type GlobalStore = { [key: symbol]: boolean | undefined };
-
-/** Marks that this process ran a real Postgres query or opened a connection. */
-export function markDbTouched(): void {
-  (globalThis as unknown as GlobalStore)[DB_TOUCHED] = true;
-}
-
-/** Whether any real Postgres query or connection ran since the last reset. */
-export function wasDbTouched(): boolean {
-  return (globalThis as unknown as GlobalStore)[DB_TOUCHED] === true;
-}
-
-/** Clears the lazy DB-touch flag, so a unit-only test file can skip database cleanup. */
-export function resetDbTouched(): void {
-  (globalThis as unknown as GlobalStore)[DB_TOUCHED] = false;
-}
-
-// Every real query goes through a Pool or Client prototype, whether it comes from drizzle,
-// a transaction, raw SQL, or a directly constructed pg client. Wrapping the prototypes marks
-// every database use without false negatives; each wrapper forwards the call unchanged.
-type TouchedPgPrototype = {
-  query: (this: object, ...args: unknown[]) => unknown;
-  connect: (this: object, ...args: unknown[]) => unknown;
-};
-
-function trackPgTouches(prototype: object): void {
-  const tracked = prototype as unknown as { [key: symbol]: boolean | undefined };
-  if (tracked[PG_TOUCH_TRACKED]) return;
-  tracked[PG_TOUCH_TRACKED] = true;
-  const target = prototype as unknown as TouchedPgPrototype;
-  const query = target.query;
-  const connect = target.connect;
-  target.query = function (this: object, ...args: unknown[]) {
-    markDbTouched();
-    return Reflect.apply(query, this, args);
-  };
-  target.connect = function (this: object, ...args: unknown[]) {
-    markDbTouched();
-    return Reflect.apply(connect, this, args);
-  };
-}
-
-trackPgTouches(pg.Pool.prototype);
-trackPgTouches(pg.Client.prototype);
 
 // Environment validation. A missing required variable fails at module load through
 // `requireEnv`, and a malformed one fails through `requireIntegerEnv`, so every
@@ -993,10 +944,19 @@ export const auto_deleted_at = { deleted_at: drizzleSql`now()` };
  * An EventEmitter listener does not keep the event loop alive, so keeping
  * the listener does not block process exit.
  */
+declare global {
+  var __kilocodeDrizzleClosers: Set<() => Promise<void>> | undefined;
+}
+
 export async function closeAllDrizzleConnections(): Promise<void> {
+  globalThis.__kilocodeDrizzleClosers?.delete(closeAllDrizzleConnections);
   for (const databasePool of databases.openPools()) {
     await databasePool.end();
   }
+}
+
+if (process.env.JEST_WORKER_ID) {
+  (globalThis.__kilocodeDrizzleClosers ??= new Set()).add(closeAllDrizzleConnections);
 }
 
 export type DrizzleTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];

@@ -1,3 +1,14 @@
+jest.mock('@kilocode/web-shared/lib/organizations/organization-audit-logs', () => {
+  const actual = jest.requireActual<typeof OrganizationAuditLogsModule>(
+    '@kilocode/web-shared/lib/organizations/organization-audit-logs'
+  );
+  return {
+    ...actual,
+    createAuditLog: jest.fn(actual.createAuditLog),
+    createAuditLogs: jest.fn(actual.createAuditLogs),
+  };
+});
+
 jest.mock('@workos-inc/node', () => {
   const mockWorkOSInstance = {
     organizations: {
@@ -43,6 +54,11 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { normalizeSsoDomain } from '@kilocode/web-shared/lib/organizations/company-domain';
+import {
+  createAuditLog,
+  createAuditLogs,
+} from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import type * as OrganizationAuditLogsModule from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { UTS_SSO_MAX_VERIFIED_DOMAINS } from '@kilocode/uts-contracts';
 import {
   WorkOsOrganizationLinkError,
@@ -994,6 +1010,101 @@ describe('organization SSO router', () => {
 
       expect(deleteOrganization).not.toHaveBeenCalled();
       await expect(readDomainAudits(target.id)).resolves.toEqual([]);
+    });
+
+    test('batches removal audit logs for multiple released domains in one insert', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const target = await createSsoOrganization('Batched Domain Organization', null);
+      await db.insert(organization_sso_domains).values([
+        { organization_id: target.id, domain: 'c-batch.test' },
+        { organization_id: target.id, domain: 'a-batch.test' },
+        { organization_id: target.id, domain: 'b-batch.test' },
+      ]);
+      const createAuditLogMock = jest.mocked(createAuditLog);
+      const createAuditLogsMock = jest.mocked(createAuditLogs);
+      createAuditLogMock.mockClear();
+      createAuditLogsMock.mockClear();
+
+      await caller.organizations.sso.deleteConfig({ organizationId: target.id });
+
+      await expect(readSsoDomains(target.id)).resolves.toEqual([]);
+      const rows = await db
+        .select({
+          action: organization_audit_logs.action,
+          actor_email: organization_audit_logs.actor_email,
+          actor_id: organization_audit_logs.actor_id,
+          actor_name: organization_audit_logs.actor_name,
+          details: organization_audit_logs.details,
+          message: organization_audit_logs.message,
+          organization_id: organization_audit_logs.organization_id,
+        })
+        .from(organization_audit_logs)
+        .where(eq(organization_audit_logs.organization_id, target.id));
+      expect(rows).toHaveLength(3);
+      expect(rows).toEqual(
+        expect.arrayContaining([
+          {
+            action: 'organization.sso.remove_domain',
+            actor_email: admin.google_user_email,
+            actor_id: admin.id,
+            actor_name: admin.google_user_name,
+            details: { id: 'sso.domainRemoved', domain: 'a-batch.test' },
+            message: 'Removed SSO domain a-batch.test',
+            organization_id: target.id,
+          },
+          {
+            action: 'organization.sso.remove_domain',
+            actor_email: admin.google_user_email,
+            actor_id: admin.id,
+            actor_name: admin.google_user_name,
+            details: { id: 'sso.domainRemoved', domain: 'b-batch.test' },
+            message: 'Removed SSO domain b-batch.test',
+            organization_id: target.id,
+          },
+          {
+            action: 'organization.sso.remove_domain',
+            actor_email: admin.google_user_email,
+            actor_id: admin.id,
+            actor_name: admin.google_user_name,
+            details: { id: 'sso.domainRemoved', domain: 'c-batch.test' },
+            message: 'Removed SSO domain c-batch.test',
+            organization_id: target.id,
+          },
+        ])
+      );
+      expect(createAuditLogMock).not.toHaveBeenCalled();
+      expect(createAuditLogsMock).toHaveBeenCalledTimes(1);
+      const [entries, auditTx] = createAuditLogsMock.mock.calls[0];
+      expect(entries).toEqual([
+        {
+          action: 'organization.sso.remove_domain',
+          actor_email: admin.google_user_email,
+          actor_id: admin.id,
+          actor_name: admin.google_user_name,
+          details: { id: 'sso.domainRemoved', domain: 'a-batch.test' },
+          message: 'Removed SSO domain a-batch.test',
+          organization_id: target.id,
+        },
+        {
+          action: 'organization.sso.remove_domain',
+          actor_email: admin.google_user_email,
+          actor_id: admin.id,
+          actor_name: admin.google_user_name,
+          details: { id: 'sso.domainRemoved', domain: 'b-batch.test' },
+          message: 'Removed SSO domain b-batch.test',
+          organization_id: target.id,
+        },
+        {
+          action: 'organization.sso.remove_domain',
+          actor_email: admin.google_user_email,
+          actor_id: admin.id,
+          actor_name: admin.google_user_name,
+          details: { id: 'sso.domainRemoved', domain: 'c-batch.test' },
+          message: 'Removed SSO domain c-batch.test',
+          organization_id: target.id,
+        },
+      ]);
+      expect(auditTx).toBeDefined();
     });
 
     test('releases a leftover SSO domain when the WorkOS configuration is already gone', async () => {

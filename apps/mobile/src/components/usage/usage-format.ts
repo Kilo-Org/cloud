@@ -1,7 +1,7 @@
+import { computeHourlyUsdFromCentsPerSecond } from '@kilocode/app-shared/cloud-agent';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 
 import { formatPrefixedMoney, formatPrefixedUsd } from '@/lib/format';
-import { computeHourlyUsdFromCentsPerSecond } from '@/lib/session-compute-total';
 
 /**
  * A compute charge in web's six-digit precision. Sub-cent segments are real

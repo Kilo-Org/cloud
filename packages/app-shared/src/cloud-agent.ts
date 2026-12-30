@@ -227,6 +227,14 @@ export const COMPUTE_CHARGES_MAX_RANGE_DAYS = 366;
 /** The canonical compute charges maximum date range expressed in milliseconds. */
 export const COMPUTE_CHARGES_MAX_RANGE_MS = COMPUTE_CHARGES_MAX_RANGE_DAYS * 86_400_000;
 
+/** Page size for paginated compute charge queries, shared by the web client and server. */
+export const COMPUTE_CHARGE_PAGE_SIZE = 100;
+
+/** Converts a compute rate in cents per second to USD per hour. */
+export function computeHourlyUsdFromCentsPerSecond(rateCentsPerSecond: number): number {
+  return rateCentsPerSecond * 36;
+}
+
 /**
  * Whether a compute run is still active. `stoppedAt` is the canonical
  * lifecycle marker enforced by the open/closed database invariant; the legacy

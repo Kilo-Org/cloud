@@ -161,8 +161,8 @@ jest.mock('@/contexts/RoleTestingContext', () => ({
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     organizations: {
-      list: {
-        queryOptions: () => ({ queryKey: ['organizations.list'] }),
+      listSidebar: {
+        queryOptions: () => ({ queryKey: ['organizations.listSidebar'] }),
       },
     },
     usageAnalytics: {

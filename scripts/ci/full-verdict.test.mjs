@@ -1718,6 +1718,8 @@ test('a setup-step failure is inconclusive for the review-listed step names', ()
     'Populate auto-routing Python venv',
     'Build the SSH test server',
     'Create the manual request label test database',
+    'Prepare the session-sync account database',
+    'Clone the manual request label test database',
     'Probe warm oxfmt cache',
   ]) {
     const verdict = observe({

@@ -12,13 +12,17 @@ import {
 import type { db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
 import { CLOUD_AGENT_CONTAINER_SKUS } from '@kilocode/worker-utils/cloud-agent-compute';
 import {
+  COMPUTE_CHARGE_PAGE_SIZE,
+  computeHourlyUsdFromCentsPerSecond,
+} from '@kilocode/app-shared/cloud-agent';
+import {
   findWorkspaceSessionPlacement,
   legacySessionScopeSql,
   readWorkspaceRegistryRows,
 } from './worktree-session-manifest';
 
 type Database = typeof defaultDb;
-export const COMPUTE_CHARGE_PAGE_SIZE = 100;
+export { COMPUTE_CHARGE_PAGE_SIZE } from '@kilocode/app-shared/cloud-agent';
 export const COMPUTE_CHARGE_MAX_PAGE = 20;
 export const SESSION_COMPUTE_RUN_LIMIT = 10;
 
@@ -41,7 +45,10 @@ export async function readComputeRates(database: Database) {
     return {
       instance,
       skuId,
-      hourlyUsd: row === undefined ? null : Number(row.rateCentsPerSecond) * 36,
+      hourlyUsd:
+        row === undefined
+          ? null
+          : computeHourlyUsdFromCentsPerSecond(Number(row.rateCentsPerSecond)),
       available: row?.available ?? false,
     };
   });

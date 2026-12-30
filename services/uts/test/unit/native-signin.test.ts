@@ -1496,6 +1496,188 @@ describe('native sign-in token', () => {
     });
   });
 
+  it('accepts Google native ID tokens for configured SIGNIN_GOOGLE_NATIVE_CLIENT_IDS and rejects unregistered audiences or malformed config', async () => {
+    const origin = 'http://127.0.0.1:9019';
+    const mobileWebClientId = '1000529458754-mobileweb.apps.googleusercontent.com';
+    const mobileIosClientId = '1000529458754-mobileios.apps.googleusercontent.com';
+    const { publicKey, privateKey } = await generateKeyPair('RS256', { extractable: true });
+    const jwk = {
+      ...(await exportJWK(publicKey)),
+      kid: 'k-native-google',
+      alg: 'RS256',
+      use: 'sig',
+    };
+    const challenge = 'M'.repeat(43);
+    const nonce = Buffer.from(await sha256(`${UTS_NATIVE_NONCE_LABEL}${challenge}`)).toString(
+      'base64url'
+    );
+    const devEndpoints = JSON.stringify({
+      oidc: {
+        google: {
+          issuers: [origin],
+          authorization: `${origin}/authorize`,
+          token: `${origin}/token`,
+          jwks: `${origin}/native-google-aud-jwks`,
+        },
+      },
+    });
+    const settings = readSignInConfig(
+      signInInput({
+        SIGNIN_GOOGLE_CLIENT_ID: '1000529458754-browserweb.apps.googleusercontent.com',
+        SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
+        SIGNIN_GOOGLE_NATIVE_CLIENT_IDS: `${mobileWebClientId},${mobileIosClientId}`,
+        SIGNIN_DEV_ENDPOINTS: devEndpoints,
+      }),
+      config
+    );
+    expect(settings.providers.google.status).toBe('on');
+
+    const badSettings = readSignInConfig(
+      signInInput({
+        SIGNIN_GOOGLE_CLIENT_ID: '1000529458754-browserweb.apps.googleusercontent.com',
+        SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
+        SIGNIN_GOOGLE_NATIVE_CLIENT_IDS: 'not-a-google-client-id',
+      }),
+      config
+    );
+    expect(badSettings.providers.google).toEqual({
+      status: 'misconfigured',
+      missing: ['SIGNIN_GOOGLE_NATIVE_CLIENT_IDS'],
+    });
+
+    const whitespaceSettings = readSignInConfig(
+      signInInput({
+        SIGNIN_GOOGLE_CLIENT_ID: '1000529458754-browserweb.apps.googleusercontent.com',
+        SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
+        SIGNIN_GOOGLE_NATIVE_CLIENT_IDS: '   ',
+      }),
+      config
+    );
+    expect(whitespaceSettings.providers.google).toEqual({
+      status: 'misconfigured',
+      missing: ['SIGNIN_GOOGLE_NATIVE_CLIENT_IDS'],
+    });
+
+    const orphanedSettings = readSignInConfig(
+      signInInput({
+        SIGNIN_GOOGLE_NATIVE_CLIENT_IDS: mobileIosClientId,
+      }),
+      config
+    );
+    expect(orphanedSettings.providers.google).toEqual({
+      status: 'misconfigured',
+      missing: ['SIGNIN_GOOGLE_CLIENT_ID'],
+    });
+
+    const now = Math.floor(Date.now() / 1000);
+    const signForAudience = (aud: string, tokenNonce = nonce) =>
+      new SignJWT({
+        iss: origin,
+        aud,
+        sub: 'google-sub-native',
+        nonce: tokenNonce,
+        iat: now,
+        exp: now + 300,
+        email: EMAIL,
+        email_verified: true,
+      })
+        .setProtectedHeader({ alg: 'RS256', kid: 'k-native-google', typ: 'JWT' })
+        .sign(privateKey);
+
+    const makeDeps = () => {
+      const flow = {
+        intent: 'sign_in' as const,
+        returnTo: '/signin/done',
+        connection: null,
+        organization: null,
+        appOrganizationId: null,
+      };
+      const provider = fakeProviderStore({
+        readFlow: async () => flow,
+        localSignInOwnerAccount: async () => ({ id: 'account-1', email: EMAIL, importedAt: null }),
+        completeFlow: async () => ({
+          outcome: 'signed_in',
+          returnTo: '/signin/done',
+          signedIn: {
+            sessionId: 'session-1',
+            accountId: 'account-1',
+            accountCreated: false,
+            methodLinked: false,
+            authTime: new Date('2026-02-02T00:00:00Z'),
+            amr: ['native'] as const,
+          },
+        }),
+      });
+      const signIn = fakeSignIn({
+        readSession: async () => ({
+          sessionId: 'session-1',
+          accountId: 'account-1',
+          authTime: new Date('2026-01-01T00:00:00Z'),
+          amr: ['native'],
+        }),
+      });
+      const grants = fakeGrants({
+        issueCode: async () => ({ outcome: 'issued', orgRole: null }),
+      });
+      return nativeDeps({ grants, signIn, providerStore: provider.store, settings });
+    };
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => Response.json({ keys: [jwk] }));
+    try {
+      const iosResult = await call(
+        makeDeps(),
+        UTS_NATIVE_SIGNIN_TOKEN_PATH,
+        tokenBody({
+          method: 'google',
+          id_token: await signForAudience(mobileIosClientId),
+          challenge_id: 'N'.repeat(43),
+          challenge,
+        })
+      );
+      expect(iosResult.status).toBe(200);
+
+      const androidResult = await call(
+        makeDeps(),
+        UTS_NATIVE_SIGNIN_TOKEN_PATH,
+        tokenBody({
+          method: 'google',
+          id_token: await signForAudience(mobileWebClientId),
+          challenge_id: 'P'.repeat(43),
+          challenge,
+        })
+      );
+      expect(androidResult.status).toBe(200);
+
+      const unknownAudResult = await call(
+        makeDeps(),
+        UTS_NATIVE_SIGNIN_TOKEN_PATH,
+        tokenBody({
+          method: 'google',
+          id_token: await signForAudience('999999999-foreign.apps.googleusercontent.com'),
+          challenge_id: 'Q'.repeat(43),
+          challenge,
+        })
+      );
+      expect(unknownAudResult.status).toBe(400);
+
+      const wrongNonceResult = await call(
+        makeDeps(),
+        UTS_NATIVE_SIGNIN_TOKEN_PATH,
+        tokenBody({
+          method: 'google',
+          id_token: await signForAudience(mobileIosClientId, 'wrong-nonce'),
+          challenge_id: 'R'.repeat(43),
+          challenge,
+        })
+      );
+      expect(wrongNonceResult.status).toBe(400);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('issues the authorization code the /token exchange needs', async () => {
     const provider = fakeProviderStore({
       localSignInOwner: async () => 'account-1',

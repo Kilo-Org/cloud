@@ -5,16 +5,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
 
-export type CloudAgentSettingsRepositoryRow = {
-  repositoryFullName: string;
-  repositoryPlatform: 'github' | 'gitlab';
-  profileId: string | null;
-  profileName: string | null;
-  allocation: string | null;
-  allocationUnavailableReason?: string;
-  allocationRepositoryUnavailableReason?: string;
-};
-
 type UseCloudAgentSettingsOptions = {
   organizationId?: string;
   enabled?: boolean;
@@ -36,6 +26,8 @@ export function useCloudAgentSettings(options: UseCloudAgentSettingsOptions = {}
 }
 
 export type CloudAgentSettingsData = NonNullable<ReturnType<typeof useCloudAgentSettings>['data']>;
+
+export type CloudAgentSettingsRepositoryRow = CloudAgentSettingsData['repositories'][number];
 
 export function useBuiltinAgentSettings() {
   const trpc = useTRPC();

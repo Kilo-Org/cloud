@@ -7,6 +7,7 @@ import type { WorkspaceArtifactEntry } from '@kilocode/worker-utils/cloud-agent-
 import type { SandboxStatusSnapshot } from '@/routers/cloud-agent-next-schemas';
 import type * as ReactModule from 'react';
 import type * as WorkspaceArtifactsModule from './workspace-artifacts';
+import { publishSandboxStatusPush } from './sandbox-status-push';
 
 type WorkspaceListQuery = (input: unknown, options?: { signal?: AbortSignal }) => Promise<unknown>;
 type SandboxStatusQuery = (input: unknown, options?: { signal?: AbortSignal }) => Promise<unknown>;
@@ -77,7 +78,14 @@ jest.mock('@/components/ui/sheet', () => {
       react.createElement(react.Fragment, null, children),
     SheetClose: ({ children }: { children?: ReactNode }) =>
       react.createElement(react.Fragment, null, children),
-    SheetContent: block('div'),
+    SheetContent: ({
+      children,
+      portalContainer: _portalContainer,
+      ...props
+    }: React.HTMLAttributes<HTMLDivElement> & {
+      children?: ReactNode;
+      portalContainer?: unknown;
+    }) => react.createElement('div', props, children),
     SheetHeader: block('header'),
     SheetTitle: block('h2'),
   };
@@ -140,6 +148,7 @@ function installDom() {
   if (!container) throw new Error('linkedom root missing');
   return {
     container,
+    window,
     cleanup: () => {
       for (const [name, descriptor] of previous) {
         if (descriptor) Object.defineProperty(globals, name, descriptor);
@@ -156,6 +165,13 @@ const active: SandboxStatusSnapshot = {
   detailCode: 'sandbox_ready',
   inactivityTimeoutMs: 300_000,
   estimatedSleepAt: 300_001,
+};
+
+const sleeping: SandboxStatusSnapshot = {
+  ...active,
+  status: 'sleeping',
+  detailCode: 'sandbox_stopped',
+  estimatedSleepAt: null,
 };
 
 function entry(relativePath: string, sizeBytes = 1_024): WorkspaceArtifactEntry {
@@ -303,6 +319,105 @@ describe('WorkspaceArtifacts', () => {
     await settle();
     expect(mockListWorkspaceArtifacts).toHaveBeenCalledTimes(2);
     nowSpy.mockRestore();
+  });
+
+  it('does not subscribe to sandbox status or render panel content while closed', async () => {
+    const session = uniqueId('artifacts_closed');
+    let renderCount = 0;
+    function CountingView(props: React.ComponentProps<typeof WorkspaceArtifactsView>) {
+      renderCount++;
+      return createElement(WorkspaceArtifactsView, props);
+    }
+    const viewProps = {
+      userId: 'user_1',
+      cloudAgentSessionId: session,
+      open: false,
+      readOnly: false,
+      onOpenChange: jest.fn(),
+    };
+    act(() => {
+      root.render(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(CountingView, viewProps)
+        )
+      );
+    });
+    await settle();
+
+    expect(dom.container.querySelector('#workspace-artifacts-panel')).toBeNull();
+    const rendersAfterMount = renderCount;
+    publishSandboxStatusPush({
+      scopeId: session,
+      sessionId: session,
+      snapshot: sleeping,
+    });
+    await settle();
+
+    expect(renderCount).toBe(rendersAfterMount);
+    expect(dom.container.querySelector('#workspace-artifacts-panel')).toBeNull();
+    expect(mockGetSandboxStatus).not.toHaveBeenCalled();
+  });
+
+  it('reads the shared sandbox snapshot and skips grouping while closed', async () => {
+    const session = uniqueId('artifacts_shared_status');
+    queryClient.setQueryData(
+      getWorkspaceArtifactsQueryKey({ userId: 'user_1', cloudAgentSessionId: session }),
+      { entries: [entry('reports/weekly.pdf')], revision: 1 }
+    );
+    const groupingMock = jest.mocked(groupWorkspaceArtifactsByFolder);
+    const viewProps = {
+      userId: 'user_1',
+      cloudAgentSessionId: session,
+      open: false,
+      readOnly: false,
+      onOpenChange: jest.fn(),
+    };
+    render(createElement(WorkspaceArtifactsView, viewProps));
+    await settle();
+    expect(groupingMock).not.toHaveBeenCalled();
+
+    publishSandboxStatusPush({
+      scopeId: session,
+      sessionId: session,
+      snapshot: sleeping,
+    });
+    render(createElement(WorkspaceArtifactsView, { ...viewProps, open: true }));
+    await settle();
+
+    expect(mockGetSandboxStatus).not.toHaveBeenCalled();
+    expect(groupingMock).toHaveBeenCalled();
+    expect(dom.container.querySelector('#workspace-artifacts-panel')).not.toBeNull();
+    expect(dom.container.textContent).toContain('The sandbox is not running.');
+  });
+
+  it('refreshes only the artifact list from the Refresh action', async () => {
+    const session = uniqueId('artifacts_refresh');
+    mockListWorkspaceArtifacts.mockResolvedValue({ entries: [], revision: 0 });
+    render(
+      createElement(WorkspaceArtifactsView, {
+        userId: 'user_1',
+        cloudAgentSessionId: session,
+        open: true,
+        readOnly: false,
+        onOpenChange: jest.fn(),
+      })
+    );
+    await settle();
+    expect(mockListWorkspaceArtifacts).toHaveBeenCalledTimes(1);
+
+    const refreshButton = Array.from(dom.container.querySelectorAll('button')).find(button =>
+      button.textContent?.includes('Refresh')
+    );
+    expect(refreshButton).toBeDefined();
+    act(() => {
+      refreshButton!.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+    });
+    await settle();
+
+    expect(mockListWorkspaceArtifacts).toHaveBeenCalledTimes(2);
+    expect(mockGetSandboxStatus).not.toHaveBeenCalled();
   });
 
   it('memoizes folder grouping across unrelated panel rerenders', async () => {

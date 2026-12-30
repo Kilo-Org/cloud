@@ -1,7 +1,16 @@
 /** Skills tab for the profile editor. */
 'use client';
 
-import { memo, useCallback, useId, useMemo, useState, type DragEvent, type FormEvent } from 'react';
+import {
+  memo,
+  useCallback,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type FormEvent,
+} from 'react';
 import { toast } from 'sonner';
 import { Loader2, Plus, Sparkles, Upload, FileText, X, Pencil, ExternalLink } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -11,11 +20,7 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { InlineDeleteConfirmation } from '@/components/ui/inline-delete-confirmation';
 import { parseSkillsShSource } from '@kilocode/cloud-agent-profile/skills-sh';
-import {
-  useProfileMutations,
-  type CreateCustomSkillInput,
-  type ProfileSkill,
-} from '@/hooks/useCloudAgentProfiles';
+import { useProfileMutations, type ProfileSkill } from '@/hooks/useCloudAgentProfiles';
 import { cn } from '@/lib/utils';
 import { SKILL_NAME_PATTERN } from '@kilocode/app-shared/agent-profile';
 import { extractSkillZip, MAX_COMPANION_FILES, parseSkillFrontmatter } from './skill-archive';
@@ -25,6 +30,7 @@ const SKILLS_SH_EXAMPLE = 'anthropics/skills@frontend-design';
 const SKILLS_SH_SOURCE_ERROR =
   'Enter a skills.sh reference such as owner/repo@skill or https://skills.sh/owner/repo/skill.';
 const SKILLS_SH_SUBMIT_ERROR = 'Could not add skill. Check the skills.sh reference and try again.';
+export const SKILL_IMPORT_CONCURRENCY = 4;
 
 type Props = {
   profileId: string;
@@ -38,7 +44,14 @@ export function SkillsTab({ profileId, organizationId, skills, readOnly = false 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [dragDepth, setDragDepth] = useState(0);
   const [importing, setImporting] = useState(false);
-  const { createCustomSkills, deleteSkill, setSkillEnabled } = useProfileMutations({
+  const importingRef = useRef(false);
+  const {
+    createCustomSkill,
+    deleteSkill,
+    setSkillEnabled,
+    invalidateProfile,
+    beginSkillImportBatch,
+  } = useProfileMutations({
     organizationId,
   });
   const isDragging = dragDepth > 0;
@@ -60,51 +73,102 @@ export function SkillsTab({ profileId, organizationId, skills, readOnly = false 
       toast.error('Drop a .zip of a skill folder');
       return;
     }
+    if (importingRef.current) return;
 
+    importingRef.current = true;
     setImporting(true);
     const existingNames = new Set(skills.map(s => s.name));
-    const prepared: CreateCustomSkillInput[] = [];
     let succeeded = 0;
+    let endImportBatch: (() => void) | undefined;
     try {
-      for (const file of dropped) {
+      endImportBatch = beginSkillImportBatch();
+      const nameTurns: Promise<void>[] = [];
+      const releaseNameTurn: Array<() => void> = [];
+      for (let index = 0; index < dropped.length; index += 1) {
+        if (index === 0) {
+          nameTurns.push(Promise.resolve());
+        } else {
+          nameTurns.push(
+            new Promise<void>(resolve => {
+              releaseNameTurn[index - 1] = resolve;
+            })
+          );
+        }
+      }
+
+      const processItem = async (index: number) => {
+        const file = dropped[index];
+        if (!file) return;
+        let extracted: Awaited<ReturnType<typeof extractSkillZip>> | undefined;
+        let extractionError: unknown;
         try {
-          const extracted = await extractSkillZip(file);
-          const baseSlug =
-            slugifySkillName(extracted.frontmatterName) ||
-            slugifySkillName(file.name.replace(/\.zip$/i, '')) ||
-            'skill';
-          const name = uniqueSkillName(baseSlug, existingNames);
-          existingNames.add(name);
-          prepared.push({
+          extracted = await extractSkillZip(file);
+        } catch (error) {
+          extractionError = error;
+        }
+
+        await nameTurns[index];
+        let name: string | undefined;
+        try {
+          if (extracted) {
+            const baseSlug =
+              slugifySkillName(extracted.frontmatterName) ||
+              slugifySkillName(file.name.replace(/\.zip$/i, '')) ||
+              'skill';
+            name = uniqueSkillName(baseSlug, existingNames);
+            existingNames.add(name);
+          }
+        } finally {
+          releaseNameTurn[index]?.();
+        }
+
+        if (!extracted || !name) {
+          toast.error(
+            `${file.name}: ${extractionError instanceof Error ? extractionError.message : 'failed to import'}`
+          );
+          return;
+        }
+
+        try {
+          await createCustomSkill.mutateAsync({
+            profileId,
+            organizationId,
             name,
             description: extracted.frontmatterDescription,
             rawMarkdown: extracted.rawMarkdown,
             files: extracted.fileCount > 0 ? extracted.files : undefined,
           });
+          toast.success(`Skill "${name}" added`);
+          succeeded += 1;
         } catch (error) {
           toast.error(
             `${file.name}: ${error instanceof Error ? error.message : 'failed to import'}`
           );
         }
-      }
-      if (prepared.length > 0) {
-        const { results } = await createCustomSkills.mutateAsync({
-          profileId,
-          organizationId,
-          skills: prepared,
-        });
-        for (const result of results) {
-          if (result.ok) {
-            toast.success(`Skill "${result.name}" added`);
-            succeeded += 1;
-          } else {
-            toast.error(`${result.name}: ${result.error}`);
+      };
+
+      let nextIndex = 0;
+      const workerCount = Math.min(SKILL_IMPORT_CONCURRENCY, dropped.length);
+      await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+          while (nextIndex < dropped.length) {
+            const index = nextIndex;
+            nextIndex += 1;
+            await processItem(index);
           }
+        })
+      );
+
+      if (succeeded > 0) {
+        try {
+          await invalidateProfile(profileId, ['skills']);
+        } catch (error) {
+          console.error('Failed to refresh skills after import:', error);
         }
       }
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'failed to import');
     } finally {
+      endImportBatch?.();
+      importingRef.current = false;
       setImporting(false);
     }
     if (succeeded > 0 && isAdding) setIsAdding(false);

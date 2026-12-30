@@ -21,6 +21,7 @@ import {
   SEVERITY_LABEL_KEYS,
 } from '@/components/security-agent/audit-report-copy';
 import { ReportSummary } from '@/components/security-agent/audit-report-summary';
+import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
@@ -36,7 +37,12 @@ type RouterOutputs = inferRouterOutputs<MobileRouter>;
 type AuditReportResponse = RouterOutputs['securityAgent']['getAuditReport'];
 type SecurityAgentAuditReport = Extract<AuditReportResponse, { status: 'ok' }>['report'];
 type SecurityFindingAuditSection = SecurityAgentAuditReport['findings'][number];
-type SecurityAgentAuditReportActor = SecurityFindingAuditSection['events'][number]['actor'];
+type SecurityFindingAuditEvent = SecurityFindingAuditSection['events'][number];
+type SecurityAgentAuditReportActor = SecurityFindingAuditEvent['actor'];
+
+// Event rows paginate in memory so expanding a finding formats and mounts at
+// most one page of events, even when the server returned its 10,000-event cap.
+const FINDING_EVENTS_PAGE_SIZE = 20;
 
 const MASKED_ACTOR_LABEL_KEYS = {
   kilo_admin: 'securityAgent.auditReport.actorMaskedKiloAdmin',
@@ -177,6 +183,60 @@ function ReportHeader({ report }: Readonly<{ report: SecurityAgentAuditReport }>
   );
 }
 
+const AuditEventRow = memo(function AuditEventRow({
+  event,
+}: Readonly<{ event: SecurityFindingAuditEvent }>) {
+  const { t } = useTranslation();
+
+  return (
+    <View className="gap-0.5">
+      <Text className="text-sm">{eventLabel(event.action, event.label)}</Text>
+      {eventEvidenceLines(event, t).map(line => (
+        <Text key={line} variant="muted" className="text-xs">
+          {line}
+        </Text>
+      ))}
+      <Text variant="muted" className="text-xs">
+        {formatUtcTimestamp(event.occurredAt)} · {actorLabel(event.actor, t)}
+      </Text>
+    </View>
+  );
+});
+
+const FindingEventsCard = memo(function FindingEventsCard({
+  finding,
+  meta,
+}: Readonly<{
+  finding: SecurityFindingAuditSection;
+  meta: string;
+}>) {
+  const { t } = useTranslation();
+  const [visibleCount, setVisibleCount] = useState(FINDING_EVENTS_PAGE_SIZE);
+  const visibleEvents = finding.events.slice(0, visibleCount);
+  const hasMoreEvents = visibleCount < finding.events.length;
+  const loadMore = useCallback(() => {
+    setVisibleCount(count => count + FINDING_EVENTS_PAGE_SIZE);
+  }, []);
+
+  return (
+    <Card>
+      <Text variant="muted" className="text-xs">
+        {meta}
+      </Text>
+      <View className="gap-3">
+        {visibleEvents.map(event => (
+          <AuditEventRow key={event.id} event={event} />
+        ))}
+        {hasMoreEvents ? (
+          <Button variant="secondary" accessibilityLabel={t('common.loadMore')} onPress={loadMore}>
+            <Text>{t('common.loadMore')}</Text>
+          </Button>
+        ) : null}
+      </View>
+    </Card>
+  );
+});
+
 const FindingSection = memo(function FindingSection({
   finding,
   expanded,
@@ -208,29 +268,10 @@ const FindingSection = memo(function FindingSection({
       animateInitialExpanded={false}
     >
       {/* The body formats one timestamp and one actor label per event, so it is
-          built only while the section is expanded. */}
-      {() => (
-        <Card>
-          <Text variant="muted" className="text-xs">
-            {meta}
-          </Text>
-          <View className="gap-3">
-            {finding.events.map(event => (
-              <View key={event.id} className="gap-0.5">
-                <Text className="text-sm">{eventLabel(event.action, event.label)}</Text>
-                {eventEvidenceLines(event, t).map(line => (
-                  <Text key={line} variant="muted" className="text-xs">
-                    {line}
-                  </Text>
-                ))}
-                <Text variant="muted" className="text-xs">
-                  {formatUtcTimestamp(event.occurredAt)} · {actorLabel(event.actor, t)}
-                </Text>
-              </View>
-            ))}
-          </View>
-        </Card>
-      )}
+          built only while the section is expanded. The card is keyed by the
+          finding through this section's key, so its page state never outlives
+          a collapse or leaks onto a recycled cell. */}
+      {() => <FindingEventsCard finding={finding} meta={meta} />}
     </CollapsibleSection>
   );
 });

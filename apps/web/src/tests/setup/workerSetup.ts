@@ -1,27 +1,23 @@
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import 'tsconfig-paths/register';
 
-import {
-  cleanupDbForTest,
-  closeAllDrizzleConnections,
-  Client,
-  resetDbTouched,
-  wasDbTouched,
-} from '@kilocode/web-shared/lib/drizzle';
-import { LEGACY_KILOCLAW_PRICE_VERSION } from '@kilocode/db';
-import { kiloclaw_subscriptions } from '@kilocode/db/schema';
+import { getTouchedDbNames, resetDbTouched, wasDbTouched } from '@kilocode/web-shared/lib/db-touch';
+import type * as DrizzleModule from '@kilocode/web-shared/lib/drizzle';
+import type * as DbModule from '@kilocode/db';
+import type * as DbSchema from '@kilocode/db/schema';
+import type * as TemplateDbModule from './template-db';
 import { existsSync, writeFileSync, mkdirSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve, sep } from 'path';
-import { shutdownPosthog } from '@kilocode/web-shared/lib/posthog';
-import { cloneWorkerDatabase, ensureTemplateDatabase, templateDbNameFor } from './template-db';
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- shared CJS helper also loaded by timing-sequencer.cjs
-const { isDbTestFile } = require('./db-test-detection.cjs') as {
+const { isDbTestFile, usesOwnPostgres } = require('./db-test-detection.cjs') as {
   isDbTestFile: (testPath: string | undefined) => boolean;
+  usesOwnPostgres: (testPath: string | undefined) => boolean;
 };
 
 const currentTestPath = expect.getState().testPath;
 const needsDb = isDbTestFile(currentTestPath);
+const ownPostgres = !needsDb && usesOwnPostgres(currentTestPath);
 
 const getSetupFlagDir = () =>
   process.env.KILO_JEST_SETUP_TMP_DIR || join(tmpdir(), `kilo-web-jest-${process.ppid}`);
@@ -38,11 +34,28 @@ const markSetupCompleted = (workerId: string) => {
   writeFileSync(join(flagDir, `jest-worker-${workerId}-setup.flag`), 'completed');
 };
 
-// Existing tests use direct Drizzle inserts as fixtures. Default those fixtures to
-// legacy pricing while keeping the database column default-free, so raw SQL and
-// production writers still fail unless they set the price version explicitly.
-(kiloclaw_subscriptions.kiloclaw_price_version as { defaultFn: () => string }).defaultFn = () =>
-  LEGACY_KILOCLAW_PRICE_VERSION;
+// Pure unit suites never load drizzle, the schema, template-db, or posthog-node: lazy-loading
+// them only for DB suites keeps the shared setup lightweight for the thousands of suites that
+// never touch Postgres.
+const dbSetup = needsDb
+  ? (() => {
+      const drizzle = jest.requireActual<typeof DrizzleModule>('@kilocode/web-shared/lib/drizzle');
+      const templateDb = jest.requireActual<typeof TemplateDbModule>('./template-db');
+      const { LEGACY_KILOCLAW_PRICE_VERSION } = jest.requireActual<typeof DbModule>('@kilocode/db');
+      const { kiloclaw_subscriptions } = jest.requireActual<typeof DbSchema>('@kilocode/db/schema');
+
+      // Existing tests use direct Drizzle inserts as fixtures. Default those fixtures to
+      // legacy pricing while keeping the database column default-free, so raw SQL and
+      // production writers still fail unless they set the price version explicitly.
+      // The schema column type does not surface its default factory.
+      const priceVersionColumn = kiloclaw_subscriptions.kiloclaw_price_version as unknown as {
+        defaultFn: () => string;
+      };
+      priceVersionColumn.defaultFn = () => LEGACY_KILOCLAW_PRICE_VERSION;
+
+      return { drizzle, templateDb };
+    })()
+  : null;
 
 // apps/ai-gateway inlines this at build time (its next.config.mjs `env`), and
 // its tests run in this suite, so they get the gateway's value.
@@ -50,25 +63,26 @@ if (expect.getState().testPath?.startsWith(resolve(__dirname, '../../../../ai-ga
   process.env.KILO_BROWSER_SESSIONS = 'disabled';
 }
 
-if (needsDb) {
+if (dbSetup) {
+  const { drizzle, templateDb } = dbSetup;
   beforeAll(async () => {
     const workerId = getEnvVariable('JEST_WORKER_ID');
     if (!workerId) throw new Error('JEST_WORKER_ID environment variable is not set.');
     if (isSetupCompleted(workerId)) return;
     const originalUrl = getEnvVariable('POSTGRES_URL') ?? '';
-    await ensureTemplateDatabase(originalUrl, getSetupFlagDir());
+    await templateDb.ensureTemplateDatabase(originalUrl, getSetupFlagDir());
 
     const url = new URL(originalUrl);
     const targetDbName = url.pathname.slice(1); // Remove leading slash
-    const templateName = templateDbNameFor(targetDbName);
+    const templateName = templateDb.templateDbNameFor(targetDbName);
     const dbName = `${targetDbName}-${workerId}`;
 
-    const client = new Client({
+    const client = new drizzle.Client({
       connectionString: originalUrl.replace('sslmode=require&', ''),
     });
     await client.connect();
     try {
-      await cloneWorkerDatabase({ adminClient: client, dbName, templateName });
+      await templateDb.cloneWorkerDatabase({ adminClient: client, dbName, templateName });
     } finally {
       await client.end();
     }
@@ -83,8 +97,9 @@ if (needsDb) {
     markSetupCompleted(workerId);
   }, 120000);
 } else {
-  // Pure unit suites skip template migration and worker DB cloning entirely. Reset touch state
-  // before the file runs so afterAll can fail loud if an unannotated suite hits real Postgres.
+  // Pure unit and @jest-own-postgres suites skip template migration and worker DB cloning
+  // entirely. Reset touch state before the file runs so afterAll can fail loud if an unannotated
+  // suite hits real Postgres or an own-Postgres suite touches the cloud database.
   resetDbTouched();
 }
 
@@ -99,13 +114,65 @@ afterEach(() => {
   globalThis.__kiloVercelWifCaches?.inflightExchanges.clear();
 });
 
+const OWN_POSTGRES_ALLOWED_DB_RE = /^(?:factory|kfactory)_/;
+
+/**
+ * Databases an own-Postgres suite may touch: the `postgres` maintenance database used to
+ * create and drop its test databases, and its own `factory_*`/`kfactory_*` test databases.
+ * Anything else (including the worker's cloud database, bare `factory`, or unknown targets)
+ * fails the suite.
+ */
+function disallowedOwnPostgresDatabases(touchedNames: readonly string[]): string[] {
+  const workerId = process.env.JEST_WORKER_ID;
+  let workerCloudDatabase: string | undefined;
+  try {
+    const targetDbName = new URL(process.env.POSTGRES_URL ?? '').pathname.slice(1);
+    if (workerId && targetDbName) workerCloudDatabase = `${targetDbName}-${workerId}`;
+  } catch {
+    workerCloudDatabase = undefined;
+  }
+  return touchedNames.filter(
+    name =>
+      name === '<unknown>' ||
+      name === workerCloudDatabase ||
+      (name !== 'postgres' && !OWN_POSTGRES_ALLOWED_DB_RE.test(name))
+  );
+}
+
 afterAll(async () => {
-  const posthogPromise = shutdownPosthog();
-  if (!needsDb) {
+  const posthogPromise = globalThis.__kilocodePosthogShutdown?.() ?? Promise.resolve();
+  if (!dbSetup) {
+    if (ownPostgres) {
+      const touchedNames = [...getTouchedDbNames()];
+      resetDbTouched();
+      const disallowed = disallowedOwnPostgresDatabases(touchedNames);
+      if (disallowed.length > 0) {
+        const closers = globalThis.__kilocodeDrizzleClosers;
+        if (closers && closers.size > 0) {
+          const snapshot = [...closers];
+          closers.clear();
+          await Promise.all(snapshot.map(close => close()));
+        }
+        const names = disallowed.map(name => JSON.stringify(name)).join(', ');
+        await posthogPromise;
+        throw new Error(
+          `Own-Postgres Jest suite "${currentTestPath ?? 'unknown'}" touched database(s) ${names}. ` +
+            'Own-Postgres suites may only use the "postgres" maintenance database and ' +
+            '"factory_*"/"kfactory_*" test databases.'
+        );
+      }
+      await posthogPromise;
+      return;
+    }
     const touched = wasDbTouched();
     resetDbTouched();
     if (touched) {
-      await closeAllDrizzleConnections();
+      const closers = globalThis.__kilocodeDrizzleClosers;
+      if (closers && closers.size > 0) {
+        const snapshot = [...closers];
+        closers.clear();
+        await Promise.all(snapshot.map(close => close()));
+      }
       await posthogPromise;
       throw new Error(
         `Pure Jest suite "${currentTestPath ?? 'unknown'}" attempted a real Postgres query without DB setup. ` +
@@ -118,11 +185,17 @@ afterAll(async () => {
   // DB-classified suites that never actually queried Postgres leave their worker database clean.
   if (wasDbTouched()) {
     try {
-      await cleanupDbForTest();
+      await dbSetup.drizzle.cleanupDbForTest();
     } finally {
       resetDbTouched();
     }
   }
-  await closeAllDrizzleConnections();
+  await dbSetup.drizzle.closeAllDrizzleConnections();
+  const remainingClosers = globalThis.__kilocodeDrizzleClosers;
+  if (remainingClosers && remainingClosers.size > 0) {
+    const snapshot = [...remainingClosers];
+    remainingClosers.clear();
+    await Promise.all(snapshot.map(close => close()));
+  }
   await posthogPromise;
 }, 10000);

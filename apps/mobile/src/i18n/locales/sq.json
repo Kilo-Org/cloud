@@ -1711,6 +1711,23 @@
         "disabled": "Zgjedhja e llogaritjes nuk është aktivizuar për këtë organizatë.",
         "notOffered": "Ky alokim i llogaritjes nuk ofrohet më."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Llogaritja e zgjedhur nuk është e disponueshme",
+      "fallbackDefaultReason": "Alokimi i zgjedhur i llogaritjes nuk është i disponueshëm.",
+      "fallbackRunsOnDefault": "Shqyrtimet e kodit ekzekutohen në llogaritjen e parazgjedhur të Kilo.",
+      "byocTitle": "Shqyrtimet e kodit përdorin llogaritjen tënde në cloud",
+      "byocDescription": "Çdo shqyrtim kodi ekzekutohet në {{compute}}. Ofruesi yt i cloud-it e faturon atë llogaritje në llogarinë tënde; kreditë Kilo mbulojnë vetëm përdorimin e modeleve.",
+      "errorTitle": "Çmimet e Cloud Agents nuk janë të disponueshme",
+      "errorDescription": "Shqyrtimet e kodit përdorin Cloud Agents. Nuk arritëm të verifikojmë faturimin e llogaritjes për këtë llogari.",
+      "policyTitle": "Llogaritja për shqyrtimin e kodit",
+      "policyIncluded": "E përfshirë",
+      "policyRollout": "Pa pagesë (lançim)",
+      "policyUnavailable": "E padisponueshme për shqyrtimet e kodit",
+      "paidTitle": "Shqyrtimet e kodit përdorin Cloud Agents me pagesë",
+      "paidDescription": "Çdo shqyrtim kodi përdor llogaritjen e Cloud Agent, një burim me pagesë.",
+      "paidUsage": "Përdorimi i llogaritjes: {{rate}}. Kostot e llogaritjes tarifohen në kreditë e tua Kilo, veçmas nga përdorimi i modeleve.",
+      "priceUnavailable": "Çmimi nuk është i disponueshëm"
     }
   },
   "securityAgent": {
@@ -5105,7 +5122,8 @@
     "metadataFailureProvider": "gabim i ofruesit",
     "metadataFailureTool": "gabim i mjetit",
     "metadataStopped": "Raundi i fundit u ndal",
-    "metadataFailureOther": "gabim i paspecifikuar"
+    "metadataFailureOther": "gabim i paspecifikuar",
+    "capped": "Po shfaqen raportet më të fundit."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nuk u hap dot ky rezultat kërkimi"
@@ -5271,6 +5289,7 @@
     "triggers": {
       "title": "Shkaktarët dhe webhook-et",
       "subtitle": "Automatizo ekzekutimet e Cloud Agent nga një thirrje webhook ose një planifikim.",
+      "capped": "Po shfaqen shkaktarët më të fundit.",
       "new": "Shkaktar i ri",
       "create": "Krijo shkaktar",
       "emptyTitle": "Nuk ka shkaktarë ende",
@@ -5492,7 +5511,24 @@
     "enableNewModels": "Aktivizo modelet e reja si parazgjedhje",
     "enableNewModelsNote": "Anëtarët mund t'i përdorin modelet e reja sapo një ofrues i aktivizuar t'i ofrojë ato.",
     "disableNewModelsNote": "Modelet e reja mbeten të çaktivizuara derisa një administrator t'i aktivizojë në tab-in Modelet. Çdo model i ri renditet në regjistrin e auditimit.",
-    "newModelsAutoTierRefusal": "Zëvendësoni çdo nivel Organization Auto që përdoret si rrugë ose rezervë përpara se të çaktivizoni cilësimin Aktivizo modelet e reja si parazgjedhje."
+    "newModelsAutoTierRefusal": "Zëvendësoni çdo nivel Organization Auto që përdoret si rrugë ose rezervë përpara se të çaktivizoni cilësimin Aktivizo modelet e reja si parazgjedhje.",
+    "providersFilteredEmpty": "Nuk ka ofrues që përputhen me këta filtra.",
+    "providerFiltersTitle": "Filtrat e ofruesve",
+    "providerFiltersOpen": "Filtra",
+    "providerFilterNoTraining": "Pa trajnim",
+    "providerFilterZdr": "Ruajtje zero e të dhënave (ZDR)",
+    "providerFilterReported": "E raportuar",
+    "providerFilterNotGuaranteed": "E pagarantuar",
+    "providerFilterLocation": "Selia",
+    "providerFilterLocationEmpty": "Nuk ka informacion të disponueshëm për selinë.",
+    "providerFilterChipNoTraining": "Pa trajnim: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Vendndodhja: {{value}}",
+    "providerFilterRemove": "Hiq {{filter}}",
+    "providerMetadataError": "Detajet e ofruesit nuk u ngarkuan dot.",
+    "providerMetadataErrorDescription": "Riprovo për të parë shenjat e politikës dhe filtrat e selisë.",
+    "providerBadgeSafetyOnly": "Vetëm siguri",
+    "providerBadgeByokRequired": "Kërkohet BYOK"
   },
   "settingsSearch": {
     "placeholder": "Kërkim preferencash",
@@ -5525,7 +5561,14 @@
     "billingDateRenewsAt": "Rinovohet më",
     "attentionPastDue": "Kërkohet rregullimi i pagesës përpara {{date}}.",
     "attentionPendingCancellation": "Aksesi mbetet aktiv deri më {{date}}.",
-    "staleRefresh": "Nuk mundëm të rifreskonim Planet e tua të Kodimit."
+    "staleRefresh": "Nuk mundëm të rifreskonim Planet e tua të Kodimit.",
+    "cancelDialogTitle": "Të anulohet {{plan}}?",
+    "cancelDialogMessage": "Abonimi yt {{plan}} mbetet aktiv deri më {{date}}. Në atë moment, faturimi ndalon, Kilo fshin çelësin e instaluar {{provider}} nëse nuk e ke zëvendësuar, dhe revokon kredencialin e lëshuar për këtë abonim.",
+    "cancelAtPeriodEnd": "Anulo në fund të periudhës",
+    "keepSubscription": "Mbaj abonimin",
+    "cancelled": "Abonimi në Planet e Kodimit do të anulohet në fund të periudhës",
+    "detailEmptyTitle": "Abonimi nuk u gjet",
+    "detailEmptyDescription": "Ky abonim në Planet e Kodimit nuk ofrohet më."
   },
   "ssh": {
     "title": "SSH",

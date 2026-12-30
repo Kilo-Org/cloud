@@ -13,13 +13,14 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import {
   KILO_PASS_TIER_CONFIG,
   type KiloPassTier,
-  isKiloPassSubscriptionEndedStatus,
+  type KiloPassReferralBeneficiaryRoleValue,
+  type KiloPassReferralEligibilityKind,
+  type KiloPassReferralRewardStatusKind,
+  classifyKiloPassReferralEligibility,
+  isKiloPassReferralCapReached,
+  normalizeKiloPassReferralRewardStatus,
 } from '@kilocode/app-shared/commerce';
-import {
-  ImpactReferralBeneficiaryRole,
-  ImpactReferralRewardStatus,
-} from '@kilocode/db/schema-types';
-import { KiloPassCadence } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import { ImpactReferralRewardStatus } from '@kilocode/db/schema-types';
 import type { RootRouter } from '@/routers/root-router';
 import { formatIsoDateString_UsaDateOnlyFormat } from '@/lib/utils';
 
@@ -80,64 +81,49 @@ function formatTier(tier: string | null): string {
   return 'monthly tier';
 }
 
-function roleLabel(role: ImpactReferralBeneficiaryRole): string {
-  switch (role) {
-    case ImpactReferralBeneficiaryRole.Referrer:
-      return 'Referral you shared';
-    case ImpactReferralBeneficiaryRole.Referee:
-      return 'Referral you used';
-    default: {
-      const exhaustive: never = role;
-      return exhaustive;
-    }
-  }
+const ROLE_LABELS: Record<KiloPassReferralBeneficiaryRoleValue, string> = {
+  referrer: 'Referral you shared',
+  referee: 'Referral you used',
+};
+
+function roleLabel(role: KiloPassReferralBeneficiaryRoleValue): string {
+  return ROLE_LABELS[role];
 }
+
+const REWARD_STATUS_PRESENTATIONS: Record<KiloPassReferralRewardStatusKind, StatusPresentation> = {
+  applied: {
+    label: 'Applied',
+    className: 'bg-emerald-500/20 text-emerald-400 ring-emerald-500/20',
+  },
+  pending: {
+    label: 'Pending, applies automatically at future eligible monthly issuance',
+    className: 'bg-yellow-500/20 text-yellow-400 ring-yellow-500/20',
+  },
+  expired: {
+    label: 'Expired',
+    className: 'bg-zinc-500/20 text-zinc-400 ring-zinc-500/20',
+  },
+  canceled: {
+    label: 'Canceled',
+    className: 'bg-zinc-500/20 text-zinc-400 ring-zinc-500/20',
+  },
+  reversed: {
+    label: 'Reversed',
+    className: 'bg-red-500/20 text-red-400 ring-red-500/20',
+  },
+  review_required: {
+    label: 'Needs review',
+    className: 'bg-orange-500/20 text-orange-400 ring-orange-500/20',
+  },
+};
 
 function rewardStatusPresentation(status: KiloPassReferralRewardStatus): StatusPresentation {
-  switch (status) {
-    case ImpactReferralRewardStatus.Applied:
-      return {
-        label: 'Applied',
-        className: 'bg-emerald-500/20 text-emerald-400 ring-emerald-500/20',
-      };
-    case ImpactReferralRewardStatus.Earned:
-    case ImpactReferralRewardStatus.Pending:
-      return {
-        label: 'Pending, applies automatically at future eligible monthly issuance',
-        className: 'bg-yellow-500/20 text-yellow-400 ring-yellow-500/20',
-      };
-    case ImpactReferralRewardStatus.Expired:
-      return {
-        label: 'Expired',
-        className: 'bg-zinc-500/20 text-zinc-400 ring-zinc-500/20',
-      };
-    case ImpactReferralRewardStatus.Canceled:
-      return {
-        label: 'Canceled',
-        className: 'bg-zinc-500/20 text-zinc-400 ring-zinc-500/20',
-      };
-    case ImpactReferralRewardStatus.Reversed:
-      return {
-        label: 'Reversed',
-        className: 'bg-red-500/20 text-red-400 ring-red-500/20',
-      };
-    case ImpactReferralRewardStatus.ReviewRequired:
-      return {
-        label: 'Needs review',
-        className: 'bg-orange-500/20 text-orange-400 ring-orange-500/20',
-      };
-    default: {
-      const exhaustive: never = status;
-      return exhaustive;
-    }
-  }
+  return REWARD_STATUS_PRESENTATIONS[normalizeKiloPassReferralRewardStatus(status)];
 }
 
-export function getKiloPassReferralEligibilityPresentation(
-  subscriptionContext: KiloPassReferralSubscriptionContext
-): EligibilityPresentation {
-  if (!subscriptionContext || isKiloPassSubscriptionEndedStatus(subscriptionContext.status)) {
-    return {
+const ELIGIBILITY_PRESENTATIONS: Record<KiloPassReferralEligibilityKind, EligibilityPresentation> =
+  {
+    'no-pass': {
       title: 'Any Kilo user can refer! Redeem your reward with an active Kilo Pass.',
       description: null,
       details:
@@ -146,11 +132,8 @@ export function getKiloPassReferralEligibilityPresentation(
         href: '/subscriptions#kilo-pass',
         label: 'Choose monthly Kilo Pass',
       },
-    };
-  }
-
-  if (subscriptionContext.cadence === KiloPassCadence.Yearly) {
-    return {
+    },
+    yearly: {
       title: 'Annual subscription cannot consume reward',
       description:
         'You can keep sharing and earning. Pending rewards apply automatically only to a future eligible personal monthly Kilo Pass base issuance.',
@@ -159,11 +142,8 @@ export function getKiloPassReferralEligibilityPresentation(
         href: '/subscriptions/kilo-pass',
         label: 'Manage subscription',
       },
-    };
-  }
-
-  if (subscriptionContext.cancelAtPeriodEnd || subscriptionContext.status === 'paused') {
-    return {
+    },
+    'paused-or-canceling': {
       title: 'Canceling or paused subscription needs future eligible issuance',
       description:
         'You can keep sharing. Earned rewards stay pending until your monthly Kilo Pass resumes or renews with an eligible base issuance, then the oldest pending reward applies automatically.',
@@ -172,11 +152,8 @@ export function getKiloPassReferralEligibilityPresentation(
         href: '/subscriptions/kilo-pass',
         label: 'Manage subscription',
       },
-    };
-  }
-
-  if (subscriptionContext.status !== 'active') {
-    return {
+    },
+    inactive: {
       title: 'Pending until monthly subscription resumes or activates',
       description:
         'You can keep sharing. Earned rewards stay pending until an eligible personal monthly Kilo Pass base issuance is created, then the oldest pending reward applies automatically.',
@@ -185,16 +162,20 @@ export function getKiloPassReferralEligibilityPresentation(
         href: '/subscriptions/kilo-pass',
         label: 'Manage subscription',
       },
-    };
-  }
-
-  return {
-    title: 'Ready for future eligible monthly issuance',
-    description:
-      'You can share now. Earned rewards stay pending until the next eligible personal monthly Kilo Pass base issuance, then the oldest pending reward applies automatically.',
-    details: null,
-    action: null,
+    },
+    'active-monthly': {
+      title: 'Ready for future eligible monthly issuance',
+      description:
+        'You can share now. Earned rewards stay pending until the next eligible personal monthly Kilo Pass base issuance, then the oldest pending reward applies automatically.',
+      details: null,
+      action: null,
+    },
   };
+
+export function getKiloPassReferralEligibilityPresentation(
+  subscriptionContext: KiloPassReferralSubscriptionContext
+): EligibilityPresentation {
+  return ELIGIBILITY_PRESENTATIONS[classifyKiloPassReferralEligibility(subscriptionContext)];
 }
 
 export function KiloPassReferralPageContent({
@@ -355,7 +336,7 @@ function KiloPassReferralSummary({ summary }: { summary: KiloPassReferralRewardS
         </p>
       </div>
 
-      {summary.referrerCap.reached ? (
+      {isKiloPassReferralCapReached(summary.referrerCap) ? (
         <div className="flex flex-col gap-2 rounded-lg border border-yellow-500/20 bg-yellow-500/10 p-3 text-sm sm:flex-row sm:items-center sm:justify-between">
           <div>
             <div className="font-medium text-yellow-400">Cap reached</div>

@@ -201,10 +201,14 @@ async function checkSafety(db: DrizzleDatabase, telemetry: BackfillTelemetry, de
   } as const;
 }
 
-export async function runUsageBackfill(db: DrizzleDatabase, telemetry = createBackfillTelemetry()) {
+export async function runUsageBackfill(
+  db: DrizzleDatabase,
+  telemetry = createBackfillTelemetry(),
+  budgetMs = RUN_BUDGET_MS
+) {
   const { context, log } = telemetry;
   context.phase = 'checkpoint';
-  const deadline = Date.now() + RUN_BUDGET_MS;
+  const deadline = Date.now() + Math.max(0, budgetMs);
   const {
     rows: [state],
   } = await db.execute<{

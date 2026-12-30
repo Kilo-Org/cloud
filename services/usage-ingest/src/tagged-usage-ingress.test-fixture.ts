@@ -293,7 +293,7 @@ export function describeTaggedUsageIngress(
     const TRACEPARENT = `00-${TRACE_ID}-00f067aa0ba902b7-01`;
     const TRACESTATE = 'kilo=test';
 
-    it('logs trace_id for a valid trace without adding trace_context to the tagged envelope', async () => {
+    it('attaches trace_context for a valid trace without changing the strict envelope fields', async () => {
       const response = await handleFetch(
         post(path, JSON.stringify(record), `Bearer ${taggedUsagePublishSecret}`, 'POST', {
           traceparent: TRACEPARENT,
@@ -302,8 +302,13 @@ export function describeTaggedUsageIngress(
         env()
       );
       expect(response.status).toBe(202);
-      expect(harness.send).toHaveBeenCalledExactlyOnceWith(message, { contentType: 'json' });
-      expect(harness.send.mock.calls[0][0]).not.toHaveProperty('trace_context');
+      expect(harness.send).toHaveBeenCalledExactlyOnceWith(
+        {
+          ...(message as Record<string, unknown>),
+          trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+        },
+        { contentType: 'json' }
+      );
       expect(harness.logs()).toEqual([
         expect.objectContaining({
           event: 'usage_ingest_enqueue_start',
@@ -317,7 +322,7 @@ export function describeTaggedUsageIngress(
       ]);
     });
 
-    it('keeps the valid traceparent for logs when tracestate is malformed', async () => {
+    it('keeps the valid traceparent for logs and the envelope when tracestate is malformed', async () => {
       const response = await handleFetch(
         post(path, JSON.stringify(record), `Bearer ${taggedUsagePublishSecret}`, 'POST', {
           traceparent: TRACEPARENT,
@@ -326,9 +331,16 @@ export function describeTaggedUsageIngress(
         env()
       );
       expect(response.status).toBe(202);
-      expect(harness.send).toHaveBeenCalledExactlyOnceWith(message, { contentType: 'json' });
+      expect(harness.send).toHaveBeenCalledExactlyOnceWith(
+        {
+          ...(message as Record<string, unknown>),
+          trace_context: { traceparent: TRACEPARENT },
+        },
+        { contentType: 'json' }
+      );
       expect(harness.logs()[0]).toMatchObject({ trace_id: TRACE_ID });
       expect(harness.logs()[1]).toMatchObject({ trace_id: TRACE_ID });
+      expect(JSON.stringify(harness.logs())).not.toContain(TRACEPARENT);
     });
 
     it('drops the whole trace context for a malformed traceparent', async () => {
@@ -341,6 +353,7 @@ export function describeTaggedUsageIngress(
       );
       expect(response.status).toBe(202);
       expect(harness.send).toHaveBeenCalledExactlyOnceWith(message, { contentType: 'json' });
+      expect(harness.send.mock.calls[0][0]).not.toHaveProperty('trace_context');
       for (const log of harness.logs()) expect(log).not.toHaveProperty('trace_id');
     });
 
@@ -351,6 +364,7 @@ export function describeTaggedUsageIngress(
       );
       expect(response.status).toBe(202);
       expect(harness.send).toHaveBeenCalledExactlyOnceWith(message, { contentType: 'json' });
+      expect(harness.send.mock.calls[0][0]).not.toHaveProperty('trace_context');
       for (const log of harness.logs()) expect(log).not.toHaveProperty('trace_id');
     });
 

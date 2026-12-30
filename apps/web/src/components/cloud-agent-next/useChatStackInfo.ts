@@ -295,9 +295,6 @@ export function useChatStackInfo({
         ? () => {
             setStackedWorkspaceTarget({
               worktreeId: stackedWorktreeId,
-              branch: stackedBranch,
-              repository: repository || currentWorkspace?.gitUrl || gitUrl || '',
-              prNumber: currentWorkspace?.pr?.number ?? null,
               organizationId: organizationId ?? null,
             });
             if (pathname !== basePath) router.push(basePath);

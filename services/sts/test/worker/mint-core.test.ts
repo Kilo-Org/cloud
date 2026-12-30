@@ -330,6 +330,9 @@ describe('worker-binding mint', () => {
 
   it('logs a slow signer call and no slow record for a fast successful call', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const realNow = performance.now.bind(performance);
+    let clockOffsetMs = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => realNow() + clockOffsetMs);
     const namespace = env.STS_TOKEN_SIGNER_DO;
     const addressed: string[] = [];
     let delayMs = TOKEN_SIGNER_SLOW_MS + 200;
@@ -338,7 +341,7 @@ describe('worker-binding mint', () => {
       return {
         id: namespace.idFromName(name),
         mint: async (request: TokenSignRequest): Promise<TokenSignResult> => {
-          await new Promise(resolve => setTimeout(resolve, delayMs));
+          clockOffsetMs += delayMs;
           return {
             status: 'signed',
             tokens: request.request.tokens.map(({ audience, scope }) => ({

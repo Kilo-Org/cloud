@@ -5,11 +5,14 @@ import * as z from 'zod';
 import { TRPCError } from '@trpc/server';
 import { findUserByNormalizedEmail } from '@/lib/user';
 import {
-  ALREADY_OWNS_DEMO,
   createSalesDemoOrganization,
   NOT_LIVE_SALES_DEMO,
   restoreSalesDemoOrganization,
 } from '@/lib/organizations/sales-demo';
+import {
+  ALREADY_OWNS_DEMO,
+  formatAlreadyOwnsDemoMessage,
+} from '@/lib/organizations/sales-demo-conflict';
 import { isAllowedSalesDemoEmail } from '@/lib/organizations/sales-demo-email';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { invalidateProfileRedirectPathCache } from '@kilocode/web-shared/lib/organizations/profile-redirect-path-cache';
@@ -65,11 +68,9 @@ export const salesDemoRouter = createTRPCRouter({
       } catch (error) {
         if (error instanceof Error && error.message === ALREADY_OWNS_DEMO) {
           const cause = error.cause as { organizationId: string; organizationName: string };
-          // Keep this colon-delimited format in sync with CreateDemoOrganizationDialog.tsx,
-          // which splits on the first colon after the prefix to recover both fields.
           throw new TRPCError({
             code: 'CONFLICT',
-            message: `${ALREADY_OWNS_DEMO}:${cause.organizationId}:${cause.organizationName}`,
+            message: formatAlreadyOwnsDemoMessage(cause),
           });
         }
         throw error;

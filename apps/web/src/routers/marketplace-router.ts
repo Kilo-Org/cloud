@@ -6,6 +6,8 @@ import { MARKETPLACE_CATALOG_URLS } from '@/lib/marketplace/catalog-urls';
 
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 100;
+const CATALOG_REVALIDATE_SECONDS = 3600;
+const CATALOG_TTL_MS = CATALOG_REVALIDATE_SECONDS * 1000;
 
 const pageInput = z
   .object({
@@ -27,15 +29,32 @@ const catalogYamlSchema = z.object({
 });
 
 type CatalogName = keyof typeof MARKETPLACE_CATALOG_URLS;
+type CatalogItem = z.infer<typeof catalogItemSchema>;
 
-async function readCatalog(name: CatalogName, input: z.infer<typeof pageInput>) {
-  const limit = input?.limit ?? DEFAULT_LIMIT;
-  const offset = input?.offset ?? 0;
+interface CachedCatalog {
+  items: CatalogItem[];
+  expiresAt: number;
+}
 
-  let items: z.infer<typeof catalogItemSchema>[];
+interface InFlightCatalog {
+  generation: number;
+  load: Promise<CatalogItem[]>;
+}
+
+let cacheGeneration = 0;
+const catalogCache = new Map<CatalogName, CachedCatalog>();
+const inFlightCatalogs = new Map<CatalogName, InFlightCatalog>();
+
+export function invalidateMarketplaceCatalogCache() {
+  cacheGeneration += 1;
+  catalogCache.clear();
+  inFlightCatalogs.clear();
+}
+
+async function fetchCatalogItems(name: CatalogName): Promise<CatalogItem[]> {
   try {
     const response = await fetch(MARKETPLACE_CATALOG_URLS[name], {
-      next: { revalidate: 3600 },
+      next: { revalidate: CATALOG_REVALIDATE_SECONDS },
       signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) {
@@ -43,16 +62,64 @@ async function readCatalog(name: CatalogName, input: z.infer<typeof pageInput>) 
     }
     const yamlContent = await response.text();
     const parsed: unknown = loadYaml(yamlContent, { schema: JSON_SCHEMA });
-    items = catalogYamlSchema.parse(parsed).items;
+    return catalogYamlSchema.parse(parsed).items;
   } catch {
     throw new TRPCError({
       code: 'BAD_GATEWAY',
       message: `Failed to load the ${name} marketplace catalog`,
     });
   }
+}
+
+async function getCatalogItems(name: CatalogName): Promise<CatalogItem[]> {
+  const cached = catalogCache.get(name);
+  if (cached) {
+    if (Date.now() < cached.expiresAt) {
+      return cached.items;
+    }
+    catalogCache.delete(name);
+  }
+
+  const pending = inFlightCatalogs.get(name);
+  if (pending) {
+    return pending.load;
+  }
+
+  const entry: InFlightCatalog = {
+    generation: cacheGeneration,
+    load: fetchCatalogItems(name),
+  };
+  inFlightCatalogs.set(name, entry);
+
+  entry.load.then(
+    items => {
+      if (inFlightCatalogs.get(name) !== entry) {
+        return;
+      }
+      inFlightCatalogs.delete(name);
+      if (cacheGeneration === entry.generation) {
+        catalogCache.set(name, { items, expiresAt: Date.now() + CATALOG_TTL_MS });
+      }
+    },
+    () => {
+      if (inFlightCatalogs.get(name) === entry) {
+        inFlightCatalogs.delete(name);
+      }
+    }
+  );
+
+  return entry.load;
+}
+
+async function readCatalog(name: CatalogName, input: z.infer<typeof pageInput>) {
+  const limit = input?.limit ?? DEFAULT_LIMIT;
+  const offset = input?.offset ?? 0;
+
+  const items = await getCatalogItems(name);
+  const pageItems = items.slice(offset, offset + limit).map(item => structuredClone(item));
 
   return {
-    items: items.slice(offset, offset + limit),
+    items: pageItems,
     total: items.length,
     offset,
   };

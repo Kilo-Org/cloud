@@ -1,14 +1,13 @@
-import { COUNTRY_NAMES, getCountryDisplayName } from '@/components/models/util';
+import { countryName, isCountryCode } from '@/lib/country-name';
 import type { ProviderRow } from './providersAndModels.types';
 
 function countryCode(value: string) {
-  const code = value.toUpperCase();
-  return Object.hasOwn(COUNTRY_NAMES, code) ? code : value;
+  return isCountryCode(value) ? value.toUpperCase() : value;
 }
 
 function sortedCountries(countries: readonly string[]) {
   return [...new Set(countries.map(countryCode))].sort((a, b) =>
-    getCountryDisplayName(a).localeCompare(getCountryDisplayName(b))
+    countryName(a).localeCompare(countryName(b))
   );
 }
 
@@ -25,7 +24,7 @@ export function matchesHeadquarters(
 
 export function ProviderCountry({ code }: { code: string }) {
   const country = countryCode(code);
-  if (!Object.hasOwn(COUNTRY_NAMES, country)) return <>{country}</>;
+  if (!isCountryCode(country)) return <>{country}</>;
   const regionalIndicatorOffset = 0x1f1e6 - 'A'.charCodeAt(0);
   const flag = String.fromCodePoint(
     regionalIndicatorOffset + country.charCodeAt(0),
@@ -33,7 +32,7 @@ export function ProviderCountry({ code }: { code: string }) {
   );
   return (
     <span className="whitespace-nowrap">
-      <span aria-hidden="true">{flag}</span> {getCountryDisplayName(country)}
+      <span aria-hidden="true">{flag}</span> {countryName(country)}
     </span>
   );
 }

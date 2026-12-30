@@ -1,35 +1,36 @@
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires -- Register Jest mocks before loading the component. */
 import { beforeEach, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
-import { strToU8, zipSync } from 'fflate';
 import React, { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type * as SkillsTabModule from './SkillsTab';
-import type { CreateCustomSkillsResult, ProfileSkill } from '@/hooks/useCloudAgentProfiles';
+import type * as SkillArchiveModule from './skill-archive';
+import type { ExtractedSkill } from './skill-archive';
+import type { ProfileSkill } from '@/hooks/useCloudAgentProfiles';
 
+let skillImportBatchDepth = 0;
+const mockToast = { success: jest.fn(), error: jest.fn() };
+const mockExtractSkillZip = jest.fn<(file: { name: string }) => Promise<ExtractedSkill>>();
 const mockMutations = {
-  createCustomSkill: { mutateAsync: jest.fn() },
-  createCustomSkills: {
-    mutateAsync: jest.fn<() => Promise<CreateCustomSkillsResult>>(async () => ({
-      saved: false,
-      results: [],
-    })),
-  },
-  createSkillsShSkill: { mutateAsync: jest.fn(), isPending: false },
-  deleteSkill: { mutateAsync: jest.fn() },
-  setSkillEnabled: { mutateAsync: jest.fn(), isPending: false },
+  createCustomSkill: { mutateAsync: jest.fn<(variables: { name: string }) => Promise<void>>() },
+  createSkillsShSkill: { mutateAsync: jest.fn<() => Promise<void>>(), isPending: false },
+  deleteSkill: { mutateAsync: jest.fn<() => Promise<void>>() },
+  setSkillEnabled: { mutateAsync: jest.fn<() => Promise<void>>(), isPending: false },
+  invalidateProfile: jest.fn<(profileId: string, keys: string[]) => Promise<void>>(),
+  beginSkillImportBatch: jest.fn<() => () => void>(),
 };
 const mockUseProfileMutations = jest.fn(() => mockMutations);
 
+jest.mock('sonner', () => ({ toast: mockToast }));
+jest.mock('./skill-archive', () => {
+  const actual = jest.requireActual('./skill-archive') as typeof SkillArchiveModule;
+  return { ...actual, extractSkillZip: mockExtractSkillZip };
+});
 jest.mock('@/hooks/useCloudAgentProfiles', () => ({
   useProfileMutations: () => mockUseProfileMutations(),
 }));
 
-jest.mock('sonner', () => ({
-  toast: { success: jest.fn(), error: jest.fn() },
-}));
-
-const { SkillsTab, skillsShSourceError, skillsShSubmitError } =
+const { SkillsTab, SKILL_IMPORT_CONCURRENCY, skillsShSourceError, skillsShSubmitError } =
   require('./SkillsTab') as typeof SkillsTabModule;
 
 Object.assign(globalThis, { React });
@@ -94,14 +95,68 @@ function renderSkillsTab(skills: ProfileSkill[], readOnly = false): string {
   );
 }
 
-function skillZip(name: string, skillName: string) {
-  const bytes = zipSync({
-    'SKILL.md': strToU8(`---\nname: ${skillName}\n---\n\nBody for ${skillName}`),
-  });
+function extractedSkill(frontmatterName: string, description?: string): ExtractedSkill {
   return {
-    name,
-    size: bytes.byteLength,
-    arrayBuffer: async () => bytes.buffer,
+    rawMarkdown: `# ${frontmatterName}`,
+    files: {},
+    fileCount: 0,
+    totalBytes: 16,
+    frontmatterName,
+    frontmatterDescription: description,
+  };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(res => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+async function flushAsync(times = 4) {
+  for (let index = 0; index < times; index += 1) {
+    await act(async () => {
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+    });
+  }
+}
+
+async function mountSkillsTab(skills: ProfileSkill[], readOnly = false) {
+  const dom = installDom();
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(dom.container);
+  const render = async (nextSkills: ProfileSkill[], nextReadOnly = readOnly) => {
+    await act(async () => {
+      root.render(
+        createElement(SkillsTab, {
+          profileId: 'profile-1',
+          organizationId: undefined,
+          skills: nextSkills,
+          readOnly: nextReadOnly,
+        })
+      );
+    });
+  };
+  await render(skills, readOnly);
+  return {
+    container: dom.container as HTMLElement,
+    render,
+    drop: async (files: Array<{ name: string }>) => {
+      const event = new Event('drop', { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'dataTransfer', {
+        value: { files, items: files.map(() => ({ kind: 'file' })) },
+      });
+      const target = dom.container.firstElementChild;
+      if (!target) throw new Error('SkillsTab root missing');
+      await act(async () => {
+        target.dispatchEvent(event);
+      });
+    },
+    cleanup: async () => {
+      await act(async () => root.unmount());
+      dom.cleanup();
+    },
   };
 }
 
@@ -123,10 +178,26 @@ function skill(overrides: Partial<ProfileSkill>): ProfileSkill {
 
 describe('SkillsTab', () => {
   beforeEach(() => {
+    skillImportBatchDepth = 0;
+    mockToast.success.mockReset();
+    mockToast.error.mockReset();
+    mockExtractSkillZip.mockReset();
+    mockMutations.createCustomSkill.mutateAsync.mockReset();
+    mockMutations.invalidateProfile.mockReset();
+    mockMutations.beginSkillImportBatch.mockReset();
+    mockMutations.createCustomSkill.mutateAsync.mockImplementation(async () => {
+      if (skillImportBatchDepth === 0) {
+        await mockMutations.invalidateProfile('profile-1', ['skills']);
+      }
+    });
+    mockMutations.invalidateProfile.mockResolvedValue(undefined);
+    mockMutations.beginSkillImportBatch.mockImplementation(() => {
+      skillImportBatchDepth += 1;
+      return () => {
+        skillImportBatchDepth -= 1;
+      };
+    });
     mockUseProfileMutations.mockClear();
-    for (const mutation of Object.values(mockMutations)) {
-      mutation.mutateAsync.mockClear();
-    }
   });
 
   it('maps invalid skills.sh sources to readable validation copy', () => {
@@ -254,67 +325,6 @@ describe('SkillsTab', () => {
     }
   });
 
-  it('batches multiple dropped skill ZIPs into one mutation with unique names', async () => {
-    mockMutations.createCustomSkills.mutateAsync.mockResolvedValueOnce({
-      saved: true,
-      results: [
-        { ok: true, id: 'skill-2', name: 'new-skill-2' },
-        { ok: true, id: 'skill-3', name: 'new-skill-3' },
-      ],
-    });
-    const dom = installDom();
-    try {
-      const { createRoot } = await import('react-dom/client');
-      const root = createRoot(dom.container);
-      await act(async () => {
-        root.render(
-          createElement(SkillsTab, {
-            profileId: 'profile-1',
-            organizationId: undefined,
-            skills: [skill({ id: 'skill-1', name: 'new-skill' })],
-          })
-        );
-      });
-      const target = dom.container.firstElementChild;
-      if (!target) throw new Error('Drop target missing');
-      const dropEvent = new Event('drop', { bubbles: true, cancelable: true });
-      Object.defineProperty(dropEvent, 'dataTransfer', {
-        value: {
-          files: [skillZip('one.zip', 'new-skill'), skillZip('two.zip', 'new-skill')],
-        },
-      });
-      await act(async () => {
-        target.dispatchEvent(dropEvent);
-        for (let i = 0; i < 50; i += 1) {
-          await Promise.resolve();
-        }
-      });
-
-      expect(mockMutations.createCustomSkills.mutateAsync).toHaveBeenCalledTimes(1);
-      expect(mockMutations.createCustomSkills.mutateAsync).toHaveBeenCalledWith({
-        profileId: 'profile-1',
-        organizationId: undefined,
-        skills: [
-          {
-            name: 'new-skill-2',
-            description: undefined,
-            rawMarkdown: expect.stringContaining('Body for new-skill'),
-            files: undefined,
-          },
-          {
-            name: 'new-skill-3',
-            description: undefined,
-            rawMarkdown: expect.stringContaining('Body for new-skill'),
-            files: undefined,
-          },
-        ],
-      });
-      await act(async () => root.unmount());
-    } finally {
-      dom.cleanup();
-    }
-  });
-
   it('keeps manual editing and size for custom skills', () => {
     const markup = renderSkillsTab([
       skill({
@@ -327,5 +337,255 @@ describe('SkillsTab', () => {
     expect(markup).toContain('2.0 KB');
     expect(markup).toContain('aria-label="Edit skill my-skill"');
     expect(markup).not.toContain('Installed during container setup');
+  });
+
+  it('bounds extraction and upload concurrency and overlaps them with bounded retained work', async () => {
+    const files = ['a.zip', 'b.zip', 'c.zip', 'd.zip', 'e.zip'].map(name => ({ name }));
+    const extractDeferreds = new Map<string, ReturnType<typeof deferred<ExtractedSkill>>>();
+    let activeExtractions = 0;
+    let maxExtractions = 0;
+    let activeUploads = 0;
+    let maxUploads = 0;
+    let extractionOverlappedUpload = false;
+    mockExtractSkillZip.mockImplementation((file: { name: string }) => {
+      activeExtractions += 1;
+      maxExtractions = Math.max(maxExtractions, activeExtractions);
+      if (activeUploads > 0) extractionOverlappedUpload = true;
+      const pending = deferred<ExtractedSkill>();
+      extractDeferreds.set(file.name, pending);
+      return pending.promise.finally(() => {
+        activeExtractions -= 1;
+      });
+    });
+    const uploadDeferreds: Array<ReturnType<typeof deferred<void>>> = [];
+    mockMutations.createCustomSkill.mutateAsync.mockImplementation(() => {
+      activeUploads += 1;
+      maxUploads = Math.max(maxUploads, activeUploads);
+      const pending = deferred<void>();
+      uploadDeferreds.push(pending);
+      return pending.promise.finally(() => {
+        activeUploads -= 1;
+      });
+    });
+
+    const tab = await mountSkillsTab([]);
+    try {
+      await tab.drop(files);
+      expect(extractDeferreds.size).toBe(SKILL_IMPORT_CONCURRENCY);
+      expect(maxExtractions).toBe(SKILL_IMPORT_CONCURRENCY);
+      expect(activeUploads).toBe(0);
+
+      for (const name of ['a.zip', 'b.zip', 'c.zip', 'd.zip']) {
+        extractDeferreds.get(name)?.resolve(extractedSkill(name.replace(/\.zip$/, '')));
+      }
+      await flushAsync(6);
+      expect(uploadDeferreds).toHaveLength(SKILL_IMPORT_CONCURRENCY);
+      expect(maxUploads).toBe(SKILL_IMPORT_CONCURRENCY);
+      expect(skillImportBatchDepth).toBe(1);
+      expect(extractDeferreds.has('e.zip')).toBe(false);
+
+      uploadDeferreds[0]?.resolve();
+      await flushAsync(6);
+      expect(extractDeferreds.has('e.zip')).toBe(true);
+      expect(activeUploads).toBe(SKILL_IMPORT_CONCURRENCY - 1);
+      expect(extractionOverlappedUpload).toBe(true);
+      expect(maxExtractions).toBeLessThanOrEqual(SKILL_IMPORT_CONCURRENCY);
+      expect(maxUploads).toBeLessThanOrEqual(SKILL_IMPORT_CONCURRENCY);
+
+      extractDeferreds.get('e.zip')?.resolve(extractedSkill('e'));
+      await flushAsync(6);
+      for (const pending of uploadDeferreds) pending.resolve();
+      await flushAsync(8);
+
+      expect(mockToast.success).toHaveBeenCalledTimes(files.length);
+      expect(mockMutations.invalidateProfile).toHaveBeenCalledTimes(1);
+      expect(mockMutations.invalidateProfile).toHaveBeenCalledWith('profile-1', ['skills']);
+      expect(skillImportBatchDepth).toBe(0);
+      expect(tab.container.textContent).not.toContain('Importing skill');
+    } finally {
+      await tab.cleanup();
+    }
+  });
+
+  it('assigns unique names in drop order when extraction completes out of order', async () => {
+    const extractDeferreds = new Map<string, ReturnType<typeof deferred<ExtractedSkill>>>();
+    mockExtractSkillZip.mockImplementation((file: { name: string }) => {
+      const pending = deferred<ExtractedSkill>();
+      extractDeferreds.set(file.name, pending);
+      return pending.promise;
+    });
+    const createdNames: string[] = [];
+    mockMutations.createCustomSkill.mutateAsync.mockImplementation(
+      async (variables: { name: string }) => {
+        createdNames.push(variables.name);
+      }
+    );
+
+    const tab = await mountSkillsTab([skill({ id: 'skill-1', name: 'dup' })]);
+    try {
+      await tab.drop([{ name: 'a.zip' }, { name: 'b.zip' }, { name: 'c.zip' }]);
+      extractDeferreds.get('b.zip')?.resolve(extractedSkill('dup'));
+      extractDeferreds.get('c.zip')?.resolve(extractedSkill('dup'));
+      await flushAsync(4);
+      expect(createdNames).toEqual([]);
+
+      extractDeferreds.get('a.zip')?.resolve(extractedSkill('dup'));
+      await flushAsync(6);
+      expect(createdNames).toEqual(['dup-2', 'dup-3', 'dup-4']);
+      expect(mockMutations.invalidateProfile).toHaveBeenCalledTimes(1);
+      expect(mockMutations.invalidateProfile).toHaveBeenCalledWith('profile-1', ['skills']);
+      expect(skillImportBatchDepth).toBe(0);
+    } finally {
+      await tab.cleanup();
+    }
+  });
+
+  it('reports each file independently and reserves names before uploads settle', async () => {
+    mockExtractSkillZip.mockImplementation(async (file: { name: string }) => {
+      if (file.name === 'b.zip') throw new Error('bad zip');
+      return extractedSkill('dup');
+    });
+    const createdNames: string[] = [];
+    const uploadBatchDepths: number[] = [];
+    mockMutations.createCustomSkill.mutateAsync.mockImplementation(
+      async (variables: { name: string }) => {
+        createdNames.push(variables.name);
+        uploadBatchDepths.push(skillImportBatchDepth);
+        if (variables.name === 'dup') throw new Error('upload failed');
+      }
+    );
+
+    const tab = await mountSkillsTab([]);
+    try {
+      await tab.drop([{ name: 'a.zip' }, { name: 'b.zip' }, { name: 'c.zip' }]);
+      await flushAsync(8);
+
+      expect(createdNames).toEqual(['dup', 'dup-2']);
+      expect(uploadBatchDepths).toEqual([1, 1]);
+      expect(mockToast.success).toHaveBeenCalledTimes(1);
+      expect(mockToast.success).toHaveBeenCalledWith('Skill "dup-2" added');
+      expect(mockToast.error).toHaveBeenCalledWith('a.zip: upload failed');
+      expect(mockToast.error).toHaveBeenCalledWith('b.zip: bad zip');
+      expect(mockMutations.invalidateProfile).toHaveBeenCalledTimes(1);
+      expect(skillImportBatchDepth).toBe(0);
+      expect(tab.container.textContent).not.toContain('Importing skill');
+    } finally {
+      await tab.cleanup();
+    }
+  });
+
+  it('keeps importing active through the final refresh and does not turn refresh failures into upload failures', async () => {
+    mockExtractSkillZip.mockResolvedValue(extractedSkill('fresh'));
+    const refresh = deferred<void>();
+    mockMutations.invalidateProfile.mockReturnValueOnce(refresh.promise);
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    const tab = await mountSkillsTab([]);
+    try {
+      await tab.drop([{ name: 'fresh.zip' }]);
+      await flushAsync(4);
+      expect(mockMutations.invalidateProfile).toHaveBeenCalledTimes(1);
+      expect(tab.container.textContent).toContain('Importing skill');
+      expect(skillImportBatchDepth).toBe(1);
+
+      refresh.resolve();
+      await flushAsync(4);
+      expect(tab.container.textContent).not.toContain('Importing skill');
+      expect(skillImportBatchDepth).toBe(0);
+      expect(mockToast.success).toHaveBeenCalledWith('Skill "fresh" added');
+      expect(mockToast.error).not.toHaveBeenCalled();
+
+      mockExtractSkillZip.mockResolvedValue(extractedSkill('later'));
+      mockMutations.invalidateProfile.mockRejectedValueOnce(new Error('refresh failed'));
+      await tab.render([]);
+      await tab.drop([{ name: 'later.zip' }]);
+      await flushAsync(4);
+
+      expect(mockToast.success).toHaveBeenCalledWith('Skill "later" added');
+      expect(mockToast.error).not.toHaveBeenCalled();
+      expect(tab.container.textContent).not.toContain('Importing skill');
+      expect(skillImportBatchDepth).toBe(0);
+      expect(consoleError).toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+      await tab.cleanup();
+    }
+  });
+
+  it('prevents overlapping drops from using stale names and releases state afterward', async () => {
+    const firstExtraction = deferred<ExtractedSkill>();
+    mockExtractSkillZip.mockImplementation((file: { name: string }) =>
+      file.name === 'a.zip' ? firstExtraction.promise : Promise.resolve(extractedSkill('dup'))
+    );
+    const createdNames: string[] = [];
+    mockMutations.createCustomSkill.mutateAsync.mockImplementation(
+      async (variables: { name: string }) => {
+        createdNames.push(variables.name);
+      }
+    );
+
+    const tab = await mountSkillsTab([]);
+    try {
+      await tab.drop([{ name: 'a.zip' }]);
+      await tab.drop([{ name: 'b.zip' }]);
+      await flushAsync(2);
+      expect(mockExtractSkillZip).toHaveBeenCalledTimes(1);
+      expect(mockMutations.beginSkillImportBatch).toHaveBeenCalledTimes(1);
+
+      firstExtraction.resolve(extractedSkill('dup'));
+      await flushAsync(6);
+      expect(createdNames).toEqual(['dup']);
+      expect(mockMutations.invalidateProfile).toHaveBeenCalledTimes(1);
+      expect(tab.container.textContent).not.toContain('Importing skill');
+
+      await tab.render([skill({ id: 'skill-1', name: 'dup' })]);
+      await tab.drop([{ name: 'c.zip' }]);
+      await flushAsync(6);
+      expect(createdNames).toEqual(['dup', 'dup-2']);
+      expect(mockMutations.beginSkillImportBatch).toHaveBeenCalledTimes(2);
+      expect(mockMutations.invalidateProfile).toHaveBeenCalledTimes(2);
+    } finally {
+      await tab.cleanup();
+    }
+  });
+
+  it('ignores non-ZIP drops and read-only drops', async () => {
+    const tab = await mountSkillsTab([]);
+    try {
+      await tab.drop([{ name: 'notes.txt' }]);
+      await flushAsync(2);
+      expect(mockToast.error).toHaveBeenCalledWith('Drop a .zip of a skill folder');
+      expect(mockExtractSkillZip).not.toHaveBeenCalled();
+      expect(mockMutations.beginSkillImportBatch).not.toHaveBeenCalled();
+    } finally {
+      await tab.cleanup();
+    }
+
+    const readOnlyTab = await mountSkillsTab([], true);
+    try {
+      await readOnlyTab.drop([{ name: 'a.zip' }]);
+      await flushAsync(2);
+      expect(mockExtractSkillZip).not.toHaveBeenCalled();
+      expect(mockMutations.beginSkillImportBatch).not.toHaveBeenCalled();
+    } finally {
+      await readOnlyTab.cleanup();
+    }
+  });
+
+  it('skips invalidation when every upload fails and releases importing', async () => {
+    mockExtractSkillZip.mockResolvedValue(extractedSkill('broken'));
+    mockMutations.createCustomSkill.mutateAsync.mockRejectedValue(new Error('boom'));
+
+    const tab = await mountSkillsTab([]);
+    try {
+      await tab.drop([{ name: 'broken.zip' }]);
+      await flushAsync(4);
+      expect(mockToast.error).toHaveBeenCalledWith('broken.zip: boom');
+      expect(mockMutations.invalidateProfile).not.toHaveBeenCalled();
+      expect(tab.container.textContent).not.toContain('Importing skill');
+      expect(skillImportBatchDepth).toBe(0);
+    } finally {
+      await tab.cleanup();
+    }
   });
 });

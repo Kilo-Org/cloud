@@ -956,6 +956,10 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
       { snippet: 'return user.is_admin&&user.can_view_sessions;', use: 'guard' },
       { snippet: 'return user.is_admin&&user.can_export_api_request_logs;', use: 'guard' },
       { snippet: 'return user.is_admin&&user.can_use_internal_read_proxy;', use: 'guard' },
+      {
+        snippet: 'currentUserHasPermission(kiloUserId,user=>user.is_admin,options)',
+        use: 'guard',
+      },
     ],
   },
   {

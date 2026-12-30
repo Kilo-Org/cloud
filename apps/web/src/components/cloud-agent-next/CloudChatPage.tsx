@@ -95,8 +95,8 @@ import {
 } from '@kilocode/app-shared/cloud-agent';
 import { failedMessageRetryTarget, type FailedMessageRetryTarget } from './failed-message-retry';
 import { QuestionToolCard } from './QuestionToolCard';
-import { QuestionContextProvider } from './QuestionContext';
-import { PermissionCard, PermissionContextProvider } from './PermissionCard';
+import { InteractionContextProvider } from './QuestionContext';
+import { PermissionCard } from './PermissionCard';
 import { useEnvironmentSetupRunBySession } from '@/hooks/useEnvironmentSetupRuns';
 import { deriveSetupRunLiveState } from '@/lib/cloud-agent/environment-setup/live-state';
 import { EnvironmentSetupRequestNotice } from './EnvironmentSetupRequestNotice';
@@ -185,8 +185,6 @@ const WorktreeFilePane = dynamic(
     ),
   }
 );
-
-const emptyQuestionRequestIds = new Map<string, string>();
 
 /** Older pages the resume fetches while looking for a not-yet-loaded anchor. */
 type CloudChatPageProps = {
@@ -832,6 +830,54 @@ export default function CloudChatPage({
     return byMessageId;
   }, [preparationAttempts]);
 
+  // A running preparation row already shows live progress inline, so the
+  // trailing progress row would repeat the same message beneath it.
+  const preparationRowShowsProgress = preparationAttempts.some(
+    attempt => attempt.status === 'running'
+  );
+  const visibleStatusIndicator =
+    (statusIndicator?.type === 'progress' && preparationRowShowsProgress) ||
+    isCommitSummaryRepresented(statusIndicator, commitsAfterMessage)
+      ? null
+      : statusIndicator;
+  // A chat created here shows what is known locally until its live transcript loads.
+  const {
+    failure: localFailure,
+    transcript: shownTranscript,
+    statusIndicator: slotStatusIndicator,
+    billingFailure: shownBillingFailure,
+  } = useLocalChatView({
+    localSession,
+    transcriptPhase,
+    live: {
+      staticMessages,
+      dynamicMessages,
+      pendingMessages,
+      sendingMessageIds,
+      statusIndicator: visibleStatusIndicator,
+      billingFailure,
+    },
+  });
+  // A failed row that a Retry re-sent stays hidden while the re-send is in
+  // flight and after it is accepted, also across a chat switch and a relaunch.
+  const resolvedDeliveryFailures = useAtomValue(manager.atoms.resolvedDeliveryFailures);
+  const supersededInFlightMessageIds = useAtomValue(manager.atoms.supersededInFlightMessageIds);
+  const shownMessages = useMemo(() => {
+    const messages = [...shownTranscript.staticMessages, ...shownTranscript.dynamicMessages];
+    if (resolvedDeliveryFailures.size === 0 && supersededInFlightMessageIds.size === 0) {
+      return messages;
+    }
+    return messages.filter(
+      message =>
+        !resolvedDeliveryFailures.has(message.info.id) &&
+        !supersededInFlightMessageIds.has(message.info.id)
+    );
+  }, [
+    shownTranscript.staticMessages,
+    shownTranscript.dynamicMessages,
+    resolvedDeliveryFailures,
+    supersededInFlightMessageIds,
+  ]);
   const {
     scrollContainerRef,
     messagesContentRef,
@@ -851,8 +897,7 @@ export default function CloudChatPage({
     chatTabActive,
     transcriptVisible,
     transcriptReady,
-    staticMessages,
-    dynamicMessages,
+    messages: shownMessages,
     hasOlderMessages,
     isLoadingOlderMessages,
     olderMessagesError,
@@ -1606,54 +1651,6 @@ export default function CloudChatPage({
   // free to pick their own model.
   const displayVariant = modelPickerLocked ? agentVariantOverride : sessionModels.selectedVariant;
   const displayAvailableVariants = modelPickerLocked ? [] : availableVariants;
-  // A running preparation row already shows live progress inline, so the
-  // trailing progress row would repeat the same message beneath it.
-  const preparationRowShowsProgress = preparationAttempts.some(
-    attempt => attempt.status === 'running'
-  );
-  const visibleStatusIndicator =
-    (statusIndicator?.type === 'progress' && preparationRowShowsProgress) ||
-    isCommitSummaryRepresented(statusIndicator, commitsAfterMessage)
-      ? null
-      : statusIndicator;
-  // A chat created here shows what is known locally until its live transcript loads.
-  const {
-    failure: localFailure,
-    transcript: shownTranscript,
-    statusIndicator: slotStatusIndicator,
-    billingFailure: shownBillingFailure,
-  } = useLocalChatView({
-    localSession,
-    transcriptPhase,
-    live: {
-      staticMessages,
-      dynamicMessages,
-      pendingMessages,
-      sendingMessageIds,
-      statusIndicator: visibleStatusIndicator,
-      billingFailure,
-    },
-  });
-  // A failed row that a Retry re-sent stays hidden while the re-send is in
-  // flight and after it is accepted, also across a chat switch and a relaunch.
-  const resolvedDeliveryFailures = useAtomValue(manager.atoms.resolvedDeliveryFailures);
-  const supersededInFlightMessageIds = useAtomValue(manager.atoms.supersededInFlightMessageIds);
-  const shownMessages = useMemo(() => {
-    const messages = [...shownTranscript.staticMessages, ...shownTranscript.dynamicMessages];
-    if (resolvedDeliveryFailures.size === 0 && supersededInFlightMessageIds.size === 0) {
-      return messages;
-    }
-    return messages.filter(
-      message =>
-        !resolvedDeliveryFailures.has(message.info.id) &&
-        !supersededInFlightMessageIds.has(message.info.id)
-    );
-  }, [
-    shownTranscript.staticMessages,
-    shownTranscript.dynamicMessages,
-    resolvedDeliveryFailures,
-    supersededInFlightMessageIds,
-  ]);
   const currentChatProgress =
     statusIndicator?.type === 'progress' && isCurrentSession && sessionIdFromParams
       ? { sessionId: sessionIdFromParams, message: statusIndicator.message }
@@ -1837,719 +1834,704 @@ export default function CloudChatPage({
   );
 
   const pageContent = (
-    <QuestionContextProvider
-      questionRequestIds={emptyQuestionRequestIds}
+    <InteractionContextProvider
       cloudAgentSessionId={sessionId}
       organizationId={organizationId ?? null}
       answerQuestion={handleAnswerQuestion}
       rejectQuestion={handleRejectQuestion}
+      respondToPermission={handleRespondToPermission}
     >
-      <PermissionContextProvider
-        cloudAgentSessionId={sessionId}
-        organizationId={organizationId ?? null}
-        respondToPermission={handleRespondToPermission}
+      <SuggestionContextProvider
+        acceptSuggestion={handleAcceptSuggestion}
+        dismissSuggestion={handleDismissSuggestion}
       >
-        <SuggestionContextProvider
-          acceptSuggestion={handleAcceptSuggestion}
-          dismissSuggestion={handleDismissSuggestion}
-        >
-          <ToolDetailScopeProvider scope={toolDetailScope}>
-            <div className="flex h-full min-w-0 w-full flex-col overflow-hidden">
-              <SetPageTitle
-                subtitle={
-                  parentSession && parentSessionHref ? (
-                    <ParentSessionLink href={parentSessionHref} title={parentSession.title} />
-                  ) : null
-                }
-                title={
-                  !sessionIdFromParams && selectedWorktreeId
-                    ? 'Worktree'
-                    : sessionIdFromParams
-                      ? (displayedChatTitle ?? '')
-                      : 'Cloud Agent'
-                }
-              >
-                {sessionIdFromParams &&
-                  isCurrentSession &&
-                  fetchedSessionData &&
-                  !hideSessionDollarValues && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="text-muted-foreground h-11 gap-1 px-2 text-sm font-normal"
-                      aria-haspopup="dialog"
-                      aria-expanded={sessionInfoOpen}
-                      aria-label={`Session cost ${formatSessionTotalCost(totalCostUsd)}. View cost and token usage`}
-                      onClick={event => {
-                        sessionInfoTriggerRef.current = event.currentTarget;
-                        setSessionInfoOpen(true);
-                      }}
-                    >
-                      Cost{' '}
-                      <span className="font-mono tabular-nums">
-                        {formatSessionTotalCost(totalCostUsd)}
-                      </span>
-                    </Button>
-                  )}
-              </SetPageTitle>
-              {showChatInterface ? (
-                <CloudChatRuntimeProvider
-                  active={chatTabActive}
-                  projection={{
-                    messages: shownMessages,
-                    isStreaming,
-                    pendingMessages: shownTranscript.pendingMessages,
-                    sendingMessageIds: shownTranscript.sendingMessageIds,
-                    preparationByMessageId,
-                    commitsAfterMessage,
-                  }}
-                  state={{
-                    isLoading,
-                    isRunning: isStreaming,
-                    isReadOnly,
-                    isSendDisabled: !canSend,
-                    canInterrupt,
-                  }}
-                  onCancel={async () => {
-                    await manager.interrupt();
-                  }}
-                  onNew={async message => {
-                    const text = message.content
-                      .flatMap(part => (part.type === 'text' ? [part.text] : []))
-                      .join('');
-                    if (!(await handleSendMessage(text)))
-                      throw new MessageNotSentError('Message was not accepted');
-                  }}
-                >
-                  <Tabs
-                    value={
-                      activeWorkspaceTabId === CHAT_TAB_ID ? chatTabValue : activeWorkspaceTabId
-                    }
-                    onValueChange={handleWorkspaceValueChange}
-                    className="flex min-h-0 flex-1 flex-col"
+        <ToolDetailScopeProvider scope={toolDetailScope}>
+          <div className="flex h-full min-w-0 w-full flex-col overflow-hidden">
+            <SetPageTitle
+              subtitle={
+                parentSession && parentSessionHref ? (
+                  <ParentSessionLink href={parentSessionHref} title={parentSession.title} />
+                ) : null
+              }
+              title={
+                !sessionIdFromParams && selectedWorktreeId
+                  ? 'Worktree'
+                  : sessionIdFromParams
+                    ? (displayedChatTitle ?? '')
+                    : 'Cloud Agent'
+              }
+            >
+              {sessionIdFromParams &&
+                isCurrentSession &&
+                fetchedSessionData &&
+                !hideSessionDollarValues && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="text-muted-foreground h-11 gap-1 px-2 text-sm font-normal"
+                    aria-haspopup="dialog"
+                    aria-expanded={sessionInfoOpen}
+                    aria-label={`Session cost ${formatSessionTotalCost(totalCostUsd)}. View cost and token usage`}
+                    onClick={event => {
+                      sessionInfoTriggerRef.current = event.currentTarget;
+                      setSessionInfoOpen(true);
+                    }}
                   >
-                    <div className="flex shrink-0 flex-wrap items-center gap-x-2 border-b px-3 py-2 sm:flex-nowrap">
-                      <MobileSidebarToggle variant="inline" label="Worktrees" />
-                      <div
-                        className={cn(
-                          'order-last min-w-0 basis-full sm:order-none sm:flex-1 sm:basis-auto',
-                          // Hold the tab strip's height while the session resolves its worktree.
-                          (sessionIdFromParams || selectedWorktreeId) &&
-                            'min-h-10 [@media(any-pointer:coarse)]:min-h-14'
-                        )}
-                      >
-                        {(canOpenTerminal || selectedWorktreeId) && (
-                          <CloudAgentWorkspaceTabs
-                            activeTabId={activeWorkspaceTabId}
-                            activeTabRef={activeWorkspaceTabRef}
-                            files={filesVisible ? workspaceTabs.files : []}
-                            onCloseFile={handleCloseFileTab}
-                            chatSessions={worktreeChats}
-                            currentChatProgress={currentChatProgress}
-                            currentChatLoadingLabel={currentChatLoadingLabel}
-                            openChatSessionIds={openWorktreeChats.map(chat => chat.sessionId)}
-                            closedChatSessionIds={closedWorktreeChats.map(chat => chat.sessionId)}
-                            openChatPages={openChatPages}
-                            closedChatPages={closedChatPages}
-                            requestClosedHistory={requestClosedHistory}
-                            currentSessionId={sessionIdFromParams}
-                            worktreeId={selectedWorktreeId}
-                            onSelectChat={reopenSession}
-                            onSelectOpenChat={openSession}
-                            onCloseChat={handleCloseChat}
-                            onCreateChat={selectedWorktreeId ? handleCreateWorktreeChat : undefined}
-                            canCreateChat={canCreateWorktreeChat}
-                            onRenameChat={renameSession}
-                            deletingSessionIds={deletingSessionIds}
-                            terminals={workspaceTabs.terminals}
-                            terminalStatuses={terminalStatuses}
-                            canCreateTerminal={canOpenTerminal}
-                            onSelectTab={handleSelectWorkspaceTab}
-                            onCreateTerminal={handleCreateTerminalTab}
-                            onCloseTerminal={handleCloseTerminalTab}
-                            onActivateTab={() => {
-                              closeChangesView();
-                              closeArtifactsView();
-                            }}
-                            selectionSuppressed={changesViewOpen}
-                          />
-                        )}
-                      </div>
-                      <WorktreeReviewDialog
-                        review={review}
-                        onOpenComment={handleOpenReviewComment}
-                      />
-                      {(sessionIdFromParams || workspaceControlSession || preview.dialog) && (
-                        <div className="ml-auto flex min-h-8 shrink-0 items-center justify-end pointer-coarse:min-h-11">
-                          {sessionActions}
-                        </div>
+                    Cost{' '}
+                    <span className="font-mono tabular-nums">
+                      {formatSessionTotalCost(totalCostUsd)}
+                    </span>
+                  </Button>
+                )}
+            </SetPageTitle>
+            {showChatInterface ? (
+              <CloudChatRuntimeProvider
+                active={chatTabActive}
+                projection={{
+                  messages: shownMessages,
+                  isStreaming,
+                  pendingMessages: shownTranscript.pendingMessages,
+                  sendingMessageIds: shownTranscript.sendingMessageIds,
+                  preparationByMessageId,
+                  commitsAfterMessage,
+                }}
+                state={{
+                  isLoading,
+                  isRunning: isStreaming,
+                  isReadOnly,
+                  isSendDisabled: !canSend,
+                  canInterrupt,
+                }}
+                onCancel={async () => {
+                  await manager.interrupt();
+                }}
+                onNew={async message => {
+                  const text = message.content
+                    .flatMap(part => (part.type === 'text' ? [part.text] : []))
+                    .join('');
+                  if (!(await handleSendMessage(text)))
+                    throw new MessageNotSentError('Message was not accepted');
+                }}
+              >
+                <Tabs
+                  value={activeWorkspaceTabId === CHAT_TAB_ID ? chatTabValue : activeWorkspaceTabId}
+                  onValueChange={handleWorkspaceValueChange}
+                  className="flex min-h-0 flex-1 flex-col"
+                >
+                  <div className="flex shrink-0 flex-wrap items-center gap-x-2 border-b px-3 py-2 sm:flex-nowrap">
+                    <MobileSidebarToggle variant="inline" label="Worktrees" />
+                    <div
+                      className={cn(
+                        'order-last min-w-0 basis-full sm:order-none sm:flex-1 sm:basis-auto',
+                        // Hold the tab strip's height while the session resolves its worktree.
+                        (sessionIdFromParams || selectedWorktreeId) &&
+                          'min-h-10 [@media(any-pointer:coarse)]:min-h-14'
+                      )}
+                    >
+                      {(canOpenTerminal || selectedWorktreeId) && (
+                        <CloudAgentWorkspaceTabs
+                          activeTabId={activeWorkspaceTabId}
+                          activeTabRef={activeWorkspaceTabRef}
+                          files={filesVisible ? workspaceTabs.files : []}
+                          onCloseFile={handleCloseFileTab}
+                          chatSessions={worktreeChats}
+                          currentChatProgress={currentChatProgress}
+                          currentChatLoadingLabel={currentChatLoadingLabel}
+                          openChatSessionIds={openWorktreeChats.map(chat => chat.sessionId)}
+                          closedChatSessionIds={closedWorktreeChats.map(chat => chat.sessionId)}
+                          openChatPages={openChatPages}
+                          closedChatPages={closedChatPages}
+                          requestClosedHistory={requestClosedHistory}
+                          currentSessionId={sessionIdFromParams}
+                          worktreeId={selectedWorktreeId}
+                          onSelectChat={reopenSession}
+                          onSelectOpenChat={openSession}
+                          onCloseChat={handleCloseChat}
+                          onCreateChat={selectedWorktreeId ? handleCreateWorktreeChat : undefined}
+                          canCreateChat={canCreateWorktreeChat}
+                          onRenameChat={renameSession}
+                          deletingSessionIds={deletingSessionIds}
+                          terminals={workspaceTabs.terminals}
+                          terminalStatuses={terminalStatuses}
+                          canCreateTerminal={canOpenTerminal}
+                          onSelectTab={handleSelectWorkspaceTab}
+                          onCreateTerminal={handleCreateTerminalTab}
+                          onCloseTerminal={handleCloseTerminalTab}
+                          onActivateTab={() => {
+                            closeChangesView();
+                            closeArtifactsView();
+                          }}
+                          selectionSuppressed={changesViewOpen}
+                        />
                       )}
                     </div>
-
-                    {setupRunQuery.data && (
-                      <EnvironmentSetupRunCard
-                        run={setupRunQuery.data}
-                        organizationId={organizationId}
-                      />
+                    <WorktreeReviewDialog review={review} onOpenComment={handleOpenReviewComment} />
+                    {(sessionIdFromParams || workspaceControlSession || preview.dialog) && (
+                      <div className="ml-auto flex min-h-8 shrink-0 items-center justify-end pointer-coarse:min-h-11">
+                        {sessionActions}
+                      </div>
                     )}
+                  </div>
 
+                  {setupRunQuery.data && (
+                    <EnvironmentSetupRunCard
+                      run={setupRunQuery.data}
+                      organizationId={organizationId}
+                    />
+                  )}
+
+                  <div
+                    ref={setChildSessionDrawerContainer}
+                    className="relative flex min-h-0 flex-1 flex-col"
+                  >
                     <div
-                      ref={setChildSessionDrawerContainer}
-                      className="relative flex min-h-0 flex-1 flex-col"
+                      inert={
+                        childSessionStack.length > 0 ||
+                        preparationDrawerAttemptId !== null ||
+                        artifactsViewOpen
+                      }
+                      className={changesViewOpen ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}
                     >
-                      <div
-                        inert={
-                          childSessionStack.length > 0 ||
-                          preparationDrawerAttemptId !== null ||
-                          artifactsViewOpen
+                      <TabsContent
+                        value={chatTabValue}
+                        forceMount
+                        hidden={activeWorkspaceTabId !== CHAT_TAB_ID}
+                        className={
+                          activeWorkspaceTabId === CHAT_TAB_ID
+                            ? 'm-0 flex min-h-0 flex-1 flex-col'
+                            : 'hidden'
                         }
-                        className={changesViewOpen ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}
                       >
-                        <TabsContent
-                          value={chatTabValue}
-                          forceMount
-                          hidden={activeWorkspaceTabId !== CHAT_TAB_ID}
-                          className={
-                            activeWorkspaceTabId === CHAT_TAB_ID
-                              ? 'm-0 flex min-h-0 flex-1 flex-col'
-                              : 'hidden'
-                          }
-                        >
-                          <div className="relative min-h-0 flex-1">
-                            {!sessionIdFromParams &&
-                              selectedWorktreeId &&
-                              workspaceTabs.activeTabId === CHAT_TAB_ID && (
-                                <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-                                  <MessageSquare
-                                    className="text-muted-foreground h-6 w-6"
-                                    aria-hidden="true"
-                                  />
-                                  <div className="space-y-1">
-                                    <p className="text-sm font-medium">
-                                      {openWorktreeChats.length > 0
-                                        ? 'Select a chat'
-                                        : 'No open chats'}
-                                    </p>
-                                    <p className="text-muted-foreground text-sm">
-                                      Reopen a saved session from Sessions in the tab options menu
-                                      {canCreateWorktreeChat ? ' or start a new chat.' : '.'}
-                                    </p>
-                                  </div>
-                                  {canCreateWorktreeChat && (
-                                    <Button
-                                      variant="secondary"
-                                      size="sm"
-                                      onClick={handleCreateWorktreeChat}
-                                    >
-                                      New chat
-                                    </Button>
-                                  )}
+                        <div className="relative min-h-0 flex-1">
+                          {!sessionIdFromParams &&
+                            selectedWorktreeId &&
+                            workspaceTabs.activeTabId === CHAT_TAB_ID && (
+                              <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+                                <MessageSquare
+                                  className="text-muted-foreground h-6 w-6"
+                                  aria-hidden="true"
+                                />
+                                <div className="space-y-1">
+                                  <p className="text-sm font-medium">
+                                    {openWorktreeChats.length > 0
+                                      ? 'Select a chat'
+                                      : 'No open chats'}
+                                  </p>
+                                  <p className="text-muted-foreground text-sm">
+                                    Reopen a saved session from Sessions in the tab options menu
+                                    {canCreateWorktreeChat ? ' or start a new chat.' : '.'}
+                                  </p>
                                 </div>
-                              )}
-                            <>
-                              <div
-                                ref={scrollContainerRef}
-                                hidden={!chatTabActive}
-                                className="absolute inset-0 overflow-x-hidden overflow-y-auto px-[max(1rem,calc(50%_-_27rem))] py-2"
-                                onScroll={handleScroll}
+                                {canCreateWorktreeChat && (
+                                  <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    onClick={handleCreateWorktreeChat}
+                                  >
+                                    New chat
+                                  </Button>
+                                )}
+                              </div>
+                            )}
+                          <>
+                            <div
+                              ref={scrollContainerRef}
+                              hidden={!chatTabActive}
+                              className="absolute inset-0 overflow-x-hidden overflow-y-auto px-[max(1rem,calc(50%_-_27rem))] py-2"
+                              onScroll={handleScroll}
+                            >
+                              <div ref={messagesContentRef}>
+                                <div className="sr-only" aria-live="polite">
+                                  {olderArrivalAnnouncement}
+                                </div>
+                                {transcriptPhase !== 'opening' && (
+                                  <OlderMessagesHeader
+                                    hasOlderMessages={hasOlderMessages}
+                                    isLoadingOlderMessages={isLoadingOlderMessages}
+                                    olderMessagesError={olderMessagesError}
+                                    olderMessagesOmittedItemCount={olderMessagesOmittedItemCount}
+                                    onRetry={requestOlderMessages}
+                                  />
+                                )}
+                                {transcriptPhase === 'opening' ? (
+                                  <div
+                                    role="status"
+                                    aria-busy="true"
+                                    className="flex flex-col gap-3 py-2"
+                                  >
+                                    <span className="sr-only">Loading session…</span>
+                                    <Skeleton className="h-3 w-2/3 motion-reduce:animate-none" />
+                                    <Skeleton className="h-3 w-1/2 motion-reduce:animate-none" />
+                                  </div>
+                                ) : transcriptPhase === 'failed' ? null : (
+                                  <PreviewLinksContext.Provider value={preview.links}>
+                                    <CloudThread
+                                      active={chatTabActive}
+                                      collapseTools={collapseTools}
+                                      getChildMessages={getChildMessages}
+                                      onOpenChildSession={handleOpenTopLevelChildSession}
+                                      onOpenPreparationDetails={handleOpenPreparationDetails}
+                                    />
+
+                                    {localFailure ? (
+                                      <LocalChatFailure
+                                        session={localFailure}
+                                        onRetry={() => retryLocalChat(localFailure.kiloSessionId)}
+                                        onDiscard={() =>
+                                          discardLocalChat(localFailure.kiloSessionId)
+                                        }
+                                      />
+                                    ) : (
+                                      <TranscriptStatusSlot
+                                        yieldToPreparationRow={preparationRowShowsProgress}
+                                        workingMessages={
+                                          chatTabActive &&
+                                          isStreaming &&
+                                          visibleStatusIndicator?.type !== 'warning'
+                                            ? dynamicMessages
+                                            : null
+                                        }
+                                        indicator={
+                                          shownBillingFailure ||
+                                          slotStatusIndicator?.type === 'error'
+                                            ? null
+                                            : slotStatusIndicator
+                                        }
+                                      />
+                                    )}
+                                  </PreviewLinksContext.Provider>
+                                )}
+
+                                <div ref={messagesEndRef} />
+                              </div>
+                            </div>
+
+                            {chatTabActive && showScrollButton && (
+                              <button
+                                type="button"
+                                aria-label="Scroll to bottom"
+                                onClick={scrollToBottom}
+                                className="border-border bg-background absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full border p-2 shadow-md"
                               >
-                                <div ref={messagesContentRef}>
-                                  <div className="sr-only" aria-live="polite">
-                                    {olderArrivalAnnouncement}
-                                  </div>
-                                  {transcriptPhase !== 'opening' && (
-                                    <OlderMessagesHeader
-                                      hasOlderMessages={hasOlderMessages}
-                                      isLoadingOlderMessages={isLoadingOlderMessages}
-                                      olderMessagesError={olderMessagesError}
-                                      olderMessagesOmittedItemCount={olderMessagesOmittedItemCount}
-                                      onRetry={requestOlderMessages}
-                                    />
-                                  )}
-                                  {transcriptPhase === 'opening' ? (
-                                    <div
-                                      role="status"
-                                      aria-busy="true"
-                                      className="flex flex-col gap-3 py-2"
+                                <ArrowDown className="h-4 w-4" />
+                              </button>
+                            )}
+                          </>
+                        </div>
+
+                        <div hidden={!chatTabActive} className={chatTabActive ? '' : 'hidden'}>
+                          {chatTabActive &&
+                            isCurrentSession &&
+                            selectedWorktreeId &&
+                            fetchedSessionData?.cloudAgentSessionId && (
+                              <ChatWakeup
+                                sessionId={fetchedSessionData.cloudAgentSessionId}
+                                sandboxScopeId={sandboxScopeId}
+                                organizationId={organizationId}
+                                readOnly={isReadOnly}
+                              />
+                            )}
+                          {transcriptPhase !== 'opening' && (
+                            <div className="flex min-w-0 items-center gap-3 px-[max(1rem,calc(50%_-_27rem))] has-[button]:mb-1">
+                              <CurrentTaskList
+                                todos={
+                                  isReadOnly || activeQuestion || activePermission
+                                    ? null
+                                    : currentTodos
+                                }
+                              />
+                              <div className="ml-auto flex shrink-0 items-center gap-0.5">
+                                <SessionBackgroundActivityStrip
+                                  onOpenChildSession={handleOpenTopLevelChildSession}
+                                />
+                                <SessionAgentBoard
+                                  onOpenChildSession={handleOpenTopLevelChildSession}
+                                  portalContainer={childSessionDrawerContainer}
+                                />
+                              </div>
+                            </div>
+                          )}
+                          {isReadOnly &&
+                            (!isLoading &&
+                            sessionIdFromParams &&
+                            fetchedSessionData &&
+                            transcriptPhase !== 'opening' ? (
+                              <SessionContinuationPanel
+                                key={sessionIdFromParams}
+                                sessionId={sessionIdFromParams}
+                                organizationId={organizationId}
+                                currentUserId={currentUserId}
+                                gitUrl={fetchedSessionData.gitUrl}
+                                cloudSettings={readOnlyCloudSettings}
+                              />
+                            ) : null)}
+                          {streamAuthRequiredMessage !== null && (
+                            <div className="border-t px-[max(1rem,calc(50%_-_27rem))] py-3">
+                              <SessionErrorNotice
+                                message={streamAuthRequiredMessage}
+                                attached={false}
+                                actions={
+                                  <Button asChild size="sm" variant="secondary">
+                                    <Link
+                                      href={`/users/sign_in?callbackPath=${encodeURIComponent(signInCallbackPath)}`}
                                     >
-                                      <span className="sr-only">Loading session…</span>
-                                      <Skeleton className="h-3 w-2/3 motion-reduce:animate-none" />
-                                      <Skeleton className="h-3 w-1/2 motion-reduce:animate-none" />
-                                    </div>
-                                  ) : transcriptPhase === 'failed' ? null : (
-                                    <PreviewLinksContext.Provider value={preview.links}>
-                                      <CloudThread
-                                        active={chatTabActive}
-                                        collapseTools={collapseTools}
-                                        getChildMessages={getChildMessages}
-                                        onOpenChildSession={handleOpenTopLevelChildSession}
-                                        onOpenPreparationDetails={handleOpenPreparationDetails}
-                                      />
-
-                                      {localFailure ? (
-                                        <LocalChatFailure
-                                          session={localFailure}
-                                          onRetry={() => retryLocalChat(localFailure.kiloSessionId)}
-                                          onDiscard={() =>
-                                            discardLocalChat(localFailure.kiloSessionId)
-                                          }
-                                        />
-                                      ) : (
-                                        <TranscriptStatusSlot
-                                          yieldToPreparationRow={preparationRowShowsProgress}
-                                          workingMessages={
-                                            chatTabActive &&
-                                            isStreaming &&
-                                            visibleStatusIndicator?.type !== 'warning'
-                                              ? dynamicMessages
-                                              : null
-                                          }
-                                          indicator={
-                                            shownBillingFailure ||
-                                            slotStatusIndicator?.type === 'error'
-                                              ? null
-                                              : slotStatusIndicator
-                                          }
-                                        />
-                                      )}
-                                    </PreviewLinksContext.Provider>
-                                  )}
-
-                                  <div ref={messagesEndRef} />
-                                </div>
-                              </div>
-
-                              {chatTabActive && showScrollButton && (
-                                <button
-                                  type="button"
-                                  aria-label="Scroll to bottom"
-                                  onClick={scrollToBottom}
-                                  className="border-border bg-background absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full border p-2 shadow-md"
-                                >
-                                  <ArrowDown className="h-4 w-4" />
-                                </button>
-                              )}
-                            </>
-                          </div>
-
-                          <div hidden={!chatTabActive} className={chatTabActive ? '' : 'hidden'}>
-                            {chatTabActive &&
-                              isCurrentSession &&
-                              selectedWorktreeId &&
-                              fetchedSessionData?.cloudAgentSessionId && (
-                                <ChatWakeup
-                                  sessionId={fetchedSessionData.cloudAgentSessionId}
-                                  sandboxScopeId={sandboxScopeId}
+                                      Sign in again
+                                    </Link>
+                                  </Button>
+                                }
+                              />
+                            </div>
+                          )}
+                          <div hidden={isReadOnly}>
+                            {setupRunQuery.data && (
+                              <div className="px-[max(1rem,calc(50%_-_27rem))] py-2">
+                                <EnvironmentSetupRequestNotice
+                                  run={setupRunQuery.data}
                                   organizationId={organizationId}
-                                  readOnly={isReadOnly}
-                                />
-                              )}
-                            {transcriptPhase !== 'opening' && (
-                              <div className="flex min-w-0 items-center gap-3 px-[max(1rem,calc(50%_-_27rem))] has-[button]:mb-1">
-                                <CurrentTaskList
-                                  todos={
-                                    isReadOnly || activeQuestion || activePermission
-                                      ? null
-                                      : currentTodos
-                                  }
-                                />
-                                <div className="ml-auto flex shrink-0 items-center gap-0.5">
-                                  <SessionBackgroundActivityStrip
-                                    onOpenChildSession={handleOpenTopLevelChildSession}
-                                  />
-                                  <SessionAgentBoard
-                                    onOpenChildSession={handleOpenTopLevelChildSession}
-                                    portalContainer={childSessionDrawerContainer}
-                                  />
-                                </div>
-                              </div>
-                            )}
-                            {isReadOnly &&
-                              (!isLoading &&
-                              sessionIdFromParams &&
-                              fetchedSessionData &&
-                              transcriptPhase !== 'opening' ? (
-                                <SessionContinuationPanel
-                                  key={sessionIdFromParams}
-                                  sessionId={sessionIdFromParams}
-                                  organizationId={organizationId}
-                                  currentUserId={currentUserId}
-                                  gitUrl={fetchedSessionData.gitUrl}
-                                  cloudSettings={readOnlyCloudSettings}
-                                />
-                              ) : null)}
-                            {streamAuthRequiredMessage !== null && (
-                              <div className="border-t px-[max(1rem,calc(50%_-_27rem))] py-3">
-                                <SessionErrorNotice
-                                  message={streamAuthRequiredMessage}
-                                  attached={false}
-                                  actions={
-                                    <Button asChild size="sm" variant="secondary">
-                                      <Link
-                                        href={`/users/sign_in?callbackPath=${encodeURIComponent(signInCallbackPath)}`}
-                                      >
-                                        Sign in again
-                                      </Link>
-                                    </Button>
-                                  }
+                                  organizationName={organizationName}
                                 />
                               </div>
                             )}
-                            <div hidden={isReadOnly}>
-                              {setupRunQuery.data && (
-                                <div className="px-[max(1rem,calc(50%_-_27rem))] py-2">
-                                  <EnvironmentSetupRequestNotice
-                                    run={setupRunQuery.data}
-                                    organizationId={organizationId}
-                                    organizationName={organizationName}
+                            {unreadablePermissions.length > 0 && transcriptPhase !== 'opening' && (
+                              <div className="border-t px-[max(1rem,calc(50%_-_27rem))] py-4">
+                                <PermissionUnreadableNotice />
+                              </div>
+                            )}
+                            {unreadableQuestions.length > 0 && transcriptPhase !== 'opening' && (
+                              <div className="border-t px-[max(1rem,calc(50%_-_27rem))] py-4">
+                                <QuestionUnreadableNotice />
+                              </div>
+                            )}
+                            {activeQuestion && transcriptPhase !== 'opening' && (
+                              <div className="border-t px-[max(1rem,calc(50%_-_27rem))] py-4">
+                                <QuestionToolCard
+                                  key={activeQuestion.requestId}
+                                  questions={activeQuestion.questions}
+                                  requestId={activeQuestion.requestId}
+                                />
+                              </div>
+                            )}
+                            {activePermission && transcriptPhase !== 'opening' && (
+                              <div className="flex items-center border-t p-4">
+                                <PermissionCard
+                                  key={activePermission.requestId}
+                                  requestId={activePermission.requestId}
+                                  permission={activePermission.permission}
+                                  patterns={activePermission.patterns}
+                                  metadata={activePermission.metadata}
+                                  always={activePermission.always}
+                                />
+                              </div>
+                            )}
+                            <div className={activeQuestion || activePermission ? 'hidden' : ''}>
+                              {transcriptPhase !== 'opening' && shownBillingFailure && (
+                                <div className="px-[max(1rem,calc(50%_-_27rem))] pb-2">
+                                  <CloudAgentBillingError
+                                    failure={shownBillingFailure}
+                                    presentation={billingPayerPresentation(shownBillingFailure, {
+                                      currentUserId,
+                                      organization:
+                                        organizationId && organizationName && organizationRole
+                                          ? {
+                                              id: organizationId,
+                                              name: organizationName,
+                                              role: organizationRole,
+                                            }
+                                          : undefined,
+                                    })}
                                   />
                                 </div>
                               )}
-                              {unreadablePermissions.length > 0 &&
-                                transcriptPhase !== 'opening' && (
-                                  <div className="border-t px-[max(1rem,calc(50%_-_27rem))] py-4">
-                                    <PermissionUnreadableNotice />
-                                  </div>
-                                )}
-                              {unreadableQuestions.length > 0 && transcriptPhase !== 'opening' && (
-                                <div className="border-t px-[max(1rem,calc(50%_-_27rem))] py-4">
-                                  <QuestionUnreadableNotice />
-                                </div>
-                              )}
-                              {activeQuestion && transcriptPhase !== 'opening' && (
-                                <div className="border-t px-[max(1rem,calc(50%_-_27rem))] py-4">
-                                  <QuestionToolCard
-                                    key={activeQuestion.requestId}
-                                    questions={activeQuestion.questions}
-                                    requestId={activeQuestion.requestId}
-                                  />
-                                </div>
-                              )}
-                              {activePermission && transcriptPhase !== 'opening' && (
-                                <div className="flex items-center border-t p-4">
-                                  <PermissionCard
-                                    key={activePermission.requestId}
-                                    requestId={activePermission.requestId}
-                                    permission={activePermission.permission}
-                                    patterns={activePermission.patterns}
-                                    metadata={activePermission.metadata}
-                                    always={activePermission.always}
-                                  />
-                                </div>
-                              )}
-                              <div className={activeQuestion || activePermission ? 'hidden' : ''}>
-                                {transcriptPhase !== 'opening' && shownBillingFailure && (
+                              {hostedStorageLimitMessage !== null &&
+                                streamAuthRequiredMessage === null && (
                                   <div className="px-[max(1rem,calc(50%_-_27rem))] pb-2">
-                                    <CloudAgentBillingError
-                                      failure={shownBillingFailure}
-                                      presentation={billingPayerPresentation(shownBillingFailure, {
-                                        currentUserId,
-                                        organization:
-                                          organizationId && organizationName && organizationRole
-                                            ? {
-                                                id: organizationId,
-                                                name: organizationName,
-                                                role: organizationRole,
-                                              }
-                                            : undefined,
-                                      })}
+                                    <SessionErrorNotice
+                                      attached={false}
+                                      message={hostedStorageLimitMessage}
+                                      hint="This chat is not listed with your hosted sessions."
                                     />
                                   </div>
                                 )}
-                                {hostedStorageLimitMessage !== null &&
-                                  streamAuthRequiredMessage === null && (
-                                    <div className="px-[max(1rem,calc(50%_-_27rem))] pb-2">
-                                      <SessionErrorNotice
-                                        attached={false}
-                                        message={hostedStorageLimitMessage}
-                                        hint="This chat is not listed with your hosted sessions."
-                                      />
-                                    </div>
-                                  )}
-                                {sessionErrorMessage !== null &&
-                                  streamAuthRequiredMessage === null && (
-                                    <div className="-mb-2 px-[max(1rem,calc(50%_-_27rem))]">
-                                      <SessionErrorNotice
-                                        message={sessionErrorMessage}
-                                        hint={
-                                          workspaceSnapshotRecoveryState !== null
-                                            ? workspaceSnapshotRecoveryHint(
-                                                workspaceSnapshotRecoveryState,
-                                                failedMessageRetry !== null
-                                              )
-                                            : environmentBuildRecoveryId !== null
-                                              ? 'Send your message again once the environment snapshot is ready.'
-                                              : undefined
-                                        }
-                                        actions={
-                                          failedMessageRetry !== null ||
-                                          environmentBuildRecoveryId !== null ||
-                                          workspaceSnapshotRecoveryState !== null ||
-                                          failedPreparationAttemptId !== null ? (
-                                            <>
-                                              {failedMessageRetry !== null && (
-                                                <Button
-                                                  type="button"
-                                                  size="sm"
-                                                  onClick={() =>
-                                                    void handleRetryFailedMessage(
-                                                      failedMessageRetry
-                                                    )
-                                                  }
-                                                >
-                                                  <RotateCw className="size-4" />
-                                                  Retry
-                                                </Button>
-                                              )}
-                                              {environmentBuildRecoveryId !== null && (
-                                                <EnvironmentBuildRecovery
-                                                  environmentId={environmentBuildRecoveryId}
-                                                  organizationId={organizationId}
-                                                />
-                                              )}
-                                              {workspaceSnapshotRecoveryState !== null && (
-                                                <WorkspaceSnapshotRecovery
-                                                  capturedAt={
-                                                    workspaceSnapshotRecoveryState.capturedAt
-                                                  }
-                                                  isRemoving={removeWorkspaceSnapshot.isPending}
-                                                  onRemove={async () => {
-                                                    await removeWorkspaceSnapshot.mutateAsync();
-                                                    toast.success(
-                                                      'Workspace snapshot removed. Your next start will use the environment snapshot or base image.'
-                                                    );
-                                                  }}
-                                                />
-                                              )}
-                                              {failedPreparationAttemptId !== null && (
-                                                <Button
-                                                  type="button"
-                                                  variant="ghost"
-                                                  size="sm"
-                                                  onClick={() =>
-                                                    handleOpenPreparationDetails(
-                                                      failedPreparationAttemptId
-                                                    )
-                                                  }
-                                                >
-                                                  View details
-                                                </Button>
-                                              )}
-                                            </>
-                                          ) : undefined
-                                        }
-                                      />
-                                    </div>
-                                  )}
-                                {modelError && !isReadOnly && transcriptPhase !== 'opening' && (
+                              {sessionErrorMessage !== null &&
+                                streamAuthRequiredMessage === null && (
                                   <div className="-mb-2 px-[max(1rem,calc(50%_-_27rem))]">
                                     <SessionErrorNotice
-                                      message={modelError}
+                                      message={sessionErrorMessage}
+                                      hint={
+                                        workspaceSnapshotRecoveryState !== null
+                                          ? workspaceSnapshotRecoveryHint(
+                                              workspaceSnapshotRecoveryState,
+                                              failedMessageRetry !== null
+                                            )
+                                          : environmentBuildRecoveryId !== null
+                                            ? 'Send your message again once the environment snapshot is ready.'
+                                            : undefined
+                                      }
                                       actions={
-                                        modelCheck === 'catalog-error' ? (
-                                          <Button
-                                            type="button"
-                                            size="sm"
-                                            onClick={() => void refreshGatewayCatalog()}
-                                          >
-                                            Retry
-                                          </Button>
+                                        failedMessageRetry !== null ||
+                                        environmentBuildRecoveryId !== null ||
+                                        workspaceSnapshotRecoveryState !== null ||
+                                        failedPreparationAttemptId !== null ? (
+                                          <>
+                                            {failedMessageRetry !== null && (
+                                              <Button
+                                                type="button"
+                                                size="sm"
+                                                onClick={() =>
+                                                  void handleRetryFailedMessage(failedMessageRetry)
+                                                }
+                                              >
+                                                <RotateCw className="size-4" />
+                                                Retry
+                                              </Button>
+                                            )}
+                                            {environmentBuildRecoveryId !== null && (
+                                              <EnvironmentBuildRecovery
+                                                environmentId={environmentBuildRecoveryId}
+                                                organizationId={organizationId}
+                                              />
+                                            )}
+                                            {workspaceSnapshotRecoveryState !== null && (
+                                              <WorkspaceSnapshotRecovery
+                                                capturedAt={
+                                                  workspaceSnapshotRecoveryState.capturedAt
+                                                }
+                                                isRemoving={removeWorkspaceSnapshot.isPending}
+                                                onRemove={async () => {
+                                                  await removeWorkspaceSnapshot.mutateAsync();
+                                                  toast.success(
+                                                    'Workspace snapshot removed. Your next start will use the environment snapshot or base image.'
+                                                  );
+                                                }}
+                                              />
+                                            )}
+                                            {failedPreparationAttemptId !== null && (
+                                              <Button
+                                                type="button"
+                                                variant="ghost"
+                                                size="sm"
+                                                onClick={() =>
+                                                  handleOpenPreparationDetails(
+                                                    failedPreparationAttemptId
+                                                  )
+                                                }
+                                              >
+                                                View details
+                                              </Button>
+                                            )}
+                                          </>
                                         ) : undefined
                                       }
                                     />
                                   </div>
                                 )}
-                                <CloudComposer
-                                  inputRef={composerInputRef}
-                                  onSend={handleSendMessage}
-                                  onSendCommand={handleSendSlashCommand}
-                                  onNewChat={
-                                    canCreateWorktreeChat ? handleReplaceWorktreeChat : undefined
-                                  }
-                                  onStop={handleStopExecution}
-                                  canInterrupt={canInterrupt}
-                                  canRetryStop={
-                                    canInterrupt &&
-                                    statusIndicator?.message === WORKSPACE_STOP_RETRY_MESSAGE
-                                  }
-                                  conversationKey={sessionIdFromParams ?? 'new'}
-                                  disabled={
-                                    !canSend ||
-                                    modelBlocksSend ||
-                                    isLoading ||
-                                    transcriptPhase === 'opening' ||
-                                    activeSessionType === null
-                                  }
-                                  sendUnavailableReason={
-                                    transcriptPhase === 'local'
-                                      ? localFailure
-                                        ? undefined
-                                        : 'Creating session…'
-                                      : chatOpening
-                                        ? 'Loading session…'
-                                        : (modelError ??
-                                          (modelCheck === 'checking'
-                                            ? 'Checking model availability…'
-                                            : undefined))
-                                  }
-                                  textareaDisabled={composerTextareaDisabled}
-                                  toolbarDisabled={
-                                    localComposer || modelBlocksSend ? isReadOnly : undefined
-                                  }
-                                  isStreaming={
-                                    (isStreaming || activity.type === 'retrying') &&
-                                    !activeSuggestion
-                                  }
-                                  isPreparing={cloudStatus?.type === 'preparing'}
-                                  placeholder="Ask anything…"
-                                  slashCommands={availableCommands}
-                                  mode={selectedMode}
-                                  model={displayModel}
-                                  modelOptions={modelOptions}
-                                  isLoadingModels={isLoadingModels}
-                                  onModeChange={handleModeChange}
-                                  onModelChange={handleModelChange}
-                                  variant={displayVariant}
-                                  onVariantChange={handleVariantChange}
-                                  availableVariants={displayAvailableVariants}
-                                  showToolbar={Boolean(sessionIdFromParams)}
-                                  initialValue={failedPrompt ?? undefined}
-                                  withdrawnFailedPrompt={deliveredFailedPrompt}
-                                  customModeOptions={customModeOptions}
-                                  modelPickerDisabled={
-                                    modelPickerLocked || sessionModels.modelPickerDisabled
-                                  }
-                                  modelPickerTooltip={lockTooltip}
-                                  variantPickerDisabled={
-                                    modelPickerLocked || sessionModels.modelPickerDisabled
-                                  }
-                                  variantPickerTooltip={lockTooltip}
-                                  attachmentsEnabled={
-                                    !isReadOnly &&
-                                    (supportsAttachments || transcriptPhase === 'local')
-                                  }
-                                  attachmentUploadOptions={{
-                                    messageUuid: attachmentMessageUuid,
-                                    organizationId,
-                                    getUploadUrl: {
-                                      personal: personalUploadUrl,
-                                      organization: orgUploadUrl,
-                                    },
-                                  }}
-                                  favorites
-                                />
-                                <ComposerContextLine
-                                  userId={currentUserId}
-                                  reserve={Boolean(sessionIdFromParams)}
-                                  cloudAgentSessionId={workspaceCloudSessionId ?? undefined}
-                                  organizationId={organizationId}
-                                  worktreeId={selectedWorktreeId ?? undefined}
-                                  worktreeChangesOpen={changesViewOpen}
-                                  repository={composerRepository}
-                                  branch={composerBranch}
-                                  environmentName={environment?.name}
-                                  contextTokens={contextUsage?.contextTokens}
-                                  contextWindow={contextWindow}
-                                />
-                              </div>
-                            </div>
-                          </div>
-                        </TabsContent>
-                        <div
-                          className={
-                            terminalTabActive
-                              ? 'h-full min-h-0 px-[max(1rem,calc(50%_-_27rem))] py-2'
-                              : 'hidden'
-                          }
-                        >
-                          {terminalPaneMap}
-                        </div>
-                        {filesVisible &&
-                          changesCloudSessionId &&
-                          workspaceTabs.files.map(tab => {
-                            const tabId = fileTabId(tab.path, tab.scope);
-                            const active = activeWorkspaceTabId === tabId;
-                            return (
-                              <TabsContent key={tabId} value={tabId} className="m-0 min-h-0 flex-1">
-                                {active && !changesViewOpen && (
-                                  <WorktreeFilePane
-                                    userId={currentUserId}
-                                    cloudAgentSessionId={changesCloudSessionId}
-                                    organizationId={organizationId}
-                                    worktreeId={selectedWorktreeId ?? undefined}
-                                    path={tab.path}
-                                    scope={tab.scope}
-                                    mode={tab.mode}
-                                    review={review.scope ? review.bindings : undefined}
-                                    reviewScope={review.scope ?? undefined}
-                                    onModeChange={mode =>
-                                      setWorkspaceTabs(state =>
-                                        setFileTabMode(state, tab.path, mode, tab.scope)
-                                      )
+                              {modelError && !isReadOnly && transcriptPhase !== 'opening' && (
+                                <div className="-mb-2 px-[max(1rem,calc(50%_-_27rem))]">
+                                  <SessionErrorNotice
+                                    message={modelError}
+                                    actions={
+                                      modelCheck === 'catalog-error' ? (
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          onClick={() => void refreshGatewayCatalog()}
+                                        >
+                                          Retry
+                                        </Button>
+                                      ) : undefined
                                     }
                                   />
-                                )}
-                              </TabsContent>
-                            );
-                          })}
+                                </div>
+                              )}
+                              <CloudComposer
+                                inputRef={composerInputRef}
+                                onSend={handleSendMessage}
+                                onSendCommand={handleSendSlashCommand}
+                                onNewChat={
+                                  canCreateWorktreeChat ? handleReplaceWorktreeChat : undefined
+                                }
+                                onStop={handleStopExecution}
+                                canInterrupt={canInterrupt}
+                                canRetryStop={
+                                  canInterrupt &&
+                                  statusIndicator?.message === WORKSPACE_STOP_RETRY_MESSAGE
+                                }
+                                conversationKey={sessionIdFromParams ?? 'new'}
+                                disabled={
+                                  !canSend ||
+                                  modelBlocksSend ||
+                                  isLoading ||
+                                  transcriptPhase === 'opening' ||
+                                  activeSessionType === null
+                                }
+                                sendUnavailableReason={
+                                  transcriptPhase === 'local'
+                                    ? localFailure
+                                      ? undefined
+                                      : 'Creating session…'
+                                    : chatOpening
+                                      ? 'Loading session…'
+                                      : (modelError ??
+                                        (modelCheck === 'checking'
+                                          ? 'Checking model availability…'
+                                          : undefined))
+                                }
+                                textareaDisabled={composerTextareaDisabled}
+                                toolbarDisabled={
+                                  localComposer || modelBlocksSend ? isReadOnly : undefined
+                                }
+                                isStreaming={
+                                  (isStreaming || activity.type === 'retrying') && !activeSuggestion
+                                }
+                                isPreparing={cloudStatus?.type === 'preparing'}
+                                placeholder="Ask anything…"
+                                slashCommands={availableCommands}
+                                mode={selectedMode}
+                                model={displayModel}
+                                modelOptions={modelOptions}
+                                isLoadingModels={isLoadingModels}
+                                onModeChange={handleModeChange}
+                                onModelChange={handleModelChange}
+                                variant={displayVariant}
+                                onVariantChange={handleVariantChange}
+                                availableVariants={displayAvailableVariants}
+                                showToolbar={Boolean(sessionIdFromParams)}
+                                initialValue={failedPrompt ?? undefined}
+                                withdrawnFailedPrompt={deliveredFailedPrompt}
+                                customModeOptions={customModeOptions}
+                                modelPickerDisabled={
+                                  modelPickerLocked || sessionModels.modelPickerDisabled
+                                }
+                                modelPickerTooltip={lockTooltip}
+                                variantPickerDisabled={
+                                  modelPickerLocked || sessionModels.modelPickerDisabled
+                                }
+                                variantPickerTooltip={lockTooltip}
+                                attachmentsEnabled={
+                                  !isReadOnly &&
+                                  (supportsAttachments || transcriptPhase === 'local')
+                                }
+                                attachmentUploadOptions={{
+                                  messageUuid: attachmentMessageUuid,
+                                  organizationId,
+                                  getUploadUrl: {
+                                    personal: personalUploadUrl,
+                                    organization: orgUploadUrl,
+                                  },
+                                }}
+                                favorites
+                              />
+                              <ComposerContextLine
+                                userId={currentUserId}
+                                reserve={Boolean(sessionIdFromParams)}
+                                cloudAgentSessionId={workspaceCloudSessionId ?? undefined}
+                                organizationId={organizationId}
+                                worktreeId={selectedWorktreeId ?? undefined}
+                                worktreeChangesOpen={changesViewOpen}
+                                repository={composerRepository}
+                                branch={composerBranch}
+                                environmentName={environment?.name}
+                                contextTokens={contextUsage?.contextTokens}
+                                contextWindow={contextWindow}
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      </TabsContent>
+                      <div
+                        className={
+                          terminalTabActive
+                            ? 'h-full min-h-0 px-[max(1rem,calc(50%_-_27rem))] py-2'
+                            : 'hidden'
+                        }
+                      >
+                        {terminalPaneMap}
                       </div>
-                      {canOpenChanges && changesCloudSessionId && (
-                        <WorktreeChangesView
-                          key={fileScope}
-                          userId={currentUserId}
-                          cloudAgentSessionId={changesCloudSessionId}
-                          organizationId={organizationId}
-                          worktreeId={selectedWorktreeId ?? undefined}
-                          open={changesViewOpen}
-                          commentCounts={reviewCommentCounts}
-                          review={review.scope ? review.bindings : undefined}
-                          reviewScope={review.scope ?? undefined}
-                        />
-                      )}
+                      {filesVisible &&
+                        changesCloudSessionId &&
+                        workspaceTabs.files.map(tab => {
+                          const tabId = fileTabId(tab.path, tab.scope);
+                          const active = activeWorkspaceTabId === tabId;
+                          return (
+                            <TabsContent key={tabId} value={tabId} className="m-0 min-h-0 flex-1">
+                              {active && !changesViewOpen && (
+                                <WorktreeFilePane
+                                  userId={currentUserId}
+                                  cloudAgentSessionId={changesCloudSessionId}
+                                  organizationId={organizationId}
+                                  worktreeId={selectedWorktreeId ?? undefined}
+                                  path={tab.path}
+                                  scope={tab.scope}
+                                  mode={tab.mode}
+                                  review={review.scope ? review.bindings : undefined}
+                                  reviewScope={review.scope ?? undefined}
+                                  onModeChange={mode =>
+                                    setWorkspaceTabs(state =>
+                                      setFileTabMode(state, tab.path, mode, tab.scope)
+                                    )
+                                  }
+                                />
+                              )}
+                            </TabsContent>
+                          );
+                        })}
                     </div>
-                  </Tabs>
-                </CloudChatRuntimeProvider>
-              ) : (
-                <div className="text-muted-foreground relative flex h-full flex-col items-center justify-center gap-2">
-                  <MobileSidebarToggle />
-                  <p className="text-sm">No active session</p>
-                  <p className="text-xs">Select a session from the sidebar or create a new one</p>
-                </div>
-              )}
-              <ChildSessionDrawer
-                stack={childSessionStack}
-                onBack={handleChildSessionDrawerBack}
-                onOpenChange={handleChildSessionDrawerOpenChange}
-                onOpenChildSession={handleOpenNestedChildSession}
-                onCloseAutoFocus={handleChildSessionDrawerCloseAutoFocus}
+                    {canOpenChanges && changesCloudSessionId && (
+                      <WorktreeChangesView
+                        key={fileScope}
+                        userId={currentUserId}
+                        cloudAgentSessionId={changesCloudSessionId}
+                        organizationId={organizationId}
+                        worktreeId={selectedWorktreeId ?? undefined}
+                        open={changesViewOpen}
+                        commentCounts={reviewCommentCounts}
+                        review={review.scope ? review.bindings : undefined}
+                        reviewScope={review.scope ?? undefined}
+                      />
+                    )}
+                  </div>
+                </Tabs>
+              </CloudChatRuntimeProvider>
+            ) : (
+              <div className="text-muted-foreground relative flex h-full flex-col items-center justify-center gap-2">
+                <MobileSidebarToggle />
+                <p className="text-sm">No active session</p>
+                <p className="text-xs">Select a session from the sidebar or create a new one</p>
+              </div>
+            )}
+            <ChildSessionDrawer
+              stack={childSessionStack}
+              onBack={handleChildSessionDrawerBack}
+              onOpenChange={handleChildSessionDrawerOpenChange}
+              onOpenChildSession={handleOpenNestedChildSession}
+              onCloseAutoFocus={handleChildSessionDrawerCloseAutoFocus}
+              portalContainer={childSessionDrawerContainer}
+            />
+            <PreparationDrawer
+              attemptId={preparationDrawerAttemptId}
+              onOpenChange={handlePreparationDrawerOpenChange}
+              onCloseAutoFocus={handlePreparationDrawerCloseAutoFocus}
+              portalContainer={childSessionDrawerContainer}
+            />
+            {canOpenArtifacts && changesCloudSessionId && (
+              <WorkspaceArtifactsView
+                key={`workspace-artifacts:${fileScope}`}
+                userId={currentUserId}
+                cloudAgentSessionId={changesCloudSessionId}
+                sandboxScopeId={sandboxScopeId}
+                organizationId={organizationId}
+                open={artifactsViewOpen}
+                readOnly={isReadOnly}
+                onOpenChange={handleArtifactsDrawerOpenChange}
+                onCloseAutoFocus={handleArtifactsDrawerCloseAutoFocus}
                 portalContainer={childSessionDrawerContainer}
               />
-              <PreparationDrawer
-                attemptId={preparationDrawerAttemptId}
-                onOpenChange={handlePreparationDrawerOpenChange}
-                onCloseAutoFocus={handlePreparationDrawerCloseAutoFocus}
-                portalContainer={childSessionDrawerContainer}
-              />
-              {canOpenArtifacts && changesCloudSessionId && (
-                <WorkspaceArtifactsView
-                  key={`workspace-artifacts:${fileScope}`}
-                  userId={currentUserId}
-                  cloudAgentSessionId={changesCloudSessionId}
-                  sandboxScopeId={sandboxScopeId}
-                  organizationId={organizationId}
-                  open={artifactsViewOpen}
-                  readOnly={isReadOnly}
-                  onOpenChange={handleArtifactsDrawerOpenChange}
-                  onCloseAutoFocus={handleArtifactsDrawerCloseAutoFocus}
-                  portalContainer={childSessionDrawerContainer}
-                />
-              )}
-            </div>
-          </ToolDetailScopeProvider>
-        </SuggestionContextProvider>
-      </PermissionContextProvider>
-    </QuestionContextProvider>
+            )}
+          </div>
+        </ToolDetailScopeProvider>
+      </SuggestionContextProvider>
+    </InteractionContextProvider>
   );
 
   return (

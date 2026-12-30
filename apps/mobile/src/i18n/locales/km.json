@@ -1679,6 +1679,23 @@
         "disabled": "ការជ្រើសរើសធនធានគណនាមិនត្រូវបានបើកសម្រាប់អង្គការនេះទេ។",
         "notOffered": "ការបែងចែកធនធានគណនានេះលែងផ្តល់ជូនទៀតហើយ។"
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "ធនធានគណនាដែលបានជ្រើសរើសមិនអាចប្រើបានទេ",
+      "fallbackDefaultReason": "ការបែងចែកធនធានគណនាដែលបានជ្រើសរើសមិនអាចប្រើបានទេ។",
+      "fallbackRunsOnDefault": "ការត្រួតពិនិត្យកូដដំណើរការលើធនធានគណនាលំនាំដើមរបស់ Kilo។",
+      "byocTitle": "ការត្រួតពិនិត្យកូដប្រើធនធានគណនាលើពពករបស់អ្នក",
+      "byocDescription": "រាល់ការត្រួតពិនិត្យកូដដំណើរការលើ {{compute}}។ អ្នកផ្តល់សេវាពពករបស់អ្នកគិតថ្លៃធនធានគណនានោះទៅគណនីរបស់អ្នក ហើយក្រេឌីត Kilo គ្របដណ្តប់តែការប្រើប្រាស់ម៉ូដែលប៉ុណ្ណោះ។",
+      "errorTitle": "មិនមានតម្លៃសេវា Cloud Agent ទេ",
+      "errorDescription": "ការត្រួតពិនិត្យកូដប្រើ Cloud Agents។ យើងមិនអាចផ្ទៀងផ្ទាត់ការគិតថ្លៃធនធានគណនាសម្រាប់គណនីនេះបានទេ។",
+      "policyTitle": "ធនធានគណនាសម្រាប់ការត្រួតពិនិត្យកូដ",
+      "policyIncluded": "រួមបញ្ចូល",
+      "policyRollout": "គ្មានថ្លៃ (ដាក់ឱ្យប្រើ)",
+      "policyUnavailable": "មិនអាចប្រើបានសម្រាប់ការត្រួតពិនិត្យកូដ",
+      "paidTitle": "ការត្រួតពិនិត្យកូដប្រើ Cloud Agents ដែលមានថ្លៃ",
+      "paidDescription": "រាល់ការត្រួតពិនិត្យកូដប្រើធនធានគណនា Cloud Agent ដែលជាធនធានមានថ្លៃ។",
+      "paidUsage": "ការប្រើប្រាស់ធនធានគណនា៖ {{rate}}។ ថ្លៃធនធានគណនាត្រូវបានគិតទៅក្នុងក្រេឌីត Kilo របស់អ្នក ដោយឡែកពីការប្រើប្រាស់ម៉ូដែល។",
+      "priceUnavailable": "មិនមានតម្លៃទេ"
     }
   },
   "securityAgent": {
@@ -5014,7 +5031,8 @@
     "metadataFailureProvider": "កំហុសអ្នកផ្តល់សេវា",
     "metadataFailureTool": "កំហុសឧបករណ៍",
     "metadataStopped": "វេនចុងក្រោយត្រូវបានបញ្ឈប់",
-    "metadataFailureOther": "កំហុសមិនបានបញ្ជាក់"
+    "metadataFailureOther": "កំហុសមិនបានបញ្ជាក់",
+    "capped": "បង្ហាញរបាយការណ៍ថ្មីៗបំផុត។"
   },
   "systemSearch": {
     "couldNotOpenResult": "មិនអាចបើកលទ្ធផលស្វែងរកនេះបានទេ"
@@ -5179,6 +5197,7 @@
     "triggers": {
       "title": "ការកេះ និងវេបហុក",
       "subtitle": "ធ្វើស្វ័យប្រវត្តិដំណើរការ Cloud Agent ពីការហៅវេបហុក ឬកាលវិភាគ។",
+      "capped": "បង្ហាញការកេះថ្មីៗបំផុត។",
       "new": "ការកេះថ្មី",
       "create": "បង្កើតការកេះ",
       "emptyTitle": "មិនទាន់មានការកេះនៅឡើយទេ",
@@ -5400,7 +5419,24 @@
     "enableNewModels": "បើកម៉ូដែលថ្មីជាលំនាំដើម",
     "enableNewModelsNote": "សមាជិកអាចប្រើម៉ូដែលថ្មីៗបានភ្លាមៗ នៅពេលអ្នកផ្តល់សេវាដែលបានបើកផ្តល់ជូនពួកវា។",
     "disableNewModelsNote": "ម៉ូដែលថ្មីនៅតែបិទ រហូតដល់អ្នកគ្រប់គ្រងបើកវានៅក្នុងផ្ទាំង ម៉ូដែល។ ម៉ូដែលថ្មីនីមួយៗត្រូវបានរាយក្នុងកំណត់ហេតុសវនកម្ម។",
-    "newModelsAutoTierRefusal": "ជំនួសកម្រិត Organization Auto ណាមួយដែលប្រើជាផ្លូវ ឬជាជម្រើសបម្រុង មុនពេលបិទម៉ូដែលថ្មីជាលំនាំដើម។"
+    "newModelsAutoTierRefusal": "ជំនួសកម្រិត Organization Auto ណាមួយដែលប្រើជាផ្លូវ ឬជាជម្រើសបម្រុង មុនពេលបិទម៉ូដែលថ្មីជាលំនាំដើម។",
+    "providersFilteredEmpty": "គ្មានអ្នកផ្តល់សេវាត្រូវនឹងតម្រងទាំងនេះទេ។",
+    "providerFiltersTitle": "តម្រងអ្នកផ្តល់សេវា",
+    "providerFiltersOpen": "តម្រង",
+    "providerFilterNoTraining": "គ្មានការបណ្តុះបណ្តាល",
+    "providerFilterZdr": "ការរក្សាទុកទិន្នន័យសូន្យ (ZDR)",
+    "providerFilterReported": "បានរាយការណ៍",
+    "providerFilterNotGuaranteed": "មិនត្រូវបានធានា",
+    "providerFilterLocation": "ទីស្នាក់ការកណ្តាល",
+    "providerFilterLocationEmpty": "មិនមានព័ត៌មានទីស្នាក់ការកណ្តាលទេ។",
+    "providerFilterChipNoTraining": "គ្មានការបណ្តុះបណ្តាល៖ {{value}}",
+    "providerFilterChipZdr": "ZDR៖ {{value}}",
+    "providerFilterChipLocation": "ទីតាំង៖ {{value}}",
+    "providerFilterRemove": "ដកចេញ {{filter}}",
+    "providerMetadataError": "មិនអាចផ្ទុកព័ត៌មានលម្អិតរបស់អ្នកផ្តល់សេវាបានទេ។",
+    "providerMetadataErrorDescription": "ព្យាយាមម្តងទៀត ដើម្បីមើលស្លាកគោលនយោបាយ និងតម្រងទីស្នាក់ការកណ្តាល។",
+    "providerBadgeSafetyOnly": "សុវត្ថិភាពតែប៉ុណ្ណោះ",
+    "providerBadgeByokRequired": "ទាមទារ BYOK"
   },
   "settingsSearch": {
     "placeholder": "ស្វែងរកចំណូលចិត្ត",
@@ -5433,7 +5469,14 @@
     "billingDateRenewsAt": "បន្តជាវនៅ",
     "attentionPastDue": "ត្រូវការទូទាត់ប្រាក់ឡើងវិញមុន {{date}}។",
     "attentionPendingCancellation": "ការចូលប្រើនៅតែសកម្មរហូតដល់ {{date}}។",
-    "staleRefresh": "មិនអាចផ្ទុកឡើងវិញគម្រោងសរសេរកូដរបស់អ្នកបានទេ។"
+    "staleRefresh": "មិនអាចផ្ទុកឡើងវិញគម្រោងសរសេរកូដរបស់អ្នកបានទេ។",
+    "cancelDialogTitle": "បោះបង់ {{plan}}?",
+    "cancelDialogMessage": "ការជាវ {{plan}} របស់អ្នកនៅតែសកម្មរហូតដល់ {{date}}។ នៅពេលនោះ ការគិតថ្លៃនឹងឈប់ Kilo លុបកូនសោ {{provider}} ដែលបានដំឡើង ប្រសិនបើអ្នកមិនបានជំនួសវា ហើយដកហូតព័ត៌មានសម្គាល់ដែលបានចេញសម្រាប់ការជាវនេះ។",
+    "cancelAtPeriodEnd": "បោះបង់នៅចុងបញ្ចប់នៃរយៈពេល",
+    "keepSubscription": "រក្សាការជាវ",
+    "cancelled": "ការជាវគម្រោងសរសេរកូដនឹងត្រូវបោះបង់នៅចុងបញ្ចប់នៃរយៈពេល",
+    "detailEmptyTitle": "រកមិនឃើញការជាវ",
+    "detailEmptyDescription": "ការជាវគម្រោងសរសេរកូដនេះលែងមានទៀតហើយ។"
   },
   "ssh": {
     "title": "SSH",

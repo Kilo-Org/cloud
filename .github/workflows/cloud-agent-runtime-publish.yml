@@ -14,11 +14,6 @@ on:
         required: true
         type: string
 
-concurrency:
-  group: cloud-agent-runtime-publisher
-  queue: max
-  cancel-in-progress: false
-
 permissions:
   contents: read
   actions: read
@@ -27,9 +22,11 @@ jobs:
   admit:
     # Failed or cancelled CI never publishes; the scripts verify the source again.
     if: >-
-      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository) ||
       github.event_name == 'workflow_dispatch'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    # admit runs on allowlisted x86_64 KWF fast runners and publish-sts runs on GitHub-hosted x86_64,
+    # sharing the same x86_64 GitHub Actions cache partition for cloud-agent-runtime-published-v1-* markers.
+    runs-on: ${{ (github.event_name == 'merge_group' || ((github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 10
     outputs:
       source_sha: ${{ steps.admit.outputs.source_sha || steps.manual.outputs.source_sha }}
@@ -43,6 +40,10 @@ jobs:
           BLACKSMITH_VM_ID: ''
         with:
           ref: refs/heads/main
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: |
+            services/cloud-agent-next/scripts
           # Nothing here pushes, and the repository is public.
           persist-credentials: false
       - name: Verify trusted successful CI run
@@ -109,11 +110,16 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' || needs.admit.outputs.needed == 'true')
+    # Serialize only actual publications so read-only admit checks for unrelated main merges do not
+    # fill GitHub's 100-pending concurrency queue and fail main runs with zero jobs.
+    concurrency:
+      group: cloud-agent-runtime-publisher
+      queue: max
+      cancel-in-progress: false
     environment: cloud-agent-runtime-publication
     # publish-runtime.ts builds and verifies linux/amd64 containers (`docker run --platform
-    # linux/amd64`) without QEMU emulation, so this job must run on an x86_64 runner even when
-    # org-level RUNNER_LARGE_LABEL points to an ARM64 Blacksmith pool.
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    # linux/amd64`) without QEMU emulation; GitHub-hosted ubuntu-latest is x86_64.
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
       actions: read
@@ -142,6 +148,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
@@ -185,15 +197,29 @@ jobs:
         run: |
           sha=$(node "$GITHUB_WORKSPACE/.wrangler/runtime-publisher-workflow/services/cloud-agent-next/scripts/resolve-runtime-source-sha.mjs" --repo "$GITHUB_WORKSPACE" "$SOURCE_SHA")
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      # Recheck after leaving the serialization queue so overlapping admissions for the same
+      # runtime_source SHA skip redundant installs, STS mints, and publications.
+      - name: Recheck published runtime marker
+        id: published_marker
+        if: github.event_name == 'workflow_run'
+        continue-on-error: true
+        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: ${{ runner.temp }}/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}
+          key: cloud-agent-runtime-published-v1-${{ steps.runtime_source.outputs.sha }}
+          lookup-only: true
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        if: github.event_name == 'workflow_dispatch' || steps.published_marker.outputs.cache-hit != 'true'
         with:
           bun-version: 1.4.4
       # Only the publisher and wrapper dependency graphs; the full workspace install pulls
       # thousands of unrelated packages and fails publication when the registry is slow.
-      - run: pnpm install --frozen-lockfile --filter 'cloud-agent-next...' --filter '@kilocode/cloud-agent-wrapper...'
+      - if: github.event_name == 'workflow_dispatch' || steps.published_marker.outputs.cache-hit != 'true'
+        run: pnpm install --frozen-lockfile --filter 'cloud-agent-next...' --filter '@kilocode/cloud-agent-wrapper...'
       # No fallback to stored credentials. Only a confirmed active-slot refusal is retryable.
       - name: Get a deploy token from STS
         id: sts
+        if: github.event_name == 'workflow_dispatch' || steps.published_marker.outputs.cache-hit != 'true'
         env:
           STS_ENVIRONMENT: production
           STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT: '1'
@@ -204,6 +230,7 @@ jobs:
       # reads the stored CLOUD_AGENT_RUNTIME_R2_* keys.
       - name: Get temporary R2 credentials
         id: r2
+        if: github.event_name == 'workflow_dispatch' || steps.published_marker.outputs.cache-hit != 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
           RUNTIME_R2_ACCOUNT_ID: ${{ vars.CLOUD_AGENT_RUNTIME_ACCOUNT_ID }}
@@ -213,6 +240,7 @@ jobs:
           RUNTIME_R2_PERMISSION: object-read-write
         run: bash scripts/ci/r2-temp-credentials.sh
       - name: Publish verified runtime and exact-SHA handoff
+        if: github.event_name == 'workflow_dispatch' || steps.published_marker.outputs.cache-hit != 'true'
         working-directory: services/cloud-agent-next
         env:
           SOURCE_SHA: ${{ needs.admit.outputs.source_sha }}
@@ -226,6 +254,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
         run: pnpm runtime:publish --bucket "$RUNTIME_R2_BUCKET" --source-sha "$SOURCE_SHA"
       - name: Write runtime publication marker
+        if: github.event_name == 'workflow_dispatch' || steps.published_marker.outputs.cache-hit != 'true'
         env:
           RUNTIME_SOURCE_SHA: ${{ steps.runtime_source.outputs.sha }}
         run: |
@@ -234,6 +263,7 @@ jobs:
           mkdir -p "$marker_dir"
           printf '1' > "$marker_dir/$RUNTIME_SOURCE_SHA"
       - name: Save runtime publication marker
+        if: github.event_name == 'workflow_dispatch' || steps.published_marker.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:

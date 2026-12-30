@@ -4,14 +4,23 @@ import {
   type SshBackup,
   type SshBackupCollection,
 } from './backup-payload';
-import { requireAccountId, type SshDatabase } from './database';
-import { createForward } from './forwards';
-import { createHost, updateHost } from './hosts';
+import {
+  FORWARD_COLUMNS,
+  HOST_COLUMNS,
+  insertRows,
+  KEY_COLUMNS,
+  KNOWN_HOST_COLUMNS,
+  prepareBackupKeyAndHostRows,
+  requiredId,
+  SNIPPET_COLUMNS,
+} from './config-import-write';
+import { requireAccountId, type SqlValue, type SshDatabase } from './database';
+import { forwardInputSchema, SshForwardConflictError } from './forwards';
+import { newId } from './id';
 import { jumpChainsEnd } from './import-limits';
-import { createKey } from './keys';
 import { hostPattern } from './known-host-pattern';
-import { trustHostKey } from './known-hosts';
-import { createSnippet } from './snippets';
+import { hostKeySchema } from './known-hosts';
+import { snippetInputSchema } from './snippets';
 
 type SshBackupConflict = { collection: SshBackupCollection; label: string };
 export type SshBackupPlan = {
@@ -184,72 +193,106 @@ export function mergeSshBackup(db: SshDatabase, incoming: SshBackup): SshBackupP
   const existing = readSshBackup(db);
   const plan = planSshBackupMerge(incoming, existing);
   db.withTransactionSync(() => {
-    const keysByFingerprint = new Map(existing.keys.map(key => [key.fingerprintSha256, key.id]));
-    for (const key of plan.additions.keys) {
-      keysByFingerprint.set(key.fingerprintSha256, createKey(db, key, key.createdAt).id);
-    }
-    const keyIds = new Map(
-      incoming.keys.map(key => [key.id, keysByFingerprint.get(key.fingerprintSha256)])
-    );
-    const hostsByIdentity = new Map(existing.hosts.map(host => [hostIdentity(host), host.id]));
-    const createdHostIds = new Map<string, string>();
-    for (const host of plan.additions.hosts) {
-      const created = createHost(
-        db,
-        {
-          ...host,
-          keyId: host.keyId === null ? null : requiredId(keyIds, host.keyId),
-          jumpHostId: null,
-        },
-        host.createdAt
-      );
-      hostsByIdentity.set(hostIdentity(host), created.id);
-      createdHostIds.set(host.id, created.id);
-    }
-    const hostIds = new Map(
-      incoming.hosts.map(host => [host.id, hostsByIdentity.get(hostIdentity(host))])
-    );
-    for (const host of plan.additions.hosts) {
-      if (host.jumpHostId !== null) {
-        updateHost(db, requiredId(hostIds, host.id), {
-          jumpHostId: requiredId(hostIds, host.jumpHostId),
-        });
-      }
-      db.runSync('update ssh_hosts set updated_at = ? where id = ? and account_id = ?', [
-        host.updatedAt,
-        requiredId(hostIds, host.id),
+    const { keyRows, hostRows, createdHostIds } = prepareBackupKeyAndHostRows({
+      accountId,
+      incoming,
+      additions: plan.additions,
+      existing,
+    });
+
+    const knownHostRows: SqlValue[][] = plan.additions.knownHosts.map(host => {
+      const parsed = hostKeySchema.parse({
+        hostPattern: host.hostPattern,
+        keyAlgorithm: host.keyAlgorithm,
+        publicKeyBase64: host.publicKeyBase64,
+        fingerprintSha256: host.fingerprintSha256,
+      });
+      return [
+        newId(),
         accountId,
-      ]);
-    }
-    for (const host of plan.additions.knownHosts) {
-      trustHostKey(db, host, host.addedAt);
-    }
-    for (const snippet of plan.additions.snippets) {
-      const created = createSnippet(
-        db,
-        {
-          ...snippet,
-          hostId: snippet.hostId === null ? null : requiredId(createdHostIds, snippet.hostId),
-        },
-        snippet.createdAt
-      );
-      db.runSync('update ssh_snippets set updated_at = ? where id = ? and account_id = ?', [
+        parsed.hostPattern,
+        parsed.keyAlgorithm,
+        parsed.publicKeyBase64,
+        parsed.fingerprintSha256,
+        host.addedAt,
+      ];
+    });
+
+    const snippetRows: SqlValue[][] = plan.additions.snippets.map(snippet => {
+      const parsed = snippetInputSchema.parse({
+        label: snippet.label,
+        command: snippet.command,
+        appendNewline: snippet.appendNewline,
+        hostId: snippet.hostId === null ? null : requiredId(createdHostIds, snippet.hostId),
+        sortOrder: snippet.sortOrder,
+      });
+      return [
+        newId(),
+        accountId,
+        parsed.label,
+        parsed.command,
+        Number(parsed.appendNewline),
+        parsed.hostId,
+        parsed.sortOrder,
+        snippet.createdAt,
         snippet.updatedAt,
-        created.id,
-        accountId,
+      ];
+    });
+
+    const takenBindAddresses = new Set(
+      existing.forwards.map(forward =>
+        JSON.stringify([forward.hostId, forward.direction, forward.bindHost, forward.bindPort])
+      )
+    );
+    const forwardRows: SqlValue[][] = plan.additions.forwards.map(forward => {
+      const parsed = forwardInputSchema.parse({
+        hostId: requiredId(createdHostIds, forward.hostId),
+        direction: forward.direction,
+        bindHost: forward.bindHost,
+        bindPort: forward.bindPort,
+        destinationHost: forward.destinationHost,
+        destinationPort: forward.destinationPort,
+        autoStart: forward.autoStart,
+        label: forward.label,
+      });
+      const bindKey = JSON.stringify([
+        parsed.hostId,
+        parsed.direction,
+        parsed.bindHost,
+        parsed.bindPort,
       ]);
-    }
-    for (const forward of plan.additions.forwards) {
-      createForward(db, { ...forward, hostId: requiredId(createdHostIds, forward.hostId) });
+      if (takenBindAddresses.has(bindKey)) {
+        throw new SshForwardConflictError(
+          `ssh_forwards: ${parsed.bindHost}:${parsed.bindPort} is already forwarded`
+        );
+      }
+      takenBindAddresses.add(bindKey);
+      return [
+        newId(),
+        accountId,
+        parsed.hostId,
+        parsed.direction,
+        parsed.bindHost,
+        parsed.bindPort,
+        parsed.destinationHost,
+        parsed.destinationPort,
+        Number(parsed.autoStart),
+        parsed.label,
+      ];
+    });
+
+    insertRows(db, { table: 'ssh_keys', columns: KEY_COLUMNS, rows: keyRows });
+    insertRows(db, { table: 'ssh_hosts', columns: HOST_COLUMNS, rows: hostRows });
+    insertRows(db, { table: 'ssh_known_hosts', columns: KNOWN_HOST_COLUMNS, rows: knownHostRows });
+    insertRows(db, { table: 'ssh_snippets', columns: SNIPPET_COLUMNS, rows: snippetRows });
+    try {
+      insertRows(db, { table: 'ssh_forwards', columns: FORWARD_COLUMNS, rows: forwardRows });
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('UNIQUE constraint failed')) {
+        throw new SshForwardConflictError(error.message);
+      }
+      throw error;
     }
   });
   return plan;
-}
-
-function requiredId(ids: ReadonlyMap<string, string | undefined>, id: string): string {
-  const resolved = ids.get(id);
-  if (resolved === undefined) {
-    throw new Error('Missing backup reference');
-  }
-  return resolved;
 }

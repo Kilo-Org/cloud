@@ -1,9 +1,8 @@
 import { atom, useAtomValue } from 'jotai';
 import {
-  buildStreamTicketRequestBody,
-  CLOUD_AGENT_STREAM_TICKET_PATH,
-  parseStreamTicketResponse,
-  readStreamTicketRefusalMessage,
+  requestCloudAgentStreamTicket,
+  StreamTicketFetchError,
+  StreamTicketHttpError,
 } from '@kilocode/cloud-agent-sdk';
 
 /**
@@ -63,28 +62,30 @@ export async function requestChatStreamTicket({
   /** The request got no HTTP answer, so the server has no log line for it. */
   onRequestFailed: () => void;
 }): Promise<{ ticket: string; expiresAt: number }> {
-  let response: Response;
   try {
-    response = await fetch(CLOUD_AGENT_STREAM_TICKET_PATH, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(buildStreamTicketRequestBody(cloudAgentSessionId, organizationId)),
+    const ticket = await requestCloudAgentStreamTicket(cloudAgentSessionId, {
+      baseUrl: '',
+      organizationId,
     });
+    onAuthenticationRequired(false);
+    return ticket;
   } catch (error) {
+    if (error instanceof StreamTicketHttpError) {
+      if (error.status === 401) onAuthenticationRequired(true);
+      throw new Error(error.message);
+    }
+    if (error instanceof StreamTicketFetchError) {
+      if (error.retryable) {
+        // Only a request with no HTTP answer is missing from the server log;
+        // a body-read failure after a response was received is logged there.
+        if (!error.responseReceived) onRequestFailed();
+        throw error;
+      }
+      // Clear the notice only after a usable ticket arrived: a truncated or
+      // malformed 200 leaves the stream without a ticket and must not hide it.
+      throw new Error('Invalid stream ticket response');
+    }
     onRequestFailed();
     throw error;
   }
-  if (!response.ok) {
-    if (response.status === 401) onAuthenticationRequired(true);
-    const message = await readStreamTicketRefusalMessage(response);
-    throw new Error(message ?? 'Failed to get stream ticket');
-  }
-  const parsed = parseStreamTicketResponse(await response.json());
-  // Clear the notice only after a usable ticket arrived: a truncated or
-  // malformed 200 leaves the stream without a ticket and must not hide it.
-  if (!parsed.ok) {
-    throw new Error('Invalid stream ticket response');
-  }
-  onAuthenticationRequired(false);
-  return { ticket: parsed.ticket, expiresAt: parsed.expiresAt };
 }

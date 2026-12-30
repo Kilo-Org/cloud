@@ -29,6 +29,9 @@ import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 import { ChildSessionMessage, type RenderPartFn } from './child-session-section';
 import { ChildSessionModelLabel } from './child-session-model-label';
 import { deriveChildSessionSheetMessageSnapshot } from './child-session-sheet-memo';
+import { getChildSessionModelLabel } from './child-session-model';
+import { partRendersContent } from './message-visibility';
+import { resolveMessageDisplayModel } from './message-model-label';
 
 vi.mock('@/components/agents/session-detail-skeleton', () => ({
   SessionSkeletonMessages: 'SessionSkeletonMessages',
@@ -249,9 +252,312 @@ describe('deriveChildSessionSheetMessageSnapshot', () => {
     expect(optionsChanged.rowMessages).toBe(switched.rowMessages);
     expect(optionsChanged.modelLabel).toBe('Second');
   });
+
+  function assertMatchesFullDerivation(
+    snapshot: ReturnType<typeof deriveChildSessionSheetMessageSnapshot>,
+    input: {
+      sessionId: string;
+      messages: StoredMessage[];
+      modelOptions?: SessionModelOption[];
+    }
+  ): void {
+    const { sessionId, messages, modelOptions } = input;
+    const visible = messages.map(message => message.parts.some(partRendersContent));
+    const rowMessages = messages.filter((_, index) => visible[index]);
+    let modelSource: StoredMessage | null = null;
+    let modelSourceIndex = -1;
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index];
+      if (message && resolveMessageDisplayModel(message) !== null) {
+        modelSource = message;
+        modelSourceIndex = index;
+        break;
+      }
+    }
+    const modelLabel =
+      modelSource === null ? null : getChildSessionModelLabel([modelSource], modelOptions ?? []);
+    expect(snapshot.sessionId).toBe(sessionId);
+    expect(snapshot.visible).toEqual(visible);
+    expect(snapshot.rowMessages).toEqual(rowMessages);
+    expect(snapshot.modelSource).toBe(modelSource);
+    expect(snapshot.modelSourceIndex).toBe(modelSourceIndex);
+    expect(snapshot.modelOptions).toBe(modelOptions);
+    expect(snapshot.modelLabel).toBe(modelLabel);
+  }
+
+  function withoutDisplayModel(message: StoredMessage): StoredMessage {
+    if (message.info.role !== 'assistant') {
+      return message;
+    }
+    return {
+      ...message,
+      info: { ...message.info, modelID: '', providerID: '' },
+    };
+  }
+
+  it('matches full derivation across every transcript update shape', () => {
+    const optionsA = [modelOption('First')];
+    const optionsB = [modelOption('Second')];
+    const m1 = makeAssistantMessage('m1', 'first');
+    const m2 = makeAssistantMessage('m2', '');
+    const m3 = makeAssistantMessage('m3', 'third');
+
+    const makeUpdate =
+      (modelOptions: SessionModelOption[]) =>
+      (
+        previous: ReturnType<typeof deriveChildSessionSheetMessageSnapshot> | null,
+        sessionId: string,
+        messages: StoredMessage[]
+      ) => {
+        const input = { sessionId, messages, modelOptions };
+        const snapshot = deriveChildSessionSheetMessageSnapshot(previous, input);
+        assertMatchesFullDerivation(snapshot, input);
+        return snapshot;
+      };
+    const update = makeUpdate(optionsA);
+    const updateWithOptionsB = makeUpdate(optionsB);
+
+    const first = update(null, 'child-1', [m1, m2]);
+    expect(update(first, 'child-1', [m1, m2])).toBe(first);
+    expect(
+      deriveChildSessionSheetMessageSnapshot(first, {
+        sessionId: 'child-1',
+        messages: [m1, m2],
+        modelOptions: optionsA,
+      })
+    ).toBe(first);
+
+    const tailHiddenChanged = update(first, 'child-1', [m1, makeAssistantMessage('m2b', '   ')]);
+    const tailVisibleChanged = update(tailHiddenChanged, 'child-1', [
+      m1,
+      makeAssistantMessage('m2c', 'second'),
+    ]);
+    const appendedVisible = update(tailVisibleChanged, 'child-1', [
+      m1,
+      makeAssistantMessage('m2c', 'second'),
+      m3,
+    ]);
+    const appendedHidden = update(appendedVisible, 'child-1', [
+      m1,
+      makeAssistantMessage('m2c', 'second'),
+      m3,
+      makeAssistantMessage('m4', ''),
+    ]);
+    const prependedHidden = update(appendedHidden, 'child-1', [
+      makeAssistantMessage('m0', ''),
+      m1,
+      makeAssistantMessage('m2c', 'second'),
+      m3,
+      makeAssistantMessage('m4', ''),
+    ]);
+    const prependedVisible = update(prependedHidden, 'child-1', [
+      makeAssistantMessage('m0v', 'older'),
+      makeAssistantMessage('m0', ''),
+      m1,
+      makeAssistantMessage('m2c', 'second'),
+      m3,
+      makeAssistantMessage('m4', ''),
+    ]);
+    const middleEdited = update(prependedVisible, 'child-1', [
+      makeAssistantMessage('m0v', 'older'),
+      makeAssistantMessage('m0', ''),
+      m1,
+      makeAssistantMessage('m2d', 'second edit'),
+      m3,
+      makeAssistantMessage('m4', ''),
+    ]);
+    const middleDeleted = update(middleEdited, 'child-1', [
+      makeAssistantMessage('m0v', 'older'),
+      makeAssistantMessage('m0', ''),
+      m1,
+      m3,
+      makeAssistantMessage('m4', ''),
+    ]);
+    update(middleDeleted, 'child-1', [
+      makeAssistantMessage('m0e', ''),
+      makeAssistantMessage('m0v', 'older'),
+      makeAssistantMessage('m0', ''),
+      m1,
+      m3,
+      makeAssistantMessage('m4', ''),
+      makeAssistantMessage('m5e', ''),
+    ]);
+
+    const modeled = update(null, 'child-2', [
+      makeAssistantMessage('a1', 'a1'),
+      makeAssistantMessage('a2', 'a2'),
+    ]);
+    const modelLost = update(modeled, 'child-2', [
+      makeAssistantMessage('a1', 'a1'),
+      withoutDisplayModel(makeAssistantMessage('a2', 'a2')),
+    ]);
+    expect(modelLost.modelSource).toBe(modelLost.messages[0]);
+
+    const optionsChanged = updateWithOptionsB(modelLost, 'child-2', [...modelLost.messages]);
+    expect(optionsChanged.modelLabel).toBe('Second');
+
+    updateWithOptionsB(optionsChanged, 'child-3', [...optionsChanged.messages]);
+  });
+
+  it('bounds transcript index reads and changed visibility during streaming updates', () => {
+    const total = 128;
+    const messages: StoredMessage[] = [];
+    for (let index = 0; index < total; index += 1) {
+      messages.push(makeAssistantMessage(`m${index}`, index === total - 1 ? '' : `text ${index}`));
+    }
+    const options = [modelOption('First')];
+    const previousReads = { indexReads: 0 };
+    const initialProxy = new Proxy(messages, {
+      get(target, property, receiver) {
+        if (typeof property === 'string' && /^\d+$/.test(property)) {
+          previousReads.indexReads += 1;
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const initial = deriveChildSessionSheetMessageSnapshot(null, {
+      sessionId: 'child-1',
+      messages: initialProxy,
+      modelOptions: options,
+    });
+
+    const nextMessages = [...messages];
+    nextMessages[total - 1] = makeAssistantMessage('m-last', '   ');
+    const nextReads = { indexReads: 0 };
+    const nextProxy = new Proxy(nextMessages, {
+      get(target, property, receiver) {
+        if (typeof property === 'string' && /^\d+$/.test(property)) {
+          nextReads.indexReads += 1;
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    previousReads.indexReads = 0;
+    const updated = deriveChildSessionSheetMessageSnapshot(initial, {
+      sessionId: 'child-1',
+      messages: nextProxy,
+      modelOptions: options,
+    });
+
+    expect(updated.rowMessages).toBe(initial.rowMessages);
+    expect(nextReads.indexReads).toBeLessThan(2 * nextMessages.length);
+    expect(previousReads.indexReads).toBeLessThan(2 * messages.length);
+  });
+
+  it('re-evaluates visibility only for messages in the changed window', () => {
+    const visibilityReads = new Map<string, number>();
+    const tracked = (id: string, text: string): StoredMessage => {
+      const message = makeAssistantMessage(id, text);
+      const parts = message.parts;
+      visibilityReads.set(id, 0);
+      Object.defineProperty(message, 'parts', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          visibilityReads.set(id, (visibilityReads.get(id) ?? 0) + 1);
+          return parts;
+        },
+      });
+      return message;
+    };
+    const first = tracked('m1', 'first');
+    const middle = tracked('m2', 'middle');
+    const last = tracked('m3', 'last');
+    const options = [modelOption('First')];
+    const initial = deriveChildSessionSheetMessageSnapshot(null, {
+      sessionId: 'child-1',
+      messages: [first, middle, last],
+      modelOptions: options,
+    });
+    for (const id of ['m1', 'm2', 'm3']) {
+      visibilityReads.set(id, 0);
+    }
+    const changed = tracked('m2b', 'middle updated');
+    const updated = deriveChildSessionSheetMessageSnapshot(initial, {
+      sessionId: 'child-1',
+      messages: [first, changed, last],
+      modelOptions: options,
+    });
+
+    expect(updated.rowMessages).toEqual([first, changed, last]);
+    expect(visibilityReads.get('m1')).toBe(0);
+    expect(visibilityReads.get('m3')).toBe(0);
+    expect(visibilityReads.get('m2b')).toBeGreaterThan(0);
+  });
 });
 
 describe('ChildSessionSheet mounted', () => {
+  it('updates the model row when the source message routed model changes or is removed', async () => {
+    const catalog: SessionModelOption[] = [
+      modelOption('Catalog Model'),
+      {
+        ...modelOption('Anthropic Model'),
+        id: 'anthropic/claude',
+        name: 'Anthropic Model',
+        modelRef: { providerID: 'anthropic', modelID: 'claude' },
+        provider: { id: 'anthropic', name: 'Anthropic' },
+      },
+      {
+        ...modelOption('OpenAI Model'),
+        id: 'openai/gpt',
+        name: 'OpenAI Model',
+        modelRef: { providerID: 'openai', modelID: 'gpt' },
+        provider: { id: 'openai', name: 'OpenAI' },
+      },
+    ];
+    const textPart = {
+      id: 'text-m1',
+      sessionID: 'child-1',
+      messageID: 'm1',
+      type: 'text' as const,
+      text: 'child text',
+    };
+    const info = {
+      ...makeAssistantMessage().info,
+      providerID: 'anthropic',
+      modelID: 'claude',
+    };
+    const messageWith = (routed: { providerID: string; modelID: string } | null) => ({
+      info,
+      parts: [
+        textPart,
+        ...(routed
+          ? [
+              {
+                id: `finish-${routed.modelID}`,
+                sessionID: 'child-1',
+                messageID: 'm1',
+                type: 'step-finish' as const,
+                reason: 'stop' as const,
+                cost: 0,
+                tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+                model: routed,
+              } as unknown as StoredMessage['parts'][number],
+            ]
+          : []),
+      ],
+    });
+    let messages: StoredMessage[] = [messageWith({ providerID: 'kilo', modelID: 'model' })];
+    const props = {
+      ...buildProps({
+        getChildMessages: () => messages,
+        hydrationState: readyState,
+      }),
+      modelOptions: catalog,
+    };
+    const renderer = await renderSheet(props);
+    const label = () => renderer.root.findAllByType(ChildSessionModelLabel)[0];
+
+    expect(label()?.props.modelLabel).toBe('Catalog Model');
+
+    messages = [messageWith({ providerID: 'openai', modelID: 'gpt' })];
+    await updateSheet(renderer, props);
+    expect(label()?.props.modelLabel).toBe('OpenAI Model');
+
+    messages = [messageWith(null)];
+    await updateSheet(renderer, props);
+    expect(label()?.props.modelLabel).toBe('Anthropic Model');
+  });
   it.each([true, false])(
     'passes the child live state %s to its message parts',
     async isStreaming => {

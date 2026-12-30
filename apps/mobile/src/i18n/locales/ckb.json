@@ -1711,6 +1711,23 @@
         "disabled": "هەڵبژاردەی کۆمپیوت بۆ ئەم ڕێکخراوە چالاک نەکراوە.",
         "notOffered": "ئەم تەرخانکردنەی کۆمپیوت چیتر پێشکەش ناکرێت."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "ژمێرکاریی هەڵبژێردراو بەردەست نییە",
+      "fallbackDefaultReason": "تەرخانکردنی ژمێرکاریی هەڵبژێردراو بەردەست نییە.",
+      "fallbackRunsOnDefault": "پێداچوونەوەکانی کۆد لەسەر ژمێرکاریی بنەڕەتی Kilo بەڕێوەدەچن.",
+      "byocTitle": "پێداچوونەوەکانی کۆد ژمێرکاری هەوری تۆ بەکاردەهێنن",
+      "byocDescription": "هەر پێداچوونەوەیەکی کۆد لەسەر {{compute}} بەڕێوەدەچێت. دابینکەری هەورەکەت ئەو ژمێرکارییە بۆ هەژمارەکەت پسوڵە دەکات؛ کرێدیتەکانی Kilo تەنها بەکارهێنانی مۆدێل دەگرنەوە.",
+      "errorTitle": "نرخی ئاژەنی هەور بەردەست نییە",
+      "errorDescription": "پێداچوونەوەکانی کۆد ئاژەنەکانی هەور بەکاردەهێنن. نەتوانیم پسوڵەکردنی ژمێرکاری بۆ ئەم هەژمارە پشتڕاست بکەینەوە.",
+      "policyTitle": "ژمێرکاری پێداچوونەوەی کۆد",
+      "policyIncluded": "لەخۆگیراوە",
+      "policyRollout": "بێبەرامبەر (بڵاوکردنەوە)",
+      "policyUnavailable": "بۆ پێداچوونەوەی کۆد بەردەست نییە",
+      "paidTitle": "پێداچوونەوەکانی کۆد ئاژەنەکانی هەوری پارەدراو بەکاردەهێنن",
+      "paidDescription": "هەر پێداچوونەوەیەکی کۆد ژمێرکاری ئاژەنی هەور بەکاردەهێنێت، کە سەرچاوەیەکی پارەدراوە.",
+      "paidUsage": "بەکارهێنانی ژمێرکاری: {{rate}}. تێچووەکانی ژمێرکاری لە کرێدیتەکانی Kiloی تۆدا دەپسوڵێنرێن، جیا لە بەکارهێنانی مۆدێل.",
+      "priceUnavailable": "نرخ بەردەست نییە"
     }
   },
   "securityAgent": {
@@ -5105,7 +5122,8 @@
     "metadataFailureProvider": "هەڵەی دابینکەر",
     "metadataFailureTool": "هەڵەی ئامراز",
     "metadataStopped": "دوایین خول وەستێنرا",
-    "metadataFailureOther": "هەڵەی نەناسراو"
+    "metadataFailureOther": "هەڵەی نەناسراو",
+    "capped": "نوێترین ڕاپۆرتەکان پیشان دەدرێن."
   },
   "systemSearch": {
     "couldNotOpenResult": "نەتوانرا ئەم ئەنجامی گەڕانە بکرێتەوە"
@@ -5271,6 +5289,7 @@
     "triggers": {
       "title": "چالاککەرەکان و وێبهووکەکان",
       "subtitle": "ڕاکردنەکانی Cloud Agent خۆکار بکە لە بانگەوازی وێبهووک یان خشتەیەکەوە۔",
+      "capped": "نوێترین چالاککەرەکان پیشان دەدرێن.",
       "new": "چالاککەری نوێ",
       "create": "چالاککەر دروست بکە",
       "emptyTitle": "هێشتا هیچ چالاککەرێک نییە",
@@ -5492,7 +5511,24 @@
     "enableNewModels": "مۆدێلە نوێیەکان بە شێوەی بنەڕەتی چالاک بکە",
     "enableNewModelsNote": "ئەندامان دەتوانن مۆدێلە نوێیەکان بەکاربهێنن هەر کە دابینکەرێکی ڕێگەپێدراو پێشکەشیان دەکات.",
     "disableNewModelsNote": "مۆدێلە نوێیەکان ناچالاک دەمێننەوە تا بەڕێوەبەرێک لە تابی مۆدێلەکان چالاکیان دەکات. هەر مۆدێلێکی نوێ لە تۆماری وردبینیدا تۆمارکراوە.",
-    "newModelsAutoTierRefusal": "پێش ناچالاککردنی مۆدێلە نوێیەکان بە شێوەی بنەڕەتی، هەر ئاستێکی خۆکاری ڕێکخراو کە وەک ڕێگا یان جێگرەوە بەکاردێت بگۆڕە."
+    "newModelsAutoTierRefusal": "پێش ناچالاککردنی مۆدێلە نوێیەکان بە شێوەی بنەڕەتی، هەر ئاستێکی خۆکاری ڕێکخراو کە وەک ڕێگا یان جێگرەوە بەکاردێت بگۆڕە.",
+    "providersFilteredEmpty": "هیچ دابینکەرێک لەگەڵ ئەم فلتەرانە ناگونجێت.",
+    "providerFiltersTitle": "فلتەرەکانی دابینکەر",
+    "providerFiltersOpen": "فلتەرەکان",
+    "providerFilterNoTraining": "بێ ڕاهێنان",
+    "providerFilterZdr": "هێشتنەوەی داتا بە سفر (ZDR)",
+    "providerFilterReported": "ڕاپۆرتکراو",
+    "providerFilterNotGuaranteed": "گەرەنتی نەکراو",
+    "providerFilterLocation": "بارەگای سەرەکی",
+    "providerFilterLocationEmpty": "هیچ زانیارییەک دەربارەی بارەگای سەرەکی بەردەست نییە.",
+    "providerFilterChipNoTraining": "بێ ڕاهێنان: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "شوێن: {{value}}",
+    "providerFilterRemove": "لابردنی {{filter}}",
+    "providerMetadataError": "وردەکارییەکانی دابینکەر بار نەکران.",
+    "providerMetadataErrorDescription": "دووبارە هەوڵ بدەرەوە بۆ بینینی نیشانەکانی سیاسەت و فلتەرەکانی بارەگای سەرەکی.",
+    "providerBadgeSafetyOnly": "تەنها سەلامەتی",
+    "providerBadgeByokRequired": "BYOK پێویستە"
   },
   "settingsSearch": {
     "placeholder": "گەڕان بەدوای ڕێکخستنەکاندا",
@@ -5525,7 +5561,14 @@
     "billingDateRenewsAt": "نوێ دەبێتەوە لە",
     "attentionPastDue": "پێویستە پارەدان چاکبکرێتەوە پێش {{date}}.",
     "attentionPendingCancellation": "دەستڕاگەیشتن تا {{date}} چالاک دەمێنێتەوە.",
-    "staleRefresh": "نەتوانرا پلانەکانی کۆدکردنەکەت نوێ بکرێنەوە."
+    "staleRefresh": "نەتوانرا پلانەکانی کۆدکردنەکەت نوێ بکرێنەوە.",
+    "cancelDialogTitle": "{{plan}} هەڵوەشێنرێتەوە؟",
+    "cancelDialogMessage": "ئابوونی {{plan}}ەکەت تا {{date}} چالاک دەمێنێتەوە. لەو کاتەدا، پارەدان ڕادەوەستێت، Kilo کلیلی {{provider}}ی دامەزراو دەسڕێتەوە ئەگەر تۆ جێگەی نەکردبێتەوە، و بڕوانامەی دەرچوو بۆ ئەم ئابوونە هەڵدەوەشێنێتەوە.",
+    "cancelAtPeriodEnd": "لە کۆتایی ماوەدا هەڵبوەشێنە",
+    "keepSubscription": "ئابوونەکە بپارێزە",
+    "cancelled": "ئابوونی پلانی کۆدکردن لە کۆتایی ماوەدا هەڵدەوەشێتەوە",
+    "detailEmptyTitle": "ئابوونە نەدۆزرایەوە",
+    "detailEmptyDescription": "ئەم ئابوونی پلانی کۆدکردن چیتر بەردەست نییە."
   },
   "ssh": {
     "title": "SSH",

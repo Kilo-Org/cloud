@@ -1,5 +1,7 @@
 import {
+  INFERENCE_BODY_LIMIT,
   SECURE_PROXY_BODY_KEY,
+  SECURE_PROXY_MAX_REQUEST_BYTES,
   SecureProxyRequestBodySchema,
   buildUpstreamOutputHeaders,
   parseTraceContext,
@@ -58,18 +60,12 @@ type ForwardDeps = {
   sendUpstreamRequest: UpstreamTransport;
 };
 
-/** The gateway caps an inference body at the same size and adds only the small relay config. */
-const MAX_REQUEST_BYTES = 65 * 1024 * 1024;
-
-/** The gateway gives its own caller the same time to upload an inference body. */
-const BODY_READ_TIMEOUT_MS = 120_000;
-
 /**
  * Reads a JSON body up to the byte cap; undefined for one that is not JSON or cannot be read, also
  * because the caller disconnected or the upload passed its deadline.
  */
 async function readRequestJson(request: Request): Promise<{ tooLarge: boolean; json?: unknown }> {
-  if (Number(request.headers.get('content-length')) > MAX_REQUEST_BYTES) {
+  if (Number(request.headers.get('content-length')) > SECURE_PROXY_MAX_REQUEST_BYTES) {
     void request.body?.cancel().catch(() => undefined);
     return { tooLarge: true };
   }
@@ -84,7 +80,7 @@ async function readRequestJson(request: Request): Promise<{ tooLarge: boolean; j
     // Cancelling ends a pending read as if the body were complete.
     void reader.cancel().catch(() => undefined);
   };
-  const timeout = setTimeout(stop, BODY_READ_TIMEOUT_MS);
+  const timeout = setTimeout(stop, INFERENCE_BODY_LIMIT.deadlineMs);
   request.signal.addEventListener('abort', stop, { once: true });
   if (request.signal.aborted) stop();
   try {
@@ -93,7 +89,7 @@ async function readRequestJson(request: Request): Promise<{ tooLarge: boolean; j
       if (stopped.signal.aborted) return { tooLarge: false };
       if (done) break;
       totalBytes += value.byteLength;
-      if (totalBytes > MAX_REQUEST_BYTES) {
+      if (totalBytes > SECURE_PROXY_MAX_REQUEST_BYTES) {
         void reader.cancel().catch(() => undefined);
         return { tooLarge: true };
       }

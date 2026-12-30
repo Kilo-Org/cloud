@@ -1,6 +1,6 @@
 import * as Sentry from '@sentry/nextjs';
 import { Suspense } from 'react';
-import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
+import { dehydrate, HydrationBoundary, isCancelledError, QueryClient } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { TRPCError } from '@trpc/server';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
@@ -21,6 +21,15 @@ const SIGN_UP_TEXT =
 const PREFETCH_TIMEOUT_MS = 1500;
 
 function reportPrefetchError(error: unknown) {
+  if (isCancelledError(error)) return;
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    error.name === 'AbortError'
+  ) {
+    return;
+  }
   if (error instanceof TRPCError && (error.code === 'UNAUTHORIZED' || error.code === 'FORBIDDEN')) {
     return;
   }
@@ -82,7 +91,9 @@ export default async function GetStartedSlackPage({
       const ctx = await createTRPCContext({ resolvedAuth: auth });
       if (timedOut) return;
       const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
-      await queryClient.query(trpc.organizations.list.queryOptions()).catch(reportPrefetchError);
+      await queryClient
+        .query(trpc.organizations.list.queryOptions(undefined, { trpc: { abortOnUnmount: true } }))
+        .catch(reportPrefetchError);
     } catch (error) {
       reportPrefetchError(error);
     }
@@ -99,6 +110,10 @@ export default async function GetStartedSlackPage({
           }, PREFETCH_TIMEOUT_MS);
         }),
       ]);
+      if (timedOut) {
+        // Abort in-flight prefetches so they do not duplicate the client's refetches.
+        await queryClient.cancelQueries();
+      }
     } finally {
       clearTimeout(deadlineTimer);
     }

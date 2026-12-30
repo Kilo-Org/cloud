@@ -50,14 +50,12 @@ export function AutoTopUpToggle({ showExpiryNotice = true }: { showExpiryNotice?
   const currentAmount = autoTopUpInfo?.amountCents ?? DEFAULT_AUTO_TOP_UP_AMOUNT_CENTS;
   const paymentMethodInfo = autoTopUpInfo?.paymentMethod;
   const canEnableAutoTopUp = policyReady || (autoTopUpConfigReady && !paymentMethodInfo);
-  const [selectedAmount, setSelectedAmount] = useState<AutoTopUpAmountCents>(currentAmount);
+  const [draftAmount, setDraftAmount] = useState<AutoTopUpAmountCents | null>(null);
+  const selectedAmount = draftAmount ?? currentAmount;
 
-  // Sync selectedAmount when modal opens (to pick up server value)
   const handleOpenChange = (open: boolean) => {
-    if (open) {
-      setSelectedAmount(currentAmount);
-    }
     setConfigureModalOpen(open);
+    setDraftAmount(null);
   };
 
   const toggleMutation = useMutation(
@@ -124,12 +122,12 @@ export function AutoTopUpToggle({ showExpiryNotice = true }: { showExpiryNotice?
     if (checked) {
       return;
     }
-    toggleMutation.mutate({ currentEnabled: !checked, amountCents: selectedAmount });
+    toggleMutation.mutate({ currentEnabled: !checked, amountCents: currentAmount });
   };
 
   const handleEnableAutoTopUp = () => {
     if (!canEnableAutoTopUp) return;
-    setConfigureModalOpen(false);
+    handleOpenChange(false);
     toggleMutation.mutate({ currentEnabled: false, amountCents: selectedAmount });
   };
 
@@ -138,8 +136,7 @@ export function AutoTopUpToggle({ showExpiryNotice = true }: { showExpiryNotice?
   };
 
   const handleAmountChange = (value: string) => {
-    const amountCents = parseInt(value, 10) as 2000 | 5000 | 10000;
-    setSelectedAmount(amountCents);
+    const amountCents = parseInt(value, 10) as AutoTopUpAmountCents;
     if (enabled) {
       updateAmountMutation.mutate({ amountCents });
     }
@@ -150,8 +147,6 @@ export function AutoTopUpToggle({ showExpiryNotice = true }: { showExpiryNotice?
     changePaymentMethodMutation.isPending ||
     updateAmountMutation.isPending ||
     removePaymentMethodMutation.isPending;
-
-  const displayAmount = enabled ? currentAmount : selectedAmount;
 
   if (isError && autoTopUpInfo === undefined) {
     return <AutoTopUpLoadFailure onRetry={() => void refetch()} />;
@@ -215,9 +210,7 @@ export function AutoTopUpToggle({ showExpiryNotice = true }: { showExpiryNotice?
               <Label htmlFor="topup-amount">Top up amount</Label>
               <Select
                 value={String(selectedAmount)}
-                onValueChange={value =>
-                  setSelectedAmount(parseInt(value, 10) as AutoTopUpAmountCents)
-                }
+                onValueChange={value => setDraftAmount(parseInt(value, 10) as AutoTopUpAmountCents)}
               >
                 <SelectTrigger className="w-24" id="topup-amount">
                   <SelectValue />
@@ -262,7 +255,7 @@ export function AutoTopUpToggle({ showExpiryNotice = true }: { showExpiryNotice?
                       variant="outline"
                       className="min-h-control-touch"
                       onClick={() => {
-                        setConfigureModalOpen(false);
+                        handleOpenChange(false);
                         removePaymentMethodMutation.mutate();
                       }}
                       disabled={isPending}
@@ -290,7 +283,7 @@ export function AutoTopUpToggle({ showExpiryNotice = true }: { showExpiryNotice?
               <Button
                 variant="outline"
                 className="min-h-control-touch"
-                onClick={() => setConfigureModalOpen(false)}
+                onClick={() => handleOpenChange(false)}
               >
                 Cancel
               </Button>
@@ -314,7 +307,7 @@ export function AutoTopUpToggle({ showExpiryNotice = true }: { showExpiryNotice?
           <span>Automatically top up</span>
         </Label>
         <Select
-          value={String(displayAmount)}
+          value={String(currentAmount)}
           onValueChange={handleAmountChange}
           disabled={isPending}
         >

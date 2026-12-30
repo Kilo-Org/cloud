@@ -172,6 +172,44 @@ export function scopeMatchesKFactoryAuthBinding(
 
 type KFactorySsoCheck = () => Promise<'allowed' | 'denied' | 'unavailable'>;
 
+type KFactoryCheckOutcome<T> = { ok: true; value: T } | { ok: false };
+
+/** Starts a check immediately and contains its rejection so siblings can run in parallel safely. */
+function startKFactoryCheck<T>(start: () => Promise<T>): Promise<KFactoryCheckOutcome<T>> {
+  try {
+    return start().then(
+      value => ({ ok: true as const, value }),
+      () => ({ ok: false as const })
+    );
+  } catch {
+    return Promise.resolve({ ok: false as const });
+  }
+}
+
+async function hasDirectActiveOrganizationMembership(
+  actorUserId: string,
+  organizationId: string
+): Promise<boolean> {
+  const [member] = await cloudDb
+    .select({ id: organization_memberships.id })
+    .from(organization_memberships)
+    .innerJoin(
+      organizations,
+      activeOrganizationJoinCondition(organization_memberships.organization_id)
+    )
+    .where(
+      and(
+        directOrganizationMembershipCondition({
+          organizationId,
+          kiloUserId: actorUserId,
+        }),
+        inArray(organization_memberships.role, ORGANIZATION_SESSION_ACCESS_ROLES)
+      )
+    )
+    .limit(1);
+  return member !== undefined;
+}
+
 export async function kfactoryActorWorkspaceAccess(
   actorUserId: string,
   selection: KFactoryWorkspaceSelection,
@@ -179,51 +217,43 @@ export async function kfactoryActorWorkspaceAccess(
 ): Promise<'allowed' | 'denied' | 'unavailable'> {
   if (!kfactoryEnabled()) return 'denied';
 
-  let state: Awaited<ReturnType<typeof getCurrentKFactoryAccessState>>;
-  try {
-    state = await getCurrentKFactoryAccessState(actorUserId);
-  } catch {
+  const stateCheck = startKFactoryCheck(() => getCurrentKFactoryAccessState(actorUserId));
+  const membershipCheck =
+    selection.kind === 'organization'
+      ? startKFactoryCheck(() =>
+          hasDirectActiveOrganizationMembership(actorUserId, selection.organizationId)
+        )
+      : undefined;
+  const authorizationCheck =
+    selection.kind === 'organization' && authorize !== undefined
+      ? startKFactoryCheck(authorize)
+      : undefined;
+
+  const stateOutcome = await stateCheck;
+  if (!stateOutcome.ok) {
     console.warn('KFactory access check unavailable');
     return 'unavailable';
   }
+  const state = stateOutcome.value;
   if (state.status !== 'allowed') return 'denied';
   if (selection.kind === 'personal' && state.personalAccountDisabled) return 'denied';
 
-  if (selection.kind === 'organization') {
-    try {
-      const [member] = await cloudDb
-        .select({ id: organization_memberships.id })
-        .from(organization_memberships)
-        .innerJoin(
-          organizations,
-          activeOrganizationJoinCondition(organization_memberships.organization_id)
-        )
-        .where(
-          and(
-            directOrganizationMembershipCondition({
-              organizationId: selection.organizationId,
-              kiloUserId: actorUserId,
-            }),
-            inArray(organization_memberships.role, ORGANIZATION_SESSION_ACCESS_ROLES)
-          )
-        )
-        .limit(1);
-      if (member === undefined) return 'denied';
-    } catch {
+  if (membershipCheck !== undefined) {
+    const membershipOutcome = await membershipCheck;
+    if (!membershipOutcome.ok) {
       console.warn('KFactory organization access check unavailable');
       return 'unavailable';
     }
+    if (!membershipOutcome.value) return 'denied';
   }
 
-  if (authorize !== undefined) {
-    let authorization: 'allowed' | 'denied' | 'unavailable';
-    try {
-      authorization = await authorize();
-    } catch {
+  if (authorizationCheck !== undefined) {
+    const authorizationOutcome = await authorizationCheck;
+    if (!authorizationOutcome.ok) {
       console.warn('KFactory organization policy check unavailable');
-      authorization = 'unavailable';
+      return 'unavailable';
     }
-    if (authorization !== 'allowed') return authorization;
+    if (authorizationOutcome.value !== 'allowed') return authorizationOutcome.value;
   }
 
   try {

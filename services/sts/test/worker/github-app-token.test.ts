@@ -43,7 +43,11 @@ import {
 import { handleRequest } from '../../src/http';
 import { policyIndex } from '../../src/policy';
 import { loadPolicies, type PolicyIndex } from '../../src/policy/load';
-import { githubAppTokenGrant, type GithubAppTokenGrant } from '../../src/policy/schema';
+import {
+  githubAppTokenGrant,
+  githubAppTokenGrants,
+  type GithubAppTokenGrant,
+} from '../../src/policy/schema';
 import type { MintAuthority } from '../../src/tokens/mint';
 import { stubOfflineNetwork } from './manager';
 import { resetDenialObject, resetGithubAppTokenObject } from './reset';
@@ -4562,6 +4566,83 @@ dynamic:
         requestedAt: Date.now(),
       })
     ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+  });
+
+  it('mints isolated cloud checks writes without changing the default publisher token', async () => {
+    const workload = 'kwf-publisher';
+    const publisher = policyIndex.get('production', workload);
+    if (!publisher) throw new Error('missing publisher');
+    const grants = githubAppTokenGrants(publisher);
+    const grant = grants.find(entry => entry.permissions.checks === 'write');
+    if (!grant) throw new Error('missing checks grant');
+    const repositories = ['Kilo-Org/cloud'];
+    const permissions = { checks: 'write' } as const;
+    expect(selectGithubAppTokenGrant(grants, { repositories })?.permissions).toMatchObject({
+      checks: 'read',
+      contents: 'write',
+      workflows: 'write',
+    });
+    GithubAppTokenDO.policyIndexOverride = {
+      ...policyIndex,
+      get: (_environment, name) => policyIndex.get('production', name),
+    };
+    const installed = fake();
+    const stub = getGithubAppTokenStub(env, config);
+    const request = {
+      environment: config.environment,
+      policyIdentityDigest: await fixtureIdentityDigest(policyIndex, 'production', workload),
+      caller: { workload, identity: 'gcp', channel: 'http', run: null } as const,
+      grant,
+      repositories,
+      permissions,
+      requestedAt: Date.now(),
+    };
+    const denied = { status: 'denied', reason: 'request_exceeds_grant' };
+    for (const repository of ['kilocode', 'kilo-workflow', 'bouncer']) {
+      expect(await stub.mint({ ...request, repositories: [`Kilo-Org/${repository}`] })).toEqual(
+        denied
+      );
+    }
+    for (const name of ['contents', 'workflows', 'pull_requests']) {
+      expect(
+        await stub.mint({ ...request, permissions: { ...permissions, [name]: 'write' } })
+      ).toEqual(denied);
+    }
+    expect(installed.calls).toEqual([]);
+    expect((await stub.mint(request)).status).toBe('minted');
+    const create = installed.calls.find(call => call.method === 'POST');
+    expect(create?.path).toBe(`/app/installations/${PUB_INSTALLATION_ID}/access_tokens`);
+    expect(create?.body).toEqual({ repositories: ['cloud'], permissions });
+
+    // Bypass the loader: the DO must validate the entire compiled grant before cache reuse.
+    for (const candidate of [
+      { ...publisher, workload: 'kwf-fixer', dynamic: [grant] },
+      {
+        ...publisher,
+        dynamic: [{ ...grant, repositories: ['Kilo-Org/cloud', 'Kilo-Org/kilocode'] }],
+      },
+      ...['contents', 'workflows', 'pull_requests'].map(name => ({
+        ...publisher,
+        dynamic: [{ ...grant, permissions: { ...permissions, [name]: 'write' as const } }],
+      })),
+    ]) {
+      const index: PolicyIndex = {
+        ...policyIndex,
+        get: (_environment, name) => (name === candidate.workload ? candidate : null),
+      };
+      GithubAppTokenDO.policyIndexOverride = index;
+      expect(
+        await stub.mint({
+          ...request,
+          caller: { ...request.caller, workload: candidate.workload },
+          policyIdentityDigest: await fixtureIdentityDigest(
+            index,
+            'production',
+            candidate.workload
+          ),
+        })
+      ).toEqual(denied);
+    }
   });
 
   it('mints for kwf-publisher with its own key, client id and installation, including workflows write on bouncer and refusing actions write', async () => {

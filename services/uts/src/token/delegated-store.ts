@@ -18,6 +18,7 @@ import {
   thirdPartyConsents,
   thirdPartyGrantFamilies,
 } from '../db/schema';
+import { grantOrgMatches, selectedOrgCurrent } from '../exchange/personal-runtime-authority';
 import {
   noPersonalGrantSso,
   personalGrantSsoAllows,
@@ -43,7 +44,6 @@ import {
   orgAuthorityUnavailable,
   originalConnectionLive,
   preparedHoldSql,
-  selectedOrgAuthorityIsCurrent,
 } from '../subjects/selected-sso';
 import { claimDeniedAudit } from './denied-audit';
 
@@ -96,7 +96,7 @@ async function firstParty(
     .select({
       live: sql<boolean>`${grantRow.status} = 'active' AND ${grantRow.expiresAt} > now()
       AND ${grantRow.idleExpiresAt} > now() AND ${deviceSessions.status} = 'active'
-      AND ${account.status} = 'active' AND ${grantRow.orgId} IS NOT DISTINCT FROM ${input.orgId}::uuid`,
+      AND ${account.status} = 'active'`,
       held: sql<boolean>`${grantRow.allowedScopes} @> ARRAY[${input.subjectScope}]::text[]`,
       consented: sql<boolean>`true`,
       scopes: grantRow.allowedScopes,
@@ -106,6 +106,9 @@ async function firstParty(
       versionFenced: authorityFenceChecked
         ? sql<boolean>`false`
         : versionFencedSql(input, authority),
+      boundOrg: grantRow.orgId,
+      parentId: grantRow.parentGrantId,
+      deviceAmr: deviceSessions.amr,
     })
     .from(grantRow)
     .innerJoin(deviceSessions, eq(deviceSessions.id, grantRow.deviceSessionId))
@@ -118,6 +121,7 @@ async function firstParty(
       )
     )
     .for('update', { of: grantRow });
+  if (state?.live && !grantOrgMatches(input, state)) state.live = false;
   return state;
 }
 
@@ -159,20 +163,6 @@ async function thirdParty(
     .for('update', { of: familyRow });
   return state;
 }
-
-/** One delegated grant row as the exchange reads it, first-party or third-party. */
-type DelegatedGrantState = {
-  live: boolean;
-  held: boolean;
-  consented: boolean;
-  scopes?: string[];
-  amr?: readonly string[];
-  browserSessionId?: string | null;
-  connection: string | null;
-  organization: string | null;
-  authorityHeld: boolean;
-  versionFenced: boolean;
-};
 
 export async function exchangeDelegated(
   tx: UtsDb,
@@ -227,7 +217,6 @@ export async function exchangeDelegated(
     }
   }
   if (mcpGateRefused) refusal = 'invalid_grant';
-  let grantState: DelegatedGrantState | undefined;
   if (!mcpGateRefused) {
     if (
       !Number.isInteger(input.lifetimeSeconds) ||
@@ -241,7 +230,7 @@ export async function exchangeDelegated(
         systemCode: undefined,
       });
     }
-    grantState = lockedMcpGrant
+    const grantState = lockedMcpGrant
       ? {
           live: true,
           held: true,
@@ -283,8 +272,8 @@ export async function exchangeDelegated(
                   }
                 : { versionFenceChecked: true }
             )
-          : selectedOrgAuthorityIsCurrent(authority, grantState) &&
-            (!isCliOrgPermissionPolicy(input.clientId, input.orgId, grantState.scopes ?? []) ||
+          : selectedOrgCurrent(authority, input, grantState, personal) &&
+            (!isCliOrgPermissionPolicy(input.clientId, input.orgId, grantState.scopes) ||
               cliOrgAuthorityIsCurrent(authority, grantState));
       if (!current || !roleAllowsScopes([scope], orgAuthorityRole(authority)))
         refusal = 'invalid_grant';
@@ -299,14 +288,10 @@ export async function exchangeDelegated(
               clientKind,
               grantId,
             })
-          : !originalConnectionLive(sessionSso, grantState)
+          : !('boundOrg' in grantState && grantState.boundOrg === null) &&
+            !originalConnectionLive(sessionSso, grantState)
       ) {
-        // A personal (org-free) exchange never reaches the org-authority check above, so its
-        // stored proof and primary-email domain are checked here instead: the subject token
-        // this exchange derives from is short-lived, but the underlying personal grant is
-        // long-lived and a refused-on-refresh grant must not keep minting delegated tokens.
-        // An organization-bound exchange keeps only the original-connection check beside its
-        // organization authority re-check above.
+        // selectedOrgCurrent already checked personal SSO for a silent-org grant.
         refusal = 'invalid_grant';
       } else {
         // The revocation check is its own statement after the row lock: a locking SELECT fixes

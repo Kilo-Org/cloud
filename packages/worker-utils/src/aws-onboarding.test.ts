@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { AWS_SETUP_UNAVAILABLE_CODE } from '@kilocode/app-shared/cloud-agent-error';
 import { awsEc2ByocConfigurationSchema, sameAwsEc2StackIdentity } from './aws-ec2';
 import {
+  AWS_SETUP_ERRORS,
   awsEc2ByocReleaseSchema,
   awsEc2ConfigurationEnvelope,
   awsEc2SetupEnvelope,
@@ -246,6 +248,13 @@ describe('EC2 onboarding contract', () => {
         accountId: '123',
       }).success
     ).toBe(false);
+  });
+
+  it('maps the shared AWS setup unavailable code to the outage message', () => {
+    expect(AWS_SETUP_UNAVAILABLE_CODE).toBe('byoc_aws_setup_unavailable');
+    expect(AWS_SETUP_ERRORS[AWS_SETUP_UNAVAILABLE_CODE]).toBe(
+      'AWS setup is unavailable. Try again later.'
+    );
   });
 
   it('validates update_instructions and disconnect setup requests', () => {

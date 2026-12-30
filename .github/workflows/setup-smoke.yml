@@ -117,8 +117,8 @@ jobs:
       - name: Generate local environment
         run: pnpm dev:setup-env --ci
 
-      - name: Generate local infrastructure environment
-        run: pnpm dev:infra-env
+      - name: Sync local environment files
+        run: pnpm dev:env -y
 
       - name: Start local infrastructure
         run: docker compose -f dev/docker-compose.yml up -d --wait

@@ -1697,6 +1697,20 @@
       "description_other": "O Revisor de código está activado para os teus outros repositorios seleccionados. Os repositorios de abaixo non se puideron configurar e elimináronse da túa selección:",
       "toast_one": "Revisor de código activado; {{count}} repositorio quedou desactivado. Revisa os detalles a continuación.",
       "title_one": "{{count}} repositorio quedou desactivado ao activar o Revisor de código"
+    },
+    "compute": {
+      "description": "Escolle a máquina na que se executa cada revisión de código. O valor predeterminado de Kilo usa a computación dedicada para as revisións.",
+      "kiloDefaultDescription": "Computación dedicada para revisións",
+      "rowTitle": "Asignación",
+      "rowLabel": "Computación: {{value}}",
+      "savedUnavailable": "A asignación de cómputo gardada non está dispoñible. Escolle a predeterminada de Kilo ou outra opción.",
+      "loadFailed": "Non se puideron cargar as opcións de computación.",
+      "reason": {
+        "kiloHosted": "Os tamaños de contedor aloxados por Kilo non están dispoñibles para as revisións de código. Escolle o valor predeterminado de Kilo ou unha asignación BYOC.",
+        "unsupportedProvider": "Este provedor de computación non está dispoñible para as revisións de código. Escolle o valor predeterminado de Kilo ou unha asignación BYOC compatible.",
+        "disabled": "A selección de computación non está activada para esta organización.",
+        "notOffered": "Esta asignación de computación xa non se ofrece."
+      }
     }
   },
   "securityAgent": {

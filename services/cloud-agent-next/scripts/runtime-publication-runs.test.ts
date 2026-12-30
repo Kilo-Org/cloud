@@ -419,6 +419,99 @@ describe('publication probe', () => {
     ).resolves.toBeNull();
     expect(request).toHaveBeenCalledTimes(4);
   });
+
+  it('finds an active runtime source publication on page 2 of a full queued status', async () => {
+    const sourceSha = 'c'.repeat(40);
+    const runtimeSha = 'd'.repeat(40);
+    const filler = runFor('e'.repeat(40), 'queued', null, 9);
+    const request = vi.fn(async (input: string) => {
+      if (input.includes('status=queued&per_page=100') && !input.includes('&page='))
+        return Response.json({ workflow_runs: Array(100).fill(filler) });
+      if (input.includes('status=queued&per_page=100&page=2'))
+        return Response.json({ workflow_runs: [runFor(runtimeSha, 'queued', null, 2)] });
+      if (input.includes('status=queued')) throw new Error('unexpected queued page: ' + input);
+      if (input.includes('status=completed'))
+        return Response.json({ workflow_runs: [runFor(sourceSha, 'completed', 'failure', 1)] });
+      return Response.json({ workflow_runs: [] });
+    });
+    await expect(
+      probePublication(
+        sourceSha,
+        runtimeSha,
+        'Kilo-Org/cloud',
+        'token',
+        0,
+        request as unknown as typeof fetch
+      )
+    ).resolves.toBeNull();
+    expect(request.mock.calls.map(([url]) => String(url))).toEqual([
+      'https://api.github.com/repos/Kilo-Org/cloud/actions/workflows/cloud-agent-runtime-publish.yml/runs?branch=main&status=requested&per_page=100',
+      'https://api.github.com/repos/Kilo-Org/cloud/actions/workflows/cloud-agent-runtime-publish.yml/runs?branch=main&status=waiting&per_page=100',
+      'https://api.github.com/repos/Kilo-Org/cloud/actions/workflows/cloud-agent-runtime-publish.yml/runs?branch=main&status=pending&per_page=100',
+      'https://api.github.com/repos/Kilo-Org/cloud/actions/workflows/cloud-agent-runtime-publish.yml/runs?branch=main&status=queued&per_page=100',
+      'https://api.github.com/repos/Kilo-Org/cloud/actions/workflows/cloud-agent-runtime-publish.yml/runs?branch=main&status=queued&per_page=100&page=2',
+    ]);
+  });
+
+  it('falls through to completed runs after a full page followed by a short queued page', async () => {
+    const sourceSha = 'c'.repeat(40);
+    const runtimeSha = 'd'.repeat(40);
+    const filler = runFor('e'.repeat(40), 'queued', null, 9);
+    const request = vi.fn(async (input: string) => {
+      if (input.includes('status=queued&per_page=100') && !input.includes('&page='))
+        return Response.json({ workflow_runs: Array(100).fill(filler) });
+      if (input.includes('status=queued&per_page=100&page=2'))
+        return Response.json({ workflow_runs: [] });
+      if (input.includes('status=queued')) throw new Error('unexpected queued page: ' + input);
+      if (input.includes('status=completed'))
+        return Response.json({
+          workflow_runs: [runFor(sourceSha, 'completed', 'failure', 1)],
+        });
+      return Response.json({ workflow_runs: [] });
+    });
+    const failure = await probePublication(
+      sourceSha,
+      runtimeSha,
+      'Kilo-Org/cloud',
+      'token',
+      0,
+      request as unknown as typeof fetch
+    );
+    expect(failure).toContain('finished without a handoff');
+    expect(
+      request.mock.calls.some(([url]) => String(url).endsWith('status=queued&per_page=100&page=2'))
+    ).toBe(true);
+  });
+
+  it('stops paginating an active status after 10 full pages', async () => {
+    const sourceSha = 'c'.repeat(40);
+    const runtimeSha = 'd'.repeat(40);
+    const filler = runFor('e'.repeat(40), 'queued', null, 9);
+    const request = vi.fn(async (input: string) => {
+      if (input.includes('status=queued'))
+        return Response.json({ workflow_runs: Array(100).fill(filler) });
+      if (input.includes('status=completed'))
+        return Response.json({
+          workflow_runs: [runFor(sourceSha, 'completed', 'failure', 1)],
+        });
+      return Response.json({ workflow_runs: [] });
+    });
+    const failure = await probePublication(
+      sourceSha,
+      runtimeSha,
+      'Kilo-Org/cloud',
+      'token',
+      0,
+      request as unknown as typeof fetch
+    );
+    expect(failure).toContain('finished without a handoff');
+    const queuedUrls = request.mock.calls
+      .map(([url]) => String(url))
+      .filter(url => url.includes('status=queued'));
+    expect(queuedUrls).toHaveLength(10);
+    expect(queuedUrls.at(-1)).toContain('status=queued&per_page=100&page=10');
+    expect(queuedUrls.some(url => url.includes('page=11'))).toBe(false);
+  });
 });
 
 it('matches the publication workflow run name', async () => {

@@ -1765,6 +1765,20 @@
       "description_other": "Pregledovalec kode je omogočen za tvoja druga izbrana skladišča. Spodnjih skladišč ni bilo mogoče nastaviti in so bila odstranjena iz tvoje izbire:",
       "toast_one": "Pregledovalec kode je omogočen; {{count}} skladišče je bilo izklopljeno. Preglej podrobnosti spodaj.",
       "title_one": "{{count}} skladišče je bilo izklopljeno med omogočanjem pregledovalca kode"
+    },
+    "compute": {
+      "description": "Izberi stroj, na katerem se izvaja vsak pregled kode. Privzeta možnost Kilo uporablja namensko računsko zmogljivost za preglede.",
+      "kiloDefaultDescription": "Namenska računska zmogljivost za preglede",
+      "rowTitle": "Dodelitev",
+      "rowLabel": "Računska zmogljivost: {{value}}",
+      "savedUnavailable": "Shranjena dodelitev računalniških virov ni na voljo. Izberi privzeto možnost Kilo ali drugo možnost.",
+      "loadFailed": "Možnosti računske zmogljivosti ni bilo mogoče naložiti.",
+      "reason": {
+        "kiloHosted": "Velikosti vsebnikov, gostovanih pri Kilu, za preglede kode niso na voljo. Izberi privzeto možnost Kilo ali dodelitev BYOC.",
+        "unsupportedProvider": "Ta ponudnik računske zmogljivosti ni na voljo za preglede kode. Izberi privzeto možnost Kilo ali podprto dodelitev BYOC.",
+        "disabled": "Izbira računske zmogljivosti za to organizacijo ni omogočena.",
+        "notOffered": "Ta dodelitev računske zmogljivosti ni več v ponudbi."
+      }
     }
   },
   "securityAgent": {

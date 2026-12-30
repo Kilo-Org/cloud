@@ -8,6 +8,7 @@ import Animated, { FadeIn, LinearTransition } from 'react-native-reanimated';
 import { openModelPicker } from '@/components/agents/model-selector';
 import { ActionRequiredBanner } from '@/components/code-reviewer/action-required-banner';
 import { BitbucketOverview } from '@/components/code-reviewer/bitbucket-overview';
+import { ComputeAllocationSection } from '@/components/code-reviewer/compute-allocation-section';
 import { GitLabSkippedRepositoriesBanner } from '@/components/code-reviewer/gitlab-skipped-repositories-banner';
 import {
   buildOverviewRows,
@@ -26,7 +27,11 @@ import { RowGroup } from '@/components/ui/row-group';
 import { renderRowTrailing } from '@/components/ui/row-trailing';
 import { Text } from '@/components/ui/text';
 import { TabScreenScrollView } from '@/components/tab-screen';
-import { PLATFORM_CAPABILITIES, type ReviewerPlatform } from '@/lib/code-reviewer-config';
+import {
+  isPersonal,
+  PLATFORM_CAPABILITIES,
+  type ReviewerPlatform,
+} from '@/lib/code-reviewer-config';
 import { canConnectProvider } from '@/lib/code-reviewer-status';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
@@ -352,8 +357,21 @@ export function PlatformOverviewScreen({
                 }}
               />
 
+              {!isPersonal(scope) && (
+                <ComputeAllocationSection
+                  scope={scope}
+                  repositoryType={platform}
+                  savedAllocation={data.sandboxAllocation}
+                  canEdit={canEdit}
+                  isSaving={save.isPending}
+                  onSelect={allocation => {
+                    save.mutate({ sandboxAllocation: allocation });
+                  }}
+                />
+              )}
+
               {!canEdit && (
-                <Text className="text-center text-xs text-muted-foreground">
+                <Text className="text-xs text-muted-foreground">
                   {t('securityAgent.sla.permissionNote')}
                 </Text>
               )}

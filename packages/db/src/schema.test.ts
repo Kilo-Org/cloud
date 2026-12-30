@@ -2041,6 +2041,96 @@ it('migration 0640 adds retry-safe concurrent personal paid purchase history ind
   });
 });
 
+const ANALYTICS_ENROLLED_ATTEMPTS_INDEX =
+  'idx_cloud_agent_code_review_attempts_analytics_completed';
+const ANALYTICS_ENROLLED_ATTEMPTS_COLUMNS = [
+  'completed_at',
+  'code_review_id',
+  'attempt_number',
+  'id',
+];
+const ANALYTICS_ENROLLED_ATTEMPTS_PREDICATE = `"cloud_agent_code_review_attempts"."status" = 'completed' AND "cloud_agent_code_review_attempts"."analytics_enabled_at_dispatch" IS TRUE AND "cloud_agent_code_review_attempts"."completed_at" IS NOT NULL`;
+
+it('migration 0641 adds a retry-safe concurrent partial date-first analytics enrollment index', () => {
+  expect(ANALYTICS_ENROLLED_ATTEMPTS_INDEX.length).toBeLessThanOrEqual(63);
+  const migration = fs.readFileSync(
+    path.join(
+      __dirname,
+      'migrations/0641_cloud_agent_code_review_attempts_analytics_completed_index.sql'
+    ),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    `DROP INDEX CONCURRENTLY IF EXISTS "${ANALYTICS_ENROLLED_ATTEMPTS_INDEX}";`,
+    `CREATE INDEX CONCURRENTLY "${ANALYTICS_ENROLLED_ATTEMPTS_INDEX}" ON "cloud_agent_code_review_attempts" USING btree (${ANALYTICS_ENROLLED_ATTEMPTS_COLUMNS.map(column => `"${column}"`).join(',')}) WHERE ${ANALYTICS_ENROLLED_ATTEMPTS_PREDICATE};`,
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+  expect(migration).not.toMatch(/CREATE (?:UNIQUE )?INDEX CONCURRENTLY[^;]*IF NOT EXISTS/);
+
+  const tableConfig = getTableConfig(schema.cloud_agent_code_review_attempts);
+  const index = tableConfig.indexes.find(
+    candidate => candidate.config.name === ANALYTICS_ENROLLED_ATTEMPTS_INDEX
+  );
+  expect(index).toBeDefined();
+  if (!index) throw new Error('missing analytics enrollment index');
+  expect(index.config.concurrently).toBe(true);
+  expect(index.config.unique).toBe(false);
+  expect(index.config.columns.map(column => (column as { name?: unknown }).name)).toEqual(
+    ANALYTICS_ENROLLED_ATTEMPTS_COLUMNS
+  );
+  expect(index.config.where).toBeDefined();
+  if (!index.config.where) throw new Error('missing analytics enrollment predicate');
+  expect(new PgDialect().sqlToQuery(index.config.where)).toEqual({
+    sql: ANALYTICS_ENROLLED_ATTEMPTS_PREDICATE,
+    params: [],
+  });
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0641_cloud_agent_code_review_attempts_analytics_completed_index'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(641);
+  const previous = journal.entries.find(candidate => candidate.idx === 640);
+  expect(previous?.tag).toBe('0640_credit_transactions_user_paid_positive_created_id_index');
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0640_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0641_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  const attemptIndexes = currentSnapshot.tables['public.cloud_agent_code_review_attempts']?.indexes;
+  expect(attemptIndexes[ANALYTICS_ENROLLED_ATTEMPTS_INDEX]).toMatchObject({
+    isUnique: false,
+    concurrently: true,
+    where: ANALYTICS_ENROLLED_ATTEMPTS_PREDICATE,
+    columns: ANALYTICS_ENROLLED_ATTEMPTS_COLUMNS.map(column => ({
+      expression: column,
+      isExpression: false,
+      asc: true,
+      nulls: 'last',
+    })),
+  });
+  expect(attemptIndexes['idx_cloud_agent_code_review_attempts_created_at']).toBeDefined();
+});
+
 type LedgerRow = {
   id: string;
   organization_id: string;

@@ -136,18 +136,56 @@ test('selection caps changed files at the first five', () => {
   assert.deepEqual(selected, files.slice(0, 5));
 });
 
-test('install filters cover the root project and each selected workspace once', () => {
+test('install filters include workspace dependency closures needed by selected workspace tests', () => {
   const selected = [
-    'scripts/ci/a.test.mjs',
     'services/sts/test/worker/a.test.ts',
     'services/sts/test/repo/b.test.ts',
-    'packages/app-shared/src/c.test.ts',
+    'services/internal-read-proxy/test/worker/c.test.ts',
+    'packages/app-shared/src/d.test.ts',
+    'packages/worker-utils/src/e.test.ts',
+    'packages/sts-contracts/src/f.test.ts',
+    'packages/uts-contracts/src/g.test.ts',
   ];
   assert.equal(
     installFiltersFor(selected),
-    '--filter {.} --filter ./services/sts... --filter ./packages/app-shared...'
+    [
+      '--filter {.}',
+      '--filter cloudflare-sts...',
+      '--filter cloudflare-git-token-service...',
+      '--filter kilo-chat...',
+      '--filter cloudflare-session-ingest...',
+      '--filter cloud-agent-next...',
+      '--filter cloudflare-ai-attribution...',
+      '--filter auto-routing-benchmark...',
+      '--filter auto-routing...',
+      '--filter kilo-code-review-worker...',
+      '--filter cloudflare-scim-sync...',
+      '--filter cloudflare-session-sync...',
+      '--filter user-data-export...',
+      '--filter cloudflare-internal-read-proxy...',
+      '--filter @kilocode/app-shared...',
+      '--filter @kilocode/worker-utils...',
+      '--filter @kilocode/sts-contracts...',
+      '--filter @kilocode/uts-contracts...',
+    ].join(' ')
+  );
+  assert.equal(
+    installFiltersFor(['packages/uts-contracts/src/g.test.ts']),
+    [
+      '--filter {.}',
+      '--filter @kilocode/uts-contracts...',
+      '--filter @kilocode/app-shared...',
+    ].join(' ')
   );
   assert.equal(installFiltersFor([]), '');
+});
+
+test('script tests fall back to a full workspace install', () => {
+  assert.equal(installFiltersFor(['scripts/ci/a.test.mjs']), '');
+  assert.equal(
+    installFiltersFor(['scripts/eas-cli-config.test.mjs', 'services/sts/test/worker/a.test.ts']),
+    ''
+  );
 });
 
 test('zero pure unit test files skips cleanly without running a process', () => {
@@ -401,10 +439,7 @@ test('plan mode writes selection count and install filters without running tests
     output.stdout,
     /^scripts\/ci\/a\.test\.mjs\nservices\/sts\/test\/worker\/a\.test\.ts\npackages\/app-shared\/src\/b\.test\.ts\n$/
   );
-  assert.equal(
-    readFileSync(outputPath, 'utf8'),
-    'count=3\ninstall_filters=--filter {.} --filter ./services/sts... --filter ./packages/app-shared...\n'
-  );
+  assert.equal(readFileSync(outputPath, 'utf8'), 'count=3\ninstall_filters=\n');
 
   const scriptsOnly = join(root, 'github-output-scripts');
   const scriptsCode = main(['--plan', '--base', 'a'.repeat(40), '--github-output', scriptsOnly], {
@@ -413,7 +448,7 @@ test('plan mode writes selection count and install filters without running tests
     gitChangedFiles: () => 'scripts/ci/a.test.mjs\n',
   });
   assert.equal(scriptsCode, 0);
-  assert.equal(readFileSync(scriptsOnly, 'utf8'), 'count=1\ninstall_filters=--filter {.}\n');
+  assert.equal(readFileSync(scriptsOnly, 'utf8'), 'count=1\ninstall_filters=\n');
 
   const none = join(root, 'github-output-none');
   const noneCode = main(['--plan', '--base', 'a'.repeat(40), '--github-output', none], {

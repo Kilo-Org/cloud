@@ -123,17 +123,6 @@ if (isProductionBuild && !process.env[OPTIONAL_ENV_KEYS.playIntegrityProjectNumb
   );
 }
 
-// Google OAuth client IDs are public identifiers (committed .env, all EAS
-// environments). The conditional below tolerates their absence so the app still builds when a
-// checkout lacks them; the native Google button hides itself when undefined.
-const googleIosClientId = process.env[OPTIONAL_ENV_KEYS.googleIosClientId];
-const googleIosUrlScheme = googleIosClientId
-  ? `com.googleusercontent.apps.${googleIosClientId.replace(/\.apps\.googleusercontent\.com$/, '')}`
-  : undefined;
-const googleSignInPlugins: NonNullable<ExpoConfig['plugins']> = googleIosUrlScheme
-  ? [['@react-native-google-signin/google-signin', { iosUrlScheme: googleIosUrlScheme }]]
-  : [];
-
 // Prebuild-time native copy, one `ios` entry per supported language. Expo's
 // built-in `withLocales` plugin writes the usage-description keys into
 // `<tag>.lproj/InfoPlist.strings`. The `ios` key is the capability, not a
@@ -360,10 +349,9 @@ const config: ExpoConfig = {
           // (KILO-APP-6H; react/react-native#58299).
           // Compile the registration and mounting guards in patches/react-native@0.88.1.patch.
           buildReactNativeFromSource: true,
-          // GoogleSignIn is a Swift static lib that imports GoogleUtilities/RecaptchaInterop
-          // (pulled transitively alongside expo-iap's AppCheckCore); those pods don't define
-          // modules, so pod install fails unless we force module maps on them. Unconditional
-          // because the google-signin pod autolinks whether or not the OAuth client is set.
+          // Keep modular_headers on GoogleUtilities/RecaptchaInterop (originally added for
+          // Swift static pods pulled alongside AppCheckCore) until a remote iOS pod install
+          // confirms neither pod is still required transitively.
           extraPods: [
             { name: 'GoogleUtilities', modular_headers: true },
             { name: 'RecaptchaInterop', modular_headers: true },
@@ -619,9 +607,6 @@ const config: ExpoConfig = {
     ],
     // No-op until slice `and` writes src/glanceable-android/widget-config.json.
     './plugins/withActiveAgentsAndroidWidget',
-    // Registered only when GOOGLE_IOS_CLIENT_ID is set — a guard for checkouts
-    // whose environment does not provide it.
-    ...googleSignInPlugins,
   ],
   experiments: {
     typedRoutes: true,

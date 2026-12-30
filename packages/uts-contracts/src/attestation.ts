@@ -113,3 +113,18 @@ export function isKeylessAttestationType(
  * certificate chain and receipt, or a Play Integrity token, stays well inside it.
  */
 export const UTS_MAX_ATTESTATION_CHARS = 16 * 1024;
+
+/**
+ * Authorization-request parameter requesting Turnstile-verified interactive browser admission for
+ * `kilo-mobile` instead of device attestation at `/token`. Accepted only for `kilo-mobile` with
+ * value `UTS_MOBILE_BROWSER_ADMISSION_VALUE`.
+ */
+export const UTS_MOBILE_BROWSER_ADMISSION_PARAM = 'mobile_admission';
+export const UTS_MOBILE_BROWSER_ADMISSION_VALUE = 'browser_verified';
+
+/**
+ * Response header set alongside `invalid_grant` when UTS refuses a terminal device attestation
+ * proof, so mobile clients can distinguish device refusal from unrelated grant errors without
+ * parsing prose.
+ */
+export const UTS_ATTESTATION_REFUSAL_HEADER = 'X-Kilo-Attestation-Refused';

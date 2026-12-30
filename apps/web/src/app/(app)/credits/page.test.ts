@@ -491,6 +491,36 @@ describe('CreditsPage top-up return', () => {
     expect(fetchedKeys().filter(key => key === 'purchaseHistory')).toHaveLength(1);
   });
 
+  it('refetches purchase history again on a second distinct pending balance change', async () => {
+    mockUseRealQueries = true;
+    const client = createQueryClient();
+    mountCreditsPage('?topup-status=pending', client, buildHydratedState());
+    await flush();
+    expect(fetchedKeys()).not.toContain('purchaseHistory');
+
+    act(() => {
+      client.setQueryData(['creditSummary', {}], {
+        totalBalance_mUsd: 5_000_000,
+        expiringCreditGroups: [],
+        isFirstPurchase: false,
+      });
+    });
+    await flush();
+
+    expect(fetchedKeys().filter(key => key === 'purchaseHistory')).toHaveLength(1);
+
+    act(() => {
+      client.setQueryData(['creditSummary', {}], {
+        totalBalance_mUsd: 10_000_000,
+        expiringCreditGroups: [],
+        isFirstPurchase: false,
+      });
+    });
+    await flush();
+
+    expect(fetchedKeys().filter(key => key === 'purchaseHistory')).toHaveLength(2);
+  });
+
   it('refetches hydrated queries that are older than staleTime', async () => {
     mockUseRealQueries = true;
     mountCreditsPage('?topup-status=pending', createQueryClient(), buildHydratedState([], 120_000));

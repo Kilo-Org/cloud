@@ -1289,6 +1289,20 @@
       "when": 1800011200000,
       "tag": "0183_personal_pat_sso_provenance_validate_and_backfill",
       "breakpoints": true
+    },
+    {
+      "idx": 184,
+      "version": "7",
+      "when": 1800011600000,
+      "tag": "0184_mobile_browser_admission",
+      "breakpoints": true
+    },
+    {
+      "idx": 185,
+      "version": "7",
+      "when": 1800012000000,
+      "tag": "0185_mobile_browser_admission_access",
+      "breakpoints": true
     }
   ]
 }

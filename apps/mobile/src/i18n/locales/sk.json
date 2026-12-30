@@ -1765,6 +1765,20 @@
       "description_other": "Code Reviewer je zapnutý pre vaše ďalšie vybraté repozitáre. Nižšie uvedené repozitáre sa nepodarilo nastaviť a boli odstránené z vášho výberu:",
       "toast_one": "Kontrola kódu je zapnutá; {{count}} repozitár bol vypnutý. Skontroluj podrobnosti nižšie.",
       "title_one": "Pri zapnutí funkcie Kontrola kódu bol vypnutý {{count}} repozitár"
+    },
+    "compute": {
+      "description": "Vyberte stroj, na ktorom sa spustí každá kontrola kódu. Predvolená možnosť Kilo používa vyhradené výpočtové prostredie na kontrolu.",
+      "kiloDefaultDescription": "Vyhradené výpočtové prostredie na kontrolu",
+      "rowTitle": "Alokácia",
+      "rowLabel": "Výpočtové prostredie: {{value}}",
+      "savedUnavailable": "Uložená alokácia výpočtových prostriedkov nie je dostupná. Vyberte predvolenú možnosť Kilo alebo inú možnosť.",
+      "loadFailed": "Nepodarilo sa načítať možnosti výpočtového prostredia.",
+      "reason": {
+        "kiloHosted": "Veľkosti kontajnerov hostovaných v Kile nie sú dostupné na kontroly kódu. Vyberte predvolenú možnosť Kilo alebo pridelenie BYOC.",
+        "unsupportedProvider": "Tento poskytovateľ výpočtového prostredia nie je dostupný na kontroly kódu. Vyberte predvolenú možnosť Kilo alebo podporované pridelenie BYOC.",
+        "disabled": "Výber výpočtového prostredia nie je pre túto organizáciu povolený.",
+        "notOffered": "Toto pridelenie výpočtových prostriedkov sa už neponúka."
+      }
     }
   },
   "securityAgent": {

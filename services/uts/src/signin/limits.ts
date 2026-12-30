@@ -48,6 +48,7 @@ const ALLOWANCES = {
   passkey_autofill: 30,
   signup_ja4_bind: 20,
   signup_create: 30,
+  mobile_browser_confirm: 30,
   client_metadata: 2,
   client_registration: 10,
   token_revoke: 60,
@@ -86,6 +87,7 @@ const windows: Readonly<Record<AllowanceBucket, Map<string, Window>>> = {
   passkey_autofill: new Map(),
   signup_ja4_bind: new Map(),
   signup_create: new Map(),
+  mobile_browser_confirm: new Map(),
   client_metadata: new Map(),
   client_registration: new Map(),
   token_revoke: new Map(),
@@ -117,6 +119,7 @@ export type AnonymousWrite =
   | 'email_sign_in_start'
   | 'signup_ja4_bind'
   | 'signup_create'
+  | 'mobile_browser_confirm'
   | 'client_metadata_fetch'
   | 'client_registration'
   | 'token_revoke'
@@ -147,6 +150,7 @@ const WINDOW_OF: Readonly<Record<AnonymousWrite, keyof typeof ALLOWANCES>> = {
   email_sign_in_start: 'shared',
   signup_ja4_bind: 'signup_ja4_bind',
   signup_create: 'signup_create',
+  mobile_browser_confirm: 'mobile_browser_confirm',
   client_metadata_fetch: 'client_metadata',
   client_registration: 'client_registration',
   token_revoke: 'token_revoke',

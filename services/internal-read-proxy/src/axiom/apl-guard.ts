@@ -121,10 +121,10 @@ function quotedField(text: string): AplToken {
   const inner = text.slice(open + 1, -1);
   const escaped = inner.includes('\\') || inner.includes(quote);
   if (text.slice(0, open).includes('@')) {
-    return { kind: 'name', text: inner.replaceAll(quote + quote, quote), escaped };
+    return { kind: 'name', text: inner.replaceAll(quote + quote, quote), escaped, literal: true };
   }
   const name = /\\[a-zA-Z0-9]/.test(inner) ? 'secret' : inner.replace(/\\(.)/g, '$1');
-  return { kind: 'name', text: name, escaped };
+  return { kind: 'name', text: name, escaped, literal: true };
 }
 
 /** The columns an assignment or `parse` target names; an escaped name is `UNNAMED_COLUMN`. */
@@ -154,10 +154,13 @@ function expressionTokens(tokens: readonly Token[]): AplToken[] {
 /** `a`, `a.b` or `['a']['b']`: the path parts, or null for any computed expression. */
 function fieldPath(tokens: readonly ExpressionToken[]): string[] | null {
   const parts: string[] = [];
-  for (const { kind, text, dynamic } of tokens) {
+  for (let i = 0; i < tokens.length; i += 1) {
+    const { kind, text, literal, dynamic } = tokens[i];
     if (dynamic === true) return null;
-    if (kind === 'name') parts.push(text);
-    else if (text !== '.' && text !== '[' && text !== ']') return null;
+    if (kind === 'name') {
+      if (tokens[i - 1]?.text === '[' && literal !== true) return null;
+      parts.push(text);
+    } else if (text !== '.' && text !== '[' && text !== ']') return null;
   }
   return parts;
 }

@@ -1151,6 +1151,20 @@
       "description_other": "Funkcja Code Reviewer jest włączona dla pozostałych wybranych repozytoriów. Poniższych repozytoriów nie udało się skonfigurować i zostały one usunięte z Twojego wyboru:",
       "toast_one": "Włączono Recenzenta kodu; wyłączono {{count}} repozytorium. Sprawdź szczegóły poniżej.",
       "title_one": "Podczas włączania Recenzenta kodu wyłączono {{count}} repozytorium"
+    },
+    "compute": {
+      "description": "Wybierz maszynę, na której uruchamiany jest każdy przegląd kodu. Domyślna opcja Kilo korzysta z dedykowanych zasobów obliczeniowych do przeglądów.",
+      "kiloDefaultDescription": "Dedykowane zasoby obliczeniowe do przeglądów",
+      "rowTitle": "Alokacja",
+      "rowLabel": "Zasoby obliczeniowe: {{value}}",
+      "savedUnavailable": "Zapisana alokacja zasobów obliczeniowych jest niedostępna. Wybierz domyślną opcję Kilo lub inną opcję.",
+      "loadFailed": "Nie udało się załadować opcji zasobów obliczeniowych.",
+      "reason": {
+        "kiloHosted": "Rozmiary kontenerów hostowanych przez Kilo nie są dostępne do przeglądów kodu. Wybierz domyślną opcję Kilo lub alokację BYOC.",
+        "unsupportedProvider": "Ten dostawca zasobów obliczeniowych nie jest dostępny do przeglądów kodu. Wybierz domyślną opcję Kilo lub obsługiwaną alokację BYOC.",
+        "disabled": "Wybór zasobów obliczeniowych nie jest włączony dla tej organizacji.",
+        "notOffered": "Ta alokacja zasobów obliczeniowych nie jest już oferowana."
+      }
     }
   },
   "securityAgent": {

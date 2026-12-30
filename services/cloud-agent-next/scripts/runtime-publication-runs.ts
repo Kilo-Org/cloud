@@ -189,17 +189,22 @@ export async function probePublication(
 ): Promise<string | null> {
   const titles = new Set([publicationRunTitle(sourceSha), publicationRunTitle(runtimeSourceSha)]);
   for (const status of ['requested', 'waiting', 'pending', 'queued', 'in_progress']) {
-    const { workflow_runs: runs } = publicationRunsSchema.parse(
-      await readWorkflowRuns(
-        repository,
-        token,
-        PUBLICATION_WORKFLOW,
-        `branch=main&status=${status}&per_page=${RUNS_PAGE_SIZE}`,
-        request,
-        signal
-      )
-    );
-    if (runs.some(run => run.head_branch === 'main' && titles.has(run.display_title))) return null;
+    for (let page = 1; page <= MAX_PUBLICATION_RUN_PAGES; page++) {
+      const pageQuery = page === 1 ? '' : `&page=${page}`;
+      const { workflow_runs: runs } = publicationRunsSchema.parse(
+        await readWorkflowRuns(
+          repository,
+          token,
+          PUBLICATION_WORKFLOW,
+          `branch=main&status=${status}&per_page=${RUNS_PAGE_SIZE}${pageQuery}`,
+          request,
+          signal
+        )
+      );
+      if (runs.some(run => run.head_branch === 'main' && titles.has(run.display_title)))
+        return null;
+      if (runs.length < RUNS_PAGE_SIZE) break;
+    }
   }
   const { sourceRuns, runtimeRuns } = await readPublicationRuns(
     sourceSha,

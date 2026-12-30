@@ -1,4 +1,3 @@
-/* Runs the extension's typecheck, lint and unit tests concurrently. */
 /* Runs the extension's typecheck, lint and unit tests concurrently.
    Builds @kilocode/trpc declarations first unless already built so concurrent
    checks never race declaration generation. */
@@ -61,23 +60,28 @@ const run = (name, args, env) =>
     child.on('close', code => finish(code ?? 1));
   });
 
-const env = { ...process.env };
-if (env.KILO_TYPECHECK_TRPC_BUILT !== '1') {
-  const built = await run('trpc', ['--filter', '@kilocode/trpc', 'build'], env);
-  if (built.code !== 0) {
-    process.stderr.write('verify: @kilocode/trpc build failed\n');
-    process.exit(built.code);
+async function main() {
+  const env = { ...process.env };
+  if (env.KILO_TYPECHECK_TRPC_BUILT !== '1') {
+    const built = await run('trpc', ['--filter', '@kilocode/trpc', 'build'], env);
+    if (built.code !== 0) {
+      process.stderr.write('verify: @kilocode/trpc build failed\n');
+      process.exitCode = built.code || 1;
+      return;
+    }
+    env.KILO_TYPECHECK_TRPC_BUILT = '1';
   }
-  env.KILO_TYPECHECK_TRPC_BUILT = '1';
+
+  const results = await Promise.all([
+    run('typecheck', ['run', 'typecheck'], env),
+    run('lint', ['run', 'lint'], env),
+    run('test', ['run', 'test'], env),
+  ]);
+  const failed = results.filter(result => result.code !== 0);
+  for (const result of failed) {
+    process.stderr.write(`verify: ${result.name} failed with status ${result.code}\n`);
+  }
+  process.exitCode = failed.length > 0 ? failed[0].code || 1 : 0;
 }
 
-const results = await Promise.all([
-  run('typecheck', ['run', 'typecheck'], env),
-  run('lint', ['run', 'lint'], env),
-  run('test', ['run', 'test'], env),
-]);
-const failed = results.filter(result => result.code !== 0);
-for (const result of failed) {
-  process.stderr.write(`verify: ${result.name} failed with status ${result.code}\n`);
-}
-process.exit(failed.length > 0 ? failed[0].code || 1 : 0);
+await main();

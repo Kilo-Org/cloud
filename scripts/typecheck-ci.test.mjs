@@ -6619,7 +6619,7 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   }
   assert.match(
     verifyScript,
-    /process\.exit\(failed\.length > 0/,
+    /process\.exitCode = failed\.length > 0/,
     'verify exits non-zero when any check fails'
   );
 });

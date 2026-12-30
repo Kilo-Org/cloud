@@ -22,13 +22,9 @@ const mockRefresh = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockDelete = jest.fn<(...args: unknown[]) => Promise<{ ok: boolean }>>();
 const mockUpdateMode = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockInvalidatedQueryKeys: unknown[] = [];
-const mockUseModelSelectorList =
-  jest.fn<
-    (...args: unknown[]) => { data: { data: Array<{ id: string; alias_target?: string }> } }
-  >();
-const mockModelList: { data: { data: Array<{ id: string; alias_target?: string }> } } = {
-  data: { data: [] },
-};
+const mockUseLatestAliasTargets =
+  jest.fn<(...args: unknown[]) => { data: Record<string, string> }>();
+const mockAliasTargets: { data: Record<string, string> } = { data: {} };
 
 jest.mock('./actions', () => ({
   refreshOrganizationCustomRouters: (...args: unknown[]) => mockRefresh(...args),
@@ -37,7 +33,7 @@ jest.mock('./actions', () => ({
 }));
 
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
-  useModelSelectorList: (...args: unknown[]) => mockUseModelSelectorList(...args),
+  useLatestAliasTargets: (...args: unknown[]) => mockUseLatestAliasTargets(...args),
 }));
 
 jest.mock('@tanstack/react-query', () => ({
@@ -204,9 +200,9 @@ beforeEach(() => {
   mockDelete.mockReset();
   mockUpdateMode.mockReset();
   mockInvalidatedQueryKeys.length = 0;
-  mockUseModelSelectorList.mockReset();
-  mockUseModelSelectorList.mockReturnValue(mockModelList);
-  mockModelList.data = { data: [] };
+  mockUseLatestAliasTargets.mockReset();
+  mockUseLatestAliasTargets.mockReturnValue(mockAliasTargets);
+  mockAliasTargets.data = {};
 });
 
 afterEach(() => {
@@ -215,7 +211,7 @@ afterEach(() => {
 });
 
 describe('AutoRoutingPanel', () => {
-  it('shows alias target warnings using the model selector list', async () => {
+  it('shows alias target warnings using the latest alias targets lookup', async () => {
     const aliasRouter = routerWith('00000000-0000-4000-8000-000000000011', 'alias-router', [
       {
         key: 'gateway:~vendor/model-latest',
@@ -233,14 +229,14 @@ describe('AutoRoutingPanel', () => {
         ],
       },
     ]);
-    mockModelList.data = {
-      data: [{ id: '~vendor/model-latest', alias_target: 'vendor/model-3' }],
+    mockAliasTargets.data = {
+      '~vendor/model-latest': 'vendor/model-3',
     };
 
     const rendered = await renderPanel([aliasRouter]);
     cleanupDom = rendered.cleanup;
 
-    expect(mockUseModelSelectorList).toHaveBeenCalledWith(ORG_ID, true);
+    expect(mockUseLatestAliasTargets).toHaveBeenCalledWith(true);
     expect(rendered.dom.container.textContent).toContain('Active on old target');
     expect(rendered.dom.container.textContent).toContain('now resolves to vendor/model-3');
     expect(rendered.dom.container.textContent).toContain('Serving vendor/model-2');
@@ -276,6 +272,7 @@ describe('AutoRoutingPanel', () => {
     expect(rendered.dom.container.textContent).toContain(
       'kilo auto eval kilo-auto/custom/org/client-eval'
     );
+    expect(mockUseLatestAliasTargets).not.toHaveBeenCalledWith(true);
 
     await click(rendered.dom, deleteButton(rendered.dom.container));
     await click(rendered.dom, buttonByText(rendered.dom.container, 'Delete router'));

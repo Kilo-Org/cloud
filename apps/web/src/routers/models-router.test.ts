@@ -12,6 +12,7 @@ const mockGetPreferredModels = jest.fn();
 const mockGetCustomPricingConfig = jest.fn();
 const mockRequestCountryCode = jest.fn();
 const mockGetPersonalModelList = jest.fn();
+const mockGetLatestAliasTargets = jest.fn();
 const mockLoadAvailableModelsForOrganization = jest.fn();
 const mockResolveOrganizationAccess = jest.fn();
 const mockAddAutoRoutingModels = jest.fn();
@@ -52,6 +53,9 @@ jest.mock(
     getModelsByProviderSnapshot: (...args: unknown[]) => mockGetModelsByProviderSnapshot(...args),
   })
 );
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets', () => ({
+  getLatestAliasTargets: (...args: unknown[]) => mockGetLatestAliasTargets(...args),
+}));
 
 let modelsRouter: typeof ModelsRouter;
 let createCallerFactory: typeof CreateCallerFactory;
@@ -66,6 +70,7 @@ beforeAll(async () => {
 beforeEach(() => {
   jest.clearAllMocks();
   mockGetPreferredModels.mockResolvedValue([]);
+  mockGetLatestAliasTargets.mockResolvedValue(new Map());
   mockGetCustomPricingConfig.mockReturnValue({ free_models: [], expensive_models: [] });
   mockRequestCountryCode.mockReturnValue(null);
   mockAddAutoRoutingModels.mockImplementation(async (data: unknown[]) => data);
@@ -276,6 +281,37 @@ describe('modelsRouter.byProvider', () => {
         },
       ],
     });
+  });
+});
+
+describe('modelsRouter.latestAliasTargets', () => {
+  it('returns alias ids mapped to their live targets from the cached config', async () => {
+    mockGetLatestAliasTargets.mockResolvedValue(
+      new Map([
+        ['~vendor/model-latest', { alias: '~vendor/model-latest', target: 'vendor/model-3' }],
+        [
+          '~vendor/other-latest',
+          {
+            alias: '~vendor/other-latest',
+            target: 'vendor/model-4',
+            pending: { target: 'vendor/model-5', effective_at: '2027-01-01T00:00:00.000Z' },
+          },
+        ],
+      ])
+    );
+
+    await expect(caller().latestAliasTargets()).resolves.toEqual({
+      '~vendor/model-latest': 'vendor/model-3',
+      '~vendor/other-latest': 'vendor/model-4',
+    });
+    expect(mockGetLatestAliasTargets).toHaveBeenCalledTimes(1);
+    expect(mockGetPersonalModelList).not.toHaveBeenCalled();
+    expect(mockLoadAvailableModelsForOrganization).not.toHaveBeenCalled();
+    expect(mockResolveOrganizationAccess).not.toHaveBeenCalled();
+  });
+
+  it('returns an empty record when no alias targets are stored', async () => {
+    await expect(caller().latestAliasTargets()).resolves.toEqual({});
   });
 });
 

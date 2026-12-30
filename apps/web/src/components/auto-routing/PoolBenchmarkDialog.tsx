@@ -20,7 +20,7 @@ import {
 } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
+import { useLatestAliasTargets } from '@/lib/hooks/use-openrouter-models';
 import { useTRPC } from '@/lib/trpc/utils';
 import { BenchmarkProgressPanel } from './BenchmarkProgressPanel';
 import { BenchmarkQuotePanel } from './BenchmarkQuotePanel';
@@ -39,7 +39,7 @@ import {
   mergeCases,
   startFailureCopy,
 } from './benchmark-display';
-import { aliasTargetsFromModels, customRoutersQueryKey, entryLabel } from './custom-router-display';
+import { aliasTargetsFromRecord, customRoutersQueryKey, entryLabel } from './custom-router-display';
 import { PoolBenchmarkWarnings } from './PoolBenchmarkWarnings';
 
 type Props = {
@@ -73,11 +73,11 @@ export function PoolBenchmarkDialog({ router, organizationId, onClose }: Props) 
   const hasAliasEntry = router.entries.some(
     entry => entry.entry.kind === 'gateway' && entry.entry.model.startsWith('~')
   );
-  // The catalog's live alias targets only matter for a pool that has an alias.
-  const modelsQuery = useModelSelectorList(organizationId, hasAliasEntry);
+  // Live alias targets only matter for a pool that has an alias.
+  const aliasTargetsQuery = useLatestAliasTargets(hasAliasEntry);
   const aliasTargets = useMemo(
-    () => aliasTargetsFromModels(modelsQuery.data?.data),
-    [modelsQuery.data]
+    () => aliasTargetsFromRecord(aliasTargetsQuery.data),
+    [aliasTargetsQuery.data]
   );
 
   const progressQuery = useQuery({

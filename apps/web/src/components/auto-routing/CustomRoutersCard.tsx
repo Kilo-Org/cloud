@@ -145,7 +145,6 @@ export function CustomRoutersCard({ organizationId, readonly = false }: Props) {
               <CustomRouterItem
                 key={router.id}
                 router={router}
-                organizationId={organizationId}
                 canDelete={!readonly && router.canEdit}
                 deleting={deleteMutation.isPending && deleteMutation.variables?.id === router.id}
                 onDelete={() => deleteMutation.mutateAsync(router)}

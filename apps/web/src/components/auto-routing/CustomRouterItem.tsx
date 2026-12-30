@@ -6,19 +6,18 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { InlineDeleteConfirmation } from '@/components/ui/inline-delete-confirmation';
 import { cn } from '@/lib/utils';
-import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
+import { useLatestAliasTargets } from '@/lib/hooks/use-openrouter-models';
 import { PoolBenchmarkWarnings } from './PoolBenchmarkWarnings';
 import {
   BASE_ROUTER_OPTIONS,
   MODE_OPTIONS,
-  aliasTargetsFromModels,
+  aliasTargetsFromRecord,
   entryLabel,
   entryRoutingStatus,
 } from './custom-router-display';
 
 type Props = {
   router: CustomRouterSummary;
-  organizationId: string | undefined;
   canDelete: boolean;
   deleting: boolean;
   deleteDisabled?: boolean;
@@ -28,7 +27,6 @@ type Props = {
 
 export function CustomRouterItem({
   router,
-  organizationId,
   canDelete,
   deleting,
   deleteDisabled = false,
@@ -51,10 +49,10 @@ export function CustomRouterItem({
   const hasAliasEntry = router.entries.some(
     entry => entry.entry.kind === 'gateway' && entry.entry.model.startsWith('~')
   );
-  const modelsQuery = useModelSelectorList(organizationId, hasAliasEntry);
+  const aliasTargetsQuery = useLatestAliasTargets(hasAliasEntry);
   const aliasTargets = useMemo(
-    () => aliasTargetsFromModels(modelsQuery.data?.data),
-    [modelsQuery.data]
+    () => aliasTargetsFromRecord(aliasTargetsQuery.data),
+    [aliasTargetsQuery.data]
   );
 
   return (

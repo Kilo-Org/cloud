@@ -26,6 +26,8 @@ import { userRouter } from '@/routers/user-router';
  * - `models.selectorList` and `models.preferred`: the model picker on the
  *   integration pages, which reads the selectable list and the preferred
  *   ordering `ModelCombobox` groups it by.
+ * - `models.latestAliasTargets`: the auto-routing page, which resolves `~`
+ *   gateway alias entries to their live targets without loading a model catalog.
  * - `user.*`: the connected-accounts page's provider list, link and unlink,
  *   plus the Discord guild status card. Link and unlink refuse the shell
  *   credential (they need the account's browser session and an emailed code),
@@ -53,6 +55,7 @@ export const appShellProceduresRouter = createTRPCRouter({
   models: {
     selectorList: modelsRouter.selectorList,
     preferred: modelsRouter.preferred,
+    latestAliasTargets: modelsRouter.latestAliasTargets,
   },
   user: {
     getAuthProviders: userRouter.getAuthProviders,

@@ -1,7 +1,7 @@
 import { describe, expect, it } from '@jest/globals';
 import type { CustomRouterListEntry } from '@kilocode/auto-routing-contracts';
 import {
-  aliasTargetsFromModels,
+  aliasTargetsFromRecord,
   entryRoutingStatus,
   hasUnsettledEntries,
 } from './custom-router-display';
@@ -384,19 +384,17 @@ describe('hasUnsettledEntries', () => {
   });
 });
 
-describe('aliasTargetsFromModels', () => {
-  it('returns an empty map when the catalog is absent or empty', () => {
-    expect(aliasTargetsFromModels(undefined).size).toBe(0);
-    expect(aliasTargetsFromModels([]).size).toBe(0);
+describe('aliasTargetsFromRecord', () => {
+  it('returns an empty map when the record is absent or empty', () => {
+    expect(aliasTargetsFromRecord(undefined).size).toBe(0);
+    expect(aliasTargetsFromRecord({}).size).toBe(0);
   });
 
-  it('keeps only models that define an alias target', () => {
-    const targets = aliasTargetsFromModels([
-      { id: '~vendor/model-latest', alias_target: 'vendor/model-3' },
-      { id: 'vendor/model-3' },
-      { id: '~vendor/other-latest', alias_target: 'vendor/model-4' },
-      { id: '~vendor/missing-target' },
-    ]);
+  it('maps each alias id to its live target', () => {
+    const targets = aliasTargetsFromRecord({
+      '~vendor/model-latest': 'vendor/model-3',
+      '~vendor/other-latest': 'vendor/model-4',
+    });
     expect(targets).toEqual(
       new Map([
         ['~vendor/model-latest', 'vendor/model-3'],

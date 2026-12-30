@@ -63,14 +63,10 @@ export async function fetchPlatformMeasurements(
 export function entryLabel(entry: CustomRouterEntryRef): string {
   return entry.kind === 'gateway' ? entry.model : `${entry.provider}/${entry.model}`;
 }
-export function aliasTargetsFromModels(
-  models: ReadonlyArray<{ id: string; alias_target?: string }> | undefined
+export function aliasTargetsFromRecord(
+  targets: Readonly<Record<string, string>> | undefined
 ): Map<string, string> {
-  const targets = new Map<string, string>();
-  for (const model of models ?? []) {
-    if (model.alias_target !== undefined) targets.set(model.id, model.alias_target);
-  }
-  return targets;
+  return new Map(Object.entries(targets ?? {}));
 }
 
 async function errorMessage(response: Response): Promise<string> {

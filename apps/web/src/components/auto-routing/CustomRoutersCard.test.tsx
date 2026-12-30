@@ -10,8 +10,8 @@ globalThis.React = React;
 
 const mockListState: { routers: CustomRouterSummary[] } = { routers: [] };
 const mockModelsState: {
-  data: Array<{ id: string; alias_target?: string }>;
-} = { data: [] };
+  data: Record<string, string>;
+} = { data: {} };
 const mockWarningState: { aliasTargets?: ReadonlyMap<string, string> } = {};
 const mockQueries: Array<{
   queryKey?: unknown;
@@ -82,8 +82,8 @@ jest.mock('@/lib/trpc/utils', () => ({
 }));
 
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
-  useModelSelectorList: () => ({
-    data: { data: mockModelsState.data },
+  useLatestAliasTargets: () => ({
+    data: mockModelsState.data,
     isLoading: false,
     error: null,
   }),
@@ -263,7 +263,7 @@ describe('CustomRoutersCard paused benchmark status', () => {
     }
   });
 
-  it('passes catalog-derived alias targets to benchmark warnings', async () => {
+  it('passes alias targets from the latest alias targets lookup to benchmark warnings', async () => {
     const router = routerWith();
     router.entries = [
       {
@@ -274,10 +274,7 @@ describe('CustomRoutersCard paused benchmark status', () => {
       },
     ];
     mockListState.routers = [router];
-    mockModelsState.data = [
-      { id: '~vendor/model-latest', alias_target: 'vendor/model-3' },
-      { id: 'vendor/model-3' },
-    ];
+    mockModelsState.data = { '~vendor/model-latest': 'vendor/model-3' };
     mockWarningState.aliasTargets = undefined;
     const dom = installDom();
     let root: Root | undefined;
@@ -297,7 +294,7 @@ describe('CustomRoutersCard paused benchmark status', () => {
         new Map([['~vendor/model-latest', 'vendor/model-3']])
       );
     } finally {
-      mockModelsState.data = [];
+      mockModelsState.data = {};
       mockWarningState.aliasTargets = undefined;
       if (root) act(() => root?.unmount());
       dom.cleanup();

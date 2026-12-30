@@ -239,7 +239,6 @@ export function AutoRoutingPanel({
                 <CustomRouterItem
                   key={router.id}
                   router={router}
-                  organizationId={organizationId}
                   canDelete={canEdit && router.canEdit}
                   deleting={deletingId === router.id}
                   deleteDisabled={deletingId !== null}

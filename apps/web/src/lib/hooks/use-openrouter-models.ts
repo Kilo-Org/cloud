@@ -77,6 +77,26 @@ export function useModelSelectorList(
   };
 }
 
+/**
+ * Live gateway alias targets, keyed by alias ID, for resolving `~` entries.
+ * Uses the cached `ai_gateway_config.latest_alias_targets` lookup instead of
+ * loading a full model catalog.
+ */
+export function useLatestAliasTargets(enabled = true) {
+  const trpc = useTRPC();
+  const query = useQuery({
+    ...trpc.models.latestAliasTargets.queryOptions(undefined, { enabled }),
+  });
+
+  return {
+    data: query.data,
+    isLoading: query.isLoading,
+    isFetching: query.isFetching,
+    error: query.error,
+    refetch: query.refetch,
+  };
+}
+
 export function useCloudAgentModelSelectorList({
   organizationId,
   enabled,

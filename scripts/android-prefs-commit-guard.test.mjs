@@ -191,6 +191,18 @@ test('a waiver covers one occurrence and stale waivers are reported', () => {
   );
 });
 
+test('HomeWidgetStore waivers match its current unchecked commits', () => {
+  const files = [...trackedSources()];
+  const homeWidget = files.filter(([path]) => path === HOME_WIDGET_STORE);
+  assert.deepEqual(violations(homeWidget, []), [
+    `Unwaived unchecked-prefs-commit ${HOME_WIDGET_STORE}:243`,
+    `Unwaived unchecked-prefs-commit ${HOME_WIDGET_STORE}:310`,
+    `Unwaived unchecked-prefs-commit ${HOME_WIDGET_STORE}:315`,
+    `Unwaived unchecked-prefs-commit ${HOME_WIDGET_STORE}:479`,
+  ]);
+  assert.deepEqual(violations(files), []);
+});
+
 test('tracked Android Kotlin modules match the exact baseline inventory', () => {
   const files = [...trackedSources()];
   assert.ok(

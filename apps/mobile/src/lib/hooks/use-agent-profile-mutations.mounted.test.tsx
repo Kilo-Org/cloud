@@ -167,6 +167,125 @@ describe('useAgentProfileMutations scoped invalidation', () => {
   });
 });
 
+type MetadataMutationHandles = {
+  create: (input: CreateProfileInput) => Promise<unknown>;
+  update: (input: { profileId: string; name: string }) => Promise<unknown>;
+  deleteProfile: (input: { profileId: string }) => Promise<unknown>;
+};
+
+/** The profile mutations plus the metadata lists for personal and two organizations. */
+function MetadataScopeProbe({
+  holder,
+  organizationId,
+}: {
+  holder: { current: MetadataMutationHandles | null };
+  organizationId?: string;
+}) {
+  useAgentProfileMetadataList();
+  useAgentProfileMetadataList('org-1');
+  useAgentProfileMetadataList('org-2');
+  const mutations = useAgentProfileMutations(organizationId);
+  holder.current = {
+    create: mutations.create.mutateAsync,
+    update: mutations.update.mutateAsync,
+    deleteProfile: mutations.deleteProfile.mutateAsync,
+  };
+  return null;
+}
+
+function metadataScopeCalls(scope: string | undefined): number {
+  return transport.mock.calls.filter(([input]) => {
+    if (procedureOf(input) !== 'agentProfiles.listMetadata') {
+      return false;
+    }
+    const url = new URL(input instanceof Request ? input.url : input.toString());
+    const raw = url.searchParams.get('input');
+    if (raw === null) {
+      return false;
+    }
+    const parsed = JSON.parse(raw) as {
+      json?: { organizationId?: string };
+      organizationId?: string;
+    };
+    return (parsed.json ?? parsed).organizationId === scope;
+  }).length;
+}
+
+describe('useAgentProfileMutations metadata invalidation scope', () => {
+  beforeEach(() => {
+    transport.mockReset().mockImplementation(async input => {
+      await Promise.resolve();
+      const procedure = procedureOf(input);
+      const data =
+        procedure === 'agentProfiles.create' ? { id: 'created-profile' } : responses[procedure];
+      return Response.json({ result: { data } });
+    });
+  });
+
+  async function mountMetadataScopeProbe(organizationId?: string) {
+    const queryClient = createTestQueryClient();
+    const holder: { current: MetadataMutationHandles | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      <MetadataScopeProbe holder={holder} organizationId={organizationId} />,
+      {
+        queryClient,
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <TRPCProvider trpcClient={trpcClient} queryClient={queryClient}>
+            {children}
+          </TRPCProvider>
+        ),
+      }
+    );
+    await waitFor(() => callsTo('agentProfiles.listMetadata') === 3);
+    const current = holder.current;
+    if (current === null) {
+      throw new Error('metadata scope probe did not render');
+    }
+    return { handles: current, unmount };
+  }
+
+  it('refetches only the organization metadata list on organization create', async () => {
+    const { handles, unmount } = await mountMetadataScopeProbe('org-1');
+    await act(async () => {
+      await handles.create({ name: 'Team setup' });
+    });
+
+    await waitFor(() => metadataScopeCalls('org-1') === 2);
+    expect(metadataScopeCalls(undefined)).toBe(1);
+    expect(metadataScopeCalls('org-2')).toBe(1);
+    unmount();
+  });
+
+  it('refetches only the personal metadata list on personal create and rename', async () => {
+    const { handles, unmount } = await mountMetadataScopeProbe();
+    await act(async () => {
+      await handles.create({ name: 'Personal setup' });
+    });
+    await waitFor(() => metadataScopeCalls(undefined) === 2);
+
+    await act(async () => {
+      await handles.update({ profileId: 'profile-1', name: 'Renamed' });
+    });
+    await waitFor(() => metadataScopeCalls(undefined) === 3);
+
+    expect(metadataScopeCalls('org-1')).toBe(1);
+    expect(metadataScopeCalls('org-2')).toBe(1);
+    unmount();
+  });
+
+  it('refetches only the organization metadata list on organization delete', async () => {
+    const { handles, unmount } = await mountMetadataScopeProbe('org-1');
+    await act(async () => {
+      await handles.deleteProfile({ profileId: 'profile-1' });
+    });
+
+    await waitFor(() => metadataScopeCalls('org-1') === 2);
+    expect(metadataScopeCalls(undefined)).toBe(1);
+    expect(metadataScopeCalls('org-2')).toBe(1);
+    unmount();
+  });
+});
+
 type CreateProfileInput = {
   name: string;
   description?: string;

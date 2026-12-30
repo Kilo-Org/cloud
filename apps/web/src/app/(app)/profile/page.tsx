@@ -49,7 +49,8 @@ import { TRPCError } from '@trpc/server';
 import { rootRouter } from '@/routers/root-router';
 import { prefetchSignedInDevices } from '@/lib/auth/signed-in-devices-prefetch';
 import { prefetchAccountPats } from '@/lib/auth/account-pats-prefetch';
-import { withUsageReadScope } from '@/lib/usage-analytics/read-scope';
+import { currentUsageReadScope, withUsageReadScope } from '@/lib/usage-analytics/read-scope';
+import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
 
 export const metadata = { itunes: smartAppBannerItunes('/profile') };
 
@@ -63,7 +64,8 @@ function reportProfilePrefetchError(error: unknown) {
     error instanceof TRPCError &&
     (error.code === 'UNAUTHORIZED' ||
       error.code === 'FORBIDDEN' ||
-      error.code === 'SERVICE_UNAVAILABLE')
+      error.code === 'SERVICE_UNAVAILABLE' ||
+      error.code === 'TIMEOUT')
   ) {
     return;
   }
@@ -76,10 +78,24 @@ async function prefetchProfileQueries(
 ): Promise<void> {
   try {
     const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx: { user }, queryClient });
+    const kiloPassState = queryClient
+      .fetchQuery(trpc.kiloPass.getState.queryOptions())
+      .then(async state => {
+        const subscription = state.subscription;
+        if (subscription != null && !isStripeSubscriptionEnded(subscription.status)) {
+          return;
+        }
+        if (currentUsageReadScope()?.remainingTimeoutMs() === 0) return;
+        try {
+          await queryClient.fetchQuery(
+            trpc.kiloPass.getAverageMonthlyUsageLast3Months.queryOptions()
+          );
+        } catch (error) {
+          reportProfilePrefetchError(error);
+        }
+      });
     const results = await Promise.allSettled([
-      queryClient.fetchQuery(
-        trpc.kiloPass.getState.queryOptions({ includeAverageMonthlyUsageLast3Months: true })
-      ),
+      kiloPassState,
       queryClient.fetchQuery(trpc.user.getCreditSummary.queryOptions({})),
       queryClient.fetchQuery(trpc.user.getPaidCreditPolicy.queryOptions()),
       queryClient.fetchQuery(trpc.user.getAutoTopUpPaymentMethod.queryOptions()),

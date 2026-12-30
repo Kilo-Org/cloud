@@ -11,7 +11,7 @@ const mockSelectorCalls: Array<{
   enabled: boolean | undefined;
   audience: string | undefined;
 }> = [];
-const mockComboboxProps: Array<{ models: Array<{ id: string }> }> = [];
+const mockComboboxProps: Array<{ models: Array<{ id: string }>; value?: string }> = [];
 
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
@@ -50,7 +50,7 @@ jest.mock('@/lib/hooks/use-openrouter-models', () => ({
 jest.mock('@/components/ui/confirm', () => ({ useConfirm: () => jest.fn() }));
 jest.mock('sonner', () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock('@/components/shared/ModelCombobox', () => ({
-  ModelCombobox: (props: { models: Array<{ id: string }> }) => {
+  ModelCombobox: (props: { models: Array<{ id: string }>; value?: string }) => {
     mockComboboxProps.push(props);
     return jest.requireActual<typeof React>('react').createElement('div', null, 'model-picker');
   },
@@ -159,5 +159,24 @@ describe('DiscordIntegrationDetails model catalog loading', () => {
       audience: 'shared_services',
     });
     expect(mockComboboxProps.at(-1)?.models.map(model => model.id)).toEqual(['synthetic/model']);
+  });
+
+  test('derives the selected model synchronously from the installation', () => {
+    mockInstallationData = activeInstallation;
+    renderCard();
+    expect(mockComboboxProps.at(-1)?.value).toBe('synthetic/model');
+  });
+
+  test('clears the selected model when the server model is cleared', () => {
+    mockInstallationData = activeInstallation;
+    renderCard();
+    expect(mockComboboxProps.at(-1)?.value).toBe('synthetic/model');
+
+    mockInstallationData = {
+      ...activeInstallation,
+      installation: { ...activeInstallation.installation, modelSlug: null },
+    };
+    renderCard();
+    expect(mockComboboxProps.at(-1)?.value).toBe('');
   });
 });

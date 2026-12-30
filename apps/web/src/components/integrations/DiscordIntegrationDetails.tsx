@@ -6,7 +6,7 @@ import { Badge } from '@/components/ui/badge';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { CheckCircle2, XCircle, MessageSquare, Settings, ExternalLink, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { IS_DEVELOPMENT } from '@kilocode/web-shared/lib/constants';
@@ -77,15 +77,7 @@ export function DiscordIntegrationDetails({
     );
   }, [openRouterModels, showModelSelector]);
 
-  // Track selected model
-  const [selectedModel, setSelectedModel] = useState<string>('');
-
-  // Initialize selected model from installation data
-  useEffect(() => {
-    if (installationData?.installation?.modelSlug) {
-      setSelectedModel(installationData.installation.modelSlug);
-    }
-  }, [installationData?.installation?.modelSlug]);
+  const selectedModel = installationData?.installation?.modelSlug ?? '';
 
   const uninstallApp = useMutation(
     trpc.discord.uninstallApp.mutationOptions({
@@ -130,8 +122,6 @@ export function DiscordIntegrationDetails({
   }, [success, error]);
 
   const handleModelChange = (modelSlug: string) => {
-    const previousModel = selectedModel;
-    setSelectedModel(modelSlug);
     updateModel.mutate(
       { modelSlug, organizationId },
       {
@@ -139,14 +129,12 @@ export function DiscordIntegrationDetails({
           if (result.success) {
             toast.success('Model updated successfully');
           } else {
-            setSelectedModel(previousModel);
             toast.error('Failed to update model', {
               description: result.error,
             });
           }
         },
         onError: err => {
-          setSelectedModel(previousModel);
           toast.error('Failed to update model', {
             description: err.message,
           });

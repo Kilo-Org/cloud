@@ -124,8 +124,16 @@ function SessionPreviewContent({
   // non-live, hidden, or finished target polls nothing.
   const liveRowQuery = useQuery({
     ...trpc.cliSessionsV2.getPreviewStatus.queryOptions({ session_id: sessionId }),
+    // A failed status poll stops polling; it is never retried without bound.
+    retry: false,
     enabled: live && visible,
-    refetchInterval: query => liveRowPollInterval({ live, visible, row: query.state.data }),
+    refetchInterval: query =>
+      liveRowPollInterval({
+        live,
+        visible,
+        row: query.state.data,
+        hasError: query.state.status === 'error',
+      }),
     refetchIntervalInBackground: false,
   });
   const liveRow = live ? liveRowQuery.data : undefined;

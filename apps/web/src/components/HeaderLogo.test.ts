@@ -162,8 +162,10 @@ describe('HeaderLogo', () => {
       const animatedLayer = animatedLogo?.parentElement;
       const initial = JSON.parse(animatedLayer?.getAttribute('data-initial') ?? '{}');
       const animate = JSON.parse(animatedLayer?.getAttribute('data-animate') ?? '{}');
+      const exit = JSON.parse(animatedLayer?.getAttribute('data-exit') ?? '{}');
       expect(initial).toEqual({ opacity: 0 });
       expect(animate).toMatchObject({ opacity: 1 });
+      expect(exit).toEqual({ opacity: 0 });
 
       await act(async () => {
         hoverTarget.dispatchEvent(new Event('mouseout', { bubbles: true }));

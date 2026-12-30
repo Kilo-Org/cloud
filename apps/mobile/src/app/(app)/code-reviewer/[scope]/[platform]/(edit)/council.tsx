@@ -2,9 +2,9 @@ import {
   COUNCIL_AGGREGATION_STRATEGIES,
   COUNCIL_MIN_SPECIALISTS,
 } from '@kilocode/app-shared/code-review';
-import { FlashList } from '@shopify/flash-list';
+import { FlashList, type FlashListRef } from '@shopify/flash-list';
 import { type Href } from 'expo-router';
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View, type ViewStyle } from 'react-native';
 
@@ -46,11 +46,14 @@ import { enabledSpecialistCount, useCouncilGate } from '@/lib/hooks/use-reviewer
 import { useReviewerRouteParams } from '@/lib/hooks/use-reviewer-route-params';
 import { useReviewerScopeTitle } from '@/lib/hooks/use-reviewer-scope-title';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
+import { useFlashListKeyboardReveal } from '@/lib/use-flash-list-keyboard-reveal';
 import { cn } from '@/lib/utils';
 
 const EMPTY_REPOSITORY_IDS: (number | string)[] = [];
 
 const LIST_STYLE = { flex: 1 } satisfies ViewStyle;
+
+type SelectedRepository = { id: number | string; fullName: string };
 
 export default function CouncilRoute() {
   const params = useReviewerRouteParams();
@@ -66,7 +69,15 @@ function CouncilScreen({
 }: Readonly<{ scope: string; platform: ReviewerPlatform }>) {
   const { t } = useTranslation();
   const scopeTitle = useReviewerScopeTitle(scope);
-  const { frameStyle, measureFrame } = useTabScreenFrame();
+  const { frameStyle, keyboardOcclusion, measureFrame } = useTabScreenFrame();
+  const listRef = useRef<FlashListRef<SelectedRepository>>(null);
+  // The list replaces TabScreenScrollView, so it owns the focused-field reveal
+  // that a keyboard transition or a frame resize (rotation) used to run.
+  const { onLayout: onFrameLayout, onScroll: onListScroll } = useFlashListKeyboardReveal(
+    listRef,
+    keyboardOcclusion,
+    measureFrame
+  );
   // The same gate as the web page: an entitled organization behind the rollout
   // flag. A personal scope, an unentitled org, or a build older than the flag
   // never reaches the rows below. Bitbucket has no council on either client.
@@ -114,7 +125,7 @@ function CouncilScreen({
   // id/name pair is needed here. Filtering before mapping skips allocating the
   // unselected rows, and the memo keeps the projection stable across renders
   // that do not touch the list or the selection.
-  const selectedRepositories = useMemo(() => {
+  const selectedRepositories = useMemo<SelectedRepository[]>(() => {
     const rows = (platform === 'github' ? githubRows : gitlabRows) ?? [];
     return rows
       .filter(repository => selectedIdSet.has(repository.id))
@@ -135,7 +146,12 @@ function CouncilScreen({
     [councilRepoIdSet, disabled, councilOn]
   );
   const renderRepository = useCallback(
-    ({ item, index }: { item: { id: number | string; fullName: string }; index: number }) => {
+    ({ item, index }: { item: SelectedRepository | undefined; index: number }) => {
+      // FlashList can ask for an index past the end of a shorter rows array
+      // React discarded with a deferred render; the row is then undefined.
+      if (!item) {
+        return null;
+      }
       const selected = councilRepoIdSet.has(item.id);
       return (
         <View className="px-4">
@@ -287,13 +303,18 @@ function CouncilScreen({
   return (
     <View className="flex-1 bg-background">
       <ReviewerHeader title={t('codeReviewer.council.title')} subtitle={scopeTitle} />
-      <View className="flex-1" style={frameStyle} onLayout={measureFrame}>
-        <FlashList
+      <View className="flex-1" style={frameStyle} onLayout={onFrameLayout}>
+        <FlashList<SelectedRepository>
+          ref={listRef}
           style={LIST_STYLE}
           data={selectedRepositories}
           extraData={rowExtraData}
-          keyExtractor={item => String(item.id)}
+          keyExtractor={(item: SelectedRepository | undefined, index) =>
+            item ? String(item.id) : String(index)
+          }
           renderItem={renderRepository}
+          onScroll={onListScroll}
+          scrollEventThrottle={16}
           keyboardShouldPersistTaps="handled"
           ListHeaderComponent={listHeader}
           ListFooterComponent={listFooter}

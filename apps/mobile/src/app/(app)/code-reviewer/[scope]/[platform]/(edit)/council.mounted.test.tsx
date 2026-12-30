@@ -11,7 +11,7 @@
 //    config the org PATCH needs to store one; switching council off clears the
 //    opt-in ids in the same save.
 
-import { createElement, type ReactNode } from 'react';
+import { createElement, type ReactNode, type Ref } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
@@ -89,6 +89,17 @@ const state = vi.hoisted(() => ({
   /** Platform the status surfaces render on, and the iOS announcement spy. */
   platformOS: 'android' as 'android' | 'ios',
   announceForAccessibility: vi.fn(),
+  /** Keyboard occlusion reported by the tab frame, and its state setter. */
+  keyboardOcclusion: 0,
+  setKeyboardOcclusion: undefined as ((occlusion: number) => void) | undefined,
+  /** Scroll spy the mocked FlashList ref exposes. */
+  scrollToOffset: vi.fn(),
+}));
+
+/** Captures `scrollFocusedInputAboveKeyboard` calls at the module boundary. */
+const reveal = vi.hoisted(() => ({ fn: vi.fn() }));
+vi.mock('@/lib/keyboard-reveal', () => ({
+  scrollFocusedInputAboveKeyboard: reveal.fn,
 }));
 
 const specialists = vi.hoisted(() => [
@@ -128,6 +139,7 @@ vi.mock('react-native', () => ({
     },
   },
   useColorScheme: () => 'light',
+  useWindowDimensions: () => ({ height: 800, width: 400 }),
 }));
 // The reviewer permission hook now observes the shared memberships read, whose
 // owner gates it on the auth token; this suite exercises the council screen.
@@ -351,27 +363,44 @@ vi.mock('@/components/ui/text', async () => {
   const { createContext } = await import('react');
   return { Text: 'Text', TextClassContext: createContext<string | undefined>(undefined) };
 });
-vi.mock('@/components/tab-screen', () => ({
-  TAB_SCREEN_TRAILING_GAP: 16,
-  useTabScreenFrame: () => ({
-    frameStyle: state.frameStyle,
-    measureFrame: state.measureFrame,
-  }),
-}));
+vi.mock('@/components/tab-screen', async () => {
+  const { useState } = await import('react');
+  return {
+    TAB_SCREEN_TRAILING_GAP: 16,
+    useTabScreenFrame: () => {
+      const [keyboardOcclusion, setKeyboardOcclusion] = useState(state.keyboardOcclusion);
+      state.setKeyboardOcclusion = setKeyboardOcclusion;
+      return {
+        frameStyle: state.frameStyle,
+        keyboardOcclusion,
+        measureFrame: state.measureFrame,
+      };
+    },
+  };
+});
 // The screen draws the repository opt-ins through FlashList. The stub mounts
 // only a small window of `data` through `renderItem`, standing in for the
 // virtualization contract: the header, a bounded slice of rows, and the footer.
 vi.mock('@shopify/flash-list', async () => {
-  const { createElement: create, isValidElement } = await import('react');
+  const {
+    createElement: create,
+    forwardRef,
+    isValidElement,
+    useImperativeHandle,
+  } = await import('react');
   const slot = (value: unknown) => (isValidElement(value) ? value : null);
   const RENDER_WINDOW = 2;
   return {
-    FlashList: (props: {
-      data?: unknown[];
-      renderItem: (info: { item: never; index: number }) => ReactNode;
-      ListHeaderComponent?: unknown;
-      ListFooterComponent?: unknown;
-    }) => {
+    FlashList: forwardRef(function FlashListStub(
+      props: {
+        data?: unknown[];
+        renderItem: (info: { item: never; index: number }) => ReactNode;
+        ListHeaderComponent?: unknown;
+        ListFooterComponent?: unknown;
+      },
+      ref: Ref<unknown>
+    ) {
+      useImperativeHandle(ref, () => ({ scrollToOffset: state.scrollToOffset }), []);
       const data = props.data ?? [];
       return create(
         'FlashList',
@@ -388,7 +417,7 @@ vi.mock('@shopify/flash-list', async () => {
           ),
         slot(props.ListFooterComponent)
       );
-    },
+    }),
   };
 });
 
@@ -472,6 +501,10 @@ beforeEach(() => {
   state.canManageBilling = false;
   state.platformOS = 'android';
   state.announceForAccessibility.mockClear();
+  state.keyboardOcclusion = 0;
+  state.setKeyboardOcclusion = undefined;
+  state.scrollToOffset.mockClear();
+  reveal.fn.mockClear();
 
   state.config.data = {
     council: {
@@ -1028,11 +1061,74 @@ describe('council repository list', () => {
       node => String(node.type) === 'View' && node.props.style === state.frameStyle
     );
     expect(frames).toHaveLength(1);
-    expect(frames[0]?.props.onLayout).toBe(state.measureFrame);
+    const layoutEvent = { nativeEvent: { layout: { width: 400, height: 800 } } };
+    const onLayout = (frames[0] as { props: { onLayout?: (event: unknown) => void } }).props
+      .onLayout;
+    onLayout?.(layoutEvent);
+    expect(state.measureFrame).toHaveBeenCalledWith(layoutEvent);
     const spacers = renderer.root.findAll(
       node => String(node.type) === 'View' && styleHasHeight(node.props.style, 16)
     );
     expect(spacers).toHaveLength(1);
+
+    mounted.unmount();
+  });
+
+  it('tolerates FlashList callbacks invoked past the end of the data array', async () => {
+    const mounted = await renderWithProviders(createElement(CouncilRoute));
+    const { renderer } = mounted;
+    await act(() => undefined);
+
+    const list = renderer.root.find(node => String(node.type) === 'FlashList');
+    const keyExtractor = list.props.keyExtractor as (
+      item: { id: number | string; fullName: string } | undefined,
+      index: number
+    ) => string;
+    const renderItem = list.props.renderItem as (info: {
+      item: { id: number | string; fullName: string } | undefined;
+      index: number;
+    }) => ReactNode;
+    expect(keyExtractor(undefined, 3)).toBe('3');
+    expect(renderItem({ item: undefined, index: 3 })).toBeNull();
+
+    mounted.unmount();
+  });
+
+  it('reveals the focused labels field above the keyboard when the IME opens', async () => {
+    const mounted = await renderWithProviders(createElement(CouncilRoute));
+    const { renderer } = mounted;
+    await act(() => undefined);
+    expect(reveal.fn).not.toHaveBeenCalled();
+
+    await act(() => {
+      state.setKeyboardOcclusion?.(300);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+
+    expect(reveal.fn).toHaveBeenCalledTimes(1);
+    const scrollable = reveal.fn.mock.calls[0]?.[0] as {
+      current: { scrollTo: (options: { y?: number; animated?: boolean }) => void } | null;
+      occlusionRef: { current: number };
+    };
+    expect(scrollable.occlusionRef.current).toBe(300);
+    scrollable.current?.scrollTo({ y: 40, animated: true });
+    expect(state.scrollToOffset).toHaveBeenCalledWith({ offset: 40, animated: true });
+
+    const frame = renderer.root.find(
+      node => String(node.type) === 'View' && node.props.style === state.frameStyle
+    );
+    const onFrameLayout = (frame as { props: { onLayout?: (event: unknown) => void } }).props
+      .onLayout;
+    await act(() => {
+      onFrameLayout?.({ nativeEvent: { layout: { width: 400, height: 800 } } });
+      onFrameLayout?.({ nativeEvent: { layout: { width: 800, height: 400 } } });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(reveal.fn).toHaveBeenCalledTimes(2);
 
     mounted.unmount();
   });

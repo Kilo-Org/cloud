@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- the registry suite pins one question at a time, the moves onto another model or tool set, and the MCP discovery around an open on one fake SDK harness. */
 import { type ModelEvent, type ModelUsage, type PartDraft, type Turn } from '@kilocode/harness-sdk';
 import type * as HarnessCore from '@kilocode/harness-sdk/core';
+import type * as AnswerPartsModule from './answer-parts';
 import { Cause, Effect, Layer, Queue, Stream } from 'effect';
 import { type StoredChatBackend } from './backend-store';
 import { backendTargetId, CREDITS_FAILURE_KEY } from './backend-target';
@@ -609,6 +610,18 @@ vi.mock('./store', () => ({
   },
 }));
 
+const answerPartCalls = vi.hoisted(() => ({ count: 0 }));
+vi.mock('./answer-parts', async () => {
+  const actual = await vi.importActual<typeof AnswerPartsModule>('./answer-parts');
+  return {
+    ...actual,
+    answerParts: (...args: Parameters<typeof actual.answerParts>) => {
+      answerPartCalls.count += 1;
+      return actual.answerParts(...args);
+    },
+  };
+});
+
 const {
   enterChat,
   refreshChatTools,
@@ -623,7 +636,7 @@ const {
   stopChat,
 } = await import('./registry');
 const { chatFlagValueOf } = await import('./chat-flag');
-const { change, snapshotOf, watchChats } = await import('./state');
+const { change, snapshotOf, watch, watchChats } = await import('./state');
 const { chatPlaceOf } = await import('./scope');
 const { askedIn, firstQuestionIn, forgetAsked, keptIn } = await import('./pending');
 
@@ -664,6 +677,25 @@ const settled = async () => {
     });
   }
 };
+
+/** Lets effect fibers and queued stream events turn without using the faked timers. */
+const drain = async () => {
+  for (let round = 0; round < 8; round += 1) {
+    // eslint-disable-next-line no-await-in-loop -- each turn hands the forked reading fiber another tick
+    await new Promise(resolve => {
+      setImmediate(resolve);
+    });
+  }
+};
+
+/** Fakes only the commit window, leaving the promises and effect scheduler real. */
+const useWindowTimers = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+
+/** The visible words of the live answer, joined in part order. */
+const answerText = (sessionId: string) =>
+  snapshotOf(sessionId)
+    .answering.flatMap(part => (part.type === 'text' ? [part.text] : []))
+    .join('');
 
 let opened = '';
 
@@ -714,6 +746,8 @@ beforeEach(async () => {
   continued = [];
   recordFailure.next = false;
   recordReadFailure.next = false;
+  answerPartCalls.count = 0;
+  vi.useRealTimers();
   settingsSwitch.enabled = true;
   mcp.tools.length = 0;
   mcp.enabled.clear();
@@ -4385,5 +4419,280 @@ describe('tool visibility while reading', () => {
     });
     finish?.();
     await settled();
+  });
+});
+
+describe('coalesced streaming answers', () => {
+  it('reduces and publishes a burst once and commits a quiet trailing fragment on the window', async () => {
+    useWindowTimers();
+    try {
+      await say(opened, { text: 'burst', images: [] }, { model: 'kilo/one', effort: null });
+      await drain();
+      /* The initial delta sits inside the window until it expires. */
+      expect(answerText(opened)).toBe('');
+      vi.advanceTimersByTime(16);
+      expect(answerText(opened)).toBe('ok');
+
+      let notifications = 0;
+      const stop = watch(opened, () => {
+        notifications += 1;
+      });
+      const reductionsBefore = answerPartCalls.count;
+      for (let index = 0; index < 200; index += 1) {
+        emitEvent?.({ kind: 'delta', text: 'x' });
+      }
+      await drain();
+
+      /* The burst is still buffered: no reduction, no publication yet. */
+      expect(answerPartCalls.count).toBe(reductionsBefore);
+      expect(notifications).toBe(0);
+      expect(answerText(opened)).toBe('ok');
+
+      vi.advanceTimersByTime(16);
+      expect(answerPartCalls.count - reductionsBefore).toBe(1);
+      expect(notifications).toBe(1);
+      expect(answerText(opened)).toBe(`ok${'x'.repeat(200)}`);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a fixed non-resetting window across continuous input', async () => {
+    useWindowTimers();
+    try {
+      await say(opened, { text: 'window', images: [] }, { model: 'kilo/one', effort: null });
+      await drain();
+      emitEvent?.({ kind: 'delta', text: 'a' });
+      await drain();
+      vi.advanceTimersByTime(10);
+      emitEvent?.({ kind: 'delta', text: 'b' });
+      await drain();
+      vi.advanceTimersByTime(5);
+      expect(answerText(opened)).toBe('');
+
+      /* Six milliseconds after the first fragment, later input does not move the deadline. */
+      vi.advanceTimersByTime(1);
+      expect(answerText(opened)).toBe('okab');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('flushes at the finite pending cap even when no window expires', async () => {
+    useWindowTimers();
+    try {
+      await say(opened, { text: 'cap', images: [] }, { model: 'kilo/one', effort: null });
+      await drain();
+      vi.advanceTimersByTime(16);
+      let notifications = 0;
+      const stop = watch(opened, () => {
+        notifications += 1;
+      });
+      for (let index = 0; index < 32; index += 1) {
+        emitEvent?.({
+          kind: index % 2 === 0 ? 'delta' : 'reasoning',
+          text: `${index}`,
+        });
+      }
+      await drain();
+
+      /* Alternating kinds fill the fragment cap and publish without waiting for the timer. */
+      expect(notifications).toBe(1);
+      const capped = snapshotOf(opened).answering;
+      expect(capped).toHaveLength(32);
+      expect(capped.slice(0, 4).map(part => part.type)).toEqual([
+        'text',
+        'reasoning',
+        'text',
+        'reasoning',
+      ]);
+      const before = answerPartCalls.count;
+      vi.advanceTimersByTime(16);
+      expect(answerPartCalls.count).toBe(before);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves part order, identities and the first reasoning timestamp across tools', async () => {
+    useWindowTimers();
+    try {
+      const now = vi.spyOn(Date, 'now');
+      now.mockReturnValue(1_000);
+      await say(opened, { text: 'mixed', images: [] }, { model: 'kilo/one', effort: null });
+      await drain();
+      vi.advanceTimersByTime(16);
+      now.mockReturnValue(2_000);
+      emitEvent?.({ kind: 'delta', text: ' before' });
+      await drain();
+      now.mockReturnValue(3_000);
+      emitEvent?.({ kind: 'reasoning', text: ' think' });
+      await drain();
+      now.mockReturnValue(4_000);
+      emitEvent?.({ kind: 'reasoning', text: ' more' });
+      await drain();
+      now.mockReturnValue(5_000);
+      emitEvent?.({ kind: 'delta', text: ' after' });
+      await drain();
+
+      /* A tool call barrier flushes the pending text and reasoning ahead of it. */
+      emitEvent?.({
+        kind: 'toolCall',
+        call: { id: 'c1', name: 'time', arguments: '{}' },
+      });
+      await drain();
+      let parts = snapshotOf(opened).answering;
+      expect(parts.map(part => part.type)).toEqual(['text', 'reasoning', 'text', 'tool']);
+      expect(parts[0]).toMatchObject({ type: 'text', text: 'ok before' });
+      expect(parts[1]).toMatchObject({
+        type: 'reasoning',
+        text: ' think more',
+        time: { start: 3_000 },
+      });
+      expect(parts[2]).toMatchObject({ type: 'text', text: ' after' });
+
+      emitEvent?.({
+        kind: 'toolResult',
+        result: { callId: 'c1', body: 'today', failed: false },
+      });
+      emitEvent?.({ kind: 'delta', text: ' and done' });
+      await drain();
+      vi.advanceTimersByTime(16);
+      parts = snapshotOf(opened).answering;
+      expect(parts.map(part => part.type)).toEqual(['text', 'reasoning', 'text', 'tool', 'text']);
+      expect(parts[3]).toMatchObject({ state: { status: 'completed', output: 'today' } });
+      expect(parts[4]).toMatchObject({ type: 'text', text: ' and done' });
+      now.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps fragments inside the window on Stop and failure and cancels the timer', async () => {
+    useWindowTimers();
+    try {
+      storedHistory = [];
+      await say(opened, { text: 'stopped', images: [] }, { model: 'kilo/one', effort: null });
+      await drain();
+      emitEvent?.({ kind: 'delta', text: ' more' });
+      await drain();
+      expect(answerText(opened)).toBe('');
+
+      let notifications = 0;
+      const stop = watch(opened, () => {
+        notifications += 1;
+      });
+      await stopChat(opened);
+      await drain();
+      const stopped = snapshotOf(opened);
+      expect(stopped).toMatchObject({ status: 'idle', answering: [], askedAnswer: 'ok more' });
+      const stoppedQuestion = await askedIn(opened);
+      expect(stoppedQuestion?.answer).toBe('ok more');
+
+      const afterStop = notifications;
+      vi.advanceTimersByTime(16);
+      await drain();
+      expect(notifications).toBe(afterStop);
+      stop();
+
+      await say(opened, { text: 'failed', images: [] }, { model: 'kilo/one', effort: null });
+      await drain();
+      emitEvent?.({ kind: 'delta', text: ' partial' });
+      await drain();
+      crash?.();
+      await drain();
+      const failed = snapshotOf(opened);
+      expect(failed.status).toBe('idle');
+      expect(failed.askedAnswer).toBe('ok partial');
+      const failedQuestion = await askedIn(opened);
+      expect(failedQuestion?.answer).toBe('ok partial');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('merges buffered answers with concurrent chat state and keeps snapshots immutable', async () => {
+    useWindowTimers();
+    try {
+      await say(opened, { text: 'merge', images: [] }, { model: 'kilo/one', effort: null });
+      await drain();
+      vi.advanceTimersByTime(16);
+      const before = snapshotOf(opened);
+      emitEvent?.({ kind: 'delta', text: ' tail' });
+      await drain();
+      change(opened, { waiting: [{ text: 'queued', images: [] }] });
+      vi.advanceTimersByTime(16);
+      const after = snapshotOf(opened);
+      expect(after).not.toBe(before);
+      expect(before.answering).toEqual([expect.objectContaining({ type: 'text', text: 'ok' })]);
+      expect(answerText(opened)).toBe('ok tail');
+      expect(after.waiting).toEqual([{ text: 'queued', images: [] }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels a timer on release without recreating the forgotten chat', async () => {
+    useWindowTimers();
+    try {
+      await say(opened, { text: 'release', images: [] }, { model: 'kilo/one', effort: null });
+      await drain();
+      emitEvent?.({ kind: 'delta', text: ' pending' });
+      await drain();
+      await releaseChat(opened);
+      await drain();
+      const dropped = snapshotOf(opened);
+      expect(dropped.status).toBe('opening');
+      expect(dropped.answering).toEqual([]);
+
+      let notifications = 0;
+      const stop = watch(opened, () => {
+        notifications += 1;
+      });
+      vi.advanceTimersByTime(16);
+      await drain();
+      expect(notifications).toBe(0);
+      expect(snapshotOf(opened).answering).toEqual([]);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives each attempt and each chat its own pending fragments and timer', async () => {
+    useWindowTimers();
+    try {
+      await say(opened, { text: 'first', images: [] }, { model: 'kilo/one', effort: null });
+      await drain();
+      emitEvent?.({ kind: 'delta', text: ' one' });
+      await drain();
+
+      storedChat('second', place);
+      await enterChat(place, 'second');
+      await drain();
+      await say('second', { text: 'other', images: [] }, { model: 'kilo/one', effort: null });
+      await drain();
+      emitEvent?.({ kind: 'delta', text: ' two' });
+      await drain();
+      vi.advanceTimersByTime(16);
+      expect(answerText(opened)).toBe('ok one');
+      expect(answerText('second')).toBe('ok two');
+
+      await stopChat(opened);
+      await drain();
+      await say(opened, { text: 'again', images: [] }, { model: 'kilo/one', effort: null });
+      await drain();
+      emitEvent?.({ kind: 'delta', text: ' fresh' });
+      await drain();
+      vi.advanceTimersByTime(16);
+      expect(answerText(opened)).toBe('ok fresh');
+      expect(answerText('second')).toBe('ok two');
+
+      await releaseChat('second');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

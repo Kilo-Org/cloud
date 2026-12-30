@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -767,6 +767,131 @@ test('executeTask preserves the tail and final annotation when output exceeds ca
     ),
     'final error annotation survives overflow'
   );
+});
+
+test('SIGTERM cancels a one-step task and repeated signals still clean the group', async () => {
+  const waitFor = async (predicate, timeoutMs, label) => {
+    const started = Date.now();
+    while (Date.now() - started <= timeoutMs) {
+      if (predicate()) return;
+      await new Promise(resolveWait => setTimeout(resolveWait, 20));
+    }
+    throw new Error(`timed out waiting for ${label}`);
+  };
+  const withTimeout = (promise, timeoutMs, label) =>
+    Promise.race([
+      promise,
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error(`timed out waiting for ${label}`)), timeoutMs)
+      ),
+    ]);
+  const makeFixture = (name, ignoreTerm) => {
+    const workDir = join(rootDir, name);
+    mkdirSync(workDir, { recursive: true });
+    writeFileSync(
+      join(workDir, 'package.json'),
+      `${JSON.stringify(
+        {
+          name,
+          private: true,
+          scripts: { 'format:check': 'node run.js' },
+        },
+        null,
+        2
+      )}\n`
+    );
+    writeFileSync(
+      join(workDir, 'run.js'),
+      [
+        "const { writeFileSync } = require('node:fs');",
+        "writeFileSync('child.pid', String(process.pid));",
+        "writeFileSync('ready', '');",
+        ignoreTerm
+          ? "process.on('SIGTERM', () => {});"
+          : "process.on('SIGTERM', () => process.exit(0));",
+        'setInterval(() => {}, 1000);',
+        '',
+      ].join('\n')
+    );
+    return workDir;
+  };
+  const spawnCli = (workDir, resultPath) => {
+    const child = spawn(process.execPath, [taskScript, '--result-out', resultPath], {
+      cwd: workDir,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    child.stdin.end(
+      JSON.stringify({
+        version: 1,
+        taskKey: 'ci/dedicated/format-check',
+        suite: 'ci',
+        profile: 'normal',
+        input: { kind: 'format-check' },
+      })
+    );
+    const exit = new Promise(resolveExit =>
+      child.on('exit', (code, signal) => resolveExit({ code, signal }))
+    );
+    return { child, exit };
+  };
+  const killPid = pid => {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // The process may already be gone.
+    }
+  };
+
+  const singleDir = makeFixture('signal-single', false);
+  const singleResult = join(singleDir, 'result.json');
+  const single = spawnCli(singleDir, singleResult);
+  try {
+    await waitFor(() => existsSync(join(singleDir, 'ready')), 4000, 'single ready');
+    const started = Date.now();
+    single.child.kill('SIGTERM');
+    const exit = await withTimeout(single.exit, 4000, 'single exit');
+    assert.equal(exit.code, 143);
+    assert.ok(Date.now() - started < 2500, 'single SIGTERM exits bounded');
+    const result = JSON.parse(readFileSync(singleResult, 'utf8'));
+    assert.equal(result.status, 'error');
+    assert.match(result.summary, /terminated by SIGTERM/);
+  } finally {
+    if (single.child.exitCode === null) single.child.kill('SIGKILL');
+    if (existsSync(join(singleDir, 'child.pid'))) {
+      killPid(Number(readFileSync(join(singleDir, 'child.pid'), 'utf8')));
+    }
+  }
+
+  const repeatDir = makeFixture('signal-repeat', true);
+  const repeatResult = join(repeatDir, 'result.json');
+  const repeat = spawnCli(repeatDir, repeatResult);
+  let repeatPid = null;
+  try {
+    await waitFor(() => existsSync(join(repeatDir, 'ready')), 4000, 'repeat ready');
+    repeatPid = Number(readFileSync(join(repeatDir, 'child.pid'), 'utf8'));
+    const started = Date.now();
+    repeat.child.kill('SIGTERM');
+    await new Promise(resolveWait => setTimeout(resolveWait, 25));
+    repeat.child.kill('SIGTERM');
+    const exit = await withTimeout(repeat.exit, 4000, 'repeat exit');
+    assert.equal(exit.code, 143);
+    assert.ok(Date.now() - started < 2000, 'repeated SIGTERM escalates bounded');
+    await waitFor(
+      () => {
+        try {
+          process.kill(repeatPid, 0);
+          return false;
+        } catch {
+          return true;
+        }
+      },
+      3000,
+      'repeat group child killed'
+    );
+  } finally {
+    if (repeat.child.exitCode === null) repeat.child.kill('SIGKILL');
+    if (repeatPid !== null) killPid(repeatPid);
+  }
 });
 
 test('kwf-task CLI bounds annotations and output for a failing task', () => {

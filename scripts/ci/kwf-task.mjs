@@ -1090,6 +1090,8 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
     let groupKillSent = false;
     let exitResult = null;
     let decodersEnded = false;
+    let signaled = false;
+    let signalEscalationTimer = null;
     let cleanupSignals = () => {};
     const finish = outcome => {
       if (settled) return;
@@ -1224,13 +1226,24 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
     ].map(([signal, exitCode]) => {
       const handler = () => {
         externalTerminationSignal = signal;
-        killTree(signal);
-        setTimeout(() => {
-          killTree('SIGKILL');
-          process.exit(exitCode);
-        }, SIGNAL_GRACE_MS);
+        if (!signaled) {
+          signaled = true;
+          killTree(signal);
+          signalEscalationTimer = setTimeout(() => {
+            signalEscalationTimer = null;
+            killTree('SIGKILL');
+            process.exit(exitCode);
+          }, SIGNAL_GRACE_MS);
+          return;
+        }
+        if (signalEscalationTimer !== null) {
+          clearTimeout(signalEscalationTimer);
+          signalEscalationTimer = null;
+        }
+        killTree('SIGKILL');
+        process.exit(exitCode);
       };
-      process.once(signal, handler);
+      process.on(signal, handler);
       return [signal, handler];
     });
     cleanupSignals = () => {
@@ -1285,12 +1298,12 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
         groupKillSent = true;
         killTree('SIGKILL');
         destroyStreams();
-        if (timedOut) {
+        if (timedOut || externalTerminationSignal !== null) {
           finish({
-            code: 124,
+            code: timedOut ? 124 : 1,
             signal: 'SIGKILL',
             error: null,
-            timedOut: true,
+            timedOut,
             output: finalizeOutput(),
           });
           return;
@@ -1304,7 +1317,7 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
         code: code ?? exitResult?.code ?? 1,
         signal: signal ?? exitResult?.signal ?? null,
       };
-      if (timedOut) {
+      if (timedOut || externalTerminationSignal !== null) {
         if (!groupKillSent) {
           groupKillSent = true;
           clearTimeout(killTimer);
@@ -1312,10 +1325,10 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
           killTree('SIGKILL');
         }
         finish({
-          code: 124,
+          code: timedOut ? 124 : 1,
           signal: 'SIGKILL',
           error: null,
-          timedOut: true,
+          timedOut,
           output: finalizeOutput(),
         });
         return;
@@ -1392,6 +1405,14 @@ export async function executeTask(
     combined += outcome.output;
     if (Buffer.byteLength(combined, 'utf8') > MAX_CAPTURE_BYTES) {
       combined = truncateUtf8Tail(combined, MAX_CAPTURE_BYTES);
+    }
+    if (externalTerminationSignal !== null) {
+      status = 'error';
+      exitCode = 1;
+      errorMessage = `terminated by ${externalTerminationSignal}`;
+      failureOutput = outcome.output;
+      failureCwd = stepCwd;
+      break;
     }
     if (outcome.timedOut || outcome.error || outcome.code !== 0) {
       failureOutput = outcome.output;

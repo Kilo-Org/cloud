@@ -819,8 +819,24 @@ test('dependency cache keeps only the content store on the mounted filesystem', 
   });
   assert.equal(
     evaluateStepCondition(restore.if, hostedMainBuild),
+    true,
+    'GitHub-hosted main build restores the archive cache because only kwf-spot refreshes it'
+  );
+  const warmMainBuild = ciJobContext({
+    runner: 'kwf-spot-abc',
+    event: 'push',
+    github: {
+      event_name: 'push',
+      repository: 'Kilo-Org/cloud',
+      ref: 'refs/heads/main',
+      job: 'build',
+    },
+    steps: coldSteps,
+  });
+  assert.equal(
+    evaluateStepCondition(restore.if, warmMainBuild),
     false,
-    'the main build job never restores the archive cache'
+    'the kwf-spot main build never restores the archive cache'
   );
 
   const workspace = mkdtempSync(join(tmpdir(), 'pnpm-cache-cleanup-'));

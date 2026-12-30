@@ -315,7 +315,9 @@ jobs:
       github.ref == 'refs/heads/main' &&
       inputs.mode == 'dry-run' &&
       contains(fromJSON('["health-check","backfill-workos-display-names"]'), inputs.script_id)
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    # GitHub-hosted ubuntu-latest enforces a 6-hour hard job limit, but this rare manual
+    # backfill lane allows up to 72 hours, so it stays on Blacksmith.
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 4320
     environment: production-operator-scripts-read
     permissions:
@@ -374,7 +376,9 @@ jobs:
       github.ref == 'refs/heads/main' &&
       inputs.mode == 'apply' &&
       contains(fromJSON('["backfill-workos-display-names"]'), inputs.script_id)
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    # GitHub-hosted ubuntu-latest enforces a 6-hour hard job limit, but this rare manual
+    # backfill lane allows up to 72 hours, so it stays on Blacksmith.
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 4320
     environment: production-operator-scripts-write
     permissions:

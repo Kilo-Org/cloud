@@ -299,8 +299,7 @@ test('workflows use hosted or KWF runners and only reference valid local actions
       const runner = job['runs-on'];
       const reuse = job.uses && runner === undefined;
       const allowedUbuntuAggregator =
-        ubuntuAggregatorJobs.has(location) &&
-        (runner === 'ubuntu-latest' || runner === fastAggregatorRunner);
+        ubuntuAggregatorJobs.has(location) && runner === fastAggregatorRunner;
       if (
         !reuse &&
         !allowedUbuntuAggregator &&

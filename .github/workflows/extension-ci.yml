@@ -471,8 +471,9 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
     # The suite runs one Playwright worker at a time, so four shards on the
-    # medium 4-vCPU runner keep headed Chrome fast with 16 GB RAM headroom while
-    # cutting idle cores. The pinned Playwright has a Chromium build for Ubuntu 24.04.
+    # 4-vCPU, 16 GB GitHub-hosted ubuntu-latest runner keep headed Chrome fast
+    # with memory headroom while cutting idle cores. The pinned Playwright has a
+    # Chromium build for Ubuntu 24.04.
     runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 20
     permissions:

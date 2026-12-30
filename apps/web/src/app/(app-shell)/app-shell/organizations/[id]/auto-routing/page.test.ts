@@ -8,7 +8,7 @@ import type {
   CustomRouterListResponse,
 } from '@kilocode/auto-routing-contracts';
 import type * as SessionModule from '@/lib/app-shell/session';
-import type * as GuardsModule from '@/lib/app-shell/guards';
+import type * as EffectiveMembership from '@kilocode/web-shared/lib/organizations/effective-membership';
 import type * as SsoPolicyModule from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import type * as AutoRoutingAdminClientModule from '@kilocode/web-shared/lib/ai-gateway/auto-routing-admin-client';
 import type * as CustomRoutersModule from '@/lib/auto-routing-custom-routers';
@@ -21,9 +21,15 @@ jest.mock('next/headers', () => ({
 jest.mock('@/lib/app-shell/session', () => ({
   readActiveAppShellSession: jest.fn(),
 }));
-jest.mock('@/lib/app-shell/guards', () => ({
-  loadAppShellOrganization: jest.fn(),
-}));
+jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => {
+  const actual = jest.requireActual<typeof EffectiveMembership>(
+    '@kilocode/web-shared/lib/organizations/effective-membership'
+  );
+  return {
+    ...actual,
+    loadEffectiveMembershipRowsWithOrganization: jest.fn(),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
   assertOrganizationSso: jest.fn(),
 }));
@@ -65,8 +71,9 @@ jest.mock('../../../components/shell-outcome', () => {
 
 const { readActiveAppShellSession } =
   jest.requireMock<typeof SessionModule>('@/lib/app-shell/session');
-const { loadAppShellOrganization } =
-  jest.requireMock<typeof GuardsModule>('@/lib/app-shell/guards');
+const { loadEffectiveMembershipRowsWithOrganization } = jest.requireMock<
+  typeof EffectiveMembership
+>('@kilocode/web-shared/lib/organizations/effective-membership');
 const { assertOrganizationSso } = jest.requireMock<typeof SsoPolicyModule>(
   '@kilocode/web-shared/lib/organizations/organization-sso-policy'
 );
@@ -82,7 +89,7 @@ const { AutoRoutingPanel } = jest.requireMock<{ AutoRoutingPanel: jest.Mock }>(
 const AppShellOrganizationAutoRoutingPage = jest.requireActual<typeof PageModule>('./page').default;
 
 const mockActiveSession = jest.mocked(readActiveAppShellSession);
-const mockLoadOrganization = jest.mocked(loadAppShellOrganization);
+const mockLoadMembership = jest.mocked(loadEffectiveMembershipRowsWithOrganization);
 const mockAssertOrganizationSso = jest.mocked(assertOrganizationSso);
 const mockGetAutoRoutingMode = jest.mocked(getAutoRoutingMode);
 const mockListCustomRoutersCore = jest.mocked(listCustomRoutersCore);
@@ -114,19 +121,30 @@ function activeSession(browserSso?: { ssoOrganizationId?: string; workosOrganiza
   };
 }
 
+function membership(role: 'owner' | 'member' = 'owner') {
+  return [
+    {
+      role,
+      organizationId: ORG_ID,
+      membershipOrganizationId: ORG_ID,
+      organization,
+    },
+  ];
+}
+
 function renderPage() {
   return AppShellOrganizationAutoRoutingPage({ params: Promise.resolve({ id: ORG_ID }) });
 }
 
 beforeEach(() => {
   mockActiveSession.mockReset();
-  mockLoadOrganization.mockReset();
+  mockLoadMembership.mockReset();
   mockAssertOrganizationSso.mockReset();
   mockGetAutoRoutingMode.mockReset();
   mockListCustomRoutersCore.mockReset();
   AutoRoutingPanel.mockClear();
   mockActiveSession.mockResolvedValue(activeSession());
-  mockLoadOrganization.mockResolvedValue({ organization, role: 'owner' });
+  mockLoadMembership.mockResolvedValue(membership() as never);
   mockAssertOrganizationSso.mockResolvedValue(undefined);
   mockGetAutoRoutingMode.mockResolvedValue({ status: 200, body: MODE_RESPONSE });
   mockListCustomRoutersCore.mockResolvedValue(ROUTERS_RESPONSE);
@@ -144,14 +162,14 @@ describe('AppShellOrganizationAutoRoutingPage', () => {
     const html = renderToStaticMarkup(await renderPage());
 
     expect(html).toMatch(/This page(?:'|&#x27;)s session has ended\./);
-    expect(mockLoadOrganization).not.toHaveBeenCalled();
+    expect(mockLoadMembership).not.toHaveBeenCalled();
     expect(mockGetAutoRoutingMode).not.toHaveBeenCalled();
     expect(mockListCustomRoutersCore).not.toHaveBeenCalled();
     expect(AutoRoutingPanel).not.toHaveBeenCalled();
   });
 
   it('fails closed without reading settings when organization membership is missing', async () => {
-    mockLoadOrganization.mockResolvedValue(null);
+    mockLoadMembership.mockResolvedValue([]);
 
     const html = renderToStaticMarkup(await renderPage());
 
@@ -200,7 +218,7 @@ describe('AppShellOrganizationAutoRoutingPage', () => {
 
     expect(html).toContain('data-panel="auto-routing"');
     expect(mockActiveSession).toHaveBeenCalledTimes(1);
-    expect(mockLoadOrganization).toHaveBeenCalledTimes(1);
+    expect(mockLoadMembership).toHaveBeenCalledTimes(1);
     expect(mockAssertOrganizationSso).toHaveBeenCalledTimes(1);
     expect(mockAssertOrganizationSso).toHaveBeenCalledWith({ browserSso }, ORG_ID);
     expect(mockGetAutoRoutingMode).toHaveBeenCalledTimes(1);
@@ -220,7 +238,7 @@ describe('AppShellOrganizationAutoRoutingPage', () => {
   it('keeps only org-scoped custom routers and derives canEdit from billing role', async () => {
     const orgRouter = { scope: 'org', slug: 'org-router' };
     const userRouter = { scope: 'user', slug: 'user-router' };
-    mockLoadOrganization.mockResolvedValue({ organization, role: 'member' });
+    mockLoadMembership.mockResolvedValue(membership('member') as never);
     mockListCustomRoutersCore.mockResolvedValue({
       routers: [orgRouter, userRouter],
       canCreate: true,

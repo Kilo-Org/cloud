@@ -33,6 +33,7 @@ import {
   SENTRY_FULL_UPSTREAM_MAX_BYTES,
   SENTRY_MAX_BYTES,
   SENTRY_ORG,
+  SentryProjectLookupSchema,
   type SentryResponseMetadata,
 } from './client';
 import { createSentryProjections, type SentryIssueProjection } from './project';
@@ -438,7 +439,6 @@ export function sentryRoutes(
         // Internal project-ID resolution: resolve only the fixed allowlist via concurrent direct
         // per-slug lookups; never page through every project in the organization. Static per-slug
         // IDs are cached in a bounded isolate-level LRU + TTL cache.
-        const projectLookupSchema = z.object({ id: z.string(), slug: z.string() });
         const projectLookups = await prepareSentryRequests(
           env,
           deps,
@@ -465,7 +465,7 @@ export function sentryRoutes(
           }
           const resolved = await Promise.all(
             missing.map(({ prepared }) =>
-              lookupSentryJson(prepared, projectLookupSchema, hardDeadlineMs)
+              lookupSentryJson(prepared, SentryProjectLookupSchema, hardDeadlineMs)
             )
           );
           const pendingWrites: { slug: string; value: SentryStatsProjectIdCacheValue }[] = [];
@@ -483,11 +483,11 @@ export function sentryRoutes(
               }
               return encodeRouteOutput(result.refusal);
             }
-            const value: SentryStatsProjectIdCacheValue = isAllowedSentryProjectSlug(
-              result.data.slug
-            )
-              ? { id: result.data.id, slug: result.data.slug }
-              : { id: null, slug: null };
+            if (result.data.slug !== slug) return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
+            const value: SentryStatsProjectIdCacheValue = {
+              id: result.data.id,
+              slug: result.data.slug,
+            };
             resolvedBySlug.set(slug, value);
             pendingWrites.push({ slug, value });
           }

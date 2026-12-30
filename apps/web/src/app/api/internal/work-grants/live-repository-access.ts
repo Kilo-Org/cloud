@@ -38,19 +38,33 @@ export async function hasLiveGitHubRepository(candidate: {
 }
 
 /**
+ * The admission deadline for live GitLab repository checks, matching the worker trigger lookup
+ * budget in authorize-cloud-agent-automation.
+ */
+export const GITLAB_LIVE_REPOSITORY_TIMEOUT_MS = 3_000;
+
+/**
  * Whether the integration's own GitLab credential still holds Reporter or above on the project
  * right now, and the project is the one the review recorded. A refused credential is a denial;
  * any other provider fault throws.
  */
-export async function hasLiveGitLabProject(candidate: {
-  integrationId: string;
-  organizationId: string | null;
-  ownerUserId: string | null;
-  instanceUrl: string | null;
-  projectId: number;
-  providerRepositoryId: string | null;
-}): Promise<boolean> {
+export async function hasLiveGitLabProject(
+  candidate: {
+    integrationId: string;
+    organizationId: string | null;
+    ownerUserId: string | null;
+    instanceUrl: string | null;
+    projectId: number;
+    providerRepositoryId: string | null;
+  },
+  signal?: AbortSignal
+): Promise<boolean> {
+  signal?.throwIfAborted();
   const instanceUrl = candidate.instanceUrl ?? undefined;
+  const checkSignal =
+    signal === undefined
+      ? AbortSignal.timeout(GITLAB_LIVE_REPOSITORY_TIMEOUT_MS)
+      : AbortSignal.any([signal, AbortSignal.timeout(GITLAB_LIVE_REPOSITORY_TIMEOUT_MS)]);
   try {
     if (
       buildGitLabPlatformRepositoryId({ instanceUrl, projectId: candidate.projectId }) !==
@@ -70,12 +84,14 @@ export async function hasLiveGitLabProject(candidate: {
       {
         userId,
         ...(candidate.organizationId === null ? {} : { organizationId: candidate.organizationId }),
-      }
+      },
+      checkSignal
     );
     const access = await fetchGitLabProjectAccessLevel(
       token,
       String(candidate.projectId),
-      instanceUrl
+      instanceUrl,
+      checkSignal
     );
     return access !== null && access >= GITLAB_ACCESS_LEVELS.REPORTER;
   } catch (error) {

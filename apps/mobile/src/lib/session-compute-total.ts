@@ -23,16 +23,6 @@ export function isCloudAgentSessionId(value: unknown): value is `workspace_${str
 }
 
 /**
- * One run's hour rate in dollars, from the cents-per-second rate the billing
- * rows carry. 3600 seconds × cents ÷ 100 cents per dollar is × 36, and the
- * catalogue reads its own rates the same way, so a run's row and the current
- * rates agree.
- */
-export function computeHourlyUsdFromCentsPerSecond(rateCentsPerSecond: number): number {
-  return rateCentsPerSecond * 36;
-}
-
-/**
  * How often a session's charges are re-read while a surface showing them is on
  * screen. The web session information dialog polls its own read at this same
  * interval.

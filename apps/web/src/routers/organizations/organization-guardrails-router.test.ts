@@ -1,4 +1,7 @@
-import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter, createSessionCallerForRouter } from '@/routers/router-test-caller';
+import { organizationAdminRouter } from './organization-admin-router';
+import { organizationGuardrailsRouter } from './organization-guardrails-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
@@ -21,6 +24,13 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { desc, eq } from 'drizzle-orm';
+
+const testRouter = createTRPCRouter({
+  organizations: createTRPCRouter({
+    guardrails: organizationGuardrailsRouter,
+    admin: organizationAdminRouter,
+  }),
+});
 
 let owner: User;
 let member: User;
@@ -115,7 +125,7 @@ describe('organization guardrails router', () => {
   });
 
   it('returns the default detectors and off, with the constant output fields, for an organization that never saved guardrails', async () => {
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     await expect(
       caller.organizations.guardrails.get({ organizationId: organization.id })
@@ -130,7 +140,7 @@ describe('organization guardrails router', () => {
   });
 
   it('persists the configuration in organization settings and keeps unrelated settings', async () => {
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
     const config = savedConfig();
 
     const saved = await caller.organizations.guardrails.update({
@@ -170,7 +180,7 @@ describe('organization guardrails router', () => {
   });
 
   it('saves and reads log only input detectors and counts them as turned on', async () => {
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
     const config = savedConfig();
     config.detectors.injection_attack.action = 'log';
     config.detectors.pii.enabled = false;
@@ -226,7 +236,7 @@ describe('organization guardrails router', () => {
       },
       false
     );
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     await expect(
       caller.organizations.guardrails.get({ organizationId: legacyOrganization.id })
@@ -249,7 +259,7 @@ describe('organization guardrails router', () => {
         { kilo_encrypt: true, enkrypt: { input_guardrail: { enabled } } },
         false
       );
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const config = await caller.organizations.guardrails.get({
         organizationId: withoutDetectors.id,
@@ -266,7 +276,7 @@ describe('organization guardrails router', () => {
   );
 
   it('ignores an output guardrail that is off and does not save it', async () => {
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     const saved = await caller.organizations.guardrails.update({
       organizationId: organization.id,
@@ -282,7 +292,7 @@ describe('organization guardrails router', () => {
 
   it('rejects enabling the output guardrail and saves nothing', async () => {
     const guardrailsOrganization = await createGuardrailsOrganization('Output Guardrails Org');
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     await expect(
       caller.organizations.guardrails.update({
@@ -302,7 +312,7 @@ describe('organization guardrails router', () => {
   });
 
   it('does not validate the detectors of an ignored output guardrail', async () => {
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     await expect(
       caller.organizations.guardrails.update({
@@ -315,7 +325,7 @@ describe('organization guardrails router', () => {
 
   it('saves input guardrails without creating output settings when output is omitted', async () => {
     const ungranted = await createGuardrailsOrganization('Input Only Guardrails Org');
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
     const inputOnly = savedConfig();
 
     await expect(
@@ -343,7 +353,7 @@ describe('organization guardrails router', () => {
       },
       false
     );
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     await expect(
       caller.organizations.guardrails.get({ organizationId: withOutput.id })
@@ -370,7 +380,7 @@ describe('organization guardrails router', () => {
       },
       false
     );
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     await expect(
       caller.organizations.guardrails.get({ organizationId: invalidOrganization.id })
@@ -384,7 +394,7 @@ describe('organization guardrails router', () => {
   });
 
   it('saves PII detection with its action and groups and lists it in the audit log', async () => {
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
     const config = savedConfig();
     config.detectors.injection_attack.enabled = false;
     config.detectors.pii = { enabled: true, action: 'log', groups: ['contact_info'] };
@@ -407,7 +417,7 @@ describe('organization guardrails router', () => {
   });
 
   it('counts PII detection as a turned-on detector', async () => {
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
     const config = savedConfig();
     config.detectors.injection_attack.enabled = false;
 
@@ -417,7 +427,7 @@ describe('organization guardrails router', () => {
   });
 
   it('rejects enabled PII detection with no group', async () => {
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
     const config = savedConfig();
     config.detectors.pii = { enabled: true, action: 'block', groups: [] };
 
@@ -427,7 +437,7 @@ describe('organization guardrails router', () => {
   });
 
   it('saves disabled PII detection with no group', async () => {
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
     const config = savedConfig();
     config.detectors.pii = { enabled: false, action: 'block', groups: [] };
 
@@ -437,7 +447,7 @@ describe('organization guardrails router', () => {
   });
 
   it('saves policy violation off, so released mobile builds that still offer it do not show it as enforced', async () => {
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
     const config = savedConfig();
     expect(config.detectors.policy_violation.enabled).toBe(true);
 
@@ -457,7 +467,7 @@ describe('organization guardrails router', () => {
   });
 
   it('saves what Apply Kilo Default in released mobile builds sends, with policy violation off', async () => {
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
     const { detectors } = savedConfig();
     // v1.0.17's preset, which only changed the local draft before Save.
     const preset = {
@@ -497,7 +507,7 @@ describe('organization guardrails router', () => {
   });
 
   it('returns trimmed policy text so the saved form matches what was stored', async () => {
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
     const config = savedConfig();
     config.detectors.policy_violation.policy_text = '  Never share customer records.  ';
 
@@ -510,7 +520,7 @@ describe('organization guardrails router', () => {
   });
 
   it('writes a content-free audit entry', async () => {
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     await caller.organizations.guardrails.update({
       organizationId: organization.id,
@@ -533,7 +543,7 @@ describe('organization guardrails router', () => {
   });
 
   it('strips the retired tool result setting when an older page sends it off', async () => {
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     const saved = await caller.organizations.guardrails.update({
       organizationId: organization.id,
@@ -547,7 +557,7 @@ describe('organization guardrails router', () => {
   });
 
   it('rejects enabling guardrails with no configurable detector', async () => {
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
     const config = savedConfig();
     config.detectors.injection_attack.enabled = false;
     config.detectors.pii.enabled = false;
@@ -575,7 +585,7 @@ describe('organization guardrails router', () => {
       { kilo_encrypt: true, enkrypt: { input_guardrail: { enabled: true, detectors } } },
       false
     );
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     await expect(
       caller.organizations.guardrails.get({ organizationId: legacyOrganization.id })
@@ -583,7 +593,7 @@ describe('organization guardrails router', () => {
   });
 
   it('rejects an invalid detector configuration', async () => {
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
     const config = savedConfig();
     config.detectors.keyword_detector.banned_keywords = [];
 
@@ -593,7 +603,7 @@ describe('organization guardrails router', () => {
   });
 
   it('forbids members from reading or changing guardrails', async () => {
-    const caller = await createCallerForUser(member.id);
+    const caller = await createCallerForRouter(testRouter, member.id);
 
     await expect(
       caller.organizations.guardrails.get({ organizationId: organization.id })
@@ -611,7 +621,7 @@ describe('organization guardrails router', () => {
       {},
       false
     );
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     await expect(
       caller.organizations.guardrails.get({ organizationId: ungranted.id })
@@ -630,20 +640,20 @@ describe('organization guardrails router', () => {
     });
 
     await expect(
-      (await createCallerForUser(owner.id)).organizations.admin.updateKiloEncrypt({
+      (await createCallerForRouter(testRouter, owner.id)).organizations.admin.updateKiloEncrypt({
         organizationId: target.id,
         kilo_encrypt: true,
       })
     ).rejects.toThrow();
 
-    const adminCaller = await createSessionCallerForUser(kiloAdmin.id);
+    const adminCaller = await createSessionCallerForRouter(testRouter, kiloAdmin.id);
     await adminCaller.organizations.admin.updateKiloEncrypt({
       organizationId: target.id,
       kilo_encrypt: true,
     });
     expect((await getOrganizationById(target.id))?.settings.kilo_encrypt).toBe(true);
     await expect(
-      (await createCallerForUser(owner.id)).organizations.guardrails.get({
+      (await createCallerForRouter(testRouter, owner.id)).organizations.guardrails.get({
         organizationId: target.id,
       })
     ).resolves.toMatchObject({ enabled: false });
@@ -674,7 +684,7 @@ describe('organization guardrails router', () => {
       },
       false
     );
-    const caller = await createCallerForUser(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
 
     await expect(
       caller.organizations.guardrails.get({ organizationId: invalidOrganization.id })
@@ -701,7 +711,7 @@ describe('organization guardrails router', () => {
       const support = await insertGroup(scoped.id, 'Support');
       const engineering = await insertGroup(scoped.id, 'Engineering');
       await insertGroup(other.id, 'Elsewhere');
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await expect(
         caller.organizations.guardrails.get({ organizationId: scoped.id })
@@ -711,7 +721,7 @@ describe('organization guardrails router', () => {
     it('limits the input guardrail to an organization group and names it in the audit log', async () => {
       const scoped = await createGuardrailsOrganization('Scoped Guardrails Org');
       const group = await insertGroup(scoped.id, 'Engineering');
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const inputOnly = savedConfig();
 
       const saved = await caller.organizations.guardrails.update({
@@ -736,7 +746,7 @@ describe('organization guardrails router', () => {
       const scoped = await createGuardrailsOrganization('Rejecting Guardrails Org');
       const other = await createGuardrailsOrganization('Foreign Group Guardrails Org');
       const foreignGroup = await insertGroup(other.id, 'Foreign');
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const inputOnly = savedConfig();
       await caller.organizations.guardrails.update({ organizationId: scoped.id, ...inputOnly });
       const previous = await getOrganizationById(scoped.id);
@@ -759,7 +769,7 @@ describe('organization guardrails router', () => {
     it('keeps the saved group when an update omits group_id and clears it with null', async () => {
       const scoped = await createGuardrailsOrganization('Preserving Guardrails Org');
       const group = await insertGroup(scoped.id, 'Engineering');
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const { group_id: _groupId, ...withoutGroup } = savedConfig();
       await caller.organizations.guardrails.update({
         organizationId: scoped.id,
@@ -807,7 +817,7 @@ describe('organization guardrails router', () => {
         { kilo_encrypt: true, enkrypt: { input_guardrail: { enabled: false, group_id: '' } } },
         false
       );
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await expect(
         caller.organizations.guardrails.get({ organizationId: malformed.id })
@@ -820,7 +830,7 @@ describe('organization guardrails router', () => {
     });
 
     it('rejects a group_id that is not a UUID', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await expect(
         caller.organizations.guardrails.update({

@@ -11,7 +11,11 @@ import {
   type StripeServiceFeeFlow,
 } from '@kilocode/db/schema';
 import type { db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
-import { SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE } from '@kilocode/web-shared/lib/service-fees/constants';
+import {
+  SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE,
+  type ServiceFeeRollbackReconcileStatus,
+  type ServiceFeeRollbackRowStatus,
+} from '@kilocode/web-shared/lib/service-fees/constants';
 
 import {
   SERVICE_FEE_REFUND_FEE_METADATA_KEY,
@@ -23,6 +27,7 @@ import {
 } from '@/lib/service-fees/refunds';
 
 export { SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE };
+export type { ServiceFeeRollbackReconcileStatus, ServiceFeeRollbackRowStatus };
 export const SERVICE_FEE_ROLLBACK_METADATA_KEY = 'serviceFeeRollback';
 export const SERVICE_FEE_ROLLBACK_STALE_PENDING_MS = 10 * 60 * 1000;
 export const SERVICE_FEE_ROLLBACK_MAX_ATTEMPTS = 3;
@@ -60,14 +65,6 @@ export type ServiceFeeRollbackCandidate = {
   previousAttempt: number | null;
   createdAt: string;
 };
-
-export type ServiceFeeRollbackRowStatus =
-  | 'refunded'
-  | 'already_refunded'
-  | 'skipped'
-  | 'failed'
-  | 'outcome_unknown'
-  | 'claimed_elsewhere';
 
 export type ServiceFeeRollbackRowResult = {
   assessmentKey: string;
@@ -644,7 +641,7 @@ export type ServiceFeeRollbackReconcileResult = {
   flow: StripeServiceFeeFlow;
   kiloUserId: string | null;
   organizationId: string | null;
-  status: 'succeeded' | 'failed' | 'pending' | 'error';
+  status: ServiceFeeRollbackReconcileStatus;
   amountMinor: number;
   currency: string;
   stripeChargeId: string | null;

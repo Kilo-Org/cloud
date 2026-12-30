@@ -1,7 +1,7 @@
-import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { MARKETPLACE_CATALOG_URLS } from '@/lib/marketplace/catalog-urls';
 
+export const dynamic = 'force-static';
 export const revalidate = 3600; // 1 hour
 
 /**
@@ -10,15 +10,21 @@ export const revalidate = 3600; // 1 hour
  * Fetches modes.yaml directly from kilo-marketplace GitHub repo.
  * Uses Next.js ISR with 1 hour revalidation for caching.
  */
-export async function GET(_request: NextRequest) {
+export async function GET() {
   try {
-    const response = await fetch(MARKETPLACE_CATALOG_URLS.modes);
+    const response = await fetch(MARKETPLACE_CATALOG_URLS.modes, {
+      next: { revalidate: 3600 },
+      signal: AbortSignal.timeout(10_000),
+    });
 
     if (!response.ok) {
       console.error(`Failed to fetch modes from GitHub: ${response.status} ${response.statusText}`);
       return new NextResponse('items: []\n', {
         status: response.status,
-        headers: { 'Content-Type': 'application/x-yaml' },
+        headers: {
+          'Content-Type': 'application/x-yaml',
+          'Cache-Control': 'no-store',
+        },
       });
     }
 
@@ -27,7 +33,7 @@ export async function GET(_request: NextRequest) {
     return new NextResponse(yamlContent, {
       headers: {
         'Content-Type': 'application/x-yaml',
-        'Cache-Control': 'public, max-age=3600, s-maxage=3600',
+        'Cache-Control': 'public, max-age=3600, s-maxage=3600, stale-while-revalidate=3600',
       },
     });
   } catch (error) {
@@ -35,7 +41,10 @@ export async function GET(_request: NextRequest) {
 
     return new NextResponse('items: []\n', {
       status: 500,
-      headers: { 'Content-Type': 'application/x-yaml' },
+      headers: {
+        'Content-Type': 'application/x-yaml',
+        'Cache-Control': 'no-store',
+      },
     });
   }
 }

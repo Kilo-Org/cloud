@@ -13,6 +13,7 @@ import {
   createKFactoryDocumentInputSchema,
   downloadKFactoryDocumentRevision,
   getKFactoryDocument,
+  getKFactoryDocumentRevisionDownloadMetadata,
   listKFactoryDocuments,
   readKFactoryDocumentRevision,
   retireKFactoryDocument,
@@ -22,7 +23,7 @@ import {
 import { hashKFactoryRequest } from './idempotency';
 import { readKFactoryJournalPage } from './journal';
 import { applyKFactoryMigrations } from './migrate';
-import { contentVersions, documents, idempotencyRecords } from './schema';
+import { contentVersions, documentRevisions, documents, idempotencyRecords } from './schema';
 import { createKFactoryTask, reviseKFactoryTask } from './tasks';
 import type { KFactoryWorkflowDefinition } from './workflows';
 import { prdDrivenWorkflow, quickFixWorkflow } from './workflows.fixture';
@@ -438,6 +439,66 @@ describe('KFactory task documents with real PostgreSQL', () => {
       fileName: 'prd.md',
       mediaType: 'text/markdown',
     });
+    expect(
+      await getKFactoryDocumentRevisionDownloadMetadata(
+        db,
+        ownerId,
+        task.id,
+        prd.id,
+        prd.currentRevision.id
+      )
+    ).toEqual({ fileName: 'prd.md', mediaType: 'text/markdown' });
+    expect(
+      await getKFactoryDocumentRevisionDownloadMetadata(
+        db,
+        otherOwnerId,
+        task.id,
+        prd.id,
+        prd.currentRevision.id
+      )
+    ).toBeNull();
+    expect(
+      await getKFactoryDocumentRevisionDownloadMetadata(
+        db,
+        ownerId,
+        emptyTask.id,
+        prd.id,
+        prd.currentRevision.id
+      )
+    ).toBeNull();
+    expect(
+      await getKFactoryDocumentRevisionDownloadMetadata(db, ownerId, task.id, prd.id, randomUUID())
+    ).toBeNull();
+    const pendingContentId = randomUUID();
+    await db.insert(contentVersions).values({
+      id: pendingContentId,
+      ownerId,
+      objectKey: `content/${pendingContentId}`,
+      state: 'pending',
+    });
+    const [revisionRow] = await db
+      .select({ contentId: documentRevisions.contentId })
+      .from(documentRevisions)
+      .where(eq(documentRevisions.id, prd.currentRevision.id));
+    if (!revisionRow) throw new Error('Expected document revision row');
+    const originalContentId = revisionRow.contentId;
+    await db
+      .update(documentRevisions)
+      .set({ contentId: pendingContentId })
+      .where(eq(documentRevisions.id, prd.currentRevision.id));
+    expect(
+      await getKFactoryDocumentRevisionDownloadMetadata(
+        db,
+        ownerId,
+        task.id,
+        prd.id,
+        prd.currentRevision.id
+      )
+    ).toBeNull();
+    await db
+      .update(documentRevisions)
+      .set({ contentId: originalContentId })
+      .where(eq(documentRevisions.id, prd.currentRevision.id));
     const contractRead = await getKFactoryDocument(db, store, ownerId, task.id, contract.id);
     expect(contractRead?.content).toBe(contractUpdated);
     const jsonRead = await getKFactoryDocument(db, store, ownerId, task.id, json.id);

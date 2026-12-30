@@ -81,19 +81,19 @@ function tokenKidOf(token: string): string {
   return TokenHeaderSchema.parse(JSON.parse(Buffer.from(encoded, 'base64url').toString())).kid;
 }
 
-type Call = { method: keyof AccountStore; input: unknown };
+type Call = { method: keyof AccountStore; input: unknown; botUserId?: unknown };
 
 /** An account store that answers with `implementation` and records every call. */
 function fakeAccount(implementation: Partial<AccountStore>) {
   const calls: Call[] = [];
   function recorded<Input, Output>(
     method: keyof AccountStore,
-    run: ((input: Input) => Promise<Output>) | undefined
-  ): (input: Input) => Promise<Output> {
-    return async input => {
-      calls.push({ method, input });
+    run: ((input: Input, botUserId?: string) => Promise<Output>) | undefined
+  ): (input: Input, botUserId?: string) => Promise<Output> {
+    return async (input, botUserId) => {
+      calls.push({ method, input, ...(botUserId === undefined ? {} : { botUserId }) });
       if (run === undefined) throw new Error(`unexpected ${method} call`);
-      return await run(input);
+      return await run(input, botUserId);
     };
   }
   const store: AccountStore = {
@@ -1632,6 +1632,26 @@ describe('org bot key routes', () => {
       deps(fake.access)
     );
     expect(BotKeyListSchema.parse(await response.json())).toEqual({ bot_keys: botKeys });
+  });
+
+  it('forwards an optional bot_user_id query filter when listing bot keys', async () => {
+    const botUserId = `bot-sa-${crypto.randomUUID()}`;
+    const fake = fakeAccount({ listBotKeys: async () => ({ outcome: 'listed', botKeys: [] }) });
+    const filtered = await call(
+      request(`/account/orgs/${ORG}/bot-keys?bot_user_id=${botUserId}`, {
+        token: await botToken(),
+      }),
+      deps(fake.access)
+    );
+    expect(filtered.status).toBe(200);
+    expect(fake.calls[0]).toMatchObject({ method: 'listBotKeys', botUserId });
+
+    const unfiltered = await call(
+      request(`/account/orgs/${ORG}/bot-keys`, { token: await botToken() }),
+      deps(fake.access)
+    );
+    expect(unfiltered.status).toBe(200);
+    expect(fake.calls[1]).not.toHaveProperty('botUserId');
   });
 
   it('refuses a create when the caller was demoted or the organization now requires SSO', async () => {

@@ -8,20 +8,7 @@ import {
   platform_integrations,
   platform_oauth_credentials,
 } from '@kilocode/db/schema';
-import {
-  and,
-  eq,
-  exists,
-  inArray,
-  isNotNull,
-  isNull,
-  lte,
-  ne,
-  or,
-  sql,
-  type SQL,
-} from 'drizzle-orm';
-import type { SelectedFields } from 'drizzle-orm/pg-core';
+import { and, eq, exists, inArray, isNull, lte, ne, or, sql, type SQL } from 'drizzle-orm';
 import {
   GITLAB_FORGE_GRANT_METADATA_KEY,
   hasGitLabForgeGrantKey,
@@ -35,8 +22,11 @@ import {
   GitLabLookupService,
   authorizedGitLabIntegrationConditions,
   buildAuthorizedGitLabIntegrationQuery,
+  gitLabActiveIntegrationConditions,
+  gitLabIntegrationOwnerCondition,
   isValidGitLabOrgId,
   parseAuthorizedGitLabIntegration,
+  selectAuthorizedGitLabIntegrations,
   type AuthorizedGitLabIntegration,
   type GitLabLookupParams,
 } from './gitlab-lookup-service.js';
@@ -99,25 +89,23 @@ function forgeGrantState(metadata: unknown): 'absent' | 'tombstone' | 'live' | '
   return 'invalid';
 }
 
+function activeGitLabCodeReviewConfigConditions(owner: GitLabLookupParams): SQL[] {
+  return [
+    eq(agent_configs.agent_type, 'code_review'),
+    eq(agent_configs.platform, providerPlatform),
+    eq(agent_configs.is_enabled, true),
+    owner.orgId !== undefined
+      ? eq(agent_configs.owned_by_organization_id, owner.orgId)
+      : eq(agent_configs.owned_by_user_id, owner.userId),
+  ];
+}
+
 function liveGitLabIntegrationCondition(
   db: WorkerDb,
   integrationId: string,
-  actor: GitLabCredentialActor,
+  owner: GitLabLookupParams,
   extraConditions: SQL[] = []
 ) {
-  const ownerCondition =
-    actor.orgId !== undefined
-      ? and(
-          eq(platform_integrations.owned_by_organization_id, actor.orgId),
-          isNull(platform_integrations.owned_by_user_id),
-          isNotNull(organizations.id),
-          isNull(organizations.deleted_at)
-        )
-      : and(
-          eq(platform_integrations.owned_by_user_id, actor.userId),
-          isNull(platform_integrations.owned_by_organization_id)
-        );
-
   return exists(
     db
       .select({ id: platform_integrations.id })
@@ -126,11 +114,8 @@ function liveGitLabIntegrationCondition(
       .where(
         and(
           eq(platform_integrations.id, integrationId),
-          eq(platform_integrations.platform, 'gitlab'),
-          eq(platform_integrations.integration_status, 'active'),
-          isNull(platform_integrations.suspended_at),
-          isNull(platform_integrations.auth_invalid_at),
-          ownerCondition,
+          ...gitLabActiveIntegrationConditions(),
+          gitLabIntegrationOwnerCondition(owner, { requireOrganizationMembership: false }),
           ...extraConditions
         )
       )
@@ -162,6 +147,10 @@ export function buildGitLabAccessTokenFenceConditions(db: WorkerDb, fence: GitLa
   if (workflow) {
     const binding = workflow.binding;
     const orgId = binding.organization_id;
+    const owner =
+      orgId === null
+        ? { userId: binding.subject_user_id }
+        : { userId: binding.subject_user_id, orgId };
     conditions.push(
       eq(platform_access_token_credentials.token_encrypted, workflow.ciphertext),
       exists(
@@ -172,40 +161,14 @@ export function buildGitLabAccessTokenFenceConditions(db: WorkerDb, fence: GitLa
             and(
               eq(agent_configs.id, binding.config_id),
               eq(agent_configs.config_revision, binding.config_revision),
-              eq(agent_configs.agent_type, 'code_review'),
-              eq(agent_configs.platform, 'gitlab'),
-              eq(agent_configs.is_enabled, true),
-              orgId === null
-                ? eq(agent_configs.owned_by_user_id, binding.subject_user_id)
-                : eq(agent_configs.owned_by_organization_id, orgId)
+              ...activeGitLabCodeReviewConfigConditions(owner)
             )
           )
       ),
-      exists(
-        db
-          .select({ id: platform_integrations.id })
-          .from(platform_integrations)
-          .where(
-            and(
-              eq(platform_integrations.id, fence.integrationId),
-              eq(platform_integrations.platform, 'gitlab'),
-              eq(platform_integrations.integration_status, 'active'),
-              isNull(platform_integrations.suspended_at),
-              isNull(platform_integrations.auth_invalid_at),
-              eq(platform_integrations.platform_account_id, binding.provider_account_id),
-              sql`${platform_integrations.metadata}->${GITLAB_FORGE_GRANT_METADATA_KEY}::text->>'grant_id' = ${binding.grant_id}`,
-              orgId === null
-                ? and(
-                    eq(platform_integrations.owned_by_user_id, binding.subject_user_id),
-                    isNull(platform_integrations.owned_by_organization_id)
-                  )
-                : and(
-                    eq(platform_integrations.owned_by_organization_id, orgId),
-                    isNull(platform_integrations.owned_by_user_id)
-                  )
-            )
-          )
-      ),
+      liveGitLabIntegrationCondition(db, fence.integrationId, owner, [
+        eq(platform_integrations.platform_account_id, binding.provider_account_id),
+        sql`${platform_integrations.metadata}->${GITLAB_FORGE_GRANT_METADATA_KEY}::text->>'grant_id' = ${binding.grant_id}`,
+      ]),
       liveUserCondition(db, binding.subject_user_id)
     );
     if (orgId !== null) {
@@ -215,46 +178,19 @@ export function buildGitLabAccessTokenFenceConditions(db: WorkerDb, fence: GitLa
   const unenrolled = fence.unenrolledFallback;
   if (unenrolled) {
     const selected = gitLabProjectSelectedSql(unenrolled.projectId);
+    const owner =
+      unenrolled.ownerOrgId === null
+        ? { userId: unenrolled.ownerUserId ?? '' }
+        : { userId: unenrolled.ownerUserId ?? '', orgId: unenrolled.ownerOrgId };
     conditions.push(
-      exists(
-        db
-          .select({ id: platform_integrations.id })
-          .from(platform_integrations)
-          .where(
-            and(
-              eq(platform_integrations.id, fence.integrationId),
-              eq(platform_integrations.platform, 'gitlab'),
-              eq(platform_integrations.integration_status, 'active'),
-              isNull(platform_integrations.suspended_at),
-              isNull(platform_integrations.auth_invalid_at),
-              sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${GITLAB_FORGE_GRANT_METADATA_KEY})`,
-              unenrolled.ownerOrgId === null
-                ? and(
-                    eq(platform_integrations.owned_by_user_id, unenrolled.ownerUserId ?? ''),
-                    isNull(platform_integrations.owned_by_organization_id)
-                  )
-                : and(
-                    eq(platform_integrations.owned_by_organization_id, unenrolled.ownerOrgId),
-                    isNull(platform_integrations.owned_by_user_id)
-                  )
-            )
-          )
-      ),
+      liveGitLabIntegrationCondition(db, fence.integrationId, owner, [
+        sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${GITLAB_FORGE_GRANT_METADATA_KEY})`,
+      ]),
       exists(
         db
           .select({ id: agent_configs.id })
           .from(agent_configs)
-          .where(
-            and(
-              eq(agent_configs.agent_type, 'code_review'),
-              eq(agent_configs.platform, 'gitlab'),
-              eq(agent_configs.is_enabled, true),
-              unenrolled.ownerOrgId === null
-                ? eq(agent_configs.owned_by_user_id, unenrolled.ownerUserId ?? '')
-                : eq(agent_configs.owned_by_organization_id, unenrolled.ownerOrgId),
-              selected
-            )
-          )
+          .where(and(...activeGitLabCodeReviewConfigConditions(owner), selected))
       )
     );
     const userId = fence.actor?.userId ?? unenrolled.ownerUserId;
@@ -278,49 +214,22 @@ export function buildGitLabAccessTokenFenceConditions(db: WorkerDb, fence: GitLa
     const bindingCondition = binding
       ? sql<boolean>`${grantMetadata} = ${JSON.stringify(binding)}::jsonb`
       : sql<boolean>`${grantMetadata} = 'null'::jsonb`;
+    const owner =
+      enrollment.ownerOrgId === null
+        ? { userId: enrollment.ownerUserId ?? '' }
+        : { userId: enrollment.ownerUserId ?? '', orgId: enrollment.ownerOrgId };
     conditions.push(
-      exists(
-        db
-          .select({ id: platform_integrations.id })
-          .from(platform_integrations)
-          .where(
-            and(
-              eq(platform_integrations.id, fence.integrationId),
-              eq(platform_integrations.platform, providerPlatform),
-              eq(platform_integrations.integration_status, 'active'),
-              isNull(platform_integrations.suspended_at),
-              isNull(platform_integrations.auth_invalid_at),
-              enrollment.providerAccountId === null
-                ? isNull(platform_integrations.platform_account_id)
-                : eq(platform_integrations.platform_account_id, enrollment.providerAccountId),
-              bindingCondition,
-              enrollment.ownerOrgId === null
-                ? and(
-                    eq(platform_integrations.owned_by_user_id, enrollment.ownerUserId ?? ''),
-                    isNull(platform_integrations.owned_by_organization_id)
-                  )
-                : and(
-                    eq(platform_integrations.owned_by_organization_id, enrollment.ownerOrgId),
-                    isNull(platform_integrations.owned_by_user_id)
-                  )
-            )
-          )
-      ),
+      liveGitLabIntegrationCondition(db, fence.integrationId, owner, [
+        enrollment.providerAccountId === null
+          ? isNull(platform_integrations.platform_account_id)
+          : eq(platform_integrations.platform_account_id, enrollment.providerAccountId),
+        bindingCondition,
+      ]),
       exists(
         db
           .select({ id: agent_configs.id })
           .from(agent_configs)
-          .where(
-            and(
-              eq(agent_configs.agent_type, 'code_review'),
-              eq(agent_configs.platform, providerPlatform),
-              eq(agent_configs.is_enabled, true),
-              enrollment.ownerOrgId === null
-                ? eq(agent_configs.owned_by_user_id, enrollment.ownerUserId ?? '')
-                : eq(agent_configs.owned_by_organization_id, enrollment.ownerOrgId),
-              selected
-            )
-          )
+          .where(and(...activeGitLabCodeReviewConfigConditions(owner), selected))
       ),
       liveUserCondition(db, fence.actor.userId)
     );
@@ -386,31 +295,6 @@ const integrationSelection = {
   metadata: platform_integrations.metadata,
 };
 
-function authorizedIntegrationQuery(
-  db: WorkerDb,
-  actor: GitLabLookupParams,
-  selection: SelectedFields
-) {
-  return db
-    .select(selection)
-    .from(platform_integrations)
-    .leftJoin(
-      organization_memberships,
-      and(
-        eq(
-          platform_integrations.owned_by_organization_id,
-          organization_memberships.organization_id
-        ),
-        eq(organization_memberships.kilo_user_id, actor.userId)
-      )
-    )
-    .leftJoin(organizations, eq(platform_integrations.owned_by_organization_id, organizations.id))
-    .innerJoin(
-      kilocode_users,
-      and(eq(kilocode_users.id, actor.userId), availableAccountCondition())
-    );
-}
-
 function normalizeJoinedCredential(value: unknown): unknown {
   if (typeof value !== 'object' || value === null) return null;
   const id = (value as { id?: unknown }).id;
@@ -422,11 +306,15 @@ function authorizedIntegrationCredentialQuery(
   actor: GitLabCredentialActor,
   integrationId?: string
 ) {
-  return authorizedIntegrationQuery(db, actor, {
-    ...integrationSelection,
-    oauthCredential: platform_oauth_credentials,
-    accessTokenCredential: platform_access_token_credentials,
-  })
+  return selectAuthorizedGitLabIntegrations(
+    db,
+    {
+      ...integrationSelection,
+      oauthCredential: platform_oauth_credentials,
+      accessTokenCredential: platform_access_token_credentials,
+    },
+    actor
+  )
     .leftJoin(
       platform_oauth_credentials,
       and(
@@ -501,7 +389,7 @@ function toLoadedCredential(
       platform: 'gitlab',
       integrationType: integration.integrationType,
       integrationStatus: 'active',
-      ownedByUserId: organizationId ? null : input.actor.userId,
+      ownedByUserId: organizationId !== undefined ? null : input.actor.userId,
       ownedByOrganizationId: organizationId ?? null,
       providerBaseUrl,
       providerSubjectId: integration.accountId,
@@ -531,30 +419,28 @@ export function buildFindGitLabCredentialQuery(db: WorkerDb, input: FindGitLabCr
       eq(platform_access_token_credentials.provider_resource_id, projectId)
     );
     if (input.workflowGrantId === undefined && Number.isSafeInteger(Number(projectId))) {
-      return authorizedIntegrationQuery(db, input.actor, {
-        ...integrationSelection,
-        credential: platform_access_token_credentials,
-        projectSelected: sql<boolean>`COALESCE(${gitLabProjectSelectedSql(projectId)}, false)`,
-      })
+      return selectAuthorizedGitLabIntegrations(
+        db,
+        {
+          ...integrationSelection,
+          credential: platform_access_token_credentials,
+          projectSelected: sql<boolean>`COALESCE(${gitLabProjectSelectedSql(projectId)}, false)`,
+        },
+        input.actor
+      )
         .leftJoin(platform_access_token_credentials, credentialJoin)
-        .leftJoin(
-          agent_configs,
-          and(
-            input.actor.orgId === undefined
-              ? eq(agent_configs.owned_by_user_id, input.actor.userId)
-              : eq(agent_configs.owned_by_organization_id, input.actor.orgId),
-            eq(agent_configs.agent_type, 'code_review'),
-            eq(agent_configs.platform, 'gitlab'),
-            eq(agent_configs.is_enabled, true)
-          )
-        )
+        .leftJoin(agent_configs, and(...activeGitLabCodeReviewConfigConditions(input.actor)))
         .where(and(...conditions))
         .limit(1);
     }
-    return authorizedIntegrationQuery(db, input.actor, {
-      ...integrationSelection,
-      credential: platform_access_token_credentials,
-    })
+    return selectAuthorizedGitLabIntegrations(
+      db,
+      {
+        ...integrationSelection,
+        credential: platform_access_token_credentials,
+      },
+      input.actor
+    )
       .leftJoin(platform_access_token_credentials, credentialJoin)
       .where(and(...conditions))
       .limit(1);

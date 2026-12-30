@@ -316,6 +316,10 @@ function appendPostgresConfig(dataDir, { port, socketDir, dynamicSharedMemoryTyp
     `max_connections = ${PRIVATE_POSTGRES_MAX_CONNECTIONS}`,
     `unix_socket_directories = '${socketDir.replaceAll("'", "''")}'`,
     `password_encryption = 'scram-sha-256'`,
+    `fsync = off`,
+    `synchronous_commit = off`,
+    `full_page_writes = off`,
+    `autovacuum = off`,
   ];
   if (dynamicSharedMemoryType !== undefined) {
     lines.push(`dynamic_shared_memory_type = '${dynamicSharedMemoryType}'`);

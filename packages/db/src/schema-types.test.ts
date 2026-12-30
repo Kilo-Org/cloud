@@ -4,6 +4,7 @@ import {
 } from '@kilocode/app-shared/code-review';
 import {
   KiloPassOrgAgreementState as APP_SHARED_KILO_PASS_ORG_AGREEMENT_STATE,
+  KiloPassOrgBonusMode as APP_SHARED_KILO_PASS_ORG_BONUS_MODE,
   KiloPassOrgProcessingCondition as APP_SHARED_KILO_PASS_ORG_PROCESSING_CONDITION,
 } from '@kilocode/app-shared/commerce';
 import {
@@ -62,6 +63,7 @@ import {
   CustomLlmPublicIdSchema,
   CODE_REVIEW_TERMINAL_REASONS,
   KiloPassOrgAgreementState,
+  KiloPassOrgBonusMode,
   KiloPassOrgProcessingCondition,
   ModelPricingSchema,
   MAX_MODEL_PRICING_TIERS,
@@ -2204,6 +2206,7 @@ describe('AgentConfigSchema bounds', () => {
 describe('Organization Kilo Pass contract', () => {
   it('re-exports the canonical agreement state and processing condition objects by reference', () => {
     expect(KiloPassOrgAgreementState).toBe(APP_SHARED_KILO_PASS_ORG_AGREEMENT_STATE);
+    expect(KiloPassOrgBonusMode).toBe(APP_SHARED_KILO_PASS_ORG_BONUS_MODE);
     expect(KiloPassOrgProcessingCondition).toBe(APP_SHARED_KILO_PASS_ORG_PROCESSING_CONDITION);
   });
 });

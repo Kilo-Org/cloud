@@ -14,7 +14,7 @@ import {
 } from '@/components/ui/dialog';
 import { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN } from '@cloud-agent-shared/preview-port';
 import type { PreviewTarget } from '@cloud-agent-shared/preview-target';
-import { useOpenPreview, usePreviewServices } from './use-preview';
+import { usePreviewServices } from './use-preview';
 
 export function PreviewPortDialog({
   open,
@@ -22,15 +22,17 @@ export function PreviewPortDialog({
   onCloseAutoFocus,
   target,
   organizationId,
+  openPreview,
+  isOpening,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCloseAutoFocus?: ComponentProps<typeof DialogContent>['onCloseAutoFocus'];
   target: PreviewTarget;
   organizationId?: string;
+  openPreview: (target: PreviewTarget, port: number, path?: string) => Promise<boolean>;
+  isOpening: boolean;
 }) {
-  const { openPreview, isOpening } = useOpenPreview(organizationId);
-
   return (
     <Dialog
       open={open}

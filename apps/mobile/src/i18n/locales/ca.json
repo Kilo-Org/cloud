@@ -5624,7 +5624,14 @@
     "billingDateRenewsAt": "Es renova el",
     "attentionPastDue": "Cal regularitzar el pagament abans del {{date}}.",
     "attentionPendingCancellation": "L'accés continua actiu fins al {{date}}.",
-    "staleRefresh": "No s'han pogut actualitzar els teus plans de programació."
+    "staleRefresh": "No s'han pogut actualitzar els teus plans de programació.",
+    "cancelDialogTitle": "Cancel·lar {{plan}}?",
+    "cancelDialogMessage": "La teva subscripció a {{plan}} continua activa fins al {{date}}. En aquell moment, s'atura la facturació, Kilo elimina la clau de {{provider}} instal·lada si no l'has substituïda, i revoca la credencial emesa per a aquesta subscripció.",
+    "cancelAtPeriodEnd": "Cancel·lar al final del període",
+    "keepSubscription": "Mantenir la subscripció",
+    "cancelled": "La subscripció al pla de programació es cancel·larà al final del període",
+    "detailEmptyTitle": "No s'ha trobat la subscripció",
+    "detailEmptyDescription": "Aquesta subscripció al pla de programació ja no està disponible."
   },
   "ssh": {
     "title": "SSH",

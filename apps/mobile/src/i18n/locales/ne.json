@@ -5525,7 +5525,14 @@
     "billingDateRenewsAt": "नवीकरण हुने मिति",
     "attentionPastDue": "{{date}} अघि भुक्तानी पुनःप्राप्ति आवश्यक छ।",
     "attentionPendingCancellation": "{{date}} सम्म पहुँच सक्रिय रहनेछ।",
-    "staleRefresh": "तपाईंका कोडिङ प्लानहरू रिफ्रेस गर्न सकिएन।"
+    "staleRefresh": "तपाईंका कोडिङ प्लानहरू रिफ्रेस गर्न सकिएन।",
+    "cancelDialogTitle": "{{plan}} रद्द गर्ने?",
+    "cancelDialogMessage": "तपाईंको {{plan}} सदस्यता {{date}} सम्म सक्रिय रहनेछ। त्यसपछि बिलिङ रोकिन्छ, तपाईंले प्रतिस्थापन नगरेको खण्डमा Kilo ले स्थापित {{provider}} कुञ्जी मेटाउँछ, र यो सदस्यताका लागि जारी गरिएको क्रेडेन्सियल रद्द गर्छ।",
+    "cancelAtPeriodEnd": "अवधि अन्त्यमा रद्द गर्नुहोस्",
+    "keepSubscription": "सदस्यता राख्नुहोस्",
+    "cancelled": "कोडिङ प्लान सदस्यता अवधि अन्त्यमा रद्द हुनेछ",
+    "detailEmptyTitle": "सदस्यता भेटिएन",
+    "detailEmptyDescription": "यो कोडिङ प्लान सदस्यता अब उपलब्ध छैन।"
   },
   "ssh": {
     "title": "SSH",

@@ -140,11 +140,16 @@ export async function writePickerLaunchRecords(context: PickerLaunchContext): Pr
     await SecureStore.setItemAsync(PICKER_LAUNCH_CONTEXT_KEY, serializeRecord(record));
     recordRevision += 1;
     launchRevision += 1;
-    try {
-      await SecureStore.deleteItemAsync(PICKER_RESTORE_RECORD_KEY);
-    } catch {
-      // Best effort: the canonical record now owns both pending sides.
-    }
+    // Retire the legacy key as best-effort cleanup behind the canonical write
+    // on the same chain: do not delay the launch, but keep later mutations and
+    // reads ordered behind the cleanup so they cannot observe a stale key.
+    void chainSave(PICKER_LAUNCH_CONTEXT_KEY, async () => {
+      try {
+        await SecureStore.deleteItemAsync(PICKER_RESTORE_RECORD_KEY);
+      } catch {
+        // Best effort: the canonical record now owns both pending sides.
+      }
+    });
   });
 }
 
@@ -275,7 +280,7 @@ export async function clearPickerLaunchContext(
       return;
     }
     if (raw === null) {
-      await SecureStore.deleteItemAsync(PICKER_LAUNCH_CONTEXT_KEY);
+      // Absence is already the desired state; no delete I/O needed.
       return;
     }
     if (!parsed) {

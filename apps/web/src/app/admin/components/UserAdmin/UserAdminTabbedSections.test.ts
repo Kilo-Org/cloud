@@ -1,17 +1,32 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
-import React, { act, createElement, useContext, useEffect, useState } from 'react';
-import type { createRoot as createReactRoot, Root } from 'react-dom/client';
+import React, { act, createElement, useContext, useEffect, useState, type ReactNode } from 'react';
 import type { UserDetailProps } from '@/types/admin';
+import type { GuiCreditCategory } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
+import type { createRoot as createRootFactory } from 'react-dom/client';
 import type { UserAdminTabbedSections as UserAdminTabbedSectionsComponent } from './UserAdminTabbedSections';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
+
+type LinkedomModule = {
+  parseHTML: (
+    html: string,
+    globals: Pick<typeof globalThis, 'setTimeout' | 'clearTimeout'> & { location: URL }
+  ) => { window: typeof globalThis; document: Document };
+};
+
+const requireFromHere = createRequire(__filename);
+const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+
+const mockRouterReplace = jest.fn<(href: string, options?: { scroll?: boolean }) => void>();
+const mockRouterRefresh = jest.fn();
+const mockUsePathname = jest.fn(() => '/admin/users/user-1');
+let mockOnValueChange: ((value: string) => void) | undefined;
 
 const mockMounts: Record<string, number> = {};
 const mockTabListeners = new Set<() => void>();
 let mockTabParam: string | null = null;
 let mockTabVersion = 0;
-const mockRouterReplace = jest.fn<(url: string, options?: { scroll?: boolean }) => void>();
 
 function mockSetTabParam(value: string | null) {
   mockTabParam = value;
@@ -58,14 +73,8 @@ jest.mock('next/navigation', () => ({
     React.useSyncExternalStore(mockSubscribeTab, mockGetTabVersion, mockGetTabVersion);
     return new URLSearchParams(mockTabParam ? `tab=${mockTabParam}` : '');
   },
-  usePathname: () => '/admin/users/user-1',
-  useRouter: () => ({
-    replace: (url: string, options?: { scroll?: boolean }) => {
-      mockRouterReplace(url, options);
-      const parsed = new URL(url, 'https://example.test');
-      mockSetTabParam(parsed.searchParams.get('tab'));
-    },
-  }),
+  useRouter: () => ({ replace: mockRouterReplace, refresh: mockRouterRefresh }),
+  usePathname: () => mockUsePathname(),
 }));
 
 const mockTabsContext = React.createContext<{
@@ -81,16 +90,18 @@ jest.mock('@/components/ui/tabs', () => {
   }: {
     value: string;
     onValueChange: (value: string) => void;
-    children?: React.ReactNode;
-  }) =>
-    createElement(
+    children?: ReactNode;
+  }) => {
+    mockOnValueChange = onValueChange;
+    return createElement(
       mockTabsContext.Provider,
       { value: { value, onValueChange } },
-      createElement('div', null, children)
+      createElement('div', { 'data-active-tab': value }, children)
     );
-  const TabsList = ({ children }: { children?: React.ReactNode }) =>
+  };
+  const TabsList = ({ children }: { children?: ReactNode }) =>
     createElement('div', { role: 'tablist' }, children);
-  const TabsTrigger = ({ value, children }: { value: string; children?: React.ReactNode }) => {
+  const TabsTrigger = ({ value, children }: { value: string; children?: ReactNode }) => {
     const context = useContext(mockTabsContext);
     const active = context.value === value;
     return createElement(
@@ -98,6 +109,7 @@ jest.mock('@/components/ui/tabs', () => {
       {
         type: 'button',
         role: 'tab',
+        'data-tab': value,
         'data-tab-trigger': value,
         'data-state': active ? 'active' : 'inactive',
         onClick: () => context.onValueChange(value),
@@ -116,7 +128,7 @@ jest.mock('@/components/ui/tabs', () => {
     forceMount?: boolean;
     hidden?: boolean;
     className?: string;
-    children?: React.ReactNode;
+    children?: ReactNode;
   }) => {
     const context = useContext(mockTabsContext);
     const active = context.value === value;
@@ -126,6 +138,7 @@ jest.mock('@/components/ui/tabs', () => {
       {
         'data-panel': value,
         'data-state': active ? 'active' : 'inactive',
+        'data-content': active ? value : undefined,
         hidden: active ? undefined : hidden,
         className,
       },
@@ -160,25 +173,36 @@ jest.mock('./UserAdminGdprRemoval', () => ({
   UserAdminGdprRemoval: mockProbe('admin-tools'),
 }));
 
-type LinkedomModule = {
-  parseHTML: (html: string) => { window: typeof globalThis; document: Document };
-};
-
 function installDom() {
-  const requireFromHere = createRequire(__filename);
-  const { window, document } = (requireFromHere('linkedom') as LinkedomModule).parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>'
+  const location = new URL('https://example.test/admin/users/user-1');
+  const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
+    '<html><body><div id="root"></div></body></html>',
+    { setTimeout, clearTimeout, location }
   );
-  if (!window.location) {
-    Object.defineProperty(window, 'location', {
-      value: new URL('https://example.test/'),
-      configurable: true,
-    });
-  }
-  const container = document.getElementById('root');
-  if (!container) throw new Error('React root missing');
-  const globals = {
-    window,
+  const history = {
+    state: null as unknown,
+    replaceState: jest.fn((state: unknown, _title: string, url: string) => {
+      history.state = state;
+      const parsed = new URL(url, location.href);
+      location.pathname = parsed.pathname;
+      location.search = parsed.search;
+      location.hash = parsed.hash;
+    }),
+  };
+  Object.defineProperty(window, 'history', {
+    configurable: true,
+    writable: true,
+    value: history,
+  });
+  const pageWindow = new Proxy(window, {
+    get(target, property, receiver) {
+      if (property === 'location') return location;
+      return Reflect.get(target, property, receiver);
+    },
+  }) as typeof window;
+  const globals: Record<string, unknown> = {
+    React,
+    window: pageWindow,
     document,
     HTMLElement: window.HTMLElement,
     HTMLButtonElement: window.HTMLButtonElement,
@@ -191,7 +215,7 @@ function installDom() {
     Event: window.Event,
     CustomEvent: window.CustomEvent,
     navigator: window.navigator,
-    location: window.location,
+    location,
     IS_REACT_ACT_ENVIRONMENT: true,
   };
   const previous = new Map(
@@ -200,8 +224,14 @@ function installDom() {
   for (const [name, value] of Object.entries(globals)) {
     Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
   }
+  const container = document.getElementById('root');
+  if (!container) throw new Error('Missing test root');
   return {
-    container,
+    container: container as HTMLElement,
+    window: pageWindow,
+    location,
+    history,
+    mockReplaceState: history.replaceState,
     cleanup: () => {
       for (const [name, descriptor] of previous) {
         if (descriptor) Object.defineProperty(globalThis, name, descriptor);
@@ -211,15 +241,19 @@ function installDom() {
   };
 }
 
-const mockUser = {
+const userProps = {
   id: 'user-1',
+  google_user_email: '',
+  organization_memberships: [],
   promoCreditCategories: [],
-} as unknown as UserDetailProps & { promoCreditCategories: [] };
+} as unknown as UserDetailProps & {
+  promoCreditCategories: readonly GuiCreditCategory[];
+};
 
 describe('UserAdminTabbedSections', () => {
   let dom: ReturnType<typeof installDom>;
-  let root: Root;
-  let createRoot: typeof createReactRoot;
+  let root: ReturnType<typeof createRootFactory> | undefined;
+  let createRoot: typeof createRootFactory;
   let UserAdminTabbedSections: typeof UserAdminTabbedSectionsComponent;
 
   function panel(tab: string) {
@@ -236,10 +270,46 @@ describe('UserAdminTabbedSections', () => {
     return dom.container.querySelector(`[data-probe="${tab}"]`);
   }
 
-  async function render() {
+  function activeTab(): string | null {
+    return (
+      dom.container.querySelector('[data-active-tab]')?.getAttribute('data-active-tab') ?? null
+    );
+  }
+
+  function activeContent(): string | null {
+    return dom.container.querySelector('[data-content]')?.getAttribute('data-content') ?? null;
+  }
+
+  function lastReplaceUrl(): URL {
+    const call = dom.mockReplaceState.mock.calls[dom.mockReplaceState.mock.calls.length - 1];
+    return new URL(call?.[2] ?? '', 'https://example.test');
+  }
+
+  async function renderComponent(search = '', hash = '') {
+    const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
+    mockSetTabParam(params.get('tab'));
+    dom.location.pathname = '/admin/users/user-1';
+    dom.location.search = search;
+    dom.location.hash = hash;
+    root = createRoot(dom.container);
     await act(async () => {
-      root.render(createElement(UserAdminTabbedSections, { ...mockUser }));
+      root?.render(createElement(UserAdminTabbedSections, userProps));
+    });
+  }
+
+  async function render() {
+    root = createRoot(dom.container);
+    await act(async () => {
+      root?.render(createElement(UserAdminTabbedSections, userProps));
       await Promise.resolve();
+    });
+  }
+
+  async function selectTab(value: string) {
+    const button = dom.container.querySelector(`[data-tab="${value}"]`);
+    if (!button) throw new Error(`Missing tab button: ${value}`);
+    await act(async () => {
+      button.dispatchEvent(new (dom.window.Event as typeof Event)('click', { bubbles: true }));
     });
   }
 
@@ -252,22 +322,172 @@ describe('UserAdminTabbedSections', () => {
   }
 
   beforeEach(async () => {
+    root = undefined;
     jest.clearAllMocks();
+    mockRouterReplace.mockReset();
+    mockRouterRefresh.mockReset();
+    mockUsePathname.mockClear();
+    mockOnValueChange = undefined;
     for (const key of Object.keys(mockMounts)) delete mockMounts[key];
     mockTabParam = null;
     mockTabVersion = 0;
     mockTabListeners.clear();
     dom = installDom();
+    dom.mockReplaceState.mockClear();
+    dom.mockReplaceState.mockImplementation((state, _title, url) => {
+      dom.history.state = state;
+      const parsed = new URL(url, 'https://example.test');
+      dom.location.pathname = parsed.pathname;
+      dom.location.search = parsed.search;
+      dom.location.hash = parsed.hash;
+    });
+    dom.location.pathname = '/admin/users/user-1';
+    dom.location.search = '';
+    dom.location.hash = '';
+    dom.history.state = { from: 'test' };
     ({ createRoot } = await import('react-dom/client'));
     ({ UserAdminTabbedSections } = await import('./UserAdminTabbedSections'));
-    root = createRoot(dom.container);
   });
 
   afterEach(async () => {
-    await act(async () => {
-      root.unmount();
-    });
+    if (root) {
+      await act(async () => root?.unmount());
+    }
     dom.cleanup();
+  });
+
+  it('derives the initial active tab from the tab search parameter', async () => {
+    await renderComponent('?tab=organizations', '');
+
+    expect(activeTab()).toBe('organizations');
+    expect(activeContent()).toBe('organizations');
+    expect(mockRouterReplace).not.toHaveBeenCalled();
+    expect(dom.mockReplaceState).not.toHaveBeenCalled();
+  });
+
+  it('defaults to billing when the tab parameter is missing', async () => {
+    await renderComponent('', '');
+
+    expect(activeTab()).toBe('billing');
+    expect(activeContent()).toBe('billing');
+  });
+
+  it('defaults to billing when the tab parameter is invalid', async () => {
+    await renderComponent('?tab=unknown', '');
+
+    expect(activeTab()).toBe('billing');
+    expect(activeContent()).toBe('billing');
+  });
+
+  it('updates state and URL without router navigation while keeping query and hash', async () => {
+    await renderComponent('?foo=bar', '#section');
+
+    expect(activeTab()).toBe('billing');
+
+    await selectTab('organizations');
+
+    expect(activeTab()).toBe('organizations');
+    expect(activeContent()).toBe('organizations');
+    expect(mockRouterReplace).not.toHaveBeenCalled();
+    expect(dom.mockReplaceState).toHaveBeenCalledTimes(1);
+    expect(dom.mockReplaceState.mock.calls[0]?.[0]).toEqual({ from: 'test' });
+    const url = lastReplaceUrl();
+    expect(url.pathname).toBe('/admin/users/user-1');
+    expect(url.searchParams.get('foo')).toBe('bar');
+    expect(url.searchParams.get('tab')).toBe('organizations');
+    expect(url.hash).toBe('#section');
+
+    await selectTab('billing');
+
+    expect(activeTab()).toBe('billing');
+    expect(mockRouterReplace).not.toHaveBeenCalled();
+    expect(dom.mockReplaceState).toHaveBeenCalledTimes(2);
+    const billingUrl = lastReplaceUrl();
+    expect(billingUrl.searchParams.get('foo')).toBe('bar');
+    expect(billingUrl.searchParams.has('tab')).toBe(false);
+    expect(billingUrl.hash).toBe('#section');
+  });
+
+  it('skips replaceState when the target URL matches the current URL', async () => {
+    await renderComponent('?tab=organizations&foo=bar', '');
+
+    await selectTab('organizations');
+
+    expect(activeTab()).toBe('organizations');
+    expect(dom.mockReplaceState).not.toHaveBeenCalled();
+    expect(mockRouterReplace).not.toHaveBeenCalled();
+  });
+
+  it('still updates the active tab when replaceState throws', async () => {
+    dom.mockReplaceState.mockImplementation(() => {
+      throw new Error('SecurityError');
+    });
+    await renderComponent('', '');
+
+    await selectTab('admin-tools');
+
+    expect(activeTab()).toBe('admin-tools');
+    expect(activeContent()).toBe('admin-tools');
+    expect(dom.mockReplaceState).toHaveBeenCalledTimes(1);
+    expect(mockRouterReplace).not.toHaveBeenCalled();
+  });
+
+  it('re-syncs the active tab on popstate navigation', async () => {
+    await renderComponent('', '');
+
+    dom.location.search = '?tab=kiloclaw';
+    await act(async () => {
+      dom.window.dispatchEvent(new (dom.window.Event as typeof Event)('popstate'));
+    });
+    expect(activeTab()).toBe('kiloclaw');
+    expect(activeContent()).toBe('kiloclaw');
+
+    dom.location.search = '';
+    await act(async () => {
+      dom.window.dispatchEvent(new (dom.window.Event as typeof Event)('popstate'));
+    });
+    expect(activeTab()).toBe('billing');
+    expect(activeContent()).toBe('billing');
+  });
+
+  it('re-syncs the active tab when search params change externally', async () => {
+    await renderComponent('?tab=organizations', '');
+
+    await act(async () => {
+      mockSetTabParam('kiloclaw');
+    });
+    expect(activeTab()).toBe('kiloclaw');
+    expect(activeContent()).toBe('kiloclaw');
+
+    await act(async () => {
+      mockSetTabParam(null);
+    });
+    expect(activeTab()).toBe('billing');
+    expect(activeContent()).toBe('billing');
+  });
+
+  it('keeps local tab selection when re-rendered with unchanged search params', async () => {
+    await renderComponent('', '');
+
+    await selectTab('organizations');
+    await act(async () => {
+      root?.render(createElement(UserAdminTabbedSections, userProps));
+    });
+
+    expect(activeTab()).toBe('organizations');
+    expect(activeContent()).toBe('organizations');
+  });
+
+  it('ignores invalid tab values', async () => {
+    await renderComponent('', '');
+
+    await act(async () => {
+      mockOnValueChange?.('not-a-tab');
+    });
+
+    expect(activeTab()).toBe('billing');
+    expect(dom.mockReplaceState).not.toHaveBeenCalled();
+    expect(mockRouterReplace).not.toHaveBeenCalled();
   });
 
   it('mounts only the billing panel initially and falls back to billing for invalid tabs', async () => {
@@ -310,9 +530,7 @@ describe('UserAdminTabbedSections', () => {
     expect(probe('billing')?.querySelector('[data-draft="billing"]')?.textContent).toBe('2');
 
     await click(trigger('organizations'));
-    expect(mockRouterReplace).toHaveBeenLastCalledWith('/admin/users/user-1?tab=organizations', {
-      scroll: false,
-    });
+    expect(dom.location.search).toBe('?tab=organizations');
     expect(panel('billing')?.getAttribute('data-state')).toBe('inactive');
     expect(panel('billing')?.hasAttribute('hidden')).toBe(true);
     expect(panel('billing')?.className).toContain('data-[state=inactive]:hidden');
@@ -326,7 +544,7 @@ describe('UserAdminTabbedSections', () => {
     );
 
     await click(trigger('billing'));
-    expect(mockRouterReplace).toHaveBeenLastCalledWith('/admin/users/user-1', { scroll: false });
+    expect(dom.location.search).toBe('');
     expect(panel('billing')?.getAttribute('data-state')).toBe('active');
     expect(panel('billing')?.hasAttribute('hidden')).toBe(false);
     expect(panel('organizations')?.getAttribute('data-state')).toBe('inactive');

@@ -1,6 +1,6 @@
 'use client';
 
-import { useSearchParams, useRouter, usePathname } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import type { UserDetailProps } from '@/types/admin';
@@ -24,6 +24,7 @@ const VALID_TABS = ['billing', 'organizations', 'kiloclaw', 'admin-tools'] as co
 type Tab = (typeof VALID_TABS)[number];
 const isValidTab = (value: string | null): value is Tab =>
   value !== null && (VALID_TABS as readonly string[]).includes(value);
+const resolveTab = (value: string | null): Tab => (isValidTab(value) ? value : 'billing');
 
 const tabTriggerClass =
   'text-muted-foreground hover:text-foreground data-[state=active]:border-foreground data-[state=active]:text-foreground rounded-none border-b-2 border-transparent px-0 py-3 text-sm font-medium transition-colors data-[state=active]:border-0 data-[state=active]:border-b-2 data-[state=active]:bg-transparent data-[state=active]:shadow-none';
@@ -32,11 +33,8 @@ export function UserAdminTabbedSections(
   user: UserDetailProps & { promoCreditCategories: readonly GuiCreditCategory[] }
 ) {
   const searchParams = useSearchParams();
-  const router = useRouter();
-  const pathname = usePathname();
-
   const tabParam = searchParams.get('tab');
-  const activeTab: Tab = isValidTab(tabParam) ? tabParam : 'billing';
+  const [activeTab, setActiveTab] = useState<Tab>(() => resolveTab(tabParam));
   const [visitedTabs, setVisitedTabs] = useState<ReadonlySet<Tab>>(() => new Set([activeTab]));
 
   useEffect(() => {
@@ -48,19 +46,39 @@ export function UserAdminTabbedSections(
     });
   }, [activeTab]);
 
-  const onTabChange = useCallback(
-    (value: string) => {
-      const params = new URLSearchParams(searchParams.toString());
-      if (value === 'billing') {
-        params.delete('tab');
-      } else {
-        params.set('tab', value);
-      }
-      const qs = params.toString();
-      router.replace(`${pathname}${qs ? `?${qs}` : ''}`, { scroll: false });
-    },
-    [searchParams, router, pathname]
-  );
+  useEffect(() => {
+    setActiveTab(resolveTab(tabParam));
+  }, [tabParam]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const params = new URLSearchParams(window.location.search);
+      setActiveTab(resolveTab(params.get('tab')));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const onTabChange = useCallback((value: string) => {
+    if (!isValidTab(value)) return;
+    setActiveTab(value);
+
+    const params = new URLSearchParams(window.location.search);
+    if (value === 'billing') {
+      params.delete('tab');
+    } else {
+      params.set('tab', value);
+    }
+    const qs = params.toString();
+    const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`;
+    const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (nextUrl === currentUrl) return;
+    try {
+      window.history.replaceState(window.history.state, '', nextUrl);
+    } catch {
+      // Restricted environments can reject history updates; tab state still updates.
+    }
+  }, []);
 
   return (
     <div className="flex flex-col gap-6">

@@ -535,15 +535,14 @@ export function IdleAuth({
       )}
 
       {showDivider && (
-        // The default border token vanishes into the warm light canvas and
-        // the near-black dark surface, so the rule takes a concrete neutral
-        // hairline that keeps the same readable weight in both schemes.
+        // The rule uses the Focus border token, which tracks the control
+        // boundary in both schemes and stays legible against each canvas.
         <View className="flex-row items-center gap-3">
-          <View className="h-px flex-1 bg-neutral-300 dark:bg-neutral-700" />
+          <View className="h-px flex-1 bg-border" />
           <Text variant="muted" className="text-xs">
             {t('login.or')}
           </Text>
-          <View className="h-px flex-1 bg-neutral-300 dark:bg-neutral-700" />
+          <View className="h-px flex-1 bg-border" />
         </View>
       )}
 
@@ -596,7 +595,7 @@ export function IdleAuth({
             const { height, y } = event.nativeEvent.layout;
             setEmailInputBottom(y + height);
           }}
-          className="bg-card dark:bg-card"
+          className="bg-card dark:bg-secondary"
         />
         {/* The action's own box, so what the keyboard can cover below the input is
             the message (the field block past the input) plus this action. The
@@ -666,12 +665,7 @@ export function IdleAuth({
     // form on compact screens and when the keyboard is open. On tall
     // viewports `mt-auto` grounds it at the bottom safe area while the step
     // content above stays grouped with the header.
-    <View
-      className={cn(
-        'gap-1 border-t-[0.5px] border-neutral-300 pt-3 dark:border-neutral-700',
-        !compact && 'mt-auto'
-      )}
-    >
+    <View className={cn('gap-1 border-t-[0.5px] border-hair-soft pt-3', !compact && 'mt-auto')}>
       {/* A concise consent lead-in sits above the two standalone legal links,
           so the document names appear once, on the controls that open them.
           One `Text` lets the platform lay out LTR, RTL, and unspaced scripts

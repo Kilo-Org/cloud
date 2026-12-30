@@ -17,15 +17,26 @@ import {
   setAdminAccessSinkForTest,
   type AdminAccessEvent,
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
-import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
-import { rootRouter } from '@/routers/root-router';
-import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createCallerForRouter,
+  createSessionCallerForRouter,
+  type CallerForRouterOptions,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { createCallerFactory, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { codeIndexingRouter } from './code-indexing-router';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
   ALLOWED_ADMIN_ADDRESS,
   OFF_NETWORK_ADDRESS,
   withEnforcedAdminNetwork,
 } from '@/tests/helpers/admin-network.helper';
+
+const testRouter = createTRPCRouter({ codeIndexing: codeIndexingRouter });
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 /** The one account the configured list enables; see the config mock below. */
 const ALLOWLISTED_USER_ID = '0b6f5c1e-7d1a-4c55-9a43-2f1b2b6d9e01';
@@ -58,7 +69,7 @@ const milvusDeletes = () =>
   jest.requireMock<{ __milvusDeletes: MilvusDelete[] }>('@/lib/code-indexing/milvus')
     .__milvusDeletes;
 
-const createRootCaller = createCallerFactory(rootRouter);
+const createRootCaller = createCallerFactory(testRouter);
 
 /** Test-only caller bound to a real user row and a legacy signed organization claim. */
 async function createSignedCallerForUser(userId: string, signedOrganizationId: string) {

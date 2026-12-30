@@ -14,7 +14,21 @@ import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/or
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq } from 'drizzle-orm';
-import { createBearerCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createBearerCallerForRouter,
+  createSessionCallerForRouter,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { organizationGroupsRouter } from './organization-groups-router';
+
+const testRouter = createTRPCRouter({
+  organizations: createTRPCRouter({ groups: organizationGroupsRouter }),
+});
+const createBearerCallerForUser = (userId: string) =>
+  createBearerCallerForRouter(testRouter, userId);
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 const agentDoc = {
   tools: { browser_open: 'ask' },

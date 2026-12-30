@@ -3,7 +3,8 @@ import { and, eq } from 'drizzle-orm';
 import { security_audit_log } from '@kilocode/db/schema';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter, createSessionCallerForRouter } from '@/routers/router-test-caller';
 import {
   OFF_NETWORK_ADDRESS,
   withAdminStepUpEnabled,
@@ -11,6 +12,8 @@ import {
 } from '@/tests/helpers/admin-network.helper';
 import { SecurityAuditLogAction } from '@/lib/security-agent/core/enums';
 import { securityAuditLogRouter } from './security-audit-log-router';
+
+const testRouter = createTRPCRouter({ securityAuditLog: securityAuditLogRouter });
 
 const STAFF_ACTOR = {
   actor_id: 'staff-actor',
@@ -80,7 +83,7 @@ describe('securityAuditLog shows an account its own log with staff actors masked
 
   it('masks staff actors for an account without the platform admin flag', async () => {
     const user = await insertUserWithEntries({ google_user_email: 'engineer-viewer@kilocode.ai' });
-    const caller = await createSessionCallerForUser(user.id);
+    const caller = await createSessionCallerForRouter(testRouter, user.id);
 
     const { logs } = await caller.securityAuditLog.list({});
     const actors = actorsByResource(logs);
@@ -97,7 +100,7 @@ describe('securityAuditLog shows an account its own log with staff actors masked
 
   it('never confirms a masked staff address through the actor filter', async () => {
     const user = await insertUserWithEntries({ google_user_email: 'filter-viewer@example.test' });
-    const caller = await createSessionCallerForUser(user.id);
+    const caller = await createSessionCallerForRouter(testRouter, user.id);
     const resources = async (actorEmail: string) =>
       (await caller.securityAuditLog.list({ actorEmail })).logs.map(log => log.resource_id);
 
@@ -114,7 +117,9 @@ describe('securityAuditLog shows an account its own log with staff actors masked
 
     await withEnforcedAdminNetwork(async () => {
       // Off the admin network, so a guard run would refuse.
-      const caller = await createCallerForUser(admin.id, { headers: OFF_NETWORK_ADDRESS });
+      const caller = await createCallerForRouter(testRouter, admin.id, {
+        headers: OFF_NETWORK_ADDRESS,
+      });
 
       const { logs } = await caller.securityAuditLog.list({});
       expect(actorsByResource(logs)['staff-resource']).toEqual(MASKED_ACTOR);
@@ -132,7 +137,7 @@ describe('securityAuditLog shows an account its own log with staff actors masked
 
     await withEnforcedAdminNetwork(() =>
       withAdminStepUpEnabled(async () => {
-        const caller = await createSessionCallerForUser(admin.id, {
+        const caller = await createSessionCallerForRouter(testRouter, admin.id, {
           headers: OFF_NETWORK_ADDRESS,
         });
 
@@ -157,7 +162,7 @@ describe('securityAuditLog shows an account its own log with staff actors masked
       is_admin: true,
       blocked_reason: 'blocked for test',
     });
-    const caller = await createCallerForUser(blockedAdmin.id);
+    const caller = await createCallerForRouter(testRouter, blockedAdmin.id);
 
     const { logs } = await caller.securityAuditLog.list({});
     const actors = actorsByResource(logs);
@@ -220,7 +225,7 @@ describe('securityAuditLog enforces personal tenant scope', () => {
       google_user_email: 'export-auditor@example.test',
       google_user_name: 'Export Auditor',
     });
-    const caller = await createSessionCallerForUser(user.id);
+    const caller = await createSessionCallerForRouter(testRouter, user.id);
     const startTime = new Date(Date.now() - 60 * 60 * 1000).toISOString();
     const endTime = new Date(Date.now() + 60 * 60 * 1000).toISOString();
 
@@ -280,7 +285,7 @@ describe('securityAuditLog enforces personal tenant scope', () => {
       actor_name: '=SUM(A1)',
       metadata: { value: '=2+2' },
     });
-    const caller = await createSessionCallerForUser(user.id);
+    const caller = await createSessionCallerForRouter(testRouter, user.id);
 
     const csv = await caller.securityAuditLog.export({ format: 'csv' });
     const rows = csv.data.split('\n');
@@ -315,7 +320,7 @@ describe('securityAuditLog enforces personal tenant scope', () => {
     const { logs } = await personalOnly.list({});
     expect(actorsByResource(logs)['staff-resource']).toEqual(MASKED_ACTOR);
 
-    const personal = await createCallerForUser(user.id);
+    const personal = await createCallerForRouter(testRouter, user.id);
     await expect(personal.securityAuditLog.getSummary()).resolves.toMatchObject({
       totalEvents: 2,
     });

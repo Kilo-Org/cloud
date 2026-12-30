@@ -17,6 +17,7 @@ import {
 } from '@kilocode/web-shared/lib/service-fees/checkout';
 import { createServiceFeeStores } from '@kilocode/web-shared/lib/service-fees/drizzle-store';
 import { getEffectiveOrganizationServiceFeeExemption } from '@kilocode/web-shared/lib/service-fees/organization-exemptions';
+import type { OrganizationPayerFamily } from '@kilocode/worker-utils/account-access';
 import { getOrganizationPaymentTrustMetadata } from './organization-billing';
 
 function createOrgAutoTopUpFeeDeps(client: Stripe): ServiceFeeCheckoutDependencies {
@@ -45,13 +46,14 @@ export async function createOrgAutoTopUpSetupCheckoutSession(
   organizationId: string,
   stripeCustomerId: string,
   amountCents: number = DEFAULT_ORG_AUTO_TOP_UP_AMOUNT_CENTS,
-  thresholdCents: number = DEFAULT_ORG_AUTO_TOP_UP_THRESHOLD_CENTS
+  thresholdCents: number = DEFAULT_ORG_AUTO_TOP_UP_THRESHOLD_CENTS,
+  payerFamily?: OrganizationPayerFamily | null | undefined
 ): Promise<string | null> {
   const paidCreditTerms = getPaidCreditTerms('stripe');
   const amountLabel = formatCents(amountCents);
   const thresholdLabel = formatCents(thresholdCents);
   const client = await getStripeClient();
-  const trustMetadata = await getOrganizationPaymentTrustMetadata(organizationId);
+  const trustMetadata = await getOrganizationPaymentTrustMetadata(organizationId, payerFamily);
   const feeDeps = createOrgAutoTopUpFeeDeps(client);
   const prepared = await prepareTopUpCheckoutFee({
     flow: 'organization_auto_top_up_setup',

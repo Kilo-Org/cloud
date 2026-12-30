@@ -1,7 +1,7 @@
 /* eslint-disable max-lines -- the Row 3.3 hook FSM suite shares this single owned test file with the pure upload-contract helpers */
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type ImageResult } from 'expo-image-manipulator';
 
 import { i18n } from '@/i18n';
@@ -501,6 +501,15 @@ async function addDocument(): Promise<void> {
 }
 
 async function settle(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
   await Promise.resolve();
   await Promise.resolve();
   await Promise.resolve();
@@ -2438,15 +2447,64 @@ describe('local delivery', () => {
     expect(local().attachments.map(chip => [chip.status, chip.progress])).toEqual([
       ['local', null],
     ]);
+    expect(local().attachments[0]).toMatchObject({
+      localUri: 'file:///cache/photo.png',
+      localFileOwned: false,
+      metadataStripFailed: undefined,
+    });
     expect(isAnyAttachmentUploading(local().attachments)).toBe(false);
+    expect(hoisted.encodeLocalImage).not.toHaveBeenCalled();
+    expect(hoisted.manipulate).not.toHaveBeenCalled();
+    expect(hoisted.saveAsync).not.toHaveBeenCalled();
     expect(await readLocal()).toEqual({
       ok: true,
       wire: undefined,
       submission: undefined,
       images: [{ media: 'image/jpeg', data: 'AAAA' }],
     });
-    expect(hoisted.encodeLocalImage).toHaveBeenCalledWith('file:///cache/stripped.jpg');
+    expect(hoisted.encodeLocalImage).toHaveBeenCalledTimes(1);
+    expect(hoisted.encodeLocalImage).toHaveBeenCalledWith('file:///cache/photo.png');
+    expect(hoisted.manipulate).not.toHaveBeenCalled();
+    expect(hoisted.saveAsync).not.toHaveBeenCalled();
     expect(hoisted.uploadOne).not.toHaveBeenCalled();
+    renderer.unmount();
+  });
+
+  it('performs no selection-time native pass and exactly one encode per image at send', async () => {
+    hoisted.encodeLocalImage.mockImplementation(uri =>
+      Promise.resolve({ media: 'image/jpeg', data: uri })
+    );
+    const renderer = await mountLocal();
+    const candidates = ['a.png', 'b.png', 'c.png'].map(name => ({
+      name,
+      uri: `file:///cache/${name}`,
+    }));
+    await act(async () => {
+      await local().addCandidates(candidates);
+    });
+
+    // Selection happens without a native decode/strip/cache-write pass.
+    expect(hoisted.manipulate).not.toHaveBeenCalled();
+    expect(hoisted.rendered).not.toHaveBeenCalled();
+    expect(hoisted.saveAsync).not.toHaveBeenCalled();
+    expect(hoisted.encodeLocalImage).not.toHaveBeenCalled();
+    expect(local().attachments.map(chip => chip.localUri)).toEqual([
+      'file:///cache/a.png',
+      'file:///cache/b.png',
+      'file:///cache/c.png',
+    ]);
+
+    // Send performs exactly one bounded encode per image, passed the original
+    // picked URI rather than a stripped or app-owned cache copy.
+    await readLocal();
+    expect(hoisted.encodeLocalImage).toHaveBeenCalledTimes(candidates.length);
+    expect(hoisted.encodeLocalImage.mock.calls.map(call => call[0])).toEqual([
+      'file:///cache/a.png',
+      'file:///cache/b.png',
+      'file:///cache/c.png',
+    ]);
+    expect(hoisted.manipulate).not.toHaveBeenCalled();
+    expect(hoisted.saveAsync).not.toHaveBeenCalled();
     renderer.unmount();
   });
 
@@ -2771,5 +2829,300 @@ describe('useAgentAttachmentUpload — live progress store', () => {
     expect(store.getSnapshot('other', null)).toBe(0.2);
     expect(store.getSnapshot('overflow', null)).toBeNull();
     expect(updates).toEqual([0.5]);
+  });
+});
+
+describe('useAgentAttachmentUpload — concurrent upload progress', () => {
+  type UploadCall = {
+    onProgress?: (progress: number) => void;
+    onAdmitted?: (key: string) => void;
+    resolve: (value: { key: string }) => void;
+    reject: (reason?: unknown) => void;
+  };
+
+  const batchHookRef: { current: HookApi | undefined } = { current: undefined };
+  let renderCount = 0;
+  let uploadCalls: UploadCall[] = [];
+  let frames = new Map<number, () => void>();
+  let nextFrameId = 0;
+  let frameScheduleCount = 0;
+
+  function BatchHarness() {
+    renderCount += 1;
+    batchHookRef.current = useAgentAttachmentUpload();
+    return null;
+  }
+
+  function batchHook(): HookApi {
+    const current = batchHookRef.current;
+    if (!current) {
+      throw new Error('batch hook was not mounted');
+    }
+    return current;
+  }
+
+  async function mountBatch(): Promise<TestRenderer.ReactTestRenderer> {
+    const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    await act(() => {
+      ref.current = TestRenderer.create(createElement(BatchHarness));
+    });
+    const renderer = ref.current;
+    if (!renderer) {
+      throw new Error('renderer was not created');
+    }
+    return renderer;
+  }
+
+  async function addTwoDocuments(): Promise<void> {
+    await act(async () => {
+      await batchHook().addCandidates([
+        { name: 'a.pdf', uri: 'file:///cache/a.pdf' },
+        { name: 'b.pdf', uri: 'file:///cache/b.pdf' },
+      ]);
+    });
+  }
+
+  async function runScheduledFrames(): Promise<void> {
+    const pending = [...frames.values()];
+    frames = new Map();
+    await act(() => {
+      for (const frame of pending) {
+        frame();
+      }
+    });
+  }
+
+  beforeEach(() => {
+    hoisted.uploadOne.mockReset();
+    hoisted.releasePendingUploads.mockReset();
+    hoisted.releasePendingUploads.mockReturnValue(undefined);
+    hoisted.announceForA11y.mockReset();
+    hoisted.announcingToastError.mockReset();
+    hoisted.measureLocalSize.mockReset();
+    hoisted.measureLocalSize.mockResolvedValue(1024);
+    hoisted.cancel.mockReset();
+    hoisted.fileDelete.mockReset();
+    hoisted.deletedUris.clear();
+    batchHookRef.current = undefined;
+    renderCount = 0;
+    uploadCalls = [];
+    frames = new Map();
+    nextFrameId = 0;
+    frameScheduleCount = 0;
+    vi.stubGlobal('requestAnimationFrame', (onFrame: FrameRequestCallback) => {
+      const id = (nextFrameId += 1);
+      frameScheduleCount += 1;
+      frames.set(id, () => {
+        onFrame(0);
+      });
+      return id;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+      frames.delete(id);
+    });
+    hoisted.uploadOne.mockImplementation(
+      (args: {
+        onProgress?: (progress: number) => void;
+        onTask?: (task: { cancel: () => void }) => void;
+        onAdmitted?: (key: string) => void;
+      }) => {
+        const { promise, resolve, reject } = Promise.withResolvers<{ key: string }>();
+        uploadCalls.push({
+          onProgress: args.onProgress,
+          onAdmitted: args.onAdmitted,
+          resolve,
+          reject,
+        });
+        args.onAdmitted?.('org/2026/08/uuid/file.pdf');
+        args.onTask?.({ cancel: hoisted.cancel });
+        return promise;
+      }
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('coalesces concurrent progress per attachment into the store without committing attachment state', async () => {
+    const renderer = await mountBatch();
+    await addTwoDocuments();
+    expect(uploadCalls).toHaveLength(2);
+    const store = batchHook().progressStore;
+    const [first, second] = batchHook().attachments;
+    if (!first || !second) {
+      throw new Error('attachments missing');
+    }
+    const notifications: string[] = [];
+    store.subscribe(first.id, () => {
+      notifications.push(`first:${store.getSnapshot(first.id, null)}`);
+    });
+    store.subscribe(second.id, () => {
+      notifications.push(`second:${store.getSnapshot(second.id, null)}`);
+    });
+    const beforeProgressRenders = renderCount;
+    const beforeFrames = frameScheduleCount;
+    const beforeAttachments = batchHook().attachments;
+
+    await act(() => {
+      uploadCalls[0]?.onProgress?.(0.25);
+      uploadCalls[0]?.onProgress?.(0.5);
+      uploadCalls[1]?.onProgress?.(0.4);
+    });
+
+    expect(frameScheduleCount - beforeFrames).toBe(2);
+    expect(batchHook().attachments).toBe(beforeAttachments);
+    expect(renderCount).toBe(beforeProgressRenders);
+
+    await runScheduledFrames();
+
+    expect(renderCount).toBe(beforeProgressRenders);
+    expect(batchHook().attachments).toBe(beforeAttachments);
+    expect(store.getSnapshot(first.id, null)).toBe(0.5);
+    expect(store.getSnapshot(second.id, null)).toBe(0.4);
+    expect(notifications).toEqual(['first:0.5', 'second:0.4']);
+
+    const settledAttachments = batchHook().attachments;
+    const rendersBeforeUnchanged = renderCount;
+    await act(() => {
+      uploadCalls[0]?.onProgress?.(0.5);
+      uploadCalls[1]?.onProgress?.(0.4);
+    });
+    await runScheduledFrames();
+
+    expect(renderCount).toBe(rendersBeforeUnchanged);
+    expect(batchHook().attachments).toBe(settledAttachments);
+    expect(notifications).toEqual(['first:0.5', 'second:0.4']);
+
+    await act(() => {
+      uploadCalls[0]?.onAdmitted?.('org/2026/08/uuid/file.pdf');
+    });
+    expect(renderCount).toBe(rendersBeforeUnchanged);
+    expect(batchHook().attachments).toBe(settledAttachments);
+    renderer.unmount();
+  });
+
+  it('keeps another upload queued when one upload is removed', async () => {
+    const renderer = await mountBatch();
+    await addTwoDocuments();
+    const [first, second] = batchHook().attachments;
+    if (!first || !second) {
+      throw new Error('attachments missing');
+    }
+
+    const store = batchHook().progressStore;
+    await act(() => {
+      uploadCalls[0]?.onProgress?.(0.3);
+      uploadCalls[1]?.onProgress?.(0.6);
+      batchHook().removeAttachment(first.id);
+    });
+    await runScheduledFrames();
+
+    expect(batchHook().attachments).toHaveLength(1);
+    expect(batchHook().attachments[0]?.id).toBe(second.id);
+    expect(store.getSnapshot(second.id, null)).toBe(0.6);
+    expect(store.getSnapshot(first.id, null)).toBeNull();
+    renderer.unmount();
+  });
+
+  it('never lets queued progress overwrite a terminal outcome or a cancellation', async () => {
+    const renderer = await mountBatch();
+    await addTwoDocuments();
+    const [first, second] = batchHook().attachments;
+    if (!first || !second) {
+      throw new Error('attachments missing');
+    }
+
+    const store = batchHook().progressStore;
+    await act(() => {
+      uploadCalls[1]?.onProgress?.(0.8);
+    });
+
+    // Removing the only attachment with pending progress retires its entry and
+    // drops the queued value, so a late progress callback cannot revive it.
+    await act(async () => {
+      batchHook().removeAttachment(second.id);
+      await settle();
+    });
+    expect(store.getSnapshot(second.id, null)).toBeNull();
+    uploadCalls[1]?.onProgress?.(0.9);
+    await runScheduledFrames();
+    expect(store.getSnapshot(second.id, null)).toBeNull();
+
+    await act(async () => {
+      uploadCalls[0]?.onProgress?.(0.7);
+      uploadCalls[0]?.resolve({ key: 'org/2026/08/uuid/file.pdf' });
+      await settle();
+    });
+    uploadCalls[0]?.onProgress?.(0.2);
+    uploadCalls[1]?.onProgress?.(0.9);
+    await runScheduledFrames();
+
+    expect(batchHook().attachments).toHaveLength(1);
+    expect(batchHook().attachments[0]).toMatchObject({ status: 'uploaded', progress: 1 });
+    expect(store.getSnapshot(first.id, null)).toBe(1);
+    renderer.unmount();
+  });
+
+  it('ignores progress from an earlier failed attempt after retry starts', async () => {
+    const renderer = await mountBatch();
+    await addTwoDocuments();
+    const first = batchHook().attachments[0];
+    if (!first) {
+      throw new Error('attachment missing');
+    }
+
+    const store = batchHook().progressStore;
+    await act(async () => {
+      uploadCalls[0]?.onProgress?.(0.4);
+      uploadCalls[0]?.reject(new TypeError('Network request failed'));
+      await settle();
+    });
+    await runScheduledFrames();
+    expect(batchHook().attachments[0]).toMatchObject({ status: 'error', progress: null });
+    expect(store.getSnapshot(first.id, null)).toBeNull();
+
+    await act(async () => {
+      batchHook().retryAttachment(first.id);
+      await settle();
+    });
+    expect(uploadCalls).toHaveLength(3);
+    expect(store.getSnapshot(first.id, null)).toBe(0);
+
+    await act(() => {
+      uploadCalls[2]?.onProgress?.(0.2);
+      uploadCalls[0]?.onProgress?.(0.95);
+    });
+    await runScheduledFrames();
+
+    expect(batchHook().attachments[0]).toMatchObject({ status: 'uploading', progress: 0 });
+    expect(store.getSnapshot(first.id, null)).toBe(0.2);
+    renderer.unmount();
+  });
+
+  it('drops pending progress on unmount without publishing a late frame', async () => {
+    const renderer = await mountBatch();
+    await addTwoDocuments();
+    const store = batchHook().progressStore;
+    let notifications = 0;
+    const onProgress = () => {
+      notifications += 1;
+    };
+    for (const attachment of batchHook().attachments) {
+      store.subscribe(attachment.id, onProgress);
+    }
+    await act(() => {
+      uploadCalls[0]?.onProgress?.(0.4);
+      uploadCalls[1]?.onProgress?.(0.5);
+    });
+
+    await act(() => {
+      renderer.unmount();
+    });
+    expect(store.size()).toBe(0);
+    uploadCalls[0]?.onProgress?.(0.8);
+    await runScheduledFrames();
+    expect(store.size()).toBe(0);
+    expect(notifications).toBe(0);
   });
 });

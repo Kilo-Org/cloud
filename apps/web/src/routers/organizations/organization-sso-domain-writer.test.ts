@@ -59,8 +59,20 @@ import {
   upsertDirectoryOrganization,
   upsertDirectorySubOrganization,
 } from '@/lib/scim/directory-sync';
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createSessionCallerForRouter,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { organizationSsoRouter } from './organization-sso-router';
+import { organizationAdminRouter } from './organization-admin-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+
+const testRouter = createTRPCRouter({
+  organizations: createTRPCRouter({ sso: organizationSsoRouter, admin: organizationAdminRouter }),
+});
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 /**
  * The mailbox (SSO) domain authority writers on the real schema, observed from

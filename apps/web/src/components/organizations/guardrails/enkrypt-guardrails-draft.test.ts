@@ -1,4 +1,7 @@
-import { createDefaultEnkryptInputDetectors } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
+import {
+  createDefaultEnkryptInputDetectors,
+  storableEnkryptInputDetectors,
+} from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
 import {
   configKey,
   draftsEqual,
@@ -83,6 +86,19 @@ describe('a policy saved on before its support was removed', () => {
     expect(draft.detectors.policy_violation.enabled).toBe(false);
     expect(draftsEqual(draft, savedResponse)).toBe(true);
   });
+
+  it('matches the stored policy normalization while preserving injection_attack', () => {
+    const detectors = createDefaultEnkryptInputDetectors();
+    detectors.injection_attack = { enabled: true, action: 'log' };
+    detectors.policy_violation = { ...detectors.policy_violation, enabled: true };
+
+    const draft = toDraftDetectors(detectors);
+
+    expect(draft.policy_violation).toEqual(
+      storableEnkryptInputDetectors(detectors).policy_violation
+    );
+    expect(draft.injection_attack).toEqual(detectors.injection_attack);
+  });
 });
 
 describe('draftsEqual', () => {
@@ -116,6 +132,24 @@ describe('draftsEqual', () => {
     );
 
     expect(draftsEqual(edited, { ...enabledDraft(), group_id: edited.group_id })).toBe(true);
+  });
+
+  it('treats reordered PII groups as the same configuration', () => {
+    const saved = enabledDraft();
+    saved.detectors.pii = { enabled: true, action: 'log', groups: ['api_key', 'credentials'] };
+    const reordered = structuredClone(saved);
+    reordered.detectors.pii.groups = ['credentials', 'api_key'];
+
+    expect(configKey(fromDraft(reordered))).toBe(configKey(fromDraft(saved)));
+    expect(draftsEqual(reordered, saved)).toBe(true);
+  });
+
+  it('treats null and empty group ids as the same configuration', () => {
+    const saved = enabledDraft();
+    const withoutGroup = { ...saved, group_id: '' };
+
+    expect(configKey(fromDraft(withoutGroup))).toBe(configKey(fromDraft(saved)));
+    expect(draftsEqual(withoutGroup, saved)).toBe(true);
   });
 });
 

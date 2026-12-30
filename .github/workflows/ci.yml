@@ -998,7 +998,7 @@ jobs:
 
       - name: Compute typecheck check cache key
         id: typecheck_key
-        if: ${{ needs.changes.outputs.force_full != 'true' }}
+        if: ${{ needs.changes.outputs.force_full != 'true' && contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') }}
         env:
           CHECK_KIND: typecheck
           CHECK_TARGET: trpc
@@ -1023,7 +1023,7 @@ jobs:
 
       - name: Compute lint check cache key
         id: lint_key
-        if: ${{ needs.changes.outputs.force_full != 'true' }}
+        if: ${{ needs.changes.outputs.force_full != 'true' && contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc') }}
         env:
           CHECK_KIND: lint
           CHECK_TARGET: trpc
@@ -1092,20 +1092,26 @@ jobs:
         if: ${{ startsWith(runner.name, 'kwf-spot-') && steps.plan.outputs.any == 'true' }}
         uses: ./.github/actions/pnpm-store
 
-      # The trpc rows read the declaration program (web + trpc), the extension
-      # closure (typecheck), and the mobile and harness SDK closures (a full
-      # lint runs apps/mobile and its harness SDK build). A root-only or wider
-      # install links unrelated workspaces for steps this job never runs.
+      # The trpc rows read the declaration program (web + trpc) and the
+      # extension closure (typecheck). Only a full lint runs apps/mobile and
+      # its harness SDK build, so the mobile and harness SDK closures are
+      # installed for that case alone. A root-only or wider install links
+      # unrelated workspaces for steps this job never runs.
       - name: Install dependencies
         if: steps.plan.outputs.any == 'true'
-        run: >-
-          pnpm install --frozen-lockfile --ignore-scripts
-          --filter '@kilocode/trpc...'
-          --filter 'kilo-extension...'
-          --filter 'kilo-app...'
-          --filter 'web...'
-          --filter '@kilocode/harness-sdk...'
-          --filter kilocode-monorepo
+        env:
+          FULL_LINT: ${{ contains(fromJSON(needs.changes.outputs.affected).full_checks, 'lint') && steps.plan.outputs.lint == 'true' }}
+        run: |
+          args=(
+            --filter '@kilocode/trpc...'
+            --filter 'kilo-extension...'
+            --filter 'web...'
+            --filter kilocode-monorepo
+          )
+          if [ "$FULL_LINT" = "true" ]; then
+            args+=(--filter 'kilo-app...' --filter '@kilocode/harness-sdk...')
+          fi
+          pnpm install --frozen-lockfile --ignore-scripts "${args[@]}"
 
       - name: Restore or build tRPC declarations
         if: steps.plan.outputs.any == 'true'
@@ -2775,6 +2781,8 @@ jobs:
   build-ai-gateway-secure-proxy:
     needs: changes
     if: needs.changes.outputs.ai_gateway_secure_proxy == 'true'
+    env:
+      CI_SKIP_NEXT_TYPECHECK: '1'
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
@@ -2839,26 +2847,84 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup pnpm
-        uses: ./.github/actions/ci-tools
-        with:
-          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
-
-      - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
-
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: Compute check cache key
+        id: check_key
+        if: ${{ needs.changes.outputs.force_full != 'true' }}
+        env:
+          CHECK_KIND: build
+          CHECK_TARGET: apps/ai-gateway-secure-proxy
+          CHECK_OS: ${{ runner.os }}
+          CHECK_ARCH: ${{ runner.arch }}
+        run: |
+          node scripts/ci/check-cache-key.mjs --kind "$CHECK_KIND" --target "$CHECK_TARGET" --os "$CHECK_OS" --arch "$CHECK_ARCH" >> "$GITHUB_OUTPUT"
+
+      - name: Restore check cache
+        id: check_cache
+        if: steps.check_key.outputs.cacheable == 'true'
+        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
+          key: ${{ steps.check_key.outputs.key }}
+
+      - name: Setup pnpm
+        if: steps.check_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
+
+      - name: Mount pnpm store
+        if: steps.check_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/pnpm-store
+
       - name: Install dependencies
+        if: steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm install --frozen-lockfile --filter 'ai-gateway-secure-proxy...' --filter kilocode-monorepo
 
+      - name: Cache Next.js build
+        if: steps.check_cache.outputs.cache-hit != 'true'
+        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: ${{ github.workspace }}/apps/ai-gateway-secure-proxy/.next/cache
+          key: ${{ runner.os }}-nextjs-ai-gateway-secure-proxy-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('apps/ai-gateway-secure-proxy/src/**/*', 'apps/ai-gateway-secure-proxy/*.mjs', 'apps/ai-gateway-secure-proxy/*.json', 'packages/*/src/**/*', 'packages/*/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-nextjs-ai-gateway-secure-proxy-${{ hashFiles('pnpm-lock.yaml') }}-
+
+      - name: Check ai-gateway-secure-proxy Next config
+        if: steps.check_cache.outputs.cache-hit != 'true'
+        run: pnpm --filter ai-gateway-secure-proxy run test:next-config
+
       - name: Build ai-gateway-secure-proxy
+        if: steps.check_cache.outputs.cache-hit != 'true'
         env:
           NODE_ENV: production
         run: pnpm --filter ai-gateway-secure-proxy run build
+
+      - name: Write check cache marker
+        if: >-
+          success() &&
+          steps.check_cache.outputs.cache-hit != 'true' &&
+          steps.check_key.outputs.cacheable == 'true'
+        env:
+          CHECK_KEY: ${{ steps.check_key.outputs.key }}
+        run: |
+          mkdir -p .ci-check-cache
+          : > ".ci-check-cache/${CHECK_KEY}.pass"
+
+      - name: Save check cache
+        if: >-
+          success() &&
+          steps.check_cache.outputs.cache-hit != 'true' &&
+          steps.check_key.outputs.cacheable == 'true' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
+          key: ${{ steps.check_key.outputs.key }}
 
   cloud-agent-next:
     needs: changes

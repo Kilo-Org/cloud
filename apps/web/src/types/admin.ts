@@ -131,6 +131,7 @@ export type AddCreditRequest = {
   credit_expiry_date?: string;
   creditKind?: 'paid' | 'promotional';
   expiry_hours?: number | null;
+  never_expire?: boolean;
   // Legacy names (for backward compatibility)
   // ref, e.g.: https://www.val.town/x/kilocode/stream-github-superstars/code/issue-credits.ts is still using old names.
   creditAmount?: number | null;

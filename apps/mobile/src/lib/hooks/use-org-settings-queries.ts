@@ -97,6 +97,18 @@ export function useProviderDisplayNames(enabled: boolean) {
   );
 }
 
+/**
+ * The gateway's provider policy, headquarters and BYOK details, by the slug the
+ * organization's provider list stores. Loads alongside the display names
+ * without gating the Providers tab's first paint.
+ */
+export function useModelProviderDetails(enabled: boolean) {
+  const trpc = useTRPC();
+  return useQuery(
+    trpc.models.byProvider.queryOptions(undefined, { enabled, ...SETTLE_WHILE_OFFLINE })
+  );
+}
+
 /** The gateway's own two settings; `available` says whether the organization may change them. */
 export function useOrgGatewaySettings(organizationId: string | null, enabled: boolean) {
   const trpc = useTRPC();

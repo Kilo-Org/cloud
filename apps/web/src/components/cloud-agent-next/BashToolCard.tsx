@@ -9,7 +9,6 @@ import type { ToolPart, ToolState } from './types';
 import { ToolCardShell } from './ToolCardShell';
 import { ToolCodeBlock } from './ToolOutput';
 import { normalizeTerminalOutput } from './normalize-terminal-output';
-import { useStickToBottom } from './hooks/useStickToBottom';
 
 type BashToolCardProps = {
   toolPart: ToolPart;
@@ -45,7 +44,6 @@ type BashToolCardBodyProps = {
 
 function BashToolCardBody({ status, command, cwd, rawOutput, error }: BashToolCardBodyProps) {
   const output = useMemo(() => normalizeTerminalOutput(rawOutput), [rawOutput]);
-  const outputScroll = useStickToBottom<HTMLPreElement>(output);
   const hasOutput = useMemo(() => Boolean(output.trim()), [output]);
   const normalizedError = useMemo(
     () => (error === undefined ? undefined : normalizeTerminalOutput(error)),
@@ -75,8 +73,7 @@ function BashToolCardBody({ status, command, cwd, rawOutput, error }: BashToolCa
           compact
           isStreaming={status === 'running'}
           maxHeightClassName={hasOutputStreaming ? STREAMING_OUTPUT_WINDOW_CLASS : undefined}
-          scrollRef={hasOutputStreaming ? outputScroll.ref : undefined}
-          onScroll={hasOutputStreaming ? outputScroll.onScroll : undefined}
+          stickToBottom={hasOutputStreaming}
         />
       ) : null}
       {status === 'completed' && !hasOutput && (

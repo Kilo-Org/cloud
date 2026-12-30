@@ -1,5 +1,8 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter, type CallerForRouterOptions } from '@/routers/router-test-caller';
+import { kiloclawRouter } from './kiloclaw-router';
+import { organizationKiloclawRouter } from './organizations/organization-kiloclaw-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import type { User } from '@kilocode/db/schema';
@@ -29,6 +32,13 @@ jest.mock('@/lib/kiloclaw/kiloclaw-internal-client', () => {
 });
 
 import { KiloClawApiError } from '@/lib/kiloclaw/kiloclaw-internal-client';
+
+const testRouter = createTRPCRouter({
+  kiloclaw: kiloclawRouter,
+  organizations: createTRPCRouter({ kiloclaw: organizationKiloclawRouter }),
+});
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
 
 function apiError(status: number, code: string, error: string) {
   return new KiloClawApiError(status, JSON.stringify({ code, error }));

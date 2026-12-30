@@ -8,6 +8,7 @@ import {
   type BenchmarkRegistryResponse,
   type BenchmarkRoutingTableResponse,
   type BenchmarkRun,
+  PolicySettingOverridesSchema,
 } from '@kilocode/auto-routing-contracts';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -23,6 +24,7 @@ import {
   visibleRuns,
   modelTotalsFromSummaries,
   resolveModelTotals,
+  policyOverridesFromForm,
   responseRunningRunIds,
   RunRouteTable,
   RunSummariesTable,
@@ -116,6 +118,86 @@ describe('platform model selection', () => {
     expect(formStateToConfig(state, baseConfig).productionTokenProfile).toEqual({
       uncachedInputTokens: 0,
       cachedInputTokens: 122900,
+    });
+  });
+
+  it('rejects fractional and non-positive switch horizon turns in config and overrides', () => {
+    for (const switchHorizonTurns of ['0.6', '2.7', '0', '-5']) {
+      const state = { ...configToFormState(baseConfig), switchHorizonTurns };
+      expect(formStateToConfig(state, baseConfig).switchHorizonTurns).toBeNull();
+      expect(
+        policyOverridesFromForm({
+          minAccuracy: '',
+          accuracyNoiseBand: '',
+          switchHorizonTurns,
+          uncachedInputTokens: '',
+          cachedInputTokens: '',
+        })
+      ).toBeNull();
+    }
+    expect(
+      policyOverridesFromForm({
+        minAccuracy: '',
+        accuracyNoiseBand: '',
+        switchHorizonTurns: ' 10 ',
+        uncachedInputTokens: '',
+        cachedInputTokens: '',
+      })
+    ).toEqual({ switchHorizonTurns: 10 });
+  });
+
+  it('rejects negative and non-numeric token counts in config and overrides', () => {
+    for (const tokens of [
+      { uncachedInputTokens: '-10', cachedInputTokens: '100' },
+      { uncachedInputTokens: '100', cachedInputTokens: '-10' },
+      { uncachedInputTokens: 'abc', cachedInputTokens: '100' },
+      { uncachedInputTokens: '100', cachedInputTokens: 'abc' },
+    ]) {
+      const state = { ...configToFormState(baseConfig), ...tokens };
+      expect(formStateToConfig(state, baseConfig).productionTokenProfile).toBeNull();
+      expect(
+        policyOverridesFromForm({
+          minAccuracy: '',
+          accuracyNoiseBand: '',
+          switchHorizonTurns: '',
+          ...tokens,
+        })
+      ).toBeNull();
+    }
+    const state = {
+      ...configToFormState(baseConfig),
+      uncachedInputTokens: '7900',
+      cachedInputTokens: '122900',
+    };
+    expect(formStateToConfig(state, baseConfig).productionTokenProfile).toEqual({
+      uncachedInputTokens: 7900,
+      cachedInputTokens: 122900,
+    });
+  });
+
+  it('validates each policy override independently against the contract schemas', () => {
+    const overrides = policyOverridesFromForm({
+      minAccuracy: '0.9',
+      accuracyNoiseBand: '1.5',
+      switchHorizonTurns: '2.7',
+      uncachedInputTokens: '-10',
+      cachedInputTokens: '100',
+    });
+    expect(overrides).toEqual({ minAccuracy: 0.9 });
+    expect(PolicySettingOverridesSchema.parse(overrides)).toEqual({ minAccuracy: 0.9 });
+    expect(
+      policyOverridesFromForm({
+        minAccuracy: '0',
+        accuracyNoiseBand: '0.05',
+        switchHorizonTurns: '10',
+        uncachedInputTokens: '7900',
+        cachedInputTokens: '122900',
+      })
+    ).toEqual({
+      minAccuracy: 0,
+      accuracyNoiseBand: 0.05,
+      switchHorizonTurns: 10,
+      productionTokenProfile: { uncachedInputTokens: 7900, cachedInputTokens: 122900 },
     });
   });
 

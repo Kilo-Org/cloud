@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createSessionCallerForRouter } from '@/routers/router-test-caller';
 import {
   admin_action_audit_logs,
   agent_configs,
@@ -23,7 +24,10 @@ import {
 } from '@kilocode/web-shared/lib/email';
 import { eq, inArray } from 'drizzle-orm';
 import { setAdminActionSinkForTest } from '@kilocode/web-shared/lib/admin/admin-action-audit';
-import { extractRepoNameFromUrl } from '@/routers/admin/oss-sponsorship-router';
+import {
+  extractRepoNameFromUrl,
+  ossSponsorshipRouter,
+} from '@/routers/admin/oss-sponsorship-router';
 import { getProfileRedirectPath } from '@/lib/user/profile-redirect-path';
 import { clearProfileRedirectPathCache } from '@kilocode/web-shared/lib/organizations/profile-redirect-path-cache';
 
@@ -45,6 +49,10 @@ jest.mock('@kilocode/web-shared/lib/promotionalCredits', () => {
   };
 });
 
+const testRouter = createTRPCRouter({
+  admin: createTRPCRouter({ ossSponsorship: ossSponsorshipRouter }),
+});
+
 const repoName = `oss-${randomUUID()}`;
 const csvRow = {
   githubUrl: `https://github.com/example/${repoName}`,
@@ -57,7 +65,7 @@ async function createStaffSession(canManageCredits: boolean) {
   const staff = await insertTestUser({ is_admin: true, can_manage_credits: canManageCredits });
   return {
     staff,
-    caller: (await createSessionCallerForUser(staff.id)).admin.ossSponsorship,
+    caller: (await createSessionCallerForRouter(testRouter, staff.id)).admin.ossSponsorship,
   };
 }
 

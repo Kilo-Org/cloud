@@ -87,30 +87,65 @@ function installDom() {
 
 describe('standalone polling', () => {
   const now = Date.parse('2026-11-10T12:00:00Z');
+  const stale = new Date(now - 3 * 60 * 60_000).toISOString();
   const idle = {
     status: 'idle',
     updated_at: new Date(now).toISOString(),
     latest_run_status: 'completed',
   };
-  it('reconciles idle standalone titles every 30 seconds but does not poll an empty list', () => {
-    expect(getStandaloneSessionRefetchInterval([idle])).toBe(30_000);
-    expect(getStandaloneSessionRefetchInterval([])).toBe(false);
+  it('does not poll idle, stale, or empty standalone sessions', () => {
+    expect(getStandaloneSessionRefetchInterval([idle], now)).toBe(false);
+    expect(getStandaloneSessionRefetchInterval([{ ...idle, updated_at: stale }], now)).toBe(false);
+    expect(getStandaloneSessionRefetchInterval([], now)).toBe(false);
   });
-  it.each(['busy', 'retry'])('reconciles stale %s rows at the same interval', status => {
-    expect(getStandaloneSessionRefetchInterval([{ ...idle, status }])).toBe(30_000);
+  it.each(['busy', 'retry'])('polls abruptly active %s rows at 30 seconds', status => {
+    expect(
+      getStandaloneSessionRefetchInterval(
+        [{ ...idle, status, status_updated_at: new Date(now).toISOString() }],
+        now
+      )
+    ).toBe(30_000);
+  });
+  it.each(['busy', 'retry'])('does not poll stale %s rows', status => {
+    expect(
+      getStandaloneSessionRefetchInterval(
+        [{ ...idle, status, status_updated_at: stale, updated_at: stale }],
+        now
+      )
+    ).toBe(false);
   });
   it.each(['queued', 'accepted'])(
-    'polls a %s run without treating a cloud-agent ID as activity',
+    'polls a fresh %s run without treating a cloud-agent ID as activity',
     latest_run_status => {
-      expect(getStandaloneSessionRefetchInterval([{ ...idle, latest_run_status }])).toBe(30_000);
+      expect(getStandaloneSessionRefetchInterval([{ ...idle, latest_run_status }], now)).toBe(
+        30_000
+      );
+      expect(
+        getStandaloneSessionRefetchInterval(
+          [{ ...idle, updated_at: stale, latest_run_status }],
+          now
+        )
+      ).toBe(false);
     }
   );
-  it('polls pending PR information quickly', () => {
+  it('polls pending PR information quickly even when sessions are idle', () => {
     expect(
-      getStandaloneSessionRefetchInterval([
-        { ...idle, associatedPr: { reviewDecisionPending: true } },
-      ])
+      getStandaloneSessionRefetchInterval(
+        [{ ...idle, associatedPr: { reviewDecisionPending: true } }],
+        now
+      )
     ).toBe(5_000);
+  });
+  it('polls when any session in the list is active', () => {
+    expect(
+      getStandaloneSessionRefetchInterval(
+        [
+          { ...idle, updated_at: stale },
+          { ...idle, status: 'busy', status_updated_at: new Date(now).toISOString() },
+        ],
+        now
+      )
+    ).toBe(30_000);
   });
   it.each(['busy', 'retry'])(
     'uses status_updated_at before updated_at for %s staleness',

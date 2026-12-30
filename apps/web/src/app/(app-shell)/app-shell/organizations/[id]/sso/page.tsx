@@ -1,13 +1,11 @@
 import type { Metadata } from 'next';
-import { TRPCError } from '@trpc/server';
-import { readActiveAppShellSession } from '@/lib/app-shell/session';
-import { loadAppShellOrganization } from '@/lib/app-shell/guards';
+import {
+  APP_SHELL_ORGANIZATION_AUTH_FAILURE_COPY,
+  authorizeAppShellOrganization,
+} from '@/lib/app-shell/guards';
 import { organization_sso_domains } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import {
-  assertOrganizationSso,
-  resolveEffectiveOrganizationSsoPolicy,
-} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import type { OrganizationSsoPolicyView } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { readOrganizationSsoStatus } from '@/lib/organizations/sso-status';
 import { eq } from 'drizzle-orm';
@@ -40,52 +38,13 @@ export default async function AppShellOrganizationSsoPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const active = await readActiveAppShellSession();
-  if (!active) {
-    return (
-      <ShellOutcome
-        kind="failure"
-        title="Start again from the Kilo App"
-        description="This page's session has ended. Close this window and start again from the Kilo App."
-      />
-    );
+  const authorization = await authorizeAppShellOrganization(id);
+  if (!authorization.ok) {
+    const copy = APP_SHELL_ORGANIZATION_AUTH_FAILURE_COPY[authorization.reason];
+    return <ShellOutcome kind="failure" title={copy.title} description={copy.description} />;
   }
 
-  const access = await loadAppShellOrganization(active.user, id);
-  if (!access) {
-    return (
-      <ShellOutcome
-        kind="failure"
-        title="No access to this organization"
-        description="You are not a member of this organization. Close this window and start again from the Kilo App."
-      />
-    );
-  }
-
-  // Enforce the organization's live SSO policy against the shell session's
-  // verified browser provenance before reading its SSO configuration. A legacy
-  // shell session carries no provenance, so it is represented as an empty
-  // browserSso context and SSO-required organizations fail closed.
-  try {
-    await assertOrganizationSso(
-      { browserSso: active.browserSso ?? {} },
-      access.organization.id.toLowerCase()
-    );
-  } catch (error) {
-    const requiresSso = error instanceof TRPCError && error.code === 'FORBIDDEN';
-    return (
-      <ShellOutcome
-        kind="failure"
-        title={requiresSso ? 'SSO sign-in required' : 'Could not verify organization access'}
-        description={
-          requiresSso
-            ? 'This organization requires SSO sign-in. Close this window and start again from the Kilo App.'
-            : 'The organization sign-in requirement could not be verified. Close this window and try again from the Kilo App.'
-        }
-      />
-    );
-  }
-
+  const { access } = authorization;
   // A root organization cannot inherit its SSO policy, so its WorkOS status
   // read starts alongside the policy and domain reads.
   const rootSsoConfig =

@@ -1,7 +1,9 @@
 import { formatDollars, formatIsoDateString_UsaDateOnlyFormat } from '@/lib/utils';
 import {
   getCodingPlanBillingDate as getSharedCodingPlanBillingDate,
+  getCodingPlanDisplayStatus,
   getKiloPassTierDisplayName,
+  isCodingPlanTerminal,
   isKiloPassSubscriptionEndedStatus,
   isTerminalOrganizationSeatPurchaseStatus,
   type CodingPlanBillingDateKind,
@@ -19,7 +21,24 @@ export function isKiloclawTerminal(status: string): boolean {
   return status === 'canceled';
 }
 
-export { getCodingPlanDisplayStatus, isCodingPlanTerminal } from '@kilocode/app-shared/commerce';
+export { getCodingPlanDisplayStatus, isCodingPlanTerminal };
+
+export function getCodingPlanUsageEligibleIds(
+  subscriptions: readonly { id: string; status: string; canQueryUsage: boolean }[],
+  showTerminal = false
+): string[] {
+  return Array.from(
+    new Set(
+      subscriptions
+        .filter(
+          subscription =>
+            (!isCodingPlanTerminal(subscription.status) || showTerminal) &&
+            subscription.canQueryUsage
+        )
+        .map(subscription => subscription.id)
+    )
+  ).sort();
+}
 
 const CODING_PLAN_BILLING_DATE_LABELS = {
   ended: 'Ended at',
@@ -35,9 +54,9 @@ export function getCodingPlanBillingDate(params: {
   creditRenewalAt: string;
   paymentGraceExpiresAt: string | null;
   canceledAt: string | null;
-}): { label: string; date: string } {
+}): { kind: CodingPlanBillingDateKind; label: string; date: string } {
   const { kind, date } = getSharedCodingPlanBillingDate(params);
-  return { label: CODING_PLAN_BILLING_DATE_LABELS[kind], date };
+  return { kind, label: CODING_PLAN_BILLING_DATE_LABELS[kind], date };
 }
 
 export function getCodingPlanPriceParts(

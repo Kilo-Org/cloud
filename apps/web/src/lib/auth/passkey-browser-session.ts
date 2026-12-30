@@ -11,3 +11,5 @@ export const PASSKEY_BROWSER_SESSION_STATUS = {
 } as const;
 
 export type PasskeyBrowserSessionError = keyof typeof PASSKEY_BROWSER_SESSION_STATUS;
+
+export const PASSKEY_BROWSER_SESSION_RECEIPT_PATTERN = /^[A-Za-z0-9_-]{43}$/;

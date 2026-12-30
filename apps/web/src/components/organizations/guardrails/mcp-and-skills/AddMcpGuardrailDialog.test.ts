@@ -293,15 +293,17 @@ describe('AddMcpGuardrailDialog', () => {
       '^1.2.3'
     );
     expect(mockInvalidateQueries).toHaveBeenCalledTimes(3);
-    expect(mockInvalidateQueries.mock.calls).toEqual([
-      [
-        {
-          queryKey: ['organizations', 'mcpGuardrails', 'list', { organizationId: 'org-1' }],
-        },
-      ],
-      [{ queryKey: ['organizations', 'mcpGuardrails', 'listConnections'] }],
-      [{ queryKey: ['organizations', 'mcpGuardrails', 'browse'] }],
+    const calls = mockInvalidateQueries.mock.calls.map(
+      ([options]) => options as Record<string, unknown>
+    );
+    expect(calls.map(options => options.queryKey)).toEqual([
+      ['organizations', 'mcpGuardrails', 'list', { organizationId: 'org-1' }],
+      ['organizations', 'mcpGuardrails', 'listConnections'],
+      ['organizations', 'mcpGuardrails', 'browse'],
     ]);
+    expect(calls[0]).not.toHaveProperty('predicate');
+    expect(typeof calls[1].predicate).toBe('function');
+    expect(typeof calls[2].predicate).toBe('function');
     expect(mockToastSuccess).toHaveBeenCalledWith('Added 8 allowed MCP servers.');
     expect(mockToastError).not.toHaveBeenCalled();
     expect(mockOnClose).toHaveBeenCalledTimes(1);

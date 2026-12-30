@@ -98,7 +98,7 @@ export type ActiveAuthorization = {
 const BITBUCKET_OAUTH_TOKEN_TIMEOUT_MS = 10_000;
 
 type BitbucketRefreshOutcome =
-  | { status: 'available'; authorization: ActiveAuthorization }
+  | { status: 'available'; authorization: ActiveAuthorization; accessToken?: string }
   | Exclude<BitbucketAuthorizationResult, { status: 'available' }>;
 
 type CredentialKind = 'access' | 'refresh';
@@ -406,6 +406,15 @@ export class BitbucketAuthorizationService {
       const refreshed = await this.refreshWithLock(db, authorization, minimumValidityMs);
       if (refreshed.status !== 'available') return refreshed;
       authorization = refreshed.authorization;
+      if (refreshed.accessToken !== undefined) {
+        return {
+          status: 'available',
+          token: refreshed.accessToken,
+          integrationId: authorization.integrationId,
+          credentialId: authorization.credential.id,
+          workspace: authorization.workspace,
+        };
+      }
     }
 
     const decrypted = await this.decryptCredential(authorization, 'access');
@@ -788,6 +797,7 @@ export class BitbucketAuthorizationService {
     return {
       status: 'available',
       authorization: { ...authorization, credential: credential.data, scopes: refreshed.scopes },
+      accessToken: refreshed.accessToken,
     };
   }
 

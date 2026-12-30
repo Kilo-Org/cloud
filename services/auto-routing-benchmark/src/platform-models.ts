@@ -302,10 +302,13 @@ function evictCatalogCacheEntries(bucket: Map<string, CatalogCacheEntry>): void 
   }
 }
 
+/** Upper bound on the catalog response fetch and body read. */
+export const BENCHMARK_CATALOG_BODY_TIMEOUT_MS = 10_000;
+
 export async function fetchBenchmarkModelCatalog(
   env: { KILO_WEB_API_BASE_URL: string },
   fetchImpl: typeof fetch = fetch,
-  options: { bypassCache?: boolean } = {}
+  options: { bypassCache?: boolean; bodyTimeoutMs?: number } = {}
 ): Promise<z.infer<typeof BenchmarkModelCatalogSchema>> {
   const bucket = catalogCacheBucket(fetchImpl);
   const url = new URL('/api/openrouter/models', env.KILO_WEB_API_BASE_URL);
@@ -323,7 +326,10 @@ export async function fetchBenchmarkModelCatalog(
   const generation = catalogCacheGeneration;
   const response = await fetchImpl(
     url,
-    withTraceRequestInit({ signal: AbortSignal.timeout(10_000) }, currentTraceContext())
+    withTraceRequestInit(
+      { signal: AbortSignal.timeout(options.bodyTimeoutMs ?? BENCHMARK_CATALOG_BODY_TIMEOUT_MS) },
+      currentTraceContext()
+    )
   );
   if (!response.ok) throw new Error(`benchmark model catalog failed: HTTP ${response.status}`);
   const catalog = BenchmarkModelCatalogSchema.parse(await response.json());

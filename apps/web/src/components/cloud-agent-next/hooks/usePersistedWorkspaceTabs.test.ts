@@ -242,6 +242,54 @@ describe('usePersistedWorkspaceTabs', () => {
     expect(dom.storage.size).toBe(0);
   });
 
+  it('reuses the parsed scope map across repeated updates while storage is unchanged', () => {
+    render(STORAGE_KEY, SCOPE_A);
+    const parseSpy = jest.spyOn(JSON, 'parse');
+    act(() => {
+      for (let index = 0; index < 5; index += 1) {
+        probe?.setTabs(state => addTerminalTab(state, `tty-${index}`, `ses-${index}`));
+      }
+    });
+    expect(parseSpy).not.toHaveBeenCalled();
+    expect(probe?.tabs.terminals).toHaveLength(5);
+  });
+
+  it('re-parses after external payload changes and storage events', () => {
+    render(STORAGE_KEY, SCOPE_A);
+    act(() => probe?.setTabs(state => addTerminalTab(state, 'tty-1', 'ses-1')));
+    const external = addTerminalTab(createWorkspaceTabsState(), 'tty-2', 'ses-2');
+    dom.storage.set(STORAGE_KEY, JSON.stringify({ tabsByScope: { [SCOPE_A]: external } }));
+
+    const parseSpy = jest.spyOn(JSON, 'parse');
+    dispatchStorage();
+
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+    expect(probe?.tabs).toEqual(external);
+  });
+
+  it('re-parses and keeps each storage key isolated when the key changes', () => {
+    const otherKey = 'cloud-agent:workspace-tabs:user:owner:personal:other';
+    render(STORAGE_KEY, SCOPE_A);
+    act(() => probe?.setTabs(state => addTerminalTab(state, 'tty-1', 'ses-1')));
+    dom.storage.set(
+      otherKey,
+      JSON.stringify({
+        tabsByScope: {
+          [SCOPE_A]: addTerminalTab(createWorkspaceTabsState(), 'tty-other', 'ses-other'),
+        },
+      })
+    );
+
+    const parseSpy = jest.spyOn(JSON, 'parse');
+    render(otherKey, SCOPE_A);
+
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+    expect(probe?.tabs.terminals.map(tab => tab.id)).toEqual(['tty-other']);
+
+    render(STORAGE_KEY, SCOPE_A);
+    expect(probe?.tabs.terminals.map(tab => tab.id)).toEqual(['tty-1']);
+  });
+
   it('binds a retained setter to its own scope instead of the latest scope ref', () => {
     render(STORAGE_KEY, SCOPE_A);
     const setScopeA = probe?.setTabs;

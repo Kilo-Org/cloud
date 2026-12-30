@@ -498,6 +498,50 @@ describe('concurrent index migrations', () => {
     expect(expression.sql).not.toMatch(/\$[0-9]+/);
   });
 
+  it('keeps the organization cli_sessions_v2 updated_at index partial and concurrent', () => {
+    const latest = readJournalEntries().at(-1);
+    if (!latest) throw new Error('migration journal is empty');
+    const snapshotPath = path.join(
+      META_DIR,
+      `${latest.idx.toString().padStart(4, '0')}_snapshot.json`
+    );
+    const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf-8')) as {
+      tables: Record<
+        string,
+        {
+          indexes: Record<
+            string,
+            {
+              name: string;
+              columns: { expression: string; asc: boolean; nulls: string }[];
+              where?: string;
+              concurrently?: boolean;
+            }
+          >;
+        }
+      >;
+    };
+
+    expect(
+      snapshot.tables['public.cli_sessions_v2']?.indexes[
+        'IDX_cli_sessions_v2_user_org_top_level_updated'
+      ]
+    ).toEqual({
+      name: 'IDX_cli_sessions_v2_user_org_top_level_updated',
+      columns: [
+        { expression: 'kilo_user_id', isExpression: false, asc: true, nulls: 'last' },
+        { expression: 'organization_id', isExpression: false, asc: true, nulls: 'last' },
+        { expression: 'updated_at', isExpression: false, asc: false, nulls: 'first' },
+      ],
+      isUnique: false,
+      where:
+        '"cli_sessions_v2"."organization_id" IS NOT NULL AND "cli_sessions_v2"."parent_session_id" IS NULL',
+      concurrently: true,
+      method: 'btree',
+      with: {},
+    });
+  });
+
   it('has no pending schema diff against the latest migration snapshot', async () => {
     const entries = readJournalEntries();
     const latest = entries.at(-1);

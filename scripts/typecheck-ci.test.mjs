@@ -4050,6 +4050,7 @@ test('the extension verify filter covers the tRPC closure and ignores web UI edi
     'scripts/trpc-declaration-key.mjs',
     'scripts/build-key-inputs.mjs',
     'scripts/validate.mjs',
+    'scripts/ci/extension-verify.mjs',
     'scripts/ci/trpc-program-probe.mjs',
     'scripts/ci/pnpm-seed-probe.mjs',
     'scripts/ci/pnpm-seed-key.mjs',
@@ -6558,11 +6559,10 @@ test('the Linux mobile checks install without scripts, so no native asset downlo
 });
 
 // The extension's unit suite runs in extension-ci.yml for a pull request, main
-// push and merge queue; the ci.yml row still runs in the merge queue because
-// its required `test` context is the gate, and skips its steps on the events
-// whose extension checks are reported by extension CI. The row stays in the
-// matrix either way, so the check still reports and the required `test` passes
-// while its steps are skipped.
+// push and merge queue; the ci.yml workspace matrix emits its rows only for the
+// merge queue because its required `test` context is the gate there. The step
+// guard stays as defense in depth; outside the merge queue no no-op extension
+// shards are spawned.
 test('the extension matrix row defers to extension CI outside the merge queue', () => {
   const gate = "matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group'";
   const cached = "steps.check_cache.outputs.cache-hit != 'true'";
@@ -6592,8 +6592,8 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   assert.match(
     matrix.run,
-    /^if \[ "\$\{FORCE_FULL:-\}" = "true" \]; then\n {2}excludes\+=\(--exclude apps\/extension\)\nfi$/m,
-    'only the full mode drops the row: the required test context on the merge queue needs it'
+    /^if \[ "\$\{GITHUB_EVENT_NAME:-\}" != "merge_group" \]; then\n {2}excludes\+=\(--exclude apps\/extension\)\nfi$/m,
+    'only the merge queue keeps the extension rows: its required test context needs them'
   );
   assert.equal(matrix.run.match(/--exclude apps\/extension/g).length, 1);
 
@@ -6609,14 +6609,19 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
     step => step.run === `pnpm --filter ${extension.name} verify`
   );
   assert.ok(verify, 'extension CI runs the extension verify script');
-  const commands = extension.scripts.verify.split('&&').map(command => command.trim());
-  assert.ok(
-    commands.includes('pnpm run test'),
-    'the retained job runs the same unit tests the skipped step did'
-  );
-  for (const command of ['pnpm run typecheck', 'pnpm run lint']) {
-    assert.ok(commands.includes(command), `the retained job keeps ${command}`);
+  assert.equal(extension.scripts.verify, 'node ../../scripts/ci/extension-verify.mjs');
+  const verifyScript = readFileSync(new URL('./ci/extension-verify.mjs', import.meta.url), 'utf8');
+  for (const command of ['typecheck', 'lint', 'test']) {
+    assert.ok(
+      verifyScript.includes(`run('${command}', ['run', '${command}']`),
+      `the retained job keeps pnpm run ${command}`
+    );
   }
+  assert.match(
+    verifyScript,
+    /process\.exitCode = failed\.length > 0/,
+    'verify exits non-zero when any check fails'
+  );
 });
 
 test('main pushes reuse a verified merge-queue tree in kilo-app and extension CI', () => {

@@ -25,6 +25,7 @@ import type { GitLabOAuthCredentialRefresher as GitLabOAuthCredentialRefresherCo
 import { gitTokenKmsDekCacheScope, invalidateGitTokenKmsDekCacheScope } from './kms-envelope.js';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
 import { fetchGitLabInstance } from './lib/gitlab-instance-fetch.js';
+import { needsGitLabOAuthRefresh } from './lib/gitlab-oauth-expiry.js';
 import { readGitTokenServiceSecret, type GitTokenServiceSecretsEnv } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
@@ -69,7 +70,6 @@ const GitLabRefreshMetadataSchema = z
   })
   .passthrough();
 
-const REFRESH_BUFFER_MS = 5 * 60 * 1000;
 const MAX_REFRESH_RESPONSE_BYTES = 64_000;
 const GITLAB_OAUTH_REFRESH_TIMEOUT_MS = 10_000;
 
@@ -208,8 +208,7 @@ function shouldRefreshCredential(
   now: Date
 ): boolean {
   if (credential.credential_version !== input.credential.credential_version) return false;
-  const expiresAt = credential.access_token_expires_at;
-  return !expiresAt || new Date(expiresAt).getTime() - now.getTime() <= REFRESH_BUFFER_MS;
+  return needsGitLabOAuthRefresh(credential.access_token_expires_at, now.getTime());
 }
 
 const refreshRowColumns = {

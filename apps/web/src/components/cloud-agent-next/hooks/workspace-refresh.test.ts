@@ -539,13 +539,16 @@ it('does not trim or refetch an infinite query that becomes inactive while a fet
   }
 });
 
-it('joins a non-pagination fetch that is already in flight', async () => {
+it('waits for a non-pagination fetch that is already in flight before refetching', async () => {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
   const queryKey = ['workspaceSummaries', 'in-flight'];
   const pending = Promise.withResolvers<{ value: string }>();
-  const queryFn = jest.fn(() => pending.promise);
+  const queryFn = jest
+    .fn<Promise<{ value: string }>, []>()
+    .mockImplementationOnce(() => pending.promise)
+    .mockResolvedValue({ value: 'fresh' });
   const observer = new QueryObserver(queryClient, {
     queryKey,
     queryFn,
@@ -558,10 +561,12 @@ it('joins a non-pagination fetch that is already in flight', async () => {
     expect(queryFn).toHaveBeenCalledTimes(1);
 
     const refresh = refreshWorkspaceTabQueries(queryClient, { queryKey });
-    pending.resolve({ value: 'fresh' });
+    for (let attempt = 0; attempt < 5; attempt++) await Promise.resolve();
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    pending.resolve({ value: 'stale' });
     await refresh;
 
-    expect(queryFn).toHaveBeenCalledTimes(1);
+    expect(queryFn).toHaveBeenCalledTimes(2);
     expect(queryClient.getQueryData(queryKey)).toEqual({ value: 'fresh' });
   } finally {
     unsubscribe();

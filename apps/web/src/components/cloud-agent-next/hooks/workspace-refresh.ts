@@ -15,11 +15,8 @@ export async function refreshWorkspaceTabQueries(
   const active = matched.filter(query => query.isActive());
   const results = await Promise.allSettled(
     active.map(async query => {
-      const pending =
-        query.state.fetchStatus === 'fetching' && query.state.fetchMeta?.fetchMore
-          ? query.promise
-          : undefined;
-      // Preserve a pending next page, but do not let its older response absorb this refresh.
+      const pending = query.state.fetchStatus === 'fetching' ? query.promise : undefined;
+      // Preserve a pending next page and do not let an older in-flight response absorb this refresh.
       if (pending) await Promise.allSettled([pending]);
       if (
         !canRefetch() ||

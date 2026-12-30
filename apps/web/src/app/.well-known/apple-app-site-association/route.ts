@@ -1,20 +1,6 @@
-import { aasaComponents } from '@kilocode/app-shared/universal-links';
+import { appleAppSiteAssociationDocument } from '@kilocode/app-shared/universal-links';
 
-const IOS_APP_ID = 'X96D76J65Z.com.kilocode.kiloapp';
-
-const BODY = JSON.stringify({
-  applinks: {
-    details: [
-      {
-        appIDs: [IOS_APP_ID],
-        components: aasaComponents(),
-      },
-    ],
-  },
-  webcredentials: {
-    apps: [IOS_APP_ID],
-  },
-});
+const BODY = JSON.stringify(appleAppSiteAssociationDocument());
 
 const HEADERS = {
   'Content-Type': 'application/json',

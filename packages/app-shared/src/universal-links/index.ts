@@ -28,6 +28,15 @@ export {
 export type { AndroidAssetLink } from './android-app-identity';
 
 export {
+  IOS_TEAM_ID,
+  IOS_BUNDLE_ID,
+  IOS_APP_ID,
+  appleAppSiteAssociationDocument,
+} from './ios-app-identity';
+
+export type { AppleAppSiteAssociation } from './ios-app-identity';
+
+export {
   SESSION_RESUME_ANCHOR_PARAM,
   sessionResumeUrl,
   resolveIncomingResume,

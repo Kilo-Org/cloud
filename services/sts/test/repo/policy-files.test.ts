@@ -273,6 +273,45 @@ describe('policy files', () => {
     expect(checkLiteralWriteTarget([owner], path, key)).toEqual({ ok: true });
   });
 
+  it('refuses a write to an owner folder for keys declared only by a policy in another folder', () => {
+    const ownerPath = '/workloads/owner-app';
+    const otherPath = '/workloads/other-app';
+    const policies = loadPolicies({
+      'owner-app.yaml': `workload: owner-app
+environments: [production]
+identity:
+  kind: worker-binding
+secrets: []
+`,
+      'other-app.yaml': `workload: other-app
+environments: [production]
+identity:
+  kind: worker-binding
+secrets:
+  - FOREIGN_KEY
+  - FOREIGN_ALIAS
+environmentGrants:
+  production:
+    aliases:
+      FOREIGN_ALIAS: NEXTAUTH_SECRET
+`,
+    });
+    const owner = policies.get('production', 'owner-app');
+    const unrelated = policies.get('production', 'other-app');
+    if (owner === null || unrelated === null) {
+      throw new Error('missing synthetic production policies');
+    }
+    expect(bundleFolder(owner).path).toBe(ownerPath);
+    expect(bundleFolder(unrelated).path).toBe(otherPath);
+    for (const key of ['FOREIGN_KEY', 'FOREIGN_ALIAS']) {
+      expect(checkProductionWriteTarget([owner, unrelated], ownerPath, key)).toEqual({
+        ok: false,
+        reason: 'undeclared_in_production_policy',
+      });
+      expect(checkProductionWriteTarget([owner, unrelated], otherPath, key)).toEqual({ ok: true });
+    }
+  });
+
   describe('grant presets', () => {
     const BOUNCER_FILES = ['ci-infra-bouncer-apply.yaml', 'ci-infra-private-drift.yaml'];
 

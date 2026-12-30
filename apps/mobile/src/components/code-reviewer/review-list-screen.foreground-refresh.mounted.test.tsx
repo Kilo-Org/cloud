@@ -178,12 +178,17 @@ function review(id: string, prTitle = `Review ${id}`): ReviewStub {
   };
 }
 
-function page(reviews: ReviewStub[], hasMore = false) {
+function page(
+  reviews: ReviewStub[],
+  hasMore = false,
+  nextCursor?: { createdAt: string; id: string }
+) {
   return {
     success: true,
     reviews,
     total: reviews.length,
     hasMore,
+    ...(nextCursor ? { nextCursor } : {}),
   };
 }
 
@@ -192,7 +197,10 @@ const LIST_KEY = [['codeReviews', 'listForUser']];
 let queryClient: QueryClient = createTestQueryClient();
 let unmount: (() => void) | undefined = undefined;
 
-function seedList(pages: ReturnType<typeof page>[], pageParams: number[]): void {
+function seedList(
+  pages: ReturnType<typeof page>[],
+  pageParams: ({ createdAt: string; id: string } | undefined)[]
+): void {
   queryClient.setQueryData(LIST_KEY, { pages, pageParams });
 }
 
@@ -257,7 +265,7 @@ afterEach(() => {
 
 describe('ReviewListScreen provider status gating', () => {
   it('keeps provider status reads disabled for a populated review list', async () => {
-    seedList([page([review('a', 'Review A')])], [0]);
+    seedList([page([review('a', 'Review A')])], [undefined]);
     const renderer = await mount();
     await waitFor(() => rows(renderer).length === 1);
     await flush();
@@ -269,7 +277,7 @@ describe('ReviewListScreen provider status gating', () => {
   });
 
   it('enables provider status reads once a successful first page confirms an empty list', async () => {
-    seedList([page([])], [0]);
+    seedList([page([])], [undefined]);
     const renderer = await mount();
     await waitFor(() => renderer.root.findAllByType('EmptyState' as never).length === 1);
 
@@ -283,7 +291,7 @@ describe('ReviewListScreen foreground refresh', () => {
   it('reconciles only page one when the retained page-one boundary is unchanged', async () => {
     seedList(
       [page([review('a', 'Old A'), review('b', 'Old B')], true), page([review('c', 'Old C')])],
-      [0, 2]
+      [undefined, { createdAt: '2026-11-01T00:00:00Z', id: 'b' }]
     );
     listForUserQueryMock.mockResolvedValue(
       page([review('a', 'Fresh A'), review('b', 'Fresh B')], true)
@@ -297,7 +305,7 @@ describe('ReviewListScreen foreground refresh', () => {
     await flush();
 
     expect(listForUserQueryMock).toHaveBeenCalledTimes(1);
-    expect(listForUserQueryMock).toHaveBeenCalledWith({ limit: 50, offset: 0 });
+    expect(listForUserQueryMock).toHaveBeenCalledWith({ limit: 50, includeTotal: false });
     expect(rowIds(renderer)).toEqual(['a', 'b', 'c']);
     expect(rowTitle(renderer, 'c')).toBe('Old C');
   });
@@ -305,14 +313,21 @@ describe('ReviewListScreen foreground refresh', () => {
   it('refetches the retained pages when a new row shifts the page-one boundary', async () => {
     seedList(
       [page([review('a', 'Old A'), review('b', 'Old B')], true), page([review('c', 'Old C')])],
-      [0, 2]
+      [undefined, { createdAt: '2026-11-01T00:00:00Z', id: 'b' }]
     );
-    listForUserQueryMock.mockImplementation(({ offset }: { offset: number }) => {
-      if (offset === 0) {
-        return Promise.resolve(page([review('new', 'New'), review('a', 'Old A')], true));
+    listForUserQueryMock.mockImplementation(
+      (vars: { cursor?: { createdAt: string; id: string } }) => {
+        if (!vars.cursor) {
+          return Promise.resolve(
+            page([review('new', 'New'), review('a', 'Old A')], true, {
+              createdAt: '2026-11-01T00:00:00Z',
+              id: 'a',
+            })
+          );
+        }
+        return Promise.resolve(page([review('b', 'Old B'), review('c', 'Old C')]));
       }
-      return Promise.resolve(page([review('b', 'Old B'), review('c', 'Old C')]));
-    });
+    );
     const renderer = await mount();
     await waitFor(() => rows(renderer).length === 3);
     listForUserQueryMock.mockClear();
@@ -322,15 +337,15 @@ describe('ReviewListScreen foreground refresh', () => {
     await flush();
 
     expect(rowIds(renderer)).toEqual(['new', 'a', 'b', 'c']);
-    const offsets = listForUserQueryMock.mock.calls.map(
-      call => (call[0] as { offset: number }).offset
+    const cursors = listForUserQueryMock.mock.calls.map(
+      call => (call[0] as { cursor?: { id: string } }).cursor
     );
-    expect(offsets.filter(offset => offset === 0)).toHaveLength(2);
-    expect(offsets.filter(offset => offset === 2)).toHaveLength(1);
+    expect(cursors.filter(cursor => cursor === undefined)).toHaveLength(2);
+    expect(cursors.filter(cursor => cursor?.id === 'a')).toHaveLength(1);
   });
 
   it('refetches the exact list query when only one page is retained', async () => {
-    seedList([page([review('a', 'Old A')])], [0]);
+    seedList([page([review('a', 'Old A')])], [undefined]);
     listForUserQueryMock.mockResolvedValue(page([review('a', 'Fresh A')]));
     const renderer = await mount();
     await waitFor(() => rows(renderer).length === 1);
@@ -341,13 +356,13 @@ describe('ReviewListScreen foreground refresh', () => {
     await flush();
 
     expect(listForUserQueryMock).toHaveBeenCalledTimes(1);
-    expect(listForUserQueryMock).toHaveBeenCalledWith({ limit: 50, offset: 0 });
+    expect(listForUserQueryMock).toHaveBeenCalledWith({ limit: 50, includeTotal: false });
   });
 
   it('keeps cached rows and surfaces the stale notice when the page-one refresh fails', async () => {
     seedList(
       [page([review('a', 'Old A'), review('b', 'Old B')], true), page([review('c', 'Old C')])],
-      [0, 2]
+      [undefined, { createdAt: '2026-11-01T00:00:00Z', id: 'b' }]
     );
     const renderer = await mount();
     await waitFor(() => rows(renderer).length === 3);

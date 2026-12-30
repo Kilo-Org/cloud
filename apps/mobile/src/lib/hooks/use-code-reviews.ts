@@ -15,6 +15,7 @@ import { PERSONAL_SCOPE } from '@/lib/hooks/use-code-reviewer';
 import { withInfiniteRetention } from '@/lib/query/infinite-retention';
 import { TELEMETRY_DESCRIPTION_KEY, type TelemetryDescription } from '@/lib/telemetry/error-sink';
 import { trpcClient, useTRPC } from '@/lib/trpc';
+import { reconcileReviewListFirstPage } from './use-review-list-first-page-refresh';
 
 function isPersonal(scope: string) {
   return scope === PERSONAL_SCOPE;
@@ -85,16 +86,30 @@ type ReviewListPage = Awaited<ReturnType<typeof trpcClient.codeReviews.listForUs
 /** One recent-review row the list renders, as the successful page shape carries it. */
 export type ReviewListItem = Extract<ReviewListPage, { success: true }>['reviews'][number];
 
-export type ReviewListData = InfiniteData<ReviewListPage, number>;
+export type ReviewListCursor = { createdAt: string; id: string };
 
-/** Fetch one page of the recent-reviews list at `offset` (personal or org scope). */
-export async function fetchReviewListPage(scope: string, offset: number): Promise<ReviewListPage> {
+export type ReviewListData = InfiniteData<ReviewListPage, ReviewListCursor | undefined>;
+
+/**
+ * Fetch one page of the recent-reviews list at `cursor` (personal or org
+ * scope). Cursor paging avoids deep OFFSET scans and skips the owner-wide
+ * count query on every page.
+ */
+export async function fetchReviewListPage(
+  scope: string,
+  cursor?: ReviewListCursor
+): Promise<ReviewListPage> {
   const page = isPersonal(scope)
-    ? await trpcClient.codeReviews.listForUser.query({ limit: REVIEW_PAGE_SIZE, offset })
+    ? await trpcClient.codeReviews.listForUser.query({
+        limit: REVIEW_PAGE_SIZE,
+        includeTotal: false,
+        ...(cursor ? { cursor } : {}),
+      })
     : await trpcClient.codeReviews.listForOrganization.query({
         organizationId: scope,
         limit: REVIEW_PAGE_SIZE,
-        offset,
+        includeTotal: false,
+        ...(cursor ? { cursor } : {}),
       });
   return page;
 }
@@ -111,12 +126,12 @@ export function buildReviewListQueryKey(trpc: ReturnType<typeof useTRPC>, scope:
 
 /**
  * Build the review-list infinite-query options. Kept as a pure builder so the
- * offset paging is testable without mounting the hook. The query key is exactly
+ * keyset paging is testable without mounting the hook. The query key is exactly
  * the key `useInvalidateReviews` invalidates, so cancel/retrigger/foreground
  * invalidation keeps matching (invalidation is prefix-based).
  *
- * Deliberately not tRPC's `infiniteQueryOptions`: it injects `{ cursor }`, which
- * this offset-based schema does not read.
+ * Deliberately not tRPC's `infiniteQueryOptions`: it injects `{ cursor }`, and
+ * this schema's cursor carries the full `(createdAt, id)` keyset pair.
  *
  * The in-flight poll is deliberately NOT here: React Query's interval runs a
  * full `refetch`, which for an infinite query re-requests every retained page
@@ -126,8 +141,12 @@ export function buildReviewListQueryOptions(trpc: ReturnType<typeof useTRPC>, sc
   return withInfiniteRetention(
     {
       queryKey: buildReviewListQueryKey(trpc, scope),
-      initialPageParam: 0,
-      queryFn: async ({ pageParam }: { pageParam: number }): Promise<ReviewListPage> => {
+      initialPageParam: undefined as ReviewListCursor | undefined,
+      queryFn: async ({
+        pageParam,
+      }: {
+        pageParam: ReviewListCursor | undefined;
+      }): Promise<ReviewListPage> => {
         const page = await fetchReviewListPage(scope, pageParam);
         // The list endpoints resolve handler errors as `{ success: false, error }`
         // instead of throwing (no tRPC client link converts them). Reject here so
@@ -139,13 +158,12 @@ export function buildReviewListQueryOptions(trpc: ReturnType<typeof useTRPC>, sc
         }
         return page;
       },
-      getNextPageParam: (
-        lastPage: ReviewListPage,
-        pages: ReviewListPage[],
-        lastPageParam: number
-      ) =>
-        lastPage.success && lastPage.hasMore && pages.length < REVIEW_LIST_MAX_PAGES
-          ? lastPageParam + lastPage.reviews.length
+      getNextPageParam: (lastPage: ReviewListPage, pages: ReviewListPage[]) =>
+        lastPage.success &&
+        lastPage.hasMore &&
+        lastPage.nextCursor &&
+        pages.length < REVIEW_LIST_MAX_PAGES
+          ? lastPage.nextCursor
           : undefined,
     },
     REVIEW_LIST_MAX_PAGES
@@ -176,7 +194,7 @@ export function buildReviewFirstPageQueryOptions(
   return {
     queryKey: [...buildReviewListQueryKey(trpc, scope), REVIEW_FIRST_PAGE_KEY],
     queryFn: async (): Promise<ReviewListPage> => {
-      const page = await fetchReviewListPage(scope, 0);
+      const page = await fetchReviewListPage(scope);
       // Same contract as the list builder: the endpoints resolve handler errors
       // as `{ success: false, error }`, and a resolved failure must not become
       // this query's `data`. Throwing keeps the last successful page (React
@@ -267,16 +285,21 @@ export function selectReviewFirstPageAction(
  * is unit-testable. Returns `existing` unchanged when there is no cache, no
  * page one, or the incoming page failed — pageParams and later pages are kept.
  *
- * The `pageParams[0] === 0` guard keeps the write on the first page. It is also
- * the guard that would no-op the merge if page one were ever evicted from the
- * front; `buildReviewListQueryOptions` caps forward paging at
- * `REVIEW_LIST_MAX_PAGES` so that cannot happen on this list.
+ * The `pageParams[0] === undefined` guard keeps the write on the first page
+ * (which has no cursor). It is also the guard that would no-op the merge if
+ * page one were ever evicted from the front; `buildReviewListQueryOptions` caps
+ * forward paging at `REVIEW_LIST_MAX_PAGES` so that cannot happen on this list.
  */
 export function mergeReviewFirstPage(
   existing: ReviewListData | undefined,
   page: ReviewListPage | undefined
 ): ReviewListData | undefined {
-  if (!existing || existing.pages.length === 0 || existing.pageParams[0] !== 0 || !page?.success) {
+  if (
+    !existing ||
+    existing.pages.length === 0 ||
+    existing.pageParams[0] !== undefined ||
+    !page?.success
+  ) {
     return existing;
   }
   return { ...existing, pages: [page, ...existing.pages.slice(1)] };
@@ -438,9 +461,14 @@ function useInvalidateReviews(scope: string) {
   const queryClient = useQueryClient();
   const listQueryKey = buildReviewListQueryKey(trpc, scope);
   return (reviewId?: string) => {
-    void queryClient.invalidateQueries({ queryKey: listQueryKey });
+    // Reconcile only page one instead of prefix-invalidating every retained
+    // infinite-list page and the child page-one probe.
+    void reconcileReviewListFirstPage(queryClient, listQueryKey, scope);
     if (reviewId) {
-      void queryClient.invalidateQueries({ queryKey: trpc.codeReviews.get.queryKey({ reviewId }) });
+      void queryClient.invalidateQueries({
+        queryKey: trpc.codeReviews.get.queryKey({ reviewId }),
+        exact: true,
+      });
     }
   };
 }

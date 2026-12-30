@@ -691,6 +691,155 @@ describe('codeReviewRouter.listForUser organization scope enforcement', () => {
   });
 });
 
+describe('codeReviewRouter list keyset pagination and totals', () => {
+  it('pages personal reviews by keyset cursor and skips the total when not requested', async () => {
+    const user = await insertTestUser({
+      google_user_email: 'list-keyset-personal@example.com',
+      google_user_name: 'List Keyset Personal',
+      is_admin: false,
+    });
+    const repoFullName = `test-org/list-keyset-${crypto.randomUUID()}`;
+    const createdAt = '2026-03-04T05:06:07.123456Z';
+    const insertedIds: string[] = [];
+
+    try {
+      for (const prNumber of [1, 2, 3]) {
+        const [row] = await db
+          .insert(cloud_agent_code_reviews)
+          .values({
+            owned_by_user_id: user.id,
+            owned_by_organization_id: null,
+            platform_integration_id: null,
+            repo_full_name: repoFullName,
+            pr_number: prNumber,
+            pr_url: `https://github.com/${repoFullName}/pull/${prNumber}`,
+            pr_title: 'Keyset PR',
+            pr_author: 'octocat',
+            base_ref: 'main',
+            head_ref: `feature/${prNumber}`,
+            head_sha: `sha-${crypto.randomUUID()}`,
+            status: 'completed',
+            created_at: createdAt,
+          })
+          .returning({ id: cloud_agent_code_reviews.id });
+        insertedIds.push(row.id);
+      }
+
+      const expectedOrder = [...insertedIds].sort();
+      const caller = await createCallerForUser(user.id);
+
+      const first = await caller.codeReviews.listForUser({
+        limit: 2,
+        includeTotal: false,
+        repoFullName,
+      });
+      expect(first.success).toBe(true);
+      if (!first.success) throw new Error('expected first keyset page success');
+      expect(first.reviews.map(review => review.id)).toEqual(expectedOrder.slice(0, 2));
+      expect(first.hasMore).toBe(true);
+      expect('total' in first).toBe(false);
+      const boundaryCreatedAt = first.reviews[1]?.created_at;
+      expect(boundaryCreatedAt).toContain('.123456');
+      expect(first.nextCursor).toEqual({ createdAt: boundaryCreatedAt, id: expectedOrder[1] });
+      const nextCursor = first.nextCursor;
+      if (!nextCursor) throw new Error('expected nextCursor');
+
+      const second = await caller.codeReviews.listForUser({
+        limit: 2,
+        cursor: nextCursor,
+        repoFullName,
+      });
+      expect(second.success).toBe(true);
+      if (!second.success) throw new Error('expected second keyset page success');
+      expect(second.reviews.map(review => review.id)).toEqual(expectedOrder.slice(2));
+      expect(second.hasMore).toBe(false);
+      expect('total' in second).toBe(false);
+      expect(second.nextCursor).toBeUndefined();
+
+      const legacy = await caller.codeReviews.listForUser({
+        limit: 2,
+        offset: 0,
+        repoFullName,
+      });
+      expect(legacy.success).toBe(true);
+      if (!legacy.success) throw new Error('expected legacy offset page success');
+      expect(legacy.reviews.map(review => review.id)).toEqual(expectedOrder.slice(0, 2));
+      expect(legacy.total).toBe(3);
+      expect(legacy.hasMore).toBe(true);
+    } finally {
+      await db
+        .delete(cloud_agent_code_reviews)
+        .where(eq(cloud_agent_code_reviews.repo_full_name, repoFullName));
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+    }
+  });
+
+  it('pages organization reviews with a cursor and skips the total when includeTotal is false', async () => {
+    const user = await insertTestUser({
+      google_user_email: 'list-keyset-org@example.com',
+      google_user_name: 'List Keyset Org',
+      is_admin: false,
+    });
+    const organization = await createTestOrganization('List Keyset Org', user.id, 0, {}, false);
+    const repoFullName = `test-org/list-keyset-org-${crypto.randomUUID()}`;
+    const createdAt = '2026-03-04T05:06:07.123456Z';
+    const insertedIds: string[] = [];
+
+    try {
+      for (const prNumber of [1, 2]) {
+        const [row] = await db
+          .insert(cloud_agent_code_reviews)
+          .values({
+            owned_by_organization_id: organization.id,
+            owned_by_user_id: null,
+            platform_integration_id: null,
+            repo_full_name: repoFullName,
+            pr_number: prNumber,
+            pr_url: `https://github.com/${repoFullName}/pull/${prNumber}`,
+            pr_title: 'Keyset Org PR',
+            pr_author: 'octocat',
+            base_ref: 'main',
+            head_ref: `feature/${prNumber}`,
+            head_sha: `sha-${crypto.randomUUID()}`,
+            status: 'completed',
+            created_at: createdAt,
+          })
+          .returning({ id: cloud_agent_code_reviews.id });
+        insertedIds.push(row.id);
+      }
+
+      const expectedOrder = [...insertedIds].sort();
+      const caller = await createCallerForUser(user.id);
+      const result = await caller.codeReviews.listForOrganization({
+        organizationId: organization.id,
+        limit: 1,
+        includeTotal: false,
+        repoFullName,
+      });
+      expect(result.success).toBe(true);
+      if (!result.success) throw new Error('expected organization keyset page success');
+      expect(result.reviews.map(review => review.id)).toEqual(expectedOrder.slice(0, 1));
+      expect(result.hasMore).toBe(true);
+      expect('total' in result).toBe(false);
+      const boundaryCreatedAt = result.reviews[0]?.created_at;
+      expect(boundaryCreatedAt).toContain('.123456');
+      expect(result.nextCursor).toEqual({
+        createdAt: boundaryCreatedAt,
+        id: expectedOrder[0],
+      });
+    } finally {
+      await db
+        .delete(cloud_agent_code_reviews)
+        .where(eq(cloud_agent_code_reviews.repo_full_name, repoFullName));
+      await db
+        .delete(organization_memberships)
+        .where(eq(organization_memberships.organization_id, organization.id));
+      await db.delete(organizations).where(eq(organizations.id, organization.id));
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+    }
+  });
+});
+
 describe('codeReviewRouter.get role-gated ids', () => {
   let ownerUser: User;
   let memberUser: User;

@@ -748,7 +748,7 @@ export function CodeReviewJobsCard({
   }
 
   const reviews = data?.success ? data.reviews : [];
-  const total = data?.success ? data.total : 0;
+  const total = data?.success ? (data.total ?? 0) : 0;
   const hasMore = data?.success ? data.hasMore : false;
   const totalPages = Math.ceil(total / PAGE_SIZE);
   const hasPrevious = currentPage > 1;

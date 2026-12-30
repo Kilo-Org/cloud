@@ -30,6 +30,8 @@ import {
   sql,
   gte,
   lte,
+  lt,
+  gt,
   isNull,
   getTableColumns,
   type SQL,
@@ -2949,6 +2951,7 @@ export async function listCodeReviews(params: ListReviewsParams): Promise<CodeRe
       owner,
       limit = DEFAULT_LIST_LIMIT,
       offset = DEFAULT_LIST_OFFSET,
+      cursor,
       status,
       repoFullName,
       platform,
@@ -2960,6 +2963,21 @@ export async function listCodeReviews(params: ListReviewsParams): Promise<CodeRe
       conditions.push(eq(cloud_agent_code_reviews.owned_by_organization_id, owner.id));
     } else {
       conditions.push(eq(cloud_agent_code_reviews.owned_by_user_id, owner.id));
+    }
+
+    if (cursor) {
+      // Keyset predicate matching ORDER BY created_at DESC, id ASC. The id
+      // tiebreaker keeps rows with equal timestamps from being skipped or
+      // repeated across pages.
+      conditions.push(
+        or(
+          lt(cloud_agent_code_reviews.created_at, cursor.createdAt),
+          and(
+            eq(cloud_agent_code_reviews.created_at, cursor.createdAt),
+            gt(cloud_agent_code_reviews.id, cursor.id)
+          )
+        )
+      );
     }
 
     if (status) {
@@ -2983,13 +3001,13 @@ export async function listCodeReviews(params: ListReviewsParams): Promise<CodeRe
       repository_review_instructions_imports: _repositoryReviewInstructionsImports,
       ...listColumns
     } = getTableColumns(cloud_agent_code_reviews);
-    const reviews = await db
+    const query = db
       .select(listColumns)
       .from(cloud_agent_code_reviews)
       .where(and(...conditions))
       .orderBy(desc(cloud_agent_code_reviews.created_at), asc(cloud_agent_code_reviews.id))
-      .limit(limit)
-      .offset(offset);
+      .limit(limit);
+    const reviews = cursor ? await query : await query.offset(offset);
 
     return reviews;
   } catch (error) {
@@ -3000,6 +3018,7 @@ export async function listCodeReviews(params: ListReviewsParams): Promise<CodeRe
         hasRepositoryFilter: Boolean(params.repoFullName),
         limit: params.limit ?? DEFAULT_LIST_LIMIT,
         offset: params.offset ?? DEFAULT_LIST_OFFSET,
+        hasCursor: Boolean(params.cursor),
       },
     });
     throw error;

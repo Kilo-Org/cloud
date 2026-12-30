@@ -139,9 +139,31 @@ describe('code review list pagination schemas', () => {
     const org = ListCodeReviewsInputSchema.parse({ organizationId });
     expect(org.limit).toBe(DEFAULT_LIST_LIMIT);
     expect(org.offset).toBe(DEFAULT_LIST_OFFSET);
+    expect(org.cursor).toBeUndefined();
+    expect(org.includeTotal).toBeUndefined();
 
     const user = ListCodeReviewsForUserInputSchema.parse({});
     expect(user.limit).toBe(DEFAULT_LIST_LIMIT);
     expect(user.offset).toBe(DEFAULT_LIST_OFFSET);
+    expect(user.cursor).toBeUndefined();
+    expect(user.includeTotal).toBeUndefined();
+  });
+
+  it.each(cases)('$name accepts a keyset cursor and includeTotal', ({ schema, input }) => {
+    const cursor = { createdAt: '2026-03-04T05:06:07.000Z', id: organizationId };
+    const parsed = schema.parse(input({ cursor, includeTotal: false }));
+    expect(parsed.cursor).toEqual(cursor);
+    expect(parsed.includeTotal).toBe(false);
+    expect(parsed.offset).toBe(DEFAULT_LIST_OFFSET);
+
+    expect(schema.parse(input({ cursor, includeTotal: true })).includeTotal).toBe(true);
+  });
+
+  it.each(cases)('$name rejects invalid keyset cursors', ({ schema, input }) => {
+    const emptyCreatedAt = { createdAt: '', id: organizationId };
+    const invalidId = { createdAt: '2026-03-04T05:06:07.000Z', id: 'not-a-uuid' };
+    expect(schema.safeParse(input({ cursor: emptyCreatedAt })).success).toBe(false);
+    expect(schema.safeParse(input({ cursor: invalidId })).success).toBe(false);
+    expect(schema.safeParse(input({ includeTotal: 'false' })).success).toBe(false);
   });
 });

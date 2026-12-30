@@ -91,10 +91,10 @@ async function publishReconcileFailure(
  * Reconcile the cached review list with a fresh page one when the app returns
  * to the foreground or the route regains focus.
  *
- * With multiple retained pages, fetch only offset 0 and merge it into page one
- * when the row-ID boundary is unchanged, leaving later pages untouched. When
- * the boundary shifted, or fewer than two pages are retained, refetch the exact
- * active list query so page offsets stay contiguous. Failures are published on
+ * With multiple retained pages, fetch only the first page (no cursor) and merge
+ * it into page one when the row-ID boundary is unchanged, leaving later pages
+ * untouched. When the boundary shifted, or fewer than two pages are retained,
+ * refetch the exact active list query so cursor pages stay contiguous. Failures are published on
  * the list query (and routed through `QueryCache.onError`) while the cached
  * pages stay in place, so the screen shows its stale/offline notice and Retry.
  * Failure publication runs even when a newer cache write such as the page-one
@@ -112,7 +112,7 @@ export async function reconcileReviewListFirstPage(
   try {
     const existing = queryClient.getQueryData<ReviewListData>(listQueryKey);
     const reconciledInPlace =
-      existing != null && existing.pages.length > 1 && existing.pageParams[0] === 0;
+      existing != null && existing.pages.length > 1 && existing.pageParams[0] === undefined;
     if (!reconciledInPlace) {
       if (attempt.isCurrent()) {
         await queryClient.refetchQueries({ queryKey: listQueryKey, exact: true });
@@ -126,7 +126,7 @@ export async function reconcileReviewListFirstPage(
       void queryClient.refetchQueries({ queryKey: listQueryKey, exact: true });
       return;
     }
-    const result = await fetchReviewListPage(scope, 0).then(
+    const result = await fetchReviewListPage(scope).then(
       page => ({ ok: true as const, page }),
       (error: unknown) => ({ ok: false as const, error })
     );

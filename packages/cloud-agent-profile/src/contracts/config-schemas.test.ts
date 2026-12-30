@@ -16,6 +16,7 @@ import {
   createProfileBodySchema,
   environmentRepositorySelectionSchema,
   environmentRepositorySelectionListSchema,
+  environmentRepositoryFilterSchema,
 } from '../index';
 import * as canonical from './config-schemas';
 
@@ -141,6 +142,15 @@ describe('environment input contracts', () => {
     }
     expect(environmentRepositorySelectionListSchema.safeParse([]).success).toBe(false);
     expect(environmentRepositorySelectionListSchema.safeParse([github]).success).toBe(true);
+    const legacyBitbucketFilter = {
+      platform: 'bitbucket' as const,
+      workspaceUuid: bitbucket.workspaceUuid,
+      repositoryUuid: bitbucket.repositoryUuid,
+    };
+    expect(environmentRepositoryFilterSchema.safeParse(legacyBitbucketFilter).success).toBe(true);
+    expect(environmentRepositoryFilterSchema.safeParse(bitbucket).success).toBe(true);
+    expect(environmentRepositoryFilterSchema.safeParse(github).success).toBe(true);
+    expect(environmentRepositoryFilterSchema.safeParse(gitlab).success).toBe(true);
     const repositories = (count: number) =>
       Array.from({ length: count }, (_, index) => ({
         platform: 'github' as const,

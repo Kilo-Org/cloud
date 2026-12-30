@@ -8,6 +8,13 @@ import {
   sameRepositories,
 } from './environment-repositories';
 
+const legacy = {
+  platform: 'github' as const,
+  repoFullName: 'Acme/Web',
+  gitlabCloneUrl: null,
+  bitbucketWorkspaceUuid: null,
+  bitbucketRepositoryUuid: null,
+};
 const web = { platform: 'github', fullName: 'Acme/Web' } as const;
 const api = { platform: 'github', fullName: 'acme/api' } as const;
 const bitbucket = {
@@ -40,13 +47,6 @@ describe('environment repository list', () => {
   });
 
   it('loads the same editor list for older and newer environments', () => {
-    const legacy = {
-      platform: 'github' as const,
-      repoFullName: 'Acme/Web',
-      gitlabCloneUrl: null,
-      bitbucketWorkspaceUuid: null,
-      bitbucketRepositoryUuid: null,
-    };
     expect(repositoriesForEnvironment(legacy)).toEqual([web]);
     expect(
       repositoriesForEnvironment({
@@ -92,6 +92,18 @@ describe('environment repository list', () => {
     expect(sameRepositories([web, api], [{ ...web, fullName: 'acme/web' }, api])).toBe(true);
     expect(sameRepositories([web, api], [api, web])).toBe(false);
     expect(sameRepositories([web], [web, api])).toBe(false);
+  });
+
+  it('rejects a V1 Bitbucket environment without both UUIDs', () => {
+    expect(() =>
+      repositoriesForEnvironment({
+        ...legacy,
+        platform: 'bitbucket',
+        repoFullName: bitbucket.fullName,
+        bitbucketWorkspaceUuid: null,
+        bitbucketRepositoryUuid: bitbucket.repositoryUuid,
+      })
+    ).toThrow('Environment Bitbucket repository identity is incomplete');
   });
 
   it('turns a stored entry into the input shape of each platform', () => {

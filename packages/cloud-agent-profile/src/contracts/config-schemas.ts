@@ -98,6 +98,23 @@ export const environmentRepositorySelectionSchema = z.discriminatedUnion('platfo
   }),
 ]);
 
+export type EnvironmentRepositorySelection = z.infer<typeof environmentRepositorySelectionSchema>;
+
+/**
+ * The list filter identifies a repository. Its Bitbucket shape omits the
+ * display name that older callers never sent, while remaining derived from the
+ * repository selection contract.
+ */
+export const environmentRepositoryFilterSchema = z.discriminatedUnion('platform', [
+  environmentRepositorySelectionSchema.options[0],
+  environmentRepositorySelectionSchema.options[1],
+  environmentRepositorySelectionSchema.options[2].extend({
+    fullName: z.string().min(1).max(500).optional(),
+  }),
+]);
+
+export type EnvironmentRepositoryFilter = z.infer<typeof environmentRepositoryFilterSchema>;
+
 export const environmentRepositorySelectionListSchema = z
   .array(environmentRepositorySelectionSchema)
   .min(1)

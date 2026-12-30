@@ -62,7 +62,12 @@ const KIND_REASONS = Object.freeze({
 
 const TYPE_CHECK_GROUPS = new Set(['web', 'storybook', 'trpc', ...PACKAGE_TYPECHECK_GROUPS]);
 const LINT_GROUP_SET = new Set(LINT_GROUPS);
-const NO_INSTALL_KINDS = new Set(['repo-guards', 'extension-e2e-shard']);
+const NO_INSTALL_KINDS = new Set([
+  'repo-guards',
+  'browser-acl',
+  'vercel-firewall-rules',
+  'extension-e2e-shard',
+]);
 const SEED_MANIFEST_ENV = 'KWF_SEED_MANIFEST_PATH';
 const SEED_STORE_ENV = 'KWF_SEED_STORE_DIR';
 const DEFAULT_SEED_MANIFEST_PATH = '/run/kwf-seed/manifest.json';
@@ -70,6 +75,12 @@ const DEFAULT_SEED_STORE_DIR = '/run/kwf-seed/store';
 const ROOT_PROJECT = 'kilocode-monorepo';
 const WEB_INSTALL_FILTERS = Object.freeze(['web...', ROOT_PROJECT]);
 const MOBILE_INSTALL_FILTERS = Object.freeze(['kilo-app...', ROOT_PROJECT]);
+const MOBILE_TRPC_INSTALL_FILTERS = Object.freeze([
+  'kilo-app...',
+  '@kilocode/trpc...',
+  'web...',
+  ROOT_PROJECT,
+]);
 const EXTENSION_INSTALL_FILTERS = Object.freeze(['kilo-extension...', 'web...', ROOT_PROJECT]);
 const CLOUD_AGENT_INSTALL_FILTERS = Object.freeze([
   'cloud-agent-next...',
@@ -125,7 +136,7 @@ function installPlanFor(kind, input) {
     case 'sts-db-lease-postgres':
       return { filters: [], ignoreScripts: true };
     case 'web-build':
-      return { filters: [], ignoreScripts: false };
+      return { filters: WEB_INSTALL_FILTERS, ignoreScripts: false };
     case 'lint-group':
       if (input.group === 'web' || input.group === 'web-1' || input.group === 'web-2') {
         return { filters: WEB_INSTALL_FILTERS, ignoreScripts: true };
@@ -135,7 +146,7 @@ function installPlanFor(kind, input) {
       }
       return { filters: [], ignoreScripts: true };
     case 'typecheck-group':
-      if (input.group === 'web') return { filters: WEB_INSTALL_FILTERS, ignoreScripts: true };
+      if (input.group === 'web') return { filters: [], ignoreScripts: true };
       if (input.group === 'storybook') {
         return {
           filters: ['@kilocode/storybook...', 'web...', ROOT_PROJECT],
@@ -192,6 +203,7 @@ function installPlanFor(kind, input) {
       };
     case 'mobile-typecheck':
     case 'mobile-lint':
+      return { filters: MOBILE_TRPC_INSTALL_FILTERS, ignoreScripts: true };
     case 'mobile-test-shard':
     case 'mobile-i18n-catalogs':
     case 'mobile-ssh-rust':

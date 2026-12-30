@@ -1575,12 +1575,18 @@ const filterPairs = step =>
   step.args.flatMap((arg, index) => (arg === '--filter' ? [step.args[index + 1]] : []));
 
 test('repo-guards stays zero-install while node task kinds install first', () => {
+  for (const kind of ['repo-guards', 'browser-acl', 'vercel-firewall-rules']) {
+    const resolved = resolveTaskCommand(installTask({ kind }));
+    assert.equal(
+      resolved.steps.some(entry => entry.command === 'pnpm' && entry.args[0] === 'install'),
+      false,
+      `${kind} stays zero-install`
+    );
+  }
   const guards = resolveTaskCommand(installTask({ kind: 'repo-guards' }));
   assert.ok(guards.steps.length > 0);
-  assert.equal(
-    guards.steps.some(entry => entry.command === 'pnpm' && entry.args[0] === 'install'),
-    false
-  );
+  const browserAcl = resolveTaskCommand(installTask({ kind: 'browser-acl' }));
+  assert.ok(browserAcl.steps.length > 0);
   const e2e = resolveTaskCommand(installTask({ kind: 'extension-e2e-shard', shard: 1, total: 4 }));
   assert.equal(e2e.steps.length, 0);
 
@@ -1629,8 +1635,32 @@ test('repo-guards stays zero-install while node task kinds install first', () =>
     installTask({ kind: 'lint-group', group: 'web-1', affected: affectedFixture })
   );
   assert.deepEqual(filterPairs(webLint.steps[0]), ['web...', 'kilocode-monorepo']);
+  const webTypecheck = resolveTaskCommand(
+    installTask({ kind: 'typecheck-group', group: 'web', affected: affectedFixture })
+  );
+  assert.deepEqual(
+    filterPairs(webTypecheck.steps[0]),
+    [],
+    'web typecheck uses a full root install'
+  );
+  const webBuild = resolveTaskCommand(installTask({ kind: 'web-build' }));
+  assert.deepEqual(filterPairs(webBuild.steps[0]), ['web...', 'kilocode-monorepo']);
+  assert.ok(
+    !webBuild.steps[0].args.includes('--ignore-scripts'),
+    'web build install keeps workspace postinstall scripts'
+  );
   const mobileLint = resolveTaskCommand(installTask({ kind: 'mobile-lint' }));
-  assert.deepEqual(filterPairs(mobileLint.steps[0]), ['kilo-app...', 'kilocode-monorepo']);
+  const mobileTypecheck = resolveTaskCommand(
+    installTask({ kind: 'mobile-typecheck', trpcOnly: false })
+  );
+  for (const mobile of [mobileLint, mobileTypecheck]) {
+    assert.deepEqual(filterPairs(mobile.steps[0]), [
+      'kilo-app...',
+      '@kilocode/trpc...',
+      'web...',
+      'kilocode-monorepo',
+    ]);
+  }
   const extensionVerify = resolveTaskCommand(installTask({ kind: 'extension-verify' }));
   assert.ok(filterPairs(extensionVerify.steps[0]).includes('kilo-extension...'));
   const packed = resolveTaskCommand(

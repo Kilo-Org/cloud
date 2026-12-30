@@ -1503,6 +1503,35 @@ it('records no WorkOS proof and copies nothing when WorkOS no longer ties the co
   expect(mockSend).not.toHaveBeenCalled();
 });
 
+it('checks live WorkOS authority only after the exact method lookup completes', async () => {
+  const { id, input } = await seedWorkosMember();
+  const originalFindFirst = db.query.user_auth_provider.findFirst.bind(db.query.user_auth_provider);
+  const findFirst = jest.spyOn(db.query.user_auth_provider, 'findFirst');
+  let lookupStarted!: () => void;
+  const started = new Promise<void>(resolve => {
+    lookupStarted = resolve;
+  });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  findFirst.mockImplementationOnce((async (...args: Parameters<typeof originalFindFirst>) => {
+    lookupStarted();
+    await gate;
+    return originalFindFirst(...args);
+  }) as typeof originalFindFirst);
+  try {
+    const pending = call(input);
+    await started;
+    expect(lookupWorkosConnection).not.toHaveBeenCalled();
+    release();
+    expect(await (await pending).json()).toEqual({ outcome: 'ready', accountId: id });
+  } finally {
+    release();
+    findFirst.mockRestore();
+  }
+});
+
 it('holds an account while support can still carry out its deletion request', async () => {
   const { id, input } = await seedWorkosMember(daysAgo(13));
   expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });

@@ -682,6 +682,45 @@ describe('cacheToolAttachment bounds', () => {
     });
   });
 
+  it('drops a leftover directory past the file-count cap before the first write', async () => {
+    const leftover = Object.create(expoFileSystemMock.File.prototype as object) as object;
+    Object.defineProperty(leftover, 'size', { value: 1 });
+    expoFileSystemMock.directoryList.mockReturnValueOnce(
+      Array.from({ length: MAX_CACHED_ATTACHMENTS + 1 }, () => leftover)
+    );
+
+    cacheToolAttachment('part-over-count', {
+      mime: 'image/png',
+      dataUrl: 'data:image/png;base64,AAA',
+    });
+    await vi.waitFor(() => {
+      expect(getToolCardImageUri('part-over-count')).toBeDefined();
+    });
+
+    expect(expoFileSystemMock.directoryDelete).toHaveBeenCalledTimes(1);
+    expect(expoFileSystemMock.directoryDelete.mock.invocationCallOrder[0]).toBeLessThan(
+      expoFileSystemMock.File.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY
+    );
+  });
+
+  it('retains a leftover directory exactly at the file-count cap', async () => {
+    const leftover = Object.create(expoFileSystemMock.File.prototype as object) as object;
+    Object.defineProperty(leftover, 'size', { value: 1 });
+    expoFileSystemMock.directoryList.mockReturnValueOnce(
+      Array.from({ length: MAX_CACHED_ATTACHMENTS }, () => leftover)
+    );
+
+    cacheToolAttachment('part-at-count-cap', {
+      mime: 'image/png',
+      dataUrl: 'data:image/png;base64,AAA',
+    });
+    await vi.waitFor(() => {
+      expect(getToolCardImageUri('part-at-count-cap')).toBeDefined();
+    });
+
+    expect(expoFileSystemMock.directoryDelete).not.toHaveBeenCalled();
+  });
+
   it('keeps the files of this process when a failed write opens the directory again', async () => {
     cacheToolAttachment('part-live', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
     await vi.waitFor(() => {

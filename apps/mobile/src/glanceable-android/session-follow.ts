@@ -21,6 +21,7 @@ import {
   registerAndroidSessionToken,
   registerAndroidSessionTokens,
   releaseAndroidSessionToken,
+  releaseAndroidSessionTokens,
   retryAndroidSessionTokens,
   setAndroidSessionScope,
 } from '@/lib/glanceable/session-activity-tokens-android';
@@ -195,10 +196,11 @@ export function restoreFollowedSessionCards(
   }
   pruneSessionCards([...kept.keys(), ...finished]);
   let changed = false;
+  const dropped: string[] = [];
   for (const sessionId of followed.keys()) {
     if (!kept.has(sessionId)) {
       followed.delete(sessionId);
-      void releaseAndroidSessionToken(sessionId);
+      dropped.push(sessionId);
       changed = true;
     }
   }
@@ -209,6 +211,11 @@ export function restoreFollowedSessionCards(
         changed = true;
       }
     }
+  }
+  if (dropped.length > 0) {
+    // Release before notifying followers: a subscriber may re-follow the
+    // session synchronously, and its newer call must win over this release.
+    void releaseAndroidSessionTokens(dropped);
   }
   if (changed) {
     emit();
@@ -305,11 +312,15 @@ export function dismissFinishedSessionCard(sessionId: string): void {
 export function endAllSessionCards(): void {
   // The native prune also cancels the finished cards still in their window.
   pruneSessionCards([]);
-  // `endFollow` deletes its entry before its first await, which a Map
-  // iteration allows.
-  for (const sessionId of followed.keys()) {
-    void endFollow(sessionId);
+  const sessionIds = [...followed.keys()];
+  if (sessionIds.length === 0) {
+    return;
   }
+  for (const sessionId of sessionIds) {
+    followed.delete(sessionId);
+  }
+  void releaseAndroidSessionTokens(sessionIds);
+  emit();
 }
 
 /** Update the followed notifications from the foreground tray. */
@@ -329,6 +340,7 @@ export function syncFollowedSessionCards(
     }
   }
   const updatedAt = new Date(checkedAt).toISOString();
+  const ended: string[] = [];
   for (const [sessionId, stored] of followed) {
     const row = rowsById.get(sessionId);
     if (row !== undefined) {
@@ -366,9 +378,16 @@ export function syncFollowedSessionCards(
           buildSessionNotificationCard(content, stored.ctx),
           SESSION_FINISHED_DISMISS_MS
         );
-        void endFollow(sessionId);
+        ended.push(sessionId);
       }
     }
+  }
+  if (ended.length > 0) {
+    for (const sessionId of ended) {
+      followed.delete(sessionId);
+    }
+    void releaseAndroidSessionTokens(ended);
+    emit();
   }
 }
 

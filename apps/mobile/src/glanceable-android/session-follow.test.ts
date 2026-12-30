@@ -49,6 +49,9 @@ const mocks = vi.hoisted(() => ({
   releaseAndroidSessionToken: vi.fn(async (_sessionId: string) => {
     await Promise.resolve();
   }),
+  releaseAndroidSessionTokens: vi.fn(async (_sessionIds: readonly string[]) => {
+    await Promise.resolve();
+  }),
   retryAndroidSessionTokens: vi.fn(async () => {
     await Promise.resolve();
   }),
@@ -81,6 +84,7 @@ vi.mock('@/lib/glanceable/session-activity-tokens-android', () => ({
   registerAndroidSessionToken: mocks.registerAndroidSessionToken,
   registerAndroidSessionTokens: mocks.registerAndroidSessionTokens,
   releaseAndroidSessionToken: mocks.releaseAndroidSessionToken,
+  releaseAndroidSessionTokens: mocks.releaseAndroidSessionTokens,
   retryAndroidSessionTokens: mocks.retryAndroidSessionTokens,
   setAndroidSessionScope: mocks.setAndroidSessionScope,
 }));
@@ -266,6 +270,46 @@ describe('syncFollowedSessionCards', () => {
       SESSION_FINISHED_DISMISS_MS
     );
     expect(isSessionFollowed('session-1')).toBe(false);
+    expect(mocks.releaseAndroidSessionToken).not.toHaveBeenCalled();
+    expect(mocks.releaseAndroidSessionTokens).toHaveBeenCalledExactlyOnceWith(['session-1']);
+  });
+
+  it('releases every finished session in one batched call', () => {
+    followSession(RUNNING, CTX, NOW);
+    followSession({ ...RUNNING, id: 'session-2' }, CTX, NOW);
+
+    syncFollowedSessionCards(
+      [
+        { ...RUNNING, status: 'idle' },
+        { ...RUNNING, id: 'session-2', status: 'idle' },
+      ],
+      NOW + 60_000
+    );
+
+    expect(isSessionFollowed('session-1')).toBe(false);
+    expect(isSessionFollowed('session-2')).toBe(false);
+    expect(mocks.releaseAndroidSessionToken).not.toHaveBeenCalled();
+    expect(mocks.releaseAndroidSessionTokens).toHaveBeenCalledExactlyOnceWith([
+      'session-1',
+      'session-2',
+    ]);
+  });
+
+  it('releases finished sessions before notifying subscribers', () => {
+    followSession(RUNNING, CTX, NOW);
+    const order: string[] = [];
+    mocks.releaseAndroidSessionTokens.mockImplementationOnce(() => {
+      order.push('release');
+      return Promise.resolve();
+    });
+    const unsubscribe = subscribeSessionFollows(() => {
+      order.push('emit');
+    });
+
+    syncFollowedSessionCards([{ ...RUNNING, status: 'idle' }], NOW + 60_000);
+    unsubscribe();
+
+    expect(order).toEqual(['release', 'emit']);
   });
 
   it('keeps the facts a push delivered when the tray row omits them', async () => {
@@ -428,16 +472,68 @@ describe('unfollowSession and endAllSessionCards', () => {
     // The native prune with an empty keep list cancels every stored card,
     // the finished ones in their window included.
     expect(mocks.pruneSessionCards).toHaveBeenCalledWith([]);
-    expect(
-      mocks.releaseAndroidSessionToken.mock.calls
-        .map(call => call[0])
-        .toSorted((a, b) => a.localeCompare(b))
-    ).toEqual(['session-1', 'session-2']);
+    expect(mocks.releaseAndroidSessionToken).not.toHaveBeenCalled();
+    expect(mocks.releaseAndroidSessionTokens).toHaveBeenCalledExactlyOnceWith([
+      'session-1',
+      'session-2',
+    ]);
     expect(followedSessionCounts().running).toBe(0);
+  });
+
+  it('releases every ended session before notifying subscribers', () => {
+    followSession(RUNNING, CTX, NOW);
+    const order: string[] = [];
+    mocks.releaseAndroidSessionTokens.mockImplementationOnce(() => {
+      order.push('release');
+      return Promise.resolve();
+    });
+    const unsubscribe = subscribeSessionFollows(() => {
+      order.push('emit');
+    });
+
+    endAllSessionCards();
+    unsubscribe();
+
+    expect(order).toEqual(['release', 'emit']);
   });
 });
 
 describe('restoreFollowedSessionCards', () => {
+  it('releases every dropped follow in one batched call', () => {
+    followSession(RUNNING, CTX, NOW);
+    followSession({ ...RUNNING, id: 'session-8' }, CTX, NOW);
+    mocks.getStoredSessionCards.mockReturnValue([
+      { sessionId: 'session-1', userId: 'user-1', organizationId: 'org-1', approvalKey: null },
+    ]);
+
+    restoreFollowedSessionCards(CTX, NOW);
+
+    expect(isSessionFollowed('session-8')).toBe(false);
+    expect(mocks.releaseAndroidSessionToken).not.toHaveBeenCalled();
+    expect(mocks.releaseAndroidSessionTokens).toHaveBeenCalledExactlyOnceWith(['session-8']);
+  });
+
+  it('releases dropped follows before notifying subscribers', () => {
+    followSession(RUNNING, CTX, NOW);
+    followSession({ ...RUNNING, id: 'session-8' }, CTX, NOW);
+    mocks.getStoredSessionCards.mockReturnValue([
+      { sessionId: 'session-1', userId: 'user-1', organizationId: 'org-1', approvalKey: null },
+    ]);
+    const order: string[] = [];
+    mocks.releaseAndroidSessionTokens.mockImplementationOnce(() => {
+      order.push('release');
+      return Promise.resolve();
+    });
+    const unsubscribe = subscribeSessionFollows(() => {
+      order.push('emit');
+    });
+
+    restoreFollowedSessionCards(CTX, NOW);
+    unsubscribe();
+
+    expect(order).toEqual(['release', 'emit']);
+  });
+
   it('cancels a stored card of another organization and re-registers the kept ones', () => {
     followSession(RUNNING, CTX, NOW);
     mocks.getStoredSessionCards.mockReturnValue([

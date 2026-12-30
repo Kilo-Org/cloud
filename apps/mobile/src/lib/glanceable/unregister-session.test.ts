@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   _resetUnregisterSessionForTests,
   deleteActivityTokens,
+  deleteSessionActivityTokens,
   noteObservedRegistration,
 } from './unregister-session';
 
@@ -171,5 +172,119 @@ describe('deleteActivityTokens', () => {
 
     expect(unregister.mock.calls.map(([input]) => input.registrations.length)).toEqual([200, 1]);
     expect(recorded).toEqual(new Set([token]));
+  });
+});
+
+describe('deleteSessionActivityTokens', () => {
+  it('deletes only the exact session row and leaves the aggregate and other sessions alone', async () => {
+    lookup.mockResolvedValue({
+      activity: [
+        rowFor(TOKEN, null, '1'),
+        rowFor(TOKEN, 'ses_1', '1'),
+        rowFor(TOKEN, 'ses_2', '1'),
+      ],
+    });
+    const recorded = new Set([TOKEN]);
+
+    await expect(
+      deleteSessionActivityTokens([{ token: TOKEN, sessionId: 'ses_1' }], 'auth', [recorded])
+    ).resolves.toEqual([]);
+
+    expect(lookup).toHaveBeenCalledExactlyOnceWith({ activityTokens: [TOKEN] });
+    expect(unregister).toHaveBeenCalledExactlyOnceWith({
+      registrations: [{ id: `row-${TOKEN}-ses_1`, updatedAt: '1' }],
+    });
+    // The aggregate row and the other session still share this token.
+    expect(recorded).toEqual(new Set([TOKEN]));
+  });
+
+  it('batches several sessions sharing one device token into one lookup and one delete', async () => {
+    lookup.mockResolvedValue({
+      activity: [
+        rowFor(TOKEN, null, '1'),
+        rowFor(TOKEN, 'ses_1', '1'),
+        rowFor(TOKEN, 'ses_2', '1'),
+        rowFor(TOKEN, 'ses_3', '1'),
+        rowFor(TOKEN, 'ses_9', '1'),
+      ],
+    });
+    const recorded = new Set([TOKEN]);
+
+    await expect(
+      deleteSessionActivityTokens(
+        [
+          { token: TOKEN, sessionId: 'ses_1' },
+          { token: TOKEN, sessionId: 'ses_2' },
+          { token: TOKEN, sessionId: 'ses_3' },
+        ],
+        'auth',
+        [recorded]
+      )
+    ).resolves.toEqual([]);
+
+    expect(lookup).toHaveBeenCalledExactlyOnceWith({ activityTokens: [TOKEN] });
+    expect(unregister).toHaveBeenCalledExactlyOnceWith({
+      registrations: [
+        { id: `row-${TOKEN}-ses_1`, updatedAt: '1' },
+        { id: `row-${TOKEN}-ses_2`, updatedAt: '1' },
+        { id: `row-${TOKEN}-ses_3`, updatedAt: '1' },
+      ],
+    });
+    // The aggregate row and the still-followed session-9 keep the token tracked.
+    expect(recorded).toEqual(new Set([TOKEN]));
+  });
+
+  it('reports only the failed target pair and keeps its token recorded', async () => {
+    lookup.mockResolvedValue({
+      activity: [rowFor(TOKEN, 'ses_1', '1'), rowFor(TOKEN, 'ses_2', '1')],
+    });
+    unregister.mockResolvedValueOnce({
+      success: false,
+      pendingRegistrationIds: [`row-${TOKEN}-ses_1`],
+    });
+    const recorded = new Set([TOKEN]);
+
+    await expect(
+      deleteSessionActivityTokens(
+        [
+          { token: TOKEN, sessionId: 'ses_1' },
+          { token: TOKEN, sessionId: 'ses_2' },
+        ],
+        'auth',
+        [recorded]
+      )
+    ).resolves.toEqual([{ token: TOKEN, sessionId: 'ses_1' }]);
+
+    expect(recorded).toEqual(new Set([TOKEN]));
+  });
+
+  it('treats a missing row as already retired without sending a delete', async () => {
+    lookup.mockResolvedValue({ activity: [] });
+    const recorded = new Set([TOKEN]);
+
+    await expect(
+      deleteSessionActivityTokens([{ token: TOKEN, sessionId: 'ses_1' }], 'auth', [recorded])
+    ).resolves.toEqual([]);
+
+    expect(unregister).not.toHaveBeenCalled();
+    expect(recorded.size).toBe(0);
+  });
+
+  it('matches case-insensitive APNs token aliases for the requested session', async () => {
+    const lower = 'a'.repeat(64);
+    const upper = lower.toUpperCase();
+    lookup.mockResolvedValue({
+      activity: [{ id: 'row-apns-ses_1', updatedAt: '1', token: lower, sessionId: 'ses_1' }],
+    });
+    const recorded = new Set([upper]);
+
+    await expect(
+      deleteSessionActivityTokens([{ token: upper, sessionId: 'ses_1' }], 'auth', [recorded])
+    ).resolves.toEqual([]);
+
+    expect(unregister).toHaveBeenCalledExactlyOnceWith({
+      registrations: [{ id: 'row-apns-ses_1', updatedAt: '1' }],
+    });
+    expect(recorded.size).toBe(0);
   });
 });

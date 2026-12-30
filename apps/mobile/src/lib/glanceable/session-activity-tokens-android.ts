@@ -1,4 +1,6 @@
 /* eslint-disable max-lines -- batching and retry share the pending map and release protocol */
+import { canonicalizeApnsDeviceToken } from '@kilocode/notifications/schemas';
+
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
@@ -16,8 +18,10 @@ import {
 import { enqueueTokenMutation } from './token-mutation-queue';
 import {
   deleteActivityTokens,
+  deleteSessionActivityTokens,
   noteObservedRegistration,
   readUnregisterAuthToken,
+  type SessionActivityTokenTarget,
 } from './unregister-session';
 
 /**
@@ -352,6 +356,109 @@ export async function registerAndroidSessionTokens(
 }
 
 /**
+ * A cold restore has no in-memory claims, but the server may already hold a
+ * row for this device token and session. Read them once and claim only the
+ * sessions whose exact row is present; every other follow falls back to the
+ * normal per-session upsert path.
+ */
+async function observeExistingRegistrations(
+  token: string | null,
+  eligible: readonly PendingRegistration[],
+  hasPendingUnregister: boolean
+): Promise<boolean> {
+  if (token === null || token.length === 0 || hasPendingUnregister) {
+    return false;
+  }
+  const needing = eligible.filter(
+    scope => isCurrent(scope) && tokensBySession.get(scope.sessionId) !== token
+  );
+  if (needing.length === 0) {
+    return false;
+  }
+  try {
+    // Hold the global barrier across the lookup, the pending-unregister check,
+    // and the claims: an in-flight delete settles before the read, and no
+    // release or re-follow can start between the read and the claim.
+    return await enqueueTokenMutation(async () => {
+      const active = needing.filter(
+        scope =>
+          isCurrent(scope) &&
+          tokensBySession.get(scope.sessionId) !== token &&
+          pending.get(scope.sessionId) === scope
+      );
+      if (active.length === 0) {
+        return false;
+      }
+      const { activity } = await trpcClient.user.lookupDeliveryRegistrations.query({
+        activityTokens: [token],
+      });
+      const canonical = canonicalizeApnsDeviceToken(token);
+      const rowsBySession = new Map<string, { id: string; updatedAt: string }>();
+      for (const row of activity) {
+        if (
+          row.sessionId !== null &&
+          canonicalizeApnsDeviceToken(row.token) === canonical &&
+          !rowsBySession.has(row.sessionId)
+        ) {
+          rowsBySession.set(row.sessionId, { id: row.id, updatedAt: row.updatedAt });
+        }
+      }
+      const matching = active.filter(scope => rowsBySession.has(scope.sessionId));
+      if (matching.length === 0) {
+        return false;
+      }
+      const userIds = [...new Set(matching.map(scope => scope.userId))];
+      const pendingByUser = new Map<string, boolean>();
+      await Promise.all(
+        userIds.map(async userId => {
+          let userPending = false;
+          try {
+            userPending = await hasPendingActivityUnregister(userId);
+          } catch {
+            // A store that cannot be read may still hold a pending unregister.
+            userPending = true;
+          }
+          pendingByUser.set(userId, userPending);
+        })
+      );
+      const pendingUnregisterObserved = [...pendingByUser.values()].some(Boolean);
+      const claims: { scope: PendingRegistration; row: { id: string; updatedAt: string } }[] = [];
+      for (const scope of matching) {
+        const row = rowsBySession.get(scope.sessionId);
+        if (
+          row !== undefined &&
+          pendingByUser.get(scope.userId) !== true &&
+          isCurrent(scope) &&
+          pending.get(scope.sessionId) === scope &&
+          tokensBySession.get(scope.sessionId) !== token &&
+          (releasesInFlight.get(scope.sessionId) ?? 0) === 0
+        ) {
+          claims.push({ scope, row });
+        }
+      }
+      for (const { scope, row } of claims) {
+        tokensBySession.set(scope.sessionId, token);
+        androidSessionActivityTokens.add(token);
+        rememberSessionTokenIdentity(
+          scope.sessionId,
+          { userId: scope.userId, organizationId: scope.organizationId },
+          token
+        );
+        noteObservedRegistration(token, scope.sessionId, row);
+        if (pending.get(scope.sessionId) === scope) {
+          pending.delete(scope.sessionId);
+        }
+        pruneGeneration(scope.sessionId);
+      }
+      return pendingUnregisterObserved;
+    }, undefined);
+  } catch {
+    // The lookup failed: every follow keeps its pending entry and upserts normally.
+    return false;
+  }
+}
+
+/**
  * Retry every follow whose registration has not landed. The app calls this at
  * the next foreground and the next publish.
  */
@@ -393,10 +500,15 @@ export async function retryAndroidSessionTokens(): Promise<void> {
     // The follows stay pending; the next foreground or publish retries them.
     return;
   }
+  const observedPendingUnregister = await observeExistingRegistrations(
+    token,
+    eligible,
+    hasPendingUnregister
+  );
   const batch: RetryBatch = {
     token,
     reconciledUserId,
-    hasPendingUnregister,
+    hasPendingUnregister: hasPendingUnregister || observedPendingUnregister,
     scopes: new Set(eligible),
   };
   await Promise.all(
@@ -500,6 +612,107 @@ export async function releaseAndroidSessionToken(sessionId: string): Promise<voi
       releasesInFlight.delete(sessionId);
     }
     pruneGeneration(sessionId);
+  }
+}
+
+/**
+ * Forget several followed sessions and delete their rows in one batched FIFO
+ * mutation. The unkeyed mutation is the same global barrier a scope teardown
+ * uses: every in-flight upsert settles before the delete runs, and every later
+ * follow queues behind it. A session re-followed meanwhile supersedes only its
+ * own release and keeps its row and identity.
+ */
+export async function releaseAndroidSessionTokens(sessionIds: readonly string[]): Promise<void> {
+  const ids = [...new Set(sessionIds)];
+  if (ids.length === 0) {
+    return;
+  }
+  const entries = ids.map(sessionId => {
+    const generation = nextGeneration(sessionId);
+    releasesInFlight.set(sessionId, (releasesInFlight.get(sessionId) ?? 0) + 1);
+    pending.delete(sessionId);
+    const known = tokensBySession.get(sessionId);
+    tokensBySession.delete(sessionId);
+    return { sessionId, generation, known };
+  });
+  try {
+    const prepared = await Promise.all(
+      entries.map(async entry => {
+        try {
+          const identity = await readSessionTokenIdentity(entry.sessionId, registeredScope);
+          const tokens = [
+            ...new Set([entry.known, ...(identity?.tokens ?? [])].filter(token => isToken(token))),
+          ];
+          // Only a process that has no identity for this session falls back to the
+          // token it reads now; a recorded token names the row that exists.
+          const candidates =
+            tokens.length > 0
+              ? tokens
+              : [await (entry.known === undefined ? getDevicePushToken() : null)].filter(token =>
+                  isToken(token)
+                );
+          return { ...entry, identity, candidates };
+        } catch {
+          // One session's failed preparation must not block the other releases.
+          return { ...entry, identity: null, candidates: [] };
+        }
+      })
+    );
+    const targets: SessionActivityTokenTarget[] = [];
+    for (const entry of prepared) {
+      for (const token of entry.candidates) {
+        targets.push({ token, sessionId: entry.sessionId });
+      }
+    }
+    let failedTargets: readonly SessionActivityTokenTarget[] = targets;
+    if (targets.length > 0) {
+      await enqueueTokenMutation(async () => {
+        const active = new Set(
+          prepared
+            .filter(entry => generations.get(entry.sessionId) === entry.generation)
+            .map(entry => entry.sessionId)
+        );
+        const activeTargets = targets.filter(target => active.has(target.sessionId));
+        if (activeTargets.length === 0) {
+          failedTargets = [];
+          return;
+        }
+        const authToken = await readUnregisterAuthToken();
+        if (authToken === null) {
+          failedTargets = activeTargets;
+          return;
+        }
+        failedTargets = await deleteSessionActivityTokens(activeTargets, authToken, [
+          androidSessionActivityTokens,
+        ]);
+      }, undefined);
+    }
+    const failedKeys = new Set(
+      failedTargets.map(target => `${target.token}\u0000${target.sessionId}`)
+    );
+    for (const entry of prepared) {
+      const failed = entry.candidates.some(token =>
+        failedKeys.has(`${token}\u0000${entry.sessionId}`)
+      );
+      if (
+        entry.candidates.length > 0 &&
+        entry.identity !== null &&
+        generations.get(entry.sessionId) === entry.generation &&
+        !failed
+      ) {
+        forgetSessionTokenIdentity(entry.sessionId, entry.identity.version);
+      }
+    }
+  } finally {
+    for (const entry of entries) {
+      const remaining = (releasesInFlight.get(entry.sessionId) ?? 1) - 1;
+      if (remaining > 0) {
+        releasesInFlight.set(entry.sessionId, remaining);
+      } else {
+        releasesInFlight.delete(entry.sessionId);
+      }
+      pruneGeneration(entry.sessionId);
+    }
   }
 }
 

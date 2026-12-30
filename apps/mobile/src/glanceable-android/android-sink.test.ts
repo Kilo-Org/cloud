@@ -96,6 +96,12 @@ const mocks = vi.hoisted(() => {
         widgetSnapshot = snapshot;
         widgetDeadline = deadline;
       }),
+      setWidgetSnapshotWithRedraw: vi.fn(
+        (snapshot: string, deadline: number, _redrawTimes: string) => {
+          widgetSnapshot = snapshot;
+          widgetDeadline = deadline;
+        }
+      ),
       getWidgetSnapshot: vi.fn(() => widgetSnapshot),
       getPostedChannel: () => postedChannel,
     },

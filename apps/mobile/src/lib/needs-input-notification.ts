@@ -458,13 +458,18 @@ export async function dismissNeedsInputNotification(kiloSessionId: string): Prom
 export async function applyNeedsInputNotifications(
   plan: NeedsInputNotificationPlan
 ): Promise<NeedsInputNotificationApplyResult> {
-  const dismissed: string[] = [];
-  for (const identifier of plan.dismiss) {
-    // eslint-disable-next-line no-await-in-loop -- ordered so a dismiss/publish pair for one identifier ends posted
-    if (await dismissIdentifier(identifier)) {
-      dismissed.push(identifier);
-    }
-  }
+  // Every dismissal settles before the first post, so a dismiss/publish pair
+  // for one identifier ends posted. Within each phase independent sessions run
+  // concurrently; results stay in plan order regardless of completion order.
+  const dismissalResults = await Promise.all(
+    plan.dismiss.map(async identifier => ({
+      identifier,
+      dismissed: await dismissIdentifier(identifier),
+    }))
+  );
+  const dismissed = dismissalResults
+    .filter(result => result.dismissed)
+    .map(result => result.identifier);
   const published: NeedsInputNotificationRow[] = [];
   // A skipped post is not remembered, so the next plan posts it once the user
   // allows notifications again.
@@ -472,10 +477,15 @@ export async function applyNeedsInputNotifications(
     return { published, dismissed };
   }
   const updates = new Set(plan.updates);
-  for (const row of plan.publish) {
-    // eslint-disable-next-line no-await-in-loop -- ordered so a dismiss/publish pair for one identifier ends posted
-    if (await publishRow(row, updates.has(row.sessionId))) {
-      published.push(row);
+  const publicationResults = await Promise.all(
+    plan.publish.map(async row => ({
+      row,
+      published: await publishRow(row, updates.has(row.sessionId)),
+    }))
+  );
+  for (const result of publicationResults) {
+    if (result.published) {
+      published.push(result.row);
     }
   }
   return { published, dismissed };

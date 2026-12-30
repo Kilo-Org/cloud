@@ -832,6 +832,9 @@ export async function presignArtifactDownloads<T extends Partial<ArtifactCrawlDe
     for (;;) {
       // eslint-disable-next-line no-await-in-loop -- an expired cached URL refreshes once before returning
       const { cached, outcome } = await outcomeFor(key, input);
+      // The fence can trip while a cached, chunked, or fallback presign is
+      // pending; never hand a URL to the caller after that point.
+      abortIfFenced();
       if (!outcome.ok) {
         throw outcome.reason;
       }

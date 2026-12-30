@@ -312,6 +312,35 @@ describe('presignArtifactDownloads', () => {
     expect(presignAttachmentDownload).toHaveBeenCalledTimes(1);
   });
 
+  it('rejects a presign whose outcome settles after the run fence trips', async () => {
+    const artifacts = [{ id: 'f0', mime: 'image/png', url: sandboxUrlFor(0) }];
+    const deferred: { settle?: (value: { signedUrl: string }) => void } = {};
+    const presignAttachmentDownload = vi.fn(
+      (_input: { filename: string; messageUuid: string }) =>
+        new Promise<{ signedUrl: string }>(resolve => {
+          deferred.settle = resolve;
+        })
+    );
+    let current = true;
+    const result = presignArtifactDownloads(
+      artifacts,
+      { presignAttachmentDownload },
+      { shouldContinue: () => current }
+    );
+    expect(presignAttachmentDownload).toHaveBeenCalledTimes(1);
+    const pending = (async () => {
+      const deps = await result;
+      return deps.presignAttachmentDownload({
+        filename: 'file-0.png',
+        messageUuid: '00000000-0000-4000-8000-000000000001',
+      });
+    })();
+    current = false;
+    deferred.settle?.({ signedUrl: SIGNED_URL });
+
+    await expect(pending).rejects.toThrow('Artifact presign aborted');
+  });
+
   it('stops starting later presign chunks when the run fence trips', async () => {
     const count = MAX_PRESIGN_BATCH_SIZE + 1;
     const artifacts = Array.from({ length: count }, (_, index) => ({

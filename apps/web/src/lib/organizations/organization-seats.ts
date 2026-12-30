@@ -526,10 +526,9 @@ export function handleSubscriptionUpdatedNonEssential(meta: SubscriptionMetadata
   }
   after(async () => {
     const hog = PostHogClient();
-    const user = await findUserById(meta.kiloUserId);
     hog.capture({
       event: 'organization_subscription_renewed',
-      distinctId: user?.google_user_email ?? meta.kiloUserId,
+      distinctId: meta.kiloUserId,
       properties: { organizationId: meta.organizationId, seatCount: seats },
     });
 
@@ -560,11 +559,10 @@ export function handleSubscriptionEndedNonEssential(meta: SubscriptionMetadata) 
     return;
   }
   after(async () => {
-    const user = await findUserById(meta.kiloUserId);
     const hog = PostHogClient();
     hog.capture({
       event: 'organization_subscription_cancelled',
-      distinctId: user?.google_user_email || meta.kiloUserId,
+      distinctId: meta.kiloUserId,
       properties: { organizationId: meta.organizationId },
     });
 
@@ -602,7 +600,7 @@ export function handleSubscriptionCreatedNonEssential(meta: SubscriptionMetadata
     const hog = PostHogClient();
     hog.capture({
       event: 'organization_created',
-      distinctId: user.google_user_email || meta.kiloUserId,
+      distinctId: meta.kiloUserId,
       properties: { organizationId: meta.organizationId, seatCount: meta.seats },
     });
 

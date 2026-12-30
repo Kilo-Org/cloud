@@ -38,7 +38,11 @@ jest.mock('@/lib/impact/debug', () => ({
   logImpactReferralDebug: jest.fn(),
 }));
 
-jest.mock('@kilocode/web-shared/lib/posthog', () => jest.fn(() => ({ capture: jest.fn() })));
+const mockPostHogCapture = jest.fn();
+
+jest.mock('@kilocode/web-shared/lib/posthog', () =>
+  jest.fn(() => ({ capture: mockPostHogCapture }))
+);
 
 jest.mock('@/lib/survey-redirect', () => ({
   maybeInterceptWithSurvey: jest.fn((_, responsePath: string) => responsePath),
@@ -361,6 +365,35 @@ describe('GET /users/after-sign-in', () => {
     expect(response.status).toBe(307);
     expect(response.headers.get('location')).toBe('http://localhost:3000/account-verification');
     expect(mockGetProfileRedirectPath).not.toHaveBeenCalled();
+  });
+
+  it('sends signup product attribution with the user id instead of the email address', async () => {
+    const canaryEmail = 'canary-signup-email@example.invalid';
+    mockGetUserFromAuth.mockResolvedValueOnce({
+      user: {
+        id: 'user-after-sign-in',
+        google_user_email: canaryEmail,
+        blocked_reason: null,
+        has_validation_stytch: null,
+      },
+    } as Awaited<ReturnType<typeof getUserFromAuth>>);
+
+    const response = await GET(
+      new NextRequest('https://example.test/users/after-sign-in?callbackPath=%2Fcloud%2Fsessions')
+    );
+
+    expect(response.status).toBe(307);
+    expect(mockPostHogCapture).toHaveBeenCalledTimes(1);
+    expect(mockPostHogCapture).toHaveBeenCalledWith({
+      distinctId: 'user-after-sign-in',
+      event: 'signup_product_attributed',
+      properties: {
+        first_product_signup: 'cloud-agent',
+        signup_destination: '/cloud/sessions',
+        $set_once: { first_product_signup: 'cloud-agent' },
+      },
+    });
+    expect(JSON.stringify(mockPostHogCapture.mock.calls)).not.toContain(canaryEmail);
   });
 
   it('skips the profile lookup for unverified new users even with a callback path', async () => {

@@ -63,17 +63,26 @@ function sanitizedErrorName(error: unknown): string {
 
 /** One structured line per unexpected start exception: bounded operation and error metadata only. */
 function reportStartError(operation: StartOperation, error: unknown): void {
+  const errorName = sanitizedErrorName(error);
   const errorCode = getPostgresErrorCode(error);
   console.error(
     JSON.stringify({
       event: 'uts.start.error',
       route: START_PATH,
       operation,
-      errorName: sanitizedErrorName(error),
+      errorName,
       ...(errorCode === null ? {} : { errorCode }),
     })
   );
-  captureException(error, { tags: { route: START_PATH, operation } });
+  const sanitized = new Error(`UTS start failed: ${operation}`);
+  sanitized.name = errorName;
+  captureException(sanitized, {
+    tags: {
+      route: START_PATH,
+      operation,
+      ...(errorCode === null ? {} : { errorCode }),
+    },
+  });
 }
 
 /** The one value of a query parameter; absent and repeated are both null. */

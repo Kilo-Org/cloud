@@ -215,8 +215,8 @@ export function useSecurityAgentCapability(scope: string) {
   };
 }
 
-// Reuses listFindings (status: 'open', limit 1) instead of a dedicated
-// procedure — the concurrency numbers ride along on every findings fetch.
+// Reads only the owned concurrency counters and admission decision, so the
+// 5s poll while an owner is at the limit never runs the full findings list.
 // `state` is the derived, single-source answer every action surface reads
 // ("still loading" / "failed to load" / "full" / "available"); the raw counts
 // and flags stay for callers that need them.
@@ -228,7 +228,6 @@ export function useSecurityAnalysisCapacity(
   referenceUpdatedAt?: number
 ) {
   const trpc = useTRPC();
-  const capacityInput = { status: 'open' as const, limit: 1, offset: 0 };
   // While the owner is at the limit nothing on this screen changes when a
   // running analysis finishes, and the list does not poll its own result set —
   // so re-read the counters until a slot frees up, then stop.
@@ -277,14 +276,13 @@ export function useSecurityAnalysisCapacity(
       : false;
   };
   const personal = useQuery({
-    ...trpc.securityAgent.listFindings.queryOptions(capacityInput),
+    ...trpc.securityAgent.getAnalysisCapacity.queryOptions(),
     enabled: enabled && isPersonalSecurityScope(scope),
     refetchInterval,
   });
   const organization = useQuery({
-    ...trpc.organizations.securityAgent.listFindings.queryOptions({
+    ...trpc.organizations.securityAgent.getAnalysisCapacity.queryOptions({
       organizationId: scope,
-      ...capacityInput,
     }),
     enabled: enabled && !isPersonalSecurityScope(scope),
     refetchInterval,

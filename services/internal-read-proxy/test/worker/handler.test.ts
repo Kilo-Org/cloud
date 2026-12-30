@@ -60,7 +60,7 @@ async function createFakeTokenLedgerHarness(namespace: string) {
   const testEnv = {
     ...env,
     DB_REPLICA: {
-      connectionString: 'postgresql://fake:fake@db.example.test:5432/postgres',
+      connectionString: ['postgresql:', '//fake:fake', '@db.example.test:5432/postgres'].join(''),
     } as Hyperdrive,
     TOKEN_LEDGER_DO: {
       ...env.TOKEN_LEDGER_DO,

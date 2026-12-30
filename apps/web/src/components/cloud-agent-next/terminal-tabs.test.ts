@@ -402,13 +402,12 @@ jest.mock('@/components/SetPageTitle', () => ({
   },
 }));
 jest.mock('./QuestionContext', () => ({
-  QuestionContextProvider: ({ children }: { children: ReactNode }) => children,
+  InteractionContextProvider: ({ children }: { children: ReactNode }) => children,
 }));
 jest.mock('./QuestionToolCard', () => ({
   QuestionToolCard: () => createElement('div', { 'data-question-pending': true }),
 }));
 jest.mock('./PermissionCard', () => ({
-  PermissionContextProvider: ({ children }: { children: ReactNode }) => children,
   PermissionCard: () => createElement('div', { 'data-permission-pending': true }),
 }));
 jest.mock('./SuggestionCard', () => ({

@@ -55,6 +55,8 @@ import {
   ViewerLink,
 } from './viewer-ui';
 import {
+  KFACTORY_VIEWER_MESSAGES_VIEWS,
+  KFACTORY_VIEWER_TABS,
   buildKFactoryViewerHref,
   clearHandoffHref,
   clearHandoffRevisionHref,
@@ -1254,17 +1256,25 @@ function TaskActivity({
           title="Messages"
           actions={
             <div className="flex flex-wrap items-center gap-2">
-              {task.messagesView === 'all' ? (
+              {task.messagesView === KFACTORY_VIEWER_MESSAGES_VIEWS.all ? (
                 <Pill variant="secondary">All messages</Pill>
               ) : (
-                <ViewerLink href={messagesViewHref(query, 'all', basePath)}>
+                <ViewerLink
+                  href={messagesViewHref(query, KFACTORY_VIEWER_MESSAGES_VIEWS.all, basePath)}
+                >
                   All messages
                 </ViewerLink>
               )}
-              {task.messagesView === 'open-questions' ? (
+              {task.messagesView === KFACTORY_VIEWER_MESSAGES_VIEWS.openQuestions ? (
                 <Pill variant="secondary">Open questions</Pill>
               ) : (
-                <ViewerLink href={messagesViewHref(query, 'open-questions', basePath)}>
+                <ViewerLink
+                  href={messagesViewHref(
+                    query,
+                    KFACTORY_VIEWER_MESSAGES_VIEWS.openQuestions,
+                    basePath
+                  )}
+                >
                   Open questions
                 </ViewerLink>
               )}
@@ -1273,7 +1283,7 @@ function TaskActivity({
         >
           {task.messages.items.length === 0 ? (
             <Notice tone="empty">
-              {task.messagesView === 'open-questions'
+              {task.messagesView === KFACTORY_VIEWER_MESSAGES_VIEWS.openQuestions
                 ? 'No open questions saved for this plan.'
                 : 'No messages saved for this plan.'}
             </Notice>
@@ -1551,7 +1561,7 @@ function Execution({
                   task: data.task.id,
                   milestone: query.milestone,
                   revision: query.revision,
-                  tab: 'execution',
+                  tab: KFACTORY_VIEWER_TABS.execution,
                   view: query.view,
                 },
                 {},
@@ -1668,11 +1678,15 @@ export function TaskSection({
         </Notice>
       )}
       <ViewerTabs
-        active={query.tab ?? 'documents'}
+        active={query.tab ?? KFACTORY_VIEWER_TABS.documents}
         documentsHref={buildKFactoryViewerHref(scope, {}, basePath)}
-        executionHref={buildKFactoryViewerHref({ ...scope, tab: 'execution' }, {}, basePath)}
+        executionHref={buildKFactoryViewerHref(
+          { ...scope, tab: KFACTORY_VIEWER_TABS.execution },
+          {},
+          basePath
+        )}
       >
-        {query.tab === 'execution' ? (
+        {query.tab === KFACTORY_VIEWER_TABS.execution ? (
           <Execution data={data} units={units} query={query} basePath={basePath} />
         ) : (
           <FileBrowser

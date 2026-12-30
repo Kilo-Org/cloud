@@ -1,56 +1,44 @@
 'use client';
 
-import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { JsonConfigEditor } from '@/app/admin/components/JsonConfigEditor';
-import { AutoFreeConfigSchema, type AutoFreeConfig } from '@kilocode/db/schema-types';
-import { deepStrict } from '@/lib/zod/deep-strict';
+import { AutoFreeConfigSchema } from '@kilocode/db/schema-types';
+import { AUTO_FREE_FALLBACK_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config.constants';
 import { formatZodError } from '@/lib/zod/format-zod-error';
+import {
+  createJsonConfigParser,
+  GatewayConfigLoadError,
+  useJsonConfigDraft,
+} from '@/app/admin/gateway/json-config-editor';
 
-const StrictAutoFreeConfigSchema = deepStrict(AutoFreeConfigSchema);
-
-function toJson(config: AutoFreeConfig): string {
-  return JSON.stringify(config, null, 2);
-}
-
-function parseConfig(json: string): { config: AutoFreeConfig } | { error: string } {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(json);
-  } catch {
-    return { error: 'Invalid JSON syntax' };
-  }
-  const strict = StrictAutoFreeConfigSchema.safeParse(raw);
-  if (!strict.success) return { error: formatZodError(strict.error) };
-  const result = AutoFreeConfigSchema.safeParse(raw);
-  if (!result.success) return { error: formatZodError(result.error) };
-  return { config: result.data };
-}
+const parseConfig = createJsonConfigParser(AutoFreeConfigSchema);
 
 export function AutoFreeContent() {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const { data, isLoading } = useQuery(trpc.admin.autoFreeConfig.get.queryOptions());
+  const { data, isLoading, error, refetch } = useQuery(
+    trpc.admin.autoFreeConfig.get.queryOptions()
+  );
 
-  const [json, setJson] = useState('');
-  const [validationError, setValidationError] = useState<string | null>(null);
-  const [hasChanges, setHasChanges] = useState(false);
-
-  useEffect(() => {
-    if (data) {
-      setJson(toJson(data.config ?? data.fallback));
-      setValidationError(null);
-      setHasChanges(false);
-    }
-  }, [data]);
+  const { json, hasChanges, validationError, handleChange, reset, parseForSave } =
+    useJsonConfigDraft({
+      saved: data?.config,
+      fallback: data?.fallback ?? AUTO_FREE_FALLBACK_CONFIG,
+      parse: parseConfig,
+    });
 
   const mutation = useMutation(
     trpc.admin.autoFreeConfig.set.mutationOptions({
       onSuccess: result => {
+        queryClient.setQueryData(trpc.admin.autoFreeConfig.get.queryKey(), {
+          config: result.config,
+          fallback: data?.fallback ?? AUTO_FREE_FALLBACK_CONFIG,
+        });
+        reset();
         void queryClient.invalidateQueries({
           queryKey: trpc.admin.autoFreeConfig.get.queryKey(),
         });
@@ -65,12 +53,9 @@ export function AutoFreeContent() {
   );
 
   function handleSave() {
-    const parsed = parseConfig(json);
-    if ('error' in parsed) {
-      setValidationError(parsed.error);
-      return;
-    }
-    mutation.mutate({ config: parsed.config });
+    const config = parseForSave();
+    if (!config) return;
+    mutation.mutate({ config });
   }
 
   function handleClear() {
@@ -81,7 +66,17 @@ export function AutoFreeContent() {
     return <div className="text-muted-foreground py-8 text-sm">Loading...</div>;
   }
 
-  const hasStoredConfig = Boolean(data?.config);
+  if (error || !data) {
+    return (
+      <GatewayConfigLoadError
+        resource="Auto Free configuration"
+        error={error}
+        onRetry={() => void refetch()}
+      />
+    );
+  }
+
+  const hasStoredConfig = Boolean(data.config);
 
   return (
     <div className="flex w-full flex-col gap-y-6">
@@ -108,11 +103,7 @@ export function AutoFreeContent() {
           </p>
           <JsonConfigEditor
             value={json}
-            onChange={value => {
-              setJson(value);
-              setValidationError(null);
-              setHasChanges(true);
-            }}
+            onChange={handleChange}
             height="420px"
             ariaLabel="Auto Free configuration JSON"
           />

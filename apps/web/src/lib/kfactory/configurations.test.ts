@@ -28,7 +28,7 @@ import {
   readKFactoryContent,
   stageKFactoryContent,
 } from './content';
-import { kfactoryPgConfig, type KFactoryDatabase } from './database';
+import { kfactoryPgConfig, type KFactoryDatabase, type KFactoryTransaction } from './database';
 import {
   appendKFactoryJournalEntry,
   KFactoryJournalCursorError,
@@ -1930,6 +1930,118 @@ describe('KFactory personal configurations with real PostgreSQL', () => {
         limit: 100,
       })
     ).toEqual({ entries: [], nextCursor: null });
+  });
+
+  it('batchKFactory publishes and verifies configuration content in bounded chunks across revisions', async () => {
+    const { store, puts } = memoryStore();
+    const ownerId = `owner-${randomUUID()}`;
+    const created = await appliedCreate(db, store, ownerId);
+    const counts = { contentInserts: 0, contentUpdates: 0, transactionSelects: 0 };
+    const instrument = <T extends KFactoryDatabase | KFactoryTransaction>(
+      database: T,
+      countSelects: boolean
+    ): T =>
+      new Proxy(database, {
+        get(target, property, receiver) {
+          const value = Reflect.get(target, property, receiver);
+          if (typeof value !== 'function') return value;
+          const fn = value as (...args: unknown[]) => unknown;
+          if (property === 'insert') {
+            return (...args: unknown[]) => {
+              if (args[0] === contentVersions) counts.contentInserts += 1;
+              return fn.apply(target, args);
+            };
+          }
+          if (property === 'update') {
+            return (...args: unknown[]) => {
+              if (args[0] === contentVersions) counts.contentUpdates += 1;
+              return fn.apply(target, args);
+            };
+          }
+          if (property === 'select') {
+            return (...args: unknown[]) => {
+              if (countSelects) counts.transactionSelects += 1;
+              return fn.apply(target, args);
+            };
+          }
+          if (property === 'transaction') {
+            return (callback: (tx: KFactoryTransaction) => Promise<unknown>) =>
+              fn.apply(target, [(tx: KFactoryTransaction) => callback(instrument(tx, true))]);
+          }
+          return value.bind(target);
+        },
+      }) as T;
+    const countedDb = instrument(db, false);
+    const idempotencyKey = `batch-${randomUUID()}`;
+    const skills = Array.from({ length: 6 }, (_, index) => ({
+      name: `skill-${index}`,
+      text: `Skill text ${index}`,
+    }));
+    const edit = {
+      ownerId,
+      configurationId: created.id,
+      idempotencyKey,
+      expectedVersion: 1,
+      prompt: 'Batched prompt',
+      skills,
+    };
+    const putsBefore = puts();
+    const applied = await reviseKFactoryConfiguration(countedDb, store, edit);
+    if (applied.status !== 'applied') throw new Error('Expected applied edit');
+    expect(puts()).toBe(putsBefore + 7);
+    expect(counts.contentInserts).toBe(1);
+    expect(counts.contentUpdates).toBe(1);
+    expect(counts.transactionSelects).toBe(0);
+
+    const revision = await readRevisionOrThrow(
+      db,
+      store,
+      ownerId,
+      created.id,
+      applied.response.currentRevisionId
+    );
+    expect(revision.prompt).toBe('Batched prompt');
+    expect(revision.skills).toEqual(skills);
+
+    counts.contentInserts = 0;
+    counts.contentUpdates = 0;
+    counts.transactionSelects = 0;
+    const putsAfterEdit = puts();
+    const replayed = await reviseKFactoryConfiguration(countedDb, store, edit);
+    expect(replayed).toEqual({ status: 'replayed', response: applied.response });
+    expect(puts()).toBe(putsAfterEdit);
+    expect(counts.contentInserts).toBe(0);
+
+    const workflowEdit = await reviseKFactoryConfiguration(countedDb, store, {
+      ownerId,
+      configurationId: created.id,
+      idempotencyKey: `workflow-${randomUUID()}`,
+      expectedVersion: 2,
+      workflow: quickFixWorkflow,
+    });
+    if (workflowEdit.status !== 'applied') throw new Error('Expected applied workflow edit');
+    expect(counts.contentInserts).toBe(0);
+    expect(counts.contentUpdates).toBe(0);
+    expect(counts.transactionSelects).toBe(1);
+    const workflowRevision = await readRevisionOrThrow(
+      db,
+      store,
+      ownerId,
+      created.id,
+      workflowEdit.response.currentRevisionId
+    );
+    expect(workflowRevision.prompt).toBe('Batched prompt');
+    expect(workflowRevision.skills).toEqual(revision.skills);
+
+    const stale = await reviseKFactoryConfiguration(countedDb, store, {
+      ownerId,
+      configurationId: created.id,
+      idempotencyKey: `stale-${randomUUID()}`,
+      expectedVersion: 1,
+      prompt: 'Stale replacement',
+    });
+    expect(stale).toEqual({ status: 'stale_version' });
+    expect(counts.contentInserts).toBe(0);
   });
 
   it('validates configuration edit payloads and enforces duplicate and size limits', () => {

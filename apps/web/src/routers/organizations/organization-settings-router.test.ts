@@ -1,4 +1,6 @@
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter } from '@/routers/router-test-caller';
+import { organizationsSettingsRouter } from './organization-settings-router';
 import { applySnapshotChangesAndAudit } from '@/lib/providers/openrouter/sync-providers';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -115,6 +117,10 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-auto-model', () =
     ...actual,
     validateOrganizationAutoTarget: jest.fn(actual.validateOrganizationAutoTarget),
   };
+});
+
+const testRouter = createTRPCRouter({
+  organizations: createTRPCRouter({ settings: organizationsSettingsRouter }),
 });
 
 const actualOrganizationAutoModelLib = jest.requireActual<typeof OrganizationAutoModelModule>(
@@ -304,8 +310,8 @@ describe('organizations settings trpc router', () => {
     }
 
     it('treats absence as allow and audits concurrent owner requests exactly once in the settings transaction', async () => {
-      const { updateLocalSessionSync } = (await createCallerForUser(owner.id)).organizations
-        .settings;
+      const { updateLocalSessionSync } = (await createCallerForRouter(testRouter, owner.id))
+        .organizations.settings;
       const original = await policyRow();
       await expect(
         updateLocalSessionSync({ organizationId, localSessionSync: 'allow' })
@@ -332,7 +338,7 @@ describe('organizations settings trpc router', () => {
       ]);
 
       await addUserToOrganization(organizationId, member.id, 'admin');
-      const admin = await createCallerForUser(member.id);
+      const admin = await createCallerForRouter(testRouter, member.id);
       await expect(
         admin.organizations.settings.updateLocalSessionSync({
           organizationId,
@@ -350,8 +356,8 @@ describe('organizations settings trpc router', () => {
     });
 
     it('refuses changes for an organization whose trial has expired', async () => {
-      const { updateLocalSessionSync } = (await createCallerForUser(owner.id)).organizations
-        .settings;
+      const { updateLocalSessionSync } = (await createCallerForRouter(testRouter, owner.id))
+        .organizations.settings;
       await db
         .update(organizations)
         .set({ free_trial_end_at: '2020-01-01T00:00:00Z' })
@@ -364,7 +370,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('rejects nonmembers, ordinary members and billing managers', async () => {
-      const caller = await createCallerForUser(member.id);
+      const caller = await createCallerForRouter(testRouter, member.id);
       const disable = { organizationId, localSessionSync: 'deny' } as const;
       await expect(
         caller.organizations.settings.updateLocalSessionSync(disable)
@@ -373,7 +379,7 @@ describe('organizations settings trpc router', () => {
       });
       await addUserToOrganization(organizationId, member.id, 'member');
       await addUserToOrganization(organizationId, billingManager.id, 'billing_manager');
-      const billing = await createCallerForUser(billingManager.id);
+      const billing = await createCallerForRouter(testRouter, billingManager.id);
       for (const unauthorized of [caller, billing]) {
         await expect(
           unauthorized.organizations.settings.updateLocalSessionSync(disable)
@@ -386,8 +392,8 @@ describe('organizations settings trpc router', () => {
     });
 
     it('rejects unsupported values and refuses edits outside production', async () => {
-      const { updateLocalSessionSync } = (await createCallerForUser(owner.id)).organizations
-        .settings;
+      const { updateLocalSessionSync } = (await createCallerForRouter(testRouter, owner.id))
+        .organizations.settings;
       // Non-TypeScript callers can supply arbitrary policy values.
       const unsupported = { organizationId, localSessionSync: 'off' } as unknown as Parameters<
         typeof updateLocalSessionSync
@@ -412,8 +418,8 @@ describe('organizations settings trpc router', () => {
     });
 
     it('allows edits by default on the production target', async () => {
-      const { updateLocalSessionSync } = (await createCallerForUser(owner.id)).organizations
-        .settings;
+      const { updateLocalSessionSync } = (await createCallerForRouter(testRouter, owner.id))
+        .organizations.settings;
       await expect(
         updateLocalSessionSync({ organizationId, localSessionSync: 'deny' })
       ).resolves.toEqual({ localSessionSync: 'deny' });
@@ -424,8 +430,8 @@ describe('organizations settings trpc router', () => {
       await db.execute(
         sql`UPDATE organizations SET settings = jsonb_set(settings, '{localSessionSync}', 'null'::jsonb) WHERE id = ${organizationId}`
       );
-      const { updateLocalSessionSync } = (await createCallerForUser(owner.id)).organizations
-        .settings;
+      const { updateLocalSessionSync } = (await createCallerForRouter(testRouter, owner.id))
+        .organizations.settings;
       await expect(
         updateLocalSessionSync({ organizationId, localSessionSync: 'allow' })
       ).resolves.toEqual({ localSessionSync: 'allow' });
@@ -444,7 +450,7 @@ describe('organizations settings trpc router', () => {
 
   describe('updateAllowLists procedure', () => {
     it('should update provider allow list and model deny list for organization owner', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const result = await caller.organizations.settings.updateAllowLists({
         organizationId: testOrganization.id,
@@ -461,7 +467,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('should clear default_model if it is in the new model_deny_list', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await mutateOrganizationSettings(orgWithSettings.id, () => ({
         default_model: 'openai/gpt-4o',
@@ -481,7 +487,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('should clear default_model if its provider is removed from provider_allow_list', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await mutateOrganizationSettings(orgWithSettings.id, () => ({
         default_model: 'openai/gpt-4o',
@@ -499,7 +505,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('should not clear default_model if it is not denied and provider remains allowed', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const orgWithDefault = await createTestOrganization(
         'Org With Default Model',
@@ -527,7 +533,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('should throw UNAUTHORIZED error for non-existent organization', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const nonExistentId = randomUUID();
 
       await expect(
@@ -539,7 +545,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('should throw UNAUTHORIZED error for non-owner users', async () => {
-      const caller = await createCallerForUser(member.id);
+      const caller = await createCallerForRouter(testRouter, member.id);
 
       await expect(
         caller.organizations.settings.updateAllowLists({
@@ -550,7 +556,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('rejects billing managers changing model policy', async () => {
-      const caller = await createCallerForUser(billingManager.id);
+      const caller = await createCallerForRouter(testRouter, billingManager.id);
 
       await expect(
         caller.organizations.settings.updateAllowLists({
@@ -561,7 +567,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('should validate input schema', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await expect(
         caller.organizations.settings.updateAllowLists({
@@ -572,7 +578,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('should update partial settings', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await mutateOrganizationSettings(testOrganization.id, () => ({
         model_deny_list: ['gpt-4', 'gpt-3.5-turbo'],
@@ -592,7 +598,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('should deduplicate model_deny_list and provider_allow_list entries', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const result = await caller.organizations.settings.updateAllowLists({
         organizationId: testOrganization.id,
@@ -609,7 +615,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('should store provider_allow_list in canonical provider slug form', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const result = await caller.organizations.settings.updateAllowLists({
         organizationId: testOrganization.id,
@@ -648,7 +654,7 @@ describe('organizations settings trpc router', () => {
       ])('only enables and audits explicit selections from deny-all: %j', async request => {
         await mutateOrganizationSettings(allowListOrg.id, () => ({ model_allow_list: [] }));
         await storeCatalogSnapshot();
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
 
         const result = await caller.organizations.settings.updateAllowLists({
           organizationId: allowListOrg.id,
@@ -670,7 +676,7 @@ describe('organizations settings trpc router', () => {
           disable_openrouter: true,
         }));
         await storeCatalogSnapshot();
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
 
         const result = await caller.organizations.settings.updateAllowLists({
           organizationId: allowListOrg.id,
@@ -693,7 +699,7 @@ describe('organizations settings trpc router', () => {
           model_deny_list: ['openai/gpt-4o', 'openai/gpt-4.1'],
         }));
         await storeCatalogSnapshot();
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
 
         const result = await caller.organizations.settings.updateAllowLists({
           organizationId: allowListOrg.id,
@@ -709,7 +715,7 @@ describe('organizations settings trpc router', () => {
           model_allow_list: ['retired/disabled', 'retired/untouched', 'openai/gpt-4o'],
         }));
         await storeCatalogSnapshot();
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
         const result = await caller.organizations.settings.updateAllowLists({
           organizationId: allowListOrg.id,
           model_changes: { enable: [], disable: ['retired/disabled:free'] },
@@ -724,7 +730,7 @@ describe('organizations settings trpc router', () => {
           model_deny_list: ['anthropic/claude-3-opus'],
         }));
         await storeCatalogSnapshot();
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
 
         await caller.organizations.settings.updateAllowLists({
           organizationId: allowListOrg.id,
@@ -743,7 +749,7 @@ describe('organizations settings trpc router', () => {
           model_allow_list: [],
         }));
         await storeCatalogSnapshot();
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
 
         const result = await caller.organizations.settings.updateAllowLists({
           organizationId: allowListOrg.id,
@@ -760,7 +766,7 @@ describe('organizations settings trpc router', () => {
           model_allow_list: ['legacy/model'],
         }));
         await storeCatalogSnapshot();
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
 
         const result = await caller.organizations.settings.updateAllowLists({
           organizationId: allowListOrg.id,
@@ -781,7 +787,7 @@ describe('organizations settings trpc router', () => {
 
       it('keeps inheriting the catalog when the last denials are cleared', async () => {
         await storeCatalogSnapshot();
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
         await caller.organizations.settings.updateAllowLists({
           organizationId: allowListOrg.id,
           model_deny_list: ['openai/gpt-4o', 'anthropic/claude-3-opus'],
@@ -806,7 +812,7 @@ describe('organizations settings trpc router', () => {
           model_allow_list: ['openai/gpt-4o'],
         }));
         await storeCatalogSnapshot();
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
         const result = await caller.organizations.settings.updateAllowLists({
           organizationId: allowListOrg.id,
           model_allow_list: [],
@@ -823,7 +829,7 @@ describe('organizations settings trpc router', () => {
           provider_allow_list: ['anthropic'],
         }));
         await storeCatalogSnapshot();
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
 
         const result = await caller.organizations.settings.updateAllowLists({
           organizationId: allowListOrg.id,
@@ -841,7 +847,7 @@ describe('organizations settings trpc router', () => {
           model_deny_list: ['not/in-catalog', 'openai/gpt-4o:free'],
         }));
         await storeCatalogSnapshot();
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
 
         const result = await caller.organizations.settings.updateAllowLists({
           organizationId: allowListOrg.id,
@@ -872,7 +878,7 @@ describe('organizations settings trpc router', () => {
             model_allow_list: ['offline/model', 'openai/gpt-4o'],
           }));
           await storeCatalogSnapshot();
-          const caller = await createCallerForUser(owner.id);
+          const caller = await createCallerForRouter(testRouter, owner.id);
           const result = await caller.organizations.settings.updateAllowLists({
             organizationId: allowListOrg.id,
             ...request,
@@ -885,7 +891,7 @@ describe('organizations settings trpc router', () => {
         it('applies only the changes a form made', async () => {
           await mutateOrganizationSettings(allowListOrg.id, () => policySettings);
           await storeCatalogSnapshot();
-          const caller = await createCallerForUser(owner.id);
+          const caller = await createCallerForRouter(testRouter, owner.id);
 
           // openai/gpt-4.1 joined the catalog after the form loaded. The deny list is what older
           // servers apply; this one takes the changes.
@@ -907,7 +913,7 @@ describe('organizations settings trpc router', () => {
         it('does not let repeated saves from a stale form enable a model the policy disabled', async () => {
           await mutateOrganizationSettings(allowListOrg.id, () => policySettings);
           await storeCatalogSnapshot();
-          const caller = await createCallerForUser(owner.id);
+          const caller = await createCallerForRouter(testRouter, owner.id);
 
           // The form shows openai/gpt-4.1, new since it loaded, as enabled; the admin only changes
           // providers, twice.
@@ -943,7 +949,7 @@ describe('organizations settings trpc router', () => {
             'openai/gpt-4.1',
           ]);
           await publish('openai/gpt-4o', 'openai/gpt-4.1:free');
-          const caller = await createCallerForUser(owner.id);
+          const caller = await createCallerForRouter(testRouter, owner.id);
 
           const result = await caller.organizations.settings.updateAllowLists({
             organizationId: allowListOrg.id,
@@ -960,7 +966,7 @@ describe('organizations settings trpc router', () => {
           }));
           await storeCatalogSnapshot();
           mockedGetProviderSlugsForModel.mockResolvedValue(new Set(['openai']));
-          const caller = await createCallerForUser(owner.id);
+          const caller = await createCallerForRouter(testRouter, owner.id);
 
           const result = await caller.organizations.settings.updateAllowLists({
             organizationId: allowListOrg.id,
@@ -977,7 +983,7 @@ describe('organizations settings trpc router', () => {
           model_allow_list: ['anthropic/claude-3-opus'],
         }));
         mockedGetProviderSlugsForModel.mockResolvedValue(new Set(['openai']));
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
 
         await expect(
           caller.organizations.settings.updateDefaultModel({
@@ -990,7 +996,7 @@ describe('organizations settings trpc router', () => {
       });
 
       it('rejects an allow list sent alone when there is no snapshot', async () => {
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
 
         await expect(
           caller.organizations.settings.updateAllowLists({
@@ -1006,7 +1012,7 @@ describe('organizations settings trpc router', () => {
         { disable_new_models: true },
       ])('does not broaden %j when a model edit lacks a snapshot', async settings => {
         await mutateOrganizationSettings(allowListOrg.id, () => settings);
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
 
         await expect(
           caller.organizations.settings.updateAllowLists({
@@ -1025,7 +1031,7 @@ describe('organizations settings trpc router', () => {
             buildCatalogSnapshot([{ slug: 'byok-only', models: ['byok/model'], byokOnly: true }])
           ),
         });
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
 
         await expect(
           caller.organizations.settings.updateAllowLists({
@@ -1041,7 +1047,7 @@ describe('organizations settings trpc router', () => {
         await mutateOrganizationSettings(allowListOrg.id, () => ({
           model_deny_list: ['openai/gpt-4.1:free', 'anthropic/claude-3-opus'],
         }));
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
 
         const result = await caller.organizations.settings.updateAllowLists({
           organizationId: allowListOrg.id,
@@ -1107,7 +1113,7 @@ describe('organizations settings trpc router', () => {
       ]);
 
       try {
-        const caller = await createCallerForUser(member.id);
+        const caller = await createCallerForRouter(testRouter, member.id);
         const result = await caller.organizations.settings.listAvailableModels({
           organizationId: organization.id,
         });
@@ -1169,11 +1175,11 @@ describe('organizations settings trpc router', () => {
           false
         );
 
-        const memberCaller = await createCallerForUser(member.id);
+        const memberCaller = await createCallerForRouter(testRouter, member.id);
         const memberResult = await memberCaller.organizations.settings.listAvailableModels({
           organizationId: organization.id,
         });
-        const ownerCaller = await createCallerForUser(owner.id);
+        const ownerCaller = await createCallerForRouter(testRouter, owner.id);
         const ownerResult = await ownerCaller.organizations.settings.listAvailableModels({
           organizationId: organization.id,
         });
@@ -1199,7 +1205,7 @@ describe('organizations settings trpc router', () => {
         data: [makeOpenRouterModel('openai/gpt-4o'), makeOpenRouterModel('openrouter/free')],
       } satisfies OpenRouterModelsResponse);
 
-      const caller = await createCallerForUser(member.id);
+      const caller = await createCallerForRouter(testRouter, member.id);
       const result = await caller.organizations.settings.listAvailableModels({
         organizationId: organization.id,
       });
@@ -1220,7 +1226,7 @@ describe('organizations settings trpc router', () => {
         data: [makeOpenRouterModel(CLAUDE_SONNET_LATEST_MODEL_ALIAS)],
       } satisfies OpenRouterModelsResponse);
 
-      const caller = await createCallerForUser(member.id);
+      const caller = await createCallerForRouter(testRouter, member.id);
       const result = await caller.organizations.settings.listAvailableModels({
         organizationId: organization.id,
       });
@@ -1248,7 +1254,7 @@ describe('organizations settings trpc router', () => {
       );
       await addUserToOrganization(orgWithDenyList.id, member.id, 'member');
 
-      const caller = await createCallerForUser(member.id);
+      const caller = await createCallerForRouter(testRouter, member.id);
       const result = await caller.organizations.settings.listAvailableModels({
         organizationId: orgWithDenyList.id,
       });
@@ -1275,7 +1281,7 @@ describe('organizations settings trpc router', () => {
       );
       await addUserToOrganization(orgWithProviderAllowList.id, member.id, 'member');
 
-      const caller = await createCallerForUser(member.id);
+      const caller = await createCallerForRouter(testRouter, member.id);
       const result = await caller.organizations.settings.listAvailableModels({
         organizationId: orgWithProviderAllowList.id,
       });
@@ -1306,7 +1312,7 @@ describe('organizations settings trpc router', () => {
       );
       await addUserToOrganization(orgWithProviderAllowList.id, member.id, 'member');
 
-      const caller = await createCallerForUser(member.id);
+      const caller = await createCallerForRouter(testRouter, member.id);
       const result = await caller.organizations.settings.listAvailableModels({
         organizationId: orgWithProviderAllowList.id,
       });
@@ -1370,7 +1376,7 @@ describe('organizations settings trpc router', () => {
 
       it('scopes providers to the group grant when default access is none', async () => {
         await createOrganizationWithProviderGrant('none', 'anthropic');
-        const caller = await createCallerForUser(member.id);
+        const caller = await createCallerForRouter(testRouter, member.id);
 
         const scoped = await caller.organizations.settings.listAvailableModels({
           organizationId,
@@ -1393,8 +1399,8 @@ describe('organizations settings trpc router', () => {
         await createOrganizationWithProviderGrant('all', 'amazon-bedrock', {
           provider_allow_list: ['anthropic'],
         });
-        const memberCaller = await createCallerForUser(member.id);
-        const ownerCaller = await createCallerForUser(owner.id);
+        const memberCaller = await createCallerForRouter(testRouter, member.id);
+        const ownerCaller = await createCallerForRouter(testRouter, owner.id);
         const input = { organizationId, scopeProvidersToMember: true };
 
         const scopedMember = await memberCaller.organizations.settings.listAvailableModels(input);
@@ -1430,7 +1436,7 @@ describe('organizations settings trpc router', () => {
       );
       await addUserToOrganization(organization.id, member.id, 'member');
 
-      const caller = await createCallerForUser(member.id);
+      const caller = await createCallerForRouter(testRouter, member.id);
       const result = await caller.organizations.settings.listAvailableModels({
         organizationId: organization.id,
       });
@@ -1457,7 +1463,7 @@ describe('organizations settings trpc router', () => {
       );
       await addUserToOrganization(teamsOrg.id, member.id, 'member');
 
-      const caller = await createCallerForUser(member.id);
+      const caller = await createCallerForRouter(testRouter, member.id);
       const result = await caller.organizations.settings.listAvailableModels({
         organizationId: teamsOrg.id,
       });
@@ -1490,7 +1496,7 @@ describe('organizations settings trpc router', () => {
       );
       await addUserToOrganization(teamsOrg.id, member.id, 'member');
 
-      const caller = await createCallerForUser(member.id);
+      const caller = await createCallerForRouter(testRouter, member.id);
       const result = await caller.organizations.settings.listAvailableModels({
         organizationId: teamsOrg.id,
       });
@@ -1501,7 +1507,7 @@ describe('organizations settings trpc router', () => {
 
   describe('updateDefaultModel procedure', () => {
     it('should update default model when it is not denied', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await mutateOrganizationSettings(orgWithSettings.id, () => ({
         model_deny_list: ['claude-3'],
@@ -1519,7 +1525,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('preloads only provider slugs when setting a default model', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       mockedGetEnhancedOpenRouterModels.mockClear();
       mockedGetProviderSlugsForModels.mockClear();
       mockedGetProviderSlugsForModel.mockClear();
@@ -1535,7 +1541,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('skips preloading catalog lookups when clearing the default model', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       mockedGetEnhancedOpenRouterModels.mockClear();
       mockedGetProviderSlugsForModels.mockClear();
       mockedGetProviderSlugsForModel.mockClear();
@@ -1551,7 +1557,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('preserves an exact catalog variant when setting the default model', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const freshOrg = await createTestOrganization('Variant Default Org', owner.id, 0, {}, false);
       mockedGetEnhancedOpenRouterModels.mockResolvedValue({
         data: [
@@ -1569,7 +1575,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('should reject default_model if it is in the deny list', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await expect(
         caller.organizations.settings.updateDefaultModel({
@@ -1582,7 +1588,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('rejects models outside the snapshot when no access policy is configured', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await mutateOrganizationSettings(testOrganization.id, () => ({
         data_collection: 'allow',
@@ -1599,7 +1605,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('keeps kilo-auto/balanced defaults exempt from Enterprise model restrictions', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const result = await caller.organizations.settings.updateDefaultModel({
         organizationId: orgWithModelDenyList.id,
@@ -1616,7 +1622,7 @@ describe('organizations settings trpc router', () => {
         customLlmDefinition({ organization_ids: [orgWithModelDenyList.id] })
       );
       try {
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
 
         const result = await caller.organizations.settings.updateDefaultModel({
           organizationId: orgWithModelDenyList.id,
@@ -1633,7 +1639,7 @@ describe('organizations settings trpc router', () => {
       const modelId = `acme/private-${randomUUID()}`;
       await insertCustomLlmForTest(modelId, customLlmDefinition({ organization_ids: [] }));
       try {
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
 
         await expect(
           caller.organizations.settings.updateDefaultModel({
@@ -1647,7 +1653,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('should throw UNAUTHORIZED error for non-owner users', async () => {
-      const caller = await createCallerForUser(member.id);
+      const caller = await createCallerForRouter(testRouter, member.id);
 
       await expect(
         caller.organizations.settings.updateDefaultModel({
@@ -1660,7 +1666,7 @@ describe('organizations settings trpc router', () => {
 
   describe('Organization Auto procedures', () => {
     it('enables Organization Auto and preserves its default route settings', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const result = await caller.organizations.settings.configureOrganizationDefaultBehavior({
         organizationId: testOrganization.id,
@@ -1676,7 +1682,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('resets an active Organization Auto default to the global default', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const autoOrg = await createTestOrganization('Active Auto Org', owner.id, 0, {}, false);
 
       await caller.organizations.settings.configureOrganizationDefaultBehavior({
@@ -1714,7 +1720,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('rejects auto tiers when the organization has an active model policy', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const restrictedOrg = await createTestOrganization(
         'Restricted Auto Org',
         owner.id,
@@ -1745,7 +1751,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('does not create audit logs for no-op default behavior saves', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const noOpOrg = await createTestOrganization('No-op Auto Org', owner.id, 0, {}, false);
 
       await caller.organizations.settings.configureOrganizationDefaultBehavior({
@@ -1779,7 +1785,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('validates multiple active Organization Auto targets with one preloaded lookup', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const autoOrg = await createTestOrganization(
         'Batched Auto Policy Org',
         owner.id,
@@ -1808,7 +1814,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('reports the first invalid Organization Auto route in deterministic order', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const autoOrg = await createTestOrganization(
         'Ordered Invalid Auto Policy Org',
         owner.id,
@@ -1832,7 +1838,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('reports the first invalid Organization Auto route when a later validation rejects', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const autoOrg = await createTestOrganization(
         'Rejected Later Auto Policy Org',
         owner.id,
@@ -1875,7 +1881,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('validates stored routes before enabling Organization Auto', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const autoOrg = await createTestOrganization(
         'Invalid Auto Route Org',
         owner.id,
@@ -1900,7 +1906,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('reports the first invalid Organization Auto route when a later validation rejects while enabling', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const autoOrg = await createTestOrganization(
         'Rejected Later Enable Auto Org',
         owner.id,
@@ -1944,7 +1950,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('preserves non-auto specific default semantics when configuring a specific model', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const specificOrg = await createTestOrganization(
         'Specific Default Org',
         owner.id,
@@ -1963,7 +1969,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('sets and clears Organization Auto routes', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await caller.organizations.settings.setOrganizationAutoRoute({
         organizationId: testOrganization.id,
@@ -1984,7 +1990,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('requires a specific model when replacing Organization Auto', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await caller.organizations.settings.configureOrganizationDefaultBehavior({
         organizationId: testOrganization.id,
@@ -2013,7 +2019,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('does not allow updateDefaultModel to clear an active Organization Auto default', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await caller.organizations.settings.configureOrganizationDefaultBehavior({
         organizationId: testOrganization.id,
@@ -2030,7 +2036,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('preserves Organization Auto routes when unrelated settings change', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await caller.organizations.settings.configureOrganizationDefaultBehavior({
         organizationId: testOrganization.id,
@@ -2053,7 +2059,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('rejects model policy changes that would invalidate active Organization Auto', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const autoOrg = await createTestOrganization(
         'Invalidated Auto Policy Org',
         owner.id,
@@ -2081,7 +2087,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('keeps Organization Auto enabled when policy changes preserve concrete targets', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const autoOrg = await createTestOrganization(
         'Valid Auto Policy Org',
         owner.id,
@@ -2112,7 +2118,7 @@ describe('organizations settings trpc router', () => {
 
   describe('updateMinimumBalanceAlert procedure', () => {
     it('should enable minimum balance alert with valid settings', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const result = await caller.organizations.settings.updateMinimumBalanceAlert({
         organizationId: testOrganization.id,
@@ -2130,7 +2136,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('should enable minimum balance alert with multiple emails', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const result = await caller.organizations.settings.updateMinimumBalanceAlert({
         organizationId: testOrganization.id,
@@ -2147,7 +2153,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('should disable minimum balance alert and remove fields', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await caller.organizations.settings.updateMinimumBalanceAlert({
         organizationId: testOrganization.id,
@@ -2170,7 +2176,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('should reject when enabled is true but minimum_balance is missing', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await expect(
         caller.organizations.settings.updateMinimumBalanceAlert({
@@ -2182,7 +2188,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('should reject when enabled is true but minimum_balance_alert_email is missing', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await expect(
         caller.organizations.settings.updateMinimumBalanceAlert({
@@ -2194,7 +2200,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('should reject when enabled is true but minimum_balance_alert_email is empty', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await expect(
         caller.organizations.settings.updateMinimumBalanceAlert({
@@ -2207,7 +2213,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('should reject when minimum_balance is not positive', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await expect(
         caller.organizations.settings.updateMinimumBalanceAlert({
@@ -2229,7 +2235,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('should reject invalid email addresses', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await expect(
         caller.organizations.settings.updateMinimumBalanceAlert({
@@ -2250,7 +2256,7 @@ describe('organizations settings trpc router', () => {
         minimum_balance: 5,
         minimum_balance_alert_email: ['saved@outside.test'],
       }));
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const save = (recipients: string[]) =>
         caller.organizations.settings.updateMinimumBalanceAlert({
           organizationId: testOrganization.id,
@@ -2291,7 +2297,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('should throw UNAUTHORIZED error for non-owner users', async () => {
-      const caller = await createCallerForUser(member.id);
+      const caller = await createCallerForRouter(testRouter, member.id);
 
       await expect(
         caller.organizations.settings.updateMinimumBalanceAlert({
@@ -2304,7 +2310,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('should preserve other settings when enabling minimum balance alert', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await mutateOrganizationSettings(testOrganization.id, () => ({
         model_deny_list: ['gpt-4'],
@@ -2325,7 +2331,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('should preserve other settings when disabling minimum balance alert', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await mutateOrganizationSettings(testOrganization.id, () => ({
         model_deny_list: ['gpt-4'],
@@ -2353,7 +2359,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('should enable the recommendations digest (enterprise org)', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const result = await caller.organizations.settings.updateRecommendationsDigest({
         organizationId: testOrganization.id,
@@ -2367,7 +2373,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('should disable the digest and persist the explicit opt-out', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await caller.organizations.settings.updateRecommendationsDigest({
         organizationId: testOrganization.id,
@@ -2386,7 +2392,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('should throw UNAUTHORIZED error for non-owner users', async () => {
-      const caller = await createCallerForUser(member.id);
+      const caller = await createCallerForRouter(testRouter, member.id);
 
       await expect(
         caller.organizations.settings.updateRecommendationsDigest({
@@ -2399,7 +2405,7 @@ describe('organizations settings trpc router', () => {
     it('should throw FORBIDDEN for non-enterprise organizations', async () => {
       const teamsOrg = await createTestOrganization('Teams Org Digest', owner.id, 0, {}, true);
 
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await expect(
         caller.organizations.settings.updateRecommendationsDigest({
@@ -2412,7 +2418,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('should preserve other settings when toggling the digest', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await mutateOrganizationSettings(testOrganization.id, () => ({
         model_deny_list: ['gpt-4'],
@@ -2447,7 +2453,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('makes gateway settings available to enterprise members by default', async () => {
-      const caller = await createCallerForUser(member.id);
+      const caller = await createCallerForRouter(testRouter, member.id);
 
       await expect(
         caller.organizations.settings.getGatewaySettings({ organizationId: testOrganization.id })
@@ -2460,7 +2466,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('saves gateway settings and records an audit log', async () => {
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const result = await caller.organizations.settings.updateGatewaySettings({
         organizationId: testOrganization.id,
@@ -2486,7 +2492,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('reports model gateway availability to enterprise members', async () => {
-      const caller = await createCallerForUser(member.id);
+      const caller = await createCallerForRouter(testRouter, member.id);
 
       await expect(
         caller.organizations.settings.getModelGatewayAvailability({
@@ -2505,7 +2511,7 @@ describe('organizations settings trpc router', () => {
       await mutateOrganizationSettings(organizationId, () => saved);
       await setPlan(organizationId, plan);
       const user = plan === 'teams' ? owner : await insertTestUser();
-      const { settings } = (await createCallerForUser(user.id)).organizations;
+      const { settings } = (await createCallerForRouter(testRouter, user.id)).organizations;
 
       await expect(
         settings.getModelGatewayAvailability({ organizationId, modelId: 'acme/unknown-model' })
@@ -2522,7 +2528,7 @@ describe('organizations settings trpc router', () => {
 
     it('denies policy reads to an individual outside the organization', async () => {
       const user = await insertTestUser();
-      const caller = await createCallerForUser(user.id);
+      const caller = await createCallerForRouter(testRouter, user.id);
       await expect(
         caller.organizations.settings.getGatewaySettings({ organizationId: testOrganization.id })
       ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
@@ -2537,7 +2543,7 @@ describe('organizations settings trpc router', () => {
       } as const;
       await mutateOrganizationSettings(organizationId, () => saved);
       await setPlan(organizationId, 'teams');
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await expect(
         caller.organizations.settings.getGatewaySettings({ organizationId })
@@ -2556,7 +2562,7 @@ describe('organizations settings trpc router', () => {
     });
 
     it('rejects gateway settings changes by members', async () => {
-      const caller = await createCallerForUser(member.id);
+      const caller = await createCallerForRouter(testRouter, member.id);
 
       await expect(
         caller.organizations.settings.updateGatewaySettings({
@@ -2593,7 +2599,7 @@ describe('organizations settings trpc router', () => {
           ...settings,
           disable_new_models: true,
         }));
-        const caller = await createCallerForUser(member.id);
+        const caller = await createCallerForRouter(testRouter, member.id);
 
         await expect(
           caller.organizations.settings.getGatewaySettings({ organizationId: testOrganization.id })
@@ -2603,7 +2609,7 @@ describe('organizations settings trpc router', () => {
       it.each([true, false])(
         'rejects enabling the policy with an active Auto tier (fallback: %s)',
         async fallback => {
-          const caller = await createCallerForUser(owner.id);
+          const caller = await createCallerForRouter(testRouter, owner.id);
           await mutateOrganizationSettings(testOrganization.id, () => ({
             default_model: 'kilo-auto/org',
             org_auto_model: {
@@ -2629,7 +2635,7 @@ describe('organizations settings trpc router', () => {
         await mutateOrganizationSettings(testOrganization.id, () => ({
           org_auto_model: { fallback_model: 'kilo-auto/balanced', routes: {} },
         }));
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
         await expect(
           caller.organizations.settings.updateNewModelsPolicy({
             organizationId: testOrganization.id,
@@ -2642,7 +2648,7 @@ describe('organizations settings trpc router', () => {
         'requires a catalog to pin an unrestricted baseline: %j',
         async settings => {
           await mutateOrganizationSettings(testOrganization.id, () => settings);
-          const caller = await createCallerForUser(owner.id);
+          const caller = await createCallerForRouter(testRouter, owner.id);
 
           await expect(
             caller.organizations.settings.updateNewModelsPolicy({
@@ -2657,7 +2663,7 @@ describe('organizations settings trpc router', () => {
       );
 
       it('pins the latest catalog while a redundant list awaits cleanup, but never repins on retry', async () => {
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
         await mutateOrganizationSettings(testOrganization.id, () => ({
           model_allow_list: ['openai/gpt-4o', 'retired/model'],
           model_deny_list: [],
@@ -2681,7 +2687,7 @@ describe('organizations settings trpc router', () => {
 
       it('pins the current catalog and records an audit log', async () => {
         await storeCatalogSnapshot();
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
 
         const result = await caller.organizations.settings.updateNewModelsPolicy({
           organizationId: testOrganization.id,
@@ -2703,7 +2709,7 @@ describe('organizations settings trpc router', () => {
 
       it('removes the unrestricted baseline when enabling new models again', async () => {
         await storeCatalogSnapshot();
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
         await caller.organizations.settings.updateNewModelsPolicy({
           organizationId: testOrganization.id,
           disable_new_models: true,
@@ -2731,7 +2737,7 @@ describe('organizations settings trpc router', () => {
           provider_allow_list: ['openai'],
           disable_openrouter: true,
         }));
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
 
         const result = await caller.organizations.settings.updateNewModelsPolicy({
           organizationId: testOrganization.id,
@@ -2750,7 +2756,7 @@ describe('organizations settings trpc router', () => {
         await storeCatalogSnapshot();
         const settings = { model_deny_list: ['anthropic/claude-3-opus:free', 'gone/model'] };
         await mutateOrganizationSettings(testOrganization.id, () => settings);
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
         const on = await caller.organizations.settings.updateNewModelsPolicy({
           organizationId: testOrganization.id,
           disable_new_models: true,
@@ -2772,7 +2778,7 @@ describe('organizations settings trpc router', () => {
         { model_allow_list: ['openai/gpt-4o'], model_deny_list: ['gone/model:free'] },
       ])('can pin an existing restricted baseline without a snapshot: %j', async settings => {
         await mutateOrganizationSettings(testOrganization.id, () => settings);
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
         const result = await caller.organizations.settings.updateNewModelsPolicy({
           organizationId: testOrganization.id,
           disable_new_models: true,
@@ -2783,7 +2789,7 @@ describe('organizations settings trpc router', () => {
       it('rejects unpinning without a catalog instead of forgetting implicit denials', async () => {
         const settings = { disable_new_models: true, model_allow_list: ['openai/gpt-4o'] };
         await mutateOrganizationSettings(testOrganization.id, () => settings);
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
         await expect(
           caller.organizations.settings.updateNewModelsPolicy({
             organizationId: testOrganization.id,
@@ -2795,7 +2801,7 @@ describe('organizations settings trpc router', () => {
 
       it('keeps manually and automatically blocked models off across a toggle during a catalog gap', async () => {
         const organizationId = testOrganization.id;
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
         const publish = (...models: string[]) =>
           applySnapshotChangesAndAudit({
             providers: buildCatalogSnapshot([{ slug: 'openai', models }]),
@@ -2842,7 +2848,7 @@ describe('organizations settings trpc router', () => {
           disable_new_models: true,
           model_allow_list: [],
         }));
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
         const result = await caller.organizations.settings.updateNewModelsPolicy({
           organizationId: testOrganization.id,
           disable_new_models: false,
@@ -2854,7 +2860,7 @@ describe('organizations settings trpc router', () => {
       });
 
       it('records a no-change audit log when the policy already has the requested value', async () => {
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
 
         await caller.organizations.settings.updateNewModelsPolicy({
           organizationId: testOrganization.id,
@@ -2868,7 +2874,7 @@ describe('organizations settings trpc router', () => {
 
       it('rejects the policy for a non-enterprise organization', async () => {
         await setPlan(testOrganization.id, 'teams');
-        const caller = await createCallerForUser(owner.id);
+        const caller = await createCallerForRouter(testRouter, owner.id);
 
         await expect(
           caller.organizations.settings.updateNewModelsPolicy({
@@ -2886,7 +2892,7 @@ describe('organizations settings trpc router', () => {
       });
 
       it('rejects policy changes by members', async () => {
-        const caller = await createCallerForUser(member.id);
+        const caller = await createCallerForRouter(testRouter, member.id);
 
         await expect(
           caller.organizations.settings.updateNewModelsPolicy({
@@ -2903,7 +2909,7 @@ describe('organizations settings trpc router', () => {
 
   describe('getKiloByokOnlyProviderRules procedure', () => {
     it('returns every rule for an organization that is not a non-trial enterprise', async () => {
-      const caller = await createCallerForUser(member.id);
+      const caller = await createCallerForRouter(testRouter, member.id);
 
       await expect(
         caller.organizations.settings.getKiloByokOnlyProviderRules({
@@ -2981,7 +2987,7 @@ describe('organizations settings trpc router', () => {
 
     it('saves the data collection policy', async () => {
       await resetSettings(testOrganization.id, { data_collection: 'allow' });
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const result = await withConcurrentSettingsWrite(testOrganization.id, () =>
         caller.organizations.settings.updateDataCollection({
@@ -3000,7 +3006,7 @@ describe('organizations settings trpc router', () => {
 
     it('saves the minimum balance alert', async () => {
       await resetSettings(testOrganization.id, {});
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const result = await withConcurrentSettingsWrite(testOrganization.id, () =>
         caller.organizations.settings.updateMinimumBalanceAlert({
@@ -3035,7 +3041,7 @@ describe('organizations settings trpc router', () => {
       });
       await addUserToOrganization(privilegedOrganizationId, owner.id, 'owner');
 
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const result = await withConcurrentSettingsWrite(privilegedOrganizationId, () =>
         caller.organizations.settings.updateProjectsUIEnabled({
@@ -3056,7 +3062,7 @@ describe('organizations settings trpc router', () => {
       await resetSettings(testOrganization.id, { data_collection: 'allow' });
 
       for (const user of [billingManager, member]) {
-        const caller = await createCallerForUser(user.id);
+        const caller = await createCallerForRouter(testRouter, user.id);
         await expect(
           caller.organizations.settings.updateDataCollection({
             organizationId: testOrganization.id,
@@ -3097,7 +3103,7 @@ describe('organizations settings trpc router', () => {
         .where(eq(organization_audit_logs.organization_id, privilegedOrganizationId));
 
       for (const user of [billingManager, member]) {
-        const caller = await createCallerForUser(user.id);
+        const caller = await createCallerForRouter(testRouter, user.id);
         await expect(
           caller.organizations.settings.updateProjectsUIEnabled({
             organizationId: privilegedOrganizationId,
@@ -3124,7 +3130,7 @@ describe('organizations settings trpc router', () => {
         is_admin: false,
       });
       await addUserToOrganization(testOrganization.id, admin.id, 'admin');
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createCallerForRouter(testRouter, admin.id);
 
       const save = (dataCollection: 'allow' | 'deny' | null) =>
         caller.organizations.settings.updateDataCollection({
@@ -3165,7 +3171,7 @@ describe('organizations settings trpc router', () => {
 
     it('saves the control mode and normalizes the allowed origins', async () => {
       await resetBrowserControl();
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       const result = await caller.organizations.settings.updateBrowserControl({
         organizationId: testOrganization.id,
@@ -3192,7 +3198,7 @@ describe('organizations settings trpc router', () => {
 
     it('rejects a stored origin with a path', async () => {
       await resetBrowserControl();
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
 
       await expect(
         caller.organizations.settings.updateBrowserControl({
@@ -3207,7 +3213,7 @@ describe('organizations settings trpc router', () => {
       await resetBrowserControl();
 
       for (const user of [member, billingManager]) {
-        const caller = await createCallerForUser(user.id);
+        const caller = await createCallerForRouter(testRouter, user.id);
         await expect(
           caller.organizations.settings.updateBrowserControl({
             organizationId: testOrganization.id,
@@ -3223,7 +3229,7 @@ describe('organizations settings trpc router', () => {
 
     it('records one audit log entry per change', async () => {
       await resetBrowserControl();
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForRouter(testRouter, owner.id);
       const save = (browserControl: 'allow' | 'playwright_only' | 'off') =>
         caller.organizations.settings.updateBrowserControl({
           organizationId: testOrganization.id,

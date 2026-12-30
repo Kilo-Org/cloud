@@ -18,7 +18,7 @@ import {
 import { KiloPassAuditLogResult } from './enums';
 import { KiloPassAuditLogAction } from './enums';
 import { KiloPassCadence } from './enums';
-import { KiloPassIssuanceItemKind } from './enums';
+import { KILO_PASS_BONUS_LIKE_ITEM_KINDS, KiloPassIssuanceItemKind } from './enums';
 import { KiloPassIssuanceSource } from './enums';
 
 import type { DrizzleConnection, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -36,11 +36,7 @@ import { and, asc, eq, gt, inArray, isNull, lt, lte, ne, sql } from 'drizzle-orm
 import { computeKiloPassBonusUsd } from '@kilocode/web-shared/lib/kilo-pass/bonus-decision';
 import { dayjs } from '@kilocode/web-shared/lib/kilo-pass/dayjs';
 
-export const KILO_PASS_BONUS_LIKE_ITEM_KINDS = [
-  KiloPassIssuanceItemKind.Bonus,
-  KiloPassIssuanceItemKind.PromoFirstMonth50Pct,
-  KiloPassIssuanceItemKind.ReferralBonus,
-];
+export { KILO_PASS_BONUS_LIKE_ITEM_KINDS };
 
 /**
  * Sum audit-linked `kilo-pass-base-upgrade-topup:` credits for one issuance.

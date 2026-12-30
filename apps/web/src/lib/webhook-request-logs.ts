@@ -318,9 +318,10 @@ export async function getWebhookRequestLogs(
   organizationId: string | undefined,
   triggerId: string,
   requestId: string,
-  options?: { executionUserId?: string; cursor?: string }
+  options?: { executionUserId?: string; cursor?: string; errorsOnly?: boolean }
 ): Promise<WebhookRequestLogs> {
   const executionUserId = options?.executionUserId;
+  const errorsOnly = options?.errorsOnly === true;
   const result = await getWorkerRequest(userId, organizationId, triggerId, requestId);
   if (!result.success) {
     throw new TRPCError({
@@ -384,14 +385,15 @@ export async function getWebhookRequestLogs(
     return applyWebhookRequestLogsCursor(
       {
         ...empty,
-        logs: v1CloudMessagesToLogEntries(transcriptMessages),
+        logs: v1CloudMessagesToLogEntries(transcriptMessages, { errorsOnly }),
         transcript: {
           version: 'v1',
           messages: organizationId ? sanitizeV1Transcript(transcriptMessages) : transcriptMessages,
         },
         logsReady: true,
       },
-      options?.cursor
+      options?.cursor,
+      { errorsOnly }
     );
   }
 
@@ -422,10 +424,13 @@ export async function getWebhookRequestLogs(
   return applyWebhookRequestLogsCursor(
     {
       ...empty,
-      logs: v2SnapshotToLogEntries({
-        messages: read.messages,
-        incompleteMessageCount: read.incompleteMessageCount,
-      }),
+      logs: v2SnapshotToLogEntries(
+        {
+          messages: read.messages,
+          incompleteMessageCount: read.incompleteMessageCount,
+        },
+        { errorsOnly }
+      ),
       transcript: {
         version: 'v2',
         messages: organizationId ? sanitizeV2Transcript(transcriptMessages) : transcriptMessages,
@@ -435,6 +440,7 @@ export async function getWebhookRequestLogs(
       },
       logsReady: true,
     },
-    options?.cursor
+    options?.cursor,
+    { errorsOnly }
   );
 }

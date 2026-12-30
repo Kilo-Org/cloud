@@ -10,6 +10,7 @@ import {
   organization_memberships,
   organization_seats_purchases,
   organizations,
+  type Organization,
 } from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { timedUsageQuery } from '@/lib/usage-query';
@@ -40,7 +41,10 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { getRequestUserOrganizationsWithSeats } from '@/lib/organizations/server-component-organizations';
 import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/organization-billing';
-import { toClientOrganization } from '@/lib/organizations/client-organization';
+import {
+  toClientOrganization,
+  toClientOrganizationSettings,
+} from '@/lib/organizations/client-organization';
 import { loadOrganizationSsoView } from '@/lib/organizations/organization-sso-view';
 import { getStripeInvoices, getStripeInvoicesPage } from '@/lib/stripe';
 import {
@@ -143,6 +147,20 @@ const OrganizationCreateChildSchema = OrganizationIdInputSchema.extend({
 const OrganizationOnboardingSummarySchema = z.object({
   balanceMicrodollars: z.number(),
   recommendationsDigestEnabled: z.boolean(),
+});
+
+const OrganizationSummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  plan: OrganizationPlanSchema,
+  settings: z.custom<Organization['settings']>(),
+});
+
+const OrganizationPaymentSummarySchema = z.object({
+  name: z.string(),
+  settings: z.custom<Organization['settings']>(),
+  total_microdollars_acquired: z.number(),
+  microdollars_used: z.number(),
 });
 
 const OrganizationInvoicesInputSchema = OrganizationIdInputSchema.extend({
@@ -434,6 +452,89 @@ export const organizationsRouter = createTRPCRouter({
         balanceMicrodollars:
           organization.total_microdollars_acquired - organization.microdollars_used,
         recommendationsDigestEnabled: organization.settings.recommendations_digest_enabled === true,
+      };
+    }),
+
+  getSummary: organizationMemberProcedure
+    .meta({ mcpExcluded: true })
+    .input(OrganizationIdInputSchema)
+    .output(OrganizationSummarySchema)
+    .query(async ({ input }) => {
+      const [organization] = await db
+        .select({
+          id: organizations.id,
+          name: organizations.name,
+          plan: organizations.plan,
+          settings: organizations.settings,
+        })
+        .from(organizations)
+        .where(and(eq(organizations.id, input.organizationId), isNull(organizations.deleted_at)))
+        .limit(1);
+
+      if (!organization) {
+        throw new TRPCError({
+          code: 'NOT_FOUND',
+          message: 'Organization not found',
+        });
+      }
+
+      return {
+        id: organization.id,
+        name: organization.name,
+        plan: organization.plan,
+        settings: toClientOrganizationSettings(organization.plan, organization.settings),
+      };
+    }),
+
+  getPaymentSummary: organizationBillingProcedure
+    .meta({ mcpExcluded: true })
+    .input(OrganizationIdInputSchema)
+    .output(OrganizationPaymentSummarySchema)
+    .query(async ({ input }) => {
+      let [organization] = await db
+        .select({
+          id: organizations.id,
+          name: organizations.name,
+          plan: organizations.plan,
+          settings: organizations.settings,
+          total_microdollars_acquired: organizations.total_microdollars_acquired,
+          microdollars_used: organizations.microdollars_used,
+          next_credit_expiration_at: organizations.next_credit_expiration_at,
+        })
+        .from(organizations)
+        .where(and(eq(organizations.id, input.organizationId), isNull(organizations.deleted_at)))
+        .limit(1);
+
+      if (!organization) {
+        throw new TRPCError({
+          code: 'NOT_FOUND',
+          message: 'Organization not found',
+        });
+      }
+
+      const now = new Date();
+      if (
+        organization.next_credit_expiration_at &&
+        now >= new Date(organization.next_credit_expiration_at)
+      ) {
+        const expiryResult = await processOrganizationExpirations(input.organizationId, now);
+        // Expiration reconciliation loads the organization by id alone, so re-read a live row
+        // before returning it in case the organization was soft-deleted during reconciliation.
+        const liveOrganization = await getOrganizationById(input.organizationId);
+        if (!liveOrganization) {
+          throw new TRPCError({
+            code: 'NOT_FOUND',
+            message: 'Organization not found',
+          });
+        }
+        organization = { ...organization, ...expiryResult };
+      }
+
+      return {
+        name: organization.name,
+        settings: toClientOrganizationSettings(organization.plan, organization.settings),
+        total_microdollars_acquired: organization.total_microdollars_acquired,
+        microdollars_used: organization.microdollars_used,
       };
     }),
 

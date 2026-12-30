@@ -1801,6 +1801,7 @@ export const webhookTriggersRouter = createTRPCRouter({
           requestId: z.string().uuid(),
           organizationId: z.string().uuid().optional(),
           cursor: z.string().optional(),
+          errorsOnly: z.boolean().optional(),
         })
         .strict()
     )
@@ -1826,32 +1827,29 @@ export const webhookTriggersRouter = createTRPCRouter({
         assertCanViewExecutionUserLogs(executionUserId, ctx.user.id);
       }
       const scopeUserId = input.organizationId ? undefined : ctx.user.id;
-      if (executionUserId) {
+      const logOptions: {
+        executionUserId?: string;
+        cursor?: string;
+        errorsOnly?: boolean;
+      } = {};
+      if (executionUserId) logOptions.executionUserId = executionUserId;
+      if (input.cursor !== undefined) logOptions.cursor = input.cursor;
+      if (input.errorsOnly !== undefined) logOptions.errorsOnly = input.errorsOnly;
+      if (Object.keys(logOptions).length === 0) {
         return getWebhookRequestLogs(
           scopeUserId,
           input.organizationId,
           input.triggerId,
-          input.requestId,
-          {
-            executionUserId,
-            ...(input.cursor !== undefined ? { cursor: input.cursor } : {}),
-          }
+          input.requestId
         );
       }
-      return input.cursor !== undefined
-        ? getWebhookRequestLogs(
-            scopeUserId,
-            input.organizationId,
-            input.triggerId,
-            input.requestId,
-            { cursor: input.cursor }
-          )
-        : getWebhookRequestLogs(
-            scopeUserId,
-            input.organizationId,
-            input.triggerId,
-            input.requestId
-          );
+      return getWebhookRequestLogs(
+        scopeUserId,
+        input.organizationId,
+        input.triggerId,
+        input.requestId,
+        logOptions
+      );
     }),
 
   listRequests: baseProcedure

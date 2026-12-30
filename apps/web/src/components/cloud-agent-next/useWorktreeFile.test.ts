@@ -10,7 +10,11 @@ import type {
   WorktreeFileQuery,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import type { useWorktreeFile as UseWorktreeFile } from './useWorktreeFile';
+import type { WorktreeFilePane as WorktreeFilePaneComponent } from './WorktreeFilePane';
+import type { WorktreeReviewCapture } from './worktree-review';
 import { getWorktreeChangesQueryKey, getWorktreeFileQueryKey } from './worktree-changes';
+
+const mockRendererCaptures: Array<WorktreeReviewCapture | undefined> = [];
 
 type Scope = Parameters<typeof UseWorktreeFile>[0];
 type ReadOptions = { signal?: AbortSignal | null; context?: Record<string, unknown> };
@@ -49,10 +53,24 @@ jest.mock('@/lib/trpc/utils', () => ({
   }),
 }));
 
+jest.mock('@/components/shared/CopyMessageButton', () => ({
+  CopyMessageButton: () => null,
+}));
+
+jest.mock('./WorktreeFileRenderer', () => ({
+  __esModule: true,
+  default: ({ reviewCapture }: { reviewCapture?: WorktreeReviewCapture }) => {
+    mockRendererCaptures.push(reviewCapture);
+    return null;
+  },
+}));
+
 let useWorktreeFile: typeof UseWorktreeFile;
+let WorktreeFilePane: typeof WorktreeFilePaneComponent;
 
 beforeAll(async () => {
   ({ useWorktreeFile } = await import('./useWorktreeFile'));
+  ({ WorktreeFilePane } = await import('./WorktreeFilePane'));
 });
 
 const comparison = { baseRef: 'origin/main', mergeBase: 'a'.repeat(40), head: 'b'.repeat(40) };
@@ -356,6 +374,80 @@ describe('worktree-scoped saved changes and file hooks', () => {
     expect(readFile).toHaveBeenCalledTimes(1);
     expect(results.get(scope.cloudAgentSessionId)?.state).toEqual(file(3));
     expect(results.get(sibling.cloudAgentSessionId)?.state).toEqual(file(3));
+  });
+
+  it('builds the file pane capture from the latest saved snapshot after a refresh', async () => {
+    const paneScope: Scope = { ...scope, organizationId: 'organization-a' };
+    const refreshedCapturedAt = '2026-10-14T12:05:00.000Z';
+    const refreshedComparison = { ...comparison, head: 'c'.repeat(40) };
+    const review = {
+      comments: [],
+      editor: null,
+      onEditorChange: () => {},
+      onSaveEditor: () => {},
+      onRemoveComment: () => {},
+    };
+    const renderPane = () => {
+      act(() =>
+        root.render(
+          createElement(
+            QueryClientProvider,
+            { client: queryClient },
+            createElement(WorktreeFilePane, {
+              ...paneScope,
+              mode: 'diff',
+              onModeChange: () => {},
+              review,
+              reviewScope: {
+                userId: paneScope.userId,
+                organizationId: paneScope.organizationId,
+                workspaceScope: 'workspace-a',
+              },
+            })
+          )
+        )
+      );
+    };
+    renderPane();
+    await settle();
+    expect(mockRendererCaptures.at(-1)).toEqual({
+      userId: paneScope.userId,
+      organizationId: paneScope.organizationId,
+      workspaceScope: 'workspace-a',
+      sourceCloudAgentSessionId: paneScope.cloudAgentSessionId,
+      revision: 3,
+      capturedAt: '2026-10-14T12:00:00.000Z',
+      comparison,
+    });
+
+    act(() => {
+      queryClient.setQueryData<GetWorktreeChangesOutput>(
+        getWorktreeChangesQueryKey(paneScope),
+        previous =>
+          previous?.snapshot
+            ? {
+                snapshot: {
+                  ...previous.snapshot,
+                  revision: 4,
+                  capturedAt: refreshedCapturedAt,
+                  comparison: refreshedComparison,
+                },
+              }
+            : previous
+      );
+    });
+    await settle();
+
+    expect(readFile).toHaveBeenCalledTimes(1);
+    expect(mockRendererCaptures.at(-1)).toEqual({
+      userId: paneScope.userId,
+      organizationId: paneScope.organizationId,
+      workspaceScope: 'workspace-a',
+      sourceCloudAgentSessionId: paneScope.cloudAgentSessionId,
+      revision: 3,
+      capturedAt: refreshedCapturedAt,
+      comparison: refreshedComparison,
+    });
   });
 
   it.each([

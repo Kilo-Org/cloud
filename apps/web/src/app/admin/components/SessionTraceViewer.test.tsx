@@ -538,13 +538,21 @@ describe('SessionTraceViewer', () => {
     expect(dom.container.textContent).toContain('Immediate Trace');
     expect(dom.container.textContent).toContain('Resolved from cloud agent session');
     expect(mockSessionCalls.at(-1)).toEqual({ sessionId: UUID_ONE, enabled: true });
-    expect(mockContainerTelemetryCalls.at(-1)?.sessionId).toBe(UUID_ONE);
+    expect(mockContainerTelemetryCalls.at(-1)).toEqual({ sessionId: UUID_ONE, enabled: true });
     expect(mockMessagesCalls.at(-1)?.sessionId).toBe(UUID_ONE);
     expect(mockHistoryCalls.at(-1)).toEqual({ sessionId: UUID_ONE, enabled: false });
 
     await flushDynamicImports();
     expect(mockDynamicModuleKeys).toEqual(['SessionTraceV2Messages']);
     expect(dom.container.querySelector('[data-testid="v2-message"]')).not.toBeNull();
+  });
+
+  it('starts container telemetry while session metadata is still loading', async () => {
+    await renderAt(`?sessionId=${UUID_ONE}`);
+
+    expect(mockSessionCalls.at(-1)).toEqual({ sessionId: UUID_ONE, enabled: true });
+    expect(mockContainerTelemetryCalls.at(-1)).toEqual({ sessionId: UUID_ONE, enabled: true });
+    expect(mockMessagesCalls.at(-1)?.sessionId).toBe(UUID_ONE);
   });
 
   it('does not leak a resolved session from a different cloud agent search', async () => {

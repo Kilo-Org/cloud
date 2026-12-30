@@ -58,6 +58,12 @@ const listContentContainerStyle = {
   paddingTop: SCREEN_GUTTER_DP,
   paddingBottom: TAB_SCREEN_TRAILING_GAP,
 } satisfies ViewStyle;
+// The pending skeleton sits where the loaded rows sit: the same gutter and top
+// pad as the list's content container, with the same intro above it.
+const skeletonContainerStyle = {
+  paddingHorizontal: SCREEN_GUTTER_DP,
+  paddingTop: SCREEN_GUTTER_DP,
+} satisfies ViewStyle;
 
 type TriggersListScreenProps = Readonly<{
   /** Organization scope from the route; absent is the caller's own triggers. */
@@ -176,6 +182,10 @@ export function TriggersListScreen({ organizationId }: TriggersListScreenProps) 
   );
   const listPathFilterKey = useMemo(() => trpc.webhookTriggers.list.pathFilter().queryKey, [trpc]);
   const listPathKey = useMemo(() => trpc.webhookTriggers.list.pathKey(), [trpc]);
+  // Subscribe the list query before the retention refresh effect runs: the
+  // reconcile on mount keeps retained pages only while an observer is
+  // subscribed, and that effect runs in hook declaration order.
+  const list = useCloudTriggers(organizationId, scopeResolved);
   const [refreshing, handleRefresh] = useInfiniteRetentionRefresh({
     queryKey: listKey,
     reconcileKey: listPathFilterKey,
@@ -185,7 +195,6 @@ export function TriggersListScreen({ organizationId }: TriggersListScreenProps) 
   useRouteForegroundRefresh([[['webhookTriggers']]], {
     onRefresh: () => reconcileFirstPage(queryClient, listPathFilterKey),
   });
-  const list = useCloudTriggers(organizationId, scopeResolved);
   // Read the paging flags before the render branches narrow `list` by status:
   // a next-page failure still leaves cached pages on screen, so the footer and
   // the end-of-list guard need the flag rather than the narrowed literal.
@@ -212,6 +221,13 @@ export function TriggersListScreen({ organizationId }: TriggersListScreenProps) 
         }}
       />
     ) : null;
+  const listHeader = (
+    <View className="pb-3">
+      <Section>
+        <Text variant="muted">{t('cloudAgent.triggers.subtitle')}</Text>
+      </Section>
+    </View>
+  );
 
   if (!scopeResolved) {
     return (
@@ -236,11 +252,14 @@ export function TriggersListScreen({ organizationId }: TriggersListScreenProps) 
   let body: ReactNode = null;
   if (list.isPending) {
     body = (
-      <RowGroup leadingTile>
-        {SKELETON_ROWS.map(row => (
-          <RowSkeleton key={row} tile subtitle />
-        ))}
-      </RowGroup>
+      <View style={skeletonContainerStyle}>
+        {listHeader}
+        <RowGroup leadingTile>
+          {SKELETON_ROWS.map(row => (
+            <RowSkeleton key={row} tile subtitle />
+          ))}
+        </RowGroup>
+      </View>
     );
   } else if (firstPageFailure) {
     body = (
@@ -319,13 +338,7 @@ export function TriggersListScreen({ organizationId }: TriggersListScreenProps) 
             }}
             onEndReachedThreshold={0.5}
             ListFooterComponent={listFooter}
-            ListHeaderComponent={
-              <View className="pb-3">
-                <Section>
-                  <Text variant="muted">{t('cloudAgent.triggers.subtitle')}</Text>
-                </Section>
-              </View>
-            }
+            ListHeaderComponent={listHeader}
             contentContainerStyle={listContentContainerStyle}
             showsVerticalScrollIndicator={false}
           />

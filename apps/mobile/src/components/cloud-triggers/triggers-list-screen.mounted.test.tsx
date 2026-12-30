@@ -16,8 +16,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
 import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { triggerDetailHref } from '@/lib/cloud-triggers/trigger-routes';
+import { SCREEN_GUTTER_DP } from '@/lib/layout';
 import { act, type ReactTestRenderer } from '@/test/renderer';
-import { renderWithProviders } from '@/test/render-with-providers';
+import { createTestQueryClient, renderWithProviders, waitFor } from '@/test/render-with-providers';
 
 import { TriggersListScreen } from './triggers-list-screen';
 
@@ -64,10 +65,23 @@ const listState = vi.hoisted(() => ({
   isFetchingNextPage: false,
   isFetchNextPageError: false,
   fetchNextPage: vi.fn(),
+  realQuery: false,
+  fetchPage: vi.fn(),
 }));
 const refresh = vi.hoisted(() => ({ handleRefresh: vi.fn() }));
 const copyWebhookUrl = vi.hoisted(() => vi.fn());
 const router = vi.hoisted(() => ({ push: vi.fn() }));
+// One stable proxy: the real `useTRPC` memoizes its proxy, so the screen's
+// mount effect keyed on it runs once per mount rather than on every render.
+const trpcProxy = {
+  webhookTriggers: {
+    list: {
+      pathKey: () => ['webhookTriggers', 'list'],
+      pathFilter: () => ({ queryKey: ['webhookTriggers', 'list'] }),
+      infiniteQueryKey: () => ['webhookTriggers', 'list', {}, { type: 'infinite' }],
+    },
+  },
+};
 const setActive = vi.hoisted(() => ({
   isPending: false,
   variables: { triggerId: 'trigger-a' },
@@ -115,20 +129,10 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => new Proxy({}, { get: () => '#000000' }),
 }));
 vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({ useRouteForegroundRefresh: vi.fn() }));
-vi.mock('@/lib/hooks/use-infinite-retention-refresh', () => ({
-  useInfiniteRetentionRefresh: () => [false, refresh.handleRefresh],
+vi.mock('@/lib/hooks/use-manual-refresh', () => ({
+  useManualRefresh: () => [false, refresh.handleRefresh],
 }));
-vi.mock('@/lib/trpc', () => ({
-  useTRPC: () => ({
-    webhookTriggers: {
-      list: {
-        pathKey: () => ['webhookTriggers', 'list'],
-        pathFilter: () => ({ queryKey: ['webhookTriggers', 'list'] }),
-        infiniteQueryKey: () => ['webhookTriggers', 'list', {}, { type: 'infinite' }],
-      },
-    },
-  }),
-}));
+vi.mock('@/lib/trpc', () => ({ useTRPC: () => trpcProxy }));
 vi.mock('@/components/tab-screen', () => ({
   TAB_SCREEN_TRAILING_GAP: 16,
   useTabScreenFrame: () => ({ frameStyle: {}, measureFrame: () => undefined }),
@@ -142,25 +146,45 @@ vi.mock('@/lib/hooks/use-organization-queries', () => ({
   }),
 }));
 vi.mock('@/lib/cloud-triggers/copy-webhook-url', () => ({ copyWebhookUrl }));
-vi.mock('@/lib/cloud-triggers/use-cloud-triggers', () => ({
-  TRIGGERS_PAGE_SIZE: 25,
-  triggerListInput: () => ({ targetType: 'cloud_agent', withEditability: true, order: 'desc' }),
-  useCloudTriggers: () => ({
-    isPending: listState.isPending,
-    isError: listState.isError,
-    isFetching: false,
-    isRefetching: false,
-    data: { pages: listState.pages, pageParams: listState.pages.map(() => undefined) },
-    hasNextPage: listState.hasNextPage,
-    isFetchingNextPage: listState.isFetchingNextPage,
-    isFetchNextPageError: listState.isFetchNextPageError,
-    fetchNextPage: listState.fetchNextPage,
-    refetch: vi.fn(),
-  }),
-  useTriggerMutations: () => ({
-    setActive,
-  }),
-}));
+vi.mock('@/lib/cloud-triggers/use-cloud-triggers', async () => {
+  const { useInfiniteQuery } = await import('@tanstack/react-query');
+  return {
+    TRIGGERS_PAGE_SIZE: 25,
+    triggerListInput: () => ({ targetType: 'cloud_agent', withEditability: true, order: 'desc' }),
+    useCloudTriggers: (_organizationId: string | undefined, enabled: boolean) => {
+      // `realQuery` exercises the real infinite-query observer so the
+      // retention refresh sees it; the other tests read a static list.
+      const query = useInfiniteQuery({
+        queryKey: ['webhookTriggers', 'list', {}, { type: 'infinite' }],
+        queryFn: ({ pageParam }) => listState.fetchPage(pageParam),
+        initialPageParam: undefined,
+        getNextPageParam: () => (listState.hasNextPage ? 'next-page' : undefined),
+        enabled: enabled && listState.realQuery,
+        refetchOnMount: false,
+        refetchOnReconnect: false,
+        staleTime: Infinity,
+      });
+      if (listState.realQuery) {
+        return query;
+      }
+      return {
+        isPending: listState.isPending,
+        isError: listState.isError,
+        isFetching: false,
+        isRefetching: false,
+        data: { pages: listState.pages, pageParams: listState.pages.map(() => undefined) },
+        hasNextPage: listState.hasNextPage,
+        isFetchingNextPage: listState.isFetchingNextPage,
+        isFetchNextPageError: listState.isFetchNextPageError,
+        fetchNextPage: listState.fetchNextPage,
+        refetch: vi.fn(),
+      };
+    },
+    useTriggerMutations: () => ({
+      setActive,
+    }),
+  };
+});
 vi.mock('@/components/organization/organization-boundary', () => ({
   OrganizationBoundary: 'OrganizationBoundary',
 }));
@@ -207,8 +231,13 @@ const TEXT = 'Text' as ElementType;
 
 let renderer: ReactTestRenderer | undefined = undefined;
 
-async function mount(): Promise<ReactTestRenderer['root']> {
-  const view = await renderWithProviders(createElement(TriggersListScreen, {}));
+async function mount(
+  queryClient?: ReturnType<typeof createTestQueryClient>
+): Promise<ReactTestRenderer['root']> {
+  const view = await renderWithProviders(
+    createElement(TriggersListScreen, {}),
+    queryClient === undefined ? {} : { queryClient }
+  );
   renderer = view.renderer;
   return view.renderer.root;
 }
@@ -222,7 +251,9 @@ afterEach(() => {
   listState.hasNextPage = false;
   listState.isFetchingNextPage = false;
   listState.isFetchNextPageError = false;
+  listState.realQuery = false;
   listState.fetchNextPage.mockReset();
+  listState.fetchPage.mockReset();
   refresh.handleRefresh.mockReset();
   copyWebhookUrl.mockClear();
   router.push.mockClear();
@@ -481,7 +512,7 @@ describe('TriggersListScreen rows', () => {
 });
 
 describe('TriggersListScreen loading and bounded paging', () => {
-  it('renders skeleton rows while the first page is pending', async () => {
+  it('renders skeleton rows in the list gutter and header while pending', async () => {
     listState.isPending = true;
     listState.pages = [];
 
@@ -489,6 +520,61 @@ describe('TriggersListScreen loading and bounded paging', () => {
 
     expect(root.findAll(node => Object.is(node.type, 'FlashList'))).toHaveLength(0);
     expect(root.findAll(node => Object.is(node.type, 'RowSkeleton'))).toHaveLength(2);
+    const rowGroup = root.findAll(node => Object.is(node.type, 'RowGroup'))[0];
+    if (!rowGroup) {
+      throw new Error('missing skeleton RowGroup');
+    }
+    const skeletonFrame = rowGroup.parent;
+    expect(skeletonFrame?.type).toBe('View');
+    expect(skeletonFrame?.props.style).toEqual({
+      paddingHorizontal: SCREEN_GUTTER_DP,
+      paddingTop: SCREEN_GUTTER_DP,
+    });
+    const intro = skeletonFrame?.findAll(
+      node =>
+        Object.is(node.type, TEXT) && node.props.children === i18n.t('cloudAgent.triggers.subtitle')
+    );
+    expect(intro).toHaveLength(1);
+  });
+
+  it('keeps retained pages while refreshing page one on a seeded-cache mount', async () => {
+    listState.realQuery = true;
+    const queryClient = createTestQueryClient();
+    const listKey = ['webhookTriggers', 'list', {}, { type: 'infinite' }];
+    const olderPage = [rows[1]];
+    queryClient.setQueryData(listKey, {
+      pages: [olderPage, olderPage],
+      pageParams: [undefined, 'older-cursor'],
+    });
+    let resolvePage: (page: typeof rows) => void = () => undefined;
+    const pendingPage = new Promise<typeof rows>(resolve => {
+      resolvePage = resolve;
+    });
+    listState.fetchPage.mockImplementationOnce(() => pendingPage);
+
+    const root = await mount(queryClient);
+    await waitFor(() => listState.fetchPage.mock.calls.length === 1);
+
+    // The mounted observer takes the reconcile, so page one is fetched over the
+    // retained pages instead of the cache being dropped before a cold load.
+    expect(listState.fetchPage).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryData(listKey)).toEqual({
+      pages: [olderPage, olderPage],
+      pageParams: [undefined, 'older-cursor'],
+    });
+    const list = root.findAll(node => Object.is(node.type, 'FlashList'))[0];
+    if (!list) {
+      throw new Error('missing FlashList');
+    }
+    expect(list.props.data).toEqual(olderPage);
+
+    act(() => {
+      resolvePage(rows);
+    });
+    await waitFor(() => {
+      const data = queryClient.getQueryData(listKey) as { pages?: unknown[][] } | undefined;
+      return JSON.stringify(data?.pages) === JSON.stringify([rows]);
+    });
   });
 
   it('keeps cached rows and the retry footer when a next page fails with isError set', async () => {

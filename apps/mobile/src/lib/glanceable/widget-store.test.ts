@@ -655,4 +655,40 @@ describe('the widget store class marker cache', () => {
     await expect(widgetStoreClassApplied(() => gated)).resolves.toBe(true);
     expect(markerReads(getItem)).toHaveLength(2);
   });
+
+  it('expires a stalled marker check so a later check starts fresh', async () => {
+    const { getItem, gated } = inspectableStore();
+    const stalled = deferred<string | null>();
+    getItem.mockReturnValueOnce(stalled.promise);
+    const now = vi.spyOn(Date, 'now');
+    try {
+      now.mockReturnValue(1_000_000);
+      const first = widgetStoreClassApplied(() => gated);
+      now.mockReturnValue(1_010_001);
+      markUpgraded();
+
+      await expect(widgetStoreClassApplied(() => gated)).resolves.toBe(true);
+      expect(markerReads(getItem)).toHaveLength(2);
+
+      stalled.resolve(null);
+      await expect(first).resolves.toBe(true);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('discards a marker check whose generation changed while in flight', async () => {
+    const { getItem, gated } = inspectableStore();
+    const stalled = deferred<string | null>();
+    getItem.mockReturnValueOnce(stalled.promise);
+
+    const check = widgetStoreClassApplied(() => gated);
+    markUpgraded();
+    setProtectedDataAvailable(false);
+    setProtectedDataAvailable(true);
+    stalled.resolve(null);
+
+    await expect(check).resolves.toBe(true);
+    expect(markerReads(getItem)).toHaveLength(2);
+  });
 });

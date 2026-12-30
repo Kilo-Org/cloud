@@ -9,7 +9,7 @@ import {
 } from 'expo-crypto';
 
 import { subscribeToProtectedDataChange } from '@/lib/protected-data';
-import { currentAuthEpoch } from './auth-epoch';
+import { currentAuthEpoch, subscribeAuthEpochChange } from './auth-epoch';
 import { isSignOutActive, subscribeSignOutActive } from './sign-out-state';
 
 function unpadBase64(value: string): string {
@@ -56,10 +56,15 @@ subscribeToProtectedDataChange(() => {
   clearDpopMaterialCache();
 });
 
+subscribeAuthEpochChange(() => {
+  dpopMaterialCache.clear();
+  observedAuthEpoch = currentAuthEpoch();
+});
+
 subscribeSignOutActive(() => {
-  if (isSignOutActive()) {
-    clearDpopMaterialCache();
-  }
+  // Clear on both edges so a teardown that minted a token while sign-out was
+  // active cannot leave account material behind once the transition settles.
+  clearDpopMaterialCache();
 });
 
 export async function createDpopKey(): Promise<string> {
@@ -168,7 +173,11 @@ function getDpopMaterial(key: string): DpopMaterial {
     dpopMaterialCache.delete(oldest);
   }
   const material = buildDpopMaterial(key, now);
-  dpopMaterialCache.set(key, material);
+  // Sign-out teardown may mint an activity-token proof while the fence is
+  // active; serve it without retaining the leaving account's private key.
+  if (!isSignOutActive()) {
+    dpopMaterialCache.set(key, material);
+  }
   return material;
 }
 

@@ -219,6 +219,21 @@ it('clears derived material on auth-epoch changes, sign-out activation, and devi
   expect(nobleMocks.getPublicKey).toHaveBeenCalledTimes(4);
 });
 
+it('does not cache or retain material across sign-out transitions', async () => {
+  const key = await createDpopKey();
+  clearDpopMaterialCache();
+  nobleMocks.getPublicKey.mockClear();
+
+  setSignOutActive(true);
+  await dpopThumbprint(key);
+  await dpopThumbprint(key);
+  expect(nobleMocks.getPublicKey).toHaveBeenCalledTimes(2);
+
+  setSignOutActive(false);
+  await dpopThumbprint(key);
+  expect(nobleMocks.getPublicKey).toHaveBeenCalledTimes(3);
+});
+
 it('does not keep a rejected thumbprint promise in the cache', async () => {
   const key = await createDpopKey();
   clearDpopMaterialCache();

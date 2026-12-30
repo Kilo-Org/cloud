@@ -2,6 +2,7 @@ import {
   type GatedReadStore,
   readGatedValueForUpdate,
   widgetSecureStore,
+  widgetStoreClassApplied,
 } from '@/lib/auth/secure-store-gated';
 import { organizationIdFromStoredSelection } from '@/lib/organization-selection-value';
 import { isProtectedDataAvailable } from '@/lib/protected-data';
@@ -113,11 +114,18 @@ export type SessionRestoreScope =
 export async function readSignedInScope(
   keychain: ScopeKeychain = readStore()
 ): Promise<SignedInScope> {
-  // Both hint reads verify a `null` through the class marker. The marker check
-  // is single-flight per store, so two absent hints share one keychain read.
+  // Both hint reads verify a `null` through the class marker. Memoize the
+  // marker check for this call so two absent hints share one keychain read even
+  // when the first settles before the second read returns.
+  const readKeychain = () => keychain;
+  let markerCheck: Promise<boolean> | undefined = undefined;
+  const classApplied = (): Promise<boolean> => {
+    markerCheck ??= widgetStoreClassApplied(readKeychain);
+    return markerCheck;
+  };
   const [userId, organizationId] = await Promise.all([
-    readGatedValueForUpdate(() => keychain, ACTIVE_USER_ID_KEY),
-    readGatedValueForUpdate(() => keychain, ORGANIZATION_STORAGE_KEY),
+    readGatedValueForUpdate(readKeychain, ACTIVE_USER_ID_KEY, classApplied),
+    readGatedValueForUpdate(readKeychain, ORGANIZATION_STORAGE_KEY, classApplied),
   ]);
   if (userId.status === 'unreadable') {
     return { status: 'unavailable' };

@@ -280,6 +280,56 @@ describe('read-only logout cleanup store cache', () => {
       setProtectedDataAvailable(true);
     }
   });
+
+  it('expires a stalled single-flight so later read-only checks retry', async () => {
+    const { getItemAsync } = await import('expo-secure-store');
+    seedRecords([makeRecord({ userId: 'u1', activityTokens: ['new'] })]);
+    const stalled = Promise.withResolvers<string | null>();
+    vi.mocked(getItemAsync).mockReturnValueOnce(stalled.promise);
+    const now = vi.spyOn(Date, 'now');
+    try {
+      now.mockReturnValue(1_000_000);
+      const first = readLogoutCleanupStoreReadOnly();
+      now.mockReturnValue(1_010_001);
+
+      await expect(readLogoutCleanupStoreReadOnly()).resolves.toMatchObject({ status: 'records' });
+      expect(getItemAsync).toHaveBeenCalledTimes(2);
+
+      stalled.resolve(
+        JSON.stringify({
+          version: 3,
+          records: [makeRecord({ userId: 'u1', activityTokens: ['old'] })],
+        })
+      );
+      await expect(first).resolves.toEqual({
+        status: 'records',
+        records: [makeRecord({ userId: 'u1', activityTokens: ['new'] })],
+      });
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('discards a read-only result whose generation changed while in flight', async () => {
+    const { getItemAsync } = await import('expo-secure-store');
+    seedRecords([makeRecord({ userId: 'u1', activityTokens: ['old'] })]);
+    const stalled = Promise.withResolvers<string | null>();
+    vi.mocked(getItemAsync).mockReturnValueOnce(stalled.promise);
+
+    const first = readLogoutCleanupStoreReadOnly();
+    await writeLogoutCleanupRecords([makeRecord({ userId: 'u1', activityTokens: ['new'] })]);
+    stalled.resolve(
+      JSON.stringify({
+        version: 3,
+        records: [makeRecord({ userId: 'u1', activityTokens: ['old'] })],
+      })
+    );
+
+    await expect(first).resolves.toEqual({
+      status: 'records',
+      records: [makeRecord({ userId: 'u1', activityTokens: ['new'] })],
+    });
+  });
 });
 
 describe('logout cleanup records', () => {

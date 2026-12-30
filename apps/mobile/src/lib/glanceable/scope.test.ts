@@ -216,6 +216,37 @@ describe('readSignedInScope', () => {
     ).toHaveLength(1);
   });
 
+  it('reads the class marker at most once when the first null hint settles before the second', async () => {
+    const markerRead = Promise.withResolvers<string | null>();
+    const organizationRead = Promise.withResolvers<string | null>();
+    mocks.getItemAsync.mockImplementation((key: string) => {
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return markerRead.promise;
+      }
+      if (key === ORGANIZATION_STORAGE_KEY) {
+        return organizationRead.promise;
+      }
+      return Promise.resolve(null);
+    });
+
+    const scope = readSignedInScope(keychain);
+    for (let index = 0; index < 10; index += 1) {
+      // eslint-disable-next-line no-await-in-loop -- flush the user read and its negative marker check before the second hint resolves
+      await Promise.resolve();
+    }
+    markerRead.resolve(null);
+    for (let index = 0; index < 10; index += 1) {
+      // eslint-disable-next-line no-await-in-loop -- let the first marker check settle while the organization read is pending
+      await Promise.resolve();
+    }
+    organizationRead.resolve(null);
+
+    await expect(scope).resolves.toEqual({ status: 'unavailable' });
+    expect(
+      mocks.getItemAsync.mock.calls.filter(([key]) => key === WIDGET_STORE_CLASS_MARKER.key)
+    ).toHaveLength(1);
+  });
+
   it('reads the class marker at most once when both hints are unproven', async () => {
     answers({}, { upgraded: false });
 

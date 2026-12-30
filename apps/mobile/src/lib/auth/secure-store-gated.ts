@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the gated store, its class marker cache and per-key queues share one store contract */
 import { type StoredValueRead } from '@/lib/auth/secure-store-value';
 import { subscribeToProtectedDataChange } from '@/lib/protected-data';
 import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
@@ -187,17 +188,30 @@ async function deviceIsUnlocked(resolveStore: () => GatedSecureStore): Promise<b
 }
 
 const MARKER_CACHE_TTL_MS = 30_000;
+// Bound a single-flight marker check so a stalled keychain read cannot hold
+// later absence checks until an unrelated invalidation.
+const MARKER_CHECK_IN_FLIGHT_TTL_MS = 10_000;
 
-type MarkerFlight = { promise: Promise<boolean> | undefined };
+type MarkerCheckResult = { readonly applied: boolean; readonly failed: boolean };
+
+type MarkerFlight = {
+  promise: Promise<MarkerCheckResult>;
+  readonly generation: number;
+  readonly startedAt: number;
+};
 
 let markerCache: { readonly store: GatedReadStore; readonly expiresAt: number } | null = null;
 let markerCacheGeneration = 0;
-let markerChecksInFlight = new WeakMap<GatedReadStore, Promise<boolean>>();
+let markerChecksInFlight = new WeakMap<GatedReadStore, MarkerFlight>();
+
+function isMarkerFlightExpired(flight: MarkerFlight, now: number): boolean {
+  return now < flight.startedAt || now - flight.startedAt >= MARKER_CHECK_IN_FLIGHT_TTL_MS;
+}
 
 function invalidateMarkerCache(): void {
   markerCacheGeneration += 1;
   markerCache = null;
-  markerChecksInFlight = new WeakMap<GatedReadStore, Promise<boolean>>();
+  markerChecksInFlight = new WeakMap<GatedReadStore, MarkerFlight>();
 }
 
 /** Test-only: drop the positive marker cache so a case starts cold. */
@@ -213,18 +227,18 @@ async function checkMarker(
   store: GatedReadStore,
   identity: GatedReadStore,
   generation: number
-): Promise<boolean> {
+): Promise<MarkerCheckResult> {
   try {
     const marker = await store.getItemAsync(WIDGET_STORE_CLASS_MARKER.key);
     const applied = marker === WIDGET_STORE_CLASS_MARKER.value;
     if (applied && generation === markerCacheGeneration) {
       markerCache = { store: identity, expiresAt: Date.now() + MARKER_CACHE_TTL_MS };
     }
-    return applied;
+    return { applied, failed: false };
   } catch (error) {
     invalidateMarkerCache();
     reportSecureStoreFailure('read', error);
-    return false;
+    return { applied: false, failed: true };
   }
 }
 
@@ -249,38 +263,64 @@ function resolveMarkerStore(resolveStore: () => GatedReadStore): GatedReadStore 
   }
 }
 
-export function widgetStoreClassApplied(resolveStore: () => GatedReadStore): Promise<boolean> {
+export async function widgetStoreClassApplied(
+  resolveStore: () => GatedReadStore
+): Promise<boolean> {
   const store = resolveMarkerStore(resolveStore);
   if (store === null) {
-    return Promise.resolve(false);
+    return false;
   }
   const identity = unwrappedStoreIdentity(store);
   if (markerCache !== null) {
     if (markerCache.store === identity && markerCache.expiresAt > Date.now()) {
-      return Promise.resolve(true);
+      return true;
     }
     if (markerCache.store === identity || markerCache.expiresAt <= Date.now()) {
       markerCache = null;
     }
   }
+  const now = Date.now();
   const existing = markerChecksInFlight.get(identity);
   if (existing !== undefined) {
-    return existing;
+    if (!isMarkerFlightExpired(existing, now)) {
+      const outcome = await existing.promise;
+      if (outcome.failed) {
+        return false;
+      }
+      if (existing.generation === markerCacheGeneration) {
+        return outcome.applied;
+      }
+      return widgetStoreClassApplied(resolveStore);
+    }
+    // Fence the expired flight so its late result cannot repopulate the cache,
+    // and let callers still awaiting it retry against the fresh check.
+    invalidateMarkerCache();
   }
   const generation = markerCacheGeneration;
-  const flight: MarkerFlight = { promise: undefined };
-  const promise: Promise<boolean> = (async () => {
+  const flight: MarkerFlight = {
+    promise: Promise.resolve({ applied: false, failed: false }),
+    generation,
+    startedAt: now,
+  };
+  const promise: Promise<MarkerCheckResult> = (async () => {
     try {
       return await checkMarker(store, identity, generation);
     } finally {
-      if (markerChecksInFlight.get(identity) === flight.promise) {
+      if (markerChecksInFlight.get(identity) === flight) {
         markerChecksInFlight.delete(identity);
       }
     }
   })();
   flight.promise = promise;
-  markerChecksInFlight.set(identity, promise);
-  return promise;
+  markerChecksInFlight.set(identity, flight);
+  const outcome = await promise;
+  if (outcome.failed) {
+    return false;
+  }
+  if (generation === markerCacheGeneration) {
+    return outcome.applied;
+  }
+  return widgetStoreClassApplied(resolveStore);
 }
 
 // One queue per key, shared by every writer and by the class upgrade. A publish
@@ -357,11 +397,12 @@ async function setGatedValue(
  */
 export async function readGatedValueForUpdate(
   resolveStore: () => GatedReadStore,
-  key: string
+  key: string,
+  classApplied: () => Promise<boolean> = () => widgetStoreClassApplied(resolveStore)
 ): Promise<StoredValueRead> {
   try {
     const value = await resolveStore().getItemAsync(key);
-    if (value === null && !(await widgetStoreClassApplied(resolveStore))) {
+    if (value === null && !(await classApplied())) {
       return { status: 'unreadable' };
     }
     return { status: 'value', value };

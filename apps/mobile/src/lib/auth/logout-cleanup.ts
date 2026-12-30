@@ -238,14 +238,25 @@ export async function readLogoutCleanupStore(): Promise<LogoutCleanupStoreRead> 
 }
 
 const READ_ONLY_CACHE_TTL_MS = 30_000;
+// Bound a single-flight read so a stalled keychain call cannot block later
+// read-only checks indefinitely.
+const READ_ONLY_IN_FLIGHT_TTL_MS = 10_000;
 
 type ReadOnlyStoreRead = Exclude<LogoutCleanupStoreRead, { status: 'unreadable' }>;
 
-type ReadOnlyFlight = { promise: Promise<LogoutCleanupStoreRead> | null };
+type ReadOnlyFlight = {
+  promise: Promise<LogoutCleanupStoreRead>;
+  readonly generation: number;
+  readonly startedAt: number;
+};
 
 let readOnlyCache: { readonly read: ReadOnlyStoreRead; readonly expiresAt: number } | null = null;
 let readOnlyCacheGeneration = 0;
-let readOnlyReadInFlight: Promise<LogoutCleanupStoreRead> | null = null;
+let readOnlyReadInFlight: ReadOnlyFlight | null = null;
+
+function isReadOnlyFlightExpired(flight: ReadOnlyFlight, now: number): boolean {
+  return now < flight.startedAt || now - flight.startedAt >= READ_ONLY_IN_FLIGHT_TTL_MS;
+}
 
 function cloneStoreRead(read: LogoutCleanupStoreRead): LogoutCleanupStoreRead {
   return read.status === 'records' ? { status: 'records', records: [...read.records] } : read;
@@ -257,8 +268,8 @@ function invalidateReadOnlyCache(): void {
   readOnlyReadInFlight = null;
 }
 
-function clearReadOnlyInFlight(promise: Promise<LogoutCleanupStoreRead> | null): void {
-  if (readOnlyReadInFlight === promise) {
+function clearReadOnlyInFlight(flight: ReadOnlyFlight): void {
+  if (readOnlyReadInFlight === flight) {
     readOnlyReadInFlight = null;
   }
 }
@@ -285,11 +296,26 @@ export async function readLogoutCleanupStoreReadOnly(): Promise<LogoutCleanupSto
     }
     readOnlyCache = null;
   }
-  if (readOnlyReadInFlight !== null) {
-    return cloneStoreRead(await readOnlyReadInFlight);
+  const now = Date.now();
+  const pending = readOnlyReadInFlight;
+  if (pending !== null) {
+    if (!isReadOnlyFlightExpired(pending, now)) {
+      const read = await pending.promise;
+      if (pending.generation === readOnlyCacheGeneration) {
+        return cloneStoreRead(read);
+      }
+      return readLogoutCleanupStoreReadOnly();
+    }
+    // Fence the expired flight so its late result cannot repopulate the cache,
+    // and let callers still awaiting it retry against the fresh read.
+    invalidateReadOnlyCache();
   }
   const generation = readOnlyCacheGeneration;
-  const flight: ReadOnlyFlight = { promise: null };
+  const flight: ReadOnlyFlight = {
+    promise: Promise.resolve({ status: 'unreadable' }),
+    generation,
+    startedAt: now,
+  };
   const inFlight: Promise<LogoutCleanupStoreRead> = (async () => {
     try {
       const read = await readLogoutCleanupStore();
@@ -301,12 +327,16 @@ export async function readLogoutCleanupStoreReadOnly(): Promise<LogoutCleanupSto
       }
       return read;
     } finally {
-      clearReadOnlyInFlight(flight.promise);
+      clearReadOnlyInFlight(flight);
     }
   })();
   flight.promise = inFlight;
-  readOnlyReadInFlight = inFlight;
-  return cloneStoreRead(await inFlight);
+  readOnlyReadInFlight = flight;
+  const read = await inFlight;
+  if (generation === readOnlyCacheGeneration) {
+    return cloneStoreRead(read);
+  }
+  return readLogoutCleanupStoreReadOnly();
 }
 
 /** Read-only view of the pending records; an unreadable or unsupported store reads as none. */

@@ -164,6 +164,7 @@ jest.mock('@/lib/cloud-agent/gitlab-integration-helpers', () => ({
 
 jest.mock('@/lib/cloud-agent/order-repositories', () => ({
   fetchRepositoryUsageByKey: (...args: unknown[]) => mockFetchRepositoryUsageByKey(...args),
+  orderRepositoriesByUsage: async ({ repositories }: { repositories: unknown[] }) => repositories,
   sortRepositoriesByUsage: (params: { repositories: unknown[] }) =>
     mockSortRepositoriesByUsage(params),
 }));
@@ -970,11 +971,15 @@ describe('organizationCloudAgentNextRouter preflight concurrency', () => {
 
     pendingOwnership.resolve(ownership);
     await expect(result).resolves.toMatchObject({ ok: true });
-    expect(query).toHaveBeenCalledWith('getSessionMessagesPage', {
-      sessionId,
-      limit: 25,
-      organizationId: ORGANIZATION_ID.toLowerCase(),
-    });
+    expect(query).toHaveBeenCalledWith(
+      'getSessionMessagesPage',
+      {
+        sessionId,
+        limit: 25,
+        organizationId: ORGANIZATION_ID.toLowerCase(),
+      },
+      { signal: expect.any(AbortSignal) }
+    );
     expect(mockGetSessionMessagesPage).not.toHaveBeenCalled();
   });
 
@@ -1058,25 +1063,32 @@ describe('organizationCloudAgentNextRouter preflight concurrency', () => {
       'GitHub',
       'listGitHubRepositories',
       mockFetchGitHubRepositoriesForOrganization,
-      { repositories: [], integrationInstalled: true, syncedAt: null },
+      {
+        repositories: [
+          { id: 1, name: 'repo-a', fullName: 'acme/repo-a', private: true },
+          { id: 2, name: 'repo-b', fullName: 'acme/repo-b', private: false },
+        ],
+        integrationInstalled: true,
+        syncedAt: null,
+      },
       'github',
     ],
     [
       'GitLab',
       'listGitLabRepositories',
       mockFetchGitLabRepositoriesForOrganization,
-      { repositories: [], integrationInstalled: true, syncedAt: null },
+      {
+        repositories: [
+          { id: 1, name: 'repo-a', fullName: 'acme/repo-a', private: true },
+          { id: 2, name: 'repo-b', fullName: 'acme/repo-b', private: false },
+        ],
+        integrationInstalled: true,
+        syncedAt: null,
+      },
       'gitlab',
     ],
-    [
-      'Bitbucket',
-      'listBitbucketRepositories',
-      mockFetchBitbucketRepositoriesForOrganization,
-      { status: 'available', repositories: [], syncedAt: null },
-      'bitbucket',
-    ],
   ] as const)(
-    'overlaps organization %s provider listing with repository usage aggregation after membership',
+    'loads organization %s repository usage only after an available multi-repository listing',
     async (_, method, fetchRepositories, providerResult, platform) => {
       const pendingMembership = deferred<string>();
       const pendingProvider = deferred<unknown>();
@@ -1096,17 +1108,55 @@ describe('organizationCloudAgentNextRouter preflight concurrency', () => {
       pendingMembership.resolve('member');
       await flush();
       expect(fetchRepositories).toHaveBeenCalledTimes(1);
+      expect(mockFetchRepositoryUsageByKey).not.toHaveBeenCalled();
+      expect(mockSortRepositoriesByUsage).not.toHaveBeenCalled();
+
+      pendingProvider.resolve(providerResult);
+      await flush();
       expect(mockFetchRepositoryUsageByKey).toHaveBeenCalledTimes(1);
       expect(mockSortRepositoriesByUsage).not.toHaveBeenCalled();
 
       pendingUsage.resolve(null);
-      await flush();
-      expect(mockSortRepositoriesByUsage).not.toHaveBeenCalled();
-
-      pendingProvider.resolve(providerResult);
       await expect(result).resolves.toMatchObject({ ok: true });
       expect(mockSortRepositoriesByUsage).toHaveBeenCalledWith(
         expect.objectContaining({ platform })
+      );
+    }
+  );
+
+  it.each([
+    [
+      'GitHub',
+      'listGitHubRepositories',
+      mockFetchGitHubRepositoriesForOrganization,
+      {
+        repositories: [{ id: 1, name: 'repo-a', fullName: 'acme/repo-a', private: true }],
+        integrationInstalled: true,
+        syncedAt: null,
+      },
+    ],
+    [
+      'GitLab',
+      'listGitLabRepositories',
+      mockFetchGitLabRepositoriesForOrganization,
+      {
+        repositories: [{ id: 1, name: 'repo-a', fullName: 'acme/repo-a', private: true }],
+        integrationInstalled: true,
+        syncedAt: null,
+      },
+    ],
+  ] as const)(
+    'skips organization %s repository usage for a single-repository listing',
+    async (_, method, fetchRepositories, providerResult) => {
+      fetchRepositories.mockReturnValueOnce(Promise.resolve(providerResult));
+      const caller = createCaller({ user, headersList: new Headers() });
+
+      await expect(
+        caller[method]({ organizationId: ORGANIZATION_ID, forceRefresh: false })
+      ).resolves.toMatchObject({ repositories: providerResult.repositories });
+      expect(mockFetchRepositoryUsageByKey).not.toHaveBeenCalled();
+      expect(mockSortRepositoriesByUsage).toHaveBeenCalledWith(
+        expect.objectContaining({ repositories: providerResult.repositories, usageByKey: null })
       );
     }
   );

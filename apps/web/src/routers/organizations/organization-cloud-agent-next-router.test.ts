@@ -850,12 +850,16 @@ describe('organizationCloudAgentNextRouter.getSessionMessagesPage', () => {
       expect.any(Function),
       controller.signal
     );
-    expect(query).toHaveBeenCalledWith('getSessionMessagesPage', {
-      sessionId,
-      cursor: 'older',
-      limit: 25,
-      organizationId: ORGANIZATION_ID.toLowerCase(),
-    });
+    expect(query).toHaveBeenCalledWith(
+      'getSessionMessagesPage',
+      {
+        sessionId,
+        cursor: 'older',
+        limit: 25,
+        organizationId: ORGANIZATION_ID.toLowerCase(),
+      },
+      { signal: expect.any(AbortSignal) }
+    );
     expect(mockQueryScopedOrganizationSessionMessagesPage).not.toHaveBeenCalled();
     expect(mockGetSessionMessagesPage).not.toHaveBeenCalled();
     expect(mockCreateControlTokenForRequest).not.toHaveBeenCalled();
@@ -2831,10 +2835,7 @@ describe('organizationCloudAgentNextRouter helper procedures', () => {
           'agent'
         );
       }
-      expect(mockFetchRepositoryUsageByKey).toHaveBeenCalledWith({
-        userId: 'member-user',
-        organizationId: ORGANIZATION_ID,
-      });
+      expect(mockFetchRepositoryUsageByKey).not.toHaveBeenCalled();
       expect(mockSortRepositoriesByUsage).toHaveBeenCalledWith({
         platform: platformKey,
         repositories: [],
@@ -2860,10 +2861,7 @@ describe('organizationCloudAgentNextRouter helper procedures', () => {
 
       await caller[method]({ organizationId: ORGANIZATION_ID, forceRefresh: false });
 
-      expect(mockFetchRepositoryUsageByKey).toHaveBeenCalledWith({
-        userId: 'member-user',
-        organizationId: ORGANIZATION_ID,
-      });
+      expect(mockFetchRepositoryUsageByKey).not.toHaveBeenCalled();
       expect(mockSortRepositoriesByUsage).toHaveBeenCalledWith(
         expect.objectContaining({ repositories, usageByKey: null })
       );
@@ -4510,6 +4508,7 @@ describe('organizationCloudAgentNextRouter Bitbucket repository listing', () => 
   beforeEach(() => {
     jest.clearAllMocks();
     mockEnsureOrganizationAccess.mockResolvedValue('member');
+    mockOrderRepositoriesByUsage.mockImplementation(async ({ repositories }) => repositories);
   });
 
   it('forwards exact organization ownership without forcing provider refresh by default', async () => {
@@ -4531,14 +4530,11 @@ describe('organizationCloudAgentNextRouter Bitbucket repository listing', () => 
       'member-1',
       false
     );
-    expect(mockFetchRepositoryUsageByKey).toHaveBeenCalledWith({
+    expect(mockOrderRepositoriesByUsage).toHaveBeenCalledWith({
       userId: 'member-1',
       organizationId: ORGANIZATION_ID,
-    });
-    expect(mockSortRepositoriesByUsage).toHaveBeenCalledWith({
       platform: 'bitbucket',
       repositories: [],
-      usageByKey: null,
     });
   });
 
@@ -4557,15 +4553,12 @@ describe('organizationCloudAgentNextRouter Bitbucket repository listing', () => 
 
     await caller.listBitbucketRepositories({ organizationId: ORGANIZATION_ID });
 
-    expect(mockFetchRepositoryUsageByKey).toHaveBeenCalledWith({
+    expect(mockOrderRepositoriesByUsage).toHaveBeenCalledWith({
       userId: 'member-1',
       organizationId: ORGANIZATION_ID,
-      headersList,
-    });
-    expect(mockSortRepositoriesByUsage).toHaveBeenCalledWith({
       platform: 'bitbucket',
       repositories: [],
-      usageByKey: null,
+      headersList,
     });
   });
 
@@ -4601,11 +4594,7 @@ describe('organizationCloudAgentNextRouter Bitbucket repository listing', () => 
         organizationId: ORGANIZATION_ID,
       })
     ).resolves.toEqual(result);
-    expect(mockFetchRepositoryUsageByKey).toHaveBeenCalledWith({
-      userId: 'member-1',
-      organizationId: ORGANIZATION_ID,
-    });
-    expect(mockSortRepositoriesByUsage).not.toHaveBeenCalled();
+    expect(mockOrderRepositoriesByUsage).not.toHaveBeenCalled();
   });
 
   it('keeps non-available Bitbucket results exact without ranking', async () => {
@@ -4618,11 +4607,7 @@ describe('organizationCloudAgentNextRouter Bitbucket repository listing', () => 
         organizationId: ORGANIZATION_ID,
       })
     ).resolves.toEqual(result);
-    expect(mockFetchRepositoryUsageByKey).toHaveBeenCalledWith({
-      userId: 'member-1',
-      organizationId: ORGANIZATION_ID,
-    });
-    expect(mockSortRepositoriesByUsage).not.toHaveBeenCalled();
+    expect(mockOrderRepositoriesByUsage).not.toHaveBeenCalled();
   });
 });
 

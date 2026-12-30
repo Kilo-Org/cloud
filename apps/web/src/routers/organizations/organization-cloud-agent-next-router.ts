@@ -48,6 +48,7 @@ import {
 } from '@/lib/cloud-agent/gitlab-repositories-failure';
 import {
   fetchRepositoryUsageByKey,
+  orderRepositoriesByUsage,
   sortRepositoriesByUsage,
 } from '@/lib/cloud-agent/order-repositories';
 import {
@@ -691,7 +692,11 @@ export async function readOrganizationCloudAgentSessionMessagesPage(
   input: OrganizationSessionMessagesPageInput,
   signal?: AbortSignal,
   authToken?: string,
-  scopedQuery?: (procedure: 'getSessionMessagesPage', input: object) => Promise<unknown>
+  scopedQuery?: (
+    procedure: 'getSessionMessagesPage',
+    input: object,
+    options?: { signal?: AbortSignal }
+  ) => Promise<unknown>
 ) {
   const readStartedAt = performance.now();
   const scopedBrowser = isScopedOrganizationBrowserRead(ctx);
@@ -711,10 +716,14 @@ export async function readOrganizationCloudAgentSessionMessagesPage(
           };
           if (scopedQuery !== undefined) {
             return baseGetSessionMessagesPageNextOutputSchema.parse(
-              await scopedQuery('getSessionMessagesPage', {
-                ...pageInput,
-                organizationId,
-              })
+              await scopedQuery(
+                'getSessionMessagesPage',
+                {
+                  ...pageInput,
+                  organizationId,
+                },
+                { signal: signal === undefined ? budget : AbortSignal.any([signal, budget]) }
+              )
             );
           }
           return queryScopedOrganizationSessionMessagesPage(
@@ -2349,18 +2358,19 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         }
         throw error;
       }
-      const [result, usageByKey] = await Promise.all([
-        fetchAllGitHubRepositoriesForOrganization(
-          input.organizationId,
-          input.forceRefresh,
-          'agent'
-        ),
-        fetchRepositoryUsageByKey({
-          userId: ctx.user.id,
-          organizationId: input.organizationId,
-          ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
-        }),
-      ]);
+      const result = await fetchAllGitHubRepositoriesForOrganization(
+        input.organizationId,
+        input.forceRefresh,
+        'agent'
+      );
+      const usageByKey =
+        result.repositories.length <= 1
+          ? null
+          : await fetchRepositoryUsageByKey({
+              userId: ctx.user.id,
+              organizationId: input.organizationId,
+              ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
+            });
       return {
         repositories: sortRepositoriesByUsage({
           platform: 'github',
@@ -2397,18 +2407,19 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
-      const [result, usageByKey] = await Promise.all([
-        fetchGitLabRepositoriesForOrganization(
-          input.organizationId,
-          ctx.user.id,
-          input.forceRefresh
-        ),
-        fetchRepositoryUsageByKey({
-          userId: ctx.user.id,
-          organizationId: input.organizationId,
-          ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
-        }),
-      ]);
+      const result = await fetchGitLabRepositoriesForOrganization(
+        input.organizationId,
+        ctx.user.id,
+        input.forceRefresh
+      );
+      const usageByKey =
+        result.repositories.length <= 1
+          ? null
+          : await fetchRepositoryUsageByKey({
+              userId: ctx.user.id,
+              organizationId: input.organizationId,
+              ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
+            });
       return {
         repositories: sortRepositoriesByUsage({
           platform: 'gitlab',
@@ -2440,28 +2451,23 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
               utsBrowserSession: ctx.utsBrowserSession,
             }
           : undefined;
-      const [result, usageByKey] = await Promise.all([
-        fetchBitbucketRepositoriesForOrganization(
-          input.organizationId,
-          ctx.user.id,
-          input.forceRefresh,
-          ...(mint === undefined ? [] : ([mint] as const))
-        ),
-        fetchRepositoryUsageByKey({
-          userId: ctx.user.id,
-          organizationId: input.organizationId,
-          ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
-        }),
-      ]);
+      const result = await fetchBitbucketRepositoriesForOrganization(
+        input.organizationId,
+        ctx.user.id,
+        input.forceRefresh,
+        ...(mint === undefined ? [] : ([mint] as const))
+      );
       if (result.status !== 'available') {
         return result;
       }
       return {
         ...result,
-        repositories: sortRepositoriesByUsage({
+        repositories: await orderRepositoriesByUsage({
+          userId: ctx.user.id,
+          organizationId: input.organizationId,
           platform: 'bitbucket',
           repositories: result.repositories,
-          usageByKey,
+          ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
         }),
       };
     }),

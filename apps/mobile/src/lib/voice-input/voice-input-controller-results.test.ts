@@ -64,13 +64,12 @@ describe('createVoiceInputController - events and serialization', () => {
       expect(controller.getSnapshot().status).toBe('listening');
     });
 
-    it('accumulates result transcripts and emits the appended base draft', async () => {
+    it('emits the cumulative transcript for each result without merging the base draft', async () => {
       const frames = stubManualFrames();
       const { harness, controller } = build();
       const drafts: string[] = [];
       const started = await controller.start(
         makeStartOptions({
-          baseDraft: 'hi ',
           onDraftChange: (d): void => {
             drafts.push(d);
           },
@@ -81,12 +80,33 @@ describe('createVoiceInputController - events and serialization', () => {
 
       harness.emitResult('hel', false);
       frames.flush();
-      expect(drafts.at(-1)).toBe('hi hel');
+      expect(drafts.at(-1)).toBe('hel');
       harness.emitResult('hello', true);
-      expect(drafts.at(-1)).toBe('hi hello');
+      expect(drafts.at(-1)).toBe('hello');
       harness.emitResult('there', false);
       frames.flush();
-      expect(drafts.at(-1)).toBe('hi hello there');
+      expect(drafts.at(-1)).toBe('hello there');
+    });
+
+    it('joins final segments with spaces and places the live interim last', async () => {
+      const frames = stubManualFrames();
+      const { harness, controller } = build();
+      const drafts: string[] = [];
+      await controller.start(
+        makeStartOptions({
+          onDraftChange: (d): void => {
+            drafts.push(d);
+          },
+        })
+      );
+      harness.emit('start', null);
+
+      harness.emitResult('first', true);
+      harness.emitResult('second', true);
+      harness.emitResult('interim', false);
+      frames.flush();
+
+      expect(drafts).toEqual(['first', 'first second', 'first second interim']);
     });
 
     it('coalesces a burst of interim results to the latest draft per frame', async () => {
@@ -95,7 +115,6 @@ describe('createVoiceInputController - events and serialization', () => {
       const drafts: string[] = [];
       await controller.start(
         makeStartOptions({
-          baseDraft: 'hi ',
           onDraftChange: (d): void => {
             drafts.push(d);
           },
@@ -110,7 +129,7 @@ describe('createVoiceInputController - events and serialization', () => {
       expect(frames.pendingCount()).toBe(1);
 
       frames.flush();
-      expect(drafts).toEqual(['hi hello']);
+      expect(drafts).toEqual(['hello']);
     });
 
     it('skips unchanged and whitespace-only interim results without scheduling a frame', async () => {
@@ -119,7 +138,6 @@ describe('createVoiceInputController - events and serialization', () => {
       const drafts: string[] = [];
       await controller.start(
         makeStartOptions({
-          baseDraft: 'note: ',
           onDraftChange: (d): void => {
             drafts.push(d);
           },
@@ -135,13 +153,13 @@ describe('createVoiceInputController - events and serialization', () => {
 
       harness.emitResult('hello', false);
       frames.flush();
-      expect(drafts).toEqual(['note: hello']);
+      expect(drafts).toEqual(['hello']);
 
       harness.emitResult('hello', false);
       harness.emitResult('  hello  ', false);
       expect(frames.pendingCount()).toBe(0);
       frames.flush();
-      expect(drafts).toEqual(['note: hello']);
+      expect(drafts).toEqual(['hello']);
     });
 
     it('emits the reverted draft when a whitespace-only interim clears a non-empty interim', async () => {
@@ -150,7 +168,6 @@ describe('createVoiceInputController - events and serialization', () => {
       const drafts: string[] = [];
       await controller.start(
         makeStartOptions({
-          baseDraft: 'note: ',
           onDraftChange: (d): void => {
             drafts.push(d);
           },
@@ -160,12 +177,12 @@ describe('createVoiceInputController - events and serialization', () => {
 
       harness.emitResult('hello', false);
       frames.flush();
-      expect(drafts).toEqual(['note: hello']);
+      expect(drafts).toEqual(['hello']);
 
       harness.emitResult('   ', false);
       expect(frames.pendingCount()).toBe(1);
       frames.flush();
-      expect(drafts).toEqual(['note: hello', 'note: ']);
+      expect(drafts).toEqual(['hello', '']);
     });
 
     it('applies final results synchronously and cancels pending interim work', async () => {

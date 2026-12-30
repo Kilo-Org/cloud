@@ -80,9 +80,9 @@ export type VoiceInputControllerSnapshot = {
 };
 
 export type VoiceInputStartOptions = {
-  baseDraft: string;
   languageTag: string;
-  onDraftChange: (nextDraft: string) => void;
+  /** Receives the cumulative session transcript for each non-empty result. */
+  onDraftChange: (transcript: string) => void;
   onFeedback: (feedback: VoiceInputFeedback) => void;
   owner: string;
   requiresOnDeviceRecognition: boolean;
@@ -283,7 +283,6 @@ export function createVoiceInputController(native: VoiceInputNative) {
     }
     const terminal = createTerminal();
     const next: VoiceInputSession = {
-      baseDraft: options.baseDraft,
       onDraftChange: options.onDraftChange,
       onFeedback: options.onFeedback,
       owner: options.owner,

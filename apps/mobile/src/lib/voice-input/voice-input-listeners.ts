@@ -1,5 +1,4 @@
 import {
-  appendVoiceTranscript,
   applyVoiceRecognitionResult,
   classifyVoiceInputError,
   type VoiceInputFeedback,
@@ -8,8 +7,8 @@ import {
 import { type VoiceInputNative, type VoiceInputNativeEvent } from './voice-input-controller';
 
 export type VoiceInputSession = {
-  baseDraft: string;
-  onDraftChange: (nextDraft: string) => void;
+  /** Emits the cumulative session transcript for each non-empty result. */
+  onDraftChange: (transcript: string) => void;
   onFeedback: (feedback: VoiceInputFeedback) => void;
   owner: string;
   /**
@@ -99,7 +98,7 @@ export function installVoiceInputListeners(
   controller: VoiceInputSessionController
 ): Subscription[] {
   const pendingInterims = new Map<VoiceInputSession, PendingInterim>();
-  const lastDrafts = new WeakMap<VoiceInputSession, string>();
+  const lastTranscripts = new WeakMap<VoiceInputSession, string>();
 
   const dropPendingInterim = (session: VoiceInputSession): void => {
     const pending = pendingInterims.get(session);
@@ -134,12 +133,12 @@ export function installVoiceInputListeners(
       isFinal: false,
       transcript: pending.transcript,
     });
-    const nextDraft = appendVoiceTranscript(session.baseDraft, session.transcriptState.transcript);
-    if (nextDraft === (lastDrafts.get(session) ?? session.baseDraft)) {
+    const nextTranscript = session.transcriptState.transcript;
+    if (nextTranscript === (lastTranscripts.get(session) ?? '')) {
       return;
     }
-    lastDrafts.set(session, nextDraft);
-    session.onDraftChange(nextDraft);
+    lastTranscripts.set(session, nextTranscript);
+    session.onDraftChange(nextTranscript);
   };
 
   const schedulePendingInterim = (session: VoiceInputSession, transcript: string): void => {
@@ -246,12 +245,9 @@ export function installVoiceInputListeners(
         isFinal: true,
         transcript,
       });
-      const nextDraft = appendVoiceTranscript(
-        current.baseDraft,
-        current.transcriptState.transcript
-      );
-      lastDrafts.set(current, nextDraft);
-      current.onDraftChange(nextDraft);
+      const nextTranscript = current.transcriptState.transcript;
+      lastTranscripts.set(current, nextTranscript);
+      current.onDraftChange(nextTranscript);
       current.progressAt = Date.now();
       return;
     }

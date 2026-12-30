@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { FINGERPRINT_MESSAGE_LIMIT } from './sentry-scrub';
+import { FINGERPRINT_MESSAGE_LIMIT, fingerprintMessage } from './sentry-scrub';
 import { scrubEvent } from './sentry-scrub.test-helpers';
 
 // An event shape as the SDK builds it for one captured exception: the
@@ -170,5 +170,55 @@ describe('scrubEvent fingerprint fallback', () => {
     expect(message).toContain('<host>');
     expect(message ?? '').not.toContain('10.0.2.2');
     expect(message ?? '').not.toContain('8080');
+  });
+
+  it('redacts and bounds the fallback exception type when constructed', () => {
+    const token = 'abcdefghijklmnopqrstuvwxyz0123456789';
+    const event: FallbackEvent = {
+      exception: {
+        values: [{ type: `${'detail '.repeat(72)}${token}`, value: 'failed' }],
+      },
+    };
+
+    const [type] = scrubEvent(event).fingerprint ?? [];
+
+    expect(type).not.toContain('abcdefgh');
+    expect((type ?? '').length).toBeLessThanOrEqual(FINGERPRINT_MESSAGE_LIMIT);
+  });
+
+  it('caps fingerprintMessage after placeholder replacements expand the text', () => {
+    const expanded = fingerprintMessage('a://b '.repeat(100));
+
+    expect(expanded.length).toBeLessThanOrEqual(FINGERPRINT_MESSAGE_LIMIT);
+  });
+
+  it('never passes a long caller-supplied fingerprint part unbounded to redaction', () => {
+    const token = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9';
+    const longPart = `${'detail '.repeat(20_000)}${token}`;
+    // The token starts one character before the limit, so the lookahead has to
+    // see it whole enough to redact it while the receiver stays bounded.
+    const crossingPart = `${'d'.repeat(FINGERPRINT_MESSAGE_LIMIT - 1)}${token}`;
+    const replaceSpy = vi.spyOn(String.prototype, 'replace');
+    let receiverLengths: number[] = [];
+    let scrubbed: string[] = [];
+
+    try {
+      const event = scrubEvent({
+        fingerprint: [longPart, crossingPart],
+        exception: { values: [{ type: 'Error', value: 'failed' }] },
+      });
+
+      scrubbed = event.fingerprint;
+    } finally {
+      receiverLengths = replaceSpy.mock.contexts.map(context => String(context).length);
+      replaceSpy.mockRestore();
+    }
+
+    expect(scrubbed).toHaveLength(2);
+    expect(scrubbed.every(part => part.length <= FINGERPRINT_MESSAGE_LIMIT)).toBe(true);
+    expect(scrubbed[0]).not.toContain(token.slice(0, 8));
+    expect(scrubbed[1]).not.toContain(token.slice(0, 8));
+    expect(receiverLengths.length).toBeGreaterThan(0);
+    expect(Math.max(...receiverLengths)).toBeLessThanOrEqual(FINGERPRINT_MESSAGE_LIMIT + 64);
   });
 });

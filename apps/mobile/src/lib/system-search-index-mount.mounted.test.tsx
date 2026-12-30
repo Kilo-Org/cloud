@@ -207,6 +207,31 @@ describe('the App Intents catalog and the privacy lock', () => {
     mounted.unmount();
   });
 
+  it('does not republish the catalog on unchanged foreground activations', async () => {
+    seedSession('Fix login bug');
+
+    const mounted = await mountSync();
+    expect(nativeBridge.replaceNativeSessionCatalog).toHaveBeenCalledOnce();
+    nativeBridge.replaceNativeSessionCatalog.mockClear();
+    nativeSearch.indexedSystemSearchFingerprints.mockClear();
+
+    const activate = async () => {
+      await act(async () => {
+        for (const listener of appState.listeners) {
+          listener('active');
+        }
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    };
+    await activate();
+    await activate();
+
+    expect(nativeSearch.indexedSystemSearchFingerprints).not.toHaveBeenCalled();
+    expect(nativeBridge.replaceNativeSessionCatalog).not.toHaveBeenCalled();
+    mounted.unmount();
+  });
+
   it('clears the stored titles when the settled session read is empty', async () => {
     // The list answered and holds no rows, so an empty catalog is the truth.
     client().setQueryData(SESSION_LIST_KEY, {

@@ -150,6 +150,13 @@ export class SystemSearchIndexSync {
   private runQueue: Promise<void> | null = null;
   private collectionVersion = 0;
   private lastSyncedVersion = 0;
+  private lastSyncedEpoch: number | null = null;
+  /**
+   * Set whenever the last trigger did not complete a sync (failure, disabled
+   * gate, moved auth epoch, or detach). A resume must retry while this stands,
+   * even when the collection version is unchanged.
+   */
+  private retryPending = true;
   /**
    * The last catalog published successfully, bounded to one snapshot for the
    * auth epoch in which it was published and expiring after a fixed TTL.
@@ -194,6 +201,7 @@ export class SystemSearchIndexSync {
     this.detachRecentPrsSubscription = null;
     this.debounceWindowStartedAt = null;
     this.sessionCatalogCache = null;
+    this.retryPending = true;
     this.clearDebounce();
   }
 
@@ -211,6 +219,16 @@ export class SystemSearchIndexSync {
     return this.enqueueSync(false);
   }
 
+  /**
+   * A foreground resume: runs only when the collection is dirty, a previous
+   * trigger did not complete, no run has succeeded yet, or the auth epoch
+   * changed. Explicit `syncNow()` stays forced for retries and catalog
+   * republishing.
+   */
+  syncOnResume(): Promise<SystemSearchSyncResult> {
+    return this.enqueueSync(true);
+  }
+
   private markCollectionDirty(): void {
     this.collectionVersion += 1;
     this.schedule();
@@ -224,17 +242,26 @@ export class SystemSearchIndexSync {
       if (previous !== null) {
         await previous;
       }
-      // A scheduled run only exists to pick up a change it has not seen yet.
-      // An explicit `syncNow()` always runs so retries and catalog
-      // republishing keep working even when the cache version is unchanged.
-      if (scheduled && this.collectionVersion === this.lastSyncedVersion) {
+      // A scheduled run only exists to pick up a change it has not seen yet,
+      // a retry after an incomplete trigger, or work for a new auth epoch. An
+      // explicit `syncNow()` always runs so retries and catalog republishing
+      // keep working even when the cache version is unchanged.
+      if (
+        scheduled &&
+        this.collectionVersion === this.lastSyncedVersion &&
+        !this.retryPending &&
+        this.lastSyncedEpoch === currentAuthEpoch()
+      ) {
         return;
       }
       const version = this.collectionVersion;
+      const epoch = currentAuthEpoch();
       const outcome = await this.performSync(scheduled);
       if (outcome.synced) {
         this.lastSyncedVersion = version;
+        this.lastSyncedEpoch = epoch;
       }
+      this.retryPending = !outcome.synced;
       result = outcome.result;
     })();
     this.runQueue = run;

@@ -1034,3 +1034,158 @@ describe('the App Intents session catalog a run publishes', () => {
     expect(bridge.catalog).toEqual([]);
   });
 });
+
+describe('foreground resume work gating', () => {
+  function createResumeSync({
+    harness,
+    bridge,
+    queryClient,
+    isEnabled,
+  }: {
+    harness: Harness;
+    bridge: Bridge;
+    queryClient: QueryClient;
+    isEnabled?: () => boolean;
+  }) {
+    const collect = vi.fn(async () => harness.collectSystemSearchDocuments(queryClient));
+    const fingerprints = vi.fn(async () => bridge.indexedSystemSearchFingerprints());
+    const apply = vi.fn(async (update: { add: SystemSearchDocument[]; remove: string[] }) => {
+      await bridge.applySystemSearchUpdate({ add: update.add, removeIds: update.remove });
+    });
+    const sync = new harness.SystemSearchIndexSync({
+      queryClient,
+      collect,
+      fingerprints,
+      apply,
+      applySessions: bridge.replaceSessions,
+      report: vi.fn<(error: unknown) => void>(),
+      isEnabled: isEnabled ?? harness.isSystemSearchSyncEnabled,
+    });
+    return { sync, collect, fingerprints, apply };
+  }
+
+  it('runs the first resume before any successful sync', async () => {
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Fix login bug'));
+    const { sync, collect } = createResumeSync({ harness, bridge, queryClient });
+
+    await expect(sync.syncOnResume()).resolves.toBe('applied');
+
+    expect(collect).toHaveBeenCalledOnce();
+    expect(bridge.index.get(sessionDocument('Fix login bug').id)?.title).toBe('Fix login bug');
+  });
+
+  it('performs no collection, ledger read, or native write on an unchanged resume', async () => {
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Fix login bug'));
+    const { sync, collect, fingerprints } = createResumeSync({ harness, bridge, queryClient });
+
+    await expect(sync.syncOnResume()).resolves.toBe('applied');
+    collect.mockClear();
+    fingerprints.mockClear();
+    bridge.applyUpdate.mockClear();
+    bridge.replaceSessions.mockClear();
+
+    await expect(sync.syncOnResume()).resolves.toBe('skipped');
+
+    expect(collect).not.toHaveBeenCalled();
+    expect(fingerprints).not.toHaveBeenCalled();
+    expect(bridge.applyUpdate).not.toHaveBeenCalled();
+    expect(bridge.replaceSessions).not.toHaveBeenCalled();
+  });
+
+  it('retries a failed run on the next resume', async () => {
+    const bridge = createBridge({ failFirstApply: true });
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Fix login bug'));
+    const { sync, collect } = createResumeSync({ harness, bridge, queryClient });
+
+    await expect(sync.syncNow()).resolves.toBe('failed');
+    await expect(sync.syncOnResume()).resolves.toBe('applied');
+
+    expect(collect).toHaveBeenCalledTimes(2);
+    expect(bridge.applyUpdate).toHaveBeenCalledTimes(2);
+    expect(bridge.index.get(sessionDocument('Fix login bug').id)?.title).toBe('Fix login bug');
+  });
+
+  it('retries after a skipped run once the gate opens', async () => {
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Fix login bug'));
+    let enabled = false;
+    const { sync, collect } = createResumeSync({
+      harness,
+      bridge,
+      queryClient,
+      isEnabled: () => enabled,
+    });
+
+    await expect(sync.syncOnResume()).resolves.toBe('skipped');
+    expect(collect).not.toHaveBeenCalled();
+
+    enabled = true;
+    await expect(sync.syncOnResume()).resolves.toBe('applied');
+    expect(collect).toHaveBeenCalledOnce();
+  });
+
+  it('runs a resume after the auth epoch changes and clears the catalog cache', async () => {
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Fix login bug'));
+    const { sync, collect } = createResumeSync({ harness, bridge, queryClient });
+
+    await expect(sync.syncOnResume()).resolves.toBe('applied');
+    collect.mockClear();
+    bridge.replaceSessions.mockClear();
+    const authEpoch = await import('@/lib/auth/auth-epoch');
+    authEpoch.bumpAuthEpoch();
+
+    await expect(sync.syncOnResume()).resolves.toBe('skipped');
+    expect(collect).toHaveBeenCalledOnce();
+    expect(bridge.replaceSessions).toHaveBeenCalledOnce();
+
+    collect.mockClear();
+    bridge.replaceSessions.mockClear();
+    await expect(sync.syncOnResume()).resolves.toBe('skipped');
+    expect(collect).not.toHaveBeenCalled();
+    expect(bridge.replaceSessions).not.toHaveBeenCalled();
+  });
+
+  it('writes a dirty resume’s index without republishing an unchanged catalog', async () => {
+    vi.useFakeTimers();
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Fix login bug'));
+    const { sync, collect } = createResumeSync({ harness, bridge, queryClient });
+
+    await expect(sync.syncOnResume()).resolves.toBe('applied');
+    collect.mockClear();
+    bridge.applyUpdate.mockClear();
+    bridge.replaceSessions.mockClear();
+    const detach = sync.attach();
+
+    queryClient.setQueryData(FINDINGS_KEY, findingsPayload('f-1'));
+    await expect(sync.syncOnResume()).resolves.toBe('applied');
+
+    expect(collect).toHaveBeenCalledOnce();
+    expect(bridge.applyUpdate).toHaveBeenCalledOnce();
+    expect(bridge.replaceSessions).not.toHaveBeenCalled();
+
+    collect.mockClear();
+    bridge.applyUpdate.mockClear();
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await sync.getRunQueue();
+
+    expect(collect).not.toHaveBeenCalled();
+    expect(bridge.applyUpdate).not.toHaveBeenCalled();
+    detach();
+  });
+});

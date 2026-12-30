@@ -15,7 +15,7 @@ import { statusMeta } from '@/components/code-reviewer/review-list-rows';
 import {
   findingsEmptyCopyKey,
   flattenCouncilFindings,
-  isGitLabReviewCredentialRejectedMessage,
+  isRejectedGitLabCredentialError,
   reviewCancellationCopy,
   reviewFailureCopy,
   selectRetryAction,
@@ -113,8 +113,8 @@ export function ReviewDetailScreen({
   // The recovery role is resolved for the review's own organization, never the
   // unrelated active organization selection; a personal review passes no id and
   // its recovery ignores the role anyway.
-  const gitLabRecoveryOrganizationId = loadedReview?.owned_by_organization_id ?? undefined;
-  const gitLabOrganization = useOrgBoundary(gitLabRecoveryOrganizationId);
+  const recoveryOrgId = loadedReview?.owned_by_organization_id ?? undefined;
+  const gitLabOrganization = useOrgBoundary(recoveryOrgId);
   // Only a retriggerable automatic review needs the reviewer config, and a
   // review a newer commit replaced can never be retried. Bitbucket is org-only,
   // and a personal Bitbucket query would throw in toPersonalPlatform.
@@ -178,7 +178,7 @@ export function ReviewDetailScreen({
       {
         page: 'integration',
         platform: 'gitlab',
-        ...(gitLabRecoveryOrganizationId ? { organizationId: gitLabRecoveryOrganizationId } : {}),
+        ...(recoveryOrgId ? { organizationId: recoveryOrgId } : {}),
       },
       { label: t('prReview.connect.reconnectTitleGitLab') }
     );
@@ -266,17 +266,17 @@ export function ReviewDetailScreen({
   const gitLabReconnectEligible =
     review.status === 'failed' &&
     canRetriggerReview(review) &&
-    isGitLabReviewCredentialRejectedMessage(review.error_message);
+    isRejectedGitLabCredentialError(review.error_message);
   const canReconnectGitLab =
     gitLabReconnectEligible &&
     canManageProvider({
       provider: 'gitlab',
-      scope: gitLabRecoveryOrganizationId ? 'organization' : 'personal',
+      scope: recoveryOrgId ? 'organization' : 'personal',
       role: gitLabOrganization.role,
       action: 'connect',
     });
   const showGitLabReconnectAdminCopy =
-    gitLabReconnectEligible && !canReconnectGitLab && gitLabRecoveryOrganizationId != null;
+    gitLabReconnectEligible && !canReconnectGitLab && recoveryOrgId != null;
 
   const allFindings = flattenCouncilFindings(review.council_result);
   const visibleFindings = allFindings.slice(0, visibleCount);

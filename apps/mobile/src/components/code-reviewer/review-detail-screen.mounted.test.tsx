@@ -108,10 +108,10 @@ const githubAuthorization = vi.hoisted(() => ({
   enabled: [] as (boolean | undefined)[],
 }));
 const gitLabOrganization = vi.hoisted(() => {
-  const roleByOrganizationId: Record<string, string | undefined> = {};
+  const roles: Record<string, string | undefined> = {};
   return {
     role: undefined as string | undefined,
-    roleByOrganizationId,
+    roles,
     calls: [] as (string | undefined)[],
   };
 });
@@ -306,12 +306,11 @@ vi.mock('@/lib/code-reviewer-config', () => ({
 vi.mock('@/lib/external-link', () => ({ openExternalUrl: vi.fn() }));
 vi.mock('@/lib/app-shell-handoff', () => appShellHandoff);
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
-  useOrgBoundary: (organizationIdOverride?: string) => {
-    gitLabOrganization.calls.push(organizationIdOverride);
+  useOrgBoundary: (orgIdOverride?: string) => {
+    gitLabOrganization.calls.push(orgIdOverride);
     const role =
-      organizationIdOverride != null &&
-      Object.hasOwn(gitLabOrganization.roleByOrganizationId, organizationIdOverride)
-        ? gitLabOrganization.roleByOrganizationId[organizationIdOverride]
+      orgIdOverride != null && Object.hasOwn(gitLabOrganization.roles, orgIdOverride)
+        ? gitLabOrganization.roles[orgIdOverride]
         : gitLabOrganization.role;
     return {
       role,
@@ -508,7 +507,7 @@ beforeEach(() => {
   githubAuthorization.data = undefined;
   githubAuthorization.enabled = [];
   gitLabOrganization.role = undefined;
-  gitLabOrganization.roleByOrganizationId = {};
+  gitLabOrganization.roles = {};
   gitLabOrganization.calls = [];
   appShellHandoff.openAppShellHandoff.mockReset();
   appShellHandoff.openAppShellHandoff.mockResolvedValue(undefined);
@@ -845,7 +844,7 @@ describe('ReviewDetailScreen outcome-first order', () => {
 });
 
 describe('ReviewDetailScreen GitLab credential recovery', () => {
-  const reviewOrganizationId = '00000000-0000-4000-8000-000000000001';
+  const reviewOrgId = '00000000-0000-4000-8000-000000000001';
   const rejectedMessage =
     'GitLab rejected the connected credential while preparing this review of org/repo. Reconnect the GitLab integration, then retry.';
 
@@ -891,13 +890,13 @@ describe('ReviewDetailScreen GitLab credential recovery', () => {
         review: makeReview({
           status: 'failed',
           error_message: rejectedMessage,
-          owned_by_organization_id: reviewOrganizationId,
+          owned_by_organization_id: reviewOrgId,
         }),
         tokenUsage: { input: 0, output: 0 },
       };
 
-      mountScreen(false, reviewOrganizationId);
-      expect(gitLabOrganization.calls.every(id => id === reviewOrganizationId)).toBe(true);
+      mountScreen(false, reviewOrgId);
+      expect(gitLabOrganization.calls.every(id => id === reviewOrgId)).toBe(true);
       const reconnect = stateActions.rendered.find(
         action => action.testID === 'review-detail-reconnect-gitlab'
       );
@@ -913,7 +912,7 @@ describe('ReviewDetailScreen GitLab credential recovery', () => {
         {
           page: 'integration',
           platform: 'gitlab',
-          organizationId: reviewOrganizationId,
+          organizationId: reviewOrgId,
         },
         { label: i18n.t('prReview.connect.reconnectTitleGitLab') }
       );
@@ -926,8 +925,8 @@ describe('ReviewDetailScreen GitLab credential recovery', () => {
     ['unresolved role', undefined],
   ])('shows admin guidance without a reconnect button for an organization %s', (_label, role) => {
     statusHelpers.retriggerable = true;
-    gitLabOrganization.roleByOrganizationId = {
-      [reviewOrganizationId]: role,
+    gitLabOrganization.roles = {
+      [reviewOrgId]: role,
       '00000000-0000-4000-8000-000000000002': 'owner',
     };
     detail.data = {
@@ -935,7 +934,7 @@ describe('ReviewDetailScreen GitLab credential recovery', () => {
       review: makeReview({
         status: 'failed',
         error_message: rejectedMessage,
-        owned_by_organization_id: reviewOrganizationId,
+        owned_by_organization_id: reviewOrgId,
       }),
       tokenUsage: { input: 0, output: 0 },
     };
@@ -950,7 +949,7 @@ describe('ReviewDetailScreen GitLab credential recovery', () => {
 
   it('does not resolve the role from an unrelated active organization', () => {
     statusHelpers.retriggerable = true;
-    gitLabOrganization.roleByOrganizationId = {
+    gitLabOrganization.roles = {
       '00000000-0000-4000-8000-000000000002': 'owner',
     };
     detail.data = {
@@ -958,14 +957,14 @@ describe('ReviewDetailScreen GitLab credential recovery', () => {
       review: makeReview({
         status: 'failed',
         error_message: rejectedMessage,
-        owned_by_organization_id: reviewOrganizationId,
+        owned_by_organization_id: reviewOrgId,
       }),
       tokenUsage: { input: 0, output: 0 },
     };
 
     renderScreen();
 
-    expect(gitLabOrganization.calls.every(id => id === reviewOrganizationId)).toBe(true);
+    expect(gitLabOrganization.calls.every(id => id === reviewOrgId)).toBe(true);
     expect(stateActions.rendered.map(action => action.label)).not.toContain(
       i18n.t('prReview.connect.reconnectTitleGitLab')
     );

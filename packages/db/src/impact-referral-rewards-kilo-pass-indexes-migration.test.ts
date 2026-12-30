@@ -31,6 +31,7 @@ const EXPIRABLE_INDEX = 'IDX_impact_referral_rewards_kilo_pass_expirable';
 const REDEEMABLE_INDEX = 'IDX_impact_referral_rewards_kilo_pass_redeemable_order';
 
 const EXPIRABLE_PREDICATE =
+  '"impact_referral_rewards"."status" IN (\'pending\', \'earned\') AND ' +
   '"impact_referral_rewards"."applied_at" IS NULL AND ' +
   '"impact_referral_rewards"."consumed_kilo_pass_issuance_id" IS NULL AND ' +
   '"impact_referral_rewards"."expires_at" IS NOT NULL';
@@ -290,6 +291,17 @@ describe('impact_referral_rewards Kilo Pass indexes migration', () => {
         earned_at: '2026-01-07T00:00:00.000Z',
         created_at: '2026-01-07T00:00:00.000Z',
       },
+      ...(['expired', 'canceled', 'reversed'] as const).map(status => ({
+        product: 'kilo_pass' as const,
+        reward_kind: 'kilo_pass_bonus' as const,
+        status,
+        applied_at: null,
+        consumed_kilo_pass_issuance_id: null,
+        expires_at: '2026-02-01T00:00:00.000Z',
+        reward_amount_usd: 5,
+        earned_at: '2026-01-08T00:00:00.000Z',
+        created_at: '2026-01-08T00:00:00.000Z',
+      })),
     ];
 
     const indexes = declaredIndexDefinitions(schema.impact_referral_rewards);

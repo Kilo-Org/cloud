@@ -21499,7 +21499,7 @@
             }
           ],
           "isUnique": false,
-          "where": "\"impact_referral_rewards\".\"applied_at\" IS NULL AND \"impact_referral_rewards\".\"consumed_kilo_pass_issuance_id\" IS NULL AND \"impact_referral_rewards\".\"expires_at\" IS NOT NULL",
+          "where": "\"impact_referral_rewards\".\"status\" IN ('pending', 'earned') AND \"impact_referral_rewards\".\"applied_at\" IS NULL AND \"impact_referral_rewards\".\"consumed_kilo_pass_issuance_id\" IS NULL AND \"impact_referral_rewards\".\"expires_at\" IS NOT NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}

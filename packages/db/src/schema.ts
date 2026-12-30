@@ -2416,7 +2416,7 @@ export const impact_referral_rewards = pgTable(
     index('IDX_impact_referral_rewards_kilo_pass_expirable')
       .on(table.product, table.reward_kind, table.status, table.expires_at)
       .where(
-        sql`${table.applied_at} IS NULL AND ${table.consumed_kilo_pass_issuance_id} IS NULL AND ${table.expires_at} IS NOT NULL`
+        sql`${table.status} IN ('pending', 'earned') AND ${table.applied_at} IS NULL AND ${table.consumed_kilo_pass_issuance_id} IS NULL AND ${table.expires_at} IS NOT NULL`
       )
       .concurrently(),
     index('IDX_impact_referral_rewards_kilo_pass_redeemable_order')

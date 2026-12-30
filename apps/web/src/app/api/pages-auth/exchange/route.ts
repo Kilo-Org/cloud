@@ -14,11 +14,7 @@ import { resolveEffectiveOrganizationSsoPolicies } from '@kilocode/web-shared/li
 import {
   admitsSsoPolicy,
   browserSsoFromProvenance,
-  browserSsoProof,
-  interactiveSsoProof,
-  NO_SSO_PROOF,
   type EffectiveOrganizationSsoPolicy,
-  type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
@@ -39,12 +35,14 @@ import {
 } from '@/lib/pages-auth/pages-auth-quota';
 import {
   createPagesMemberSearchProof,
+  pagesMemberSearchSsoContext,
   type PagesMemberSearchBrowserSso,
 } from '@/lib/pages-auth/pages-member-search-proof';
 import { hasPagesVerifiedPrimaryAddress } from '@/lib/pages-auth/pages-verified-email';
 import { getUserAuthProviders, readAccountMailboxProofQuarantine } from '@/lib/user';
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
+import { ssoProofFromContext } from '@/lib/organizations/organization-sso-admission';
 
 const MAX_EXCHANGE_BODY_BYTES = 64 * 1024;
 const PAGES_AUTH_EXCHANGE_PATH = '/api/pages-auth/exchange';
@@ -109,23 +107,6 @@ function parseExchange(body: unknown): Exchange | null {
   }
   const parsed = TokenExchangeSchema.safeParse(body);
   return parsed.success ? { kind: 'token', ...parsed.data } : null;
-}
-
-/** Verified SSO provenance carried by the exchange, in the space `admitsSsoPolicy` reads. */
-function ssoProofFromBrowserSso(browserSso: PagesMemberSearchBrowserSso): SsoProof {
-  if (browserSso.amr !== undefined) {
-    return interactiveSsoProof({
-      amr: browserSso.amr,
-      workosOrganizationId: browserSso.workosOrganizationId,
-    });
-  }
-  if (browserSso.ssoOrganizationId !== undefined || browserSso.workosOrganizationId !== undefined) {
-    return browserSsoProof({
-      kiloSourceOrganizationId: browserSso.ssoOrganizationId,
-      workosOrganizationId: browserSso.workosOrganizationId,
-    });
-  }
-  return NO_SSO_PROOF;
 }
 
 function boundedErrorName(error: unknown): string {
@@ -376,7 +357,7 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
     return refuse(503, 'temporarily_unavailable');
   }
   const ssoMs = Math.max(0, Math.round(performance.now() - ssoStartedAt));
-  const proof = ssoProofFromBrowserSso(browserSso);
+  const proof = ssoProofFromContext(pagesMemberSearchSsoContext(browserSso));
   const admittedOrganizations = organizations.filter(organization => {
     const policy = ssoPolicies.get(organization.id.toLowerCase());
     return policy !== undefined && admitsSsoPolicy(policy, proof);

@@ -37,6 +37,7 @@ const expoFileSystemMock = vi.hoisted(() => {
   const state = {
     directoryExists: false,
     entries: [] as { uri?: string; size?: number; delete?: () => void }[],
+    listCalls: 0,
   };
   const directoryCreate = vi.fn((_options?: unknown) => {
     state.directoryExists = true;
@@ -57,6 +58,7 @@ const expoFileSystemMock = vi.hoisted(() => {
         directoryCreate(options);
       },
       list() {
+        state.listCalls += 1;
         return [...state.entries];
       },
       delete() {
@@ -136,6 +138,7 @@ beforeEach(async () => {
   fileInstances.length = 0;
   expoFileSystemMock.state.entries.length = 0;
   expoFileSystemMock.state.directoryExists = false;
+  expoFileSystemMock.state.listCalls = 0;
   await clearClipboardImages();
   vi.clearAllMocks();
   clipboardMock.hasImageAsync.mockReset();
@@ -542,7 +545,7 @@ describe('clearClipboardImages', () => {
 
     const result = await pastePromise;
 
-    expect(result).not.toBeNull();
+    expect(result).toBeNull();
     expect(fileInstances[0]?.delete).toHaveBeenCalled();
     expect(expoFileSystemMock.state.entries).toHaveLength(0);
 
@@ -624,5 +627,70 @@ describe('clipboard image cache bounds', () => {
     expect(fileInstances[2]?.exists).toBe(false);
     const newest = [...fileInstances].slice(-5);
     expect(newest.every(file => file.exists)).toBe(true);
+  });
+
+  it('prunes externally deleted tracked files from the registry during a sweep', async () => {
+    clipboardMock.getImageAsync.mockResolvedValue({
+      data: 'data:image/png;base64,iVBORw0KGgo=',
+    });
+    seedFakeEntry('leftover.png', 10);
+
+    const externalDeleteNewest = (): void => {
+      fileInstances.at(-1)?.delete();
+    };
+
+    for (let index = 0; index < CLIPBOARD_IMAGE_MAX_FILES; index += 1) {
+      // oxlint-disable-next-line no-await-in-loop -- sequential pastes build the tracked registry
+      expect(await readClipboardImageFile()).not.toBeNull();
+      externalDeleteNewest();
+    }
+    // Stale tracked entries now exceed the file cap, forcing a full sweep that
+    // must reconcile the registry with the on-disk listing.
+    expect(await readClipboardImageFile()).not.toBeNull();
+    externalDeleteNewest();
+
+    const listCallsAfterSweep = expoFileSystemMock.state.listCalls;
+    expect(await readClipboardImageFile()).not.toBeNull();
+
+    // The next paste is under both caps once stale entries are pruned, so it
+    // must not trigger another directory sweep.
+    expect(expoFileSystemMock.state.listCalls).toBe(listCallsAfterSweep);
+  });
+
+  it('does not mark bounds initialized when a sweep is invalidated by a boundary clear', async () => {
+    clipboardMock.getImageAsync.mockResolvedValue({
+      data: 'data:image/png;base64,iVBORw0KGgo=',
+    });
+    const trigger = seedFakeEntry('first-0.png', 10);
+    for (let index = 1; index <= CLIPBOARD_IMAGE_MAX_FILES + 4; index += 1) {
+      seedFakeEntry(`first-${index}.png`, 10);
+    }
+    let clearPromise: Promise<void> = Promise.resolve();
+    let clearStarted = false;
+    const originalDelete = trigger.delete;
+    trigger.delete = vi.fn(() => {
+      originalDelete();
+      if (!clearStarted) {
+        clearStarted = true;
+        clearPromise = clearClipboardImages();
+      }
+    });
+
+    const firstPaste = readClipboardImageFile();
+    expect(await firstPaste).toBeNull();
+    await clearPromise;
+    expect(expoFileSystemMock.state.entries).toHaveLength(0);
+
+    const secondAccountLeftovers = Array.from(
+      { length: CLIPBOARD_IMAGE_MAX_FILES + 3 },
+      (_, index) => seedFakeEntry(`second-${index}.png`, 10)
+    );
+    const result = await readClipboardImageFile();
+
+    expect(result).not.toBeNull();
+    // The boundary reset boundsInitialized, so the next account's first paste
+    // must still run the initial leftover sweep and enforce the caps.
+    expect(expoFileSystemMock.state.entries).toHaveLength(CLIPBOARD_IMAGE_MAX_FILES);
+    expect(secondAccountLeftovers[0]?.exists).toBe(false);
   });
 });

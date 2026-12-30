@@ -45,19 +45,17 @@ export function parseClipboardImageData(
   data: string,
   maxBytes?: number
 ): ParsedClipboardImage | 'too-large' | null {
+  let start = PNG_DATA_PREFIX.length;
   let mimeType: ParsedClipboardImage['mimeType'] = 'image/png';
   let extension: ParsedClipboardImage['extension'] = 'png';
-  let start = 0;
-  if (data.startsWith(PNG_DATA_PREFIX)) {
-    start = PNG_DATA_PREFIX.length;
-  } else if (data.startsWith(JPEG_DATA_PREFIX)) {
+  if (data.startsWith(JPEG_DATA_PREFIX)) {
     // Defensive branch. `readClipboardImageFile` always requests
     // `format: 'png'`, so this branch is unreachable in production.
     // Kept so the parser stays honest if the requested format changes.
+    start = JPEG_DATA_PREFIX.length;
     mimeType = 'image/jpeg';
     extension = 'jpg';
-    start = JPEG_DATA_PREFIX.length;
-  } else {
+  } else if (!data.startsWith(PNG_DATA_PREFIX)) {
     return null;
   }
 
@@ -183,14 +181,6 @@ type CacheEntry = { uri?: string; size?: number; delete?: () => void };
  * File entries expose a numeric `size`; directories do not. Checking it also
  * keeps the boundary clear from ever invoking a recursive directory delete.
  */
-function isFileEntry(entry: Directory | File): entry is File {
-  return 'size' in entry;
-}
-
-function fileEntryBytes(entry: CacheEntry): number {
-  return entry.size ?? 0;
-}
-
 function bestEffortDelete(entry: CacheEntry): void {
   try {
     entry.delete?.();
@@ -199,11 +189,11 @@ function bestEffortDelete(entry: CacheEntry): void {
   }
 }
 
-function listCacheEntries(directory: Directory): CacheEntry[] {
+function listCacheEntries(directory: Directory): CacheEntry[] | null {
   try {
-    return directory.list().filter(entry => isFileEntry(entry));
+    return directory.list().filter((entry): entry is File => 'size' in entry);
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -229,7 +219,7 @@ export async function clearClipboardImages(): Promise<void> {
     if (!directory.exists) {
       return;
     }
-    const entries = listCacheEntries(directory);
+    const entries = listCacheEntries(directory) ?? [];
     let index = 0;
     while (index < entries.length) {
       if (generation !== clipboardGeneration) {
@@ -264,22 +254,34 @@ async function enforceClipboardCacheBounds(
   generation: number
 ): Promise<void> {
   const entries = listCacheEntries(directory);
-  const protectedUris = new Set<string>([justWrittenUri]);
-  const trackedUris = [...trackedFiles.keys()];
-  for (const uri of trackedUris.slice(-AGENT_ATTACHMENT_MAX_FILES)) {
-    protectedUris.add(uri);
+  if (!entries) {
+    return;
   }
+  const seenUris = new Set(entries.flatMap(entry => (entry.uri ? [entry.uri] : [])));
+  // External removals (e.g. chip removal) delete cache files behind this
+  // registry's back; drop stale records so the registry matches the listing
+  // and does not grow without bound.
+  for (const [uri, record] of trackedFiles) {
+    if (!seenUris.has(uri)) {
+      trackedFiles.delete(uri);
+      trackedBytes = Math.max(0, trackedBytes - record.bytes);
+    }
+  }
+  const trackedUris = [...trackedFiles.keys()];
+  const protectedUris = new Set([
+    justWrittenUri,
+    ...trackedUris.slice(-AGENT_ATTACHMENT_MAX_FILES),
+  ]);
 
   let remainingCount = entries.length;
   let remainingBytes = 0;
   const untracked: EvictionCandidate[] = [];
-  const tracked: EvictionCandidate[] = [];
   const trackedByUri = new Map<string, EvictionCandidate>();
 
   for (const entry of entries) {
     const key = entry.uri ?? '';
     const record = key ? trackedFiles.get(key) : undefined;
-    const bytes = record ? record.bytes : fileEntryBytes(entry);
+    const bytes = record?.bytes ?? entry.size ?? 0;
     remainingBytes += bytes;
     const candidate: EvictionCandidate = { entry, uri: key, bytes, tracked: Boolean(record) };
     if (record) {
@@ -291,12 +293,9 @@ async function enforceClipboardCacheBounds(
 
   // Preserve tracked insertion order (oldest first), skipping tracked files
   // that are no longer present in the directory listing.
-  for (const uri of trackedUris) {
-    const candidate = trackedByUri.get(uri);
-    if (candidate) {
-      tracked.push(candidate);
-    }
-  }
+  const tracked = trackedUris
+    .map(uri => trackedByUri.get(uri))
+    .filter((candidate): candidate is EvictionCandidate => candidate !== undefined);
 
   const shouldEvict = (): boolean =>
     remainingCount > CLIPBOARD_IMAGE_MAX_FILES || remainingBytes > CLIPBOARD_IMAGE_MAX_BYTES;
@@ -307,7 +306,6 @@ async function enforceClipboardCacheBounds(
       break;
     }
     if (generation !== clipboardGeneration) {
-      hasUntrackedFiles = remainingUntracked > 0;
       return;
     }
     if (!candidate.uri || !protectedUris.has(candidate.uri)) {
@@ -325,13 +323,14 @@ async function enforceClipboardCacheBounds(
         // oxlint-disable-next-line no-await-in-loop -- yield after each bounded eviction batch
         await yieldToEventLoop();
         if (generation !== clipboardGeneration) {
-          hasUntrackedFiles = remainingUntracked > 0;
           return;
         }
       }
     }
   }
-  hasUntrackedFiles = remainingUntracked > 0;
+  if (generation === clipboardGeneration) {
+    hasUntrackedFiles = remainingUntracked > 0;
+  }
 }
 
 /**
@@ -339,7 +338,7 @@ async function enforceClipboardCacheBounds(
  * directly from the registry without re-listing the directory.
  */
 async function evictOldestTrackedFiles(justWrittenUri: string, generation: number): Promise<void> {
-  const protectedUris = new Set<string>([
+  const protectedUris = new Set([
     justWrittenUri,
     ...[...trackedFiles.keys()].slice(-AGENT_ATTACHMENT_MAX_FILES),
   ]);
@@ -408,34 +407,35 @@ export async function readClipboardImageFile(
     const filename = `pasted-image-${Crypto.randomUUID()}.${parsed.extension}`;
     const file = new File(directory, filename);
     await file.write(parsed.base64, { encoding: 'base64' });
-    const result: ClipboardImageFile = {
-      uri: file.uri,
-      name: `pasted-image.${parsed.extension}`,
-      mimeType: parsed.mimeType,
-    };
     if (generation !== clipboardGeneration) {
       bestEffortDelete(file);
-      return result;
+      return null;
     }
     const bytes = decodedBase64ByteLength(parsed.base64);
     trackedFiles.set(file.uri, { file, bytes });
     trackedBytes += bytes;
-    const needsInitialSweep = !boundsInitialized;
     const overCap =
       trackedFiles.size > CLIPBOARD_IMAGE_MAX_FILES || trackedBytes > CLIPBOARD_IMAGE_MAX_BYTES;
-    if (needsInitialSweep || overCap) {
+    if (!boundsInitialized || overCap) {
       try {
-        if (!needsInitialSweep && boundsInitialized && !hasUntrackedFiles) {
+        if (boundsInitialized && !hasUntrackedFiles) {
           await evictOldestTrackedFiles(file.uri, generation);
         } else {
           await enforceClipboardCacheBounds(directory, file.uri, generation);
-          boundsInitialized = true;
+          boundsInitialized = boundsInitialized || generation === clipboardGeneration;
         }
       } catch {
         // Best-effort cache hygiene; never changes a successful paste result.
       }
+      if (generation !== clipboardGeneration || !file.exists) {
+        return null;
+      }
     }
-    return result;
+    return {
+      uri: file.uri,
+      name: `pasted-image.${parsed.extension}`,
+      mimeType: parsed.mimeType,
+    };
   } catch {
     return null;
   }

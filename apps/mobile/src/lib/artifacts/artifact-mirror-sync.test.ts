@@ -482,6 +482,17 @@ function seedStoredSession(
 const mirrorSessionDirForTest = (sessionId: string): Directory =>
   new Directory(`file:///mirror/sessions/${sessionId}`);
 
+type FakeMessagePage = { history: { messages: unknown[]; nextCursor: string | null } };
+
+function deferred<T>() {
+  return Promise.withResolvers<T>();
+}
+
+async function flushMicrotasks(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
 /** The crawl state one session has in the persisted row, read as the run wrote it. */
 function storedSession(store: Map<string, string>, sessionId: string): StoredSessionState {
   const raw = store.get(sessionStateKey(sessionId));
@@ -1148,6 +1159,253 @@ describe('syncArtifactMirror crawling', () => {
 
     expect(await syncArtifactMirror({ deps: h.deps })).toEqual({ status: 'discarded' });
     expect(h.notify).not.toHaveBeenCalled();
+  });
+});
+
+describe('syncArtifactMirror session prefetch', () => {
+  it('prefetches selected pages concurrently from saved cursors and materializes in selection order', async () => {
+    const h = harness();
+    h.sessions.push(
+      { id: 's1', updatedAt: T1 },
+      { id: 's2', updatedAt: T1 },
+      { id: 's3', updatedAt: T1 },
+      { id: 's4', updatedAt: T1 },
+      { id: 's5', updatedAt: T1 }
+    );
+    seedStoredSession(h, 's1', {
+      cursor: 'c1',
+      done: false,
+      fileIds: [],
+      lastAdvancedAt: 100,
+      updatedAt: T1,
+    });
+    seedStoredSession(h, 's2', {
+      cursor: 'c2',
+      done: false,
+      fileIds: [],
+      lastAdvancedAt: 50,
+      updatedAt: T1,
+    });
+    seedStoredSession(h, 's3', {
+      cursor: 'c3',
+      done: true,
+      fileIds: [],
+      lastAdvancedAt: 10,
+      updatedAt: T1,
+    });
+    seedStoredSession(h, 's4', {
+      cursor: 'c4',
+      done: false,
+      fileIds: [],
+      lastAdvancedAt: 200,
+      updatedAt: T1,
+    });
+    seedStoredSession(h, 's5', {
+      cursor: 'c5',
+      done: false,
+      fileIds: [],
+      lastAdvancedAt: 300,
+      updatedAt: T1,
+    });
+
+    const requests: { cursor?: string; session_id: string }[] = [];
+    const pending = new Map<string, ReturnType<typeof deferred<FakeMessagePage>>>();
+    const allStarted = Promise.withResolvers<undefined>();
+    const getSessionMessagesPage = vi.fn((input: { cursor?: string; session_id: string }) => {
+      requests.push(input);
+      const page = deferred<FakeMessagePage>();
+      pending.set(input.session_id, page);
+      if (requests.length === MAX_SESSIONS_PER_RUN) {
+        allStarted.resolve(undefined);
+      }
+      return page.promise;
+    });
+    h.deps.getSessionMessagesPage = getSessionMessagesPage;
+
+    const downloadStarted = Promise.withResolvers<undefined>();
+    const releaseDownload = deferred<File>();
+    h.downloads.set(`${STORAGE_ORIGIN}/f2`, () => {
+      downloadStarted.resolve(undefined);
+      return releaseDownload.promise;
+    });
+    registerDownloads(h, [
+      { id: 'f1', size: 10, url: `${STORAGE_ORIGIN}/f1` },
+      { id: 'f4', size: 10, url: `${STORAGE_ORIGIN}/f4` },
+    ]);
+
+    const run = syncArtifactMirror({ deps: h.deps });
+    await allStarted.promise;
+    expect(requests).toEqual([
+      { session_id: 's2', cursor: 'c2' },
+      { session_id: 's1', cursor: 'c1' },
+      { session_id: 's4', cursor: 'c4' },
+    ]);
+    expect(h.downloadFile).not.toHaveBeenCalled();
+
+    // Resolve the last selected page first: it must wait for the earlier pages
+    // before any of its files are materialized.
+    pending.get('s4')?.resolve({
+      history: { messages: [messageOf(['f4'])], nextCursor: 'n4' },
+    });
+    await flushMicrotasks();
+    expect(h.downloadFile).not.toHaveBeenCalled();
+
+    // The first page starts materializing while the second page is still in
+    // flight, and holds the next page behind its in-flight download.
+    pending.get('s2')?.resolve({
+      history: { messages: [messageOf(['f2'])], nextCursor: 'n2' },
+    });
+    await downloadStarted.promise;
+    pending.get('s1')?.resolve({
+      history: { messages: [messageOf(['f1'])], nextCursor: 'n1' },
+    });
+    await flushMicrotasks();
+    expect(h.downloadFile.mock.calls.map(([url]) => url)).toEqual([`${STORAGE_ORIGIN}/f2`]);
+
+    releaseDownload.resolve(downloaded(10));
+    expect(await run).toMatchObject({ status: 'synced', files: 3, failed: 0 });
+    expect(getSessionMessagesPage).toHaveBeenCalledTimes(MAX_SESSIONS_PER_RUN);
+    expect(sessionIds(h.lastManifest())).toEqual(['s1', 's2', 's3', 's4', 's5']);
+    expect(sessionFiles(h.lastManifest(), 's1')).toEqual(['f1']);
+    expect(sessionFiles(h.lastManifest(), 's2')).toEqual(['f2']);
+    expect(sessionFiles(h.lastManifest(), 's3')).toEqual([]);
+    expect(sessionFiles(h.lastManifest(), 's4')).toEqual(['f4']);
+    expect(sessionFiles(h.lastManifest(), 's5')).toEqual([]);
+    expect(storedSession(h.store, 's1')).toMatchObject({ cursor: 'n1', done: false });
+    expect(storedSession(h.store, 's2')).toMatchObject({ cursor: 'n2', done: false });
+    expect(storedSession(h.store, 's3')).toMatchObject({ cursor: 'c3', done: true });
+    expect(storedSession(h.store, 's4')).toMatchObject({ cursor: 'n4', done: false });
+    expect(storedSession(h.store, 's5')).toMatchObject({ cursor: 'c5', done: false });
+  });
+
+  it('shares one run budget across prefetched pages in selection order', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 }, { id: 's2', updatedAt: T1 });
+    seedStoredSession(h, 's1', {
+      cursor: 'c1',
+      done: false,
+      fileIds: [],
+      lastAdvancedAt: 1,
+      updatedAt: T1,
+    });
+    seedStoredSession(h, 's2', {
+      cursor: 'c2',
+      done: false,
+      fileIds: [],
+      lastAdvancedAt: 2,
+      updatedAt: T1,
+    });
+    const files = Array.from({ length: MAX_ARTIFACTS_PER_RUN }, (_, index) => ({
+      id: `f${index}`,
+      size: 1,
+      url: `${STORAGE_ORIGIN}/f${index}`,
+    }));
+    registerDownloads(h, [...files, { id: 'g1', size: 1, url: `${STORAGE_ORIGIN}/g1` }]);
+    const getSessionMessagesPage = vi.fn(async (input: { session_id: string }) =>
+      input.session_id === 's1'
+        ? { history: { messages: [messageOf(files.map(file => file.id))], nextCursor: 'n1' } }
+        : { history: { messages: [messageOf(['g1'])], nextCursor: 'n2' } }
+    );
+    h.deps.getSessionMessagesPage = getSessionMessagesPage;
+
+    expect(await syncArtifactMirror({ deps: h.deps })).toMatchObject({
+      status: 'synced',
+      files: MAX_ARTIFACTS_PER_RUN,
+      failed: 0,
+    });
+    expect(getSessionMessagesPage).toHaveBeenCalledTimes(2);
+    expect(h.downloadFile).toHaveBeenCalledTimes(MAX_ARTIFACTS_PER_RUN);
+    expect(h.downloadFile).not.toHaveBeenCalledWith(`${STORAGE_ORIGIN}/g1`, expect.anything());
+    expect(sessionFiles(h.lastManifest(), 's1')).toEqual(files.map(file => file.id));
+    expect(sessionFiles(h.lastManifest(), 's2')).toEqual([]);
+    expect(storedSession(h.store, 's1')).toMatchObject({ cursor: 'n1', done: false });
+    expect(storedSession(h.store, 's2')).toMatchObject({ cursor: 'c2', done: false });
+  });
+
+  it('observes a rejected prefetch at its ordered turn and keeps failed-run state', async () => {
+    const h = harness();
+    h.sessions.push(
+      { id: 's1', updatedAt: T1 },
+      { id: 's2', updatedAt: T1 },
+      { id: 's3', updatedAt: T1 }
+    );
+    for (const id of ['s1', 's2', 's3']) {
+      seedStoredSession(h, id, { cursor: `c-${id}`, done: false, fileIds: [], updatedAt: T1 });
+    }
+    const before = new Map(h.store);
+    const pending = new Map<string, ReturnType<typeof deferred<FakeMessagePage>>>();
+    const allStarted = Promise.withResolvers<undefined>();
+    h.deps.getSessionMessagesPage = vi.fn((input: { session_id: string }) => {
+      const page = deferred<FakeMessagePage>();
+      pending.set(input.session_id, page);
+      if (pending.size === 3) {
+        allStarted.resolve(undefined);
+      }
+      return page.promise;
+    });
+
+    const run = syncArtifactMirror({ deps: h.deps });
+    let settled = false;
+    const tracked = (async () => {
+      await run;
+      settled = true;
+    })();
+    await allStarted.promise;
+
+    // A later rejection is handled immediately and does not settle the run
+    // ahead of the earlier pending read.
+    pending.get('s3')?.reject(new Error('s3 unavailable'));
+    pending.get('s2')?.reject(new Error('s2 unavailable'));
+    await flushMicrotasks();
+    expect(settled).toBe(false);
+
+    // Resolving the first page lets the loop reach s2's rejection at its turn.
+    pending.get('s1')?.resolve({ history: { messages: [], nextCursor: 'n1' } });
+    expect(await run).toEqual({ status: 'failed' });
+    await tracked;
+    expect(h.applied).toHaveLength(0);
+    expect(h.notify).not.toHaveBeenCalled();
+    for (const [key, value] of before) {
+      expect(h.store.get(key)).toBe(value);
+    }
+    expect(JSON.parse(h.store.get(SYNC_META_KEY) ?? '{}')).toEqual({ lastRunAt: NOW });
+  });
+
+  it('discards a run whose prefetched reads resolve after sign-out', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 }, { id: 's2', updatedAt: T1 });
+    const pending = new Map<string, ReturnType<typeof deferred<FakeMessagePage>>>();
+    const allStarted = Promise.withResolvers<undefined>();
+    h.deps.getSessionMessagesPage = vi.fn((input: { session_id: string }) => {
+      const page = deferred<FakeMessagePage>();
+      pending.set(input.session_id, page);
+      if (pending.size === 2) {
+        allStarted.resolve(undefined);
+      }
+      return page.promise;
+    });
+    registerDownloads(h, [
+      { id: 'f1', size: 10, url: `${STORAGE_ORIGIN}/f1` },
+      { id: 'f2', size: 10, url: `${STORAGE_ORIGIN}/f2` },
+    ]);
+
+    const run = syncArtifactMirror({ deps: h.deps });
+    await allStarted.promise;
+    setSignOutActive(true);
+    pending.get('s1')?.resolve({
+      history: { messages: [messageOf(['f1'])], nextCursor: 'n1' },
+    });
+    pending.get('s2')?.resolve({
+      history: { messages: [messageOf(['f2'])], nextCursor: 'n2' },
+    });
+
+    expect(await run).toEqual({ status: 'discarded' });
+    expect(h.downloadFile).not.toHaveBeenCalled();
+    expect(h.applied).toHaveLength(0);
+    expect(h.notify).not.toHaveBeenCalled();
+    expect(h.store.size).toBe(0);
+    expect(fakeFs.created('file:///mirror/sessions/f1')).toBe(false);
+    expect(fakeFs.created('file:///mirror/sessions/f2')).toBe(false);
   });
 });
 

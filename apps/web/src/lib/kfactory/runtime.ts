@@ -26,7 +26,7 @@ import {
   handoffs,
 } from './handoff-schema';
 import { readKFactoryInstructions } from './instructions';
-import { readKFactoryJournalPage } from './journal';
+import { readKFactoryJournalPage, readKFactoryTaskJournalPage } from './journal';
 import {
   bindKFactoryConfigurationProfile,
   type KFactoryConfigurationProfileInput,
@@ -591,7 +591,7 @@ export function readKFactoryTaskJournalForOwner(
   taskId: string,
   input: { limit?: number; cursor?: string | null }
 ) {
-  return withKFactoryDatabase(db => readKFactoryJournalPage(db, { ownerId, taskId, ...input }));
+  return withKFactoryDatabase(db => readKFactoryTaskJournalPage(db, { ownerId, taskId, ...input }));
 }
 
 export function listKFactoryDocumentsForOwner(

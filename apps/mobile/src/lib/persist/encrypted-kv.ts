@@ -1045,15 +1045,7 @@ export function keyPrefixUpperBound(prefix: string): string | null {
 }
 /* oxlint-enable unicorn/number-literal-case */
 
-/**
- * Removes every entry in `scope` whose key starts with `prefix`.
- *
- * Uses a primary-key range predicate on `(scope, k)` so the delete is a single
- * index-range statement and `%`, `_`, and other characters in `prefix` are
- * matched literally instead of as SQL `LIKE` wildcards.
- */
-export async function removeKeyPrefix(scope: string, prefix: string): Promise<void> {
-  validateScope(scope);
+function validateKeyPrefix(prefix: string): void {
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- runtime guard against a non-string call from an untyped JS caller
   if (typeof prefix !== 'string' || prefix.length === 0) {
     throw new TypeError('encrypted-kv: prefix must be a non-empty string');
@@ -1064,16 +1056,35 @@ export async function removeKeyPrefix(scope: string, prefix: string): Promise<vo
   if (!isWellFormedUtf16(prefix)) {
     throw new TypeError('encrypted-kv: prefix must be well-formed UTF-16');
   }
+}
+
+function validateMaxEntries(maxEntries: number): void {
+  if (!Number.isInteger(maxEntries) || maxEntries < 0) {
+    throw new RangeError('encrypted-kv: maxEntries must be a non-negative integer');
+  }
+}
+
+function keyPrefixRange(scope: string, prefix: string, upperBound: string | null) {
+  return and(
+    eq(kv.scope, scope),
+    gte(kv.k, prefix),
+    upperBound === null ? undefined : lt(kv.k, upperBound)
+  );
+}
+
+/**
+ * Removes every entry in `scope` whose key starts with `prefix`.
+ *
+ * Uses a primary-key range predicate on `(scope, k)` so the delete is a single
+ * index-range statement and `%`, `_`, and other characters in `prefix` are
+ * matched literally instead of as SQL `LIKE` wildcards.
+ */
+export async function removeKeyPrefix(scope: string, prefix: string): Promise<void> {
+  validateScope(scope);
+  validateKeyPrefix(prefix);
   const db = await openDatabase();
-  const upperBound = keyPrefixUpperBound(prefix);
   db.delete(kv)
-    .where(
-      and(
-        eq(kv.scope, scope),
-        gte(kv.k, prefix),
-        upperBound === null ? undefined : lt(kv.k, upperBound)
-      )
-    )
+    .where(keyPrefixRange(scope, prefix, keyPrefixUpperBound(prefix)))
     .run();
 }
 
@@ -1089,9 +1100,7 @@ export async function removeKeyPrefix(scope: string, prefix: string): Promise<vo
  */
 export async function evictOldestEntries(scope: string, maxEntries: number): Promise<number> {
   validateScope(scope);
-  if (!Number.isInteger(maxEntries) || maxEntries < 0) {
-    throw new RangeError('encrypted-kv: maxEntries must be a non-negative integer');
-  }
+  validateMaxEntries(maxEntries);
   const db = await openDatabase();
   // Pin the covering index: SQLite otherwise prefers the narrower primary-key
   // autoindex for a bare `count(*)`, which cannot answer the ordered reads.
@@ -1112,6 +1121,52 @@ export async function evictOldestEntries(scope: string, maxEntries: number): Pro
     .delete(kv)
     .where(
       sql`scope = ${scope} and k in (select k from kv where scope = ${scope} order by updated_at asc limit ${overflow})`
+    )
+    .run().changes;
+}
+
+/**
+ * Keeps at most `maxEntries` rows in one scope whose key starts with `prefix`
+ * by deleting the oldest rows by `updated_at` (tie-broken by ascending key).
+ * Returns the number of rows removed.
+ *
+ * Counts and deletes only the `(scope, k)` primary-key range for the literal
+ * prefix, so unrelated entries that share the scope are never scanned or
+ * touched, and `%`, `_`, and other characters in `prefix` are matched
+ * literally rather than as SQL `LIKE` wildcards. At or below the cap the call
+ * is a single covering range count with no delete and no sort; overflow is
+ * removed in one statement with the order deliberately pinned to scan that
+ * primary-key range instead of the `updated_at` index.
+ */
+export async function evictOldestEntriesByPrefix(
+  scope: string,
+  prefix: string,
+  maxEntries: number
+): Promise<number> {
+  validateScope(scope);
+  validateKeyPrefix(prefix);
+  validateMaxEntries(maxEntries);
+  const db = await openDatabase();
+  const upperBound = keyPrefixUpperBound(prefix);
+  const range = keyPrefixRange(scope, prefix, upperBound);
+  const row = db
+    .select({ count: sql<number>`count(*)` })
+    .from(kv)
+    .where(range)
+    .get();
+  const count = row?.count ?? 0;
+  if (count <= maxEntries) {
+    return 0;
+  }
+  if (maxEntries === 0) {
+    return db.delete(kv).where(range).run().changes;
+  }
+  const overflow = count - maxEntries;
+  const upperCondition = upperBound === null ? sql`` : sql` and k < ${upperBound}`;
+  return db
+    .delete(kv)
+    .where(
+      sql`scope = ${scope} and k >= ${prefix}${upperCondition} and k in (select k from kv where scope = ${scope} and k >= ${prefix}${upperCondition} order by +updated_at asc, +k asc limit ${overflow})`
     )
     .run().changes;
 }

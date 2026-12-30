@@ -11446,6 +11446,14 @@ export const security_audit_log = pgTable(
       )
       .where(sql`${table.owned_by_user_id} IS NOT NULL`)
       .concurrently(),
+    index('IDX_security_audit_log_org_created_id')
+      .on(table.owned_by_organization_id, table.created_at, table.id)
+      .where(sql`${table.owned_by_organization_id} IS NOT NULL`)
+      .concurrently(),
+    index('IDX_security_audit_log_user_created_id')
+      .on(table.owned_by_user_id, table.created_at, table.id)
+      .where(sql`${table.owned_by_user_id} IS NOT NULL`)
+      .concurrently(),
   ]
 );
 
@@ -15299,6 +15307,20 @@ export const external_side_effect_outbox = pgTable(
     index('IDX_external_side_effect_outbox_failed_operation')
       .on(table.operation)
       .where(sql`${table.status} = 'failed'`)
+      .concurrently(),
+    // Terminal invite-email cleanup and redaction sweeps scan oldest rows
+    // first; these partial indexes match their filters and sort order.
+    index('IDX_external_side_effect_outbox_invite_terminal_cleanup')
+      .on(table.created_at, table.id)
+      .where(
+        sql`${table.operation} = 'send_org_invite_email' AND ${table.status} IN ('delivered', 'failed')`
+      )
+      .concurrently(),
+    index('IDX_external_side_effect_outbox_invite_terminal_redact')
+      .on(table.created_at, table.id)
+      .where(
+        sql`${table.operation} = 'send_org_invite_email' AND ${table.status} IN ('delivered', 'failed') AND (coalesce(${table.payload}->>'redacted', 'false') <> 'true' OR ${table.last_error} IS NOT NULL)`
+      )
       .concurrently(),
   ]
 );

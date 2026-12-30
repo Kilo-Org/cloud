@@ -6,7 +6,11 @@ import type { KFactoryBlobStore } from './blob-store';
 import { createKFactoryConfiguration, listKFactoryConfigurations } from './configurations';
 import { KFACTORY_CONTENT_READ_CONCURRENCY } from './content';
 import { KFACTORY_PG_POOL_MAX, type KFactoryDatabase } from './database';
-import { KFactoryJournalCursorError, readKFactoryJournalPage } from './journal';
+import {
+  KFactoryJournalCursorError,
+  readKFactoryJournalPage,
+  readKFactoryTaskJournalPage,
+} from './journal';
 import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
 import {
   contentVersions,
@@ -95,9 +99,13 @@ const SNAPSHOT_TABLES = new Set<unknown>([
   taskRevisionUnitChecklist,
 ]);
 
+type SelectDbExecute = (...args: unknown[]) => Promise<unknown>;
+
 function instrumentedSelectDb(base: KFactoryDatabase) {
   const stats = {
     selects: 0,
+    executes: 0,
+    statements: 0,
     active: 0,
     maxActive: 0,
     snapshotActive: 0,
@@ -147,8 +155,17 @@ function instrumentedSelectDb(base: KFactoryDatabase) {
       if (prop === 'select') {
         return (...args: unknown[]) => {
           stats.selects += 1;
+          stats.statements += 1;
           const select = (target as { select: (...selectArgs: unknown[]) => object }).select;
           return wrapBuilder(select.apply(target, args));
+        };
+      }
+      if (prop === 'execute') {
+        return (...args: unknown[]) => {
+          stats.executes += 1;
+          stats.statements += 1;
+          const execute = (target as { execute: SelectDbExecute }).execute;
+          return execute.apply(target, args);
         };
       }
       const value = Reflect.get(target, prop, target);
@@ -1775,6 +1792,72 @@ describe('KFactory prompt-first tasks with real PostgreSQL', () => {
     expect((await listKFactoryConfigurations(db, ownerId)).map(item => item.id)).toContain(
       pin.configurationId
     );
+  });
+
+  it('reads and validates a task journal page in a single SQL statement', async () => {
+    const { store } = memoryStore();
+    const ownerId = `owner-${randomUUID()}`;
+    const otherOwnerId = `owner-${randomUUID()}`;
+    const pin = await createConfigurationPin(db, store, ownerId);
+    const task = await appliedTaskCreate(db, store, ownerId, {
+      ...pin,
+      prompt: 'Journal prompt.',
+    });
+    await appliedTaskEdit(db, store, ownerId, task.id, {
+      expectedVersion: 1,
+      prompt: 'Edited journal prompt.',
+    });
+
+    const { db: countedDb, stats } = instrumentedSelectDb(db);
+    const firstPage = await readKFactoryTaskJournalPage(countedDb, {
+      ownerId,
+      taskId: task.id,
+      limit: 1,
+    });
+    expect(firstPage).toMatchObject({ status: 'ok', nextCursor: expect.any(String) });
+    expect(stats.statements).toBe(1);
+    if (firstPage.status !== 'ok') throw new Error('Expected journal page');
+
+    stats.statements = 0;
+    const secondPage = await readKFactoryTaskJournalPage(countedDb, {
+      ownerId,
+      taskId: task.id,
+      limit: 1,
+      cursor: firstPage.nextCursor,
+    });
+    expect(secondPage).toMatchObject({ status: 'ok', nextCursor: null });
+    expect(stats.statements).toBe(1);
+
+    stats.statements = 0;
+    await expect(
+      readKFactoryTaskJournalPage(countedDb, {
+        ownerId,
+        taskId: task.id,
+        limit: 1,
+        cursor: 'not-a-cursor',
+      })
+    ).rejects.toBeInstanceOf(KFactoryJournalCursorError);
+    expect(stats.statements).toBe(1);
+
+    stats.statements = 0;
+    await expect(
+      readKFactoryTaskJournalPage(countedDb, {
+        ownerId: otherOwnerId,
+        taskId: task.id,
+        cursor: 'not-a-cursor',
+      })
+    ).resolves.toEqual({ status: 'not_found' });
+    expect(stats.statements).toBe(1);
+
+    stats.statements = 0;
+    const legacyPage = await readKFactoryJournalPage(countedDb, {
+      ownerId,
+      taskId: task.id,
+      limit: 1,
+      cursor: firstPage.nextCursor,
+    });
+    expect(legacyPage.entries).toHaveLength(1);
+    expect(stats.statements).toBe(1);
   });
 
   it('chunks large condition and checklist inserts below the PostgreSQL bind-parameter limit', async () => {

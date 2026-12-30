@@ -253,22 +253,44 @@ function approvedName(
   return clipDisplayName(registryName) || clipDisplayName(eventName) || defaultCustomName(target);
 }
 
-async function resolveAddInput(input: z.infer<typeof AddInputSchema>): Promise<{
+type CustomAddInputFields = Pick<z.infer<typeof AddCustomInputSchema>, 'target' | 'name'>;
+type RegistryAddInputFields = Pick<
+  z.infer<typeof AddFromRegistryInputSchema>,
+  'source' | 'identityKey'
+>;
+
+type PreparedGuardrailAdd = {
   target: McpTarget;
   name: string;
   description: string | null;
   source: OrganizationGuardrailSource;
-}> {
-  if (input.source === 'custom') {
-    const target = targetFromCustomInput(input.target);
-    return {
-      target,
-      name: input.name ?? defaultCustomName(target),
-      description: null,
-      source: { registry: 'custom', id: null },
-    };
-  }
-  const item = await loadCatalogItem(input.source, input.sourceId);
+  versionSpec: string | null;
+  identityKey: string;
+};
+
+function prepareCustomAdd(
+  input: CustomAddInputFields,
+  versionRequest: RequestedVersionSpec
+): PreparedGuardrailAdd {
+  const target = targetFromCustomInput(input.target);
+  const name = input.name ?? defaultCustomName(target);
+  const identityKey = identityKeyForAllowList(target);
+  const versionSpec = versionSpecForTarget(target, versionRequest);
+  return {
+    target,
+    name,
+    description: null,
+    source: { registry: 'custom', id: null },
+    versionSpec,
+    identityKey,
+  };
+}
+
+function prepareRegistryAdd(
+  input: RegistryAddInputFields,
+  item: McpCatalogItem,
+  versionRequest: RequestedVersionSpec
+): PreparedGuardrailAdd {
   const variant = item.variants.find(
     candidate => candidate.eligible && candidate.identityKey === input.identityKey
   );
@@ -278,12 +300,22 @@ async function resolveAddInput(input: z.infer<typeof AddInputSchema>): Promise<{
       message: 'That option changed in the registry. Refresh the results and try again.',
     });
   }
-  return {
-    target: variant.target,
-    name: clipDisplayName(item.name) || defaultCustomName(variant.target),
-    description: item.description.trim().slice(0, 500) || null,
-    source: { registry: input.source, id: item.sourceId },
-  };
+  const target = variant.target;
+  const name = clipDisplayName(item.name) || defaultCustomName(target);
+  const description = item.description.trim().slice(0, 500) || null;
+  const source: OrganizationGuardrailSource = { registry: input.source, id: item.sourceId };
+  const identityKey = identityKeyForAllowList(target);
+  const versionSpec = versionSpecForTarget(target, versionRequest);
+  return { target, name, description, source, versionSpec, identityKey };
+}
+
+async function resolveAddInput(
+  input: z.infer<typeof AddInputSchema>,
+  versionRequest: RequestedVersionSpec
+): Promise<PreparedGuardrailAdd> {
+  if (input.source === 'custom') return prepareCustomAdd(input, versionRequest);
+  const item = await loadCatalogItem(input.source, input.sourceId);
+  return prepareRegistryAdd(input, item, versionRequest);
 }
 
 type CatalogResolution =
@@ -426,15 +458,7 @@ type AddManyOutcome =
   | { ok: true; guardrail: ReturnType<typeof serializeGuardrail> }
   | { ok: false; code: string; message: string };
 
-type PreparedAdd = {
-  index: number;
-  target: McpTarget;
-  name: string;
-  description: string | null;
-  source: OrganizationGuardrailSource;
-  versionSpec: string | null;
-  identityKey: string;
-};
+type PreparedAdd = PreparedGuardrailAdd & { index: number };
 
 const MAX_CATALOG_LOOKUP_CONCURRENCY = 6;
 const CATALOG_LOOKUP_TIMED_OUT = Symbol('catalog-lookup-timed-out');
@@ -590,19 +614,7 @@ export async function prepareAddMany(
     try {
       const versionRequest = requestedVersionSpec(input);
       if (input.source === 'custom') {
-        const target = targetFromCustomInput(input.target);
-        const name = input.name ?? defaultCustomName(target);
-        const identityKey = identityKeyForAllowList(target);
-        const versionSpec = versionSpecForTarget(target, versionRequest);
-        prepared.push({
-          index,
-          target,
-          name,
-          description: null,
-          source: { registry: 'custom', id: null },
-          versionSpec,
-          identityKey,
-        });
+        prepared.push({ index, ...prepareCustomAdd(input, versionRequest) });
         return;
       }
       const key = `${input.source}\u0000${input.sourceId}`;
@@ -637,26 +649,8 @@ export async function prepareAddMany(
       outcomes[index] = { ok: false, code: result.code, message: result.message };
       continue;
     }
-    const item = result.item;
-    const variant = item.variants.find(
-      candidate => candidate.eligible && candidate.identityKey === input.identityKey
-    );
-    if (!variant?.eligible) {
-      outcomes[index] = {
-        ok: false,
-        code: 'CONFLICT',
-        message: 'That option changed in the registry. Refresh the results and try again.',
-      };
-      continue;
-    }
     try {
-      const target = variant.target;
-      const name = clipDisplayName(item.name) || defaultCustomName(target);
-      const description = item.description.trim().slice(0, 500) || null;
-      const source: OrganizationGuardrailSource = { registry: input.source, id: item.sourceId };
-      const identityKey = identityKeyForAllowList(target);
-      const versionSpec = versionSpecForTarget(target, versionRequest);
-      prepared.push({ index, target, name, description, source, versionSpec, identityKey });
+      prepared.push({ index, ...prepareRegistryAdd(input, result.item, versionRequest) });
     } catch (error) {
       if (error instanceof TRPCError) outcomes[index] = failureFromError(error);
       else throw error;
@@ -690,7 +684,7 @@ function toIsoString(value: string | Date): string {
   return new Date(value).toISOString();
 }
 
-const LEGACY_CONNECTIONS_CURSOR_MAX = 500;
+const LEGACY_CONNECTIONS_CURSOR_MAX = Number.MAX_SAFE_INTEGER;
 const CONNECTIONS_CURSOR_MAX_LENGTH = 4096;
 const CONNECTIONS_KEYSET_TIMESTAMP_PATTERN =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?Z$/;
@@ -899,8 +893,8 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
 
   add: organizationAdminMutationProcedure.input(AddInputSchema).mutation(async ({ input, ctx }) => {
     await requireGuardrailsOrganization(input.organizationId);
-    const resolved = await resolveAddInput(input);
     const versionRequest = requestedVersionSpec(input);
+    const resolved = await resolveAddInput(input, versionRequest);
     return await createGuardrail({
       ctx,
       organizationId: input.organizationId,
@@ -909,7 +903,7 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
       name: resolved.name,
       description: resolved.description,
       source: resolved.source,
-      versionSpec: versionSpecForTarget(resolved.target, versionRequest),
+      versionSpec: resolved.versionSpec,
       auditVerb: 'Added',
     });
   }),
@@ -1286,6 +1280,7 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
         deniedUsers: string | number;
         lastSeenAt: string | Date;
         cursorLastSeenAt: string;
+        isOnAllowedList: boolean;
       }>(sql`
         WITH RECURSIVE
         ${identityCtes},
@@ -1386,7 +1381,14 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
           to_char(
             page_latest.last_seen_at AT TIME ZONE 'UTC',
             'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'
-          ) AS "cursorLastSeenAt"
+          ) AS "cursorLastSeenAt",
+          EXISTS (
+            SELECT 1
+            FROM ${organization_guardrails}
+            WHERE ${organization_guardrails.organization_id} = ${input.organizationId}
+              AND ${organization_guardrails.type} = 'mcp'
+              AND ${organization_guardrails.identity_key} = page_latest.identity_key
+          ) AS "isOnAllowedList"
         FROM page_latest
         INNER JOIN grouped_connections
           ON grouped_connections.identity_key = page_latest.identity_key
@@ -1401,26 +1403,10 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
         deniedUsers: Number(row.deniedUsers),
         lastSeenAt: toIsoString(row.lastSeenAt),
         cursorLastSeenAt: row.cursorLastSeenAt,
+        isOnAllowedList: Boolean(row.isOnAllowedList),
       }));
 
       const page = mapped.slice(0, CONNECTIONS_PAGE_SIZE);
-      const allowed =
-        page.length === 0
-          ? []
-          : await db
-              .select({ identityKey: organization_guardrails.identity_key })
-              .from(organization_guardrails)
-              .where(
-                and(
-                  eq(organization_guardrails.organization_id, input.organizationId),
-                  eq(organization_guardrails.type, 'mcp'),
-                  inArray(
-                    organization_guardrails.identity_key,
-                    page.map(row => row.identityKey)
-                  )
-                )
-              );
-      const allowedKeys = new Set(allowed.map(row => row.identityKey));
       const lastPageRow = page[page.length - 1];
       return {
         connections: page.map(row => ({
@@ -1431,9 +1417,13 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
           allowedUsers: row.allowedUsers,
           deniedUsers: row.deniedUsers,
           lastSeenAt: row.lastSeenAt,
-          isOnAllowedList: allowedKeys.has(row.identityKey),
+          isOnAllowedList: row.isOnAllowedList,
         })),
         nextCursor:
+          mapped.length > CONNECTIONS_PAGE_SIZE && lastPageRow && cursor.kind === 'offset'
+            ? cursor.offset + CONNECTIONS_PAGE_SIZE
+            : null,
+        nextPageCursor:
           mapped.length > CONNECTIONS_PAGE_SIZE && lastPageRow
             ? encodeConnectionsCursor(lastPageRow.cursorLastSeenAt, lastPageRow.identityKey)
             : null,
@@ -1528,11 +1518,19 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
     .input(GuardrailIdInputSchema)
     .mutation(async ({ input, ctx }) => {
       await requireGuardrailsOrganization(input.organizationId);
-      const guardrail = await findGuardrail(input.organizationId, input.guardrailId);
-      await db.transaction(async tx => {
-        await tx
+      return await db.transaction(async tx => {
+        const [guardrail] = await tx
           .delete(organization_guardrails)
-          .where(eq(organization_guardrails.id, guardrail.id));
+          .where(
+            and(
+              eq(organization_guardrails.organization_id, input.organizationId),
+              eq(organization_guardrails.id, input.guardrailId)
+            )
+          )
+          .returning();
+        if (!guardrail) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Guardrail not found' });
+        }
         await createAuditLog({
           action: 'organization.guardrail.remove',
           ...auditEntry(ctx, input.organizationId),
@@ -1540,7 +1538,7 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
           message: `Removed ${describeGuardrail(guardrail)}`,
           tx,
         });
+        return { id: guardrail.id };
       });
-      return { id: guardrail.id };
     }),
 });

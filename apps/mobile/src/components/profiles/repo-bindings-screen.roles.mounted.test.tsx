@@ -131,6 +131,7 @@ vi.mock('@/components/empty-state', () => ({
   StateAction: (props: { label: string; onPress: () => void }) =>
     createElement('StateAction', props),
 }));
+vi.mock('@/components/ui/accessible-status', () => ({ AccessibleStatus: 'AccessibleStatus' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));

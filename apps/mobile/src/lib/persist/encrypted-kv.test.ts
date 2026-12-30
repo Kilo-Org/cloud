@@ -325,6 +325,7 @@ import {
   clearScopePrefix,
   countEntries,
   evictOldestEntries,
+  evictOldestEntriesByPrefix,
   getItem,
   getItems,
   isValidDbKey,
@@ -1880,6 +1881,141 @@ describe('kv behavior', () => {
     await expect(getItem('s', 'a')).resolves.toBeNull();
     await expect(getItem('s', 'b')).resolves.toBeNull();
     await expect(getItem('other', 'a')).resolves.toBe('keep');
+  });
+
+  it('evictOldestEntriesByPrefix validates scope, prefix, and maxEntries before opening the database', async () => {
+    await expect(evictOldestEntriesByPrefix('', 'p', 1)).rejects.toThrow(TypeError);
+    await expect(evictOldestEntriesByPrefix('s', '', 1)).rejects.toThrow(TypeError);
+    await expect(evictOldestEntriesByPrefix('s', 123 as unknown as string, 1)).rejects.toThrow(
+      TypeError
+    );
+    await expect(evictOldestEntriesByPrefix('s', '\uD800', 1)).rejects.toThrow(TypeError);
+    await expect(evictOldestEntriesByPrefix('s', '\uDC00', 1)).rejects.toThrow(TypeError);
+    await expect(evictOldestEntriesByPrefix('s', 'a\uD83D', 1)).rejects.toThrow(TypeError);
+    await Promise.all(
+      [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY].map(invalid =>
+        expect(evictOldestEntriesByPrefix('s', 'p', invalid)).rejects.toThrow(RangeError)
+      )
+    );
+    expect(SQLite.openDatabaseSync).not.toHaveBeenCalled();
+  });
+
+  it('evictOldestEntriesByPrefix counts only the prefix range and never writes at or below cap', async () => {
+    await setItem('s', 'pending:a', 'x');
+    await setItem('s', 'pending:b', 'y');
+    await setItem('s', 'other:old', 'keep');
+    await setItem('other', 'pending:a', 'keep');
+    sqlLog.length = 0;
+
+    await expect(evictOldestEntriesByPrefix('s', 'pending:', 2)).resolves.toBe(0);
+    await expect(evictOldestEntriesByPrefix('s', 'pending:', 5)).resolves.toBe(0);
+    await expect(evictOldestEntriesByPrefix('missing', 'pending:', 0)).resolves.toBe(0);
+
+    expect(sqlLog).toHaveLength(3);
+    const params = [
+      ['s', 'pending:', 'pending;'],
+      ['s', 'pending:', 'pending;'],
+      ['missing', 'pending:', 'pending;'],
+    ];
+    for (const [index, statement] of sqlLog.entries()) {
+      expect(statement).toMatch(/^select count\(\*\) from "kv"/i);
+      expect(statement).toMatch(/k.*>=/i);
+      expect(statement).not.toMatch(/updated_at/i);
+      expect(statement).not.toMatch(/^delete/i);
+      const plan = currentHandle()
+        .prepare(`EXPLAIN QUERY PLAN ${statement}`)
+        .all(...(params[index] ?? []))
+        .map(row => String((row as { detail: unknown }).detail));
+      expect(plan.some(line => line.includes('sqlite_autoindex_kv_1'))).toBe(true);
+      expect(plan.some(line => line.includes('kv_scope_updated_at'))).toBe(false);
+      expect(plan.some(line => line.includes('TEMP B-TREE'))).toBe(false);
+    }
+    await expect(getItem('s', 'pending:a')).resolves.toBe('x');
+  });
+
+  it('evictOldestEntriesByPrefix removes only oldest prefix keys in one delete and isolates siblings', async () => {
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      clock.mockReturnValue(500);
+      await setItem('s', 'pending:b', 'oldest');
+      clock.mockReturnValue(1000);
+      await setItem('s', 'pending:c', 'oldest-too');
+      await setItem('s', 'pending:a', 'tie');
+      await setItem('s', 'pending-extra:a', 'keep');
+      await setItem('s', 'other', 'keep');
+      await setItem('other', 'pending:a', 'keep');
+      sqlLog.length = 0;
+
+      await expect(evictOldestEntriesByPrefix('s', 'pending:', 1)).resolves.toBe(2);
+
+      expect(sqlLog).toHaveLength(2);
+      expect(sqlLog[0]).toMatch(/^select count\(\*\) from "kv"/i);
+      expect(sqlLog[1]).toMatch(/^delete from "kv"/i);
+      expect(sqlLog[1]).toMatch(/order by \+updated_at asc, \+k asc limit/i);
+      await expect(getItem('s', 'pending:b')).resolves.toBeNull();
+      await expect(getItem('s', 'pending:a')).resolves.toBeNull();
+      await expect(getItem('s', 'pending:c')).resolves.toBe('oldest-too');
+      await expect(getItem('s', 'pending-extra:a')).resolves.toBe('keep');
+      await expect(getItem('s', 'other')).resolves.toBe('keep');
+      await expect(getItem('other', 'pending:a')).resolves.toBe('keep');
+
+      const countPlan = currentHandle()
+        .prepare(`EXPLAIN QUERY PLAN ${sqlLog[0]}`)
+        .all('s', 'pending:', 'pending;')
+        .map(row => String((row as { detail: unknown }).detail));
+      expect(countPlan.some(line => line.includes('sqlite_autoindex_kv_1'))).toBe(true);
+      expect(countPlan.some(line => line.includes('kv_scope_updated_at'))).toBe(false);
+
+      const deletePlan = currentHandle()
+        .prepare(`EXPLAIN QUERY PLAN ${sqlLog[1]}`)
+        .all('s', 'pending:', 'pending;', 's', 'pending:', 'pending;', 2)
+        .map(row => String((row as { detail: unknown }).detail));
+      expect(deletePlan.some(line => line.includes('sqlite_autoindex_kv_1'))).toBe(true);
+      expect(deletePlan.some(line => line.includes('kv_scope_updated_at'))).toBe(false);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('evictOldestEntriesByPrefix matches SQL wildcard characters literally', async () => {
+    await setItem('s', 'a%:one', 'x');
+    await setItem('s', 'a%:two', 'y');
+    await setItem('s', 'ax:one', 'keep');
+    await setItem('s', 'a_:one', 'z');
+    await setItem('s', 'ay:one', 'keep');
+
+    await expect(evictOldestEntriesByPrefix('s', 'a%:', 1)).resolves.toBe(1);
+    await expect(getItem('s', 'ax:one')).resolves.toBe('keep');
+    await expect(getItem('s', 'a_:one')).resolves.toBe('z');
+
+    await expect(evictOldestEntriesByPrefix('s', 'a_:', 0)).resolves.toBe(1);
+    await expect(getItem('s', 'a_:one')).resolves.toBeNull();
+    await expect(getItem('s', 'ay:one')).resolves.toBe('keep');
+  });
+
+  it('evictOldestEntriesByPrefix handles Unicode boundaries and the maximum code point', async () => {
+    await setItem('s', '\u{D7FF}a', 'x');
+    await setItem('s', '\u{E000}a', 'keep');
+    await expect(evictOldestEntriesByPrefix('s', '\u{D7FF}', 0)).resolves.toBe(1);
+    await expect(getItem('s', '\u{D7FF}a')).resolves.toBeNull();
+    await expect(getItem('s', '\u{E000}a')).resolves.toBe('keep');
+
+    await setItem('s', '\u{10FFFF}a', 'x');
+    await setItem('s', '\u{10FFFF}b', 'y');
+    await setItem('s', '\u{FFFD}', 'keep');
+    await expect(evictOldestEntriesByPrefix('s', '\u{10FFFF}', 1)).resolves.toBe(1);
+    await expect(getItem('s', '\u{10FFFF}a')).resolves.toBeNull();
+    await expect(getItem('s', '\u{10FFFF}b')).resolves.toBe('y');
+    await expect(getItem('s', '\u{FFFD}')).resolves.toBe('keep');
+
+    sqlLog.length = 0;
+    await expect(evictOldestEntriesByPrefix('s', '\u{10FFFF}', 0)).resolves.toBe(1);
+    expect(sqlLog).toHaveLength(2);
+    expect(sqlLog[0]).toMatch(/^select count\(\*\) from "kv"/i);
+    expect(sqlLog[1]).toMatch(/^delete from "kv"/i);
+    expect(sqlLog[1]).not.toMatch(/order by/i);
+    await expect(getItem('s', '\u{10FFFF}b')).resolves.toBeNull();
+    await expect(getItem('s', '\u{FFFD}')).resolves.toBe('keep');
   });
 
   it('listEntries returns k and updatedAt without values', async () => {

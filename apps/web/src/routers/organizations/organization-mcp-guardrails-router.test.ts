@@ -1476,6 +1476,13 @@ describe('organization guardrails router', () => {
           server_name: 'allowed-tie',
           created_at: '2026-10-01T10:00:00Z',
         }),
+        event({
+          decision: 'allowed',
+          client: 'vscode',
+          target: { kind: 'package', ecosystem: 'npm', identifier: 'allowed-vscode-tie' },
+          server_name: 'allowed-vscode-tie',
+          created_at: '2026-10-01T10:00:00Z',
+        }),
       ]);
       const caller = await createCallerForRouter(testRouter, owner.id);
 
@@ -1658,10 +1665,10 @@ describe('organization guardrails router', () => {
       let pastEnd: Awaited<ReturnType<typeof caller.organizations.mcpGuardrails.listConnections>>;
       try {
         firstPage = await caller.organizations.mcpGuardrails.listConnections({ organizationId });
-        if (!firstPage.nextCursor) throw new Error('first page did not return a cursor');
+        if (!firstPage.nextPageCursor) throw new Error('first page did not return a cursor');
         keysetSecondPage = await caller.organizations.mcpGuardrails.listConnections({
           organizationId,
-          cursor: firstPage.nextCursor,
+          cursor: firstPage.nextPageCursor,
         });
         legacySecondPage = await caller.organizations.mcpGuardrails.listConnections({
           organizationId,
@@ -1675,8 +1682,9 @@ describe('organization guardrails router', () => {
         querySpy.mockRestore();
       }
 
-      expect(typeof firstPage.nextCursor).toBe('string');
-      expect(firstPage.nextCursor).toMatch(/^[A-Za-z0-9_-]+$/);
+      expect(firstPage.nextCursor).toBe(50);
+      expect(typeof firstPage.nextPageCursor).toBe('string');
+      expect(firstPage.nextPageCursor).toMatch(/^[A-Za-z0-9_-]+$/);
       expect(firstPage.connections).toHaveLength(50);
       expect(firstPage.connections[0]).toEqual(
         expect.objectContaining({
@@ -1696,11 +1704,13 @@ describe('organization guardrails router', () => {
         connection => connection.identityKey
       );
       expect(keysetSecondPage.nextCursor).toBeNull();
+      expect(keysetSecondPage.nextPageCursor).toBeNull();
       expect(keysetSecondPageKeys).toEqual(expectedSecondPage);
       expect(keysetSecondPage.connections[0]?.serverName).toBe('server-50');
       expect(legacySecondPage.nextCursor).toBeNull();
+      expect(legacySecondPage.nextPageCursor).toBeNull();
       expect(legacySecondPageKeys).toEqual(expectedSecondPage);
-      expect(pastEnd).toEqual({ connections: [], nextCursor: null });
+      expect(pastEnd).toEqual({ connections: [], nextCursor: null, nextPageCursor: null });
 
       const queries = captured.filter(
         candidate =>
@@ -1798,18 +1808,20 @@ describe('organization guardrails router', () => {
       expect(firstPage.connections).toHaveLength(50);
       expect(firstPage.connections[49]?.identityKey).toBe('npm:micro-02');
       expect(firstPage.connections[49]?.lastSeenAt).toBe('2026-10-02T10:00:00.000Z');
-      expect(typeof firstPage.nextCursor).toBe('string');
-      if (!firstPage.nextCursor) throw new Error('first page did not return a cursor');
+      expect(firstPage.nextCursor).toBe(50);
+      expect(typeof firstPage.nextPageCursor).toBe('string');
+      if (!firstPage.nextPageCursor) throw new Error('first page did not return a cursor');
 
       const secondPage = await caller.organizations.mcpGuardrails.listConnections({
         organizationId,
-        cursor: firstPage.nextCursor,
+        cursor: firstPage.nextPageCursor,
       });
       expect(secondPage.connections.map(connection => connection.identityKey)).toEqual([
         'npm:micro-01',
         'npm:micro-00',
       ]);
       expect(secondPage.nextCursor).toBeNull();
+      expect(secondPage.nextPageCursor).toBeNull();
     });
 
     it('validates connection cursors and preserves legacy numeric offsets', async () => {
@@ -1821,9 +1833,15 @@ describe('organization guardrails router', () => {
       await expect(
         caller.organizations.mcpGuardrails.listConnections({
           organizationId,
-          cursor: 501,
+          cursor: Number.MAX_SAFE_INTEGER + 1,
         })
       ).rejects.toThrow();
+      await expect(
+        caller.organizations.mcpGuardrails.listConnections({
+          organizationId,
+          cursor: 501,
+        })
+      ).resolves.toEqual({ connections: [], nextCursor: null, nextPageCursor: null });
       await expect(
         caller.organizations.mcpGuardrails.listConnections({
           organizationId,
@@ -1836,10 +1854,35 @@ describe('organization guardrails router', () => {
           cursor: 1.5,
         })
       ).rejects.toThrow();
+      for (const cursor of ['', 'not-a-cursor']) {
+        await expect(
+          caller.organizations.mcpGuardrails.listConnections({
+            organizationId,
+            cursor,
+          })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      }
+      for (const badPayload of [
+        [],
+        null,
+        'string',
+        { lastSeenAt: 123, identityKey: 'npm:left-pad-mcp' },
+        { lastSeenAt: '2026-10-01T10:00:00.000000Z', identityKey: 123 },
+      ]) {
+        await expect(
+          caller.organizations.mcpGuardrails.listConnections({
+            organizationId,
+            cursor: encode(badPayload),
+          })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      }
       await expect(
         caller.organizations.mcpGuardrails.listConnections({
           organizationId,
-          cursor: 'not-a-cursor',
+          cursor: encode({
+            identityKey: 'npm:left-pad-mcp',
+            lastSeenAt: '2026-10-01T10:00:00.000000Z',
+          }),
         })
       ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
       await expect(
@@ -1869,7 +1912,13 @@ describe('organization guardrails router', () => {
           })
         ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
       }
-      for (const identityKey of ['\u0000', 'npm:\u0000left-pad-mcp']) {
+      for (const identityKey of [
+        '\u0000',
+        'npm:\u0000left-pad-mcp',
+        'npm:left\n-pad-mcp',
+        'npm:left-pad-mcp\u001f',
+        'npm:left-pad-mcp\u007f',
+      ]) {
         await expect(
           caller.organizations.mcpGuardrails.listConnections({
             organizationId,
@@ -1910,11 +1959,19 @@ describe('organization guardrails router', () => {
       });
       expect(legacyZero.connections).toHaveLength(2);
       expect(legacyZero.nextCursor).toBeNull();
+      expect(legacyZero.nextPageCursor).toBeNull();
+      const legacyNull = await caller.organizations.mcpGuardrails.listConnections({
+        organizationId,
+        cursor: null,
+      });
+      expect(legacyNull.connections).toHaveLength(2);
+      expect(legacyNull.nextCursor).toBeNull();
+      expect(legacyNull.nextPageCursor).toBeNull();
       const legacyPastEnd = await caller.organizations.mcpGuardrails.listConnections({
         organizationId,
         cursor: 500,
       });
-      expect(legacyPastEnd).toEqual({ connections: [], nextCursor: null });
+      expect(legacyPastEnd).toEqual({ connections: [], nextCursor: null, nextPageCursor: null });
     });
 
     it('bounds connection list work by distinct groups instead of historical events', async () => {
@@ -1995,7 +2052,8 @@ describe('organization guardrails router', () => {
         }
 
         expect(result.connections).toHaveLength(50);
-        expect(typeof result.nextCursor).toBe('string');
+        expect(result.nextCursor).toBe(50);
+        expect(typeof result.nextPageCursor).toBe('string');
         expect(
           result.connections.every(
             connection =>

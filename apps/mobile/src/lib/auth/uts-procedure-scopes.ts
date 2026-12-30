@@ -100,6 +100,15 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'agentProfiles.updateKiloCommand': KILO_API_UTS_SCOPES.agentProfilesWrite,
   'agentProfiles.updateMcp': KILO_API_UTS_SCOPES.agentProfilesWrite,
   'agentProfiles.updateSkill': KILO_API_UTS_SCOPES.agentProfilesWrite,
+  // kilo-api:auto-routing.read
+  'autoRouting.getCustomRouter': KILO_API_UTS_SCOPES.autoRoutingRead,
+  'autoRouting.getPlatformMeasurements': KILO_API_UTS_SCOPES.autoRoutingRead,
+  'autoRouting.listCustomRouters': KILO_API_UTS_SCOPES.autoRoutingRead,
+  'customRouterBenchmarks.blockedModels': KILO_API_UTS_SCOPES.autoRoutingRead,
+  // kilo-api:auto-routing.write
+  'autoRouting.createCustomRouter': KILO_API_UTS_SCOPES.autoRoutingWrite,
+  'autoRouting.deleteCustomRouter': KILO_API_UTS_SCOPES.autoRoutingWrite,
+  'autoRouting.updateCustomRouter': KILO_API_UTS_SCOPES.autoRoutingWrite,
   // kilo-api:billing.read
   'codingPlans.getSubscriptionDetail': KILO_API_UTS_SCOPES.billingRead,
   'codingPlans.listSubscriptions': KILO_API_UTS_SCOPES.billingRead,
@@ -171,6 +180,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'activeSessions.list': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'activeSessions.listInstances': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cliSessionsV2.get': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.getPreviewStatus': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cliSessionsV2.getSessionDiff': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cliSessionsV2.getSessionMessagesPage': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cliSessionsV2.getSharedSession': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
@@ -496,14 +506,23 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
 };
 
 /**
- * Organization procedures that require a signed `org` claim on the forwarded UTS bearer.
- * Each procedure stays unbatched so its request carries one organization-bound token minted
- * silently from the primary grant for its validated `organizationId` input.
+ * These procedures travel alone so a signed `org` can only come from their own input.
+ * Custom routers also support personal requests without an organization.
  */
-export const MOBILE_UTS_ORG_BOUND_PROCEDURES: ReadonlySet<string> = new Set([
-  'organizations.cloudAgentNext.getSessionMessagesPage',
-  'organizations.cloudAgentNext.getSessionToolPartDetail',
-  'organizations.cloudAgentNext.getSandboxSelectionOptions',
+const orgBoundProcedures = new Set([
   'organizations.reviewAgent.saveReviewConfig',
   'organizations.reviewAgent.patchReviewConfig',
 ]);
+for (const [path, scope] of Object.entries(MOBILE_UTS_PROCEDURE_SCOPES)) {
+  if (
+    scope === KILO_API_UTS_SCOPES.autoRoutingRead ||
+    scope === KILO_API_UTS_SCOPES.autoRoutingWrite ||
+    (path.startsWith('organizations.cloudAgentNext.') &&
+      (scope === KILO_API_UTS_SCOPES.cloudAgentSessionsRead ||
+        scope === KILO_API_UTS_SCOPES.cloudAgentSessionsWrite ||
+        scope === KILO_API_UTS_SCOPES.cloudAgentOrgSessionHistoryHydrate))
+  ) {
+    orgBoundProcedures.add(path);
+  }
+}
+export const MOBILE_UTS_ORG_BOUND_PROCEDURES: ReadonlySet<string> = orgBoundProcedures;

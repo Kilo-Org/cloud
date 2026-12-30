@@ -6,7 +6,12 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import { describe, expect, it, vi } from 'vitest';
 
-import { buildToolPatchModel, listPatchFilePaths } from './tool-patch-model';
+import {
+  buildToolPatchModel,
+  flattenPatchRows,
+  listPatchFilePaths,
+  type ToolPatchFile,
+} from './tool-patch-model';
 
 function mustBe<T>(value: T | null, message: string): NonNullable<T> {
   if (value == null) {
@@ -697,5 +702,58 @@ ${ENVELOPE.close}`;
       splitSpy.mockRestore();
       replaceAllSpy.mockRestore();
     }
+  });
+});
+
+describe('flattenPatchRows', () => {
+  function file(
+    path: string,
+    operation: ToolPatchFile['operation'],
+    lineCount: number
+  ): ToolPatchFile {
+    return {
+      path,
+      operation,
+      lines: Array.from({ length: lineCount }, (_, index) => ({
+        type: 'add' as const,
+        newLine: index + 1,
+        text: `line ${index}`,
+        noNewlineAtEndOfFile: false as const,
+      })),
+      language: null,
+    };
+  }
+
+  it('emits one header per retained file followed by its lines in order', () => {
+    const rows = flattenPatchRows([
+      file('src/a.ts', 'update', 2),
+      file('src/empty-add.ts', 'add', 0),
+      file('src/gone.ts', 'delete', 0),
+    ]);
+    expect(
+      rows.map(row =>
+        row.kind === 'header'
+          ? [row.kind, row.file.path, row.fileIndex]
+          : [row.kind, row.line.text, row.fileIndex, row.lineIndex]
+      )
+    ).toEqual([
+      ['header', 'src/a.ts', 0],
+      ['line', 'line 0', 0, 0],
+      ['line', 'line 1', 0, 1],
+      ['header', 'src/empty-add.ts', 1],
+      ['header', 'src/gone.ts', 2],
+    ]);
+  });
+
+  it('represents every retained row exactly once as a structural work count', () => {
+    const files = [
+      file('src/a.ts', 'update', 5),
+      file('src/b.ts', 'add', 0),
+      file('src/c.ts', 'update', 3),
+    ];
+    const rows = flattenPatchRows(files);
+    expect(rows).toHaveLength(
+      files.length + files.reduce((sum, item) => sum + item.lines.length, 0)
+    );
   });
 });

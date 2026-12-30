@@ -66,7 +66,6 @@ import {
   SessionDetailContent,
 } from '@/components/agents/session-detail-content';
 import { AGENT_SESSION_NAV_GUARD_MS } from '@/components/agents/agent-session-nav-guard';
-import { SessionContextMetrics } from '@/components/agents/session-context-metrics';
 import { SESSION_TITLE_MAX_LENGTH } from '@/components/agents/session-detail-rename-state';
 import { SESSION_TITLE_MAX_LENGTH as SHARED_SESSION_TITLE_MAX_LENGTH } from '@kilocode/session-ingest-contracts';
 import { SessionContextSheet } from '@/components/agents/session-context-sheet';
@@ -2192,11 +2191,14 @@ describe('session detail header right cluster', () => {
     const cluster = slot[0]?.children[0] as ReactTestInstance | undefined;
     expect(cluster?.props.className).toContain('min-w-0');
     expect(cluster?.props.className).toContain('shrink');
-    expect(cluster?.findAllByType(SessionContextMetrics)).toHaveLength(1);
     expect(cluster?.children).toHaveLength(2);
     const [leading] = cluster?.children ?? [];
     expect(typeof leading).toBe('object');
-    expect((leading as ReactTestInstance | undefined)?.type).toBe(SessionContextMetrics);
+    expect(
+      (leading as ReactTestInstance | undefined)?.findByProps({
+        testID: 'session-context-metrics',
+      })
+    ).toBeDefined();
 
     // The pill is the flexible part of the cluster: it shrinks into the cap
     // with it, so the cluster can never paint past the slot edge.

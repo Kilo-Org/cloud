@@ -13,8 +13,57 @@ import { SshConfigImportPreview } from './import-preview';
 const FLASH_LIST_VIEWPORT_ROWS = 4;
 
 const rowRenderCounts = vi.hoisted(() => new Map<string, number>());
+const listControls = vi.hoisted(() => ({ scrollToOffset: vi.fn() }));
+const keyboardMotion = vi.hoisted(() => ({
+  value: 0,
+  settledHeight: 0,
+  transitionListeners: new Set<(height: number) => void>(),
+}));
+const reveal = vi.hoisted(() => ({ scrollFocusedInputAboveKeyboard: vi.fn() }));
 
-vi.mock('react-native', () => ({ View: 'View' }));
+type PreviewRowMock = SshConfigHostDraft | { kind: 'empty' } | undefined;
+type FlashListHandleMock = {
+  scrollToOffset: (options: { offset: number; animated?: boolean }) => void;
+};
+
+vi.mock('react-native', () => ({
+  View: 'View',
+  useWindowDimensions: () => ({ width: 411, height: 914, scale: 2.625, fontScale: 1 }),
+}));
+vi.mock('react-native-reanimated', () => ({
+  default: { View: 'Animated.View' },
+  useAnimatedStyle: (factory: () => Record<string, unknown>) => factory(),
+}));
+vi.mock('@/components/keyboard-motion-provider', async () => {
+  const React = await import('react');
+  return {
+    useKeyboardMotionHeight: () => keyboardMotion,
+    useKeyboardMotionTransition: (listener: (height: number) => void, enabled = true) => {
+      const listenerRef = React.useRef(listener);
+      React.useEffect(() => {
+        listenerRef.current = listener;
+      }, [listener]);
+      React.useEffect(() => {
+        if (!enabled) {
+          return undefined;
+        }
+        const notify = (height: number) => {
+          listenerRef.current(height);
+        };
+        keyboardMotion.transitionListeners.add(notify);
+        if (keyboardMotion.settledHeight > 0) {
+          notify(keyboardMotion.settledHeight);
+        }
+        return () => {
+          keyboardMotion.transitionListeners.delete(notify);
+        };
+      }, [enabled]);
+    },
+  };
+});
+vi.mock('@/lib/keyboard-reveal', () => ({
+  scrollFocusedInputAboveKeyboard: reveal.scrollFocusedInputAboveKeyboard,
+}));
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({
@@ -42,25 +91,34 @@ vi.mock('@/components/ui/choice-row', async () => {
   };
 });
 vi.mock('@shopify/flash-list', async () => {
-  const { createElement, Fragment } = await import('react');
+  const { createElement, Fragment, useImperativeHandle } = await import('react');
   return {
     FlashList: (props: {
-      data?: (SshConfigHostDraft | undefined)[];
-      renderItem?: (info: {
-        item: SshConfigHostDraft | undefined;
-        index: number;
-      }) => React.ReactNode;
-      keyExtractor?: (item: SshConfigHostDraft | undefined, index: number) => string;
+      ref?: React.Ref<FlashListHandleMock>;
+      data?: PreviewRowMock[];
+      renderItem?: (info: { item: PreviewRowMock; index: number }) => React.ReactNode;
+      keyExtractor?: (item: PreviewRowMock, index: number) => string;
       extraData?: unknown;
+      contentContainerStyle?: Record<string, unknown>;
+      automaticallyAdjustKeyboardInsets?: boolean;
       ListHeaderComponent?: React.ReactNode;
       ListEmptyComponent?: React.ReactNode;
       ListFooterComponent?: React.ReactNode;
+      onScroll?: (event: unknown) => void;
     }) => {
+      useImperativeHandle(props.ref, () => ({ scrollToOffset: listControls.scrollToOffset }), []);
       const data = props.data ?? [];
       const visible = data.slice(0, FLASH_LIST_VIEWPORT_ROWS);
       return createElement(
         'FlashList',
-        { data, keyExtractor: props.keyExtractor, extraData: props.extraData },
+        {
+          data,
+          keyExtractor: props.keyExtractor,
+          extraData: props.extraData,
+          contentContainerStyle: props.contentContainerStyle,
+          automaticallyAdjustKeyboardInsets: props.automaticallyAdjustKeyboardInsets,
+          onScroll: props.onScroll,
+        },
         props.ListHeaderComponent ?? null,
         ...visible.map((item, index) =>
           createElement(
@@ -84,6 +142,12 @@ afterEach(() => {
   });
   mounted = null;
   rowRenderCounts.clear();
+  listControls.scrollToOffset.mockReset();
+  keyboardMotion.value = 0;
+  keyboardMotion.settledHeight = 0;
+  keyboardMotion.transitionListeners.clear();
+  reveal.scrollFocusedInputAboveKeyboard.mockReset();
+  vi.useRealTimers();
 });
 
 function hostDraft(alias: string): SshConfigHostDraft {
@@ -400,6 +464,12 @@ describe('SshConfigImportPreview', () => {
     expect(view.root.findAll(node => String(node.type) === 'Button')).toHaveLength(0);
     expect(JSON.stringify(view.toJSON())).toContain('form');
     expect(JSON.stringify(view.toJSON())).not.toContain('ssh.import.nothingDescription');
+    // The list never mounts empty, so populating it later is a
+    // populated → populated swap rather than FlashList's mis-laid-out empty →
+    // populated transition.
+    const emptyList = view.root.findAll(node => String(node.type) === 'FlashList')[0];
+    expect(emptyList?.props.data).toHaveLength(1);
+    const initialExtraData = emptyList?.props.extraData;
 
     act(() => {
       view.update(
@@ -412,8 +482,23 @@ describe('SshConfigImportPreview', () => {
     });
     expect(view.root.findAll(node => String(node.type) === 'Button')).toHaveLength(1);
     expect(JSON.stringify(view.toJSON())).toContain('ssh.import.nothingDescription');
+    const populatedList = view.root.findAll(node => String(node.type) === 'FlashList')[0];
+    // `data` is the same sentinel-row reference in both states, so extraData
+    // must change for FlashList to re-render the empty-message sentinel row.
+    expect(populatedList?.props.data).toHaveLength(1);
+    expect(populatedList?.props.extraData).not.toBe(initialExtraData);
+    expect(populatedList?.props.extraData).toMatchObject({ showEmptyMessage: true });
+    const populatedExtraData = populatedList?.props.extraData;
     const button = view.root.findAll(node => String(node.type) === 'Button')[0];
     expect(button?.props.disabled).toBe(true);
+
+    act(() => {
+      view.update(<SshConfigImportPreview {...props} plan={null} canImport={false} />);
+    });
+    expect(JSON.stringify(view.toJSON())).not.toContain('ssh.import.nothingDescription');
+    const clearedList = view.root.findAll(node => String(node.type) === 'FlashList')[0];
+    expect(clearedList?.props.extraData).not.toBe(populatedExtraData);
+    expect(clearedList?.props.extraData).toMatchObject({ showEmptyMessage: false });
   });
 
   it('shows skipped hosts and enables Apply only when a host is checked', () => {
@@ -437,5 +522,94 @@ describe('SshConfigImportPreview', () => {
     expect(text).toContain('ssh.import.skippedNoUsername');
     const button = view.root.findAll(node => String(node.type) === 'Button')[0];
     expect(button?.props.disabled).toBe(false);
+  });
+
+  it('keeps the 14pt gutter and preserves the footer gap for hosts and empty results', () => {
+    const props = {
+      header: <Text>form</Text>,
+      unchecked: new Set<string>(),
+      onToggle: () => undefined,
+      importing: false,
+      canImport: true,
+      onImport: () => undefined,
+    };
+    const view = render(
+      <SshConfigImportPreview
+        {...props}
+        plan={{
+          hosts: [hostDraft('alpha')],
+          skipped: [{ alias: 'broken', reason: 'noUsername' }],
+          startSortOrder: 0,
+        }}
+      />
+    );
+    const list = view.root.findAll(node => String(node.type) === 'FlashList')[0];
+    expect(list?.props.contentContainerStyle).toEqual({
+      paddingBottom: 32,
+      paddingHorizontal: 14,
+      paddingTop: 14,
+    });
+    expect(JSON.stringify(view.toJSON())).toContain('"className":"pb-2"');
+    expect(
+      view.root.findAll(
+        node => String(node.type) === 'View' && node.props.className === 'gap-4 pt-2'
+      )
+    ).toHaveLength(1);
+
+    act(() => {
+      view.update(
+        <SshConfigImportPreview
+          {...props}
+          canImport={false}
+          plan={{ hosts: [], skipped: [], startSortOrder: 0 }}
+        />
+      );
+    });
+    expect(JSON.stringify(view.toJSON())).toContain(
+      '"className":"pb-2 text-sm text-muted-foreground"'
+    );
+    expect(
+      view.root.findAll(
+        node => String(node.type) === 'View' && node.props.className === 'gap-4 pt-2'
+      )
+    ).toHaveLength(1);
+  });
+
+  it('reserves the IME in the frame and re-runs the reveal when the keyboard settles', () => {
+    vi.useFakeTimers();
+    keyboardMotion.value = 240;
+    const view = render(
+      <SshConfigImportPreview
+        plan={null}
+        header={<Text>form</Text>}
+        unchecked={new Set()}
+        onToggle={() => undefined}
+        importing={false}
+        canImport={false}
+        onImport={() => undefined}
+      />
+    );
+    const frames = view.root.findAll(node => String(node.type) === 'Animated.View');
+    expect(frames).toHaveLength(1);
+    const frameStyle = frames[0]?.props.style as unknown[];
+    expect(frameStyle).toContainEqual({ marginBottom: 240 });
+    const listNode = view.root.findAll(node => String(node.type) === 'FlashList')[0];
+    expect(listNode?.props.automaticallyAdjustKeyboardInsets).toBeUndefined();
+
+    act(() => {
+      keyboardMotion.settledHeight = 240;
+      for (const listener of keyboardMotion.transitionListeners) {
+        listener(240);
+      }
+    });
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(reveal.scrollFocusedInputAboveKeyboard).toHaveBeenCalledTimes(1);
+    const options = reveal.scrollFocusedInputAboveKeyboard.mock.calls[0]?.[0] as {
+      current: { scrollTo: (options: { y: number; animated?: boolean }) => void } | null;
+    };
+    options.current?.scrollTo({ y: 120, animated: false });
+    expect(listControls.scrollToOffset).toHaveBeenCalledWith({ offset: 120, animated: false });
   });
 });

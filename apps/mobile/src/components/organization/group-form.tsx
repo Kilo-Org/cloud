@@ -4,6 +4,12 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
+import { GroupModelAccessEditor } from '@/components/organization/group-model-access-editor';
+import {
+  findModelAccessPolicy,
+  groupModelAccessDraft,
+  groupModelPolicyChange,
+} from '@/components/organization/group-model-access-model';
 import { GroupMemberPicker } from '@/components/organization/group-member-picker';
 import {
   isOrgGroupFormDirty,
@@ -170,6 +176,7 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
           },
     [group]
   );
+  const initialModelPolicy = useMemo(() => findModelAccessPolicy(group?.policies), [group]);
   // The best content this body already has: the restored draft, else the group
   // it edits, else an empty create form.
   const restored = draft.value;
@@ -184,6 +191,11 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
   const memberSearchRef = useRef(seed.memberQuery);
   const [memberIds, setMemberIds] = useState<readonly string[]>(seed.memberIds);
   const memberIdsRef = useRef(memberIds);
+  const [modelAccessDraft, setModelAccessDraft] = useState(() =>
+    groupModelAccessDraft(initialModelPolicy)
+  );
+  const modelPolicyChange = groupModelPolicyChange(initialModelPolicy, modelAccessDraft);
+  const modelPolicyChanged = modelPolicyChange !== undefined;
   const [memberQuery, setMemberQuery] = useState(seed.memberQuery);
   const [searchQuery, setSearchQuery] = useState(
     normalizeOrgGroupMemberSearchQuery(seed.memberQuery)
@@ -228,11 +240,18 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
       // with `dirty` still true while the guard stands down, so a gated report would
       // never re-arm it and a later Back would leave silently with the draft. The
       // hook's `setState` bails out on an unchanged value, so repeating the verdict
-      // costs nothing.
-      handleDirtyChange(next);
+      // costs nothing. The model-access policy shares the verdict with the fields.
+      handleDirtyChange(next || modelPolicyChanged);
     },
-    [handleDirtyChange, initial]
+    [handleDirtyChange, initial, modelPolicyChanged]
   );
+
+  // The guard also tracks the model-access policy: a selected-mode edit or a
+  // mode change is a form change even while the metadata fields stay clean.
+  const formDirty = dirty || modelPolicyChanged;
+  useEffect(() => {
+    handleDirtyChange(formDirty);
+  }, [formDirty, handleDirtyChange]);
 
   /** The whole form into the durable draft, since a reload runs no cleanup. */
   const saveDraftValues = useCallback(
@@ -439,7 +458,12 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
       return;
     }
     mutations.updateDetails.mutate(
-      { groupId: group.id, ...payload, userIds: memberIds },
+      {
+        groupId: group.id,
+        ...payload,
+        userIds: memberIds,
+        ...(modelPolicyChange === undefined ? {} : { modelPolicy: modelPolicyChange }),
+      },
       { onSuccess: leaveAfterSave }
     );
   };
@@ -513,6 +537,19 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
 
           {group === undefined ? null : (
             <View className="gap-2">
+              <FormFieldLabel label={t('organization.groups.modelAccessLabel')} />
+              <GroupModelAccessEditor
+                organizationId={organizationId}
+                target="group"
+                draft={modelAccessDraft}
+                onChangeDraft={setModelAccessDraft}
+                disabled={busy}
+              />
+            </View>
+          )}
+
+          {group === undefined ? null : (
+            <View className="gap-2">
               <FormFieldLabel label={t('organization.groups.membersLabel')} />
               <SearchField
                 accessibilityLabel={t('organization.groups.membersLabel')}
@@ -553,7 +590,7 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
         <OrgFormActions
           saving={saving}
           removing={removing}
-          disabled={busy || !dirty}
+          disabled={busy || !formDirty}
           deleteLabel={group === undefined ? undefined : t('organization.groups.deleteAction')}
           onSave={save}
           onDelete={remove}

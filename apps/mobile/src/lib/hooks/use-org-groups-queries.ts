@@ -12,6 +12,8 @@ type RouterOutputs = inferRouterOutputs<MobileRouter>;
 
 type OrgGroupList = RouterOutputs['organizations']['groups']['list'];
 type OrgGroupMemberSearchPage = RouterOutputs['organizations']['groups']['searchMembers'];
+type OrgGroupPolicySettings = RouterOutputs['organizations']['groups']['getPolicySettings'];
+type OrgGroupModelAccessPolicy = OrgGroupPolicySettings['defaultPolicies'][number];
 
 /** A group as a manager sees it: its metadata, policies and member ids. */
 export type OrgGroup = Extract<OrgGroupList, { access: 'manager' }>['groups'][number];
@@ -48,6 +50,28 @@ export function useOrgGroups(organizationId: string | null, enabled: boolean) {
   return useQuery(
     trpc.organizations.groups.list.queryOptions(
       { organizationId: organizationId ?? '' },
+      { enabled: enabled && organizationId != null }
+    )
+  );
+}
+
+/** The organization's default group policy settings. */
+export function useOrgGroupPolicySettings(organizationId: string | null, enabled: boolean) {
+  const trpc = useTRPC();
+  return useQuery(
+    trpc.organizations.groups.getPolicySettings.queryOptions(
+      { organizationId: organizationId ?? '' },
+      { enabled: enabled && organizationId != null }
+    )
+  );
+}
+
+/** The model catalog the group and default model-access editors select from. */
+export function useOrgGroupPolicyEditorData(organizationId: string | null, enabled: boolean) {
+  const trpc = useTRPC();
+  return useQuery(
+    trpc.organizations.groups.getPolicyEditorData.queryOptions(
+      { organizationId: organizationId ?? '', policyType: 'model_access' },
       { enabled: enabled && organizationId != null }
     )
   );
@@ -146,6 +170,7 @@ export function useOrgGroupMutations(organizationId: string, canManageBilling = 
         name: string;
         description: string | null;
         userIds: readonly string[];
+        modelPolicy?: OrgGroupModelAccessPolicy | null;
       }) =>
         trpcClient.organizations.groups.updateDetails.mutate({
           organizationId,
@@ -153,6 +178,7 @@ export function useOrgGroupMutations(organizationId: string, canManageBilling = 
           name: input.name,
           description: input.description,
           userIds: [...input.userIds],
+          ...(input.modelPolicy === undefined ? {} : { modelPolicy: input.modelPolicy }),
         }),
       onSuccess,
       onError,
@@ -161,6 +187,37 @@ export function useOrgGroupMutations(organizationId: string, canManageBilling = 
     remove: useMutation({
       mutationFn: (input: { groupId: string }) =>
         trpcClient.organizations.groups.delete.mutate({ organizationId, groupId: input.groupId }),
+      onSuccess,
+      onError,
+      scope,
+    }),
+    setPolicy: useMutation({
+      mutationFn: (input: { groupId: string; policy: OrgGroupModelAccessPolicy }) =>
+        trpcClient.organizations.groups.setPolicy.mutate({
+          organizationId,
+          groupId: input.groupId,
+          policy: input.policy,
+        }),
+      onSuccess,
+      onError,
+      scope,
+    }),
+    setDefaultPolicy: useMutation({
+      mutationFn: (input: { policy: OrgGroupModelAccessPolicy }) =>
+        trpcClient.organizations.groups.setDefaultPolicy.mutate({
+          organizationId,
+          policy: input.policy,
+        }),
+      onSuccess,
+      onError,
+      scope,
+    }),
+    removeDefaultPolicy: useMutation({
+      mutationFn: (input: { policyType: 'model_access' }) =>
+        trpcClient.organizations.groups.removeDefaultPolicy.mutate({
+          organizationId,
+          policyType: input.policyType,
+        }),
       onSuccess,
       onError,
       scope,

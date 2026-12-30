@@ -476,6 +476,16 @@ export function redirectSystemPath({
     if (triggerSandboxFixture) {
       return `/(auth)/trigger-sandbox-fixture?state=${triggerSandboxFixture[1]}`;
     }
+    // Dev-only organization group policy states
+    // (`kiloapp:///dev/org-group-policy-fixture/<state>`): opens the signed-out
+    // fixture for the default policy screens and group editor states.
+    const orgGroupPolicyFixture =
+      /(?:^|\/)dev\/org-group-policy-fixture\/(defaults-loading|defaults-error|defaults-happy|defaults-readonly|editor-selected|groups-with-defaults)\/?$/.exec(
+        path
+      );
+    if (orgGroupPolicyFixture) {
+      return `/(auth)/org-group-policy-fixture?state=${orgGroupPolicyFixture[1]}`;
+    }
     // Dev-only design-gate fixture states (`dev/usage-scope-fixture/<state>`,
     // `dev/org-auto-routing-fixture/<state>`,
     // `dev/byok-kilo-credits-fallback-fixture/<state>`,

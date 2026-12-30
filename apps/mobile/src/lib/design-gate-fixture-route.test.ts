@@ -66,6 +66,19 @@ describe('designGateFixtureRoute', () => {
     }
   );
 
+  it.each([
+    'defaults-loading',
+    'defaults-error',
+    'defaults-happy',
+    'defaults-readonly',
+    'editor-selected',
+    'groups-with-defaults',
+  ])('routes the organization group policy fixture state %s', state => {
+    expect(designGateFixtureRoute(`/dev/org-group-policy-fixture/${state}`)).toBe(
+      `/(auth)/org-group-policy-fixture?state=${state}`
+    );
+  });
+
   it('keeps the existing usage scope and Auto routing fixture routes', () => {
     expect(designGateFixtureRoute('/dev/usage-scope-fixture/org-admin')).toBe(
       '/(auth)/usage-scope-fixture?state=org-admin'

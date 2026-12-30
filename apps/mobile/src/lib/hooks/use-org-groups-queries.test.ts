@@ -10,15 +10,24 @@ import {
 } from './use-org-groups-queries';
 
 type MutationOptions = {
+  mutationFn?: (input: unknown) => Promise<unknown> | unknown;
   onSuccess?: (result: unknown, vars: unknown) => void;
 };
 
 // `useOrgGroupMutations` registers its mutations in this order:
-// create, updateDetails, remove.
+// create, updateDetails, remove, setPolicy, setDefaultPolicy, removeDefaultPolicy.
 const capturedMutations: MutationOptions[] = [];
 const invalidateQueriesMock = vi.fn(() => Promise.resolve());
 const reconcileFirstPageMock = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 const searchMembersQueryMock = vi.hoisted(() => vi.fn());
+const groupApiMocks = vi.hoisted(() => ({
+  create: vi.fn(() => Promise.resolve()),
+  updateDetails: vi.fn(() => Promise.resolve()),
+  delete: vi.fn(() => Promise.resolve()),
+  setPolicy: vi.fn(() => Promise.resolve()),
+  setDefaultPolicy: vi.fn(() => Promise.resolve()),
+  removeDefaultPolicy: vi.fn(() => Promise.resolve()),
+}));
 
 // One object for every `useQueryClient` call, so an assertion can name the
 // client the hook handed the reconcile.
@@ -60,9 +69,12 @@ vi.mock('@/lib/trpc', () => ({
   trpcClient: {
     organizations: {
       groups: {
-        create: { mutate: vi.fn() },
-        updateDetails: { mutate: vi.fn() },
-        delete: { mutate: vi.fn() },
+        create: { mutate: groupApiMocks.create },
+        updateDetails: { mutate: groupApiMocks.updateDetails },
+        delete: { mutate: groupApiMocks.delete },
+        setPolicy: { mutate: groupApiMocks.setPolicy },
+        setDefaultPolicy: { mutate: groupApiMocks.setDefaultPolicy },
+        removeDefaultPolicy: { mutate: groupApiMocks.removeDefaultPolicy },
         searchMembers: { query: (...args: unknown[]) => searchMembersQueryMock(...args) },
       },
     },
@@ -146,6 +158,9 @@ describe('useOrgGroupMutations audit log refresh', () => {
     capturedMutations.length = 0;
     invalidateQueriesMock.mockClear();
     reconcileFirstPageMock.mockClear();
+    for (const spy of Object.values(groupApiMocks)) {
+      spy.mockClear();
+    }
   });
 
   it('create refreshes the audit log page one beside the groups invalidation', () => {
@@ -185,6 +200,80 @@ describe('useOrgGroupMutations audit log refresh', () => {
     ]);
     expect(invalidateQueriesMock).toHaveBeenCalledExactlyOnceWith({
       queryKey: ['organizations', 'groups'],
+    });
+  });
+
+  it.each([3, 4, 5])('the appended policy mutation at %i shares the same refresh', index => {
+    useOrgGroupMutations(ORG_ID);
+    groupMutation(index).onSuccess?.({}, {});
+
+    expect(reconcileFirstPageMock).toHaveBeenCalledExactlyOnceWith(queryClientMock, [
+      'organizations.auditLogs.list',
+      ORG_ID,
+    ]);
+    expect(invalidateQueriesMock).toHaveBeenCalledExactlyOnceWith({
+      queryKey: ['organizations', 'groups'],
+    });
+  });
+
+  it('updateDetails forwards a null policy to clear the policy and omits an unchanged one', async () => {
+    useOrgGroupMutations(ORG_ID);
+    const updateDetails = groupMutation(1);
+
+    await updateDetails.mutationFn?.({
+      groupId: 'group-1',
+      name: 'Workshop',
+      description: null,
+      userIds: ['user-1'],
+      modelPolicy: null,
+    });
+    expect(groupApiMocks.updateDetails).toHaveBeenLastCalledWith({
+      organizationId: ORG_ID,
+      groupId: 'group-1',
+      name: 'Workshop',
+      description: null,
+      userIds: ['user-1'],
+      modelPolicy: null,
+    });
+
+    await updateDetails.mutationFn?.({
+      groupId: 'group-1',
+      name: 'Workshop',
+      description: null,
+      userIds: ['user-1'],
+    });
+    expect(groupApiMocks.updateDetails).toHaveBeenLastCalledWith({
+      organizationId: ORG_ID,
+      groupId: 'group-1',
+      name: 'Workshop',
+      description: null,
+      userIds: ['user-1'],
+    });
+  });
+
+  it('routes setPolicy, setDefaultPolicy and removeDefaultPolicy to their procedures', async () => {
+    useOrgGroupMutations(ORG_ID);
+    const policy = {
+      type: 'model_access' as const,
+      data: { mode: 'all' as const },
+    };
+
+    await groupMutation(3).mutationFn?.({ groupId: 'group-1', policy });
+    await groupMutation(4).mutationFn?.({ policy });
+    await groupMutation(5).mutationFn?.({ policyType: 'model_access' });
+
+    expect(groupApiMocks.setPolicy).toHaveBeenCalledWith({
+      organizationId: ORG_ID,
+      groupId: 'group-1',
+      policy,
+    });
+    expect(groupApiMocks.setDefaultPolicy).toHaveBeenCalledWith({
+      organizationId: ORG_ID,
+      policy,
+    });
+    expect(groupApiMocks.removeDefaultPolicy).toHaveBeenCalledWith({
+      organizationId: ORG_ID,
+      policyType: 'model_access',
     });
   });
 });

@@ -31,6 +31,7 @@ export const ORGANIZATION_ROUTE_NAMES: readonly string[] = [
   'billing',
   'credit-activity',
   'guardrails',
+  'group-defaults',
   'group-form',
   'groups',
   'invoices',

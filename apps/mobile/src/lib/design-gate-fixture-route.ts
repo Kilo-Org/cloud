@@ -12,6 +12,7 @@ const CODE_REVIEWER_EXCLUDED_BRANCHES_FIXTURE =
 const RUNTIME_CONTINUATION_FIXTURE = /(?:^|\/)dev\/runtime-continuation-fixture\/([^/?#]+)\/?$/;
 const TRIGGER_SKIP_IF_RUNNING_FIXTURE =
   /(?:^|\/)dev\/trigger-skip-if-running-fixture\/([^/?#]+)\/?$/;
+const ORG_GROUP_POLICY_FIXTURE = /(?:^|\/)dev\/org-group-policy-fixture\/([^/?#]+)\/?$/;
 
 /**
  * The development-only design-gate fixture routes that map a link state onto
@@ -58,6 +59,10 @@ export function designGateFixtureRoute(path: string): string | null {
   const triggerSkipIfRunning = TRIGGER_SKIP_IF_RUNNING_FIXTURE.exec(path);
   if (triggerSkipIfRunning) {
     return `/(auth)/trigger-skip-if-running-fixture?state=${triggerSkipIfRunning[1]}`;
+  }
+  const orgGroupPolicy = ORG_GROUP_POLICY_FIXTURE.exec(path);
+  if (orgGroupPolicy) {
+    return `/(auth)/org-group-policy-fixture?state=${orgGroupPolicy[1]}`;
   }
   return null;
 }

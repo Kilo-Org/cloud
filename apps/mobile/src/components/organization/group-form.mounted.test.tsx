@@ -3,6 +3,7 @@ import { createElement, useState } from 'react';
 import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 import { GroupForm } from '@/components/organization/group-form';
+import { type GroupModelAccessDraft } from '@/components/organization/group-model-access-model';
 import {
   ORG_GROUP_MEMBER_SEARCH_DEBOUNCE_MS,
   ORG_GROUP_MEMBER_SEARCH_MAX_LENGTH,
@@ -106,6 +107,9 @@ const picker = vi.hoisted(() => ({
   onToggleMember: undefined as ((id: string, on: boolean) => void) | undefined,
   onToggleAll: undefined as ((on: boolean) => void) | undefined,
 }));
+const modelAccessEditor = vi.hoisted(() => ({
+  onChange: undefined as ((draft: GroupModelAccessDraft) => void) | undefined,
+}));
 
 vi.mock('expo-router', () => ({
   useRouter: () => ({ dismissTo: router.dismissTo, canGoBack: router.canGoBack }),
@@ -157,6 +161,14 @@ vi.mock('@/components/organization/group-member-picker', () => ({
     picker.onToggleMember = props.onToggleMember as (id: string, on: boolean) => void;
     picker.onToggleAll = props.onToggleAll as (on: boolean) => void;
     return createElement('GroupMemberPicker', props);
+  },
+}));
+vi.mock('@/components/organization/group-model-access-editor', () => ({
+  GroupModelAccessEditor: (props: Record<string, unknown>) => {
+    modelAccessEditor.onChange = props.onChangeDraft as
+      | ((draft: GroupModelAccessDraft) => void)
+      | undefined;
+    return createElement('GroupModelAccessEditor', props);
   },
 }));
 
@@ -390,6 +402,16 @@ function selectMember(id: string): void {
   });
 }
 
+function changeModelAccess(nextDraft: GroupModelAccessDraft): void {
+  const onChange = modelAccessEditor.onChange;
+  if (onChange === undefined) {
+    throw new Error('the model access editor was not rendered');
+  }
+  act(() => {
+    onChange(nextDraft);
+  });
+}
+
 /** Press the destructive action and confirm the dialog it raises. */
 async function pressDelete(root: ReactTestInstance): Promise<void> {
   const deleteButton = root
@@ -445,6 +467,7 @@ beforeEach(() => {
   draft.clear.mockClear();
   guard.leave = [];
   resetLeaveSettle();
+  modelAccessEditor.onChange = undefined;
   memberSearch.data = undefined;
   memberSearch.isPending = false;
   memberSearch.isError = false;
@@ -664,6 +687,76 @@ describe('GroupForm leave after a members save', () => {
     expect(stackSafeReplace.replace).toHaveBeenCalledWith(GROUPS_LIST_PATH);
     expect(router.dismissTo).not.toHaveBeenCalled();
     expect(popOnce).not.toHaveBeenCalled();
+
+    unmountOnce();
+  });
+});
+
+describe('GroupForm model access policy', () => {
+  it('saves a changed selection as the normalized model_access policy', async () => {
+    const { renderer, unmountOnce } = await mountForm(storedGroup());
+
+    changeModelAccess({
+      mode: 'selected',
+      modelAllowList: ['openai/gpt-4o'],
+      providerAllowList: ['OpenAI'],
+    });
+    await pressSave(renderer.root);
+
+    expect(mutations.updateDetails.mutate).toHaveBeenCalledWith(
+      {
+        groupId: 'group-1',
+        name: 'Workshop',
+        description: 'The workshop group',
+        userIds: [],
+        modelPolicy: {
+          type: 'model_access',
+          data: {
+            mode: 'selected',
+            model_allow_list: ['openai/gpt-4o'],
+            provider_allow_list: ['openai'],
+          },
+        },
+      },
+      expect.anything()
+    );
+
+    unmountOnce();
+  });
+
+  it('clears the policy with null when switching a saved selection to defaults', async () => {
+    const { renderer, unmountOnce } = await mountForm(
+      storedGroup({
+        policies: [
+          {
+            type: 'model_access',
+            data: {
+              mode: 'selected',
+              model_allow_list: ['openai/gpt-4o'],
+              provider_allow_list: ['openai'],
+            },
+          },
+        ],
+      })
+    );
+
+    changeModelAccess({
+      mode: 'default',
+      modelAllowList: [],
+      providerAllowList: [],
+    });
+    await pressSave(renderer.root);
+
+    expect(mutations.updateDetails.mutate).toHaveBeenCalledWith(
+      {
+        groupId: 'group-1',
+        name: 'Workshop',
+        description: 'The workshop group',
+        userIds: [],
+        modelPolicy: null,
+      },
+      expect.anything()
+    );
 
     unmountOnce();
   });

@@ -297,8 +297,7 @@ function readTrpcErrorData(error: unknown) {
  * is feature-gated per organization, so this `FORBIDDEN` is an expected answer
  * the screen renders as unavailable, not a membership permission loss.
  */
-export const GUARDRAILS_UNAVAILABLE_MESSAGE =
-  'AI Guardrails is not available for this organization.';
+const GUARDRAILS_UNAVAILABLE_MESSAGE = 'AI Guardrails is not available for this organization.';
 
 export function isGuardrailsUnavailableRefusal(
   code: string | undefined,

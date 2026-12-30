@@ -61,19 +61,25 @@ export function OrganizationGroupsScreen() {
   const canManage = canManageOrganization(role);
 
   const openGroupForm = (groupId?: string) => {
-    if (
-      groupId !== undefined &&
-      organizationId != null &&
-      !groupsQuery.isStale &&
-      groupsQuery.data?.access === 'manager'
-    ) {
-      const group = groupsQuery.data.groups.find(entry => entry.id === groupId);
-      if (group !== undefined) {
-        seedOrgGroupFromList(queryClient, trpc, {
-          organizationId,
-          group,
-          updatedAt: groupsQuery.dataUpdatedAt,
-        });
+    if (groupId !== undefined && organizationId != null) {
+      // Read freshness at press time: React Query does not re-render when the
+      // stale window elapses, so the render-time `isStale` can outlive it.
+      const listKey = trpc.organizations.groups.list.queryKey({ organizationId });
+      const listQuery = queryClient.getQueryCache().find({ queryKey: listKey, exact: true });
+      if (
+        listQuery !== undefined &&
+        !listQuery.state.isInvalidated &&
+        !listQuery.isStale() &&
+        groupsQuery.data?.access === 'manager'
+      ) {
+        const group = groupsQuery.data.groups.find(entry => entry.id === groupId);
+        if (group !== undefined) {
+          seedOrgGroupFromList(queryClient, trpc, {
+            organizationId,
+            group,
+            updatedAt: listQuery.state.dataUpdatedAt,
+          });
+        }
       }
     }
     router.push({

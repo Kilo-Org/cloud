@@ -44,6 +44,25 @@ const FAKE_PROVIDER_KEYS = {
   githubUser: part('gh', 'u_', 'h'.repeat(36)),
   githubServer: part('gh', 's_', 'i'.repeat(36)),
   githubRefresh: part('gh', 'r_', 'j'.repeat(36)),
+  awsAbia: part('AB', 'IA', 'ABCDEFGHIJKLMNOP'),
+  awsAida: part('AI', 'DA', 'QRSTUVWXYZ234567'),
+  slackCookie: part('xo', 'xc-', '1234567890-abcdefghij'),
+  googleOAuth: part('ya', '29.', 'k'.repeat(30)),
+  googleAuth: part('A', 'Q.', 'l'.repeat(30)),
+  githubFinePat: part('github', '_pat_', 'm'.repeat(30)),
+  openai: part('s', 'k-', 'n'.repeat(24)),
+  stripeWebhook: part('wh', 'sec_', 'o'.repeat(24)),
+  npm: part('np', 'm_', 'p'.repeat(36)),
+  sentryUser: part('snt', 'ryu_', 'a'.repeat(64)),
+  jwt: part(
+    'ey',
+    'J',
+    'hbGciOiJIUzI1NiJ9',
+    '.',
+    'eyJzdWIiOiIxMjM0NTY3ODkwIn0',
+    '.',
+    'q'.repeat(32)
+  ),
 } as const;
 
 type VerifierOptions = { workload?: string; tokenScope?: string };

@@ -839,12 +839,11 @@ async function updateEnvironmentInternal(
     // removed, or when a network secret is upserted or a stored network-secret
     // row is deleted. Submitted secret values are never compared: the stored
     // values are encrypted.
+    const plainVarsChanged = plainVars !== undefined && !sameRecord(plainVars, storedPlainVars);
     let buildInputsChanged =
       repositoriesUpdate?.changed === true ||
-      (commands !== undefined && !sameStrings(commands, environment.commands));
-    if (plainVars !== undefined && !buildInputsChanged) {
-      buildInputsChanged = !sameRecord(plainVars, storedPlainVars);
-    }
+      (commands !== undefined && !sameStrings(commands, environment.commands)) ||
+      plainVarsChanged;
     if (!buildInputsChanged) {
       buildInputsChanged = !sameStrings(
         resolvedRequiredHosts(environment),
@@ -860,6 +859,7 @@ async function updateEnvironmentInternal(
       storedNetwork,
       networkStore,
       repositoriesUpdate,
+      plainVarsChanged,
       buildInputsChanged,
     };
   };
@@ -1015,7 +1015,7 @@ async function updateEnvironmentInternal(
     }
   }
 
-  if (plainVars !== undefined) {
+  if (plainVars !== undefined && state.plainVarsChanged) {
     await replacePlainVars(tx, input.environmentId, plainVars);
   }
 

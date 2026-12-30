@@ -146,6 +146,7 @@ export function CodingPlansFixture({ state }: Readonly<{ state: CodingPlansFixtu
         onRetry={noop}
         refreshing={false}
         onRefresh={noop}
+        onSelect={noop}
       />
     </TabBarLabelContext>
   );

@@ -5,6 +5,8 @@ import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  RECORD_FLUSH_MAX_MS,
+  RECORD_WRITE_TIMEOUT_MS,
   buildScriptCommandRecord,
   createExecutionRecordEmitter,
   createExecutionTreeResolver,
@@ -121,6 +123,7 @@ export async function runTestScripts({
   stdout = process.stdout,
   stderr = process.stderr,
   suites = SUITES,
+  recordWriteTimeoutMs = RECORD_WRITE_TIMEOUT_MS,
 } = {}) {
   const shard = parseShard(argv);
   const selected = selectScriptPartition(suites, shard);
@@ -156,7 +159,10 @@ export async function runTestScripts({
     if (!recordsEnabled) return;
     try {
       if (recordEmitter === null) {
-        recordEmitter = createExecutionRecordEmitter({ stream: process.stdout });
+        recordEmitter = createExecutionRecordEmitter({
+          stream: process.stdout,
+          maxWriteMs: recordWriteTimeoutMs,
+        });
       }
       await recordEmitter.emit([
         buildScriptCommandRecord({
@@ -230,7 +236,7 @@ function isMainModule() {
 // is no natural-exit branch, so no output-stream wait outlives this point.
 export async function runTestScriptsCli(options = {}) {
   const status = await runTestScripts(options);
-  await flushOutput();
+  await flushOutput(undefined, options.recordFlushTimeoutMs ?? RECORD_FLUSH_MAX_MS);
   process.exit(status);
 }
 

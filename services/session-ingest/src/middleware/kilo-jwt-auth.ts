@@ -1,3 +1,4 @@
+import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
 import { findActiveDeviceSession } from '@kilocode/worker-utils/device-session-auth';
 import { createMiddleware } from 'hono/factory';
 import { extractBearerToken, hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
@@ -303,8 +304,6 @@ export const rejectUtsBearerOnInvalidation = createMiddleware<KiloJwtAuthEnv>(as
 function isUtsFamily(token: string | null | undefined): boolean {
   return !!token && userBearerFamily(token) === 'uts';
 }
-
-const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function readLegacyRuntimeAdmissionSource(value: unknown): 'user' | 'automation' | undefined {
   if (typeof value !== 'object' || value === null || !('source' in value)) return undefined;
@@ -693,7 +692,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         allowVerifiedPayload: payload => {
           if (
             payload.organizationId !== undefined &&
-            !ORGANIZATION_ID_PATTERN.test(payload.organizationId)
+            !canonicalOrganizationIdSchema.safeParse(payload.organizationId).success
           ) {
             malformedOrganizationRefusal.present = true;
             return false;
@@ -724,7 +723,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         allowVerifiedPayload: payload => {
           if (
             payload.organizationId !== undefined &&
-            !ORGANIZATION_ID_PATTERN.test(payload.organizationId)
+            !canonicalOrganizationIdSchema.safeParse(payload.organizationId).success
           ) {
             malformedOrganizationRefusal.present = true;
             return false;
@@ -865,12 +864,13 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
   );
   let legacyOrganizationId: string | undefined;
   if (auth.organizationId !== undefined) {
-    if (!ORGANIZATION_ID_PATTERN.test(auth.organizationId)) {
+    const parsedOrganizationId = canonicalOrganizationIdSchema.safeParse(auth.organizationId);
+    if (!parsedOrganizationId.success) {
       if (cliWebsocketUpgrade) return rejectCliWebsocket('invalid-token');
       const response = c.json({ success: false, error: 'Invalid or expired token' }, 401);
       return activeRead ? observeActiveSessionsAuthRefusal(response, 'payload_refused') : response;
     }
-    legacyOrganizationId = auth.organizationId.toLowerCase();
+    legacyOrganizationId = parsedOrganizationId.data;
   }
 
   if (legacyOrganizationId !== undefined) {

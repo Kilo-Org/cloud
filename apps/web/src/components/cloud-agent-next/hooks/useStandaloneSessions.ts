@@ -252,9 +252,10 @@ export function getSessionActivityRefetchInterval(
 }
 
 export function getStandaloneSessionRefetchInterval(
-  sessions: Parameters<typeof getSessionActivityRefetchInterval>[0]
+  sessions: Parameters<typeof getSessionActivityRefetchInterval>[0],
+  now = Date.now()
 ): number | false {
-  return sessions.length === 0 ? false : getSessionActivityRefetchInterval(sessions) || 30_000;
+  return getSessionActivityRefetchInterval(sessions, now);
 }
 
 export function useStandaloneSessions({

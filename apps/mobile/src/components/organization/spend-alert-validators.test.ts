@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  SPEND_ALERT_DISABLED_MULTIPLIER_BASIS_POINTS,
+  SPEND_ALERT_DISABLED_THRESHOLD_USD,
+} from '@kilocode/app-shared/organizations';
+import {
   DEFAULT_MULTIPLIER,
   DEFAULT_WINDOW_HOURS,
   DISABLED_MULTIPLIER,
@@ -112,6 +116,10 @@ describe('disabled-kind stand-ins', () => {
     expect(parseThreshold(String(DISABLED_THRESHOLD_USD))).toBe(DISABLED_THRESHOLD_USD);
     expect(parseMultiplier(String(DISABLED_MULTIPLIER))).toBe(DISABLED_MULTIPLIER);
     expect(multiplierBasisPoints(DISABLED_MULTIPLIER)).toBe(100);
+    expect(DISABLED_THRESHOLD_USD).toBe(SPEND_ALERT_DISABLED_THRESHOLD_USD);
+    expect(multiplierBasisPoints(DISABLED_MULTIPLIER)).toBe(
+      SPEND_ALERT_DISABLED_MULTIPLIER_BASIS_POINTS
+    );
   });
 });
 

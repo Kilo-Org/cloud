@@ -7364,6 +7364,34 @@
           "method": "btree",
           "with": {}
         },
+        "IDX_cli_sessions_v2_user_org_top_level_updated": {
+          "name": "IDX_cli_sessions_v2_user_org_top_level_updated",
+          "columns": [
+            {
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "updated_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"cli_sessions_v2\".\"organization_id\" IS NOT NULL AND \"cli_sessions_v2\".\"parent_session_id\" IS NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
         "IDX_cli_sessions_v2_user_session": {
           "name": "IDX_cli_sessions_v2_user_session",
           "columns": [
@@ -41473,62 +41501,6 @@
               "expression": "COALESCE(\"occurred_at\", \"created_at\")",
               "asc": true,
               "isExpression": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"security_audit_log\".\"owned_by_user_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_security_audit_log_org_created_id": {
-          "name": "IDX_security_audit_log_org_created_id",
-          "columns": [
-            {
-              "expression": "owned_by_organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"security_audit_log\".\"owned_by_organization_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_security_audit_log_user_created_id": {
-          "name": "IDX_security_audit_log_user_created_id",
-          "columns": [
-            {
-              "expression": "owned_by_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
               "nulls": "last"
             },
             {

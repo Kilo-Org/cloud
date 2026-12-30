@@ -43,6 +43,7 @@ import {
   startPrivatePostgres,
   stopPrivatePostgres,
 } from './ci/private-postgres.mjs';
+import { parseLoopbackPostgresUrl, parseOperation } from './ci/prepare-postgres-test-db.mjs';
 import {
   CLOUD_AGENT_FULL_PARTS,
   CLOUD_AGENT_FULL_ROWS,
@@ -70,6 +71,7 @@ const workflows = Object.fromEntries(
     'kilo-app-ci.yml',
     'mobile-native-build.yml',
     'explorer-ios-release.yml',
+    'pr-test-flake-gate.yml',
   ].map(file => [
     file,
     loadWorkflow(readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), 'utf8')),
@@ -1230,12 +1232,6 @@ test('the required CI check runs the scoped webhook execution callback fixtures'
 
 for (const [file, name, command, condition] of [
   ['ci.yml', 'typecheck-groups', 'scripts/typecheck-all.sh --group "$GROUP"'],
-  [
-    'ci.yml',
-    'trpc-checks',
-    'scripts/typecheck-all.sh --group trpc',
-    "steps.plan.outputs.any == 'true'",
-  ],
   ['ci.yml', 'harness-sdk', 'pnpm --filter @kilocode/harness-sdk check:ci'],
   [
     'ci.yml',
@@ -1481,6 +1477,7 @@ const warmCheckoutJobs = {
     ['changes', 2],
     ['verify', 1],
   ],
+  'pr-test-flake-gate.yml': [['flake-gate', 2]],
 };
 const canSelectWarmRunner = job =>
   /startsWith\(vars\.KWF(?:_PR)?_(?:FAST|WARM)_RUNNER_LABEL, 'kwf-'\)/.test(
@@ -1529,7 +1526,7 @@ test('every warm-runner checkout job runs the warm step before the Blacksmith fa
   }
 });
 
-test('kilo-app and extension warm checkout steps equal the canonical copy for their depth', () => {
+test('warm checkout steps equal the canonical copy for their depth', () => {
   const ci = workflows['ci.yml'].jobs;
   const canonical = {
     1: ci['repo-guards'].steps.find(step => step.name === 'Fast warm checkout'),
@@ -2379,6 +2376,11 @@ test('one trpc-checks job builds the declarations once and runs typecheck and li
     'the install links the declaration, extension, mobile and harness SDK closures'
   );
   assert.equal(installs[0].if, "steps.plan.outputs.any == 'true'");
+  assert.equal(
+    job.steps.some(step => step.uses === pluginCacheAction),
+    false,
+    'trpc-checks runs no ttsc directly; the harness SDK action restores its own compiler plugins'
+  );
 
   const installIndex = job.steps.indexOf(installs[0]);
   const actionIndex = job.steps.findIndex(step => step.uses === trpcAction);
@@ -2654,7 +2656,7 @@ test('the extension changes job carries no unused dependency-input install', () 
 // reading another workspace widens the filter; it does not restore the full
 // install, and the shard count and the test step stay as they are.
 const webTestInstall =
-  "pnpm install --frozen-lockfile --filter 'web...' --filter 'ai-gateway...' --filter kilocode-monorepo";
+  "pnpm install --frozen-lockfile --ignore-scripts --filter 'web...' --filter 'ai-gateway...' --filter kilocode-monorepo";
 
 test('web-test starts from a Jest test-only file, not any web test-only package', () => {
   assert.equal(
@@ -2716,7 +2718,7 @@ test('the web-test shards install the closure their Jest suite reads', () => {
 // part that starts reading another workspace widens the filter; it does not
 // restore the recursive workspace install.
 const cloudAgentNextInstall = [
-  'pnpm install --frozen-lockfile',
+  'pnpm install --frozen-lockfile --ignore-scripts',
   "--filter 'cloud-agent-next...'",
   "--filter '@kilocode/cloud-agent-wrapper...'",
   "--filter 'notifications...'",
@@ -2848,6 +2850,77 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
     job['runs-on'],
     "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
   );
+});
+
+test('test installs skip lifecycle scripts while kilo-extension keeps its postinstall', () => {
+  const installOf = name => ciJobs[name].steps.find(step => step.name === 'Install dependencies');
+  assert.equal(installOf('web-test').run, webTestInstall, 'the web shards skip lifecycle scripts');
+  assert.equal(
+    installOf('cloud-agent-next').run,
+    cloudAgentNextInstall,
+    'the cloud agent parts skip lifecycle scripts'
+  );
+  assert.match(
+    installOf('test-scripts-db').run,
+    /pnpm install --frozen-lockfile --ignore-scripts "\$\{args\[@\]\}"/,
+    'the database suites skip lifecycle scripts'
+  );
+  assert.equal(
+    installOf('dependency-cycle-check').run,
+    'pnpm install --frozen-lockfile --ignore-scripts --filter kilocode-monorepo',
+    'the cycle check installs only the root project without lifecycle scripts'
+  );
+  assert.equal(
+    ciJobs['dependency-cycle-check'].steps.find(step => step.name === 'Dependency cycle check').run,
+    'node scripts/check-web-dependency-cycles.mjs',
+    'the cycle check runs the script directly against the repository tree'
+  );
+  const workspaceInstall = installOf('workspace-tests');
+  assert.match(
+    workspaceInstall.run,
+    /if \[ "\$WORKSPACE" != "kilo-extension" \]; then\s+args\+=\(--ignore-scripts\)\s+fi/,
+    'every workspace row except kilo-extension skips lifecycle scripts'
+  );
+  assert.doesNotMatch(
+    workspaceInstall.run,
+    /pnpm install --frozen-lockfile --ignore-scripts/,
+    'kilo-extension keeps its postinstall: wxt prepare'
+  );
+  const packedInstall = ciJobs['workspace-tests'].steps.find(
+    step => step.name === 'Install packed dependencies'
+  );
+  assert.match(
+    packedInstall.run,
+    /pnpm install --frozen-lockfile --ignore-scripts "\$\{args\[@\]\}"/,
+    'packed rows skip lifecycle scripts'
+  );
+  assert.equal(
+    isPackable({
+      name: 'kilo-extension',
+      dir: 'apps/extension',
+      suite: 'shard-1',
+      runner: 'blacksmith-4vcpu-ubuntu-2404',
+    }),
+    false,
+    'kilo-extension is never packed, so packed installs never need its postinstall'
+  );
+});
+
+test('repo-guards runs the six guards with bounded concurrency', () => {
+  const step = ciJobs['repo-guards'].steps.find(
+    candidate => candidate.name === 'Run plugin and inventory guards'
+  );
+  assert.match(step.run, /\bnode --test --test-concurrency=3\b/);
+  for (const file of [
+    'scripts/verifier-inventory.test.mjs',
+    'scripts/firewall-rule-inventory.test.mjs',
+    'scripts/vercel-firewall-rules.test.mjs',
+    'scripts/pqc-crypto-guard.test.mjs',
+    'scripts/email-literal-guardrail.test.mjs',
+    'scripts/spend-writer-audit.test.mjs',
+  ]) {
+    assert.ok(step.run.includes(file), `repo-guards runs ${file}`);
+  }
 });
 
 const cloudAgentFullRows = [...CLOUD_AGENT_FULL_ROWS];
@@ -3494,6 +3567,16 @@ test('workspace-tests installs the workspace closure plus the root project', () 
   assert.equal(install.env.WORKSPACE, '${{ matrix.workspace.name }}');
   assert.match(install.run, /args=\(--filter "\$\{WORKSPACE\}\.\.\." --filter kilocode-monorepo\)/);
   assert.match(install.run, /pnpm install --frozen-lockfile "\$\{args\[@\]\}"/);
+  assert.match(
+    install.run,
+    /if \[ "\$WORKSPACE" != "kilo-extension" \]; then\s+args\+=\(--ignore-scripts\)\s+fi/,
+    'the workspace install skips lifecycle scripts except the extension postinstall'
+  );
+  assert.doesNotMatch(
+    install.run,
+    /pnpm install --frozen-lockfile --ignore-scripts/,
+    'kilo-extension keeps its postinstall: wxt prepare'
+  );
   for (const filter of [
     'auto-routing-benchmark...',
     'cloudflare-sts...',
@@ -3778,6 +3861,11 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   );
   const dbInstall = dbStep('Install dependencies');
   assert.equal(dbInstall.env.SUITE, '${{ matrix.suite }}');
+  assert.match(
+    dbInstall.run,
+    /pnpm install --frozen-lockfile --ignore-scripts "\$\{args\[@\]\}"/,
+    'the database suites install without workspace lifecycle scripts'
+  );
   for (const [suite, filters] of [
     [
       'container-usage',
@@ -4050,6 +4138,7 @@ test('the extension verify filter covers the tRPC closure and ignores web UI edi
     'scripts/trpc-declaration-key.mjs',
     'scripts/build-key-inputs.mjs',
     'scripts/validate.mjs',
+    'scripts/ci/extension-verify.mjs',
     'scripts/ci/trpc-program-probe.mjs',
     'scripts/ci/pnpm-seed-probe.mjs',
     'scripts/ci/pnpm-seed-key.mjs',
@@ -4464,6 +4553,7 @@ const autoRoutingFilterPaths = [
   'packages/worker-utils/**',
   '.github/actions/ci-tools/**',
   '.github/actions/pnpm-store/**',
+  'scripts/ci/prepare-postgres-test-db.mjs',
   '.github/workflows/ci.yml',
   '.nvmrc',
   'package.json',
@@ -4487,34 +4577,67 @@ test('the shared Postgres job selects each suite from its own paths and database
   );
   assert.equal(
     job['runs-on'],
-    "${{ needs.changes.outputs.auto_routing_postgres == 'true' && (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') || ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404')) }}"
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}",
+    'both suites share the canonical warm pool with the medium Blacksmith fallback'
   );
   const postgresImage = String(job.services.postgres.image);
-  assert.match(
+  assert.equal(
     postgresImage,
-    /^\$\{\{ \(needs\.changes\.outputs\.auto_routing_postgres == 'true' \|\| !\(/,
-    'label tests always launch the job-owned PG16 service container'
-  );
-  assert.match(
-    postgresImage,
-    /KWF_WARM_RUNNER_LABEL, 'kwf-'\)\) \|\| \(github\.event_name == 'pull_request'.*KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\)\)\)\) && 'pgvector\/pgvector@sha256:[0-9a-f]+' \|\| '' \}\}$/,
-    'the session-only warm sidecar keeps the empty warm image'
+    "${{ !(((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && 'pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f' || '' }}",
+    'warm hosts keep the pre-started sidecar and cold runs launch the pinned PG16 service'
   );
   assert.equal(
     job.steps.find(step => step.name === 'Fast warm checkout')?.if,
-    "${{ needs.changes.outputs.auto_routing_postgres != 'true' && startsWith(runner.name, 'kwf-spot-') }}",
+    "${{ startsWith(runner.name, 'kwf-spot-') }}",
     'the warm branch checks out from the host mirror'
   );
   assert.equal(
     job.steps.find(step => String(step.uses).startsWith('useblacksmith/checkout@'))?.if,
-    "${{ needs.changes.outputs.auto_routing_postgres == 'true' || !startsWith(runner.name, 'kwf-spot-') }}",
+    "${{ !startsWith(runner.name, 'kwf-spot-') }}",
     'the Blacksmith fallback checks out only off warm hosts'
   );
-  assert.deepEqual(job.services.postgres.env, { POSTGRES_HOST_AUTH_METHOD: 'trust' });
+  assert.deepEqual(job.services.postgres.env, {
+    POSTGRES_HOST_AUTH_METHOD: 'trust',
+    POSTGRES_INITDB_ARGS:
+      '-c fsync=off -c synchronous_commit=off -c full_page_writes=off -c autovacuum=off -c shared_buffers=256MB',
+  });
   assert.equal(
     job.env.POSTGRES_URL,
     'postgresql://postgres:postgres@localhost:5432/postgres',
     'the session database stays the job-level target'
+  );
+
+  const prepareSession = job.steps.find(
+    step => step.name === 'Prepare the session-sync account database'
+  );
+  assert.equal(prepareSession.if, "needs.changes.outputs.session_sync == 'true'");
+  assert.equal(
+    prepareSession.run,
+    'node scripts/ci/prepare-postgres-test-db.mjs reset postgres',
+    'the session database is recreated before migrating on warm hosts'
+  );
+
+  const migrateSession = job.steps.find(
+    step => step.name === 'Migrate the session-sync account database'
+  );
+  assert.equal(migrateSession.if, "needs.changes.outputs.session_sync == 'true'");
+  assert.equal(
+    migrateSession.run,
+    'NODE_ENV=development pnpm drizzle migrate',
+    'NODE_ENV=development avoids the Jest worker suffix on the session database'
+  );
+
+  const cloneLabel = job.steps.find(
+    step => step.name === 'Clone the manual request label test database'
+  );
+  assert.equal(
+    cloneLabel.if,
+    "needs.changes.outputs.session_sync == 'true' && needs.changes.outputs.auto_routing_postgres == 'true'"
+  );
+  assert.equal(
+    cloneLabel.run,
+    'node scripts/ci/prepare-postgres-test-db.mjs clone postgres manual_request_labels_test',
+    'the label database clones the pristine migrated session database'
   );
 
   const sessionRun = job.steps.find(
@@ -4523,20 +4646,35 @@ test('the shared Postgres job selects each suite from its own paths and database
   assert.equal(sessionRun.if, "needs.changes.outputs.session_sync == 'true'");
   assert.equal(
     sessionRun.run,
-    'NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-sync test:postgres',
-    'the session migrate and suite commands are unchanged'
+    'pnpm --filter cloudflare-session-sync test:postgres',
+    'the session suite runs after the one migration pass'
   );
 
   const createDatabase = job.steps.find(
     step => step.name === 'Create the manual request label test database'
   );
-  assert.equal(createDatabase.if, "needs.changes.outputs.auto_routing_postgres == 'true'");
-  assert.equal(createDatabase.env.POSTGRES_CONTAINER, '${{ job.services.postgres.id }}');
+  assert.equal(
+    createDatabase.if,
+    "needs.changes.outputs.auto_routing_postgres == 'true' && needs.changes.outputs.session_sync != 'true'"
+  );
   assert.equal(
     createDatabase.run,
-    'docker exec "$POSTGRES_CONTAINER" createdb -U postgres manual_request_labels_test',
-    'the label store database is separate from the session database'
+    'node scripts/ci/prepare-postgres-test-db.mjs reset manual_request_labels_test',
+    'a label-only selection creates the separate label store database'
   );
+
+  const migrateLabel = job.steps.find(
+    step => step.name === 'Migrate the manual request label test database'
+  );
+  assert.equal(
+    migrateLabel.if,
+    "needs.changes.outputs.auto_routing_postgres == 'true' && needs.changes.outputs.session_sync != 'true'"
+  );
+  assert.equal(
+    migrateLabel.env.POSTGRES_URL,
+    'postgresql://postgres:postgres@localhost:5432/manual_request_labels_test'
+  );
+  assert.equal(migrateLabel.run, 'NODE_ENV=development pnpm drizzle migrate');
 
   const autoRoutingRun = job.steps.find(
     step => step.name === 'Run auto-routing manual request label tests'
@@ -4549,12 +4687,17 @@ test('the shared Postgres job selects each suite from its own paths and database
   );
   assert.equal(
     autoRoutingRun.run,
-    'NODE_ENV=development pnpm drizzle migrate && pnpm --filter auto-routing test:postgres',
-    'the shared DB change migrates and runs the label store suite'
+    'pnpm --filter auto-routing test:postgres',
+    'the label suite runs against the migrated label database'
   );
   assert.ok(
-    job.steps.indexOf(sessionRun) < job.steps.indexOf(autoRoutingRun),
-    'shared DB changes run the session suite then the label store suite'
+    job.steps.indexOf(prepareSession) < job.steps.indexOf(migrateSession) &&
+      job.steps.indexOf(migrateSession) < job.steps.indexOf(cloneLabel) &&
+      job.steps.indexOf(cloneLabel) < job.steps.indexOf(sessionRun) &&
+      job.steps.indexOf(sessionRun) < job.steps.indexOf(createDatabase) &&
+      job.steps.indexOf(createDatabase) < job.steps.indexOf(migrateLabel) &&
+      job.steps.indexOf(migrateLabel) < job.steps.indexOf(autoRoutingRun),
+    'the session database migrates and clones before the tests, and the label database prepares only when needed'
   );
 
   assert.equal(ciJobs['auto-routing-postgres'], undefined, 'no separate auto-routing job remains');
@@ -4568,7 +4711,15 @@ test('the shared Postgres job selects each suite from its own paths and database
     'the removed job is not required'
   );
 
-  for (const step of [sessionRun, createDatabase, autoRoutingRun]) {
+  for (const step of [
+    prepareSession,
+    migrateSession,
+    cloneLabel,
+    sessionRun,
+    createDatabase,
+    migrateLabel,
+    autoRoutingRun,
+  ]) {
     assert.notEqual(
       step['continue-on-error'],
       true,
@@ -4612,6 +4763,8 @@ test('the shared Postgres job selects each suite from its own paths and database
       ),
       session: evaluate(sessionRun.if),
       createDatabase: evaluate(createDatabase.if),
+      cloneLabel: evaluate(cloneLabel.if),
+      migrateLabel: evaluate(migrateLabel.if),
       autoRouting: evaluate(autoRoutingRun.if),
     };
   };
@@ -4627,6 +4780,8 @@ test('the shared Postgres job selects each suite from its own paths and database
       coldCheckout: false,
       session: true,
       createDatabase: false,
+      cloneLabel: false,
+      migrateLabel: false,
       autoRouting: false,
     },
     'session-only keeps the warm runner, warm sidecar and warm checkout with no label database'
@@ -4635,29 +4790,33 @@ test('the shared Postgres job selects each suite from its own paths and database
     postgresScenario({ sessionSync: 'false', autoRouting: 'true' }),
     {
       runs: true,
-      runner: 'cold-medium',
-      image: pg16,
-      warmCheckout: false,
-      coldCheckout: true,
+      runner: 'kwf-pr-warm-runner',
+      image: '',
+      warmCheckout: true,
+      coldCheckout: false,
       session: false,
       createDatabase: true,
+      cloneLabel: false,
+      migrateLabel: true,
       autoRouting: true,
     },
-    'label-only forces the cold runner, job-owned PG16 service and Blacksmith checkout'
+    'label-only uses the warm runner, warm sidecar and warm checkout and provisions its own migrated database'
   );
   assert.deepEqual(
     postgresScenario({ sessionSync: 'true', autoRouting: 'true' }),
     {
       runs: true,
-      runner: 'cold-medium',
-      image: pg16,
-      warmCheckout: false,
-      coldCheckout: true,
+      runner: 'kwf-pr-warm-runner',
+      image: '',
+      warmCheckout: true,
+      coldCheckout: false,
       session: true,
-      createDatabase: true,
+      createDatabase: false,
+      cloneLabel: true,
+      migrateLabel: false,
       autoRouting: true,
     },
-    'combined selectors use the cold job-owned service for both suites sequentially'
+    'combined selectors use the warm job service and clone the label database from the one migrated session database'
   );
   assert.deepEqual(
     postgresScenario({
@@ -4674,14 +4833,38 @@ test('the shared Postgres job selects each suite from its own paths and database
       coldCheckout: true,
       session: true,
       createDatabase: false,
+      cloneLabel: false,
+      migrateLabel: false,
       autoRouting: false,
     },
     'ordinary hosted runs keep the cold runner, pinned PG16 service and Blacksmith checkout'
+  );
+  assert.deepEqual(
+    postgresScenario({
+      sessionSync: 'false',
+      autoRouting: 'true',
+      runner: 'blacksmith-4vcpu-ubuntu-2404',
+      warmLabels: false,
+    }),
+    {
+      runs: true,
+      runner: 'cold-medium',
+      image: pg16,
+      warmCheckout: false,
+      coldCheckout: true,
+      session: false,
+      createDatabase: true,
+      cloneLabel: false,
+      migrateLabel: true,
+      autoRouting: true,
+    },
+    'hosted label-only runs launch the pinned PG16 service for the label database'
   );
   const none = postgresScenario({ sessionSync: 'false', autoRouting: 'false' });
   assert.equal(none.runs, false, 'no selector keeps the shared job disabled');
   assert.equal(none.session, false, 'no selector runs no session suite');
   assert.equal(none.createDatabase, false, 'no selector provisions no label database');
+  assert.equal(none.cloneLabel, false, 'no selector clones no label database');
   assert.equal(none.autoRouting, false, 'no selector runs no label suite');
 
   const manifestFilters = JSON.parse(
@@ -4717,6 +4900,7 @@ test('the shared Postgres job selects each suite from its own paths and database
   for (const path of [
     'packages/db/src/schema.ts',
     'packages/worker-utils/src/usage-id.ts',
+    'scripts/ci/prepare-postgres-test-db.mjs',
     '.github/workflows/ci.yml',
     'pnpm-lock.yaml',
   ]) {
@@ -4756,6 +4940,42 @@ test('the shared Postgres job selects each suite from its own paths and database
       `unrelated to the label store: ${path}`
     );
   }
+});
+
+test('prepare-postgres-test-db only accepts loopback Postgres URLs and valid operations', () => {
+  for (const raw of [
+    'postgresql://postgres@localhost:5432/postgres',
+    'postgresql://postgres@127.0.0.1:5432/postgres',
+    'postgresql://postgres@[::1]:5432/postgres',
+  ]) {
+    const parsed = parseLoopbackPostgresUrl(raw);
+    assert.equal(parsed.port, 5432);
+    assert.equal(parsed.user, 'postgres');
+    assert.equal(parsed.database, 'postgres');
+  }
+  assert.equal(parseLoopbackPostgresUrl('postgresql://postgres@[::1]:5432/postgres').host, '::1');
+  for (const raw of [
+    'postgresql://postgres@database.example.com:5432/postgres',
+    'postgresql://postgres@10.0.0.5:5432/postgres',
+    'postgresql://postgres@localhost:5432/postgres?sslmode=disable',
+    'http://localhost/postgres',
+    '',
+  ]) {
+    assert.throws(() => parseLoopbackPostgresUrl(raw), /prepare postgres:/);
+  }
+  assert.deepEqual(parseOperation(['reset', 'manual_request_labels_test']), {
+    operation: 'reset',
+    target: 'manual_request_labels_test',
+  });
+  assert.deepEqual(parseOperation(['clone', 'postgres', 'manual_request_labels_test']), {
+    operation: 'clone',
+    source: 'postgres',
+    target: 'manual_request_labels_test',
+  });
+  assert.throws(() => parseOperation(['clone', 'postgres', 'postgres']), /must differ/);
+  assert.throws(() => parseOperation(['reset', 'template1']), /template/);
+  assert.throws(() => parseOperation(['reset', 'bad-name']), /invalid database name/);
+  assert.throws(() => parseOperation(['drop', 'postgres']), /unknown operation/);
 });
 
 // The UTS identity-store job runs only `pnpm --filter cloudflare-uts` scripts,
@@ -6300,6 +6520,10 @@ test(
         `max_connections = ${PRIVATE_POSTGRES_MAX_CONNECTIONS}`,
         `unix_socket_directories = '${escapedSocketDir}'`,
         `password_encryption = 'scram-sha-256'`,
+        `fsync = off`,
+        `synchronous_commit = off`,
+        `full_page_writes = off`,
+        `autovacuum = off`,
         ...(compactShm ? [`dynamic_shared_memory_type = 'mmap'`] : []),
       ].join('\n');
       assert.ok(
@@ -6558,11 +6782,10 @@ test('the Linux mobile checks install without scripts, so no native asset downlo
 });
 
 // The extension's unit suite runs in extension-ci.yml for a pull request, main
-// push and merge queue; the ci.yml row still runs in the merge queue because
-// its required `test` context is the gate, and skips its steps on the events
-// whose extension checks are reported by extension CI. The row stays in the
-// matrix either way, so the check still reports and the required `test` passes
-// while its steps are skipped.
+// push and merge queue; the ci.yml workspace matrix emits its rows only for the
+// merge queue because its required `test` context is the gate there. The step
+// guard stays as defense in depth; outside the merge queue no no-op extension
+// shards are spawned.
 test('the extension matrix row defers to extension CI outside the merge queue', () => {
   const gate = "matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group'";
   const cached = "steps.check_cache.outputs.cache-hit != 'true'";
@@ -6583,17 +6806,17 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   assert.equal(extensionShards.env.SUITE, '${{ matrix.workspace.suite }}');
   assert.match(
     extensionShards.run,
-    /SHARD="\$\{SUITE#shard-\}"\s+pnpm --filter kilo-extension exec vitest run --shard="\$SHARD\/8"/
+    /SHARD="\$\{SUITE#shard-\}"\s+pnpm --filter kilo-extension exec vitest run --shard="\$SHARD\/2"/
   );
   assert.match(
     ciJobs.changes.steps.find(step => step.id === 'workspaces').run,
-    /elif \$n == "kilo-extension" then\s+\(\. \+ \{suite:"shard-1", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-2", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-3", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-4", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-5", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-6", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-7", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-8", runner:\$med\}\)/
+    /elif \$n == "kilo-extension" then\s+\(\. \+ \{suite:"shard-1", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-2", runner:\$med\}\)/
   );
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   assert.match(
     matrix.run,
-    /^if \[ "\$\{FORCE_FULL:-\}" = "true" \]; then\n {2}excludes\+=\(--exclude apps\/extension\)\nfi$/m,
-    'only the full mode drops the row: the required test context on the merge queue needs it'
+    /^if \[ "\$\{GITHUB_EVENT_NAME:-\}" != "merge_group" \]; then\n {2}excludes\+=\(--exclude apps\/extension\)\nfi$/m,
+    'only the merge queue keeps the extension rows: its required test context needs them'
   );
   assert.equal(matrix.run.match(/--exclude apps\/extension/g).length, 1);
 
@@ -6609,14 +6832,19 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
     step => step.run === `pnpm --filter ${extension.name} verify`
   );
   assert.ok(verify, 'extension CI runs the extension verify script');
-  const commands = extension.scripts.verify.split('&&').map(command => command.trim());
-  assert.ok(
-    commands.includes('pnpm run test'),
-    'the retained job runs the same unit tests the skipped step did'
-  );
-  for (const command of ['pnpm run typecheck', 'pnpm run lint']) {
-    assert.ok(commands.includes(command), `the retained job keeps ${command}`);
+  assert.equal(extension.scripts.verify, 'node ../../scripts/ci/extension-verify.mjs');
+  const verifyScript = readFileSync(new URL('./ci/extension-verify.mjs', import.meta.url), 'utf8');
+  for (const command of ['typecheck', 'lint', 'test']) {
+    assert.ok(
+      verifyScript.includes(`run('${command}', ['run', '${command}']`),
+      `the retained job keeps pnpm run ${command}`
+    );
   }
+  assert.match(
+    verifyScript,
+    /process\.exitCode = failed\.length > 0/,
+    'verify exits non-zero when any check fails'
+  );
 });
 
 test('main pushes reuse a verified merge-queue tree in kilo-app and extension CI', () => {
@@ -7105,7 +7333,7 @@ test('matrix limits apply in the full mode only', () => {
   assert.deepEqual(matrices.sort(), [...Object.keys(limits), 'ci-wiring'].sort());
   assert.deepEqual(ciJobs['ci-wiring'].strategy, {
     'fail-fast': false,
-    matrix: { shard: [1, 2, 3, 4, 5, 6, 7, 8] },
+    matrix: { shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] },
   });
   for (const [name, limit] of Object.entries(limits)) {
     const value = ciJobs[name].strategy['max-parallel'];
@@ -8640,7 +8868,6 @@ test('Blacksmith executes the base step order for every job on hit and miss', ()
         'Restore lint check cache',
         'Plan tRPC checks',
         'Install dependencies',
-        'Restore compiler plugins',
         'Restore or build tRPC declarations',
         'Typecheck and lint (trpc)',
         'tRPC typecheck verified',
@@ -9794,6 +10021,7 @@ test('packed commands and install filters match the legacy workflow steps', () =
       'install',
       '--frozen-lockfile',
       ...installFiltersFor([name]).flatMap(f => ['--filter', f]),
+      ...(name === 'kilo-extension' ? [] : ['--ignore-scripts']),
     ];
     assert.deepEqual(legacy, expected, `install filters for ${name}`);
   }

@@ -6,6 +6,7 @@ import type { SecurityFindingWithRemediation } from '@/lib/security-agent/db/sec
 import type {
   FindingStatusInvalidation,
   FindingStatusSnapshot,
+  patchFindingsWithStatusDeltas as PatchFindingsWithStatusDeltasFunction,
   useScopedFindingStatusPolling as UseScopedFindingStatusPolling,
 } from './security-findings-polling';
 
@@ -33,9 +34,11 @@ jest.mock('@tanstack/react-query', () => ({
 }));
 
 let useScopedFindingStatusPolling: typeof UseScopedFindingStatusPolling;
+let patchFindingsWithStatusDeltas: typeof PatchFindingsWithStatusDeltasFunction;
 
 beforeAll(async () => {
-  ({ useScopedFindingStatusPolling } = await import('./security-findings-polling'));
+  ({ patchFindingsWithStatusDeltas, useScopedFindingStatusPolling } =
+    await import('./security-findings-polling'));
 });
 
 const FINDING_ID = '00000000-0000-4000-8000-000000000001';
@@ -330,5 +333,59 @@ describe('useScopedFindingStatusPolling effects', () => {
     });
     advance(120000);
     expect(mockRefetch).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('patchFindingsWithStatusDeltas', () => {
+  it('returns the original array when no cached row changes', () => {
+    const findings = [makeFinding({ remediationSummary: null })];
+    const unchanged = patchFindingsWithStatusDeltas(findings, [
+      makeSnapshot({ analysisStatus: 'running', remediationStatus: null }),
+    ]);
+    expect(unchanged.findings).toBe(findings);
+    expect(unchanged.needsRefetch).toBe(false);
+
+    const missingRow = patchFindingsWithStatusDeltas(findings, [
+      makeSnapshot({ id: SECOND_FINDING_ID, analysisStatus: 'completed' }),
+    ]);
+    expect(missingRow.findings).toBe(findings);
+    expect(missingRow.needsRefetch).toBe(false);
+  });
+
+  it('patches in-flight analysis status deltas into new row objects', () => {
+    const findings = [makeFinding({ analysis_status: 'pending', remediationSummary: null })];
+    const patched = patchFindingsWithStatusDeltas(findings, [
+      makeSnapshot({ analysisStatus: 'running', remediationStatus: null }),
+    ]);
+    expect(patched.needsRefetch).toBe(false);
+    expect(patched.findings).not.toBe(findings);
+    expect(patched.findings[0]).not.toBe(findings[0]);
+    expect(patched.findings[0].analysis_status).toBe('running');
+  });
+
+  it('flags refetch when analysis reaches a terminal status', () => {
+    const findings = [makeFinding({ analysis_status: 'running', remediationSummary: null })];
+    const patched = patchFindingsWithStatusDeltas(findings, [
+      makeSnapshot({ analysisStatus: 'completed', remediationStatus: null }),
+    ]);
+    expect(patched.findings).toBe(findings);
+    expect(patched.needsRefetch).toBe(true);
+  });
+
+  it('flags refetch whenever remediation status changes', () => {
+    const findings = [
+      makeFinding({
+        analysis_status: 'running',
+        remediationSummary: {
+          status: 'failed',
+          latestAttempt: { status: 'failed' },
+        } as unknown as SecurityFindingWithRemediation['remediationSummary'],
+      }),
+    ];
+    const patched = patchFindingsWithStatusDeltas(findings, [
+      makeSnapshot({ analysisStatus: 'running', remediationStatus: 'running' }),
+    ]);
+    expect(patched.findings).toBe(findings);
+    expect(patched.needsRefetch).toBe(true);
   });
 });

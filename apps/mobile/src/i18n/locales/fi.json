@@ -5525,7 +5525,14 @@
     "billingDateRenewsAt": "Uusiutuu",
     "attentionPastDue": "Maksun on oltava kunnossa ennen {{date}}.",
     "attentionPendingCancellation": "Käyttöoikeus pysyy aktiivisena {{date}} asti.",
-    "staleRefresh": "Koodaussuunnitelmiesi päivittäminen epäonnistui."
+    "staleRefresh": "Koodaussuunnitelmiesi päivittäminen epäonnistui.",
+    "cancelDialogTitle": "Peruutetaanko {{plan}}?",
+    "cancelDialogMessage": "{{plan}}-tilauksesi pysyy aktiivisena {{date}} asti. Silloin laskutus päättyy, Kilo poistaa asennetun {{provider}}-avaimen, jos et ole korvannut sitä, ja peruu tälle tilaukselle myönnetyn tunnistetiedon.",
+    "cancelAtPeriodEnd": "Peruuta laskutuskauden lopussa",
+    "keepSubscription": "Säilytä tilaus",
+    "cancelled": "Koodaussuunnitelman tilaus peruutetaan laskutuskauden lopussa",
+    "detailEmptyTitle": "Tilausta ei löytynyt",
+    "detailEmptyDescription": "Tämä Koodaussuunnitelman tilaus ei ole enää saatavilla."
   },
   "ssh": {
     "title": "SSH",

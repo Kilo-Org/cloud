@@ -17,8 +17,13 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, describe, it } from 'vitest';
 
 const RELAY_DIR = fileURLToPath(new URL('..', import.meta.url));
+const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const DEPLOY_SCRIPT = join(RELAY_DIR, 'deploy', 'deploy.sh');
 const STARTUP_SCRIPT = join(RELAY_DIR, 'deploy', 'startup.sh');
+const NODE_PIN_LINES = readFileSync(STARTUP_SCRIPT, 'utf8')
+  .split('\n')
+  .filter(line => /^NODE_(?:VERSION|SHA256|TARBALL)=/.test(line))
+  .join('\n');
 
 const DEFAULT_APP_SERVER = 'console.log("app-relay-v1");\n';
 const DEFAULT_APP_UNIT = '[Unit]\nDescription=app-relay-v1\n';
@@ -59,6 +64,19 @@ function writeExecutable(path: string, content: string) {
   chmodSync(path, 0o755);
 }
 
+function writeNodeMetadata(root: string, relayDir: string) {
+  const nodeCacheDir = join(root, '.github', 'actions', 'pnpm-store', 'node-cache');
+  mkdirSync(nodeCacheDir, { recursive: true });
+  writeFileSync(join(root, '.nvmrc'), readFileSync(join(REPO_ROOT, '.nvmrc')));
+  writeFileSync(
+    join(nodeCacheDir, 'checksums.json'),
+    readFileSync(
+      join(REPO_ROOT, '.github', 'actions', 'pnpm-store', 'node-cache', 'checksums.json')
+    )
+  );
+  writeFileSync(join(relayDir, 'package.json'), readFileSync(join(RELAY_DIR, 'package.json')));
+}
+
 function createFixture(options: FixtureOptions = {}) {
   const root = mkdtempSync(join(tmpdir(), 'relay-deploy-resilience-'));
   fixtures.push(root);
@@ -85,10 +103,12 @@ function createFixture(options: FixtureOptions = {}) {
       2
     )}\n`
   );
+  writeNodeMetadata(root, relayDir);
   writeFileSync(
     join(deployDir, 'startup.sh'),
     `#!/usr/bin/env bash
 set -euo pipefail
+${NODE_PIN_LINES}
 [[ $1 == --prepare-caddy ]] || exit 1
 if [[ -f "$VM_STATE_DIR/fail-startup" ]]; then
   echo "startup failed" >&2
@@ -1050,6 +1070,100 @@ exit 22
     assert.equal(applyAttempts(fixture), 0);
     assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), DEFAULT_APP_SERVER);
     assert.deepEqual(stagedDirectories(fixture), []);
+  });
+
+  const nodePinDriftCases: Array<[string, string, (text: string) => string, RegExp]> = [
+    [
+      'drifted NODE_VERSION',
+      'services/github-app-relay/deploy/startup.sh',
+      (text: string) => text.replace(/^NODE_VERSION=.*$/m, 'NODE_VERSION=24.23.0'),
+      /NODE_VERSION/,
+    ],
+    [
+      'drifted NODE_SHA256',
+      'services/github-app-relay/deploy/startup.sh',
+      (text: string) => text.replace(/^NODE_SHA256=.*$/m, `NODE_SHA256=${'0'.repeat(64)}`),
+      /NODE_SHA256/,
+    ],
+    [
+      'single-quoted unexpanded NODE_TARBALL',
+      'services/github-app-relay/deploy/startup.sh',
+      (text: string) =>
+        text.replace(
+          /^NODE_TARBALL=.*$/m,
+          `NODE_TARBALL='node-v\${NODE_VERSION}-linux-x64.tar.xz'`
+        ),
+      /NODE_TARBALL/,
+    ],
+    [
+      'duplicate NODE_VERSION assignment',
+      'services/github-app-relay/deploy/startup.sh',
+      (text: string) => `${text}\nNODE_VERSION=24.24.0\n`,
+      /exactly one NODE_VERSION/,
+    ],
+    ['invalid .nvmrc', '.nvmrc', () => '24.24\n', /strict X\.Y\.Z/],
+    [
+      'missing checksum',
+      '.github/actions/pnpm-store/node-cache/checksums.json',
+      () => '{}\n',
+      /checksums\.json/,
+    ],
+    [
+      'drifted build target',
+      'services/github-app-relay/package.json',
+      (text: string) => text.replace('--target=node24', '--target=node22'),
+      /--target=node22/,
+    ],
+    [
+      'missing build target',
+      'services/github-app-relay/package.json',
+      (text: string) => text.replace(' --target=node24', ''),
+      /exactly one --target/,
+    ],
+    [
+      'duplicate build target',
+      'services/github-app-relay/package.json',
+      (text: string) => text.replace('--target=node24', '--target=node24 --target=node24'),
+      /exactly one --target/,
+    ],
+  ];
+  it.each(nodePinDriftCases)(
+    'rejects %s before contacting the VM',
+    (_name, relativePath, mutate, expectedError) => {
+      const fixture = createFixture();
+      const targetPath = join(fixture.root, relativePath);
+      writeFileSync(targetPath, mutate(readFileSync(targetPath, 'utf8')));
+      const result = runDeploy(fixture);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, expectedError);
+      assert.equal(readLog(fixture), '');
+      assert.deepEqual(stagedDirectories(fixture), []);
+    }
+  );
+
+  it('accepts a compatible Node.js patch bump when all pins match .nvmrc', () => {
+    const fixture = createFixture();
+    const version = '24.25.1';
+    const tarball = `node-v${version}-linux-x64.tar.xz`;
+    const digest = 'a'.repeat(64);
+    writeFileSync(join(fixture.root, '.nvmrc'), `${version}\n`);
+    const checksumsPath = join(
+      fixture.root,
+      '.github/actions/pnpm-store/node-cache/checksums.json'
+    );
+    const checksums = JSON.parse(readFileSync(checksumsPath, 'utf8'));
+    checksums[tarball] = digest;
+    writeFileSync(checksumsPath, `${JSON.stringify(checksums, null, 2)}\n`);
+    const startupPath = join(fixture.root, 'services/github-app-relay/deploy/startup.sh');
+    writeFileSync(
+      startupPath,
+      readFileSync(startupPath, 'utf8')
+        .replace(/^NODE_VERSION=.*$/m, `NODE_VERSION=${version}`)
+        .replace(/^NODE_SHA256=.*$/m, `NODE_SHA256=${digest}`)
+    );
+    const result = runDeploy(fixture);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /GitHub App relay deployed and verified/);
   });
 
   it('cleans staging and marker when Caddy restore fails after validation failure', () => {

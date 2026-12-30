@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { sandboxAllocationSchema, type SandboxAllocation } from '@kilocode/app-shared/cloud-agent';
 import { AWS_EC2_INSTANCE_TYPES, type AwsEc2InstanceType } from './aws-ec2';
-import type { SandboxProviderId } from './sandbox-provider-capabilities';
+import { providerSupports, type SandboxProviderId } from './sandbox-provider-capabilities';
 
 export { sandboxAllocationSchema, type SandboxAllocation };
 
@@ -155,6 +155,19 @@ const allocationRequests = {
   },
 } as const satisfies Record<SandboxAllocation, SandboxAllocationRequest>;
 
+type AllocationProvider<A extends SandboxAllocation> =
+  (typeof allocationRequests)[A]['provider']['id'];
+
+/**
+ * Selectable allocations whose provider is not Kilo-hosted containers, so the
+ * false branch of {@link isReviewComputeAllocation} is truthful.
+ */
+export type ReviewComputeAllocation = {
+  [A in SelectableSandboxAllocation]: AllocationProvider<A> extends 'cloudflare-containers'
+    ? never
+    : A;
+}[SelectableSandboxAllocation];
+
 /** Physical instance of {@link CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION}. */
 export const CLOUDFLARE_CONTAINERS_DEFAULT_INSTANCE: CloudflareContainersInstance =
   allocationRequests[CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION].instanceType;
@@ -239,6 +252,44 @@ export function isSelectableSandboxAllocation(
 
 export function getSandboxAllocationProvider(allocation: SandboxAllocation): SandboxProviderId {
   return allocationRequests[allocation].provider.id;
+}
+
+export const KILO_HOSTED_REVIEW_COMPUTE_REASON =
+  'Kilo-hosted container sizes are not available for code reviews. Choose Kilo default or a BYOC allocation.';
+
+export const UNSUPPORTED_REVIEW_COMPUTE_PROVIDER_REASON =
+  'This compute provider is not available for code reviews. Choose Kilo default or a supported BYOC allocation.';
+
+/**
+ * The one owner of review allocation eligibility: the allocation must be
+ * selectable, must not be a Kilo-hosted containers size, and its provider must
+ * ship the SCM command-line tools reviews publish with.
+ */
+export function isReviewComputeAllocation(
+  allocation: SandboxAllocation | undefined
+): allocation is ReviewComputeAllocation {
+  if (allocation === undefined || !isSelectableSandboxAllocation(allocation)) return false;
+  const provider = getSandboxAllocationProvider(allocation);
+  return provider !== 'cloudflare-containers' && providerSupports(provider, 'scmCliTools');
+}
+
+/**
+ * Why an allocation cannot run a code review: undefined only for review-eligible
+ * allocations, the hosted-container reason for Kilo-hosted sizes, and the
+ * unsupported-provider reason otherwise.
+ */
+export function reviewComputeAllocationReason(
+  allocation: SandboxAllocation | undefined
+): string | undefined {
+  if (isReviewComputeAllocation(allocation)) return undefined;
+  if (
+    allocation !== undefined &&
+    isSelectableSandboxAllocation(allocation) &&
+    getSandboxAllocationProvider(allocation) === 'cloudflare-containers'
+  ) {
+    return KILO_HOSTED_REVIEW_COMPUTE_REASON;
+  }
+  return UNSUPPORTED_REVIEW_COMPUTE_PROVIDER_REASON;
 }
 
 /**

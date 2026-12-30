@@ -4,6 +4,7 @@ import {
   KILO_MOBILE_CLIENT_ID,
   passkeyAuthenticationResponseSchema,
   resourceOfAudience,
+  UTS_ATTESTATION_REFUSAL_HEADER,
   UTS_MAX_TOKENS_PER_CALL,
   UTS_NATIVE_EMAIL_START_PATH,
   UTS_NATIVE_SIGNIN_CHALLENGE_PATH,
@@ -58,6 +59,14 @@ async function postJson<T>(path: string, body: unknown, parse: (value: unknown) 
     const value: unknown = await response.json().catch(() => undefined);
     if (!response.ok) {
       const refusal = UtsNativeSignInErrorBodySchema.safeParse(value);
+      if (
+        response.status === 400 &&
+        refusal.success &&
+        refusal.data.error === 'invalid_grant' &&
+        response.headers.get(UTS_ATTESTATION_REFUSAL_HEADER) === '1'
+      ) {
+        throw new MobileUtsError('device_attestation_refused');
+      }
       throw new MobileUtsError(refusal.success ? refusal.data.error : 'request_failed');
     }
     return parse(value);
@@ -237,6 +246,7 @@ export async function completeNativeSignIn(
           .filter(scope => scope !== PROFILE_SCOPE)
           .slice(0, UTS_MAX_TOKENS_PER_CALL - 1),
       ],
+      mode: { kind: 'attested' },
       isSignInActive: () => !signal.aborted,
     });
     return session;

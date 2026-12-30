@@ -8,6 +8,7 @@ type MobileUtsLocalErrorCode =
   | 'superseded'
   | 'widget_scope_not_consented'
   | 'attestation_unavailable'
+  | 'device_attestation_refused'
   | 'authorization_refused'
   | 'request_failed'
   | 'route_not_available'

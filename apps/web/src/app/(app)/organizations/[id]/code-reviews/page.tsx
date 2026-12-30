@@ -10,13 +10,14 @@ import { reportServerPrefetchError, runBoundedServerPrefetch } from '@/lib/trpc/
 import { rootRouter } from '@/routers/root-router';
 import { ReviewAgentPageClient } from './ReviewAgentPageClient';
 import { validateReturnPath } from '@/lib/integrations/validate-return-path';
-
-const GITHUB_TABS = ['config', 'jobs', 'memory', 'analytics'] as const;
-const GITLAB_TABS = ['config', 'jobs', 'analytics'] as const;
-const BITBUCKET_TABS = ['config'] as const;
-
-type ReviewAgentTab = (typeof GITHUB_TABS)[number];
-type Platform = 'github' | 'gitlab' | 'bitbucket';
+import {
+  parseBitbucketView,
+  parseReviewAgentPlatform,
+  parseReviewAgentTab,
+  type BitbucketView,
+  type ReviewAgentPlatform,
+  type ReviewAgentTab,
+} from './review-agent-url-state';
 
 type ReviewAgentPageProps = {
   params: Promise<{ id: string }>;
@@ -29,12 +30,6 @@ type ReviewAgentPageProps = {
     view?: string;
   }>;
 };
-
-function parseInitialTab(platform: Platform, tab: string | undefined): ReviewAgentTab {
-  const validTabs: readonly string[] =
-    platform === 'gitlab' ? GITLAB_TABS : platform === 'bitbucket' ? BITBUCKET_TABS : GITHUB_TABS;
-  return tab && validTabs.includes(tab) ? (tab as ReviewAgentTab) : 'config';
-}
 
 async function ReviewAgentPageContent({
   organizationId,
@@ -53,11 +48,11 @@ async function ReviewAgentPageContent({
   canManageGitLab: boolean;
   successMessage?: string;
   errorMessage?: string;
-  initialPlatform: Platform;
+  initialPlatform: ReviewAgentPlatform;
   initialTab: ReviewAgentTab;
   localCodeReviewDevelopmentEnabled: boolean;
   returnTo?: string;
-  initialBitbucketView: 'config' | 'jobs';
+  initialBitbucketView: BitbucketView;
 }) {
   // Seed the connection status, Bitbucket readiness, and selected configuration
   // queries so the tabs and config form render accurately on first paint. Use the
@@ -136,10 +131,9 @@ export default async function ReviewAgentPage({ params, searchParams }: ReviewAg
   const search = await searchParams;
   const localCodeReviewDevelopmentEnabled = isLocalCodeReviewDevelopmentEnabled();
   const returnTo = search.returnTo ? validateReturnPath(search.returnTo) : null;
-  const platform: Platform =
-    search.platform === 'gitlab' || search.platform === 'bitbucket' ? search.platform : 'github';
-  const bitbucketView = search.view === 'jobs' ? 'jobs' : 'config';
-  const initialTab = parseInitialTab(platform, search.tab);
+  const platform = parseReviewAgentPlatform(search.platform);
+  const bitbucketView = parseBitbucketView(search.view);
+  const initialTab = parseReviewAgentTab(platform, search.tab);
 
   return (
     <OrganizationByPageLayout

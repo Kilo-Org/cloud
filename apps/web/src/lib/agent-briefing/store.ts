@@ -583,7 +583,7 @@ export async function getBriefingSnapshotTargets(
     );
   return new Map(
     rows.map((row): [string, BriefingSnapshotTarget] => [
-      row.id,
+      row.id.toLowerCase(),
       {
         contextKey: row.contextKey,
         organizationId: row.organizationId,
@@ -601,7 +601,7 @@ export async function getBriefingSnapshotTarget(
   reportId: string
 ): Promise<BriefingSnapshotTarget> {
   const targets = await getBriefingSnapshotTargets(userId, [reportId]);
-  const target = targets.get(reportId);
+  const target = targets.get(reportId.toLowerCase());
   if (!target) throw new TRPCError({ code: 'NOT_FOUND', message: 'Briefing not found' });
   return target;
 }

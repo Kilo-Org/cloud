@@ -354,6 +354,50 @@ it('reads and dismisses organization reports without loading facts or source ses
   expect(stored?.dismissed_at).not.toBeNull();
 });
 
+it('accepts uppercase report IDs for read, dismiss, and dismissBatch', async () => {
+  const user = await insertTestUser();
+  const readReport = await insertBriefingReport({
+    userId: user.id,
+    organizationId: null,
+    cutoffAt: new Date().toISOString(),
+    localDate: 'uppercase-read-day',
+  });
+  const dismissReport = await insertBriefingReport({
+    userId: user.id,
+    organizationId: null,
+    cutoffAt: new Date().toISOString(),
+    localDate: 'uppercase-dismiss-day',
+  });
+  const batchReport = await insertBriefingReport({
+    userId: user.id,
+    organizationId: null,
+    cutoffAt: new Date().toISOString(),
+    localDate: 'uppercase-batch-day',
+  });
+  const caller = agentBriefingRouter.createCaller({ user });
+  const upperReadId = readReport.id.toUpperCase();
+  const upperDismissId = dismissReport.id.toUpperCase();
+  const upperBatchId = batchReport.id.toUpperCase();
+
+  await expect(caller.read({ reportId: upperReadId })).resolves.toEqual({ success: true });
+  await expect(caller.dismiss({ reportId: upperDismissId })).resolves.toEqual({ success: true });
+  await expect(caller.dismissBatch({ reportIds: [upperBatchId] })).resolves.toEqual({
+    dismissedIds: [upperBatchId],
+    missingIds: [],
+    forbiddenIds: [],
+  });
+
+  const stored = await db
+    .select()
+    .from(agent_briefing_snapshots)
+    .where(eq(agent_briefing_snapshots.kilo_user_id, user.id));
+  for (const report of stored) {
+    if (report.id === readReport.id) expect(report.read_at).not.toBeNull();
+    if (report.id === dismissReport.id || report.id === batchReport.id)
+      expect(report.dismissed_at).not.toBeNull();
+  }
+});
+
 it('rejects suspended and deleted service accounts for organization briefing reads and mutations', async () => {
   const user = await insertTestUser({ is_bot: true });
   const org = await createTestOrganization('Service account briefing scope', user.id, 0);

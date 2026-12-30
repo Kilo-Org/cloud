@@ -442,7 +442,7 @@ export const agentBriefingRouter = createTRPCRouter({
       const forbiddenIds: string[] = [];
       const authorized: { id: string; organizationId: string | null }[] = [];
       for (const reportId of uniqueIds) {
-        const target = targets.get(reportId);
+        const target = targets.get(reportId.toLowerCase());
         if (!target) {
           missingIds.push(reportId);
           continue;

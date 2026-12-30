@@ -248,21 +248,38 @@ function clearPendingRemovalRetry(userId: string): void {
 }
 
 function schedulePendingRemovalRetry(userId: string): boolean {
+  if (!hasPendingRemovals(userId)) {
+    clearPendingRemovalRetry(userId);
+    return false;
+  }
   if (pendingRemovalRetryTimers.has(userId)) {
     return true;
   }
   const attempts = pendingRemovalRetryAttempts.get(userId) ?? 0;
-  if (attempts >= SHARE_PENDING_REMOVAL_MAX_ATTEMPTS) {
-    return false;
-  }
-  pendingRemovalRetryAttempts.set(userId, attempts + 1);
+  // Cap the backoff and the bookkeeping, but never drop the retry: the owed
+  // persist barrier stays owed until the stored draft is confirmed clean.
+  pendingRemovalRetryAttempts.set(
+    userId,
+    Math.min(attempts + 1, SHARE_PENDING_REMOVAL_MAX_ATTEMPTS)
+  );
   const delay = pendingRemovalRetryDelays.get(userId) ?? SHARE_PENDING_REMOVAL_RETRY_MS;
   pendingRemovalRetryDelays.set(userId, Math.min(delay * 2, SHARE_PENDING_REMOVAL_RETRY_MAX_MS));
   const generation = persistGeneration;
   const timer = setTimeout(() => {
+    // A reset or newer retry may already own this account's slot; only the
+    // timer still recorded here may clear its bookkeeping.
+    if (pendingRemovalRetryTimers.get(userId) !== timer) {
+      return;
+    }
     pendingRemovalRetryTimers.delete(userId);
-    if (generation !== persistGeneration || !hasPendingRemovals(userId)) {
+    if (generation !== persistGeneration) {
       pendingRemovalRetryDelays.delete(userId);
+      pendingRemovalRetryAttempts.delete(userId);
+      return;
+    }
+    if (!hasPendingRemovals(userId)) {
+      clearPendingRemovalRetry(userId);
+      ensurePersistLoop();
       return;
     }
     const queued = persistDirtyAccounts.get(userId);
@@ -297,6 +314,10 @@ function forgetPersistRemoval(userId: string, id: ShareId): void {
   if (removals.size === 0) {
     persistPendingRemovals.delete(userId);
     clearPendingRemovalRetry(userId);
+    // The removals may have been confirmed by an out-of-band rewrite while a
+    // persist barrier was still owed for them; drain that barrier now that
+    // there is nothing left to reconcile.
+    ensurePersistLoop();
   }
 }
 
@@ -540,6 +561,10 @@ async function writeCurrentAccountSnapshot(
 }
 
 function queuePendingRemovalRetry(userId: string, generation: number): boolean {
+  if (!hasPendingRemovals(userId)) {
+    clearPendingRemovalRetry(userId);
+    return false;
+  }
   const queued = persistDirtyAccounts.get(userId);
   if (queued !== undefined && !('reconcileOnly' in queued)) {
     // A newer snapshot request is waiting; let the next loop turn write it
@@ -552,9 +577,6 @@ function queuePendingRemovalRetry(userId: string, generation: number): boolean {
     return true;
   }
   if (!schedulePendingRemovalRetry(userId)) {
-    // Retries are exhausted; keep the removal pending for a later explicit
-    // persist but release this pass's barrier.
-    clearPendingRemovalRetry(userId);
     return false;
   }
   persistDirtyAccounts.set(userId, { reconcileOnly: true });

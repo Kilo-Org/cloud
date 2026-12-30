@@ -832,7 +832,7 @@ describe('share payload durable persistence', () => {
     expect(draft?.entries[consumed]).toBeUndefined();
   });
 
-  it('stops retrying and settles waiters when a removal stays unreconcilable', async () => {
+  it('keeps the barrier owed and keeps retrying when a removal stays unreconcilable until storage recovers', async () => {
     vi.useFakeTimers();
     try {
       armDraftStorage();
@@ -842,6 +842,10 @@ describe('share payload durable persistence', () => {
       expect(takeSharePayload(consumed)?.payload.text).toBe('consumed');
 
       const scope = draftScope('userA');
+      const stored = kvStore.get(storageKey(scope, SHARE_PAYLOADS_DRAFT_KEY));
+      if (stored === undefined) {
+        throw new Error('expected a stored share draft');
+      }
       kvStore.set(storageKey(scope, SHARE_PAYLOADS_DRAFT_KEY), {
         scope,
         k: SHARE_PAYLOADS_DRAFT_KEY,
@@ -858,17 +862,69 @@ describe('share payload durable persistence', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(settled).toBe(false);
 
-      // Five bounded retries at 500, 1000, 2000, 4000, and 8000 ms.
+      // Past the initial five bounded backoffs the barrier stays owed and the
+      // removal retry remains scheduled rather than being dropped.
       await vi.advanceTimersByTimeAsync(16_000);
+      expect(settled).toBe(false);
+      const callsAfterBudget = kvMock.getItem.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(kvMock.getItem.mock.calls.length).toBeGreaterThan(callsAfterBudget);
+      expect(settled).toBe(false);
+
+      // Once the stored draft is readable again the next retry clears the
+      // removal and settles the barrier.
+      kvStore.set(storageKey(scope, SHARE_PAYLOADS_DRAFT_KEY), stored);
+      await vi.advanceTimersByTimeAsync(10_000);
       await barrier;
       expect(settled).toBe(true);
-
-      const callsAfterSettle = kvMock.getItem.mock.calls.length;
-      await vi.advanceTimersByTimeAsync(20_000);
-      expect(kvMock.getItem.mock.calls.length).toBe(callsAfterSettle);
+      const draft = await loadDraft('userA', SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft);
+      expect(draft?.entries[consumed]).toBeUndefined();
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('settles an owed persist barrier when a boundary rewrite clears the pending removal out of band', async () => {
+    armDraftStorage();
+    setSharePersistUserId('userA');
+    const consumed = putSharePayload({ text: 'consumed', files: [], failedFiles: [] });
+    await persistSharePayloadsNow();
+    expect(takeSharePayload(consumed)?.payload.text).toBe('consumed');
+
+    const scope = draftScope('userA');
+    const stored = kvStore.get(storageKey(scope, SHARE_PAYLOADS_DRAFT_KEY));
+    if (stored === undefined) {
+      throw new Error('expected a stored share draft');
+    }
+    kvStore.set(storageKey(scope, SHARE_PAYLOADS_DRAFT_KEY), {
+      scope,
+      k: SHARE_PAYLOADS_DRAFT_KEY,
+      v: '{"unexpected":true}',
+      updatedAt: 99,
+    });
+    const getCallsBefore = kvMock.getItem.mock.calls.length;
+
+    putSharePayload({ text: 'x'.repeat(70_000), files: [], failedFiles: [] });
+    let settled = false;
+    const barrier = (async () => {
+      await persistSharePayloadsNow();
+      settled = true;
+    })();
+    await vi.waitFor(() => {
+      expect(kvMock.getItem.mock.calls.length).toBeGreaterThan(getCallsBefore);
+    });
+    expect(settled).toBe(false);
+
+    // The boundary rewrite reconciles the now-readable draft, clears the
+    // pending removal, and must release the barrier still owed for it.
+    kvStore.set(storageKey(scope, SHARE_PAYLOADS_DRAFT_KEY), stored);
+    clearAccountStagedSharePayloads();
+    await __awaitSharePayloadBoundaryRewritesForTests();
+    await barrier;
+    expect(settled).toBe(true);
+
+    const draft = await loadDraft('userA', SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft);
+    expect(draft?.entries[consumed]).toBeUndefined();
   });
 
   it('settles a barrier when a re-queued account succeeds after a failed write', async () => {

@@ -276,7 +276,10 @@ export const SessionTraceV2Messages = memo(function SessionTraceV2Messages({
       getRowKey,
       getIsLastMessage,
     }),
-    [getModelLabel, registerRow, getRowKey, getIsLastMessage]
+    // `messages` must invalidate the context so retained rows re-run `getRowKey`
+    // and re-register under their new index keys when the transcript changes.
+    // Scroll-window shifts keep `messages` stable, so retained rows still bail.
+    [getModelLabel, registerRow, getRowKey, getIsLastMessage, messages]
   );
 
   const thread = useMemo(

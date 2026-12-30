@@ -561,6 +561,50 @@ describe('SessionTraceV2Messages', () => {
     expect(parseFloat(bottomSpacer.style.height)).toBe(expectedLayout.bottomOffset);
   });
 
+  it('re-registers retained rows under shifted index keys when messages changes', async () => {
+    const messages = makeMessages(20);
+
+    await act(async () => {
+      root.render(createElement(SessionTraceV2Messages, { messages, getModelLabel }));
+    });
+
+    const prepended = makeMessages(1, 'prepended')[0]!;
+    const nextMessages = [prepended, ...messages];
+    await act(async () => {
+      root.render(createElement(SessionTraceV2Messages, { messages: nextMessages, getModelLabel }));
+    });
+
+    await act(async () => {
+      triggerRowResize(dom.container, 'message-5', 500);
+    });
+
+    const expectedOffsets = buildV1TraceRowOffsets(nextMessages.length, index =>
+      index === 6 ? 500 : undefined
+    );
+    const viewport = dom.container.querySelector(
+      '[data-testid="v2-trace-messages-viewport"]'
+    ) as HTMLElement;
+    await act(async () => {
+      viewport.scrollTop = expectedOffsets[11] ?? 0;
+      viewport.dispatchEvent(new dom.window.Event('scroll'));
+    });
+
+    // Scrolling to the row-11 window places its overscan boundary at index 7,
+    // so the top spacer includes the measured height registered for shifted
+    // index 6 rather than falling back to the default stride.
+    const expectedLayout = computeV1TraceMessageWindowFromOffsets(
+      expectedOffsets,
+      viewport.scrollTop,
+      V1_TRACE_VIEWPORT_HEIGHT
+    );
+    expect(expectedLayout.start).toBe(7);
+    const topSpacer = dom.container.querySelector(
+      '[data-testid="v2-trace-top-spacer"]'
+    ) as HTMLElement;
+    expect(parseFloat(topSpacer.style.height)).toBe(expectedLayout.topOffset);
+    expect(parseFloat(topSpacer.style.height)).toBe(6 * V1_TRACE_ROW_STRIDE + 500);
+  });
+
   it('keeps row padding stable and only removes it for the final transcript message', async () => {
     const messages = makeMessages(1000);
 

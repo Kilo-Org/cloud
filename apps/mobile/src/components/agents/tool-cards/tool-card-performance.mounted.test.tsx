@@ -1,5 +1,5 @@
 // oxlint-disable max-lines -- mounted projection work-count proofs share one renderer harness
-import '@/i18n';
+import { i18n } from '@/i18n';
 import { type FilePart, type ToolPart } from '@kilocode/cloud-agent-sdk';
 import { createElement, type ReactElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
@@ -230,6 +230,32 @@ describe('ReadToolCardBody live updates', () => {
     expect((propsAt(bodies) as { body?: { text?: string } }).body?.text).toBe('# Changed');
 
     unmount(renderer);
+  });
+
+  it('rebuilds localized read bodies when the app language changes', async () => {
+    const markdownPart = makeReadPart('# Title', 'README.md');
+    const markdownRenderer = await render(createElement(ReadToolCardBody, { part: markdownPart }));
+    expect(spies.buildMarkdownBody).toHaveBeenCalledTimes(1);
+
+    const codePart = makeReadPart('const x = 1;', 'src/main.ts');
+    const codeRenderer = await render(createElement(ReadToolCardBody, { part: codePart }));
+    expect(spies.buildReadCodeBody).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await i18n.changeLanguage('ar');
+    });
+    try {
+      update(markdownRenderer, createElement(ReadToolCardBody, { part: markdownPart }));
+      expect(spies.buildMarkdownBody).toHaveBeenCalledTimes(2);
+      update(codeRenderer, createElement(ReadToolCardBody, { part: codePart }));
+      expect(spies.buildReadCodeBody).toHaveBeenCalledTimes(2);
+    } finally {
+      await act(async () => {
+        await i18n.changeLanguage('en');
+      });
+      unmount(markdownRenderer);
+      unmount(codeRenderer);
+    }
   });
 
   it('builds the code body for a non-markdown read and skips it for an image read', async () => {

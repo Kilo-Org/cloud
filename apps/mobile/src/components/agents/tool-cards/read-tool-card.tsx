@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { Eye } from '@/components/ui/icons';
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 
-import { i18n } from '@/i18n';
+import { getLanguageSnapshot, i18n } from '@/i18n';
 import { Text } from '@/components/ui/text';
 import { languageForPath } from '@/lib/pr-review/diff/highlight';
 
@@ -102,12 +102,14 @@ export function ReadToolCardBody({
   const error = part.state.status === 'error' ? part.state.error : undefined;
   const markdownBody = useMemo(
     () => (isMarkdown && resolvedDisplay ? buildMarkdownBody(resolvedDisplay) : undefined),
-    [isMarkdown, resolvedDisplay]
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- buildMarkdownBody resolves locale-specific footer copy, so the language snapshot must invalidate the memo
+    [isMarkdown, resolvedDisplay, getLanguageSnapshot()]
   );
   const codeBody = useMemo(
     () =>
       !isMarkdown && !hasImages && resolvedDisplay ? buildReadCodeBody(resolvedDisplay) : undefined,
-    [isMarkdown, hasImages, resolvedDisplay]
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- buildReadCodeBody resolves locale-specific footer copy, so the language snapshot must invalidate the memo
+    [isMarkdown, hasImages, resolvedDisplay, getLanguageSnapshot()]
   );
 
   return (

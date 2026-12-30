@@ -20,6 +20,7 @@ import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import { MonoScrollBlock } from './mono-scroll-block';
 import { PartDetailSheet } from './part-detail-sheet';
 import { PartDetailSheetHost } from './part-detail-sheet-host';
+import { toolPartInput } from './tool-part-input';
 import { useOpenPartDetail } from './open-part-detail-context';
 import { setConfig } from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
 import type * as ReadToolMarkdownModule from './read-tool-markdown';
@@ -147,10 +148,11 @@ vi.mock('react-native-gesture-handler', () => ({
 // radiogroup/radio semantics are under test.
 vi.mock('./tool-part-detail-body', () => ({
   ToolPartDetailBody: ({ part }: { part: ToolPart }) => {
-    const input = part.state.input;
     const output = part.state.status === 'completed' ? part.state.output : undefined;
     const hasMono =
-      part.tool === 'bash' ? Boolean(output) : Object.keys(input).length > 0 || Boolean(output);
+      part.tool === 'bash'
+        ? Boolean(output)
+        : Object.keys(toolPartInput(part)).length > 0 || Boolean(output);
     return hasMono ? createElement(MonoScrollBlock, { key: part.id, content: LONG_LINE }) : null;
   },
 }));
@@ -841,6 +843,32 @@ describe('PartDetailSheet shared projection models', () => {
     expect(buildTodoListModelSpy).toHaveBeenCalledTimes(2);
     await unmount(renderer);
   });
+
+  it.each([undefined, null, 'not-an-object'])(
+    'renders a todo part whose wire input is %s',
+    async invalidInput => {
+      buildTodoListModelSpy.mockClear();
+      const part: ToolPart = {
+        id: 'todo-invalid-input',
+        sessionID: 's1',
+        messageID: 'm1',
+        type: 'tool',
+        callID: 'call-todo-invalid-input',
+        tool: 'todowrite',
+        state: {
+          status: 'completed',
+          input: invalidInput as unknown as Record<string, unknown>,
+          output: '',
+          title: 'todowrite',
+          metadata: {},
+          time: { start: 1, end: 2 },
+        },
+      };
+      const renderer = await mountSheet(part);
+      expect(buildTodoListModelSpy).toHaveBeenCalledTimes(1);
+      await unmount(renderer);
+    }
+  );
 
   it('resolves the read display once per update and shares it with centering and the body', async () => {
     resolveReadFileDisplaySpy.mockClear();

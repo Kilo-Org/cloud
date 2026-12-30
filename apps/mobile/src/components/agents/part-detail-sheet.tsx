@@ -29,6 +29,7 @@ import { useToolCardImageUri } from './tool-card-image-cache';
 import { ToolDetailNotice, ToolPartDetailBoundary } from './tool-part-detail-boundary';
 import { ToolPartDetailBody } from './tool-part-detail-body';
 import { buildResultRowsModel, buildTodoListModel, type ResultRowsKind } from './tool-list-model';
+import { toolPartInput } from './tool-part-input';
 import { useIsUntrustedTranscript } from './untrusted-transcript-context';
 import { usePartDetailAutoScroll } from './use-part-detail-auto-scroll';
 import { VanishedPartState } from './vanished-part-state';
@@ -274,7 +275,7 @@ function PartDetailSheetBody({
   const todoMetadata =
     toolPart && toolPart.state.status !== 'pending' ? toolPart.state.metadata : undefined;
   const todoMetadataTodos = todoMetadata?.todos;
-  const todoInputTodos = toolPart?.state.input.todos;
+  const todoInputTodos = toolPart ? toolPartInput(toolPart).todos : undefined;
   const todoOutput = toolPart?.state.status === 'completed' ? toolPart.state.output : undefined;
   const todoModel = useMemo(
     () => {

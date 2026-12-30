@@ -12,6 +12,77 @@ export const MAX_JSON_NESTING_DEPTH = 64;
 // unicode escape (at most 26 bytes for four characters). Anything longer cannot
 // equal `data`, so the raw key capture is capped instead of buffering the key.
 const ROOT_KEY_RAW_CAP = 128;
+const sharedUtf8Decoder = new TextDecoder();
+
+function isRawRootKeyData(raw: number[]): boolean {
+  // Fast zero-allocation path for unescaped `"data"`.
+  if (
+    raw.length === 6 &&
+    raw[0] === 0x22 &&
+    raw[1] === 0x64 &&
+    raw[2] === 0x61 &&
+    raw[3] === 0x74 &&
+    raw[4] === 0x61 &&
+    raw[5] === 0x22
+  ) {
+    return true;
+  }
+  // Only keys with escapes (e.g. `"\u0064ata"`, <= 26 bytes) can still decode to `"data"`.
+  if (raw.length > 26 || !raw.includes(REVERSE_SOLIDUS)) return false;
+  try {
+    return JSON.parse(sharedUtf8Decoder.decode(new Uint8Array(raw))) === 'data';
+  } catch {
+    return false;
+  }
+}
+
+function isValidUtf8(buf: Uint8Array): boolean {
+  let i = 0;
+  const len = buf.length;
+  while (i < len) {
+    const b0 = buf[i];
+    if (b0 <= 0x7f) {
+      i += 1;
+      continue;
+    }
+    if (b0 >= 0xc2 && b0 <= 0xdf) {
+      if (i + 1 >= len || (buf[i + 1] & 0xc0) !== 0x80) return false;
+      i += 2;
+      continue;
+    }
+    if (b0 >= 0xe0 && b0 <= 0xef) {
+      if (i + 2 >= len) return false;
+      const b1 = buf[i + 1];
+      const b2 = buf[i + 2];
+      if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80) return false;
+      if (b0 === 0xe0 && b1 < 0xa0) return false; // overlong
+      if (b0 === 0xed && b1 >= 0xa0) return false; // UTF-16 surrogate half
+      i += 3;
+      continue;
+    }
+    if (b0 >= 0xf0 && b0 <= 0xf4) {
+      if (i + 3 >= len) return false;
+      const b1 = buf[i + 1];
+      const b2 = buf[i + 2];
+      const b3 = buf[i + 3];
+      if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80 || (b3 & 0xc0) !== 0x80) return false;
+      if (b0 === 0xf0 && b1 < 0x90) return false; // overlong
+      if (b0 === 0xf4 && b1 > 0x8f) return false; // > U+10FFFF
+      i += 4;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+function isAllJsonWhitespace(buf: Uint8Array): boolean {
+  for (let i = 0; i < buf.length; i += 1) {
+    const b = buf[i];
+    if (b !== 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d) return false;
+  }
+  return true;
+}
 
 type ItemExtractorOptions = {
   logErrors?: boolean;
@@ -126,7 +197,6 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
   let lexerItemType: LexItemType | null = null;
   let lexerItemBytes = 0;
   let lexerItemRootDepth = 0;
-  let lexerItemStarts = 0;
   let lexerByteSkipping = false;
   let lexerSkipKind: LexItemType | null = null;
   let lexerTrackedDataArray = false;
@@ -374,7 +444,6 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
     lexerItemType = type;
     lexerItemBytes = 1;
     lexerItemRootDepth = 0;
-    lexerItemStarts += 1;
     if (type !== 'object') skippedItemCount += 1;
   }
 
@@ -444,16 +513,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
           const top = lexerStack.at(-1);
           if (top && top.kind === '{') {
             if (lexerStringIsRootKey) {
-              let decoded: unknown = null;
-              if (!lexerRootKeyOverflow) {
-                try {
-                  const raw = new Uint8Array(lexerRootKeyRaw);
-                  decoded = JSON.parse(new TextDecoder().decode(raw));
-                } catch {
-                  decoded = null;
-                }
-              }
-              top.pendingKeyIsData = decoded === 'data';
+              top.pendingKeyIsData = !lexerRootKeyOverflow && isRawRootKeyData(lexerRootKeyRaw);
               lexerRootKeyRaw = [];
               lexerRootKeyOverflow = false;
               lexerStringIsRootKey = false;
@@ -906,6 +966,13 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
       toWrite = combined.subarray(0, combined.length - tailLen);
     }
     if (toWrite.length === 0) return;
+    if (!isValidUtf8(toWrite)) {
+      activeTokenizer = null;
+      itemParser = null;
+      utf8Tail = EMPTY_BYTES;
+      setParseError('Invalid UTF-8 byte sequence in JSON stream');
+      return;
+    }
 
     let slicePos = 0;
     while (slicePos < toWrite.length && !parseError) {
@@ -922,14 +989,16 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
       tokenEmittedInWrite = false;
       activeTokenizer.write(sub);
       if (parseError) return;
-      if (!tokenEmittedInWrite) {
+      if (tokenEmittedInWrite) {
+        bytesSinceLastToken = subEnd === toWrite.length ? lexerTokenBytes : 0;
+      } else if (lexerInString || !isAllJsonWhitespace(sub)) {
         bytesSinceLastToken += sub.length;
-        if (bytesSinceLastToken > MAX_SINGLE_ITEM_BYTES) {
-          activeTokenizer = null;
-          itemParser = null;
-          setParseError(`JSON token exceeds maximum of ${MAX_SINGLE_ITEM_BYTES} bytes`);
-          return;
-        }
+      }
+      if (bytesSinceLastToken > MAX_SINGLE_ITEM_BYTES) {
+        activeTokenizer = null;
+        itemParser = null;
+        setParseError(`JSON token exceeds maximum of ${MAX_SINGLE_ITEM_BYTES} bytes`);
+        return;
       }
       if (itemParser !== null && parserBefore !== null && itemParser === parserBefore) {
         activeItemRawBytes += sub.length;
@@ -1035,6 +1104,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
         return true;
       }
       bomState = 3;
+      setParseError('Invalid UTF-8 BOM sequence');
       return false;
     }
     if (byte === 0xbf) {
@@ -1042,6 +1112,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
       return true;
     }
     bomState = 3;
+    setParseError('Invalid UTF-8 BOM sequence');
     return false;
   }
 
@@ -1098,7 +1169,6 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
       const segmentEnd = chunk.length;
       let i = cursor;
       let boundary: 'none' | 'item' | 'token' = 'none';
-      let lastItemStartOffset = cursor;
       let closingDataArray = false;
 
       while (i < segmentEnd) {
@@ -1109,6 +1179,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
           if (i - 1 === cursor) cursor = i;
           continue;
         }
+        if (parseError) return;
         const extendsItem = !(lexerItemType === 'scalar' && isScalarDelimiter(byte));
         if (lexerItemActive && extendsItem && lexerItemBytes + 1 > MAX_SINGLE_ITEM_BYTES) {
           boundary = 'item';
@@ -1121,15 +1192,10 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
             break;
           }
         }
-        const itemStartsBefore = lexerItemStarts;
         const trackedDataBefore = lexerTrackedDataArray;
-        const itemOffset = i;
         stepLexerByte(byte, false);
         if (parseError) return;
         i += 1;
-        if (lexerItemStarts !== itemStartsBefore) {
-          lastItemStartOffset = itemOffset;
-        }
         // Only split at the tracked $.data array open/close (at most twice per
         // stream) so tiny items stay batched in one tokenizer write per chunk.
         if (lexerTrackedDataArray !== trackedDataBefore) {
@@ -1143,8 +1209,10 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
       }
 
       if (boundary === 'item') {
-        if (lastItemStartOffset > cursor) {
-          writeSliceToTokenizer(chunk.subarray(cursor, lastItemStartOffset));
+        if (i > cursor) {
+          // Flush preceding items and validate pre-cap bytes of the crossing item
+          // through the tokenizer before discarding it for byte-skipping.
+          writeSliceToTokenizer(chunk.subarray(cursor, i));
           if (parseError) return;
         }
         beginByteSkip();

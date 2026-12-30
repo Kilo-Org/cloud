@@ -594,4 +594,56 @@ describe('createItemExtractor exact byte lexer bounds', () => {
     expect(ext.getOversizedItemCount()).toBe(1);
     expect(ext.pending).toEqual([{ type: 'first' }, { type: 'second' }, { type: 'third' }]);
   });
+
+  it('rejects malformed syntax before the byte cap inside a single-write oversized item', () => {
+    const bigPad = 'x'.repeat(MAX_SINGLE_ITEM_BYTES + 1024);
+    const badBeforeCap = [
+      `{"data":[{"a" 1,"pad":"${bigPad}"}]}`,
+      `{"data":[{"x":01,"pad":"${bigPad}"}]}`,
+    ];
+    for (const payload of badBeforeCap) {
+      const ext = createItemExtractor('test-key', {
+        logErrors: false,
+        logOversizedItems: false,
+        validateStructure: true,
+      });
+      ext.tokenizer.write(encoder.encode(payload));
+      ext.tokenizer.end();
+      expect(ext.getParseError()).toBeInstanceOf(Error);
+    }
+  });
+
+  it('rejects an incomplete UTF-8 BOM prefix instead of dropping it silently', () => {
+    const body = encoder.encode('{"data":[]}');
+    const badBom = new Uint8Array(1 + body.length);
+    badBom[0] = 0xef;
+    badBom.set(body, 1);
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      validateStructure: true,
+    });
+    ext.tokenizer.write(badBom);
+    ext.tokenizer.end();
+    expect(ext.getParseError()).toBeInstanceOf(Error);
+  });
+
+  it('accepts an exact-budget scalar after a separate leading whitespace write', () => {
+    const exactScalar = '1'.repeat(MAX_SINGLE_ITEM_BYTES);
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      validateStructure: true,
+    });
+    ext.tokenizer.write(encoder.encode('{"data":['));
+    ext.tokenizer.write(encoder.encode('   '));
+    ext.tokenizer.write(encoder.encode(exactScalar));
+    ext.tokenizer.write(encoder.encode(',{"type":"after"}]}'));
+    ext.tokenizer.end();
+
+    expect(ext.getParseError()).toBeNull();
+    expect(ext.pending).toEqual([{ type: 'after' }]);
+    expect(ext.getOversizedItemCount()).toBe(0);
+    expect(ext.getSkippedItemCount()).toBe(1);
+  });
 });

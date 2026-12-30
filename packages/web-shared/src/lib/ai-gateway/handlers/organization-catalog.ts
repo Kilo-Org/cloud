@@ -3,7 +3,10 @@ import { TRPCError } from '@trpc/server';
 import type { CustomRouterDefinition } from '@kilocode/auto-routing-contracts';
 import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { getAvailableModelsForOrganization } from '@kilocode/web-shared/lib/organizations/organization-models';
+import {
+  getAvailableModelsForOrganization,
+  type OrganizationCatalogSharedReads,
+} from '@kilocode/web-shared/lib/organizations/organization-models';
 import { listUsableCustomRouters } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 import {
   addAutoRoutingModels,
@@ -55,6 +58,7 @@ export async function organizationMemberCatalog(params: {
   requireCustomRouterLookup?: boolean;
   /** An organization bot key: organization-scoped routers and shared-services connections only. */
   organizationBot?: boolean;
+  sharedReads?: OrganizationCatalogSharedReads;
 }): Promise<OpenRouterModelsResponse> {
   const catalog = getAvailableModelsForOrganization(
     params.organizationId,
@@ -68,6 +72,10 @@ export async function organizationMemberCatalog(params: {
       countryCode: params.countryCode,
       organizationBot: params.organizationBot === true,
       includeEnkrypt: false,
+      ...(params.sharedReads &&
+        params.organizationBot !== true && {
+          sharedReads: params.sharedReads,
+        }),
     }
   ).then(async result => ({
     result,

@@ -66,6 +66,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         }
       );
     }
+    if (error instanceof TRPCError && error.code === 'BAD_REQUEST') {
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
     if (
       isFeedbackTooLargeError(error) ||
       (error instanceof TRPCError && error.code === 'PAYLOAD_TOO_LARGE')

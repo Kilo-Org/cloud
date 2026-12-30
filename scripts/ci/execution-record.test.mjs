@@ -23,6 +23,8 @@ import {
   EXECUTION_RECORD_MARKER,
   EXECUTION_RECORD_SCHEMA,
   EXECUTION_RECORD_TRAILER_SCHEMA,
+  RECORD_FLUSH_MAX_MS,
+  RECORD_WRITE_TIMEOUT_MS,
   buildScriptCommandRecord,
   createExecutionRecordEmitter,
   createExecutionTreeResolver,
@@ -42,6 +44,7 @@ import { runWithFlakeTelemetry } from './run-with-flake-telemetry.mjs';
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const FIXTURES_ROOT = join(REPO_ROOT, 'scripts', 'ci', 'execution-report-fixtures');
 const WRAPPER_CLI = join(REPO_ROOT, 'scripts', 'ci', 'run-with-flake-telemetry.mjs');
+const WRAPPER_MODULE_URL = pathToFileURL(WRAPPER_CLI).href;
 const SHA = 'b'.repeat(40);
 const BASE_CONTEXT = {
   repoRoot: '/repo',
@@ -1396,6 +1399,17 @@ function waitForChildEvent(child, event, timeoutMs = 60_000) {
   });
 }
 
+const SHORT_PIPE_STALL_TIMEOUTS = { recordWriteTimeoutMs: 150, recordFlushTimeoutMs: 300 };
+const SLOW_DRAIN_TIMEOUTS = { recordWriteTimeoutMs: 150, recordFlushTimeoutMs: 5_000 };
+
+function wrapperCliScript(args, timeouts) {
+  const deps = timeouts ? `, ${JSON.stringify(timeouts)}` : '';
+  return [
+    `import { runWithFlakeTelemetryCli } from ${JSON.stringify(WRAPPER_MODULE_URL)};`,
+    `await runWithFlakeTelemetryCli(${JSON.stringify(args)}${deps});`,
+  ].join('\n');
+}
+
 function makePipeStallFixture(t, exitCode) {
   const fixture = makeFakeRunner(t, { runner: 'jest', reports: [], exitCodes: [exitCode] });
   const report = jsonReport(
@@ -1411,10 +1425,11 @@ function makePipeStallFixture(t, exitCode) {
   return fixture;
 }
 
-function spawnPipeStallWrapper(fixture) {
+function spawnPipeStallWrapper(fixture, timeouts) {
+  const args = ['--runner', 'jest', '--root', fixture.root, '--', fixture.binary];
   return spawn(
     process.execPath,
-    [WRAPPER_CLI, '--runner', 'jest', '--root', fixture.root, '--', fixture.binary],
+    ['--input-type=module', '--eval', wrapperCliScript(args, timeouts)],
     {
       cwd: fixture.repoRoot,
       env: fixture.env,
@@ -1425,7 +1440,7 @@ function spawnPipeStallWrapper(fixture) {
 
 test('wrapper exits with child status when the record write stalls on an unread pipe (exit 0)', async t => {
   const fixture = makePipeStallFixture(t, 0);
-  const child = spawnPipeStallWrapper(fixture);
+  const child = spawnPipeStallWrapper(fixture, SHORT_PIPE_STALL_TIMEOUTS);
   let stderr = '';
   child.stderr.on('data', chunk => {
     stderr += String(chunk);
@@ -1441,7 +1456,7 @@ test('wrapper exits with child status when the record write stalls on an unread 
 
 test('wrapper exits with child status when the record write stalls on an unread pipe (exit 7)', async t => {
   const fixture = makePipeStallFixture(t, 7);
-  const child = spawnPipeStallWrapper(fixture);
+  const child = spawnPipeStallWrapper(fixture, SHORT_PIPE_STALL_TIMEOUTS);
   let stderr = '';
   child.stderr.on('data', chunk => {
     stderr += String(chunk);
@@ -1477,7 +1492,7 @@ test('wrapper exits with child status when the record write stalls on an unread 
 
 test('wrapper exits with child status when the record write stalls on an unread pipe (both unread, exit 0)', async t => {
   const bothUnreadFixture = makePipeStallFixture(t, 0);
-  const bothUnreadChild = spawnPipeStallWrapper(bothUnreadFixture);
+  const bothUnreadChild = spawnPipeStallWrapper(bothUnreadFixture, SHORT_PIPE_STALL_TIMEOUTS);
   const bothUnreadResult = await waitForChildEvent(bothUnreadChild, 'exit', 60_000);
   bothUnreadChild.stdout.destroy();
   bothUnreadChild.stderr.destroy();
@@ -1487,7 +1502,7 @@ test('wrapper exits with child status when the record write stalls on an unread 
 
 test('wrapper exits with child status when the record write stalls on an unread pipe (both unread, exit 7)', async t => {
   const bothUnreadFixture = makePipeStallFixture(t, 7);
-  const bothUnreadChild = spawnPipeStallWrapper(bothUnreadFixture);
+  const bothUnreadChild = spawnPipeStallWrapper(bothUnreadFixture, SHORT_PIPE_STALL_TIMEOUTS);
   const bothUnreadResult = await waitForChildEvent(bothUnreadChild, 'exit', 60_000);
   bothUnreadChild.stdout.destroy();
   bothUnreadChild.stderr.destroy();
@@ -1526,16 +1541,7 @@ test('wrapper exits when the child fills stderr and both pipes are unread, inclu
     fixture.env.CI_EXECUTION_RECORDS = '1';
     return fixture;
   };
-  const spawnWrapper = fixture =>
-    spawn(
-      process.execPath,
-      [WRAPPER_CLI, '--runner', 'jest', '--root', fixture.root, '--', fixture.binary],
-      {
-        cwd: fixture.repoRoot,
-        env: fixture.env,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      }
-    );
+  const spawnWrapper = fixture => spawnPipeStallWrapper(fixture, SHORT_PIPE_STALL_TIMEOUTS);
   const runBothUnread = async fixture => {
     const child = spawnWrapper(fixture);
     const result = await waitForChildEvent(child, 'exit', 60_000);
@@ -1576,10 +1582,14 @@ const pipeStallScriptsModuleUrl = pathToFileURL(
   join(REPO_ROOT, 'scripts', 'ci', 'run-test-scripts.mjs')
 ).href;
 
-function pipeStallScriptsScript(suitesCode) {
+function pipeStallScriptsScript(suitesCode, timeouts) {
+  const timeoutArgs = Object.entries(timeouts ?? {})
+    .map(([name, value]) => `${name}: ${value}`)
+    .join(', ');
+  const extra = timeoutArgs.length > 0 ? `, ${timeoutArgs}` : '';
   return [
     `import { runTestScriptsCli } from ${JSON.stringify(pipeStallScriptsModuleUrl)};`,
-    `await runTestScriptsCli({ suites: ${suitesCode} });`,
+    `await runTestScriptsCli({ suites: ${suitesCode}${extra} });`,
   ].join('\n');
 }
 
@@ -1591,14 +1601,14 @@ function pipeStallFailingSuitesCode(reportBytes) {
   return `[...Array.from({ length: 27 }, (_, i) => ['pass-' + i + '-' + 'x'.repeat(8192), ['true']]), ['fail-suite', [process.execPath, '-e', ${JSON.stringify(failureOutput)}]]]`;
 }
 
-function spawnPipeStallScripts(suitesCode) {
+function spawnPipeStallScripts(suitesCode, timeouts) {
   const env = { ...process.env, CI_EXECUTION_RECORDS: '1' };
   delete env.AXIOM_API_TOKEN;
   delete env.AXIOM_CI_FLAKES_DATASET;
   delete env.AXIOM_API_URL;
   return spawn(
     process.execPath,
-    ['--input-type=module', '--eval', pipeStallScriptsScript(suitesCode)],
+    ['--input-type=module', '--eval', pipeStallScriptsScript(suitesCode, timeouts)],
     {
       cwd: REPO_ROOT,
       env,
@@ -1608,7 +1618,7 @@ function spawnPipeStallScripts(suitesCode) {
 }
 
 test('run-test-scripts exits when records stall on an unread pipe and flushes failure report (unread stdout, passing)', async () => {
-  const child = spawnPipeStallScripts(pipeStallPassingSuitesCode);
+  const child = spawnPipeStallScripts(pipeStallPassingSuitesCode, SHORT_PIPE_STALL_TIMEOUTS);
   let stderr = '';
   child.stderr.on('data', chunk => {
     stderr += String(chunk);
@@ -1623,7 +1633,7 @@ test('run-test-scripts exits when records stall on an unread pipe and flushes fa
 });
 
 test('run-test-scripts exits when records stall on an unread pipe and flushes failure report (unread stdout, failing)', async () => {
-  const child = spawnPipeStallScripts(pipeStallFailingSuitesCode(200000));
+  const child = spawnPipeStallScripts(pipeStallFailingSuitesCode(200000), SLOW_DRAIN_TIMEOUTS);
   let stderr = '';
   child.stderr.on('data', chunk => {
     stderr += String(chunk);
@@ -1660,7 +1670,7 @@ test('run-test-scripts exits when records stall on an unread pipe and flushes fa
 });
 
 test('run-test-scripts exits when records stall on an unread pipe and flushes failure report (slow stderr drain)', async () => {
-  const slowChild = spawnPipeStallScripts(pipeStallFailingSuitesCode(600000));
+  const slowChild = spawnPipeStallScripts(pipeStallFailingSuitesCode(600000), SLOW_DRAIN_TIMEOUTS);
   let slowStderr = '';
   let slowBuffered = 0;
   slowChild.stderr.on('data', chunk => {
@@ -1683,7 +1693,10 @@ test('run-test-scripts exits when records stall on an unread pipe and flushes fa
 });
 
 test('run-test-scripts exits when records stall on an unread pipe and flushes failure report (stdout closed mid-drain)', async () => {
-  const closedStdoutChild = spawnPipeStallScripts(pipeStallFailingSuitesCode(600000));
+  const closedStdoutChild = spawnPipeStallScripts(
+    pipeStallFailingSuitesCode(600000),
+    SLOW_DRAIN_TIMEOUTS
+  );
   let closedStdoutStderr = '';
   let closedStdoutBuffered = 0;
   let closedStdoutTimer = null;
@@ -1724,7 +1737,10 @@ test('run-test-scripts exits when records stall on an unread pipe and flushes fa
 });
 
 test('run-test-scripts exits when records stall on an unread pipe and flushes failure report (both unread, passing)', async () => {
-  const bothUnreadChild = spawnPipeStallScripts(pipeStallPassingSuitesCode);
+  const bothUnreadChild = spawnPipeStallScripts(
+    pipeStallPassingSuitesCode,
+    SHORT_PIPE_STALL_TIMEOUTS
+  );
   const bothUnreadResult = await waitForChildEvent(bothUnreadChild, 'exit', 60_000);
   bothUnreadChild.stdout.destroy();
   bothUnreadChild.stderr.destroy();
@@ -1733,7 +1749,10 @@ test('run-test-scripts exits when records stall on an unread pipe and flushes fa
 });
 
 test('run-test-scripts exits when records stall on an unread pipe and flushes failure report (both unread, failing)', async () => {
-  const bothUnreadChild = spawnPipeStallScripts(pipeStallFailingSuitesCode(200000));
+  const bothUnreadChild = spawnPipeStallScripts(
+    pipeStallFailingSuitesCode(200000),
+    SHORT_PIPE_STALL_TIMEOUTS
+  );
   const bothUnreadResult = await waitForChildEvent(bothUnreadChild, 'exit', 60_000);
   bothUnreadChild.stdout.destroy();
   bothUnreadChild.stderr.destroy();
@@ -3019,6 +3038,51 @@ test('emitter keeps its error listener until a timed-out write fails with EPIPE'
   assert.equal(summary.afterLate, 0);
   assert.equal(summary.writes, 1);
   assert.equal(summary.secondResult.emitted, 0);
+});
+
+test('record write and flush timeouts default to the production constants', async () => {
+  assert.equal(RECORD_WRITE_TIMEOUT_MS, 2_000);
+  assert.equal(RECORD_FLUSH_MAX_MS, 10_000);
+
+  let clock = 0;
+  let timerFn = null;
+  const writeDelays = [];
+  const stream = new EventEmitter();
+  stream.write = () => false;
+  const emitter = createExecutionRecordEmitter({
+    stream,
+    now: () => clock,
+    setTimer: (fn, ms) => {
+      writeDelays.push(ms);
+      timerFn = fn;
+      return 1;
+    },
+    clearTimer: () => {},
+  });
+  const pending = emitter.emit(decoderRecordsFor(1, { job: 'default-timeout-job' }));
+  assert.deepEqual(writeDelays, [RECORD_WRITE_TIMEOUT_MS]);
+  clock = RECORD_WRITE_TIMEOUT_MS;
+  timerFn();
+  await pending;
+  stream.removeAllListeners();
+
+  const moduleUrl = pathToFileURL(join(REPO_ROOT, 'scripts', 'ci', 'execution-record.mjs')).href;
+  const script = [
+    `import { flushOutput } from ${JSON.stringify(moduleUrl)};`,
+    'const delays = [];',
+    'globalThis.setTimeout = (fn, ms) => { delays.push(ms); return 1; };',
+    'globalThis.clearTimeout = () => {};',
+    'const stream = { writableLength: 1, write: () => false, on() {}, once() {}, off() {} };',
+    'flushOutput([stream], 123);',
+    'flushOutput([stream]);',
+    'process.stdout.write(JSON.stringify({ delays }));',
+  ].join('\n');
+  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).delays, [123, RECORD_FLUSH_MAX_MS]);
 });
 
 test('emitter serializes emits and stops queued emits after a write error', async () => {

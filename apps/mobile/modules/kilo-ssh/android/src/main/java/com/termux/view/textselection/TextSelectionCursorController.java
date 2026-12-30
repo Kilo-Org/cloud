@@ -27,6 +27,14 @@ public class TextSelectionCursorController implements CursorController {
     private final int mHandleHeight;
     private int mSelX1 = -1, mSelX2 = -1, mSelY1 = -1, mSelY2 = -1;
 
+    private boolean mRenderGeometryValid = false;
+    private int mRenderedSelX1 = -1, mRenderedSelX2 = -1, mRenderedSelY1 = -1, mRenderedSelY2 = -1;
+    private int mRenderedTopRow;
+    private float mRenderedFontWidth, mRenderedFontLineSpacing;
+    private int mRenderedViewWidth, mRenderedViewHeight;
+    private int mRenderedWindowX, mRenderedWindowY;
+    private final int[] mRenderWindowLocation = new int[2];
+
     private ActionMode mActionMode;
     private final int ACTION_COPY = 1;
     private final int ACTION_PASTE = 2;
@@ -42,6 +50,7 @@ public class TextSelectionCursorController implements CursorController {
 
     @Override
     public void show(MotionEvent event) {
+        mRenderGeometryValid = false;
         setInitialTextSelectionPosition(event);
         mStartHandle.positionAtCursor(mSelX1, mSelY1, true);
         mEndHandle.positionAtCursor(mSelX2 + 1, mSelY2, true);
@@ -72,6 +81,7 @@ public class TextSelectionCursorController implements CursorController {
 
         mSelX1 = mSelY1 = mSelX2 = mSelY2 = -1;
         mIsSelectingText = false;
+        mRenderGeometryValid = false;
 
         return true;
     }
@@ -80,12 +90,46 @@ public class TextSelectionCursorController implements CursorController {
     public void render() {
         if (!isActive()) return;
 
+        terminalView.getLocationInWindow(mRenderWindowLocation);
+        final int windowX = mRenderWindowLocation[0];
+        final int windowY = mRenderWindowLocation[1];
+        final int topRow = terminalView.getTopRow();
+        final float fontWidth = terminalView.mRenderer.getFontWidth();
+        final float fontLineSpacing = terminalView.mRenderer.getFontLineSpacing();
+        final int viewWidth = terminalView.getWidth();
+        final int viewHeight = terminalView.getHeight();
+        final boolean handlesShowing = mStartHandle.isShowing() && mEndHandle.isShowing();
+        final boolean handlesDragging = mStartHandle.isDragging() || mEndHandle.isDragging();
+
+        if (mRenderGeometryValid && handlesShowing && !handlesDragging
+            && mSelX1 == mRenderedSelX1 && mSelX2 == mRenderedSelX2
+            && mSelY1 == mRenderedSelY1 && mSelY2 == mRenderedSelY2
+            && topRow == mRenderedTopRow
+            && fontWidth == mRenderedFontWidth && fontLineSpacing == mRenderedFontLineSpacing
+            && viewWidth == mRenderedViewWidth && viewHeight == mRenderedViewHeight
+            && windowX == mRenderedWindowX && windowY == mRenderedWindowY) {
+            return;
+        }
+
         mStartHandle.positionAtCursor(mSelX1, mSelY1, false);
         mEndHandle.positionAtCursor(mSelX2 + 1, mSelY2, false);
 
         if (mActionMode != null) {
             mActionMode.invalidate();
         }
+
+        mRenderedSelX1 = mSelX1;
+        mRenderedSelX2 = mSelX2;
+        mRenderedSelY1 = mSelY1;
+        mRenderedSelY2 = mSelY2;
+        mRenderedTopRow = topRow;
+        mRenderedFontWidth = fontWidth;
+        mRenderedFontLineSpacing = fontLineSpacing;
+        mRenderedViewWidth = viewWidth;
+        mRenderedViewHeight = viewHeight;
+        mRenderedWindowX = windowX;
+        mRenderedWindowY = windowY;
+        mRenderGeometryValid = !handlesDragging;
     }
 
     public void setInitialTextSelectionPosition(MotionEvent event) {

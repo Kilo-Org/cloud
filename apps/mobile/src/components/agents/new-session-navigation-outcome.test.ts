@@ -38,20 +38,39 @@ describe('composerOnTop', () => {
 });
 
 describe('awaitComposerTop', () => {
+  function fakeClock() {
+    let time = 0;
+    return {
+      now: () => time,
+      advance: (ms: number) => {
+        time += ms;
+      },
+    };
+  }
+
   it('answers at once when the composer is already the top route', async () => {
+    const clock = fakeClock();
     const delays: number[] = [];
+    let reads = 0;
     const opened = await awaitComposerTop({
-      readState: () => stack('(tabs)', 'agent-chat/new'),
+      readState: () => {
+        reads += 1;
+        return stack('(tabs)', 'agent-chat/new');
+      },
       sleep: ms => {
         delays.push(ms);
+        clock.advance(ms);
         return Promise.resolve();
       },
+      now: clock.now,
     });
     expect(opened).toBe(true);
     expect(delays).toEqual([]);
+    expect(reads).toBe(1);
   });
 
   it('re-checks while the navigator catches up, and stops when it lands', async () => {
+    const clock = fakeClock();
     const states = [
       stack('(tabs)', 'agent-chat/[session-id]'),
       stack('(tabs)', 'agent-chat/[session-id]'),
@@ -67,24 +86,56 @@ describe('awaitComposerTop', () => {
       },
       sleep: ms => {
         delays.push(ms);
+        clock.advance(ms);
         return Promise.resolve();
       },
+      now: clock.now,
     });
     expect(opened).toBe(true);
-    expect(delays).toEqual([250, 650]);
+    expect(delays).toEqual([250, 400]);
+    expect(read).toBe(3);
   });
 
   it('reports a push that never landed', async () => {
+    const clock = fakeClock();
     const delays: number[] = [];
+    let reads = 0;
     const opened = await awaitComposerTop({
-      readState: () => stack('(tabs)', 'agent-chat/[session-id]'),
+      readState: () => {
+        reads += 1;
+        return stack('(tabs)', 'agent-chat/[session-id]');
+      },
       sleep: ms => {
         delays.push(ms);
+        clock.advance(ms);
         return Promise.resolve();
       },
+      now: clock.now,
     });
     expect(opened).toBe(false);
-    expect(delays).toEqual([250, 650]);
+    expect(delays).toEqual([250, 400]);
+    expect(reads).toBe(3);
+  });
+
+  it('does not extend past the final deadline when a sleep overshoots', async () => {
+    const clock = fakeClock();
+    const delays: number[] = [];
+    let reads = 0;
+    const opened = await awaitComposerTop({
+      readState: () => {
+        reads += 1;
+        return stack('(tabs)', 'agent-chat/[session-id]');
+      },
+      sleep: ms => {
+        delays.push(ms);
+        clock.advance(Math.max(ms, 900));
+        return Promise.resolve();
+      },
+      now: clock.now,
+    });
+    expect(opened).toBe(false);
+    expect(delays).toEqual([250, 0]);
+    expect(reads).toBe(3);
   });
 });
 

@@ -8,6 +8,8 @@ import {
   EnkryptLimitsInputSchema,
   DEFAULT_ENKRYPT_LIMITS,
   OrganizationFeaturesInputSchema,
+  ORGANIZATION_FEATURES,
+  ORGANIZATION_FEATURE_DESCRIPTIONS,
   NOTE_MAX_LENGTH,
   VERCEL_ROUTING_OPT_OUT_MODEL_MAX_LENGTH,
   VERCEL_ROUTING_OPT_OUT_MODELS_MAX_COUNT,
@@ -205,7 +207,6 @@ describe('GatewayOrganizationFeaturesConfigSchema', () => {
   test('enables no feature for a configuration without organization features', () => {
     expect(GatewayOrganizationFeaturesConfigSchema.parse({}).organization_features).toEqual({
       byok_private_providers: [],
-      org_permission_policy: [],
     });
   });
 
@@ -216,7 +217,6 @@ describe('GatewayOrganizationFeaturesConfigSchema', () => {
       }).organization_features
     ).toEqual({
       byok_private_providers: ['00000000-0000-4000-8000-000000000001'],
-      org_permission_policy: [],
     });
   });
 
@@ -234,7 +234,6 @@ describe('GatewayOrganizationFeaturesConfigSchema', () => {
       }).organization_features
     ).toEqual({
       byok_private_providers: ['00000000-0000-4000-8000-000000000002'],
-      org_permission_policy: ['00000000-0000-4000-8000-000000000003'],
     });
   });
 });
@@ -249,8 +248,12 @@ test('lowercases stored organization IDs', () => {
     }).organization_features
   ).toEqual({
     byok_private_providers: ['9d278969-5453-4ae3-a51f-a8d2274a7b56'],
-    org_permission_policy: ['9d278969-5453-4ae3-a51f-a8d2274a7b56'],
   });
+});
+
+test('lists only the remaining organization features', () => {
+  expect(ORGANIZATION_FEATURES).toEqual(['byok_private_providers']);
+  expect(ORGANIZATION_FEATURE_DESCRIPTIONS).not.toHaveProperty('org_permission_policy');
 });
 
 describe('OrganizationFeaturesInputSchema', () => {
@@ -261,14 +264,10 @@ describe('OrganizationFeaturesInputSchema', () => {
           '9D278969-5453-4AE3-A51F-A8D2274A7B56',
           '9d278969-5453-4ae3-a51f-a8d2274a7b56',
         ],
-        org_permission_policy: [
-          '9D278969-5453-4AE3-A51F-A8D2274A7B56',
-          '9d278969-5453-4ae3-a51f-a8d2274a7b56',
-        ],
+        org_permission_policy: ['9d278969-5453-4ae3-a51f-a8d2274a7b56'],
       })
     ).toEqual({
       byok_private_providers: ['9d278969-5453-4ae3-a51f-a8d2274a7b56'],
-      org_permission_policy: ['9d278969-5453-4ae3-a51f-a8d2274a7b56'],
     });
   });
 
@@ -276,7 +275,6 @@ describe('OrganizationFeaturesInputSchema', () => {
     expect(
       OrganizationFeaturesInputSchema.safeParse({
         byok_private_providers: ['kilo'],
-        org_permission_policy: [],
       }).success
     ).toBe(false);
   });

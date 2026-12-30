@@ -12,7 +12,7 @@
     "zod": "catalog:"
   },
   "scripts": {
-    "test": "vitest run && vitest run --config vitest.workers.config.ts",
+    "test": "VITEST_MAX_WORKERS=1 vitest run --config vitest.workers.config.ts & workers_pid=$!; vitest run & node_pid=$!; wait $workers_pid; workers_ec=$?; wait $node_pid; node_ec=$?; test $workers_ec -eq 0 -a $node_ec -eq 0",
     "test:watch": "vitest",
     "typecheck": "tsrs --noEmit && tsrs --noEmit -p tsconfig.workers.json",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json packages/encryption/src packages/encryption/test"

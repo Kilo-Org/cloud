@@ -1,5 +1,7 @@
 export const ACTIVE_REMEDIATION_ATTEMPT_STATUSES = ['queued', 'launching', 'running'] as const;
 
+export const ACTIVE_ANALYSIS_STATUSES = ['pending', 'running'] as const;
+
 export const AUTOMATIC_REMEDIATION_DEDUPE_STATUSES = [
   'queued',
   'launching',
@@ -19,6 +21,7 @@ export const RETRYABLE_REMEDIATION_TERMINAL_STATUSES = [
 export const PR_OPENED_REMEDIATION_STATUS = 'pr_opened' as const;
 
 export type ActiveRemediationAttemptStatus = (typeof ACTIVE_REMEDIATION_ATTEMPT_STATUSES)[number];
+export type ActiveAnalysisStatus = (typeof ACTIVE_ANALYSIS_STATUSES)[number];
 export type AutomaticRemediationDedupeStatus =
   (typeof AUTOMATIC_REMEDIATION_DEDUPE_STATUSES)[number];
 export type RetryableRemediationTerminalStatus =
@@ -30,6 +33,10 @@ function statusIsOneOf(status: string | null | undefined, statuses: readonly str
 
 export function isActiveRemediationStatus(status: string | null | undefined): boolean {
   return statusIsOneOf(status, ACTIVE_REMEDIATION_ATTEMPT_STATUSES);
+}
+
+export function isActiveAnalysisStatus(status: string | null | undefined): boolean {
+  return statusIsOneOf(status, ACTIVE_ANALYSIS_STATUSES);
 }
 
 export function isAutomaticRemediationDedupeStatus(status: string | null | undefined): boolean {

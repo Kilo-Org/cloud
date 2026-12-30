@@ -3,11 +3,45 @@ import {
   parseCustomRouterModelId,
   type CustomRouterReference,
 } from '@kilocode/auto-routing-contracts';
+import type { Organization } from '@kilocode/db/schema';
 import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { ORGANIZATION_AUTO_TARGET_MODELS } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
-import { readModelAllowList } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
+import {
+  ORG_AUTO_MODEL,
+  ORGANIZATION_AUTO_TARGET_MODELS,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import {
+  hasEnforcedModelRestrictions,
+  readModelAllowList,
+} from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 export { MAX_ORGANIZATION_AUTO_ROUTES } from '@kilocode/db/schema-types';
+
+type OrganizationAutoState = {
+  plan?: Organization['plan'];
+  settings?: OrganizationSettings;
+};
+
+export function isOrganizationAutoEligible(
+  organization: { plan?: Organization['plan'] } | undefined
+): boolean {
+  if (!organization?.plan) return false;
+  return hasEnforcedModelRestrictions({ plan: organization.plan });
+}
+
+export function isOrganizationAutoConfigured(
+  organization: OrganizationAutoState | undefined
+): boolean {
+  return isOrganizationAutoEligible(organization) && !!organization?.settings?.org_auto_model;
+}
+
+export function isOrganizationAutoEnabled(
+  organization: OrganizationAutoState | undefined
+): boolean {
+  return (
+    isOrganizationAutoConfigured(organization) &&
+    organization?.settings?.default_model === ORG_AUTO_MODEL.id
+  );
+}
 
 export function hasOrganizationAutoRoute(
   routes: Record<string, string> | undefined,

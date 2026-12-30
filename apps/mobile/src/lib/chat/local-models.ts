@@ -15,8 +15,7 @@ import {
   nativeModelClient,
   type NativeModelEvent,
 } from './native-model-client';
-import { omittedTools } from './native-tool-schema';
-import { offeredTools } from './offered-tools';
+import { omittedToolsCached } from './native-tool-omission-cache';
 
 /** One on-device provider. The harness still owns the conversation; this supplies inference. */
 export type LocalModelProvider = {
@@ -104,23 +103,62 @@ function systemFacts(availability: NativeAvailability | undefined): ModelFacts {
   };
 }
 
+function sameAvailability(a: NativeAvailability, b: NativeAvailability): boolean {
+  return (
+    a.status === b.status &&
+    a.reason === b.reason &&
+    a.modelId === b.modelId &&
+    a.contextWindow === b.contextWindow &&
+    a.maxOutputTokens === b.maxOutputTokens &&
+    a.systemInstructions === b.systemInstructions &&
+    a.tokenCounting === b.tokenCounting &&
+    a.images === b.images &&
+    a.maxImages === b.maxImages &&
+    a.tools === b.tools
+  );
+}
+
 function systemModelProvider(
   provider: SystemProvider,
   native: SystemModelModule
 ): LocalModelProvider {
-  const availability = async () => {
-    let answer = UNANSWERED;
-    try {
-      answer = await native.availability();
-    } catch {
-      // An unanswered check reads as unavailable, so a send fails explicitly.
+  let inFlight: Promise<NativeAvailability> | undefined = undefined;
+  const availability = (): Promise<NativeAvailability> => {
+    if (inFlight !== undefined) {
+      return inFlight;
     }
-    known.set(provider, answer);
-    statuses = statusesOf();
-    for (const listener of listeners) {
-      listener();
-    }
-    return answer;
+    const call = (async () => {
+      let pending: Promise<NativeAvailability> = Promise.resolve(UNANSWERED);
+      try {
+        pending = native.availability();
+      } catch {
+        // An unanswered check reads as unavailable, so a send fails explicitly.
+      }
+      // Yield so the slot is assigned before this check can settle and clear it.
+      await Promise.resolve();
+      try {
+        let answer = UNANSWERED;
+        try {
+          answer = await pending;
+        } catch {
+          // An unanswered check reads as unavailable, so a send fails explicitly.
+        }
+        const previous = known.get(provider);
+        if (previous !== undefined && sameAvailability(previous, answer)) {
+          return previous;
+        }
+        known.set(provider, answer);
+        statuses = statusesOf();
+        for (const listener of listeners) {
+          listener();
+        }
+        return answer;
+      } finally {
+        inFlight = undefined;
+      }
+    })();
+    inFlight = call;
+    return call;
   };
   return {
     availability,
@@ -228,7 +266,7 @@ export function toolUseOf(
   const tools: string[] = [];
   const toolNames = new Set<string>();
   let option = false;
-  for (const omission of omittedTools(offeredTools(offered))) {
+  for (const omission of omittedToolsCached(offered)) {
     if (omission.kind === 'tool') {
       if (!toolNames.has(omission.tool)) {
         toolNames.add(omission.tool);

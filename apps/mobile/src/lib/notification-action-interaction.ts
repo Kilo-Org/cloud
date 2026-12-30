@@ -347,8 +347,15 @@ export async function runNeedsInputInteraction({
           ack: fencedAck,
         }),
       });
-      if (wait.kind === 'aborted' || wait.kind === 'stale') {
-        return wait.kind === 'stale' && isFenceCurrent() ? 'unavailable' : 'retryable';
+      if (wait.kind === 'aborted') {
+        return 'retryable';
+      }
+      if (wait.kind === 'stale') {
+        if (!isFenceCurrent()) {
+          return 'retryable';
+        }
+        fencedAck(kiloSessionId, answeredStatus, ackRaiseId);
+        return 'unavailable';
       }
       let requestId = wait.kind === 'found' ? wait.requestId : null;
       if (requestId === null) {

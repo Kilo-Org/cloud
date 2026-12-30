@@ -6,6 +6,8 @@ import {
   RESERVED_TRIGGER_IDS,
   TRIGGER_ID_MAX_LENGTH,
   TRIGGER_ID_MIN_CREATE_LENGTH,
+  decodeWebhookTriggerCursor,
+  encodeWebhookTriggerCursor,
   isReservedTriggerId,
   isValidWebhookTriggerMode,
   meetsWebhookSecretStrength,
@@ -87,5 +89,26 @@ describe('meetsWebhookSecretStrength', () => {
   it('leaves a missing optional secret to the caller', () => {
     expect(meetsWebhookSecretStrength(undefined)).toBe(true);
     expect(meetsWebhookSecretStrength(null)).toBe(true);
+  });
+});
+
+describe('webhook trigger list cursors', () => {
+  const cursor = {
+    createdAt: '2026-01-01 00:00:00.123456+00',
+    id: '00000000-0000-4000-8000-000000000010',
+  };
+
+  it('round-trips the full-precision timestamp and id', () => {
+    const encoded = encodeWebhookTriggerCursor(cursor);
+    expect(encoded).toContain(cursor.createdAt);
+    expect(decodeWebhookTriggerCursor(encoded)).toEqual(cursor);
+  });
+
+  it('rejects malformed cursors instead of resolving them against a row', () => {
+    expect(decodeWebhookTriggerCursor('')).toBeNull();
+    expect(decodeWebhookTriggerCursor(cursor.id)).toBeNull();
+    expect(decodeWebhookTriggerCursor(`not-a-timestamp|${cursor.id}`)).toBeNull();
+    expect(decodeWebhookTriggerCursor(`${cursor.createdAt}|not-a-uuid`)).toBeNull();
+    expect(decodeWebhookTriggerCursor(`${cursor.createdAt}|${cursor.id}|extra`)).toBeNull();
   });
 });

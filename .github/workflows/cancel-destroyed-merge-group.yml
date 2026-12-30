@@ -15,7 +15,8 @@ permissions:
 
 jobs:
   cancel:
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    # Pure GitHub API shell work: the free GitHub-hosted runner avoids both Blacksmith billing and KWF pool capacity.
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Cancel in-flight runs for destroyed merge group

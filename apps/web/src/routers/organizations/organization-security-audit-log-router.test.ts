@@ -4,11 +4,15 @@ import { organization_memberships, security_audit_log } from '@kilocode/db/schem
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
-  createBearerCallerForUser,
-  createCallerForUser,
-  createSessionCallerForUser,
-} from '@/routers/test-utils';
+  createBearerCallerForRouter,
+  createCallerForRouter,
+  createSessionCallerForRouter,
+  type CallerForRouterOptions,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { organizationSecurityAuditLogRouter } from './organization-security-audit-log-router';
 import {
   ALLOWED_ADMIN_ADDRESS,
   OFF_NETWORK_ADDRESS,
@@ -17,6 +21,16 @@ import {
 } from '@/tests/helpers/admin-network.helper';
 
 import { SecurityAuditLogAction } from '@/lib/security-agent/core/enums';
+
+const testRouter = createTRPCRouter({
+  organizations: createTRPCRouter({ securityAuditLog: organizationSecurityAuditLogRouter }),
+});
+const createBearerCallerForUser = (userId: string) =>
+  createBearerCallerForRouter(testRouter, userId);
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 const COLUMNS = [
   'id',

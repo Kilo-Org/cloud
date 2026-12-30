@@ -19,6 +19,7 @@ import {
   briefingSyncDelayMs,
   canReadBriefingContext,
   currentBriefingRefetchInterval,
+  nextHomeBriefingBoundaryAt,
   parseBriefingSafeguardInput,
   readableBriefingOrganizationIds,
   visibleHomeBriefing,
@@ -98,6 +99,66 @@ describe('visibleHomeBriefing', () => {
         now,
       })
     ).toBeUndefined();
+  });
+});
+
+describe('nextHomeBriefingBoundaryAt', () => {
+  it('returns the earliest publication or hide boundary in the future', () => {
+    const beforePublish = Date.parse('2026-10-15T07:00:00Z');
+    expect(
+      nextHomeBriefingBoundaryAt([report], null, {
+        dismissedReportIds: [],
+        now: beforePublish,
+      })
+    ).toBe(Date.parse(report.publishedAt ?? ''));
+    expect(nextHomeBriefingBoundaryAt([report], null, { dismissedReportIds: [], now })).toBe(
+      Date.parse(report.morningEndAt)
+    );
+  });
+
+  it('uses the earlier of expiry and morning end as the hide boundary', () => {
+    expect(
+      nextHomeBriefingBoundaryAt([{ ...report, expiresAt: '2026-10-15T10:00:00Z' }], null, {
+        dismissedReportIds: [],
+        now,
+      })
+    ).toBe(Date.parse('2026-10-15T10:00:00Z'));
+    expect(
+      nextHomeBriefingBoundaryAt([{ ...report, expiresAt: '2026-10-16T12:00:00Z' }], null, {
+        dismissedReportIds: [],
+        now,
+      })
+    ).toBe(Date.parse(report.morningEndAt));
+  });
+
+  it('ignores reports that can never be visible and boundaries at or before now', () => {
+    const hiddenReports = [
+      { ...report, context: { ...report.context, organizationId: 'other-org' } },
+      { ...report, publishedAt: null },
+      { ...report, dismissedAt: '2026-10-15T08:30:00Z' },
+      { ...report, scorecard: { ...report.scorecard, sessions: 0 } },
+      { ...report, publishedAt: 'not-a-timestamp' },
+      { ...report, expiresAt: 'not-a-timestamp' },
+      { ...report, morningEndAt: 'not-a-timestamp' },
+    ];
+    expect(
+      nextHomeBriefingBoundaryAt(hiddenReports, null, {
+        dismissedReportIds: [],
+        now: Date.parse('2026-10-15T07:00:00Z'),
+      })
+    ).toBeNull();
+    expect(
+      nextHomeBriefingBoundaryAt([report], null, {
+        dismissedReportIds: ['report-1'],
+        now: Date.parse('2026-10-15T07:00:00Z'),
+      })
+    ).toBeNull();
+    expect(
+      nextHomeBriefingBoundaryAt([report], null, {
+        dismissedReportIds: [],
+        now: Date.parse(report.morningEndAt),
+      })
+    ).toBeNull();
   });
 });
 

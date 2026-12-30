@@ -121,12 +121,15 @@ describe('DoltHub OAuth connect route owner authorization', () => {
     expect(mockedCaptureException).not.toHaveBeenCalled();
   });
 
-  test('checks membership before consulting the organization SSO policy', async () => {
+  test('membership denial wins over a concurrent SSO failure', async () => {
     mockedEnsureMemberOrganizationAccess.mockRejectedValueOnce(
       new TRPCError({
         code: 'UNAUTHORIZED',
         message: 'You do not have access to this organization',
       })
+    );
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
     );
 
     const response = await handlePlatformOAuthConnect(
@@ -137,7 +140,11 @@ describe('DoltHub OAuth connect route owner authorization', () => {
     expect(redirectPath(response)).toBe(
       `/organizations/${ORGANIZATION_ID}/integrations/dolthub?error=organization_access_required`
     );
-    expect(mockAssertOrganizationSso).not.toHaveBeenCalled();
+    expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
+      expect.objectContaining({ browserSso: {} }),
+      ORGANIZATION_ID.toLowerCase()
+    );
+    expect(mockedGetDoltHubOAuthUrl).not.toHaveBeenCalled();
   });
 
   test('fails closed when the organization SSO policy is unavailable', async () => {

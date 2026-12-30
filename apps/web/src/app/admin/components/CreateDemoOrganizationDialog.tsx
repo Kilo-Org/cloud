@@ -17,8 +17,7 @@ import { Label } from '@/components/ui/label';
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
 import { isAllowedSalesDemoEmail } from '@/lib/organizations/sales-demo-email';
-
-const ALREADY_OWNS_DEMO_PREFIX = 'ALREADY_OWNS_DEMO:';
+import { parseAlreadyOwnsDemoMessage } from '@/lib/organizations/sales-demo-conflict';
 
 type CreateDemoOrganizationDialogProps = {
   open: boolean;
@@ -62,16 +61,10 @@ export function CreateDemoOrganizationDialog({
           return;
         }
 
-        if (code === 'CONFLICT' && message.startsWith(ALREADY_OWNS_DEMO_PREFIX)) {
-          // Wire format from salesDemoRouter.create: ALREADY_OWNS_DEMO:<organizationId>:<organizationName>.
-          // Split on the first colon because organizationId has no colons while organizationName may.
-          const rest = message.slice(ALREADY_OWNS_DEMO_PREFIX.length);
-          const firstColon = rest.indexOf(':');
-          if (firstColon !== -1) {
-            setConflictLink({
-              organizationId: rest.slice(0, firstColon),
-              organizationName: rest.slice(firstColon + 1),
-            });
+        if (code === 'CONFLICT') {
+          const conflict = parseAlreadyOwnsDemoMessage(message);
+          if (conflict) {
+            setConflictLink(conflict);
             return;
           }
         }

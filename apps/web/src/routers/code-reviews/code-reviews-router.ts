@@ -6,6 +6,7 @@
  */
 
 import {
+  isInFlightReviewStatus,
   isRetriggerableReviewStatus,
   isTerminalReviewStatus,
 } from '@kilocode/app-shared/code-review';
@@ -140,6 +141,18 @@ function buildReviewStreamInfo(
     status: attempt?.status ?? review.status,
     agentVersion: review.agent_version ?? 'v1',
   };
+}
+
+function resolveDefaultCodeReviewAttempt(
+  attempts: readonly CloudAgentCodeReviewAttempt[]
+): CloudAgentCodeReviewAttempt | null {
+  const latestAttempt = attempts.at(-1);
+  if (!latestAttempt) return null;
+  if (isInFlightReviewStatus(latestAttempt.status)) return latestAttempt;
+  const latestCompletedAttempt = [...attempts]
+    .reverse()
+    .find(attempt => attempt.status === 'completed');
+  return latestCompletedAttempt ?? latestAttempt;
 }
 
 function invalidateCodeReviewTranscriptCache(review: CloudAgentCodeReview): void {
@@ -555,6 +568,10 @@ export const codeReviewRouter = createTRPCRouter({
               execution_id: null,
             }));
 
+        // Stream metadata for the default attempt is derived from the raw rows
+        // already loaded and authorized above, before identifier redaction, so
+        // the detail prefetch does not need a second authorized lookup.
+        const defaultAttempt = resolveDefaultCodeReviewAttempt(attempts);
         return successResult({
           review: {
             ...visibleReview,
@@ -566,6 +583,7 @@ export const codeReviewRouter = createTRPCRouter({
           tokenUsage,
           sessionCostMusd: billingUsage?.totalCostMusd ?? null,
           containerCostMusd,
+          streamInfo: successResult(buildReviewStreamInfo(review, defaultAttempt)),
         });
       } catch (error) {
         if (error instanceof TRPCError) {

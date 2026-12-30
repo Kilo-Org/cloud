@@ -44,6 +44,25 @@ describe('android widget contract', () => {
     expect(ANDROID_WIDGET_NAME).toBe(sharedContract.widgetName);
   });
 
+  it('disables periodic widget updates while preserving placement and sizing', () => {
+    const config = JSON.parse(readFileSync(widgetConfigPath, 'utf8')) as {
+      widgets?: Record<string, unknown>[];
+    };
+    const widget = config.widgets?.[0];
+
+    expect(widget).toEqual({
+      name: 'ActiveAgentsWidget',
+      minWidth: '110dp',
+      minHeight: '40dp',
+      targetCellWidth: 4,
+      targetCellHeight: 4,
+      maxResizeWidth: '440dp',
+      maxResizeHeight: '400dp',
+      resizeMode: 'horizontal|vertical',
+      updatePeriodMillis: 0,
+    });
+  });
+
   it('derives label and description resource names from the canonical name', () => {
     expect(widgetStringResourceName(ANDROID_WIDGET_NAME, 'label')).toBe(
       'widget_activeagentswidget_label'

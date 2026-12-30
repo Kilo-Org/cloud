@@ -1,14 +1,14 @@
 'use client';
 import React from 'react';
 import { Scissors, Image, FileText, AlertCircle, Clock, LoaderCircle } from 'lucide-react';
-import LinkifyIt from 'linkify-it';
+import { LinkifyIt } from 'linkify-it';
 import { TimeAgo } from '@/components/shared/TimeAgo';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { stripImageContext } from '@/lib/cloud-agent/message-utils';
 import { toSafeHttpUrl } from '@/lib/safe-http-url';
 import { isTextPart, type Part, type CompactionPart, type FilePart } from './types';
 import type { DeliveryBadge } from './delivery-badge';
-const linkify = new LinkifyIt();
+const linkify = new LinkifyIt({ urlAuth: true, maxLength: Number.MAX_SAFE_INTEGER });
 
 export function TextWithLinks({ text }: { text: string }) {
   const parts: React.ReactNode[] = [];

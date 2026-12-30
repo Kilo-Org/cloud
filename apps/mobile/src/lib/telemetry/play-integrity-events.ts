@@ -101,6 +101,14 @@ type PlayIntegrityTags =
       'play_integrity.error_code': PlayIntegrityErrorCode;
     };
 
+const PLAY_INTEGRITY_UNAVAILABLE_CODES: ReadonlySet<PlayIntegrityErrorCode> = new Set([
+  'ERR_APP_INTEGRITY_API_NOT_AVAILABLE',
+  'ERR_APP_INTEGRITY_APP_NOT_INSTALLED',
+  'ERR_APP_INTEGRITY_APP_UID_MISMATCH',
+  'ERR_APP_INTEGRITY_PLAY_SERVICES_NOT_FOUND',
+  'ERR_APP_INTEGRITY_PLAY_STORE_NOT_FOUND',
+]);
+
 function recognizedErrorCode(error: unknown): PlayIntegrityErrorCode | undefined {
   const parsed = integrityErrorSchema.safeParse(error);
   if (!parsed.success) {
@@ -108,6 +116,16 @@ function recognizedErrorCode(error: unknown): PlayIntegrityErrorCode | undefined
   }
   const recognized = playIntegrityErrorCodeSchema.safeParse(parsed.data.code);
   return recognized.success ? recognized.data : undefined;
+}
+
+/**
+ * True when an Android Play Integrity failure indicates the device permanently lacks a usable
+ * Play Services / Play Store integrity runtime (for example GrapheneOS or de-Googled Android),
+ * distinct from transient network, server, or rate-limit errors.
+ */
+export function isPlayIntegrityUnavailableError(error: unknown): boolean {
+  const code = recognizedErrorCode(error);
+  return code !== undefined && PLAY_INTEGRITY_UNAVAILABLE_CODES.has(code);
 }
 
 /** The producer tags for one native Play Integrity rejection. */

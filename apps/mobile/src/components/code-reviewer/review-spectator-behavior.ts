@@ -1,6 +1,11 @@
 import {
   getCodeReviewDisplayBehavior,
   isTerminalReviewStatus,
+  mergeSessionMessages as mergeSessionMessagesShared,
+  readSessionMessagesCursor as readSessionMessagesCursorShared,
+  readSessionMessagesStreamInfo as readSessionMessagesStreamInfoShared,
+  type SessionMessagesEntriesAdapter,
+  type SessionMessagesResult,
 } from '@kilocode/app-shared/code-review';
 import {
   type GetSessionMessagesResult,
@@ -27,28 +32,16 @@ type SessionMessagesWithCursor = Extract<GetSessionMessagesResult, { success: tr
   streamInfo?: ReviewSpectatorStreamInfo;
 };
 
-type SessionMessagesStreamInfoCarrier = {
-  streamInfo?: ReviewSpectatorStreamInfo;
+const transcriptEntriesAdapter: SessionMessagesEntriesAdapter<SessionMessageEntry> = {
+  create: entries => entries as SessionMessageEntry[],
+  applyIncremental: (base, fromIndex, incoming) => [...base.slice(0, fromIndex), ...incoming],
 };
-
-function readStreamInfo(
-  data: GetSessionMessagesResult | undefined
-): ReviewSpectatorStreamInfo | undefined {
-  return data === undefined ? undefined : (data as SessionMessagesStreamInfoCarrier).streamInfo;
-}
 
 /** Extract the latest stream metadata from a transcript success or failure. */
 export function readSessionMessagesStreamInfo(
   data: GetSessionMessagesResult | undefined
 ): ReviewSpectatorStreamInfo | undefined {
-  return readStreamInfo(data);
-}
-
-function clampFromIndex(fromIndex: number | undefined, length: number): number {
-  if (fromIndex === undefined || !Number.isFinite(fromIndex)) {
-    return length;
-  }
-  return Math.min(Math.max(fromIndex, 0), length);
+  return readSessionMessagesStreamInfoShared<ReviewSpectatorStreamInfo>(data);
 }
 
 function sharedEntryPrefixLength(
@@ -68,60 +61,25 @@ function sharedEntryPrefixLength(
 export function readSessionMessagesCursor(
   data: GetSessionMessagesResult | undefined
 ): string | undefined {
-  if (!data?.success) {
-    return undefined;
-  }
-  return (data as SessionMessagesWithCursor).nextCursor;
+  return readSessionMessagesCursorShared(data);
 }
 
 /**
  * Merge an incremental transcript delta onto the cached transcript. Idle polls
- * return the cached result object so memoized consumers do no work, and a
- * transient empty full snapshot keeps the last non-empty transcript and cursor.
+ * return the cached result object so memoized consumers do no work, an empty
+ * delta with mismatched metadata retains the cached entries, and a transient
+ * empty full snapshot keeps the last non-empty transcript and cursor.
  */
 export function mergeSessionMessages(
   previous: GetSessionMessagesResult | undefined,
   response: GetSessionMessagesResult
 ): GetSessionMessagesResult {
-  const streamInfo = readStreamInfo(response) ?? readStreamInfo(previous);
-  const preserveStreamInfo = (result: GetSessionMessagesResult): GetSessionMessagesResult => {
-    if (streamInfo === undefined || readStreamInfo(result) === streamInfo) {
-      return result;
-    }
-    const carrier: SessionMessagesStreamInfoCarrier = { streamInfo };
-    return { ...result, ...carrier };
-  };
-  if (!response.success) {
-    return preserveStreamInfo(response);
-  }
-  const next = response as SessionMessagesWithCursor;
-  if (previous === undefined || !previous.success) {
-    return preserveStreamInfo(response);
-  }
-  const cached = previous as SessionMessagesWithCursor;
-  if (next.incremental === true) {
-    const cachedLength = cached.entries.length;
-    const fromIndex = clampFromIndex(next.fromIndex, cachedLength);
-    if (next.entries.length === 0) {
-      if (next.fromIndex === cachedLength && next.nextCursor === cached.nextCursor) {
-        return preserveStreamInfo(previous);
-      }
-      if (cachedLength > 0) {
-        const retained: SessionMessagesWithCursor = { ...next, entries: cached.entries };
-        return preserveStreamInfo(retained);
-      }
-      return preserveStreamInfo(response);
-    }
-    const merged: SessionMessagesWithCursor = {
-      ...next,
-      entries: [...cached.entries.slice(0, fromIndex), ...next.entries],
-    };
-    return preserveStreamInfo(merged);
-  }
-  if (next.entries.length === 0 && cached.entries.length > 0) {
-    return preserveStreamInfo(previous);
-  }
-  return preserveStreamInfo(response);
+  const merge = mergeSessionMessagesShared as (
+    previous: SessionMessagesResult<SessionMessageEntry, ReviewSpectatorStreamInfo> | undefined,
+    incoming: SessionMessagesResult<SessionMessageEntry, ReviewSpectatorStreamInfo>,
+    adapter: SessionMessagesEntriesAdapter<SessionMessageEntry>
+  ) => SessionMessagesResult<SessionMessageEntry, ReviewSpectatorStreamInfo>;
+  return merge(previous, response, transcriptEntriesAdapter) as GetSessionMessagesResult;
 }
 
 /**

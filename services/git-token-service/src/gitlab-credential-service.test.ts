@@ -21,6 +21,10 @@ import {
   type GitLabCredentialStore,
   type GitLabForgeGrantState,
 } from './gitlab-credential-service.js';
+import {
+  GITLAB_OAUTH_REFRESH_BUFFER_MS,
+  needsGitLabOAuthRefresh,
+} from './lib/gitlab-oauth-expiry.js';
 import type { AuthorizedGitLabIntegration } from './gitlab-lookup-service.js';
 
 const now = '2026-07-13T12:00:00.000Z';
@@ -112,6 +116,18 @@ function encryptedProjectTokenFixture() {
     ),
   };
 }
+
+describe('needsGitLabOAuthRefresh', () => {
+  it('treats credentials as due at or before exactly five minutes before expiry', () => {
+    const nowMs = Date.parse(now);
+    expect(GITLAB_OAUTH_REFRESH_BUFFER_MS).toBe(5 * 60 * 1000);
+    expect(needsGitLabOAuthRefresh(null, nowMs)).toBe(true);
+    expect(needsGitLabOAuthRefresh('', nowMs)).toBe(true);
+    expect(needsGitLabOAuthRefresh('2026-07-13T12:05:00.000Z', nowMs)).toBe(true);
+    expect(needsGitLabOAuthRefresh('2026-07-13T12:05:00.001Z', nowMs)).toBe(false);
+    expect(needsGitLabOAuthRefresh('not-a-date', nowMs)).toBe(false);
+  });
+});
 
 describe('GitLabCredentialService', () => {
   it('resolves a matching encrypted integration PAT', async () => {
@@ -222,6 +238,63 @@ describe('GitLabCredentialService', () => {
       source: { type: 'integration' },
     });
   });
+
+  it.each([
+    ['exactly at the refresh buffer', '2026-07-13T12:05:00.000Z', 'temporarily_unavailable'],
+    ['just after the refresh buffer', '2026-07-13T12:05:00.001Z', 'available'],
+  ])(
+    'gates OAuth refresh when expiry is %s',
+    async (_label, accessTokenExpiresAt, expectedStatus) => {
+      const fixture = encryptedOAuthFixture();
+      const store: GitLabCredentialStore = {
+        findCredential: async () => ({
+          parent: {
+            integrationId: 'integration-1',
+            platform: 'gitlab',
+            integrationType: 'oauth',
+            integrationStatus: 'active',
+            ownedByUserId: 'user-1',
+            ownedByOrganizationId: null,
+            providerBaseUrl: 'https://gitlab.example.com',
+          },
+          credential: {
+            id: 'oauth-credential-1',
+            platform_integration_id: 'integration-1',
+            authorized_by_user_id: 'user-1',
+            provider_subject_id: '123',
+            provider_subject_login: 'octocat',
+            provider_base_url: 'https://gitlab.example.com',
+            access_token_encrypted: fixture.tokenEncrypted,
+            access_token_expires_at: accessTokenExpiresAt,
+            refresh_token_encrypted: 'encrypted-refresh-token',
+            refresh_token_expires_at: null,
+            oauth_client_secret_encrypted: null,
+            credential_version: 1,
+            revoked_at: null,
+            revocation_reason: null,
+            last_used_at: null,
+            created_at: now,
+            updated_at: now,
+          },
+        }),
+        hasProjectCredentialCandidates: async () => false,
+        verifyFence: async () => true,
+        markUsed: async () => true,
+      };
+
+      const result = await new GitLabCredentialService(store, fixture.crypto, undefined, () =>
+        Date.parse(now)
+      ).getCredential(
+        { userId: 'user-1' },
+        { credential: 'integration', integrationId: 'integration-1' }
+      );
+
+      expect(result.status).toBe(expectedStatus);
+      if (expectedStatus === 'available') {
+        expect(result).toMatchObject({ token: 'oauth-access-secret' });
+      }
+    }
+  );
 
   it('refreshes an expired OAuth credential through the locked refresher', async () => {
     const fixture = encryptedOAuthFixture();
@@ -363,6 +436,7 @@ describe('GitLabCredentialService', () => {
             ownedByOrganizationId: null,
             providerBaseUrl: 'https://gitlab.example.com',
             providerSubjectId: '123',
+            forgeGrantState: { status: 'absent' },
           },
           credential: {
             id: '00000000-0000-4000-8000-000000000001',

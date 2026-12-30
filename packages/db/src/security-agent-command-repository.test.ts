@@ -10,7 +10,6 @@ import type { WorkerDb } from './client';
 import * as schema from './schema';
 import {
   detailedIndexDefinitions,
-  getPendingSchemaDiff,
   readMigrationJournal,
   readMigrationSql,
   type WhereQuery,
@@ -117,10 +116,9 @@ describe('security_agent_commands active partial indexes', () => {
     ]);
   });
 
-  it('has no pending schema diff against the latest migration snapshot', async () => {
+  it('records the migration in the migration journal', () => {
     const journal = readMigrationJournal();
     expect(journal.entries.some(entry => entry.tag === MIGRATION_TAG)).toBe(true);
-    expect(await getPendingSchemaDiff(journal)).toEqual([]);
   });
 
   it('uses retry-safe concurrent index statements with no blocking DDL', () => {

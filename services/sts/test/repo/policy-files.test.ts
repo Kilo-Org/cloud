@@ -961,7 +961,7 @@ environmentGrants:
     }
   });
 
-  it('grants kwf-publisher disjoint write tokens on the three installed repositories without KWF_GITHUB_PAT', () => {
+  it('keeps the publisher cloud checks token separate from the three PR grants', () => {
     const policies = loadPolicies(shippedPolicySources());
     const policy = policies.get('production', 'kwf-publisher');
     if (policy === null) throw new Error('kwf-publisher: missing production policy');
@@ -979,8 +979,8 @@ environmentGrants:
       'Kilo-Org/cloud': true,
       'Kilo-Org/bouncer': true,
     };
-    expect(githubAppTokenGrants(policy)).toEqual(
-      ['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'].map(repository => ({
+    expect(githubAppTokenGrants(policy)).toEqual([
+      ...['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'].map(repository => ({
         grant: 'github-app-token',
         installation: 'kwf-publisher',
         repositories: [repository],
@@ -988,8 +988,15 @@ environmentGrants:
           ? { ...basePermissions, workflows: 'write' }
           : basePermissions,
         maxPerHour: 240,
-      }))
-    );
+      })),
+      {
+        grant: 'github-app-token',
+        installation: 'kwf-publisher',
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { checks: 'write' },
+        maxPerHour: 240,
+      },
+    ]);
   });
 
   it.each([

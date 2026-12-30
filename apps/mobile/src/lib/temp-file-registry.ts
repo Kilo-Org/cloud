@@ -87,8 +87,10 @@ function completeFlush(flushGeneration: number, flushRevision: number): void {
     // A synchronous flush committed newer entries while this async write was
     // in flight. If the async write carried an older snapshot, restore the
     // latest one now so it cannot overwrite the newer state on disk.
-    if (flushRevision !== revision) {
-      writeSnapshotSync();
+    if (flushRevision !== revision && !writeSnapshotSync()) {
+      // Restoring failed; flush the latest snapshot again so the stale async
+      // payload cannot remain the last write on disk.
+      startFlush();
     }
     return;
   }

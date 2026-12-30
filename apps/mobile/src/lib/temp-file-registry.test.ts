@@ -199,6 +199,42 @@ describe('registerTempFile', () => {
     expect(expoFileSystemMock.write).toHaveBeenCalledTimes(1);
   });
 
+  it('retries the latest snapshot when the synchronous restore fails after an in-flight write', async () => {
+    const deferred: { resolve?: () => void } = {};
+    expoFileSystemMock.write.mockImplementationOnce(
+      (uri: string, content: string) =>
+        new Promise<void>(resolve => {
+          deferred.resolve = () => {
+            fileStore.set(uri, content);
+            resolve();
+          };
+        })
+    );
+
+    registerTempFile('file:///cache/a.txt');
+    await drainRegistryWrites();
+    expect(expoFileSystemMock.write).toHaveBeenCalledTimes(1);
+
+    registerTempFile('file:///cache/b.txt');
+    flushTempFileRegistry();
+    expect(expoFileSystemMock.writeSync).toHaveBeenCalledTimes(1);
+
+    expoFileSystemMock.writeSync.mockImplementationOnce(() => {
+      throw new Error('disk full');
+    });
+
+    // The stale in-flight payload overwrites disk and the synchronous restore
+    // fails; a follow-up async flush must still publish the newer snapshot.
+    deferred.resolve?.();
+    await drainRegistryWrites();
+
+    expect(expoFileSystemMock.write).toHaveBeenCalledTimes(2);
+    expect(readRegistry().map(entry => entry.uri)).toEqual([
+      'file:///cache/a.txt',
+      'file:///cache/b.txt',
+    ]);
+  });
+
   it('commits a reaped-all registry synchronously while a write is in flight', async () => {
     const deferred: { resolve?: () => void } = {};
     expoFileSystemMock.write.mockImplementationOnce(

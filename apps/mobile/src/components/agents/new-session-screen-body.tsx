@@ -18,6 +18,7 @@ import {
 import { findRepositoryBySelectionKey } from '@/lib/repo-key';
 import { isRepositoryRegionSettled } from '@/components/agents/new-session-repository-settle';
 import { resolveNewSessionModelView } from '@/components/agents/new-session-model-view';
+import { buildCliCatalogRows } from '@/lib/hooks/use-session-model-options';
 import {
   type NewSessionPromptSeed,
   resolveNewSessionPromptSeedDecision,
@@ -380,6 +381,10 @@ export function NewSessionScreenBody() {
   });
   const hasLimitedAccess = eligibility.status === 'limited';
   const instanceCatalog = useInstanceModelCatalog(runOnInstance?.connectionId ?? null);
+  const catalogRows = useMemo(
+    () => buildCliCatalogRows(instanceCatalog.catalog),
+    [instanceCatalog.catalog]
+  );
   const modelView = useMemo(
     () =>
       resolveNewSessionModelView({
@@ -395,11 +400,13 @@ export function NewSessionScreenBody() {
         gatewayVariant: variant,
         remoteOverride,
         limitedAccess: hasLimitedAccess,
+        catalogRows,
       }),
     [
       runOnInstance,
       computerTargetSelected,
       instanceCatalog.catalog,
+      catalogRows,
       instanceCatalog.isLoading,
       models,
       isLoadingModels,

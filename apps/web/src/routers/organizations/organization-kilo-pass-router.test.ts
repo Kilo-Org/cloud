@@ -1,9 +1,16 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type { Organization, User } from '@kilocode/db/schema';
-import { organization_memberships, organizations } from '@kilocode/db/schema';
+import {
+  kilo_pass_org_agreements,
+  kilo_pass_org_term_versions,
+  organization_memberships,
+  organizations,
+} from '@kilocode/db/schema';
+import { KiloPassOrgBonusMode } from '@kilocode/db/schema-types';
 import { eq, inArray } from 'drizzle-orm';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { Client, db } from '@kilocode/web-shared/lib/drizzle';
 import type { OrganizationKiloPassService } from '@/lib/kilo-pass-org/service';
+import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import {
   createOrganization,
   addUserToOrganization,
@@ -29,6 +36,16 @@ jest.mock('@/lib/kilo-pass-org/stripe-adapter', () => ({
   scheduleOrganizationKiloPassCancellation: jest.fn(),
 }));
 
+jest.mock('@kilocode/web-shared/lib/bouncer/charge-gate', () => ({
+  assertChargeAllowed: jest.fn(),
+}));
+
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
+  getStripeClient: jest.fn(async () => ({
+    invoices: { list: jest.fn(async () => ({ data: [], has_more: false })) },
+  })),
+}));
+
 jest.mock('@/lib/kilo-pass-org/service', () => ({
   organizationKiloPassService: {
     getSummary,
@@ -43,6 +60,31 @@ jest.mock('@/lib/kilo-pass-org/service', () => ({
 
 const NOW = '2026-07-23T12:00:00.000Z';
 
+function queryText(call: unknown[]): string {
+  const first = call[0];
+  if (typeof first === 'string') return first;
+  if (first && typeof first === 'object' && 'text' in first) {
+    return String((first as { text?: unknown }).text ?? '');
+  }
+  return '';
+}
+
+async function measureOrganizationLookups<T>(
+  action: () => Promise<T>
+): Promise<{ result: T; statements: string[] }> {
+  const querySpy = jest.spyOn(Client.prototype, 'query');
+  try {
+    querySpy.mockClear();
+    const result = await action();
+    const statements = (querySpy.mock.calls as unknown as unknown[][])
+      .map(queryText)
+      .filter(text => /\bfrom\s+(?:"?public"?\.)?"?organizations"?\b/i.test(text));
+    return { result, statements };
+  } finally {
+    querySpy.mockRestore();
+  }
+}
+
 describe('organization Kilo Pass router', () => {
   let createCallerForUser: typeof TestCallerFactory;
   let owner: User;
@@ -53,6 +95,8 @@ describe('organization Kilo Pass router', () => {
   let parent: Organization;
   let child: Organization;
   let unrelatedOrganization: Organization;
+  const agreementIds: string[] = [];
+  const termVersionIds: string[] = [];
 
   beforeAll(async () => {
     ({ createCallerForUser } = await import('@/routers/test-utils'));
@@ -86,6 +130,16 @@ describe('organization Kilo Pass router', () => {
 
   afterAll(async () => {
     const organizationIds = [parent.id, child.id, unrelatedOrganization.id];
+    if (agreementIds.length > 0) {
+      await db
+        .delete(kilo_pass_org_agreements)
+        .where(inArray(kilo_pass_org_agreements.id, agreementIds));
+    }
+    if (termVersionIds.length > 0) {
+      await db
+        .delete(kilo_pass_org_term_versions)
+        .where(inArray(kilo_pass_org_term_versions.id, termVersionIds));
+    }
     await db
       .delete(organization_memberships)
       .where(inArray(organization_memberships.organization_id, organizationIds));
@@ -203,6 +257,75 @@ describe('organization Kilo Pass router', () => {
     });
   });
 
+  it('reads the organization row once for summary and checkout', async () => {
+    const caller = await createCallerForUser(owner.id);
+
+    const summary = await measureOrganizationLookups(() =>
+      caller.organizations.kiloPass.summary({ organizationId: parent.id })
+    );
+    expect(summary.statements).toHaveLength(1);
+    expect(summary.result).toEqual({
+      state: 'unavailable',
+      commercialState: null,
+      processingCondition: null,
+      agreement: null,
+    });
+
+    const checkout = await measureOrganizationLookups(() =>
+      caller.organizations.kiloPass.createCheckout({
+        organizationId: parent.id,
+        tier: 'tier_49',
+        allocations: [{ childOrganizationId: child.id, passCount: 2 }],
+      })
+    );
+    expect(checkout.statements).toHaveLength(1);
+    expect(checkout.result).toEqual({ kind: 'payment_action', clientSecret: 'pi_secret_1' });
+  });
+
+  it('reads the organization row once for billing history with billed agreements', async () => {
+    await db
+      .update(organizations)
+      .set({ stripe_customer_id: `cus_kilo_pass_${crypto.randomUUID()}` })
+      .where(eq(organizations.id, parent.id));
+    const [termVersion] = await db
+      .insert(kilo_pass_org_term_versions)
+      .values({
+        version_key: `kp-test-${crypto.randomUUID()}`,
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        billing_price_microdollars_per_pass: 1,
+        base_credit_microdollars_per_pass: 1,
+        bonus_credit_microdollars_per_pass: 0,
+        unlock_spend_microdollars_per_pass: 0,
+        bonus_mode: KiloPassOrgBonusMode.AfterBase,
+      })
+      .returning({ id: kilo_pass_org_term_versions.id });
+    termVersionIds.push(termVersion.id);
+    const [agreement] = await db
+      .insert(kilo_pass_org_agreements)
+      .values({
+        parent_organization_id: parent.id,
+        term_version_id: termVersion.id,
+        state: 'active',
+        purchase_channel: 'manual',
+        cadence: KiloPassCadence.Monthly,
+        purchased_pass_capacity: 1,
+        issuance_anchor_at: NOW,
+        provider_seat_add_on_item_id: `si_${crypto.randomUUID()}`,
+        provider_subscription_id: `sub_${crypto.randomUUID()}`,
+      })
+      .returning({ id: kilo_pass_org_agreements.id });
+    agreementIds.push(agreement.id);
+
+    const caller = await createCallerForUser(owner.id);
+    const history = await measureOrganizationLookups(() =>
+      caller.organizations.kiloPass.billingHistory({ organizationId: parent.id })
+    );
+
+    expect(history.statements).toHaveLength(1);
+    expect(history.result).toEqual({ entries: [], hasMore: false, cursor: null });
+  });
+
   it('allows billing roles to read Kilo Pass usage and denies regular members', async () => {
     const detail = await getDetail({ organizationId: parent.id });
     getUsage.mockResolvedValue({
@@ -234,6 +357,20 @@ describe('organization Kilo Pass router', () => {
     await expect(
       caller.organizations.kiloPass.eligibleSeatPurchase({ organizationId: organizationId() })
     ).rejects.toThrow(message);
+  });
+
+  it('denies a child owner checkout on the membership-only parent procedure', async () => {
+    const caller = await createCallerForUser(childOwner.id);
+    await expect(
+      caller.organizations.kiloPass.createCheckout({
+        organizationId: child.id,
+        tier: 'tier_19',
+        allocations: [],
+      })
+    ).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+      message: 'Kilo Pass for Organizations can only be managed from the parent organization',
+    });
   });
 
   it('passes a payment-action result through the Stripe-free checkout boundary', async () => {

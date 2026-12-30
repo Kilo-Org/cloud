@@ -477,21 +477,16 @@ export async function resolveOrganizationAccessAndFetchOrg(
   }
 ): Promise<OrganizationAccessWithOrganization> {
   const resolved = await resolveAccess(ctx, organizationId, options, true);
-  const { access } = resolved;
-  const organization =
-    access.kind === 'member'
-      ? options.membershipRows.find(row => row.role === access.role)?.organization
-      : resolved.organization;
-  if (!organization) {
+  if (!resolved.organization) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
   }
-  return { ...resolved, organization };
+  return { ...resolved, organization: resolved.organization };
 }
 
-function membershipRowsOrThrow(
-  outcome: { ok: true; value: { role: OrganizationRole }[] } | { ok: false; error: unknown },
+function membershipRowsOrThrow<T extends { role: OrganizationRole }>(
+  outcome: { ok: true; value: T[] } | { ok: false; error: unknown },
   ctx: OrganizationAccessContext
-): { role: OrganizationRole }[] {
+): T[] {
   if (outcome.ok) return outcome.value;
   if (!ctx.user.is_admin) throw outcome.error;
   // An unreadable membership could otherwise look like a non-member and
@@ -508,8 +503,12 @@ async function resolveAccess(
   // The credential's own tenant decides before the membership read or any staff admission, so a
   // credential bound elsewhere never reads or acts in this organization through any resolver.
   assertSignedOrganizationTarget(ctx, organizationId);
-  let rows: { role: OrganizationRole }[];
+  let rows: { role: OrganizationRole; organization?: Organization }[];
   let sso: { ok: true; value: void } | { ok: false; error: unknown } | null = null;
+  const loadRows = (fromDb: Parameters<typeof loadEffectiveMembershipRows>[2]) =>
+    readOrganization
+      ? loadEffectiveMembershipRowsWithOrganization(ctx.user.id, organizationId, fromDb)
+      : loadEffectiveMembershipRows(ctx.user.id, organizationId, fromDb);
   if (options.membershipRows) {
     rows = options.membershipRows;
   } else if (ctx.fromDb) {
@@ -518,7 +517,7 @@ async function resolveAccess(
     // primary for both the membership and the SSO policy so lag cannot deny a
     // new member and primary membership is never paired with a replica policy.
     const [replicaRows, replicaSso] = await Promise.all([
-      settle(loadEffectiveMembershipRows(ctx.user.id, organizationId, ctx.fromDb)),
+      settle(loadRows(ctx.fromDb)),
       settle(assertOrganizationSso(ctx, organizationId, ctx.fromDb)),
     ]);
     if (replicaRows.ok && effectiveMembershipRole(replicaRows.value, options.roles)) {
@@ -526,7 +525,7 @@ async function resolveAccess(
       sso = replicaSso;
     } else {
       const [primaryRows, primarySso] = await Promise.all([
-        settle(loadEffectiveMembershipRows(ctx.user.id, organizationId)),
+        settle(loadRows(undefined)),
         settle(assertOrganizationSso(ctx, organizationId)),
       ]);
       rows = membershipRowsOrThrow(primaryRows, ctx);
@@ -534,7 +533,7 @@ async function resolveAccess(
     }
   } else {
     const [primaryRows, primarySso] = await Promise.all([
-      settle(loadEffectiveMembershipRows(ctx.user.id, organizationId)),
+      settle(loadRows(undefined)),
       settle(assertOrganizationSso(ctx, organizationId)),
     ]);
     rows = membershipRowsOrThrow(primaryRows, ctx);
@@ -550,7 +549,8 @@ async function resolveAccess(
     } else if (!sso.ok) {
       throw sso.error;
     }
-    return { access: { kind: 'member', role }, user: ctx.user, organization: null };
+    const organization = rows.find(row => row.role === role)?.organization ?? null;
+    return { access: { kind: 'member', role }, user: ctx.user, organization };
   }
 
   if (!ctx.user.is_admin) {
@@ -773,6 +773,25 @@ export async function ensureMemberOrganizationAccess(
   const role = effectiveMembershipRole(rows, roles);
   if (!role) throw await organizationRoleDeniedError(rows, organizationId);
   return role;
+}
+
+/**
+ * {@link ensureMemberOrganizationAccess} that also returns the membership's
+ * live organization row from the same primary read.
+ */
+async function ensureMemberOrganizationAccessWithOrganization(
+  user: { id: string },
+  organizationId: Organization['id'],
+  roles?: readonly OrganizationRole[]
+): Promise<Organization> {
+  const rows = await loadEffectiveMembershipRowsWithOrganization(user.id, organizationId);
+  const role = effectiveMembershipRole(rows, roles);
+  if (!role) throw await organizationRoleDeniedError(rows, organizationId);
+  const organization = rows.find(row => row.role === role)?.organization;
+  if (!organization) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+  }
+  return organization;
 }
 
 export async function requireLiveOrganization(organizationId: Organization['id']): Promise<void> {
@@ -1101,9 +1120,10 @@ export async function assertOrganizationsSso(
 type OrganizationProcedureOptions = {
   roles?: readonly OrganizationRole[];
   subscriptionGuard: boolean;
+  fetchOrganization?: boolean;
 };
 
-function createOrganizationProcedure(options: OrganizationProcedureOptions) {
+function createStandardOrganizationProcedure(options: OrganizationProcedureOptions) {
   return baseProcedure
     .input(OrganizationIdInputSchema)
     .use(async ({ ctx, next, input, type, path }) => {
@@ -1133,6 +1153,56 @@ function createOrganizationProcedure(options: OrganizationProcedureOptions) {
     });
 }
 
+function createOrganizationProcedureWithOrganization(options: OrganizationProcedureOptions) {
+  return baseProcedure
+    .input(OrganizationIdInputSchema)
+    .use(async ({ ctx, next, input, type, path }) => {
+      assertSignedOrganizationTarget(ctx, input.organizationId);
+      const resolved = await resolveAccess(
+        ctx,
+        input.organizationId,
+        options.roles === undefined ? {} : { roles: options.roles },
+        true
+      );
+      if (!resolved.organization) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+      }
+      const organizationAccess = resolved.access;
+      const nextCtx: { organizationAccess: OrganizationAccess; organization: Organization } = {
+        organizationAccess,
+        organization: resolved.organization,
+      };
+      const proceed = async () => {
+        if (options.subscriptionGuard) {
+          await requireActiveSubscriptionOrTrial(input.organizationId);
+        }
+        return next({ ctx: nextCtx });
+      };
+      const shouldAudit =
+        organizationAccess.kind !== 'member' && (options.subscriptionGuard || type === 'mutation');
+      if (!shouldAudit) {
+        return proceed();
+      }
+      return runOrganizationMutationAudit(
+        ctx,
+        { organizationId: input.organizationId, path, access: organizationAccess },
+        proceed
+      );
+    });
+}
+
+function createOrganizationProcedure(
+  options: OrganizationProcedureOptions & { fetchOrganization: true }
+): ReturnType<typeof createOrganizationProcedureWithOrganization>;
+function createOrganizationProcedure(
+  options: OrganizationProcedureOptions & { fetchOrganization?: false }
+): ReturnType<typeof createStandardOrganizationProcedure>;
+function createOrganizationProcedure(options: OrganizationProcedureOptions) {
+  return options.fetchOrganization
+    ? createOrganizationProcedureWithOrganization(options)
+    : createStandardOrganizationProcedure(options);
+}
+
 export const organizationMemberProcedure = createOrganizationProcedure({
   subscriptionGuard: false,
 });
@@ -1158,6 +1228,7 @@ export const organizationAdminMutationProcedure = createOrganizationProcedure({
 export const organizationBillingProcedure = createOrganizationProcedure({
   roles: ORGANIZATION_BILLING_ROLES,
   subscriptionGuard: false,
+  fetchOrganization: true,
 });
 
 // Owner or billing_manager procedure that also enforces trial/subscription status on mutations
@@ -1183,13 +1254,13 @@ export const organizationBillingMemberProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
   .use(async ({ ctx, next, input }) => {
     assertSignedOrganizationTarget(ctx, input.organizationId);
-    await ensureMemberOrganizationAccess(
+    const organization = await ensureMemberOrganizationAccessWithOrganization(
       ctx.user,
       input.organizationId,
       ORGANIZATION_BILLING_ROLES
     );
     await assertOrganizationSso(ctx, input.organizationId);
-    return next();
+    return next({ ctx: { organization } });
   });
 
 export const organizationBillingMemberMutationProcedure = baseProcedure

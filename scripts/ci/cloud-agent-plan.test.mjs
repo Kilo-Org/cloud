@@ -1704,3 +1704,65 @@ test('lanes apply only to pull requests and merge groups, never to full mode', (
     assert.deepEqual(plan.rows, fullRows, JSON.stringify(args));
   }
 });
+
+test('targeted selections honor lanes only on pull requests and merge groups', () => {
+  const targetedParts = ['workers-21', 'workers-47'];
+  const targetedFiles = ['services/cloud-agent-next/src/example.test.ts'];
+  for (const eventName of ['pull_request', 'merge_group']) {
+    const laned = planCloudAgentParts({
+      eventName,
+      own: true,
+      targetedParts,
+      targetedFiles,
+      laned: true,
+    });
+    assert.deepEqual(laned.rows, ['workers-47|workers-21'], eventName);
+    assert.deepEqual(laned.parts, targetedParts, eventName);
+    assert.deepEqual(laned.targetedFiles, targetedFiles, eventName);
+    assert.equal(laned.targetedFromTestOnly, false, eventName);
+
+    const sequential = planCloudAgentParts({
+      eventName,
+      own: true,
+      targetedParts,
+      targetedFiles,
+      laned: false,
+    });
+    assert.deepEqual(sequential.rows, ['workers-21', 'workers-47'], eventName);
+    assert.deepEqual(sequential.parts, targetedParts, eventName);
+    assert.deepEqual(sequential.targetedFiles, targetedFiles, eventName);
+    assert.equal(sequential.targetedFromTestOnly, false, eventName);
+  }
+
+  const push = planCloudAgentParts({
+    eventName: 'push',
+    targetedParts,
+    targetedFiles,
+    laned: true,
+  });
+  assert.deepEqual(push.rows, ['workers-21', 'workers-47']);
+  assert.deepEqual(push.parts, targetedParts);
+  assert.deepEqual(push.targetedFiles, targetedFiles);
+  assert.equal(push.targetedFromTestOnly, false);
+
+  const lanedFullRows = packCloudAgentParts(CLOUD_AGENT_FULL_PARTS, { lanes: true });
+  for (const eventName of ['pull_request', 'merge_group']) {
+    const fallback = planCloudAgentParts({
+      eventName,
+      own: true,
+      targetedParts: ['not-a-part'],
+      laned: true,
+    });
+    assert.deepEqual(fallback.rows, lanedFullRows, eventName);
+    assert.deepEqual(fallback.parts, [...CLOUD_AGENT_FULL_PARTS], eventName);
+    assert.equal(fallback.targetedFromTestOnly, false, eventName);
+  }
+  const pushFallback = planCloudAgentParts({
+    eventName: 'push',
+    targetedParts: ['not-a-part'],
+    laned: true,
+  });
+  assert.deepEqual(pushFallback.rows, fullRows);
+  assert.deepEqual(pushFallback.parts, [...CLOUD_AGENT_FULL_PARTS]);
+  assert.equal(pushFallback.targetedFromTestOnly, false);
+});

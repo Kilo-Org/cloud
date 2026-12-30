@@ -795,15 +795,23 @@ describe('navigation and sleep guards', () => {
   it('waitFor with a number sleeps instead of querying', async () => {
     vi.useFakeTimers();
     try {
-      const start = Date.now();
-      const pending = runPageCode('await page.waitFor(150); return { done: true, result: null };');
+      let settled = false;
+      const pending = (async () => {
+        const value = await runPageCode(
+          'await page.waitFor(150); return { done: true, result: null };'
+        );
+        settled = true;
+        return value;
+      })();
       // eslint-disable-next-line promise/prefer-await-to-then -- mark the promise handled before advancing so a surprise rejection cannot go unhandled
       void pending.catch(() => {});
-      await vi.advanceTimersByTimeAsync(150);
+      await vi.advanceTimersByTimeAsync(140);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(settled).toBe(true);
       const result = await pending;
 
       expect(result.ok).toBe(true);
-      expect(Date.now() - start).toBeGreaterThanOrEqual(140);
     } finally {
       vi.useRealTimers();
     }

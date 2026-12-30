@@ -117,10 +117,12 @@ afterAll(async () => {
     const touched = wasDbTouched();
     resetDbTouched();
     if (touched) {
-      const { closeAllDrizzleConnections } = jest.requireActual<typeof DrizzleModule>(
-        '@kilocode/web-shared/lib/drizzle'
-      );
-      await closeAllDrizzleConnections();
+      const closers = globalThis.__kilocodeDrizzleClosers;
+      if (closers && closers.size > 0) {
+        const snapshot = [...closers];
+        closers.clear();
+        await Promise.all(snapshot.map(close => close()));
+      }
       await posthogPromise;
       throw new Error(
         `Pure Jest suite "${currentTestPath ?? 'unknown'}" attempted a real Postgres query without DB setup. ` +

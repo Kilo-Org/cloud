@@ -944,11 +944,17 @@ export const auto_deleted_at = { deleted_at: drizzleSql`now()` };
  * An EventEmitter listener does not keep the event loop alive, so keeping
  * the listener does not block process exit.
  */
+declare global {
+  var __kilocodeDrizzleClosers: Set<() => Promise<void>> | undefined;
+}
+
 export async function closeAllDrizzleConnections(): Promise<void> {
   for (const databasePool of databases.openPools()) {
     await databasePool.end();
   }
 }
+
+(globalThis.__kilocodeDrizzleClosers ??= new Set()).add(closeAllDrizzleConnections);
 
 export type DrizzleTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 

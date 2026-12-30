@@ -31,16 +31,19 @@
 //                                it back in `onError`. Page one is
 //                                reconciled only on error so a re-fetch
 //                                matches the server's eventual state,
-//                                including after a lost response; a
-//                                successful write keeps the optimistic
-//                                state without refetching page one.
+//                                including after a lost response. A
+//                                successful write cancels any in-flight
+//                                refetch and re-asserts the optimistic
+//                                state instead of refetching page one.
 //
 //   - `addReaction` /
 //     `removeReaction`        — OPTIMISTIC. Same pattern as resolve,
 //                                but the reducer walks into a specific
 //                                comment inside a specific thread to
 //                                flip `count` + `viewerHasReacted`.
-//                                Reconciles page one only on error.
+//                                Reconciles page one only on error; a
+//                                successful write re-asserts the target
+//                                viewer state without refetching.
 //                                GitHub-only:
 //                                no provider exposes reactions through
 //                                the seam (the capability flag gates
@@ -99,6 +102,7 @@ import { withUiDeadline } from '@/lib/ui-deadline';
 
 import { githubReviewThreadsGenerationKey } from './discussion-generation-key';
 import {
+  applyReactionState,
   applyReactionToggle,
   applyResolveToggle,
   type ReviewReactionContent,
@@ -530,6 +534,29 @@ function useResolveToggleMutation(
       }
       reconcileDiscussionCaches(queryClient, keys);
     },
+    // A page-one refetch started after `onMutate` (a reply reconcile, a failed
+    // mutation's reconcile, pull-to-refresh, or a focus/stale refetch) can
+    // deliver pre-mutation server state before this write settles and overwrite
+    // the optimistic cache. Cancel any in-flight refetch and re-assert the
+    // idempotent resolve result without forcing a page-one refetch on success.
+    onSuccess: async (_data, { threadId }, context) => {
+      if (!isLatestMutationGeneration(keys.generationKey, context.generation)) {
+        return;
+      }
+      await queryClient.cancelQueries(keys.threadsFilter);
+      if (!isLatestMutationGeneration(keys.generationKey, context.generation)) {
+        return;
+      }
+      if (scope.ref.platform === 'github') {
+        queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter, old =>
+          applyResolveToggle(old, threadId, resolved)
+        );
+      } else {
+        queryClient.setQueriesData<ProviderThreadsCache>(keys.threadsFilter, old =>
+          applyProviderResolveToggle(old, threadId, resolved)
+        );
+      }
+    },
   });
 }
 
@@ -616,6 +643,24 @@ export function useAddReactionMutation(threadId: string, ref?: ProviderPrRef) {
         announcingToast.error(error.message);
         reconcileDiscussionCaches(queryClient, keys);
       },
+      onSuccess: async (_data, { commentNodeId, content }, context) => {
+        if (!isLatestMutationGeneration(keys.generationKey, context.generation)) {
+          return;
+        }
+        await queryClient.cancelQueries(keys.threadsFilter);
+        if (!isLatestMutationGeneration(keys.generationKey, context.generation)) {
+          return;
+        }
+        queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter, old =>
+          applyReactionState({
+            data: old,
+            threadId,
+            commentNodeId,
+            content: content as ReviewReactionContent,
+            viewerHasReacted: true,
+          })
+        );
+      },
       // The reaction DTO carries only {commentNodeId, content}; the owning
       // threadId comes from the hook closure, so scope.id serializes network
       // calls per thread (rule 2).
@@ -659,6 +704,24 @@ export function useRemoveReactionMutation(threadId: string, ref?: ProviderPrRef)
         }
         announcingToast.error(error.message);
         reconcileDiscussionCaches(queryClient, keys);
+      },
+      onSuccess: async (_data, { commentNodeId, content }, context) => {
+        if (!isLatestMutationGeneration(keys.generationKey, context.generation)) {
+          return;
+        }
+        await queryClient.cancelQueries(keys.threadsFilter);
+        if (!isLatestMutationGeneration(keys.generationKey, context.generation)) {
+          return;
+        }
+        queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter, old =>
+          applyReactionState({
+            data: old,
+            threadId,
+            commentNodeId,
+            content: content as ReviewReactionContent,
+            viewerHasReacted: false,
+          })
+        );
       },
       // The reaction DTO carries only {commentNodeId, content}; the owning
       // threadId comes from the hook closure, so scope.id serializes network

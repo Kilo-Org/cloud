@@ -83,7 +83,7 @@ vi.mock('@/lib/a11y/announce', () => ({ announceForA11y: hoistedAnnounce.announc
 type MutationOptions = {
   mutationFn?: (vars: unknown) => Promise<unknown>;
   onMutate?: (vars: unknown) => Promise<unknown> | unknown;
-  onSuccess?: (data?: unknown, vars?: unknown) => Promise<void> | void;
+  onSuccess?: (data?: unknown, vars?: unknown, context?: unknown) => Promise<void> | void;
   onError?: (error: unknown, vars?: unknown, context?: unknown) => void;
   scope?: { id: string };
 };
@@ -869,8 +869,10 @@ describe('useResolveThreadMutation (generation guard + chainSave)', () => {
       throw new Error('resolve options not captured');
     }
 
-    expect(opts.onSuccess).toBeUndefined();
-    await opts.onSuccess?.();
+    getQueriesDataMock.mockReturnValueOnce([['k1', { pages: [] }]]);
+    const context = await opts.onMutate?.({ threadId: 't1' });
+    await opts.onSuccess?.(undefined, { threadId: 't1' }, context);
+    expect(setQueriesDataMock).toHaveBeenCalledTimes(2);
     expect(invalidateQueriesMock).not.toHaveBeenCalled();
   });
 });
@@ -965,9 +967,11 @@ describe('useResolveThreadMutation / useUnresolveThreadMutation (s6 provider arm
       throw new Error('resolve options not captured');
     }
 
-    expect(opts.onSuccess).toBeUndefined();
-    await opts.onSuccess?.();
+    getQueriesDataMock.mockReturnValueOnce([['k1', { pages: [] }]]);
+    const context = await opts.onMutate?.({ threadId: 'd-1' });
+    await opts.onSuccess?.(undefined, { threadId: 'd-1' }, context);
 
+    expect(setQueriesDataMock).toHaveBeenCalledTimes(2);
     expect(invalidateQueriesMock).not.toHaveBeenCalled();
   });
 
@@ -1064,8 +1068,10 @@ describe('useAddReactionMutation (generation guard + scope.id)', () => {
       throw new Error('reaction options not captured');
     }
 
-    expect(opts.onSuccess).toBeUndefined();
-    await opts.onSuccess?.();
+    getQueriesDataMock.mockReturnValueOnce([['k1', { pages: [] }]]);
+    const context = await opts.onMutate?.({ commentNodeId: 'c1', content: 'THUMBS_UP' });
+    await opts.onSuccess?.(undefined, { commentNodeId: 'c1', content: 'THUMBS_UP' }, context);
+    expect(setQueriesDataMock).toHaveBeenCalledTimes(2);
     expect(invalidateQueriesMock).not.toHaveBeenCalled();
   });
 
@@ -1108,8 +1114,10 @@ describe('useRemoveReactionMutation (generation guard + scope.id)', () => {
       throw new Error('reaction options not captured');
     }
 
-    expect(opts.onSuccess).toBeUndefined();
-    await opts.onSuccess?.();
+    getQueriesDataMock.mockReturnValueOnce([['k1', { pages: [] }]]);
+    const context = await opts.onMutate?.({ commentNodeId: 'c1', content: 'THUMBS_UP' });
+    await opts.onSuccess?.(undefined, { commentNodeId: 'c1', content: 'THUMBS_UP' }, context);
+    expect(setQueriesDataMock).toHaveBeenCalledTimes(2);
     expect(invalidateQueriesMock).not.toHaveBeenCalled();
   });
 
@@ -1288,12 +1296,19 @@ describe('discussion cache reconcile (real QueryClient)', () => {
     calls.length = 0;
 
     const resolveOpts = captureOptions(() => useResolveThreadMutation(GITHUB_REF));
-    await resolveOpts.onMutate?.({ threadId: 't1' });
-    await resolveOpts.onSuccess?.();
+    const resolveContext = await resolveOpts.onMutate?.({ threadId: 't1' });
+    await resolveOpts.onSuccess?.(undefined, { threadId: 't1' }, resolveContext);
 
     const reactionOpts = captureOptions(() => useAddReactionMutation('t1', GITHUB_REF));
-    await reactionOpts.onMutate?.({ commentNodeId: 'c1', content: 'THUMBS_UP' });
-    await reactionOpts.onSuccess?.();
+    const reactionContext = await reactionOpts.onMutate?.({
+      commentNodeId: 'c1',
+      content: 'THUMBS_UP',
+    });
+    await reactionOpts.onSuccess?.(
+      undefined,
+      { commentNodeId: 'c1', content: 'THUMBS_UP' },
+      reactionContext
+    );
 
     await Promise.resolve();
     expect(calls).toEqual([]);
@@ -1304,6 +1319,121 @@ describe('discussion cache reconcile (real QueryClient)', () => {
         }
       | undefined;
     expect(firstPage?.threads[0]?.isResolved).toBe(true);
+
+    unsubscribe();
+    client.clear();
+  });
+
+  it('re-asserts a successful resolve after a concurrent page-one refetch overwrote it', async () => {
+    const { QueryClient, InfiniteQueryObserver } =
+      await vi.importActual<typeof ReactQuery>('@tanstack/react-query');
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClientOverride = client;
+    const calls: number[] = [];
+    const observer = new InfiniteQueryObserver(client, {
+      queryKey: THREADS_KEY,
+      queryFn: ({ pageParam }: { pageParam: number }) => {
+        calls.push(pageParam);
+        return { threads: [{ threadId: 't1', isResolved: false, comments: [] }] };
+      },
+      initialPageParam: 0,
+      getNextPageParam: () => null,
+      maxPages: 5,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    await observer.refetch();
+    calls.length = 0;
+
+    const opts = captureOptions(() => useResolveThreadMutation(GITHUB_REF));
+    const context = await opts.onMutate?.({ threadId: 't1' });
+    const firstThread = () =>
+      observer.getCurrentResult().data?.pages[0] as
+        | { threads: { isResolved: boolean }[] }
+        | undefined;
+    expect(firstThread()?.threads[0]?.isResolved).toBe(true);
+
+    // A reply reconcile / pull-to-refresh delivers the stale pre-mutation server page.
+    await observer.refetch();
+    await opts.onSuccess?.(undefined, { threadId: 't1' }, context);
+
+    expect(firstThread()?.threads[0]?.isResolved).toBe(true);
+    expect(calls).toEqual([0]);
+
+    unsubscribe();
+    client.clear();
+  });
+
+  it('re-asserts successful reaction add and remove over a concurrent page-one refetch', async () => {
+    const { QueryClient, InfiniteQueryObserver } =
+      await vi.importActual<typeof ReactQuery>('@tanstack/react-query');
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClientOverride = client;
+    let viewerHasReacted = false;
+    let count = 0;
+    const calls: number[] = [];
+    const observer = new InfiniteQueryObserver(client, {
+      queryKey: THREADS_KEY,
+      queryFn: ({ pageParam }: { pageParam: number }) => {
+        calls.push(pageParam);
+        return {
+          threads: [
+            {
+              threadId: 't1',
+              isResolved: false,
+              comments: [
+                {
+                  nodeId: 'c1',
+                  reactions: [{ content: 'THUMBS_UP', count, viewerHasReacted }],
+                },
+              ],
+            },
+          ],
+        };
+      },
+      initialPageParam: 0,
+      getNextPageParam: () => null,
+      maxPages: 5,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    await observer.refetch();
+    calls.length = 0;
+    const reaction = () => {
+      const firstPage = observer.getCurrentResult().data?.pages[0] as
+        | {
+            threads: {
+              comments: { reactions: { count: number; viewerHasReacted: boolean }[] }[];
+            }[];
+          }
+        | undefined;
+      return firstPage?.threads[0]?.comments[0]?.reactions[0];
+    };
+
+    const addOpts = captureOptions(() => useAddReactionMutation('t1', GITHUB_REF));
+    const addContext = await addOpts.onMutate?.({ commentNodeId: 'c1', content: 'THUMBS_UP' });
+    await observer.refetch();
+    expect(reaction()).toEqual({ content: 'THUMBS_UP', count: 0, viewerHasReacted: false });
+    await addOpts.onSuccess?.(undefined, { commentNodeId: 'c1', content: 'THUMBS_UP' }, addContext);
+    expect(reaction()).toEqual({ content: 'THUMBS_UP', count: 1, viewerHasReacted: true });
+
+    viewerHasReacted = true;
+    count = 1;
+    await observer.refetch();
+    const removeOpts = captureOptions(() => useRemoveReactionMutation('t1', GITHUB_REF));
+    const removeContext = await removeOpts.onMutate?.({
+      commentNodeId: 'c1',
+      content: 'THUMBS_UP',
+    });
+    await observer.refetch();
+    expect(reaction()).toEqual({ content: 'THUMBS_UP', count: 1, viewerHasReacted: true });
+    await removeOpts.onSuccess?.(
+      undefined,
+      { commentNodeId: 'c1', content: 'THUMBS_UP' },
+      removeContext
+    );
+    expect(reaction()).toEqual({ content: 'THUMBS_UP', count: 0, viewerHasReacted: false });
+
+    // Only the two explicit stale refetches ran; no success-time page-one refetch.
+    expect(calls).toEqual([0, 0, 0]);
 
     unsubscribe();
     client.clear();
@@ -1339,8 +1469,8 @@ describe('scoped discussion cache keys', () => {
     const opts = captureOptions(() => useResolveThreadMutation(GITHUB_REF));
     getQueriesDataMock.mockReturnValueOnce([['k1', { pages: [] }]]);
 
-    await opts.onMutate?.({ threadId: 't1' });
-    await opts.onSuccess?.();
+    const context = await opts.onMutate?.({ threadId: 't1' });
+    await opts.onSuccess?.(undefined, { threadId: 't1' }, context);
 
     expect(cancelQueriesMock).toHaveBeenCalledWith(GITHUB_FILTER);
     expect(getQueriesDataMock).toHaveBeenCalledWith(GITHUB_FILTER);
@@ -1353,8 +1483,8 @@ describe('scoped discussion cache keys', () => {
     const opts = captureOptions(() => useAddReactionMutation('t1'));
     getQueriesDataMock.mockReturnValueOnce([['k1', { pages: [] }]]);
 
-    await opts.onMutate?.({ commentNodeId: 'c1', content: 'THUMBS_UP' });
-    await opts.onSuccess?.();
+    const context = await opts.onMutate?.({ commentNodeId: 'c1', content: 'THUMBS_UP' });
+    await opts.onSuccess?.(undefined, { commentNodeId: 'c1', content: 'THUMBS_UP' }, context);
 
     expect(cancelQueriesMock).toHaveBeenCalledWith(GITHUB_FILTER);
     expect(getQueriesDataMock).toHaveBeenCalledWith(GITHUB_FILTER);
@@ -1366,8 +1496,8 @@ describe('scoped discussion cache keys', () => {
     const addOpts = captureOptions(() => useAddReactionMutation('t1', GITHUB_REF));
     getQueriesDataMock.mockReturnValueOnce([['k1', { pages: [] }]]);
 
-    await addOpts.onMutate?.({ commentNodeId: 'c1', content: 'THUMBS_UP' });
-    await addOpts.onSuccess?.();
+    const addContext = await addOpts.onMutate?.({ commentNodeId: 'c1', content: 'THUMBS_UP' });
+    await addOpts.onSuccess?.(undefined, { commentNodeId: 'c1', content: 'THUMBS_UP' }, addContext);
 
     expect(cancelQueriesMock).toHaveBeenCalledWith(GITHUB_FILTER);
     expect(getQueriesDataMock).toHaveBeenCalledWith(GITHUB_FILTER);
@@ -1382,8 +1512,15 @@ describe('scoped discussion cache keys', () => {
     const removeOpts = captureOptions(() => useRemoveReactionMutation('t1', GITHUB_REF));
     getQueriesDataMock.mockReturnValueOnce([['k1', { pages: [] }]]);
 
-    await removeOpts.onMutate?.({ commentNodeId: 'c1', content: 'THUMBS_UP' });
-    await removeOpts.onSuccess?.();
+    const removeContext = await removeOpts.onMutate?.({
+      commentNodeId: 'c1',
+      content: 'THUMBS_UP',
+    });
+    await removeOpts.onSuccess?.(
+      undefined,
+      { commentNodeId: 'c1', content: 'THUMBS_UP' },
+      removeContext
+    );
 
     expect(cancelQueriesMock).toHaveBeenCalledWith(GITHUB_FILTER);
     expect(getQueriesDataMock).toHaveBeenCalledWith(GITHUB_FILTER);
@@ -1397,8 +1534,8 @@ describe('scoped discussion cache keys', () => {
     const opts = captureOptions(() => useResolveThreadMutation(GITLAB_REF));
     getQueriesDataMock.mockReturnValueOnce([['k1', { pages: [] }]]);
 
-    await opts.onMutate?.({ threadId: 'd-1' });
-    await opts.onSuccess?.();
+    const context = await opts.onMutate?.({ threadId: 'd-1' });
+    await opts.onSuccess?.(undefined, { threadId: 'd-1' }, context);
 
     expect(cancelQueriesMock).toHaveBeenCalledWith(filter);
     expect(getQueriesDataMock).toHaveBeenCalledWith(filter);

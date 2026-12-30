@@ -11,7 +11,7 @@ import { usePersonalInvoicesPage } from '@/lib/hooks/use-personal-credits';
 import { CREDIT_HISTORY_HREF, PROFILE_TAB_HREF } from '@/lib/profile-navigation';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 
-export const PERSONAL_INVOICES_QUERY_KEY = [['user', 'invoicesPage']] as const;
+const PERSONAL_INVOICES_QUERY_KEY = [['user', 'invoicesPage']] as const;
 
 /**
  * The person's own Stripe invoices. It reads the same page the web `/invoices`

@@ -8,7 +8,7 @@ import { useOrgBoundary, useOrgInvoicesPage } from '@/lib/hooks/use-organization
 import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 
-export const ORG_INVOICES_QUERY_KEY = [['organizations', 'invoicesPage']] as const;
+const ORG_INVOICES_QUERY_KEY = [['organizations', 'invoicesPage']] as const;
 
 export function OrganizationInvoicesScreen() {
   const { t } = useTranslation();

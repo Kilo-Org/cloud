@@ -209,6 +209,7 @@ async function mountHarness({
   const view = await renderWithProviders(createElement(InvoiceListHarness, { requests, answer }), {
     queryClient,
   });
+  mounted = view;
   return { ...view, requests };
 }
 
@@ -415,14 +416,16 @@ describe('InvoiceListScreen pull to refresh', () => {
 
   it('ignores an unmounted failed sibling entry under the refreshed prefix', async () => {
     const queryClient = createTestQueryClient();
+    const fetchSibling = vi.fn(() => Promise.reject(new Error('cold open failed')));
     await queryClient.prefetchQuery({
       queryKey: DEAD_SIBLING_KEY,
-      queryFn: () => Promise.reject(new Error('cold open failed')),
+      queryFn: fetchSibling,
       retry: false,
     });
     const deadEntry = queryClient.getQueryCache().find({ queryKey: DEAD_SIBLING_KEY, exact: true });
     expect(deadEntry?.state.status).toBe('error');
     expect(deadEntry?.observers).toHaveLength(0);
+    expect(fetchSibling).toHaveBeenCalledTimes(1);
 
     const seed = {
       pages: [pageOf(['in_1'], 'cursor-2'), pageOf(['in_2'], 'cursor-3'), pageOf(['in_3'])],
@@ -445,7 +448,11 @@ describe('InvoiceListScreen pull to refresh', () => {
 
     expect(view.requests).toEqual([undefined]);
     expect(announcingToast.error).not.toHaveBeenCalled();
-    expect(deadEntry?.state.status).toBe('error');
+    expect(fetchSibling).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryState(DEAD_SIBLING_KEY)?.status).toBe('error');
+    expect(
+      queryClient.getQueryCache().find({ queryKey: DEAD_SIBLING_KEY, exact: true })
+    ).toBeDefined();
   });
 
   it('draws the static band above the rows with the same control', async () => {

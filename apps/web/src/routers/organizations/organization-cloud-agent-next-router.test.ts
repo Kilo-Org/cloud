@@ -2140,6 +2140,30 @@ describe('organizationCloudAgentNextRouter worktree changes access', () => {
           env.restore();
         }
       });
+
+      it('answers a failed scoped message-result read with the shared retryable copy', async () => {
+        const query = jest.fn<(...args: unknown[]) => Promise<unknown>>(async () => {
+          throw new Error('scoped read failed');
+        });
+        mockCreateScopedOrganizationQuery.mockResolvedValueOnce(query);
+        const caller = createCaller({
+          user: owner,
+          headersList: new Headers(),
+          scopedUtsBrowserSession: true as const,
+        });
+        await expect(
+          caller.getMessageResult({
+            organizationId: organization.id,
+            cloudAgentSessionId: orgSessionId,
+            expectedWorktreeId: worktreeId,
+            messageId: reviewMessageId,
+          })
+        ).rejects.toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Message result is temporarily unavailable. Try again.',
+        });
+        expect(mockGetMessageResult).not.toHaveBeenCalled();
+      });
     }
 
     it('rejects the wrong worktree before any Worker call', async () => {

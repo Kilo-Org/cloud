@@ -169,6 +169,14 @@ test('install filters include workspace dependency closures needed by selected w
       '--filter @kilocode/uts-contracts...',
     ].join(' ')
   );
+  assert.equal(
+    installFiltersFor(['packages/uts-contracts/src/g.test.ts']),
+    [
+      '--filter {.}',
+      '--filter @kilocode/uts-contracts...',
+      '--filter @kilocode/app-shared...',
+    ].join(' ')
+  );
   assert.equal(installFiltersFor([]), '');
 });
 

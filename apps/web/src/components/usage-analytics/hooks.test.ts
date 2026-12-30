@@ -63,8 +63,6 @@ const {
   USAGE_QUERY_TRPC_OPTIONS,
   useLoadUsageExport,
   useUsageDashboard,
-  useUsageTable,
-  useUsageTimeseries,
 } = createRequire(__filename)('./hooks') as typeof HooksModule;
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -354,7 +352,7 @@ describe('usage hook query parity with SSR prefetch', () => {
   });
 
   it.each(['personal-only', 'include-orgs'] as const)(
-    'matches the SSR dashboard prefetch input and hydrated query key for %s',
+    'matches the SSR consolidated dashboard input and hydrated query key for %s',
     personalScope => {
       const prefetchArgs = personalPrefetchArgs({ personalScope });
       const inputs = personalUsageQueryInputs(prefetchArgs);
@@ -378,6 +376,10 @@ describe('usage hook query parity with SSR prefetch', () => {
         useUsageDashboard({
           ...personalHookArgs({ personalScope }),
           includeUserBreakdown: false,
+          metric: prefetchArgs.chartMetric,
+          splitBy: prefetchArgs.groupBy === 'none' ? undefined : prefetchArgs.groupBy,
+          tableGroupBy: prefetchArgs.groupBy === 'none' ? [] : [prefetchArgs.groupBy],
+          tableLimit: USAGE_BREAKDOWN_LIMITS.table,
           ...(limits ?? {}),
         });
 
@@ -394,48 +396,35 @@ describe('usage hook query parity with SSR prefetch', () => {
   );
 
   it.each(['none', 'model'] as const)(
-    'matches the SSR timeseries and table prefetch inputs and query keys for groupBy %s',
+    'requests timeseries, table, metric, and grouping through one dashboard query for groupBy %s',
     groupBy => {
       const prefetchArgs = personalPrefetchArgs({ groupBy });
       const inputs = personalUsageQueryInputs(prefetchArgs);
       const queryClient = new QueryClient();
-      const seededTimeseries = { timeseries: [{ date: '2026-01-02', requests: 3 }] };
-      const seededTable = { rows: [{ dimensions: { model: 'kilo/model' } }] };
-      const timeseriesPrefetchOptions = mockGetTimeseriesQueryOptions(inputs.timeseries);
-      const tablePrefetchOptions = mockGetTableQueryOptions(inputs.table);
-      queryClient.setQueryData(timeseriesPrefetchOptions.queryKey, seededTimeseries);
-      queryClient.setQueryData(tablePrefetchOptions.queryKey, seededTable);
+      const seededData = { summary: { requestCount: 7 } };
+      const prefetchOptions = mockGetDashboardQueryOptions(inputs.dashboard);
+      queryClient.setQueryData(prefetchOptions.queryKey, seededData);
 
-      mockGetTimeseriesQueryOptions.mockClear();
+      mockGetDashboardQueryOptions.mockClear();
       mockUseQuery.mockClear();
-      useUsageTimeseries({
+      useUsageDashboard({
         ...personalHookArgs(),
+        includeUserBreakdown: false,
         metric: prefetchArgs.chartMetric,
         splitBy: groupBy === 'none' ? undefined : groupBy,
+        tableGroupBy: groupBy === 'none' ? [] : [groupBy],
       });
 
-      expect(mockGetTimeseriesQueryOptions).toHaveBeenCalledTimes(1);
-      expect(mockGetTimeseriesQueryOptions).toHaveBeenCalledWith(
-        inputs.timeseries,
+      expect(mockGetDashboardQueryOptions).toHaveBeenCalledTimes(1);
+      expect(mockGetDashboardQueryOptions).toHaveBeenCalledWith(
+        inputs.dashboard,
         USAGE_QUERY_TRPC_OPTIONS
       );
-      expect(mockGetTimeseriesQueryOptions.mock.calls[0]?.[0]).toStrictEqual(inputs.timeseries);
-      expect(lastUseQueryOptions().queryKey).toEqual(timeseriesPrefetchOptions.queryKey);
-      expect(queryClient.getQueryData(lastUseQueryOptions().queryKey)).toBe(seededTimeseries);
-
-      mockGetTableQueryOptions.mockClear();
-      mockUseQuery.mockClear();
-      useUsageTable({
-        ...personalHookArgs(),
-        groupBy: groupBy === 'none' ? [] : [groupBy],
-        limit: USAGE_BREAKDOWN_LIMITS.table,
-      });
-
-      expect(mockGetTableQueryOptions).toHaveBeenCalledTimes(1);
-      expect(mockGetTableQueryOptions).toHaveBeenCalledWith(inputs.table, USAGE_QUERY_TRPC_OPTIONS);
-      expect(mockGetTableQueryOptions.mock.calls[0]?.[0]).toStrictEqual(inputs.table);
-      expect(lastUseQueryOptions().queryKey).toEqual(tablePrefetchOptions.queryKey);
-      expect(queryClient.getQueryData(lastUseQueryOptions().queryKey)).toBe(seededTable);
+      expect(mockGetDashboardQueryOptions.mock.calls[0]?.[0]).toStrictEqual(inputs.dashboard);
+      expect(mockGetTimeseriesQueryOptions).not.toHaveBeenCalled();
+      expect(mockGetTableQueryOptions).not.toHaveBeenCalled();
+      expect(lastUseQueryOptions().queryKey).toEqual(prefetchOptions.queryKey);
+      expect(queryClient.getQueryData(lastUseQueryOptions().queryKey)).toBe(seededData);
     }
   );
 });

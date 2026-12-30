@@ -4586,6 +4586,13 @@
       "when": 1798687000000,
       "tag": "0654_harden_public_schema_default_and_post_0549_privileges",
       "breakpoints": true
+    },
+    {
+      "idx": 655,
+      "version": "7",
+      "when": 1798688000000,
+      "tag": "0655_bouncer_credit_event_outbox_pending_due_index",
+      "breakpoints": true
     }
   ]
 }

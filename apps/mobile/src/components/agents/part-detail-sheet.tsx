@@ -24,11 +24,10 @@ import {
   shouldCenterPartDetail,
 } from './part-detail-model';
 import { isPartStreaming, isReasoningPart, isToolPart } from './part-types';
+import { usePartDetailSheetModels } from './part-detail-sheet-models';
 import { useToolCardImageUri } from './tool-card-image-cache';
 import { ToolDetailNotice, ToolPartDetailBoundary } from './tool-part-detail-boundary';
 import { ToolPartDetailBody } from './tool-part-detail-body';
-import { buildResultRowsModel, buildTodoListModel, type ResultRowsKind } from './tool-list-model';
-import { buildToolPatchModel } from './tool-patch-model';
 import { useIsUntrustedTranscript } from './untrusted-transcript-context';
 import { usePartDetailAutoScroll } from './use-part-detail-auto-scroll';
 import { VanishedPartState } from './vanished-part-state';
@@ -241,25 +240,8 @@ function PartDetailSheetBody({
   onImageError: (partId: string, uri: string) => void;
   autoFollow: ReturnType<typeof usePartDetailAutoScroll>;
 }>) {
-  const resultKind: ResultRowsKind | null =
-    isToolPart(part) && (part.tool === 'glob' || part.tool === 'grep' || part.tool === 'list')
-      ? part.tool
-      : null;
-  const resultOutput =
-    isToolPart(part) && part.state.status === 'completed' ? part.state.output : undefined;
-  const resultModel = useMemo(
-    () => (resultKind && resultOutput ? buildResultRowsModel(resultOutput, resultKind) : undefined),
-    [resultKind, resultOutput]
-  );
-  const toolPart = isToolPart(part) ? part : null;
-  const patchModel = useMemo(() => (toolPart ? buildToolPatchModel(toolPart) : null), [toolPart]);
-  const todoModel = useMemo(
-    () =>
-      isToolPart(part) && (part.tool === 'todoread' || part.tool === 'todowrite')
-        ? buildTodoListModel(part)
-        : undefined,
-    [part]
-  );
+  const { toolPart, resultModel, readDisplay, todoModel, patchModel } =
+    usePartDetailSheetModels(part);
   const attachmentUri = useToolCardImageUri(part.id, !untrusted);
   const imageFailed =
     failedImage !== null && failedImage.partId === part.id && failedImage.uri === attachmentUri;
@@ -268,6 +250,7 @@ function PartDetailSheetBody({
     shouldCenterPartDetail(part, attachmentUri !== undefined, {
       imageFailed,
       resultModel,
+      readDisplay,
       todoModel,
     });
   const sheetContext = useMemo(
@@ -290,6 +273,7 @@ function PartDetailSheetBody({
         <ToolPartDetailBody
           part={toolPart}
           resultModel={resultModel}
+          readDisplay={readDisplay}
           todoModel={todoModel}
           imageFailed={imageFailed}
           onImageError={handleImageError}

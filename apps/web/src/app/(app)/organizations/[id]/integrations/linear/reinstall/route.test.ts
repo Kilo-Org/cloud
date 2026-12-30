@@ -9,6 +9,7 @@ import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organ
 import { getLinearOAuthUrl } from '@/lib/integrations/linear-service';
 import { verifyOAuthState } from '@/lib/integrations/oauth-state';
 import { beginProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-attempts';
+import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 
 const mockAssertOrganizationSso = jest.fn(
   async (_context: unknown, _organizationId: unknown) => undefined
@@ -32,6 +33,7 @@ jest.mock('@/lib/integrations/linear-service', () => ({
 }));
 jest.mock('@/lib/integrations/provider-oauth-attempts', () => ({
   beginProviderOAuthAttempt: jest.fn(async () => undefined),
+  cancelProviderOAuthAttempt: jest.fn(async () => undefined),
 }));
 jest.mock('@sentry/nextjs', () => ({
   ...jest.requireActual<object>('@sentry/nextjs'),
@@ -56,6 +58,18 @@ async function callReinstall(id = ORG_ID, query = '') {
   return GET(new NextRequest(`https://example.test${path}`), { params: Promise.resolve({ id }) });
 }
 
+function enforceRole(role: OrganizationRole) {
+  mockedEnsureMemberOrganizationAccess.mockImplementation(async (_user, _org, roles) => {
+    if (!roles?.includes(role)) {
+      throw new TRPCError({
+        code: 'UNAUTHORIZED',
+        message: 'You do not have the required organizational role',
+      });
+    }
+    return role;
+  });
+}
+
 describe('GET /organizations/[id]/integrations/linear/reinstall', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -68,8 +82,8 @@ describe('GET /organizations/[id]/integrations/linear/reinstall', () => {
       isReadOnly: false,
       daysRemaining: 30,
     });
-    mockAssertOrganizationSso.mockResolvedValue(undefined);
     mockedGetLinearOAuthUrl.mockReturnValue(AUTHORIZE_URL);
+    mockAssertOrganizationSso.mockResolvedValue(undefined);
   });
 
   test.each(['../..//evil.example', '../evil.example', 'x'])(
@@ -125,11 +139,12 @@ describe('GET /organizations/[id]/integrations/linear/reinstall', () => {
       expect.objectContaining({ browserSso: {} }),
       ORG_ID
     );
+    expect(mockedRequireActiveSubscriptionOrTrial).toHaveBeenCalledWith(ORG_ID);
     expect(mockedGetLinearOAuthUrl).not.toHaveBeenCalled();
     expect(mockedBeginProviderOAuthAttempt).not.toHaveBeenCalled();
   });
 
-  test('fails closed without redirecting to OAuth connect when the SSO policy lookup is unavailable', async () => {
+  test('fails closed with oauth_init_failed when the SSO policy lookup is unavailable', async () => {
     mockAssertOrganizationSso.mockRejectedValueOnce(
       new TRPCError({
         code: 'SERVICE_UNAVAILABLE',
@@ -143,36 +158,29 @@ describe('GET /organizations/[id]/integrations/linear/reinstall', () => {
     expect(`${url.pathname}${url.search}`).toBe(
       `/organizations/${ORG_ID}/integrations/linear?error=oauth_init_failed`
     );
+    expect(url.pathname).not.toBe('/api/integrations/linear/connect');
+    expect(mockedCaptureException).toHaveBeenCalled();
     expect(mockedGetLinearOAuthUrl).not.toHaveBeenCalled();
     expect(mockedBeginProviderOAuthAttempt).not.toHaveBeenCalled();
-    expect(mockedCaptureException).toHaveBeenCalled();
   });
 
-  test.each(['billing_manager', 'member'] as const)(
-    'rejects an organization %s from reinstalling Linear',
-    async () => {
-      mockedEnsureMemberOrganizationAccess.mockRejectedValueOnce(
-        new TRPCError({
-          code: 'UNAUTHORIZED',
-          message: 'You do not have the required organizational role to access this feature',
-        })
-      );
+  test('redirects with organization_access_required when the user lacks membership', async () => {
+    mockedEnsureMemberOrganizationAccess.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'UNAUTHORIZED',
+        message: 'You do not have access to this organization',
+      })
+    );
 
-      const response = await callReinstall();
+    const response = await callReinstall();
 
-      const url = new URL(response.headers.get('location') ?? '');
-      expect(`${url.pathname}${url.search}`).toBe(
-        `/organizations/${ORG_ID}/integrations/linear?error=permission_required`
-      );
-      expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
-        expect.objectContaining({ id: USER_ID }),
-        ORG_ID,
-        ORGANIZATION_MANAGE_ROLES
-      );
-      expect(mockedGetLinearOAuthUrl).not.toHaveBeenCalled();
-      expect(mockedBeginProviderOAuthAttempt).not.toHaveBeenCalled();
-    }
-  );
+    const url = new URL(response.headers.get('location') ?? '');
+    expect(`${url.pathname}${url.search}`).toBe(
+      `/organizations/${ORG_ID}/integrations/linear?error=organization_access_required`
+    );
+    expect(mockedRequireActiveSubscriptionOrTrial).toHaveBeenCalledWith(ORG_ID);
+    expect(mockedGetLinearOAuthUrl).not.toHaveBeenCalled();
+  });
 
   test('rejects an inactive organization subscription before starting OAuth', async () => {
     mockedRequireActiveSubscriptionOrTrial.mockRejectedValueOnce(
@@ -189,59 +197,124 @@ describe('GET /organizations/[id]/integrations/linear/reinstall', () => {
     expect(mockedBeginProviderOAuthAttempt).not.toHaveBeenCalled();
   });
 
-  test('lets an organization owner or admin reinstall Linear', async () => {
-    for (const role of ['owner', 'admin'] as const) {
-      mockedEnsureMemberOrganizationAccess.mockResolvedValueOnce(role);
+  test('rejects an organization billing manager from reinstalling Linear', async () => {
+    enforceRole('billing_manager');
 
-      const response = await callReinstall();
+    const response = await callReinstall();
 
-      expect(response.headers.get('location')).toBe(AUTHORIZE_URL);
-      const state = mockedGetLinearOAuthUrl.mock.calls.at(-1)?.[0];
-      expect(await verifyOAuthState(state ?? null)).toEqual(
-        expect.objectContaining({
-          owner: `org_${ORG_ID}`,
-          userId: USER_ID,
-          provider: 'linear',
-          purpose: 'provider_install',
-        })
-      );
-      expect(mockedBeginProviderOAuthAttempt).toHaveBeenCalledWith(
-        expect.objectContaining({
-          actorUserId: USER_ID,
-          owner: { type: 'org', id: ORG_ID },
-          provider: 'linear',
-          purpose: 'provider_install',
-        })
-      );
-    }
+    const url = new URL(response.headers.get('location') ?? '');
+    expect(`${url.pathname}${url.search}`).toBe(
+      `/organizations/${ORG_ID}/integrations/linear?error=permission_required`
+    );
     expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
       expect.objectContaining({ id: USER_ID }),
       ORG_ID,
       ORGANIZATION_MANAGE_ROLES
     );
+    expect(mockedRequireActiveSubscriptionOrTrial).toHaveBeenCalledWith(ORG_ID);
+    expect(mockedGetLinearOAuthUrl).not.toHaveBeenCalled();
+  });
+
+  test('rejects a plain organization member from reinstalling Linear', async () => {
+    enforceRole('member');
+
+    const response = await callReinstall();
+
+    const url = new URL(response.headers.get('location') ?? '');
+    expect(`${url.pathname}${url.search}`).toBe(
+      `/organizations/${ORG_ID}/integrations/linear?error=permission_required`
+    );
+    expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: USER_ID }),
+      ORG_ID,
+      ORGANIZATION_MANAGE_ROLES
+    );
+    expect(mockedRequireActiveSubscriptionOrTrial).toHaveBeenCalledWith(ORG_ID);
+    expect(mockedGetLinearOAuthUrl).not.toHaveBeenCalled();
+  });
+
+  test.each(['owner', 'admin'] as const)('lets an organization %s reinstall Linear', async role => {
+    mockedEnsureMemberOrganizationAccess.mockResolvedValue(role);
+
+    const response = await callReinstall();
+
+    expect(response.headers.get('location')).toBe(AUTHORIZE_URL);
     expect(mockedRequireActiveSubscriptionOrTrial).toHaveBeenCalledWith(ORG_ID);
     expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
       expect.objectContaining({ browserSso: {} }),
       ORG_ID
     );
+    const state = mockedGetLinearOAuthUrl.mock.calls[0]?.[0];
+    expect(await verifyOAuthState(state ?? null)).toEqual(
+      expect.objectContaining({
+        owner: `org_${ORG_ID}`,
+        userId: USER_ID,
+        purpose: 'provider_install',
+      })
+    );
+    expect(mockedBeginProviderOAuthAttempt).toHaveBeenCalledWith({
+      actorUserId: USER_ID,
+      owner: { type: 'org', id: ORG_ID },
+      provider: 'linear',
+      state,
+      purpose: 'provider_install',
+    });
   });
 
-  test('ignores a query organizationId and uses the validated route segment', async () => {
+  test('uses the path organization ID over a conflicting query organizationId', async () => {
     const response = await callReinstall(ORG_ID, `?organizationId=${OTHER_ORG_ID}`);
 
     expect(response.headers.get('location')).toBe(AUTHORIZE_URL);
-    const state = mockedGetLinearOAuthUrl.mock.calls[0]?.[0];
-    expect(await verifyOAuthState(state ?? null)).toEqual(
-      expect.objectContaining({ owner: `org_${ORG_ID}`, userId: USER_ID })
-    );
     expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
       expect.objectContaining({ id: USER_ID }),
       ORG_ID,
       ORGANIZATION_MANAGE_ROLES
     );
-    expect(mockedRequireActiveSubscriptionOrTrial).toHaveBeenCalledWith(ORG_ID);
-    expect(mockedBeginProviderOAuthAttempt).toHaveBeenCalledWith(
-      expect.objectContaining({ owner: { type: 'org', id: ORG_ID } })
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalledWith(
+      expect.anything(),
+      OTHER_ORG_ID,
+      expect.anything()
     );
+    expect(mockedRequireActiveSubscriptionOrTrial).toHaveBeenCalledWith(ORG_ID);
+    const state = mockedGetLinearOAuthUrl.mock.calls[0]?.[0];
+    expect(await verifyOAuthState(state ?? null)).toEqual(
+      expect.objectContaining({
+        owner: `org_${ORG_ID}`,
+        userId: USER_ID,
+      })
+    );
+  });
+
+  test('uses the path organization ID for error redirects over a query organizationId', async () => {
+    mockedEnsureMemberOrganizationAccess.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'UNAUTHORIZED',
+        message: 'You do not have access to this organization',
+      })
+    );
+
+    const response = await callReinstall(ORG_ID, `?organizationId=${OTHER_ORG_ID}`);
+
+    const url = new URL(response.headers.get('location') ?? '');
+    expect(`${url.pathname}${url.search}`).toBe(
+      `/organizations/${ORG_ID}/integrations/linear?error=organization_access_required`
+    );
+  });
+
+  test('refuses a personal-scope-only credential targeting an organization', async () => {
+    mockedGetUserFromAuth.mockResolvedValueOnce({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      utsPersonalScopeOnly: true,
+    } as never);
+
+    const response = await callReinstall();
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockedRequireActiveSubscriptionOrTrial).not.toHaveBeenCalled();
+    expect(mockedGetLinearOAuthUrl).not.toHaveBeenCalled();
   });
 });

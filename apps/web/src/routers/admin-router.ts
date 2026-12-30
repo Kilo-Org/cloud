@@ -3135,26 +3135,12 @@ export const adminRouter = createTRPCRouter({
         const { user_id, github_enrichment_data, linkedin_enrichment_data, clay_enrichment_data } =
           input;
 
-        const user = await db.query.kilocode_users.findFirst({
-          where: eq(kilocode_users.id, user_id),
-        });
-
-        if (!user) {
-          throw new TRPCError({
-            code: 'NOT_FOUND',
-            message: 'User not found',
-          });
-        }
-
-        const existingData = await db.query.enrichment_data.findFirst({
-          where: eq(enrichment_data.user_id, user_id),
-        });
-
         const updateData: {
+          updated_at: ReturnType<typeof sql>;
           github_enrichment_data?: unknown;
           linkedin_enrichment_data?: unknown;
           clay_enrichment_data?: unknown;
-        } = {};
+        } = { updated_at: sql`now()` };
 
         if (github_enrichment_data !== undefined) {
           updateData.github_enrichment_data = github_enrichment_data;
@@ -3167,17 +3153,8 @@ export const adminRouter = createTRPCRouter({
         }
 
         let result;
-
-        if (existingData) {
-          const updated = await db
-            .update(enrichment_data)
-            .set(updateData)
-            .where(eq(enrichment_data.user_id, user_id))
-            .returning();
-
-          result = updated[0];
-        } else {
-          const inserted = await db
+        try {
+          const rows = await db
             .insert(enrichment_data)
             .values({
               user_id,
@@ -3185,9 +3162,21 @@ export const adminRouter = createTRPCRouter({
               linkedin_enrichment_data: linkedin_enrichment_data ?? null,
               clay_enrichment_data: clay_enrichment_data ?? null,
             })
+            .onConflictDoUpdate({
+              target: enrichment_data.user_id,
+              set: updateData,
+            })
             .returning();
 
-          result = inserted[0];
+          result = rows[0];
+        } catch (error) {
+          if (getPostgresErrorCode(error) === '23503') {
+            throw new TRPCError({
+              code: 'NOT_FOUND',
+              message: 'User not found',
+            });
+          }
+          throw error;
         }
 
         return successResult({ data: result });

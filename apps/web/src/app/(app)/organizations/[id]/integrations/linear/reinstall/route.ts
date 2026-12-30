@@ -7,7 +7,7 @@ type RouteContext = {
 };
 
 export function GET(request: NextRequest, context: RouteContext) {
-  // The shared connect handler calls ensureMemberOrganizationAccess(user, organizationId)
-  // plus SSO and subscription checks before minting OAuth state.
+  // The shared connect handler enforces organization membership plus SSO and
+  // subscription checks before minting OAuth state.
   return handleOrganizationPlatformOAuthConnect(request, PLATFORM.LINEAR, context);
 }

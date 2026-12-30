@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyCommentBodyUpdate,
   applyCommentRemoval,
+  applyReactionState,
   applyReactionToggle,
   applyResolveToggle,
   type ConversationComment,
@@ -212,6 +213,90 @@ describe('applyReactionToggle', () => {
       content: 'HEART',
     });
     expect(next).toBe(data);
+  });
+});
+
+describe('applyReactionState', () => {
+  function reactionData(reactions: ReviewComment['reactions']) {
+    return makeData([makeThread({ comments: [makeComment({ reactions })] })]);
+  }
+
+  it('adds a missing reaction once and is idempotent when re-applied', () => {
+    const data = reactionData([]);
+    const added = applyReactionState({
+      data,
+      threadId: 'T1',
+      commentNodeId: 'C1',
+      content: 'HEART',
+      viewerHasReacted: true,
+    });
+    expect(findReviewComment(added, 'T1', 'C1')?.reactions).toEqual([
+      { content: 'HEART', count: 1, viewerHasReacted: true },
+    ]);
+    expect(
+      applyReactionState({
+        data: added,
+        threadId: 'T1',
+        commentNodeId: 'C1',
+        content: 'HEART',
+        viewerHasReacted: true,
+      })
+    ).toBe(added);
+  });
+
+  it('increments an existing reaction to the reacted state', () => {
+    const data = reactionData([{ content: 'THUMBS_UP', count: 2, viewerHasReacted: false }]);
+    const next = applyReactionState({
+      data,
+      threadId: 'T1',
+      commentNodeId: 'C1',
+      content: 'THUMBS_UP',
+      viewerHasReacted: true,
+    });
+    expect(findReviewComment(next, 'T1', 'C1')?.reactions).toEqual([
+      { content: 'THUMBS_UP', count: 3, viewerHasReacted: true },
+    ]);
+  });
+
+  it('decrements a positive reaction count to the unreacted state', () => {
+    const data = reactionData([{ content: 'THUMBS_UP', count: 2, viewerHasReacted: true }]);
+    const next = applyReactionState({
+      data,
+      threadId: 'T1',
+      commentNodeId: 'C1',
+      content: 'THUMBS_UP',
+      viewerHasReacted: false,
+    });
+    expect(findReviewComment(next, 'T1', 'C1')?.reactions).toEqual([
+      { content: 'THUMBS_UP', count: 1, viewerHasReacted: false },
+    ]);
+  });
+
+  it('decrements an existing reaction to the unreacted state with a zero clamp', () => {
+    const data = reactionData([{ content: 'THUMBS_UP', count: 0, viewerHasReacted: true }]);
+    const next = applyReactionState({
+      data,
+      threadId: 'T1',
+      commentNodeId: 'C1',
+      content: 'THUMBS_UP',
+      viewerHasReacted: false,
+    });
+    expect(findReviewComment(next, 'T1', 'C1')?.reactions).toEqual([
+      { content: 'THUMBS_UP', count: 0, viewerHasReacted: false },
+    ]);
+  });
+
+  it('leaves an already-unreacted missing reaction untouched', () => {
+    const data = reactionData([]);
+    expect(
+      applyReactionState({
+        data,
+        threadId: 'T1',
+        commentNodeId: 'C1',
+        content: 'HEART',
+        viewerHasReacted: false,
+      })
+    ).toBe(data);
   });
 });
 

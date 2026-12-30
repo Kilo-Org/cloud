@@ -82,7 +82,7 @@ function unsupportedOAuthRoute(platform: string, action: 'connect' | 'callback')
 export async function handlePlatformOAuthConnect(
   request: NextRequest,
   platform: string,
-  organizationId?: string
+  options?: { organizationId?: string }
 ): Promise<Response> {
   if (platform === PLATFORM.BITBUCKET) {
     return (
@@ -111,7 +111,7 @@ export async function handlePlatformOAuthConnect(
     ...connectOptions,
     platform,
     buildOAuthUrl,
-    ...(organizationId !== undefined ? { organizationId } : {}),
+    ...(options?.organizationId !== undefined ? { organizationId: options.organizationId } : {}),
   });
 }
 
@@ -128,7 +128,7 @@ export async function handleOrganizationPlatformOAuthConnect(
   const { id } = await context.params;
   const parsedId = OrganizationIdSchema.safeParse(id);
   if (!parsedId.success) return invalidOrganizationIdResponse();
-  return handlePlatformOAuthConnect(request, platform, parsedId.data);
+  return handlePlatformOAuthConnect(request, platform, { organizationId: parsedId.data });
 }
 
 /**

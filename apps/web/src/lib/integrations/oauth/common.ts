@@ -105,7 +105,7 @@ export type HandleStatefulOAuthConnectOptions = Omit<ResolveConnectOwnerOptions,
   platform: StandardOAuthPlatform;
   source: string;
   buildOAuthUrl: (state: string) => string;
-  /** Pre-validated organization ID from a trusted route segment; overrides the query parameter. */
+  /** Overrides the `organizationId` query parameter, for path-parameter routes. */
   organizationId?: string | null;
 };
 
@@ -313,14 +313,21 @@ async function resolveOAuthConnectOwner(
   };
 }
 
+function parseConnectOrganizationId(
+  request: NextRequest,
+  organizationIdOverride: string | null | undefined
+): { ok: true; organizationId: string | null } | { ok: false } {
+  if (organizationIdOverride !== undefined) {
+    return parseOptionalOrganizationId(organizationIdOverride);
+  }
+  return parseOptionalOrganizationId(request.nextUrl.searchParams.get('organizationId'));
+}
+
 export async function handleStatefulPlatformOAuthConnect(
   request: NextRequest,
   options: HandleStatefulOAuthConnectOptions
 ): Promise<Response> {
-  const parsed =
-    options.organizationId !== undefined
-      ? { ok: true as const, organizationId: options.organizationId }
-      : parseOptionalOrganizationId(request.nextUrl.searchParams.get('organizationId'));
+  const parsed = parseConnectOrganizationId(request, options.organizationId);
   if (!parsed.ok) return invalidOrganizationIdResponse();
   const { organizationId } = parsed;
   try {
@@ -359,10 +366,7 @@ export async function startStatefulOAuthConnect(
     requireActiveOrganizationSubscription,
     ssoContext,
   } = options;
-  const parsed =
-    options.organizationId !== undefined
-      ? { ok: true as const, organizationId: options.organizationId }
-      : parseOptionalOrganizationId(request.nextUrl.searchParams.get('organizationId'));
+  const parsed = parseConnectOrganizationId(request, options.organizationId);
   if (!parsed.ok) return invalidOrganizationIdResponse();
   const { organizationId } = parsed;
   const { owner } = await resolveOAuthConnectOwner(organizationId, user, {

@@ -17,7 +17,7 @@ import {
 } from './user-data-export-health';
 import {
   buildExportSummarySql,
-  buildNeedsAttentionCountSql,
+  buildNeedsAttentionListSql,
   listConditions,
 } from './user-data-exports-router';
 import {
@@ -364,6 +364,44 @@ describe('adminUserDataExportsRouter', () => {
         page: 401,
       })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('pages and clamps needs-attention lists with snapshot totals', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    const first = await caller.admin.userDataExports.list({
+      health: 'needs_attention',
+      page: 1,
+      limit: 2,
+    });
+    const second = await caller.admin.userDataExports.list({
+      health: 'needs_attention',
+      page: 2,
+      limit: 2,
+    });
+    const clamped = await caller.admin.userDataExports.list({
+      health: 'needs_attention',
+      page: 3,
+      limit: 2,
+    });
+
+    expect(first.pagination).toMatchObject({ page: 1, limit: 2, total: 4, totalPages: 2 });
+    expect(first.rows).toHaveLength(2);
+    expect(second.pagination).toMatchObject({ page: 2, limit: 2, total: 4, totalPages: 2 });
+    expect(second.rows).toHaveLength(2);
+    const firstIds = first.rows.map(row => row.id);
+    const secondIds = second.rows.map(row => row.id);
+    expect(new Set([...firstIds, ...secondIds]).size).toBe(4);
+    expect(clamped.pagination).toMatchObject({ page: 1, limit: 2, total: 4, totalPages: 2 });
+    expect(clamped.rows.map(row => row.id)).toEqual(firstIds);
+
+    const empty = await caller.admin.userDataExports.list({
+      health: 'needs_attention',
+      status: 'expired',
+      emailStatus: 'failed',
+    });
+    expect(empty.pagination).toMatchObject({ page: 1, total: 0, totalPages: 0 });
+    expect(empty.rows).toEqual([]);
+    expect(Number.isNaN(Date.parse(empty.asOf))).toBe(false);
   });
 
   it('returns legacy part aggregates, outbox history, and redacted failure details', async () => {
@@ -1237,7 +1275,7 @@ describe('adminUserDataExportsRouter', () => {
     expect(needsAttentionSql).not.toContain('lp.export_id');
   });
 
-  it('splits summary and default needs-attention counts across active and inactive scopes', () => {
+  it('splits summary and consolidates needs-attention lists into one snapshot query', () => {
     const dialect = new PgDialect();
     const legacyPartsLookup =
       /EXISTS\s*\(\s*SELECT 1 FROM user_data_export_parts legacy_parts WHERE legacy_parts\.export_id = e\.id\s*\)/;
@@ -1254,41 +1292,72 @@ describe('adminUserDataExportsRouter', () => {
     expect(summaryOutboxAt).toBeLessThan(inactiveSummaryAt);
     expect(summary.sql.indexOf('LEFT JOIN user_data_export_outbox', summaryOutboxAt + 1)).toBe(-1);
 
-    const count = dialect.sqlToQuery(
-      buildNeedsAttentionCountSql({ page: 1, limit: 25, health: 'needs_attention' })
+    const list = dialect.sqlToQuery(
+      buildNeedsAttentionListSql({ page: 1, limit: 25, health: 'needs_attention' })
     );
-    expect(count.sql).not.toMatch(legacyPartsLookup);
-    expect(count.sql).not.toContain('SELECT DISTINCT export_id FROM user_data_export_parts');
-    expect(count.sql).toContain('legacy_part_exports');
-    expect(count.sql).toMatch(/p\.export_id > l\.export_id/);
-    const activeCountAt = count.sql.indexOf('active_count AS');
-    const inactiveCountAt = count.sql.indexOf('inactive_count AS');
-    const countOutboxAt = count.sql.indexOf('LEFT JOIN user_data_export_outbox');
-    expect(countOutboxAt).toBeGreaterThan(activeCountAt);
-    expect(countOutboxAt).toBeLessThan(inactiveCountAt);
-    expect(count.sql.indexOf('LEFT JOIN user_data_export_outbox', countOutboxAt + 1)).toBe(-1);
+    expect(list.sql).not.toMatch(legacyPartsLookup);
+    expect(list.sql).not.toContain('SELECT DISTINCT export_id FROM user_data_export_parts');
+    expect(list.sql).toContain('legacy_part_exports');
+    expect(list.sql).toMatch(/p\.export_id > l\.export_id/);
+    expect(list.sql).toContain('filtered AS MATERIALIZED');
+    expect(list.sql).toContain('p.has_persisted_parts');
+    expect(list.sql).toContain('LIMIT 25');
+    expect(list.sql).not.toContain('OFFSET');
+    const filteredStart = list.sql.indexOf('filtered AS MATERIALIZED');
+    const metaStart = list.sql.indexOf('meta AS (SELECT count(*)', filteredStart);
+    const filteredSql = list.sql.slice(filteredStart, metaStart);
+    expect(filteredSql).toContain('LEFT JOIN legacy_part_exports lp ON lp.export_id = e.id');
+    expect(filteredSql).toContain('(lp.export_id IS NOT NULL) AS has_persisted_parts');
+    const listOutboxAt = filteredSql.indexOf('LEFT JOIN user_data_export_outbox');
+    const inactiveAt = filteredSql.indexOf('WHERE e.status NOT IN');
+    expect(listOutboxAt).toBeGreaterThan(-1);
+    expect(listOutboxAt).toBeLessThan(inactiveAt);
+    expect(filteredSql.indexOf('LEFT JOIN user_data_export_outbox', listOutboxAt + 1)).toBe(-1);
+
+    const page2 = dialect.sqlToQuery(
+      buildNeedsAttentionListSql({ page: 2, limit: 25, health: 'needs_attention' })
+    );
+    expect(page2.sql).toContain('25::bigint < (SELECT m.total FROM meta m)');
+    expect(page2.sql).toContain('25::bigint >= (SELECT m.total FROM meta m)');
+    expect(page2.sql).toContain('LIMIT 25 OFFSET 25');
+    expect(page2.sql).toContain('LIMIT 25 OFFSET 0');
 
     const inactiveOnly = dialect.sqlToQuery(
-      buildNeedsAttentionCountSql({
+      buildNeedsAttentionListSql({
         page: 1,
         limit: 25,
         health: 'needs_attention',
         status: 'expired',
       })
     );
-    expect(inactiveOnly.sql).not.toContain('user_data_export_outbox');
+    const inactiveFilteredStart = inactiveOnly.sql.indexOf('filtered AS MATERIALIZED');
+    const inactiveMetaStart = inactiveOnly.sql.indexOf(
+      'meta AS (SELECT count(*)',
+      inactiveFilteredStart
+    );
+    const inactiveFilteredSql = inactiveOnly.sql.slice(inactiveFilteredStart, inactiveMetaStart);
+    expect(inactiveFilteredSql).not.toContain('user_data_export_outbox');
+    expect(inactiveFilteredSql).not.toContain('UNION ALL');
     expect(inactiveOnly.sql).not.toMatch(legacyPartsLookup);
 
     const failedOnly = dialect.sqlToQuery(
-      buildNeedsAttentionCountSql({
+      buildNeedsAttentionListSql({
         page: 1,
         limit: 25,
         health: 'needs_attention',
         status: 'failed',
       })
     );
-    expect(failedOnly.sql).not.toContain('user_data_export_outbox');
-    expect(failedOnly.sql).not.toContain('user_data_export_parts');
+    const failedFilteredStart = failedOnly.sql.indexOf('filtered AS MATERIALIZED');
+    const failedMetaStart = failedOnly.sql.indexOf('meta AS (SELECT count(*)', failedFilteredStart);
+    const failedFilteredSql = failedOnly.sql.slice(failedFilteredStart, failedMetaStart);
+    expect(failedFilteredSql).not.toContain('user_data_export_outbox');
+    expect(failedFilteredSql).not.toContain('legacy_part_exports');
+    expect(failedOnly.sql).not.toContain('legacy_part_exports');
+    expect(failedOnly.sql.match(/user_data_export_parts/g)).toHaveLength(1);
+    expect(failedOnly.sql.indexOf('user_data_export_parts')).toBeGreaterThan(
+      failedOnly.sql.indexOf('page_rows AS')
+    );
   });
 
   it('matches legacy needs-attention totals across export state combinations', async () => {

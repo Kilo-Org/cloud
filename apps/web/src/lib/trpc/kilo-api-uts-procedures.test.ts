@@ -401,6 +401,7 @@ describe('kiloApiUtsProcedurePolicy', () => {
     'cliSessionsV2.list',
     'cliSessionsV2.search',
     'cliSessionsV2.get',
+    'cliSessionsV2.getPreviewStatus',
     'cliSessionsV2.getWithRuntimeState',
     'cliSessionsV2.getSessionDiff',
     'cliSessionsV2.getSessionMessages',
@@ -633,7 +634,7 @@ describe('utsSignedOrganizationId', () => {
   const bearer = (claims: { scope?: string; org?: string }) =>
     `Bearer ${header}.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
 
-  test.each(['list', 'getSessionMessages', 'getSessionDiff'])(
+  test.each(['list', 'getPreviewStatus', 'getSessionMessages', 'getSessionDiff'])(
     'CLI session %s binds a signed organization and leaves a personal token unbound',
     async procedure => {
       const org = crypto.randomUUID();
@@ -848,6 +849,16 @@ describe('policy table against the router', () => {
       thirdPartySafe: false,
     });
     expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBe(scope);
+  });
+
+  test('getPreviewStatus is a narrow query withheld from the MCP catalog', () => {
+    expect(leaves.get('cliSessionsV2.getPreviewStatus')).toMatchObject({
+      type: 'query',
+      mcpExcluded: true,
+    });
+    expect(KILO_API_UTS_PROCEDURE_SCOPES['cliSessionsV2.getPreviewStatus']).toBe(
+      KILO_API_UTS_SCOPES.cloudAgentSessionsRead
+    );
   });
 
   test('only the two consented global queries accept the delegated read scope', () => {

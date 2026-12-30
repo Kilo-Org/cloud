@@ -65,11 +65,6 @@ vi.mock('./android-sink', () => ({
 }));
 vi.mock('@/lib/needs-input-notification', () => ({ dismissNeedsInputNotification: vi.fn() }));
 vi.mock('react-native', () => ({ AppRegistry: { registerHeadlessTask: vi.fn() } }));
-vi.mock('./register', () => ({
-  applyWidgetLanguage: vi.fn(async () => {
-    await Promise.resolve();
-  }),
-}));
 
 beforeEach(() => {
   vi.clearAllMocks();

@@ -422,16 +422,60 @@ export async function loadDraftOutcome<T>(
 }
 
 /**
+ * Loads many drafts in one scope with a single batched store read. Returns a
+ * map containing only the entity keys whose stored value decoded and passed
+ * the caller's shape validator. Store read failures are reported and yield an
+ * empty map, matching {@link loadDraft}'s failure policy; per-entry decode
+ * cleanup and reporting are shared with {@link loadDraft}.
+ */
+export function loadDrafts<T>(
+  userId: string,
+  entityKeys: readonly string[],
+  isValid: DraftShapeValidator<T>
+): Promise<Map<string, T>>;
+/**
  * Loads several drafts of one account in one batched encrypted-KV read. Each
  * entry is decoded independently with the same rules as {@link loadDraft}, so
  * a corrupt, oversized, or shape-mismatched sibling never suppresses a valid
  * one. A failed batch read falls back to the independent single-key reads so
  * its failure reporting and partial-success behavior stay unchanged.
  */
-export async function loadDrafts(
+export function loadDrafts(
   userId: string,
   requests: readonly DraftLoadRequest<unknown>[]
-): Promise<(unknown | null)[]> {
+): Promise<(unknown | null)[]>;
+export async function loadDrafts<T>(
+  userId: string,
+  keysOrRequests: readonly string[] | readonly DraftLoadRequest<unknown>[],
+  isValid?: DraftShapeValidator<T>
+): Promise<Map<string, T> | (unknown | null)[]> {
+  if (isValid !== undefined) {
+    const decoded = new Map<string, T>();
+    const entityKeys = keysOrRequests as readonly string[];
+    if (!userId || entityKeys.length === 0) {
+      return decoded;
+    }
+    let values: Map<string, string> = new Map<string, string>();
+    try {
+      values = await encryptedKv.getItems(draftScope(userId), entityKeys);
+    } catch (error) {
+      reportDraftFailure(error, 'read');
+      return decoded;
+    }
+    const results = await Promise.all(
+      [...values].map(async ([entityKey, raw]) => ({
+        entityKey,
+        outcome: await decodeStoredDraftOutcome(userId, entityKey, raw, isValid),
+      }))
+    );
+    for (const { entityKey, outcome } of results) {
+      if (outcome.status === 'loaded') {
+        decoded.set(entityKey, outcome.value);
+      }
+    }
+    return decoded;
+  }
+  const requests = keysOrRequests as readonly DraftLoadRequest<unknown>[];
   if (!userId) {
     return requests.map(() => null);
   }

@@ -1,10 +1,12 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type ProviderPrRef } from '@kilocode/app-shared/provider-review';
 
 import {
   clearConversationRetention,
+  CONVERSATION_RETENTION_TTL_MS,
   conversationRetentionKey,
+  MAX_CONVERSATION_RETENTION_ENTRIES,
   retainConversation,
   retainConversationAcrossMounts,
   type RetainedConversation,
@@ -30,6 +32,10 @@ function key(
 
 beforeEach(() => {
   clearConversationRetention();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('conversationRetentionKey', () => {
@@ -209,6 +215,131 @@ describe('retainConversationAcrossMounts (remount survival)', () => {
       EMPTY
     );
     // A later evicted read of the same key still returns that empty truth.
+    expect(retainConversationAcrossMounts(retentionKey, [{ conversation: [] }], false)).toEqual(
+      EMPTY
+    );
+  });
+
+  it('bounds retained entries and evicts the least recently used key', () => {
+    const commentFor = (index: number) => ({ id: `c${index}` }) as unknown as ConversationComment;
+    for (let index = 0; index < MAX_CONVERSATION_RETENTION_ENTRIES; index += 1) {
+      retainConversationAcrossMounts(
+        key(`user_${index}`, null),
+        [{ conversation: [commentFor(index)] }],
+        true
+      );
+    }
+
+    // Touch the oldest key so it becomes the most recently used one.
+    expect(
+      retainConversationAcrossMounts(key('user_0', null), [{ conversation: [] }], false)
+    ).toEqual({ comments: [commentFor(0)], truncated: false });
+
+    retainConversationAcrossMounts(
+      key('user_overflow', null),
+      [{ conversation: [commentFor(MAX_CONVERSATION_RETENTION_ENTRIES)] }],
+      true
+    );
+
+    // The least recently used key was evicted; the refreshed key survived.
+    expect(
+      retainConversationAcrossMounts(key('user_1', null), [{ conversation: [] }], false)
+    ).toEqual(EMPTY);
+    expect(
+      retainConversationAcrossMounts(key('user_0', null), [{ conversation: [] }], false)
+    ).toEqual({ comments: [commentFor(0)], truncated: false });
+    expect(
+      retainConversationAcrossMounts(key('user_overflow', null), [{ conversation: [] }], false)
+    ).toEqual({
+      comments: [commentFor(MAX_CONVERSATION_RETENTION_ENTRIES)],
+      truncated: false,
+    });
+  });
+
+  it('keeps the store bounded across many distinct conversations', () => {
+    const total = MAX_CONVERSATION_RETENTION_ENTRIES * 3;
+    for (let index = 0; index < total; index += 1) {
+      retainConversationAcrossMounts(
+        key(`user_${index}`, null),
+        [{ conversation: [{ id: `c${index}` } as unknown as ConversationComment] }],
+        true
+      );
+    }
+
+    for (let index = 0; index < total - MAX_CONVERSATION_RETENTION_ENTRIES; index += 1) {
+      expect(
+        retainConversationAcrossMounts(key(`user_${index}`, null), [{ conversation: [] }], false)
+      ).toEqual(EMPTY);
+    }
+    for (let index = total - MAX_CONVERSATION_RETENTION_ENTRIES; index < total; index += 1) {
+      expect(
+        retainConversationAcrossMounts(key(`user_${index}`, null), [{ conversation: [] }], false)
+      ).toEqual({
+        comments: [{ id: `c${index}` }],
+        truncated: false,
+      });
+    }
+  });
+
+  it('expires an idle retained conversation and treats it as absent', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const retentionKey = key('user_a', null);
+    retainConversationAcrossMounts(
+      retentionKey,
+      [{ conversation: [COMMENT], truncated: true }],
+      true
+    );
+
+    vi.advanceTimersByTime(CONVERSATION_RETENTION_TTL_MS + 1);
+    expect(retainConversationAcrossMounts(retentionKey, [{ conversation: [] }], false)).toEqual(
+      EMPTY
+    );
+  });
+
+  it('refreshes expiry when an active conversation is read', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const retentionKey = key('user_a', null);
+    retainConversationAcrossMounts(retentionKey, [{ conversation: [COMMENT] }], true);
+
+    vi.advanceTimersByTime(CONVERSATION_RETENTION_TTL_MS - 1);
+    expect(retainConversationAcrossMounts(retentionKey, [{ conversation: [] }], false)).toEqual({
+      comments: [COMMENT],
+      truncated: false,
+    });
+
+    vi.advanceTimersByTime(CONVERSATION_RETENTION_TTL_MS - 1);
+    expect(retainConversationAcrossMounts(retentionKey, [{ conversation: [] }], false)).toEqual({
+      comments: [COMMENT],
+      truncated: false,
+    });
+
+    vi.advanceTimersByTime(CONVERSATION_RETENTION_TTL_MS + 1);
+    expect(retainConversationAcrossMounts(retentionKey, [{ conversation: [] }], false)).toEqual(
+      EMPTY
+    );
+  });
+
+  it('refreshes expiry when an active conversation is replaced', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const retentionKey = key('user_a', null);
+    retainConversationAcrossMounts(retentionKey, [{ conversation: [COMMENT] }], true);
+
+    vi.advanceTimersByTime(CONVERSATION_RETENTION_TTL_MS - 1);
+    const replacement = { id: 'c2' } as unknown as ConversationComment;
+    expect(
+      retainConversationAcrossMounts(retentionKey, [{ conversation: [replacement] }], true)
+    ).toEqual({ comments: [replacement], truncated: false });
+
+    vi.advanceTimersByTime(CONVERSATION_RETENTION_TTL_MS - 1);
+    expect(retainConversationAcrossMounts(retentionKey, [{ conversation: [] }], false)).toEqual({
+      comments: [replacement],
+      truncated: false,
+    });
+
+    vi.advanceTimersByTime(CONVERSATION_RETENTION_TTL_MS + 1);
     expect(retainConversationAcrossMounts(retentionKey, [{ conversation: [] }], false)).toEqual(
       EMPTY
     );

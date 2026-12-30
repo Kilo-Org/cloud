@@ -600,6 +600,41 @@ describe('handleGlanceableInteraction on a session card', () => {
     expect(mocks.renderSessionCardPress).toHaveBeenCalledTimes(2);
   });
 
+  it('starts reading the session-card scopes while the signed-in identity read is pending', async () => {
+    const identity = Promise.withResolvers<string | null>();
+    mocks.getItemAsync.mockImplementation(key => {
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return Promise.resolve(WIDGET_STORE_CLASS_MARKER.value);
+      }
+      if (key === ACTIVE_USER_ID_KEY) {
+        return identity.promise;
+      }
+      if (key === ORGANIZATION_STORAGE_KEY) {
+        return Promise.resolve('org-1');
+      }
+      return Promise.resolve(null);
+    });
+
+    const press = handleGlanceableInteraction(
+      event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET)
+    );
+    let scopeReadWhileIdentityPending = true;
+    try {
+      await vi.waitFor(
+        () => {
+          expect(mocks.readSessionCardScopes).toHaveBeenCalledTimes(1);
+        },
+        { timeout: 500 }
+      );
+    } catch {
+      scopeReadWhileIdentityPending = false;
+    }
+    identity.resolve('user-1');
+
+    await expect(press).resolves.toEqual({ kind: 'approved' });
+    expect(scopeReadWhileIdentityPending).toBe(true);
+  });
+
   it('keeps Approve with the failure line after a retryable failure', async () => {
     mocks.runGlanceableApprove.mockResolvedValue({ kind: 'retryable' });
 

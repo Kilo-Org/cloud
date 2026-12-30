@@ -21,9 +21,6 @@ vi.mock('@/components/agents/markdown-text', () => ({ MarkdownText: 'MarkdownTex
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ mutedForeground: '#888888' }),
 }));
-vi.mock('@/lib/hooks/use-todos', () => ({
-  useTodoItemMutations: () => ({ update: mutation }),
-}));
 
 const NOTES = '# 背景\n\n読み上げでメモの本文が読めるかを確認する。\n\n- 手順を確認する';
 
@@ -77,11 +74,14 @@ function pressableAround(
   return pressable;
 }
 
-function renderNotes(notes: string): TestRenderer.ReactTestRenderer {
+function renderNotes(
+  notes: string,
+  update = mutation as unknown as Parameters<typeof TodoNotesSection>[0]['update']
+): TestRenderer.ReactTestRenderer {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   act(() => {
     ref.current = TestRenderer.create(
-      createElement(TodoNotesSection, { todo: todoWithNotes(notes) })
+      createElement(TodoNotesSection, { todo: todoWithNotes(notes), update })
     );
   });
   if (!ref.current) {
@@ -127,6 +127,33 @@ describe('TodoNotesSection', () => {
     const input = renderer.root.find(node => isHost(node, 'TextInput'));
     expect(input.props.accessibilityLabel).toBe(i18n.t('todos.item.notes'));
     expect(renderer.root.findAll(node => isHost(node, 'MarkdownText'))).toHaveLength(0);
+  });
+
+  it('saves edited notes through the supplied update mutation', () => {
+    const renderer = renderNotes(NOTES);
+
+    const edit = renderer.root.find(
+      node =>
+        node.props.accessibilityRole === 'button' &&
+        node.props.accessibilityLabel === i18n.t('chat.messageActions.edit')
+    );
+    act(() => {
+      (edit.props.onPress as () => void)();
+    });
+    const input = renderer.root.find(node => isHost(node, 'TextInput'));
+    act(() => {
+      (input.props.onChangeText as (text: string) => void)('# Updated');
+    });
+    const done = renderer.root.find(
+      node =>
+        node.props.accessibilityRole === 'button' &&
+        node.props.accessibilityLabel === i18n.t('common.done')
+    );
+    act(() => {
+      (done.props.onPress as () => void)();
+    });
+
+    expect(mutation.mutate).toHaveBeenCalledWith({ id: 'item-1', notes: '# Updated' });
   });
 
   it('keeps the empty-state prompt as its own button that opens the editor', () => {

@@ -4,7 +4,10 @@ import { createElement, Fragment, type ReactNode } from 'react';
 import { type Href } from 'expo-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type RepoOption } from '@/components/profiles/repo-bindings-model';
+import {
+  type RepoOption,
+  type RepoPickerProviders,
+} from '@/components/profiles/repo-bindings-model';
 import { i18n } from '@/i18n';
 import { connectedServicesHref } from '@/lib/profile-navigation';
 import { act, TestRenderer } from '@/test/renderer';
@@ -95,12 +98,14 @@ vi.mock('@/components/empty-state', () => ({
   EmptyState: (props: { action?: ReactNode }) => createElement('EmptyState', props, props.action),
   StateAction: 'StateAction',
 }));
+vi.mock('@/components/ui/accessible-status', () => ({ AccessibleStatus: 'AccessibleStatus' }));
 vi.mock('@/components/ui/choice-row', () => ({ ChoiceRow: 'ChoiceRow' }));
 vi.mock('@/components/ui/eyebrow', () => ({ Eyebrow: 'Eyebrow' }));
 vi.mock('@/components/ui/icons', () => ({
   GitBranch: 'GitBranch',
   Lock: 'Lock',
   Plug: 'Plug',
+  RotateCcw: 'RotateCcw',
   SearchX: 'SearchX',
   Unlock: 'Unlock',
 }));
@@ -164,6 +169,7 @@ function mountSheet(
     isLoading?: boolean;
     isError?: boolean;
     error?: unknown;
+    providers?: RepoPickerProviders;
     onRetry?: () => void;
     repositories?: readonly RepoOption[];
     selectedKey?: string | null;
@@ -178,6 +184,7 @@ function mountSheet(
         isLoading: options.isLoading ?? false,
         isError: options.isError ?? false,
         error: options.error,
+        ...(options.providers === undefined ? {} : { providers: options.providers }),
         onRetry: options.onRetry ?? vi.fn<() => void>(),
         selectedKey: options.selectedKey ?? null,
         onSelect: options.onSelect ?? vi.fn<(repo: RepoOption) => void>(),
@@ -382,6 +389,159 @@ describe('RepoPickerSheet repository list', () => {
     }) => ReactNode;
     expect(keyExtractor(undefined, 4)).toBe('4');
     expect(renderItem({ item: undefined, index: 4 })).toBeNull();
+  });
+
+  it('renders the resolved provider rows while the sibling is still pending', () => {
+    mountSheet(connectedServicesHref(), {
+      repositories: repositories.slice(0, 1),
+      isLoading: true,
+      providers: {
+        github: { isPending: false, isError: false, hasData: true, error: null },
+        gitlab: { isPending: true, isError: false, hasData: false, error: null },
+      },
+    });
+
+    expect(nodesOfType('FlashList')).toHaveLength(1);
+    expect(nodesOfType('ChoiceRow')).toHaveLength(1);
+    expect(nodesOfType('RowSkeleton')).toHaveLength(0);
+    expect(nodesOfType('QueryError')).toHaveLength(0);
+  });
+
+  it('keeps the skeleton when a provider resolved empty while the sibling is pending', () => {
+    mountSheet(connectedServicesHref(), {
+      providers: {
+        github: { isPending: false, isError: false, hasData: true, error: null },
+        gitlab: { isPending: true, isError: false, hasData: false, error: null },
+      },
+    });
+
+    expect(nodesOfType('RowSkeleton').length).toBeGreaterThan(0);
+    expect(nodesOfType('EmptyState')).toHaveLength(0);
+  });
+
+  it('keeps the skeleton when the active search matches none of a resolved provider while the sibling is pending', async () => {
+    mountSheet(connectedServicesHref(), {
+      repositories: repositories.slice(0, 1),
+      providers: {
+        github: { isPending: false, isError: false, hasData: true, error: null },
+        gitlab: { isPending: true, isError: false, hasData: false, error: null },
+      },
+    });
+
+    const [field] = nodesOfType('SearchField');
+    if (!field) {
+      throw new Error('the search field did not render');
+    }
+    const { onChangeText } = field.props as SearchFieldProps;
+    await act(async () => {
+      onChangeText?.('nothing-matches');
+      await Promise.resolve();
+    });
+
+    expect(nodesOfType('RowSkeleton').length).toBeGreaterThan(0);
+    expect(nodesOfType('EmptyState')).toHaveLength(0);
+  });
+
+  it('keeps the resolved rows and offers a retry banner when the sibling fails', () => {
+    const onRetry = vi.fn<() => void>();
+    mountSheet(connectedServicesHref(), {
+      repositories: repositories.slice(0, 1),
+      isError: true,
+      error: { data: { code: 'INTERNAL_SERVER_ERROR' } },
+      providers: {
+        github: { isPending: false, isError: false, hasData: true, error: null },
+        gitlab: {
+          isPending: false,
+          isError: true,
+          hasData: false,
+          error: { data: { code: 'INTERNAL_SERVER_ERROR' } },
+        },
+      },
+      onRetry,
+    });
+
+    expect(nodesOfType('ChoiceRow')).toHaveLength(1);
+    expect(nodesOfType('QueryError')).toHaveLength(0);
+    const [status] = nodesOfType('AccessibleStatus');
+    expect(status?.props.message).toBe(i18n.t('common.couldNotLoadRepositories'));
+    const [action] = nodesOfType('StateAction');
+    const retryActionProps = (action?.props ?? {}) as { label?: string; onPress?: () => void };
+    expect(retryActionProps.label).toBe(i18n.t('common.retry'));
+    retryActionProps.onPress?.();
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('reserves the failure slot even when no sibling failed', () => {
+    mountSheet(connectedServicesHref(), {
+      repositories,
+      providers: {
+        github: { isPending: false, isError: false, hasData: true, error: null },
+        gitlab: { isPending: false, isError: false, hasData: true, error: null },
+      },
+    });
+
+    const slot = nodesOfType('View').find(node =>
+      String(node.props.className).includes('min-h-[48px]')
+    );
+    expect(slot).toBeDefined();
+    expect(nodesOfType('AccessibleStatus')).toHaveLength(0);
+  });
+
+  it('shows the partial-failure notice without Retry for a terminal sibling failure', () => {
+    mountSheet(connectedServicesHref(), {
+      repositories: repositories.slice(0, 1),
+      isError: true,
+      error: { data: { code: 'FORBIDDEN' } },
+      providers: {
+        github: { isPending: false, isError: false, hasData: true, error: null },
+        gitlab: {
+          isPending: false,
+          isError: true,
+          hasData: false,
+          error: { data: { code: 'FORBIDDEN' } },
+        },
+      },
+    });
+
+    expect(nodesOfType('ChoiceRow')).toHaveLength(1);
+    const [status] = nodesOfType('AccessibleStatus');
+    expect(status?.props.message).toBe(i18n.t('common.couldNotLoadRepositories'));
+    expect(nodesOfType('StateAction')).toHaveLength(0);
+  });
+
+  it('shows the skeleton while both providers are pending', () => {
+    mountSheet(connectedServicesHref(), {
+      providers: {
+        github: { isPending: true, isError: false, hasData: false, error: null },
+        gitlab: { isPending: true, isError: false, hasData: false, error: null },
+      },
+    });
+
+    expect(nodesOfType('RowSkeleton').length).toBeGreaterThan(0);
+    expect(nodesOfType('EmptyState')).toHaveLength(0);
+  });
+
+  it('shows the full error only when every provider failed', () => {
+    mountSheet(connectedServicesHref(), {
+      error: { data: { code: 'INTERNAL_SERVER_ERROR' } },
+      providers: {
+        github: {
+          isPending: false,
+          isError: true,
+          hasData: false,
+          error: { data: { code: 'INTERNAL_SERVER_ERROR' } },
+        },
+        gitlab: {
+          isPending: false,
+          isError: true,
+          hasData: false,
+          error: { data: { code: 'INTERNAL_SERVER_ERROR' } },
+        },
+      },
+    });
+
+    expect(queryErrorProps().variant).toBe('server');
+    expect(nodesOfType('FlashList')).toHaveLength(0);
   });
 
   it('scrolls back to the top and keeps row props stable when the search changes', async () => {

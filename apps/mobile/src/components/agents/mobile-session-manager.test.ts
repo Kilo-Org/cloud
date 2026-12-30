@@ -2120,6 +2120,92 @@ describe('createMobileAgentSessionManager cloned session first page', () => {
 
     expect(fetchPage).toHaveBeenCalledTimes(3);
   });
+
+  it('forwards the SDK-supplied signal to the page read', async () => {
+    fetchPage.mockResolvedValueOnce(emptyPage as never);
+    const controller = new AbortController();
+    const { reader: fetchSnapshotPage } = setup();
+
+    await fetchSnapshotPage('ses_other' as KiloSessionId, { signal: controller.signal });
+
+    expect(fetchPage).toHaveBeenCalledWith('ses_other', { signal: controller.signal });
+  });
+
+  it('passes the read-scope signal on cloned first-page reads and aborts them on destroy', async () => {
+    let resolveFirst: (value: SessionSnapshotPageOutcome) => void = () => {
+      throw new Error('resolveFirst called before assignment');
+    };
+    fetchPage.mockImplementationOnce(
+      () =>
+        new Promise<SessionSnapshotPageOutcome>(resolve => {
+          resolveFirst = resolve;
+        })
+    );
+    const { reader, manager } = setup(SESSION_ID);
+
+    const result = reader(SESSION_ID, {});
+    const firstOptions = fetchPage.mock.calls[0]?.[1];
+    expect(firstOptions?.signal).toBeInstanceOf(AbortSignal);
+    expect(firstOptions?.signal?.aborted).toBe(false);
+
+    manager.destroy();
+    expect(firstOptions?.signal?.aborted).toBe(true);
+
+    resolveFirst(emptyPage as never);
+    await expect(result).resolves.toBe(emptyPage);
+    expect(fetchPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('cuts the cloned first-page retry wait short when the SDK signal aborts', async () => {
+    vi.useFakeTimers();
+    try {
+      fetchPage.mockResolvedValue(emptyPage as never);
+      const controller = new AbortController();
+      const { reader: fetchSnapshotPage } = setup(SESSION_ID);
+
+      const result = fetchSnapshotPage(SESSION_ID, { signal: controller.signal });
+      const firstSignal = fetchPage.mock.calls[0]?.[1]?.signal;
+      expect(firstSignal).toBeInstanceOf(AbortSignal);
+      expect(firstSignal?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(250);
+      controller.abort();
+
+      await expect(result).resolves.toBe(emptyPage);
+      expect(firstSignal?.aborted).toBe(true);
+      expect(fetchPage).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(SPAWNED_NOT_FOUND_MAX_ATTEMPTS * 1000);
+      expect(fetchPage).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts cloned first-page reads on destroy even with an SDK signal', async () => {
+    let resolveFirst: (value: SessionSnapshotPageOutcome) => void = () => {
+      throw new Error('resolveFirst called before assignment');
+    };
+    fetchPage.mockImplementationOnce(
+      () =>
+        new Promise<SessionSnapshotPageOutcome>(resolve => {
+          resolveFirst = resolve;
+        })
+    );
+    const controller = new AbortController();
+    const { reader, manager } = setup(SESSION_ID);
+
+    const result = reader(SESSION_ID, { signal: controller.signal });
+    const firstSignal = fetchPage.mock.calls[0]?.[1]?.signal;
+    expect(firstSignal).toBeInstanceOf(AbortSignal);
+    expect(firstSignal?.aborted).toBe(false);
+
+    manager.destroy();
+    expect(firstSignal?.aborted).toBe(true);
+
+    resolveFirst(emptyPage as never);
+    await expect(result).resolves.toBe(emptyPage);
+    expect(fetchPage).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('createMobileAgentSessionManager fetchSnapshot', () => {
@@ -2163,6 +2249,7 @@ describe('createMobileAgentSessionManager fetchSnapshot', () => {
       info: { id: SESSION_ID, parentID: 'ses_parent_from_page_0000000001' },
     });
     expect(readPage).toHaveBeenCalledTimes(1);
+    expect(readPage).toHaveBeenCalledWith(SESSION_ID, { signal: expect.any(AbortSignal) });
     expect(getSessionQuery).not.toHaveBeenCalled();
   });
 

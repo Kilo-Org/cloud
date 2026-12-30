@@ -5,16 +5,82 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Globe } from '@/components/ui/icons';
 import { act, TestRenderer } from '@/test/renderer';
 
+import { SystemFontScaleProvider } from '@/lib/font-scale/system-font-scale';
+
 import { ConfigureRow } from './configure-row';
 
-const windowDims = vi.hoisted(() => ({ width: 390, height: 844, fontScale: 1, scale: 2 }));
+type WindowSnapshot = { width?: number; height: number; fontScale: number; scale: number };
+
+const windowDims = vi.hoisted(() => {
+  let raw: WindowSnapshot = { width: 390, height: 844, fontScale: 1, scale: 2 };
+  let snapshot: WindowSnapshot = raw;
+  const listeners = new Set<() => void>();
+  const notify = () => {
+    snapshot = { ...raw };
+    for (const listener of listeners) {
+      listener();
+    }
+  };
+  return {
+    get width() {
+      return raw.width;
+    },
+    set width(next: number | undefined) {
+      raw = { ...raw, width: next };
+      notify();
+    },
+    get fontScale() {
+      return raw.fontScale;
+    },
+    set fontScale(next: number) {
+      raw = { ...raw, fontScale: next };
+      notify();
+    },
+    get snapshot() {
+      return snapshot;
+    },
+    set(patch: Partial<WindowSnapshot>) {
+      raw = { ...raw, ...patch };
+      notify();
+    },
+    reset() {
+      raw = { width: 390, height: 844, fontScale: 1, scale: 2 };
+      snapshot = raw;
+      listeners.clear();
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    listenerCount: () => listeners.size,
+  };
+});
+
+const windowUsage = vi.hoisted(() => ({ useWindowDimensions: 0 }));
 
 vi.mock('@/lib/haptics', () => ({ selectionHaptic: vi.fn() }));
-vi.mock('react-native', () => ({
-  Pressable: 'Pressable',
-  View: 'View',
-  useWindowDimensions: () => windowDims,
+vi.mock('@/lib/font-scale/native-font-scale', () => ({
+  readLiveFontScale: () => null,
+  subscribeToFontScale: () => null,
 }));
+vi.mock('react-native', async () => {
+  const { useSyncExternalStore } = await import('react');
+  return {
+    AppState: { addEventListener: () => ({ remove: () => undefined }) },
+    Pressable: 'Pressable',
+    View: 'View',
+    useWindowDimensions: () => {
+      windowUsage.useWindowDimensions += 1;
+      return useSyncExternalStore(
+        listener => windowDims.subscribe(listener),
+        () => windowDims.snapshot,
+        () => windowDims.snapshot
+      );
+    },
+  };
+});
 vi.mock('@/components/ui/icons', () => ({ Globe: 'Globe' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/directional-icons', () => ({
@@ -111,14 +177,131 @@ function tileOf(root: TestRenderer.ReactTestInstance): {
   };
 }
 
+let rowRenders = 0;
+
+function CountingIcon() {
+  rowRenders += 1;
+  return createElement('Icon');
+}
+
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  windowDims.reset();
+  windowUsage.useWindowDimensions = 0;
+  rowRenders = 0;
 });
 afterEach(() => {
   act(() => renderer?.unmount());
   renderer = undefined;
-  windowDims.width = 390;
-  windowDims.fontScale = 1;
+  windowDims.reset();
+});
+
+function allRowClasses(root: TestRenderer.ReactTestInstance): string[][] {
+  return root
+    .findAll(
+      node => typeof node.props.className === 'string' && node.props.className.includes('py-3')
+    )
+    .map(node => String(node.props.className).split(' '));
+}
+
+function renderRowsInProvider(titles: string[]): TestRenderer.ReactTestRenderer {
+  const created: { current?: TestRenderer.ReactTestRenderer } = {};
+  act(() => {
+    created.current = TestRenderer.create(
+      createElement(
+        SystemFontScaleProvider,
+        undefined,
+        titles.map(title =>
+          createElement(ConfigureRow, {
+            key: title,
+            icon: CountingIcon,
+            title,
+            subtitle: 'Transcribe',
+            onPress: () => undefined,
+          })
+        )
+      )
+    );
+  });
+  if (!created.current) {
+    throw new Error('Missing ConfigureRow provider renderer');
+  }
+  return created.current;
+}
+
+describe('ConfigureRow shared narrow layout', () => {
+  it('shares one window subscription and skips same-bucket width updates', () => {
+    const rows = renderRowsInProvider(['Language', 'General', 'Account']);
+    expect(windowUsage.useWindowDimensions).toBe(1);
+    expect(windowDims.listenerCount()).toBe(1);
+    expect(rowRenders).toBe(3);
+    expect(allRowClasses(rows.root).every(classes => classes.includes('flex-row'))).toBe(true);
+
+    act(() => {
+      windowDims.set({ width: 500 });
+    });
+    act(() => {
+      windowDims.set({ width: 241 });
+    });
+    expect(rowRenders).toBe(3);
+    expect(windowDims.listenerCount()).toBe(1);
+
+    act(() => {
+      windowDims.set({ width: 239 });
+    });
+    expect(rowRenders).toBe(6);
+    expect(allRowClasses(rows.root).every(classes => !classes.includes('flex-row'))).toBe(true);
+
+    act(() => {
+      windowDims.set({ width: 160 });
+    });
+    expect(rowRenders).toBe(6);
+
+    act(() => {
+      windowDims.set({ width: 240 });
+    });
+    expect(rowRenders).toBe(9);
+    expect(allRowClasses(rows.root).every(classes => classes.includes('flex-row'))).toBe(true);
+
+    act(() => {
+      windowDims.set({ width: 900 });
+    });
+    expect(rowRenders).toBe(9);
+
+    act(() => {
+      rows.unmount();
+    });
+    expect(windowDims.listenerCount()).toBe(0);
+  });
+
+  it('keeps the standard layout for an unknown width and stacks below the threshold', () => {
+    windowDims.set({ width: undefined });
+    const rows = renderRowsInProvider(['Language', 'General']);
+    expect(allRowClasses(rows.root).every(classes => classes.includes('flex-row'))).toBe(true);
+
+    act(() => {
+      windowDims.set({ width: 239 });
+    });
+    expect(allRowClasses(rows.root).every(classes => !classes.includes('flex-row'))).toBe(true);
+
+    act(() => {
+      rows.unmount();
+    });
+  });
+
+  it('stays reactive to window width outside the root provider', () => {
+    expect(rowClasses(renderRow({ title: 'Language' }))).toContain('flex-row');
+
+    act(() => {
+      windowDims.set({ width: 160 });
+    });
+    expect(rowClasses(renderRow({ title: 'Language' }))).not.toContain('flex-row');
+
+    act(() => {
+      windowDims.set({ width: 240 });
+    });
+    expect(rowClasses(renderRow({ title: 'Language' }))).toContain('flex-row');
+  });
 });
 
 describe('ConfigureRow mounted layout', () => {

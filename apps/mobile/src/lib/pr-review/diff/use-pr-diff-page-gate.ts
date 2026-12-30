@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useRef, useState } from 'react';
 
 import { type PrReviewFileListQueryResult } from '@/lib/pr-review/diff/pr-review-file-list-state';
 
@@ -43,6 +43,10 @@ function freshPageGate(): PageGate {
  */
 export function usePrDiffPageGate(query: FileListQuery, identity: string) {
   const gate = useRef<PageGate>(freshPageGate());
+  // The gate object that has already opened its touch-move path. Identity
+  // changes replace `gate.current` with a fresh object, so returning to a
+  // previously opened PR re-arms touch moves too.
+  const [openGate, setOpenGate] = useState<PageGate | null>(null);
 
   const identityRef = useRef(identity);
   if (identityRef.current !== identity) {
@@ -64,9 +68,13 @@ export function usePrDiffPageGate(query: FileListQuery, identity: string) {
   }, []);
 
   const onDragStart = useCallback(() => {
-    gate.current.userDragged = true;
-    if (gate.current.heldEndReach) {
-      gate.current.heldEndReach = false;
+    const current = gate.current;
+    if (!current.userDragged) {
+      current.userDragged = true;
+      setOpenGate(current);
+    }
+    if (current.heldEndReach) {
+      current.heldEndReach = false;
       loadNextPage();
     }
   }, [loadNextPage]);
@@ -79,5 +87,5 @@ export function usePrDiffPageGate(query: FileListQuery, identity: string) {
     loadNextPage();
   }, [loadNextPage]);
 
-  return { onDragStart, onEndReached };
+  return { onDragStart, onEndReached, touchMoveEnabled: openGate !== gate.current };
 }

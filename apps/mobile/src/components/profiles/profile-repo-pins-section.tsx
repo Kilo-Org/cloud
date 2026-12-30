@@ -212,6 +212,7 @@ export function ProfileRepoPinsSection({
       {pickerOpen && !readErrorTerminal ? (
         <RepoPickerSheet
           repositories={repoOptions.repositories}
+          providers={repoOptions.providers}
           isLoading={repoOptions.isLoading}
           isError={repoOptions.isError}
           error={repoOptions.error}

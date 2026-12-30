@@ -1,17 +1,41 @@
-import * as React from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { createElement, type ReactElement, type ReactNode } from 'react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ReactI18next from 'react-i18next';
 import { act, TestRenderer } from '@/test/renderer';
 
 import { ToolPatchPreview } from './tool-patch-preview';
-import {
-  PATCH_FIRST_PAINT_ROWS,
-  PATCH_MOUNT_BATCH_ROWS,
-  type ToolPatchFile,
-  type ToolPatchModel,
-} from './tool-patch-model';
+import { type ToolPatchFile, type ToolPatchModel } from './tool-patch-model';
 import { type ParsedDiffLine } from '@/lib/pr-review/diff/parse-patch';
 
+const viewport = vi.hoisted(() => ({ rows: 12 }));
+const FLASH_LIST_VIEWPORT_ROWS = 12;
+
+vi.mock('@shopify/flash-list', async () => {
+  const ReactRuntime = await import('react');
+  const flashListMock = (props: {
+    data?: (unknown | undefined)[];
+    renderItem?: (info: { item: unknown | undefined; index: number }) => ReactNode;
+    keyExtractor?: (item: unknown | undefined, index: number) => string;
+    ListHeaderComponent?: ReactNode;
+    ListFooterComponent?: ReactNode;
+  }) => {
+    const visible = (props.data ?? []).slice(0, viewport.rows);
+    return ReactRuntime.createElement(
+      'FlashList',
+      props,
+      props.ListHeaderComponent,
+      ...visible.map((item, index) =>
+        ReactRuntime.createElement(
+          ReactRuntime.Fragment,
+          { key: props.keyExtractor?.(item, index) ?? index },
+          props.renderItem?.({ item, index }) ?? null
+        )
+      ),
+      props.ListFooterComponent
+    );
+  };
+  return { FlashList: flashListMock };
+});
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('react-i18next', async importOriginal => {
   const actual = await importOriginal<typeof ReactI18next>();
@@ -49,22 +73,27 @@ function makeModel(overrides: Partial<ToolPatchModel> = {}): ToolPatchModel {
   return { files: [makeFile()], truncated: false, ...overrides };
 }
 
-function previewElement(model: ToolPatchModel, partId = 'part-1'): React.ReactElement {
-  return React.createElement(ToolPatchPreview, { model, partId });
+type PreviewChrome = {
+  header?: ReactElement;
+  footer?: ReactElement;
+};
+
+function previewElement(
+  model: ToolPatchModel,
+  partId = 'part-1',
+  chrome: PreviewChrome = {}
+): ReactElement {
+  return createElement(ToolPatchPreview, { model, partId, ...chrome });
 }
 
-/**
- * Mount without letting the batch timers run: the synchronous act flushes the
- * mount effects but leaves a `setTimeout(0)` batch pending, so the caller sees
- * the preview's first commit.
- */
-function mountFirstCommit(
+function mount(
   model: ToolPatchModel,
-  partId = 'part-1'
+  partId = 'part-1',
+  chrome: PreviewChrome = {}
 ): TestRenderer.ReactTestRenderer {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   act(() => {
-    ref.current = TestRenderer.create(previewElement(model, partId));
+    ref.current = TestRenderer.create(previewElement(model, partId, chrome));
   });
   const renderer = ref.current;
   if (!renderer) {
@@ -73,22 +102,14 @@ function mountFirstCommit(
   return renderer;
 }
 
-/** Update without letting pending batch timers run. */
-function updateFirstCommit(
+function update(
   renderer: TestRenderer.ReactTestRenderer,
   model: ToolPatchModel,
-  partId: string
+  options: PreviewChrome & { partId?: string } = {}
 ): void {
+  const { partId = 'part-1', ...chrome } = options;
   act(() => {
-    renderer.update(previewElement(model, partId));
-  });
-}
-
-async function tick(): Promise<void> {
-  await act(async () => {
-    await new Promise(resolve => {
-      setTimeout(resolve, 0);
-    });
+    renderer.update(previewElement(model, partId, chrome));
   });
 }
 
@@ -120,8 +141,12 @@ function diffLineKeyIds(root: TestRenderer.ReactTestInstance): string[] {
 }
 
 describe('ToolPatchPreview', () => {
+  beforeEach(() => {
+    viewport.rows = FLASH_LIST_VIEWPORT_ROWS;
+  });
+
   it('renders the file path header for every file', () => {
-    const renderer = mountFirstCommit(
+    const renderer = mount(
       makeModel({ files: [makeFile({ path: 'src/a.ts' }), makeFile({ path: 'src/b.ts' })] })
     );
     expect(findText(renderer.root, 'src/a.ts')).toHaveLength(1);
@@ -129,7 +154,7 @@ describe('ToolPatchPreview', () => {
   });
 
   it('renders a repo-relative header for an absolute cloud workspace path', () => {
-    const renderer = mountFirstCommit(
+    const renderer = mount(
       makeModel({
         files: [
           makeFile({
@@ -146,16 +171,16 @@ describe('ToolPatchPreview', () => {
 
   it('renders the operation label for every file', () => {
     const add = makeFile({ path: 'src/a.ts', operation: 'add' });
-    const update = makeFile({ path: 'src/b.ts', operation: 'update' });
+    const updateFile = makeFile({ path: 'src/b.ts', operation: 'update' });
     const del = makeFile({ path: 'src/c.ts', operation: 'delete' });
-    const renderer = mountFirstCommit(makeModel({ files: [add, update, del] }));
+    const renderer = mount(makeModel({ files: [add, updateFile, del] }));
     expect(findText(renderer.root, 'common.added')).toHaveLength(1);
     expect(findText(renderer.root, 'common.updated')).toHaveLength(1);
     expect(findText(renderer.root, 'common.deleted')).toHaveLength(1);
   });
 
   it('renders a DiffLine for every model line', () => {
-    const renderer = mountFirstCommit(makeModel());
+    const renderer = mount(makeModel());
     expect(findByType(renderer.root, 'DiffLine')).toHaveLength(2);
   });
 
@@ -164,9 +189,7 @@ describe('ToolPatchPreview', () => {
       { type: 'del', oldLine: 1, text: 'old', noNewlineAtEndOfFile: false },
       { type: 'add', newLine: 1, text: 'new', noNewlineAtEndOfFile: false },
     ];
-    const renderer = mountFirstCommit(
-      makeModel({ files: [makeFile({ lines, language: 'python' })] })
-    );
+    const renderer = mount(makeModel({ files: [makeFile({ lines, language: 'python' })] }));
     const diffLines = findByType(renderer.root, 'DiffLine');
     expect(diffLines).toHaveLength(2);
     for (const [i, node] of diffLines.entries()) {
@@ -180,7 +203,7 @@ describe('ToolPatchPreview', () => {
       { type: 'add', newLine: 1, text: 'a', noNewlineAtEndOfFile: false },
       { type: 'add', newLine: 2, text: 'b', noNewlineAtEndOfFile: false },
     ];
-    const renderer = mountFirstCommit(
+    const renderer = mount(
       makeModel({ files: [makeFile({ lines }), makeFile({ lines, path: 'src/b.ts' })] }),
       'xyz'
     );
@@ -189,20 +212,20 @@ describe('ToolPatchPreview', () => {
 
   it('renders the header of an empty file with no DiffLines', () => {
     const del = makeFile({ path: 'src/gone.ts', operation: 'delete', lines: [] });
-    const renderer = mountFirstCommit(makeModel({ files: [del] }));
+    const renderer = mount(makeModel({ files: [del] }));
     expect(findText(renderer.root, 'src/gone.ts')).toHaveLength(1);
     expect(findText(renderer.root, 'common.deleted')).toHaveLength(1);
     expect(findByType(renderer.root, 'DiffLine')).toHaveLength(0);
   });
 
-  it('renders an empty container when the model has no files', () => {
-    const renderer = mountFirstCommit(makeModel({ files: [] }));
+  it('renders an empty list when the model has no files', () => {
+    const renderer = mount(makeModel({ files: [] }));
     expect(findByType(renderer.root, 'DiffLine')).toHaveLength(0);
     expect(findByType(renderer.root, 'Text')).toHaveLength(0);
   });
 
-  it('shows the Truncated label when the model is truncated', () => {
-    const renderer = mountFirstCommit(makeModel({ truncated: true }));
+  it('shows the Truncated label in the list footer when the model is truncated', () => {
+    const renderer = mount(makeModel({ truncated: true }));
     const texts = findByType(renderer.root, 'Text');
     const truncatedLabel = texts.find(
       node =>
@@ -214,10 +237,12 @@ describe('ToolPatchPreview', () => {
       throw new Error('truncatedLabel not found');
     }
     expect((truncatedLabel.props as { children?: string }).children).toBe('common.truncated');
+    const [list] = findByType(renderer.root, 'FlashList');
+    expect(list?.props).toHaveProperty('ListFooterComponent');
   });
 
   it('does not show the Truncated label when the model is not truncated', () => {
-    const renderer = mountFirstCommit(makeModel({ truncated: false }));
+    const renderer = mount(makeModel({ truncated: false }));
     const texts = findByType(renderer.root, 'Text');
     const truncatedLabel = texts.find(
       node =>
@@ -227,107 +252,132 @@ describe('ToolPatchPreview', () => {
     expect(truncatedLabel).toBeUndefined();
   });
 
-  it('bounds the first commit to PATCH_FIRST_PAINT_ROWS rows', async () => {
-    // Regression: every capped diff line mounted and highlighted in the frame
-    // that opened a large patch preview, blocking the UI thread before paint.
+  it('flattens rows in file order, with a header before each file and its lines', () => {
+    viewport.rows = 100;
+    const model = makeModel({
+      files: [
+        makeFile({ path: 'src/a.ts', lines: makeLines(2) }),
+        makeFile({ path: 'src/empty.ts', operation: 'add', lines: [] }),
+        makeFile({ path: 'src/gone.ts', operation: 'delete', lines: [] }),
+      ],
+    });
+    const renderer = mount(model, 'p');
+    const [list] = findByType(renderer.root, 'FlashList');
+    if (!list) {
+      throw new Error('FlashList not found');
+    }
+    const data = (
+      list.props as { data?: { kind: string; fileIndex: number; lineIndex?: number }[] }
+    ).data;
+    expect(data?.map(row => [row.kind, row.fileIndex, row.lineIndex])).toEqual([
+      ['header', 0, undefined],
+      ['line', 0, 0],
+      ['line', 0, 1],
+      ['header', 1, undefined],
+      ['header', 2, undefined],
+    ]);
+    expect(diffLineKeyIds(renderer.root)).toEqual(['p:0:0', 'p:0:1']);
+  });
+
+  it('only mounts the FlashList viewport window of rows on open', async () => {
+    // Regression: every capped diff line mounted and highlighted after opening
+    // a large patch preview, including rows far below the visible viewport.
     const model = makeModel({
       files: [
         makeFile({ path: 'src/a.ts', lines: makeLines(100) }),
         makeFile({ path: 'src/b.ts', lines: makeLines(100) }),
       ],
     });
-    const renderer = mountFirstCommit(model);
+    const renderer = mount(model);
+    const [list] = findByType(renderer.root, 'FlashList');
+    if (!list) {
+      throw new Error('FlashList not found');
+    }
+    expect((list.props as { data?: unknown[] }).data).toHaveLength(202);
     const diffLines = findByType(renderer.root, 'DiffLine');
-    expect(diffLines).toHaveLength(PATCH_FIRST_PAINT_ROWS - 1);
-    expect(diffLines.length + 1).toBe(PATCH_FIRST_PAINT_ROWS);
-    expect(findText(renderer.root, 'src/a.ts')).toHaveLength(1);
+    expect(diffLines).toHaveLength(FLASH_LIST_VIEWPORT_ROWS - 1);
+    expect(diffLines.length).toBeLessThan(202 - 1);
     expect(findText(renderer.root, 'src/b.ts')).toHaveLength(0);
     await unmount(renderer);
   });
 
-  it('mounts remaining rows in document order in bounded batches', async () => {
-    const totalLines = 300;
-    const model = makeModel({ files: [makeFile({ lines: makeLines(totalLines) })] });
-    const renderer = mountFirstCommit(model);
-
-    const rowHistory = [1 + findByType(renderer.root, 'DiffLine').length];
-    expect(rowHistory[0]).toBe(PATCH_FIRST_PAINT_ROWS);
-
-    while ((rowHistory.at(-1) ?? 0) < 1 + totalLines) {
-      // eslint-disable-next-line no-await-in-loop -- one tick per bounded mount batch
-      await tick();
-      rowHistory.push(1 + findByType(renderer.root, 'DiffLine').length);
-      const keyIds = diffLineKeyIds(renderer.root);
-      expect(keyIds).toEqual(
-        Array.from({ length: keyIds.length }, (_, index) => `part-1:0:${index}`)
-      );
-    }
-
-    expect(rowHistory.at(-1)).toBe(1 + totalLines);
-    for (const [index, mounted] of rowHistory.entries()) {
-      const previous = index === 0 ? 0 : (rowHistory[index - 1] ?? 0);
-      expect(mounted - previous).toBeLessThanOrEqual(PATCH_MOUNT_BATCH_ROWS);
-    }
-    await unmount(renderer);
-  });
-
-  it('resets the mounted row budget when partId changes', async () => {
-    const model = makeModel({ files: [makeFile({ lines: makeLines(400) })] });
-    const renderer = mountFirstCommit(model, 'part-a');
-    await tick();
-    await tick();
-    expect(findByType(renderer.root, 'DiffLine').length).toBeGreaterThan(
-      PATCH_FIRST_PAINT_ROWS - 1
-    );
-
-    updateFirstCommit(renderer, model, 'part-b');
-    expect(findByType(renderer.root, 'DiffLine')).toHaveLength(PATCH_FIRST_PAINT_ROWS - 1);
-    const keyIds = diffLineKeyIds(renderer.root);
-    expect(keyIds[0]).toBe('part-b:0:0');
-    expect(keyIds.at(-1)).toBe(`part-b:0:${PATCH_FIRST_PAINT_ROWS - 2}`);
-    await unmount(renderer);
-  });
-
-  it('shows the Truncated label for a large patch only after all rows mount', async () => {
-    const model = makeModel({
-      files: [makeFile({ lines: makeLines(100) })],
-      truncated: true,
-    });
-    const renderer = mountFirstCommit(model);
-    const truncatedLabel = (): TestRenderer.ReactTestInstance | undefined =>
-      findByType(renderer.root, 'Text').find(
-        node =>
-          (node.props as { accessibilityLabel?: string }).accessibilityLabel ===
-          'common.contentTruncated'
-      );
-    expect(truncatedLabel()).toBeUndefined();
-
-    for (
-      let guard = 0;
-      guard < 10 && findByType(renderer.root, 'DiffLine').length < 100;
-      guard += 1
-    ) {
-      // eslint-disable-next-line no-await-in-loop -- one tick per bounded mount batch
-      await tick();
-    }
-    expect(findByType(renderer.root, 'DiffLine')).toHaveLength(100);
-    expect(truncatedLabel()).toBeDefined();
-    await unmount(renderer);
-  });
-
-  it('cancels the pending batch timer on unmount', () => {
+  it('does not schedule any timer to mount rows', () => {
     vi.useFakeTimers();
     try {
-      const renderer = mountFirstCommit(
-        makeModel({ files: [makeFile({ lines: makeLines(200) })] })
-      );
-      expect(vi.getTimerCount()).toBeGreaterThan(0);
+      const model = makeModel({ files: [makeFile({ lines: makeLines(400) })] });
+      const renderer = mount(model);
+      expect(vi.getTimerCount()).toBe(0);
+      act(() => {
+        vi.runAllTimers();
+      });
+      expect(vi.getTimerCount()).toBe(0);
+      expect(findByType(renderer.root, 'DiffLine')).toHaveLength(FLASH_LIST_VIEWPORT_ROWS - 1);
       act(() => {
         renderer.unmount();
       });
-      expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('enables nested scrolling for the sheet host on Android', () => {
+    const renderer = mount(makeModel());
+    const [list] = findByType(renderer.root, 'FlashList');
+    expect(list && (list.props as { nestedScrollEnabled?: boolean }).nestedScrollEnabled).toBe(
+      true
+    );
+  });
+
+  it('keeps header before rows and truncation/error in the list footer in order', () => {
+    viewport.rows = 100;
+    const renderer = mount(
+      makeModel({ files: [makeFile({ lines: makeLines(1) })], truncated: true }),
+      'part-1',
+      {
+        header: createElement('Text', null, 'preview notice'),
+        footer: createElement('Text', null, 'error line'),
+      }
+    );
+    const texts = findByType(renderer.root, 'Text').map(
+      node => (node.props as { children?: unknown }).children
+    );
+    expect(texts).toEqual([
+      'preview notice',
+      'src/app.ts',
+      'common.updated',
+      'common.truncated',
+      'error line',
+    ]);
+  });
+
+  it('keeps FlashList callbacks identity-stable and tolerates missing items or indices', () => {
+    const files = [makeFile()];
+    const renderer = mount(makeModel({ files }), 'part-1');
+    const [firstList] = findByType(renderer.root, 'FlashList');
+    const firstProps = firstList?.props as {
+      renderItem: (info: { item: unknown; index: number | undefined }) => ReactNode;
+      keyExtractor: (item: unknown, index: number | undefined) => string;
+      getItemType: (item: unknown) => string;
+    };
+
+    update(renderer, makeModel({ files }), { partId: 'part-1' });
+    const [secondList] = findByType(renderer.root, 'FlashList');
+    const secondProps = secondList?.props as typeof firstProps;
+    expect(secondProps.renderItem).toBe(firstProps.renderItem);
+    expect(secondProps.keyExtractor).toBe(firstProps.keyExtractor);
+    expect(secondProps.getItemType).toBe(firstProps.getItemType);
+
+    expect(firstProps.renderItem({ item: undefined, index: 0 })).toBeNull();
+    expect(() => firstProps.keyExtractor(undefined, undefined)).not.toThrow();
+    expect(firstProps.keyExtractor(undefined, undefined)).toContain('missing');
+    expect(firstProps.getItemType(undefined)).toBeTruthy();
+  });
+
+  it('keys rows by partId so a part switch remounts the rows cleanly', () => {
+    const model = makeModel({ files: [makeFile()] });
+    const renderer = mount(model, 'part-a');
+    expect(diffLineKeyIds(renderer.root)).toEqual(['part-a:0:0', 'part-a:0:1']);
+    update(renderer, model, { partId: 'part-b' });
+    expect(diffLineKeyIds(renderer.root)).toEqual(['part-b:0:0', 'part-b:0:1']);
   });
 });

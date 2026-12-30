@@ -4,7 +4,7 @@
 // a render tree.
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
@@ -28,6 +28,7 @@ export function useSessionChangesData(
   initialScope?: {
     readonly initialCloudAgentSessionId?: string | null;
     readonly initialOrganizationId?: string;
+    readonly initialReadOnly?: boolean;
   }
 ) {
   const trpc = useTRPC();
@@ -53,6 +54,15 @@ export function useSessionChangesData(
     ? parseOrganizationScope(sessionQuery.data.organization_id)
     : initialOrganizationId;
   const readOnly = sessionQuery.isSuccess && cloudAgentSessionId === null;
+  // The route may already know a session has no Cloud Agent (the context sheet
+  // sends that hint). While metadata is still pending, the hint lets the
+  // session diff start beside the metadata read; once metadata settles, it is
+  // authoritative and the hint is ignored.
+  const diffEnabled =
+    readOnly ||
+    (sessionQuery.isPending &&
+      initialScope?.initialReadOnly === true &&
+      initialCloudAgentSessionId === null);
   const cloudSessionQuery = sessionQuery;
   const cloudSession = sessionQuery.data?.runtimeState ?? undefined;
 
@@ -82,15 +92,38 @@ export function useSessionChangesData(
   // A signed-in app holds `session-ingest:sessions.diff`, so the read-only change view reads
   // Session Ingest directly. A session with a Cloud Agent keeps its worktree capture, and a
   // build without a UTS identity keeps the Web procedure it has always called.
+  const directDiffOptions = useMemo(
+    () => personalSessionDiffQuery(utsUserId, sessionId),
+    [utsUserId, sessionId]
+  );
+  const webDiffOptions = useMemo(
+    () => trpc.cliSessionsV2.getSessionDiff.queryOptions({ session_id: sessionId }),
+    [trpc, sessionId]
+  );
   const directDiffQuery = useQuery({
-    ...personalSessionDiffQuery(utsUserId, sessionId),
-    enabled: readOnly && personalDiffAvailable,
+    ...directDiffOptions,
+    enabled: diffEnabled && personalDiffAvailable,
   });
   const webDiffQuery = useQuery({
-    ...trpc.cliSessionsV2.getSessionDiff.queryOptions({ session_id: sessionId }),
-    enabled: readOnly && !personalDiffAvailable,
+    ...webDiffOptions,
+    enabled: diffEnabled && !personalDiffAvailable,
   });
   const legacyDiffQuery = personalDiffAvailable ? directDiffQuery : webDiffQuery;
+  const legacyDiffQueryKey = personalDiffAvailable
+    ? directDiffOptions.queryKey
+    : webDiffOptions.queryKey;
+
+  // Turning `enabled` off stops future retries but does not abandon a request
+  // already in flight. When settled metadata contradicts the route's read-only
+  // hint, cancel the speculative diff so it stops, including its retry loop.
+  const wasDiffEnabled = useRef(diffEnabled);
+  useEffect(() => {
+    const previouslyEnabled = wasDiffEnabled.current;
+    wasDiffEnabled.current = diffEnabled;
+    if (previouslyEnabled && !diffEnabled) {
+      void queryClient.cancelQueries({ queryKey: legacyDiffQueryKey });
+    }
+  }, [diffEnabled, legacyDiffQueryKey, queryClient]);
 
   const refreshMutation = useMutation({
     mutationFn: () => {
@@ -159,15 +192,15 @@ export function useSessionChangesData(
 
   const legacyFiles = useMemo(
     () =>
-      legacyDiffQuery.data?.kind === 'files'
+      readOnly && legacyDiffQuery.data?.kind === 'files'
         ? legacyDiffQuery.data.files.map(sessionDiffFileToPrReviewFile)
         : null,
-    [legacyDiffQuery.data]
+    [legacyDiffQuery.data, readOnly]
   );
   // A restored grant may predate the diff scope. Retrying the read cannot mint it, so the
   // screen offers a new authorization instead of a retry that would loop forever.
   const legacyReauthorizationRequired =
-    legacyDiffQuery.error instanceof SessionDiffReauthorizationRequiredError;
+    readOnly && legacyDiffQuery.error instanceof SessionDiffReauthorizationRequiredError;
   const [reauthorizing, setReauthorizing] = useState(false);
   const [reauthorizeError, setReauthorizeError] = useState<string | null>(null);
   const reauthorize = useCallback(async () => {

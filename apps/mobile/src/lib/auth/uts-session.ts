@@ -77,6 +77,74 @@ const recordSchema = z.discriminatedUnion('kind', [
     key: nativeWidgetKeySchema.optional(),
   }),
 ]);
+type StoredRecord = z.infer<typeof recordSchema>;
+
+const MAX_STORED_RECORD_CACHE_ENTRIES = 4;
+const STORED_RECORD_CACHE_TTL_MS = 30_000;
+type StoredRecordCacheEntry = { readonly value: StoredRecord | null; readonly expiresAt: number };
+const storedRecordCache = new Map<string, StoredRecordCacheEntry>();
+/* Bumped on every invalidation so a read that started before a write, delete, or lock cannot
+   repopulate the cache with the record it read. */
+let storedRecordCacheGeneration = 0;
+
+function invalidateStoredRecordCache(): void {
+  storedRecordCacheGeneration += 1;
+  storedRecordCache.clear();
+}
+
+function cachedStoredRecord(key: string) {
+  const entry = storedRecordCache.get(key);
+  if (entry === undefined) {
+    return { hit: false, value: null };
+  }
+  if (entry.expiresAt <= Date.now()) {
+    storedRecordCache.delete(key);
+    return { hit: false, value: null };
+  }
+  return { hit: true, value: entry.value };
+}
+
+function cacheStoredRecord(key: string, value: StoredRecord | null, generation: number): void {
+  if (generation !== storedRecordCacheGeneration) {
+    return;
+  }
+  storedRecordCache.delete(key);
+  while (storedRecordCache.size >= MAX_STORED_RECORD_CACHE_ENTRIES) {
+    const oldest = storedRecordCache.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    storedRecordCache.delete(oldest);
+  }
+  storedRecordCache.set(key, { value, expiresAt: Date.now() + STORED_RECORD_CACHE_TTL_MS });
+}
+
+/** Parsed stored record from one bounded, generation-guarded cache read. */
+async function readStoredRecord(
+  key: string,
+  readRaw: (key: string) => Promise<string | null>
+): Promise<{ readonly record: StoredRecord | null } | { readonly malformed: true }> {
+  const cached = cachedStoredRecord(key);
+  if (cached.hit) {
+    return { record: cached.value };
+  }
+  const generation = storedRecordCacheGeneration;
+  const raw = await readRaw(key);
+  if (raw === null) {
+    cacheStoredRecord(key, null, generation);
+    return { record: null };
+  }
+  try {
+    const parsed = recordSchema.safeParse(JSON.parse(raw));
+    if (!parsed.success) {
+      return { malformed: true };
+    }
+    cacheStoredRecord(key, parsed.data, generation);
+    return { record: parsed.data };
+  } catch {
+    return { malformed: true };
+  }
+}
 
 const retiredStagingRecordSchema = z.object({
   key: z
@@ -110,17 +178,100 @@ type Renewal = {
   readonly allowSignOutTeardown: boolean;
 };
 
-type Active = {
+type StartupScopeState = {
+  supportedStartupScopes: Set<string>;
+  unsupportedStartupScopes: Set<string>;
+};
+
+type StartupScopeCapabilities = StartupScopeState & {
+  startupBatchRefused: boolean;
+  expiresAt: number;
+};
+
+type Active = StartupScopeState & {
   session: MobileUtsSession;
   epoch: number;
   /* One renewal per scope key: a startup scope renewal registers every scope it mints, so a
      concurrent read of a sibling scope joins it instead of starting its own. */
   renewals: Map<string, Renewal>;
-  /* Set once the issuer refuses a multi-scope startup batch `invalid_scope`: every later
-     renewal for this grant is single-scope, so an older grant never pays a doomed batch
-     attempt (and its retry) on each renewal. */
+  /* Set once the issuer refuses a multi-scope startup batch `invalid_scope`: later renewals
+     only batch scopes this grant is known to support so an older grant never repeats a doomed
+     batch attempt. */
   startupBatchRefused: boolean;
 };
+
+const MAX_STARTUP_CAPABILITY_CACHE_ENTRIES = 8;
+const STARTUP_CAPABILITY_CACHE_TTL_MS = 30 * 60_000;
+const startupCapabilityCache = new Map<string, StartupScopeCapabilities>();
+
+function evictStartupCapabilities(): void {
+  const now = Date.now();
+  for (const [refreshToken, capabilities] of startupCapabilityCache) {
+    if (capabilities.expiresAt <= now) {
+      startupCapabilityCache.delete(refreshToken);
+    }
+  }
+  while (startupCapabilityCache.size > MAX_STARTUP_CAPABILITY_CACHE_ENTRIES) {
+    const oldest = startupCapabilityCache.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    startupCapabilityCache.delete(oldest);
+  }
+}
+
+function startupCapabilitiesFor(refreshToken: string): StartupScopeCapabilities {
+  const cached = startupCapabilityCache.get(refreshToken);
+  if (cached !== undefined && cached.expiresAt > Date.now()) {
+    return cached;
+  }
+  startupCapabilityCache.delete(refreshToken);
+  const capabilities: StartupScopeCapabilities = {
+    startupBatchRefused: false,
+    supportedStartupScopes: new Set(),
+    unsupportedStartupScopes: new Set(),
+    expiresAt: Date.now() + STARTUP_CAPABILITY_CACHE_TTL_MS,
+  };
+  startupCapabilityCache.set(refreshToken, capabilities);
+  evictStartupCapabilities();
+  return capabilities;
+}
+
+function rememberStartupCapabilities(owner: Active): void {
+  const cached = startupCapabilityCache.get(owner.session.refreshToken);
+  if (cached === undefined || cached.expiresAt <= Date.now()) {
+    startupCapabilityCache.set(owner.session.refreshToken, {
+      startupBatchRefused: owner.startupBatchRefused,
+      supportedStartupScopes: new Set(owner.supportedStartupScopes),
+      unsupportedStartupScopes: new Set(owner.unsupportedStartupScopes),
+      expiresAt: Date.now() + STARTUP_CAPABILITY_CACHE_TTL_MS,
+    });
+    evictStartupCapabilities();
+    return;
+  }
+  cached.startupBatchRefused = owner.startupBatchRefused;
+  cached.supportedStartupScopes = new Set(owner.supportedStartupScopes);
+  cached.unsupportedStartupScopes = new Set(owner.unsupportedStartupScopes);
+  cached.expiresAt = Date.now() + STARTUP_CAPABILITY_CACHE_TTL_MS;
+  evictStartupCapabilities();
+}
+
+function markStartupScopeSupported(state: StartupScopeState, scope: string): void {
+  if (!MOBILE_STARTUP_SCOPE_SET.has(scope)) {
+    return;
+  }
+  state.supportedStartupScopes.add(scope);
+  state.unsupportedStartupScopes.delete(scope);
+}
+
+function markStartupScopeUnsupported(state: StartupScopeState, scope: string): void {
+  if (!MOBILE_STARTUP_SCOPE_SET.has(scope)) {
+    return;
+  }
+  state.unsupportedStartupScopes.add(scope);
+  state.supportedStartupScopes.delete(scope);
+}
+
 let active: Active | undefined = undefined;
 /* Bumped on every drop of the in-memory grant, so a restore that began before a lock or a
    retirement can tell its session is stale and cannot publish it over the clear. */
@@ -134,6 +285,8 @@ let onGrantRefused: ((epoch: number) => Promise<void>) | undefined = undefined;
 function dropActiveMobileGrant(): void {
   active = undefined;
   activeGeneration += 1;
+  invalidateStoredRecordCache();
+  startupCapabilityCache.clear();
 }
 
 function hasActiveMobileGrant(): boolean {
@@ -157,6 +310,7 @@ function assertRestoreUnblocked(generation: number): void {
 subscribeToProtectedDataChange(available => {
   if (!available) {
     lockGeneration += 1;
+    invalidateStoredRecordCache();
     dropActiveMobileGrant();
     headlessRestore = undefined;
   }
@@ -179,6 +333,26 @@ function storeKey(): string {
   return `mobile.uts.credentials.v1.${mobileUtsConfig().environment}`;
 }
 
+async function writeStoredRecord(raw: string): Promise<void> {
+  invalidateStoredRecordCache();
+  try {
+    await writeStoredValue(storeKey(), raw, storageOptions());
+  } finally {
+    // A read that started while the write was in flight may have cached the old record.
+    invalidateStoredRecordCache();
+  }
+}
+
+async function deleteStoredRecord(): Promise<void> {
+  invalidateStoredRecordCache();
+  try {
+    await deleteStoredValue(storeKey(), storageOptions());
+  } finally {
+    // A read that started while the delete was in flight may have cached the deleted record.
+    invalidateStoredRecordCache();
+  }
+}
+
 /**
  * Purges any leftover grant stored under the retired staging namespace (and its native widget key)
  * without contacting the removed staging issuer. Safe across upgrades to production or local dev.
@@ -199,6 +373,7 @@ async function purgeRetiredStagingGrant(): Promise<void> {
   } catch {
     // Malformed JSON has no recoverable widget key; discard below.
   }
+  invalidateStoredRecordCache();
   await deleteStoredValue(RETIRED_STAGING_STORE_KEY, storageOptions()).catch(() => undefined);
 }
 
@@ -209,38 +384,27 @@ async function purgeRetiredStagingGrant(): Promise<void> {
  * a Live Activity.
  */
 export async function hasStoredMobileGrant(): Promise<boolean | undefined> {
-  let raw: string | null = null;
   try {
-    raw = await readStoredValue(storeKey(), storageOptions());
-  } catch {
-    return undefined;
-  }
-  if (raw === null) {
-    return false;
-  }
-  try {
-    const parsed = recordSchema.safeParse(JSON.parse(raw));
-    return parsed.success ? parsed.data.kind === 'grant' : undefined;
+    const result = await readStoredRecord(storeKey(), key =>
+      readStoredValue(key, storageOptions())
+    );
+    if ('malformed' in result) {
+      return undefined;
+    }
+    return result.record === null ? false : result.record.kind === 'grant';
   } catch {
     return undefined;
   }
 }
 
-async function readRecord() {
-  const raw = await readStoredValueWithRetry(storeKey(), storageOptions());
-  if (raw === null) {
-    return null;
-  }
-  try {
-    const value: unknown = JSON.parse(raw);
-    const parsed = recordSchema.safeParse(value);
-    if (parsed.success) {
-      return parsed.data;
-    }
-  } catch {
+async function readRecord(): Promise<StoredRecord | null> {
+  const result = await readStoredRecord(storeKey(), key =>
+    readStoredValueWithRetry(key, storageOptions())
+  );
+  if ('malformed' in result) {
     throw new MobileUtsError('stored_grant_invalid');
   }
-  throw new MobileUtsError('stored_grant_invalid');
+  return result.record;
 }
 
 /** Revokes the retired credential and deletes its widget key; a failure keeps the durable record. */
@@ -282,13 +446,13 @@ async function deleteRetiredRecord(refreshToken: string): Promise<boolean> {
     }
     // A malformed record cannot belong to a replacement session and can never restore; remove it
     // so a retired credential does not leave the next launch stuck reading an invalid record.
-    await deleteStoredValue(storeKey(), storageOptions());
+    await deleteStoredRecord();
     return true;
   }
   if (current === null || current.refreshToken !== refreshToken) {
     return false;
   }
-  await deleteStoredValue(storeKey(), storageOptions());
+  await deleteStoredRecord();
   return true;
 }
 
@@ -334,30 +498,66 @@ async function refresh(input: {
   return readScopedTokens(response, scopes, organizationId ?? null);
 }
 
+function startupRestoreScopes(capabilities: StartupScopeCapabilities): string[] {
+  const { supportedStartupScopes, unsupportedStartupScopes } = capabilities;
+  if (unsupportedStartupScopes.has(PROFILE_SCOPE)) {
+    return [PROFILE_SCOPE];
+  }
+  if (capabilities.startupBatchRefused) {
+    return MOBILE_STARTUP_SCOPES.filter(
+      candidate =>
+        candidate === PROFILE_SCOPE ||
+        (supportedStartupScopes.has(candidate) && !unsupportedStartupScopes.has(candidate))
+    );
+  }
+  return MOBILE_STARTUP_SCOPES.filter(candidate => !unsupportedStartupScopes.has(candidate));
+}
+
 /**
- * One exchange for every named scope. A grant issued before one of the newer startup scopes
- * existed refuses the whole batch `invalid_scope`; that refusal retries `requested` alone, so an
- * older grant keeps working and is never retired for a scope it never consented to. Every other
- * refusal, including `invalid_scope` on the one requested scope, reaches the caller.
+ * Exchanges the startup scopes this grant is known to support. A multi-scope refusal
+ * `invalid_scope` means an older grant lacks at least one newer startup scope: that refusal
+ * retries profile alone, so the grant keeps working and is never retired for a scope it never
+ * consented to. Supported/refused capabilities are remembered per grant so later renewals do not
+ * repeat a doomed batch.
  */
-async function refreshScopes(input: {
+async function refreshRestoreScopes(input: {
   key: string;
   refreshToken: string;
-  scopes: readonly string[];
-  requested: string;
+  capabilities: StartupScopeCapabilities;
 }) {
-  const { key, refreshToken, scopes, requested } = input;
+  const { key, refreshToken, capabilities } = input;
+  const scopes = startupRestoreScopes(capabilities);
   try {
-    return await refresh({ key, refreshToken, scopes });
-  } catch (error) {
-    if (
-      scopes.length === 1 ||
-      !(error instanceof MobileUtsError) ||
-      error.code !== 'invalid_scope'
-    ) {
-      throw error;
+    const result = await refresh({ key, refreshToken, scopes });
+    for (const scope of scopes) {
+      markStartupScopeSupported(capabilities, scope);
     }
-    return refresh({ key, refreshToken, scopes: [requested] });
+    return result;
+  } catch (error) {
+    if (scopes.length > 1 && error instanceof MobileUtsError && error.code === 'invalid_scope') {
+      capabilities.startupBatchRefused = true;
+      capabilities.supportedStartupScopes.clear();
+      capabilities.unsupportedStartupScopes.clear();
+      try {
+        const fallback = await refresh({ key, refreshToken, scopes: [PROFILE_SCOPE] });
+        markStartupScopeSupported(capabilities, PROFILE_SCOPE);
+        return fallback;
+      } catch (fallbackError) {
+        if (fallbackError instanceof MobileUtsError && fallbackError.code === 'invalid_scope') {
+          markStartupScopeUnsupported(capabilities, PROFILE_SCOPE);
+        }
+        throw fallbackError;
+      }
+    }
+    const onlyScope = scopes[0];
+    if (
+      onlyScope !== undefined &&
+      error instanceof MobileUtsError &&
+      error.code === 'invalid_scope'
+    ) {
+      markStartupScopeUnsupported(capabilities, onlyScope);
+    }
+    throw error;
   }
 }
 
@@ -410,14 +610,13 @@ async function retireRefusedGrant(record: {
   readonly key: string;
   readonly refreshToken: string;
 }): Promise<void> {
-  await writeStoredValue(
-    storeKey(),
+  startupCapabilityCache.delete(record.refreshToken);
+  await writeStoredRecord(
     JSON.stringify({
       kind: 'revoking',
       refreshToken: record.refreshToken,
       key: nativeWidgetKeySchema.safeParse(record.key).data,
-    }),
-    storageOptions()
+    })
   );
   await clearIdentityHint();
 }
@@ -437,10 +636,20 @@ async function retireRefusedRenewal(refreshToken: string, key: string): Promise<
   });
 }
 
+export type RestoreMobileGrantOptions = {
+  /**
+   * When a stored grant and the cached local identity hint are both present, publish the hint
+   * immediately and let `warmMobileGrantTokens` refresh in the background instead of blocking
+   * cold-start UI on a token-endpoint round trip.
+   */
+  readonly allowCachedIdentityHint?: boolean;
+};
+
 /** Restores the stored grant. Every caller holds the auth-transition queue. */
 export async function restoreMobileGrant(
   epoch: number,
-  isRestoreCurrent: () => boolean
+  isRestoreCurrent: () => boolean,
+  options?: RestoreMobileGrantOptions
 ): Promise<MobileUtsSession | null> {
   const generation = activeGeneration;
   // Best-effort upgrade cleanup runs off the active restore path so a SecureStore read error
@@ -473,15 +682,27 @@ export async function restoreMobileGrant(
     return null;
   }
   const { key, refreshToken } = record;
+  if (options?.allowCachedIdentityHint === true) {
+    const userId = await readIdentityHint();
+    assertRestoreUnblocked(generation);
+    if (userId !== undefined) {
+      return {
+        key,
+        refreshToken,
+        subject: { userId, grantId: record.grantId ?? '' },
+        tokens: new Map(),
+      };
+    }
+  }
+  const capabilities = startupCapabilitiesFor(refreshToken);
   try {
     /* The profile token is what restore needs. A batch refused `invalid_scope` for a newer
-       startup scope retries with profile alone inside `refreshScopes`, so only a refused profile
-       scope reaches the retirement below. */
-    const { subject, tokens } = await refreshScopes({
+       startup scope retries with profile alone inside `refreshRestoreScopes`, so only a refused
+       profile scope reaches the retirement below. */
+    const { subject, tokens } = await refreshRestoreScopes({
       key,
       refreshToken,
-      scopes: MOBILE_STARTUP_SCOPES,
-      requested: PROFILE_SCOPE,
+      capabilities,
     });
     assertRestoreUnblocked(generation);
     await rememberGrantIdLocked(refreshToken, subject.grantId, record);
@@ -520,6 +741,54 @@ export async function restoreMobileGrant(
     }
     throw error;
   }
+}
+
+/**
+ * Refreshes the restored grant's startup tokens in the background. The provider publishes the
+ * cached identity first and calls this so concurrent token reads join one exchange through
+ * `awaitScopeToken`; a terminal grant refusal or a refused profile scope still retires the grant
+ * and notifies the refusal handler. Background warming never rejects.
+ */
+export function warmMobileGrantTokens(epoch: number): Promise<void> {
+  const owner = active;
+  if (
+    owner === undefined ||
+    owner.epoch !== epoch ||
+    !isCurrentAuthEpoch(epoch) ||
+    isSignOutActive() ||
+    !isProtectedDataAvailable()
+  ) {
+    return Promise.resolve();
+  }
+  const lockEpoch = lockGeneration;
+  return (async () => {
+    try {
+      await awaitScopeToken(owner, PROFILE_SCOPE, {
+        lockEpoch,
+        allowSignOutTeardown: false,
+      });
+    } catch (error) {
+      if (
+        error instanceof MobileUtsError &&
+        error.code === 'invalid_scope' &&
+        active === owner &&
+        isCurrentAuthEpoch(epoch) &&
+        !isSignOutActive()
+      ) {
+        dropActiveMobileGrant();
+        await retireRefusedRenewal(owner.session.refreshToken, owner.session.key).catch(
+          () => undefined
+        );
+        try {
+          await onGrantRefused?.(epoch);
+        } catch {
+          /* A failing refusal handler must not make background warming reject. */
+        }
+      }
+      /* invalid_grant was already retired and reported by renewOwner; transient errors leave the
+         grant for the next read. */
+    }
+  })();
 }
 
 /**
@@ -618,33 +887,33 @@ export async function persistMobileGrant(
   assertSignInNotCancelled(signal);
   const previous = await readRecord();
   if (previous !== null) {
+    // A failed restore may have cached capabilities under the replaced grant's refresh token.
+    if (previous.refreshToken !== session.refreshToken) {
+      startupCapabilityCache.delete(previous.refreshToken);
+    }
     await clearRevokedRecord(previous.refreshToken, previous.key);
   }
   const { key, refreshToken } = session;
   // An abandoned staged record only carries a revocation obligation.
-  await writeStoredValue(
-    storeKey(),
+  await writeStoredRecord(
     JSON.stringify({
       kind: 'revoking',
       refreshToken,
       key: nativeWidgetKeySchema.safeParse(key).data,
-    }),
-    storageOptions()
+    })
   );
   assertSignInNotCancelled(signal);
   // The final native write cannot be interrupted. Once it starts, the auth
   // transition owns completion even if the form unmounts. A remount waits
   // for that transition before restoring the account.
   const grantId = session.subject.grantId;
-  await writeStoredValue(
-    storeKey(),
+  await writeStoredRecord(
     JSON.stringify({
       kind: 'grant',
       key,
       refreshToken,
       ...(grantId === '' ? {} : { grantId }),
-    }),
-    storageOptions()
+    })
   );
 }
 
@@ -671,11 +940,7 @@ async function rememberGrantIdLocked(
   if (record.grantId === grantId) {
     return;
   }
-  await writeStoredValue(
-    storeKey(),
-    JSON.stringify({ ...record, grantId }),
-    storageOptions()
-  ).catch(() => undefined);
+  await writeStoredRecord(JSON.stringify({ ...record, grantId })).catch(() => undefined);
 }
 
 /** The same backfill from a renewal, which runs outside the auth-transition queue. */
@@ -688,7 +953,20 @@ export function publishMobileGrant(session: MobileUtsSession, epoch: number): vo
     dropActiveMobileGrant();
     return;
   }
-  active = { session, epoch, renewals: new Map(), startupBatchRefused: false };
+  const capabilities = startupCapabilitiesFor(session.refreshToken);
+  for (const refreshToken of startupCapabilityCache.keys()) {
+    if (refreshToken !== session.refreshToken) {
+      startupCapabilityCache.delete(refreshToken);
+    }
+  }
+  active = {
+    session,
+    epoch,
+    renewals: new Map(),
+    startupBatchRefused: capabilities.startupBatchRefused,
+    supportedStartupScopes: new Set(capabilities.supportedStartupScopes),
+    unsupportedStartupScopes: new Set(capabilities.unsupportedStartupScopes),
+  };
 }
 
 /** Drops the in-memory grant without touching the durable record (for example, locked keychain). */
@@ -748,14 +1026,12 @@ async function retireHeldGrant(
     if (current !== null && current.refreshToken !== refreshToken) {
       return 'superseded';
     }
-    await writeStoredValue(
-      storeKey(),
+    await writeStoredRecord(
       JSON.stringify({
         kind: 'revoking',
         refreshToken,
         key: nativeKey,
-      }),
-      storageOptions()
+      })
     );
     return 'staged';
   }
@@ -864,7 +1140,7 @@ export async function retireMobileGrant(
     if (held !== undefined) {
       await retireHeldGrant(held, onLocallyRetired, options);
     } else {
-      await deleteStoredValue(storeKey(), storageOptions());
+      await deleteStoredRecord();
       await awaitLocalRetireReady(options);
       clearActiveMobileGrant();
       onLocallyRetired?.();
@@ -883,14 +1159,12 @@ export async function retireMobileGrant(
     }
     return;
   }
-  await writeStoredValue(
-    storeKey(),
+  await writeStoredRecord(
     JSON.stringify({
       kind: 'revoking',
       refreshToken,
       key: nativeWidgetKeySchema.safeParse(record?.key).data,
-    }),
-    storageOptions()
+    })
   );
   await awaitLocalRetireReady(options);
   clearActiveMobileGrant();
@@ -942,21 +1216,33 @@ function isTokenFresh(token: ScopedToken | undefined): token is ScopedToken {
 /**
  * The scopes one renewal should mint together: the requested scope, plus every other startup
  * scope without a fresh token and without a renewal already in flight. A cold launch mints the
- * startup scopes in one call, so their tokens lapse together; renewing one after the access TTL
- * would otherwise fire one `POST /token` and DPoP proof per scope.
+ * startup scopes in one call, so their tokens lapse together; after a multi-scope refusal
+ * `invalid_scope`, only scopes this grant is known to support are batched so an older grant does
+ * not repeat a doomed batch or downgrade to N+1 per-scope renewals.
  */
 function renewalScopes(owner: Active, scope: string, organizationId?: string): string[] {
-  if (
-    organizationId !== undefined ||
-    owner.startupBatchRefused ||
-    !MOBILE_STARTUP_SCOPE_SET.has(scope)
-  ) {
+  if (organizationId !== undefined || !MOBILE_STARTUP_SCOPE_SET.has(scope)) {
+    return [scope];
+  }
+  if (!owner.startupBatchRefused) {
+    return MOBILE_STARTUP_SCOPES.filter(
+      candidate =>
+        candidate === scope ||
+        (!owner.unsupportedStartupScopes.has(candidate) &&
+          !owner.renewals.has(candidate) &&
+          !isTokenFresh(owner.session.tokens.get(candidate)))
+    );
+  }
+  if (!owner.supportedStartupScopes.has(scope)) {
     return [scope];
   }
   return MOBILE_STARTUP_SCOPES.filter(
     candidate =>
       candidate === scope ||
-      (!owner.renewals.has(candidate) && !isTokenFresh(owner.session.tokens.get(candidate)))
+      (owner.supportedStartupScopes.has(candidate) &&
+        !owner.unsupportedStartupScopes.has(candidate) &&
+        !owner.renewals.has(candidate) &&
+        !isTokenFresh(owner.session.tokens.get(candidate)))
   );
 }
 
@@ -1027,11 +1313,41 @@ async function renewOwner(input: {
     for (const [renewedScope, renewed] of tokens) {
       session.tokens.set(tokenSlotKey(renewedScope, organizationId), renewed);
     }
+    if (organizationId === undefined) {
+      for (const renewedScope of scopes) {
+        markStartupScopeSupported(owner, renewedScope);
+      }
+      rememberStartupCapabilities(owner);
+    }
     return tokens;
   } catch (error) {
+    if (lockedSince(lockEpoch)) {
+      throw new ProtectedDataUnavailableError();
+    }
+    const ownerStillCurrent =
+      active === owner &&
+      isCurrentAuthEpoch(epoch) &&
+      !(isSignOutActive() && !allowSignOutTeardown);
     if (scopes.length > 1 && error instanceof MobileUtsError && error.code === 'invalid_scope') {
-      owner.startupBatchRefused = true;
+      if (ownerStillCurrent) {
+        owner.startupBatchRefused = true;
+        owner.supportedStartupScopes.clear();
+        owner.unsupportedStartupScopes.clear();
+        rememberStartupCapabilities(owner);
+      }
       return null;
+    }
+    if (
+      scopes.length === 1 &&
+      organizationId === undefined &&
+      error instanceof MobileUtsError &&
+      error.code === 'invalid_scope'
+    ) {
+      const refusedScope = scopes[0];
+      if (refusedScope !== undefined && ownerStillCurrent) {
+        markStartupScopeUnsupported(owner, refusedScope);
+        rememberStartupCapabilities(owner);
+      }
     }
     /* A scope or organization refusal (`invalid_scope`, `access_denied`, `interaction_required`)
       applies to that call alone — a batch refusal already returned null so every waiter retries

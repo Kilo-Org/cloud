@@ -1,5 +1,11 @@
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  type QueryClient,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { orgAuditLogQueryKey } from '@/lib/hooks/use-org-billing-queries';
@@ -27,12 +33,72 @@ export function useOrgGroup(
   enabled: boolean
 ) {
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const listKey = trpc.organizations.groups.list.queryKey({
+    organizationId: organizationId ?? '',
+  });
+  const listQuery = queryClient.getQueryCache().find({ queryKey: listKey, exact: true });
+  const listData = listQuery?.state.data as OrgGroupList | undefined;
+  // A stale or invalidated list snapshot can differ from the server's current
+  // group, and the form initializes its fields once from the seeded record, so
+  // seed only from a fresh snapshot; otherwise let `groups.get` answer.
+  const listFresh =
+    listQuery !== undefined && !listQuery.state.isInvalidated && !listQuery.isStale();
+  const seededGroup =
+    groupId != null && listFresh && listData?.access === 'manager'
+      ? listData.groups.find(group => group.id === groupId)
+      : undefined;
   return useQuery(
     trpc.organizations.groups.get.queryOptions(
       { organizationId: organizationId ?? '', groupId: groupId ?? '' },
-      { enabled: enabled && organizationId != null && groupId != null }
+      {
+        enabled: enabled && organizationId != null && groupId != null,
+        ...(seededGroup !== undefined
+          ? {
+              initialData: { group: seededGroup },
+              initialDataUpdatedAt: listQuery?.state.dataUpdatedAt ?? 0,
+            }
+          : {}),
+      }
     )
   );
+}
+
+/**
+ * Seeds the edit read's cache entry from the groups list payload when opening a
+ * group. The list's manager branch carries the exact record `groups.get`
+ * answers, so a fresh open needs no second read. A non-positive timestamp is
+ * ignored, an entry newer than the list snapshot is never downgraded, and an
+ * equal or older entry that was invalidated keeps its invalidation so the
+ * required refetch still runs.
+ */
+export function seedOrgGroupFromList(
+  queryClient: Pick<QueryClient, 'getQueryState' | 'setQueryData' | 'invalidateQueries'>,
+  trpc: ReturnType<typeof useTRPC>,
+  input: { organizationId: string; group: OrgGroup; updatedAt: number }
+) {
+  if (input.updatedAt <= 0) {
+    return;
+  }
+  const getKey = trpc.organizations.groups.get.queryKey({
+    organizationId: input.organizationId,
+    groupId: input.group.id,
+  });
+  const existing = queryClient.getQueryState(getKey);
+  if (existing !== undefined) {
+    if (existing.dataUpdatedAt > input.updatedAt) {
+      return;
+    }
+    if (!existing.isInvalidated && existing.dataUpdatedAt >= input.updatedAt) {
+      return;
+    }
+  }
+  queryClient.setQueryData(getKey, { group: input.group }, { updatedAt: input.updatedAt });
+  if (existing?.isInvalidated) {
+    // `setQueryData` writes a success state and clears `isInvalidated`; restore
+    // it without firing a refetch so the open form still reads fresh data.
+    void queryClient.invalidateQueries({ queryKey: getKey, exact: true, refetchType: 'none' });
+  }
 }
 
 /**

@@ -16,10 +16,21 @@ type QueryOptions = {
 };
 
 const useQueryMock = vi.hoisted(() => vi.fn());
+const queryClientMock = vi.hoisted(() => ({
+  getQueryData: vi.fn(),
+}));
 
 vi.mock('@tanstack/react-query', () => ({
   useQuery: useQueryMock,
+  useQueries: vi.fn(),
+  useQueryClient: () => queryClientMock,
 }));
+
+vi.mock('@/lib/a11y/announcing-toast', () => ({
+  announcingToast: { error: vi.fn(), success: vi.fn(), warning: vi.fn() },
+}));
+
+vi.mock('@/lib/query/schedule-cache-maintenance', () => ({ scheduleCacheMaintenance: vi.fn() }));
 
 const trpcStub = {
   securityAgent: {
@@ -51,8 +62,22 @@ function makeCommand(overrides: Record<string, unknown> = {}) {
   };
 }
 
+type SyncActivity = { syncRunning: boolean; updatedAt: number; readFailedAt: number };
+
 const useQueryOptions: QueryOptions[] = [];
 const returned: { syncRunning?: boolean; updatedAt?: number; readFailedAt?: number } = {};
+const activityByScope = new Map<string, SyncActivity>();
+
+function syncActivityScope(key: unknown): string | null {
+  if (
+    Array.isArray(key) &&
+    key[0] === 'security-agent-sync-activity' &&
+    typeof key[1] === 'string'
+  ) {
+    return key[1];
+  }
+  return null;
+}
 
 function isActiveCommandsKey(key: unknown, scope: 'personal' | 'org'): boolean {
   if (!Array.isArray(key)) {
@@ -95,9 +120,23 @@ beforeEach(() => {
   commandFixture = [];
   updatedAtFixture = 0;
   readFailedAtFixture = 0;
+  activityByScope.clear();
+
+  queryClientMock.getQueryData.mockImplementation((key: unknown) => {
+    const scope = syncActivityScope(key);
+    return scope === null ? undefined : activityByScope.get(scope);
+  });
 
   useQueryMock.mockImplementation((options: QueryOptions) => {
     useQueryOptions.push(options);
+    const scope = syncActivityScope(options.queryKey);
+    if (scope !== null) {
+      return {
+        data: activityByScope.get(scope) ?? { syncRunning: false, updatedAt: 0, readFailedAt: 0 },
+        dataUpdatedAt: 0,
+        errorUpdatedAt: 0,
+      };
+    }
     return {
       data: commandFixture,
       dataUpdatedAt: updatedAtFixture,
@@ -136,7 +175,7 @@ describe('useSecurityAgentSyncRunning (server view of a running sync)', () => {
     expect(returned.syncRunning).toBe(false);
   });
 
-  it('polls while watching even with no command listed, and stops once idle', () => {
+  it('polls while watching for an unobserved run, and stops once idle', () => {
     mount('personal', true);
     const watching = activeQueryOptions('personal');
     expect(watching?.refetchInterval?.({ state: { data: [] } })).toBe(3000);
@@ -146,11 +185,109 @@ describe('useSecurityAgentSyncRunning (server view of a running sync)', () => {
     mount('personal', false);
     const idle = activeQueryOptions('personal');
     expect(idle?.refetchInterval?.({ state: { data: [] } })).toBe(false);
-    // A run already listed keeps the poll alive on its own.
-    expect(idle?.refetchInterval?.({ state: { data: [makeCommand()] } })).toBe(3000);
+    // Idle list polling belongs to the command observer; even a cached active
+    // entry does not start a second 3-second request loop here.
+    expect(idle?.refetchInterval?.({ state: { data: [makeCommand()] } })).toBe(false);
     expect(idle?.refetchInterval?.({ state: { data: [makeCommand({ status: 'failed' })] } })).toBe(
       false
     );
+  });
+
+  it('stops listActiveCommands polling once the command observer reports a running sync', () => {
+    activityByScope.set('personal', { syncRunning: true, updatedAt: 1000, readFailedAt: 0 });
+    mount('personal', true);
+    const observing = activeQueryOptions('personal');
+    expect(observing?.refetchInterval?.({ state: { data: [makeCommand()] } })).toBe(false);
+    expect(observing?.refetchInterval?.({ state: { data: [] } })).toBe(false);
+
+    // Without an observed active sync, watching keeps the discovery fallback
+    // at 3 seconds.
+    activityByScope.set('personal', { syncRunning: false, updatedAt: 1000, readFailedAt: 0 });
+    useQueryOptions.length = 0;
+    mount('personal', true);
+    const discovering = activeQueryOptions('personal');
+    expect(discovering?.refetchInterval?.({ state: { data: [] } })).toBe(3000);
+  });
+
+  it('closes a fresh read gap while the observer has not published a snapshot yet', () => {
+    commandFixture = [makeCommand()];
+    updatedAtFixture = 4321;
+    readFailedAtFixture = 99;
+    mount('personal', true);
+    expect(returned.syncRunning).toBe(true);
+    expect(returned.updatedAt).toBe(4321);
+    expect(returned.readFailedAt).toBe(99);
+  });
+
+  it('trusts the observer snapshot over stale active-list entries and keeps timestamps monotonic', () => {
+    activityByScope.set('personal', { syncRunning: false, updatedAt: 111, readFailedAt: 222 });
+    commandFixture = [makeCommand()];
+    updatedAtFixture = 50;
+    readFailedAtFixture = 333;
+    mount('personal', false);
+    expect(returned.syncRunning).toBe(false);
+    expect(returned.updatedAt).toBe(111);
+    expect(returned.readFailedAt).toBe(333);
+
+    activityByScope.set('personal', { syncRunning: true, updatedAt: 400, readFailedAt: 0 });
+    commandFixture = [];
+    updatedAtFixture = 10;
+    readFailedAtFixture = 0;
+    useQueryOptions.length = 0;
+    mount('personal', false);
+    expect(returned.syncRunning).toBe(true);
+    expect(returned.updatedAt).toBe(400);
+    expect(returned.readFailedAt).toBe(0);
+  });
+
+  it('does not let an older active-list response resurrect a sync after an idle observer snapshot', () => {
+    activityByScope.set('personal', { syncRunning: false, updatedAt: 100, readFailedAt: 0 });
+    commandFixture = [makeCommand()];
+    updatedAtFixture = 50;
+    mount('personal', true);
+    expect(returned.syncRunning).toBe(false);
+    expect(returned.updatedAt).toBe(100);
+  });
+
+  it('lets a newer active-list read report a sync the observer snapshot has not caught up with', () => {
+    activityByScope.set('personal', { syncRunning: false, updatedAt: 100, readFailedAt: 0 });
+    commandFixture = [makeCommand()];
+    updatedAtFixture = 250;
+    mount('personal', true);
+    expect(returned.syncRunning).toBe(true);
+    expect(returned.updatedAt).toBe(250);
+
+    activityByScope.set('personal', { syncRunning: true, updatedAt: 100, readFailedAt: 0 });
+    commandFixture = [];
+    updatedAtFixture = 250;
+    useQueryOptions.length = 0;
+    mount('personal', true);
+    expect(returned.syncRunning).toBe(false);
+    expect(returned.updatedAt).toBe(250);
+  });
+
+  it('keeps sync activity isolated per scope', () => {
+    activityByScope.set('personal', { syncRunning: true, updatedAt: 10, readFailedAt: 0 });
+    activityByScope.set(ORG_ID, { syncRunning: false, updatedAt: 20, readFailedAt: 0 });
+    mount('personal', true);
+    expect(returned.syncRunning).toBe(true);
+    expect(returned.updatedAt).toBe(10);
+
+    useQueryOptions.length = 0;
+    mount(ORG_ID, true);
+    expect(returned.syncRunning).toBe(false);
+    expect(returned.updatedAt).toBe(20);
+  });
+
+  it('reports only active sync commands as a running sync', () => {
+    commandFixture = [makeCommand({ status: 'succeeded' })];
+    mount('personal', false);
+    expect(returned.syncRunning).toBe(false);
+
+    commandFixture = [makeCommand({ commandType: 'dismiss_finding', status: 'running' })];
+    useQueryOptions.length = 0;
+    mount('personal', false);
+    expect(returned.syncRunning).toBe(false);
   });
 
   it('exposes the read timestamps so a caller can tell fresh, cached and unreadable apart', () => {

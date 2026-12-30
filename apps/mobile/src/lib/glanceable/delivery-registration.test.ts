@@ -116,6 +116,7 @@ import {
   writePrivacySnapshotAndEnd,
   writeSignedOutSnapshotAndEnd,
 } from './cleanup';
+import { ACTIVITY_RETRY_BASE_DELAY_MS } from './delivery-activity-observation';
 import {
   _resetLiveActivitySwitchForTests,
   setLiveActivityEnabledValue,
@@ -1723,6 +1724,106 @@ describe('delivery registerTokens', () => {
         { id: 'reg:activity-token-1:', updatedAt: '1' },
       ],
     });
+  });
+
+  it('coalesces concurrent snapshot activity reads and registrations', async () => {
+    const rows = trackRemoteTokens();
+    const initialRead = Promise.withResolvers<string | null>();
+    activityMock.getPushToken.mockReturnValueOnce(initialRead.promise);
+    getGlanceableDelivery().registerTokens(snapshot(), 'org-1', 'u1');
+    getGlanceableDelivery().registerTokens(snapshot(), 'org-1', 'u1');
+    getGlanceableDelivery().registerTokens(snapshot(), 'org-1', 'u1');
+
+    expect(activityMock.getPushToken).toHaveBeenCalledTimes(1);
+    initialRead.resolve('token-1');
+    await flushRegistration();
+
+    expect(activityMock.getPushToken).toHaveBeenCalledTimes(1);
+    expect(trpcMock.registerActivityToken.mutate).toHaveBeenCalledTimes(1);
+    expect(rows).toEqual(new Map([['token-1', 'org-1']]));
+  });
+
+  it('backs off repeated failed activity registrations until the retry deadline', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    activityMock.getPushToken.mockResolvedValue('token-1');
+    trpcMock.registerActivityToken.mutate.mockRejectedValue(new Error('offline'));
+    getGlanceableDelivery().registerTokens(snapshot(), 'org-1', 'u1');
+    await flushRegistration();
+
+    expect(activityMock.getPushToken).toHaveBeenCalledTimes(1);
+    expect(trpcMock.registerActivityToken.mutate).toHaveBeenCalledTimes(1);
+
+    for (let index = 0; index < 3; index += 1) {
+      getGlanceableDelivery().registerTokens(snapshot(), 'org-1', 'u1');
+    }
+    await flushRegistration();
+    expect(activityMock.getPushToken).toHaveBeenCalledTimes(1);
+    expect(trpcMock.registerActivityToken.mutate).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(ACTIVITY_RETRY_BASE_DELAY_MS - 1);
+    getGlanceableDelivery().registerTokens(snapshot(), 'org-1', 'u1');
+    await flushRegistration();
+    expect(trpcMock.registerActivityToken.mutate).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(1);
+    getGlanceableDelivery().registerTokens(snapshot(), 'org-1', 'u1');
+    await flushRegistration();
+    expect(trpcMock.registerActivityToken.mutate).toHaveBeenCalledTimes(2);
+  });
+
+  it('rechecks a cleanup-blocked activity token on a later native event', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const rows = trackRemoteTokens();
+    logoutMock.hasPendingActivityUnregister.mockResolvedValue(true);
+    activityMock.getPushToken.mockResolvedValue('token-1');
+    getGlanceableDelivery().registerTokens(snapshot(), 'org-1', 'u1');
+    await flushRegistration();
+
+    expect(activityMock.getPushToken).toHaveBeenCalledTimes(1);
+    expect(trpcMock.registerActivityToken.mutate).not.toHaveBeenCalled();
+
+    logoutMock.hasPendingActivityUnregister.mockResolvedValue(false);
+    getGlanceableDelivery().registerTokens(snapshot(), 'org-1', 'u1');
+    await flushRegistration();
+    expect(trpcMock.registerActivityToken.mutate).not.toHaveBeenCalled();
+
+    emitActivityToken('token-1');
+    await flushRegistration();
+    expect(activityMock.getPushToken).toHaveBeenCalledTimes(1);
+    expect(trpcMock.registerActivityToken.mutate).toHaveBeenCalledTimes(1);
+    expect(rows).toEqual(new Map([['token-1', 'org-1']]));
+  });
+
+  it('registers a rotated activity token after an in-flight upsert settles', async () => {
+    const rows = trackRemoteTokens();
+    const gate = Promise.withResolvers<undefined>();
+    trpcMock.registerActivityToken.mutate.mockImplementationOnce(
+      async (input: { token: string; organizationId: string | null }) => {
+        await gate.promise;
+        rows.set(input.token, input.organizationId);
+        return { success: true };
+      }
+    );
+    activityMock.getPushToken.mockResolvedValue('token-1');
+    getGlanceableDelivery().registerTokens(snapshot(), 'org-1', 'u1');
+    await vi.waitFor(() => {
+      expect(trpcMock.registerActivityToken.mutate).toHaveBeenCalledTimes(1);
+    });
+
+    emitActivityToken('rotated-token');
+    await flushRegistration();
+    expect(trpcMock.registerActivityToken.mutate).toHaveBeenCalledTimes(1);
+
+    gate.resolve(undefined);
+    await vi.waitFor(() => {
+      expect(trpcMock.registerActivityToken.mutate).toHaveBeenCalledTimes(2);
+    });
+    expect(rows).toEqual(
+      new Map([
+        ['token-1', 'org-1'],
+        ['rotated-token', 'org-1'],
+      ])
+    );
   });
 });
 

@@ -11,6 +11,7 @@ import {
   currentGatewayModelCatalog,
   gatewayModelCapabilities,
   replaceGatewayModelCatalog,
+  subscribeGatewayModelCatalog,
 } from '@/lib/chat/gateway-model-catalog';
 import { createKiloAppQueryClient } from '@/lib/query-client';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
@@ -151,6 +152,74 @@ describe('the gateway catalog synced from the available-models query cache', () 
     expect(gatewayModelCapabilities('vendor/model', 'org-1')).toBeUndefined();
     expect(gatewayModelCapabilities('vendor/model')?.supportsImages).toBe(true);
     queryClient.clear();
+  });
+
+  it('does not reread an untouched scope when another scope updates', () => {
+    const queryClient = createKiloAppQueryClient();
+    let reads = 0;
+    const steady = {
+      id: 'vendor/steady',
+      name: 'Steady',
+      get architecture() {
+        reads += 1;
+        return { input_modalities: ['image'] };
+      },
+      get context_length() {
+        reads += 1;
+        return 128_000;
+      },
+      get supported_parameters() {
+        reads += 1;
+        return ['tools'];
+      },
+    };
+    queryClient.setQueryData(availableModelsQueryKey('org-1'), { data: [steady] });
+    expect(reads).toBeGreaterThan(0);
+
+    reads = 0;
+    queryClient.setQueryData(availableModelsQueryKey('org-2'), {
+      data: [mkModel('vendor/other', { context_length: 64_000 })],
+    });
+    expect(reads).toBe(0);
+    expect(gatewayModelCapabilities('vendor/steady', 'org-1')).toEqual({
+      supportsImages: true,
+      supportsTools: true,
+      contextWindow: 128_000,
+    });
+    queryClient.clear();
+  });
+
+  it('preserves catalog identity and notifies once only when capabilities change', () => {
+    const model = {
+      id: 'vendor/model',
+      context_length: 64_000,
+      supportsImages: false,
+      supportsTools: true,
+    };
+    const initial = [model];
+    replaceGatewayModelCatalog([['org-1', initial]]);
+    const catalog = currentGatewayModelCatalog('org-1');
+    const listener = vi.fn();
+    const unsubscribe = subscribeGatewayModelCatalog(() => {
+      listener();
+    });
+
+    replaceGatewayModelCatalog([['org-1', initial]]);
+    expect(currentGatewayModelCatalog('org-1')).toBe(catalog);
+    expect(listener).not.toHaveBeenCalled();
+
+    replaceGatewayModelCatalog([['org-1', [{ ...model }]]]);
+    expect(currentGatewayModelCatalog('org-1')).toBe(catalog);
+    expect(listener).not.toHaveBeenCalled();
+
+    replaceGatewayModelCatalog([['org-1', [{ ...model, supportsImages: true }]]]);
+    expect(currentGatewayModelCatalog('org-1')).not.toBe(catalog);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    replaceGatewayModelCatalog([]);
+    expect(currentGatewayModelCatalog('org-1').size).toBe(0);
+    expect(listener).toHaveBeenCalledTimes(2);
+    unsubscribe();
   });
 
   it('hydrates from queries already cached when an observer attaches', () => {

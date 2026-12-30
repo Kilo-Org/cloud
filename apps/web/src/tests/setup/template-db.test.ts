@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import type { TemplateAdminClient } from './template-db';
@@ -11,8 +11,9 @@ import {
 } from './template-db';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- CJS helper shared with timing-sequencer.cjs
-const { isDbTestFile } = require('./db-test-detection.cjs') as {
+const { isDbTestFile, usesOwnPostgres } = require('./db-test-detection.cjs') as {
   isDbTestFile: (testPath: string | undefined) => boolean;
+  usesOwnPostgres: (testPath: string | undefined) => boolean;
 };
 
 function createAdminClient(createImpl: (sql: string) => Promise<unknown>) {
@@ -190,6 +191,8 @@ describe('ensureTemplateDatabase and isDbTestFile', () => {
       const partialMockDrizzleFile = join(dir, 'partial-mock.test.ts');
       const directDrizzleFile = join(dir, 'direct.test.ts');
       const pragmaFile = join(dir, 'indirect.test.ts');
+      const ownPostgresFile = join(dir, 'own-postgres.test.ts');
+      const bothPragmaAndDrizzleFile = join(dir, 'both.test.ts');
 
       writeFileSync(pureFile, "import { sum } from './math';\nexpect(sum(1, 2)).toBe(3);\n");
       writeFileSync(
@@ -207,6 +210,11 @@ describe('ensureTemplateDatabase and isDbTestFile', () => {
       );
       writeFileSync(directDrizzleFile, "import { db } from '@kilocode/web-shared/lib/drizzle';\n");
       writeFileSync(pragmaFile, '// @jest-needs-db\nexport const x = 1;\n');
+      writeFileSync(ownPostgresFile, '// @jest-own-postgres\nexport const x = 1;\n');
+      writeFileSync(
+        bothPragmaAndDrizzleFile,
+        "// @jest-own-postgres\nimport { db } from '@kilocode/web-shared/lib/drizzle';\nexport { db };\n"
+      );
 
       expect(isDbTestFile(__filename)).toBe(false);
       expect(isDbTestFile(pureFile)).toBe(false);
@@ -217,8 +225,62 @@ describe('ensureTemplateDatabase and isDbTestFile', () => {
       expect(isDbTestFile(directDrizzleFile)).toBe(true);
       expect(isDbTestFile(pragmaFile)).toBe(true);
       expect(isDbTestFile('/repo/apps/web/src/routers/x.integration.test.ts')).toBe(true);
+      expect(isDbTestFile(ownPostgresFile)).toBe(false);
+      expect(usesOwnPostgres(ownPostgresFile)).toBe(true);
+      expect(usesOwnPostgres(pureFile)).toBe(false);
+      expect(usesOwnPostgres(pragmaFile)).toBe(false);
+      expect(isDbTestFile(bothPragmaAndDrizzleFile)).toBe(true);
+      expect(usesOwnPostgres(bothPragmaAndDrizzleFile)).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('classifies real KFactory suites by PostgreSQL ownership', () => {
+    const kfactoryDir = join(__dirname, '../../lib/kfactory');
+    const workerDbFiles = [
+      'handoffs.e2e.test.ts',
+      'local-planning-routes.test.ts',
+      'messages-routes.test.ts',
+      'storage.test.ts',
+      'workspace-routes.test.ts',
+      'm0-smoke/m0-smoke.integration.test.ts',
+    ];
+    for (const file of workerDbFiles) {
+      const testPath = join(kfactoryDir, file);
+      expect(existsSync(testPath)).toBe(true);
+      expect(isDbTestFile(testPath)).toBe(true);
+      expect(usesOwnPostgres(testPath)).toBe(false);
+    }
+
+    const ownPostgresFiles = [
+      'configurations.test.ts',
+      'content.test.ts',
+      'documents.test.ts',
+      'handoffs.test.ts',
+      'messages.test.ts',
+      'tasks.test.ts',
+      'transitions.test.ts',
+    ];
+    for (const file of ownPostgresFiles) {
+      const testPath = join(kfactoryDir, file);
+      expect(existsSync(testPath)).toBe(true);
+      expect(isDbTestFile(testPath)).toBe(false);
+      expect(usesOwnPostgres(testPath)).toBe(true);
+    }
+
+    const pureFiles = [
+      'workflows.test.ts',
+      'tasks.preview.test.ts',
+      'runtime.test.ts',
+      'm0-smoke/m0-smoke.unit.test.ts',
+      'm0-smoke/local/local-targets.test.ts',
+    ];
+    for (const file of pureFiles) {
+      const testPath = join(kfactoryDir, file);
+      expect(existsSync(testPath)).toBe(true);
+      expect(isDbTestFile(testPath)).toBe(false);
+      expect(usesOwnPostgres(testPath)).toBe(false);
     }
   });
 });

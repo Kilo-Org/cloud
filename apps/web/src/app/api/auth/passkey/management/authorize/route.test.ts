@@ -52,6 +52,8 @@ import type * as PasskeyModule from '@/lib/auth/passkey';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   device_sessions,
+  kilocode_users,
+  magic_link_tokens,
   native_attested_keys,
   passkey_management_authorizations,
   type User,
@@ -448,6 +450,84 @@ describe('POST /api/auth/passkey/management/authorize', () => {
     expect(replay.status).toBe(401);
     await expect(replay.json()).resolves.toEqual({ error: 'INVALID_CODE' });
     await expect(grantCount(user.id)).resolves.toBe(1);
+  });
+
+  it('locks the account before the email code so concurrent recovery cannot deadlock', async () => {
+    const user = await insertTestUser();
+    const deviceSessionId = await insertNativeSession(user.id);
+    authenticate(user, deviceSessionId);
+    mockFindUserBySignInCodeEmail.mockResolvedValue(user);
+    const { code, challengeId } = await createSignInCode(user.google_user_email);
+
+    const recoveryLocked = Promise.withResolvers<number>();
+    const recoveryGate = Promise.withResolvers<void>();
+    let recoveryTx: Promise<void> | undefined;
+    let authorizePromise: Promise<Response> | undefined;
+    try {
+      // Mirror account recovery: lock the account row FOR UPDATE, then delete
+      // its email codes.
+      recoveryTx = db.transaction(async tx => {
+        const pidResult = await tx.execute<{ pid: number | string }>(
+          sql`SELECT pg_backend_pid() AS pid`
+        );
+        const pid = Number(pidResult.rows[0]?.pid);
+        await tx
+          .select({ id: kilocode_users.id })
+          .from(kilocode_users)
+          .for('update')
+          .where(eq(kilocode_users.id, user.id));
+        recoveryLocked.resolve(pid);
+        await recoveryGate.promise;
+        await tx
+          .delete(magic_link_tokens)
+          .where(eq(magic_link_tokens.email, user.google_user_email));
+      });
+
+      const recoveryPid = await recoveryLocked.promise;
+      let authorizeSettled = false;
+      authorizePromise = POST(
+        createRequest({
+          proof: 'email',
+          operation: 'enroll',
+          email: user.google_user_email,
+          code,
+          challengeId,
+          admission,
+        })
+      ).finally(() => {
+        authorizeSettled = true;
+      });
+
+      const deadline = Date.now() + 5_000;
+      let blockedByRecovery = false;
+      while (!authorizeSettled && !blockedByRecovery && Date.now() < deadline) {
+        const waiters = await db.execute(
+          sql`SELECT 1 FROM pg_stat_activity WHERE ${recoveryPid} = ANY(pg_blocking_pids(pid))`
+        );
+        blockedByRecovery = waiters.rows.length > 0;
+        if (!blockedByRecovery && !authorizeSettled) {
+          const { promise: backoff, resolve: resume } = Promise.withResolvers<void>();
+          setTimeout(resume, 10);
+          await backoff;
+        }
+      }
+      expect(blockedByRecovery).toBe(true);
+      expect(authorizeSettled).toBe(false);
+
+      recoveryGate.resolve();
+      await recoveryTx;
+      recoveryTx = undefined;
+
+      const response = await authorizePromise;
+      authorizePromise = undefined;
+      expect(response.status).toBe(401);
+      await expect(response.json()).resolves.toEqual({ error: 'INVALID_CODE' });
+      await expect(grantCount(user.id)).resolves.toBe(0);
+    } finally {
+      recoveryGate.resolve();
+      await recoveryTx?.catch(() => undefined);
+      await authorizePromise?.catch(() => undefined);
+    }
   });
 
   it('refuses an SSO-enforced account with the sign-in eligibility error', async () => {

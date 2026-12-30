@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { eq } from 'drizzle-orm';
 import * as z from 'zod';
 
 import { captureException, captureMessage } from '@sentry/nextjs';
@@ -14,6 +15,7 @@ import {
   type EmailCodePurpose,
 } from '@kilocode/web-shared/lib/auth/email-code-policy';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { kilocode_users } from '@kilocode/db/schema';
 import { findUserBySignInCodeEmail } from '@/lib/user';
 import { consumeSignInTicket, readSignInTicket } from '@/lib/auth/passkey';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
@@ -201,7 +203,23 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
     // Redeem the proof and mint the grant atomically: a lost redemption or a
     // failed grant insert leaves the proof unconsumed and no grant behind.
     const minted = await db.transaction(async tx => {
+      let webSessionPepper: string | null;
       if (data.proof === 'email') {
+        // Account recovery and erasure lock kilocode_users FOR UPDATE before
+        // deleting magic_link_tokens, so this transaction must lock the account
+        // before the sign-in-code row to keep the same lock order and avoid a
+        // deadlock (40P01) with a concurrent recovery.
+        const [account] = await tx
+          .select({
+            id: kilocode_users.id,
+            web_session_pepper: kilocode_users.web_session_pepper,
+          })
+          .from(kilocode_users)
+          .for('update')
+          .where(eq(kilocode_users.id, user.id))
+          .limit(1);
+        if (!account) return undefined;
+        webSessionPepper = account.web_session_pepper;
         const committed = await commitSignInCode(
           data.email,
           data.code,
@@ -213,11 +231,13 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
       } else {
         const redeemed = await consumeSignInTicket(data.ticket, tx);
         if (!redeemed || redeemed.kilo_user_id !== user.id) return undefined;
+        webSessionPepper = redeemed.webSessionPepperAtConsume;
       }
       return mintPasskeyManagementAuthorization({
         userId: user.id,
         binding,
         operation: data.operation,
+        webSessionPepper,
         fromDb: tx,
       });
     });

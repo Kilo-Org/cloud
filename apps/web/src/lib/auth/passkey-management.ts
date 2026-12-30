@@ -206,6 +206,8 @@ export async function mintPasskeyManagementAuthorization(params: {
   userId: string;
   binding: PasskeyManagementBinding;
   operation: PasskeyManagementOperation;
+  /** The owning account's pepper read under the same lock that proved `userId`. */
+  webSessionPepper?: string | null;
   fromDb?: DrizzleConnection;
 }): Promise<MintedPasskeyManagementAuthorization> {
   const executor = params.fromDb ?? db;
@@ -219,7 +221,10 @@ export async function mintPasskeyManagementAuthorization(params: {
       ...bindingColumns(params.binding),
       operation: params.operation,
       state: 'issued',
-      web_session_pepper: accountWebSessionPepper(params.userId),
+      web_session_pepper:
+        params.webSessionPepper !== undefined
+          ? params.webSessionPepper
+          : accountWebSessionPepper(params.userId),
       expires_at: grant.expiresAt,
     })
     .returning({ id: passkey_management_authorizations.id });

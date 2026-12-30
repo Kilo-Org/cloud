@@ -259,7 +259,28 @@ async function lookupCachedSsoDomainSet(
   }
   if (!canAttemptRefresh) return null;
   lastDomainSetRefreshAttemptAt = now;
-  return fetchSsoDomainSet(binding, config, context, brokerProof, options);
+  // The domain-set cache is isolate-wide: never let one caller's short observe-mode signal or
+  // timeout abort a refresh that every other request in the isolate depends on. Register the
+  // refresh with waitUntil so it keeps warming the cache even after the caller stops waiting.
+  const refresh = fetchSsoDomainSet(binding, config, context, brokerProof);
+  context.waitUntil(refresh.catch(() => null));
+  if (options?.signal === undefined) return refresh;
+  const signal = options.signal;
+  if (signal.aborted) return null;
+  return new Promise(resolve => {
+    const onAbort = () => resolve(null);
+    signal.addEventListener('abort', onAbort, { once: true });
+    void refresh.then(
+      domains => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(domains);
+      },
+      () => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(null);
+      }
+    );
+  });
 }
 
 export function stsSsoAuthority(

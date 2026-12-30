@@ -12,6 +12,7 @@
  * identically, then runs `trufflehog filesystem .` (~1-3s total).
  */
 import { execFileSync, spawnSync } from 'node:child_process';
+import { parseSync } from 'oxc-parser';
 import {
   appendFileSync,
   existsSync,
@@ -19,6 +20,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -206,7 +208,7 @@ function loadBaseFindings(args, baseSha, relPaths, cache) {
  * snapshot that existed at base.
  */
 function findingAlreadyInBase(finding, baseFindingsCache) {
-  if (finding?.Verified === true) return false;
+  if (finding?.Verified !== false) return false;
   const relPath = normalizeFindingPath(finding);
   if (relPath === null) return false;
   const key = findingKey(finding);
@@ -259,7 +261,12 @@ function runTrufflehogFilesystem(scanDir, args, baseSha, baseFindingsCache) {
   }
   let unsuppressed = 0;
   for (const { line, finding } of entries) {
-    if (finding !== null && scanCompleted && findingAlreadyInBase(finding, baseFindingsCache)) {
+    if (
+      finding !== null &&
+      scanCompleted &&
+      (findingAlreadyInBase(finding, baseFindingsCache) ||
+        isUnverifiedGitLabSourceIdentifier(finding, scanDir))
+    ) {
       continue;
     }
     process.stdout.write(`${line}\n`);
@@ -296,6 +303,132 @@ export function extractAddedDiffLines(unifiedDiff) {
     }
   }
   return added.length > 0 ? `${added.join('\n')}\n` : '';
+}
+
+const SOURCE_CODE_PATH_RE = /\.(?:[cm]?[jt]sx?)$/iu;
+const IDENTIFIER_CHAR_RE = /[A-Za-z0-9_$]/u;
+const CAMEL_CASE_IDENTIFIER_RE = /^(?:[A-Z][a-z]+|[a-z]+)(?:[A-Z][a-z]+)+$/u;
+
+function boundedTokenAt(text, index, token) {
+  const before = index === 0 ? undefined : text[index - 1];
+  const after = index + token.length >= text.length ? undefined : text[index + token.length];
+  const boundary = char => char === undefined || !IDENTIFIER_CHAR_RE.test(char);
+  return boundary(before) && boundary(after);
+}
+
+function isNonCodeNode(node) {
+  if (node.type === 'TemplateElement' || node.type === 'JSXText' || node.type === 'RegExpLiteral') {
+    return true;
+  }
+  return (
+    node.type === 'Literal' &&
+    (typeof node.value === 'string' || (node.regex !== null && node.regex !== undefined))
+  );
+}
+
+function collectNonCodeSpans(program, comments) {
+  const spans = comments.map(({ start, end }) => ({ start, end }));
+  const stack = [program];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (node === null || typeof node !== 'object') continue;
+    if (Array.isArray(node)) {
+      for (const child of node) stack.push(child);
+      continue;
+    }
+    if (typeof node.type === 'string' && isNonCodeNode(node)) {
+      if (typeof node.start === 'number' && typeof node.end === 'number') {
+        spans.push({ start: node.start, end: node.end });
+      }
+    }
+    for (const key of Object.keys(node)) {
+      if (key === 'type' || key === 'start' || key === 'end') continue;
+      const value = node[key];
+      if (value !== null && typeof value === 'object') {
+        stack.push(value);
+      }
+    }
+  }
+  spans.sort((left, right) => left.start - right.start || left.end - right.end);
+  const merged = [];
+  for (const span of spans) {
+    const last = merged[merged.length - 1];
+    if (last !== undefined && span.start <= last.end) {
+      last.end = Math.max(last.end, span.end);
+    } else {
+      merged.push({ ...span });
+    }
+  }
+  return merged;
+}
+
+/**
+ * Counts whole-token occurrences of `token` in JavaScript/TypeScript source
+ * outside and inside comments or string/template/JSX/regex literals. The
+ * legacy GitLab token shape is ambiguous with 20-character code identifiers,
+ * so an unverified finding is only discarded when every match is a bare source
+ * identifier rather than a literal or comment. Uses the Oxc parser instead of
+ * hand-rolled lexical state so regex literals, JSX text, and nested template
+ * expressions cannot desynchronise the classification; unparseable source
+ * returns null so the caller does not exempt the finding.
+ */
+function classifyTokenOccurrences(content, token, filename) {
+  const { program, comments, errors } = parseSync(filename, content);
+  if (errors.length > 0) return null;
+  const spans = collectNonCodeSpans(program, comments);
+  let code = 0;
+  let nonCode = 0;
+  let spanIndex = 0;
+  for (
+    let index = content.indexOf(token);
+    index !== -1;
+    index = content.indexOf(token, index + 1)
+  ) {
+    if (!boundedTokenAt(content, index, token)) continue;
+    while (spanIndex < spans.length && spans[spanIndex].end <= index) spanIndex++;
+    const span = spans[spanIndex];
+    if (span !== undefined && span.start <= index) {
+      nonCode += 1;
+    } else {
+      code += 1;
+    }
+  }
+  return { code, nonCode };
+}
+
+function isUnverifiedGitLabSourceIdentifier(finding, scanDir) {
+  if (finding?.Verified !== false) return false;
+  if (finding?.DecoderName !== 'PLAIN') return false;
+  const detector =
+    typeof finding?.DetectorName === 'string' ? finding.DetectorName.toLowerCase() : '';
+  if (!detector.startsWith('gitlab')) return false;
+  if (typeof finding?.Raw !== 'string' || !CAMEL_CASE_IDENTIFIER_RE.test(finding.Raw)) {
+    return false;
+  }
+  const relPath = normalizeFindingPath(finding);
+  if (relPath === null || !SOURCE_CODE_PATH_RE.test(relPath)) return false;
+  const root = resolve(scanDir);
+  const target = join(root, relPath);
+  if (!target.startsWith(`${root}${sep}`)) return false;
+  let targetStat;
+  try {
+    targetStat = lstatSync(target);
+  } catch {
+    return false;
+  }
+  if (!targetStat.isFile()) return false;
+  let realRoot;
+  let realTarget;
+  try {
+    realRoot = realpathSync(root);
+    realTarget = realpathSync(target);
+  } catch {
+    return false;
+  }
+  if (!realTarget.startsWith(`${realRoot}${sep}`)) return false;
+  const content = readFileSync(realTarget, 'utf8');
+  const counts = classifyTokenOccurrences(content, finding.Raw, relPath);
+  return counts !== null && counts.code > 0 && counts.nonCode === 0;
 }
 
 /**

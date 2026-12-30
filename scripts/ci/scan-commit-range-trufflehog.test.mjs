@@ -1257,6 +1257,345 @@ test('scanCommitRange keeps unverified findings absent from the base file', t =>
   );
 });
 
+test('scanCommitRange ignores unverified GitLab findings that are only source identifiers', t => {
+  const identifier = ['Git', 'Lab', 'Forge', 'Grant', 'State'].join('');
+  const repo = makeRepo(t);
+  const base = commitFile(
+    repo,
+    'src/provider.ts',
+    `export const provider = "${GL_KEYWORD}";\n`,
+    'init'
+  );
+  const identifierHead = commitFile(
+    repo,
+    'src/provider.ts',
+    `export const provider = "${GL_KEYWORD}";\nexport const providerName = "${GL_KEYWORD}";\n` +
+      `export type ${identifier} = 'absent';\n`,
+    'add identifier'
+  );
+  const fakeBin = fakeContentScannerBin(t, {
+    patterns: [
+      {
+        require: [GL_KEYWORD, identifier],
+        raw: identifier,
+        rawV2: `${identifier}https://example.test`,
+      },
+    ],
+  });
+  const scanArgs = {
+    repoDir: repo,
+    excludePaths: '',
+    results: 'verified,unknown',
+    noVerification: true,
+  };
+  assert.equal(
+    scanCommitRange({ ...scanArgs, base, head: identifierHead, trufflehogBin: fakeBin }),
+    0,
+    'a bare TypeScript identifier is not a credential literal'
+  );
+
+  const stringHead = commitFile(
+    repo,
+    'src/provider.ts',
+    `export const provider = "${GL_KEYWORD}";\nexport const providerName = "${GL_KEYWORD}";\n` +
+      `export type ${identifier} = 'absent';\nexport const ${GL_KEYWORD}Token = "${identifier}";\n`,
+    'assign identifier to string'
+  );
+  assert.equal(
+    scanCommitRange({
+      ...scanArgs,
+      base,
+      head: stringHead,
+      trufflehogBin: fakeBin,
+    }),
+    183,
+    'a matching identifier inside a string literal must still fail the scan'
+  );
+
+  const verifiedRepo = makeRepo(t);
+  const verifiedBase = commitFile(
+    verifiedRepo,
+    'src/provider.ts',
+    `export const provider = "${GL_KEYWORD}";\n`,
+    'init'
+  );
+  const verifiedHead = commitFile(
+    verifiedRepo,
+    'src/provider.ts',
+    `export const provider = "${GL_KEYWORD}";\nexport const providerName = "${GL_KEYWORD}";\n` +
+      `export type ${identifier} = 'absent';\n`,
+    'add identifier'
+  );
+  const verifiedBin = fakeContentScannerBin(t, {
+    verified: true,
+    patterns: [
+      {
+        require: [GL_KEYWORD, identifier],
+        raw: identifier,
+        rawV2: `${identifier}https://example.test`,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      ...scanArgs,
+      repoDir: verifiedRepo,
+      base: verifiedBase,
+      head: verifiedHead,
+      trufflehogBin: verifiedBin,
+    }),
+    183,
+    'verified findings must never be suppressed'
+  );
+
+  const textRepo = makeRepo(t);
+  const textBase = commitFile(textRepo, 'src/provider.txt', `${GL_KEYWORD} provider\n`, 'init');
+  const textHead = commitFile(
+    textRepo,
+    'src/provider.txt',
+    `${GL_KEYWORD} provider\nproviderName = ${GL_KEYWORD} ${identifier}\n`,
+    'add identifier'
+  );
+  assert.equal(
+    scanCommitRange({
+      ...scanArgs,
+      repoDir: textRepo,
+      base: textBase,
+      head: textHead,
+      trufflehogBin: fakeBin,
+    }),
+    183,
+    'non-source files must not use the source-identifier exemption'
+  );
+
+  const encodedRepo = makeRepo(t);
+  const encodedBase = commitFile(
+    encodedRepo,
+    'src/provider.ts',
+    `export const provider = "${GL_KEYWORD}";\n`,
+    'init'
+  );
+  const encodedHead = commitFile(
+    encodedRepo,
+    'src/provider.ts',
+    `export const provider = "${GL_KEYWORD}";\nexport const providerName = "${GL_KEYWORD}";\n` +
+      `export type ${identifier} = 'absent';\n`,
+    'add identifier'
+  );
+  const encodedBin = fakeContentScannerBin(t, {
+    decoderName: 'BASE64',
+    patterns: [
+      {
+        require: [GL_KEYWORD, identifier],
+        raw: identifier,
+        rawV2: `${identifier}https://example.test`,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      ...scanArgs,
+      repoDir: encodedRepo,
+      base: encodedBase,
+      head: encodedHead,
+      trufflehogBin: encodedBin,
+    }),
+    183,
+    'non-PLAIN decoder findings must not use the source-identifier exemption'
+  );
+
+  const invalidRepo = makeRepo(t);
+  const invalidBase = commitFile(
+    invalidRepo,
+    'src/provider.ts',
+    `export const provider = "${GL_KEYWORD}";\n`,
+    'init'
+  );
+  const invalidHead = commitFile(
+    invalidRepo,
+    'src/provider.ts',
+    `export const provider = "${GL_KEYWORD}";\nexport const providerName = "${GL_KEYWORD}";\n` +
+      `export type ${identifier} = ;\n`,
+    'add unparseable identifier'
+  );
+  assert.equal(
+    scanCommitRange({
+      ...scanArgs,
+      repoDir: invalidRepo,
+      base: invalidBase,
+      head: invalidHead,
+      trufflehogBin: fakeBin,
+    }),
+    183,
+    'unparseable source must not use the source-identifier exemption'
+  );
+});
+
+test('scanCommitRange keeps unverified GitLab findings in comments', t => {
+  const identifier = ['Git', 'Lab', 'Forge', 'Grant', 'State'].join('');
+  const repo = makeRepo(t);
+  const base = commitFile(
+    repo,
+    'src/provider.ts',
+    `export const provider = "${GL_KEYWORD}";\n`,
+    'init'
+  );
+  const head = commitFile(
+    repo,
+    'src/provider.ts',
+    `export const provider = "${GL_KEYWORD}";\nexport const providerName = "${GL_KEYWORD}";\n` +
+      `// ${GL_KEYWORD} ${identifier}\n`,
+    'add identifier comment'
+  );
+  const fakeBin = fakeContentScannerBin(t, {
+    patterns: [
+      {
+        require: [GL_KEYWORD, identifier],
+        raw: identifier,
+        rawV2: `${identifier}https://example.test`,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base,
+      head,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    183,
+    'a matching identifier in a comment must still fail the scan'
+  );
+});
+
+test('scanCommitRange classifies identifiers using parser-aware lexical context', t => {
+  const identifier = ['Git', 'Lab', 'Forge', 'Grant', 'State'].join('');
+  const fakeBin = fakeContentScannerBin(t, {
+    patterns: [
+      {
+        require: [GL_KEYWORD, identifier],
+        raw: identifier,
+        rawV2: `${identifier}https://example.test`,
+      },
+    ],
+  });
+  const scan = (repoDir, base, head) =>
+    scanCommitRange({
+      repoDir,
+      base,
+      head,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    });
+
+  const regexRepo = makeRepo(t);
+  const regexBase = commitFile(
+    regexRepo,
+    'src/provider.ts',
+    `export const provider = "${GL_KEYWORD}";\n`,
+    'init'
+  );
+  const regexHead = commitFile(
+    regexRepo,
+    'src/provider.ts',
+    `export const provider = "${GL_KEYWORD}";\n` +
+      `const re = /"/;\n` +
+      `export type ${identifier} = 'absent';\n`,
+    'add bare identifier after regex'
+  );
+  assert.equal(
+    scan(regexRepo, regexBase, regexHead),
+    0,
+    'a quote in a regex literal must not reclassify a bare identifier'
+  );
+  const regexStringHead = commitFile(
+    regexRepo,
+    'src/provider.ts',
+    `export const provider = "${GL_KEYWORD}";\n` +
+      `const re = /"/;\n` +
+      `export type ${identifier} = 'absent';\n` +
+      `export const ${GL_KEYWORD}Token = "${identifier}";\n`,
+    'add string literal after regex'
+  );
+  assert.equal(
+    scan(regexRepo, regexBase, regexStringHead),
+    183,
+    'a string literal after a regex quote must still fail the scan'
+  );
+
+  const jsxRepo = makeRepo(t);
+  const jsxBase = commitFile(
+    jsxRepo,
+    'src/provider.tsx',
+    `export const provider = "${GL_KEYWORD}";\n`,
+    'init'
+  );
+  const jsxHead = commitFile(
+    jsxRepo,
+    'src/provider.tsx',
+    `export const provider = "${GL_KEYWORD}";\n` +
+      `export type ${identifier} = 'absent';\n` +
+      `export const view = <p>don't</p>;\n`,
+    'add bare identifier with JSX apostrophe'
+  );
+  assert.equal(
+    scan(jsxRepo, jsxBase, jsxHead),
+    0,
+    'an apostrophe in JSX text must not reclassify a bare identifier'
+  );
+  const jsxStringHead = commitFile(
+    jsxRepo,
+    'src/provider.tsx',
+    `export const provider = "${GL_KEYWORD}";\n` +
+      `export type ${identifier} = 'absent';\n` +
+      `export const view = <p>don't</p>;\n` +
+      `export const ${GL_KEYWORD}Token = '${identifier}';\n`,
+    'add string literal after JSX apostrophe'
+  );
+  assert.equal(
+    scan(jsxRepo, jsxBase, jsxStringHead),
+    183,
+    'a string literal after JSX apostrophe text must still fail the scan'
+  );
+
+  const templateRepo = makeRepo(t);
+  const templateBase = commitFile(
+    templateRepo,
+    'src/provider.ts',
+    `export const provider = "${GL_KEYWORD}";\n`,
+    'init'
+  );
+  const templateHead = commitFile(
+    templateRepo,
+    'src/provider.ts',
+    `export const provider = "${GL_KEYWORD}";\n` +
+      `export const nested = \`a \${${identifier}} b\`;\n`,
+    'add bare identifier in template expression'
+  );
+  assert.equal(
+    scan(templateRepo, templateBase, templateHead),
+    0,
+    'an identifier inside a template expression is code, not template text'
+  );
+  const templateStringHead = commitFile(
+    templateRepo,
+    'src/provider.ts',
+    `export const provider = "${GL_KEYWORD}";\n` +
+      `export const ${GL_KEYWORD}Nested = \`a \${"${identifier}"} b\`;\n`,
+    'add string literal in template expression'
+  );
+  assert.equal(
+    scan(templateRepo, templateBase, templateStringHead),
+    183,
+    'a string literal inside a template expression must still fail the scan'
+  );
+});
+
 test('scanCommitRange keeps multi-part findings when Raw exists in base but RawV2 introduces a new value', t => {
   const repo = makeRepo(t);
   const keyId = ['KEY', 'ID', '00001'].join('_');

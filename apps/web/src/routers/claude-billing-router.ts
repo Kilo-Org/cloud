@@ -35,6 +35,7 @@ import {
   claudeBillingConnectionState,
   type ClaudeBillingConnectionState,
 } from '@/lib/claude-billing/profile';
+import { runAfterResponse } from '@/lib/after-response';
 import {
   retireUnreferencedClaudeBillingPayer,
   unlinkAndRemoveClaudeBillingGrant,
@@ -366,7 +367,10 @@ export const claudeBillingRouter = createTRPCRouter({
       // link left to end and the row has nothing to bill through.
       const unreferencedPayer = removal.unreferencedPayer;
       if (unreferencedPayer) {
-        await retireUnreferencedClaudeBillingPayer(unreferencedPayer, { unlink: false }).catch(
+        await runAfterResponse(
+          async () => {
+            await retireUnreferencedClaudeBillingPayer(unreferencedPayer, { unlink: false });
+          },
           error => {
             console.error('[claude-billing] remote profile retirement deferred', {
               error: error instanceof Error ? error.name : 'unknown',

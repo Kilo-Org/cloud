@@ -23,7 +23,7 @@ export function modelDisplayNameFromMatch(
 export function resolveModelDisplay(
   providerID: string,
   modelID: string,
-  options: SessionModelOption[]
+  options: readonly SessionModelOption[]
 ) {
   const match = findMatchingOption(providerID, modelID, options);
   return {
@@ -40,7 +40,7 @@ export function resolveModelDisplay(
 export function friendlyModelName(
   providerID: string,
   modelID: string,
-  options: SessionModelOption[]
+  options: readonly SessionModelOption[]
 ): string {
   return resolveModelDisplay(providerID, modelID, options).model;
 }
@@ -53,7 +53,7 @@ export function friendlyModelName(
 export function resolveModelProviderName(
   providerID: string,
   modelID: string,
-  options: SessionModelOption[]
+  options: readonly SessionModelOption[]
 ): string {
   return resolveModelDisplay(providerID, modelID, options).provider;
 }
@@ -67,7 +67,10 @@ export function resolveModelProviderName(
  * Empty strings when no option carries the selection, so the caller keeps its
  * placeholder for a model the app cannot name.
  */
-export function resolveSelectionModelDisplay(selectionId: string, options: SessionModelOption[]) {
+export function resolveSelectionModelDisplay(
+  selectionId: string,
+  options: readonly SessionModelOption[]
+) {
   const option = selectionId ? options.find(candidate => candidate.id === selectionId) : undefined;
   if (!option) {
     return { model: '', provider: '' };

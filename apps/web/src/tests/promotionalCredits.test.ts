@@ -722,6 +722,68 @@ describe('grantCreditForCategory', () => {
     expect(expiryDate.getTime()).toBeCloseTo(expectedExpiry.getTime(), -3); // Within 1000ms
   });
 
+  it('honors never_expire for single and bulk grants over category default expiry', async () => {
+    const singleCategory = `NEVER_EXPIRE_SINGLE_${crypto.randomUUID()}`;
+    const singleUser = await insertTestUser();
+    const singleConfig: PromoCreditCategoryConfig = {
+      credit_category: singleCategory,
+      amount_usd: 10,
+      expiry_hours: 24,
+      credit_expiry_date: new Date('2030-01-01T00:00:00.000Z'),
+    };
+    const singleResult = await grantCreditForCategoryConfig(
+      { organization: null, user: singleUser },
+      {
+        credit_category: singleCategory,
+        counts_as_selfservice: false,
+        never_expire: true,
+      },
+      singleConfig
+    );
+    const singleGrant = assertNoError(singleResult);
+    const [singleRow] = await db
+      .select({ expiry_date: credit_transactions.expiry_date })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.id, singleGrant.credit_transaction_id));
+    expect(singleRow.expiry_date).toBeNull();
+    const [singleState] = await db
+      .select({ next_credit_expiration_at: kilocode_users.next_credit_expiration_at })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, singleUser.id));
+    expect(singleState.next_credit_expiration_at).toBeNull();
+
+    const bulkCategory = `NEVER_EXPIRE_BULK_${crypto.randomUUID()}`;
+    const bulkUsers = [await insertTestUser(), await insertTestUser()];
+    const bulkConfig: PromoCreditCategoryConfig = {
+      credit_category: bulkCategory,
+      amount_usd: 10,
+      expiry_hours: 24,
+      credit_expiry_date: new Date('2030-01-01T00:00:00.000Z'),
+    };
+    const bulkResults = await grantBulkPersonalCreditsForCategoryConfig(
+      bulkUsers,
+      {
+        credit_category: bulkCategory,
+        counts_as_selfservice: false,
+        never_expire: true,
+      },
+      bulkConfig
+    );
+    expect(bulkResults.every(result => result.success)).toBe(true);
+    for (const user of bulkUsers) {
+      const [row] = await db
+        .select({ expiry_date: credit_transactions.expiry_date })
+        .from(credit_transactions)
+        .where(eq(credit_transactions.kilo_user_id, user.id));
+      expect(row.expiry_date).toBeNull();
+      const [state] = await db
+        .select({ next_credit_expiration_at: kilocode_users.next_credit_expiration_at })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, user.id));
+      expect(state.next_credit_expiration_at).toBeNull();
+    }
+  });
+
   it('applies total_redemptions_allowed', async () => {
     const cap = 3;
     const attempts = 10;

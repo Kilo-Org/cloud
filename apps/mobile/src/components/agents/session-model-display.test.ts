@@ -81,6 +81,20 @@ describe('friendlyModelName', () => {
   it('strips the date suffix when the id is unresolvable and no options match', () => {
     expect(friendlyModelName('kilo', 'claude-sonnet-4-20260101', [])).toBe('claude-sonnet-4');
   });
+
+  it('accepts readonly catalog options without mutating them', () => {
+    const options: readonly SessionModelOption[] = Object.freeze([catalogOption, kiloAutoOption]);
+    expect(friendlyModelName('anthropic', 'claude-sonnet-4', options)).toBe('Claude Sonnet 4');
+    expect(resolveModelDisplay('kilo', 'kilo-auto/efficient', options)).toEqual({
+      model: 'Kilo Auto (efficient)',
+      provider: 'Kilo',
+    });
+    expect(resolveModelProviderName('anthropic', 'claude-sonnet-4', options)).toBe('Anthropic');
+    expect(resolveSelectionModelDisplay('kilo-auto/efficient', options)).toEqual({
+      model: 'Kilo Auto (efficient)',
+      provider: 'Kilo',
+    });
+  });
 });
 
 describe('resolveModelDisplay', () => {

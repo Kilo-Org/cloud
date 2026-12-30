@@ -1,8 +1,11 @@
 import {
+  enkryptGuardrailsConfigKey,
+  enkryptGuardrailsConfigsEqual,
   hasBlockingDetector,
   hasEnabledConfigurableInputDetector,
 } from '@kilocode/app-shared/organizations';
 import { EnkryptInputDetectorsSchema, type EnkryptInputDetectors } from '@kilocode/db/schema-types';
+import { storableEnkryptInputDetectors } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
 import type * as z from 'zod';
 
 export { hasBlockingDetector };
@@ -44,9 +47,10 @@ export function parseLineList(text: string): string[] {
  * on would never match the saved response, and the page would autosave in a loop.
  */
 export function toDraftDetectors(detectors: EnkryptInputDetectors): EnkryptInputDetectorsDraft {
+  const storable = storableEnkryptInputDetectors(detectors);
   return {
     ...detectors,
-    policy_violation: { ...detectors.policy_violation, enabled: false },
+    policy_violation: { ...detectors.policy_violation, ...storable.policy_violation },
     keyword_detector: {
       ...detectors.keyword_detector,
       banned_keywords: detectors.keyword_detector.banned_keywords.join('\n'),
@@ -119,23 +123,11 @@ export function issueAt(issues: EnkryptGuardrailsIssues, path: string): string |
   return undefined;
 }
 
-function sortKeys(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortKeys);
-  if (typeof value === 'object' && value !== null) {
-    return Object.fromEntries(
-      Object.entries(value)
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([key, entry]) => [key, sortKeys(entry)])
-    );
-  }
-  return value;
-}
-
 /** Identifies a configuration by content; PostgreSQL `jsonb` does not preserve key order. */
 export function configKey(config: EnkryptGuardrailsConfig): string {
-  return JSON.stringify(sortKeys(config));
+  return enkryptGuardrailsConfigKey(config);
 }
 
 export function draftsEqual(a: EnkryptGuardrailsDraft, b: EnkryptGuardrailsDraft): boolean {
-  return configKey(fromDraft(a)) === configKey(fromDraft(b));
+  return enkryptGuardrailsConfigsEqual(fromDraft(a), fromDraft(b));
 }

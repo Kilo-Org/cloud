@@ -1010,7 +1010,7 @@ describe('Android TerminalRenderer row metadata rendering', () => {
   });
 
   it('places the cursor on both columns of a wide cell from cached widths', () => {
-    const row = createRenderRow([0x41, 0x4e00, 0x42], [1, 1, 1], {
+    const row = createRenderRow([0x41, 0x4e00, 0x42], [1, 1, 1, 1], {
       columns: 4,
       spaceUsed: 3,
       cellWidth: [1, 2, 0, 1],

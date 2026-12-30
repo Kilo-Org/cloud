@@ -14,27 +14,36 @@ import {
 import { type MobileUtsSession } from './uts-session';
 
 /**
- * Exchanges one authorization code for the grant's startup tokens: PKCE, DPoP and the device
- * attestation the form carries, with one re-attestation when the issuer names the stored key
- * unusable. The caller owns the initial scope list and its cancellation check, so browser and
- * native sign-in keep their own; a cancelled exchange returns null, and a response that fails its
- * checks revokes the grant it never became.
+ * How UTS admitted the authorization code being exchanged:
+ * - `attested`: native sign-in and supported-iOS browser sign-in, proven with device attestation.
+ * - `browser_verified`: interactive browser sign-in verified by Turnstile on UTS `/authorize`
+ *   consent (Android and unsupported iOS), exchanged without a device attestation proof.
+ */
+export type MobileCodeExchangeMode = { kind: 'attested' } | { kind: 'browser_verified' };
+
+/**
+ * Exchanges one authorization code for the grant's startup tokens: PKCE, DPoP, and (for
+ * `attested` mode) the device attestation the form carries, with one re-attestation when the
+ * issuer names the stored App Attest key unusable. The caller owns the initial scope list and its
+ * cancellation check, so browser and native sign-in keep their own; a cancelled exchange returns
+ * null, and a response that fails its checks revokes the grant it never became.
  */
 export async function exchangeMobileCode(input: {
   key: string;
   verifier: string;
   code: string;
   initialScopes: readonly string[];
+  mode: MobileCodeExchangeMode;
   isSignInActive: () => boolean;
 }): Promise<MobileUtsSession | null> {
-  const { key, verifier, code, initialScopes, isSignInActive } = input;
+  const { key, verifier, code, initialScopes, mode, isSignInActive } = input;
   const form = tokenSelection(initialScopes);
   form.set('grant_type', UTS_GRANT_TYPES.authorizationCode);
   form.set('redirect_uri', MOBILE_UTS_REDIRECT);
   form.set('code', code);
   form.set('code_verifier', verifier);
   form.set('device_platform', Platform.OS);
-  const attestation = await addUtsAttestation(form, code);
+  const attestation = mode.kind === 'attested' ? await addUtsAttestation(form, code) : undefined;
   if (!isSignInActive()) {
     return null;
   }
@@ -47,6 +56,7 @@ export async function exchangeMobileCode(input: {
       return null;
     }
     if (
+      mode.kind !== 'attested' ||
       !(error instanceof MobileUtsError) ||
       error.code !== 'attestation_required' ||
       attestation !== 'assertion'

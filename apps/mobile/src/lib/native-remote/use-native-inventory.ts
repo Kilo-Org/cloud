@@ -7,7 +7,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner-native';
 import { i18n } from '@/i18n';
-import { createdSession } from './projections';
+import { createdSession, mergeSessionPage } from './projections';
 
 export function nativeError(cause: unknown) {
   return cause instanceof Error ? cause.message : i18n.t('nativeRemote.failed');
@@ -106,7 +106,9 @@ export function useNativeInventory(client: NativeRemoteClient, organizationID?: 
         ) {
           return;
         }
-        coveredSeq.current = presenceSeq.current;
+        if (next === undefined) {
+          coveredSeq.current = presenceSeq.current;
+        }
         request.current += 1;
         const requestID = request.current;
         setLoading(true);
@@ -120,16 +122,9 @@ export function useNativeInventory(client: NativeRemoteClient, organizationID?: 
           ) {
             return;
           }
-          setSessions(previousSessions => {
-            if (!next) {
-              return page.items;
-            }
-            const combined = new Map(previousSessions.map(item => [item.sessionID, item]));
-            for (const item of page.items) {
-              combined.set(item.sessionID, item);
-            }
-            return [...combined.values()];
-          });
+          setSessions(previousSessions =>
+            mergeSessionPage(previousSessions, page.items, next !== undefined)
+          );
           cursorRef.current = page.cursor;
           setCursor(page.cursor);
         } catch (error) {

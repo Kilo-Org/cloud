@@ -307,6 +307,45 @@ describe('native inventory refresh coalescing', () => {
     expect(pending).toHaveLength(1);
   });
 
+  it('does not let a cursor pagination load suppress a pending presence refresh', async () => {
+    const { listSessions, listeners, value } = await mount();
+    await settle();
+    listSessions.mockClear();
+    listSessions.mockResolvedValueOnce({ items: [summary('s-1')], cursor: 'next' });
+    await act(async () => {
+      await value().load();
+    });
+    expect(value().cursor).toBe('next');
+
+    const pending: ReturnType<typeof Promise.withResolvers<Page>>[] = [];
+    listSessions.mockImplementation(() => {
+      const deferred = Promise.withResolvers<Page>();
+      pending.push(deferred);
+      return deferred.promise;
+    });
+
+    publish(listeners[0], presence([instance(['s-1', 's-2'])]));
+    let more: Promise<void> | undefined = undefined;
+    act(() => {
+      more = value().load('next');
+    });
+    expect(pending).toHaveLength(1);
+    expect(listSessions).toHaveBeenLastCalledWith('next', undefined);
+
+    pending[0]?.resolve({ items: [summary('s-2')], cursor: null });
+    await act(async () => {
+      await more;
+    });
+
+    await settle(250);
+    expect(pending).toHaveLength(2);
+    expect(listSessions).toHaveBeenLastCalledWith(undefined, undefined);
+
+    pending[1]?.resolve({ items: [summary('s-1'), summary('s-2')], cursor: null });
+    await settle();
+    expect(value().sessions.map(item => item.sessionID)).toEqual(['s-1', 's-2']);
+  });
+
   it('refreshes after a disconnect and reconnect even with the same instances', async () => {
     const { listSessions, listeners } = await mount();
     await settle();

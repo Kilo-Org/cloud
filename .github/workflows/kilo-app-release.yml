@@ -614,7 +614,8 @@ jobs:
       actions: read
       contents: write
       id-token: write
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    # Temporary allowlisted Blacksmith runner until non-preemptible >=100m KWF runner with git-lfs is ready.
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 60
     outputs:
       ios_build: ${{ steps.identity.outputs.ios_build }}
@@ -1141,7 +1142,8 @@ jobs:
   changelog:
     needs: [check-changes, bump-version, build-and-submit]
     if: needs.check-changes.outputs.should_build == 'true' && needs.check-changes.outputs.allowed == 'true' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    # Temporary allowlisted Blacksmith runner until switched to KWF.
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 10
     # What the PR reports: whether the section landed, and the shape the land
     # verified. None of it is a credential.

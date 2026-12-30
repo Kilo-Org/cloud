@@ -332,9 +332,10 @@ export function packMatrix(
   const perWorkspace = new Map();
   for (const m of rest) perWorkspace.set(m.name, (perWorkspace.get(m.name) ?? 0) + weightFor(m));
   const largestWorkspace = Math.max(0, ...perWorkspace.values());
-  // A member heavier than the lane target gets a lane of its own (below),
-  // so the bin count must also offer at least one lane per heavy member.
-  const heavyCount = rest.filter(m => weightFor(m) > TARGET_LANE_SECONDS).length;
+  // A member heavier than half the lane target cannot pair with another such
+  // member inside TARGET_LANE_SECONDS, so allocate at least one lane per
+  // >half-target member (which strictly includes every >target heavy member).
+  const overHalfCount = rest.filter(m => weightFor(m) > TARGET_LANE_SECONDS / 2).length;
   const restBinCount =
     rest.length === 0
       ? 0
@@ -344,7 +345,7 @@ export function packMatrix(
             Math.ceil(total / (2 * TARGET_LANE_SECONDS)),
             Math.ceil(largestWorkspace / TARGET_LANE_SECONDS),
             Math.ceil(rest.length / MAX_MEMBERS_PER_BIN),
-            Math.ceil(heavyCount / 2),
+            Math.ceil(overHalfCount / 2),
             1
           )
         );
@@ -388,6 +389,11 @@ export function packMatrix(
     // member itself. The other lane of the bin stays free for work that
     // fits beside it. Light members never join a heavy lane.
     let choice = lanes.find(({ bi, lane }) => {
+      if (!hardInvariants({ bi, lane })) return false;
+      if (heavy) return bins[bi].laneCounts[lane] === 0;
+      return !bins[bi].laneHeavy[lane] && bins[bi].loads[lane] + weight <= TARGET_LANE_SECONDS;
+    });
+    choice ??= lanes.find(({ bi, lane }) => {
       if (!hardInvariants({ bi, lane })) return false;
       if (heavy) return bins[bi].laneCounts[lane] === 0;
       return !bins[bi].laneHeavy[lane];

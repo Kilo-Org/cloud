@@ -259,6 +259,25 @@ test('lane budget is 30s with two concurrent lanes per warm bin', () => {
   assert.equal(PACKED_CONCURRENCY, 2);
 });
 
+test('light lanes stay within the 30s lane target on broad selection', () => {
+  const { matrix } = packMatrix(broad(), { enabled: true, runnerMedium: MED, runnerDefault: DEF });
+  let lightLanes = 0;
+  for (const bin of matrix.filter(r => r.bin)) {
+    for (const lane of [0, 1]) {
+      const members = bin.members.filter(m => m.lane === lane);
+      if (members.length === 0) continue;
+      if (members.some(m => weightFor(m) > TARGET_LANE_SECONDS)) continue;
+      lightLanes += 1;
+      const laneLoad = members.reduce((sum, m) => sum + weightFor(m), 0);
+      assert.ok(
+        laneLoad <= TARGET_LANE_SECONDS,
+        `bin ${bin.bin} lane ${lane} stacks ${members.map(logicalId).join(',')} to ${laneLoad}s > ${TARGET_LANE_SECONDS}s`
+      );
+    }
+  }
+  assert.ok(lightLanes > 0, 'broad selection has light lanes');
+});
+
 test('a member heavier than the lane target occupies its lane alone', () => {
   const { matrix } = packMatrix(broad(), { enabled: true, runnerMedium: MED, runnerDefault: DEF });
   let heavyLanes = 0;

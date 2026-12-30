@@ -63,7 +63,9 @@ const HIGH_FANOUT_RELATED_WEB_PATTERNS = [
   'apps/web/src/routers/**',
   'packages/web-shared/src/**',
 ];
-const MAX_RELATED_WEB_SHARDS = 24;
+// Stays <= WEB_SOURCE_GUARD_TESTS.length (21) so every related shard runs at
+// least one test file even if --findRelatedTests adds zero extra files.
+const MAX_RELATED_WEB_SHARDS = 20;
 // Shard wall fits 11 + 1.06 * (summed file seconds) / 8 workers, with the
 // longest shard about 1.5x the balanced mean. Estimator inputs, in summed
 // related-file seconds: the guard tests below, a saturated high-fanout set
@@ -71,7 +73,7 @@ const MAX_RELATED_WEB_SHARDS = 24;
 // a per-file increment for every other web source. One job must stay at or
 // under a 30 s test step; above that, add shards until the longest predicted
 // shard fits, then double that count so the measured related job stays well
-// under the 50 s CI budget instead of landing near 40 s. Changes that touch at
+// under the 50 s CI budget instead of landing near 30 s. Changes that touch at
 // most three low-fanout web files stay on one fast shard so tiny web PRs do
 // not spend extra runner slots.
 const RELATED_WEB_TARGET_SECONDS = 30;

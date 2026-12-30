@@ -63,7 +63,8 @@ async function handlePost(request: Request) {
       and(
         eq(cloud_agent_worktrees.worktree_id, cli_sessions_v2.cloud_agent_worktree_id),
         eq(cloud_agent_worktrees.kilo_user_id, cli_sessions_v2.kilo_user_id),
-        sql`${cloud_agent_worktrees.organization_id} is not distinct from ${cli_sessions_v2.organization_id}`
+        sql`${cloud_agent_worktrees.organization_id} is not distinct from ${cli_sessions_v2.organization_id}`,
+        isNull(cloud_agent_worktrees.deletion_started_at)
       )
     )
     .leftJoinLateral(joinedMixedSessionAssociatedPrRefresh, sql`true`)

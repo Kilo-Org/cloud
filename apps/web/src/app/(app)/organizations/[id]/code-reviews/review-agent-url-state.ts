@@ -32,10 +32,16 @@ export function parseReviewAgentUrlState(
   params: Pick<URLSearchParams, 'get'>
 ): ReviewAgentUrlState {
   const platform = parseReviewAgentPlatform(params.get('platform'));
+  const view = params.get('view');
   return {
     platform,
-    tab: parseReviewAgentTab(platform, params.get('tab')),
-    bitbucketView: parseBitbucketView(params.get('view')),
+    // Links from getCodeReviewJobsHref use `view=jobs` for every platform, so
+    // treat it as the jobs tab on platforms that don't have a nested view.
+    tab: parseReviewAgentTab(
+      platform,
+      params.get('tab') ?? (platform !== 'bitbucket' && view === 'jobs' ? 'jobs' : null)
+    ),
+    bitbucketView: parseBitbucketView(view),
   };
 }
 function setDefaultParam(

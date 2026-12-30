@@ -10,6 +10,16 @@ import { parseReviewAgentUrlState } from './review-agent-url-state';
 const mockPush = jest.fn<(href: string) => void>();
 const mockQueryData: Record<string, unknown> = {};
 const mockQueryOptions: Array<{ key: string; enabled: unknown }> = [];
+const mockSearchListeners = new Set<() => void>();
+const subscribeSearch = (listener: () => void) => {
+  mockSearchListeners.add(listener);
+  return () => {
+    mockSearchListeners.delete(listener);
+  };
+};
+const notifySearch = () => {
+  for (const listener of mockSearchListeners) listener();
+};
 
 type TestControls = {
   window: {
@@ -25,7 +35,14 @@ let testControls: TestControls | undefined;
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush }),
-  useSearchParams: () => new URLSearchParams(window.location.search),
+  useSearchParams: () => {
+    const search = React.useSyncExternalStore(
+      subscribeSearch,
+      () => window.location.search,
+      () => ''
+    );
+    return new URLSearchParams(search);
+  },
 }));
 jest.mock('next/link', () => ({
   __esModule: true,
@@ -188,6 +205,7 @@ function installDom() {
     void title;
     if (url != null) {
       currentUrl = new URL(String(url), currentUrl).href;
+      notifySearch();
     }
   });
   const location = {
@@ -213,6 +231,7 @@ function installDom() {
     location,
     setLocation: path => {
       currentUrl = new URL(path, currentUrl).href;
+      notifySearch();
     },
   };
   testControls = controls;
@@ -278,12 +297,6 @@ describe('ReviewAgentPageClient URL tab state', () => {
     });
   }
 
-  function rerenderClient() {
-    act(() => {
-      root?.render(createElement(ReviewAgentPageClient, renderedProps));
-    });
-  }
-
   function tab(text: string): HTMLElement {
     const result = Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]')).find(
       element => element.textContent?.trim() === text
@@ -298,7 +311,6 @@ describe('ReviewAgentPageClient URL tab state', () => {
       Object.assign(event, { button: 0, ctrlKey: false });
       tab(text).dispatchEvent(event);
     });
-    rerenderClient();
   }
 
   async function dispatchPopState(search: string) {
@@ -308,7 +320,6 @@ describe('ReviewAgentPageClient URL tab state', () => {
     await act(async () => {
       controls.window.dispatchEvent(new controls.window.Event('popstate'));
     });
-    rerenderClient();
   }
 
   it('renders the Analytics tab when deep-linked with ?tab=analytics', () => {
@@ -325,7 +336,26 @@ describe('ReviewAgentPageClient URL tab state', () => {
     expect(tabFor('platform=gitlab&tab=bogus')).toBe('config');
     expect(tabFor('')).toBe('config');
     expect(tabFor('platform=github&tab=jobs')).toBe('jobs');
+    expect(tabFor('platform=github&view=jobs')).toBe('jobs');
+    expect(tabFor('platform=gitlab&view=jobs')).toBe('jobs');
+    expect(tabFor('platform=github&tab=config&view=jobs')).toBe('config');
+    expect(tabFor('platform=github&tab=memory&view=jobs')).toBe('memory');
+    expect(tabFor('platform=bitbucket&view=jobs')).toBe('config');
   });
+
+  it.each(['github', 'gitlab'] as const)(
+    'opens the Jobs tab for %s links built with view=jobs',
+    platform => {
+      if (platform === 'github') {
+        mockQueryData.getGitHubStatus = { connected: true };
+      } else {
+        mockQueryData.getGitLabStatus = { connected: true };
+      }
+      renderClient({}, `?platform=${platform}&view=jobs`);
+      expect(container.querySelector('[data-testid="jobs-panel"]')).not.toBeNull();
+      expect(tab('Jobs').getAttribute('aria-selected')).toBe('true');
+    }
+  );
 
   it('renders GitLab Analytics when deep-linked with ?platform=gitlab&tab=analytics', () => {
     renderClient({}, '?platform=gitlab&tab=analytics');
@@ -598,7 +628,7 @@ describe('ReviewAgentPageClient URL tab state', () => {
     expect(text).toContain('BitbucketPermissions');
   });
 
-  it('does not crash when history.pushState throws or is unavailable', async () => {
+  it('keeps tab controls usable when history.pushState throws or is unavailable', async () => {
     renderClient();
 
     if (!testControls) throw new Error('Test window not installed');
@@ -609,11 +639,13 @@ describe('ReviewAgentPageClient URL tab state', () => {
     await selectTab('Analytics');
     expect(mockPush).not.toHaveBeenCalled();
     expect(testControls?.location.search).toBe('');
-    expect(container.querySelector('[data-testid="review-config"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="analytics-panel"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="review-config"]')).toBeNull();
 
     testControls.window.history.pushState = undefined;
     await selectTab('Config');
     expect(mockPush).not.toHaveBeenCalled();
     expect(container.querySelector('[data-testid="review-config"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="analytics-panel"]')).toBeNull();
   });
 });

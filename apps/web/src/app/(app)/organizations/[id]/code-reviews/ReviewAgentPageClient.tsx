@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { ReviewConfigForm } from '@/components/code-reviews/ReviewConfigForm';
 import { BitbucketReviewConfigForm } from '@/components/code-reviews/BitbucketReviewConfigForm';
@@ -64,11 +64,17 @@ export function ReviewAgentPageClient({
 }: ReviewAgentPageClientProps) {
   const trpc = useTRPC();
   const searchParams = useSearchParams();
-  const {
-    platform: selectedPlatform,
-    tab: selectedTab,
-    bitbucketView,
-  } = parseReviewAgentUrlState(searchParams);
+  const urlState = parseReviewAgentUrlState(searchParams);
+  const urlKey = searchParams.toString();
+  const [localOverride, setLocalOverride] = useState<{
+    key: string;
+    state: ReviewAgentUrlState;
+  } | null>(null);
+  // Fall back to local state when history updates are unavailable. Keying the
+  // override to the current URL prevents stale clicks from masking history
+  // navigation once the URL changes.
+  const activeState = localOverride?.key === urlKey ? localOverride.state : urlState;
+  const { platform: selectedPlatform, tab: selectedTab, bitbucketView } = activeState;
   const returnToParam = searchParams.get('returnTo');
   const returnTo = returnToParam ? validateReturnPath(returnToParam) : null;
 
@@ -100,7 +106,8 @@ export function ReviewAgentPageClient({
     try {
       window.history.pushState(null, '', url);
     } catch {
-      // Keep the rendered URL usable when history updates are unavailable.
+      // Keep the rendered controls usable when history updates are unavailable.
+      setLocalOverride({ key: urlKey, state });
     }
   };
 

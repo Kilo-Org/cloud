@@ -94,6 +94,10 @@ const kwfColdSpotRunners = new Set([
   `\${{ ${kwfMainEventsColdSpotGuard} && 'kwf-gcp-spot-4vcpu' || (${kwfFallbacks[0]}) }}`,
   `\${{ ${kwfMainEventsColdSpotGuard} && 'kwf-gcp-spot-8vcpu' || (${kwfFallbacks[2]}) }}`,
 ]);
+const kwfMainEventsStandardRunner = fallback =>
+  `\${{ ${kwfMainEventsColdSpotGuard} && 'kwf-gcp-standard-4vcpu' || (${fallback}) }}`;
+const kwfIssueCommentFastRunner = fallback =>
+  `\${{ github.event_name == 'issue_comment' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && ${kwfTrustedFastCore} || (${fallback}) }}`;
 const defaultFallback = kwfFallbacks[0];
 const mediumFallback = kwfFallbacks[1];
 const largeFallback = kwfFallbacks[2];
@@ -107,6 +111,8 @@ const canonicalKwfRunner = runner =>
         kwfMixedRunner('warm', fallback),
         kwfMainEventsFastRunner(fallback),
         kwfMergeGroupFastRunner(fallback),
+        kwfMainEventsStandardRunner(fallback),
+        kwfIssueCommentFastRunner(fallback),
       ];
       return allowed.includes(runner);
     }));
@@ -481,6 +487,63 @@ test('migrated jobs route only allowed events to KWF pools and fail closed other
     const expected = kwfMixedRunner(tier, fallback);
     assert.equal(runner, expected, `${location} uses the canonical KWF runner expression`);
   }
+});
+
+test('temporary Blacksmith jobs route trusted events to KWF runners and fail closed otherwise', () => {
+  const standard = kwfMainEventsStandardRunner(defaultFallback);
+  const fast = kwfMainEventsFastRunner(defaultFallback);
+  const issueComment = kwfIssueCommentFastRunner(defaultFallback);
+  const x64Standard = kwfMainEventsStandardRunner(x64Fallback);
+  const jobs = [
+    ['kilo-app-release', 'build-and-submit', standard, 'kwf-gcp-standard-4vcpu'],
+    ['kilo-app-release', 'changelog', fast, 'kwf-ss-fast-16vcpu'],
+    ['kilo-mcp-catalog', 'catalog-index-admission', standard, 'kwf-gcp-standard-4vcpu'],
+    ['kilo-mcp-release', 'tag', fast, 'kwf-ss-fast-16vcpu'],
+    ['decide-vercel-apps', 'verify', fast, 'kwf-ss-fast-16vcpu'],
+    ['deploy-cloud-agent-next', 'deploy', x64Standard, 'kwf-gcp-standard-4vcpu'],
+  ];
+  for (const [file, name, expression, trustedLabel] of jobs) {
+    const location = `${file}.yml:${name}`;
+    assert.equal(workflow(file).jobs[name]['runs-on'], expression, location);
+    for (const event of ['push', 'schedule', 'workflow_dispatch', 'workflow_run']) {
+      assert.equal(routeKwfRunner(expression, { event }), trustedLabel, `${location} ${event}`);
+    }
+    assert.equal(
+      routeKwfRunner(expression, { event: 'push', ref: 'refs/heads/feature' }),
+      'ubuntu-latest',
+      `${location} keeps non-main pushes off KWF`
+    );
+    assert.equal(
+      routeKwfRunner(expression, { event: 'workflow_dispatch', repository: 'Kilo-Org/kilocode' }),
+      'ubuntu-latest',
+      `${location} keeps other repositories off KWF`
+    );
+  }
+  assert.equal(
+    routeKwfRunner(issueComment, { event: 'issue_comment' }),
+    'kwf-ss-fast-16vcpu',
+    'issue_comment on Kilo-Org/cloud main routes to the KWF fast pool'
+  );
+  assert.equal(
+    routeKwfRunner(issueComment, { event: 'issue_comment', ref: 'refs/heads/feature' }),
+    'ubuntu-latest',
+    'issue_comment off main keeps the Blacksmith fallback'
+  );
+  assert.equal(
+    routeKwfRunner(issueComment, { event: 'issue_comment', repository: 'Kilo-Org/kilocode' }),
+    'ubuntu-latest',
+    'issue_comment in another repository keeps the Blacksmith fallback'
+  );
+  assert.equal(
+    routeKwfRunner(issueComment, { event: 'issue_comment', vars: disabledKwfLabels }),
+    'ubuntu-latest',
+    'issue_comment falls back when the KWF labels are unset'
+  );
+  assert.equal(
+    workflow('meta-janitor-approve').jobs.approve['runs-on'],
+    issueComment,
+    'meta-janitor-approve.yml:approve uses the issue_comment KWF fast runner'
+  );
 });
 
 // The upload's predeploy, skipped when the bundle gate already built the entry
@@ -5143,7 +5206,7 @@ test('a Vercel app stages only when its own build inputs changed', () => {
   // The Vercel OIDC exchange is the only token source: the workflow declares no secret.
   assert.equal(appGate.on.workflow_call.secrets, undefined);
   for (const [job, expectedRunner] of [
-    ['verify', 'blacksmith-2vcpu-ubuntu-2404'],
+    ['verify', kwfMainEventsFastRunner(defaultFallback)],
     ['decide', "${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-latest' }}"],
   ]) {
     assert.equal(appGate.jobs[job]['timeout-minutes'], 8);
@@ -9980,7 +10043,7 @@ test('runtime publication keeps the environment, admission and exact-SHA contrac
   assert.equal(publish['runs-on'], 'blacksmith-4vcpu-ubuntu-2404');
   assert.equal(
     workflow('deploy-cloud-agent-next').jobs.deploy['runs-on'],
-    'blacksmith-4vcpu-ubuntu-2404'
+    kwfMainEventsStandardRunner(x64Fallback)
   );
   // STS verifies the GitHub environment at mint time; a mismatch is refused.
   assert.equal(publish.environment, 'cloud-agent-runtime-publication');

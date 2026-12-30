@@ -81,7 +81,7 @@ export function mergeSessionMessages<TEntry, TStreamInfo>(
       if (cachedLength > 0) {
         return preserveStreamInfo({ ...incoming, entries: cached.entries });
       }
-      return preserveStreamInfo(incoming);
+      return preserveStreamInfo({ ...incoming, entries: adapter.create(incoming.entries) });
     }
     const entries = adapter.applyIncremental(cached.entries, fromIndex, incoming.entries);
     return preserveStreamInfo(entries === incoming.entries ? incoming : { ...incoming, entries });

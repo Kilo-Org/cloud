@@ -93,6 +93,31 @@ describe('mergeSessionMessages', () => {
     });
   });
 
+  it('routes an empty incremental delta without cached entries through the adapter', () => {
+    const previous = transcript([], { nextCursor: 'v1:0:old' });
+    const created: Entry[][] = [];
+    const trackingAdapter: SessionMessagesEntriesAdapter<Entry> = {
+      ...adapter,
+      create: entries => {
+        created.push([...entries]);
+        return [...entries];
+      },
+    };
+
+    const merged = mergeSessionMessages(
+      previous,
+      transcript([], { nextCursor: 'v1:1:new', incremental: true, fromIndex: 0 }),
+      trackingAdapter
+    );
+
+    expect(created).toEqual([[]]);
+    expect(merged).toMatchObject({
+      success: true,
+      entries: [],
+      nextCursor: 'v1:1:new',
+    });
+  });
+
   it('retains the previous transcript and cursor across a transient empty snapshot', () => {
     const previous = transcript([{ message: 'a' }], { nextCursor: 'v1:1:same' });
 

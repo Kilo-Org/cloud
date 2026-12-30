@@ -58,8 +58,11 @@ export const OIDC_PROMPT_VALUES = ['none', 'login', 'consent', 'create'] as cons
 /** The `typ` header of an `id_token` (OIDC Core 1.0 section 2, RFC 7519 section 5.1). */
 export const UTS_ID_TOKEN_JWT_TYPE = 'JWT';
 
-/** Maximum scopes a registered public first-party client can authorize in one grant. */
-export const UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES = 48;
+/**
+ * Maximum scopes a registered public first-party client can authorize in one grant.
+ * Matches the `uts.scope_set` PostgreSQL domain upper bound (64, checked by `uts.is_scope_set`).
+ */
+export const UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES = 64;
 
 export const UTS_GRANT_TYPES = {
   authorizationCode: 'authorization_code',

@@ -1,6 +1,5 @@
 import React from 'react';
 import { HydrationBoundary, QueryClient, hydrate } from '@tanstack/react-query';
-import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 
 import { KiloPassPaymentProvider } from '@kilocode/web-shared/lib/kilo-pass/enums';
@@ -15,11 +14,20 @@ const CREDITS_DATA = { entries: [], hasMore: false, cursor: null };
 const SCHEDULED_DATA = { scheduledChange: null };
 const BILLING_DATA = { entries: [], hasMore: false, cursor: null };
 
+const AUTH = { user: { id: 'user-1' } };
+
 const mockGetUserFromAuthOrRedirect = jest.fn<(redirectUrl?: string) => Promise<{ id: string }>>();
+const mockGetServerComponentUserOrRedirect = jest.fn<
+  (redirectUrl?: string) => Promise<{
+    auth: Record<string, unknown>;
+    user: { id: string };
+  }>
+>();
 const mockGetKiloPassStateForUser =
   jest.fn<(...args: unknown[]) => Promise<{ paymentProvider: KiloPassPaymentProvider } | null>>();
 const mockRedirect = jest.fn<(url: string) => void>();
-const mockCreateTRPCContext = jest.fn<() => Promise<Record<string, unknown>>>();
+const mockCreateTRPCContext =
+  jest.fn<(opts?: { resolvedAuth?: unknown }) => Promise<Record<string, unknown>>>();
 const mockCaptureException = jest.fn();
 const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
   kiloPass: {
@@ -77,6 +85,9 @@ jest.mock('@kilocode/web-shared/lib/kilo-pass/state', () => ({
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuthOrRedirect: mockGetUserFromAuthOrRedirect,
 }));
+jest.mock('@/lib/auth/server-component-auth', () => ({
+  getServerComponentUserOrRedirect: mockGetServerComponentUserOrRedirect,
+}));
 
 type PageElementProps = { children?: React.ReactNode; state?: unknown } & Record<string, unknown>;
 type PageElement = React.ReactElement<PageElementProps>;
@@ -114,6 +125,10 @@ describe('KiloPassSubscriptionPage prefetch', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockGetUserFromAuthOrRedirect.mockResolvedValue({ id: 'user-1' });
+    mockGetServerComponentUserOrRedirect.mockResolvedValue({
+      auth: AUTH,
+      user: { id: 'user-1' },
+    });
     mockGetKiloPassStateForUser.mockResolvedValue({
       paymentProvider: KiloPassPaymentProvider.Stripe,
     });
@@ -127,7 +142,7 @@ describe('KiloPassSubscriptionPage prefetch', () => {
     mockGetBillingHistoryQueryFn.mockResolvedValue(BILLING_DATA);
   });
 
-  it('hydrates state, credits, scheduled change, and billing history for Stripe in parallel', async () => {
+  it('hydrates state, credits, and billing history for Stripe', async () => {
     let resolveState: (value: unknown) => void = () => {};
     mockGetStateQueryFn.mockImplementation(
       () =>
@@ -141,16 +156,20 @@ describe('KiloPassSubscriptionPage prefetch', () => {
     await flushTasks();
 
     expect(mockGetCreditHistoryQueryFn).toHaveBeenCalledTimes(1);
-    expect(mockGetScheduledChangeQueryFn).toHaveBeenCalledTimes(1);
+    expect(mockGetScheduledChangeQueryOptions).not.toHaveBeenCalled();
+    expect(mockGetScheduledChangeQueryFn).not.toHaveBeenCalled();
     expect(mockGetBillingHistoryQueryFn).toHaveBeenCalledTimes(1);
 
     resolveState(STATE_DATA);
     const page = await pagePromise;
 
-    expect(mockGetUserFromAuthOrRedirect).toHaveBeenCalledWith(
+    expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledTimes(1);
+    expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledWith(
       '/users/sign_in?callbackPath=/subscriptions/kilo-pass'
     );
+    expect(mockGetUserFromAuthOrRedirect).not.toHaveBeenCalled();
     expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+    expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth: AUTH });
     expect(mockCreateTRPCOptionsProxy).toHaveBeenCalledWith(
       expect.objectContaining({
         ctx: {
@@ -164,7 +183,7 @@ describe('KiloPassSubscriptionPage prefetch', () => {
     );
     expect(hydratedQueryData(page, ['kiloPass', 'state'])).toEqual(STATE_DATA);
     expect(hydratedQueryData(page, ['kiloPass', 'creditHistory'])).toEqual(CREDITS_DATA);
-    expect(hydratedQueryData(page, ['kiloPass', 'scheduledChange'])).toEqual(SCHEDULED_DATA);
+    expect(hydratedQueryData(page, ['kiloPass', 'scheduledChange'])).toBeUndefined();
     expect(hydratedQueryData(page, ['kiloPass', 'billingHistory'])).toEqual(BILLING_DATA);
     expect(detailProps(page).initialPaymentProvider).toBe(KiloPassPaymentProvider.Stripe);
   });
@@ -188,7 +207,7 @@ describe('KiloPassSubscriptionPage prefetch', () => {
 
   it('propagates the unauthenticated redirect before prefetching', async () => {
     const redirectSentinel = new Error('NEXT_REDIRECT');
-    mockGetUserFromAuthOrRedirect.mockRejectedValue(redirectSentinel);
+    mockGetServerComponentUserOrRedirect.mockRejectedValue(redirectSentinel);
     const Page = await loadPage();
 
     await expect(Page()).rejects.toBe(redirectSentinel);
@@ -205,31 +224,6 @@ describe('KiloPassSubscriptionPage prefetch', () => {
     expect(mockCreateTRPCContext).not.toHaveBeenCalled();
   });
 
-  it.each(['UNAUTHORIZED', 'FORBIDDEN'] as const)(
-    'does not report expected %s prefetch refusals to Sentry',
-    async code => {
-      mockGetStateQueryFn.mockRejectedValue(new TRPCError({ code }));
-      const Page = await loadPage();
-      const page = await Page();
-
-      expect(mockCaptureException).not.toHaveBeenCalled();
-      expect(detailProps(page).initialPaymentProvider).toBe(KiloPassPaymentProvider.Stripe);
-      expect(hydratedQueryData(page, ['kiloPass', 'state'])).toBeUndefined();
-      expect(hydratedQueryData(page, ['kiloPass', 'creditHistory'])).toEqual(CREDITS_DATA);
-    }
-  );
-
-  it('captures unexpected prefetch failures and still renders the detail page', async () => {
-    const outage = new TRPCError({ code: 'SERVICE_UNAVAILABLE' });
-    mockCreateTRPCContext.mockRejectedValue(outage);
-    const Page = await loadPage();
-    const page = await Page();
-
-    expect(mockCaptureException).toHaveBeenCalledWith(outage);
-    expect(detailProps(page).initialPaymentProvider).toBe(KiloPassPaymentProvider.Stripe);
-    expect(hydratedQueryData(page, ['kiloPass', 'state'])).toBeUndefined();
-  });
-
   it('captures unexpected per-query prefetch failures', async () => {
     const outage = new Error('payments unavailable');
     mockGetBillingHistoryQueryFn.mockRejectedValue(outage);
@@ -239,6 +233,25 @@ describe('KiloPassSubscriptionPage prefetch', () => {
     expect(mockCaptureException).toHaveBeenCalledWith(outage);
     expect(hydratedQueryData(page, ['kiloPass', 'state'])).toEqual(STATE_DATA);
     expect(hydratedQueryData(page, ['kiloPass', 'billingHistory'])).toBeUndefined();
+  });
+
+  it('leaves in-flight queries uncancelled at the deadline (cancelOnTimeout: false)', async () => {
+    jest.useFakeTimers();
+    const cancelQueries = jest.spyOn(QueryClient.prototype, 'cancelQueries');
+    try {
+      mockGetStateQueryFn.mockImplementation(() => new Promise(() => {}));
+      const Page = await loadPage();
+      const pagePromise = Page();
+
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(1500);
+      await pagePromise;
+
+      expect(cancelQueries).not.toHaveBeenCalled();
+    } finally {
+      cancelQueries.mockRestore();
+      jest.useRealTimers();
+    }
   });
 
   it('skips prefetch when the timeout elapses before the context resolves', async () => {

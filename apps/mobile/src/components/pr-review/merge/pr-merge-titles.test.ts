@@ -24,6 +24,12 @@ describe('providerPrMergeTitles', () => {
       title: 'Merge',
       confirm: 'Merge?',
     });
+    const keyT = ((key: string) => key) as unknown as typeof t;
+    expect(providerPrMergeTitles(keyT, 'gitlab')).toEqual({
+      action: 'prReview.merge.merge',
+      title: 'prReview.merge.mergeTitle',
+      confirm: 'prReview.merge.confirmMergeTitle',
+    });
   });
 
   it('keeps the pull-request titles on the GitHub and Bitbucket arms', () => {

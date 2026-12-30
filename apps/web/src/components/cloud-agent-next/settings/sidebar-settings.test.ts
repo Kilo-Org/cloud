@@ -439,14 +439,14 @@ describe('syncWorkspaceOrderMutationCaches', () => {
     expect(queryClient.getQueryData(singleIncomplete)).toEqual(incompleteData);
     expect(queryClient.getQueryData(otherUserComplete)).toEqual(completeData);
 
-    expect(invalidate).toHaveBeenCalledTimes(2);
+    expect(invalidate).toHaveBeenCalledTimes(1);
     const filters = invalidate.mock.calls.map(([filter]) => filter);
-    const filterFor = (path: string) =>
-      filters.find(filter => {
-        const first = filter?.queryKey?.[0];
-        return Array.isArray(first) && first[1] === path;
-      });
-    const listFilter = filterFor('listWorkspaces');
+    const invalidatedPaths = filters.map(filter => {
+      const first = filter?.queryKey?.[0];
+      return Array.isArray(first) ? first[1] : undefined;
+    });
+    expect(invalidatedPaths).toEqual(['listWorkspaces']);
+    const listFilter = filters[0];
     expect(listFilter?.queryKey).toEqual([['cliSessionsV2', 'listWorkspaces']]);
     const matchesList = (key: readonly unknown[]) => {
       const query = queryClient.getQueryCache().find({ queryKey: key, exact: true });
@@ -458,15 +458,10 @@ describe('syncWorkspaceOrderMutationCaches', () => {
     expect(matchesList(personalComplete)).toBe(false);
     expect(matchesList(orgComplete)).toBe(false);
     expect(matchesList(otherUserComplete)).toBe(false);
-    const summaryFilter = filterFor('workspaceSummaries');
-    expect(summaryFilter?.queryKey).toEqual([['cliSessionsV2', 'workspaceSummaries']]);
-    const matchesSummary = (key: readonly unknown[]) => {
-      const query = queryClient.getQueryCache().find({ queryKey: key, exact: true });
-      return query ? Boolean(summaryFilter?.predicate?.(query)) : false;
-    };
-    expect(matchesSummary(matchingSummary)).toBe(true);
-    expect(matchesSummary(otherOrgSummary)).toBe(true);
-    expect(matchesSummary(otherUserSummary)).toBe(false);
+    const summaryQuery = queryClient
+      .getQueryCache()
+      .find({ queryKey: matchingSummary, exact: true });
+    expect(summaryQuery?.state.isInvalidated).toBe(false);
   });
 
   it('patches user-scoped personal caches without an input and fails closed when currentUserId is omitted', () => {

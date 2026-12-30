@@ -370,7 +370,9 @@
       "linkAnother": "Ampifandraiso mpamatsy hafa",
       "linkAnotherSubtitle": "Manokatra ny pejin'ny kaonty mifandray ao amin'ny kilo.ai",
       "emptyTitle": "Tsy misy fomba fidirana",
-      "emptyDescription": "Ampifandraiso mpamatsy iray mba hidirana amin'ny alalany."
+      "emptyDescription": "Ampifandraiso mpamatsy iray mba hidirana amin'ny alalany.",
+      "manageConnectedApps": "Tantano ny rindranasa mifandray",
+      "manageConnectedAppsSubtitle": "Diniho ny rindranasa avy amin'ny antoko fahatelo mifandray amin'ny kaontinao"
     },
     "providerKeys": {
       "title": "Lakilen'ny mpamatsy",
@@ -451,7 +453,23 @@
         "loadFailed": "Tsy voaray ity fandrindrana ity.",
         "personalDescriptionEnabled": "Ny fangatahana izay tsy afaka manompo ny lakile BYOK-nao, ny fifandraisana ChatGPT na ny rohy Claude (voafetra ny tahan'ny, lany ny kota, na tsy mandeha) dia mitohy amin'ny mpamatsy manokana an'ny Kilo ary ampandoavina amin'ny Kireditra Kilo-nao.",
         "personalDescriptionDisabled": "Ny fangatahana izay tsy afaka manompo ny lakile BYOK-nao, ny fifandraisana ChatGPT na ny rohy Claude (voafetra ny tahan'ny, lany ny kota, na tsy mandeha) dia mifarana amin'ny fahadisoana kosa. Tsy ampiasaina mihitsy amin'izany ny Kireditra Kilo-nao."
-      }
+      },
+      "catalogMode": {
+        "title": "Ampiasao ny ID maodely kataloga Kilo",
+        "enableTitle": "Ampiasao ve ny ID maodely kataloga Kilo ho an'ny lakile {{provider}}?",
+        "enableMessage": "Hanolotra maodely kataloga Kilo toy ny moonshotai/kimi-k2.6 ny lakile, ary tsy hiasa intsony aminy ny ID maodely manomboka amin'ny {{prefix}}. Tsy ho azo intsony amin'ity lakile ity ny maodely tsy manana ID kataloga.",
+        "enableConfirm": "Ampiasao ny ID maodely kataloga",
+        "disableTitle": "Ampiasao ve ny ID maodely an'ny mpamatsy ho an'ny lakile {{provider}}?",
+        "disableMessage": "Hitsahatra tsy hanolotra maodely kataloga Kilo ny lakile ary hanolotra ID maodely manomboka amin'ny {{prefix}} kosa.",
+        "disableOrgMessage": "Hitsahatra tsy hanolotra maodely kataloga Kilo ny lakile ary hanolotra ID maodely manomboka amin'ny {{prefix}} kosa. Tsy mihatra intsony amin'ny fangatahana mandalo amin'ity lakile ity ny fameperana maodely sy mpamatsy an'ny fikambanana.",
+        "disableConfirm": "Ampiasao ny ID maodely an'ny mpamatsy",
+        "enabled": "Manolotra ID maodely kataloga Kilo ankehitriny ny lakile",
+        "disabled": "Manolotra ID maodely an'ny mpamatsy ankehitriny ny lakile"
+      },
+      "priority": "Laharam-pahamehana {{position}}",
+      "moveUp": "Afindrao ambony ny {{provider}}",
+      "moveDown": "Afindrao ambany ny {{provider}}",
+      "reordered": "{{provider}} nafindra ho laharam-pahamehana {{position}} amin'ny {{total}}."
     },
     "dataExport": {
       "title": "Ny angonao",
@@ -1633,6 +1651,52 @@
       "title": "Vahao ny kofehy fanamarinana efa voamboatra",
       "githubSubtitle": "Raha misy fanamarinana taty aoriana manamarina fa voamboatra ny fahitana Kilo teo aloha, dia vahao io kofehy fanamarinana io. Ao anatin'izany ny fanamarinana atao an-tanana izay mamoaka amin'ny fangatahana fisintonana. Ny kofehy misy valiny, ny kofehy avy amin'ny mpanoratra hafa, ary ny fahitana tsy misy porofo azo antoka dia mijanona ho misokatra.",
       "gitlabSubtitle": "Raha misy fanamarinana taty aoriana manamarina fa voamboatra ny fahitana Kilo teo aloha, dia vahao io kofehy fanamarinana io. Ny fanamarinana mandeha ho azy ihany no mamaha kofehy; ny fanamarinana atao an-tanana dia mamela azy ireo ho misokatra. Ny kofehy misy valiny, ny kofehy avy amin'ny mpanoratra hafa, ary ny fahitana tsy misy porofo azo antoka dia mijanona ho misokatra."
+    },
+    "excludedBranches": {
+      "title": "Sampana fototra tsy tafiditra",
+      "hint": "Tsy hanamarina ho azy ny PR avy amin'ireo sampana ireo ao amin'ny tahirin-kaody rehetra ny Mpandinika kaody. Marina ary mifanaraka amin'ny litera lehibe sy kely ny anarana.",
+      "fieldLabel": "Anaran'ny sampana",
+      "placeholder": "anaran'ny-sampana",
+      "listLabel": "Sampana tsy tafiditra",
+      "add": "Hanampy",
+      "remove": "Esory {{branch}}",
+      "emptyTitle": "Tsy misy sampana tsy tafiditra",
+      "invalid": "Ampiasao anarana sampana misy litera 1-255 tsy misy elanelana na tarehintsoratra fanaraha-maso.",
+      "limit": "Azonao atao ny manilika sampana hatramin'ny {{max}} ao amin'ny tahirin-kaody rehetra.",
+      "count_one": "{{displayCount}} sampana",
+      "count_other": "{{displayCount}} sampana"
+    },
+    "bitbucketOAuth": {
+      "title": "Fifandraisana Bitbucket",
+      "attentionTitle": "Mila fiheverana ny alalana hidirana amin'ny Bitbucket",
+      "attentionOverviewDescription": "Mila fiheverana ity fifandraisana Bitbucket ity alohan'ny ahazoana ny tahirin-kaody.",
+      "reconnectDescription": "Tsy afaka mampiasa ny fitaovam-pidirana ankehitriny ny fifandraisana OAuth amin'ny Bitbucket. Tsy ampifandraisina amin'ny Kilo ny Bitbucket, dia ampifandraisina indray amin'ny OAuth.",
+      "readOnlyTitle": "Fampidirana fikambanana vakiana ihany",
+      "readOnlyWorkspaceSelection": "Afaka mijery ny fifandraisana Bitbucket ianao. Ny tompon'ny fikambanana na mpitantana faktiora no tsy maintsy mifidy sehatra fiasana alohan'ny ahazoana ny alalana hidirana amin'ny tahirin-kaody.",
+      "readOnlyReconnect": "Afaka mijery ny fifandraisana Bitbucket ianao. Ny tompon'ny fikambanana na mpitantana faktiora no tsy maintsy manapaka ny fifandraisana Bitbucket ary mampifandray indray amin'ny OAuth.",
+      "waitingOtherUserTitle": "Miandry mpampiasa hafa ny fifidianana sehatra fiasana",
+      "waitingOtherUserDescription": "Ny mpampiasa nampifandray an'i Bitbucket ihany no afaka mifidy ny sehatra fiasana. Angataho izy hifidy azy alohan'ny ahazoana ny alalana hidirana amin'ny tahirin-kaody.",
+      "noWorkspacesTitle": "Tsy misy sehatra fiasana Bitbucket azo",
+      "noWorkspacesDescription": "Tsy ampifandraisina ny Bitbucket, dia ampifandraisina indray amin'ny OAuth miaraka amin'ny kaonty afaka miditra amin'ny sehatra fiasana.",
+      "chooseWorkspaceTitle": "Fidio ny sehatra fiasana",
+      "chooseWorkspaceDescription": "Fidio ny sehatra fiasana Bitbucket tokony hampiasain'ity fikambanana Kilo ity.",
+      "workspaceGroupLabel": "Sehatra fiasana Bitbucket",
+      "selectWorkspace": "Fidio ny sehatra fiasana",
+      "selectFailed": "Tsy afaka nifidy ny sehatra fiasana Bitbucket. Andramo indray.",
+      "manageConnection": "Tantano ny fifandraisana",
+      "disconnectTitle": "Hampifandraisina ve i Bitbucket?",
+      "disconnectMessage": "Hijanona tsy hamarina PR Bitbucket ho an'ity fikambanana ity ny Kilo. Afaka mampifandray indray ianao amin'ny fotoana rehetra.",
+      "disconnectFailed": "Tsy afaka nanapaka ny fifandraisana Bitbucket. Andramo indray."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Tsy azo nesorina ho azy ny webhook tantanana; fafao ao amin'ny GitLab izy na avereno ampifanarahina ny webhook.",
+      "followUp": "Amboary ny alalana hidirana na ny fikirana tetikasa ao amin'ny GitLab, dia safidio indray izy ireo ary tehirizo.",
+      "toast_other": "Voahetsika ny Mpandinika kaody; tsy voahetsika ny tahirin-kaody {{count}}. Jereo ny antsipiriany etsy ambany.",
+      "title_other": "{{count}} tahirin-kaody no nofoanana raha nampandeha ny Mpandinika kaody",
+      "description_one": "Efa mandeha ny Mpandinika kaody ho an'ireo tahirin-kaody hafa voafidinao. Tsy azo napetraka ny tahirin-kaody etsy ambany ary nesorina tao amin'ny safidinao izy:",
+      "description_other": "Efa mandeha ny Mpandinika kaody ho an'ireo tahirin-kaody hafa voafidinao. Tsy azo napetraka ireo tahirin-kaody etsy ambany ary nesorina tao amin'ny safidinao izy ireo:",
+      "toast_one": "Nampiasaina ny Mpandinika kaody; novonoina ny tahirin-kaody {{count}}. Jereo etsy ambany ny antsipiriany.",
+      "title_one": "Novonoina ny tahirin-kaody {{count}} teo am-pampiasana ny Mpandinika kaody"
     }
   },
   "securityAgent": {
@@ -2394,7 +2458,11 @@
       "manualOverrides": "Manoloana ny manual",
       "openSettingsToReview": "Sokafy ny Settings handinihana",
       "profileSelection": "Fifidianana mombamomba",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Misy modely maimaim-poana",
+      "eligibilityLimitedDescription": "Ny fifandanjan'ny kaontinao dia {{balance}}. Mila farafahakeliny {{minimum}} ny Cloud Agent hampiasana modely rehetra; mbola azo ampiasaina ihany ny modely maimaim-poana sy ireo modely BYOK.",
+      "limitedAccessModelBlocked": "Mila kireditra ny modely voafantina. Misafidiana modely maimaim-poana na BYOK hanombohana.",
+      "limitedAccessPinnedModelBlocked": "Mampiasa modely andoavam-bola ity agent ity. Misafidiana modely maimaim-poana na BYOK na agent hafa hanombohana."
     },
     "environment": {
       "loadingEnvironments": "Mampiditra ny tontolo fiasana",
@@ -2482,7 +2550,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Nohavaozina ny rakitra {{displayCount}}.",
       "updatedFileCount": "Nohavaozina ny rakitra {{displayCount}}.",
-      "updatedFileCount_other": "Nohavaozina ny rakitra {{displayCount}}."
+      "updatedFileCount_other": "Nohavaozina ny rakitra {{displayCount}}.",
+      "subtask": "Asa kely",
+      "subtaskPrompt": "Toromarika: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Fitaovana {{label}}, {{status}}",
@@ -2629,7 +2699,13 @@
         "header": "Lohateny",
         "question": "Fanontaniana",
         "options": "Safidy"
-      }
+      },
+      "fileDiagnostics": "Diagnostika ny rakitra",
+      "diagnosticError": "Hadisoana",
+      "loadingFullOutput": "Mampiseho topi-maso. Eo am-pakana ny vokatra feno…",
+      "fullOutputUnavailable": "Tsy azo intsony ny vokatra feno. Mampiseho topi-maso.",
+      "fullOutputTooLarge": "Lehibe loatra ny vokatra feno ka tsy azo aseho eto. Mampiseho topi-maso.",
+      "fullOutputFailed": "Tsy voaray ny vokatra feno. Mampiseho topi-maso."
     },
     "messageErrorBoundary": {
       "failedToRender": "Tsy nahomby ny fampisehoana ny votoaty."
@@ -3096,6 +3172,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Voafetra ny valiny."
+    },
+    "runtimeContinuation": {
+      "title": "Notohizana ho azy",
+      "interrupted": "Notapahina ny valiny teo aloha.",
+      "restarted": "Namerina niasa ny mpizara raha mbola niasa ny agent.",
+      "output-limit": "Nahatratra ny fetran'ny token mivoaka ny valiny."
     }
   },
   "bootstrap": {
@@ -3312,7 +3394,51 @@
     "productsUnavailablePlay": "Tsy misy ny vokatra Google Play",
     "purchaseDifferentAccountPlay": "Ity fividianana Google Play ity dia tsy mifandray amin'ny kaonty Kilo anao. Midira amin'ny kaonty Google nampiasaina tamin'ny fividianana, avy eo andramo indray.",
     "purchaseMissingPurchaseToken": "Tsy nampidirina ny purchase token tamin'ny fividianana Google Play.",
-    "shareReferral": "Zarao ny fanondroana"
+    "shareReferral": "Zarao ny fanondroana",
+    "referrals": {
+      "appliedBonusValue": "Sandan'ny bonus nampiharina",
+      "appliedRewards": "Valisoa nampiharina",
+      "eligibilityActiveDescription": "Afaka mizara izao ianao. Ny valisoa azo dia mijanona ho miandry mandra-pisian'ny famoahana fototra Kilo Pass isam-bolana manokana mety manaraka, dia ny valisoa tranainy indrindra miandry no ampiharina ho azy.",
+      "eligibilityActiveTitle": "Vonona ho amin'ny famoahana isam-bolana mety manaraka anao.",
+      "eligibilityInactiveDescription": "Afaka mizara foana ianao. Ny valisoa azo dia mijanona ho miandry mandra-pamoronana famoahana fototra Kilo Pass isam-bolana manokana mety, dia ny valisoa tranainy indrindra miandry no ampiharina ho azy.",
+      "eligibilityInactiveTitle": "Mijanona ho miandry ny valisoa mandra-pahatongana ho mavitrika ny Kilo Pass isam-bolana anao.",
+      "eligibilityLabel": "Fahafahana",
+      "eligibilityNoPassDescription": "Ampiharina ho azy amin'ny bonus kredita isam-bolana mety manaraka ny valisoa tsirairay rehefa manana Kilo Pass isam-bolana mavitrika ianao.",
+      "eligibilityNoPassTitle": "Afaka manondro olona ny mpampiasa Kilo rehetra — mila Kilo Pass mavitrika ny valisoa.",
+      "eligibilityPausedDescription": "Ny drafitra voafoana na mihantona dia mitazona ny valisoa azo ho miandry mandra-pitohizan'ny Kilo Pass isam-bolana na havaozina amin'ny famoahana fototra mety, dia ny valisoa tranainy indrindra miandry no ampiharina ho azy.",
+      "eligibilityPausedTitle": "Miandry ny famoahana isam-bolana mety manaraka anao ny valisoa.",
+      "eligibilityYearlyDescription": "Afaka mizara sy mahazo valisoa foana ianao. Ny valisoa miandry dia ampiharina ho azy amin'ny famoahana Kilo Pass isam-bolana mety ho avy ihany.",
+      "eligibilityYearlyTitle": "Mbola tsy afaka mampiharina amin'ny drafitra isan-taona ny valisoa fanondroana.",
+      "errorTitle": "Tsy azo alaina ny valisoa fanondroana",
+      "historyLabel": "Tantaran'ny valisoa",
+      "loadingLabel": "Mampiditra ny valisoa fanondroana Kilo Pass",
+      "noRewardsDescription": "Zarao ny rohy fanondroana Kilo Pass anao hahazoana bonus isam-bolana ho avy izay mijanona ho miandry mandra-pampiharina ho azy.",
+      "noRewardsTitle": "Mbola tsy misy valisoa fanondroana",
+      "pendingBonusValue": "Sandan'ny bonus miandry",
+      "pendingRewards": "Valisoa miandry",
+      "referrerCapReachedDescription": "{{granted}} amin'ny {{limit}} valisoa ho an'ny mpanondro no nomena. Afaka mizara foana ianao — mbola afaka mahazo ny valisoany ny voatondro mety, fa tsy hahazo valisoa ho an'ny mpanondro hafa ianao.",
+      "referrerCapReachedTitle": "Tratra ny fetran'ny valisoa fanondroana",
+      "referrerRewardsGranted": "Valisoa ho an'ny mpanondro nomena",
+      "referrerRewardsGrantedValue": "{{granted}} amin'ny {{limit}}",
+      "rewardApplied": "Nampiharina {{date}}",
+      "rewardEarned": "Azo {{date}}",
+      "rewardExpires": "Mifarana {{date}}",
+      "rewardReviewRequired": "Ilaina ny fanamarinana avy amin'ny fanohanana alohan'ny hanovana ity valisoa ity.",
+      "roleReferee": "Fanondroana nampiasainao",
+      "roleReferrer": "Fanondroana nozarainao",
+      "rowTitle": "Valisoa fanondroana",
+      "statusApplied": "Nampiharina",
+      "statusCanceled": "Valisoa nofoanana",
+      "statusExpired": "Valisoa lany andro",
+      "statusPending": "Miandry famoahana",
+      "statusReviewRequired": "Mila fanamarinana",
+      "statusReversed": "Nampiverina",
+      "summaryLabel": "Famintinana ny valisoa",
+      "tierUnknown": "Drafitra Kilo Pass",
+      "title": "Fanondroana Kilo Pass",
+      "totalBonusValue": "Sandan'ny bonus rehetra",
+      "totalRewards": "Valisoa rehetra"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -5054,7 +5180,28 @@
     },
     "topProjects": "Tetikasa be ampiasaina",
     "topUsers": "Mpampiasa ambony",
-    "unattributed": "Tsy voatondro"
+    "unattributed": "Tsy voatondro",
+    "activeUsers": "Mpampiasa mavitrika",
+    "activeBots": "Bota mavitrika",
+    "activeBotsCount_one": "+ {{displayCount}} bota",
+    "activeBotsCount_other": "+ {{displayCount}} bota",
+    "featureAdoption": {
+      "title": "Fandraisana endri-javatra",
+      "description": "Jereo izay endri-javatra ao amin'ny fikambanana efa voarindra na efa nampiasaina.",
+      "featuresAdopted": "endri-javatra noraisina",
+      "progressA11y": "{{percent}}% amin'ny endri-javatra noraisina",
+      "emptyTitle": "Tsy mbola misy angona momba ny fandraisana endri-javatra",
+      "emptyDescription": "Miseho ny antsipirian'ny fandraisana rehefa mampifanaraka na mampiasa endri-javatra Enterprise ny fikambanana.",
+      "notEnabled": "Tsy navoitra",
+      "notUsed": "Tsy nampiasaina",
+      "sourceControlTitle": "Fifehezana loharano",
+      "sourceControlDescription": "Ampifandraiso ny GitHub na GitLab mba hampidirana ny repositera sy ny fizotran'ny fampandrosoana ao amin'ny Kilo.",
+      "codeReviewerDescription": "Ataovy ny famerenana tohanan'ny AI amin'ny pull request na merge request.",
+      "securityAgentDescription": "Araho ny repositera hahitana Security Findings sy fahafahana fanarenana.",
+      "teamWorkflowTitle": "Fizotran'ny ekipa",
+      "teamWorkflowDescription": "Ampifandraiso ny Slack, Discord, na Linear mba hampidirana an'i Kilo ao amin'ny fizotran'ny ekipanao.",
+      "cloudAgentDescription": "Atombohy ny sesion'ny Cloud Agent ho an'ny asa fampandrosoana ao amin'ny fikambanana."
+    }
   },
   "integrations": {
     "title": "Fampifandraisana",
@@ -5187,7 +5334,18 @@
         "authHeaderRequired": "Ampidiro ny anaran'ny lohateny.",
         "authSecretRequired": "Ampidiro ny tsiambaratelo zaraina.",
         "authSecretTooShort": "Mampiasà farafahakeliny 16 tarehintsoratra."
-      }
+      },
+      "skipIfRunning": "Tsy ataovy raha mbola mandeha ny fanatanterahana teo aloha",
+      "skipIfRunningDescriptionWebhook": "Ekena ary tsy tanterahina ny fangatahana Webhook raha mbola mandeha ny fanatanterahana.",
+      "skipIfRunningDescriptionScheduled": "Tsy tanterahina ny fanatanterahana voalahatra mandra-pahavitan'ny fanatanterahana ankehitriny.",
+      "sandboxHelp": "Ny Avy ho azy dia mampiasa ny repository Cloud Agent anao sy ny safidy mahazatra amin'ny fikambanana. Mety hisy fiantraikany amin'ny saran'ny Compute ny safidy sandbox.",
+      "sandboxLoading": "Eo am-pampidirana ny safidy sandbox...",
+      "sandboxLoadFailed": "Tsy nety nampidirina ny safidy sandbox. Andramo indray mba hanova ny sandbox, na fidio ny Avy ho azy.",
+      "sandboxUnavailableSaved": "Tsy atolotra intsony ny sandbox voatahiry. Tehirizina izy raha tsy misafidy sandbox hafa na Avy ho azy ianao.",
+      "sandboxUnavailableSelected": "Tsy misy ny sandbox voafidy. Misafidiana sandbox hafa na Avy ho azy.",
+      "sandboxRetry": "Andramo indray ny safidy sandbox",
+      "sandboxDedicatedLegacy": "Standard natokana (legacy)",
+      "sandboxUnavailableSuffix": "(tsy misy)"
     }
   },
   "sessionShare": {
@@ -5316,7 +5474,11 @@
     "autoRoutingModeDescription": "Safidio ny Fahitsiana tsara indrindra isaky ny dolara, Fahitsiana tsara indrindra, na Mora indrindra, na mandova ny fomba an'ny mpikambana tsirairay.",
     "customRoutersTitle": "Lalana namboarina",
     "customRoutersDescription": "Ampandehano ny fangatahana amin'ny vondron'ny modely nofidinao, miaraka amin'ny satahidin'ny fidirana sy ny fandrosoan'ny benchmark.",
-    "openAutoRouting": "Sokafy ny fandefasana mandeha ho azy"
+    "openAutoRouting": "Sokafy ny fandefasana mandeha ho azy",
+    "enableNewModels": "Avelao ho velona amin'ny fototra ny modely vaovao",
+    "enableNewModelsNote": "Afaka mampiasa ny modely vaovao ny mpikambana raha vantany vao manolotra azy ireo ny mpamatsy iray avela.",
+    "disableNewModelsNote": "Mijanona voavono ny modely vaovao mandra-pampandehanan'ny mpitantana azy ireo ao amin'ny takelaka Modely. Ny modely vaovao tsirairay dia voatanisa ao amin'ny diary fanaraha-maso.",
+    "newModelsAutoTierRefusal": "Soloy ny sokajy Auto an'ny Fikambanana ampiasaina ho lalana na lalana miverina alohan'ny hamonoana ny modely vaovao amin'ny fototra."
   },
   "settingsSearch": {
     "placeholder": "Karohy ny safidy",

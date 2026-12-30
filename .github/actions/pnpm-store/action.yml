@@ -44,11 +44,15 @@ runs:
           fi
         fi
 
-    # For unchanged consumer code, a job uses the seed only when the seed's key
-    # equals the key of its checkout; the check protects against stale or foreign
-    # seeds, it is not a boundary against the job itself (the probe and key code
-    # run from the pull request checkout). A job can only write to its own
-    # private layer.
+    # A job uses the seed when the manifest, toolchain, key computation, and
+    # writable store view all validate. A key mismatch (lockfile, workspace
+    # manifest, or patch drift) still selects the seed's content-addressed store
+    # as a private per-job overlay: unchanged packages come from the read-only
+    # lower layer at zero network cost, and only changed packages fetch into the
+    # job's own upper layer. The check protects against stale or foreign seeds,
+    # it is not a boundary against the job itself (the probe and key code run
+    # from the pull request checkout). A job can only write to its own private
+    # layer.
     - name: Probe pnpm seed
       id: pnpm_seed
       shell: bash

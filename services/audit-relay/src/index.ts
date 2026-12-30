@@ -1,6 +1,7 @@
 import { getSignerDOStub, type CheckpointPublicKey } from './dos/SignerDO';
 import type { Env } from './env';
 import { handleQueue } from './queue';
+import { errorName } from './relay/error-name';
 import { handleScheduled } from './scheduled';
 
 export { RegistryDO } from './dos/RegistryDO';
@@ -39,7 +40,8 @@ export function ageCheckpointKeysCacheForTest(byMs: number): void {
  * `SignerDO.publicKeys()` for that request only: Workers can cancel the first request's I/O when
  * its client disconnects, so no promise is shared across requests. A cold-miss failure is not
  * cached and retries immediately; only a failed refresh with a stale cached copy is throttled
- * for `CHECKPOINT_KEYS_RETRY_MS` while that stale copy serves.
+ * for `CHECKPOINT_KEYS_RETRY_MS` while that stale copy serves, and each suppressed failure is
+ * reported with its error classification.
  */
 async function checkpointPublicKeys(env: Env): Promise<CheckpointKeysCache> {
   const cached = checkpointKeysCache;
@@ -59,7 +61,15 @@ async function checkpointPublicKeys(env: Env): Promise<CheckpointKeysCache> {
     return checkpointKeysCache;
   } catch (error) {
     checkpointKeysFailedAt = Date.now();
-    if (checkpointKeysCache !== null) return checkpointKeysCache;
+    if (checkpointKeysCache !== null) {
+      console.warn(
+        JSON.stringify({
+          event: 'audit_relay.checkpoint_keys_refresh_failed',
+          error: errorName(error),
+        })
+      );
+      return checkpointKeysCache;
+    }
     throw error;
   }
 }

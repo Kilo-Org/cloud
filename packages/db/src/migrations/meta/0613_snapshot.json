@@ -6580,6 +6580,60 @@
           "method": "btree",
           "with": {}
         },
+        "IDX_cli_sessions_user_updated_session": {
+          "name": "IDX_cli_sessions_user_updated_session",
+          "columns": [
+            {
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "updated_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "session_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_cli_sessions_user_created_session": {
+          "name": "IDX_cli_sessions_user_created_session",
+          "columns": [
+            {
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "session_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
         "idx_cli_sessions_forked_from": {
           "name": "idx_cli_sessions_forked_from",
           "columns": [
@@ -8044,40 +8098,6 @@
             }
           ],
           "isUnique": false,
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_cloud_agent_code_review_attempts_analytics_completed": {
-          "name": "idx_cloud_agent_code_review_attempts_analytics_completed",
-          "columns": [
-            {
-              "expression": "completed_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "code_review_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "attempt_number",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"cloud_agent_code_review_attempts\".\"status\" = 'completed' AND \"cloud_agent_code_review_attempts\".\"analytics_enabled_at_dispatch\" IS TRUE AND \"cloud_agent_code_review_attempts\".\"completed_at\" IS NOT NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}

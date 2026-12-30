@@ -1014,6 +1014,51 @@ describe('Cloud Agent session scope routes', () => {
       );
     }
   );
+
+  it('passes validated trace context to v1 ingest and drops malformed trace metadata', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const traceparent = `00-${traceId}-00f067aa0ba902b7-01`;
+    vi.mocked(resolveAccessibleKiloSession).mockResolvedValue({
+      kiloSessionId: childSessionId,
+      organizationId: null,
+      cloudAgentSessionScopeId: cloudAgentSessionId,
+    });
+    vi.mocked(handleDirectIngestRequest).mockResolvedValue({
+      status: 200,
+      body: { success: true },
+    } as never);
+
+    const traced = await makeApp().fetch(
+      new Request(`http://local/session/${childSessionId}/ingest?v=2`, {
+        method: 'POST',
+        headers: { ...assertionHeaders(), traceparent, tracestate: 'kilo=test' },
+        body: JSON.stringify({ data: [] }),
+      }),
+      env
+    );
+    expect(traced.status).toBe(200);
+    expect(handleDirectIngestRequest).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        traceContext: { traceparent, tracestate: 'kilo=test', traceId },
+      })
+    );
+
+    const malformed = await makeApp().fetch(
+      new Request(`http://local/session/${childSessionId}/ingest?v=2`, {
+        method: 'POST',
+        headers: {
+          ...assertionHeaders(),
+          traceparent: `ff-${traceId}-00f067aa0ba902b7-01`,
+          tracestate: 'kilo=test',
+        },
+        body: JSON.stringify({ data: [] }),
+      }),
+      env
+    );
+    expect(malformed.status).toBe(200);
+    const malformedRequest = vi.mocked(handleDirectIngestRequest).mock.calls.at(-1)?.[0];
+    expect(malformedRequest).not.toHaveProperty('traceContext');
+  });
 });
 
 describe('Cloud Agent session scope v2 routes', () => {
@@ -1539,6 +1584,35 @@ describe('Cloud Agent session scope v2 routes', () => {
     expect(handleDirectIngestRequest).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: childSessionId, kiloUserId: 'usr_test' })
     );
+  });
+
+  it('passes validated trace context to v2 ingest without an oversized tracestate', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const traceparent = `00-${traceId}-00f067aa0ba902b7-01`;
+    vi.mocked(resolveScopedChildSession).mockResolvedValue({
+      kind: 'ok',
+      rootScopeId: 'workspace_root',
+      memberRootSessionId: memberRootId,
+    });
+    vi.mocked(handleDirectIngestRequest).mockResolvedValue({
+      status: 200,
+      body: { success: true },
+    } as never);
+    const { db } = makeDb([], []);
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    const response = await makeApp().fetch(
+      new Request(`http://local/session/${childSessionId}/ingest?v=2`, {
+        method: 'POST',
+        headers: { ...v2Headers(), traceparent, tracestate: 'k'.repeat(513) },
+        body: JSON.stringify({ data: [] }),
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    const request = vi.mocked(handleDirectIngestRequest).mock.calls.at(-1)?.[0];
+    expect(request?.traceContext).toEqual({ traceparent, traceId });
   });
 
   it('denies v2 ingest when the child predicate fails', async () => {

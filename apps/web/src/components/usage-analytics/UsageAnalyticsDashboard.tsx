@@ -53,6 +53,7 @@ import {
   USAGE_BREAKDOWN_LIMITS,
   USAGE_TABLE_DISPLAY_ROWS,
   USAGE_TABLE_EXPORT_ROWS,
+  USAGE_TABLE_INITIAL_ROWS,
   filterKeyForDimension,
   type UsageQueryCommonArgs,
 } from './usage-query-inputs';
@@ -544,13 +545,16 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     return list;
   }, [filters]);
 
-  const hasActiveUserFilters = filters.userIds.length > 0 || filters.excludedUserIds.length > 0;
   const shouldPreloadOrgUsers =
-    showDetailedUsage && userResolutionOrgIds.length > 0 && (isOrgWideView || hasActiveUserFilters);
+    showDetailedUsage && userResolutionOrgIds.length > 0 && isOrgWideView && groupBy === 'user';
 
-  // Preload visible org members in parallel with the usage queries so charts
-  // and filters do not wait for userBreakdown/tableData to resolve before
-  // rendering user labels.
+  // Preload all visible org members in parallel with the usage queries only
+  // when the view breaks charts down by user, so they do not wait for
+  // userBreakdown/tableData to resolve before rendering user labels. The
+  // default org-wide view already receives labels for its top userBreakdown
+  // entries inline from getDashboard, active filter chips resolve through the
+  // targeted fallback lookup below, and any remaining ids resolve through the
+  // same lookup once the dashboard data arrives.
   const preloadOrgUsersQuery = useResolveOrgUsers(userResolutionOrgIds, undefined, {
     enabled: shouldPreloadOrgUsers,
   });
@@ -578,6 +582,9 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
       preloadedUserIds,
     ]
   );
+  // Active filter labels resolve immediately when no full preload is running;
+  // `preloadSettled` is already true unless a user-grouped chart is loading all
+  // members, in which case the preload itself supplies those labels.
   const filterFallbackQuery = useResolveOrgUsers(userResolutionOrgIds, missingFilterUserIds, {
     enabled: showDetailedUsage && preloadSettled && missingFilterUserIds.length > 0,
   });
@@ -941,6 +948,9 @@ type UsageTablePanelProps = {
   controls: UsageReportControlsProps;
   /** Whether the period has more rows than the table shows. */
   truncated: boolean;
+  /** Whether the table offers expanding from the initial to the full display limit. */
+  canExpand: boolean;
+  onExpand: () => void;
   exporting: boolean;
   onExportCsv: () => void;
   isError: boolean;
@@ -954,6 +964,8 @@ const UsageTablePanel = memo(function UsageTablePanel({
   isSupport,
   controls,
   truncated,
+  canExpand,
+  onExpand,
   exporting,
   onExportCsv,
   isError,
@@ -987,6 +999,20 @@ const UsageTablePanel = memo(function UsageTablePanel({
       emptyMessage="No usage data."
       sortable
       defaultSort={{ key: 'datetime', direction: 'desc' }}
+      footer={
+        canExpand ? (
+          <div className="border-muted flex justify-center border-t px-6 py-4">
+            <Button
+              variant="secondary"
+              size="sm"
+              className="pointer-coarse:min-h-11"
+              onClick={onExpand}
+            >
+              Show up to {USAGE_TABLE_DISPLAY_ROWS} rows
+            </Button>
+          </div>
+        ) : undefined
+      }
       headerActions={
         <div className="flex flex-wrap items-center gap-2">
           <UsageReportControls {...controls} />
@@ -1055,6 +1081,13 @@ function UsageDetailedReport({
   const splitByDimension = groupBy !== 'none' ? groupBy : undefined;
 
   const tableGroupBy = useMemo<Dimension[]>(() => (groupBy === 'none' ? [] : [groupBy]), [groupBy]);
+  const tableQueryKey = useMemo(
+    () => JSON.stringify({ ...commonArgs, groupBy: tableGroupBy }),
+    [commonArgs, tableGroupBy]
+  );
+  const [expandedQueryKey, setExpandedQueryKey] = useState<string | null>(null);
+  const showAllRows = expandedQueryKey === tableQueryKey;
+  const tableRowLimit = showAllRows ? USAGE_TABLE_DISPLAY_ROWS : USAGE_TABLE_INITIAL_ROWS;
 
   const {
     data: dashboard,
@@ -1094,7 +1127,7 @@ function UsageDetailedReport({
   } = useUsageTable({
     ...commonArgs,
     groupBy: tableGroupBy,
-    limit: USAGE_BREAKDOWN_LIMITS.table,
+    limit: showAllRows ? USAGE_TABLE_DISPLAY_ROWS + 1 : USAGE_BREAKDOWN_LIMITS.table,
     enabled,
   });
 
@@ -1296,7 +1329,7 @@ function UsageDetailedReport({
   );
 
   const tableRows = useMemo(() => {
-    return (tableData?.rows ?? []).slice(0, USAGE_TABLE_DISPLAY_ROWS).map((row, idx) => ({
+    return (tableData?.rows ?? []).slice(0, tableRowLimit).map((row, idx) => ({
       id: `${row.datetime}-${idx}`,
       datetime: row.datetime,
       dimensions: row.dimensions,
@@ -1308,9 +1341,9 @@ function UsageDetailedReport({
       cacheHitTokens: row.cacheHitTokens,
       errorCount: row.errorCount,
     }));
-  }, [tableData]);
+  }, [tableData, tableRowLimit]);
 
-  const tableTruncated = (tableData?.rows.length ?? 0) > USAGE_TABLE_DISPLAY_ROWS;
+  const tableTruncated = (tableData?.rows.length ?? 0) > tableRowLimit;
   const exportArgs = useMemo(
     () => ({
       ...commonArgs,
@@ -1372,6 +1405,7 @@ function UsageDetailedReport({
     isSalesDemo,
   ]);
   const onExportCsv = useCallback(() => void handleExportCsv(), [handleExportCsv]);
+  const onExpandTable = useCallback(() => setExpandedQueryKey(tableQueryKey), [tableQueryKey]);
 
   const onToggleSeries = useMemo(
     () => (splitByDimension ? (key: string) => onToggleFilter(splitByDimension, key) : undefined),
@@ -1595,6 +1629,8 @@ function UsageDetailedReport({
         isSupport={isSupport}
         controls={controls}
         truncated={tableTruncated}
+        canExpand={tableTruncated && !showAllRows}
+        onExpand={onExpandTable}
         exporting={exporting}
         onExportCsv={onExportCsv}
         isError={tableError && tableData === undefined}

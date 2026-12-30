@@ -5,7 +5,7 @@ import type {
   GetWorktreeChangesOutput,
   WorktreeChangesSnapshot,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
-import { preserveNewerWorktreeChanges } from './worktree-changes';
+import { preserveNewerWorktreeChanges, validateWorktreeChangesOutput } from './worktree-changes';
 import {
   addWorktreeReviewComment,
   createWorktreeReviewCapture,
@@ -135,7 +135,7 @@ export function worktreeReviewSavedReadOptions<TQueryKey extends QueryKey>(
     structuralSharing: preserveNewerWorktreeChanges,
     queryFn: async (context: Parameters<QueryFunction<GetWorktreeChangesOutput, TQueryKey>>[0]) => {
       if (typeof queryFn !== 'function') throw new Error('The saved capture is unavailable.');
-      const result = await queryFn(context);
+      const result = validateWorktreeChangesOutput(await queryFn(context));
       if (requireCapture && !result.snapshot) throw new Error('The saved capture is unavailable.');
       return result;
     },

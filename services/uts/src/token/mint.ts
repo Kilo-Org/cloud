@@ -1,4 +1,5 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { createHash } from 'node:crypto';
 import { decodeProtectedHeader } from 'jose';
 import {
   type IssuedToken,
@@ -363,13 +364,35 @@ export type LogoutTokenSignerAccess = (
   options?: RelyingPartySignOptions
 ) => Promise<IdTokenSignOutcome>;
 
+/** The RFC 1035 DNS hostname bound used when logging a third-party client host. */
+const MAX_LOGGED_CLIENT_HOST_LENGTH = 253;
+
+function loggedClientHost(clientId: string): string | null {
+  try {
+    const url = new URL(clientId);
+    if (url.protocol !== 'https:') return null;
+    return url.hostname.length > 0 && url.hostname.length <= MAX_LOGGED_CLIENT_HOST_LENGTH
+      ? url.hostname
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Records each token signed with the CNSA 1.0 `ES384` algorithm, which NSA PP-26-4956 allows only
  * until its clients move to `ML-DSA-87`, so the clients that still ask for it stay visible.
  */
 export function logLegacyAlgUsed(tokenKind: 'id_token' | 'logout_token', clientId: string): void {
+  const clientHost = loggedClientHost(clientId);
   console.log(
-    JSON.stringify({ event: 'uts.oidc.legacy_alg_used', tokenKind, alg: 'ES384', clientId })
+    JSON.stringify({
+      event: 'uts.oidc.legacy_alg_used',
+      tokenKind,
+      alg: 'ES384',
+      ...(clientHost === null ? {} : { clientHost }),
+      clientRef: `sha256:${createHash('sha256').update(clientId).digest('base64url')}`,
+    })
   );
 }
 

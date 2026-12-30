@@ -61,6 +61,14 @@ describe('mcp-catalog catalog', () => {
       expect([...rows, ...missing].some(row => row.path === path)).toBe(false);
     }
   );
+  it('withholds cliSessionsV2.getResumeTarget from generic MCP calls', () => {
+    const path = 'cliSessionsV2.getResumeTarget';
+    const leaves = collectCatalogLeaves(rootRouter);
+    expect(leaves.some(leaf => leaf.path === path && leaf.mcpExcluded === true)).toBe(true);
+    const { rows, missing } = buildCatalogRows(leaves, readCommittedSummaries());
+    expect([...rows, ...missing].some(row => row.path === path)).toBe(false);
+  });
+
   describe('collectCatalogLeaves', () => {
     it('yields leaves from the real rootRouter', () => {
       const leaves = collectCatalogLeaves(rootRouter);
@@ -712,6 +720,21 @@ describe('mcp-catalog catalog', () => {
         minLength: 1,
         maxLength: 200,
       });
+    });
+
+    it('publishes the optional includeSummary switch for paginated credit transactions', () => {
+      const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
+        string,
+        | {
+            inputSchema?: { properties?: Record<string, unknown>; required?: string[] };
+            tags?: string[];
+          }
+        | undefined
+      >;
+      const schema = catalog['organizations.creditTransactionsPage']?.inputSchema;
+      expect(schema?.properties?.['includeSummary']).toMatchObject({ type: 'boolean' });
+      expect(schema?.required ?? []).not.toContain('includeSummary');
+      expect(catalog['organizations.creditTransactionsPage']?.tags).toContain('includesummary');
     });
 
     it('publishes the optional profileId filter for agentProfiles.listRepoBindings', () => {

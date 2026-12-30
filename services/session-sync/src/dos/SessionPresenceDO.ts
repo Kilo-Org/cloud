@@ -41,6 +41,7 @@ import {
 } from '../protocol';
 import { migrationsCurrent } from './migrations';
 import { diagnostic, phase } from '../metrics';
+import { tracedRpc, type RpcTraceMetadata } from '../trace';
 
 const LATEST_MIGRATION_MILLIS = migrations.journal.entries.at(-1)?.when ?? 0;
 
@@ -711,7 +712,14 @@ export class SessionPresenceDO extends DurableObject<Env> {
     });
   }
 
-  async command(input: { ticket: string; command: unknown }): Promise<Response> {
+  async command(
+    input: { ticket: string; command: unknown },
+    rpcMetadata?: RpcTraceMetadata
+  ): Promise<Response> {
+    return tracedRpc('command', rpcMetadata, () => this.commandImpl(input));
+  }
+
+  private async commandImpl(input: { ticket: string; command: unknown }): Promise<Response> {
     const ticket = await verifyTicket(
       input.ticket,
       this.env,
@@ -1103,7 +1111,11 @@ export class SessionPresenceDO extends DurableObject<Env> {
     await phase(this.env, 'relayWatch', 'schedule', () => this.schedule(), tenant.type);
   }
 
-  async list(tenant?: Tenant): Promise<Instance[]> {
+  async list(tenant?: Tenant, rpcMetadata?: RpcTraceMetadata): Promise<Instance[]> {
+    return tracedRpc('list', rpcMetadata, () => this.listImpl(tenant));
+  }
+
+  private async listImpl(tenant?: Tenant): Promise<Instance[]> {
     await this.sweep();
     return this.instances(tenant);
   }

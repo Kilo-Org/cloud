@@ -2,40 +2,32 @@
 
 import { headers } from 'next/headers';
 import { TRPCError } from '@trpc/server';
-import {
-  AutoRoutingModeResponseSchema,
-  AutoRoutingModeSchema,
-  type AutoRoutingMode,
-  type AutoRoutingModeResponse,
-  type CustomRouterListResponse,
-} from '@kilocode/auto-routing-contracts';
+import { AutoRoutingModeSchema, type AutoRoutingMode } from '@kilocode/auto-routing-contracts';
 import {
   ORGANIZATION_BILLING_ROLES,
   canManageOrganizationBilling,
   canonicalOrganizationIdSchema,
   normalizeOrganizationId,
 } from '@kilocode/app-shared/organizations';
-import type { User } from '@kilocode/db/schema';
 import {
   addAdminAuditMetadata,
   adminActionContextFromHeaders,
   runElevatedOrganizationWrite,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
-import {
-  getAutoRoutingMode,
-  updateAutoRoutingMode,
-} from '@kilocode/web-shared/lib/ai-gateway/auto-routing-admin-client';
+import { updateAutoRoutingMode } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-admin-client';
 import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
-import type { OrganizationAccessContext } from '@kilocode/web-shared/routers/organizations/utils';
 import { loadAppShellOrganization } from '@/lib/app-shell/guards';
 import { readActiveAppShellSession } from '@/lib/app-shell/session';
+import { deleteCustomRouterCore, listCustomRoutersCore } from '@/lib/auto-routing-custom-routers';
 import {
-  deleteCustomRouterCore,
-  listCustomRoutersCore,
-  type CustomRouterRequestContext,
-} from '@/lib/auto-routing-custom-routers';
+  customRouterContext,
+  errorMessage,
+  loadOrganizationAutoRoutingForContext,
+  organizationRouters,
+  parseModeResult,
+  type VerifiedAutoRoutingOrganizationContext,
+} from './auto-routing-loader';
 import * as z from 'zod';
 
 const OrganizationIdInput = z.object({
@@ -52,12 +44,7 @@ const DeleteCustomRouterInput = z.object({
   slug: z.string().min(1),
 });
 
-type ShellOrganizationContext = {
-  user: User;
-  organizationId: string;
-  role: OrganizationRole;
-  requestHeaders: Headers;
-};
+type ShellOrganizationContext = VerifiedAutoRoutingOrganizationContext;
 
 type ShellOrganizationResult =
   | { ok: true; context: ShellOrganizationContext }
@@ -108,45 +95,6 @@ async function authorizeOrganization(rawOrganizationId: string): Promise<ShellOr
   };
 }
 
-function customRouterContext(
-  context: ShellOrganizationContext,
-  canEdit: boolean
-): CustomRouterRequestContext {
-  const access: OrganizationAccessContext = {
-    user: context.user,
-    headersList: context.requestHeaders,
-  };
-  return {
-    user: context.user,
-    organization: { id: context.organizationId, canEdit, access },
-    headers: context.requestHeaders,
-    bearerFamily: 'legacy',
-    verifiedOrganizationId: null,
-  };
-}
-
-function parseModeResult(result: { status: number; body: unknown }): AutoRoutingModeResponse {
-  if (result.status >= 400) {
-    const message =
-      typeof result.body === 'object' &&
-      result.body !== null &&
-      'error' in result.body &&
-      typeof result.body.error === 'string'
-        ? result.body.error
-        : 'Auto-routing mode request failed';
-    throw new Error(message);
-  }
-  return AutoRoutingModeResponseSchema.parse(result.body);
-}
-
-function organizationRouters(routers: CustomRouterListResponse): CustomRouterListResponse {
-  return { ...routers, routers: routers.routers.filter(router => router.scope === 'org') };
-}
-
-function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message.length > 0 ? error.message : fallback;
-}
-
 export async function loadOrganizationAutoRouting(input: { organizationId: string }) {
   const parsed = OrganizationIdInput.safeParse(input);
   if (!parsed.success) {
@@ -156,25 +104,7 @@ export async function loadOrganizationAutoRouting(input: { organizationId: strin
   const auth = await authorizeOrganization(parsed.data.organizationId);
   if (!auth.ok) return auth;
 
-  const { context } = auth;
-  const canEdit = canManageOrganizationBilling(context.role);
-  try {
-    const [modeResult, routers] = await Promise.all([
-      getAutoRoutingMode({ ownerType: 'org', ownerId: context.organizationId }),
-      listCustomRoutersCore(customRouterContext(context, canEdit)),
-    ]);
-    return {
-      ok: true as const,
-      mode: parseModeResult(modeResult),
-      routers: organizationRouters(routers),
-      canEdit,
-    };
-  } catch (error) {
-    return {
-      ok: false as const,
-      error: errorMessage(error, 'Could not load Auto routing settings. Try again.'),
-    };
-  }
+  return loadOrganizationAutoRoutingForContext(auth.context);
 }
 
 export async function refreshOrganizationCustomRouters(input: { organizationId: string }) {

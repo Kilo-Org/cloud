@@ -50,6 +50,7 @@ function personalOwner(): Owner {
 function codeReview(overrides: Partial<CodeReview> = {}): CodeReview {
   return {
     reviewId: `review-${crypto.randomUUID()}`,
+    attemptId: crypto.randomUUID(),
     authToken: 'test-auth-token',
     sessionInput: sessionInput(),
     owner: personalOwner(),
@@ -135,7 +136,7 @@ async function fetchReview(
   return SELF.fetch(`https://worker.test${path}`, { ...init, headers });
 }
 
-function dispatchBody(reviewId: string, attemptId?: string): string {
+function dispatchBody(reviewId: string, attemptId: string): string {
   return JSON.stringify({
     reviewId,
     attemptId,
@@ -211,6 +212,8 @@ describe('code-review trace context propagation', () => {
   it('drops malformed traceparent before any outbound hop', async () => {
     const { callsFor } = installFetchMock();
     const reviewId = crypto.randomUUID();
+    const attemptId = crypto.randomUUID();
+    const stub = getReviewStub(`${reviewId}:${attemptId}`);
 
     const response = await fetchReview('dispatch', '/review', {
       method: 'POST',
@@ -219,12 +222,12 @@ describe('code-review trace context propagation', () => {
         traceparent: `ff-${TRACE_ID}-${PARENT_ID}-01`,
         tracestate: TRACESTATE,
       },
-      body: dispatchBody(reviewId),
+      body: dispatchBody(reviewId, attemptId),
     });
 
     expect(response.status).toBe(202);
-    await expect(runDurableObjectAlarm(getReviewStub(reviewId))).resolves.toBe(true);
-    await fetchReview('statusRead', `/reviews/${reviewId}/status`);
+    await expect(runDurableObjectAlarm(stub)).resolves.toBe(true);
+    await fetchReview('statusRead', `/reviews/${reviewId}/status?attemptId=${attemptId}`);
 
     const statusCall = callsFor('/api/internal/code-review-status/').at(0);
     expect(statusCall?.headers.has('traceparent')).toBe(false);
@@ -237,12 +240,13 @@ describe('code-review trace context propagation', () => {
     expect(prepareBody.callbackTarget.headers).not.toHaveProperty('traceparent');
     expect(prepareBody.callbackTarget.headers).not.toHaveProperty('tracestate');
 
-    await expect(storedReview(getReviewStub(reviewId))).resolves.not.toHaveProperty('traceContext');
+    await expect(storedReview(stub)).resolves.not.toHaveProperty('traceContext');
   });
 
   it('drops an oversized tracestate while keeping the valid traceparent', async () => {
     const { callsFor } = installFetchMock();
     const reviewId = crypto.randomUUID();
+    const attemptId = crypto.randomUUID();
 
     const response = await fetchReview('dispatch', '/review', {
       method: 'POST',
@@ -251,12 +255,14 @@ describe('code-review trace context propagation', () => {
         traceparent: TRACEPARENT,
         tracestate: 'a'.repeat(513),
       },
-      body: dispatchBody(reviewId),
+      body: dispatchBody(reviewId, attemptId),
     });
 
     expect(response.status).toBe(202);
-    await expect(runDurableObjectAlarm(getReviewStub(reviewId))).resolves.toBe(true);
-    await fetchReview('statusRead', `/reviews/${reviewId}/status`);
+    await expect(runDurableObjectAlarm(getReviewStub(`${reviewId}:${attemptId}`))).resolves.toBe(
+      true
+    );
+    await fetchReview('statusRead', `/reviews/${reviewId}/status?attemptId=${attemptId}`);
 
     const prepareCall = callsFor('/trpc/prepareSession').at(0);
     expect(prepareCall?.headers.get('traceparent')).toBe(TRACEPARENT);

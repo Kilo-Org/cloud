@@ -12,6 +12,7 @@ import {
 import type { KFactoryOrganizationErasureOutboxPayload } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kfactoryBlobStore } from './blob';
+import { kfactorySafeErrorFields } from './database';
 import {
   countKFactoryOwnerBlobRows,
   eraseKFactoryOwnerData,
@@ -190,9 +191,7 @@ export async function dispatchQueuedKFactoryOrganizationErasures(
           if (retry?.outcome === 'failed') summary.failed += 1;
           else if (retry) summary.retried += 1;
         }
-        console.warn('KFactory organization erasure deferred', {
-          errorName: error instanceof Error ? error.name : 'Unknown',
-        });
+        console.warn('KFactory organization erasure deferred', kfactorySafeErrorFields(error));
       }
     }
   }

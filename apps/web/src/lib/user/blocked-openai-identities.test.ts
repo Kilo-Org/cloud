@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { blocked_openai_identities, user_auth_provider, type User } from '@kilocode/db/schema';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   createOrUpdateUser,
@@ -62,7 +63,7 @@ const removals: [string, (user: User) => Promise<unknown>][] = [
     'an enterprise SSO settlement',
     async user => {
       const hashOpenAiIdentity = await prepareOpenAiIdentityHasher();
-      return db.transaction(tx =>
+      return withWebAuthorityWriter(tx =>
         settleWorkosMethod(
           tx,
           user,

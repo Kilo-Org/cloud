@@ -18,6 +18,7 @@ import {
   security_findings as findings,
   work_grant_root_retirements as retirements,
 } from '@kilocode/db/schema';
+import { workGrantRuntimeKeys } from '@kilocode/db/unattended-work-grants';
 import { matchesUtsEnvironment } from '@kilocode/web-shared/lib/sts-deployment';
 import {
   UTS_REVIEW_SESSION_RESUME_SCOPE,
@@ -172,7 +173,7 @@ async function activeFinding(input: WorkGrantLink): Promise<boolean> {
         sql`(${mode} IS NULL OR ${mode} = 'all' OR (${mode} = 'selected' AND
           (${agent_configs.config} -> 'selected_repository_ids') @> jsonb_build_array(${repositoryId})))`,
         repositoryNotExcluded(input.root, sql`${repositoryId} #>> '{}'`),
-        sql`${agent_configs.runtime_state} -> 'uts_work_grant_integrations' ->> ${input.root} = ${integrations.id}::text`,
+        sql`${agent_configs.runtime_state} -> ${workGrantRuntimeKeys.integrations} ->> ${input.root} = ${integrations.id}::text`,
         inArray(queue.queue_status, ['pending', 'running']),
         sql`encode(sha256(convert_to(${queue.claim_token}, 'UTF8')), 'hex') = ${attemptId}`,
         sql`${queue.claim_token} ~ '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'`,
@@ -180,7 +181,7 @@ async function activeFinding(input: WorkGrantLink): Promise<boolean> {
         eq(agent_configs.agent_type, 'security_scan'),
         eq(agent_configs.platform, 'github'),
         eq(agent_configs.is_enabled, true),
-        sql`${agent_configs.runtime_state} -> 'uts_work_grants' ->> ${input.root} = ${input.grant_id}`
+        sql`${agent_configs.runtime_state} -> ${workGrantRuntimeKeys.active} ->> ${input.root} = ${input.grant_id}`
       )
     )
     .limit(1);
@@ -243,7 +244,7 @@ async function activeReview(input: WorkGrantLink): Promise<boolean> {
         repositoryNotExcluded(input.root, reviews.provider_repository_id),
         eq(agent_configs.agent_type, 'code_review'),
         eq(agent_configs.is_enabled, true),
-        sql`${agent_configs.runtime_state} -> 'uts_work_grants' ->> ${input.root} = ${input.grant_id}`,
+        sql`${agent_configs.runtime_state} -> ${workGrantRuntimeKeys.active} ->> ${input.root} = ${input.grant_id}`,
         noLaterReviewAttempt(),
         input.scope === UTS_REVIEW_SESSION_RESUME_SCOPE
           ? and(

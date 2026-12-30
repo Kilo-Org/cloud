@@ -8,6 +8,10 @@ import {
 } from '@kilocode/db/organization-entitlement';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { classifyOrganizationEntitlement } from '@kilocode/web-shared/lib/organizations/trial-utils';
+import {
+  readCachedProfileRedirectPath,
+  type ProfileRedirectPathLoadResult,
+} from '@kilocode/web-shared/lib/organizations/profile-redirect-path-cache';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import {
   defaultOrganizationOrderBy,
@@ -24,7 +28,9 @@ function liveMembershipCondition(userId: User['id']) {
 // to no organizations.
 // Note: this only affects where we send them by default (e.g. after login); we
 // do not block direct navigation to personal routes.
-async function resolvePersonalAccountDisabledLandingPath(userId: User['id']): Promise<string> {
+async function resolvePersonalAccountDisabledLandingPath(
+  userId: User['id']
+): Promise<ProfileRedirectPathLoadResult> {
   const [firstOrg] = await db
     .select({ id: organizations.id })
     .from(organization_memberships)
@@ -32,13 +38,16 @@ async function resolvePersonalAccountDisabledLandingPath(userId: User['id']): Pr
     .where(liveMembershipCondition(userId))
     .orderBy(...defaultOrganizationOrderBy())
     .limit(1);
-  return firstOrg ? `/organizations/${firstOrg.id}` : '/connected-accounts';
+  return {
+    path: firstOrg ? `/organizations/${firstOrg.id}` : '/connected-accounts',
+    relatedOrganizationIds: firstOrg ? [firstOrg.id] : [],
+  };
 }
 
 // decides if we want to redirect to /profile or the org page
 // the org page will be redirected to if the user is a member of exactly one organization
 // or if the org is SSO org
-export async function getProfileRedirectPath(user: User) {
+async function loadProfileRedirectPath(user: User): Promise<ProfileRedirectPathLoadResult> {
   // Users whose personal account is disabled have no personal surface;
   // always send them into an organization regardless of org count.
   if (user.personal_account_disabled) {
@@ -50,6 +59,7 @@ export async function getProfileRedirectPath(user: User) {
   const candidates = await db
     .select({
       id: organizations.id,
+      billingParentId: billingOrganization.id,
       isSalesDemo: isSalesDemoSettings(sql`${organizations.settings}`),
       billingEntitlement: billingOrganizationEntitlementFields(),
       latestSeatPurchaseStatus: latestBillingOrganizationSeatPurchaseStatus(),
@@ -61,29 +71,41 @@ export async function getProfileRedirectPath(user: User) {
     .orderBy(...defaultOrganizationOrderBy())
     .limit(2);
 
+  const relatedOrganizationIds = candidates.flatMap(candidate =>
+    candidate.billingParentId ? [candidate.id, candidate.billingParentId] : [candidate.id]
+  );
   const firstCandidate = candidates[0];
   if (!firstCandidate) {
-    return '/profile';
+    return { path: '/profile', relatedOrganizationIds };
   }
 
   // A live sales-demo membership wins so login lands on the demo org.
   if (firstCandidate.isSalesDemo) {
-    return `/organizations/${firstCandidate.id}`;
+    return { path: `/organizations/${firstCandidate.id}`, relatedOrganizationIds };
   }
 
   // Old form sent multi-org users to /profile.
   if (candidates.length > 1) {
-    return '/profile';
+    return { path: '/profile', relatedOrganizationIds };
   }
 
   const billingEntitlement = firstCandidate.billingEntitlement;
   if (!billingEntitlement || billingEntitlement.created_at == null) {
-    return '/profile';
+    return { path: '/profile', relatedOrganizationIds };
   }
   const classification = classifyOrganizationEntitlement({
     organization: billingEntitlement,
     latestSeatPurchaseStatus: firstCandidate.latestSeatPurchaseStatus,
     now: new Date(),
   });
-  return classification.hasEntitlement ? `/organizations/${firstCandidate.id}` : '/profile';
+  return {
+    path: classification.hasEntitlement ? `/organizations/${firstCandidate.id}` : '/profile',
+    relatedOrganizationIds,
+  };
+}
+
+export async function getProfileRedirectPath(user: User) {
+  return readCachedProfileRedirectPath(user.id, Boolean(user.personal_account_disabled), () =>
+    loadProfileRedirectPath(user)
+  );
 }

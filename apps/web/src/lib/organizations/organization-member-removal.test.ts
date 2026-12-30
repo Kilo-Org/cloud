@@ -47,6 +47,10 @@ import {
 import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client';
 import { closeCloudAgentOrgStreams } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
 import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  clearProfileRedirectPathCache,
+  readCachedProfileRedirectPath,
+} from '@kilocode/web-shared/lib/organizations/profile-redirect-path-cache';
 import type * as WebAuthorityHoldModule from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 
 const mockDestroy = jest.fn().mockResolvedValue({ ok: true });
@@ -89,7 +93,6 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-hold', () => {
 
 const authorityEnv = {
   UTS_BROWSER_SESSIONS: 'on',
-  UTS_WEB_AUTHORITY_HOLD: 'on',
 };
 const authoritySubjects: string[] = [];
 
@@ -152,6 +155,7 @@ describe('removeUserFromOrganization', () => {
     jest.mocked(closeCloudAgentOrgStreams).mockClear();
     mockDestroy.mockReset();
     mockDestroy.mockResolvedValue({ ok: true });
+    clearProfileRedirectPathCache();
   });
 
   afterEach(async () => {
@@ -1317,6 +1321,54 @@ describe('removeUserFromOrganization', () => {
     await removeUserFromOrganization(organization.id, nonMember.id);
 
     expect(closeCloudAgentOrgStreams).not.toHaveBeenCalled();
+  });
+
+  test('invalidates the removed member profile redirect cache without evicting other users', async () => {
+    const owner = await insertTestUser();
+    const member = await insertTestUser();
+    const organization = await createOrganization('Test Org', owner.id);
+    await addUserToOrganization(organization.id, member.id, 'member');
+    let memberLoads = 0;
+    let ownerLoads = 0;
+    const memberLoad = async () => {
+      memberLoads += 1;
+      return { path: `/organizations/${organization.id}`, relatedOrganizationIds: [] };
+    };
+    const ownerLoad = async () => {
+      ownerLoads += 1;
+      return { path: '/profile', relatedOrganizationIds: [] };
+    };
+
+    await readCachedProfileRedirectPath(member.id, false, memberLoad);
+    await readCachedProfileRedirectPath(member.id, true, memberLoad);
+    await readCachedProfileRedirectPath(owner.id, false, ownerLoad);
+    expect(memberLoads).toBe(2);
+    expect(ownerLoads).toBe(1);
+
+    await removeUserFromOrganization(organization.id, member.id);
+
+    await readCachedProfileRedirectPath(member.id, false, memberLoad);
+    await readCachedProfileRedirectPath(member.id, true, memberLoad);
+    await readCachedProfileRedirectPath(owner.id, false, ownerLoad);
+    expect(memberLoads).toBe(4);
+    expect(ownerLoads).toBe(1);
+  });
+
+  test('keeps cached profile redirect path when no membership was removed', async () => {
+    const owner = await insertTestUser();
+    const nonMember = await insertTestUser();
+    const organization = await createOrganization('Test Org', owner.id);
+    let loads = 0;
+    const load = async () => {
+      loads += 1;
+      return { path: '/profile', relatedOrganizationIds: [] };
+    };
+
+    await readCachedProfileRedirectPath(nonMember.id, false, load);
+    await removeUserFromOrganization(organization.id, nonMember.id);
+    await readCachedProfileRedirectPath(nonMember.id, false, load);
+
+    expect(loads).toBe(1);
   });
 
   test('completes removal when Cloud Agent stream close fails', async () => {

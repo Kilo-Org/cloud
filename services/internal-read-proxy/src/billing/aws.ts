@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { encodeRouteOutput, type RouteExecutionOutput } from '../routes';
 import {
   UPSTREAM_UNAVAILABLE,
+  createMemoizedRedactor,
   fetchBoundedUpstream,
   fetchBoundedUpstreamWithTimeout,
   redactSensitive,
@@ -209,6 +210,7 @@ export async function executeAwsCostExplorer(args: {
       if (!parsed.success) {
         return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
       }
+      const redact = createMemoizedRedactor(redactSensitive);
       const allRows: BillingAwsCostRow[] = [];
       for (const period of parsed.data.ResultsByTime ?? []) {
         for (const group of period.Groups ?? []) {
@@ -220,10 +222,10 @@ export async function executeAwsCostExplorer(args: {
           allRows.push({
             periodStart: period.TimePeriod.Start,
             periodEnd: period.TimePeriod.End,
-            service: redactSensitive(group.Keys[0] ?? 'unknown'),
-            dimension: redactSensitive(group.Keys[1] ?? 'all'),
+            service: redact(group.Keys[0] ?? 'unknown'),
+            dimension: redact(group.Keys[1] ?? 'all'),
             unblendedCost: cost,
-            currency: redactSensitive(unblended?.Unit ?? 'USD'),
+            currency: redact(unblended?.Unit ?? 'USD'),
             usageQuantity: usageQty,
           });
         }

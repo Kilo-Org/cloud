@@ -3,9 +3,9 @@
 The Web app pushes a mirror snapshot of each account to UTS on the runtime paths below. The bulk
 backfill scanner is gone: every account that existed when the backfill ran has been imported, so
 the mirror now follows live user activity only. The `uts-account-import` cron stays as the
-scheduled drain for the live account-copy outbox rows that activity queues: with
-`UTS_ACCOUNT_IMPORT_DRAIN=all` it dispatches queued snapshots, and with the drain off it returns
-without reading secrets or doing work. It never
+scheduled drain for the live account-copy outbox rows that activity queues: it dispatches queued
+snapshots in production and local serving deployments, and returns
+without reading secrets or doing work outside one. It never
 scans accounts and never takes a user selector or mode from a request.
 
 ## When a snapshot is sent
@@ -60,13 +60,11 @@ lease.
 
 `GET /api/cron/uts-web-authority` answers `200` with `{ "enabled": false }` when account copy is
 disabled, or no production UTS environment resolves, before it reads `CRON_SECRET`. A configured
-run answers `401` without the cron secret. A run that does not publish
-(`UTS_WEB_AUTHORITY_HEARTBEAT` not `on`) answers `200` with `ready: false` whatever the drain
-counts, and an accepted renewal answers `200` with `ready: true`. With publishing on and readiness
-not established, the run answers `503` with `ready: false`: it fails on a disabled drain, a dead,
+run answers `401` without the cron secret. An accepted renewal answers `200` with
+`ready: true`. When readiness
+is not established, the run answers `503` with `ready: false`: it fails on a disabled drain, a dead,
 retry or expired row, an unsettled hold, or a refused renewal. Hold draining, non-blocking readiness
-renewal, and writer transaction validation still require `UTS_WEB_AUTHORITY_HOLD=on`; without it
-they stay disabled even when account copy is enabled.
+renewal, and writer transaction validation run whenever account copy is enabled.
 
 Confirmed deletion erases the raw queue ID if a row exists and leaves a keyed fence, even after
 producers are paused. Only a genuinely absent import table permits deletion to continue without

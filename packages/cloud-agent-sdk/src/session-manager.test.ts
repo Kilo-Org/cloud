@@ -5953,6 +5953,61 @@ describe('createSessionManager', () => {
       );
     });
 
+    it('keeps unchanged sibling child arrays stable across another child-part delta', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+
+      mockSession.connect.mockImplementation(() => {
+        mockSessionCallbacks.onSessionCreated?.({ id: 'ses-root' });
+      });
+
+      await mgr.switchSession(kiloId('ses-root'));
+      if (!latestStorage) throw new Error('expected session storage');
+
+      const childOne = createStoredMessage('msg-child-1', 'child-1', 'assistant');
+      const childOnePart = stubTextPart({
+        id: 'part-child-1',
+        sessionID: 'child-1',
+        messageID: childOne.info.id,
+        text: 'hel',
+      });
+      const childTwo = createStoredMessage('msg-child-2', 'child-2', 'assistant');
+      const childTwoPart = stubTextPart({
+        id: 'part-child-2',
+        sessionID: 'child-2',
+        messageID: childTwo.info.id,
+        text: 'sibling',
+      });
+
+      latestStorage.upsertMessage(childOne.info);
+      latestStorage.upsertPart(childOne.info.id, childOnePart);
+      latestStorage.upsertMessage(childTwo.info);
+      latestStorage.upsertPart(childTwo.info.id, childTwoPart);
+
+      const before = atomValue<(childSessionId: string) => StoredMessage[]>(
+        config.store,
+        mgr.atoms.childMessages
+      );
+      const childOneBefore = before('child-1');
+      const childTwoBefore = before('child-2');
+      expect(childOneBefore).toHaveLength(1);
+      expect(childTwoBefore).toHaveLength(1);
+      expect(before('child-missing')).toBe(before('child-other-missing'));
+
+      latestStorage.applyPartDelta(childOne.info.id, childOnePart.id, 'text', 'lo');
+
+      const after = atomValue<(childSessionId: string) => StoredMessage[]>(
+        config.store,
+        mgr.atoms.childMessages
+      );
+      expect(after).not.toBe(before);
+      const childOneAfter = after('child-1');
+      expect(childOneAfter).not.toBe(childOneBefore);
+      expect((childOneAfter[0]?.parts[0] as TextPart | undefined)?.text).toBe('hello');
+      expect(after('child-2')).toBe(childTwoBefore);
+      expect(after('child-missing')).toBe(before('child-missing'));
+    });
+
     it('keeps the childMessages getter and child rows stable across root-row deltas', async () => {
       const config = createMockConfig();
       const mgr = createSessionManager(config);

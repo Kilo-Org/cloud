@@ -55,6 +55,37 @@ describe('/enkrypt-usage ingress specifics', () => {
     );
   });
 
+  it('logs trace_id on a traced batch without changing the strict envelope', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const traceparent = `00-${traceId}-00f067aa0ba902b7-01`;
+    const second = {
+      ...enkryptRecord,
+      id: '1f2e3d4c-5b6a-4978-8a9b-0c1d2e3f4a5b',
+      microdollarUsageId: '2a3b4c5d-6e7f-4081-92a3-b4c5d6e7f809',
+    };
+    const response = await handleFetch(
+      ingress.post(
+        '/enkrypt-usage',
+        JSON.stringify({ records: [enkryptRecord, second] }),
+        `Bearer ${taggedUsagePublishSecret}`,
+        'POST',
+        { traceparent, tracestate: 'kilo=test' }
+      ),
+      ingress.env()
+    );
+    expect(response.status).toBe(202);
+    expect(ingress.send).toHaveBeenCalledExactlyOnceWith(
+      {
+        kind: 'enkrypt_usage_batch',
+        v: 1,
+        record: { records: [enkryptRecord, second] },
+      },
+      { contentType: 'json' }
+    );
+    expect(ingress.logs()[0]).toMatchObject({ trace_id: traceId });
+    expect(ingress.logs()[1]).toMatchObject({ trace_id: traceId });
+  });
+
   it('rejects a batch over the maximum number of records', async () => {
     const response = await handleFetch(
       ingress.post(

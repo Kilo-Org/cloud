@@ -1,4 +1,4 @@
-import { useRouter } from 'expo-router';
+import { type Href, useRouter } from 'expo-router';
 import { type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -19,7 +19,7 @@ import { SheetHeader } from '@/components/sheet-header';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { ConfigureRow } from '@/components/ui/configure-row';
-import { Crown, Share2 } from '@/components/ui/icons';
+import { Crown, Share2, UserPlus } from '@/components/ui/icons';
 import { KvRow } from '@/components/ui/kv-row';
 import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
@@ -133,16 +133,28 @@ function KiloPassErrorScreen({ onRetry }: { onRetry: () => void }) {
   );
 }
 
-function ShareReferralRow() {
+function ReferralRows() {
   const { t } = useTranslation();
-  const label = t('kiloPass.shareReferral');
+  const router = useRouter();
+  const shareLabel = t('kiloPass.shareReferral');
+  const rewardsLabel = t('kiloPass.referrals.rowTitle');
   return (
     <RowGroup>
       <ConfigureRow
         icon={Share2}
-        title={label}
+        title={shareLabel}
         onPress={() => {
-          void openAppShellHandoff({ page: 'kilo-pass-refer' }, { label, retryOnError: true });
+          void openAppShellHandoff(
+            { page: 'kilo-pass-refer' },
+            { label: shareLabel, retryOnError: true }
+          );
+        }}
+      />
+      <ConfigureRow
+        icon={UserPlus}
+        title={rewardsLabel}
+        onPress={() => {
+          router.push('/(app)/kilo-pass-referrals' as Href);
         }}
       />
     </RowGroup>
@@ -191,7 +203,7 @@ function KiloPassDetailBody({
             ))}
           </RowGroup>
         ) : null}
-        <ShareReferralRow />
+        <ReferralRows />
         <KiloPassManagementSections subscription={subscription} scheduledChange={scheduledChange} />
         <KiloPassCreditHistorySection history={creditHistory} />
         {/* A store-sold pass has no Stripe invoices, and the read rejects one. */}
@@ -216,7 +228,7 @@ function KiloPassMessageBody({ title, description }: { title: string; descriptio
             description={description}
           />
         </View>
-        <ShareReferralRow />
+        <ReferralRows />
       </DetailScreenScrollView>
     </KiloPassFrame>
   );
@@ -245,7 +257,7 @@ function KiloPassEndedBody({
           <Text variant="large">{detail.planLabel}</Text>
           <Text variant="muted">{detail.endedLabel}</Text>
         </View>
-        <ShareReferralRow />
+        <ReferralRows />
         <KiloPassCreditHistorySection history={creditHistory} />
         {/* A store-sold pass has no Stripe invoices, and the read rejects one. */}
         {!isStoreManagedPass(subscription) && (

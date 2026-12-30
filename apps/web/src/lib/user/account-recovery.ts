@@ -5,6 +5,7 @@ import {
   cloud_agent_webhook_triggers,
   kilocode_users,
   magic_link_tokens,
+  normalizedEmailSql,
   organization_memberships,
   organizations,
   passkey_credentials,
@@ -13,7 +14,6 @@ import {
   user_auth_provider,
 } from '@kilocode/db/schema';
 import { getDeliveredEmailAddress, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
-import { isGmailEmailDomain } from '@kilocode/uts-contracts';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
@@ -314,25 +314,19 @@ export async function resetAccountToMagicLink(
       .where(eq(kilocode_users.id, kiloUserId));
     // Tokens are stored under the delivered address at issuance, so a lookup
     // by the account's exact or normalized spelling misses mixed-case and
-    // `+tag`/Gmail-dot spellings of the same mailbox. Scan the account's
-    // normalized domain but preserve alias tokens owned by a different account.
+    // `+tag`/Gmail-dot spellings of the same mailbox. Match the indexed
+    // normalized-email expression directly, then preserve alias tokens owned
+    // by a different account.
     const normalizedAccountEmail = normalizeEmail(user.email);
-    const accountDomain = normalizedAccountEmail.slice(normalizedAccountEmail.lastIndexOf('@') + 1);
-    const candidateDomains = isGmailEmailDomain(accountDomain)
-      ? ['gmail.com', 'googlemail.com']
-      : [accountDomain];
-    const candidates = await tx
+    const matchingTokens = await tx
       .select({ token_hash: magic_link_tokens.token_hash, email: magic_link_tokens.email })
       .from(magic_link_tokens)
       .where(
         and(
-          inArray(sql`lower(split_part(${magic_link_tokens.email}, '@', 2))`, candidateDomains),
+          eq(normalizedEmailSql(magic_link_tokens.email), normalizedAccountEmail),
           isNull(magic_link_tokens.consumed_at)
         )
       );
-    const matchingTokens = candidates.filter(
-      row => normalizeEmail(row.email) === normalizedAccountEmail
-    );
     const accountEmail = user.email.toLowerCase();
     const aliases = new Set<string>();
     for (const { email } of matchingTokens) {

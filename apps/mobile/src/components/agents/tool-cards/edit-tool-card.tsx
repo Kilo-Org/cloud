@@ -8,6 +8,7 @@ import { buildToolDiffModel } from '../tool-diff-model';
 import { ToolDiffPreview } from '../tool-diff-preview';
 import { toolInputFields } from '../tool-input-fields';
 import { ToolCardRow } from './tool-card-row';
+import { ToolDiagnostics } from './tool-diagnostics';
 import { ToolErrorText } from './tool-error-text';
 
 function EditFallbackBody({
@@ -59,6 +60,7 @@ export function EditToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
   return (
     <View className="gap-2">
       {body}
+      <ToolDiagnostics part={part} />
       <ToolErrorText error={error} />
     </View>
   );

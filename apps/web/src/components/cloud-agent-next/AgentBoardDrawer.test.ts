@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import type { AgentBoard } from '@kilocode/session-ingest-contracts';
 import type { AgentBoardState } from '@kilocode/cloud-agent-sdk/agent-board';
 import { toSafeHttpUrl } from '@/lib/safe-http-url';
+import type * as AgentBoardModule from './agent-board';
 
 type MarkdownProps = {
   children: string;
@@ -15,6 +16,7 @@ type MarkdownProps = {
   };
 };
 const mockMarkdownProps: MarkdownProps[] = [];
+const mockSheetRetention = { retainClosedContent: false };
 
 jest.mock('./CloudAgentProvider', () => ({ useManager: jest.fn() }));
 jest.mock('react-markdown', () => ({
@@ -45,22 +47,30 @@ jest.mock('@/components/ui/sheet', () => {
       const { open, onOpenChange } = useContext(SheetState);
       return cloneElement(children, { onClick: () => onOpenChange(!open) });
     },
-    SheetContent: ({ children }: { children?: React.ReactNode }) =>
-      useContext(SheetState).open
-        ? createElement('div', { 'data-slot': 'sheet-content' }, children)
-        : null,
+    SheetContent: ({ children }: { children?: React.ReactNode }) => {
+      const { open } = useContext(SheetState);
+      if (!open && !mockSheetRetention.retainClosedContent) return null;
+      return createElement('div', { 'data-slot': 'sheet-content' }, children);
+    },
     SheetHeader: stub('sheet-header'),
     SheetTitle: stub('sheet-title'),
     SheetDescription: stub('sheet-description'),
   };
 });
 
+jest.mock('./agent-board', () => {
+  const actual = jest.requireActual<typeof AgentBoardModule>('./agent-board');
+  return { ...actual, projectAgentBoard: jest.fn(actual.projectAgentBoard) };
+});
+
 import { AgentBoardDrawer } from './AgentBoardDrawer';
+import { projectAgentBoard } from './agent-board';
+const projectAgentBoardMock = projectAgentBoard as jest.MockedFunction<typeof projectAgentBoard>;
 
 function boardAt(
   revision: number,
-  options: { fromLabel?: string; extraMessages?: AgentBoard['messages'] } = {}
-): AgentBoardState {
+  options: { fromLabel?: string; extraMessages?: AgentBoard['messages']; hasMore?: boolean } = {}
+): { status: 'current'; board: AgentBoard } {
   const board: AgentBoard = {
     ownerSessionID: 'ses_root',
     revision,
@@ -76,7 +86,7 @@ function boardAt(
       },
       ...(options.extraMessages ?? []),
     ],
-    hasMore: false,
+    hasMore: options.hasMore ?? false,
   };
   return { status: 'current', board };
 }
@@ -90,6 +100,8 @@ describe('AgentBoardDrawer', () => {
 
   beforeEach(() => {
     mockMarkdownProps.length = 0;
+    mockSheetRetention.retainClosedContent = false;
+    projectAgentBoardMock.mockClear();
     const requireFromHere = createRequire(__filename);
     const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
     const { window, document } = (
@@ -117,7 +129,9 @@ describe('AgentBoardDrawer', () => {
   });
 
   afterEach(() => {
+    mockSheetRetention.retainClosedContent = false;
     act(() => root.unmount());
+    jest.restoreAllMocks();
     previous.forEach((value, key) => {
       globals[key] = value;
     });
@@ -140,6 +154,24 @@ describe('AgentBoardDrawer', () => {
   it('renders nothing for an inactive board', () => {
     render({ status: 'inactive' });
     expect(container.innerHTML).toBe('');
+  });
+
+  it('renders nothing for a board with no messages and does not project it', () => {
+    render({ status: 'current', board: { ...boardAt(1).board, messages: [] } });
+    expect(container.innerHTML).toBe('');
+    expect(projectAgentBoardMock).not.toHaveBeenCalled();
+  });
+
+  it('does not project the board while the drawer is closed', () => {
+    const onOpenChildSession = render(boardAt(1));
+    expect(trigger()).not.toBeNull();
+    expect(projectAgentBoardMock).not.toHaveBeenCalled();
+    render(boardAt(2), onOpenChildSession);
+    expect(trigger()?.getAttribute('aria-label')).toBe('Board, new messages');
+    expect(projectAgentBoardMock).not.toHaveBeenCalled();
+    click(trigger());
+    expect(projectAgentBoardMock).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-slot="sheet-content"]')).not.toBeNull();
   });
 
   it('shows the unread dot for a revision newer than the one seen', () => {
@@ -206,6 +238,143 @@ describe('AgentBoardDrawer', () => {
     render(boardAt(2, { fromLabel: 'Reviewer' }));
     expect(mockMarkdownProps).toHaveLength(2);
     expect(container.querySelector('button[title="Open Reviewer transcript"]')).not.toBeNull();
+  });
+
+  it('bounds oversized bodies passed to Markdown while preserving short bodies', () => {
+    const oversized = 'x'.repeat(5000);
+    render(
+      boardAt(1, {
+        extraMessages: [
+          {
+            id: 'board_big',
+            timestamp: 2,
+            from: 'main',
+            to: 'ses_child',
+            type: 'MESSAGE',
+            body: oversized,
+          },
+        ],
+      })
+    );
+    click(trigger());
+    const shortProps = mockMarkdownProps.find(props => props.children.startsWith('Done'));
+    const boundedProps = mockMarkdownProps.find(props => props.children.startsWith('xxxx'));
+    expect(shortProps?.children).toBe('Done ![pixel](https://example.invalid/pixel)');
+    expect(boundedProps).toBeDefined();
+    expect(boundedProps!.children.length).toBeGreaterThan(0);
+    expect(boundedProps!.children.length).toBeLessThan(oversized.length);
+    expect(oversized.startsWith(boundedProps!.children)).toBe(true);
+  });
+
+  it('keeps oversized inline and reference links valid at the preview boundary', () => {
+    const inlineBody = `[inline](https://example.com/${'x'.repeat(3000)})`;
+    const referenceBody = `[reference][target]\n\n${'y'.repeat(3000)}\n\n[target]: https://example.com/ref`;
+    render(
+      boardAt(1, {
+        extraMessages: [
+          {
+            id: 'board_inline',
+            timestamp: 2,
+            from: 'main',
+            to: 'ses_child',
+            type: 'MESSAGE',
+            body: inlineBody,
+          },
+          {
+            id: 'board_reference',
+            timestamp: 3,
+            from: 'main',
+            to: 'ses_child',
+            type: 'MESSAGE',
+            body: referenceBody,
+          },
+        ],
+      })
+    );
+    click(trigger());
+    const inline = mockMarkdownProps.find(props => props.children.startsWith('[inline]'));
+    const reference = mockMarkdownProps.find(props => props.children.startsWith('[reference]'));
+    expect(inline?.children.length).toBeLessThan(inlineBody.length);
+    expect(reference?.children.length).toBeLessThan(referenceBody.length);
+    expect(inline?.children).toBe('[inline](https://example.invalid/preview)');
+    expect(inline?.children).toMatch(/^\[inline\]\([^)]+\)$/);
+    expect(reference?.children.startsWith('[reference][target]')).toBe(true);
+    expect(reference?.children).toContain('\n\n[target]: https://example.com/ref');
+    expect(reference?.children).toMatch(/^\[reference\]\[target\][\s\S]*\n\n\[target\]: \S+$/);
+  });
+
+  it('keeps the last projected messages visible while the drawer animates closed', () => {
+    mockSheetRetention.retainClosedContent = true;
+    render({ status: 'current', board: { ...boardAt(1).board, hasMore: true } });
+    click(trigger());
+    expect(container.textContent).toContain('Showing the latest 1 messages');
+    click(trigger());
+    expect(container.querySelector('[data-slot="sheet-content"]')).not.toBeNull();
+    expect(container.textContent).toContain('Showing the latest 1 messages');
+    expect(container.textContent).toContain('Done');
+  });
+
+  it('bounds total lookahead work for crafted delimiter-heavy bodies', () => {
+    const backtickRuns: string[] = [];
+    let length = 0;
+    for (let run = 1; length < 100_000; run++) {
+      backtickRuns.push('`'.repeat(run));
+      length += run + 1;
+    }
+    const adversarial = `${'['.repeat(1456)}${backtickRuns.join('x')}`;
+    render(
+      boardAt(1, {
+        extraMessages: [
+          {
+            id: 'board_adversarial',
+            timestamp: 2,
+            from: 'main',
+            to: 'ses_child',
+            type: 'MESSAGE',
+            body: adversarial,
+          },
+        ],
+      })
+    );
+    click(trigger());
+    const props = mockMarkdownProps.find(entry => entry.children.startsWith('['));
+    expect(props).toBeDefined();
+    expect(props!.children.length).toBeLessThanOrEqual(2000);
+    expect(adversarial.startsWith(props!.children)).toBe(true);
+  });
+
+  it('checks each distinct unmatched delimiter once against the remainder', () => {
+    const body = `${'*_'.repeat(100)}[a](${'x'.repeat(5000)})${'y'.repeat(20_000)}`;
+    const originalIncludes = String.prototype.includes;
+    let longRemainderScans = 0;
+    const spy = jest.spyOn(String.prototype, 'includes').mockImplementation(function (
+      this: string,
+      search: string,
+      position?: number
+    ) {
+      if (this.length > 1000) longRemainderScans++;
+      return originalIncludes.call(this, search, position);
+    });
+    try {
+      render(
+        boardAt(1, {
+          extraMessages: [
+            {
+              id: 'board_delimiters',
+              timestamp: 2,
+              from: 'main',
+              to: 'ses_child',
+              type: 'MESSAGE',
+              body,
+            },
+          ],
+        })
+      );
+      click(trigger());
+    } finally {
+      spy.mockRestore();
+    }
+    expect(longRemainderScans).toBeLessThanOrEqual(4);
   });
 
   it('shows an agent image as its label and keeps an unsafe link as text', () => {

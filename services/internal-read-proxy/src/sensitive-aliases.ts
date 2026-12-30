@@ -1,7 +1,7 @@
 import { isSensitiveFieldKey } from './upstream';
 
 /** One token of a query expression: a column or function name, or anything else. */
-export type ExpressionToken = { kind: 'name' | 'other'; text: string };
+export type ExpressionToken = { kind: 'name' | 'other'; text: string; dynamic?: boolean };
 
 /**
  * A column a query derives: every name its value can appear under, and the expression it reads.
@@ -44,35 +44,74 @@ const CALL_KINDS: Record<string, 'counting' | 'numeric'> = {
 };
 /** LLM usage columns (`inputTokens`, `usage.total_tokens`) are measurements, not credentials. */
 const USAGE_MEASURE_RE =
-  /(?:input|output|prompt|completion|total|cached?|reasoning|usage)[a-z_.]*tokens$/i;
+  /^(?:usage[_.]?)?(?:(?:total_?)?(?:(?:input|output|prompt|completion|total|cached?|reasoning|(?:cache_?(?:read|write|hit|creation)|(?:un)?cached)(?:_?(?:input|output))?)|usage)_?tokens)$/i;
 const TOKENS_SUFFIX_RE = /tokens$/i;
 
 type CallKind = 'counting' | 'numeric' | null;
 
-/** `pack_all()` reads every column of the row, derived ones included. */
-const ANY_COLUMN = '*';
 /** Matching is quadratic in a name's segments, so a longer name counts as sensitive. */
 const MAX_NAME_LENGTH = 256;
+/** Boundary pairs are enumerated below, so names with more segments are treated as sensitive. */
+const MAX_NAME_SEGMENTS = 32;
+
+function isAlnumCode(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isDigitCode(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
 
 /**
- * Every column a reference to `name` can read, or null when the name is too long to judge: each
- * run of whole segments (`b`, `x.y` and `set_b` in `make_set_b` or `max_x.y`), because the
- * upstream names an unaliased `max(b)` as `max_b`. A join can also suffix a repeated column with a
- * number. A generated `count_b` or `dcount_b` holds no value of `b`, so it matches only itself.
+ * Every column a reference to `name` can read, or null when the name is too long or segmented to
+ * judge: each run of whole segments (`b`, `x.y` and `set_b` in `make_set_b` or `max_x.y`), because
+ * the upstream names an unaliased `max(b)` as `max_b`. A join can also suffix a repeated column
+ * with a number. A generated `count_b` or `dcount_b` holds no value of `b`, so it matches only
+ * itself.
  */
 function readableNames(name: string): string[] | null {
-  if (name.length > MAX_NAME_LENGTH) return null;
-  const lastStart = /^d?count(?:if)?_/i.test(name) ? 1 : name.length;
-  const names: string[] = [];
-  for (let start = 0; start < lastStart; start += 1) {
-    if (start > 0 && /[A-Za-z0-9]/.test(name[start - 1])) continue;
-    for (let end = start + 1; end <= name.length; end += 1) {
-      if (end < name.length && /[A-Za-z0-9]/.test(name[end])) continue;
-      const run = name.slice(start, end);
-      names.push(run, run.replace(/\d+$/, ''));
+  const length = name.length;
+  if (length > MAX_NAME_LENGTH) return null;
+  const countPrefixed = /^d?count(?:if)?_/i.test(name);
+  const starts: number[] = countPrefixed ? [0] : [];
+  const ends: number[] = [];
+  for (let i = 0; i < length; i += 1) {
+    if (!countPrefixed && (i === 0 || !isAlnumCode(name.charCodeAt(i - 1)))) {
+      starts.push(i);
+    }
+    if (i + 1 === length || !isAlnumCode(name.charCodeAt(i + 1))) {
+      ends.push(i + 1);
     }
   }
-  return names.filter(run => run !== '');
+  if (!countPrefixed && (starts.length > MAX_NAME_SEGMENTS || ends.length > MAX_NAME_SEGMENTS)) {
+    return null;
+  }
+  const names: string[] = [];
+  for (const start of starts) {
+    for (const end of ends) {
+      if (end <= start) continue;
+      const run = name.slice(start, end);
+      names.push(run);
+      let strippedEnd = end;
+      while (strippedEnd > start && isDigitCode(name.charCodeAt(strippedEnd - 1))) {
+        strippedEnd -= 1;
+      }
+      if (strippedEnd > start) names.push(name.slice(start, strippedEnd));
+    }
+  }
+  return names;
+}
+
+/**
+ * Whether the bracket at `open` is a runtime field lookup. A producer can set `dynamic: false`
+ * on tokens whose brackets are only indexing (such as SQL subscripts), opting out of the
+ * multi-token fallback.
+ */
+function isDynamicSubscript(expression: readonly ExpressionToken[], open: number): boolean {
+  const first = expression[open + 1];
+  return (
+    first?.dynamic === true || (first?.dynamic !== false && expression[open + 2]?.text !== ']')
+  );
 }
 
 /** The path `a.b`, `a['b']` or `a[0].b` that starts at `start`, and the index of its last token. */
@@ -86,8 +125,9 @@ function readPath(
     const at = expression[last + 1]?.text === ']' ? last + 2 : last + 1;
     const next = expression[at + 1];
     const isMember = expression[at]?.text === '.' && next?.kind === 'name';
+    const isDynamic = expression[at]?.text === '[' && isDynamicSubscript(expression, at);
     const isIndex = expression[at]?.text === '[' && expression[at + 2]?.text === ']';
-    if (!isMember && !isIndex) return { parts, last };
+    if (isDynamic || (!isMember && !isIndex)) return { parts, last };
     if (next?.kind === 'name') parts.push(next.text);
     last = at + 1;
   }
@@ -113,6 +153,13 @@ function readNames(expression: readonly ExpressionToken[]): ReadonlySet<string> 
       } else if (text === ')') {
         closedCall = call;
         call = calls.pop() ?? null;
+      } else if (
+        text === '[' &&
+        call !== 'counting' &&
+        (previous?.kind === 'name' || previous?.text === ']' || previous?.text === ')') &&
+        isDynamicSubscript(expression, i)
+      ) {
+        return null;
       }
       continue;
     }
@@ -123,7 +170,7 @@ function readNames(expression: readonly ExpressionToken[]): ReadonlySet<string> 
     i = last;
     if (next?.kind === 'other' && next.text === '(') {
       const called = parts.pop();
-      if (called?.toLowerCase() === 'pack_all') reads.add(ANY_COLUMN);
+      if (called?.toLowerCase() === 'pack_all') return null;
       if (parts.length === 0) continue;
     }
     // APL lexes `a-b` as one word, so test each side of the hyphen too.
@@ -163,7 +210,7 @@ export function sensitiveDerivedNames(columns: readonly DerivedColumn[]): Readon
   }
   for (const name of derived) {
     // Reading `a` also reads a derived `a.b`. No key in `readers` is longer than the bound.
-    const read = [ANY_COLUMN, name];
+    const read = [name];
     let dot = name.indexOf('.');
     while (dot !== -1 && dot <= MAX_NAME_LENGTH) {
       read.push(name.slice(0, dot));

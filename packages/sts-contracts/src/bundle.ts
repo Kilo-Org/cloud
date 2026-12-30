@@ -15,7 +15,7 @@ export const WORKER_ENV_ERROR_MESSAGE = 'WORKER_ENV must be either "production" 
  * other value, an absent one included, fails closed as `undefined`.
  */
 export function parseWorkerEnvironment(value: string | undefined): StsEnvironment | undefined {
-  return value === 'production' || value === 'development' ? value : undefined;
+  return STS_ENVIRONMENTS.find(environment => environment === value);
 }
 
 /** Classifies a Worker's deployment selector, refusing anything but production or development. */
@@ -28,6 +28,16 @@ export function requireWorkerEnvironment(value: string | undefined): StsEnvironm
 /** Canonical secret names: `<SERVICE>_<PURPOSE>`, no environment suffix. */
 export const SecretNameSchema = z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/);
 export type SecretName = z.infer<typeof SecretNameSchema>;
+
+/** Secret-bearing fields on a top-level STS policy document. */
+export const STS_POLICY_SECRET_FIELDS = ['secrets', 'localOnlySecrets'] as const;
+
+/** Secret-bearing fields on an STS environment grant entry. */
+export const STS_POLICY_ENV_GRANT_SECRET_FIELDS = [
+  'secrets',
+  'localOnlySecrets',
+  'aliases',
+] as const;
 
 export const BundleEtagSchema = z.string().regex(/^"[A-Za-z0-9_-]{16,96}"$/);
 
@@ -124,12 +134,37 @@ export type CallerDeniedReason = (typeof CALLER_DENIED_REASONS)[number];
 /** Non-retryable: the caller cannot get a bundle until its identity or policy changes. */
 export const BUNDLE_DENIED_REASONS = CALLER_DENIED_REASONS;
 
+/** HTTP status for a caller-denied reason: 401 when identity was rejected, 403 otherwise. */
+export function callerDeniedHttpStatus(reason: string): 401 | 403 {
+  return reason === 'identity_rejected' ? 401 : 403;
+}
+
 /** Retryable: the caller should retry after `retryAfterSeconds` and keep serving its last good copy. */
 export const BUNDLE_UNAVAILABLE_REASONS = [
   'manager_unreachable_no_copy',
   'audit_write_failed',
   'internal',
 ] as const;
+
+/** Canonical reasons a secret cannot be read from a bundle. */
+export const SECRET_UNAVAILABLE_REASONS = [
+  'missing',
+  'not_granted',
+  'denied',
+  'unavailable',
+] as const;
+export type SecretUnavailableReason = (typeof SECRET_UNAVAILABLE_REASONS)[number];
+
+export const SECRET_UNAVAILABLE_RETRYABLE: Readonly<Record<SecretUnavailableReason, boolean>> = {
+  missing: false,
+  not_granted: false,
+  denied: false,
+  unavailable: true,
+};
+
+export function isSecretUnavailableReason(value: unknown): value is SecretUnavailableReason {
+  return typeof value === 'string' && Object.hasOwn(SECRET_UNAVAILABLE_RETRYABLE, value);
+}
 
 const DeniedBundleSchema = z.strictObject({
   status: z.literal('denied'),
@@ -166,7 +201,7 @@ export function bundleResultHttpStatus(result: BundleResult): 200 | 304 | 401 | 
     case 'not_modified':
       return 304;
     case 'denied':
-      return result.reason === 'identity_rejected' ? 401 : 403;
+      return callerDeniedHttpStatus(result.reason);
     case 'unavailable':
       return 503;
   }

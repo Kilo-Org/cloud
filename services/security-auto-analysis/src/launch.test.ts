@@ -1797,3 +1797,182 @@ describe('startSecurityAnalysis finding metadata serialization', () => {
     });
   });
 });
+
+describe('startSecurityAnalysis failure telemetry', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(tryAcquireAnalysisStartLease).mockResolvedValue(true);
+    vi.mocked(generateControlToken).mockResolvedValue('control-token');
+    vi.mocked(generateTriageToken).mockResolvedValue('triage-token');
+    vi.mocked(setFindingPending).mockResolvedValue('written');
+    vi.mocked(clearSupersededAnalysisStatus).mockResolvedValue(undefined);
+    vi.mocked(transitionAnalysisStartLifecycle).mockResolvedValue({ transitioned: true });
+    vi.mocked(readAnalysisCreditAdmission).mockResolvedValue({ outcome: 'admitted' });
+  });
+
+  async function runFailure(
+    error: unknown,
+    options: {
+      finding?: Record<string, unknown>;
+      environment?: string;
+      lifecycleClaim?: Record<string, unknown>;
+      githubRepo?: string;
+    } = {}
+  ) {
+    vi.mocked(getSecurityFindingById).mockResolvedValue({
+      ...finding,
+      ...options.finding,
+    } as never);
+    vi.mocked(triageSecurityFinding).mockRejectedValue(error);
+    const log = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    try {
+      const base = createParams(false, vi.fn() as never);
+      const result = await startSecurityAnalysis({
+        ...base,
+        env:
+          options.environment !== undefined
+            ? ({ ...base.env, ENVIRONMENT: options.environment } as CloudflareEnv)
+            : base.env,
+        lifecycleClaim: {
+          ...base.lifecycleClaim,
+          ...(options.lifecycleClaim ?? {}),
+        } as typeof base.lifecycleClaim,
+        ...(options.githubRepo !== undefined ? { githubRepo: options.githubRepo } : {}),
+      });
+      const calls = log.mock.calls.map(call => call);
+      return {
+        result,
+        calls,
+        payload: calls[0]?.[1] as Record<string, unknown> | undefined,
+      };
+    } finally {
+      log.mockRestore();
+    }
+  }
+
+  it('logs exception, bounded error, status, owner, repo, and environment on direct failures', async () => {
+    const error = Object.assign(new Error('direct failure'), {
+      name: 'UpstreamFailure',
+      code: 'ERR_UPSTREAM',
+      httpStatus: 502,
+    });
+
+    const { result, calls, payload } = await runFailure(error);
+
+    expect(result).toEqual({
+      started: false,
+      error: 'direct failure',
+      failureNeedsLifecycleTransition: true,
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.[0]).toBe('startSecurityAnalysis failed');
+    expect(payload).toMatchObject({
+      finding_id: finding.id,
+      correlation_id: expect.any(String),
+      error: 'direct failure',
+      exception_name: 'UpstreamFailure',
+      error_code: 'ERR_UPSTREAM',
+      response_status: 502,
+      response_status_class: '5xx',
+      owner_type: 'org',
+      owner_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      repo_full_name: 'kilo/repo',
+      worker_environment: 'development',
+    });
+  });
+
+  it('extracts nested cause metadata and response status for user-owned findings', async () => {
+    const cause = Object.assign(new Error('root cause'), {
+      code: '23505',
+      response: { status: 503 },
+    });
+    const error = new Error('wrapped failure', { cause });
+
+    const { calls, payload } = await runFailure(error, {
+      finding: {
+        owned_by_organization_id: null,
+        owned_by_user_id: 'user-123',
+        repo_full_name: 'kilo/stored-repo',
+      },
+      githubRepo: 'kilo/override-repo',
+      environment: 'production',
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(payload).toMatchObject({
+      error: 'wrapped failure',
+      exception_name: 'Error',
+      error_code: '23505',
+      response_status: 503,
+      response_status_class: '5xx',
+      owner_type: 'user',
+      owner_id: 'user-123',
+      repo_full_name: 'kilo/override-repo',
+      worker_environment: 'production',
+    });
+  });
+
+  it('drops unbounded error codes, unsafe exception names, and out-of-range statuses', async () => {
+    const error = Object.assign(new Error('bounded failure'), {
+      name: 'bad name!',
+      code: 'lowercase-code',
+      httpStatus: 200,
+      statusCode: 700,
+    });
+
+    const { payload } = await runFailure(error);
+
+    expect(payload).toMatchObject({
+      error: 'bounded failure',
+      exception_name: 'Error',
+    });
+    expect(payload).not.toHaveProperty('error_code');
+    expect(payload).not.toHaveProperty('response_status');
+    expect(payload).not.toHaveProperty('response_status_class');
+  });
+
+  it('attributes non-Error throws as UnknownError and redacts the claim token', async () => {
+    const claimToken = 'claim-token-secret';
+    const error = `launch failed with ${claimToken}`;
+
+    const { result, calls, payload } = await runFailure(error, {
+      lifecycleClaim: { claimToken },
+    });
+
+    expect(result).toEqual({
+      started: false,
+      error: 'launch failed with [redacted]',
+      failureNeedsLifecycleTransition: true,
+    });
+    expect(JSON.stringify(calls)).not.toContain(claimToken);
+    expect(payload).toMatchObject({
+      error: 'launch failed with [redacted]',
+      exception_name: 'UnknownError',
+    });
+    expect(payload).not.toHaveProperty('error_code');
+    expect(payload).not.toHaveProperty('response_status');
+    expect(payload).not.toHaveProperty('response_status_class');
+  });
+
+  it('omits owner, repo, and environment fields when they are absent', async () => {
+    const error = new Error('unowned failure');
+
+    const { payload } = await runFailure(error, {
+      finding: {
+        owned_by_organization_id: null,
+        owned_by_user_id: null,
+        repo_full_name: null,
+      },
+      environment: '',
+    });
+
+    expect(payload).toMatchObject({
+      error: 'unowned failure',
+      exception_name: 'Error',
+    });
+    expect(payload).not.toHaveProperty('owner_type');
+    expect(payload).not.toHaveProperty('owner_id');
+    expect(payload).not.toHaveProperty('repo_full_name');
+    expect(payload).not.toHaveProperty('worker_environment');
+  });
+});

@@ -23,13 +23,15 @@ let entries: Map<string, number> | null = null;
 type RegistryWriter =
   | { status: 'idle' }
   | { status: 'scheduled'; token: number }
-  | { status: 'writing'; pending: boolean };
+  | { status: 'writing'; pending: boolean; synced: boolean };
 
 let writer: RegistryWriter = { status: 'idle' };
 /** Identifies the currently scheduled microtask so a superseded one is ignored. */
 let scheduleToken = 0;
 /** Incremented by test resets so stale microtasks/writes are ignored. */
 let generation = 0;
+/** Incremented on every mutation so an in-flight write can detect stale payloads. */
+let revision = 0;
 
 function registryFile(): File {
   return new File(Paths.cache, REGISTRY_FILENAME);
@@ -65,20 +67,40 @@ function serializeEntries(current: Map<string, number>): string {
   return JSON.stringify(list);
 }
 
-function completeFlush(flushGeneration: number): void {
+function writeSnapshotSync(): boolean {
+  try {
+    registryFile().writeSync(serializeEntries(entries ?? new Map<string, number>()));
+    return true;
+  } catch {
+    // Best-effort: failures leave the in-memory map authoritative.
+    return false;
+  }
+}
+
+function completeFlush(flushGeneration: number, flushRevision: number): void {
   if (flushGeneration !== generation || writer.status !== 'writing') {
     return;
   }
-  const pending = writer.pending;
+  const { pending, synced } = writer;
   writer = { status: 'idle' };
+  if (synced) {
+    // A synchronous flush committed newer entries while this async write was
+    // in flight. If the async write carried an older snapshot, restore the
+    // latest one now so it cannot overwrite the newer state on disk.
+    if (flushRevision !== revision) {
+      writeSnapshotSync();
+    }
+    return;
+  }
   if (pending) {
     startFlush();
   }
 }
 
 function startFlush(): void {
-  writer = { status: 'writing', pending: false };
+  writer = { status: 'writing', pending: false, synced: false };
   const flushGeneration = generation;
+  const flushRevision = revision;
   let payload = '';
   try {
     payload = serializeEntries(entries ?? new Map<string, number>());
@@ -92,15 +114,16 @@ function startFlush(): void {
     } catch {
       // Best-effort: failures leave the in-memory map authoritative.
     } finally {
-      completeFlush(flushGeneration);
+      completeFlush(flushGeneration, flushRevision);
     }
   })();
 }
 
 function schedulePersist(): void {
+  revision += 1;
   if (writer.status === 'writing') {
     if (!writer.pending) {
-      writer = { status: 'writing', pending: true };
+      writer = { ...writer, pending: true };
     }
     return;
   }
@@ -124,19 +147,23 @@ function schedulePersist(): void {
 
 /**
  * Persist any deferred registration immediately. Called when the app leaves
- * the foreground so a registered temp file reaches disk before the OS may
- * suspend the process. A scheduled write is committed synchronously; an
- * in-flight write already owns the file and starts its follow-up on settle.
+ * the foreground (or on sign-out) so a registered temp file reaches disk
+ * before the OS may suspend the process. A scheduled write is committed
+ * synchronously. If an async write is already in flight, commit the current
+ * snapshot synchronously too and mark the writer so the older in-flight write
+ * cannot leave its stale payload on disk when it settles.
  */
 export function flushTempFileRegistry(): void {
-  if (writer.status !== 'scheduled') {
+  if (writer.status === 'idle') {
     return;
   }
-  writer = { status: 'idle' };
-  try {
-    registryFile().writeSync(serializeEntries(entries ?? new Map<string, number>()));
-  } catch {
-    // Best-effort: failures leave the in-memory map authoritative.
+  if (writer.status === 'scheduled') {
+    writer = { status: 'idle' };
+    writeSnapshotSync();
+    return;
+  }
+  if (writeSnapshotSync()) {
+    writer = { ...writer, pending: false, synced: true };
   }
 }
 
@@ -258,6 +285,7 @@ export function reapTempFiles({ all = false }: { all?: boolean } = {}): void {
 /** Test-only: wipe the in-memory registry between cases. */
 export function __resetTempFileRegistryForTests(): void {
   generation += 1;
+  revision = 0;
   entries = null;
   writer = { status: 'idle' };
 }

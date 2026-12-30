@@ -162,6 +162,70 @@ describe('registerTempFile', () => {
     ]);
   });
 
+  it('flushes pending mutations synchronously while a write is in flight', async () => {
+    const deferred: { resolve?: () => void } = {};
+    expoFileSystemMock.write.mockImplementationOnce(
+      (uri: string, content: string) =>
+        new Promise<void>(resolve => {
+          deferred.resolve = () => {
+            fileStore.set(uri, content);
+            resolve();
+          };
+        })
+    );
+
+    registerTempFile('file:///cache/a.txt');
+    await drainRegistryWrites();
+    expect(expoFileSystemMock.write).toHaveBeenCalledTimes(1);
+
+    registerTempFile('file:///cache/b.txt');
+    flushTempFileRegistry();
+
+    expect(expoFileSystemMock.writeSync).toHaveBeenCalledTimes(1);
+    expect(readRegistry().map(entry => entry.uri)).toEqual([
+      'file:///cache/a.txt',
+      'file:///cache/b.txt',
+    ]);
+
+    // The older in-flight write settles late with only `a.txt`; the newer
+    // snapshot must remain on disk.
+    deferred.resolve?.();
+    await drainRegistryWrites();
+
+    expect(readRegistry().map(entry => entry.uri)).toEqual([
+      'file:///cache/a.txt',
+      'file:///cache/b.txt',
+    ]);
+    expect(expoFileSystemMock.write).toHaveBeenCalledTimes(1);
+  });
+
+  it('commits a reaped-all registry synchronously while a write is in flight', async () => {
+    const deferred: { resolve?: () => void } = {};
+    expoFileSystemMock.write.mockImplementationOnce(
+      (uri: string, content: string) =>
+        new Promise<void>(resolve => {
+          deferred.resolve = () => {
+            fileStore.set(uri, content);
+            resolve();
+          };
+        })
+    );
+
+    registerTempFile('file:///cache/a.txt');
+    await drainRegistryWrites();
+    fileStore.set('file:///cache/a.txt', 'a');
+
+    reapTempFiles({ all: true });
+
+    expect(fileStore.has('file:///cache/a.txt')).toBe(false);
+    expect(readRegistry()).toEqual([]);
+
+    deferred.resolve?.();
+    await drainRegistryWrites();
+
+    expect(readRegistry()).toEqual([]);
+  });
+
   it('swallows rejected writes and keeps the in-memory registry authoritative', async () => {
     expoFileSystemMock.write.mockImplementationOnce(() => Promise.reject(new Error('disk full')));
 

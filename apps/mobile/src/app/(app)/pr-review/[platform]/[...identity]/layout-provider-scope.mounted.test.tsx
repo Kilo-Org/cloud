@@ -1,3 +1,4 @@
+import type * as ReactQuery from '@tanstack/react-query';
 import * as React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -16,6 +17,12 @@ const route = vi.hoisted((): { local: RouteParams; query: RouteParams } => ({
   query: { instance: 'https://gitlab.example.com' },
 }));
 const captured = vi.hoisted((): { scope: ProviderPrScope | null } => ({ scope: null }));
+const foregroundRefresh = vi.hoisted(() => ({
+  keys: undefined as readonly (readonly unknown[])[] | undefined,
+  options: undefined as { onRefresh?: () => void | Promise<void> } | undefined,
+  queryClient: { getQueryCache: () => undefined, invalidateQueries: () => undefined },
+  reconcileCalls: [] as { queryClient: unknown; queryKey: readonly unknown[] }[],
+}));
 
 vi.mock('expo-router', () => ({
   Redirect: 'Redirect',
@@ -54,8 +61,27 @@ vi.mock('@/lib/form-sheet', () => ({
 vi.mock('@/lib/hooks/use-current-user-id', () => ({
   useCurrentUserId: () => ({ userId: 'user-1' }),
 }));
+vi.mock('@tanstack/react-query', async importOriginal => {
+  const actual = await importOriginal<typeof ReactQuery>();
+  return {
+    ...actual,
+    useQueryClient: () => foregroundRefresh.queryClient,
+  };
+});
 vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
-  useRouteForegroundRefresh: () => undefined,
+  useRouteForegroundRefresh: (
+    keys: readonly (readonly unknown[])[],
+    options?: { onRefresh?: () => void | Promise<void> }
+  ) => {
+    foregroundRefresh.keys = keys;
+    foregroundRefresh.options = options;
+  },
+}));
+vi.mock('@/lib/query/infinite-retention', () => ({
+  reconcileFirstPage: (queryClient: unknown, queryKey: readonly unknown[]) => {
+    foregroundRefresh.reconcileCalls.push({ queryClient, queryKey });
+    return Promise.resolve();
+  },
 }));
 vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => ({ organizationId: 'org-1' }),
@@ -99,6 +125,22 @@ beforeEach(() => {
   route.local = { platform: 'gitlab', identity: ['group', 'repo', '3'] };
   route.query = { instance: 'https://gitlab.example.com' };
   captured.scope = null;
+  foregroundRefresh.keys = undefined;
+  foregroundRefresh.options = undefined;
+  foregroundRefresh.reconcileCalls.length = 0;
+});
+
+describe('provider PR-review foreground refresh', () => {
+  it('reconciles page one while keeping the namespace recovery scope', async () => {
+    render();
+    expect(foregroundRefresh.keys).toEqual([[['providerReview']]]);
+    await act(async () => {
+      await foregroundRefresh.options?.onRefresh?.();
+    });
+    expect(foregroundRefresh.reconcileCalls).toEqual([
+      { queryClient: foregroundRefresh.queryClient, queryKey: [['providerReview']] },
+    ]);
+  });
 });
 
 describe('provider PR-review layout scope', () => {

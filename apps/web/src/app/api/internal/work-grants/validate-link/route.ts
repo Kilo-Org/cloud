@@ -189,7 +189,7 @@ async function activeFinding(input: WorkGrantLink): Promise<boolean> {
   return hasLiveGitHubRepository(match);
 }
 
-async function activeReview(input: WorkGrantLink): Promise<boolean> {
+async function activeReview(input: WorkGrantLink, signal?: AbortSignal): Promise<boolean> {
   const integrationId = reviewIntegrationId(input.root);
   const attemptId = input.target.slice('review-attempt:'.length);
   const [match] = await db
@@ -275,14 +275,17 @@ async function activeReview(input: WorkGrantLink): Promise<boolean> {
     });
   }
   if (match.gitLabProjectId === null) return true;
-  return hasLiveGitLabProject({
-    integrationId,
-    organizationId: input.org,
-    ownerUserId: match.gitLabUserId,
-    instanceUrl: match.gitLabInstance,
-    projectId: match.gitLabProjectId,
-    providerRepositoryId: match.providerRepositoryId,
-  });
+  return hasLiveGitLabProject(
+    {
+      integrationId,
+      organizationId: input.org,
+      ownerUserId: match.gitLabUserId,
+      instanceUrl: match.gitLabInstance,
+      projectId: match.gitLabProjectId,
+      providerRepositoryId: match.providerRepositoryId,
+    },
+    signal
+  );
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -313,7 +316,7 @@ export async function POST(request: Request): Promise<Response> {
     ? await pendingWebRevocation(input.data, deployment)
     : input.data.root.startsWith('security-config:')
       ? await activeFinding(input.data)
-      : await activeReview(input.data);
+      : await activeReview(input.data, request.signal);
   return valid
     ? new Response(null, { status: 204, headers: NO_STORE })
     : Response.json({ error: 'not_found' }, { status: 404, headers: NO_STORE });

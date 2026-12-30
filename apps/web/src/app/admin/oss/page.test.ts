@@ -679,6 +679,22 @@ describe('OssSponsorshipPage organization search', () => {
       tierSelect.dispatchEvent(new Event('change', { bubbles: true }));
     });
 
+    const setSelectValue = (optionText: string) => {
+      const option = Array.from(container.querySelectorAll('option')).find(
+        candidate => candidate.textContent === optionText
+      );
+      const select = option?.parentElement;
+      if (!option || !select) throw new Error(`${optionText} option missing`);
+      act(() => {
+        option.selected = true;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    };
+    setSelectValue('Has Kilo Account');
+    setSelectValue('No GitHub');
+    setSelectValue('Code Reviews Enabled');
+    setSelectValue('Not Complete');
+
     const nameHeader = Array.from(container.querySelectorAll('th')).find(header =>
       header.textContent?.includes('Organization Name')
     );
@@ -686,6 +702,25 @@ describe('OssSponsorshipPage organization search', () => {
     act(() => {
       nameHeader.dispatchEvent(new Event('click', { bubbles: true }));
     });
+
+    const searchInput = container.querySelector<HTMLInputElement>(
+      'input[placeholder="Search by name, email, or ID..."]'
+    );
+    if (!searchInput) throw new Error('Sponsorship search input missing');
+    const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    if (!valueSetter) throw new Error('Input value setter missing');
+    jest.useFakeTimers();
+    try {
+      act(() => {
+        valueSetter.call(searchInput, '  acme  ');
+        searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      act(() => {
+        jest.advanceTimersByTime(300);
+      });
+    } finally {
+      jest.useRealTimers();
+    }
 
     const exportButton = Array.from(container.querySelectorAll('button')).find(button =>
       button.textContent?.includes('Export CSV')
@@ -699,7 +734,12 @@ describe('OssSponsorshipPage organization search', () => {
     expect(mockFetchCalls).toHaveLength(1);
     const url = new URL(mockFetchCalls[0], 'https://example.test');
     expect(url.pathname).toBe('/admin/api/oss-sponsorships/export');
+    expect(url.searchParams.get('search')).toBe('acme');
     expect(url.searchParams.get('tier')).toBe('2');
+    expect(url.searchParams.get('hasKiloAccount')).toBe('yes');
+    expect(url.searchParams.get('hasGitHubIntegration')).toBe('no');
+    expect(url.searchParams.get('hasCodeReviewsEnabled')).toBe('yes');
+    expect(url.searchParams.get('isOnboardingComplete')).toBe('no');
     expect(url.searchParams.get('sortField')).toBe('organizationName');
     expect(url.searchParams.get('sortDirection')).toBe('asc');
     expect(mockListInputs.some(input => input.limit === 200)).toBe(false);

@@ -17,7 +17,7 @@ import { getNewAgentSessionPath } from '@/components/agents/session-list-routes'
 import { SheetHeader } from '@/components/sheet-header';
 import { ConfigureRow } from '@/components/ui/configure-row';
 import { RowGroup } from '@/components/ui/row-group';
-import { useAgentSessions } from '@/lib/hooks/use-agent-sessions';
+import { useAgentSessionsSelector } from '@/lib/hooks/use-agent-sessions';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { useRemoteInstanceSpawn } from '@/lib/hooks/use-remote-instance-spawn';
 import { useOrganization } from '@/lib/organization-context';
@@ -45,6 +45,7 @@ import {
   selectShareCliSpawnRows,
   type ShareCliSpawnRow,
   shouldCommitShareSpawnReady,
+  shouldFetchShareCliInstances,
 } from './share-cli-spawn';
 import { selectShareDestinations, type ShareDestinationRow } from './share-destinations';
 import { ShareDestinationList } from './share-destination-list';
@@ -76,7 +77,7 @@ export function ShareGateSheet({ shareId }: Readonly<ShareGateSheetProps>) {
   // a session that is not live cannot receive the share, so it is never
   // offered. The active list supplies the liveness filter and the
   // attachments capability — never a row source.
-  const sessions = useAgentSessions({
+  const sessions = useAgentSessionsSelector({
     createdOnPlatform: expandPlatformFilter(['cloud-agent', 'cli']),
     organizationId,
     enabled: orgLoaded,
@@ -96,14 +97,6 @@ export function ShareGateSheet({ shareId }: Readonly<ShareGateSheetProps>) {
   // (share replace mid-flight, or same-connection re-tap after replace).
   const spawnAttemptRef = useRef(0);
   const isSpawning = spawningConnectionId !== null;
-
-  const { data: instancesData, refetch: refetchInstances } = useQuery({
-    ...trpc.activeSessions.listInstances.queryOptions(undefined, {
-      refetchOnWindowFocus: true,
-      staleTime: 5000,
-    }),
-    enabled: orgLoaded,
-  });
 
   // Committed id survives param replace + dismiss animation; only that id
   // is exempt from clear on param change / unmount.
@@ -199,6 +192,15 @@ export function ShareGateSheet({ shareId }: Readonly<ShareGateSheetProps>) {
       orgLoaded,
     ]
   );
+
+  const { data: instancesData, refetch: refetchInstances } = useQuery({
+    ...trpc.activeSessions.listInstances.queryOptions(undefined),
+    enabled: shouldFetchShareCliInstances({
+      organizationId,
+      orgLoaded,
+      gateShowsNewSession: state.showNewSession,
+    }),
+  });
 
   const reviewPr = useMemo(
     () =>

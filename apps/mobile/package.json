@@ -16,7 +16,7 @@
     "assert:names": "node scripts/assert-language-search-names.mjs",
     "assert:resolution": "node scripts/assert-react-native-resolution.mjs",
     "assert:config": "node scripts/assert-expo-config.mjs",
-    "assert:all": "pnpm assert:colors && pnpm assert:names && pnpm assert:resolution && pnpm assert:config",
+    "assert:all": "node scripts/assert-all.mjs",
     "eas-build-pre-install": "bash modules/kilo-ssh/scripts/ensure-rust.sh && bash modules/kilo-ssh/scripts/build-native.sh",
     "eas-build-post-install": "pnpm --filter @kilocode/harness-sdk run build",
     "typecheck": "tsrs --noEmit",

@@ -7,6 +7,7 @@ import {
   kilocode_users,
 } from '@kilocode/db/schema';
 import { eq, and, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
+import type { PgSelectBase, SelectedFields } from 'drizzle-orm/pg-core';
 import { availableAccountCondition } from './account-availability';
 import {
   DEFAULT_GITLAB_INSTANCE_URL,
@@ -17,6 +18,8 @@ export type GitLabLookupParams = {
   userId: string;
   orgId?: string;
 };
+
+export type GitLabQueryDb = Pick<WorkerDb, 'select'>;
 
 export type GitLabIntegrationMetadata = {
   gitlab_instance_url?: string;
@@ -72,20 +75,49 @@ export function matchGitLabRepositoryToIntegration(
   };
 }
 
-export function buildAuthorizedGitLabIntegrationQuery(
-  db: WorkerDb,
-  params: GitLabLookupParams,
-  integrationId?: string | string[]
+export function gitLabActiveIntegrationConditions(): SQL[] {
+  return [
+    eq(platform_integrations.platform, 'gitlab'),
+    eq(platform_integrations.integration_status, 'active'),
+    isNull(platform_integrations.suspended_at),
+    isNull(platform_integrations.auth_invalid_at),
+  ];
+}
+
+export function gitLabIntegrationOwnerCondition(
+  actor: GitLabLookupParams,
+  options: { requireOrganizationMembership?: boolean } = {}
+): SQL {
+  if (actor.orgId !== undefined) {
+    const conditions: SQL[] = [
+      eq(platform_integrations.owned_by_organization_id, sql`${actor.orgId}::uuid`),
+      isNull(platform_integrations.owned_by_user_id),
+      isNotNull(organizations.id),
+      isNull(organizations.deleted_at),
+    ];
+    if (options.requireOrganizationMembership !== false) {
+      conditions.push(isNotNull(organization_memberships.id));
+    }
+    return and(...conditions) as SQL;
+  }
+  return and(
+    isNull(platform_integrations.owned_by_organization_id),
+    eq(platform_integrations.owned_by_user_id, actor.userId)
+  ) as SQL;
+}
+
+export function selectAuthorizedGitLabIntegrations<T extends SelectedFields>(
+  db: GitLabQueryDb,
+  selection: T,
+  requester: Pick<GitLabLookupParams, 'userId'>
 ) {
-  return db
-    .select({
-      id: platform_integrations.id,
-      integration_type: platform_integrations.integration_type,
-      platform_account_id: platform_integrations.platform_account_id,
-      platform_account_login: platform_integrations.platform_account_login,
-      metadata: platform_integrations.metadata,
-    })
-    .from(platform_integrations)
+  return (
+    db.select(selection).from(platform_integrations) as unknown as PgSelectBase<
+      'platform_integrations',
+      T,
+      'partial'
+    >
+  )
     .leftJoin(
       organization_memberships,
       and(
@@ -93,25 +125,42 @@ export function buildAuthorizedGitLabIntegrationQuery(
           platform_integrations.owned_by_organization_id,
           organization_memberships.organization_id
         ),
-        eq(organization_memberships.kilo_user_id, params.userId)
+        eq(organization_memberships.kilo_user_id, requester.userId)
       )
     )
     .leftJoin(organizations, eq(platform_integrations.owned_by_organization_id, organizations.id))
     .innerJoin(
       kilocode_users,
-      and(eq(kilocode_users.id, params.userId), availableAccountCondition())
-    )
-    .where(
-      and(
-        ...authorizedGitLabIntegrationConditions(
-          params,
-          typeof integrationId === 'string' ? integrationId : undefined
-        ),
-        ...(Array.isArray(integrationId) && integrationId.length > 0
-          ? [inArray(platform_integrations.id, integrationId)]
-          : [])
-      )
+      and(eq(kilocode_users.id, requester.userId), availableAccountCondition())
     );
+}
+
+export function buildAuthorizedGitLabIntegrationQuery(
+  db: GitLabQueryDb,
+  params: GitLabLookupParams,
+  integrationId?: string | string[]
+) {
+  return selectAuthorizedGitLabIntegrations(
+    db,
+    {
+      id: platform_integrations.id,
+      integration_type: platform_integrations.integration_type,
+      platform_account_id: platform_integrations.platform_account_id,
+      platform_account_login: platform_integrations.platform_account_login,
+      metadata: platform_integrations.metadata,
+    },
+    params
+  ).where(
+    and(
+      ...authorizedGitLabIntegrationConditions(
+        params,
+        typeof integrationId === 'string' ? integrationId : undefined
+      ),
+      ...(Array.isArray(integrationId) && integrationId.length > 0
+        ? [inArray(platform_integrations.id, integrationId)]
+        : [])
+    )
+  );
 }
 
 export function isValidGitLabOrgId(orgId: string): boolean {
@@ -122,31 +171,11 @@ export function authorizedGitLabIntegrationConditions(
   params: GitLabLookupParams,
   integrationId?: string
 ): SQL[] {
-  const conditions: SQL[] = [
-    eq(platform_integrations.platform, 'gitlab'),
-    eq(platform_integrations.integration_status, 'active'),
-    isNull(platform_integrations.suspended_at),
-    isNull(platform_integrations.auth_invalid_at),
-  ];
+  const conditions: SQL[] = [...gitLabActiveIntegrationConditions()];
   if (integrationId !== undefined) {
     conditions.push(eq(platform_integrations.id, integrationId));
   }
-  const ownerCondition = params.orgId
-    ? and(
-        eq(platform_integrations.owned_by_organization_id, sql`${params.orgId}::uuid`),
-        isNull(platform_integrations.owned_by_user_id),
-        isNotNull(organizations.id),
-        isNull(organizations.deleted_at),
-        isNotNull(organization_memberships.id)
-      )
-    : and(
-        isNotNull(platform_integrations.owned_by_user_id),
-        isNull(platform_integrations.owned_by_organization_id),
-        eq(platform_integrations.owned_by_user_id, params.userId)
-      );
-  if (ownerCondition) {
-    conditions.push(ownerCondition);
-  }
+  conditions.push(gitLabIntegrationOwnerCondition(params));
   return conditions;
 }
 

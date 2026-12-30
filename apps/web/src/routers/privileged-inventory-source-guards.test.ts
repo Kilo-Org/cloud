@@ -94,6 +94,17 @@ describe('privileged inventory covers every staff role reference', () => {
     expect(site?.reads).toEqual([{ snippet: 'return!ctx.user.is_admin;', use: 'prefilter' }]);
   });
 
+  test('the shared admin filter is classified as a guard', () => {
+    const site = internalElevationSites.find(
+      entry => entry.file === 'apps/web/src/lib/admin/admin-permissions.ts'
+    );
+
+    expect(site?.reads).toContainEqual({
+      snippet: 'currentUserHasPermission(kiloUserId,user=>user.is_admin,options)',
+      use: 'guard',
+    });
+  });
+
   test('every staff role reference is classified by its reviewed snippet', () => {
     const sitesByFile = new Map<string, StaffRoleRead[]>();
     const problems: string[] = [];

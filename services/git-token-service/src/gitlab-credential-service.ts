@@ -17,6 +17,7 @@ import {
 import { normalizeGitLabInstanceUrl } from '@kilocode/worker-utils/gitlab-url';
 import type { GitLabCredentialCrypto } from './gitlab-credential-crypto.js';
 import type { AuthorizedGitLabIntegration } from './gitlab-lookup-service.js';
+import { needsGitLabOAuthRefresh } from './lib/gitlab-oauth-expiry.js';
 import { isLastUsedAtFresh, lastUsedAtStaleBefore } from './lib/last-used-at.js';
 
 export type GitLabCredentialActor = { userId: string; orgId?: string };
@@ -146,18 +147,12 @@ export type GitLabOAuthCredentialRefresher = {
   }): Promise<GitLabOAuthCredentialRefreshResult>;
 };
 
-const OAUTH_REFRESH_BUFFER_MS = 5 * 60 * 1000;
-
 /**
  * The last instant an older Web release may call the canonical non-UTS project-exact route for an
  * enrollment read while a Worker rollout completes. Newer Web releases reuse a provider-checked
  * live binding or rotate with the connection credential, so this lane closes on its own.
  */
 export const GITLAB_ENROLLMENT_READ_COMPAT_UNTIL_MS = Date.parse('2026-12-31T23:59:59.999Z');
-
-function needsOAuthRefresh(expiresAt: string | null): boolean {
-  return !expiresAt || new Date(expiresAt).getTime() - Date.now() <= OAUTH_REFRESH_BUFFER_MS;
-}
 
 function parentOwner(
   parent: GitLabCredentialParent,
@@ -543,7 +538,7 @@ export class GitLabCredentialService {
         return { status: 'reconnect_required' };
       }
 
-      if (needsOAuthRefresh(credential.access_token_expires_at)) {
+      if (needsGitLabOAuthRefresh(credential.access_token_expires_at, this.now())) {
         if (!this.oauthRefresher) return { status: 'temporarily_unavailable' };
         let refreshed: GitLabOAuthCredentialRefreshResult;
         try {

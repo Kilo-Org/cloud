@@ -174,9 +174,12 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Session not found' }, { status: 404 });
   }
 
-  return NextResponse.json({
-    signed_url: signedUrl,
-    session_id: updatedSession.session_id,
-    updated_at: updatedSession.updated_at,
-  });
+  return NextResponse.json(
+    {
+      signed_url: signedUrl,
+      session_id: updatedSession.session_id,
+      updated_at: updatedSession.updated_at,
+    },
+    { headers: { 'Cache-Control': 'no-store' } }
+  );
 }

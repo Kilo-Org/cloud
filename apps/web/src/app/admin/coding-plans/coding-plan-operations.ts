@@ -1,3 +1,4 @@
+import { CodingPlanCredentialStatus } from '@kilocode/db/schema-types';
 import {
   CODING_PLAN_EXTENSION_DAYS_MAX,
   CODING_PLAN_EXTENSION_DAYS_MIN,
@@ -18,6 +19,42 @@ export const CODING_PLAN_OPERATIONS_QUERY_KEYS = [
 ] as const;
 
 export type CodingPlanOperationsQueryKey = (typeof CODING_PLAN_OPERATIONS_QUERY_KEYS)[number];
+
+export type CodingPlanOperationsTab = 'insights' | 'subscriptions' | 'inventory-management';
+
+export type CodingPlanQueryFilter = { queryKey: readonly unknown[] };
+
+export type CodingPlanQueryProcedures = {
+  adminKeyInventory: { pathFilter(): CodingPlanQueryFilter };
+  adminRevocationQueue: { pathFilter(): CodingPlanQueryFilter };
+  adminListSubscriptions: { pathFilter(): CodingPlanQueryFilter };
+  adminSubscriptionOverview: { pathFilter(): CodingPlanQueryFilter };
+  adminInsights: { pathFilter(): CodingPlanQueryFilter };
+};
+
+// pathFilter matches every cached input for a procedure, unlike queryFilter
+// without an input which only matches queries whose input is undefined.
+export function getCodingPlanQueryFilters(
+  procedures: CodingPlanQueryProcedures
+): Record<CodingPlanOperationsQueryKey, CodingPlanQueryFilter> {
+  return {
+    inventoryCounts: procedures.adminKeyInventory.pathFilter(),
+    revocationQueue: procedures.adminRevocationQueue.pathFilter(),
+    subscriptions: procedures.adminListSubscriptions.pathFilter(),
+    subscriptionOverview: procedures.adminSubscriptionOverview.pathFilter(),
+    insights: procedures.adminInsights.pathFilter(),
+  };
+}
+
+// Each top-level tab only refreshes the queries it displays. Shared inventory
+// counts are included on every tab because they feed the plan selectors.
+export const CODING_PLAN_TAB_REFRESH_TARGETS: Readonly<
+  Record<CodingPlanOperationsTab, readonly CodingPlanOperationsQueryKey[]>
+> = {
+  insights: ['inventoryCounts', 'insights'],
+  subscriptions: ['inventoryCounts', 'subscriptions', 'subscriptionOverview'],
+  'inventory-management': ['inventoryCounts', 'revocationQueue'],
+};
 
 export type CodingPlanAdminMutationName =
   | 'uploadKeys'
@@ -364,7 +401,9 @@ export function getPlanPerformanceRows({
   return catalog.map(plan => {
     const insight = planInsights.find(item => item.planId === plan.planId);
     const availableCredentials = inventoryCounts
-      .filter(item => item.planId === plan.planId && item.status === 'available')
+      .filter(
+        item => item.planId === plan.planId && item.status === CodingPlanCredentialStatus.Available
+      )
       .reduce((total, item) => total + item.count, 0);
 
     return {
@@ -380,6 +419,30 @@ export function getPlanPerformanceRows({
       currentWaitersJoinedInRange: insight?.currentWaitersJoinedInRange ?? 0,
     };
   });
+}
+
+export const CODING_PLAN_INVENTORY_STATUS_ORDER: readonly CodingPlanCredentialStatus[] = [
+  CodingPlanCredentialStatus.Assigned,
+  CodingPlanCredentialStatus.Available,
+  CodingPlanCredentialStatus.RevocationPending,
+  CodingPlanCredentialStatus.RevocationFailed,
+  CodingPlanCredentialStatus.Revoked,
+];
+
+const CODING_PLAN_INVENTORY_STATUS_SET: ReadonlySet<string> = new Set(
+  CODING_PLAN_INVENTORY_STATUS_ORDER
+);
+
+export function getInventoryStatusColumns(statuses: Iterable<string>): string[] {
+  const presentStatuses = new Set(statuses);
+  const knownStatuses = CODING_PLAN_INVENTORY_STATUS_ORDER.filter(status =>
+    presentStatuses.has(status)
+  );
+  const unknownStatuses = Array.from(presentStatuses)
+    .filter(status => !CODING_PLAN_INVENTORY_STATUS_SET.has(status))
+    .sort();
+
+  return [...knownStatuses, ...unknownStatuses];
 }
 
 function calculateRate(numerator: number, denominator: number): number | null {

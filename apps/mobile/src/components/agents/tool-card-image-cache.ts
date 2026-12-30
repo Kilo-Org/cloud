@@ -192,20 +192,22 @@ async function prepareCacheDirectory(generation: number): Promise<Directory> {
 
 /**
  * Files from an earlier process are reused by name but not counted by this one,
- * so a directory already past the cap starts over.
+ * so a directory already past the file-count or byte cap starts over.
  */
 async function dropOversizedLeftovers(directory: Directory, generation: number): Promise<void> {
   try {
     const entries = directory.list();
-    const scanChunk = async (start: number, bytes: number): Promise<void> => {
+    const scanChunk = async (start: number, bytes: number, count: number): Promise<void> => {
       const end = Math.min(start + LEFTOVER_SCAN_CHUNK_SIZE, entries.length);
       let chunkBytes = bytes;
+      let chunkCount = count;
       for (let index = start; index < end; index += 1) {
         const entry = entries[index];
         if (entry instanceof File) {
           chunkBytes += entry.size;
+          chunkCount += 1;
         }
-        if (chunkBytes > MAX_CACHE_BYTES) {
+        if (chunkCount > MAX_CACHED_ATTACHMENTS || chunkBytes > MAX_CACHE_BYTES) {
           if (generation !== cacheGeneration) {
             return;
           }
@@ -219,10 +221,10 @@ async function dropOversizedLeftovers(directory: Directory, generation: number):
         if (generation !== cacheGeneration) {
           return;
         }
-        await scanChunk(end, chunkBytes);
+        await scanChunk(end, chunkBytes, chunkCount);
       }
     };
-    await scanChunk(0, 0);
+    await scanChunk(0, 0, 0);
   } catch {
     // Best-effort cache hygiene; the caller's own write reports a real failure.
   }

@@ -31,6 +31,8 @@ function artifactCountLabel(count: number) {
 }
 
 const EMPTY_ENTRIES: readonly WorkspaceArtifactEntry[] = [];
+type WorkspaceArtifactGroup = ReturnType<typeof groupWorkspaceArtifactsByFolder>[number];
+const EMPTY_GROUPS: readonly WorkspaceArtifactGroup[] = [];
 
 export function WorkspaceArtifactsButton({
   userId,
@@ -52,7 +54,6 @@ export function WorkspaceArtifactsButton({
     cloudAgentSessionId,
     organizationId,
     enabled: false,
-    sandboxStatusEnabled: false,
   });
   const entries = list.data?.entries ?? EMPTY_ENTRIES;
   const summary = useMemo(() => {
@@ -103,18 +104,22 @@ export function WorkspaceArtifactsView({
 }) {
   const trpcClient = useRawTRPCClient();
   const queryClient = useQueryClient();
-  const { list, refreshSandboxStatus, queryKey } = useWorkspaceArtifacts({
+  const { list, queryKey } = useWorkspaceArtifacts({
     userId,
     cloudAgentSessionId,
-    sandboxScopeId,
     organizationId,
     enabled: open,
   });
-  const sandbox = useSandboxStatus(sandboxScopeId ?? cloudAgentSessionId);
+  // Only subscribe to the shared sandbox-status store while the panel is open;
+  // the page-level push hook already maintains the snapshot.
+  const sandbox = useSandboxStatus(open ? (sandboxScopeId ?? cloudAgentSessionId) : null);
   const [pendingDelete, setPendingDelete] = useState<WorkspaceArtifactEntry | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const entries = list.data?.entries ?? EMPTY_ENTRIES;
-  const groups = useMemo(() => groupWorkspaceArtifactsByFolder(entries), [entries]);
+  const groups = useMemo(
+    () => (open ? groupWorkspaceArtifactsByFolder(entries) : EMPTY_GROUPS),
+    [entries, open]
+  );
 
   const download = useMutation({
     mutationFn: (entry: WorkspaceArtifactEntry) =>
@@ -325,7 +330,6 @@ export function WorkspaceArtifactsView({
             disabled={list.isFetching}
             onClick={() => {
               void list.refetch();
-              void refreshSandboxStatus();
             }}
           >
             <RefreshCw

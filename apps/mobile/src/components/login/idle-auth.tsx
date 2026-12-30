@@ -26,6 +26,7 @@ import {
   type SsoRecoveryDraft,
 } from '@/lib/login-draft';
 import { type LegalDocument } from '@/lib/legal-document';
+import { ltrValueTextStyle } from '@/lib/rtl-text';
 import { cn } from '@/lib/utils';
 
 /**
@@ -558,6 +559,12 @@ export function IdleAuth({
           autoCorrect={false}
           autoComplete="email"
           textContentType="emailAddress"
+          // An address is written left to right even under a right-to-left
+          // interface: without a pinned base direction the bidi algorithm can
+          // reorder the local and domain parts around the `@`. The value still
+          // sits on the label's right start edge in RTL; only its characters
+          // and cursor keep LTR order.
+          style={ltrValueTextStyle()}
           // Seed from the live ref, not the mount-time draft: the field remounts
           // when an address error (or SSO recovery) returns the view from OTP, and
           // an uncontrolled field reads `defaultValue` only on mount. Using the
@@ -602,26 +609,29 @@ export function IdleAuth({
         >
           <Button
             // Continue keeps its primary Button role in every state. While
-            // the field is empty it recedes onto the shared muted neutral
-            // pair (bg-muted with muted-foreground ink), matching Button's
-            // built-in disabled primary treatment so active provider rows
-            // lead. Entering an address or starting an OTP send promotes it
-            // to the full Focus primary fill (bg-primary with
-            // primary-foreground ink).
+            // the field is empty it recedes onto the Focus disabled-primary
+            // pair (bg-primary-disabled with primary-foreground ink), whose
+            // fill clears WCAG AA against the background and whose label
+            // stays legible in both light and dark schemes while the active
+            // provider rows lead. Entering an address or starting an OTP
+            // send promotes it to the full Focus primary fill (bg-primary
+            // with primary-foreground ink).
             variant="default"
             size="lg"
-            className={hasEmail || busy === 'otp-send' ? undefined : 'bg-muted shadow-none'}
+            className={
+              hasEmail || busy === 'otp-send' ? undefined : 'bg-primary-disabled shadow-none'
+            }
             disabled={authBusy}
             loading={busy === 'otp-send'}
             onPress={() => void handleSendCode(emailRef.current)}
             accessibilityLabel={t('login.continueWithEmail')}
           >
             <Text
-              // The empty-field state pairs its muted neutral fill with the
-              // muted foreground ink so the label stays legible in both light
-              // and dark schemes without competing with the active sign-in
-              // controls.
-              className={hasEmail || busy === 'otp-send' ? undefined : 'text-muted-foreground'}
+              // The empty-field state pairs the disabled-primary fill with
+              // primary-foreground ink so the label stays legible in both
+              // light and dark schemes without competing with the active
+              // sign-in controls.
+              className={hasEmail || busy === 'otp-send' ? undefined : 'text-primary-foreground'}
             >
               {t('common.continue')}
             </Text>

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { quickFixWorkflow } from '../../workflows.fixture';
 import type { TaskRead, TaskSummary } from '../api-types';
 import { createSmokeClient, smokeIdempotencyKey, type SmokeClient } from '../client';
+import { listAllTasks } from '../flow-helpers';
 import { assertSmoke, assertSmokeEqual } from '../runner';
 import type { SmokeScope } from '../types';
 import type { LocalFlowContext, LocalSentinel } from './local-context';
@@ -164,10 +165,10 @@ export async function listCounts(
   const configurations = await client.request<{ configurations: unknown[] }>(
     '/api/kfactory/configurations'
   );
-  const tasks = await client.request<{ tasks: unknown[] }>('/api/kfactory/tasks');
+  const tasks = await listAllTasks(client);
   return {
     configurations: configurations.body.configurations.length,
-    tasks: tasks.body.tasks.length,
+    tasks: tasks.length,
   };
 }
 

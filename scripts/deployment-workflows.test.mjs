@@ -54,22 +54,22 @@ const mirrorCheckout = 'useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcf
 // The UTS database rows keep migration-gate and untrusted events on the current runner
 // and route the five private-PostgreSQL rows to the configured warm pool.
 const utsWarmRunner =
-  "${{ (matrix.suite != 'migration-gate' && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-')))) && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && vars.KWF_WARM_RUNNER_LABEL || vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}";
-// The session-sync Postgres job uses the cold runner whenever label tests are
-// selected and otherwise keeps the warm runner with the standard cold fallback.
-const sessionSyncPostgresRunner =
-  "${{ needs.changes.outputs.auto_routing_postgres == 'true' && (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') || ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404')) }}";
-const blacksmithRunner =
-  /^(?:blacksmith-[a-z0-9-]+|\$\{\{ (?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+' \}\}|\$\{\{ (?:github\.event_name == 'schedule' && 'blacksmith-[a-z0-9-]+'(?: \|\| \(\(github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)\) && github\.repository == 'Kilo-Org\/cloud' && (?:startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL|\(\(startsWith\(vars\.KWF_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL\)\))\)(?: \|\| \(github\.event_name == 'pull_request' && github\.repository == 'Kilo-Org\/cloud' && github\.event\.pull_request\.head\.repo\.full_name == 'Kilo-Org\/cloud' && \(\(startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\)\))?)?|(?:inputs|matrix)\.worker == 'services\/auto-routing-benchmark' && 'blacksmith-[a-z0-9-]+'|\(github\.event_name == 'pull_request' && github\.repository == 'Kilo-Org\/cloud' && github\.event\.pull_request\.head\.repo\.full_name == 'Kilo-Org\/cloud' && \(\(startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\)\)) \|\| \(vars\.RUNNER_DEFAULT_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\}|\$\{\{ \(github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)\) && github\.repository == 'Kilo-Org\/cloud' && (?:(?:matrix\.workspace\.suite != 'python'|needs\.changes\.outputs\.browser_acl != 'true') && )?(?:\(\(matrix\.workspace\.fast == true && startsWith\(vars\.KWF_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL\)\)|startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL|\(\(startsWith\(vars\.KWF_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL\)\))(?: \|\| \(github\.event_name == 'pull_request' && github\.repository == 'Kilo-Org\/cloud' && github\.event\.pull_request\.head\.repo\.full_name == 'Kilo-Org\/cloud' && (?:(?:matrix\.workspace\.suite != 'python'|needs\.changes\.outputs\.browser_acl != 'true') && )?(?:\(\(matrix\.workspace\.fast == true && startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\)|startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL|\(\(startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\))\))? \|\| \((?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\})$/;
+  "${{ (matrix.suite != 'migration-gate' && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-')))) && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && vars.KWF_WARM_RUNNER_LABEL || vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'ubuntu-latest') }}";
+const hostedOrKwfRunner =
+  /^(?:ubuntu-latest|blacksmith-[a-z0-9-]+|\$\{\{ (?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| '(?:blacksmith-[a-z0-9-]+|ubuntu-latest)' \}\}|\$\{\{ (?:github\.event_name == 'schedule' && '(?:blacksmith-[a-z0-9-]+|ubuntu-latest)'(?: \|\| \(\(github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)\) && github\.repository == 'Kilo-Org\/cloud' && (?:startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL|\(\(startsWith\(vars\.KWF_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL\)\))\)(?: \|\| \(github\.event_name == 'pull_request' && github\.repository == 'Kilo-Org\/cloud' && github\.event\.pull_request\.head\.repo\.full_name == 'Kilo-Org\/cloud' && \(\(startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\)\))?)?|(?:inputs|matrix)\.worker == 'services\/auto-routing-benchmark' && '(?:blacksmith-[a-z0-9-]+|ubuntu-latest)'|\(github\.event_name == 'pull_request' && github\.repository == 'Kilo-Org\/cloud' && github\.event\.pull_request\.head\.repo\.full_name == 'Kilo-Org\/cloud' && \(\(startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\)\)) \|\| \(vars\.RUNNER_DEFAULT_LABEL \|\| '(?:blacksmith-[a-z0-9-]+|ubuntu-latest)'\) \}\}|\$\{\{ \(github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)\) && github\.repository == 'Kilo-Org\/cloud' && (?:(?:matrix\.workspace\.suite != 'python'|needs\.changes\.outputs\.browser_acl != 'true') && )?(?:\(\(matrix\.workspace\.fast == true && startsWith\(vars\.KWF_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL\)\)|startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL|\(\(startsWith\(vars\.KWF_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL\)\))(?: \|\| \(github\.event_name == 'pull_request' && github\.repository == 'Kilo-Org\/cloud' && github\.event\.pull_request\.head\.repo\.full_name == 'Kilo-Org\/cloud' && (?:(?:matrix\.workspace\.suite != 'python'|needs\.changes\.outputs\.browser_acl != 'true') && )?(?:\(\(matrix\.workspace\.fast == true && startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\)|startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL|\(\(startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\))\))? \|\| \((?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| '(?:blacksmith-[a-z0-9-]+|ubuntu-latest)'\) \}\})$/;
 
 const kwfFallbacks = [
-  "vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404'",
-  "vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404'",
-  "vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404'",
-  "vars.RUNNER_X64_LABEL || 'blacksmith-4vcpu-ubuntu-2404'",
+  "vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest'",
+  "vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest'",
+  "vars.RUNNER_LARGE_LABEL || 'ubuntu-latest'",
+  "vars.RUNNER_X64_LABEL || 'ubuntu-latest'",
 ];
 const kwfCanonicalGuard =
   "(github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud'";
+const kwfCanonicalMainEventsGuard =
+  "(github.event_name == 'merge_group' || ((github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud'";
+const kwfMergeGroupGuard =
+  "github.event_name == 'merge_group' && github.repository == 'Kilo-Org/cloud'";
 const kwfPrGuard =
   "github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud'";
 const kwfTrustedFastCore =
@@ -84,16 +84,32 @@ const kwfMixedRunner = (tier, fallback) =>
   tier === 'fast'
     ? `\${{ ${kwfCanonicalGuard} && ${kwfTrustedFastCore} || (${kwfPrGuard} && ${kwfPrFastCore}) || (${fallback}) }}`
     : `\${{ ${kwfCanonicalGuard} && ${kwfTrustedWarm} || (${kwfPrGuard} && ${kwfPrWarm}) || (${fallback}) }}`;
+const kwfMainEventsFastRunner = fallback =>
+  `\${{ ${kwfCanonicalMainEventsGuard} && ${kwfTrustedFastCore} || (${fallback}) }}`;
+const kwfMergeGroupFastRunner = fallback =>
+  `\${{ ${kwfMergeGroupGuard} && ${kwfTrustedFastCore} || (${fallback}) }}`;
+const kwfMainEventsColdSpotGuard =
+  "(github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'";
+const kwfColdSpotRunners = new Set([
+  `\${{ ${kwfMainEventsColdSpotGuard} && 'kwf-gcp-spot-4vcpu' || (${kwfFallbacks[0]}) }}`,
+  `\${{ ${kwfMainEventsColdSpotGuard} && 'kwf-gcp-spot-8vcpu' || (${kwfFallbacks[2]}) }}`,
+]);
 const defaultFallback = kwfFallbacks[0];
 const mediumFallback = kwfFallbacks[1];
 const largeFallback = kwfFallbacks[2];
 const x64Fallback = kwfFallbacks[3];
 const canonicalKwfRunner = runner =>
   typeof runner === 'string' &&
-  kwfFallbacks.some(fallback => {
-    const allowed = [kwfMixedRunner('fast', fallback), kwfMixedRunner('warm', fallback)];
-    return allowed.includes(runner);
-  });
+  (kwfColdSpotRunners.has(runner) ||
+    kwfFallbacks.some(fallback => {
+      const allowed = [
+        kwfMixedRunner('fast', fallback),
+        kwfMixedRunner('warm', fallback),
+        kwfMainEventsFastRunner(fallback),
+        kwfMergeGroupFastRunner(fallback),
+      ];
+      return allowed.includes(runner);
+    }));
 
 // The tests run synchronously (spawnSync, git, files), so concurrent node:test callbacks
 // cannot overlap them in one thread. Collect each registration and run the tests on a
@@ -218,7 +234,7 @@ jq -r "$2" <<< "$response"
   }
 });
 
-test('workflows use Blacksmith and only reference valid local actions', () => {
+test('workflows use hosted or KWF runners and only reference valid local actions', () => {
   const workflowDirectory = new URL('../.github/workflows/', import.meta.url);
   const actionDirectory = new URL('../.github/actions/', import.meta.url);
   const manifests = readdirSync(actionDirectory, { recursive: true })
@@ -293,9 +309,9 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
   ]);
   const fastAggregatorRunner =
     "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || 'ubuntu-latest' }}";
-  const x64Runner = "${{ vars.RUNNER_X64_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}";
+  const x64Runner = "${{ vars.RUNNER_X64_LABEL || 'ubuntu-latest' }}";
   const trufflehogRunner =
-    "${{ github.event_name == 'schedule' && 'blacksmith-2vcpu-ubuntu-2404' || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}";
+    "${{ github.event_name == 'schedule' && 'ubuntu-latest' || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}";
   for (const file of workflows) {
     const document = load(readFileSync(new URL(file, workflowDirectory), 'utf8'));
     for (const [name, job] of Object.entries(document.jobs)) {
@@ -303,19 +319,15 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
       const runner = job['runs-on'];
       const reuse = job.uses && runner === undefined;
       const allowedUbuntuAggregator =
-        ubuntuAggregatorJobs.has(location) &&
-        (runner === 'ubuntu-latest' || runner === fastAggregatorRunner);
-      const allowedSessionSyncPostgresRunner =
-        location === 'ci.yml:session-sync-postgres' && runner === sessionSyncPostgresRunner;
+        ubuntuAggregatorJobs.has(location) && runner === fastAggregatorRunner;
       if (
         !reuse &&
         !allowedUbuntuAggregator &&
-        !allowedSessionSyncPostgresRunner &&
         (typeof runner !== 'string' ||
           (runner !== utsWarmRunner &&
             runner !== x64Runner &&
             runner !== trufflehogRunner &&
-            !runner.match(blacksmithRunner) &&
+            !runner.match(hostedOrKwfRunner) &&
             !canonicalKwfRunner(runner)))
       ) {
         violations.push(`${location} runs-on: ${JSON.stringify(runner)}`);
@@ -336,6 +348,9 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
 
 const migratedKwfJobs = [
   ['ci', 'full-tests', 'fast', mediumFallback],
+  ['mobile-native-build', 'gate', 'fast', defaultFallback],
+  ['mobile-native-build', 'prepare-harness-sdk', 'warm', defaultFallback],
+  ['mobile-native-build', 'prepare-trpc', 'warm', defaultFallback],
   ['kilo-mcp-catalog', 'catalog-prepare', 'warm', largeFallback],
   ['kilo-mcp-catalog', 'catalog-verify', 'warm', largeFallback],
   ['kilo-mcp-catalog', 'catalog-merge', 'fast', defaultFallback],
@@ -454,12 +469,12 @@ test('migrated jobs route only allowed events to KWF pools and fail closed other
     if (file === 'codeql') {
       assert.equal(
         fallback,
-        "vars.RUNNER_X64_LABEL || 'blacksmith-4vcpu-ubuntu-2404'",
+        "vars.RUNNER_X64_LABEL || 'ubuntu-latest'",
         `${location} uses the x64 Blacksmith fallback`
       );
       assert.equal(
         routeKwfRunner(runner, { event: 'schedule' }),
-        'blacksmith-4vcpu-ubuntu-2404',
+        'ubuntu-latest',
         `${location} falls back to x64 Blacksmith for schedule runs`
       );
     }
@@ -1191,6 +1206,12 @@ test('deploy jobs use the pinned Blacksmith checkout and keep its required optio
     'fetch-depth': 0,
     filter: 'blob:none',
     'persist-credentials': false,
+    'sparse-checkout-cone-mode': false,
+    'sparse-checkout':
+      '/.github/actions/require-deploy-gate/\n' +
+      '/scripts/ci/deploy-candidate.mjs\n' +
+      '/scripts/ci/deploy-identical-inputs.mjs\n' +
+      '/scripts/ci/deploy-hold.jq\n',
   });
 });
 
@@ -1203,7 +1224,15 @@ test('firewall verifier retries bounded setup once before requesting credentials
   const setup = steps.filter(step => step.uses?.includes('/setup-node@'));
   for (const step of checkout) {
     assert.equal(step.uses, blacksmithCheckout);
-    assert.deepEqual(step.with, { ref: 'main', 'fetch-depth': 1, 'persist-credentials': false });
+    assert.deepEqual(step.with, {
+      ref: 'main',
+      'fetch-depth': 1,
+      filter: 'blob:none',
+      'sparse-checkout-cone-mode': false,
+      'sparse-checkout':
+        '/.nvmrc\n/scripts/vercel-firewall-rules.mjs\n/.github/actions/vercel-oidc-token/\n',
+      'persist-credentials': false,
+    });
     assert.equal(step.env.BLACKSMITH_VM_ID, '');
   }
   for (const pair of [checkout, setup]) {
@@ -1267,14 +1296,15 @@ test('firewall manifest fetch retries network errors but reads candidate data on
   assert.equal(step['timeout-minutes'], 1);
   const sha = 'a'.repeat(40);
   const dir = mkdtempSync(join(tmpdir(), 'firewall-fetch-'));
-  const fetch = `--kill-after=5s 20s git fetch --depth=1 origin ${sha}`;
-  const show = `show ${sha}:packages/web-shared/src/lib/vercel-firewall-rules.json`;
+  const fetch = `--kill-after=5s 20s git fetch --no-tags --filter=blob:none --depth=1 origin ${sha}`;
+  const show = `--kill-after=5s 20s git show ${sha}:packages/web-shared/src/lib/vercel-firewall-rules.json`;
   try {
     for (const [mode, status, expected] of [
       ['ok', 0, [fetch, show]],
       ['timeout', 0, [fetch, fetch, show]],
+      ['show-timeout', 0, [fetch, show, fetch, show]],
       ['unavailable', 1, [fetch, fetch]],
-      ['missing', 1, [fetch, show]],
+      ['missing', 1, [fetch, show, fetch, show]],
       ['invalid', 1, []],
     ]) {
       const result = spawnSync(
@@ -1285,12 +1315,13 @@ test('firewall manifest fetch retries network errors but reads candidate data on
           '-c',
           `
         timeout() {
-          echo "$*"
-          if [[ "$MODE" == timeout && "$attempt" == 1 ]]; then return 124; fi
-          [[ "$MODE" != unavailable ]]
-        }
-        git() {
           echo "$*" >&3
+          if [[ "$*" == *" git fetch "* ]]; then
+            if [[ "$MODE" == timeout && "$attempt" == 1 ]]; then return 124; fi
+            [[ "$MODE" != unavailable ]]
+            return
+          fi
+          if [[ "$MODE" == show-timeout && "$attempt" == 1 ]]; then return 124; fi
           [[ "$MODE" != missing ]] || return 1
           echo '{"rules":[]}'
         }
@@ -1331,10 +1362,12 @@ test('change-detection gates keep blobs lazy with shallow CI checkouts', () => {
   // deployment. The CI change detectors are read-only and use the mirror.
   // CI `changes` uses an unfiltered depth-2 checkout (avoiding a 24s+10s
   // promisor blob fetch across 23k files); the other gates leave blobs lazy.
+  // Worker detection diffs tree-only between two depth-1 commits, fetching the
+  // base commit on demand, so it needs neither full history nor merge-base.
   const kiloAppCi = workflow('kilo-app-ci');
   for (const [workflow, job, expectedDepth, expectedCheckout, mirrorFree, expectedFilter] of [
     [gate, 'check', 0, blacksmithCheckout, true, 'blob:none'],
-    [workers, 'detect-changes', 0, blacksmithCheckout, true, 'blob:none'],
+    [workers, 'detect-changes', 1, blacksmithCheckout, true, 'blob:none'],
     [ci, 'changes', 2, mirrorCheckout, false, undefined],
     [extensionCi, 'changes', 2, mirrorCheckout, false, 'blob:none'],
     [kiloAppCi, 'mobile-changes', 2, mirrorCheckout, false, 'blob:none'],
@@ -1358,6 +1391,177 @@ test('change-detection gates keep blobs lazy with shallow CI checkouts', () => {
       `${name} must leave room for the checkout's work`
     );
   }
+});
+
+test('Worker detection fetches the base shallowly and installs only for dependency inputs', t => {
+  const steps = workers.jobs['detect-changes'].steps;
+  const checkout = steps.find(step => step.name === 'Checkout code');
+  const resolve = steps.find(step => step.name === 'Resolve base commit and dependency inputs');
+  assert.ok(resolve, 'the base commit resolution step must exist');
+  assert.equal(resolve.id, 'base');
+  assert.deepEqual(resolve.env, { BASE_SHA: '${{ inputs.base_sha }}' });
+  assert.match(resolve.run, /git fetch --no-tags --filter=blob:none --depth=1 origin "\$BASE_SHA"/);
+  assert.match(resolve.run, /isDependencyInput/);
+  assert.ok(
+    steps.indexOf(resolve) > steps.indexOf(checkout),
+    'base resolution follows the shallow checkout'
+  );
+  for (const name of ['Setup pnpm', 'Mount pnpm store', 'Install root dependencies']) {
+    const step = steps.find(candidate => candidate.name === name);
+    assert.ok(step, `${name} must exist`);
+    assert.equal(
+      step.if,
+      "steps.base.outputs.needs_install == 'true'",
+      `${name} runs only when a dependency input changed`
+    );
+    assert.ok(steps.indexOf(step) > steps.indexOf(resolve), `${name} runs after base resolution`);
+  }
+  const detect = steps.find(step => step.id === 'set-matrix');
+  assert.match(detect.run, /workspaceDirs\(\)/);
+  assert.doesNotMatch(detect.run, /pnpm ls -r/);
+
+  const root = mkdtempSync(join(tmpdir(), 'worker-detect-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const upstream = join(root, 'upstream');
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const write = (file, contents) => {
+    mkdirSync(join(upstream, file, '..'), { recursive: true });
+    writeFileSync(join(upstream, file), contents);
+  };
+  mkdirSync(upstream);
+  git(upstream, 'init', '-q', '-b', 'main');
+  git(upstream, 'config', 'user.name', 'Test');
+  git(upstream, 'config', 'user.email', 'test@example.com');
+  git(upstream, 'config', 'uploadpack.allowFilter', 'true');
+  git(upstream, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+  const manifest = name => JSON.stringify({ name, scripts: { test: 'node -e 0' } });
+  write('pnpm-workspace.yaml', "packages:\n  - 'services/*'\n");
+  git(upstream, 'add', '.');
+  git(upstream, 'commit', '-qm', 'pre-base');
+  const preBaseSha = git(upstream, 'rev-parse', 'HEAD');
+  for (const name of ['alpha', 'beta']) {
+    write(`services/${name}/package.json`, manifest(name));
+    write(`services/${name}/wrangler.jsonc`, `{"name":"${name}"}\n`);
+    write(`services/${name}/src/index.ts`, 'export const value = 0;\n');
+  }
+  write(
+    'scripts/affected-workspaces.mjs',
+    readFileSync(fileURLToPath(new URL('./affected-workspaces.mjs', import.meta.url)))
+  );
+  git(upstream, 'add', '.');
+  git(upstream, 'commit', '-qm', 'base');
+  const baseSha = git(upstream, 'rev-parse', 'HEAD');
+  git(upstream, 'branch', 'base-ref', baseSha);
+  write('services/alpha/src/one.ts', 'export const one = 1;\n');
+  git(upstream, 'add', '.');
+  git(upstream, 'commit', '-qm', 'one');
+  write('services/alpha/src/two.ts', 'export const two = 2;\n');
+  git(upstream, 'add', '.');
+  git(upstream, 'commit', '-qm', 'two');
+  git(upstream, 'checkout', '-q', '-b', 'lockfile-change', baseSha);
+  write('pnpm-lock.yaml', "lockfileVersion: '9.0'\n");
+  git(upstream, 'add', '.');
+  git(upstream, 'commit', '-qm', 'lockfile');
+  git(upstream, 'checkout', '-q', 'main');
+
+  const clone = (name, branch) => {
+    const directory = join(root, name);
+    execFileSync(
+      'git',
+      [
+        'clone',
+        '-q',
+        '--filter=blob:none',
+        '--depth=1',
+        '--branch',
+        branch,
+        `file://${upstream}`,
+        directory,
+      ],
+      { encoding: 'utf8' }
+    );
+    return directory;
+  };
+  const outputs = join(root, 'outputs');
+  mkdirSync(outputs);
+  let outputIndex = 0;
+  const runStep = (name, cwd, sha) => {
+    const step = workers.jobs['detect-changes'].steps.find(candidate => candidate.name === name);
+    const output = join(outputs, `${name.replace(/\W+/g, '-')}-${outputIndex++}`);
+    writeFileSync(output, '');
+    const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run], {
+      cwd,
+      encoding: 'utf8',
+      env: { ...process.env, BASE_SHA: sha, GITHUB_OUTPUT: output, PWD: cwd },
+    });
+    const written = Object.fromEntries(
+      readFileSync(output, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map(line => {
+          const separator = line.indexOf('=');
+          return [line.slice(0, separator), line.slice(separator + 1)];
+        })
+    );
+    return { ...result, outputs: written };
+  };
+
+  // A multi-commit non-lockfile change on a shallow checkout: the base commit is
+  // fetched on demand and no install runs. affected-workspaces.mjs must run
+  // without node_modules (js-yaml) because no dependency input changed.
+  const shallow = clone('shallow', 'main');
+  assert.notEqual(
+    spawnSync('git', ['cat-file', '-e', `${baseSha}^{commit}`], {
+      cwd: shallow,
+      env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+    }).status,
+    0,
+    'the shallow partial clone starts without the base commit'
+  );
+  const resolveStep = runStep('Resolve base commit and dependency inputs', shallow, baseSha);
+  assert.equal(resolveStep.status, 0, resolveStep.stderr);
+  assert.equal(resolveStep.outputs.base_valid, 'true', resolveStep.stderr);
+  assert.equal(resolveStep.outputs.needs_install, 'false');
+  assert.notEqual(
+    spawnSync('git', ['cat-file', '-e', `${preBaseSha}^{commit}`], {
+      cwd: shallow,
+      env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+    }).status,
+    0,
+    'base resolution must stay shallow (--depth=1) and never lazily download ancestor commits'
+  );
+  assert.ok(!existsSync(join(shallow, 'node_modules')), 'the fixture has no node_modules');
+  const affected = spawnSync('node', ['scripts/affected-workspaces.mjs', baseSha], {
+    cwd: shallow,
+    encoding: 'utf8',
+  });
+  assert.equal(affected.status, 0, affected.stderr);
+  const selection = JSON.parse(affected.stdout);
+  assert.equal(selection.full, false, affected.stdout);
+  assert.ok(selection.deploy_dirs.includes('services/alpha'), affected.stdout);
+  assert.ok(!selection.deploy_dirs.includes('services/beta'), affected.stdout);
+  const matrix = runStep('Find changed workers', shallow, baseSha);
+  assert.equal(matrix.status, 0, matrix.stderr);
+  assert.deepEqual(JSON.parse(matrix.outputs.matrix), ['services/alpha']);
+
+  // A lockfile change requires the root install that provides js-yaml.
+  const lockfile = clone('lockfile', 'lockfile-change');
+  const lockfileStep = runStep('Resolve base commit and dependency inputs', lockfile, baseSha);
+  assert.equal(lockfileStep.status, 0, lockfileStep.stderr);
+  assert.equal(lockfileStep.outputs.base_valid, 'true', lockfileStep.stderr);
+  assert.equal(lockfileStep.outputs.needs_install, 'true');
+
+  // Missing or invalid base fails closed: install stays on and every deployable
+  // Worker is selected.
+  for (const invalid of ['', 'not-a-sha']) {
+    const missing = runStep('Resolve base commit and dependency inputs', shallow, invalid);
+    assert.equal(missing.status, 0, missing.stderr);
+    assert.equal(missing.outputs.base_valid, 'false');
+    assert.equal(missing.outputs.needs_install, 'true');
+  }
+  const fallback = runStep('Find changed workers', shallow, '');
+  assert.equal(fallback.status, 0, fallback.stderr);
+  assert.deepEqual(JSON.parse(fallback.outputs.matrix), ['services/alpha', 'services/beta']);
 });
 
 test('successful main CI selects the tested deployment SHA', () => {
@@ -3328,6 +3532,13 @@ function assertGatePair(pair, { file, sha, extraIf = '' }) {
   assert.equal(pair.checkout['continue-on-error'], undefined);
   assert.equal(pair.require['continue-on-error'], undefined);
   assert.equal(pair.checkout.with['persist-credentials'], false);
+  assert.equal(pair.checkout.with['sparse-checkout-cone-mode'], false);
+  assert.deepEqual(pair.checkout.with['sparse-checkout'].trim().split('\n'), [
+    '/.github/actions/require-deploy-gate/',
+    '/scripts/ci/deploy-candidate.mjs',
+    '/scripts/ci/deploy-identical-inputs.mjs',
+    '/scripts/ci/deploy-hold.jq',
+  ]);
   assert.equal(pair.require.uses, './.deploy-gate-trusted/.github/actions/require-deploy-gate');
   assert.equal(pair.require.with.sha, sha);
   if (sha === '${{ steps.entry.outputs.source-sha }}') {
@@ -3720,7 +3931,16 @@ test('every privileged workflow job admits its source or has a current exemption
         assert.equal(pair.checkout.with.ref, '${{ github.sha }}');
         assert.equal(pair.checkout.with.path, '.deploy-gate-trusted');
         assert.equal(pair.checkout.with['persist-credentials'], false);
-        assert.equal(pair.checkout.with['sparse-checkout'], '.github/actions/require-deploy-gate');
+        assert.equal(pair.checkout.with['fetch-depth'], 0);
+        assert.equal(pair.checkout.with.filter, 'blob:none');
+        assert.equal(pair.checkout.with['sparse-checkout-cone-mode'], false);
+        assert.equal(
+          pair.checkout.with['sparse-checkout'],
+          '/.github/actions/require-deploy-gate/\n' +
+            '/scripts/ci/deploy-candidate.mjs\n' +
+            '/scripts/ci/deploy-identical-inputs.mjs\n' +
+            '/scripts/ci/deploy-hold.jq\n'
+        );
         assert.equal(pair.checkout.if, DEPLOY_GATE_NONLEGACY_IF);
         assert.equal(pair.require.if, pair.checkout.if);
         assert.equal(pair.require['continue-on-error'], undefined);
@@ -4923,8 +5143,8 @@ test('a Vercel app stages only when its own build inputs changed', () => {
   // The Vercel OIDC exchange is the only token source: the workflow declares no secret.
   assert.equal(appGate.on.workflow_call.secrets, undefined);
   for (const [job, expectedRunner] of [
-    ['verify', 'blacksmith-2vcpu-ubuntu-2404'],
-    ['decide', "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}"],
+    ['verify', 'ubuntu-latest'],
+    ['decide', "${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-latest' }}"],
   ]) {
     assert.equal(appGate.jobs[job]['timeout-minutes'], 8);
     assert.equal(appGate.jobs[job]['runs-on'], expectedRunner);
@@ -5537,6 +5757,93 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
   );
 });
 
+test('env validation workflows sparse-checkout only the manifests and engine files they read', () => {
+  const syncWf = workflow('sync-env-vars');
+  const detectJob = syncWf.jobs['detect-manifest'];
+  const detectCheckouts = detectJob.steps.filter(step =>
+    String(step.uses ?? '').includes('/checkout@')
+  );
+  assert.equal(detectCheckouts.length, 1);
+  const detectCheckout = detectCheckouts[0];
+  assert.equal(detectCheckout.uses, blacksmithCheckout);
+  assert.deepEqual(detectCheckout.with, {
+    'persist-credentials': false,
+    filter: 'blob:none',
+    'sparse-checkout-cone-mode': false,
+    'sparse-checkout': '/config/env\n/config/env/\n',
+  });
+  const detectScript = detectJob.steps.find(
+    step => step.name === 'Detect config/env manifest files'
+  ).run;
+  assert.match(detectScript, /\[ -d config\/env \]/);
+  assert.match(detectScript, /-name '\*\.yaml' -o -name '\*\.yml'/);
+  assert.match(detectScript, /has_manifest=true/);
+  assert.match(detectScript, /has_manifest=false/);
+
+  const validateWf = workflow('validate-env-vars');
+  const validateSteps = validateWf.jobs.validate.steps;
+  const engineCheckout = validateSteps.find(
+    step => step.name === 'Checkout trusted env-config engine'
+  );
+  const targetCheckout = validateSteps.find(
+    step => step.name === 'Checkout target repository as data'
+  );
+  assert.ok(engineCheckout, 'validate-env-vars must check out the trusted engine');
+  assert.ok(targetCheckout, 'validate-env-vars must check out the target repository as data');
+  assert.equal(engineCheckout.uses, blacksmithCheckout);
+  assert.deepEqual(engineCheckout.with, {
+    repository: 'Kilo-Org/cloud',
+    ref: '${{ inputs.engine_ref }}',
+    path: 'engine',
+    'fetch-depth': 1,
+    'persist-credentials': false,
+    filter: 'blob:none',
+    'sparse-checkout-cone-mode': false,
+    'sparse-checkout':
+      [
+        '/.nvmrc',
+        '/package.json',
+        '/pnpm-lock.yaml',
+        '/pnpm-workspace.yaml',
+        '/patches/',
+        '/packages/env-config/',
+        '/services/sts/policy/',
+        '/**/package.json',
+      ].join('\n') + '\n',
+  });
+  assert.match(
+    engineCheckout.with['sparse-checkout'],
+    /^\/services\/sts\/policy\/$/m,
+    'trusted engine must include every STS policy file for the secret-leak guard'
+  );
+  assert.match(
+    engineCheckout.with['sparse-checkout'],
+    /^\/\*\*\/package\.json$/m,
+    'pnpm frozen-lockfile install must see every workspace package manifest'
+  );
+  assert.equal(targetCheckout.uses, blacksmithCheckout);
+  assert.deepEqual(targetCheckout.with, {
+    ref: '${{ inputs.source_sha || github.sha }}',
+    path: 'target-repo',
+    'fetch-depth': 1,
+    'persist-credentials': false,
+    filter: 'blob:none',
+    'sparse-checkout-cone-mode': false,
+    'sparse-checkout':
+      [
+        '/${{ inputs.manifest_path }}',
+        '/${{ inputs.manifest_path }}/',
+        "${{ inputs.docs_path != '' && format('/{0}', inputs.docs_path) || '' }}",
+        '/**/wrangler*.jsonc',
+        '/wrangler*.jsonc',
+        '/**/wrangler*.json',
+        '/wrangler*.json',
+        '/**/wrangler*.toml',
+        '/wrangler*.toml',
+      ].join('\n') + '\n',
+  });
+});
+
 test('reconcile-env-vars source_sha provenance step refuses non-main commits and accepts main ancestors', t => {
   const reconcileWf = workflow('reconcile-env-vars');
   const provenanceStep = reconcileWf.jobs.reconcile.steps.find(
@@ -5703,6 +6010,57 @@ test('reconcile-env-vars skips a superseded automatic push apply and still fails
   assert.notEqual(brokenResult.status, 0);
   assert.match(brokenResult.stderr, /Could not verify manifest freshness/);
   assert.equal(readFileSync(brokenOut, 'utf8').trim(), '');
+});
+
+test('reconcile-env-vars checkouts are minimal blobless sparse checkouts of their required inputs', () => {
+  const reconcileWf = workflow('reconcile-env-vars');
+  const prepareSteps = reconcileWf.jobs['prepare-engine'].steps;
+  const engineCheckout = prepareSteps.find(step => step.name === 'Checkout engine at pinned SHA');
+  assert.ok(engineCheckout, 'prepare-engine must check out the pinned engine');
+  assert.equal(engineCheckout.uses, blacksmithCheckout);
+  assert.equal(engineCheckout.with.repository, 'Kilo-Org/cloud');
+  assert.equal(engineCheckout.with.ref, '${{ inputs.engine_ref }}');
+  assert.equal(engineCheckout.with.path, 'engine');
+  assert.equal(engineCheckout.with.filter, 'blob:none');
+  assert.equal(engineCheckout.with['persist-credentials'], false);
+  assert.equal(engineCheckout.with['sparse-checkout-cone-mode'], false);
+  const enginePaths = engineCheckout.with['sparse-checkout'].trim().split('\n');
+  assert.deepEqual(enginePaths, [
+    '/.nvmrc',
+    '/package.json',
+    '/pnpm-lock.yaml',
+    '/pnpm-workspace.yaml',
+    '/patches/',
+    '/**/package.json',
+    '/packages/env-config/',
+    '/services/sts/policy/',
+    '/scripts/sync-eas-secrets.mjs',
+  ]);
+  const packRun = prepareSteps.find(step => step.id === 'pack')?.run ?? '';
+  assert.match(packRun, /packages\/env-config/);
+  assert.match(packRun, /services\/sts\/policy/);
+  assert.match(packRun, /scripts\/sync-eas-secrets\.mjs/);
+  assert.ok(
+    enginePaths.includes('/package.json'),
+    'engine checkout must include the packed root manifest'
+  );
+
+  const targetCheckout = reconcileWf.jobs.reconcile.steps.find(
+    step => step.name === 'Checkout target repo manifest (read-only)'
+  );
+  assert.ok(targetCheckout, 'reconcile must check out the target repo manifest');
+  assert.equal(targetCheckout.uses, blacksmithCheckout);
+  assert.equal(targetCheckout.with.ref, '${{ inputs.source_sha || github.sha }}');
+  assert.equal(targetCheckout.with.path, 'target-repo');
+  // Full history and blobless trees are required for the provenance and manifest freshness diffs.
+  assert.equal(targetCheckout.with['fetch-depth'], 0);
+  assert.equal(targetCheckout.with.filter, 'blob:none');
+  assert.equal(targetCheckout.with['persist-credentials'], false);
+  assert.equal(targetCheckout.with['sparse-checkout-cone-mode'], false);
+  assert.deepEqual(targetCheckout.with['sparse-checkout'].trim().split('\n'), [
+    '/${{ inputs.manifest_path }}',
+    '/${{ inputs.manifest_path }}/',
+  ]);
 });
 
 test('a failed sync-vercel-env blocks both Vercel stage jobs and record-deployment', () => {
@@ -6677,10 +7035,7 @@ test('scheduled failure breaker skips an unchanged target through exact-SHA cach
   }
   assert.deepEqual(recordFailed.permissions, {});
   assert.equal(recordFailed['timeout-minutes'], 5);
-  assert.equal(
-    recordFailed['runs-on'],
-    "${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}"
-  );
+  assert.equal(recordFailed['runs-on'], "${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}");
   const recordCondition = recordFailed.if.replace(/^\$\{\{\s*|\s*\}\}$/g, '');
   const runRecord = ({
     event = 'schedule',
@@ -8668,10 +9023,16 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     for (const action of ['sts-bundle', 'vercel-oidc-token']) {
       assert.match(promotionCheckout.with['sparse-checkout'], new RegExp(action));
     }
-    assert.equal(
-      workflow('install-vercel-cli').jobs.install['runs-on'],
-      "${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}"
-    );
+    for (const [documentName, jobName] of [
+      ['install-vercel-cli', 'install'],
+      ['promote-vercel-deployment', 'promote'],
+    ]) {
+      assert.equal(
+        workflow(documentName).jobs[jobName]['runs-on'],
+        "${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}",
+        `${documentName}.${jobName} runs on the default runner`
+      );
+    }
     for (const document of [stage, promote]) {
       const unpack = findStep(document, 'Unpack Vercel CLI');
       assert.match(unpack.run, /sha256sum --check/);
@@ -9429,13 +9790,13 @@ function jobRuns(job, { vars, target_environment, inputs = {}, needs = {} }) {
 const PUBLISHER_TOOLING_PATH = '.wrangler/runtime-publisher-workflow';
 const PUBLISHER_STS_HELPER = `bash "$GITHUB_WORKSPACE/${PUBLISHER_TOOLING_PATH}/scripts/ci/sts-deploy-token.sh"`;
 
-test('runtime publication shares one queue and waits for the STS slot without changing cleanup', () => {
-  assert.deepEqual(runtimePublish.concurrency, {
+test('runtime publication serializes publish-sts without queueing read-only admit runs', () => {
+  assert.equal(runtimePublish.concurrency, undefined);
+  assert.deepEqual(runtimePublish.jobs['publish-sts'].concurrency, {
     group: 'cloud-agent-runtime-publisher',
     queue: 'max',
     'cancel-in-progress': false,
   });
-  assert.equal(runtimePublish.jobs['publish-sts'].concurrency, undefined);
   const { steps } = runtimePublish.jobs['publish-sts'];
   const source = steps.find(step => step.with?.ref === '${{ needs.admit.outputs.source_sha }}');
   const tooling = steps.find(step => step.with?.path === PUBLISHER_TOOLING_PATH);
@@ -9478,10 +9839,23 @@ test('runtime publication shares one queue and waits for the STS slot without ch
 
 test('runtime publication skips all STS work when no runtime input changed', () => {
   const admit = runtimePublish.jobs.admit;
+  // Both admit (KWF x86_64 fast pool) and publish-sts (GitHub-hosted x86_64) share the x86_64 cache partition.
+  assert.equal(admit['runs-on'], kwfMainEventsFastRunner(defaultFallback));
+  assert.equal(runtimePublish.jobs['publish-sts']['runs-on'], 'ubuntu-latest');
   assert.deepEqual(admit.outputs, {
     source_sha: '${{ steps.admit.outputs.source_sha || steps.manual.outputs.source_sha }}',
     needed: '${{ steps.catalog.outputs.needed }}',
   });
+  const trustedAdmit = admit.steps[0];
+  assert.ok(trustedAdmit.uses?.includes('/checkout@'), 'admit first checks out trusted main');
+  assert.deepEqual(trustedAdmit.with, {
+    ref: 'refs/heads/main',
+    'fetch-depth': 1,
+    filter: 'blob:none',
+    'sparse-checkout': 'services/cloud-agent-next/scripts\n',
+    'persist-credentials': false,
+  });
+  assert.equal(trustedAdmit.env.BLACKSMITH_VM_ID, '');
   const sourceHistory = admit.steps.find(step => step.with?.path === 'source');
   assert.ok(sourceHistory, 'admit checks out runtime source history');
   assert.deepEqual(sourceHistory.with, {
@@ -9511,7 +9885,7 @@ test('runtime publication skips all STS work when no runtime input changed', () 
   );
   assert.equal(markerRestore['continue-on-error'], true);
   assert.deepEqual(markerRestore.with, {
-    path: '${{ runner.temp }}/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}',
+    path: '/tmp/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}',
     key: 'cloud-agent-runtime-published-v1-${{ steps.runtime_source.outputs.sha }}',
     'lookup-only': true,
   });
@@ -9520,18 +9894,38 @@ test('runtime publication skips all STS work when no runtime input changed', () 
   assert.equal(catalog.env.RESOLVED_SHA, '${{ steps.runtime_source.outputs.sha }}');
   assert.equal(catalog.env.PUBLISHED_CACHE_HIT, '${{ steps.published_marker.outputs.cache-hit }}');
   const publishSteps = runtimePublish.jobs['publish-sts'].steps;
+  const resolveIndex = publishSteps.findIndex(step => step.id === 'runtime_source');
+  const postQueueRecheck = publishSteps.find(step => step.id === 'published_marker');
+  const stsStep = publishSteps.find(step => step.id === 'sts');
+  const r2Step = publishSteps.find(step => step.id === 'r2');
   const publishIndex = publishSteps.findIndex(
     step => step.name === 'Publish verified runtime and exact-SHA handoff'
   );
   const markerWrite = publishSteps.find(step => step.name === 'Write runtime publication marker');
   const markerSave = publishSteps.find(step => step.name === 'Save runtime publication marker');
+  assert.ok(resolveIndex >= 0 && postQueueRecheck && stsStep && r2Step);
   assert.ok(publishIndex >= 0 && markerWrite && markerSave);
+  assert.equal(postQueueRecheck.if, "github.event_name == 'workflow_run'");
+  assert.equal(postQueueRecheck['continue-on-error'], true);
+  assert.deepEqual(postQueueRecheck.with, {
+    path: '/tmp/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}',
+    key: 'cloud-agent-runtime-published-v1-${{ steps.runtime_source.outputs.sha }}',
+    'lookup-only': true,
+  });
+  const recheckIndex = publishSteps.indexOf(postQueueRecheck);
+  assert.ok(recheckIndex > resolveIndex && recheckIndex < publishSteps.indexOf(stsStep));
+  const skipGuard =
+    "github.event_name == 'workflow_dispatch' || steps.published_marker.outputs.cache-hit != 'true'";
+  for (const guarded of [stsStep, r2Step, publishSteps[publishIndex], markerWrite, markerSave]) {
+    assert.equal(guarded.if, skipGuard);
+  }
   assert.equal(markerWrite.env.RUNTIME_SOURCE_SHA, '${{ steps.runtime_source.outputs.sha }}');
+  assert.match(markerWrite.run, /marker_dir="\/tmp\/cloud-agent-runtime-published"/);
   assert.match(markerWrite.run, /printf '1'/);
   assert.equal(markerSave.uses, 'actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7');
   assert.equal(markerSave['continue-on-error'], true);
   assert.deepEqual(markerSave.with, {
-    path: '${{ runner.temp }}/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}',
+    path: '/tmp/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}',
     key: 'cloud-agent-runtime-published-v1-${{ steps.runtime_source.outputs.sha }}',
   });
   assert.ok(publishSteps.indexOf(markerWrite) > publishIndex);
@@ -9583,11 +9977,8 @@ test('runtime publication keeps the environment, admission and exact-SHA contrac
   const publish = runtimePublish.jobs['publish-sts'];
   // publish-runtime.ts and prepare-runtime-deploy.ts both run linux/amd64 containers without
   // QEMU, so pin both jobs to native x86_64 runners.
-  assert.equal(publish['runs-on'], 'blacksmith-8vcpu-ubuntu-2404');
-  assert.equal(
-    workflow('deploy-cloud-agent-next').jobs.deploy['runs-on'],
-    'blacksmith-2vcpu-ubuntu-2404'
-  );
+  assert.equal(publish['runs-on'], 'ubuntu-latest');
+  assert.equal(workflow('deploy-cloud-agent-next').jobs.deploy['runs-on'], 'ubuntu-latest');
   // STS verifies the GitHub environment at mint time; a mismatch is refused.
   assert.equal(publish.environment, 'cloud-agent-runtime-publication');
   assert.equal(publish.needs, 'admit');
@@ -12310,8 +12701,28 @@ test('services/github-app-relay/deploy/deploy.sh verifies artifacts, retires leg
   const fixture = mkdtempSync(join(tmpdir(), 'relay-deploy-script-'));
   try {
     const relayDir = join(fixture, 'services', 'github-app-relay');
+    const nodePinLines = readFileSync(
+      new URL('../services/github-app-relay/deploy/startup.sh', import.meta.url),
+      'utf8'
+    )
+      .split('\n')
+      .filter(line => /^NODE_(?:VERSION|SHA256|TARBALL)=/.test(line))
+      .join('\n');
+    const nodeCacheDir = join(fixture, '.github', 'actions', 'pnpm-store', 'node-cache');
     mkdirSync(join(relayDir, 'dist'), { recursive: true });
     mkdirSync(join(relayDir, 'deploy'), { recursive: true });
+    mkdirSync(nodeCacheDir, { recursive: true });
+    writeFileSync(join(fixture, '.nvmrc'), readFileSync(new URL('../.nvmrc', import.meta.url)));
+    writeFileSync(
+      join(nodeCacheDir, 'checksums.json'),
+      readFileSync(
+        new URL('../.github/actions/pnpm-store/node-cache/checksums.json', import.meta.url)
+      )
+    );
+    writeFileSync(
+      join(relayDir, 'package.json'),
+      readFileSync(new URL('../services/github-app-relay/package.json', import.meta.url))
+    );
     writeFileSync(join(relayDir, 'dist', 'server.mjs'), 'console.log("relay");\n');
     writeFileSync(
       join(relayDir, 'deploy', 'config.json'),
@@ -12322,7 +12733,10 @@ test('services/github-app-relay/deploy/deploy.sh verifies artifacts, retires leg
       })
     );
     writeFileSync(join(relayDir, 'deploy', 'Caddyfile'), 'github-app-relay.kiloapps.io {}\n');
-    writeFileSync(join(relayDir, 'deploy', 'startup.sh'), '[[ $1 == --prepare-caddy ]]\n');
+    writeFileSync(
+      join(relayDir, 'deploy', 'startup.sh'),
+      `${nodePinLines}\n[[ $1 == --prepare-caddy ]]\n`
+    );
     writeFileSync(
       join(relayDir, 'deploy', 'github-app-relay.service'),
       '[Unit]\nDescription=relay\n'
@@ -12416,8 +12830,28 @@ test('services/github-app-relay/deploy/deploy.sh preserves legacy github-relay.s
   const fixture = mkdtempSync(join(tmpdir(), 'relay-cutover-harness-'));
   try {
     const relayDir = join(fixture, 'services', 'github-app-relay');
+    const nodePinLines = readFileSync(
+      new URL('../services/github-app-relay/deploy/startup.sh', import.meta.url),
+      'utf8'
+    )
+      .split('\n')
+      .filter(line => /^NODE_(?:VERSION|SHA256|TARBALL)=/.test(line))
+      .join('\n');
+    const nodeCacheDir = join(fixture, '.github', 'actions', 'pnpm-store', 'node-cache');
     mkdirSync(join(relayDir, 'dist'), { recursive: true });
     mkdirSync(join(relayDir, 'deploy'), { recursive: true });
+    mkdirSync(nodeCacheDir, { recursive: true });
+    writeFileSync(join(fixture, '.nvmrc'), readFileSync(new URL('../.nvmrc', import.meta.url)));
+    writeFileSync(
+      join(nodeCacheDir, 'checksums.json'),
+      readFileSync(
+        new URL('../.github/actions/pnpm-store/node-cache/checksums.json', import.meta.url)
+      )
+    );
+    writeFileSync(
+      join(relayDir, 'package.json'),
+      readFileSync(new URL('../services/github-app-relay/package.json', import.meta.url))
+    );
     writeFileSync(join(relayDir, 'dist', 'server.mjs'), 'console.log("app-relay-v1");\n');
     writeFileSync(
       join(relayDir, 'deploy', 'config.json'),
@@ -12430,7 +12864,8 @@ test('services/github-app-relay/deploy/deploy.sh preserves legacy github-relay.s
     writeFileSync(join(relayDir, 'deploy', 'Caddyfile'), 'github-app-relay.kiloapps.io {}\n');
     writeFileSync(
       join(relayDir, 'deploy', 'startup.sh'),
-      `[[ $1 == --prepare-caddy ]] || exit 1
+      `${nodePinLines}
+[[ $1 == --prepare-caddy ]] || exit 1
 if [[ -f "$VM_STATE_DIR/new-unit" ]]; then
   cp "$VM_STATE_DIR/new-unit" "$RELAY_SYSTEMD_DIR/caddy.service"
 fi
@@ -12912,6 +13347,34 @@ test('the BYOC image release keeps baking and publication in separate roles', ()
     )
   );
   assert.deepEqual([...variables].toSorted(), [...named].toSorted());
+});
+
+test('every trusted deploy gate reader uses the minimal blobless sparse checkout', () => {
+  const requiredPaths = [
+    '/.github/actions/require-deploy-gate/',
+    '/scripts/ci/deploy-candidate.mjs',
+    '/scripts/ci/deploy-identical-inputs.mjs',
+    '/scripts/ci/deploy-hold.jq',
+  ];
+  let count = 0;
+  for (const [file, doc] of allWorkflows()) {
+    for (const [jobName, job] of Object.entries(doc.jobs)) {
+      for (const step of job.steps ?? []) {
+        if (step.name !== 'Checkout trusted deploy gate reader') continue;
+        count++;
+        const label = `${file}/${jobName}`;
+        assert.equal(step.uses, blacksmithCheckout, label);
+        assert.equal(step.with.ref, '${{ github.sha }}', label);
+        assert.equal(step.with.path, '.deploy-gate-trusted', label);
+        assert.equal(step.with['fetch-depth'], 0, label);
+        assert.equal(step.with.filter, 'blob:none', label);
+        assert.equal(step.with['persist-credentials'], false, label);
+        assert.equal(step.with['sparse-checkout-cone-mode'], false, label);
+        assert.deepEqual(step.with['sparse-checkout'].trim().split('\n'), requiredPaths, label);
+      }
+    }
+  }
+  assert.ok(count >= 41, `expected at least 41 trusted checkouts, found ${count}`);
 });
 
 if (!isMainThread) {

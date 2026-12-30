@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import { AuditLogAction } from '@kilocode/web-shared/lib/organizations/audit-log-actions';
 
 export type AuditLogsFilters = {
@@ -14,11 +14,7 @@ type UseAuditLogsFiltersProps = {
   onFiltersChange: () => void; // Function to call when filters change, typically to reset pagination
 };
 
-const DEBOUNCE_DELAY_MS = 300;
-const DEBOUNCED_FILTER_KEYS: ReadonlySet<keyof AuditLogsFilters> = new Set([
-  'actorEmail',
-  'fuzzySearch',
-]);
+const FILTER_PARAM_KEYS = ['action', 'actorEmail', 'fuzzySearch', 'startTime', 'endTime'] as const;
 
 // Helper functions for URL parameter serialization
 function serializeFiltersToParams(filters: AuditLogsFilters): URLSearchParams {
@@ -104,84 +100,66 @@ function areFiltersEqual(a: AuditLogsFilters, b: AuditLogsFilters): boolean {
 }
 
 export function useAuditLogsFilters({ onFiltersChange }: UseAuditLogsFiltersProps) {
-  const router = useRouter();
   const searchParams = useSearchParams();
-  const [filters, setFilters] = useState<AuditLogsFilters>({});
-  const [debouncedFilters, setDebouncedFilters] = useState<AuditLogsFilters>({});
-  const filtersRef = useRef<AuditLogsFilters>({});
-  const debouncedFiltersRef = useRef<AuditLogsFilters>({});
-  const pendingFiltersRef = useRef<AuditLogsFilters | null>(null);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const isInitializedRef = useRef(false);
+  const [filters, setFilters] = useState<AuditLogsFilters>(() =>
+    deserializeFiltersFromParams(searchParams)
+  );
+  const [debouncedFilters, setDebouncedFilters] = useState<AuditLogsFilters>(filters);
+  const filtersRef = useRef<AuditLogsFilters>(filters);
+  const debouncedFiltersRef = useRef<AuditLogsFilters>(filters);
 
-  const cancelPendingDebounce = useCallback(() => {
-    if (timerRef.current !== null) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
+  // Update the URL in place for client-only filter changes so the App Router does not perform a
+  // server navigation.
+  const updateURL = useCallback((newFilters: AuditLogsFilters) => {
+    const params = serializeFiltersToParams(newFilters);
+    const currentUrl = new URL(window.location.href);
+
+    // Clear existing filter params
+    for (const key of FILTER_PARAM_KEYS) {
+      currentUrl.searchParams.delete(key);
     }
-    pendingFiltersRef.current = null;
+
+    // Add new filter params
+    params.forEach((value, key) => {
+      currentUrl.searchParams.set(key, value);
+    });
+
+    try {
+      window.history.replaceState(
+        window.history.state,
+        '',
+        currentUrl.pathname + currentUrl.search
+      );
+    } catch {
+      // Restricted environments can reject history updates; filter state still updates.
+    }
   }, []);
 
-  // Update URL when filters change (but not during initialization)
-  const updateURL = useCallback(
-    (newFilters: AuditLogsFilters) => {
-      if (!isInitializedRef.current) return;
-
-      const params = serializeFiltersToParams(newFilters);
-      const currentUrl = new URL(window.location.href);
-
-      // Clear existing filter params
-      currentUrl.searchParams.delete('action');
-      currentUrl.searchParams.delete('actorEmail');
-      currentUrl.searchParams.delete('fuzzySearch');
-      currentUrl.searchParams.delete('startTime');
-      currentUrl.searchParams.delete('endTime');
-
-      // Add new filter params
-      params.forEach((value, key) => {
-        currentUrl.searchParams.set(key, value);
-      });
-
-      // Use replace to avoid pushing to history
-      router.replace(currentUrl.pathname + currentUrl.search, { scroll: false });
-    },
-    [router]
-  );
-
-  // Initialize and sync filters from URL parameters. Skip while a local text edit is pending so
-  // external searchParams updates do not clobber in-progress typing.
+  // Sync filters from external URL parameter changes.
   useEffect(() => {
-    if (pendingFiltersRef.current !== null || timerRef.current !== null) return;
-
     const nextFilters = deserializeFiltersFromParams(searchParams);
-    isInitializedRef.current = true;
 
     if (!areFiltersEqual(filtersRef.current, nextFilters)) {
       filtersRef.current = nextFilters;
-      setFilters(nextFilters);
-    }
-    if (!areFiltersEqual(debouncedFiltersRef.current, nextFilters)) {
       debouncedFiltersRef.current = nextFilters;
+      setFilters(nextFilters);
       setDebouncedFilters(nextFilters);
     }
   }, [searchParams]);
 
-  // Cancel any pending debounce timer on unmount.
-  useEffect(() => cancelPendingDebounce, [cancelPendingDebounce]);
-
   const commitFilters = useCallback(
     (newFilters: AuditLogsFilters) => {
-      cancelPendingDebounce();
+      const changed = !areFiltersEqual(filtersRef.current, newFilters);
+      if (!changed) return;
 
-      const debouncedChanged = !areFiltersEqual(debouncedFiltersRef.current, newFilters);
-      if (!debouncedChanged) return;
-
+      filtersRef.current = newFilters;
       debouncedFiltersRef.current = newFilters;
+      setFilters(newFilters);
       setDebouncedFilters(newFilters);
       updateURL(newFilters);
       onFiltersChange();
     },
-    [cancelPendingDebounce, onFiltersChange, updateURL]
+    [onFiltersChange, updateURL]
   );
 
   const setFilter = useCallback(
@@ -192,55 +170,31 @@ export function useAuditLogsFilters({ onFiltersChange }: UseAuditLogsFiltersProp
       // Check if filters actually changed to avoid unnecessary resets
       if (areFiltersEqual(prevFilters, newFilters)) return;
 
-      filtersRef.current = newFilters;
-      setFilters(newFilters);
-
-      if (DEBOUNCED_FILTER_KEYS.has(key)) {
-        // Reverting to the last committed filters cancels the pending update with no side effects.
-        if (areFiltersEqual(debouncedFiltersRef.current, newFilters)) {
-          cancelPendingDebounce();
-          return;
-        }
-
-        pendingFiltersRef.current = newFilters;
-        if (timerRef.current !== null) {
-          clearTimeout(timerRef.current);
-        }
-        timerRef.current = setTimeout(() => {
-          timerRef.current = null;
-          pendingFiltersRef.current = null;
-          commitFilters(newFilters);
-        }, DEBOUNCE_DELAY_MS);
-        return;
-      }
-
       commitFilters(newFilters);
     },
-    [cancelPendingDebounce, commitFilters]
+    [commitFilters]
   );
 
   const clearFilters = useCallback(() => {
     const emptyFilters: AuditLogsFilters = {};
-    cancelPendingDebounce();
     filtersRef.current = emptyFilters;
     debouncedFiltersRef.current = emptyFilters;
     setFilters(emptyFilters);
     setDebouncedFilters(emptyFilters);
     updateURL(emptyFilters);
     onFiltersChange();
-  }, [cancelPendingDebounce, onFiltersChange, updateURL]);
+  }, [onFiltersChange, updateURL]);
 
   // Helper to update specific fields without triggering reset logic inside setFilter if we know we are just setting initial state or clearing
   const setFiltersState = useCallback(
     (newFilters: AuditLogsFilters) => {
-      cancelPendingDebounce();
       filtersRef.current = newFilters;
       debouncedFiltersRef.current = newFilters;
       setFilters(newFilters);
       setDebouncedFilters(newFilters);
       updateURL(newFilters);
     },
-    [cancelPendingDebounce, updateURL]
+    [updateURL]
   );
 
   return {

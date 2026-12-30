@@ -1,6 +1,12 @@
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { PostHog } from 'posthog-node';
 
+declare global {
+  // Test setup closes the shared client only when one exists, without importing
+  // posthog-node into suites that never initialize PostHog.
+  var __kilocodePosthogShutdown: (() => Promise<void>) | undefined;
+}
+
 let instance: PostHog | null = null;
 
 export default function PostHogClient(): Pick<
@@ -32,6 +38,7 @@ export default function PostHogClient(): Pick<
     // ms; the stateless default is 3000 ms). It does not affect event sends.
     featureFlagsRequestTimeoutMs: 2_000,
   });
+  globalThis.__kilocodePosthogShutdown = shutdownPosthog;
 
   return instance;
 }
@@ -63,6 +70,13 @@ export async function capturePostHogBatch(events: readonly PostHogBatchEvent[]):
     featureFlagsRequestTimeoutMs: 2_000,
   });
 
+  // posthog-node 6 reports delivery failures on the client's `'error'` event
+  // instead of rejecting `flush()`. Capture it so callers still see failures.
+  let deliveryError: unknown;
+  const unsubscribe = client.on('error', error => {
+    deliveryError ??= error;
+  });
+
   try {
     for (const event of events) {
       client.capture(event);
@@ -71,6 +85,11 @@ export async function capturePostHogBatch(events: readonly PostHogBatchEvent[]):
   } finally {
     // Release the isolated client's resources without masking a flush error.
     await client.shutdown().catch(() => undefined);
+    unsubscribe();
+  }
+
+  if (deliveryError !== undefined) {
+    throw deliveryError;
   }
 }
 
@@ -89,5 +108,8 @@ export async function shutdownPosthog(): Promise<void> {
   if (instance) {
     await instance.shutdown();
     instance = null;
+  }
+  if (globalThis.__kilocodePosthogShutdown === shutdownPosthog) {
+    globalThis.__kilocodePosthogShutdown = undefined;
   }
 }

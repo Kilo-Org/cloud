@@ -1,23 +1,14 @@
 import React from 'react';
 import { StripeSessionStatusChecker } from '@/components/payment/StripeSessionStatusChecker';
 import { getServerComponentUserOrRedirect } from '@/lib/auth/server-component-auth';
+import { TRANSIENT_TRPC_CODES } from '@/lib/trpc/query-error';
 import { organizationsSubscriptionRouter } from '@/routers/organizations/organization-subscription-router';
+import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
 import { STRIPE_SUB_QUERY_STRING_KEY } from '@kilocode/web-shared/lib/organizations/constants';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { TRPCError } from '@trpc/server';
 import assert from 'assert';
 import { redirect } from 'next/navigation';
-
-const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-const TRANSIENT_TRPC_CODES = new Set([
-  'TIMEOUT',
-  'TOO_MANY_REQUESTS',
-  'INTERNAL_SERVER_ERROR',
-  'BAD_GATEWAY',
-  'SERVICE_UNAVAILABLE',
-  'GATEWAY_TIMEOUT',
-]);
 
 function isTerminalTRPCError(error: unknown): boolean {
   return error instanceof TRPCError && !TRANSIENT_TRPC_CODES.has(error.code);
@@ -35,20 +26,27 @@ export default async function Page({
   assert(sessionId && typeof sessionId === 'string');
   assert(organizationId && typeof organizationId === 'string');
 
-  if (!ORGANIZATION_ID_PATTERN.test(organizationId)) {
+  const parsedOrganizationId = canonicalOrganizationIdSchema.safeParse(organizationId);
+  if (!parsedOrganizationId.success) {
     redirect('/organizations');
   }
+  const canonicalOrganizationId = parsedOrganizationId.data;
 
   try {
     const context = await createTRPCContext({ resolvedAuth: auth });
     await organizationsSubscriptionRouter
       .createCaller(context)
-      .getByStripeSessionId({ organizationId, sessionId });
+      .getByStripeSessionId({ organizationId: canonicalOrganizationId, sessionId });
   } catch (error) {
     if (!isTerminalTRPCError(error)) {
-      return <StripeSessionStatusChecker organizationId={organizationId} sessionId={sessionId} />;
+      return (
+        <StripeSessionStatusChecker
+          organizationId={canonicalOrganizationId}
+          sessionId={sessionId}
+        />
+      );
     }
   }
 
-  redirect(`/organizations/${organizationId}`);
+  redirect(`/organizations/${canonicalOrganizationId}`);
 }

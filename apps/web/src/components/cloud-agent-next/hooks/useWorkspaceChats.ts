@@ -4,7 +4,10 @@ import type { QueryFunctionContext } from '@tanstack/react-query';
 import { TRPCClientError } from '@trpc/client';
 import { useTRPC } from '@/lib/trpc/utils';
 import { getQueryErrorCode } from '@/lib/trpc/query-error';
-import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
+import {
+  STORED_SESSION_ID_MAX_LENGTH,
+  type CloudAgentWorktreeId,
+} from '@kilocode/session-ingest-contracts';
 import type { StoredSession } from '../types';
 import { OPEN_CHAT_TAB_PAGE_SIZE } from '../worktree-chat-tabs';
 import type { WorkspaceSummary } from './useWorkspaceSummaries';
@@ -12,7 +15,6 @@ import { sidebarUserQueryKey } from './sidebar-queries';
 import { workspaceChatToStoredSession } from './sidebar-workspace-model';
 
 export const CLOSED_CHAT_TAB_PAGE_SIZE = 20;
-const MAX_SESSION_ID_LENGTH = 200;
 
 export type ChatTabPages = {
   hasMore: boolean;
@@ -110,7 +112,7 @@ export function useWorkspaceChats({
               ctx.pageParam === undefined &&
               currentSessionId !== null &&
               currentSessionId.length > 0 &&
-              currentSessionId.length <= MAX_SESSION_ID_LENGTH &&
+              currentSessionId.length <= STORED_SESSION_ID_MAX_LENGTH &&
               !currentFetchingRef.current
                 ? currentSessionId
                 : undefined;

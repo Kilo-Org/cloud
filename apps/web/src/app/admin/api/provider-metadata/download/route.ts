@@ -127,12 +127,14 @@ export const GET = auditedAdminRoute(
     const startedAt = Date.now();
     await connection();
 
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: true });
+    const { user, authFailedResponse, webSessionPepper } = await getUserFromAuth({
+      adminOnly: true,
+    });
     if (authFailedResponse) {
       return authFailedResponse;
     }
     setAdminAuditActor(user);
-    if (!(await canCurrentUserExportApiRequestLogs(user.id))) {
+    if (!(await canCurrentUserExportApiRequestLogs(user.id, { webSessionPepper }))) {
       return jsonError('API request log export access required', 403);
     }
 
@@ -196,6 +198,11 @@ export const GET = auditedAdminRoute(
       order: 'creation time',
       firstBatch,
       fetchBatch,
+      assertAuthorized: async () => {
+        if (!(await canCurrentUserExportApiRequestLogs(user.id, { webSessionPepper }))) {
+          throw new Error('API request log export access required');
+        }
+      },
       remainingRows: async lastRow => {
         const [next] = await readDb
           .select({ id: microdollar_usage.id })

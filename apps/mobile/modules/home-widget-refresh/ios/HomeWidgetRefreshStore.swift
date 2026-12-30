@@ -297,11 +297,17 @@ enum HomeWidgetRefreshStore {
               defaults.string(forKey: "homeWidgetGeneration") != nil else { throw HomeWidgetUts.Failure.refused }
         config["uts"] = stored
       }
+      let previousRegistration = HomeWidgetPushRegistration.Basis(config: previous)
+      let nextRegistration = HomeWidgetPushRegistration.Basis(config: config)
       if previous?["scopeKey"] as? String != config["scopeKey"] as? String ||
          previous?["accountEpoch"] as? Int != config["accountEpoch"] as? Int {
         reloadTimeline = defaults.object(forKey: timelineKey) != nil ||
           defaults.string(forKey: "homeWidgetGeneration") != nil
         clearWidgetDataLocked(defaults)
+      }
+      if previousRegistration == nil || nextRegistration == nil ||
+         previousRegistration != nextRegistration {
+        defaults.removeObject(forKey: HomeWidgetPushRegistration.recordKey)
       }
       let oldGrant = HomeWidgetUts.grant(previous)
       if oldGrant?["grantId"] as? String != HomeWidgetUts.grant(config)?["grantId"] as? String {
@@ -337,6 +343,7 @@ enum HomeWidgetRefreshStore {
   }
 
   private static func clearWidgetDataLocked(_ defaults: UserDefaults) {
+    defaults.removeObject(forKey: HomeWidgetPushRegistration.recordKey)
     defaults.removeObject(forKey: "homeWidgetGeneration")
     for key in ["homeWidgetData", "homeWidgetPresentation", "homeWidgetRefreshAt", "homeWidgetRefreshDelay", timelineKey] {
       defaults.removeObject(forKey: key)
@@ -348,6 +355,7 @@ enum HomeWidgetRefreshStore {
   /// frame the sink already rendered on screen.
   static func disableBackground() {
     let done: Void? = locked { defaults in
+      defaults.removeObject(forKey: HomeWidgetPushRegistration.recordKey)
       SecItemDelete(keyQuery as CFDictionary)
       defaults.removeObject(forKey: "homeWidgetRefreshAt")
       defaults.removeObject(forKey: "homeWidgetRefreshDelay")
@@ -384,6 +392,7 @@ enum HomeWidgetRefreshStore {
   }
   static func fixture(_ enabled: Bool) {
     locked { defaults in
+      defaults.removeObject(forKey: HomeWidgetPushRegistration.recordKey)
       defaults.set(enabled, forKey: "homeWidgetFixture")
       if defaults.string(forKey: "homeWidgetGeneration") != nil {
         defaults.set(UUID().uuidString, forKey: "homeWidgetGeneration")
@@ -498,7 +507,12 @@ enum HomeWidgetRefreshStore {
     }
     let renewed = try await HomeWidgetUts.renew(grant, config: config)
     return try locked { defaults -> String? in
-      guard current(defaults, config, generation), var latest = context() else { return nil }
+      // Validate and persist from one context snapshot read under the lock.
+      guard !defaults.bool(forKey: "homeWidgetFixture"),
+            defaults.string(forKey: "homeWidgetGeneration") == generation,
+            var latest = context(),
+            latest["scopeKey"] as? String == config["scopeKey"] as? String,
+            latest["accountEpoch"] as? Int == config["accountEpoch"] as? Int else { return nil }
       latest["uts"] = renewed
       try writeContext(latest)
       return renewed["token"] as? String
@@ -600,8 +614,9 @@ enum HomeWidgetRefreshStore {
     }
     guard let (config, generation) = captured else { return }
     do {
+      // The captured config and generation are reused for the request; the final
+      // timeline write below revalidates them under the lock that stores it.
       guard let token = try await widgetToken(config, generation),
-            locked({ current($0, config, generation) }) == true,
             let request = request(config, token: token) else { return }
       let (bytes, response) = try await session.data(for: request)
       guard let http = response as? HTTPURLResponse else { return }
@@ -718,24 +733,55 @@ enum HomeWidgetRefreshStore {
   }
 
   static func registerStoredPushToken() async {
-    guard let token = locked({ $0.string(forKey: "homeWidgetPushToken") }) ?? nil,
-          let sequence = nextPushSequence() else { return }
-    let widgets: [WidgetInfo]? = await withCheckedContinuation { continuation in
-      WidgetCenter.shared.getCurrentConfigurations { result in
-        continuation.resume(returning: try? result.get())
-      }
-    }
-    guard let widgets else { return }
-    await uploadPushToken(token, enabled: widgets.contains(where: { $0.kind == widgetName }), sequence: sequence)
+    await makePushRegistrationCoordinator().registerStoredPushToken()
   }
 
   static func pushToken(_ token: Data, widgets: [WidgetInfo]) async {
     let hex = token.map { String(format: "%02x", $0) }.joined()
-    guard let sequence = locked({ defaults -> Int in
-      defaults.set(hex, forKey: "homeWidgetPushToken")
-      return nextPushSequenceLocked(defaults)
-    }) ?? nil else { return }
-    await uploadPushToken(hex, enabled: widgets.contains(where: { $0.kind == widgetName }), sequence: sequence)
+    let enabled = widgets.contains(where: { $0.kind == widgetName })
+    await makePushRegistrationCoordinator().pushToken(hex, enabled: enabled)
+  }
+
+  private static func makePushRegistrationCoordinator() -> HomeWidgetPushRegistrationCoordinator {
+    HomeWidgetPushRegistrationCoordinator(
+      locked: { body in
+        locked { defaults in
+          body(HomeWidgetPushRegistrationStoreTransaction(defaults))
+        } != nil
+      },
+      now: { HomeWidgetUts.now },
+      queryEnabled: {
+        let widgets: [WidgetInfo]? = await withCheckedContinuation { continuation in
+          WidgetCenter.shared.getCurrentConfigurations { result in
+            continuation.resume(returning: try? result.get())
+          }
+        }
+        guard let widgets else { return nil }
+        return widgets.contains(where: { $0.kind == widgetName })
+      },
+      upload: { snapshot, sequence in
+        let config = snapshot.config
+        let identity = snapshot.identity
+        do {
+          guard let access = try await widgetToken(config, snapshot.generation),
+                let request = request(config, token: access, input: [
+                  "token": identity.token, "enabled": identity.enabled, "sequence": sequence,
+                ]) else { return .failure }
+          let (_, response) = try await session.data(for: request)
+          guard let http = response as? HTTPURLResponse else { return .failure }
+          if HomeWidgetUts.grant(config) != nil, [401, 403].contains(http.statusCode) {
+            await terminal(config, snapshot.generation)
+            return .terminal
+          }
+          return (200...299).contains(http.statusCode) ? .success : .failure
+        } catch HomeWidgetUts.Failure.refused {
+          await terminal(config, snapshot.generation)
+          return .terminal
+        } catch {
+          return .failure
+        }
+      }
+    )
   }
 
   /// The next per-installation push operation counter, allocated under the shared lock when the
@@ -753,33 +799,6 @@ enum HomeWidgetRefreshStore {
     return next
   }
 
-  static func uploadPushToken(_ token: String, enabled: Bool, sequence: Int) async {
-    let captured = locked { defaults -> ([String: Any], String)? in
-      guard !defaults.bool(forKey: "homeWidgetFixture"), let config = context(),
-            let generation = defaults.string(forKey: "homeWidgetGeneration") else { return nil }
-      return (config, generation)
-    } ?? nil
-    guard let (config, generation) = captured else { return }
-    do {
-      guard let access = try await widgetToken(config, generation),
-            locked({ current($0, config, generation) }) == true,
-            let request = request(config, token: access, input: ["token": token, "enabled": enabled, "sequence": sequence]) else { return }
-      let (_, response) = try await session.data(for: request)
-      if HomeWidgetUts.grant(config) != nil, let http = response as? HTTPURLResponse,
-         [401, 403].contains(http.statusCode) {
-        await terminal(config, generation)
-        return
-      }
-    } catch HomeWidgetUts.Failure.refused {
-      await terminal(config, generation)
-      return
-    } catch { return }
-    if locked({ current($0, config, generation) }) != true {
-      // A completed older upload cannot leave the current installation bound to its former scope.
-      await registerStoredPushToken()
-    }
-  }
-
   /// Best-effort unregister before explicit clear. Bounded so sign-out isolation is never held hostage by the network.
   /// Generation-bound: it never sends an expired access token or a legacy bearer.
   static func unregisterPushToken(_ token: String, config: [String: Any], sequence: Int) async {
@@ -793,6 +812,61 @@ enum HomeWidgetRefreshStore {
       await group.next()
       group.cancelAll()
     }
+  }
+}
+
+private final class HomeWidgetPushRegistrationStoreTransaction: HomeWidgetPushRegistrationTransaction {
+  private let defaults: UserDefaults
+
+  init(_ defaults: UserDefaults) {
+    self.defaults = defaults
+  }
+
+  func snapshot(token: String?, enabled: Bool) -> HomeWidgetPushRegistration.Snapshot? {
+    guard !defaults.bool(forKey: "homeWidgetFixture"),
+          let generation = defaults.string(forKey: "homeWidgetGeneration"),
+          let pushToken = token ?? defaults.string(forKey: "homeWidgetPushToken"),
+          let config = HomeWidgetRefreshStore.context(),
+          let identity = HomeWidgetPushRegistration.Identity(
+            config: config, token: pushToken, enabled: enabled
+          ) else { return nil }
+    return HomeWidgetPushRegistration.Snapshot(
+      config: config, generation: generation, token: pushToken, identity: identity
+    )
+  }
+
+  func record() -> HomeWidgetPushRegistration.Record? {
+    guard let data = defaults.data(forKey: HomeWidgetPushRegistration.recordKey),
+          let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+    return HomeWidgetPushRegistration.Record(dictionary: json)
+  }
+
+  func setRecord(_ record: HomeWidgetPushRegistration.Record?) {
+    guard let record,
+          let data = try? JSONSerialization.data(withJSONObject: record.dictionary) else {
+      defaults.removeObject(forKey: HomeWidgetPushRegistration.recordKey)
+      defaults.synchronize()
+      return
+    }
+    defaults.set(data, forKey: HomeWidgetPushRegistration.recordKey)
+    defaults.synchronize()
+  }
+
+  func sequence() -> Int {
+    defaults.integer(forKey: "homeWidgetPushSequence")
+  }
+
+  func allocateSequence() -> Int {
+    HomeWidgetRefreshStore.nextPushSequenceLocked(defaults)
+  }
+
+  func storedToken() -> String? {
+    defaults.string(forKey: "homeWidgetPushToken")
+  }
+
+  func setStoredToken(_ token: String) {
+    defaults.set(token, forKey: "homeWidgetPushToken")
+    defaults.synchronize()
   }
 }
 

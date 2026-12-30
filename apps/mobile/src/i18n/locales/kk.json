@@ -1711,6 +1711,23 @@
         "disabled": "Бұл ұйым үшін есептеуді таңдау қосылмаған.",
         "notOffered": "Бұл есептеу бөлінісі енді ұсынылмайды."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Таңдалған есептеу ресурсы қолжетімсіз",
+      "fallbackDefaultReason": "Таңдалған есептеу бөлінісі қолжетімсіз.",
+      "fallbackRunsOnDefault": "Кодты тексерулер Kilo әдепкі есептеуінде орындалады.",
+      "byocTitle": "Кодты тексерулер сіздің бұлттық есептеуіңізді пайдаланады",
+      "byocDescription": "Әрбір код тексеруі {{compute}} бойынша орындалады. Бұлт провайдеріңіз сол есептеуді сіздің аккаунтыңызға есептейді; Kilo кредиттері тек модельді пайдалануды жабады.",
+      "errorTitle": "Cloud Agent бағасы қолжетімсіз",
+      "errorDescription": "Кодты тексерулер Cloud Agents пайдаланады. Бұл аккаунт үшін есептеу төлемін растай алмадық.",
+      "policyTitle": "Кодты тексеру есептеуі",
+      "policyIncluded": "Кіреді",
+      "policyRollout": "Ақы алынбайды (енгізілуде)",
+      "policyUnavailable": "Кодты тексеру үшін қолжетімсіз",
+      "paidTitle": "Кодты тексерулер ақылы Cloud Agents пайдаланады",
+      "paidDescription": "Әрбір код тексеруі Cloud Agent есептеуін пайдаланады, бұл ақылы ресурс.",
+      "paidUsage": "Есептеу пайдаланылуы: {{rate}}. Есептеу шығындары модельді пайдаланудан бөлек Kilo кредиттеріңізге есептеледі.",
+      "priceUnavailable": "Баға қолжетімсіз"
     }
   },
   "securityAgent": {
@@ -5105,7 +5122,8 @@
     "metadataFailureProvider": "провайдер қатесі",
     "metadataFailureTool": "құрал қатесі",
     "metadataStopped": "Соңғы әрекет тоқтатылды",
-    "metadataFailureOther": "анықталмаған қате"
+    "metadataFailureOther": "анықталмаған қате",
+    "capped": "Ең соңғы шолулар көрсетілуде."
   },
   "systemSearch": {
     "couldNotOpenResult": "Бұл іздеу нәтижесі ашылмады"
@@ -5271,6 +5289,7 @@
     "triggers": {
       "title": "Триггерлер және вебхуктер",
       "subtitle": "Cloud Agent іске қосуларын вебхук шақыруынан немесе кесте бойынша автоматтандырыңыз.",
+      "capped": "Ең соңғы триггерлер көрсетілуде.",
       "new": "Жаңа триггер",
       "create": "Триггер жасаңыз",
       "emptyTitle": "Әзірге триггерлер жоқ",
@@ -5492,7 +5511,24 @@
     "enableNewModels": "Жаңа модельдерді әдепкіде қосулы ету",
     "enableNewModelsNote": "Қатысушылар қосулы провайдер оларды ұсынған бойда жаңа модельдерді пайдалана алады.",
     "disableNewModelsNote": "Жаңа модельдер әкімші оларды «Модельдер» қойындысында қосқанша өшірулі қалады. Әрбір жаңа модель аудит журналында тіркеледі.",
-    "newModelsAutoTierRefusal": "Жаңа модельдерді әдепкіде өшіру алдында бағыт немесе қосалқы нұсқа ретінде пайдаланылатын кез келген «Ұйымның автоматты» деңгейін ауыстырыңыз."
+    "newModelsAutoTierRefusal": "Жаңа модельдерді әдепкіде өшіру алдында бағыт немесе қосалқы нұсқа ретінде пайдаланылатын кез келген «Ұйымның автоматты» деңгейін ауыстырыңыз.",
+    "providersFilteredEmpty": "Бұл сүзгілерге сәйкес провайдерлер жоқ.",
+    "providerFiltersTitle": "Провайдер сүзгілері",
+    "providerFiltersOpen": "Сүзгілер",
+    "providerFilterNoTraining": "Оқыту жоқ",
+    "providerFilterZdr": "Деректерді нөлдік сақтау (ZDR)",
+    "providerFilterReported": "Хабарланған",
+    "providerFilterNotGuaranteed": "Кепілдендірілмеген",
+    "providerFilterLocation": "Штаб-пәтер",
+    "providerFilterLocationEmpty": "Штаб-пәтер туралы ақпарат жоқ.",
+    "providerFilterChipNoTraining": "Оқыту жоқ: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Орналасқан жері: {{value}}",
+    "providerFilterRemove": "{{filter}} алып тастау",
+    "providerMetadataError": "Провайдер мәліметтері жүктелмеді.",
+    "providerMetadataErrorDescription": "Саясат белгілерін және штаб-пәтер сүзгілерін көру үшін қайталап көріңіз.",
+    "providerBadgeSafetyOnly": "Тек қауіпсіздік",
+    "providerBadgeByokRequired": "BYOK қажет"
   },
   "settingsSearch": {
     "placeholder": "Параметрлерді іздеу",
@@ -5525,7 +5561,14 @@
     "billingDateRenewsAt": "Жаңартылатын күні",
     "attentionPastDue": "{{date}} дейін төлемді қалпына келтіру қажет.",
     "attentionPendingCancellation": "Қолжетімділік {{date}} дейін белсенді болып қалады.",
-    "staleRefresh": "Кодтау жоспарларыңызды жаңарту мүмкін болмады."
+    "staleRefresh": "Кодтау жоспарларыңызды жаңарту мүмкін болмады.",
+    "cancelDialogTitle": "{{plan}} жоспарынан бас тартасыз ба?",
+    "cancelDialogMessage": "{{plan}} жазылымыңыз {{date}} дейін белсенді болып қалады. Сол кезде төлем тоқтайды, егер оны ауыстырмасаңыз, Kilo орнатылған {{provider}} кілтін жояды және осы жазылым үшін берілген тіркелгі деректерінің күшін жояды.",
+    "cancelAtPeriodEnd": "Мерзім соңында бас тарту",
+    "keepSubscription": "Жазылымды сақтау",
+    "cancelled": "Кодтау жоспары жазылымы мерзім соңында бас тартылады",
+    "detailEmptyTitle": "Жазылым табылмады",
+    "detailEmptyDescription": "Бұл Кодтау жоспары жазылымы енді қолжетімсіз."
   },
   "ssh": {
     "title": "SSH",

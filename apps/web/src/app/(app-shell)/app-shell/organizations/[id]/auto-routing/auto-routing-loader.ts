@@ -40,12 +40,13 @@ export function customRouterContext(
     user: context.user,
     headersList: context.requestHeaders,
   };
+  const organizationId = normalizeOrganizationId(context.organizationId);
   return {
     user: context.user,
-    organization: { id: normalizeOrganizationId(context.organizationId), canEdit, access },
+    organization: { id: organizationId, canEdit, access },
     headers: context.requestHeaders,
     bearerFamily: 'legacy',
-    verifiedOrganizationId: null,
+    verifiedOrganizationId: organizationId,
   };
 }
 

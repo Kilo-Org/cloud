@@ -1,6 +1,6 @@
 import { type SftpEntry } from '../../../../modules/kilo-ssh/src';
 import { File } from 'expo-file-system';
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner-native';
 
@@ -15,11 +15,12 @@ import { joinRemotePath, pickerFileName, previewByteLimit, previewKindOf } from 
 import { allocatePreviewCache, type PreviewCacheFile, sweepPreviewCache } from './preview-cache';
 import {
   downloadedFileUri,
+  sessionTransfersSnapshot,
   type SshTransfer,
   startDownload,
   startUpload,
+  subscribeSessionTransfers,
   subscribeTransfers,
-  transfersForSession,
   transfersSnapshot,
 } from './transfers';
 import { pickDocuments, pickPhotos } from './uploads';
@@ -52,10 +53,16 @@ export function useFileActions({
   const { t } = useTranslation();
   const previewRequest = useRef(0);
   const previewCache = useRef<PreviewCacheFile | null>(null);
+  const previewDownload = useRef<AbortController | null>(null);
 
   function dropPreviewCache() {
     previewCache.current?.release();
     previewCache.current = null;
+  }
+
+  function abortPreviewDownload() {
+    previewDownload.current?.abort();
+    previewDownload.current = null;
   }
 
   useEffect(() => {
@@ -65,12 +72,14 @@ export function useFileActions({
   useEffect(
     () => () => {
       previewRequest.current += 1;
+      abortPreviewDownload();
     },
     [sftpId]
   );
 
   useEffect(
     () => () => {
+      abortPreviewDownload();
       previewCache.current?.release();
       previewCache.current = null;
     },
@@ -136,6 +145,7 @@ export function useFileActions({
   async function openPreview(entry: SftpEntry) {
     previewRequest.current += 1;
     const request = previewRequest.current;
+    abortPreviewDownload();
     const kind = previewKindOf(entry);
     if (kind === null || sftpId === null) {
       setPendingRetry(null);
@@ -156,7 +166,13 @@ export function useFileActions({
     let downloaded = false;
     const limit = previewByteLimit(kind);
     // The transfer stops as soon as the server sends more than a preview holds.
-    const overLimit = new AbortController();
+    const download = new AbortController();
+    previewDownload.current = download;
+    const overLimit = { value: false };
+    const abortForLimit = () => {
+      overLimit.value = true;
+      download.abort();
+    };
     try {
       const ssh = await sshPackage();
       if (request !== previewRequest.current) {
@@ -166,16 +182,16 @@ export function useFileActions({
       cache = allocated;
       previewCache.current = allocated;
       const received = await ssh.download(sftpId, remotePathOf(entry), allocated.uri, {
-        signal: overLimit.signal,
+        signal: download.signal,
         onProgress: ({ transferred }) => {
           if (transferred > limit) {
-            overLimit.abort();
+            abortForLimit();
           }
         },
       });
       // A transfer can finish before its last progress report arrives.
       if (received > limit) {
-        overLimit.abort();
+        abortForLimit();
         throw new Error('ssh preview: the file is larger than the preview limit');
       }
       downloaded = true;
@@ -196,17 +212,25 @@ export function useFileActions({
       }
     } catch (error) {
       const nativeCode = nativeErrorCode(error);
-      const code = overLimit.signal.aborted ? PREVIEW_TOO_LARGE : (nativeCode ?? 'Protocol');
+      const code = overLimit.value ? PREVIEW_TOO_LARGE : (nativeCode ?? 'Protocol');
       if (!downloaded) {
-        trackSshSftpTransfer(
-          'download',
-          'failed',
-          code === PREVIEW_TOO_LARGE ? 'OutputLimit' : code
-        );
+        if (download.signal.aborted && !overLimit.value) {
+          trackSshSftpTransfer('download', 'cancelled', null);
+        } else {
+          trackSshSftpTransfer(
+            'download',
+            'failed',
+            code === PREVIEW_TOO_LARGE ? 'OutputLimit' : code
+          );
+        }
       }
       cache?.release();
       if (request === previewRequest.current) {
         setPreview({ ...base, loading: false, code });
+      }
+    } finally {
+      if (previewDownload.current === download) {
+        previewDownload.current = null;
       }
     }
   }
@@ -216,6 +240,8 @@ export function useFileActions({
     const entry = entries.find(candidate => remotePath === remotePathOf(candidate));
     setPreview(null);
     if (entry === undefined) {
+      previewRequest.current += 1;
+      abortPreviewDownload();
       dropPreviewCache();
       return;
     }
@@ -321,6 +347,7 @@ export function useFileActions({
     busy,
     closePreview: () => {
       previewRequest.current += 1;
+      abortPreviewDownload();
       dropPreviewCache();
       setPreview(null);
     },
@@ -328,6 +355,7 @@ export function useFileActions({
     /** Dev fixtures only: a preview the gate photographs without a server. */
     showPreview: (next: FilePreview) => {
       previewRequest.current += 1;
+      abortPreviewDownload();
       dropPreviewCache();
       setPreview(next);
     },
@@ -343,6 +371,10 @@ export function useFileActions({
 
 /** The transfers of this session, newest first. */
 export function useSessionTransfers(sessionId: string): readonly SshTransfer[] {
-  const all = useSyncExternalStore(subscribeTransfers, transfersSnapshot, transfersSnapshot);
-  return transfersForSession(all, sessionId);
+  const subscribe = useCallback(
+    (listener: () => void) => subscribeSessionTransfers(sessionId, listener),
+    [sessionId]
+  );
+  const getSnapshot = useCallback(() => sessionTransfersSnapshot(sessionId), [sessionId]);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

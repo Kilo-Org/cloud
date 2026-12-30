@@ -1,5 +1,7 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter, type CallerForRouterOptions } from '@/routers/router-test-caller';
+import { kiloclawRouter } from './kiloclaw-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { User } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -11,6 +13,10 @@ import {
 } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { KiloClawApiError } from '@/lib/kiloclaw/kiloclaw-internal-client';
+
+const testRouter = createTRPCRouter({ kiloclaw: kiloclawRouter });
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const mockRestartMachine: jest.Mock<any, any> = jest.fn();

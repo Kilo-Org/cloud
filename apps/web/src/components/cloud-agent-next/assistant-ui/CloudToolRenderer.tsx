@@ -1,7 +1,8 @@
 'use client';
 import React from 'react';
 
-import { ChildSessionSection, getTaskToolSessionId } from '../ChildSessionSection';
+import { getTaskToolSessionId } from '@kilocode/cloud-agent-sdk';
+import { ChildSessionSection } from '../ChildSessionSection';
 import { QuestionToolStatus } from '../QuestionToolStatus';
 import { ToolPartRenderer } from '../part-content';
 import type { ToolPart } from '../types';
@@ -19,12 +20,10 @@ export function CloudToolRenderer({ part }: { part: ToolPart }) {
     );
   if (part.tool === 'task' && part.state.status !== 'error') {
     const sessionId = getTaskToolSessionId(part);
-    const messages = sessionId ? (actions.getChildMessages?.(sessionId) ?? []) : [];
     return (
       <ChildSessionSection
         taskToolPart={part}
         sessionId={sessionId}
-        childMessages={messages}
         getChildMessages={actions.getChildMessages}
         onOpenChildSession={actions.onOpenChildSession}
         depth={actions.depth}

@@ -1,4 +1,6 @@
-import { describe, expect, it } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import React, { createElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import {
   DEFAULT_FAILURE_RESPONSIBILITY_FILTER,
   failureReasonLabel,
@@ -7,7 +9,85 @@ import {
 } from './health-summary';
 import { CLOUD_AGENT_FAILURE_REASONS } from '@kilocode/worker-utils/cloud-agent-failure';
 
+const mockSummaryData = {
+  completedRuns: 1,
+  failedRuns: 1,
+  interruptedRuns: 0,
+  sessionsObserved: 2,
+  setupFailures: 0,
+  platformFailures: 1,
+  providerFailures: 0,
+  userFailures: 0,
+  unknownFailures: 0,
+  runFailureRate: 0.5,
+  setupFailureRate: 0,
+};
+const mockTopErrorsData = {
+  topErrors: [
+    {
+      source: 'run' as const,
+      stage: 'pre_dispatch',
+      code: 'sandbox_connect_failed',
+      responsibility: 'platform' as const,
+      reason: 'context_limit' as const,
+      count: 1,
+      affectedSessions: 1,
+      knownSandboxes: 1,
+      sessionsWithoutSandbox: 0,
+      latestDiagnostic: null,
+    },
+  ],
+  errorTotals: { groups: 1, events: 1 },
+};
+const mockSummaryHook = jest.fn((..._args: unknown[]) => ({
+  data: mockSummaryData,
+  isLoading: false,
+  isFetching: false,
+  error: null,
+  refetch: jest.fn(),
+}));
+const mockTopErrorsHook = jest.fn((..._args: unknown[]) => ({
+  data: mockTopErrorsData,
+  isLoading: false,
+  isFetching: false,
+  error: null,
+  refetch: jest.fn(),
+}));
+
+jest.mock('@/app/admin/api/cloud-agent-next/hooks', () => ({
+  useCloudAgentNextHealthSummary: mockSummaryHook,
+  useCloudAgentNextHealthTopErrors: mockTopErrorsHook,
+  useCloudAgentNextHealthErrorSessions: () => ({
+    data: { rows: [] },
+    isLoading: false,
+  }),
+}));
+jest.mock('@/app/admin/components/AdminPage', () => ({
+  __esModule: true,
+  default: ({ children }: { children: ReactNode }) => createElement('div', null, children),
+}));
+jest.mock('@/components/ui/select', () => ({
+  Select: () => null,
+  SelectContent: () => null,
+  SelectItem: () => null,
+  SelectTrigger: () => null,
+  SelectValue: () => null,
+}));
+
 describe('failure responsibility summary', () => {
+  const reactGlobal = globalThis as typeof globalThis & { React?: typeof React };
+  let hadReact = false;
+
+  beforeEach(() => {
+    hadReact = 'React' in reactGlobal;
+    reactGlobal.React = React;
+  });
+
+  afterEach(() => {
+    if (hadReact) reactGlobal.React = React;
+    else Reflect.deleteProperty(reactGlobal, 'React');
+  });
+
   it('defaults the operational table to platform failures', () => {
     expect(DEFAULT_FAILURE_RESPONSIBILITY_FILTER).toBe('platform');
   });
@@ -68,6 +148,75 @@ describe('failure responsibility summary', () => {
     expect(CLOUD_AGENT_FAILURE_REASONS.map(failureReasonLabel)).not.toContain('');
     expect(CLOUD_AGENT_FAILURE_REASONS.map(failureReasonLabel)).not.toContain(undefined);
     expect(failureReasonLabel('unclassified')).toBe('Unclassified');
+  });
+
+  it('keeps the filter-independent summary query decoupled from responsibility selection', async () => {
+    const reactGlobal = globalThis as typeof globalThis & { React?: typeof React };
+    const previousReact = reactGlobal.React;
+    reactGlobal.React = React;
+    try {
+      const { default: CloudAgentNextOutcomesPage } = await import('./CloudAgentNextOutcomesPage');
+      mockSummaryHook.mockClear();
+      mockTopErrorsHook.mockClear();
+
+      renderToStaticMarkup(createElement(CloudAgentNextOutcomesPage));
+
+      expect(mockSummaryHook).toHaveBeenCalledTimes(1);
+      const summaryCall = mockSummaryHook.mock.calls[0] ?? [];
+      expect(summaryCall).toHaveLength(2);
+      expect(summaryCall[0]).not.toHaveProperty('responsibility');
+      expect(summaryCall[1]).toBe(false);
+      expect(mockTopErrorsHook).toHaveBeenCalledTimes(1);
+      const topErrorsCall = mockTopErrorsHook.mock.calls[0] ?? [];
+      expect(topErrorsCall).toHaveLength(3);
+      expect(topErrorsCall[0]).not.toHaveProperty('responsibility');
+      expect(topErrorsCall[1]).toBe(false);
+      expect(topErrorsCall[2]).toBe('platform');
+    } finally {
+      if (previousReact) reactGlobal.React = previousReact;
+      else Reflect.deleteProperty(reactGlobal, 'React');
+    }
+  });
+
+  it('renders an error state instead of an indefinite skeleton when top errors fail', async () => {
+    const { TopErrorsSection } = await import('./CloudAgentNextOutcomesPage');
+    const html = renderToStaticMarkup(
+      createElement(TopErrorsSection, {
+        isLoading: false,
+        data: undefined,
+        error: new Error('boom'),
+        interval: {
+          startDate: '2035-01-10T09:34:56.789Z',
+          endDate: '2035-01-10T12:34:56.789Z',
+        },
+        responsibility: 'platform',
+        summary: mockSummaryData as never,
+        onResponsibilityChange: () => {},
+      })
+    );
+
+    expect(html).toContain('Could not load Cloud Agent top errors. Use Refresh to try again.');
+    expect(html).not.toContain('Loading Cloud Agent top errors');
+  });
+
+  it('renders the top-errors skeleton only while the query is loading', async () => {
+    const { TopErrorsSection } = await import('./CloudAgentNextOutcomesPage');
+    const html = renderToStaticMarkup(
+      createElement(TopErrorsSection, {
+        isLoading: true,
+        data: undefined,
+        error: null,
+        interval: {
+          startDate: '2035-01-10T09:34:56.789Z',
+          endDate: '2035-01-10T12:34:56.789Z',
+        },
+        responsibility: 'platform',
+        summary: mockSummaryData as never,
+        onResponsibilityChange: () => {},
+      })
+    );
+
+    expect(html).toContain('Loading Cloud Agent top errors');
   });
 
   it.each([

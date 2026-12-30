@@ -584,15 +584,17 @@ export function useRepositoryBranches(
         : trpc.cloudAgentNext.listRepositoryBranches.queryKey(personalInput)),
       identity,
     ],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const listing = organizationId
         ? await trpcClient.organizations.cloudAgentNext.listRepositoryBranches.query(
-            organizationInput
+            organizationInput,
+            { signal }
           )
-        : await trpcClient.cloudAgentNext.listRepositoryBranches.query(personalInput);
+        : await trpcClient.cloudAgentNext.listRepositoryBranches.query(personalInput, { signal });
       return listing;
     },
     enabled: isEnabled,
+    staleTime: NEW_SESSION_REPOS_STALE_TIME_MS,
   });
 
   const errorCode = branchQuery.isError

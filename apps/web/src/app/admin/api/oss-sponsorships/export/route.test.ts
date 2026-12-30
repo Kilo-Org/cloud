@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { inArray } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   agent_configs,
@@ -13,7 +13,7 @@ import {
 } from '@kilocode/db/schema';
 import type { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
-import { defineTestUser, insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { parseCsvRecords } from '@/lib/admin-csv';
 import {
   encodeOssSponsorshipKeysetCursor,
@@ -90,6 +90,7 @@ function captureKeysetSelectSql<T>(
 
 const insertedOrgIds: string[] = [];
 const insertedUserIds: string[] = [];
+let adminUserId = '';
 
 async function insertTiedOrganizations(
   prefix: string,
@@ -130,10 +131,13 @@ function expectedRow(org: { id: string; name: string }, createdAt: string): Spon
   };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   jest.clearAllMocks();
+  const adminUser = await insertTestUser({ is_admin: true });
+  adminUserId = adminUser.id;
+  insertedUserIds.push(adminUser.id);
   mockedGetUserFromAuth.mockResolvedValue({
-    user: defineTestUser({ is_admin: true }),
+    user: adminUser,
     authFailedResponse: null,
   });
 });
@@ -800,6 +804,48 @@ describe('GET /admin/api/oss-sponsorships/export', () => {
 
     expect(text).toBe('');
     expect(selectSpy).not.toHaveBeenCalled();
+  });
+
+  it('stops streaming when admin access is revoked mid-export', async () => {
+    const prefix = `oss-export-revoked-${Date.now()}-${Math.random()}`;
+    await insertTiedOrganizations(prefix, 201);
+    const originalFindFirst = db.query.kilocode_users.findFirst.bind(db.query.kilocode_users);
+    const findFirst = originalFindFirst as (
+      ...args: unknown[]
+    ) => ReturnType<typeof originalFindFirst>;
+    let authChecks = 0;
+    jest.spyOn(db.query.kilocode_users, 'findFirst').mockImplementation((async (
+      ...args: unknown[]
+    ) => {
+      const currentUser = await findFirst(...args);
+      authChecks += 1;
+      if (authChecks === 1) {
+        await db
+          .update(kilocode_users)
+          .set({ is_admin: false })
+          .where(eq(kilocode_users.id, adminUserId));
+      }
+      return currentUser;
+    }) as never);
+
+    const response = await GET(makeRequest({ search: prefix }));
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error('Response body missing');
+    const decoder = new TextDecoder();
+    const chunks: string[] = [];
+    await expect(
+      (async () => {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(decoder.decode(value));
+        }
+      })()
+    ).rejects.toThrow('Admin access required');
+
+    const records = parseCsvRecords(chunks.join(''));
+    expect(records).toHaveLength(201);
+    expect(records.slice(1).every(record => record.fields[0].includes(prefix))).toBe(true);
   });
 
   it('errors the stream instead of closing cleanly when a later batch fails', async () => {

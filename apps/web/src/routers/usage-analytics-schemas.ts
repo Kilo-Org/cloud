@@ -21,6 +21,13 @@ export const MAX_SCOPE_ORGANIZATION_IDS = 1_000;
 export const MAX_FILTER_VALUES = 500;
 
 /**
+ * Upper bound on breakdown rows for non-organization dimensions. The filter
+ * suggestion popover requests this many rows, so it shares this cap with the
+ * `BreakdownInputSchema` validation instead of hardcoding its own limit.
+ */
+export const MAX_BREAKDOWN_LIMIT = 100;
+
+/**
  * Upper bound on the length of one dimension filter value. Filter values are
  * feature, model, mode, provider and project identifiers plus user UUIDs; this
  * is well above any real identifier.
@@ -263,6 +270,8 @@ export const TimeseriesInputSchema = refineTimeseriesSpan(
   UsageAnalyticsFiltersSchema.extend({
     metric: MetricSchema,
     splitBy: DimensionSchema.optional(),
+    /** Resolve user labels for a `user` split; the dashboard resolves them separately. */
+    includeUserLabels: z.boolean().default(true),
   })
 );
 
@@ -272,17 +281,28 @@ const TimeseriesPointSchema = z.object({
   label: z.string().optional(),
 });
 
+const ResolvedUserSchema = z.object({
+  id: z.string(),
+  name: z.string().nullable(),
+  email: z.string().nullable(),
+});
+
 export const TimeseriesOutputSchema = z.object({
   timeseries: z.array(TimeseriesPointSchema),
   effectiveGranularity: GranularitySchema,
+});
+
+/** Usage analytics timeseries, with optional inline user labels for a `user` split. */
+export const UsageTimeseriesOutputSchema = TimeseriesOutputSchema.extend({
+  users: z.array(ResolvedUserSchema).optional(),
 });
 
 export const BreakdownInputSchema = UsageAnalyticsFiltersSchema.extend({
   dimension: BreakdownDimensionSchema,
   metric: z.enum(['cost', 'requests', 'tokens']),
   limit: z.number().int().min(1).max(MAX_SCOPE_ORGANIZATION_IDS).default(15),
-}).refine(input => input.dimension === 'organization' || input.limit <= 100, {
-  message: 'Limit cannot exceed 100 for this breakdown dimension',
+}).refine(input => input.dimension === 'organization' || input.limit <= MAX_BREAKDOWN_LIMIT, {
+  message: `Limit cannot exceed ${MAX_BREAKDOWN_LIMIT} for this breakdown dimension`,
   path: ['limit'],
 });
 
@@ -302,6 +322,8 @@ export const BreakdownOutputSchema = z.object({
 export const TableInputSchema = UsageAnalyticsFiltersSchema.extend({
   groupBy: z.array(DimensionSchema).max(3),
   limit: z.number().int().min(1).max(10_000).default(1000),
+  /** Resolve user labels when grouped by `user`; the dashboard resolves them separately. */
+  includeUserLabels: z.boolean().default(true),
 });
 
 const TableRowSchema = z.object({
@@ -319,6 +341,11 @@ const TableRowSchema = z.object({
 export const TableOutputSchema = z.object({
   rows: z.array(TableRowSchema),
   effectiveGranularity: GranularitySchema,
+});
+
+/** Usage analytics table rows, with optional inline user labels when grouped by `user`. */
+export const UsageTableOutputSchema = TableOutputSchema.extend({
+  users: z.array(ResolvedUserSchema).optional(),
 });
 
 /**
@@ -406,12 +433,6 @@ export const BenchmarkChargesOutputSchema = z.object({
   hasMorePools: z.boolean(),
 });
 export type BenchmarkChargesOutput = z.infer<typeof BenchmarkChargesOutputSchema>;
-
-const ResolvedUserSchema = z.object({
-  id: z.string(),
-  name: z.string().nullable(),
-  email: z.string().nullable(),
-});
 
 /**
  * One request for the widgets in the detailed usage dashboard that share the

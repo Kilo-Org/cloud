@@ -356,6 +356,31 @@ export function EnvironmentDraftBadge({ className }: { className?: string }) {
   );
 }
 
+function samePlainVars(
+  plainVars: Record<string, string>,
+  savedPlainVars: readonly { key: string; value: string }[]
+): boolean {
+  const keys = Object.keys(plainVars);
+  return (
+    keys.length === savedPlainVars.length &&
+    savedPlainVars.every(
+      variable =>
+        Object.hasOwn(plainVars, variable.key) && plainVars[variable.key] === variable.value
+    )
+  );
+}
+
+function trySeedPendingSecretKeys(
+  initialText: string,
+  requests: Parameters<typeof seedPendingSecretKeys>[1]
+): ReturnType<typeof seedPendingSecretKeys> | null {
+  try {
+    return seedPendingSecretKeys(initialText, requests);
+  } catch {
+    return null;
+  }
+}
+
 function isEditorPage(value: string): value is EnvironmentEditorPage {
   return (
     value === 'overview' ||
@@ -445,10 +470,39 @@ function EnvironmentForm({
   const [initialVariablesText] = useState(() =>
     formatEnvironmentVariables(savedVariables.plainVars, savedVariables.secretKeys)
   );
-  const [seededSecrets] = useState(() =>
-    seedPendingSecretKeys(initialVariablesText, setupRun?.secretRequests ?? [])
+  const [seededSecrets] = useState(
+    () =>
+      trySeedPendingSecretKeys(initialVariablesText, setupRun?.secretRequests ?? []) ?? {
+        text: initialVariablesText,
+        seededKeys: [],
+      }
   );
+  const [seededSecretKeys, setSeededSecretKeys] = useState(seededSecrets.seededKeys);
   const [variablesText, setVariablesText] = useState(seededSecrets.text);
+  const pendingSecretRequests = useMemo(
+    () => (setupRun?.secretRequests ?? []).filter(request => request.state === 'pending'),
+    [setupRun?.secretRequests]
+  );
+  const [handledSecretKeys, setHandledSecretKeys] = useState<string[]>(() =>
+    pendingSecretRequests.map(request => request.key)
+  );
+  const unseenSecretRequests = pendingSecretRequests.filter(
+    request => !handledSecretKeys.includes(request.key)
+  );
+  if (unseenSecretRequests.length > 0) {
+    const newlySeeded = trySeedPendingSecretKeys(variablesText, unseenSecretRequests);
+    // Keep requests unhandled while the editor text is invalid so they seed once it parses.
+    if (newlySeeded) {
+      setHandledSecretKeys([
+        ...handledSecretKeys,
+        ...unseenSecretRequests.map(request => request.key),
+      ]);
+      if (newlySeeded.text !== variablesText) setVariablesText(newlySeeded.text);
+      if (newlySeeded.seededKeys.length > 0) {
+        setSeededSecretKeys(previous => [...previous, ...newlySeeded.seededKeys]);
+      }
+    }
+  }
   const [initialNetworkSecrets] = useState<NetworkSecretDraft[]>(existing?.networkSecrets ?? []);
   const [networkSecrets, setNetworkSecrets] = useState(initialNetworkSecrets);
   const [networkSecretForm, setNetworkSecretForm] = useState(emptyNetworkSecretForm);
@@ -473,11 +527,11 @@ function EnvironmentForm({
     pendingNetworkSecret;
   const [error, setError] = useState<string | null>(null);
   const variableState = useMemo(() => {
-    const text =
-      seededSecrets.seededKeys.length === 0
-        ? variablesText
-        : omitUnresolvedSeededSecrets(variablesText, seededSecrets.seededKeys, skippedSecrets);
     try {
+      const text =
+        seededSecretKeys.length === 0
+          ? variablesText
+          : omitUnresolvedSeededSecrets(variablesText, seededSecretKeys, skippedSecrets);
       return {
         variables: buildEnvironmentVariableChanges(
           text,
@@ -493,7 +547,7 @@ function EnvironmentForm({
           caught instanceof Error ? caught.message : 'Check the environment variables.',
       };
     }
-  }, [variablesText, seededSecrets.seededKeys, skippedSecrets, savedVariables]);
+  }, [variablesText, seededSecretKeys, skippedSecrets, savedVariables]);
   const { variables, variablesError } = variableState;
   const impact = useMemo(
     () =>
@@ -548,7 +602,9 @@ function EnvironmentForm({
           environmentId: existing.id,
           ...(savedNameChanged ? { name: savedName } : {}),
           repositories: repositoriesChanged ? repositories : undefined,
-          plainVars: variables.plainVars,
+          ...(samePlainVars(variables.plainVars, savedVariables.plainVars)
+            ? {}
+            : { plainVars: variables.plainVars }),
           secrets: variables.secrets,
           networkSecrets: networkSecretChanges,
           commands,

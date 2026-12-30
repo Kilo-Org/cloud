@@ -3,6 +3,7 @@ import 'server-only';
 import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_UTS_SCOPES,
+  isActiveUserDataExportStatus,
   USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
   type UserDataExportStatus,
 } from '@kilocode/uts-contracts';
@@ -305,25 +306,22 @@ async function createExportRequest(
       FROM user_data_exports exports
       LEFT JOIN organizations orgs ON orgs.id = exports.organization_id
       WHERE ${scopeFilter}
-        -- Only short-circuit on an in-progress export (return it instead of starting a
-        -- duplicate generation). A completed/ready export must not block requesting a
-        -- fresh one; that is governed solely by the re-request throttle below.
-        AND exports.status IN (${activeStatusesSql})
-      ORDER BY exports.created_at DESC, exports.id DESC
+        AND (
+          -- Only short-circuit on an in-progress export (return it instead of starting a
+          -- duplicate generation). A completed/ready export must not block requesting a
+          -- fresh one; that is governed solely by the re-request throttle.
+          exports.status IN (${activeStatusesSql})
+          OR (
+            exports.status <> 'failed'
+            AND exports.requested_at > now() - interval '24 hours'
+          )
+        )
+      ORDER BY (exports.status IN (${activeStatusesSql})) DESC, exports.created_at DESC, exports.id DESC
       LIMIT 1
     `);
-    if (existing.rows[0]) return existing;
-
-    const recent = await tx.execute<{ requested_at: string }>(sql`
-      SELECT exports.requested_at
-      FROM user_data_exports exports
-      WHERE ${scopeFilter}
-        AND exports.status <> 'failed'
-        AND exports.requested_at > now() - interval '24 hours'
-      ORDER BY exports.requested_at DESC
-      LIMIT 1
-    `);
-    if (recent.rows[0]) {
+    const matched = existing.rows[0];
+    if (matched) {
+      if (isActiveUserDataExportStatus(matched.status)) return existing;
       throw new TRPCError({
         code: 'TOO_MANY_REQUESTS',
         message: isOrg

@@ -234,11 +234,12 @@ async function oidcIdentity(
   if (method === 'apple' && attestation.kind === 'unavailable') return retryLater();
   const spec: OidcSpec = configured.spec;
   // Apple's native SDK issues the app's ID token for the app id's bundle id, not the web Services
-  // ID. Google's SDK issues its token for the server (web) client id the deployment registers.
+  // ID. Native Google SDKs issue ID tokens for the iOS client ID (GoogleSignIn-iOS) or mobile web
+  // client ID (Android Credential Manager), registered alongside the issuer's browser client ID.
   const audiences =
     method === 'apple'
       ? [configured.credentials.clientId, ...appleBundleAudiences(attestation)]
-      : configured.credentials.clientId;
+      : [...new Set([configured.credentials.clientId, ...(configured.nativeAudiences ?? [])])];
   // No database connection stays held across the provider's JWKS fetch.
   releaseStore?.();
   const payload = await verifyIdToken(spec, audiences, idToken);

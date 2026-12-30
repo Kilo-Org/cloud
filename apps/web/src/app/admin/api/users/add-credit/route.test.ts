@@ -47,27 +47,37 @@ describe('POST /admin/api/users/add-credit', () => {
     const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
     const recipient = await insertTestUser();
     mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
-    const response = await POST(
-      request({
-        email: recipient.google_user_email,
-        credit_category: 'custom',
-        amount_usd: 10,
-        creditKind: 'paid',
-        never_expire: true,
-        credit_expiry_date: '2030-01-01T00:00:00.000Z',
-        expiry_hours: 1,
-      })
-    );
-    expect(response.status).toBe(200);
-    const credit = await db.query.credit_transactions.findFirst({
-      where: eq(credit_transactions.kilo_user_id, recipient.id),
-    });
-    expect(credit).toMatchObject({
-      is_free: false,
-      credit_source: 'admin',
-      paid_credit_policy: 'one_year',
-    });
-    expect(credit?.expiry_date).toEqual(expect.any(String));
+    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const response = await POST(
+        request({
+          email: recipient.google_user_email,
+          credit_category: 'custom',
+          amount_usd: 10,
+          creditKind: 'paid',
+          never_expire: true,
+          credit_expiry_date: '2030-01-01T00:00:00.000Z',
+          expiry_hours: 1,
+        })
+      );
+      expect(response.status).toBe(200);
+      const credit = await db.query.credit_transactions.findFirst({
+        where: eq(credit_transactions.kilo_user_id, recipient.id),
+      });
+      expect(credit).toMatchObject({
+        is_free: false,
+        credit_source: 'admin',
+        paid_credit_policy: 'one_year',
+      });
+      expect(credit?.expiry_date).toEqual(expect.any(String));
+      const logged = logSpy.mock.calls.flat().join(' ');
+      expect(logged).toContain(`Credit expiry date: ${credit?.expiry_date}`);
+      expect(logged).not.toContain('<never expire>');
+      expect(logged).not.toContain('<no expiry>');
+      expect(logged).not.toContain('<no expiry hours>');
+    } finally {
+      logSpy.mockRestore();
+    }
   });
 
   it.each([
@@ -538,30 +548,37 @@ describe('POST /admin/api/users/add-credit', () => {
       const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
       const recipient = await insertTestUser();
       mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+      const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        const response = await POST(
+          request({
+            email: recipient.google_user_email,
+            credit_category: categoryKey,
+            amount_usd: 10,
+            creditKind: 'promotional',
+            never_expire: true,
+            credit_expiry_date: '2030-01-01T00:00:00.000Z',
+            expiry_hours: 5,
+          })
+        );
 
-      const response = await POST(
-        request({
-          email: recipient.google_user_email,
-          credit_category: categoryKey,
-          amount_usd: 10,
-          creditKind: 'promotional',
-          never_expire: true,
-          credit_expiry_date: '2030-01-01T00:00:00.000Z',
-          expiry_hours: 5,
-        })
-      );
-
-      expect(response.status).toBe(200);
-      const [credit] = await db
-        .select({ expiry_date: credit_transactions.expiry_date })
-        .from(credit_transactions)
-        .where(eq(credit_transactions.kilo_user_id, recipient.id));
-      expect(credit.expiry_date).toBeNull();
-      const [user] = await db
-        .select({ next_credit_expiration_at: kilocode_users.next_credit_expiration_at })
-        .from(kilocode_users)
-        .where(eq(kilocode_users.id, recipient.id));
-      expect(user.next_credit_expiration_at).toBeNull();
+        expect(response.status).toBe(200);
+        const [credit] = await db
+          .select({ expiry_date: credit_transactions.expiry_date })
+          .from(credit_transactions)
+          .where(eq(credit_transactions.kilo_user_id, recipient.id));
+        expect(credit.expiry_date).toBeNull();
+        const [user] = await db
+          .select({ next_credit_expiration_at: kilocode_users.next_credit_expiration_at })
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, recipient.id));
+        expect(user.next_credit_expiration_at).toBeNull();
+        const logged = logSpy.mock.calls.flat().join(' ');
+        expect(logged).toContain('Credit expiry date: <never expire>');
+        expect(logged).toContain('Expiry hours: <never expire>');
+      } finally {
+        logSpy.mockRestore();
+      }
     } finally {
       spy.mockRestore();
     }

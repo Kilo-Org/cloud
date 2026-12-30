@@ -134,6 +134,22 @@ describe('OrganizationSessionsPage prefetch', () => {
     expect(rendered?.props).toMatchObject({ organizationId: ORG_ID });
   });
 
+  it('renders the client content without hydration when the prefetch query fails', async () => {
+    const queryError = new Error('Failed to fetch');
+    mockListQueryOptions.mockReturnValueOnce({
+      queryKey: ['cliSessionsV2', 'list', expectedInput],
+      queryFn: () => Promise.reject(queryError),
+    });
+
+    const content = await resolvePage();
+
+    expect(mockCaptureException).toHaveBeenCalledWith(queryError);
+    expect(collectElements(content).some(element => element.type === mockSessionsPageContent)).toBe(
+      true
+    );
+    expect(hydratedQueryData(content, ['cliSessionsV2', 'list', expectedInput])).toBeUndefined();
+  });
+
   it('skips server prefetch on client RSC navigations', async () => {
     mockRscHeader = '1';
 

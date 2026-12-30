@@ -224,6 +224,36 @@ describe('KiloPassSubscriptionPage prefetch', () => {
     expect(mockCreateTRPCContext).not.toHaveBeenCalled();
   });
 
+  it('captures unexpected per-query prefetch failures', async () => {
+    const outage = new Error('payments unavailable');
+    mockGetBillingHistoryQueryFn.mockRejectedValue(outage);
+    const Page = await loadPage();
+    const page = await Page();
+
+    expect(mockCaptureException).toHaveBeenCalledWith(outage);
+    expect(hydratedQueryData(page, ['kiloPass', 'state'])).toEqual(STATE_DATA);
+    expect(hydratedQueryData(page, ['kiloPass', 'billingHistory'])).toBeUndefined();
+  });
+
+  it('leaves in-flight queries uncancelled at the deadline (cancelOnTimeout: false)', async () => {
+    jest.useFakeTimers();
+    const cancelQueries = jest.spyOn(QueryClient.prototype, 'cancelQueries');
+    try {
+      mockGetStateQueryFn.mockImplementation(() => new Promise(() => {}));
+      const Page = await loadPage();
+      const pagePromise = Page();
+
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(1500);
+      await pagePromise;
+
+      expect(cancelQueries).not.toHaveBeenCalled();
+    } finally {
+      cancelQueries.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
   it('skips prefetch when the timeout elapses before the context resolves', async () => {
     jest.useFakeTimers();
     try {

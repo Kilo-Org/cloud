@@ -123,6 +123,12 @@ describe('CreditsPage prefetch', () => {
     const CreditsPage = await loadPage();
     const page = await CreditsPage();
 
+    const createdClient = (
+      mockCreateTRPCOptionsProxy.mock.calls[0]?.[0] as { queryClient?: QueryClient } | undefined
+    )?.queryClient;
+    expect(createdClient?.getDefaultOptions().queries?.gcTime).toBe(Infinity);
+    expect(createdClient?.getDefaultOptions().queries?.retry).toBe(false);
+
     expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledWith(
       '/users/sign_in?callbackPath=/credits'
     );

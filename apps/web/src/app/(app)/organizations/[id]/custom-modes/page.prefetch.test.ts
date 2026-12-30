@@ -121,6 +121,24 @@ describe('OrganizationCustomModesPage prefetch', () => {
     expect(rendered?.props).toMatchObject({ organizationId: ORG_ID, role: 'owner' });
   });
 
+  it('renders the client content without hydration when the prefetch query fails', async () => {
+    const queryError = new Error('Failed to fetch');
+    mockModesListQueryOptions.mockReturnValueOnce({
+      queryKey: ['organizations', 'modes', 'list', { organizationId: ORG_ID }],
+      queryFn: () => Promise.reject(queryError),
+    });
+
+    const content = await resolvePage();
+
+    expect(mockCaptureException).toHaveBeenCalledWith(queryError);
+    expect(collectElements(content).some(element => element.type === mockCustomModesLayout)).toBe(
+      true
+    );
+    expect(
+      hydratedQueryData(content, ['organizations', 'modes', 'list', { organizationId: ORG_ID }])
+    ).toBeUndefined();
+  });
+
   it('skips prefetch when the timeout elapses before auth resolves', async () => {
     jest.useFakeTimers();
     try {

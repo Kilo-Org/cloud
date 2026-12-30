@@ -677,6 +677,65 @@ describe('concurrent index migrations', () => {
     expect(indexedWork * 2).toBeLessThan(unindexedWork);
   });
 
+  it('keeps the shared CLI session user/created composite index concurrent and additive', () => {
+    const latest = readJournalEntries().at(-1);
+    if (!latest) throw new Error('migration journal is empty');
+    const snapshotPath = path.join(
+      META_DIR,
+      `${latest.idx.toString().padStart(4, '0')}_snapshot.json`
+    );
+    const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf-8')) as {
+      tables: Record<
+        string,
+        {
+          indexes: Record<
+            string,
+            SnapshotIndex & { isUnique?: boolean; method?: string; with?: Record<string, unknown> }
+          >;
+        }
+      >;
+    };
+
+    const indexes = snapshot.tables['public.shared_cli_sessions']?.indexes;
+    expect(indexes?.['IDX_shared_cli_sessions_user_created']).toEqual({
+      name: 'IDX_shared_cli_sessions_user_created',
+      columns: [
+        { expression: 'kilo_user_id', isExpression: false, asc: true, nulls: 'last' },
+        { expression: 'created_at', isExpression: false, asc: true, nulls: 'last' },
+      ],
+      isUnique: false,
+      concurrently: true,
+      method: 'btree',
+      with: {},
+    });
+
+    // Existing single-column indexes must remain in place alongside the composite.
+    for (const retained of [
+      'IDX_shared_cli_sessions_session_id',
+      'IDX_shared_cli_sessions_kilo_user_id',
+      'IDX_shared_cli_sessions_created_at',
+    ]) {
+      expect(indexes?.[retained]).toBeDefined();
+    }
+
+    const migrationTag = '0648_shared_cli_sessions_user_created_index';
+    expect(latest.tag).toBe(migrationTag);
+    const statements = fs
+      .readFileSync(path.join(MIGRATIONS_DIR, `${migrationTag}.sql`), 'utf-8')
+      .split('--> statement-breakpoint')
+      .map(statement => statement.trim());
+    expect(statements).toEqual([
+      'COMMIT;',
+      'SET statement_timeout = 0;',
+      'SET lock_timeout = 0;',
+      'DROP INDEX CONCURRENTLY IF EXISTS "IDX_shared_cli_sessions_user_created";',
+      'CREATE INDEX CONCURRENTLY "IDX_shared_cli_sessions_user_created" ON "shared_cli_sessions" USING btree ("kilo_user_id","created_at");',
+      'RESET lock_timeout;',
+      'RESET statement_timeout;',
+      'BEGIN;',
+    ]);
+  });
+
   it('has no pending schema diff against the latest migration snapshot', async () => {
     const entries = readJournalEntries();
     const latest = entries.at(-1);

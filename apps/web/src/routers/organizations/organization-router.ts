@@ -7,7 +7,6 @@ import {
 import {
   organization_memberships,
   organization_seats_purchases,
-  organization_sso_domains,
   organizations,
 } from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
@@ -16,7 +15,6 @@ import { readOrganizationUsageSummary } from '@/lib/organizations/organization-u
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import type {
   MemberOrganizationWithMembers,
-  OrganizationSsoPolicyView,
   OrganizationWithMembers,
   OrganizationWithMembersResponse,
   UserOrganizationWithInheritedChildren,
@@ -37,7 +35,7 @@ import {
 import { getRequestUserOrganizationsWithSeats } from '@/lib/organizations/server-component-organizations';
 import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/organization-billing';
 import { toClientOrganization } from '@/lib/organizations/client-organization';
-import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { loadOrganizationSsoView } from '@/lib/organizations/organization-sso-view';
 import { getStripeInvoices, getStripeInvoicesPage } from '@/lib/stripe';
 import {
   adminProcedure,
@@ -438,9 +436,9 @@ export const organizationsRouter = createTRPCRouter({
         organization = refreshedOrganization;
       }
 
-      const [members, ssoPolicy, childOrganizations, ssoDomainRows] = await Promise.all([
+      const [members, ssoView, childOrganizations] = await Promise.all([
         getOrganizationMembers(organizationId),
-        resolveEffectiveOrganizationSsoPolicy(organizationId),
+        loadOrganizationSsoView(organizationId),
         db
           .select({ id: organizations.id, name: organizations.name })
           .from(organizations)
@@ -451,11 +449,6 @@ export const organizationsRouter = createTRPCRouter({
             )
           )
           .orderBy(organizations.name),
-        db
-          .select({ domain: organization_sso_domains.domain })
-          .from(organization_sso_domains)
-          .where(eq(organization_sso_domains.organization_id, organizationId))
-          .orderBy(organization_sso_domains.domain),
       ]);
 
       const activeMemberIds = members.flatMap(member =>
@@ -520,25 +513,8 @@ export const organizationsRouter = createTRPCRouter({
       // childOrganizationMemberships are kept for member-facing consumers
       // (OrganizationMembersCard, mobile members screen); remove when those
       // consumers migrate to organizations.members.listPublic.
-      const effectiveSsoPolicy: OrganizationSsoPolicyView =
-        ssoPolicy.status === 'required'
-          ? {
-              required: true,
-              source: ssoPolicy.source,
-              domains: ssoPolicy.domains,
-              configurationError: false,
-            }
-          : {
-              required: false,
-              source: null,
-              domains: [],
-              configurationError: ssoPolicy.status === 'misconfigured',
-            };
-
-      const publicOrganization = toClientOrganization(
-        organization,
-        ssoDomainRows.map(row => row.domain)
-      );
+      const { effectiveSsoPolicy, sso_domains: ssoDomains } = ssoView;
+      const publicOrganization = toClientOrganization(organization, ssoDomains);
 
       if (callerRole === 'member' || opts.ctx.utsVerifiedScope === KILO_API_MCP_CALL_SCOPE) {
         const { stripe_customer_id: _stripeCustomerId, ...memberOrganization } = publicOrganization;

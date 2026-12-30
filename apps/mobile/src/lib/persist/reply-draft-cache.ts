@@ -31,6 +31,7 @@ type CacheEntry = {
 type ReadToken = {
   cacheKey: string;
   epoch: number;
+  generation: number;
   invalidated: boolean;
 };
 
@@ -50,6 +51,9 @@ const activeTokens = new Map<string, Set<ReadToken>>();
 let pendingReads: PendingRead[] = [];
 let flushScheduled = false;
 let cacheEpoch = currentAuthEpoch();
+// Bumped by an explicit account-boundary clear so readers it invalidates stop
+// retrying instead of re-reading the previous account's drafts.
+let cacheGeneration = 0;
 
 function cacheKeyFor(userId: string, entityKey: string): string {
   return `${userId}\u0000${entityKey}`;
@@ -178,7 +182,7 @@ async function flushPendingReads(): Promise<void> {
 
   const groups = new Map<string, PendingRead[]>();
   for (const read of reads) {
-    const groupKey = `${read.epoch}\u0000${read.userId}`;
+    const groupKey = `${read.epoch}\u0000${read.token.generation}\u0000${read.userId}`;
     const existing = groups.get(groupKey);
     if (existing) {
       existing.push(read);
@@ -195,7 +199,7 @@ async function flushPendingReads(): Promise<void> {
         return;
       }
       const { userId, epoch } = first;
-      if (epoch !== currentEpoch) {
+      if (epoch !== currentEpoch || first.token.generation !== cacheGeneration) {
         for (const read of group) {
           read.resolve({ kind: 'stale' });
         }
@@ -205,6 +209,7 @@ async function flushPendingReads(): Promise<void> {
       const result = await loadDraftsChecked(userId, keys, isStringDraft);
       syncAuthEpoch();
       const epochCurrent = currentAuthEpoch() === epoch;
+      const generationCurrent = first.token.generation === cacheGeneration;
 
       const byKey = new Map<string, PendingRead[]>();
       for (const read of group) {
@@ -223,7 +228,7 @@ async function flushPendingReads(): Promise<void> {
           for (const read of keyReads) {
             read.resolve({ kind: 'failed' });
           }
-        } else if (!epochCurrent || invalidated) {
+        } else if (!epochCurrent || !generationCurrent || invalidated) {
           for (const read of keyReads) {
             read.resolve({ kind: 'stale' });
           }
@@ -251,22 +256,28 @@ export async function loadReplyDraft(userId: string, entityKey: string): Promise
   ensureDraftChangeSubscription();
   const cacheKey = cacheKeyFor(userId, entityKey);
   const requestEpoch = currentAuthEpoch();
+  const requestGeneration = cacheGeneration;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     syncAuthEpoch();
-    if (currentAuthEpoch() !== requestEpoch) {
+    if (currentAuthEpoch() !== requestEpoch || cacheGeneration !== requestGeneration) {
       return null;
     }
     const cached = readCache(userId, entityKey);
     if (cached !== undefined) {
       return cached;
     }
-    const token: ReadToken = { cacheKey, epoch: requestEpoch, invalidated: false };
+    const token: ReadToken = {
+      cacheKey,
+      epoch: requestEpoch,
+      generation: requestGeneration,
+      invalidated: false,
+    };
     registerToken(token);
     try {
       // eslint-disable-next-line no-await-in-loop -- settling writes before the read is retried only after a racing invalidation
       await awaitDraftSettled(userId, entityKey);
       syncAuthEpoch();
-      if (currentAuthEpoch() !== requestEpoch) {
+      if (currentAuthEpoch() !== requestEpoch || cacheGeneration !== requestGeneration) {
         return null;
       }
       const current = readCache(userId, entityKey);
@@ -284,7 +295,8 @@ export async function loadReplyDraft(userId: string, entityKey: string): Promise
         // eslint-disable-next-line no-await-in-loop -- the retry loop awaits one coalesced batch read per attempt
         const outcome = await enqueueRead(pending);
         const epochChanged = currentAuthEpoch() !== requestEpoch;
-        if (epochChanged) {
+        const fenced = cacheGeneration !== requestGeneration;
+        if (epochChanged || fenced) {
           return null;
         }
         const stale = isTokenInvalidated(token) || outcome.kind === 'stale';
@@ -308,11 +320,13 @@ export async function loadReplyDraft(userId: string, entityKey: string): Promise
  */
 export function clearReplyDraftCache(): void {
   syncAuthEpoch();
+  cacheGeneration += 1;
   invalidateAll();
 }
 
 // Test-only: empties the reply cache and invalidates active readers.
 export function resetReplyDraftCacheForTests(): void {
   cacheEpoch = currentAuthEpoch();
+  cacheGeneration += 1;
   invalidateAll();
 }

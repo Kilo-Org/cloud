@@ -1096,12 +1096,60 @@ describe('reply draft batch cache', () => {
 
   it('skips queued reads whose auth epoch was superseded before the batch ran', async () => {
     seedStoredValue('draft:u1', 'reply:a', JSON.stringify('old-account'));
+    const draftsModule = await import('./drafts');
+    const settled = Promise.withResolvers<undefined>();
+    const spy = vi
+      .spyOn(draftsModule, 'awaitDraftSettled')
+      .mockImplementationOnce(() => settled.promise);
+    try {
+      const loading = loadReplyDraft('u1', 'reply:a');
+      settled.resolve(undefined);
+      await Promise.resolve();
+      bumpAuthEpoch();
+      await expect(loading).resolves.toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(kvMock.getItems).not.toHaveBeenCalled();
+  });
+
+  it('skips queued reads fenced by clearReplyDraftCache before the batch ran', async () => {
+    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('old-account'));
+    const draftsModule = await import('./drafts');
+    const settled = Promise.withResolvers<undefined>();
+    const spy = vi
+      .spyOn(draftsModule, 'awaitDraftSettled')
+      .mockImplementationOnce(() => settled.promise);
+    try {
+      const loading = loadReplyDraft('u1', 'reply:a');
+      settled.resolve(undefined);
+      await Promise.resolve();
+      clearReplyDraftCache();
+      await expect(loading).resolves.toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(kvMock.getItems).not.toHaveBeenCalled();
+  });
+
+  it('does not retry or cache a reader fenced by clearReplyDraftCache at the same epoch', async () => {
+    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('old-account'));
+    const delayed = Promise.withResolvers<Map<string, string>>();
+    kvMock.getItems.mockImplementationOnce(() => delayed.promise);
 
     const loading = loadReplyDraft('u1', 'reply:a');
-    bumpAuthEpoch();
+    await flushReplyMicrotasks(20);
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+
+    clearReplyDraftCache();
+    delayed.resolve(new Map([['reply:a', JSON.stringify('old-account')]]));
 
     await expect(loading).resolves.toBeNull();
-    expect(kvMock.getItems).not.toHaveBeenCalled();
+    expect(kvMock.getItems).toHaveBeenCalledTimes(1);
+
+    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('new-account'));
+    await expect(loadReplyDraft('u1', 'reply:a')).resolves.toBe('new-account');
+    expect(kvMock.getItems).toHaveBeenCalledTimes(2);
   });
 
   it('drops cached entries and invalidates in-flight readers at the account boundary', async () => {

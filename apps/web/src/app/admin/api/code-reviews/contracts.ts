@@ -2,6 +2,16 @@ import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-erro
 
 export const OWNERSHIP_TYPES = ['all', 'personal', 'organization'] as const;
 export type OwnershipType = (typeof OWNERSHIP_TYPES)[number];
+export type CodeReviewOwnership = Exclude<OwnershipType, 'all'>;
+
+export type CodeReviewWaitTimeRow = {
+  day: string;
+  ownershipType: CodeReviewOwnership;
+  avgSeconds: number;
+  p50Seconds: number;
+  p95Seconds: number;
+  count: number;
+};
 
 export const RETRY_ACCOUNTING_MODES = ['final_outcome', 'all_attempts'] as const;
 export type RetryAccountingMode = (typeof RETRY_ACCOUNTING_MODES)[number];

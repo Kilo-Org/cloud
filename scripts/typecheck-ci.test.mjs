@@ -1138,7 +1138,14 @@ test('every Chromium install skips apt and restores the browser cache first', ()
           cacheIndex >= 0 && cacheIndex < index,
           `${file}:${jobName} must restore the browser cache before it installs`
         );
-        assert.equal(steps[cacheIndex].with.key, cacheKey, `${file}:${jobName} cache key`);
+        assert.equal(
+          steps[cacheIndex].with.key,
+          file === 'setup-smoke.yml' ? `${cacheKey}-shell` : cacheKey,
+          `${file}:${jobName} cache key`
+        );
+        if (file === 'setup-smoke.yml') {
+          assert.match(step.run, /playwright install --only-shell chromium/);
+        }
       });
     }
   }

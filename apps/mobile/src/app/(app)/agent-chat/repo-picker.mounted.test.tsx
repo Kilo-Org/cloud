@@ -343,6 +343,34 @@ describe('repository picker deferred loading', () => {
     expect(rowFor(renderer, SIBLING_NAME)).toBeDefined();
   });
 
+  it('keeps a no-match search on the no-matches state while another provider still loads', async () => {
+    const renderer = await mount();
+
+    act(() => {
+      repoPickerSlot.set(UNFENCED_ROUTE_KEY, {
+        sections,
+        organizationId: 'org-1',
+        currentValue: '',
+        onSelect: slotBridge.onSelect,
+        isLoading: true,
+      });
+    });
+    await search(renderer, 'no-such-repository');
+
+    expect(
+      renderer.root.findAll(
+        node => String(node.type) === 'EmptyState' && node.props.title === i18n.t('common.loading')
+      )
+    ).toHaveLength(0);
+    expect(
+      renderer.root.findAll(
+        node =>
+          String(node.type) === 'EmptyState' &&
+          node.props.title === i18n.t('agentChat.repoPicker.noMatches')
+      )
+    ).toHaveLength(1);
+  });
+
   it('leaves loading for the empty state when a deferred repository fetch settles empty', async () => {
     const renderer = await mount();
 

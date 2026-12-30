@@ -260,7 +260,10 @@ export default function RepoPickerScreen() {
     );
   }
 
-  const isLoading = bridge.isLoading === true && listItems.length === 0;
+  // Loading is a property of the unfiltered row set: a search that matches none
+  // of the rows already published must keep its no-matches state while another
+  // provider is still loading.
+  const isLoading = bridge.isLoading === true && foldedRepositories.length === 0;
 
   return (
     <PickerSheet

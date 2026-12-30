@@ -67,22 +67,23 @@ function ListSettingsForm({
   const scope = organizationId ?? undefined;
   const [repoPickerOpened, setRepoPickerOpened] = useState(false);
   const [modelPickerOpened, setModelPickerOpened] = useState(false);
+  // Declared before the bridge sync effect that closes over it as a dependency.
+  const [gitUrl, setGitUrl] = useState(list?.gitUrl ?? null);
   // Both pickers fetch only after the user opens them: reopening the list
   // settings sheet to edit a name or emoji must not touch provider lists, the
   // recent-repository ranking, or the model catalog.
-  const { repositories, recents, groups } = useNewSessionRepos({
+  const { repositories, recents, providerQueriesResolved } = useNewSessionRepos({
     organizationId: scope,
     enabled: repoPickerOpened,
   });
   const {
     models,
     isLoading: isLoadingModels,
-    isError: isErrorModels,
     isFetched: isFetchedModels,
     refetch: catalogRefetch,
   } = useAvailableModels(scope, 'member', { enabled: modelPickerOpened });
-  const repoLoading = repoPickerOpened && groups.some(group => group.status === 'loading');
-  const catalogLoaded = isFetchedModels || isErrorModels || models.length > 0;
+  const repoLoading = repoPickerOpened && !providerQueriesResolved;
+  const catalogLoaded = models.length > 0 || (isFetchedModels && !isLoadingModels);
   const modelCatalogLoading = modelPickerOpened && !catalogLoaded && isLoadingModels;
   const sessionModels = useMemo(() => models.map(model => createGatewayOption(model)), [models]);
 
@@ -122,11 +123,12 @@ function ListSettingsForm({
     const next: RepoPickerBridge = {
       ...current,
       sections: buildRepoSections({ repositories, recents }),
+      currentValue: todoListRepoSelection(gitUrl, repositories),
       isLoading: repoLoading,
     };
     ownedRepoBridgeRef.current = next;
     repoPickerSlot.set(UNFENCED_ROUTE_KEY, next);
-  }, [repoPickerOpened, repositories, recents, repoLoading]);
+  }, [repoPickerOpened, repositories, recents, repoLoading, gitUrl]);
 
   useEffect(() => {
     if (!modelPickerOpened) {
@@ -152,7 +154,6 @@ function ListSettingsForm({
   const [storedName] = useState(list?.name ?? '');
   const [storedEmoji] = useState(list?.emoji ?? '');
   const [hasName, setHasName] = useState(Boolean(list?.name.trim()));
-  const [gitUrl, setGitUrl] = useState(list?.gitUrl ?? null);
   const [mode, setMode] = useState(list?.mode ?? null);
   const [model, setModel] = useState(list?.model ?? null);
   const [variant, setVariant] = useState(list?.variant ?? null);
@@ -305,7 +306,9 @@ function ListSettingsForm({
               ) : null}
             </View>
             <RepoSelector
-              value={todoListRepoSelection(gitUrl, repositories)}
+              value={
+                repoPickerOpened ? todoListRepoSelection(gitUrl, repositories) : (gitUrl ?? '')
+              }
               repositories={repositories}
               recents={recents}
               isLoading={repoLoading}

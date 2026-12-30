@@ -121,6 +121,7 @@ vi.mock('@/lib/use-new-session-repos', () => ({
     repositories: [{ platform: 'github', fullName: 'test/project', isPrivate: false }],
     recents: [],
     groups: [],
+    providerQueriesResolved: true,
   }),
 }));
 vi.mock('@/lib/hooks/use-model-preferences', () => ({
@@ -418,6 +419,50 @@ describe('To-do list settings model picker return', () => {
         String(node.props.accessibilityLabel).includes('test/chosen')
     );
     expect(chosenRow).toBeDefined();
+  });
+
+  it('treats an in-flight catalog retry as loading instead of an empty catalog', () => {
+    state.deferModels = true;
+    state.modelsFetched = true;
+    state.modelsLoading = true;
+    state.modelsError = false;
+    state.models = [];
+    const renderStack = () =>
+      createElement(PickerRouteStack, {
+        settings: createElement(TodoListSettingsSheet, {
+          listId: null,
+          organizationId: null,
+        }),
+        picker: createElement(ModelPickerContent),
+      });
+
+    act(() => {
+      renderer = TestRenderer.create(renderStack());
+    });
+
+    const notSelected = i18n.t('common.notSelected');
+    const modelTrigger = renderedTree().find(
+      node =>
+        (node.type as string) === 'Pressable' &&
+        String(node.props.accessibilityLabel).includes(notSelected)
+    );
+    press(modelTrigger);
+
+    expect(modelPickerSlot.get(UNFENCED_ROUTE_KEY)).toMatchObject({ isLoading: true });
+    expect(
+      renderedTree().findAll(
+        node =>
+          (node.type as string) === 'EmptyState' &&
+          (node.props as { title?: string }).title === i18n.t('common.loading')
+      )
+    ).toHaveLength(1);
+    expect(
+      renderedTree().findAll(
+        node =>
+          (node.type as string) === 'EmptyState' &&
+          (node.props as { title?: string }).title === i18n.t('common.noModelsAvailable')
+      )
+    ).toHaveLength(0);
   });
 
   it('leaves the loading state for the empty picker when a deferred catalog fails', () => {

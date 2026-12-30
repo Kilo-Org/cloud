@@ -288,8 +288,11 @@ export function ModelSelector({
   ].filter((part): part is string => part !== undefined);
   const modelLabel = formatList(chipParts, i18n.language);
   // A pinned variant is meaningful even when the locked option carries a single
-  // variant, so surface the badge whenever a lock label is present.
-  const showVariantBadge = variantLabel !== '' && (hasVariants || Boolean(lockLabel));
+  // variant, so surface the badge whenever a lock label is present. A stored
+  // variant whose option has not matched yet (catalog deferred or missing) also
+  // stays visible rather than disappearing until the picker opens.
+  const showVariantBadge =
+    variantLabel !== '' && (hasVariants || Boolean(lockLabel) || selectedModel === undefined);
   // The spoken name follows the drawn badge: the effort is announced exactly
   // when the chip draws it, so the one state never contradicts the other.
   const spokenModel =

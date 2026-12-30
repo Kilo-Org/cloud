@@ -33,6 +33,9 @@ const state = vi.hoisted(() => {
     todoListsCalls: [] as unknown[],
     availableModelCalls: [] as unknown[],
     repoCalls: [] as unknown[],
+    repositories: [] as { platform: string; fullName: string; isPrivate: boolean }[],
+    recents: [] as { platform: string; fullName: string; isPrivate: boolean }[],
+    providerQueriesResolved: true,
   };
 });
 
@@ -129,7 +132,12 @@ vi.mock('@/lib/hooks/use-available-models', () => ({
 vi.mock('@/lib/use-new-session-repos', () => ({
   useNewSessionRepos: (input: { organizationId?: string; enabled?: boolean }) => {
     state.repoCalls.push(input);
-    return { repositories: [], recents: [], groups: [] };
+    return {
+      repositories: state.repositories,
+      recents: state.recents,
+      groups: [],
+      providerQueriesResolved: state.providerQueriesResolved,
+    };
   },
 }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
@@ -206,6 +214,9 @@ beforeEach(async () => {
   state.todoListsCalls = [];
   state.availableModelCalls = [];
   state.repoCalls = [];
+  state.repositories = [];
+  state.recents = [];
+  state.providerQueriesResolved = true;
   repoPickerSlot.clearAll();
   modelPickerSlot.clearAll();
 });

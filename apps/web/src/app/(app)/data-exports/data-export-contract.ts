@@ -62,49 +62,128 @@ export type UserExportsList = {
   nextCursor: string | null;
 };
 
+export type ExportsPollReconciliation = {
+  /** Fresh records found beyond page 1 for tracked active exports. */
+  records: readonly UserExport[];
+  /** Tracked active exports no longer visible in the scanned list. */
+  missingIds: readonly string[];
+};
+
+export type PolledActiveExports = {
+  page: UserExportsList;
+  reconciliation: ExportsPollReconciliation;
+};
+
+/** Cap on later pages visited per poll so long histories do not cause full scans. */
+export const MAX_ACTIVE_EXPORT_SCAN_PAGES = 5;
+
+/**
+ * A cached poll result may be applied only when it is newer than the list data
+ * already on screen, so stale cached reconciliation cannot overwrite a fresh
+ * refetch after the poller remounts.
+ */
+export function isFreshPolledExports(
+  polledDataUpdatedAt: number,
+  initialDataUpdatedAt: number
+): boolean {
+  return polledDataUpdatedAt > initialDataUpdatedAt;
+}
+
+/**
+ * Poll page 1 and reconcile tracked active exports that fell off it.
+ *
+ * `activeExportIds` is deduplicated and snapshotted before the page-1 request
+ * is awaited, so an export created while that request is in flight cannot be
+ * mistaken for one that disappeared. Later pages are scanned for the remaining
+ * ids, bounded to `maxScanPages` pages; if the cap or a repeated cursor stops
+ * the scan early, unvisited ids are treated as unknown rather than missing so
+ * cached records are never deleted from pages we never inspected.
+ */
+export async function pollActiveExports(
+  activeExportIds: readonly string[],
+  fetchPage: (cursor: string | null) => Promise<UserExportsList>,
+  maxScanPages = MAX_ACTIVE_EXPORT_SCAN_PAGES
+): Promise<PolledActiveExports> {
+  const missingIds = new Set(activeExportIds);
+  const page = await fetchPage(null);
+  for (const record of page.exports) missingIds.delete(record.id);
+  const records: UserExport[] = [];
+  const visitedCursors = new Set<string>();
+  let cursor = page.nextCursor;
+  let pagesScanned = 0;
+  while (missingIds.size > 0 && cursor) {
+    if (pagesScanned >= maxScanPages || visitedCursors.has(cursor)) {
+      // The scan ended before inspecting the remaining pages; do not report
+      // unvisited ids as missing.
+      missingIds.clear();
+      break;
+    }
+    visitedCursors.add(cursor);
+    const nextPage = await fetchPage(cursor);
+    pagesScanned += 1;
+    for (const record of nextPage.exports) {
+      if (missingIds.delete(record.id)) records.push(record);
+    }
+    cursor = nextPage.nextCursor;
+  }
+  return { page, reconciliation: { records, missingIds: [...missingIds] } };
+}
+
 /**
  * Fold a freshly polled page 1 into the loaded infinite-query pages.
  *
  * Existing records are updated in place wherever they are loaded, new records
  * from page 1 are prepended to the first page, and loaded pages 1..N (including
  * their cursors) are preserved so history already on screen is never dropped or
- * duplicated.
+ * duplicated. Reconciliation records update matches without being prepended,
+ * while missing active ids are removed once they are no longer visible.
  */
 export function mergePolledExportsPage(
   pages: UserExportsList[] | undefined,
-  polledPage: UserExportsList
+  polledPage: UserExportsList,
+  reconciliation?: ExportsPollReconciliation
 ): UserExportsList[] {
   if (!pages || pages.length === 0) {
     return [polledPage];
   }
-  if (polledPage.exports.length === 0) {
+
+  const missingIds = new Set(reconciliation?.missingIds ?? []);
+  const records = [...polledPage.exports, ...(reconciliation?.records ?? [])];
+  if (records.length === 0 && missingIds.size === 0) {
     return pages;
   }
 
-  const polledById = new Map(polledPage.exports.map(record => [record.id, record]));
+  const polledById = new Map(records.map(record => [record.id, record]));
   const matchedIds = new Set<string>();
   let changed = false;
 
   const mergedPages = pages.map(page => {
-    let exports = page.exports;
+    const exports: UserExport[] = [];
     let pageChanged = false;
-    for (let recordIndex = 0; recordIndex < exports.length; recordIndex += 1) {
-      const record = exports[recordIndex];
+    for (const record of page.exports) {
+      if (missingIds.has(record.id)) {
+        pageChanged = true;
+        changed = true;
+        continue;
+      }
       const polled = polledById.get(record.id);
-      if (!polled) continue;
+      if (!polled) {
+        exports.push(record);
+        continue;
+      }
       matchedIds.add(record.id);
-      if (polled === record) continue;
-      if (!pageChanged) {
-        exports = exports.slice();
+      if (polled !== record) {
         pageChanged = true;
         changed = true;
       }
-      exports[recordIndex] = polled;
+      exports.push(polled);
     }
     return pageChanged ? { ...page, exports } : page;
   });
 
-  const newRecords = polledPage.exports.filter(record => !matchedIds.has(record.id));
+  const newRecords = polledPage.exports.filter(
+    record => !matchedIds.has(record.id) && !missingIds.has(record.id)
+  );
   if (newRecords.length > 0) {
     mergedPages[0] = {
       ...mergedPages[0],

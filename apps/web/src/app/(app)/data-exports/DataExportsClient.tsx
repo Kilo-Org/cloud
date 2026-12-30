@@ -10,7 +10,7 @@ import {
 } from '@tanstack/react-query';
 import { format } from 'date-fns';
 import { AlertCircle, Download, Loader2, RefreshCw } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -28,11 +28,15 @@ import {
   findReadyExport,
   getDisplayStatus,
   hasActiveExports,
+  isActiveUserExportStatus,
+  isFreshPolledExports,
   mergePolledExportsPage,
+  pollActiveExports,
   USER_EXPORTS_POLL_INTERVAL_MS,
   USER_EXPORT_STATUS_COPY,
   type DownloadCodeChallenge,
   type ExportableOrganization,
+  type PolledActiveExports,
   type UserExport,
   type UserExportsList,
   type UserExportDisplayStatus,
@@ -409,11 +413,14 @@ export function DataExportsClient() {
         </CardContent>
       </Card>
 
-      {hasActiveExports(exports) && listQuery.data && (
+      {hasActiveExports(exports) && listQuery.data && exports && (
         <ActiveExportsPoller
           listQueryKey={listQueryKey}
           initialPage={listQuery.data.pages[0]}
           initialDataUpdatedAt={listQuery.dataUpdatedAt}
+          activeExportIds={exports
+            .filter(record => isActiveUserExportStatus(record.status))
+            .map(record => record.id)}
         />
       )}
 
@@ -552,42 +559,84 @@ type ActiveExportsPollerProps = {
   listQueryKey: QueryKey;
   initialPage: UserExportsList;
   initialDataUpdatedAt: number;
+  activeExportIds: string[];
 };
 
 /**
- * Polls only page 1 while an export is active and folds the result into every
- * loaded history page, so background status checks never refetch page 2..N.
+ * Polls page 1 while an export is active and folds the result into every
+ * loaded history page, so background status checks normally never refetch
+ * page 2..N. Active exports that fell off page 1 are reconciled by a bounded
+ * scan of later pages so their status can still transition or drop out once
+ * no longer visible.
  */
 function ActiveExportsPoller({
   listQueryKey,
   initialPage,
   initialDataUpdatedAt,
+  activeExportIds,
 }: ActiveExportsPollerProps) {
   const trpcClient = useRawTRPCClient();
   const queryClient = useQueryClient();
+  const activeExportIdsRef = useRef(activeExportIds);
+  activeExportIdsRef.current = activeExportIds;
+  const pollQueryKey = useMemo(() => [...listQueryKey, 'active-poll'], [listQueryKey]);
+  const initialPollData = useMemo<PolledActiveExports>(
+    () => ({
+      page: initialPage,
+      reconciliation: { records: [], missingIds: [] },
+    }),
+    [initialPage]
+  );
   const pollQuery = useQuery({
-    queryKey: [...listQueryKey, 'active-poll'],
-    queryFn: ({ signal }) => trpcClient.userExports.list.query(undefined, { signal }),
-    initialData: initialPage,
+    queryKey: pollQueryKey,
+    queryFn: ({ signal }): Promise<PolledActiveExports> =>
+      pollActiveExports(activeExportIdsRef.current, cursor =>
+        trpcClient.userExports.list.query(cursor ? { cursor } : undefined, { signal })
+      ),
+    initialData: initialPollData,
     initialDataUpdatedAt,
     staleTime: USER_EXPORTS_POLL_INTERVAL_MS,
     refetchInterval: USER_EXPORTS_POLL_INTERVAL_MS,
     gcTime: 0,
   });
 
+  // Never retain reconciliation state after the poller unmounts: a stale
+  // `missingIds` cache entry would otherwise delete a re-fetched active export
+  // on remount before a fresh poll runs.
   useEffect(() => {
-    const polledPage = pollQuery.data;
-    if (!polledPage || polledPage === initialPage) return;
+    return () => {
+      queryClient.removeQueries({ queryKey: pollQueryKey, exact: true });
+    };
+  }, [pollQueryKey, queryClient]);
+
+  useEffect(() => {
+    const polled = pollQuery.data;
+    if (!polled) return;
+    if (!isFreshPolledExports(pollQuery.dataUpdatedAt, initialDataUpdatedAt)) return;
+    if (
+      polled.page === initialPage &&
+      polled.reconciliation.records.length === 0 &&
+      polled.reconciliation.missingIds.length === 0
+    ) {
+      return;
+    }
     queryClient.setQueryData<InfiniteData<UserExportsList, string | null>>(
       listQueryKey,
       current => {
         if (!current) return current;
-        const pages = mergePolledExportsPage(current.pages, polledPage);
+        const pages = mergePolledExportsPage(current.pages, polled.page, polled.reconciliation);
         if (pages === current.pages) return current;
         return { ...current, pages };
       }
     );
-  }, [pollQuery.data, initialPage, queryClient, listQueryKey]);
+  }, [
+    pollQuery.data,
+    pollQuery.dataUpdatedAt,
+    initialDataUpdatedAt,
+    initialPage,
+    queryClient,
+    listQueryKey,
+  ]);
 
   return null;
 }

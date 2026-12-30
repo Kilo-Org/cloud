@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { beforeEach, describe, expect, test } from '@jest/globals';
 import { AUTO_SMALL_TARGET_MODELS } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import {

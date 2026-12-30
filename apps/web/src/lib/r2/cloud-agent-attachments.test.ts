@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type {
   generateCloudAgentAttachmentDownloadUrl as GenerateCloudAgentAttachmentDownloadUrl,

@@ -1,5 +1,7 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
+import { existsSync, mkdirSync, writeFileSync } from 'fs';
+import { join } from 'path';
 import { Client, Pool } from 'pg';
 import { getPostgresErrorCode } from '../../lib/db-errors';
 import {
@@ -26,6 +28,8 @@ type TestPartitionDb = Parameters<typeof provisionWebhookEventPartitions>[0];
 const RETRY_BACKOFF_MS = [50, 150, 350, 700] as const;
 const TEMPLATE_LOCKED_SQLSTATE = '55006';
 const MISSING_DATABASE_SQLSTATE = '3D000';
+const TEMPLATE_ADVISORY_LOCK_KEY = 734_209_181;
+const TEMPLATE_READY_FLAG = 'jest-template-db-ready.flag';
 
 export function templateDbNameFor(targetDbName: string): string {
   return `${targetDbName}-template`;
@@ -182,6 +186,38 @@ export async function prepareTemplateDatabase(originalUrl: string): Promise<void
   }
 }
 
+/**
+ * Prepare the template database at most once per Jest run across concurrent workers.
+ * Uses a filesystem flag inside the run-scoped tmp dir plus a Postgres session advisory lock
+ * so parallel DB workers serialize cleanly before running migrations and provisioning partitions.
+ */
+export async function ensureTemplateDatabase(originalUrl: string, flagDir: string): Promise<void> {
+  const flagPath = join(flagDir, TEMPLATE_READY_FLAG);
+  if (existsSync(flagPath)) return;
+
+  const lockClient = new Client({
+    connectionString: originalUrl.replace('sslmode=require&', ''),
+  });
+  await lockClient.connect();
+  try {
+    await lockClient.query('SELECT pg_advisory_lock($1)', [TEMPLATE_ADVISORY_LOCK_KEY]);
+    try {
+      if (existsSync(flagPath)) return;
+      await prepareTemplateDatabase(originalUrl);
+      mkdirSync(flagDir, { recursive: true });
+      writeFileSync(flagPath, 'ready');
+    } finally {
+      // Never mask a prepareTemplateDatabase error or fail a completed setup on unlock;
+      // closing lockClient also releases the session advisory lock automatically.
+      await lockClient
+        .query('SELECT pg_advisory_unlock($1)', [TEMPLATE_ADVISORY_LOCK_KEY])
+        .catch(() => undefined);
+    }
+  } finally {
+    await lockClient.end().catch(() => undefined);
+  }
+}
+
 export async function cloneWorkerDatabase({
   adminClient,
   dbName,
@@ -200,7 +236,7 @@ export async function cloneWorkerDatabase({
       const code = getPostgresErrorCode(error);
       if (code === MISSING_DATABASE_SQLSTATE) {
         throw new Error(
-          `Template database ${quotedTemplateName} does not exist; globalSetup must prepare it before Jest workers start.`,
+          `Template database ${quotedTemplateName} does not exist; ensureTemplateDatabase must prepare it before cloning worker databases.`,
           { cause: error }
         );
       }

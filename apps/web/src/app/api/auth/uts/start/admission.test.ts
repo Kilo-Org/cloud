@@ -1,3 +1,4 @@
+// @jest-needs-db
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getBrowserSessionState: jest.fn(async () => ({ status: 'signed_out' })),
   getBrowserSessionStateWithAuthority: jest.fn(async () => ({

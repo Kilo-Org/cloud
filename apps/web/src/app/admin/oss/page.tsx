@@ -38,6 +38,10 @@ import {
   getOssTierName,
   normalizeOssCreditsForTier,
   ossTierAllowsCredits,
+  serializeOssSponsorshipListFilters,
+  type OssSponsorshipListFilters,
+  type OssSponsorshipSortDirection,
+  type OssSponsorshipSortField,
   type OssTier,
 } from '@/lib/oss-sponsorship/constants';
 import {
@@ -579,38 +583,24 @@ function AddExistingOrgSection() {
   );
 }
 
-type SortField =
-  | 'organizationName'
-  | 'email'
+type BooleanFilterKey =
   | 'hasKiloAccount'
   | 'hasGitHubIntegration'
   | 'hasCodeReviewsEnabled'
-  | 'isOnboardingComplete'
-  | 'hasCompletedCodeReview'
-  | 'hasKiloClawInstance'
-  | 'lastCodeReviewDate'
-  | 'tier'
-  | 'monthlyCreditsUsd'
-  | 'createdAt';
-
-type SortDirection = 'asc' | 'desc';
+  | 'isOnboardingComplete';
 
 type Filters = {
   search: string;
-  hasKiloAccount: 'all' | 'yes' | 'no';
-  hasGitHubIntegration: 'all' | 'yes' | 'no';
-  hasCodeReviewsEnabled: 'all' | 'yes' | 'no';
-  isOnboardingComplete: 'all' | 'yes' | 'no';
   tier: 'all' | OssTier;
-};
+} & { [K in BooleanFilterKey]: 'all' | NonNullable<OssSponsorshipListFilters[K]> };
 
 const PAGE_SIZE = 50;
 
 function SponsorshipsTable() {
   const trpc = useTRPC();
 
-  const [sortField, setSortField] = useState<SortField>('createdAt');
-  const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
+  const [sortField, setSortField] = useState<OssSponsorshipSortField>('createdAt');
+  const [sortDirection, setSortDirection] = useState<OssSponsorshipSortDirection>('desc');
   const [filters, setFilters] = useState<Filters>({
     search: '',
     hasKiloAccount: 'all',
@@ -641,7 +631,7 @@ function SponsorshipsTable() {
     [filterKey]
   );
 
-  const listFilters = {
+  const listFilters: OssSponsorshipListFilters = {
     search: debouncedSearchQuery || undefined,
     tier: filters.tier === 'all' ? undefined : filters.tier,
     hasKiloAccount: filters.hasKiloAccount === 'all' ? undefined : filters.hasKiloAccount,
@@ -666,7 +656,7 @@ function SponsorshipsTable() {
   const sponsorships = useMemo(() => data?.items ?? [], [data]);
   const total = data?.total ?? 0;
 
-  const handleSort = (field: SortField) => {
+  const handleSort = (field: OssSponsorshipSortField) => {
     if (sortField === field) {
       setSortDirection(prev => (prev === 'asc' ? 'desc' : 'asc'));
     } else {
@@ -675,7 +665,7 @@ function SponsorshipsTable() {
     }
   };
 
-  const getSortIcon = (field: SortField) => {
+  const getSortIcon = (field: OssSponsorshipSortField) => {
     if (sortField !== field) {
       return <ArrowUpDown className="ml-1 h-4 w-4 opacity-50" />;
     }
@@ -689,22 +679,7 @@ function SponsorshipsTable() {
   const handleExportCsv = async () => {
     setIsExporting(true);
     try {
-      const params = new URLSearchParams();
-      if (listFilters.search) params.set('search', listFilters.search);
-      if (listFilters.tier !== undefined) params.set('tier', String(listFilters.tier));
-      if (listFilters.hasKiloAccount) params.set('hasKiloAccount', listFilters.hasKiloAccount);
-      if (listFilters.hasGitHubIntegration) {
-        params.set('hasGitHubIntegration', listFilters.hasGitHubIntegration);
-      }
-      if (listFilters.hasCodeReviewsEnabled) {
-        params.set('hasCodeReviewsEnabled', listFilters.hasCodeReviewsEnabled);
-      }
-      if (listFilters.isOnboardingComplete) {
-        params.set('isOnboardingComplete', listFilters.isOnboardingComplete);
-      }
-      params.set('sortField', sortField);
-      params.set('sortDirection', sortDirection);
-
+      const params = serializeOssSponsorshipListFilters(listFilters);
       const response = await adminFetch(`/admin/api/oss-sponsorships/export?${params.toString()}`);
       if (!response.ok) {
         let message = `Failed to export CSV (${response.status})`;

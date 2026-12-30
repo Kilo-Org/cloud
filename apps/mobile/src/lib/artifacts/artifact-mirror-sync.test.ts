@@ -546,6 +546,67 @@ describe('syncArtifactMirror crawling', () => {
     expect(create).toHaveBeenCalledTimes(2);
   });
 
+  it('resolves and creates the session folder once for a multi-artifact page', async () => {
+    const directory = new Directory('file:///mirror/sessions/s1');
+    const create = vi.spyOn(directory, 'create');
+    const mirrorSessionDir = vi.fn(() => directory);
+    const h = harness({ mirrorSessionDir });
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    const files = ['f0', 'f1', 'f2'].map(id => ({
+      id,
+      size: 10,
+      url: `${STORAGE_ORIGIN}/${id}`,
+    }));
+    setFiles(h, 's1', files);
+
+    expect(await syncArtifactMirror({ deps: h.deps })).toMatchObject({
+      status: 'synced',
+      files: files.length,
+      failed: 0,
+    });
+    expect(mirrorSessionDir).toHaveBeenCalledTimes(1);
+    expect(mirrorSessionDir).toHaveBeenCalledWith('s1');
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(sessionFiles(h.lastManifest(), 's1')).toEqual(files.map(file => file.id));
+  });
+
+  it('marks every artifact retryable when the page folder cannot be created', async () => {
+    const directory = new Directory('file:///mirror/sessions/s1');
+    const create = vi.spyOn(directory, 'create');
+    const mirrorSessionDir = vi.fn(() => directory);
+    const h = harness({ mirrorSessionDir });
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    const files = ['f0', 'f1'].map(id => ({
+      id,
+      size: 10,
+      url: `${STORAGE_ORIGIN}/${id}`,
+    }));
+    setFiles(h, 's1', files);
+    create.mockImplementationOnce(() => {
+      throw new Error('temporary filesystem failure');
+    });
+
+    expect(await syncArtifactMirror({ deps: h.deps })).toMatchObject({
+      status: 'synced',
+      failed: files.length,
+      files: 0,
+    });
+    expect(mirrorSessionDir).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(h.downloadFile).not.toHaveBeenCalled();
+    expect(storedSession(h.store, 's1')).toMatchObject({ cursor: null, done: false });
+    expect(sessionFiles(h.lastManifest(), 's1')).toEqual([]);
+
+    expect(await syncArtifactMirror({ force: true, deps: h.deps })).toMatchObject({
+      status: 'synced',
+      failed: 0,
+      files: files.length,
+    });
+    expect(mirrorSessionDir).toHaveBeenCalledTimes(2);
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(sessionFiles(h.lastManifest(), 's1')).toEqual(files.map(file => file.id));
+  });
+
   it('keeps a missing browsable container a successful no-op', async () => {
     const h = harness({ mirrorSessionDir: () => null });
     h.sessions.push({ id: 's1', updatedAt: T1 });

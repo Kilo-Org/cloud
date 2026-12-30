@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { describe, expect, it, jest } from '@jest/globals';
 import type { NormalizedProvider } from '@kilocode/db/schema-types';
 import { buildModelIdToProviderSlugsIndex } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';

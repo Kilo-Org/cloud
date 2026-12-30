@@ -23,9 +23,8 @@ const cache = new Map();
 
 /**
  * Determine whether a Jest test file requires a cloned Postgres worker database.
- * Defaults conservatively to `true` if the path cannot be read (fail-safe for unknown paths),
- * while virtual paths without disk files (e.g. unit tests of timing-sequencer.cjs) classify
- * by path pattern alone.
+ * Returns `true` when `testPath` is omitted, and classifies synthetic/unreadable paths
+ * (e.g. unit tests of timing-sequencer.cjs) by path pattern alone.
  */
 function isDbTestFile(testPath) {
   if (!testPath) return true;

@@ -50,6 +50,9 @@ function useBriefingNotificationSwitch() {
       },
       onSuccess: (data, _input, context) => {
         if (!isCurrentPreferencesMutation(context)) {
+          // A newer mutation owns the cache, so this response must not overwrite
+          // it, but its successful write still has to reconcile with the server.
+          void client.invalidateQueries({ queryKey: trpc.agentBriefing.preferences.pathKey() });
           return;
         }
         let updated = 0;

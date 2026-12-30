@@ -417,7 +417,8 @@ it('does not let a stale success overwrite a newer optimistic value', async () =
   options.onSuccess(firstInput, firstInput, firstContext);
 
   expect(written).toHaveLength(writesBefore);
-  expect(queryClient.invalidateQueries).not.toHaveBeenCalled();
+  expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(1);
+  expect(queryClient.invalidateQueries).toHaveBeenCalledWith({ queryKey: PREFERENCES_KEY });
 
   act(() => {
     mounted.unmount();

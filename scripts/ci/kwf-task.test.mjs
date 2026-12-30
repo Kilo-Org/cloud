@@ -11,6 +11,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { Writable } from 'node:stream';
 import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -767,6 +768,77 @@ test('executeTask preserves the tail and final annotation when output exceeds ca
     ),
     'final error annotation survives overflow'
   );
+});
+
+test('paused downstream output drains cleanly on exit without losing bytes', async () => {
+  const workDir = join(rootDir, 'paused-exit');
+  mkdirSync(workDir, { recursive: true });
+  writeFileSync(
+    join(workDir, 'package.json'),
+    `${JSON.stringify(
+      {
+        name: 'paused-exit-fixture',
+        private: true,
+        scripts: { 'format:check': 'node paused.js' },
+      },
+      null,
+      2
+    )}\n`
+  );
+  writeFileSync(
+    join(workDir, 'paused.js'),
+    [
+      "const { writeFileSync } = require('node:fs');",
+      "process.stdout.write('A'.repeat(16 * 1024));",
+      'setTimeout(() => {',
+      "  process.stdout.write('B'.repeat(16 * 1024));",
+      "  writeFileSync('written', '');",
+      '}, 150);',
+      '',
+    ].join('\n')
+  );
+  let release;
+  const gate = new Promise(resolveGate => {
+    release = resolveGate;
+  });
+  const received = [];
+  let held = false;
+  const target = new Writable({
+    highWaterMark: 1,
+    write(chunk, _encoding, callback) {
+      received.push(Buffer.from(chunk));
+      if (!held) {
+        held = true;
+        gate.then(callback);
+        return;
+      }
+      callback();
+    },
+  });
+  const pending = executeTask(
+    {
+      version: 1,
+      taskKey: 'ci/dedicated/format-check',
+      suite: 'ci',
+      profile: 'normal',
+      timeoutSeconds: 5,
+      input: { kind: 'format-check' },
+    },
+    { cwd: workDir, stream: true, streamOut: target, streamErr: null }
+  );
+  const marker = join(workDir, 'written');
+  const started = Date.now();
+  while (!existsSync(marker)) {
+    if (Date.now() - started > 4000) throw new Error('fixture did not write marker');
+    await new Promise(resolveWait => setTimeout(resolveWait, 20));
+  }
+  await new Promise(resolveWait => setTimeout(resolveWait, 450));
+  release();
+  const result = await pending;
+  assert.equal(result.status, 'success');
+  const output = Buffer.concat(received).toString('utf8');
+  assert.ok(output.includes('A'.repeat(16 * 1024)), 'first chunk survived');
+  assert.ok(output.includes('B'.repeat(16 * 1024)), 'paused chunk drained after exit');
 });
 
 test('SIGTERM cancels a one-step task and repeated signals still clean the group', async () => {

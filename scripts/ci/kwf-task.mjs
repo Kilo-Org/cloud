@@ -1126,6 +1126,7 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
       return;
     }
     const chunks = [];
+    const pausedStreams = new Set();
     let captured = 0;
     let overflowTail = '';
     let overflowed = false;
@@ -1167,8 +1168,17 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
         return;
       }
       if (written === false) {
+        pausedStreams.add(source);
+        if (exitTimer) {
+          clearTimeout(exitTimer);
+          exitTimer = null;
+        }
         source.pause();
-        target.once('drain', () => source.resume());
+        target.once('drain', () => {
+          pausedStreams.delete(source);
+          source.resume();
+          if (exitResult && pausedStreams.size === 0) armExitTimer();
+        });
       }
     };
     child.stdout.on('data', chunk => {
@@ -1218,6 +1228,30 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
         timedOut,
         output: finalizeOutput(),
       });
+    };
+    const armExitTimer = () => {
+      if (settled || exitTimer || !exitResult || pausedStreams.size > 0) return;
+      exitTimer = setTimeout(() => {
+        exitTimer = null;
+        if (settled) return;
+        if (pausedStreams.size > 0) return;
+        clearTimeout(killTimer);
+        killTimer = null;
+        groupKillSent = true;
+        killTree('SIGKILL');
+        destroyStreams();
+        if (timedOut || externalTerminationSignal !== null) {
+          finish({
+            code: timedOut ? 124 : 1,
+            signal: 'SIGKILL',
+            error: null,
+            timedOut,
+            output: finalizeOutput(),
+          });
+          return;
+        }
+        settleExit();
+      }, EXIT_CLOSE_GRACE_MS);
     };
     const signalHandlers = [
       ['SIGTERM', 143],
@@ -1289,27 +1323,7 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
     child.on('exit', (code, signal) => {
       if (settled) return;
       exitResult = { code, signal };
-      if (exitTimer) return;
-      exitTimer = setTimeout(() => {
-        exitTimer = null;
-        if (settled) return;
-        clearTimeout(killTimer);
-        killTimer = null;
-        groupKillSent = true;
-        killTree('SIGKILL');
-        destroyStreams();
-        if (timedOut || externalTerminationSignal !== null) {
-          finish({
-            code: timedOut ? 124 : 1,
-            signal: 'SIGKILL',
-            error: null,
-            timedOut,
-            output: finalizeOutput(),
-          });
-          return;
-        }
-        settleExit();
-      }, EXIT_CLOSE_GRACE_MS);
+      if (pausedStreams.size === 0) armExitTimer();
     });
     child.on('close', (code, signal) => {
       if (settled) return;
@@ -1340,7 +1354,13 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
 
 export async function executeTask(
   rawTask,
-  { cwd = process.cwd(), stream = true, timeoutGraceMs = TIMEOUT_GRACE_MS } = {}
+  {
+    cwd = process.cwd(),
+    stream = true,
+    timeoutGraceMs = TIMEOUT_GRACE_MS,
+    streamOut = process.stdout,
+    streamErr = process.stderr,
+  } = {}
 ) {
   const task = validateEnvelope(rawTask);
   const started = Date.now();
@@ -1397,8 +1417,8 @@ export async function executeTask(
     const outcome = await runStep(current.command, current.args, {
       cwd: stepCwd,
       env: current.env ?? {},
-      streamOut: stream ? process.stdout : null,
-      streamErr: stream ? process.stderr : null,
+      streamOut: stream ? streamOut : null,
+      streamErr: stream ? streamErr : null,
       timeoutMs: remaining,
       timeoutGraceMs,
     });

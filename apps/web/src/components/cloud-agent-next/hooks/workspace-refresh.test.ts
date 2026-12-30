@@ -94,6 +94,151 @@ it('refreshes only the first page of an active infinite query and resets paginat
   }
 });
 
+it('restores truncated pages when the first-page refetch fails', async () => {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  const queryKey = ['workspaceChats', 'failing-refresh'];
+  const initialData = {
+    pages: [
+      { page: 'first', nextCursor: 'next' },
+      { page: 'second', nextCursor: 'later' },
+      { page: 'third', nextCursor: null },
+    ],
+    pageParams: [null, 'next', 'later'],
+  };
+  const queryFn = jest.fn(async () => {
+    throw new Error('Offline');
+  });
+  const observer = new InfiniteQueryObserver(queryClient, {
+    queryKey,
+    queryFn,
+    initialData,
+    initialPageParam: null as string | null,
+    getNextPageParam: (page: { nextCursor: string | null }) => page.nextCursor,
+  });
+  const unsubscribe = observer.subscribe(() => undefined);
+  try {
+    const priorState = queryClient.getQueryState(queryKey);
+    expect(priorState).toBeDefined();
+    jest.advanceTimersByTime(5_000);
+    await expect(refreshWorkspaceTabQueries(queryClient, { queryKey })).rejects.toThrow(
+      'Workspace tab refresh failed'
+    );
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryData(queryKey)).toEqual(initialData);
+    const restoredState = queryClient.getQueryState(queryKey);
+    expect(restoredState).toMatchObject({
+      status: 'error',
+      error: new Error('Offline'),
+      dataUpdatedAt: priorState?.dataUpdatedAt,
+      dataUpdateCount: priorState?.dataUpdateCount,
+      isInvalidated: true,
+    });
+  } finally {
+    unsubscribe();
+    observer.destroy();
+    queryClient.clear();
+  }
+});
+
+it('preserves concurrent cache updates when the first-page refetch fails', async () => {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  const queryKey = ['workspaceChats', 'concurrent-update'];
+  const pending = Promise.withResolvers<never>();
+  const queryFn = jest.fn(() => pending.promise);
+  const initialData = {
+    pages: [
+      { page: 'first', nextCursor: 'next' },
+      { page: 'second', nextCursor: null },
+    ],
+    pageParams: [null, 'next'],
+  };
+  const observer = new InfiniteQueryObserver(queryClient, {
+    queryKey,
+    queryFn,
+    initialData,
+    initialPageParam: null as string | null,
+    getNextPageParam: (page: { nextCursor: string | null }) => page.nextCursor,
+  });
+  const unsubscribe = observer.subscribe(() => undefined);
+  try {
+    const refresh = refreshWorkspaceTabQueries(queryClient, { queryKey });
+    for (let attempt = 0; attempt < 20 && queryFn.mock.calls.length === 0; attempt++) {
+      await Promise.resolve();
+    }
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryData(queryKey)).toEqual(initialData);
+    const updatedData = {
+      pages: [
+        { page: 'updated-first', nextCursor: 'next' },
+        { page: 'updated-second', nextCursor: null },
+      ],
+      pageParams: [null, 'next'],
+    };
+    queryClient.setQueryData(queryKey, updatedData);
+    pending.reject(new Error('Offline'));
+    await expect(refresh).rejects.toThrow('Workspace tab refresh failed');
+    expect(queryClient.getQueryData(queryKey)).toEqual(updatedData);
+  } finally {
+    unsubscribe();
+    observer.destroy();
+    queryClient.clear();
+  }
+});
+
+it('keeps all loaded pages cached while an overlapping failed retry is pending', async () => {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  const queryKey = ['workspaceChats', 'overlapping-refresh'];
+  const initialData = {
+    pages: [
+      { page: 'first', nextCursor: 'next' },
+      { page: 'second', nextCursor: null },
+    ],
+    pageParams: [null, 'next'],
+  };
+  const firstAttempt = Promise.withResolvers<never>();
+  const secondAttempt = Promise.withResolvers<never>();
+  const queryFn = jest
+    .fn<Promise<never>, [{ pageParam: unknown }]>()
+    .mockImplementationOnce(() => firstAttempt.promise)
+    .mockImplementationOnce(() => secondAttempt.promise);
+  const observer = new InfiniteQueryObserver(queryClient, {
+    queryKey,
+    queryFn,
+    initialData,
+    initialPageParam: null as string | null,
+    getNextPageParam: (page: { nextCursor: string | null }) => page.nextCursor,
+  });
+  const unsubscribe = observer.subscribe(() => undefined);
+  try {
+    const firstRefresh = refreshWorkspaceTabQueries(queryClient, { queryKey });
+    for (let attempt = 0; attempt < 20 && queryFn.mock.calls.length === 0; attempt++) {
+      await Promise.resolve();
+    }
+    firstAttempt.reject(new Error('Offline'));
+    await expect(firstRefresh).rejects.toThrow('Workspace tab refresh failed');
+    expect(queryClient.getQueryData(queryKey)).toEqual(initialData);
+
+    const secondRefresh = refreshWorkspaceTabQueries(queryClient, { queryKey });
+    for (let attempt = 0; attempt < 20 && queryFn.mock.calls.length < 2; attempt++) {
+      await Promise.resolve();
+    }
+    expect(queryClient.getQueryData(queryKey)).toEqual(initialData);
+    secondAttempt.reject(new Error('Offline'));
+    await expect(secondRefresh).rejects.toThrow('Workspace tab refresh failed');
+    expect(queryClient.getQueryData(queryKey)).toEqual(initialData);
+  } finally {
+    unsubscribe();
+    observer.destroy();
+    queryClient.clear();
+  }
+});
+
 it('keeps exact refetch for non-infinite queries and leaves inactive queries unrefetched', async () => {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },

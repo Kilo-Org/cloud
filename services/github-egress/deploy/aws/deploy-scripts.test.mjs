@@ -83,6 +83,12 @@ function ciDeployStatement(template, sid) {
   );
 }
 
+function setBootstrapImagePurpose(template, purpose) {
+  ciDeployStatement(template, 'PruneOldEgressAmis').Condition.StringEquals[
+    'ec2:ResourceTag/Purpose'
+  ] = purpose;
+}
+
 function setBootstrapValues(template, { baseAmiParam, prefix, purpose }) {
   ciDeployStatement(template, 'ReadBaseAmiParameter').Resource['Fn::Sub'] =
     `arn:\${AWS::Partition}:ssm:us-east-1::parameter${baseAmiParam}`;
@@ -293,17 +299,22 @@ if (args[0] === 'ec2' && args[1] === 'describe-images') {
 }
 process.exit(1);
 `;
-    for (const [purpose, expected] of [
-      ['custom-egress', 'custom-egress'],
-      [undefined, 'github-egress'],
+    for (const [purpose, bootstrapPurpose, expected] of [
+      ['custom-egress', 'custom-egress', 'custom-egress'],
+      [undefined, 'github-egress', 'github-egress'],
+      [undefined, 'derived-egress', 'derived-egress'],
     ]) {
       const templatePath = writeTemplateVariant(dir, purpose);
+      const bootstrapPath = writeBootstrapVariant(dir, `bootstrap-purpose-${expected}`, template =>
+        setBootstrapImagePurpose(template, bootstrapPurpose)
+      );
       const { binDir, readCalls } = makeFakeBin(dir, handler, "#!/bin/sh\nprintf 'ok\\n'\n");
       const result = spawnSync('bash', [bakeScript], {
         env: {
           ...process.env,
           PATH: `${binDir}:${process.env.PATH}`,
           TEMPLATE_PATH: templatePath,
+          BOOTSTRAP_TEMPLATE_PATH: bootstrapPath,
           BUNDLE_PATH: bundle,
           EXPECTED_BUNDLE_SHA256: sha256(body),
           BAKE_BUCKET: 'test-bucket',
@@ -850,6 +861,27 @@ test('bake-ami.sh fails closed on missing, invalid, or mismatched bootstrap poli
         ] = 'bad purpose';
       }),
       /invalid builder Purpose/
+    );
+
+    runBootstrapFailure(
+      writeBootstrapVariant(dir, 'bootstrap-missing-image-purpose', template => {
+        delete ciDeployStatement(template, 'PruneOldEgressAmis').Condition;
+      }),
+      /missing CiDeployRole PruneOldEgressAmis ec2:ResourceTag\/Purpose condition/
+    );
+
+    runBootstrapFailure(
+      writeBootstrapVariant(dir, 'bootstrap-invalid-image-purpose', template => {
+        setBootstrapImagePurpose(template, 'bad purpose');
+      }),
+      /invalid image Purpose/
+    );
+
+    runBootstrapFailure(
+      writeBootstrapVariant(dir, 'bootstrap-mismatched-image-purpose', template => {
+        setBootstrapImagePurpose(template, 'other-egress');
+      }),
+      /AMI Purpose mismatch/
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1776,19 +1808,24 @@ test('deploy.sh executes approved change set, verifies live stack, and prunes on
 });
 
 test('deploy.sh resolves the published AMI Purpose tag from template metadata with a legacy fallback', () => {
-  for (const [purpose, expected] of [
-    ['custom-egress', 'custom-egress'],
-    [undefined, 'github-egress'],
+  for (const [purpose, bootstrapPurpose, expected] of [
+    ['custom-egress', 'custom-egress', 'custom-egress'],
+    [undefined, 'github-egress', 'github-egress'],
+    [undefined, 'derived-egress', 'derived-egress'],
   ]) {
     const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-purpose-'));
     try {
       const templatePath = writeTemplateVariant(dir, purpose);
+      const bootstrapPath = writeBootstrapVariant(dir, `bootstrap-purpose-${expected}`, template =>
+        setBootstrapImagePurpose(template, bootstrapPurpose)
+      );
       const { binDir, readCalls } = makeFakeBin(dir, deployAwsHandler());
       const result = spawnSync('bash', [deployScript], {
         env: {
           ...process.env,
           PATH: `${binDir}:${process.env.PATH}`,
           TEMPLATE_PATH: templatePath,
+          BOOTSTRAP_TEMPLATE_PATH: bootstrapPath,
           AMI_ID: 'ami-0a0000000000002',
           KEEP_AMIS: '2',
           POLL_INTERVAL_SECONDS: '1',
@@ -1801,6 +1838,49 @@ test('deploy.sh resolves the published AMI Purpose tag from template metadata wi
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+});
+
+test('deploy.sh fails closed on bootstrap image Purpose drift before calling AWS', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-bootstrap-purpose-'));
+  try {
+    const run = (bootstrapPath, expectedMessage) => {
+      const { binDir, readCalls } = makeFakeBin(dir, 'process.exit(1);');
+      const result = spawnSync('bash', [deployScript], {
+        env: {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH}`,
+          BOOTSTRAP_TEMPLATE_PATH: bootstrapPath,
+          AMI_ID: 'ami-0a0000000000002',
+        },
+        encoding: 'utf8',
+      });
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, expectedMessage);
+      assert.deepEqual(readCalls(), []);
+    };
+
+    run(join(dir, 'missing-bootstrap.json'), /CI bootstrap template not found/);
+    run(
+      writeBootstrapVariant(dir, 'deploy-missing-image-purpose', template => {
+        delete ciDeployStatement(template, 'PruneOldEgressAmis').Condition;
+      }),
+      /missing CiDeployRole PruneOldEgressAmis ec2:ResourceTag\/Purpose condition/
+    );
+    run(
+      writeBootstrapVariant(dir, 'deploy-invalid-image-purpose', template => {
+        setBootstrapImagePurpose(template, 'bad purpose');
+      }),
+      /invalid image Purpose/
+    );
+    run(
+      writeBootstrapVariant(dir, 'deploy-mismatched-image-purpose', template => {
+        setBootstrapImagePurpose(template, 'other-egress');
+      }),
+      /AMI Purpose mismatch/
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

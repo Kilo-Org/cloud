@@ -9,6 +9,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 AWS_REGION="${AWS_REGION:-us-east-1}"
 STACK_NAME="${STACK_NAME:-github-egress}"
 TEMPLATE_PATH="${TEMPLATE_PATH:-${SCRIPT_DIR}/template.egress.json}"
+BOOTSTRAP_TEMPLATE_PATH="${BOOTSTRAP_TEMPLATE_PATH:-}"
 STACK_POLICY_PATH="${STACK_POLICY_PATH:-${SCRIPT_DIR}/stack-policy.json}"
 AMI_ID="${AMI_ID:?AMI_ID is required}"
 KEEP_AMIS="${KEEP_AMIS:-5}"
@@ -46,15 +47,68 @@ if [[ -z "$EVENT_PREFIX" ]]; then
   EVENT_PREFIX="github_egress_"
 fi
 
-# The published AMI Purpose tag lives in the template metadata so pruning cannot drift from
-# baking and the CI bootstrap IAM condition. Legacy templates without the metadata keep the old
-# value.
+REPO_ROOT="${SCRIPT_DIR}/../../../.."
+NODE_METADATA_GIT_DIR=""
+if [[ -d "${REPO_ROOT}/.git" || -f "${REPO_ROOT}/.git" ]]; then
+  NODE_METADATA_GIT_DIR="$REPO_ROOT"
+elif [[ -d ".git" || -f ".git" ]]; then
+  NODE_METADATA_GIT_DIR="."
+fi
+
+BOOTSTRAP_TEMPLATE_SOURCE=""
+if [[ -n "$BOOTSTRAP_TEMPLATE_PATH" ]]; then
+  if [[ ! -f "$BOOTSTRAP_TEMPLATE_PATH" ]]; then
+    die "CI bootstrap template not found at ${BOOTSTRAP_TEMPLATE_PATH}"
+  fi
+  BOOTSTRAP_TEMPLATE_SOURCE="$BOOTSTRAP_TEMPLATE_PATH"
+  BOOTSTRAP_TEMPLATE_JSON="$(cat "$BOOTSTRAP_TEMPLATE_PATH")"
+elif [[ -f "${SCRIPT_DIR}/template.ci-bootstrap.json" ]]; then
+  BOOTSTRAP_TEMPLATE_SOURCE="${SCRIPT_DIR}/template.ci-bootstrap.json"
+  BOOTSTRAP_TEMPLATE_JSON="$(cat "$BOOTSTRAP_TEMPLATE_SOURCE")"
+elif [[ -f "services/github-egress/deploy/aws/template.ci-bootstrap.json" ]]; then
+  BOOTSTRAP_TEMPLATE_SOURCE="services/github-egress/deploy/aws/template.ci-bootstrap.json"
+  BOOTSTRAP_TEMPLATE_JSON="$(cat "$BOOTSTRAP_TEMPLATE_SOURCE")"
+elif [[ -n "$NODE_METADATA_GIT_DIR" ]] && git -C "$NODE_METADATA_GIT_DIR" show "HEAD:services/github-egress/deploy/aws/template.ci-bootstrap.json" >/dev/null 2>&1; then
+  BOOTSTRAP_TEMPLATE_SOURCE="git HEAD:services/github-egress/deploy/aws/template.ci-bootstrap.json"
+  BOOTSTRAP_TEMPLATE_JSON="$(git -C "$NODE_METADATA_GIT_DIR" show "HEAD:services/github-egress/deploy/aws/template.ci-bootstrap.json")"
+else
+  die "CI bootstrap template not found at ${SCRIPT_DIR}/template.ci-bootstrap.json"
+fi
+
+if ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$BOOTSTRAP_TEMPLATE_JSON"; then
+  die "invalid CI bootstrap template JSON from ${BOOTSTRAP_TEMPLATE_SOURCE}"
+fi
+
+if ! PRUNE_OLD_EGRESS_AMIS_PURPOSE="$(
+  jq -er '
+    [
+      .Resources.CiDeployRole.Properties.Policies[]?
+      | .PolicyDocument.Statement[]?
+      | select(.Sid == "PruneOldEgressAmis")
+      | .Condition? | select(type == "object")
+      | .StringEquals? | select(type == "object")
+      | .["ec2:ResourceTag/Purpose"]
+      | select(type == "string")
+    ]
+    | if length == 1 then .[0] else empty end
+  ' <<<"$BOOTSTRAP_TEMPLATE_JSON"
+)"; then
+  die "missing CiDeployRole PruneOldEgressAmis ec2:ResourceTag/Purpose condition in ${BOOTSTRAP_TEMPLATE_SOURCE}"
+fi
+if [[ ! "$PRUNE_OLD_EGRESS_AMIS_PURPOSE" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  die "invalid image Purpose in CiDeployRole PruneOldEgressAmis: ${PRUNE_OLD_EGRESS_AMIS_PURPOSE}"
+fi
+
+# The published AMI Purpose tag lives in the template metadata and must match the CI bootstrap
+# pruning condition so deploy cannot drift from baking. Legacy templates without the metadata
+# derive the value from the validated bootstrap condition.
 IMAGE_PURPOSE="$(jq -r '.Metadata.KiloImagePurpose // ""' "$TEMPLATE_PATH")"
 if [[ -z "$IMAGE_PURPOSE" ]]; then
-  IMAGE_PURPOSE="github-egress"
-fi
-if [[ ! "$IMAGE_PURPOSE" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  IMAGE_PURPOSE="$PRUNE_OLD_EGRESS_AMIS_PURPOSE"
+elif [[ ! "$IMAGE_PURPOSE" =~ ^[A-Za-z0-9._-]+$ ]]; then
   die "invalid Metadata.KiloImagePurpose in ${TEMPLATE_PATH}: ${IMAGE_PURPOSE}"
+elif [[ "$IMAGE_PURPOSE" != "$PRUNE_OLD_EGRESS_AMIS_PURPOSE" ]]; then
+  die "AMI Purpose mismatch in ${TEMPLATE_PATH}: Metadata.KiloImagePurpose=${IMAGE_PURPOSE} PruneOldEgressAmis=${PRUNE_OLD_EGRESS_AMIS_PURPOSE}"
 fi
 
 if [[ ! -f "$STACK_POLICY_PATH" ]]; then

@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner-native';
 
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { useTRPC } from '@/lib/trpc';
 
 export function useCheckGitHubConnection() {
@@ -14,7 +15,7 @@ export function useCheckGitHubConnection() {
         staleTime: 0,
       });
       if (authorization.connected) {
-        await queryClient.invalidateQueries(trpc.githubPrReview.pathFilter());
+        await reconcileFirstPage(queryClient, trpc.githubPrReview.pathFilter().queryKey);
       }
       // The settled answer is what a calling surface clears its own recovery
       // state with: a connection that still answers cannot explain a latch the

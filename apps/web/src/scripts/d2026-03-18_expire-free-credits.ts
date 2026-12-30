@@ -35,7 +35,11 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { parse as csvParse } from 'csv-parse/sync';
 import pLimit from 'p-limit';
-import { db, closeAllDrizzleConnections } from '@kilocode/web-shared/lib/drizzle';
+import {
+  db,
+  closeAllDrizzleConnections,
+  primaryDatabaseHost,
+} from '@kilocode/web-shared/lib/drizzle';
 import { credit_transactions, kilocode_users } from '@kilocode/db/schema';
 import { and, eq, gt, isNull, sql, inArray } from 'drizzle-orm';
 import {
@@ -46,7 +50,6 @@ import {
 import {
   confirmProceed,
   formatMicrodollars,
-  getDatabaseHost,
   parseExpiryScriptArgs,
 } from './lib/expire-credits-script-utils';
 
@@ -477,7 +480,7 @@ async function main() {
   console.log();
 
   // Show DB target and ask for confirmation
-  console.log(`Database: ${getDatabaseHost()}`);
+  console.log(`Database: ${primaryDatabaseHost()}`);
   if (!(await confirmProceed(yes, `\nProceed? (y/N) `))) {
     return;
   }

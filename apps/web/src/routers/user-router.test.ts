@@ -2009,6 +2009,28 @@ describe('user router - register push token', () => {
     ]);
   });
 
+  it('looks up an owned Expo token with its locale and app version', async () => {
+    const owner = await createCallerForUser(tokenUser.id);
+    const otherCaller = await createCallerForUser(otherTokenUser.id);
+    const token = 'ExponentPushToken[lookup-fields]';
+    await owner.user.registerPushToken({
+      token,
+      platform: 'android',
+      appVersion: '1.2.3',
+      locale: 'es',
+    });
+
+    const { expo } = await owner.user.lookupDeliveryRegistrations({ expoToken: token });
+    expect(expo).toMatchObject({ locale: 'es', appVersion: '1.2.3' });
+
+    await expect(
+      otherCaller.user.lookupDeliveryRegistrations({ expoToken: token })
+    ).resolves.toEqual({ expo: null, activity: [] });
+    await expect(
+      owner.user.lookupDeliveryRegistrations({ expoToken: 'ExponentPushToken[missing]' })
+    ).resolves.toEqual({ expo: null, activity: [] });
+  });
+
   it('can retire the current installation when the notification capability read fails', async () => {
     const caller = await createCallerForUser(tokenUser.id);
     const token = 'reconnect-without-capabilities';

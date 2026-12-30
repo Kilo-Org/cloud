@@ -7,6 +7,9 @@ import {
   DB_MIGRATION_LEASE_MIN_TTL_SECONDS,
   DbMigrationLeaseTargetSchema,
   DbOperatorStatementTimeoutMsSchema,
+  GITHUB_APP_TOKEN_MAX_REPOSITORIES,
+  GITHUB_REPOSITORY_NAME_MAX_LENGTH,
+  GITHUB_REPOSITORY_OWNER_MAX_LENGTH,
   GithubAppPermissionMapSchema,
   GithubRepositoryNameSchema,
   STS_LOCAL_SCOPE_WORKLOADS,
@@ -70,7 +73,11 @@ export const JobWorkflowRefSchema = z
   .string()
   .max(512)
   .regex(
-    /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}\/\.github\/workflows\/[A-Za-z0-9._-]{1,200}\.ya?ml@refs\/[A-Za-z0-9._/-]{1,200}$/
+    new RegExp(
+      `^[A-Za-z0-9-]{1,${GITHUB_REPOSITORY_OWNER_MAX_LENGTH}}/` +
+        `[A-Za-z0-9._-]{1,${GITHUB_REPOSITORY_NAME_MAX_LENGTH}}/` +
+        `\\.github/workflows/[A-Za-z0-9._-]{1,200}\\.ya?ml@refs/[A-Za-z0-9._/-]{1,200}$`
+    )
   );
 
 /**
@@ -1362,7 +1369,7 @@ export const FORBIDDEN_GITHUB_APP_WRITE_PERMISSIONS: readonly GithubAppPermissio
 export const GithubAppTokenGrantSchema = z.strictObject({
   grant: z.literal(GITHUB_APP_TOKEN_GRANT),
   installation: z.enum(GITHUB_APP_INSTALLATION_NAMES),
-  repositories: z.array(GithubRepositoryNameSchema).min(1).max(32),
+  repositories: z.array(GithubRepositoryNameSchema).min(1).max(GITHUB_APP_TOKEN_MAX_REPOSITORIES),
   permissions: GithubAppPermissionMapSchema,
   maxPerHour: z.number().int().min(1).max(KWF_READONLY_FLEET_MAX_PER_HOUR_CEILING),
   /** Counts each GitHub run attempt instead, and allows it this many mints per hour. */

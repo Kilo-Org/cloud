@@ -8,18 +8,20 @@ import {
   type SessionActivity,
 } from '@kilocode/cloud-agent-sdk';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
-import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import { _signOutActiveListenerCountForTests, setSignOutActive } from '@/lib/auth/sign-out-state';
 import { beginAuthenticatedOwner } from '@/lib/context-scope';
 import {
   type NeedsInputSessionManager,
   runNeedsInputInteraction,
 } from '@/lib/notification-action-interaction';
+import { waitForPendingRequestId } from '@/lib/notification-raise';
 
 // Keep this suite on the pure vitest project: the entry point builds the real
 // mobile manager and user-web connection, so every RN / Expo / tRPC side-effect
 // import it reaches is mocked before the module under test loads.
 const {
   getSessionQuery,
+  getPreviewStatusQuery,
   getMeQuery,
   createWebTicketMutate,
   readStoredValueMock,
@@ -29,6 +31,7 @@ const {
   ensureMobileGrantRestoredMock,
 } = vi.hoisted(() => ({
   getSessionQuery: vi.fn(),
+  getPreviewStatusQuery: vi.fn(),
   getMeQuery: vi.fn(),
   createWebTicketMutate: vi.fn(),
   readStoredValueMock: vi.fn(async () => 'user-1'),
@@ -71,11 +74,34 @@ vi.mock('@kilocode/cloud-agent-sdk/user-web-connection', () => ({
 }));
 vi.mock('@/lib/trpc', () => ({
   trpcClient: {
-    cliSessionsV2: { get: { query: getSessionQuery } },
+    cliSessionsV2: {
+      get: { query: getSessionQuery },
+      getPreviewStatus: { query: getPreviewStatusQuery },
+    },
     user: { getMe: { query: getMeQuery } },
     activeSessions: { createWebTicket: { mutate: createWebTicketMutate } },
   },
 }));
+
+const contextScopeMock = vi.hoisted(() => ({ throwOnOwnerUnsubscribe: false }));
+vi.mock('@/lib/context-scope', async importOriginal => {
+  const actual = await importOriginal<{
+    subscribeAuthenticatedOwner: (listener: () => void) => () => void;
+  }>();
+  return {
+    ...actual,
+    subscribeAuthenticatedOwner: (listener: () => void) => {
+      const unsubscribe = actual.subscribeAuthenticatedOwner(listener);
+      return () => {
+        unsubscribe();
+        if (contextScopeMock.throwOnOwnerUnsubscribe) {
+          contextScopeMock.throwOnOwnerUnsubscribe = false;
+          throw new Error('owner unsubscribe failed');
+        }
+      };
+    },
+  };
+});
 
 const SESSION_ID = 'ses_notification_action_0001';
 
@@ -312,10 +338,12 @@ function fakeManagerDeps(
 
 describe('runNeedsInputInteraction', () => {
   beforeEach(() => {
+    contextScopeMock.throwOnOwnerUnsubscribe = false;
     setSignOutActive(false);
     bumpAuthEpoch();
     beginAuthenticatedOwner();
     getSessionQuery.mockReset();
+    getPreviewStatusQuery.mockReset();
     getMeQuery.mockReset();
     getMeQuery.mockResolvedValue({ id: 'user-1' });
     createWebTicketMutate.mockReset();
@@ -326,6 +354,7 @@ describe('runNeedsInputInteraction', () => {
     readAppUnlockPreferenceMock.mockReset();
     readAppUnlockPreferenceMock.mockResolvedValue('disabled');
     getSessionQuery.mockResolvedValue({ organization_id: 'org-1' });
+    getPreviewStatusQuery.mockResolvedValue({ status: 'idle' });
     createMobileAgentSessionManagerMock.mockReset();
     createUserWebConnectionMock.mockReset();
   });
@@ -748,7 +777,7 @@ describe('runNeedsInputInteraction', () => {
           seeds.store.set(seeds.activity, { type: 'idle' });
         },
       });
-      getSessionQuery.mockResolvedValue({ organization_id: 'org-1', status: 'idle' });
+      getPreviewStatusQuery.mockResolvedValue({ status: 'idle' });
       const ack =
         vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
 
@@ -778,9 +807,7 @@ describe('runNeedsInputInteraction', () => {
           seeds.store.set(seeds.activity, { type: 'idle' });
         },
       });
-      getSessionQuery
-        .mockResolvedValueOnce({ organization_id: 'org-1', status: 'permission' })
-        .mockResolvedValue({ organization_id: 'org-1', status: 'permission' });
+      getPreviewStatusQuery.mockResolvedValue({ status: 'permission' });
       const ack =
         vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
 
@@ -806,7 +833,7 @@ describe('runNeedsInputInteraction', () => {
           seeds.store.set(seeds.activity, { type: 'idle' });
         },
       });
-      getSessionQuery.mockResolvedValue({ organization_id: 'org-1', status: 'permission' });
+      getPreviewStatusQuery.mockResolvedValue({ status: 'permission' });
       const ack =
         vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
 
@@ -829,11 +856,9 @@ describe('runNeedsInputInteraction', () => {
           seeds.store.set(seeds.activity, { type: 'idle' });
         },
       });
-      getSessionQuery
-        .mockResolvedValueOnce({ organization_id: 'org-1' })
-        .mockRejectedValue(
-          Object.assign(new Error('network down'), { data: { code: 'INTERNAL_SERVER_ERROR' } })
-        );
+      getPreviewStatusQuery.mockRejectedValue(
+        Object.assign(new Error('network down'), { data: { code: 'INTERNAL_SERVER_ERROR' } })
+      );
       const ack =
         vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
 
@@ -1130,8 +1155,7 @@ describe('runNeedsInputInteraction', () => {
       });
       // The stored row arrives in the PostgreSQL spelling of the same instant,
       // which must match the payload's ISO form.
-      getSessionQuery.mockResolvedValue({
-        organization_id: 'org-1',
+      getPreviewStatusQuery.mockResolvedValue({
         status: 'permission',
         status_updated_at: '2026-09-18 21:00:00+00',
       });
@@ -1148,6 +1172,11 @@ describe('runNeedsInputInteraction', () => {
       expect(outcome).toBe('ok');
       expect(fake.respondToPermission).toHaveBeenCalledWith('perm-1', 'once');
       expect(ack).toHaveBeenCalledWith(SESSION_ID, 'permission', PRESENTED);
+      // The pre-send raise check uses the narrow status endpoint, not the full
+      // session row.
+      expect(getPreviewStatusQuery).toHaveBeenCalledTimes(1);
+      expect(getPreviewStatusQuery).toHaveBeenCalledWith({ session_id: SESSION_ID });
+      expect(getSessionQuery).not.toHaveBeenCalled();
     });
 
     it('sends nothing when the session waits on a different raise', async () => {
@@ -1156,8 +1185,7 @@ describe('runNeedsInputInteraction', () => {
           seeds.store.set(seeds.activePermission, { requestId: 'perm-2' });
         },
       });
-      getSessionQuery.mockResolvedValue({
-        organization_id: 'org-1',
+      getPreviewStatusQuery.mockResolvedValue({
         status: 'permission',
         status_updated_at: '2026-09-18 21:05:00+00',
       });
@@ -1184,8 +1212,7 @@ describe('runNeedsInputInteraction', () => {
           seeds.store.set(seeds.activeQuestion, { requestId: 'question-2' });
         },
       });
-      getSessionQuery.mockResolvedValue({
-        organization_id: 'org-1',
+      getPreviewStatusQuery.mockResolvedValue({
         status: 'question',
         status_updated_at: '2026-09-18 21:05:00+00',
       });
@@ -1211,8 +1238,7 @@ describe('runNeedsInputInteraction', () => {
           seeds.store.set(seeds.activePermission, { requestId: 'perm-9' });
         },
       });
-      getSessionQuery.mockResolvedValue({
-        organization_id: 'org-1',
+      getPreviewStatusQuery.mockResolvedValue({
         status: 'idle',
         status_updated_at: '2026-09-18 21:05:00+00',
       });
@@ -1234,8 +1260,7 @@ describe('runNeedsInputInteraction', () => {
           seeds.store.set(seeds.activity, { type: 'idle' });
         },
       });
-      getSessionQuery.mockResolvedValue({
-        organization_id: 'org-1',
+      getPreviewStatusQuery.mockResolvedValue({
         status: 'permission',
         status_updated_at: PRESENTED,
       });
@@ -1256,6 +1281,10 @@ describe('runNeedsInputInteraction', () => {
       expect(outcome).toBe('retryable');
       expect(fake.answerQuestion).not.toHaveBeenCalled();
       expect(ack).not.toHaveBeenCalled();
+      // One background stale probe ran during the wait, and the settle path
+      // read the raise once more to confirm it is still current. Because that
+      // read already happened, no third sequential lookup is made.
+      expect(getPreviewStatusQuery).toHaveBeenCalledTimes(2);
     });
 
     it('reports a vanished session as gone at the pre-send gate', async () => {
@@ -1264,7 +1293,7 @@ describe('runNeedsInputInteraction', () => {
           seeds.store.set(seeds.activePermission, { requestId: 'perm-1' });
         },
       });
-      getSessionQuery.mockRejectedValue(trpcError('NOT_FOUND'));
+      getPreviewStatusQuery.mockRejectedValue(trpcError('NOT_FOUND'));
       const ack =
         vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
 
@@ -1286,7 +1315,7 @@ describe('runNeedsInputInteraction', () => {
           seeds.store.set(seeds.activePermission, { requestId: 'perm-1' });
         },
       });
-      getSessionQuery.mockRejectedValue(new Error('deadline exceeded'));
+      getPreviewStatusQuery.mockRejectedValue(new Error('deadline exceeded'));
       const ack =
         vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
 
@@ -1336,8 +1365,7 @@ describe('runNeedsInputInteraction', () => {
           seeds.store.set(seeds.activePermission, { requestId: 'perm-late' });
         },
       });
-      getSessionQuery.mockResolvedValue({
-        organization_id: 'org-1',
+      getPreviewStatusQuery.mockResolvedValue({
         status: 'permission',
         status_updated_at: '2026-09-18 21:05:00+00',
       });
@@ -1362,7 +1390,7 @@ describe('runNeedsInputInteraction', () => {
           seeds.store.set(seeds.activePermission, { requestId: 'perm-1' });
         },
       });
-      getSessionQuery.mockRejectedValue(new Error('deadline exceeded'));
+      getPreviewStatusQuery.mockRejectedValue(new Error('deadline exceeded'));
       const ack =
         vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
 
@@ -1384,8 +1412,7 @@ describe('runNeedsInputInteraction', () => {
           seeds.store.set(seeds.activity, { type: 'idle' });
         },
       });
-      getSessionQuery.mockResolvedValue({
-        organization_id: 'org-1',
+      getPreviewStatusQuery.mockResolvedValue({
         status: 'permission',
         status_updated_at: '2026-09-18 21:05:00+00',
       });
@@ -1406,14 +1433,37 @@ describe('runNeedsInputInteraction', () => {
       expect(ack).toHaveBeenCalledWith(SESSION_ID, 'permission', PRESENTED);
     });
 
+    it('reports a vanished session on the settle path as gone without a second lookup', async () => {
+      const fake = createFakeManager({
+        onSwitch: seeds => {
+          seeds.store.set(seeds.activity, { type: 'idle' });
+        },
+      });
+      getPreviewStatusQuery.mockRejectedValue(trpcError('NOT_FOUND'));
+      const ack =
+        vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
+
+      const outcome = await runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        raiseId: PRESENTED,
+        deps: fakeManagerDeps(fake, { ack }),
+      });
+
+      expect(outcome).toBe('unavailable');
+      expect(fake.respondToPermission).not.toHaveBeenCalled();
+      expect(ack).toHaveBeenCalledWith(SESSION_ID, 'permission', PRESENTED);
+      expect(getPreviewStatusQuery).toHaveBeenCalledTimes(1);
+      expect(getSessionQuery).not.toHaveBeenCalled();
+    });
+
     it('approves a still-raised presented raise the settle path proves has no ask', async () => {
       const fake = createFakeManager({
         onSwitch: seeds => {
           seeds.store.set(seeds.activity, { type: 'idle' });
         },
       });
-      getSessionQuery.mockResolvedValue({
-        organization_id: 'org-1',
+      getPreviewStatusQuery.mockResolvedValue({
         status: 'permission',
         status_updated_at: PRESENTED,
       });
@@ -2104,6 +2154,31 @@ describe('runNeedsInputInteraction', () => {
       }
     );
 
+    it('still unsubscribes sign-out when owner teardown throws during wait cleanup', async () => {
+      const fake = createFakeManager();
+      const baseline = _signOutActiveListenerCountForTests();
+      contextScopeMock.throwOnOwnerUnsubscribe = true;
+
+      const outcome = await runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        deps: {
+          createManager: () => fake.manager,
+          store: fake.store,
+          now: () => 0,
+          sleep: async () => {
+            throw new Error('timer failed');
+          },
+          waitBudgetMs: WAIT_BUDGET_MS,
+          pollIntervalMs: POLL_INTERVAL_MS,
+        },
+      });
+
+      expect(outcome).toBe('retryable');
+      expect(contextScopeMock.throwOnOwnerUnsubscribe).toBe(false);
+      expect(_signOutActiveListenerCountForTests()).toBe(baseline);
+    });
+
     it('aborts the wait and sends nothing when sign-out starts while polling for the raise', async () => {
       const fake = createFakeManager();
       const ack =
@@ -2400,6 +2475,62 @@ describe('runNeedsInputInteraction', () => {
       expect(outcome).toBe('retryable');
       expect(fake.destroy).toHaveBeenCalledTimes(1);
       expect(connectionDestroy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('waitForPendingRequestId cleanup', () => {
+    it('cleans up listeners when sleep rejects unexpectedly', async () => {
+      const fake = createFakeManager();
+      const unsubscribeAbort = vi.fn<() => void>();
+      const isCurrent = vi.fn(() => true);
+
+      await expect(
+        waitForPendingRequestId({
+          store: fake.store,
+          manager: fake.manager,
+          action: 'approve',
+          now: () => 0,
+          sleep: async () => {
+            throw new Error('timer failed');
+          },
+          waitBudgetMs: WAIT_BUDGET_MS,
+          pollIntervalMs: POLL_INTERVAL_MS,
+          isCurrent,
+          subscribeAbort: () => unsubscribeAbort,
+        })
+      ).rejects.toThrow('timer failed');
+
+      expect(unsubscribeAbort).toHaveBeenCalledTimes(1);
+      const callsAfterReject = isCurrent.mock.calls.length;
+      fake.store.set(fake.activePermission, { requestId: 'perm-late' });
+      expect(isCurrent).toHaveBeenCalledTimes(callsAfterReject);
+    });
+
+    it('does not start the stale probe when the probe timer lands past the deadline', async () => {
+      const fake = createFakeManager();
+      let current = 0;
+      const checkStale = vi.fn(async () => true);
+
+      const result = await waitForPendingRequestId({
+        store: fake.store,
+        manager: fake.manager,
+        action: 'approve',
+        now: () => current,
+        sleep: async ms => {
+          current += ms + WAIT_BUDGET_MS;
+        },
+        waitBudgetMs: WAIT_BUDGET_MS,
+        pollIntervalMs: POLL_INTERVAL_MS,
+        staleProbeDelayMs: POLL_INTERVAL_MS,
+        isCurrent: () => true,
+        checkStale,
+      });
+
+      expect(checkStale).not.toHaveBeenCalled();
+      expect(result.kind).toBe('timeout');
+      if (result.kind === 'timeout') {
+        expect(result.staleProbe?.()).toBeUndefined();
+      }
     });
   });
 

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { getUniqueViolationConstraint } from '@/lib/db-errors';
@@ -35,7 +35,6 @@ import {
   type KFactoryImplementationRef,
 } from './handoff-schema';
 import {
-  kfactoryTaskRevisionContainsUnits,
   loadKFactoryTaskContext,
   loadKFactoryTaskRevisionContext,
   lockKFactoryTaskContext,
@@ -281,6 +280,10 @@ const handoffSelection = {
   currentRevisionSummaryContentId: handoffRevisions.summaryContentId,
   currentRevisionNotesContentId: handoffRevisions.notesContentId,
 };
+
+function parseDate(value: Date | string): Date {
+  return value instanceof Date ? value : new Date(value);
+}
 
 function parseKind(value: string): KFactoryHandoffKind {
   return kfactoryHandoffKindSchema.parse(value);
@@ -757,55 +760,176 @@ export async function listKFactoryHandoffs(
     return { status: 'invalid_request' };
   }
 
-  const context = await loadKFactoryTaskRevisionContext(db, ownerId, taskId);
-  if (!context) return { status: 'not_found' };
-  if (
-    input.unitId !== undefined &&
-    !(await kfactoryTaskRevisionContainsUnits(db, context.currentRevisionId, [input.unitId]))
-  ) {
-    return { status: 'not_found' };
-  }
-
-  const baseWhere = and(
-    eq(handoffs.ownerId, ownerId),
-    eq(handoffs.taskId, taskId),
-    input.unitId !== undefined ? eq(handoffs.producerUnitId, input.unitId) : undefined,
-    input.kind !== undefined ? eq(handoffRevisions.kind, input.kind) : undefined
-  );
-
-  let cursorFilter: SQL | undefined;
+  let cursorId: string | null = null;
+  let cursorMalformed = false;
   if (input.cursor !== undefined && input.cursor !== null) {
     const parsedCursor = z.uuid().safeParse(input.cursor);
-    if (!parsedCursor.success) throw new KFactoryHandoffCursorError();
-    const [anchor] = await db
-      .select({ createdAt: handoffs.createdAt, id: handoffs.id })
-      .from(handoffs)
-      .innerJoin(handoffRevisions, handoffRevisionJoin)
-      .where(and(baseWhere, eq(handoffs.id, parsedCursor.data)))
-      .limit(1);
-    if (!anchor) throw new KFactoryHandoffCursorError();
-    cursorFilter = sql`(${handoffs.createdAt}, ${handoffs.id}) < (${anchor.createdAt}, ${anchor.id})`;
+    if (parsedCursor.success) cursorId = parsedCursor.data;
+    else cursorMalformed = true;
   }
 
-  const rows = await db
-    .select(handoffSelection)
-    .from(handoffs)
-    .innerJoin(handoffRevisions, handoffRevisionJoin)
-    .where(and(baseWhere, cursorFilter))
-    .orderBy(desc(handoffs.createdAt), desc(handoffs.id))
-    .limit(parsedLimit.data + 1);
+  const limitPlusOne = parsedLimit.data + 1;
+  const ownerParam = sql`${ownerId}::text`;
+  const taskParam = sql`${taskId}::uuid`;
+  const unitParam = sql`${input.unitId ?? null}::text`;
+  const kindParam = sql`${input.kind ?? null}::text`;
+  const cursorParam = sql`${cursorId}::uuid`;
+  const listQuery = sql`
+    WITH task_scope AS (
+      SELECT
+        t.id AS task_id,
+        (
+          ${unitParam} IS NULL
+          OR EXISTS (
+            SELECT 1
+            FROM factory.task_revision_units ru
+            WHERE ru.revision_id = t.current_revision_id
+              AND ru.unit_id = ${unitParam}
+          )
+        ) AS unit_ok
+      FROM factory.tasks t
+      JOIN factory.task_revisions tr
+        ON tr.id = t.current_revision_id
+       AND tr.task_id = t.id
+      WHERE t.id = ${taskParam}
+        AND t.owner_id = ${ownerParam}
+    ),
+    base_rows AS (
+      SELECT
+        h.id,
+        h.task_id,
+        h.producer_unit_id,
+        h.version,
+        h.created_at,
+        h.updated_at,
+        hr.id AS revision_id,
+        hr.version AS revision_version,
+        hr.kind AS revision_kind,
+        hr.attempt_id AS revision_attempt_id,
+        hr.implementation_refs AS revision_implementation_refs,
+        hr.summary_content_id,
+        hr.notes_content_id,
+        hr.created_by AS revision_created_by,
+        hr.created_at AS revision_created_at
+      FROM factory.handoffs h
+      JOIN factory.handoff_revisions hr
+        ON hr.id = h.current_revision_id
+       AND hr.handoff_id = h.id
+       AND hr.task_id = h.task_id
+      JOIN task_scope ts ON ts.unit_ok
+      WHERE h.owner_id = ${ownerParam}
+        AND h.task_id = ${taskParam}
+        AND (${unitParam} IS NULL OR h.producer_unit_id = ${unitParam})
+        AND (${kindParam} IS NULL OR hr.kind = ${kindParam})
+    )
+    SELECT
+      EXISTS (SELECT 1 FROM task_scope) AS task_found,
+      COALESCE((SELECT unit_ok FROM task_scope), false) AS unit_ok,
+      (
+        ${cursorParam} IS NULL
+        OR EXISTS (SELECT 1 FROM base_rows WHERE id = ${cursorParam})
+      ) AS cursor_found,
+      page.*
+    FROM (SELECT 1) AS singleton
+    LEFT JOIN LATERAL (
+      SELECT
+        br.*,
+        COALESCE(
+          (
+            SELECT json_agg(o.publication_id ORDER BY o.position)
+            FROM factory.handoff_revision_outputs o
+            WHERE o.revision_id = br.revision_id
+          ),
+          '[]'::json
+        ) AS output_publication_ids
+      FROM base_rows br
+      WHERE ${cursorParam} IS NULL
+         OR (br.created_at, br.id) < (
+           SELECT anchor.created_at, anchor.id
+           FROM base_rows anchor
+           WHERE anchor.id = ${cursorParam}
+         )
+      ORDER BY br.created_at DESC, br.id DESC
+      LIMIT ${limitPlusOne}
+    ) AS page ON TRUE
+    ORDER BY page.created_at DESC NULLS LAST, page.id DESC NULLS LAST
+  `;
 
-  const page = rows.slice(0, parsedLimit.data);
-  const outputIds = await loadOutputPublicationIds(
-    db,
-    page.map(row => row.currentRevisionRowId)
-  );
-  const nextCursor = rows.length > parsedLimit.data ? (page.at(-1)?.id ?? null) : null;
+  const rows = await db
+    .select({
+      taskFound: sql<boolean>`result.task_found`,
+      unitOk: sql<boolean>`result.unit_ok`,
+      cursorFound: sql<boolean>`result.cursor_found`,
+      id: sql<string | null>`result.id`,
+      taskId: sql<string | null>`result.task_id`,
+      producerUnitId: sql<string | null>`result.producer_unit_id`,
+      version: sql<number | null>`result.version`,
+      createdAt: sql<Date | string | null>`result.created_at`,
+      updatedAt: sql<Date | string | null>`result.updated_at`,
+      revisionRowId: sql<string | null>`result.revision_id`,
+      revisionVersion: sql<number | null>`result.revision_version`,
+      revisionKind: sql<string | null>`result.revision_kind`,
+      revisionAttemptId: sql<string | null>`result.revision_attempt_id`,
+      revisionImplementationRefs: sql<unknown>`result.revision_implementation_refs`,
+      summaryContentId: sql<string | null>`result.summary_content_id`,
+      notesContentId: sql<string | null>`result.notes_content_id`,
+      revisionCreatedBy: sql<string | null>`result.revision_created_by`,
+      revisionCreatedAt: sql<Date | string | null>`result.revision_created_at`,
+      outputPublicationIds: sql<string[] | null>`result.output_publication_ids`,
+    })
+    .from(sql`(${listQuery}) as result`);
+
+  const scope = rows[0];
+  if (!scope || !scope.taskFound || !scope.unitOk) return { status: 'not_found' };
+  if (input.cursor !== undefined && input.cursor !== null) {
+    if (cursorMalformed || !scope.cursorFound) throw new KFactoryHandoffCursorError();
+  }
+
+  const handoffRows = rows.flatMap(row => {
+    if (
+      row.id === null ||
+      row.taskId === null ||
+      row.producerUnitId === null ||
+      row.version === null ||
+      row.createdAt === null ||
+      row.updatedAt === null ||
+      row.revisionRowId === null ||
+      row.revisionVersion === null ||
+      row.revisionKind === null ||
+      row.revisionCreatedBy === null ||
+      row.revisionCreatedAt === null ||
+      row.summaryContentId === null ||
+      row.notesContentId === null
+    ) {
+      return [];
+    }
+    const current: HandoffCurrentRow = {
+      id: row.id,
+      taskId: row.taskId,
+      producerUnitId: row.producerUnitId,
+      version: row.version,
+      currentRevisionId: row.revisionRowId,
+      createdAt: parseDate(row.createdAt),
+      updatedAt: parseDate(row.updatedAt),
+      currentRevisionRowId: row.revisionRowId,
+      currentRevisionVersion: row.revisionVersion,
+      currentRevisionKind: row.revisionKind,
+      currentRevisionAttemptId: row.revisionAttemptId,
+      currentRevisionImplementationRefs: row.revisionImplementationRefs,
+      currentRevisionCreatedBy: row.revisionCreatedBy,
+      currentRevisionCreatedAt: parseDate(row.revisionCreatedAt),
+      currentRevisionSummaryContentId: row.summaryContentId,
+      currentRevisionNotesContentId: row.notesContentId,
+    };
+    return [{ current, outputPublicationIds: row.outputPublicationIds ?? [] }];
+  });
+
+  const page = handoffRows.slice(0, parsedLimit.data);
+  const nextCursor =
+    handoffRows.length > parsedLimit.data ? (page.at(-1)?.current.id ?? null) : null;
   return {
     status: 'ok',
-    handoffs: page.map(row =>
-      toHandoffSummaryFromCurrent(row, outputIds.get(row.currentRevisionRowId) ?? [])
-    ),
+    handoffs: page.map(row => toHandoffSummaryFromCurrent(row.current, row.outputPublicationIds)),
     nextCursor,
   };
 }

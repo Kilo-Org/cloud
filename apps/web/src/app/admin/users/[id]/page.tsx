@@ -10,7 +10,6 @@ import {
   describePaymentMethods,
 } from '@kilocode/web-shared/lib/admin-utils-serverside';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import type { PaymentMethod } from '@kilocode/db/schema';
 import {
   kilocode_users,
   user_admin_notes,
@@ -163,7 +162,7 @@ async function getUserData(userId: string): Promise<UserDetailProps | null> {
     total_microdollars_acquired: creditInfo.total_microdollars_acquired,
     next_credit_expiration_at: creditInfo.next_credit_expiration_at,
     paymentMethodStatus: describePaymentMethods(
-      (paymentMethodsByUserId[user.id] as PaymentMethod[]) || [],
+      paymentMethodsByUserId[user.id] || [],
       user,
       hasReceivedCardValidationCredits
     ),

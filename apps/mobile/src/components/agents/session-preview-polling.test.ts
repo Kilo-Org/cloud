@@ -54,6 +54,18 @@ describe('session preview polling', () => {
     );
   });
 
+  it('stops polling when the live row query has an error', () => {
+    expect(
+      liveRowPollInterval({ live: true, visible: true, row: RUNNING_ROW, hasError: true })
+    ).toBe(false);
+    expect(liveRowPollInterval({ live: true, visible: true, row: undefined, hasError: true })).toBe(
+      false
+    );
+    expect(
+      liveRowPollInterval({ live: true, visible: true, row: RUNNING_ROW, hasError: false })
+    ).toBe(LIVE_PREVIEW_POLL_INTERVAL_MS);
+  });
+
   it('keeps the activity key stable across equivalent row objects', () => {
     expect(liveRowActivityKey({ ...RUNNING_ROW })).toBe(liveRowActivityKey(RUNNING_ROW));
     expect(liveRowActivityKey(undefined)).toBeNull();

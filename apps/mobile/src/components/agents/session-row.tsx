@@ -103,6 +103,9 @@ type StoredSessionRowProps = {
   /** The zone the section heading above this row was grouped in. Omitting it
    * reads the device zone, which is right only for a row with no heading. */
   timeZone?: string;
+  /** The shared local calendar day of the grouping clock the section heading
+   * was grouped with, so the row does not recompute it. */
+  todayIndex?: number;
 };
 
 export function StoredSessionRow({
@@ -117,6 +120,7 @@ export function StoredSessionRow({
   metaWhileLive = false,
   sectionTitle = null,
   timeZone,
+  todayIndex,
 }: Readonly<StoredSessionRowProps>) {
   const colors = useThemeColors();
   const { t } = useTranslation();
@@ -269,6 +273,7 @@ export function StoredSessionRow({
   const timeMeta = sectionAwareTimeMeta(timestamp, sectionTitle, {
     nowMs: now,
     timeZone: sectionTimeZone ?? timeZone,
+    todayIndex,
   });
   const visibleMeta = composeStoredSessionVisibleMeta(
     formatSessionTotalCost(session.total_cost_microdollars),

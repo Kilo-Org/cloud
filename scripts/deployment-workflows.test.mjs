@@ -5143,7 +5143,7 @@ test('a Vercel app stages only when its own build inputs changed', () => {
   // The Vercel OIDC exchange is the only token source: the workflow declares no secret.
   assert.equal(appGate.on.workflow_call.secrets, undefined);
   for (const [job, expectedRunner] of [
-    ['verify', 'ubuntu-latest'],
+    ['verify', 'blacksmith-2vcpu-ubuntu-2404'],
     ['decide', "${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-latest' }}"],
   ]) {
     assert.equal(appGate.jobs[job]['timeout-minutes'], 8);
@@ -9839,9 +9839,9 @@ test('runtime publication serializes publish-sts without queueing read-only admi
 
 test('runtime publication skips all STS work when no runtime input changed', () => {
   const admit = runtimePublish.jobs.admit;
-  // Both admit (KWF x86_64 fast pool) and publish-sts (GitHub-hosted x86_64) share the x86_64 cache partition.
+  // Both admit (KWF x86_64 fast pool) and publish-sts (Blacksmith x86_64) share the x86_64 cache partition.
   assert.equal(admit['runs-on'], kwfMainEventsFastRunner(defaultFallback));
-  assert.equal(runtimePublish.jobs['publish-sts']['runs-on'], 'ubuntu-latest');
+  assert.equal(runtimePublish.jobs['publish-sts']['runs-on'], 'blacksmith-4vcpu-ubuntu-2404');
   assert.deepEqual(admit.outputs, {
     source_sha: '${{ steps.admit.outputs.source_sha || steps.manual.outputs.source_sha }}',
     needed: '${{ steps.catalog.outputs.needed }}',
@@ -9977,8 +9977,11 @@ test('runtime publication keeps the environment, admission and exact-SHA contrac
   const publish = runtimePublish.jobs['publish-sts'];
   // publish-runtime.ts and prepare-runtime-deploy.ts both run linux/amd64 containers without
   // QEMU, so pin both jobs to native x86_64 runners.
-  assert.equal(publish['runs-on'], 'ubuntu-latest');
-  assert.equal(workflow('deploy-cloud-agent-next').jobs.deploy['runs-on'], 'ubuntu-latest');
+  assert.equal(publish['runs-on'], 'blacksmith-4vcpu-ubuntu-2404');
+  assert.equal(
+    workflow('deploy-cloud-agent-next').jobs.deploy['runs-on'],
+    'blacksmith-4vcpu-ubuntu-2404'
+  );
   // STS verifies the GitHub environment at mint time; a mismatch is refused.
   assert.equal(publish.environment, 'cloud-agent-runtime-publication');
   assert.equal(publish.needs, 'admit');

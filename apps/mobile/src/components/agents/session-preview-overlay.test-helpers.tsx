@@ -27,6 +27,8 @@ type TranscriptState = {
   refetch: Mock<() => void>;
 };
 
+type LiveRowQueryStatus = 'pending' | 'error' | 'success';
+
 type LiveRowState = {
   data:
     | {
@@ -37,12 +39,17 @@ type LiveRowState = {
         total_cost_microdollars: number | null;
       }
     | undefined;
+  status: LiveRowQueryStatus;
 };
 
 type CapturedQueryOptions = {
   queryKey: readonly string[];
   enabled?: boolean;
-  refetchInterval?: number | false | ((query: { state: { data: unknown } }) => number | false);
+  retry?: boolean;
+  refetchInterval?:
+    | number
+    | false
+    | ((query: { state: { data: unknown; status: LiveRowQueryStatus } }) => number | false);
   refetchIntervalInBackground?: boolean;
 };
 
@@ -78,7 +85,7 @@ const holder = vi.hoisted(
         error: null,
         refetch: vi.fn<() => void>(),
       },
-      row: { data: undefined },
+      row: { data: undefined, status: 'success' },
       transcriptOptions: undefined,
       rowOptions: undefined,
       platformOS: 'ios',
@@ -398,6 +405,7 @@ export function resetPreviewHolder(): void {
   holder.transcript.error = null;
   holder.transcript.refetch.mockClear();
   holder.row.data = undefined;
+  holder.row.status = 'success';
   holder.transcriptOptions = undefined;
   holder.rowOptions = undefined;
   holder.platformOS = 'ios';
@@ -413,7 +421,7 @@ export function resetPreviewHolder(): void {
 export function liveRowRefetchInterval(): number | false | undefined {
   const interval = holder.rowOptions?.refetchInterval;
   if (typeof interval === 'function') {
-    return interval({ state: { data: holder.row.data } });
+    return interval({ state: { data: holder.row.data, status: holder.row.status } });
   }
   return interval;
 }

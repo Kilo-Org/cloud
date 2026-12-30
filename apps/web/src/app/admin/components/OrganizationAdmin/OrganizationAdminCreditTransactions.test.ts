@@ -154,6 +154,7 @@ describe('OrganizationAdminCreditTransactions cache invalidation', () => {
     expect(mutations).toHaveLength(2);
 
     for (const mutation of mutations) {
+      mockQueryClient.clear();
       seedQueries();
       mutation.onSuccess?.();
 

@@ -433,6 +433,7 @@ export function AgentSessionListContent({
           sortBy={SESSION_LIST_SORT}
           sectionTitle={item.sectionTitle}
           timeZone={item.timeZone}
+          todayIndex={item.todayIndex}
           live={stableActiveSessionIds.has(item.session.session_id)}
           metaWhileLive
           onPress={() => {

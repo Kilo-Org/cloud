@@ -361,17 +361,20 @@ function retirePendingAnswer(target: string): readonly Part[] | undefined {
   return pending.answering;
 }
 
-/** Materializes a pending streamed answer without notifying subscribers. */
+/**
+ * Materializes a pending streamed answer for a synchronous read without
+ * cancelling its frame, so watchers still receive the notification.
+ */
 function materializePendingAnswer(target: string): void {
-  const answering = retirePendingAnswer(target);
-  if (answering === undefined) {
+  const pending = pendingAnswers.get(target);
+  if (pending === undefined) {
     return;
   }
   const held = states.get(target);
-  if (held === undefined) {
+  if (held === undefined || held.answering === pending.answering) {
     return;
   }
-  states.set(target, { ...held, answering });
+  states.set(target, { ...held, answering: pending.answering });
 }
 
 /** The held state for a target, creating the opening state when none exists. */
@@ -418,7 +421,9 @@ export function changeAnswer(sessionId: string, answering: readonly Part[]): voi
     if (current === undefined) {
       return;
     }
-    states.set(target, { ...current, answering: pending.answering });
+    if (current.answering !== pending.answering) {
+      states.set(target, { ...current, answering: pending.answering });
+    }
     publish(target);
   });
 }

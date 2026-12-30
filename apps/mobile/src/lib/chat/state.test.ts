@@ -258,23 +258,26 @@ describe('streamed answer coalescing', () => {
     expect(snapshotOf(second).answering[0]).toMatchObject({ type: 'text', text: 'other' });
   });
 
-  it('materializes a pending answer on read without a duplicate frame notification', () => {
+  it('materializes a pending answer on read without suppressing the frame notification', () => {
     const frames = installFrames();
     const sessionId = trackSession('stream-read');
-    const watcher = vi.fn<() => void>();
-    cleanups.push(watch(sessionId, watcher));
+    const reader = vi.fn<() => void>();
+    const otherWatcher = vi.fn<() => void>();
+    cleanups.push(watch(sessionId, reader));
+    cleanups.push(watch(sessionId, otherWatcher));
     change(sessionId, { status: 'working' });
-    watcher.mockClear();
+    reader.mockClear();
+    otherWatcher.mockClear();
 
     changeAnswer(sessionId, answerParts(sessionId, 'arrived'));
-    const staleFrame = frames.mark();
     const read = snapshotOf(sessionId);
     expect(read.answering[0]).toMatchObject({ type: 'text', text: 'arrived' });
     expect(snapshotOf(sessionId)).toBe(read);
-    expect(frames.pending()).toBe(0);
+    expect(frames.pending()).toBe(1);
+    expect(otherWatcher).not.toHaveBeenCalled();
 
-    frames.invoke(staleFrame);
-    expect(watcher).not.toHaveBeenCalled();
+    frames.flush();
+    expect(otherWatcher).toHaveBeenCalledTimes(1);
     expect(snapshotOf(sessionId)).toBe(read);
   });
 

@@ -1734,7 +1734,7 @@
       "title_one": "{{count}} repozitorij je isključen prilikom omogućavanja recenzenta koda"
     },
     "compute": {
-      "description": "Odaberi mašinu na kojoj se izvodi svaki pregled koda. Kilo zadano koristi namjenske resurse za pregled.",
+      "description": "Odaberi mašinu na kojoj se izvršava svaki pregled koda. $t(organization.auditLog.detail.dataCollection.followSetting) koristi namjenske računarske resurse za pregled.",
       "kiloDefaultDescription": "Namjenski resursi za pregled",
       "rowTitle": "Dodjela",
       "rowLabel": "Računalni resursi: {{value}}",

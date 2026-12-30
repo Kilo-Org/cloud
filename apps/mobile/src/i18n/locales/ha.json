@@ -1700,7 +1700,7 @@
       "title_one": "Yayin kunna Mai bitar lambar shiri, an kashe {{count}} ma'ajiya"
     },
     "compute": {
-      "description": "Zaɓi na'urar da kowane bitar lambar shirin ke gudana a kanta. Tsohon Kilo yana amfani da keɓaɓɓen sarrafawar bita.",
+      "description": "Zaɓi na'urar da kowace bitar lambar shiri ke gudana a kanta. $t(organization.auditLog.detail.dataCollection.followSetting) yana amfani da na'urar bita ta musamman.",
       "kiloDefaultDescription": "Keɓaɓɓen sarrafawar bita",
       "rowTitle": "Rarraba",
       "rowLabel": "Sarrafawa: {{value}}",

@@ -1700,7 +1700,7 @@
       "title_one": "{{count}} kodarkiv stängdes av när Code Reviewer aktiverades"
     },
     "compute": {
-      "description": "Välj den maskin som varje kodgranskning körs på. Kilos standardalternativ använder den dedikerade beräkningsresursen för granskning.",
+      "description": "Välj vilken maskin varje kodgranskning körs på. $t(organization.auditLog.detail.dataCollection.followSetting) använder den dedikerade beräkningsresursen för granskning.",
       "kiloDefaultDescription": "Dedikerad beräkningsresurs för granskning",
       "rowTitle": "Tilldelning",
       "rowLabel": "Beräkningsresurs: {{value}}",

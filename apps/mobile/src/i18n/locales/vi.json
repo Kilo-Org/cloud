@@ -1138,7 +1138,7 @@
       "description_one": "Trình rà soát mã đã được bật cho các kho lưu trữ khác bạn đã chọn. Kho lưu trữ bên dưới không thể thiết lập và đã bị xóa khỏi lựa chọn của bạn:"
     },
     "compute": {
-      "description": "Chọn máy mà mỗi lượt rà soát mã sẽ chạy trên đó. Mặc định của Kilo sử dụng tài nguyên tính toán chuyên dụng cho rà soát.",
+      "description": "Chọn máy mà mỗi lần rà soát mã sẽ chạy trên đó. $t(organization.auditLog.detail.dataCollection.followSetting) sử dụng tài nguyên tính toán chuyên dụng cho rà soát.",
       "kiloDefaultDescription": "Tài nguyên tính toán chuyên dụng cho rà soát",
       "rowTitle": "Phân bổ",
       "rowLabel": "Tài nguyên tính toán: {{value}}",

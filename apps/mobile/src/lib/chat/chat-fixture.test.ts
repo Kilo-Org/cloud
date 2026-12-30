@@ -71,6 +71,19 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
           .prepare(source)
           .run(...params);
       },
+      withTransactionSync: <T>(work: () => T): T => {
+        const db = sqlite();
+        db.exec('begin');
+        try {
+          const result = work();
+          db.exec('commit');
+          return result;
+        } catch (error) {
+          db.exec('rollback');
+          throw error;
+        }
+      },
+      isInTransactionSync: () => sqlite().isTransaction,
     }),
   getItem: (scope: string, key: string) => Promise.resolve(kv.get(`${scope}:${key}`) ?? null),
   setItem: (scope: string, key: string, value: string) => {
@@ -124,11 +137,13 @@ vi.mock('./kilo-mcp', () => ({
   moveMcpEnabled: () => Promise.resolve(),
   kiloMcpTools: () => [],
   kiloMcpToolNames: () => [],
+  watchKiloMcp: () => () => undefined,
 }));
 vi.mock('./remote-mcp', () => ({
   ensureRemoteMcp: () => Promise.resolve([]),
   remoteServerTools: () => [],
   remoteServerToolNames: () => [],
+  subscribeRemoteMcp: () => () => undefined,
 }));
 vi.mock('./backend-store', () => ({
   listChatBackends: () => [],
@@ -142,6 +157,7 @@ vi.mock('./backend-store', () => ({
 }));
 vi.mock('./local-models', () => ({ localModelProvider: () => undefined }));
 vi.mock('@/lib/config', () => ({ KILO_MCP_URL: undefined }));
+vi.mock('./settings-tools-switch', () => ({ isSettingsToolsEnabled: () => false }));
 
 const place = { chatScope: 'me:personal', org: { kind: 'personal' } } as const;
 

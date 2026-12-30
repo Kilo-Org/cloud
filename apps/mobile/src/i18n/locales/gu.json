@@ -1700,7 +1700,7 @@
       "title_one": "કોડ સમીક્ષક સક્ષમ કરતી વખતે {{count}} રિપોઝિટરી બંધ કરવામાં આવી"
     },
     "compute": {
-      "description": "દરેક કોડ સમીક્ષા જે મશીન પર ચાલે તે પસંદ કરો. Kilo ડિફૉલ્ટ સમર્પિત સમીક્ષા કમ્પ્યુટનો ઉપયોગ કરે છે.",
+      "description": "દરેક કોડ સમીક્ષા કયા મશીન પર ચાલે તે પસંદ કરો. $t(organization.auditLog.detail.dataCollection.followSetting) સમર્પિત સમીક્ષા કમ્પ્યુટનો ઉપયોગ કરે છે.",
       "kiloDefaultDescription": "સમર્પિત સમીક્ષા કમ્પ્યુટ",
       "rowTitle": "ફાળવણી",
       "rowLabel": "કમ્પ્યુટ: {{value}}",

@@ -1734,7 +1734,7 @@
       "title_one": "{{count}} repositori s'ha desactivat en activar el Revisor de codi"
     },
     "compute": {
-      "description": "Tria la màquina en què s'executa cada revisió de codi. L'opció predeterminada de Kilo utilitza la computació dedicada a les revisions.",
+      "description": "Tria la màquina en què s'executa cada revisió de codi. $t(organization.auditLog.detail.dataCollection.followSetting) utilitza el còmput dedicat a la revisió.",
       "kiloDefaultDescription": "Computació dedicada a les revisions",
       "rowTitle": "Assignació",
       "rowLabel": "Computació: {{value}}",

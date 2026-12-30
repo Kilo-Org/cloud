@@ -29,6 +29,14 @@ type RepoSelectorProps = {
   organizationId: string | null;
   onChange: (repo: string) => void;
   disabled?: boolean;
+  /** Called after the picker bridge is published, just before pushing the picker route. */
+  onOpen?: () => void;
+  /**
+   * Rows are fetched only once the picker opens. The published bridge starts in
+   * the loading state while it still has no rows, so the picker shows progress
+   * instead of its empty state until the deferred fetch lands.
+   */
+  deferRows?: boolean;
 };
 
 export function RepoSelector({
@@ -39,6 +47,8 @@ export function RepoSelector({
   organizationId,
   onChange,
   disabled = false,
+  onOpen,
+  deferRows = false,
 }: Readonly<RepoSelectorProps>) {
   const pushOnce = useSinglePushRoute();
   const colors = useThemeColors();
@@ -97,7 +107,9 @@ export function RepoSelector({
       currentValue: value,
       organizationId,
       onSelect: onChange,
+      isLoading: deferRows && repositories.length === 0 && recents.length === 0,
     });
+    onOpen?.();
     // See ModelSelector: the sheet never re-anchors after the keyboard hides,
     // so the keyboard must be down before this push.
     Keyboard.dismiss();

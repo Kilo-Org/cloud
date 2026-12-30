@@ -1768,7 +1768,7 @@
       "title_one": "Při zapnutí kontroly kódu byl vypnut {{count}} repozitář"
     },
     "compute": {
-      "description": "Vyberte stroj, na kterém každá kontrola kódu poběží. Výchozí nastavení Kilo používá vyhrazené výpočetní prostředky pro kontroly.",
+      "description": "Vyberte stroj, na kterém každá kontrola kódu běží. $t(organization.auditLog.detail.dataCollection.followSetting) používá vyhrazený výpočetní výkon pro kontroly.",
       "kiloDefaultDescription": "Vyhrazené výpočetní prostředky pro kontroly",
       "rowTitle": "Alokace",
       "rowLabel": "Výpočetní prostředky: {{value}}",

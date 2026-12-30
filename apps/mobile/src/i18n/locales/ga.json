@@ -1802,7 +1802,7 @@
       "title_one": "Múchadh {{count}} stór agus an tAthbhreithneoir cóid á chumasú"
     },
     "compute": {
-      "description": "Roghnaigh an meaisín a ritheann gach athbhreithniú cóid air. Úsáideann réamhshocrú Kilo an ríomhaireacht athbhreithnithe thiomnaithe.",
+      "description": "Roghnaigh an meaisín a ritheann gach athbhreithniú cóid air. Úsáideann $t(organization.auditLog.detail.dataCollection.followSetting) an ríomhaireacht athbhreithnithe thiomnaithe.",
       "kiloDefaultDescription": "Ríomhaireacht athbhreithnithe thiomnaithe",
       "rowTitle": "Leithdháileadh",
       "rowLabel": "Ríomhaireacht: {{value}}",

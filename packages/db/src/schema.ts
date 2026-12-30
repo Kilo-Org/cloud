@@ -3936,6 +3936,7 @@ export const api_request_log_2 = pgTable(
   },
   table => [
     index('idx_api_request_log_2_created_at').on(table.created_at),
+    index('idx_api_request_log_2_created_at_id').on(table.created_at, table.id).concurrently(),
     index('idx_api_request_log_2_generation_id')
       .on(table.generation_id)
       .where(isNotNull(table.generation_id)),
@@ -9863,6 +9864,12 @@ export const cloud_agent_session_runs = pgTable(
       table.cloud_agent_session_id,
       table.queued_at
     ),
+    index('IDX_cloud_agent_session_runs_session_retention_at')
+      .on(
+        table.cloud_agent_session_id,
+        sql`coalesce(${table.queued_at}, ${table.terminal_at}) DESC`
+      )
+      .concurrently(),
     index('IDX_cloud_agent_session_runs_latest')
       .on(
         table.cloud_agent_session_id,

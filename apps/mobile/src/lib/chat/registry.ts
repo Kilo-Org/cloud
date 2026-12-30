@@ -54,10 +54,12 @@ import {
   mcpEnabledFor,
   moveMcpEnabled,
   setMcpEnabled as persistMcpEnabled,
+  watchKiloMcp,
 } from './kilo-mcp';
 import { releaseNativeModelRound } from './native-round-slot';
-import { ensureRemoteMcp, remoteServerToolNames } from './remote-mcp';
+import { ensureRemoteMcp, remoteServerToolNames, subscribeRemoteMcp } from './remote-mcp';
 import { type ChatPlace } from './scope';
+import { isSettingsToolsEnabled } from './settings-tools-switch';
 import { questionSearches } from './web-search-budget';
 import {
   type Asked,
@@ -214,6 +216,129 @@ type Chat = {
 const chats = new Map<string, Chat>();
 
 /**
+ * A comparison of a live session's stored tool names with the names its
+ * switches and target model resolve to now. Sending repeats this comparison on
+ * every tool-capable question, reading two encrypted preferences and querying
+ * SQLCipher each time; a recent successful comparison lets an unchanged send
+ * reuse it. Entries are bounded in count and age, scoped to the session and its
+ * account/place, and invalidated whenever any input that could change the
+ * comparison moves.
+ */
+type ToolComparison = {
+  readonly sessionId: string;
+  readonly chatScope: string;
+  readonly orgKey: string;
+  readonly model: string;
+  readonly supportsTools: boolean;
+  readonly settingsEnabled: boolean;
+  readonly names: readonly string[];
+  readonly expiresAt: number;
+};
+
+const TOOL_COMPARISON_MAX_ENTRIES = 16;
+const TOOL_COMPARISON_TTL_MS = 60_000;
+let toolComparisonRevision = 0;
+const toolComparisons = new Map<string, ToolComparison>();
+
+const orgKeyOf = (org: ChatOrg): string =>
+  org.kind === 'organization' ? `organization:${org.id}` : 'personal';
+
+type ToolComparisonKey = {
+  readonly sessionId: string;
+  readonly chatScope: string;
+  readonly orgKey: string;
+  readonly model: string;
+  readonly supportsTools: boolean;
+  readonly settingsEnabled: boolean;
+};
+
+function toolComparisonKey(input: ToolComparisonKey): string {
+  return `${input.sessionId}\u0000${input.chatScope}\u0000${input.orgKey}\u0000${input.model}\u0000${input.supportsTools ? '1' : '0'}${input.settingsEnabled ? '1' : '0'}`;
+}
+
+/** Drops every remembered comparison, fencing any resolution already in flight. */
+function invalidateToolComparisons(): void {
+  toolComparisonRevision += 1;
+  toolComparisons.clear();
+}
+
+/** Drops one session's remembered comparisons, fencing any resolution in flight. */
+function invalidateToolComparisonsForSession(sessionId: string): void {
+  toolComparisonRevision += 1;
+  for (const [key, entry] of toolComparisons) {
+    if (entry.sessionId === sessionId) {
+      toolComparisons.delete(key);
+    }
+  }
+}
+
+/** Runs a discovery with both sides of its state change fenced. */
+async function withToolComparisonInvalidation<T>(work: () => Promise<T>): Promise<T> {
+  invalidateToolComparisons();
+  try {
+    return await work();
+  } finally {
+    invalidateToolComparisons();
+  }
+}
+
+function cachedToolComparison(input: ToolComparisonKey, chat: Chat): ToolComparison | undefined {
+  const key = toolComparisonKey(input);
+  const entry = toolComparisons.get(key);
+  if (entry === undefined) {
+    return undefined;
+  }
+  if (
+    entry.expiresAt <= Date.now() ||
+    chats.get(input.sessionId) !== chat ||
+    entry.sessionId !== input.sessionId ||
+    entry.chatScope !== chat.chatScope ||
+    entry.orgKey !== input.orgKey
+  ) {
+    toolComparisons.delete(key);
+    return undefined;
+  }
+  return entry;
+}
+
+function rememberToolComparison(entry: Omit<ToolComparison, 'expiresAt'>): void {
+  const key = toolComparisonKey(entry);
+  toolComparisons.delete(key);
+  if (toolComparisons.size >= TOOL_COMPARISON_MAX_ENTRIES) {
+    const oldest = toolComparisons.keys().next().value;
+    if (oldest !== undefined) {
+      toolComparisons.delete(oldest);
+    }
+  }
+  toolComparisons.set(key, { ...entry, expiresAt: Date.now() + TOOL_COMPARISON_TTL_MS });
+}
+
+/** Whether an async resolution still describes the live chat and its current inputs. */
+function toolComparisonCurrent(input: {
+  readonly revision: number;
+  readonly sessionId: string;
+  readonly chat: Chat;
+  readonly orgKey: string;
+  readonly settingsEnabled: boolean;
+}): boolean {
+  return (
+    toolComparisonRevision === input.revision &&
+    chats.get(input.sessionId) === input.chat &&
+    !input.chat.closing &&
+    resolveSessionId(input.sessionId) === input.sessionId &&
+    orgKeyOf(input.chat.org) === input.orgKey &&
+    isSettingsToolsEnabled() === input.settingsEnabled
+  );
+}
+
+watchKiloMcp(() => {
+  invalidateToolComparisons();
+});
+subscribeRemoteMcp(() => {
+  invalidateToolComparisons();
+});
+
+/**
  * The kept questions a press is asking right now.
  *
  * Asking one is asynchronous before the slot holds it, and two presses in quick
@@ -365,10 +490,12 @@ export async function prepareChats(place: ChatPlace): Promise<void> {
  * tool, so without this an open after a restart would name no remote tool.
  */
 async function discoverServers(place: ChatPlace, kiloEnabled: boolean): Promise<void> {
-  await Promise.all([
-    kiloEnabled && KILO_MCP_URL !== undefined ? ensureKiloMcp(place, 'automatic') : undefined,
-    ensureRemoteMcp(place),
-  ]);
+  await withToolComparisonInvalidation(() =>
+    Promise.all([
+      kiloEnabled && KILO_MCP_URL !== undefined ? ensureKiloMcp(place, 'automatic') : undefined,
+      ensureRemoteMcp(place),
+    ])
+  );
 }
 
 /**
@@ -400,6 +527,7 @@ function discoverInBackground(place: ChatPlace, sessionId: string): void {
     if (!foundKilo && remoteServerToolNames().length === 0) {
       return;
     }
+    invalidateToolComparisonsForSession(current);
     live.tools = pendingToolsChange();
   })();
 }
@@ -436,9 +564,10 @@ async function abandonStart(
   await bestEffort(() => runtime.runPromise(Scope.close(scope, Exit.void)));
   /* A preference is only ever written by a start that turns the tools off, so
      removing it costs nothing on the path that wrote no preference. */
+  invalidateToolComparisonsForSession(sessionId);
   await bestEffort(() => forgetMcpEnabled([sessionId]));
   await bestEffort(async () => {
-    deleteChat(await open(), sessionId);
+    await deleteChat(await open(), sessionId);
   });
 }
 
@@ -482,6 +611,7 @@ export async function startChat(
      failure gives the session back rather than reporting only the reason. */
   try {
     const database = await open();
+    invalidateToolComparisonsForSession(handle.id);
     if (!mcpEnabled) {
       /* The chat was opened without the tools, so its setting says so: a chat
          that never had them is still a chat a person can turn them on for. */
@@ -1767,12 +1897,14 @@ async function onto(place: ChatPlace, sessionId: string, move: Onto): Promise<st
   if (wanted.model === undefined && wanted.effort === undefined && wanted.tools === undefined) {
     return sessionId;
   }
+  invalidateToolComparisonsForSession(sessionId);
   const runtime = await runtimeFor(chat ?? place);
   const { handle, scope } = await cloneOnto(runtime, sessionId, {
     move: wanted,
     organizationId: organizationIdOf(place.org),
     model,
   });
+  invalidateToolComparisonsForSession(handle.id);
   const database = await open();
   /* Read before the first durable write: a copy whose history cannot be read
      costs the copy and nothing else, so the copy is given back here rather than
@@ -1782,8 +1914,8 @@ async function onto(place: ChatPlace, sessionId: string, move: Onto): Promise<st
     /* The copy wrote its rows as the clone was made, and no row of the list
        names it, so nothing else ever reaches them: a sign-out that wipes the
        chats list would leave a copy of the conversation behind. */
-    await bestEffort(() => {
-      deleteChat(database, handle.id);
+    await bestEffort(async () => {
+      await deleteChat(database, handle.id);
     });
     throw error;
   });
@@ -1796,6 +1928,11 @@ async function onto(place: ChatPlace, sessionId: string, move: Onto): Promise<st
     await on();
   };
   try {
+    /* Every preference write and move below belongs to neither session's
+       previous tool comparison; a failure rolls these back through writes of
+       their own, so both ids are invalidated before and after the rollback. */
+    invalidateToolComparisonsForSession(sessionId);
+    invalidateToolComparisonsForSession(handle.id);
     /* What the session the chat stays on held before the first record moved.
        The moves are not atomic — each removes from the source and then writes
        the destination — so a half-applied step is undone by putting this back
@@ -1886,6 +2023,8 @@ async function onto(place: ChatPlace, sessionId: string, move: Onto): Promise<st
           }
     );
   } catch (error) {
+    invalidateToolComparisonsForSession(sessionId);
+    invalidateToolComparisonsForSession(handle.id);
     /* The copy is live and nothing reaches it: its scope closes first, so the
        store writes down what it still holds, and only then is the row under it
        deleted. What moved off the source goes back before the copy is cleaned
@@ -1895,11 +2034,13 @@ async function onto(place: ChatPlace, sessionId: string, move: Onto): Promise<st
       // eslint-disable-next-line no-await-in-loop -- the records go back one at a time: they share one database and no lock
       await bestEffort(restore);
     }
+    invalidateToolComparisonsForSession(sessionId);
+    invalidateToolComparisonsForSession(handle.id);
     await bestEffort(() => forgetQuestions(handle.id));
     await bestEffort(() => forgetMcpEnabled([handle.id]));
     await bestEffort(() => forgetWebSearchEnabled([handle.id]));
-    await bestEffort(() => {
-      deleteChat(database, handle.id);
+    await bestEffort(async () => {
+      await deleteChat(database, handle.id);
     });
     throw error;
   }
@@ -1927,7 +2068,9 @@ async function onto(place: ChatPlace, sessionId: string, move: Onto): Promise<st
   if (chat !== undefined) {
     await runtime.runPromise(Scope.close(chat.scope, Exit.void));
   }
-  forgetSession(database, sessionId);
+  invalidateToolComparisonsForSession(sessionId);
+  invalidateToolComparisonsForSession(handle.id);
+  await forgetSession(database, sessionId);
   return handle.id;
 }
 
@@ -2013,17 +2156,101 @@ async function holdsTools(sessionId: string, names: readonly string[]): Promise<
  * names keeps its session.
  */
 async function ontoForUse(sessionId: string, target: ChatTarget, chat: Chat): Promise<string> {
-  const consumed = chat.tools;
-  const marked = consumed.kind === 'pending';
-  const names = targetSupportsTools(target.model, organizationIdOf(chat.org))
-    ? await chatToolNames(organizationIdOf(chat.org), sessionId, target.model)
-    : [];
-  const stored = toolsOfSession(await open(), sessionId);
+  const orgId = organizationIdOf(chat.org);
+  const orgKey = orgKeyOf(chat.org);
+  let consumed: ToolSetIntent = chat.tools;
+  let marked = consumed.kind === 'pending';
+  let names: readonly string[] = [];
+  let stored: readonly string[] = [];
+  let knownStored = false;
+  let supportsTools = false;
+  let settingsEnabled = false;
+  let revision = toolComparisonRevision;
+
+  type Resolution =
+    | { readonly state: 'stale' }
+    | { readonly state: 'closed' }
+    | {
+        readonly state: 'resolved';
+        readonly names: readonly string[];
+        readonly stored: readonly string[];
+        readonly knownStored: boolean;
+      };
+
+  const stillOpen = (): boolean =>
+    chats.get(sessionId) === chat && !chat.closing && resolveSessionId(sessionId) === sessionId;
+
+  const resolveOnce = async (): Promise<Resolution> => {
+    settingsEnabled = isSettingsToolsEnabled();
+    supportsTools = targetSupportsTools(target.model, orgId);
+    const cached = cachedToolComparison(
+      {
+        sessionId,
+        chatScope: chat.chatScope,
+        orgKey,
+        model: target.model,
+        supportsTools,
+        settingsEnabled,
+      },
+      chat
+    );
+    if (cached !== undefined) {
+      return {
+        state: 'resolved',
+        names: cached.names,
+        stored: cached.names,
+        knownStored: true,
+      };
+    }
+    const resolved = supportsTools ? await chatToolNames(orgId, sessionId, target.model) : [];
+    if (!toolComparisonCurrent({ revision, sessionId, chat, orgKey, settingsEnabled })) {
+      return stillOpen() ? { state: 'stale' } : { state: 'closed' };
+    }
+    const database = await open();
+    if (!toolComparisonCurrent({ revision, sessionId, chat, orgKey, settingsEnabled })) {
+      return stillOpen() ? { state: 'stale' } : { state: 'closed' };
+    }
+    const read = toolsOfSession(database, sessionId);
+    if (!toolComparisonCurrent({ revision, sessionId, chat, orgKey, settingsEnabled })) {
+      return stillOpen() ? { state: 'stale' } : { state: 'closed' };
+    }
+    return read === null
+      ? {
+          /* The SDK may write the session later, so a null answer is never kept:
+             the next send reads again, while this one leaves an unmarked session
+             alone exactly as before. */
+          state: 'resolved',
+          names: resolved,
+          stored: [],
+          knownStored: false,
+        }
+      : { state: 'resolved', names: resolved, stored: read, knownStored: true };
+  };
+
+  /* Resolve against current state. An invalidation that lands while the
+     preferences or SQL query are being read means the comparison this pass
+     produced can no longer be used: start again with the new revision. */
+  let resolution: Resolution = { state: 'stale' };
+  for (;;) {
+    revision = toolComparisonRevision;
+    consumed = chat.tools;
+    marked = consumed.kind === 'pending';
+    // eslint-disable-next-line no-await-in-loop -- an invalidation during the read restarts this resolution
+    resolution = await resolveOnce();
+    if (resolution.state !== 'stale') {
+      break;
+    }
+  }
+  if (resolution.state === 'closed') {
+    throw new Error('the chat is not open');
+  }
+  names = resolution.names;
+  stored = resolution.stored;
+  knownStored = resolution.knownStored;
+
   const already =
-    stored !== null &&
-    stored.length === names.length &&
-    stored.every((name, i) => name === names[i]);
-  const tools = already || (stored === null && !marked) ? undefined : names;
+    knownStored && stored.length === names.length && stored.every((name, i) => name === names[i]);
+  const tools = already || (!knownStored && !marked) ? undefined : names;
   const moved = await onto(chat, sessionId, {
     ...target,
     ...(tools === undefined ? {} : { tools }),
@@ -2035,6 +2262,21 @@ async function ontoForUse(sessionId: string, target: ChatTarget, chat: Chat): Pr
     installed.tools.seq === consumed.seq
   ) {
     installed.tools = { kind: 'none' };
+  }
+  if (
+    moved === sessionId &&
+    already &&
+    toolComparisonCurrent({ revision, sessionId, chat, orgKey, settingsEnabled })
+  ) {
+    rememberToolComparison({
+      sessionId,
+      chatScope: chat.chatScope,
+      orgKey,
+      model: target.model,
+      supportsTools,
+      settingsEnabled,
+      names,
+    });
   }
   return moved;
 }
@@ -2076,6 +2318,7 @@ async function ontoTools(sessionId: string, place: ChatPlace): Promise<string> {
  * even then.
  */
 export async function refreshChatTools(): Promise<void> {
+  invalidateToolComparisons();
   for (const chat of chats.values()) {
     chat.tools = pendingToolsChange();
   }
@@ -2119,6 +2362,7 @@ async function applyFlag(
   checkFlagAccount(signal);
   const id = snapshotOf(sessionId).sessionId;
   const chat = chats.get(id);
+  invalidateToolComparisonsForSession(id);
   /* Enabling a chat that never discovered tools must reach the server first. */
   if (
     flag === 'kiloTools' &&
@@ -2126,12 +2370,13 @@ async function applyFlag(
     KILO_MCP_URL !== undefined &&
     (await mcpEnabledFor(id))
   ) {
-    await ensureKiloMcp(chat, 'automatic');
+    await withToolComparisonInvalidation(() => ensureKiloMcp(chat, 'automatic'));
   }
   checkFlagAccount(signal);
   if (chat?.answering !== undefined) {
     /* Never under an answer: the tool set would change between two rounds of
        one question. The settle applies it. */
+    invalidateToolComparisonsForSession(id);
     chat.tools = pendingToolsChange();
     return 'moving';
   }
@@ -2175,6 +2420,7 @@ export async function setChatFlag(options: {
     if (!isFlagAccountActive(signal)) {
       return;
     }
+    invalidateToolComparisonsForSession(id);
     writeFlagOf(flag, id, flagPicked(readFlagOf(flag, id), next));
     try {
       await Effect.runPromise(
@@ -2191,6 +2437,7 @@ export async function setChatFlag(options: {
       }
       /* The write was refused: the switch goes back to the stored choice and
          the tap is reported. */
+      invalidateToolComparisonsForSession(id);
       writeFlagOf(flag, id, flagRefused(readFlagOf(flag, id)));
       throw error;
     }
@@ -2335,7 +2582,7 @@ export async function retryKiloMcp(sessionId: string): Promise<void> {
   if (chat === undefined) {
     return;
   }
-  const state = await ensureKiloMcp(chat, 'retry');
+  const state = await withToolComparisonInvalidation(() => ensureKiloMcp(chat, 'retry'));
   if (state.status !== 'ready' || state.tools.length === 0) {
     return;
   }
@@ -2346,6 +2593,7 @@ export async function retryKiloMcp(sessionId: string): Promise<void> {
       return;
     }
     if (live.answering !== undefined) {
+      invalidateToolComparisonsForSession(landed);
       live.tools = pendingToolsChange();
       return;
     }
@@ -2454,6 +2702,7 @@ async function halt(sessionId: string, chat: Chat): Promise<readonly Part[] | nu
 async function endChat(sessionId: string, chat: Chat): Promise<void> {
   chat.closing = true;
   chats.delete(sessionId);
+  invalidateToolComparisonsForSession(sessionId);
   /* A move queued behind this close would wait for the turn this close holds,
      so its gate is opened first: it resolves without running, the answer's
      settle finishes, and the interrupt returns. Without this the close waits on
@@ -2470,6 +2719,7 @@ async function endChat(sessionId: string, chat: Chat): Promise<void> {
     /* The chat has left the live ones, and nothing reaches this again: a queue
        or a state left behind would never be retired. A refused close still
        reports itself; what it forgot is not the caller's to see. */
+    invalidateToolComparisonsForSession(sessionId);
     forgetTurn(sessionId);
     forgetState(sessionId);
   }
@@ -2485,6 +2735,7 @@ async function endChat(sessionId: string, chat: Chat): Promise<void> {
 export async function releaseChat(sessionId: string): Promise<void> {
   await runTurn(sessionId, { skippable: false }, async () => {
     const current = resolveSessionId(sessionId);
+    invalidateToolComparisonsForSession(current);
     const chat = chats.get(current);
     if (chat === undefined) {
       /* Deleting a chat that was never opened still has a state subscribed by
@@ -2506,6 +2757,7 @@ export async function releaseChat(sessionId: string): Promise<void> {
  * that never wipes the chats — the sessions the wipe is meant to outlive.
  */
 async function closeAccountChats(): Promise<void> {
+  invalidateToolComparisons();
   for (const sessionId of chats.keys()) {
     try {
       // eslint-disable-next-line no-await-in-loop -- one scope closes after another: the store has no lock, and two closes at once would write over each other
@@ -2536,6 +2788,7 @@ async function closeAccountChats(): Promise<void> {
       console.warn(`[chats] a runtime could not be disposed: ${reason(error)}`);
     }
   }
+  invalidateToolComparisons();
   runtimes.clear();
 }
 

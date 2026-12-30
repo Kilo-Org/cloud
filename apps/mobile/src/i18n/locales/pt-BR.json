@@ -1120,7 +1120,7 @@
       "description_zero": "O Code Reviewer está ativado para seus outros repositórios selecionados. Os repositórios abaixo não puderam ser configurados e foram removidos da sua seleção:"
     },
     "compute": {
-      "description": "Escolha a máquina em que cada revisão de código será executada. O padrão do Kilo usa a computação dedicada para revisões.",
+      "description": "Escolha a máquina em que cada revisão de código é executada. $t(organization.auditLog.detail.dataCollection.followSetting) usa a computação dedicada de revisão.",
       "kiloDefaultDescription": "Computação dedicada para revisões",
       "rowTitle": "Alocação",
       "rowLabel": "Computação: {{value}}",

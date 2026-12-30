@@ -32,7 +32,6 @@ import {
 import {
   assertOrganizationPermissionPolicyFits,
   assertOrganizationPermissionPolicyWriteEnabled,
-  isOrganizationPermissionPolicyEnabled,
   permissionPolicies,
 } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.server';
 import { isOrganizationPermissionPolicyType } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
@@ -50,6 +49,10 @@ import {
   enkryptInputGuardrailGroupId,
   resolveEnkryptInputGuardrail,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/settings';
+import {
+  isOrganizationFeatureEnabled,
+  readOrganizationFeatures,
+} from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { normalizeRegisteredOrganizationGroupPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/registry.server';
 import {
   createOrganizationGroupPolicySettingsRow,
@@ -369,7 +372,13 @@ async function getActiveNamedGroupPolicyLinks(
       asc(organization_group_policy_links.policy_id)
     );
   if (links.length === 0) return [];
-  return (await isOrganizationPermissionPolicyEnabled(organizationId, tx)) ? links : [];
+  return isOrganizationFeatureEnabled(
+    await readOrganizationFeatures(tx),
+    'org_permission_policy',
+    organizationId
+  )
+    ? links
+    : [];
 }
 
 async function guardGroupPermissionPolicyChange(

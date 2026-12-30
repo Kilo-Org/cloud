@@ -1700,7 +1700,7 @@
       "title_one": "{{count}} depo u çaktivizua gjatë aktivizimit të Shqyrtuesit të kodit"
     },
     "compute": {
-      "description": "Zgjidh makinën në të cilën ekzekutohet çdo shqyrtim kodi. Parazgjedhja e Kilo përdor llogaritjen e dedikuar për shqyrtime.",
+      "description": "Zgjidh makinën në të cilën ekzekutohet çdo shqyrtim kodi. $t(organization.auditLog.detail.dataCollection.followSetting) përdor fuqinë llogaritëse të dedikuar për shqyrtimin.",
       "kiloDefaultDescription": "Llogaritje e dedikuar për shqyrtime",
       "rowTitle": "Alokimi",
       "rowLabel": "Llogaritja: {{value}}",

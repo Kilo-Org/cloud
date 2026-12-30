@@ -1138,7 +1138,7 @@
       "title_one": "कोड समीक्षक सक्षम करते समय {{count}} रिपॉज़िटरी बंद कर दी गई"
     },
     "compute": {
-      "description": "वह मशीन चुनें जिस पर हर कोड समीक्षा चलती है। Kilo डिफ़ॉल्ट समर्पित समीक्षा कंप्यूट का उपयोग करता है।",
+      "description": "हर कोड समीक्षा किस मशीन पर चलती है, उसे चुनें। $t(organization.auditLog.detail.dataCollection.followSetting) समर्पित समीक्षा कंप्यूटर का उपयोग करता है।",
       "kiloDefaultDescription": "समर्पित समीक्षा कंप्यूट",
       "rowTitle": "आवंटन",
       "rowLabel": "कंप्यूट: {{value}}",

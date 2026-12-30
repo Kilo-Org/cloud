@@ -36,6 +36,8 @@ const mocks = vi.hoisted(() => ({
   branchQueryResult: emptyQueryResult(),
   /** Provider list queries, by their key's first element, still in their first load. */
   pendingProviders: [] as string[],
+  /** Options passed to the recent-repositories query hook. */
+  recentCalls: [] as unknown[],
   /** The browser launch every provider's connect flow waits on. */
   openAuthorization: vi.fn(async (_url: string): Promise<void> => undefined),
   /** The route push that opens the app's own Bitbucket connect sheet. */
@@ -98,7 +100,10 @@ vi.mock('@tanstack/react-query', () => ({
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://app.example.com' }));
 
 vi.mock('@/lib/hooks/use-agent-sessions', () => ({
-  useRecentAgentRepositories: () => ({ data: undefined }),
+  useRecentAgentRepositories: (options: unknown) => {
+    mocks.recentCalls.push(options);
+    return { data: undefined };
+  },
 }));
 
 vi.mock('@/lib/app-shell-handoff', () => ({
@@ -187,12 +192,14 @@ type ReposResult = ReturnType<typeof useNewSessionRepos>;
 
 function Harness({
   organizationId,
+  enabled,
   resultRef,
 }: {
   organizationId: string | undefined;
+  enabled?: boolean;
   resultRef: { current: ReposResult | null };
 }) {
-  const result = useNewSessionRepos({ organizationId });
+  const result = useNewSessionRepos({ organizationId, enabled });
   resultRef.current = result;
   return null;
 }
@@ -264,6 +271,29 @@ beforeEach(() => {
   mocks.queryCalls.length = 0;
   mocks.branchQueryResult = {};
   mocks.pendingProviders = [];
+  mocks.recentCalls.length = 0;
+});
+
+describe('useNewSessionRepos deferral', () => {
+  it('defaults eager fetching on so existing callers keep their behavior', () => {
+    mountRepos('org-1');
+
+    expect(mocks.queryCalls.map(options => options.enabled)).toEqual([true, true, true]);
+    expect(mocks.recentCalls).toEqual([{ organizationId: 'org-1', enabled: true }]);
+  });
+
+  it('gates every provider and recent query when enabled is false', () => {
+    const resultRef: { current: ReposResult | null } = { current: null };
+    act(() => {
+      TestRenderer.create(
+        React.createElement(Harness, { organizationId: 'org-1', enabled: false, resultRef })
+      );
+    });
+
+    expect(mocks.queryCalls.map(options => options.enabled)).toEqual([false, false, false]);
+    expect(mocks.recentCalls).toEqual([{ organizationId: 'org-1', enabled: false }]);
+    expect(requireResult(resultRef).providerQueriesResolved).toBe(true);
+  });
 });
 
 describe('useNewSessionRepos force-fresh Bitbucket cache write', () => {

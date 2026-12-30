@@ -1700,7 +1700,7 @@
       "title_one": "د کوډ بیاکتونکي د فعالولو پر مهال {{count}} زېرمتون بند شو"
     },
     "compute": {
-      "description": "هغه ماشین وټاکئ چې هر کوډ بیاکتنه پرې چلیږي. د Kilo ډیفالټ ځانګړې بیاکتنې کمپیوټ کاروي.",
+      "description": "هغه ماشین وټاکئ چې هره د کوډ بیاکتنه پرې ترسره کېږي. $t(organization.auditLog.detail.dataCollection.followSetting) د بیاکتنې ځانګړی کمپیوټ کاروي.",
       "kiloDefaultDescription": "ځانګړې بیاکتنې کمپیوټ",
       "rowTitle": "ځانګړنه",
       "rowLabel": "کمپیوټ: {{value}}",

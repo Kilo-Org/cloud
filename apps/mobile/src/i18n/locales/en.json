@@ -1597,7 +1597,7 @@
       "notConnectedReadOnly": "{{platform}} isn't connected. Ask an organization owner, admin, or billing manager to connect it."
     },
     "compute": {
-      "description": "Choose the machine each code review runs on. Kilo default uses the dedicated review compute.",
+      "description": "Choose the machine each code review runs on. $t(organization.auditLog.detail.dataCollection.followSetting) uses the dedicated review compute.",
       "kiloDefaultDescription": "Dedicated review compute",
       "rowTitle": "Allocation",
       "rowLabel": "Compute: {{value}}",

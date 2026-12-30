@@ -78,7 +78,7 @@ vi.mock('@/lib/persist/drafts', () => ({
   prCommentDraftKey: vi.fn(),
 }));
 vi.mock('@/lib/persist/use-draft-load', () => ({
-  useFencedDraftLoad: () => ({ settled: true, value: null }),
+  useFencedReplyDraftLoad: () => ({ settled: true, value: null }),
 }));
 vi.mock('@/lib/persist/use-draft-flush', () => ({ useDraftFlushOnBackground: vi.fn() }));
 vi.mock('@/lib/hooks/use-current-user-id', () => ({

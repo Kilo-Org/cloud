@@ -91,9 +91,22 @@ export default function RepoPickerScreen() {
       setBridge(nextBridge);
       setSearch('');
 
+      // A deferred fetch can publish its rows after this route mounts, so the
+      // picker follows the slot while it is focused instead of keeping the
+      // snapshot it opened on.
+      const unsubscribe = repoPickerSlot.subscribe(() => {
+        const next = repoPickerSlot.get(UNFENCED_ROUTE_KEY);
+        if (!next) {
+          return;
+        }
+        bridgeRef.current = next;
+        setBridge(current => (current === next ? current : next));
+      });
+
       // The bridge outlives a blur: `useRouteRegistry` clears this route's
       // slots when the route unmounts, so a return to a sheet that is still on
       // screen shows its options again instead of the "options expired" shell.
+      return unsubscribe;
     }, [])
   );
 
@@ -247,6 +260,11 @@ export default function RepoPickerScreen() {
     );
   }
 
+  // Loading is a property of the unfiltered row set: a search that matches none
+  // of the rows already published must keep its no-matches state while another
+  // provider is still loading.
+  const isLoading = bridge.isLoading === true && foldedRepositories.length === 0;
+
   return (
     <PickerSheet
       title={t('agentChat.repoPicker.title')}
@@ -263,7 +281,8 @@ export default function RepoPickerScreen() {
         />
       }
     >
-      {listItems.length === 0 ? (
+      {isLoading && <EmptyState icon={Info} title={t('common.loading')} />}
+      {!isLoading && listItems.length === 0 && (
         <EmptyState
           icon={deferredSearch.trim() ? SearchX : Info}
           title={
@@ -286,7 +305,8 @@ export default function RepoPickerScreen() {
             )
           }
         />
-      ) : (
+      )}
+      {!isLoading && listItems.length > 0 && (
         // No wrapping View: react-native-screens honors the formSheet header
         // only when [header, scroll view] are the content's direct children,
         // so the list itself carries the sheet background. The list owns the

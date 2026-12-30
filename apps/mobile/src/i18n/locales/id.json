@@ -1130,7 +1130,7 @@
       "description_other": "Code Reviewer diaktifkan untuk repositori lain yang kamu pilih. Repositori di bawah ini tidak dapat disiapkan dan telah dihapus dari pilihanmu:"
     },
     "compute": {
-      "description": "Pilih mesin tempat setiap tinjauan kode dijalankan. Default Kilo menggunakan komputasi tinjauan khusus.",
+      "description": "Pilih mesin tempat setiap tinjauan kode dijalankan. $t(organization.auditLog.detail.dataCollection.followSetting) menggunakan komputasi tinjauan khusus.",
       "kiloDefaultDescription": "Komputasi tinjauan khusus",
       "rowTitle": "Alokasi",
       "rowLabel": "Komputasi: {{value}}",

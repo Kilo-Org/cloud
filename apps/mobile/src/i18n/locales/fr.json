@@ -1112,7 +1112,7 @@
       "title_one": "{{count}} dépôt a été désactivé lors de l'activation du réviseur de code"
     },
     "compute": {
-      "description": "Choisissez la machine sur laquelle chaque revue de code s'exécute. Par défaut, Kilo utilise l'infrastructure de calcul dédiée aux revues.",
+      "description": "Choisissez la machine sur laquelle s'exécute chaque revue de code. $t(organization.auditLog.detail.dataCollection.followSetting) utilise le calcul dédié aux revues.",
       "kiloDefaultDescription": "Infrastructure de calcul dédiée aux revues",
       "rowTitle": "Allocation",
       "rowLabel": "Calcul : {{value}}",

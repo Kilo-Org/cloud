@@ -1170,7 +1170,7 @@
       "title_one": "تم إيقاف {{count}} من المستودعات أثناء تفعيل مراجع الكود"
     },
     "compute": {
-      "description": "اختر الجهاز الذي تعمل عليه كل مراجعة شفرة. يستخدم الإعداد الافتراضي لـ Kilo حوسبة المراجعة المخصصة.",
+      "description": "اختر الجهاز الذي تُشغّل عليه كل مراجعة كود. $t(organization.auditLog.detail.dataCollection.followSetting) يستخدم موارد الحوسبة المخصصة للمراجعة.",
       "kiloDefaultDescription": "حوسبة المراجعة المخصصة",
       "rowTitle": "التخصيص",
       "rowLabel": "الحوسبة: {{value}}",

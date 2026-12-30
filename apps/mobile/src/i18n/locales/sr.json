@@ -1734,7 +1734,7 @@
       "title_one": "{{count}} repozitorijum je isključen prilikom omogućavanja Code Reviewer-a"
     },
     "compute": {
-      "description": "Izaberi mašinu na kojoj se pokreće svaki pregled koda. Kilo podrazumevano koristi namenske računarske resurse za preglede.",
+      "description": "Izaberi mašinu na kojoj se pokreće svaki pregled koda. $t(organization.auditLog.detail.dataCollection.followSetting) koristi namenski računar za preglede.",
       "kiloDefaultDescription": "Namenski računarski resursi za preglede",
       "rowTitle": "Alokacija",
       "rowLabel": "Računarski resursi: {{value}}",

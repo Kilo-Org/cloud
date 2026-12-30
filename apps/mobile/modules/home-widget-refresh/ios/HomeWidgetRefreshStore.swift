@@ -143,51 +143,48 @@ enum HomeWidgetRefreshStore {
   }
 
   static let revocationConcurrency = 4
+  /// Separate from the state lock: held across the network requests so the app
+  /// and widget never claim the same queued grant, without blocking snapshot
+  /// reads while a request is in flight.
+  static let revocationLockURL = group.flatMap {
+    FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0)
+  }?.appendingPathComponent("home-widget-revocation.lock")
 
-  static func revokeRetired() async {
-    guard let queue = (try? locked { _ in try protectedJSON(revocationQuery) }) as? [String: [String: Any]] else { return }
-    let now = HomeWidgetUts.now
-    var batch: [(id: String, grant: [String: Any])] = []
-    for (id, grant) in queue {
-      if let heldUntil = grant["heldUntil"] as? Double, heldUntil > now { continue }
-      batch.append((id, grant))
-    }
-    guard !batch.isEmpty else { return }
-    let revoked: [(id: String, token: String)] = await withTaskGroup(of: (id: String, token: String)?.self) { group in
-      var next = 0
-      var active = 0
-      var results: [(id: String, token: String)] = []
-      while next < batch.count || active > 0 {
-        while active < revocationConcurrency && next < batch.count {
-          let (id, grant) = batch[next]
-          next += 1
-          active += 1
-          group.addTask {
-            guard await HomeWidgetUts.revoke(grant) else { return nil }
-            return (id, grant["refreshToken"] as? String ?? "")
-          }
-        }
-        if let result = await group.next() {
-          active -= 1
-          if let result { results.append(result) }
-        }
-      }
-      return results
-    }
-    guard !revoked.isEmpty else { return }
-    try? locked { _ in
-      guard var remaining = try protectedJSON(revocationQuery) else { return }
-      var changed = false
-      for (id, token) in revoked {
-        guard let stored = remaining[id] as? [String: Any],
-              stored["refreshToken"] as? String == token else { continue }
-        remaining.removeValue(forKey: id)
-        changed = true
-      }
-      guard changed else { return }
+  private static func claimRevocations(now: Double, limit: Int) -> [HomeWidgetRevocationDrain.Claimed]? {
+    var available = false
+    let batch: [HomeWidgetRevocationDrain.Claimed] = (try? locked { _ -> [HomeWidgetRevocationDrain.Claimed] in
+      available = true
+      guard var queue = try protectedJSON(revocationQuery) as? HomeWidgetRevocationDrain.Queue else { return [] }
+      let claimed = HomeWidgetRevocationDrain.claim(&queue, now: now, limit: limit)
+      if !claimed.isEmpty { try writeProtected(revocationQuery, queue) }
+      return claimed
+    }) ?? []
+    return available ? batch : nil
+  }
+
+  private static func reconcileRevocations(_ revoked: [(id: String, token: String)]) {
+    _ = try? locked { _ in
+      guard var remaining = try protectedJSON(revocationQuery) as? HomeWidgetRevocationDrain.Queue,
+            HomeWidgetRevocationDrain.reconcile(&remaining, revoked: revoked) else { return }
       if remaining.isEmpty { SecItemDelete(revocationQuery as CFDictionary) }
       else { try writeProtected(revocationQuery, remaining) }
     }
+  }
+
+  static func revokeRetired(limit: Int = Int.max) async {
+    let ownership = HomeWidgetAdvisoryLock(path: revocationLockURL?.path)
+    await HomeWidgetRevocationDrain.run(
+      limit: limit,
+      dependencies: HomeWidgetRevocationDrain.Dependencies(
+        claim: { now, limit in claimRevocations(now: now, limit: limit) },
+        reconcile: { revoked in reconcileRevocations(revoked) },
+        acquireOwnership: { ownership.acquire() },
+        releaseOwnership: { ownership.release() },
+        revoke: { grant in await HomeWidgetUts.revoke(grant) },
+        now: { HomeWidgetUts.now },
+        concurrency: revocationConcurrency
+      )
+    )
   }
 
   static func prepareUtsGrant(_ id: String, _ scope: String) throws -> String {
@@ -568,7 +565,11 @@ enum HomeWidgetRefreshStore {
   }
 
   static func refresh() async {
+    // Drain one bounded revocation batch off the snapshot path and await it before
+    // finishing, so WidgetKit cannot suspend the extension mid-revocation.
+    async let revocations: Void = revokeRetired(limit: 2)
     await refreshSnapshot()
+    await revocations
   }
 
   /// Fetches and stores one snapshot for the active configuration, if any.

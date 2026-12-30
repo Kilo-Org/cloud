@@ -1700,7 +1700,7 @@
       "title_one": "Na-off ang {{count}} repository habang ine-enable ang Tagasuri ng code"
     },
     "compute": {
-      "description": "Piliin ang makina kung saan tumatakbo ang bawat pagsusuri ng code. Ginagamit ng Kilo default ang dedikadong compute para sa pagsusuri.",
+      "description": "Piliin ang makina kung saan tumatakbo ang bawat pagsusuri ng code. Ginagamit ng $t(organization.auditLog.detail.dataCollection.followSetting) ang dedikadong compute para sa pagsusuri.",
       "kiloDefaultDescription": "Dedikadong compute para sa pagsusuri",
       "rowTitle": "Alokasyon",
       "rowLabel": "Compute: {{value}}",

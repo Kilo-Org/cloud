@@ -113,7 +113,7 @@ async function seedFixture() {
   });
 }
 
-async function setStaleAllowlist(...organizationIds: string[]) {
+async function setOrgFeature(...organizationIds: string[]) {
   const config = { organization_features: { org_permission_policy: organizationIds } };
   await db
     .insert(ai_gateway_config)
@@ -244,6 +244,7 @@ describe('named organization policy group guard', () => {
     const [existing] = await db.select().from(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
     originalConfig = existing?.config;
     fixture = await seedFixture();
+    await setOrgFeature(fixture.organizationId);
   });
 
   afterEach(async () => {
@@ -418,16 +419,24 @@ describe('named organization policy group guard', () => {
     }
   });
 
-  it('guards named-policy group writers even when the stale allowlist omits the organization', async () => {
-    const { organizationId } = fixture;
+  it('lets bearer group writers proceed when the organization feature is off', async () => {
+    const { organizationId, otherLinked } = fixture;
     const before = await readState(organizationId);
-    await setStaleAllowlist();
+    await setOrgFeature();
 
-    for (const writer of groupWriters) {
-      await expect(writer.run(fixture, false)).rejects.toMatchObject(browserSessionRequired);
-    }
+    for (const writer of groupWriters) await writer.run(fixture, false);
 
-    expect(await readState(organizationId)).toEqual(before);
+    const after = await readState(organizationId);
+    expect(after.settings[0].policy_revision).toBe(
+      before.settings[0].policy_revision + groupWriters.length
+    );
+    expect(after.groupLinks).toEqual(
+      before.groupLinks.filter(link => link.group_id !== otherLinked.id)
+    );
+    expect(after.audits.map(audit => audit.action).sort()).toEqual(
+      groupWriters.map(writer => writer.action).sort()
+    );
+    expect(after.audits.map(audit => audit.message).join('\n')).not.toContain('named policies:');
   });
 
   it('does not guard same-set replacements or an unchanged linked group when another group changes', async () => {

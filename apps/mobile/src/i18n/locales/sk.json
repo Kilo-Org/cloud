@@ -1768,7 +1768,7 @@
       "title_one": "Pri zapnutí funkcie Kontrola kódu bol vypnutý {{count}} repozitár"
     },
     "compute": {
-      "description": "Vyberte stroj, na ktorom sa spustí každá kontrola kódu. Predvolená možnosť Kilo používa vyhradené výpočtové prostredie na kontrolu.",
+      "description": "Vyberte stroj, na ktorom sa každá kontrola kódu spúšťa. $t(organization.auditLog.detail.dataCollection.followSetting) používa vyhradený výpočtový výkon na kontrolu.",
       "kiloDefaultDescription": "Vyhradené výpočtové prostredie na kontrolu",
       "rowTitle": "Alokácia",
       "rowLabel": "Výpočtové prostredie: {{value}}",

@@ -117,8 +117,11 @@ jobs:
       queue: max
       cancel-in-progress: false
     environment: cloud-agent-runtime-publication
-    # publish-runtime.ts builds and verifies linux/amd64 containers (`docker run --platform
-    # linux/amd64`) without QEMU emulation; temporary allowlisted x86_64 Blacksmith runner until switched to KWF.
+    # publish-runtime.ts builds and verifies linux/amd64 containers without QEMU emulation.
+    # Its verifier runs `docker run --add-host host.docker.internal:host-gateway` against a
+    # server bound inside this runner's network namespace; the cold KWF runner container is
+    # on Docker bridge networking with only docker.sock mounted, so host-gateway cannot
+    # reach that server. Keep this on the allowlisted x86_64 Blacksmith runner.
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 45
     permissions:

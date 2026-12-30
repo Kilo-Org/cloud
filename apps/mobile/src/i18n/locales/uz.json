@@ -1700,7 +1700,7 @@
       "title_one": "Kod tekshiruvchisini yoqishda {{count}} repozitoriya o'chirib qo'yildi"
     },
     "compute": {
-      "description": "Har bir kod ko‘rib chiqish bajariladigan mashinani tanlang. Kilo standarti ko‘rib chiqish uchun maxsus hisoblash resursidan foydalanadi.",
+      "description": "Har bir kodni ko‘rib chiqish jarayoni ishlaydigan mashinani tanlang. $t(organization.auditLog.detail.dataCollection.followSetting) ajratilgan ko‘rib chiqish hisoblash resursidan foydalanadi.",
       "kiloDefaultDescription": "Ko‘rib chiqish uchun maxsus hisoblash resursi",
       "rowTitle": "Ajratma",
       "rowLabel": "Hisoblash: {{value}}",

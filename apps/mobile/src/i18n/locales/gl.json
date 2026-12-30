@@ -1700,7 +1700,7 @@
       "title_one": "{{count}} repositorio quedou desactivado ao activar o Revisor de código"
     },
     "compute": {
-      "description": "Escolle a máquina na que se executa cada revisión de código. O valor predeterminado de Kilo usa a computación dedicada para as revisións.",
+      "description": "Escolle a máquina na que se executa cada revisión de código. $t(organization.auditLog.detail.dataCollection.followSetting) usa o recurso de computación dedicado ás revisións.",
       "kiloDefaultDescription": "Computación dedicada para revisións",
       "rowTitle": "Asignación",
       "rowLabel": "Computación: {{value}}",

@@ -1700,7 +1700,7 @@
       "title_one": "I whakawetohia {{count}} pūranga i te wā e whakahohea ana te Kaiarotake waehere"
     },
     "compute": {
-      "description": "Kōwhiria te mīhini e rere ai ia arotake waehere. Ka whakamahia e te taunoa o Kilo te rorohiko arotake motuhake.",
+      "description": "Kōwhiria te mīhini e whakahaerehia ai ia arotake waehere. Ka whakamahia e $t(organization.auditLog.detail.dataCollection.followSetting) te rorohiko arotake motuhake.",
       "kiloDefaultDescription": "Rorohiko arotake motuhake",
       "rowTitle": "Tohanga",
       "rowLabel": "Rorohiko: {{value}}",

@@ -1700,7 +1700,7 @@
       "title_one": "کوڈ کا جائزہ کار فعال کرنے کے دوران {{count}} ریپوزٹری بند کر دی گئی تھی"
     },
     "compute": {
-      "description": "وہ مشین منتخب کریں جس پر ہر کوڈ جائزہ چلتا ہے۔ Kilo ڈیفالٹ مخصوص جائزہ کمپیوٹ استعمال کرتا ہے۔",
+      "description": "وہ مشین منتخب کریں جس پر ہر کوڈ جائزہ چلتا ہے۔ $t(organization.auditLog.detail.dataCollection.followSetting) مخصوص جائزہ کمپیوٹ استعمال کرتا ہے۔",
       "kiloDefaultDescription": "مخصوص جائزہ کمپیوٹ",
       "rowTitle": "ایلوکیشن",
       "rowLabel": "کمپیوٹ: {{value}}",

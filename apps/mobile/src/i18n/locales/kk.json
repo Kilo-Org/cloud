@@ -1700,7 +1700,7 @@
       "title_one": "Код тексерушіні қосу кезінде {{count}} репозиторий өшірілді"
     },
     "compute": {
-      "description": "Әрбір кодты тексеру қай машинада орындалатынын таңдаңыз. Kilo әдепкісі арнайы тексеру есептеуін пайдаланады.",
+      "description": "Әрбір код тексеруі орындалатын машинаны таңдаңыз. $t(organization.auditLog.detail.dataCollection.followSetting) арнайы тексеру есептеуін пайдаланады.",
       "kiloDefaultDescription": "Арнайы тексеру есептеуі",
       "rowTitle": "Бөлініс",
       "rowLabel": "Есептеу: {{value}}",

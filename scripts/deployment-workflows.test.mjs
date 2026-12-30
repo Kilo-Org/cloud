@@ -94,6 +94,10 @@ const kwfColdSpotRunners = new Set([
   `\${{ ${kwfMainEventsColdSpotGuard} && 'kwf-gcp-spot-4vcpu' || (${kwfFallbacks[0]}) }}`,
   `\${{ ${kwfMainEventsColdSpotGuard} && 'kwf-gcp-spot-8vcpu' || (${kwfFallbacks[2]}) }}`,
 ]);
+const kwfMainEventsStandardRunner = fallback =>
+  `\${{ ${kwfMainEventsColdSpotGuard} && 'kwf-gcp-standard-4vcpu' || (${fallback}) }}`;
+const kwfIssueCommentFastRunner = fallback =>
+  `\${{ github.event_name == 'issue_comment' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && ${kwfTrustedFastCore} || (${fallback}) }}`;
 const defaultFallback = kwfFallbacks[0];
 const mediumFallback = kwfFallbacks[1];
 const largeFallback = kwfFallbacks[2];
@@ -107,6 +111,8 @@ const canonicalKwfRunner = runner =>
         kwfMixedRunner('warm', fallback),
         kwfMainEventsFastRunner(fallback),
         kwfMergeGroupFastRunner(fallback),
+        kwfMainEventsStandardRunner(fallback),
+        kwfIssueCommentFastRunner(fallback),
       ];
       return allowed.includes(runner);
     }));
@@ -481,6 +487,63 @@ test('migrated jobs route only allowed events to KWF pools and fail closed other
     const expected = kwfMixedRunner(tier, fallback);
     assert.equal(runner, expected, `${location} uses the canonical KWF runner expression`);
   }
+});
+
+test('temporary Blacksmith jobs route trusted events to KWF runners and fail closed otherwise', () => {
+  const standard = kwfMainEventsStandardRunner(defaultFallback);
+  const fast = kwfMainEventsFastRunner(defaultFallback);
+  const issueComment = kwfIssueCommentFastRunner(defaultFallback);
+  const x64Standard = kwfMainEventsStandardRunner(x64Fallback);
+  const jobs = [
+    ['kilo-app-release', 'build-and-submit', standard, 'kwf-gcp-standard-4vcpu'],
+    ['kilo-app-release', 'changelog', fast, 'kwf-ss-fast-16vcpu'],
+    ['kilo-mcp-catalog', 'catalog-index-admission', standard, 'kwf-gcp-standard-4vcpu'],
+    ['kilo-mcp-release', 'tag', fast, 'kwf-ss-fast-16vcpu'],
+    ['decide-vercel-apps', 'verify', fast, 'kwf-ss-fast-16vcpu'],
+    ['deploy-cloud-agent-next', 'deploy', x64Standard, 'kwf-gcp-standard-4vcpu'],
+  ];
+  for (const [file, name, expression, trustedLabel] of jobs) {
+    const location = `${file}.yml:${name}`;
+    assert.equal(workflow(file).jobs[name]['runs-on'], expression, location);
+    for (const event of ['push', 'schedule', 'workflow_dispatch', 'workflow_run']) {
+      assert.equal(routeKwfRunner(expression, { event }), trustedLabel, `${location} ${event}`);
+    }
+    assert.equal(
+      routeKwfRunner(expression, { event: 'push', ref: 'refs/heads/feature' }),
+      'ubuntu-latest',
+      `${location} keeps non-main pushes off KWF`
+    );
+    assert.equal(
+      routeKwfRunner(expression, { event: 'workflow_dispatch', repository: 'Kilo-Org/kilocode' }),
+      'ubuntu-latest',
+      `${location} keeps other repositories off KWF`
+    );
+  }
+  assert.equal(
+    routeKwfRunner(issueComment, { event: 'issue_comment' }),
+    'kwf-ss-fast-16vcpu',
+    'issue_comment on Kilo-Org/cloud main routes to the KWF fast pool'
+  );
+  assert.equal(
+    routeKwfRunner(issueComment, { event: 'issue_comment', ref: 'refs/heads/feature' }),
+    'ubuntu-latest',
+    'issue_comment off main keeps the Blacksmith fallback'
+  );
+  assert.equal(
+    routeKwfRunner(issueComment, { event: 'issue_comment', repository: 'Kilo-Org/kilocode' }),
+    'ubuntu-latest',
+    'issue_comment in another repository keeps the Blacksmith fallback'
+  );
+  assert.equal(
+    routeKwfRunner(issueComment, { event: 'issue_comment', vars: disabledKwfLabels }),
+    'ubuntu-latest',
+    'issue_comment falls back when the KWF labels are unset'
+  );
+  assert.equal(
+    workflow('meta-janitor-approve').jobs.approve['runs-on'],
+    issueComment,
+    'meta-janitor-approve.yml:approve uses the issue_comment KWF fast runner'
+  );
 });
 
 // The upload's predeploy, skipped when the bundle gate already built the entry
@@ -5143,7 +5206,7 @@ test('a Vercel app stages only when its own build inputs changed', () => {
   // The Vercel OIDC exchange is the only token source: the workflow declares no secret.
   assert.equal(appGate.on.workflow_call.secrets, undefined);
   for (const [job, expectedRunner] of [
-    ['verify', 'blacksmith-2vcpu-ubuntu-2404'],
+    ['verify', kwfMainEventsFastRunner(defaultFallback)],
     ['decide', "${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-latest' }}"],
   ]) {
     assert.equal(appGate.jobs[job]['timeout-minutes'], 8);
@@ -9290,13 +9353,14 @@ test('the pinned Vercel CLI resolves Vercel CLI OIDC app tokens', () => {
   assert.match(installStep.run, /aarch64\|arm64\)/);
   assert.match(
     installStep.run,
-    /tar -xzf "\$tarball" -C "\$stage" --no-same-owner --no-same-permissions package\/package\.json package\/bin\/vercel/
+    /tar -xzf "\$tarball" -C "\$arch_stage" --no-same-owner --no-same-permissions package\/package\.json package\/bin\/vercel/
   );
+  assert.match(installStep.run, /for arch in x64 arm64; do/);
   assert.match(installStep.run, /7f454c46/);
   assert.match(installStep.run, /sha256sum --check --strict --quiet/);
   assert.match(installStep.run, /"\$native" --version/);
   assert.match(installStep.run, /rm -rf "\$VERCEL_CLI_PREFIX"/);
-  assert.match(installStep.run, /cp "\$native" "\$VERCEL_CLI_PREFIX\/bin\/vercel"/);
+  assert.match(installStep.run, /cp "\$native" "\$VERCEL_CLI_PREFIX\/bin\/vercel-\$\{arch\}"/);
   assert.doesNotMatch(installStep.run, /dist\/vc\.js/);
   // Integrity verification must happen before extraction, and binary SHA-256
   // verification must happen before executing --version.
@@ -9344,7 +9408,7 @@ test('the pinned Vercel CLI resolves Vercel CLI OIDC app tokens', () => {
     );
     writeFileSync(
       join(fakeBin, 'curl'),
-      '#!/usr/bin/env bash\nout=""\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = "-o" ]; then out="$2"; shift 2; continue; fi\n  shift\ndone\ncp "$FAKE_TARBALL" "$out"\n',
+      '#!/usr/bin/env bash\nout=""\nurl=""\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = "-o" ]; then out="$2"; shift 2; continue; fi\n  url="$1"\n  shift\ndone\ncase "$url" in\n  *-linux-arm64-*) cp "${FAKE_TARBALL_ARM64:-$FAKE_TARBALL}" "$out" ;;\n  *) cp "${FAKE_TARBALL_X64:-$FAKE_TARBALL}" "$out" ;;\nesac\n',
       { mode: 0o755 }
     );
     writeFileSync(
@@ -9416,19 +9480,35 @@ test('the pinned Vercel CLI resolves Vercel CLI OIDC app tokens', () => {
       )[0];
       const fixtureVersion = envVersionLine.match(/\d+\.\d+(?:\.\d+)?/)?.[0];
       assert.ok(fixtureVersion, `unexpected env --version output: ${envVersionLine}`);
-      const valid = buildFixtureTarball('valid', fixtureVersion, readFileSync(envBin));
+      const validX64 = buildFixtureTarball('valid-x64', fixtureVersion, readFileSync(envBin));
+      const validArm64 = buildFixtureTarball('valid-arm64', fixtureVersion, elfStub);
       const ok = runInstall({
-        FAKE_TARBALL: valid.tgzPath,
+        FAKE_TARBALL_X64: validX64.tgzPath,
+        FAKE_TARBALL_ARM64: validArm64.tgzPath,
         VERCEL_VERSION: fixtureVersion,
-        VERCEL_TARBALL_INTEGRITY_X64: valid.sri,
-        VERCEL_BINARY_SHA256_X64: valid.binSha256,
+        VERCEL_TARBALL_INTEGRITY_X64: validX64.sri,
+        VERCEL_BINARY_SHA256_X64: validX64.binSha256,
+        VERCEL_TARBALL_INTEGRITY_ARM64: validArm64.sri,
+        VERCEL_BINARY_SHA256_ARM64: validArm64.binSha256,
       });
       assert.equal(ok.status, 0, ok.stdout + ok.stderr);
-      const installedBin = join(runnerTemp, 'vercel-cli', 'bin', 'vercel');
+      const installedX64 = join(runnerTemp, 'vercel-cli', 'bin', 'vercel-x64');
+      const installedArm64 = join(runnerTemp, 'vercel-cli', 'bin', 'vercel-arm64');
+      const installedLauncher = join(runnerTemp, 'vercel-cli', 'bin', 'vercel');
       assert.equal(
-        createHash('sha256').update(readFileSync(installedBin)).digest('hex'),
-        valid.binSha256
+        createHash('sha256').update(readFileSync(installedX64)).digest('hex'),
+        validX64.binSha256
       );
+      assert.equal(
+        createHash('sha256').update(readFileSync(installedArm64)).digest('hex'),
+        validArm64.binSha256
+      );
+      const dispatched = spawnSync(installedLauncher, ['--version'], {
+        encoding: 'utf8',
+        env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ''}` },
+      });
+      assert.equal(dispatched.status, 0, dispatched.stdout + dispatched.stderr);
+      assert.match(dispatched.stdout, new RegExp(fixtureVersion));
 
       const githubOutput = join(root, 'github-output');
       writeFileSync(githubOutput, '');
@@ -9443,10 +9523,12 @@ test('the pinned Vercel CLI resolves Vercel CLI OIDC app tokens', () => {
       const entries = execFileSync(realTar, ['-tzf', tgzPath], { encoding: 'utf8' })
         .split('\n')
         .filter(Boolean);
-      assert.ok(
-        entries.includes('./bin/vercel'),
-        `unexpected packed entries: ${entries.join(', ')}`
-      );
+      for (const expectedEntry of ['./bin/vercel', './bin/vercel-x64', './bin/vercel-arm64']) {
+        assert.ok(
+          entries.includes(expectedEntry),
+          `unexpected packed entries: ${entries.join(', ')}`
+        );
+      }
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -9980,7 +10062,7 @@ test('runtime publication keeps the environment, admission and exact-SHA contrac
   assert.equal(publish['runs-on'], 'blacksmith-4vcpu-ubuntu-2404');
   assert.equal(
     workflow('deploy-cloud-agent-next').jobs.deploy['runs-on'],
-    'blacksmith-4vcpu-ubuntu-2404'
+    kwfMainEventsStandardRunner(x64Fallback)
   );
   // STS verifies the GitHub environment at mint time; a mismatch is refused.
   assert.equal(publish.environment, 'cloud-agent-runtime-publication');

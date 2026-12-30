@@ -1138,7 +1138,7 @@
       "title_one": "{{count}} Repository wurde beim Aktivieren von Code Reviewer deaktiviert"
     },
     "compute": {
-      "description": "Wähle den Computer aus, auf dem jedes Code-Review ausgeführt wird. Die Kilo-Standardoption nutzt die dedizierte Compute für Reviews.",
+      "description": "Wähle die Maschine aus, auf der jede Code-Prüfung läuft. $t(organization.auditLog.detail.dataCollection.followSetting) verwendet die dedizierte Rechenressource für Prüfungen.",
       "kiloDefaultDescription": "Dedizierte Compute für Reviews",
       "rowTitle": "Zuweisung",
       "rowLabel": "Compute: {{value}}",

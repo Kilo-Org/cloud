@@ -24,9 +24,8 @@ export function isPlatformIntegrationHealthy(
 
 type PlatformIntegrationSuspensionState = Pick<
   PlatformIntegrationHealthState,
-  'integration_status'
-> &
-  Partial<Pick<PlatformIntegrationHealthState, 'suspended_at'>>;
+  'integration_status' | 'suspended_at'
+>;
 
 export function isPlatformIntegrationSuspended(
   integration: PlatformIntegrationSuspensionState | null | undefined

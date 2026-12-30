@@ -43,13 +43,12 @@ export type PlatformIntegrationSetupStatus = {
 
 export type PlatformIntegrationSetupStatusSource = Pick<
   PlatformIntegration,
-  'platform' | 'integration_status' | 'platform_account_login'
+  'platform' | 'integration_status' | 'platform_account_login' | 'suspended_at'
 > &
   Partial<
     Pick<
       PlatformIntegration,
       | 'integration_type'
-      | 'suspended_at'
       | 'auth_invalid_at'
       | 'github_disconnected_at'
       | 'github_connection_role'

@@ -48,8 +48,11 @@ import {
 import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   connectedInstancesResponseSchema,
+  INSTANCES_ACTIVE_PATH,
   interruptTicketResponseSchema,
   rosterSelectionSchema,
+  SCOPED_INTERRUPT_PATH,
+  SCOPED_INTERRUPT_TICKET_PATH,
   STORED_SESSION_ID_MAX_LENGTH,
   webTicketResponseSchema,
 } from '@kilocode/session-ingest-contracts';
@@ -1015,7 +1018,7 @@ export const activeSessionsRouter = createTRPCRouter({
             audience: SESSION_INGEST_AUDIENCE,
             expiresIn: 60 * 60,
           });
-      const url = `${workerUrl}/api/instances/active`;
+      const url = `${workerUrl}${INSTANCES_ACTIVE_PATH}`;
 
       let response: Response;
       try {
@@ -1157,11 +1160,11 @@ export const activeSessionsRouter = createTRPCRouter({
         signal,
         input.organizationId
       );
-      const root = `${sessionIngestWorkerUrl()}/api/sessions/active/scoped`;
+      const root = sessionIngestWorkerUrl();
       async function send(path: string, input: unknown): Promise<Response> {
         try {
           return await fetchWithinBudget(
-            `${root}/${path}`,
+            `${root}${path}`,
             {
               method: 'POST',
               headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -1200,13 +1203,13 @@ export const activeSessionsRouter = createTRPCRouter({
           message: 'Could not reach the live CLI session',
         });
       }
-      let response = await send('interrupt', { ...input, command: 'interrupt' });
+      let response = await send(SCOPED_INTERRUPT_PATH, { ...input, command: 'interrupt' });
       if (response.status === 400) {
         // Pre-collapse session-ingest workers reject direct selection bodies. Keep the
         // two-step ticket flow as a fallback until every worker accepts the single request.
         await response.body?.cancel().catch(() => undefined);
         const minted = await expectStatus(
-          await send('interrupt-ticket', { ...input, command: 'interrupt' }),
+          await send(SCOPED_INTERRUPT_TICKET_PATH, { ...input, command: 'interrupt' }),
           201
         );
         let rawTicket: unknown;
@@ -1223,7 +1226,7 @@ export const activeSessionsRouter = createTRPCRouter({
         const ticket = interruptTicketResponseSchema.safeParse(rawTicket);
         if (!ticket.success)
           throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid interrupt ticket' });
-        response = await send('interrupt', ticket.data);
+        response = await send(SCOPED_INTERRUPT_PATH, ticket.data);
       }
       await expectStatus(response, 204);
       return { interrupted: true };

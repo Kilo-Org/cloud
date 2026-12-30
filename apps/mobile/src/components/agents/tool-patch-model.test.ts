@@ -540,6 +540,31 @@ garbage
 ${ENVELOPE.close}`;
     expect(buildToolPatchModel(makePatchPart('apply_patch', patchText))).toBeNull();
   });
+
+  it('does not split or replace all on the full patch text for large capped patches', () => {
+    const body = updateFileWithContextLines('src/big.ts', PATCH_TOTAL_LINE_CAP + 500);
+    const patchText = `${ENVELOPE.open}${body}\n${ENVELOPE.close}`;
+    const splitSpy = vi.spyOn(String.prototype, 'split');
+    const replaceAllSpy = vi.spyOn(String.prototype, 'replaceAll');
+    try {
+      const model = mustBe(buildToolPatchModel(makePatchPart('apply_patch', patchText)), 'model');
+      expect(model.truncated).toBe(true);
+      expect(model.files).toHaveLength(1);
+      const file = model.files[0];
+      if (!file) {
+        throw new Error('file missing');
+      }
+      expect(file.lines).toHaveLength(PATCH_FILE_LINE_CAP);
+      expect(file.lines.at(-1)).toMatchObject({ type: 'context', text: 'line500' });
+      const receivesFullPatch = (spy: { mock: { contexts: unknown[] } }) =>
+        spy.mock.contexts.some(context => String(context) === patchText);
+      expect(receivesFullPatch(splitSpy)).toBe(false);
+      expect(receivesFullPatch(replaceAllSpy)).toBe(false);
+    } finally {
+      splitSpy.mockRestore();
+      replaceAllSpy.mockRestore();
+    }
+  });
 });
 
 describe('shared apply-patch grammar', () => {

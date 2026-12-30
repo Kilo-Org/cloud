@@ -23,9 +23,12 @@ import { formatRelativeTime, formatMicrodollars } from '@/lib/admin-utils';
 import { CopyTextButton } from '@/components/admin/CopyEmailButton';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import type { AccountDeduplicationResponse } from '../api/account-deduplication/route';
+import { parsePageNumber } from '@kilocode/web-shared/types/pagination';
+import {
+  ACCOUNT_DEDUPLICATION_DEFAULT_LIMIT,
+  ACCOUNT_DEDUPLICATION_MIN_ACCOUNTS,
+} from '@/lib/admin/account-deduplication-query';
 
-const PAGE_SIZE = 20;
-const DEFAULT_MIN_ACCOUNTS = 2;
 const MIN_ACCOUNTS_DEBOUNCE_MS = 300;
 
 interface AccountDeduplicationTableState {
@@ -36,8 +39,9 @@ interface AccountDeduplicationTableState {
 
 function parseMinAccounts(value: string | null | undefined): number {
   return Math.max(
-    DEFAULT_MIN_ACCOUNTS,
-    parseInt(value ?? String(DEFAULT_MIN_ACCOUNTS), 10) || DEFAULT_MIN_ACCOUNTS
+    ACCOUNT_DEDUPLICATION_MIN_ACCOUNTS,
+    parseInt(value ?? String(ACCOUNT_DEDUPLICATION_MIN_ACCOUNTS), 10) ||
+      ACCOUNT_DEDUPLICATION_MIN_ACCOUNTS
   );
 }
 
@@ -45,7 +49,7 @@ function parseTableState(searchParams: {
   get(name: string): string | null;
 }): AccountDeduplicationTableState {
   return {
-    page: Math.max(1, parseInt(searchParams.get('page') ?? '1', 10) || 1),
+    page: parsePageNumber(searchParams.get('page')),
     minAccounts: parseMinAccounts(searchParams.get('minAccounts')),
     hideAllBlocked: searchParams.get('hideAllBlocked') === 'true',
   };
@@ -57,7 +61,7 @@ function applyTableStateUpdates(
 ): AccountDeduplicationTableState {
   const next = { ...state };
   if (updates.page !== undefined) {
-    next.page = Math.max(1, parseInt(updates.page, 10) || 1);
+    next.page = parsePageNumber(updates.page);
   }
   if (updates.minAccounts !== undefined) {
     next.minAccounts = parseMinAccounts(updates.minAccounts);
@@ -146,7 +150,7 @@ export function AccountDeduplicationTable() {
     queryFn: async ({ signal }) => {
       const params = new URLSearchParams({
         page: String(page),
-        limit: String(PAGE_SIZE),
+        limit: String(ACCOUNT_DEDUPLICATION_DEFAULT_LIMIT),
         minAccounts: String(minAccounts),
         hideAllBlocked: String(hideAllBlocked),
       });
@@ -183,7 +187,7 @@ export function AccountDeduplicationTable() {
           <Input
             id="min-accounts"
             type="number"
-            min={2}
+            min={ACCOUNT_DEDUPLICATION_MIN_ACCOUNTS}
             value={minAccountsInput}
             onChange={e => {
               const raw = e.target.value;
@@ -191,7 +195,7 @@ export function AccountDeduplicationTable() {
               setMinAccountsInput(raw);
               clearDebounceTimer();
               const parsed = parseInt(raw, 10);
-              if (!Number.isInteger(parsed) || parsed < 2) return;
+              if (!Number.isInteger(parsed) || parsed < ACCOUNT_DEDUPLICATION_MIN_ACCOUNTS) return;
               debounceTimerRef.current = setTimeout(() => {
                 debounceTimerRef.current = null;
                 if (parsed === minAccountsRef.current) return;
@@ -200,7 +204,7 @@ export function AccountDeduplicationTable() {
             }}
             onBlur={() => {
               const parsed = parseInt(minAccountsInputRef.current, 10);
-              if (Number.isInteger(parsed) && parsed >= 2) return;
+              if (Number.isInteger(parsed) && parsed >= ACCOUNT_DEDUPLICATION_MIN_ACCOUNTS) return;
               clearDebounceTimer();
               const restored = String(minAccountsRef.current);
               minAccountsInputRef.current = restored;

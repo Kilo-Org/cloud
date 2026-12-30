@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { eq } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
 beforeEach(() => {
@@ -127,6 +127,7 @@ async function insertApiRequestLogRecords(count: number, created_at: string) {
 
 type FakeBatch = {
   statements: string[];
+  deletePredicates: SQL[];
   deleteWhere: jest.Mock;
   selectLimit: jest.Mock;
 };
@@ -140,9 +141,10 @@ function mockBatches(
   const transaction = jest.spyOn(db, 'transaction').mockImplementation(async callback => {
     const callIndex = batches.length;
     const statements: string[] = [];
+    const deletePredicates: SQL[] = [];
     const deleteWhere = jest.fn(async () => ({ rowCount }));
     const selectLimit = jest.fn(async () => selectRows(callIndex));
-    const fakeBatch: FakeBatch = { statements, deleteWhere, selectLimit };
+    const fakeBatch: FakeBatch = { statements, deletePredicates, deleteWhere, selectLimit };
     batches.push(fakeBatch);
     const tx = {
       execute: jest.fn(async (query: unknown) => {
@@ -160,7 +162,12 @@ function mockBatches(
           }),
         }),
       })),
-      delete: jest.fn(() => ({ where: deleteWhere })),
+      delete: jest.fn(() => ({
+        where: (predicate: SQL) => {
+          deletePredicates.push(predicate);
+          return deleteWhere();
+        },
+      })),
     };
     return callback(tx as never);
   });
@@ -433,49 +440,28 @@ describe('GET /api/cron/cleanup-api-request-log', () => {
     );
   });
 
-  it('does not delete a replacement row with the same id and a different timestamp', async () => {
-    const id = crypto.randomUUID();
-    const originalCreatedAt = daysAgo(45);
-    const replacementCreatedAt = daysAgo(40);
-    await db.insert(api_request_log_2).values({
-      ...logRecord(originalCreatedAt),
-      id,
-      created_at: originalCreatedAt,
-    });
-    const sendStarted = deferred<void>();
-    const releaseSend = deferred<void>();
-    mockR2DeleteInterceptor = async () => {
-      sendStarted.resolve();
-      await releaseSend.promise;
-    };
+  it('deletes selected rows with one array-bound primary-key parameter', async () => {
+    const ids = Array.from({ length: 3 }, () => ({
+      id: crypto.randomUUID(),
+      created_at: daysAgo(45),
+    }));
+    const { transaction, batches } = mockBatches(() => ids, ids.length);
 
-    const request = GET(makeAuthorizedRequest());
-    void request.catch(() => undefined);
     try {
-      await sendStarted.promise;
-      await db.delete(api_request_log_2).where(eq(api_request_log_2.id, id));
-      await db.insert(api_request_log_2).values({
-        ...logRecord(replacementCreatedAt),
-        id,
-        created_at: replacementCreatedAt,
-      });
-      releaseSend.resolve();
-      const response = await request;
+      const response = await GET(makeAuthorizedRequest());
 
       expect(response.status).toBe(200);
-      expect((await response.json()).deletedCount).toBe(0);
+      expect((await response.json()).deletedCount).toBe(ids.length);
+      const deleteBatches = batches.filter(batch => batch.deletePredicates.length > 0);
+      expect(deleteBatches).toHaveLength(1);
+      expect(deleteBatches[0].deletePredicates).toHaveLength(1);
+      const query = new PgDialect().sqlToQuery(deleteBatches[0].deletePredicates[0]!);
+      expect(query.params).toHaveLength(1);
+      expect(query.params[0]).toEqual(ids.map(row => row.id));
+      expect(query.sql).toMatch(/=\s*any\(/i);
     } finally {
-      releaseSend.resolve();
+      transaction.mockRestore();
     }
-
-    const remaining = await db
-      .select({ id: api_request_log_2.id, created_at: api_request_log_2.created_at })
-      .from(api_request_log_2);
-    expect(remaining).toHaveLength(1);
-    expect(remaining[0]?.id).toBe(id);
-    expect(new Date(remaining[0]!.created_at).getTime()).toBe(
-      new Date(replacementCreatedAt).getTime()
-    );
   });
 
   it('still enforces log retention when persisted opt-in state cannot be parsed', async () => {

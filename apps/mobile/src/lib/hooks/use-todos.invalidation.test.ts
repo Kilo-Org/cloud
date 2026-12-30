@@ -19,7 +19,11 @@ const { deleteTodo, errors } = vi.hoisted(() => {
 
 vi.mock('react', async () => {
   const actual = await vi.importActual<typeof React>('react');
-  return { ...actual, useCallback: <T extends (...args: never[]) => unknown>(fn: T) => fn };
+  return {
+    ...actual,
+    useCallback: <T extends (...args: never[]) => unknown>(fn: T) => fn,
+    useMemo: <T>(factory: () => T) => factory(),
+  };
 });
 vi.mock('@tanstack/react-query', async importOriginal => {
   const actual = await importOriginal<typeof ReactQuery>();
@@ -279,10 +283,17 @@ describe('todo list mutation invalidation scopes', () => {
     }
   );
 
-  it('scopes a settings-style list update to the lists when only defaults change', async () => {
+  it('refreshes up next when list start defaults change without touching sessions or candidates', async () => {
     seedQueries();
     client.setQueryData(listsKey('org-1'), [
-      list('list-1', { name: 'Saved name', emoji: 'x', gitUrl: 'kilo-org/cloud' }),
+      list('list-1', {
+        name: 'Saved name',
+        emoji: 'x',
+        gitUrl: 'kilo-org/cloud',
+        mode: 'code',
+        model: 'model-0',
+        variant: null,
+      }),
     ]);
     const { update } = useTodoListMutations('org-1');
 
@@ -293,15 +304,66 @@ describe('todo list mutation invalidation scopes', () => {
       gitUrl: 'kilo-org/cloud',
       mode: 'code',
       model: 'model-1',
-      variant: null,
+      variant: 'high',
     });
 
     expect(isInvalidated(listsKey('org-1'))).toBe(true);
     expect(isInvalidated(listsKey('org-2'))).toBe(false);
     expect(isInvalidated(sessionKey('session-1'))).toBe(false);
-    expect(isInvalidated(upNextKey('org-1'))).toBe(false);
+    expect(isInvalidated(upNextKey('org-1'))).toBe(true);
     expect(isInvalidated(candidatesKey('session-1'))).toBe(false);
     expect(isInvalidated(itemsKey('list-1'))).toBe(false);
+  });
+
+  it('leaves up next fresh when submitted start defaults match the cached list', async () => {
+    seedQueries();
+    client.setQueryData(listsKey('org-1'), [
+      list('list-1', {
+        gitUrl: 'kilo-org/cloud',
+        mode: 'code',
+        model: 'model-1',
+        variant: 'high',
+      }),
+    ]);
+    const { update } = useTodoListMutations('org-1');
+
+    await settle(update, {
+      id: 'list-1',
+      gitUrl: 'kilo-org/cloud',
+      mode: 'code',
+      model: 'model-1',
+      variant: 'high',
+    });
+
+    expect(isInvalidated(listsKey('org-1'))).toBe(true);
+    expect(isInvalidated(upNextKey('org-1'))).toBe(false);
+    expect(isInvalidated(candidatesKey('session-1'))).toBe(false);
+    expect(isInvalidated(sessionKey('session-1'))).toBe(false);
+  });
+
+  it('conservatively refreshes up next when the previous list data is unavailable', async () => {
+    seedQueries();
+    const { update } = useTodoListMutations('org-1');
+
+    await settle(update, { id: 'list-1', mode: 'code' });
+
+    expect(isInvalidated(listsKey('org-1'))).toBe(true);
+    expect(isInvalidated(upNextKey('org-1'))).toBe(true);
+    expect(isInvalidated(candidatesKey('session-1'))).toBe(false);
+    expect(isInvalidated(sessionKey('session-1'))).toBe(false);
+  });
+
+  it('refreshes up next when only gitUrl changes', async () => {
+    seedQueries();
+    client.setQueryData(listsKey('org-1'), [list('list-1', { gitUrl: 'kilo-org/old' })]);
+    const { update } = useTodoListMutations('org-1');
+
+    await settle(update, { id: 'list-1', gitUrl: 'kilo-org/cloud' });
+
+    expect(isInvalidated(listsKey('org-1'))).toBe(true);
+    expect(isInvalidated(upNextKey('org-1'))).toBe(true);
+    expect(isInvalidated(candidatesKey('session-1'))).toBe(true);
+    expect(isInvalidated(sessionKey('session-1'))).toBe(false);
   });
 
   it('refreshes candidates when gitUrl differs from the cached list', async () => {
@@ -321,7 +383,7 @@ describe('todo list mutation invalidation scopes', () => {
 
     expect(isInvalidated(listsKey('org-1'))).toBe(true);
     expect(isInvalidated(candidatesKey('session-1'))).toBe(true);
-    expect(isInvalidated(upNextKey('org-1'))).toBe(false);
+    expect(isInvalidated(upNextKey('org-1'))).toBe(true);
     expect(isInvalidated(sessionKey('session-1'))).toBe(false);
   });
 

@@ -311,6 +311,7 @@ vi.mock('@sentry/react-native', () => ({
 /* eslint-disable import/first */
 import * as SecureStore from 'expo-secure-store';
 import * as SQLite from 'expo-sqlite';
+import drizzleMigrations from '../../../drizzle/migrations';
 import {
   PERSIST_DB_KEY,
   PERSIST_MIGRATION_FAILURES_KEY,
@@ -324,12 +325,15 @@ import {
   clearScopePrefix,
   countEntries,
   evictOldestEntries,
+  evictOldestEntriesByPrefix,
   getItem,
   getItems,
   isValidDbKey,
+  keyPrefixUpperBound,
   listBlankStringCandidates,
   listEntries,
   listEntryValues,
+  listKeysByPrefix,
   listOldestKeys,
   listValues,
   MissingSQLCipherError,
@@ -337,6 +341,7 @@ import {
   removeItem,
   removeItemIfValue,
   removeItems,
+  removeKeyPrefix,
   resetEncryptedKvOpenForTests,
   setItem,
   setItems,
@@ -391,6 +396,8 @@ describe('scope and key validation', () => {
     await expect(removeItemIfValue('', 'k', 'v')).rejects.toThrow(TypeError);
     await expect(clearScope('')).rejects.toThrow(TypeError);
     await expect(clearScopePrefix('')).rejects.toThrow(TypeError);
+    await expect(removeKeyPrefix('', 'p')).rejects.toThrow(TypeError);
+    await expect(listKeysByPrefix('', 'p')).rejects.toThrow(TypeError);
     await expect(listEntries('')).rejects.toThrow(TypeError);
     await expect(listEntryValues('')).rejects.toThrow(TypeError);
     await expect(listValues('')).rejects.toThrow(TypeError);
@@ -404,6 +411,8 @@ describe('scope and key validation', () => {
     await expect(removeItem('s', '')).rejects.toThrow(TypeError);
     await expect(removeItems('s', [''])).rejects.toThrow(TypeError);
     await expect(removeItemIfValue('s', '', 'v')).rejects.toThrow(TypeError);
+    await expect(removeKeyPrefix('s', '')).rejects.toThrow(TypeError);
+    await expect(listKeysByPrefix('s', '')).rejects.toThrow(TypeError);
   });
 
   it('rejects a non-string value', async () => {
@@ -416,6 +425,19 @@ describe('scope and key validation', () => {
 
   it('validates before opening the database', async () => {
     await expect(getItem('', 'k')).rejects.toThrow(TypeError);
+    expect(SQLite.openDatabaseSync).not.toHaveBeenCalled();
+    await expect(removeKeyPrefix('', 'p')).rejects.toThrow(TypeError);
+    await expect(removeKeyPrefix('s', '')).rejects.toThrow(TypeError);
+    await expect(removeKeyPrefix('s', 123 as unknown as string)).rejects.toThrow(TypeError);
+    await expect(removeKeyPrefix('s', '\uD800')).rejects.toThrow(TypeError);
+    await expect(removeKeyPrefix('s', '\uDC00')).rejects.toThrow(TypeError);
+    await expect(removeKeyPrefix('s', 'a\uD83D')).rejects.toThrow(TypeError);
+    await expect(listKeysByPrefix('', 'p')).rejects.toThrow(TypeError);
+    await expect(listKeysByPrefix('s', '')).rejects.toThrow(TypeError);
+    await expect(listKeysByPrefix('s', 123 as unknown as string)).rejects.toThrow(TypeError);
+    await expect(listKeysByPrefix('s', '\uD800')).rejects.toThrow(TypeError);
+    await expect(listKeysByPrefix('s', '\uDC00')).rejects.toThrow(TypeError);
+    await expect(listKeysByPrefix('s', 'a\uD83D')).rejects.toThrow(TypeError);
     expect(SQLite.openDatabaseSync).not.toHaveBeenCalled();
   });
 
@@ -1738,6 +1760,110 @@ describe('kv behavior', () => {
     await expect(getItem('cache:u12:1', 'a')).resolves.toBe('y');
   });
 
+  it('removeKeyPrefix removes every key with the prefix in one statement and isolates scopes', async () => {
+    await setItem('s', 'session:ref-1', 'x');
+    await setItem('s', 'session:ref-2', 'y');
+    await setItem('s', 'session:other:a', 'z');
+    await setItem('s', 'session-extra:ref-1', 'keep');
+    await setItem('s', 'other', 'keep');
+    await setItem('other-scope', 'session:ref-1', 'keep');
+    sqlLog.length = 0;
+
+    await removeKeyPrefix('s', 'session:');
+
+    expect(sqlLog).toHaveLength(1);
+    await expect(getItem('s', 'session:ref-1')).resolves.toBeNull();
+    await expect(getItem('s', 'session:ref-2')).resolves.toBeNull();
+    await expect(getItem('s', 'session:other:a')).resolves.toBeNull();
+    await expect(getItem('s', 'session-extra:ref-1')).resolves.toBe('keep');
+    await expect(getItem('s', 'other')).resolves.toBe('keep');
+    await expect(getItem('other-scope', 'session:ref-1')).resolves.toBe('keep');
+  });
+
+  it('removeKeyPrefix matches SQL wildcard characters literally', async () => {
+    await setItem('s', 'a%:one', 'x');
+    await setItem('s', 'ax:one', 'keep');
+    await setItem('s', 'a_:one', 'y');
+    await setItem('s', 'ay:one', 'keep');
+
+    await removeKeyPrefix('s', 'a%:');
+    await expect(getItem('s', 'a%:one')).resolves.toBeNull();
+    await expect(getItem('s', 'ax:one')).resolves.toBe('keep');
+
+    await removeKeyPrefix('s', 'a_:');
+    await expect(getItem('s', 'a_:one')).resolves.toBeNull();
+    await expect(getItem('s', 'ay:one')).resolves.toBe('keep');
+  });
+
+  it('listKeysByPrefix returns scoped prefixed keys in ascending primary-key order in one statement', async () => {
+    await setItem('s', 'p:b', 'x');
+    await setItem('s', 'p:a', 'x');
+    await setItem('s', 'p:c', 'x');
+    await setItem('s', 'q:a', 'x');
+    await setItem('s', 'p', 'x');
+    await setItem('other', 'p:a', 'x');
+    sqlLog.length = 0;
+
+    await expect(listKeysByPrefix('s', 'p:')).resolves.toEqual(['p:a', 'p:b', 'p:c']);
+    expect(sqlLog).toHaveLength(1);
+    await expect(listKeysByPrefix('s', 'missing:')).resolves.toEqual([]);
+  });
+
+  it('listKeysByPrefix matches SQL wildcard characters literally', async () => {
+    await setItem('s', 'a%:one', 'x');
+    await setItem('s', 'ax:one', 'x');
+    await setItem('s', 'a_:one', 'x');
+    await setItem('s', 'ay:one', 'x');
+
+    await expect(listKeysByPrefix('s', 'a%:')).resolves.toEqual(['a%:one']);
+    await expect(listKeysByPrefix('s', 'a_:')).resolves.toEqual(['a_:one']);
+  });
+
+  it('listKeysByPrefix handles Unicode boundaries and the maximum code point', async () => {
+    await setItem('s', '\u{D7FF}a', 'x');
+    await setItem('s', '\u{E000}a', 'x');
+    await setItem('s', '\u{10FFFF}a', 'x');
+    await setItem('s', '\u{10FFFF}', 'x');
+    await setItem('s', '\u{FFFD}', 'x');
+    await setItem('s', '\u{1F600}a', 'x');
+    await setItem('s', 'a\u{E000}', 'x');
+    await setItem('s', 'a\u{1F600}', 'x');
+
+    await expect(listKeysByPrefix('s', '\u{D7FF}')).resolves.toEqual(['\u{D7FF}a']);
+    await expect(listKeysByPrefix('s', '\u{10FFFF}')).resolves.toEqual([
+      '\u{10FFFF}',
+      '\u{10FFFF}a',
+    ]);
+    await expect(listKeysByPrefix('s', '\u{1F600}')).resolves.toEqual(['\u{1F600}a']);
+    // SQLite's UTF-8 BINARY order sorts the BMP character before the astral one.
+    await expect(listKeysByPrefix('s', 'a')).resolves.toEqual(['a\u{E000}', 'a\u{1F600}']);
+  });
+
+  it('removeKeyPrefix handles Unicode boundaries and the maximum code point', async () => {
+    expect(keyPrefixUpperBound('ab')).toBe('ac');
+    expect(keyPrefixUpperBound('\u{D7FF}')).toBe('\u{E000}');
+    expect(keyPrefixUpperBound('\u{10FFFF}')).toBeNull();
+
+    await setItem('s', '\u{D7FF}a', 'x');
+    await setItem('s', '\u{E000}a', 'keep');
+    await removeKeyPrefix('s', '\u{D7FF}');
+    await expect(getItem('s', '\u{D7FF}a')).resolves.toBeNull();
+    await expect(getItem('s', '\u{E000}a')).resolves.toBe('keep');
+
+    await setItem('s', '\u{10FFFF}a', 'x');
+    await setItem('s', '\u{10FFFF}', 'y');
+    await setItem('s', '\u{FFFD}', 'keep');
+    await setItem('s', '\u{1F600}a', 'astral');
+    await removeKeyPrefix('s', '\u{10FFFF}');
+    await expect(getItem('s', '\u{10FFFF}a')).resolves.toBeNull();
+    await expect(getItem('s', '\u{10FFFF}')).resolves.toBeNull();
+    await expect(getItem('s', '\u{FFFD}')).resolves.toBe('keep');
+    await expect(getItem('s', '\u{1F600}a')).resolves.toBe('astral');
+    await removeKeyPrefix('s', '\u{1F600}');
+    await expect(getItem('s', '\u{1F600}a')).resolves.toBeNull();
+    await expect(getItem('s', '\u{FFFD}')).resolves.toBe('keep');
+  });
+
   it('evictOldestEntries validates scope and maxEntries before opening the database', async () => {
     await expect(evictOldestEntries('', 1)).rejects.toThrow(TypeError);
     await Promise.all(
@@ -1808,6 +1934,141 @@ describe('kv behavior', () => {
     await expect(getItem('s', 'a')).resolves.toBeNull();
     await expect(getItem('s', 'b')).resolves.toBeNull();
     await expect(getItem('other', 'a')).resolves.toBe('keep');
+  });
+
+  it('evictOldestEntriesByPrefix validates scope, prefix, and maxEntries before opening the database', async () => {
+    await expect(evictOldestEntriesByPrefix('', 'p', 1)).rejects.toThrow(TypeError);
+    await expect(evictOldestEntriesByPrefix('s', '', 1)).rejects.toThrow(TypeError);
+    await expect(evictOldestEntriesByPrefix('s', 123 as unknown as string, 1)).rejects.toThrow(
+      TypeError
+    );
+    await expect(evictOldestEntriesByPrefix('s', '\uD800', 1)).rejects.toThrow(TypeError);
+    await expect(evictOldestEntriesByPrefix('s', '\uDC00', 1)).rejects.toThrow(TypeError);
+    await expect(evictOldestEntriesByPrefix('s', 'a\uD83D', 1)).rejects.toThrow(TypeError);
+    await Promise.all(
+      [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY].map(invalid =>
+        expect(evictOldestEntriesByPrefix('s', 'p', invalid)).rejects.toThrow(RangeError)
+      )
+    );
+    expect(SQLite.openDatabaseSync).not.toHaveBeenCalled();
+  });
+
+  it('evictOldestEntriesByPrefix counts only the prefix range and never writes at or below cap', async () => {
+    await setItem('s', 'pending:a', 'x');
+    await setItem('s', 'pending:b', 'y');
+    await setItem('s', 'other:old', 'keep');
+    await setItem('other', 'pending:a', 'keep');
+    sqlLog.length = 0;
+
+    await expect(evictOldestEntriesByPrefix('s', 'pending:', 2)).resolves.toBe(0);
+    await expect(evictOldestEntriesByPrefix('s', 'pending:', 5)).resolves.toBe(0);
+    await expect(evictOldestEntriesByPrefix('missing', 'pending:', 0)).resolves.toBe(0);
+
+    expect(sqlLog).toHaveLength(3);
+    const params = [
+      ['s', 'pending:', 'pending;'],
+      ['s', 'pending:', 'pending;'],
+      ['missing', 'pending:', 'pending;'],
+    ];
+    for (const [index, statement] of sqlLog.entries()) {
+      expect(statement).toMatch(/^select count\(\*\) from "kv"/i);
+      expect(statement).toMatch(/k.*>=/i);
+      expect(statement).not.toMatch(/updated_at/i);
+      expect(statement).not.toMatch(/^delete/i);
+      const plan = currentHandle()
+        .prepare(`EXPLAIN QUERY PLAN ${statement}`)
+        .all(...(params[index] ?? []))
+        .map(row => String((row as { detail: unknown }).detail));
+      expect(plan.some(line => line.includes('sqlite_autoindex_kv_1'))).toBe(true);
+      expect(plan.some(line => line.includes('kv_scope_updated_at'))).toBe(false);
+      expect(plan.some(line => line.includes('TEMP B-TREE'))).toBe(false);
+    }
+    await expect(getItem('s', 'pending:a')).resolves.toBe('x');
+  });
+
+  it('evictOldestEntriesByPrefix removes only oldest prefix keys in one delete and isolates siblings', async () => {
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      clock.mockReturnValue(500);
+      await setItem('s', 'pending:b', 'oldest');
+      clock.mockReturnValue(1000);
+      await setItem('s', 'pending:c', 'oldest-too');
+      await setItem('s', 'pending:a', 'tie');
+      await setItem('s', 'pending-extra:a', 'keep');
+      await setItem('s', 'other', 'keep');
+      await setItem('other', 'pending:a', 'keep');
+      sqlLog.length = 0;
+
+      await expect(evictOldestEntriesByPrefix('s', 'pending:', 1)).resolves.toBe(2);
+
+      expect(sqlLog).toHaveLength(2);
+      expect(sqlLog[0]).toMatch(/^select count\(\*\) from "kv"/i);
+      expect(sqlLog[1]).toMatch(/^delete from "kv"/i);
+      expect(sqlLog[1]).toMatch(/order by \+updated_at asc, \+k asc limit/i);
+      await expect(getItem('s', 'pending:b')).resolves.toBeNull();
+      await expect(getItem('s', 'pending:a')).resolves.toBeNull();
+      await expect(getItem('s', 'pending:c')).resolves.toBe('oldest-too');
+      await expect(getItem('s', 'pending-extra:a')).resolves.toBe('keep');
+      await expect(getItem('s', 'other')).resolves.toBe('keep');
+      await expect(getItem('other', 'pending:a')).resolves.toBe('keep');
+
+      const countPlan = currentHandle()
+        .prepare(`EXPLAIN QUERY PLAN ${sqlLog[0]}`)
+        .all('s', 'pending:', 'pending;')
+        .map(row => String((row as { detail: unknown }).detail));
+      expect(countPlan.some(line => line.includes('sqlite_autoindex_kv_1'))).toBe(true);
+      expect(countPlan.some(line => line.includes('kv_scope_updated_at'))).toBe(false);
+
+      const deletePlan = currentHandle()
+        .prepare(`EXPLAIN QUERY PLAN ${sqlLog[1]}`)
+        .all('s', 'pending:', 'pending;', 's', 'pending:', 'pending;', 2)
+        .map(row => String((row as { detail: unknown }).detail));
+      expect(deletePlan.some(line => line.includes('sqlite_autoindex_kv_1'))).toBe(true);
+      expect(deletePlan.some(line => line.includes('kv_scope_updated_at'))).toBe(false);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('evictOldestEntriesByPrefix matches SQL wildcard characters literally', async () => {
+    await setItem('s', 'a%:one', 'x');
+    await setItem('s', 'a%:two', 'y');
+    await setItem('s', 'ax:one', 'keep');
+    await setItem('s', 'a_:one', 'z');
+    await setItem('s', 'ay:one', 'keep');
+
+    await expect(evictOldestEntriesByPrefix('s', 'a%:', 1)).resolves.toBe(1);
+    await expect(getItem('s', 'ax:one')).resolves.toBe('keep');
+    await expect(getItem('s', 'a_:one')).resolves.toBe('z');
+
+    await expect(evictOldestEntriesByPrefix('s', 'a_:', 0)).resolves.toBe(1);
+    await expect(getItem('s', 'a_:one')).resolves.toBeNull();
+    await expect(getItem('s', 'ay:one')).resolves.toBe('keep');
+  });
+
+  it('evictOldestEntriesByPrefix handles Unicode boundaries and the maximum code point', async () => {
+    await setItem('s', '\u{D7FF}a', 'x');
+    await setItem('s', '\u{E000}a', 'keep');
+    await expect(evictOldestEntriesByPrefix('s', '\u{D7FF}', 0)).resolves.toBe(1);
+    await expect(getItem('s', '\u{D7FF}a')).resolves.toBeNull();
+    await expect(getItem('s', '\u{E000}a')).resolves.toBe('keep');
+
+    await setItem('s', '\u{10FFFF}a', 'x');
+    await setItem('s', '\u{10FFFF}b', 'y');
+    await setItem('s', '\u{FFFD}', 'keep');
+    await expect(evictOldestEntriesByPrefix('s', '\u{10FFFF}', 1)).resolves.toBe(1);
+    await expect(getItem('s', '\u{10FFFF}a')).resolves.toBeNull();
+    await expect(getItem('s', '\u{10FFFF}b')).resolves.toBe('y');
+    await expect(getItem('s', '\u{FFFD}')).resolves.toBe('keep');
+
+    sqlLog.length = 0;
+    await expect(evictOldestEntriesByPrefix('s', '\u{10FFFF}', 0)).resolves.toBe(1);
+    expect(sqlLog).toHaveLength(2);
+    expect(sqlLog[0]).toMatch(/^select count\(\*\) from "kv"/i);
+    expect(sqlLog[1]).toMatch(/^delete from "kv"/i);
+    expect(sqlLog[1]).not.toMatch(/order by/i);
+    await expect(getItem('s', '\u{10FFFF}b')).resolves.toBeNull();
+    await expect(getItem('s', '\u{FFFD}')).resolves.toBe('keep');
   });
 
   it('listEntries returns k and updatedAt without values', async () => {
@@ -2084,33 +2345,33 @@ describe('kv behavior', () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(1000);
-      await setItem('s', 'empty', '""');
+      await setItem('draft:s', 'empty', '""');
       vi.setSystemTime(1100);
-      await setItem('s', 'spaces', JSON.stringify('  \t\n '));
+      await setItem('draft:s', 'spaces', JSON.stringify('  \t\n '));
       vi.setSystemTime(1200);
-      await setItem('s', 'escaped', String.raw`"\n\t"`);
+      await setItem('draft:s', 'escaped', String.raw`"\n\t"`);
       vi.setSystemTime(1300);
-      await setItem('s', 'invisible', JSON.stringify('\u200B\u0301'));
+      await setItem('draft:s', 'invisible', JSON.stringify('\u200B\u0301'));
       vi.setSystemTime(1400);
-      await setItem('s', 'visible', '"hello"');
+      await setItem('draft:s', 'visible', '"hello"');
       vi.setSystemTime(1500);
-      await setItem('s', 'structured', '{"title":""}');
+      await setItem('draft:s', 'structured', '{"title":""}');
       vi.setSystemTime(1600);
-      await setItem('s', 'corrupt', 'not-json{{{');
+      await setItem('draft:s', 'corrupt', 'not-json{{{');
       vi.setSystemTime(1700);
-      await setItem('s', 'visible-non-ascii', '"é"');
+      await setItem('draft:s', 'visible-non-ascii', '"é"');
 
-      await expect(listBlankStringCandidates('s', null, 2)).resolves.toEqual([
+      await expect(listBlankStringCandidates('draft:s', null, 2)).resolves.toEqual([
         { k: 'empty', v: '""', updatedAt: 1000 },
         { k: 'spaces', v: JSON.stringify('  \t\n '), updatedAt: 1100 },
       ]);
       const after = { k: 'spaces', updatedAt: 1100 };
-      await expect(listBlankStringCandidates('s', after, 2)).resolves.toEqual([
+      await expect(listBlankStringCandidates('draft:s', after, 2)).resolves.toEqual([
         { k: 'escaped', v: String.raw`"\n\t"`, updatedAt: 1200 },
         { k: 'invisible', v: JSON.stringify('\u200B\u0301'), updatedAt: 1300 },
       ]);
       const afterInvisible = { k: 'invisible', updatedAt: 1300 };
-      await expect(listBlankStringCandidates('s', afterInvisible, 2)).resolves.toEqual([
+      await expect(listBlankStringCandidates('draft:s', afterInvisible, 2)).resolves.toEqual([
         { k: 'visible-non-ascii', v: '"é"', updatedAt: 1700 },
       ]);
     } finally {
@@ -2118,19 +2379,108 @@ describe('kv behavior', () => {
     }
 
     sqlLog.length = 0;
-    await listBlankStringCandidates('s', { k: 'spaces', updatedAt: 1100 }, 2);
+    await listBlankStringCandidates('draft:s', { k: 'spaces', updatedAt: 1100 }, 2);
     expect(sqlLog).toHaveLength(1);
     const plan = currentHandle()
       .prepare(`EXPLAIN QUERY PLAN ${sqlLog[0]}`)
-      .all('s', 1100, 'spaces', 2)
+      .all('draft:s', 1100, 'spaces', 2)
       .map(row => String((row as { detail: unknown }).detail));
-    expect(plan.some(line => line.includes('kv_scope_blank_candidate_updated_at'))).toBe(true);
+    expect(plan.some(line => line.includes('kv_scope_draft_blank_candidate_updated_at'))).toBe(
+      true
+    );
     expect(plan.some(line => line.includes('(updated_at,k)>(?,?)'))).toBe(true);
     expect(plan.some(line => line.includes('TEMP B-TREE'))).toBe(false);
 
-    await expect(listBlankStringCandidates('s', null, 0)).resolves.toEqual([]);
+    await expect(listBlankStringCandidates('draft:s', null, 0)).resolves.toEqual([]);
+    await expect(listBlankStringCandidates('', null, 1)).rejects.toThrow(TypeError);
+    await expect(listBlankStringCandidates('draft:s', null, -1)).rejects.toThrow(RangeError);
+    await expect(listBlankStringCandidates('draft:s', null, 1.5)).rejects.toThrow(RangeError);
+  });
+
+  it('listBlankStringCandidates returns [] for non-draft scopes without opening the database', async () => {
+    await expect(listBlankStringCandidates('s', null, 10)).resolves.toEqual([]);
+    await expect(listBlankStringCandidates('cache:u1:items', null, 10)).resolves.toEqual([]);
+    await expect(listBlankStringCandidates('DRAFT:u1', null, 10)).resolves.toEqual([]);
+    expect(SQLite.openDatabaseSync).not.toHaveBeenCalled();
     await expect(listBlankStringCandidates('', null, 1)).rejects.toThrow(TypeError);
     await expect(listBlankStringCandidates('s', null, -1)).rejects.toThrow(RangeError);
+  });
+
+  it('creates the blank-candidate partial index with a case-sensitive draft guard', async () => {
+    await setItem('draft:s', 'draft-empty', '""');
+    await setItem('s', 'plain-empty', '""');
+    await setItem('DRAFT:s', 'upper-empty', '""');
+    const index = currentHandle()
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?")
+      .get('kv_scope_draft_blank_candidate_updated_at') as { sql: string };
+    expect(index.sql).toContain("GLOB 'draft:*'");
+    expect(index.sql).toContain('json_valid');
+    expect(
+      currentHandle()
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?")
+        .get('kv_scope_blank_candidate_updated_at')
+    ).toBeUndefined();
+    await expect(listBlankStringCandidates('s', null, 10)).resolves.toEqual([]);
+    await expect(listBlankStringCandidates('DRAFT:s', null, 10)).resolves.toEqual([]);
+    await expect(listBlankStringCandidates('draft:s', null, 10)).resolves.toEqual([
+      { k: 'draft-empty', v: '""', updatedAt: expect.any(Number) },
+    ]);
+  });
+
+  it('migration 0008 adds the guarded index and open drops the legacy 0007 index', async () => {
+    const bundle = drizzleMigrations as unknown as {
+      journal: { entries: { idx: number; tag: string; when: number }[] };
+      migrations: Record<string, string>;
+    };
+    const latest = bundle.journal.entries.find(entry => entry.idx === 8);
+    expect(latest?.tag).toBe('0008_kv_blank_candidate_draft_scope');
+    expect(latest?.when).toBeGreaterThan(1798156800000);
+    const migration0008 = bundle.migrations.m0008;
+    expect(migration0008).toContain('CREATE INDEX');
+    expect(migration0008).not.toContain('DROP INDEX');
+
+    for (const entry of bundle.journal.entries.filter(item => item.idx < 8)) {
+      const sql = bundle.migrations[`m${String(entry.idx).padStart(4, '0')}`];
+      if (!sql) {
+        throw new Error(`Missing migration: ${entry.tag}`);
+      }
+      for (const statement of sql.split('--> statement-breakpoint')) {
+        if (statement.trim().length > 0) {
+          currentHandle().exec(statement);
+        }
+      }
+    }
+    currentHandle().exec(
+      `CREATE TABLE IF NOT EXISTS "__drizzle_migrations" (
+        id SERIAL PRIMARY KEY,
+        hash text NOT NULL,
+        created_at numeric
+      );
+      insert into "__drizzle_migrations" (hash, created_at) values ('legacy', 1798156800000);
+      insert into kv (scope, k, v, updated_at) values
+        ('draft:s', 'draft-empty', '""', 1000),
+        ('draft:s', 'draft-visible', '"hello"', 1001),
+        ('s', 'plain-empty', '""', 1002);`
+    );
+    const before = currentHandle()
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?")
+      .get('kv_scope_blank_candidate_updated_at') as { sql: string };
+    expect(before.sql).not.toContain("GLOB 'draft:*'");
+
+    await setItem('s', 'written-after-upgrade', '"hello"');
+
+    expect(
+      currentHandle()
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?")
+        .get('kv_scope_blank_candidate_updated_at')
+    ).toBeUndefined();
+    const after = currentHandle()
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?")
+      .get('kv_scope_draft_blank_candidate_updated_at') as { sql: string };
+    expect(after.sql).toContain("GLOB 'draft:*'");
+    await expect(listBlankStringCandidates('draft:s', null, 10)).resolves.toEqual([
+      { k: 'draft-empty', v: '""', updatedAt: 1000 },
+    ]);
   });
 
   it('listEntryValues orders entries sharing an updated_at by key', async () => {

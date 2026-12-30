@@ -67,11 +67,14 @@ export function toggleMultiChoice(answer: MultiAnswer, choice: number): MultiAns
 
 /** Select the custom field while it holds text; empty text removes it and keeps the presets. */
 export function typeMultiCustom(answer: MultiAnswer, hasText: boolean): MultiAnswer {
-  if (answer.kind === 'presets' || answer.kind === 'presets-and-custom') {
-    if (!hasText) {
-      return answer.chosen.size > 0 ? { kind: 'presets', chosen: answer.chosen } : MULTI_NONE;
+  if (answer.kind === 'presets') {
+    return hasText ? { kind: 'presets-and-custom', chosen: answer.chosen } : answer;
+  }
+  if (answer.kind === 'presets-and-custom') {
+    if (hasText) {
+      return answer;
     }
-    return { kind: 'presets-and-custom', chosen: answer.chosen };
+    return answer.chosen.size > 0 ? { kind: 'presets', chosen: answer.chosen } : MULTI_NONE;
   }
   if (answer.kind === 'none') {
     return hasText ? { kind: 'custom' } : answer;

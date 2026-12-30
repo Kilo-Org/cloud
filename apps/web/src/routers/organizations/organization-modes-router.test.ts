@@ -1,4 +1,12 @@
-import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createCallerForRouter,
+  createSessionCallerForRouter,
+  type CallerForRouterOptions,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { organizationModesRouter } from './organization-modes-router';
+import { organizationsSettingsRouter } from './organization-settings-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import * as organizationsLib from '@kilocode/web-shared/lib/organizations/organizations';
@@ -23,6 +31,17 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, desc, eq } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
+
+const testRouter = createTRPCRouter({
+  organizations: createTRPCRouter({
+    modes: organizationModesRouter,
+    settings: organizationsSettingsRouter,
+  }),
+});
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
   isReleaseToggleEnabled: jest.fn(async () => true),

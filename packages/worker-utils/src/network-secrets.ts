@@ -4,7 +4,7 @@ import {
   createEncryptedEnvelopeSchema,
   gcpKmsEnvelopeSchema,
 } from '@kilocode/encryption/gcp-kms';
-import { egressDomainSchema } from './egress-allowlist';
+import { egressDomainSchema, isPrivateHostname } from './egress-allowlist';
 import type { SandboxProviderId } from './sandbox-provider-capabilities';
 import {
   GITHUB_CAPABILITY_HOSTS,
@@ -40,14 +40,12 @@ const forbiddenHosts = new Set([
   'instance-data.ec2.internal',
 ]);
 const platformDomains = ['kilo.ai', 'kilocode.ai', 'kiloapps.io', 'kilosessions.ai'];
-const privateSuffixes = ['localhost', 'local', 'internal', 'home.arpa'];
 
 export const networkSecretHostSchema = egressDomainSchema.refine(
   host =>
     !forbiddenHosts.has(host) &&
-    ![...platformDomains, ...privateSuffixes].some(
-      domain => host === domain || host.endsWith(`.${domain}`)
-    ),
+    !isPrivateHostname(host) &&
+    !platformDomains.some(domain => host === domain || host.endsWith(`.${domain}`)),
   'Network secrets require a public domain outside Kilo and managed SCM hosts'
 );
 

@@ -11,6 +11,7 @@ import {
   setMockExistingUser,
   txSelectQueue,
 } from './link-account-db-mock';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { linkAccountToExistingUser } from './index';
 
 const dialect = new PgDialect();
@@ -205,6 +206,55 @@ describe('linkAccountToExistingUser display_name_edited_at write-time guard', ()
       params: ['user-1', '2026-12-17T19:00:00.000Z', 'ada@acme.test'],
     });
     expect(result.user.google_user_name).toBe('Ada Lovelace');
+  });
+
+  test('reuses a matching prefetched user without refetching and clones before backfill', async () => {
+    setMockExistingUser(undefined);
+    const prefetched = makeUser();
+    selectQueue.push([], []);
+    txSelectQueue.push([prefetched]);
+    returningQueue.push([{ google_user_name: 'Ada Lovelace' }]);
+
+    const result = await linkAccountToExistingUser(
+      'user-1',
+      {
+        provider: 'google',
+        provider_account_id: 'google-sub-1',
+        google_user_email: 'ada@acme.test',
+        google_user_name: 'Ada Lovelace',
+        google_user_image_url: 'https://example.com/old.png',
+        hosted_domain: null,
+      },
+      undefined,
+      { existingUser: prefetched }
+    );
+
+    expect(findUserById).not.toHaveBeenCalled();
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.user).not.toBe(prefetched);
+    expect(result.user.google_user_name).toBe('Ada Lovelace');
+    expect(prefetched.google_user_name).toBe('ada');
+  });
+
+  test('falls back to findUserById when prefetched user id does not match and keeps USER-NOT-FOUND', async () => {
+    setMockExistingUser(undefined);
+    const result = await linkAccountToExistingUser(
+      'user-1',
+      {
+        provider: 'google',
+        provider_account_id: 'google-sub-1',
+        google_user_email: 'ada@acme.test',
+        google_user_name: 'Ada Lovelace',
+        google_user_image_url: 'https://example.com/old.png',
+        hosted_domain: null,
+      },
+      undefined,
+      { existingUser: makeUser({ id: 'other-user' }) }
+    );
+
+    expect(findUserById).toHaveBeenCalledWith('user-1');
+    expect(result).toEqual({ success: false, error: 'USER-NOT-FOUND' });
   });
 
   test('does not overwrite in-memory google_user_name when non-searchable repair loses optimistic concurrency guard', async () => {

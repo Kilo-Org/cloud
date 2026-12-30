@@ -1,4 +1,5 @@
 import type { QueryFunction, QueryKey, skipToken } from '@tanstack/react-query';
+import { z } from 'zod';
 import type { SessionConfig } from '@kilocode/cloud-agent-sdk';
 import { resolveSendSelection } from './session-config';
 import type {
@@ -71,8 +72,23 @@ export type WorktreeReviewHydrationStatus = 'pending' | 'ready' | 'failed';
 export { WORKTREE_REVIEW_PERSISTENCE_TIMEOUT_MS };
 export const WORKTREE_REVIEW_PERSISTENCE_DEBOUNCE_MS = 250;
 
+const worktreeReviewScopeKeySchema = z.tuple([
+  z.string().min(1).max(1_024),
+  z.string().min(1).max(1_024).nullable(),
+  z.string().min(1).max(1_024),
+]);
 export function worktreeReviewScopeKey(scope: WorktreeReviewScope): string {
   return JSON.stringify([scope.userId, scope.organizationId, scope.workspaceScope]);
+}
+export function parseWorktreeReviewScopeKey(key: string): WorktreeReviewScope | null {
+  try {
+    const parsed = worktreeReviewScopeKeySchema.safeParse(JSON.parse(key));
+    if (!parsed.success) return null;
+    const [userId, organizationId, workspaceScope] = parsed.data;
+    return { userId, organizationId: organizationId ?? undefined, workspaceScope };
+  } catch {
+    return null;
+  }
 }
 
 export function createWorktreeReviewDraft(scope: WorktreeReviewScope): WorktreeReviewDraft {

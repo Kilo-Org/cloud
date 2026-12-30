@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- one mounted suite pins loading, both error classifications, the add pickers, unbind and search */
-import { createElement, Fragment, type ReactNode } from 'react';
+import { createElement, Fragment, type ReactElement, type ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
@@ -75,17 +75,21 @@ vi.mock('@shopify/flash-list', () => ({
     data?: unknown[];
     keyExtractor?: (item: unknown, index: number) => string;
     renderItem?: (info: { item: unknown; index: number }) => ReactNode;
+    ListFooterComponent?: ReactNode;
   }) =>
     createElement(
       'FlashList',
       { ...props, ref: undefined },
-      (props.data ?? []).map((item, index) =>
-        createElement(
-          Fragment,
-          { key: props.keyExtractor?.(item, index) ?? index },
-          props.renderItem?.({ item, index }) ?? null
-        )
-      )
+      (props.data ?? [])
+        .slice(0, 8)
+        .map((item, index) =>
+          createElement(
+            Fragment,
+            { key: props.keyExtractor?.(item, index) ?? index },
+            props.renderItem?.({ item, index }) ?? null
+          )
+        ),
+      props.ListFooterComponent ?? null
     ),
 }));
 vi.mock('@/lib/hooks/use-repo-bindings', () => ({
@@ -139,11 +143,16 @@ vi.mock('@/components/screen-header', () => ({
   ScreenHeader: ({ headerRight }: { headerRight?: ReactNode }) =>
     createElement('ScreenHeader', null, headerRight),
 }));
-vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'ScrollView' }));
+vi.mock('@/components/tab-screen', () => ({
+  TabScreenScrollView: 'ScrollView',
+  TAB_SCREEN_TRAILING_GAP: 16,
+  useTabScreenFrame: () => ({ frameStyle: {}, measureFrame: () => undefined }),
+}));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/components/empty-state', () => ({
   EmptyState: (props: { action?: ReactNode }) => createElement('EmptyState', props, props.action),
 }));
+vi.mock('@/components/ui/accessible-status', () => ({ AccessibleStatus: 'AccessibleStatus' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
@@ -521,6 +530,116 @@ describe('RepoBindingsScreen', () => {
       await Promise.resolve();
     });
     expect(findAll(renderer.root, 'Text').map(node => node.props.children)).toContain('acme/api');
+
+    unmount();
+  });
+
+  it('virtualizes populated bindings through a direct-child FlashList of the screen', async () => {
+    const bindings = Array.from({ length: 40 }, (_, index) =>
+      testBinding({
+        repoFullName: `acme/repo-${String(index)}`,
+        platform: index % 2 === 0 ? 'github' : 'gitlab',
+        profileName: `Profile ${String(index)}`,
+      })
+    );
+    Object.assign(h.bindingsQuery, { bindings, isLoading: false });
+
+    const { renderer, unmount } = await mountScreen();
+
+    const [list] = findAll(renderer.root, 'FlashList');
+    expect(findAll(renderer.root, 'FlashList')).toHaveLength(1);
+    expect(findAll(renderer.root, 'ScrollView')).toHaveLength(0);
+    expect(list?.props.contentContainerStyle).toEqual({
+      paddingHorizontal: 14,
+      paddingTop: 10.5,
+      paddingBottom: 16,
+    });
+    expect(list?.props.contentContainerClassName).toBeUndefined();
+    let parent = list?.parent;
+    while (parent && typeof parent.type !== 'string') {
+      parent = parent.parent;
+    }
+    expect(String(parent?.type)).toBe('View');
+    expect(list?.props.data).toHaveLength(40);
+    expect(
+      findAll(renderer.root, 'Pressable').filter(node =>
+        String(node.props.accessibilityLabel).startsWith('Unbind ')
+      ).length
+    ).toBeLessThan(bindings.length);
+    expect(
+      findAll(renderer.root, 'Pressable').filter(node =>
+        String(node.props.accessibilityLabel).startsWith('Unbind ')
+      ).length
+    ).toBeLessThanOrEqual(8);
+
+    const keyExtractor = list?.props.keyExtractor as (
+      item: { platform: string; repoFullName: string } | undefined,
+      index: number
+    ) => string;
+    expect(keyExtractor(bindings[0], 0)).toBe('github:acme/repo-0');
+    expect(keyExtractor(undefined, 4)).toBe('4');
+    const renderItem = list?.props.renderItem as (info: {
+      item: { platform: string; repoFullName: string; profileName: string } | undefined;
+      index: number;
+    }) => ReactNode;
+    expect(renderItem({ item: undefined, index: 4 })).toBeNull();
+
+    unmount();
+  });
+
+  it('keeps the list renderer, key extractor and row remove callback stable across Add state', async () => {
+    const bindings: [TestBinding, TestBinding] = [
+      testBinding(),
+      testBinding({
+        repoFullName: 'acme/infra',
+        platform: 'gitlab',
+        profileName: 'Infra',
+      }),
+    ];
+    Object.assign(h.bindingsQuery, { bindings, isLoading: false });
+
+    const { renderer, unmount } = await mountScreen();
+
+    const listBefore = findOne(renderer.root, 'FlashList').props;
+    const renderItem = listBefore.renderItem as (info: {
+      item: { platform: string; repoFullName: string; profileName: string };
+      index: number;
+    }) => ReactElement<{
+      position: string;
+      leadingTile?: boolean;
+      children: ReactElement<{ onRemove?: unknown }>;
+    }>;
+    const firstRow = renderItem({ item: bindings[0], index: 0 });
+    const secondRow = renderItem({ item: bindings[1], index: 1 });
+    expect(firstRow.props.position).toBe('first');
+    expect(secondRow.props.position).toBe('last');
+    expect(firstRow.props.leadingTile).toBe(true);
+    expect(firstRow.props.children.props.onRemove).toBe(secondRow.props.children.props.onRemove);
+    const removeBefore = findAll(renderer.root, 'Pressable').find(
+      node => node.props.accessibilityLabel === 'Unbind acme/api'
+    );
+
+    pressButton(renderer.root, 'Add default');
+
+    const listAfter = findOne(renderer.root, 'FlashList').props;
+    expect(listAfter.renderItem).toBe(listBefore.renderItem);
+    expect(listAfter.keyExtractor).toBe(listBefore.keyExtractor);
+    const removeAfter = findAll(renderer.root, 'Pressable').find(
+      node => node.props.accessibilityLabel === 'Unbind acme/api'
+    );
+    expect(removeAfter?.props.onPress).toBe(removeBefore?.props.onPress);
+    expect(
+      renderItem({
+        item: bindings[0],
+        index: 0,
+      }).props.children.props.onRemove
+    ).toBe(firstRow.props.children.props.onRemove);
+
+    expect(
+      findAll(renderer.root, 'Pressable').some(
+        node => node.props.accessibilityLabel === 'Select repository…'
+      )
+    ).toBe(true);
 
     unmount();
   });

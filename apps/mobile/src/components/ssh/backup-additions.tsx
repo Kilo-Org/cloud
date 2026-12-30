@@ -13,6 +13,9 @@ import { hostTarget } from '@/lib/ssh/host-target';
 
 import { PreviewList } from './preview-list';
 
+/** NativeWind fixes 1rem at 14pt, so Tailwind's `gap-3` is 10.5pt. */
+const CARD_ROW_GAP = 10.5;
+
 /** Every field is ready to draw: what comes from the backup went through `untrusted`. */
 type AdditionRow = Readonly<{ id: string; title: string; detail: string; note?: string }>;
 type AdditionGroup = Readonly<{ label: string; rows: readonly AdditionRow[] }>;
@@ -96,7 +99,7 @@ const AdditionGroupCard = memo(function AdditionGroupCard({ group }: { group: Ad
         rows={group.rows}
         rowKey={additionRowKey}
         renderRow={renderAdditionRow}
-        rowGap={12}
+        rowGap={CARD_ROW_GAP}
       />
     </Card>
   );

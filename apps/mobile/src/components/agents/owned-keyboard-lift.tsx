@@ -45,6 +45,7 @@ export function clampLiftPad(
   measured: LiftFrameMeasurement | null,
   windowHeight: number
 ): number {
+  'worklet';
   if (occlusion <= 0) {
     return 0;
   }

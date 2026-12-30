@@ -1,5 +1,7 @@
+/* eslint-disable max-lines -- the home briefing visibility contract and its boundary schedule share one state module. */
 import {
   BRIEFING_MAX_DURATION_SECONDS,
+  briefingHasActivity,
   type BriefingReport,
   isBriefingVisible,
 } from '@kilocode/app-shared/agent-briefing';
@@ -46,7 +48,62 @@ export function visibleHomeBriefing(
   );
 }
 
+function homeBriefingBoundaryTimes(
+  report: BriefingReport,
+  organizationId: string | null,
+  dismissedReportIds: readonly string[]
+): readonly [number, number] | null {
+  if (
+    report.context.organizationId !== organizationId ||
+    report.publishedAt === null ||
+    report.dismissedAt !== null ||
+    !briefingHasActivity(report.scorecard) ||
+    dismissedReportIds.includes(report.id)
+  ) {
+    return null;
+  }
+  const publishedAt = parseTimestamp(report.publishedAt).getTime();
+  const expiresAt = parseTimestamp(report.expiresAt).getTime();
+  const morningEndAt = parseTimestamp(report.morningEndAt).getTime();
+  if (
+    !Number.isFinite(publishedAt) ||
+    !Number.isFinite(expiresAt) ||
+    !Number.isFinite(morningEndAt)
+  ) {
+    return null;
+  }
+  return [publishedAt, Math.min(expiresAt, morningEndAt)];
+}
+
+/**
+ * The earliest future instant at which {@link visibleHomeBriefing} can change
+ * for the current organization. A report can only appear at `publishedAt` or
+ * disappear at the earlier of `expiresAt` and `morningEndAt`, so reports that
+ * can never be visible contribute no boundary. Returns null when no future
+ * boundary exists.
+ */
+export function nextHomeBriefingBoundaryAt(
+  reports: readonly BriefingReport[],
+  organizationId: string | null,
+  { dismissedReportIds, now }: { dismissedReportIds: readonly string[]; now: number }
+): number | null {
+  let next: number | null = null;
+  for (const report of reports) {
+    const boundaries = homeBriefingBoundaryTimes(report, organizationId, dismissedReportIds);
+    if (boundaries !== null) {
+      for (const boundary of boundaries) {
+        if (boundary > now && (next === null || boundary < next)) {
+          next = boundary;
+        }
+      }
+    }
+  }
+  return next;
+}
+
 const BRIEFING_POLL_INTERVAL_MS = 30_000;
+/** Largest delay a platform timer accepts before overflowing to an immediate wake. */
+export const MAX_BRIEFING_TIMER_DELAY_MS = 2_147_483_647;
 
 /**
  * How often to poll the current briefing: only while its screen is focused and

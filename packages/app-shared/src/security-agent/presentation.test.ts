@@ -33,10 +33,12 @@ import {
   type SecurityRemediationSignal,
 } from './presentation';
 import {
+  ACTIVE_ANALYSIS_STATUSES,
   ACTIVE_REMEDIATION_ATTEMPT_STATUSES,
   AUTOMATIC_REMEDIATION_DEDUPE_STATUSES,
   RETRYABLE_REMEDIATION_TERMINAL_STATUSES,
   getEffectiveRemediationStatus,
+  isActiveAnalysisStatus,
   isAutomaticRemediationDedupeStatus,
   isRetryableRemediationTerminalStatus,
 } from './remediation-status';
@@ -703,6 +705,23 @@ describe('getSecurityAnalysisDetailPresentation', () => {
 // Ported from FindingDetailDialog.tsx:1849 (getRemediationPresentation) and
 // remediation-unavailable-copy.ts:6 — the single source of remediation
 // status/blocker copy shared with use-security-findings.ts.
+describe('isActiveAnalysisStatus', () => {
+  it('keeps the exact active analysis status members', () => {
+    expect([...ACTIVE_ANALYSIS_STATUSES]).toEqual(['pending', 'running']);
+  });
+
+  it.each(['pending', 'running'])('treats %s as active', status => {
+    expect(isActiveAnalysisStatus(status)).toBe(true);
+  });
+
+  it.each([null, undefined, 'completed', 'failed', 'queued', 'cancelled', ''])(
+    'treats %s as inactive',
+    status => {
+      expect(isActiveAnalysisStatus(status)).toBe(false);
+    }
+  );
+});
+
 describe('isActiveRemediationStatus', () => {
   it.each(['queued', 'launching', 'running'])('treats %s as active', status => {
     expect(isActiveRemediationStatus(status)).toBe(true);

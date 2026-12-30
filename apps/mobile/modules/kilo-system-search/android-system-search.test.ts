@@ -151,9 +151,11 @@ describe('indexed fingerprint ledger', () => {
     const body = memberFunctionBody('applyUpdateLocked');
     const readBody = memberFunctionBody('indexedFingerprintsLocked');
     const refreshesCache = body.includes('ledgerCache.put(updated.snapshot())');
-    const cacheFirst =
-      readBody.indexOf('ledgerCache.get()') < readBody.indexOf('FingerprintLedger.parse');
-    expect(cacheFirst).toBe(true);
+    const cacheIndex = readBody.indexOf('ledgerCache.get()');
+    const parseIndex = readBody.indexOf('FingerprintLedger.parse');
+    expect(cacheIndex).toBeGreaterThanOrEqual(0);
+    expect(parseIndex).toBeGreaterThanOrEqual(0);
+    expect(cacheIndex).toBeLessThan(parseIndex);
     let parseCount = 0;
     let cache: Map<string, string> | null = null;
     const parse = (serialized: string): Map<string, string> => {

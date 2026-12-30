@@ -2890,7 +2890,7 @@ jobs:
         uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
           path: ${{ github.workspace }}/apps/ai-gateway-secure-proxy/.next/cache
-          key: ${{ runner.os }}-nextjs-ai-gateway-secure-proxy-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('apps/ai-gateway-secure-proxy/src/**/*', 'apps/ai-gateway-secure-proxy/*.mjs', 'apps/ai-gateway-secure-proxy/*.json', 'packages/ai-gateway-secure-proxy-contracts/**', 'packages/app-shared/**', 'packages/sts-contracts/**', 'packages/verify/**') }}
+          key: ${{ runner.os }}-nextjs-ai-gateway-secure-proxy-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('apps/ai-gateway-secure-proxy/src/**/*', 'apps/ai-gateway-secure-proxy/*.mjs', 'apps/ai-gateway-secure-proxy/*.json', 'packages/*/src/**/*', 'packages/*/package.json') }}
           restore-keys: |
             ${{ runner.os }}-nextjs-ai-gateway-secure-proxy-${{ hashFiles('pnpm-lock.yaml') }}-
 

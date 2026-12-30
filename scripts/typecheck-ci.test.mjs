@@ -8174,10 +8174,8 @@ test('the local checks restore and save a content-addressed check cache', () => 
         'apps/ai-gateway-secure-proxy/src/**/*',
         'apps/ai-gateway-secure-proxy/*.mjs',
         'apps/ai-gateway-secure-proxy/*.json',
-        'packages/ai-gateway-secure-proxy-contracts/**',
-        'packages/app-shared/**',
-        'packages/sts-contracts/**',
-        'packages/verify/**',
+        'packages/*/src/**/*',
+        'packages/*/package.json',
       ]) {
         assert.ok(
           nextCache.with.key.includes(`'${input}'`),

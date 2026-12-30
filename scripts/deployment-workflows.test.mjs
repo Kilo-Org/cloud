@@ -1269,13 +1269,14 @@ test('firewall manifest fetch retries network errors but reads candidate data on
   const sha = 'a'.repeat(40);
   const dir = mkdtempSync(join(tmpdir(), 'firewall-fetch-'));
   const fetch = `--kill-after=5s 20s git fetch --no-tags --filter=blob:none --depth=1 origin ${sha}`;
-  const show = `show ${sha}:packages/web-shared/src/lib/vercel-firewall-rules.json`;
+  const show = `--kill-after=5s 20s git show ${sha}:packages/web-shared/src/lib/vercel-firewall-rules.json`;
   try {
     for (const [mode, status, expected] of [
       ['ok', 0, [fetch, show]],
       ['timeout', 0, [fetch, fetch, show]],
+      ['show-timeout', 0, [fetch, show, fetch, show]],
       ['unavailable', 1, [fetch, fetch]],
-      ['missing', 1, [fetch, show]],
+      ['missing', 1, [fetch, show, fetch, show]],
       ['invalid', 1, []],
     ]) {
       const result = spawnSync(
@@ -1286,12 +1287,13 @@ test('firewall manifest fetch retries network errors but reads candidate data on
           '-c',
           `
         timeout() {
-          echo "$*"
-          if [[ "$MODE" == timeout && "$attempt" == 1 ]]; then return 124; fi
-          [[ "$MODE" != unavailable ]]
-        }
-        git() {
           echo "$*" >&3
+          if [[ "$*" == *" git fetch "* ]]; then
+            if [[ "$MODE" == timeout && "$attempt" == 1 ]]; then return 124; fi
+            [[ "$MODE" != unavailable ]]
+            return
+          fi
+          if [[ "$MODE" == show-timeout && "$attempt" == 1 ]]; then return 124; fi
           [[ "$MODE" != missing ]] || return 1
           echo '{"rules":[]}'
         }

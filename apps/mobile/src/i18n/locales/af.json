@@ -1697,6 +1697,20 @@
       "description_other": "Kodehersiener is geaktiveer vir jou ander gekose bewaarplekke. Die bewaarplekke hieronder kon nie opgestel word nie en is uit jou keuse verwyder:",
       "toast_one": "Kodehersiener geaktiveer; {{count}} bewaarplek is afgeskakel. Hersien die besonderhede hieronder.",
       "title_one": "{{count}} bewaarplek is afgeskakel terwyl Kodehersiener geaktiveer is"
+    },
+    "compute": {
+      "description": "Kies die masjien waarop elke kodehersiening uitgevoer word. Kilo-verstek gebruik die toegewyde hersieningsrekenaar.",
+      "kiloDefaultDescription": "Toegewyde hersieningsrekenaar",
+      "rowTitle": "Berekeningtoewysing",
+      "rowLabel": "Berekeningskrag: {{value}}",
+      "savedUnavailable": "Die gestoorde berekeningstoewysing is nie beskikbaar nie. Kies Kilo-verstek of 'n ander opsie.",
+      "loadFailed": "Kon nie berekeningsopsies laai nie.",
+      "reason": {
+        "kiloHosted": "Kilo-gehoste houergroottes is nie vir kodehersienings beskikbaar nie. Kies Kilo-verstek of 'n BYOC-toewysing.",
+        "unsupportedProvider": "Hierdie berekeningsverskaffer is nie vir kodehersienings beskikbaar nie. Kies Kilo-verstek of 'n ondersteunde BYOC-toewysing.",
+        "disabled": "Berekeningskeuse is nie vir hierdie organisasie geaktiveer nie.",
+        "notOffered": "Hierdie berekeningskragtoewysing word nie meer aangebied nie."
+      }
     }
   },
   "securityAgent": {

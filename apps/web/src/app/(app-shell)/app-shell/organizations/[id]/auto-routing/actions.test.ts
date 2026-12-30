@@ -169,3 +169,33 @@ describe.each(directActions)('$name direct call authorization', ({ run }) => {
     expect(mockAssertOrganizationSso).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('organization custom router ownership scope', () => {
+  it('binds list and delete queries to the normalized organization owner', async () => {
+    await loadOrganizationAutoRouting({ organizationId: ORG_ID });
+    expect(mockListCustomRoutersCore).toHaveBeenCalledWith(
+      expect.objectContaining({
+        verifiedOrganizationId: ORG_ID,
+        organization: expect.objectContaining({ id: ORG_ID }),
+      })
+    );
+
+    mockListCustomRoutersCore.mockClear();
+    await refreshOrganizationCustomRouters({ organizationId: ORG_ID });
+    expect(mockListCustomRoutersCore).toHaveBeenCalledWith(
+      expect.objectContaining({
+        verifiedOrganizationId: ORG_ID,
+        organization: expect.objectContaining({ id: ORG_ID }),
+      })
+    );
+
+    await deleteOrganizationCustomRouter({ organizationId: ORG_ID, slug: 'router' });
+    expect(mockDeleteCustomRouterCore).toHaveBeenCalledWith(
+      expect.objectContaining({
+        verifiedOrganizationId: ORG_ID,
+        organization: expect.objectContaining({ id: ORG_ID }),
+      }),
+      { scope: 'org', slug: 'router' }
+    );
+  });
+});

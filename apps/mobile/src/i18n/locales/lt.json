@@ -1765,6 +1765,20 @@
       "description_other": "Code Reviewer įjungtas kitoms pasirinktoms saugykloms. Toliau nurodytų saugyklų nepavyko nustatyti, todėl jos buvo pašalintos iš pasirinkimo:",
       "toast_one": "Code Reviewer įjungtas; {{count}} saugykla buvo išjungta. Peržiūrėkite išsamią informaciją žemiau.",
       "title_one": "Įjungiant Code Reviewer, {{count}} saugykla buvo išjungta"
+    },
+    "compute": {
+      "description": "Pasirink mašiną, kurioje vykdoma kiekviena kodo peržiūra. „Kilo“ numatytasis naudoja skirtuosius peržiūros skaičiavimo išteklius.",
+      "kiloDefaultDescription": "Skirtieji peržiūros skaičiavimo ištekliai",
+      "rowTitle": "Paskirstymas",
+      "rowLabel": "Skaičiavimas: {{value}}",
+      "savedUnavailable": "Išsaugotas skaičiavimo paskirstymas nepasiekiamas. Pasirink Kilo numatytąjį arba kitą parinktį.",
+      "loadFailed": "Nepavyko įkelti skaičiavimo parinkčių.",
+      "reason": {
+        "kiloHosted": "„Kilo“ talpinamų konteinerių dydžiai neprieinami kodo peržiūroms. Pasirink „Kilo“ numatytąjį arba BYOC skyrimą.",
+        "unsupportedProvider": "Šis skaičiavimo teikėjas neprieinamas kodo peržiūroms. Pasirink „Kilo“ numatytąjį arba palaikomą BYOC skyrimą.",
+        "disabled": "Šiai organizacijai skaičiavimo pasirinkimas neįjungtas.",
+        "notOffered": "Šis skaičiavimo skyrimas nebeteikiamas."
+      }
     }
   },
   "securityAgent": {

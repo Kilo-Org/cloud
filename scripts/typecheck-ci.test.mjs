@@ -6558,11 +6558,10 @@ test('the Linux mobile checks install without scripts, so no native asset downlo
 });
 
 // The extension's unit suite runs in extension-ci.yml for a pull request, main
-// push and merge queue; the ci.yml row still runs in the merge queue because
-// its required `test` context is the gate, and skips its steps on the events
-// whose extension checks are reported by extension CI. The row stays in the
-// matrix either way, so the check still reports and the required `test` passes
-// while its steps are skipped.
+// push and merge queue; the ci.yml workspace matrix emits its rows only for the
+// merge queue because its required `test` context is the gate there. The step
+// guard stays as defense in depth; outside the merge queue no no-op extension
+// shards are spawned.
 test('the extension matrix row defers to extension CI outside the merge queue', () => {
   const gate = "matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group'";
   const cached = "steps.check_cache.outputs.cache-hit != 'true'";
@@ -6592,8 +6591,8 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   assert.match(
     matrix.run,
-    /^if \[ "\$\{FORCE_FULL:-\}" = "true" \]; then\n {2}excludes\+=\(--exclude apps\/extension\)\nfi$/m,
-    'only the full mode drops the row: the required test context on the merge queue needs it'
+    /^if \[ "\$\{GITHUB_EVENT_NAME:-\}" != "merge_group" \]; then\n {2}excludes\+=\(--exclude apps\/extension\)\nfi$/m,
+    'only the merge queue keeps the extension rows: its required test context needs them'
   );
   assert.equal(matrix.run.match(/--exclude apps\/extension/g).length, 1);
 

@@ -85,6 +85,7 @@ type EnvironmentDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   organizationId?: string;
+  organizationName?: string;
   repository: EnvironmentRepository | undefined;
   repositoryLabel?: string;
   environmentId: string | null;
@@ -367,6 +368,7 @@ function isEditorPage(value: string): value is EnvironmentEditorPage {
 
 function EnvironmentForm({
   organizationId,
+  organizationName,
   initialRepositories: newEnvironmentRepositories,
   onRepositoriesChange,
   repositoryLabel,
@@ -723,6 +725,7 @@ function EnvironmentForm({
     <EnvironmentSecretRequestList
       run={setupRun}
       organizationId={organizationId}
+      organizationName={organizationName}
       skipped={skippedSecrets}
       onSkippedChange={setSkippedSecrets}
       disabled={!canManage || isSaving}

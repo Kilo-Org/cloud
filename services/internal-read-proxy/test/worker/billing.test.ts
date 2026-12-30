@@ -20,6 +20,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthDeps } from '../../src/auth';
 import { invalidateAxiomIngestBillingCache } from '../../src/billing/axiom';
+import { executeAwsCostExplorer } from '../../src/billing/aws';
 import { BillingResultCache, BILLING_RESULT_CACHE_TTL_MS } from '../../src/billing/cache';
 import { invalidateCloudflareBillingCache } from '../../src/billing/cloudflare';
 import { invalidateVercelBillingCache } from '../../src/billing/vercel';
@@ -1672,6 +1673,83 @@ describe('billing result cache', () => {
     expect(firstAxiom.json.status).toBe('unavailable');
     expect(secondAxiom.json.status).toBe('unavailable');
     expect(axiomFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('caches AWS Cost Explorer outputs for 1 hour', async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            ResultsByTime: [
+              {
+                TimePeriod: { Start: '2032-03-01', End: '2032-03-02' },
+                Groups: [
+                  {
+                    Keys: ['Amazon Simple Storage Service', 'TimedStorage-ByteHrs'],
+                    Metrics: {
+                      UnblendedCost: { Amount: '12.5', Unit: 'USD' },
+                      UsageQuantity: { Amount: '5', Unit: 'GB-Mo' },
+                    },
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+    ) as unknown as typeof fetch;
+    const secrets = {
+      accessKeyId: ['SYNTHETIC', 'CE', 'ACCESS', 'KEY'].join('_'),
+      secretAccessKey: 'synthetic-aws-secret-access-key-0123456789',
+    };
+    const baseTime = Date.parse('2032-03-01T00:00:00.000Z');
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(baseTime);
+    const run = (body: {
+      startDate: string;
+      endDate: string;
+      granularity: 'DAILY';
+      groupBy: 'service';
+    }) =>
+      executeAwsCostExplorer({
+        fetchImpl: fetchMock,
+        accessKeyId: secrets.accessKeyId,
+        secretAccessKey: secrets.secretAccessKey,
+        body,
+        hardDeadlineMs: Date.now() + 60_000,
+      });
+    try {
+      const body = {
+        startDate: '2032-03-01',
+        endDate: '2032-03-07',
+        granularity: 'DAILY' as const,
+        groupBy: 'service' as const,
+      };
+      const first = await run(body);
+      const hit = await run(body);
+      expect(first.status).toBe('ok');
+      expect(hit).toBe(first);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      // Still cached past the 5-minute default TTL.
+      nowSpy.mockReturnValue(baseTime + 6 * 60 * 1000);
+      const afterFiveMinutes = await run(body);
+      expect(afterFiveMinutes).toBe(first);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      // Distinct cache key misses.
+      const distinct = await run({ ...body, startDate: '2032-02-01' });
+      expect(distinct.status).toBe('ok');
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      // Expires after the 1-hour AWS Cost Explorer TTL.
+      nowSpy.mockReturnValue(baseTime + 60 * 60 * 1000 + 1);
+      const expired = await run(body);
+      expect(expired.status).toBe('ok');
+      expect(expired).not.toBe(first);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 
   it('supports per-key and full invalidation', async () => {

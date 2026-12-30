@@ -341,18 +341,19 @@ export async function listWorkspaceSummaries(
           .filter(row => row.searchMatch)
           .sort(compare)
       : [];
-    const selected = search
-      ? matching.slice(offset, offset + limit)
+    const ordered = search
+      ? matching
       : [...visible.groups]
           .sort((a, b) => compare(a.root, b.root))
           .flatMap(group => [group.root, ...group.layers]);
+    const selected = ordered.slice(offset, offset + limit);
     throwIfCallerAborted(signal);
     return {
       workspaces: await hydrateWorkspaces(scope, selected, context, signal),
       workspaceOrder,
       destinationTotals: visible.totals,
       truncated: !search && visible.groups.length < groups.length,
-      nextCursor: search && matching.length > offset + limit ? offset + limit : null,
+      nextCursor: ordered.length > offset + limit ? offset + limit : null,
     };
   }
 

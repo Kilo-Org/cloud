@@ -8,7 +8,7 @@ import {
   platform_integrations,
 } from '@kilocode/db/schema';
 import { bitbucketCodeReviewerSubject } from '@kilocode/uts-contracts';
-import { and, eq, exists, isNull, sql } from 'drizzle-orm';
+import { and, eq, exists, isNull, notExists, sql } from 'drizzle-orm';
 
 /**
  * The binding a Bitbucket Code Reviewer UTS token must match: its `sid` (the workflow grant), its
@@ -119,6 +119,10 @@ export function buildUnenrolledBitbucketCodeReviewQuery(
           sql`${agent_configs.config}->'selected_repository_ids' @> jsonb_build_array(${repository.repositoryUuid}::text)`
         )
       );
+  const existingGrant = db
+    .select({ id: bitbucket_code_review_grants.id })
+    .from(bitbucket_code_review_grants)
+    .where(eq(bitbucket_code_review_grants.platform_integration_id, input.integrationId));
   return db
     .select({ id: platform_integrations.id })
     .from(platform_integrations)
@@ -138,7 +142,8 @@ export function buildUnenrolledBitbucketCodeReviewQuery(
         eq(platform_integrations.platform_account_login, input.workspaceSlug),
         repository &&
           sql`${platform_integrations.repositories} @> jsonb_build_array(jsonb_build_object('id', ${repository.repositoryUuid}::text, 'full_name', ${repository.repositoryFullName}::text))`,
-        selected && exists(selected)
+        selected && exists(selected),
+        notExists(existingGrant)
       )
     )
     .limit(1);
@@ -156,13 +161,7 @@ export async function isUnenrolledBitbucketCodeReviewAllowed(
 ): Promise<boolean> {
   const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 10_000 });
   const [integration] = await buildUnenrolledBitbucketCodeReviewQuery(db, input);
-  if (!integration) return false;
-  const [grant] = await db
-    .select({ id: bitbucket_code_review_grants.id })
-    .from(bitbucket_code_review_grants)
-    .where(eq(bitbucket_code_review_grants.platform_integration_id, input.integrationId))
-    .limit(1);
-  return grant === undefined;
+  return integration !== undefined;
 }
 
 /**

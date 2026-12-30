@@ -132,6 +132,20 @@ type EntryRoutingInputs = {
   paused?: PausedRequestInfo | null;
 };
 
+type EntryVariantStatus = CustomRouterListEntry['variants'][number];
+
+export type EntryRowFacts = {
+  label: string;
+  pin: NonNullable<CustomRouterListEntry['servingPin']> | null;
+  aliasTarget: string | null;
+  serving: boolean;
+  running: boolean;
+  permanent: EntryVariantStatus | undefined;
+  failed: EntryVariantStatus | undefined;
+  fallback: EntryVariantStatus | undefined;
+  fallbackTarget: string | null;
+};
+
 /**
  * Only ready/stale rows serve. The backend reports a usable old measurement as
  * ready/stale before any running row, so a lone `running` row is a first
@@ -139,6 +153,37 @@ type EntryRoutingInputs = {
  */
 function servesNow(entry: CustomRouterListEntry): boolean {
   return entry.variants.some(variant => variant.status === 'ready' || variant.status === 'stale');
+}
+
+/**
+ * The single interpretation of a status row shared by routing status and
+ * benchmark warnings. The fallback target is the status row's concrete
+ * `servingModel` first, then the catalog's alias target.
+ */
+export function entryRowFacts(
+  entry: CustomRouterListEntry,
+  aliasTargets?: ReadonlyMap<string, string>
+): EntryRowFacts {
+  const { variants } = entry;
+  const aliasTarget = aliasTargets?.get(entry.entry.model) ?? null;
+  const fallback = variants.find(variant => variant.servingFallback === true);
+  return {
+    label: entryLabel(entry.entry),
+    pin:
+      entry.servingPin ??
+      (entry.entry.kind === 'gateway' ? entry.entry.servingPin : undefined) ??
+      null,
+    aliasTarget,
+    serving: servesNow(entry),
+    running: variants.some(variant => variant.status === 'pending' || variant.status === 'running'),
+    permanent: variants.find(
+      variant =>
+        variant.failure?.kind === 'permanent' || variant.availability === 'permanent_failure'
+    ),
+    failed: variants.find(variant => variant.status === 'failed'),
+    fallback,
+    fallbackTarget: fallback?.servingModel ?? aliasTarget ?? null,
+  };
 }
 
 /**
@@ -157,19 +202,9 @@ export function entryRoutingStatus(
   inputs: EntryRoutingInputs = {}
 ): EntryRoutingStatus {
   const { variants } = entry;
-  const label = entryLabel(entry.entry);
-  const pin =
-    entry.servingPin ??
-    (entry.entry.kind === 'gateway' ? entry.entry.servingPin : undefined) ??
-    null;
-  const serving = servesNow(entry);
-  const running = variants.some(
-    variant => variant.status === 'pending' || variant.status === 'running'
-  );
+  const { label, pin, aliasTarget, serving, running, permanent, fallback, fallbackTarget } =
+    entryRowFacts(entry, inputs.aliasTargets);
 
-  const permanent = variants.find(
-    variant => variant.failure?.kind === 'permanent' || variant.availability === 'permanent_failure'
-  );
   if (permanent !== undefined) {
     const reason =
       permanent.failure?.reason ??
@@ -191,12 +226,9 @@ export function entryRoutingStatus(
   // The saved pin's target is gone from the catalog, so the live alias target
   // serves instead. This must come before the plain "not benchmarked" fallback:
   // a dead pin on an unmeasured target is exactly the case the owner must see.
-  const fallbackVariant = variants.find(variant => variant.servingFallback === true);
-  if (fallbackVariant !== undefined) {
+  if (fallback !== undefined) {
     const benchmarked = pin?.model ?? null;
-    const servedTarget =
-      fallbackVariant.servingModel ?? inputs.aliasTargets?.get(entry.entry.model) ?? null;
-    const target = servedTarget ?? "the alias's current target";
+    const target = fallbackTarget ?? "the alias's current target";
     const targetState = serving
       ? `Routing uses ${target}, which is measured in this pool.`
       : running
@@ -288,14 +320,13 @@ export function entryRoutingStatus(
     };
   }
 
-  const liveTarget = inputs.aliasTargets?.get(entry.entry.model) ?? null;
-  if (pin !== null && liveTarget !== null && liveTarget !== pin.model) {
+  if (pin !== null && aliasTarget !== null && aliasTarget !== pin.model) {
     return {
       kind: 'active-old-target',
       label: 'Active on old target',
       detail: [
         `Serving the benchmarked ${pin.model};`,
-        `the alias now resolves to ${liveTarget}.`,
+        `the alias now resolves to ${aliasTarget}.`,
         'Benchmark this pool again to follow the alias.',
       ].join(' '),
       tone: 'warning',

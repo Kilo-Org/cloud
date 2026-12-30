@@ -37,6 +37,15 @@ jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     webhookTriggers: { getRequestLogs: { queryOptions: mockPersonalOptions } },
     admin: { webhookTriggers: { getRequestLogs: { queryOptions: mockAdminOptions } } },
+    organizations: {
+      effectivePolicies: {
+        getPermissionPolicy: {
+          queryOptions: (input: QueryOptionsInput) => ({
+            queryKey: ['permission-policy', input] as const,
+          }),
+        },
+      },
+    },
   }),
 }));
 jest.mock('@tanstack/react-query', () => ({
@@ -106,12 +115,29 @@ function logsSnapshot(
 }
 
 function capturedQueryOptions() {
-  return mockUseQuery.mock.calls.at(-1)?.[0] as {
+  const logsCall = mockUseQuery.mock.calls.find(([options]) => {
+    const key = (options as { queryKey?: unknown }).queryKey;
+    return Array.isArray(key) && (key[0] === 'personal' || key[0] === 'admin');
+  });
+  return logsCall?.[0] as {
     queryKey: readonly unknown[];
     queryFn: (context: {
       queryKey: readonly unknown[];
       client: QueryClient;
     }) => Promise<WebhookRequestLogsResult>;
+  };
+}
+
+function capturedPollingOptions() {
+  const logsCall = mockUseQuery.mock.calls.find(
+    ([options]) =>
+      typeof (options as { refetchInterval?: unknown } | undefined)?.refetchInterval === 'function'
+  );
+  return logsCall?.[0] as {
+    refetchInterval: (query: {
+      state: { data?: { processStatus?: string }; error?: unknown };
+    }) => number | false;
+    retry: (count: number, error: unknown) => boolean;
   };
 }
 
@@ -414,9 +440,7 @@ it('polls active runs and bounds terminal reconciliation to 30 seconds', () => {
   jest.useFakeTimers();
   try {
     render();
-    const options = mockUseQuery.mock.calls[0][0] as {
-      refetchInterval: (query: { state: { data: { processStatus: string } } }) => number | false;
-    };
+    const options = capturedPollingOptions();
     const active = { state: { data: { processStatus: 'inprogress' } } };
     const terminal = { state: { data: { processStatus: 'success' } } };
     expect(options.refetchInterval(active)).toBe(3000);
@@ -438,11 +462,7 @@ it('does not poll already-terminal or non-active requests', () => {
       refetch: jest.fn(),
     });
     render();
-    const options = mockUseQuery.mock.calls[0][0] as {
-      refetchInterval: (query: {
-        state: { data?: { processStatus?: string }; error?: unknown };
-      }) => number | false;
-    };
+    const options = capturedPollingOptions();
     expect(options.refetchInterval({ state: { data: { processStatus: 'success' } } })).toBe(false);
     expect(options.refetchInterval({ state: { data: { processStatus: 'failed' } } })).toBe(false);
     expect(options.refetchInterval({ state: {} })).toBe(false);
@@ -450,9 +470,7 @@ it('does not poll already-terminal or non-active requests', () => {
 
     jest.clearAllMocks();
     render();
-    const freshOptions = mockUseQuery.mock.calls[0][0] as {
-      refetchInterval: (query: { state: { data?: { processStatus?: string } } }) => number | false;
-    };
+    const freshOptions = capturedPollingOptions();
     expect(freshOptions.refetchInterval({ state: { data: { processStatus: 'failed' } } })).toBe(
       false
     );
@@ -472,9 +490,7 @@ it('refreshes terminal logs once without arming reconciliation polling', () => {
       refetch,
     });
     render();
-    const options = mockUseQuery.mock.calls[0][0] as {
-      refetchInterval: (query: { state: { data?: { processStatus?: string } } }) => number | false;
-    };
+    const options = capturedPollingOptions();
     const { __state } = jest.requireMock('@/components/ui/button') as {
       __state: { onClick?: () => void };
     };
@@ -494,9 +510,7 @@ it('arms reconciliation only after observing an active status for the current re
   jest.useFakeTimers();
   try {
     render();
-    const options = mockUseQuery.mock.calls[0][0] as {
-      refetchInterval: (query: { state: { data?: { processStatus?: string } } }) => number | false;
-    };
+    const options = capturedPollingOptions();
     const captured = { state: { data: { processStatus: 'captured' } } };
     const terminal = { state: { data: { processStatus: 'success' } } };
     expect(options.refetchInterval(captured)).toBe(3000);
@@ -529,10 +543,7 @@ it('stops polling and retrying when access is denied', () => {
   const html = render();
   expect(html).toContain('you do not have access to this run');
   expect(html).not.toContain('Previously cached output');
-  const options = mockUseQuery.mock.calls[0][0] as {
-    refetchInterval: (query: { state: { error: unknown } }) => number | false;
-    retry: (count: number, error: unknown) => boolean;
-  };
+  const options = capturedPollingOptions();
   expect(options.refetchInterval({ state: { error } })).toBe(false);
   expect(options.retry(0, error)).toBe(false);
   expect(options.retry(0, new Error('temporary'))).toBe(true);

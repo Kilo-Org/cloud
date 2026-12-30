@@ -1,34 +1,56 @@
 'use client';
 
+import { useQuery } from '@tanstack/react-query';
 import type { SetupRunResponse } from '@/lib/cloud-agent/environment-setup/response';
-import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
+import { useTRPC } from '@/lib/trpc/utils';
 import { secretReferenceUrl } from './environment-setup-secrets';
 
 export function EnvironmentSecretRequestList({
   run,
   organizationId,
+  organizationName,
   skipped,
   onSkippedChange,
   disabled,
 }: {
   run: SetupRunResponse;
   organizationId?: string;
+  organizationName?: string;
   skipped: string[];
   onSkippedChange: (keys: string[]) => void;
   disabled: boolean;
 }) {
-  const organization = useOrganizationWithMembers(organizationId ?? '', {
-    enabled: !!organizationId,
-  });
   const requests = run.secretRequests.filter(request => request.state === 'pending');
+  const trpc = useTRPC();
+  const shouldLookupOrganization =
+    Boolean(organizationId) && !organizationName && requests.length > 0;
+  const organizations = useQuery(
+    trpc.organizations.list.queryOptions(undefined, { enabled: shouldLookupOrganization })
+  );
   if (!requests.length) return null;
+  let resolvedOrganizationName = organizationName;
+  if (!resolvedOrganizationName && organizationId) {
+    for (const organization of organizations.data ?? []) {
+      if (organization.organizationId === organizationId) {
+        resolvedOrganizationName = organization.organizationName;
+        break;
+      }
+      const inheritedChild = organization.inheritedChildren?.find(
+        inherited => inherited.organizationId === organizationId
+      );
+      if (inheritedChild) {
+        resolvedOrganizationName = inheritedChild.organizationName;
+        break;
+      }
+    }
+  }
   return (
     <section className="space-y-3">
       <p className="text-muted-foreground text-xs leading-5">
         Stored encrypted in {run.environmentName ?? 'this environment'}. Every session that uses
         this environment can read it
         {organizationId
-          ? `, including other members' sessions in ${organization.data?.name ?? 'this organization'}`
+          ? `, including other members' sessions in ${resolvedOrganizationName || 'this organization'}`
           : ''}
         . Values are never shown again after saving.
       </p>

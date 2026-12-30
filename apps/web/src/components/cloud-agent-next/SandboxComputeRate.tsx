@@ -10,6 +10,7 @@ import {
 import { useComputePolicy } from '@/hooks/useComputePolicy';
 import { sandboxComputeInstance } from './sandbox-status';
 import { computeInstanceLabel } from './compute-runs';
+import { useHideSessionDollarValues } from './session-dollar-visibility';
 
 export function SandboxComputeRate({
   snapshot,
@@ -19,12 +20,15 @@ export function SandboxComputeRate({
   organizationId?: string;
 }) {
   const trpc = useTRPC();
+  const hideDollarValues = useHideSessionDollarValues();
   const instance = sandboxComputeInstance(snapshot);
   const rates = useQuery(
-    trpc.computeBilling.rates.queryOptions(undefined, { enabled: instance !== null })
+    trpc.computeBilling.rates.queryOptions(undefined, {
+      enabled: !hideDollarValues && instance !== null,
+    })
   );
-  const status = useComputePolicy(instance, organizationId);
-  if (instance === null) return null;
+  const status = useComputePolicy(hideDollarValues ? null : instance, organizationId);
+  if (instance === null || hideDollarValues) return null;
   const presentation =
     status && (rates.data !== undefined || computePolicyLabel(status))
       ? resolveComputeRatePresentation(

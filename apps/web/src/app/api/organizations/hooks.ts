@@ -69,6 +69,23 @@ export function useOrganizationPaymentSummary(id: string, options?: { enabled?: 
   );
 }
 
+export function useOrganizationPublicMembers(id: string, options?: { enabled?: boolean }) {
+  const trpc = useTRPC();
+  return useQuery(
+    trpc.organizations.members.listPublic.queryOptions(
+      { organizationId: id },
+      {
+        ...options,
+        trpc: {
+          context: {
+            skipBatch: true,
+          },
+        },
+      }
+    )
+  );
+}
+
 export { useSubOrganizationUsage } from '@/components/usage-analytics/hooks';
 
 export function useSubOrganizationOverview(id: string, options?: { enabled?: boolean }) {
@@ -174,6 +191,9 @@ const useInvalidateOrganizationAndMembers = () => {
     });
     void queryClient.invalidateQueries({
       queryKey: trpc.organizations.getPaymentSummary.queryKey({ organizationId }),
+    });
+    void queryClient.invalidateQueries({
+      queryKey: trpc.organizations.members.listPublic.queryKey({ organizationId }),
     });
   };
 };

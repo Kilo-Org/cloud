@@ -201,10 +201,18 @@ describe('createFeedSource', () => {
     vi.advanceTimersByTime(FEED_COALESCE_MS * 2);
     expect(native.feed).toHaveBeenCalledTimes(1);
     expect(native.close).toHaveBeenCalledTimes(1);
+  });
 
-    source.feed(encode('late'));
+  it('keeps feeding after close so a retried connection can reuse the source', () => {
+    const calls = collectFeed();
+    const source = createFeedSource();
+
+    source.close(0, null);
+    source.feed(encode('retry output'));
+
+    expect(native.feed).not.toHaveBeenCalled();
     vi.advanceTimersByTime(FEED_COALESCE_MS);
-    expect(native.feed).toHaveBeenCalledTimes(1);
+    expect(calls.map(call => new TextDecoder().decode(call.bytes))).toEqual(['retry output']);
   });
 
   it('preserves sourceId and listener subscriptions', () => {

@@ -17,7 +17,6 @@ export function createFeedSource(): FeedSource {
   let buffer: Uint8Array | null = null;
   let bufferedBytes = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let closed = false;
 
   const flush = () => {
     if (timer !== null) {
@@ -57,7 +56,7 @@ export function createFeedSource(): FeedSource {
   return {
     sourceId: native.sourceId,
     feed: bytes => {
-      if (closed || bytes.byteLength === 0) {
+      if (bytes.byteLength === 0) {
         return;
       }
       if (bytes.byteLength >= MAX_BUFFERED_BYTES) {
@@ -83,7 +82,6 @@ export function createFeedSource(): FeedSource {
       };
     },
     close: (exitStatus, error) => {
-      closed = true;
       flush();
       native.close(exitStatus, error);
     },

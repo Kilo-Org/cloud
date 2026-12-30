@@ -448,8 +448,8 @@ export function ReviewConfigForm({
     isFetching: isFetchingRepositories,
     error: repositoriesError,
     refetch: refetchRepositories,
-  } = useQuery(
-    organizationId
+  } = useQuery({
+    ...(organizationId
       ? isGitLab
         ? trpc.organizations.reviewAgent.listGitLabRepositories.queryOptions({
             organizationId,
@@ -465,8 +465,9 @@ export function ReviewConfigForm({
           })
         : trpc.personalReviewAgent.listGitHubRepositories.queryOptions({
             forceRefresh: false,
-          })
-  );
+          })),
+    enabled: integrationConnected !== false,
+  });
 
   const { refresh: refreshRepositories, isRefreshing: isRefreshingRepos } = useRefreshRepositories({
     getRefreshQueryOptions: useCallback(

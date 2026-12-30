@@ -42,7 +42,6 @@ const REVOKE_WORKSPACE_TOKEN_URL =
 
 type RouterOutputs = inferRouterOutputs<RootRouter>;
 type BitbucketStatus = RouterOutputs['organizations']['bitbucket']['getStatus'];
-type RecoveryAction = 'replace_token' | 'disconnect_and_connect' | null;
 
 type BitbucketIntegrationControlsProps = {
   organizationId: string;
@@ -51,7 +50,7 @@ type BitbucketIntegrationControlsProps = {
 
 export function getBitbucketIntegrationControlsDescription(
   method: BitbucketStatus['method'],
-  recoveryAction: RecoveryAction
+  recoveryAction: BitbucketStatus['recoveryAction']
 ): string | null {
   if (method === 'oauth') return null;
   if (recoveryAction === 'disconnect_and_connect') {

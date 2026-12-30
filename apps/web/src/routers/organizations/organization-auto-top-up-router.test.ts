@@ -604,6 +604,9 @@ describe('organization auto-top-up router', () => {
           .delete(organization_memberships)
           .where(eq(organization_memberships.organization_id, child.id));
         await db
+          .delete(stripe_service_fee_assessments)
+          .where(eq(stripe_service_fee_assessments.organization_id, child.id));
+        await db
           .update(organizations)
           .set({ parent_organization_id: null })
           .where(eq(organizations.id, child.id));

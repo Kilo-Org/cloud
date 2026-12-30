@@ -30,6 +30,8 @@ const mockRefetchByRoute = {
   config: jest.fn<() => Promise<unknown>>(() => Promise.resolve(undefined)),
 };
 
+const mockQueryEnabledByRoute: Partial<Record<QueryRoute, boolean | undefined>> = {};
+
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush }),
 }));
@@ -58,7 +60,10 @@ jest.mock('@tanstack/react-query', () => ({
 }));
 jest.mock('@/lib/trpc/utils', () => {
   const queryFor = (route: QueryRoute) => ({
-    queryOptions: () => ({ queryKey: [route], __query: route }),
+    queryOptions: (_input?: unknown, options?: { enabled?: boolean }) => {
+      mockQueryEnabledByRoute[route] = options?.enabled;
+      return { queryKey: [route], __query: route, __enabled: options?.enabled };
+    },
     queryKey: () => [route],
   });
   return {
@@ -246,6 +251,8 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
       isError: false,
       error: null,
     };
+    mockQueryEnabledByRoute.githubStatus = undefined;
+    mockQueryEnabledByRoute.gitlabStatus = undefined;
   });
 
   function resetClient() {
@@ -794,6 +801,26 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
     await flush();
 
     expect(mockRefetchByRoute.config).toHaveBeenCalledTimes(1);
+  });
+
+  it('enables only the active provider status query and flips it when switching tabs', async () => {
+    await renderClient({ initialPlatform: 'github' });
+    expect(mockQueryEnabledByRoute.githubStatus).toBe(true);
+    expect(mockQueryEnabledByRoute.gitlabStatus).toBe(false);
+
+    await activateProviderTab(providerTab('GitLab'));
+    expect(mockQueryEnabledByRoute.githubStatus).toBe(false);
+    expect(mockQueryEnabledByRoute.gitlabStatus).toBe(true);
+
+    await activateProviderTab(providerTab('GitHub'));
+    expect(mockQueryEnabledByRoute.githubStatus).toBe(true);
+    expect(mockQueryEnabledByRoute.gitlabStatus).toBe(false);
+
+    resetClient();
+
+    await renderClient({ initialPlatform: 'gitlab' });
+    expect(mockQueryEnabledByRoute.githubStatus).toBe(false);
+    expect(mockQueryEnabledByRoute.gitlabStatus).toBe(true);
   });
 
   it('switches provider tabs client-side without navigating and syncs the URL in place', async () => {

@@ -290,6 +290,23 @@ export async function getIntegrationForOrganization(
  * that is the organization's real installation, so a Security Agent operation
  * serves the same installation its entry gate reports.
  */
+function primaryOrgGitHubConditions(organizationId: string) {
+  return and(
+    eq(platform_integrations.owned_by_organization_id, organizationId),
+    eq(platform_integrations.platform, PLATFORM.GITHUB),
+    organizationWorkflowGitHubConnectionSql(),
+    platformIntegrationHealthSql()
+  );
+}
+
+function primaryOrgGitHubOrder() {
+  return [
+    desc(organizationWorkflowGitHubPreferenceSql()),
+    asc(platform_integrations.created_at),
+    asc(platform_integrations.id),
+  ];
+}
+
 export async function getPrimaryGitHubIntegrationForOrganization(
   organizationId: string,
   connection: DrizzleConnection = db
@@ -297,19 +314,8 @@ export async function getPrimaryGitHubIntegrationForOrganization(
   const [integration] = await connection
     .select()
     .from(platform_integrations)
-    .where(
-      and(
-        eq(platform_integrations.owned_by_organization_id, organizationId),
-        eq(platform_integrations.platform, PLATFORM.GITHUB),
-        organizationWorkflowGitHubConnectionSql(),
-        platformIntegrationHealthSql()
-      )
-    )
-    .orderBy(
-      desc(organizationWorkflowGitHubPreferenceSql()),
-      asc(platform_integrations.created_at),
-      asc(platform_integrations.id)
-    )
+    .where(primaryOrgGitHubConditions(organizationId))
+    .orderBy(...primaryOrgGitHubOrder())
     .limit(1);
 
   return integration ?? null;
@@ -1228,19 +1234,43 @@ export type GitHubConnectionStatus = {
  * connected only when the integration is healthy, matching what the
  * repository picker, Security Agent, and every operational caller require.
  *
- * The lookup goes through `getIntegrationForOwner`, so the connection-status
- * surface and the operational callers select the same row: a personal owner's
- * associations are ordered by `personalGitHubIntegrationOrder` — healthy
- * workflow rows first, then the most recently updated row, then a
- * deterministic ascending `id` tie-break — never an unordered `limit(1)`.
- * A user can hold more than one workflow row (a locally disconnected row is
- * retained on disconnect, and reconnecting a different installation inserts
- * another).
+ * The predicates and ordering match `getPrimaryGitHubIntegrationForOrganization`
+ * for organization owners and `getIntegrationForOwner` for personal owners, so
+ * the connection-status surface and the operational callers select the same
+ * row: a personal owner's associations are ordered by
+ * `personalGitHubIntegrationOrder` — healthy workflow rows first, then the
+ * most recently updated row, then a deterministic ascending `id` tie-break —
+ * never an unordered `limit(1)`. Only the health and status scalar columns are
+ * projected. A user can hold more than one workflow row (a locally
+ * disconnected row is retained on disconnect, and reconnecting a different
+ * installation inserts another).
  */
 export async function getGitHubConnectionStatusForOwner(
   owner: Owner
 ): Promise<GitHubConnectionStatus> {
-  const integration = await getIntegrationForOwner(owner, PLATFORM.GITHUB);
+  const isOrganization = owner.type === 'org';
+  const [integration] = await db
+    .select({
+      integration_status: platform_integrations.integration_status,
+      suspended_at: platform_integrations.suspended_at,
+      auth_invalid_at: platform_integrations.auth_invalid_at,
+      github_disconnected_at: platform_integrations.github_disconnected_at,
+      platform_account_login: platform_integrations.platform_account_login,
+      repository_access: platform_integrations.repository_access,
+      installed_at: platform_integrations.installed_at,
+    })
+    .from(platform_integrations)
+    .where(
+      isOrganization
+        ? primaryOrgGitHubConditions(owner.id)
+        : and(
+            ownerCondition(owner),
+            eq(platform_integrations.platform, PLATFORM.GITHUB),
+            eq(platform_integrations.github_connection_role, 'workflow')
+          )
+    )
+    .orderBy(...(isOrganization ? primaryOrgGitHubOrder() : personalGitHubIntegrationOrder()))
+    .limit(1);
 
   if (!isPlatformIntegrationHealthy(integration)) {
     return { connected: false, integration: null };
@@ -1265,6 +1295,40 @@ export async function getAllIntegrationsForOwner(owner: Owner) {
   const integrations = await db.select().from(platform_integrations).where(ownershipCondition);
 
   return integrations;
+}
+
+/**
+ * Reads the narrow status projection for a GitLab integration. Health,
+ * account, and instance URL are selected; secrets, configured webhooks,
+ * repositories, permissions, and scopes are never transferred.
+ *
+ * Ordered identically to `getIntegrationForOrganization` for organization
+ * owners, and deterministically by health, `updated_at` desc, then `id` asc
+ * for personal owners.
+ */
+export async function getGitLabConnectionStatusRowForOwner(owner: Owner) {
+  const [row] = await db
+    .select({
+      id: platform_integrations.id,
+      integration_status: platform_integrations.integration_status,
+      suspended_at: platform_integrations.suspended_at,
+      auth_invalid_at: platform_integrations.auth_invalid_at,
+      github_disconnected_at: platform_integrations.github_disconnected_at,
+      platform_account_login: platform_integrations.platform_account_login,
+      repository_access: platform_integrations.repository_access,
+      installed_at: platform_integrations.installed_at,
+      gitlab_instance_url: sql<unknown>`${platform_integrations.metadata} -> 'gitlab_instance_url'`,
+    })
+    .from(platform_integrations)
+    .where(and(ownerCondition(owner), eq(platform_integrations.platform, PLATFORM.GITLAB)))
+    .orderBy(
+      desc(platformIntegrationHealthSql()),
+      desc(platform_integrations.updated_at),
+      asc(platform_integrations.id)
+    )
+    .limit(1);
+
+  return row ?? null;
 }
 
 /**

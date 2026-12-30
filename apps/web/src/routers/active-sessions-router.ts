@@ -482,6 +482,58 @@ type AccountWideOrganizationSso = {
   policies: Map<string, EffectiveOrganizationSsoPolicy>;
 };
 
+type PreloadedSsoOutcome =
+  | { ok: true; value: AccountWideOrganizationSso }
+  | { ok: false; error: unknown };
+
+/**
+ * Loads the caller's effective organization membership ids and their live SSO
+ * policies inside the caller's remaining budget, without enforcing admission.
+ */
+async function loadAccountWideOrganizationSso(
+  userId: string,
+  deadlineAt?: number
+): Promise<AccountWideOrganizationSso> {
+  return withSsoDeadline<AccountWideOrganizationSso>(deadlineAt, async () => {
+    let memberships: { organizationId: string }[];
+    try {
+      memberships = await loadEffectiveMembershipRowsForUser(userId);
+    } catch {
+      throw organizationSsoUnavailable();
+    }
+    const organizationIds = [...new Set(memberships.map(row => row.organizationId))];
+    // A caller with no organization membership needs no policy read at all.
+    if (organizationIds.length === 0) {
+      return { organizationIds, policies: new Map<string, EffectiveOrganizationSsoPolicy>() };
+    }
+    return { organizationIds, policies: await resolveSsoPolicies(organizationIds) };
+  });
+}
+
+/**
+ * Enforces an already-resolved account-wide SSO policy map against the caller's
+ * credential. Iterates the membership ids, not the policy map's keys: an
+ * organization omitted from the map must fail closed instead of being skipped.
+ */
+function assertAccountWideSsoPolicies(
+  ctx: OrganizationSsoContext,
+  accountWide: AccountWideOrganizationSso
+): void {
+  const proof = organizationSsoProof(ctx);
+  for (const organizationId of accountWide.organizationIds) {
+    const policy = accountWide.policies.get(organizationId.toLowerCase());
+    if (policy === undefined || !admitsSsoPolicy(policy, proof)) {
+      throw organizationSsoRequired();
+    }
+  }
+}
+
+function preloadedSsoFailure(error: unknown): TRPCError {
+  return error instanceof TRPCError && error.code === 'SERVICE_UNAVAILABLE'
+    ? error
+    : organizationSsoUnavailable(error);
+}
+
 /**
  * Enforces every effective organization's live SSO policy for an account-wide
  * operation: no Session Ingest credential is minted or used when any
@@ -495,29 +547,8 @@ async function assertAccountWideOrganizationSso(
   ctx: OrganizationSsoContext & { user: { id: string } },
   deadlineAt?: number
 ): Promise<AccountWideOrganizationSso> {
-  const accountWide = await withSsoDeadline<AccountWideOrganizationSso>(deadlineAt, async () => {
-    let memberships: { organizationId: string }[];
-    try {
-      memberships = await loadEffectiveMembershipRowsForUser(ctx.user.id);
-    } catch {
-      throw organizationSsoUnavailable();
-    }
-    const organizationIds = [...new Set(memberships.map(row => row.organizationId))];
-    // A caller with no organization membership needs no policy read at all.
-    if (organizationIds.length === 0) {
-      return { organizationIds, policies: new Map<string, EffectiveOrganizationSsoPolicy>() };
-    }
-    return { organizationIds, policies: await resolveSsoPolicies(organizationIds) };
-  });
-  const proof = organizationSsoProof(ctx);
-  // Iterate the membership ids, not the policy map's keys: an organization
-  // omitted from the map must fail closed instead of being skipped.
-  for (const organizationId of accountWide.organizationIds) {
-    const policy = accountWide.policies.get(organizationId.toLowerCase());
-    if (policy === undefined || !admitsSsoPolicy(policy, proof)) {
-      throw organizationSsoRequired();
-    }
-  }
+  const accountWide = await loadAccountWideOrganizationSso(ctx.user.id, deadlineAt);
+  assertAccountWideSsoPolicies(ctx, accountWide);
   return accountWide;
 }
 
@@ -531,12 +562,24 @@ async function assertAccountWideOrganizationSso(
 async function filterActiveSessionsByOrganizationSso(
   ctx: OrganizationSsoContext & { user: { id: string } },
   sessions: ActiveSession[],
-  deadlineAt?: number
+  deadlineAt?: number,
+  preloadedSso?: Promise<PreloadedSsoOutcome>
 ): Promise<ActiveSession[]> {
   if (sessions.length === 0) return sessions;
+  const preloaded = preloadedSso === undefined ? undefined : await preloadedSso;
   let policies: Map<string, EffectiveOrganizationSsoPolicy> | null = null;
   if (sessions.some(session => session.organizationId === undefined)) {
-    ({ policies } = await assertAccountWideOrganizationSso(ctx, deadlineAt));
+    if (preloaded !== undefined) {
+      if (!preloaded.ok) throw preloadedSsoFailure(preloaded.error);
+      assertAccountWideSsoPolicies(ctx, preloaded.value);
+      policies = preloaded.value.policies;
+    } else {
+      ({ policies } = await assertAccountWideOrganizationSso(ctx, deadlineAt));
+    }
+  } else if (preloaded?.ok) {
+    // Every row is attributed: reuse the preloaded policy map and skip the
+    // account-wide membership admission check.
+    policies = preloaded.value.policies;
   }
   const organizationIds = [
     ...new Set(
@@ -838,6 +881,20 @@ export const activeSessionsRouter = createTRPCRouter({
       }
       // Keep the filtering read inside the caller's remaining read window.
       const ssoDeadlineAt = deadlineAt ?? Date.now() + sharedUpstreamBudgetMs(ctx);
+      // Overlap the account-wide membership and policy preload with the
+      // upstream active-session read on unfiltered requests. Settle into a
+      // discriminated outcome immediately so a speculative rejection cannot
+      // become an unhandled rejection if the list fetch throws or returns no
+      // rows that need it.
+      const preloadedSso =
+        organizationId === undefined &&
+        signal?.aborted !== true &&
+        (SESSION_INGEST_WORKER_URL || includeCloudAgentSessions)
+          ? loadAccountWideOrganizationSso(ctx.user.id, ssoDeadlineAt).then(
+              (value): PreloadedSsoOutcome => ({ ok: true, value }),
+              (error): PreloadedSsoOutcome => ({ ok: false, error })
+            )
+          : undefined;
       const result = await listActiveSessions({
         userId: ctx.user.id,
         organizationId,
@@ -848,7 +905,12 @@ export const activeSessionsRouter = createTRPCRouter({
       });
       if (organizationId !== undefined) return result;
       return {
-        sessions: await filterActiveSessionsByOrganizationSso(ctx, result.sessions, ssoDeadlineAt),
+        sessions: await filterActiveSessionsByOrganizationSso(
+          ctx,
+          result.sessions,
+          ssoDeadlineAt,
+          preloadedSso
+        ),
       };
     }),
 

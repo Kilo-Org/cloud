@@ -798,15 +798,22 @@ describe('active-sessions-router.list cloud merge', () => {
     });
 
     fetchSpy = mockWorkerSessions([]);
-    const selectSpy = jest.spyOn(db, 'select');
+    const originalSelect = db.select.bind(db);
+    const isCloudSelect = (fields: unknown): boolean =>
+      fields !== null && typeof fields === 'object' && 'run_open' in fields;
+    let cloudSelects = 0;
+    const selectSpy = jest.spyOn(db, 'select').mockImplementation((fields?: unknown) => {
+      if (isCloudSelect(fields)) cloudSelects++;
+      return Reflect.apply(originalSelect, db, fields === undefined ? [] : [fields]);
+    });
 
     try {
       const caller = await createCallerForUser(regularUser.id);
       const result = await caller.activeSessions.list({ includeCloudAgentSessions: true });
 
       expect(result.sessions.map(s => s.id)).toEqual([sessionId]);
-      // Exactly one select (cloud candidates) — enrichment skipped when ids empty.
-      expect(selectSpy).toHaveBeenCalledTimes(1);
+      // Exactly one cloud-candidates select — enrichment skipped when ids are empty.
+      expect(cloudSelects).toBe(1);
     } finally {
       selectSpy.mockRestore();
     }

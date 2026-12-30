@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   assertKFactoryContentReady,
   discardPendingKFactoryContent,
+  KFactoryContentUnavailableError,
   publishKFactoryContent,
+  readKFactoryContentTexts,
   stageKFactoryContentBatch,
 } from './content';
 import type { KFactoryBlobStore } from './blob-store';
@@ -27,7 +29,6 @@ import {
 import {
   configurationRevisions,
   configurations,
-  contentVersions,
   taskRevisionMilestones,
   taskRevisionUnitChecklist,
   taskRevisionUnitConditions,
@@ -1139,31 +1140,14 @@ async function loadTaskContentTexts(
   ownerId: string,
   snapshot: KFactoryTaskSnapshot
 ): Promise<Map<string, string>> {
-  const contentIds = collectSnapshotContentIds(snapshot);
-  const versions = await db
-    .select({ id: contentVersions.id, objectKey: contentVersions.objectKey })
-    .from(contentVersions)
-    .where(
-      and(
-        inArray(contentVersions.id, contentIds),
-        eq(contentVersions.ownerId, ownerId),
-        eq(contentVersions.state, 'ready')
-      )
-    );
-  if (versions.length !== contentIds.length) {
-    throw new Error('KFactory task content is unavailable');
+  try {
+    return await readKFactoryContentTexts(db, store, ownerId, collectSnapshotContentIds(snapshot));
+  } catch (error) {
+    if (error instanceof KFactoryContentUnavailableError) {
+      throw new Error('KFactory task content is unavailable');
+    }
+    throw error;
   }
-  const keyById = new Map(versions.map(version => [version.id, version.objectKey]));
-  const entries = await Promise.all(
-    contentIds.map(async id => {
-      const objectKey = keyById.get(id);
-      if (!objectKey) throw new Error('KFactory task content is unavailable');
-      const stream = await store.get(objectKey);
-      if (!stream) throw new Error('KFactory task content is unavailable');
-      return [id, await new Response(stream).text()] as const;
-    })
-  );
-  return new Map(entries);
 }
 
 async function loadSnapshotRows(
@@ -1178,59 +1162,82 @@ async function loadSnapshotRows(
     machineVersion: number;
     taskState: string;
     createdAt: Date;
-  }
+  },
+  options: { parallel?: boolean } = {}
 ): Promise<KFactoryTaskSnapshot> {
-  const milestoneRows = await db
-    .select({
-      id: taskRevisionMilestones.milestoneId,
-      position: taskRevisionMilestones.position,
-      planContentId: taskRevisionMilestones.planContentId,
-      exitCriteriaContentId: taskRevisionMilestones.exitCriteriaContentId,
-      outline: taskRevisionMilestones.outline,
-    })
-    .from(taskRevisionMilestones)
-    .where(eq(taskRevisionMilestones.revisionId, revision.id))
-    .orderBy(asc(taskRevisionMilestones.position));
+  const loadMilestoneRows = () =>
+    db
+      .select({
+        id: taskRevisionMilestones.milestoneId,
+        position: taskRevisionMilestones.position,
+        planContentId: taskRevisionMilestones.planContentId,
+        exitCriteriaContentId: taskRevisionMilestones.exitCriteriaContentId,
+        outline: taskRevisionMilestones.outline,
+      })
+      .from(taskRevisionMilestones)
+      .where(eq(taskRevisionMilestones.revisionId, revision.id))
+      .orderBy(asc(taskRevisionMilestones.position));
 
-  const unitRows = await db
-    .select({
-      id: taskRevisionUnits.unitId,
-      position: taskRevisionUnits.position,
-      milestoneId: taskRevisionUnits.milestoneId,
-      descriptionContentId: taskRevisionUnits.descriptionContentId,
-      machineVersion: taskRevisionUnits.machineVersion,
-      state: taskRevisionUnits.state,
-      version: taskRevisionUnits.version,
-    })
-    .from(taskRevisionUnits)
-    .where(eq(taskRevisionUnits.revisionId, revision.id))
-    .orderBy(asc(taskRevisionUnits.position));
+  const loadUnitRows = () =>
+    db
+      .select({
+        id: taskRevisionUnits.unitId,
+        position: taskRevisionUnits.position,
+        milestoneId: taskRevisionUnits.milestoneId,
+        descriptionContentId: taskRevisionUnits.descriptionContentId,
+        machineVersion: taskRevisionUnits.machineVersion,
+        state: taskRevisionUnits.state,
+        version: taskRevisionUnits.version,
+      })
+      .from(taskRevisionUnits)
+      .where(eq(taskRevisionUnits.revisionId, revision.id))
+      .orderBy(asc(taskRevisionUnits.position));
 
-  const conditionRows = await db
-    .select({
-      unitId: taskRevisionUnitConditions.unitId,
-      position: taskRevisionUnitConditions.position,
-      condition: taskRevisionUnitConditions.condition,
-      prerequisiteUnitId: taskRevisionUnitConditions.prerequisiteUnitId,
-      prerequisiteState: taskRevisionUnitConditions.prerequisiteState,
-    })
-    .from(taskRevisionUnitConditions)
-    .where(eq(taskRevisionUnitConditions.revisionId, revision.id))
-    .orderBy(asc(taskRevisionUnitConditions.unitId), asc(taskRevisionUnitConditions.position));
+  const loadConditionRows = () =>
+    db
+      .select({
+        unitId: taskRevisionUnitConditions.unitId,
+        position: taskRevisionUnitConditions.position,
+        condition: taskRevisionUnitConditions.condition,
+        prerequisiteUnitId: taskRevisionUnitConditions.prerequisiteUnitId,
+        prerequisiteState: taskRevisionUnitConditions.prerequisiteState,
+      })
+      .from(taskRevisionUnitConditions)
+      .where(eq(taskRevisionUnitConditions.revisionId, revision.id))
+      .orderBy(asc(taskRevisionUnitConditions.unitId), asc(taskRevisionUnitConditions.position));
 
-  const checklistRows = await db
-    .select({
-      unitId: taskRevisionUnitChecklist.unitId,
-      id: taskRevisionUnitChecklist.checklistItemId,
-      position: taskRevisionUnitChecklist.position,
-      labelContentId: taskRevisionUnitChecklist.labelContentId,
-      done: taskRevisionUnitChecklist.done,
-      completedBy: taskRevisionUnitChecklist.completedBy,
-      completedAt: taskRevisionUnitChecklist.completedAt,
-    })
-    .from(taskRevisionUnitChecklist)
-    .where(eq(taskRevisionUnitChecklist.revisionId, revision.id))
-    .orderBy(asc(taskRevisionUnitChecklist.unitId), asc(taskRevisionUnitChecklist.position));
+  const loadChecklistRows = () =>
+    db
+      .select({
+        unitId: taskRevisionUnitChecklist.unitId,
+        id: taskRevisionUnitChecklist.checklistItemId,
+        position: taskRevisionUnitChecklist.position,
+        labelContentId: taskRevisionUnitChecklist.labelContentId,
+        done: taskRevisionUnitChecklist.done,
+        completedBy: taskRevisionUnitChecklist.completedBy,
+        completedAt: taskRevisionUnitChecklist.completedAt,
+      })
+      .from(taskRevisionUnitChecklist)
+      .where(eq(taskRevisionUnitChecklist.revisionId, revision.id))
+      .orderBy(asc(taskRevisionUnitChecklist.unitId), asc(taskRevisionUnitChecklist.position));
+
+  let milestoneRows: Awaited<ReturnType<typeof loadMilestoneRows>>;
+  let unitRows: Awaited<ReturnType<typeof loadUnitRows>>;
+  let conditionRows: Awaited<ReturnType<typeof loadConditionRows>>;
+  let checklistRows: Awaited<ReturnType<typeof loadChecklistRows>>;
+  if (options.parallel) {
+    [milestoneRows, unitRows, conditionRows, checklistRows] = await Promise.all([
+      loadMilestoneRows(),
+      loadUnitRows(),
+      loadConditionRows(),
+      loadChecklistRows(),
+    ]);
+  } else {
+    milestoneRows = await loadMilestoneRows();
+    unitRows = await loadUnitRows();
+    conditionRows = await loadConditionRows();
+    checklistRows = await loadChecklistRows();
+  }
 
   const conditionsByUnit = new Map<string, SnapshotCondition[]>();
   for (const row of conditionRows) {
@@ -1308,20 +1315,95 @@ async function loadRevisionSnapshot(
   return loadSnapshotRows(db, revision);
 }
 
+type CurrentRevisionRow = {
+  id: string;
+  taskId: string;
+  version: number;
+  promptContentId: string;
+  configurationId: string;
+  configurationRevisionId: string;
+  machineVersion: number;
+  taskState: string;
+  createdAt: Date;
+};
+
+type CurrentTaskAndRevision = {
+  task: TaskRow;
+  revision: CurrentRevisionRow | null;
+};
+
+async function loadCurrentTaskAndRevision(
+  db: Pick<KFactoryDatabase, 'select'>,
+  ownerId: string,
+  taskId: string
+): Promise<CurrentTaskAndRevision | null> {
+  const [row] = await db
+    .select({
+      ...taskRowSelection,
+      revisionId: taskRevisions.id,
+      revisionTaskId: taskRevisions.taskId,
+      revisionVersion: taskRevisions.version,
+      promptContentId: taskRevisions.promptContentId,
+      configurationId: taskRevisions.configurationId,
+      configurationRevisionId: taskRevisions.configurationRevisionId,
+      machineVersion: taskRevisions.machineVersion,
+      taskState: taskRevisions.taskState,
+      revisionCreatedAt: taskRevisions.createdAt,
+    })
+    .from(tasks)
+    .leftJoin(
+      taskRevisions,
+      and(eq(taskRevisions.id, tasks.currentRevisionId), eq(taskRevisions.taskId, tasks.id))
+    )
+    .where(and(eq(tasks.id, taskId), eq(tasks.ownerId, ownerId)))
+    .limit(1);
+  if (!row) return null;
+  const task: TaskRow = {
+    id: row.id,
+    version: row.version,
+    currentRevisionId: row.currentRevisionId,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+  if (
+    row.revisionId === null ||
+    row.revisionTaskId === null ||
+    row.revisionVersion === null ||
+    row.promptContentId === null ||
+    row.configurationId === null ||
+    row.configurationRevisionId === null ||
+    row.machineVersion === null ||
+    row.taskState === null ||
+    row.revisionCreatedAt === null
+  ) {
+    return { task, revision: null };
+  }
+  return {
+    task,
+    revision: {
+      id: row.revisionId,
+      taskId: row.revisionTaskId,
+      version: row.revisionVersion,
+      promptContentId: row.promptContentId,
+      configurationId: row.configurationId,
+      configurationRevisionId: row.configurationRevisionId,
+      machineVersion: row.machineVersion,
+      taskState: row.taskState,
+      createdAt: row.revisionCreatedAt,
+    },
+  };
+}
+
 export async function loadTaskCurrentState(
   db: Pick<KFactoryDatabase, 'select'>,
   ownerId: string,
   taskId: string
 ): Promise<CurrentTaskState | null> {
-  const [task] = await db
-    .select(taskRowSelection)
-    .from(tasks)
-    .where(and(eq(tasks.id, taskId), eq(tasks.ownerId, ownerId)))
-    .limit(1);
-  if (!task) return null;
-  const snapshot = await loadRevisionSnapshot(db, ownerId, taskId, task.currentRevisionId);
-  if (!snapshot) throw new Error('KFactory task revision is unavailable');
-  return { task, snapshot };
+  const current = await loadCurrentTaskAndRevision(db, ownerId, taskId);
+  if (!current) return null;
+  if (!current.revision) throw new Error('KFactory task revision is unavailable');
+  const snapshot = await loadSnapshotRows(db, current.revision);
+  return { task: current.task, snapshot };
 }
 
 export function resolveKFactoryTaskMachineState(
@@ -1574,34 +1656,39 @@ export async function getKFactoryTask(
   ownerId: string,
   taskId: string
 ): Promise<KFactoryTask | null> {
-  const current = await loadTaskCurrentState(db, ownerId, taskId);
+  const current = await loadCurrentTaskAndRevision(db, ownerId, taskId);
   if (!current) return null;
-  const revisionRows = await db
-    .select({
-      id: taskRevisions.id,
-      version: taskRevisions.version,
-      configurationId: taskRevisions.configurationId,
-      configurationRevisionId: taskRevisions.configurationRevisionId,
-      machineVersion: taskRevisions.machineVersion,
-      createdAt: taskRevisions.createdAt,
-    })
-    .from(taskRevisions)
-    .where(eq(taskRevisions.taskId, taskId))
-    .orderBy(asc(taskRevisions.version));
-  const workflow = await resolveConfigurationPinWorkflow(
-    db,
-    ownerId,
-    current.snapshot.configurationId,
-    current.snapshot.configurationRevisionId
-  );
+  const revision = current.revision;
+  if (!revision) throw new Error('KFactory task revision is unavailable');
+  const [snapshot, revisionRows, workflow] = await Promise.all([
+    loadSnapshotRows(db, revision, { parallel: true }),
+    db
+      .select({
+        id: taskRevisions.id,
+        version: taskRevisions.version,
+        configurationId: taskRevisions.configurationId,
+        configurationRevisionId: taskRevisions.configurationRevisionId,
+        machineVersion: taskRevisions.machineVersion,
+        createdAt: taskRevisions.createdAt,
+      })
+      .from(taskRevisions)
+      .where(eq(taskRevisions.taskId, taskId))
+      .orderBy(asc(taskRevisions.version)),
+    resolveConfigurationPinWorkflow(
+      db,
+      ownerId,
+      revision.configurationId,
+      revision.configurationRevisionId
+    ),
+  ]);
   if (!workflow) throw new Error('KFactory task workflow pin is unavailable');
-  const textById = await loadTaskContentTexts(db, store, ownerId, current.snapshot);
-  const detailed = snapshotToDetailed(current.snapshot, textById);
+  const textById = await loadTaskContentTexts(db, store, ownerId, snapshot);
+  const detailed = snapshotToDetailed(snapshot, textById);
   const summary = toSummary({
     ...current.task,
-    configurationId: current.snapshot.configurationId,
-    configurationRevisionId: current.snapshot.configurationRevisionId,
-    machineVersion: current.snapshot.machineVersion,
+    configurationId: snapshot.configurationId,
+    configurationRevisionId: snapshot.configurationRevisionId,
+    machineVersion: snapshot.machineVersion,
   });
   return {
     ...summary,
@@ -1614,7 +1701,7 @@ export async function getKFactoryTask(
       createdAt: row.createdAt.toISOString(),
     })),
     taskMachineVersion: workflow.taskMachine.version,
-    state: resolveKFactoryTaskMachineState(current.snapshot.taskState, workflow),
+    state: resolveKFactoryTaskMachineState(snapshot.taskState, workflow),
     prompt: detailed.prompt,
     milestones: detailed.milestones,
     units: detailed.units,

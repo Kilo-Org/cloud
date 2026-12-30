@@ -483,6 +483,110 @@ describe('UserAdminCreditTransactions', () => {
     expect(containerText()).not.toContain('$0.00');
   });
 
+  it('refreshes and clears page 1 totals on invalidation while viewing a cursor page', async () => {
+    let pageOneSummary: AdminCreditTransactionsPage['summary'] = {
+      total_count: 2,
+      total_microdollars: 2_000_000,
+    };
+    let cursorRequests = 0;
+    mockAdminFetch.mockImplementation(async url => {
+      if (url.includes('cursor=cursor-2')) {
+        cursorRequests += 1;
+        return jsonResponse(
+          page({
+            credit_transactions: [transaction('tx-page-2')],
+            summary: null,
+          })
+        );
+      }
+      return jsonResponse(
+        page({
+          credit_transactions: [transaction('tx-page-1')],
+          next_cursor: 'cursor-2',
+          has_more: true,
+          summary: pageOneSummary,
+        })
+      );
+    });
+
+    await settle(() => renderFor('user-1'));
+    await waitFor(() => dom.container.textContent?.includes('tx-page-1') ?? false, 'page 1');
+    await settle(() => button('Next').click());
+    await waitFor(() => dom.container.textContent?.includes('tx-page-2') ?? false, 'page 2');
+    expect(containerText()).toContain('Total transactions: 2 ($2.00)');
+
+    const cursorRequestsBeforeInvalidation = cursorRequests;
+    pageOneSummary = { total_count: 4, total_microdollars: 4_000_000 };
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: adminUserCreditTransactionsQueryKey('user-1'),
+      });
+    });
+    await waitFor(
+      () => dom.container.textContent?.includes('Total transactions: 4 ($4.00)') ?? false,
+      'refreshed totals on page 2'
+    );
+    expect(containerText()).toContain('tx-page-2');
+    expect(containerText()).not.toContain('Total transactions: 2');
+    expect(cursorRequests).toBeGreaterThan(cursorRequestsBeforeInvalidation);
+    const cursorUrls = mockAdminFetch.mock.calls
+      .map(([url]) => url)
+      .filter(url => url.includes('cursor='));
+    expect(cursorUrls.length).toBeGreaterThan(0);
+    expect(cursorUrls.every(url => url.includes('include_summary=false'))).toBe(true);
+
+    pageOneSummary = null;
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: adminUserCreditTransactionsQueryKey('user-1'),
+      });
+    });
+    await waitFor(() => !containerText().includes('Total transactions'), 'cleared null totals');
+    expect(containerText()).not.toContain('$4.00');
+    expect(containerText()).toContain('tx-page-2');
+  });
+
+  it('hides stale page 1 totals when the invalidated page 1 refetch fails on a cursor page', async () => {
+    let failFirstPage = false;
+    mockAdminFetch.mockImplementation(async url => {
+      if (url.includes('cursor=cursor-2')) {
+        return jsonResponse(
+          page({
+            credit_transactions: [transaction('tx-page-2')],
+            summary: null,
+          })
+        );
+      }
+      if (failFirstPage) {
+        return { ok: false, json: async () => ({ error: 'failed' }) } as Response;
+      }
+      return jsonResponse(
+        page({
+          credit_transactions: [transaction('tx-page-1')],
+          next_cursor: 'cursor-2',
+          has_more: true,
+          summary: { total_count: 2, total_microdollars: 2_000_000 },
+        })
+      );
+    });
+
+    await settle(() => renderFor('user-1'));
+    await waitFor(() => dom.container.textContent?.includes('tx-page-1') ?? false, 'page 1');
+    await settle(() => button('Next').click());
+    await waitFor(() => dom.container.textContent?.includes('tx-page-2') ?? false, 'page 2');
+    expect(containerText()).toContain('Total transactions: 2 ($2.00)');
+
+    failFirstPage = true;
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: adminUserCreditTransactionsQueryKey('user-1'),
+      });
+    });
+    await waitFor(() => !containerText().includes('Total transactions'), 'hidden failing totals');
+    expect(containerText()).not.toContain('$2.00');
+    expect(containerText()).toContain('tx-page-2');
+  });
+
   it('renders the empty state when the server returns no rows', async () => {
     mockAdminFetch.mockResolvedValue(
       jsonResponse(
@@ -566,5 +670,44 @@ describe('UserAdminCreditTransactions', () => {
       () => dom.container.textContent?.includes('tx-page-1') ?? false,
       'back to page 1'
     );
+  });
+
+  it('refetches stale page 1 data when navigating back from a cursor page', async () => {
+    let pageOneSummary = { total_count: 2, total_microdollars: 2_000_000 };
+    let firstPageRequests = 0;
+    mockAdminFetch.mockImplementation(async url => {
+      if (url.includes('cursor=cursor-2')) {
+        return jsonResponse(
+          page({
+            credit_transactions: [transaction('tx-page-2')],
+            summary: null,
+          })
+        );
+      }
+      firstPageRequests += 1;
+      return jsonResponse(
+        page({
+          credit_transactions: [transaction('tx-page-1')],
+          next_cursor: 'cursor-2',
+          has_more: true,
+          summary: pageOneSummary,
+        })
+      );
+    });
+
+    await settle(() => renderFor('user-1'));
+    await waitFor(() => dom.container.textContent?.includes('tx-page-1') ?? false, 'page 1');
+    expect(firstPageRequests).toBe(1);
+
+    await settle(() => button('Next').click());
+    await waitFor(() => dom.container.textContent?.includes('tx-page-2') ?? false, 'page 2');
+
+    pageOneSummary = { total_count: 4, total_microdollars: 4_000_000 };
+    await settle(() => button('Previous').click());
+    await waitFor(
+      () => dom.container.textContent?.includes('Total transactions: 4 ($4.00)') ?? false,
+      'refreshed page 1 totals'
+    );
+    expect(firstPageRequests).toBe(2);
   });
 });

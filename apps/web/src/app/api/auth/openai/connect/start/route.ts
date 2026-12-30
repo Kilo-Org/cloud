@@ -75,7 +75,14 @@ export async function POST(request: NextRequest): Promise<Response> {
   if (intentId === undefined) {
     return browserSessionResponse({ status: 403, json: { error: 'LINKING_SESSION_REQUIRED' } });
   }
-  const principal = await getUserFromSessionForCredentialIssuance();
+  const secure = NEXTAUTH_URL.startsWith('https://');
+  const cookieHeader = request.headers.get('cookie');
+  const selected = await readBrowserAuthority(cookieHeader, secure);
+
+  const principal = await getUserFromSessionForCredentialIssuance({
+    requestHeaders: request.headers,
+    authorityRead: selected,
+  });
   if (
     !principal.user ||
     principal.user.id !== session.existingUserId ||
@@ -85,9 +92,6 @@ export async function POST(request: NextRequest): Promise<Response> {
     return browserSessionResponse({ status: 403, json: { error: 'SESSION_MISMATCH' } });
   }
 
-  const secure = NEXTAUTH_URL.startsWith('https://');
-  const cookieHeader = request.headers.get('cookie');
-  const selected = await readBrowserAuthority(cookieHeader, secure);
   if (
     selected.kind !== 'initial' &&
     !(selected.kind === 'current' && selected.authority.user_id === session.existingUserId)

@@ -1,9 +1,9 @@
 import { FlashList } from '@shopify/flash-list';
-import { Fragment, type ReactElement } from 'react';
-import { type ViewStyle } from 'react-native';
+import { Fragment, type ReactElement, useCallback } from 'react';
+import { View, type ViewStyle } from 'react-native';
 
 /** Lists up to this length stay in natural flow; longer lists scroll in place. */
-export const INLINE_PREVIEW_ROW_LIMIT = 8;
+const INLINE_PREVIEW_ROW_LIMIT = 8;
 
 // FlashList needs a concrete viewport and must not flex inside the import
 // screen's ScrollView. A fixed window keeps a long preview bounded while every
@@ -19,6 +19,8 @@ type PreviewListProps<T> = Readonly<{
   rows: readonly T[];
   rowKey: (row: T) => string;
   renderRow: (row: T) => ReactElement | null;
+  /** Spacing between rows once the list virtualizes, matching the caller's gap. */
+  rowGap: number;
 }>;
 
 type PreviewListRenderInfo<T> = Readonly<{ item: T | undefined; index: number }>;
@@ -27,14 +29,20 @@ type PreviewListRenderInfo<T> = Readonly<{ item: T | undefined; index: number }>
  * A bounded backup preview list. Small rows render inline exactly as before;
  * once a group grows past the inline limit, only the viewport's rows mount.
  */
-export function PreviewList<T>({ rows, rowKey, renderRow }: PreviewListProps<T>) {
+export function PreviewList<T>({ rows, rowKey, renderRow, rowGap }: PreviewListProps<T>) {
   // FlashList can call these with a stale index past the end of a shorter rows
   // array from a render React discarded, so missing items get a unique fallback
   // key and render nothing instead of throwing.
-  const keyExtractor = (item: T | undefined, index = -1) =>
-    item === undefined ? `missing-preview-row:${String(index)}` : rowKey(item);
-  const renderItem = ({ item }: PreviewListRenderInfo<T>) =>
-    item === undefined ? null : renderRow(item);
+  const keyExtractor = useCallback(
+    (item: T | undefined, index = -1) =>
+      item === undefined ? `missing-preview-row:${String(index)}` : rowKey(item),
+    [rowKey]
+  );
+  const renderItem = useCallback(
+    ({ item }: PreviewListRenderInfo<T>) => (item === undefined ? null : renderRow(item)),
+    [renderRow]
+  );
+  const renderSeparator = useCallback(() => <View style={{ height: rowGap }} />, [rowGap]);
 
   if (rows.length <= INLINE_PREVIEW_ROW_LIMIT) {
     return (
@@ -52,6 +60,7 @@ export function PreviewList<T>({ rows, rowKey, renderRow }: PreviewListProps<T>)
       style={previewListStyle}
       data={rows}
       keyExtractor={keyExtractor}
+      ItemSeparatorComponent={renderSeparator}
       maintainVisibleContentPosition={{ disabled: true }}
       renderItem={renderItem}
     />

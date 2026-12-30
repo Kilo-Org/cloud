@@ -5,8 +5,9 @@ import { View } from 'react-native';
 
 import { Card } from '@/components/ui/card';
 import { Text } from '@/components/ui/text';
-import { BACKUP_COLLECTIONS, type SshBackup } from '@/lib/ssh/backup-payload';
+import { untrustedBackupText as untrusted } from '@/lib/ssh/backup-display';
 import { type SshBackupPlan } from '@/lib/ssh/backup-merge';
+import { BACKUP_COLLECTIONS, type SshBackup } from '@/lib/ssh/backup-payload';
 import { forwardLabel } from '@/lib/ssh/forwards';
 import { hostPatternDisplay } from '@/lib/ssh/known-host-pattern';
 
@@ -45,12 +46,12 @@ const KnownHostPreviewRow = memo(function KnownHostPreviewRow({
   return (
     <View className="gap-0.5">
       <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
-        {hostPatternDisplay(entry.hostPattern)}
+        {untrusted(hostPatternDisplay(entry.hostPattern))}
       </Text>
       <Text variant="mono" className="text-xs text-muted-foreground" numberOfLines={1}>
-        {entry.fingerprintSha256}
+        {untrusted(entry.fingerprintSha256)}
       </Text>
-      <Text className="text-xs text-muted-foreground">{entry.keyAlgorithm}</Text>
+      <Text className="text-xs text-muted-foreground">{untrusted(entry.keyAlgorithm)}</Text>
     </View>
   );
 });
@@ -73,10 +74,10 @@ const ForwardPreviewRow = memo(function ForwardPreviewRow({
   return (
     <View className="gap-0.5">
       <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
-        {forwardLabel(forward)}
+        {untrusted(forwardLabel(forward))}
       </Text>
       <Text className="text-xs text-muted-foreground" numberOfLines={1}>
-        {hostLabel} · {directionLine}
+        {untrusted(hostLabel)} · {directionLine}
       </Text>
     </View>
   );
@@ -94,15 +95,15 @@ const SnippetPreviewRow = memo(function SnippetPreviewRow({
   return (
     <View className="gap-0.5">
       <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
-        {snippet.label}
+        {untrusted(snippet.label)}
       </Text>
       <Text className="text-xs text-muted-foreground" numberOfLines={1}>
-        {snippet.hostId === null
+        {snippet.hostId === null || hostLabel === undefined
           ? t('ssh.snippets.everyHost')
-          : (hostLabel ?? t('ssh.snippets.everyHost'))}
+          : untrusted(hostLabel)}
       </Text>
       <Text variant="mono" className="text-xs text-muted-foreground" numberOfLines={2}>
-        {snippet.command}
+        {untrusted(snippet.command)}
       </Text>
     </View>
   );
@@ -176,6 +177,7 @@ export function SshBackupOutcome({ plan }: { plan: SshBackupPlan }) {
             rows={plan.additions.knownHosts}
             rowKey={knownHostPreviewKey}
             renderRow={renderKnownHost}
+            rowGap={8}
           />
         </View>
       ) : null}
@@ -186,6 +188,7 @@ export function SshBackupOutcome({ plan }: { plan: SshBackupPlan }) {
             rows={plan.additions.forwards}
             rowKey={forwardPreviewKey}
             renderRow={renderForward}
+            rowGap={8}
           />
         </View>
       ) : null}
@@ -196,6 +199,7 @@ export function SshBackupOutcome({ plan }: { plan: SshBackupPlan }) {
             rows={plan.additions.snippets}
             rowKey={snippetPreviewKey}
             renderRow={renderSnippet}
+            rowGap={8}
           />
         </View>
       ) : null}
@@ -226,7 +230,7 @@ export function SshBackupConflicts({ plan }: { plan: SshBackupPlan }) {
                 </Text>
                 {conflicts.map((conflict, index) => (
                   <Text key={`${collection}-${index}`} className="text-sm" numberOfLines={2}>
-                    {conflict.label}
+                    {untrusted(conflict.label)}
                   </Text>
                 ))}
               </View>

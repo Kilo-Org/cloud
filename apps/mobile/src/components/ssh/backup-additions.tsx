@@ -1,4 +1,3 @@
-import { displaySafeText } from '@kilocode/app-shared/display-text';
 import { type TFunction } from 'i18next';
 import { memo, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -6,18 +5,13 @@ import { View } from 'react-native';
 
 import { Card } from '@/components/ui/card';
 import { Text } from '@/components/ui/text';
-import { isolateLtrBidiText } from '@/lib/bidi';
+import { untrustedBackupText as untrusted } from '@/lib/ssh/backup-display';
 import { type SshBackupPlan } from '@/lib/ssh/backup-merge';
 import { type SshBackup } from '@/lib/ssh/backup-payload';
 import { forwardRoute } from '@/lib/ssh/forwards';
 import { hostTarget } from '@/lib/ssh/host-target';
 
 import { PreviewList } from './preview-list';
-
-/** Text a backup carries, on one line and unable to reorder what stands around it. */
-function untrusted(text: string): string {
-  return isolateLtrBidiText(displaySafeText(text));
-}
 
 /** Every field is ready to draw: what comes from the backup went through `untrusted`. */
 type AdditionRow = Readonly<{ id: string; title: string; detail: string; note?: string }>;
@@ -98,7 +92,12 @@ const AdditionGroupCard = memo(function AdditionGroupCard({ group }: { group: Ad
   return (
     <Card>
       <Text className="font-semibold">{group.label}</Text>
-      <PreviewList rows={group.rows} rowKey={additionRowKey} renderRow={renderAdditionRow} />
+      <PreviewList
+        rows={group.rows}
+        rowKey={additionRowKey}
+        renderRow={renderAdditionRow}
+        rowGap={12}
+      />
     </Card>
   );
 });

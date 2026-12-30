@@ -1,14 +1,21 @@
+import { displaySafeText } from '@kilocode/app-shared/display-text';
 import { type ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import { SshBackupOutcome } from '@/components/ssh/backup-summary';
+import { SshBackupConflicts, SshBackupOutcome } from '@/components/ssh/backup-summary';
+import { isolateLtrBidiText } from '@/lib/bidi';
 import { type SshBackupPlan } from '@/lib/ssh/backup-merge';
 import { act, type ReactTestInstance, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
+
+function untrusted(text: string): string {
+  return isolateLtrBidiText(displaySafeText(text));
+}
 
 type FlashListProps = {
   data?: readonly { id: string }[];
   renderItem?: (info: { item: { id: string } | undefined; index: number }) => ReactNode;
   keyExtractor?: (item: { id: string } | undefined, index: number) => string;
+  ItemSeparatorComponent?: () => ReactNode;
   nestedScrollEnabled?: boolean;
   style?: { flex?: number; height?: number };
   [key: string]: unknown;
@@ -39,7 +46,10 @@ vi.mock('@shopify/flash-list', async () => {
   };
 });
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => {
+  const t = (key: string) => key;
+  return { useTranslation: () => ({ t }) };
+});
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'id-fixture' }));
 vi.mock('@/components/ui/card', () => ({ Card: 'Card' }));
@@ -150,6 +160,13 @@ function renderedTexts(renderer: ReactTestRenderer): string[] {
   return renderer.root.findAllByType('Text').map(node => textContent(node));
 }
 
+function withLabel(
+  forward: SshBackupPlan['additions']['forwards'][number],
+  label: string
+): SshBackupPlan['additions']['forwards'][number] {
+  return { ...forward, label };
+}
+
 function largePlan(): SshBackupPlan {
   const additions = plan().additions;
   const host = additions.hosts[0];
@@ -192,19 +209,19 @@ it('previews the exact added known hosts, forwards and snippets before import', 
     'ssh.backup.toSkip',
     '0',
     'ssh.knownHosts.title',
-    'target.test:2222',
-    'SHA256:backup-fingerprint',
-    'ssh-ed25519',
+    untrusted('target.test:2222'),
+    untrusted('SHA256:backup-fingerprint'),
+    untrusted('ssh-ed25519'),
     'ssh.forwards.title',
-    'forward-label',
-    'target-host · ssh.forwards.localLine · ssh.forwards.autoStartShort',
+    untrusted('forward-label'),
+    `${untrusted('target-host')} · ssh.forwards.localLine · ssh.forwards.autoStartShort`,
     'ssh.backup.counts.snippets',
-    'local-snippet-label',
-    'target-host',
-    'local-command',
-    'global-snippet-label',
+    untrusted('local-snippet-label'),
+    untrusted('target-host'),
+    untrusted('local-command'),
+    untrusted('global-snippet-label'),
     'ssh.snippets.everyHost',
-    'global-command',
+    untrusted('global-command'),
   ]);
 });
 
@@ -232,8 +249,78 @@ it('bounds large known-host, forward and snippet sections in scrolling viewports
     expect(props.renderItem?.({ item: last, index: 11 })).not.toBeNull();
     expect(props.renderItem?.({ item: undefined, index: 12 })).toBeNull();
     expect(props.keyExtractor?.(undefined, 12)).toBe('missing-preview-row:12');
+    expect(props.ItemSeparatorComponent).toBeDefined();
   }
 
   const texts = mounted?.root.findAllByType('Text') ?? [];
   expect(texts).toHaveLength(5 + 3 + FLASH_LIST_VIEWPORT_ROWS * 8);
+
+  const before = testState.flashRenders.slice(0, 3).map(entry => entry.props);
+  act(() => {
+    mounted?.update(<SshBackupOutcome plan={large} />);
+  });
+  const after = testState.flashRenders.slice(-3).map(entry => entry.props);
+  for (const [index, props] of after.entries()) {
+    expect(props.renderItem).toBe(before[index]?.renderItem);
+    expect(props.keyExtractor).toBe(before[index]?.keyExtractor);
+    expect(props.ItemSeparatorComponent).toBe(before[index]?.ItemSeparatorComponent);
+  }
+});
+
+it('separates virtualized preview rows with the section gap', () => {
+  const large = largePlan();
+  act(() => {
+    mounted = TestRenderer.create(<SshBackupOutcome plan={large} />);
+  });
+  for (const { props } of testState.flashRenders) {
+    const renderSeparator = props.ItemSeparatorComponent;
+    if (!renderSeparator) {
+      throw new Error('Missing row separator');
+    }
+    const separator = renderSeparator() as { props?: { style?: { height?: number } } } | null;
+    expect(separator?.props?.style?.height).toBe(8);
+  }
+});
+
+it('escapes control and bidi characters in untrusted preview and conflict text', () => {
+  const base = plan();
+  const malicious = '\u202Ehidden\nrow';
+  const additions = {
+    ...base.additions,
+    knownHosts: base.additions.knownHosts.map(entry => ({
+      ...entry,
+      hostPattern: malicious,
+      fingerprintSha256: malicious,
+      keyAlgorithm: malicious,
+    })),
+    snippets: base.additions.snippets.map(snippet => ({
+      ...snippet,
+      label: malicious,
+      command: malicious,
+    })),
+    forwards: base.additions.forwards.map(forward => withLabel(forward, malicious)),
+  };
+  const dangerous = { incoming: additions, additions, conflicts: [] };
+  act(() => {
+    mounted = TestRenderer.create(
+      <>
+        <SshBackupOutcome plan={dangerous} />
+        <SshBackupConflicts
+          plan={{
+            incoming: additions,
+            additions,
+            conflicts: [{ collection: 'snippets', label: malicious }],
+          }}
+        />
+      </>
+    );
+  });
+  if (mounted === null) {
+    throw new Error('Outcome did not mount');
+  }
+  const texts = renderedTexts(mounted);
+  expect(texts).toContain(untrusted(malicious));
+  expect(texts.join('\n')).not.toContain('\u202E');
+  expect(texts.join('\n')).not.toContain('hidden\nrow');
+  expect(texts.join('\n')).toContain('\\u202e');
 });

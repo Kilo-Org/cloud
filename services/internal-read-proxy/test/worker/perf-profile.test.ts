@@ -11,10 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthDeps } from '../../src/auth';
 import { CF_ACCOUNT_ID, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
-import {
-  invalidateSentryProjectIdCache,
-  SentryProjectIdCache,
-} from '../../src/perf-profile/client';
+import { invalidateSentryProjectIdCache, SentryProjectIdCache } from '../../src/sentry/client';
 import { MAX_RAW_STRING_CHARS, normalizeRepositoryFile } from '../../src/perf-profile/paths';
 import { projectSentrySpans } from '../../src/perf-profile/traces';
 import { redactSensitive } from '../../src/upstream';
@@ -716,7 +713,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     missing = false;
     const retried = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
     expect(retried.status).toBe(200);
-    expect(lookupCalls).toBe(4);
+    expect(lookupCalls).toBe(3);
   });
 
   it('issues concurrent direct project lookups only for allowlisted slugs', async () => {
@@ -764,40 +761,56 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     expect(projectUrls).not.toContain('/api/0/organizations/anaconda-nq/projects/');
   });
 
-  it('fails closed and aborts sibling lookups when a direct project response mismatches its slug', async () => {
+  it('treats a direct project response with a mismatched slug as missing without aborting siblings', async () => {
     let siblingAborted = false;
+    let lookupCalls = 0;
+    let mismatched = true;
     const fetchUpstream = vi.fn<typeof fetch>(async (input, init) => {
       const url = new URL(
         typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
       );
       const slug = url.pathname.split('/').at(-2);
+      if (url.pathname.startsWith('/api/0/projects/anaconda-nq/')) lookupCalls += 1;
       if (slug === 'kilocode-web') {
+        return Response.json(
+          mismatched ? { id: '6', slug: 'kilo-cloud-agent' } : { id: '5', slug: 'kilocode-web' }
+        );
+      }
+      if (slug === 'kilo-cloud-agent') {
+        await new Promise<void>((resolve, reject) => {
+          const signal = init?.signal;
+          const timer = setTimeout(() => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve();
+          }, 100);
+          const onAbort = () => {
+            clearTimeout(timer);
+            siblingAborted = true;
+            reject(new DOMException('Aborted', 'AbortError'));
+          };
+          if (signal?.aborted) {
+            onAbort();
+            return;
+          }
+          signal?.addEventListener('abort', onAbort, { once: true });
+        });
         return Response.json({ id: '6', slug: 'kilo-cloud-agent' });
       }
-      await new Promise<void>((resolve, reject) => {
-        const signal = init?.signal;
-        const timer = setTimeout(() => {
-          signal?.removeEventListener('abort', onAbort);
-          resolve();
-        }, 100);
-        const onAbort = () => {
-          clearTimeout(timer);
-          siblingAborted = true;
-          reject(new DOMException('Aborted', 'AbortError'));
-        };
-        if (signal?.aborted) {
-          onAbort();
-          return;
-        }
-        signal?.addEventListener('abort', onAbort, { once: true });
-      });
-      return Response.json({ id: '5', slug: 'kilocode-web' });
+      const projectId = url.searchParams.get('project');
+      return Response.json(
+        sentrySpansPayload(projectId === '6' ? 'kilo-cloud-agent' : 'kilocode-web')
+      );
     });
     const proxy = await setup(fetchUpstream, stsVerifier());
     const result = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
-    expect(result.status).toBe(503);
-    expect(result.body).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
-    expect(siblingAborted).toBe(true);
+    expect(result.status).toBe(404);
+    expect(result.body).toEqual({ status: 'not_found' });
+    expect(siblingAborted).toBe(false);
+
+    mismatched = false;
+    const retried = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
+    expect(retried.status).toBe(200);
+    expect(lookupCalls).toBe(3);
   });
 
   it.each([PATHS.cloudflarePprof, PATHS.tracesWaterfall])(

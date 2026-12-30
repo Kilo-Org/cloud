@@ -1,4 +1,8 @@
-import { isResumableSetupRunStatus } from '@kilocode/cloud-agent-profile';
+import {
+  isResumableSetupRunStatus,
+  publishSetupRunRequirement,
+  type PublishSetupRunMode,
+} from '@kilocode/cloud-agent-profile';
 import type { SetupRunResponse } from '@/lib/cloud-agent/environment-setup/response';
 import type { SetupRunDiff, SetupRunDiffEgress } from '@/lib/cloud-agent/environment-setup/diff';
 
@@ -14,12 +18,10 @@ export const environmentSetupStatusLabels = {
   cancelled: 'Cancelled',
 } satisfies Record<SetupRunResponse['status'], string>;
 
-export function canPublishEnvironmentSetupRun(
+export function environmentSetupPublishRequirement(
   run: Pick<SetupRunResponse, 'status' | 'draftEnvironmentId'>
-): boolean {
-  return (
-    run.draftEnvironmentId !== null && (run.status === 'running' || run.status === 'verifying')
-  );
+): PublishSetupRunMode | null {
+  return run.draftEnvironmentId !== null ? publishSetupRunRequirement(run.status) : null;
 }
 
 export function canContinueEnvironmentSetup(

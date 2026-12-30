@@ -27,7 +27,7 @@ import { EnvironmentSetupConfirmDialog } from './EnvironmentSetupConfirmDialog';
 import {
   environmentSetupStatusLabels,
   canContinueEnvironmentSetup,
-  canPublishEnvironmentSetupRun,
+  environmentSetupPublishRequirement,
   formatEnvironmentSetupDiff,
   formatSetupDuration,
 } from './environment-setup-display';
@@ -76,7 +76,7 @@ export function EnvironmentSetupRunCard({
   const Icon = statusIcons[run.status];
   const stopped = run.agentState?.kind === 'stopped' || run.status === 'failed';
   const canContinue = canContinueEnvironmentSetup(run);
-  const canPublish = canPublishEnvironmentSetupRun(run);
+  const publishRequirement = environmentSetupPublishRequirement(run);
   const reason =
     run.agentState?.kind === 'stopped'
       ? run.agentState.reason
@@ -105,12 +105,29 @@ export function EnvironmentSetupRunCard({
           description:
             'The latest test results were reported by the agent rather than confirmed by the server. Publish this draft anyway?',
           onConfirm: async () => {
-            await mutations.publish.mutateAsync(input);
+            await mutations.publish.mutateAsync({ ...input, force: false });
           },
         })
       }
     >
       Publish
+    </Button>
+  );
+  const forcePublishButton = (
+    <Button
+      size="sm"
+      disabled={busy}
+      onClick={() =>
+        setConfirmation({
+          title: 'Publish anyway',
+          description: 'Overwrite changes made to the environment while the agent worked?',
+          onConfirm: async () => {
+            await mutations.publish.mutateAsync({ ...input, force: true });
+          },
+        })
+      }
+    >
+      Publish anyway
     </Button>
   );
   return (
@@ -146,7 +163,8 @@ export function EnvironmentSetupRunCard({
                 >
                   {allowMore ? 'Allow more tests' : 'Continue'}
                 </Button>
-                {canPublish && publishButton}
+                {publishRequirement === 'owner' && publishButton}
+                {publishRequirement === 'force' && forcePublishButton}
                 {cancelButton('Discard')}
               </div>
             )}
@@ -310,25 +328,10 @@ export function EnvironmentSetupRunCard({
               </>
             ) : run.status === 'publish_conflict' ? (
               <>
-                <Button
-                  size="sm"
-                  disabled={busy}
-                  onClick={() =>
-                    setConfirmation({
-                      title: 'Publish anyway',
-                      description:
-                        'Overwrite changes made to the environment while the agent worked?',
-                      onConfirm: async () => {
-                        await mutations.publish.mutateAsync({ ...input, force: true });
-                      },
-                    })
-                  }
-                >
-                  Publish anyway
-                </Button>
+                {publishRequirement === 'force' && forcePublishButton}
                 {cancelButton('Discard')}
               </>
-            ) : !canContinue && canPublish ? (
+            ) : !canContinue && publishRequirement === 'owner' ? (
               <>
                 {publishButton}
                 {cancelButton('Cancel')}

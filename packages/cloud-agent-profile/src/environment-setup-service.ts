@@ -23,6 +23,7 @@ import { egressDomainSchema, type EgressMode } from '@kilocode/worker-utils/egre
 import { randomUUID } from 'node:crypto';
 import {
   ENVIRONMENT_SETUP_LIMITS,
+  PUBLISHABLE_SETUP_RUN_STATUSES,
   ABANDONABLE_SETUP_RUN_STATUSES,
   OPEN_SETUP_RUN_STATUSES,
   AGENT_WRITABLE_SETUP_RUN_STATUSES,
@@ -36,7 +37,10 @@ import {
   isStaleDraftSetupRunStatus,
   pendingRequestCount,
 } from './environment-setup-contracts';
-import type { ENVIRONMENT_SETUP_STATUS_REASONS } from './environment-setup-contracts';
+import type {
+  ENVIRONMENT_SETUP_STATUS_REASONS,
+  PublishSetupRunMode,
+} from './environment-setup-contracts';
 import {
   assertValidEnvironmentKey,
   repositoryLeaf,
@@ -1508,8 +1512,6 @@ export async function getAgentWritableSetupRun(
   return run;
 }
 
-export type PublishSetupRunMode = 'gate' | 'owner' | 'force';
-
 export type PublishSetupRunInput = {
   runId: string;
   owner: EnvironmentOwner;
@@ -1520,12 +1522,6 @@ export type PublishSetupRunResult =
   | { status: 'published'; environmentId: string; configurationRevision: number }
   | { status: 'publish_conflict' }
   | { status: 'draft_missing' };
-
-const PUBLISH_STATUSES: Record<PublishSetupRunMode, readonly EnvironmentSetupRunStatus[]> = {
-  gate: ['running', 'verifying'],
-  owner: ['running', 'verifying'],
-  force: ['running', 'verifying', 'publish_conflict', 'failed'],
-};
 
 /**
  * The hosts a publish writes onto an existing target. When the target's network
@@ -1666,7 +1662,7 @@ async function publishLockedSetupRun(
   if (run.status === 'cancelled' && run.data.status_reason === 'draft_deleted') {
     return { status: 'draft_missing' };
   }
-  assertStatus(run, PUBLISH_STATUSES[input.mode]);
+  assertStatus(run, PUBLISHABLE_SETUP_RUN_STATUSES[input.mode]);
 
   const draft = await readDraftEnvironment(tx, run.draft_environment_id, input.owner);
   if (!draft) {

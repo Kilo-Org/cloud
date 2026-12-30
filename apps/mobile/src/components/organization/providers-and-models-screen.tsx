@@ -15,11 +15,13 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 import { useSideInsetStyle } from '@/lib/screen-insets';
 import {
+  useModelProviderDetails,
   useOrgAvailableModels,
   useOrgGatewaySettings,
   useOrgModelCatalog,
   useProviderDisplayNames,
 } from '@/lib/hooks/use-org-settings-queries';
+import { type ProviderDetailsState } from '@/lib/organization/provider-filters';
 import {
   isMoneyRole,
   useOrgBoundary,
@@ -73,6 +75,7 @@ export function OrganizationProvidersAndModelsScreen() {
   const catalog = useOrgModelCatalog(enterprise);
   const gateway = useOrgGatewaySettings(organizationId, enterprise);
   const providerNameRows = useProviderDisplayNames(enterprise);
+  const providerDetails = useModelProviderDetails(enterprise);
   // The Providers tab titles each row with the gateway's display name, so the
   // rows look their name up by the slug they store.
   const providerNames = useMemo(
@@ -93,6 +96,21 @@ export function OrganizationProvidersAndModelsScreen() {
     catalogFailureRef.current.failed = false;
   } else if (catalog.isError) {
     catalogFailureRef.current.failed = true;
+  }
+  // Provider policy details load beside the display names without gating the
+  // first paint. Keep a known failure visible while its retry runs, as the
+  // catalog notice does.
+  const providerDetailsFailureRef = useRef<{ organizationId: string | null; failed: boolean }>({
+    organizationId,
+    failed: false,
+  });
+  if (providerDetailsFailureRef.current.organizationId !== organizationId) {
+    providerDetailsFailureRef.current = { organizationId, failed: false };
+  }
+  if (providerDetails.data != null) {
+    providerDetailsFailureRef.current.failed = false;
+  } else if (providerDetails.isError) {
+    providerDetailsFailureRef.current.failed = true;
   }
 
   if (isResolving || organizationId == null || org == null) {
@@ -152,6 +170,7 @@ export function OrganizationProvidersAndModelsScreen() {
     void catalog.refetch();
     void gateway.refetch();
     void providerNameRows.refetch();
+    void providerDetails.refetch();
   };
 
   if (models.isError && models.data == null) {
@@ -166,6 +185,13 @@ export function OrganizationProvidersAndModelsScreen() {
         />
       </View>
     );
+  }
+
+  let providerDetailsState: ProviderDetailsState = { status: 'loading' };
+  if (providerDetails.data) {
+    providerDetailsState = { status: 'ready', providers: providerDetails.data.providers };
+  } else if (providerDetails.isError || providerDetailsFailureRef.current.failed) {
+    providerDetailsState = { status: 'error' };
   }
 
   // The catalog is the heaviest call on the screen and the one the saved lists
@@ -193,6 +219,11 @@ export function OrganizationProvidersAndModelsScreen() {
         modelDenyList={membership.data.settings.model_deny_list}
         disableNewModels={membership.data.settings.disable_new_models}
         providerNames={providerNames}
+        providerDetails={providerDetailsState}
+        providerDetailsIsFetching={providerDetails.isFetching}
+        onRetryProviderDetails={() => {
+          void providerDetails.refetch();
+        }}
         gateway={gateway.data}
         gatewayIsError={gateway.isError}
         gatewayIsFetching={gateway.isFetching}

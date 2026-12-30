@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MOBILE_CLIENT_ID,
+  UTS_ATTESTATION_REFUSAL_HEADER,
   UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
   UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS,
   UTS_NATIVE_OIDC_CHALLENGE_LIFETIME_SECONDS,
@@ -859,13 +860,18 @@ describe('native email start attestation', () => {
       },
     };
     const listed = { ...deps, methods: { ...deps.methods, email: allowList } };
-    // A bogus challenge gets the challenge refusal, never the allow-list answer.
-    const bogus = await call(
-      listed,
+    // A bogus challenge gets the challenge refusal, never the allow-list answer or device refusal header.
+    const bogusResponse = await handleNativeSignInRequest(
+      jsonRequest(
+        UTS_NATIVE_EMAIL_START_PATH,
+        emailStartBody({ challenge_id: 'A'.repeat(43), challenge: 'B'.repeat(43) })
+      ),
       UTS_NATIVE_EMAIL_START_PATH,
-      emailStartBody({ challenge_id: 'A'.repeat(43), challenge: 'B'.repeat(43) })
+      listed
     );
-    expect(bogus).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
+    expect(bogusResponse?.status).toBe(400);
+    expect(bogusResponse?.headers.get(UTS_ATTESTATION_REFUSAL_HEADER)).toBeNull();
+    expect(await bogusResponse?.json()).toMatchObject({ error: 'invalid_grant' });
     // A spent, valid challenge for an address outside the list gets the recipient refusal.
     const challenge = await issueEmailChallenge(listed);
     const refused = await call(listed, UTS_NATIVE_EMAIL_START_PATH, emailStartBody(challenge));
@@ -894,6 +900,53 @@ describe('native email start attestation', () => {
     if (registered?.method !== 'registerAppAttestKey') throw new Error('the key was not stored');
     expect(registered.publicKey).toHaveLength(65);
     expect(provider.calls.filter(call => call.method === 'startEmail')).toHaveLength(1);
+  });
+
+  it('sets X-Kilo-Attestation-Refused on malformed or refused Play Integrity email start proofs', async () => {
+    const store = keyStore();
+    const service = await verifiedAttestation(store.access, async () => ({
+      status: 'decoded',
+      verdict: {
+        ...playVerdict({
+          requestHash: '0'.repeat(64),
+          packageName: PACKAGE,
+          certificateDigest: Buffer.from(DIGEST).toString('base64url'),
+          appRecognitionVerdict: 'UNRECOGNIZED_VERSION',
+          deviceRecognitionVerdict: [],
+        }),
+        requestDetails: {
+          requestPackageName: PACKAGE,
+          requestHash: '0'.repeat(64),
+          timestampMillis: Date.now(),
+        },
+      },
+    }));
+    const { deps } = emailStartDeps({ attestation: service.attestation });
+    const c1 = await issueEmailChallenge(deps);
+    const malformed = await handleNativeSignInRequest(
+      jsonRequest(
+        UTS_NATIVE_EMAIL_START_PATH,
+        emailStartBody(c1, { type: 'play_integrity', proof: 'not-a-jwe' })
+      ),
+      UTS_NATIVE_EMAIL_START_PATH,
+      deps
+    );
+    expect(malformed?.status).toBe(400);
+    expect(malformed?.headers.get(UTS_ATTESTATION_REFUSAL_HEADER)).toBe('1');
+    expect(await malformed?.json()).toMatchObject({ error: 'invalid_grant' });
+
+    const c2 = await issueEmailChallenge(deps);
+    const refused = await handleNativeSignInRequest(
+      jsonRequest(
+        UTS_NATIVE_EMAIL_START_PATH,
+        emailStartBody(c2, { type: 'play_integrity', proof: playIntegrityToken() })
+      ),
+      UTS_NATIVE_EMAIL_START_PATH,
+      deps
+    );
+    expect(refused?.status).toBe(400);
+    expect(refused?.headers.get(UTS_ATTESTATION_REFUSAL_HEADER)).toBe('1');
+    expect(await refused?.json()).toMatchObject({ error: 'invalid_grant' });
   });
 
   it('asks for a new key when the assertion names one UTS does not hold, and spends the challenge', async () => {
@@ -1443,6 +1496,188 @@ describe('native sign-in token', () => {
     });
   });
 
+  it('accepts Google native ID tokens for configured SIGNIN_GOOGLE_NATIVE_CLIENT_IDS and rejects unregistered audiences or malformed config', async () => {
+    const origin = 'http://127.0.0.1:9019';
+    const mobileWebClientId = '1000529458754-mobileweb.apps.googleusercontent.com';
+    const mobileIosClientId = '1000529458754-mobileios.apps.googleusercontent.com';
+    const { publicKey, privateKey } = await generateKeyPair('RS256', { extractable: true });
+    const jwk = {
+      ...(await exportJWK(publicKey)),
+      kid: 'k-native-google',
+      alg: 'RS256',
+      use: 'sig',
+    };
+    const challenge = 'M'.repeat(43);
+    const nonce = Buffer.from(await sha256(`${UTS_NATIVE_NONCE_LABEL}${challenge}`)).toString(
+      'base64url'
+    );
+    const devEndpoints = JSON.stringify({
+      oidc: {
+        google: {
+          issuers: [origin],
+          authorization: `${origin}/authorize`,
+          token: `${origin}/token`,
+          jwks: `${origin}/native-google-aud-jwks`,
+        },
+      },
+    });
+    const settings = readSignInConfig(
+      signInInput({
+        SIGNIN_GOOGLE_CLIENT_ID: '1000529458754-browserweb.apps.googleusercontent.com',
+        SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
+        SIGNIN_GOOGLE_NATIVE_CLIENT_IDS: `${mobileWebClientId},${mobileIosClientId}`,
+        SIGNIN_DEV_ENDPOINTS: devEndpoints,
+      }),
+      config
+    );
+    expect(settings.providers.google.status).toBe('on');
+
+    const badSettings = readSignInConfig(
+      signInInput({
+        SIGNIN_GOOGLE_CLIENT_ID: '1000529458754-browserweb.apps.googleusercontent.com',
+        SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
+        SIGNIN_GOOGLE_NATIVE_CLIENT_IDS: 'not-a-google-client-id',
+      }),
+      config
+    );
+    expect(badSettings.providers.google).toEqual({
+      status: 'misconfigured',
+      missing: ['SIGNIN_GOOGLE_NATIVE_CLIENT_IDS'],
+    });
+
+    const whitespaceSettings = readSignInConfig(
+      signInInput({
+        SIGNIN_GOOGLE_CLIENT_ID: '1000529458754-browserweb.apps.googleusercontent.com',
+        SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
+        SIGNIN_GOOGLE_NATIVE_CLIENT_IDS: '   ',
+      }),
+      config
+    );
+    expect(whitespaceSettings.providers.google).toEqual({
+      status: 'misconfigured',
+      missing: ['SIGNIN_GOOGLE_NATIVE_CLIENT_IDS'],
+    });
+
+    const orphanedSettings = readSignInConfig(
+      signInInput({
+        SIGNIN_GOOGLE_NATIVE_CLIENT_IDS: mobileIosClientId,
+      }),
+      config
+    );
+    expect(orphanedSettings.providers.google).toEqual({
+      status: 'misconfigured',
+      missing: ['SIGNIN_GOOGLE_CLIENT_ID'],
+    });
+
+    const now = Math.floor(Date.now() / 1000);
+    const signForAudience = (aud: string, tokenNonce = nonce) =>
+      new SignJWT({
+        iss: origin,
+        aud,
+        sub: 'google-sub-native',
+        nonce: tokenNonce,
+        iat: now,
+        exp: now + 300,
+        email: EMAIL,
+        email_verified: true,
+      })
+        .setProtectedHeader({ alg: 'RS256', kid: 'k-native-google', typ: 'JWT' })
+        .sign(privateKey);
+
+    const makeDeps = () => {
+      const flow = {
+        intent: 'sign_in' as const,
+        returnTo: '/signin/done',
+        connection: null,
+        organization: null,
+        appOrganizationId: null,
+      };
+      const provider = fakeProviderStore({
+        readFlow: async () => flow,
+        localSignInOwnerAccount: async () => ({ id: 'account-1', email: EMAIL, importedAt: null }),
+        completeFlow: async () => ({
+          outcome: 'signed_in',
+          returnTo: '/signin/done',
+          signedIn: {
+            sessionId: 'session-1',
+            accountId: 'account-1',
+            accountCreated: false,
+            methodLinked: false,
+            authTime: new Date('2026-02-02T00:00:00Z'),
+            amr: ['native'] as const,
+          },
+        }),
+      });
+      const signIn = fakeSignIn({
+        readSession: async () => ({
+          sessionId: 'session-1',
+          accountId: 'account-1',
+          authTime: new Date('2026-01-01T00:00:00Z'),
+          amr: ['native'],
+        }),
+      });
+      const grants = fakeGrants({
+        issueCode: async () => ({ outcome: 'issued', orgRole: null }),
+      });
+      return nativeDeps({ grants, signIn, providerStore: provider.store, settings });
+    };
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => Response.json({ keys: [jwk] }));
+    try {
+      const iosResult = await call(
+        makeDeps(),
+        UTS_NATIVE_SIGNIN_TOKEN_PATH,
+        tokenBody({
+          method: 'google',
+          id_token: await signForAudience(mobileIosClientId),
+          challenge_id: 'N'.repeat(43),
+          challenge,
+        })
+      );
+      expect(iosResult.status).toBe(200);
+
+      const androidResult = await call(
+        makeDeps(),
+        UTS_NATIVE_SIGNIN_TOKEN_PATH,
+        tokenBody({
+          method: 'google',
+          id_token: await signForAudience(mobileWebClientId),
+          challenge_id: 'P'.repeat(43),
+          challenge,
+        })
+      );
+      expect(androidResult.status).toBe(200);
+
+      const unknownAudResult = await call(
+        makeDeps(),
+        UTS_NATIVE_SIGNIN_TOKEN_PATH,
+        tokenBody({
+          method: 'google',
+          id_token: await signForAudience('999999999-foreign.apps.googleusercontent.com'),
+          challenge_id: 'Q'.repeat(43),
+          challenge,
+        })
+      );
+      expect(unknownAudResult.status).toBe(400);
+
+      const wrongNonceResult = await call(
+        makeDeps(),
+        UTS_NATIVE_SIGNIN_TOKEN_PATH,
+        tokenBody({
+          method: 'google',
+          id_token: await signForAudience(mobileIosClientId, 'wrong-nonce'),
+          challenge_id: 'R'.repeat(43),
+          challenge,
+        })
+      );
+      expect(wrongNonceResult.status).toBe(400);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('issues the authorization code the /token exchange needs', async () => {
     const provider = fakeProviderStore({
       localSignInOwner: async () => 'account-1',
@@ -1960,19 +2195,30 @@ describe('native sign-in token', () => {
     expect(grants.calls).toHaveLength(0);
   });
 
-  it('refuses a request beyond the per-authorization scope limit', async () => {
-    const result = await call(
-      nativeDeps({}),
+  it('accepts exactly UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES scopes and refuses one more', async () => {
+    const { grants, deps: base } = settlingEmailDeps();
+    const deps = { ...base, scopes: () => base.scopes('kilo-api:profile.read') };
+    const allScopes = Array.from(
+      { length: UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES + 1 },
+      (_, i) => `kilo-api:scope${i}.read`
+    ).sort();
+    const overLimit = await call(
+      deps,
       UTS_NATIVE_SIGNIN_TOKEN_PATH,
-      tokenBody(
-        { method: 'email_otp', email: EMAIL, code: '123456' },
-        Array.from(
-          { length: UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES + 1 },
-          () => 'kilo-api:profile.read'
-        )
-      )
+      tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' }, allScopes)
     );
-    expect(result).toMatchObject({ status: 400, body: { error: 'invalid_request' } });
+    expect(overLimit).toMatchObject({ status: 400, body: { error: 'invalid_request' } });
+    expect(grants.calls).toHaveLength(0);
+
+    const atLimit = allScopes.slice(0, UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES);
+    const ok = await call(
+      deps,
+      UTS_NATIVE_SIGNIN_TOKEN_PATH,
+      tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' }, atLimit)
+    );
+    expect(ok.status).toBe(200);
+    expect(grants.calls).toHaveLength(1);
+    expect(grants.calls[0]?.input).toMatchObject({ scopes: atLimit });
   });
 
   it('refuses a repeated scope', async () => {

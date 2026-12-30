@@ -261,7 +261,7 @@ async function missingCredential(
   // `metadata` reads configuration only: 200 with the resource while it is served, else 404.
   const metadata = gate.metadata(bearerEnv);
   if (metadata.ok) {
-    const { resource } = (await metadata.json()) as { resource: string };
+    const { resource } = await metadata.json<{ resource: string }>();
     response.headers.set(
       'WWW-Authenticate',
       `Bearer resource_metadata="${resource}${RESOURCE_METADATA_PATH}"`

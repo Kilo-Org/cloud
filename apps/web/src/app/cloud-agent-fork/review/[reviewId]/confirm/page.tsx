@@ -5,6 +5,12 @@ import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server'
 import { KiloCardLayout } from '@/components/KiloCardLayout';
 import { Button } from '@/components/ui/button';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import {
+  REVIEW_FIX_SESSION_ERROR_CODES as FIX_SESSION_ERROR,
+  getReviewFixConfirmationPath,
+  getReviewFixErrorRedirectPath,
+  getReviewFixSessionPath,
+} from '@/lib/code-reviews/fix-session-links';
 
 /**
  * Confirmation step for "fix these issues" links in review comments. Opening the
@@ -22,11 +28,11 @@ export default async function ConfirmFixSessionPage({
   const { error } = await searchParams;
 
   if (!z.uuid().safeParse(reviewId).success) {
-    redirect('/code-reviews?error=invalid_review_id');
+    redirect(getReviewFixErrorRedirectPath(FIX_SESSION_ERROR.invalidReviewId));
   }
 
   await getUserFromAuthOrRedirect(
-    `/users/sign_in?callbackPath=${encodeURIComponent(`/cloud-agent-fork/review/${reviewId}/confirm`)}`
+    `/users/sign_in?callbackPath=${encodeURIComponent(getReviewFixConfirmationPath(reviewId))}`
   );
 
   return (
@@ -36,14 +42,14 @@ export default async function ConfirmFixSessionPage({
         request, commits each fix, and pushes the commits to the branch. The session uses Kilo
         credits: the organization&apos;s balance for organization reviews, otherwise yours.
       </p>
-      {error === 'rate_limited' ? (
+      {error === FIX_SESSION_ERROR.rateLimited ? (
         <Alert variant="destructive">
           <AlertDescription>
             You have started several fix sessions in the last hour. Try again later.
           </AlertDescription>
         </Alert>
       ) : null}
-      {error === 'invalid_origin' ? (
+      {error === FIX_SESSION_ERROR.invalidOrigin ? (
         <Alert variant="destructive">
           <AlertDescription>
             Kilo could not confirm this request came from here. Reload the page and try again.
@@ -52,7 +58,7 @@ export default async function ConfirmFixSessionPage({
       ) : null}
       <form
         method="post"
-        action={`/cloud-agent-fork/review/${reviewId}`}
+        action={getReviewFixSessionPath(reviewId)}
         className="flex flex-col gap-3"
       >
         <Button type="submit">Start fix session</Button>

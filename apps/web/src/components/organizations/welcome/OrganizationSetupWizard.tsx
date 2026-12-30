@@ -204,8 +204,9 @@ export function OrganizationSetupWizard({ organizationId }: OrganizationSetupWiz
     };
   }, [checklistRefetchCoalescer]);
 
+  const checklistReady = !checklistQuery.isLoading && checklistQuery.data != null;
   useEffect(() => {
-    if (!requestedScreen) return;
+    if (!requestedScreen || !checklistReady) return;
     headingRef.current?.focus();
     if (requestedScreen !== 'complete') {
       setVisitedSteps(previous => {
@@ -215,7 +216,7 @@ export function OrganizationSetupWizard({ organizationId }: OrganizationSetupWiz
         return next;
       });
     }
-  }, [requestedScreen]);
+  }, [checklistReady, requestedScreen]);
 
   useEffect(() => {
     const githubResult =

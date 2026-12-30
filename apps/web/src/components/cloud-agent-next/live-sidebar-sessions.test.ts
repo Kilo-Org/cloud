@@ -52,7 +52,12 @@ describe('matchesLivePlatformFilter', () => {
   });
 
   it('never claims a row by the client the connection runs in', () => {
-    const darwinRow = { id: 'ses_darwin', title: 'macOS CLI', platform: 'darwin' };
+    const darwinRow = {
+      id: 'ses_darwin',
+      title: 'macOS CLI',
+      platform: 'darwin',
+      createdOnPlatform: undefined,
+    };
 
     expect(matchesLivePlatformFilter(darwinRow, ['cli'])).toBe(false);
     expect(matchesLivePlatformFilter(darwinRow, ['other'])).toBe(false);

@@ -1,7 +1,7 @@
 'use client';
 
-import { atom, useAtom } from 'jotai';
-import { useContext } from 'react';
+import { atom, useAtom, type PrimitiveAtom } from 'jotai';
+import { useContext, useMemo } from 'react';
 import { Bot, CircleSlash, Info, Terminal } from 'lucide-react';
 import {
   backgroundResultLabel,
@@ -15,7 +15,20 @@ import { ToolCodeBlock, ToolMarkdown } from './ToolOutput';
 import { CloudPresentationContext } from './assistant-ui/cloud-presentation-context';
 import type { ToolPart } from './types';
 
-const expandedResultsAtom = atom<ReadonlyMap<string, boolean>>(new Map());
+const MAX_EXPANDED_RESULT_ATOMS = 512;
+const expandedResultAtoms = new Map<string, PrimitiveAtom<boolean>>();
+
+export function getBackgroundResultExpansionAtom(key: string): PrimitiveAtom<boolean> {
+  const existing = expandedResultAtoms.get(key);
+  if (existing) return existing;
+  if (expandedResultAtoms.size >= MAX_EXPANDED_RESULT_ATOMS) {
+    const oldest = expandedResultAtoms.keys().next().value;
+    if (oldest !== undefined) expandedResultAtoms.delete(oldest);
+  }
+  const nextAtom = atom(false);
+  expandedResultAtoms.set(key, nextAtom);
+  return nextAtom;
+}
 
 export function BackgroundResultCard({
   part,
@@ -25,8 +38,9 @@ export function BackgroundResultCard({
   result: BackgroundResult;
 }) {
   const actions = useContext(CloudPresentationContext);
-  const [expanded, setExpanded] = useAtom(expandedResultsAtom);
   const key = `${part.sessionID}/${part.id}`;
+  const expansionAtom = useMemo(() => getBackgroundResultExpansionAtom(key), [key]);
+  const [expanded, setExpanded] = useAtom(expansionAtom);
   const cancelled = result.outcome === 'cancelled' || result.outcome === 'terminated';
   const icon = cancelled
     ? CircleSlash
@@ -50,18 +64,8 @@ export function BackgroundResultCard({
       status={result.outcome === 'failed' ? 'error' : 'completed'}
       triggerClassName="min-h-11"
       expansion={{
-        open: expanded.get(key) ?? false,
-        onOpenChange: open =>
-          setExpanded(current => {
-            const next = new Map(current);
-            next.delete(key);
-            if (open) next.set(key, true);
-            if (next.size > 512) {
-              const oldest = next.keys().next().value;
-              if (oldest) next.delete(oldest);
-            }
-            return next;
-          }),
+        open: expanded,
+        onOpenChange: setExpanded,
       }}
     >
       <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs">

@@ -125,6 +125,12 @@ export function OrganizationAdminCreditTransactions({
       queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
     });
     void queryClient.invalidateQueries({
+      queryKey: trpc.organizations.getSummary.queryKey({ organizationId }),
+    });
+    void queryClient.invalidateQueries({
+      queryKey: trpc.organizations.getPaymentSummary.queryKey({ organizationId }),
+    });
+    void queryClient.invalidateQueries({
       queryKey: trpc.organizations.admin.creditTransactions.queryKey({ organizationId }),
     });
     void queryClient.invalidateQueries({
@@ -182,12 +188,10 @@ export function OrganizationAdminCreditTransactions({
     },
   });
 
-  const {
-    data: credit_transactions = [],
-    isLoading,
-    error,
-    refetch,
-  } = useAdminOrganizationCreditTransactions(organizationId);
+  const { data, isLoading, error, refetch } =
+    useAdminOrganizationCreditTransactions(organizationId);
+  const credit_transactions = data?.transactions ?? [];
+  const totalCount = data?.total_count ?? 0;
 
   const formatDate = (dateString: string) => {
     return new Date(dateString).toLocaleDateString('en-US', {
@@ -220,7 +224,7 @@ export function OrganizationAdminCreditTransactions({
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <CardTitle>
             <Receipt className="mr-2 inline h-5 w-5" />
-            Credit Transactions ({credit_transactions.length})
+            Credit Transactions ({totalCount})
           </CardTitle>
           <div className="flex flex-wrap items-center gap-3">
             <NextCreditExpiration organizationId={organizationId} />
@@ -290,7 +294,7 @@ export function OrganizationAdminCreditTransactions({
           <p className="text-muted-foreground text-sm">No credit transactions found</p>
         ) : (
           <div className="space-y-4">
-            {credit_transactions.slice(0, 10).map(transaction => (
+            {credit_transactions.map(transaction => (
               <div
                 key={transaction.id}
                 className="flex items-center justify-between border-b pb-4 last:border-b-0"
@@ -361,9 +365,9 @@ export function OrganizationAdminCreditTransactions({
                 </div>
               </div>
             ))}
-            {credit_transactions.length > 10 && (
+            {totalCount > credit_transactions.length && (
               <p className="text-muted-foreground text-center text-sm">
-                Showing 10 of {credit_transactions.length} transactions
+                Showing {credit_transactions.length} of {totalCount} transactions
               </p>
             )}
           </div>

@@ -46,8 +46,6 @@ const EXPECTED_SUITES = [
   'scripts/prod-operator-http-loop.test.mjs',
   'scripts/sts-github-app-token.test.mjs',
   'scripts/vercel-oidc-token-action.test.mjs',
-  'scripts/firewall-rule-inventory.test.mjs',
-  'scripts/vercel-firewall-rules.test.mjs',
   'scripts/ci/mcp-catalog-token.test.mjs',
   'scripts/ci/resolve-base-sha.test.mjs',
   'scripts/ci/verify-main-tree-reuse.test.mjs',
@@ -60,10 +58,12 @@ const EXPECTED_SUITES = [
   'scripts/ci/full-verdict.test.mjs',
   'scripts/ci/deploy-batch.test.mjs',
   'scripts/ci/deploy-candidate.test.mjs',
+  'scripts/ci/deploy-identical-inputs.test.mjs',
   'scripts/ci/deploy-reader-probe.test.mjs',
   'scripts/pnpm-store-node-cache.test.mjs',
   'scripts/ci/check-cache-key.test.mjs',
   'scripts/ci/pack-selected-tests.test.mjs',
+  'scripts/ci/selected-obligations.test.mjs',
   'scripts/ci/run-packed-tests.test.mjs',
   'scripts/ci/check-uts-migrations-needed.test.mjs',
   'scripts/ci/cancel-destroyed-merge-group.test.mjs',
@@ -82,8 +82,11 @@ test('the wiring job runs exactly the pinned suites', () => {
 });
 
 const EXPECTED_PARTS = {
-  'scripts/ci/execution-record.test.mjs': 4,
+  'scripts/ci/execution-record.test.mjs': 12,
   'scripts/ci/scan-commit-range-trufflehog.test.mjs': 3,
+  'scripts/ci/selected-obligations.test.mjs': 8,
+  'scripts/deployment-workflows.test.mjs': 8,
+  'scripts/vercel-app-decision.test.mjs': 4,
 };
 
 const partCounts = parts =>
@@ -148,8 +151,11 @@ function validateWiringJob(ci) {
   assert.deepEqual(job, {
     needs: 'changes',
     if: "needs.changes.outputs.wiring == 'true'",
-    name: 'ci-wiring (${{ matrix.shard }}/4)',
-    strategy: { 'fail-fast': false, matrix: { shard: [1, 2, 3, 4] } },
+    name: 'ci-wiring (${{ matrix.shard }}/12)',
+    strategy: {
+      'fail-fast': false,
+      matrix: { shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] },
+    },
     'timeout-minutes': 10,
   });
   // The exact step also rules out a condition, `continue-on-error`, another

@@ -31,9 +31,18 @@ import {
   getCodingPlanDisplayStatus,
 } from '@/components/subscriptions/helpers';
 import { useCursorPagination } from '@/components/subscriptions/useCursorPagination';
+import { getQueryErrorCode, isRetryableQueryError } from '@/lib/trpc/query-error';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import { CodingPlanProviderIcon } from './CodingPlanProviderIcon';
 import { CodingPlanUsage } from './CodingPlanUsage';
+
+function isRetryableCodingPlanUsageError(error: unknown): boolean {
+  return isRetryableQueryError(error) && getQueryErrorCode(error) !== 'PRECONDITION_FAILED';
+}
+
+export function shouldRetryCodingPlanUsage(failureCount: number, error: unknown): boolean {
+  return isRetryableCodingPlanUsageError(error) && failureCount < 1;
+}
 
 export function CodingPlanDetail({ subscriptionId }: { subscriptionId: string }) {
   const trpc = useTRPC();
@@ -47,6 +56,11 @@ export function CodingPlanDetail({ subscriptionId }: { subscriptionId: string })
   const billingQuery = useQuery(
     trpc.codingPlans.getBillingHistory.queryOptions({ subscriptionId })
   );
+  const usageQuery = useQuery({
+    ...trpc.codingPlans.getUsage.queryOptions({ subscriptionId }),
+    enabled: detailQuery.data?.canQueryUsage !== false,
+    retry: shouldRetryCodingPlanUsage,
+  });
   const fetchMoreBilling = (cursor: string) =>
     trpcClient.codingPlans.getBillingHistory.query({ subscriptionId, cursor });
   const billing = useCursorPagination({
@@ -94,6 +108,9 @@ export function CodingPlanDetail({ subscriptionId }: { subscriptionId: string })
               if (billingQuery.isError) {
                 void billingQuery.refetch();
               }
+              if (usageQuery.isError && isRetryableCodingPlanUsageError(usageQuery.error)) {
+                void usageQuery.refetch();
+              }
             }}
           >
             Retry
@@ -105,8 +122,6 @@ export function CodingPlanDetail({ subscriptionId }: { subscriptionId: string })
 
   const subscription = detailQuery.data;
   const isActive = subscription.status === 'active';
-  const isPastDue = subscription.status === 'past_due';
-  const isCanceled = subscription.status === 'canceled';
   const displayStatus = getCodingPlanDisplayStatus(subscription);
   const billingDate = getCodingPlanBillingDate(subscription);
   const formattedBillingDate = formatCodingPlanBillingDate({
@@ -146,7 +161,7 @@ export function CodingPlanDetail({ subscriptionId }: { subscriptionId: string })
             <DetailRow label={billingDate.label} value={formattedBillingDate} numeric />
           </div>
 
-          {subscription.cancelAtPeriodEnd ? (
+          {billingDate.kind === 'access-ends' ? (
             <Alert variant="warning">
               <CalendarClock />
               <AlertDescription>
@@ -155,7 +170,7 @@ export function CodingPlanDetail({ subscriptionId }: { subscriptionId: string })
                 credential when billing ends.
               </AlertDescription>
             </Alert>
-          ) : isPastDue ? (
+          ) : billingDate.kind === 'grace' ? (
             <Alert variant="warning">
               <CalendarClock />
               <AlertDescription>
@@ -165,7 +180,7 @@ export function CodingPlanDetail({ subscriptionId }: { subscriptionId: string })
                 not deleted.
               </AlertDescription>
             </Alert>
-          ) : isCanceled ? (
+          ) : billingDate.kind === 'ended' ? (
             <Alert>
               <CalendarClock />
               <AlertDescription>
@@ -179,7 +194,7 @@ export function CodingPlanDetail({ subscriptionId }: { subscriptionId: string })
       </Card>
 
       {subscription.canQueryUsage ? (
-        <CodingPlanUsage subscriptionId={subscription.id} variant="full" />
+        <CodingPlanUsage subscriptionId={subscription.id} variant="full" query={usageQuery} />
       ) : null}
 
       <Card>

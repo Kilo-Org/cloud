@@ -94,7 +94,7 @@ function propsOf(
 
 type RecordedProps = Record<string, unknown>;
 type ComponentFn = (props: RecordedProps) => unknown;
-type HookSlot = { kind: 'state' | 'memo'; deps?: readonly unknown[]; value: unknown };
+type HookSlot = { kind: 'state' | 'memo' | 'effect'; deps?: readonly unknown[]; value?: unknown };
 type Instance = {
   fn: ComponentFn;
   props: RecordedProps;
@@ -105,6 +105,7 @@ type HookDispatcher = {
   useState: (initial: unknown) => [unknown, (update: unknown) => void];
   useMemo: (factory: () => unknown, deps?: readonly unknown[]) => unknown;
   useCallback: (callback: unknown, deps?: readonly unknown[]) => unknown;
+  useEffect: (effect: () => void, deps?: readonly unknown[]) => void;
 };
 type ReactInternals = { H: HookDispatcher | null };
 type MemoLike = {
@@ -160,6 +161,7 @@ function createHarness() {
   function invoke(instance: Instance, props: RecordedProps) {
     let index = 0;
     const hooks = instance.hooks;
+    const pendingEffects: Array<() => void> = [];
     const dispatcher: HookDispatcher = {
       useState(initial) {
         const slotIndex = index++;
@@ -197,16 +199,27 @@ function createHarness() {
         }
         return slot.value;
       },
+      useEffect(effect, deps) {
+        const slotIndex = index++;
+        const slot = hooks[slotIndex];
+        if (!slot || slot.kind !== 'effect' || !depsEqual(slot.deps, deps)) {
+          hooks[slotIndex] = { kind: 'effect', deps };
+          pendingEffects.push(effect);
+        }
+      },
     };
     const previous = internals.H;
     internals.H = dispatcher;
+    let output: unknown;
     try {
       if (instance.fn.name === 'ModelRow') counts.rowRenders += 1;
       if (instance.fn.name === 'ModelRowsList') counts.listRenders += 1;
-      return instance.fn(props);
+      output = instance.fn(props);
     } finally {
       internals.H = previous;
     }
+    for (const effect of pendingEffects) effect();
+    return output;
   }
 
   function childPath(parent: string, child: unknown, index: number) {
@@ -498,5 +511,155 @@ describe('ModelList render work', () => {
     harness.render(propsOf({ ...form, type: nextType, api_kinds: ['messages'] }, callbacks));
     expect(harness.counts).toEqual({ rowRenders: 10, listRenders: 1 });
     expect(mockCountModelOverrides).toHaveBeenCalledTimes(10);
+  });
+});
+
+function manyModels(count: number) {
+  return Array.from({ length: count }, (_, index) => {
+    const row = model(`model-${index + 1}`, { name: `Model ${index + 1}` });
+    return row;
+  });
+}
+
+describe('ModelList pagination', () => {
+  test('renders at most one page of rows and keeps original indices and callbacks', () => {
+    const rows = manyModels(60);
+    rows[30] = model('', {
+      name: 'Empty id',
+      context_length: '1000',
+      max_completion_tokens: '100',
+    });
+    const form = formWith(rows);
+    const harness = createHarness();
+    const callbacks = { onEdit: jest.fn(), onRemove: jest.fn() };
+    harness.render(propsOf(form, callbacks));
+
+    expect(harness.hasLabel('Edit model-1')).toBe(true);
+    expect(harness.hasLabel('Edit model-25')).toBe(true);
+    expect(harness.hasLabel('Edit model-26')).toBe(false);
+    expect(harness.hasLabel('Edit model-60')).toBe(false);
+    expect(harness.hasLabel('Next page')).toBe(true);
+    expect(harness.findByLabel('Previous page').disabled).toBe(true);
+
+    harness.resetCounts();
+    const next = harness.findByLabel('Next page') as { onClick: () => void };
+    next.onClick();
+    harness.render(propsOf(form, callbacks));
+
+    expect(harness.counts).toEqual({ rowRenders: 25, listRenders: 1 });
+    expect(harness.hasLabel('Edit model-26')).toBe(true);
+    expect(harness.hasLabel('Edit model-50')).toBe(true);
+    expect(harness.hasLabel('Edit model-25')).toBe(false);
+    expect(harness.findByLabel('Edit model 31')).toBeDefined();
+    expect(harness.findByLabel('Remove model 31')).toBeDefined();
+    expect(harness.findByLabel('Previous page').disabled).toBe(false);
+
+    (harness.findByLabel('Edit model 31').onClick as () => void)();
+    expect(callbacks.onEdit).toHaveBeenCalledWith(rows[30].rowKey);
+    (harness.findByLabel('Remove model 31').onClick as () => void)();
+    expect(callbacks.onRemove).toHaveBeenCalledWith(rows[30].rowKey);
+
+    (harness.findByLabel('Next page').onClick as () => void)();
+    harness.render(propsOf(form, callbacks));
+    expect(harness.findByLabel('Edit model-51')).toBeDefined();
+    expect(harness.findByLabel('Edit model-60')).toBeDefined();
+    expect(harness.hasLabel('Edit model-50')).toBe(false);
+    expect(harness.findByLabel('Next page').disabled).toBe(true);
+  });
+
+  test('changing search resets to the first page', () => {
+    const form = formWith(manyModels(60));
+    const harness = createHarness();
+    harness.render(propsOf(form));
+    (harness.findByLabel('Next page').onClick as () => void)();
+    harness.render(propsOf(form));
+    expect(harness.hasLabel('Edit model-25')).toBe(false);
+
+    const search = harness.findByLabel('Search models');
+    (search.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: 'model' },
+    });
+    harness.render(propsOf(form));
+
+    expect(harness.hasLabel('Edit model-1')).toBe(true);
+    expect(harness.hasLabel('Edit model-25')).toBe(true);
+    expect(harness.hasLabel('Edit model-26')).toBe(false);
+    expect(harness.findByLabel('Previous page').disabled).toBe(true);
+  });
+
+  test('shrinking the model list clamps the active page without leaving an empty page', () => {
+    const form = formWith(manyModels(60));
+    const harness = createHarness();
+    harness.render(propsOf(form));
+    (harness.findByLabel('Next page').onClick as () => void)();
+    harness.render(propsOf(form));
+    (harness.findByLabel('Next page').onClick as () => void)();
+    harness.render(propsOf(form));
+    expect(harness.hasLabel('Edit model-51')).toBe(true);
+
+    const smaller = formWith(manyModels(30));
+    harness.render(propsOf(smaller));
+    expect(harness.findByLabel('Edit model-26')).toBeDefined();
+    expect(harness.findByLabel('Edit model-30')).toBeDefined();
+    expect(harness.hasLabel('Edit model-1')).toBe(false);
+    expect(harness.findByLabel('Next page').disabled).toBe(true);
+
+    const tiny = formWith(manyModels(10));
+    harness.render(propsOf(tiny));
+    expect(harness.findByLabel('Edit model-1')).toBeDefined();
+    expect(harness.findByLabel('Edit model-10')).toBeDefined();
+    expect(harness.hasLabel('Next page')).toBe(false);
+    expect(harness.hasLabel('Previous page')).toBe(false);
+
+    harness.render(propsOf(form));
+    expect(harness.findByLabel('Edit model-1')).toBeDefined();
+    expect(harness.findByLabel('Edit model-25')).toBeDefined();
+    expect(harness.hasLabel('Edit model-51')).toBe(false);
+    expect(harness.findByLabel('Previous page').disabled).toBe(true);
+  });
+
+  test('normalizes the search query once per search value change', () => {
+    const rows = manyModels(50);
+    const form = formWith(rows);
+    const harness = createHarness();
+    harness.render(propsOf(form));
+
+    const rawQuery = ' MODEL-42 ';
+    const trimmedQuery = rawQuery.trim();
+    const originalTrim = String.prototype.trim;
+    const originalToLowerCase = String.prototype.toLowerCase;
+    let trimCalls = 0;
+    let lowerCalls = 0;
+    const trimSpy = jest.spyOn(String.prototype, 'trim').mockImplementation(function (
+      this: string
+    ) {
+      if (this === rawQuery) trimCalls += 1;
+      return originalTrim.call(this);
+    });
+    const lowerSpy = jest.spyOn(String.prototype, 'toLowerCase').mockImplementation(function (
+      this: string
+    ) {
+      if (this === rawQuery || this === trimmedQuery) lowerCalls += 1;
+      return originalToLowerCase.call(this);
+    });
+
+    try {
+      const search = harness.findByLabel('Search models');
+      (search.onChange as (event: { target: { value: string } }) => void)({
+        target: { value: rawQuery },
+      });
+      harness.render(propsOf(form));
+      expect(harness.hasLabel('Edit model-42')).toBe(true);
+      expect(harness.hasLabel('Edit model-1')).toBe(false);
+      expect(trimCalls).toBe(1);
+      expect(lowerCalls).toBe(1);
+
+      harness.render(propsOf({ ...form, name: 'Renamed provider' }));
+      expect(trimCalls).toBe(1);
+      expect(lowerCalls).toBe(1);
+    } finally {
+      trimSpy.mockRestore();
+      lowerSpy.mockRestore();
+    }
   });
 });

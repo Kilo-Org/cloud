@@ -14,6 +14,7 @@ import {
   assertOrganizationSso,
   type InteractiveOrganizationSsoContext,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import {
   checkFirewallRateLimit,
   firewallRateLimitHeaders,
@@ -39,6 +40,7 @@ import { verifyPagesMemberSearchProof } from '@/lib/pages-auth/pages-member-sear
  */
 const SEARCHER_RATE_LIMIT_ID = 'pages-member-search-searcher' satisfies WebFirewallRateLimitId;
 const DEPLOYMENT_RATE_LIMIT_ID = 'pages-member-search-deployment' satisfies WebFirewallRateLimitId;
+const MAX_ORGANIZATION_MEMBERS_BODY_BYTES = 64 * 1024;
 
 const UserIdSchema = z.string().min(1).max(500);
 
@@ -86,8 +88,9 @@ function refuse(status: number, error: string) {
  * While `PAGES_MEMBER_SEARCH_ENABLED` is off, every call answers 404
  * `not_found`, and the exchange advertises no `member_search`.
  *
- * Otherwise, refusals in the order they are checked: 400 `invalid_request` for
- * a body that is not exactly one of the shapes above; 401 `invalid_client` for
+ * Otherwise, refusals in the order they are checked: 413 `invalid_request` for
+ * a body larger than 64 KiB; 400 `invalid_request` for a body that is not
+ * exactly one of the shapes above; 401 `invalid_client` for
  * a caller that is not a configured deployment; 401 `invalid_proof` for a proof
  * that is forged, expired, or minted for another person or deployment; 429,
  * with `Retry-After`, and 503 from the rate limits, per searcher first, then
@@ -103,7 +106,13 @@ export const POST = withRestTiming(
   async (request: Request) => {
     if (!isPagesMemberSearchEnabled()) return refuse(404, 'not_found');
 
-    const body: unknown = await request.json().catch(() => null);
+    let body: unknown;
+    try {
+      body = await readBoundedJson(request, MAX_ORGANIZATION_MEMBERS_BODY_BYTES);
+    } catch (error) {
+      if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+      return refuse(413, 'invalid_request');
+    }
     const parsed = RequestSchema.safeParse(body);
     if (!parsed.success) return refuse(400, 'invalid_request');
     const input = parsed.data;

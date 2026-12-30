@@ -1687,6 +1687,47 @@
       "disconnectTitle": "Bitbucket ਡਿਸਕਨੈਕਟ ਕਰਨਾ ਹੈ?",
       "disconnectMessage": "Kilo ਇਸ ਸੰਗਠਨ ਲਈ Bitbucket ਪੁਲ ਰਿਕੁਏਸਟਾਂ ਦੀ ਸਮੀਖਿਆ ਕਰਨੀ ਬੰਦ ਕਰ ਦੇਵੇਗਾ। ਤੁਸੀਂ ਕਿਸੇ ਵੀ ਸਮੇਂ ਦੁਬਾਰਾ ਕਨੈਕਟ ਕਰ ਸਕਦੇ ਹੋ।",
       "disconnectFailed": "Bitbucket ਡਿਸਕਨੈਕਟ ਨਹੀਂ ਹੋ ਸਕਿਆ। ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।"
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "ਪ੍ਰਬੰਧਿਤ ਵੈੱਬਹੁੱਕ ਸਵੈਚਾਲਿਤ ਤੌਰ 'ਤੇ ਨਹੀਂ ਹਟਾਇਆ ਜਾ ਸਕਿਆ; ਇਸਨੂੰ GitLab ਵਿੱਚ ਮਿਟਾਓ ਜਾਂ ਵੈੱਬਹੁੱਕ ਦੁਬਾਰਾ ਸਿੰਕ ਕਰੋ।",
+      "followUp": "GitLab ਵਿੱਚ ਪਹੁੰਚ ਜਾਂ ਪ੍ਰੋਜੈਕਟ ਸੈਟਿੰਗਾਂ ਠੀਕ ਕਰੋ, ਫਿਰ ਉਨ੍ਹਾਂ ਨੂੰ ਦੁਬਾਰਾ ਚੁਣੋ ਅਤੇ ਸੇਵ ਕਰੋ।",
+      "toast_other": "ਕੋਡ ਸਮੀਖਿਅਕ ਚਾਲੂ ਕੀਤਾ ਗਿਆ; {{count}} ਰਿਪੋਜ਼ਟਰੀਆਂ ਬੰਦ ਕੀਤੀਆਂ ਗਈਆਂ। ਹੇਠਾਂ ਦਿੱਤੇ ਵੇਰਵਿਆਂ ਦੀ ਸਮੀਖਿਆ ਕਰੋ।",
+      "title_other": "ਕੋਡ ਸਮੀਖਿਅਕ ਚਾਲੂ ਕਰਦੇ ਸਮੇਂ {{count}} ਰਿਪੋਜ਼ਟਰੀਆਂ ਬੰਦ ਕਰ ਦਿੱਤੀਆਂ ਗਈਆਂ ਸਨ",
+      "description_one": "ਕੋਡ ਸਮੀਖਿਅਕ ਤੁਹਾਡੀਆਂ ਹੋਰ ਚੁਣੀਆਂ ਗਈਆਂ ਰਿਪੋਜ਼ਟਰੀਆਂ ਲਈ ਚਾਲੂ ਹੈ। ਹੇਠਾਂ ਦਿੱਤੀ ਰਿਪੋਜ਼ਟਰੀ ਸੈੱਟ ਅੱਪ ਨਹੀਂ ਹੋ ਸਕੀ ਅਤੇ ਤੁਹਾਡੀ ਚੋਣ ਵਿੱਚੋਂ ਹਟਾ ਦਿੱਤੀ ਗਈ ਹੈ:",
+      "description_other": "ਕੋਡ ਸਮੀਖਿਅਕ ਤੁਹਾਡੀਆਂ ਹੋਰ ਚੁਣੀਆਂ ਗਈਆਂ ਰਿਪੋਜ਼ਟਰੀਆਂ ਲਈ ਚਾਲੂ ਹੈ। ਹੇਠਾਂ ਦਿੱਤੀਆਂ ਰਿਪੋਜ਼ਟਰੀਆਂ ਸੈੱਟ ਅੱਪ ਨਹੀਂ ਹੋ ਸਕੀਆਂ ਅਤੇ ਤੁਹਾਡੀ ਚੋਣ ਵਿੱਚੋਂ ਹਟਾ ਦਿੱਤੀਆਂ ਗਈਆਂ ਹਨ:",
+      "toast_one": "ਕੋਡ ਸਮੀਖਿਅਕ ਚਾਲੂ ਕੀਤਾ ਗਿਆ; {{count}} ਰਿਪੋਜ਼ਟਰੀ ਬੰਦ ਕੀਤੀ ਗਈ। ਹੇਠਾਂ ਵੇਰਵਿਆਂ ਦੀ ਸਮੀਖਿਆ ਕਰੋ।",
+      "title_one": "ਕੋਡ ਸਮੀਖਿਅਕ ਚਾਲੂ ਕਰਦੇ ਸਮੇਂ {{count}} ਰਿਪੋਜ਼ਟਰੀ ਬੰਦ ਕੀਤੀ ਗਈ"
+    },
+    "compute": {
+      "description": "ਉਹ ਮਸ਼ੀਨ ਚੁਣੋ ਜਿਸ 'ਤੇ ਹਰ ਕੋਡ ਸਮੀਖਿਆ ਚੱਲਦੀ ਹੈ। Kilo ਡਿਫ਼ਾਲਟ ਸਮਰਪਿਤ ਸਮੀਖਿਆ ਕੰਪਿਊਟ ਵਰਤਦਾ ਹੈ।",
+      "kiloDefaultDescription": "ਸਮਰਪਿਤ ਸਮੀਖਿਆ ਕੰਪਿਊਟ",
+      "rowTitle": "ਐਲੋਕੇਸ਼ਨ",
+      "rowLabel": "ਕੰਪਿਊਟ: {{value}}",
+      "savedUnavailable": "ਸੰਭਾਲਿਆ ਗਿਆ ਕੰਪਿਊਟ ਐਲੋਕੇਸ਼ਨ ਉਪਲਬਧ ਨਹੀਂ ਹੈ। Kilo ਡਿਫਾਲਟ ਜਾਂ ਕੋਈ ਹੋਰ ਵਿਕਲਪ ਚੁਣੋ।",
+      "loadFailed": "ਕੰਪਿਊਟ ਵਿਕਲਪ ਲੋਡ ਨਹੀਂ ਹੋ ਸਕੇ।",
+      "reason": {
+        "kiloHosted": "Kilo ਵੱਲੋਂ ਹੋਸਟ ਕੀਤੇ ਕੰਟੇਨਰ ਆਕਾਰ ਕੋਡ ਸਮੀਖਿਆਵਾਂ ਲਈ ਉਪਲਬਧ ਨਹੀਂ ਹਨ। Kilo ਡਿਫ਼ਾਲਟ ਜਾਂ BYOC ਐਲੋਕੇਸ਼ਨ ਚੁਣੋ।",
+        "unsupportedProvider": "ਇਹ ਕੰਪਿਊਟ ਪ੍ਰਦਾਤਾ ਕੋਡ ਸਮੀਖਿਆਵਾਂ ਲਈ ਉਪਲਬਧ ਨਹੀਂ ਹੈ। Kilo ਡਿਫ਼ਾਲਟ ਜਾਂ ਸਮਰਥਿਤ BYOC ਐਲੋਕੇਸ਼ਨ ਚੁਣੋ।",
+        "disabled": "ਕੰਪਿਊਟ ਚੋਣ ਇਸ ਸੰਗਠਨ ਲਈ ਚਾਲੂ ਨਹੀਂ ਹੈ।",
+        "notOffered": "ਇਹ ਕੰਪਿਊਟ ਐਲੋਕੇਸ਼ਨ ਹੁਣ ਪੇਸ਼ ਨਹੀਂ ਕੀਤੀ ਜਾਂਦੀ।"
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "ਚੁਣਿਆ ਗਿਆ ਕੰਪਿਊਟ ਉਪਲਬਧ ਨਹੀਂ ਹੈ",
+      "fallbackDefaultReason": "ਚੁਣਿਆ ਗਿਆ ਕੰਪਿਊਟ ਐਲੋਕੇਸ਼ਨ ਉਪਲਬਧ ਨਹੀਂ ਹੈ।",
+      "fallbackRunsOnDefault": "ਕੋਡ ਸਮੀਖਿਆਵਾਂ Kilo ਡਿਫੌਲਟ ਕੰਪਿਊਟ 'ਤੇ ਚਲਦੀਆਂ ਹਨ।",
+      "byocTitle": "ਕੋਡ ਸਮੀਖਿਆਵਾਂ ਤੁਹਾਡੇ ਕਲਾਉਡ ਕੰਪਿਊਟ ਦੀ ਵਰਤੋਂ ਕਰਦੀਆਂ ਹਨ",
+      "byocDescription": "ਹਰ ਕੋਡ ਸਮੀਖਿਆ {{compute}} 'ਤੇ ਚਲਦੀ ਹੈ। ਤੁਹਾਡਾ ਕਲਾਉਡ ਪ੍ਰਦਾਤਾ ਉਸ ਕੰਪਿਊਟ ਦਾ ਬਿੱਲ ਤੁਹਾਡੇ ਖਾਤੇ ਨੂੰ ਭੇਜਦਾ ਹੈ; Kilo ਕ੍ਰੈਡਿਟ ਸਿਰਫ਼ ਮਾਡਲ ਵਰਤੋਂ ਨੂੰ ਕਵਰ ਕਰਦੇ ਹਨ।",
+      "errorTitle": "Cloud Agent ਦੀ ਕੀਮਤ ਉਪਲਬਧ ਨਹੀਂ ਹੈ",
+      "errorDescription": "ਕੋਡ ਸਮੀਖਿਆਵਾਂ Cloud Agents ਵਰਤਦੀਆਂ ਹਨ। ਅਸੀਂ ਇਸ ਖਾਤੇ ਲਈ ਕੰਪਿਊਟ ਬਿਲਿੰਗ ਦੀ ਤਸਦੀਕ ਨਹੀਂ ਕਰ ਸਕੇ।",
+      "policyTitle": "ਕੋਡ ਸਮੀਖਿਆ ਕੰਪਿਊਟ",
+      "policyIncluded": "ਸ਼ਾਮਲ",
+      "policyRollout": "ਕੋਈ ਖਰਚਾ ਨਹੀਂ (ਰੋਲਆਊਟ)",
+      "policyUnavailable": "ਕੋਡ ਸਮੀਖਿਆ ਲਈ ਉਪਲਬਧ ਨਹੀਂ",
+      "paidTitle": "ਕੋਡ ਸਮੀਖਿਆਵਾਂ ਭੁਗਤਾਨ ਵਾਲੇ Cloud Agents ਵਰਤਦੀਆਂ ਹਨ",
+      "paidDescription": "ਹਰ ਕੋਡ ਸਮੀਖਿਆ Cloud Agent ਕੰਪਿਊਟ ਵਰਤਦੀ ਹੈ, ਜੋ ਇੱਕ ਭੁਗਤਾਨ ਵਾਲਾ ਸਰੋਤ ਹੈ।",
+      "paidUsage": "ਕੰਪਿਊਟ ਵਰਤੋਂ: {{rate}}। ਕੰਪਿਊਟ ਖਰਚੇ ਤੁਹਾਡੇ Kilo ਕ੍ਰੈਡਿਟ ਵਿੱਚੋਂ ਚਾਰਜ ਕੀਤੇ ਜਾਂਦੇ ਹਨ, ਮਾਡਲ ਵਰਤੋਂ ਤੋਂ ਵੱਖਰੇ।",
+      "priceUnavailable": "ਕੀਮਤ ਉਪਲਬਧ ਨਹੀਂ"
     }
   },
   "securityAgent": {
@@ -2691,7 +2732,11 @@
         "options": "ਵਿਕਲਪ"
       },
       "fileDiagnostics": "ਫ਼ਾਈਲ ਡਾਇਗਨੋਸਟਿਕਸ",
-      "diagnosticError": "ਗਲਤੀ"
+      "diagnosticError": "ਗਲਤੀ",
+      "loadingFullOutput": "ਪੂਰਵ-ਝਲਕ ਦਿਖਾਈ ਜਾ ਰਹੀ ਹੈ। ਪੂਰਾ ਆਊਟਪੁੱਟ ਲੋਡ ਕੀਤਾ ਜਾ ਰਿਹਾ ਹੈ…",
+      "fullOutputUnavailable": "ਪੂਰਾ ਆਊਟਪੁੱਟ ਹੁਣ ਉਪਲਬਧ ਨਹੀਂ ਹੈ। ਪੂਰਵ-ਝਲਕ ਦਿਖਾਈ ਜਾ ਰਹੀ ਹੈ।",
+      "fullOutputTooLarge": "ਪੂਰਾ ਆਊਟਪੁੱਟ ਇੱਥੇ ਦਿਖਾਉਣ ਲਈ ਬਹੁਤ ਵੱਡਾ ਹੈ। ਪੂਰਵ-ਝਲਕ ਦਿਖਾਈ ਜਾ ਰਹੀ ਹੈ।",
+      "fullOutputFailed": "ਪੂਰਾ ਆਊਟਪੁੱਟ ਲੋਡ ਨਹੀਂ ਕੀਤਾ ਜਾ ਸਕਿਆ। ਪੂਰਵ-ਝਲਕ ਦਿਖਾਈ ਜਾ ਰਹੀ ਹੈ।"
     },
     "messageErrorBoundary": {
       "failedToRender": "ਸਮੱਗਰੀ ਨਹੀਂ ਦਿਖਾਈ ਜਾ ਸਕੀ।"
@@ -3158,6 +3203,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ਨਤੀਜਾ ਛੋਟਾ ਕੀਤਾ ਗਿਆ।"
+    },
+    "runtimeContinuation": {
+      "title": "ਆਪਣੇ ਆਪ ਜਾਰੀ ਰੱਖਿਆ ਗਿਆ",
+      "interrupted": "ਪਿਛਲੇ ਜਵਾਬ ਵਿੱਚ ਵਿਘਨ ਪਿਆ ਸੀ।",
+      "restarted": "ਸਰਵਰ ਮੁੜ ਸ਼ੁਰੂ ਹੋ ਗਿਆ ਜਦੋਂ ਏਜੰਟ ਕੰਮ ਕਰ ਰਿਹਾ ਸੀ।",
+      "output-limit": "ਜਵਾਬ ਆਊਟਪੁੱਟ ਟੋਕਨ ਸੀਮਾ ਤੱਕ ਪਹੁੰਚ ਗਿਆ।"
     }
   },
   "bootstrap": {
@@ -3374,7 +3425,51 @@
     "productsUnavailablePlay": "Google Play ਉਤਪਾਦ ਉਪਲਬਧ ਨਹੀਂ",
     "purchaseDifferentAccountPlay": "ਇਹ Google Play ਖਰੀਦ ਤੁਹਾਡੇ Kilo ਖਾਤੇ ਨਾਲ ਲਿੰਕ ਨਹੀਂ ਹੈ। ਖਰੀਦ ਲਈ ਵਰਤੇ ਗਏ Google ਖਾਤੇ ਵਿੱਚ ਸਾਈਨ ਇਨ ਕਰੋ, ਫਿਰ ਦੁਬਾਰਾ ਅਜ਼ਮਾਓ।",
     "purchaseMissingPurchaseToken": "Google Play ਖਰੀਦ ਵਿੱਚ ਇੱਕ purchase token ਸ਼ਾਮਲ ਨਹੀਂ ਸੀ।",
-    "shareReferral": "ਰੈਫਰਲ ਸਾਂਝਾ ਕਰੋ"
+    "shareReferral": "ਰੈਫਰਲ ਸਾਂਝਾ ਕਰੋ",
+    "referrals": {
+      "appliedBonusValue": "ਲਾਗੂ ਬੋਨਸ ਮੁੱਲ",
+      "appliedRewards": "ਲਾਗੂ ਇਨਾਮ",
+      "eligibilityActiveDescription": "ਤੁਸੀਂ ਹੁਣ ਸਾਂਝਾ ਕਰ ਸਕਦੇ ਹੋ। ਕਮਾਏ ਇਨਾਮ ਅਗਲੀ ਯੋਗ ਨਿੱਜੀ ਮਹੀਨਾਵਾਰ Kilo Pass ਬੇਸ ਜਾਰੀ ਹੋਣ ਤੱਕ ਬਕਾਇਆ ਰਹਿੰਦੇ ਹਨ, ਫਿਰ ਸਭ ਤੋਂ ਪੁਰਾਣਾ ਬਕਾਇਆ ਇਨਾਮ ਆਪਣੇ-ਆਪ ਲਾਗੂ ਹੋ ਜਾਂਦਾ ਹੈ।",
+      "eligibilityActiveTitle": "ਤੁਹਾਡੀ ਅਗਲੀ ਯੋਗ ਮਹੀਨਾਵਾਰ ਜਾਰੀ ਲਈ ਤਿਆਰ।",
+      "eligibilityInactiveDescription": "ਤੁਸੀਂ ਸਾਂਝਾ ਕਰਦੇ ਰਹਿ ਸਕਦੇ ਹੋ। ਕਮਾਏ ਇਨਾਮ ਇੱਕ ਯੋਗ ਨਿੱਜੀ ਮਹੀਨਾਵਾਰ Kilo Pass ਬੇਸ ਜਾਰੀ ਹੋਣ ਤੱਕ ਬਕਾਇਆ ਰਹਿੰਦੇ ਹਨ, ਫਿਰ ਸਭ ਤੋਂ ਪੁਰਾਣਾ ਬਕਾਇਆ ਇਨਾਮ ਆਪਣੇ-ਆਪ ਲਾਗੂ ਹੋ ਜਾਂਦਾ ਹੈ।",
+      "eligibilityInactiveTitle": "ਇਨਾਮ ਤੁਹਾਡਾ ਮਹੀਨਾਵਾਰ ਪਾਸ ਸਰਗਰਮ ਹੋਣ ਤੱਕ ਬਕਾਇਆ ਰਹਿੰਦੇ ਹਨ।",
+      "eligibilityLabel": "ਯੋਗਤਾ",
+      "eligibilityNoPassDescription": "ਹਰ ਇਨਾਮ ਤੁਹਾਡੇ ਅਗਲੇ ਯੋਗ ਮਹੀਨਾਵਾਰ ਕ੍ਰੈਡਿਟ ਬੋਨਸ 'ਤੇ ਆਪਣੇ-ਆਪ ਲਾਗੂ ਹੁੰਦਾ ਹੈ ਜਦੋਂ ਤੁਹਾਡੇ ਕੋਲ ਸਰਗਰਮ ਮਹੀਨਾਵਾਰ Kilo Pass ਹੁੰਦਾ ਹੈ।",
+      "eligibilityNoPassTitle": "ਕੋਈ ਵੀ Kilo ਵਰਤੋਂਕਾਰ ਰੈਫਰ ਕਰ ਸਕਦਾ ਹੈ — ਇਨਾਮ ਲਈ ਸਰਗਰਮ Kilo Pass ਦੀ ਲੋੜ ਹੈ।",
+      "eligibilityPausedDescription": "ਰੱਦ ਕੀਤੇ ਜਾਂ ਰੋਕੇ ਹੋਏ ਪਲਾਨ ਕਮਾਏ ਇਨਾਮਾਂ ਨੂੰ ਤਦ ਤੱਕ ਬਕਾਇਆ ਰੱਖਦੇ ਹਨ ਜਦੋਂ ਤੱਕ ਮਹੀਨਾਵਾਰ ਪਾਸ ਮੁੜ ਸ਼ੁਰੂ ਨਹੀਂ ਹੁੰਦਾ ਜਾਂ ਯੋਗ ਬੇਸ ਜਾਰੀ ਨਾਲ ਰੀਨਿਊ ਨਹੀਂ ਹੁੰਦਾ, ਫਿਰ ਸਭ ਤੋਂ ਪੁਰਾਣਾ ਬਕਾਇਆ ਇਨਾਮ ਆਪਣੇ-ਆਪ ਲਾਗੂ ਹੋ ਜਾਂਦਾ ਹੈ।",
+      "eligibilityPausedTitle": "ਇਨਾਮ ਤੁਹਾਡੀ ਅਗਲੀ ਯੋਗ ਮਹੀਨਾਵਾਰ ਜਾਰੀ ਦੀ ਉਡੀਕ ਕਰਦੇ ਹਨ।",
+      "eligibilityYearlyDescription": "ਤੁਸੀਂ ਸਾਂਝਾ ਕਰਦੇ ਅਤੇ ਕਮਾਉਂਦੇ ਰਹਿ ਸਕਦੇ ਹੋ। ਬਕਾਇਆ ਇਨਾਮ ਸਿਰਫ਼ ਭਵਿੱਖ ਦੀ ਯੋਗ ਮਹੀਨਾਵਾਰ Kilo Pass ਜਾਰੀ 'ਤੇ ਆਪਣੇ-ਆਪ ਲਾਗੂ ਹੁੰਦੇ ਹਨ।",
+      "eligibilityYearlyTitle": "ਸਾਲਾਨਾ ਪਲਾਨ ਅਜੇ ਰੈਫਰਲ ਇਨਾਮ ਲਾਗੂ ਨਹੀਂ ਕਰ ਸਕਦੇ।",
+      "errorTitle": "ਰੈਫਰਲ ਇਨਾਮ ਲੋਡ ਨਹੀਂ ਹੋ ਸਕੇ",
+      "historyLabel": "ਇਨਾਮ ਇਤਿਹਾਸ",
+      "loadingLabel": "Kilo Pass ਰੈਫਰਲ ਇਨਾਮ ਲੋਡ ਹੋ ਰਹੇ ਹਨ",
+      "noRewardsDescription": "ਭਵਿੱਖ ਦਾ ਮਹੀਨਾਵਾਰ ਬੋਨਸ ਕਮਾਉਣ ਲਈ ਆਪਣਾ Kilo Pass ਰੈਫਰਲ ਲਿੰਕ ਸਾਂਝਾ ਕਰੋ, ਜੋ ਆਪਣੇ-ਆਪ ਲਾਗੂ ਹੋਣ ਤੱਕ ਬਕਾਇਆ ਰਹਿੰਦਾ ਹੈ।",
+      "noRewardsTitle": "ਅਜੇ ਕੋਈ ਰੈਫਰਲ ਇਨਾਮ ਨਹੀਂ",
+      "pendingBonusValue": "ਬਕਾਇਆ ਬੋਨਸ ਮੁੱਲ",
+      "pendingRewards": "ਬਕਾਇਆ ਇਨਾਮ",
+      "referrerCapReachedDescription": "{{limit}} ਵਿੱਚੋਂ {{granted}} ਰੈਫਰਰ ਇਨਾਮ ਦਿੱਤੇ ਗਏ। ਤੁਸੀਂ ਸਾਂਝਾ ਕਰਦੇ ਰਹਿ ਸਕਦੇ ਹੋ — ਯੋਗ ਰੈਫਰੀ ਅਜੇ ਵੀ ਆਪਣਾ ਇਨਾਮ ਕਮਾ ਸਕਦੇ ਹਨ, ਪਰ ਤੁਸੀਂ ਹੋਰ ਰੈਫਰਰ ਇਨਾਮ ਨਹੀਂ ਕਮਾਓਗੇ।",
+      "referrerCapReachedTitle": "ਰੈਫਰਲ ਇਨਾਮ ਦੀ ਸੀਮਾ ਪੂਰੀ ਹੋ ਗਈ",
+      "referrerRewardsGranted": "ਦਿੱਤੇ ਗਏ ਰੈਫਰਰ ਇਨਾਮ",
+      "referrerRewardsGrantedValue": "{{limit}} ਵਿੱਚੋਂ {{granted}}",
+      "rewardApplied": "{{date}} ਨੂੰ ਲਾਗੂ ਕੀਤਾ",
+      "rewardEarned": "{{date}} ਨੂੰ ਕਮਾਇਆ",
+      "rewardExpires": "{{date}} ਨੂੰ ਮਿਆਦ ਪੁੱਗਦੀ ਹੈ",
+      "rewardReviewRequired": "ਇਸ ਇਨਾਮ ਵਿੱਚ ਬਦਲਾਅ ਤੋਂ ਪਹਿਲਾਂ ਸਹਾਇਤਾ ਸਮੀਖਿਆ ਦੀ ਲੋੜ ਹੈ।",
+      "roleReferee": "ਤੁਹਾਡੇ ਵੱਲੋਂ ਵਰਤਿਆ ਰੈਫਰਲ",
+      "roleReferrer": "ਤੁਹਾਡੇ ਵੱਲੋਂ ਸਾਂਝਾ ਕੀਤਾ ਰੈਫਰਲ",
+      "rowTitle": "ਰੈਫਰਲ ਇਨਾਮ",
+      "statusApplied": "ਲਾਗੂ",
+      "statusCanceled": "ਇਨਾਮ ਰੱਦ ਕੀਤਾ",
+      "statusExpired": "ਮਿਆਦ ਪੁੱਗਿਆ ਇਨਾਮ",
+      "statusPending": "ਜਾਰੀ ਹੋਣ ਦੀ ਉਡੀਕ",
+      "statusReviewRequired": "ਸਮੀਖਿਆ ਲੋੜੀਂਦੀ",
+      "statusReversed": "ਵਾਪਸ ਕੀਤਾ",
+      "summaryLabel": "ਇਨਾਮ ਸਾਰ",
+      "tierUnknown": "Kilo Pass ਪਲਾਨ",
+      "title": "Kilo Pass ਰੈਫਰਲ",
+      "totalBonusValue": "ਕੁੱਲ ਬੋਨਸ ਮੁੱਲ",
+      "totalRewards": "ਕੁੱਲ ਇਨਾਮ"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -5027,7 +5122,8 @@
     "metadataFailureProvider": "ਪ੍ਰਦਾਤਾ ਗਲਤੀ",
     "metadataFailureTool": "ਟੂਲ ਗਲਤੀ",
     "metadataStopped": "ਪਿਛਲਾ ਟਰਨ ਰੋਕਿਆ ਗਿਆ",
-    "metadataFailureOther": "ਅਣਦੱਸੀ ਗਲਤੀ"
+    "metadataFailureOther": "ਅਣਦੱਸੀ ਗਲਤੀ",
+    "capped": "ਸਭ ਤੋਂ ਨਵੀਂਆਂ ਬ੍ਰੀਫਿੰਗਾਂ ਦਿਖਾਈਆਂ ਜਾ ਰਹੀਆਂ ਹਨ।"
   },
   "systemSearch": {
     "couldNotOpenResult": "ਇਹ ਖੋਜ ਨਤੀਜਾ ਖੋਲ੍ਹਿਆ ਨਹੀਂ ਜਾ ਸਕਿਆ"
@@ -5193,6 +5289,7 @@
     "triggers": {
       "title": "ਟ੍ਰਿਗਰ ਅਤੇ ਵੈਬਹੁੱਕ",
       "subtitle": "ਵੈਬਹੁੱਕ ਕਾਲ ਜਾਂ ਸਮਾਂ-ਸੂਚੀ ਤੋਂ Cloud Agent ਦੇ ਰਨ ਆਟੋਮੇਟ ਕਰੋ।",
+      "capped": "ਸਭ ਤੋਂ ਨਵੇਂ ਟ੍ਰਿਗਰ ਦਿਖਾਈਆਂ ਜਾ ਰਹੀਆਂ ਹਨ।",
       "new": "ਨਵਾਂ ਟ੍ਰਿਗਰ",
       "create": "ਟ੍ਰਿਗਰ ਬਣਾਓ",
       "emptyTitle": "ਹਾਲੇ ਕੋਈ ਟ੍ਰਿਗਰ ਨਹੀਂ",
@@ -5270,7 +5367,18 @@
         "authHeaderRequired": "ਹੈਡਰ ਨਾਮ ਦਰਜ ਕਰੋ।",
         "authSecretRequired": "ਸਾਂਝਾ ਗੁਪਤ ਮੁੱਲ ਦਰਜ ਕਰੋ।",
         "authSecretTooShort": "ਘੱਟੋ-ਘੱਟ 16 ਅੱਖਰ ਵਰਤੋ।"
-      }
+      },
+      "skipIfRunning": "ਜੇ ਪਿਛਲਾ ਰਨ ਅਜੇ ਵੀ ਚੱਲ ਰਿਹਾ ਹੈ ਤਾਂ ਛੱਡੋ",
+      "skipIfRunningDescriptionWebhook": "ਰਨ ਚੱਲ ਰਹੇ ਹੋਣ ਦੌਰਾਨ ਵੈਬਹੁੱਕ ਬੇਨਤੀਆਂ ਦੀ ਪੁਸ਼ਟੀ ਕੀਤੀ ਜਾਂਦੀ ਹੈ ਅਤੇ ਉਹਨਾਂ ਨੂੰ ਛੱਡ ਦਿੱਤਾ ਜਾਂਦਾ ਹੈ।",
+      "skipIfRunningDescriptionScheduled": "ਮੌਜੂਦਾ ਰਨ ਖ਼ਤਮ ਹੋਣ ਤੱਕ ਸਮਾਂ-ਸੂਚੀ ਵਾਲੇ ਰਨ ਛੱਡ ਦਿੱਤੇ ਜਾਂਦੇ ਹਨ।",
+      "sandboxHelp": "ਆਟੋਮੈਟਿਕ ਤੁਹਾਡੇ Cloud Agent ਰਿਪੋਜ਼ਟਰੀ ਅਤੇ ਸੰਗਠਨ ਦੇ ਡਿਫਾਲਟ ਵਰਤਦਾ ਹੈ। ਸੈਂਡਬਾਕਸ ਦੀ ਚੋਣ ਕੰਪਿਊਟ ਖਰਚਿਆਂ ਨੂੰ ਪ੍ਰਭਾਵਿਤ ਕਰ ਸਕਦੀ ਹੈ।",
+      "sandboxLoading": "ਸੈਂਡਬਾਕਸ ਵਿਕਲਪ ਲੋਡ ਹੋ ਰਹੇ ਹਨ...",
+      "sandboxLoadFailed": "ਸੈਂਡਬਾਕਸ ਵਿਕਲਪ ਲੋਡ ਨਹੀਂ ਹੋ ਸਕੇ। ਸੈਂਡਬਾਕਸ ਬਦਲਣ ਲਈ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ, ਜਾਂ ਆਟੋਮੈਟਿਕ ਚੁਣੋ।",
+      "sandboxUnavailableSaved": "ਸੰਭਾਲਿਆ ਹੋਇਆ ਸੈਂਡਬਾਕਸ ਹੁਣ ਪੇਸ਼ ਨਹੀਂ ਕੀਤਾ ਜਾਂਦਾ। ਜਦੋਂ ਤੱਕ ਤੁਸੀਂ ਕੋਈ ਹੋਰ ਸੈਂਡਬਾਕਸ ਜਾਂ ਆਟੋਮੈਟਿਕ ਨਹੀਂ ਚੁਣਦੇ, ਇਹ ਰੱਖਿਆ ਜਾਵੇਗਾ।",
+      "sandboxUnavailableSelected": "ਚੁਣਿਆ ਹੋਇਆ ਸੈਂਡਬਾਕਸ ਉਪਲਬਧ ਨਹੀਂ ਹੈ। ਕੋਈ ਹੋਰ ਸੈਂਡਬਾਕਸ ਜਾਂ ਆਟੋਮੈਟਿਕ ਚੁਣੋ।",
+      "sandboxRetry": "ਸੈਂਡਬਾਕਸ ਵਿਕਲਪਾਂ ਦੀ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ",
+      "sandboxDedicatedLegacy": "ਡੈਡੀਕੇਟਿਡ ਸਟੈਂਡਰਡ (ਲੈਗੇਸੀ)",
+      "sandboxUnavailableSuffix": "(ਉਪਲਬਧ ਨਹੀਂ)"
     }
   },
   "sessionShare": {
@@ -5399,7 +5507,28 @@
     "autoRoutingModeDescription": "ਪ੍ਰਤੀ ਡਾਲਰ ਸਭ ਤੋਂ ਵਧੀਆ ਸ਼ੁੱਧਤਾ, ਸਭ ਤੋਂ ਵਧੀਆ ਸ਼ੁੱਧਤਾ, ਜਾਂ ਸਭ ਤੋਂ ਸਸਤਾ ਚੁਣੋ, ਜਾਂ ਹਰ ਮੈਂਬਰ ਦਾ ਮੋਡ ਅਪਣਾਓ।",
     "customRoutersTitle": "ਕਸਟਮ ਰਾਊਟਰ",
     "customRoutersDescription": "ਤੁਹਾਡੇ ਚੁਣੇ ਮਾਡਲਾਂ ਦੇ ਪੂਲ ਵਿੱਚ ਬੇਨਤੀਆਂ ਰੂਟ ਕਰੋ, ਜਿਸ ਵਿੱਚ ਐਂਟਰੀ ਸਥਿਤੀ ਅਤੇ ਬੈਂਚਮਾਰਕ ਪ੍ਰਗਤੀ ਸ਼ਾਮਲ ਹੈ।",
-    "openAutoRouting": "ਆਟੋ ਰੂਟਿੰਗ ਖੋਲ੍ਹੋ"
+    "openAutoRouting": "ਆਟੋ ਰੂਟਿੰਗ ਖੋਲ੍ਹੋ",
+    "enableNewModels": "ਡਿਫਾਲਟ ਵਜੋਂ ਨਵੇਂ ਮਾਡਲ ਚਾਲੂ ਕਰੋ",
+    "enableNewModelsNote": "ਮੈਂਬਰ ਨਵੇਂ ਮਾਡਲਾਂ ਦੀ ਵਰਤੋਂ ਉਸੇ ਵੇਲੇ ਕਰ ਸਕਦੇ ਹਨ ਜਦੋਂ ਕੋਈ ਚਾਲੂ ਪ੍ਰਦਾਤਾ ਉਹਨਾਂ ਨੂੰ ਉਪਲਬਧ ਕਰਾਉਂਦਾ ਹੈ।",
+    "disableNewModelsNote": "ਨਵੇਂ ਮਾਡਲ ਉਦੋਂ ਤੱਕ ਬੰਦ ਰਹਿੰਦੇ ਹਨ ਜਦੋਂ ਤੱਕ ਕੋਈ ਐਡਮਿਨ ਉਹਨਾਂ ਨੂੰ ਮਾਡਲ ਟੈਬ 'ਤੇ ਚਾਲੂ ਨਹੀਂ ਕਰਦਾ। ਹਰ ਨਵਾਂ ਮਾਡਲ ਆਡਿਟ ਲੌਗ ਵਿੱਚ ਦਰਜ ਕੀਤਾ ਜਾਂਦਾ ਹੈ।",
+    "newModelsAutoTierRefusal": "ਨਵੇਂ ਮਾਡਲ ਡਿਫਾਲਟ ਵਜੋਂ ਬੰਦ ਕਰਨ ਤੋਂ ਪਹਿਲਾਂ, ਰੂਟ ਜਾਂ ਫਾਲਬੈਕ ਵਜੋਂ ਵਰਤੇ ਗਏ ਕਿਸੇ ਵੀ ਸੰਗਠਨ ਆਟੋ ਟੀਅਰ ਨੂੰ ਬਦਲੋ।",
+    "providersFilteredEmpty": "ਇਹਨਾਂ ਫਿਲਟਰਾਂ ਨਾਲ ਕੋਈ ਪ੍ਰਦਾਤਾ ਮੇਲ ਨਹੀਂ ਖਾਂਦਾ।",
+    "providerFiltersTitle": "ਪ੍ਰਦਾਤਾ ਫਿਲਟਰ",
+    "providerFiltersOpen": "ਫਿਲਟਰ",
+    "providerFilterNoTraining": "ਕੋਈ ਟ੍ਰੇਨਿੰਗ ਨਹੀਂ",
+    "providerFilterZdr": "ਜ਼ੀਰੋ ਡਾਟਾ ਰਿਟੈਂਸ਼ਨ (ZDR)",
+    "providerFilterReported": "ਰਿਪੋਰਟ ਕੀਤਾ",
+    "providerFilterNotGuaranteed": "ਗਾਰੰਟੀ ਨਹੀਂ",
+    "providerFilterLocation": "ਮੁੱਖ ਦਫ਼ਤਰ",
+    "providerFilterLocationEmpty": "ਮੁੱਖ ਦਫ਼ਤਰ ਦੀ ਕੋਈ ਜਾਣਕਾਰੀ ਉਪਲਬਧ ਨਹੀਂ ਹੈ।",
+    "providerFilterChipNoTraining": "ਕੋਈ ਟ੍ਰੇਨਿੰਗ ਨਹੀਂ: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "ਟਿਕਾਣਾ: {{value}}",
+    "providerFilterRemove": "{{filter}} ਹਟਾਓ",
+    "providerMetadataError": "ਪ੍ਰਦਾਤਾ ਵਿਸਥਾਰ ਲੋਡ ਨਹੀਂ ਹੋ ਸਕੇ।",
+    "providerMetadataErrorDescription": "ਨੀਤੀ ਬੈਜ ਅਤੇ ਮੁੱਖ ਦਫ਼ਤਰ ਫਿਲਟਰ ਦੇਖਣ ਲਈ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।",
+    "providerBadgeSafetyOnly": "ਸਿਰਫ਼ ਸੁਰੱਖਿਆ",
+    "providerBadgeByokRequired": "BYOK ਲਾਜ਼ਮੀ ਹੈ"
   },
   "settingsSearch": {
     "placeholder": "ਤਰਜੀਹਾਂ ਦੀ ਖੋਜ",
@@ -5432,7 +5561,14 @@
     "billingDateRenewsAt": "ਨਵੀਨੀਕਰਨ ਹੁੰਦਾ ਹੈ",
     "attentionPastDue": "{{date}} ਤੋਂ ਪਹਿਲਾਂ ਭੁਗਤਾਨ ਦੀ ਵਸੂਲੀ ਲੋੜੀਂਦੀ ਹੈ।",
     "attentionPendingCancellation": "{{date}} ਤੱਕ ਪਹੁੰਚ ਸਰਗਰਮ ਰਹੇਗੀ।",
-    "staleRefresh": "ਤੁਹਾਡੇ ਕੋਡਿੰਗ ਪਲਾਨਾਂ ਨੂੰ ਤਾਜ਼ਾ ਨਹੀਂ ਕੀਤਾ ਜਾ ਸਕਿਆ।"
+    "staleRefresh": "ਤੁਹਾਡੇ ਕੋਡਿੰਗ ਪਲਾਨਾਂ ਨੂੰ ਤਾਜ਼ਾ ਨਹੀਂ ਕੀਤਾ ਜਾ ਸਕਿਆ।",
+    "cancelDialogTitle": "{{plan}} ਰੱਦ ਕਰਨਾ ਹੈ?",
+    "cancelDialogMessage": "ਤੁਹਾਡੀ {{plan}} ਸਬਸਕ੍ਰਿਪਸ਼ਨ {{date}} ਤੱਕ ਸਰਗਰਮ ਰਹੇਗੀ। ਉਸ ਸਮੇਂ, ਬਿਲਿੰਗ ਬੰਦ ਹੋ ਜਾਂਦੀ ਹੈ, Kilo ਇੰਸਟਾਲ ਕੀਤੀ {{provider}} ਕੁੰਜੀ ਨੂੰ ਮਿਟਾ ਦਿੰਦਾ ਹੈ ਜੇ ਤੁਸੀਂ ਇਸਨੂੰ ਬਦਲਿਆ ਨਹੀਂ ਹੈ, ਅਤੇ ਇਸ ਸਬਸਕ੍ਰਿਪਸ਼ਨ ਲਈ ਜਾਰੀ ਕੀਤਾ ਗਿਆ ਕ੍ਰੈਡੈਂਸ਼ੀਅਲ ਰੱਦ ਕਰ ਦਿੰਦਾ ਹੈ।",
+    "cancelAtPeriodEnd": "ਅਵਧੀ ਦੇ ਅੰਤ 'ਤੇ ਰੱਦ ਕਰੋ",
+    "keepSubscription": "ਸਬਸਕ੍ਰਿਪਸ਼ਨ ਰੱਖੋ",
+    "cancelled": "ਕੋਡਿੰਗ ਪਲਾਨ ਸਬਸਕ੍ਰਿਪਸ਼ਨ ਅਵਧੀ ਦੇ ਅੰਤ 'ਤੇ ਰੱਦ ਹੋ ਜਾਵੇਗੀ",
+    "detailEmptyTitle": "ਸਬਸਕ੍ਰਿਪਸ਼ਨ ਨਹੀਂ ਮਿਲੀ",
+    "detailEmptyDescription": "ਇਹ ਕੋਡਿੰਗ ਪਲਾਨ ਸਬਸਕ੍ਰਿਪਸ਼ਨ ਹੁਣ ਉਪਲਬਧ ਨਹੀਂ ਹੈ।"
   },
   "ssh": {
     "title": "SSH",

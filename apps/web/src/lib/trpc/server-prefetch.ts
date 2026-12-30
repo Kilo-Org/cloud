@@ -8,6 +8,7 @@ export const DEFAULT_SERVER_PREFETCH_TIMEOUT_MS = 1500;
 export function reportServerPrefetchError(error: unknown) {
   // Timeout cancellations are expected; only genuine prefetch failures are useful.
   if (isCancelledError(error)) return;
+  if (error instanceof Error && error.name === 'AbortError') return;
   // Auth refusals are expected for signed-out requests; the client handles its
   // own sign-in redirect.
   if (error instanceof TRPCError && (error.code === 'UNAUTHORIZED' || error.code === 'FORBIDDEN')) {

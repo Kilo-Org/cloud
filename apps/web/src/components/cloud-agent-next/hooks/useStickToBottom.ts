@@ -8,7 +8,8 @@ const STICK_THRESHOLD_PX = 24;
  * releases the pin, scrolling back near the bottom re-engages it.
  */
 export function useStickToBottom<T extends HTMLElement>(
-  content: unknown
+  content: unknown,
+  enabled = true
 ): { ref: RefObject<T | null>; onScroll: () => void } {
   const ref = useRef<T>(null);
   const stickRef = useRef(true);
@@ -20,9 +21,13 @@ export function useStickToBottom<T extends HTMLElement>(
   };
 
   useLayoutEffect(() => {
+    if (!enabled) {
+      stickRef.current = true;
+      return;
+    }
     const el = ref.current;
     if (el && stickRef.current) el.scrollTop = el.scrollHeight;
-  }, [content]);
+  }, [content, enabled]);
 
   return { ref, onScroll };
 }

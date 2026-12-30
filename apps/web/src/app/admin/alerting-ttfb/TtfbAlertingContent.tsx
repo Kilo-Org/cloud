@@ -39,7 +39,7 @@ export function TtfbAlertingContent() {
   const updateConfig = useUpdateTtfbAlertingConfig();
   const baselineMutation = useTtfbAlertingBaseline();
   const deleteConfig = useDeleteTtfbAlertingConfig();
-  const { drafts, updateDraft, addDraft, removeDraft } = useTtfbAlertingModelDrafts({
+  const { drafts, updateDraft, addDraft, removeDraft, isDirty } = useTtfbAlertingModelDrafts({
     configs: configsData?.configs,
   });
   const { baselines, setLoading, setBaseline, setError } = useBaselineState<TtfbBaseline>();
@@ -47,7 +47,7 @@ export function TtfbAlertingContent() {
     models: addSearchResults,
     isLoading: addSearchLoading,
     error: addSearchError,
-  } = useAddModelSearch(addSearchTerm);
+  } = useAddModelSearch(addSearchTerm, isAddDialogOpen);
 
   const handleSearchChange = useCallback((value: string) => {
     setSearchTerm(value);
@@ -61,6 +61,7 @@ export function TtfbAlertingContent() {
     try {
       for (const config of configs) {
         const modelId = config.model;
+        if (!isDirty(modelId)) continue;
         const draft = drafts[modelId];
         if (!draft) continue;
 
@@ -87,6 +88,7 @@ export function TtfbAlertingContent() {
           ttfbSlo,
           minRequestsPerWindow: minRequests,
         });
+        removeDraft(modelId);
       }
       toast.success('TTFB alerting configs saved');
     } catch (error) {

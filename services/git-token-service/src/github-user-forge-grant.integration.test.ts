@@ -418,9 +418,9 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
     const token = await workflowToken(owner, grant);
     expect((await release(token)).status).toBe(200);
 
-    // A feed head carries whole seconds and the verifier adopts only a strictly newer head, so
-    // wait out the fetch's second before the revocation can appear in a head that counts.
-    await new Promise(resolve => setTimeout(resolve, 1_100));
+    // The verifier adopts a changed list only under a strictly newer signed head; move the
+    // fixture's head clock instead of waiting a real second.
+    uts.advanceHeadClockSeconds(1);
     await uts.setRevokedSessions([grant]);
     expect(await release(token)).toEqual({ status: 401, body: { error: 'invalid_token' } });
   });

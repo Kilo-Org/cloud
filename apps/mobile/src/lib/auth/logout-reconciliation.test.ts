@@ -58,8 +58,8 @@ vi.mock('@/lib/notifications', () => notificationsMock);
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   attemptLogoutReconciliation,
-  hasPendingActivityUnregister,
   fenceLegacyUpgradeCleanup,
+  hasPendingActivityUnregister,
   hasPendingPushUnregister,
   resetLogoutReconciliationForTests,
   TOMBSTONE_MAX_AGE_MS,

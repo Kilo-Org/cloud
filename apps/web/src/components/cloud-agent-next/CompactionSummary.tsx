@@ -3,7 +3,7 @@
 import { ChevronDown } from 'lucide-react';
 import { CopyMessageButton } from '@/components/shared/CopyMessageButton';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
-import { TextPartRenderer } from './part-content';
+import { TextPartRenderer } from './chat-part-content';
 
 export function CompactionSummary({ text }: { text?: string }) {
   return (

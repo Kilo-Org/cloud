@@ -38,12 +38,13 @@ export function AnimatedLogo() {
       <video
         ref={videoRef}
         src="/kilo-anim.mp4"
+        poster="/kilo-v1.svg"
         width={48}
         height={48}
         className="mr-2"
         muted
         loop
-        preload="auto"
+        preload="none"
         playsInline
       >
         {/* Fallback image for browsers that don't support video */}

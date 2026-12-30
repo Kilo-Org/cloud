@@ -9,7 +9,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "typecheck": "tsgo --noEmit",
+    "typecheck": "tsrs --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json packages/uts-contracts/src",
     "test": "vitest run"
   },
@@ -18,7 +18,7 @@
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "jose": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:vitest5"

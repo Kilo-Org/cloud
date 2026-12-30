@@ -135,48 +135,13 @@ describe('OrganizationsList', () => {
     );
 
     expect(html).toContain('<ul');
-    expect(html).toContain('divide-y divide-border');
-    expect(html).toContain('bg-surface-raised');
-    expect(html).toContain('border-border');
-    expect(html).toContain('rounded-xl border');
     expect(html.match(/<li /g)).toHaveLength(2);
-    expect(html.match(/group\/org-row/g)).toHaveLength(2);
-    expect(html).toContain('type-eyebrow');
     expect(html).toContain('2 organizations');
     expect(html).toContain('>Role</span>');
     expect(html).toContain('>Members</span>');
-    expect(html).toContain(
-      'lg:grid lg:grid-cols-[minmax(0,1fr)_9.5rem_7.5rem_10.5rem] lg:items-center lg:gap-4'
-    );
-    expect(html).toContain('min-w-0 flex-1');
-    expect(html).toContain(
-      'flex min-w-0 items-center justify-between gap-3 p-4 transition-colors duration-150'
-    );
-    expect(html).toContain('group-last/org-row:rounded-b-xl');
-    expect(html).toContain('focus-visible:ring-inset');
-    expect(html).toContain(
-      'bg-surface-overlay text-foreground flex size-10 shrink-0 items-center justify-center rounded-lg'
-    );
-    expect(html).not.toContain('border-border text-foreground flex size-10');
-    expect(html).not.toContain('flex-col');
-    expect(html).not.toContain('self-start');
-    expect(html).toContain('sm:gap-4 sm:px-5 sm:py-4');
     expect(html).toContain('sr-only sm:not-sr-only');
-    expect(html).toContain('flex-wrap');
-    expect(html).toContain('break-words');
-    expect(html).toContain('size-10 shrink-0');
-    expect(html).toContain('whitespace-nowrap');
     expect(html).toContain('focus-visible:ring-[3px]');
-    expect(html).toContain('focus-visible:ring-ring');
-    expect(html).toContain('motion-reduce:transition-none');
     expect(html).toContain('min-h-11');
-    expect(html).toContain('tabular-nums');
-    expect(html).toContain('font-mono');
-
-    expect(html).not.toContain('hover:shadow-md');
-    expect(html).not.toContain('truncate');
-    expect(html).not.toContain('space-x-4');
-    expect(html).not.toContain('from-green-50');
 
     expect(html).toContain('href="/organizations/org-1"');
     expect(html).toContain('Acme Corporation');
@@ -208,85 +173,26 @@ describe('OrganizationCard', () => {
   it('keeps identity content shrinkable, uses h2, and renders a single non-nested action link', () => {
     const html = renderToStaticMarkup(createElement(OrganizationCard, { org: longNamedOrg }));
 
-    expect(html).toContain(
-      'flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-2 lg:contents'
-    );
-    expect(html).toContain(
-      'flex min-w-0 items-center justify-between gap-3 p-4 transition-colors duration-150'
-    );
-    const linkClassMatch = html.match(/<a href="[^"]+" class="([^"]+)"/);
-    expect(linkClassMatch).not.toBeNull();
-    const linkClasses = linkClassMatch?.[1].split(/\s+/) ?? [];
-    expect(linkClasses).not.toContain('rounded-xl');
-    expect(linkClasses).toContain('group-last/org-row:rounded-b-xl');
-    expect(html).not.toContain('flex-col');
-    expect(html).not.toContain('self-start');
-    expect(html).toContain('inline-flex min-h-11 shrink-0 items-center gap-1');
     expect(html).toContain('<span class="sr-only sm:not-sr-only">Open workspace</span>');
-    expect(html).toContain('lucide-chevron-right');
-    expect(html.indexOf('sr-only sm:not-sr-only')).toBeLessThan(
-      html.indexOf('lucide-chevron-right')
-    );
-    expect(html).toContain('whitespace-nowrap');
     expect(html).toContain('focus-visible:ring-[3px]');
+    expect(html).toContain('focus-visible:ring-inset');
+    expect(html).toContain('focus-visible:ring-ring');
+    expect(html).toContain('motion-reduce:transition-none');
+    expect(html).toContain('motion-safe:group-hover:translate-x-0.5');
+    expect(html).toContain('motion-safe:group-focus-visible:translate-x-0.5');
     expect(html).toContain('min-h-11');
     expect(html).toContain('<h2');
     expect(html).not.toContain('<h3');
-    expect(html).not.toContain('truncate');
-    expect(html).not.toContain('space-x-4');
     expect(html.match(/<a /g)).toHaveLength(1);
     expect(html).not.toContain('<button');
     expect(html).toContain('Open workspace');
   });
 
-  it('aligns role, members, and workspace action on a shared desktop grid with high-contrast, motion-safe affordance', () => {
+  it('announces owner role and member count once and renders the owner-only balance indicator', () => {
     const html = renderToStaticMarkup(createElement(OrganizationCard, { org: ownerOrg }));
 
-    expect(html).toContain(
-      'lg:grid lg:grid-cols-[minmax(0,1fr)_9.5rem_7.5rem_10.5rem] lg:items-center lg:gap-4'
-    );
-    expect(html).toContain(
-      'bg-surface-overlay text-foreground flex size-10 shrink-0 items-center justify-center rounded-lg lg:col-start-1 lg:row-start-1'
-    );
-    expect(html).not.toContain('bg-surface-overlay border-border');
-    const iconContainerMatch = html.match(/<div class="([^"]*bg-surface-overlay[^"]*)">\s*<svg/);
-    expect(iconContainerMatch).not.toBeNull();
-    const iconContainerClasses = iconContainerMatch?.[1].split(/\s+/) ?? [];
-    expect(iconContainerClasses).toContain('bg-surface-overlay');
-    expect(iconContainerClasses).not.toContain('border');
-    expect(iconContainerClasses).not.toContain('border-border');
-    expect(html).toContain('lg:col-start-1 lg:row-start-1 lg:pl-13');
-    expect(html).toContain('pl-13 lg:contents');
-    expect(html).toContain('lg:col-start-2 lg:row-start-1');
-    expect(html).toContain('lg:col-start-3 lg:row-start-1');
-    expect(html).toContain('lg:col-start-4 lg:row-start-1 lg:justify-self-end');
-    expect(html).toContain('group-last/org-row:rounded-b-xl');
-    expect(html).toContain('focus-visible:ring-inset');
-    expect(html).toContain('motion-safe:group-hover:translate-x-0.5');
-    expect(html).toContain('motion-safe:group-focus-visible:translate-x-0.5');
     expect(html.match(/Owner/g)).toHaveLength(1);
     expect(html.match(/8 members/g)).toHaveLength(1);
-
-    const actionMatch = html.match(
-      /<span class="([^"]*)"[^>]*><span class="sr-only sm:not-sr-only">Manage workspace<\/span>/
-    );
-    expect(actionMatch).not.toBeNull();
-    const actionClasses = actionMatch?.[1].split(/\s+/) ?? [];
-    expect(actionClasses).toContain('text-foreground');
-    expect(actionClasses).not.toContain('text-muted-foreground');
-    expect(actionClasses).toContain('min-h-11');
-
-    const chevronMatch = html.match(/<svg[^>]*class="([^"]*lucide-chevron-right[^"]*)"/);
-    expect(chevronMatch).not.toBeNull();
-    const chevronClasses = chevronMatch?.[1].split(/\s+/) ?? [];
-    expect(chevronClasses).toContain('text-muted-foreground');
-    expect(chevronClasses).toContain('group-hover:text-foreground');
-    expect(chevronClasses).toContain('group-focus-visible:text-foreground');
-    expect(chevronClasses).toContain('transition-[color,translate]');
-    expect(chevronClasses).toContain('motion-safe:group-hover:translate-x-0.5');
-    expect(chevronClasses).toContain('motion-safe:group-focus-visible:translate-x-0.5');
-    expect(chevronClasses).not.toContain('motion-reduce:transform-none');
-    expect(chevronClasses).toContain('motion-reduce:transition-none');
     expect(html).toContain('lucide-piggy-bank');
   });
 

@@ -40,6 +40,9 @@ import { isTestArtifact, parseSourceEntry, parseSourceTree } from '../lib/source
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
+/** The read-only empty set rules that require no count read. */
+const EMPTY_SET = Object.freeze(new Set());
+
 /**
  * The two catalogs the audit compares against their English files, with the
  * source trees whose calls and literals name their keys. The mobile app reads
@@ -1464,6 +1467,47 @@ function edges(value) {
 }
 
 /**
+ * Every fact the locale comparisons read from one English value. Each depends
+ * only on the English string itself, so one map per catalog serves every
+ * locale instead of recomputing the scans and regexes for each of them.
+ */
+function computeEnglishValueFacts(value) {
+  const tokens = placeholderTokens(value);
+  const refs = nestingRefs(value);
+  const expansions = expansionTokens(value);
+  return {
+    placeholderTokens: tokens,
+    placeholderSignature: signature(tokens),
+    nestingRefs: refs,
+    nestingRefsKey: refs.join(','),
+    expansionTokens: expansions,
+    expansionTokensKey: expansions.join(','),
+    edges: edges(value),
+    hasDoubleSpace: / {2}/.test(value),
+    carriesProse: carriesEnglishProse(value),
+  };
+}
+
+function buildEnglishValueFacts(english) {
+  const facts = new Map();
+  for (const value of english.values()) {
+    if (!facts.has(value)) {
+      facts.set(value, computeEnglishValueFacts(value));
+    }
+  }
+  return facts;
+}
+
+function englishValueFactsOf(facts, value) {
+  let known = facts.get(value);
+  if (known === undefined) {
+    known = computeEnglishValueFacts(value);
+    facts.set(value, known);
+  }
+  return known;
+}
+
+/**
  * Keys whose surrounding whitespace is the sentence's own separator rather than
  * part of a word. The login screen joins `login.termsPrefix` straight to its
  * Terms link and puts `login.termsConnector` between the two links, so the
@@ -1548,8 +1592,8 @@ const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
  * One matcher per quote pair, compiled once for the process. The pattern
- * depends only on the pair, and `String.prototype.matchAll` clones the expression
- * it is handed, so a shared instance keeps no position between values; building
+ * depends only on the pair, and each scan resets `lastIndex` before and after
+ * its loop, so a shared instance keeps no position between values; building
  * them per call repeated the same sixteen compiles for every catalog value.
  */
 const QUOTE_PATTERNS = QUOTE_PAIRS.map(
@@ -1560,21 +1604,43 @@ const QUOTE_PATTERNS = QUOTE_PAIRS.map(
     )
 );
 
+/** Whether a value carries any opening quote character at all. */
+const QUOTE_OPENER_RE = new RegExp(
+  `[${[...new Set([...QUOTE_PAIRS.map(([open]) => open), "'"])].map(escapeRegExp).join('')}]`
+);
+
+/** The apostrophe-quoted run matcher, compiled once for the same reason. */
+const APOSTROPHE_QUOTE_PATTERN = /(?:^|[\s(:>\p{L}])'([^'\n]{2,60})'/gu;
+
 /**
  * Every quoted run short enough to name a control. A translator who spells a
  * button label instead of naming its key leaves the run here, where the
  * English-label check below can see it.
  */
 function quotedRuns(value) {
+  if (!QUOTE_OPENER_RE.test(value)) {
+    return [];
+  }
   const runs = new Set();
+  let match;
   for (const pattern of QUOTE_PATTERNS) {
-    for (const match of value.matchAll(pattern)) {
+    pattern.lastIndex = 0;
+    while ((match = pattern.exec(value)) !== null) {
       runs.add(match[1].trim());
+      if (match[0].length === 0) {
+        pattern.lastIndex++;
+      }
+    }
+    pattern.lastIndex = 0;
+  }
+  APOSTROPHE_QUOTE_PATTERN.lastIndex = 0;
+  while ((match = APOSTROPHE_QUOTE_PATTERN.exec(value)) !== null) {
+    runs.add(match[1].trim());
+    if (match[0].length === 0) {
+      APOSTROPHE_QUOTE_PATTERN.lastIndex++;
     }
   }
-  for (const match of value.matchAll(/(?:^|[\s(:>\p{L}])'([^'\n]{2,60})'/gu)) {
-    runs.add(match[1].trim());
-  }
+  APOSTROPHE_QUOTE_PATTERN.lastIndex = 0;
   return [...runs].filter(
     run => /\p{L}/u.test(run) && !/\{\{/.test(run) && run.split(/\s+/).length <= 6
   );
@@ -1690,15 +1756,31 @@ function destructiveLabels(object) {
 }
 
 /**
+ * Every suffix after any `.` in a catalog key, plus the key itself, so a
+ * literal table leaf that a template head prefixes can be kept for synthesis
+ * without storing every string literal in the source tree.
+ */
+function possibleLeafKeys(neededKeys) {
+  const leaves = new Set(neededKeys);
+  for (const key of neededKeys) {
+    for (let dot = key.indexOf('.'); dot !== -1; dot = key.indexOf('.', dot + 1)) {
+      leaves.add(key.slice(dot + 1));
+    }
+  }
+  return leaves;
+}
+
+/**
  * Three sets, read from every source root of one catalog:
  * - `called`: keys the catalog's own translate call names as a plain string.
  *   Each must exist.
- * - `referenced`: every string literal in the source, plus every literal
- *   written under the static head of a key the source builds as a template
- *   literal — `` `generic.body.${leaf}` `` reads `generic.body.`, so a leaf
- *   literal beside it names the key `generic.body.<leaf>`. A key named in a
- *   lookup table and passed to t() through a variable is used, so the dead-key
- *   check reads this wider set and never asks anyone to delete a live key.
+ * - `referenced`: every string literal in the source that can name a catalog
+ *   key, plus every leaf written under the static head of a key the source
+ *   builds as a template literal — `` `generic.body.${leaf}` `` reads
+ *   `generic.body.`, so a leaf literal beside it names the key
+ *   `generic.body.<leaf>` when English defines it. A key named in a lookup
+ *   table and passed to t() through a variable is used, so the dead-key check
+ *   reads this wider set and never asks anyone to delete a live key.
  * - `destructiveKeys`: keys an object literal paints on a destructive button
  *   while the dialog can also paint the generic Cancel label. See the rule that
  *   reads this set, `destructiveConfirmKeys` below. Only the mobile catalog
@@ -1721,7 +1803,7 @@ function destructiveLabels(object) {
  * missing root is reported instead, because there every key under it would
  * otherwise read as dead.
  */
-function scanSource(catalog, root, requiresSourceRoots) {
+function scanSource(catalog, root, requiresSourceRoots, neededKeys) {
   const problems = [];
   const called = new Set();
   const referenced = new Set();
@@ -1729,6 +1811,8 @@ function scanSource(catalog, root, requiresSourceRoots) {
   const destructiveKeys = new Set();
   let complete = true;
   const { calledKeyOf, keyPrefixOf, collectsDestructiveKeys } = catalog;
+  const buildsPrefixedKeys = keyPrefixOf !== null;
+  const possibleLeaves = buildsPrefixedKeys ? possibleLeafKeys(neededKeys) : null;
   for (const sourceRoot of catalog.sourceRoots) {
     if (!existsSync(sourceRoot)) {
       if (requiresSourceRoots) {
@@ -1756,7 +1840,13 @@ function scanSource(catalog, root, requiresSourceRoots) {
       walk(program, node => {
         if (node.type === 'Literal' && typeof node.value === 'string') {
           if (node.value !== '') {
-            referenced.add(node.value);
+            if (
+              buildsPrefixedKeys
+                ? neededKeys.has(node.value) || possibleLeaves.has(node.value)
+                : neededKeys.has(node.value)
+            ) {
+              referenced.add(node.value);
+            }
           }
           return;
         }
@@ -1791,7 +1881,10 @@ function scanSource(catalog, root, requiresSourceRoots) {
   const literals = [...referenced];
   for (const prefix of keyPrefixes) {
     for (const value of literals) {
-      referenced.add(`${prefix}${value}`);
+      const synthesized = `${prefix}${value}`;
+      if (neededKeys.has(synthesized)) {
+        referenced.add(synthesized);
+      }
     }
   }
   return { called, referenced, destructiveKeys, problems, complete };
@@ -2014,7 +2107,8 @@ const MULTI_SCRIPT_LANGUAGES = { ja: ['Hiragana', 'Katakana', 'Han'] };
 const SCRIPT_OF_CHARACTER = new Map();
 
 function scriptOf(char) {
-  const known = SCRIPT_OF_CHARACTER.get(char);
+  const code = char.codePointAt(0);
+  const known = SCRIPT_OF_CHARACTER.get(code);
   if (known !== undefined) {
     return known;
   }
@@ -2025,7 +2119,7 @@ function scriptOf(char) {
       break;
     }
   }
-  SCRIPT_OF_CHARACTER.set(char, name);
+  SCRIPT_OF_CHARACTER.set(code, name);
   return name;
 }
 
@@ -2034,6 +2128,13 @@ function scriptCounts(values) {
   const counts = new Map();
   for (const value of values) {
     for (const char of value) {
+      const code = char.codePointAt(0);
+      if (code < 128) {
+        if ((code | 32) >= 97 && (code | 32) <= 122) {
+          counts.set('Latin', (counts.get('Latin') ?? 0) + 1);
+        }
+        continue;
+      }
       const name = scriptOf(char);
       if (name) {
         counts.set(name, (counts.get(name) ?? 0) + 1);
@@ -2376,8 +2477,25 @@ function checkEnglishCopies({ catalogName, english }) {
  * `{{placeholder}}` carries braces but never parses, so copy keeps it.
  */
 function isSerializedJson(value) {
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return false;
+  }
+  const first = trimmed[0];
+  if (
+    first !== '{' &&
+    first !== '[' &&
+    first !== '"' &&
+    first !== '-' &&
+    (first < '0' || first > '9') &&
+    trimmed !== 'true' &&
+    trimmed !== 'false' &&
+    trimmed !== 'null'
+  ) {
+    return false;
+  }
   try {
-    JSON.parse(value.trim());
+    JSON.parse(trimmed);
   } catch {
     return false;
   }
@@ -2609,6 +2727,7 @@ function checkAddedPluralForm({ label, tag, englishFacts, key, value, ownValues 
     families: englishFamilies,
     countedBases: englishCountedBases,
     values: englishValues,
+    valueFacts,
   } = englishFacts;
   const problems = [];
   const parts = pluralParts(key);
@@ -2632,12 +2751,13 @@ function checkAddedPluralForm({ label, tag, englishFacts, key, value, ownValues 
       key,
       value,
       englishValue: englishRef,
+      valueFacts,
       countsMayBeWorded:
         parts.category === 'zero' || WORDED_COUNTS.has(`${parts.base}:${parts.category}:${tag}`),
       requiredCounts: familyVisibleCounts(english, parts.base),
     })
   );
-  problems.push(...checkValueEdges({ label, key, value, englishValue: englishRef }));
+  problems.push(...checkValueEdges({ label, key, value, englishValue: englishRef, valueFacts }));
   problems.push(...checkQuotedLabels({ label, key, value, englishValues, ownValues }));
   return problems;
 }
@@ -2654,7 +2774,7 @@ function checkTranslatedValue({
   cancelValue,
   rejectContainingCancel,
 }) {
-  const { english, values: englishValues, mustTranslateKeys } = englishFacts;
+  const { english, values: englishValues, mustTranslateKeys, valueFacts } = englishFacts;
   const problems = [];
   const separatorOnly =
     key === 'common.sentenceJoiner' && MARKLESS_SENTENCE_TAGS.has(tag) && value !== '';
@@ -2677,13 +2797,14 @@ function checkTranslatedValue({
       key,
       value,
       englishValue,
+      valueFacts,
       countsMayBeWorded: Boolean(
         parts && WORDED_COUNTS.has(`${parts.base}:${parts.category}:${tag}`)
       ),
-      requiredCounts: new Set(),
+      requiredCounts: EMPTY_SET,
     })
   );
-  problems.push(...checkValueEdges({ label, key, value, englishValue }));
+  problems.push(...checkValueEdges({ label, key, value, englishValue, valueFacts }));
   problems.push(...checkQuotedLabels({ label, key, value, englishValues, ownValues }));
   return problems;
 }
@@ -2714,13 +2835,15 @@ function checkValuePlaceholders({
   key,
   value,
   englishValue,
+  valueFacts,
   countsMayBeWorded,
   requiredCounts,
 }) {
   const problems = [];
-  const expectedTokens = placeholderTokens(englishValue);
+  const facts = englishValueFactsOf(valueFacts, englishValue);
+  const expectedTokens = facts.placeholderTokens;
   const actualTokens = placeholderTokens(value);
-  const expected = signature(expectedTokens);
+  const expected = facts.placeholderSignature;
   const actual = signature(actualTokens);
   const dropped = expectedTokens.filter(name => !actualTokens.includes(name));
   const added = actualTokens.some(name => !expectedTokens.includes(name));
@@ -2759,13 +2882,13 @@ function checkValuePlaceholders({
   ) {
     problems.push(`${label}: "${key}" placeholders differ from English (${expected || 'none'})`);
   }
-  const expectedRefs = nestingRefs(englishValue).join(',');
+  const expectedRefs = facts.nestingRefsKey;
   if (nestingRefs(value).join(',') !== expectedRefs) {
     problems.push(
       `${label}: "${key}" $t() references differ from English (${expectedRefs || 'none'})`
     );
   }
-  const expectedExpansions = expansionTokens(englishValue).join(',');
+  const expectedExpansions = facts.expansionTokensKey;
   if (expansionTokens(value).join(',') !== expectedExpansions) {
     problems.push(
       `${label}: "${key}" $TOKEN expansion tokens differ from English (${expectedExpansions || 'none'})`
@@ -2775,12 +2898,13 @@ function checkValuePlaceholders({
 }
 
 /** The edge space, double space and direction marks of one value. */
-function checkValueEdges({ label, key, value, englishValue }) {
+function checkValueEdges({ label, key, value, englishValue, valueFacts }) {
   const problems = [];
-  if (!carriesOwnEdges(key) && edges(value) !== edges(englishValue)) {
+  const facts = englishValueFactsOf(valueFacts, englishValue);
+  if (!carriesOwnEdges(key) && edges(value) !== facts.edges) {
     problems.push(`${label}: "${key}" leading or trailing space differs from English`);
   }
-  if (/ {2}/.test(value) && !/ {2}/.test(englishValue)) {
+  if (/ {2}/.test(value) && !facts.hasDoubleSpace) {
     problems.push(`${label}: "${key}" has a double space`);
   }
   if (/[\u200e\u200f\u202a-\u202e]/.test(value)) {
@@ -3053,7 +3177,7 @@ function checkMobileEnglishIdentical({ catalogName, english, localeValues }) {
   return problems;
 }
 
-function checkMobileLocaleEnglishCopy({ catalogName, english, localeValues }) {
+function checkMobileLocaleEnglishCopy({ catalogName, english, localeValues, valueFacts }) {
   const problems = [];
   // The every-locale rule above stays silent about a key that one catalog
   // translated and another left in English, because the value differs between
@@ -3073,7 +3197,7 @@ function checkMobileLocaleEnglishCopy({ catalogName, english, localeValues }) {
       if (expectsEnglishCopy(key)) {
         continue;
       }
-      if (!carriesEnglishProse(englishValue)) {
+      if (!englishValueFactsOf(valueFacts, englishValue).carriesProse) {
         continue;
       }
       if (Object.hasOwn(MOBILE_ENGLISH_COPY_EXCEPTIONS[tag] ?? {}, englishValue)) {
@@ -3314,13 +3438,18 @@ export function checkCatalogs(root = ROOT) {
     if (english === null) {
       continue;
     }
-    // One scan of this catalog's own source roots serves the usage check, and
-    // its destructive-confirm rule for the mobile catalog.
-    const source = scanSource(catalog, root, requiresSourceRoots);
-    problems.push(...source.problems);
     // The base each catalog's consumers append their own part to: a plural stem
     // in the app, a `.title`/`.body` part in the push runtime.
     const baseKeyOf = catalog.baseKeyOf;
+    const neededKeys = new Set();
+    for (const key of english.keys()) {
+      neededKeys.add(key);
+      neededKeys.add(baseKeyOf(key));
+    }
+    // One scan of this catalog's own source roots serves the usage check, and
+    // its destructive-confirm rule for the mobile catalog.
+    const source = scanSource(catalog, root, requiresSourceRoots, neededKeys);
+    problems.push(...source.problems);
     const mustTranslateKeys = MUST_TRANSLATE_KEYS.get(catalogName) ?? new Set();
     const englishFamilies = pluralFamilyBases(english);
     // English copy that interpolates {{count}} but whose words inflect none or
@@ -3329,6 +3458,7 @@ export function checkCatalogs(root = ROOT) {
     // locale loop below.
     const englishCountedBases = countPlaceholderBases(english);
     const englishValues = new Set(english.values());
+    const valueFacts = buildEnglishValueFacts(english);
     // Keys whose English text is identical. Short strings only: a long sentence
     // repeated verbatim is rare, and a 60-character cap keeps the groups to the
     // labels and messages where one wording actually matters.
@@ -3353,6 +3483,7 @@ export function checkCatalogs(root = ROOT) {
       families: englishFamilies,
       countedBases: englishCountedBases,
       values: englishValues,
+      valueFacts,
       mustTranslateKeys,
       destructiveChecks,
     });
@@ -3373,7 +3504,7 @@ export function checkCatalogs(root = ROOT) {
     parsedCatalogs.set(catalogName, { english, localeValues });
 
     for (const rule of catalog.englishCopyRules) {
-      problems.push(...rule({ catalogName, english, localeValues }));
+      problems.push(...rule({ catalogName, english, localeValues, valueFacts }));
     }
 
     problems.push(

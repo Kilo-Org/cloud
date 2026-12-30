@@ -1,5 +1,6 @@
 import 'server-only';
 import { headers } from 'next/headers';
+import { cache } from 'react';
 import { getUserFromAuth, type GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
 import type { KiloApiUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
@@ -28,7 +29,15 @@ import {
   StaffRequestRefusal,
   type OrganizationAccessWithOrganization,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { loadEffectiveMembershipRowsWithOrganization } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import {
+  loadEffectiveMembershipRowsWithOrganization,
+  loadEffectiveMembershipRowsWithOrganizationAndPayerFamily,
+  type CallerRoleRowWithOrganization,
+} from '@kilocode/web-shared/lib/organizations/effective-membership';
+import {
+  findOrganizationPayerFamily,
+  type OrganizationPayerFamily,
+} from '@kilocode/worker-utils/account-access';
 import {
   findSupportAllowEntry,
   isSupportAccessReason,
@@ -76,6 +85,7 @@ export type AuthorizedOrgData = {
   access: OrganizationAccess;
   membershipSource?: 'direct' | 'inherited';
   membershipSso?: MembershipSso;
+  payerFamily?: OrganizationPayerFamily | null;
   /** Internal: a UTS bearer authorized this request. Callers then trust the row's canonical id. */
   userBearerFamily?: 'uts';
   /** The account's scoped browser-session facts, when the request carried them. */
@@ -135,23 +145,39 @@ function browserSession(auth: Awaited<ReturnType<typeof getUserFromAuth>>) {
   };
 }
 
-async function membershipSnapshot(tx: DrizzleTransaction, userId: string, organizationId: string) {
-  const memberRows = await loadEffectiveMembershipRowsWithOrganization(userId, organizationId, tx);
+async function membershipSnapshot(
+  tx: DrizzleTransaction,
+  userId: string,
+  organizationId: string,
+  includePayerFamily: boolean
+) {
+  const memberRows = includePayerFamily
+    ? await loadEffectiveMembershipRowsWithOrganizationAndPayerFamily(userId, organizationId, tx)
+    : await loadEffectiveMembershipRowsWithOrganization(userId, organizationId, tx);
   const [member] = memberRows;
-  if (member === undefined) return { memberRows, membershipSso: undefined };
+  const payerFamily = rowsPayerFamily(memberRows);
+  if (member === undefined) return { memberRows, membershipSso: undefined, payerFamily };
 
   const policy = await resolveEffectiveOrganizationSsoPolicy(member.organization.id, tx);
-  if (policy.status !== 'required') return { memberRows, membershipSso: { status: policy.status } };
+  if (policy.status !== 'required') {
+    return { memberRows, membershipSso: { status: policy.status }, payerFamily };
+  }
 
   // The policy already read the effective source's WorkOS binding in this transaction.
   const membershipSso: MembershipSso =
     policy.workosOrganizationId === undefined
       ? { status: 'misconfigured' }
       : { status: 'required', workosOrganizationId: policy.workosOrganizationId };
-  return { memberRows, membershipSso };
+  return { memberRows, membershipSso, payerFamily };
 }
 
-export async function getAuthorizedOrgContext(
+function rowsPayerFamily(
+  rows: readonly (CallerRoleRowWithOrganization & { payerFamily?: OrganizationPayerFamily })[]
+): OrganizationPayerFamily | undefined {
+  return rows[0]?.payerFamily;
+}
+
+async function resolveAuthorizedOrgContext(
   id: Organization['id'],
   roles?: readonly OrganizationRole[],
   options: {
@@ -186,6 +212,11 @@ export async function getAuthorizedOrgContext(
      */
     membershipOnly?: boolean;
     includeMembershipSso?: boolean;
+    /**
+     * Fold the organization payer family into the membership read so callers never issue a
+     * second query after authorization.
+     */
+    includePayerFamily?: boolean;
     /**
      * The UTS scope this REST route accepts for the organization in its path. A UTS caller carries
      * no Kilo staff permission (`getUserFromAuth`), so only membership authorizes it.
@@ -330,12 +361,16 @@ export async function getAuthorizedOrgContext(
 
   // A qualifying membership authorizes on its own, staff included, and never
   // reaches the staff admission.
-  let memberRows: Awaited<ReturnType<typeof loadEffectiveMembershipRowsWithOrganization>>;
+  let memberRows: (CallerRoleRowWithOrganization & {
+    payerFamily?: OrganizationPayerFamily;
+  })[];
   let membershipSso: MembershipSso | undefined;
+  let payerFamily: OrganizationPayerFamily | undefined;
   let concurrentRefusal: DataOrNextError<AuthorizedOrgData> | null | undefined;
+  const includePayerFamily = options.includePayerFamily === true;
   if (options.includeMembershipSso) {
-    ({ memberRows, membershipSso } = await db.transaction(
-      tx => membershipSnapshot(tx, user.id, organizationId),
+    ({ memberRows, membershipSso, payerFamily } = await db.transaction(
+      tx => membershipSnapshot(tx, user.id, organizationId, includePayerFamily),
       {
         isolationLevel: 'repeatable read',
         accessMode: 'read only',
@@ -343,10 +378,13 @@ export async function getAuthorizedOrgContext(
     ));
   } else {
     const [rows, refusal] = await Promise.all([
-      loadEffectiveMembershipRowsWithOrganization(user.id, organizationId),
+      includePayerFamily
+        ? loadEffectiveMembershipRowsWithOrganizationAndPayerFamily(user.id, organizationId)
+        : loadEffectiveMembershipRowsWithOrganization(user.id, organizationId),
       ssoRefusal(organizationId.toLowerCase()),
     ]);
     memberRows = rows;
+    payerFamily = rowsPayerFamily(rows);
     concurrentRefusal = refusal;
   }
   const memberRole = effectiveMembershipRole(memberRows, roles);
@@ -368,6 +406,7 @@ export async function getAuthorizedOrgContext(
           access: { kind: 'member', role: memberRole },
           membershipSource: direct ? 'direct' : 'inherited',
           ...(membershipSso === undefined ? {} : { membershipSso }),
+          ...(includePayerFamily ? { payerFamily: payerFamily ?? null } : {}),
           ...utsBearer,
           ...browserSession(auth),
         },
@@ -453,11 +492,15 @@ export async function getAuthorizedOrgContext(
 
   // A staff grant acts with the primary row its admission re-read.
   const { access, organization } = resolved;
+  const staffPayerFamily = includePayerFamily
+    ? await findOrganizationPayerFamily(db, organization.id)
+    : undefined;
   return successResult({
     data: {
       user: { ...resolved.user, role: roleForAccess(access, supportSurface, options.supportKey) },
       organization,
       access,
+      ...(includePayerFamily ? { payerFamily: staffPayerFamily ?? null } : {}),
       ...utsBearer,
       ...browserSession(auth),
     },
@@ -492,6 +535,59 @@ function roleForAccess(
     });
   }
   return supportStandInRole(entry);
+}
+
+const getCachedServerComponentAuthorizedOrgContext = cache(
+  (
+    id: Organization['id'],
+    rolesKey: string | null,
+    resolvedAuth: GetAuthResponse
+  ): Promise<DataOrNextError<AuthorizedOrgData>> => {
+    // `null` encodes an unrestricted lookup and `''` an explicit empty role
+    // list, which are distinct authorization inputs even though both currently
+    // fall back to the default role set.
+    const roles =
+      rolesKey === null
+        ? undefined
+        : rolesKey === ''
+          ? []
+          : (rolesKey.split(',') as readonly OrganizationRole[]);
+    return resolveAuthorizedOrgContext(id, roles, { surface: 'server-component', resolvedAuth });
+  }
+);
+
+/**
+ * Server-component pages and their layouts run in the same request render and
+ * often authorize the same organization independently. React.cache shares the
+ * first result with every matching read in that render, while REST routes and
+ * other callers keep their existing uncached behavior.
+ */
+export async function getAuthorizedOrgContext(
+  id: Organization['id'],
+  roles?: readonly OrganizationRole[],
+  options: NonNullable<Parameters<typeof resolveAuthorizedOrgContext>[2]> = {}
+): Promise<DataOrNextError<AuthorizedOrgData>> {
+  const resolvedAuth = options.resolvedAuth;
+  const canShareAcrossRequest =
+    options.surface === 'server-component' &&
+    resolvedAuth !== undefined &&
+    options.uts === undefined &&
+    options.utsAlternate === undefined &&
+    options.getUserFromAuthOverride === undefined &&
+    options.requestHeaders === undefined &&
+    options.requestMethod === undefined &&
+    options.supportKey === undefined &&
+    options.requiredActionClass === undefined &&
+    options.membershipOnly === undefined &&
+    options.includeMembershipSso === undefined;
+  if (canShareAcrossRequest && resolvedAuth !== undefined) {
+    return getCachedServerComponentAuthorizedOrgContext(
+      id,
+      roles === undefined ? null : roles.join(','),
+      resolvedAuth
+    );
+  }
+  return resolveAuthorizedOrgContext(id, roles, options);
 }
 
 /**

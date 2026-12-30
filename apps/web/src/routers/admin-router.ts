@@ -24,6 +24,13 @@ import {
 } from '@/lib/admin/admin-permissions';
 import { revokeOpenSupportGrants } from '@/lib/admin/support-access-revocation';
 import { userCanManageCredits } from '@/lib/admin/credit-management';
+import {
+  ADMIN_PERMISSION_FIELD_BY_KEY,
+  ADMIN_PERMISSION_FIELDS,
+  diffAdminPermissionColumns,
+  formatAdminPermissionNote,
+  readAdminPermissions,
+} from '@/lib/admin/admin-permission-fields';
 import { isEligibleForPlatformAdmin } from '@/lib/admin/platform-admin';
 import { escapeLikePattern } from '@/lib/sql-like';
 import { CORPORATE_EMAIL_DOMAINS } from '@kilocode/web-shared/lib/auth/constants';
@@ -523,6 +530,7 @@ const platformAdminUserColumns = {
   google_user_image_url: kilocode_users.google_user_image_url,
   hosted_domain: kilocode_users.hosted_domain,
   blocked_reason: kilocode_users.blocked_reason,
+  blocked_at: kilocode_users.blocked_at,
   is_super_admin: kilocode_users.is_super_admin,
   can_view_sessions: kilocode_users.can_view_sessions,
   can_manage_credits: kilocode_users.can_manage_credits,
@@ -544,6 +552,7 @@ function toPlatformAdminUser(user: typeof kilocode_users.$inferSelect): Platform
     google_user_image_url: user.google_user_image_url,
     hosted_domain: user.hosted_domain,
     blocked_reason: user.blocked_reason,
+    blocked_at: user.blocked_at,
     is_super_admin: user.is_super_admin,
     can_view_sessions: user.can_view_sessions,
     can_manage_credits: user.can_manage_credits,
@@ -656,12 +665,7 @@ const CancelKiloClawSubscriptionSchema = z.object({
 function adminRoleSnapshot(user: User) {
   return {
     isAdmin: user.is_admin,
-    isSuperadmin: user.is_super_admin,
-    canViewSessions: user.can_view_sessions,
-    canManageCredits: user.can_manage_credits,
-    canExportApiRequestLogs: user.can_export_api_request_logs,
-    canUseInternalReadProxy: user.can_use_internal_read_proxy,
-    canAccessFactory: user.can_access_factory,
+    ...readAdminPermissions(user),
   };
 }
 
@@ -2687,9 +2691,10 @@ export const adminRouter = createTRPCRouter({
           await tx.insert(user_admin_notes).values({
             kilo_user_id: target.id,
             admin_kilo_user_id: actor.id,
-            note_content: input.canAccessFactory
-              ? 'Granted KFactory access.'
-              : 'Revoked KFactory access.',
+            note_content: formatAdminPermissionNote(
+              ADMIN_PERMISSION_FIELD_BY_KEY.canAccessFactory,
+              input.canAccessFactory
+            ),
           });
 
           return {
@@ -2712,9 +2717,9 @@ export const adminRouter = createTRPCRouter({
           target: userActionTarget(targetId),
           message: !outcome.changed
             ? 'KFactory access already as requested'
-            : input.canAccessFactory
-              ? 'Granted KFactory access'
-              : 'Revoked KFactory access',
+            : `${input.canAccessFactory ? 'Granted' : 'Revoked'} ${
+                ADMIN_PERMISSION_FIELD_BY_KEY.canAccessFactory.noteLabel
+              } access`,
           metadata: outcome.changed
             ? { canAccessFactory: input.canAccessFactory, previous: outcome.previous }
             : { canAccessFactory: input.canAccessFactory, changed: false },
@@ -2977,32 +2982,7 @@ export const adminRouter = createTRPCRouter({
             });
           }
 
-          const changes = {
-            ...(input.permissions.isSuperadmin !== undefined &&
-              input.permissions.isSuperadmin !== target.is_super_admin && {
-                is_super_admin: input.permissions.isSuperadmin,
-              }),
-            ...(input.permissions.canViewSessions !== undefined &&
-              input.permissions.canViewSessions !== target.can_view_sessions && {
-                can_view_sessions: input.permissions.canViewSessions,
-              }),
-            ...(input.permissions.canManageCredits !== undefined &&
-              input.permissions.canManageCredits !== target.can_manage_credits && {
-                can_manage_credits: input.permissions.canManageCredits,
-              }),
-            ...(input.permissions.canExportApiRequestLogs !== undefined &&
-              input.permissions.canExportApiRequestLogs !== target.can_export_api_request_logs && {
-                can_export_api_request_logs: input.permissions.canExportApiRequestLogs,
-              }),
-            ...(input.permissions.canUseInternalReadProxy !== undefined &&
-              input.permissions.canUseInternalReadProxy !== target.can_use_internal_read_proxy && {
-                can_use_internal_read_proxy: input.permissions.canUseInternalReadProxy,
-              }),
-            ...(input.permissions.canAccessFactory !== undefined &&
-              input.permissions.canAccessFactory !== target.can_access_factory && {
-                can_access_factory: input.permissions.canAccessFactory,
-              }),
-          };
+          const changes = diffAdminPermissionColumns(target, input.permissions);
 
           if (Object.keys(changes).length === 0) {
             return {
@@ -3085,32 +3065,10 @@ export const adminRouter = createTRPCRouter({
             stepUp: 'permission_change',
             deviceSession: 'staff_pepper_rotation',
           });
-          const notes = [
-            changes.is_super_admin !== undefined &&
-              (changes.is_super_admin
-                ? 'Granted superadmin access.'
-                : 'Revoked superadmin access.'),
-            changes.can_view_sessions !== undefined &&
-              (changes.can_view_sessions
-                ? 'Granted session viewer access.'
-                : 'Revoked session viewer access.'),
-            changes.can_manage_credits !== undefined &&
-              (changes.can_manage_credits
-                ? 'Granted credit manager access.'
-                : 'Revoked credit manager access.'),
-            changes.can_export_api_request_logs !== undefined &&
-              (changes.can_export_api_request_logs
-                ? 'Granted API request log export access.'
-                : 'Revoked API request log export access.'),
-            changes.can_use_internal_read_proxy !== undefined &&
-              (changes.can_use_internal_read_proxy
-                ? 'Granted internal read proxy access.'
-                : 'Revoked internal read proxy access.'),
-            changes.can_access_factory !== undefined &&
-              (changes.can_access_factory
-                ? 'Granted KFactory access.'
-                : 'Revoked KFactory access.'),
-          ].filter((note): note is string => typeof note === 'string');
+          const notes = ADMIN_PERMISSION_FIELDS.flatMap(field => {
+            const granted = changes[field.column];
+            return granted === undefined ? [] : [formatAdminPermissionNote(field, granted)];
+          });
 
           await tx.insert(user_admin_notes).values(
             notes.map(note_content => ({
@@ -3177,26 +3135,12 @@ export const adminRouter = createTRPCRouter({
         const { user_id, github_enrichment_data, linkedin_enrichment_data, clay_enrichment_data } =
           input;
 
-        const user = await db.query.kilocode_users.findFirst({
-          where: eq(kilocode_users.id, user_id),
-        });
-
-        if (!user) {
-          throw new TRPCError({
-            code: 'NOT_FOUND',
-            message: 'User not found',
-          });
-        }
-
-        const existingData = await db.query.enrichment_data.findFirst({
-          where: eq(enrichment_data.user_id, user_id),
-        });
-
         const updateData: {
+          updated_at: ReturnType<typeof sql>;
           github_enrichment_data?: unknown;
           linkedin_enrichment_data?: unknown;
           clay_enrichment_data?: unknown;
-        } = {};
+        } = { updated_at: sql`now()` };
 
         if (github_enrichment_data !== undefined) {
           updateData.github_enrichment_data = github_enrichment_data;
@@ -3209,17 +3153,8 @@ export const adminRouter = createTRPCRouter({
         }
 
         let result;
-
-        if (existingData) {
-          const updated = await db
-            .update(enrichment_data)
-            .set(updateData)
-            .where(eq(enrichment_data.user_id, user_id))
-            .returning();
-
-          result = updated[0];
-        } else {
-          const inserted = await db
+        try {
+          const rows = await db
             .insert(enrichment_data)
             .values({
               user_id,
@@ -3227,9 +3162,21 @@ export const adminRouter = createTRPCRouter({
               linkedin_enrichment_data: linkedin_enrichment_data ?? null,
               clay_enrichment_data: clay_enrichment_data ?? null,
             })
+            .onConflictDoUpdate({
+              target: enrichment_data.user_id,
+              set: updateData,
+            })
             .returning();
 
-          result = inserted[0];
+          result = rows[0];
+        } catch (error) {
+          if (getPostgresErrorCode(error) === '23503') {
+            throw new TRPCError({
+              code: 'NOT_FOUND',
+              message: 'User not found',
+            });
+          }
+          throw error;
         }
 
         return successResult({ data: result });
@@ -3272,48 +3219,40 @@ export const adminRouter = createTRPCRouter({
       const orderByColumn = sortByMap[sortBy];
       const orderFn = sortOrder === 'asc' ? asc : desc;
 
-      const results = await db
-        .select({
-          id: modelStats.id,
-          isActive: modelStats.isActive,
-          isFeatured: modelStats.isFeatured,
-          isStealth: modelStats.isStealth,
-          openrouterId: modelStats.openrouterId,
-          slug: modelStats.slug,
-          aaSlug: modelStats.aaSlug,
-          name: modelStats.name,
-          description: modelStats.description,
-          modelCreator: modelStats.modelCreator,
-          creatorSlug: modelStats.creatorSlug,
-          releaseDate: modelStats.releaseDate,
-          priceInput: modelStats.priceInput,
-          priceOutput: modelStats.priceOutput,
-          codingIndex: modelStats.codingIndex,
-          speedTokensPerSec: modelStats.speedTokensPerSec,
-          contextLength: modelStats.contextLength,
-          maxOutputTokens: modelStats.maxOutputTokens,
-          inputModalities: modelStats.inputModalities,
-          openrouterData: modelStats.openrouterData,
-          benchmarks: modelStats.benchmarks,
-          chartData: modelStats.chartData,
-          createdAt: modelStats.createdAt,
-          updatedAt: modelStats.updatedAt,
-          total: sql<number>`count(*) OVER()::int`.as('total'),
-          mostRecentUpdate: sql<string>`MAX(${modelStats.updatedAt}) OVER()`.as(
-            'most_recent_update'
-          ),
-        })
-        .from(modelStats)
-        .where(whereClause)
-        .orderBy(orderFn(orderByColumn))
-        .limit(limit)
-        .offset(offset);
+      const [results, [aggregate]] = await Promise.all([
+        db
+          .select({
+            id: modelStats.id,
+            isActive: modelStats.isActive,
+            isFeatured: modelStats.isFeatured,
+            isStealth: modelStats.isStealth,
+            openrouterId: modelStats.openrouterId,
+            slug: modelStats.slug,
+            aaSlug: modelStats.aaSlug,
+            name: modelStats.name,
+            codingIndex: modelStats.codingIndex,
+            createdAt: modelStats.createdAt,
+            updatedAt: modelStats.updatedAt,
+          })
+          .from(modelStats)
+          .where(whereClause)
+          .orderBy(orderFn(orderByColumn))
+          .limit(limit)
+          .offset(offset),
+        db
+          .select({
+            total: sql<number>`count(*)::int`,
+            lastUpdated: max(modelStats.updatedAt),
+          })
+          .from(modelStats)
+          .where(whereClause),
+      ]);
 
-      const total = results[0]?.total || 0;
-      const lastUpdated = results[0]?.mostRecentUpdate || null;
+      const total = aggregate?.total ?? 0;
+      const lastUpdated = aggregate?.lastUpdated ?? null;
 
       return {
-        models: results.map(({ total: _, mostRecentUpdate: __, ...model }) => model),
+        models: results,
         pagination: {
           page,
           limit,

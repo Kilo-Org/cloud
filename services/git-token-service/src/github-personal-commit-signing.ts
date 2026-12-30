@@ -1,7 +1,9 @@
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
-import { organization_memberships, organizations } from '@kilocode/db/schema';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
-import { resolveGitHubPersonalCommitSigningAllowlist } from '@kilocode/worker-utils/personal-commit-signing';
+import {
+  GITHUB_PERSONAL_COMMIT_SIGNING_ALLOWLIST_UNAVAILABLE_EVENT,
+  buildPersonalCommitSigningMembershipQuery,
+  resolveGitHubPersonalCommitSigningAllowlist,
+} from '@kilocode/worker-utils/personal-commit-signing';
 
 /** The Worker values the personal commit-signing rollout allowlist reads. */
 export type GitHubPersonalCommitSigningAllowlistEnv = {
@@ -9,10 +11,6 @@ export type GitHubPersonalCommitSigningAllowlistEnv = {
   GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS?: string;
   GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS?: string;
 };
-
-/** Axiom event for a rollout check that could not read organization membership. */
-export const GITHUB_PERSONAL_COMMIT_SIGNING_ALLOWLIST_UNAVAILABLE_EVENT =
-  'github_personal_commit_signing_allowlist_unavailable';
 
 export function logPersonalCommitSigningAllowlistUnavailable(
   reason: 'database_not_configured' | 'membership_lookup_failed'
@@ -25,25 +23,6 @@ export function logPersonalCommitSigningAllowlistUnavailable(
       reason,
     })
   );
-}
-
-export function buildPersonalCommitSigningMembershipQuery(
-  db: Pick<WorkerDb, 'select'>,
-  kiloUserId: string,
-  organizationIds: readonly string[]
-) {
-  return db
-    .select({ id: organization_memberships.id })
-    .from(organization_memberships)
-    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
-    .where(
-      and(
-        eq(organization_memberships.kilo_user_id, kiloUserId),
-        inArray(organization_memberships.organization_id, [...organizationIds]),
-        isNull(organizations.deleted_at)
-      )
-    )
-    .limit(1);
 }
 
 /**

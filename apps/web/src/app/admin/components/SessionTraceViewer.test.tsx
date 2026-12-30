@@ -82,7 +82,24 @@ let mockMessagesBySession: Record<string, unknown> = {};
 let mockIsV2Sessions = new Set<string>();
 let mockDynamicModuleKeys: string[] = [];
 let mockSessionCalls: Array<{ sessionId: string | null; enabled: boolean }> = [];
+let mockContainerTelemetryCalls: Array<{ sessionId: string | null; enabled: boolean }> = [];
+let mockMessagesCalls: Array<{ sessionId: string | null }> = [];
+let mockHistoryCalls: Array<{ sessionId: string | null; enabled: boolean }> = [];
 let mockResolveCalls: Array<{ agentId: string | null; enabled: boolean }> = [];
+type MockApiHistoryState = {
+  data?: { history?: unknown };
+  isLoading?: boolean;
+  isFetching?: boolean;
+  isFetched?: boolean;
+  isError?: boolean;
+  error?: { message?: string } | null;
+};
+type MockApiHistoryResult = { data?: { history?: unknown } };
+let mockApiHistoryBySession: Record<string, MockApiHistoryState | undefined> = {};
+const mockHistoryRefetch = jest.fn<(sessionId: string | null) => Promise<MockApiHistoryResult>>(
+  async () => ({ data: undefined })
+);
+let mockDownloadedFilenames: string[] = [];
 const mockReplace = jest.fn<(url: string) => void>();
 const mockRouter = { replace: mockReplace };
 
@@ -133,24 +150,37 @@ jest.mock('@/app/admin/api/session-traces/hooks', () => ({
       error: null,
     };
   },
-  useAdminSessionContainerTelemetry: () => ({
-    data: mockContainerTelemetryData,
-    isLoading: false,
-    isError: false,
-    error: null,
-  }),
-  useAdminSessionMessages: (sessionId: string | null) => ({
-    data: sessionId ? mockMessagesBySession[sessionId] : undefined,
-    isLoading: false,
-    isError: false,
-    error: null,
-  }),
-  useAdminApiConversationHistory: () => ({
-    data: undefined,
-    isLoading: false,
-    isError: false,
-    error: null,
-  }),
+  useAdminSessionContainerTelemetry: (sessionId: string | null, enabled = true) => {
+    mockContainerTelemetryCalls.push({ sessionId, enabled });
+    return {
+      data: mockContainerTelemetryData,
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+  },
+  useAdminSessionMessages: (sessionId: string | null) => {
+    mockMessagesCalls.push({ sessionId });
+    return {
+      data: sessionId ? mockMessagesBySession[sessionId] : undefined,
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+  },
+  useAdminApiConversationHistory: (sessionId: string | null, enabled = true) => {
+    mockHistoryCalls.push({ sessionId, enabled });
+    const state = sessionId ? mockApiHistoryBySession[sessionId] : undefined;
+    return {
+      data: state?.data,
+      isLoading: state?.isLoading ?? false,
+      isFetching: state?.isFetching ?? false,
+      isFetched: state?.isFetched ?? state?.data !== undefined,
+      isError: state?.isError ?? false,
+      error: state?.error ?? null,
+      refetch: () => mockHistoryRefetch(sessionId),
+    };
+  },
   useAdminResolveCloudAgentSession: (agentId: string | null, enabled = true) => {
     mockResolveCalls.push({ agentId, enabled });
     return {
@@ -296,6 +326,16 @@ describe('SessionTraceViewer', () => {
     });
   }
 
+  function getRawHistoryHeader(): HTMLElement {
+    const title = [...dom.container.querySelectorAll('*')].find(
+      element =>
+        element.children.length === 0 && element.textContent === 'Raw API Conversation History'
+    );
+    const header = title?.parentElement;
+    if (!header) throw new Error('Raw API conversation history header missing');
+    return header as HTMLElement;
+  }
+
   async function setInputAndSearch(value: string) {
     const input = dom.container.querySelector<HTMLInputElement>('input');
     if (!input) throw new Error('Session ID input missing');
@@ -325,8 +365,32 @@ describe('SessionTraceViewer', () => {
     mockIsV2Sessions = new Set();
     mockDynamicModuleKeys = [];
     mockSessionCalls = [];
+    mockContainerTelemetryCalls = [];
+    mockMessagesCalls = [];
+    mockHistoryCalls = [];
     mockResolveCalls = [];
+    mockApiHistoryBySession = {};
+    mockHistoryRefetch.mockReset();
+    mockHistoryRefetch.mockResolvedValue({ data: undefined });
+    mockDownloadedFilenames = [];
     mockReplace.mockClear();
+    const anchorProto = Object.getPrototypeOf(
+      dom.window.document.createElement('a')
+    ) as HTMLAnchorElement;
+    Object.defineProperty(anchorProto, 'click', {
+      configurable: true,
+      value(this: HTMLAnchorElement) {
+        mockDownloadedFilenames.push(this.download);
+      },
+    });
+    Object.defineProperty(globalThis.URL, 'createObjectURL', {
+      configurable: true,
+      value: () => 'blob:mock',
+    });
+    Object.defineProperty(globalThis.URL, 'revokeObjectURL', {
+      configurable: true,
+      value: () => {},
+    });
     const { createRoot } = await import('react-dom/client');
     const { SessionTraceViewer } = await import('./SessionTraceViewer');
     Viewer = SessionTraceViewer;
@@ -371,6 +435,55 @@ describe('SessionTraceViewer', () => {
     await renderAt(`?sessionId=${UUID_TWO}`);
     expect(dom.container.textContent).toContain('Other Trace');
     expect(dom.container.textContent).not.toContain('Resolved from cloud agent session');
+
+    await renderAt(`?sessionId=${UUID_ONE}`);
+    expect(dom.container.textContent).toContain('Resolved Trace');
+    expect(dom.container.textContent).not.toContain('Resolved from cloud agent session');
+  });
+
+  it('does not show a stale resolution banner or query when revisiting an agent without resolve data', async () => {
+    mockResolveDataByAgent['agent_resolve'] = { session_id: UUID_ONE };
+    mockTracesById[UUID_ONE] = traceData('Resolved Trace');
+
+    await renderAt('?sessionId=agent_resolve');
+    await renderAt(`?sessionId=${UUID_ONE}`);
+    expect(dom.container.textContent).toContain('Resolved from cloud agent session');
+
+    mockResolveDataByAgent = {};
+    await renderAt('?sessionId=agent_resolve');
+    expect(dom.container.textContent).not.toContain('Resolved Trace');
+    expect(dom.container.textContent).not.toContain('Resolved from cloud agent session');
+    expect(mockSessionCalls.at(-1)).toEqual({ sessionId: null, enabled: true });
+  });
+
+  it('clears the resolution banner when searching the resolved session directly', async () => {
+    mockResolveDataByAgent['agent_resolve'] = { session_id: UUID_ONE };
+    mockTracesById[UUID_ONE] = traceData('Resolved Trace');
+
+    await renderAt('?sessionId=agent_resolve');
+    await renderAt(`?sessionId=${UUID_ONE}`);
+    expect(dom.container.textContent).toContain('Resolved from cloud agent session');
+
+    await setInputAndSearch(UUID_ONE);
+    expect(mockReplace).toHaveBeenCalledWith(
+      `/admin/session-traces?sessionId=${encodeURIComponent(UUID_ONE)}`
+    );
+    await renderAt(`?sessionId=${UUID_ONE}`);
+    expect(dom.container.textContent).not.toContain('Resolved from cloud agent session');
+  });
+
+  it('keeps the resolved session when searching the same pending agent ID', async () => {
+    mockResolveDataByAgent['agent_resolve'] = { session_id: UUID_ONE };
+    mockTracesById[UUID_ONE] = traceData('Resolved Trace');
+
+    await renderAt('?sessionId=agent_resolve');
+    expect(dom.container.textContent).toContain('Resolved Trace');
+    expect(dom.container.textContent).toContain('Resolved from cloud agent session');
+
+    await setInputAndSearch('agent_resolve');
+    expect(dom.container.textContent).toContain('Resolved Trace');
+    expect(dom.container.textContent).toContain('Resolved from cloud agent session');
+    expect(dom.container.textContent).not.toContain('Invalid session ID');
   });
 
   it('ignores an in-flight cloud agent resolution when the user searches another session', async () => {
@@ -390,10 +503,70 @@ describe('SessionTraceViewer', () => {
 
     expect(mockReplace).toHaveBeenCalledTimes(1);
     expect(mockReplace).not.toHaveBeenCalledWith(`/admin/session-traces?sessionId=${UUID_RACE}`);
+    expect(mockSessionCalls.some(call => call.sessionId === UUID_RACE)).toBe(false);
+    expect(mockContainerTelemetryCalls.some(call => call.sessionId === UUID_RACE)).toBe(false);
+    expect(mockMessagesCalls.some(call => call.sessionId === UUID_RACE)).toBe(false);
+    expect(mockHistoryCalls.some(call => call.sessionId === UUID_RACE)).toBe(false);
+    expect(dom.container.textContent).not.toContain('Resolved from cloud agent session');
 
     await renderAt(`?sessionId=${UUID_TWO}`);
     expect(dom.container.textContent).toContain('Direct Trace');
     expect(dom.container.textContent).not.toContain('Resolved from cloud agent session');
+  });
+
+  it('starts all trace queries immediately when a cloud agent session resolves before navigation commits', async () => {
+    mockResolveDataByAgent['agent_immediate'] = { session_id: UUID_ONE };
+    mockTracesById[UUID_ONE] = traceData('Immediate Trace');
+    mockIsV2Sessions.add(UUID_ONE);
+    mockMessagesBySession[UUID_ONE] = {
+      messages: [
+        {
+          info: {
+            role: 'assistant',
+            providerID: 'provider',
+            modelID: 'model',
+          },
+          parts: [],
+        },
+      ],
+      format: 'v2',
+    };
+
+    await renderAt('?sessionId=agent_immediate');
+
+    expect(mockReplace).toHaveBeenCalledWith(`/admin/session-traces?sessionId=${UUID_ONE}`);
+    expect(dom.container.textContent).toContain('Immediate Trace');
+    expect(dom.container.textContent).toContain('Resolved from cloud agent session');
+    expect(mockSessionCalls.at(-1)).toEqual({ sessionId: UUID_ONE, enabled: true });
+    expect(mockContainerTelemetryCalls.at(-1)?.sessionId).toBe(UUID_ONE);
+    expect(mockMessagesCalls.at(-1)?.sessionId).toBe(UUID_ONE);
+    expect(mockHistoryCalls.at(-1)).toEqual({ sessionId: UUID_ONE, enabled: false });
+
+    await flushDynamicImports();
+    expect(mockDynamicModuleKeys).toEqual(['SessionTraceV2Messages']);
+    expect(dom.container.querySelector('[data-testid="v2-message"]')).not.toBeNull();
+  });
+
+  it('does not leak a resolved session from a different cloud agent search', async () => {
+    mockResolveDataByAgent['agent_first'] = { session_id: UUID_ONE };
+    mockTracesById[UUID_ONE] = traceData('First Trace');
+    mockTracesById[UUID_TWO] = traceData('Second Trace');
+
+    await renderAt('?sessionId=agent_first');
+    expect(dom.container.textContent).toContain('First Trace');
+
+    await renderAt('?sessionId=agent_second');
+    expect(dom.container.textContent).not.toContain('First Trace');
+    expect(dom.container.textContent).not.toContain('Resolved from cloud agent session');
+    expect(mockSessionCalls.at(-1)).toEqual({ sessionId: null, enabled: true });
+    expect(mockContainerTelemetryCalls.at(-1)?.sessionId).toBeNull();
+    expect(mockMessagesCalls.at(-1)?.sessionId).toBeNull();
+    expect(mockHistoryCalls.at(-1)?.sessionId).toBeNull();
+
+    mockResolveDataByAgent['agent_second'] = { session_id: UUID_TWO };
+    await rerender();
+    expect(dom.container.textContent).toContain('Second Trace');
+    expect(mockSessionCalls.at(-1)).toEqual({ sessionId: UUID_TWO, enabled: true });
   });
 
   it('writes direct session searches to the URL and loads them from there', async () => {
@@ -528,5 +701,116 @@ describe('SessionTraceViewer', () => {
     expect(mockDynamicModuleKeys).toEqual(['SessionTraceV2Messages']);
     expect(dom.container.querySelector('[data-testid="v2-message"]')).not.toBeNull();
     expect(dom.container.querySelector('[data-testid="v1-message"]')).toBeNull();
+  });
+
+  it('keeps raw API conversation history disabled until the download is requested', async () => {
+    mockTracesById[UUID_ONE] = traceData('V1 Trace');
+
+    await renderAt(`?sessionId=${UUID_ONE}`);
+    expect(mockHistoryCalls.at(-1)).toEqual({ sessionId: UUID_ONE, enabled: false });
+    expect(mockHistoryRefetch).not.toHaveBeenCalled();
+
+    mockHistoryRefetch.mockResolvedValue({ data: { history: { messages: ['raw'] } } });
+    const button = getRawHistoryHeader().querySelector('button');
+    if (!button) throw new Error('Raw history download button missing');
+    expect(button.textContent).toContain('Download JSON');
+
+    await act(async () => {
+      button.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mockHistoryRefetch).toHaveBeenCalledWith(UUID_ONE);
+    expect(mockDownloadedFilenames).toEqual([`api-conversation-history-${UUID_ONE}.json`]);
+  });
+
+  it('reuses cached raw API conversation history without refetching', async () => {
+    mockTracesById[UUID_ONE] = traceData('V1 Trace');
+    mockApiHistoryBySession[UUID_ONE] = {
+      data: { history: { messages: ['cached'] } },
+      isFetched: true,
+    };
+
+    await renderAt(`?sessionId=${UUID_ONE}`);
+    const button = getRawHistoryHeader().querySelector('button');
+    if (!button) throw new Error('Raw history download button missing');
+
+    await act(async () => {
+      button.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+      await Promise.resolve();
+    });
+
+    expect(mockHistoryRefetch).not.toHaveBeenCalled();
+    expect(mockDownloadedFilenames).toEqual([`api-conversation-history-${UUID_ONE}.json`]);
+  });
+
+  it('does not download raw API conversation history after switching sessions mid-refetch', async () => {
+    let resolveRefetch: (result: MockApiHistoryResult) => void = () => {};
+    mockHistoryRefetch.mockImplementation(
+      () =>
+        new Promise(resolve => {
+          resolveRefetch = resolve;
+        })
+    );
+    mockTracesById[UUID_ONE] = traceData('First Trace');
+    mockTracesById[UUID_TWO] = traceData('Second Trace');
+
+    await renderAt(`?sessionId=${UUID_ONE}`);
+    const button = getRawHistoryHeader().querySelector('button');
+    if (!button) throw new Error('Raw history download button missing');
+    await act(async () => {
+      button.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(mockHistoryRefetch).toHaveBeenCalledTimes(1);
+
+    await renderAt(`?sessionId=${UUID_TWO}`);
+    await act(async () => {
+      resolveRefetch({ data: { history: { messages: ['stale'] } } });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mockDownloadedFilenames).toEqual([]);
+  });
+
+  it('shows no raw API conversation history download button for V2 sessions', async () => {
+    mockIsV2Sessions.add(UUID_TWO);
+    mockTracesById[UUID_TWO] = traceData('V2 Trace');
+
+    await renderAt(`?sessionId=${UUID_TWO}`);
+
+    expect(mockHistoryCalls.at(-1)).toEqual({ sessionId: UUID_TWO, enabled: false });
+    expect(dom.container.textContent).toContain('No API conversation history available');
+    expect(getRawHistoryHeader().querySelector('button')).toBeNull();
+  });
+
+  it('surfaces raw API conversation history errors and empty results after a lazy download attempt', async () => {
+    mockTracesById[UUID_ONE] = traceData('V1 Trace');
+    mockHistoryRefetch.mockRejectedValueOnce(new Error('History read failed'));
+
+    await renderAt(`?sessionId=${UUID_ONE}`);
+    const button = getRawHistoryHeader().querySelector('button');
+    if (!button) throw new Error('Raw history download button missing');
+    await act(async () => {
+      button.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mockDownloadedFilenames).toEqual([]);
+
+    mockApiHistoryBySession[UUID_ONE] = {
+      isFetched: true,
+      isError: true,
+      error: { message: 'History read failed' },
+    };
+    await renderAt(`?sessionId=${UUID_ONE}`);
+    expect(dom.container.textContent).toContain('History read failed');
+
+    mockApiHistoryBySession[UUID_ONE] = { data: { history: null }, isFetched: true };
+    await renderAt(`?sessionId=${UUID_ONE}`);
+    expect(dom.container.textContent).toContain('No API conversation history available');
+    expect(mockDownloadedFilenames).toEqual([]);
   });
 });

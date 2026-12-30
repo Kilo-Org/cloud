@@ -140,14 +140,19 @@ export function ModelAccessPolicyEditor({
     return rows.sort(compareModelRows);
   }, [models, preferredModels, providerIndex]);
 
+  const activeSelectedModels = selectedModelsOnly ? selectedModels : undefined;
+  const activeProviderGrants = selectedModelsOnly ? providerGrants : undefined;
+
   const filteredModels = useMemo(
     () =>
       filterModelRows(modelRows, {
         search: modelSearch,
         selectedOnly: selectedModelsOnly,
-        isSelected: row => selectedModels.has(row.modelId) || providerGrants.has(row.modelId),
+        isSelected: row =>
+          activeSelectedModels?.has(row.modelId) === true ||
+          activeProviderGrants?.has(row.modelId) === true,
       }),
-    [modelRows, modelSearch, providerGrants, selectedModels, selectedModelsOnly]
+    [activeProviderGrants, activeSelectedModels, modelRows, modelSearch, selectedModelsOnly]
   );
 
   const providerRows = useMemo(

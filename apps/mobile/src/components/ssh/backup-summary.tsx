@@ -5,8 +5,6 @@ import { Card } from '@/components/ui/card';
 import { Text } from '@/components/ui/text';
 import { BACKUP_COLLECTIONS, type SshBackup } from '@/lib/ssh/backup-payload';
 import { type SshBackupPlan } from '@/lib/ssh/backup-merge';
-import { forwardLabel } from '@/lib/ssh/forwards';
-import { hostPatternDisplay } from '@/lib/ssh/known-host-pattern';
 
 const COLLECTION_COPY = {
   hosts: 'ssh.backup.counts.hosts',
@@ -43,11 +41,6 @@ export function SshBackupOutcome({ plan }: { plan: SshBackupPlan }) {
     { label: 'profiles.importConfigAdded', count: added },
     { label: 'ssh.backup.toSkip', count: plan.conflicts.length },
   ];
-  const hostLabels = new Map(plan.additions.hosts.map(host => [host.id, host.label]));
-  const directionLine = (direction: 'local' | 'remote', autoStart: boolean) => {
-    const label = t(direction === 'local' ? 'ssh.forwards.localLine' : 'ssh.forwards.remoteLine');
-    return autoStart ? `${label} · ${t('ssh.forwards.autoStartShort')}` : label;
-  };
   return (
     <Card>
       <Text className="font-semibold">{t('ssh.backup.outcomeTitle')}</Text>
@@ -57,61 +50,11 @@ export function SshBackupOutcome({ plan }: { plan: SshBackupPlan }) {
           <Text className="text-sm tabular-nums">{outcome.count}</Text>
         </View>
       ))}
-      {plan.additions.knownHosts.length > 0 ? (
-        <View className="gap-2">
-          <Text className="text-xs text-muted-foreground">{t('ssh.knownHosts.title')}</Text>
-          {plan.additions.knownHosts.map(entry => (
-            <View key={entry.id} className="gap-0.5">
-              <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
-                {hostPatternDisplay(entry.hostPattern)}
-              </Text>
-              <Text variant="mono" className="text-xs text-muted-foreground" numberOfLines={1}>
-                {entry.fingerprintSha256}
-              </Text>
-              <Text className="text-xs text-muted-foreground">{entry.keyAlgorithm}</Text>
-            </View>
-          ))}
-        </View>
-      ) : null}
-      {plan.additions.forwards.length > 0 ? (
-        <View className="gap-2">
-          <Text className="text-xs text-muted-foreground">{t('ssh.forwards.title')}</Text>
-          {plan.additions.forwards.map(forward => (
-            <View key={forward.id} className="gap-0.5">
-              <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
-                {forwardLabel(forward)}
-              </Text>
-              <Text className="text-xs text-muted-foreground" numberOfLines={1}>
-                {hostLabels.get(forward.hostId) ?? forward.hostId} ·{' '}
-                {directionLine(forward.direction, forward.autoStart)}
-              </Text>
-            </View>
-          ))}
-        </View>
-      ) : null}
-      {plan.additions.snippets.length > 0 ? (
-        <View className="gap-2">
-          <Text className="text-xs text-muted-foreground">{t('ssh.backup.counts.snippets')}</Text>
-          {plan.additions.snippets.map(snippet => (
-            <View key={snippet.id} className="gap-0.5">
-              <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
-                {snippet.label}
-              </Text>
-              <Text className="text-xs text-muted-foreground" numberOfLines={1}>
-                {snippet.hostId === null
-                  ? t('ssh.snippets.everyHost')
-                  : (hostLabels.get(snippet.hostId) ?? t('ssh.snippets.everyHost'))}
-              </Text>
-              <Text variant="mono" className="text-xs text-muted-foreground" numberOfLines={2}>
-                {snippet.command}
-              </Text>
-            </View>
-          ))}
-        </View>
-      ) : null}
     </Card>
   );
 }
+
+export const MAX_VISIBLE_CONFLICTS_PER_COLLECTION = 20;
 
 export function SshBackupConflicts({ plan }: { plan: SshBackupPlan }) {
   const { t } = useTranslation();
@@ -131,10 +74,15 @@ export function SshBackupConflicts({ plan }: { plan: SshBackupPlan }) {
             }
             return (
               <View key={collection} className="gap-2">
-                <Text className="text-xs text-muted-foreground">
-                  {t(COLLECTION_COPY[collection])}
-                </Text>
-                {conflicts.map((conflict, index) => (
+                <View className="flex-row items-center justify-between gap-4">
+                  <Text className="text-xs text-muted-foreground">
+                    {t(COLLECTION_COPY[collection])}
+                  </Text>
+                  <Text className="text-xs tabular-nums text-muted-foreground">
+                    {conflicts.length}
+                  </Text>
+                </View>
+                {conflicts.slice(0, MAX_VISIBLE_CONFLICTS_PER_COLLECTION).map((conflict, index) => (
                   <Text key={`${collection}-${index}`} className="text-sm" numberOfLines={2}>
                     {conflict.label}
                   </Text>

@@ -6,7 +6,7 @@ import { Sidebar, SidebarProvider, SidebarInset } from '@/components/ui/sidebar'
 import { RoleTestingProvider } from '@/contexts/RoleTestingContext';
 import { PageTitleProvider } from '@/contexts/PageTitleContext';
 import { EventServiceProvider } from '@/contexts/EventServiceContext';
-import { AdminOmnibox } from '@/components/admin-omnibox';
+import { AdminOmnibox } from '@/components/admin-omnibox/AdminOmnibox';
 import { AppShellSkipLink } from '@/components/AppShellSkipLink';
 import { PrefetchedOrganizations } from './components/PrefetchedOrganizations';
 import { PlatformPresenceMount } from './components/PlatformPresenceMount';
@@ -20,9 +20,8 @@ import { extractOrganizationIdFromPathname } from '@/lib/organizations/organizat
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const defaultOpen = parseSidebarStateCookie((await cookies()).get(SIDEBAR_COOKIE_NAME)?.value);
-  const initialOrganizationId = extractOrganizationIdFromPathname(
-    (await headers()).get('x-pathname')
-  );
+  const pathname = (await headers()).get('x-pathname');
+  const initialOrganizationId = extractOrganizationIdFromPathname(pathname);
 
   return (
     <RoleTestingProvider>
@@ -58,7 +57,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
             cache without wrapping or remounting the page.
           */}
           <Suspense fallback={null}>
-            <PrefetchedOrganizations />
+            <PrefetchedOrganizations pathname={pathname} />
           </Suspense>
         </EventServiceProvider>
       </PageTitleProvider>

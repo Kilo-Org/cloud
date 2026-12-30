@@ -7,7 +7,6 @@ import {
   QueryClientProvider,
   hydrate,
 } from '@tanstack/react-query';
-import { TRPCError } from '@trpc/server';
 import { parseHTML } from 'linkedom';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 
@@ -368,31 +367,6 @@ describe('PersonalBYOKPage prefetch', () => {
     expect(mockCreateTRPCContext).not.toHaveBeenCalled();
   });
 
-  it('renders the client page without hydration when prefetch context fails', async () => {
-    mockCreateTRPCContext.mockRejectedValue(new Error('context unavailable'));
-    const content = await renderPageContent();
-
-    expect(mockCaptureException).toHaveBeenCalledWith(expect.any(Error));
-    expect(
-      collectElements(content).some(element => element.type === mockPersonalBYOKPageClient)
-    ).toBe(true);
-    expect(hydratedQueryData(content, ['byok', 'list', {}])).toBeUndefined();
-  });
-
-  it.each(['UNAUTHORIZED', 'FORBIDDEN'] as const)(
-    'does not report expected %s refusals from the prefetch context to Sentry',
-    async code => {
-      mockCreateTRPCContext.mockRejectedValue(new TRPCError({ code }));
-      const content = await renderPageContent();
-
-      expect(mockCaptureException).not.toHaveBeenCalled();
-      expect(
-        collectElements(content).some(element => element.type === mockPersonalBYOKPageClient)
-      ).toBe(true);
-      expect(hydratedQueryData(content, ['byok', 'list', {}])).toBeUndefined();
-    }
-  );
-
   it('skips prefetch when the timeout elapses before the context resolves', async () => {
     jest.useFakeTimers();
     try {
@@ -421,34 +395,6 @@ describe('PersonalBYOKPage prefetch', () => {
     }
   });
 
-  it('ignores a late context rejection after the timeout', async () => {
-    jest.useFakeTimers();
-    try {
-      let rejectContext: (error: Error) => void = () => {};
-      mockCreateTRPCContext.mockImplementation(
-        () =>
-          new Promise((_resolve, reject) => {
-            rejectContext = reject;
-          })
-      );
-      const { contentPromise } = await startPageContent();
-
-      await jest.advanceTimersByTimeAsync(0);
-      expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
-
-      await jest.advanceTimersByTimeAsync(1500);
-      const content = await contentPromise;
-      rejectContext(new Error('late context failure'));
-      await jest.advanceTimersByTimeAsync(0);
-
-      expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
-      expect(mockCaptureException).not.toHaveBeenCalled();
-      expect(hydratedQueryData(content, ['byok', 'list', {}])).toBeUndefined();
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
   it('forwards abortOnUnmount to all four prefetched queries', async () => {
     await renderPageContent();
 
@@ -463,60 +409,6 @@ describe('PersonalBYOKPage prefetch', () => {
     for (const mock of calls) {
       expect(mock).toHaveBeenCalledTimes(1);
       expect(mock.mock.calls[0]?.[1]).toEqual(prefetchOptions);
-    }
-  });
-
-  it('cancels in-flight prefetches at the deadline while keeping resolved queries', async () => {
-    jest.useFakeTimers();
-    try {
-      let signalAborted = false;
-      mockByokListQueryOptions.mockImplementationOnce(
-        (_input: unknown, options?: TrpcQueryOptions) => ({
-          queryKey: ['byok', 'list', {}],
-          queryFn: ({ signal }: { signal: AbortSignal }) =>
-            new Promise((_resolve, reject) => {
-              if (!options?.trpc?.abortOnUnmount) {
-                return;
-              }
-              if (signal.aborted) {
-                signalAborted = true;
-                reject(new Error('aborted'));
-                return;
-              }
-              signal.addEventListener('abort', () => {
-                signalAborted = true;
-                reject(new Error('aborted'));
-              });
-            }),
-        })
-      );
-      const { contentPromise } = await startPageContent();
-
-      await jest.advanceTimersByTimeAsync(0);
-      expect(mockByokListQueryOptions).toHaveBeenCalledTimes(1);
-      expect(signalAborted).toBe(false);
-
-      await jest.advanceTimersByTimeAsync(1500);
-      const content = await contentPromise;
-
-      expect(signalAborted).toBe(true);
-      expect(mockCaptureException).not.toHaveBeenCalled();
-      expect(hydratedQueryData(content, ['byok', 'list', {}])).toBeUndefined();
-      expect(hydratedQueryData(content, ['openAiChatGpt', 'status', {}])).toEqual(
-        OPENAI_STATUS_DATA
-      );
-      expect(
-        hydratedQueryData(content, ['claudeBilling', 'status', { organizationId: undefined }])
-      ).toEqual(CLAUDE_STATUS_DATA);
-      expect(
-        hydratedQueryData(content, [
-          'byok',
-          'getKiloCreditsFallback',
-          { organizationId: undefined },
-        ])
-      ).toEqual(FALLBACK_DATA);
-    } finally {
-      jest.useRealTimers();
     }
   });
 

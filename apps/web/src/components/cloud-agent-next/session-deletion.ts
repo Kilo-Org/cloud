@@ -7,6 +7,7 @@ import {
   WORKTREE_MEMBERSHIP_CHANGED,
   type CloudAgentWorktreeId,
 } from '@kilocode/session-ingest-contracts';
+import { getQueryErrorCode } from '@/lib/trpc/query-error';
 import type { RootRouter } from '@/routers/root-router';
 import type { MarkdownParseCache } from './markdown-parse-cache';
 import {
@@ -142,26 +143,13 @@ export async function removeDeletedSession({
   );
 }
 
-type TrpcErrorLike = {
-  data?: { code?: unknown };
-  shape?: { data?: { code?: unknown } };
-};
-
-function getTrpcErrorCode(error: unknown): string | undefined {
-  if (typeof error !== 'object' || error === null) return undefined;
-  const data = (error as TrpcErrorLike).data;
-  if (typeof data?.code === 'string') return data.code;
-  const shapeData = (error as TrpcErrorLike).shape?.data;
-  return typeof shapeData?.code === 'string' ? shapeData.code : undefined;
-}
-
 export function isDeletionNotFoundError(error: unknown): boolean {
-  return getTrpcErrorCode(error) === 'NOT_FOUND';
+  return getQueryErrorCode(error) === 'NOT_FOUND';
 }
 
 /** Auth, conflict and validation failures will not change on an immediate retry. */
 export function isSettledDeletionFailure(error: unknown): boolean {
-  const code = getTrpcErrorCode(error);
+  const code = getQueryErrorCode(error);
   return (
     code === 'UNAUTHORIZED' ||
     code === 'NOT_FOUND' ||
@@ -176,7 +164,7 @@ export function getDeletionErrorMessage(error: unknown): string {
   if (isWorktreeMembershipChangedError(error)) {
     return 'The workspace changed. Refresh the list and try again.';
   }
-  switch (getTrpcErrorCode(error)) {
+  switch (getQueryErrorCode(error)) {
     case 'UNAUTHORIZED':
     case 'FORBIDDEN':
       return 'You do not have permission to delete this.';

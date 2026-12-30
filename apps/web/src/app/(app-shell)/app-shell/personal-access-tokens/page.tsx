@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import { headers } from 'next/headers';
-import { readActiveAppShellSession } from '@/lib/app-shell/session';
+import { loadAppShellUser, readAppShellSession } from '@/lib/app-shell/session';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import {
   getCredentialCardReference,
@@ -47,31 +47,38 @@ function sessionUnavailableOutcome(retryAfterSeconds: number | null) {
  */
 export default async function AppShellPersonalAccessTokensPage() {
   const requestHeaders = await headers();
-  const active = await readActiveAppShellSession();
-  if (!active) {
+  const shellSession = await readAppShellSession();
+  if (!shellSession) {
     return sessionOutcome();
   }
 
-  const auth = await getUserFromSessionForCredentialIssuance({ requestHeaders });
+  const cookieHeader = requestHeaders.get('cookie');
+  const [lookup, auth] = await Promise.all([
+    loadAppShellUser(shellSession, { cookieHeader }),
+    getUserFromSessionForCredentialIssuance({ requestHeaders }),
+  ]);
+  if (lookup.status !== 'active') {
+    return sessionOutcome();
+  }
   if (auth.sessionCheckUnavailable) {
     return sessionUnavailableOutcome(auth.sessionCheckUnavailable.retryAfterSeconds);
   }
-  if (auth.user?.id !== active.user.id || auth.browserSessionFamily !== 'uts') {
+  if (auth.user?.id !== lookup.user.id || auth.browserSessionFamily !== 'uts') {
     return sessionOutcome();
   }
 
-  const sessionRef = await getCredentialCardReference(active.user.id, auth);
+  const sessionRef = await getCredentialCardReference(lookup.user.id, auth);
   if (!sessionRef) {
     return sessionOutcome();
   }
 
   const [sandboxAccess, initialKeys] = await Promise.all([
-    getSandboxCredentialAccess(active.user.id),
+    getSandboxCredentialAccess(lookup.user.id),
     prefetchAccountPats({
-      userId: active.user.id,
+      userId: lookup.user.id,
       auth,
       sessionRef,
-      cookieHeader: requestHeaders.get('cookie'),
+      cookieHeader,
     }),
   ]);
 
@@ -88,6 +95,7 @@ export default async function AppShellPersonalAccessTokensPage() {
         sessionRef={sessionRef}
         canSignIn={false}
         sandboxAccess={sandboxAccess}
+        personalAccountDisabled={auth.user.personal_account_disabled}
         initialKeys={initialKeys?.keys}
         initialKeysFetchedAt={initialKeys?.fetchedAt}
       />

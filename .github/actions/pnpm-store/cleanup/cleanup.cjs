@@ -1,4 +1,4 @@
-const { lstatSync, readdirSync, realpathSync, rmSync } = require('node:fs');
+const { appendFileSync, lstatSync, readdirSync, realpathSync, rmSync } = require('node:fs');
 const { isAbsolute, join } = require('node:path');
 
 const warn = message => process.stdout.write(`::warning::${message}\n`);
@@ -40,6 +40,14 @@ const reset = () => {
   }
 };
 
-// Returning instead of calling process.exit keeps the warning annotations that
-// this script writes to stdout from being dropped when the stream is a pipe.
-reset();
+// Persistent runners reuse their workspace and commit node_modules to a sticky
+// disk, so the post step must reset it again. Ephemeral kwf-spot containers are
+// discarded on exit, so their post step has nothing to clean; the main step
+// records that it ran so the post step can skip only that redundant reset.
+const mainDone = process.env.STATE_CLEANUP_MAIN_DONE === '1';
+if (!mainDone && process.env.GITHUB_STATE) {
+  appendFileSync(process.env.GITHUB_STATE, 'CLEANUP_MAIN_DONE=1\n');
+}
+if (!(mainDone && (process.env.RUNNER_NAME || '').startsWith('kwf-spot-'))) {
+  reset();
+}

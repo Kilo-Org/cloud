@@ -1,8 +1,9 @@
-import { createElement } from 'react';
+import { createElement, Fragment, Profiler, type ReactElement, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   BackendInputError,
+  type BackendModel,
   BackendRequestError,
   type ChatBackendDraft,
   type StoredChatBackend,
@@ -17,14 +18,49 @@ const requests = vi.hoisted(() => ({
   discover: vi.fn().mockResolvedValue([]),
 }));
 const alerts = vi.hoisted(() => ({ alert: vi.fn() }));
+const translate = vi.hoisted(() => (key: string) => key);
+const rowIds = vi.hoisted(() => {
+  let next = 0;
+  return {
+    randomUUID: () => {
+      next += 1;
+      return `model-row-${next}`;
+    },
+  };
+});
+// The mounted viewport keeps only the first window of rows; discovered models
+// must be handed to the virtualized list instead of mounting one Button each.
+const FLASH_LIST_VIEWPORT_ROWS = 8;
+const flashListMock = vi.hoisted(
+  () =>
+    (props: {
+      data?: readonly BackendModel[];
+      renderItem?: (info: { item: BackendModel | undefined; index: number }) => ReactNode;
+      keyExtractor?: (item: BackendModel | undefined, index: number) => string;
+    }) => {
+      const visible = (props.data ?? []).slice(0, FLASH_LIST_VIEWPORT_ROWS);
+      return createElement(
+        'FlashList',
+        props,
+        ...visible.map((item, index) =>
+          createElement(
+            Fragment,
+            { key: props.keyExtractor?.(item, index) ?? index },
+            props.renderItem?.({ item, index }) ?? null
+          )
+        )
+      );
+    }
+);
 
 vi.mock('react-native', () => ({
   View: 'View',
   Pressable: 'Pressable',
   Alert: alerts,
 }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: translate }) }));
+vi.mock('@/i18n', () => ({ i18n: { t: translate } }));
+vi.mock('@shopify/flash-list', () => ({ FlashList: flashListMock }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/choice-row', () => ({ ChoiceRow: 'ChoiceRow' }));
 vi.mock('@/components/ui/form-field', () => ({ FormField: 'FormField' }));
@@ -43,7 +79,7 @@ vi.mock('@/lib/chat/backend-request', () => ({
   discoverBackendModels: requests.discover,
 }));
 vi.mock('./backend-model-row', () => ({ BackendModelRow: 'BackendModelRow' }));
-vi.mock('expo-crypto', () => ({ randomUUID: () => 'model-row' }));
+vi.mock('expo-crypto', () => ({ randomUUID: rowIds.randomUUID }));
 vi.mock('@sentry/react-native', () => ({ captureException: vi.fn() }));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
 vi.mock('expo-secure-store', () => ({
@@ -65,13 +101,73 @@ const backend: StoredChatBackend = {
 };
 
 let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
+let commitCount = 0;
 const save = vi.fn<(draft: ChatBackendDraft) => void>();
 
-async function mount() {
+function backendFormElement(onDirtyChange?: (dirty: boolean) => void) {
+  return createElement(
+    Profiler,
+    {
+      id: 'backend-form',
+      onRender: () => {
+        commitCount += 1;
+      },
+    },
+    createElement(BackendForm, {
+      backend,
+      onSave: save,
+      onDirtyChange,
+    })
+  );
+}
+
+async function mount(options: { onDirtyChange?: (dirty: boolean) => void } = {}) {
   await act(async () => {
-    renderer = TestRenderer.create(createElement(BackendForm, { backend, onSave: save }));
+    renderer = TestRenderer.create(backendFormElement(options.onDirtyChange));
     await Promise.resolve();
   });
+}
+
+async function rerender() {
+  await act(async () => {
+    renderer?.update(backendFormElement());
+    await Promise.resolve();
+  });
+}
+
+function formField(label: string) {
+  return root().find(node => String(node.type) === 'FormField' && node.props.label === label);
+}
+
+async function changeText(label: string, value: string) {
+  await act(async () => {
+    callHandler(formField(label).props.onChangeText, value);
+    await Promise.resolve();
+  });
+}
+
+type DiscoveredListProps = {
+  data: readonly BackendModel[];
+  nestedScrollEnabled: boolean;
+  keyboardShouldPersistTaps: string;
+  style: { flex: number; height: number };
+  keyExtractor: (item: BackendModel | undefined, index: number) => string;
+  renderItem: (info: { item: BackendModel | undefined; index: number }) => ReactNode;
+  ItemSeparatorComponent: () => ReactNode;
+};
+
+function flashList() {
+  return root().find(node => String(node.type) === 'FlashList') as unknown as {
+    props: DiscoveredListProps;
+  };
+}
+
+function discoveredButtons() {
+  return root().findAll(
+    node =>
+      String(node.type) === 'Button' &&
+      node.findAll(child => child.children.includes('modelChat.backends.addDiscovered')).length > 0
+  );
 }
 
 function root() {
@@ -181,6 +277,7 @@ async function flush() {
 afterEach(() => {
   renderer?.unmount();
   renderer = undefined;
+  commitCount = 0;
   vi.clearAllMocks();
 });
 
@@ -287,10 +384,7 @@ describe('backend model edits', () => {
 
     // Re-rendering from the parent must keep showing the edit: the draft ref is
     // the only source of truth for the model list.
-    await act(async () => {
-      renderer?.update(createElement(BackendForm, { backend, onSave: save }));
-      await Promise.resolve();
-    });
+    await rerender();
     expect(modelRow()).toMatchObject({ name: 'Edited Model', contextWindow: '8192' });
 
     await pressSave();
@@ -306,5 +400,150 @@ describe('backend model edits', () => {
         },
       ],
     });
+  });
+
+  it('mutates a model row in place without committing or cloning its list', async () => {
+    const dirty = vi.fn<(dirty: boolean) => void>();
+    await mount({ onDirtyChange: dirty });
+    const rowBefore = modelRow();
+    const commitsBefore = commitCount;
+
+    await editModel({ name: 'Edited Model' });
+    expect(modelRow()).toBe(rowBefore);
+    expect(modelRow().name).toBe('Edited Model');
+    expect(dirty).toHaveBeenLastCalledWith(true);
+    expect(commitCount).toBe(commitsBefore);
+
+    await editModel({ name: 'Model' });
+    expect(dirty).toHaveBeenLastCalledWith(false);
+    expect(commitCount).toBe(commitsBefore);
+  });
+});
+
+describe('backend discovered models', () => {
+  const largeCatalog = Array.from({ length: 400 }, (_, index) => ({
+    id: `discovered-${index}`,
+    name: `Discovered ${index}`,
+    tools: false,
+    images: false,
+    reasoning: false,
+  }));
+
+  it('virtualizes a large discovered catalog in a bounded inline list', async () => {
+    requests.discover.mockResolvedValueOnce(largeCatalog);
+    await mount();
+    await pressDiscover();
+    await flush();
+
+    const list = flashList();
+    expect(list.props.data).toHaveLength(largeCatalog.length);
+    expect(list.props.nestedScrollEnabled).toBe(true);
+    expect(list.props.style).toMatchObject({ flex: 0 });
+    expect(typeof list.props.style.height).toBe('number');
+    expect(list.props.style.height).toBeGreaterThan(0);
+    expect(list.props.style.height).toBeLessThanOrEqual(240);
+
+    const buttons = discoveredButtons();
+    expect(buttons.length).toBeGreaterThan(0);
+    expect(buttons.length).toBeLessThanOrEqual(FLASH_LIST_VIEWPORT_ROWS);
+    expect(buttons.length).toBeLessThan(largeCatalog.length);
+  });
+
+  it('keeps discovered buttons tappable while the keyboard is open and spaced like the form', async () => {
+    requests.discover.mockResolvedValueOnce(largeCatalog.slice(0, 2));
+    await mount();
+    await pressDiscover();
+    await flush();
+
+    const list = flashList();
+    expect(list.props.keyboardShouldPersistTaps).toBe('handled');
+    const renderSeparator = list.props.ItemSeparatorComponent;
+    expect(renderSeparator()).toMatchObject({
+      type: 'View',
+      props: { className: 'h-4' },
+    });
+  });
+
+  it('keeps every discovered model selectable through the list renderer', async () => {
+    requests.discover.mockResolvedValueOnce(largeCatalog);
+    await mount();
+    await pressDiscover();
+    await flush();
+
+    const list = flashList();
+    const lastIndex = largeCatalog.length - 1;
+    const last = largeCatalog[lastIndex];
+    if (!last) {
+      throw new Error('missing last discovered model');
+    }
+    expect(list.props.keyExtractor(last, lastIndex)).toBe(last.id);
+    const lastButton = list.props.renderItem({
+      item: last,
+      index: lastIndex,
+    }) as ReactElement<{ onPress?: () => void }> | null;
+    if (!lastButton) {
+      throw new Error('the last discovered model did not render');
+    }
+    await act(async () => {
+      callHandler(lastButton.props.onPress);
+      await Promise.resolve();
+    });
+    const rows = root().findAll(node => String(node.type) === 'BackendModelRow');
+    expect(
+      rows.some(row => (row.props.model as BackendFormFields['models'][number]).id === last.id)
+    ).toBe(true);
+  });
+
+  it('keeps the list callbacks stable across unrelated parent renders', async () => {
+    requests.discover.mockResolvedValueOnce(largeCatalog);
+    await mount();
+    await pressDiscover();
+    await flush();
+
+    const before = flashList();
+    const renderItem = before.props.renderItem;
+    const keyExtractor = before.props.keyExtractor;
+    await rerender();
+    const after = flashList();
+    expect(after.props.renderItem).toBe(renderItem);
+    expect(after.props.keyExtractor).toBe(keyExtractor);
+  });
+
+  it('skips commits for uncontrolled edits while discovery and status are unchanged', async () => {
+    const dirty = vi.fn<(dirty: boolean) => void>();
+    await mount({ onDirtyChange: dirty });
+    const commitsAfterMount = commitCount;
+
+    await changeText('modelChat.backends.name', 'Renamed');
+    await changeText('modelChat.backends.baseUrl', 'https://models.example/v2');
+    await changeText('modelChat.backends.apiKey', 'new-key');
+    await editModel({ name: 'Edited Model' });
+    expect(commitCount).toBe(commitsAfterMount);
+    expect(dirty).toHaveBeenLastCalledWith(true);
+
+    await toggleHeaders();
+    const commitsAfterToggle = commitCount;
+    await act(async () => {
+      callHandler(headersField()[0]?.props.onChangeText, '{"X-Test":"value"}');
+      await Promise.resolve();
+    });
+    expect(commitCount).toBe(commitsAfterToggle);
+  });
+
+  it('clears a populated discovery list once across repeated connection edits', async () => {
+    requests.discover.mockResolvedValueOnce(largeCatalog.slice(0, 2));
+    await mount();
+    await pressDiscover();
+    await flush();
+    expect(root().findAll(node => String(node.type) === 'FlashList')).toHaveLength(1);
+
+    await changeText('modelChat.backends.baseUrl', 'https://first.example/v1');
+    expect(root().findAll(node => String(node.type) === 'FlashList')).toHaveLength(0);
+    expect(statusLine()).toBeNull();
+    const commitsAfterClear = commitCount;
+
+    await changeText('modelChat.backends.baseUrl', 'https://second.example/v1');
+    await changeText('modelChat.backends.apiKey', 'another-key');
+    expect(commitCount).toBe(commitsAfterClear);
   });
 });

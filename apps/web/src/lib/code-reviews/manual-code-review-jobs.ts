@@ -9,7 +9,10 @@ import {
   type ManualCodeReviewConfig,
 } from '@kilocode/db/schema-types';
 import { OPERATION_KEY_REUSE_MISMATCH_MESSAGE } from '@kilocode/app-shared/pr-review';
-import { MANUAL_REVIEW_INSTRUCTIONS_MAX_LENGTH } from '@kilocode/app-shared/code-review';
+import {
+  MANUAL_REVIEW_INSTRUCTIONS_MAX_LENGTH,
+  parseManualReviewUrl,
+} from '@kilocode/app-shared/code-review';
 import { createDefaultCodeReviewConfig } from './core/default-config';
 import { isUniqueViolation } from '@/lib/db-errors';
 import { agentVariantSchema } from '@/routers/cloud-agent-next-schemas';
@@ -813,19 +816,33 @@ function resolveGitLabProviderRepositoryId(params: {
 }
 
 function parseGitHubPullRequestUrl(url: string): ParsedGitHubPullRequestUrl {
-  const parsed = parseHttpsUrl(url);
-  if (parsed.hostname !== 'github.com') {
+  const parsed = parseManualReviewUrl('github', url);
+  if (!parsed.ok) {
+    if (parsed.reason === 'wrong-host') {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'Enter a canonical github.com pull request URL.',
+      });
+    }
+    if (parsed.reason === 'unsupported-protocol' || parsed.reason === 'insecure-protocol') {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'Enter an HTTPS pull request or merge request URL.',
+      });
+    }
+    if (parsed.reason === 'invalid-review-number') {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'Invalid pull request number.',
+      });
+    }
     throw new TRPCError({
       code: 'BAD_REQUEST',
-      message: 'Enter a canonical github.com pull request URL.',
+      message: 'Enter a GitHub URL like https://github.com/owner/repo/pull/123.',
     });
   }
 
-  const segments = pathSegments(parsed);
-  // The review number is followed by an optional sub-page (`/files`,
-  // `/commits`) when the link was copied from a sub-tab; the provider read
-  // below stays the authority on the review.
-  if (segments.length < 4 || segments[2] !== 'pull') {
+  if (parsed.platform !== 'github') {
     throw new TRPCError({
       code: 'BAD_REQUEST',
       message: 'Enter a GitHub URL like https://github.com/owner/repo/pull/123.',
@@ -833,24 +850,34 @@ function parseGitHubPullRequestUrl(url: string): ParsedGitHubPullRequestUrl {
   }
 
   return {
-    owner: segments[0],
-    repo: segments[1],
-    prNumber: parsePositiveInteger(segments[3], 'pull request number'),
+    owner: parsed.owner,
+    repo: parsed.repo,
+    prNumber: parsed.reviewNumber,
   };
 }
 
 function parseGitLabMergeRequestUrl(url: string): ParsedGitLabMergeRequestUrl {
-  const parsed = parseHttpsUrl(url);
-  const segments = pathSegments(parsed);
-  const markerIndex = segments.findIndex(segment => segment === '-');
-  // A merge request URL copied from a sub-tab (`/diffs`, `/commits`) carries
-  // trailing segments; the provider read below stays the authority on the
-  // merge request.
-  if (
-    markerIndex < 1 ||
-    segments[markerIndex + 1] !== 'merge_requests' ||
-    markerIndex + 3 > segments.length
-  ) {
+  const parsed = parseManualReviewUrl('gitlab', url);
+  if (!parsed.ok) {
+    if (parsed.reason === 'unsupported-protocol' || parsed.reason === 'insecure-protocol') {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'Enter an HTTPS pull request or merge request URL.',
+      });
+    }
+    if (parsed.reason === 'invalid-review-number') {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'Invalid merge request IID.',
+      });
+    }
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'Enter a GitLab URL like https://gitlab.com/group/project/-/merge_requests/123.',
+    });
+  }
+
+  if (parsed.platform !== 'gitlab') {
     throw new TRPCError({
       code: 'BAD_REQUEST',
       message: 'Enter a GitLab URL like https://gitlab.com/group/project/-/merge_requests/123.',
@@ -859,36 +886,9 @@ function parseGitLabMergeRequestUrl(url: string): ParsedGitLabMergeRequestUrl {
 
   return {
     origin: parsed.origin,
-    projectPath: segments.slice(0, markerIndex).join('/'),
-    mrIid: parsePositiveInteger(segments[markerIndex + 2], 'merge request IID'),
+    projectPath: parsed.projectPath,
+    mrIid: parsed.reviewNumber,
   };
-}
-
-function parseHttpsUrl(value: string): URL {
-  const parsed = new URL(value);
-  if (parsed.protocol !== 'https:') {
-    throw new TRPCError({
-      code: 'BAD_REQUEST',
-      message: 'Enter an HTTPS pull request or merge request URL.',
-    });
-  }
-  return parsed;
-}
-
-function pathSegments(url: URL): string[] {
-  return url.pathname.split('/').filter(segment => segment.length > 0);
-}
-
-function parsePositiveInteger(value: string, label: string): number {
-  if (!/^\d+$/.test(value)) {
-    throw new TRPCError({ code: 'BAD_REQUEST', message: `Invalid ${label}.` });
-  }
-
-  const parsed = Number(value);
-  if (!Number.isSafeInteger(parsed) || parsed < 1) {
-    throw new TRPCError({ code: 'BAD_REQUEST', message: `Invalid ${label}.` });
-  }
-  return parsed;
 }
 
 async function fetchPublicGitHubPullRequest(

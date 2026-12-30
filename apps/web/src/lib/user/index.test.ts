@@ -109,6 +109,7 @@ import {
   impact_advocate_reward_redemptions,
   impact_conversion_reports,
   github_branch_pull_requests,
+  auto_routing_session_hourly,
   manual_request_labels,
   manual_request_label_attempts,
   code_review_feedback_events,
@@ -547,6 +548,7 @@ describe('User', () => {
     await db.delete(enkrypt_usage_v2);
     await db.delete(manual_request_label_attempts);
     await db.delete(manual_request_labels);
+    await db.delete(auto_routing_session_hourly);
     await db.delete(support_access_grant_events);
     await db.delete(support_access_grants);
     await db.delete(organizations);
@@ -4595,6 +4597,32 @@ describe('User', () => {
   describe('anonymizeCloudUserData', () => {
     const userId = 'oauth/google/Legacy.User';
     const deletedEmail = `deleted+${userId}@deleted.invalid`;
+
+    it('erases session rollups only for the deleted numeric user', async () => {
+      const user = await insertTestUser();
+      const other = await insertTestUser();
+      const hour = new Date().toISOString();
+      await db.insert(auto_routing_session_hourly).values(
+        [user, other].map(owner => ({
+          hour,
+          user_numeric_id: owner.user_numeric_id,
+          session_key: BigInt(1),
+          routing_type: 1,
+          request_count: 1,
+        }))
+      );
+      await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id));
+      const remaining = await db
+        .select({ user: auto_routing_session_hourly.user_numeric_id })
+        .from(auto_routing_session_hourly)
+        .where(
+          inArray(auto_routing_session_hourly.user_numeric_id, [
+            user.user_numeric_id,
+            other.user_numeric_id,
+          ])
+        );
+      expect(remaining).toEqual([{ user: other.user_numeric_id }]);
+    });
 
     it('erases closed-turn attribution only for the deleted account', async () => {
       const user = await insertTestUser();

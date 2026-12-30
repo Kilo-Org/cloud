@@ -878,6 +878,181 @@ describe('collectSystemSearchDocuments', () => {
     expect(second.documents[0]).not.toBe(first.documents[0]);
     expect(second.documents).toEqual(first.documents);
   });
+
+  it('reuses retained stored-session pages when pagination appends a page', async () => {
+    const client = new QueryClient();
+    let retainedReads = 0;
+    const retainedPage = {
+      get cliSessions() {
+        retainedReads += 1;
+        return [
+          {
+            session_id: 'sess-retained',
+            title: 'Retained session',
+            organization_id: null,
+            git_branch: null,
+          },
+        ];
+      },
+      nextCursor: 'page-2',
+    };
+    client.setQueryData(SESSION_LIST_KEY, { pages: [retainedPage] });
+
+    const first = await collectSystemSearchDocuments(client);
+    const readsAfterFirst = retainedReads;
+    expect(readsAfterFirst).toBeGreaterThan(0);
+    const retainedDocument = first.documents.find(document =>
+      document.id.includes('sess-retained')
+    );
+    expect(retainedDocument).toBeDefined();
+
+    // An infinite query append changes the outer `{ pages }` object while
+    // retaining page one by identity. Page one must not be validated or decoded
+    // again, and its built document keeps its object identity.
+    client.setQueryData(SESSION_LIST_KEY, {
+      pages: [
+        retainedPage,
+        {
+          cliSessions: [
+            {
+              session_id: 'sess-appended',
+              title: 'Appended session',
+              organization_id: null,
+              git_branch: null,
+            },
+          ],
+          nextCursor: null,
+        },
+      ],
+    });
+    const second = await collectSystemSearchDocuments(client);
+
+    expect(retainedReads).toBe(readsAfterFirst);
+    expect(second.documents.find(document => document.id.includes('sess-retained'))).toBe(
+      retainedDocument
+    );
+    expect(second.documents.some(document => document.id.includes('sess-appended'))).toBe(true);
+    expect(second.sessions).toEqual([
+      { id: 'sess-retained', title: 'Retained session' },
+      { id: 'sess-appended', title: 'Appended session' },
+    ]);
+  });
+
+  it('fails the whole query on a malformed page while skipping malformed rows alone', async () => {
+    const client = new QueryClient();
+    const validPage = {
+      cliSessions: [
+        {
+          session_id: 'sess-valid',
+          title: 'Valid session',
+          organization_id: null,
+          git_branch: null,
+        },
+        // Malformed row: dropped on its own, not with its page.
+        { title: 'missing id' },
+      ],
+      nextCursor: 'page-2',
+    };
+    client.setQueryData(SESSION_LIST_KEY, { pages: [validPage] });
+
+    const first = await collectSystemSearchDocuments(client);
+    expect(first.documents).toHaveLength(1);
+    expect(first.documents[0]?.title).toBe('Valid session');
+
+    // A malformed page after a valid one invalidates the whole query, even
+    // though the valid page was already decoded and cached.
+    client.setQueryData(SESSION_LIST_KEY, {
+      pages: [validPage, { cliSessions: 'not an array' }],
+    });
+    const second = await collectSystemSearchDocuments(client);
+
+    expect(second.documents).toEqual([]);
+    expect(second.sessions).toBeNull();
+    expect(second.observedSources.has('sessions:personal')).toBe(false);
+  });
+
+  it('does not re-read retained findings pages when another page is appended', async () => {
+    const client = new QueryClient();
+    let retainedReads = 0;
+    const retainedPage = {
+      get findings() {
+        retainedReads += 1;
+        return [
+          {
+            id: 'finding-retained',
+            title: 'Retained finding',
+            severity: 'high',
+            repo_full_name: 'acme/api',
+          },
+        ];
+      },
+      get totalCount() {
+        retainedReads += 1;
+        return 2;
+      },
+    };
+    client.setQueryData(FINDINGS_KEY, { pages: [retainedPage] });
+
+    const first = await collectSystemSearchDocuments(client);
+    const readsAfterFirst = retainedReads;
+    expect(readsAfterFirst).toBeGreaterThan(0);
+    expect(first.observedSources.has('findings:personal')).toBe(false);
+    const retainedDocument = first.documents.find(document =>
+      document.id.includes('finding-retained')
+    );
+
+    client.setQueryData(FINDINGS_KEY, {
+      pages: [
+        retainedPage,
+        {
+          findings: [
+            {
+              id: 'finding-appended',
+              title: 'Appended finding',
+              severity: 'low',
+              repo_full_name: 'acme/api',
+            },
+          ],
+          totalCount: 2,
+        },
+      ],
+    });
+    const second = await collectSystemSearchDocuments(client);
+
+    expect(retainedReads).toBe(readsAfterFirst);
+    expect(second.documents.find(document => document.id.includes('finding-retained'))).toBe(
+      retainedDocument
+    );
+    expect(second.documents.some(document => document.id.includes('finding-appended'))).toBe(true);
+    // The cached per-page counts prove completeness without re-parsing page one.
+    expect(second.observedSources.has('findings:personal')).toBe(true);
+  });
+
+  it('drops per-page caches when a query leaves the cache', async () => {
+    const client = new QueryClient();
+    const page = {
+      cliSessions: [
+        {
+          session_id: 'sess-recreated',
+          title: 'Recreated session',
+          organization_id: null,
+          git_branch: null,
+        },
+      ],
+      nextCursor: null,
+    };
+    client.setQueryData(SESSION_LIST_KEY, { pages: [page] });
+
+    const first = await collectSystemSearchDocuments(client);
+    client.removeQueries({ queryKey: SESSION_LIST_KEY, exact: true });
+    // A collect while the query is absent drops its memo and per-page caches.
+    await collectSystemSearchDocuments(client);
+    client.setQueryData(SESSION_LIST_KEY, { pages: [page] });
+    const second = await collectSystemSearchDocuments(client);
+
+    expect(second.documents[0]).not.toBe(first.documents[0]);
+    expect(second.documents).toEqual(first.documents);
+  });
 });
 
 describe('collectSystemSearchDocuments session catalog', () => {

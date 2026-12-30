@@ -548,14 +548,17 @@ describe('RepositoryFilter', () => {
 
     expect(globals.__repositoryFilterAllRowRenders).toBe(rendersAfterOpen + 1);
     const itemsAfterScroll = repositoryItems(container);
-    expect(itemsAfterScroll.length).toBeGreaterThan(0);
-    expect(itemsAfterScroll.length).toBeLessThanOrEqual(20);
-    const firstValue = Number(itemsAfterScroll[0]?.getAttribute('data-value')?.split(':')[0]);
-    expect(firstValue).toBeGreaterThan(50);
-    const lastValue = Number(
-      itemsAfterScroll[itemsAfterScroll.length - 1]?.getAttribute('data-value')?.split(':')[0]
+    expect(itemsAfterScroll.map(item => item.getAttribute('data-value'))).toEqual(
+      Array.from({ length: 19 }, (_, index) => {
+        const repositoryId = 97 + index;
+        return `${repositoryId}:org-${repositoryId - 1}/repo-${repositoryId - 1}`;
+      })
     );
-    expect(lastValue).toBeLessThan(2000);
+    expect((itemsAfterScroll[0] as HTMLElement).style.top).toBe('3104px');
+    expect((itemsAfterScroll[18] as HTMLElement).style.top).toBe('3680px');
+    expect(
+      (container.querySelector('[data-command-list] > div') as HTMLElement | null)?.style.height
+    ).toBe('64032px');
 
     // Scrolling within the same mounted window range does not trigger a render.
     act(() => {
@@ -567,6 +570,43 @@ describe('RepositoryFilter', () => {
       frames.flush();
     });
     expect(globals.__repositoryFilterAllRowRenders).toBe(rendersAfterOpen + 1);
+  });
+
+  it('clamps the stored scroll position when repositories shrink and keeps the list visible after it grows again', () => {
+    const repositories = makeRepositories(2000);
+    const renderFilter = (nextRepositories: ReturnType<typeof makeRepositories>) =>
+      render(
+        React.createElement(RepositoryFilter, {
+          repositories: nextRepositories,
+          value: undefined,
+          onValueChange: () => {},
+        })
+      );
+
+    renderFilter(repositories);
+    openPopover();
+
+    const list = container.querySelector('[data-command-list]') as HTMLElement;
+    Object.defineProperty(list, 'scrollTop', { value: 0, writable: true, configurable: true });
+    act(() => {
+      list.scrollTop = 3264;
+      list.dispatchEvent(new window.Event('scroll', { bubbles: true }));
+    });
+    act(() => {
+      frames.flush();
+    });
+    expect(repositoryItems(container)[0]?.getAttribute('data-value')).toBe('97:org-96/repo-96');
+
+    // The browser clamps the DOM scroll position when the content shrinks without
+    // requiring a scroll event; the stored position must follow so a later growth
+    // does not mount rows far away from the visible viewport.
+    renderFilter(makeRepositories(10));
+    expect(list.scrollTop).toBe(96);
+
+    renderFilter(makeRepositories(2000));
+    const itemsAfterGrowth = repositoryItems(container);
+    expect(itemsAfterGrowth[0]?.getAttribute('data-value')).toBe('1:org-0/repo-0');
+    expect(list.scrollTop).toBe(96);
   });
 
   it('unmounts content and cancels pending animation frames when loading starts or an option is selected', () => {

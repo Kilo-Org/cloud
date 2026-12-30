@@ -85,6 +85,7 @@ function RepositoryFilterContent({
 }: RepositoryFilterContentProps) {
   const [query, setQuery] = useState('');
   const [scrollTop, setScrollTop] = useState(0);
+  const scrollTopRef = useRef(0);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<number | null>(null);
   const pendingScrollTopRef = useRef(0);
@@ -114,17 +115,21 @@ function RepositoryFilterContent({
 
   const showAllRepositories =
     tokens.length === 0 || matchesTokens(ALL_REPOSITORIES_LABEL.toLowerCase(), tokens);
+  const allOffset = showAllRepositories ? REPOSITORY_FILTER_ROW_HEIGHT : 0;
+  const totalHeight = allOffset + filteredRepositories.length * REPOSITORY_FILTER_ROW_HEIGHT;
+  const maxScrollTop = Math.max(0, totalHeight - REPOSITORY_FILTER_VIEWPORT_HEIGHT);
+  const effectiveScrollTop = Math.min(scrollTop, maxScrollTop);
 
   const rowWindow = useMemo(
     () =>
       computeRepositoryRowWindow(
         filteredRepositories.length,
-        Math.max(0, scrollTop - (showAllRepositories ? REPOSITORY_FILTER_ROW_HEIGHT : 0)),
+        Math.max(0, effectiveScrollTop - allOffset),
         REPOSITORY_FILTER_VIEWPORT_HEIGHT,
         REPOSITORY_FILTER_ROW_HEIGHT,
         REPOSITORY_FILTER_OVERSCAN
       ),
-    [filteredRepositories.length, scrollTop, showAllRepositories]
+    [filteredRepositories.length, effectiveScrollTop, allOffset]
   );
 
   const visibleRepositories = useMemo(
@@ -148,6 +153,19 @@ function RepositoryFilterContent({
 
   useEffect(() => cancelPendingFrame, [cancelPendingFrame]);
 
+  useEffect(() => {
+    cancelPendingFrame();
+    const clampedScrollTop = Math.min(Math.max(0, scrollTopRef.current), maxScrollTop);
+    pendingScrollTopRef.current = clampedScrollTop;
+    if (clampedScrollTop !== scrollTopRef.current) {
+      scrollTopRef.current = clampedScrollTop;
+      setScrollTop(clampedScrollTop);
+    }
+    if (scrollContainerRef.current && scrollContainerRef.current.scrollTop !== clampedScrollTop) {
+      scrollContainerRef.current.scrollTop = clampedScrollTop;
+    }
+  }, [cancelPendingFrame, maxScrollTop]);
+
   const handleScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
     pendingScrollTopRef.current = event.currentTarget.scrollTop;
     if (frameRef.current !== null) return;
@@ -169,6 +187,7 @@ function RepositoryFilterContent({
       if (nextWindow.start === currentWindow.start && nextWindow.end === currentWindow.end) {
         return;
       }
+      scrollTopRef.current = nextScrollTop;
       setScrollTop(nextScrollTop);
     });
   }, []);
@@ -176,6 +195,7 @@ function RepositoryFilterContent({
   const handleQueryChange = useCallback(
     (nextQuery: string) => {
       cancelPendingFrame();
+      scrollTopRef.current = 0;
       pendingScrollTopRef.current = 0;
       setQuery(nextQuery);
       setScrollTop(0);
@@ -185,9 +205,6 @@ function RepositoryFilterContent({
     },
     [cancelPendingFrame]
   );
-
-  const allOffset = showAllRepositories ? REPOSITORY_FILTER_ROW_HEIGHT : 0;
-  const totalHeight = allOffset + filteredRepositories.length * REPOSITORY_FILTER_ROW_HEIGHT;
 
   return (
     <Command shouldFilter={false}>

@@ -14,11 +14,10 @@ export function useUpdateAlertingConfig() {
 
   return useMutation(
     trpc.admin.alerting.updateConfig.mutationOptions({
-      onSuccess: () => {
-        void queryClient.invalidateQueries({
+      onSuccess: () =>
+        queryClient.invalidateQueries({
           queryKey: trpc.admin.alerting.listConfigs.queryKey(),
-        });
-      },
+        }),
     })
   );
 }
@@ -54,11 +53,10 @@ export function useUpdateTtfbAlertingConfig() {
 
   return useMutation(
     trpc.admin.alerting.updateTtfbConfig.mutationOptions({
-      onSuccess: () => {
-        void queryClient.invalidateQueries({
+      onSuccess: () =>
+        queryClient.invalidateQueries({
           queryKey: trpc.admin.alerting.listTtfbConfigs.queryKey(),
-        });
-      },
+        }),
     })
   );
 }

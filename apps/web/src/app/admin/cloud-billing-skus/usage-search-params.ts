@@ -6,7 +6,12 @@ import {
   type ContainerUsageIntervalStatus,
   type ContainerUsageSubjectType,
 } from '@kilocode/db/schema-types';
-import { cloudBillingSkuIdSchema, validateUsageWindowBounds } from '@/lib/cloud-billing-sku';
+import {
+  cloudBillingSkuIdSchema,
+  MAX_USAGE_SEARCH_ID_LENGTH,
+  MAX_USAGE_SUBJECT_ID_LENGTH,
+  validateUsageWindowBounds,
+} from '@/lib/cloud-billing-sku';
 
 export type UsageSearchKind = 'interval' | 'session' | ContainerUsageSubjectType;
 export type UsageSearchStatus = ContainerUsageIntervalStatus;
@@ -48,8 +53,6 @@ const MANAGED_QUERY_PARAMS = [
   'sessionId',
 ] as const;
 
-const MAX_SEARCH_ID_LENGTH = 512;
-const MAX_SUBJECT_ID_LENGTH = 256;
 // Keep parsed dates far enough from the JS Date range limits that applying any
 // timezone offset in the UI cannot overflow, and within the 4-digit ISO year
 // format accepted by the router's datetime schema.
@@ -137,7 +140,7 @@ export function parseAppliedUsageSearch(
     ...(skuId ? { skuId } : {}),
   };
 
-  const sessionId = boundedId(params.get('sessionId'), MAX_SEARCH_ID_LENGTH);
+  const sessionId = boundedId(params.get('sessionId'), MAX_USAGE_SEARCH_ID_LENGTH);
   if (sessionId) {
     return {
       kind: 'session',
@@ -147,7 +150,7 @@ export function parseAppliedUsageSearch(
     };
   }
 
-  const intervalId = boundedId(params.get('intervalId'), MAX_SEARCH_ID_LENGTH);
+  const intervalId = boundedId(params.get('intervalId'), MAX_USAGE_SEARCH_ID_LENGTH);
   if (intervalId) {
     return { kind: 'interval', value: intervalId, ...filters };
   }
@@ -155,7 +158,7 @@ export function parseAppliedUsageSearch(
   const kindParam = params.get('kind');
   const subjectKind = CONTAINER_USAGE_SUBJECT_TYPES.find(subjectType => subjectType === kindParam);
   if (subjectKind) {
-    const value = boundedId(params.get('value'), MAX_SUBJECT_ID_LENGTH);
+    const value = boundedId(params.get('value'), MAX_USAGE_SUBJECT_ID_LENGTH);
     if (value) {
       return {
         kind: subjectKind,
@@ -166,7 +169,7 @@ export function parseAppliedUsageSearch(
     }
   }
   if (kindParam === 'session') {
-    const value = boundedId(params.get('value'), MAX_SEARCH_ID_LENGTH);
+    const value = boundedId(params.get('value'), MAX_USAGE_SEARCH_ID_LENGTH);
     if (value) {
       return {
         kind: 'session',
@@ -177,7 +180,7 @@ export function parseAppliedUsageSearch(
     }
   }
   if (kindParam === 'interval') {
-    const value = boundedId(params.get('value'), MAX_SEARCH_ID_LENGTH);
+    const value = boundedId(params.get('value'), MAX_USAGE_SEARCH_ID_LENGTH);
     if (value) {
       return { kind: 'interval', value, ...filters };
     }

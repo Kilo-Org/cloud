@@ -860,10 +860,17 @@ it('dispatches the independent admission checks concurrently', async () => {
     releasePayer?.();
     return true;
   });
+  const controller = new AbortController();
 
   try {
-    expect((await postAdmission(body)).status).toBe(204);
+    expect((await postAdmission(body, controller.signal)).status).toBe(204);
     expect(reviewStartedBeforePayerFinished).toBe(true);
+    const reviewCalls = jest.mocked(activeReview).mock.calls;
+    const forwardedSignal = reviewCalls[reviewCalls.length - 1]?.[2];
+    expect(forwardedSignal).toBeInstanceOf(AbortSignal);
+    expect(forwardedSignal?.aborted).toBe(false);
+    controller.abort();
+    expect(forwardedSignal?.aborted).toBe(true);
   } finally {
     clearTimeout(fallback);
   }

@@ -235,6 +235,16 @@ export function computeHourlyUsdFromCentsPerSecond(rateCentsPerSecond: number): 
   return rateCentsPerSecond * 36;
 }
 
+/**
+ * Whether a compute run is still active. `stoppedAt` is the canonical
+ * lifecycle marker enforced by the open/closed database invariant; the legacy
+ * `running` wire flag is retained for backward compatibility but must not
+ * override it.
+ */
+export function isComputeRunActive(run: { stoppedAt: string | null }): boolean {
+  return run.stoppedAt === null;
+}
+
 /** The stable failure-responsibility taxonomy shared across services. */
 export const CLOUD_AGENT_FAILURE_RESPONSIBILITIES = [
   'platform',

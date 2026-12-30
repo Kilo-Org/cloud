@@ -71,6 +71,7 @@ const workflows = Object.fromEntries(
     'kilo-app-ci.yml',
     'mobile-native-build.yml',
     'explorer-ios-release.yml',
+    'pr-test-flake-gate.yml',
   ].map(file => [
     file,
     loadWorkflow(readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), 'utf8')),
@@ -1476,6 +1477,7 @@ const warmCheckoutJobs = {
     ['changes', 2],
     ['verify', 1],
   ],
+  'pr-test-flake-gate.yml': [['flake-gate', 2]],
 };
 const canSelectWarmRunner = job =>
   /startsWith\(vars\.KWF(?:_PR)?_(?:FAST|WARM)_RUNNER_LABEL, 'kwf-'\)/.test(
@@ -1524,7 +1526,7 @@ test('every warm-runner checkout job runs the warm step before the Blacksmith fa
   }
 });
 
-test('kilo-app and extension warm checkout steps equal the canonical copy for their depth', () => {
+test('warm checkout steps equal the canonical copy for their depth', () => {
   const ci = workflows['ci.yml'].jobs;
   const canonical = {
     1: ci['repo-guards'].steps.find(step => step.name === 'Fast warm checkout'),
@@ -6804,11 +6806,11 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   assert.equal(extensionShards.env.SUITE, '${{ matrix.workspace.suite }}');
   assert.match(
     extensionShards.run,
-    /SHARD="\$\{SUITE#shard-\}"\s+pnpm --filter kilo-extension exec vitest run --shard="\$SHARD\/8"/
+    /SHARD="\$\{SUITE#shard-\}"\s+pnpm --filter kilo-extension exec vitest run --shard="\$SHARD\/2"/
   );
   assert.match(
     ciJobs.changes.steps.find(step => step.id === 'workspaces').run,
-    /elif \$n == "kilo-extension" then\s+\(\. \+ \{suite:"shard-1", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-2", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-3", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-4", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-5", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-6", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-7", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-8", runner:\$med\}\)/
+    /elif \$n == "kilo-extension" then\s+\(\. \+ \{suite:"shard-1", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-2", runner:\$med\}\)/
   );
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   assert.match(
@@ -7331,7 +7333,7 @@ test('matrix limits apply in the full mode only', () => {
   assert.deepEqual(matrices.sort(), [...Object.keys(limits), 'ci-wiring'].sort());
   assert.deepEqual(ciJobs['ci-wiring'].strategy, {
     'fail-fast': false,
-    matrix: { shard: [1, 2, 3, 4, 5, 6, 7, 8] },
+    matrix: { shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] },
   });
   for (const [name, limit] of Object.entries(limits)) {
     const value = ciJobs[name].strategy['max-parallel'];

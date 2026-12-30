@@ -1,41 +1,63 @@
 import { z } from 'zod';
 import { stableIdSchema } from '@/lib/kfactory/tasks';
+import {
+  KFACTORY_VIEWER_MESSAGES_VIEWS,
+  KFACTORY_VIEWER_TABS,
+  type KFactoryViewerMessagesView,
+} from './viewer-query-constants';
 
-const UUID_PARAM_KEYS = [
-  'task',
-  'revision',
-  'configuration',
-  'configurationRevision',
-  'document',
-  'documentRevision',
-  'handoff',
-  'handoffRevision',
-  'handoffsCursor',
-  'publicationsCursor',
-  'message',
-  'messagesCursor',
-  'journalCursor',
-  'configurationJournalCursor',
-] as const;
+export { KFACTORY_VIEWER_MESSAGES_VIEWS, KFACTORY_VIEWER_TABS } from './viewer-query-constants';
+export type { KFactoryViewerMessagesView, KFactoryViewerTab } from './viewer-query-constants';
 
-export type KFactoryViewerUuidParamKey = (typeof UUID_PARAM_KEYS)[number];
+const uuidSchema = z.uuid();
 
-const selections = {
-  milestone: stableIdSchema,
-  unit: stableIdSchema,
-  folder: z
-    .string()
-    .max(200)
-    .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*){0,8}$/),
-  tab: z.literal('execution'),
-  view: z.literal('diagram'),
-  section: z.literal('profiles'),
-  messagesView: z.literal('open-questions'),
+const VIEWER_QUERY_PARAM_METADATA = {
+  task: { schema: uuidSchema, uuid: true, execution: false },
+  revision: { schema: uuidSchema, uuid: true, execution: true },
+  configuration: { schema: uuidSchema, uuid: true, execution: false },
+  configurationRevision: { schema: uuidSchema, uuid: true, execution: false },
+  document: { schema: uuidSchema, uuid: true, execution: false },
+  documentRevision: { schema: uuidSchema, uuid: true, execution: false },
+  handoff: { schema: uuidSchema, uuid: true, execution: true },
+  handoffRevision: { schema: uuidSchema, uuid: true, execution: true },
+  handoffsCursor: { schema: uuidSchema, uuid: true, execution: true },
+  publicationsCursor: { schema: uuidSchema, uuid: true, execution: true },
+  message: { schema: uuidSchema, uuid: true, execution: true },
+  messagesCursor: { schema: uuidSchema, uuid: true, execution: true },
+  journalCursor: { schema: uuidSchema, uuid: true, execution: true },
+  configurationJournalCursor: { schema: uuidSchema, uuid: true, execution: false },
+  milestone: { schema: stableIdSchema, uuid: false, execution: false },
+  unit: { schema: stableIdSchema, uuid: false, execution: true },
+  folder: {
+    schema: z
+      .string()
+      .max(200)
+      .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*){0,8}$/),
+    uuid: false,
+    execution: false,
+  },
+  tab: { schema: z.literal(KFACTORY_VIEWER_TABS.execution), uuid: false, execution: false },
+  view: { schema: z.literal('diagram'), uuid: false, execution: true },
+  section: { schema: z.literal('profiles'), uuid: false, execution: false },
+  messagesView: {
+    schema: z.literal(KFACTORY_VIEWER_MESSAGES_VIEWS.openQuestions),
+    uuid: false,
+    execution: true,
+  },
+} as const;
+
+type ViewerQueryParamMetadata = typeof VIEWER_QUERY_PARAM_METADATA;
+type ViewerQueryParamKey = keyof ViewerQueryParamMetadata;
+
+export type KFactoryViewerUuidParamKey = {
+  [K in ViewerQueryParamKey]: ViewerQueryParamMetadata[K]['uuid'] extends true ? K : never;
+}[ViewerQueryParamKey];
+
+type ViewerSelectionParamKey = Exclude<ViewerQueryParamKey, KFactoryViewerUuidParamKey>;
+
+export type KFactoryViewerQuery = Partial<Record<KFactoryViewerUuidParamKey, string>> & {
+  [K in ViewerSelectionParamKey]?: z.infer<ViewerQueryParamMetadata[K]['schema']>;
 };
-
-const selectionSchema = z.object(selections).partial();
-export type KFactoryViewerQuery = Partial<Record<KFactoryViewerUuidParamKey, string>> &
-  z.infer<typeof selectionSchema>;
 export type KFactoryViewerInvalidParam = keyof KFactoryViewerQuery;
 
 export type ParsedKFactoryViewerQuery = {
@@ -47,23 +69,7 @@ export type KFactoryViewerHrefPatch = {
   [K in keyof KFactoryViewerQuery]?: KFactoryViewerQuery[K] | null;
 };
 
-const uuidSchema = z.uuid();
-
-const QUERY_KEYS = [...UUID_PARAM_KEYS, ...selectionSchema.keyof().options];
-
-const EXECUTION_QUERY_KEYS = [
-  'unit',
-  'view',
-  'revision',
-  'message',
-  'handoff',
-  'handoffRevision',
-  'messagesView',
-  'messagesCursor',
-  'handoffsCursor',
-  'journalCursor',
-  'publicationsCursor',
-] as const;
+const QUERY_KEYS = Object.keys(VIEWER_QUERY_PARAM_METADATA) as ViewerQueryParamKey[];
 
 export function parseKFactoryViewerQuery(
   searchParams: NextAppSearchParams
@@ -72,16 +78,26 @@ export function parseKFactoryViewerQuery(
   const invalid = new Set<KFactoryViewerInvalidParam>();
 
   for (const key of QUERY_KEYS) {
+    const meta = VIEWER_QUERY_PARAM_METADATA[key];
     const raw = searchParams[key];
-    if (raw === undefined || (key === 'messagesView' && raw === 'all')) continue;
-    const schema = key in selections ? selections[key as keyof typeof selections] : uuidSchema;
-    const parsed = schema.safeParse(raw);
+    if (
+      raw === undefined ||
+      (key === 'messagesView' && raw === KFACTORY_VIEWER_MESSAGES_VIEWS.all)
+    ) {
+      continue;
+    }
+    const parsed = meta.schema.safeParse(raw);
     if (parsed.success) Object.assign(query, { [key]: parsed.data });
     else invalid.add(key);
   }
 
-  if (EXECUTION_QUERY_KEYS.some(key => query[key] !== undefined || invalid.has(key))) {
-    query.tab = 'execution';
+  if (
+    QUERY_KEYS.some(key => {
+      const meta = VIEWER_QUERY_PARAM_METADATA[key];
+      return meta.execution && (query[key] !== undefined || invalid.has(key));
+    })
+  ) {
+    query.tab = KFACTORY_VIEWER_TABS.execution;
   }
   return { query, invalid };
 }
@@ -127,7 +143,7 @@ export function unitHref(
       task: query.task,
       milestone,
       revision: query.revision,
-      tab: 'execution',
+      tab: KFACTORY_VIEWER_TABS.execution,
       view: query.view,
       unit,
     },
@@ -145,7 +161,7 @@ export function promptRevisionHref(
     {
       task: query.task,
       revision: revisionId,
-      tab: 'execution',
+      tab: KFACTORY_VIEWER_TABS.execution,
       view: query.view,
     },
     {},
@@ -303,13 +319,13 @@ export function clearMessageHref(
 
 export function messagesViewHref(
   query: KFactoryViewerQuery,
-  view: 'all' | 'open-questions',
+  view: KFactoryViewerMessagesView,
   basePath: string = KFACTORY_VIEWER_BASE_PATH
 ): string {
   return buildKFactoryViewerHref(
     query,
     {
-      messagesView: view === 'all' ? null : view,
+      messagesView: view === KFACTORY_VIEWER_MESSAGES_VIEWS.all ? null : view,
       messagesCursor: null,
     },
     basePath

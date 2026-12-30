@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { KFactoryBlobStore } from './blob-store';
 import type { KFactoryDatabase, KFactoryTransaction } from './database';
 import { contentVersions } from './schema';
+import { invalidateKFactoryTaskContentReads } from './task-content-reads';
 
 export class KFactoryContentUnavailableError extends Error {
   constructor() {
@@ -84,6 +85,7 @@ export async function discardPendingKFactoryContent(
   let discarded = 0;
   for (const row of claimedRows) {
     try {
+      invalidateKFactoryTaskContentReads({ store, ownerId, objectKey: row.objectKey });
       await store.delete(row.objectKey);
       await db
         .delete(contentVersions)
@@ -148,18 +150,45 @@ export async function readKFactoryContent(
   ownerId: string,
   versionId: string
 ) {
-  const [version] = await db
-    .select({ key: contentVersions.objectKey })
+  const [stream] = await readKFactoryContents(db, store, ownerId, [versionId]);
+  return stream ?? null;
+}
+
+export async function readKFactoryContents(
+  db: KFactoryDatabase,
+  store: KFactoryBlobStore,
+  ownerId: string,
+  versionIds: readonly string[]
+): Promise<Array<ReadableStream<Uint8Array> | null>> {
+  if (versionIds.length === 0) return [];
+  const uniqueIds = [...new Set(versionIds)];
+  const rows = await db
+    .select({ id: contentVersions.id, key: contentVersions.objectKey })
     .from(contentVersions)
     .where(
       and(
-        eq(contentVersions.id, versionId),
         eq(contentVersions.ownerId, ownerId),
+        inArray(contentVersions.id, uniqueIds),
         eq(contentVersions.state, 'ready')
       )
-    )
-    .limit(1);
-  return version ? store.get(version.key) : null;
+    );
+  const keyById = new Map(rows.map(row => [row.id, row.key]));
+  const results = await Promise.allSettled(
+    versionIds.map(versionId => {
+      const key = keyById.get(versionId);
+      return key === undefined ? Promise.resolve(null) : store.get(key);
+    })
+  );
+  const failure = results.find(result => result.status === 'rejected');
+  if (failure?.status === 'rejected') {
+    await Promise.allSettled(
+      results.map(result =>
+        result.status === 'fulfilled' && result.value ? result.value.cancel() : undefined
+      )
+    );
+    throw failure.reason;
+  }
+  return results.map(result => (result.status === 'fulfilled' ? result.value : null));
 }
 
 export async function cleanAbandonedKFactoryContent(
@@ -192,10 +221,15 @@ export async function cleanAbandonedKFactoryContent(
         inArray(contentVersions.state, ['pending', 'abandoned'])
       )
     )
-    .returning({ id: contentVersions.id, key: contentVersions.objectKey });
+    .returning({
+      id: contentVersions.id,
+      ownerId: contentVersions.ownerId,
+      key: contentVersions.objectKey,
+    });
 
   let deleted = 0;
   for (const row of abandoned) {
+    invalidateKFactoryTaskContentReads({ store, ownerId: row.ownerId, objectKey: row.key });
     await store.delete(row.key);
     await db.delete(contentVersions).where(eq(contentVersions.id, row.id));
     deleted++;

@@ -5723,7 +5723,14 @@
     "billingDateRenewsAt": "Odnawia się dnia",
     "attentionPastDue": "Wymagane uregulowanie płatności przed {{date}}.",
     "attentionPendingCancellation": "Dostęp pozostaje aktywny do {{date}}.",
-    "staleRefresh": "Nie udało się odświeżyć planów kodowania."
+    "staleRefresh": "Nie udało się odświeżyć planów kodowania.",
+    "cancelDialogTitle": "Anulować {{plan}}?",
+    "cancelDialogMessage": "Twoja subskrypcja {{plan}} pozostaje aktywna do {{date}}. W tym momencie rozliczenia zostaną wstrzymane, Kilo usunie zainstalowany klucz {{provider}}, jeśli nie zostanie on zastąpiony, i unieważni poświadczenie wydane dla tej subskrypcji.",
+    "cancelAtPeriodEnd": "Anuluj na koniec okresu",
+    "keepSubscription": "Zachowaj subskrypcję",
+    "cancelled": "Subskrypcja planu kodowania zostanie anulowana na koniec okresu",
+    "detailEmptyTitle": "Nie znaleziono subskrypcji",
+    "detailEmptyDescription": "Ta subskrypcja planu kodowania nie jest już dostępna."
   },
   "ssh": {
     "title": "SSH",

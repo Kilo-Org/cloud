@@ -32,7 +32,7 @@ import type {
   RedeemGitLabSessionCapabilityParams,
   RedeemGitLabSessionCapabilityResult,
 } from '../src/index.js';
-import type { GitHubAppType } from '../src/github-token-service.js';
+import type { GitHubAppType } from '@kilocode/worker-utils/github-authorization';
 
 type Env = {
   GIT_TOKEN_SERVICE: Service<GitTokenRPCEntrypoint>;
@@ -44,7 +44,7 @@ export default {
 
     try {
       if (url.pathname === '/getTokenForRepo' && request.method === 'POST') {
-        const body = (await request.json()) as GetTokenForRepoParams;
+        const body = await request.json<GetTokenForRepoParams>();
         const result: GetTokenForRepoResult = await env.GIT_TOKEN_SERVICE.getTokenForRepo(body);
         if (!result.success) {
           return Response.json(result, { status: 404 });
@@ -53,16 +53,16 @@ export default {
       }
 
       if (url.pathname === '/getToken' && request.method === 'POST') {
-        const { installationId, appType } = (await request.json()) as {
+        const { installationId, appType } = await request.json<{
           installationId: string;
           appType?: GitHubAppType;
-        };
+        }>();
         const token: string = await env.GIT_TOKEN_SERVICE.getToken(installationId, appType);
         return Response.json({ success: true, data: { token } });
       }
 
       if (url.pathname === '/getGitLabToken' && request.method === 'POST') {
-        const body = (await request.json()) as GetGitLabTokenParams;
+        const body = await request.json<GetGitLabTokenParams>();
         const result: GetGitLabTokenResult = await env.GIT_TOKEN_SERVICE.getGitLabToken(body);
         if (!result.success) {
           return Response.json(result, { status: 404 });
@@ -71,28 +71,28 @@ export default {
       }
 
       if (url.pathname === '/issueGitHubSessionCapability' && request.method === 'POST') {
-        const body = (await request.json()) as IssueGitHubSessionCapabilityParams;
+        const body = await request.json<IssueGitHubSessionCapabilityParams>();
         const result: IssueGitHubSessionCapabilityResult =
           await env.GIT_TOKEN_SERVICE.issueGitHubSessionCapability(body);
         return Response.json(result, { status: result.success ? 200 : 400 });
       }
 
       if (url.pathname === '/redeemGitHubSessionCapability' && request.method === 'POST') {
-        const body = (await request.json()) as RedeemGitHubSessionCapabilityParams;
+        const body = await request.json<RedeemGitHubSessionCapabilityParams>();
         const result: RedeemGitHubSessionCapabilityResult =
           await env.GIT_TOKEN_SERVICE.redeemGitHubSessionCapability(body);
         return Response.json(result, { status: result.success ? 200 : 400 });
       }
 
       if (url.pathname === '/issueGitLabSessionCapability' && request.method === 'POST') {
-        const body = (await request.json()) as IssueGitLabSessionCapabilityParams;
+        const body = await request.json<IssueGitLabSessionCapabilityParams>();
         const result: IssueGitLabSessionCapabilityResult =
           await env.GIT_TOKEN_SERVICE.issueGitLabSessionCapability(body);
         return Response.json(result, { status: result.success ? 200 : 400 });
       }
 
       if (url.pathname === '/redeemGitLabSessionCapability' && request.method === 'POST') {
-        const body = (await request.json()) as RedeemGitLabSessionCapabilityParams;
+        const body = await request.json<RedeemGitLabSessionCapabilityParams>();
         const result: RedeemGitLabSessionCapabilityResult =
           await env.GIT_TOKEN_SERVICE.redeemGitLabSessionCapability(body);
         return Response.json(result, { status: result.success ? 200 : 400 });

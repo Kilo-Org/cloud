@@ -3,12 +3,8 @@ import {
   APP_SHELL_ORGANIZATION_AUTH_FAILURE_COPY,
   authorizeAppShellOrganization,
 } from '@/lib/app-shell/guards';
-import { organization_sso_domains } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import type { OrganizationSsoPolicyView } from '@kilocode/web-shared/lib/organizations/organization-types';
+import { loadOrganizationSsoView } from '@/lib/organizations/organization-sso-view';
 import { readOrganizationSsoStatus } from '@/lib/organizations/sso-status';
-import { eq } from 'drizzle-orm';
 import type {
   InitialSsoConfig,
   SSOSignupOrganization,
@@ -51,36 +47,11 @@ export default async function AppShellOrganizationSsoPage({
     access.organization.parent_organization_id === null
       ? loadInitialSsoConfig(access.organization.id)
       : undefined;
-  const [ssoPolicy, ssoDomainRows] = await Promise.all([
-    resolveEffectiveOrganizationSsoPolicy(access.organization.id),
-    db
-      .select({ domain: organization_sso_domains.domain })
-      .from(organization_sso_domains)
-      .where(eq(organization_sso_domains.organization_id, access.organization.id))
-      .orderBy(organization_sso_domains.domain),
-  ]);
-  const effectiveSsoPolicy: OrganizationSsoPolicyView =
-    ssoPolicy.status === 'required'
-      ? {
-          required: true,
-          source: ssoPolicy.source,
-          domains: ssoPolicy.domains,
-          configurationError: false,
-        }
-      : {
-          required: false,
-          source: null,
-          domains: [],
-          configurationError: ssoPolicy.status === 'misconfigured',
-        };
-  const organization: SSOSignupOrganization = {
-    id: access.organization.id,
-    sso_domains: ssoDomainRows.map(row => row.domain),
-    effectiveSsoPolicy,
-  };
+  const ssoView = await loadOrganizationSsoView(access.organization.id);
+  const organization: SSOSignupOrganization = { id: access.organization.id, ...ssoView };
 
   let initialSsoConfig = rootSsoConfig ? await rootSsoConfig : undefined;
-  if (!rootSsoConfig && effectiveSsoPolicy.source !== 'direct_parent') {
+  if (!rootSsoConfig && ssoView.effectiveSsoPolicy.source !== 'direct_parent') {
     initialSsoConfig = await loadInitialSsoConfig(organization.id);
   }
 

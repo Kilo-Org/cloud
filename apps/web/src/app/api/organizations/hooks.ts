@@ -303,6 +303,11 @@ export function useUpdateOrganizationName() {
             organizationId: variables.organizationId,
           }),
         });
+        void queryClient.invalidateQueries({
+          queryKey: trpc.organizations.admin.getDetails.queryKey({
+            organizationId: variables.organizationId,
+          }),
+        });
       },
     })
   );

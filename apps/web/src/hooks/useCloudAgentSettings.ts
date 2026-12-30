@@ -151,10 +151,33 @@ export function useSetModelContextLimitsMutation(organizationId?: string) {
   const invalidatePersonal = useInvalidateCloudAgentSettings();
   const queryClient = useQueryClient();
   const trpc = useTRPC();
+  const currentKey = trpc.cloudAgentSettings.get.queryKey({ organizationId });
+  const personalKey = trpc.cloudAgentSettings.get.queryKey({});
 
   return useMutation(
     trpc.cloudAgentSettings.setModelContextLimits.mutationOptions({
+      onMutate: async settings => {
+        const previous = [currentKey, personalKey].map(
+          key => [key, queryClient.getQueryData<CloudAgentSettingsData>(key)] as const
+        );
+        for (const [key] of previous) {
+          queryClient.setQueryData<CloudAgentSettingsData>(key, data =>
+            data ? { ...data, modelContextLimits: settings.limits } : data
+          );
+        }
+        return { previous };
+      },
+      onError: (_error, _settings, context) => {
+        for (const [key, data] of context?.previous ?? []) {
+          if (data) queryClient.setQueryData(key, data);
+        }
+      },
       onSuccess: async ({ limits }) => {
+        for (const key of [currentKey, personalKey]) {
+          queryClient.setQueryData<CloudAgentSettingsData>(key, data =>
+            data ? { ...data, modelContextLimits: limits } : data
+          );
+        }
         queryClient.setQueryData(trpc.cloudAgentSettings.getModelContextLimits.queryKey(), limits);
         await Promise.all([invalidateCurrent(), invalidatePersonal()]);
       },

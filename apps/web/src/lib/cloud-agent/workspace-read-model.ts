@@ -15,8 +15,11 @@ import { throwIfCallerAborted } from '@/lib/session-trpc-errors';
 import {
   aggregateWorkspaceActivity,
   selectVisibleWorkspaceGroups,
+  sortWorkspaceGroups,
   workspaceDestination,
+  workspaceRowComparator,
   type WorkspaceDestination,
+  type WorkspaceOrderRow,
 } from './workspace-activity';
 import { normalizeGitUrl } from '@/lib/integrations/platforms/github/normalize-git-url';
 import type { WorkspaceRegistryRow } from './worktree-session-manifest';
@@ -142,33 +145,6 @@ function classifyWorkspaces(
       { root: { ...root, destination }, layers: layers.map(row => ({ ...row, destination })) },
     ];
   });
-}
-
-function compareText(a: string, b: string) {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
-type WorkspaceSortRow = Pick<
-  ClassifiedWorkspace,
-  'worktreeId' | 'sidebarPosition' | 'createdAt' | 'lastActivityAt'
->;
-
-function workspaceComparator(order: WorkspaceOrder) {
-  return (a: WorkspaceSortRow, b: WorkspaceSortRow) => {
-    if (order === 'manual') {
-      const positions =
-        Number(a.sidebarPosition !== null) - Number(b.sidebarPosition !== null) ||
-        compareText(a.sidebarPosition ?? '', b.sidebarPosition ?? '');
-      if (positions !== 0) return positions;
-    }
-    if (order === 'activity') {
-      const activity = Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt);
-      if (activity !== 0) return activity;
-    }
-    return (
-      Date.parse(b.createdAt) - Date.parse(a.createdAt) || compareText(a.worktreeId, b.worktreeId)
-    );
-  };
 }
 
 async function hydrateWorkspaces(
@@ -319,7 +295,7 @@ export async function listWorkspaceSummaries(
     resolveWorkspaceOrder(scope.userId, input.sortMode),
   ]);
   throwIfCallerAborted(signal);
-  const compare = workspaceComparator(workspaceOrder);
+  const compare = workspaceRowComparator(workspaceOrder);
   const offset = input.cursor ?? 0;
   const limit = input.limit ?? 100;
   // Smart folders and platform filters need hydrated chat status and PR state for every group.
@@ -343,9 +319,10 @@ export async function listWorkspaceSummaries(
       : [];
     const ordered = search
       ? matching
-      : [...visible.groups]
-          .sort((a, b) => compare(a.root, b.root))
-          .flatMap(group => [group.root, ...group.layers]);
+      : sortWorkspaceGroups(visible.groups, workspaceOrder).flatMap(group => [
+          group.root,
+          ...group.layers,
+        ]);
     const selected = ordered.slice(offset, offset + limit);
     throwIfCallerAborted(signal);
     return {
@@ -388,7 +365,7 @@ export async function listWorkspaceSummaries(
   const destinationTotals = stackDestinationTotals(stacks, registryById, manualFolders);
   const legacyById = new Map(legacyRows.map(row => [row.worktreeId, row]));
 
-  type SearchCandidate = WorkspaceSortRow & { isManifest: boolean };
+  type SearchCandidate = WorkspaceOrderRow & { isManifest: boolean };
   const candidates: SearchCandidate[] = [
     ...legacyRows.map(row => ({
       worktreeId: row.worktreeId,

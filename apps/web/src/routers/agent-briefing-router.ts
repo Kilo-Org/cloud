@@ -13,7 +13,6 @@ import {
 import {
   briefingMaxDurationSecondsSchema,
   briefingPreferencesSchema,
-  briefingReportSchema,
   briefingTimezoneSchema,
   briefingWallClockSchema,
   DEFAULT_BRIEFING_SCHEDULE,
@@ -28,7 +27,9 @@ import {
   getBriefingReport,
   getBriefingSnapshotTarget,
   listBriefings,
+  loadBriefingOrganizationContext,
   loadBriefingPreferencesState,
+  personalBriefingContext,
   saveBriefingPreferences,
   type BriefingContextPreferenceRow,
   type BriefingPreferencesRow,
@@ -328,7 +329,6 @@ export const agentBriefingRouter = createTRPCRouter({
         )
         .optional()
     )
-    .output(z.object({ reports: z.array(briefingReportSchema), nextCursor: z.string().nullable() }))
     .query(async ({ ctx, input }) => {
       // The credential's signed tenant narrows the readable scopes in both
       // directions: a personal grant never lists organization briefings, and
@@ -345,11 +345,15 @@ export const agentBriefingRouter = createTRPCRouter({
             message: 'Organization does not match the credential',
           });
         }
-        return listBriefings(ctx.user.id, {
-          ...input,
-          scope: 'personal',
-          organizationId: undefined,
-        });
+        return listBriefings(
+          ctx.user.id,
+          {
+            ...input,
+            scope: 'personal',
+            organizationId: undefined,
+          },
+          { contexts: [personalBriefingContext] }
+        );
       }
       const signedOrganizationId = signedOrganizationIdFromContext(ctx);
       if (signedOrganizationId !== undefined) {
@@ -360,24 +364,44 @@ export const agentBriefingRouter = createTRPCRouter({
           });
         }
         assertSignedOrganizationScope(ctx, input?.organizationId ?? signedOrganizationId);
-        await ensureOrganizationAccess(ctx, signedOrganizationId);
-        return listBriefings(ctx.user.id, {
-          ...input,
-          scope: 'organization',
-          organizationId: signedOrganizationId,
-        });
+        const access = await loadBriefingOrganizationContext(ctx.user.id, signedOrganizationId);
+        await ensureOrganizationAccess(
+          ctx,
+          signedOrganizationId,
+          undefined,
+          access ? [{ role: access.membershipRole }] : undefined
+        );
+        return listBriefings(
+          ctx.user.id,
+          {
+            ...input,
+            scope: 'organization',
+            organizationId: signedOrganizationId,
+          },
+          { contexts: access ? [access.context] : [] }
+        );
       }
       assertSignedOrganizationScope(ctx, scope === 'personal' ? undefined : input?.organizationId);
       if (scope === 'personal') {
-        return listBriefings(ctx.user.id, {
-          ...input,
-          scope: 'personal',
-          organizationId: undefined,
-        });
+        return listBriefings(
+          ctx.user.id,
+          {
+            ...input,
+            scope: 'personal',
+            organizationId: undefined,
+          },
+          { contexts: [personalBriefingContext] }
+        );
       }
       if (input?.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-        return listBriefings(ctx.user.id, input);
+        const access = await loadBriefingOrganizationContext(ctx.user.id, input.organizationId);
+        await ensureOrganizationAccess(
+          ctx,
+          input.organizationId,
+          undefined,
+          access ? [{ role: access.membershipRole }] : undefined
+        );
+        return listBriefings(ctx.user.id, input, { contexts: access ? [access.context] : [] });
       }
       const contexts = await filterBriefingContextsBySso(ctx, await briefingContexts(ctx.user.id));
       return listBriefings(ctx.user.id, input, { contexts });
@@ -385,12 +409,12 @@ export const agentBriefingRouter = createTRPCRouter({
   get: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingRead })
     .input(reportInput)
-    .output(briefingReportSchema)
-    .query(async ({ ctx, input }) => {
-      const report = await getBriefingReport(ctx.user.id, input.reportId);
-      await assertBriefingTenant(ctx, report.context.organizationId);
-      return report;
-    }),
+    .query(({ ctx, input }) =>
+      getBriefingReport(ctx.user.id, input.reportId, {
+        authorize: ({ context, membershipRole }) =>
+          assertBriefingTenant(ctx, context.organizationId, { membershipRole }),
+      })
+    ),
   read: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingWrite })
     .input(reportInput)

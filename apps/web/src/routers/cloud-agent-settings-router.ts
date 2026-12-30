@@ -20,6 +20,7 @@ import {
 } from '@kilocode/worker-utils/sandbox-allocation';
 import {
   BuiltinAgentSettingsInputSchema,
+  canonicalRepoFullName,
   ModelContextLimitsSchema,
   autoGitSettingsSchema,
   autoGitSettingsUpdateSchema,
@@ -171,7 +172,7 @@ export const cloudAgentSettingsRouter = createTRPCRouter({
 
       const rows = new Map<string, z.infer<typeof RepositorySettingsRowSchema>>();
       const rowKey = (fullName: string, platform: RepositoryPlatform) =>
-        `${platform}:${fullName.toLowerCase()}`;
+        `${platform}:${canonicalRepoFullName(fullName)}`;
 
       for (const binding of bindings) {
         const platform = toRepositoryPlatform(binding.platform);

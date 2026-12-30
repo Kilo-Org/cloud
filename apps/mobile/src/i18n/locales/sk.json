@@ -5723,7 +5723,14 @@
     "billingDateRenewsAt": "Obnoví sa dňa",
     "attentionPastDue": "Pred {{date}} je potrebné obnoviť platbu.",
     "attentionPendingCancellation": "Prístup zostáva aktívny do {{date}}.",
-    "staleRefresh": "Nepodarilo sa obnoviť vaše plány kódovania."
+    "staleRefresh": "Nepodarilo sa obnoviť vaše plány kódovania.",
+    "cancelDialogTitle": "Zrušiť {{plan}}?",
+    "cancelDialogMessage": "Vaše predplatné {{plan}} zostáva aktívne do {{date}}. V tom okamihu sa zastaví fakturácia, Kilo vymaže nainštalovaný kľúč {{provider}}, ak ste ho nenahradili, a odvolá prihlasovacie údaje vydané pre toto predplatné.",
+    "cancelAtPeriodEnd": "Zrušiť na konci obdobia",
+    "keepSubscription": "Ponechať predplatné",
+    "cancelled": "Predplatné plánu kódovania sa zruší na konci obdobia",
+    "detailEmptyTitle": "Predplatné sa nenašlo",
+    "detailEmptyDescription": "Toto predplatné plánu kódovania už nie je dostupné."
   },
   "ssh": {
     "title": "SSH",

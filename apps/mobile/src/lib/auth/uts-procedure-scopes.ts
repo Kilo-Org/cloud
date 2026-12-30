@@ -101,6 +101,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'agentProfiles.updateMcp': KILO_API_UTS_SCOPES.agentProfilesWrite,
   'agentProfiles.updateSkill': KILO_API_UTS_SCOPES.agentProfilesWrite,
   // kilo-api:billing.read
+  'codingPlans.getSubscriptionDetail': KILO_API_UTS_SCOPES.billingRead,
   'codingPlans.listSubscriptions': KILO_API_UTS_SCOPES.billingRead,
   'computeBilling.charges': KILO_API_UTS_SCOPES.billingRead,
   'computeBilling.rates': KILO_API_UTS_SCOPES.billingRead,
@@ -124,6 +125,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'user.getCreditPurchaseReceipt': KILO_API_UTS_SCOPES.billingRead,
   'user.invoicesPage': KILO_API_UTS_SCOPES.billingRead,
   // kilo-api:billing.write
+  'codingPlans.cancel': KILO_API_UTS_SCOPES.billingWrite,
   'credits.completeAppStorePurchase': KILO_API_UTS_SCOPES.billingWrite,
   'credits.completePlayPurchase': KILO_API_UTS_SCOPES.billingWrite,
   'kiloPass.cancelScheduledChange': KILO_API_UTS_SCOPES.billingWrite,

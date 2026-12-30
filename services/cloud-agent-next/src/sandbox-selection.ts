@@ -9,12 +9,14 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { withTimeout } from '@kilocode/worker-utils';
 import {
   CLOUDFLARE_SANDBOX_SMALL_NATIVE_ALLOCATION,
+  KILO_HOSTED_REVIEW_COMPUTE_REASON,
   SELECTABLE_SANDBOX_ALLOCATIONS,
   getSandboxAllocation,
   getSandboxAllocationInstance,
   getSandboxAllocationProvider,
   getSandboxAllocationRequest,
   isSandboxAllocationAvailable,
+  reviewComputeAllocationReason,
   type CloudflareContainersInstance,
   type SandboxAllocation,
   type SandboxSelectionCapabilities,
@@ -77,8 +79,7 @@ export function isRetiredSandboxAllocation(allocation: SandboxAllocation): boole
  */
 export type SandboxAllocationCapability = 'review' | 'remediation';
 
-export const KILO_HOSTED_REVIEW_ALLOCATION_MESSAGE =
-  'Kilo-hosted container sizes are not available for code reviews. Choose Kilo default or a BYOC allocation.';
+export { KILO_HOSTED_REVIEW_COMPUTE_REASON as KILO_HOSTED_REVIEW_ALLOCATION_MESSAGE };
 
 /** Uncharged default runs do not grant access to selectable sizes or the managed API. */
 export function billingAllowsManagedSelection(admission: BillingPolicyAdmission): boolean {
@@ -93,8 +94,10 @@ export function sandboxAllocationProviderCapabilityReason(
   const provider = getSandboxAllocationProvider(allocation);
   // A review runs on the dedicated Kilo review container or the customer's own
   // BYOC compute. Kilo-hosted container sizes are not a review choice.
-  if (capability === 'review' && provider === 'cloudflare-containers') {
-    return KILO_HOSTED_REVIEW_ALLOCATION_MESSAGE;
+  if (capability === 'review') {
+    const reviewReason = reviewComputeAllocationReason(allocation);
+    if (reviewReason === undefined) return undefined;
+    if (reviewReason === KILO_HOSTED_REVIEW_COMPUTE_REASON) return reviewReason;
   }
   if (providerSupports(provider, 'scmCliTools')) return undefined;
   const { label } = PROVIDER_DESCRIPTORS[provider];

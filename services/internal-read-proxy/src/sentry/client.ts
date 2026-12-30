@@ -27,6 +27,14 @@ export const SENTRY_MAX_BYTES = 2 * 1024 * 1024;
 /** Upstream read cap for `full` issue events, whose payloads far exceed the projected response. */
 export const SENTRY_FULL_UPSTREAM_MAX_BYTES = 8 * 1024 * 1024;
 const SENTRY_TIMEOUT_MS = 15_000;
+export const SentryProjectLookupSchema = z.object({
+  id: z
+    .union([z.string(), z.number().int().nonnegative()])
+    .transform(String)
+    .refine(value => /^\d{1,20}$/.test(value)),
+  slug: z.string().min(1),
+});
+
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
 
@@ -156,10 +164,12 @@ export async function readSentryResponse(
         const refusal = mapUpstreamStatus(response.status, response.headers.get('Retry-After'));
         return { ok: false as const, refusal };
       }
+      // For a deadline provider the dynamic deadline is enforced by `outerSignal` (re-armed when
+      // a shared flight is extended), so the body read is bounded only by this attempt's timer.
       const read = await readBoundedResponse(
         response,
         maxUpstreamBytes,
-        typeof hardDeadlineMs === 'function' ? hardDeadlineMs() : startedAt + timeoutMs,
+        typeof hardDeadlineMs === 'function' ? startedAt + timeoutMs : hardDeadlineMs,
         signal
       );
       if (outerSignal?.aborted) {
@@ -373,12 +383,12 @@ export async function connectSentryArray<Payload>(
 export const SENTRY_PROJECT_ID_CACHE_TTL_MS = 5 * 60_000;
 export const SENTRY_PROJECT_ID_CACHE_MAX_ENTRIES = 100;
 const SENTRY_PROJECT_LOOKUP_MAX_BYTES = 4 * 1024 * 1024;
-const SentryProjectLookupSchema = z.object({
-  id: z.string().refine(value => /^\d{1,20}$/.test(value)),
-  slug: z.string().min(1),
-});
 
-type SentryProjectIdCacheEntry = { expiresAt: number; id: string | null };
+type SentryProjectIdCacheEntry = {
+  expiresAt: number;
+  id: string | null;
+  writeGeneration: number;
+};
 
 type SentryProjectIdFlight = {
   cacheNegative: boolean;
@@ -391,6 +401,7 @@ type SentryProjectIdFlight = {
   slugs: readonly string[];
   startedAt: number;
   waiters: number;
+  writeGeneration: number;
 };
 
 export type SentryProjectIdsOutcome =
@@ -454,7 +465,10 @@ async function fetchSentryProjectIds(args: {
           abortWithFatal(parsed.refusal);
           return { kind: 'aborted' };
         }
-        if (parsed.data.slug !== slug) return { kind: 'missing', slug };
+        if (parsed.data.slug !== slug) {
+          abortWithFatal(UPSTREAM_UNAVAILABLE);
+          return { kind: 'aborted' };
+        }
         return { id: parsed.data.id, kind: 'found', slug };
       })
     );
@@ -482,6 +496,7 @@ export class SentryProjectIdCache {
   private readonly ttlMs: number;
   private readonly maxEntries: number;
   private generation = 0;
+  private writeGeneration = 0;
 
   constructor(options: { maxEntries?: number; now?: () => number; ttlMs?: number } = {}) {
     this.now = options.now ?? Date.now;
@@ -507,8 +522,9 @@ export class SentryProjectIdCache {
     if (missing.length === 0) return { idsBySlug: cachedIds, ok: true };
     const now = this.now();
     if (args.deadlineMs <= now + 1) return { error: { status: 'timeout' }, ok: false };
-    // Flights are scoped by negative-caching policy so a route that avoids negative caching
-    // cannot silently strip or inherit it through a shared flight.
+    // Flights are scoped by negative-caching policy so a route cannot silently strip or inherit
+    // it through a shared flight; per-entry write generations keep a stale negative flight from
+    // overwriting a positive entry written concurrently by another flight.
     const key = `${cacheNegative ? 'negative' : 'positive'}\u0000${missing.join('\u0000')}`;
     let flight = this.flights.get(key);
     if (flight === undefined) {
@@ -523,6 +539,7 @@ export class SentryProjectIdCache {
         slugs: missing,
         startedAt: now,
         waiters: 0,
+        writeGeneration: this.writeGeneration,
       };
       this.flights.set(key, created);
       this.armDeadlineTimer(created, key);
@@ -607,7 +624,13 @@ export class SentryProjectIdCache {
         if (id !== undefined) {
           this.setEntry(slug, id, now);
         } else if (flight.cacheNegative) {
-          this.setEntry(slug, null, now);
+          const existing = this.entries.get(slug);
+          const overwritePositive =
+            existing !== undefined &&
+            existing.expiresAt > now &&
+            existing.id !== null &&
+            existing.writeGeneration > flight.writeGeneration;
+          if (!overwritePositive) this.setEntry(slug, null, now);
         }
       }
     }
@@ -692,8 +715,13 @@ export class SentryProjectIdCache {
   }
 
   private setEntry(slug: string, id: string | null, now: number): void {
+    this.writeGeneration += 1;
     this.entries.delete(slug);
-    this.entries.set(slug, { expiresAt: now + this.ttlMs, id });
+    this.entries.set(slug, {
+      expiresAt: now + this.ttlMs,
+      id,
+      writeGeneration: this.writeGeneration,
+    });
     while (this.entries.size > this.maxEntries) {
       const oldest = this.entries.keys().next().value;
       if (oldest === undefined) break;

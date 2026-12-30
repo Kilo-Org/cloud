@@ -6,7 +6,7 @@ import {
   organizations,
   kilocode_users,
 } from '@kilocode/db/schema';
-import { eq, and, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
+import { eq, and, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability';
 import {
   DEFAULT_GITLAB_INSTANCE_URL,
@@ -77,7 +77,7 @@ export function matchGitLabRepositoryToIntegration(
 export function buildAuthorizedGitLabIntegrationQuery(
   db: WorkerDb,
   params: GitLabLookupParams,
-  integrationId?: string
+  integrationId?: string | string[]
 ) {
   return db
     .select({
@@ -103,7 +103,17 @@ export function buildAuthorizedGitLabIntegrationQuery(
       kilocode_users,
       and(eq(kilocode_users.id, params.userId), availableAccountCondition())
     )
-    .where(and(...authorizedGitLabIntegrationConditions(params, integrationId)));
+    .where(
+      and(
+        ...authorizedGitLabIntegrationConditions(
+          params,
+          typeof integrationId === 'string' ? integrationId : undefined
+        ),
+        ...(Array.isArray(integrationId) && integrationId.length > 0
+          ? [inArray(platform_integrations.id, integrationId)]
+          : [])
+      )
+    );
 }
 
 export function isValidGitLabOrgId(orgId: string): boolean {

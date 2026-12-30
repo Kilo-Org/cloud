@@ -3,12 +3,15 @@ import { dehydrate, HydrationBoundary } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
 import { PageContainer } from '@/components/layouts/PageContainer';
 import { OrganizationByPageLayout } from '@/components/organizations/OrganizationByPageLayout';
+import { getServerComponentAuth } from '@/lib/auth/server-component-auth';
 import { createReviewDetailQueryClient } from '@/lib/code-reviews/prefetch-review-detail';
 import { CodeReviewDetailClient } from '@/app/(app)/code-reviews/[reviewId]/CodeReviewDetailClient';
 
 async function OrgCodeReviewDetailContent({ reviewId }: { reviewId: string }) {
   // Only prefetch after OrganizationByPageLayout authorizes the organization.
-  const queryClient = await createReviewDetailQueryClient(reviewId);
+  // The layout already resolved this request's auth through the same cached read.
+  const auth = await getServerComponentAuth();
+  const queryClient = await createReviewDetailQueryClient(reviewId, auth);
   return (
     <HydrationBoundary state={dehydrate(queryClient)}>
       <CodeReviewDetailClient reviewId={reviewId} />

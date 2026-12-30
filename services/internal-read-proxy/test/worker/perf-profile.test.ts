@@ -11,7 +11,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthDeps } from '../../src/auth';
 import { CF_ACCOUNT_ID, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
-import { invalidateSentryProjectIdCache, SentryProjectIdCache } from '../../src/sentry/client';
+import {
+  invalidateSentryProjectIdCache,
+  readSentryResponse,
+  SentryProjectIdCache,
+} from '../../src/sentry/client';
 import { MAX_RAW_STRING_CHARS, normalizeRepositoryFile } from '../../src/perf-profile/paths';
 import { projectSentrySpans } from '../../src/perf-profile/traces';
 import { redactSensitive } from '../../src/upstream';
@@ -763,57 +767,40 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     expect(projectUrls).not.toContain('/api/0/organizations/anaconda-nq/projects/');
   });
 
-  it('treats a direct project response with a mismatched slug as missing without aborting siblings', async () => {
+  it('fails closed and aborts sibling lookups when a direct project response mismatches its slug', async () => {
     let siblingAborted = false;
-    let lookupCalls = 0;
-    let mismatched = true;
     const fetchUpstream = vi.fn<typeof fetch>(async (input, init) => {
       const url = new URL(
         typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
       );
       const slug = url.pathname.split('/').at(-2);
-      if (url.pathname.startsWith('/api/0/projects/anaconda-nq/')) lookupCalls += 1;
       if (slug === 'kilocode-web') {
-        return Response.json(
-          mismatched ? { id: '6', slug: 'kilo-cloud-agent' } : { id: '5', slug: 'kilocode-web' }
-        );
-      }
-      if (slug === 'kilo-cloud-agent') {
-        await new Promise<void>((resolve, reject) => {
-          const signal = init?.signal;
-          const timer = setTimeout(() => {
-            signal?.removeEventListener('abort', onAbort);
-            resolve();
-          }, 100);
-          const onAbort = () => {
-            clearTimeout(timer);
-            siblingAborted = true;
-            reject(new DOMException('Aborted', 'AbortError'));
-          };
-          if (signal?.aborted) {
-            onAbort();
-            return;
-          }
-          signal?.addEventListener('abort', onAbort, { once: true });
-        });
         return Response.json({ id: '6', slug: 'kilo-cloud-agent' });
       }
-      const projectId = url.searchParams.get('project');
-      return Response.json(
-        sentrySpansPayload(projectId === '6' ? 'kilo-cloud-agent' : 'kilocode-web')
-      );
+      await new Promise<void>((resolve, reject) => {
+        const signal = init?.signal;
+        const timer = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        }, 100);
+        const onAbort = () => {
+          clearTimeout(timer);
+          siblingAborted = true;
+          reject(new DOMException('Aborted', 'AbortError'));
+        };
+        if (signal?.aborted) {
+          onAbort();
+          return;
+        }
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
+      return Response.json({ id: '5', slug: 'kilocode-web' });
     });
     const proxy = await setup(fetchUpstream, stsVerifier());
     const result = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
-    expect(result.status).toBe(404);
-    expect(result.body).toEqual({ status: 'not_found' });
-    expect(siblingAborted).toBe(false);
-    expect(lookupCalls).toBe(2);
-
-    mismatched = false;
-    const retried = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
-    expect(retried.status).toBe(200);
-    expect(lookupCalls).toBe(3);
+    expect(result.status).toBe(503);
+    expect(result.body).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
+    expect(siblingAborted).toBe(true);
   });
 
   it.each([PATHS.cloudflarePprof, PATHS.tracesWaterfall])(
@@ -1259,6 +1246,36 @@ describe('SentryProjectIdCache', () => {
     expect(sharedFetch).toHaveBeenCalledTimes(2);
   });
 
+  it('does not let a concurrent negative 404 flight overwrite a newer positive entry', async () => {
+    const positiveLookup = deferred<Response>();
+    const negativeLookup = deferred<Response>();
+    const positiveFetch = vi.fn<typeof fetch>(() => positiveLookup.promise);
+    const negativeFetch = vi.fn<typeof fetch>(() => negativeLookup.promise);
+    const cache = new SentryProjectIdCache({ now: () => Date.now(), ttlMs: 60_000 });
+
+    const positivePending = cache.resolve(
+      sentryProjectCacheArgs({ cacheNegative: false, fetchImpl: positiveFetch })
+    );
+    const negativePending = cache.resolve(
+      sentryProjectCacheArgs({ cacheNegative: true, fetchImpl: negativeFetch })
+    );
+    expect(positiveFetch).toHaveBeenCalledTimes(1);
+    expect(negativeFetch).toHaveBeenCalledTimes(1);
+
+    positiveLookup.resolve(Response.json({ id: '5', slug: 'a' }));
+    const positiveResult = await positivePending;
+    expect(positiveResult.ok && positiveResult.idsBySlug.get('a')).toBe('5');
+
+    negativeLookup.resolve(new Response(null, { status: 404 }));
+    const negativeResult = await negativePending;
+    expect(negativeResult.ok && negativeResult.idsBySlug.size).toBe(0);
+
+    const retryFetch = vi.fn<typeof fetch>();
+    const cached = await cache.resolve(sentryProjectCacheArgs({ fetchImpl: retryFetch }));
+    expect(cached.ok && cached.idsBySlug.get('a')).toBe('5');
+    expect(retryFetch).not.toHaveBeenCalled();
+  });
+
   it('does not cache project lookup failures and allows a later retry', async () => {
     let calls = 0;
     const failing = vi.fn<typeof fetch>(async () => {
@@ -1417,6 +1434,32 @@ describe('SentryProjectIdCache', () => {
     await vi.advanceTimersByTimeAsync(1_000);
     await expect(pending).resolves.toEqual({ error: { status: 'timeout' }, ok: false });
     expect(signalSeen?.aborted).toBe(true);
+  });
+
+  it('re-evaluates a provider deadline instead of snapshotting it before the body streams', async () => {
+    const encoder = new TextEncoder();
+    let deadlineMs = Date.now() + 100;
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              setTimeout(() => {
+                deadlineMs = Date.now() + 2_000;
+                controller.enqueue(encoder.encode('{"id":"5"}'));
+                controller.close();
+              }, 250);
+            },
+          })
+        )
+    );
+    const raw = await readSentryResponse(
+      { fetchImpl, token: 'synthetic-token', url: new URL('https://example.test/') },
+      1024,
+      () => deadlineMs
+    );
+    expect(raw.ok).toBe(true);
+    if (raw.ok) expect(new TextDecoder().decode(raw.bytes)).toBe('{"id":"5"}');
   });
 });
 

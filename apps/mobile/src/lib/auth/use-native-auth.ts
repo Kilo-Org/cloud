@@ -250,10 +250,10 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
          Google SDK cannot inject one. The browser sign-in page runs the authorization-code flow
          (PKCE, nonce, related-origin passkeys) for this provider instead. */
       await signInWithUts(controller.signal, { kind: 'provider', provider: 'google' });
-    } catch {
+    } catch (error) {
       // A sheet the person closed aborts the attempt; only a real failure is reported.
       if (!controller.signal.aborted) {
-        reportFailure(refusalMessage());
+        reportFailure(refusalMessage(error));
       }
     } finally {
       if (activeNativeController === controller) {
@@ -418,6 +418,17 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
           return {
             ok: false,
             message: i18n.t('authErrors.differentOauth'),
+            recovery: 'options',
+            deadEnd: true,
+          };
+        }
+        if (
+          error instanceof MobileUtsError &&
+          (error.code === 'attestation_unavailable' || error.code === 'device_attestation_refused')
+        ) {
+          return {
+            ok: false,
+            message: refusalMessage(error),
             recovery: 'options',
             deadEnd: true,
           };

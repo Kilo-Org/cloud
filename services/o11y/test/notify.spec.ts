@@ -1,10 +1,13 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import {
   buildSlackMessage,
+  sendAlertNotification,
   type AlertPayload,
   type SloAlertPayload,
   type QueueBacklogAlertPayload,
 } from '../src/alerting/notify';
+import type { O11ySecretsEnv } from '../src/secrets';
+import { stsBundle } from './sts-bundle-fixture';
 
 describe('buildSlackMessage — SLO error_rate alert', () => {
   const alert: SloAlertPayload = {
@@ -274,5 +277,54 @@ describe('buildSlackMessage — automation framing', () => {
       expect(Object.keys(body)).toEqual(['blocks']);
       expect(JSON.stringify(body)).not.toContain('bot: ');
     }
+  });
+});
+
+describe('sendAlertNotification', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('reports only the HTTP status and cancels the body on a non-OK webhook response', async () => {
+    const canary = 'CANARY_WEBHOOK_RESPONSE_MARKER_4c1e';
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(canary));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(body, { status: 500 }))
+    );
+    const env = {
+      STS: stsBundle({ O11Y_SLACK_WEBHOOK_PAGE: 'https://hooks.slack.com/page' }),
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    } as unknown as O11ySecretsEnv;
+    const alert: SloAlertPayload = {
+      alertType: 'error_rate',
+      severity: 'page',
+      provider: 'openai',
+      model: 'gpt-4',
+      clientName: 'kilo-gateway',
+      burnRate: 15.1,
+      burnRateThreshold: 14.4,
+      windowMinutes: 5,
+      totalRequests: 10_000,
+      slo: 0.999,
+      currentRate: 0.02,
+    };
+
+    const failure = await sendAlertNotification(alert, env).then(
+      () => expect.fail('expected a failure'),
+      (caught: unknown) => caught
+    );
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toBe('Slack webhook failed (500)');
+    expect((failure as Error).message).not.toContain(canary);
+    expect(cancelled).toBe(true);
   });
 });

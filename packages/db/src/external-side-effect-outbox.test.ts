@@ -6,7 +6,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import {
+  claimDueBotIdentityLinkPurges,
   claimDueInviteEmails,
+  claimDueKFactoryOrganizationErasures,
+  claimDueWebhookTriggerErasures,
   EXTERNAL_SIDE_EFFECT_OUTBOX_PURGE_LIMIT,
   INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS,
   purgeExpiredExternalSideEffectOutbox,
@@ -168,10 +171,9 @@ describe('claimDueInviteEmails', () => {
       `"external_side_effect_outbox"."operation" = 'send_org_invite_email'`
     );
     expect(whereSql).toContain(
-      `("external_side_effect_outbox"."next_attempt_at" IS NULL OR "external_side_effect_outbox"."next_attempt_at" <= now())`
+      `coalesce("external_side_effect_outbox"."next_attempt_at", '-infinity'::timestamptz) <= now()`
     );
-    expect(whereSql).not.toMatch(/coalesce/i);
-    expect(whereSql).not.toContain('-infinity');
+    expect(whereSql).not.toMatch(/IS NULL OR/);
     expect(whereSql).toContain(
       `ORDER BY "external_side_effect_outbox"."created_at" ASC, "external_side_effect_outbox"."id" ASC`
     );
@@ -186,6 +188,37 @@ describe('claimDueInviteEmails', () => {
     expect(subquerySql).toContain(`"organization_invitations"."expires_at" > now()`);
     expect(recorded.subqueryParams).toEqual([]);
   });
+});
+
+describe('outbox due-claim predicates', () => {
+  const claimCases = [
+    ['invite email', claimDueInviteEmails],
+    ['bot identity link purge', claimDueBotIdentityLinkPurges],
+    ['webhook trigger erasure', claimDueWebhookTriggerErasures],
+    ['KFactory organization erasure', claimDueKFactoryOrganizationErasures],
+  ] as const;
+
+  for (const [name, claim] of claimCases) {
+    it(`uses the coalesced due-time predicate for ${name}`, async () => {
+      const { db, recorded } = recordingClaimDatabase([]);
+      await claim(db, 10);
+
+      const whereSql = recorded.whereSql;
+      const whereParams = recorded.whereParams;
+      if (!whereSql || !whereParams) throw new Error(`expected claim predicate for ${name}`);
+
+      expect(whereSql).toContain(`"external_side_effect_outbox"."status" = 'pending'`);
+      expect(whereSql).toContain(
+        `coalesce("external_side_effect_outbox"."next_attempt_at", '-infinity'::timestamptz) <= now()`
+      );
+      expect(whereSql).not.toMatch(/IS NULL OR/);
+      expect(whereSql).toContain(
+        `ORDER BY "external_side_effect_outbox"."created_at" ASC, "external_side_effect_outbox"."id" ASC`
+      );
+      expect(whereSql).toContain('FOR UPDATE SKIP LOCKED');
+      expect(whereParams.at(-1)).toBe(10);
+    });
+  }
 });
 
 describe('external side-effect stale reclaimers', () => {
@@ -306,6 +339,20 @@ describe('external side-effect outbox partial indexes and retention', () => {
         params: [],
       },
     });
+    expect(indexes.get('IDX_external_side_effect_outbox_pending_due')).toEqual({
+      columns: [
+        'operation',
+        `coalesce("external_side_effect_outbox"."next_attempt_at", '-infinity'::timestamptz)`,
+        'created_at',
+        'id',
+      ],
+      unique: false,
+      concurrently: true,
+      where: {
+        sql: `"external_side_effect_outbox"."status" = 'pending'`,
+        params: [],
+      },
+    });
     expect(indexes.get('IDX_external_side_effect_outbox_delivered_purge')).toEqual({
       columns: ['delivered_at'],
       unique: false,
@@ -380,6 +427,23 @@ describe('external side-effect outbox partial indexes and retention', () => {
     });
   });
 
+  it('keeps the pending due index migration retry-safe', () => {
+    const sql = fs.readFileSync(
+      path.join(__dirname, 'migrations', '0648_external_side_effect_outbox_pending_due_index.sql'),
+      'utf-8'
+    );
+    expect(sql.split('--> statement-breakpoint').map(statement => statement.trim())).toEqual([
+      'COMMIT;',
+      'SET statement_timeout = 0;',
+      'SET lock_timeout = 0;',
+      'DROP INDEX CONCURRENTLY IF EXISTS "IDX_external_side_effect_outbox_pending_due";',
+      `CREATE INDEX CONCURRENTLY "IDX_external_side_effect_outbox_pending_due" ON "external_side_effect_outbox" USING btree ("operation",coalesce("next_attempt_at", '-infinity'::timestamptz),"created_at","id") WHERE "external_side_effect_outbox"."status" = 'pending';`,
+      'RESET lock_timeout;',
+      'RESET statement_timeout;',
+      'BEGIN;',
+    ]);
+  });
+
   it('keeps the latest migration snapshot aligned with the schema', async () => {
     const migrationsDir = path.join(__dirname, 'migrations');
     const journal = JSON.parse(
@@ -408,6 +472,7 @@ describe('external side-effect outbox partial indexes and retention', () => {
         'UQ_external_side_effect_outbox_invitation_id',
         'IDX_external_side_effect_outbox_status_next_attempt_at',
         'IDX_external_side_effect_outbox_pending_claim',
+        'IDX_external_side_effect_outbox_pending_due',
         'IDX_external_side_effect_outbox_delivered_purge',
         'IDX_external_side_effect_outbox_failed_purge',
         'IDX_external_side_effect_outbox_failed_operation',

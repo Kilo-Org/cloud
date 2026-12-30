@@ -15286,6 +15286,17 @@ export const external_side_effect_outbox = pgTable(
       .on(table.operation, table.created_at, table.id)
       .where(sql`${table.status} = 'pending'`)
       .concurrently(),
+    // Due-time claims skip future retry backoff rows in the index using the
+    // coalesced due expression shared by all four operations.
+    index('IDX_external_side_effect_outbox_pending_due')
+      .on(
+        table.operation,
+        sql`coalesce(${table.next_attempt_at}, '-infinity'::timestamptz)`,
+        table.created_at,
+        table.id
+      )
+      .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
     index('IDX_external_side_effect_outbox_delivered_purge')
       .on(table.delivered_at)
       .where(sql`${table.status} = 'delivered'`)

@@ -5343,7 +5343,15 @@
       },
       "skipIfRunning": "Yeqa uma ukusebenza kwangaphambilini kusaqhubeka",
       "skipIfRunningDescriptionWebhook": "Izicelo ze-webhook ziyamukelwa futhi ziyeqwa uma ukusebenza kusaqhubeka.",
-      "skipIfRunningDescriptionScheduled": "Ukusebenza okuhleliwe kuyeqwa kuze kuphele ukusebenza kwamanje."
+      "skipIfRunningDescriptionScheduled": "Ukusebenza okuhleliwe kuyeqwa kuze kuphele ukusebenza kwamanje.",
+      "sandboxHelp": "Okuzenzakalelayo kusebenzisa irepository ye-Cloud Agent yakho kanye nezimiso eziyisisekelo zenhlangano. Ukukhetha isandbox kungase kuthinte izindleko ze-Compute.",
+      "sandboxLoading": "Kulayishwa izinketho zesandbox...",
+      "sandboxLoadFailed": "Izinketho zesandbox azikwazekanga ukulayishwa. Zama futhi ukuze ushintshe isandbox, noma ukhethe Okuzenzakalelayo.",
+      "sandboxUnavailableSaved": "Isandbox egciniwe ayisanikezwa. Iyagcinwa ngaphandle uma ukhetha esinye isandbox noma Okuzenzakalelayo.",
+      "sandboxUnavailableSelected": "Isandbox ekhethiwe ayitholakali. Khetha esinye isandbox noma Okuzenzakalelayo.",
+      "sandboxRetry": "Zama futhi izinketho zesandbox",
+      "sandboxDedicatedLegacy": "I-Dedicated Standard (legacy)",
+      "sandboxUnavailableSuffix": "(ayitholakali)"
     }
   },
   "sessionShare": {

@@ -5343,7 +5343,15 @@
       },
       "skipIfRunning": "Jäta vahele, kui eelmine käivitus on veel pooleli",
       "skipIfRunningDescriptionWebhook": "Veebihaagi taotlused kinnitatakse ja jäetakse vahele, kui käivitus on pooleli.",
-      "skipIfRunningDescriptionScheduled": "Ajakavalised käivitused jäetakse vahele, kuni praegune käivitus lõpeb."
+      "skipIfRunningDescriptionScheduled": "Ajakavalised käivitused jäetakse vahele, kuni praegune käivitus lõpeb.",
+      "sandboxHelp": "Automaatne kasutab sinu Cloud Agenti hoidla ja organisatsiooni vaikeväärtusi. Liivakasti valik võib mõjutada arvutusressursside tasusid.",
+      "sandboxLoading": "Liivakasti valikute laadimine...",
+      "sandboxLoadFailed": "Liivakasti valikuid ei õnnestunud laadida. Proovi liivakasti muutmiseks uuesti või vali Automaatne.",
+      "sandboxUnavailableSaved": "Salvestatud liivakasti enam ei pakuta. See jääb alles, kui sa ei vali teist liivakasti või valikut Automaatne.",
+      "sandboxUnavailableSelected": "Valitud liivakast pole saadaval. Vali teine liivakast või Automaatne.",
+      "sandboxRetry": "Proovi liivakasti valikuid uuesti",
+      "sandboxDedicatedLegacy": "Spetsiaalne standard (pärand)",
+      "sandboxUnavailableSuffix": "(pole saadaval)"
     }
   },
   "sessionShare": {

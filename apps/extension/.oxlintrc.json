@@ -110,6 +110,10 @@
     {
       "name": "zod-utils",
       "specifier": "../../tools/oxlint/zod-utils.mjs"
+    },
+    {
+      "name": "test-hygiene",
+      "specifier": "../../tools/oxlint/test-hygiene/index.ts"
     }
   ],
   "overrides": [
@@ -156,6 +160,13 @@
         "anti-slop/no-runtime-typeof": "off",
         "anti-slop/no-unknown-returns": "off",
         "zod-utils/no-inline-zod-schema": "off"
+      }
+    },
+    {
+      "files": ["**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx"],
+      "rules": {
+        "test-hygiene/no-empty-test": "error",
+        "test-hygiene/no-tautological-expect": "error"
       }
     }
   ]

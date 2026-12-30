@@ -5254,7 +5254,15 @@
       },
       "skipIfRunning": "若先前的執行仍在進行中，則跳過",
       "skipIfRunningDescriptionWebhook": "執行進行期間，網路鉤子請求會收到確認回應並被跳過。",
-      "skipIfRunningDescriptionScheduled": "排程執行會被跳過，直到目前的執行完成。"
+      "skipIfRunningDescriptionScheduled": "排程執行會被跳過，直到目前的執行完成。",
+      "sandboxHelp": "「自動」會使用你的 Cloud Agent 儲存庫與組織預設值。沙箱選擇可能會影響運算費用。",
+      "sandboxLoading": "正在載入沙箱選項…",
+      "sandboxLoadFailed": "無法載入沙箱選項。請重試以變更沙箱，或選擇「自動」。",
+      "sandboxUnavailableSaved": "已儲存的沙箱不再提供。除非你選擇其他沙箱或「自動」，否則會保留此設定。",
+      "sandboxUnavailableSelected": "選取的沙箱無法使用。請選擇其他沙箱或「自動」。",
+      "sandboxRetry": "重試載入沙箱選項",
+      "sandboxDedicatedLegacy": "專用標準（舊版）",
+      "sandboxUnavailableSuffix": "（無法使用）"
     }
   },
   "sessionShare": {

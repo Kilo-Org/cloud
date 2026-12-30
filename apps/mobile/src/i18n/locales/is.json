@@ -5343,7 +5343,15 @@
       },
       "skipIfRunning": "Sleppa ef fyrri keyrsla er enn í gangi",
       "skipIfRunningDescriptionWebhook": "Vefkrókarbéðnum er svarað og þeim sleppt á meðan keyrsla er í gangi.",
-      "skipIfRunningDescriptionScheduled": "Tímasettum keyrslum er sleppt þar til núverandi keyrslu lýkur."
+      "skipIfRunningDescriptionScheduled": "Tímasettum keyrslum er sleppt þar til núverandi keyrslu lýkur.",
+      "sandboxHelp": "Sjálfvirkt notar sjálfgefnar stillingar geymslu og stofnunar fyrir Cloud Agent. Val á sandkassa getur haft áhrif á gjöld fyrir reikniafl.",
+      "sandboxLoading": "Hleður sandkassavalkostum...",
+      "sandboxLoadFailed": "Ekki tókst að hlaða sandkassavalkostum. Reyndu aftur til að breyta sandkassanum, eða veldu Sjálfvirkt.",
+      "sandboxUnavailableSaved": "Vistaði sandkassinn er ekki lengur í boði. Hann helst nema þú veljir annan sandkassa eða Sjálfvirkt.",
+      "sandboxUnavailableSelected": "Valdi sandkassinn er ekki tiltækur. Veldu annan sandkassa eða Sjálfvirkt.",
+      "sandboxRetry": "Reyndu aftur að hlaða sandkassavalkostum",
+      "sandboxDedicatedLegacy": "Sérstakur staðall (eldri)",
+      "sandboxUnavailableSuffix": "(ekki tiltækur)"
     }
   },
   "sessionShare": {

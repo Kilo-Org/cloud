@@ -5343,7 +5343,15 @@
       },
       "skipIfRunning": "ቀዳሚ ሩጫ አሁንም በሂደት ላይ ከሆነ ዝለል",
       "skipIfRunningDescriptionWebhook": "ሩጫ በሂደት ላይ ሳለ የዌብሁክ ጥያቄዎች እውቅና ተሰጥቷቸው ይዘለላሉ።",
-      "skipIfRunningDescriptionScheduled": "በመርሐ ግብር የሚሠሩ ሩጫዎች የአሁኑ ሩጫ እስኪጠናቀቅ ድረስ ይዘለላሉ።"
+      "skipIfRunningDescriptionScheduled": "በመርሐ ግብር የሚሠሩ ሩጫዎች የአሁኑ ሩጫ እስኪጠናቀቅ ድረስ ይዘለላሉ።",
+      "sandboxHelp": "በራስ-ሰር የCloud Agent ማከማቻዎን እና የድርጅት ነባሪዎችን ይጠቀማል። የsandbox ምርጫ የCompute ክፍያዎችን ሊነክ ይችላል።",
+      "sandboxLoading": "የsandbox አማራጮች በመጫን ላይ...",
+      "sandboxLoadFailed": "የsandbox አማራጮች ሊጫኑ አልቻሉም። sandbox ለመቀየር እንደገና ይሞክሩ፣ ወይም በራስ-ሰር ይምረጡ።",
+      "sandboxUnavailableSaved": "የተቀመጠው sandbox ከእንግዲህ አይቀርብም። ሌላ sandbox ወይም በራስ-ሰር እስካልመረጡ ድረስ ይቀመጣል።",
+      "sandboxUnavailableSelected": "የተመረጠው sandbox አይገኝም። ሌላ sandbox ወይም በራስ-ሰር ይምረጡ።",
+      "sandboxRetry": "የsandbox አማራጮችን እንደገና ይሞክሩ",
+      "sandboxDedicatedLegacy": "የተወሰነ መደበኛ (አሮጌ)",
+      "sandboxUnavailableSuffix": "(አይገኝም)"
     }
   },
   "sessionShare": {

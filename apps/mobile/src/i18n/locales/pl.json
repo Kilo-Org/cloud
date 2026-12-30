@@ -5535,7 +5535,15 @@
       },
       "skipIfRunning": "Pomiń, jeśli poprzednie uruchomienie jest wciąż w toku",
       "skipIfRunningDescriptionWebhook": "Żądania webhooka są potwierdzane i pomijane, gdy uruchomienie jest w toku.",
-      "skipIfRunningDescriptionScheduled": "Uruchomienia według harmonogramu są pomijane do czasu zakończenia bieżącego uruchomienia."
+      "skipIfRunningDescriptionScheduled": "Uruchomienia według harmonogramu są pomijane do czasu zakończenia bieżącego uruchomienia.",
+      "sandboxHelp": "Automatycznie używa domyślnych ustawień repozytorium Cloud Agent i organizacji. Wybór piaskownicy może wpłynąć na opłaty za moc obliczeniową.",
+      "sandboxLoading": "Wczytywanie opcji piaskownicy...",
+      "sandboxLoadFailed": "Nie udało się wczytać opcji piaskownicy. Spróbuj ponownie, aby zmienić piaskownicę, lub wybierz Automatycznie.",
+      "sandboxUnavailableSaved": "Zapisana piaskownica nie jest już oferowana. Zostanie zachowana, chyba że wybierzesz inną piaskownicę lub Automatycznie.",
+      "sandboxUnavailableSelected": "Wybrana piaskownica nie jest dostępna. Wybierz inną piaskownicę lub Automatycznie.",
+      "sandboxRetry": "Ponów wczytywanie opcji piaskownicy",
+      "sandboxDedicatedLegacy": "Dedykowana standardowa (starsza wersja)",
+      "sandboxUnavailableSuffix": "(niedostępna)"
     }
   },
   "sessionShare": {

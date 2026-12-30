@@ -5258,7 +5258,15 @@
       },
       "skipIfRunning": "ຂ້າມຖ້າການຣັນກ່ອນໜ້າຍັງດຳເນີນຢູ່",
       "skipIfRunningDescriptionWebhook": "ຄຳຂໍເວັບຮຸກຈະຖືກຕອບຮັບ ແລະ ຂ້າມໄປໃນຂະນະທີ່ມີການຣັນດຳເນີນຢູ່.",
-      "skipIfRunningDescriptionScheduled": "ການຣັນຕາມຕາຕະລາງຈະຖືກຂ້າມຈົນກວ່າການຣັນປັດຈຸບັນຈະສຳເລັດ."
+      "skipIfRunningDescriptionScheduled": "ການຣັນຕາມຕາຕະລາງຈະຖືກຂ້າມຈົນກວ່າການຣັນປັດຈຸບັນຈະສຳເລັດ.",
+      "sandboxHelp": "ອັດຕະໂນມັດໃຊ້ຄ່າເລີ່ມຕົ້ນຂອງບ່ອນເກັບ Cloud Agent ແລະ ອົງກອນຂອງທ່ານ. ການເລືອກ Sandbox ອາດຈະສົ່ງຜົນຕໍ່ຄ່າ Compute.",
+      "sandboxLoading": "ກຳລັງໂຫຼດຕົວເລືອກ Sandbox...",
+      "sandboxLoadFailed": "ບໍ່ສາມາດໂຫຼດຕົວເລືອກ Sandbox ໄດ້. ລອງອີກຄັ້ງເພື່ອປ່ຽນ Sandbox, ຫຼື ເລືອກອັດຕະໂນມັດ.",
+      "sandboxUnavailableSaved": "Sandbox ທີ່ບັນທຶກໄວ້ບໍ່ມີໃຫ້ໃຊ້ແລ້ວ. ມັນຈະຖືກເກັບໄວ້ ເວັ້ນເສຍແຕ່ທ່ານເລືອກ Sandbox ອື່ນ ຫຼື ອັດຕະໂນມັດ.",
+      "sandboxUnavailableSelected": "Sandbox ທີ່ເລືອກບໍ່ມີໃຫ້ໃຊ້. ເລືອກ Sandbox ອື່ນ ຫຼື ອັດຕະໂນມັດ.",
+      "sandboxRetry": "ລອງໂຫຼດຕົວເລືອກ Sandbox ອີກຄັ້ງ",
+      "sandboxDedicatedLegacy": "Dedicated Standard (ແບບເກົ່າ)",
+      "sandboxUnavailableSuffix": "(ບໍ່ມີໃຫ້ໃຊ້)"
     }
   },
   "sessionShare": {

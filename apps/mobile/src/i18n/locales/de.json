@@ -5343,7 +5343,15 @@
       },
       "skipIfRunning": "Überspringen, wenn ein vorheriger Lauf noch läuft",
       "skipIfRunningDescriptionWebhook": "Webhook-Anfragen werden bestätigt und übersprungen, solange ein Lauf läuft.",
-      "skipIfRunningDescriptionScheduled": "Geplante Läufe werden übersprungen, bis der aktuelle Lauf abgeschlossen ist."
+      "skipIfRunningDescriptionScheduled": "Geplante Läufe werden übersprungen, bis der aktuelle Lauf abgeschlossen ist.",
+      "sandboxHelp": "Automatisch verwendet die Standardwerte deines Cloud-Agent-Repositorys und deiner Organisation. Die Sandbox-Auswahl kann die Compute-Kosten beeinflussen.",
+      "sandboxLoading": "Sandbox-Optionen werden geladen...",
+      "sandboxLoadFailed": "Sandbox-Optionen konnten nicht geladen werden. Versuche es erneut, um die Sandbox zu ändern, oder wähle Automatisch.",
+      "sandboxUnavailableSaved": "Die gespeicherte Sandbox wird nicht mehr angeboten. Sie bleibt erhalten, sofern du keine andere Sandbox oder Automatisch auswählst.",
+      "sandboxUnavailableSelected": "Die ausgewählte Sandbox ist nicht verfügbar. Wähle eine andere Sandbox oder Automatisch.",
+      "sandboxRetry": "Sandbox-Optionen erneut laden",
+      "sandboxDedicatedLegacy": "Dedizierter Standard (Legacy)",
+      "sandboxUnavailableSuffix": "(nicht verfügbar)"
     }
   },
   "sessionShare": {

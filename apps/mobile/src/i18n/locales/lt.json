@@ -5535,7 +5535,15 @@
       },
       "skipIfRunning": "Praleisti, jei ankstesnis paleidimas vis dar vykdomas",
       "skipIfRunningDescriptionWebhook": "Žiniatinklio kabliuko užklausos patvirtinamos ir praleidžiamos, kol vykdomas paleidimas.",
-      "skipIfRunningDescriptionScheduled": "Suplanuoti paleidimai praleidžiami, kol baigsis dabartinis paleidimas."
+      "skipIfRunningDescriptionScheduled": "Suplanuoti paleidimai praleidžiami, kol baigsis dabartinis paleidimas.",
+      "sandboxHelp": "Automatinis naudoja jūsų Cloud Agent saugyklos ir organizacijos numatytuosius nustatymus. Smėliadėžės pasirinkimas gali turėti įtakos skaičiavimo išteklių mokesčiams.",
+      "sandboxLoading": "Įkeliamos smėliadėžės parinktys...",
+      "sandboxLoadFailed": "Nepavyko įkelti smėliadėžės parinkčių. Bandykite dar kartą, kad pakeistumėte smėliadėžę, arba pasirinkite Automatinį.",
+      "sandboxUnavailableSaved": "Išsaugota smėliadėžė nebeteikiama. Ji išliks, nebent pasirinksite kitą smėliadėžę arba Automatinį.",
+      "sandboxUnavailableSelected": "Pasirinkta smėliadėžė nepasiekiama. Pasirinkite kitą smėliadėžę arba Automatinį.",
+      "sandboxRetry": "Bandyti dar kartą įkelti smėliadėžės parinktis",
+      "sandboxDedicatedLegacy": "Dedikuota standartinė (senoji versija)",
+      "sandboxUnavailableSuffix": "(nepasiekiama)"
     }
   },
   "sessionShare": {

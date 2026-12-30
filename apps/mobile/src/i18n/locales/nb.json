@@ -5343,7 +5343,15 @@
       },
       "skipIfRunning": "Hopp over hvis en tidligere kjøring fortsatt pågår",
       "skipIfRunningDescriptionWebhook": "Webhook-forespørsler bekreftes og hoppes over mens en kjøring pågår.",
-      "skipIfRunningDescriptionScheduled": "Planlagte kjøringer hoppes over til den gjeldende kjøringen er fullført."
+      "skipIfRunningDescriptionScheduled": "Planlagte kjøringer hoppes over til den gjeldende kjøringen er fullført.",
+      "sandboxHelp": "Automatisk bruker standardverdiene for Cloud Agent-repositoriet og organisasjonen din. Valg av sandkasse kan påvirke Compute-kostnadene.",
+      "sandboxLoading": "Laster inn sandkassevalg...",
+      "sandboxLoadFailed": "Kunne ikke laste inn sandkassevalg. Prøv igjen for å endre sandkassen, eller velg Automatisk.",
+      "sandboxUnavailableSaved": "Den lagrede sandkassen tilbys ikke lenger. Den beholdes med mindre du velger en annen sandkasse eller Automatisk.",
+      "sandboxUnavailableSelected": "Valgt sandkasse er ikke tilgjengelig. Velg en annen sandkasse eller Automatisk.",
+      "sandboxRetry": "Prøv å laste inn sandkassevalg på nytt",
+      "sandboxDedicatedLegacy": "Dedicated Standard (eldre)",
+      "sandboxUnavailableSuffix": "(utilgjengelig)"
     }
   },
   "sessionShare": {

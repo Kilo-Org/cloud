@@ -5439,7 +5439,15 @@
       },
       "skipIfRunning": "Izlaist, ja iepriekšējā palaišana vēl notiek",
       "skipIfRunningDescriptionWebhook": "Tīmekļa āķa pieprasījumi tiek apstiprināti un izlaisti, kamēr notiek palaišana.",
-      "skipIfRunningDescriptionScheduled": "Palaišanas pēc grafika tiek izlaistas, līdz pašreizējā palaišana beidzas."
+      "skipIfRunningDescriptionScheduled": "Palaišanas pēc grafika tiek izlaistas, līdz pašreizējā palaišana beidzas.",
+      "sandboxHelp": "Automātiski izmanto jūsu Cloud Agent repozitoriju un organizācijas noklusējuma iestatījumus. Smilškastes izvēle var ietekmēt maksu par skaitļošanu.",
+      "sandboxLoading": "Notiek smilškastes opciju ielāde...",
+      "sandboxLoadFailed": "Neizdevās ielādēt smilškastes opcijas. Mēģiniet vēlreiz, lai mainītu smilškasti, vai izvēlieties Automātiski.",
+      "sandboxUnavailableSaved": "Saglabātā smilškaste vairs netiek piedāvāta. Tā tiek paturēta, ja vien neizvēlaties citu smilškasti vai Automātiski.",
+      "sandboxUnavailableSelected": "Izvēlētā smilškaste nav pieejama. Izvēlieties citu smilškasti vai Automātiski.",
+      "sandboxRetry": "Mēģināt vēlreiz ielādēt smilškastes opcijas",
+      "sandboxDedicatedLegacy": "Dedicētais standarts (mantojums)",
+      "sandboxUnavailableSuffix": "(nav pieejama)"
     }
   },
   "sessionShare": {

@@ -5254,7 +5254,15 @@
       },
       "skipIfRunning": "រំលងប្រសិនបើការដំណើរការមុននៅតែកំពុងដំណើរការ",
       "skipIfRunningDescriptionWebhook": "សំណើវេបហុកត្រូវបានទទួលស្គាល់ ហើយរំលង ខណៈពេលដែលការដំណើរការមួយកំពុងដំណើរការ។",
-      "skipIfRunningDescriptionScheduled": "ការដំណើរការតាមកាលវិភាគត្រូវបានរំលង រហូតដល់ការដំណើរការបច្ចុប្បន្នបញ្ចប់។"
+      "skipIfRunningDescriptionScheduled": "ការដំណើរការតាមកាលវិភាគត្រូវបានរំលង រហូតដល់ការដំណើរការបច្ចុប្បន្នបញ្ចប់។",
+      "sandboxHelp": "ស្វ័យប្រវត្តិប្រើប្រាស់ឃ្លាំង Cloud Agent និងលំនាំដើមអង្គការរបស់អ្នក។ ការជ្រើសរើស Sandbox អាចប៉ះពាល់ដល់ថ្លៃ Compute។",
+      "sandboxLoading": "កំពុងផ្ទុកជម្រើស Sandbox...",
+      "sandboxLoadFailed": "មិនអាចផ្ទុកជម្រើស Sandbox បានទេ។ ព្យាយាមម្ដងទៀតដើម្បីផ្លាស់ប្ដូរ Sandbox ឬជ្រើសរើសស្វ័យប្រវត្តិ។",
+      "sandboxUnavailableSaved": "Sandbox ដែលបានរក្សាទុកលែងត្រូវបានផ្តល់ជូនទៀតទេ។ វានឹងត្រូវបានរក្សាទុក លុះត្រាតែអ្នកជ្រើសរើស Sandbox ផ្សេងទៀត ឬស្វ័យប្រវត្តិ។",
+      "sandboxUnavailableSelected": "Sandbox ដែលបានជ្រើសរើសមិនអាចប្រើបានទេ។ សូមជ្រើសរើស Sandbox ផ្សេងទៀត ឬស្វ័យប្រវត្តិ។",
+      "sandboxRetry": "ព្យាយាមផ្ទុកជម្រើស Sandbox ម្ដងទៀត",
+      "sandboxDedicatedLegacy": "Dedicated Standard (ចាស់)",
+      "sandboxUnavailableSuffix": "(មិនអាចប្រើបាន)"
     }
   },
   "sessionShare": {

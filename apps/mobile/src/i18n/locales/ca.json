@@ -5439,7 +5439,15 @@
       },
       "skipIfRunning": "Omet si una execució anterior encara està en curs",
       "skipIfRunningDescriptionWebhook": "Les sol·licituds de ganxo web es confirmen i s'ometen mentre una execució està en curs.",
-      "skipIfRunningDescriptionScheduled": "Les execucions programades s'ometen fins que finalitzi l'execució actual."
+      "skipIfRunningDescriptionScheduled": "Les execucions programades s'ometen fins que finalitzi l'execució actual.",
+      "sandboxHelp": "Automàtic utilitza els valors predeterminats del repositori i de l'organització del teu Cloud Agent. La selecció de l'entorn aïllat pot afectar els càrrecs de computació.",
+      "sandboxLoading": "S'estan carregant les opcions de l'entorn aïllat...",
+      "sandboxLoadFailed": "No s'han pogut carregar les opcions de l'entorn aïllat. Torna-ho a provar per canviar l'entorn aïllat o tria Automàtic.",
+      "sandboxUnavailableSaved": "L'entorn aïllat desat ja no s'ofereix. Es manté tret que triïs un altre entorn aïllat o Automàtic.",
+      "sandboxUnavailableSelected": "L'entorn aïllat seleccionat no està disponible. Tria un altre entorn aïllat o Automàtic.",
+      "sandboxRetry": "Torna a provar les opcions de l'entorn aïllat",
+      "sandboxDedicatedLegacy": "Estàndard dedicat (llegat)",
+      "sandboxUnavailableSuffix": "(no disponible)"
     }
   },
   "sessionShare": {

@@ -5343,7 +5343,15 @@
       },
       "skipIfRunning": "Kapërce nëse një ekzekutim i mëparshëm është ende në vazhdim",
       "skipIfRunningDescriptionWebhook": "Kërkesat e webhook-ut konfirmohen dhe kapërcehen ndërsa një ekzekutim është në vazhdim.",
-      "skipIfRunningDescriptionScheduled": "Ekzekutimet e planifikuara kapërcehen derisa ekzekutimi aktual të përfundojë."
+      "skipIfRunningDescriptionScheduled": "Ekzekutimet e planifikuara kapërcehen derisa ekzekutimi aktual të përfundojë.",
+      "sandboxHelp": "Automatik përdor parazgjedhjet e depos dhe organizatës të Cloud Agent. Zgjedhja e sandbox-it mund të ndikojë në tarifat e Compute.",
+      "sandboxLoading": "Duke ngarkuar opsionet e sandbox-it...",
+      "sandboxLoadFailed": "Opsionet e sandbox-it nuk mund të ngarkoheshin. Provo përsëri për të ndryshuar sandbox-in, ose zgjidh Automatik.",
+      "sandboxUnavailableSaved": "Sandbox-i i ruajtur nuk ofrohet më. Ai mbahet nëse nuk zgjidh një sandbox tjetër ose Automatik.",
+      "sandboxUnavailableSelected": "Sandbox-i i zgjedhur nuk është i disponueshëm. Zgjidh një sandbox tjetër ose Automatik.",
+      "sandboxRetry": "Provo përsëri opsionet e sandbox-it",
+      "sandboxDedicatedLegacy": "Standard i dedikuar (trashëgimi)",
+      "sandboxUnavailableSuffix": "(i padisponueshëm)"
     }
   },
   "sessionShare": {

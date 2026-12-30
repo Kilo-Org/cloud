@@ -2,7 +2,7 @@ import { type SandboxAllocation } from '@kilocode/app-shared/cloud-agent';
 import { type TFunction } from 'i18next';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ScrollView, View } from 'react-native';
+import { ScrollView, type TextStyle, View } from 'react-native';
 
 import { SheetHeader } from '@/components/sheet-header';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
@@ -32,6 +32,14 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 
 type OffersState = 'loading' | 'error' | 'ready';
+
+/**
+ * Start alignment for banner copy that wraps. `auto` leaves each line on the
+ * paragraph direction the shared Text names, which is the interface's start
+ * edge (right in RTL), and it must be a style so no surrounding text class
+ * can re-centre the wrapped lines.
+ */
+const BANNER_TEXT_ALIGN = { textAlign: 'auto' } as const satisfies TextStyle;
 
 type ComputeAllocationSectionProps = Readonly<{
   scope: string;
@@ -133,8 +141,8 @@ export function ComputeAllocationSectionView({
     return (
       <Section label={computeTitle}>
         <View className="gap-1">
-          <Skeleton className="h-4 w-full max-w-sm" />
-          <Skeleton className="h-4 w-2/3 max-w-sm" />
+          <Skeleton className="h-4 w-full max-w-sm bg-muted-soft" />
+          <Skeleton className="h-4 w-2/3 max-w-sm bg-muted-soft" />
         </View>
         <RowGroup leadingTile>
           <RowSkeleton tile subtitle rowFrame />
@@ -180,6 +188,7 @@ export function ComputeAllocationSectionView({
               tone="warn"
               message={t('codeReviewer.compute.savedUnavailable')}
               className="text-sm"
+              style={BANNER_TEXT_ALIGN}
             />
             <Text
               direction={savedReason.kind === 'offer' ? 'auto' : undefined}
@@ -197,6 +206,7 @@ export function ComputeAllocationSectionView({
             tone="error"
             message={t('codeReviewer.compute.loadFailed')}
             className="min-w-0 flex-1 text-sm"
+            style={BANNER_TEXT_ALIGN}
           />
           <Button
             variant="outline"

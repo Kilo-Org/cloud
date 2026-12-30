@@ -5343,7 +5343,15 @@
       },
       "skipIfRunning": "Omitir se unha execución anterior aínda está en curso",
       "skipIfRunningDescriptionWebhook": "As solicitudes de webhook confírmase e omítense mentres hai unha execución en curso.",
-      "skipIfRunningDescriptionScheduled": "As execucións programadas omítense ata que remate a execución actual."
+      "skipIfRunningDescriptionScheduled": "As execucións programadas omítense ata que remate a execución actual.",
+      "sandboxHelp": "Automático usa os valores predeterminados do teu repositorio de Cloud Agent e da túa organización. A selección de sandbox pode afectar os cargos de Compute.",
+      "sandboxLoading": "Cargando opcións de sandbox...",
+      "sandboxLoadFailed": "Non se puideron cargar as opcións de sandbox. Volve tentalo para cambiar a sandbox ou escolle Automático.",
+      "sandboxUnavailableSaved": "A sandbox gardada xa non se ofrece. Mantense a menos que escollas outra sandbox ou Automático.",
+      "sandboxUnavailableSelected": "A sandbox seleccionada non está dispoñible. Escolle outra sandbox ou Automático.",
+      "sandboxRetry": "Tentar de novo as opcións de sandbox",
+      "sandboxDedicatedLegacy": "Estándar dedicado (legado)",
+      "sandboxUnavailableSuffix": "(non dispoñible)"
     }
   },
   "sessionShare": {

@@ -5343,7 +5343,15 @@
       },
       "skipIfRunning": "Παράλειψη εάν μια προηγούμενη εκτέλεση είναι ακόμα σε εξέλιξη",
       "skipIfRunningDescriptionWebhook": "Τα αιτήματα διαδικτυακού αγκίστρου επιβεβαιώνονται και παραλείπονται όσο μια εκτέλεση βρίσκεται σε εξέλιξη.",
-      "skipIfRunningDescriptionScheduled": "Οι προγραμματισμένες εκτελέσεις παραλείπονται μέχρι να ολοκληρωθεί η τρέχουσα εκτέλεση."
+      "skipIfRunningDescriptionScheduled": "Οι προγραμματισμένες εκτελέσεις παραλείπονται μέχρι να ολοκληρωθεί η τρέχουσα εκτέλεση.",
+      "sandboxHelp": "Το Αυτόματο χρησιμοποιεί τις προεπιλογές του αποθετηρίου και του οργανισμού σας για το Cloud Agent. Η επιλογή sandbox μπορεί να επηρεάσει τις χρεώσεις Compute.",
+      "sandboxLoading": "Φόρτωση επιλογών sandbox...",
+      "sandboxLoadFailed": "Δεν ήταν δυνατή η φόρτωση των επιλογών sandbox. Δοκιμάστε ξανά για να αλλάξετε το sandbox ή επιλέξτε Αυτόματο.",
+      "sandboxUnavailableSaved": "Το αποθηκευμένο sandbox δεν προσφέρεται πλέον. Διατηρείται εκτός αν επιλέξετε άλλο sandbox ή Αυτόματο.",
+      "sandboxUnavailableSelected": "Το επιλεγμένο sandbox δεν είναι διαθέσιμο. Επιλέξτε άλλο sandbox ή Αυτόματο.",
+      "sandboxRetry": "Δοκιμάστε ξανά τις επιλογές sandbox",
+      "sandboxDedicatedLegacy": "Αποκλειστικό Standard (παλαιού τύπου)",
+      "sandboxUnavailableSuffix": "(μη διαθέσιμο)"
     }
   },
   "sessionShare": {

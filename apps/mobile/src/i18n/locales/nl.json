@@ -5343,7 +5343,15 @@
       },
       "skipIfRunning": "Overslaan als een vorige uitvoering nog bezig is",
       "skipIfRunningDescriptionWebhook": "Webhookverzoeken worden bevestigd en overgeslagen terwijl een uitvoering bezig is.",
-      "skipIfRunningDescriptionScheduled": "Geplande uitvoeringen worden overgeslagen totdat de huidige uitvoering is afgerond."
+      "skipIfRunningDescriptionScheduled": "Geplande uitvoeringen worden overgeslagen totdat de huidige uitvoering is afgerond.",
+      "sandboxHelp": "Automatisch gebruikt je Cloud Agent-repository en de standaardinstellingen van je organisatie. Sandboxkeuze kan de compute-kosten beïnvloeden.",
+      "sandboxLoading": "Sandboxopties laden...",
+      "sandboxLoadFailed": "Sandboxopties konden niet worden geladen. Probeer het opnieuw om de sandbox te wijzigen, of kies Automatisch.",
+      "sandboxUnavailableSaved": "De opgeslagen sandbox wordt niet meer aangeboden. Deze blijft behouden tenzij je een andere sandbox of Automatisch kiest.",
+      "sandboxUnavailableSelected": "De geselecteerde sandbox is niet beschikbaar. Kies een andere sandbox of Automatisch.",
+      "sandboxRetry": "Sandboxopties opnieuw proberen",
+      "sandboxDedicatedLegacy": "Dedicated Standard (verouderd)",
+      "sandboxUnavailableSuffix": "(niet beschikbaar)"
     }
   },
   "sessionShare": {

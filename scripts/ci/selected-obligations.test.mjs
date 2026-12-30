@@ -455,9 +455,10 @@ const REVIEWED_RULES = [
     },
   },
   {
-    rule: 'mobile types_changed is the prepare-trpc job output, supplied per case',
+    rule: 'mobile types_changed is the mobile-typecheck job declaration probe output',
     check: () => {
-      assert.ok(MOB_TEXT.includes('needs.prepare-trpc.outputs.types_changed'));
+      assert.ok(MOB_TEXT.includes('needs.mobile-typecheck.outputs.types_changed'));
+      assert.ok(MOB_TEXT.includes('types_changed: ${{ steps.trpc.outputs.types_changed }}'));
     },
   },
   {
@@ -598,8 +599,6 @@ test('every companion workflow job is covered by the oracle or explicitly exclud
     {
       text: MOB_TEXT,
       covered: new Set([
-        'prepare-harness-sdk',
-        'prepare-trpc',
         'mobile-typecheck',
         'mobile-lint',
         'i18n-leftover',
@@ -1209,7 +1208,6 @@ function runCase(fixture, scratchDir, caseDef) {
           catalogs: mobOutput('catalogs'),
         },
       },
-      'prepare-trpc': { outputs: { types_changed: String(opts.typesChanged) } },
     },
   };
   // GitHub booleans reach expressions as booleans for inputs.force_full;
@@ -1339,8 +1337,6 @@ function runCase(fixture, scratchDir, caseDef) {
   }
 
   const mobileJobRows = [
-    ['prepare-harness-sdk', 'prepare-harness-sdk'],
-    ['prepare-trpc', 'prepare-trpc'],
     ['mobile-typecheck', 'mobile-typecheck'],
     ['mobile-lint', 'mobile-lint'],
     ['i18n-leftover', 'i18n-leftover'],
@@ -2417,7 +2413,7 @@ test('mobile and extension selections absent emit every identity, including on m
   const doc = buildSelectedObligations(
     baseInput({ eventName: 'merge_group', mobile: undefined, extension: undefined })
   );
-  assert.equal(rowsByFamily(doc, 'mobile').length, 13);
+  assert.equal(rowsByFamily(doc, 'mobile').length, 15);
   assert.equal(rowsByFamily(doc, 'extension').length, 6);
 });
 
@@ -2433,7 +2429,7 @@ test('mobile and extension absent emit every identity even when the main tree wa
       workspaceRows: undefined,
     })
   );
-  assert.equal(rowsByFamily(doc, 'mobile').length, 13);
+  assert.equal(rowsByFamily(doc, 'mobile').length, 15);
   assert.equal(rowsByFamily(doc, 'extension').length, 6);
   assert.deepEqual(rowsByFamily(doc, 'dedicated').sort(), [
     'dedicated/format-check',
@@ -2726,7 +2722,7 @@ test('full mode ignores narrow mobile, extension and KWF selections', () => {
       extension: { extension: false, extensionE2e: false, forceFull: false },
     })
   );
-  assert.equal(rowsByFamily(doc, 'mobile').length, 13);
+  assert.equal(rowsByFamily(doc, 'mobile').length, 15);
   assert.equal(rowsByFamily(doc, 'extension').length, 6);
   assert.equal(rowsByFamily(doc, 'web-test').length, 36);
   assert.ok(rowsByFamily(doc, 'typecheck').length > 0);
@@ -2747,7 +2743,7 @@ test('unknown event ignores narrow mobile and extension selections', () => {
       extension: { extension: false, extensionE2e: false, forceFull: false },
     })
   );
-  assert.equal(rowsByFamily(doc, 'mobile').length, 13);
+  assert.equal(rowsByFamily(doc, 'mobile').length, 15);
   assert.equal(rowsByFamily(doc, 'extension').length, 6);
 });
 

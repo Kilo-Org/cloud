@@ -5255,7 +5255,15 @@
       },
       "skipIfRunning": "Langkau jika larian sebelumnya masih berjalan",
       "skipIfRunningDescriptionWebhook": "Permintaan webhook diakui dan dilangkau semasa larian sedang berjalan.",
-      "skipIfRunningDescriptionScheduled": "Larian berjadual dilangkau sehingga larian semasa selesai."
+      "skipIfRunningDescriptionScheduled": "Larian berjadual dilangkau sehingga larian semasa selesai.",
+      "sandboxHelp": "Automatik menggunakan repositori dan pilihan lalai organisasi Cloud Agent anda. Pemilihan kotak pasir mungkin mempengaruhi caj pengkomputeran.",
+      "sandboxLoading": "Memuatkan pilihan kotak pasir...",
+      "sandboxLoadFailed": "Pilihan kotak pasir tidak dapat dimuatkan. Cuba lagi untuk menukar kotak pasir, atau pilih Automatik.",
+      "sandboxUnavailableSaved": "Kotak pasir yang disimpan tidak lagi ditawarkan. Ia dikekalkan melainkan anda memilih kotak pasir lain atau Automatik.",
+      "sandboxUnavailableSelected": "Kotak pasir yang dipilih tidak tersedia. Pilih kotak pasir lain atau Automatik.",
+      "sandboxRetry": "Cuba lagi pilihan kotak pasir",
+      "sandboxDedicatedLegacy": "Standard Berdedikasi (warisan)",
+      "sandboxUnavailableSuffix": "(tidak tersedia)"
     }
   },
   "sessionShare": {

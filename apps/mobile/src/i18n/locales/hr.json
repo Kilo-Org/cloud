@@ -5439,7 +5439,15 @@
       },
       "skipIfRunning": "Preskoči ako je prethodno pokretanje još u tijeku",
       "skipIfRunningDescriptionWebhook": "Webhook zahtjevi potvrđuju se i preskaču dok je pokretanje u tijeku.",
-      "skipIfRunningDescriptionScheduled": "Zakazana pokretanja preskaču se dok se trenutačno pokretanje ne završi."
+      "skipIfRunningDescriptionScheduled": "Zakazana pokretanja preskaču se dok se trenutačno pokretanje ne završi.",
+      "sandboxHelp": "Automatski koristi zadane postavke repozitorija i organizacije za Cloud Agent. Odabir sandboxa može utjecati na troškove za Compute.",
+      "sandboxLoading": "Učitavanje opcija sandboxa...",
+      "sandboxLoadFailed": "Opcije sandboxa nisu se mogle učitati. Pokušajte ponovno kako biste promijenili sandbox ili odaberite Automatski.",
+      "sandboxUnavailableSaved": "Spremljeni sandbox više se ne nudi. Zadržava se osim ako odaberete drugi sandbox ili Automatski.",
+      "sandboxUnavailableSelected": "Odabrani sandbox nije dostupan. Odaberite drugi sandbox ili Automatski.",
+      "sandboxRetry": "Pokušajte ponovno učitati opcije sandboxa",
+      "sandboxDedicatedLegacy": "Namjenski Standard (zastarjelo)",
+      "sandboxUnavailableSuffix": "(nedostupan)"
     }
   },
   "sessionShare": {

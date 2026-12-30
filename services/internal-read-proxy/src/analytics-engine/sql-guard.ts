@@ -154,10 +154,16 @@ export function derivedColumns(tokens: readonly Token[]): DerivedColumn[] {
     const cached = converted[index];
     if (cached !== undefined) return cached;
     const token = tokens[index];
+    // SQL brackets are subscripts, not runtime field-name lookups, so they must not opt into
+    // the dynamic-field fallback shared with APL expressions.
     const mapped: ExpressionToken =
       token.kind === 'literal'
-        ? { kind: 'other', text: '' }
-        : { kind: token.kind === 'punctuation' ? 'other' : 'name', text: token.text };
+        ? { kind: 'other', text: '', dynamic: false }
+        : {
+            kind: token.kind === 'punctuation' ? 'other' : 'name',
+            text: token.text,
+            dynamic: false,
+          };
     converted[index] = mapped;
     return mapped;
   };

@@ -5343,7 +5343,15 @@
       },
       "skipIfRunning": "Ka bood haddii socod hore uu weli socdo",
       "skipIfRunningDescriptionWebhook": "Codsiyada wicitaanka web waa la xaqiijiyaa oo la boodaa inta socodku socdo.",
-      "skipIfRunningDescriptionScheduled": "Socodyada jadwalaysan waa la boodaa ilaa socodka hadda uu dhammaado."
+      "skipIfRunningDescriptionScheduled": "Socodyada jadwalaysan waa la boodaa ilaa socodka hadda uu dhammaado.",
+      "sandboxHelp": "Otomaatig wuxuu isticmaalaa kaydkaaga Cloud Agent iyo dhaqanka ururka. Doorashada Sandbox waxay saameyn kartaa kharashyada Compute-ka.",
+      "sandboxLoading": "Ikhtiyaarada Sandbox-ka ayaa soo shubaya...",
+      "sandboxLoadFailed": "Ikhtiyaarada Sandbox-ka lama soo shubi karin. Ku celi si aad u beddesho Sandbox-ka, ama dooro Otomaatig.",
+      "sandboxUnavailableSaved": "Sandbox-ka la kaydiyay hadda lama soo bandhigo. Waa la hayaa ilaa aad doorato Sandbox kale ama Otomaatig.",
+      "sandboxUnavailableSelected": "Sandbox-ka la doortay lama heli karo. Dooro Sandbox kale ama Otomaatig.",
+      "sandboxRetry": "Ku celi ikhtiyaarada Sandbox-ka",
+      "sandboxDedicatedLegacy": "Standard gaar ah (dugsi hore)",
+      "sandboxUnavailableSuffix": "(lama heli karo)"
     }
   },
   "sessionShare": {

@@ -61,6 +61,39 @@ const sessionSyncPostgresRunner =
 const blacksmithRunner =
   /^(?:blacksmith-[a-z0-9-]+|\$\{\{ (?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+' \}\}|\$\{\{ (?:github\.event_name == 'schedule' && 'blacksmith-[a-z0-9-]+'(?: \|\| \(\(github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)\) && github\.repository == 'Kilo-Org\/cloud' && (?:startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL|\(\(startsWith\(vars\.KWF_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL\)\))\)(?: \|\| \(github\.event_name == 'pull_request' && github\.repository == 'Kilo-Org\/cloud' && github\.event\.pull_request\.head\.repo\.full_name == 'Kilo-Org\/cloud' && \(\(startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\)\))?)?|(?:inputs|matrix)\.worker == 'services\/auto-routing-benchmark' && 'blacksmith-[a-z0-9-]+'|\(github\.event_name == 'pull_request' && github\.repository == 'Kilo-Org\/cloud' && github\.event\.pull_request\.head\.repo\.full_name == 'Kilo-Org\/cloud' && \(\(startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\)\)) \|\| \(vars\.RUNNER_DEFAULT_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\}|\$\{\{ \(github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)\) && github\.repository == 'Kilo-Org\/cloud' && (?:(?:matrix\.workspace\.suite != 'python'|needs\.changes\.outputs\.browser_acl != 'true') && )?(?:\(\(matrix\.workspace\.fast == true && startsWith\(vars\.KWF_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL\)\)|startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL|\(\(startsWith\(vars\.KWF_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL\)\))(?: \|\| \(github\.event_name == 'pull_request' && github\.repository == 'Kilo-Org\/cloud' && github\.event\.pull_request\.head\.repo\.full_name == 'Kilo-Org\/cloud' && (?:(?:matrix\.workspace\.suite != 'python'|needs\.changes\.outputs\.browser_acl != 'true') && )?(?:\(\(matrix\.workspace\.fast == true && startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\)|startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL|\(\(startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\))\))? \|\| \((?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\})$/;
 
+const kwfFallbacks = [
+  "vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404'",
+  "vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404'",
+  "vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404'",
+  "vars.RUNNER_X64_LABEL || 'blacksmith-4vcpu-ubuntu-2404'",
+];
+const kwfCanonicalGuard =
+  "(github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud'";
+const kwfPrGuard =
+  "github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud'";
+const kwfTrustedFastCore =
+  "((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL))";
+const kwfTrustedWarm =
+  "startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL";
+const kwfPrFastCore =
+  "((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))";
+const kwfPrWarm =
+  "startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL";
+const kwfMixedRunner = (tier, fallback) =>
+  tier === 'fast'
+    ? `\${{ ${kwfCanonicalGuard} && ${kwfTrustedFastCore} || (${kwfPrGuard} && ${kwfPrFastCore}) || (${fallback}) }}`
+    : `\${{ ${kwfCanonicalGuard} && ${kwfTrustedWarm} || (${kwfPrGuard} && ${kwfPrWarm}) || (${fallback}) }}`;
+const defaultFallback = kwfFallbacks[0];
+const mediumFallback = kwfFallbacks[1];
+const largeFallback = kwfFallbacks[2];
+const x64Fallback = kwfFallbacks[3];
+const canonicalKwfRunner = runner =>
+  typeof runner === 'string' &&
+  kwfFallbacks.some(fallback => {
+    const allowed = [kwfMixedRunner('fast', fallback), kwfMixedRunner('warm', fallback)];
+    return allowed.includes(runner);
+  });
+
 // The tests run synchronously (spawnSync, git, files), so concurrent node:test callbacks
 // cannot overlap them in one thread. Collect each registration and run the tests on a
 // worker-thread pool; the tests are independent and create unique temporary fixtures.
@@ -260,6 +293,8 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
   const fastAggregatorRunner =
     "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || 'ubuntu-latest' }}";
   const x64Runner = "${{ vars.RUNNER_X64_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}";
+  const trufflehogRunner =
+    "${{ github.event_name == 'schedule' && 'blacksmith-2vcpu-ubuntu-2404' || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}";
   for (const file of workflows) {
     const document = load(readFileSync(new URL(file, workflowDirectory), 'utf8'));
     for (const [name, job] of Object.entries(document.jobs)) {
@@ -276,7 +311,11 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
         !allowedUbuntuAggregator &&
         !allowedSessionSyncPostgresRunner &&
         (typeof runner !== 'string' ||
-          (runner !== utsWarmRunner && runner !== x64Runner && !blacksmithRunner.test(runner)))
+          (runner !== utsWarmRunner &&
+            runner !== x64Runner &&
+            runner !== trufflehogRunner &&
+            !blacksmithRunner.test(runner) &&
+            !canonicalKwfRunner(runner)))
       ) {
         violations.push(`${location} runs-on: ${JSON.stringify(runner)}`);
       }
@@ -292,6 +331,140 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
     if (runs.using === 'composite') inspectSteps(runs.steps, location);
   }
   assert.deepEqual(violations, []);
+});
+
+const migratedKwfJobs = [
+  ['ci', 'full-tests', 'fast', mediumFallback],
+  ['kilo-mcp-catalog', 'catalog-prepare', 'warm', largeFallback],
+  ['kilo-mcp-catalog', 'catalog-verify', 'warm', largeFallback],
+  ['kilo-mcp-catalog', 'catalog-merge', 'fast', defaultFallback],
+  ['kilo-mcp-catalog', 'catalog-index-sts', 'warm', largeFallback],
+  ['check-vercel-firewall-rules', 'verify', 'fast', mediumFallback],
+  ['validate-env-vars', 'validate', 'fast', defaultFallback],
+  ['sync-env-vars', 'detect-manifest', 'fast', defaultFallback],
+  ['publish-ci-pnpm-seed', 'publish', 'fast', defaultFallback],
+  ['codeql', 'analyze', 'warm', x64Fallback],
+];
+const kwfTestLabels = {
+  KWF_FAST_RUNNER_LABEL: 'kwf-ss-fast-16vcpu',
+  KWF_WARM_RUNNER_LABEL: 'kwf-ss-warm-16vcpu',
+  KWF_PR_FAST_RUNNER_LABEL: 'kwf-ss-pr-fast-16vcpu',
+  KWF_PR_WARM_RUNNER_LABEL: 'kwf-ss-pr-warm-16vcpu',
+};
+const disabledKwfLabels = Object.fromEntries(
+  Object.keys(kwfTestLabels).map(key => [key, 'disabled'])
+);
+const routeKwfRunner = (
+  runner,
+  {
+    event = 'push',
+    repository = 'Kilo-Org/cloud',
+    ref = 'refs/heads/main',
+    head = 'Kilo-Org/cloud',
+    vars = kwfTestLabels,
+  } = {}
+) => {
+  const template = String(runner).trim();
+  if (!template.startsWith('${{')) return template;
+  return evaluateExpression(template.replace(/^\$\{\{\s*|\s*\}\}$/g, ''), {
+    github: {
+      event_name: event,
+      repository,
+      ref,
+      event: { pull_request: { head: { repo: { full_name: head } } } },
+    },
+    vars,
+  });
+};
+
+test('migrated jobs route only allowed events to KWF pools and fail closed otherwise', () => {
+  for (const [file, name, tier, fallback] of migratedKwfJobs) {
+    const location = `${file}.yml:${name}`;
+    const job = workflow(file).jobs[name];
+    assert.ok(job, `${location} exists`);
+    const runner = job['runs-on'];
+    const trusted = tier === 'fast' ? 'kwf-ss-fast-16vcpu' : 'kwf-ss-warm-16vcpu';
+    const pr = tier === 'fast' ? 'kwf-ss-pr-fast-16vcpu' : 'kwf-ss-pr-warm-16vcpu';
+    const fallbackLabel = fallback.match(/'([^']+)'/)[1];
+    for (const event of ['push', 'merge_group']) {
+      assert.equal(
+        routeKwfRunner(runner, { event }),
+        trusted,
+        `${location} routes canonical ${event} runs to the KWF ${tier} pool`
+      );
+    }
+    assert.equal(
+      routeKwfRunner(runner, { event: 'push', ref: 'refs/heads/feature' }),
+      fallbackLabel,
+      `${location} keeps non-main pushes on Blacksmith`
+    );
+    for (const event of [
+      'schedule',
+      'workflow_dispatch',
+      'workflow_call',
+      'workflow_run',
+      'issue_comment',
+    ]) {
+      assert.equal(
+        routeKwfRunner(runner, { event }),
+        fallbackLabel,
+        `${location} keeps ${event} runs on Blacksmith`
+      );
+    }
+    assert.equal(
+      routeKwfRunner(runner, { event: 'pull_request', head: 'Kilo-Org/cloud' }),
+      pr,
+      `${location} routes same-repo PRs to the KWF PR ${tier} pool`
+    );
+    assert.equal(
+      routeKwfRunner(runner, { event: 'pull_request', head: 'contributor/cloud' }),
+      fallbackLabel,
+      `${location} keeps fork PRs on Blacksmith`
+    );
+    assert.equal(
+      routeKwfRunner(runner, { event: 'push', repository: 'Kilo-Org/kilocode' }),
+      fallbackLabel,
+      `${location} keeps another repository's push on Blacksmith`
+    );
+    assert.equal(
+      routeKwfRunner(runner, { event: 'merge_group', repository: 'Kilo-Org/kilocode' }),
+      fallbackLabel,
+      `${location} keeps another repository's merge_group on Blacksmith`
+    );
+    assert.equal(
+      routeKwfRunner(runner, { event: 'pull_request', repository: 'Kilo-Org/kilocode' }),
+      fallbackLabel,
+      `${location} keeps another repository's pull_request on Blacksmith`
+    );
+    assert.equal(
+      routeKwfRunner(runner, { vars: disabledKwfLabels }),
+      fallbackLabel,
+      `${location} falls back when the KWF labels are unset`
+    );
+    assert.equal(
+      routeKwfRunner(runner, {
+        event: 'pull_request',
+        head: 'Kilo-Org/cloud',
+        vars: disabledKwfLabels,
+      }),
+      fallbackLabel,
+      `${location} falls back for PRs when the KWF labels are unset`
+    );
+    if (file === 'codeql') {
+      assert.equal(
+        fallback,
+        "vars.RUNNER_X64_LABEL || 'blacksmith-4vcpu-ubuntu-2404'",
+        `${location} uses the x64 Blacksmith fallback`
+      );
+      assert.equal(
+        routeKwfRunner(runner, { event: 'schedule' }),
+        'blacksmith-4vcpu-ubuntu-2404',
+        `${location} falls back to x64 Blacksmith for schedule runs`
+      );
+    }
+    const expected = kwfMixedRunner(tier, fallback);
+    assert.equal(runner, expected, `${location} uses the canonical KWF runner expression`);
+  }
 });
 
 // The upload's predeploy, skipped when the bundle gate already built the entry
@@ -5216,6 +5389,10 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
     const setupPnpmStep = steps.find(step => step.name === 'Setup pnpm');
     assert.ok(setupPnpmStep?.run, `${name} must bootstrap pnpm via shell step`);
     assert.match(setupPnpmStep.run, /"\$pkg_mgr" != pnpm@\*/);
+    if (name === 'validate-env-vars') {
+      assert.match(setupPnpmStep.run, /export COREPACK_HOME="\$\{RUNNER_TEMP\}\/corepack"/);
+      assert.match(setupPnpmStep.run, /mkdir -p "\$COREPACK_HOME"/);
+    }
   }
   const declaredValidateInputs = new Set(Object.keys(validateWf.on.workflow_call.inputs));
   for (const key of Object.keys(syncWf.jobs.validate.with)) {
@@ -5422,6 +5599,109 @@ test('reconcile-env-vars source_sha provenance step refuses non-main commits and
   git('checkout', '-q', mainOld);
   const okResult = runProvenance(mainOld);
   assert.equal(okResult.status, 0, okResult.stderr);
+});
+
+test('reconcile-env-vars skips a superseded automatic push apply and still fails closed on errors', t => {
+  const reconcileWf = workflow('reconcile-env-vars');
+  const steps = reconcileWf.jobs.reconcile.steps;
+  const freshnessIndex = steps.findIndex(s => s.id === 'freshness');
+  assert.ok(freshnessIndex >= 0, 'freshness step must exist');
+  const freshness = steps[freshnessIndex];
+  assert.equal(freshness.if, "inputs.mode == 'apply' && github.event_name == 'push'");
+  // Every step after freshness that could mint OIDC or apply must skip on supersession.
+  for (const step of steps.slice(freshnessIndex + 1)) {
+    assert.match(
+      String(step.if),
+      /steps\.freshness\.outputs\.superseded != 'true'/,
+      `${step.name ?? step.uses}: must skip a superseded automatic apply`
+    );
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), 'reconcile-freshness-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const remote = join(dir, 'remote.git');
+  const repo = join(dir, 'target-repo');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  execFileSync('git', ['-C', remote, 'config', 'uploadpack.allowfilter', 'true']);
+  execFileSync('git', ['clone', '-q', remote, repo]);
+  const git = (...args) =>
+    execFileSync('git', ['-C', repo, ...args], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'Test',
+        GIT_AUTHOR_EMAIL: 'test@example.invalid',
+        GIT_COMMITTER_NAME: 'Test',
+        GIT_COMMITTER_EMAIL: 'test@example.invalid',
+      },
+    }).trim();
+  git('checkout', '-qb', 'main');
+  mkdirSync(join(repo, 'config/env'), { recursive: true });
+  writeFileSync(join(repo, 'config/env/manifest.yaml'), 'v1\n');
+  writeFileSync(join(repo, 'README.md'), 'one\n');
+  git('add', '-A');
+  git('commit', '-qm', 'main 1');
+  const target = git('rev-parse', 'HEAD');
+  writeFileSync(join(repo, 'README.md'), 'two\n');
+  git('add', '-A');
+  git('commit', '-qm', 'docs only');
+  const docsOnly = git('rev-parse', 'HEAD');
+  writeFileSync(join(repo, 'config/env/manifest.yaml'), 'v2\n');
+  git('add', '-A');
+  git('commit', '-qm', 'manifest change');
+  const manifestMoved = git('rev-parse', 'HEAD');
+
+  const fetchMain = sha => {
+    git('update-ref', 'refs/remotes/origin/main', sha);
+  };
+  const runFreshness = (targetSha, output) =>
+    spawnSync('bash', ['-eo', 'pipefail', '-c', freshness.run], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: {
+        INPUTS_MODE: 'apply',
+        PATH: process.env.PATH,
+        GITHUB_OUTPUT: output,
+        TARGET_SHA: targetSha,
+        MANIFEST_PATH: 'config/env',
+        SYNC_EAS_BUILD_SECRETS: 'false',
+      },
+    });
+
+  // A newer main commit modifying the manifest supersedes the stale push apply:
+  // the step exits 0 with a notice and a superseded output, never an error.
+  fetchMain(manifestMoved);
+  const supersededOut = join(dir, 'out-superseded');
+  writeFileSync(supersededOut, '');
+  const supersededResult = runFreshness(target, supersededOut);
+  assert.equal(supersededResult.status, 0, supersededResult.stderr);
+  assert.match(supersededResult.stdout, /::notice::Skipping superseded automatic push apply/);
+  assert.equal(readFileSync(supersededOut, 'utf8').trim(), 'superseded=true');
+
+  // A newer main commit outside the manifest keeps the apply runnable.
+  fetchMain(docsOnly);
+  const freshOut = join(dir, 'out-fresh');
+  writeFileSync(freshOut, '');
+  const freshResult = runFreshness(target, freshOut);
+  assert.equal(freshResult.status, 0, freshResult.stderr);
+  assert.equal(readFileSync(freshOut, 'utf8').trim(), '');
+
+  // A push apply at live main needs no freshness check result.
+  fetchMain(target);
+  const liveOut = join(dir, 'out-live');
+  writeFileSync(liveOut, '');
+  const liveResult = runFreshness(target, liveOut);
+  assert.equal(liveResult.status, 0, liveResult.stderr);
+  assert.equal(readFileSync(liveOut, 'utf8').trim(), '');
+
+  // A git error (for example an invalid SHA) still fails closed.
+  fetchMain(manifestMoved);
+  const brokenOut = join(dir, 'out-broken');
+  writeFileSync(brokenOut, '');
+  const brokenResult = runFreshness('f'.repeat(40), brokenOut);
+  assert.notEqual(brokenResult.status, 0);
+  assert.match(brokenResult.stderr, /Could not verify manifest freshness/);
+  assert.equal(readFileSync(brokenOut, 'utf8').trim(), '');
 });
 
 test('a failed sync-vercel-env blocks both Vercel stage jobs and record-deployment', () => {
@@ -9050,6 +9330,13 @@ function evaluateExpression(expression, context) {
           take(')');
           return haystack.includes(needle);
         }
+        if (token === 'startsWith') {
+          const haystack = text(disjunction()).toLowerCase();
+          take(',');
+          const needle = text(disjunction()).toLowerCase();
+          take(')');
+          return haystack.startsWith(needle);
+        }
         throw new Error(`unsupported function ${token}`);
       }
       if (peek() === '[') {
@@ -9152,24 +9439,143 @@ test('runtime publication shares one queue and waits for the STS slot without ch
   const source = steps.find(step => step.with?.ref === '${{ needs.admit.outputs.source_sha }}');
   const tooling = steps.find(step => step.with?.path === PUBLISHER_TOOLING_PATH);
   assert.ok(source && tooling && steps.indexOf(source) < steps.indexOf(tooling));
+  assert.deepEqual(source.with, {
+    ref: '${{ needs.admit.outputs.source_sha }}',
+    'fetch-depth': 0,
+    filter: 'blob:none',
+    'persist-credentials': false,
+  });
   assert.deepEqual(tooling.with, {
     ref: '${{ github.workflow_sha }}',
     path: PUBLISHER_TOOLING_PATH,
-    'sparse-checkout': 'scripts/ci',
+    'sparse-checkout': 'scripts/ci\nservices/cloud-agent-next/scripts\n',
     'persist-credentials': false,
   });
-  assert.equal(
-    steps.find(step => step.name === 'Publish verified runtime and exact-SHA handoff')?.env
-      .SOURCE_SHA,
-    '${{ needs.admit.outputs.source_sha }}'
+  const resolve = steps.find(step => step.id === 'runtime_source');
+  assert.ok(resolve);
+  assert.equal(resolve.env.SOURCE_SHA, '${{ needs.admit.outputs.source_sha }}');
+  assert.match(
+    resolve.run,
+    /node "\$GITHUB_WORKSPACE\/\.wrangler\/runtime-publisher-workflow\/services\/cloud-agent-next\/scripts\/resolve-runtime-source-sha\.mjs" --repo "\$GITHUB_WORKSPACE" "\$SOURCE_SHA"/
   );
+  assert.ok(steps.indexOf(tooling) < steps.indexOf(resolve));
+  const publishStep = steps.find(
+    step => step.name === 'Publish verified runtime and exact-SHA handoff'
+  );
+  assert.equal(publishStep?.env.SOURCE_SHA, '${{ needs.admit.outputs.source_sha }}');
+  assert.equal(publishStep?.env.RUNTIME_SOURCE_SHA, '${{ steps.runtime_source.outputs.sha }}');
+  assert.ok(steps.indexOf(resolve) < steps.indexOf(publishStep));
   const mint = steps.find(step => step.id === 'sts');
   assert.equal(mint.env.STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT, '1');
+  assert.equal(mint.env.STS_DEPLOY_TOKEN_RATE_LIMIT_RETRY_SECONDS, '420');
   assert.ok(steps.indexOf(tooling) < steps.indexOf(mint));
   assert.equal(mint.run, `${PUBLISHER_STS_HELPER} mint`);
   const revoke = steps.at(-1);
   assert.equal(revoke.if, "always() && steps.sts.outputs.token_id != ''");
   assert.equal(revoke.run, `${PUBLISHER_STS_HELPER} revoke "$TOKEN_ID"`);
+});
+
+test('runtime publication skips all STS work when no runtime input changed', () => {
+  const admit = runtimePublish.jobs.admit;
+  assert.deepEqual(admit.outputs, {
+    source_sha: '${{ steps.admit.outputs.source_sha || steps.manual.outputs.source_sha }}',
+    needed: '${{ steps.catalog.outputs.needed }}',
+  });
+  const sourceHistory = admit.steps.find(step => step.with?.path === 'source');
+  assert.ok(sourceHistory, 'admit checks out runtime source history');
+  assert.deepEqual(sourceHistory.with, {
+    ref: '${{ steps.admit.outputs.source_sha || steps.manual.outputs.source_sha }}',
+    path: 'source',
+    'fetch-depth': 0,
+    filter: 'blob:none',
+    'sparse-checkout': 'services/cloud-agent-next/scripts\n',
+    'persist-credentials': false,
+  });
+  assert.equal(sourceHistory.env.BLACKSMITH_VM_ID, '');
+  const admitResolve = admit.steps.find(step => step.id === 'runtime_source');
+  assert.ok(admitResolve, 'admit resolves the runtime source SHA');
+  assert.equal(
+    admitResolve.env.SOURCE_SHA,
+    '${{ steps.admit.outputs.source_sha || steps.manual.outputs.source_sha }}'
+  );
+  assert.match(
+    admitResolve.run,
+    /node services\/cloud-agent-next\/scripts\/resolve-runtime-source-sha\.mjs --repo source "\$SOURCE_SHA"/
+  );
+  const markerRestore = admit.steps.find(step => step.id === 'published_marker');
+  assert.ok(markerRestore, 'admit restores the published runtime marker');
+  assert.equal(
+    markerRestore.uses,
+    'actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7'
+  );
+  assert.equal(markerRestore['continue-on-error'], true);
+  assert.deepEqual(markerRestore.with, {
+    path: '${{ runner.temp }}/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}',
+    key: 'cloud-agent-runtime-published-v1-${{ steps.runtime_source.outputs.sha }}',
+    'lookup-only': true,
+  });
+  const catalog = admit.steps.find(step => step.id === 'catalog');
+  assert.equal(catalog.run, 'node services/cloud-agent-next/scripts/runtime-publication-need.mjs');
+  assert.equal(catalog.env.RESOLVED_SHA, '${{ steps.runtime_source.outputs.sha }}');
+  assert.equal(catalog.env.PUBLISHED_CACHE_HIT, '${{ steps.published_marker.outputs.cache-hit }}');
+  const publishSteps = runtimePublish.jobs['publish-sts'].steps;
+  const publishIndex = publishSteps.findIndex(
+    step => step.name === 'Publish verified runtime and exact-SHA handoff'
+  );
+  const markerWrite = publishSteps.find(step => step.name === 'Write runtime publication marker');
+  const markerSave = publishSteps.find(step => step.name === 'Save runtime publication marker');
+  assert.ok(publishIndex >= 0 && markerWrite && markerSave);
+  assert.equal(markerWrite.env.RUNTIME_SOURCE_SHA, '${{ steps.runtime_source.outputs.sha }}');
+  assert.match(markerWrite.run, /printf '1'/);
+  assert.equal(markerSave.uses, 'actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7');
+  assert.equal(markerSave['continue-on-error'], true);
+  assert.deepEqual(markerSave.with, {
+    path: '${{ runner.temp }}/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}',
+    key: 'cloud-agent-runtime-published-v1-${{ steps.runtime_source.outputs.sha }}',
+  });
+  assert.ok(publishSteps.indexOf(markerWrite) > publishIndex);
+  assert.ok(publishSteps.indexOf(markerSave) > publishSteps.indexOf(markerWrite));
+  assert.ok(publishSteps.indexOf(markerSave) < publishSteps.length - 1);
+  assert.equal(runtimePublish.jobs['publish-handoff'], undefined);
+  assert.deepEqual(Object.keys(runtimePublish.jobs).toSorted(), ['admit', 'publish-sts']);
+  assert.equal(runtimePublish.jobs['publish-sts'].needs, 'admit');
+  assert.equal(
+    runtimePublish.jobs['publish-sts'].if,
+    "github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || needs.admit.outputs.needed == 'true')"
+  );
+});
+
+test('deploy resolves the runtime source SHA for publication and handoff only', () => {
+  const deploy = workflow('deploy-cloud-agent-next').jobs.deploy;
+  const steps = deploy.steps;
+  const checkout = steps.find(step => step.name === 'Checkout code');
+  assert.deepEqual(checkout.with, {
+    ref: '${{ inputs.source_sha || github.sha }}',
+    'fetch-depth': 0,
+    filter: 'blob:none',
+    'persist-credentials': false,
+  });
+  const resolve = steps.find(step => step.id === 'runtime_source');
+  assert.ok(resolve, 'deploy must resolve the runtime source SHA');
+  assert.equal(resolve.if, "inputs.pinned_version_id == ''");
+  assert.equal(resolve.env.SOURCE_SHA, '${{ inputs.source_sha || github.sha }}');
+  assert.match(resolve.run, /scripts\/resolve-runtime-source-sha\.mjs/);
+  assert.match(resolve.run, /--repo "\$GITHUB_WORKSPACE" "\$SOURCE_SHA"/);
+  const wait = steps.find(
+    step => step.name === 'Wait for the pinned runtime publisher before minting credentials'
+  );
+  assert.equal(wait.env.SOURCE_SHA, '${{ inputs.source_sha || github.sha }}');
+  assert.equal(wait.env.RUNTIME_SOURCE_SHA, '${{ steps.runtime_source.outputs.sha }}');
+  assert.match(wait.run, /wait-for-runtime-publication\.ts "\$SOURCE_SHA" "\$RUNTIME_SOURCE_SHA"/);
+  const prepare = steps.find(step => step.id === 'runtime');
+  assert.equal(prepare.env.SOURCE_SHA, '${{ inputs.source_sha || github.sha }}');
+  assert.equal(prepare.env.RUNTIME_SOURCE_SHA, '${{ steps.runtime_source.outputs.sha }}');
+  assert.match(
+    prepare.run,
+    /prepare-runtime-deploy\.ts "\$TARGET_ENVIRONMENT" "\$SOURCE_SHA" "\$PWD"/
+  );
+  assert.ok(steps.indexOf(resolve) < steps.indexOf(wait));
+  assert.ok(steps.indexOf(wait) < steps.indexOf(prepare));
 });
 
 test('runtime publication keeps the environment, admission and exact-SHA contract STS verifies', () => {
@@ -9319,6 +9725,7 @@ test('cloud-agent-next mints its deploy token after the runtime handoff wait', (
       step => step.name === 'Wait for the pinned runtime publisher before minting credentials'
     );
     const tooling = at(step => step.with?.path === '.wrangler/runtime-deploy-workflow');
+    const runtimeSource = at(step => step.id === 'runtime_source');
     const runtimeMint = at(step => step.id === 'sts_runtime');
     const r2 = at(step => step.id === 'r2');
     const handoff = at(step => step.id === 'runtime');
@@ -9326,7 +9733,8 @@ test('cloud-agent-next mints its deploy token after the runtime handoff wait', (
     const deployMint = at(step => step.id === 'sts');
     assert.ok(
       tooling >= 0 &&
-        tooling < publisherWait &&
+        tooling < runtimeSource &&
+        runtimeSource < publisherWait &&
         publisherWait < runtimeMint &&
         runtimeMint < r2 &&
         r2 < handoff &&
@@ -9334,7 +9742,16 @@ test('cloud-agent-next mints its deploy token after the runtime handoff wait', (
       `${id}: publisher queue wait precedes the runtime credential lifetime`
     );
     assert.equal(steps[publisherWait].env.SOURCE_SHA, '${{ inputs.source_sha || github.sha }}');
+    assert.equal(
+      steps[publisherWait].env.RUNTIME_SOURCE_SHA,
+      '${{ steps.runtime_source.outputs.sha }}'
+    );
     assert.equal(steps[publisherWait].env.GITHUB_TOKEN, '${{ github.token }}');
+    assert.equal(steps[runtimeSource].env.SOURCE_SHA, '${{ inputs.source_sha || github.sha }}');
+    assert.match(
+      steps[runtimeSource].run,
+      /node "\$GITHUB_WORKSPACE\/\.wrangler\/runtime-deploy-workflow\/services\/cloud-agent-next\/scripts\/resolve-runtime-source-sha\.mjs" --repo "\$GITHUB_WORKSPACE" "\$SOURCE_SHA"/
+    );
     assert.deepEqual(steps[tooling].with, {
       ref: '${{ github.workflow_sha }}',
       path: '.wrangler/runtime-deploy-workflow',
@@ -9348,8 +9765,9 @@ test('cloud-agent-next mints its deploy token after the runtime handoff wait', (
     assert.doesNotMatch(steps[publisherWait].run, /-f scripts\/wait-for-runtime-publication\.ts/);
     assert.match(
       steps[publisherWait].run,
-      /pnpm --dir "\$tooling\/services\/cloud-agent-next" exec tsx scripts\/wait-for-runtime-publication\.ts "\$SOURCE_SHA"/
+      /pnpm --dir "\$tooling\/services\/cloud-agent-next" exec tsx scripts\/wait-for-runtime-publication\.ts "\$SOURCE_SHA" "\$RUNTIME_SOURCE_SHA"/
     );
+    assert.equal(steps[handoff].env.RUNTIME_SOURCE_SHA, '${{ steps.runtime_source.outputs.sha }}');
     assert.match(
       steps[handoff].run,
       /timeout --kill-after=10s 55m pnpm --dir "\$GITHUB_WORKSPACE\/\.wrangler\/runtime-deploy-workflow\/services\/cloud-agent-next"/

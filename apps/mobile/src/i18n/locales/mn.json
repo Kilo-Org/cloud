@@ -5343,7 +5343,15 @@
       },
       "skipIfRunning": "Өмнөх ажиллуулалт үргэлжилж байвал алгасах",
       "skipIfRunningDescriptionWebhook": "Ажиллуулалт үргэлжилж байх үед вебхук хүсэлтүүдийг хүлээн авч, алгасна.",
-      "skipIfRunningDescriptionScheduled": "Одоогийн ажиллуулалт дуустал хуваарьт ажиллуулалтууд алгасагдана."
+      "skipIfRunningDescriptionScheduled": "Одоогийн ажиллуулалт дуустал хуваарьт ажиллуулалтууд алгасагдана.",
+      "sandboxHelp": "Автомат нь таны Cloud Agent-ийн репозитори болон байгууллагын анхдагч тохиргоог ашигладаг. Sandbox сонголт нь Compute-ийн төлбөрт нөлөөлж болно.",
+      "sandboxLoading": "Sandbox сонголтуудыг ачаалж байна...",
+      "sandboxLoadFailed": "Sandbox сонголтуудыг ачаалж чадсангүй. Sandbox-ийг өөрчлөхийн тулд дахин оролдоно уу, эсвэл Автоматыг сонгоно уу.",
+      "sandboxUnavailableSaved": "Хадгалагдсан sandbox-ийг одоо санал болгохгүй байна. Та өөр sandbox эсвэл Автомат сонгох хүртэл энэ нь хадгалагдана.",
+      "sandboxUnavailableSelected": "Сонгосон sandbox боломжгүй байна. Өөр sandbox эсвэл Автомат сонгоно уу.",
+      "sandboxRetry": "Sandbox сонголтуудыг дахин оролдох",
+      "sandboxDedicatedLegacy": "Dedicated Standard (хуучин)",
+      "sandboxUnavailableSuffix": "(боломжгүй)"
     }
   },
   "sessionShare": {

@@ -190,7 +190,11 @@ describe('ComputeAllocationSection states', () => {
   it('shows a loading skeleton when no saved allocation exists yet', async () => {
     const { root } = await renderView({ offersState: 'loading' });
 
-    expect(root.findAllByType('Skeleton')).toHaveLength(2);
+    const skeletons = root.findAllByType('Skeleton');
+    expect(skeletons).toHaveLength(2);
+    expect(skeletons.every(node => String(node.props.className).includes('bg-muted-soft'))).toBe(
+      true
+    );
     expect(root.findAllByType('RowSkeleton')).toHaveLength(1);
     expect(root.findAllByType('ConfigureRow')).toHaveLength(0);
   });
@@ -297,6 +301,10 @@ describe('ComputeAllocationSection picker choices', () => {
     expect(configureRow(root)?.props.subtitle).toBe('AWS EC2 · 4 vCPU · 16 GiB');
     expect(textValues(root)).toContain(i18n.t('codeReviewer.compute.savedUnavailable'));
     expect(textValues(root)).toContain(reason);
+    const warning = root
+      .findAllByType('Text')
+      .find(node => node.props.children === i18n.t('codeReviewer.compute.savedUnavailable'));
+    expect(warning?.props.style).toEqual({ textAlign: 'auto' });
 
     const saved = choiceRow(root, 'AWS EC2 · 4 vCPU · 16 GiB');
     expect(saved?.props.selected).toBe(true);

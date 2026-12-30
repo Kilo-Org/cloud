@@ -406,7 +406,7 @@ export function redirectSystemPath({
     // Dev-only triggers status filter states
     // (`kiloapp:///dev/triggers-status-filter-fixture/<state>`).
     const triggersStatusFilterFixture =
-      /(?:^|\/)dev\/triggers-status-filter-fixture\/(all|active|inactive|filtered-empty)\/?$/.exec(
+      /(?:^|\/)dev\/triggers-status-filter-fixture\/(all|active|inactive|filtered-empty|loading)\/?$/.exec(
         path
       );
     if (triggersStatusFilterFixture) {

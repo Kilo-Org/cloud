@@ -10,7 +10,7 @@
 
 import { type Href, useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
-import { type ReactNode, useState } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { Pressable, View } from 'react-native';
 
 import { EmptyState, StateAction } from '@/components/empty-state';
@@ -25,7 +25,8 @@ import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { renderRowTrailing } from '@/components/ui/row-trailing';
 import { Section } from '@/components/ui/section';
-import { SegmentedControl } from '@/components/ui/segmented-control';
+import { SEGMENTED_FRAME_HEIGHT_CLASS, SegmentedControl } from '@/components/ui/segmented-control';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { ICON_TARGET_BOX_CLASS, TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { copyWebhookUrl } from '@/lib/cloud-triggers/copy-webhook-url';
@@ -183,6 +184,14 @@ export function TriggersListView({
   const colors = useThemeColors();
   const [statusFilter, setStatusFilter] = useState<TriggersStatusFilter>(initialFilter);
 
+  // The filter bar hides in the true-empty state, so a filter selected before
+  // the last trigger disappeared cannot outlive it and hide the next one.
+  useEffect(() => {
+    if (state.kind === 'empty') {
+      setStatusFilter(initialFilter);
+    }
+  }, [initialFilter, state.kind]);
+
   const filterOptions = [
     { value: 'all', label: t('common.all'), testID: 'triggers-filter-all' },
     {
@@ -277,6 +286,29 @@ export function TriggersListView({
       );
   }
 
+  let filterBar: ReactNode = null;
+  if (state.kind === 'loading') {
+    filterBar = (
+      <View className="gap-2">
+        <Skeleton className={cn(SEGMENTED_FRAME_HEIGHT_CLASS, 'w-full rounded-lg')} />
+        <Skeleton className="h-4 w-24" />
+      </View>
+    );
+  } else if (filteredCountLabel !== null) {
+    filterBar = (
+      <View className="gap-2">
+        <SegmentedControl
+          options={filterOptions}
+          value={statusFilter}
+          onChange={setStatusFilter}
+          accessibilityLabel={t('cloudAgent.triggers.filterA11y')}
+          semantics="tabs"
+        />
+        <Text variant="caption">{filteredCountLabel}</Text>
+      </View>
+    );
+  }
+
   return (
     <View className="flex-1 bg-background">
       <ScreenHeader
@@ -297,18 +329,7 @@ export function TriggersListView({
         >
           <Section>
             <Text variant="muted">{t('cloudAgent.triggers.subtitle')}</Text>
-            {filteredCountLabel === null ? null : (
-              <View className="gap-2">
-                <SegmentedControl
-                  options={filterOptions}
-                  value={statusFilter}
-                  onChange={setStatusFilter}
-                  accessibilityLabel={t('cloudAgent.triggers.filterA11y')}
-                  semantics="tabs"
-                />
-                <Text variant="caption">{filteredCountLabel}</Text>
-              </View>
-            )}
+            {filterBar}
             <View className={BODY_BAND_CLASS} testID="triggers-list-body">
               {body}
             </View>

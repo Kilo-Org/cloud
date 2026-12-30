@@ -134,7 +134,10 @@ vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/switch', () => ({ Switch: 'Switch' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/section', () => ({ Section: 'Section' }));
-vi.mock('@/components/ui/segmented-control', () => ({ SegmentedControl: 'SegmentedControl' }));
+vi.mock('@/components/ui/segmented-control', () => ({
+  SEGMENTED_FRAME_HEIGHT_CLASS: 'min-h-[55px]',
+  SegmentedControl: 'SegmentedControl',
+}));
 vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
 vi.mock('@/components/ui/row-skeleton', () => ({ RowSkeleton: 'RowSkeleton' }));
 vi.mock('@/components/ui/icon-tile', () => ({ IconTile: 'IconTile' }));
@@ -146,6 +149,7 @@ vi.mock('@/lib/font-scale/system-font-scale-context', async importOriginal => ({
 vi.mock('@/lib/narrow-layout', () => ({ isNarrowLayout: () => false }));
 
 const SWITCH = 'Switch' as ElementType;
+const SKELETON = 'Skeleton' as ElementType;
 const PRESSABLE = 'Pressable' as ElementType;
 const TEXT = 'Text' as ElementType;
 const SEGMENTED = 'SegmentedControl' as ElementType;
@@ -157,6 +161,13 @@ async function mount(): Promise<ReactTestRenderer['root']> {
   const view = await renderWithProviders(createElement(TriggersListScreen, {}));
   renderer = view.renderer;
   return view.renderer.root;
+}
+
+function currentRoot(): ReactTestRenderer['root'] {
+  if (!renderer) {
+    throw new Error('TriggersListScreen is not mounted');
+  }
+  return renderer.root;
 }
 
 function textValues(root: ReactTestRenderer['root']): unknown[] {
@@ -379,6 +390,41 @@ describe('TriggersListScreen status filter', () => {
     expect(root.findByType(SEGMENTED).props.value).toBe('all');
     expect(rowLabels(root)).toEqual(['trigger-a']);
     expect(root.findAllByType(EMPTY_STATE)).toEqual([]);
+  });
+
+  it('resets the filter after a true-empty list so returning rows start on All', async () => {
+    const root = await mount();
+
+    selectFilter(root, 'inactive');
+    expect(root.findByType(SEGMENTED).props.value).toBe('inactive');
+
+    fixture.list.data = [];
+    act(() => {
+      renderer?.update(createElement(TriggersListScreen, {}));
+    });
+    expect(root.findAllByType(SEGMENTED)).toEqual([]);
+
+    fixture.list.data = fixture.rows;
+    act(() => {
+      renderer?.update(createElement(TriggersListScreen, {}));
+    });
+    const restored = currentRoot();
+    expect(restored.findByType(SEGMENTED).props.value).toBe('all');
+    expect(rowLabels(restored)).toEqual(['trigger-a', 'trigger-b']);
+  });
+
+  it('reserves the filter bar frame while loading', async () => {
+    fixture.list.isPending = true;
+    fixture.list.data = [];
+    const root = await mount();
+
+    const classes = root.findAllByType(SKELETON).map(node => String(node.props.className));
+    expect(classes).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('min-h-[55px]'),
+        expect.stringMatching(/(^| )h-4 w-24( |$)/),
+      ])
+    );
   });
 
   it('names the active filtered-empty state specifically', async () => {

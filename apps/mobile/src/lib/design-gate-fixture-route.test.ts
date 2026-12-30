@@ -30,7 +30,7 @@ describe('designGateFixtureRoute', () => {
     }
   );
 
-  it.each(['all', 'active', 'inactive', 'filtered-empty'])(
+  it.each(['all', 'active', 'inactive', 'filtered-empty', 'loading'])(
     'routes the triggers status filter fixture state %s',
     state => {
       expect(designGateFixtureRoute(`/dev/triggers-status-filter-fixture/${state}`)).toBe(

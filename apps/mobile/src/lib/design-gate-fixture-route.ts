@@ -6,7 +6,7 @@ const BYOK_KILO_CREDITS_FALLBACK_FIXTURE =
 const CODE_REVIEWER_AUTO_RESOLVE_FIXTURE =
   /(?:^|\/)dev\/code-reviewer-auto-resolve-fixture\/([^/?#]+)\/?$/;
 const TRIGGERS_STATUS_FILTER_FIXTURE =
-  /(?:^|\/)dev\/triggers-status-filter-fixture\/(all|active|inactive|filtered-empty)\/?$/;
+  /(?:^|\/)dev\/triggers-status-filter-fixture\/(all|active|inactive|filtered-empty|loading)\/?$/;
 
 /**
  * The development-only design-gate fixture routes that map a link state onto

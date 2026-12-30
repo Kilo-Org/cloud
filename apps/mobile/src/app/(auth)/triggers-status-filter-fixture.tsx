@@ -8,9 +8,14 @@ import {
 import { type CloudTriggerListRow } from '@/lib/cloud-triggers/trigger-draft';
 import { TabBarLabelContext } from '@/lib/tab-bar-clearance';
 
-type TriggersStatusFilterFixtureState = 'all' | 'active' | 'inactive' | 'filtered-empty';
+type TriggersStatusFilterFixtureState =
+  | 'all'
+  | 'active'
+  | 'inactive'
+  | 'filtered-empty'
+  | 'loading';
 
-const FIXTURE_STATES = ['all', 'active', 'inactive', 'filtered-empty'] as const;
+const FIXTURE_STATES = ['all', 'active', 'inactive', 'filtered-empty', 'loading'] as const;
 
 function isTriggersStatusFilterFixtureState(
   value: string | undefined
@@ -58,6 +63,12 @@ type TriggersStatusFilterFixtureProps = Readonly<{
 }>;
 
 function fixtureProps(state: TriggersStatusFilterFixtureState): TriggersStatusFilterFixtureProps {
+  if (state === 'loading') {
+    return {
+      state: { kind: 'loading' },
+      initialFilter: 'all',
+    };
+  }
   if (state === 'all') {
     return {
       state: { kind: 'rows', triggers: [ACTIVE_TRIGGER, INACTIVE_TRIGGER] },
@@ -102,6 +113,7 @@ export default function TriggersStatusFilterFixtureRoute() {
   return (
     <TabBarLabelContext value={null}>
       <TriggersListView
+        key={fixtureState}
         state={props.state}
         initialFilter={props.initialFilter}
         onNew={noop}

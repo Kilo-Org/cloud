@@ -818,3 +818,41 @@ describe('useNativeAuth pending account link', () => {
     expect(announcingToast.success).not.toHaveBeenCalled();
   });
 });
+
+describe('device attestation refusal recovery guidance', () => {
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('surfaces localized admissionRequired guidance on requestEmailCode when Play Integrity is unavailable or refused', async () => {
+    const resultRef = await mountNativeAuth();
+
+    mockStartEmailSignIn.mockRejectedValueOnce(new MobileUtsError('attestation_unavailable'));
+    await act(async () => {
+      await mounted(resultRef).requestEmailCode('user@example.com');
+    });
+    expect(toast.error).toHaveBeenLastCalledWith(i18n.t('authErrors.admissionRequired'));
+
+    mockStartEmailSignIn.mockRejectedValueOnce(new MobileUtsError('device_attestation_refused'));
+    await act(async () => {
+      await mounted(resultRef).requestEmailCode('user@example.com');
+    });
+    expect(toast.error).toHaveBeenLastCalledWith(i18n.t('authErrors.admissionRequired'));
+  });
+
+  it('offers More sign-in options recovery on verifyEmailCode for device attestation refusal', async () => {
+    const resultRef = await mountNativeAuth();
+    mockCompleteSignIn.mockRejectedValueOnce(new MobileUtsError('device_attestation_refused'));
+
+    let outcome: unknown = undefined;
+    await act(async () => {
+      outcome = await mounted(resultRef).verifyEmailCode('user@example.com', '123456');
+    });
+    expect(outcome).toEqual({
+      ok: false,
+      message: i18n.t('authErrors.admissionRequired'),
+      recovery: 'options',
+      deadEnd: true,
+    });
+  });
+});

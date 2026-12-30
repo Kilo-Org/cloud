@@ -11,6 +11,9 @@ import {
   CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE,
   CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE,
   CONTRIBUTOR_CHAMPION_EVENT_SCOPE,
+  BOT_REQUEST_USER_SCOPE,
+  BOT_REQUEST_SESSION_USER_SCOPE,
+  BOT_REQUEST_SESSION_ORG_SCOPE,
   IDENTITY_FIELDS,
   LEGACY_SOURCE_FIELDS,
   SOURCE_MANIFEST,
@@ -123,6 +126,9 @@ describe('warehouse scoping guard', () => {
     [CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE]: /FROM contributor_champion_memberships\b/,
     [CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE]: /FROM contributor_champion_contributors\b/,
     [CONTRIBUTOR_CHAMPION_EVENT_SCOPE]: /FROM contributor_champion_events\b/,
+    [BOT_REQUEST_USER_SCOPE]: /FROM bot_requests\b/,
+    [BOT_REQUEST_SESSION_USER_SCOPE]: /FROM bot_request_cloud_agent_sessions\b/,
+    [BOT_REQUEST_SESSION_ORG_SCOPE]: /FROM bot_request_cloud_agent_sessions\b/,
   } as const;
 
   it.each(Object.entries(sourceQueries))('%s pairs its predicate with its table', (name, query) => {
@@ -144,7 +150,13 @@ describe('warehouse scoping guard', () => {
   it.each(Object.entries(sourceQueryScopes))(
     '%s scopes on the owner column its name claims',
     (name, scope) => {
-      if (name.endsWith('OrgQuery')) expect(scope).toBe('organization_id = $1');
+      if (name.endsWith('OrgQuery')) {
+        if (name === 'botRequestCloudAgentSessionOrgQuery') {
+          expect(scope).toBe(BOT_REQUEST_SESSION_ORG_SCOPE);
+        } else {
+          expect(scope).toBe('organization_id = $1');
+        }
+      }
       if (name.endsWith('UserQuery')) {
         if (name === 'contributorChampionContributorUserQuery') {
           expect(scope).toBe(CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE);
@@ -152,6 +164,10 @@ describe('warehouse scoping guard', () => {
           expect(scope).toBe(CONTRIBUTOR_CHAMPION_EVENT_SCOPE);
         } else if (name === 'contributorChampionMembershipUserQuery') {
           expect(scope).toBe(CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE);
+        } else if (name === 'botRequestUserQuery') {
+          expect(scope).toBe(BOT_REQUEST_USER_SCOPE);
+        } else if (name === 'botRequestCloudAgentSessionUserQuery') {
+          expect(scope).toBe(BOT_REQUEST_SESSION_USER_SCOPE);
         } else {
           expect(scope).toBe('kilo_user_id = $1');
         }
@@ -268,7 +284,9 @@ describe('warehouse scoping guard', () => {
         definition => definition.table === adapter.warehouseTable
       );
       const hasOrganizationQuery = definitions.some(
-        definition => definition.scope === 'organization_id = $1'
+        definition =>
+          definition.scope === 'organization_id = $1' ||
+          definition.scope === BOT_REQUEST_SESSION_ORG_SCOPE
       );
       expect(USER_ONLY_SOURCES.has(adapter.name)).toBe(!hasOrganizationQuery);
     }
@@ -527,6 +545,9 @@ describe('warehouse availability probe', () => {
       'contributor_champion_contributors',
       'contributor_champion_events',
       'contributor_champion_memberships',
+      'bot_requests',
+      'bot_request_cloud_agent_sessions',
+      'agent_briefing_snapshots',
       'api_request_log_2',
     ]);
   });
@@ -604,6 +625,9 @@ describe('source adapters', () => {
       'contributor_champion_contributors',
       'contributor_champion_events',
       'contributor_champion_memberships',
+      'bot_requests',
+      'bot_request_cloud_agent_sessions',
+      'agent_briefing_snapshots',
       'api_request_log_2',
     ]);
   });
@@ -3396,6 +3420,277 @@ describe('contributor champion sources', () => {
         'merged_at',
       ])
     );
+  });
+});
+
+describe('bot requests, child sessions, and briefing snapshot export', () => {
+  const BOT_REQUEST_ROW = {
+    id: '33333333-3333-4333-8333-333333333333',
+    created_by: 'owner-user',
+    organization_id: 'org-1',
+    platform_integration_id: '11111111-1111-4111-8111-111111111111',
+    platform: 'slack',
+    platform_thread_id: 'thread-1',
+    platform_message_id: 'message-1',
+    user_message: 'Synthetic bot request prompt canary',
+    status: 'completed',
+    error_message: 'Synthetic bot request error canary',
+    model_used: 'synthetic/model',
+    steps: [{ label: 'Synthetic bot step canary' }],
+    cloud_agent_session_id: 'cloud-session-1',
+    response_time_ms: 1234,
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:01:00.000Z',
+  };
+
+  const BOT_REQUEST_SESSION_ROW = {
+    id: '44444444-4444-4444-8444-444444444444',
+    bot_request_id: BOT_REQUEST_ROW.id,
+    spawn_group_id: '55555555-5555-4555-8555-555555555555',
+    cloud_agent_session_id: 'cloud-session-1',
+    kilo_session_id: 'kilo-session-1',
+    execution_id: 'execution-1',
+    status: 'completed',
+    mode: 'code',
+    github_repo: 'example/repo',
+    gitlab_project: null,
+    callback_step: 2,
+    error_message: 'Synthetic session error canary',
+    final_message: 'Synthetic final message canary',
+    final_message_fetched_at: '2026-01-01T00:02:00.000Z',
+    final_message_error: 'Synthetic final message error canary',
+    terminal_at: '2026-01-01T00:03:00.000Z',
+    continuation_started_at: null,
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:01:00.000Z',
+  };
+
+  const BRIEFING_SNAPSHOT_ROW = {
+    id: '66666666-6666-4666-8666-666666666666',
+    kilo_user_id: 'owner-user',
+    organization_id: 'org-1',
+    context_key: 'personal',
+    timezone: 'Europe/Amsterdam',
+    language: 'en',
+    local_date: '2026-01-01',
+    captured_at: '2026-01-01T05:00:00.000Z',
+    night_start_at: '2026-01-01T00:00:00.000Z',
+    cutoff_at: '2026-01-01T04:00:00.000Z',
+    morning_end_at: '2026-01-01T06:00:00.000Z',
+    published_at: '2026-01-01T05:05:00.000Z',
+    read_at: null,
+    dismissed_at: null,
+    facts: { scorecard: { marker: 'Synthetic briefing facts canary' } },
+    summary: { text: 'Synthetic briefing summary canary' },
+    notification_sent_at: '2026-01-01T05:06:00.000Z',
+    expires_at: '2026-01-31T05:00:00.000Z',
+    job_due_at: '2026-01-01T05:00:00.000Z',
+    next_charge_check_at: '2026-01-02T05:00:00.000Z',
+    created_at: '2026-01-01T05:00:00.000Z',
+    updated_at: '2026-01-01T05:00:01.000Z',
+  };
+
+  it('scopes bot requests per subject and omits owner columns and row timestamps', async () => {
+    const { adapters, warehouseCalls } = harness([BOT_REQUEST_ROW]);
+    const adapter = requireAdapter(adapters, 'bot_requests');
+
+    const userPage = await adapter.readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['cursor-id'] },
+      limit: 100,
+    });
+    const orgPage = await adapter.readPage?.(ORG_READ_PAGE_INPUT);
+
+    expect(adapter.pageSize).toBe(250);
+    expect(warehouseCalls[0]?.text).toContain('WHERE created_by = $1');
+    expect(warehouseCalls[0]?.text).toContain('id::text > $2::text');
+    expect(warehouseCalls[0]?.text).toContain('ORDER BY id::text');
+    expect(warehouseCalls[0]?.text).not.toContain('organization_id');
+    expect(warehouseCalls[0]?.values).toEqual(['owner-user', 'cursor-id', 100]);
+    expect(warehouseCalls[1]?.text).toContain('WHERE organization_id = $1');
+    expect(warehouseCalls[1]?.text).not.toContain('created_by');
+    expect(warehouseCalls[1]?.values).toEqual(['org-1', null, 100]);
+
+    const fields = userPage?.records.map(record => record.field) ?? [];
+    expect(fields).toEqual([
+      'platform_integration_id',
+      'platform',
+      'platform_thread_id',
+      'platform_message_id',
+      'user_message',
+      'status',
+      'error_message',
+      'model_used',
+      'steps',
+      'cloud_agent_session_id',
+      'response_time_ms',
+    ]);
+    for (const omitted of ['created_by', 'organization_id', 'created_at', 'updated_at']) {
+      expect(fields).not.toContain(omitted);
+    }
+    const byField = new Map(userPage?.records.map(record => [record.field, record.value]));
+    expect(byField.get('user_message')).toBe('Synthetic bot request prompt canary');
+    expect(byField.get('error_message')).toBe('Synthetic bot request error canary');
+    expect(byField.get('steps')).toBe('[{"label":"Synthetic bot step canary"}]');
+    expect(byField.get('response_time_ms')).toBe('1234');
+    expect(orgPage?.records).toHaveLength(fields.length);
+  });
+
+  it('exports child session final messages, scopes through the parent request, and omits row timestamps', async () => {
+    const { adapters, warehouseCalls } = harness([BOT_REQUEST_SESSION_ROW]);
+    const adapter = requireAdapter(adapters, 'bot_request_cloud_agent_sessions');
+
+    const userPage = await adapter.readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['cursor-id'] },
+      limit: 50,
+    });
+    const orgPage = await adapter.readPage?.(ORG_READ_PAGE_INPUT);
+
+    expect(adapter.pageSize).toBe(50);
+    expect(warehouseCalls[0]?.text).toContain(
+      'WHERE bot_request_id IN (SELECT id FROM bot_requests WHERE created_by = $1)'
+    );
+    expect(warehouseCalls[0]?.text).not.toContain('organization_id');
+    expect(warehouseCalls[0]?.text).toContain('id::text > $2::text');
+    expect(warehouseCalls[0]?.text).toContain('ORDER BY id::text');
+    expect(warehouseCalls[0]?.values).toEqual(['owner-user', 'cursor-id', 50]);
+    expect(warehouseCalls[1]?.text).toContain(
+      'WHERE bot_request_id IN (SELECT id FROM bot_requests WHERE organization_id = $1)'
+    );
+    expect(warehouseCalls[1]?.text).not.toContain('created_by');
+    expect(warehouseCalls[1]?.values).toEqual(['org-1', null, 100]);
+
+    const fields = userPage?.records.map(record => record.field) ?? [];
+    expect(fields).toEqual([
+      'bot_request_id',
+      'spawn_group_id',
+      'cloud_agent_session_id',
+      'kilo_session_id',
+      'execution_id',
+      'status',
+      'mode',
+      'github_repo',
+      'gitlab_project',
+      'callback_step',
+      'error_message',
+      'final_message',
+      'final_message_fetched_at',
+      'final_message_error',
+      'terminal_at',
+      'continuation_started_at',
+    ]);
+    for (const omitted of ['created_at', 'updated_at', 'created_by', 'organization_id']) {
+      expect(fields).not.toContain(omitted);
+    }
+    const byField = new Map(userPage?.records.map(record => [record.field, record.value]));
+    expect(byField.get('final_message')).toBe('Synthetic final message canary');
+    expect(byField.get('final_message_error')).toBe('Synthetic final message error canary');
+    expect(byField.get('final_message_fetched_at')).toBe('2026-01-01T00:02:00.000Z');
+    expect(byField.get('callback_step')).toBe('2');
+    expect(orgPage?.records).toHaveLength(fields.length);
+  });
+
+  it('scopes briefing snapshots per subject and omits owner columns, bookkeeping, and row timestamps', async () => {
+    const { adapters, warehouseCalls } = harness([BRIEFING_SNAPSHOT_ROW]);
+    const adapter = requireAdapter(adapters, 'agent_briefing_snapshots');
+
+    const userPage = await adapter.readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['cursor-id'] },
+      limit: 10,
+    });
+    const orgPage = await adapter.readPage?.(ORG_READ_PAGE_INPUT);
+
+    expect(adapter.pageSize).toBe(10);
+    expect(warehouseCalls[0]?.text).toContain('WHERE kilo_user_id = $1');
+    expect(warehouseCalls[0]?.text).not.toContain('organization_id');
+    expect(warehouseCalls[0]?.text).toContain('id::text > $2::text');
+    expect(warehouseCalls[0]?.text).toContain('ORDER BY id::text');
+    expect(warehouseCalls[0]?.values).toEqual(['owner-user', 'cursor-id', 10]);
+    expect(warehouseCalls[1]?.text).toContain('WHERE organization_id = $1');
+    expect(warehouseCalls[1]?.text).not.toContain('kilo_user_id');
+    expect(warehouseCalls[1]?.values).toEqual(['org-1', null, 100]);
+
+    const fields = userPage?.records.map(record => record.field) ?? [];
+    expect(fields).toEqual([
+      'context_key',
+      'timezone',
+      'language',
+      'local_date',
+      'captured_at',
+      'night_start_at',
+      'cutoff_at',
+      'morning_end_at',
+      'published_at',
+      'read_at',
+      'dismissed_at',
+      'facts',
+      'summary',
+      'notification_sent_at',
+      'expires_at',
+    ]);
+    for (const omitted of [
+      'kilo_user_id',
+      'organization_id',
+      'created_at',
+      'updated_at',
+      'job_due_at',
+      'next_charge_check_at',
+    ]) {
+      expect(fields).not.toContain(omitted);
+    }
+    const byField = new Map(userPage?.records.map(record => [record.field, record.value]));
+    expect(byField.get('facts')).toBe('{"scorecard":{"marker":"Synthetic briefing facts canary"}}');
+    expect(byField.get('summary')).toBe('{"text":"Synthetic briefing summary canary"}');
+    expect(byField.get('read_at')).toBeNull();
+    expect(byField.get('published_at')).toBe('2026-01-01T05:05:00.000Z');
+    expect(orgPage?.records).toHaveLength(fields.length);
+  });
+
+  it('resolves bot request scope columns and child-session dependencies per subject', () => {
+    const { adapters } = harness();
+    const requirement = (subject: 'user' | 'organization', table: string) =>
+      warehouseRequirements(adapters, subject).find(item => item.table === table);
+
+    const userBotRequests = requirement('user', 'bot_requests');
+    expect(userBotRequests?.requiredColumns).toContain('created_by');
+    expect(userBotRequests?.requiredColumns).not.toContain('organization_id');
+    const orgBotRequests = requirement('organization', 'bot_requests');
+    expect(orgBotRequests?.requiredColumns).toContain('organization_id');
+    expect(orgBotRequests?.requiredColumns).not.toContain('created_by');
+
+    const userSessions = requirement('user', 'bot_request_cloud_agent_sessions');
+    expect(userSessions?.requiredColumns).toContain('bot_request_id');
+    expect(userSessions?.dependencies).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          table: 'bot_requests',
+          requiredColumns: expect.arrayContaining(['id', 'created_by']),
+        }),
+      ])
+    );
+    expect(
+      userSessions?.dependencies?.find(dependency => dependency.table === 'bot_requests')
+        ?.requiredColumns
+    ).not.toContain('organization_id');
+
+    const orgSessions = requirement('organization', 'bot_request_cloud_agent_sessions');
+    expect(
+      orgSessions?.dependencies?.find(dependency => dependency.table === 'bot_requests')
+        ?.requiredColumns
+    ).toEqual(expect.arrayContaining(['id', 'organization_id']));
+    expect(
+      orgSessions?.dependencies?.find(dependency => dependency.table === 'bot_requests')
+        ?.requiredColumns
+    ).not.toContain('created_by');
+
+    const userBriefings = requirement('user', 'agent_briefing_snapshots');
+    expect(userBriefings?.requiredColumns).toContain('kilo_user_id');
+    expect(userBriefings?.requiredColumns).not.toContain('organization_id');
+    const orgBriefings = requirement('organization', 'agent_briefing_snapshots');
+    expect(orgBriefings?.requiredColumns).toContain('organization_id');
+    expect(orgBriefings?.requiredColumns).not.toContain('kilo_user_id');
   });
 });
 

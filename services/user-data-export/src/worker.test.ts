@@ -1678,6 +1678,196 @@ describe('api request log export telemetry', () => {
   });
 });
 
+describe('bot request and briefing snapshot export telemetry', () => {
+  const CANARY_MARKERS = [
+    'CANARY_BOT_USER_MESSAGE_PII',
+    'CANARY_BOT_ERROR_MESSAGE_PII',
+    'CANARY_BOT_STEP_PII',
+    'CANARY_BOT_FINAL_MESSAGE_PII',
+    'CANARY_BOT_FINAL_MESSAGE_ERROR_PII',
+    'CANARY_BRIEFING_FACTS_PII',
+    'CANARY_BRIEFING_SUMMARY_PII',
+  ];
+
+  const BOT_REQUEST_ROW = {
+    id: '33333333-3333-4333-8333-333333333333',
+    platform_integration_id: '11111111-1111-4111-8111-111111111111',
+    platform: 'slack',
+    platform_thread_id: 'thread-1',
+    platform_message_id: 'message-1',
+    user_message: CANARY_MARKERS[0],
+    status: 'failed',
+    error_message: CANARY_MARKERS[1],
+    model_used: 'synthetic/model',
+    steps: [{ label: CANARY_MARKERS[2] }],
+    cloud_agent_session_id: 'cloud-session-1',
+    response_time_ms: 1234,
+  };
+
+  const BOT_REQUEST_SESSION_ROW = {
+    id: '44444444-4444-4444-8444-444444444444',
+    bot_request_id: BOT_REQUEST_ROW.id,
+    spawn_group_id: null,
+    cloud_agent_session_id: 'cloud-session-1',
+    kilo_session_id: 'kilo-session-1',
+    execution_id: 'execution-1',
+    status: 'completed',
+    mode: 'code',
+    github_repo: 'example/repo',
+    gitlab_project: null,
+    callback_step: 2,
+    error_message: null,
+    final_message: CANARY_MARKERS[3],
+    final_message_fetched_at: '2026-01-01T00:02:00.000Z',
+    final_message_error: CANARY_MARKERS[4],
+    terminal_at: '2026-01-01T00:03:00.000Z',
+    continuation_started_at: null,
+  };
+
+  const BRIEFING_SNAPSHOT_ROW = {
+    id: '66666666-6666-4666-8666-666666666666',
+    context_key: 'personal',
+    timezone: 'Europe/Amsterdam',
+    language: 'en',
+    local_date: '2026-01-01',
+    captured_at: '2026-01-01T05:00:00.000Z',
+    night_start_at: '2026-01-01T00:00:00.000Z',
+    cutoff_at: '2026-01-01T04:00:00.000Z',
+    morning_end_at: '2026-01-01T06:00:00.000Z',
+    published_at: '2026-01-01T05:05:00.000Z',
+    read_at: null,
+    dismissed_at: null,
+    facts: { marker: CANARY_MARKERS[5] },
+    summary: { text: CANARY_MARKERS[6] },
+    notification_sent_at: null,
+    expires_at: '2026-01-31T05:00:00.000Z',
+  };
+
+  const TARGET_SOURCES = [
+    'bot_requests',
+    'bot_request_cloud_agent_sessions',
+    'agent_briefing_snapshots',
+  ] as const;
+
+  function captureTelemetry() {
+    const consoleCalls: string[] = [];
+    const capture = (...args: unknown[]) => {
+      consoleCalls.push(args.map(String).join(' '));
+    };
+    vi.spyOn(console, 'log').mockImplementation(capture);
+    vi.spyOn(console, 'warn').mockImplementation(capture);
+    vi.spyOn(console, 'error').mockImplementation(capture);
+    const spanAttributes: string[] = [];
+    const spanImplementation = (name: string, callback: (span: unknown) => unknown): unknown =>
+      callback({
+        isTraced: true,
+        setAttribute: (key: string, value: unknown) => {
+          spanAttributes.push(`${name}:${key}=${String(value)}`);
+        },
+      });
+    vi.spyOn(tracing, 'enterSpan').mockImplementation(
+      spanImplementation as unknown as typeof tracing.enterSpan
+    );
+    return { consoleCalls, spanAttributes };
+  }
+
+  it('streams canary fields only to the export archive and keeps them out of logs and spans', async () => {
+    const warehouseQuery: ReplicaQuery = async text => {
+      if (text.includes('\nFROM bot_request_cloud_agent_sessions')) {
+        return [BOT_REQUEST_SESSION_ROW];
+      }
+      if (text.includes('\nFROM bot_requests')) return [BOT_REQUEST_ROW];
+      if (text.includes('\nFROM agent_briefing_snapshots')) return [BRIEFING_SNAPSHOT_ROW];
+      return [];
+    };
+    const adapters = createSourceAdapters({ warehouseQuery }).filter(adapter =>
+      (TARGET_SOURCES as readonly string[]).includes(adapter.name)
+    );
+    expect(adapters.map(adapter => adapter.name)).toEqual([...TARGET_SOURCES]);
+    const { consoleCalls, spanAttributes } = captureTelemetry();
+    const chunks: Uint8Array[] = [];
+
+    const result = await streamExportSources({
+      adapters,
+      initialAdapter: adapters[0]!,
+      subject: { type: 'user', kiloUserId: 'user-1' },
+      snapshotAt: '2026-01-01T00:00:00.000000Z',
+      writer: {
+        write: vi.fn(async (chunk: Uint8Array) => {
+          chunks.push(chunk);
+        }),
+      },
+      encoder: new TextEncoder(),
+      processingStartedAt: Date.now(),
+      onSourceFailed: (source, cause) => {
+        logExportEvent('warn', 'export_source_failed', {
+          exportId: 'export-canary-bot-export',
+          source,
+          ...safeError(cause),
+        });
+      },
+    });
+
+    const exportFile = chunks.map(chunk => new TextDecoder().decode(chunk)).join('');
+    for (const marker of CANARY_MARKERS) expect(exportFile).toContain(marker);
+    for (const field of [
+      'user_message',
+      'error_message',
+      'steps',
+      'final_message',
+      'final_message_error',
+      'facts',
+      'summary',
+    ]) {
+      expect(exportFile).toContain(`"field":"${field}"`);
+    }
+    expect(result.failedSources).toEqual([]);
+    const telemetry = [...consoleCalls, ...spanAttributes].join('\n');
+    for (const marker of CANARY_MARKERS) expect(telemetry).not.toContain(marker);
+    expect(spanAttributes.length).toBeGreaterThan(0);
+  });
+
+  it('keeps canary markers out of logs and spans when a warehouse query fails', async () => {
+    const canaryError = CANARY_MARKERS.join(' ');
+    const warehouseQuery: ReplicaQuery = async () => {
+      throw new Error(`simulated warehouse read failure carrying ${canaryError}`);
+    };
+    const adapters = createSourceAdapters({ warehouseQuery }).filter(adapter =>
+      (TARGET_SOURCES as readonly string[]).includes(adapter.name)
+    );
+    const { consoleCalls, spanAttributes } = captureTelemetry();
+    const chunks: Uint8Array[] = [];
+
+    const result = await streamExportSources({
+      adapters,
+      initialAdapter: adapters[0]!,
+      subject: { type: 'user', kiloUserId: 'user-1' },
+      snapshotAt: '2026-01-01T00:00:00.000000Z',
+      writer: {
+        write: vi.fn(async (chunk: Uint8Array) => {
+          chunks.push(chunk);
+        }),
+      },
+      encoder: new TextEncoder(),
+      processingStartedAt: Date.now(),
+      onSourceFailed: (source, cause) => {
+        logExportEvent('warn', 'export_source_failed', {
+          exportId: 'export-canary-bot-export-error',
+          source,
+          ...safeError(cause),
+        });
+      },
+    });
+
+    expect(result.failedSources).toEqual([...TARGET_SOURCES]);
+    const exportFile = chunks.map(chunk => new TextDecoder().decode(chunk)).join('');
+    expect(exportFile).not.toContain(canaryError);
+    const telemetry = [...consoleCalls, ...spanAttributes].join('\n');
+    for (const marker of CANARY_MARKERS) expect(telemetry).not.toContain(marker);
+    expect(spanAttributes.length).toBeGreaterThan(0);
+  });
+});
+
 describe('dispatchReadyNotifications', () => {
   const pending = { pendingNotifications: async () => [{ id: 'export-1' }, { id: 'export-2' }] };
   const sts = (minted: unknown[]) => ({

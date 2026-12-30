@@ -184,12 +184,25 @@
  *
  *      One entry, following the same rule as 5, 8, 10, 11 and 12: 14 has shipped, so the
  *      shape change gets its own version rather than extending a released one.
+ *  16  three new user- and organization-scoped sources:
+ *        `bot_requests`           bot message prompts, error text, model, step trace,
+ *                                 response timing and linked Cloud Agent session id
+ *        `bot_request_cloud_agent_sessions`
+ *                                 child Cloud Agent session links, status, repository
+ *                                 context, error text and final message metadata
+ *        `agent_briefing_snapshots`
+ *                                 daily briefing snapshot metadata, lifecycle timestamps,
+ *                                 facts JSON and summary JSON
+ *
+ *      One entry for the three, because they ship in the same change. Owner columns and
+ *      row timestamps are omitted from all three, as they are from every source in the
+ *      file.
  *
  * The column's database default stays at 1 deliberately. Every insert sets this value
  * explicitly, so bumping the format never needs a migration, and a row written without it
  * is visibly stale rather than quietly wrong.
  */
-export const EXPORT_FILE_SCHEMA_VERSION = 15;
+export const EXPORT_FILE_SCHEMA_VERSION = 16;
 
 /**
  * Canonical export queue/download message contract, re-exported through this existing

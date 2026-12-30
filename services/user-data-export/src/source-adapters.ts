@@ -63,6 +63,12 @@ export const CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE = `(linked_kilo_user_id = $1 
 export const CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE = `(id IN (${CONTRIBUTOR_CHAMPION_MEMBERSHIP_LINK}) OR ${CONTRIBUTOR_CHAMPION_MANUAL_EMAIL_MATCH} OR id IN (${CONTRIBUTOR_CHAMPION_EVENT_LINK}))`;
 export const CONTRIBUTOR_CHAMPION_EVENT_SCOPE = `(contributor_id IN (${CONTRIBUTOR_CHAMPION_MEMBERSHIP_LINK}) OR ${CONTRIBUTOR_CHAMPION_EVENT_EMAIL_MATCH})`;
 
+export const BOT_REQUEST_USER_SCOPE = 'created_by = $1';
+export const BOT_REQUEST_SESSION_USER_SCOPE =
+  'bot_request_id IN (SELECT id FROM bot_requests WHERE created_by = $1)';
+export const BOT_REQUEST_SESSION_ORG_SCOPE =
+  'bot_request_id IN (SELECT id FROM bot_requests WHERE organization_id = $1)';
+
 export type SourcePage = { records: ExportRecord[]; nextCursor: ExportCursor | null };
 
 export type ReplicaQuery = (text: string, values: unknown[]) => Promise<Record<string, unknown>[]>;
@@ -708,6 +714,139 @@ LIMIT $3`,
   table: 'app_reported_messages',
   columns: APP_REPORTED_MESSAGE_COLUMNS,
 } as const satisfies SourceQueryDefinition;
+
+function textKeyPageQuery(input: {
+  table: string;
+  columns: readonly string[];
+  scope: ScopePredicate;
+  dependencies?: SourceQueryDefinition['dependencies'];
+}): SourceQueryDefinition {
+  return {
+    query: `SELECT ${input.columns.join(', ')}
+FROM ${input.table}
+WHERE ${input.scope}
+  AND ($2::text IS NULL OR id::text > $2::text)
+ORDER BY id::text
+LIMIT $3`,
+    scope: input.scope,
+    table: input.table,
+    columns: input.columns,
+    ...(input.dependencies ? { dependencies: input.dependencies } : {}),
+  };
+}
+
+/**
+ * Persisted bot requests: prompts, error text, model, step trace and response timing.
+ * Owner columns and row timestamps are omitted; `id::text` is both cursor and record key.
+ */
+const BOT_REQUEST_FIELDS = {
+  platform_integration_id: warehouseText,
+  platform: warehouseText,
+  platform_thread_id: warehouseText,
+  platform_message_id: warehouseText,
+  user_message: warehouseText,
+  status: warehouseText,
+  error_message: warehouseText,
+  model_used: warehouseText,
+  steps: jsonValue,
+  cloud_agent_session_id: warehouseText,
+  response_time_ms: warehouseIntegerText,
+} satisfies FieldReaderMap;
+
+const BOT_REQUEST_COLUMNS = ['id', ...Object.keys(BOT_REQUEST_FIELDS)];
+
+const botRequestQueries: Record<ExportSubject['type'], SourceQueryDefinition> = {
+  user: textKeyPageQuery({
+    table: 'bot_requests',
+    columns: BOT_REQUEST_COLUMNS,
+    scope: BOT_REQUEST_USER_SCOPE,
+  }),
+  organization: textKeyPageQuery({
+    table: 'bot_requests',
+    columns: BOT_REQUEST_COLUMNS,
+    scope: ownerScopePredicate('organization'),
+  }),
+};
+
+/**
+ * Child Cloud Agent sessions of a bot request. Rows are scoped through their parent
+ * request, with per-subject dependency probes for the parent's owner column.
+ */
+const BOT_REQUEST_CLOUD_AGENT_SESSION_FIELDS = {
+  bot_request_id: warehouseText,
+  spawn_group_id: warehouseText,
+  cloud_agent_session_id: warehouseText,
+  kilo_session_id: warehouseText,
+  execution_id: warehouseText,
+  status: warehouseText,
+  mode: warehouseText,
+  github_repo: warehouseText,
+  gitlab_project: warehouseText,
+  callback_step: warehouseIntegerText,
+  error_message: warehouseText,
+  final_message: warehouseText,
+  final_message_fetched_at: value => nullableTimestamp(value, 'final_message_fetched_at'),
+  final_message_error: warehouseText,
+  terminal_at: value => nullableTimestamp(value, 'terminal_at'),
+  continuation_started_at: value => nullableTimestamp(value, 'continuation_started_at'),
+} satisfies FieldReaderMap;
+
+const BOT_REQUEST_CLOUD_AGENT_SESSION_COLUMNS = [
+  'id',
+  ...Object.keys(BOT_REQUEST_CLOUD_AGENT_SESSION_FIELDS),
+];
+
+const botRequestCloudAgentSessionQueries: Record<ExportSubject['type'], SourceQueryDefinition> = {
+  user: textKeyPageQuery({
+    table: 'bot_request_cloud_agent_sessions',
+    columns: BOT_REQUEST_CLOUD_AGENT_SESSION_COLUMNS,
+    scope: BOT_REQUEST_SESSION_USER_SCOPE,
+    dependencies: [{ table: 'bot_requests', columns: ['id', 'created_by'] }],
+  }),
+  organization: textKeyPageQuery({
+    table: 'bot_request_cloud_agent_sessions',
+    columns: BOT_REQUEST_CLOUD_AGENT_SESSION_COLUMNS,
+    scope: BOT_REQUEST_SESSION_ORG_SCOPE,
+    dependencies: [{ table: 'bot_requests', columns: ['id', 'organization_id'] }],
+  }),
+};
+
+/**
+ * Daily agent briefing snapshots. Owner columns and scheduler bookkeeping are omitted;
+ * `facts` and `summary` JSON are exported along with the lifecycle timestamps.
+ */
+const AGENT_BRIEFING_SNAPSHOT_FIELDS = {
+  context_key: warehouseText,
+  timezone: warehouseText,
+  language: warehouseText,
+  local_date: warehouseText,
+  captured_at: value => isoTimestamp(value, 'captured_at'),
+  night_start_at: value => isoTimestamp(value, 'night_start_at'),
+  cutoff_at: value => isoTimestamp(value, 'cutoff_at'),
+  morning_end_at: value => isoTimestamp(value, 'morning_end_at'),
+  published_at: value => nullableTimestamp(value, 'published_at'),
+  read_at: value => nullableTimestamp(value, 'read_at'),
+  dismissed_at: value => nullableTimestamp(value, 'dismissed_at'),
+  facts: jsonValue,
+  summary: jsonValue,
+  notification_sent_at: value => nullableTimestamp(value, 'notification_sent_at'),
+  expires_at: value => isoTimestamp(value, 'expires_at'),
+} satisfies FieldReaderMap;
+
+const AGENT_BRIEFING_SNAPSHOT_COLUMNS = ['id', ...Object.keys(AGENT_BRIEFING_SNAPSHOT_FIELDS)];
+
+const agentBriefingSnapshotQueries: Record<ExportSubject['type'], SourceQueryDefinition> = {
+  user: textKeyPageQuery({
+    table: 'agent_briefing_snapshots',
+    columns: AGENT_BRIEFING_SNAPSHOT_COLUMNS,
+    scope: ownerScopePredicate('user'),
+  }),
+  organization: textKeyPageQuery({
+    table: 'agent_briefing_snapshots',
+    columns: AGENT_BRIEFING_SNAPSHOT_COLUMNS,
+    scope: ownerScopePredicate('organization'),
+  }),
+};
 
 /**
  * Every stored contributor-champion field relevant to the person, paired with its reader.
@@ -1821,6 +1960,12 @@ const USER_FEEDBACK_PAGE_SIZE = 10;
  */
 const APP_REPORTED_MESSAGE_PAGE_SIZE = 1;
 
+const BOT_REQUEST_PAGE_SIZE = 250;
+
+const BOT_REQUEST_CLOUD_AGENT_SESSION_PAGE_SIZE = 50;
+
+const AGENT_BRIEFING_SNAPSHOT_PAGE_SIZE = 10;
+
 /**
  * The one source that overrides the default UPWARD rather than down, because it is the
  * narrowest in the export and the default leaves half its budget unspent.
@@ -2300,6 +2445,27 @@ export const SOURCE_MANIFEST = {
   contributor_champion_memberships: {
     warehouseTable: 'contributor_champion_memberships',
     queries: [['contributorChampionMembershipUserQuery', contributorChampionMembershipQuery]],
+  },
+  bot_requests: {
+    warehouseTable: 'bot_requests',
+    queries: [
+      ['botRequestUserQuery', botRequestQueries.user],
+      ['botRequestOrgQuery', botRequestQueries.organization],
+    ],
+  },
+  bot_request_cloud_agent_sessions: {
+    warehouseTable: 'bot_request_cloud_agent_sessions',
+    queries: [
+      ['botRequestCloudAgentSessionUserQuery', botRequestCloudAgentSessionQueries.user],
+      ['botRequestCloudAgentSessionOrgQuery', botRequestCloudAgentSessionQueries.organization],
+    ],
+  },
+  agent_briefing_snapshots: {
+    warehouseTable: 'agent_briefing_snapshots',
+    queries: [
+      ['agentBriefingSnapshotUserQuery', agentBriefingSnapshotQueries.user],
+      ['agentBriefingSnapshotOrgQuery', agentBriefingSnapshotQueries.organization],
+    ],
   },
   api_request_log_2: {
     warehouseTable: 'api_request_log_2',
@@ -3455,6 +3621,89 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       },
     },
     {
+      ...sourceAdapterIdentity('bot_requests'),
+      pageSize: BOT_REQUEST_PAGE_SIZE,
+      async readPage(input): Promise<SourcePage> {
+        const [after] = keyCursorValues(input.cursor, 1);
+        const rows = await warehouseQuery(botRequestQueries[input.subject.type].query, [
+          subjectScopeValue(input.subject),
+          after,
+          input.limit,
+        ]).then(result =>
+          result.map(row => ({
+            id: requiredString(row.id, 'id'),
+            ...readFields(BOT_REQUEST_FIELDS, row),
+          }))
+        );
+        return {
+          records: rows.flatMap(row =>
+            fieldRecords({
+              source: 'bot_requests',
+              fields: BOT_REQUEST_FIELDS,
+              id: row.id,
+              row,
+            })
+          ),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+        };
+      },
+    },
+    {
+      ...sourceAdapterIdentity('bot_request_cloud_agent_sessions'),
+      pageSize: BOT_REQUEST_CLOUD_AGENT_SESSION_PAGE_SIZE,
+      async readPage(input): Promise<SourcePage> {
+        const [after] = keyCursorValues(input.cursor, 1);
+        const rows = await warehouseQuery(
+          botRequestCloudAgentSessionQueries[input.subject.type].query,
+          [subjectScopeValue(input.subject), after, input.limit]
+        ).then(result =>
+          result.map(row => ({
+            id: requiredString(row.id, 'id'),
+            ...readFields(BOT_REQUEST_CLOUD_AGENT_SESSION_FIELDS, row),
+          }))
+        );
+        return {
+          records: rows.flatMap(row =>
+            fieldRecords({
+              source: 'bot_request_cloud_agent_sessions',
+              fields: BOT_REQUEST_CLOUD_AGENT_SESSION_FIELDS,
+              id: row.id,
+              row,
+            })
+          ),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+        };
+      },
+    },
+    {
+      ...sourceAdapterIdentity('agent_briefing_snapshots'),
+      pageSize: AGENT_BRIEFING_SNAPSHOT_PAGE_SIZE,
+      async readPage(input): Promise<SourcePage> {
+        const [after] = keyCursorValues(input.cursor, 1);
+        const rows = await warehouseQuery(agentBriefingSnapshotQueries[input.subject.type].query, [
+          subjectScopeValue(input.subject),
+          after,
+          input.limit,
+        ]).then(result =>
+          result.map(row => ({
+            id: requiredString(row.id, 'id'),
+            ...readFields(AGENT_BRIEFING_SNAPSHOT_FIELDS, row),
+          }))
+        );
+        return {
+          records: rows.flatMap(row =>
+            fieldRecords({
+              source: 'agent_briefing_snapshots',
+              fields: AGENT_BRIEFING_SNAPSHOT_FIELDS,
+              id: row.id,
+              row,
+            })
+          ),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+        };
+      },
+    },
+    {
       ...sourceAdapterIdentity('api_request_log_2'),
       pageSize: API_REQUEST_LOG_PAGE_SIZE,
       async readPage(input): Promise<SourcePage> {
@@ -3548,6 +3797,9 @@ export const SCOPE_PREDICATES = [
   CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE,
   CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE,
   CONTRIBUTOR_CHAMPION_EVENT_SCOPE,
+  BOT_REQUEST_USER_SCOPE,
+  BOT_REQUEST_SESSION_USER_SCOPE,
+  BOT_REQUEST_SESSION_ORG_SCOPE,
 ] as const;
 export type ScopePredicate = (typeof SCOPE_PREDICATES)[number];
 
@@ -3644,41 +3896,85 @@ export type WarehouseTableRequirement = {
 
 const OWNER_SCOPE_COLUMNS: ReadonlySet<string> = new Set(Object.values(SCOPE_COLUMNS));
 
-const SUBJECT_SCOPE_PREDICATES: ReadonlySet<ScopePredicate> = new Set([
-  ownerScopePredicate('user'),
-  ownerScopePredicate('organization'),
-]);
+const SCOPE_PREDICATE_COLUMNS: Record<ScopePredicate, readonly string[]> = {
+  'kilo_user_id = $1': ['kilo_user_id'],
+  'organization_id = $1': ['organization_id'],
+  'id = $1': [],
+  'user_id = $1': [],
+  [CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE]: [],
+  [CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE]: [],
+  [CONTRIBUTOR_CHAMPION_EVENT_SCOPE]: [],
+  [BOT_REQUEST_USER_SCOPE]: ['created_by'],
+  [BOT_REQUEST_SESSION_USER_SCOPE]: ['bot_request_id'],
+  [BOT_REQUEST_SESSION_ORG_SCOPE]: ['bot_request_id'],
+};
 
 function uniqueColumns(columns: readonly string[]): string[] {
   return [...new Set(columns)];
 }
 
-const sourceDefinitionsByTable = new Map<string, SourceQueryDefinition[]>();
-for (const definition of Object.values(sourceQueryDefinitions)) {
-  const definitions = sourceDefinitionsByTable.get(definition.table);
-  if (definitions) definitions.push(definition);
-  else sourceDefinitionsByTable.set(definition.table, [definition]);
+function querySubject(name: string): ExportSubject['type'] | null {
+  if (name.endsWith('OrgQuery')) return 'organization';
+  if (name.endsWith('UserQuery') || name === 'warehouseProfileQuery') return 'user';
+  return null;
 }
 
-const warehouseTableMetadata = [...sourceDefinitionsByTable].map(([table, definitions]) => {
+type DependencyMap = Map<string, Set<string>>;
+type QueryDependency = NonNullable<SourceQueryDefinition['dependencies']>[number];
+
+function addDependencies(
+  target: DependencyMap,
+  dependencies: readonly QueryDependency[] | undefined
+): void {
+  for (const dependency of dependencies ?? []) {
+    const required = target.get(dependency.table) ?? new Set<string>();
+    for (const column of dependency.columns) required.add(column);
+    target.set(dependency.table, required);
+  }
+}
+
+function dependencyRequirements(dependencies: DependencyMap) {
+  return [...dependencies].map(([dependencyTable, required]) => ({
+    table: dependencyTable,
+    requiredColumns: [...required],
+  }));
+}
+
+const sourceDefinitionsByTable = new Map<
+  string,
+  { definition: SourceQueryDefinition; subject: ExportSubject['type'] | null }[]
+>();
+for (const [name, definition] of Object.entries(sourceQueryDefinitions)) {
+  const entry = { definition, subject: querySubject(name) };
+  const definitions = sourceDefinitionsByTable.get(definition.table);
+  if (definitions) definitions.push(entry);
+  else sourceDefinitionsByTable.set(definition.table, [entry]);
+}
+
+const warehouseTableMetadata = [...sourceDefinitionsByTable].map(([table, entries]) => {
+  const definitions = entries.map(entry => entry.definition);
   const columns = uniqueColumns(definitions.flatMap(definition => definition.columns));
-  const dependencyColumns = new Map<string, Set<string>>();
-  for (const definition of definitions) {
-    for (const dependency of definition.dependencies ?? []) {
-      const required = dependencyColumns.get(dependency.table) ?? new Set<string>();
-      for (const column of dependency.columns) required.add(column);
-      dependencyColumns.set(dependency.table, required);
+  const subjectScopeColumns: Record<ExportSubject['type'], Set<string>> = {
+    user: new Set(),
+    organization: new Set(),
+  };
+  const dependenciesBySubject: Record<ExportSubject['type'], DependencyMap> = {
+    user: new Map(),
+    organization: new Map(),
+  };
+  for (const { definition, subject } of entries) {
+    if (!subject) continue;
+    for (const column of SCOPE_PREDICATE_COLUMNS[definition.scope]) {
+      subjectScopeColumns[subject].add(column);
     }
+    addDependencies(dependenciesBySubject[subject], definition.dependencies);
   }
   return {
     table,
     ownerColumns: columns.filter(column => OWNER_SCOPE_COLUMNS.has(column)),
     nonOwnerColumns: columns.filter(column => !OWNER_SCOPE_COLUMNS.has(column)),
-    subjectScoped: definitions.some(definition => SUBJECT_SCOPE_PREDICATES.has(definition.scope)),
-    dependencies: [...dependencyColumns].map(([dependencyTable, required]) => ({
-      table: dependencyTable,
-      requiredColumns: [...required],
-    })),
+    subjectScopeColumns,
+    dependenciesBySubject,
   };
 });
 
@@ -3734,16 +4030,15 @@ export function warehouseRequirements(
     .map(table => {
       const metadata = warehouseTableMetadataByTable.get(table);
       if (!metadata) return { table, requiredColumns: [] };
-      const ownerColumns = metadata.subjectScoped
-        ? [SCOPE_COLUMNS.user, SCOPE_COLUMNS.organization].filter(
-            column =>
-              column === SCOPE_COLUMNS[subjectType] || metadata.ownerColumns.includes(column)
-          )
-        : metadata.ownerColumns;
+      const ownerColumns = uniqueColumns([
+        ...metadata.subjectScopeColumns[subjectType],
+        ...metadata.ownerColumns,
+      ]);
+      const dependencies = dependencyRequirements(metadata.dependenciesBySubject[subjectType]);
       return {
         table,
-        requiredColumns: [...ownerColumns, ...metadata.nonOwnerColumns],
-        ...(metadata.dependencies.length > 0 ? { dependencies: metadata.dependencies } : {}),
+        requiredColumns: uniqueColumns([...ownerColumns, ...metadata.nonOwnerColumns]),
+        ...(dependencies.length > 0 ? { dependencies } : {}),
       };
     });
 }

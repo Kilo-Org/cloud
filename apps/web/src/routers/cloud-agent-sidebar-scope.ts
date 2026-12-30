@@ -182,15 +182,16 @@ export const cloudAgentSidebarReadScopeProcedure = baseProcedure
   .input(scopeInputSchema)
   .use(async ({ ctx, input, path, getRawInput, signal, next }) => {
     throwIfCallerAborted(signal);
-    const scope = await authorizeSidebarScope(
-      ctx,
-      path,
-      input.organizationId,
-      await getRawInput(),
-      signal
-    );
+    const rawInput = await getRawInput();
     throwIfCallerAborted(signal);
-    await assertReadableSidebarScope(scope, signal);
+    const scope: SidebarScope = { userId: ctx.user.id, organizationId: input.organizationId };
+    const readability = assertReadableSidebarScope(scope, signal);
+    // Authorization failures keep precedence, and readability rejections that arrive after
+    // an authorization failure or abort must not become unhandled.
+    void readability.catch(() => undefined);
+    await authorizeSidebarScope(ctx, path, input.organizationId, rawInput, signal);
+    throwIfCallerAborted(signal);
+    await readability;
     throwIfCallerAborted(signal);
     const result = await next({ ctx: { sidebarDb: db, sidebarScope: scope } });
     if (!result.ok) throw result.error;

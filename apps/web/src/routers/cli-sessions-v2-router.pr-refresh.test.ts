@@ -458,7 +458,7 @@ function expectLiveWorktreeJoinedLateralRefreshQuery() {
   expect(lateralQuery.sql).toContain('"cloud_agent_worktrees"."git_branch"');
   expect(lateralQuery.sql).toContain('"pr_head_sha", "pr_observations", "pr_last_synced_at"');
   expect(lateralQuery.sql).not.toContain("? 'summary'");
-  expect(lateralQuery.sql).not.toContain("- 'checks' - 'threads'");
+  expect(lateralQuery.sql).not.toContain("- ARRAY['checks', 'threads']");
   expect(lateralQuery.params).toEqual([1]);
 }
 

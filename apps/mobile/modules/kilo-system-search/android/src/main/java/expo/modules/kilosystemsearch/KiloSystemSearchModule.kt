@@ -7,6 +7,7 @@ import android.app.appsearch.AppSearchSchema
 import android.app.appsearch.AppSearchSession
 import android.app.appsearch.BatchResultCallback
 import android.app.appsearch.GenericDocument
+import android.app.appsearch.GetByDocumentIdRequest
 import android.app.appsearch.PackageIdentifier
 import android.app.appsearch.PutDocumentsRequest
 import android.app.appsearch.RemoveByDocumentIdRequest
@@ -24,9 +25,11 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.appsearch.app.AppSearchBatchResult as JetpackBatchResult
+import androidx.appsearch.app.AppSearchResult as JetpackSearchResult
 import androidx.appsearch.app.AppSearchSchema as JetpackSchema
 import androidx.appsearch.app.AppSearchSession as JetpackSession
 import androidx.appsearch.app.GenericDocument as JetpackDocument
+import androidx.appsearch.app.GetByDocumentIdRequest as JetpackGetByIdRequest
 import androidx.appsearch.app.PutDocumentsRequest as JetpackPutRequest
 import androidx.appsearch.app.RemoveByDocumentIdRequest as JetpackRemoveRequest
 import androidx.appsearch.app.SearchSpec as JetpackSearchSpec
@@ -85,6 +88,16 @@ private const val PROPERTY_KEYWORDS = "keywords"
 private const val PROPERTY_FINGERPRINT = "fingerprint"
 private const val PROPERTY_ROUTE = "route"
 private const val APP_SCHEME_PREFIX = "kiloapp://"
+private const val APP_GROUP_PREFIX = "/(app)/"
+
+// Prefixes of ids the app indexed before a family's route moved, paired as
+// (legacy in-app href prefix, canonical in-app href prefix). Mirrors
+// `MOVED_HREF_PREFIXES` in `src/lib/system-search-families.ts`: an entry
+// indexed before the move keeps the legacy id until the next sync replaces it,
+// so a tap on its canonical link must still find the stored document.
+private val MOVED_HREF_PREFIXES = listOf(
+  "/(app)/(tabs)/(3_profile)/security-agent/" to "/(app)/security-agent/",
+)
 private const val GLOBAL_SEARCH_PACKAGE = "com.google.android.googlequicksearchbox"
 private const val PAGE_SIZE = 100
 private const val TIMEOUT_SECONDS = 30L
@@ -190,6 +203,9 @@ private interface SearchBackend {
   /** Every stored document: the ledger the JS side diffs against. */
   fun stored(): List<StoredDocument>
 
+  /** The stored documents for exactly these document ids; absent ids are omitted. */
+  fun storedByIds(ids: Collection<String>): List<StoredDocument>
+
   /** Releases the AppSearch session and any thread this backend owns. */
   fun close()
 }
@@ -215,8 +231,8 @@ class KiloSystemSearchModule : Module() {
   // wipe cannot interleave and leave the ledger disagreeing with AppSearch.
   private val indexLock = Any()
 
-  // Bounded cache of the parsed ledger; explicitly invalidated on apply, clear,
-  // and `OnDestroy`.
+  // Bounded cache of the parsed ledger; updated in place on apply and
+  // explicitly invalidated on clear, failure, and `OnDestroy`.
   private val ledgerCache = FingerprintLedgerCache(
     maxEntries = FINGERPRINT_CACHE_MAX_ENTRIES,
     ttlMs = FINGERPRINT_CACHE_TTL_MS,
@@ -330,8 +346,8 @@ class KiloSystemSearchModule : Module() {
         documents.forEach { updated.put(it.id, it.fingerprint) }
         removeIds.forEach { updated.remove(it) }
         persistLedger(preferences, updated)
+        ledgerCache.put(updated.snapshot())
       }
-      ledgerCache.invalidate()
     }
   }
 
@@ -520,7 +536,7 @@ class KiloSystemSearchModule : Module() {
    */
   private fun resolveRoute(identifier: String): String? {
     val stored = try {
-      backend.stored()
+      backend.storedByIds(candidateDocumentIds(identifier))
     } catch (error: Throwable) {
       // Fail closed: the index is the only authority on which identifiers are
       // ours, and `kiloapp://` is also the scheme the app's ordinary deep links
@@ -536,9 +552,60 @@ class KiloSystemSearchModule : Module() {
     if (identifier.startsWith(APP_SCHEME_PREFIX)) {
       return identifier.takeIf { link -> stored.any { it.route == link } }
     }
+    val canonicalIdentifier = canonicalMovedHref(identifier)
     val matched = stored.firstOrNull { it.id == identifier || it.route == identifier }
       ?: stored.firstOrNull { qualifiedDocumentId(it.id) == identifier }
+      ?: stored.firstOrNull {
+        canonicalMovedHref(it.id) == canonicalIdentifier ||
+          qualifiedDocumentId(it.id)?.let(::canonicalMovedHref) == canonicalIdentifier
+      }
     return matched?.route?.takeIf { it.isNotEmpty() } ?: matched?.id ?: identifier
+  }
+
+  /** Rewrites a legacy moved-prefix href, bare or inside a qualified id, to the route shown today. */
+  private fun canonicalMovedHref(id: String): String {
+    val qualifiedSeparator = id.indexOf('#')
+    val offset = if (id.startsWith(APP_GROUP_PREFIX)) 0 else if (qualifiedSeparator >= 0) qualifiedSeparator + 1 else -1
+    if (offset < 0) return id
+    for ((legacy, canonical) in MOVED_HREF_PREFIXES) {
+      if (id.startsWith(legacy, offset)) {
+        return id.substring(0, offset) + canonical + id.substring(offset + legacy.length)
+      }
+    }
+    return id
+  }
+
+  /**
+   * The bounded set of document ids a picked identifier can name.
+   *
+   * The index stores each entry under its in-app route, while the OS hands back
+   * either that id directly (iOS), the qualified AppSearch id, or the entry's
+   * `kiloapp://` link (Android). The inverse of the stored link restores the
+   * app-internal `/(app)/` group that a deeplink strips. Every form yields at
+   * most two candidates, so resolution costs the same regardless of index size.
+   */
+  private fun candidateDocumentIds(identifier: String): Set<String> {
+    val candidates = linkedSetOf(identifier)
+    val qualifiedSeparator = identifier.indexOf('#')
+    if (qualifiedSeparator >= 0 && qualifiedSeparator < identifier.length - 1) {
+      candidates += identifier.substring(qualifiedSeparator + 1)
+    }
+    if (identifier.startsWith(APP_SCHEME_PREFIX)) {
+      val path = identifier.removePrefix(APP_SCHEME_PREFIX)
+      if (path.isNotEmpty()) {
+        candidates += "$APP_GROUP_PREFIX$path"
+      }
+    }
+    // An entry indexed before its family's route moved is stored under its
+    // legacy id, so include that id when the canonical href is a candidate.
+    for (candidate in candidates.toList()) {
+      for ((legacy, canonical) in MOVED_HREF_PREFIXES) {
+        if (candidate.startsWith(canonical)) {
+          candidates += legacy + candidate.removePrefix(canonical)
+        }
+      }
+    }
+    return candidates
   }
 
   /**
@@ -811,6 +878,15 @@ private class PlatformSearchBackend(context: Context) : SearchBackend {
     awaitPlatformCompletion { callback -> session.remove("", platformNamespaceSpec(), executor, callback) }
   }
 
+  override fun storedByIds(ids: Collection<String>): List<StoredDocument> {
+    if (ids.isEmpty()) return emptyList()
+    val request = GetByDocumentIdRequest.Builder(NAMESPACE).addIds(ids.toSet()).build()
+    val found = awaitPlatformDocuments { callback ->
+      session.getByDocumentId(request, executor, callback)
+    }
+    return ids.distinct().mapNotNull { id -> found[id]?.let(::storedPlatformDocument) }
+  }
+
   override fun stored(): List<StoredDocument> {
     val stored = mutableListOf<StoredDocument>()
     session.search("", platformNamespaceSpec()).use { results ->
@@ -881,6 +957,19 @@ private class JetpackSearchBackend(context: Context) : SearchBackend {
     // failed clear throw instead of resolving as success. The platform store's
     // remove-by-query answers a completion too.
     session.removeAsync("", jetpackNamespaceSpec()).awaitFuture()
+  }
+
+  override fun storedByIds(ids: Collection<String>): List<StoredDocument> {
+    if (ids.isEmpty()) return emptyList()
+    val request = JetpackGetByIdRequest.Builder(NAMESPACE).addIds(ids.toSet()).build()
+    val result = session.getByDocumentIdAsync(request).awaitFuture()
+    val rejected = result.failures.entries.firstOrNull { (_, failure) ->
+      failure.resultCode != JetpackSearchResult.RESULT_NOT_FOUND
+    }
+    if (rejected != null) {
+      throw CodedException(rejected.value.errorMessage ?: "The system search index rejected a document.")
+    }
+    return ids.distinct().mapNotNull { id -> result.successes[id]?.let(::storedJetpackDocument) }
   }
 
   override fun stored(): List<StoredDocument> {
@@ -1160,6 +1249,34 @@ private fun platformFailure(code: Int, message: String?): Throwable =
   CodedException(message ?: "The system search index failed with code $code.")
 
 private fun timeoutFailure(): CodedException = CodedException(TIMEOUT_CODE, TIMEOUT_MESSAGE, null)
+
+private fun awaitPlatformDocuments(
+  start: (BatchResultCallback<String, GenericDocument>) -> Unit
+): Map<String, GenericDocument> {
+  val latch = CountDownLatch(1)
+  var values: Map<String, GenericDocument> = emptyMap()
+  var failure: Throwable? = null
+  start(object : BatchResultCallback<String, GenericDocument> {
+    override fun onResult(result: AppSearchBatchResult<String, GenericDocument>) {
+      val rejected = result.failures.entries.firstOrNull { (_, value) ->
+        value.resultCode != AppSearchResult.RESULT_NOT_FOUND
+      }
+      if (rejected != null) {
+        failure = platformFailure(rejected.value.resultCode, rejected.value.errorMessage)
+      }
+      values = result.successes
+      latch.countDown()
+    }
+
+    override fun onSystemError(error: Throwable?) {
+      failure = error ?: platformFailure(AppSearchResult.RESULT_UNKNOWN_ERROR, null)
+      latch.countDown()
+    }
+  })
+  if (!latch.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
+  failure?.let { throw it }
+  return values
+}
 
 private fun <T> awaitPlatformResult(start: (Consumer<AppSearchResult<T>>) -> Unit): T {
   val latch = CountDownLatch(1)

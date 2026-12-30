@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { Writable } from 'node:stream';
 import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { renderToPipeableStream, renderToStaticMarkup } from 'react-dom/server';
 import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import type { KFactoryViewerData } from './viewer-data';
 
@@ -728,6 +729,28 @@ function searchParamsFromQuery(query: Record<string, string>) {
   return Promise.resolve(query);
 }
 
+function renderStreamed(element: React.ReactNode): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let html = '';
+    const writable = new Writable({
+      write(chunk, _encoding, callback) {
+        html += chunk.toString();
+        callback();
+      },
+    });
+    writable.on('finish', () => resolve(html));
+    writable.on('error', reject);
+    const { pipe } = renderToPipeableStream(element, {
+      onAllReady() {
+        pipe(writable);
+      },
+      onError(error) {
+        reject(error);
+      },
+    });
+  });
+}
+
 describe('KFactoryPage', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -754,7 +777,7 @@ describe('KFactoryPage', () => {
     });
     const { default: KFactoryPage } = await import('./page');
 
-    const html = renderToStaticMarkup(await KFactoryPage());
+    const html = await renderStreamed(await KFactoryPage());
 
     expect(html).toContain('<h1>KFactory</h1>');
     expect(html).toContain('Task explorer');
@@ -770,6 +793,30 @@ describe('KFactoryPage', () => {
       query: {},
       invalid: new Set(),
     });
+  });
+
+  it('streams an accessible loading fallback before rendering the viewer', async () => {
+    const { default: KFactoryPage } = await import('./page');
+    const pendingViewer = Promise.withResolvers<KFactoryViewerData>();
+    mockLoadKFactoryViewer.mockReturnValueOnce(pendingViewer.promise);
+
+    const fallback = renderToStaticMarkup(await KFactoryPage());
+
+    expect(fallback).toContain('role="status"');
+    expect(fallback).toContain('aria-busy="true"');
+    expect(fallback).toContain('Loading KFactory');
+    expect(fallback).not.toContain('Task explorer');
+    expect(mockLoadKFactoryViewer).toHaveBeenCalledWith(personalOwnerId, {
+      query: {},
+      invalid: new Set(),
+    });
+
+    pendingViewer.resolve(emptyViewerData);
+    mockLoadKFactoryViewer.mockResolvedValue(emptyViewerData);
+    const completed = await renderStreamed(await KFactoryPage());
+    expect(completed).toContain('Task explorer');
+    expect(completed).toContain('No KFactory plans yet.');
+    expect(completed).not.toContain('Loading KFactory');
   });
 
   it('shows a generic retry state when KFactory is unavailable', async () => {
@@ -794,7 +841,7 @@ describe('KFactoryPage', () => {
     mockLoadKFactoryViewer.mockResolvedValue(data);
     const { default: KFactoryPage } = await import('./page');
 
-    const profile = renderToStaticMarkup(
+    const profile = await renderStreamed(
       await KFactoryPage({
         searchParams: searchParamsFromQuery({
           configuration: ids.configuration,
@@ -805,7 +852,7 @@ describe('KFactoryPage', () => {
     if (data.status !== 'ready') throw new Error('Expected owner data');
     mockLoadKFactoryViewer.mockResolvedValue({ ...data, configuration: { kind: 'none' } });
     const render = async (params: Record<string, string>) =>
-      renderToStaticMarkup(
+      renderStreamed(
         await KFactoryPage({ searchParams: searchParamsFromQuery({ task: ids.task, ...params }) })
       );
     const files = await render({
@@ -905,7 +952,7 @@ describe('KFactoryPage', () => {
     });
     const { default: KFactoryPage } = await import('./page');
 
-    const html = renderToStaticMarkup(
+    const html = await renderStreamed(
       await KFactoryPage({
         searchParams: searchParamsFromQuery({
           task: ids.task,
@@ -934,7 +981,7 @@ describe('KFactoryPage', () => {
     });
     const { default: KFactoryPage } = await import('./page');
 
-    const html = renderToStaticMarkup(
+    const html = await renderStreamed(
       await KFactoryPage({
         searchParams: searchParamsFromQuery({
           task: ids.task,
@@ -960,7 +1007,7 @@ describe('KFactoryPage', () => {
     } satisfies KFactoryViewerData);
     const { default: KFactoryPage } = await import('./page');
 
-    const html = renderToStaticMarkup(
+    const html = await renderStreamed(
       await KFactoryPage({
         searchParams: searchParamsFromQuery({
           configuration: randomUUID(),
@@ -978,9 +1025,11 @@ describe('KFactoryPage', () => {
   it('passes invalid selection parameters to the loader as invalid instead of querying them', async () => {
     const { default: KFactoryPage } = await import('./page');
 
-    await KFactoryPage({
-      searchParams: searchParamsFromQuery({ task: 'not-a-uuid', messagesView: 'other' }),
-    });
+    await renderStreamed(
+      await KFactoryPage({
+        searchParams: searchParamsFromQuery({ task: 'not-a-uuid', messagesView: 'other' }),
+      })
+    );
 
     expect(mockLoadKFactoryViewer).toHaveBeenCalledWith(personalOwnerId, {
       query: { tab: 'execution' },

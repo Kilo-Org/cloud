@@ -1,5 +1,7 @@
+import { FlashList } from '@shopify/flash-list';
+import { memo, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ScrollView, View } from 'react-native';
+import { ScrollView, View, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
@@ -12,6 +14,12 @@ import { QueryError } from '@/components/query-error';
 import { SheetHeader } from '@/components/sheet-header';
 import { type AgentProfileMetadataItem } from '@/lib/hooks/agent-profile-types';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
+
+// FlashList takes `style`/`contentContainerStyle` (never `className`), and the
+// list fills the sheet's body. The list owns the padded bottom previously
+// carried by the ScrollView's `pb-4`.
+const listStyle = { flex: 1 } satisfies ViewStyle;
+const listContentStyle = { paddingBottom: 16 } satisfies ViewStyle;
 
 type ProfilePickerSheetProps = Readonly<{
   profiles: readonly AgentProfileMetadataItem[];
@@ -32,6 +40,34 @@ type ProfilePickerSheetProps = Readonly<{
   onSelect: (profileId: string) => void;
   onClose: () => void;
 }>;
+
+/**
+ * One profile option: the name, the default-profile caption, and the selection
+ * tick. Memoized so selection and unrelated sheet renders only re-render the
+ * row whose own props changed.
+ */
+const ProfileOptionRow = memo(function ProfileOptionRow({
+  profile,
+  description,
+  isSelected,
+  onSelect,
+}: Readonly<{
+  profile: AgentProfileMetadataItem;
+  description: string | undefined;
+  isSelected: boolean;
+  onSelect: (profile: AgentProfileMetadataItem) => void;
+}>) {
+  return (
+    <ChoiceRow
+      label={profile.name}
+      description={description}
+      selected={isSelected}
+      onPress={() => {
+        onSelect(profile);
+      }}
+    />
+  );
+});
 
 /**
  * The Add form's profile picker: one tap-to-select row per profile in the
@@ -57,6 +93,38 @@ export function ProfilePickerSheet({
   const insets = useSafeAreaInsets();
   const connectivity = useCommittedConnectivityStatus();
   const readError = selectProfileReadErrorView({ error, connectivity });
+  const handleSelect = useCallback(
+    (profile: AgentProfileMetadataItem) => {
+      onSelect(profile.id);
+    },
+    [onSelect]
+  );
+  const defaultDescription = t('profiles.defaultSectionTitle');
+  // Hoisted so the virtualized list keeps one renderer identity across
+  // unrelated sheet renders; FlashList's memoized cell compares `renderItem`
+  // by identity before re-rendering a mounted row.
+  const keyExtractor = useCallback(
+    (profile: AgentProfileMetadataItem | undefined, index: number) =>
+      profile === undefined ? String(index) : profile.id,
+    []
+  );
+  const renderItem = useCallback(
+    ({ item }: { item: AgentProfileMetadataItem | undefined }) => {
+      // A stale index past the end of the rows when FlashList asks for one.
+      if (item === undefined) {
+        return null;
+      }
+      return (
+        <ProfileOptionRow
+          profile={item}
+          description={item.isDefault ? defaultDescription : undefined}
+          isSelected={item.id === selectedProfileId}
+          onSelect={handleSelect}
+        />
+      );
+    },
+    [defaultDescription, handleSelect, selectedProfileId]
+  );
 
   let body = null;
   if (isLoading) {
@@ -88,18 +156,6 @@ export function ProfilePickerSheet({
         }
       />
     );
-  } else {
-    body = profiles.map(profile => (
-      <ChoiceRow
-        key={profile.id}
-        label={profile.name}
-        description={profile.isDefault ? t('profiles.defaultSectionTitle') : undefined}
-        selected={profile.id === selectedProfileId}
-        onPress={() => {
-          onSelect(profile.id);
-        }}
-      />
-    ));
   }
 
   return (
@@ -112,14 +168,27 @@ export function ProfilePickerSheet({
         cancelLabel={t('common.cancel')}
         topInset="ios-page-sheet"
       />
-      <ScrollView
-        className="flex-1"
-        contentContainerClassName="pb-4"
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
-      >
-        {body}
-      </ScrollView>
+      {body === null ? (
+        <FlashList<AgentProfileMetadataItem>
+          nestedScrollEnabled
+          style={listStyle}
+          contentContainerStyle={listContentStyle}
+          data={profiles}
+          showsVerticalScrollIndicator={false}
+          maintainVisibleContentPosition={{ disabled: true }}
+          keyExtractor={keyExtractor}
+          renderItem={renderItem}
+        />
+      ) : (
+        <ScrollView
+          className="flex-1"
+          contentContainerClassName="pb-4"
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
+          {body}
+        </ScrollView>
+      )}
       <View style={{ height: insets.bottom }} className="bg-background" />
     </SessionPageSheet>
   );

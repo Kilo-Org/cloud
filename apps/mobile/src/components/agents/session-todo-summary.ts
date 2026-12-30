@@ -18,9 +18,15 @@ export const SESSION_TODO_SUMMARY_CACHE_MAX_ENTRIES = 256;
 /** Age after which a cached outcome is discarded on the next selection. */
 export const SESSION_TODO_SUMMARY_CACHE_TTL_MS = 30_000;
 
-type MessageTodoOutcome = { kind: 'none' } | { kind: 'found'; partId: string; tasks: TodoTask[] };
+type FoundTodoOutcome = {
+  kind: 'found';
+  partId: string;
+  tasks: TodoTask[];
+  /** Derived once when the outcome is built, including a null summary. */
+  summary: SessionTodoSummary | null;
+};
 
-type FoundTodoOutcome = Extract<MessageTodoOutcome, { kind: 'found' }>;
+type MessageTodoOutcome = { kind: 'none' } | FoundTodoOutcome;
 
 type CacheEntry<T> = { at: number; value: T };
 
@@ -91,7 +97,7 @@ export function selectSessionTodoSummary(
   if (latest === null) {
     return null;
   }
-  return summarizeTodoList(latest.outcome);
+  return latest.outcome.summary;
 }
 
 export type SessionTodoSummaryTracker = {
@@ -103,10 +109,12 @@ export type SessionTodoSummaryTracker = {
  *
  * The tracker remembers the last message snapshot and where its latest usable
  * `todowrite` lived. A streaming update only replaces the tail rows, so it
- * verifies the prefix up to that anchor by reference equality, skips the
- * unchanged rows after it, and inspects only the rows that actually changed.
- * Any edit before the anchor, a prepend, a deletion, a truncation, or a session
- * switch fails the reference check and falls back to a full scan.
+ * checks that the anchor row still holds the same identity; rows before it
+ * cannot hold a newer `todowrite`, and rows after it are skipped when their
+ * references are unchanged. Any prepend, deletion, truncation, anchor
+ * replacement, or session switch fails the anchor check and falls back to a
+ * full scan. A found outcome keeps its derived summary so an unchanged anchor
+ * never rereads task statuses.
  */
 export function createSessionTodoSummaryTracker(): SessionTodoSummaryTracker {
   let previousMessages: readonly StoredMessage[] | null = null;
@@ -122,8 +130,9 @@ export function createSessionTodoSummaryTracker(): SessionTodoSummaryTracker {
       previous !== messages &&
       anchorOutcome !== null &&
       anchorIndex >= 0 &&
+      anchorIndex < previous.length &&
       messages.length > anchorIndex &&
-      prefixMatches(previous, messages, anchorIndex)
+      previous[anchorIndex] === messages[anchorIndex]
     ) {
       const found = findLatestTodoList({
         messages,
@@ -134,11 +143,11 @@ export function createSessionTodoSummaryTracker(): SessionTodoSummaryTracker {
       });
       previousMessages = messages;
       if (found === null) {
-        return summarizeTodoList(anchorOutcome);
+        return anchorOutcome.summary;
       }
       anchorIndex = found.index;
       anchorOutcome = found.outcome;
-      return summarizeTodoList(found.outcome);
+      return found.outcome.summary;
     }
 
     if (
@@ -162,7 +171,7 @@ export function createSessionTodoSummaryTracker(): SessionTodoSummaryTracker {
       }
       anchorIndex = found.index;
       anchorOutcome = found.outcome;
-      return summarizeTodoList(found.outcome);
+      return found.outcome.summary;
     }
 
     const found = findLatestTodoList({
@@ -179,7 +188,7 @@ export function createSessionTodoSummaryTracker(): SessionTodoSummaryTracker {
     }
     anchorIndex = found.index;
     anchorOutcome = found.outcome;
-    return summarizeTodoList(found.outcome);
+    return found.outcome.summary;
   }
 
   return { select };
@@ -256,7 +265,12 @@ function computeMessageTodoOutcome(message: StoredMessage, now: number): Message
     ) {
       const model = selectPartTodoModel(part, now);
       if (model !== null) {
-        return { kind: 'found', partId: part.id, tasks: model.tasks };
+        return {
+          kind: 'found',
+          partId: part.id,
+          tasks: model.tasks,
+          summary: summarizeTodoList(part.id, model.tasks),
+        };
       }
     }
   }
@@ -273,8 +287,7 @@ function selectPartTodoModel(part: ToolPart, now: number): TodoListModel | null 
   return model;
 }
 
-function summarizeTodoList(outcome: FoundTodoOutcome): SessionTodoSummary | null {
-  const { partId, tasks } = outcome;
+function summarizeTodoList(partId: string, tasks: readonly TodoTask[]): SessionTodoSummary | null {
   let completed = 0;
   let total = 0;
   let inProgress: TodoTask | undefined = undefined;

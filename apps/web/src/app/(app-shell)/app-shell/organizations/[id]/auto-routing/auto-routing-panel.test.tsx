@@ -21,6 +21,7 @@ const MODE_RESPONSE: AutoRoutingModeResponse = {
 const mockRefresh = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockDelete = jest.fn<(...args: unknown[]) => Promise<{ ok: boolean }>>();
 const mockUpdateMode = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockInvalidatedQueryKeys: unknown[] = [];
 const mockUseModelSelectorList =
   jest.fn<
     (...args: unknown[]) => { data: { data: Array<{ id: string; alias_target?: string }> } }
@@ -37,6 +38,21 @@ jest.mock('./actions', () => ({
 
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
   useModelSelectorList: (...args: unknown[]) => mockUseModelSelectorList(...args),
+}));
+
+jest.mock('@tanstack/react-query', () => ({
+  useQueryClient: () => ({
+    invalidateQueries: jest.fn((filters: { queryKey?: unknown }) => {
+      mockInvalidatedQueryKeys.push(filters.queryKey);
+      return Promise.resolve();
+    }),
+  }),
+}));
+
+jest.mock('@/lib/trpc/utils', () => ({
+  useTRPC: () => ({
+    models: { selectorList: { pathKey: () => ['models', 'selector-list'] } },
+  }),
 }));
 
 type LinkedomModule = {
@@ -187,6 +203,7 @@ beforeEach(() => {
   mockRefresh.mockReset();
   mockDelete.mockReset();
   mockUpdateMode.mockReset();
+  mockInvalidatedQueryKeys.length = 0;
   mockUseModelSelectorList.mockReset();
   mockUseModelSelectorList.mockReturnValue(mockModelList);
   mockModelList.data = { data: [] };
@@ -226,6 +243,44 @@ describe('AutoRoutingPanel', () => {
     expect(mockUseModelSelectorList).toHaveBeenCalledWith(ORG_ID, true);
     expect(rendered.dom.container.textContent).toContain('Active on old target');
     expect(rendered.dom.container.textContent).toContain('now resolves to vendor/model-3');
+    expect(rendered.dom.container.textContent).toContain('Serving vendor/model-2');
+  });
+
+  it('shows the client eval notice and invalidates the model selector list after delete', async () => {
+    const router = routerWith('00000000-0000-4000-8000-000000000015', 'client-eval', [
+      {
+        key: 'client:vendor/a',
+        entry: {
+          kind: 'client',
+          provider: 'local',
+          model: 'vendor/a',
+          variants: [],
+          capabilities: {
+            contextLength: null,
+            inputModalities: ['text'],
+            toolCall: false,
+            reasoning: false,
+          },
+          pricing: null,
+        },
+        needsClientEval: true,
+        variants: [{ variant: null, status: 'ready', failureReason: null, linked: false }],
+      },
+    ]);
+    mockDelete.mockResolvedValueOnce({ ok: true });
+
+    const rendered = await renderPanel([router]);
+    cleanupDom = rendered.cleanup;
+
+    expect(rendered.dom.container.textContent).toContain('Client eval needed');
+    expect(rendered.dom.container.textContent).toContain(
+      'kilo auto eval kilo-auto/custom/org/client-eval'
+    );
+
+    await click(rendered.dom, deleteButton(rendered.dom.container));
+    await click(rendered.dom, buttonByText(rendered.dom.container, 'Delete router'));
+
+    expect(mockInvalidatedQueryKeys).toContainEqual(['models', 'selector-list']);
   });
 
   it('ignores a refresh response that started before a delete', async () => {

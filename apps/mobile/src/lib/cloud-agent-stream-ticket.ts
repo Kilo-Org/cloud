@@ -33,5 +33,6 @@ export async function fetchCloudAgentStreamTicket(
     organizationId,
     token,
     signal: options?.signal,
+    timeoutMs: options?.timeoutMs,
   });
 }

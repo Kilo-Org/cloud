@@ -24,10 +24,12 @@ const mocks = vi.hoisted(() => ({
   reportLateLaunchFailure: vi.fn(),
   refreshGitHubForceFresh: vi.fn(async () => undefined),
   openGithub: vi.fn(async (): Promise<void> => undefined),
-  listBranches: vi.fn(async (_input: unknown): Promise<unknown> => ({
-    defaultBranch: 'main',
-    branches: ['main'],
-  })),
+  listBranches: vi.fn(
+    async (_input: unknown, _opts?: { signal?: AbortSignal }): Promise<unknown> => ({
+      defaultBranch: 'main',
+      branches: ['main'],
+    })
+  ),
   /** Every `useQuery` call in mount order, so a test can read the branch query's options. */
   queryCalls: [] as { queryKey?: unknown[]; enabled?: boolean; staleTime?: number }[],
   /** Result the branch query (the one with a `queryFn`) reports. */
@@ -812,14 +814,87 @@ describe('useRepositoryBranches', () => {
 
   it('fetches through the organization procedure when the query runs', async () => {
     mountBranches(githubRepo, 'org-1');
-    const queryFn = (branchQueryOptions() as { queryFn?: () => Promise<unknown> }).queryFn;
+    const queryFn = (
+      branchQueryOptions() as {
+        queryFn?: (context: { signal: AbortSignal }) => Promise<unknown>;
+      }
+    ).queryFn;
+    const controller = new AbortController();
 
-    await queryFn?.();
+    await queryFn?.({ signal: controller.signal });
 
-    expect(mocks.listBranches).toHaveBeenCalledWith({
-      organizationId: 'org-1',
-      platform: 'github',
-      repository: { fullName: 'owner/repo' },
+    expect(mocks.listBranches).toHaveBeenCalledWith(
+      {
+        organizationId: 'org-1',
+        platform: 'github',
+        repository: { fullName: 'owner/repo' },
+      },
+      { signal: controller.signal }
+    );
+  });
+
+  it('fetches through the personal procedure with the query signal', async () => {
+    mountBranches(githubRepo);
+    const queryFn = (
+      branchQueryOptions() as {
+        queryFn?: (context: { signal: AbortSignal }) => Promise<unknown>;
+      }
+    ).queryFn;
+    const controller = new AbortController();
+
+    await queryFn?.({ signal: controller.signal });
+
+    expect(mocks.listBranches).toHaveBeenCalledWith(
+      { platform: 'github', repository: { fullName: 'owner/repo' } },
+      { signal: controller.signal }
+    );
+  });
+
+  it('propagates abort from the query signal to the branch request', async () => {
+    let observed: AbortSignal | undefined = undefined;
+    let aborted = false;
+    mocks.listBranches.mockImplementationOnce(
+      (_input: unknown, opts?: { signal?: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          observed = opts?.signal;
+          opts?.signal?.addEventListener('abort', () => {
+            aborted = true;
+            reject(new Error('aborted'));
+          });
+        })
+    );
+    mountBranches(githubRepo, 'org-1');
+    const queryFn = (
+      branchQueryOptions() as {
+        queryFn?: (context: { signal: AbortSignal }) => Promise<unknown>;
+      }
+    ).queryFn;
+    const controller = new AbortController();
+
+    const pending = queryFn?.({ signal: controller.signal });
+    controller.abort();
+
+    await expect(pending).rejects.toThrow('aborted');
+    expect(observed).toBe(controller.signal);
+    expect(aborted).toBe(true);
+  });
+
+  it('returns the listing when the query signal is not aborted', async () => {
+    mocks.listBranches.mockResolvedValueOnce({
+      defaultBranch: 'develop',
+      branches: ['develop'],
+    });
+    mountBranches(githubRepo, 'org-1');
+    const queryFn = (
+      branchQueryOptions() as {
+        queryFn?: (context: { signal: AbortSignal }) => Promise<unknown>;
+      }
+    ).queryFn;
+    const controller = new AbortController();
+
+    await expect(queryFn?.({ signal: controller.signal })).resolves.toEqual({
+      defaultBranch: 'develop',
+      branches: ['develop'],
     });
   });
 });

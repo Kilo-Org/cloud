@@ -833,21 +833,18 @@ describe('NewSessionPanel stacked workspace preflight', () => {
     mockEnvironmentListFailed = false;
     const target = {
       worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
-      branch: 'feat/parent',
-      repository: mockRepository.fullName,
-      prNumber: null,
       organizationId: 'org-123',
     };
     const source: StackedWorkspaceSource = {
       worktreeId: target.worktreeId,
-      repository: target.repository,
-      gitUrl: `https://github.com/${target.repository}`,
+      repository: mockRepository.fullName,
+      gitUrl: `https://github.com/${mockRepository.fullName}`,
       platform: 'github',
-      branch: target.branch,
-      prNumber: target.prNumber,
+      branch: 'feat/parent',
+      prNumber: null,
       basePushed: true,
       githubIntegrationId: mockRepository.platformIntegrationId,
-      providerInput: { githubRepo: target.repository },
+      providerInput: { githubRepo: mockRepository.fullName },
     };
     const message =
       'The GitHub organization IP allow list blocks Kilo from reading this branch. Ask a GitHub organization administrator to review the allow list.';
@@ -960,9 +957,6 @@ describe('NewSessionPanel stacked workspace preflight', () => {
     };
     const target = {
       worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
-      branch: 'feat/parent',
-      repository: parentRepository.fullName,
-      prNumber: null,
       organizationId: 'org-123',
     };
     const source: StackedWorkspaceSource = {
@@ -970,8 +964,8 @@ describe('NewSessionPanel stacked workspace preflight', () => {
       repository: parentRepository.fullName,
       gitUrl: `https://github.com/${parentRepository.fullName}`,
       platform: 'github',
-      branch: target.branch,
-      prNumber: target.prNumber,
+      branch: 'feat/parent',
+      prNumber: 12,
       basePushed: true,
       githubIntegrationId: parentRepository.integrationId,
       providerInput: { githubRepo: parentRepository.fullName },
@@ -1004,6 +998,8 @@ describe('NewSessionPanel stacked workspace preflight', () => {
       });
       act(() => changeTextareaValue(dom.container, 'Continue the parent work'));
       const startButton = await waitForStartButton(dom.container);
+      const badge = dom.container.querySelector('[title*="Base branch feat/parent"]');
+      expect(badge?.textContent).toContain('#12');
       act(() => startButton.click());
 
       expect(mockCreateLocalSession).toHaveBeenCalledTimes(1);

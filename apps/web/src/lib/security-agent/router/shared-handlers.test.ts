@@ -664,7 +664,7 @@ describe('getConfig', () => {
       autoDismissConfidenceThreshold: 'high',
       autoAnalysisMinSeverity: 'high',
       autoRemediationMinSeverity: 'high',
-      autoRemediationRequireApproval: true,
+      autoRemediationRequireApproval: false,
     });
   });
 
@@ -1577,7 +1577,12 @@ describe('setEnabled precondition markers', () => {
 
 describe('triggerSync precondition markers', () => {
   it('marks a rejection with no repository in the sync scope', async () => {
-    const error = await createHandlers()
+    const error = await createHandlersWithIntegrationFields({
+      id: 'integration-123',
+      integration_status: 'active',
+      platform_installation_id: 'installation-123',
+      repositories: [],
+    })
       .triggerSync.handler({ ctx: context, input: {} })
       .catch((thrown: unknown) => thrown);
 

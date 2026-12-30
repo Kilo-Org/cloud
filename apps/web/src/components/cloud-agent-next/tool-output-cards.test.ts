@@ -415,6 +415,7 @@ describe('ScheduledTaskToolCard', () => {
     ['schedule_wakeup', {}, 'Schedule wakeup'],
     ['cancel_wakeup', { action: 'list' }, 'List wakeups'],
     ['cancel_wakeup', { action: 'cancel', id: 'wku-1' }, 'Cancel wakeup'],
+    ['cancel_wakeup', { id: 'wku-1' }, 'Cancel wakeup'],
     ['cron_create', {}, 'Create cron task'],
     ['cron_list', {}, 'List cron tasks'],
     ['cron_delete', { id: 'wku-1' }, 'Delete cron task'],
@@ -427,6 +428,21 @@ describe('ScheduledTaskToolCard', () => {
 
     expect(html).toContain(expected);
     expect(html).toContain('aria-expanded="false"');
+  });
+
+  it('parses a Cloud cancellation without an action field as a cancellation', () => {
+    const part = completedTool(
+      'cancel_wakeup',
+      { id: 'wku_123' },
+      'Cancelled wakeup wku_123 (due 2026-09-30T22:05:43.781Z).'
+    );
+    const html = expanded(ScheduledTaskToolCard({ toolPart: part }));
+
+    expect(html).toContain('Cancel wakeup');
+    expect(html).not.toContain('List wakeups');
+    expect(html).toContain('wku_123');
+    expect(html).toContain('due 2026-09-30T22:05:43.781Z');
+    expect(html).not.toContain('None scheduled');
   });
 
   it('parses a wakeup confirmation without leaking the raw sentence as output', () => {

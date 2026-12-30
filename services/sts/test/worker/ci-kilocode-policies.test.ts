@@ -4,7 +4,13 @@ import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify'
 import { policyIndex } from '../../src/policy';
 import { loadPolicies } from '../../src/policy/load';
 import { bundleFolder } from '../../src/policy/schema';
-import { createProvider, providerFetch, signToken, type TestProvider } from './support';
+import {
+  createProvider,
+  providerFetch,
+  sharedProvider,
+  signToken,
+  type TestProvider,
+} from './support';
 
 // The shipped Kilo-Org/kilocode policies (kilocode CI design 6), checked against the exact GitHub
 // Actions identities their workflows present.
@@ -239,7 +245,7 @@ function claims(
 async function fixture(environment: 'production' | 'development'): Promise<{
   verify: (claims: Parameters<typeof signToken>[1]) => Promise<VerifyOutcome>;
 }> {
-  const github: TestProvider = await createProvider(GITHUB_ISSUER, STS_ISSUER);
+  const github: TestProvider = await sharedProvider(GITHUB_ISSUER, STS_ISSUER);
   const verifier = new IdentityVerifier({
     policies: policyIndex.all(),
     environment,

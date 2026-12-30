@@ -2,19 +2,20 @@
 
 import { Loader2 } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import {
-  startRegistration,
-  type PublicKeyCredentialCreationOptionsJSON,
-  type RegistrationResponseJSON,
-} from '@simplewebauthn/browser';
-import * as z from 'zod';
+import { startRegistration, type RegistrationResponseJSON } from '@simplewebauthn/browser';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { StepUpSignInAgainButton } from '@/components/admin/step-up/StepUpSignInAgainButton';
 import { credentialSignInPath } from '@/components/auth/AccountCredentialsCard';
-import { PASSKEY_ENROLLMENT_CODE_LENGTH } from '@/lib/auth/passkey-enrollment-codes';
+import {
+  PASSKEY_ENROLLMENT_CODE_LENGTH,
+  PASSKEY_ENROLLMENT_ERROR_CODES,
+  passkeyEnrollmentOptionsSchema,
+  passkeyEnrollmentRefusalSchema,
+  passkeyEnrollmentSentSchema,
+} from '@/lib/auth/passkey-enrollment-codes';
 
 /** The one route that emails the code, mints registration options and verifies the attestation. */
 const REGISTER_ROUTE = '/api/auth/passkey/register';
@@ -58,25 +59,6 @@ export type PasskeyEnrollmentPhase =
   | { step: 'registering'; sent: SentEmailCode }
   | { step: 'refused'; refusal: EnrollmentRefusal };
 
-const refusalSchema = z.object({
-  error: z.string(),
-  attemptsLeft: z.number().int().nonnegative().optional(),
-  retryAfterSeconds: z.number().int().positive().optional(),
-});
-
-const sentSchema = z.object({
-  emailCodeId: z.string(),
-  expiresInSeconds: z.number().int().positive(),
-  email: z.string(),
-});
-
-const optionsSchema = z.object({
-  challengeId: z.string(),
-  options: z.custom<PublicKeyCredentialCreationOptionsJSON>(
-    value => typeof value === 'object' && value !== null
-  ),
-});
-
 async function postRegister(body: unknown): Promise<Response> {
   return fetch(REGISTER_ROUTE, {
     method: 'POST',
@@ -86,32 +68,34 @@ async function postRegister(body: unknown): Promise<Response> {
 }
 
 async function refusalOf(response: Response): Promise<EnrollmentRefusal> {
-  const parsed = refusalSchema.safeParse(await response.json().catch(() => undefined));
+  const parsed = passkeyEnrollmentRefusalSchema.safeParse(
+    await response.json().catch(() => undefined)
+  );
   if (!parsed.success) return { kind: 'failed' };
   const { error, attemptsLeft, retryAfterSeconds } = parsed.data;
   switch (error) {
-    case 'REAUTH_REQUIRED':
+    case PASSKEY_ENROLLMENT_ERROR_CODES.reauthRequired:
       return { kind: 'reauth_required' };
-    case 'EMAIL_CODE_INVALID':
+    case PASSKEY_ENROLLMENT_ERROR_CODES.emailCodeInvalid:
       return attemptsLeft === undefined
         ? { kind: 'failed' }
         : { kind: 'code_invalid', attemptsLeft };
-    case 'EMAIL_CODE_REQUIRED':
-    case 'EMAIL_CODE_EXPIRED':
+    case PASSKEY_ENROLLMENT_ERROR_CODES.emailCodeRequired:
+    case PASSKEY_ENROLLMENT_ERROR_CODES.emailCodeExpired:
       return { kind: 'code_expired' };
-    case 'EMAIL_CODE_LOCKED':
+    case PASSKEY_ENROLLMENT_ERROR_CODES.emailCodeLocked:
       return retryAfterSeconds === undefined
         ? { kind: 'failed' }
         : { kind: 'locked', retryAt: Date.now() + retryAfterSeconds * 1000 };
-    case 'EMAIL_CODE_COOLDOWN':
+    case PASSKEY_ENROLLMENT_ERROR_CODES.emailCodeCooldown:
       return retryAfterSeconds === undefined
         ? { kind: 'failed' }
         : { kind: 'cooldown', retryAt: Date.now() + retryAfterSeconds * 1000 };
-    case 'EMAIL_CODE_HOURLY_LIMIT':
+    case PASSKEY_ENROLLMENT_ERROR_CODES.emailCodeHourlyLimit:
       return retryAfterSeconds === undefined
         ? { kind: 'failed' }
         : { kind: 'hourly_limit', retryAt: Date.now() + retryAfterSeconds * 1000 };
-    case 'EMAIL_DELIVERY_FAILED':
+    case PASSKEY_ENROLLMENT_ERROR_CODES.emailDeliveryFailed:
       return { kind: 'delivery_failed' };
     default:
       return { kind: 'failed' };
@@ -127,7 +111,7 @@ export async function sendPasskeyEnrollmentCode(): Promise<SendCodeResult> {
   try {
     const response = await postRegister({ action: 'send_code' });
     if (!response.ok) return { ok: false, refusal: await refusalOf(response) };
-    const parsed = sentSchema.safeParse(await response.json());
+    const parsed = passkeyEnrollmentSentSchema.safeParse(await response.json());
     if (!parsed.success) return { ok: false, refusal: { kind: 'failed' } };
     return {
       ok: true,
@@ -161,7 +145,7 @@ export async function registerPasskeyWithEmailCode(emailCode: {
     if (!optionsResponse.ok) {
       return { kind: 'refused', refusal: await refusalOf(optionsResponse) };
     }
-    const minted = optionsSchema.safeParse(await optionsResponse.json());
+    const minted = passkeyEnrollmentOptionsSchema.safeParse(await optionsResponse.json());
     if (!minted.success) return { kind: 'refused', refusal: { kind: 'failed' } };
 
     let attestation: RegistrationResponseJSON;

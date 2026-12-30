@@ -12,6 +12,7 @@ import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 import {
   readToolDetailMarker,
   type ToolDetailMarker,
+  UNSCOPED_TOOL_DETAIL_QUERY_KEY,
 } from '@kilocode/cloud-agent-sdk/tool-part-detail';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -98,7 +99,7 @@ function PreviewPartDetailLoader({
   const query = useQuery({
     queryKey: scope
       ? toolDetailQueryKey(scope, preview, marker.revision)
-      : ['cloud-agent-tool-detail', 'unscoped'],
+      : UNSCOPED_TOOL_DETAIL_QUERY_KEY,
     queryFn: async () => {
       if (!scope) {
         throw new Error('Tool detail scope is missing');

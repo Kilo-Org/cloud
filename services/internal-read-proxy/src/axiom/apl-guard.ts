@@ -29,44 +29,32 @@ const SOURCE_FUNCTIONS = {
   cluster: true,
   materialize: true,
 };
-const SCALAR_STAGES = {
-  count: true,
+/** Allowed scalar stages; `true` when the stage's items can give a value a new column name. */
+const SCALAR_STAGES: Readonly<Record<string, boolean>> = {
+  count: false,
   distinct: true,
   extend: true,
   'extend-valid': true,
-  getschema: true,
-  limit: true,
-  order: true,
+  getschema: false,
+  limit: false,
+  order: false,
   parse: true,
   'parse-kv': true,
   'parse-where': true,
   project: true,
-  'project-away': true,
-  'project-keep': true,
+  'project-away': false,
+  'project-keep': false,
   'project-rename': true,
-  'project-reorder': true,
-  redact: true,
-  sample: true,
-  search: true,
+  'project-reorder': false,
+  redact: false,
+  sample: false,
+  search: false,
   serialize: true,
-  sort: true,
+  sort: false,
   summarize: true,
-  take: true,
-  top: true,
-  where: true,
-};
-/** Stages whose items can give a value a new column name. */
-const DERIVING_STAGES = {
-  distinct: true,
-  extend: true,
-  'extend-valid': true,
-  parse: true,
-  'parse-kv': true,
-  'parse-where': true,
-  project: true,
-  'project-rename': true,
-  serialize: true,
-  summarize: true,
+  take: false,
+  top: false,
+  where: false,
 };
 const MAX_NESTING = 64;
 const NUMBER = /^\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i;
@@ -121,10 +109,10 @@ function quotedField(text: string): AplToken {
   const inner = text.slice(open + 1, -1);
   const escaped = inner.includes('\\') || inner.includes(quote);
   if (text.slice(0, open).includes('@')) {
-    return { kind: 'name', text: inner.replaceAll(quote + quote, quote), escaped };
+    return { kind: 'name', text: inner.replaceAll(quote + quote, quote), escaped, literal: true };
   }
   const name = /\\[a-zA-Z0-9]/.test(inner) ? 'secret' : inner.replace(/\\(.)/g, '$1');
-  return { kind: 'name', text: name, escaped };
+  return { kind: 'name', text: name, escaped, literal: true };
 }
 
 /** The columns an assignment or `parse` target names; an escaped name is `UNNAMED_COLUMN`. */
@@ -137,7 +125,12 @@ function targetNames(target: readonly AplToken[]): string[] {
 /** Tokens as expression names: identifiers, `['field']` indexes and `column_ifexists` fields. */
 function expressionTokens(tokens: readonly Token[]): AplToken[] {
   return tokens.map(({ kind, text }, i) => {
-    if (kind === 'syntax') return { kind: /^[a-zA-Z_$]/.test(text) ? 'name' : 'other', text };
+    if (kind === 'syntax') {
+      if (!/^[a-zA-Z_$]/.test(text)) return { kind: 'other', text };
+      const before = tokens[i - 1]?.text;
+      const dynamic = before === '[';
+      return { kind: 'name', text, dynamic };
+    }
     const before = tokens[i - 1]?.text;
     const isField =
       (before === '[' && tokens[i + 1]?.text === ']') ||
@@ -149,9 +142,13 @@ function expressionTokens(tokens: readonly Token[]): AplToken[] {
 /** `a`, `a.b` or `['a']['b']`: the path parts, or null for any computed expression. */
 function fieldPath(tokens: readonly ExpressionToken[]): string[] | null {
   const parts: string[] = [];
-  for (const { kind, text } of tokens) {
-    if (kind === 'name') parts.push(text);
-    else if (text !== '.' && text !== '[' && text !== ']') return null;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const { kind, text, literal, dynamic } = tokens[i];
+    if (dynamic === true) return null;
+    if (kind === 'name') {
+      if (tokens[i - 1]?.text === '[' && literal !== true) return null;
+      parts.push(text);
+    } else if (text !== '.' && text !== '[' && text !== ']') return null;
   }
   return parts;
 }
@@ -195,13 +192,14 @@ function derivedItem(item: readonly AplToken[], isAggregate: boolean): DerivedCo
   }
   if (item.some(token => token.escaped)) return { names: [UNNAMED_COLUMN], expression: item };
   if (fieldPath(item) !== null) return null;
-  // `max(field)` is output as `max_field`, which still names its source.
+  // `max(field)` is output as `max_field`, which still names its source. Zero-argument calls
+  // such as `pack_all()` read every column, so they cannot use this shortcut.
+  const argumentPath =
+    isAggregate && item[1]?.text === '(' && item.at(-1)?.text === ')'
+      ? fieldPath(item.slice(2, -1))
+      : null;
   const isNamedAggregate =
-    isAggregate &&
-    item[0]?.kind === 'name' &&
-    item[1]?.text === '(' &&
-    item.at(-1)?.text === ')' &&
-    fieldPath(item.slice(2, -1)) !== null;
+    item[0]?.kind === 'name' && argumentPath !== null && argumentPath.length > 0;
   return isNamedAggregate ? null : { names: [UNNAMED_COLUMN], expression: item };
 }
 
@@ -211,7 +209,8 @@ function derivedColumns(tokens: readonly AplToken[]): DerivedColumn[] {
   for (let i = 0; i < tokens.length; i += 1) {
     if (tokens[i].text !== '|') continue;
     const stage = tokens[i + 1]?.text.toLowerCase();
-    if (stage === undefined || !Object.hasOwn(DERIVING_STAGES, stage)) continue;
+    if (stage === undefined || !Object.hasOwn(SCALAR_STAGES, stage) || !SCALAR_STAGES[stage])
+      continue;
     const args: AplToken[] = [];
     let depth = 0;
     for (let j = i + 2; j < tokens.length; j += 1) {

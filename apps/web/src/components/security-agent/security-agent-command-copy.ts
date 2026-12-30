@@ -2,13 +2,12 @@ import {
   SECURITY_OPERATION_IN_PROGRESS_MESSAGE,
   type SecurityCommandType,
 } from '@kilocode/app-shared/security-agent';
+import type { SecurityAgentCommandStatus } from '@kilocode/db/schema';
 
 export type SecurityAgentAdmissionAction =
   | SecurityCommandType
   | 'enable_initial_sync'
   | 'existing_findings_backlog';
-
-export type SecurityAgentCommandStatus = 'accepted' | 'running' | 'succeeded' | 'failed' | 'no_op';
 
 type SecurityAgentAdmissionCopy = {
   successTitle: string;

@@ -35,17 +35,47 @@ export const persistedWorktreeReviewEditorSchema = z
   })
   .strict();
 
+const persistedWorktreeReviewContentShape = {
+  version: z.literal(1),
+  comments: z.array(persistedWorktreeReviewCommentSchema).max(MAX_WORKTREE_REVIEW_COMMENTS),
+  editor: persistedWorktreeReviewEditorSchema.nullable(),
+  overall: z.string().max(MAX_WORKTREE_REVIEW_COMMENT_LENGTH),
+  destinationKiloSessionId: z.string().min(1).max(1_024).nullable(),
+  allowOlderCapture: z.boolean(),
+};
 export const persistedWorktreeReviewDraftSchema = z
   .object({
-    version: z.literal(1),
-    comments: z.array(persistedWorktreeReviewCommentSchema).max(MAX_WORKTREE_REVIEW_COMMENTS),
-    editor: persistedWorktreeReviewEditorSchema.nullable(),
-    overall: z.string().max(MAX_WORKTREE_REVIEW_COMMENT_LENGTH),
-    destinationKiloSessionId: z.string().min(1).max(1_024).nullable(),
-    allowOlderCapture: z.boolean(),
+    ...persistedWorktreeReviewContentShape,
     savedAt: z.number().int().nonnegative().optional(),
   })
   .strict();
 
 export type StoredWorktreeReviewDraft = z.infer<typeof persistedWorktreeReviewDraftSchema>;
 export type PersistedWorktreeReviewDraft = Omit<StoredWorktreeReviewDraft, 'savedAt'>;
+
+export const PERSISTED_WORKTREE_REVIEW_DRAFT_KEYS = Object.keys(
+  persistedWorktreeReviewContentShape
+) as Array<keyof PersistedWorktreeReviewDraft>;
+export const EMPTY_PERSISTED_WORKTREE_REVIEW_DRAFT: PersistedWorktreeReviewDraft = {
+  version: 1,
+  comments: [],
+  editor: null,
+  overall: '',
+  destinationKiloSessionId: null,
+  allowOlderCapture: false,
+};
+export function projectPersistedWorktreeReviewDraft(
+  source: Omit<PersistedWorktreeReviewDraft, 'version' | 'comments'> & {
+    version?: 1;
+    comments: readonly WorktreeReviewComment[];
+  }
+): PersistedWorktreeReviewDraft {
+  const projected: Record<string, unknown> = { version: 1 };
+  for (const key of PERSISTED_WORKTREE_REVIEW_DRAFT_KEYS) {
+    if (key !== 'version') projected[key] = (source as Record<string, unknown>)[key];
+  }
+  return {
+    ...(projected as unknown as PersistedWorktreeReviewDraft),
+    comments: [...source.comments],
+  };
+}

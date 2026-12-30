@@ -4,7 +4,7 @@ import LogosSection from '@/components/LogosSection';
 import { useDocumentVisible } from '@/hooks/useDocumentVisible';
 import { Check } from 'lucide-react';
 import dynamic from 'next/dynamic';
-import { useEffect, useState } from 'react';
+import { Component, useEffect, useRef, useState, type ReactNode } from 'react';
 
 const Dithering = dynamic(
   () => import('@paper-design/shaders-react').then(module => module.Dithering),
@@ -13,6 +13,37 @@ const Dithering = dynamic(
 
 const DESKTOP_QUERY = '(min-width: 1280px)';
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
+
+function supportsWebGL(): boolean {
+  if (typeof document === 'undefined') return false;
+  try {
+    const canvas = document.createElement('canvas');
+    const context = (canvas.getContext('webgl2') ??
+      canvas.getContext('webgl') ??
+      canvas.getContext('experimental-webgl')) as
+      | WebGLRenderingContext
+      | WebGL2RenderingContext
+      | null;
+    if (!context) return false;
+    context.getExtension('WEBGL_lose_context')?.loseContext();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+class ShaderErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean }> {
+  state = { hasError: false };
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  render() {
+    if (this.state.hasError) return null;
+    return this.props.children;
+  }
+}
 
 function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState(false);
@@ -62,9 +93,18 @@ export function AuthMarketingAside() {
   const documentVisible = useDocumentVisible();
   const canMountShader = isDesktop && !reduceMotion && documentVisible;
   const [shaderReady, setShaderReady] = useState(false);
+  const webglSupportedRef = useRef<boolean | null>(null);
 
   useEffect(() => {
     if (!canMountShader) {
+      setShaderReady(false);
+      return;
+    }
+
+    if (webglSupportedRef.current === null) {
+      webglSupportedRef.current = supportsWebGL();
+    }
+    if (!webglSupportedRef.current) {
       setShaderReady(false);
       return;
     }
@@ -103,16 +143,18 @@ export function AuthMarketingAside() {
         style={{ backgroundColor: '#0a0a0a' }}
       >
         {canMountShader && shaderReady && (
-          <Dithering
-            width="100%"
-            height="100%"
-            colorBack="#0a0a0a"
-            colorFront="#3d3d3d"
-            shape="warp"
-            type="4x4"
-            size={2.5}
-            speed={0.12}
-          />
+          <ShaderErrorBoundary>
+            <Dithering
+              width="100%"
+              height="100%"
+              colorBack="#0a0a0a"
+              colorFront="#3d3d3d"
+              shape="warp"
+              type="4x4"
+              size={2.5}
+              speed={0.12}
+            />
+          </ShaderErrorBoundary>
         )}
       </div>
 

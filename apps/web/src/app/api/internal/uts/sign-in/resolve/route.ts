@@ -83,6 +83,7 @@ import {
   resolveSsoAuthorityForDomain,
   type SsoAuthorityRow,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { invalidateProfileRedirectPathCache } from '@kilocode/web-shared/lib/organizations/profile-redirect-path-cache';
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import {
   ACTIVE_DELETION_REQUEST_STATUSES,
@@ -1013,26 +1014,27 @@ async function reconcileWorkosSignIn(
               .where(eq(users.id, locked.id));
           }
         }
-        if (!restoring) {
-          await addSsoUserToOrganization(input.appOrganizationId, locked.id, {
-            isNewUser: false,
-            tx,
-          });
-          if (!memberBefore) {
-            const membership = await tx.query.organization_memberships.findFirst({
-              where: and(
-                eq(organization_memberships.organization_id, input.appOrganizationId),
-                eq(organization_memberships.kilo_user_id, locked.id)
-              ),
-              columns: { organization_id: true },
+        const joinedMembership = restoring
+          ? false
+          : await addSsoUserToOrganization(input.appOrganizationId, locked.id, {
+              isNewUser: false,
+              tx,
             });
-            if (!membership) throw new WorkosMembershipMissingError();
-          }
+        if (!restoring && !memberBefore) {
+          const membership = await tx.query.organization_memberships.findFirst({
+            where: and(
+              eq(organization_memberships.organization_id, input.appOrganizationId),
+              eq(organization_memberships.kilo_user_id, locked.id)
+            ),
+            columns: { organization_id: true },
+          });
+          if (!membership) throw new WorkosMembershipMissingError();
         }
         return {
           outcome: 'settled',
           id: locked.id,
           linked,
+          joinedMembership,
           admission: restoring ? 'pending_workos_invite' : 'member',
         } as const;
       },
@@ -1040,6 +1042,9 @@ async function reconcileWorkosSignIn(
     );
     if (settled.outcome === 'refused') return settled;
     if (settled.outcome === 'retry') return retry;
+    if (settled.joinedMembership) {
+      invalidateProfileRedirectPathCache(settled.id);
+    }
     if (settled.linked) {
       await releaseWorkosSettlement(settled.linked);
       await announceWorkosSettlement(

@@ -38,6 +38,9 @@ const mocks = vi.hoisted(() => ({
   registerAndroidSessionToken: vi.fn(async () => {
     await Promise.resolve();
   }),
+  registerAndroidSessionTokens: vi.fn(async () => {
+    await Promise.resolve();
+  }),
   releaseAndroidSessionToken: vi.fn(async (_sessionId: string) => {
     await Promise.resolve();
   }),
@@ -61,6 +64,7 @@ vi.mock('./ensure-notification-channels', () => ({
 
 vi.mock('@/lib/glanceable/session-activity-tokens-android', () => ({
   registerAndroidSessionToken: mocks.registerAndroidSessionToken,
+  registerAndroidSessionTokens: mocks.registerAndroidSessionTokens,
   releaseAndroidSessionToken: mocks.releaseAndroidSessionToken,
   retryAndroidSessionTokens: mocks.retryAndroidSessionTokens,
   setAndroidSessionScope: mocks.setAndroidSessionScope,
@@ -229,6 +233,7 @@ describe('a finished card in its window', () => {
 
     expect(isSessionFollowed('session-1')).toBe(false);
     expect(mocks.registerAndroidSessionToken).not.toHaveBeenCalled();
+    expect(mocks.registerAndroidSessionTokens).not.toHaveBeenCalled();
     // Kept in the store, so the next prune or teardown can still cancel it.
     expect(mocks.pruneSessionCards).toHaveBeenCalledWith(['session-1']);
     expect(mocks.dismissSessionCard).not.toHaveBeenCalled();

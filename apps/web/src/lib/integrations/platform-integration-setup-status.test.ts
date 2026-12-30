@@ -25,6 +25,7 @@ describe('summarizePlatformIntegrationsForSetupStatus', () => {
       {
         platform: 'github',
         installed: true,
+        workflowAvailable: true,
         installation: { accountLogin: 'kilocode' },
       },
     ]);
@@ -32,6 +33,7 @@ describe('summarizePlatformIntegrationsForSetupStatus', () => {
       {
         platform: 'github',
         installed: true,
+        workflowAvailable: true,
         installation: { accountLogin: 'kilocode' },
       },
     ]);
@@ -47,6 +49,7 @@ describe('summarizePlatformIntegrationsForSetupStatus', () => {
       {
         platform: 'github',
         installed: true,
+        workflowAvailable: false,
         installation: { accountLogin: 'kilocode' },
         errorMessage: 'GitHub integration requires reauthorization',
       },
@@ -66,6 +69,7 @@ describe('summarizePlatformIntegrationsForSetupStatus', () => {
       {
         platform: 'github',
         installed: true,
+        workflowAvailable: false,
         installation: { accountLogin: 'kilocode' },
         errorMessage: 'GitHub integration is disconnected',
       },
@@ -85,6 +89,7 @@ describe('summarizePlatformIntegrationsForSetupStatus', () => {
       {
         platform: 'github',
         installed: false,
+        workflowAvailable: false,
         installation: { accountLogin: 'kilocode' },
         errorMessage: 'GitHub integration is not properly configured',
       },
@@ -101,6 +106,7 @@ describe('summarizePlatformIntegrationsForSetupStatus', () => {
       {
         platform: 'github',
         installed: true,
+        workflowAvailable: false,
         installation: { accountLogin: 'kilocode' },
         errorMessage: 'No GitHub integration found for this organization',
       },
@@ -117,6 +123,7 @@ describe('summarizePlatformIntegrationsForSetupStatus', () => {
       {
         platform: 'github',
         installed: true,
+        workflowAvailable: true,
         installation: { accountLogin: 'kilocode' },
       },
     ]);
@@ -152,6 +159,7 @@ describe('summarizePlatformIntegrationsForSetupStatus', () => {
       {
         platform: 'github',
         installed: true,
+        workflowAvailable: true,
         installation: { accountLogin: 'working' },
       },
     ]);

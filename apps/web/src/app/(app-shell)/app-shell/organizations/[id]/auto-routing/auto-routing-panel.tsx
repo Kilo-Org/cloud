@@ -1,43 +1,28 @@
 'use client';
 
-import {
-  AutoRoutingModeSchema,
-  type AutoRoutingMode,
-  type AutoRoutingModeResponse,
-  type CustomRouterListResponse,
-  type CustomRouterSummary,
+import type {
+  AutoRoutingModeResponse,
+  CustomRouterListResponse,
+  CustomRouterSummary,
 } from '@kilocode/auto-routing-contracts';
-import { RefreshCw, Route, Workflow } from 'lucide-react';
-import { useId, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { RefreshCw, Workflow } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { CustomRouterItem } from '@/components/auto-routing/CustomRouterItem';
 import {
-  BASE_ROUTER_OPTIONS,
-  MODE_OPTIONS,
-  entryLabel,
-  entryRoutingStatus,
-} from '@/components/auto-routing/custom-router-display';
-import { PoolBenchmarkWarnings } from '@/components/auto-routing/PoolBenchmarkWarnings';
+  PlatformRoutingModeCard,
+  type RoutingModeSelection,
+} from '@/components/auto-routing/PlatformRoutingModeCard';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { InlineDeleteConfirmation } from '@/components/ui/inline-delete-confirmation';
-import { Label } from '@/components/ui/label';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
 import { cn } from '@/lib/utils';
-import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
+import { useTRPC } from '@/lib/trpc/utils';
 import {
   deleteOrganizationCustomRouter,
   refreshOrganizationCustomRouters,
   updateOrganizationAutoRoutingMode,
 } from './actions';
-
-type ModeSelection = AutoRoutingMode | 'inherit';
 
 type Feedback = {
   status: 'idle' | 'pending' | 'failed';
@@ -51,106 +36,6 @@ type AutoRoutingPanelProps = Readonly<{
   initialCanEdit: boolean;
 }>;
 
-function modeDescription(mode: ModeSelection): string {
-  if (mode === 'inherit')
-    return "Uses each member's personal mode, or the default if they have not set one.";
-  if (mode === 'best_accuracy') return 'Picks the most accurate model.';
-  if (mode === 'cheapest') {
-    return 'Picks the cheapest model that meets the accuracy threshold.';
-  }
-  return 'Picks the best accuracy per dollar among models that meet the accuracy threshold.';
-}
-
-function CustomRouterItem({
-  router,
-  canDelete,
-  deleting,
-  deleteDisabled,
-  aliasTargets,
-  onDelete,
-}: Readonly<{
-  router: CustomRouterSummary;
-  canDelete: boolean;
-  deleting: boolean;
-  deleteDisabled: boolean;
-  aliasTargets: ReadonlyMap<string, string>;
-  onDelete: (router: CustomRouterSummary) => Promise<void>;
-}>) {
-  const baseLabel = BASE_ROUTER_OPTIONS.find(option => option.value === router.baseRouter)?.label;
-  const modeLabel = MODE_OPTIONS.find(option => option.value === router.mode)?.label;
-  const defaultEntry = router.entries.find(entry => entry.key === router.defaultEntryKey);
-  const pausedRequest = router.pausedBenchmark
-    ? { reason: router.pausedBenchmark.reason, models: router.pausedBenchmark.pausedModels }
-    : null;
-
-  return (
-    <li className="bg-card space-y-3 rounded-md border p-4">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-        <div className="min-w-0 space-y-1">
-          <p className="font-medium">{router.name}</p>
-          <p className="text-muted-foreground truncate font-mono text-sm">{router.modelId}</p>
-          <p className="text-muted-foreground text-sm">
-            {baseLabel ?? router.baseRouter} benchmark difficulty · {modeLabel ?? router.mode}
-            {defaultEntry ? ` · Default: ${entryLabel(defaultEntry.entry)}` : null}
-          </p>
-        </div>
-        {canDelete ? (
-          <div className="flex shrink-0 flex-wrap items-start gap-2">
-            <InlineDeleteConfirmation
-              onDelete={() => onDelete(router)}
-              isLoading={deleting}
-              disabled={deleteDisabled}
-              confirmText="Delete router"
-              warningText={`Requests that use ${router.modelId} will fail.`}
-            />
-          </div>
-        ) : null}
-      </div>
-
-      <PoolBenchmarkWarnings router={router} aliasTargets={aliasTargets} />
-
-      <ul className="space-y-1.5">
-        {router.entries.map(entry => {
-          const status = entryRoutingStatus(entry, { paused: pausedRequest, aliasTargets });
-          const label = entryLabel(entry.entry);
-          return (
-            <li
-              key={entry.key}
-              className="flex flex-col gap-1 text-sm sm:flex-row sm:items-center sm:justify-between"
-            >
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <span className="truncate font-mono">{label}</span>
-                {entry.entry.kind === 'client' ? <Badge variant="secondary">Client</Badge> : null}
-                {entry.entry.measuredAs ? (
-                  <Badge variant="outline" className="max-w-full whitespace-normal break-all">
-                    Linked to {entry.entry.measuredAs}
-                  </Badge>
-                ) : null}
-              </div>
-              <div className="flex flex-col sm:items-end">
-                <span
-                  data-status={status.kind}
-                  className={cn(
-                    'font-medium',
-                    status.tone === 'destructive' && 'text-destructive',
-                    status.tone === 'warning' && 'text-amber-500',
-                    status.tone === 'muted' && 'text-muted-foreground'
-                  )}
-                >
-                  {status.label}
-                </span>
-                {status.detail ? (
-                  <span className="text-muted-foreground text-xs">{status.detail}</span>
-                ) : null}
-              </div>
-            </li>
-          );
-        })}
-      </ul>
-    </li>
-  );
-}
-
 /**
  * Organization Auto routing on its own shell page. The mode selector and the
  * custom routers list are loaded and mutated through server actions so the
@@ -163,9 +48,10 @@ export function AutoRoutingPanel({
   initialRouters,
   initialCanEdit,
 }: AutoRoutingPanelProps) {
-  const modeId = useId();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const [mode, setMode] = useState(initialMode);
-  const [selectedMode, setSelectedMode] = useState<ModeSelection>(
+  const [selectedMode, setSelectedMode] = useState<RoutingModeSelection>(
     initialMode.configuredMode ?? 'inherit'
   );
   const [modeFeedback, setModeFeedback] = useState<Feedback>({ status: 'idle', message: '' });
@@ -180,20 +66,6 @@ export function AutoRoutingPanel({
   const [deleteFeedback, setDeleteFeedback] = useState<Feedback>({ status: 'idle', message: '' });
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const refreshRequestRef = useRef(0);
-
-  const hasAliasEntry = routers.some(router =>
-    router.entries.some(
-      entry => entry.entry.kind === 'gateway' && entry.entry.model.startsWith('~')
-    )
-  );
-  const modelsQuery = useModelSelectorList(organizationId, hasAliasEntry);
-  const aliasTargets = useMemo(() => {
-    const targets = new Map<string, string>();
-    for (const model of modelsQuery.data?.data ?? []) {
-      if (model.alias_target !== undefined) targets.set(model.id, model.alias_target);
-    }
-    return targets;
-  }, [modelsQuery.data]);
 
   const savedMode = mode.configuredMode ?? 'inherit';
   const modeSaving = modeFeedback.status === 'pending';
@@ -271,6 +143,7 @@ export function AutoRoutingPanel({
       }
       refreshRequestRef.current += 1;
       setRouters(current => current.filter(item => item.id !== router.id));
+      void queryClient.invalidateQueries({ queryKey: trpc.models.selectorList.pathKey() });
     } catch (error) {
       setDeleteFeedback({
         status: 'failed',
@@ -286,77 +159,21 @@ export function AutoRoutingPanel({
 
   return (
     <div className="space-y-6">
-      <Card id={`platform-routing-mode-${organizationId}`}>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Route className="size-5" aria-hidden />
-            Platform routing mode
-          </CardTitle>
-          <CardDescription>
-            Choose how Efficient and Frontier pick a model for each request. Custom routers have
-            their own mode.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="max-w-sm space-y-2">
-            <Label htmlFor={modeId}>Routing mode</Label>
-            <Select
-              value={selectedMode}
-              disabled={!canEdit || modeSaving}
-              onValueChange={value => {
-                setSelectedMode(
-                  value === 'inherit' ? 'inherit' : AutoRoutingModeSchema.parse(value)
-                );
-                setModeFeedback({ status: 'idle', message: '' });
-              }}
-            >
-              <SelectTrigger
-                id={modeId}
-                aria-describedby={`${modeId}-help`}
-                className="min-h-11 w-full"
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="inherit" className="min-h-11">
-                  No organization override
-                </SelectItem>
-                {MODE_OPTIONS.map(option => (
-                  <SelectItem key={option.value} value={option.value} className="min-h-11">
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <p id={`${modeId}-help`} className="text-muted-foreground text-sm">
-              {modeDescription(selectedMode)}
-            </p>
-          </div>
-          <p className="text-muted-foreground text-sm">
-            An organization mode overrides personal modes for organization requests.
-          </p>
-          {canEdit ? (
-            <Button
-              type="button"
-              className="min-h-11"
-              disabled={modeSaving || selectedMode === savedMode}
-              onClick={() => void saveMode()}
-            >
-              {modeSaving ? 'Saving…' : 'Save mode'}
-            </Button>
-          ) : (
-            <p className="text-muted-foreground text-sm">
-              Only organization owners, admins, and billing managers can change this mode.
-            </p>
-          )}
-          {modeFeedback.status === 'failed' ? (
-            <Alert variant="destructive">
-              <AlertTitle>Could not save platform routing mode</AlertTitle>
-              <AlertDescription>{modeFeedback.message}</AlertDescription>
-            </Alert>
-          ) : null}
-        </CardContent>
-      </Card>
+      <PlatformRoutingModeCard
+        organizationId={organizationId}
+        cardId={`platform-routing-mode-${organizationId}`}
+        selectedMode={selectedMode}
+        savedMode={savedMode}
+        defaultMode={mode.defaultMode}
+        onModeChange={value => {
+          setSelectedMode(value);
+          setModeFeedback({ status: 'idle', message: '' });
+        }}
+        onSave={() => void saveMode()}
+        readonly={!canEdit}
+        saving={modeSaving}
+        saveError={modeFeedback.status === 'failed' ? modeFeedback.message : undefined}
+      />
 
       <Card id={`custom-routers-${organizationId}`}>
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -422,11 +239,11 @@ export function AutoRoutingPanel({
                 <CustomRouterItem
                   key={router.id}
                   router={router}
+                  organizationId={organizationId}
                   canDelete={canEdit && router.canEdit}
                   deleting={deletingId === router.id}
                   deleteDisabled={deletingId !== null}
-                  aliasTargets={aliasTargets}
-                  onDelete={deleteRouter}
+                  onDelete={() => deleteRouter(router)}
                 />
               ))}
             </ul>

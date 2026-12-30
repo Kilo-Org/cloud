@@ -2,7 +2,10 @@ import { captureMessage } from '@sentry/nextjs';
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyTurnstileJWT } from '@/lib/auth/verify-turnstile-jwt';
 import { getAllUserProviders, getWorkOSOrganization } from '@/lib/user';
-import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  resolveSsoAuthoritiesForDomains,
+  type SsoDomainAuthority,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { isNewAccountEligibleForMagicLink } from '@/lib/auth/email-signin-eligibility';
 import { invalidateAllSsoDiscoveryWorkosFallback } from '@/lib/auth/sso-discovery-workos-fallback';
 
@@ -26,8 +29,29 @@ const mockCaptureMessage = jest.mocked(captureMessage);
 const mockVerifyTurnstileJWT = jest.mocked(verifyTurnstileJWT);
 const mockGetAllUserProviders = jest.mocked(getAllUserProviders);
 const mockGetWorkOSOrganization = jest.mocked(getWorkOSOrganization);
-const mockResolveSsoAuthorityForDomain = jest.mocked(resolveSsoAuthorityForDomain);
+const mockResolveSsoAuthoritiesForDomains = jest.mocked(resolveSsoAuthoritiesForDomains);
 const mockIsNewAccountEligibleForMagicLink = jest.mocked(isNewAccountEligibleForMagicLink);
+
+type AuthorityWithoutDomain =
+  | { status: 'not_required' }
+  | {
+      status: 'required';
+      sourceOrganizationId: string;
+      workosOrganizationId: string | null;
+    }
+  | {
+      status: 'misconfigured';
+      reason: 'invalid_domain' | 'ambiguous_domain' | 'conflicting_child_policy';
+    };
+
+function mockSsoAuthority(authority: AuthorityWithoutDomain) {
+  mockResolveSsoAuthoritiesForDomains.mockImplementation(
+    async domains =>
+      new Map<string, SsoDomainAuthority>(
+        domains.map(domain => [domain, { ...authority, domain } as SsoDomainAuthority] as const)
+      )
+  );
+}
 
 const request = (
   body: unknown,
@@ -52,10 +76,14 @@ describe('POST /api/sso/organizations', () => {
     mockGetAllUserProviders.mockResolvedValue({ kind: 'not_found' });
     mockIsNewAccountEligibleForMagicLink.mockResolvedValue(true);
     mockClaudeClientId = 'configured-client';
-    mockResolveSsoAuthorityForDomain.mockImplementation(async domain => ({
-      status: 'not_required',
-      domain,
-    }));
+    mockResolveSsoAuthoritiesForDomains.mockImplementation(
+      async domains =>
+        new Map<string, SsoDomainAuthority>(
+          domains.map(
+            domain => [domain, { status: 'not_required', domain }] as [string, SsoDomainAuthority]
+          )
+        )
+    );
   });
 
   it('rejects cross-origin discovery requests before consuming Turnstile', async () => {
@@ -160,9 +188,8 @@ describe('POST /api/sso/organizations', () => {
   });
 
   it('enforces required SSO', async () => {
-    mockResolveSsoAuthorityForDomain.mockResolvedValue({
+    mockSsoAuthority({
       status: 'required',
-      domain: 'example.com',
       sourceOrganizationId: 'org-1',
       workosOrganizationId: null,
     });
@@ -177,9 +204,8 @@ describe('POST /api/sso/organizations', () => {
   });
 
   it('reuses a bound WorkOS organization id for a new user without calling WorkOS', async () => {
-    mockResolveSsoAuthorityForDomain.mockResolvedValue({
+    mockSsoAuthority({
       status: 'required',
-      domain: 'example.com',
       sourceOrganizationId: 'org-1',
       workosOrganizationId: 'workos-bound-org',
     });
@@ -201,9 +227,8 @@ describe('POST /api/sso/organizations', () => {
         workosHostedDomain: 'example.com',
       },
     });
-    mockResolveSsoAuthorityForDomain.mockResolvedValue({
+    mockSsoAuthority({
       status: 'required',
-      domain: 'example.com',
       sourceOrganizationId: 'org-1',
       workosOrganizationId: 'workos-bound-org',
     });
@@ -213,7 +238,8 @@ describe('POST /api/sso/organizations', () => {
       organizationId: 'workos-bound-org',
     });
     expect(mockGetWorkOSOrganization).not.toHaveBeenCalled();
-    expect(mockResolveSsoAuthorityForDomain).toHaveBeenCalledTimes(1);
+    expect(mockResolveSsoAuthoritiesForDomains).toHaveBeenCalledTimes(1);
+    expect(mockResolveSsoAuthoritiesForDomains).toHaveBeenCalledWith(['example.com']);
   });
 
   it('reuses a bound WorkOS organization id for a primary email domain without calling WorkOS', async () => {
@@ -225,9 +251,8 @@ describe('POST /api/sso/organizations', () => {
         primaryEmail: 'employee@example.com',
       },
     });
-    mockResolveSsoAuthorityForDomain.mockResolvedValue({
+    mockSsoAuthority({
       status: 'required',
-      domain: 'example.com',
       sourceOrganizationId: 'org-1',
       workosOrganizationId: 'workos-bound-org',
     });
@@ -240,9 +265,8 @@ describe('POST /api/sso/organizations', () => {
   });
 
   it('treats a blank bound WorkOS organization id as unbound legacy SSO', async () => {
-    mockResolveSsoAuthorityForDomain.mockResolvedValue({
+    mockSsoAuthority({
       status: 'required',
-      domain: 'example.com',
       sourceOrganizationId: 'org-1',
       workosOrganizationId: '   ',
     });
@@ -258,9 +282,8 @@ describe('POST /api/sso/organizations', () => {
   });
 
   it('caches legacy fallback WorkOS lookups across discovery requests', async () => {
-    mockResolveSsoAuthorityForDomain.mockResolvedValue({
+    mockSsoAuthority({
       status: 'required',
-      domain: 'example.com',
       sourceOrganizationId: 'org-1',
       workosOrganizationId: null,
     });
@@ -294,14 +317,145 @@ describe('POST /api/sso/organizations', () => {
       kind: 'existing',
       providers: ['google'],
     });
-    expect(mockResolveSsoAuthorityForDomain).toHaveBeenCalledTimes(1);
+    expect(mockResolveSsoAuthoritiesForDomains).toHaveBeenCalledTimes(1);
+    expect(mockResolveSsoAuthoritiesForDomains).toHaveBeenCalledWith(['example.com']);
+    expect(mockGetWorkOSOrganization).not.toHaveBeenCalled();
+  });
+
+  it('batches hosted and primary email domains in one lookup and prefers required hosted SSO', async () => {
+    const hostedDomain = 'Hosted.Example.com';
+    const primaryDomain = 'primary.example.com';
+    mockGetAllUserProviders.mockResolvedValue({
+      kind: 'found',
+      user: {
+        kiloUserId: 'user-1',
+        providers: ['google'],
+        primaryEmail: `employee@${primaryDomain}`,
+        workosHostedDomain: hostedDomain,
+      },
+    });
+    mockResolveSsoAuthoritiesForDomains.mockImplementation(
+      async domains =>
+        new Map<string, SsoDomainAuthority>(
+          domains.map((domain): [string, SsoDomainAuthority] => [
+            domain,
+            domain === hostedDomain
+              ? {
+                  status: 'required',
+                  domain,
+                  sourceOrganizationId: 'org-hosted',
+                  workosOrganizationId: 'workos-hosted-org',
+                }
+              : {
+                  status: 'required',
+                  domain,
+                  sourceOrganizationId: 'org-primary',
+                  workosOrganizationId: 'workos-primary-org',
+                },
+          ])
+        )
+    );
+
+    await expect((await POST(request({ email: 'employee@example.com' }))).json()).resolves.toEqual({
+      kind: 'sso',
+      organizationId: 'workos-hosted-org',
+    });
+    expect(mockResolveSsoAuthoritiesForDomains).toHaveBeenCalledTimes(1);
+    expect(mockResolveSsoAuthoritiesForDomains).toHaveBeenCalledWith([hostedDomain, primaryDomain]);
+    expect(mockGetWorkOSOrganization).not.toHaveBeenCalled();
+  });
+
+  it('fails closed on a misconfigured hosted domain without evaluating the primary domain', async () => {
+    const hostedDomain = 'Hosted.Example.com';
+    const primaryDomain = 'primary.example.com';
+    mockGetAllUserProviders.mockResolvedValue({
+      kind: 'found',
+      user: {
+        kiloUserId: 'user-1',
+        providers: ['google'],
+        primaryEmail: `employee@${primaryDomain}`,
+        workosHostedDomain: hostedDomain,
+      },
+    });
+    mockResolveSsoAuthoritiesForDomains.mockImplementation(
+      async domains =>
+        new Map<string, SsoDomainAuthority>(
+          domains.map((domain): [string, SsoDomainAuthority] => [
+            domain,
+            domain === hostedDomain
+              ? {
+                  status: 'misconfigured',
+                  domain,
+                  reason: 'ambiguous_domain',
+                }
+              : {
+                  status: 'required',
+                  domain,
+                  sourceOrganizationId: 'org-primary',
+                  workosOrganizationId: 'workos-primary-org',
+                },
+          ])
+        )
+    );
+
+    expect((await POST(request({ email: 'employee@example.com' }))).status).toBe(503);
+    expect(mockResolveSsoAuthoritiesForDomains).toHaveBeenCalledTimes(1);
+    expect(mockResolveSsoAuthoritiesForDomains).toHaveBeenCalledWith([hostedDomain, primaryDomain]);
+    expect(mockCaptureMessage).toHaveBeenCalledWith(
+      'Local SSO authority is misconfigured',
+      expect.objectContaining({
+        extra: { args: [{ extra: { domain: hostedDomain, reason: 'ambiguous_domain' } }] },
+      })
+    );
+  });
+
+  it('falls back to the primary email domain when the hosted domain is not_required', async () => {
+    const hostedDomain = 'Hosted.Example.com';
+    const primaryDomain = 'primary.example.com';
+    mockGetAllUserProviders.mockResolvedValue({
+      kind: 'found',
+      user: {
+        kiloUserId: 'user-1',
+        providers: ['google'],
+        primaryEmail: `employee@${primaryDomain}`,
+        workosHostedDomain: hostedDomain,
+      },
+    });
+    mockResolveSsoAuthoritiesForDomains.mockImplementation(
+      async domains =>
+        new Map<string, SsoDomainAuthority>(
+          domains.map((domain): [string, SsoDomainAuthority] => [
+            domain,
+            domain === hostedDomain
+              ? { status: 'not_required', domain }
+              : {
+                  status: 'required',
+                  domain,
+                  sourceOrganizationId: 'org-primary',
+                  workosOrganizationId: 'workos-primary-org',
+                },
+          ])
+        )
+    );
+
+    await expect((await POST(request({ email: 'employee@example.com' }))).json()).resolves.toEqual({
+      kind: 'sso',
+      organizationId: 'workos-primary-org',
+    });
+    expect(mockResolveSsoAuthoritiesForDomains).toHaveBeenCalledTimes(1);
+    expect(mockResolveSsoAuthoritiesForDomains).toHaveBeenCalledWith([hostedDomain, primaryDomain]);
+    expect(mockCaptureMessage).toHaveBeenCalledWith(
+      'User has workos provider but no active SSO authority',
+      expect.objectContaining({
+        extra: { args: [{ extra: { workosHostedDomain: hostedDomain } }] },
+      })
+    );
     expect(mockGetWorkOSOrganization).not.toHaveBeenCalled();
   });
 
   it('fails closed when the legacy WorkOS fallback lookup errors', async () => {
-    mockResolveSsoAuthorityForDomain.mockResolvedValue({
+    mockSsoAuthority({
       status: 'required',
-      domain: 'example.com',
       sourceOrganizationId: 'org-1',
       workosOrganizationId: null,
     });
@@ -315,10 +469,21 @@ describe('POST /api/sso/organizations', () => {
   });
 
   it('enforces required SSO for a second claimed domain', async () => {
-    mockResolveSsoAuthorityForDomain.mockImplementation(async domain =>
-      domain === 'second.example.com'
-        ? { status: 'required', domain, sourceOrganizationId: 'org-1', workosOrganizationId: null }
-        : { status: 'not_required', domain }
+    mockResolveSsoAuthoritiesForDomains.mockImplementation(
+      async domains =>
+        new Map<string, SsoDomainAuthority>(
+          domains.map((domain): [string, SsoDomainAuthority] => [
+            domain,
+            domain === 'second.example.com'
+              ? {
+                  status: 'required',
+                  domain,
+                  sourceOrganizationId: 'org-1',
+                  workosOrganizationId: null,
+                }
+              : { status: 'not_required', domain },
+          ])
+        )
     );
     mockGetWorkOSOrganization.mockResolvedValue({ id: 'workos-org-1' } as Awaited<
       ReturnType<typeof getWorkOSOrganization>
@@ -339,9 +504,8 @@ describe('POST /api/sso/organizations', () => {
         primaryEmail: 'rowless-email@example.com',
       },
     });
-    mockResolveSsoAuthorityForDomain.mockResolvedValue({
+    mockSsoAuthority({
       status: 'required',
-      domain: 'example.com',
       sourceOrganizationId: 'organization-1',
       workosOrganizationId: null,
     });
@@ -430,9 +594,8 @@ describe('POST /api/sso/organizations', () => {
   });
 
   it('fails closed for missing WorkOS configuration', async () => {
-    mockResolveSsoAuthorityForDomain.mockResolvedValue({
+    mockSsoAuthority({
       status: 'misconfigured',
-      domain: 'example.com',
       reason: 'ambiguous_domain',
     });
 
@@ -440,9 +603,8 @@ describe('POST /api/sso/organizations', () => {
   });
 
   it('fails closed when a required SSO domain has no WorkOS organization', async () => {
-    mockResolveSsoAuthorityForDomain.mockResolvedValue({
+    mockSsoAuthority({
       status: 'required',
-      domain: 'example.com',
       sourceOrganizationId: 'org-1',
       workosOrganizationId: null,
     });

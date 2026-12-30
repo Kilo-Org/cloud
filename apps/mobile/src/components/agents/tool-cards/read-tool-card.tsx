@@ -1,19 +1,21 @@
-import { type ReactNode } from 'react';
+import { type ReactNode, useMemo } from 'react';
 import { View } from 'react-native';
 import { Eye } from '@/components/ui/icons';
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 
-import { i18n } from '@/i18n';
+import { getLanguageSnapshot, i18n } from '@/i18n';
 import { Text } from '@/components/ui/text';
 import { languageForPath } from '@/lib/pr-review/diff/highlight';
 
 import { CodeBlock } from '../code-block';
 import { ReadMarkdownBody } from '../read-markdown-body';
 import {
+  buildMarkdownBody,
+  buildReadCodeBody,
   isMarkdownPath,
   type ReadCodeBody,
-  resolveMarkdownBody,
-  resolveReadCodeBody,
+  type ReadFileDisplay,
+  resolveReadFileDisplay,
 } from '../read-tool-markdown';
 import { READ_CODE_CHARACTER_CAP } from '../mono-scroll-block-model';
 import { getToolImageAttachments } from '../tool-card-attachments';
@@ -75,14 +77,40 @@ function renderReadCodeBody(
  * inside the detail sheet — the pending/running status line lives in
  * `ToolPartDetailBody`.
  */
-export function ReadToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
-  const filePath = toolInputFields(part).filePath ?? '';
-
-  const output = part.state.status === 'completed' ? part.state.output : undefined;
-  const error = part.state.status === 'error' ? part.state.error : undefined;
-  const markdownBody = isMarkdownPath(filePath) ? resolveMarkdownBody(part) : undefined;
-  const codeBody = resolveReadCodeBody(part);
+export function ReadToolCardBody({
+  part,
+  readDisplay,
+}: Readonly<{ part: ToolPart; readDisplay?: ReadFileDisplay | null }>) {
+  const status = part.state.status;
+  const input = part.state.input;
+  const completedOutput = part.state.status === 'completed' ? part.state.output : undefined;
+  const completedMetadata = part.state.status === 'completed' ? part.state.metadata : undefined;
+  const metadataDisplay = completedMetadata?.display;
+  const fields = useMemo(
+    () => toolInputFields(part),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- toolInputFields reads only the part input tracked here
+    [input]
+  );
+  const filePath = fields.filePath ?? '';
+  const resolvedDisplay = useMemo(
+    () => (readDisplay !== undefined ? (readDisplay ?? undefined) : resolveReadFileDisplay(part)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- resolveReadFileDisplay reads only completed status, display metadata and output tracked here
+    [readDisplay, status, completedOutput, metadataDisplay]
+  );
+  const isMarkdown = isMarkdownPath(filePath);
   const hasImages = getToolImageAttachments(part).length > 0;
+  const error = part.state.status === 'error' ? part.state.error : undefined;
+  const markdownBody = useMemo(
+    () => (isMarkdown && resolvedDisplay ? buildMarkdownBody(resolvedDisplay) : undefined),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- buildMarkdownBody resolves locale-specific footer copy, so the language snapshot must invalidate the memo
+    [isMarkdown, resolvedDisplay, getLanguageSnapshot()]
+  );
+  const codeBody = useMemo(
+    () =>
+      !isMarkdown && !hasImages && resolvedDisplay ? buildReadCodeBody(resolvedDisplay) : undefined,
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- buildReadCodeBody resolves locale-specific footer copy, so the language snapshot must invalidate the memo
+    [isMarkdown, hasImages, resolvedDisplay, getLanguageSnapshot()]
+  );
 
   return (
     <View className="gap-2">
@@ -90,7 +118,7 @@ export function ReadToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
       {/* An image read's output is only "Image read successfully" — the image itself
           is the content, so the code body would be noise. */}
       {markdownBody === undefined && !hasImages
-        ? renderReadCodeBody(codeBody, output, filePath)
+        ? renderReadCodeBody(codeBody, completedOutput, filePath)
         : null}
       <ToolErrorText error={error} />
     </View>

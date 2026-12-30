@@ -114,10 +114,10 @@ describe('SecurityConfigForm config round-trip', () => {
     expect(buildSecurityConfigSavePayload(formState).autoRemediationRequireApproval).toBe(false);
   });
 
-  it('defaults autoRemediationRequireApproval to true when the config omits it', () => {
+  it('defaults autoRemediationRequireApproval to false when the config omits it', () => {
     const formState = buildSecurityConfigFormState(undefined);
 
-    expect(formState.autoRemediationRequireApproval).toBe(true);
+    expect(formState.autoRemediationRequireApproval).toBe(false);
   });
 });
 
@@ -135,7 +135,7 @@ describe('normalizeSecurityConfigData', () => {
       isEnabled: true,
       autoRemediationEnabledAt: null,
       analysisModelSlug: 'analysis-model',
-      autoRemediationRequireApproval: true,
+      autoRemediationRequireApproval: false,
     });
     expect(normalized?.triageModelSlug).toBeUndefined();
     expect(normalized?.remediationModelSlug).toBeUndefined();
@@ -224,7 +224,7 @@ describe('buildSecurityConfigSaveMutationInput', () => {
 it('shows the repository picker before Security Agent is enabled', () => {
   const html = renderToStaticMarkup(
     React.createElement(SecurityConfigForm, {
-      initialConfig: buildSecurityConfigFormState(undefined),
+      initialConfig: buildSecurityConfigFormState({ repositorySelectionMode: 'selected' }),
       repositories: [
         { id: 1, fullName: 'o/r', name: 'r', private: true, dependabotAlerts: 'enabled' },
       ],
@@ -358,7 +358,7 @@ it('shows a saved form after enable persists the only draft change', async () =>
   );
   Object.assign(globalThis, globals);
   const root = createRoot(container);
-  const initialConfig = buildSecurityConfigFormState(undefined);
+  const initialConfig = buildSecurityConfigFormState({ repositorySelectionMode: 'selected' });
   const render = (enabled: boolean, config: SecurityConfigFormState) =>
     act(() =>
       root.render(

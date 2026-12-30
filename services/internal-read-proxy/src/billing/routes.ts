@@ -38,6 +38,7 @@ export function billingRoutes(
       INTERNAL_READ_PROXY_PATHS.billingCloudflareUsage,
       defineRoute({
         service: 'billing',
+        allowWorkload: true,
         operation: 'cloudflare.usage',
         bodySchema: InternalReadProxyBillingCloudflareUsageRequestSchema,
         invalidBodyMessage: 'invalid Cloudflare billing usage body',
@@ -58,6 +59,7 @@ export function billingRoutes(
       INTERNAL_READ_PROXY_PATHS.billingVercelCharges,
       defineRoute({
         service: 'billing',
+        allowWorkload: true,
         operation: 'vercel.charges',
         bodySchema: InternalReadProxyBillingVercelChargesRequestSchema,
         invalidBodyMessage: 'invalid Vercel billing charges body',
@@ -77,6 +79,7 @@ export function billingRoutes(
       INTERNAL_READ_PROXY_PATHS.billingAwsCost,
       defineRoute({
         service: 'billing',
+        allowWorkload: true,
         operation: 'aws.cost',
         bodySchema: InternalReadProxyBillingAwsCostRequestSchema,
         invalidBodyMessage: 'invalid AWS cost explorer body',
@@ -109,6 +112,7 @@ export function billingRoutes(
       INTERNAL_READ_PROXY_PATHS.billingAxiomIngest,
       defineRoute({
         service: 'billing',
+        allowWorkload: true,
         operation: 'axiom.ingest',
         bodySchema: InternalReadProxyBillingAxiomIngestRequestSchema,
         invalidBodyMessage: 'invalid Axiom ingest billing body',

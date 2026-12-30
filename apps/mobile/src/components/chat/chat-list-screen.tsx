@@ -10,9 +10,12 @@ import { CONTEXT_CONTROL_INLINE_MIN_DP, ContextControl } from '@/components/cont
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
+import { Button } from '@/components/ui/button';
 import { Fab, FAB_GUTTER, FAB_MARGIN, FAB_SIZE } from '@/components/ui/fab';
 import { MessageCircle, MessageCirclePlus } from '@/components/ui/icons';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Text } from '@/components/ui/text';
 import { useAuth } from '@/lib/auth/auth-context';
 import { autoModelLabel } from '@/lib/auto-model-name';
 import { defaultChatModel } from '@/lib/chat/backend-model-options';
@@ -83,6 +86,11 @@ function ScopedChatListScreen() {
     refetch,
     remove,
     rename,
+    hasMore = false,
+    isLoadingMore = false,
+    loadMoreError = false,
+    loadMore: loadMorePage = () => undefined,
+    retryLoadMore: retryNextPage = () => undefined,
   } = useChatList(place);
 
   // There is no picker here: a chat starts on the model the latest one is on,
@@ -102,12 +110,12 @@ function ScopedChatListScreen() {
     [options]
   );
 
-  /* Starting a chat discovers the Kilo MCP server before the session opens, and
-     a slow or offline one takes up to four seconds to give up. The button says
-     it is working for that whole time, so a tap never reads as one that was
-     ignored — and the second tap a silent wait invites cannot open a second
-     chat. The ref is the guard, not the state: two presses in one frame both
-     read the state as it was before the first one re-rendered. */
+  /* Starting a chat creates its session and row before navigating, so the
+     button says it is working for that moment and the second tap a quick wait
+     invites cannot open a second chat. Discovery runs in the background and
+     never holds this button. The ref is the guard, not the state: two presses
+     in one frame both read the state as it was before the first one
+     re-rendered. */
   const [starting, setStarting] = useState(false);
   const startingRef = useRef(false);
 
@@ -276,14 +284,37 @@ function ScopedChatListScreen() {
         />
       );
     }
+    let footer = <View className="h-8" />;
+    if (loadMoreError) {
+      footer = (
+        <Button
+          variant="ghost"
+          onPress={() => {
+            retryNextPage();
+          }}
+        >
+          <Text>{t('common.retryLoadingMore')}</Text>
+        </Button>
+      );
+    } else if (isLoadingMore) {
+      footer = <Skeleton className="mx-4 h-16 rounded-xl" />;
+    }
     return (
       <FlashList
         data={chats}
         keyExtractor={chat => chat.sessionId}
         renderItem={renderItem}
-        // Newest first: a chat that just arrived belongs on screen, and holding
-        // the old scroll position would put it above the top of the list.
-        maintainVisibleContentPosition={{ disabled: true }}
+        // Keep the loaded rows and the reader's scroll position while the
+        // first page or an affected summary refreshes in place.
+        maintainVisibleContentPosition={{ disabled: false }}
+        onEndReached={() => {
+          // A failed next page waits for its Retry tap rather than re-firing on
+          // every content-size change while the error footer is mounted.
+          if (hasMore && !isLoadingMore && !loadMoreError) {
+            loadMorePage();
+          }
+        }}
+        ListFooterComponent={footer}
         contentContainerStyle={listStyle}
       />
     );

@@ -7,7 +7,7 @@ import { contextSegmentClassName, SegmentText } from './session-context-segments
 export type StackedOnStatus = 'ready' | 'loading' | 'missing';
 
 type StackedOnSegmentProps = {
-  branch: string;
+  branch: string | null;
   prNumber: number | null;
   status: StackedOnStatus;
   onRemove: () => void;
@@ -16,6 +16,7 @@ type StackedOnSegmentProps = {
 /** The stack base of a new session: the parent workspace's branch and pull request. */
 export function StackedOnSegment({ branch, prNumber, status, onRemove }: StackedOnSegmentProps) {
   const pullRequest = prNumber !== null ? ` (pull request #${prNumber})` : '';
+  const baseBranch = branch ?? 'unknown base branch';
   return (
     <span
       className={cn(
@@ -25,16 +26,18 @@ export function StackedOnSegment({ branch, prNumber, status, onRemove }: Stacked
           ? 'bg-status-destructive-surface text-status-destructive'
           : 'text-foreground'
       )}
-      title={`Base branch ${branch}${pullRequest}. The new session creates its own branch from it and opens its pull request against it.`}
+      title={`Base branch ${baseBranch}${pullRequest}. The new session creates its own branch from it and opens its pull request against it.`}
     >
       <StatusIcon status={status} hasPullRequest={prNumber !== null} />
       <span className={cn('shrink-0', status !== 'missing' && 'text-muted-foreground')}>
         Stacked on
       </span>
       {prNumber !== null && <span className="shrink-0">#{prNumber}</span>}
-      <SegmentText>
-        <code className="font-mono">{branch}</code>
-      </SegmentText>
+      {branch !== null && (
+        <SegmentText>
+          <code className="font-mono">{branch}</code>
+        </SegmentText>
+      )}
       <button
         type="button"
         onClick={onRemove}

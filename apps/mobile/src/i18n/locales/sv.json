@@ -3995,6 +3995,25 @@
       "permissionDenied": "Endast en ägare, administratör eller faktureringsansvarig i en organisation kan hantera barnteam.",
       "roleInChildTeam": "{{role}} i barnteam",
       "title": "Barnteam"
+    },
+    "browserControl": {
+      "title": "Webbläsarkontroll",
+      "description": "Vad varje medlems Kilo-klient tillämpar när en agent styr en webbläsare. De ursprung som listas här tillåts för läsning, agerande och navigering utan att fråga medlemmen.",
+      "accessLabel": "Åtkomstläge för webbläsaren",
+      "allowDescription": "Medlemmar väljer mellan den inbyggda webbläsaren och sin egen webbläsare via Kilos webbläsartillägg.",
+      "playwrightLabel": "Endast inbyggd webbläsare",
+      "playwrightDescription": "Medlemmar kan styra den inbyggda webbläsaren, men deras egna webbläsare via Kilos webbläsartillägg avvisas.",
+      "offDescription": "Webbläsarverktyg tas bort från varje medlems Kilo-klient.",
+      "originsLabel": "Tillåtna ursprung",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Ett ursprung per rad, utan sökväg eller frågeparameter. Spara för att tillämpa listan på varje medlem.",
+      "invalidOrigins": "Inte ett http- eller https-ursprung: {{entries}}",
+      "tooManyOrigins": "Högst {{max}} ursprung kan tillåtas.",
+      "readOnly": "Endast organisationens ägare och administratörer kan ändra webbläsarkontrollen.",
+      "noOrigins": "Inga tillåtna ursprung är konfigurerade.",
+      "unreadableTitle": "Den lagrade inställningen för webbläsaråtkomst är ogiltig",
+      "unreadableBody": "Varje Kilo-klient tillämpar organisationens webbläsaråtkomst som Av tills ett giltigt värde har sparats. Välj en inställning nedan och spara för att åtgärda den.",
+      "loadError": "Webbläsarkontrollen kunde inte laddas"
     }
   },
   "authErrors": {

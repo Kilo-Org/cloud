@@ -4066,6 +4066,25 @@
       "permissionDenied": "Només un propietari, administrador o gestor de facturació d'una organització pot gestionar els equips filials.",
       "roleInChildTeam": "{{role}} a l'equip filial",
       "title": "Equips filials"
+    },
+    "browserControl": {
+      "title": "Control del navegador",
+      "description": "El que s'aplica a cada client Kilo dels membres quan un agent controla un navegador. Els orígens que s'indiquen aquí es permeten per llegir, actuar i navegar sense demanar-ho al membre.",
+      "accessLabel": "Mode d'accés al navegador",
+      "allowDescription": "Els membres poden triar entre el navegador inclòs i el seu propi navegador mitjançant l'extensió del navegador Kilo.",
+      "playwrightLabel": "Només navegador inclòs",
+      "playwrightDescription": "Els membres poden controlar el navegador inclòs, però els seus propis navegadors mitjançant l'extensió del navegador Kilo són rebutjats.",
+      "offDescription": "Les eines del navegador s'eliminen de cada client Kilo dels membres.",
+      "originsLabel": "Orígens permesos",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Un origen per línia, sense ruta ni consulta. Desa per aplicar la llista a tots els membres.",
+      "invalidOrigins": "No és un origen http o https: {{entries}}",
+      "tooManyOrigins": "Es poden permetre com a màxim {{max}} orígens.",
+      "readOnly": "Només els propietaris i els administradors de l'organització poden canviar el control del navegador.",
+      "noOrigins": "No hi ha orígens permesos configurats.",
+      "unreadableTitle": "La configuració d'accés al navegador emmagatzemada no és vàlida",
+      "unreadableBody": "Cada client Kilo aplica l'accés al navegador d'aquesta organització com a Desactivat fins que es desi un valor vàlid. Tria una configuració a continuació i desa-la per corregir-la.",
+      "loadError": "No s'ha pogut carregar el control del navegador"
     }
   },
   "authErrors": {

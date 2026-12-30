@@ -4279,6 +4279,25 @@
       "permissionDenied": "Dim ond perchennog, gweinyddwr neu reolwr bilio sefydliad all reoli timau plant.",
       "roleInChildTeam": "{{role}} mewn tîm plant",
       "title": "Timau plant"
+    },
+    "browserControl": {
+      "title": "Rheolaeth porwr",
+      "description": "Yr hyn y mae cleient Kilo pob aelod yn ei gymhwyso pan fydd asiant yn gyrru porwr. Mae'r tarddiadau a restrir yma yn cael eu caniatáu ar gyfer darllen, gweithredu a llywio heb ofyn i'r aelod.",
+      "accessLabel": "Modd mynediad porwr",
+      "allowDescription": "Mae aelodau'n dewis rhwng y porwr bwndledig a'u porwr eu hunain drwy estyniad porwr Kilo.",
+      "playwrightLabel": "Porwr bwndledig yn unig",
+      "playwrightDescription": "Gall aelodau yrru'r porwr bwndledig, ond gwrthodir eu porwyr eu hunain drwy estyniad porwr Kilo.",
+      "offDescription": "Caiff offer porwr eu tynnu o gleient Kilo pob aelod.",
+      "originsLabel": "Tarddiadau a ganiateir",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Un tarddiad fesul llinell, heb lwybr nac ymholiad. Cadw i gymhwyso'r rhestr i bob aelod.",
+      "invalidOrigins": "Nid tarddiad http neu https: {{entries}}",
+      "tooManyOrigins": "Caniateir hyd at {{max}} tarddiad.",
+      "readOnly": "Dim ond perchnogion a gweinyddwyr y sefydliad all newid rheolaeth porwr.",
+      "noOrigins": "Nid oes tarddiadau a ganiateir wedi'u cyflunio.",
+      "unreadableTitle": "Gosodiad mynediad porwr wedi'i gadw yn annilys",
+      "unreadableBody": "Mae pob cleient Kilo yn gorfodi mynediad porwr y sefydliad hwn fel Diffodd nes bod gwerth dilys yn cael ei gadw. Dewiswch osodiad isod, yna cadwch i'w atgyweirio.",
+      "loadError": "Methwyd â llwytho rheolaeth porwr"
     }
   },
   "authErrors": {

@@ -3995,6 +3995,25 @@
       "permissionDenied": "Mai ƙungiya, mai gudanarwa ko manajan biyan kuɗi ne kaɗai zai iya sarrafa tawagogin yara.",
       "roleInChildTeam": "{{role}} a cikin tawagar yara",
       "title": "Tawagogin yara"
+    },
+    "browserControl": {
+      "title": "Kula da burauza",
+      "description": "Abin da app ɗin Kilo na kowane memba ke aiwatarwa lokacin da wakili ke sarrafa burauza. Ana ba da izini ga asalin da aka lissafa a nan don karantawa, aiwatarwa, da kewayawa ba tare da tambayar memba ba.",
+      "accessLabel": "Yanayin damar amfani da burauza",
+      "allowDescription": "Membobi suna zaɓa tsakanin burauzan da aka haɗa da burauzarsu ta hanyar extension ɗin burauza na Kilo.",
+      "playwrightLabel": "Burauzan da aka haɗa kaɗai",
+      "playwrightDescription": "Membobi suna iya sarrafa burauzan da aka haɗa, amma ana ƙi burauzarsu ta hanyar extension ɗin burauza na Kilo.",
+      "offDescription": "An cire kayan aikin burauza daga app ɗin Kilo na kowane memba.",
+      "originsLabel": "Asalin da aka yarda da su",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Asali ɗaya a kowane layi, ba tare da hanya ko tambayoyin URL ba. Ajiye don amfani da jerin a kan kowane memba.",
+      "invalidOrigins": "Ba asali na http ko https ba: {{entries}}",
+      "tooManyOrigins": "Ba za a iya yarda da asali fiye da {{max}} ba.",
+      "readOnly": "Masu ƙungiya da masu gudanarwa ne kaɗai za su iya canza kula da burauza.",
+      "noOrigins": "Ba a saita wani asalin da aka yarda da shi ba.",
+      "unreadableTitle": "Saitin da aka ajiye na damar amfani da burauza ba shi da inganci",
+      "unreadableBody": "Kowane app ɗin Kilo na aiwatar da damar amfani da burauza ta wannan ƙungiya a matsayin Off har sai an ajiye daraja mai inganci. Zaɓi saiti a ƙasa kuma ka ajiye don gyara shi.",
+      "loadError": "Ba a iya loda kula da burauza ba"
     }
   },
   "authErrors": {

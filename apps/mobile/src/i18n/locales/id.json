@@ -3926,6 +3926,25 @@
       "permissionDenied": "Hanya pemilik, admin, atau manajer penagihan organisasi yang dapat mengelola tim anak.",
       "roleInChildTeam": "{{role}} di tim anak",
       "title": "Tim anak"
+    },
+    "browserControl": {
+      "title": "Kontrol browser",
+      "description": "Apa yang diterapkan oleh klien Kilo setiap anggota saat agen mengendalikan browser. Origin yang tercantum di sini diizinkan untuk membaca, bertindak, dan menavigasi tanpa meminta izin anggota.",
+      "accessLabel": "Mode akses browser",
+      "allowDescription": "Anggota memilih antara browser bawaan dan browser mereka sendiri melalui ekstensi browser Kilo.",
+      "playwrightLabel": "Hanya browser bawaan",
+      "playwrightDescription": "Anggota dapat mengendalikan browser bawaan, tetapi browser mereka sendiri melalui ekstensi browser Kilo ditolak.",
+      "offDescription": "Alat browser dihapus dari klien Kilo setiap anggota.",
+      "originsLabel": "Origin yang diizinkan",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Satu origin per baris, tanpa path atau query. Simpan untuk menerapkan daftar ini ke setiap anggota.",
+      "invalidOrigins": "Bukan origin http atau https: {{entries}}",
+      "tooManyOrigins": "Maksimal {{max}} origin yang dapat diizinkan.",
+      "readOnly": "Hanya pemilik dan admin organisasi yang dapat mengubah kontrol browser.",
+      "noOrigins": "Tidak ada origin yang diizinkan yang dikonfigurasi.",
+      "unreadableTitle": "Pengaturan akses browser yang tersimpan tidak valid",
+      "unreadableBody": "Setiap klien Kilo menerapkan akses browser organisasi ini sebagai Nonaktif hingga nilai yang valid disimpan. Pilih pengaturan di bawah ini dan simpan untuk memperbaikinya.",
+      "loadError": "Kontrol browser tidak dapat dimuat"
     }
   },
   "feedback": {

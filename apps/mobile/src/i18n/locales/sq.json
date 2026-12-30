@@ -3995,6 +3995,25 @@
       "permissionDenied": "Vetëm pronari, administratori ose menaxheri i faturimit i një organizate mund të menaxhojë ekipet fëmijë.",
       "roleInChildTeam": "{{role}} në ekipin fëmijë",
       "title": "Ekipet fëmijë"
+    },
+    "browserControl": {
+      "title": "Kontrolli i shfletuesit",
+      "description": "Çfarë zbaton klienti Kilo i çdo anëtari kur një agjent drejton një shfletues. Origjinat e listuara këtu lejohen për lexim, veprim dhe lundrim pa pyetur anëtarin.",
+      "accessLabel": "Mënyra e aksesit në shfletues",
+      "allowDescription": "Anëtarët zgjedhin midis shfletuesit të përfshirë dhe shfletuesit të tyre përmes shtesës së shfletuesit Kilo.",
+      "playwrightLabel": "Vetëm shfletuesi i përfshirë",
+      "playwrightDescription": "Anëtarët mund të drejtojnë shfletuesin e përfshirë, por shfletuesit e tyre përmes shtesës së shfletuesit Kilo refuzohen.",
+      "offDescription": "Mjetet e shfletuesit hiqen nga klienti Kilo i çdo anëtari.",
+      "originsLabel": "Origjinat e lejuara",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Një origjinë për rresht, pa shteg ose pyetje. Ruani për të aplikuar listën për çdo anëtar.",
+      "invalidOrigins": "Nuk është origjinë http ose https: {{entries}}",
+      "tooManyOrigins": "Mund të lejohen më së shumti {{max}} origjina.",
+      "readOnly": "Vetëm pronarët dhe administratorët e organizatës mund ta ndryshojnë kontrollin e shfletuesit.",
+      "noOrigins": "Nuk janë konfiguruar origjina të lejuara.",
+      "unreadableTitle": "Cilësimi i ruajtur i aksesit në shfletues është i pavlefshëm",
+      "unreadableBody": "Çdo klient Kilo e zbaton aksesin në shfletues të kësaj organizate si Çaktivizuar derisa të ruhet një vlerë e vlefshme. Zgjidhni një cilësim më poshtë dhe ruani për ta riparuar.",
+      "loadError": "Kontrolli i shfletuesit nuk mund të ngarkohej"
     }
   },
   "authErrors": {

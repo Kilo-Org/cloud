@@ -4058,6 +4058,25 @@
       "permissionDenied": "Solo un proprietario, un amministratore o un responsabile della fatturazione dell'organizzazione può gestire i team figli.",
       "roleInChildTeam": "{{role}} nel team figlio",
       "title": "Team figli"
+    },
+    "browserControl": {
+      "title": "Controllo del browser",
+      "description": "Ciò che viene applicato da ogni client Kilo dei membri quando un agente controlla un browser. Le origini elencate qui sono autorizzate per leggere, agire e navigare senza chiedere al membro.",
+      "accessLabel": "Modalità di accesso al browser",
+      "allowDescription": "I membri scelgono tra il browser integrato e il proprio browser tramite l'estensione browser Kilo.",
+      "playwrightLabel": "Solo browser integrato",
+      "playwrightDescription": "I membri possono controllare il browser integrato, ma i propri browser tramite l'estensione browser Kilo vengono rifiutati.",
+      "offDescription": "Gli strumenti del browser vengono rimossi da ogni client Kilo dei membri.",
+      "originsLabel": "Origini consentite",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Un'origine per riga, senza percorso né query. Salvare per applicare l'elenco a ogni membro.",
+      "invalidOrigins": "Non è un'origine http o https: {{entries}}",
+      "tooManyOrigins": "Al massimo è possibile consentire {{max}} origini.",
+      "readOnly": "Solo i proprietari e gli amministratori dell'organizzazione possono modificare il controllo del browser.",
+      "noOrigins": "Nessuna origine consentita è configurata.",
+      "unreadableTitle": "L'impostazione di accesso al browser salvata non è valida",
+      "unreadableBody": "Ogni client Kilo applica l'accesso al browser di questa organizzazione come Off finché non viene salvato un valore valido. Scegliere un'impostazione qui sotto e salvare per correggerla.",
+      "loadError": "Impossibile caricare il controllo del browser"
     }
   },
   "feedback": {

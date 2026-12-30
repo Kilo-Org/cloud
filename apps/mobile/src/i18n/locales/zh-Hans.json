@@ -3922,6 +3922,25 @@
       "permissionDenied": "只有组织所有者、管理员或账单管理员才能管理子团队。",
       "roleInChildTeam": "子团队中的{{role}}",
       "title": "子团队"
+    },
+    "browserControl": {
+      "title": "浏览器控制",
+      "description": "每个成员的 Kilo 客户端在智能体驱动浏览器时所应用的设置。此处列出的源将获得读取、操作和导航的授权，无需询问成员。",
+      "accessLabel": "浏览器访问模式",
+      "allowDescription": "成员可通过 Kilo 浏览器扩展在内置浏览器和自己的浏览器之间进行选择。",
+      "playwrightLabel": "仅限内置浏览器",
+      "playwrightDescription": "成员可以驱动内置浏览器，但通过 Kilo 浏览器扩展使用自己的浏览器将被拒绝。",
+      "offDescription": "浏览器工具会从每个成员的 Kilo 客户端中移除。",
+      "originsLabel": "允许的源",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "每行一个源，不包含路径或查询参数。保存即可将该列表应用到每个成员。",
+      "invalidOrigins": "不是 http 或 https 源：{{entries}}",
+      "tooManyOrigins": "最多可允许 {{max}} 个源。",
+      "readOnly": "只有组织的所有者、管理员才能更改浏览器控制。",
+      "noOrigins": "尚未配置任何允许的源。",
+      "unreadableTitle": "已存储的浏览器访问设置无效",
+      "unreadableBody": "在保存有效值之前，每个 Kilo 客户端都会将此组织的浏览器访问强制设为关闭。请选择下方的一项设置并保存以进行修复。",
+      "loadError": "浏览器控制无法加载"
     }
   },
   "feedback": {

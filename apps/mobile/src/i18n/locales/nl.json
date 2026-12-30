@@ -3987,6 +3987,25 @@
       "permissionDenied": "Alleen een eigenaar, beheerder of factuurbeheerder van een organisatie kan subteams beheren.",
       "roleInChildTeam": "{{role}} in subteam",
       "title": "Subteams"
+    },
+    "browserControl": {
+      "title": "Browserbesturing",
+      "description": "Wat de Kilo-client van elk lid toepast wanneer een agent een browser aanstuurt. Origins die hier worden vermeld, krijgen toestemming om te lezen, te handelen en te navigeren zonder dat het lid om toestemming wordt gevraagd.",
+      "accessLabel": "Modus voor browsertoegang",
+      "allowDescription": "Leden kunnen kiezen tussen de ingebouwde browser en hun eigen browser via de Kilo-browserextensie.",
+      "playwrightLabel": "Alleen ingebouwde browser",
+      "playwrightDescription": "Leden kunnen de ingebouwde browser aansturen, maar hun eigen browsers via de Kilo-browserextensie worden geweigerd.",
+      "offDescription": "Browsertools worden uit de Kilo-client van elk lid verwijderd.",
+      "originsLabel": "Toegestane origins",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Eén origin per regel, zonder pad of query. Sla op om de lijst op elk lid toe te passen.",
+      "invalidOrigins": "Geen http- of https-origin: {{entries}}",
+      "tooManyOrigins": "Er kunnen maximaal {{max}} origins worden toegestaan.",
+      "readOnly": "Alleen eigenaren en beheerders van de organisatie kunnen de browserbesturing wijzigen.",
+      "noOrigins": "Er zijn geen toegestane origins ingesteld.",
+      "unreadableTitle": "Opgeslagen instelling voor browsertoegang is ongeldig",
+      "unreadableBody": "Elke Kilo-client handhaaft de browsertoegang van deze organisatie als Uit totdat een geldige waarde is opgeslagen. Kies hieronder een instelling en sla op om dit te herstellen.",
+      "loadError": "Browserbesturing kon niet worden geladen"
     }
   },
   "feedback": {

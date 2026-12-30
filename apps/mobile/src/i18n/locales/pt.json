@@ -4137,6 +4137,25 @@
       "permissionDenied": "Só um proprietário, administrador ou gestor de faturação de uma organização pode gerir equipas subordinadas.",
       "roleInChildTeam": "{{role}} na equipa subordinada",
       "title": "Equipas subordinadas"
+    },
+    "browserControl": {
+      "title": "Controlo do navegador",
+      "description": "O que o cliente Kilo de cada membro aplica quando um agente controla um navegador. As origens listadas aqui são autorizadas para leitura, ação e navegação sem pedir ao membro.",
+      "accessLabel": "Modo de acesso ao navegador",
+      "allowDescription": "Os membros escolhem entre o navegador incluído e o seu próprio navegador através da extensão de navegador Kilo.",
+      "playwrightLabel": "Apenas navegador incluído",
+      "playwrightDescription": "Os membros podem controlar o navegador incluído, mas os seus próprios navegadores através da extensão de navegador Kilo são recusados.",
+      "offDescription": "As ferramentas de navegador são removidas do cliente Kilo de cada membro.",
+      "originsLabel": "Origens permitidas",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Uma origem por linha, sem caminho ou consulta. Guarde para aplicar a lista a cada membro.",
+      "invalidOrigins": "Não é uma origem http ou https: {{entries}}",
+      "tooManyOrigins": "No máximo {{max}} origens podem ser permitidas.",
+      "readOnly": "Apenas proprietários e administradores da organização podem alterar o controlo do navegador.",
+      "noOrigins": "Não há origens permitidas configuradas.",
+      "unreadableTitle": "A configuração de acesso ao navegador guardada é inválida",
+      "unreadableBody": "Todos os clientes Kilo aplicam o acesso ao navegador desta organização como Desativado até que um valor válido seja guardado. Escolha uma configuração abaixo e guarde para a corrigir.",
+      "loadError": "Não foi possível carregar o controlo do navegador"
     }
   },
   "authErrors": {

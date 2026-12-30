@@ -3987,6 +3987,25 @@
       "permissionDenied": "Alt ekipleri yalnızca bir kuruluş sahibi, yöneticisi veya faturalandırma yöneticisi yönetebilir.",
       "roleInChildTeam": "Alt ekipte {{role}}",
       "title": "Alt ekipler"
+    },
+    "browserControl": {
+      "title": "Tarayıcı kontrolü",
+      "description": "Her üyenin Kilo istemcisinin bir ajan tarayıcı kullanırken uyguladığı ayarlar. Burada listelenen kökenlere üyeye sorulmadan okuma, işlem yapma ve gezinme izni verilir.",
+      "accessLabel": "Tarayıcı erişim modu",
+      "allowDescription": "Üyeler Kilo tarayıcı uzantısı üzerinden yerleşik tarayıcı ile kendi tarayıcıları arasında seçim yapabilir.",
+      "playwrightLabel": "Yalnızca yerleşik tarayıcı",
+      "playwrightDescription": "Üyeler yerleşik tarayıcıyı kullanabilir, ancak Kilo tarayıcı uzantısı üzerinden kendi tarayıcılarını kullanmaları reddedilir.",
+      "offDescription": "Tarayıcı araçları her üyenin Kilo istemcisinden kaldırılır.",
+      "originsLabel": "İzin verilen kökenler",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Her satırda bir köken, yol veya sorgu olmadan. Listeyi her üyeye uygulamak için kaydedin.",
+      "invalidOrigins": "http veya https kökeni değil: {{entries}}",
+      "tooManyOrigins": "En fazla {{max}} kökene izin verilebilir.",
+      "readOnly": "Tarayıcı kontrolünü yalnızca kuruluş sahipleri ve yöneticileri değiştirebilir.",
+      "noOrigins": "Yapılandırılmış izin verilen köken yok.",
+      "unreadableTitle": "Kaydedilmiş tarayıcı erişim ayarı geçersiz",
+      "unreadableBody": "Geçerli bir değer kaydedilene kadar her Kilo istemcisi bu kuruluşun tarayıcı erişimini Kapalı olarak uygular. Düzeltmek için aşağıdan bir ayar seçin ve kaydedin.",
+      "loadError": "Tarayıcı kontrolü yüklenemedi"
     }
   },
   "feedback": {

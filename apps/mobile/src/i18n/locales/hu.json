@@ -3995,6 +3995,25 @@
       "permissionDenied": "Az alcsapatokat csak a szervezet tulajdonosa, adminisztrátora vagy számlázási felelőse kezelheti.",
       "roleInChildTeam": "{{role}} alcsapatban",
       "title": "Alcsapatok"
+    },
+    "browserControl": {
+      "title": "Böngészővezérlés",
+      "description": "Amit minden tag Kilo-kliense alkalmaz, amikor egy ügynök böngészőt vezérel. Az itt felsorolt eredetek engedélyt kapnak az olvasásra, a műveletek végrehajtására és a navigációra a tag megkérdezése nélkül.",
+      "accessLabel": "Böngésző-hozzáférési mód",
+      "allowDescription": "A tagok a Kilo böngészőbővítményen keresztül választhatnak a beépített böngésző és a saját böngészőjük között.",
+      "playwrightLabel": "Csak a beépített böngésző",
+      "playwrightDescription": "A tagok vezérelhetik a beépített böngészőt, de a Kilo böngészőbővítményen keresztül a saját böngészőjük használata megtagadásra kerül.",
+      "offDescription": "A böngészőeszközök minden tag Kilo-klienséből eltávolításra kerülnek.",
+      "originsLabel": "Engedélyezett eredetek",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Soronként egy eredet, elérési út és lekérdezés nélkül. A mentéssel a lista minden tagra alkalmazható.",
+      "invalidOrigins": "Nem http vagy https eredet: {{entries}}",
+      "tooManyOrigins": "Legfeljebb {{max}} eredet engedélyezhető.",
+      "readOnly": "Csak a szervezet tulajdonosai és adminisztrátorai módosíthatják a böngészővezérlést.",
+      "noOrigins": "Nincsenek engedélyezett eredetek konfigurálva.",
+      "unreadableTitle": "A tárolt böngésző-hozzáférési beállítás érvénytelen",
+      "unreadableBody": "Minden Kilo-kliens addig Kikapcsoltként kényszeríti ki a szervezet böngésző-hozzáférését, amíg érvényes értéket nem mentenek. Válasszon egy beállítást alább, és mentse a javításhoz.",
+      "loadError": "A böngészővezérlés betöltése nem sikerült"
     }
   },
   "authErrors": {

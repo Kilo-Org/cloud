@@ -4058,6 +4058,25 @@
       "permissionDenied": "Seuls un propriétaire, un administrateur ou un responsable de la facturation d'une organisation peuvent gérer les équipes enfants.",
       "roleInChildTeam": "{{role}} dans l'équipe enfant",
       "title": "Équipes enfants"
+    },
+    "browserControl": {
+      "title": "Contrôle du navigateur",
+      "description": "Ce que le client Kilo de chaque membre applique lorsqu'un agent pilote un navigateur. Les origines indiquées ici sont autorisées pour la lecture, l'action et la navigation sans demander au membre.",
+      "accessLabel": "Mode d'accès au navigateur",
+      "allowDescription": "Les membres choisissent entre le navigateur intégré et leur propre navigateur via l'extension de navigateur Kilo.",
+      "playwrightLabel": "Navigateur intégré uniquement",
+      "playwrightDescription": "Les membres peuvent piloter le navigateur intégré, mais leurs propres navigateurs via l'extension de navigateur Kilo sont refusés.",
+      "offDescription": "Les outils de navigateur sont retirés du client Kilo de chaque membre.",
+      "originsLabel": "Origines autorisées",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Une origine par ligne, sans chemin ni paramètres de requête. Enregistrez pour appliquer la liste à chaque membre.",
+      "invalidOrigins": "Origine non http ou https : {{entries}}",
+      "tooManyOrigins": "Au maximum {{max}} origines peuvent être autorisées.",
+      "readOnly": "Seuls les propriétaires et les administrateurs de l'organisation peuvent modifier le contrôle du navigateur.",
+      "noOrigins": "Aucune origine autorisée n'est configurée.",
+      "unreadableTitle": "Le paramètre d'accès au navigateur enregistré est invalide",
+      "unreadableBody": "Chaque client Kilo applique l'accès au navigateur de cette organisation comme Désactivé tant qu'une valeur valide n'est pas enregistrée. Choisissez un paramètre ci-dessous et enregistrez pour le réparer.",
+      "loadError": "Impossible de charger le contrôle du navigateur"
     }
   },
   "feedback": {

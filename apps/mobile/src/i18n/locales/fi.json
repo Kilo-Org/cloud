@@ -3995,6 +3995,25 @@
       "permissionDenied": "Vain organisaation omistaja, ylläpitäjä tai laskutusvastaava voi hallita alatiimejä.",
       "roleInChildTeam": "{{role}} alatiimissä",
       "title": "Alatiimit"
+    },
+    "browserControl": {
+      "title": "Selaimen hallinta",
+      "description": "Mitä jokaisen jäsenen Kilo-asiakassovellus soveltaa, kun agentti ohjaa selainta. Tässä luetellut alkuperät on hyväksytty lukemiseen, toimimiseen ja navigointiin ilman, että jäseneltä kysytään.",
+      "accessLabel": "Selaimen käyttöoikeustila",
+      "allowDescription": "Jäsenet voivat valita sisäänrakennetun selaimen ja oman selaimensa välillä Kilo-selainlaajennuksen kautta.",
+      "playwrightLabel": "Vain sisäänrakennettu selain",
+      "playwrightDescription": "Jäsenet voivat ohjata sisäänrakennettua selainta, mutta heidän omien selaimiensa käyttö Kilo-selainlaajennuksen kautta estetään.",
+      "offDescription": "Selainityökalut poistetaan jokaisen jäsenen Kilo-asiakassovelluksesta.",
+      "originsLabel": "Sallitut alkuperät",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Yksi alkuperä per rivi, ilman polkua tai kyselyä. Tallenna, niin luettelo otetaan käyttöön kaikkien jäsenten kohdalla.",
+      "invalidOrigins": "Ei kelvollinen http- tai https-alkuperä: {{entries}}",
+      "tooManyOrigins": "Sallittuja alkuperiä voi olla enintään {{max}}.",
+      "readOnly": "Vain organisaation omistajat ja ylläpitäjät voivat muuttaa selaimen hallintaa.",
+      "noOrigins": "Sallittuja alkuperiä ei ole määritetty.",
+      "unreadableTitle": "Tallennettu selaimen käyttöoikeusasetus ei ole kelvollinen",
+      "unreadableBody": "Jokainen Kilo-asiakassovellus pakottaa tämän organisaation selaimen käyttöoikeuden olevan pois käytöstä, kunnes kelvollinen arvo tallennetaan. Valitse alta asetus ja tallenna sen korjaamiseksi.",
+      "loadError": "Selaimen hallintaa ei voitu ladata"
     }
   },
   "authErrors": {

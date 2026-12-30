@@ -3923,6 +3923,25 @@
       "permissionDenied": "只有組織擁有者、管理員或帳單管理員可以管理子團隊。",
       "roleInChildTeam": "子團隊中的{{role}}",
       "title": "子團隊"
+    },
+    "browserControl": {
+      "title": "瀏覽器控制",
+      "description": "每位成員的 Kilo 用戶端在代理程式操作瀏覽器時所套用的規則。此處列出的來源網域可直接用於讀取、操作和瀏覽，無需詢問成員。",
+      "accessLabel": "瀏覽器存取模式",
+      "allowDescription": "成員可透過 Kilo 瀏覽器擴充功能，在隨附瀏覽器與自己的瀏覽器之間選擇。",
+      "playwrightLabel": "僅限隨附瀏覽器",
+      "playwrightDescription": "成員可以操作隨附瀏覽器，但透過 Kilo 瀏覽器擴充功能使用的自己的瀏覽器將被拒絕。",
+      "offDescription": "瀏覽器工具將從每位成員的 Kilo 用戶端中移除。",
+      "originsLabel": "允許的來源網域",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "每行一個來源網域，不可包含路徑或查詢參數。儲存後即可將清單套用至每位成員。",
+      "invalidOrigins": "不是 http 或 https 來源網域：{{entries}}",
+      "tooManyOrigins": "允許的來源網域最多 {{max}} 個。",
+      "readOnly": "只有組織擁有者和管理員可以變更瀏覽器控制。",
+      "noOrigins": "尚未設定允許的來源網域。",
+      "unreadableTitle": "已儲存的瀏覽器存取設定無效",
+      "unreadableBody": "在儲存有效的瀏覽器存取設定值之前，每個 Kilo 用戶端都會將此組織的瀏覽器存取模式強制設為關閉。請在下方選擇一項設定並儲存，以修復此問題。",
+      "loadError": "瀏覽器控制無法載入"
     }
   },
   "feedback": {

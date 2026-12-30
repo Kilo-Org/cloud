@@ -3921,6 +3921,25 @@
       "permissionDenied": "조직의 소유자, 관리자 또는 결제 관리자만 하위 팀을 관리할 수 있습니다.",
       "roleInChildTeam": "하위 팀의 {{role}}",
       "title": "하위 팀"
+    },
+    "browserControl": {
+      "title": "브라우저 제어",
+      "description": "에이전트가 브라우저를 제어할 때 모든 멤버의 Kilo 클라이언트에 적용되는 설정입니다. 여기에 나열된 오리진은 멤버에게 묻지 않고 읽고, 조작하고, 탐색할 수 있는 권한이 부여됩니다.",
+      "accessLabel": "브라우저 액세스 모드",
+      "allowDescription": "멤버는 번들 브라우저와 Kilo 브라우저 확장을 통한 자체 브라우저 중 하나를 선택할 수 있습니다.",
+      "playwrightLabel": "번들 브라우저만",
+      "playwrightDescription": "멤버는 번들 브라우저를 제어할 수 있지만, Kilo 브라우저 확장을 통한 자체 브라우저는 거부됩니다.",
+      "offDescription": "브라우저 도구는 모든 멤버의 Kilo 클라이언트에서 제거됩니다.",
+      "originsLabel": "허용된 오리진",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "경로와 쿼리 없이 한 줄에 하나의 오리진을 입력하세요. 저장하면 목록이 모든 멤버에게 적용됩니다.",
+      "invalidOrigins": "http 또는 https 오리진이 아닙니다: {{entries}}",
+      "tooManyOrigins": "허용되는 오리진은 최대 {{max}}개까지입니다.",
+      "readOnly": "조직 소유자 및 관리자만 브라우저 제어를 변경할 수 있습니다.",
+      "noOrigins": "구성된 허용 오리진이 없습니다.",
+      "unreadableTitle": "저장된 브라우저 액세스 설정이 유효하지 않습니다",
+      "unreadableBody": "유효한 값이 저장될 때까지 모든 Kilo 클라이언트는 이 조직의 브라우저 액세스를 Off로 강제 적용합니다. 아래에서 설정을 선택하고 저장하여 복구하세요.",
+      "loadError": "브라우저 제어를 불러오지 못했습니다"
     }
   },
   "feedback": {

@@ -29,6 +29,7 @@ export const ORGANIZATION_ROUTE_NAMES: readonly string[] = [
   ORGANIZATION_HUB_ROUTE_NAME,
   'audit-log',
   'billing',
+  'browser-control',
   'credit-activity',
   'guardrails',
   'group-form',

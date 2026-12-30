@@ -4066,6 +4066,25 @@
       "permissionDenied": "Samo vlasnik organizacije, administrator ili menadžer za naplatu mogu da upravljaju podređenim timovima.",
       "roleInChildTeam": "{{role}} u podređenom timu",
       "title": "Podređeni timovi"
+    },
+    "browserControl": {
+      "title": "Kontrola pregledača",
+      "description": "Šta primenjuje Kilo klijent svakog člana kada agent upravlja pregledačem. Porekla navedena ovde odobrena su za čitanje, preduzimanje radnji i navigaciju bez pitanja člana.",
+      "accessLabel": "Režim pristupa pregledaču",
+      "allowDescription": "Članovi biraju između ugrađenog pregledača i svog pregledača putem Kilo ekstenzije za pregledač.",
+      "playwrightLabel": "Samo ugrađeni pregledač",
+      "playwrightDescription": "Članovi mogu da upravljaju ugrađenim pregledačem, ali se njihovi pregledači putem Kilo ekstenzije za pregledač odbijaju.",
+      "offDescription": "Alatke pregledača uklonjene su iz Kilo klijenta svakog člana.",
+      "originsLabel": "Dozvoljena porekla",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Jedno poreklo po redu, bez putanje ili upita. Sačuvajte da biste listu primenili na svakog člana.",
+      "invalidOrigins": "Nije http ili https poreklo: {{entries}}",
+      "tooManyOrigins": "Može se dozvoliti najviše {{max}} porekla.",
+      "readOnly": "Samo vlasnici i administratori organizacije mogu da promene kontrolu pregledača.",
+      "noOrigins": "Nijedno dozvoljeno poreklo nije podešeno.",
+      "unreadableTitle": "Sačuvano podešavanje pristupa pregledaču je nevažeće",
+      "unreadableBody": "Svaki Kilo klijent primenjuje pristup pregledaču ove organizacije kao isključen dok se ne sačuva važeća vrednost. Odaberite podešavanje ispod i sačuvajte da biste ga popravili.",
+      "loadError": "Kontrola pregledača nije mogla da se učita"
     }
   },
   "authErrors": {

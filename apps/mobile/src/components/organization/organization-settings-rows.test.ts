@@ -13,6 +13,7 @@ import { i18n } from '@/i18n';
 // native icon package, and the icons are not what this suite asserts.
 vi.mock('@/components/ui/icons', () => ({
   Cpu: 'Cpu',
+  Globe: 'Globe',
   KeyRound: 'KeyRound',
   LineChart: 'LineChart',
   Lock: 'Lock',
@@ -97,6 +98,7 @@ describe('visibleInAppSettingsRows', () => {
       'requestLogs',
       'providersAndModels',
       'guardrails',
+      'browserControl',
       'byok',
     ]);
     expect(inAppAreas({ role: 'admin' })).toEqual([
@@ -106,6 +108,7 @@ describe('visibleInAppSettingsRows', () => {
       'requestLogs',
       'providersAndModels',
       'guardrails',
+      'browserControl',
       'byok',
     ]);
     // A billing manager reaches Model Access, but audit logs stay owner-only
@@ -116,6 +119,7 @@ describe('visibleInAppSettingsRows', () => {
       'usageDetails',
       'requestLogs',
       'providersAndModels',
+      'browserControl',
       'byok',
     ]);
   });
@@ -126,8 +130,18 @@ describe('visibleInAppSettingsRows', () => {
   });
 
   it('keeps custom modes, groups and usage for a member of an enterprise organization', () => {
-    expect(inAppAreas({ role: 'member' })).toEqual(['customModes', 'groups', 'usageDetails']);
-    expect(inAppAreas({ role: undefined })).toEqual(['customModes', 'groups', 'usageDetails']);
+    expect(inAppAreas({ role: 'member' })).toEqual([
+      'customModes',
+      'groups',
+      'usageDetails',
+      'browserControl',
+    ]);
+    expect(inAppAreas({ role: undefined })).toEqual([
+      'customModes',
+      'groups',
+      'usageDetails',
+      'browserControl',
+    ]);
   });
 
   it('opens Auto routing to every member of a non-enterprise organization', () => {
@@ -135,11 +149,13 @@ describe('visibleInAppSettingsRows', () => {
       'customModes',
       'usageDetails',
       'providersAndModels',
+      'browserControl',
     ]);
     expect(inAppAreas({ plan: 'teams', role: undefined })).toEqual([
       'customModes',
       'usageDetails',
       'providersAndModels',
+      'browserControl',
     ]);
   });
 
@@ -149,6 +165,7 @@ describe('visibleInAppSettingsRows', () => {
       'usageDetails',
       'requestLogs',
       'providersAndModels',
+      'browserControl',
       'byok',
     ]);
   });
@@ -180,6 +197,10 @@ describe('visibleInAppSettingsRows', () => {
     expect(byArea.get('guardrails')?.href).toBe(
       '/(app)/(tabs)/(3_profile)/organization/guardrails'
     );
+    expect(byArea.get('browserControl')?.href).toBe(
+      '/(app)/(tabs)/(3_profile)/organization/browser-control'
+    );
+    expect(byArea.get('browserControl')?.icon).toBe('Globe');
     expect(byArea.get('byok')?.href).toEqual({
       pathname: '/(app)/(tabs)/(3_profile)/provider-keys',
       params: { org: 'org_1' },

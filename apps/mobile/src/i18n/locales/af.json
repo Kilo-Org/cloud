@@ -3995,6 +3995,25 @@
       "permissionDenied": "Slegs 'n organisasie-eienaar, -administrateur of -faktureringsbestuurder kan kinderspanne bestuur.",
       "roleInChildTeam": "{{role}} in kinderspan",
       "title": "Kinderspanne"
+    },
+    "browserControl": {
+      "title": "Blaaierbeheer",
+      "description": "Wat elke lid se Kilo-klient toepas wanneer 'n agent 'n blaaier beheer. Oorspronge wat hier gelys word, word toegestaan vir lees, optree en navigeer sonder om die lid te vra.",
+      "accessLabel": "Blaaiertoegangmodus",
+      "allowDescription": "Lede kies tussen die gebundelde blaaier en hul eie blaaier deur die Kilo-blaaieruitbreiding.",
+      "playwrightLabel": "Slegs gebundelde blaaier",
+      "playwrightDescription": "Lede kan die gebundelde blaaier beheer, maar hul eie blaaiers deur die Kilo-blaaieruitbreiding word geweier.",
+      "offDescription": "Blaaiernutsgoed word uit elke lid se Kilo-klient verwyder.",
+      "originsLabel": "Toegelate oorspronge",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Een oorsprong per reël, sonder 'n pad of navraag. Stoor om die lys op elke lid toe te pas.",
+      "invalidOrigins": "Nie 'n http- of https-oorsprong nie: {{entries}}",
+      "tooManyOrigins": "Hoogstens {{max}} oorspronge kan toegelaat word.",
+      "readOnly": "Slegs organisasie-eienaars en administrateurs kan blaaierbeheer verander.",
+      "noOrigins": "Geen toegelate oorspronge is gekonfigureer nie.",
+      "unreadableTitle": "Gestoorde instelling vir blaaiertoegang is ongeldig",
+      "unreadableBody": "Elke Kilo-klient handhaaf hierdie organisasie se blaaiertoegang as Af totdat 'n geldige waarde gestoor word. Kies 'n instelling hieronder en stoor om dit te herstel.",
+      "loadError": "Blaaierbeheer kon nie laai nie"
     }
   },
   "authErrors": {

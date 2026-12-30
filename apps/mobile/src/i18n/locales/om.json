@@ -3995,6 +3995,25 @@
       "permissionDenied": "Gareewwan ijoollee kan bulchuu danda'an abbaa dhaabbataa, bulchaa ykn bulchaa kaffaltii qofa.",
       "roleInChildTeam": "{{role}} garee ijoollee keessatti",
       "title": "Gareewwan ijoollee"
+    },
+    "browserControl": {
+      "title": "Too'annoo buraawuzerii",
+      "description": "Waan kilaayentiin Kilo hundi agentiin buraawuzerii geggeessu yeroo hojii irra oolchu. Maddooti asitti tarreeffaman miseensa gaafachuu malee dubbisuuf, hojjechuuf fi naannovuuf eeyyamamaniiru.",
+      "accessLabel": "Haala seensa buraawuzerii",
+      "allowDescription": "Miseensonni dabalata buraawuzerii Kilo fa'aan buraawuzerii waliin dhufte fi buraawuzerii isaanii gidduu filachuu danda'u.",
+      "playwrightLabel": "Buraawuzerii waliin dhufte qofa",
+      "playwrightDescription": "Miseensonni buraawuzerii waliin dhufte geggeessuu danda'u, garuu buraawuzeriin isaanii dabalata buraawuzerii Kilo fa'aan ni didama.",
+      "offDescription": "Meeshaaleen buraawuzerii kilaayentii Kilo miseensa hunda irraa ni haqamu.",
+      "originsLabel": "Maddoota eeyyamaman",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Madda tokko tokko sarara tokko irratti, daandii ykn gaaffii malee. Tarreecha kana miseensa hundaaf hojiirra oolchuuf olkaa'i.",
+      "invalidOrigins": "Madda http ykn https miti: {{entries}}",
+      "tooManyOrigins": "Hamma {{max}} maddoota qofa eeyyamamuu danda'u.",
+      "readOnly": "Too'annoo buraawuzerii kan jijjiiruu danda'an abbaa dhaabbataa fi bulchaa qofa.",
+      "noOrigins": "Maddooti eeyyamaman hin qindaa'ine.",
+      "unreadableTitle": "Qindaa'inni seensa buraawuzerii olkaa'ame hin sirree",
+      "unreadableBody": "Kilaayentiin Kilo hundi hamma gatii sirriin olkaa'amutti seensa buraawuzerii dhaabbata kanaa akka Offitti hojii irra oolcha. Qindaa'ina gadii filadhuu fi sirreessuuf olkaa'i.",
+      "loadError": "Too'annoon buraawuzerii fe'uun hin danda'amne"
     }
   },
   "authErrors": {

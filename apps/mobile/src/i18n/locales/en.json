@@ -3637,6 +3637,25 @@
     "sendFeedback": "Send feedback"
   },
   "organization": {
+    "browserControl": {
+      "title": "Browser control",
+      "description": "What every member's Kilo client applies when an agent drives a browser. Origins listed here are granted for reading, acting, and navigating without asking the member.",
+      "accessLabel": "Browser access mode",
+      "allowDescription": "Members choose between the bundled browser and their own browser through the Kilo browser extension.",
+      "playwrightLabel": "Bundled browser only",
+      "playwrightDescription": "Members can drive the bundled browser, but their own browsers through the Kilo browser extension are refused.",
+      "offDescription": "Browser tools are removed from every member's Kilo client.",
+      "originsLabel": "Allowed origins",
+      "originsPlaceholder": "https://example.com\nhttps://app.example.com:8443",
+      "originsHelp": "One origin per line, with no path or query. Save to apply the list to every member.",
+      "invalidOrigins": "Not an http or https origin: {{entries}}",
+      "tooManyOrigins": "At most {{max}} origins can be allowed.",
+      "readOnly": "Only organization owners and admins can change browser control.",
+      "noOrigins": "No allowed origins are configured.",
+      "unreadableTitle": "Stored browser access setting is invalid",
+      "unreadableBody": "Every Kilo client enforces this organization's browser access as Off until a valid value is saved. Choose a setting below and save to repair it.",
+      "loadError": "Browser control couldn't load"
+    },
     "auditLog": {
       "title": "Audit log",
       "permissionDenied": "Only an organization owner, admin or billing manager on the Enterprise plan can read its audit log. $t(organization.boundary.accessDeniedDescription)",

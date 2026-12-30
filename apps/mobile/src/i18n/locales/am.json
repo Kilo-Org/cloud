@@ -3995,6 +3995,25 @@
       "permissionDenied": "የልጅ ቡድኖችን ማስተዳደር የሚችሉት የድርጅቱ ባለቤት፣ አስተዳዳሪ ወይም የክፍያ አስተዳዳሪ ብቻ ናቸው።",
       "roleInChildTeam": "{{role}} በልጅ ቡድን ውስጥ",
       "title": "የልጅ ቡድኖች"
+    },
+    "browserControl": {
+      "title": "የአሳሽ ቁጥጥር",
+      "description": "ወኪሉ አሳሽ ሲያሽከረክር የእያንዳንዱ አባል የKilo ደንበኛ የሚተገብረው። እዚህ የተዘረዘሩት መነሻዎች አባሉን ሳይጠይቁ ለማንበብ፣ እርምጃ ለመውሰድ እና ለማሰስ ተፈቅደዋል።",
+      "accessLabel": "የአሳሽ መዳረሻ ሁነታ",
+      "allowDescription": "አባላት በKilo የአሳሽ ቅጥያ በኩል አብሮ የተሰጠው አሳሽ እና የራሳቸው አሳሽ መካከል መምረጥ ይችላሉ።",
+      "playwrightLabel": "አብሮ የተሰጠው አሳሽ ብቻ",
+      "playwrightDescription": "አባላት አብሮ የተሰጠውን አሳሽ ማሽከርከር ይችላሉ፣ ነገር ግን በKilo የአሳሽ ቅጥያ በኩል የራሳቸውን አሳሽ መጠቀም ተከልክሏል።",
+      "offDescription": "የአሳሽ መሳሪያዎች ከእያንዳንዱ አባል የKilo ደንበኛ ተወግደዋል።",
+      "originsLabel": "የተፈቀዱ መነሻዎች",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "በእያንዳንዱ መስመር አንድ መነሻ፣ ያለ መንገድ ወይም ጥያቄ። ዝርዝሩን በእያንዳንዱ አባል ላይ ለመተግበር ያስቀምጡ።",
+      "invalidOrigins": "የhttp ወይም https መነሻ አይደለም: {{entries}}",
+      "tooManyOrigins": "ቢበዛ {{max}} መነሻዎች ብቻ ሊፈቀዱ ይችላሉ።",
+      "readOnly": "የአሳሽ ቁጥጥርን መቀየር የሚችሉት የድርጅቱ ባለቤቶች እና አስተዳዳሪዎች ብቻ ናቸው።",
+      "noOrigins": "ምንም የተፈቀዱ መነሻዎች አልተቀናበሩም።",
+      "unreadableTitle": "የተቀመጠው የአሳሽ መዳረሻ ቅንብር ልክ ያልሆነ ነው",
+      "unreadableBody": "ልክ ያለ እሴት እስኪቀመጥ ድረስ የእያንዳንዱ Kilo ደንበኛ የዚህን ድርጅት የአሳሽ መዳረሻን እንደ Off ያስገድዳል። ከዚህ በታች ያለውን ቅንብር ይምረጡ እና ለመጠገን ያስቀምጡ።",
+      "loadError": "የአሳሽ ቁጥጥር መጫን አልተሳካም"
     }
   },
   "authErrors": {

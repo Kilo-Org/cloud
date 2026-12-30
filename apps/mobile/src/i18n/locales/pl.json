@@ -4129,6 +4129,25 @@
       "permissionDenied": "Zespołami podrzędnymi może zarządzać tylko właściciel, administrator lub osoba zarządzająca rozliczeniami organizacji.",
       "roleInChildTeam": "{{role}} w zespole podrzędnym",
       "title": "Zespoły podrzędne"
+    },
+    "browserControl": {
+      "title": "Kontrola przeglądarki",
+      "description": "Co klient Kilo każdego członka stosuje, gdy agent steruje przeglądarką. Źródła wymienione tutaj są dozwolone do odczytu, wykonywania działań i nawigacji bez pytania członka.",
+      "accessLabel": "Tryb dostępu do przeglądarki",
+      "allowDescription": "Członkowie wybierają między dołączoną przeglądarką a własną przeglądarką za pośrednictwem rozszerzenia przeglądarki Kilo.",
+      "playwrightLabel": "Tylko dołączona przeglądarka",
+      "playwrightDescription": "Członkowie mogą sterować dołączoną przeglądarką, ale ich własne przeglądarki za pośrednictwem rozszerzenia przeglądarki Kilo są odrzucane.",
+      "offDescription": "Narzędzia przeglądarki są usuwane z klienta Kilo każdego członka.",
+      "originsLabel": "Dozwolone źródła",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Jedno źródło na wiersz, bez ścieżki ani ciągu zapytania. Zapisz, aby zastosować listę do każdego członka.",
+      "invalidOrigins": "To nie jest źródło http ani https: {{entries}}",
+      "tooManyOrigins": "Można zezwolić na maksymalnie {{max}} źródeł.",
+      "readOnly": "Tylko właściciele i administratorzy organizacji mogą zmieniać kontrolę przeglądarki.",
+      "noOrigins": "Nie skonfigurowano żadnych dozwolonych źródeł.",
+      "unreadableTitle": "Zapisane ustawienie dostępu do przeglądarki jest nieprawidłowe",
+      "unreadableBody": "Każdy klient Kilo wymusza dla tej organizacji wyłączony dostęp do przeglądarki do czasu zapisania prawidłowej wartości. Wybierz ustawienie poniżej i zapisz, aby je naprawić.",
+      "loadError": "Nie udało się załadować kontroli przeglądarki"
     }
   },
   "feedback": {

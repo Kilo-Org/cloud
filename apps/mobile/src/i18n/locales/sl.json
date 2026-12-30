@@ -4137,6 +4137,25 @@
       "permissionDenied": "Podrejene ekipe lahko upravlja samo lastnik organizacije, skrbnik ali skrbnik obračunavanja.",
       "roleInChildTeam": "{{role}} v podrejeni ekipi",
       "title": "Podrejene ekipe"
+    },
+    "browserControl": {
+      "title": "Nadzor brskalnika",
+      "description": "Kaj velja za odjemalca Kilo vsakega člana, ko agent upravlja brskalnik. Izvori, navedeni tukaj, so dovoljeni za branje, izvajanje dejanj in navigacijo brez vprašanja člana.",
+      "accessLabel": "Način dostopa do brskalnika",
+      "allowDescription": "Člani lahko izbirajo med vključenim brskalnikom in svojim brskalnikom prek razširitve brskalnika Kilo.",
+      "playwrightLabel": "Samo vključeni brskalnik",
+      "playwrightDescription": "Člani lahko upravljajo vključeni brskalnik, vendar so njihovi lastni brskalniki prek razširitve brskalnika Kilo zavrnjeni.",
+      "offDescription": "Orodja za brskalnik so odstranjena iz odjemalca Kilo vsakega člana.",
+      "originsLabel": "Dovoljeni izvori",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "En izvor na vrstico, brez poti ali poizvedbe. Shranite, da seznam uporabite za vsakega člana.",
+      "invalidOrigins": "Ni izvora http ali https: {{entries}}",
+      "tooManyOrigins": "Dovoljenih je lahko največ {{max}} izvorov.",
+      "readOnly": "Nadzor brskalnika lahko spremenijo samo lastniki in skrbniki organizacije.",
+      "noOrigins": "Ni konfiguriranih dovoljenih izvorov.",
+      "unreadableTitle": "Shranjena nastavitev dostopa do brskalnika je neveljavna",
+      "unreadableBody": "Vsak odjemalec Kilo uveljavlja dostop do brskalnika te organizacije kot izklopljen, dokler ni shranjena veljavna vrednost. Izberite nastavitev spodaj in shranite, da jo popravite.",
+      "loadError": "Nadzora brskalnika ni bilo mogoče naložiti"
     }
   },
   "authErrors": {

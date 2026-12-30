@@ -3995,6 +3995,25 @@
       "permissionDenied": "Mā te rangatira, te kaiwhakahaere, te kaiwhakahaere utu rānei o tētahi rōpū anake e taea te whakahaere i ngā kapa tamariki.",
       "roleInChildTeam": "{{role}} i roto i te kapa tamariki",
       "title": "Ngā kapa tamariki"
+    },
+    "browserControl": {
+      "title": "Mana pūroro tukutuku",
+      "description": "Ko ngā mea ka whakamahia e te kiritaki Kilo o ia mema i te wā ka whakahaere te māngai i te pūroro tukutuku. Ka whakaaetia ngā taketake kua rārangihia ki konei mō te pānui, te mahi, me te whakatere me te kore e pātai atu ki te mema.",
+      "accessLabel": "Aratau urunga pūroro tukutuku",
+      "allowDescription": "Ka whiriwhiri ngā mema i waenganui i te pūroro tukutuku kua whakaurua me tō rātou ake pūroro tukutuku mā te toronga pūroro tukutuku Kilo.",
+      "playwrightLabel": "Pūroro tukutuku kua whakaurua anake",
+      "playwrightDescription": "Ka taea e ngā mema te whakahaere i te pūroro tukutuku kua whakaurua, engari ka āraitia ō rātou ake pūroro tukutuku mā te toronga pūroro tukutuku Kilo.",
+      "offDescription": "Ka tangohia ngā taputapu pūroro tukutuku i te kiritaki Kilo o ia mema.",
+      "originsLabel": "Ngā taketake kua whakaaetia",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Kotahi taketake ia rārangi, kāore he ara, he pātai rānei. Tiaki kia whakamahia te rārangi ki ia mema.",
+      "invalidOrigins": "Ehara i te taketake http, https rānei: {{entries}}",
+      "tooManyOrigins": "I te rahinga nui rawa, {{max}} taketake anake ka whakaaetia.",
+      "readOnly": "Ngā rangatira me ngā kaiwhakahaere o te rōpū anake ka taea te whakarereke i te mana pūroro tukutuku.",
+      "noOrigins": "Kāore he taketake kua whakaaetia kua whakaritea.",
+      "unreadableTitle": "He hē te tautuhinga urunga pūroro tukutuku kua tiakihia",
+      "unreadableBody": "Ka whakamana ia kiritaki Kilo i te urunga pūroro tukutuku o tēnei rōpū hei Weto tae noa ki te tiakihia o tētahi uara tika. Kōwhiria he tautuhinga kei raro iho, kātahi ka tiaki hei whakatika ai.",
+      "loadError": "Kāore i utaina te mana pūroro tukutuku"
     }
   },
   "authErrors": {

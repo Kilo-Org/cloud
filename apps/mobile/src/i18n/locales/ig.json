@@ -3935,6 +3935,25 @@
       "permissionDenied": "Naanị onye nwe òtù, onye nchịkwa ma ọ bụ onye njikwa ịgba ụgwọ nwere ike ijikwa òtù ụmụ.",
       "roleInChildTeam": "{{role}} n'òtù ụmụ",
       "title": "Òtù ụmụ"
+    },
+    "browserControl": {
+      "title": "Njikwa brọuza",
+      "description": "Ihe Kilo nke onye otu ọ bụla na-etinye mgbe onye nnọchiteanya na-achịkwa brọuza. A na-enye origin ndị e depụtara ebe a ikike ịgụ, ime ihe, na ịnyagharị na-enweghị ịjụ onye otu ahụ.",
+      "accessLabel": "Ọnọdụ ohere brọuza",
+      "allowDescription": "Ndị otu na-ahọrọ n'etiti brọuza agbakwunyere na brọuza nke onwe ha site na mgbakwunye brọuza nke Kilo.",
+      "playwrightLabel": "Brọuza agbakwunyere naanị",
+      "playwrightDescription": "Ndị otu nwere ike na-achịkwa brọuza agbakwunyere, mana a na-ajụ brọuza nke onwe ha site na mgbakwunye brọuza nke Kilo.",
+      "offDescription": "A na-ewepụ ngwaọrụ brọuza na Kilo nke onye otu ọ bụla.",
+      "originsLabel": "Origin ndị a kwere",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Otu origin n'ahịrị ọ bụla, na-enweghị ụzọ ma ọ bụ query. Chekwaa iji tinye ndepụta ahụ nye onye otu ọ bụla.",
+      "invalidOrigins": "Ọ bụghị origin http ma ọ bụ https: {{entries}}",
+      "tooManyOrigins": "Enwere ike ikwe naanị origin {{max}}.",
+      "readOnly": "Naanị ndị nwe òtù na ndị nchịkwa nwere ike ịgbanwe njikwa brọuza.",
+      "noOrigins": "Enweghị origin ndị a kwere nke a haziri.",
+      "unreadableTitle": "Ntọala ohere brọuza echekwara adịghị mma",
+      "unreadableBody": "Kilo ọ bụla na-amanye ohere brọuza nke òtù a ka Off ruo mgbe echekwara uru ziri ezi. Họrọ otu ntọala n'okpuru ma chekwaa ya iji dozie ya.",
+      "loadError": "Enweghị ike ibudata njikwa brọuza"
     }
   },
   "authErrors": {

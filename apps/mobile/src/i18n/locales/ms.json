@@ -3932,6 +3932,25 @@
       "permissionDenied": "Hanya pemilik, pentadbir atau pengurus pengebilan organisasi boleh mengurus pasukan anak.",
       "roleInChildTeam": "{{role}} dalam pasukan anak",
       "title": "Pasukan anak"
+    },
+    "browserControl": {
+      "title": "Kawalan penyemak imbas",
+      "description": "Apa yang digunakan oleh klien Kilo bagi setiap ahli apabila ejen mengawal penyemak imbas. Asal yang disenaraikan di sini dibenarkan untuk membaca, bertindak dan menavigasi tanpa meminta kebenaran ahli.",
+      "accessLabel": "Mod akses penyemak imbas",
+      "allowDescription": "Ahli memilih antara penyemak imbas yang disertakan dan penyemak imbas mereka sendiri melalui sambungan penyemak imbas Kilo.",
+      "playwrightLabel": "Hanya penyemak imbas yang disertakan",
+      "playwrightDescription": "Ahli boleh mengawal penyemak imbas yang disertakan, tetapi penyemak imbas mereka sendiri melalui sambungan penyemak imbas Kilo ditolak.",
+      "offDescription": "Alat penyemak imbas dikeluarkan daripada klien Kilo setiap ahli.",
+      "originsLabel": "Asal yang dibenarkan",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Satu asal setiap baris, tanpa laluan atau pertanyaan. Simpan untuk menerapkan senarai ini kepada setiap ahli.",
+      "invalidOrigins": "Bukan asal http atau https: {{entries}}",
+      "tooManyOrigins": "Paling banyak {{max}} asal boleh dibenarkan.",
+      "readOnly": "Hanya pemilik organisasi dan pentadbir boleh mengubah kawalan penyemak imbas.",
+      "noOrigins": "Tiada asal yang dibenarkan telah dikonfigurasikan.",
+      "unreadableTitle": "Tetapan akses penyemak imbas yang disimpan tidak sah",
+      "unreadableBody": "Setiap klien Kilo menguatkuasakan akses penyemak imbas organisasi ini sebagai Dimatikan sehingga nilai yang sah disimpan. Pilih tetapan di bawah dan simpan untuk memperbaikinya.",
+      "loadError": "Kawalan penyemak imbas tidak dapat dimuatkan"
     }
   },
   "authErrors": {

@@ -3923,6 +3923,25 @@
       "permissionDenied": "子チームを管理できるのは、組織のオーナー、管理者、または請求管理者のみです。",
       "roleInChildTeam": "子チームでの{{role}}",
       "title": "子チーム"
+    },
+    "browserControl": {
+      "title": "ブラウザコントロール",
+      "description": "エージェントがブラウザを操作する際にすべてのメンバーのKiloクライアントに適用されるものです。ここに記載するオリジンについては、メンバーに確認することなく読み取り、操作、ナビゲーションが許可されます。",
+      "accessLabel": "ブラウザアクセスモード",
+      "allowDescription": "メンバーは、バンドルされたブラウザと、Kiloブラウザ拡張機能を通じた自身のブラウザのいずれかを選択できます。",
+      "playwrightLabel": "バンドルされたブラウザのみ",
+      "playwrightDescription": "メンバーはバンドルされたブラウザを操作できますが、Kiloブラウザ拡張機能を通じた自身のブラウザは拒否されます。",
+      "offDescription": "ブラウザツールはすべてのメンバーのKiloクライアントから削除されます。",
+      "originsLabel": "許可されたオリジン",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "パスやクエリを含めず、1行に1つのオリジンを記載してください。保存すると、そのリストがすべてのメンバーに適用されます。",
+      "invalidOrigins": "httpまたはhttpsのオリジンではありません: {{entries}}",
+      "tooManyOrigins": "許可できるオリジンは最大で{{max}}件までです。",
+      "readOnly": "ブラウザコントロールを変更できるのは、組織のオーナーと管理者のみです。",
+      "noOrigins": "許可されたオリジンは設定されていません。",
+      "unreadableTitle": "保存されているブラウザアクセス設定が無効です",
+      "unreadableBody": "有効な値が保存されるまで、すべてのKiloクライアントでこの組織のブラウザアクセスはオフとして適用されます。下の設定を選択し、保存して修復してください。",
+      "loadError": "ブラウザコントロールを読み込めませんでした"
     }
   },
   "feedback": {

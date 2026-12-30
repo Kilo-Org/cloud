@@ -4066,6 +4066,25 @@
       "permissionDenied": "Samo vlasnik organizacije, administrator ili upravitelj naplate mogu upravljati podređenim timovima.",
       "roleInChildTeam": "{{role}} u podređenom timu",
       "title": "Podređeni timovi"
+    },
+    "browserControl": {
+      "title": "Kontrola preglednika",
+      "description": "Što Kilo klijent svakog člana primjenjuje kada agent upravlja preglednikom. Ovdje navedeni izvori odobreni su za čitanje, djelovanje i navigaciju bez pitanja člana.",
+      "accessLabel": "Način pristupa pregledniku",
+      "allowDescription": "Članovi biraju između ugrađenog preglednika i vlastitog preglednika putem Kilo proširenja za preglednik.",
+      "playwrightLabel": "Samo ugrađeni preglednik",
+      "playwrightDescription": "Članovi mogu upravljati ugrađenim preglednikom, ali se njihovi vlastiti preglednici putem Kilo proširenja za preglednik odbijaju.",
+      "offDescription": "Alati preglednika uklonjeni su iz Kilo klijenta svakog člana.",
+      "originsLabel": "Dopušteni izvori",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Jedan izvor po retku, bez putanje ili upita. Spremite kako biste popis primijenili na svakog člana.",
+      "invalidOrigins": "Nije http ili https izvor: {{entries}}",
+      "tooManyOrigins": "Dopušteno je najviše {{max}} izvora.",
+      "readOnly": "Samo vlasnici organizacije i administratori mogu promijeniti kontrolu preglednika.",
+      "noOrigins": "Nisu konfigurirani dopušteni izvori.",
+      "unreadableTitle": "Pohranjena postavka pristupa pregledniku je nevažeća",
+      "unreadableBody": "Svaki Kilo klijent nameće pristup pregledniku ove organizacije kao Isključeno dok se ne spremi važeća vrijednost. Odaberite postavku u nastavku i spremite kako biste je popravili.",
+      "loadError": "Kontrola preglednika nije se mogla učitati"
     }
   },
   "authErrors": {

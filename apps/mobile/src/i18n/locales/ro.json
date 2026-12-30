@@ -4066,6 +4066,25 @@
       "permissionDenied": "Doar proprietarul, un administrator sau un manager de facturare al organizației poate gestiona echipele subordonate.",
       "roleInChildTeam": "{{role}} în echipa subordonată",
       "title": "Echipe subordonate"
+    },
+    "browserControl": {
+      "title": "Control browser",
+      "description": "Ce aplică clientul Kilo al fiecărui membru atunci când un agent controlează un browser. Originile enumerate aici sunt autorizate pentru citire, acțiune și navigare fără a cere aprobarea membrului.",
+      "accessLabel": "Mod de acces la browser",
+      "allowDescription": "Membrii aleg între browserul inclus și propriul browser prin extensia de browser Kilo.",
+      "playwrightLabel": "Doar browserul inclus",
+      "playwrightDescription": "Membrii pot controla browserul inclus, dar propriile browsere prin extensia de browser Kilo sunt refuzate.",
+      "offDescription": "Instrumentele browserului sunt eliminate din clientul Kilo al fiecărui membru.",
+      "originsLabel": "Origini permise",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "O origine pe linie, fără cale sau interogare. Salvați pentru a aplica lista fiecărui membru.",
+      "invalidOrigins": "Nu este o origine http sau https: {{entries}}",
+      "tooManyOrigins": "Pot fi permise cel mult {{max}} origini.",
+      "readOnly": "Doar proprietarii și administratorii organizației pot modifica controlul browserului.",
+      "noOrigins": "Nicio origine permisă nu este configurată.",
+      "unreadableTitle": "Setarea de acces la browser stocată este nevalidă",
+      "unreadableBody": "Fiecare client Kilo aplică accesul la browser al acestei organizații ca Dezactivat până când este salvată o valoare validă. Alegeți o setare mai jos și salvați pentru a o remedia.",
+      "loadError": "Controlul browserului nu s-a putut încărca"
     }
   },
   "authErrors": {

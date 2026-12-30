@@ -3995,6 +3995,25 @@
       "permissionDenied": "Ngumnikazi wenhlangano, umlawuli noma umphathi wokukhokha kuphela ongaphatha amathimba angaphansi.",
       "roleInChildTeam": "{{role}} ethimbeni elingaphansi",
       "title": "Amathimba angaphansi"
+    },
+    "browserControl": {
+      "title": "Ukulawulwa kwesiphequluli",
+      "description": "Okusetshenziswa yiklayenti le-Kilo lawo wonke amalungu lapho i-ejenti isebenzisa isiphequluli. Imisuka efakwe lapha ivunyelwe ukufunda, ukwenza izenzo, nokuzulazula ngaphandle kokubuza ilungu.",
+      "accessLabel": "Imodi yokufinyelela isiphequluli",
+      "allowDescription": "Amalungu akhetha phakathi kwesiphequluli esifakwe nesiphequluli sawo ngokusebenzisa isandiso sesiphequluli se-Kilo.",
+      "playwrightLabel": "Isiphequluli esifakwe kuphela",
+      "playwrightDescription": "Amalungu angasebenzisa isiphequluli esifakwe, kodwa iziphequluli zabo ngokusebenzisa isandiso sesiphequluli se-Kilo ziyenqatshwa.",
+      "offDescription": "Amathuluzi esiphequluli asusiwe kuklayenti le-Kilo lawo wonke amalungu.",
+      "originsLabel": "Imisuka evunyelwe",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Umsuka owodwa ngomugqa ngamunye, ongenawo umzila noma umbuzo. Londoloza ukuze usebenzise uhlu kuwo wonke amalungu.",
+      "invalidOrigins": "Akusiwo umsuka we-http noma we-https: {{entries}}",
+      "tooManyOrigins": "Kuvunyelwe imisuka efinyelela ku-{{max}} kuphela.",
+      "readOnly": "Abanikazi benhlangano nabalawuli kuphela abangashintsha ukulawulwa kwesiphequluli.",
+      "noOrigins": "Ayikho imisuka evunyelwe elungisiwe.",
+      "unreadableTitle": "Isilungiselelo esilondoloziwe sokufinyelela isiphequluli asivumelekile",
+      "unreadableBody": "Wonke amaklayenti e-Kilo asebenzisa ukufinyelela kwesiphequluli kwale nhlangano njengo-Off kuze kulondolozwe inani elivumelekile. Khetha isilungiselelo esingezansi bese usilondoloza ukuze usilungise.",
+      "loadError": "Ukulawulwa kwesiphequluli kwehlulekile ukulayisha"
     }
   },
   "authErrors": {

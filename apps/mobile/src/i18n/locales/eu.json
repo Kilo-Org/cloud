@@ -3995,6 +3995,25 @@
       "permissionDenied": "Erakunde baten jabeak, administratzaileak edo fakturazio-kudeatzaileak soilik kudea ditzake azpitaldeak.",
       "roleInChildTeam": "{{role}} azpitaldean",
       "title": "Azpitaldeak"
+    },
+    "browserControl": {
+      "title": "Arakatzailearen kontrola",
+      "description": "Agente batek arakatzaile bat kontrolatzen duenean kide bakoitzaren Kilo bezeroak aplikatzen duena. Hemen zerrendatutako jatorriek irakurtzeko, jarduteko eta nabigatzeko baimena dute, kideari galdetu gabe.",
+      "accessLabel": "Arakatzaile-sarbide modua",
+      "allowDescription": "Kideek Kilo arakatzaile-luzapenaren bidez batera datorren arakatzailearen eta bere arakatzailearen artean aukeratzen dute.",
+      "playwrightLabel": "Batera datorren arakatzailea soilik",
+      "playwrightDescription": "Kideek batera datorren arakatzailea kontrolatu dezakete, baina beren arakatzaileak Kilo arakatzaile-luzapenaren bidez ukatu egiten dira.",
+      "offDescription": "Arakatzaile-tresnak kendu egiten dira kide bakoitzaren Kilo bezeroan.",
+      "originsLabel": "Baimendutako jatorriak",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Jatorri bat lerro bakoitzeko, biderik edo kontsulta-katerik gabe. Gorde zerrenda kide guztiei aplikatzeko.",
+      "invalidOrigins": "Ez da http edo https jatorri bat: {{entries}}",
+      "tooManyOrigins": "Gehienez {{max}} jatorri baimendu daitezke.",
+      "readOnly": "Erakundearen jabeek eta administratzaileek soilik alda dezakete arakatzailearen kontrola.",
+      "noOrigins": "Ez dago baimendutako jatorririk konfiguratuta.",
+      "unreadableTitle": "Gordetako arakatzaile-sarbide ezarpena baliogabea da",
+      "unreadableBody": "Kilo bezero guztiek erakunde honen arakatzaile-sarbidea Desaktibatuta bezala betearazten dute baliozko balio bat gorde arte. Aukeratu beheko ezarpen bat eta gorde konpontzeko.",
+      "loadError": "Ezin izan da arakatzailearen kontrola kargatu"
     }
   },
   "authErrors": {

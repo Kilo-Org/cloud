@@ -3987,6 +3987,25 @@
       "permissionDenied": "Chỉ chủ sở hữu tổ chức, quản trị viên hoặc người quản lý thanh toán mới có thể quản lý nhóm con.",
       "roleInChildTeam": "{{role}} trong nhóm con",
       "title": "Nhóm con"
+    },
+    "browserControl": {
+      "title": "Kiểm soát trình duyệt",
+      "description": "Những gì ứng dụng Kilo của mọi thành viên áp dụng khi agent điều khiển trình duyệt. Các origin được liệt kê tại đây được cấp quyền đọc, thao tác và điều hướng mà không cần hỏi thành viên.",
+      "accessLabel": "Chế độ truy cập trình duyệt",
+      "allowDescription": "Thành viên có thể chọn giữa trình duyệt tích hợp sẵn và trình duyệt riêng của mình thông qua tiện ích mở rộng trình duyệt Kilo.",
+      "playwrightLabel": "Chỉ trình duyệt tích hợp sẵn",
+      "playwrightDescription": "Thành viên có thể điều khiển trình duyệt tích hợp sẵn, nhưng trình duyệt riêng của họ thông qua tiện ích mở rộng trình duyệt Kilo sẽ bị từ chối.",
+      "offDescription": "Các công cụ trình duyệt bị loại bỏ khỏi ứng dụng Kilo của mọi thành viên.",
+      "originsLabel": "Các origin được phép",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Mỗi dòng một origin, không có đường dẫn hoặc truy vấn. Lưu để áp dụng danh sách cho mọi thành viên.",
+      "invalidOrigins": "Không phải là origin http hoặc https: {{entries}}",
+      "tooManyOrigins": "Tối đa có thể cho phép {{max}} origin.",
+      "readOnly": "Chỉ chủ sở hữu và quản trị viên của tổ chức mới có thể thay đổi kiểm soát trình duyệt.",
+      "noOrigins": "Chưa cấu hình origin được phép nào.",
+      "unreadableTitle": "Cài đặt truy cập trình duyệt đã lưu không hợp lệ",
+      "unreadableBody": "Mọi ứng dụng Kilo đều áp dụng chế độ truy cập trình duyệt của tổ chức này là Tắt cho đến khi giá trị hợp lệ được lưu. Hãy chọn một cài đặt bên dưới và lưu để sửa.",
+      "loadError": "Không thể tải kiểm soát trình duyệt"
     }
   },
   "feedback": {

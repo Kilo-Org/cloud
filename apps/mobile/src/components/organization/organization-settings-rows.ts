@@ -10,6 +10,7 @@ import { type Href } from 'expo-router';
 import { DirectionalLogs } from '@/components/ui/directional-icons';
 import {
   Cpu,
+  Globe,
   KeyRound,
   LineChart,
   Lock,
@@ -96,6 +97,7 @@ type OrgInAppSettingsArea =
   | 'requestLogs'
   | 'providersAndModels'
   | 'guardrails'
+  | 'browserControl'
   | 'byok';
 
 export type OrgInAppSettingsRow = Readonly<{
@@ -249,6 +251,14 @@ const IN_APP_ROW_SPECS: readonly OrgInAppSettingsRowSpec[] = [
     href: () => '/(app)/(tabs)/(3_profile)/organization/guardrails',
     visible: gate => canManageOrganization(gate.role) && gate.guardrailsEnabled === true,
   },
+  // Browser control: every member can read the enforced policy; the screen
+  // gates edits to the roles that manage the organization.
+  {
+    area: 'browserControl',
+    icon: Globe,
+    href: () => '/(app)/(tabs)/(3_profile)/organization/browser-control',
+    visible: () => true,
+  },
   // BYOK: the sidebar's billing-role gate, and the app's own provider-keys
   // screen with this organization's scope.
   {
@@ -271,6 +281,9 @@ const IN_APP_TITLE_KEYS = {
   // Guardrails opens the app's own AI Guardrails screen, so this row reads
   // that screen's title: the hub and the screen one tap away name it alike.
   guardrails: 'organizationGuardrails.title',
+  // Browser control opens the app's own screen, so the row reads that screen's
+  // title: the hub and the screen one tap away name it alike.
+  browserControl: 'organization.browserControl.title',
   byok: 'organization.settingsOnWeb.byok',
 } satisfies Record<OrgInAppSettingsArea, string>;
 

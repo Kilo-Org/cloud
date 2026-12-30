@@ -3995,6 +3995,25 @@
       "permissionDenied": "Ang may-ari, admin o tagapamahala ng pagsingil lang ng organisasyon ang puwedeng pamahalaan ang mga child team.",
       "roleInChildTeam": "{{role}} sa child team",
       "title": "Mga child team"
+    },
+    "browserControl": {
+      "title": "Kontrol sa browser",
+      "description": "Ang inilalapat ng Kilo client ng bawat miyembro kapag kumokontrol ang agent sa browser. Ang mga origin na nakalista rito ay pinapayagan para sa pagbabasa, pagkilos, at pag-navigate nang hindi nagtatanong sa miyembro.",
+      "accessLabel": "Mode ng pag-access sa browser",
+      "allowDescription": "Pinipili ng mga miyembro ang bundled browser o ang sarili nilang browser sa pamamagitan ng Kilo browser extension.",
+      "playwrightLabel": "Bundled browser lang",
+      "playwrightDescription": "Puwedeng kontrolin ng mga miyembro ang bundled browser, pero tinatanggihan ang sarili nilang mga browser sa pamamagitan ng Kilo browser extension.",
+      "offDescription": "Inaalis ang mga tool sa browser mula sa Kilo client ng bawat miyembro.",
+      "originsLabel": "Mga pinapayagang origin",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Isang origin kada linya, na walang path o query. I-save para ilapat ang listahan sa bawat miyembro.",
+      "invalidOrigins": "Hindi http o https origin: {{entries}}",
+      "tooManyOrigins": "Hanggang {{max}} origin lang ang puwedeng payagan.",
+      "readOnly": "Ang mga may-ari at admin lang ng organisasyon ang puwedeng magbago ng kontrol sa browser.",
+      "noOrigins": "Walang naka-configure na mga pinapayagang origin.",
+      "unreadableTitle": "Hindi balido ang naka-save na setting ng pag-access sa browser",
+      "unreadableBody": "Ipinapatupad ng bawat Kilo client ang pag-access sa browser ng organisasyong ito bilang Off hanggang sa ma-save ang balidong value. Pumili ng setting sa ibaba at i-save para ayusin ito.",
+      "loadError": "Hindi na-load ang kontrol sa browser"
     }
   },
   "authErrors": {

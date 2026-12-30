@@ -3987,6 +3987,25 @@
       "permissionDenied": "Nur Inhaber, Admins oder Abrechnungsmanager einer Organisation können Unterteams verwalten.",
       "roleInChildTeam": "{{role}} im Unterteam",
       "title": "Unterteams"
+    },
+    "browserControl": {
+      "title": "Browsersteuerung",
+      "description": "Was der Kilo-Client jedes Mitglieds anwendet, wenn ein Agent einen Browser steuert. Hier aufgeführte Origins gewähren Zugriff zum Lesen, Handeln und Navigieren, ohne das Mitglied zu fragen.",
+      "accessLabel": "Browserzugriffsmodus",
+      "allowDescription": "Mitglieder wählen zwischen dem gebündelten Browser und ihrem eigenen Browser über die Kilo-Browsererweiterung.",
+      "playwrightLabel": "Nur gebündelter Browser",
+      "playwrightDescription": "Mitglieder können den gebündelten Browser steuern, ihre eigenen Browser über die Kilo-Browsererweiterung werden jedoch abgelehnt.",
+      "offDescription": "Browser-Tools werden aus dem Kilo-Client jedes Mitglieds entfernt.",
+      "originsLabel": "Erlaubte Origins",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Ein Origin pro Zeile, ohne Pfad oder Query. Speichern, um die Liste auf jedes Mitglied anzuwenden.",
+      "invalidOrigins": "Kein HTTP- oder HTTPS-Origin: {{entries}}",
+      "tooManyOrigins": "Es können höchstens {{max}} Origins erlaubt sein.",
+      "readOnly": "Nur Inhaber und Admins der Organisation können die Browsersteuerung ändern.",
+      "noOrigins": "Keine erlaubten Origins konfiguriert.",
+      "unreadableTitle": "Gespeicherte Einstellung für Browserzugriff ist ungültig",
+      "unreadableBody": "Jeder Kilo-Client erzwingt den Browserzugriff dieser Organisation als Aus, bis ein gültiger Wert gespeichert wird. Unten eine Einstellung auswählen und speichern, um sie zu reparieren.",
+      "loadError": "Browsersteuerung konnte nicht geladen werden"
     }
   },
   "feedback": {

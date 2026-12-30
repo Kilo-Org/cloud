@@ -3937,6 +3937,25 @@
       "permissionDenied": "Ẹni tó ni àjọ, alákòóso tàbí olùṣàkóso ìsanwó nìkan ló lè ṣàkóso àwọn ẹgbẹ́ ọmọ.",
       "roleInChildTeam": "{{role}} nínú ẹgbẹ́ ọmọ",
       "title": "Àwọn ẹgbẹ́ ọmọ"
+    },
+    "browserControl": {
+      "title": "Ìṣàkóso ẹ̀rọ aṣàwákiri",
+      "description": "Ohun tí ètò Kilo ti ọmọ ẹgbẹ́ kọ̀ọ̀kan máa lò nígbà tí aṣojú bá ṣàkóso ẹ̀rọ aṣàwákiri. Àwọn orísun tí a ṣàkàsí níbí ni a fún ní àṣẹ láti ka, láti ṣe ìgbésẹ̀, àti láti ṣàwákiri láì béèrè lọ́wọ́ ọmọ ẹgbẹ́ náà.",
+      "accessLabel": "Ọ̀nà ìwọlé sí ẹ̀rọ aṣàwákiri",
+      "allowDescription": "Àwọn ọmọ ẹgbẹ́ máa yan láárín ẹ̀rọ aṣàwákiri tí a kó sínú àti ẹ̀rọ aṣàwákiri tiwọn nípasẹ̀ ìfàgbàá ẹ̀rọ aṣàwákiri ti Kilo.",
+      "playwrightLabel": "Ẹ̀rọ aṣàwákiri tí a kó sínú nìkan",
+      "playwrightDescription": "Àwọn ọmọ ẹgbẹ́ lè ṣàkóso ẹ̀rọ aṣàwákiri tí a kó sínú, ṣùgbọ́n a kọ̀ sí lílo ẹ̀rọ aṣàwákiri tiwọn nípasẹ̀ ìfàgbàá ẹ̀rọ aṣàwákiri ti Kilo.",
+      "offDescription": "A yọ àwọn irinṣẹ́ ẹ̀rọ aṣàwákiri kúrò nínú ètò Kilo ti ọmọ ẹgbẹ́ kọ̀ọ̀kan.",
+      "originsLabel": "Àwọn orísun tí a gbà láàyè",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Orísun kan ní ìlà kọ̀ọ̀kan, láìsí ọ̀nà tàbí ìbéèrè. Fi pamọ́ láti lo àkójọ náà fún ọmọ ẹgbẹ́ gbogbo.",
+      "invalidOrigins": "Kì í ṣe orísun http tàbí https: {{entries}}",
+      "tooManyOrigins": "Kò ju {{max}} orísun lọ ni a lè gbà láàyè.",
+      "readOnly": "Ẹni tó ní àjọ àti alákòóso nìkan ló lè yí ìṣàkóso ẹ̀rọ aṣàwákiri padà.",
+      "noOrigins": "Kò sí orísun tí a gbà láàyè tí a ṣètò.",
+      "unreadableTitle": "Ìṣètò ìwọlé sí ẹ̀rọ aṣàwákiri tí a fi pamọ́ kò tọ́",
+      "unreadableBody": "Gbogbo ètò Kilo máa fi ìwọlé ẹ̀rọ aṣàwákiri ti àjọ yìí ṣiṣẹ́ gẹ́gẹ́ bí Off títí tí a bá fi iye tó tọ́ pamọ́. Yan ìṣètò ní ìsàlẹ̀ kí o sì fi pamọ́ láti tún un ṣe.",
+      "loadError": "Ìṣàkóso ẹ̀rọ aṣàwákiri kò lè ṣàkójọ"
     }
   },
   "authErrors": {

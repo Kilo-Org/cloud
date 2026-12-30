@@ -3995,6 +3995,25 @@
       "permissionDenied": "Aðeins eigandi, stjórnandi eða innheimtustjóri félags getur stýrt undirteymum.",
       "roleInChildTeam": "{{role}} í undirteymi",
       "title": "Undirteymi"
+    },
+    "browserControl": {
+      "title": "Vafrastýring",
+      "description": "Það sem Kilo-forrit hvers meðlims notar þegar umboðsmaður stýrir vafra. Upprunar sem taldir eru upp hér fá heimild til að lesa, framkvæma aðgerðir og fletta án þess að spyrja meðliminn.",
+      "accessLabel": "Aðgangshamur vafra",
+      "allowDescription": "Meðlimir velja á milli innbyggða vafrans og eigin vafra sinna í gegnum Kilo vafraviðbótina.",
+      "playwrightLabel": "Aðeins innbyggði vafrinn",
+      "playwrightDescription": "Meðlimir geta stýrt innbyggða vafranum, en eigin vafrar þeirra í gegnum Kilo vafraviðbótina eru hafnaðir.",
+      "offDescription": "Vafratól eru fjarlægð úr Kilo-forriti hvers meðlims.",
+      "originsLabel": "Leyfðir upprunar",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Einn uppruni á hverja línu, án slóðar eða fyrirspurnar. Vistaðu til að beita listanum á hvern meðlim.",
+      "invalidOrigins": "Ekki http- eða https-uppruni: {{entries}}",
+      "tooManyOrigins": "Í mesta lagi má leyfa {{max}} uppruna.",
+      "readOnly": "Aðeins eigendur og stjórnendur félags geta breytt vafrastýringu.",
+      "noOrigins": "Engir leyfðir upprunar eru stilltir.",
+      "unreadableTitle": "Geymd stilling fyrir vafraaðgang er ógild",
+      "unreadableBody": "Kilo-forrit hvers meðlims notar vafraaðgang þessa félags sem Slökkt þar til gilt gildi er vistað. Veldu stillingu hér að neðan og vistaðu til að laga hana.",
+      "loadError": "Ekki tókst að hlaða vafrastýringu"
     }
   },
   "authErrors": {

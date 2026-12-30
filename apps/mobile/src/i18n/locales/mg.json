@@ -3995,6 +3995,25 @@
       "permissionDenied": "Ny tompon'ny fikambanana, ny mpitantana na ny mpitantana ny faktiora ihany no afaka mitantana vondrona zana.",
       "roleInChildTeam": "{{role}} ao amin'ny vondrona zana",
       "title": "Vondrona zana"
+    },
+    "browserControl": {
+      "title": "Fanaraha-maso ny mpitety",
+      "description": "Izay ampiharina amin’ny client Kilo an’ny mpikambana tsirairay rehefa mampiasa mpitety ny agent iray. Omena alalana hamaky, hanao hetsika, ary hivezivezy tsy manontany ny mpikambana ireo fiaviana voatanisa eto.",
+      "accessLabel": "Fomba fidirana amin’ny mpitety",
+      "allowDescription": "Misafidy eo amin’ny mpitety tafiditra ao anatiny sy ny mpitety azy manokana amin’ny alalan’ny fanitaran’ny mpitety Kilo ny mpikambana.",
+      "playwrightLabel": "Ny mpitety tafiditra ao anatiny ihany",
+      "playwrightDescription": "Afaka mampiasa ny mpitety tafiditra ao anatiny ny mpikambana, fa lavina ny mpitety azy manokana amin’ny alalan’ny fanitaran’ny mpitety Kilo.",
+      "offDescription": "Esorina amin’ny client Kilo an’ny mpikambana tsirairay ny fitaovana mpitety.",
+      "originsLabel": "Fiaviana avela",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Fiaviana iray isaky ny tsipika, tsy misy lalana na fangatahana. Tehirizo mba hampiharana ny lisitra amin’ny mpikambana tsirairay.",
+      "invalidOrigins": "Tsy fiaviana http na https izany: {{entries}}",
+      "tooManyOrigins": "Tsy mihoatra ny {{max}} ny fiaviana azo avela.",
+      "readOnly": "Ny tompon’ny fikambanana sy ny mpitantana ihany no afaka manova ny fanaraha-maso ny mpitety.",
+      "noOrigins": "Tsy misy fiaviana avela voalamina.",
+      "unreadableTitle": "Tsy manan-kery ny safidy fidirana amin’ny mpitety voatahiry",
+      "unreadableBody": "Ny client Kilo rehetra dia manery ny fidirana amin’ny mpitety amin’ity fikambanana ity ho Off mandra-pahatonga ny sanda manan-kery voatahiry. Fidio ny safidy etsy ambany ary tehirizo mba hanarenana izany.",
+      "loadError": "Tsy nahomby ny fampidirana ny fanaraha-maso ny mpitety"
     }
   },
   "authErrors": {

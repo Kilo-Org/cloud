@@ -3995,6 +3995,25 @@
       "permissionDenied": "Kaliya milkiilaha ururka, maamulaha ama maareeyaha biilasha ayaa maareyn kara kooxaha hoose.",
       "roleInChildTeam": "{{role}} gudaha kooxda hoose",
       "title": "Kooxaha hoose"
+    },
+    "browserControl": {
+      "title": "Kontoroolka browserka",
+      "description": "Waxa macmiilka Kilo ee xubin kasta uu ku dhaqmo marka wakiilku browser kaxeeyo. Asalka halkan ku taxan waxaa loo ogolaaday in la akhriyo, la falgalo, oo la dhex socdo iyada oo aan xubinta la weydiin.",
+      "accessLabel": "Qaabka gelitaanka browserka",
+      "allowDescription": "Xubnuhu waxay kala dooran karaan browserka ku dhex jira iyo browserkooda iyagoo adeegsanaya extension-ka browserka ee Kilo.",
+      "playwrightLabel": "Browserka ku dhex jira oo keliya",
+      "playwrightDescription": "Xubnuhu waxay kaxayn karaan browserka ku dhex jira, laakiin waa la diidaa in ay isticmaalaan browserkooda iyagoo adeegsanaya extension-ka browserka ee Kilo.",
+      "offDescription": "Qalabka browserka waxaa laga saaray macmiilka Kilo ee xubin kasta.",
+      "originsLabel": "Asalka la ogol yahay",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Hal asal xariiq kasta, iyada oo aan lahayn path ama query. Kaydi si aad liiska ugu dabaqdo xubin kasta.",
+      "invalidOrigins": "Ma aha asal http ama https ah: {{entries}}",
+      "tooManyOrigins": "Ugu badnaan {{max}} asal ayaa la oglaan karaa.",
+      "readOnly": "Kaliya milkiilayaasha ururka iyo maamulayaasha ayaa beddeli kara kontoroolka browserka.",
+      "noOrigins": "Ma jiraan asal la ogol yahay oo la dejiyay.",
+      "unreadableTitle": "Dejinta gelitaanka browserka ee la kaydiyay waa khaldan tahay",
+      "unreadableBody": "Macmiilka Kilo kasta wuxuu gelitaanka browserka ee ururkan ku dhaqan geliyaa sida Off ilaa qiime sax ah la kaydinayo. Dooro dejin hoose oo kaydi si aad u hagaajiso.",
+      "loadError": "Kontoroolka browserka lama soo dejin karin"
     }
   },
   "authErrors": {

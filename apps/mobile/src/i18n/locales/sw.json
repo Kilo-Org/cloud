@@ -3995,6 +3995,25 @@
       "permissionDenied": "Ni mmiliki, msimamizi, au msimamizi wa bili wa shirika pekee anayeweza kusimamia timu ndogo.",
       "roleInChildTeam": "{{role}} katika timu ndogo",
       "title": "Timu ndogo"
+    },
+    "browserControl": {
+      "title": "Udhibiti wa kivinjari",
+      "description": "Kile kinachotumika na mteja wa Kilo wa kila mwanachama wakati wakala anapoendesha kivinjari. Asili zilizoorodheshwa hapa zinaruhusiwa kwa ajili ya kusoma, kutenda, na kusogeza bila kumwuliza mwanachama.",
+      "accessLabel": "Hali ya ufikiaji wa kivinjari",
+      "allowDescription": "Wanachama huchagua kati ya kivinjari kilichojumuishwa na kivinjari chao wenyewe kupitia kiendelezi cha kivinjari cha Kilo.",
+      "playwrightLabel": "Kivinjari kilichojumuishwa pekee",
+      "playwrightDescription": "Wanachama wanaweza kuendesha kivinjari kilichojumuishwa, lakini kivinjari chao wenyewe kupitia kiendelezi cha kivinjari cha Kilo kinakataliwa.",
+      "offDescription": "Zana za kivinjari huondolewa kwenye mteja wa Kilo wa kila mwanachama.",
+      "originsLabel": "Asili zinazoruhusiwa",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Asili moja kwa kila mstari, bila njia au mfuatano wa hoja. Hifadhi ili kutumia orodha kwa kila mwanachama.",
+      "invalidOrigins": "Sio asili ya http au https: {{entries}}",
+      "tooManyOrigins": "Asili {{max}} pekee zinaweza kuruhusiwa.",
+      "readOnly": "Ni wamiliki na wasimamizi wa shirika pekee wanaoweza kubadilisha udhibiti wa kivinjari.",
+      "noOrigins": "Hakuna asili zinazoruhusiwa zilizosanidiwa.",
+      "unreadableTitle": "Mpangilio wa ufikiaji wa kivinjari uliohifadhiwa si sahihi",
+      "unreadableBody": "Kila mteja wa Kilo hutekeleza ufikiaji wa kivinjari wa shirika hili kama Off hadi thamani sahihi ihifadhiwe. Chagua mpangilio hapa chini na uhifadhi ili kurekebisha mpangilio huo.",
+      "loadError": "Udhibiti wa kivinjari haukuweza kupakiwa"
     }
   },
   "authErrors": {

@@ -3995,6 +3995,25 @@
       "permissionDenied": "Sèlman yon pwopriyetè òganizasyon, yon administratè oswa yon responsab faktirasyon ki ka jere ekip pitit yo.",
       "roleInChildTeam": "{{role}} nan ekip pitit",
       "title": "Ekip pitit"
+    },
+    "browserControl": {
+      "title": "Kontwòl navigatè",
+      "description": "Sa yo aplike nan kliyan Kilo chak manm lè yon ajan kontwole yon navigatè. Yo otorize orijin ki liste isit la yo pou lekti, aksyon epi navigasyon san yo pa mande manm lan.",
+      "accessLabel": "Mòd aksè navigatè",
+      "allowDescription": "Manm yo chwazi ant navigatè entegre a ak pwòp navigatè yo atravè ekstansyon navigatè Kilo a.",
+      "playwrightLabel": "Navigatè entegre a sèlman",
+      "playwrightDescription": "Manm yo ka kontwole navigatè entegre a, men yo refize pwòp navigatè yo atravè ekstansyon navigatè Kilo a.",
+      "offDescription": "Yo retire zouti navigatè yo nan kliyan Kilo chak manm.",
+      "originsLabel": "Orijin otorize yo",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Yon orijin pa liy, san chemen oswa paramèt rechèch. Sove pou aplike lis la pou chak manm.",
+      "invalidOrigins": "Se pa yon orijin http oswa https: {{entries}}",
+      "tooManyOrigins": "Pa plis pase {{max}} orijin ka otorize.",
+      "readOnly": "Se sèlman pwopriyetè ak administratè òganizasyon an ki ka chanje kontwòl navigatè a.",
+      "noOrigins": "Pa gen orijin otorize ki konfigire.",
+      "unreadableTitle": "Paramèt aksè navigatè anrejistre a pa valab",
+      "unreadableBody": "Chak kliyan Kilo aplike aksè navigatè òganizasyon sa a kòm Off jiskaske yon valè valab sove. Chwazi yon paramèt anba a epi sove pou repare li.",
+      "loadError": "Kontwòl navigatè a pa t ka chaje"
     }
   },
   "authErrors": {

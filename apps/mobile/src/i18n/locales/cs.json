@@ -4137,6 +4137,25 @@
       "permissionDenied": "Podřízené týmy může spravovat jen vlastník organizace, správce nebo správce fakturace.",
       "roleInChildTeam": "{{role}} v podřízeném týmu",
       "title": "Podřízené týmy"
+    },
+    "browserControl": {
+      "title": "Ovládání prohlížeče",
+      "description": "Co klient Kilo každého člena uplatňuje, když agent ovládá prohlížeč. Zde uvedené původy mají povoleno čtení, provádění akcí a navigaci bez toho, aby byl člen dotázán.",
+      "accessLabel": "Režim přístupu k prohlížeči",
+      "allowDescription": "Členové si mohou vybrat mezi vestavěným prohlížečem a vlastním prohlížečem prostřednictvím rozšíření prohlížeče Kilo.",
+      "playwrightLabel": "Pouze vestavěný prohlížeč",
+      "playwrightDescription": "Členové mohou ovládat vestavěný prohlížeč, ale jejich vlastní prohlížeče prostřednictvím rozšíření prohlížeče Kilo jsou odmítnuty.",
+      "offDescription": "Nástroje prohlížeče jsou odebrány z klienta Kilo každého člena.",
+      "originsLabel": "Povolené původy",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Jeden původ na řádek, bez cesty ani dotazu. Uložte seznam, aby se použil u každého člena.",
+      "invalidOrigins": "Není to původ http ani https: {{entries}}",
+      "tooManyOrigins": "Nejvýše lze povolit {{max}} původů.",
+      "readOnly": "Ovládání prohlížeče mohou změnit pouze vlastníci a správci organizace.",
+      "noOrigins": "Žádné povolené původy nejsou nakonfigurovány.",
+      "unreadableTitle": "Uložené nastavení přístupu k prohlížeči je neplatné",
+      "unreadableBody": "Každý klient Kilo vynucuje přístup k prohlížeči této organizace jako Vypnuto, dokud se neuloží platná hodnota. Vyberte níže nastavení a uložte jej k opravě.",
+      "loadError": "Ovládání prohlížeče se nepodařilo načíst"
     }
   },
   "authErrors": {

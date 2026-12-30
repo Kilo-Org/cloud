@@ -205,3 +205,31 @@ export function useSaveOrgNewModelsPolicy(organizationId: string | null, canMana
     })
   );
 }
+
+/**
+ * Saves the organization's browser access policy and allowed origins. The
+ * mutation invalidates the membership payload the settings screen reads and
+ * reconciles the audit log's first page with the change it records.
+ */
+export function useSaveOrgBrowserControl(organizationId: string | null, canManageBilling = false) {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  return useMutation(
+    trpc.organizations.settings.updateBrowserControl.mutationOptions({
+      networkMode: 'always',
+      onSuccess: async () => {
+        if (organizationId != null) {
+          await Promise.all([
+            queryClient.invalidateQueries({
+              queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
+            }),
+            reconcileFirstPage(queryClient, orgAuditLogQueryKey(organizationId)),
+          ]);
+        }
+      },
+      onError: error => {
+        toast.error(organizationErrorMessage(error, canManageBilling, 'absent'));
+      },
+    })
+  );
+}

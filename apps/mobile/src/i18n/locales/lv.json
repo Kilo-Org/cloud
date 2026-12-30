@@ -4066,6 +4066,25 @@
       "permissionDenied": "Apakškomandas var pārvaldīt tikai organizācijas īpašnieks, administrators vai norēķinu pārvaldnieks.",
       "roleInChildTeam": "{{role}} apakškomandā",
       "title": "Apakškomandas"
+    },
+    "browserControl": {
+      "title": "Pārlūkprogrammas vadība",
+      "description": "Ko katra dalībnieka Kilo klients piemēro, kad aģents vada pārlūkprogrammu. Šeit norādītās izcelsmes vietas ir atļautas lasīšanai, darbībām un navigācijai, nejautājot dalībniekam.",
+      "accessLabel": "Pārlūkprogrammas piekļuves režīms",
+      "allowDescription": "Dalībnieki var izvēlēties starp komplektā iekļauto pārlūkprogrammu un savu pārlūkprogrammu, izmantojot Kilo pārlūkprogrammas paplašinājumu.",
+      "playwrightLabel": "Tikai komplektā iekļautā pārlūkprograma",
+      "playwrightDescription": "Dalībnieki var vadīt komplektā iekļauto pārlūkprogrammu, bet viņu pašu pārlūkprogrammas, izmantojot Kilo pārlūkprogrammas paplašinājumu, tiek noraidītas.",
+      "offDescription": "Pārlūkprogrammas rīki tiek noņemti no katra dalībnieka Kilo klienta.",
+      "originsLabel": "Atļautās izcelsmes vietas",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Viena izcelsmes vieta vienā rindā, bez ceļa vai vaicājuma. Saglabājiet, lai sarakstu piemērotu katram dalībniekam.",
+      "invalidOrigins": "Nav http vai https izcelsmes vieta: {{entries}}",
+      "tooManyOrigins": "Var atļaut ne vairāk kā {{max}} izcelsmes vietas.",
+      "readOnly": "Tikai organizācijas īpašnieki un administratori var mainīt pārlūkprogrammas vadību.",
+      "noOrigins": "Nav konfigurētas atļautās izcelsmes vietas.",
+      "unreadableTitle": "Saglabātais pārlūkprogrammas piekļuves iestatījums nav derīgs",
+      "unreadableBody": "Katrs Kilo klients šīs organizācijas pārlūkprogrammas piekļuvi piemēro izslēgtu, līdz tiek saglabāta derīga vērtība. Izvēlieties iestatījumu zemāk un saglabājiet, lai to labotu.",
+      "loadError": "Neizdevās ielādēt pārlūkprogrammas vadību"
     }
   },
   "authErrors": {

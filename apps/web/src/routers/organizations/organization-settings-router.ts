@@ -1621,6 +1621,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
   // tools, whether the bundled browser is the only backend, and which origins every
   // member's client treats as already granted.
   updateBrowserControl: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(UpdateBrowserControlInputSchema)
     .output(BrowserControlResponseSchema)
     .mutation(async ({ input, ctx }) => {

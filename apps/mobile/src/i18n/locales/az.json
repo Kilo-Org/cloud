@@ -3995,6 +3995,25 @@
       "permissionDenied": "Alt komandaları yalnız təşkilatın sahibi, inzibatçısı və ya ödəniş meneceri idarə edə bilər.",
       "roleInChildTeam": "alt komandada {{role}}",
       "title": "Alt komandalar"
+    },
+    "browserControl": {
+      "title": "Brauzer nəzarəti",
+      "description": "Hər bir üzvün Kilo müştərisinin agent brauzeri idarə edərkən tətbiq etdiyi brauzer nəzarəti. Burada göstərilən mənbələrə üzvdən soruşulmadan oxumaq, hərəkət etmək və naviqasiya üçün icazə verilir.",
+      "accessLabel": "Brauzerə giriş rejimi",
+      "allowDescription": "Üzvlər Kilo brauzer uzantısı vasitəsilə daxili brauzerlə öz brauzerləri arasında seçim edə bilərlər.",
+      "playwrightLabel": "Yalnız daxili brauzer",
+      "playwrightDescription": "Üzvlər daxili brauzeri idarə edə bilərlər, lakin Kilo brauzer uzantısı vasitəsilə öz brauzerləri rədd edilir.",
+      "offDescription": "Brauzer alətləri hər bir üzvün Kilo müştərisindən silinir.",
+      "originsLabel": "İcazəli mənbələr",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Hər sətirdə bir mənbə, yol və ya sorğu olmadan. Siyahını hər bir üzvə tətbiq etmək üçün yadda saxlayın.",
+      "invalidOrigins": "http və ya https mənbəsi deyil: {{entries}}",
+      "tooManyOrigins": "Ən çox {{max}} mənbəyə icazə verilə bilər.",
+      "readOnly": "Brauzer nəzarətini yalnız təşkilat sahibləri və inzibatçıları dəyişə bilər.",
+      "noOrigins": "İcazəli mənbələr konfiqurasiya edilməyib.",
+      "unreadableTitle": "Saxlanılan brauzerə giriş ayarı etibarsızdır",
+      "unreadableBody": "Etibarlı dəyər yadda saxlanılana qədər hər bir Kilo müştərisi bu təşkilatın brauzerə girişini Off kimi tətbiq edir. Aşağıda bir ayar seçin və onu düzəltmək üçün yadda saxlayın.",
+      "loadError": "Brauzer nəzarəti yüklənə bilmədi"
     }
   },
   "authErrors": {

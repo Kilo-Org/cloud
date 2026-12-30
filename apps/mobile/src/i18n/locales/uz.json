@@ -3995,6 +3995,25 @@
       "permissionDenied": "Quyi jamoalarni faqat tashkilot egasi, administratori yoki to'lov menejeri boshqara oladi.",
       "roleInChildTeam": "{{role}} quyi jamoada",
       "title": "Quyi jamoalar"
+    },
+    "browserControl": {
+      "title": "Brauzer boshqaruvi",
+      "description": "Agent brauzerni boshqarganida har bir a'zoning Kilo mijozi qo'llaydigan sozlamalar. Bu yerda keltirilgan manbalarga a'zodan so'ramasdan o'qish, amal bajarish va navigatsiya qilish uchun ruxsat beriladi.",
+      "accessLabel": "Brauzerga ruxsat rejimi",
+      "allowDescription": "A'zolar birga kelgan brauzer va Kilo brauzer kengaytmasi orqali o'z brauzerlari o'rtasida tanlaydilar.",
+      "playwrightLabel": "Faqat birga kelgan brauzer",
+      "playwrightDescription": "A'zolar birga kelgan brauzerni boshqarishi mumkin, lekin Kilo brauzer kengaytmasi orqali o'z brauzerlariga ruxsat berilmaydi.",
+      "offDescription": "Brauzer vositalari har bir a'zoning Kilo mijozidan olib tashlanadi.",
+      "originsLabel": "Ruxsat etilgan manbalar",
+      "originsPlaceholder": "https://example.com, https://app.example.com:8443",
+      "originsHelp": "Har bir satrda bitta manba, yo'l yoki so'rov qismisiz. Ro'yxatni har bir a'zoga qo'llash uchun saqlang.",
+      "invalidOrigins": "http yoki https manbasi emas: {{entries}}",
+      "tooManyOrigins": "Ko'pi bilan {{max}} ta manbaga ruxsat berish mumkin.",
+      "readOnly": "Brauzer boshqaruvini faqat tashkilot egalari va administratorlari o'zgartira oladi.",
+      "noOrigins": "Ruxsat etilgan manbalar sozlanmagan.",
+      "unreadableTitle": "Saqlangan brauzerga ruxsat sozlamasi noto'g'ri",
+      "unreadableBody": "Har bir Kilo mijozi ushbu tashkilotning brauzerga ruxsatini to'g'ri qiymat saqlanmaguncha O'chiq deb qo'llaydi. Uni tuzatish uchun quyidagi sozlamani tanlang va saqlang.",
+      "loadError": "Brauzer boshqaruvi yuklanmadi"
     }
   },
   "authErrors": {

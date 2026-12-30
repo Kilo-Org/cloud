@@ -3995,6 +3995,25 @@
       "permissionDenied": "Bare en eier, administrator eller faktureringsansvarlig i en organisasjon kan administrere underteam.",
       "roleInChildTeam": "{{role}} i underteam",
       "title": "Underteam"
+    },
+    "browserControl": {
+      "title": "Nettleserkontroll",
+      "description": "Hva Kilo-klienten til hvert enkelt medlem bruker når en agent styrer en nettleser. Opprinnelser som er oppført her gir tilgang til lesing, handling og navigering uten å spørre medlemmet.",
+      "accessLabel": "Modus for nettlesertilgang",
+      "allowDescription": "Medlemmer velger mellom den medfølgende nettleseren og sin egen nettleser via Kilo-nettleserutvidelsen.",
+      "playwrightLabel": "Bare medfølgende nettleser",
+      "playwrightDescription": "Medlemmer kan styre den medfølgende nettleseren, men deres egne nettlesere via Kilo-nettleserutvidelsen avvises.",
+      "offDescription": "Nettleserverktøy fjernes fra alle medlemmers Kilo-klient.",
+      "originsLabel": "Tillatte opprinnelser",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Én opprinnelse per linje, uten sti eller spørring. Lagre for å bruke listen på alle medlemmer.",
+      "invalidOrigins": "Ikke en http- eller https-opprinnelse: {{entries}}",
+      "tooManyOrigins": "Opptil {{max}} opprinnelser kan tillates.",
+      "readOnly": "Bare organisasjonseiere og administratorer kan endre nettleserkontrollen.",
+      "noOrigins": "Ingen tillatte opprinnelser er konfigurert.",
+      "unreadableTitle": "Lagret innstilling for nettlesertilgang er ugyldig",
+      "unreadableBody": "Alle Kilo-klienter håndhever denne organisasjonens nettlesertilgang som Av til en gyldig verdi lagres. Velg en innstilling nedenfor og lagre for å reparere den.",
+      "loadError": "Nettleserkontrollen kunne ikke lastes inn"
     }
   },
   "authErrors": {

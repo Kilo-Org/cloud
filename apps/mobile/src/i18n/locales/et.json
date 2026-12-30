@@ -3995,6 +3995,25 @@
       "permissionDenied": "Alammeeskondi saavad hallata ainult organisatsiooni omanik, administraator või arveldushaldur.",
       "roleInChildTeam": "{{role}} alammeeskonnas",
       "title": "Alammeeskonnad"
+    },
+    "browserControl": {
+      "title": "Brauseri juhtimine",
+      "description": "Mida iga liikme Kilo klient rakendab, kui agent brauserit juhib. Siin loetletud päritolude puhul on lubatud lugeda, tegutseda ja navigeerida ilma liikmelt küsimata.",
+      "accessLabel": "Brauseri juurdepääsu režiim",
+      "allowDescription": "Liikmed saavad valida kaasasoleva brauseri ja oma brauseri vahel Kilo brauserilaienduse kaudu.",
+      "playwrightLabel": "Ainult kaasasolev brauser",
+      "playwrightDescription": "Liikmed saavad kaasasolevat brauserit juhtida, kuid Kilo brauserilaienduse kaudu oma brauserite kasutamine on keelatud.",
+      "offDescription": "Brauseri tööriistad on iga liikme Kilo kliendist eemaldatud.",
+      "originsLabel": "Lubatud päritolud",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Üks päritolu rea kohta, ilma tee ja päringuta. Salvesta, et rakendada loendit iga liikme puhul.",
+      "invalidOrigins": "Ei ole http- või https-päritolu: {{entries}}",
+      "tooManyOrigins": "Lubada saab kõige rohkem {{max}} päritolu.",
+      "readOnly": "Brauseri juhtimist saavad muuta ainult organisatsiooni omanikud ja administraatorid.",
+      "noOrigins": "Lubatud päritolud pole seadistatud.",
+      "unreadableTitle": "Salvestatud brauseri juurdepääsu seade on kehtetu",
+      "unreadableBody": "Iga Kilo klient rakendab selle organisatsiooni brauseri juurdepääsu väärtusena „Väljas“, kuni salvestatakse kehtiv väärtus. Vali allpool seade ja salvesta selle parandamiseks.",
+      "loadError": "Brauseri juhtimist ei saanud laadida"
     }
   },
   "authErrors": {

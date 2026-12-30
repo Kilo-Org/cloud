@@ -4058,6 +4058,25 @@
       "permissionDenied": "Solo un propietario, administrador o gestor de facturación de una organización puede gestionar los equipos hijos.",
       "roleInChildTeam": "{{role}} en el equipo hijo",
       "title": "Equipos hijos"
+    },
+    "browserControl": {
+      "title": "Control del navegador",
+      "description": "Lo que aplica el cliente de Kilo de cada miembro cuando un agente controla un navegador. Los orígenes indicados aquí están permitidos para leer, actuar y navegar sin preguntar al miembro.",
+      "accessLabel": "Modo de acceso al navegador",
+      "allowDescription": "Los miembros eligen entre el navegador integrado y su propio navegador a través de la extensión del navegador de Kilo.",
+      "playwrightLabel": "Solo el navegador integrado",
+      "playwrightDescription": "Los miembros pueden controlar el navegador integrado, pero se rechazan sus propios navegadores a través de la extensión del navegador de Kilo.",
+      "offDescription": "Las herramientas del navegador se eliminan del cliente de Kilo de cada miembro.",
+      "originsLabel": "Orígenes permitidos",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Un origen por línea, sin ruta ni parámetros de consulta. Guarda para aplicar la lista a cada miembro.",
+      "invalidOrigins": "No es un origen http o https: {{entries}}",
+      "tooManyOrigins": "Se pueden permitir como máximo {{max}} orígenes.",
+      "readOnly": "Solo los propietarios y administradores de la organización pueden cambiar el control del navegador.",
+      "noOrigins": "No hay orígenes permitidos configurados.",
+      "unreadableTitle": "El ajuste guardado de acceso al navegador no es válido",
+      "unreadableBody": "Todos los clientes de Kilo aplican el acceso al navegador de esta organización como Off hasta que se guarde un valor válido. Elige un ajuste a continuación y guárdalo para corregirlo.",
+      "loadError": "No se pudo cargar el control del navegador"
     }
   },
   "feedback": {

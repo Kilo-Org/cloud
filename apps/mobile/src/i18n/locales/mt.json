@@ -4208,6 +4208,25 @@
       "permissionDenied": "Sid tal-organizzazzjoni, amministratur jew maniġer tal-ħlasijiet biss jistgħu jamministraw timijiet sekondarji.",
       "roleInChildTeam": "{{role}} f'tim sekondarju",
       "title": "Timijiet sekondarji"
+    },
+    "browserControl": {
+      "title": "Kontroll tal-browser",
+      "description": "Dak li japplika l-klijent Kilo ta' kull membru meta aġent jimexxi browser. L-oriġini elenkati hawn jingħataw permess għall-qari, għall-azzjoni, u għan-navigazzjoni mingħajr ma jintalab il-membru.",
+      "accessLabel": "Mod ta' aċċess għall-browser",
+      "allowDescription": "Il-membri jagħżlu bejn il-browser inkluż u l-browser tagħhom permezz tal-estensjoni tal-browser ta' Kilo.",
+      "playwrightLabel": "Browser inkluż biss",
+      "playwrightDescription": "Il-membri jistgħu jimexxu l-browser inkluż, iżda l-browsers tagħhom permezz tal-estensjoni tal-browser ta' Kilo jiġu miċħudin.",
+      "offDescription": "L-għodod tal-browser jitneħħew mill-klijent Kilo ta' kull membru.",
+      "originsLabel": "Oriġini permessi",
+      "originsPlaceholder": "https://example.com https://app.example.com:8443",
+      "originsHelp": "Oriġini waħda għal kull linja, mingħajr path jew query. Salva biex tapplika l-lista lil kull membru.",
+      "invalidOrigins": "Mhix oriġini http jew https: {{entries}}",
+      "tooManyOrigins": "Massimu {{max}} oriġini jistgħu jiġu permessi.",
+      "readOnly": "Is-sidien u l-amministraturi tal-organizzazzjoni biss jistgħu jibdlu l-kontroll tal-browser.",
+      "noOrigins": "L-ebda oriġini permessi ma ġew ikkonfigurati.",
+      "unreadableTitle": "Is-setting tal-aċċess għall-browser maħżun mhux validu",
+      "unreadableBody": "Kull klijent Kilo japplika l-aċċess għall-browser ta' din l-organizzazzjoni bħala Off sakemm jiġi salvat valur validu. Agħżel setting hawn taħt u salva biex tirranġah.",
+      "loadError": "Il-kontroll tal-browser ma setax jitgħabba"
     }
   },
   "authErrors": {

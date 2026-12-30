@@ -336,6 +336,108 @@ it('streams growing reasoning with bounded structural work', () => {
   expect(scannedChars).toBeLessThan(accumulated.length * 4);
 });
 
+it('streams headings with special title syntax without rescanning growing titles', () => {
+  const title =
+    'Check `parse` [calls](https://example.test) <status> with **emphasis** and suffix ';
+  clearReasoningPresentationCache();
+  let accumulated = '# ';
+  let streamed: ReturnType<typeof getReasoningView> | undefined;
+  const slice = jest.spyOn(String.prototype, 'slice');
+  try {
+    for (let index = 0; index < 250; index++) {
+      accumulated += `${title}${index} `;
+      getReasoningSummary(accumulated);
+      getReasoningPresentation(accumulated);
+      if (index === 0) slice.mockClear();
+    }
+    streamed = getReasoningView(accumulated);
+    const fullTextSlices = slice.mock.calls.filter((_, callIndex) => {
+      const context = slice.mock.contexts[callIndex];
+      const value = slice.mock.results[callIndex]?.value;
+      return (
+        typeof context === 'string' &&
+        context.length === accumulated.length &&
+        typeof value === 'string' &&
+        value.length === context.length
+      );
+    }).length;
+    expect(fullTextSlices).toBe(0);
+  } finally {
+    slice.mockRestore();
+    clearReasoningPresentationCache();
+  }
+  expect(streamed).toEqual(getReasoningView(accumulated));
+});
+
+it('does not rescan the body when a transient bold heading toggles', () => {
+  clearReasoningPresentationCache();
+  let accumulated = '';
+  let streamed: ReturnType<typeof getReasoningView> | undefined;
+  const slice = jest.spyOn(String.prototype, 'slice');
+  try {
+    for (let index = 0; index < 200; index++) {
+      accumulated += `**part ${index}** text ${index} `;
+      getReasoningSummary(accumulated);
+      getReasoningPresentation(accumulated);
+      if (index === 0) slice.mockClear();
+    }
+    streamed = getReasoningView(accumulated);
+    const fullTextSlices = slice.mock.calls.filter((_, callIndex) => {
+      const context = slice.mock.contexts[callIndex];
+      const value = slice.mock.results[callIndex]?.value;
+      return (
+        typeof context === 'string' &&
+        context.length === accumulated.length &&
+        typeof value === 'string' &&
+        value.length === context.length
+      );
+    }).length;
+    expect(fullTextSlices).toBe(0);
+  } finally {
+    slice.mockRestore();
+    clearReasoningPresentationCache();
+  }
+  expect(streamed).toEqual(getReasoningView(accumulated));
+});
+
+it('does not allocate copies of the full previous text when validating extensions', () => {
+  clearReasoningPresentationCache();
+  let accumulated = '';
+  const slice = jest.spyOn(String.prototype, 'slice');
+  try {
+    for (let index = 0; index < 250; index++) {
+      accumulated += `chunk ${index} with some reasoning text\n`;
+      getReasoningSummary(accumulated);
+      if (index === 0) slice.mockClear();
+    }
+    const fullTextSlices = slice.mock.calls.filter((_, callIndex) => {
+      const context = slice.mock.contexts[callIndex];
+      const value = slice.mock.results[callIndex]?.value;
+      return (
+        typeof context === 'string' &&
+        context.length === accumulated.length &&
+        typeof value === 'string' &&
+        value.length === context.length
+      );
+    }).length;
+    expect(fullTextSlices).toBe(0);
+  } finally {
+    slice.mockRestore();
+    clearReasoningPresentationCache();
+  }
+});
+
+it('rejects an extension whose interior changed beyond the edge characters', () => {
+  clearReasoningPresentationCache();
+  const prefix = `${'a'.repeat(200)}A${'a'.repeat(200)}`;
+  expect(getReasoningPresentation(prefix)).toEqual({ body: prefix });
+  const extended = `${'a'.repeat(200)}B${'a'.repeat(200)}tail`;
+  const presentation = getReasoningPresentation(extended);
+  clearReasoningPresentationCache();
+  expect(presentation).toEqual({ body: extended });
+  clearReasoningPresentationCache();
+});
+
 it('resets safely for non-monotonic and interleaved reasoning streams', () => {
   clearReasoningPresentationCache();
   let first = '';
@@ -416,7 +518,7 @@ describe('reasoning presentation cache', () => {
   });
 
   it('bounds the total cached source characters', () => {
-    const chunk = 'x'.repeat(Math.floor(REASONING_CACHE_MAX_CHARS / 2) + 1);
+    const chunk = 'x'.repeat(Math.floor(REASONING_CACHE_MAX_CHARS / 14) + 1);
     const first = getReasoningPresentation(chunk);
     getReasoningPresentation(`${chunk}y`);
     expect(getReasoningPresentation(chunk)).not.toBe(first);
@@ -465,5 +567,38 @@ describe('reasoning presentation cache', () => {
       getReasoningPresentation(stream);
     }
     expect(getReasoningPresentation(unrelated)).toBe(cached);
+  });
+
+  it('shares the character budget between cached entries and stream slots', () => {
+    const eachLength = Math.floor(REASONING_CACHE_MAX_CHARS / 14) + 1;
+    const firstText = 'a'.repeat(eachLength);
+    const secondText = 'b'.repeat(eachLength);
+    const first = getReasoningPresentation(firstText);
+    getReasoningPresentation(secondText);
+    expect(getReasoningPresentation(firstText)).not.toBe(first);
+  });
+
+  it('refreshes cache recency on cache hits', () => {
+    const oldest = 'oldest cached reasoning';
+    const cached = getReasoningPresentation(oldest);
+    for (let index = 0; index < REASONING_CACHE_MAX_ENTRIES - 1; index++) {
+      getReasoningPresentation(`cached reasoning ${index}`);
+    }
+    expect(getReasoningPresentation(oldest)).toBe(cached);
+    for (let index = 0; index < 9; index++) {
+      getReasoningPresentation(`extra cached reasoning ${index}`);
+    }
+    expect(getReasoningPresentation(oldest)).toBe(cached);
+  });
+
+  it('reuses an exact cache entry instead of extending a conflicting prefix slot', () => {
+    const text = '## Review\n\nA longer cached reasoning body.';
+    const cached = getReasoningPresentation(text);
+    for (let index = 0; index < 9; index++) {
+      getReasoningPresentation(`unrelated slot reasoning ${index}`);
+    }
+    const prefix = text.slice(0, text.length - 5);
+    getReasoningPresentation(prefix);
+    expect(getReasoningPresentation(text)).toBe(cached);
   });
 });

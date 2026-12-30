@@ -53,17 +53,24 @@ type ReasoningCacheEntry = {
   summary?: ReasoningSummary;
 };
 
+// Each entry retains the source text, parser content, visible body state, and
+// parsed heading/title snapshots. Charge a conservative multiple of the source
+// length so both the exact map budget and the stream slots stay bounded.
+const REASONING_ENTRY_STATE_MULTIPLIER = 8;
+
+function retainedCharsForLength(length: number): number {
+  return length * REASONING_ENTRY_STATE_MULTIPLIER;
+}
+
 const reasoningCache = new Map<string, ReasoningCacheEntry>();
-let reasoningCacheChars = 0;
 const reasoningStreamSlots: ReasoningCacheEntry[] = [];
-let reasoningStreamSlotChars = 0;
+let reasoningRetainedChars = 0;
 
 export function clearReasoningPresentationCache(): void {
   for (const entry of reasoningCache.values()) entry.inCache = false;
   reasoningCache.clear();
-  reasoningCacheChars = 0;
   reasoningStreamSlots.length = 0;
-  reasoningStreamSlotChars = 0;
+  reasoningRetainedChars = 0;
 }
 
 const REDACTED_MARKER = '[REDACTED]';
@@ -214,17 +221,12 @@ function plainTitle(value: string): string {
 
 type PlainTitleSnapshot = { output: string; hasOutput: boolean };
 
-class IncrementalPlainTitle {
+class TitleNormalizer {
   output = '';
-  raw = '';
-  hasSpecialSyntax = false;
   pendingSpace = false;
   hasOutput = false;
 
-  appendChar(ch: string): void {
-    this.raw += ch;
-    if (ch === '`' || ch === '[' || ch === '<') this.hasSpecialSyntax = true;
-    if (this.hasSpecialSyntax) return;
+  feed(ch: string): void {
     const code = ch.charCodeAt(0);
     if (code === 42 || code === 95 || code === 126) return;
     if (isWhitespaceCode(code)) {
@@ -239,6 +241,190 @@ class IncrementalPlainTitle {
     this.hasOutput = true;
   }
 
+  getTitle(): string {
+    return this.output;
+  }
+
+  clone(): TitleNormalizer {
+    const copy = new TitleNormalizer();
+    copy.output = this.output;
+    copy.pendingSpace = this.pendingSpace;
+    copy.hasOutput = this.hasOutput;
+    return copy;
+  }
+}
+
+class AngleTitleStage {
+  private text = new TitleNormalizer();
+  private inAngle = false;
+  private angleHasContent = false;
+  private angleShadow: TitleNormalizer | undefined;
+
+  feed(ch: string): void {
+    if (!this.inAngle) {
+      if (ch !== '<') {
+        this.text.feed(ch);
+        return;
+      }
+      this.inAngle = true;
+      this.angleHasContent = false;
+      this.angleShadow = this.text.clone();
+      this.angleShadow.feed('<');
+      return;
+    }
+    if (ch === '>') {
+      if (this.angleHasContent) {
+        this.text.feed(' ');
+      } else {
+        this.text.feed('<');
+        this.text.feed('>');
+      }
+      this.inAngle = false;
+      this.angleHasContent = false;
+      this.angleShadow = undefined;
+      return;
+    }
+    this.angleHasContent = true;
+    this.angleShadow?.feed(ch);
+  }
+
+  getTitle(): string {
+    return this.inAngle && this.angleShadow ? this.angleShadow.getTitle() : this.text.getTitle();
+  }
+
+  clone(): AngleTitleStage {
+    const copy = new AngleTitleStage();
+    copy.text = this.text.clone();
+    copy.inAngle = this.inAngle;
+    copy.angleHasContent = this.angleHasContent;
+    copy.angleShadow = this.angleShadow?.clone();
+    return copy;
+  }
+}
+
+class LinkTitleStage {
+  private mode: 'normal' | 'afterBracket' | 'afterClose' | 'url' = 'normal';
+  private main = new AngleTitleStage();
+  private alternate: AngleTitleStage | undefined;
+  private urlShadow: AngleTitleStage | undefined;
+  private hasBracketContent = false;
+  private urlHasContent = false;
+
+  feed(ch: string): void {
+    if (this.mode === 'normal') {
+      if (ch === '[') {
+        this.mode = 'afterBracket';
+        this.hasBracketContent = false;
+        this.alternate = this.main.clone();
+        this.alternate.feed('[');
+        return;
+      }
+      this.main.feed(ch);
+      return;
+    }
+    if (this.mode === 'afterBracket') {
+      if (ch === ']') {
+        this.mode = 'afterClose';
+        return;
+      }
+      this.hasBracketContent = true;
+      this.main.feed(ch);
+      this.alternate?.feed(ch);
+      return;
+    }
+    if (this.mode === 'afterClose') {
+      if (ch === '(' && this.hasBracketContent) {
+        this.mode = 'url';
+        this.urlHasContent = false;
+        const alternate = this.alternate ?? this.main.clone();
+        this.alternate = alternate;
+        this.urlShadow = alternate.clone();
+        this.urlShadow.feed(']');
+        this.urlShadow.feed('(');
+        return;
+      }
+      const promoted = this.alternate ?? this.main.clone();
+      promoted.feed(']');
+      this.main = promoted;
+      this.alternate = undefined;
+      this.mode = 'normal';
+      this.feed(ch);
+      return;
+    }
+    if (ch === ')') {
+      if (this.urlHasContent) {
+        this.alternate = undefined;
+        this.urlShadow = undefined;
+      } else {
+        const promoted = this.alternate ?? this.main.clone();
+        promoted.feed(']');
+        promoted.feed('(');
+        promoted.feed(')');
+        this.main = promoted;
+        this.alternate = undefined;
+        this.urlShadow = undefined;
+      }
+      this.mode = 'normal';
+      return;
+    }
+    this.urlHasContent = true;
+    if (!this.urlShadow) this.urlShadow = this.alternate?.clone() ?? this.main.clone();
+    this.urlShadow.feed(ch);
+  }
+
+  getTitle(): string {
+    if (this.mode === 'normal') return this.main.getTitle();
+    if (this.mode === 'url') return (this.urlShadow ?? this.alternate ?? this.main).getTitle();
+    if (this.mode === 'afterBracket') return (this.alternate ?? this.main).getTitle();
+    const copy = (this.alternate ?? this.main).clone();
+    copy.feed(']');
+    return copy.getTitle();
+  }
+
+  clone(): LinkTitleStage {
+    const copy = new LinkTitleStage();
+    copy.mode = this.mode;
+    copy.main = this.main.clone();
+    copy.alternate = this.alternate?.clone();
+    copy.urlShadow = this.urlShadow?.clone();
+    copy.hasBracketContent = this.hasBracketContent;
+    copy.urlHasContent = this.urlHasContent;
+    return copy;
+  }
+}
+
+class IncrementalPlainTitle {
+  private main = new LinkTitleStage();
+  private pendingTick: LinkTitleStage | undefined;
+  private tickHasContent = false;
+
+  appendChar(ch: string): void {
+    if (!this.pendingTick) {
+      if (ch === '`') {
+        this.pendingTick = this.main.clone();
+        this.pendingTick.feed('`');
+        this.tickHasContent = false;
+        return;
+      }
+      this.main.feed(ch);
+      return;
+    }
+    if (ch === '`') {
+      if (this.tickHasContent) {
+        this.pendingTick = undefined;
+      } else {
+        this.main = this.pendingTick;
+        this.pendingTick = this.main.clone();
+        this.pendingTick.feed('`');
+      }
+      this.tickHasContent = false;
+      return;
+    }
+    this.main.feed(ch);
+    this.pendingTick.feed(ch);
+    this.tickHasContent = true;
+  }
+
   appendText(text: string): void {
     for (let index = 0; index < text.length; index++) {
       this.appendChar(text[index]);
@@ -246,16 +432,19 @@ class IncrementalPlainTitle {
   }
 
   getTitle(): string {
-    return this.hasSpecialSyntax ? plainTitle(this.raw) : this.output;
+    return this.pendingTick ? this.pendingTick.getTitle() : this.main.getTitle();
+  }
+
+  getSnapshot(): PlainTitleSnapshot {
+    const output = this.getTitle();
+    return { output, hasOutput: output.length > 0 };
   }
 
   clone(): IncrementalPlainTitle {
     const copy = new IncrementalPlainTitle();
-    copy.output = this.output;
-    copy.raw = this.raw;
-    copy.hasSpecialSyntax = this.hasSpecialSyntax;
-    copy.pendingSpace = this.pendingSpace;
-    copy.hasOutput = this.hasOutput;
+    copy.main = this.main.clone();
+    copy.pendingTick = this.pendingTick?.clone();
+    copy.tickHasContent = this.tickHasContent;
     return copy;
   }
 }
@@ -402,10 +591,23 @@ class HtmlHeadingCandidate {
   stage: 'prefix' | 'openingTag' | 'content' = 'prefix';
   level = '';
   consumed = 0;
-  contentText = '';
+  contentStart = -1;
   window = '';
   matchedTitle: string | undefined;
   matchedEnd = 0;
+  matchedValueStart = 0;
+  matchedValueEnd = 0;
+
+  private fail(): void {
+    this.status = 'failed';
+    this.window = '';
+    this.contentStart = -1;
+    this.level = '';
+    this.matchedTitle = undefined;
+    this.matchedEnd = 0;
+    this.matchedValueStart = 0;
+    this.matchedValueEnd = 0;
+  }
 
   feed(ch: string, index: number): void {
     if (this.status !== 'pending') return;
@@ -413,17 +615,17 @@ class HtmlHeadingCandidate {
       const position = this.consumed;
       if (position === 0) {
         if (ch !== '<') {
-          this.status = 'failed';
+          this.fail();
           return;
         }
       } else if (position === 1) {
         if (ch !== 'h' && ch !== 'H') {
-          this.status = 'failed';
+          this.fail();
           return;
         }
       } else if (position === 2) {
         if (ch < '1' || ch > '6') {
-          this.status = 'failed';
+          this.fail();
           return;
         }
         this.level = ch;
@@ -431,7 +633,7 @@ class HtmlHeadingCandidate {
         if (ch === '>') {
           this.stage = 'content';
         } else if (!isWhitespaceCode(ch.charCodeAt(0))) {
-          this.status = 'failed';
+          this.fail();
           return;
         } else {
           this.stage = 'openingTag';
@@ -444,7 +646,7 @@ class HtmlHeadingCandidate {
       if (ch === '>') this.stage = 'content';
       return;
     }
-    this.contentText += ch;
+    if (this.contentStart === -1) this.contentStart = index;
     this.window = `${this.window}${ch}`.slice(-5);
     if (
       this.window.length === 5 &&
@@ -454,21 +656,30 @@ class HtmlHeadingCandidate {
       this.window[3] === this.level &&
       this.window[4] === '>'
     ) {
-      const value = this.contentText.slice(0, this.contentText.length - 5);
-      const title = value ? plainTitle(value) : '';
-      if (!title) {
-        this.status = 'failed';
-        return;
-      }
       this.status = 'matched';
-      this.matchedTitle = title;
       this.matchedEnd = index + 1;
+      this.matchedValueStart = this.contentStart;
+      this.matchedValueEnd = index - 4;
+      this.window = '';
     }
   }
 
-  getResult(): { title: string; end: number } | undefined {
-    if (this.status !== 'matched' || !this.matchedTitle) return undefined;
-    return { title: this.matchedTitle, end: this.matchedEnd };
+  getResult(content: string): { title: string; end: number } | undefined {
+    if (this.status !== 'matched') return undefined;
+    let title = this.matchedTitle;
+    if (title === undefined) {
+      const value =
+        this.matchedValueEnd > this.matchedValueStart
+          ? content.slice(this.matchedValueStart, this.matchedValueEnd)
+          : '';
+      title = value ? plainTitle(value) : '';
+      if (!title) {
+        this.fail();
+        return undefined;
+      }
+      this.matchedTitle = title;
+    }
+    return { title, end: this.matchedEnd };
   }
 
   clone(): HtmlHeadingCandidate {
@@ -477,10 +688,12 @@ class HtmlHeadingCandidate {
     copy.stage = this.stage;
     copy.level = this.level;
     copy.consumed = this.consumed;
-    copy.contentText = this.contentText;
+    copy.contentStart = this.contentStart;
     copy.window = this.window;
     copy.matchedTitle = this.matchedTitle;
     copy.matchedEnd = this.matchedEnd;
+    copy.matchedValueStart = this.matchedValueStart;
+    copy.matchedValueEnd = this.matchedValueEnd;
     return copy;
   }
 }
@@ -488,10 +701,8 @@ class HtmlHeadingCandidate {
 class AtxRestTracker {
   plain = new IncrementalPlainTitle();
   lastNonSpaceTabSnapshot: PlainTitleSnapshot = { output: '', hasOutput: false };
-  lastNonSpaceTabRawLength = 0;
   suffixState: 'normal' | 'preHashSpace' | 'postHashSpace' | 'hashes' = 'normal';
   suffixBase: PlainTitleSnapshot = { output: '', hasOutput: false };
-  suffixBaseRawLength = 0;
 
   appendChar(ch: string): void {
     const code = ch.charCodeAt(0);
@@ -506,26 +717,18 @@ class AtxRestTracker {
           output: this.lastNonSpaceTabSnapshot.output,
           hasOutput: this.lastNonSpaceTabSnapshot.hasOutput,
         };
-        this.suffixBaseRawLength = this.lastNonSpaceTabRawLength;
       }
     } else {
       this.suffixState = 'normal';
     }
     this.plain.appendChar(ch);
     if (!isSpaceTab) {
-      this.lastNonSpaceTabSnapshot = {
-        output: this.plain.output,
-        hasOutput: this.plain.hasOutput,
-      };
-      this.lastNonSpaceTabRawLength = this.plain.raw.length;
+      this.lastNonSpaceTabSnapshot = this.plain.getSnapshot();
     }
   }
 
   getTitle(): string {
     if (this.suffixState === 'hashes' || this.suffixState === 'postHashSpace') {
-      if (this.plain.hasSpecialSyntax) {
-        return plainTitle(this.plain.raw.slice(0, this.suffixBaseRawLength));
-      }
       return this.suffixBase.output;
     }
     return this.plain.getTitle();
@@ -535,10 +738,8 @@ class AtxRestTracker {
     const copy = new AtxRestTracker();
     copy.plain = this.plain.clone();
     copy.lastNonSpaceTabSnapshot = { ...this.lastNonSpaceTabSnapshot };
-    copy.lastNonSpaceTabRawLength = this.lastNonSpaceTabRawLength;
     copy.suffixState = this.suffixState;
     copy.suffixBase = { ...this.suffixBase };
-    copy.suffixBaseRawLength = this.suffixBaseRawLength;
     return copy;
   }
 }
@@ -550,11 +751,16 @@ class AtxHeadingCandidate {
   fixedTitle: string | undefined;
   fixedEnd = 0;
 
+  private fail(): void {
+    this.phase = 'failed';
+    this.tracker = new AtxRestTracker();
+  }
+
   feed(ch: string, index: number): void {
     if (this.phase === 'done' || this.phase === 'failed') return;
     if (this.phase === 'start') {
       if (ch !== '#') {
-        this.phase = 'failed';
+        this.fail();
         return;
       }
       this.phase = 'hash';
@@ -564,7 +770,7 @@ class AtxHeadingCandidate {
     if (this.phase === 'hash') {
       if (ch === '#') {
         if (this.hashCount >= 6) {
-          this.phase = 'failed';
+          this.fail();
           return;
         }
         this.hashCount++;
@@ -574,14 +780,14 @@ class AtxHeadingCandidate {
         this.phase = 'afterHash';
         return;
       }
-      this.phase = 'failed';
+      this.fail();
       return;
     }
     if (this.phase === 'afterHash') {
       const code = ch.charCodeAt(0);
       if (isSpaceOrTabCode(code)) return;
       if (ch === '\n') {
-        this.phase = 'failed';
+        this.fail();
         return;
       }
       this.phase = 'content';
@@ -597,6 +803,7 @@ class AtxHeadingCandidate {
       } else {
         this.phase = 'failed';
       }
+      this.tracker = new AtxRestTracker();
       return;
     }
     this.tracker.appendChar(ch);
@@ -640,14 +847,17 @@ class SetextHeadingCandidate {
       if (ch === '\n') {
         if (!this.hasFirstLineChars) {
           this.phase = 'failed';
+          this.firstTitle = new IncrementalPlainTitle();
           return;
         }
         const title = this.firstTitle.getTitle();
         if (!title) {
           this.phase = 'failed';
+          this.firstTitle = new IncrementalPlainTitle();
           return;
         }
         this.title = title;
+        this.firstTitle = new IncrementalPlainTitle();
         this.phase = 'afterNewline';
         return;
       }
@@ -663,6 +873,7 @@ class SetextHeadingCandidate {
         return;
       }
       this.phase = 'failed';
+      this.title = undefined;
       return;
     }
     if (ch === '\n') {
@@ -673,6 +884,7 @@ class SetextHeadingCandidate {
       } else {
         this.phase = 'failed';
       }
+      this.title = undefined;
       return;
     }
     if (isSpaceOrTabCode(ch.charCodeAt(0))) {
@@ -681,6 +893,7 @@ class SetextHeadingCandidate {
     }
     if (!this.seenTrailingSpace && ch === this.marker) return;
     this.phase = 'failed';
+    this.title = undefined;
   }
 
   getResult(currentLength: number): { title: string; end: number } | undefined {
@@ -722,6 +935,8 @@ class BoldHeadingCandidate {
     if (this.phase === 'start') {
       if (ch !== '*' && ch !== '_') {
         this.phase = 'failed';
+        this.plain = new IncrementalPlainTitle();
+        this.unfed = '';
         return;
       }
       this.firstChar = ch;
@@ -731,6 +946,8 @@ class BoldHeadingCandidate {
     if (this.phase === 'prefix2') {
       if (ch !== this.firstChar) {
         this.phase = 'failed';
+        this.plain = new IncrementalPlainTitle();
+        this.unfed = '';
         return;
       }
       this.delim = ch + ch;
@@ -746,6 +963,8 @@ class BoldHeadingCandidate {
       } else {
         this.phase = 'failed';
       }
+      this.plain = new IncrementalPlainTitle();
+      this.unfed = '';
       return;
     }
     this.charsLength++;
@@ -801,7 +1020,7 @@ class HeadingTracker {
   setext = new SetextHeadingCandidate();
   bold = new BoldHeadingCandidate();
 
-  private hasActiveCandidate(): boolean {
+  hasActiveCandidate(): boolean {
     return (
       this.html.status === 'pending' ||
       (this.atx.phase !== 'done' && this.atx.phase !== 'failed') ||
@@ -829,9 +1048,9 @@ class HeadingTracker {
     }
   }
 
-  getHeading(currentLength: number): { title: string; end: number } | undefined {
+  getHeading(currentLength: number, content: string): { title: string; end: number } | undefined {
     return (
-      this.html.getResult() ??
+      this.html.getResult(content) ??
       this.atx.getResult(currentLength) ??
       this.setext.getResult(currentLength) ??
       this.bold.getResult(currentLength)
@@ -852,6 +1071,7 @@ class ReasoningParserState {
   content = '';
   headingTracker = new HeadingTracker();
   body = new VisibleBodyState();
+  fullBody: VisibleBodyState | undefined;
   bodyStart = 0;
   bodyInitialized = false;
   lastHeadingEnd: number | undefined;
@@ -862,7 +1082,7 @@ class ReasoningParserState {
     this.content += chunk;
     this.headingTracker.append(chunk, oldLength);
     const newLength = this.content.length;
-    const heading = this.headingTracker.getHeading(newLength);
+    const heading = this.headingTracker.getHeading(newLength, this.content);
     let desiredStart: number;
     if (heading) {
       if (this.lastHeadingEnd === heading.end) {
@@ -886,30 +1106,53 @@ class ReasoningParserState {
       desiredStart = 0;
     }
     const headingEnd = heading ? heading.end : undefined;
-    const headingChanged = headingEnd !== this.lastHeadingEnd;
-    if (headingChanged || !this.bodyInitialized || desiredStart !== this.bodyStart) {
+    if (!this.bodyInitialized) {
       this.body = new VisibleBodyState();
       this.body.append(this.content.slice(desiredStart));
       this.bodyStart = desiredStart;
       this.bodyInitialized = true;
-    } else {
+    } else if (desiredStart === this.bodyStart) {
       const from = Math.max(oldLength, this.bodyStart);
       if (newLength > from) {
         if (from === oldLength) this.body.append(chunk);
         else this.body.append(this.content.slice(from, newLength));
       }
+      if (this.fullBody && newLength > oldLength) this.fullBody.append(chunk);
+    } else if (this.bodyStart === 0 && desiredStart !== 0) {
+      if (newLength > oldLength) this.body.append(chunk);
+      this.fullBody = this.body;
+      this.body = new VisibleBodyState();
+      if (newLength > desiredStart) {
+        this.body.append(this.content.slice(desiredStart, newLength));
+      }
+      this.bodyStart = desiredStart;
+    } else if (desiredStart === 0 && this.fullBody) {
+      if (newLength > oldLength) this.fullBody.append(chunk);
+      this.body = this.fullBody;
+      this.fullBody = undefined;
+      this.bodyStart = 0;
+    } else {
+      this.body = new VisibleBodyState();
+      if (newLength > desiredStart) {
+        this.body.append(this.content.slice(desiredStart, newLength));
+      }
+      this.bodyStart = desiredStart;
+      if (this.fullBody && newLength > oldLength) this.fullBody.append(chunk);
+    }
+    if (this.fullBody && (this.bodyStart === 0 || !this.headingTracker.hasActiveCandidate())) {
+      this.fullBody = undefined;
     }
     this.lastHeadingEnd = headingEnd;
   }
 
   getPresentation(): ReasoningPresentation {
-    const heading = this.headingTracker.getHeading(this.content.length);
+    const heading = this.headingTracker.getHeading(this.content.length, this.content);
     const body = this.body.getVisible();
     return heading ? { title: heading.title, body } : { body };
   }
 
   getSummary(): ReasoningSummary {
-    const heading = this.headingTracker.getHeading(this.content.length);
+    const heading = this.headingTracker.getHeading(this.content.length, this.content);
     return { title: heading?.title, hasBody: this.body.hasVisible() };
   }
 
@@ -918,6 +1161,7 @@ class ReasoningParserState {
     copy.content = this.content;
     copy.headingTracker = this.headingTracker.clone();
     copy.body = this.body.clone();
+    copy.fullBody = this.fullBody?.clone();
     copy.bodyStart = this.bodyStart;
     copy.bodyInitialized = this.bodyInitialized;
     copy.lastHeadingEnd = this.lastHeadingEnd;
@@ -1052,13 +1296,51 @@ class ReasoningStreamState {
   }
 }
 
+function isInStreamSlots(entry: ReasoningCacheEntry): boolean {
+  return reasoningStreamSlots.includes(entry);
+}
+
+function detachCacheEntry(key: string, entry: ReasoningCacheEntry): void {
+  if (reasoningCache.get(key) !== entry) return;
+  reasoningCache.delete(key);
+  entry.inCache = false;
+  if (!isInStreamSlots(entry)) reasoningRetainedChars -= entry.chars;
+}
+
+function touchCachedReasoningEntry(entry: ReasoningCacheEntry): void {
+  if (!entry.inCache) return;
+  if (reasoningCache.get(entry.text) !== entry) return;
+  reasoningCache.delete(entry.text);
+  reasoningCache.set(entry.text, entry);
+}
+
+function removeStreamSlot(entry: ReasoningCacheEntry): void {
+  const index = reasoningStreamSlots.indexOf(entry);
+  if (index === -1) return;
+  reasoningStreamSlots.splice(index, 1);
+  if (!entry.inCache) reasoningRetainedChars -= entry.chars;
+}
+
+function trimRetainedBudget(protectedEntry?: ReasoningCacheEntry): void {
+  while (reasoningRetainedChars > REASONING_CACHE_MAX_CHARS) {
+    let evictedFromMap = false;
+    for (const [key, entry] of reasoningCache) {
+      if (entry === protectedEntry) continue;
+      detachCacheEntry(key, entry);
+      evictedFromMap = true;
+      break;
+    }
+    if (evictedFromMap) continue;
+    const oldestSlot = reasoningStreamSlots.find(entry => entry !== protectedEntry) ?? undefined;
+    if (!oldestSlot) break;
+    removeStreamSlot(oldestSlot);
+  }
+}
+
 function pruneExpiredStreamSlots(now: number): void {
   for (let index = reasoningStreamSlots.length - 1; index >= 0; index--) {
     const entry = reasoningStreamSlots[index];
-    if (entry.expiresAt <= now) {
-      reasoningStreamSlotChars -= entry.chars;
-      reasoningStreamSlots.splice(index, 1);
-    }
+    if (entry.expiresAt <= now) removeStreamSlot(entry);
   }
 }
 
@@ -1067,68 +1349,52 @@ function moveSlotToRecent(entry: ReasoningCacheEntry, now: number, refreshExpiry
   if (index !== -1) reasoningStreamSlots.splice(index, 1);
   if (refreshExpiry) entry.expiresAt = now + REASONING_CACHE_TTL_MS;
   reasoningStreamSlots.push(entry);
-  if (index === -1) reasoningStreamSlotChars += entry.chars;
-  while (
-    reasoningStreamSlots.length > REASONING_STREAM_SLOT_MAX_ENTRIES ||
-    reasoningStreamSlotChars > REASONING_CACHE_MAX_CHARS
-  ) {
-    const oldest = reasoningStreamSlots.shift();
+  if (index === -1 && !entry.inCache) reasoningRetainedChars += entry.chars;
+  while (reasoningStreamSlots.length > REASONING_STREAM_SLOT_MAX_ENTRIES) {
+    const oldest = reasoningStreamSlots[0];
     if (!oldest) break;
-    reasoningStreamSlotChars -= oldest.chars;
+    removeStreamSlot(oldest);
   }
-}
-
-function removeStreamSlot(entry: ReasoningCacheEntry): void {
-  const index = reasoningStreamSlots.indexOf(entry);
-  if (index === -1) return;
-  reasoningStreamSlots.splice(index, 1);
-  reasoningStreamSlotChars -= entry.chars;
+  trimRetainedBudget(entry);
 }
 
 function getCachedReasoningEntry(text: string, now: number): ReasoningCacheEntry | undefined {
   const entry = reasoningCache.get(text);
   if (!entry) return undefined;
   if (entry.expiresAt <= now) {
-    reasoningCache.delete(text);
-    reasoningCacheChars -= entry.chars;
-    entry.inCache = false;
+    detachCacheEntry(text, entry);
     removeStreamSlot(entry);
     return undefined;
   }
+  touchCachedReasoningEntry(entry);
   return entry;
 }
 
 function insertCachedReasoningEntry(entry: ReasoningCacheEntry): void {
   if (entry.chars > REASONING_CACHE_MAX_CHARS) return;
+  const alreadyRetained = entry.inCache || isInStreamSlots(entry);
   if (entry.inCache) {
     reasoningCache.delete(entry.text);
-    reasoningCacheChars -= entry.chars;
     entry.inCache = false;
   }
   reasoningCache.set(entry.text, entry);
-  reasoningCacheChars += entry.chars;
   entry.inCache = true;
-  while (
-    reasoningCache.size > REASONING_CACHE_MAX_ENTRIES ||
-    reasoningCacheChars > REASONING_CACHE_MAX_CHARS
-  ) {
+  if (!alreadyRetained) reasoningRetainedChars += entry.chars;
+  while (reasoningCache.size > REASONING_CACHE_MAX_ENTRIES) {
     const oldestKey = reasoningCache.keys().next().value;
-    if (oldestKey === undefined) break;
-    if (oldestKey === entry.text) break;
+    if (oldestKey === undefined || oldestKey === entry.text) break;
     const oldest = reasoningCache.get(oldestKey);
-    reasoningCache.delete(oldestKey);
-    if (oldest) {
-      reasoningCacheChars -= oldest.chars;
-      oldest.inCache = false;
-    }
+    if (!oldest) break;
+    detachCacheEntry(oldestKey, oldest);
   }
+  trimRetainedBudget(entry);
 }
 
 function createReasoningEntry(text: string, now: number): ReasoningCacheEntry {
   const state = new ReasoningStreamState();
   state.appendSuffix(text);
   return {
-    chars: text.length,
+    chars: retainedCharsForLength(text.length),
     expiresAt: now + REASONING_CACHE_TTL_MS,
     text,
     state,
@@ -1136,43 +1402,52 @@ function createReasoningEntry(text: string, now: number): ReasoningCacheEntry {
   };
 }
 
+/**
+ * Checks that `text` starts with `prefix`. Extension must be exact: sampled or
+ * hashed checks can accept a stream whose interior was replaced, which would
+ * append the suffix onto the wrong parser state and poison the cache. The
+ * platform comparison avoids allocating a copy of the previous prefix.
+ */
+function isStrictExtension(prefix: string, text: string): boolean {
+  return prefix.length < text.length && text.startsWith(prefix);
+}
+
 function acquireReasoningEntry(text: string, now: number): ReasoningCacheEntry {
   pruneExpiredStreamSlots(now);
 
-  let exactSlot: ReasoningCacheEntry | undefined;
-  let extensionSlot: ReasoningCacheEntry | undefined;
   for (const slot of reasoningStreamSlots) {
-    if (slot.text.length === text.length) {
-      if (slot.text === text) {
-        exactSlot = slot;
-        break;
-      }
-      continue;
-    }
-    if (
-      slot.text.length < text.length &&
-      text.slice(0, slot.text.length) === slot.text &&
-      (!extensionSlot || slot.text.length > extensionSlot.text.length)
-    ) {
-      extensionSlot = slot;
-    }
+    if (slot.text.length !== text.length || slot.text !== text) continue;
+    touchCachedReasoningEntry(slot);
+    moveSlotToRecent(slot, now, false);
+    return slot;
   }
-  if (exactSlot) {
-    moveSlotToRecent(exactSlot, now, false);
-    return exactSlot;
+
+  const cached = getCachedReasoningEntry(text, now);
+  if (cached) {
+    moveSlotToRecent(cached, now, false);
+    return cached;
+  }
+
+  let extensionSlot: ReasoningCacheEntry | undefined;
+  const candidates = reasoningStreamSlots
+    .filter(slot => slot.text.length < text.length)
+    .sort((left, right) => right.text.length - left.text.length);
+  for (const slot of candidates) {
+    if (isStrictExtension(slot.text, text)) {
+      extensionSlot = slot;
+      break;
+    }
   }
 
   if (extensionSlot) {
     const prefixLength = extensionSlot.text.length;
     removeStreamSlot(extensionSlot);
     if (extensionSlot.inCache) {
-      reasoningCache.delete(extensionSlot.text);
-      reasoningCacheChars -= extensionSlot.chars;
-      extensionSlot.inCache = false;
+      detachCacheEntry(extensionSlot.text, extensionSlot);
     }
     extensionSlot.state.appendSuffix(text.slice(prefixLength));
     extensionSlot.text = text;
-    extensionSlot.chars = text.length;
+    extensionSlot.chars = retainedCharsForLength(text.length);
     extensionSlot.expiresAt = now + REASONING_CACHE_TTL_MS;
     extensionSlot.presentation = undefined;
     extensionSlot.summary = undefined;
@@ -1180,12 +1455,6 @@ function acquireReasoningEntry(text: string, now: number): ReasoningCacheEntry {
       moveSlotToRecent(extensionSlot, now, false);
     }
     return extensionSlot;
-  }
-
-  const cached = getCachedReasoningEntry(text, now);
-  if (cached) {
-    moveSlotToRecent(cached, now, false);
-    return cached;
   }
 
   const entry = createReasoningEntry(text, now);

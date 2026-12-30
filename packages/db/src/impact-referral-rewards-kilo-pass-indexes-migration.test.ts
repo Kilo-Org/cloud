@@ -14,18 +14,17 @@ import { describe, expect, it } from '@jest/globals';
 import * as schema from './schema';
 import {
   declaredIndexDefinitions,
-  getPendingSchemaDiff,
   readMigrationJournal,
   readMigrationSql,
   readSnapshot,
 } from './__tests__/migration-test-helpers';
 
-const MIGRATION_TAG = '0613_impact_referral_rewards_kilo_pass_indexes';
+const MIGRATION_TAG = '0651_impact_referral_rewards_kilo_pass_indexes';
 const TABLE_NAME = 'impact_referral_rewards';
-const PREVIOUS_TAG = '0612_cloud_agent_code_review_attempts_created_at_index';
-const PREVIOUS_WHEN = 1798465464954;
-const PREVIOUS_ID = '00000000-0000-4000-8000-000000000612';
-const SNAPSHOT_ID = '00000000-0000-4000-8000-000000000613';
+const PREVIOUS_TAG = '0650_organizations_active_oss_sponsorship_created_at_id_index';
+const PREVIOUS_WHEN = 1798683000000;
+const PREVIOUS_ID = '00000000-0000-4000-8000-000000000650';
+const SNAPSHOT_ID = '00000000-0000-4000-8000-000000000651';
 
 const EXPIRABLE_INDEX = 'IDX_impact_referral_rewards_kilo_pass_expirable';
 const REDEEMABLE_INDEX = 'IDX_impact_referral_rewards_kilo_pass_redeemable_order';
@@ -153,7 +152,7 @@ describe('impact_referral_rewards Kilo Pass indexes migration', () => {
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
-    expect(entry.idx).toBe(613);
+    expect(entry.idx).toBe(651);
     expect(entry.when).toBeGreaterThan(PREVIOUS_WHEN);
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     if (!previous) throw new Error('missing previous journal entry');
@@ -211,12 +210,6 @@ describe('impact_referral_rewards Kilo Pass indexes migration', () => {
     expect(
       currentSnapshot.tables[`public.${TABLE_NAME}`]?.indexes['IDX_impact_referral_rewards_status']
     ).toBeDefined();
-  });
-
-  it('has no pending schema diff against the latest migration snapshot', async () => {
-    const journal = readMigrationJournal();
-    expect(journal.entries.some(entry => entry.tag === MIGRATION_TAG)).toBe(true);
-    expect(await getPendingSchemaDiff(journal)).toEqual([]);
   });
 
   it('breaks out retry-safe concurrent index builds with no blocking DDL', () => {

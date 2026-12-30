@@ -1,12 +1,53 @@
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import {
+  githubEgressAudience,
+  type GitHubEgressAudience,
+} from '@kilocode/github-egress-client/contract';
 import type { EgressRequest, EgressResponse } from './egress';
 
 /** The ALB closes an idle connection after 60 s; Node must close it later than that. */
 const KEEP_ALIVE_TIMEOUT_MS = 65_000;
 /** The ALB sends the request head at once; a slow or partial head is refused here. */
 const HEADERS_TIMEOUT_MS = 10_000;
+
+const STANDARD_ERRORS = new Map<object, string>([
+  [Error, 'Error'],
+  [EvalError, 'EvalError'],
+  [RangeError, 'RangeError'],
+  [ReferenceError, 'ReferenceError'],
+  [SyntaxError, 'SyntaxError'],
+  [TypeError, 'TypeError'],
+  [URIError, 'URIError'],
+  [AggregateError, 'AggregateError'],
+]);
+
+type EgressInternalErrorRoute = 'healthz' | GitHubEgressAudience | null;
+
+/** One line per unexpected handler failure: never a message, stack, header, token or path. */
+export type EgressInternalErrorLog = {
+  event: 'github_egress_internal_error';
+  method: string;
+  route: EgressInternalErrorRoute;
+  status: 500;
+  reason: 'internal_error';
+  errorName: string;
+  ms: number;
+};
+
+function classifyError(error: unknown): string {
+  if (!(error instanceof Error)) return 'NonError';
+  return STANDARD_ERRORS.get(error.constructor) ?? 'UnknownError';
+}
+
+function classifyRoute(target: string): EgressInternalErrorRoute {
+  const question = target.indexOf('?');
+  const path = question === -1 ? target : target.slice(0, question);
+  if (path === '/healthz') return 'healthz';
+  const segments = path.split('/');
+  return githubEgressAudience(segments[2] ?? '');
+}
 
 function webHeaders(incoming: IncomingHttpHeaders): Headers {
   const headers = new Headers();
@@ -25,9 +66,14 @@ function webHeaders(incoming: IncomingHttpHeaders): Headers {
  */
 export function createEgressServer(
   handle: (request: EgressRequest) => Promise<EgressResponse>,
-  onInternalError?: () => void
+  onInternalError?: (line: EgressInternalErrorLog) => void,
+  now: () => number = Date.now
 ): Server {
   const server = createServer((req, res) => {
+    const startedAt = now();
+    const method = req.method ?? 'GET';
+    const target = req.url ?? '/';
+    const route = classifyRoute(target);
     const controller = new AbortController();
     // The caller went away before the answer was written: stop the upstream exchange too.
     res.on('close', () => {
@@ -41,15 +87,23 @@ export function createEgressServer(
       let response: EgressResponse;
       try {
         response = await handle({
-          method: req.method ?? 'GET',
-          target: req.url ?? '/',
+          method,
+          target,
           headers: webHeaders(req.headers),
           body: hasBody ? req : null,
           signal: controller.signal,
         });
-      } catch {
+      } catch (error) {
         // A handler that throws is a bug, not a client error; record it without its detail.
-        onInternalError?.();
+        onInternalError?.({
+          event: 'github_egress_internal_error',
+          method,
+          route,
+          status: 500,
+          reason: 'internal_error',
+          errorName: classifyError(error),
+          ms: Math.max(0, now() - startedAt),
+        });
         response = {
           status: 500,
           headers: new Headers({ 'content-type': 'application/json' }),

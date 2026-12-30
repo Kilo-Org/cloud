@@ -4,12 +4,18 @@ import { URL } from 'node:url';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import { sql, type SQL } from 'drizzle-orm';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
+import type * as StsContracts from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class DurableObject {
     constructor(_state: unknown, _env: unknown) {}
   },
+}));
+
+vi.mock('@kilocode/sts-contracts', async importOriginal => ({
+  ...(await importOriginal<typeof StsContracts>()),
+  SECURITY_ANALYSIS_RESULT_MAX_TEXT_BYTES: 10,
 }));
 
 import {
@@ -20,6 +26,7 @@ import {
   readKiloSdkHistoryItem,
   readKiloSdkMessages,
   readKiloSdkSessionItem,
+  readLatestAssistantResult,
 } from './kilo-sdk-materialization';
 
 function r2Body(value: Record<string, unknown>) {
@@ -276,6 +283,37 @@ describe('Kilo SDK history materialization budget', () => {
   });
 });
 
+describe('latest assistant result materialization', () => {
+  it('enforces the shared security analysis result text limit', async () => {
+    const sqlite = createSqliteDatabase();
+    try {
+      insertIngestItem(sqlite, {
+        itemId: 'message/msg_assistant',
+        itemType: 'message',
+        itemData: JSON.stringify({
+          id: 'msg_assistant',
+          sessionID: 'ses_test',
+          role: 'assistant',
+          time: { created: 1 },
+        }),
+        ingestedAt: 2,
+      });
+      insertIngestItem(sqlite, {
+        itemId: 'part/msg_assistant/prt_001',
+        itemType: 'part',
+        itemData: JSON.stringify(partInfo('msg_assistant', 'prt_001', '12345678901')),
+        ingestedAt: 3,
+      });
+
+      await expect(
+        readLatestAssistantResult(asDrizzleDb(sqlite), createR2Mock({}).bucket)
+      ).resolves.toEqual({ kind: 'too_large' });
+    } finally {
+      sqlite.close();
+    }
+  });
+});
+
 function createSqliteDatabase(): DatabaseSync {
   const sqlite = new DatabaseSync(':memory:');
   const directory = new URL('../../drizzle/', import.meta.url);
@@ -302,7 +340,7 @@ function asDrizzleDb(sqlite: DatabaseSync): DrizzleSqliteDODatabase {
   return {
     select: (selected: Record<string, unknown>) => {
       let condition: SQL | undefined;
-      let order: unknown;
+      let order: unknown[] | undefined;
       let limit: number | undefined;
       const execute = (mode: 'all' | 'get') => {
         if (condition === undefined) throw new Error('Expected a WHERE condition');
@@ -311,16 +349,18 @@ function asDrizzleDb(sqlite: DatabaseSync): DrizzleSqliteDODatabase {
           return { sql: `${compiled.sql} AS "${alias}"`, params: compiled.params };
         });
         const compiled = compile(condition);
-        const compiledOrder = order === undefined ? undefined : compile(order);
+        const compiledOrders = (order ?? []).map(compile);
         const statement =
           `SELECT ${fields.map(field => field.sql).join(', ')} FROM ingest_items` +
           ` WHERE ${compiled.sql}` +
-          (compiledOrder === undefined ? '' : ` ORDER BY ${compiledOrder.sql}`) +
+          (compiledOrders.length === 0
+            ? ''
+            : ` ORDER BY ${compiledOrders.map(entry => entry.sql).join(', ')}`) +
           (limit === undefined ? '' : ` LIMIT ${limit}`);
         const params = [
           ...fields.flatMap(field => field.params),
           ...compiled.params,
-          ...(compiledOrder?.params ?? []),
+          ...compiledOrders.flatMap(entry => entry.params),
         ] as SQLInputValue[];
         const prepared = sqlite.prepare(statement);
         return mode === 'get' ? prepared.get(...params) : prepared.all(...params);
@@ -331,7 +371,7 @@ function asDrizzleDb(sqlite: DatabaseSync): DrizzleSqliteDODatabase {
           condition = next;
           return query;
         },
-        orderBy: (next: unknown) => {
+        orderBy: (...next: unknown[]) => {
           order = next;
           return query;
         },

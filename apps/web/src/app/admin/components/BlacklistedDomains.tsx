@@ -1,12 +1,15 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useMemo, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
+import { isBlockableDomain } from '@/lib/abuse/blacklist-domain-input';
+import { useDebouncedValue } from '@/components/organizations/guardrails/mcp-and-skills/use-debounced-value';
 import { toast } from 'sonner';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -20,39 +23,66 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { AlertTriangle, CheckCircle2, Shield, Users } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Search,
+  Shield,
+  Users,
+} from 'lucide-react';
+
+const PAGE_SIZE = 8;
+
+function parseDomains(text: string) {
+  return new Set(
+    text
+      .toLowerCase()
+      .split(/[\s,|]+/)
+      .filter(Boolean)
+  );
+}
+
+type Draft = {
+  version: string;
+  additions: string;
+  removals: string[];
+  tlds?: string;
+};
 
 function EditTab() {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
 
-  const { data, isLoading } = useQuery(trpc.admin.blacklistDomains.get.queryOptions());
+  const [search, setSearch] = useState('');
+  const [offset, setOffset] = useState(0);
+  const filter = useDebouncedValue(search.trim(), 250);
+  const { data, isLoading, isPlaceholderData, isFetching, refetch } = useQuery({
+    ...trpc.admin.blacklistDomains.get.queryOptions({ search: filter, offset, limit: PAGE_SIZE }),
+    placeholderData: keepPreviousData,
+    enabled: filter === search.trim(),
+    // Revisiting a cached page could pin an edit to an older version of the list.
+    gcTime: 0,
+    staleTime: 0,
+  });
 
-  const [inputValue, setInputValue] = useState('');
-  const [tldInputValue, setTldInputValue] = useState('');
-  const [loadedVersion, setLoadedVersion] = useState<string | null>(null);
-  const [hasChanges, setHasChanges] = useState(false);
-  const [tldHasChanges, setTldHasChanges] = useState(false);
-
-  useEffect(() => {
-    if (data) {
-      setInputValue(data.domains.join('\n'));
-      setTldInputValue((data.blocked_signup_tlds ?? []).join('\n'));
-      setLoadedVersion(data.version);
-      setHasChanges(false);
-      setTldHasChanges(false);
-    }
-  }, [data]);
+  // A search or background refresh must never rebase unsaved edits onto a newer version.
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [editingDomains, setEditingDomains] = useState(false);
+  const additions = useMemo(() => parseDomains(draft?.additions ?? ''), [draft?.additions]);
+  const invalid = useMemo(
+    () => [...additions].find(domain => !isBlockableDomain(domain)),
+    [additions]
+  );
 
   const mutation = useMutation(
     trpc.admin.blacklistDomains.set.mutationOptions({
-      onSuccess: result => {
-        void queryClient.invalidateQueries({
-          queryKey: trpc.admin.blacklistDomains.get.queryKey(),
-        });
-        void queryClient.invalidateQueries({
-          queryKey: trpc.admin.blacklistDomains.stats.queryKey(),
-        });
+      onSuccess: async (result, input) => {
+        setDraft(null);
+        setOffset(0);
+        void queryClient.invalidateQueries(trpc.admin.blacklistDomains.stats.queryFilter());
+        void queryClient.invalidateQueries(trpc.admin.blacklistDomains.suspicious.queryFilter());
         void queryClient.invalidateQueries({
           queryKey: ['block-blacklisted-domains-counts'],
         });
@@ -72,136 +102,296 @@ function EditTab() {
           );
         } else if (blocked > 0) {
           toast.success(`Saved. Blocked ${accountLabel}.`);
+        } else if (result.addedCount || result.removedCount) {
+          toast.success(
+            `Domains saved: ${result.addedCount.toLocaleString()} added, ${result.removedCount.toLocaleString()} removed.`
+          );
         } else {
-          toast.success('Blacklisted domains updated');
+          toast.success(input.blocked_tlds ? 'Signup TLDs saved.' : 'No domain changes needed.');
         }
+        await queryClient.invalidateQueries(trpc.admin.blacklistDomains.get.queryFilter());
       },
       onError: error => {
-        toast.error(error.message || 'Failed to update');
+        if (error.data?.code === 'CONFLICT') void refetch();
+        else toast.error(error.message || 'Failed to update');
       },
     })
   );
-
-  function handleSave() {
-    if (!data || loadedVersion !== data.version) return;
-
-    const domains = inputValue
-      .split(/[\n|]/)
-      .map(part => part.trim().toLowerCase())
-      .filter(Boolean);
-
-    const blocked_tlds = tldInputValue
-      .split(/[\n|]/)
-      .map(part => part.trim().toLowerCase().replace(/^\.+/, ''))
-      .filter(Boolean);
-
-    // Only send the TLD list when it was edited, so a tab opened before a
-    // deploy cannot reset a list it never loaded.
-    mutation.mutate({
-      domains,
-      expected_version: loadedVersion,
-      ...(tldHasChanges ? { blocked_tlds } : {}),
-    });
-  }
 
   if (isLoading) {
     return <div className="text-muted-foreground py-8 text-sm">Loading...</div>;
   }
   if (!data) {
     return (
-      <div role="alert" className="text-destructive py-8 text-sm">
-        Failed to load the blacklist. Reload this page before editing.
+      <div role="alert" className="flex items-center gap-3 py-8 text-sm">
+        Failed to load blocked domains.
+        <Button variant="outline" onClick={() => void refetch()}>
+          Retry
+        </Button>
       </div>
     );
   }
 
-  const domainCount = data?.domains.length ?? 0;
+  const current: Draft = draft ?? { version: data.version, additions: '', removals: [] };
+  const savedTlds = data.blocked_signup_tlds.join('\n');
+  const tldsChanged = current.tlds !== undefined;
+  const hasChanges = additions.size > 0 || current.removals.length > 0 || tldsChanged;
+  const conflict =
+    hasChanges && (current.version !== data.version || mutation.error?.data?.code === 'CONFLICT');
+  const overlap = current.removals.find(domain => additions.has(domain));
+  const showInvalid = invalid && (!editingDomains || additions.size > 1);
+  const searching = isPlaceholderData || filter !== search.trim();
+  const busy = mutation.isPending;
+
+  function edit(changes: Partial<Omit<Draft, 'version'>>) {
+    const next = { ...current, ...changes };
+    if (next.tlds === savedTlds) next.tlds = undefined;
+    if (!next.additions && !next.removals.length && next.tlds === undefined) {
+      setDraft(null);
+      mutation.reset();
+    } else {
+      setDraft(next);
+    }
+  }
+
+  function save() {
+    mutation.mutate({
+      add: [...additions],
+      remove: current.removals,
+      expected_version: current.version,
+      ...(current.tlds !== undefined
+        ? {
+            blocked_tlds: current.tlds
+              .split(/[\n|]/)
+              .map(tld => tld.trim())
+              .filter(Boolean),
+          }
+        : {}),
+    });
+  }
 
   return (
-    <Card>
-      <CardHeader>
-        <div className="flex items-center justify-between">
-          <div>
-            <CardTitle className="flex items-center gap-2">
-              <Shield className="h-5 w-5" />
-              Blacklisted Domains
-            </CardTitle>
-            <CardDescription>
-              Email domains that are blocked from registration and access. Enter one domain per line
-              (or paste a pipe-separated list). Subdomains are automatically blocked (e.g. blocking
-              example.com also blocks subdomain.example.com). Adding a domain also blocks existing
-              non-admin accounts on it that are not already blocked.
-            </CardDescription>
-          </div>
-          <Badge variant="secondary" className="px-3 py-1">
-            {domainCount} {domainCount === 1 ? 'domain' : 'domains'}
-          </Badge>
-        </div>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        <Textarea
-          placeholder={'example.com\nspam.org\nmalicious.net'}
-          value={inputValue}
-          onChange={e => {
-            setInputValue(e.target.value);
-            setHasChanges(true);
-          }}
-          rows={15}
-          className="font-mono text-sm"
-        />
-
-        <div className="flex flex-col gap-2">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <Label htmlFor="blocked-signup-tlds">Blocked signup TLDs</Label>
-              <p className="text-muted-foreground text-xs">
-                New accounts on these top-level domains are refused for every sign-in method.
-                Existing accounts keep signing in. Enter one TLD per line, with or without the
-                leading dot. An entry here never blocks existing accounts.
+    <Card className="@container">
+      <CardContent className="grid gap-6 p-4 sm:p-6 @3xl:grid-cols-2">
+        <div className="flex min-w-0 flex-col gap-6">
+          <div className="flex flex-col gap-2">
+            <Label htmlFor="domains-to-block" className="text-base font-semibold">
+              <Shield className="size-4" /> Block domains
+            </Label>
+            <p id="domain-impact" className="text-muted-foreground text-sm">
+              Blocks signups and existing non-admin accounts on these email domains and their
+              subdomains. Access changes can take up to a minute.
+            </p>
+            <Textarea
+              id="domains-to-block"
+              aria-describedby="domain-impact domain-format"
+              aria-errormessage="domain-error"
+              aria-invalid={!!showInvalid || !!overlap}
+              placeholder={'example.com\nmail.example.org'}
+              value={current.additions}
+              onFocus={() => setEditingDomains(true)}
+              onBlur={() => setEditingDomains(false)}
+              onChange={e => edit({ additions: e.target.value })}
+              disabled={busy}
+              rows={6}
+              spellCheck={false}
+              autoCapitalize="none"
+              className="font-mono text-sm"
+            />
+            <p id="domain-format" className="text-muted-foreground text-xs">
+              Separate domains with new lines, spaces, commas or pipes (|). Duplicates are skipped.
+            </p>
+            {(showInvalid || overlap) && (
+              <p
+                id="domain-error"
+                role="alert"
+                className="text-status-destructive text-sm wrap-anywhere"
+              >
+                {invalid
+                  ? `“${invalid.slice(0, 80)}” isn’t a full email domain. Use a domain like example.com.`
+                  : `${overlap} is marked for both blocking and removal. Choose one.`}
               </p>
-            </div>
-            <Badge variant="secondary" className="px-3 py-1">
-              {(data?.blocked_signup_tlds ?? []).length} TLDs
-            </Badge>
+            )}
           </div>
-          <Textarea
-            id="blocked-signup-tlds"
-            placeholder={'shop\ntop\nasia'}
-            value={tldInputValue}
-            onChange={e => {
-              setTldInputValue(e.target.value);
-              setTldHasChanges(true);
-              setHasChanges(true);
-            }}
-            rows={4}
-            className="font-mono text-sm"
-          />
+          <div className="flex flex-col gap-2 border-t pt-5">
+            <Label htmlFor="blocked-signup-tlds">Blocked signup TLDs</Label>
+            <p id="tld-help" className="text-muted-foreground text-sm">
+              Only blocks new signups. Enter one top-level domain per line, with or without a
+              leading dot.
+            </p>
+            <Textarea
+              id="blocked-signup-tlds"
+              aria-describedby="tld-help"
+              placeholder={'shop\ntop'}
+              value={current.tlds ?? savedTlds}
+              onChange={e => edit({ tlds: e.target.value })}
+              disabled={busy}
+              rows={3}
+              spellCheck={false}
+              autoCapitalize="none"
+              className="font-mono text-sm"
+            />
+          </div>
         </div>
 
-        <div className="flex items-center gap-3">
-          <Button
-            onClick={handleSave}
-            disabled={mutation.isPending || !hasChanges || loadedVersion !== data.version}
-            size="sm"
-          >
-            {mutation.isPending ? 'Saving...' : 'Save'}
-          </Button>
-          {data?.updated_by_email && (
-            <span className="text-muted-foreground text-sm">
-              Last updated by {data.updated_by_email}
-              {data.updated_at && <> at {new Date(data.updated_at).toLocaleString()}</>}
+        <div className="flex min-w-0 flex-col gap-3">
+          <Label htmlFor="blocked-domain-search" className="text-base font-semibold">
+            Blocked domains <Badge variant="secondary">{data.totalCount.toLocaleString()}</Badge>
+          </Label>
+          <div className="relative">
+            <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2" />
+            <Input
+              id="blocked-domain-search"
+              type="search"
+              maxLength={253}
+              placeholder="Search blocked domains"
+              className="pl-9"
+              value={search}
+              onChange={e => {
+                setSearch(e.target.value);
+                setOffset(0);
+              }}
+            />
+          </div>
+          <ul aria-busy={searching} className="divide-y rounded-md border aria-busy:opacity-50">
+            {data.domains.length === 0 && (
+              <li className="text-muted-foreground px-3 py-8 text-center text-sm">
+                {data.totalCount === 0 ? 'No domains blocked yet.' : 'No matching domains.'}
+              </li>
+            )}
+            {data.domains.map(domain => {
+              const removing = current.removals.includes(domain);
+              return (
+                <li key={domain} className="flex items-center justify-between gap-2 py-1 pr-1 pl-3">
+                  <code
+                    className={
+                      removing
+                        ? 'text-muted-foreground text-sm break-all line-through'
+                        : 'text-sm break-all'
+                    }
+                  >
+                    {domain}
+                  </code>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="text-muted-foreground pointer-coarse:h-11"
+                    aria-label={removing ? `Undo removal of ${domain}` : `Remove ${domain}`}
+                    disabled={busy || searching}
+                    onClick={() =>
+                      edit({
+                        removals: removing
+                          ? current.removals.filter(d => d !== domain)
+                          : [...current.removals, domain],
+                      })
+                    }
+                  >
+                    {removing ? 'Undo' : 'Remove'}
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+          <div className="flex items-center justify-between gap-2">
+            <span role="status" className="text-muted-foreground text-xs tabular-nums">
+              {searching
+                ? 'Searching…'
+                : data.domains.length > 0 &&
+                  `${(offset + 1).toLocaleString()}–${(offset + data.domains.length).toLocaleString()} of ${data.matchCount.toLocaleString()}`}
             </span>
-          )}
-        </div>
-
-        <div className="text-muted-foreground text-xs">
-          <p>
-            Changes apply without a deploy. Domains and signup TLDs are stored in Postgres. Domain
-            access checks can take up to a minute to see a change. BLOCKED_SIGNUP_TLDS is the
-            fallback until a TLD list is saved.
-          </p>
+            <div className="flex gap-2">
+              <Button
+                variant="outline"
+                size="icon-sm"
+                aria-label="Previous page"
+                disabled={searching || offset === 0}
+                onClick={() => setOffset(offset - PAGE_SIZE)}
+              >
+                <ChevronLeft />
+              </Button>
+              <Button
+                variant="outline"
+                size="icon-sm"
+                aria-label="Next page"
+                disabled={searching || offset + PAGE_SIZE >= data.matchCount}
+                onClick={() => setOffset(offset + PAGE_SIZE)}
+              >
+                <ChevronRight />
+              </Button>
+            </div>
+          </div>
         </div>
       </CardContent>
+
+      <div className="bg-card sticky bottom-0 flex flex-wrap items-center justify-between gap-3 rounded-b-xl border-t p-4 sm:px-6">
+        <div className="text-muted-foreground min-w-0 text-sm wrap-anywhere">
+          {conflict ? (
+            <p role="alert">
+              The list changed. Reload to keep pasted domains and reset removals and signup TLDs.
+            </p>
+          ) : hasChanges ? (
+            <p role="status">
+              {[
+                additions.size > 0 && `${additions.size.toLocaleString()} to block`,
+                current.removals.length > 0 &&
+                  `${current.removals.length.toLocaleString()} to remove`,
+                tldsChanged && 'Signup TLDs changed',
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </p>
+          ) : data.updated_by_email ? (
+            <p>
+              Last updated by {data.updated_by_email}
+              {data.updated_at && <> at {new Date(data.updated_at).toLocaleString()}</>}
+            </p>
+          ) : (
+            'No pending changes'
+          )}
+        </div>
+        <div className="flex gap-2">
+          {conflict ? (
+            <Button
+              variant="outline"
+              disabled={isFetching || searching}
+              onClick={async () => {
+                const latest = await refetch();
+                if (!latest.isSuccess) {
+                  toast.error('Failed to reload blocked domains. Try again.');
+                  return;
+                }
+                setDraft(previous =>
+                  previous?.additions
+                    ? { version: latest.data.version, additions: previous.additions, removals: [] }
+                    : null
+                );
+                mutation.reset();
+              }}
+            >
+              Reload list
+            </Button>
+          ) : (
+            hasChanges && (
+              <Button
+                variant="outline"
+                disabled={busy}
+                onClick={() => {
+                  setDraft(null);
+                  mutation.reset();
+                }}
+              >
+                Discard
+              </Button>
+            )
+          )}
+          <Button
+            onClick={save}
+            disabled={busy || !hasChanges || conflict || !!invalid || !!overlap || searching}
+          >
+            {busy ? 'Saving…' : 'Save changes'}
+          </Button>
+        </div>
+      </div>
     </Card>
   );
 }

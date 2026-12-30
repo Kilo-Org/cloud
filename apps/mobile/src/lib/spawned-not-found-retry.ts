@@ -29,7 +29,9 @@
  * can be unit-tested in a plain Node vitest environment without rendering the
  * screen or mocking the router.
  */
-export const SPAWNED_NOT_FOUND_MAX_ATTEMPTS = 8;
+import { SPAWNED_NOT_FOUND_MAX_ATTEMPTS } from '@kilocode/cloud-agent-sdk';
+
+export { SPAWNED_NOT_FOUND_MAX_ATTEMPTS };
 
 /**
  * Whether one failed `cliSessionsV2.get` attempt may be repeated. Only

@@ -1,4 +1,5 @@
 import type { NextRequest } from 'next/server';
+import { captureException } from '@sentry/nextjs';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import {
   browserProblemResponse,
@@ -27,6 +28,38 @@ import {
 import { getBrowserSessionStateWithAuthority } from '@kilocode/web-shared/lib/user/server';
 import { registerSignupJa4 } from '@kilocode/web-shared/lib/uts-bff/signup-ja4';
 import { isUtsBrowserStartRateLimited } from '@/lib/auth/uts-browser-start-rate-limit';
+import { getPostgresErrorCode } from '@/lib/db-errors';
+
+const ROUTE = '/api/auth/uts/sso/initiate';
+const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+
+type InitiateOperation =
+  | 'read_authority'
+  | 'rate_limit'
+  | 'start_sign_in'
+  | 'create_binding'
+  | 'recover_authority'
+  | 'store_continuation';
+
+function sanitizedErrorName(error: unknown): string {
+  if (!(error instanceof Error)) return 'NonError';
+  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
+}
+
+/** One structured line per unexpected initiate exception: bounded operation and error metadata only. */
+function reportInitiateError(operation: InitiateOperation, error: unknown): void {
+  const errorCode = getPostgresErrorCode(error);
+  console.error(
+    JSON.stringify({
+      event: 'uts.sso_initiate.error',
+      route: ROUTE,
+      operation,
+      errorName: sanitizedErrorName(error),
+      ...(errorCode === null ? {} : { errorCode }),
+    })
+  );
+  captureException(error, { tags: { route: ROUTE, operation } });
+}
 
 /**
  * The WorkOS IdP-initiated sign-in (the application's Initiate Login URI): an employee clicks the
@@ -165,6 +198,7 @@ export async function GET(request: NextRequest): Promise<Response> {
   }
 
   let expiryCookies: readonly string[] = [];
+  let operation: InitiateOperation = 'read_authority';
   try {
     const selected = authorityRead ?? (await readBrowserAuthority(cookieHeader, secure));
     if (selected.kind === 'unavailable') return startUnavailable([], retryHref, setup.appOrigin);
@@ -179,10 +213,13 @@ export async function GET(request: NextRequest): Promise<Response> {
     // second hop is needed, the cookie is emitted only after the atomic insert succeeds, and there
     // is no authority row yet whose live reservation could belong to another tab.
     if (selected.kind === 'unbound' || selected.kind === 'stale') {
+      operation = 'rate_limit';
       if (await isUtsBrowserStartRateLimited(request)) {
         return startRateLimited(expiryCookies, retryHref, setup.appOrigin);
       }
+      operation = 'start_sign_in';
       const started = startBrowserSignIn(setup, null, undefined, connectionId);
+      operation = 'create_binding';
       const created = await createBrowserBindingWithContinuation(secure, started.state, 600);
       expiryCookies = [...expiryCookies, created.cookie];
       await registerSignupJa4(request, started.location, setup);
@@ -211,11 +248,14 @@ export async function GET(request: NextRequest): Promise<Response> {
     // A recovery here is a tile click, never an explicit reauth: the authority is reconciled to an
     // ended generation, and the transaction is the ordinary sign-in the callback consumes. Only
     // `/api/auth/uts/start`'s `reauth` sends a signed recovery request.
+    operation = 'rate_limit';
     if (await isUtsBrowserStartRateLimited(request)) {
       return startRateLimited(expiryCookies, retryHref, setup.appOrigin);
     }
+    operation = 'start_sign_in';
     const started = startBrowserSignIn(setup, null, undefined, connectionId);
     if (recovering !== null) {
+      operation = 'recover_authority';
       const recovered = await recoverBrowserAuthority(
         recovering,
         cookieHeader,
@@ -226,6 +266,7 @@ export async function GET(request: NextRequest): Promise<Response> {
         return startUnavailable(expiryCookies, retryHref, setup.appOrigin);
       expiryCookies = recovered.setCookies;
     } else {
+      operation = 'store_continuation';
       // The callback consumes this continuation and publishes the browser session under it.
       const stored = await storeBrowserContinuation(
         started.state,
@@ -244,7 +285,8 @@ export async function GET(request: NextRequest): Promise<Response> {
       location: started.location,
       setCookies: [started.setCookie, ...expiryCookies],
     });
-  } catch {
+  } catch (error) {
+    reportInitiateError(operation, error);
     return startUnavailable(expiryCookies, retryHref, setup.appOrigin);
   }
 }

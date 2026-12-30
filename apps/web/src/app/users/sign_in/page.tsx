@@ -2,7 +2,6 @@ import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import { signInRoutingHintFromSearch } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
-import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import {
   hasUtsBrowserCookie,
   SessionCheckUnavailableError,
@@ -12,7 +11,6 @@ import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import { utsStartPath } from '@/lib/auth/uts-start-path';
 import { AuthPageLayout } from '@/components/auth/AuthPageLayout';
 import { AuthFlowErrorCard } from '@/components/auth/AuthFlowErrorCard';
-import { NextAuthSignInPage } from '@/components/auth/NextAuthSignInPage';
 import SignUpPage from '@/app/users/sign_up/page';
 import { LOCAL_SIGN_OUT_SCOPE, SIGN_OUT_SCOPE_PARAM } from '@/lib/auth/sign-out-scope';
 import { Button } from '@/components/ui/button';
@@ -60,19 +58,6 @@ export default async function SignInPage({
   const localSignOut = params[SIGN_OUT_SCOPE_PARAM] === LOCAL_SIGN_OUT_SCOPE;
   const headersList = await headers();
   const cookieHeader = headersList.get('cookie');
-  if (!servesUtsBrowserSignIn()) {
-    const nextAuthPage = await NextAuthSignInPage({ searchParams });
-    // The rollback surface renders NextAuth's own form; the notice sits above it, outside its
-    // layout, so the form itself is unchanged.
-    return localSignOut ? (
-      <div>
-        <LocalSignOutNotice />
-        {nextAuthPage}
-      </div>
-    ) : (
-      nextAuthPage
-    );
-  }
 
   // Only a browser that carries a UTS cookie can name a session, so only it pays for the read.
   // A live session returns to the app; an explicit reauth or the `?uts=1` opt-in skips the

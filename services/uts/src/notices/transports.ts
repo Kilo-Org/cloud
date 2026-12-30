@@ -122,8 +122,30 @@ export function mailgunEmailDetailed(
   };
 }
 
+function httpStatusFromReason(reason: string | undefined): number | undefined {
+  if (reason === undefined) return undefined;
+  const match = /^http_(\d{3})$/.exec(reason);
+  if (match === null) return undefined;
+  const status = Number(match[1]);
+  return status >= 100 && status <= 599 ? status : undefined;
+}
+
 /** The Mailgun email transport, without the detailed failure reason. */
 export function mailgunEmail(config: MailgunConfig, fetcher: typeof fetch): EmailTransport {
   const send = mailgunEmailDetailed(config, fetcher);
-  return async message => (await send(message)).outcome;
+  return async message => {
+    const result = await send(message);
+    if (result.outcome === 'retryable_failure' || result.outcome === 'permanent_failure') {
+      const status = httpStatusFromReason(result.reason);
+      console.error(
+        JSON.stringify({
+          event: 'uts.mail.send_failed',
+          outcome: result.outcome,
+          ...(result.reason === undefined ? {} : { reason: result.reason }),
+          ...(status === undefined ? {} : { status }),
+        })
+      );
+    }
+    return result.outcome;
+  };
 }

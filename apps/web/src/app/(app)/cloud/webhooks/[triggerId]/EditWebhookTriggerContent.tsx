@@ -58,11 +58,13 @@ export function EditWebhookTriggerContent({
     })
   );
 
-  const isEditableTrigger =
-    triggerData !== undefined &&
-    triggerData.canEdit !== false &&
-    triggerData.targetType !== 'kiloclaw_chat';
+  const isNonEditableTrigger =
+    triggerData?.canEdit === false || triggerData?.targetType === 'kiloclaw_chat';
+  const isEditableTrigger = triggerData !== undefined && !isNonEditableTrigger;
   const shouldRetryCapabilities = isEditableTrigger && triggerData?.capabilitiesError === true;
+  // Start the model catalog in parallel with the trigger lookup. Once the lookup
+  // fails or resolves to a non-editable view, keep the query disabled.
+  const shouldFetchModels = !triggerError && !isNonEditableTrigger;
 
   // Keep the fallback query disabled so capabilities are never fetched on mount;
   // it exists only for the form's manual retry after the combined read degraded.
@@ -108,10 +110,10 @@ export function EditWebhookTriggerContent({
     }
   }, [refetchCapabilities, triggerData]);
 
-  // Fetch models only for triggers that render the editable form
+  // Fetch models in parallel with the trigger lookup while the trigger may be editable
   const { modelOptions, isLoading: isLoadingModels } = useWebhookTriggerModelOptions(
     organizationId,
-    isEditableTrigger
+    shouldFetchModels
   );
 
   // Transform trigger data to form initial data

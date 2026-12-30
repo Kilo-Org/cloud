@@ -7,6 +7,7 @@ import { env } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import { fetchWebEligibility } from '../../src/auth';
 import type { Env, ProxyConfig } from '../../src/env';
+import { parseTraceContext, runWithTraceContext } from '../../src/trace';
 import {
   UPSTREAM_UNAVAILABLE,
   assignRedactedProperty,
@@ -204,12 +205,53 @@ describe('isSensitiveFieldKey', () => {
     expect(isSensitiveFieldKey(key)).toBe(true);
   });
 
-  it.each(['path', 'pattern', 'token_count', 'prompt_tokens', 'authorization_mode'])(
-    'keeps benign telemetry field %s visible',
-    key => {
-      expect(isSensitiveFieldKey(key)).toBe(false);
-    }
-  );
+  it.each([
+    'path',
+    'pattern',
+    'token_count',
+    'prompt_tokens',
+    'prompt-tokens',
+    'authorization_mode',
+    'token_mode',
+    'connection_id',
+    'connection_state',
+    'connection_type',
+    'connection_count',
+    'connection_mode',
+    'database_name',
+    'database_type',
+    'database_latency',
+    'database_count',
+    'database_mode',
+    'disconnection',
+    'inputTokens',
+    'outputTokens',
+    'usage.total_tokens',
+    'total_input_tokens',
+    'total_output_tokens',
+    'cache_read_input_tokens',
+    'cachedInputTokens',
+    'uncachedInputTokens',
+    'usageTokens',
+  ])('keeps benign telemetry field %s visible', key => {
+    expect(isSensitiveFieldKey(key)).toBe(false);
+  });
+
+  it.each([
+    'passphrase_mode',
+    'session_id_mode',
+    'connection_string_mode',
+    'database_url_mode',
+    'auth_header_mode',
+    'bearer_mode',
+    'pat_mode',
+    'apiKeyMode',
+    'total_refresh_tokens',
+    'api_key_total_tokens',
+    'auth_input_tokens',
+  ])('treats hard-secret key %s as sensitive', key => {
+    expect(isSensitiveFieldKey(key)).toBe(true);
+  });
 
   it('classifies bare session keys only when includeSession is requested', () => {
     expect(isSensitiveFieldKey('session')).toBe(false);
@@ -463,6 +505,8 @@ describe('redactSensitive', () => {
     expect(redactSensitive('token: [secret], next')).toBe('token: [secret], next');
     expect(redactSensitive('token: [secret]; next')).toBe('token: [secret]; next');
     expect(redactSensitive('{token:[secret]}')).toBe('{token:[secret]}');
+    expect(redactSensitive('password=[secret]')).toBe('password=[secret]');
+    expect(redactSensitive('password=[secret], next=ok')).toBe('password=[secret], next=ok');
     expect(redactSensitive('tokens: ["a", "b"]')).toBe('tokens:[secret]');
     expect(redactSensitive('tokens: [["a", "b"]]')).toBe('tokens:[secret]');
     expect(redactSensitive('token: [prefix]mid]secret-tail')).toBe('token:[secret]');
@@ -538,6 +582,23 @@ describe('redactSensitive', () => {
     );
     expect(redactSensitive('token_count: 42, prompt_tokens: 100, path: /api/v1')).toBe(
       'token_count: 42, prompt_tokens: 100, path: /api/v1'
+    );
+  });
+
+  it('redacts key=value credentials preceded by comma, colon, and closing delimiters', () => {
+    expect(redactSensitive('status=401,password=hunter2')).toBe('status=401,password=[secret]');
+    expect(redactSensitive('err:token=hunter2')).toBe('err:token=[secret]');
+    expect(redactSensitive('{a=1}api_key=hunter2')).toBe('{a=1}api_key=[secret]');
+    expect(redactSensitive('[info]password=hunter2')).toBe('[info]password=[secret]');
+    expect(redactSensitive('(warn)secret=hunter2')).toBe('(warn)secret=[secret]');
+    expect(redactSensitive('status=401,password=hunter2;token=abc')).toBe(
+      'status=401,password=[secret];token=[secret]'
+    );
+    expect(redactSensitive('{"error":"msg,password=hunter2"}')).toBe(
+      '{"error":"msg,password=[secret]"}'
+    );
+    expect(redactSensitive('https://example.com/?a=1,password=hunter2&b=2')).toBe(
+      'https://example.com/?a=1,password=[secret]&b=2'
     );
   });
 
@@ -737,6 +798,84 @@ describe('redactSensitive', () => {
     expect(redactSensitive('"user name"@example.com')).toBe('[email]');
     expect(redactSensitive('"user@inner"@example.com')).toBe('[email]');
     expect(redactSensitive('!#$user@example.com')).toBe('[email]');
+  });
+
+  it('bounds unquoted email local-part scanning to 64 characters', () => {
+    expect(redactSensitive(`${'a'.repeat(64)}@example.com`)).toBe('[email]');
+    expect(redactSensitive(`${'a'.repeat(65)}@example.com`)).toBe('a[email]');
+    expect(redactSensitive(`${'a'.repeat(200)}@example.com`)).toBe(`${'a'.repeat(136)}[email]`);
+  });
+
+  it('keeps Unicode and surrogate-aware email local-part scanning', () => {
+    expect(redactSensitive('汉字@example.com')).toBe('[email]');
+    expect(redactSensitive('a\u0301@example.com')).toBe('[email]');
+    expect(redactSensitive('😀x@example.com')).toBe('😀[email]');
+  });
+
+  it('scans ASCII email local parts without per-character slices or Unicode regex tests', () => {
+    const localCharSource = /^[\p{L}\p{N}\p{M}._%+\-!#$%&'*+/?^_`{|}~]$/u.source;
+    const input = '!#$user@example.com';
+    let localCharTests = 0;
+    let singleCharSlices = 0;
+    const originalTest = RegExp.prototype.test;
+    const originalSlice = String.prototype.slice;
+    const testSpy = vi.spyOn(RegExp.prototype, 'test').mockImplementation(function (
+      this: RegExp,
+      value: string
+    ) {
+      if (this.source === localCharSource) localCharTests += 1;
+      return Reflect.apply(originalTest, this, [value]) as boolean;
+    } as typeof RegExp.prototype.test);
+    const sliceSpy = vi.spyOn(String.prototype, 'slice').mockImplementation(function (
+      this: string,
+      start?: number,
+      end?: number
+    ) {
+      if (this === input && end !== undefined && end - (start ?? 0) === 1) singleCharSlices += 1;
+      return Reflect.apply(originalSlice, this, [start, end]) as string;
+    } as typeof String.prototype.slice);
+    let result: string;
+    try {
+      result = redactSensitive(input);
+    } finally {
+      testSpy.mockRestore();
+      sliceSpy.mockRestore();
+    }
+    expect(result).toBe('[email]');
+    expect(localCharTests).toBe(0);
+    expect(singleCharSlices).toBe(0);
+  });
+
+  it('runs one credential prefilter pass for innocent distinct strings', () => {
+    const inputs = [
+      'ordinary response value',
+      'another harmless payload text',
+      'status ready alpha',
+    ];
+    let regexTests = 0;
+    const originalTest = RegExp.prototype.test;
+    const testSpy = vi.spyOn(RegExp.prototype, 'test').mockImplementation(function (
+      this: RegExp,
+      value: string
+    ) {
+      regexTests += 1;
+      return Reflect.apply(originalTest, this, [value]) as boolean;
+    } as typeof RegExp.prototype.test);
+    let results: string[];
+    try {
+      results = inputs.map(text => redactSensitive(text));
+    } finally {
+      testSpy.mockRestore();
+    }
+    expect(results).toEqual(inputs);
+    expect(regexTests).toBe(inputs.length);
+  });
+
+  it('keeps colon-only redaction tiers active when the credential prefilter misses', () => {
+    expect(redactSensitive('token: hunter2, plain')).toBe('token:[secret], plain');
+    expect(redactSensitive('{"token":"hunter2"}')).toBe('{"token":"[secret]"}');
+    expect(redactSensitive('from 2001:db8::1 ok')).toBe('from [ip] ok');
+    expect(redactSensitive('time 12:30:45 stays')).toBe('time 12:30:45 stays');
   });
 
   it('stays linear on adversarial JWT-like and hyphen-run inputs and redacts long JWT payloads', () => {
@@ -1034,6 +1173,39 @@ describe('mapUpstreamStatus', () => {
   });
 });
 
+/**
+ * Runs a secret-bundle read that is expected to fail, advancing virtual time through the STS
+ * client's retry backoff and first-load window instead of waiting out ~15s of real timers.
+ */
+async function settleSecretBundleFailure<T>(start: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  try {
+    let settled = false;
+    let failed = false;
+    let value: T | undefined;
+    let failure: unknown;
+    start().then(
+      result => {
+        value = result;
+        settled = true;
+      },
+      error => {
+        failure = error;
+        failed = true;
+        settled = true;
+      }
+    );
+    for (let elapsed = 0; !settled && elapsed < 120_000; elapsed += 1_000) {
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    if (!settled) throw new Error('secret bundle read did not settle under fake timers');
+    if (failed) throw failure;
+    return value as T;
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 function bundleWith(secret: string | null): BundleResult {
   return {
     status: 'ok',
@@ -1072,11 +1244,13 @@ describe('readRequiredProxySecret', () => {
       )
     ).toEqual({ ok: false, refusal: { status: 'not_configured' } });
     expect(
-      await readRequiredProxySecret(
-        withBundle(async () => {
-          throw new Error('bundle transport down');
-        }),
-        'IRP_AXIOM_QUERY_TOKEN'
+      await settleSecretBundleFailure(() =>
+        readRequiredProxySecret(
+          withBundle(async () => {
+            throw new Error('bundle transport down');
+          }),
+          'IRP_AXIOM_QUERY_TOKEN'
+        )
       )
     ).toEqual({ ok: false, refusal: UPSTREAM_UNAVAILABLE });
   });
@@ -1099,11 +1273,13 @@ describe('secret-bundle read failure logs', () => {
   it('logs one structured record when readRequiredProxySecret fails, without the raw error message', async () => {
     const errorSpy = captureErrors();
     try {
-      const result = await readRequiredProxySecret(
-        withBundle(async () => {
-          throw new Error('bundle transport down for axiom-secret-value');
-        }),
-        'IRP_AXIOM_QUERY_TOKEN'
+      const result = await settleSecretBundleFailure(() =>
+        readRequiredProxySecret(
+          withBundle(async () => {
+            throw new Error('bundle transport down for axiom-secret-value');
+          }),
+          'IRP_AXIOM_QUERY_TOKEN'
+        )
       );
       expect(result).toEqual({ ok: false, refusal: UPSTREAM_UNAVAILABLE });
       expect(errorSpy).toHaveBeenCalledTimes(1);
@@ -1126,13 +1302,15 @@ describe('secret-bundle read failure logs', () => {
   it('logs bounded SecretUnavailableError attribution for readRequiredProxySecrets', async () => {
     const errorSpy = captureErrors();
     try {
-      const result = await readRequiredProxySecrets(
-        withBundle(async () => {
-          throw new StsTransportError('timeout', 'bundle transport timed out', {
-            retryAfterSeconds: 7,
-          });
-        }),
-        ['IRP_AXIOM_QUERY_TOKEN', 'IRP_SENTRY_READ_TOKEN']
+      const result = await settleSecretBundleFailure(() =>
+        readRequiredProxySecrets(
+          withBundle(async () => {
+            throw new StsTransportError('timeout', 'bundle transport timed out', {
+              retryAfterSeconds: 7,
+            });
+          }),
+          ['IRP_AXIOM_QUERY_TOKEN', 'IRP_SENTRY_READ_TOKEN']
+        )
       );
       expect(result).toEqual([
         { ok: false, refusal: UPSTREAM_UNAVAILABLE },
@@ -1224,6 +1402,71 @@ describe('fetchWebEligibility', () => {
     expect(webFetch).toHaveBeenCalledTimes(2);
     const [, init] = webFetch.mock.calls[0] ?? [];
     expect(init?.headers).toMatchObject({ authorization: 'Bearer eligibility-token' });
+  });
+
+  it('forwards validated W3C trace context on the eligibility POST and drops malformed values', async () => {
+    const mintTokens = vi.fn(async (request: MintRequest): Promise<MintResult> => ({
+      status: 'ok',
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued' as const,
+        audience,
+        scope,
+        token: 'eligibility-token',
+        jti: 'jti-eligibility',
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    }));
+    const testEnv: Env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      ...env,
+      STS: {
+        mintTokens,
+        getBundle: vi.fn(async () => {
+          throw new Error('no bundle expected');
+        }),
+      },
+    };
+    const webFetch = vi.fn<typeof fetch>(async () =>
+      Response.json({ status: 'eligible', permissionGeneration: 1 })
+    );
+    const traceparent = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+    const tracestate = 'vendor=value';
+    const expectedBase = {
+      authorization: 'Bearer eligibility-token',
+      'content-type': 'application/json',
+    };
+    const captureHeaders = async (inbound?: Record<string, string>) => {
+      const result = await runWithTraceContext(parseTraceContext(new Headers(inbound)), () =>
+        fetchWebEligibility(testEnv, config, 'subject-1', waitUntil, webFetch)
+      );
+      expect(result).toEqual({
+        ok: true,
+        response: { status: 'eligible', permissionGeneration: 1 },
+      });
+      const [, init] = webFetch.mock.calls.at(-1) ?? [];
+      return init?.headers;
+    };
+
+    expect(await captureHeaders({ traceparent, tracestate })).toEqual({
+      traceparent,
+      tracestate,
+      ...expectedBase,
+    });
+    expect(await captureHeaders({ traceparent })).toEqual({
+      traceparent,
+      ...expectedBase,
+    });
+    expect(await captureHeaders({ traceparent: 'not-valid', tracestate })).toEqual(expectedBase);
+    expect(await captureHeaders({ traceparent, tracestate: 'bad\u00e9value' })).toEqual({
+      traceparent,
+      ...expectedBase,
+    });
+    expect(await captureHeaders({ traceparent, tracestate: 'a'.repeat(513) })).toEqual({
+      traceparent,
+      ...expectedBase,
+    });
+    expect(await captureHeaders()).toEqual(expectedBase);
+    expect(mintTokens).toHaveBeenCalledTimes(1);
   });
 
   it('fails closed with retryAfterSeconds 30 when the STS binding or signal is missing', async () => {
@@ -1345,6 +1588,80 @@ describe('fetchBoundedUpstream', () => {
     await expect(
       fetchBoundedUpstream({ ...options(), fetchImpl, signal: controller.signal })
     ).resolves.toEqual({ ok: false, error: { status: 'timeout' } });
+  });
+
+  it('propagates valid W3C trace context on bounded upstream fetches', async () => {
+    const traceparent = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+    const tracestate = 'vendor=value';
+    const capture = async (inbound?: Record<string, string>, init: RequestInit = {}) => {
+      const fetchImpl = vi.fn<typeof fetch>(
+        async () => new Response('{"ok":true}', { status: 200 })
+      );
+      const context = parseTraceContext(new Headers(inbound));
+      const signal = new AbortController().signal;
+      const result = await runWithTraceContext(context, () =>
+        fetchBoundedJson({ ...options(), init, fetchImpl, signal }, value => value as unknown)
+      );
+      expect(result).toEqual({ ok: true, data: { ok: true } });
+      const [, outboundInit] = fetchImpl.mock.calls.at(-1) ?? [];
+      return { outboundInit, fetchImpl };
+    };
+
+    expect((await capture({ traceparent, tracestate })).outboundInit?.headers).toEqual(
+      new Headers({ traceparent, tracestate })
+    );
+    expect((await capture({ traceparent })).outboundInit?.headers).toEqual(
+      new Headers({ traceparent })
+    );
+    expect(
+      (await capture({ traceparent: 'not-valid', tracestate })).outboundInit?.headers
+    ).toBeUndefined();
+    expect(
+      (await capture({ traceparent, tracestate: 'bad\u00e9value' })).outboundInit?.headers
+    ).toEqual(new Headers({ traceparent }));
+    expect(
+      (await capture({ traceparent, tracestate: 'a'.repeat(513) })).outboundInit?.headers
+    ).toEqual(new Headers({ traceparent }));
+    expect((await capture()).outboundInit?.headers).toBeUndefined();
+
+    const signedHeaders = new Headers({ authorization: 'signed', 'x-custom': 'kept' });
+    const { outboundInit, fetchImpl } = await capture(
+      { traceparent, tracestate },
+      { headers: signedHeaders, method: 'POST' }
+    );
+    expect(outboundInit).toMatchObject({ redirect: 'manual', method: 'POST' });
+    expect(outboundInit?.headers).toEqual(
+      new Headers({
+        authorization: 'signed',
+        'x-custom': 'kept',
+        traceparent,
+        tracestate,
+      })
+    );
+    expect(signedHeaders.has('traceparent')).toBe(false);
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
+  it('isolates trace context across concurrent scopes', async () => {
+    const first = `00-${'1'.repeat(32)}-${'2'.repeat(16)}-01`;
+    const second = `00-${'3'.repeat(32)}-${'4'.repeat(16)}-01`;
+    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+      const headers = new Headers(init?.headers);
+      return new Response(headers.get('traceparent') ?? '', { status: 200 });
+    });
+    const run = (outbound: string) =>
+      runWithTraceContext(parseTraceContext(new Headers({ traceparent: outbound })), async () => {
+        await Promise.resolve();
+        const result = await fetchBoundedUpstream({
+          ...options(),
+          fetchImpl,
+          signal: new AbortController().signal,
+        });
+        return result.ok ? new TextDecoder().decode(result.bytes) : undefined;
+      });
+    const [a, b] = await Promise.all([run(first), run(second)]);
+    expect(a).toBe(first);
+    expect(b).toBe(second);
   });
 
   it('maps non-2xx responses with the fallback retry-after header', async () => {

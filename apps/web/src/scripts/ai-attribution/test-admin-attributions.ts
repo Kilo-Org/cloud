@@ -16,16 +16,10 @@
  */
 
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { isLoopbackHostname } from '@kilocode/web-shared/lib/loopback-host';
 import type { ScriptOutcome } from '@/scripts/lib/script-outcome';
 
 const DEFAULT_SERVICE_URL = 'http://localhost:8787';
-// The WHATWG URL parser keeps the brackets on an IPv6 hostname.
-const LOOPBACK_HOSTS: Readonly<Record<string, true>> = {
-  localhost: true,
-  '127.0.0.1': true,
-  '[::1]': true,
-  '::1': true,
-};
 
 function resolveServiceUrl(): URL | null {
   let url: URL;
@@ -40,8 +34,9 @@ function resolveServiceUrl(): URL | null {
     console.error('Error: AI_ATTRIBUTION_SERVICE_URL must not contain credentials');
     return null;
   }
-  const loopback = Object.hasOwn(LOOPBACK_HOSTS, url.hostname);
-  if (url.protocol === 'https:' || (url.protocol === 'http:' && loopback)) return url;
+  if (url.protocol === 'https:' || (url.protocol === 'http:' && isLoopbackHostname(url.hostname))) {
+    return url;
+  }
   console.error(
     'Error: AI_ATTRIBUTION_SERVICE_URL must be https, or http on localhost, 127.0.0.1 or [::1]'
   );

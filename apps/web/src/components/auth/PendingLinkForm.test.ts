@@ -8,6 +8,7 @@ import type {
   pendingLinkErrorMessage as PendingLinkErrorMessageFn,
 } from './PendingLinkForm';
 import { installLinkedom } from '@/tests/setup/installLinkedom';
+import { SHARED_AUTH_ERRORS } from './auth-error-classification';
 
 // @swc/jest compiles JSX with the classic runtime, so React must be global
 // for the component and these mock factories.
@@ -26,10 +27,6 @@ jest.mock('next/link', () => ({
   }) => createElement('a', { href, className }, children),
 }));
 
-jest.mock('next-auth/react', () => ({
-  signIn: jest.fn(async () => undefined),
-}));
-
 jest.mock('@/lib/auth/browser-sign-out', () => ({
   useBrowserSignOut: () => async () => true,
 }));
@@ -44,14 +41,6 @@ jest.mock('@/components/auth/SigninButton', () => ({
     onClick?: () => void;
     disabled?: boolean;
   }) => createElement('button', { type: 'button', onClick, disabled }, children),
-}));
-
-jest.mock('@/components/auth/sign-in/PasskeySignInButton', () => ({
-  PasskeySignInButton: () => createElement('button', { type: 'button' }, 'Sign in with a passkey'),
-}));
-
-jest.mock('@/components/auth/sign-in/TurnstileView', () => ({
-  TurnstileView: () => null,
 }));
 
 jest.mock('@/components/profile/SignInMethodCodeDialog', () => {
@@ -180,6 +169,15 @@ describe('pendingLinkErrorMessage', () => {
     expect(message).not.toBe(pendingLinkErrorMessage('SOMETHING-UNKNOWN'));
   });
 
+  test.each(['LINKING-FAILED', 'ACCOUNT-ALREADY-LINKED', 'PROVIDER-ALREADY-LINKED'] as const)(
+    'uses the canonical shared error guidance for %s',
+    code => {
+      const body = SHARED_AUTH_ERRORS[code].body;
+      expect(body.kind).toBe('text');
+      expect(pendingLinkErrorMessage(code)).toBe(body.kind === 'text' ? body.text : '');
+    }
+  );
+
   test('falls back to a generic retryable message for unknown codes', () => {
     expect(pendingLinkErrorMessage('SOMETHING-UNKNOWN')).toContain('Try again');
   });
@@ -198,11 +196,9 @@ describe('PendingLinkForm proof gating', () => {
     expect(text).not.toContain('owner@example.com');
     expect(text).not.toContain('Continue with Google');
     expect(text).not.toContain('Or sign in with a method this account already has');
-    expect(
-      linkHrefs(container).some(href =>
-        href.includes('callbackPath=%2Fapi%2Fauth%2Fpending-link%2Fcomplete')
-      )
-    ).toBe(true);
+    expect(linkHrefs(container)).toContain(
+      '/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3FcallbackPath%3D%252Fapi%252Fauth%252Fpending-link%252Fcomplete'
+    );
   });
 
   test('pre-proof wrong-account banner does not reveal the account email', async () => {
@@ -236,13 +232,15 @@ describe('PendingLinkForm proof gating', () => {
     expect(text).not.toContain('Sign in with an existing method');
   });
 
-  test('proven non-confirm view keeps the per-method sign-in buttons', async () => {
+  test('proven non-confirm view returns from UTS to the pending link', async () => {
     const { container } = await mountForm(provenSummary);
     const text = container.textContent ?? '';
 
     expect(text).toContain('owner@example.com');
-    expect(text).toContain('Continue with Google');
-    expect(text).not.toContain('Sign in with an existing method');
+    expect(text).toContain('Sign in with an existing method');
+    expect(linkHrefs(container)).toContain(
+      '/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3FcallbackPath%3D%252Fapi%252Fauth%252Fpending-link%252Fcomplete'
+    );
   });
 
   test('proven explicit_link confirm view needs no emailed code', async () => {
@@ -266,7 +264,7 @@ describe('PendingLinkForm server-prefetched initialView', () => {
     const text = container.textContent ?? '';
 
     expect(text).toContain('owner@example.com');
-    expect(text).toContain('Continue with Google');
+    expect(text).toContain('Sign in with an existing method');
     expect(text).not.toContain('Loading...');
     expect(fetchMock).not.toHaveBeenCalled();
   });

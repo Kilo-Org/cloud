@@ -463,6 +463,26 @@ const DEV_ROUTES: readonly (readonly [RegExp, string, 'self'?])[] = [
   [/^dev\/member-child-orgs-fixture\//, '(auth)/member-child-orgs-fixture'],
   [/^dev\/integrations-github-manage-fixture/, '(auth)/integrations-github-manage-fixture'],
   [/^dev\/code-reviewer-auto-resolve-fixture\//, '(auth)/code-reviewer-auto-resolve-fixture'],
+  [/^dev\/byok-catalog-mode-fixture\//, '(auth)/byok-catalog-mode-fixture'],
+  [/^dev\/new-session-eligibility-fixture\//, '(auth)/new-session-eligibility-fixture'],
+  [/^dev\/login-methods-fixture\//, '(auth)/login-methods-fixture'],
+  [
+    /^dev\/code-reviewer-excluded-branches-fixture\//,
+    '(auth)/code-reviewer-excluded-branches-fixture',
+  ],
+  [/^dev\/byok-priority-fixture\//, '(auth)/byok-priority-fixture'],
+  [/^dev\/bitbucket-oauth-fixture\//, '(auth)/bitbucket-oauth-fixture'],
+  [/^dev\/feature-adoption-fixture\//, '(auth)/feature-adoption-fixture'],
+  [/^dev\/trigger-skip-if-running-fixture\//, '(auth)/trigger-skip-if-running-fixture'],
+  [/^dev\/runtime-continuation-fixture\//, '(auth)/runtime-continuation-fixture'],
+  [/^dev\/kilo-pass-referrals-fixture\//, '(auth)/kilo-pass-referrals-fixture'],
+  [/^dev\/providers-gateways-fixture\//, '(auth)/providers-gateways-fixture'],
+  [/^dev\/trigger-sandbox-fixture\//, '(auth)/trigger-sandbox-fixture'],
+  [/^dev\/code-reviewer-gitlab-skipped-fixture\//, '(auth)/code-reviewer-gitlab-skipped-fixture'],
+  [/^dev\/code-reviewer-compute-fixture\//, '(auth)/code-reviewer-compute-fixture'],
+  [/^dev\/coding-plan-detail-fixture/, '(auth)/coding-plan-detail-fixture'],
+  [/^dev\/provider-filters-fixture\//, '(auth)/provider-filters-fixture'],
+  [/^dev\/code-reviewer-compute-notice-fixture\//, '(auth)/code-reviewer-compute-notice-fixture'],
 ];
 
 export function linkSegments(link: string): string[] {

@@ -30,7 +30,6 @@ const browserEnv = {
   VERCEL_ENV: process.env.VERCEL_ENV,
   VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
 };
-const hold = process.env.UTS_WEB_AUTHORITY_HOLD;
 const digest = 'b'.repeat(64);
 const actor = 'system:fixture';
 const effects = [
@@ -40,7 +39,6 @@ const effects = [
 let fixture: string | undefined;
 
 async function setup() {
-  process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
   const user = await insertTestUser();
   fixture = user.id;
   await db
@@ -87,8 +85,6 @@ afterEach(async () => {
   else process.env.VERCEL_ENV = browserEnv.VERCEL_ENV;
   if (browserEnv.VERCEL_TARGET_ENV === undefined) delete process.env.VERCEL_TARGET_ENV;
   else process.env.VERCEL_TARGET_ENV = browserEnv.VERCEL_TARGET_ENV;
-  if (hold === undefined) delete process.env.UTS_WEB_AUTHORITY_HOLD;
-  else process.env.UTS_WEB_AUTHORITY_HOLD = hold;
   if (fixture) {
     await db.delete(uts_web_authority_outbox).where(eq(uts_web_authority_outbox.subject, fixture));
     await db

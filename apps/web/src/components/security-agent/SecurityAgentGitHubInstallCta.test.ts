@@ -87,6 +87,7 @@ function contextValue(overrides: Record<string, unknown> = {}) {
     isLoadingPermission: false,
     isEnabled: false,
     configData: undefined,
+    isLoadingRepositories: false,
     allRepositories: [],
     handleSaveConfig: jest.fn(),
     handleToggleEnabled: jest.fn(),
@@ -412,7 +413,7 @@ describe('SecurityConfigPage states', () => {
     expect(props.initialConfig).toMatchObject({
       slaConfig: { critical: 7, high: 30, medium: 45, low: 90 },
       slaEnabled: true,
-      repositorySelectionMode: 'selected',
+      repositorySelectionMode: 'all',
       selectedRepositoryIds: [],
       triageModelSlug: 'triage-override',
       analysisModelSlug: 'legacy-model',
@@ -421,6 +422,19 @@ describe('SecurityConfigPage states', () => {
       slaNotificationWarningDays: 3,
       newFindingNotificationsEnabled: false,
     });
+  });
+
+  it('forwards the repository loading state to the settings form', () => {
+    mockUseSecurityAgent.mockReturnValue(
+      contextValue({ hasIntegration: true, isLoadingRepositories: true })
+    );
+
+    renderToStaticMarkup(React.createElement(SecurityConfigPage));
+
+    const props = mockSecurityConfigFormProps.mock.calls.at(-1)?.[0] as {
+      viewState: { isLoadingRepositories?: boolean };
+    };
+    expect(props.viewState.isLoadingRepositories).toBe(true);
   });
 
   it('hydrates default settings when config data is missing', () => {
@@ -436,10 +450,10 @@ describe('SecurityConfigPage states', () => {
     expect(props.initialConfig).toMatchObject({
       slaConfig: { critical: 15, high: 30, medium: 45, low: 90 },
       slaEnabled: true,
-      repositorySelectionMode: 'selected',
+      repositorySelectionMode: 'all',
       selectedRepositoryIds: [],
       analysisMode: 'auto',
-      autoRemediationRequireApproval: true,
+      autoRemediationRequireApproval: false,
       slaNotificationsEnabled: false,
       slaNotificationWarningDays: 3,
     });

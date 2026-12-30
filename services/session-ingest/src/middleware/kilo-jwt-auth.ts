@@ -1,3 +1,4 @@
+import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
 import { findActiveDeviceSession } from '@kilocode/worker-utils/device-session-auth';
 import { createMiddleware } from 'hono/factory';
 import { extractBearerToken, hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
@@ -304,8 +305,6 @@ function isUtsFamily(token: string | null | undefined): boolean {
   return !!token && userBearerFamily(token) === 'uts';
 }
 
-const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 function readLegacyRuntimeAdmissionSource(value: unknown): 'user' | 'automation' | undefined {
   if (typeof value !== 'object' || value === null || !('source' in value)) return undefined;
   const { source } = value as { source?: unknown };
@@ -398,6 +397,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     // feed before the socket exists; an unverifiable feed is retryable, never admitted.
     // The device-session lookup is independent of that recheck, so start both before awaiting
     // either and still decide the UTS check first, preserving the error precedence below.
+    const ctx = requestContext(c);
     const deviceActive = consumed.deviceSessionId
       ? findActiveDeviceSession(
           c.env.HYPERDRIVE.connectionString,
@@ -406,11 +406,21 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         )
       : null;
     // The UTS check may refuse and return before the device lookup settles; keep its rejection
-    // observed so it can never surface as an unhandled rejection.
-    if (deviceActive) void deviceActive.catch(() => {});
+    // observed and attributed, and hold the isolate open until the delayed failure is logged.
+    if (deviceActive) {
+      const observedDeviceActive = deviceActive.catch(() => {
+        console.error(
+          JSON.stringify({
+            event: 'device_session_check_failed',
+            receiver: 'session-ingest',
+            stage: 'ticket_redeem',
+          })
+        );
+      });
+      ctx?.waitUntil(observedDeviceActive);
+    }
 
     if (consumed.session) {
-      const ctx = requestContext(c);
       const check = await checkUtsSession(
         c.env,
         consumed.session,
@@ -446,13 +456,6 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       try {
         active = await deviceActive;
       } catch {
-        console.error(
-          JSON.stringify({
-            event: 'device_session_check_failed',
-            receiver: 'session-ingest',
-            stage: 'ticket_redeem',
-          })
-        );
         return c.json({ success: false, error: 'Service temporarily unavailable' }, 503);
       }
       if (!active) {
@@ -689,7 +692,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         allowVerifiedPayload: payload => {
           if (
             payload.organizationId !== undefined &&
-            !ORGANIZATION_ID_PATTERN.test(payload.organizationId)
+            !canonicalOrganizationIdSchema.safeParse(payload.organizationId).success
           ) {
             malformedOrganizationRefusal.present = true;
             return false;
@@ -720,7 +723,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         allowVerifiedPayload: payload => {
           if (
             payload.organizationId !== undefined &&
-            !ORGANIZATION_ID_PATTERN.test(payload.organizationId)
+            !canonicalOrganizationIdSchema.safeParse(payload.organizationId).success
           ) {
             malformedOrganizationRefusal.present = true;
             return false;
@@ -861,12 +864,13 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
   );
   let legacyOrganizationId: string | undefined;
   if (auth.organizationId !== undefined) {
-    if (!ORGANIZATION_ID_PATTERN.test(auth.organizationId)) {
+    const parsedOrganizationId = canonicalOrganizationIdSchema.safeParse(auth.organizationId);
+    if (!parsedOrganizationId.success) {
       if (cliWebsocketUpgrade) return rejectCliWebsocket('invalid-token');
       const response = c.json({ success: false, error: 'Invalid or expired token' }, 401);
       return activeRead ? observeActiveSessionsAuthRefusal(response, 'payload_refused') : response;
     }
-    legacyOrganizationId = auth.organizationId.toLowerCase();
+    legacyOrganizationId = parsedOrganizationId.data;
   }
 
   if (legacyOrganizationId !== undefined) {

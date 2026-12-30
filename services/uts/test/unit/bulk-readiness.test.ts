@@ -10,7 +10,7 @@ import pg from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DRIZZLE_DIR } from '../../scripts/migrator';
 import type * as ClientModule from '../../src/db/client';
-import { IdentityStore, type WaitUntil } from '../../src/db/client';
+import { IdentityStore, IdentityStoreError, type WaitUntil } from '../../src/db/client';
 import type { Env, UtsConfig } from '../../src/env';
 import { bulkReadinessDeps } from '../../src/subjects/bulk-readiness';
 import { renewReadiness } from '../../src/subjects/readiness-store';
@@ -319,6 +319,7 @@ describe('bulkReadinessDeps renew', () => {
   });
 
   it('returns null on a bootstrap constraint failure after one connection', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const { client } = fakeClient(query => {
       if (isInsert(query.text)) {
         throw Object.assign(new pg.DatabaseError('check violated', 0, 'error'), {
@@ -336,5 +337,156 @@ describe('bulkReadinessDeps renew', () => {
 
     expect(await bulk.renew(heartbeat)).toBeNull();
     expect(connections()).toBe(1);
+    expect(errors).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(errors.mock.calls[0]?.[0] as string)).toEqual({
+      event: 'uts.bulk_readiness.failed',
+      operation: 'renew',
+      error: 'IdentityStoreError',
+      failure: 'permanent',
+      sqlState: '23514',
+      constraint: 'web_authority_readiness_environment_check',
+    });
+    errors.mockRestore();
+  });
+});
+
+describe('bulkReadinessDeps failure logging', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    dbClient.withIdentityStore.mockReset();
+  });
+
+  const permanentError = new IdentityStoreError('permanent', {
+    sqlState: '23514',
+    constraint: 'web_authority_readiness_environment_check',
+    table: 'web_authority_readiness',
+    systemCode: undefined,
+  });
+  const retryableError = new IdentityStoreError('retryable', {
+    sqlState: undefined,
+    constraint: undefined,
+    table: undefined,
+    systemCode: 'ETIMEDOUT',
+  });
+  const connectionDetail = 'postgres://primary/readiness-test';
+  const genericError = new Error(`connection failed: ${connectionDetail}`);
+  const nonErrorThrow = `raw failure: ${connectionDetail}`;
+
+  const cases = [
+    {
+      name: 'a retryable IdentityStoreError',
+      error: retryableError,
+      fields: {
+        error: 'IdentityStoreError',
+        failure: 'retryable',
+        systemCode: 'ETIMEDOUT',
+      },
+    },
+    {
+      name: 'a permanent IdentityStoreError',
+      error: permanentError,
+      fields: {
+        error: 'IdentityStoreError',
+        failure: 'permanent',
+        sqlState: '23514',
+        constraint: 'web_authority_readiness_environment_check',
+        table: 'web_authority_readiness',
+      },
+    },
+    {
+      name: 'a generic Error',
+      error: genericError,
+      fields: { error: 'Error' },
+    },
+    {
+      name: 'a non-Error throw',
+      error: nonErrorThrow,
+      fields: { error: 'unknown' },
+    },
+  ];
+
+  function assertFailureLog(
+    calls: readonly unknown[][],
+    operation: 'ready' | 'renew',
+    fields: Record<string, string | undefined>
+  ) {
+    expect(calls).toHaveLength(1);
+    const call = calls[0];
+    expect(call).toHaveLength(1);
+    const line = call?.[0];
+    expect(typeof line).toBe('string');
+    expect(JSON.parse(line as string)).toEqual({
+      event: 'uts.bulk_readiness.failed',
+      operation,
+      ...fields,
+    });
+    expect(line).not.toContain(connectionDetail);
+    expect(line).not.toContain('postgres://');
+  }
+
+  it.each(cases)(
+    'ready logs $name without leaking error text and returns false',
+    async ({ error, fields }) => {
+      dbClient.withIdentityStore.mockRejectedValue(error);
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const bulk = bulkReadinessDeps(env, config, context);
+      if (bulk === null) throw new Error('bulk readiness was not admitted');
+
+      expect(await bulk.ready()).toBe(false);
+      assertFailureLog(errors.mock.calls, 'ready', fields);
+    }
+  );
+
+  it.each(cases)(
+    'renew logs $name without leaking error text and returns null',
+    async ({ error, fields }) => {
+      dbClient.withIdentityStore.mockRejectedValue(error);
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const bulk = bulkReadinessDeps(env, config, context);
+      if (bulk === null) throw new Error('bulk readiness was not admitted');
+
+      expect(await bulk.renew(heartbeat)).toBeNull();
+      assertFailureLog(errors.mock.calls, 'renew', fields);
+    }
+  );
+
+  it('does not log on ready success or not-ready results', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const bulk = bulkReadinessDeps(env, config, context);
+    if (bulk === null) throw new Error('bulk readiness was not admitted');
+
+    const ready = fakeClient(query =>
+      isSelect(query.text) ? [{ environment: 'production' }] : undefined
+    );
+    wireStore(new IdentityStore(ready.client as unknown as pg.Client));
+    expect(await bulk.ready()).toBe(true);
+    expect(errors).not.toHaveBeenCalled();
+
+    const notReady = fakeClient(() => []);
+    wireStore(new IdentityStore(notReady.client as unknown as pg.Client));
+    expect(await bulk.ready()).toBe(false);
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it('does not log on renew accepted or refused results', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const bulk = bulkReadinessDeps(env, config, context);
+    if (bulk === null) throw new Error('bulk readiness was not admitted');
+
+    const accepted = fakeClient(query => {
+      if (isUpdate(query.text)) return [{ generation: '7' }];
+      if (isSelect(query.text) && query.text.includes('clock_timestamp()')) {
+        return [{ environment: 'production' }];
+      }
+      return undefined;
+    });
+    wireStore(new IdentityStore(accepted.client as unknown as pg.Client));
+    expect(await bulk.renew(heartbeat)).toBe('accepted');
+    expect(errors).not.toHaveBeenCalled();
+
+    const refused = fakeClient(query => (isUpdate(query.text) ? [{ generation: '7' }] : []));
+    wireStore(new IdentityStore(refused.client as unknown as pg.Client));
+    expect(await bulk.renew(heartbeat)).toBe('refused');
+    expect(errors).not.toHaveBeenCalled();
   });
 });

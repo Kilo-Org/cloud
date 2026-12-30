@@ -162,8 +162,6 @@ describe('service-account-service identity helpers', () => {
   });
 
   it('enqueues revoke and membership-removed authority events on deletion without copy markers, and enqueues nothing on suspension', async () => {
-    const prevHold = process.env.UTS_WEB_AUTHORITY_HOLD;
-    process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
     const owner = await insertTestUser();
     const org = await createTestOrganization('SA lifecycle', owner.id, 0);
     const account = await createOrganizationServiceAccount({
@@ -211,8 +209,6 @@ describe('service-account-service identity helpers', () => {
           .where(eq(uts_account_import_outbox.user_id, account.kilo_user_id))
       ).toEqual([]);
     } finally {
-      if (prevHold === undefined) delete process.env.UTS_WEB_AUTHORITY_HOLD;
-      else process.env.UTS_WEB_AUTHORITY_HOLD = prevHold;
       await db
         .delete(uts_account_import_outbox)
         .where(eq(uts_account_import_outbox.user_id, account.kilo_user_id));

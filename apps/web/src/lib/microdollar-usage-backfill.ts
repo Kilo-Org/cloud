@@ -8,11 +8,12 @@ import {
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { KNOWN_READ_REPLICA_COUNT } from '@kilocode/web-shared/lib/read-replicas';
 import { collectReplicationHealth } from '@/lib/replication-health';
-import { ingestSafety } from '@/lib/usage-backfill-ingest';
+import { INGEST_PROBE_BUDGET_MS, ingestSafety } from '@/lib/usage-backfill-ingest';
 import { BackfillPacing, maxBackfillBatches, RUN_BUDGET_MS } from '@/lib/usage-backfill-pacing';
 import { createBackfillTelemetry, type BackfillTelemetry } from '@/lib/usage-backfill-telemetry';
 
 export const SETTLE_INTERVAL = sql`interval '1 hour'`;
+const HEALTH_RECHECK_MS = 20_000;
 
 type Cursor = { cursor_at: string; cursor_id: string | null; end_at: string };
 type CopyResult = {
@@ -133,9 +134,20 @@ export async function backfillUsageBatch(
   });
 }
 
-async function safeToCopy(db: DrizzleDatabase, telemetry: BackfillTelemetry) {
+async function checkSafety(db: DrizzleDatabase, telemetry: BackfillTelemetry, deadline: number) {
+  if (Date.now() + INGEST_PROBE_BUDGET_MS > deadline) return { stop: 'budget' } as const;
+
+  // Join both probes before releasing the cron lock, even if one fails: ingest
+  // may still be publishing recovery state. Keep ingest stops first as before.
+  const [ingest, replication] = await Promise.allSettled([
+    ingestSafety(telemetry, deadline),
+    collectReplicationHealth().then(health => ({ health, checkedAt: Date.now() })),
+  ]);
+  if (ingest.status === 'rejected') throw ingest.reason;
+  if (ingest.value.stop !== null) return ingest.value;
   telemetry.context.phase = 'replication';
-  const health = await collectReplicationHealth();
+  if (replication.status === 'rejected') throw replication.reason;
+  const { health, checkedAt } = replication.value;
   // Disabling read routing also suppresses the probe but does not stop WAL delivery.
   // Never increase write load while a physical replica cannot be monitored.
   const expectedReplicas = KNOWN_READ_REPLICA_COUNT - health.disabledReplicas.length;
@@ -164,7 +176,10 @@ async function safeToCopy(db: DrizzleDatabase, telemetry: BackfillTelemetry) {
         replica.receive_replay_gap_bytes === null ? null : Number(replica.receive_replay_gap_bytes),
     })),
   });
-  if (!safe) return health.disabledReplicas.length ? 'replica_disabled' : 'replication';
+  if (!safe) {
+    return { stop: health.disabledReplicas.length ? 'replica_disabled' : 'replication' } as const;
+  }
+  if (Date.now() >= deadline) return { stop: 'budget' } as const;
   // Migration 0552 schedules an insert vacuum every 500k rows. Don't let multiple
   // cycles pile up while the previous partition is still freezing.
   telemetry.context.phase = 'vacuum';
@@ -178,13 +193,22 @@ async function safeToCopy(db: DrizzleDatabase, telemetry: BackfillTelemetry) {
   `);
   const maxInsertsSinceVacuum = Math.max(0, ...partitions.map(p => p.insertsSinceVacuum));
   telemetry.log('vacuum', { maxInsertsSinceVacuum, partitions });
-  return maxInsertsSinceVacuum >= 1_500_000 ? 'vacuum' : null;
+  if (maxInsertsSinceVacuum >= 1_500_000) return { stop: 'vacuum' } as const;
+  // A slower ingest or vacuum check must not extend the replica sample's lifetime.
+  return {
+    stop: null,
+    expiresAt: Math.min(ingest.value.expiresAt, checkedAt + HEALTH_RECHECK_MS),
+  } as const;
 }
 
-export async function runUsageBackfill(db: DrizzleDatabase, telemetry = createBackfillTelemetry()) {
+export async function runUsageBackfill(
+  db: DrizzleDatabase,
+  telemetry = createBackfillTelemetry(),
+  budgetMs = RUN_BUDGET_MS
+) {
   const { context, log } = telemetry;
   context.phase = 'checkpoint';
-  const deadline = Date.now() + RUN_BUDGET_MS;
+  const deadline = Date.now() + Math.max(0, budgetMs);
   const {
     rows: [state],
   } = await db.execute<{
@@ -226,14 +250,15 @@ export async function runUsageBackfill(db: DrizzleDatabase, telemetry = createBa
   };
   while (progress.batches < maxBatches && Date.now() < deadline) {
     if (Date.now() >= nextProbe) {
-      const ingest = await ingestSafety(telemetry, deadline);
-      if (ingest.stop === 'budget') break;
-      if (ingest.stop !== null) return { status: 'unsafe', stop: ingest.stop, ...progress };
-      if (Date.now() >= deadline) break;
-      const stop = await safeToCopy(db, telemetry);
+      const safety = await checkSafety(db, telemetry, deadline);
+      if (safety.stop === 'budget') break;
       // Only operators change paused. End this run and probe again next minute.
-      if (stop) return { status: 'unsafe', stop, ...progress };
-      nextProbe = Math.min(Date.now() + 20_000, ingest.expiresAt);
+      if (safety.stop !== null) return { status: 'unsafe', stop: safety.stop, ...progress };
+      // Pull the last recheck forward to the start of the final safety window.
+      // Even a 10s pacing interval then leaves room for the full 8s ingest probe.
+      const checkedAt = Date.now();
+      const finalWindow = deadline - HEALTH_RECHECK_MS;
+      nextProbe = Math.min(checkedAt < finalWindow ? finalWindow : deadline, safety.expiresAt);
       if (Date.now() >= deadline) break;
       if (Date.now() >= nextProbe) continue;
     }

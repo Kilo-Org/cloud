@@ -1,11 +1,14 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { UTS_GRANT_TYPES, utsScopeEntry } from '@kilocode/uts-contracts';
 import type pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { identityStoreAccount } from '../../src/account/store';
 import { identityStoreAttestations } from '../../src/attest/store';
 import { IdentityStore } from '../../src/db/client';
-import { personalGrantRefOf } from '../../src/grants/personal-sso';
+import {
+  personalGrantRefOf,
+  resetObservePersonalDomainSsoCache,
+} from '../../src/grants/personal-sso';
 import { lookupPatHash } from '../../src/pat/lookup';
 import { lookupPat } from '../../src/db/lookups';
 import {
@@ -57,6 +60,7 @@ beforeAll(async () => {
   });
 });
 afterAll(() => db.drop());
+beforeEach(() => resetObservePersonalDomainSsoCache());
 
 const environment = 'development' as const;
 const sha256 = (value: string) => createHash('sha256').update(value).digest();
@@ -685,6 +689,7 @@ describe('personal grant domain SSO', () => {
   it('allows a domain-answer failure under observe and retries it under enforce', async () => {
     const accountId = await insertAccountWithEmail(`user-${randomUUID()}@plain.example`);
     const fixture = await personalGrant(observeGrants, accountId);
+    resetObservePersonalDomainSsoCache();
     const unavailablePorts = { orgs: authorityFixture.orgs, sso: unavailableSsoAuthority };
     const observeUnavailable = identityStoreGrants(new IdentityStore(app), unavailablePorts);
     const enforceUnavailable = identityStoreGrants(new IdentityStore(app), unavailablePorts, {
@@ -1009,5 +1014,198 @@ describe('personal device-code exchange domain SSO', () => {
     } finally {
       await patClient.end();
     }
+  });
+
+  it('stamps personal PAT SSO provenance from an active refresh grant and rejects forged or revoked provenance', async () => {
+    const { domain, proof } = ssoDomain();
+    const ssoOrganizationId = proof.workosOrganizationId;
+    const ssoConnectionId = proof.workosConnectionId;
+    if (ssoOrganizationId === null) throw new Error('expected SSO organization');
+    const email = `pat-refresh-sso@${domain}`;
+    const accountId = await insertAccountWithEmail(email);
+    const session = await browserSession(accountId, proof);
+    await owner.query('UPDATE uts.browser_sessions SET proven_auth_time = now() WHERE id = $1', [
+      session.id,
+    ]);
+    const fixture = await personalGrant(enforceGrants, accountId, session);
+    const grant = await owner.query<{ device_session_id: string }>(
+      'SELECT device_session_id FROM uts.refresh_grants WHERE id = $1',
+      [fixture.exchange.grantId]
+    );
+    const deviceSessionId = grant.rows[0].device_session_id;
+
+    const patClient = await db.connect('uts_pat_a');
+    try {
+      const accountStore = identityStoreAccount(
+        new IdentityStore(app),
+        authorityFixture.ports,
+        undefined,
+        { personalDomainSsoMode: 'enforce' }
+      );
+      const rawHash = sha256(token());
+      const created = await accountStore.createPat({
+        environment,
+        accountId,
+        grantId: fixture.exchange.grantId,
+        kid: 'test-kid',
+        orgId: null,
+        name: 'SSO Refresh Personal PAT',
+        tokenHash: rawHash,
+        lastFour: 'Ab12',
+        scope: 'gateway:models.read',
+        lifetimeDays: 30,
+      });
+      expect(created.outcome).toBe('created');
+      if (created.outcome === 'created') {
+        expect(created.ssoOrg).toBe(proof.workosOrganizationId);
+        const persisted = await owner.query(
+          `SELECT p.org_id, p.sso_organization_id, p.sso_connection_id,
+                  g.browser_session_id, g.device_session_id
+           FROM uts.personal_access_tokens AS p
+           JOIN uts.gate_passes AS g ON g.id = p.gate_pass_id
+           WHERE p.id = $1`,
+          [created.id]
+        );
+        expect(persisted.rows).toEqual([
+          {
+            org_id: null,
+            sso_organization_id: proof.workosOrganizationId,
+            sso_connection_id: proof.workosConnectionId,
+            browser_session_id: null,
+            device_session_id: deviceSessionId,
+          },
+        ]);
+      }
+
+      const patDb = new IdentityStore(patClient);
+      const lookup = await lookupPatHash(
+        rawHash.toString('hex'),
+        async hash => {
+          const row = await lookupPat(patDb, hash);
+          if (row === null) return null;
+          return {
+            patId: row.pat_id,
+            accountId: row.account_id,
+            audience: row.audience,
+            scope: row.scope,
+            scopes: row.scopes,
+            orgId: row.org_id,
+            ssoOrg: row.sso_organization_id,
+            ssoConnectionId: row.sso_connection_id,
+            primaryEmail: row.primary_email,
+            expiresAt: row.expires_at,
+          };
+        },
+        10,
+        undefined,
+        Date.now(),
+        undefined,
+        authorityFixture.sso,
+        {
+          personalDomainSsoMode: 'enforce',
+          primaryEmailLookup: async () => email,
+        }
+      );
+      expect(lookup.status).toBe('found');
+    } finally {
+      await patClient.end();
+    }
+
+    const insertWithProvenance = async (input: {
+      ownerAccountId: string;
+      passDeviceSessionId: string;
+      ssoOrganizationId: string;
+      ssoConnectionId: string;
+    }) => {
+      await app.query('BEGIN');
+      try {
+        const pass = await app.query<{ id: string }>(
+          `INSERT INTO uts.gate_passes (account_id, device_session_id, tier, action,
+             satisfied_by, expires_at, status, consumed_at)
+           VALUES ($1, $2, 'b', 'pat_create', '{recent_sign_in}', now() + interval '10 minutes',
+             'consumed', now())
+           RETURNING id`,
+          [input.ownerAccountId, input.passDeviceSessionId]
+        );
+        await app.query(
+          `INSERT INTO uts.personal_access_tokens
+             (account_id, name, token_hash, last_four, audience, scope, scopes, org_id,
+              sso_organization_id, sso_connection_id, gate_pass_id, expires_at)
+           VALUES ($1, 'forged-sso', $2, 'abcd', 'kilo-gateway', 'kilo-gateway:inference',
+             '{kilo-gateway:inference}', NULL, $3, $4, $5, now() + interval '30 days')`,
+          [
+            input.ownerAccountId,
+            randomBytes(32),
+            input.ssoOrganizationId,
+            input.ssoConnectionId,
+            pass.rows[0].id,
+          ]
+        );
+        await app.query('COMMIT');
+      } catch (error) {
+        await app.query('ROLLBACK');
+        throw error;
+      }
+    };
+    const expectProvenanceRejected = (input: Parameters<typeof insertWithProvenance>[0]) =>
+      expect(insertWithProvenance(input)).rejects.toMatchObject({
+        code: '23514',
+        message: 'PAT SSO provenance must match the gate pass session',
+      });
+
+    await expectProvenanceRejected({
+      ownerAccountId: accountId,
+      passDeviceSessionId: deviceSessionId,
+      ssoOrganizationId: `workos_${randomUUID()}`,
+      ssoConnectionId,
+    });
+
+    await expectProvenanceRejected({
+      ownerAccountId: accountId,
+      passDeviceSessionId: deviceSessionId,
+      ssoOrganizationId,
+      ssoConnectionId: `conn_${randomUUID()}`,
+    });
+
+    const otherDeviceSessionId = await insertDeviceSession(owner, accountId);
+    await expectProvenanceRejected({
+      ownerAccountId: accountId,
+      passDeviceSessionId: otherDeviceSessionId,
+      ssoOrganizationId,
+      ssoConnectionId,
+    });
+
+    const otherAccountId = await insertAccountWithEmail(`other-${randomUUID()}@${domain}`);
+    const otherSession = await browserSession(otherAccountId, proof);
+    await owner.query('UPDATE uts.browser_sessions SET proven_auth_time = now() WHERE id = $1', [
+      otherSession.id,
+    ]);
+    const otherFixture = await personalGrant(enforceGrants, otherAccountId, otherSession);
+    // Keep the other account's active SSO grant on the pass owner's device session so the fresh
+    // gate passes and only the refresh-grant account predicate rejects the provenance.
+    const crossAccountDeviceSessionId = await insertDeviceSession(owner, accountId);
+    await owner.query('UPDATE uts.refresh_grants SET device_session_id = $2 WHERE id = $1', [
+      otherFixture.exchange.grantId,
+      crossAccountDeviceSessionId,
+    ]);
+    await expectProvenanceRejected({
+      ownerAccountId: accountId,
+      passDeviceSessionId: crossAccountDeviceSessionId,
+      ssoOrganizationId,
+      ssoConnectionId,
+    });
+
+    await owner.query(
+      `UPDATE uts.refresh_grants
+       SET status = 'revoked', revoked_at = now(), revoke_reason = 'sign_out'
+       WHERE id = $1`,
+      [fixture.exchange.grantId]
+    );
+    await expectProvenanceRejected({
+      ownerAccountId: accountId,
+      passDeviceSessionId: deviceSessionId,
+      ssoOrganizationId,
+      ssoConnectionId,
+    });
   });
 });

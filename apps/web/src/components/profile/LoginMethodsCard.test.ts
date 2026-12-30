@@ -28,11 +28,6 @@ jest.mock('@tanstack/react-query', () => ({
   useMutation: (options: LinkMutationOptions) => mockUseMutation(options),
 }));
 
-const mockSignIn = jest.fn();
-jest.mock('next-auth/react', () => ({
-  signIn: (...args: unknown[]) => mockSignIn(...args),
-}));
-
 jest.mock('./SignInMethodCodeDialog', () => ({
   SignInMethodCodeDialog: () => null,
 }));
@@ -41,13 +36,16 @@ const { LoginMethodsCard } = require('./LoginMethodsCard') as {
   LoginMethodsCard: typeof LoginMethodsCardComponent;
 };
 
-function renderCard(callbackPath?: string): LinkMutationOptions {
+function renderCard(
+  callbackPath?: string,
+  onError: (error: string) => void = () => undefined
+): LinkMutationOptions {
   mockUseMutation.mockClear();
   renderToStaticMarkup(
     createElement(LoginMethodsCard, {
       primaryEmail: 'user@example.com',
       providers: [],
-      onError: () => undefined,
+      onError,
       codeChallenge: null,
       onCodeChallengeChange: () => undefined,
       ...(callbackPath === undefined ? {} : { callbackPath }),
@@ -62,29 +60,26 @@ describe('LoginMethodsCard link start', () => {
   const assign = jest.fn();
   beforeEach(() => {
     assign.mockReset();
-    mockSignIn.mockReset();
     Object.assign(globalThis, { window: { location: { assign } } });
   });
   afterEach(() => {
     Reflect.deleteProperty(globalThis, 'window');
   });
 
-  it('follows the issuer link start a UTS session answers, without NextAuth', () => {
+  it('follows the issuer link start a UTS session answers', () => {
     const url = 'https://issuer.example.test/signin/oauth/github/start?intent=link&handoff=x';
     renderCard().onSuccess({ success: true, redirectUrl: url }, { provider: 'github' });
     expect(assign).toHaveBeenCalledWith(url);
-    expect(mockSignIn).not.toHaveBeenCalled();
   });
 
-  it('keeps the NextAuth provider start when no redirect comes back', () => {
-    renderCard('/app-shell/connected-accounts').onSuccess(
+  it('reports LINKING-FAILED when no redirect comes back', () => {
+    const onError = jest.fn();
+    renderCard('/app-shell/connected-accounts', onError).onSuccess(
       { success: true },
       { provider: 'github' }
     );
     expect(assign).not.toHaveBeenCalled();
-    expect(mockSignIn).toHaveBeenCalledWith('github', {
-      callbackUrl: '/app-shell/connected-accounts?linked=github',
-    });
+    expect(onError).toHaveBeenCalledWith('LINKING-FAILED');
   });
 });
 

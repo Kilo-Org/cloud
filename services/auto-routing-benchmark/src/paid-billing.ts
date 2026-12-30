@@ -10,6 +10,7 @@ import {
   CUSTOM_ROUTER_POOL_PINS_PATH,
   CustomRouterPoolPinsRequestSchema,
   CustomRouterPoolPinsResponseSchema,
+  CustomRouterPoolPinsSkippedReasonSchema,
   isCustomRouterPoolPinsSkippedReasonAdoption,
   type CustomRouterPoolPinsRequest,
   type CustomRouterPoolPinsResponse,
@@ -42,9 +43,12 @@ import {
   STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
   webInternalSender,
   webInternalCredential,
+  type WebInternalCredentialFailure,
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
 import { stsBrokerProof, readAutoRoutingBenchmarkSecret, type StsBrokerEnv } from './secrets';
+import { formatError } from './error-log';
+import { currentTraceContext, traceLogFields, withTraceHeaders } from './trace';
 
 const DELIVERY_TIMEOUT_MS = 10_000;
 
@@ -62,6 +66,30 @@ export type PaidBillingEnv = Omit<WebInternalAuthEnv, 'STS'> &
     STS_ENVIRONMENT?: string;
   };
 
+type PoolPinsDeliveryFailureReason =
+  | 'credential_unavailable'
+  | 'fetch_failed'
+  | 'http_error'
+  | 'invalid_json'
+  | 'invalid_response';
+
+/** Bounded failure attribution for a pool-pin delivery; never includes ids or payloads. */
+function logPoolPinsDeliveryFailed(input: {
+  reason: PoolPinsDeliveryFailureReason;
+  aliasCount: number;
+  status?: number;
+  credentialReason?: WebInternalCredentialFailure;
+  error?: string;
+}): void {
+  console.warn(
+    JSON.stringify({
+      event: 'benchmark_paid_pool_pins_delivery_failed',
+      ...input,
+      ...traceLogFields(currentTraceContext()),
+    })
+  );
+}
+
 async function deliverPaidPoolPins(
   env: PaidBillingEnv,
   body: CustomRouterPoolPinsRequest,
@@ -69,6 +97,7 @@ async function deliverPaidPoolPins(
   ctx?: SecretsExecutionContext
 ): Promise<{ ok: true; response: CustomRouterPoolPinsResponse } | { ok: false; error: string }> {
   const url = new URL(CUSTOM_ROUTER_POOL_PINS_PATH, env.KILO_WEB_API_BASE_URL).href;
+  const aliasCount = body.aliases.length;
   // Production and the local stack send a `web:auto-routing.pool-pins.write` STS token; any other
   // development deployment sends the internal secret. Without one the intent stays pending.
   const credential = await webInternalCredential(
@@ -82,6 +111,11 @@ async function deliverPaidPoolPins(
     { brokerProof: () => stsBrokerProof(env) }
   );
   if (credential.kind === 'unavailable') {
+    logPoolPinsDeliveryFailed({
+      reason: 'credential_unavailable',
+      aliasCount,
+      credentialReason: credential.reason,
+    });
     return { ok: false, error: `pool pins credential ${credential.reason}` };
   }
   let response: Response;
@@ -89,20 +123,46 @@ async function deliverPaidPoolPins(
     response = await fetchImpl(url, {
       method: 'POST',
       redirect: 'manual',
-      headers: { 'content-type': 'application/json', [credential.header]: credential.value },
+      headers: withTraceHeaders(
+        { 'content-type': 'application/json', [credential.header]: credential.value },
+        currentTraceContext()
+      ),
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
     });
   } catch (error) {
+    logPoolPinsDeliveryFailed({
+      reason: 'fetch_failed',
+      aliasCount,
+      error: formatError(error).error,
+    });
     return { ok: false, error: error instanceof Error ? error.message : 'pool pins fetch failed' };
   }
-  if (!response.ok) return { ok: false, error: `pool pins HTTP ${response.status}` };
-  const parsed = CustomRouterPoolPinsResponseSchema.safeParse(
-    await response.json().catch(() => null)
-  );
-  return parsed.success
-    ? { ok: true, response: parsed.data }
-    : { ok: false, error: 'pool pins response shape is invalid' };
+  if (!response.ok) {
+    logPoolPinsDeliveryFailed({ reason: 'http_error', aliasCount, status: response.status });
+    return { ok: false, error: `pool pins HTTP ${response.status}` };
+  }
+  let payload: unknown = null;
+  try {
+    payload = await response.json();
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      logPoolPinsDeliveryFailed({ reason: 'invalid_json', aliasCount });
+      return { ok: false, error: 'pool pins response shape is invalid' };
+    }
+    logPoolPinsDeliveryFailed({
+      reason: 'fetch_failed',
+      aliasCount,
+      error: formatError(error).error,
+    });
+    return { ok: false, error: 'pool pins response shape is invalid' };
+  }
+  const parsed = CustomRouterPoolPinsResponseSchema.safeParse(payload);
+  if (!parsed.success) {
+    logPoolPinsDeliveryFailed({ reason: 'invalid_response', aliasCount });
+    return { ok: false, error: 'pool pins response shape is invalid' };
+  }
+  return { ok: true, response: parsed.data };
 }
 
 /**
@@ -383,6 +443,81 @@ export async function publishPaidPoolPins(
   return { outcome: 'delivered', applied };
 }
 
+type PoolPinsAbandonmentReason =
+  | 'request_missing'
+  | 'quote_missing'
+  | 'plan_invalid'
+  | 'no_usable_targets'
+  | 'serving_evidence_gone'
+  | 'serving_evidence_pending_no_progress'
+  | 'pins_payload_invalid'
+  | 'pool_changed'
+  | 'pin_not_adopted'
+  | 'pin_delivery_unaccounted'
+  | 'pin_target_withdrawn'
+  | 'unknown';
+
+type PoolPinsAbandonmentClassification = {
+  reason: PoolPinsAbandonmentReason;
+  skippedReason?: string;
+};
+
+/** Classify an abandonment reason into the bounded log vocabulary, never echoing dynamic names. */
+function classifyPoolPinsAbandonment(error: string): PoolPinsAbandonmentClassification {
+  switch (error) {
+    case 'benchmark request row is missing':
+      return { reason: 'request_missing' };
+    case 'quote_missing':
+      return { reason: 'quote_missing' };
+    case 'plan_invalid':
+      return { reason: 'plan_invalid' };
+    case PINS_NO_USABLE_TARGET:
+      return { reason: 'no_usable_targets' };
+    case PINS_EVIDENCE_GONE:
+      return { reason: 'serving_evidence_gone' };
+    case `${PINS_EVIDENCE_PENDING}:no_progress`:
+      return { reason: 'serving_evidence_pending_no_progress' };
+    case 'pins_payload_invalid':
+      return { reason: 'pins_payload_invalid' };
+    case PINS_POOL_CHANGED:
+      return { reason: 'pool_changed' };
+    default:
+      break;
+  }
+  if (error.startsWith('pin_not_adopted:')) {
+    const skipped = CustomRouterPoolPinsSkippedReasonSchema.safeParse(
+      error.slice('pin_not_adopted:'.length)
+    );
+    return skipped.success
+      ? { reason: 'pin_not_adopted', skippedReason: skipped.data }
+      : { reason: 'pin_not_adopted' };
+  }
+  if (error.startsWith('pin_delivery_unaccounted:')) return { reason: 'pin_delivery_unaccounted' };
+  if (error.startsWith('pin_target_withdrawn:')) return { reason: 'pin_target_withdrawn' };
+  return { reason: 'unknown' };
+}
+
+/** Bounded abandonment attribution for a closed pool-pin intent; never includes ids or aliases. */
+function logPoolPinsAbandoned(input: {
+  error: string;
+  pinOnly: boolean;
+  applied: number;
+  attempts: number;
+}): void {
+  const { reason, skippedReason } = classifyPoolPinsAbandonment(input.error);
+  console.warn(
+    JSON.stringify({
+      event: 'benchmark_paid_pool_pins_abandoned',
+      reason,
+      ...(skippedReason === undefined ? {} : { skippedReason }),
+      pinOnly: input.pinOnly,
+      applied: input.applied,
+      attempts: input.attempts,
+      ...traceLogFields(currentTraceContext()),
+    })
+  );
+}
+
 /**
  * Close an intent whose confirmed effect can never be adopted. Deliberately not `delivered`:
  * for a pin-only request this callback is the whole effect of the click, so the row keeps the
@@ -398,7 +533,7 @@ export async function publishPaidPoolPins(
 async function closeAbandonedOutboxIntent(
   db: D1Database,
   input: { id: string; requestId: string; error: string; pinOnly: boolean; now?: number }
-): Promise<void> {
+): Promise<boolean> {
   const nowMs = input.now ?? Date.now();
   const at = new Date(nowMs).toISOString();
   const outbox = db
@@ -409,11 +544,11 @@ async function closeAbandonedOutboxIntent(
     )
     .bind(input.error.slice(0, 500), nowMs, input.id);
   if (!input.pinOnly) {
-    await outbox.run();
-    return;
+    const result = await outbox.run();
+    return (result.meta?.changes ?? 0) > 0;
   }
   // A mixed plan really did measure and charge, so only a pin-only shape withdraws completion.
-  await db.batch([
+  const results = await db.batch([
     db
       .prepare(
         `UPDATE paid_benchmark_requests
@@ -427,6 +562,7 @@ async function closeAbandonedOutboxIntent(
       .bind(PAID_PIN_NOT_APPLIED_REASON, at, input.requestId, input.id, input.requestId),
     outbox,
   ]);
+  return (results[1]?.meta?.changes ?? 0) > 0;
 }
 
 /**
@@ -468,13 +604,20 @@ export async function drainPaidBillingOutbox(
     if (!request) {
       // No request means no confirmation to replay and no alias list to rebuild: the intent
       // can never be adopted, so it closes here instead of retrying forever.
-      await closeAbandonedOutboxIntent(db, {
+      const closed = await closeAbandonedOutboxIntent(db, {
         id: row.id,
         requestId: row.request_id,
         error: 'benchmark request row is missing',
         pinOnly: false,
         now: options.now,
       });
+      if (closed)
+        logPoolPinsAbandoned({
+          error: 'benchmark request row is missing',
+          pinOnly: false,
+          applied: 0,
+          attempts: row.attempts + 1,
+        });
       summary.abandoned += 1;
       return;
     }
@@ -490,19 +633,27 @@ export async function drainPaidBillingOutbox(
         await markPaidBillingOutboxDelivered(db, { ids: [row.id], now: options.now });
         summary.delivered += 1;
         break;
-      case 'abandoned':
+      case 'abandoned': {
         // One batch: a pin-only request's completion is withdrawn only for the delivery that
         // closes its still-pending intent, so a crash can never strand a terminal intent beside
         // a false success.
-        await closeAbandonedOutboxIntent(db, {
+        const closed = await closeAbandonedOutboxIntent(db, {
           id: row.id,
           requestId: row.request_id,
           error: publication.reason,
           pinOnly: publication.pinOnly,
           now: options.now,
         });
+        if (closed)
+          logPoolPinsAbandoned({
+            error: publication.reason,
+            pinOnly: publication.pinOnly,
+            applied: publication.applied,
+            attempts: row.attempts + 1,
+          });
         summary.abandoned += 1;
         break;
+      }
       case 'pending': {
         // Bound consecutive finalization waits, not time spent retrying a different failure.
         const finalizing = publication.reason === PINS_EVIDENCE_PENDING;
@@ -511,13 +662,21 @@ export async function drainPaidBillingOutbox(
           row.last_error === PINS_EVIDENCE_PENDING &&
           row.attempts >= PAID_PINS_MAX_PENDING_ATTEMPTS
         ) {
-          await closeAbandonedOutboxIntent(db, {
+          const error = `${publication.reason}:no_progress`;
+          const closed = await closeAbandonedOutboxIntent(db, {
             id: row.id,
             requestId: row.request_id,
-            error: `${publication.reason}:no_progress`,
+            error,
             pinOnly: publication.pinOnly,
             now: options.now,
           });
+          if (closed)
+            logPoolPinsAbandoned({
+              error,
+              pinOnly: publication.pinOnly,
+              applied: publication.applied,
+              attempts: row.attempts + 1,
+            });
           summary.abandoned += 1;
           break;
         }
@@ -563,6 +722,15 @@ export async function drainPaidBillingOutbox(
       }
     })
   );
+  if (summary.retried > 0 || summary.abandoned > 0) {
+    console.warn(
+      JSON.stringify({
+        event: 'benchmark_paid_billing_outbox_drained',
+        ...summary,
+        ...traceLogFields(currentTraceContext()),
+      })
+    );
+  }
   if (failed) throw firstError;
   return summary;
 }

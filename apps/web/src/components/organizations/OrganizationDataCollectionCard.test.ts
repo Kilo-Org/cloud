@@ -319,6 +319,130 @@ describe('OrganizationDataCollectionCard', () => {
     expect(container.textContent).toContain('Deny data collection');
   });
 
+  it('discards an optimistic policy when the server-loaded prop refreshes', async () => {
+    mockMutateAsync.mockResolvedValue(undefined);
+    const container = mountCard({
+      organizationId: 'org',
+      initialDataCollection: 'allow',
+      initialReadOnly: false,
+    });
+
+    await act(async () => {
+      await getSelectProps().onValueChange?.('deny');
+    });
+    expect(getSelectProps().value).toBe('deny');
+
+    act(() => {
+      mounted!.root.render(
+        createElement(OrganizationDataCollectionCard, {
+          organizationId: 'org',
+          initialDataCollection: null,
+          initialReadOnly: false,
+        })
+      );
+    });
+
+    expect(getSelectProps().value).toBe('default');
+    expect(container.textContent).toContain('Kilo default');
+  });
+
+  it('does not resurrect an optimistic policy when the server-loaded prop returns to its old value', async () => {
+    mockMutateAsync.mockResolvedValue(undefined);
+    const container = mountCard({
+      organizationId: 'org',
+      initialDataCollection: 'allow',
+      initialReadOnly: false,
+    });
+
+    await act(async () => {
+      await getSelectProps().onValueChange?.('deny');
+    });
+    expect(getSelectProps().value).toBe('deny');
+
+    act(() => {
+      mounted!.root.render(
+        createElement(OrganizationDataCollectionCard, {
+          organizationId: 'org',
+          initialDataCollection: null,
+          initialReadOnly: false,
+        })
+      );
+    });
+    act(() => {
+      mounted!.root.render(
+        createElement(OrganizationDataCollectionCard, {
+          organizationId: 'org',
+          initialDataCollection: 'allow',
+          initialReadOnly: false,
+        })
+      );
+    });
+
+    expect(getSelectProps().value).toBe('allow');
+    expect(container.textContent).toContain('Allow data collection');
+  });
+
+  it('does not resurrect an optimistic policy when switching back to the previous organization', async () => {
+    mockMutateAsync.mockResolvedValue(undefined);
+    const container = mountCard({
+      organizationId: 'org-a',
+      initialDataCollection: 'allow',
+      initialReadOnly: false,
+    });
+
+    await act(async () => {
+      await getSelectProps().onValueChange?.('deny');
+    });
+    act(() => {
+      mounted!.root.render(
+        createElement(OrganizationDataCollectionCard, {
+          organizationId: 'org-b',
+          initialDataCollection: 'allow',
+          initialReadOnly: false,
+        })
+      );
+    });
+    act(() => {
+      mounted!.root.render(
+        createElement(OrganizationDataCollectionCard, {
+          organizationId: 'org-a',
+          initialDataCollection: 'allow',
+          initialReadOnly: false,
+        })
+      );
+    });
+
+    expect(getSelectProps().value).toBe('allow');
+    expect(container.textContent).toContain('Allow data collection');
+  });
+
+  it('discards an optimistic policy when the organization changes', async () => {
+    mockMutateAsync.mockResolvedValue(undefined);
+    const container = mountCard({
+      organizationId: 'org-a',
+      initialDataCollection: 'allow',
+      initialReadOnly: false,
+    });
+
+    await act(async () => {
+      await getSelectProps().onValueChange?.('deny');
+    });
+    expect(getSelectProps().value).toBe('deny');
+
+    act(() => {
+      mounted!.root.render(
+        createElement(OrganizationDataCollectionCard, {
+          organizationId: 'org-b',
+          initialDataCollection: 'allow',
+          initialReadOnly: false,
+        })
+      );
+    });
+
+    expect(getSelectProps().value).toBe('allow');
+    expect(container.textContent).toContain('Allow data collection');
+  });
+
   it('keeps the displayed policy unchanged when the mutation fails', async () => {
     mockMutateAsync.mockRejectedValue(new Error('Permission denied'));
     const container = mountCard({

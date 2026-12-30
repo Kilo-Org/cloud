@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { load } from 'js-yaml';
+import { parsePolicySources } from '../../../services/sts/src/policy/load';
 import { buildLocalWorkloads, type LocalGrants } from '../../../services/sts/src/policy/local';
 import { PolicySchema } from '../../../services/sts/src/policy/schema';
 import overrides from './workloads.json';
@@ -14,10 +14,15 @@ import overrides from './workloads.json';
 const policyDir = fileURLToPath(new URL('../../../services/sts/policy/', import.meta.url).href);
 
 function readLocalWorkloads(): Record<string, LocalGrants> {
-  const policies = readdirSync(policyDir)
-    .filter(name => name.endsWith('.yaml'))
-    .sort()
-    .map(file => PolicySchema.parse(load(readFileSync(join(policyDir, file), 'utf8'))));
+  const sources = Object.fromEntries(
+    readdirSync(policyDir)
+      .filter(name => name.endsWith('.yaml'))
+      .sort()
+      .map(file => [file, readFileSync(join(policyDir, file), 'utf8')])
+  );
+  const policies = Object.values(parsePolicySources(sources)).map(document =>
+    PolicySchema.parse(document)
+  );
   return buildLocalWorkloads(policies, overrides);
 }
 

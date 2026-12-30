@@ -21,6 +21,25 @@ export type DoRpcAuthResult =
 
 export type DoRpcClassName = 'TokenLedgerDO' | 'AuditDO';
 
+type DoRpcAuthLogReason =
+  | 'key_malformed'
+  | 'secret_missing'
+  | 'secret_missing_presented'
+  | 'absent_enforced'
+  | 'do_rpc_keys_read_timeout'
+  | 'unavailable';
+
+class DoRpcKeysReadTimeoutError extends Error {
+  constructor() {
+    super('do_rpc_keys_read_timeout');
+    this.name = 'DoRpcKeysReadTimeoutError';
+  }
+}
+
+function doRpcAuthFailureReason(error: unknown): DoRpcAuthLogReason {
+  return error instanceof DoRpcKeysReadTimeoutError ? 'do_rpc_keys_read_timeout' : 'unavailable';
+}
+
 const BUCKET_MS = 30_000;
 // Bounds the STS bundle read so a cold/slow STS never stalls ledger admission for seconds or
 // pushes a signed token past its ±1 bucket window (mirrors the UTS key-read bound).
@@ -66,6 +85,12 @@ type SignatureCacheEntry = {
 
 // Deterministic per-bucket HMAC signatures indexed by the monotonic key id; bounded and TTL'd.
 const signatureCache = new Map<string, SignatureCacheEntry>();
+
+// Last (current, previous) pair synced into the caches above. When the pair is unchanged and no
+// non-active key was inserted since, syncActiveSecrets is an O(1) no-op on the hot path.
+let activeSecretsSynced = false;
+let activeCurrentSecret: string | undefined;
+let activePreviousSecret: string | undefined;
 
 function deleteSignaturesForKey(keyId: number): void {
   for (const [cacheKey, entry] of signatureCache) {
@@ -120,6 +145,9 @@ function getKeyEntry(secret: string, now: number): KeyCacheEntry {
   );
   const entry: KeyCacheEntry = { keyId, promise, expiresAt: now + KEY_CACHE_TTL_MS };
   keyCache.set(secret, entry);
+  if (secret !== activeCurrentSecret && secret !== activePreviousSecret) {
+    activeSecretsSynced = false;
+  }
   void promise.catch(() => {
     if (keyCache.get(secret) === entry) evictKey(secret);
   });
@@ -127,30 +155,39 @@ function getKeyEntry(secret: string, now: number): KeyCacheEntry {
 }
 
 function syncActiveSecrets(secrets: DoRpcHmacSecrets): void {
-  const active = new Set<string>();
-  if (secrets.current !== undefined) active.add(secrets.current);
-  if (secrets.previous !== undefined) active.add(secrets.previous);
-  for (const secret of [...keyCache.keys()]) {
-    if (!active.has(secret)) evictKey(secret);
+  const { current, previous } = secrets;
+  if (activeSecretsSynced && current === activeCurrentSecret && previous === activePreviousSecret) {
+    return;
   }
-  const activeKeyIds = new Set<number>();
-  for (const entry of keyCache.values()) activeKeyIds.add(entry.keyId);
-  for (const [cacheKey, entry] of signatureCache) {
-    if (!activeKeyIds.has(entry.keyId)) signatureCache.delete(cacheKey);
+  for (const secret of keyCache.keys()) {
+    if (secret !== current && secret !== previous) evictKey(secret);
   }
+  if (signatureCache.size > 0) {
+    const activeKeyIds = new Set<number>();
+    for (const entry of keyCache.values()) activeKeyIds.add(entry.keyId);
+    for (const [cacheKey, entry] of signatureCache) {
+      if (!activeKeyIds.has(entry.keyId)) signatureCache.delete(cacheKey);
+    }
+  }
+  activeSecretsSynced = true;
+  activeCurrentSecret = current;
+  activePreviousSecret = previous;
 }
 
 /** Drops every cached validated secret, imported key, and bucket signature in this isolate. */
 export function invalidateDoRpcAuthCaches(): void {
+  activeSecretsSynced = false;
+  activeCurrentSecret = undefined;
+  activePreviousSecret = undefined;
   directSecretsCache = undefined;
-  for (const secret of [...keyCache.keys()]) evictKey(secret);
+  for (const secret of keyCache.keys()) evictKey(secret);
   signatureCache.clear();
 }
 
 async function readSecretsBounded(env: Env): Promise<DoRpcHmacSecrets> {
   const timeout = Promise.withResolvers<never>();
   const timer = setTimeout(
-    () => timeout.reject(new Error('do_rpc_keys_read_timeout')),
+    () => timeout.reject(new DoRpcKeysReadTimeoutError()),
     KEYS_READ_TIMEOUT_MS
   );
   try {
@@ -271,7 +308,7 @@ function logAuth(
   mode: 'legacy' | 'refused' | 'unavailable' | 'sign_failed',
   className: DoRpcClassName,
   method: string,
-  reason?: string
+  reason?: DoRpcAuthLogReason
 ): void {
   const fields = {
     event: 'irp.do_rpc.auth',
@@ -310,12 +347,7 @@ export async function signDoRpcCall(
     }
     return await createDoRpcAuthToken(secret, className, method, objectIdentity, nowMs);
   } catch (error) {
-    logAuth(
-      'sign_failed',
-      className,
-      method,
-      error instanceof Error ? error.message : 'unavailable'
-    );
+    logAuth('sign_failed', className, method, doRpcAuthFailureReason(error));
     return undefined;
   }
 }
@@ -336,12 +368,7 @@ export async function verifyDoRpcAuth(
   try {
     secrets = await resolveSecrets(env);
   } catch (error) {
-    logAuth(
-      'unavailable',
-      className,
-      method,
-      error instanceof Error ? error.message : 'unavailable'
-    );
+    logAuth('unavailable', className, method, doRpcAuthFailureReason(error));
     return { mode: 'unavailable' };
   }
   syncActiveSecrets(secrets);
@@ -392,7 +419,7 @@ export async function verifyDoRpcAuth(
       }
     }
   } catch (error) {
-    logAuth('unavailable', className, method, error instanceof Error ? error.name : 'unavailable');
+    logAuth('unavailable', className, method, doRpcAuthFailureReason(error));
     return { mode: 'unavailable' };
   }
   logAuth('refused', className, method);

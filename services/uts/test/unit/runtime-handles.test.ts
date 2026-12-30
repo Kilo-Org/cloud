@@ -1,7 +1,12 @@
-import { UTS_SANDBOX_WORKLOAD } from '@kilocode/uts-contracts';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  UTS_RUNTIME_HANDLE_ALG,
+  UTS_RUNTIME_HANDLE_TYP,
+  UTS_SANDBOX_WORKLOAD,
+} from '@kilocode/uts-contracts';
+import { base64url } from 'jose';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as DbClientModule from '../../src/db/client';
-import type { IdentityStore } from '../../src/db/client';
+import { IdentityStoreError, type IdentityStore } from '../../src/db/client';
 import type { LocalCredentialDeps } from '../../src/local-credentials/request';
 import type * as RuntimeHandleStoreModule from '../../src/local-credentials/runtime-handle-store';
 import { handleRuntimeHandleRequest } from '../../src/local-credentials/runtime-handles';
@@ -10,6 +15,7 @@ import type * as SsoAuthorityPrefetch from '../../src/sso-authority/prefetch';
 
 const mocks = vi.hoisted(() => ({
   createIdentityStoreSession: vi.fn(),
+  withIdentityStore: vi.fn(),
   sandboxSessionBinding: vi.fn(),
   resolveOrgAuthorityOrNull: vi.fn(),
   issueRuntimeHandle: vi.fn(),
@@ -18,7 +24,11 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../../src/db/client', async importOriginal => {
   const actual = await importOriginal<typeof DbClientModule>();
-  return { ...actual, createIdentityStoreSession: mocks.createIdentityStoreSession };
+  return {
+    ...actual,
+    createIdentityStoreSession: mocks.createIdentityStoreSession,
+    withIdentityStore: mocks.withIdentityStore,
+  };
 });
 
 vi.mock('../../src/sso-authority/prefetch', async importOriginal => {
@@ -110,11 +120,24 @@ function deps(): LocalCredentialDeps {
 }
 
 const issue = (body: unknown) =>
-  new Request('https://issuer.test/internal/runtime-handles', {
+  new Request('https://example.test/internal/runtime-handles', {
     method: 'POST',
-    headers: { Authorization: 'Bearer caller' },
+    headers: { Authorization: 'caller' },
     body: JSON.stringify(body),
   });
+
+const verify = (body: unknown) =>
+  new Request('https://example.test/internal/runtime-handles/verify', {
+    method: 'POST',
+    headers: { Authorization: 'caller' },
+    body: JSON.stringify(body),
+  });
+
+const credential = `${base64url.encode(
+  JSON.stringify({ typ: UTS_RUNTIME_HANDLE_TYP, alg: UTS_RUNTIME_HANDLE_ALG })
+)}.${base64url.encode(JSON.stringify({ sub: 'test' }))}.${base64url.encode(
+  new Uint8Array(32).fill(1)
+)}`;
 
 describe('handleRuntimeHandleRequest identity-store connection lifecycle', () => {
   beforeEach(() => {
@@ -124,6 +147,13 @@ describe('handleRuntimeHandleRequest identity-store connection lifecycle', () =>
     state.releases = 0;
     state.transactions = 0;
     mocks.createIdentityStoreSession.mockImplementation(() => session());
+    mocks.withIdentityStore.mockImplementation(
+      async (
+        _connectionString: string,
+        _context: ExecutionContext,
+        work: (store: IdentityStore) => Promise<unknown>
+      ) => await work(fakeStore)
+    );
     mocks.sandboxSessionBinding.mockResolvedValue({ accountId: ACCOUNT, orgId: ORG });
     mocks.resolveOrgAuthorityOrNull.mockResolvedValue({ kind: 'not_member' });
     mocks.issueRuntimeHandle.mockResolvedValue({
@@ -171,5 +201,155 @@ describe('handleRuntimeHandleRequest identity-store connection lifecycle', () =>
     expect(mocks.resolveOrgAuthorityOrNull).not.toHaveBeenCalled();
     expect(mocks.issueRuntimeHandle).not.toHaveBeenCalled();
     expect(state.transactions).toBe(0);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('logs IdentityStoreError attribution when the binding lookup fails', async () => {
+    mocks.sandboxSessionBinding.mockRejectedValue(
+      new IdentityStoreError('retryable', {
+        sqlState: '08006',
+        constraint: undefined,
+        table: undefined,
+        systemCode: 'ECONNREFUSED',
+      })
+    );
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await handleRuntimeHandleRequest(issue({ binding }), deps());
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+    expect(mocks.issueRuntimeHandle).not.toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toEqual({
+      event: 'uts.local_credentials.runtime_handle_failed',
+      operation: 'issue',
+      stage: 'binding_lookup',
+      error: 'IdentityStoreError',
+      failure: 'retryable',
+      sqlState: '08006',
+      systemCode: 'ECONNREFUSED',
+    });
+  });
+
+  it('logs IdentityStoreError attribution when issuing the runtime handle fails', async () => {
+    mocks.issueRuntimeHandle.mockRejectedValue(
+      new IdentityStoreError('permanent', {
+        sqlState: '23505',
+        constraint: 'runtime_handles_credential_hash_key',
+        table: 'runtime_handles',
+        systemCode: undefined,
+      })
+    );
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await handleRuntimeHandleRequest(issue({ binding }), deps());
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toEqual({
+      event: 'uts.local_credentials.runtime_handle_failed',
+      operation: 'issue',
+      stage: 'issue_handle',
+      error: 'IdentityStoreError',
+      failure: 'permanent',
+      sqlState: '23505',
+      constraint: 'runtime_handles_credential_hash_key',
+      table: 'runtime_handles',
+    });
+  });
+
+  it('logs org authority failures without raw error messages or identifiers', async () => {
+    const rawMessage = `upstream connection failure for ${ACCOUNT} in ${ORG}`;
+    mocks.resolveOrgAuthorityOrNull.mockRejectedValue(new Error(rawMessage));
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await handleRuntimeHandleRequest(issue({ binding }), deps());
+
+    expect(response.status).toBe(503);
+    expect(state.releases).toBe(1);
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    const line = String(errorSpy.mock.calls[0]?.[0]);
+    expect(line).not.toContain(rawMessage);
+    expect(line).not.toContain(ACCOUNT);
+    expect(line).not.toContain(ORG);
+    expect(JSON.parse(line)).toEqual({
+      event: 'uts.local_credentials.runtime_handle_failed',
+      operation: 'issue',
+      stage: 'org_authority',
+      error: 'Error',
+    });
+  });
+
+  it('logs unknown attribution for non-Error failures without raw values', async () => {
+    const rawValue = 'connection detail that must not be logged';
+    mocks.createIdentityStoreSession.mockImplementation(() => {
+      throw rawValue;
+    });
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await handleRuntimeHandleRequest(issue({ binding }), deps());
+
+    expect(response.status).toBe(503);
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    const line = String(errorSpy.mock.calls[0]?.[0]);
+    expect(line).not.toContain(rawValue);
+    expect(JSON.parse(line)).toEqual({
+      event: 'uts.local_credentials.runtime_handle_failed',
+      operation: 'issue',
+      stage: 'binding_lookup',
+      error: 'unknown',
+    });
+  });
+
+  it('logs verify-path handle failures with verify operation attribution', async () => {
+    mocks.verifyRuntimeHandle.mockRejectedValue(
+      new IdentityStoreError('permanent', {
+        sqlState: '42501',
+        constraint: undefined,
+        table: 'runtime_handles',
+        systemCode: undefined,
+      })
+    );
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await handleRuntimeHandleRequest(verify({ credential }), deps());
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+    expect(mocks.verifyRuntimeHandle).toHaveBeenCalledTimes(1);
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toEqual({
+      event: 'uts.local_credentials.runtime_handle_failed',
+      operation: 'verify',
+      stage: 'verify_handle',
+      error: 'IdentityStoreError',
+      failure: 'permanent',
+      sqlState: '42501',
+      table: 'runtime_handles',
+    });
+  });
+
+  it('logs verify-path store connection failures with verify operation attribution', async () => {
+    const rawMessage = 'upstream connection failure';
+    mocks.withIdentityStore.mockRejectedValue(new Error(rawMessage));
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await handleRuntimeHandleRequest(verify({ credential }), deps());
+
+    expect(response.status).toBe(503);
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    const line = String(errorSpy.mock.calls[0]?.[0]);
+    expect(line).not.toContain(rawMessage);
+    expect(JSON.parse(line)).toEqual({
+      event: 'uts.local_credentials.runtime_handle_failed',
+      operation: 'verify',
+      stage: 'verify_handle',
+      error: 'Error',
+    });
   });
 });

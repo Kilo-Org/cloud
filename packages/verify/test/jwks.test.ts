@@ -699,6 +699,99 @@ describe('concurrent refreshes', () => {
   });
 });
 
+describe('the waiter limit of one key-set load', () => {
+  const FETCH_MS = 200;
+  const REQUESTS = 300;
+  const unavailable = { ok: false, status: 503, reason: 'jwks_unavailable' };
+
+  function verifierWith(maxKeySetWaiters?: number): Verifier<false> {
+    return createVerifier({
+      audience: AUDIENCE,
+      environment: 'production',
+      sts: {
+        issuer: STS_ISSUER,
+        jwks: h.stsJwks.source,
+        scopeRegistry: STS_REGISTRY,
+        maxKeySetWaiters,
+      },
+    });
+  }
+
+  const signMany = (issuer: Issuer, count: number): Promise<string[]> =>
+    Promise.all(Array.from({ length: count }, () => sign(issuer, stsClaims())));
+
+  const verifyAll = (verifier: Verifier<false>, tokens: string[]): Promise<VerifyResult>[] =>
+    tokens.map(token => verifier.verify(bearer(token), { issuer: 'sts', scope: SCOPE }, h.ctx));
+
+  /**
+   * Holds the key-set answer back for `FETCH_MS` of real time: the waiters poll on real timers
+   * while real WebCrypto imports the keys, which a fake clock cannot drive.
+   */
+  function slowFetch(): void {
+    const held = gate();
+    h.stsJwks.gate = held;
+    setTimeout(held.release, FETCH_MS);
+  }
+
+  // The request that owns the fetch does not wait on another request, so it takes no slot.
+  it.each([
+    ['the default', undefined, 129],
+    ['a lower limit', 2, 3],
+    ['Infinity', Infinity, REQUESTS],
+  ])('admits up to %s on a cold cache', async (_name, limit, admitted) => {
+    const tokens = await signMany(h.sts, REQUESTS);
+    slowFetch();
+    const results = await Promise.all(verifyAll(verifierWith(limit), tokens));
+    expect(results.filter(result => result.ok)).toHaveLength(admitted);
+    for (const refused of results.slice(admitted)) expect(refused).toMatchObject(unavailable);
+    expect(h.stsJwks.calls).toBe(1);
+  });
+
+  it('admits valid tokens that arrive after forged ones when the limit is Infinity', async () => {
+    const stranger = await createIssuer(STS_ISSUER);
+    const forged = [
+      ...(await signMany({ ...stranger, kid: h.sts.kid }, REQUESTS / 2)),
+      ...(await signMany(stranger, REQUESTS / 2)),
+    ];
+    const valid = await signMany(h.sts, REQUESTS);
+    slowFetch();
+    const verifier = verifierWith(Infinity);
+    const refused = verifyAll(verifier, forged);
+    const accepted = verifyAll(verifier, valid);
+    for (const result of await Promise.all(accepted)) expect(result).toMatchObject({ ok: true });
+    for (const result of await Promise.all(refused)) {
+      expect(result).toMatchObject({ ok: false, status: 401 });
+    }
+    expect(h.stsJwks.calls).toBe(1);
+  });
+
+  it('ends every wait at the fetch timeout when the limit is Infinity', async () => {
+    const tokens = await signMany(h.sts, REQUESTS);
+    h.stsJwks.mode = 'hang';
+    const pending = verifyAll(verifierWith(Infinity), tokens);
+    await vi.waitFor(() => expect(h.stsJwks.calls).toBe(1));
+    advance(JWKS_FETCH_TIMEOUT_MS);
+    for (const result of await Promise.all(pending)) expect(result).toMatchObject(unavailable);
+    expect(h.stsJwks.calls).toBe(1);
+  });
+
+  it('keeps the limit of each verifier when two share a source', async () => {
+    const tokens = await signMany(h.sts, 4);
+    const unlimited = verifierWith(Infinity);
+    const limited = verifierWith(1);
+    slowFetch();
+    const all = await Promise.all(verifyAll(unlimited, tokens));
+    expect(all.every(result => result.ok)).toBe(true);
+    slowFetch();
+    const some = await Promise.all(verifyAll(limited, tokens));
+    expect(some.map(result => result.ok)).toEqual([true, true, false, false]);
+  });
+
+  it.each([0, -1, 1.5, NaN, -Infinity])('refuses %s as a limit', limit => {
+    expect(() => verifierWith(limit)).toThrow();
+  });
+});
+
 describe('the HTTPS key-set source', () => {
   it('fetches <issuer>/.well-known/jwks.json with the signal and parses the body', async () => {
     const seen: string[] = [];

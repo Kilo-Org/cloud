@@ -1,5 +1,6 @@
 import { Hono, type Context } from 'hono';
 import { useWorkersLogger } from 'workers-tagged-logger';
+import { matchedRoutes } from 'hono/route';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import {
   AttributionTrackerDO,
@@ -8,7 +9,13 @@ import {
   type AttributionTarget,
 } from './dos/AttributionTracker.do';
 import { logger } from './util/logger';
-import { resError, resSuccess } from '@kilocode/worker-utils';
+import { parseTraceContext, runWithTraceContext, traceLogFields, type TraceContext } from './trace';
+import {
+  classifyDurableObjectFailure,
+  redactErrorForLog,
+  resError,
+  resSuccess,
+} from '@kilocode/worker-utils';
 import {
   attributionProtectedResourceMetadata,
   authMiddleware,
@@ -61,12 +68,122 @@ export type HonoContext = {
     // The UTS contract of the route, named before the bearer middleware runs. A route without one
     // is served by the legacy credential only.
     uts_route?: AttributionUserRoute;
+    // The validated inbound W3C trace context, when the caller supplied one.
+    trace_context: TraceContext | undefined;
   };
 };
+
+type LoggedOperation =
+  | 'read_track_body'
+  | 'track_attribution'
+  | 'get_attributions'
+  | 'get_attribution_events'
+  | 'get_debug_data'
+  | 'delete_attribution'
+  | 'unhandled_error';
+
+const UNKNOWN_ERROR_CLASS = 'UnknownError';
+const UNKNOWN_ERROR_CODE = 'UnknownErrorCode';
+const UNKNOWN_ROUTE = 'unknown';
+const UNKNOWN_METHOD = 'OTHER';
+
+const KNOWN_ERROR_CLASSES = new Set([
+  'Error',
+  'EvalError',
+  'RangeError',
+  'ReferenceError',
+  'SyntaxError',
+  'TypeError',
+  'URIError',
+  'AggregateError',
+  'AbortError',
+  'TimeoutError',
+  'ZodError',
+]);
+
+const KNOWN_ERROR_CODES = new Set([
+  'SQLITE_BUSY',
+  'SQLITE_LOCKED',
+  'SQLITE_FULL',
+  'SQLITE_IOERR',
+  'SQLITE_CORRUPT',
+  'SQLITE_NOTADB',
+  'SQLITE_CONSTRAINT',
+  'SQLITE_CONSTRAINT_PRIMARYKEY',
+  'SQLITE_CONSTRAINT_UNIQUE',
+  'SQLITE_ERROR',
+  'SQLITE_MISUSE',
+  'SQLITE_READONLY',
+  'SQLITE_TOOBIG',
+  'ERR_STREAM_PREMATURE_CLOSE',
+  'ABORT_ERR',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ETIMEDOUT',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_SOCKET',
+]);
+
+const KNOWN_HTTP_METHODS = new Set([
+  'GET',
+  'POST',
+  'PUT',
+  'PATCH',
+  'DELETE',
+  'HEAD',
+  'OPTIONS',
+  'CONNECT',
+  'TRACE',
+]);
+
+function errorLogFields(error: unknown): {
+  error: string;
+  stack: string | undefined;
+  errorClass: string;
+  errorCode: string;
+} {
+  const { error: message, stack } = redactErrorForLog(error);
+  const errorClass =
+    error instanceof Error && KNOWN_ERROR_CLASSES.has(error.name)
+      ? error.name
+      : UNKNOWN_ERROR_CLASS;
+  const errorCode =
+    classifyDurableObjectFailure(error) ??
+    (() => {
+      if (!(error instanceof Error)) return UNKNOWN_ERROR_CODE;
+      const code = (error as { code?: unknown }).code;
+      return typeof code === 'string' && KNOWN_ERROR_CODES.has(code) ? code : UNKNOWN_ERROR_CODE;
+    })();
+  return { error: message, stack, errorClass, errorCode };
+}
+
+function routeForLog(c: Context<HonoContext>): string {
+  try {
+    const route = matchedRoutes(c).at(-1)?.path;
+    return route?.startsWith('/') ? route : UNKNOWN_ROUTE;
+  } catch {
+    return UNKNOWN_ROUTE;
+  }
+}
+
+function methodForLog(method: string): string {
+  const upperMethod = method.toUpperCase();
+  return KNOWN_HTTP_METHODS.has(upperMethod) ? upperMethod : UNKNOWN_METHOD;
+}
 
 const app = new Hono<HonoContext>();
 
 app.use('*', useWorkersLogger('ai-attribution'));
+
+app.use('*', async (c, next) => {
+  const traceContext = parseTraceContext(c.req.raw.headers);
+  c.set('trace_context', traceContext);
+  return await runWithTraceContext(traceContext, () => next());
+});
 
 app.get('/health', c => {
   return c.json({
@@ -124,7 +241,10 @@ async function parseTrackBody<T>(
     // An upload that ends before completion surfaces here as a read error;
     // return a plain 400 instead of surfacing an internal failure.
     logger.warn('Attribution tracking request ended before completion', {
-      error: error instanceof Error ? error.message : String(error),
+      ...traceLogFields(c.get('trace_context')),
+      ...errorLogFields(error),
+      operation: 'read_track_body',
+      statusCode: 400,
       organization_id,
     });
     return { ok: false, response: c.json(resError('Invalid request payload'), 400) };
@@ -175,9 +295,11 @@ async function trackAttribution(
 
     return c.json(resSuccess(result));
   } catch (error) {
-    console.error(error);
     logger.error('Failed to track attribution', {
-      error: error instanceof Error ? error.message : String(error),
+      ...traceLogFields(c.get('trace_context')),
+      ...errorLogFields(error),
+      operation: 'track_attribution',
+      statusCode: 500,
       organization_id,
       project_id: payload.project_id,
       branch: payload.branch,
@@ -255,6 +377,7 @@ async function runAdminTracker(
   c: Context<HonoContext>,
   params: AttributionTarget,
   failureMessage: string,
+  operation: LoggedOperation,
   action: (
     stub: ReturnType<typeof getAttributionTrackerDO>,
     target: AttributionTarget
@@ -266,9 +389,11 @@ async function runAdminTracker(
   try {
     return await action(stub, target);
   } catch (error) {
-    console.error(error);
     logger.error(failureMessage, {
-      error: error instanceof Error ? error.message : String(error),
+      ...traceLogFields(c.get('trace_context')),
+      ...errorLogFields(error),
+      operation,
+      statusCode: 500,
       ...params,
     });
     return c.json(resError(failureMessage), 500);
@@ -290,10 +415,16 @@ adminGet(app, '/admin/attributions', async c => {
   if (!parsed.ok) return parsed.response;
   const { params } = parsed;
 
-  return runAdminTracker(c, params, 'Failed to get attributions', async (stub, target) => {
-    const linesAddedByHash = await stub.getLinesAddedByHash(target, params.branch);
-    return c.json(resSuccess({ lines_added: linesAddedByHash }));
-  });
+  return runAdminTracker(
+    c,
+    params,
+    'Failed to get attributions',
+    'get_attributions',
+    async (stub, target) => {
+      const linesAddedByHash = await stub.getLinesAddedByHash(target, params.branch);
+      return c.json(resSuccess({ lines_added: linesAddedByHash }));
+    }
+  );
 });
 
 adminGet(app, '/admin/attribution-events', async c => {
@@ -311,11 +442,17 @@ adminGet(app, '/admin/attribution-events', async c => {
   if (!parsed.ok) return parsed.response;
   const { params } = parsed;
 
-  return runAdminTracker(c, params, 'Failed to get attribution events', async (stub, target) => {
-    const events = await stub.getAttributionEvents(target, params.branch);
-    const validatedEvents = events.map(e => AttributionEventResponse.parse(e));
-    return c.json(resSuccess({ events: validatedEvents }));
-  });
+  return runAdminTracker(
+    c,
+    params,
+    'Failed to get attribution events',
+    'get_attribution_events',
+    async (stub, target) => {
+      const events = await stub.getAttributionEvents(target, params.branch);
+      const validatedEvents = events.map(e => AttributionEventResponse.parse(e));
+      return c.json(resSuccess({ events: validatedEvents }));
+    }
+  );
 });
 
 adminGet(app, '/admin/debug-data', async c => {
@@ -335,15 +472,21 @@ adminGet(app, '/admin/debug-data', async c => {
   if (!parsed.ok) return parsed.response;
   const { params } = parsed;
 
-  return runAdminTracker(c, params, 'Failed to get debug data', async (stub, target) => {
-    const debugData = await stub.getDebugData(target, {
-      branch: params.branch,
-      limit: params.limit,
-      cursor: params.cursor,
-    });
-    const doKey = attributionTrackerKey(target);
-    return c.json(resSuccess({ doKey, ...debugData }));
-  });
+  return runAdminTracker(
+    c,
+    params,
+    'Failed to get debug data',
+    'get_debug_data',
+    async (stub, target) => {
+      const debugData = await stub.getDebugData(target, {
+        branch: params.branch,
+        limit: params.limit,
+        cursor: params.cursor,
+      });
+      const doKey = attributionTrackerKey(target);
+      return c.json(resSuccess({ doKey, ...debugData }));
+    }
+  );
 });
 
 adminDelete(app, '/admin/attribution/:id', async c => {
@@ -361,13 +504,19 @@ adminDelete(app, '/admin/attribution/:id', async c => {
   if (!parsed.ok) return parsed.response;
   const { params } = parsed;
 
-  return runAdminTracker(c, params, 'Failed to delete attribution', async (stub, target) => {
-    const deleted = await stub.deleteAttribution(target, params.attribution_id);
-    if (!deleted) {
-      return c.json(resError('Attribution not found'), 404);
+  return runAdminTracker(
+    c,
+    params,
+    'Failed to delete attribution',
+    'delete_attribution',
+    async (stub, target) => {
+      const deleted = await stub.deleteAttribution(target, params.attribution_id);
+      if (!deleted) {
+        return c.json(resError('Attribution not found'), 404);
+      }
+      return c.json(resSuccess({ deleted: true, attribution_id: params.attribution_id }));
     }
-    return c.json(resSuccess({ deleted: true, attribution_id: params.attribution_id }));
-  });
+  );
 });
 
 app.notFound(c => {
@@ -376,8 +525,12 @@ app.notFound(c => {
 
 app.onError((err, c) => {
   logger.error('Unhandled error', {
-    error: err.message,
-    stack: err.stack,
+    ...traceLogFields(c.get('trace_context')),
+    ...errorLogFields(err),
+    operation: 'unhandled_error',
+    statusCode: 500,
+    route: routeForLog(c),
+    method: methodForLog(c.req.method),
   });
   return c.json({ success: false, error: 'Internal server error' }, 500);
 });

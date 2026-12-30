@@ -13,6 +13,7 @@ import {
 import { createGatewayModel, type GatewayApi } from './gateway-model.js';
 import { extractJsonContent } from './json-content.js';
 import { logger } from './logger.js';
+import { traceHeaders, type TraceContext } from './trace.js';
 import type { SecurityFindingRecord } from './db/queries.js';
 import type { SecurityFindingTriage } from './types.js';
 
@@ -201,11 +202,13 @@ export async function triageSecurityFinding(params: {
   model: string;
   backendBaseUrl: string;
   organizationId?: string;
+  trace?: TraceContext;
 }): Promise<SecurityFindingTriage> {
   const headers = {
     'X-KiloCode-Version': TRIAGE_SERVICE_VERSION,
     'User-Agent': TRIAGE_SERVICE_USER_AGENT,
     ...(params.organizationId && { 'X-KiloCode-OrganizationId': params.organizationId }),
+    ...traceHeaders(params.trace),
   };
 
   const { api, languageModel, maxOutputTokens } = await createGatewayModel(params.model, {

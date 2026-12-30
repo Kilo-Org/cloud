@@ -7,7 +7,6 @@ jest.mock('@/lib/trpc/utils', () => ({
     stepUp: { getStatus: { queryOptions: () => ({ queryKey: ['step-up-status'] }) } },
   }),
 }));
-jest.mock('next-auth/react', () => ({ signOut: jest.fn() }));
 jest.mock('next/navigation', () => ({ usePathname: () => '/admin' }));
 jest.mock('@/lib/auth/browser-sign-out', () => ({
   useBrowserSignOut: () => mockBrowserSignOut,

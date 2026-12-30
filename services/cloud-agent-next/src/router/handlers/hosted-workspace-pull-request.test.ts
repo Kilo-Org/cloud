@@ -117,7 +117,7 @@ function fixture(
     auth?: unknown;
     userAuth?: unknown;
     egressEnabled?: boolean;
-    egressLookupError?: boolean | 'query_failed' | 'wrapped_query_failed';
+    egressLookupError?: boolean | 'query_failed' | 'wrapped_query_failed' | (() => unknown);
   } = {}
 ) {
   const getCloudAgentWorkspace = vi.fn(async () =>
@@ -138,7 +138,8 @@ function fixture(
           failLookup =
             options.egressLookupError === true ||
             options.egressLookupError === 'query_failed' ||
-            options.egressLookupError === 'wrapped_query_failed';
+            options.egressLookupError === 'wrapped_query_failed' ||
+            typeof options.egressLookupError === 'function';
         } else {
           result = options.rows ?? [];
           failLookup = false;
@@ -150,6 +151,9 @@ function fixture(
       orderBy: vi.fn(() => builder),
       limit: vi.fn(async () => {
         if (failLookup) {
+          if (typeof options.egressLookupError === 'function') {
+            throw options.egressLookupError();
+          }
           if (options.egressLookupError === 'query_failed') {
             throw new DrizzleQueryError(
               'select organizations.settings from organizations where id = $1',
@@ -861,7 +865,7 @@ describe('hosted workspace pull request egress route', () => {
     expect(refusals()).toEqual([]);
   });
 
-  it('fails closed without user fallback when the route lookup fails', async () => {
+  it('fails closed without user fallback when the route lookup times out', async () => {
     const directFetch = fetchMock();
     const test = fixture({
       rows: [cachedRow],
@@ -882,11 +886,134 @@ describe('hosted workspace pull request egress route', () => {
         event: 'hosted_workspace_pull_request_egress_refused',
         code: 'egress_route_lookup_failed',
         caller: 'cloud-agent-next',
-        reason: 'ETIMEDOUT: Hyperdrive connection timeout',
+        reason: 'connection_timeout',
       },
     ]);
     const serialized = JSON.stringify(logs);
     expect(serialized).not.toContain('select organizations.settings');
+    expect(serialized).not.toContain(ORGANIZATION);
+  });
+
+  it.each([
+    {
+      label: 'a timeout with varying driver text and organization details',
+      makeError: () =>
+        new DrizzleQueryError(
+          'select organizations.settings from organizations where id = $1',
+          [ORGANIZATION],
+          Object.assign(new Error(`connect ETIMEDOUT ${ORGANIZATION} password=secret`), {
+            code: 'ETIMEDOUT',
+          })
+        ),
+      reason: 'connection_timeout',
+    },
+    {
+      label: 'a varying driver message and code',
+      makeError: () =>
+        Object.assign(new Error('select organizations.settings from organizations where id = $1'), {
+          code: '08006',
+        }),
+      reason: 'unknown_error',
+    },
+    {
+      label: 'a varying driver message without a code',
+      makeError: () =>
+        new Error(`select organizations.settings from organizations where id = ${ORGANIZATION}`),
+      reason: 'unknown_error',
+    },
+    {
+      label: 'a non-Error object with timeout details',
+      makeError: () => ({ code: 'ETIMEDOUT', message: 'select * from organizations' }),
+      reason: 'unknown_error',
+    },
+    {
+      label: 'a non-Error string',
+      makeError: () => 'ETIMEDOUT: select organizations.settings',
+      reason: 'unknown_error',
+    },
+    {
+      label: 'a timeout beyond the bounded cause depth',
+      makeError: () => {
+        let current: Error = Object.assign(new Error(`timeout ${ORGANIZATION}`), {
+          code: 'ETIMEDOUT',
+        });
+        for (let depth = 0; depth < 5; depth++) {
+          current = new Error('route lookup wrapper', { cause: current });
+        }
+        return current;
+      },
+      reason: 'unknown_error',
+    },
+  ])('bounds the route-lookup refusal reason for $label', async ({ makeError, reason }) => {
+    const directFetch = fetchMock();
+    const test = fixture({
+      rows: [cachedRow],
+      workspace: enrolledWorkspace,
+      egressLookupError: makeError,
+      auth: installationAuth(ORGANIZATION),
+      userAuth: installationAuth(ORGANIZATION),
+    });
+
+    await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
+      { status: 'unavailable', reason: 'github_unavailable' }
+    );
+    expect(mocks.resolveAuth).not.toHaveBeenCalled();
+    expect(directFetch).not.toHaveBeenCalled();
+    const logs = refusals();
+    expect(logs).toEqual([
+      {
+        event: 'hosted_workspace_pull_request_egress_refused',
+        code: 'egress_route_lookup_failed',
+        caller: 'cloud-agent-next',
+        reason,
+      },
+    ]);
+    const serialized = JSON.stringify(logs);
+    expect(serialized).not.toContain('select organizations');
+    expect(serialized).not.toContain('select * from organizations');
+    expect(serialized).not.toContain(ORGANIZATION);
+    expect(serialized).not.toContain('ETIMEDOUT');
+    expect(serialized).not.toContain('password=secret');
+    expect(serialized).not.toContain('08006');
+    expect(serialized).not.toContain('route lookup wrapper');
+  });
+
+  it('fails closed on a route lookup error during a file read', async () => {
+    const directFetch = fetchMock();
+    const test = fixture({
+      rows: [cachedRow],
+      workspace: enrolledWorkspace,
+      egressLookupError: () =>
+        Object.assign(new Error('select organizations.settings from organizations where id = $1'), {
+          code: '08006',
+        }),
+      auth: installationAuth(ORGANIZATION),
+      userAuth: installationAuth(ORGANIZATION),
+    });
+
+    await expect(
+      test.caller.getHostedWorkspacePullRequestFile({
+        workspaceId,
+        path: 'src/app.ts',
+        expectedHeadSha: headSha,
+      })
+    ).resolves.toMatchObject({
+      status: 'unavailable',
+      reason: 'github_unavailable',
+    });
+    expect(mocks.resolveAuth).not.toHaveBeenCalled();
+    expect(directFetch).not.toHaveBeenCalled();
+    const logs = refusals();
+    expect(logs).toEqual([
+      {
+        event: 'hosted_workspace_pull_request_egress_refused',
+        code: 'egress_route_lookup_failed',
+        caller: 'cloud-agent-next',
+        reason: 'unknown_error',
+      },
+    ]);
+    const serialized = JSON.stringify(logs);
+    expect(serialized).not.toContain('select organizations');
     expect(serialized).not.toContain(ORGANIZATION);
   });
 

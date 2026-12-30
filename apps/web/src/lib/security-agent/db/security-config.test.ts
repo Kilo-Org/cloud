@@ -16,12 +16,11 @@ import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
 import type { TRPCError } from '@trpc/server';
 
 const mockEnqueueBacklogFindings = jest.fn<(params: { tx?: unknown }) => Promise<number>>();
-const mockResetOwnerAutoAnalysisEnabledAt =
-  jest.fn<(owner: unknown, tx?: unknown) => Promise<void>>();
+const mockUpsertOwnerAutoAnalysisEnabledAt =
+  jest.fn<(owner: unknown, tx?: unknown, options?: { overwrite?: boolean }) => Promise<void>>();
 
 jest.mock('./security-analysis', () => ({
-  setOwnerAutoAnalysisEnabledAtNow: jest.fn(),
-  resetOwnerAutoAnalysisEnabledAt: mockResetOwnerAutoAnalysisEnabledAt,
+  upsertOwnerAutoAnalysisEnabledAt: mockUpsertOwnerAutoAnalysisEnabledAt,
   enqueueBacklogFindings: mockEnqueueBacklogFindings,
 }));
 
@@ -559,8 +558,29 @@ describe('saveSecurityAgentConfigWithRevision', () => {
     // the activation boundary it is judged against is committed.
     const enqueueTx = mockEnqueueBacklogFindings.mock.calls[0]?.[0].tx;
     expect(enqueueTx).toBeDefined();
-    expect(mockResetOwnerAutoAnalysisEnabledAt).toHaveBeenCalledTimes(1);
-    expect(mockResetOwnerAutoAnalysisEnabledAt.mock.calls[0]?.[1]).toBe(enqueueTx);
+    expect(mockUpsertOwnerAutoAnalysisEnabledAt).toHaveBeenCalledTimes(1);
+    expect(mockUpsertOwnerAutoAnalysisEnabledAt.mock.calls[0]?.[1]).toBe(enqueueTx);
+    expect(mockUpsertOwnerAutoAnalysisEnabledAt.mock.calls[0]?.[2]).toEqual({ overwrite: true });
+  });
+
+  it('preserves the activation boundary when auto-analysis stays enabled', async () => {
+    await saveSecurityAgentConfigWithRevision({
+      owner: owner(),
+      config: { auto_analysis_enabled: true },
+      createdBy: user.id,
+      expectedRevision: null,
+    });
+    mockUpsertOwnerAutoAnalysisEnabledAt.mockClear();
+
+    await saveSecurityAgentConfigWithRevision({
+      owner: owner(),
+      config: { auto_analysis_enabled: true },
+      createdBy: user.id,
+      expectedRevision: 1,
+    });
+
+    expect(mockUpsertOwnerAutoAnalysisEnabledAt).toHaveBeenCalledTimes(1);
+    expect(mockUpsertOwnerAutoAnalysisEnabledAt.mock.calls[0]?.[2]).toEqual({ overwrite: false });
   });
 
   it('skips the include-existing remediation command when approval is required', async () => {

@@ -3,6 +3,7 @@
 import { ChevronDown } from 'lucide-react';
 import type { inferRouterOutputs } from '@trpc/server';
 import type { RootRouter } from '@/routers/root-router';
+import { computeHourlyUsdFromCentsPerSecond } from '@kilocode/app-shared/cloud-agent';
 import { formatHourlyRate } from '@/lib/cloud-agent/compute-price';
 import { formatSessionTotalCost } from './session-cost-breakdown';
 import { computeInstanceLabel, formatComputeDuration, formatComputeRunTime } from './compute-runs';
@@ -65,7 +66,8 @@ export function SessionComputeRuns({ charges }: { charges: SessionComputeCharges
           >
             <span className="whitespace-nowrap">{formatComputeRunTime(run, now)}</span>
             <span className="text-muted-foreground min-w-0 truncate">
-              {formatComputeDuration(run.seconds)} × {formatHourlyRate(run.rateCentsPerSecond * 36)}
+              {formatComputeDuration(run.seconds)} ×{' '}
+              {formatHourlyRate(computeHourlyUsdFromCentsPerSecond(run.rateCentsPerSecond))}
             </span>
             <span className="text-right font-mono tabular-nums">
               {formatSessionTotalCost(run.amountMicrodollars / 1_000_000)}

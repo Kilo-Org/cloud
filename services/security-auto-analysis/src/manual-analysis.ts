@@ -35,6 +35,7 @@ import { gitTokenReadAuth } from './git-token-rpc-auth.js';
 import { InsufficientCreditsError, startSecurityAnalysis } from './launch.js';
 import { readSecurityAutoAnalysisSecret } from './secrets';
 import { interruptAnalysisCloudAgentSession } from './session-interrupt.js';
+import { extractQueueTraceContext, traceLogFields, type TraceContext } from './trace.js';
 import { generateControlToken } from './token.js';
 import {
   RetryableGitHubRepositoryError,
@@ -251,6 +252,7 @@ export async function processManualAnalysisStart(params: {
    */
   isFinalAttempt: boolean;
   ctx?: ExecutionContext;
+  trace?: TraceContext;
 }): Promise<{
   status:
     | 'started'
@@ -441,6 +443,7 @@ export async function processManualAnalysisStart(params: {
         cloudAgentSessionId: restart.oldCloudAgentSessionId,
         findingId: finding.id,
         commandId: params.command.commandId,
+        trace: params.trace,
       });
     }
   } else {
@@ -515,6 +518,7 @@ export async function processManualAnalysisStart(params: {
         findingId: finding.id,
         claimToken,
       },
+      trace: params.trace,
     });
   } catch (error) {
     if (!(error instanceof InsufficientCreditsError)) throw error;
@@ -714,9 +718,14 @@ export async function consumeManualAnalysisBatch(
 ): Promise<void> {
   const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
   for (const message of batch.messages) {
-    const parsed = ManualAnalysisStartCommandSchema.safeParse(message.body);
+    const extracted = extractQueueTraceContext(message.body);
+    const trace = extracted.trace;
+    const parsed = ManualAnalysisStartCommandSchema.safeParse(extracted.body);
     if (!parsed.success) {
-      console.error('Invalid manual security analysis command', { errors: parsed.error.issues });
+      console.error('Invalid manual security analysis command', {
+        errors: parsed.error.issues,
+        ...traceLogFields(trace),
+      });
       message.ack();
       continue;
     }
@@ -733,6 +742,7 @@ export async function consumeManualAnalysisBatch(
           owner_type: parsed.data.owner.organizationId ? 'org' : 'user',
           result_code: running.command?.result_code,
           attempts: message.attempts,
+          ...traceLogFields(trace),
         });
         message.ack();
         continue;
@@ -763,6 +773,7 @@ export async function consumeManualAnalysisBatch(
         console.error('Manual security analysis command payload mismatched persisted record', {
           command_id: parsed.data.commandId,
           attempts: message.attempts,
+          ...traceLogFields(trace),
         });
         message.ack();
         continue;
@@ -774,6 +785,7 @@ export async function consumeManualAnalysisBatch(
         command: authoritativeCommand,
         isFinalAttempt: message.attempts >= MANUAL_ANALYSIS_COMMAND_MAX_ATTEMPTS,
         ctx,
+        trace,
       });
       const terminal = manualAnalysisCommandTerminalState(result);
       const terminalTransition = await transitionSecurityAgentCommandWithCurrentState(db, {
@@ -789,6 +801,7 @@ export async function consumeManualAnalysisBatch(
         owner_type: authoritativeCommand.owner.organizationId ? 'org' : 'user',
         result_code: terminal.resultCode,
         attempts: message.attempts,
+        ...traceLogFields(trace),
       });
       message.ack();
     } catch (error) {
@@ -802,6 +815,7 @@ export async function consumeManualAnalysisBatch(
           owner_type: parsed.data.owner.organizationId ? 'org' : 'user',
           attempts: message.attempts,
           max_attempts: MANUAL_ANALYSIS_COMMAND_MAX_ATTEMPTS,
+          ...traceLogFields(trace),
         });
         message.retry({ delaySeconds: manualAnalysisRetryDelaySeconds(message.attempts) });
         continue;
@@ -823,6 +837,7 @@ export async function consumeManualAnalysisBatch(
                 owner_type: parsed.data.owner.organizationId ? 'org' : 'user',
                 result_code: exhaustionOutcome.command?.result_code,
                 attempts: message.attempts,
+                ...traceLogFields(trace),
               }
             );
             message.ack();
@@ -834,6 +849,7 @@ export async function consumeManualAnalysisBatch(
             command_type: 'start_analysis',
             owner_type: parsed.data.owner.organizationId ? 'org' : 'user',
             attempts: message.attempts,
+            ...traceLogFields(trace),
           });
         }
       }
@@ -845,6 +861,7 @@ export async function consumeManualAnalysisBatch(
         attempts: message.attempts,
         result_code: exhaustionOutcome?.transitioned ? 'QUEUE_RETRIES_EXHAUSTED' : undefined,
         error_type: error instanceof Error ? error.name : 'UnknownError',
+        ...traceLogFields(trace),
       });
       message.retry();
     }

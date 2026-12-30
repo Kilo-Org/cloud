@@ -1,5 +1,6 @@
 import { createExecutionContext } from 'cloudflare:test';
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import { shake256 } from '../../src/keys/shake256';
 import {
   AuthorizationServerMetadataSchema,
@@ -526,10 +527,12 @@ describe('OIDC authorization code flow', () => {
               event: 'uts.oidc.legacy_alg_used',
               tokenKind: 'id_token',
               alg: 'ES384',
-              clientId: CLIENT_ID,
+              clientHost: 'client.example.com',
+              clientRef: `sha256:${createHash('sha256').update(CLIENT_ID).digest('base64url')}`,
             }),
           ],
         ]);
+        expect(String(legacyLines()[0]?.[0])).not.toContain(CLIENT_ID);
         logs.mockClear();
         await oidcSignIn({ omitCombinedSigning });
         expect(legacyLines()).toEqual([]);

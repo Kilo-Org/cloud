@@ -1,6 +1,7 @@
 import {
   GITHUB_APP_JWT_LIFETIME_SECONDS,
   GithubAppPermissionMapSchema,
+  GithubAppTokenPermissionMetadataSchema,
   GithubRepositoryNameSchema,
   SERVICE_TOKEN_RENEW_FRACTION,
   STS_GITHUB_APP_RELAY_STS_MINT,
@@ -166,18 +167,21 @@ const SealedPayloadSchema = z.strictObject({
   iv: z.string().min(1),
   ciphertext: z.string().min(1),
 });
+const RepositoriesSchema = z.array(GithubRepositoryNameSchema).max(32);
 const SealedRevocationSchema = z.strictObject({
   sealed: SealedPayloadSchema,
   workload: z.string().min(1),
   policyIdentityDigest: z.string().length(43).optional(),
   installation: z.string().min(1),
-  repositories: z.array(z.string()),
-  permissions: z.record(z.string(), z.enum(['read', 'write'])),
+  repositories: RepositoriesSchema,
+  permissions: GithubAppTokenPermissionMetadataSchema,
   expiresAt: z.number().int().positive(),
 });
-type SealedRevocation = z.infer<typeof SealedRevocationSchema>;
-const RepositoriesSchema = z.array(z.string());
-const PermissionsSchema = z.record(z.string(), z.enum(['read', 'write']));
+const LegacySealedRevocationEnvelopeSchema = z.object({
+  sealed: SealedPayloadSchema,
+  workload: z.string().optional(),
+  expiresAt: z.number().int().positive().optional(),
+});
 type VerifiedRevocation = {
   workload: string;
   policyIdentityDigest: string | null;
@@ -195,7 +199,12 @@ type DueRevocation =
       workload: string;
       sealed: z.infer<typeof SealedPayloadSchema>;
     }
-  | { source: 'kv'; key: string; entry: SealedRevocation };
+  | {
+      source: 'kv';
+      key: string;
+      workload: string;
+      sealed: z.infer<typeof SealedPayloadSchema>;
+    };
 const SQL_CURSOR_PREFIX = 'sql:';
 const NO_PREPARED_GRANTS: PreparedGithubAppTokenGrants = new Map();
 
@@ -1327,7 +1336,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
           let metadataValid = true;
           try {
             repositories = RepositoriesSchema.parse(JSON.parse(row.repositories));
-            permissions = PermissionsSchema.parse(JSON.parse(row.permissions));
+            permissions = GithubAppTokenPermissionMetadataSchema.parse(JSON.parse(row.permissions));
           } catch {
             metadataValid = false;
           }
@@ -1404,16 +1413,34 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         scanned += 1;
         kvAfter = key;
         lastCursor = key;
+        const envelope = LegacySealedRevocationEnvelopeSchema.safeParse(value);
+        if (!envelope.success) {
+          this.ctx.storage.kv.delete(key);
+          continue;
+        }
+        if (envelope.data.expiresAt !== undefined && envelope.data.expiresAt <= now) {
+          this.ctx.storage.kv.delete(key);
+          continue;
+        }
         const parsed = SealedRevocationSchema.safeParse(value);
         if (!parsed.success) {
-          this.ctx.storage.kv.delete(key);
+          // A malformed legacy sidecar can still carry a usable sealed token: fail closed and
+          // revoke it rather than deleting unverified revocation material.
+          const malformedCheck = now + TOKEN_REVOKE_CHECK_MS;
+          nextCheck = nextCheck === null ? malformedCheck : Math.min(nextCheck, malformedCheck);
+          due.push({
+            source: 'kv',
+            key,
+            workload: envelope.data.workload ?? 'unknown',
+            sealed: envelope.data.sealed,
+          });
+          if (due.length >= MAX_REVOKES_PER_ALARM) {
+            hitBudget = true;
+            break scan;
+          }
           continue;
         }
         const entry = parsed.data;
-        if (entry.expiresAt <= now) {
-          this.ctx.storage.kv.delete(key);
-          continue;
-        }
         nextCheck =
           nextCheck === null ? now + TOKEN_REVOKE_CHECK_MS : Math.min(nextCheck, entry.expiresAt);
         if (
@@ -1431,7 +1458,12 @@ export class GithubAppTokenDO extends DurableObject<Env> {
               : Math.min(earliestRemaining, entry.expiresAt);
           continue;
         }
-        due.push({ source: 'kv', key, entry });
+        due.push({
+          source: 'kv',
+          key,
+          workload: entry.workload,
+          sealed: entry.sealed,
+        });
         if (due.length >= MAX_REVOKES_PER_ALARM) {
           hitBudget = true;
           break scan;
@@ -1455,8 +1487,8 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       const sealKey = this.#tokenSealKey();
       await Promise.all(
         due.map(async item => {
-          const workload = item.source === 'sql' ? item.workload : item.entry.workload;
-          const sealed = item.source === 'sql' ? item.sealed : item.entry.sealed;
+          const workload = item.workload;
+          const sealed = item.sealed;
           let outcome: GithubTokenRevocation | null = null;
           try {
             const opened = z

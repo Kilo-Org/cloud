@@ -801,53 +801,55 @@ async function flushedDenials(): Promise<Event[]> {
 }
 
 describe('mint', () => {
-  it('mints the pinned inventory grant and refuses writes or other repositories before minting', async () => {
-    const workload = 'ci-infra-bouncer-drift';
-    const policy = policyIndex.get('production', workload);
-    const grant = policy && githubAppTokenGrant(policy);
-    if (!grant) throw new Error('missing inventory grant');
-    GithubAppTokenDO.policyIndexOverride = {
-      ...policyIndex,
-      get: (_environment, name) => policyIndex.get('production', name),
-    };
-    const installed = fake();
-    const stub = getGithubAppTokenStub(env, config);
-    const input: GithubAppTokenMintRequest = {
-      environment: config.environment,
-      policyIdentityDigest: await fixtureIdentityDigest(policyIndex, 'production', workload),
-      caller: {
-        workload,
-        identity: 'github',
-        channel: 'http',
-        run: {
-          jobWorkflowRef: 'Kilo-Org/bouncer/.github/workflows/infra-drift.yml@refs/heads/main',
-          runId: '1',
+  it.each([['ci-infra-private-drift', 'infra']])(
+    '%s mints only the pinned read-only inventory grant',
+    async (workload, repository) => {
+      const policy = policyIndex.get('production', workload);
+      const grant = policy && githubAppTokenGrant(policy);
+      if (!grant) throw new Error('missing inventory grant');
+      GithubAppTokenDO.policyIndexOverride = {
+        ...policyIndex,
+        get: (_environment, name) => policyIndex.get('production', name),
+      };
+      const installed = fake();
+      const stub = getGithubAppTokenStub(env, config);
+      const input: GithubAppTokenMintRequest = {
+        environment: config.environment,
+        policyIdentityDigest: await fixtureIdentityDigest(policyIndex, 'production', workload),
+        caller: {
+          workload,
+          identity: 'github',
+          channel: 'http',
+          run: {
+            jobWorkflowRef: `Kilo-Org/${repository}/.github/workflows/infra-drift.yml@refs/heads/main`,
+            runId: '1',
+          },
         },
-      },
-      grant,
-      repositories: grant.repositories,
-      permissions: grant.permissions,
-      requestedAt: Date.now(),
-    };
-    for (const change of [
-      { repositories: ['Kilo-Org/other'] },
-      { permissions: { actions: 'write' as const } },
-    ]) {
-      expect(await stub.mint({ ...input, ...change })).toEqual({
-        status: 'denied',
-        reason: 'request_exceeds_grant',
+        grant,
+        repositories: grant.repositories,
+        permissions: grant.permissions,
+        requestedAt: Date.now(),
+      };
+      for (const change of [
+        { repositories: ['Kilo-Org/other'] },
+        { permissions: { actions: 'write' as const } },
+      ]) {
+        expect(await stub.mint({ ...input, ...change })).toEqual({
+          status: 'denied',
+          reason: 'request_exceeds_grant',
+        });
+      }
+      expect(installed.manager.reads).toEqual([]);
+      expect(installed.calls).toEqual([]);
+      expect((await stub.mint(input)).status).toBe('minted');
+      const create = installed.calls.find(call => call.method === 'POST');
+      expect(create?.path).toBe(`/app/installations/${INFRA_INSTALLATION_ID}/access_tokens`);
+      expect(create?.body).toEqual({
+        repositories: ['cloud', 'bouncer', 'byok_lambda', 'kilo-workflow'],
+        permissions: { actions: 'read', administration: 'read', members: 'read' },
       });
     }
-    expect(installed.manager.reads).toEqual([]);
-    expect(installed.calls).toEqual([]);
-    expect((await stub.mint(input)).status).toBe('minted');
-    const create = installed.calls.find(call => call.method === 'POST');
-    expect(create?.path).toBe(`/app/installations/${INFRA_INSTALLATION_ID}/access_tokens`);
-    expect(create?.body).toEqual({
-      repositories: ['cloud', 'bouncer', 'byok_lambda', 'kilo-workflow'],
-      permissions: { actions: 'read', administration: 'read', members: 'read' },
-    });
-  });
+  );
 
   it('signs the App JWT itself and returns only GitHub’s installation token', async () => {
     const installed = fake();

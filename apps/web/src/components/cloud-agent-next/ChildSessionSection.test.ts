@@ -355,6 +355,99 @@ describe('ChildSessionSection live subscription', () => {
     expect(container.textContent).toContain('2 tool calls');
   });
 
+  it('does not re-render unrelated child sections when another child messages or status change', () => {
+    const sectionA = `ses_${'a'.repeat(26)}` as KiloSessionId;
+    const sectionB = `ses_${'b'.repeat(26)}` as KiloSessionId;
+    const messageFor = (sessionId: KiloSessionId, count: number): StoredMessage => {
+      const message = childMessageWithTools(count);
+      return { ...message, info: { ...message.info, sessionID: sessionId } };
+    };
+    const reads = { a: 0, b: 0 };
+    const trackedTaskPart = (sessionId: KiloSessionId, key: 'a' | 'b'): ToolPart => {
+      const part = taskToolPart({ sessionId, status: 'running' });
+      const state = part.state;
+      if (state.status !== 'completed' && state.status !== 'running') {
+        throw new Error('Expected a task tool state with input');
+      }
+      Object.defineProperty(state.input, 'description', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          reads[key]++;
+          return 'Inspect the parser';
+        },
+      });
+      return part;
+    };
+    const messagesA = atom<StoredMessage[]>([messageFor(sectionA, 1)]);
+    const messagesB = atom<StoredMessage[]>([messageFor(sectionB, 1)]);
+    const statusA = atom({ type: 'busy' });
+    const statusB = atom({ type: 'busy' });
+    const store = createStore();
+    jest.mocked(useOptionalManager).mockReturnValue({
+      atoms: {
+        childMessages: atom(get => {
+          const a = get(messagesA);
+          const b = get(messagesB);
+          return (id: string) => (id === sectionA ? a : id === sectionB ? b : []);
+        }),
+        childSessionStatus: atom(get => {
+          const a = get(statusA);
+          const b = get(statusB);
+          return (id: string) => (id === sectionA ? a : id === sectionB ? b : undefined);
+        }),
+      },
+    } as unknown as SessionManager);
+
+    act(() =>
+      root?.render(
+        createElement(
+          Provider,
+          { store },
+          createElement(
+            'div',
+            null,
+            createElement(ChildSessionSection, {
+              taskToolPart: trackedTaskPart(sectionA, 'a'),
+              sessionId: sectionA,
+              onOpenChildSession: jest.fn(),
+            }),
+            createElement(ChildSessionSection, {
+              taskToolPart: trackedTaskPart(sectionB, 'b'),
+              sessionId: sectionB,
+              onOpenChildSession: jest.fn(),
+            })
+          )
+        )
+      )
+    );
+    reads.a = 0;
+    reads.b = 0;
+
+    act(() => {
+      store.set(messagesA, [messageFor(sectionA, 2)]);
+    });
+    expect(container.textContent).toContain('2 tool calls');
+    expect(reads.a).toBeGreaterThan(0);
+    expect(reads.b).toBe(0);
+
+    reads.a = 0;
+    reads.b = 0;
+    act(() => {
+      store.set(statusA, { type: 'idle' });
+    });
+    expect(reads.a).toBeGreaterThan(0);
+    expect(reads.b).toBe(0);
+
+    reads.a = 0;
+    reads.b = 0;
+    act(() => {
+      store.set(messagesB, [messageFor(sectionB, 2)]);
+    });
+    expect(reads.b).toBeGreaterThan(0);
+    expect(reads.a).toBe(0);
+  });
+
   it('updates the child tool count from the manager atom without new props', () => {
     const store = createStore();
     const sourceAtom = atom<{ getter: (sessionId: string) => StoredMessage[] }>({

@@ -10,7 +10,6 @@ import { randomUUID } from 'node:crypto';
 import { createDrizzleClient } from '@kilocode/db/client';
 import { organization_memberships, organizations } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
-import { z } from 'zod';
 import type { SandboxStatusSnapshot } from '@/routers/cloud-agent-next-schemas';
 import type { CloudSessionMessagesWirePage } from '@kilocode/cloud-agent-sdk/schemas';
 import type {
@@ -18,6 +17,7 @@ import type {
   WorktreeChangesSnapshot,
   WorktreeFileRecord,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
+import { signedInUser } from '../uts/session';
 
 const firstId = 'ses_sandbox_status_first';
 const secondId = 'ses_sandbox_status_second';
@@ -488,8 +488,7 @@ async function withOrganization(
   const connectionString = process.env.POSTGRES_URL;
   if (!connectionString)
     throw new Error('POSTGRES_URL is required for the organization page fixture');
-  const response = await page.request.get('/api/auth/session');
-  const { kiloUserId } = z.object({ kiloUserId: z.string() }).parse(await response.json());
+  const { id: kiloUserId } = await signedInUser(page.request);
   const organizationId = randomUUID();
   const { db, pool } = createDrizzleClient({ connectionString, poolConfig: { max: 1 } });
   try {

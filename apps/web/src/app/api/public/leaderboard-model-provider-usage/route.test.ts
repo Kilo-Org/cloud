@@ -17,37 +17,8 @@ jest.mock('@kilocode/web-shared/lib/cached-fetch', () => ({
     },
 }));
 
-jest.mock('@kilocode/web-shared/lib/redis', () => {
-  const globalState = globalThis as typeof globalThis & {
-    __providerUsageRouteRedisMock?: Map<string, string>;
-  };
-  const store = (globalState.__providerUsageRouteRedisMock ??= new Map<string, string>());
-  return {
-    getRedisClient: async () => ({
-      get: async (key: string) => store.get(key) ?? null,
-      set: async (key: string, value: string) => {
-        store.set(key, value);
-        return 'OK';
-      },
-      del: async (key: string) => {
-        store.delete(key);
-        return 1;
-      },
-    }),
-  };
-});
-
-function getMockRouteRedis(): Map<string, string> {
-  const store = (
-    globalThis as typeof globalThis & { __providerUsageRouteRedisMock?: Map<string, string> }
-  ).__providerUsageRouteRedisMock;
-  if (!store) throw new Error('Redis test double was not initialized');
-  return store;
-}
-
 describe('GET /api/public/leaderboard-model-provider-usage', () => {
   beforeEach(async () => {
-    getMockRouteRedis().clear();
     await cleanupDbForTest();
   });
 
@@ -318,7 +289,7 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
     ]);
   });
 
-  test('excludes BYOK, private models, mercury-edit and rows without output', async () => {
+  test('excludes BYOK, private models and rows without output', async () => {
     await insertLeaderboardUsage([
       { requested_model: 'acme/kept' },
       { requested_model: 'acme/user-byok', is_user_byok: true },
@@ -326,7 +297,6 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
       { provider: 'custom', requested_model: 'reflection/beam-free' },
       { provider: 'custom', requested_model: null, model: 'reflection/beam-free' },
       { provider: 'direct-byok', requested_model: 'private-a1b2c3d4e5/acme/private-coder' },
-      { requested_model: 'inception/mercury-edit' },
       { requested_model: 'acme/no-output', output_tokens: 0 },
     ]);
 

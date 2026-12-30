@@ -6,13 +6,14 @@ import type {
 } from '@kilocode/service-token-client';
 import { STS_WEB_CODE_REVIEW_STATUS_CALLBACK } from '@kilocode/sts-contracts';
 import {
-  CALLBACK_TOKEN_HEADER,
   CODE_REVIEW_ATTEMPT_PROOF_HEADER,
   CODE_REVIEW_ATTEMPT_PROOF_SCOPE,
-  CODE_REVIEW_STATUS_CALLBACK_SCOPE,
   deriveCallbackToken,
 } from '@kilocode/worker-utils';
-import { isWebProductionOrigin } from '@kilocode/worker-utils/web-internal-credential';
+import {
+  isLocalWebOrigin,
+  isWebProductionOrigin,
+} from '@kilocode/worker-utils/web-internal-credential';
 import { readStsToken, type StsTokenUnavailableReason } from '@kilocode/worker-utils/sts-sender';
 import {
   stsBrokerProof,
@@ -31,20 +32,6 @@ export type StatusCallbackEnv = CodeReviewInfraSecretsEnv & {
   /** One binding serves both entry points: the bundle RPC and the token mint. */
   STS?: MintBinding & BundleBinding;
 };
-
-export async function derivedCallbackHeaders(
-  secret: string,
-  reviewId: string,
-  attemptId: string | undefined
-): Promise<Record<typeof CALLBACK_TOKEN_HEADER, string>> {
-  return {
-    [CALLBACK_TOKEN_HEADER]: await deriveCallbackToken({
-      secret,
-      scope: CODE_REVIEW_STATUS_CALLBACK_SCOPE,
-      resourceParts: [reviewId, attemptId ?? ''],
-    }),
-  };
-}
 
 export async function deriveReviewAttemptProof(
   secret: string,
@@ -71,9 +58,10 @@ export class StatusCallbackCredentialError extends Error {
 
 /**
  * The credential of one of this Worker's own status writes: its headers. Throws
- * `StatusCallbackCredentialError`, or the secret reader's error in `legacy` mode, rather than send a
- * write without its credential. Production is pinned to STS, and an STS write is minted only for
- * the web app's canonical origin, so a misconfigured `API_URL` never receives a token.
+ * `StatusCallbackCredentialError`, or the secret reader's error, rather than send a write without
+ * its credential. Every environment sends STS. A token is minted only for the web app's canonical
+ * origins or, outside production, its loopback origin, so a misconfigured `API_URL` never
+ * receives one.
  */
 export async function statusCallbackCredential(
   env: StatusCallbackEnv,
@@ -82,16 +70,10 @@ export async function statusCallbackCredential(
   attemptId: string | undefined,
   apiUrl: string
 ): Promise<{ headers: Record<string, string> }> {
-  if (env.ENVIRONMENT !== 'production') {
-    return {
-      headers: await derivedCallbackHeaders(
-        await readCodeReviewInfraSecret(env, 'CODE_REVIEW_CALLBACK_TOKEN_SECRET', ctx),
-        reviewId,
-        attemptId
-      ),
-    };
+  const localTarget = env.ENVIRONMENT !== 'production' && isLocalWebOrigin(apiUrl);
+  if (!localTarget && !isWebProductionOrigin(apiUrl)) {
+    throw new StatusCallbackCredentialError('origin_mismatch');
   }
-  if (!isWebProductionOrigin(apiUrl)) throw new StatusCallbackCredentialError('origin_mismatch');
   if (!attemptId) throw new StatusCallbackCredentialError('attempt_missing');
   const read = await readStsToken(env.STS, STATUS_CALLBACK_SCOPE, ctx, {
     brokerProof: stsBrokerProof(env),

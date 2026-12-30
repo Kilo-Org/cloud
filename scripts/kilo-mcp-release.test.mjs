@@ -463,7 +463,7 @@ function stepNamed(job, name) {
 
 const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b';
 
-test('the release jobs run on Blacksmith and use the pinned checkout', () => {
+test('the release jobs run on GitHub-hosted Ubuntu and use the pinned checkout', () => {
   const jobs = releaseWorkflow().jobs;
   for (const [name, count] of [
     ['prepare', 1],
@@ -471,7 +471,7 @@ test('the release jobs run on Blacksmith and use the pinned checkout', () => {
     ['tag', 3],
     ['publish', 3],
   ]) {
-    assert.equal(jobs[name]['runs-on'], 'blacksmith-2vcpu-ubuntu-2404');
+    assert.equal(jobs[name]['runs-on'], 'ubuntu-latest');
     assert.deepEqual(
       jobs[name].steps.filter(step => step.uses?.includes('/checkout@')).map(step => step.uses),
       Array(count).fill(blacksmithCheckout),
@@ -492,7 +492,8 @@ test('the release tag token is minted from STS only by the isolated tag job', ()
   assert.ok(prepare.steps.some(step => step.name === 'Install dependencies'));
   assert.match(stepNamed(prepare, 'Build the deployed bundle').run, /wrangler deploy --dry-run/);
   const sbom = stepNamed(prepare, 'Upload SBOM');
-  assert.equal(sbom.with.name, 'kilo-mcp-sbom-${{ inputs.source_sha }}');
+  assert.equal(prepare.outputs.attempt, '${{ github.run_attempt }}');
+  assert.equal(sbom.with.name, 'kilo-mcp-sbom-${{ inputs.source_sha }}-${{ github.run_attempt }}');
 
   assert.equal(tag.needs, 'prepare');
   assert.equal(tag.if, "${{ needs.prepare.outputs.release == 'true' }}");
@@ -554,7 +555,7 @@ test('the release, changelog and SBOM behavior stays in the keyless publish job'
   );
   assert.equal(
     stepNamed(publish, 'Download the SBOM').with.name,
-    'kilo-mcp-sbom-${{ inputs.source_sha }}'
+    'kilo-mcp-sbom-${{ inputs.source_sha }}-${{ needs.prepare.outputs.attempt }}'
   );
   assert.match(stepNamed(publish, 'Publish the release').run, /gh release create/);
   assert.match(stepNamed(publish, 'Land the changelog section').run, /release-notes\.mjs land/);

@@ -215,6 +215,38 @@ describe('inspectDeletionTargets', () => {
     expect(await deletionRequestCount()).toBe(before);
   });
 
+  it('filters active request lookups on non-null references', async () => {
+    const capturedSql: string[] = [];
+    const actualSelect = db.select.bind(db);
+    const selectSpy = jest.spyOn(db, 'select').mockImplementation(((...args: unknown[]) => {
+      const builder = (
+        actualSelect as unknown as (...selectArgs: unknown[]) => Record<string, unknown>
+      )(...args);
+      const originalFrom = (builder.from as (...fromArgs: unknown[]) => unknown).bind(builder);
+      builder.from = (...fromArgs: unknown[]) => {
+        const query = originalFrom(...fromArgs) as {
+          where: (...whereArgs: unknown[]) => unknown;
+        };
+        const originalWhere = query.where.bind(query);
+        query.where = (...whereArgs: unknown[]) => {
+          const result = originalWhere(...whereArgs) as { toSQL: () => { sql: string } };
+          capturedSql.push(result.toSQL().sql);
+          return result;
+        };
+        return query;
+      };
+      return builder;
+    }) as unknown as typeof db.select);
+
+    const result = await inspectDeletionTargets([{ pylonTicket: '#structural-check-ticket' }]);
+
+    expect(result.accepted).toHaveLength(1);
+    const ticketLookupSql = capturedSql.find(query => query.includes('regexp_replace'));
+    expect(ticketLookupSql).toBeDefined();
+    expect(ticketLookupSql).toContain('"pylon_ticket_ref" is not null');
+    selectSpy.mockRestore();
+  });
+
   it('batches lookups across targets while preserving order and warning precedence', async () => {
     const fetchSpy = jest.spyOn(globalThis, 'fetch');
     const passUser = await insertTestUser({

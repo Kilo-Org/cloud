@@ -1,6 +1,6 @@
 import 'server-only';
 
-import archiver from 'archiver';
+import { ZipArchive } from 'archiver';
 import { Readable, Transform, type TransformCallback } from 'node:stream';
 import { and, eq, gt, gte, lte, or, type SQL } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
@@ -327,7 +327,7 @@ export function streamBatchedZipExport<Row extends ExportRow>({
   writeSummary?: (append: ZipEntryWriter) => void;
 }): ReadableStream<Uint8Array> {
   const timeBudgetMs = (maxDurationSeconds - 60) * 1000;
-  const archive = archiver('zip', { zlib: { level: 6 } });
+  const archive = new ZipArchive({ zlib: { level: 6 } });
   let appendedEntries = 0;
   let processedEntries = 0;
   const flushWaiters = new Set<() => void>();

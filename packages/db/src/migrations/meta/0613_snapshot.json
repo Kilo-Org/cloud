@@ -6580,6 +6580,60 @@
           "method": "btree",
           "with": {}
         },
+        "IDX_cli_sessions_user_updated_session": {
+          "name": "IDX_cli_sessions_user_updated_session",
+          "columns": [
+            {
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "updated_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "session_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_cli_sessions_user_created_session": {
+          "name": "IDX_cli_sessions_user_created_session",
+          "columns": [
+            {
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "session_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
         "idx_cli_sessions_forked_from": {
           "name": "idx_cli_sessions_forked_from",
           "columns": [
@@ -21467,62 +21521,6 @@
           ],
           "isUnique": false,
           "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_impact_referral_rewards_kilo_pass_expirable": {
-          "name": "IDX_impact_referral_rewards_kilo_pass_expirable",
-          "columns": [
-            {
-              "expression": "product",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "reward_kind",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "status",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "expires_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"impact_referral_rewards\".\"status\" IN ('pending', 'earned') AND \"impact_referral_rewards\".\"applied_at\" IS NULL AND \"impact_referral_rewards\".\"consumed_kilo_pass_issuance_id\" IS NULL AND \"impact_referral_rewards\".\"expires_at\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_impact_referral_rewards_kilo_pass_redeemable_order": {
-          "name": "IDX_impact_referral_rewards_kilo_pass_redeemable_order",
-          "columns": [
-            {
-              "expression": "earned_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"impact_referral_rewards\".\"product\" = 'kilo_pass' AND \"impact_referral_rewards\".\"reward_kind\" = 'kilo_pass_bonus' AND \"impact_referral_rewards\".\"status\" IN ('pending', 'earned', 'applied') AND \"impact_referral_rewards\".\"reward_amount_usd\" > 0",
-          "concurrently": true,
           "method": "btree",
           "with": {}
         }

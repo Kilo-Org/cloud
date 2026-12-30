@@ -374,14 +374,24 @@ async function authorizeConnect(
 describe('standalone OpenAI BYOK connect flow', () => {
   it('completes a personal BYOK connect end-to-end without NextAuth', async () => {
     await authorizeConnect();
+    const authorityRead = {
+      kind: 'current' as const,
+      authority: AUTHORITY,
+      credential: 'uts-cred',
+    };
+    browser.readBrowserAuthority.mockResolvedValue(authorityRead);
 
-    const startRes = await startRoute(
-      new NextRequest(`${APP_ORIGIN}/api/auth/openai/connect/start`, {
-        method: 'POST',
-        headers: { origin: APP_ORIGIN, host: 'app.kilo.ai', cookie: BINDING_COOKIE },
-      })
-    );
+    const request = new NextRequest(`${APP_ORIGIN}/api/auth/openai/connect/start`, {
+      method: 'POST',
+      headers: { origin: APP_ORIGIN, host: 'app.kilo.ai', cookie: BINDING_COOKIE },
+    });
+    const startRes = await startRoute(request);
     expect(startRes.status).toBe(200);
+    expect(browser.readBrowserAuthority).toHaveBeenCalledTimes(1);
+    expect(sessions.getUserFromSessionForCredentialIssuance).toHaveBeenCalledWith({
+      requestHeaders: request.headers,
+      authorityRead,
+    });
     const { url } = (await startRes.json()) as { url: string };
     const authUrl = new URL(url);
     expect(authUrl.origin).toBe(OPENAI_ISSUER);
@@ -599,13 +609,14 @@ describe('standalone OpenAI BYOK connect flow', () => {
     const binder = extractBinderCookie(startRes);
     const binderName = binderCookieName(binder);
 
-    // 1. Mismatched state cookie vs query falls through to legacy handler without clearing binder
+    // 1. Mismatched state cookie vs query is refused without clearing another flow's binder cookie
     const badState = await callbackRoute(
       new NextRequest(`${APP_ORIGIN}/auth/openai/callback?code=c&state=wrong-state-value`, {
         headers: { cookie: `${BINDING_COOKIE}; ${binder}` },
       }),
       {}
     );
+    expect(badState.status).toBe(302);
     expect(badState.headers.get('set-cookie') ?? '').not.toContain(`${binderName}=;`);
 
     // 2. Provider error returns to the organization BYOK page with the provider error code
@@ -805,7 +816,7 @@ describe('standalone OpenAI BYOK connect flow', () => {
     expect(errorRes.headers.get('set-cookie')).toContain(`${binderName}=;`);
   });
 
-  it('forwards verifiedExpiresAt on an initial browser authority and falls through when no standalone binder cookie is present', async () => {
+  it('forwards verifiedExpiresAt on an initial browser authority and refuses when no standalone binder cookie is present', async () => {
     const initialAuthority = {
       ...AUTHORITY,
       state: 'initial',
@@ -847,7 +858,7 @@ describe('standalone OpenAI BYOK connect flow', () => {
       expect.objectContaining({ verifiedExpiresAt: '2099-01-01T00:00:00.000Z' })
     );
 
-    // Without the standalone cookie, the route must not touch standalone connect or clear it.
+    // Without the standalone binder cookie, the callback refuses without consuming any intent or clearing any cookie.
     browser.consumeOpenAiConnectIntent.mockClear();
     const noCookieRes = await callbackRoute(
       new NextRequest(`${APP_ORIGIN}/auth/openai/callback?code=legacy-code&state=${state}`, {
@@ -856,6 +867,7 @@ describe('standalone OpenAI BYOK connect flow', () => {
       {}
     );
     expect(browser.consumeOpenAiConnectIntent).not.toHaveBeenCalled();
+    expect(noCookieRes.status).toBe(302);
     expect(noCookieRes.headers.get('set-cookie') ?? '').not.toContain('kilo-openai-connect');
   });
 

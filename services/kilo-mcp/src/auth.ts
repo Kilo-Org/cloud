@@ -1,4 +1,5 @@
 import type { LegacyForwardedAuth, GrantProps } from './types';
+import { traceHeaders, type TraceContext } from './trace';
 import {
   CloudAgentAuthoritySchema,
   type CloudAgentAuthority,
@@ -91,6 +92,8 @@ export type VerifyKiloSessionTokenOptions = {
   token: string;
   /** Injectable fetch; defaults to the runtime's global fetch. */
   fetchImpl?: typeof fetch;
+  /** Validated W3C trace context from the inbound request, forwarded to apps/web. */
+  trace?: TraceContext;
 };
 
 type VerifiedKiloIdentity = { kiloUserId: string; cloudAgentAuthority?: CloudAgentAuthority };
@@ -348,6 +351,7 @@ export async function verifyKiloSessionToken(
       headers: {
         Authorization: `Bearer ${options.token}`,
         Accept: 'application/json',
+        ...traceHeaders(options.trace),
       },
       // The identity must come from apps/web itself; a redirect would be a
       // different host answering for the token.

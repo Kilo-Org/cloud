@@ -4,6 +4,7 @@ import { ChevronRight, Files, Layers, Workflow } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useState, useTransition, type ReactNode } from 'react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { KFACTORY_VIEWER_TABS, type KFactoryViewerTab } from './viewer-query-constants';
 
 export function TaskNavigation({
   children,
@@ -42,7 +43,7 @@ export function ViewerTabs({
   executionHref,
   children,
 }: {
-  active: 'documents' | 'execution';
+  active: KFactoryViewerTab;
   documentsHref: string;
   executionHref: string;
   children: ReactNode;
@@ -55,16 +56,18 @@ export function ViewerTabs({
       activationMode="manual"
       onValueChange={tab =>
         startTransition(() =>
-          router.push(tab === 'documents' ? documentsHref : executionHref, { scroll: false })
+          router.push(tab === KFACTORY_VIEWER_TABS.documents ? documentsHref : executionHref, {
+            scroll: false,
+          })
         )
       }
     >
       <TabsList aria-label="Task views" className="h-11 w-full sm:h-9 sm:w-auto">
-        <TabsTrigger value="documents" className="h-full flex-1 gap-2">
+        <TabsTrigger value={KFACTORY_VIEWER_TABS.documents} className="h-full flex-1 gap-2">
           <Files size={15} aria-hidden />
           Documents
         </TabsTrigger>
-        <TabsTrigger value="execution" className="h-full flex-1 gap-2">
+        <TabsTrigger value={KFACTORY_VIEWER_TABS.execution} className="h-full flex-1 gap-2">
           <Workflow size={15} aria-hidden />
           Execution
         </TabsTrigger>

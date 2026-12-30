@@ -418,6 +418,9 @@ export async function toInsertableDbUsageRecord(
 
   // Lookup identities must become null, rather than change under the legacy sanitizer.
   Object.assign(metadata, routingLookupFields(metadata));
+  // A project id with a NUL byte would otherwise be rewritten into a different
+  // (possibly reserved benchmark) identifier by the sanitizer below.
+  if (core.project_id?.includes('\u0000')) core.project_id = null;
 
   // Strip NUL bytes before returning. Postgres `text` columns reject them
   // (error 22021) and crash the microdollar_usage CTE insert, leaving the

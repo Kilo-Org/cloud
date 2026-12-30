@@ -11,7 +11,7 @@
     "./worker": "./src/worker.ts"
   },
   "scripts": {
-    "typecheck": "tsgo --noEmit && tsgo --noEmit -p tsconfig.workers.json",
+    "typecheck": "tsrs --noEmit && tsrs --noEmit -p tsconfig.workers.json",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json packages/github-egress-client/src packages/github-egress-client/test",
     "test": "vitest run && vitest run --config vitest.workers.config.ts"
   },
@@ -22,7 +22,7 @@
     "@cloudflare/vitest-plugin": "catalog:",
     "@cloudflare/workers-types": "catalog:",
     "@types/node": "catalog:",
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:vitest5"
   }

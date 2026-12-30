@@ -3,6 +3,7 @@ import { createDrizzleClient, type DrizzleClient } from '@kilocode/db/client';
 import {
   ai_gateway_config,
   auth_audit_logs,
+  cli_sessions_v2,
   device_auth_requests,
   kilocode_users,
   modelsByProvider,
@@ -19,7 +20,6 @@ import {
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { encode } from 'next-auth/jwt';
 
 function loopbackUrl(value: string | undefined, protocols: readonly string[]) {
   const url = URL.parse(value ?? '');
@@ -42,27 +42,20 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
   const member = newUser('member', 'Trial engineer');
   const ungroupedMember = newUser('member', 'Trial analyst');
   const managed = { id: randomUUID(), name: 'Managed policy trial' };
-  const disabled = { id: randomUUID(), name: 'Disabled policy trial' };
+  const unmanaged = { id: randomUUID(), name: 'Unmanaged policy trial' };
+  const inheritedChild = { id: randomUUID(), name: 'Inherited policy trial' };
   const group = { id: randomUUID(), name: 'Platform Engineering' };
   const neutralGroup = { id: randomUUID(), name: 'Release Engineering' };
-  const disabledGroup = { id: randomUUID(), name: 'Control Engineering' };
-  const organizationIds = [managed.id, disabled.id];
+  const unmanagedGroup = { id: randomUUID(), name: 'Control Engineering' };
+  const directOrganizationIds = [managed.id, unmanaged.id];
+  const organizationIds = [...directOrganizationIds, inheritedChild.id];
   const users = [owner, admin, billingManager, member, ungroupedMember];
-  const userIds = users.map(user => user.id);
+  const extraUsers: ReturnType<typeof newUser>[] = [];
+  const sessionIds: string[] = [];
   const features = sql`coalesce(${ai_gateway_config.config}->'organization_features', '{}'::jsonb)`;
   const allowlist = sql`coalesce(${features}->'org_permission_policy', '[]'::jsonb)`;
   const model = { slug: 'trial/model', name: 'Trial model' };
   let catalogId: number | undefined;
-
-  function allowPermissionPolicyFor(client: Pick<DrizzleClient['db'], 'update'>, id: string) {
-    return client
-      .update(ai_gateway_config)
-      .set({
-        config: sql`jsonb_set(${ai_gateway_config.config}, '{organization_features}',
-          jsonb_set(${features}, '{org_permission_policy}', ${allowlist} || jsonb_build_array(${id}::text)))`,
-      })
-      .where(eq(ai_gateway_config.id, 1));
-  }
 
   return {
     owner,
@@ -71,10 +64,11 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
     member,
     ungroupedMember,
     managed,
-    disabled,
+    unmanaged,
+    inheritedChild,
     group,
     neutralGroup,
-    disabledGroup,
+    unmanagedGroup,
     model,
     async seed() {
       await db.transaction(async tx => {
@@ -127,26 +121,34 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
             has_validation_stytch: true,
           }))
         );
-        await tx.insert(organizations).values(
-          [managed, disabled].map<typeof organizations.$inferInsert>(organization => ({
+        await tx.insert(organizations).values([
+          ...[managed, unmanaged].map<typeof organizations.$inferInsert>(organization => ({
             ...organization,
+            created_by_kilo_user_id: owner.id,
+            free_trial_end_at: new Date(Date.now() + 86_400_000).toISOString(),
+            plan: organization.id === managed.id ? 'enterprise' : 'teams',
+            require_seats: false,
+          })),
+          {
+            ...inheritedChild,
             created_by_kilo_user_id: owner.id,
             free_trial_end_at: new Date(Date.now() + 86_400_000).toISOString(),
             plan: 'enterprise',
             require_seats: false,
-          }))
-        );
+            parent_organization_id: managed.id,
+          },
+        ]);
         await tx
           .insert(organization_memberships)
           .values(
-            organizationIds.flatMap(organization_id =>
+            directOrganizationIds.flatMap(organization_id =>
               users.map(user => ({ organization_id, kilo_user_id: user.id, role: user.role }))
             )
           );
         await tx.insert(organization_groups).values([
           { ...group, organization_id: managed.id },
           { ...neutralGroup, organization_id: managed.id },
-          { ...disabledGroup, organization_id: disabled.id },
+          { ...unmanagedGroup, organization_id: unmanaged.id },
         ]);
         await tx.insert(organization_group_memberships).values(
           [group, neutralGroup].map(({ id }) => ({
@@ -156,7 +158,13 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
           }))
         );
         await tx.insert(ai_gateway_config).values({}).onConflictDoNothing();
-        await allowPermissionPolicyFor(tx, managed.id);
+        await tx
+          .update(ai_gateway_config)
+          .set({
+            config: sql`jsonb_set(${ai_gateway_config.config}, '{organization_features}',
+              jsonb_set(${features}, '{org_permission_policy}', jsonb_build_array(${unmanaged.id}::text)))`,
+          })
+          .where(eq(ai_gateway_config.id, 1));
       });
     },
     async seedApprovedMemberDeviceCode() {
@@ -172,8 +180,97 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
       });
       return deviceCode;
     },
-    async allowPermissionPolicyForDisabledOrganization() {
-      await allowPermissionPolicyFor(db, disabled.id);
+    async createEnterpriseOrganization(name: string) {
+      const organization = { id: randomUUID(), name };
+      await db.transaction(async tx => {
+        await tx.insert(organizations).values({
+          ...organization,
+          created_by_kilo_user_id: owner.id,
+          free_trial_end_at: new Date(Date.now() + 86_400_000).toISOString(),
+          plan: 'enterprise',
+          require_seats: false,
+        });
+        await tx.insert(organization_memberships).values(
+          users.map(user => ({
+            organization_id: organization.id,
+            kilo_user_id: user.id,
+            role: user.role,
+          }))
+        );
+      });
+      organizationIds.push(organization.id);
+      return organization;
+    },
+    async attachDefaultClientConfiguration(
+      organizationId: (typeof organizationIds)[number],
+      document: Record<string, unknown>
+    ) {
+      if (!organizationIds.includes(organizationId)) {
+        throw new Error('Can only attach a client configuration to a fixture organization');
+      }
+      const policyId = randomUUID();
+      await db.transaction(async tx => {
+        await tx.insert(organization_named_policies).values({
+          id: policyId,
+          organization_id: organizationId,
+          kind: 'client_configuration',
+          name: 'Session dollar visibility',
+          schema_version: 2,
+          document,
+        });
+        await tx.insert(organization_default_policy_links).values({
+          organization_id: organizationId,
+          kind: 'client_configuration',
+          policy_id: policyId,
+        });
+      });
+      return policyId;
+    },
+    async createOutsider(name: string) {
+      const outsider = newUser('member', name);
+      extraUsers.push(outsider);
+      await db.insert(kilocode_users).values({
+        id: outsider.id,
+        google_user_name: outsider.name,
+        google_user_email: outsider.email,
+        google_user_image_url: '',
+        hosted_domain: hosted_domain_specials.fake_devonly,
+        stripe_customer_id: `cus_${outsider.id}`,
+        completed_welcome_form: true,
+        customer_source: 'Playwright',
+        has_validation_stytch: true,
+      });
+      return outsider;
+    },
+    async seedSession(input: {
+      userId: string;
+      organizationId: string | null;
+      sessionId?: string;
+      title?: string;
+      totalCostMicrodollars?: number | null;
+      cloudAgentSessionId?: string | null;
+      createdOnPlatform?: string;
+    }) {
+      const sessionId = input.sessionId ?? `ses_e2e_dollar_${randomUUID().replaceAll('-', '')}`;
+      const now = new Date().toISOString();
+      sessionIds.push(sessionId);
+      await db.insert(cli_sessions_v2).values({
+        session_id: sessionId,
+        kilo_user_id: input.userId,
+        organization_id: input.organizationId,
+        title: input.title ?? 'Dollar visibility session',
+        cloud_agent_session_id: input.cloudAgentSessionId ?? null,
+        created_on_platform: input.createdOnPlatform ?? 'cloud-agent-web',
+        version: 2,
+        status: 'idle',
+        status_updated_at: now,
+        last_activity_at: now,
+        total_cost_microdollars:
+          input.totalCostMicrodollars !== undefined ? input.totalCostMicrodollars : 1_250_000,
+        created_at: now,
+        updated_at: now,
+      });
+      return sessionId;
     },
     async attachOrganizationLock(organizationId: (typeof organizationIds)[number]) {
       if (!organizationIds.includes(organizationId)) {
@@ -223,25 +320,6 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
         }
       });
       return policyId;
-    },
-    async browserSessionCookie(kiloUserId: string) {
-      const user = await db.query.kilocode_users.findFirst({
-        where: eq(kilocode_users.id, kiloUserId),
-      });
-      if (!user) throw new Error('Fixture user not found');
-      const secret = process.env.NEXTAUTH_SECRET;
-      if (!secret) throw new Error('NEXTAUTH_SECRET is required');
-      const token = await encode({
-        secret,
-        token: {
-          sub: user.id,
-          kiloUserId: user.id,
-          webSessionPepper: user.web_session_pepper,
-          authProvider: 'fake-login',
-          authenticatedAt: Math.floor(Date.now() / 1000),
-        },
-      });
-      return `next-auth.session-token=${token}`;
     },
     async readNamedPolicies() {
       const [policies, defaultLinks, groupLinks] = await Promise.all([
@@ -297,15 +375,19 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
       return { ...group, memberIds: members.map(member => member.id).sort() };
     },
     async cleanup() {
+      const userIds = [...users, ...extraUsers].map(user => user.id);
       await db.transaction(async tx => {
         if (catalogId !== undefined) {
           await tx.delete(modelsByProvider).where(eq(modelsByProvider.id, catalogId));
         }
+        if (sessionIds.length > 0) {
+          await tx.delete(cli_sessions_v2).where(inArray(cli_sessions_v2.session_id, sessionIds));
+        }
         await tx
           .update(ai_gateway_config)
           .set({
-            config: sql`jsonb_set(${ai_gateway_config.config}, '{organization_features,org_permission_policy}',
-              ${allowlist} - ${managed.id}::text - ${disabled.id}::text, false)`,
+            config: sql`jsonb_set(coalesce(${ai_gateway_config.config}, '{}'::jsonb), '{organization_features,org_permission_policy}',
+              ${allowlist} - ${managed.id}::text - ${unmanaged.id}::text - ${inheritedChild.id}::text, false)`,
           })
           .where(eq(ai_gateway_config.id, 1));
         await tx

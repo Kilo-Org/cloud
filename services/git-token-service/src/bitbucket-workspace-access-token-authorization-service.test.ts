@@ -29,6 +29,7 @@ import {
   type BitbucketWorkspaceAccessTokenAuthorizationFence,
   type BitbucketWorkspaceAccessTokenAuthorizationStore,
 } from './bitbucket-workspace-access-token-authorization-service.js';
+import { LAST_USED_AT_FRESHNESS_MS, lastUsedAtStaleBefore } from './lib/last-used-at.js';
 
 const organizationId = '123e4567-e89b-12d3-a456-426614174030';
 const integrationId = '123e4567-e89b-12d3-a456-426614174031';
@@ -100,7 +101,9 @@ function candidate(
 
 class StatefulAuthorizationStore implements BitbucketWorkspaceAccessTokenAuthorizationStore {
   loadCount = 0;
+  verifyCount = 0;
   used: Array<{ fence: BitbucketWorkspaceAccessTokenAuthorizationFence; at: string }> = [];
+  staleBeforeCalls: Array<string | undefined> = [];
   invalidations: Array<{
     fence: BitbucketWorkspaceAccessTokenAuthorizationFence;
     reason: BitbucketWorkspaceAccessTokenInvalidationReason;
@@ -114,11 +117,23 @@ class StatefulAuthorizationStore implements BitbucketWorkspaceAccessTokenAuthori
     return this.current;
   }
 
+  async verifyFence(
+    authorizationFence: BitbucketWorkspaceAccessTokenAuthorizationFence
+  ): Promise<boolean> {
+    this.verifyCount += 1;
+    return (
+      this.current !== null &&
+      JSON.stringify(fence(this.current)) === JSON.stringify(authorizationFence)
+    );
+  }
+
   async markUsed(
     authorizationFence: BitbucketWorkspaceAccessTokenAuthorizationFence,
     at: string,
-    _requireCurrent?: boolean
+    _requireCurrent?: boolean,
+    staleBefore?: string
   ): Promise<boolean> {
+    this.staleBeforeCalls.push(staleBefore);
     if (
       !this.current ||
       JSON.stringify(fence(this.current)) !== JSON.stringify(authorizationFence)
@@ -326,6 +341,117 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
         now.toISOString(),
       ])
     );
+  });
+
+  it('makes stale-before last-used writes inclusive and monotonic', () => {
+    const db = getWorkerDb('postgres://query-builder');
+    const query = buildBitbucketWorkspaceAccessTokenMarkUsedQuery(
+      db,
+      fence(candidate()),
+      now.toISOString(),
+      '2026-06-24T09:55:00.000Z'
+    ).toSQL();
+
+    expect(query.sql).toContain('"last_used_at" is null');
+    expect(query.sql).toContain('"last_used_at" <=');
+    expect(query.params).toEqual(
+      expect.arrayContaining(['2026-06-24T09:55:00.000Z', now.toISOString()])
+    );
+  });
+
+  it('skips markUsed and verifies the fence for a fresh lastUsedAt', async () => {
+    const stored = candidate({ lastUsedAt: '2026-06-24T09:58:00.000Z' });
+    const store = new StatefulAuthorizationStore(stored);
+
+    await expect(
+      service(store).getAuthorization({ userId: 'member-1', orgId: organizationId })
+    ).resolves.toMatchObject({ status: 'available', token: 'ATCT-runtime-token' });
+    expect(store.used).toEqual([]);
+    expect(store.verifyCount).toBe(1);
+  });
+
+  it('fails closed when the fresh-path fence check returns false', async () => {
+    const stored = candidate({ lastUsedAt: '2026-06-24T09:58:00.000Z' });
+    const store = new StatefulAuthorizationStore(stored);
+    store.verifyFence = async () => {
+      store.verifyCount += 1;
+      return false;
+    };
+
+    await expect(
+      service(store).getAuthorization({ userId: 'member-1', orgId: organizationId })
+    ).resolves.toEqual({ status: 'reconnect_required' });
+    expect(store.used).toEqual([]);
+    expect(store.verifyCount).toBe(1);
+  });
+
+  it('returns temporarily_unavailable when the fresh-path fence check throws', async () => {
+    const stored = candidate({ lastUsedAt: '2026-06-24T09:58:00.000Z' });
+    const store = new StatefulAuthorizationStore(stored);
+    store.verifyFence = async () => {
+      throw new Error('database unavailable');
+    };
+
+    await expect(
+      service(store).getAuthorization({ userId: 'member-1', orgId: organizationId })
+    ).resolves.toEqual({ status: 'temporarily_unavailable' });
+    expect(store.used).toEqual([]);
+  });
+
+  it('treats a future lastUsedAt as fresh without rewinding it', async () => {
+    const stored = candidate({ lastUsedAt: '2026-06-24T10:05:00.000Z' });
+    const store = new StatefulAuthorizationStore(stored);
+
+    await expect(
+      service(store).getAuthorization({ userId: 'member-1', orgId: organizationId })
+    ).resolves.toMatchObject({ status: 'available' });
+    expect(store.used).toEqual([]);
+    expect(store.verifyCount).toBe(1);
+  });
+
+  it.each([
+    ['null', null],
+    ['exact boundary', new Date(now.getTime() - LAST_USED_AT_FRESHNESS_MS).toISOString()],
+    ['stale', '2026-06-24T09:40:00.000Z'],
+    ['unparseable', 'not-a-timestamp'],
+  ])('marks %s lastUsedAt used with requireCurrent and staleBefore', async (_case, lastUsedAt) => {
+    const stored = candidate({ lastUsedAt });
+    const store = new StatefulAuthorizationStore(stored);
+    let requireCurrent: boolean | undefined;
+    const markUsed = store.markUsed.bind(store);
+    store.markUsed = async (authorizationFence, at, requireCurrentArg, staleBefore) => {
+      requireCurrent = requireCurrentArg;
+      return markUsed(authorizationFence, at, requireCurrentArg, staleBefore);
+    };
+
+    await expect(
+      service(store).getAuthorization({ userId: 'member-1', orgId: organizationId })
+    ).resolves.toMatchObject({ status: 'available' });
+    expect(requireCurrent).toBe(true);
+    expect(store.used).toHaveLength(1);
+    expect(store.verifyCount).toBe(0);
+    expect(store.staleBeforeCalls).toEqual([lastUsedAtStaleBefore(now.getTime())]);
+  });
+
+  it('debounces repeated releases within the freshness window to one write', async () => {
+    const store = new StatefulAuthorizationStore(candidate({ lastUsedAt: null }));
+    const markUsed = store.markUsed.bind(store);
+    store.markUsed = async (authorizationFence, at, requireCurrent, staleBefore) => {
+      const result = await markUsed(authorizationFence, at, requireCurrent, staleBefore);
+      if (result && store.current) {
+        store.current = { ...store.current, lastUsedAt: at };
+      }
+      return result;
+    };
+    const authorizationService = service(store);
+
+    for (let index = 0; index < 10; index += 1) {
+      await expect(
+        authorizationService.getAuthorization({ userId: 'member-1', orgId: organizationId })
+      ).resolves.toMatchObject({ status: 'available' });
+    }
+    expect(store.used).toHaveLength(1);
+    expect(store.verifyCount).toBe(9);
   });
 
   it('refuses soft-deleted organizations across authorization, generation fence, and markUsed', async () => {

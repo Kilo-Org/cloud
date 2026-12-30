@@ -2406,6 +2406,58 @@ describe('OAuthProvider transport (library auth)', () => {
     expect(resolved?.audience).toBe('https://kilo-mcp.test/mcp');
   });
 
+  it('forwards inbound W3C trace context from resolveExternalToken to /api/user', async () => {
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const tracestate = 'vendor=value';
+    const baggage = 'tenant=abc';
+    let captured: Headers | undefined;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: string | URL, init?: RequestInit) => {
+        captured = new Headers(init?.headers);
+        return Response.json({ id: 'user-session' });
+      })
+    );
+    const resolved = await resolveExternalToken({
+      token: 'kilo-session-token',
+      request: new Request('https://kilo-mcp.test/mcp', {
+        method: 'POST',
+        headers: { traceparent, tracestate, baggage },
+      }),
+      env: { WEB_BASE_URL: 'https://app.kilo.ai' } as Env,
+    });
+    expect(resolved?.audience).toBe('https://kilo-mcp.test/mcp');
+    expect(captured?.get('traceparent')).toBe(traceparent);
+    expect(captured?.get('tracestate')).toBe(tracestate);
+    expect(captured?.get('baggage')).toBe(baggage);
+  });
+
+  it('drops malformed inbound trace context in resolveExternalToken', async () => {
+    let captured: Headers | undefined;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: string | URL, init?: RequestInit) => {
+        captured = new Headers(init?.headers);
+        return Response.json({ id: 'user-session' });
+      })
+    );
+    await resolveExternalToken({
+      token: 'kilo-session-token',
+      request: new Request('https://kilo-mcp.test/mcp', {
+        method: 'POST',
+        headers: {
+          traceparent: '00-not-valid',
+          tracestate: 'vendor=value',
+          baggage: 'tenant=abc',
+        },
+      }),
+      env: { WEB_BASE_URL: 'https://app.kilo.ai' } as Env,
+    });
+    expect(captured?.get('traceparent')).toBeNull();
+    expect(captured?.get('tracestate')).toBeNull();
+    expect(captured?.get('baggage')).toBeNull();
+  });
+
   it('GET /mcp with no bearer returns the library RFC 9728 challenge', async () => {
     const response = await worker.fetch(
       new Request('https://kilo-mcp.test/mcp', { method: 'GET' }),
@@ -2463,6 +2515,61 @@ describe('OAuthProvider transport (library auth)', () => {
     expect(new Headers(verification?.[1]?.headers).get('Authorization')).toBe(
       'Bearer kilo-session-token'
     );
+  });
+
+  it('forwards inbound W3C trace context on apiHandler authority re-verification', async () => {
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const tracestate = 'vendor=value';
+    const baggage = 'tenant=abc';
+    const authority = {
+      version: 1,
+      ownerId: 'user-session',
+      parentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+      organizationId: null,
+      authorizationId: '22222222-2222-4222-8222-222222222222',
+      expiresAt: Math.floor(Date.now() / 1000) + 24 * 60 * 60,
+    };
+    const cloudToken = `header.${btoa(JSON.stringify({ cloudAgentAuthority: authority }))}.fixture`;
+    let captured: Headers | undefined;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL, init?: RequestInit) => {
+        if (String(input).includes('/api/user')) {
+          captured = new Headers(init?.headers);
+          return Response.json({ id: authority.ownerId, cloudAgentAuthority: authority });
+        }
+        return new Response('unexpected', { status: 500 });
+      })
+    );
+    const ctx = {
+      waitUntil: () => {},
+      passThroughOnException: () => {},
+      props: {
+        kiloUserId: authority.ownerId,
+        kiloToken: cloudToken,
+        clientId: 'client-1',
+        organizationId: null,
+      },
+    } as unknown as ExecutionContext;
+    const response = await apiHandler.fetch!(
+      new Request('https://kilo-mcp.test/mcp', {
+        method: 'POST',
+        headers: {
+          ...JSON_HEADERS,
+          Authorization: `Bearer ${cloudToken}`,
+          traceparent,
+          tracestate,
+          baggage,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      }),
+      { WEB_BASE_URL: 'https://app.kilo.ai' } as Env,
+      ctx
+    );
+    expect(response.status).toBe(200);
+    expect(captured?.get('traceparent')).toBe(traceparent);
+    expect(captured?.get('tracestate')).toBe(tracestate);
+    expect(captured?.get('baggage')).toBe(baggage);
   });
 
   it('verifies an external Cloud Agent token only once per MCP request', async () => {
@@ -2768,6 +2875,57 @@ describe('api handler (props-based auth)', () => {
     expect(response.status).toBe(204);
     expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
     expect(response.headers.get('Access-Control-Allow-Headers')).toContain('Authorization');
+  });
+
+  it('drops malformed inbound trace context and does not read the request body during apiHandler re-verification', async () => {
+    const authority = {
+      version: 1,
+      ownerId: 'user-session',
+      parentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+      organizationId: null,
+      authorizationId: '22222222-2222-4222-8222-222222222222',
+      expiresAt: Math.floor(Date.now() / 1000) + 24 * 60 * 60,
+    };
+    const cloudToken = `header.${btoa(JSON.stringify({ cloudAgentAuthority: authority }))}.fixture`;
+    let captured: Headers | undefined;
+    let bodyUsedDuringVerification: boolean | undefined;
+    const request = new Request('https://kilo-mcp.test/mcp', {
+      method: 'POST',
+      headers: {
+        ...JSON_HEADERS,
+        traceparent: '00-not-valid',
+        tracestate: 'vendor=value',
+        baggage: 'tenant=abc',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL, init?: RequestInit) => {
+        if (String(input).includes('/api/user')) {
+          bodyUsedDuringVerification = request.bodyUsed;
+          captured = new Headers(init?.headers);
+          return Response.json({ id: authority.ownerId, cloudAgentAuthority: authority });
+        }
+        return new Response('unexpected', { status: 500 });
+      })
+    );
+    const { ctx } = apiContext({
+      kiloUserId: authority.ownerId,
+      kiloToken: cloudToken,
+      clientId: 'client-1',
+      organizationId: null,
+    });
+    const response = await apiHandler.fetch!(
+      request,
+      { WEB_BASE_URL: 'https://app.kilo.ai' } as Env,
+      ctx
+    );
+    expect(response.status).toBe(200);
+    expect(captured?.get('traceparent')).toBeNull();
+    expect(captured?.get('tracestate')).toBeNull();
+    expect(captured?.get('baggage')).toBeNull();
+    expect(bodyUsedDuringVerification).toBe(false);
   });
 
   it('rejects a grant with no Kilo token bound: 401 challenge + anonymous auth_failure', async () => {

@@ -104,8 +104,8 @@ export function InviteMemberDialog({
 
   const currentUserRole = useUserOrganizationRole();
   const isKiloAdmin = useIsKiloAdmin();
-  const { data: seatUsage } = useOrganizationSeatUsage(organizationId);
-  const { data: organizationData } = useOrganizationWithMembers(organizationId);
+  const { data: seatUsage } = useOrganizationSeatUsage(organizationId, { enabled: open });
+  const { data: organizationData } = useOrganizationWithMembers(organizationId, { enabled: open });
 
   const availableRoles = useMemo(() => {
     return invitableOrganizationRoles(currentUserRole, { isKiloAdmin });
@@ -127,6 +127,9 @@ export function InviteMemberDialog({
   const usedSeats = seatUsage?.usedSeats || 0;
   const totalSeats = seatUsage?.totalSeats || 0;
   const isOrgEnterprise = organizationData?.plan === 'enterprise';
+  // While the queries are pending, missing data means unknown capacity, not
+  // full seats; do not warn or block invites until the values are known.
+  const isSeatCapacityKnown = seatUsage !== undefined && organizationData !== undefined;
   // Seat capacity only gates seat-consuming roles when seat requirements apply.
   const seatCapacityAvailable = hasInviteSeatCapacity({
     plan: organizationData?.plan,
@@ -135,7 +138,7 @@ export function InviteMemberDialog({
     totalSeats,
   });
   const isSeatConsumingRole = inviteConsumesSeat(role);
-  const hasSeatsAvailable = seatCapacityAvailable || !isSeatConsumingRole;
+  const hasSeatsAvailable = !isSeatCapacityKnown || seatCapacityAvailable || !isSeatConsumingRole;
 
   const handleInviteMember = () => {
     if (!canInviteMembers) {
@@ -323,7 +326,7 @@ export function InviteMemberDialog({
               </div>
             )}
 
-            {!seatCapacityAvailable && !isOrgEnterprise && (
+            {isSeatCapacityKnown && !seatCapacityAvailable && !isOrgEnterprise && (
               <div className="rounded-md border border-amber-800 bg-amber-950/30 p-3">
                 <p className="text-sm text-amber-300">
                   {availableRoles.some(roleOption => !inviteConsumesSeat(roleOption))

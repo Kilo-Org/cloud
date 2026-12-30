@@ -1,4 +1,4 @@
-import { describe, test, expect } from '@jest/globals';
+import { describe, test, expect, jest } from '@jest/globals';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 
@@ -216,5 +216,97 @@ describe('getCreditTransactionsForOrganizationPage', () => {
 
     expect(page.entries.map(entry => entry.id)).toEqual(first.entries.map(entry => entry.id));
     expect(page.hasMore).toBe(true);
+  });
+
+  test('includeSummary false skips the summary query and omits summary across pages', async () => {
+    const user = await insertTestUser();
+    const org = await createTestOrganization('no summary org', user.id, 0);
+
+    await db.insert(credit_transactions).values(
+      Array.from({ length: 30 }, (_, index) => ({
+        kilo_user_id: user.id,
+        organization_id: org.id,
+        is_free: false,
+        amount_microdollars: 1_000_000,
+        description: `purchase ${index}`,
+      }))
+    );
+
+    const querySpy = jest.spyOn(pool, 'query');
+    const summaryQueryCount = () =>
+      (querySpy.mock.calls as unknown as unknown[][]).filter(call => {
+        const first = call[0];
+        const text =
+          typeof first === 'string' ? first : ((first as { text?: string } | null)?.text ?? '');
+        return text.includes('credit_transaction_count');
+      }).length;
+
+    try {
+      const first = await getCreditTransactionsForOrganizationPage(org.id, undefined, {
+        includeSummary: false,
+      });
+
+      expect(summaryQueryCount()).toBe(0);
+      expect('summary' in first).toBe(false);
+      expect(first.entries).toHaveLength(25);
+      expect(first.hasMore).toBe(true);
+      expect(first.nextCursor).not.toBeNull();
+
+      const second = await getCreditTransactionsForOrganizationPage(org.id, first!.nextCursor, {
+        includeSummary: false,
+      });
+
+      expect(summaryQueryCount()).toBe(0);
+      expect('summary' in second).toBe(false);
+      expect(second.entries).toHaveLength(5);
+      expect(second.hasMore).toBe(false);
+      expect(second.nextCursor).toBeNull();
+
+      const firstIds = new Set(first.entries.map(entry => entry.id));
+      expect(second.entries.some(entry => firstIds.has(entry.id))).toBe(false);
+
+      const malformed = await getCreditTransactionsForOrganizationPage(
+        org.id,
+        'not-a-timestamp|00000000-0000-4000-8000-000000000000',
+        { includeSummary: false }
+      );
+
+      expect(summaryQueryCount()).toBe(0);
+      expect('summary' in malformed).toBe(false);
+      expect(malformed.entries.map(entry => entry.id)).toEqual(
+        first.entries.map(entry => entry.id)
+      );
+    } finally {
+      querySpy.mockRestore();
+    }
+  });
+
+  test('includeSummary true runs the summary query and returns summary', async () => {
+    const user = await insertTestUser();
+    const org = await createTestOrganization('explicit summary org', user.id, 0);
+
+    const querySpy = jest.spyOn(pool, 'query');
+    const summaryQueryCount = () =>
+      (querySpy.mock.calls as unknown as unknown[][]).filter(call => {
+        const first = call[0];
+        const text =
+          typeof first === 'string' ? first : ((first as { text?: string } | null)?.text ?? '');
+        return text.includes('credit_transaction_count');
+      }).length;
+
+    try {
+      const page = await getCreditTransactionsForOrganizationPage(org.id, undefined, {
+        includeSummary: true,
+      });
+
+      expect(summaryQueryCount()).toBe(1);
+      expect(page.summary).toEqual({
+        total_promotional_musd: 0,
+        total_purchased_musd: 0,
+        credit_transaction_count: 0,
+      });
+    } finally {
+      querySpy.mockRestore();
+    }
   });
 });

@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { isolateLtrBidiText } from '@/lib/bidi';
-import { formatDuration } from '@/lib/format';
+import { formatClockTime, formatDate, formatDuration } from '@/lib/format';
 import { type SessionComputeCharges, type SessionComputeRate } from '@/lib/session-compute-total';
 
 import { SessionComputeSection } from './session-compute-section';
@@ -107,8 +107,16 @@ function measureLine(renderer: TestRenderer.ReactTestRenderer): string {
 function texts(renderer: TestRenderer.ReactTestRenderer): string[] {
   return renderer.root
     .findAll(node => node.type === Text)
-    .map(node => node.props.children)
-    .filter((value): value is string => typeof value === 'string');
+    .flatMap(node => {
+      const children: unknown = node.props.children;
+      if (typeof children === 'string') {
+        return [children];
+      }
+      if (Array.isArray(children)) {
+        return [children.filter((value): value is string => typeof value === 'string').join('')];
+      }
+      return [];
+    });
 }
 
 beforeEach(() => {
@@ -129,6 +137,28 @@ describe('SessionComputeSection run rows', () => {
     const renderer = renderSection(120);
 
     expect(measureLine(renderer)).toBe(`${formatDuration(120, i18n.language)} × ${RATE}`);
+
+    renderer.unmount();
+  });
+
+  it('paints the recorded end time for a closed run even when the legacy flag is true', () => {
+    const stoppedAt = '2026-11-12T10:30:00.000Z';
+    const charges = chargesFor(120);
+    const run = charges.runs[0];
+    if (run === undefined) {
+      throw new Error('expected a charged run');
+    }
+    Object.assign(run, { stoppedAt, running: true });
+    const renderer = renderCharges(charges);
+
+    const start = new Date('2026-11-12T10:00:00.000Z');
+    const startDay = formatDate(start, i18n.language, { month: 'short', day: 'numeric' });
+    const startLabel = `${startDay} ${formatClockTime(start, i18n.language)}`;
+    const endLabel = formatClockTime(new Date(stoppedAt), i18n.language);
+    expect(texts(renderer)).toContain(`${startLabel} – ${endLabel}`);
+    expect(texts(renderer).some(line => line.includes(i18n.t('cloudAgent.compute.now')))).toBe(
+      false
+    );
 
     renderer.unmount();
   });

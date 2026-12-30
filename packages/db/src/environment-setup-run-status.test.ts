@@ -1,10 +1,14 @@
 import { describe, expect, it } from '@jest/globals';
-import { PgDialect } from 'drizzle-orm/pg-core';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
+import { EGRESS_MODES } from '@kilocode/session-ingest-contracts';
+import { environmentSetupRunDataSchema } from './environment-setup-run-data';
 import {
   AGENT_ACTIVE_SETUP_RUN_STATUSES,
   ENVIRONMENT_SETUP_RUN_STATUSES,
   ENVIRONMENT_SETUP_RUN_STATUS_METADATA,
   cloud_agent_environment_setup_runs,
+  cloud_agent_environments,
   isAgentActiveSetupRunStatus,
   isAgentWritableSetupRunStatus,
   isOpenSetupRunStatus,
@@ -36,6 +40,34 @@ describe('environment setup run status helpers', () => {
     expect(isAgentActiveSetupRunStatus(unknown)).toBe(false);
     expect(isResumableSetupRunStatus(unknown)).toBe(false);
     expect(isStaleDraftSetupRunStatus(unknown)).toBe(false);
+  });
+
+  it('derives the egress mode check constraint and setup run schema from canonical modes', () => {
+    const config = getTableConfig(cloud_agent_environments);
+    const constraint = config.checks.find(
+      check => check.name === 'cloud_agent_environments_egress_policy_check'
+    );
+    expect(constraint).toBeDefined();
+    const rendered = new PgDialect().sqlToQuery(constraint!.value as SQL).sql;
+    const expectedModes = EGRESS_MODES.map(mode => `'${mode}'`).join(', ');
+    expect(rendered).toContain(`"cloud_agent_environments"."egress_mode" IN (${expectedModes})`);
+
+    const runData = (egressMode: string) => ({
+      requirements: '',
+      model: '',
+      launch_repo_full_name: '',
+      target_settings_at_fork: {
+        sandboxAllocation: null,
+        egressMode,
+        egressAllowlist: null,
+        egressRequiredHosts: null,
+      },
+    });
+    for (const mode of EGRESS_MODES) {
+      const parsed = environmentSetupRunDataSchema.parse(runData(mode));
+      expect(parsed.target_settings_at_fork?.egressMode).toBe(mode);
+    }
+    expect(environmentSetupRunDataSchema.safeParse(runData('deny-all')).success).toBe(false);
   });
 
   it('rejects empty status lists instead of emitting invalid SQL', () => {

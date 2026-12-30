@@ -6,6 +6,8 @@ import {
   containedKiloSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
 import { withTimeout } from '@kilocode/worker-utils';
+import { GitLabAuthTypeSchema } from '@kilocode/worker-utils/gitlab-credential';
+import { GitHubAppTypeSchema } from '@kilocode/worker-utils/github-authorization';
 import jwt from 'jsonwebtoken';
 import {
   networkSecretGrantsSchema,
@@ -223,7 +225,7 @@ export const scmSchema = z
     alias: tokenSchema.optional(),
     gitUrl: z.string().url(),
     author: gitAuthorSchema.optional(),
-    githubAppType: z.enum(['standard', 'lite']).optional(),
+    githubAppType: GitHubAppTypeSchema.optional(),
     hostedRepositoryVerifiedAt: timestampSchema.optional(),
     capability: capabilitySchema.optional(),
     nativeToken: realTokenSchema.optional(),
@@ -243,7 +245,7 @@ export const scmSchema = z
         instanceHost: z.string().min(1),
         projectPath: z.string().min(1).optional(),
         integrationId: z.string().min(1).optional(),
-        authType: z.enum(['oauth', 'pat']).optional(),
+        authType: GitLabAuthTypeSchema.optional(),
         identity: z
           .object({ accountId: z.string().nullable(), accountLogin: z.string().nullable() })
           .strict()
@@ -609,6 +611,7 @@ type CredentialEnv = Pick<Env, 'SANDBOX_CONTAINERS'> &
       | 'GITHUB_APP_BOT_USER_ID'
       | 'GITHUB_LITE_APP_BOT_USER_ID'
       | 'AGENT_ENV_VARS_PRIVATE_KEY'
+      | 'ENVIRONMENT'
       | 'KMS_GCP'
     >
   > &
@@ -1955,7 +1958,7 @@ export async function prepareSessionCredentials(input: {
   ) {
     invalidCredentials();
   }
-  const keys = cloudAgentEnvelopeKeys(env, 'cloud-agent-env', { allowLegacyDoSnapshot: true });
+  const keys = cloudAgentEnvelopeKeys(env, 'cloud-agent-env');
   const payload = buildSessionAttachPayload(
     metadata,
     undefined,

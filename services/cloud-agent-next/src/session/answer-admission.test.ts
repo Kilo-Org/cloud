@@ -4,6 +4,7 @@ import type * as RuntimeAuthorizationModule from '@kilocode/worker-utils/runtime
 import type { BalanceOnlyResult } from '../balance-validation.js';
 import type { Env } from '../types.js';
 import type { CloudAgentSessionState } from '../persistence/types.js';
+import { runWithTraceContext } from '../trace.js';
 import { answerWithAdmission } from './answer-admission.js';
 
 const getSandboxSessionStub = vi.hoisted(() => vi.fn());
@@ -175,6 +176,30 @@ describe('answerWithAdmission continuation preflight', () => {
 
     await expect(pending).resolves.toEqual({ outcome: 'sent' });
     expect(stub.admitAnswerContinuation).toHaveBeenCalledOnce();
+  });
+
+  it('forwards the ambient request trace carrier to admitAnswerContinuation', async () => {
+    const traceparent = `00-${'4'.repeat(32)}-${'5'.repeat(16)}-01`;
+    const tracestate = 'kilo=test';
+    const stub = makeStub({});
+    const reply = { action: 'answer' as const, questionId: 'q_1', answers: [['yes']] };
+
+    await runWithTraceContext({ traceparent, tracestate, traceId: '4'.repeat(32) }, () =>
+      answerWithAdmission({
+        env: makeEnv(),
+        userId: USER_ID,
+        authToken: delegatedToken,
+        cloudAgentSessionId: SESSION_ID,
+        reply,
+        deps: { validatePromptBalance: vi.fn().mockResolvedValue({ success: true }) },
+      })
+    );
+
+    expect(stub.admitAnswerContinuation).toHaveBeenCalledOnce();
+    expect(stub.admitAnswerContinuation).toHaveBeenCalledWith(
+      { sessionId: SESSION_ID, reply, intent: continuationReply.intent },
+      { traceparent, tracestate }
+    );
   });
 
   it('reads session metadata once and reuses it across runtime validation and model preflight', async () => {

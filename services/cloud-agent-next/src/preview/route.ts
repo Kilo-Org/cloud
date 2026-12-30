@@ -19,6 +19,7 @@ import {
   readCloudAgentNextSecret,
   readCloudAgentStreamTicketSecret,
   readOptionalCloudAgentNextSecret,
+  secretReadFailure,
 } from '../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
@@ -88,6 +89,30 @@ export const PREVIEW_OPEN_PATH = UTS_PREVIEW_OPEN_PATH;
 
 export const PREVIEW_TICKET_USED_TEXT =
   'Preview ticket was already used. Open the preview again from the chat.';
+
+const PREVIEW_SECRET_READ_FAILED_LOG_TAG = 'cloud_agent_preview_secret_read_failed';
+
+type PreviewSecretRoute = 'entry' | 'proxy';
+
+function readRequiredPreviewSessionSecret(
+  route: PreviewSecretRoute,
+  env: Env,
+  ctx?: SecretsExecutionContext
+): Promise<string | null> {
+  return readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch((error: unknown) => {
+    const failure = secretReadFailure(error);
+    logger
+      .withFields({
+        logTag: PREVIEW_SECRET_READ_FAILED_LOG_TAG,
+        route,
+        stage: 'secret_read',
+        secretReason: failure?.reason ?? 'unclassified',
+        retryable: failure?.retryable ?? false,
+      })
+      .error('Preview signing secret read failed');
+    return null;
+  });
+}
 
 // Bound the per-request header work before the access query and the DO calls.
 export const PREVIEW_HEADER_MAX_COUNT = 40;
@@ -710,7 +735,7 @@ async function handleEntry(
     }
     const previewSessionSecret =
       (await readOptionalCloudAgentNextSecret(env, 'CLOUD_AGENT_PREVIEW_SESSION_SECRET', ctx)) ??
-      (await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null));
+      (await readRequiredPreviewSessionSecret('entry', env, ctx));
     if (!previewSessionSecret) {
       return entryResponse(401, 'Preview ticket is missing or invalid');
     }
@@ -990,7 +1015,7 @@ async function handleProxy(
     };
   } else {
     const [secret, previewSessionSecret] = await Promise.all([
-      readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null),
+      readRequiredPreviewSessionSecret('proxy', env, ctx),
       readOptionalCloudAgentNextSecret(env, 'CLOUD_AGENT_PREVIEW_SESSION_SECRET', ctx),
     ]);
     const session = validatePreviewSessionToken(credential, [previewSessionSecret, secret]);

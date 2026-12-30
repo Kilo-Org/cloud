@@ -1,11 +1,14 @@
 import 'server-only';
-import type { InternalReadProxyRevokeSubjectRequest } from '@kilocode/sts-contracts';
+import {
+  InternalReadProxyRevocationReasonSchema,
+  type InternalReadProxyRevocationReason,
+} from '@kilocode/sts-contracts';
 import { internal_read_proxy_revocations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, asc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
 import { InternalReadProxyDeadlineExceededError, revokeInternalReadProxySubject } from './client';
 
-export type ReadProxyRevocationReason = InternalReadProxyRevokeSubjectRequest['reason'];
+export type ReadProxyRevocationReason = InternalReadProxyRevocationReason;
 
 /** Distinct subject queues a drain runs concurrently; per-subject order stays sequential. */
 export const DRAIN_CONCURRENCY = 8;
@@ -21,15 +24,8 @@ export type ReadProxyRevocationRow = {
 };
 
 function toRevocationReason(raw: string): ReadProxyRevocationReason {
-  switch (raw) {
-    case 'admin_demoted':
-    case 'permission_revoked':
-    case 'account_blocked':
-    case 'account_deleted':
-      return raw;
-    default:
-      return 'permission_revoked';
-  }
+  const parsed = InternalReadProxyRevocationReasonSchema.safeParse(raw);
+  return parsed.success ? parsed.data : 'permission_revoked';
 }
 
 /** Records one delivery attempt for a pending revocation row. */

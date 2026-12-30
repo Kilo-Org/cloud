@@ -21,6 +21,7 @@ import type { FeedPublish } from '../../src/revocation/publish';
 import type { SubjectDeps } from '../../src/subjects/operations';
 import { type InternalDeps, handleInternalRequest } from '../../src/subjects/routes';
 import type { ServiceTokenVerifier } from '../../src/subjects/service-tokens';
+import { parseTraceContext, runWithTraceContext } from '../../src/trace';
 import type {
   OperationRow,
   CredentialRemovalInput,
@@ -39,6 +40,12 @@ import type {
 
 const ISSUER = 'http://localhost:8800';
 const T0 = 1_800_000_000_000;
+const TRACE_A = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+const TRACE_B = '00-11111111111111111111111111111111-2222222222222222-01';
+const TRACE_ID_A = '4bf92f3577b34da6a3ce929d0e0e4736';
+const TRACE_ID_B = '11111111111111111111111111111111';
+const STATE_A = 'vendor=alpha';
+const STATE_B = 'vendor=beta';
 
 /** The bearer a test sends: `<workload> <scope>`; the stub check reads it back. */
 const tokens: ServiceTokenVerifier = async (authorization, scope) => {
@@ -155,10 +162,18 @@ function deps(stub: Stub = {}): InternalDeps & {
   };
 }
 
-function post(path: string, body: unknown, bearer: string | null) {
+function post(
+  path: string,
+  body: unknown,
+  bearer: string | null,
+  extraHeaders: Record<string, string> = {}
+) {
   return new Request(`${ISSUER}${path}`, {
     method: 'POST',
-    headers: bearer === null ? {} : { Authorization: `Bearer ${bearer}` },
+    headers: {
+      ...(bearer === null ? {} : { Authorization: `Bearer ${bearer}` }),
+      ...extraHeaders,
+    },
     body: JSON.stringify(body),
   });
 }
@@ -184,6 +199,23 @@ async function call(request: Request, routeDeps: InternalDeps) {
     retryAfter: response.headers.get('Retry-After'),
     body: await response.json(),
   };
+}
+
+function tracedCall(request: Request, routeDeps: InternalDeps) {
+  return runWithTraceContext(parseTraceContext(request.headers), () => call(request, routeDeps));
+}
+
+function captureErrorLogs(): { logs: Record<string, unknown>[]; raw: string[] } {
+  const logs: Record<string, unknown>[] = [];
+  const raw: string[] = [];
+  vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+    for (const arg of args) {
+      if (typeof arg !== 'string') continue;
+      raw.push(arg);
+      logs.push(JSON.parse(arg) as Record<string, unknown>);
+    }
+  });
+  return { logs, raw };
 }
 
 it('only reads receiver continuity for a scoped Web workload without caller-supplied registration', async () => {
@@ -480,6 +512,162 @@ describe('subject operation outcomes', () => {
     expect(
       (await call(post(path, operationBody(), REVOKE), deps({ operation: reused }))).status
     ).toBe(400);
+  });
+
+  it('includes traceId in store_failed logs for traced requests while preserving responses', async () => {
+    const { logs, raw } = captureErrorLogs();
+    try {
+      const retryable = new IdentityStoreError('retryable', {
+        sqlState: '57014',
+        constraint: undefined,
+        table: undefined,
+        systemCode: undefined,
+      });
+      const reused = new IdentityStoreError('permanent', {
+        sqlState: '22023',
+        constraint: undefined,
+        table: undefined,
+        systemCode: undefined,
+      });
+      const path = '/internal/subjects/revoke';
+      const headers = { traceparent: TRACE_A, tracestate: STATE_A };
+      const first = await tracedCall(
+        post(path, operationBody(), REVOKE, headers),
+        deps({ operation: retryable })
+      );
+      expect(first).toMatchObject({ status: 503, retryAfter: '2' });
+      const second = await tracedCall(
+        post(path, operationBody(), REVOKE, headers),
+        deps({ operation: reused })
+      );
+      expect(second.status).toBe(400);
+      expect(logs).toHaveLength(2);
+      expect(logs[0]).toMatchObject({
+        event: 'uts.subjects.store_failed',
+        statement: 'subjects.revoke',
+        failure: 'retryable',
+        sqlState: '57014',
+        traceId: TRACE_ID_A,
+      });
+      expect(logs[1]).toMatchObject({
+        event: 'uts.subjects.store_failed',
+        statement: 'subjects.revoke',
+        failure: 'permanent',
+        sqlState: '22023',
+        traceId: TRACE_ID_A,
+      });
+      for (const line of raw) {
+        expect(line).not.toContain(TRACE_A);
+        expect(line).not.toContain(STATE_A);
+        expect(line).not.toContain('identity store retryable failure');
+        expect(line).not.toContain('identity store permanent failure');
+      }
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('omits traceId from store_failed logs when untraced or traceparent is malformed', async () => {
+    const { logs } = captureErrorLogs();
+    try {
+      const retryable = new IdentityStoreError('retryable', {
+        sqlState: '57014',
+        constraint: undefined,
+        table: undefined,
+        systemCode: undefined,
+      });
+      const path = '/internal/subjects/revoke';
+      const untraced = await call(
+        post(path, operationBody(), REVOKE),
+        deps({ operation: retryable })
+      );
+      expect(untraced.status).toBe(503);
+      const malformed = await tracedCall(
+        post(path, operationBody(), REVOKE, {
+          traceparent: 'not-a-traceparent',
+          tracestate: STATE_A,
+        }),
+        deps({ operation: retryable })
+      );
+      expect(malformed.status).toBe(503);
+      expect(logs).toHaveLength(2);
+      for (const log of logs) {
+        expect(log.event).toBe('uts.subjects.store_failed');
+        expect('traceId' in log).toBe(false);
+      }
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('isolates traceId values across concurrent subject requests', async () => {
+    const { logs } = captureErrorLogs();
+    try {
+      let release!: () => void;
+      const barrier = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      const errorA = new IdentityStoreError('retryable', {
+        sqlState: '57014',
+        constraint: undefined,
+        table: undefined,
+        systemCode: undefined,
+      });
+      const errorB = new IdentityStoreError('permanent', {
+        sqlState: '22023',
+        constraint: undefined,
+        table: undefined,
+        systemCode: undefined,
+      });
+      const delayed = (routeDeps: InternalDeps): InternalDeps => {
+        const subjects = routeDeps.subjects;
+        if (subjects === null) throw new Error('subject deps missing');
+        return {
+          ...routeDeps,
+          subjects: {
+            ...subjects,
+            subjects: function <Result>(work: (store: SubjectStore) => Promise<Result>) {
+              return barrier.then(() => subjects.subjects(work));
+            },
+          },
+        };
+      };
+      const path = '/internal/subjects/revoke';
+      const pending = [
+        tracedCall(
+          post(path, operationBody(), REVOKE, {
+            traceparent: TRACE_A,
+            tracestate: STATE_A,
+          }),
+          delayed(deps({ operation: errorA }))
+        ),
+        tracedCall(
+          post(path, operationBody(), REVOKE, {
+            traceparent: TRACE_B,
+            tracestate: STATE_B,
+          }),
+          delayed(deps({ operation: errorB }))
+        ),
+      ];
+      release();
+      const [answerA, answerB] = await Promise.all(pending);
+      expect(answerA.status).toBe(503);
+      expect(answerB.status).toBe(400);
+      expect(logs).toHaveLength(2);
+      const byTrace = new Map(logs.map(log => [log.traceId, log]));
+      expect(byTrace.get(TRACE_ID_A)).toMatchObject({
+        event: 'uts.subjects.store_failed',
+        failure: 'retryable',
+        sqlState: '57014',
+      });
+      expect(byTrace.get(TRACE_ID_B)).toMatchObject({
+        event: 'uts.subjects.store_failed',
+        failure: 'permanent',
+        sqlState: '22023',
+      });
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });
 

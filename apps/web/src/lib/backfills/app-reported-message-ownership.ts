@@ -14,10 +14,14 @@ import {
  * or preserve its owner before clearing `cli_session_id`. Rows with no session link stay
  * unattributed until the 90-day retention cleanup removes them.
  */
-export async function backfillAppReportedMessageOwnershipBatch(): Promise<BackfillBatchResult> {
+export async function backfillAppReportedMessageOwnershipBatch(
+  deadlineAt = Number.POSITIVE_INFINITY
+): Promise<BackfillBatchResult> {
   let totalProcessed = 0;
 
   for (let i = 0; i < BACKFILL_BATCHES_PER_REQUEST; i++) {
+    if (Date.now() >= deadlineAt) return { processed: totalProcessed, remaining: true };
+
     const rows = await db
       .select({
         report_id: app_reported_messages.report_id,
@@ -30,6 +34,8 @@ export async function backfillAppReportedMessageOwnershipBatch(): Promise<Backfi
       .limit(BACKFILL_BATCH_SIZE);
 
     if (rows.length === 0) return { processed: totalProcessed, remaining: false };
+
+    if (Date.now() >= deadlineAt) return { processed: totalProcessed, remaining: true };
 
     const updates = rows.map(row => sql`(${row.report_id}::uuid, ${row.kilo_user_id}::text)`);
     await db.execute(sql`

@@ -5,18 +5,35 @@ import { Building2, ChevronDown, User } from 'lucide-react';
 import { usePathname } from 'next/navigation';
 import { useSidebar } from '@/components/ui/sidebar';
 import { useUrlOrganizationId } from '@/hooks/useUrlOrganizationId';
+import { useBrowserPathname } from '@/hooks/useBrowserPathname';
 import { useUser } from '@/hooks/useUser';
 import { useTRPC } from '@/lib/trpc/utils';
-import { isSidebarFooterRoute } from './sidebar-footer-routes';
+import { resolveOrganizationIdFromPath } from '@/lib/organizations/organization-pathname';
+import {
+  getDefaultWorkspaceOrganization,
+  resolveActiveWorkspaceOrganization,
+  shouldUseDefaultOrganizationForFooterRoute,
+} from './workspace-selection';
 
-export function MobileWorkspaceIndicator() {
+export function MobileWorkspaceIndicator({
+  initialOrganizationId = null,
+}: {
+  initialOrganizationId?: string | null;
+}) {
   const trpc = useTRPC();
-  const currentOrganizationId = useUrlOrganizationId();
+  const urlOrganizationId = useUrlOrganizationId();
   const pathname = usePathname();
+  const browserPathname = useBrowserPathname();
+  const currentOrganizationId = resolveOrganizationIdFromPath({
+    urlOrganizationId,
+    pathname,
+    initialOrganizationId,
+    browserPathname,
+  });
   const { data: user } = useUser();
   const { toggleSidebar } = useSidebar();
   const { data: organizations } = useQuery(
-    trpc.organizations.list.queryOptions(undefined, {
+    trpc.organizations.listSidebar.queryOptions(undefined, {
       trpc: {
         context: {
           skipBatch: true,
@@ -30,14 +47,15 @@ export function MobileWorkspaceIndicator() {
   const personalAccountDisabled = Boolean(user?.personal_account_disabled);
   // Mirror AppSidebar: on footer routes, users with a disabled personal account
   // stay in their default organization's sidebar even without an org URL segment.
-  const defaultOrganizationForFooterRoute =
-    personalAccountDisabled && !currentOrganizationId && isSidebarFooterRoute(pathname)
-      ? organizations[0]
-      : undefined;
-  const inheritedChildren = organizations.flatMap(org => org.inheritedChildren ?? []);
+  const defaultOrganizationForFooterRoute = shouldUseDefaultOrganizationForFooterRoute({
+    currentOrganizationId,
+    personalAccountDisabled,
+    pathname,
+  })
+    ? getDefaultWorkspaceOrganization(organizations)
+    : undefined;
   const currentOrg =
-    inheritedChildren.find(org => org.organizationId === currentOrganizationId) ??
-    organizations.find(org => org.organizationId === currentOrganizationId) ??
+    resolveActiveWorkspaceOrganization(organizations, currentOrganizationId) ??
     defaultOrganizationForFooterRoute;
   const isOrganizationWorkspace = currentOrganizationId !== null || currentOrg !== undefined;
   const label =

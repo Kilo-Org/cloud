@@ -7,12 +7,14 @@ import {
   microdollar_usage,
   organization_memberships,
   organization_sso_domains,
+  organizations,
   type User,
 } from '@kilocode/db/schema';
 import type * as EffectiveMembershipModule from '@kilocode/web-shared/lib/organizations/effective-membership';
 import type * as OrganizationSsoPolicyModule from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { captureException } from '@sentry/nextjs';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -29,6 +31,10 @@ import { getDateThreshold, PeriodSchema, type Period } from '@/routers/user-rout
 import { readProfileUsage } from '@/lib/profile-usage';
 import { GET } from './route';
 
+jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@sentry/nextjs'),
+  captureException: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/utils.server'),
@@ -36,10 +42,15 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   logExceptInTest: jest.fn(),
 }));
 
-let mockFailLoadEffectiveMembershipRows: Error | null = null;
-let mockFailLoadEffectiveMembershipRowsForUser: Error | null = null;
-let mockFailResolveEffectiveOrganizationSsoPolicy: Error | null = null;
-let mockFailResolveEffectiveOrganizationSsoPolicies: Error | null = null;
+let mockFailLoadEffectiveMembershipRows: unknown = null;
+let mockFailLoadEffectiveMembershipRowsForUser: unknown = null;
+let mockFailResolveEffectiveOrganizationSsoPoliciesFromRows: unknown = null;
+let mockLoadEffectiveMembershipSsoRowsCalls = 0;
+let mockResolveEffectiveOrganizationSsoPoliciesFromRowsCalls = 0;
+let mockLegacyScopeLoaderCalls = 0;
+let lastPolicyOrganizationIds: string[] = [];
+let lastPolicyRowIds: string[] = [];
+let lastMembershipRowCount = 0;
 
 jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => {
   const actual = jest.requireActual<typeof EffectiveMembershipModule>(
@@ -50,6 +61,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => {
     loadEffectiveMembershipRows: (
       ...args: Parameters<typeof actual.loadEffectiveMembershipRows>
     ) => {
+      mockLegacyScopeLoaderCalls += 1;
       if (mockFailLoadEffectiveMembershipRows) {
         return Promise.reject(mockFailLoadEffectiveMembershipRows);
       }
@@ -58,10 +70,25 @@ jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => {
     loadEffectiveMembershipRowsForUser: (
       ...args: Parameters<typeof actual.loadEffectiveMembershipRowsForUser>
     ) => {
+      mockLegacyScopeLoaderCalls += 1;
       if (mockFailLoadEffectiveMembershipRowsForUser) {
         return Promise.reject(mockFailLoadEffectiveMembershipRowsForUser);
       }
       return actual.loadEffectiveMembershipRowsForUser(...args);
+    },
+    loadEffectiveMembershipSsoRows: (
+      ...args: Parameters<typeof actual.loadEffectiveMembershipSsoRows>
+    ) => {
+      mockLoadEffectiveMembershipSsoRowsCalls += 1;
+      const failure =
+        args[1] === undefined
+          ? mockFailLoadEffectiveMembershipRowsForUser
+          : mockFailLoadEffectiveMembershipRows;
+      if (failure) return Promise.reject(failure);
+      return actual.loadEffectiveMembershipSsoRows(...args).then(rows => {
+        lastMembershipRowCount = rows.length;
+        return rows;
+      });
     },
   };
 });
@@ -74,29 +101,54 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
     resolveEffectiveOrganizationSsoPolicy: (
       ...args: Parameters<typeof actual.resolveEffectiveOrganizationSsoPolicy>
     ) => {
-      if (mockFailResolveEffectiveOrganizationSsoPolicy) {
-        return Promise.reject(mockFailResolveEffectiveOrganizationSsoPolicy);
-      }
+      mockLegacyScopeLoaderCalls += 1;
       return actual.resolveEffectiveOrganizationSsoPolicy(...args);
     },
     resolveEffectiveOrganizationSsoPolicies: (
       ...args: Parameters<typeof actual.resolveEffectiveOrganizationSsoPolicies>
     ) => {
-      if (mockFailResolveEffectiveOrganizationSsoPolicies) {
-        return Promise.reject(mockFailResolveEffectiveOrganizationSsoPolicies);
-      }
+      mockLegacyScopeLoaderCalls += 1;
       return actual.resolveEffectiveOrganizationSsoPolicies(...args);
+    },
+    resolveEffectiveOrganizationSsoPoliciesFromRows: (
+      ...args: Parameters<typeof actual.resolveEffectiveOrganizationSsoPoliciesFromRows>
+    ) => {
+      mockResolveEffectiveOrganizationSsoPoliciesFromRowsCalls += 1;
+      lastPolicyOrganizationIds = args[1] === undefined ? [] : [...args[1]];
+      lastPolicyRowIds = args[0].map(row => row.id);
+      if (mockFailResolveEffectiveOrganizationSsoPoliciesFromRows) {
+        return Promise.reject(mockFailResolveEffectiveOrganizationSsoPoliciesFromRows);
+      }
+      return actual.resolveEffectiveOrganizationSsoPoliciesFromRows(...args);
     },
   };
 });
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
+const mockedCaptureException = jest.mocked(captureException);
+
+function errorLogEvents(spy: jest.SpyInstance): Array<Record<string, unknown>> {
+  return spy.mock.calls.flatMap(call => {
+    try {
+      const parsed = JSON.parse(String(call[0]));
+      return parsed?.event === 'profile.usage.scope_lookup_error' ? [parsed] : [];
+    } catch {
+      return [];
+    }
+  });
+}
 
 afterEach(() => {
   mockFailLoadEffectiveMembershipRows = null;
   mockFailLoadEffectiveMembershipRowsForUser = null;
-  mockFailResolveEffectiveOrganizationSsoPolicy = null;
-  mockFailResolveEffectiveOrganizationSsoPolicies = null;
+  mockFailResolveEffectiveOrganizationSsoPoliciesFromRows = null;
+  mockLoadEffectiveMembershipSsoRowsCalls = 0;
+  mockResolveEffectiveOrganizationSsoPoliciesFromRowsCalls = 0;
+  mockLegacyScopeLoaderCalls = 0;
+  lastPolicyOrganizationIds = [];
+  lastPolicyRowIds = [];
+  lastMembershipRowCount = 0;
+  jest.restoreAllMocks();
 });
 
 let userId: string;
@@ -414,6 +466,23 @@ describe('GET /api/profile/usage', () => {
     );
   });
 
+  it('groups an enabled dimension omitted from orderBy', async () => {
+    const coverage = await getUsageCoverage();
+    const usage = await readProfileUsage(db, {
+      userId,
+      scope: { kind: 'all' },
+      since: null,
+      groupBy: { organization: true },
+      coverage,
+      orderBy: [],
+    });
+
+    expect(usage).toHaveLength(3);
+    expect(usage.reduce((sum, row) => sum + row.total_cost, 0)).toBe(
+      PERSONAL_COST + ORGANIZATION_A_COST + ORGANIZATION_B_COST
+    );
+  });
+
   it.each(['personal', 'all'])(
     'rejects bot credentials on the %s view with 403',
     async viewType => {
@@ -462,48 +531,222 @@ describe('GET /api/profile/usage', () => {
     }
   );
 
-  it('fails closed with 503 when the all-view membership lookup fails', async () => {
+  it('resolves the all-view memberships and SSO policies from one combined membership read', async () => {
     authenticateAs('legacy');
-    mockFailLoadEffectiveMembershipRowsForUser = new Error('membership lookup failed');
+
+    expect(await usageTotal('all')).toBe(PERSONAL_COST + ORGANIZATION_A_COST + ORGANIZATION_B_COST);
+
+    expect(mockLoadEffectiveMembershipSsoRowsCalls).toBe(1);
+    expect(mockResolveEffectiveOrganizationSsoPoliciesFromRowsCalls).toBe(1);
+    expect(mockLegacyScopeLoaderCalls).toBe(0);
+    expect(lastPolicyOrganizationIds.slice().sort()).toEqual([organizationA, organizationB].sort());
+    expect(lastPolicyRowIds).toEqual(lastPolicyOrganizationIds);
+  });
+
+  it('resolves the organization-view membership and SSO policy from one combined membership read', async () => {
+    authenticateAs('legacy');
+
+    expect(await usageTotal(organizationA)).toBe(ORGANIZATION_A_COST);
+
+    expect(mockLoadEffectiveMembershipSsoRowsCalls).toBe(1);
+    expect(mockResolveEffectiveOrganizationSsoPoliciesFromRowsCalls).toBe(1);
+    expect(mockLegacyScopeLoaderCalls).toBe(0);
+    expect(lastPolicyOrganizationIds).toEqual([organizationA]);
+    expect(lastPolicyRowIds).toEqual([organizationA]);
+  });
+
+  it('deduplicates direct and inherited membership rows by lowercase organization id', async () => {
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: organizationA })
+      .where(eq(organizations.id, organizationB));
+    authenticateAs('legacy');
+
+    expect(await usageTotal('all')).toBe(PERSONAL_COST + ORGANIZATION_A_COST + ORGANIZATION_B_COST);
+
+    expect(lastMembershipRowCount).toBeGreaterThan(lastPolicyOrganizationIds.length);
+    expect(lastPolicyOrganizationIds.slice().sort()).toEqual([organizationA, organizationB].sort());
+    expect(lastPolicyRowIds).toEqual(lastPolicyOrganizationIds);
+    expect(new Set(lastPolicyOrganizationIds).size).toBe(lastPolicyOrganizationIds.length);
+    expect(mockLegacyScopeLoaderCalls).toBe(0);
+  });
+
+  it('fails closed with 503 when the all-view membership lookup fails', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    authenticateAs('legacy');
+    const failure = new Error('membership lookup failed');
+    mockFailLoadEffectiveMembershipRowsForUser = failure;
 
     const response = await responseFor('period=all&viewType=all');
 
     expect(response.status).toBe(503);
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toEqual({ error: 'Organization membership is unavailable' });
+    expect(errorLogEvents(errorSpy)).toEqual([
+      {
+        event: 'profile.usage.scope_lookup_error',
+        route: '/api/profile/usage',
+        operation: 'load_user_memberships',
+        errorName: 'Error',
+      },
+    ]);
+    expect(mockedCaptureException).toHaveBeenCalledWith(failure, {
+      tags: { route: '/api/profile/usage', operation: 'load_user_memberships' },
+    });
   });
 
   it('fails closed with 503 when the all-view SSO policy lookup fails', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     authenticateAs('legacy');
-    mockFailResolveEffectiveOrganizationSsoPolicies = new Error('policy lookup failed');
+    const failure = new Error('policy lookup failed');
+    mockFailResolveEffectiveOrganizationSsoPoliciesFromRows = failure;
 
     const response = await responseFor('period=all&viewType=all');
 
     expect(response.status).toBe(503);
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toEqual({ error: 'Organization SSO policy is unavailable' });
+    expect(errorLogEvents(errorSpy)).toEqual([
+      {
+        event: 'profile.usage.scope_lookup_error',
+        route: '/api/profile/usage',
+        operation: 'resolve_organization_sso_policies',
+        errorName: 'Error',
+      },
+    ]);
+    expect(mockedCaptureException).toHaveBeenCalledWith(failure, {
+      tags: { route: '/api/profile/usage', operation: 'resolve_organization_sso_policies' },
+    });
   });
 
   it('fails closed with 503 when the organization membership lookup fails', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     authenticateAs('legacy');
-    mockFailLoadEffectiveMembershipRows = new Error('membership lookup failed');
+    const failure = new Error('membership lookup failed');
+    mockFailLoadEffectiveMembershipRows = failure;
 
     const response = await responseFor(`period=all&viewType=${organizationA}`);
 
     expect(response.status).toBe(503);
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toEqual({ error: 'Organization membership is unavailable' });
+    expect(errorLogEvents(errorSpy)).toEqual([
+      {
+        event: 'profile.usage.scope_lookup_error',
+        route: '/api/profile/usage',
+        operation: 'load_organization_membership',
+        errorName: 'Error',
+      },
+    ]);
+    expect(mockedCaptureException).toHaveBeenCalledWith(failure, {
+      tags: { route: '/api/profile/usage', operation: 'load_organization_membership' },
+    });
   });
 
   it('fails closed with 503 when the organization SSO policy lookup fails', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     authenticateAs('legacy');
-    mockFailResolveEffectiveOrganizationSsoPolicy = new Error('policy lookup failed');
+    const failure = new Error('policy lookup failed');
+    mockFailResolveEffectiveOrganizationSsoPoliciesFromRows = failure;
 
     const response = await responseFor(`period=all&viewType=${organizationA}`);
 
     expect(response.status).toBe(503);
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toEqual({ error: 'Organization SSO policy is unavailable' });
+    expect(errorLogEvents(errorSpy)).toEqual([
+      {
+        event: 'profile.usage.scope_lookup_error',
+        route: '/api/profile/usage',
+        operation: 'resolve_organization_sso_policy',
+        errorName: 'Error',
+      },
+    ]);
+    expect(mockedCaptureException).toHaveBeenCalledWith(failure, {
+      tags: { route: '/api/profile/usage', operation: 'resolve_organization_sso_policy' },
+    });
+  });
+
+  it('logs a bounded error code without leaking secrets or identifiers', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    authenticateAs('legacy');
+    const failure = new Error(`secret=token-value org=${organizationA} user=${userId}`, {
+      cause: Object.assign(new Error('inner token-value'), { code: 'ECONNREFUSED' }),
+    });
+    mockFailLoadEffectiveMembershipRowsForUser = failure;
+
+    const response = await responseFor('period=all&viewType=all');
+
+    expect(response.status).toBe(503);
+    expect(errorLogEvents(errorSpy)).toEqual([
+      {
+        event: 'profile.usage.scope_lookup_error',
+        route: '/api/profile/usage',
+        operation: 'load_user_memberships',
+        errorName: 'Error',
+        errorCode: 'ECONNREFUSED',
+      },
+    ]);
+    const logged = errorSpy.mock.calls.map(call => String(call[0])).join('\n');
+    expect(logged).not.toContain('token-value');
+    expect(logged).not.toContain(organizationA);
+    expect(logged).not.toContain(userId);
+    expect(logged).not.toContain(failure.message);
+    expect(mockedCaptureException).toHaveBeenCalledWith(failure, {
+      tags: { route: '/api/profile/usage', operation: 'load_user_memberships' },
+    });
+  });
+
+  it.each([
+    ['a non-Error throw', 'sensitive-string-throw', 'NonError', undefined],
+    [
+      'a malformed error name and code',
+      Object.assign(new Error('sensitive-message'), {
+        name: 'bad name secret=token-value',
+        code: 'bad code with spaces',
+      }),
+      'Error',
+      'Unknown',
+    ],
+  ])(
+    'attributes %s with bounded fallback metadata',
+    async (_label, thrown, expectedName, expectedCode) => {
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      authenticateAs('legacy');
+      mockFailResolveEffectiveOrganizationSsoPoliciesFromRows = thrown;
+
+      const response = await responseFor(`period=all&viewType=${organizationA}`);
+
+      expect(response.status).toBe(503);
+      expect(errorLogEvents(errorSpy)).toEqual([
+        {
+          event: 'profile.usage.scope_lookup_error',
+          route: '/api/profile/usage',
+          operation: 'resolve_organization_sso_policy',
+          errorName: expectedName,
+          ...(expectedCode !== undefined && { errorCode: expectedCode }),
+        },
+      ]);
+      const logged = errorSpy.mock.calls.map(call => String(call[0])).join('\n');
+      expect(logged).not.toContain('sensitive');
+      expect(mockedCaptureException).toHaveBeenCalledWith(thrown, {
+        tags: { route: '/api/profile/usage', operation: 'resolve_organization_sso_policy' },
+      });
+    }
+  );
+
+  it('does not report scope lookup errors on successful lookups', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    authenticateAs('legacy');
+
+    const allResponse = await responseFor('period=all&viewType=all');
+    expect(allResponse.status).toBe(200);
+
+    const orgResponse = await responseFor(`period=all&viewType=${organizationA}`);
+    expect(orgResponse.status).toBe(200);
+
+    expect(errorLogEvents(errorSpy)).toEqual([]);
+    expect(mockedCaptureException).not.toHaveBeenCalled();
   });
 
   it.each(['uts-bearer', 'legacy', 'uts-cookie'] as const)(

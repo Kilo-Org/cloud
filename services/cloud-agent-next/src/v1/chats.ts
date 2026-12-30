@@ -4,7 +4,7 @@ import {
   RuntimeAuthorizationRevokedError,
 } from '@kilocode/worker-utils/runtime-authorization';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
-import { hasLegacyRsaProfileEnvelope } from '../kms-envelope.js';
+import { hasLegacyRsaProfileEnvelope, requiresCloudAgentKms } from '../kms-envelope.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
 import { sessionIngest } from '../session-ingest-auth.js';
 import { runtimeAuthorizationLifetime } from '../session/runtime-authorization-lifetime.js';
@@ -278,7 +278,7 @@ export async function resolveChatLayers(
     throw error;
   }
   const profile = chatProfileBundle(merged);
-  if (env.KMS_GCP && hasLegacyRsaProfileEnvelope(profile)) {
+  if (requiresCloudAgentKms(env) && hasLegacyRsaProfileEnvelope(profile)) {
     throw new V1Failure(
       400,
       'invalid_configuration',

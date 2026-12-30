@@ -142,6 +142,7 @@ it.each([false, true])('rechecks a device-bound ticket (lookup failure: %s)', as
         event: fails ? 'device_session_check_failed' : 'device_session_revoked',
         receiver: 'event-service',
         stage: 'socket_admission',
+        ...(fails ? { errorClass: 'DeviceSessionLookupError' } : {}),
       })
     );
   } finally {
@@ -964,6 +965,161 @@ describe('event-service WebSocket connection tickets', () => {
     }
   });
 
+  it('emits bounded info refusal records for every /connect refusal', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const toRecord = (value: unknown): Record<string, unknown> | null => {
+      let parsed = value;
+      if (typeof parsed === 'string') {
+        try {
+          parsed = JSON.parse(parsed);
+        } catch {
+          return null;
+        }
+      }
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+      const record = parsed as Record<string, unknown>;
+      const fields = record.fields;
+      if (fields !== null && typeof fields === 'object' && !Array.isArray(fields)) {
+        return { ...record, ...(fields as Record<string, unknown>) };
+      }
+      return record;
+    };
+    const records = () =>
+      [...info.mock.calls, ...log.mock.calls]
+        .flatMap(call => {
+          const record = toRecord(call[0]);
+          if (record !== null) return [record];
+          if (typeof call[0] === 'string' && call[1] !== undefined) {
+            const fields = toRecord(call[1]);
+            return fields === null ? [] : [{ message: call[0], ...fields }];
+          }
+          return [];
+        })
+        .filter(line => line.route === '/connect');
+    const expectRefusal = async (response: Response, status: number, reason: string) => {
+      expect(response.status).toBe(status);
+      expect(records()).toContainEqual(
+        expect.objectContaining({ route: '/connect', status, reason })
+      );
+    };
+    const fixture = await createUtsFixture('production');
+    const feed = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
+    try {
+      const querySecret = 'synthetic-refusal-query-secret';
+      await expectRefusal(
+        await SELF.fetch(`https://events.test/connect?ticket=${querySecret}`, {
+          headers: { Authorization: 'Bearer synthetic-refusal-auth-secret' },
+        }),
+        426,
+        'expected_websocket_upgrade'
+      );
+      await expectRefusal(
+        await SELF.fetch('https://events.test/connect', {
+          headers: { Upgrade: 'websocket' },
+        }),
+        401,
+        'missing_ticket'
+      );
+
+      const expired = await storeTicket({
+        userId: 'user-connect-refusal-expired',
+        expiresAt: Date.now() - 1,
+      });
+      await expectRefusal(await connect(expired.ticket), 401, 'invalid_ticket');
+
+      const now = Math.floor(Date.now() / 1000);
+      const invalidUts = await storeTicket({
+        userId: 'user-connect-refusal-uts',
+        expiresAt: Date.now() + 30_000,
+        utsSession: {
+          sub: 'user-connect-refusal-uts',
+          sid: crypto.randomUUID(),
+          issuedAt: now,
+          expiresAt: now + 600,
+        },
+      });
+      const parsedInvalidUts = parseConnectionTicket(invalidUts.ticket);
+      const namespace = ticketNamespace();
+      const realGet = namespace.get.bind(namespace);
+      const getSpy = vi.spyOn(namespace, 'get').mockImplementation((id, options) =>
+        parsedInvalidUts !== null && id.toString() === parsedInvalidUts.objectId
+          ? ({
+              consume: async () => ({
+                userId: 'user-connect-refusal-uts',
+                utsSession: {
+                  sub: 'user-connect-refusal-other',
+                  sid: crypto.randomUUID(),
+                  issuedAt: now,
+                  expiresAt: now + 600,
+                },
+              }),
+            } as unknown as DurableObjectStub<ConnectionTicketDO>)
+          : realGet(id, options)
+      );
+      try {
+        await expectRefusal(await connect(invalidUts.ticket), 401, 'invalid_uts_session');
+      } finally {
+        getSpy.mockRestore();
+      }
+
+      Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: fixture.feed });
+      const userId = 'user-connect-refusal-revoked';
+      const sid = crypto.randomUUID();
+      const token = await fixture.mint({
+        aud: 'event-service',
+        scope: 'event-service:events.subscribe',
+        sub: userId,
+        sid,
+      });
+      const post = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(post.status).toBe(200);
+      const { ticket } = await post.json<{ ticket: string }>();
+
+      fixture.setHeadAgeSeconds(0);
+      await fixture.setRevokedSessions([sid]);
+      // A fresh binding gives the Worker a cold verifier that bootstraps the revoked list.
+      Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: { ...fixture.feed } });
+      const owner = await fixture.mint({
+        aud: 'event-service',
+        scope: 'event-service:events.subscribe',
+        sub: 'user-connect-refusal-revoked-warm',
+      });
+      const warm = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${owner}` },
+      });
+      expect(warm.status).toBe(200);
+      await expectRefusal(await connect(ticket), 401, 'uts_session_revoked');
+
+      const refusalRecords = records();
+      expect(refusalRecords.every(record => typeof record.reason === 'string')).toBe(true);
+      const serialized = JSON.stringify(refusalRecords);
+      for (const sensitive of [
+        querySecret,
+        'synthetic-refusal-auth-secret',
+        expired.ticket,
+        invalidUts.ticket,
+        ticket,
+        token,
+        userId,
+        'user-connect-refusal',
+      ]) {
+        expect(serialized).not.toContain(sensitive);
+      }
+      expect(serialized).not.toContain('?');
+      expect(serialized).not.toContain('Authorization');
+    } finally {
+      info.mockRestore();
+      log.mockRestore();
+      if (feed === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
+      else Object.defineProperty(env, 'UTS_FEED', feed);
+    }
+  });
+
   it('rejects invalid tickets', async () => {
     const res = await connect('not-a-real-ticket');
 
@@ -1273,6 +1429,7 @@ describe('event-service WebSocket connection tickets', () => {
   it('distinguishes a legacy auth dependency failure from a rejected mint without changing the response', async () => {
     const token = await chatToken('user-ticket-auth-failure');
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const allocate = vi.spyOn(ticketNamespace(), 'idFromName');
     selectAccountRows.mockRejectedValueOnce(new Error('private account query detail'));
     try {
@@ -1287,8 +1444,59 @@ describe('event-service WebSocket connection tickets', () => {
         expect.stringContaining('"outcome":"auth_failed","stage":"legacy_auth"')
       );
       expect(JSON.stringify(log.mock.calls)).not.toContain('private account query detail');
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'connect_ticket_error',
+          receiver: 'event-service',
+          stage: 'legacy_auth',
+          errorClass: 'Error',
+        })
+      );
+      expect(JSON.stringify(error.mock.calls)).not.toContain('private account query detail');
     } finally {
       allocate.mockRestore();
+      error.mockRestore();
+      log.mockRestore();
+    }
+  });
+
+  it('attributes an unexpected rate-limiter failure during minting without changing the 500 response', async () => {
+    const limiter = Object.getOwnPropertyDescriptor(env, 'TICKET_MINT_RATE_LIMITER');
+    Object.defineProperty(env, 'TICKET_MINT_RATE_LIMITER', {
+      configurable: true,
+      enumerable: true,
+      value: {
+        limit: vi.fn(async () => {
+          throw new TypeError('private limiter detail');
+        }),
+      },
+    });
+    const token = await chatToken('user-ticket-rate-limiter-error');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(res.status).toBe(500);
+      await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining('"outcome":"mint_rejected","stage":"do_mint"')
+      );
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'connect_ticket_error',
+          receiver: 'event-service',
+          stage: 'do_mint',
+          errorClass: 'TypeError',
+        })
+      );
+      expect(JSON.stringify(error.mock.calls)).not.toContain('private limiter detail');
+    } finally {
+      if (limiter === undefined) Reflect.deleteProperty(env, 'TICKET_MINT_RATE_LIMITER');
+      else Object.defineProperty(env, 'TICKET_MINT_RATE_LIMITER', limiter);
+      error.mockRestore();
       log.mockRestore();
     }
   });
@@ -1435,6 +1643,7 @@ describe('event-service WebSocket connection tickets', () => {
     );
     const token = await chatToken('user-ticket-rejected-mint');
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     let res: Response;
     try {
       res = await SELF.fetch('https://events.test/connect-ticket', {
@@ -1444,8 +1653,20 @@ describe('event-service WebSocket connection tickets', () => {
       expect(log).toHaveBeenCalledWith(
         expect.stringContaining('"outcome":"mint_rejected","stage":"do_mint"')
       );
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'connect_ticket_error',
+          receiver: 'event-service',
+          stage: 'do_mint',
+          errorClass: 'Error',
+        })
+      );
+      expect(JSON.stringify(error.mock.calls)).not.toContain(
+        'Connection ticket storage is corrupt'
+      );
     } finally {
       get.mockRestore();
+      error.mockRestore();
       log.mockRestore();
     }
 

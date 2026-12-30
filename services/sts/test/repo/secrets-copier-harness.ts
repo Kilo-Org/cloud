@@ -1,13 +1,14 @@
 import { expect } from 'vitest';
+import { parsePolicySources } from '../../src/policy/load';
 import { PolicySchema, type Policy } from '../../src/policy/schema';
-import { shippedPolicyDocuments } from './repo';
+import { shippedPolicySources } from './repo';
 
 /** No policy secret may carry an environment suffix (src/policy/schema.ts): the folder picks it. */
 export const ENVIRONMENT_SUFFIX = /_(PROD|PRODUCTION|STAGING|DEV|DEVELOPMENT)$/;
 
 export function shippedPolicies(): Map<string, Policy> {
   return new Map(
-    shippedPolicyDocuments().map(({ document }) => {
+    Object.values(parsePolicySources(shippedPolicySources())).map(document => {
       const policy = PolicySchema.parse(document);
       return [policy.workload, policy] as const;
     })

@@ -8,10 +8,38 @@ import {
 } from '@kilocode/cloud-agent-profile';
 import {
   useCombinedProfileMetadata,
-  useProfile,
   useProfileMetadata,
+  useProfileVars,
   useRepoBindings,
 } from './useCloudAgentProfiles';
+
+type EnvironmentProfileSummary = {
+  id: string;
+  name: string;
+  vars: { key: string }[];
+};
+
+type ProfileSummary = { id: string; name: string };
+
+function findSummary(
+  summaries: readonly ProfileSummary[] | undefined,
+  profileId: string | undefined
+): ProfileSummary | undefined {
+  return profileId ? summaries?.find(profile => profile.id === profileId) : undefined;
+}
+
+function summarizeLayer(
+  profileId: string | undefined,
+  summary: ProfileSummary | undefined,
+  vars: readonly { key: string }[] | undefined
+): EnvironmentProfileSummary | undefined {
+  if (!profileId || !summary || vars === undefined) return undefined;
+  return {
+    id: profileId,
+    name: summary.name,
+    vars: vars.map(variable => ({ key: variable.key })),
+  };
+}
 
 /** Load the same two layers as session creation, without copying their configuration. */
 export function useEnvironmentProfiles({
@@ -62,11 +90,13 @@ export function useEnvironmentProfiles({
     combined.data?.allProfiles.find(profile => profile.id === id)?.ownerType === 'organization'
       ? organizationId
       : undefined;
-  const base = useProfile(layers.base?.profileId ?? '', {
+  const baseSummary = findSummary(summaries, layers.base?.profileId);
+  const topSummary = findSummary(summaries, layers.top?.profileId);
+  const base = useProfileVars(layers.base?.profileId ?? '', {
     organizationId: ownerFor(layers.base?.profileId),
     enabled: enabled && !!summaries,
   });
-  const top = useProfile(layers.top?.profileId ?? '', {
+  const top = useProfileVars(layers.top?.profileId ?? '', {
     organizationId: ownerFor(layers.top?.profileId),
     enabled: enabled && !!summaries,
   });
@@ -76,9 +106,17 @@ export function useEnvironmentProfiles({
     ...(layers.base ? [base] : []),
     ...(layers.top ? [top] : []),
   ];
+  const baseProfile = useMemo(
+    () => summarizeLayer(layers.base?.profileId, baseSummary, base.data),
+    [layers.base?.profileId, baseSummary, base.data]
+  );
+  const topProfile = useMemo(
+    () => summarizeLayer(layers.top?.profileId, topSummary, top.data),
+    [layers.top?.profileId, topSummary, top.data]
+  );
   const profiles = useMemo(
-    () => [base.data, top.data].filter(profile => profile !== undefined),
-    [base.data, top.data]
+    () => [baseProfile, topProfile].filter(profile => profile !== undefined),
+    [baseProfile, topProfile]
   );
   return {
     profiles,

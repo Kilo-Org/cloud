@@ -16,6 +16,8 @@ import {
 } from '@kilocode/worker-utils/gitlab-credential';
 import { normalizeGitLabInstanceUrl } from '@kilocode/worker-utils/gitlab-url';
 import type { GitLabCredentialCrypto } from './gitlab-credential-crypto.js';
+import type { AuthorizedGitLabIntegration } from './gitlab-lookup-service.js';
+import { needsGitLabOAuthRefresh } from './lib/gitlab-oauth-expiry.js';
 import { isLastUsedAtFresh, lastUsedAtStaleBefore } from './lib/last-used-at.js';
 
 export type GitLabCredentialActor = { userId: string; orgId?: string };
@@ -84,16 +86,30 @@ export type GitLabCredentialFence = {
   };
 };
 
+export type GitLabAuthorizedIntegrationCredentialLookup =
+  | { status: 'found'; parent: GitLabCredentialParent; credential: unknown }
+  | { status: 'database_not_configured' | 'no_integration_found' | 'invalid_org_id' };
+
 export type GitLabCredentialStore = {
   findCredential(input: {
     actor: GitLabCredentialActor;
     selector: GitLabCredentialSelector;
     workflowGrantId?: string;
+    authorizedIntegration?: AuthorizedGitLabIntegration;
   }): Promise<{ parent: GitLabCredentialParent; credential: unknown } | null>;
+  findAuthorizedIntegrationCredential?(input: {
+    actor: GitLabCredentialActor;
+  }): Promise<GitLabAuthorizedIntegrationCredentialLookup>;
   hasProjectCredentialCandidates(input: {
     actor: GitLabCredentialActor;
     integrationId: string;
+    authorizedIntegration?: AuthorizedGitLabIntegration;
   }): Promise<boolean>;
+  findProjectCredentialCandidateIntegrationIds?(input: {
+    actor: GitLabCredentialActor;
+    integrationIds: string[];
+    authorizedIntegrations?: AuthorizedGitLabIntegration[];
+  }): Promise<string[]>;
   verifyFence(fence: GitLabCredentialFence): Promise<boolean>;
   markUsed(fence: GitLabCredentialFence, at: string, staleBefore?: string): Promise<boolean>;
 };
@@ -113,6 +129,10 @@ export type GitLabCredentialResult =
   | { status: 'reconnect_required' }
   | { status: 'temporarily_unavailable' };
 
+export type GitLabAuthorizedIntegrationCredentialResult =
+  | GitLabCredentialResult
+  | { status: 'database_not_configured' | 'no_integration_found' | 'invalid_org_id' };
+
 export type GitLabOAuthCredentialRefreshResult =
   | { status: 'available'; token: string; credentialVersion: number }
   | { status: 'reconnect_required' }
@@ -127,18 +147,12 @@ export type GitLabOAuthCredentialRefresher = {
   }): Promise<GitLabOAuthCredentialRefreshResult>;
 };
 
-const OAUTH_REFRESH_BUFFER_MS = 5 * 60 * 1000;
-
 /**
  * The last instant an older Web release may call the canonical non-UTS project-exact route for an
  * enrollment read while a Worker rollout completes. Newer Web releases reuse a provider-checked
  * live binding or rotate with the connection credential, so this lane closes on its own.
  */
 export const GITLAB_ENROLLMENT_READ_COMPAT_UNTIL_MS = Date.parse('2026-12-31T23:59:59.999Z');
-
-function needsOAuthRefresh(expiresAt: string | null): boolean {
-  return !expiresAt || new Date(expiresAt).getTime() - Date.now() <= OAUTH_REFRESH_BUFFER_MS;
-}
 
 function parentOwner(
   parent: GitLabCredentialParent,
@@ -172,25 +186,78 @@ export class GitLabCredentialService {
 
   hasProjectCredentialCandidates(
     actor: GitLabCredentialActor,
-    integrationId: string
+    integrationId: string,
+    authorizedIntegration?: AuthorizedGitLabIntegration
   ): Promise<boolean> {
-    return this.store.hasProjectCredentialCandidates({ actor, integrationId });
+    return this.store.hasProjectCredentialCandidates({
+      actor,
+      integrationId,
+      ...(authorizedIntegration ? { authorizedIntegration } : {}),
+    });
+  }
+
+  async findProjectCredentialCandidateIntegrationIds(
+    actor: GitLabCredentialActor,
+    integrationIds: string[],
+    authorizedIntegrations: AuthorizedGitLabIntegration[] = []
+  ): Promise<string[]> {
+    const uniqueIds = [...new Set(integrationIds)];
+    if (uniqueIds.length === 0) return [];
+    if (this.store.findProjectCredentialCandidateIntegrationIds) {
+      return this.store.findProjectCredentialCandidateIntegrationIds({
+        actor,
+        integrationIds: uniqueIds,
+        ...(authorizedIntegrations.length > 0 ? { authorizedIntegrations } : {}),
+      });
+    }
+    const authorizedById = new Map(
+      authorizedIntegrations.map(integration => [integration.integrationId, integration])
+    );
+    const candidates: string[] = [];
+    for (const integrationId of uniqueIds) {
+      const authorizedIntegration = authorizedById.get(integrationId);
+      if (
+        await this.store.hasProjectCredentialCandidates({
+          actor,
+          integrationId,
+          ...(authorizedIntegration ? { authorizedIntegration } : {}),
+        })
+      ) {
+        candidates.push(integrationId);
+      }
+    }
+    return candidates;
+  }
+
+  async getAuthorizedIntegrationCredential(
+    actor: GitLabCredentialActor
+  ): Promise<GitLabAuthorizedIntegrationCredentialResult> {
+    if (!this.store.findAuthorizedIntegrationCredential) {
+      return { status: 'temporarily_unavailable' };
+    }
+    const loaded = await this.store.findAuthorizedIntegrationCredential({ actor });
+    if (loaded.status !== 'found') return { status: loaded.status };
+    return this.resolveLoadedCredential(
+      actor,
+      { credential: 'integration', integrationId: loaded.parent.integrationId },
+      undefined,
+      {},
+      loaded
+    );
   }
 
   private async verifyFenceAndMaybeMarkUsed(
     fence: GitLabCredentialFence,
     lastUsedAt: string | null
   ): Promise<'ok' | 'reconnect_required' | 'temporarily_unavailable'> {
-    let verified: boolean;
-    try {
-      verified = await this.store.verifyFence(fence);
-    } catch {
-      return 'temporarily_unavailable';
-    }
-    if (!verified) return 'reconnect_required';
-
     const now = Date.now();
-    if (isLastUsedAtFresh(lastUsedAt, now)) return 'ok';
+    if (isLastUsedAtFresh(lastUsedAt, now)) {
+      try {
+        return (await this.store.verifyFence(fence)) ? 'ok' : 'reconnect_required';
+      } catch {
+        return 'temporarily_unavailable';
+      }
+    }
 
     try {
       const marked = await this.store.markUsed(
@@ -199,9 +266,8 @@ export class GitLabCredentialService {
         lastUsedAtStaleBefore(now)
       );
       if (marked) return 'ok';
-      // A zero-row update can also mean a fence predicate changed after verifyFence, so
-      // re-check the fence before releasing the credential instead of assuming a concurrent
-      // timestamp refresh.
+      // A zero-row update can mean a concurrent timestamp refresh or that a fence predicate
+      // changed after the credential was loaded, so re-check the fence before releasing it.
       const stillVerified = await this.store.verifyFence(fence);
       return stillVerified ? 'ok' : 'reconnect_required';
     } catch {
@@ -213,16 +279,40 @@ export class GitLabCredentialService {
     actor: GitLabCredentialActor,
     selector: GitLabCredentialSelector,
     workflowGrantId?: string,
-    options: { unenrolledFallback?: boolean; enrollmentRead?: boolean } = {}
+    options: {
+      unenrolledFallback?: boolean;
+      enrollmentRead?: boolean;
+      authorizedIntegration?: AuthorizedGitLabIntegration;
+    } = {}
   ): Promise<GitLabCredentialResult> {
     let loaded: Awaited<ReturnType<GitLabCredentialStore['findCredential']>>;
     try {
-      loaded = await this.store.findCredential({ actor, selector, workflowGrantId });
+      loaded = await this.store.findCredential({
+        actor,
+        selector,
+        workflowGrantId,
+        ...(options.authorizedIntegration
+          ? { authorizedIntegration: options.authorizedIntegration }
+          : {}),
+      });
     } catch {
       return { status: 'temporarily_unavailable' };
     }
     if (!loaded) return { status: 'not_connected' };
+    return this.resolveLoadedCredential(actor, selector, workflowGrantId, options, loaded);
+  }
 
+  private async resolveLoadedCredential(
+    actor: GitLabCredentialActor,
+    selector: GitLabCredentialSelector,
+    workflowGrantId: string | undefined,
+    options: {
+      unenrolledFallback?: boolean;
+      enrollmentRead?: boolean;
+      authorizedIntegration?: AuthorizedGitLabIntegration;
+    },
+    loaded: { parent: GitLabCredentialParent; credential: unknown }
+  ): Promise<GitLabCredentialResult> {
     const { parent } = loaded;
     const owner = parentOwner(parent, actor);
     const instanceUrl = canonicalProviderBaseUrl(parent.providerBaseUrl);
@@ -448,7 +538,7 @@ export class GitLabCredentialService {
         return { status: 'reconnect_required' };
       }
 
-      if (needsOAuthRefresh(credential.access_token_expires_at)) {
+      if (needsGitLabOAuthRefresh(credential.access_token_expires_at, this.now())) {
         if (!this.oauthRefresher) return { status: 'temporarily_unavailable' };
         let refreshed: GitLabOAuthCredentialRefreshResult;
         try {

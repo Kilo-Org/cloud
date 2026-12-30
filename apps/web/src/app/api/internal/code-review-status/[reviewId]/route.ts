@@ -24,7 +24,6 @@ import {
   backfillCodeReviewUsage,
   type CommittedCodeReviewUsage,
   getCodeReviewById,
-  getCodeReviewAttemptForReview,
   getSessionUsageFromBilling,
   transitionCodeReviewCallback,
   type CodeReviewCallbackTransitionResult,
@@ -87,15 +86,8 @@ import {
 } from '@/lib/code-reviews/provider-integration';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import {
-  CALLBACK_TOKEN_HEADER,
-  CODE_REVIEW_ATTEMPT_PROOF_HEADER,
-  CODE_REVIEW_ATTEMPT_PROOF_SCOPE,
-  CODE_REVIEW_STATUS_CALLBACK_SCOPE,
-  verifyCallbackToken,
-} from '@kilocode/worker-utils/callback-token';
 import { readCallbackDeliveryAttempt } from '@kilocode/worker-utils/callback-delivery-attempt';
-import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
+import { authorizeCodeReviewCallback } from './callback-auth';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { appendPreviousReviewSummaryHistory } from '@/lib/code-reviews/summary/history';
 import {
@@ -1028,7 +1020,9 @@ function getGitLabStatusDescription(
     return getCodeReviewActionRequiredCopy(actionRequiredReason).gitlabDescription;
   }
   if (reviewStatus === 'failed') {
-    const terminalReasonCopy = getCodeReviewTerminalReasonCopy(terminalReason);
+    const terminalReasonCopy = getCodeReviewTerminalReasonCopy(terminalReason, {
+      platform: PLATFORM.GITLAB,
+    });
     if (terminalReasonCopy) return terminalReasonCopy.checkSummary;
   }
   // Fixed sentence, never the callback text: a commit status renders on the merge
@@ -1468,81 +1462,14 @@ export async function POST(
   try {
     const { reviewId } = await params;
     const callbackAttemptId = req.nextUrl.searchParams.get('attemptId') ?? '';
-    const admission = await authorizeInternalServiceRequest(
+    const authorization = await authorizeCodeReviewCallback(
       req,
-      'code_review_status',
-      'code_review_status',
-      async () => {
-        const callbackToken = req.headers.get(CALLBACK_TOKEN_HEADER);
-        let secret = '';
-        if (callbackToken) {
-          const read = await readServerSecret('CALLBACK_TOKEN_SECRET').catch(() => null);
-          if (read === null) {
-            logExceptInTest('[code-review-status] Callback token secret unavailable', { reviewId });
-            return NextResponse.json({ error: 'Service temporarily unavailable' }, { status: 503 });
-          }
-          secret = read;
-        }
-        const valid =
-          !!secret &&
-          (await verifyCallbackToken({
-            token: callbackToken,
-            secret,
-            scope: CODE_REVIEW_STATUS_CALLBACK_SCOPE,
-            resourceParts: [reviewId, callbackAttemptId],
-            observation: { receiver: 'web', caller: req.headers.get('x-kilo-caller') },
-          }));
-        return valid ? null : NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-      }
+      reviewId,
+      callbackAttemptId || undefined
     );
-    if (admission instanceof NextResponse) return admission;
-    let proofAttempt: CloudAgentCodeReviewAttempt | null = null;
-    let stsPreloaded: Promise<
-      | {
-          ok: true;
-          value: [CloudAgentCodeReview | null, CloudAgentCodeReviewAttempt | null];
-        }
-      | { ok: false; error: unknown }
-    > | null = null;
-    if (admission.credential === 'sts') {
-      const token = req.headers.get(CODE_REVIEW_ATTEMPT_PROOF_HEADER);
-      if (
-        !token ||
-        !z.uuid().safeParse(reviewId).success ||
-        !z.uuidv4().safeParse(callbackAttemptId).success
-      ) {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-      }
-      const secret = await readServerSecret('CALLBACK_TOKEN_SECRET').catch(() => null);
-      if (!secret) {
-        return NextResponse.json({ error: 'Service temporarily unavailable' }, { status: 503 });
-      }
-      const validProof = await verifyCallbackToken({
-        token,
-        secret,
-        scope: CODE_REVIEW_ATTEMPT_PROOF_SCOPE,
-        resourceParts: [reviewId, callbackAttemptId],
-      });
-      if (!validProof) {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-      }
-      // Start the review reads concurrently with the proof attempt read and
-      // capture their rejection: a pending or failing sibling must never
-      // delay the proof gate or turn its 401 (or a 400 payload rejection) into
-      // a 500, while a sibling failure still fails fast. Their results are
-      // awaited only after the payload gate.
-      stsPreloaded = Promise.all([
-        getCodeReviewById(reviewId),
-        getLatestCodeReviewAttempt(reviewId),
-      ]).then(
-        value => ({ ok: true as const, value }),
-        error => ({ ok: false as const, error })
-      );
-      proofAttempt = await getCodeReviewAttemptForReview(reviewId, callbackAttemptId);
-      if (!proofAttempt) {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-      }
-    }
+    if (authorization.kind === 'refused') return authorization.response;
+    const proofAttempt = authorization.proofAttempt;
+    const preloaded = authorization.preloaded;
 
     const rawBody: unknown = await req.json();
     const parsedPayload = StatusUpdatePayloadSchema.safeParse(rawBody);
@@ -1579,14 +1506,14 @@ export async function POST(
       ...(terminalReason ? { terminalReason } : {}),
     });
 
-    // Get current review to check if update is needed. The latest attempt read
-    // depends only on the review id, so run both reads in one round trip.
+    // The STS callback authorizer already read the review and latest attempt in
+    // one query alongside the proof attempt. The legacy header path still reads
+    // both here before the review check.
     let review: CloudAgentCodeReview | null;
     let initialLatestAttempt: CloudAgentCodeReviewAttempt | null;
-    if (stsPreloaded) {
-      const preloaded = await stsPreloaded;
-      if (!preloaded.ok) throw preloaded.error;
-      [review, initialLatestAttempt] = preloaded.value;
+    if (preloaded) {
+      review = preloaded.review;
+      initialLatestAttempt = preloaded.latestAttempt;
     } else {
       [review, initialLatestAttempt] = await Promise.all([
         getCodeReviewById(reviewId),
@@ -3380,7 +3307,8 @@ export async function POST(
           terminalReason !== 'review_summary_not_published' &&
           !getActionRequiredTerminalReason(terminalReason, errorMessage) &&
           !isBillingCodeReviewTerminalReason(terminalReason, errorMessage)
-        ? (getCodeReviewTerminalReasonCopy(terminalReason)?.summaryBody ?? null)
+        ? (getCodeReviewTerminalReasonCopy(terminalReason, { platform: reviewPlatform })
+            ?.summaryBody ?? null)
         : null;
 
     if (integration && failureSummaryNotice) {

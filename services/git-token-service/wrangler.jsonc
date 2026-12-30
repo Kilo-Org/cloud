@@ -8,6 +8,7 @@
     "nodejs_compat",
     "enhanced_error_serialization",
     "webcrypto_modern_algorithms",
+    "global_fetch_strictly_public",
   ],
   "workers_dev": false,
   "preview_urls": false,

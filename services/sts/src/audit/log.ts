@@ -12,6 +12,7 @@ import {
   pruneAuditEventsIfDue,
   readAuditPruneAt,
   readAuditWatermark,
+  readOldestAuditEvent,
   recordAuditPrune,
   replaceAlarmAt,
   scheduleAlarmAt as armAlarmAt,
@@ -548,7 +549,7 @@ export class AuditLog {
   }
 
   /** Highest sequence this producer ever emitted (0 when it never has). */
-  private producerHighSeq(): number {
+  producerHighSeq(): number {
     return this.#seedLatestSeq();
   }
 
@@ -861,13 +862,19 @@ export class AuditLog {
 
   /**
    * When this log next needs the alarm: the relay retry after a failed relay, the relay delay for
-   * unrelayed rows, else the next prune floored past `now` so an overdue prune cannot re-arm the
-   * alarm for the instant that just passed. Null: the log has no work.
+   * unrelayed rows, else the oldest row's expiry (matching the strict `created_at < now - retention`
+   * delete predicate) gated by the prune cooldown and floored past `now` so a batch-capped prune
+   * continues one second later. Null: the log has no work.
    */
   nextAlarmAt(now: number, relayFailed: boolean): number | null {
     if (this.hasUnrelayed()) return now + (relayFailed ? RELAY_RETRY_MS : RELAY_DELAY_MS);
-    if (this.hasRows()) return Math.max(now + 1_000, this.nextPruneAt());
-    return null;
+    const oldest = readOldestAuditEvent(this.storage);
+    if (oldest === undefined) return null;
+    return Math.max(
+      now + 1_000,
+      oldest.created_at + this.retention.retentionMs + 1,
+      this.nextPruneAt()
+    );
   }
 
   /** When the next prune is due; a log that never pruned is due now. */

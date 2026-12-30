@@ -1,6 +1,7 @@
 import { after, NextRequest } from 'next/server';
 import { and, eq, sql } from 'drizzle-orm';
 import { Client, db } from '@kilocode/web-shared/lib/drizzle';
+import { captureException } from '@sentry/nextjs';
 import { RawHtml, send as sendEmail } from '@kilocode/web-shared/lib/email';
 import {
   agent_configs,
@@ -15,6 +16,10 @@ import {
   SecurityFindingNotificationStatus,
 } from '@kilocode/db/schema-types';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+
+jest.mock('@sentry/nextjs', () => ({
+  captureException: jest.fn(),
+}));
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   NEXTAUTH_URL: 'https://app.example.test',
@@ -57,6 +62,7 @@ import {
 } from '@kilocode/web-shared/lib/notifications-worker-client';
 
 const mockSendEmail = jest.mocked(sendEmail);
+const mockCaptureException = jest.mocked(captureException);
 const mockDispatchSecurityFindingPush = jest.mocked(dispatchSecurityFindingPush);
 const mockDispatchSecurityLifecyclePush = jest.mocked(dispatchSecurityLifecyclePush);
 
@@ -291,6 +297,7 @@ describe('POST /api/internal/security-agent/notifications', () => {
       title: 'Prototype Pollution in lodash',
       ghsaId: 'GHSA-aaaa-bbbb-cccc',
     });
+    expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
   it('keeps sent response when security-finding push dispatch rejects', async () => {
@@ -573,18 +580,60 @@ describe('POST /api/internal/security-agent/notifications', () => {
   });
 
   it('returns retryable failure when email provider throws', async () => {
-    mockSendEmail.mockRejectedValueOnce(new Error('mailgun unavailable'));
-    const { notification } = await insertPersonalNotification({});
-
-    const response = await POST(createRequest(notification.id));
-
-    expect(response.status).toBe(503);
-    await expect(response.json()).resolves.toEqual({
-      outcome: 'retryable_failure',
-      reason: 'provider_unavailable',
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const { notification, user, finding } = await insertPersonalNotification({});
+    const rejection = Object.assign(new Error(`mailgun rejected ${user.google_user_email}`), {
+      requestConfig: { headers: { authorization: 'Bearer secret' } },
     });
-    expect(jest.mocked(after)).not.toHaveBeenCalled();
-    expect(mockDispatchSecurityFindingPush).not.toHaveBeenCalled();
+    mockSendEmail.mockRejectedValueOnce(rejection);
+
+    try {
+      const response = await POST(createRequest(notification.id));
+
+      expect(response.status).toBe(503);
+      await expect(response.json()).resolves.toEqual({
+        outcome: 'retryable_failure',
+        reason: 'provider_unavailable',
+      });
+      expect(jest.mocked(after)).not.toHaveBeenCalled();
+      expect(mockDispatchSecurityFindingPush).not.toHaveBeenCalled();
+
+      expect(consoleError).toHaveBeenCalledTimes(1);
+      const logged = JSON.parse(String(consoleError.mock.calls[0]?.[0]));
+      expect(logged).toEqual({
+        event: 'security_notification_email_send_failed',
+        route: 'security_agent_notifications',
+        notificationId: notification.id,
+        findingId: finding.id,
+        notificationKind: 'new_finding',
+        templateName: 'securityFindingNew',
+        errorName: 'Error',
+        error: 'mailgun rejected [redacted]',
+      });
+      expect(consoleError.mock.calls[0]?.[0]).not.toContain(user.google_user_email);
+
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+      const [capturedError, captureContext] = mockCaptureException.mock.calls[0] ?? [];
+      expect(capturedError).toBeInstanceOf(Error);
+      expect((capturedError as Error).message).toBe('mailgun rejected [redacted]');
+      expect(capturedError).not.toHaveProperty('requestConfig');
+      expect(JSON.stringify(capturedError)).not.toContain(user.google_user_email);
+      expect(captureContext).toEqual({
+        tags: {
+          source: 'security-agent-notifications-api',
+          operation: 'security_notification_email_send',
+          notificationKind: 'new_finding',
+          templateName: 'securityFindingNew',
+        },
+        extra: {
+          notificationId: notification.id,
+          findingId: finding.id,
+        },
+      });
+      expect(JSON.stringify(captureContext)).not.toContain(user.google_user_email);
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 
   it('returns cancelled when notification was no longer claimed', async () => {

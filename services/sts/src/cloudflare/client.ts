@@ -1,6 +1,12 @@
 import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
-import { CLOUDFLARE_FETCH_TIMEOUT_MS, DEPLOY_TOKEN_ROUTES_PER_ZONE_MAX } from '../constants';
+import {
+  CLOUDFLARE_FETCH_TIMEOUT_MS,
+  DEPLOY_TOKEN_ROUTES_PER_ZONE_MAX,
+  RATE_LIMITED_DEFAULT_WAIT_MS,
+} from '../constants';
+import { parseRetryAfterMs } from '../retry-after';
+import { currentTraceContext, withTraceRequestInit } from '../trace';
 
 /** Reads a JSON body only up to `limit` bytes; null on overflow or invalid JSON (never partial). */
 async function readCappedJson(response: Response, limit: number): Promise<unknown> {
@@ -179,35 +185,10 @@ const ListedCustomDomainsSchema = z.object({
     })
   ),
 });
-/** A 429 without a readable `Retry-After` still asks STS to wait this long. */
-const RATE_LIMITED_DEFAULT_WAIT_MS = 60_000;
 
-/** Upper bound on an upstream `Retry-After` hint parsed on token creation 503 responses. */
-const CREATE_RETRY_AFTER_CAP_MS = 3_600_000;
-
-function retryAfterMs(response: Response): number | null {
+function rateLimitRetryAfterMs(response: Response): number | null {
   if (response.status !== 429) return null;
-  const seconds = Number(response.headers.get('retry-after'));
-  return Number.isFinite(seconds) && seconds > 0
-    ? Math.min(CREATE_RETRY_AFTER_CAP_MS, seconds * 1000)
-    : RATE_LIMITED_DEFAULT_WAIT_MS;
-}
-
-/** Parses a bounded `Retry-After` header on a 503 create response without affecting other calls. */
-function createRetryAfterMs(response: Response): number | null {
-  if (response.status !== 503) return null;
-  const header = response.headers.get('retry-after');
-  if (header === null) return null;
-  const seconds = Number(header);
-  if (Number.isFinite(seconds) && seconds > 0) {
-    return Math.min(CREATE_RETRY_AFTER_CAP_MS, seconds * 1000);
-  }
-  const at = Date.parse(header);
-  if (Number.isFinite(at)) {
-    const wait = at - Date.now();
-    return wait > 0 ? Math.min(CREATE_RETRY_AFTER_CAP_MS, wait) : null;
-  }
-  return null;
+  return parseRetryAfterMs(response, { defaultMs: RATE_LIMITED_DEFAULT_WAIT_MS });
 }
 
 function isCredentialRefused(status: number): boolean {
@@ -233,13 +214,16 @@ async function cloudflareFetch(
     return await fetchWithTimeout(
       fetch,
       `${CLOUDFLARE_API_BASE}${path}`,
-      {
-        method: init.method,
-        headers,
-        body: init.body === undefined ? undefined : JSON.stringify(init.body),
-        // A redirected API call is not the call STS signed for: answer it as the response it is.
-        redirect: 'manual',
-      },
+      withTraceRequestInit(
+        {
+          method: init.method,
+          headers,
+          body: init.body === undefined ? undefined : JSON.stringify(init.body),
+          // A redirected API call is not the call STS signed for: answer it as the response it is.
+          redirect: 'manual',
+        },
+        currentTraceContext()
+      ),
       CLOUDFLARE_FETCH_TIMEOUT_MS
     );
   } catch (error) {
@@ -304,11 +288,11 @@ export class CloudflareTokens {
         status: 'refused',
         httpStatus: response.status,
         credentialRefused: response.status === 401,
-        retryAfterMs: retryAfterMs(response),
+        retryAfterMs: rateLimitRetryAfterMs(response),
       };
     }
     if (!response.ok) {
-      const retry = createRetryAfterMs(response);
+      const retry = response.status === 503 ? parseRetryAfterMs(response) : null;
       await response.body?.cancel();
       return {
         status: 'unknown',
@@ -384,7 +368,7 @@ export class CloudflareTokens {
       status: 'unreachable',
       detail: `cloudflare token delete failed with status ${response.status}`,
       credentialRefused: response.status === 401,
-      retryAfterMs: retryAfterMs(response),
+      retryAfterMs: rateLimitRetryAfterMs(response),
     };
   }
 
@@ -519,7 +503,7 @@ export class CloudflareTokens {
         detail: `cloudflare ${what} failed with status ${response.status}`,
         credentialRefused:
           response.status === 401 || (refuseOn403 && isCredentialRefused(response.status)),
-        retryAfterMs: retryAfterMs(response),
+        retryAfterMs: rateLimitRetryAfterMs(response),
       };
     }
     const parsed = schema.safeParse(await readCappedJson(response, 4 * 1024 * 1024));

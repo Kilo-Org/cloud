@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { resolve, sep } from 'node:path';
 
-import { loadFilters, matchesFilterPattern } from './match-path-filters.mjs';
+import { FAIL_CLOSED_FILTERS, isSensitivePath } from './sensitive-paths.mjs';
 
 const SHA_RE = /^[0-9a-f]{40}$/;
 const TRAILER_RE = /^Kwf-Verified: v1 base=([0-9a-f]{40}) patch=([0-9a-f]{16}) scopes=(\S+)$/gm;
@@ -22,37 +24,33 @@ const MAX_PR_FILES = 300;
 const FILES_PER_PAGE = 100;
 
 const STATIC_SCOPES = ['package.json#format:check', 'package.json#typecheck', 'package.json#lint'];
-
-// Filters in ci-path-filters.json that gate dedicated non-workspace CI jobs.
-// Any changed path matching one fails closed to full PR CI.
-const FAIL_CLOSED_FILTERS = [
-  'wiring',
-  'mobile_ssh_rust',
-  'mobile_diagram_host',
-  'sts_db_lease',
-  'test_scripts',
-  'test_scripts_db',
-  'session_sync',
-  'auto_routing_postgres',
-  'harness_sdk',
-  'ai_gateway_secure_proxy',
-  'ai_gateway',
-  'cloud_agent_next',
-];
+const CLOUD_AGENT_NEXT_TEST_ONLY_DIR = 'services/cloud-agent-next';
+const CLOUD_AGENT_NEXT_ENV_STATUS_TEST =
+  'services/cloud-agent-next/src/shared/environment-build-status.test.ts';
+const CLOUD_AGENT_NEXT_SHARED_MARKERS = ['@cloud-agent-shared', 'cloud-agent-next/src/shared'];
+const CLOUD_AGENT_NEXT_ALLOWED_STATUSES = new Set(['added', 'modified', 'renamed', 'changed']);
 
 // Self-contained workspaces whose full PR CI requirements are represented by
 // explicit scope IDs. Any affected workspace (including cross-workspace readers
 // returned by scripts/affected-workspaces.mjs) outside this map fails closed.
+// Sensitive workspaces stay mapped only so a reader selection is still covered
+// with explicit scopes; any changed path under them is rejected by
+// isSensitivePath before this map is consulted.
 const WORKSPACE_SCOPES = {
-  'apps/web': [
-    'apps/web/package.json#test',
-    'apps/web/package.json#build',
-    'package.json#web:dependency-cycle-check',
-  ],
+  // `apps/web/package.json#build` is retired from PR CI. A reused receipt sets
+  // SKIP_HEAVY=true, so match-path-filters emits kilocode_backend=false and
+  // affected-workspaces returns packages=[], which makes dependency-cycle-check's
+  // `if` false on this PR; merge_group never reuses a receipt and runs both
+  // checks before landing on main.
+  'apps/web': ['apps/web/package.json#test'],
   'apps/extension': ['apps/extension/package.json#test'],
   'apps/mobile': ['apps/mobile/package.json#test'],
   // No package test suite; covered by STATIC_SCOPES (typecheck + lint).
   'apps/storybook': [],
+  // apps/web/jest.config.ts roots include packages/web-shared, so web Jest runs
+  // its tests.
+  'packages/web-shared': ['apps/web/package.json#test'],
+  // No package test script; its router declarations are typechecked and linted.
   'packages/trpc': [],
   'services/latency-ingest': ['services/latency-ingest/package.json#test'],
   'services/uts': [
@@ -62,6 +60,20 @@ const WORKSPACE_SCOPES = {
     'services/uts/package.json#test:issuance-receipts',
   ],
   'services/uts-feed': ['services/uts-feed/package.json#test'],
+  'services/auto-routing': ['services/auto-routing/package.json#test'],
+  'services/kilo-mcp': [
+    'services/kilo-mcp/package.json#test',
+    'services/kilo-mcp/package.json#conformance',
+  ],
+  'services/o11y': ['services/o11y/package.json#test'],
+  'services/audit-relay': ['services/audit-relay/package.json#test'],
+  'services/notifications': ['services/notifications/package.json#test'],
+  'services/kiloclaw': ['services/kiloclaw/package.json#test'],
+  'services/event-service': ['services/event-service/package.json#test'],
+  'services/gmail-push': ['services/gmail-push/package.json#test'],
+  // Package name is kilo-code-review-worker; its workspace directory is
+  // services/code-review-infra.
+  'services/code-review-infra': ['services/code-review-infra/package.json#test'],
 };
 
 // Workspaces allowed only when they appear strictly in affected.test_only_dirs
@@ -172,7 +184,67 @@ async function fetchAllPrFiles(repoBase, prNumberText, expectedCount, token, fet
       changedFiles.push(entry.previous_filename);
     }
   }
-  return { ok: true, changedFiles };
+  const fileEntries = collected.map(entry => ({
+    filename: entry.filename,
+    status: typeof entry.status === 'string' ? entry.status : null,
+    patch: typeof entry.patch === 'string' ? entry.patch : null,
+  }));
+  return { ok: true, changedFiles, fileEntries };
+}
+
+function hasOnlyCloudAgentNextEnvStatusTest(affected) {
+  const raw = affected?.test_only_files;
+  let files;
+  if (Array.isArray(raw)) {
+    files = raw.filter(
+      file => typeof file === 'string' && file.startsWith(`${CLOUD_AGENT_NEXT_TEST_ONLY_DIR}/`)
+    );
+  } else if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    files = raw[CLOUD_AGENT_NEXT_TEST_ONLY_DIR];
+  } else {
+    return false;
+  }
+  return (
+    Array.isArray(files) && files.length === 1 && files[0] === CLOUD_AGENT_NEXT_ENV_STATUS_TEST
+  );
+}
+
+function canSkipCloudAgentNextTestOnly(
+  affected,
+  changedFiles,
+  fileEntries,
+  repoRoot = process.cwd()
+) {
+  if (!hasOnlyCloudAgentNextEnvStatusTest(affected)) return false;
+  if (changedFiles.length === 0) return false;
+  if (
+    !changedFiles.every(
+      file => file.startsWith('apps/web/src/') && !file.includes('..') && !file.startsWith('/')
+    )
+  ) {
+    return false;
+  }
+  const resolvedRoot = resolve(repoRoot);
+  for (const entry of fileEntries) {
+    if (!CLOUD_AGENT_NEXT_ALLOWED_STATUSES.has(entry.status)) return false;
+    if (entry.filename.includes('..') || entry.filename.startsWith('/')) return false;
+    if (typeof entry.patch !== 'string') return false;
+    if (CLOUD_AGENT_NEXT_SHARED_MARKERS.some(marker => entry.patch.includes(marker))) {
+      return false;
+    }
+    const fullPath = resolve(resolvedRoot, entry.filename);
+    if (!fullPath.startsWith(`${resolvedRoot}${sep}`)) return false;
+    let content;
+    try {
+      content = readFileSync(fullPath, 'utf8');
+    } catch {
+      return false;
+    }
+    if (CLOUD_AGENT_NEXT_SHARED_MARKERS.some(marker => content.includes(marker))) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -197,7 +269,7 @@ export async function verifyKwfReceipt(
     fetchImpl = fetch,
     detectAffected = defaultDetectAffected,
     localPrBase = defaultLocalPrBase,
-    filtersLoader = loadFilters,
+    filtersLoader,
   } = {}
 ) {
   if (eventName !== 'pull_request') {
@@ -343,9 +415,24 @@ export async function verifyKwfReceipt(
       fetchImpl
     );
     if (!filesResult.ok) return { reused: false, reason: filesResult.reason };
-    const { changedFiles } = filesResult;
+    const { changedFiles, fileEntries } = filesResult;
 
-    const filters = filtersLoader();
+    // Check every changed file before loading match-path-filters (which pulls
+    // repository scripts); sensitive paths exit fail-closed first.
+    for (const file of changedFiles) {
+      if (isSensitivePath(file)) {
+        return { reused: false, reason: 'sensitive-path' };
+      }
+    }
+
+    let loadFilters;
+    let matchesFilterPattern;
+    try {
+      ({ loadFilters, matchesFilterPattern } = await import('./match-path-filters.mjs'));
+    } catch {
+      return { reused: false, reason: 'api-error' };
+    }
+    const filters = filtersLoader ? filtersLoader() : loadFilters();
     for (const filterName of [...FAIL_CLOSED_FILTERS, ...WORKSPACE_FILTERS.map(([n]) => n)]) {
       if (!Array.isArray(filters?.[filterName]) || filters[filterName].length === 0) {
         return { reused: false, reason: 'missing-filter-definition' };
@@ -396,6 +483,9 @@ export async function verifyKwfReceipt(
     }
 
     const requiredScopes = new Set(STATIC_SCOPES);
+    const cloudAgentNextTestOnlyAllowed =
+      !directDirs.has(CLOUD_AGENT_NEXT_TEST_ONLY_DIR) &&
+      canSkipCloudAgentNextTestOnly(affected, changedFiles, fileEntries);
     for (const dir of directDirs) {
       if (!Object.hasOwn(WORKSPACE_SCOPES, dir)) {
         return { reused: false, reason: `uncovered-affected-workspace:${dir}` };
@@ -407,6 +497,10 @@ export async function verifyKwfReceipt(
         for (const scope of WORKSPACE_SCOPES[dir]) requiredScopes.add(scope);
       } else if (Object.hasOwn(TEST_ONLY_WORKSPACE_SCOPES, dir)) {
         for (const scope of TEST_ONLY_WORKSPACE_SCOPES[dir]) requiredScopes.add(scope);
+      } else if (dir === CLOUD_AGENT_NEXT_TEST_ONLY_DIR) {
+        if (!cloudAgentNextTestOnlyAllowed) {
+          requiredScopes.add('services/cloud-agent-next/package.json#test');
+        }
       } else {
         return { reused: false, reason: `uncovered-affected-workspace:${dir}` };
       }

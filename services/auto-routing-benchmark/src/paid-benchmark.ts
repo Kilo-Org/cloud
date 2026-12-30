@@ -117,6 +117,7 @@ import {
 } from './measurement-revision';
 import { variantFromStorage } from './reasoning-effort';
 import { stsBrokerProof, readAutoRoutingBenchmarkSecret, type StsBrokerEnv } from './secrets';
+import { currentTraceContext, traceLogFields, withTraceHeaders } from './trace';
 
 /** How long a displayed quote stays confirmable. */
 export const PAID_QUOTE_TTL_MS = 30 * 60 * 1000;
@@ -1606,18 +1607,74 @@ async function readUsageReceipts(
     response = await fetchImpl(url, {
       method: 'POST',
       redirect: 'manual',
-      headers: { 'content-type': 'application/json', [credential.header]: credential.value },
+      headers: withTraceHeaders(
+        { 'content-type': 'application/json', [credential.header]: credential.value },
+        currentTraceContext()
+      ),
       body: JSON.stringify({ usageIds }),
       signal,
     });
-  } catch {
+  } catch (error) {
+    logUsageReceiptsReadFailed({
+      reason: 'fetch_failed',
+      usageCount: usageIds.length,
+      error: formatError(error).error,
+    });
     return null;
   }
-  if (!response.ok) return null;
-  const parsed = BenchmarkUsageReceiptResponseSchema.safeParse(
-    await response.json().catch(() => null)
+  if (!response.ok) {
+    logUsageReceiptsReadFailed({
+      reason: 'http_error',
+      usageCount: usageIds.length,
+      status: response.status,
+    });
+    return null;
+  }
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch (error) {
+    // Only a syntax failure means the payload was present but malformed. An abort, timeout or
+    // interrupted body stream is a failed read, not invalid JSON.
+    if (error instanceof SyntaxError) {
+      logUsageReceiptsReadFailed({
+        reason: 'invalid_json',
+        usageCount: usageIds.length,
+      });
+    } else {
+      logUsageReceiptsReadFailed({
+        reason: 'fetch_failed',
+        usageCount: usageIds.length,
+        error: formatError(error).error,
+      });
+    }
+    return null;
+  }
+  const parsed = BenchmarkUsageReceiptResponseSchema.safeParse(body);
+  if (!parsed.success) {
+    logUsageReceiptsReadFailed({
+      reason: 'invalid_response',
+      usageCount: usageIds.length,
+    });
+    return null;
+  }
+  return parsed.data.receipts;
+}
+
+/** Bounded failure attribution for a paid usage-receipt read; never includes ids or payloads. */
+function logUsageReceiptsReadFailed(input: {
+  reason: 'fetch_failed' | 'http_error' | 'invalid_json' | 'invalid_response';
+  usageCount: number;
+  status?: number;
+  error?: string;
+}): void {
+  console.warn(
+    JSON.stringify({
+      event: 'benchmark_paid_usage_receipts_read_failed',
+      ...input,
+      ...traceLogFields(currentTraceContext()),
+    })
   );
-  return parsed.success ? parsed.data.receipts : null;
 }
 
 /**

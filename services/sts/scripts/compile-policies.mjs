@@ -1,11 +1,16 @@
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { resolveCloudflareCatalogReferences } from '../src/policy/resolve-cloudflare-catalog.mjs';
+import {
+  resolveCloudflareCatalogReferences,
+  resolveCloudflareDerivedScriptTags,
+  resolveGrantPresets,
+} from '../src/policy/resolve-cloudflare-catalog.mjs';
 
 const serviceRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const policyDir = join(serviceRoot, 'policy');
 const catalogPath = join(serviceRoot, 'src/policy/cloudflare-catalog.json');
+const grantPresetsPath = join(serviceRoot, 'src/policy/grant-presets.json');
 const compiledPoliciesPath = join(serviceRoot, 'src/policy/compiled.generated.json');
 const workerSecretsPath = join(
   serviceRoot,
@@ -29,6 +34,8 @@ export const WORKER_SECRET_POLICY_WORKLOADS = [
   'kiloclaw',
   'latency-ingest',
   'user-data-export',
+  'internal-read-proxy',
+  'git-token-service',
 ];
 
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
@@ -157,6 +164,7 @@ export function renderWorkerSecretsModule(grants) {
 async function compilePolicies() {
   const { parse } = await import('yaml');
   const catalog = JSON.parse(readFileSync(catalogPath, 'utf8'));
+  const grantPresets = JSON.parse(readFileSync(grantPresetsPath, 'utf8'));
   const files = readdirSync(policyDir)
     .filter(file => file.endsWith('.yaml'))
     .sort();
@@ -166,9 +174,16 @@ async function compilePolicies() {
     if (typeof document !== 'object' || document === null || Array.isArray(document)) {
       throw new Error(`${file} does not contain a policy document`);
     }
-    resolveCloudflareCatalogReferences(document, catalog);
+    resolveGrantPresets(document, grantPresets, file);
+    try {
+      resolveCloudflareCatalogReferences(document, catalog);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'unknown policy error';
+      throw new Error(`${file}: ${detail}`);
+    }
     documents[file] = document;
   }
+  resolveCloudflareDerivedScriptTags(documents);
   writeFileSync(compiledPoliciesPath, `${JSON.stringify(documents, null, 2)}\n`);
   writeFileSync(
     workerSecretsPath,

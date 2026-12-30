@@ -13,8 +13,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function makeWriteDataPointSpy() {
@@ -208,7 +208,7 @@ describe('o11y worker', () => {
       '0',
       '80fba0ae1c48e3978e43e4efc365e14e12ea0c830ba8ba5b9a2dafc7e3f2ab8b',
       '',
-      'org_456',
+      'organization',
       'kilo-auto/frontier',
       'build',
       '1',
@@ -483,7 +483,7 @@ describe('o11y worker', () => {
       '0',
       '80fba0ae1c48e3978e43e4efc365e14e12ea0c830ba8ba5b9a2dafc7e3f2ab8b',
       'upstream_error',
-      'org_456',
+      'organization',
       'kilo-auto/frontier',
       'build',
       '1',

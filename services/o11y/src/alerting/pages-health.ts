@@ -32,6 +32,19 @@ export const PAGES_HEALTH_ALERT_COOLDOWN_MS = 30 * 60 * 1000;
 
 const SAFE_CODE_PATTERN = /^[a-z0-9_.-]{1,64}$/;
 
+const LOGGED_HEALTH_CODES = new Set([
+  'invalid_health_body',
+  'timeout',
+  'fetch_error',
+  'server_misconfigured',
+  'secrets_unavailable',
+]);
+
+function loggedHealthCode(code: string | undefined): string | null {
+  if (code === undefined) return null;
+  return LOGGED_HEALTH_CODES.has(code) ? code : 'other';
+}
+
 const PagesHealthStateSchema = z.object({
   consecutiveFailures: z.number().int().min(0),
   alertOpen: z.boolean(),
@@ -194,13 +207,42 @@ async function clearPagesHealthState(kv: KVNamespace, name: string): Promise<voi
 
 type AlertAction = 'none' | 'down' | 'suppressed' | 'recovered' | 'error';
 
+type ProbeFailureCode =
+  | 'kv_read_failed'
+  | 'kv_write_failed'
+  | 'kv_delete_failed'
+  | 'notify_down_failed'
+  | 'notify_recovered_failed'
+  | 'unexpected_failure';
+
+class PagesHealthOperationError extends Error {
+  readonly operation: ProbeFailureCode;
+  readonly secondaryOperation?: ProbeFailureCode;
+
+  constructor(operation: ProbeFailureCode, secondaryOperation?: ProbeFailureCode) {
+    super(operation);
+    this.name = 'PagesHealthOperationError';
+    this.operation = operation;
+    this.secondaryOperation = secondaryOperation;
+  }
+}
+
+async function runOperation<T>(operation: ProbeFailureCode, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch {
+    throw new PagesHealthOperationError(operation);
+  }
+}
+
 function logProbeTick(params: {
   target: PagesHealthTarget;
   result: PagesHealthProbeResult;
   consecutiveFailures: number;
   alertAction: AlertAction;
   now: number;
-  error?: string;
+  error?: ProbeFailureCode;
+  secondaryError?: ProbeFailureCode;
 }): void {
   const payload = JSON.stringify({
     event: 'pages_health_probe',
@@ -208,11 +250,12 @@ function logProbeTick(params: {
     url: params.target.url,
     ok: params.result.ok,
     status: params.result.status ?? null,
-    code: params.result.code ?? null,
+    code: loggedHealthCode(params.result.code),
     latencyMs: params.result.latencyMs,
     consecutiveFailures: params.consecutiveFailures,
     alertAction: params.alertAction,
     ...(params.error ? { error: params.error } : {}),
+    ...(params.secondaryError ? { secondaryError: params.secondaryError } : {}),
     observedAt: new Date(params.now).toISOString(),
   });
   if (params.alertAction === 'error') {
@@ -239,7 +282,9 @@ async function evaluateSingleTarget(
 
   let state: PagesHealthState = INITIAL_STATE;
   try {
-    state = await readPagesHealthState(env.O11Y_ALERT_STATE, target.name);
+    state = await runOperation('kv_read_failed', () =>
+      readPagesHealthState(env.O11Y_ALERT_STATE, target.name)
+    );
 
     if (result.ok) {
       if (state.alertOpen) {
@@ -247,38 +292,24 @@ async function evaluateSingleTarget(
           state.firstFailedAtMs !== null
             ? Math.max(0, Math.round((now - state.firstFailedAtMs) / 1000))
             : undefined;
-        await notifyFn(
-          {
-            alertType: 'pages_health',
-            state: 'recovered',
-            severity: target.severity,
-            name: target.name,
-            url: target.url,
-            status: result.status,
-            durationSeconds,
-            latencyMs: result.latencyMs,
-          },
-          env,
-          ctx
+        await runOperation('notify_recovered_failed', () =>
+          notifyFn(
+            {
+              alertType: 'pages_health',
+              state: 'recovered',
+              severity: target.severity,
+              name: target.name,
+              url: target.url,
+              status: result.status,
+              durationSeconds,
+              latencyMs: result.latencyMs,
+            },
+            env,
+            ctx
+          )
         );
-        await writePagesHealthState(
-          env.O11Y_ALERT_STATE,
-          target.name,
-          {
-            consecutiveFailures: 0,
-            alertOpen: false,
-            lastAlertedAtMs: state.lastAlertedAtMs,
-            firstFailedAtMs: null,
-          },
-          { expirationTtl: Math.ceil(PAGES_HEALTH_ALERT_COOLDOWN_MS / 1000) }
-        );
-        logProbeTick({ target, result, consecutiveFailures: 0, alertAction: 'recovered', now });
-        return;
-      }
-
-      if (state.consecutiveFailures > 0) {
-        if (state.lastAlertedAtMs !== null) {
-          await writePagesHealthState(
+        await runOperation('kv_write_failed', () =>
+          writePagesHealthState(
             env.O11Y_ALERT_STATE,
             target.name,
             {
@@ -288,9 +319,31 @@ async function evaluateSingleTarget(
               firstFailedAtMs: null,
             },
             { expirationTtl: Math.ceil(PAGES_HEALTH_ALERT_COOLDOWN_MS / 1000) }
+          )
+        );
+        logProbeTick({ target, result, consecutiveFailures: 0, alertAction: 'recovered', now });
+        return;
+      }
+
+      if (state.consecutiveFailures > 0) {
+        if (state.lastAlertedAtMs !== null) {
+          await runOperation('kv_write_failed', () =>
+            writePagesHealthState(
+              env.O11Y_ALERT_STATE,
+              target.name,
+              {
+                consecutiveFailures: 0,
+                alertOpen: false,
+                lastAlertedAtMs: state.lastAlertedAtMs,
+                firstFailedAtMs: null,
+              },
+              { expirationTtl: Math.ceil(PAGES_HEALTH_ALERT_COOLDOWN_MS / 1000) }
+            )
           );
         } else {
-          await clearPagesHealthState(env.O11Y_ALERT_STATE, target.name);
+          await runOperation('kv_delete_failed', () =>
+            clearPagesHealthState(env.O11Y_ALERT_STATE, target.name)
+          );
         }
       }
       logProbeTick({ target, result, consecutiveFailures: 0, alertAction: 'none', now });
@@ -307,50 +360,66 @@ async function evaluateSingleTarget(
 
     if (shouldAlert) {
       try {
-        await notifyFn(
-          {
-            alertType: 'pages_health',
-            state: 'down',
-            severity: target.severity,
-            name: target.name,
-            url: target.url,
-            status: result.status,
-            code: result.code,
-            consecutiveFailures,
-            latencyMs: result.latencyMs,
-          },
-          env,
-          ctx
+        await runOperation('notify_down_failed', () =>
+          notifyFn(
+            {
+              alertType: 'pages_health',
+              state: 'down',
+              severity: target.severity,
+              name: target.name,
+              url: target.url,
+              status: result.status,
+              code: result.code,
+              consecutiveFailures,
+              latencyMs: result.latencyMs,
+            },
+            env,
+            ctx
+          )
         );
       } catch (notifyError) {
+        let secondaryOperation: ProbeFailureCode | undefined;
         try {
-          await writePagesHealthState(env.O11Y_ALERT_STATE, target.name, {
-            consecutiveFailures,
-            alertOpen: state.alertOpen,
-            lastAlertedAtMs: state.lastAlertedAtMs,
-            firstFailedAtMs,
-          });
-        } catch {
+          await runOperation('kv_write_failed', () =>
+            writePagesHealthState(env.O11Y_ALERT_STATE, target.name, {
+              consecutiveFailures,
+              alertOpen: state.alertOpen,
+              lastAlertedAtMs: state.lastAlertedAtMs,
+              firstFailedAtMs,
+            })
+          );
+        } catch (persistError) {
           // Best-effort counter persistence; surface original notification error.
+          secondaryOperation =
+            persistError instanceof PagesHealthOperationError
+              ? persistError.operation
+              : 'kv_write_failed';
         }
-        throw notifyError;
+        if (notifyError instanceof PagesHealthOperationError) {
+          throw new PagesHealthOperationError(notifyError.operation, secondaryOperation);
+        }
+        throw new PagesHealthOperationError('notify_down_failed', secondaryOperation);
       }
-      await writePagesHealthState(env.O11Y_ALERT_STATE, target.name, {
-        consecutiveFailures,
-        alertOpen: true,
-        lastAlertedAtMs: now,
-        firstFailedAtMs,
-      });
+      await runOperation('kv_write_failed', () =>
+        writePagesHealthState(env.O11Y_ALERT_STATE, target.name, {
+          consecutiveFailures,
+          alertOpen: true,
+          lastAlertedAtMs: now,
+          firstFailedAtMs,
+        })
+      );
       logProbeTick({ target, result, consecutiveFailures, alertAction: 'down', now });
       return;
     }
 
-    await writePagesHealthState(env.O11Y_ALERT_STATE, target.name, {
-      consecutiveFailures,
-      alertOpen: state.alertOpen,
-      lastAlertedAtMs: state.lastAlertedAtMs,
-      firstFailedAtMs,
-    });
+    await runOperation('kv_write_failed', () =>
+      writePagesHealthState(env.O11Y_ALERT_STATE, target.name, {
+        consecutiveFailures,
+        alertOpen: state.alertOpen,
+        lastAlertedAtMs: state.lastAlertedAtMs,
+        firstFailedAtMs,
+      })
+    );
     logProbeTick({
       target,
       result,
@@ -359,13 +428,18 @@ async function evaluateSingleTarget(
       now,
     });
   } catch (error) {
+    const failure =
+      error instanceof PagesHealthOperationError
+        ? error
+        : new PagesHealthOperationError('unexpected_failure');
     logProbeTick({
       target,
       result,
       consecutiveFailures: result.ok ? 0 : state.consecutiveFailures + 1,
       alertAction: 'error',
       now,
-      error: error instanceof Error ? error.message : String(error),
+      error: failure.operation,
+      secondaryError: failure.secondaryOperation,
     });
   }
 }

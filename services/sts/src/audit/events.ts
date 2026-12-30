@@ -1116,32 +1116,41 @@ export function dbMigrationLeaseDroppedEvent(input: {
   });
 }
 
-/** Every secret-CRUD action the tamper-evident stream names (Step 14 / IMP-18). */
-export const SECRET_CRUD_AUDIT_ACTIONS = [
-  'request_created',
-  'approved',
-  'rejected',
-  'slot_opened',
-  'production_write_claimed',
-  'production_delete_claimed',
-  'production_delete_claim_released',
-  'executed',
-  'failed',
-  'expired',
-  'dev_read',
-  'dev_export',
-  'dev_write',
-  'dev_delete',
-  'dev_write_attempted',
-  'dev_write_failed',
-  'dev_delete_attempted',
-  'dev_delete_failed',
-  'dev_list',
-  'metadata_listed',
-  'requests_listed',
-  'denied',
-] as const;
-export type SecretCrudAuditAction = (typeof SECRET_CRUD_AUDIT_ACTIONS)[number];
+/** Every secret-CRUD action with its Worker gate and OCSF activity classification. */
+export const SECRET_CRUD_AUDIT_ACTION_META = {
+  request_created: { workerGate: null, activity: 'create' },
+  approved: { workerGate: null, activity: 'other' },
+  rejected: { workerGate: null, activity: 'other' },
+  slot_opened: { workerGate: null, activity: 'other' },
+  production_write_claimed: { workerGate: null, activity: 'other' },
+  production_delete_claimed: { workerGate: null, activity: 'other' },
+  production_delete_claim_released: { workerGate: null, activity: 'other' },
+  executed: { workerGate: null, activity: 'other' },
+  failed: { workerGate: null, activity: 'other' },
+  expired: { workerGate: null, activity: 'other' },
+  dev_read: { workerGate: 'dev_read', activity: 'read' },
+  dev_export: { workerGate: 'dev_read', activity: 'read' },
+  dev_write: { workerGate: 'dev_staff', activity: 'update' },
+  dev_delete: { workerGate: 'dev_staff', activity: 'delete' },
+  dev_write_attempted: { workerGate: 'dev_staff', activity: 'update' },
+  dev_write_failed: { workerGate: 'dev_staff', activity: 'update' },
+  dev_delete_attempted: { workerGate: 'dev_staff', activity: 'delete' },
+  dev_delete_failed: { workerGate: 'dev_staff', activity: 'delete' },
+  dev_list: { workerGate: 'dev_read', activity: 'read' },
+  metadata_listed: { workerGate: 'staff', activity: 'read' },
+  requests_listed: { workerGate: 'staff', activity: 'read' },
+  denied: { workerGate: 'staff', activity: 'other' },
+} as const satisfies Record<
+  string,
+  {
+    workerGate: 'dev_read' | 'dev_staff' | 'staff' | null;
+    activity: keyof typeof OCSF_API_ACTIVITY;
+  }
+>;
+export type SecretCrudAuditAction = keyof typeof SECRET_CRUD_AUDIT_ACTION_META;
+export const SECRET_CRUD_AUDIT_ACTIONS = Object.keys(
+  SECRET_CRUD_AUDIT_ACTION_META
+) as readonly SecretCrudAuditAction[];
 
 /**
  * One secret-CRUD audit record, as the Worker hands it to `SecretCrudDO` (which owns the
@@ -1178,24 +1187,11 @@ export type SecretCrudAuditRecord = {
 };
 
 function secretCrudActivity(record: SecretCrudAuditRecord): number {
-  if (
-    record.action === 'dev_read' ||
-    record.action === 'dev_export' ||
-    record.action === 'dev_list' ||
-    record.action === 'metadata_listed' ||
-    record.action === 'requests_listed'
-  ) {
-    return OCSF_API_ACTIVITY.read;
-  }
-  if (record.action.startsWith('dev_delete') || record.operation === 'delete') {
-    return OCSF_API_ACTIVITY.delete;
-  }
-  if (record.action === 'request_created' || record.operation === 'create') {
-    return OCSF_API_ACTIVITY.create;
-  }
-  if (record.action.startsWith('dev_write') || record.operation === 'update') {
-    return OCSF_API_ACTIVITY.update;
-  }
+  const activity = SECRET_CRUD_AUDIT_ACTION_META[record.action].activity;
+  if (activity === 'read' || activity === 'delete') return OCSF_API_ACTIVITY[activity];
+  if (record.operation === 'delete') return OCSF_API_ACTIVITY.delete;
+  if (activity === 'create' || record.operation === 'create') return OCSF_API_ACTIVITY.create;
+  if (activity === 'update' || record.operation === 'update') return OCSF_API_ACTIVITY.update;
   return OCSF_API_ACTIVITY.other;
 }
 

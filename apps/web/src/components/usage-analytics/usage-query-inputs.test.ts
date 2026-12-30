@@ -1,6 +1,10 @@
 import { DIMENSION_FILTER_FIELDS } from '@/routers/usage-analytics-schemas';
 import {
   EMPTY_FILTERS,
+  USAGE_BREAKDOWN_LIMITS,
+  USAGE_TABLE_DISPLAY_ROWS,
+  USAGE_TABLE_EXPORT_ROWS,
+  USAGE_TABLE_INITIAL_ROWS,
   accountTypeOf,
   commonFilters,
   filterKeyForDimension,
@@ -217,8 +221,29 @@ describe('commonFilters', () => {
   });
 });
 
+describe('usage table row limits', () => {
+  it('bounds the initial table query to the initial display rows plus one truncation sentinel', () => {
+    expect(USAGE_TABLE_INITIAL_ROWS).toBe(100);
+    expect(USAGE_TABLE_DISPLAY_ROWS).toBe(500);
+    expect(USAGE_TABLE_EXPORT_ROWS).toBe(10_000);
+    expect(USAGE_BREAKDOWN_LIMITS.table).toBe(101);
+
+    const inputs = personalUsageQueryInputs({
+      dateRange,
+      granularity: 'day',
+      costSource: 'cost',
+      filters,
+      chartMetric: 'cost',
+      groupBy: 'none',
+      personalScope: 'personal-only',
+    });
+
+    expect(inputs.dashboard.tableLimit).toBe(101);
+  });
+});
+
 describe('personalUsageQueryInputs', () => {
-  it('keeps metric and grouping out of the shared dashboard query input', () => {
+  it('consolidates metric and grouping into the single dashboard query input', () => {
     const inputs = personalUsageQueryInputs({
       dateRange,
       granularity: 'day',
@@ -229,11 +254,28 @@ describe('personalUsageQueryInputs', () => {
       personalScope: 'personal-only',
     });
 
-    expect(inputs.dashboard).not.toHaveProperty('metric');
-    expect(inputs.dashboard).not.toHaveProperty('splitBy');
-    expect(inputs.dashboard).not.toHaveProperty('tableGroupBy');
-    expect(inputs.timeseries).toMatchObject({ metric: 'requests', splitBy: 'model' });
-    expect(inputs.table.groupBy).toEqual(['model']);
+    expect(inputs.dashboard).toMatchObject({
+      metric: 'requests',
+      splitBy: 'model',
+      tableGroupBy: ['model'],
+      tableLimit: USAGE_BREAKDOWN_LIMITS.table,
+    });
+    expect(Object.keys(inputs)).toEqual(['dashboard']);
+  });
+
+  it('omits splitBy while keeping an empty table group for groupBy none', () => {
+    const inputs = personalUsageQueryInputs({
+      dateRange,
+      granularity: 'day',
+      costSource: 'cost',
+      filters,
+      chartMetric: 'cost',
+      groupBy: 'none',
+      personalScope: 'personal-only',
+    });
+
+    expect(inputs.dashboard.splitBy).toBeUndefined();
+    expect(inputs.dashboard.tableGroupBy).toEqual([]);
   });
 
   it('omits accountType across every personal dashboard query input', () => {

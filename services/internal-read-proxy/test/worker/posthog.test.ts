@@ -8,8 +8,22 @@ import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:
 import { describe, expect, it, vi } from 'vitest';
 import { readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
+import type * as UpstreamModule from '../../src/upstream';
 import { queryAuditEvents } from './audit-events';
 import { fakeAuthDeps } from './fake-auth';
+
+const redactSensitiveSpy = vi.hoisted(() => vi.fn<(text: string) => void>());
+
+vi.mock('../../src/upstream', async () => {
+  const actual = await vi.importActual<typeof UpstreamModule>('../../src/upstream');
+  return {
+    ...actual,
+    redactSensitive(text: string) {
+      redactSensitiveSpy(text);
+      return actual.redactSensitive(text);
+    },
+  };
+});
 
 const CONFIG = readConfig(env);
 const TOKEN_NAME = 'IRP_POSTHOG_READ_TOKEN';
@@ -276,6 +290,230 @@ describe('PostHog internal read proxy', () => {
       });
       expect(JSON.stringify(event)).not.toContain('MATCH');
     }
+  });
+
+  it('scans remaining search pages concurrently within a bounded worker pool', async () => {
+    const flagAt = (id: number, name = `flag other ${id}`) => ({
+      ...RAW_FLAG,
+      id,
+      key: `flag-${id}`,
+      name,
+    });
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const fetchUpstream = vi.fn<typeof fetch>(async input => {
+      const offset = Number(new URL(urlOf(input)).searchParams.get('offset'));
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      await Promise.resolve();
+      inFlight -= 1;
+      const results = Array.from({ length: 100 }, (_, index) =>
+        flagAt(offset + index + 1, offset + index + 1 === 600 ? 'flag match 600' : undefined)
+      );
+      return Response.json({ count: 600, results });
+    });
+    const result = await (
+      await setup(fetchUpstream)
+    ).post(PATHS.posthogFlagsList, {
+      search: 'match',
+    });
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({ status: 'ok', count: 1, flags: [{ id: 600 }] });
+    expect(fetchUpstream).toHaveBeenCalledTimes(6);
+    expect(peakInFlight).toBeGreaterThan(1);
+    expect(peakInFlight).toBeLessThanOrEqual(4);
+  });
+
+  it('finishes serially from the actual offset when a parallel page is short', async () => {
+    const flagAt = (id: number, name = `flag other ${id}`) => ({
+      ...RAW_FLAG,
+      id,
+      key: `flag-${id}`,
+      name,
+    });
+    const requestedOffsets: number[] = [];
+    const fetchUpstream = vi.fn<typeof fetch>(async input => {
+      const offset = Number(new URL(urlOf(input)).searchParams.get('offset'));
+      requestedOffsets.push(offset);
+      const size = offset === 200 ? 40 : Math.min(100, 600 - offset);
+      const results = Array.from({ length: size }, (_, index) => {
+        const id = offset + index + 1;
+        return flagAt(id, id === 260 ? 'flag match 260' : undefined);
+      });
+      return Response.json({ count: 600, results });
+    });
+    const result = await (
+      await setup(fetchUpstream)
+    ).post(PATHS.posthogFlagsList, {
+      search: 'match',
+    });
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({ status: 'ok', count: 1, flags: [{ id: 260 }] });
+    expect(requestedOffsets).toContain(240);
+  });
+
+  it('preserves ascending offset order and deduplication when later pages resolve first', async () => {
+    const flagAt = (id: number, name = `flag other ${id}`) => ({
+      ...RAW_FLAG,
+      id,
+      key: `flag-${id}`,
+      name,
+    });
+    const resolutionOrder: number[] = [];
+    const fetchUpstream = vi.fn<typeof fetch>(async input => {
+      const offset = Number(new URL(urlOf(input)).searchParams.get('offset'));
+      const delay = offset === 100 ? 40 : offset === 200 ? 1 : offset === 300 ? 2 : 0;
+      for (let step = 0; step < delay; step += 1) await Promise.resolve();
+      if (offset > 0) resolutionOrder.push(offset);
+      let results = Array.from({ length: 100 }, (_, index) => {
+        const id = offset + index + 1;
+        return flagAt(id, id % 100 === 0 ? `flag match ${id}` : undefined);
+      });
+      if (offset === 300) {
+        results = [flagAt(200, 'flag match duplicate 200'), ...results];
+      }
+      return Response.json({ count: 400, results });
+    });
+    const result = await (
+      await setup(fetchUpstream)
+    ).post(PATHS.posthogFlagsList, {
+      search: 'match',
+      limit: 10,
+    });
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({
+      status: 'ok',
+      count: 4,
+      nextOffset: null,
+      flags: [{ id: 100 }, { id: 200 }, { id: 300 }, { id: 400 }],
+    });
+    expect(resolutionOrder.indexOf(200)).toBeLessThan(resolutionOrder.indexOf(100));
+    expect(resolutionOrder.indexOf(300)).toBeLessThan(resolutionOrder.indexOf(100));
+  });
+
+  it('returns only the requested search window while scanning parallel pages', async () => {
+    const flagAt = (id: number) => ({
+      ...RAW_FLAG,
+      id,
+      key: `flag-${id}`,
+      name: id % 100 === 0 ? `flag match ${id}` : `flag other ${id}`,
+    });
+    const fetchUpstream = vi.fn<typeof fetch>(async input => {
+      const offset = Number(new URL(urlOf(input)).searchParams.get('offset'));
+      const results = Array.from({ length: 100 }, (_, index) => flagAt(offset + index + 1));
+      return Response.json({ count: 600, results });
+    });
+    const result = await (
+      await setup(fetchUpstream)
+    ).post(PATHS.posthogFlagsList, {
+      search: 'match',
+      offset: 2,
+      limit: 2,
+    });
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({
+      status: 'ok',
+      count: 6,
+      nextOffset: 4,
+      flags: [{ id: 300 }, { id: 400 }],
+    });
+    expect(fetchUpstream).toHaveBeenCalledTimes(6);
+  });
+
+  it('aborts sibling search page requests when one page fails', async () => {
+    const flagAt = (id: number) => ({
+      ...RAW_FLAG,
+      id,
+      key: `flag-${id}`,
+      name: `flag other ${id}`,
+    });
+    const abortedOffsets: number[] = [];
+    const seenSignals: AbortSignal[] = [];
+    const fetchUpstream = vi.fn<typeof fetch>((input, init) => {
+      const offset = Number(new URL(urlOf(input)).searchParams.get('offset'));
+      if (offset === 0) {
+        const results = Array.from({ length: 100 }, (_, index) => flagAt(index + 1));
+        return Promise.resolve(Response.json({ count: 600, results }));
+      }
+      const signal = init?.signal;
+      if (!signal) throw new Error('missing abort signal');
+      seenSignals.push(signal);
+      return new Promise<Response>((_resolve, reject) => {
+        signal.addEventListener(
+          'abort',
+          () => {
+            abortedOffsets.push(offset);
+            reject(new DOMException('aborted', 'AbortError'));
+          },
+          { once: true }
+        );
+        if (offset === 200) {
+          void Promise.resolve().then(() => reject(new Error('upstream failed')));
+        }
+      });
+    });
+    const result = await (
+      await setup(fetchUpstream)
+    ).post(PATHS.posthogFlagsList, {
+      search: 'match',
+    });
+    expect(result.status).toBe(503);
+    expect(result.body).toMatchObject({ status: 'unavailable', retryAfterSeconds: 10 });
+    expect(fetchUpstream).toHaveBeenCalledTimes(5);
+    expect(seenSignals).toHaveLength(4);
+    expect(seenSignals.every(signal => signal.aborted)).toBe(true);
+    expect(abortedOffsets.sort((a, b) => a - b)).toEqual([100, 200, 300, 400]);
+  });
+
+  it('pages search matches with a non-zero offset, partial last page, and cross-page duplicates', async () => {
+    const flag = (id: number, matches: boolean) => ({
+      ...RAW_FLAG,
+      id,
+      key: `flag-${id}`,
+      name: `${matches ? 'match' : 'other'} ${id}`,
+    });
+    const pageResponses = [
+      [flag(1, true), flag(2, true), flag(3, false), flag(4, true)],
+      [flag(2, true), flag(5, true), flag(6, false), flag(7, false), flag(8, true)],
+      [flag(9, true), flag(10, false)],
+    ];
+    const pageByOffset = new Map([
+      [0, pageResponses[0]],
+      [4, pageResponses[1]],
+      [9, pageResponses[2]],
+    ]);
+    const fetchUpstream = vi.fn<typeof fetch>(async input => {
+      const offset = Number(new URL(urlOf(input)).searchParams.get('offset') ?? '0');
+      return Response.json({ count: 10, results: pageByOffset.get(offset) ?? [] });
+    });
+    const proxy = await setup(fetchUpstream);
+    const windowed = await proxy.post(PATHS.posthogFlagsList, {
+      search: 'MATCH',
+      offset: 2,
+      limit: 2,
+    });
+    expect(windowed.status).toBe(200);
+    expect(windowed.body).toMatchObject({
+      status: 'ok',
+      count: 6,
+      nextOffset: 4,
+      flags: [{ id: 4 }, { id: 5 }],
+    });
+    expect(fetchUpstream).toHaveBeenCalledTimes(3);
+
+    const pastEnd = await proxy.post(PATHS.posthogFlagsList, {
+      search: 'MATCH',
+      offset: 10,
+      limit: 2,
+    });
+    expect(pastEnd.status).toBe(200);
+    expect(pastEnd.body).toEqual({
+      status: 'ok',
+      durationMs: expect.any(Number),
+      count: 6,
+      nextOffset: null,
+      flags: [],
+    });
   });
 
   it('matches search only against projected key, name, and tags', async () => {
@@ -584,5 +822,111 @@ describe('PostHog internal read proxy', () => {
     expect(flagResult.status).toBe(200);
     expect(flagResult.text).not.toContain(fakeKey);
     expect(flagResult.body).toMatchObject({ flag: { name: 'token [secret]' } });
+  });
+
+  it('memoizes repeated metadata strings across flags within a list request', async () => {
+    redactSensitiveSpy.mockClear();
+    const shared = 'shared metadata owner@example.com';
+    const flag = (id: number) => ({
+      ...RAW_FLAG,
+      id,
+      key: `flag-${id}`,
+      name: null,
+      tags: [shared, shared],
+      evaluation_contexts: [shared],
+      filters: {
+        groups: [{ rollout_percentage: 50, properties: [], variant: shared }],
+        payloads: { [shared]: 'value' },
+        multivariate: { variants: [{ key: shared, rollout_percentage: 50 }] },
+      },
+    });
+    const fetchUpstream = stubFetch(
+      Response.json({ count: 3, results: [flag(1), flag(2), flag(3)] })
+    );
+    const result = await (await setup(fetchUpstream)).post(PATHS.posthogFlagsList, {});
+    expect(result.status).toBe(200);
+    const expected = 'shared metadata [email]';
+    expect(result.body).toMatchObject({
+      flags: Array.from({ length: 3 }, () => ({
+        tags: [expected, expected],
+        evaluationContexts: [expected],
+        payloadKeys: [expected],
+        groups: [{ variant: expected }],
+        multivariateVariants: [{ key: expected }],
+      })),
+    });
+    expect(redactSensitiveSpy.mock.calls.filter(([text]) => text === shared)).toHaveLength(1);
+  });
+
+  it('reuses one metadata memo across search scan pages without caching across requests', async () => {
+    redactSensitiveSpy.mockClear();
+    const shared = 'shared context owner@example.com';
+    const flag = (id: number, matches: boolean) => ({
+      ...RAW_FLAG,
+      id,
+      key: `flag-${id}`,
+      name: matches ? `match ${id}` : `other ${id}`,
+      tags: [shared],
+      evaluation_contexts: [shared],
+      filters: {
+        groups: [],
+        payloads: { [shared]: 'value' },
+        multivariate: { variants: [] },
+      },
+    });
+    const fetchUpstream = vi.fn<typeof fetch>(async input => {
+      const offset = Number(new URL(urlOf(input)).searchParams.get('offset') ?? '0');
+      return offset === 0
+        ? Response.json({ count: 2, results: [flag(1, true)] })
+        : Response.json({ count: 2, results: [flag(2, true)] });
+    });
+    const proxy = await setup(fetchUpstream);
+    const first = await proxy.post(PATHS.posthogFlagsList, { search: 'match' });
+    expect(first.status).toBe(200);
+    expect(first.body).toMatchObject({
+      count: 2,
+      flags: [{ id: 1 }, { id: 2 }],
+    });
+    expect(fetchUpstream).toHaveBeenCalledTimes(2);
+    expect(redactSensitiveSpy.mock.calls.filter(([text]) => text === shared)).toHaveLength(1);
+
+    const second = await proxy.post(PATHS.posthogFlagsList, { search: 'match' });
+    expect(second.status).toBe(200);
+    expect(second.body).toMatchObject({ count: 2 });
+    expect(redactSensitiveSpy.mock.calls.filter(([text]) => text === shared)).toHaveLength(2);
+  });
+
+  it('memoizes repeated metadata strings within a single flag request', async () => {
+    redactSensitiveSpy.mockClear();
+    const shared = 'repeated flag metadata owner@example.com';
+    const fetchUpstream = stubFetch(
+      Response.json({
+        ...RAW_FLAG,
+        id: 50,
+        key: 'shared-metadata',
+        name: shared,
+        tags: [shared],
+        evaluation_contexts: [shared],
+        filters: {
+          groups: [{ rollout_percentage: 100, properties: [], variant: shared }],
+          payloads: { [shared]: 'value' },
+          multivariate: { variants: [{ key: shared, rollout_percentage: 100 }] },
+        },
+      })
+    );
+    const result = await (await setup(fetchUpstream)).post(PATHS.posthogFlagsGet, { flagId: 50 });
+    expect(result.status).toBe(200);
+    const expected = 'repeated flag metadata [email]';
+    expect(result.body).toMatchObject({
+      flag: {
+        name: expected,
+        tags: [expected],
+        evaluationContexts: [expected],
+        payloadKeys: [expected],
+        groups: [{ variant: expected }],
+        multivariateVariants: [{ key: expected }],
+      },
+    });
+    expect(redactSensitiveSpy.mock.calls.filter(([text]) => text === shared)).toHaveLength(1);
   });
 });

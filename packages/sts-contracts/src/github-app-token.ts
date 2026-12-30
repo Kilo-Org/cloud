@@ -135,6 +135,35 @@ export const STS_GITHUB_APP_RELAY = {
   ...STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-maintainer'],
 } as const;
 
+/** The full public URL STS calls on `services/github-app-relay` for a relay public origin. */
+export function stsGithubAppRelayUrl(publicOrigin: string): string {
+  return `${new URL(publicOrigin).origin}${STS_GITHUB_APP_RELAY.prefix}`;
+}
+
+/** https://docs.github.com/en/rest */
+export const GITHUB_API_BASE = 'https://api.github.com';
+
+/** GitHub's API version header; the installation-token endpoints are stable under it. */
+export const GITHUB_API_VERSION = '2022-11-28';
+
+/** Upstream GitHub installation reply shape, including the App ID the relay pins. */
+export const GithubInstallationReplySchema = z.object({
+  id: z.number().int().positive(),
+  app_id: z.number().int().positive(),
+  app_slug: z.string().min(1),
+  account: z.object({ login: z.string().min(1) }),
+});
+export type GithubInstallationReply = z.infer<typeof GithubInstallationReplySchema>;
+
+/**
+ * Relay-to-STS installation reply shape: the relay omits `app_id`, while a present
+ * `app_id` must still be a positive integer.
+ */
+export const GithubRelayedInstallationReplySchema = GithubInstallationReplySchema.partial({
+  app_id: true,
+});
+export type GithubRelayedInstallationReply = z.infer<typeof GithubRelayedInstallationReplySchema>;
+
 /** GitHub repository names: an owner of up to 39 characters and a name of up to 100. */
 export const GithubRepositoryNameSchema = z
   .string()
@@ -203,6 +232,7 @@ export const GITHUB_APP_PERMISSION_NAMES = [
   'vulnerability_alerts',
   'workflows',
 ] as const;
+export type GithubAppPermissionName = (typeof GITHUB_APP_PERMISSION_NAMES)[number];
 
 /**
  * Organization-only permissions in `GITHUB_APP_PERMISSION_NAMES`. When a token request names only
@@ -224,7 +254,7 @@ export const GITHUB_APP_ORGANIZATION_PERMISSION_NAMES = [
   'organization_self_hosted_runners',
   'organization_user_blocking',
   'team_discussions',
-] as const;
+] as const satisfies readonly GithubAppPermissionName[];
 
 const GITHUB_APP_ORGANIZATION_PERMISSION_SET: ReadonlySet<string> = new Set(
   GITHUB_APP_ORGANIZATION_PERMISSION_NAMES
@@ -488,17 +518,25 @@ export function hasSecurityReviewPermission(
  * on every installation token and rejects `metadata: write`, so the read level is the only one
  * that name may carry.
  */
-export const GithubAppPermissionMapSchema = z
+const GithubAppTokenPermissionMetadataBaseSchema = z
   .partialRecord(z.enum(GITHUB_APP_PERMISSION_NAMES), z.enum(GITHUB_APP_PERMISSION_LEVELS))
   .refine(permissions => Object.keys(permissions).length > 0, {
     message: 'at least one permission',
   })
-  .refine(permissions => Object.keys(permissions).length <= 32, {
-    message: 'at most 32 permissions',
-  })
   .refine(permissions => permissions.metadata !== 'write', {
     message: 'metadata is read-only',
   });
+
+export const GithubAppPermissionMapSchema = GithubAppTokenPermissionMetadataBaseSchema.refine(
+  permissions => Object.keys(permissions).length <= 32,
+  { message: 'at most 32 permissions' }
+);
+
+/**
+ * Permission metadata persisted or returned by GitHub for an installation token. Unlike a request
+ * map, it may carry GitHub's implicit `metadata: read` in addition to the 32 requested permissions.
+ */
+export const GithubAppTokenPermissionMetadataSchema = GithubAppTokenPermissionMetadataBaseSchema;
 
 /**
  * The mint body: nothing, so the policy's whole grant is used, or a subset of it. A repository or

@@ -8,8 +8,8 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { type NextRequest, NextResponse } from 'next/server';
+import { reportProfileRouteError } from './error-reporting';
 
 type ClientContext =
   | { status: 'unavailable' | 'locked_elsewhere' }
@@ -119,8 +119,13 @@ export async function GET(request: NextRequest): Promise<
       : auth.signedOrganizationId
   )?.toLowerCase();
   const clientProfile = includeClientContext
-    ? await getClientProfile(user.id, organizationScope).catch(() => {
-        errorExceptInTest('Failed to resolve client account context');
+    ? await getClientProfile(user.id, organizationScope).catch(error => {
+        reportProfileRouteError({
+          event: 'profile.client_context.resolution_error',
+          route: '/api/profile',
+          operation: 'resolve_client_account_context',
+          error,
+        });
         return null;
       })
     : null;

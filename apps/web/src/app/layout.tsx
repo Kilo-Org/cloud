@@ -5,7 +5,6 @@ import './globals.css';
 import { PostHogProvider } from '../components/PostHogProvider';
 import { Providers } from '../components/Providers';
 import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
-import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 
 import { DataLayerProvider } from '../components/DataLayerProvider';
 import { ImpactIdentify } from '@/components/ImpactIdentify';
@@ -104,7 +103,6 @@ export default async function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const browserSessions: 'uts' | 'nextauth' = servesUtsBrowserSignIn() ? 'uts' : 'nextauth';
   return (
     <html
       suppressHydrationWarning
@@ -113,7 +111,7 @@ export default async function RootLayout({
     >
       <head />
       <body>
-        <Providers stepUpEnabled={isAdminStepUpEnabled()} browserSessions={browserSessions}>
+        <Providers stepUpEnabled={isAdminStepUpEnabled()}>
           <DataLayerProvider />
           <ImpactIdentify />
           <PostHogProvider>{children}</PostHogProvider>

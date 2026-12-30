@@ -5,7 +5,11 @@ import {
   sessionLivePlanSchema,
 } from '@kilocode/session-ingest-contracts/session-live-summary';
 import { z } from 'zod';
-import { isCredentialKeyName, splitCredentialKeyTokens } from './credential-keys';
+import {
+  isCredentialKeyName,
+  PROVIDER_TOKEN_PATTERN_SOURCES,
+  splitCredentialKeyTokens,
+} from './credential-keys';
 
 export const BRIEFING_MAX_SESSIONS = 32;
 export const BRIEFING_MAX_SOURCES = 256;
@@ -318,14 +322,12 @@ const CREDENTIAL_FLAG_SOURCE =
 // characters or more, or 32 or more when it mixes letters with digits, so file paths,
 // words, and short identifiers in evidence survive.
 const CREDENTIAL_VALUE_SHAPES: ReadonlyArray<readonly [RegExp, string]> = [
-  [
-    /\b(?:AKIA|ASIA|ABIA|ACCA|AGPA|AIDA|AIPA|ANPA|ANVA|APKA|AROA)[A-Z0-9]{16}\b/g,
-    '[redacted credential]',
-  ],
-  [/\bAIza[0-9A-Za-z_-]{35}\b/g, '[redacted credential]'],
+  [new RegExp(PROVIDER_TOKEN_PATTERN_SOURCES.awsAccessKeyId, 'g'), '[redacted credential]'],
+  [new RegExp(PROVIDER_TOKEN_PATTERN_SOURCES.googleApiKey, 'g'), '[redacted credential]'],
+  ...Object.entries(PROVIDER_TOKEN_PATTERN_SOURCES)
+    .filter(([name]) => name !== 'awsAccessKeyId' && name !== 'googleApiKey')
+    .map(([, source]): readonly [RegExp, string] => [new RegExp(source, 'g'), '[redacted token]']),
   [/\b(?:sk-|ghp_|github_pat_|glpat-|xox[baprs]-)[A-Za-z0-9_-]+/g, '[redacted token]'],
-  [/\bnpm_[A-Za-z0-9]{36}\b/g, '[redacted token]'],
-  [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, '[redacted token]'],
   [/\b[A-Za-z0-9_-]{48,}\b/g, '[redacted value]'],
   [/\b(?=[A-Za-z0-9_]*[0-9])(?=[A-Za-z0-9_]*[A-Za-z])[A-Za-z0-9_]{32,}\b/g, '[redacted value]'],
 ];

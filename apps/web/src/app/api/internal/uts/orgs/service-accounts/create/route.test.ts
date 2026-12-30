@@ -14,13 +14,35 @@ import {
   serviceAccountUserId,
 } from '@kilocode/uts-contracts';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
+import * as serviceAccountService from '@/lib/service-accounts/service-account-service';
+import type * as ServiceAccountServiceModule from '@/lib/service-accounts/service-account-service';
 import { POST } from './route';
 
+const mockCaptureException = jest.fn();
+jest.mock('@sentry/nextjs', () => ({
+  captureException: (...args: unknown[]) => mockCaptureException(...args),
+  captureMessage: jest.fn(),
+  setTag: jest.fn(),
+  trpcMiddleware: jest.fn(),
+}));
+jest.mock('@/lib/service-accounts/service-account-service', () => {
+  const actual = jest.requireActual<typeof ServiceAccountServiceModule>(
+    '@/lib/service-accounts/service-account-service'
+  );
+  return {
+    ...actual,
+    createOrganizationServiceAccount: jest.fn(actual.createOrganizationServiceAccount),
+  };
+});
 jest.mock('@/lib/internal-api-auth', () => ({
   verifyInternalServiceCall: jest.fn(),
 }));
 
 const admission = jest.mocked(verifyInternalServiceCall);
+const createServiceAccount = jest.mocked(serviceAccountService.createOrganizationServiceAccount);
+const actualCreateServiceAccount = jest.requireActual<typeof ServiceAccountServiceModule>(
+  '@/lib/service-accounts/service-account-service'
+).createOrganizationServiceAccount;
 const development = {
   environment: 'development',
   issuer: 'https://example.test',
@@ -75,6 +97,8 @@ async function seedOrganizationWithOwner() {
 
 beforeEach(() => {
   admission.mockReset().mockResolvedValue({ ok: true, deployment: development });
+  mockCaptureException.mockReset();
+  createServiceAccount.mockReset().mockImplementation(actualCreateServiceAccount);
 });
 
 afterEach(async () => {
@@ -231,5 +255,150 @@ describe('creating a service account for UTS consent', () => {
     expect(response.status).toBe(413);
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toEqual({ error: 'payload_too_large' });
+  });
+
+  it('logs and captures bounded telemetry for an unexpected write failure', async () => {
+    const { ownerId, organizationId } = await seedOrganizationWithOwner();
+    const secret = 'secret-database-token';
+    const idempotencyKey = `sa-create.v1.${randomUUID()}`;
+    const error = Object.assign(new Error(`write failed for ${ownerId}: ${secret}`), {
+      name: 'DatabaseError',
+      status: 503,
+      cause: { code: 'ECONNRESET' },
+    });
+    createServiceAccount.mockRejectedValueOnce(error);
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const result = await callJson(
+        { appUserId: ownerId, organizationId, name: 'Secret Service Account Name' },
+        { [UTS_IDEMPOTENCY_KEY_HEADER]: idempotencyKey }
+      );
+      expect(result.status).toBe(503);
+      expect(result.cache).toBe('no-store');
+      expect(result.body).toEqual({ outcome: 'retry' });
+
+      expect(consoleError).toHaveBeenCalledTimes(1);
+      const logged = JSON.parse(String(consoleError.mock.calls[0]![0]));
+      expect(logged).toEqual({
+        event: 'uts.org_service_account_create.error',
+        error: { name: 'DatabaseError', status: 503, code: 'ECONNRESET' },
+      });
+
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+      const [capturedError, options] = mockCaptureException.mock.calls[0] as [
+        Error,
+        { tags: Record<string, string>; extra: { error: unknown } },
+      ];
+      expect(capturedError).toBeInstanceOf(Error);
+      expect(capturedError.message).toBe('UTS org service account create failed');
+      expect(options).toEqual({
+        tags: { operation: 'uts_org_service_account_create' },
+        extra: { error: { name: 'DatabaseError', status: 503, code: 'ECONNRESET' } },
+      });
+
+      const serialized = JSON.stringify({
+        logged,
+        capture: { message: capturedError.message, options },
+      });
+      for (const forbidden of [
+        ownerId,
+        organizationId,
+        'Secret Service Account Name',
+        idempotencyKey,
+        secret,
+        'write failed',
+      ]) {
+        expect(serialized).not.toContain(forbidden);
+      }
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it('drops unsafe error metadata and falls back to a bounded shape', async () => {
+    const { ownerId, organizationId } = await seedOrganizationWithOwner();
+    const error = Object.assign(new Error('unsafe failure'), {
+      name: 'Unsafe Name!',
+      status: 500.5,
+      code: 'unsafe code!',
+      cause: { code: 'unsafe cause code!' },
+    });
+    createServiceAccount.mockRejectedValueOnce(error);
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const result = await callJson({ appUserId: ownerId, organizationId, name: 'Fallback Bot' });
+      expect(result.status).toBe(503);
+      expect(result.cache).toBe('no-store');
+      expect(result.body).toEqual({ outcome: 'retry' });
+
+      expect(consoleError).toHaveBeenCalledTimes(1);
+      const logged = JSON.parse(String(consoleError.mock.calls[0]![0]));
+      expect(logged).toEqual({
+        event: 'uts.org_service_account_create.error',
+        error: { name: 'Error' },
+      });
+
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+      const [capturedError, options] = mockCaptureException.mock.calls[0] as [
+        Error,
+        { tags: Record<string, string>; extra: { error: unknown } },
+      ];
+      expect(capturedError.message).toBe('UTS org service account create failed');
+      expect(options).toEqual({
+        tags: { operation: 'uts_org_service_account_create' },
+        extra: { error: { name: 'Error' } },
+      });
+
+      const serialized = JSON.stringify({
+        logged,
+        capture: { message: capturedError.message, options },
+      });
+      for (const forbidden of [
+        'Unsafe Name!',
+        '500.5',
+        'unsafe code!',
+        'unsafe cause code!',
+        'unsafe failure',
+      ]) {
+        expect(serialized).not.toContain(forbidden);
+      }
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it('does not log or capture expected domain errors', async () => {
+    const { ownerId, organizationId } = await seedOrganizationWithOwner();
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      createServiceAccount.mockRejectedValueOnce(
+        new serviceAccountService.ServiceAccountLimitReachedError(5)
+      );
+      const limitReached = await callJson({
+        appUserId: ownerId,
+        organizationId,
+        name: 'Limit Bot',
+      });
+      expect(limitReached.status).toBe(200);
+      expect(limitReached.cache).toBe('no-store');
+      expect(limitReached.body).toEqual({ outcome: 'limit_reached' });
+
+      createServiceAccount.mockRejectedValueOnce(
+        new serviceAccountService.ServiceAccountNotFoundError()
+      );
+      const forbidden = await callJson({
+        appUserId: ownerId,
+        organizationId,
+        name: 'Missing Bot',
+      });
+      expect(forbidden.status).toBe(200);
+      expect(forbidden.cache).toBe('no-store');
+      expect(forbidden.body).toEqual({ outcome: 'forbidden' });
+
+      expect(consoleError).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 });

@@ -19,6 +19,7 @@ import {
   socketProtocol,
 } from '../live/protocol';
 import {
+  LiveTicketError,
   sameTicket,
   ticketSchema,
   verifyLiveTicket,
@@ -36,6 +37,7 @@ import {
 import { getPresenceStub } from './SessionPresenceDO';
 import { migrationsCurrent } from './migrations';
 import { diagnostic, metricsEnabled, phase, syncPhase } from '../metrics';
+import { tracedRpc, type RpcTraceMetadata } from '../trace';
 
 const LATEST_MIGRATION_MILLIS = migrations.journal.entries.at(-1)?.when ?? 0;
 
@@ -166,7 +168,13 @@ export class SessionRelayDO extends DurableObject<Env> {
     if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket')
       return error(426, 'upgrade_required', 'Expected a WebSocket upgrade');
     const token = socketTicket(request);
-    const ticket = token ? await this.authorize(token, 'upgrade') : undefined;
+    let ticket: Attachment['ticket'] | undefined;
+    try {
+      ticket = token ? await this.authorize(token, 'upgrade') : undefined;
+    } catch (cause) {
+      if (!(cause instanceof LiveTicketError)) throw cause;
+      return error(cause.status, cause.code, cause.message);
+    }
     if (this.purged || !ticket) return error(401, 'unauthorized', 'Invalid relay ticket');
     this.sweep();
     if (!this.takeRate(ticket))
@@ -284,8 +292,21 @@ export class SessionRelayDO extends DurableObject<Env> {
     }
   }
 
-  async command(input: { ticket: string; command: unknown }): Promise<Response> {
-    const ticket = await this.authorize(input.ticket, 'command');
+  async command(
+    input: { ticket: string; command: unknown },
+    rpcMetadata?: RpcTraceMetadata
+  ): Promise<Response> {
+    return tracedRpc('command', rpcMetadata, () => this.commandImpl(input));
+  }
+
+  private async commandImpl(input: { ticket: string; command: unknown }): Promise<Response> {
+    let ticket: Attachment['ticket'] | undefined;
+    try {
+      ticket = await this.authorize(input.ticket, 'command');
+    } catch (cause) {
+      if (!(cause instanceof LiveTicketError)) throw cause;
+      return error(cause.status, cause.code, cause.message);
+    }
     if (this.purged || !ticket || ticket.role !== 'controller')
       return error(403, 'forbidden', 'A controller ticket is required');
     this.sweep();
@@ -297,8 +318,21 @@ export class SessionRelayDO extends DurableObject<Env> {
     return Response.json(outcome.body);
   }
 
-  async commandStatus(input: { ticket: string; commandID: string }): Promise<Response> {
-    const ticket = await this.authorize(input.ticket, 'command');
+  async commandStatus(
+    input: { ticket: string; commandID: string },
+    rpcMetadata?: RpcTraceMetadata
+  ): Promise<Response> {
+    return tracedRpc('commandStatus', rpcMetadata, () => this.commandStatusImpl(input));
+  }
+
+  private async commandStatusImpl(input: { ticket: string; commandID: string }): Promise<Response> {
+    let ticket: Attachment['ticket'] | undefined;
+    try {
+      ticket = await this.authorize(input.ticket, 'command');
+    } catch (cause) {
+      if (!(cause instanceof LiveTicketError)) throw cause;
+      return error(cause.status, cause.code, cause.message);
+    }
     if (this.purged || !ticket || ticket.role === 'runner')
       return error(403, 'forbidden', 'A viewer or controller ticket is required');
     this.sweep();

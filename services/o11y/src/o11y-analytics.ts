@@ -47,6 +47,14 @@ function normalizeApiMetricsModelIndex(resolvedModel: string): string {
   return parsed.data;
 }
 
+/**
+ * Bound organization presence to a two-value label so raw organization IDs are never
+ * exported to Analytics Engine; the exported stream keeps the raw value.
+ */
+function normalizeApiMetricsOrganizationScope(organizationId: string | undefined): string {
+  return organizationId !== undefined && organizationId.trim().length > 0 ? 'organization' : '';
+}
+
 function utf8ByteLength(value: string): number {
   let bytes = 0;
   for (let i = 0; i < value.length; i++) {
@@ -152,7 +160,7 @@ export function writeApiMetricsDataPoint(
     userByok: params.userByok ? '1' : '0',
     kiloUserId: hashApiMetricsUserId(params.kiloUserId),
     streamOutcome: params.streamOutcome ?? '',
-    organizationId: params.organizationId ?? '',
+    organizationId: normalizeApiMetricsOrganizationScope(params.organizationId),
     requestedModel: params.requestedModel,
     mode: params.mode ?? '',
     isStreaming: params.isStreaming ? '1' : '0',

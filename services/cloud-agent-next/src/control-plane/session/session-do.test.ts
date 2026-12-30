@@ -40,6 +40,9 @@ import {
   storedEvent,
 } from '../../session/preparation-test-helpers.js';
 import { HOSTED_LEASE_BIND_MS } from '../../session-sync-hosted-lease.js';
+import type { ControlPlaneAnswerReply } from '../../shared/control-plane-protocol.js';
+import { admittedPayload, answerMessageIntent } from './answers.js';
+import type { SessionMessage } from './messages.js';
 import { SandboxSessionV2 } from './session-do.js';
 
 const { UTS_SOCKET_RECHECK_INTERVAL_MS } = utsSocketRevocation;
@@ -626,4 +629,167 @@ it('forwards the remaining budget for an omitted-options hosted lease RPC', asyn
     { timeoutMs: HOSTED_LEASE_BIND_MS - 1_000 }
   );
   expect(announce).toHaveBeenCalledOnce();
+});
+
+const TRACE_SESSION_ID = 'workspace_22222222-2222-4222-8222-222222222222';
+const TRACE_PARENT = `00-${'4'.repeat(32)}-${'5'.repeat(16)}-01`;
+const TRACE_STATE = 'kilo=test';
+
+function traceSession(failTracePut = false) {
+  const stored = new Map<string, unknown>();
+  let transactionActive = 0;
+  let transactionCommitted = false;
+  const traceKeyWrites: Array<{ key: string; inTransaction: boolean }> = [];
+  const priorMessage: SessionMessage = {
+    messageId: 'prior_message',
+    intent: {
+      messageId: 'prior_message',
+      turn: { type: 'prompt', prompt: 'prior' },
+      agent: { mode: 'code', model: 'test/model' },
+    },
+    state: 'completed',
+    createdAt: 1,
+    acceptedAt: 2,
+    settledAt: 3,
+    reason: null,
+  };
+  const metadata: SessionMetadata = {
+    metadataSchemaVersion: 2,
+    identity: { sessionId: TRACE_SESSION_ID, userId: 'user_trace' },
+    auth: { kiloSessionId: 'ses_root' },
+    lifecycle: { version: 1, timestamp: 1 },
+  };
+  const ctx = {
+    storage: {
+      kv: {
+        get: <T>(key: string) => stored.get(key) as T | undefined,
+        put: (key: string, value: unknown) => {
+          if (failTracePut && key.startsWith('callback_message_trace:')) {
+            throw new Error('trace persistence failed');
+          }
+          if (key.startsWith('callback_message_trace:')) {
+            traceKeyWrites.push({ key, inTransaction: transactionActive > 0 });
+          }
+          stored.set(key, value);
+        },
+        delete: (key: string) => {
+          stored.delete(key);
+        },
+        list: () => stored,
+      },
+      transaction: async <T>(fn: () => Promise<T>): Promise<T> => {
+        transactionActive += 1;
+        try {
+          const result = await fn();
+          transactionCommitted = true;
+          return result;
+        } finally {
+          transactionActive -= 1;
+        }
+      },
+    },
+    waitUntil: vi.fn(),
+  };
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    initialized: Promise.resolve(),
+    env: {} as never,
+    ctx,
+    sessionId: TRACE_SESSION_ID,
+    registration: { spec: { kiloSessionId: 'ses_root' } },
+    metadata,
+    runtimeAuthorization: undefined,
+    route: { state: 'ready', attemptId: 'attempt_1' },
+    messages: [priorMessage],
+    operations: { tail: Promise.resolve() },
+    chainTiming: { record: vi.fn() },
+    pendingInteractions: { questions: [{ id: 'q_1' }], permissions: [] },
+    transportPass: () => ({ deadlineAt: Date.now() + 1_000, scheduleRecovery: false }),
+    armAlarm: vi.fn(async () => {}),
+    persistMessages: vi.fn(async () => {}),
+    ensureReportAnchor: vi.fn(),
+    readRetainedTransportFailure: vi.fn(() => null),
+    persistSynthetic: vi.fn(() => ({ type: 'stub' })),
+    persistQueuedEvent: vi.fn(() => ({ type: 'stub' })),
+    broadcast: vi.fn(),
+    persistQueuedContainer: vi.fn(async () => {}),
+    deliverQueued: vi.fn(async () => {}),
+    resolvePendingInteraction: vi.fn(async () => {}),
+    isBotStopped: vi.fn(async () => false),
+  }) as SandboxSessionV2;
+  return {
+    instance,
+    stored,
+    metadata,
+    priorMessage,
+    traceKeyWrites,
+    wasTransactionCommitted: () => transactionCommitted,
+  };
+}
+
+it('persists a send trace carrier for only the admitted message inside the admission transaction', async () => {
+  const { instance, stored, traceKeyWrites } = traceSession();
+
+  await expect(
+    instance.send(
+      {
+        messageId: 'traced_message',
+        turn: { type: 'prompt', prompt: 'hello' },
+        agent: { mode: 'code', model: 'test/model' },
+      },
+      { traceparent: TRACE_PARENT, tracestate: TRACE_STATE }
+    )
+  ).resolves.toEqual({ type: 'ok' });
+
+  const traceKey = 'callback_message_trace:traced_message';
+  expect(stored.get(traceKey)).toEqual({ traceparent: TRACE_PARENT, tracestate: TRACE_STATE });
+  expect(stored.has('callback_message_trace:prior_message')).toBe(false);
+  expect(traceKeyWrites).toEqual([{ key: traceKey, inTransaction: true }]);
+});
+
+it('rolls back the admission transaction when persisting the trace carrier fails', async () => {
+  const { instance, stored, metadata, wasTransactionCommitted } = traceSession(true);
+
+  await expect(
+    instance.send(
+      {
+        messageId: 'traced_message',
+        turn: { type: 'prompt', prompt: 'hello' },
+        agent: { mode: 'code', model: 'test/model' },
+      },
+      { traceparent: TRACE_PARENT, tracestate: TRACE_STATE }
+    )
+  ).rejects.toThrow('trace persistence failed');
+
+  expect(wasTransactionCommitted()).toBe(false);
+  expect(stored.has('callback_message_trace:traced_message')).toBe(false);
+  expect((instance as unknown as { messages: SessionMessage[] }).messages).toHaveLength(1);
+  expect((instance as unknown as { messages: SessionMessage[] }).messages[0]?.messageId).toBe(
+    'prior_message'
+  );
+  expect(metadata.identity.sessionId).toBe(TRACE_SESSION_ID);
+});
+
+it('persists the trace carrier through admitAnswerContinuation for the admitted continuation', async () => {
+  const { instance, stored, priorMessage } = traceSession();
+  const reply: ControlPlaneAnswerReply = {
+    action: 'answer',
+    questionId: 'q_1',
+    answers: [['yes']],
+  };
+  const intent = answerMessageIntent([priorMessage], reply, 'answer_message', 'test/model');
+  if (intent === null) throw new Error('Expected a continuation intent');
+
+  await expect(
+    instance.admitAnswerContinuation(
+      { sessionId: TRACE_SESSION_ID, reply, intent },
+      { traceparent: TRACE_PARENT, tracestate: TRACE_STATE }
+    )
+  ).resolves.toBe('sent');
+
+  expect(stored.get('callback_message_trace:answer_message')).toEqual({
+    traceparent: TRACE_PARENT,
+    tracestate: TRACE_STATE,
+  });
+  expect(stored.has('callback_message_trace:prior_message')).toBe(false);
+  expect(admittedPayload(intent).messageId).toBe('answer_message');
 });

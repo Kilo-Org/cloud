@@ -34,7 +34,7 @@ dynamic:
     zones:
       - kiloapps.io # uts-feed.kiloapps.io is its custom domain
     intendedScripts: [uts-feed]
-    scriptTags: { uts-feed: '944c7e786101476f93d024c78517d17b' }
+    scriptTags: reserved
     # uts-feed.kiloapps.io is a Custom Domain, not a route pattern: the deploy attaches no route.
     intendedRoutes: []
     # Matches deploy-uts-feed.yml's enforced 25-minute deploy job timeout.

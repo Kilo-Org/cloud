@@ -46,6 +46,12 @@ describe('runScheduledJobs', () => {
 
       expect(order).toEqual(['alerts', 'pages-health', 'summary']);
       expect(errorSpy).toHaveBeenCalledTimes(1);
+      const logged = JSON.parse(errorSpy.mock.calls[0][0] as string);
+      expect(logged).toEqual({
+        event: 'pages_health_probe_error',
+        error: 'unexpected_failure',
+      });
+      expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('probe boom');
     } finally {
       errorSpy.mockRestore();
     }

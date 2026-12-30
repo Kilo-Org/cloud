@@ -12,7 +12,6 @@ import { magic_link_tokens } from '@kilocode/db/schema';
 import {
   commitSignInCode,
   consumeSignInCode,
-  createMagicLinkToken,
   findEmailCodeChallengePurpose,
   releaseSignInCode,
   reserveSignInCode,
@@ -238,14 +237,12 @@ async function verifyPendingLinkCode(
     );
   }
 
-  const magicLink = await createMagicLinkToken(user.google_user_email);
   await clearPendingLinkCookie();
   const callbackUrl =
     row.callback_path && isValidCallbackPath(row.callback_path)
       ? `/users/after-sign-in?callbackPath=${encodeURIComponent(row.callback_path)}`
       : '/users/after-sign-in';
   return NextResponse.json<PendingLinkVerifyResponse>({
-    token: magicLink.plaintext_token,
     callbackUrl,
     provider: completed.provider,
   });

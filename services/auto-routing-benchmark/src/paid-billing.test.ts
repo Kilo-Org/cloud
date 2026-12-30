@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stsBinding } from './test-support/sts-bundle';
@@ -19,6 +20,7 @@ import {
   PAID_PIN_NOT_APPLIED_REASON,
   drainPaidBillingOutbox,
   publishPaidPoolPins,
+  type PaidBillingEnv,
 } from './paid-billing';
 import {
   claimPaidBillingOutbox,
@@ -29,6 +31,14 @@ import {
 import type { PaidBenchmarkPlan } from './paid-benchmark-plan';
 import { hasMeasuringRun } from './profile-readiness';
 import { computeEngineIdentity } from './run';
+import { caseUpstreamHeaders, type CaseInferencePayer } from './case-inference';
+import { app, default as worker } from './index';
+import {
+  currentTraceContext,
+  parseTraceContext,
+  runWithTraceContext,
+  type TraceContextHeaders,
+} from './trace';
 
 const REQUEST_ID = '22222222-2222-4222-8222-222222222222';
 const QUOTE_ID = '33333333-3333-4333-8333-333333333333';
@@ -37,6 +47,17 @@ const AT = '2026-01-01T00:00:00.000Z';
 // Distinct times so a pin can only carry the confirming click, never the completion.
 const ACTIVATED_AT = '2026-01-01T00:05:00.000Z';
 const COMPLETED_AT = '2026-01-01T00:10:00.000Z';
+
+const nativeFetch: typeof fetch = globalThis.fetch;
+
+const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+const SECOND_TRACE_ID = '5bf92f3577b34da6a3ce929d0e0e4736';
+const PARENT_ID = '00f067aa0ba902b7';
+const SECOND_PARENT_ID = '11f067aa0ba902b7';
+const TRACEPARENT = `00-${TRACE_ID}-${PARENT_ID}-01`;
+const TRACESTATE = 'rojo=00f067aa0ba902b7,congo=t61rcWkgMzE';
+const SECOND_TRACEPARENT = `00-${SECOND_TRACE_ID}-${SECOND_PARENT_ID}-01`;
+const SECOND_TRACESTATE = 'rojo=11f067aa0ba902b7';
 
 const PLAN: PaidBenchmarkPlan = {
   version: 1,
@@ -292,6 +313,121 @@ function outboxStatus(id: string): string | undefined {
     .get(id) as { status: string } | undefined;
   return row?.status;
 }
+
+interface CapturedPoolPinsRequest {
+  requestId: string;
+  headers: Headers;
+  method: string;
+  url: string;
+}
+
+async function startPoolPinsServer(
+  options: {
+    onRequest?: (requestId: string) => Promise<void>;
+  } = {}
+): Promise<{
+  baseUrl: string;
+  requests: CapturedPoolPinsRequest[];
+  close: () => Promise<void>;
+}> {
+  const requests: CapturedPoolPinsRequest[] = [];
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', chunk => chunks.push(Buffer.from(chunk)));
+    req.on('end', () => {
+      void (async () => {
+        try {
+          const parsed = CustomRouterPoolPinsRequestSchema.parse(
+            JSON.parse(Buffer.concat(chunks).toString('utf8'))
+          );
+          const headers = new Headers();
+          for (const [name, value] of Object.entries(req.headers)) {
+            if (value === undefined) continue;
+            headers.set(name, Array.isArray(value) ? value.join(', ') : value);
+          }
+          requests.push({
+            requestId: parsed.requestId,
+            headers,
+            method: req.method ?? '',
+            url: req.url ?? '',
+          });
+          await options.onRequest?.(parsed.requestId);
+          res.writeHead(200, { 'content-type': 'application/json', connection: 'close' });
+          res.end(
+            JSON.stringify({
+              routerId: parsed.routerId,
+              poolUnchanged: true,
+              applied: parsed.aliases.map(alias => ({
+                model: alias.model,
+                target: alias.target,
+                pinnedAt: AT,
+              })),
+              skipped: [],
+            })
+          );
+        } catch {
+          res.writeHead(500, { 'content-type': 'application/json', connection: 'close' });
+          res.end(JSON.stringify({ error: 'capture server failed' }));
+        }
+      })();
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const address = server.address();
+  if (address === null || typeof address === 'string')
+    throw new Error('capture server did not bind a TCP port');
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}`,
+    requests,
+    close: async () => {
+      await new Promise<void>((resolve, reject) => {
+        server.close(error => (error ? reject(error) : resolve()));
+        server.closeAllConnections();
+      });
+    },
+  };
+}
+
+function seedDeliverablePinIntent(requestId = REQUEST_ID): void {
+  if (requestId === REQUEST_ID) {
+    seedRequest('completed');
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_request_cases
+          (request_id, engine_identity, model, variant, rep, case_id, status, covered_by_kilo,
+            charged_microdollars, reason, updated_at)
+          VALUES (?, 'engine-test', 'vendor/alpha', '', 0, 'case-a', 'done', 0, 20000, NULL, ?)`
+      )
+      .run(REQUEST_ID, AT);
+  } else {
+    seedExtraCompletedRequest(requestId);
+  }
+  seedReadyProfile('vendor/alpha', 'run-ready');
+  seedOutbox(`pins:${requestId}`, requestId);
+}
+
+function parseInboundHeaders(
+  headers: Record<string, string | undefined>
+): ReturnType<typeof parseTraceContext> {
+  const lookup: TraceContextHeaders = {
+    get: name => headers[name.toLowerCase()] ?? null,
+  };
+  return parseTraceContext(lookup);
+}
+
+const TRACE_CONTEXT_ROUTE = '/__trace-context-test';
+
+app.get(
+  TRACE_CONTEXT_ROUTE,
+  () =>
+    new Response(JSON.stringify(currentTraceContext() ?? null), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+);
 
 /**
  * Polls until `predicate` holds, bounded so a serialized drain fails instead of hanging.
@@ -872,6 +1008,256 @@ describe('paid billing outbox', () => {
       expect(summary.retried).toBe(1);
       expect(seen).toHaveLength(0);
       expect(outboxStatus(`pins:${REQUEST_ID}`)).toBe('pending');
+    });
+  });
+
+  describe('trace context propagation', () => {
+    it.each([
+      {
+        name: 'forwards a valid traceparent and tracestate',
+        inbound: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+        expected: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+      },
+      {
+        name: 'forwards a valid traceparent without tracestate',
+        inbound: { traceparent: TRACEPARENT },
+        expected: { traceparent: TRACEPARENT },
+      },
+      {
+        name: 'drops both headers for a malformed traceparent',
+        inbound: { traceparent: 'not-a-traceparent', tracestate: TRACESTATE },
+        expected: {},
+      },
+      {
+        name: 'drops both headers for an all-zero trace id',
+        inbound: {
+          traceparent: `00-${'0'.repeat(32)}-${PARENT_ID}-01`,
+          tracestate: TRACESTATE,
+        },
+        expected: {},
+      },
+      {
+        name: 'drops both headers for an all-zero parent id',
+        inbound: {
+          traceparent: `00-${TRACE_ID}-${'0'.repeat(16)}-01`,
+          tracestate: TRACESTATE,
+        },
+        expected: {},
+      },
+      {
+        name: 'drops both headers for the invalid version ff',
+        inbound: { traceparent: `ff-${TRACE_ID}-${PARENT_ID}-01`, tracestate: TRACESTATE },
+        expected: {},
+      },
+      {
+        name: 'drops an empty tracestate without losing traceparent',
+        inbound: { traceparent: TRACEPARENT, tracestate: '' },
+        expected: { traceparent: TRACEPARENT },
+      },
+      {
+        name: 'drops an oversized tracestate without losing traceparent',
+        inbound: { traceparent: TRACEPARENT, tracestate: 'a'.repeat(513) },
+        expected: { traceparent: TRACEPARENT },
+      },
+      {
+        name: 'drops a non-ASCII tracestate without losing traceparent',
+        inbound: { traceparent: TRACEPARENT, tracestate: 'café=1' },
+        expected: { traceparent: TRACEPARENT },
+      },
+      {
+        name: 'drops a control-character tracestate without losing traceparent',
+        inbound: { traceparent: TRACEPARENT, tracestate: 'a\u0000b' },
+        expected: { traceparent: TRACEPARENT },
+      },
+      {
+        name: 'drops an orphaned tracestate',
+        inbound: { tracestate: TRACESTATE },
+        expected: {},
+      },
+      {
+        name: 'emits no trace headers for an untraced request',
+        inbound: {},
+        expected: {},
+      },
+    ])('$name on the outbound wire request', async ({ inbound, expected }) => {
+      const server = await startPoolPinsServer();
+      try {
+        seedDeliverablePinIntent();
+        const context = parseInboundHeaders(inbound);
+        await runWithTraceContext(context, () =>
+          drainPaidBillingOutbox(
+            { ...env(), KILO_WEB_API_BASE_URL: server.baseUrl },
+            { limit: 5, fetchImpl: nativeFetch, now: 0 }
+          )
+        );
+        expect(server.requests).toHaveLength(1);
+        const headers = server.requests[0]?.headers;
+        expect(headers?.get('traceparent')).toBe(expected.traceparent ?? null);
+        expect(headers?.get('tracestate')).toBe(expected.tracestate ?? null);
+        expect(headers?.get('content-type')).toBe('application/json');
+      } finally {
+        await server.close();
+      }
+    });
+
+    it('keeps concurrent drains isolated across distinct trace contexts', async () => {
+      const OTHER_REQUEST_ID = '44444444-4444-4444-8444-444444444444';
+      let releaseFirst!: () => void;
+      let releaseSecond!: () => void;
+      const firstGate = new Promise<void>(resolve => {
+        releaseFirst = resolve;
+      });
+      const secondGate = new Promise<void>(resolve => {
+        releaseSecond = resolve;
+      });
+      let markFirst!: () => void;
+      let markSecond!: () => void;
+      const firstStarted = new Promise<void>(resolve => {
+        markFirst = resolve;
+      });
+      const secondStarted = new Promise<void>(resolve => {
+        markSecond = resolve;
+      });
+      const server = await startPoolPinsServer({
+        onRequest: async requestId => {
+          if (requestId === REQUEST_ID) {
+            markFirst();
+            await firstGate;
+          } else if (requestId === OTHER_REQUEST_ID) {
+            markSecond();
+            await secondGate;
+          }
+        },
+      });
+      try {
+        seedDeliverablePinIntent(REQUEST_ID);
+        seedDeliverablePinIntent(OTHER_REQUEST_ID);
+        const baseEnv = { ...env(), KILO_WEB_API_BASE_URL: server.baseUrl };
+        const drainingFirst = runWithTraceContext(
+          parseInboundHeaders({ traceparent: TRACEPARENT, tracestate: TRACESTATE }),
+          () =>
+            drainPaidBillingOutbox(baseEnv, {
+              limit: 10,
+              requestId: REQUEST_ID,
+              fetchImpl: nativeFetch,
+              now: 0,
+            })
+        );
+        await firstStarted;
+        const drainingSecond = runWithTraceContext(
+          parseInboundHeaders({ traceparent: SECOND_TRACEPARENT, tracestate: SECOND_TRACESTATE }),
+          () =>
+            drainPaidBillingOutbox(baseEnv, {
+              limit: 10,
+              requestId: OTHER_REQUEST_ID,
+              fetchImpl: nativeFetch,
+              now: 0,
+            })
+        );
+        await secondStarted;
+        releaseFirst();
+        releaseSecond();
+        const [first, second] = await Promise.all([drainingFirst, drainingSecond]);
+        expect(first).toMatchObject({ delivered: 1, pinned: 1 });
+        expect(second).toMatchObject({ delivered: 1, pinned: 1 });
+        const byRequest = new Map(
+          server.requests.map(request => [request.requestId, request.headers])
+        );
+        expect(byRequest.get(REQUEST_ID)?.get('traceparent')).toBe(TRACEPARENT);
+        expect(byRequest.get(REQUEST_ID)?.get('tracestate')).toBe(TRACESTATE);
+        expect(byRequest.get(OTHER_REQUEST_ID)?.get('traceparent')).toBe(SECOND_TRACEPARENT);
+        expect(byRequest.get(OTHER_REQUEST_ID)?.get('tracestate')).toBe(SECOND_TRACESTATE);
+      } finally {
+        await server.close();
+      }
+    });
+
+    it('populates ambient trace context for inbound app.fetch requests', async () => {
+      const response = await app.fetch(
+        new Request(`https://benchmark.test${TRACE_CONTEXT_ROUTE}`, {
+          headers: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+        }),
+        env() as unknown as Env
+      );
+      expect(await response.json()).toEqual({
+        traceparent: TRACEPARENT,
+        tracestate: TRACESTATE,
+        traceId: TRACE_ID,
+      });
+      const invalid = await app.fetch(
+        new Request(`https://benchmark.test${TRACE_CONTEXT_ROUTE}`, {
+          headers: { traceparent: `00-${'0'.repeat(32)}-${PARENT_ID}-01`, tracestate: TRACESTATE },
+        }),
+        env() as unknown as Env
+      );
+      expect(await invalid.json()).toBeNull();
+    });
+
+    it('populates ambient trace context in the Worker default fetch handler', async () => {
+      const spy = vi
+        .spyOn(app, 'fetch')
+        .mockImplementation(async () => Response.json(currentTraceContext() ?? null));
+      try {
+        const response = await worker.fetch(
+          new Request('https://benchmark.test/any', {
+            headers: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+          }),
+          env() as unknown as Env,
+          {} as ExecutionContext
+        );
+        expect(await response.json()).toEqual({
+          traceparent: TRACEPARENT,
+          tracestate: TRACESTATE,
+          traceId: TRACE_ID,
+        });
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('sanitizes case upstream trace headers without falling back to ambient context', () => {
+      const payer: CaseInferencePayer = {
+        ownerType: 'user',
+        ownerId: 'user-1',
+        modelRequestId: 'model-request-1',
+        assignmentId: 'assignment-1',
+        usageId: 'usage-1',
+        requestId: null,
+        executorUserId: 'user-1',
+        projectId: 'project-1',
+        platformOrganizationId: null,
+        headers: { 'x-benchmark-assignment': 'signed' },
+      };
+      runWithTraceContext(
+        parseInboundHeaders({ traceparent: TRACEPARENT, tracestate: TRACESTATE }),
+        () => {
+          const explicit = caseUpstreamHeaders(
+            new Headers({ traceparent: SECOND_TRACEPARENT, tracestate: SECOND_TRACESTATE }),
+            payer
+          );
+          expect(explicit.traceparent).toBe(SECOND_TRACEPARENT);
+          expect(explicit.tracestate).toBe(SECOND_TRACESTATE);
+
+          const invalid = caseUpstreamHeaders(
+            new Headers({ traceparent: 'malformed', tracestate: SECOND_TRACESTATE }),
+            payer
+          );
+          expect(invalid).not.toHaveProperty('traceparent');
+          expect(invalid).not.toHaveProperty('tracestate');
+
+          const orphaned = caseUpstreamHeaders(
+            new Headers({ tracestate: SECOND_TRACESTATE }),
+            payer
+          );
+          expect(orphaned).not.toHaveProperty('traceparent');
+          expect(orphaned).not.toHaveProperty('tracestate');
+
+          const ambient = caseUpstreamHeaders(new Headers({ 'x-other': 'kept' }), payer);
+          expect(ambient.traceparent).toBe(TRACEPARENT);
+          expect(ambient.tracestate).toBe(TRACESTATE);
+          expect(ambient['x-other']).toBe('kept');
+        }
+      );
     });
   });
 });
@@ -2027,5 +2413,520 @@ describe('paid pool pins', () => {
         ?.status
     ).toBe('ready');
     invalidateCustomRouterCatalogCache();
+  });
+});
+
+describe('paid pool-pin telemetry', () => {
+  const MISSING_REQUEST_ID = '44444444-4444-4444-8444-444444444444';
+
+  function captureWarnings(): {
+    events: Record<string, unknown>[];
+    restore: () => void;
+  } {
+    const events: Record<string, unknown>[] = [];
+    const spy = vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+      for (const arg of args) {
+        if (typeof arg !== 'string') continue;
+        try {
+          const parsed: unknown = JSON.parse(arg);
+          if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed))
+            events.push(parsed as Record<string, unknown>);
+        } catch {
+          // Non-JSON warnings are not structured telemetry.
+        }
+      }
+    });
+    return { events, restore: () => spy.mockRestore() };
+  }
+
+  function drainWithTrace(
+    options: {
+      fetchImpl?: typeof fetch;
+      envOverride?: PaidBillingEnv;
+      now?: number;
+    } = {}
+  ): Promise<Awaited<ReturnType<typeof drainPaidBillingOutbox>>> {
+    return runWithTraceContext(parseInboundHeaders({ traceparent: TRACEPARENT }), () =>
+      drainPaidBillingOutbox(options.envOverride ?? env(), {
+        limit: 5,
+        ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
+        now: options.now ?? 0,
+      })
+    );
+  }
+
+  function lastError(id = `pins:${REQUEST_ID}`): string | null {
+    const row = sqlite
+      .prepare('SELECT last_error FROM paid_benchmark_billing_outbox WHERE id = ?')
+      .get(id) as { last_error: string | null };
+    return row.last_error;
+  }
+
+  function eventsNamed(events: Record<string, unknown>[], name: string): Record<string, unknown>[] {
+    return events.filter(event => event.event === name);
+  }
+
+  it('emits no structured warning for a clean delivery', async () => {
+    seedDeliverablePinIntent();
+    const { events, restore } = captureWarnings();
+    try {
+      const summary = await drainWithTrace();
+      expect(summary).toEqual({ delivered: 1, retried: 0, abandoned: 0, pinned: 1 });
+      expect(events).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  it.each([
+    {
+      name: 'fetch_failed',
+      fetchImpl: (async () => {
+        throw new Error('network down');
+      }) as typeof fetch,
+      expected: { reason: 'fetch_failed', aliasCount: 1, error: 'network down' },
+      stored: 'network down',
+    },
+    {
+      name: 'http_error',
+      fetchImpl: (async () => new Response('unavailable', { status: 503 })) as typeof fetch,
+      expected: { reason: 'http_error', aliasCount: 1, status: 503 },
+      stored: 'pool pins HTTP 503',
+    },
+    {
+      name: 'invalid_json',
+      fetchImpl: (async () =>
+        new Response('{not-json', {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })) as typeof fetch,
+      expected: { reason: 'invalid_json', aliasCount: 1 },
+      stored: 'pool pins response shape is invalid',
+    },
+    {
+      name: 'stream_failure',
+      fetchImpl: (async () =>
+        ({
+          ok: true,
+          status: 200,
+          json: async () => {
+            throw new TypeError('stream aborted');
+          },
+        }) as unknown as Response) as typeof fetch,
+      expected: { reason: 'fetch_failed', aliasCount: 1, error: 'stream aborted' },
+      stored: 'pool pins response shape is invalid',
+    },
+    {
+      name: 'invalid_response',
+      fetchImpl: (async () => json({ routerId: ROUTER_ID })) as typeof fetch,
+      expected: { reason: 'invalid_response', aliasCount: 1 },
+      stored: 'pool pins response shape is invalid',
+    },
+  ])(
+    'emits a bounded delivery failure event for $name with the trace id',
+    async ({ fetchImpl, expected, stored }) => {
+      seedDeliverablePinIntent();
+      const { events, restore } = captureWarnings();
+      try {
+        const summary = await drainWithTrace({ fetchImpl, now: 1_000 });
+        expect(summary.retried).toBe(1);
+        const failures = eventsNamed(events, 'benchmark_paid_pool_pins_delivery_failed');
+        expect(failures).toEqual([
+          {
+            event: 'benchmark_paid_pool_pins_delivery_failed',
+            ...expected,
+            traceId: TRACE_ID,
+          },
+        ]);
+        expect(JSON.stringify(failures)).not.toContain('~vendor/latest');
+        expect(JSON.stringify(failures)).not.toContain('vendor/alpha');
+        expect(eventsNamed(events, 'benchmark_paid_billing_outbox_drained')).toContainEqual({
+          event: 'benchmark_paid_billing_outbox_drained',
+          delivered: 0,
+          retried: 1,
+          abandoned: 0,
+          pinned: 0,
+          traceId: TRACE_ID,
+        });
+        expect(lastError()).toBe(stored);
+      } finally {
+        restore();
+      }
+    }
+  );
+
+  it('emits a credential_unavailable event with the closed credential reason', async () => {
+    seedDeliverablePinIntent();
+    const { events, restore } = captureWarnings();
+    try {
+      const summary = await drainWithTrace({
+        envOverride: { ...env(), STS_ENVIRONMENT: 'production', STS: undefined },
+        now: 1_000,
+      });
+      expect(summary.retried).toBe(1);
+      expect(eventsNamed(events, 'benchmark_paid_pool_pins_delivery_failed')).toEqual([
+        {
+          event: 'benchmark_paid_pool_pins_delivery_failed',
+          reason: 'credential_unavailable',
+          aliasCount: 1,
+          credentialReason: 'sts_binding_missing',
+          traceId: TRACE_ID,
+        },
+      ]);
+      expect(lastError()).toBe('pool pins credential sts_binding_missing');
+    } finally {
+      restore();
+    }
+  });
+
+  it.each([
+    {
+      name: 'request_missing',
+      reason: 'request_missing',
+      stored: 'benchmark request row is missing',
+      setup: () => seedOutbox(`pins:${MISSING_REQUEST_ID}`, MISSING_REQUEST_ID),
+      fetchImpl: undefined,
+    },
+    {
+      name: 'quote_missing',
+      reason: 'quote_missing',
+      stored: 'quote_missing',
+      fetchImpl: undefined,
+      setup: () => {
+        seedRequest('completed');
+        sqlite
+          .prepare('UPDATE paid_benchmark_requests SET quote_id = ? WHERE id = ?')
+          .run('55555555-5555-4555-8555-555555555555', REQUEST_ID);
+        seedOutbox(`pins:${REQUEST_ID}`);
+      },
+    },
+    {
+      name: 'plan_invalid',
+      reason: 'plan_invalid',
+      stored: 'plan_invalid',
+      fetchImpl: undefined,
+      setup: () => {
+        seedRequest('completed');
+        sqlite
+          .prepare('UPDATE paid_benchmark_quotes SET plan = ? WHERE id = ?')
+          .run('{bad', QUOTE_ID);
+        seedOutbox(`pins:${REQUEST_ID}`);
+      },
+    },
+    {
+      name: 'no_usable_targets',
+      reason: 'no_usable_targets',
+      stored: 'no_usable_targets',
+      fetchImpl: undefined,
+      setup: () => {
+        seedRequest('completed');
+        seedOutbox(`pins:${REQUEST_ID}`);
+      },
+    },
+    {
+      name: 'serving_evidence_gone',
+      reason: 'serving_evidence_gone',
+      stored: 'serving_evidence_gone',
+      fetchImpl: undefined,
+      setup: () => {
+        seedRequest('completed');
+        sqlite
+          .prepare(
+            `INSERT INTO paid_benchmark_request_cases
+              (request_id, engine_identity, model, variant, rep, case_id, status, covered_by_kilo,
+                charged_microdollars, reason, updated_at)
+              VALUES (?, 'engine-test', 'vendor/alpha', '', 0, 'case-a', 'done', 0, 20000, NULL, ?)`
+          )
+          .run(REQUEST_ID, AT);
+        seedOutbox(`pins:${REQUEST_ID}`);
+      },
+    },
+    {
+      name: 'pins_payload_invalid',
+      reason: 'pins_payload_invalid',
+      stored: 'pins_payload_invalid',
+      fetchImpl: undefined,
+      setup: () => {
+        seedDeliverablePinIntent();
+        sqlite
+          .prepare('UPDATE paid_benchmark_requests SET pool_version = ? WHERE id = ?')
+          .run('', REQUEST_ID);
+      },
+    },
+    {
+      name: 'pool_changed',
+      reason: 'pool_changed',
+      stored: 'pool_changed',
+      setup: () => seedDeliverablePinIntent(),
+      fetchImpl: refusedPins('pool_changed'),
+    },
+  ])(
+    'emits a bounded abandonment event for $name and preserves the stored last_error',
+    async ({ reason, stored, setup, fetchImpl }) => {
+      setup();
+      const { events, restore } = captureWarnings();
+      try {
+        const summary = await drainWithTrace({ fetchImpl });
+        expect(summary).toMatchObject({ abandoned: 1, retried: 0 });
+        expect(eventsNamed(events, 'benchmark_paid_pool_pins_delivery_failed')).toEqual([]);
+        expect(eventsNamed(events, 'benchmark_paid_pool_pins_abandoned')).toEqual([
+          {
+            event: 'benchmark_paid_pool_pins_abandoned',
+            reason,
+            pinOnly: false,
+            applied: 0,
+            attempts: 1,
+            traceId: TRACE_ID,
+          },
+        ]);
+        expect(eventsNamed(events, 'benchmark_paid_billing_outbox_drained')).toContainEqual({
+          event: 'benchmark_paid_billing_outbox_drained',
+          delivered: 0,
+          retried: 0,
+          abandoned: 1,
+          pinned: 0,
+          traceId: TRACE_ID,
+        });
+        expect(
+          lastError(
+            reason === 'request_missing' ? `pins:${MISSING_REQUEST_ID}` : `pins:${REQUEST_ID}`
+          )
+        ).toBe(stored);
+      } finally {
+        restore();
+      }
+    }
+  );
+
+  it('validates and logs skippedReason for pin_not_adopted, never the dynamic alias', async () => {
+    seedDeliverablePinIntent();
+    const { events, restore } = captureWarnings();
+    try {
+      await drainWithTrace({ fetchImpl: refusedPins('entry_missing') });
+      const abandonedEvents = eventsNamed(events, 'benchmark_paid_pool_pins_abandoned');
+      expect(abandonedEvents).toEqual([
+        {
+          event: 'benchmark_paid_pool_pins_abandoned',
+          reason: 'pin_not_adopted',
+          skippedReason: 'entry_missing',
+          pinOnly: false,
+          applied: 0,
+          attempts: 1,
+          traceId: TRACE_ID,
+        },
+      ]);
+      expect(JSON.stringify(abandonedEvents)).not.toContain('~vendor/latest');
+      expect(JSON.stringify(abandonedEvents)).not.toContain('vendor/alpha');
+      expect(lastError()).toBe('pin_not_adopted:entry_missing');
+    } finally {
+      restore();
+    }
+  });
+
+  it('strips the dynamic alias from pin_delivery_unaccounted log reasons only', async () => {
+    const first = PLAN.pairs[0];
+    if (!first) throw new Error('fixture plan lost its pair');
+    const twoAlias: PaidBenchmarkPlan = {
+      ...PLAN,
+      pairs: [first],
+      aliases: [
+        { model: '~vendor/latest', target: 'vendor/alpha' },
+        { model: '~vendor/other', target: 'vendor/alpha' },
+      ],
+    };
+    seedRequest('completed');
+    sqlite
+      .prepare('UPDATE paid_benchmark_quotes SET plan = ? WHERE id = ?')
+      .run(JSON.stringify(twoAlias), QUOTE_ID);
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_request_cases
+          (request_id, engine_identity, model, variant, rep, case_id, status, covered_by_kilo,
+            charged_microdollars, reason, updated_at)
+          VALUES (?, 'engine-test', 'vendor/alpha', '', 0, 'case-a', 'done', 0, 20000, NULL, ?)`
+      )
+      .run(REQUEST_ID, AT);
+    seedReadyProfile('vendor/alpha', 'run-ready');
+    seedOutbox(`pins:${REQUEST_ID}`);
+    const partial = (async () =>
+      json({
+        routerId: ROUTER_ID,
+        poolUnchanged: true,
+        applied: [{ model: '~vendor/latest', target: 'vendor/alpha', pinnedAt: AT }],
+        skipped: [],
+      })) as typeof fetch;
+    const { events, restore } = captureWarnings();
+    try {
+      const summary = await drainWithTrace({ fetchImpl: partial });
+      expect(summary).toEqual({ delivered: 0, retried: 0, abandoned: 1, pinned: 1 });
+      const abandonedEvents = eventsNamed(events, 'benchmark_paid_pool_pins_abandoned');
+      expect(abandonedEvents).toEqual([
+        {
+          event: 'benchmark_paid_pool_pins_abandoned',
+          reason: 'pin_delivery_unaccounted',
+          pinOnly: false,
+          applied: 1,
+          attempts: 1,
+          traceId: TRACE_ID,
+        },
+      ]);
+      expect(JSON.stringify(abandonedEvents)).not.toContain('~vendor/other');
+      expect(JSON.stringify(abandonedEvents)).not.toContain('~vendor/latest');
+      expect(JSON.stringify(abandonedEvents)).not.toContain('vendor/alpha');
+      expect(lastError()).toBe('pin_delivery_unaccounted:~vendor/other');
+    } finally {
+      restore();
+    }
+  });
+
+  it('strips the dynamic target from pin_target_withdrawn log reasons only', async () => {
+    const first = PLAN.pairs[0];
+    if (!first) throw new Error('fixture plan lost its pair');
+    const mixed: PaidBenchmarkPlan = {
+      ...PLAN,
+      pairs: [
+        { ...first, serving: true, missing: btoa('\0'), cost: [0] },
+        {
+          model: 'vendor/beta',
+          variant: '',
+          serving: false,
+          missing: btoa('\0'),
+          covered: btoa('\0'),
+          cost: [0],
+        },
+      ],
+      aliases: [
+        { model: '~vendor/latest', target: 'vendor/alpha' },
+        { model: '~vendor/other', target: 'vendor/beta' },
+      ],
+    };
+    seedRequest('completed');
+    sqlite
+      .prepare('UPDATE paid_benchmark_quotes SET plan = ? WHERE id = ?')
+      .run(JSON.stringify(mixed), QUOTE_ID);
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_request_cases
+          (request_id, engine_identity, model, variant, rep, case_id, status, covered_by_kilo,
+            charged_microdollars, updated_at)
+          VALUES (?, 'engine-test', 'vendor/alpha', '', 0, 'case-a', 'reused', 0, 0, ?),
+                 (?, 'engine-test', 'vendor/beta', '', 0, 'case-a', 'reused', 0, 0, ?)`
+      )
+      .run(REQUEST_ID, AT, REQUEST_ID, AT);
+    seedReadyProfile('vendor/alpha', 'run-alpha');
+    seedReadyProfile('vendor/beta', null);
+    sqlite
+      .prepare("UPDATE benchmark_profiles SET status = 'pending' WHERE model = 'vendor/beta'")
+      .run();
+    seedOutbox(`pins:${REQUEST_ID}`);
+    const { events, restore } = captureWarnings();
+    try {
+      const summary = await drainWithTrace();
+      expect(summary).toEqual({ delivered: 0, retried: 0, abandoned: 1, pinned: 1 });
+      const abandonedEvents = eventsNamed(events, 'benchmark_paid_pool_pins_abandoned');
+      expect(abandonedEvents).toEqual([
+        {
+          event: 'benchmark_paid_pool_pins_abandoned',
+          reason: 'pin_target_withdrawn',
+          pinOnly: false,
+          applied: 1,
+          attempts: 1,
+          traceId: TRACE_ID,
+        },
+      ]);
+      expect(JSON.stringify(abandonedEvents)).not.toContain('vendor/beta');
+      expect(JSON.stringify(abandonedEvents)).not.toContain('~vendor/latest');
+      expect(lastError()).toBe('pin_target_withdrawn:vendor/beta');
+    } finally {
+      restore();
+    }
+  });
+
+  it('maps an exhausted finalization wait to serving_evidence_pending_no_progress', async () => {
+    const first = PLAN.pairs[0];
+    if (!first) throw new Error('fixture plan lost its pair');
+    const pinOnly: PaidBenchmarkPlan = {
+      ...PLAN,
+      pairs: [{ ...first, serving: true, missing: btoa('\0'), cost: [0] }],
+      counts: { reused: 3, covered: 0, shared: 0, exclusive: 0 },
+      estimateMicrodollars: 0,
+      maximumMicrodollars: 0,
+    };
+    seedRequest('completed');
+    sqlite
+      .prepare('UPDATE paid_benchmark_quotes SET plan = ? WHERE id = ?')
+      .run(JSON.stringify(pinOnly), QUOTE_ID);
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_request_cases
+          (request_id, engine_identity, model, variant, rep, case_id, status, covered_by_kilo,
+            charged_microdollars, reason, updated_at)
+          VALUES (?, 'engine-test', 'vendor/alpha', '', 0, 'case-a', 'reused', 0, 0, NULL, ?)`
+      )
+      .run(REQUEST_ID, AT);
+    seedRun('run-live', 'running');
+    seedRunningProfile('vendor/alpha', 'run-live');
+    seedOutbox(`pins:${REQUEST_ID}`);
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_billing_outbox
+        SET attempts = 48, last_error = 'serving_evidence_pending', available_at = 0 WHERE id = ?`
+      )
+      .run(`pins:${REQUEST_ID}`);
+    const { events, restore } = captureWarnings();
+    try {
+      const summary = await drainWithTrace();
+      expect(summary).toEqual({ delivered: 0, retried: 0, abandoned: 1, pinned: 0 });
+      expect(eventsNamed(events, 'benchmark_paid_pool_pins_abandoned')).toEqual([
+        {
+          event: 'benchmark_paid_pool_pins_abandoned',
+          reason: 'serving_evidence_pending_no_progress',
+          pinOnly: true,
+          applied: 0,
+          attempts: 49,
+          traceId: TRACE_ID,
+        },
+      ]);
+      expect(lastError()).toBe('serving_evidence_pending:no_progress');
+    } finally {
+      restore();
+    }
+  });
+
+  it('emits the abandonment event once when concurrent drains close the same intent', async () => {
+    seedDeliverablePinIntent();
+    let calls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls += 1;
+      if (calls === 2) release();
+      await gate;
+      if (!requestUrl(input).includes('/api/internal/auto-routing/pool-pins'))
+        throw new Error('unexpected url');
+      const parsed = CustomRouterPoolPinsRequestSchema.parse(
+        typeof init?.body === 'string' ? JSON.parse(init.body) : null
+      );
+      return json({
+        routerId: parsed.routerId,
+        poolUnchanged: true,
+        applied: [],
+        skipped: parsed.aliases.map(alias => ({ model: alias.model, reason: 'link_applies' })),
+      });
+    }) as typeof fetch;
+    const { events, restore } = captureWarnings();
+    try {
+      const summaries = await Promise.all([
+        drainWithTrace({ fetchImpl, now: 1_000 }),
+        drainWithTrace({ fetchImpl, now: 1_000 }),
+      ]);
+      expect(summaries.map(summary => summary.abandoned)).toEqual([1, 1]);
+      expect(eventsNamed(events, 'benchmark_paid_pool_pins_abandoned')).toHaveLength(1);
+      expect(lastError()).toBe('pin_not_adopted:link_applies');
+    } finally {
+      restore();
+    }
   });
 });

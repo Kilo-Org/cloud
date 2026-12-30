@@ -3,11 +3,6 @@
   "compilerOptions": {
     "declarationMap": false
   },
-  "include": [
-    "src/**/*",
-    "../web-shared/src/types/next-auth.d.ts",
-    "../web-shared/src/types/next-page.d.ts",
-    "../../packages/db/src/**/*"
-  ],
+  "include": ["src/**/*", "../web-shared/src/types/next-page.d.ts", "../../packages/db/src/**/*"],
   "exclude": ["../../packages/db/src/**/*.test.ts"]
 }

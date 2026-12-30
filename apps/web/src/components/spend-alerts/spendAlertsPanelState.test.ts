@@ -15,7 +15,6 @@ import {
   SPEND_ALERTS_SAVE_ERROR,
   THRESHOLD_FIELD_ERROR,
   derivePanelView,
-  draftAfterSave,
   effectivePushFor,
   hasSettingsRow,
   panelControlsVisible,
@@ -600,6 +599,11 @@ describe('saved settings vs the never-configured empty state', () => {
     expect(hasSettingsRow(savedButOff)).toBe(true);
   });
 
+  it('uses the server hasSettings flag when present, even over nullable rule fields', () => {
+    expect(hasSettingsRow({ ...neverConfigured, hasSettings: true })).toBe(true);
+    expect(hasSettingsRow({ ...savedButOff, hasSettings: false })).toBe(false);
+  });
+
   it('marks the ready view with whether the scope has saved settings', () => {
     const empty = derivePanelView(
       { isLoading: false, isError: false, data: neverConfigured },
@@ -736,29 +740,5 @@ describe('panel slot reservation', () => {
     expect(cta[0]!.minCardWidthPx).toBe(0);
     // `p-3` (12+12) + max(type-body 21px, size="sm" h-8 32px) + 1+1 border.
     expect(cta[0]!.minHeightPx).toBeGreaterThanOrEqual(58);
-  });
-});
-
-describe('draft adoption after a save', () => {
-  const storedOff = queryData({ enabled: false });
-
-  it('adopts the stored values when the draft is still the one that was posted', () => {
-    const submitted = draft();
-
-    expect(draftAfterSave(submitted, submitted, storedOff)).toEqual(toDraft(storedOff));
-    expect(draftAfterSave(submitted, submitted, storedOff)?.enabled).toBe(false);
-  });
-
-  it('keeps a draft edited while the save was in flight', () => {
-    const submitted = draft();
-    const edited = draft({
-      rules: [draftRule({ kind: 'threshold', thresholdUsd: '99' }), draftRule({ kind: 'anomaly' })],
-    });
-
-    expect(draftAfterSave(edited, submitted, storedOff)).toBe(edited);
-  });
-
-  it('adopts the response when no draft had been seeded yet', () => {
-    expect(draftAfterSave(null, draft(), storedOff)).toEqual(toDraft(storedOff));
   });
 });

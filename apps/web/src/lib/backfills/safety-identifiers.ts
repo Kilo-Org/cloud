@@ -26,10 +26,14 @@ export async function countMissingSafetyIdentifiers(): Promise<number> {
   return result?.count ?? 0;
 }
 
-export async function backfillSafetyIdentifiersBatch(): Promise<BackfillBatchResult> {
+export async function backfillSafetyIdentifiersBatch(
+  deadlineAt = Number.POSITIVE_INFINITY
+): Promise<BackfillBatchResult> {
   let totalProcessed = 0;
 
   for (let i = 0; i < BACKFILL_BATCHES_PER_REQUEST; i++) {
+    if (Date.now() >= deadlineAt) return { processed: totalProcessed, remaining: true };
+
     const rows = await db
       .select({ id: kilocode_users.id })
       .from(kilocode_users)
@@ -37,6 +41,8 @@ export async function backfillSafetyIdentifiersBatch(): Promise<BackfillBatchRes
       .limit(BACKFILL_BATCH_SIZE);
 
     if (rows.length === 0) return { processed: totalProcessed, remaining: false };
+
+    if (Date.now() >= deadlineAt) return { processed: totalProcessed, remaining: true };
 
     const updates = rows.map(({ id }) => {
       const upstream = generateOpenRouterUpstreamSafetyIdentifier(id);

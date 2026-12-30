@@ -8,19 +8,20 @@ import {
   PosthogFlagsScheduledChangesRequestSchema,
   PosthogFlagsStatusRequestSchema,
   type InternalReadProxyOperation,
+  type InternalReadProxyServiceError,
   type PosthogFlagProjection,
 } from '@kilocode/sts-contracts';
 import type { z } from 'zod';
 import type { ProxyRoute, ProxyRouteDefinition } from '../routes';
 import { sha256Hex } from '../token-ledger';
-import { utf8ByteLength } from '../upstream';
+import { createMemoizedRedactor, redactSensitive, utf8ByteLength } from '../upstream';
 import { connectPosthog, withPosthogSession } from './client';
 import {
   PosthogUpstreamDependentsSchema,
-  PosthogUpstreamFlagListSchema,
-  PosthogUpstreamFlagSchema,
   PosthogUpstreamFlagStatusSchema,
   PosthogUpstreamScheduledChangesSchema,
+  createPosthogUpstreamFlagListSchema,
+  createPosthogUpstreamFlagSchema,
   matchesProjectedFlagSearch,
 } from './project';
 
@@ -37,6 +38,7 @@ const DEFAULT_LIST_LIMIT = 100;
 const SEARCH_SCAN_PAGE_SIZE = 100;
 const MAX_SEARCH_SCAN_FLAGS = POSTHOG_MAX_OFFSET;
 const MAX_SEARCH_SCAN_PAGES = MAX_SEARCH_SCAN_FLAGS / SEARCH_SCAN_PAGE_SIZE;
+export const MAX_SEARCH_SCAN_CONCURRENCY = 4;
 
 async function posthogAuditMetadata(operation: PosthogOperation, body: AuditFields) {
   const preview: string[] = [operation];
@@ -65,6 +67,7 @@ export function posthogRoutes(
   ) =>
     defineRoute({
       service: 'posthog',
+      allowWorkload: true,
       operation,
       bodySchema,
       invalidBodyMessage: `invalid PostHog ${operation} body`,
@@ -87,7 +90,7 @@ export function posthogRoutes(
               segments: ['feature_flags'],
               query: { limit, offset, active: body.active },
             },
-            PosthogUpstreamFlagListSchema,
+            createPosthogUpstreamFlagListSchema(createMemoizedRedactor(redactSensitive)),
             ({ count, results }, durationMs) => {
               const end = offset + results.length;
               return {
@@ -107,42 +110,141 @@ export function posthogRoutes(
         }
         const search = body.search;
         return withPosthogSession(env, deps, waitUntil, async session => {
+          // One bounded memo spans every scanned page in this session.
+          const flagListSchema = createPosthogUpstreamFlagListSchema(
+            createMemoizedRedactor(redactSensitive)
+          );
           const seen = new Set<number>();
-          const matches: PosthogFlagProjection[] = [];
-          let upstreamOffset = 0;
-          let pages = 0;
-          while (true) {
-            if (pages >= MAX_SEARCH_SCAN_PAGES) {
-              return { error: { status: 'response_too_large' } };
-            }
-            // Search is evaluated only after projection; the raw caller string never reaches PostHog.
-            const page = await session.fetchProjected(
-              {
-                segments: ['feature_flags'],
-                query: {
-                  limit: SEARCH_SCAN_PAGE_SIZE,
-                  offset: upstreamOffset,
-                  active: body.active,
-                },
-              },
-              PosthogUpstreamFlagListSchema
-            );
-            if (!page.ok) return { error: page.error };
-            pages += 1;
-            const { count: upstreamCount, results } = page.data;
-            if (upstreamCount > MAX_SEARCH_SCAN_FLAGS) {
-              return { error: { status: 'response_too_large' } };
-            }
-            for (const flag of results) {
+          let count = 0;
+          const windowEnd = offset + limit;
+          const flags: PosthogFlagProjection[] = [];
+          const collect = (pageFlags: readonly PosthogFlagProjection[]) => {
+            for (const flag of pageFlags) {
               if (seen.has(flag.id)) continue;
               seen.add(flag.id);
-              if (matchesProjectedFlagSearch(flag, search)) matches.push(flag);
+              if (!matchesProjectedFlagSearch(flag, search)) continue;
+              if (count >= offset && count < windowEnd) flags.push(flag);
+              count += 1;
             }
-            upstreamOffset += results.length;
-            if (results.length === 0 || upstreamOffset >= upstreamCount) break;
+          };
+          const pageRequest = (pageOffset: number) => ({
+            segments: ['feature_flags'],
+            query: {
+              limit: SEARCH_SCAN_PAGE_SIZE,
+              offset: pageOffset,
+              active: body.active,
+            },
+          });
+          // Search is evaluated only after projection; the raw caller string never reaches PostHog.
+          const firstPage = await session.fetchProjected(pageRequest(0), flagListSchema);
+          if (!firstPage.ok) return { error: firstPage.error };
+          const upstreamCount = firstPage.data.count;
+          if (upstreamCount > MAX_SEARCH_SCAN_FLAGS) {
+            return { error: { status: 'response_too_large' } };
           }
-          const count = matches.length;
-          const flags = matches.slice(offset, offset + limit);
+          collect(firstPage.data.results);
+          const firstPageSize = firstPage.data.results.length;
+          if (firstPageSize !== 0 && firstPageSize < upstreamCount) {
+            const serialScan = async (
+              startOffset: number,
+              pagesUsed: number
+            ): Promise<InternalReadProxyServiceError | undefined> => {
+              let upstreamOffset = startOffset;
+              let pages = pagesUsed;
+              while (true) {
+                if (pages >= MAX_SEARCH_SCAN_PAGES) {
+                  return { status: 'response_too_large' };
+                }
+                const page = await session.fetchProjected(
+                  pageRequest(upstreamOffset),
+                  flagListSchema
+                );
+                if (!page.ok) return page.error;
+                pages += 1;
+                if (page.data.count > MAX_SEARCH_SCAN_FLAGS) {
+                  return { status: 'response_too_large' };
+                }
+                collect(page.data.results);
+                upstreamOffset += page.data.results.length;
+                if (page.data.results.length === 0 || upstreamOffset >= page.data.count) break;
+              }
+              return undefined;
+            };
+            if (firstPageSize === SEARCH_SCAN_PAGE_SIZE) {
+              const totalPages = Math.min(
+                MAX_SEARCH_SCAN_PAGES,
+                Math.ceil(upstreamCount / SEARCH_SCAN_PAGE_SIZE)
+              );
+              const pageResults = new Array<readonly PosthogFlagProjection[]>(totalPages);
+              pageResults[0] = firstPage.data.results;
+              const controller = new AbortController();
+              const abortFromSession = () => controller.abort();
+              if (session.signal.aborted) controller.abort();
+              else session.signal.addEventListener('abort', abortFromSession, { once: true });
+              let fatalError: InternalReadProxyServiceError | undefined;
+              let nextPageIndex = 1;
+              const scanPage = async () => {
+                while (!fatalError && !controller.signal.aborted) {
+                  const pageIndex = nextPageIndex;
+                  nextPageIndex += 1;
+                  if (pageIndex >= totalPages) return;
+                  const page = await session.fetchProjected(
+                    pageRequest(pageIndex * SEARCH_SCAN_PAGE_SIZE),
+                    flagListSchema,
+                    controller.signal
+                  );
+                  if (!page.ok) {
+                    if (!fatalError) {
+                      fatalError = page.error;
+                      controller.abort();
+                    }
+                    return;
+                  }
+                  if (page.data.count > MAX_SEARCH_SCAN_FLAGS) {
+                    if (!fatalError) {
+                      fatalError = { status: 'response_too_large' };
+                      controller.abort();
+                    }
+                    return;
+                  }
+                  pageResults[pageIndex] = page.data.results;
+                }
+              };
+              try {
+                const workerCount = Math.min(MAX_SEARCH_SCAN_CONCURRENCY, totalPages - 1);
+                await Promise.all(Array.from({ length: workerCount }, () => scanPage()));
+                if (fatalError) return { error: fatalError };
+                if (session.signal.aborted) return { error: { status: 'timeout' } };
+              } finally {
+                session.signal.removeEventListener('abort', abortFromSession);
+              }
+              // Parallel pages are requested at fixed offsets, which assumes every
+              // non-final page is full. If one is short, later fixed offsets skip the
+              // gap, so stop trusting them and finish serially from the actual offset.
+              let shortPageIndex = -1;
+              for (let pageIndex = 0; pageIndex < totalPages - 1; pageIndex += 1) {
+                if (pageResults[pageIndex].length !== SEARCH_SCAN_PAGE_SIZE) {
+                  shortPageIndex = pageIndex;
+                  break;
+                }
+              }
+              const collectUntil = shortPageIndex === -1 ? totalPages : shortPageIndex + 1;
+              for (let pageIndex = 1; pageIndex < collectUntil; pageIndex += 1) {
+                collect(pageResults[pageIndex]);
+              }
+              if (shortPageIndex !== -1) {
+                const shortPage = pageResults[shortPageIndex];
+                const serialError = await serialScan(
+                  shortPageIndex * SEARCH_SCAN_PAGE_SIZE + shortPage.length,
+                  totalPages
+                );
+                if (serialError) return { error: serialError };
+              }
+            } else {
+              const serialError = await serialScan(firstPageSize, 1);
+              if (serialError) return { error: serialError };
+            }
+          }
           const end = offset + flags.length;
           return {
             result: {
@@ -165,7 +267,7 @@ export function posthogRoutes(
           deps,
           waitUntil,
           { segments: ['feature_flags', String(flagId)] },
-          PosthogUpstreamFlagSchema,
+          createPosthogUpstreamFlagSchema(createMemoizedRedactor(redactSensitive)),
           (flag, durationMs) => ({ result: { status: 'ok', durationMs, flag } })
         )
       ),

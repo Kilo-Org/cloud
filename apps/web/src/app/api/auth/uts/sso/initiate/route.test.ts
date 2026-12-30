@@ -25,11 +25,24 @@ jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => {
   );
   return { ...actual, stsServiceTokenWithin: jest.fn() };
 });
-jest.mock('@/lib/auth/firewall-rate-limit', () => ({
-  checkFirewallRateLimit: jest.fn(async () => 'allowed'),
+jest.mock('@/lib/auth/uts-browser-start-rate-limit', () => ({
+  isUtsBrowserStartRateLimited: jest.fn(async () => false),
 }));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => {
+  const actual = jest.requireActual<typeof BrowserSessionModule>(
+    '@kilocode/web-shared/lib/uts-bff/browser-session'
+  );
+  return {
+    ...actual,
+    startBrowserSignIn: jest.fn((...args: Parameters<typeof actual.startBrowserSignIn>) =>
+      actual.startBrowserSignIn(...args)
+    ),
+  };
+});
+jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 
 import { NextRequest } from 'next/server';
+import { captureException } from '@sentry/nextjs';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getBrowserSessionStateWithAuthority } from '@kilocode/web-shared/lib/user/server';
 import { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-tokens';
@@ -43,7 +56,9 @@ import {
   type BrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type * as AuthorityModule from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { checkFirewallRateLimit } from '@/lib/auth/firewall-rate-limit';
+import type * as BrowserSessionModule from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { startBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { isUtsBrowserStartRateLimited } from '@/lib/auth/uts-browser-start-rate-limit';
 import { GET } from './route';
 
 const state = jest.mocked(getBrowserSessionStateWithAuthority);
@@ -108,8 +123,16 @@ beforeEach(() => {
   recover.mockResolvedValue(undefined);
   store.mockReset();
   store.mockResolvedValue(true);
-  jest.mocked(checkFirewallRateLimit).mockReset();
-  jest.mocked(checkFirewallRateLimit).mockResolvedValue('allowed');
+  jest.mocked(isUtsBrowserStartRateLimited).mockReset();
+  jest.mocked(isUtsBrowserStartRateLimited).mockResolvedValue(false);
+  const actualBrowserSession = jest.requireActual<typeof BrowserSessionModule>(
+    '@kilocode/web-shared/lib/uts-bff/browser-session'
+  );
+  jest
+    .mocked(startBrowserSignIn)
+    .mockReset()
+    .mockImplementation((...args) => actualBrowserSession.startBrowserSignIn(...args));
+  jest.mocked(captureException).mockClear();
 });
 
 function initiate(
@@ -579,19 +602,19 @@ describe('signup JA4 forwarding on /api/auth/uts/sso/initiate', () => {
 
   test('returns 429 before DB insert when uts-browser-start is limited, and fails open on unavailable', async () => {
     authorityRead.mockResolvedValueOnce({ kind: 'unbound' });
-    jest.mocked(checkFirewallRateLimit).mockResolvedValueOnce('limited');
+    jest.mocked(isUtsBrowserStartRateLimited).mockResolvedValueOnce(true);
     const limitedUnbound = await GET(initiate(undefined));
     expect(limitedUnbound.status).toBe(429);
     expect(binding).not.toHaveBeenCalled();
 
     authorityRead.mockResolvedValueOnce({ kind: 'initial', authority: AUTHORITY });
-    jest.mocked(checkFirewallRateLimit).mockResolvedValueOnce('limited');
+    jest.mocked(isUtsBrowserStartRateLimited).mockResolvedValueOnce(true);
     const limitedBound = await GET(initiate(undefined));
     expect(limitedBound.status).toBe(429);
     expect(store).not.toHaveBeenCalled();
 
     authorityRead.mockResolvedValueOnce({ kind: 'unbound' });
-    jest.mocked(checkFirewallRateLimit).mockResolvedValueOnce('unavailable');
+    jest.mocked(isUtsBrowserStartRateLimited).mockResolvedValueOnce(false);
     const failedOpen = await GET(initiate(undefined));
     expect(failedOpen.status).toBe(303);
     expect(binding).toHaveBeenCalledTimes(1);
@@ -603,5 +626,170 @@ describe('signup JA4 forwarding on /api/auth/uts/sso/initiate', () => {
     const response = await GET(initiate(undefined));
     expect(response.status).toBe(429);
     expect(store).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('unexpected error reporting on /api/auth/uts/sso/initiate', () => {
+  function errorEvents(spy: jest.SpyInstance): Array<Record<string, unknown>> {
+    return spy.mock.calls.flatMap(call => {
+      try {
+        const parsed = JSON.parse(String(call[0]));
+        return parsed?.event === 'uts.sso_initiate.error' ? [parsed] : [];
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  test.each<[string, () => void | Promise<void>]>([
+    ['read_authority', () => authorityRead.mockRejectedValueOnce(new Error('read secret'))],
+    [
+      'rate_limit',
+      () => {
+        authorityRead.mockResolvedValueOnce({ kind: 'unbound' });
+        jest.mocked(isUtsBrowserStartRateLimited).mockRejectedValueOnce(new Error('rate secret'));
+      },
+    ],
+    [
+      'start_sign_in',
+      () => {
+        authorityRead.mockResolvedValueOnce({ kind: 'unbound' });
+        jest.mocked(startBrowserSignIn).mockImplementationOnce(() => {
+          throw new Error('start secret');
+        });
+      },
+    ],
+    [
+      'create_binding',
+      () => {
+        authorityRead.mockResolvedValueOnce({ kind: 'unbound' });
+        binding.mockRejectedValueOnce(new Error('binding secret'));
+      },
+    ],
+    [
+      'recover_authority',
+      () => {
+        authorityRead.mockResolvedValueOnce({ kind: 'ended', authority: ENDED });
+        recover.mockRejectedValueOnce(new Error('recovery secret'));
+      },
+    ],
+    [
+      'store_continuation',
+      () => {
+        authorityRead.mockResolvedValueOnce({ kind: 'initial', authority: AUTHORITY });
+        store.mockRejectedValueOnce(new Error('store secret'));
+      },
+    ],
+  ])(
+    'unexpected %s failure returns 503 and reports bounded error attribution',
+    async (operation, arrange) => {
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        await arrange();
+        const response = await GET(initiate(undefined, { headers: { cookie: 'session=secret' } }));
+        expect(response.status).toBe(503);
+        const events = errorEvents(errorSpy);
+        expect(events).toHaveLength(1);
+        expect(events[0]).toEqual({
+          event: 'uts.sso_initiate.error',
+          route: '/api/auth/uts/sso/initiate',
+          operation,
+          errorName: 'Error',
+        });
+        const logged = errorSpy.mock.calls.map(call => String(call[0])).join('\n');
+        expect(logged).not.toContain('secret');
+        expect(logged).not.toContain(CONNECTION);
+        expect(captureException).toHaveBeenCalledTimes(1);
+        expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
+          tags: { route: '/api/auth/uts/sso/initiate', operation },
+        });
+      } finally {
+        errorSpy.mockRestore();
+      }
+    }
+  );
+
+  test('reports PostgreSQL SQLSTATE without leaking error messages or request values', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const failure = Object.assign(new Error(`connection=${CONNECTION} database secret`), {
+      cause: { code: '23505' },
+    });
+    try {
+      authorityRead.mockResolvedValueOnce({ kind: 'unbound' });
+      binding.mockRejectedValueOnce(failure);
+      const response = await GET(initiate(undefined, { headers: { cookie: 'session=secret' } }));
+      expect(response.status).toBe(503);
+      const events = errorEvents(errorSpy);
+      expect(events).toHaveLength(1);
+      expect(events[0]).toEqual({
+        event: 'uts.sso_initiate.error',
+        route: '/api/auth/uts/sso/initiate',
+        operation: 'create_binding',
+        errorName: 'Error',
+        errorCode: '23505',
+      });
+      const logged = errorSpy.mock.calls.map(call => String(call[0])).join('\n');
+      expect(logged).not.toContain('database secret');
+      expect(logged).not.toContain(CONNECTION);
+      expect(captureException).toHaveBeenCalledWith(failure, {
+        tags: { route: '/api/auth/uts/sso/initiate', operation: 'create_binding' },
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  test.each([
+    ['a non-Error throw', 'sensitive string throw', 'NonError'],
+    [
+      'a malformed error name',
+      Object.assign(new Error('secret message'), { name: 'bad name secret=value' }),
+      'Error',
+    ],
+  ])('reports %s with a bounded error name', async (_label, thrown, expectedName) => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      authorityRead.mockRejectedValueOnce(thrown);
+      const response = await GET(initiate());
+      expect(response.status).toBe(503);
+      const events = errorEvents(errorSpy);
+      expect(events).toHaveLength(1);
+      expect(events[0]?.errorName).toBe(expectedName);
+      expect(events[0]).not.toHaveProperty('errorCode');
+      expect(captureException).toHaveBeenCalledWith(thrown, {
+        tags: { route: '/api/auth/uts/sso/initiate', operation: 'read_authority' },
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  test('expected 503 and 429 outcomes are not reported as unexpected errors', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      authorityRead.mockResolvedValueOnce({ kind: 'unavailable' });
+      expect((await GET(initiate())).status).toBe(503);
+
+      authorityRead.mockResolvedValueOnce({ kind: 'initial', authority: AUTHORITY });
+      reservationLive.mockReturnValueOnce(true);
+      expect((await GET(initiate())).status).toBe(503);
+
+      authorityRead.mockResolvedValueOnce({ kind: 'ended', authority: ENDED });
+      recover.mockResolvedValueOnce(undefined);
+      expect((await GET(initiate())).status).toBe(503);
+
+      authorityRead.mockResolvedValueOnce({ kind: 'unbound' });
+      jest.mocked(isUtsBrowserStartRateLimited).mockResolvedValueOnce(true);
+      expect((await GET(initiate())).status).toBe(429);
+
+      authorityRead.mockResolvedValueOnce({ kind: 'initial', authority: AUTHORITY });
+      store.mockResolvedValueOnce(false);
+      expect((await GET(initiate())).status).toBe(429);
+
+      expect(errorEvents(errorSpy)).toEqual([]);
+      expect(captureException).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });

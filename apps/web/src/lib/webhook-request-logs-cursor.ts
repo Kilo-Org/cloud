@@ -26,8 +26,11 @@ export type WebhookRequestLogsSnapshot = {
 
 export type WebhookRequestLogsResult = WebhookRequestLogsSnapshot;
 
+export type WebhookRequestLogsLogScope = 'all' | 'errors';
+
 export type ParsedCursor = {
   transcriptVersion: 'v1' | 'v2' | 'none';
+  logScope: WebhookRequestLogsLogScope;
   messageCount: number;
   messageHash: string;
   messageStableHash: string;
@@ -36,7 +39,14 @@ export type ParsedCursor = {
   logStableHash: string;
 };
 
-const CURSOR_PREFIX = 'k1';
+const CURSOR_PREFIXES: Record<WebhookRequestLogsLogScope, string> = {
+  all: 'k1',
+  errors: 'k2',
+};
+const CURSOR_PREFIX_SCOPES = new Map<string, WebhookRequestLogsLogScope>([
+  ['k1', 'all'],
+  ['k2', 'errors'],
+]);
 const HASH_PATTERN = /^[0-9a-f]{16}$/;
 
 function transcriptVersion(
@@ -88,6 +98,8 @@ function formatHash(state: HashState): string {
   return `${first}${second}`;
 }
 
+const EMPTY_HASH = formatHash(createHashState());
+
 type ScannedHashes = {
   exact: string;
   stable: string;
@@ -102,7 +114,7 @@ function scanItems(
   stableHash: string
 ): ScannedHashes {
   const state = createHashState();
-  const emptyHash = formatHash(state);
+  const emptyHash = EMPTY_HASH;
   let nextStable = emptyHash;
   let matchExact = count === 0 ? emptyHash : undefined;
   let matchStable = count === 0 ? emptyHash : undefined;
@@ -130,6 +142,7 @@ function scanItems(
 }
 
 function formatCursor(
+  logScope: WebhookRequestLogsLogScope,
   version: ParsedCursor['transcriptVersion'],
   messageCount: number,
   messageHashes: { exact: string; stable: string },
@@ -137,7 +150,7 @@ function formatCursor(
   logHashes: { exact: string; stable: string }
 ): string {
   return [
-    CURSOR_PREFIX,
+    CURSOR_PREFIXES[logScope],
     version,
     messageCount,
     messageHashes.exact,
@@ -156,7 +169,9 @@ function parseCount(value: string | undefined): number | null {
 
 export function decodeWebhookRequestLogsCursor(cursor: string): ParsedCursor | null {
   const parts = cursor.split(':');
-  if (parts.length !== 8 || parts[0] !== CURSOR_PREFIX) return null;
+  if (parts.length !== 8) return null;
+  const logScope = CURSOR_PREFIX_SCOPES.get(parts[0] ?? '');
+  if (!logScope) return null;
   const [
     ,
     version,
@@ -185,6 +200,7 @@ export function decodeWebhookRequestLogsCursor(cursor: string): ParsedCursor | n
   if (messageCount === null || logCount === null) return null;
   return {
     transcriptVersion: version,
+    logScope,
     messageCount,
     messageHash,
     messageStableHash,
@@ -206,13 +222,18 @@ function fullSnapshot(snapshot: WebhookRequestLogsSnapshot, nextCursor: string) 
 
 export function applyWebhookRequestLogsCursor(
   snapshot: WebhookRequestLogsSnapshot,
-  cursor?: string | null
+  cursor?: string | null,
+  options?: { errorsOnly?: boolean }
 ): WebhookRequestLogsResult {
   if (!snapshot.logsReady) return snapshot;
 
+  const logScope: WebhookRequestLogsLogScope = options?.errorsOnly ? 'errors' : 'all';
   const version = transcriptVersion(snapshot.transcript);
   const decoded = cursor ? decodeWebhookRequestLogsCursor(cursor) : null;
-  const parsed = decoded && decoded.transcriptVersion === version ? decoded : null;
+  const parsed =
+    decoded && decoded.transcriptVersion === version && decoded.logScope === logScope
+      ? decoded
+      : null;
   const messages = transcriptMessages(snapshot.transcript);
   const messageCount = messages.length;
   const logCount = snapshot.logs.length;
@@ -223,14 +244,21 @@ export function applyWebhookRequestLogsCursor(
     parsed?.messageHash ?? '',
     parsed?.messageStableHash ?? ''
   );
-  const logScan = scanItems(
-    snapshot.logs,
-    parsed,
-    parsed?.logCount ?? 0,
-    parsed?.logHash ?? '',
-    parsed?.logStableHash ?? ''
-  );
-  const nextCursor = formatCursor(version, messageCount, messageScan, logCount, logScan);
+  const logScan: ScannedHashes =
+    logCount === 0 && (!parsed || parsed.logCount === 0)
+      ? {
+          exact: EMPTY_HASH,
+          stable: EMPTY_HASH,
+          match: parsed && parsed.logCount === 0 && parsed.logHash === EMPTY_HASH ? 0 : null,
+        }
+      : scanItems(
+          snapshot.logs,
+          parsed,
+          parsed?.logCount ?? 0,
+          parsed?.logHash ?? '',
+          parsed?.logStableHash ?? ''
+        );
+  const nextCursor = formatCursor(logScope, version, messageCount, messageScan, logCount, logScan);
   const fromIndex = messageScan.match;
   const logFromIndex = logScan.match;
   if (!parsed || fromIndex === null || logFromIndex === null) {

@@ -5,7 +5,7 @@ import { Client, envs } from 'stytch';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import type { User } from '@kilocode/db/schema';
 import { kilocode_users, stytch_fingerprints } from '@kilocode/db/schema';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import { blockUser } from '@/lib/user/block';
 import { getFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import { captureException } from '@sentry/nextjs';
@@ -132,20 +132,19 @@ export async function isKnownFingerprintOfOtherUser(
   visitorFingerprint: string,
   connection: DrizzleConnection = db
 ): Promise<boolean> {
-  const existingFingerprints = await connection.query.stytch_fingerprints.findMany({
-    where: eq(stytch_fingerprints.visitor_fingerprint, visitorFingerprint),
-    columns: { kilo_user_id: true },
-  });
+  const otherUserMatches = await connection
+    .select({ matched: sql<number>`1` })
+    .from(stytch_fingerprints)
+    .where(
+      and(
+        eq(stytch_fingerprints.visitor_fingerprint, visitorFingerprint),
+        ne(stytch_fingerprints.kilo_user_id, kiloUserId)
+      )
+    )
+    .limit(1);
 
-  const fingerprintsOfOtherUsers = existingFingerprints.filter(
-    fingerprint => fingerprint.kilo_user_id !== kiloUserId
-  );
-
-  if (existingFingerprints.length > 0 && fingerprintsOfOtherUsers.length > 0) {
-    if (process.env.NODE_ENV !== 'test')
-      console.log('SECURITY: fingerprint found for other users:', {
-        otherUserMatchCount: fingerprintsOfOtherUsers.length,
-      });
+  if (otherUserMatches.length > 0) {
+    if (process.env.NODE_ENV !== 'test') console.log('SECURITY: fingerprint found for other users');
     return true;
   }
 

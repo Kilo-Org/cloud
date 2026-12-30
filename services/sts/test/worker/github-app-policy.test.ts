@@ -1,5 +1,10 @@
-import { STS_GITHUB_APP_RELAY_INSTALLATIONS } from '@kilocode/sts-contracts';
-import { describe, expect, it } from 'vitest';
+import {
+  GITHUB_APP_PERMISSION_NAMES,
+  STS_GITHUB_APP_RELAY_INSTALLATIONS,
+  type GithubAppPermissionLevel,
+  type GithubAppPermissionName,
+} from '@kilocode/sts-contracts';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import {
   GITHUB_APP_INSTALLATIONS,
   KWF_PUBLISHER_APP_PRIVATE_KEY_SECRET,
@@ -10,7 +15,11 @@ import { loadPolicies } from '../../src/policy/load';
 import compiledPolicies from '../../src/policy/compiled.generated.json';
 import {
   CI_META_JANITOR_BUNDLE_EXCEPTION,
+  FORBIDDEN_GITHUB_APP_WRITE_PERMISSIONS,
   GITHUB_APP_TOKEN_GRANT,
+  KWF_GH_RUNNER_ALLOWED_PERMISSIONS,
+  KWF_PUBLISHER_PERMISSION_CAPS,
+  KWF_PUBLISHER_WRITE_PERMISSIONS,
   pinnedCiMetaJanitorPolicy,
   policyFileProblems,
   PolicySchema,
@@ -67,6 +76,36 @@ function schemaFails(fields: string): boolean {
 }
 
 describe('github-app-token grant schema', () => {
+  it('types policy permission subsets against the canonical permission names', () => {
+    expectTypeOf<
+      keyof typeof KWF_PUBLISHER_PERMISSION_CAPS
+    >().toEqualTypeOf<GithubAppPermissionName>();
+    expectTypeOf<(typeof KWF_PUBLISHER_PERMISSION_CAPS)[GithubAppPermissionName]>().toEqualTypeOf<
+      GithubAppPermissionLevel | undefined
+    >();
+    expectTypeOf<
+      (typeof KWF_PUBLISHER_WRITE_PERMISSIONS)[number]
+    >().toEqualTypeOf<GithubAppPermissionName>();
+    expectTypeOf<
+      (typeof KWF_GH_RUNNER_ALLOWED_PERMISSIONS)[number]
+    >().toEqualTypeOf<GithubAppPermissionName>();
+    expectTypeOf<
+      (typeof FORBIDDEN_GITHUB_APP_WRITE_PERMISSIONS)[number]
+    >().toEqualTypeOf<GithubAppPermissionName>();
+  });
+
+  it('keeps policy permission subsets within GITHUB_APP_PERMISSION_NAMES', () => {
+    const all = new Set<string>(GITHUB_APP_PERMISSION_NAMES);
+    for (const name of [
+      ...Object.keys(KWF_PUBLISHER_PERMISSION_CAPS),
+      ...KWF_PUBLISHER_WRITE_PERMISSIONS,
+      ...KWF_GH_RUNNER_ALLOWED_PERMISSIONS,
+      ...FORBIDDEN_GITHUB_APP_WRITE_PERMISSIONS,
+    ]) {
+      expect(all.has(name)).toBe(true);
+    }
+  });
+
   it('loads an explicit repository and permission list on a main-only production job', () => {
     expect(schemaFails(validFields)).toBe(false);
     expect(

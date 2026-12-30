@@ -1,5 +1,6 @@
 import { defineConfig, devices } from '@playwright/test';
 import { config as loadEnv } from 'dotenv';
+import { fakeUtsAppEnv } from './tests/uts/client-key';
 
 const e2eEnvKeys = new Set<string>();
 
@@ -30,6 +31,7 @@ const baseURL = `http://localhost:${port}`;
  */
 export default defineConfig({
   testDir: './tests/e2e',
+  globalSetup: './tests/uts/global-setup.ts',
   /* Run tests in files in parallel */
   fullyParallel: true,
   /* Fail the build on CI if you accidentally left test.only in the source code. */
@@ -76,7 +78,8 @@ export default defineConfig({
     // Always use dev mode for Playwright tests - never production
     command: `pnpm run copy:swagger-ui-assets && pnpm run copy:monaco-assets && pnpm next dev -p ${port}`,
     url: baseURL,
-    reuseExistingServer: !process.env.CI,
+    // A server started elsewhere does not hold this run's UTS client key, so no session would work.
+    reuseExistingServer: false,
     timeout: 120_000,
     stdout: 'ignore',
     stderr: 'pipe',
@@ -84,12 +87,11 @@ export default defineConfig({
       ...e2eEnv,
       // Always use development mode for Playwright tests
       NODE_ENV: 'development',
-      DEBUG_SHOW_DEV_UI: 'true', // Enable fake login
+      DEBUG_SHOW_DEV_UI: 'true',
       APP_URL_OVERRIDE: baseURL,
       NEXTAUTH_URL: baseURL,
       PORT: String(port),
-      VERCEL_ENV: '',
-      VERCEL_TARGET_ENV: '',
+      ...fakeUtsAppEnv(),
       // Specs read emailed codes from dev/logs/emails.
       LOCAL_EMAIL_OUTBOX_IN_AUTOMATED_TEST: '1',
       LOCAL_EMAIL_OPEN_BROWSER: 'false',

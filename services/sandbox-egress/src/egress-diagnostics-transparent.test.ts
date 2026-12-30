@@ -7,8 +7,8 @@ import { createServer as createHttpsServer, request as httpsRequest } from 'node
 import {
   connect as connectTcp,
   createServer as createTcpServer,
+  Socket,
   type Server,
-  type Socket,
 } from 'node:net';
 import { connect as connectTls } from 'node:tls';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -27,6 +27,16 @@ import { createTransparentHttpServer } from './transparent-http.js';
 import { createTransparentTlsServer } from './transparent-tls.js';
 
 const publicAddress = vi.hoisted(() => '192.0.2.10');
+
+// Synthesize a deterministic connection refusal without dialing a real listener,
+// avoiding both ephemeral-port races and platform-specific port 0 errors.
+function refusedSocket() {
+  const socket = new Socket();
+  process.nextTick(() =>
+    socket.destroy(Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }))
+  );
+  return socket;
+}
 
 interface DestinationModule {
   isPublicAddress: (address: string) => boolean;
@@ -136,13 +146,6 @@ async function listen(server: Server) {
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Missing listener address');
   return address.port;
-}
-
-async function unusedPort() {
-  const server = createTcpServer();
-  const port = await listen(server);
-  await new Promise<void>(resolve => server.close(() => resolve()));
-  return port;
 }
 
 function silentTlsSocket(port: number, servername: string) {
@@ -476,13 +479,12 @@ describe('egress failure diagnostics at the transparent listeners', () => {
   it('records transparent tunnel connect failures', async () => {
     const f = fixture();
     const c = diagnosticCollector();
-    const closedPort = await unusedPort();
     const proxy = createTransparentTlsServer({
       leases: f.leases,
       resolve: async () => [publicAddress],
       certificate: host => certificates.certificate(host),
       diagnostics: c.diagnostics,
-      tunnelConnect: options => connectTcp({ ...options, host: '127.0.0.1', port: closedPort }),
+      tunnelConnect: () => refusedSocket(),
     });
     const port = await listen(proxy.server);
     const socket = silentTlsSocket(port, 'example.com');
@@ -504,9 +506,8 @@ describe('egress failure diagnostics at the transparent listeners', () => {
   it('records terminated upstream connection failures', async () => {
     const f = fixture({ allowlist: ['api.example.com'] });
     const c = diagnosticCollector();
-    const closedPort = await unusedPort();
     const send: HttpsRequestFactory = options =>
-      httpsRequest({ ...options, hostname: '127.0.0.1', port: closedPort });
+      httpsRequest({ ...options, agent: undefined, createConnection: refusedSocket });
     const proxy = createTransparentTlsServer({
       leases: f.leases,
       resolve: async () => [publicAddress],
@@ -629,13 +630,13 @@ describe('egress failure diagnostics at the transparent listeners', () => {
 
   it('counts a WebSocket upstream failure and ignores client cancellation', async () => {
     const f = fixture({ allowlist: ['api.example.com'] });
-    const closedPort = await unusedPort();
     const c = diagnosticCollector();
     const failing = createTransparentTlsServer({
       leases: f.leases,
       resolve: async () => [publicAddress],
       certificate: host => certificates.certificate(host),
-      send: options => httpsRequest({ ...options, hostname: '127.0.0.1', port: closedPort }),
+      send: options =>
+        httpsRequest({ ...options, agent: undefined, createConnection: refusedSocket }),
       diagnostics: c.diagnostics,
     });
     const failingPort = await listen(failing.server);

@@ -306,6 +306,7 @@ async function processQueue(
           recordIndex: 0,
           firstOrder: order,
           record: parsed.record,
+          trace,
         });
       } else if (parsed.kind === 'enkrypt_usage') {
         plan.expectedRecords = 1;
@@ -315,6 +316,7 @@ async function processQueue(
           recordIndex: 0,
           firstOrder: order,
           record: parsed.record,
+          trace,
         });
       } else {
         plan.expectedRecords = parsed.records.length;
@@ -326,6 +328,7 @@ async function processQueue(
             firstOrder: order,
             record,
             fromBatchMessage: true,
+            trace,
           })
         );
       }

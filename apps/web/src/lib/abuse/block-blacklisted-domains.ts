@@ -6,8 +6,9 @@ import {
 } from '@/lib/auth/device-session-realtime';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db';
-import { and, eq, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { and, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { emailHostSql, hasLocalPartSql } from '@/lib/abuse/blacklist-domain-stats';
+import { extractEmailDomain } from '@/lib/email-domain';
 import {
   ACCOUNT_BLOCK_BATCH_SIZE,
   blockUsersAndCloseSockets,
@@ -43,6 +44,97 @@ export function emailDomainMatchesBlacklist(
 }
 
 /**
+ * Restricts candidate rows to stored `email_domain` values whose user host can
+ * match the blacklist. The filter is a deliberate superset: the exact host
+ * match still happens in Node so sibling hosts sharing a registrable domain are
+ * excluded accurately.
+ *
+ * The matched domain list is built inside SQL with an index skip scan over
+ * `IDX_kilocode_users_active_non_admin_email_domain_email`. Comparing the
+ * lowercased stored domain against two deduplicated text[] parameters keeps the
+ * bind count constant while matching exact entries, entries below the
+ * registrable domain, and strict subdomain rows on label boundaries. Legacy
+ * rows with a null `email_domain` stay eligible, and `.invalid` fallback rows
+ * are matched through the blacklist-derived candidates instead of a scan.
+ */
+function blacklistedEmailDomainFilter(blacklist: ReadonlySet<string>): SQL {
+  const candidateDomains = new Set<string>();
+  const suffixTargets = new Set<string>();
+  for (const domain of blacklist) {
+    candidateDomains.add(domain);
+    suffixTargets.add(domain);
+    // `extractEmailDomain` stores unresolved hosts as `<host>.invalid`. The
+    // host can still fall under a resolvable blacklist entry, so admit both
+    // exact and subdomain fallback rows through the same indexed predicate.
+    candidateDomains.add(`${domain}.invalid`);
+    suffixTargets.add(`${domain}.invalid`);
+    const registrable = extractEmailDomain(`@${domain}`);
+    if (registrable === null) continue;
+    candidateDomains.add(registrable);
+  }
+
+  const matchedDomainsSql = sql`ARRAY(
+    WITH RECURSIVE
+      candidate_domains(domain) AS (
+        SELECT DISTINCT lower(candidate.value)
+        FROM unnest(${sql.param([...candidateDomains])}::text[]) AS candidate(value)
+      ),
+      suffix_domains(domain) AS (
+        SELECT DISTINCT lower(suffix.value)
+        FROM unnest(${sql.param([...suffixTargets])}::text[]) AS suffix(value)
+      ),
+      distinct_domains(email_domain) AS (
+        (
+          SELECT ${kilocode_users.email_domain}
+          FROM ${kilocode_users}
+          WHERE ${unblockedUserCondition}
+            AND ${blockableUserCondition()}
+            AND ${kilocode_users.email_domain} IS NOT NULL
+          ORDER BY ${kilocode_users.email_domain}
+          LIMIT 1
+        )
+        UNION ALL
+        SELECT next_domain.email_domain
+        FROM distinct_domains
+        CROSS JOIN LATERAL (
+          SELECT ${kilocode_users.email_domain}
+          FROM ${kilocode_users}
+          WHERE ${unblockedUserCondition}
+            AND ${blockableUserCondition()}
+            AND ${kilocode_users.email_domain} > distinct_domains.email_domain
+          ORDER BY ${kilocode_users.email_domain}
+          LIMIT 1
+        ) AS next_domain
+      ),
+      domain_suffixes(email_domain, suffix) AS (
+        SELECT dd.email_domain, lower(dd.email_domain)
+        FROM distinct_domains dd
+        UNION ALL
+        SELECT ds.email_domain, substring(ds.suffix from strpos(ds.suffix, '.') + 1)
+        FROM domain_suffixes ds
+        WHERE strpos(ds.suffix, '.') > 0
+      )
+    SELECT DISTINCT matched.email_domain
+    FROM (
+      SELECT dd.email_domain
+      FROM distinct_domains dd
+      JOIN candidate_domains candidate ON candidate.domain = lower(dd.email_domain)
+      UNION
+      SELECT ds.email_domain
+      FROM domain_suffixes ds
+      JOIN suffix_domains suffix ON suffix.domain = ds.suffix
+    ) AS matched
+  )::text[]`;
+
+  return (
+    or(
+      sql`${kilocode_users.email_domain} = ANY(${matchedDomainsSql})`,
+      isNull(kilocode_users.email_domain)
+    ) ?? sql`false`
+  );
+}
+
+/**
  * Blockable, unblocked users grouped by email host, limited to hosts that match
  * the blacklist.
  *
@@ -50,10 +142,9 @@ export function emailDomainMatchesBlacklist(
  * stored `email_domain` holds only the registrable domain, so an entry below it
  * (`mail.example.com`) never matches that column, and it is null on old rows.
  *
- * Matching every blacklist entry against every user is not viable: an imported
- * blocklist makes `LIKE ANY (patterns)` exceed the statement timeout. The users
- * table holds far fewer distinct email hosts than rows, so one grouped scan plus
- * an in-process label match returns quickly.
+ * The SQL filter narrows candidates through the partial covering index before
+ * grouping, and the in-process label match keeps the exact host semantics for
+ * sibling hosts and legacy rows.
  */
 export async function findBlacklistedEmailHosts(
   domains: string[],
@@ -69,7 +160,14 @@ export async function findBlacklistedEmailHosts(
       count: sql<number>`count(*)`.mapWith(Number),
     })
     .from(kilocode_users)
-    .where(and(unblockedUserCondition, blockableUserCondition(), hasLocalPartSql))
+    .where(
+      and(
+        unblockedUserCondition,
+        blockableUserCondition(),
+        hasLocalPartSql,
+        blacklistedEmailDomainFilter(blacklist)
+      )
+    )
     .groupBy(emailHostSql, kilocode_users.email_domain);
 
   return rows.filter(row => emailDomainMatchesBlacklist(row.email_host, blacklist));
@@ -106,7 +204,7 @@ export function blacklistedHostCondition(
  * domain block would lock the acting admin out with no way to undo it.
  */
 export function blockableUserCondition(): SQL {
-  return eq(kilocode_users.is_admin, false);
+  return sql`${kilocode_users.is_admin} = false`;
 }
 
 export type BlockBlacklistedDomainsBackfillResponse = {
@@ -118,7 +216,7 @@ export type BlockBlacklistedDomainsBackfillResponse = {
 const BATCHES_PER_REQUEST = 50;
 const BACKFILL_WORK_BUDGET_MS = 120_000;
 const DB_AND_AUDIT_RESERVE_MS = 30_000;
-const BLOCKED_REASON = 'domainblocked';
+export const BLOCKED_REASON = 'domainblocked';
 
 export async function backfillBlockBlacklistedDomainsBatch(params: {
   /** Null records a scheduled system block. */

@@ -105,3 +105,42 @@ describe('buildModelRoutePolicies', () => {
     expect(policy(providers, undefined, ['own-key'])?.inferenceRegions).toEqual([]);
   });
 });
+
+describe('kiloByokOnlyOfferings', () => {
+  function countingRule() {
+    let scans = 0;
+    const includes = ['vendor/'];
+    Object.defineProperty(includes, '0', {
+      get() {
+        scans += 1;
+        return 'vendor/';
+      },
+    });
+    return {
+      rule: { includes, excludes: [':free'], providers: ['p1', 'p1', 'p2'] },
+      scans: () => scans,
+    };
+  }
+
+  it('resolves a model provider set once across repeated checks', () => {
+    const { rule, scans } = countingRule();
+    const isByokOnly = kiloByokOnlyOfferings([rule]);
+
+    expect(isByokOnly('vendor/model', 'p1')).toBe(true);
+    expect(isByokOnly('vendor/model', 'p2')).toBe(true);
+    expect(isByokOnly('vendor/model', 'other')).toBe(false);
+    expect(isByokOnly('vendor/model:free', 'p1')).toBe(false);
+    expect(isByokOnly('vendor/model:free', 'other')).toBe(false);
+
+    expect(scans()).toBe(2);
+  });
+
+  it('keeps rule sets independent', () => {
+    const first = kiloByokOnlyOfferings([{ includes: ['vendor/'], providers: ['p1'] }]);
+    const second = kiloByokOnlyOfferings([{ includes: ['vendor/'], providers: ['p2'] }]);
+    expect(first('vendor/model', 'p1')).toBe(true);
+    expect(first('vendor/model', 'p2')).toBe(false);
+    expect(second('vendor/model', 'p1')).toBe(false);
+    expect(second('vendor/model', 'p2')).toBe(true);
+  });
+});

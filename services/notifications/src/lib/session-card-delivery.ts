@@ -27,6 +27,7 @@ import {
 } from '@kilocode/notifications';
 
 import type { LiveActivityPriority } from './apns-live-activity';
+import { diagnosticMessageAcrossRpc } from './diagnostic-error';
 import type { ExpoPushMessage } from './expo-push';
 import type { GlanceableApnsContentState } from './glanceable-delivery';
 
@@ -334,6 +335,18 @@ async function sendPlanned(
   );
 }
 
+/** Only an allowlisted HTTP transport status from an error is safe to log. */
+function boundedTransportStatus(reason: unknown): number | undefined {
+  if (typeof reason !== 'object' || reason === null) return undefined;
+  for (const field of ['statusCode', 'status', 'httpStatus'] as const) {
+    const value = (reason as Record<string, unknown>)[field];
+    if (typeof value === 'number' && Number.isInteger(value) && value >= 100 && value <= 599) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Push every followed session card in one scope, on both platforms. A card
  * whose session the build did not read (a card followed while the build ran)
@@ -387,8 +400,26 @@ export async function deliverSessionCards(
       else await deps.sessionCardMemory?.put(target.key, plan.content);
     })
   );
-  const failed = results.filter(result => result.status === 'rejected').length;
+  const failures = new Map<string, number>();
+  for (const result of results) {
+    if (result.status !== 'rejected') continue;
+    const label = diagnosticMessageAcrossRpc('session_card_delivery', result.reason);
+    const status = boundedTransportStatus(result.reason);
+    const key =
+      status === undefined || label.includes(`status=${status}`)
+        ? label
+        : `${label}; status=${status}`;
+    failures.set(key, (failures.get(key) ?? 0) + 1);
+  }
+  const failed = [...failures.values()].reduce((total, count) => total + count, 0);
   if (failed > 0) {
-    console.warn('Some session card sends failed', { attempted: sends.length, failed });
+    const boundedFailures = Object.fromEntries(
+      [...failures.entries()].sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    );
+    console.warn('Some session card sends failed', {
+      attempted: sends.length,
+      failed,
+      failures: boundedFailures,
+    });
   }
 }

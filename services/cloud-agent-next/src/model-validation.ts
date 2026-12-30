@@ -19,6 +19,7 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { DEFAULT_BACKEND_URL } from './constants.js';
 import { logger } from './logger.js';
 import { modelValidationAudience } from './model-validation-audience.js';
+import { currentTraceContext, traceHeaders, traceLogFields } from './trace.js';
 import { dispatchedKilocodeModelId } from './persistence/model-utils.js';
 import type { PersistenceEnv } from './persistence/types.js';
 
@@ -122,6 +123,7 @@ function logValidationAttemptFailure(
       attempt,
       failureCategory,
       ...(httpStatus === undefined ? {} : { httpStatus }),
+      ...traceLogFields(currentTraceContext()),
     })
     .warn('Model validation attempt failed');
 }
@@ -250,6 +252,9 @@ function requestHeaders(context: EffectiveCatalogContext): Headers {
   if (context.token) headers.set('Authorization', `Bearer ${context.token}`);
   if (context.organizationId) {
     headers.set('X-KiloCode-OrganizationId', context.organizationId);
+  }
+  for (const [name, value] of Object.entries(traceHeaders(currentTraceContext()))) {
+    headers.set(name, value);
   }
   return headers;
 }
@@ -654,6 +659,7 @@ export async function assertKiloModelAvailable(
     model: modelId,
     responseClass: result.type,
     elapsedMs: Date.now() - startTime,
+    ...traceLogFields(currentTraceContext()),
   };
 
   if (result.type === 'valid') {

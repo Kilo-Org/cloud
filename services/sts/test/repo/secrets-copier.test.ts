@@ -21,13 +21,9 @@ import {
   readUserDataExportSecret,
 } from '../../../user-data-export/src/secrets';
 import { testSts as exportSts } from '../../../user-data-export/src/sts-test-fixture';
+import { parsePolicySources } from '../../src/policy/load';
 import { PolicySchema, type Policy } from '../../src/policy/schema';
-import {
-  repoRoot,
-  SHARED_SECRET_NAMES,
-  shippedPolicyDocuments,
-  shippedPolicySources,
-} from './repo';
+import { repoRoot, SHARED_SECRET_NAMES, shippedPolicySources } from './repo';
 import { parseWorkerConfig } from './worker-configs';
 
 /** No policy secret may carry an environment suffix (src/policy/schema.ts): the folder picks it. */
@@ -55,7 +51,7 @@ const readWorkerConfig = (path: string) =>
 
 function shippedPolicies(): Map<string, Policy> {
   return new Map(
-    shippedPolicyDocuments().map(({ document }) => {
+    Object.values(parsePolicySources(shippedPolicySources())).map(document => {
       const policy = PolicySchema.parse(document);
       return [policy.workload, policy] as const;
     })

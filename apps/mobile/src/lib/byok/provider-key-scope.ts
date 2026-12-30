@@ -45,6 +45,11 @@ export type ProviderKeyPermissions = Readonly<{
    * the caller's own.
    */
   canEdit: boolean;
+  /**
+   * Reordering takes `ORGANIZATION_MANAGE_ROLES` on the server, so a billing
+   * manager can edit organization keys without being offered priority controls.
+   */
+  canReorder: boolean;
 }>;
 
 /**
@@ -57,9 +62,12 @@ export function providerKeyPermissions(
   role: OrganizationRole | undefined
 ): ProviderKeyPermissions {
   if (scope.kind === 'personal') {
-    return { canEdit: true };
+    return { canEdit: true, canReorder: true };
   }
-  return { canEdit: canManageOrganizationBilling(role) };
+  return {
+    canEdit: canManageOrganizationBilling(role),
+    canReorder: canManageOrganization(role),
+  };
 }
 
 /**

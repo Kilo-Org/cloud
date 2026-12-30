@@ -37,3 +37,17 @@ export function isSuccessfulSignedInDevicesData(
 export function signedInDevicesStaleTime(data: SignedInDevicesLoad | undefined): number {
   return isSuccessfulSignedInDevicesData(data) ? SIGNED_IN_DEVICES_STALE_TIME_MS : 0;
 }
+
+/**
+ * Remove a single revoked device from a cached ready list without refetching. Non-ready states
+ * and ready lists that do not contain the sid are returned untouched by reference.
+ */
+export function removeSignedInDevice(
+  current: SignedInDevicesLoad | undefined,
+  sid: string
+): SignedInDevicesLoad | undefined {
+  if (current?.status !== 'ready') return current;
+  const devices = current.devices.filter(device => device.sid !== sid);
+  if (devices.length === current.devices.length) return current;
+  return devices.length === 0 ? { status: 'empty' } : { ...current, devices };
+}

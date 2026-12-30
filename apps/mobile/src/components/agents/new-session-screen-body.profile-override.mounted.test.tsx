@@ -2,9 +2,26 @@
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
+
 import { NewSessionScreenBody } from './new-session-screen-body';
 
 type ModeOption = { value: string; label: string; description: string };
+type FixtureModelOption = {
+  id: string;
+  name: string;
+  variants: string[];
+  isPreferred: boolean;
+  isFree?: boolean;
+  hasUserByokAvailable?: boolean;
+};
+type FixtureModelView = {
+  selectedValue: string;
+  selectedVariant: string;
+  options: SessionModelOption[];
+  isSelectionUnavailable: boolean;
+  spawnSelection: null;
+};
 type CapturedFormProps = {
   mode: string;
   customOptions: ModeOption[];
@@ -12,10 +29,19 @@ type CapturedFormProps = {
   modelLockLabel?: string;
   model: string;
   selectedProfileId: string | null;
+  eligibilityNotice: {
+    balance: number;
+    minimumBalance: number;
+    onAddCredits: () => void;
+  } | null;
+  isStartDisabled: boolean;
+  startBlockedReason: string | null;
   onSelectProfile: (id: string | null) => void;
   onModeChange: (mode: string) => void;
   onChangeRunOnInstance: (next: { connectionId: string } | null) => void;
 };
+
+const routerPush = vi.hoisted(() => vi.fn());
 
 const formProps = vi.hoisted(() => ({
   current: null as CapturedFormProps | null,
@@ -50,6 +76,13 @@ const fixture = vi.hoisted(() => {
     ],
     'profile-other': [{ slug: 'other-agent', name: 'Other Agent', config: {} }],
   };
+  const defaultModelView: FixtureModelView = {
+    selectedValue: 'default/model',
+    selectedVariant: '',
+    options: [],
+    isSelectionUnavailable: false,
+    spawnSelection: null,
+  };
   return {
     profiles: [
       profile('profile-default', true),
@@ -59,6 +92,10 @@ const fixture = vi.hoisted(() => {
     agentsByProfile,
     initialMode: 'code' as string,
     cliAgents: [] as { slug: string; name: string }[],
+    balance: 1 as number | undefined,
+    models: [] as FixtureModelOption[],
+    defaultModelView,
+    modelView: { ...defaultModelView },
   };
 });
 
@@ -79,6 +116,13 @@ function idleQuery(data?: unknown) {
 vi.mock('@tanstack/react-query', () => ({
   useQuery: (options: { queryKey?: unknown[] }) => {
     const key = Array.isArray(options.queryKey) ? options.queryKey[0] : undefined;
+    if (Array.isArray(key) && key[0] === 'user' && key[1] === 'getContextBalance') {
+      return idleQuery(
+        fixture.balance === undefined
+          ? undefined
+          : { balance: fixture.balance, isDepleted: fixture.balance <= 0 }
+      );
+    }
     if (key === 'agentProfiles.list') {
       return idleQuery(fixture.profiles);
     }
@@ -101,6 +145,24 @@ vi.mock('@/lib/trpc', () => ({
     activeSessions: {
       listInstances: {
         queryOptions: () => ({ queryKey: ['activeSessions.listInstances'] }),
+      },
+    },
+    user: {
+      getContextBalance: {
+        queryOptions: ({ organizationId }: { organizationId?: string } = {}) => ({
+          queryKey: [
+            ['user', 'getContextBalance'],
+            {
+              input: organizationId === undefined ? {} : { organizationId },
+              type: 'query',
+            },
+          ],
+          queryFn: () =>
+            Promise.resolve({
+              balance: fixture.balance ?? 0,
+              isDepleted: (fixture.balance ?? 0) <= 0,
+            }),
+        }),
       },
     },
   }),
@@ -180,13 +242,7 @@ vi.mock('@/components/agents/use-new-session-creator', () => ({
 }));
 
 vi.mock('@/components/agents/new-session-model-view', () => ({
-  resolveNewSessionModelView: () => ({
-    selectedValue: 'default/model',
-    selectedVariant: '',
-    options: [],
-    isSelectionUnavailable: false,
-    spawnSelection: null,
-  }),
+  resolveNewSessionModelView: () => fixture.modelView,
 }));
 
 vi.mock('@/components/agents/new-session-prompt-seed', () => ({
@@ -254,7 +310,7 @@ vi.mock('@/lib/use-new-session-repos', () => ({
 
 vi.mock('@/lib/hooks/use-available-models', () => ({
   useAvailableModels: () => ({
-    models: [],
+    models: fixture.models,
     isLoading: false,
     isError: false,
     isFetching: false,
@@ -321,6 +377,7 @@ vi.mock('@/lib/hooks/use-single-push-route', () => ({
 }));
 
 vi.mock('@kilocode/cloud-agent-sdk/session-model-options', () => ({
+  buildSessionModelCatalogRows: () => [],
   createRemoteModelOverride: () => null,
 }));
 
@@ -501,7 +558,7 @@ vi.mock('react-native', () => ({
 vi.mock('expo-router', () => ({
   useLocalSearchParams: () => ({}),
   usePreventRemove: vi.fn(),
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: routerPush }),
 }));
 
 vi.mock('@expo/react-native-action-sheet', () => ({
@@ -530,6 +587,10 @@ afterEach(() => {
   formProps.current = null;
   fixture.initialMode = 'code';
   fixture.cliAgents = [];
+  fixture.balance = 1;
+  fixture.models = [];
+  fixture.modelView = { ...fixture.defaultModelView };
+  routerPush.mockReset();
 });
 
 describe('NewSessionScreenBody profile override', () => {
@@ -604,6 +665,106 @@ describe('NewSessionScreenBody profile override', () => {
       'override-agent',
     ]);
     expect(formProps.current?.mode).toBe('inherited-agent');
+  });
+
+  it('shows the limited-access notice and blocks Start for a paid persisted selection', () => {
+    fixture.balance = 0.25;
+    fixture.models = [
+      {
+        id: 'default/model',
+        name: 'Default',
+        variants: [],
+        isPreferred: false,
+        isFree: false,
+        hasUserByokAvailable: false,
+      },
+    ];
+    act(() => {
+      renderer = TestRenderer.create(<NewSessionScreenBody />);
+    });
+
+    expect(formProps.current?.eligibilityNotice).toMatchObject({
+      balance: 0.25,
+      minimumBalance: 1,
+    });
+    expect(formProps.current?.isStartDisabled).toBe(true);
+    expect(formProps.current?.startBlockedReason).toBe(
+      'agentChat.newSession.limitedAccessModelBlocked'
+    );
+
+    act(() => {
+      formProps.current?.eligibilityNotice?.onAddCredits();
+    });
+    expect(routerPush).toHaveBeenCalledWith('/(app)/credits');
+  });
+
+  it('keeps Start available when a free selection is active under limited access', () => {
+    fixture.balance = 0.25;
+    fixture.models = [
+      {
+        id: 'default/model',
+        name: 'Default',
+        variants: [],
+        isPreferred: false,
+        isFree: true,
+      },
+    ];
+    act(() => {
+      renderer = TestRenderer.create(<NewSessionScreenBody />);
+    });
+
+    expect(formProps.current?.eligibilityNotice).not.toBeNull();
+    expect(formProps.current?.isStartDisabled).toBe(false);
+    expect(formProps.current?.startBlockedReason).toBeNull();
+  });
+
+  it('names the pinned agent when its paid model is blocked under limited access', () => {
+    fixture.balance = 0.25;
+    fixture.models = [
+      {
+        id: 'paid/model',
+        name: 'Paid',
+        variants: [],
+        isPreferred: false,
+        isFree: false,
+        hasUserByokAvailable: false,
+      },
+    ];
+    act(() => {
+      renderer = TestRenderer.create(<NewSessionScreenBody />);
+    });
+    act(() => {
+      formProps.current?.onSelectProfile('profile-override');
+      formProps.current?.onModeChange('override-agent');
+    });
+
+    expect(formProps.current?.startBlockedReason).toBe(
+      'agentChat.newSession.limitedAccessPinnedModelBlocked'
+    );
+  });
+
+  it('omits the notice and skips model blocking on a remote target', () => {
+    fixture.balance = 0.25;
+    fixture.models = [
+      {
+        id: 'default/model',
+        name: 'Default',
+        variants: [],
+        isPreferred: false,
+        isFree: false,
+        hasUserByokAvailable: false,
+      },
+    ];
+    act(() => {
+      renderer = TestRenderer.create(<NewSessionScreenBody />);
+    });
+    act(() => {
+      formProps.current?.onChangeRunOnInstance({ connectionId: 'conn-1' });
+    });
+
+    expect(formProps.current?.eligibilityNotice).toBeNull();
+    expect(formProps.current?.isStartDisabled).toBe(false);
+    expect(formProps.current?.startBlockedReason).toBeNull();
   });
 
   it('does not offer the Cloud override profile agents on a computer target', () => {

@@ -36,7 +36,7 @@ jobs:
   # object for the same build key and runs with the upload job's identity, so
   # `build` keeps its steps free of any OIDC credential.
   probe:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -285,7 +285,7 @@ jobs:
     # success to publish. `!cancelled()` is a status check, so a failed probe does not skip the
     # job through an implicit success() on `needs`.
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.probe.outputs.exists != 'true' }}
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read

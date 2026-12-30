@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { AUDIT_QUEUE_PREFIX, AuditEventSchema, type AuditEvent } from './audit';
+import { STS_ENVIRONMENTS, type StsEnvironment } from './bundle';
 
 /**
  * The C4 completion receipt (`docs/token-issuance-policy.md`, "C4 completed issuance evidence"):
@@ -26,8 +27,8 @@ export const CREDENTIAL_ISSUANCE_QUEUES = {
   },
 } as const;
 
-export const CREDENTIAL_ISSUANCE_ENVIRONMENTS = ['production', 'development'] as const;
-export type CredentialIssuanceEnvironment = (typeof CREDENTIAL_ISSUANCE_ENVIRONMENTS)[number];
+export const CREDENTIAL_ISSUANCE_ENVIRONMENTS = STS_ENVIRONMENTS;
+export type CredentialIssuanceEnvironment = StsEnvironment;
 
 /** The retry dimension of a UTS authorization-code issuance receipt. */
 export const CREDENTIAL_ISSUANCE_RETRIES = ['initial', 'code_retry'] as const;

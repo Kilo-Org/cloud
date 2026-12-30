@@ -2,11 +2,18 @@ import { describe, expect, it } from '@jest/globals';
 import { getTableColumns } from 'drizzle-orm';
 import { PgDialect, type PgTable } from 'drizzle-orm/pg-core';
 
-import { auto_routing_usage_hourly, usage_daily, usage_hourly } from './schema';
+import {
+  auto_routing_usage_hourly,
+  leaderboard_usage_daily,
+  usage_daily,
+  usage_hourly,
+} from './schema';
 import {
   AUTO_ROUTING_BIGINT_MEASURES,
   AUTO_ROUTING_SAVINGS_MEASURES,
   AUTO_ROUTING_TASK_DIMENSIONS,
+  LEADERBOARD_USAGE_DIMENSIONS,
+  LEADERBOARD_USAGE_MEASURES,
   USAGE_DAILY_DIMENSIONS,
   USAGE_DAILY_MEASURES,
   USAGE_HOURLY_SETTLE_MS,
@@ -51,6 +58,14 @@ describe('usage rollup contract', () => {
 
     expect(new Set(listed).size).toBe(listed.length);
     expect([...listed].sort()).toEqual([...schemaColumns].sort());
+  });
+
+  it('covers every non-day leaderboard_usage_daily column exactly once', () => {
+    expect([...LEADERBOARD_USAGE_DIMENSIONS, ...LEADERBOARD_USAGE_MEASURES].sort()).toEqual(
+      Object.keys(getTableColumns(leaderboard_usage_daily))
+        .filter(name => name !== 'day')
+        .sort()
+    );
   });
 
   it('keeps the shared manifests aligned with the hourly, daily, and routing schemas', () => {

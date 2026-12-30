@@ -34,7 +34,6 @@ const browserEnv = {
   VERCEL_ENV: process.env.VERCEL_ENV,
   VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
 };
-const hold = process.env.UTS_WEB_AUTHORITY_HOLD;
 const actor = 'system:proof';
 const fixtureIds: string[] = [];
 
@@ -58,7 +57,6 @@ async function insertTestUser() {
 
 beforeEach(() => {
   enableBrowserSessions();
-  process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
 });
 
 afterEach(async () => {
@@ -68,8 +66,6 @@ afterEach(async () => {
   else process.env.VERCEL_ENV = browserEnv.VERCEL_ENV;
   if (browserEnv.VERCEL_TARGET_ENV === undefined) delete process.env.VERCEL_TARGET_ENV;
   else process.env.VERCEL_TARGET_ENV = browserEnv.VERCEL_TARGET_ENV;
-  if (hold === undefined) delete process.env.UTS_WEB_AUTHORITY_HOLD;
-  else process.env.UTS_WEB_AUTHORITY_HOLD = hold;
   const ids = fixtureIds.splice(0);
   if (ids.length === 0) return;
   await db.delete(uts_account_import_outbox).where(inArray(uts_account_import_outbox.user_id, ids));

@@ -5,7 +5,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { type ImageResult } from 'expo-image-manipulator';
 
 import { i18n } from '@/i18n';
-import { AGENT_ATTACHMENT_MAX_BYTES } from './constants';
+import { AGENT_ATTACHMENT_MAX_BYTES, AGENT_ATTACHMENT_MAX_FILES } from './constants';
+import { createAttachmentProgressStore } from './attachment-progress-store';
 import {
   type AgentAttachment,
   type AgentAttachmentSubmissionPayload,
@@ -2531,5 +2532,228 @@ describe('local delivery', () => {
     });
     expect(hoisted.announcingToastError).toHaveBeenCalledWith(i18n.t(key));
     renderer.unmount();
+  });
+});
+
+function waitForFrame(): Promise<void> {
+  return new Promise(resolve => {
+    setTimeout(resolve, 0);
+  });
+}
+
+describe('useAgentAttachmentUpload — live progress store', () => {
+  let progressCallback: ((progress: number) => void) | undefined = undefined;
+  let resolveControlled: ((value: { key: string }) => void) | undefined = undefined;
+  let rejectControlled: ((reason?: unknown) => void) | undefined = undefined;
+
+  beforeEach(() => {
+    hoisted.uploadOne.mockReset();
+    hoisted.releasePendingUploads.mockClear();
+    hoisted.measureLocalSize.mockReset();
+    hoisted.measureLocalSize.mockResolvedValue(1024);
+    hoisted.announcingToastError.mockClear();
+    hoisted.announceForA11y.mockClear();
+    hoisted.cancel.mockReset();
+    hoisted.fileDelete.mockReset();
+    hoisted.deletedUris.clear();
+    progressCallback = undefined;
+    resolveControlled = undefined;
+    rejectControlled = undefined;
+    hoisted.uploadOne.mockImplementation((args: { onProgress?: (progress: number) => void }) => {
+      progressCallback = args.onProgress;
+      return new Promise<{ key: string }>((resolve, reject) => {
+        resolveControlled = resolve;
+        rejectControlled = reject;
+      });
+    });
+  });
+
+  it('publishes coalesced progress through the per-attachment store without committing attachment state', async () => {
+    const renderer = await mountHook();
+    await addDocument();
+    const id = hookApi().attachments[0]?.id;
+    if (!id) {
+      throw new Error('attachment id missing');
+    }
+    const store = hookApi().progressStore;
+    const snapshots: (number | null)[] = [];
+    const unsubscribe = store.subscribe(id, () => {
+      snapshots.push(store.getSnapshot(id, null));
+    });
+    const attachmentList = hookApi().attachments;
+
+    await act(async () => {
+      progressCallback?.(0.2);
+      progressCallback?.(0.5);
+      progressCallback?.(0.8);
+      await waitForFrame();
+    });
+
+    // One coalesced tick reached the store, and the attachment authority kept
+    // its exact array/object identity (no host render was committed).
+    expect(snapshots).toEqual([0.8]);
+    expect(store.getSnapshot(id, null)).toBe(0.8);
+    expect(hookApi().attachments).toBe(attachmentList);
+    expect(hookApi().attachments[0]?.progress).toBe(0);
+
+    // Completion cancels a pending tick and publishes the terminal snapshot;
+    // the stale scheduled frame cannot win afterward.
+    await act(async () => {
+      progressCallback?.(0.95);
+      resolveControlled?.({ key: 'org/2026/08/uuid/doc.pdf' });
+      await settle();
+      await waitForFrame();
+    });
+
+    expect(store.getSnapshot(id, null)).toBe(1);
+    expect(hookApi().attachments[0]).toMatchObject({ status: 'uploaded', progress: 1 });
+    expect(snapshots.at(-1)).toBe(1);
+
+    unsubscribe();
+    renderer.unmount();
+    expect(store.size()).toBe(0);
+  });
+
+  it('starts a retry at zero, fences old ticks, and publishes the terminal failure snapshot', async () => {
+    const renderer = await mountHook();
+    await addDocument();
+    const id = hookApi().attachments[0]?.id;
+    if (!id) {
+      throw new Error('attachment id missing');
+    }
+    const store = hookApi().progressStore;
+    const oldProgress = progressCallback;
+    const oldReject = rejectControlled;
+    const observed: (number | null)[] = [];
+    const unsubscribe = store.subscribe(id, () => {
+      observed.push(store.getSnapshot(id, null));
+    });
+
+    await act(async () => {
+      oldReject?.(new TypeError('Network request failed'));
+      await settle();
+    });
+    expect(store.getSnapshot(id, null)).toBeNull();
+    expect(hookApi().attachments[0]).toMatchObject({ status: 'error', progress: null });
+
+    // Retry publishes zero immediately and starts a fresh attempt.
+    await act(async () => {
+      hookApi().retryAttachment(id);
+      await settle();
+    });
+    const newReject = rejectControlled;
+    expect(store.getSnapshot(id, null)).toBe(0);
+    expect(hookApi().attachments[0]?.status).toBe('uploading');
+
+    // The old attempt's late tick is fenced out.
+    await act(async () => {
+      oldProgress?.(0.6);
+      await waitForFrame();
+    });
+    expect(store.getSnapshot(id, null)).toBe(0);
+
+    // The new attempt's tick reaches the store, then a failure publishes the
+    // terminal indeterminate snapshot and drops a pending stale tick.
+    await act(async () => {
+      progressCallback?.(0.4);
+      await waitForFrame();
+    });
+    expect(store.getSnapshot(id, null)).toBe(0.4);
+    await act(async () => {
+      progressCallback?.(0.7);
+      newReject?.(new TypeError('Network request failed'));
+      await settle();
+      await waitForFrame();
+    });
+    expect(store.getSnapshot(id, null)).toBeNull();
+    expect(hookApi().attachments[0]).toMatchObject({ status: 'error', progress: null });
+    expect(observed.at(-1)).toBeNull();
+
+    unsubscribe();
+    renderer.unmount();
+  });
+
+  it.each(['remove', 'reset', 'clearOptimistic', 'restoreFileParts'] as const)(
+    'retires progress entries and subscriptions on %s',
+    async lifecycle => {
+      const renderer = await mountHook();
+      await addDocument();
+      const id = hookApi().attachments[0]?.id;
+      if (!id) {
+        throw new Error('attachment id missing');
+      }
+      const store = hookApi().progressStore;
+      let notified = 0;
+      store.subscribe(id, () => {
+        notified += 1;
+      });
+      const lateProgress = progressCallback;
+
+      await act(async () => {
+        switch (lifecycle) {
+          case 'remove': {
+            hookApi().removeAttachment(id);
+            break;
+          }
+          case 'reset': {
+            hookApi().reset();
+            break;
+          }
+          case 'clearOptimistic': {
+            hookApi().clearOptimistic();
+            break;
+          }
+          case 'restoreFileParts': {
+            hookApi().restoreFileParts([
+              {
+                filename: 'restored.pdf',
+                mime: 'application/pdf',
+                url: 'https://r2.example.test/cloud-agent/msg-uuid-1/restored.pdf',
+              },
+            ]);
+            break;
+          }
+          default: {
+            break;
+          }
+        }
+        await settle();
+      });
+
+      expect(store.size()).toBe(0);
+      const notificationsBeforeLateTick = notified;
+      await act(async () => {
+        lateProgress?.(0.5);
+        await waitForFrame();
+      });
+      expect(store.size()).toBe(0);
+      expect(notified).toBe(notificationsBeforeLateTick);
+      renderer.unmount();
+    }
+  );
+
+  it('clears progress entries and subscriptions on unmount', async () => {
+    const renderer = await mountHook();
+    await addDocument();
+    const id = hookApi().attachments[0]?.id;
+    if (!id) {
+      throw new Error('attachment id missing');
+    }
+    const store = hookApi().progressStore;
+    store.subscribe(id, () => undefined);
+    expect(store.size()).toBe(1);
+
+    renderer.unmount();
+    expect(store.size()).toBe(0);
+  });
+
+  it('bounds stored entries by the attachment limit', () => {
+    const store = createAttachmentProgressStore(AGENT_ATTACHMENT_MAX_FILES);
+    for (let index = 0; index < AGENT_ATTACHMENT_MAX_FILES + 3; index += 1) {
+      store.publish(`id-${index}`, index / 10);
+    }
+    expect(store.size()).toBe(AGENT_ATTACHMENT_MAX_FILES);
+    expect(store.getSnapshot('id-0', null)).toBeNull();
+    expect(store.getSnapshot(`id-${AGENT_ATTACHMENT_MAX_FILES + 2}`, null)).toBe(0.7);
   });
 });

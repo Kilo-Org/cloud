@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import { getShareFailureKind, shareLocalFile } from '@/lib/share-remote-file';
 
 import { type AgentAttachment } from '@/lib/agent-attachments/use-agent-attachment-upload';
+import { createAttachmentProgressStore } from '@/lib/agent-attachments/attachment-progress-store';
 import type * as AttachmentChipDescription from '@/components/agents/attachment-chip-description';
 import { describeAttachmentChip } from '@/components/agents/attachment-chip-description';
 import { READ_CODE_CHARACTER_CAP } from '@/components/agents/mono-scroll-block-model';
@@ -1581,6 +1582,66 @@ describe('AttachmentPreviewStrip — chip render stability', () => {
       throw new Error('the uploading chip was not rendered');
     }
     expect(uploadingChip.props.accessibilityValue).toEqual({ min: 0, max: 100, now: 60 });
+
+    renderer.unmount();
+  });
+
+  it('subscribes only the affected chip to live progress ticks in the store', async () => {
+    const store = createAttachmentProgressStore(5);
+    const first = makeAttachment({ id: 'a1', filename: 'a.pdf' });
+    const uploading = makeAttachment({
+      id: 'a2',
+      filename: 'b.pdf',
+      status: 'uploading',
+      progress: 0,
+    });
+    const third = makeAttachment({ id: 'a3', filename: 'c.pdf' });
+    const element = createElement(AttachmentPreviewStrip, {
+      attachments: [first, uploading, third],
+      progressStore: store,
+      onRemove: () => undefined,
+      onRetry: () => undefined,
+      onMove: () => undefined,
+      onReorder: () => undefined,
+    });
+    const renderer = await (async () => {
+      const ref: { current?: Renderer } = {};
+      await act(async () => {
+        await Promise.resolve();
+        ref.current = TestRenderer.create(element);
+      });
+      if (!ref.current) {
+        throw new Error('renderer was not created');
+      }
+      return ref.current;
+    })();
+    vi.mocked(describeAttachmentChip).mockClear();
+
+    await act(() => {
+      store.publish('a2', 0.42);
+    });
+
+    // Only the chip whose id was published renders and re-reads its progress.
+    expect(vi.mocked(describeAttachmentChip)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(describeAttachmentChip).mock.calls[0]?.[0]).toMatchObject({
+      filename: 'b.pdf',
+      progress: 0.42,
+    });
+    expect(chipBodies(renderer.root)[1]?.props.accessibilityValue).toEqual({
+      min: 0,
+      max: 100,
+      now: 42,
+    });
+
+    // A terminal indeterminate snapshot removes the determinate value and marks
+    // the same chip busy without rendering its siblings.
+    vi.mocked(describeAttachmentChip).mockClear();
+    await act(() => {
+      store.publish('a2', null);
+    });
+    expect(vi.mocked(describeAttachmentChip)).toHaveBeenCalledTimes(1);
+    expect(chipBodies(renderer.root)[1]?.props.accessibilityValue).toBeUndefined();
+    expect(chipBodies(renderer.root)[1]?.props.accessibilityState).toEqual({ busy: true });
 
     renderer.unmount();
   });

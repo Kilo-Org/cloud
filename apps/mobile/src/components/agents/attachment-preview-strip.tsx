@@ -37,6 +37,10 @@ import {
   type AgentAttachment,
   type AttachmentMoveDirection,
 } from '@/lib/agent-attachments/use-agent-attachment-upload';
+import {
+  type AttachmentProgressStore,
+  useAttachmentProgress,
+} from '@/lib/agent-attachments/attachment-progress-store';
 import { describeAttachmentChip } from '@/components/agents/attachment-chip-description';
 import { CenteredState } from '@/components/centered-state';
 import { ImageViewer } from '@/components/ui/image-viewer';
@@ -55,6 +59,11 @@ import {
 
 type Props = {
   attachments: AgentAttachment[];
+  /**
+   * Hook-instance live progress store. When absent, a chip renders the
+   * progress carried by its attachment (static fixture attachments).
+   */
+  progressStore?: AttachmentProgressStore;
   onRemove: (id: string) => void;
   onRetry: (id: string) => void;
   /** Move a chip one position. The composer wires this to `useAgentAttachmentUpload.moveAttachment`. */
@@ -222,6 +231,7 @@ type AttachmentChipProps = {
   attachment: AgentAttachment;
   index: number;
   count: number;
+  progressStore?: AttachmentProgressStore;
   /**
    * Chip-scoped controls take the attachment id, so the strip hands out one
    * function for every chip instead of a fresh closure per chip per render
@@ -245,6 +255,7 @@ const AttachmentChip = memo(function AttachmentChip({
   attachment,
   index,
   count,
+  progressStore,
   onRemove,
   onRetry,
   onMove,
@@ -270,11 +281,12 @@ const AttachmentChip = memo(function AttachmentChip({
   const isImage = attachment.kind === 'image';
   const isUploading = attachment.status === 'pending' || attachment.status === 'uploading';
   const isErrored = attachment.status === 'error';
+  const progress = useAttachmentProgress(progressStore, attachment.id, attachment.progress);
   const description = describeAttachmentChip({
     filename: attachment.filename,
     size: attachment.size,
     status: attachment.status,
-    progress: attachment.progress,
+    progress,
     terminal: attachment.terminal,
   });
 
@@ -447,11 +459,10 @@ const AttachmentChip = memo(function AttachmentChip({
   }
 
   const accessibilityValue =
-    isUploading && attachment.progress !== null
-      ? { min: 0, max: 100, now: Math.round(attachment.progress * 100) }
+    isUploading && progress !== null
+      ? { min: 0, max: 100, now: Math.round(progress * 100) }
       : undefined;
-  const accessibilityState =
-    isUploading && attachment.progress === null ? { busy: true } : undefined;
+  const accessibilityState = isUploading && progress === null ? { busy: true } : undefined;
 
   const imageThumbnail = imageFailed ? (
     <View className="h-full w-full items-center justify-center">
@@ -726,6 +737,7 @@ const AttachmentChip = memo(function AttachmentChip({
 
 export function AttachmentPreviewStrip({
   attachments,
+  progressStore,
   onRemove,
   onRetry,
   onMove,
@@ -796,6 +808,7 @@ export function AttachmentPreviewStrip({
             attachment={attachment}
             index={index}
             count={attachments.length}
+            progressStore={progressStore}
             onRemove={removeChip}
             onRetry={retryChip}
             onMove={moveChip}

@@ -121,6 +121,7 @@ export function NewSessionConfigureForm({
   onRefetchModels,
   onPrefillAttachments,
   shareId,
+  attachmentProgressStore,
   voiceInputSettlerRef,
   initialPrompt,
   showRunOnSelector,
@@ -304,6 +305,7 @@ export function NewSessionConfigureForm({
           onRefetchModels={onRefetchModels}
           onPrefillAttachments={onPrefillAttachments}
           shareId={shareId}
+          attachmentProgressStore={attachmentProgressStore}
           voiceInputSettlerRef={voiceInputSettlerRef}
           initialPrompt={initialPrompt}
           frameHeight={frameHeight}

@@ -6,6 +6,7 @@ import {
   type AgentAttachmentCandidate,
   type AttachmentMoveDirection,
 } from '@/lib/agent-attachments/use-agent-attachment-upload';
+import { type AttachmentProgressStore } from '@/lib/agent-attachments/attachment-progress-store';
 import { type ModelOption } from '@/lib/hooks/use-available-models';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 import { type ModelPickerSelection } from '@/lib/picker-bridge';
@@ -54,6 +55,8 @@ export type NewSessionPromptProps = {
   onRefetchModels: () => void;
   onPrefillAttachments: (candidates: AgentAttachmentCandidate[]) => Promise<void>;
   shareId?: string;
+  /** Live in-flight upload progress subscriptions for the attachment strip. */
+  attachmentProgressStore?: AttachmentProgressStore;
   voiceInputSettlerRef: RefObject<(() => Promise<boolean>) | null>;
   /** Optional initial prompt text seeded into the uncontrolled input once on mount. */
   initialPrompt?: string;

@@ -48,6 +48,10 @@ import {
   LocalImageError,
 } from '@/lib/agent-attachments/local-image';
 import { registerTempFile } from '@/lib/temp-file-registry';
+import {
+  type AttachmentProgressStore,
+  createAttachmentProgressStore,
+} from '@/lib/agent-attachments/attachment-progress-store';
 
 // Re-export only the types consumers import from this module.
 export type { AgentAttachment, AgentAttachmentSubmissionPayload, AgentAttachmentWire };
@@ -337,6 +341,8 @@ type UseAgentAttachmentUploadReturn = {
   hasUnclaimedAttachments: boolean;
   /** Upload every pending/retryable chip and return the payloads, or `{ ok: false }`. */
   uploadPending: () => Promise<UploadPendingResult>;
+  /** Hook-instance live progress subscriptions for in-flight uploads. */
+  progressStore: AttachmentProgressStore;
 };
 
 type UploadRunResult =
@@ -371,6 +377,15 @@ export function useAgentAttachmentUpload(
   // is removed when the upload settles (in `startUpload`'s finally) or when a
   // cancel runs. The modern task cancels synchronously, so a handle returns void.
   const cancelHandlesRef = useRef(new Map<string, () => void>());
+  // Per-attachment attempt tokens fence progress callbacks from an upload that
+  // was retried, removed, reset or replaced before its completion landed.
+  const uploadAttemptsRef = useRef(new Map<string, number>());
+  // Live in-flight progress is published per attachment, never into the
+  // attachment list, so a progress tick wakes only its own chip subscriber.
+  const progressStoreRef = useRef<AttachmentProgressStore | null>(null);
+  const progressStore =
+    progressStoreRef.current ??
+    (progressStoreRef.current = createAttachmentProgressStore(AGENT_ATTACHMENT_MAX_FILES));
 
   const cancelUpload = useCallback((id: string) => {
     const handle = cancelHandlesRef.current.get(id);
@@ -389,6 +404,7 @@ export function useAgentAttachmentUpload(
     isMountedRef.current = true;
     const handles = cancelHandlesRef.current;
     const liveIds = liveIdsRef.current;
+    const attempts = uploadAttemptsRef.current;
     return () => {
       isMountedRef.current = false;
       // Invalidate the live ids before cancelling so a cancel-triggered
@@ -398,8 +414,10 @@ export function useAgentAttachmentUpload(
       for (const id of handles.keys()) {
         cancelUpload(id);
       }
+      attempts.clear();
+      progressStore.clear();
     };
-  }, [cancelUpload]);
+  }, [cancelUpload, progressStore]);
 
   // Single commit point and the synchronous source of truth: the ref advances
   // here, before React renders, so a caller that reads the live list and then
@@ -438,14 +456,23 @@ export function useAgentAttachmentUpload(
     // eslint-disable-next-line typescript-eslint/promise-function-async -- returns run()'s promise so callers control the timing
     (attachment: AgentAttachment, path: string): Promise<UploadRunResult> => {
       const run = async (): Promise<UploadRunResult> => {
-        updateAttachment(attachment.id, {
+        const id = attachment.id;
+        const attempt = (uploadAttemptsRef.current.get(id) ?? 0) + 1;
+        uploadAttemptsRef.current.set(id, attempt);
+        const isCurrentAttempt = () =>
+          uploadAttemptsRef.current.get(id) === attempt && liveIdsRef.current.has(id);
+        updateAttachment(id, {
           status: 'uploading',
           error: undefined,
           terminal: undefined,
           progress: 0,
         });
+        progressStore.publish(id, 0);
         const progressCoalescer = createFrameCoalescer<number | null>(progress => {
-          updateAttachment(attachment.id, { progress });
+          if (!isCurrentAttempt()) {
+            return;
+          }
+          progressStore.publish(id, progress);
         });
         // Register the cancel handle BEFORE the presign `await` so a
         // remove/reset/unmount during that window still deletes the
@@ -453,7 +480,7 @@ export function useAgentAttachmentUpload(
         // returns.
         let cancelled = false;
         let task: { cancel: () => void } | undefined = undefined;
-        cancelHandlesRef.current.set(attachment.id, () => {
+        cancelHandlesRef.current.set(id, () => {
           cancelled = true;
           progressCoalescer.cancel();
           try {
@@ -465,13 +492,16 @@ export function useAgentAttachmentUpload(
         try {
           const { key } = await uploadOne({
             organizationId,
-            attachmentId: attachment.id,
+            attachmentId: id,
             path,
             extension: attachment.extension,
             contentType: attachment.mimeType,
             contentLength: attachment.size,
             localUri: attachment.localUri,
             onProgress: progress => {
+              if (cancelled) {
+                return;
+              }
               progressCoalescer.push(progress);
             },
             onTask: t => {
@@ -482,7 +512,7 @@ export function useAgentAttachmentUpload(
               // remove/leave that races the PUT still releases the pending
               // ledger row. `remoteFilename` is only set on success, so this
               // pre-PUT key never leaks into the wire payload.
-              updateAttachment(attachment.id, { remoteKey: admittedKey });
+              updateAttachment(id, { remoteKey: admittedKey });
             },
             isCancelled: () => cancelled,
           });
@@ -490,20 +520,22 @@ export function useAgentAttachmentUpload(
           // flip state or announce for the current composer. Ids are UUIDs, so
           // a cleared id can never come back. Unmount is suppressed separately
           // via `isMountedRef`.
-          if (!liveIdsRef.current.has(attachment.id)) {
-            return { id: attachment.id, failed: true };
+          if (!isCurrentAttempt()) {
+            return { id, failed: true };
           }
-          // Drain any pending progress before the terminal flip so the chip
-          // lands on `progress: 1` and never sticks at a stale percentage.
-          progressCoalescer.flush();
+          // Drop any pending tick instead of draining it: the terminal
+          // snapshot below is authoritative, and a late coalesced frame must
+          // never overwrite it.
+          progressCoalescer.cancel();
           const remoteKey = key;
           const remoteFilename = key.split('/').at(-1) ?? '';
-          updateAttachment(attachment.id, {
+          updateAttachment(id, {
             status: 'uploaded',
             remoteFilename,
             remoteKey,
             progress: 1,
           });
+          progressStore.publish(id, 1);
           // Hook-owned success announcement (D19): the flip to terminal
           // success announces exactly once, and only while the composer is
           // still mounted. The chip is presentational and never announces.
@@ -512,34 +544,37 @@ export function useAgentAttachmentUpload(
           if (isMountedRef.current) {
             announceForA11y(i18n.t('chat.attachment.announceUploaded'));
           }
-          return { id: attachment.id, failed: false, remoteFilename, remoteKey };
+          return { id, failed: false, remoteFilename, remoteKey };
         } catch (error) {
-          if (!liveIdsRef.current.has(attachment.id)) {
-            return { id: attachment.id, failed: true };
+          if (!isCurrentAttempt()) {
+            return { id, failed: true };
           }
-          // Drain any pending progress before the terminal flip so the chip
-          // lands on the error state and never sticks at a stale percentage.
-          progressCoalescer.flush();
+          // Drop any pending tick: failure is terminal for this attempt and
+          // publishes the indeterminate/error snapshot below.
+          progressCoalescer.cancel();
           const { retryable, reason } = classifyUploadFailure(error);
-          updateAttachment(attachment.id, {
+          updateAttachment(id, {
             status: 'error',
             error: retryable ? reason : describeTerminalReason(reason),
             terminal: !retryable,
             progress: null,
           });
+          progressStore.publish(id, null);
           // Single announced toast per failed chip (D19). Terminal surfaces
           // its own chip copy so the toast only needs to echo the same intent.
           announcingToast.error(retryable ? reason : describeTerminalReason(reason));
-          return { id: attachment.id, failed: true };
+          return { id, failed: true };
         } finally {
           // The upload settled (success or failure): drop the cancel handle so
           // a later remove/reset does not try to cancel a finished task.
-          cancelHandlesRef.current.delete(attachment.id);
+          if (uploadAttemptsRef.current.get(id) === attempt) {
+            cancelHandlesRef.current.delete(id);
+          }
         }
       };
       return run();
     },
-    [organizationId, updateAttachment]
+    [organizationId, progressStore, updateAttachment]
   );
 
   // Adds the candidates whose capacity the caller already claimed. Split from
@@ -769,6 +804,8 @@ export function useAgentAttachmentUpload(
     (id: string) => {
       cancelUpload(id);
       liveIdsRef.current.delete(id);
+      uploadAttemptsRef.current.delete(id);
+      progressStore.retire(id);
       const chip = attachmentsRef.current.find(item => item.id === id);
       if (chip?.localFileOwned) {
         deleteCacheOwnedFile(chip.localUri);
@@ -783,7 +820,7 @@ export function useAgentAttachmentUpload(
       }
       commitAttachments(current => current.filter(item => item.id !== id));
     },
-    [cancelUpload, commitAttachments, organizationId]
+    [cancelUpload, commitAttachments, organizationId, progressStore]
   );
 
   const reorderAttachments = useCallback(
@@ -853,6 +890,8 @@ export function useAgentAttachmentUpload(
       // best-effort, matching remove/leave: a failed release leaves the row
       // for the 24-hour reaper and the retry still proceeds. Transition out
       // of the error state synchronously so the chip stops advertising Retry.
+      uploadAttemptsRef.current.set(id, (uploadAttemptsRef.current.get(id) ?? 0) + 1);
+      progressStore.publish(id, 0);
       updateAttachment(id, { status: 'uploading', error: undefined, progress: 0 });
       void (async () => {
         if (priorRemoteKey !== undefined) {
@@ -869,7 +908,7 @@ export function useAgentAttachmentUpload(
         void startUpload(attachment, pathRef.current);
       })();
     },
-    [attachments, startUpload, organizationId, updateAttachment]
+    [attachments, startUpload, organizationId, updateAttachment, progressStore]
   );
 
   const reset = useCallback(() => {
@@ -884,6 +923,8 @@ export function useAgentAttachmentUpload(
       cancelUpload(id);
     }
     liveIdsRef.current.clear();
+    uploadAttemptsRef.current.clear();
+    progressStore.clear();
     for (const chip of attachmentsRef.current) {
       if (chip.localFileOwned) {
         deleteCacheOwnedFile(chip.localUri);
@@ -892,7 +933,7 @@ export function useAgentAttachmentUpload(
     commitAttachments(() => []);
     pathRef.current = Crypto.randomUUID();
     messageUuidRef.current = Crypto.randomUUID();
-  }, [cancelUpload, commitAttachments]);
+  }, [cancelUpload, commitAttachments, progressStore]);
 
   // Release every admitted-but-unsent key on leave/abandon. Fire-and-forget:
   // a failed release just leaves the row for the 24-hour reaper. Deliberately
@@ -1083,9 +1124,11 @@ export function useAgentAttachmentUpload(
         cancelUpload(id);
       }
       liveIdsRef.current.clear();
+      uploadAttemptsRef.current.clear();
+      progressStore.clear();
       commitAttachments(() => additions);
     },
-    [cancelUpload, commitAttachments]
+    [cancelUpload, commitAttachments, progressStore]
   );
 
   // Optimistic-send chip clear: like `reset` but keeps the local cache files
@@ -1102,8 +1145,10 @@ export function useAgentAttachmentUpload(
       cancelUpload(id);
     }
     liveIdsRef.current.clear();
+    uploadAttemptsRef.current.clear();
+    progressStore.clear();
     commitAttachments(() => []);
-  }, [cancelUpload, commitAttachments]);
+  }, [cancelUpload, commitAttachments, progressStore]);
 
   // Re-add chips after a failed optimistic send (restore recoverable attachments).
   // Clamped to the composer's capacity like `addCandidates`: the restored set
@@ -1151,6 +1196,7 @@ export function useAgentAttachmentUpload(
       hasFailedAttachments,
       hasUnclaimedAttachments,
       uploadPending,
+      progressStore,
     }),
     [
       attachments,
@@ -1169,6 +1215,7 @@ export function useAgentAttachmentUpload(
       hasFailedAttachments,
       hasUnclaimedAttachments,
       uploadPending,
+      progressStore,
     ]
   );
 }

@@ -1572,6 +1572,7 @@ export function NewSessionScreenBody() {
         onRefetchModels={() => void refetchModels()}
         onPrefillAttachments={addCandidates}
         shareId={shareId}
+        attachmentProgressStore={attachments.progressStore}
         voiceInputSettlerRef={voiceInputSettlerRef}
         showRunOnSelector
         runOnInstance={runOnInstance}

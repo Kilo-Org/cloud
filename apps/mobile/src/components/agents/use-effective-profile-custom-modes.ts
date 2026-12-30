@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 
 import {
@@ -63,9 +64,16 @@ export function useEffectiveProfileCustomModes(
   });
 
   // A held caller sees no profile agents until its scope resolves, matching the
-  // context read it also holds.
-  const profileAgents = enabled ? visibleProfileAgents(agentsQuery.data ?? []) : [];
-  const customOptions = dedupeCustomModeOptions(customModeOptionsFromProfileAgents(profileAgents));
+  // context read it also holds. Keep the projections stable across renders so
+  // consumers' memoized role/model props do not change on unrelated publishes.
+  const profileAgents = useMemo(
+    () => (enabled ? visibleProfileAgents(agentsQuery.data ?? []) : []),
+    [agentsQuery.data, enabled]
+  );
+  const customOptions = useMemo(
+    () => dedupeCustomModeOptions(customModeOptionsFromProfileAgents(profileAgents)),
+    [profileAgents]
+  );
   // True once the selected profile's agent list is known. An explicit
   // `profileId` needs no context lookup; otherwise the context lookup answers
   // first. A failed read is not settled.

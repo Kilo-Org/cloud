@@ -26,6 +26,7 @@ type CapturedFormProps = {
   mode: string;
   customOptions: ModeOption[];
   modelLocked: boolean;
+  attachmentProgressStore?: unknown;
   modelLockLabel?: string;
   model: string;
   selectedProfileId: string | null;
@@ -42,6 +43,7 @@ type CapturedFormProps = {
 };
 
 const routerPush = vi.hoisted(() => vi.fn());
+const attachmentProgressStore = vi.hoisted(() => ({ marker: 'progress-store' }));
 
 const formProps = vi.hoisted(() => ({
   current: null as CapturedFormProps | null,
@@ -392,6 +394,7 @@ vi.mock('@/lib/hooks/remote-instance-spawn-classifier', () => ({
 vi.mock('@/lib/agent-attachments/use-agent-attachment-upload', () => ({
   useAgentAttachmentUpload: () => ({
     attachments: [],
+    progressStore: attachmentProgressStore,
     hasUnclaimedAttachments: false,
     hasFailedAttachments: false,
     isUploading: false,
@@ -601,6 +604,7 @@ describe('NewSessionScreenBody profile override', () => {
     expect(formProps.current?.selectedProfileId).toBeNull();
     expect(formProps.current?.customOptions.map(option => option.value)).toEqual(['default-agent']);
     expect(formProps.current?.modelLocked).toBe(false);
+    expect(formProps.current?.attachmentProgressStore).toBe(attachmentProgressStore);
 
     act(() => {
       formProps.current?.onSelectProfile('profile-override');

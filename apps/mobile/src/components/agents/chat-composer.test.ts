@@ -616,7 +616,12 @@ async function rerender(props: ComposerProps): Promise<React.ReactElement> {
   stateSlots.cursor = 0;
   sharedSlots.cursor = 0;
   const { ChatComposer } = await import('./chat-composer');
-  return ChatComposer(props);
+  // The memoized export is not callable; invoke its underlying component the
+  // way the plain-function hook harness expects.
+  const Component = (
+    ChatComposer as unknown as { type: (props: ComposerProps) => React.ReactElement }
+  ).type;
+  return Component(props);
 }
 
 async function settle(): Promise<void> {

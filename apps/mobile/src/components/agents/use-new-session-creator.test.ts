@@ -5,6 +5,7 @@ import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type AgentMode } from '@/components/agents/mode-selector';
+import { createAttachmentProgressStore } from '@/lib/agent-attachments/attachment-progress-store';
 import { createFakeHookDispatcher } from '@/test/fake-hook-dispatcher';
 import {
   type NewSessionRepository,
@@ -153,6 +154,7 @@ type CreatorResult = ReturnType<typeof useNewSessionCreator>;
 let attachmentsWire: { path: string; files: string[] } | null = null;
 
 const FAKE_ATTACHMENTS: CreatorInput['attachments'] = {
+  progressStore: createAttachmentProgressStore(),
   attachments: [],
   addCandidates: vi.fn(async () => undefined),
   removeAttachment: vi.fn(() => undefined),

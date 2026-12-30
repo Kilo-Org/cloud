@@ -207,16 +207,23 @@ const modelUi = vi.hoisted(() => ({
 vi.mock('@/lib/hooks/use-available-models', () => ({
   useAvailableModels: () => modelUi,
 }));
-vi.mock('@/lib/hooks/use-session-model-options', () => ({
-  useSessionModelOptions: () => ({
-    options: modelUi.models.map(model => ({
-      ...model,
-      displayId: model.id,
-      showGatewayMetadata: true,
-    })),
-    isLoading: modelUi.isLoading,
-  }),
-}));
+vi.mock('@/lib/hooks/use-session-model-options', () => {
+  let source: ModelOption[] | undefined = undefined;
+  let options: unknown[] = [];
+  return {
+    useSessionModelOptions: () => {
+      if (source !== modelUi.models) {
+        source = modelUi.models;
+        options = modelUi.models.map(model => ({
+          ...model,
+          displayId: model.id,
+          showGatewayMetadata: true,
+        }));
+      }
+      return { options, isLoading: modelUi.isLoading };
+    },
+  };
+});
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ foreground: 'black', mutedForeground: 'grey' }),
 }));
@@ -228,11 +235,17 @@ vi.mock('@/lib/chat/backend-capabilities', () => ({
   useTargetSupportsImages: () => state.images,
 }));
 vi.mock('@/lib/chat/layers', () => ({ rememberModelFacts: () => undefined }));
-vi.mock('@/lib/chat/local-models', () => ({ useLocalModels: () => [] }));
-vi.mock('@/lib/chat/gguf-models', () => ({
-  useGgufModelRecords: () => [],
-  ggufModelOptions: () => [],
-}));
+vi.mock('@/lib/chat/local-models', () => {
+  const noLocalModels: never[] = [];
+  return { useLocalModels: () => noLocalModels };
+});
+vi.mock('@/lib/chat/gguf-models', () => {
+  const noGgufModels: never[] = [];
+  return {
+    useGgufModelRecords: () => noGgufModels,
+    ggufModelOptions: () => [],
+  };
+});
 vi.mock('@/components/chat/backend-settings-sheet', () => ({
   BackendSettingsControl: 'BackendSettingsControl',
 }));
@@ -1603,5 +1616,61 @@ describe('message actions', () => {
     const tree = await mount();
 
     expect(bubbleFor(tree, 's1:asked').onRetryMessage).toBeUndefined();
+  });
+});
+
+describe('ChatScreen streaming-composer host prop stability', () => {
+  function composerProps(tree: ReactTestRenderer) {
+    return tree.root.find(node => (node.type as string) === 'ChatComposer').props as {
+      model: string;
+      modelOptions: unknown;
+      onModelSelect: unknown;
+      onRetryModels: () => void;
+      onSend: unknown;
+      onStop: unknown;
+    };
+  }
+
+  function publish(): void {
+    state.version += 1;
+    for (const listener of state.listeners) {
+      listener();
+    }
+  }
+
+  it('keeps composer callback and option identities across transcript publishes', async () => {
+    state.status = 'idle';
+    const tree = await mount();
+    const before = composerProps(tree);
+    const retrySpy = vi.fn();
+    modelUi.refetch = retrySpy;
+
+    act(() => {
+      state.messages = [{ info: { id: 's1:assistant-1', role: 'assistant' } }];
+      publish();
+    });
+
+    const after = composerProps(tree);
+    expect(after.onModelSelect).toBe(before.onModelSelect);
+    expect(after.onRetryModels).toBe(before.onRetryModels);
+    expect(after.onSend).toBe(before.onSend);
+    expect(after.onStop).toBe(before.onStop);
+    expect(after.modelOptions).toBe(before.modelOptions);
+
+    // The stabilized retry callback reads the current catalog refetch.
+    act(() => {
+      after.onRetryModels();
+    });
+    expect(retrySpy).toHaveBeenCalledTimes(1);
+
+    // A meaningful model change updates the model prop while the callback
+    // identity stays stable and observes the current state.
+    act(() => {
+      state.model = 'm2';
+      publish();
+    });
+    const next = composerProps(tree);
+    expect(next.model).toBe('m2');
+    expect(next.onModelSelect).toBe(before.onModelSelect);
   });
 });

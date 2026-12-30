@@ -187,40 +187,46 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
   const latest = useRef({ state, availableOptionsById, modelsById, selectTarget });
   latest.current = { state, availableOptionsById, modelsById, selectTarget };
 
-  const selectModel = (modelId: string, variantId: string | null) => {
-    const current = latest.current;
-    const currentModel =
-      current.state.selection === null ? current.state.model : current.state.selection.model;
-    switchChatModel({
-      currentModel,
-      nextModel: modelId,
-      nextModelName: current.availableOptionsById.get(modelId)?.name ?? modelId,
-      t,
-      accept: () => {
-        const now = latest.current;
-        const option = now.availableOptionsById.get(modelId);
-        const nextChoices: EffortChoices = {
-          variants: option?.variants ?? [],
-          efforts: now.modelsById.get(modelId)?.variantEfforts,
-        };
-        // A provider pick names no variant, so the chat keeps the effort it is
-        // stored with only when the chosen model offers it. Until the list
-        // loads, the stored effort is kept rather than guessed away.
-        const readVariant = variantId ?? variantOfEffort(nextChoices, now.state.effort);
-        const nextEffort =
-          option === undefined ? now.state.effort : effortOfVariant(nextChoices, readVariant);
-        now.selectTarget({ model: modelId, effort: nextEffort, variant: variantId });
-      },
-    });
-  };
+  const selectModel = useCallback(
+    (modelId: string, variantId: string | null) => {
+      const current = latest.current;
+      const currentModel =
+        current.state.selection === null ? current.state.model : current.state.selection.model;
+      switchChatModel({
+        currentModel,
+        nextModel: modelId,
+        nextModelName: current.availableOptionsById.get(modelId)?.name ?? modelId,
+        t,
+        accept: () => {
+          const now = latest.current;
+          const option = now.availableOptionsById.get(modelId);
+          const nextChoices: EffortChoices = {
+            variants: option?.variants ?? [],
+            efforts: now.modelsById.get(modelId)?.variantEfforts,
+          };
+          // A provider pick names no variant, so the chat keeps the effort it is
+          // stored with only when the chosen model offers it. Until the list
+          // loads, the stored effort is kept rather than guessed away.
+          const readVariant = variantId ?? variantOfEffort(nextChoices, now.state.effort);
+          const nextEffort =
+            option === undefined ? now.state.effort : effortOfVariant(nextChoices, readVariant);
+          now.selectTarget({ model: modelId, effort: nextEffort, variant: variantId });
+        },
+      });
+    },
+    [t]
+  );
 
   // The provider control chooses the model this chat sends to, so the choice
   // goes through the same disclosure-protected switch the model picker uses. It
   // picks no thinking variant, so the chat's stored effort resolves the variant
   // the chosen model offers.
-  const selectProviderModel = (modelId: string) => {
-    selectModel(modelId, null);
-  };
+  const selectProviderModel = useCallback(
+    (modelId: string) => {
+      selectModel(modelId, null);
+    },
+    [selectModel]
+  );
 
   // Where the account buys the credit a refused send needs. Both the failed
   // question and the row above the composer reach it through this one action.
@@ -273,13 +279,26 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
   // are on screen even when the person had scrolled up to read.
   const [followTailNonce, setFollowTailNonce] = useState(0);
 
+  // `useChat` builds fresh action closures on each render; keep the latest in
+  // refs so the composer's callbacks stay stable across transcript publishes.
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  const stopRef = useRef(stop);
+  stopRef.current = stop;
+  const retryRef = useRef(retry);
+  retryRef.current = retry;
+  const backendsRef = useRef(backends);
+  backendsRef.current = backends;
+  const refetchModelsRef = useRef(refetchModels);
+  refetchModelsRef.current = refetchModels;
+
   const handleSend = useCallback(
     (text: string, options?: ChatComposerSendOptions) => {
       // Before the stored profiles load, every custom target looks deleted. The
       // registry waits for the load and validates the target itself.
       try {
         if (getChatBackendsHasLoaded()) {
-          resolveChatTarget(model, backends);
+          resolveChatTarget(model, backendsRef.current);
         }
       } catch (error) {
         Alert.alert(
@@ -295,14 +314,22 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
       // empties now rather than when the answer lands.
       options?.onOptimisticSend?.();
       setFollowTailNonce(count => count + 1);
-      void send(text, { model, effort }, options?.images ?? []);
+      void sendRef.current(text, { model, effort }, options?.images ?? []);
     },
-    [backends, effort, model, send, t]
+    [effort, model, t]
   );
 
   const handleStop = useCallback(() => {
-    void stop();
-  }, [stop]);
+    void stopRef.current();
+  }, []);
+
+  const handleRetry = useCallback(() => {
+    void retryRef.current();
+  }, []);
+
+  const retryModels = useCallback(() => {
+    void refetchModelsRef.current();
+  }, []);
 
   // A chat that settled with a failure and no transcript has nothing to read:
   // the failure is the transcript. The area draws it once, in place of the
@@ -340,7 +367,7 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
         <ChatTranscriptFailure
           failureKey={transcriptFailure}
           retryable={retryable}
-          onRetry={() => void retry()}
+          onRetry={handleRetry}
           onBack={() => {
             // POP_TO keeps the list's scroll position when the chat was opened
             // from it, and puts the list on the stack when it was not.
@@ -386,7 +413,7 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
             messages={messages}
             failureKey={rowFailureKey}
             retryable={retryable}
-            onRetry={() => void retry()}
+            onRetry={handleRetry}
             addCredits={addCredits}
             onSend={handleSend}
             composerControlRef={actions.composerControlRef}
@@ -396,7 +423,7 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
             onModelSelect={selectModel}
             modelOptions={availableOptions}
             isLoadingModels={modelOptions.isLoading}
-            onRetryModels={() => void refetchModels()}
+            onRetryModels={retryModels}
             attachmentsEnabled={imagesSupported}
             organizationId={organizationId ?? undefined}
             disabled={modelsFailed && availableOptions.length === 0}

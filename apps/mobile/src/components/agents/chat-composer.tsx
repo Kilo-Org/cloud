@@ -15,6 +15,7 @@ import {
 import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits';
 import { type RemoteCommandState } from '@kilocode/cloud-agent-sdk/remote-command-catalog';
 import {
+  memo,
   type Ref,
   useCallback,
   useEffect,
@@ -324,7 +325,7 @@ async function runSubmit(submit: () => Promise<void>): Promise<void> {
   }
 }
 
-export function ChatComposer({
+function ChatComposerComponent({
   onSend,
   onSendCommand,
   onCreateSession,
@@ -1651,6 +1652,7 @@ export function ChatComposer({
         {showAttachments ? (
           <AttachmentPreviewStrip
             attachments={upload.attachments}
+            progressStore={upload.progressStore}
             onRemove={removeAttachment}
             onRetry={retryAttachment}
             onMove={moveAttachment}
@@ -1760,3 +1762,10 @@ export function ChatComposer({
     </BlurBar>
   );
 }
+
+/**
+ * Memoized so a transcript-only publish in a host (with stable callbacks and
+ * props) does not re-render the composer, its input row, or its attachment
+ * strip. Internal state changes and genuine prop changes render normally.
+ */
+export const ChatComposer = memo(ChatComposerComponent);

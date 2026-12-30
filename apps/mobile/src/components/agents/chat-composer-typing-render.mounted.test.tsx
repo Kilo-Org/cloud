@@ -564,3 +564,46 @@ describe('ChatComposer typing render cost', () => {
     renderer.unmount();
   });
 });
+
+describe('ChatComposer streaming host memo (streaming-composer)', () => {
+  it('skips transcript-only host republishes with unchanged props and renders genuine prop changes', async () => {
+    const props = baseProps();
+    let republish: (() => void) | undefined = undefined;
+
+    function Host({ composerProps }: { composerProps: Parameters<typeof ChatComposer>[0] }) {
+      const [, setVersion] = React.useState(0);
+      republish = () => {
+        setVersion(version => version + 1);
+      };
+      return createElement(ChatComposer, composerProps);
+    }
+
+    const holder: { current?: TestRenderer.ReactTestRenderer } = {};
+    await act(async () => {
+      holder.current = TestRenderer.create(createElement(Host, { composerProps: props }));
+    });
+    const renderer = holder.current;
+    if (renderer === undefined) {
+      throw new Error('renderer was not created');
+    }
+    expect(composerCommits.count).toBeGreaterThan(0);
+    composerCommits.count = 0;
+
+    // A host transcript publish re-renders the host with the same composer
+    // props object; the memo boundary must skip the composer entirely.
+    await act(async () => {
+      republish?.();
+      await tick();
+    });
+    expect(composerCommits.count).toBe(0);
+
+    // A meaningful prop change still renders normally.
+    await act(async () => {
+      renderer.update(createElement(Host, { composerProps: { ...props, model: 'model-b' } }));
+      await tick();
+    });
+    expect(composerCommits.count).toBeGreaterThan(0);
+
+    renderer.unmount();
+  });
+});

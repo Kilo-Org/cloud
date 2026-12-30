@@ -191,6 +191,7 @@ export function NewSessionPrompt({
   onPrefillAttachments,
   shareId,
   voiceInputSettlerRef,
+  attachmentProgressStore,
   initialPrompt,
   frameHeight,
   keyboardClosedFrameHeight,
@@ -302,9 +303,17 @@ export function NewSessionPrompt({
   // lines past the third and the caret were hidden. The iOS field always scrolls:
   // a text view whose content fits does not take a vertical drag, so the form
   // still gets it.
-  const [contentHeight, setContentHeight] = useState(0);
+  //
+  // The raw height stays in a ref: a report that leaves the scroll decision
+  // unchanged must not re-render the toolbar, attachment strip and controls.
+  // The boolean is recomputed from that ref and the current prompt height on
+  // every render, so a prompt/keyboard geometry change that crosses the
+  // threshold still updates `scrollEnabled` without waiting for another report.
+  const contentHeightRef = useRef(0);
+  const [, setScrollGateVersion] = useState(0);
   const promptScrolls =
-    Platform.OS === 'ios' || shouldEnableComposerInputScroll(contentHeight, promptHeight);
+    Platform.OS === 'ios' ||
+    shouldEnableComposerInputScroll(contentHeightRef.current, promptHeight);
   // The fade band over the clipped top line, driven from the field's scroll
   // offset. It lives in a shared value, not React state: a drag reports a frame
   // per few pixels, and this card's toolbar, attachment strip and controls are
@@ -312,6 +321,7 @@ export function NewSessionPrompt({
   // frame rate just to resize an overlay. Only the crossing that mounts the
   // gradient is state.
   const promptScrollOffset = useSharedValue(0);
+  const promptFadedRef = useRef(false);
   const [promptFaded, setPromptFaded] = useState(false);
   // The first line box starts `NEW_SESSION_PROMPT_VERTICAL_INSET` below the
   // content's top, so the offset into the cut line is measured from the clip
@@ -356,7 +366,11 @@ export function NewSessionPrompt({
     const next = Math.max(0, event.nativeEvent.contentOffset.y);
     promptScrollOffset.value = next;
     const faded = next > PROMPT_SCROLLED_THRESHOLD;
-    setPromptFaded(current => (current === faded ? current : faded));
+    if (promptFadedRef.current === faded) {
+      return;
+    }
+    promptFadedRef.current = faded;
+    setPromptFaded(faded);
   }
 
   const promptInputStyle = {
@@ -591,6 +605,7 @@ export function NewSessionPrompt({
           ) : null}
           <AttachmentPreviewStrip
             attachments={attachments}
+            progressStore={attachmentProgressStore}
             onRemove={onRemoveAttachment}
             onRetry={onRetryAttachment}
             onMove={onMoveAttachment}
@@ -641,12 +656,20 @@ export function NewSessionPrompt({
               }
               onContentSizeChange={event => {
                 const next = Math.round(event.nativeEvent.contentSize.height * 100) / 100;
-                setContentHeight(current => (current === next ? current : next));
+                contentHeightRef.current = next;
+                const nextScrolls =
+                  Platform.OS === 'ios' || shouldEnableComposerInputScroll(next, promptHeight);
+                if (nextScrolls !== promptScrolls) {
+                  setScrollGateVersion(version => version + 1);
+                }
                 if (!shouldEnableComposerInputScroll(next, promptHeight)) {
                   // The draft fits again: the field is back at its top, where the
                   // first line is whole.
                   promptScrollOffset.value = 0;
-                  setPromptFaded(false);
+                  if (promptFadedRef.current) {
+                    promptFadedRef.current = false;
+                    setPromptFaded(false);
+                  }
                 }
               }}
               onScroll={handlePromptScroll}

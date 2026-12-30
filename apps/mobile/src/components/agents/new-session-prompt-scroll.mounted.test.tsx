@@ -1,8 +1,8 @@
 /* eslint-disable max-lines -- The scroll gate and both clip-edge fade bands share one native-mock harness and the same mount helpers, so a second file would duplicate that harness. */
-import { useRef } from 'react';
+import { createElement, Profiler, useRef } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { act, type ReactTestRenderer } from '@/test/renderer';
+import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 
 import {
   NEW_SESSION_PROMPT_DEFAULT_LINES,
@@ -14,6 +14,7 @@ import {
   makeProps,
   mountPrompt,
   type PromptProps,
+  promptView,
 } from './new-session-prompt.mounted.test-helpers';
 
 /**
@@ -460,6 +461,148 @@ describe('NewSessionPrompt bottom fade band', () => {
     expect(findFade(renderer, 'bottom')).toEqual({ bottom: 0, height: 9 });
 
     keyboardMotion.value = 0;
+    renderer.unmount();
+  });
+});
+
+/**
+ * Mount the prompt behind a Profiler so a test can count the commits caused by
+ * content-height reports. The Profiler wraps the whole prompt, so any state
+ * update that renders the prompt (or its subtree) is counted.
+ */
+async function mountPromptWithCommitProbe(overrides: Partial<PromptProps> = {}) {
+  const commits = { count: 0 };
+  const element = createElement(
+    Profiler,
+    {
+      id: 'new-session-prompt-commits',
+      onRender: () => {
+        commits.count += 1;
+      },
+    },
+    promptView(overrides)
+  );
+  const holder: { current?: ReactTestRenderer } = {};
+  await act(async () => {
+    await Promise.resolve();
+    holder.current = TestRenderer.create(element);
+  });
+  const renderer = holder.current;
+  if (!renderer) {
+    throw new Error('prompt did not mount');
+  }
+  return { commits, element, renderer };
+}
+
+describe('NewSessionPrompt content-height render gate', () => {
+  beforeEach(() => {
+    platform.OS = 'android';
+    keyboardMotion.value = 0;
+  });
+
+  it('does not re-render for unchanged-height reports and renders only when scrollability crosses', async () => {
+    const { commits, renderer } = await mountPromptWithCommitProbe();
+    expect(findPromptInput(renderer).props.scrollEnabled).toBe(false);
+    commits.count = 0;
+
+    // Reports that stay below the field height keep the same scroll decision,
+    // so the toolbar, strip and controls must not render again.
+    reportContentHeight(renderer, PROMPT_HEIGHT - 20);
+    reportContentHeight(renderer, PROMPT_HEIGHT - 10);
+    reportContentHeight(renderer, PROMPT_HEIGHT - 10);
+    expect(commits.count).toBe(0);
+    expect(findPromptInput(renderer).props.scrollEnabled).toBe(false);
+
+    // Crossing the threshold schedules one render and flips the gate.
+    reportContentHeight(renderer, PROMPT_HEIGHT);
+    expect(commits.count).toBe(1);
+    expect(findPromptInput(renderer).props.scrollEnabled).toBe(true);
+
+    // Further growth while already scrollable is still render-free.
+    reportContentHeight(renderer, PROMPT_HEIGHT + 40);
+    expect(commits.count).toBe(1);
+    expect(findPromptInput(renderer).props.scrollEnabled).toBe(true);
+
+    // Crossing back below the threshold flips the gate once more.
+    reportContentHeight(renderer, PROMPT_HEIGHT - 1);
+    expect(commits.count).toBe(2);
+    expect(findPromptInput(renderer).props.scrollEnabled).toBe(false);
+
+    renderer.unmount();
+  });
+
+  it('recomputes scrollability from the stored height after the prompt geometry changes without a new report', async () => {
+    const { commits, element, renderer } = await mountPromptWithCommitProbe({
+      frameHeight: 2000,
+      keyboardClosedFrameHeight: 2000,
+    });
+    const layoutViews = renderer.root.findAll(
+      node =>
+        typeof node.type === 'string' &&
+        (node.type as string) === 'View' &&
+        typeof node.props.onLayout === 'function'
+    );
+    expect(layoutViews).toHaveLength(2);
+    const firstLayoutView = layoutViews[0];
+    const secondLayoutView = layoutViews[1];
+    if (!firstLayoutView || !secondLayoutView) {
+      throw new Error('layout views missing');
+    }
+    await act(() => {
+      (firstLayoutView.props.onLayout as (event: unknown) => void)({
+        nativeEvent: { layout: { height: 20 } },
+      });
+      (secondLayoutView.props.onLayout as (event: unknown) => void)({
+        nativeEvent: { layout: { height: 30 } },
+      });
+    });
+
+    // The three-line field is 86pt high; 60pt of draft does not scroll.
+    reportContentHeight(renderer, 60);
+    expect(findPromptInput(renderer).props.scrollEnabled).toBe(false);
+    commits.count = 0;
+
+    // A shorter frame lowers the prompt to one line (38pt), so the stored 60pt
+    // draft now crosses the threshold on this render, with no new report.
+    await act(() => {
+      renderer.update(
+        createElement(
+          Profiler,
+          {
+            id: 'new-session-prompt-commits',
+            onRender: () => {
+              commits.count += 1;
+            },
+          },
+          promptView({
+            frameHeight: 70,
+            keyboardClosedFrameHeight: 70,
+          })
+        )
+      );
+    });
+    expect(findPromptInput(renderer).props.scrollEnabled).toBe(true);
+
+    // Restoring the roomy frame raises the threshold again; the same stored
+    // height is now below it.
+    await act(() => {
+      renderer.update(element);
+    });
+    expect(findPromptInput(renderer).props.scrollEnabled).toBe(false);
+
+    renderer.unmount();
+  });
+
+  it('resets the scroll offset and mounts no fade band when a content report fits again', async () => {
+    const renderer = await mountPrompt();
+    reportContentHeight(renderer, PROMPT_HEIGHT + 20);
+    reportScrollOffset(renderer, SCROLLED_OFFSET, act);
+    expect(findFadeBands(renderer, 'top')).toHaveLength(1);
+
+    reportContentHeight(renderer, PROMPT_HEIGHT - 1);
+    expect(findPromptInput(renderer).props.scrollEnabled).toBe(false);
+    expect(findFadeBands(renderer, 'top')).toHaveLength(0);
+
     renderer.unmount();
   });
 });

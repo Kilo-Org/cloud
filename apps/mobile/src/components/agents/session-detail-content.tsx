@@ -975,6 +975,24 @@ export function SessionDetailContent({
     },
     [setCurrentMode, sessionConfig, setSessionConfig, applyCloudAgentModelOverride]
   );
+  // One identity for the toolbar's mode control across transcript-only
+  // publishes, so the memoized composer is not forced to re-render.
+  const modeControl = useMemo(
+    () => ({ mode: currentMode, onModeChange: handleModeChange, customOptions }),
+    [currentMode, handleModeChange, customOptions]
+  );
+  const handleAcceptSuggestion = useCallback(
+    async (requestId: string, index: number) => {
+      await manager.acceptSuggestion(requestId, index);
+    },
+    [manager]
+  );
+  const handleDismissSuggestion = useCallback(
+    async (requestId: string) => {
+      await manager.dismissSuggestion(requestId);
+    },
+    [manager]
+  );
 
   const viewTrackedRef = useRef<string | null>(null);
   const recordedLastOpenedRef = useRef<{ sessionId: string; userId: string } | null>(null);
@@ -2003,6 +2021,8 @@ export function SessionDetailContent({
   // source projects: a v1 CLI answer is re-asked through the connection, and a
   // legacy session's rows come from the gateway catalog, which the CLI cannot
   // refresh.
+  const refetchCatalogRef = useRef(refetchCatalog);
+  refetchCatalogRef.current = refetchCatalog;
   const handleRetryModels = useCallback(() => {
     if (
       sessionModels.source === 'remote-cli-catalog' ||
@@ -2010,36 +2030,51 @@ export function SessionDetailContent({
     ) {
       manager.retryRemoteModels();
     } else {
-      void refetchCatalog();
+      void refetchCatalogRef.current();
     }
-  }, [manager, refetchCatalog, sessionModels.source]);
+  }, [manager, sessionModels.source]);
 
+  // Keep one callback identity across unrelated publishes while still reading
+  // the current session kind, catalog and persistence writer at call time.
+  const modelSelectRef = useRef({
+    activeSessionType,
+    manager,
+    modelOptions,
+    savePersistedModel,
+  });
+  modelSelectRef.current = {
+    activeSessionType,
+    manager,
+    modelOptions,
+    savePersistedModel,
+  };
   const handleModelSelect = useCallback(
     (value: string, variant: string, pickerSelection?: ModelPickerSelection) => {
-      if (activeSessionType === 'remote') {
+      const current = modelSelectRef.current;
+      if (current.activeSessionType === 'remote') {
         const selectedOption = pickerSelection?.option;
         const selectedRef = selectedOption?.modelRef;
         const option = selectedRef
-          ? modelOptions.find(
+          ? current.modelOptions.find(
               candidate =>
                 candidate.overrideSource === selectedOption.overrideSource &&
                 candidate.modelRef?.providerID === selectedRef.providerID &&
                 candidate.modelRef.modelID === selectedRef.modelID
             )
-          : modelOptions.find(candidate => candidate.id === value);
+          : current.modelOptions.find(candidate => candidate.id === value);
         if (option) {
-          manager.setRemoteModelOverride(createRemoteModelOverride(option, variant));
+          current.manager.setRemoteModelOverride(createRemoteModelOverride(option, variant));
         }
         return;
       }
 
-      manager.setCloudAgentModelOverride({
+      current.manager.setCloudAgentModelOverride({
         model: value,
         ...(variant ? { variant } : {}),
       });
-      savePersistedModel({ model: value, ...(variant ? { variant } : {}) });
+      current.savePersistedModel({ model: value, ...(variant ? { variant } : {}) });
     },
-    [activeSessionType, manager, modelOptions, savePersistedModel]
+    []
   );
 
   const shouldShowLoading =
@@ -3532,11 +3567,7 @@ export function SessionDetailContent({
                   canInterrupt && statusIndicator?.message === WORKSPACE_STOP_RETRY_MESSAGE
                 }
                 placeholder={composerPlaceholder}
-                modeControl={{
-                  mode: currentMode,
-                  onModeChange: handleModeChange,
-                  customOptions,
-                }}
+                modeControl={modeControl}
                 model={displayModel}
                 variant={displayVariant}
                 modelOptions={modelOptionsForToolbar}
@@ -3559,12 +3590,8 @@ export function SessionDetailContent({
                 onDeliveredDraftConsumed={consumeDeliveredDraft}
                 sessionId={sessionId}
                 suggestion={activeSuggestion}
-                onAcceptSuggestion={async (requestId, index) => {
-                  await manager.acceptSuggestion(requestId, index);
-                }}
-                onDismissSuggestion={async requestId => {
-                  await manager.dismissSuggestion(requestId);
-                }}
+                onAcceptSuggestion={handleAcceptSuggestion}
+                onDismissSuggestion={handleDismissSuggestion}
                 controlRef={composerControlRef}
                 onInputBottomInsetChange={handleComposerBottomInsetChange}
               />

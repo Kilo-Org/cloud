@@ -196,6 +196,7 @@ const profileRowsState = vi.hoisted(() => {
     agentsById,
   };
 });
+const emptyAgentRows = vi.hoisted(() => [] as unknown[]);
 const routerSetParams = vi.hoisted(() => vi.fn());
 // The root container ref, which is one module-level singleton in expo-router.
 // A test flips `ready` to model the container going away (an activity recreate)
@@ -266,12 +267,10 @@ vi.mock('@/lib/app-actions/native-bridge', () => ({
 vi.mock('@/lib/app-unlock-context', () => ({
   useAppUnlock: () => ({ status: 'unlocked' }),
 }));
-vi.mock('expo-router', () => ({
-  useFocusEffect: vi.fn(),
-  useIsFocused: () => true,
-  useNavigationContainerRef: () => navigationContainer,
-  usePreventRemove: vi.fn(),
-  useNavigation: () => ({
+vi.mock('expo-router', () => {
+  // Real expo-router returns stable router/navigation objects; keep one
+  // identity so callback dependencies do not churn on unrelated renders.
+  const navigation = {
     // The state the navigator would hold after the router calls above: the
     // composer's push is only "opened" once it is the route on top.
     getState: () => ({
@@ -279,8 +278,8 @@ vi.mock('expo-router', () => ({
       routes: navigationRoutes.map(name => ({ name })),
     }),
     addListener: () => () => undefined,
-  }),
-  useRouter: () => ({
+  };
+  const router = {
     canGoBack: () => navigationRoutes.length > 1,
     back: () => {
       navigationRoutes.pop();
@@ -307,19 +306,28 @@ vi.mock('expo-router', () => ({
       navigationRoutes.push(href);
     },
     setParams: routerSetParams,
-  }),
-}));
+  };
+  return {
+    useFocusEffect: vi.fn(),
+    useIsFocused: () => true,
+    useNavigationContainerRef: () => navigationContainer,
+    usePreventRemove: vi.fn(),
+    useNavigation: () => navigation,
+    useRouter: () => router,
+  };
+});
 // `useStackSafeReplace` owns the push + post-transition stack cleanup that keeps
 // Android Fabric alive (KILO-APP-25); its own mechanics are covered in
 // src/lib/navigation/stack-safe-replace.mounted.test.tsx. Here it stands in for
 // the navigation call so these assertions stay about the resulting route list.
-vi.mock('@/lib/navigation/stack-safe-replace', () => ({
-  useStackSafeReplace: () => ({
+vi.mock('@/lib/navigation/stack-safe-replace', () => {
+  const stackSafeReplace = {
     replace: (href: string | { pathname: string }) => {
       navigationRoutes.splice(-1, 1, typeof href === 'string' ? href : href.pathname);
     },
-  }),
-}));
+  };
+  return { useStackSafeReplace: () => stackSafeReplace };
+});
 vi.mock('@/lib/keep-awake', () => ({ useKeepAwake: vi.fn() }));
 const hapticsSelection = vi.hoisted(() => vi.fn());
 vi.mock('expo-haptics', () => ({
@@ -861,7 +869,7 @@ vi.mock('@/lib/trpc', () => ({
       },
       agents: {
         queryOptions: (input: { profileId?: string } = {}) => {
-          const agents = profileRowsState.agentsById[input.profileId ?? ''] ?? [];
+          const agents = profileRowsState.agentsById[input.profileId ?? ''] ?? emptyAgentRows;
           return {
             queryKey: ['agentProfiles', 'agents', input.profileId ?? ''],
             queryFn: () => agents,
@@ -7320,5 +7328,79 @@ describe('session detail needs-input reply draft', () => {
     const view = await mountQuestion();
 
     expect(cardNodes(view.renderer)[0]?.props.initialAnswer).toBeNull();
+  });
+});
+
+describe('session detail streaming-composer host stability', () => {
+  function composerPropsOf(view: { renderer: ReactTestRenderer }) {
+    return view.renderer.root.find(node => Object.is(node.type, 'ChatComposer')).props as Record<
+      string,
+      unknown
+    >;
+  }
+
+  it('keeps composer prop identities across a transcript-only publish and refreshes on meaningful changes', async () => {
+    const view = await mountDetails([childMessage(ROOT_ID, 'shown row')]);
+    act(() => {
+      view.store.set(view.manager.atoms.activeSessionType, 'remote');
+      view.store.set(view.manager.atoms.isReadOnly, false);
+      view.store.set(view.manager.atoms.canSend, true);
+    });
+    const before = composerPropsOf(view);
+
+    // A delivery-state publish re-renders the host without changing any prop
+    // the composer consumes; every prop identity must survive it.
+    act(() => {
+      view.store.set<
+        ReadonlyMap<string, MessageDeliveryState>,
+        [ReadonlyMap<string, MessageDeliveryState>],
+        unknown
+      >(
+        view.manager.atoms.pendingMessages,
+        new Map([
+          [
+            'unrelated-user-msg',
+            {
+              status: 'failed',
+              error: 'The transport closed',
+              reason: 'execution',
+            },
+          ],
+        ])
+      );
+    });
+    const after = composerPropsOf(view);
+    for (const key of Object.keys(before)) {
+      const previous = before[key];
+      if (typeof previous === 'function' || (typeof previous === 'object' && previous !== null)) {
+        expect(after[key], key).toBe(previous);
+      } else {
+        expect(after[key], key).toEqual(previous);
+      }
+    }
+
+    // The stabilized suggestion callbacks still reach the current manager.
+    const acceptSpy = vi
+      .spyOn(view.manager, 'acceptSuggestion')
+      .mockResolvedValue(undefined as never);
+    const dismissSpy = vi
+      .spyOn(view.manager, 'dismissSuggestion')
+      .mockResolvedValue(undefined as never);
+    await act(async () => {
+      await (after.onAcceptSuggestion as (id: string, index: number) => Promise<void>)(
+        'request-1',
+        2
+      );
+      await (after.onDismissSuggestion as (id: string) => Promise<void>)('request-2');
+    });
+    expect(acceptSpy).toHaveBeenCalledWith('request-1', 2);
+    expect(dismissSpy).toHaveBeenCalledWith('request-2');
+
+    // A genuine prop change still renders the host and updates the composer.
+    const nextSupports = !(before.attachmentsEnabled as boolean);
+    act(() => {
+      view.store.set(view.manager.atoms.supportsAttachments, nextSupports);
+    });
+    expect(composerPropsOf(view).attachmentsEnabled).toBe(nextSupports);
   });
 });

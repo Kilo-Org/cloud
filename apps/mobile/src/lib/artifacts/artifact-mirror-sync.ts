@@ -813,9 +813,34 @@ async function materializePage(
     }
   }
 
+  // The session folder is shared by every artifact on the page, so resolve it
+  // and create it lazily at most once, on the first candidate that gets staged.
+  // A failure is memoized too: every candidate on the page then fails as
+  // retryable instead of repeating the same synchronous filesystem error.
+  function resolvePageDirectory(): { directory: Directory | null } | { error: unknown } {
+    try {
+      const directory = advance.deps.mirrorSessionDir(advance.sessionId);
+      directory?.create({ idempotent: true, intermediates: true });
+      return { directory };
+    } catch (error) {
+      return { error };
+    }
+  }
+  let pageDirectory: ReturnType<typeof resolvePageDirectory> | undefined = undefined;
+  function sessionDirectory(): Directory | null {
+    pageDirectory ??= resolvePageDirectory();
+    if ('error' in pageDirectory) {
+      throw pageDirectory.error;
+    }
+    return pageDirectory.directory;
+  }
+
   function prepareStagedTarget(candidate: PageArtifact): StagedTarget | null {
     try {
-      const staged = mirrorStagedTarget(advance.sessionId, candidate.artifact, advance);
+      const staged = mirrorStagedTarget(advance.sessionId, candidate.artifact, {
+        generation: advance.generation,
+        resolveSessionDirectory: sessionDirectory,
+      });
       if (staged === null) {
         candidate.note = artifactNote();
       }
@@ -979,19 +1004,18 @@ type StagedTarget = { canonical: File; staging: File };
 function mirrorStagedTarget(
   sessionId: string,
   artifact: CrawledArtifact,
-  advance: SessionAdvance
+  target: { generation: number; resolveSessionDirectory: () => Directory | null }
 ): StagedTarget | null {
   if (!isSafeMirrorPathSegment(sessionId) || !isSafeMirrorPathSegment(artifact.id)) {
     return null;
   }
-  const directory = advance.deps.mirrorSessionDir(sessionId);
+  const directory = target.resolveSessionDirectory();
   if (directory === null) {
     return null;
   }
-  directory.create({ idempotent: true, intermediates: true });
   return {
     canonical: new File(directory, artifact.id),
-    staging: new File(directory, stagingFileName(artifact.id, advance.generation)),
+    staging: new File(directory, stagingFileName(artifact.id, target.generation)),
   };
 }
 

@@ -107,12 +107,19 @@ type SentryRawResponse =
 export async function readSentryResponse(
   prepared: PreparedSentry,
   maxUpstreamBytes: number,
-  hardDeadlineMs: number,
+  hardDeadlineMs: number | (() => number),
   outerSignal?: AbortSignal
 ): Promise<SentryRawResponse> {
   const startedAt = Date.now();
-  const timeoutMs = Math.min(SENTRY_TIMEOUT_MS, hardDeadlineMs - startedAt - 1);
-  if (timeoutMs <= 0) return { ok: false, refusal: { status: 'timeout' } };
+  const initialTimeoutMs = Math.min(
+    SENTRY_TIMEOUT_MS,
+    (typeof hardDeadlineMs === 'function' ? hardDeadlineMs() : hardDeadlineMs) - startedAt - 1
+  );
+  if (initialTimeoutMs <= 0) return { ok: false, refusal: { status: 'timeout' } };
+  // A deadline provider can be extended while the request is in flight (e.g. a shared
+  // single-flight joined by a waiter with a longer budget). The caller's signal enforces that
+  // exact deadline; the local timer only bounds the attempt.
+  const timeoutMs = typeof hardDeadlineMs === 'function' ? SENTRY_TIMEOUT_MS : initialTimeoutMs;
   return await withTimeoutSignal(
     timeoutMs,
     async signal => {
@@ -152,7 +159,7 @@ export async function readSentryResponse(
       const read = await readBoundedResponse(
         response,
         maxUpstreamBytes,
-        startedAt + timeoutMs,
+        typeof hardDeadlineMs === 'function' ? hardDeadlineMs() : startedAt + timeoutMs,
         signal
       );
       if (outerSignal?.aborted) {
@@ -433,7 +440,7 @@ async function fetchSentryProjectIds(args: {
         const raw = await readSentryResponse(
           prepared,
           SENTRY_PROJECT_LOOKUP_MAX_BYTES,
-          Date.now() + SENTRY_TIMEOUT_MS + 1,
+          () => args.deadlineMs(),
           controller.signal
         );
         if (fatalError !== undefined) return { kind: 'aborted' };
@@ -495,15 +502,18 @@ export class SentryProjectIdCache {
     const slugs = [...args.allowedProjects].sort();
     if (slugs.length === 0) return { idsBySlug: new Map(), ok: true };
     if (args.outerSignal.aborted) return { error: { status: 'timeout' }, ok: false };
-    const { idsBySlug: cachedIds, missing } = this.readCached(slugs);
+    const cacheNegative = args.cacheNegative === true;
+    const { idsBySlug: cachedIds, missing } = this.readCached(slugs, cacheNegative);
     if (missing.length === 0) return { idsBySlug: cachedIds, ok: true };
     const now = this.now();
     if (args.deadlineMs <= now + 1) return { error: { status: 'timeout' }, ok: false };
-    const key = missing.join('\u0000');
+    // Flights are scoped by negative-caching policy so a route that avoids negative caching
+    // cannot silently strip or inherit it through a shared flight.
+    const key = `${cacheNegative ? 'negative' : 'positive'}\u0000${missing.join('\u0000')}`;
     let flight = this.flights.get(key);
     if (flight === undefined) {
       const created: SentryProjectIdFlight = {
-        cacheNegative: args.cacheNegative === true,
+        cacheNegative,
         controller: new AbortController(),
         deadlineMs: Math.min(args.deadlineMs, now + SENTRY_TIMEOUT_MS),
         deadlineTimer: undefined,
@@ -649,7 +659,10 @@ export class SentryProjectIdCache {
     });
   }
 
-  private readCached(slugs: readonly string[]): {
+  private readCached(
+    slugs: readonly string[],
+    cacheNegative: boolean
+  ): {
     idsBySlug: Map<string, string>;
     missing: string[];
   } {
@@ -661,6 +674,10 @@ export class SentryProjectIdCache {
       const entry = this.entries.get(slug);
       if (entry === undefined || entry.expiresAt <= now) {
         if (entry !== undefined) this.entries.delete(slug);
+        missing.push(slug);
+        continue;
+      }
+      if (entry.id === null && !cacheNegative) {
         missing.push(slug);
         continue;
       }

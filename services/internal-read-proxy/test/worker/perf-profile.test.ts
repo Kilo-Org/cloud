@@ -294,12 +294,14 @@ function projectLookupFetch(
 
 function sentryProjectCacheArgs(args: {
   allowed?: readonly string[];
+  cacheNegative?: boolean;
   deadlineMs?: number;
   fetchImpl: typeof fetch;
   outerSignal?: AbortSignal;
 }) {
   return {
     allowedProjects: new Set(args.allowed ?? ['a']),
+    cacheNegative: args.cacheNegative,
     deadlineMs: args.deadlineMs ?? Date.now() + 10_000,
     fetchImpl: args.fetchImpl,
     outerSignal: args.outerSignal ?? new AbortController().signal,
@@ -806,6 +808,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     expect(result.status).toBe(404);
     expect(result.body).toEqual({ status: 'not_found' });
     expect(siblingAborted).toBe(false);
+    expect(lookupCalls).toBe(2);
 
     mismatched = false;
     const retried = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
@@ -1204,6 +1207,56 @@ describe('SentryProjectIdCache', () => {
 
     await cache.resolve(sentryProjectCacheArgs({ allowed: ['b'], deadlineMs, fetchImpl }));
     expect(calls).toBe(4);
+  });
+
+  it('does not leak negative cache entries or flights across negative-caching policies', async () => {
+    let present = false;
+    let calls = 0;
+    const fetchImpl = vi.fn<typeof fetch>(async () => {
+      calls += 1;
+      return present ? Response.json({ id: '5', slug: 'a' }) : new Response(null, { status: 404 });
+    });
+    const cache = new SentryProjectIdCache({ now: () => Date.now(), ttlMs: 60_000 });
+
+    const negativeMiss = await cache.resolve(
+      sentryProjectCacheArgs({ cacheNegative: true, fetchImpl })
+    );
+    expect(negativeMiss.ok && negativeMiss.idsBySlug.size).toBe(0);
+    expect(calls).toBe(1);
+
+    const cachedMiss = await cache.resolve(
+      sentryProjectCacheArgs({ cacheNegative: true, fetchImpl })
+    );
+    expect(cachedMiss.ok && cachedMiss.idsBySlug.size).toBe(0);
+    expect(calls).toBe(1);
+
+    present = true;
+    const nonNegative = await cache.resolve(
+      sentryProjectCacheArgs({ cacheNegative: false, fetchImpl })
+    );
+    expect(nonNegative.ok && nonNegative.idsBySlug.get('a')).toBe('5');
+    expect(calls).toBe(2);
+
+    cache.invalidate();
+    const pendingLookup = deferred<Response>();
+    const sharedFetch = vi.fn<typeof fetch>(() => pendingLookup.promise);
+    const positivePending = cache.resolve(
+      sentryProjectCacheArgs({ cacheNegative: false, fetchImpl: sharedFetch })
+    );
+    const negativePending = cache.resolve(
+      sentryProjectCacheArgs({ cacheNegative: true, fetchImpl: sharedFetch })
+    );
+    expect(sharedFetch).toHaveBeenCalledTimes(2);
+    pendingLookup.resolve(new Response(null, { status: 404 }));
+    const [positiveFlight, negativeFlight] = await Promise.all([positivePending, negativePending]);
+    expect(positiveFlight.ok && positiveFlight.idsBySlug.size).toBe(0);
+    expect(negativeFlight.ok && negativeFlight.idsBySlug.size).toBe(0);
+
+    const cachedMissAfterFlights = await cache.resolve(
+      sentryProjectCacheArgs({ cacheNegative: true, fetchImpl: sharedFetch })
+    );
+    expect(cachedMissAfterFlights.ok && cachedMissAfterFlights.idsBySlug.size).toBe(0);
+    expect(sharedFetch).toHaveBeenCalledTimes(2);
   });
 
   it('does not cache project lookup failures and allows a later retry', async () => {

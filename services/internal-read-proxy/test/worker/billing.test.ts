@@ -1360,7 +1360,8 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
   });
 
   it('bounds Sentry project ID cache entries by LRU order and TTL', async () => {
-    let now = 0;
+    const startedAt = Date.now();
+    let now = startedAt;
     let calls = 0;
     const fetchImpl = vi.fn<typeof fetch>(async input => {
       calls += 1;
@@ -1388,9 +1389,13 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
     expect(calls).toBe(3);
     await cache.resolve(args(['b']));
     expect(calls).toBe(4);
-    now = 1000;
-    const expired = await cache.resolve(args(['a']));
-    expect(expired.ok && expired.idsBySlug.get('a')).toBe('1');
+    now = startedAt + 999;
+    const hitAtTtlEdge = await cache.resolve(args(['c']));
+    expect(hitAtTtlEdge.ok && hitAtTtlEdge.idsBySlug.get('c')).toBe('3');
+    expect(calls).toBe(4);
+    now = startedAt + 1000;
+    const expired = await cache.resolve(args(['c']));
+    expect(expired.ok && expired.idsBySlug.get('c')).toBe('3');
     expect(calls).toBe(5);
   });
 

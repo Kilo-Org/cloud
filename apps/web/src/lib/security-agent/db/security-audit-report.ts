@@ -11,7 +11,7 @@ import {
   isDisallowedAuditJsonKey,
   REPORTABLE_SECURITY_FINDING_AUDIT_ACTIONS,
 } from '@kilocode/worker-utils/security-finding-audit';
-import { and, asc, eq, gte, inArray, isNotNull, lt, lte, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import * as z from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 
@@ -102,6 +102,24 @@ export const SecurityAgentAuditReportInputSchema = z.object({
   repoFullName: z.string().trim().min(1).optional(),
 });
 
+export const SecurityAgentAuditReportFindingEventsInputSchema =
+  SecurityAgentAuditReportInputSchema.extend({
+    findingId: z.string().uuid(),
+    limit: z.number().int().min(1).max(100).optional(),
+    cursor: z
+      .object({
+        effectiveAt: z.string().min(1),
+        id: z.string().uuid(),
+      })
+      .optional(),
+    dataThrough: z.string().min(1).optional(),
+  });
+
+export type SecurityAgentAuditReportFindingEventsInput = z.infer<
+  typeof SecurityAgentAuditReportFindingEventsInputSchema
+>;
+
+export const SECURITY_AGENT_AUDIT_REPORT_FINDING_EVENTS_DEFAULT_LIMIT = 20;
 export const SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START = '2026-06-22T00:00:00.000Z';
 
 export type SecurityAgentAuditReportInput = z.infer<typeof SecurityAgentAuditReportInputSchema>;
@@ -200,6 +218,22 @@ export type SecurityAgentAuditReport = {
     byAction: Record<string, number>;
   };
   findings: SecurityFindingAuditSection[];
+};
+
+export type SecurityFindingAuditSummary = Omit<SecurityFindingAuditSection, 'events'>;
+
+export type SecurityAgentAuditReportSummary = Omit<SecurityAgentAuditReport, 'findings'> & {
+  findings: SecurityFindingAuditSummary[];
+};
+
+export type SecurityAgentAuditReportFindingEventsCursor = {
+  effectiveAt: string;
+  id: string;
+};
+
+export type SecurityAgentAuditReportFindingEventsPage = {
+  events: SecurityAgentAuditReportEvent[];
+  nextCursor: SecurityAgentAuditReportFindingEventsCursor | null;
 };
 
 type NormalizedAuditReportPeriod = SecurityAgentAuditReport['period'];
@@ -537,6 +571,43 @@ async function assembleSecurityAgentAuditReport(params: {
   return report;
 }
 
+type AuditReportSummaryFindingRow = {
+  finding_id: string;
+  activity_count: number | string;
+  first_effective_at: string;
+  in_period_deleted: boolean;
+  has_legacy_supplemental: boolean;
+  by_action: unknown;
+  source: string | null;
+  source_id: string | null;
+  repo_full_name: string | null;
+  title: string | null;
+  severity: string | null;
+  status: string | null;
+  package_name: string | null;
+  package_ecosystem: string | null;
+  manifest_path: string | null;
+  patched_version: string | null;
+  ghsa_id: string | null;
+  cve_id: string | null;
+  cwe_ids: unknown;
+  cvss_score: unknown;
+  dependabot_html_url: string | null;
+  first_detected_at: string | null;
+  canonical_finding_id: string | null;
+  sla_due_at: string | null;
+  fixed_at: string | null;
+};
+
+type AuditReportSummaryCutoffRow = {
+  finding_id: string;
+  deleted: boolean;
+  status: string | null;
+  canonical_finding_id: string | null;
+  sla_due_at: string | null;
+  fixed_at: string | null;
+};
+
 type AuditReportFindingDescriptor = {
   findingId: string;
   rows: AuditReportRow[];
@@ -599,6 +670,675 @@ function describeAuditReportFinding(params: {
       stringFromSnapshot(stateSnapshot, 'status')
     ),
   };
+}
+
+export async function getSecurityAgentAuditReportSummary(params: {
+  owner: SecurityAgentAuditReportOwner;
+  input: SecurityAgentAuditReportInput;
+  isRequestingUserKiloAdmin: boolean;
+  timeouts?: Partial<SecurityAgentAuditReportTimeouts>;
+}): Promise<SecurityAgentAuditReportSummary> {
+  const parsedInput = SecurityAgentAuditReportInputSchema.parse(params.input);
+  const period = normalizeSecurityAgentAuditReportPeriod(parsedInput);
+  const filters: SecurityAgentAuditReportFilters = {
+    severity: parsedInput.severity,
+    state: parsedInput.state,
+    repoFullName: parsedInput.repoFullName,
+  };
+  const generatedAt = new Date().toISOString();
+  const startedAt = Date.now();
+  const budget = createAuditReportBudget(params.timeouts ?? {});
+
+  return await startSpan(
+    { name: 'security-agent.audit-report-summary', op: 'security_agent.report' },
+    async span => {
+      span.setAttribute('security_agent.audit_report.owner_type', params.owner.type);
+      span.setAttribute(
+        'security_agent.audit_report.report_version',
+        SECURITY_AGENT_AUDIT_REPORT_VERSION
+      );
+
+      try {
+        const report = await withSecurityAgentAuditReportTimeout(
+          assembleSecurityAgentAuditReportSummary({
+            owner: params.owner,
+            period,
+            filters,
+            generatedAt,
+            budget,
+          }),
+          Math.max(1, budget.requestDeadlineAt - Date.now()),
+          'request'
+        );
+
+        span.setAttribute('security_agent.audit_report.duration_ms', Date.now() - startedAt);
+        span.setAttribute(
+          'security_agent.audit_report.event_count_bucket',
+          securityAgentAuditReportEventCountBucket(report.summary.activityCount)
+        );
+        span.setAttribute('security_agent.audit_report.failure_stage', 'none');
+        return report;
+      } catch (error) {
+        const failureStage =
+          error instanceof SecurityAgentAuditReportQueryError ? error.stage : 'request';
+        span.setAttribute('security_agent.audit_report.duration_ms', Date.now() - startedAt);
+        span.setAttribute(
+          'security_agent.audit_report.event_count_bucket',
+          securityAgentAuditReportEventCountBucket(null)
+        );
+        span.setAttribute('security_agent.audit_report.failure_stage', failureStage);
+        captureException(error, {
+          tags: {
+            operation: 'security_agent.audit_report_summary',
+            owner_type: params.owner.type,
+            report_version: String(SECURITY_AGENT_AUDIT_REPORT_VERSION),
+            failure_stage: failureStage,
+          },
+        });
+        throw error;
+      }
+    }
+  );
+}
+
+async function assembleSecurityAgentAuditReportSummary(params: {
+  owner: SecurityAgentAuditReportOwner;
+  period: NormalizedAuditReportPeriod;
+  filters: SecurityAgentAuditReportFilters;
+  generatedAt: string;
+  budget: AuditReportBudget;
+}): Promise<SecurityAgentAuditReportSummary> {
+  const { dataThrough, findingRows, cutoffRows } = await db.transaction(
+    async tx => {
+      const dataThrough = await getDatabaseNow(tx, params.budget);
+      const findingRows = await queryAuditReportSummaryFindingRows(
+        tx,
+        params.owner,
+        params.period,
+        params.budget
+      );
+      const cutoffRows =
+        params.filters.state === undefined
+          ? []
+          : await queryAuditReportSummaryCutoffRows(
+              tx,
+              params.owner,
+              findingRows.map(row => row.finding_id),
+              params.budget
+            );
+
+      return { dataThrough, findingRows, cutoffRows };
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' }
+  );
+
+  if (Date.now() >= params.budget.requestDeadlineAt) {
+    throw new SecurityAgentAuditReportQueryError('Report query did not finish', 'request');
+  }
+
+  return buildSecurityAgentAuditReportSummaryFromFindingRows({
+    owner: params.owner,
+    period: params.period,
+    filters: params.filters,
+    generatedAt: params.generatedAt,
+    dataThrough,
+    findingRows,
+    cutoffRows,
+  });
+}
+
+async function queryAuditReportSummaryFindingRows(
+  tx: DrizzleTransaction,
+  owner: SecurityAgentAuditReportOwner,
+  period: NormalizedAuditReportPeriod,
+  budget: AuditReportBudget
+): Promise<AuditReportSummaryFindingRow[]> {
+  const effectiveAt = reportEffectiveAtSql();
+  const findingId = reportFindingIdSql();
+  const result = await runAuditReportQuery(tx, budget, 'scan', () =>
+    tx.execute<AuditReportSummaryFindingRow>(sql`
+      WITH report_rows AS (
+        SELECT
+          ${findingId} AS finding_id,
+          ${security_audit_log.action} AS action,
+          ${effectiveAt} AS effective_at,
+          ${security_audit_log.id} AS id,
+          ${security_audit_log.created_at} AS created_at,
+          ${security_audit_log.occurred_at} AS occurred_at,
+          ${security_audit_log.finding_id} AS finding_id_value,
+          ${security_audit_log.finding_snapshot} AS finding_snapshot
+        FROM ${security_audit_log}
+        WHERE ${and(...baseReportConditions(owner, period))}
+      ),
+      aggregated AS (
+        SELECT
+          finding_id,
+          count(*)::int AS activity_count,
+          to_char(
+            min(effective_at) AT TIME ZONE 'UTC',
+            'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'
+          ) AS first_effective_at,
+          coalesce(
+            bool_or(action = ${SecurityAuditLogAction.FindingDeleted}),
+            false
+          ) AS in_period_deleted,
+          coalesce(
+            bool_or(occurred_at IS NULL OR finding_id_value IS NULL),
+            false
+          ) AS has_legacy_supplemental
+        FROM report_rows
+        GROUP BY finding_id
+      ),
+      action_totals AS (
+        SELECT finding_id, jsonb_object_agg(action, action_count) AS by_action
+        FROM (
+          SELECT finding_id, action, count(*)::int AS action_count
+          FROM report_rows
+          GROUP BY finding_id, action
+        ) grouped_actions
+        GROUP BY finding_id
+      ),
+      latest_snapshots AS (
+        SELECT DISTINCT ON (finding_id)
+          finding_id,
+          finding_snapshot
+        FROM report_rows
+        WHERE finding_snapshot IS NOT NULL
+        ORDER BY finding_id, effective_at DESC, id DESC
+      )
+      SELECT
+        aggregated.finding_id,
+        aggregated.activity_count,
+        aggregated.first_effective_at,
+        aggregated.in_period_deleted,
+        aggregated.has_legacy_supplemental,
+        coalesce(action_totals.by_action, '{}'::jsonb) AS by_action,
+        latest_snapshots.finding_snapshot ->> 'source' AS source,
+        latest_snapshots.finding_snapshot ->> 'source_id' AS source_id,
+        coalesce(
+          latest_snapshots.finding_snapshot ->> 'repo_full_name',
+          current_findings.repo_full_name
+        ) AS repo_full_name,
+        coalesce(
+          latest_snapshots.finding_snapshot ->> 'title',
+          current_findings.title
+        ) AS title,
+        coalesce(
+          latest_snapshots.finding_snapshot ->> 'severity',
+          current_findings.severity
+        ) AS severity,
+        latest_snapshots.finding_snapshot ->> 'status' AS status,
+        latest_snapshots.finding_snapshot ->> 'package_name' AS package_name,
+        latest_snapshots.finding_snapshot ->> 'package_ecosystem' AS package_ecosystem,
+        latest_snapshots.finding_snapshot ->> 'manifest_path' AS manifest_path,
+        latest_snapshots.finding_snapshot ->> 'patched_version' AS patched_version,
+        latest_snapshots.finding_snapshot ->> 'ghsa_id' AS ghsa_id,
+        latest_snapshots.finding_snapshot ->> 'cve_id' AS cve_id,
+        latest_snapshots.finding_snapshot -> 'cwe_ids' AS cwe_ids,
+        latest_snapshots.finding_snapshot -> 'cvss_score' AS cvss_score,
+        latest_snapshots.finding_snapshot ->> 'dependabot_html_url' AS dependabot_html_url,
+        latest_snapshots.finding_snapshot ->> 'first_detected_at' AS first_detected_at,
+        latest_snapshots.finding_snapshot ->> 'canonical_finding_id' AS canonical_finding_id,
+        latest_snapshots.finding_snapshot ->> 'sla_due_at' AS sla_due_at,
+        latest_snapshots.finding_snapshot ->> 'fixed_at' AS fixed_at
+      FROM aggregated
+      LEFT JOIN action_totals ON action_totals.finding_id = aggregated.finding_id
+      LEFT JOIN latest_snapshots ON latest_snapshots.finding_id = aggregated.finding_id
+      LEFT JOIN ${security_findings} AS current_findings
+        ON current_findings.id::text = aggregated.finding_id
+        AND ${
+          owner.type === 'user'
+            ? sql`current_findings.owned_by_user_id = ${owner.id}`
+            : sql`current_findings.owned_by_organization_id = ${owner.id}`
+        }
+    `)
+  );
+  return result.rows;
+}
+
+async function queryAuditReportSummaryCutoffRows(
+  tx: DrizzleTransaction,
+  owner: SecurityAgentAuditReportOwner,
+  findingIds: string[],
+  budget: AuditReportBudget
+): Promise<AuditReportSummaryCutoffRow[]> {
+  if (findingIds.length === 0) return [];
+
+  const effectiveAt = reportEffectiveAtSql();
+  const cutoffFindingId = reportFindingIdSql();
+  const findingIdentityCondition = or(
+    sql`${security_audit_log.finding_id} = ANY(${sql.param(findingIds)}::uuid[])`,
+    and(
+      eq(security_audit_log.resource_type, 'security_finding'),
+      sql`${security_audit_log.resource_id} = ANY(${sql.param(findingIds)}::text[])`
+    )
+  );
+  if (!findingIdentityCondition) {
+    throw new SecurityAgentAuditReportQueryError('Report cutoff identity query failed', 'scan');
+  }
+
+  const cutoffConditions = [
+    owner.type === 'user'
+      ? eq(security_audit_log.owned_by_user_id, owner.id)
+      : eq(security_audit_log.owned_by_organization_id, owner.id),
+    inArray(security_audit_log.action, [...REPORTABLE_SECURITY_FINDING_AUDIT_ACTIONS]),
+    lte(effectiveAt, reportDataThroughSql()),
+    lte(security_audit_log.created_at, reportDataThroughSql()),
+    findingIdentityCondition,
+  ];
+
+  const result = await runAuditReportQuery(tx, budget, 'scan', () =>
+    tx.execute<AuditReportSummaryCutoffRow>(sql`
+      WITH cutoff_events AS (
+        SELECT
+          ${cutoffFindingId} AS finding_id,
+          ${security_audit_log.action} AS action,
+          ${effectiveAt} AS effective_at,
+          ${security_audit_log.created_at} AS created_at,
+          ${security_audit_log.id} AS id,
+          ${security_audit_log.finding_snapshot} AS finding_snapshot
+        FROM ${security_audit_log}
+        WHERE ${and(...cutoffConditions)}
+      ),
+      cutoff_flags AS (
+        SELECT
+          finding_id,
+          coalesce(
+            bool_or(action = ${SecurityAuditLogAction.FindingDeleted}),
+            false
+          ) AS deleted
+        FROM cutoff_events
+        GROUP BY finding_id
+      ),
+      cutoff_latest AS (
+        SELECT DISTINCT ON (finding_id)
+          finding_id,
+          finding_snapshot
+        FROM cutoff_events
+        WHERE finding_snapshot IS NOT NULL
+        ORDER BY finding_id, effective_at DESC, created_at DESC, id DESC
+      )
+      SELECT
+        cutoff_flags.finding_id,
+        cutoff_flags.deleted,
+        cutoff_latest.finding_snapshot ->> 'status' AS status,
+        cutoff_latest.finding_snapshot ->> 'canonical_finding_id' AS canonical_finding_id,
+        cutoff_latest.finding_snapshot ->> 'sla_due_at' AS sla_due_at,
+        cutoff_latest.finding_snapshot ->> 'fixed_at' AS fixed_at
+      FROM cutoff_flags
+      LEFT JOIN cutoff_latest ON cutoff_latest.finding_id = cutoff_flags.finding_id
+    `)
+  );
+  return result.rows;
+}
+
+export function buildSecurityAgentAuditReportSummaryFromFindingRows(params: {
+  owner: SecurityAgentAuditReportOwner;
+  period: NormalizedAuditReportPeriod;
+  filters?: SecurityAgentAuditReportFilters;
+  generatedAt: string;
+  dataThrough: string;
+  findingRows?: AuditReportSummaryFindingRow[];
+  rows?: AuditReportSummaryFindingRow[];
+  cutoffRows?: AuditReportSummaryCutoffRow[];
+  cutoffStates?: AuditReportFindingCutoffState[];
+  isRequestingUserKiloAdmin?: boolean;
+}): SecurityAgentAuditReportSummary {
+  const findingRows = params.findingRows ?? params.rows ?? [];
+  const cutoffRows =
+    params.cutoffRows ??
+    params.cutoffStates?.map(state => ({
+      finding_id: state.findingId,
+      deleted: state.deleted,
+      status: stringFromSnapshot(state.snapshot, 'status'),
+      canonical_finding_id: stringFromSnapshot(state.snapshot, 'canonical_finding_id'),
+      sla_due_at: stringFromSnapshot(state.snapshot, 'sla_due_at'),
+      fixed_at: stringFromSnapshot(state.snapshot, 'fixed_at'),
+    })) ??
+    [];
+  const cutoffByFindingId = new Map(cutoffRows.map(row => [row.finding_id, row]));
+  const hasActiveFilters = Boolean(
+    params.filters?.severity !== undefined ||
+    params.filters?.state !== undefined ||
+    params.filters?.repoFullName !== undefined
+  );
+
+  const descriptors = findingRows.map(row => {
+    const cutoff = cutoffByFindingId.get(row.finding_id);
+    const status = cutoff ? cutoff.status : row.status;
+    const canonicalFindingId = cutoff ? cutoff.canonical_finding_id : row.canonical_finding_id;
+    const deleted = cutoff ? cutoff.deleted : row.in_period_deleted;
+    const slaDueAt = cutoff ? cutoff.sla_due_at : row.sla_due_at;
+    const fixedAt = cutoff ? cutoff.fixed_at : row.fixed_at;
+    const stateSnapshot: Record<string, unknown> | null =
+      status === null && canonicalFindingId === null && slaDueAt === null && fixedAt === null
+        ? null
+        : {
+            ...(status === null ? {} : { status }),
+            ...(canonicalFindingId === null ? {} : { canonical_finding_id: canonicalFindingId }),
+            ...(slaDueAt === null ? {} : { sla_due_at: slaDueAt }),
+            ...(fixedAt === null ? {} : { fixed_at: fixedAt }),
+          };
+    const descriptiveSnapshot: Record<string, unknown> = {
+      ...(row.source === null ? {} : { source: row.source }),
+      ...(row.source_id === null ? {} : { source_id: row.source_id }),
+      ...(row.repo_full_name === null ? {} : { repo_full_name: row.repo_full_name }),
+      ...(row.title === null ? {} : { title: row.title }),
+      ...(row.severity === null ? {} : { severity: row.severity }),
+      ...(row.package_name === null ? {} : { package_name: row.package_name }),
+      ...(row.package_ecosystem === null ? {} : { package_ecosystem: row.package_ecosystem }),
+      ...(row.manifest_path === null ? {} : { manifest_path: row.manifest_path }),
+      ...(row.patched_version === null ? {} : { patched_version: row.patched_version }),
+      ...(row.ghsa_id === null ? {} : { ghsa_id: row.ghsa_id }),
+      ...(row.cve_id === null ? {} : { cve_id: row.cve_id }),
+      ...(row.cwe_ids === null || row.cwe_ids === undefined ? {} : { cwe_ids: row.cwe_ids }),
+      ...(row.cvss_score === null || row.cvss_score === undefined
+        ? {}
+        : { cvss_score: row.cvss_score }),
+      ...(row.dependabot_html_url === null ? {} : { dependabot_html_url: row.dependabot_html_url }),
+      ...(row.first_detected_at === null ? {} : { first_detected_at: row.first_detected_at }),
+    };
+    const severity = severityFromSnapshot(descriptiveSnapshot);
+    const repository = stringFromSnapshot(descriptiveSnapshot, 'repo_full_name');
+    const title =
+      stringFromSnapshot(descriptiveSnapshot, 'title') ?? `Security Finding ${row.finding_id}`;
+    return {
+      descriptor: {
+        findingId: row.finding_id,
+        repository,
+        severity,
+        displayState: findDisplayState(deleted, canonicalFindingId, status),
+        firstEffectiveAt: row.first_effective_at,
+        activityCount: Number(row.activity_count),
+        byAction: parseActionCounts(row.by_action),
+        finding: {
+          findingId: row.finding_id,
+          source: stringFromSnapshot(descriptiveSnapshot, 'source'),
+          sourceId: stringFromSnapshot(descriptiveSnapshot, 'source_id'),
+          repository,
+          title,
+          severity,
+          status,
+          packageName: stringFromSnapshot(descriptiveSnapshot, 'package_name'),
+          packageEcosystem: stringFromSnapshot(descriptiveSnapshot, 'package_ecosystem'),
+          manifestPath: stringFromSnapshot(descriptiveSnapshot, 'manifest_path'),
+          patchedVersion: stringFromSnapshot(descriptiveSnapshot, 'patched_version'),
+          ghsaId: stringFromSnapshot(descriptiveSnapshot, 'ghsa_id'),
+          cveId: stringFromSnapshot(descriptiveSnapshot, 'cve_id'),
+          cweIds: stringArrayFromSnapshot(descriptiveSnapshot, 'cwe_ids'),
+          cvssScore: cvssFromSnapshot(descriptiveSnapshot),
+          dependabotUrl: safeUrl(stringFromSnapshot(descriptiveSnapshot, 'dependabot_html_url')),
+          firstDetectedAt: stringFromSnapshot(descriptiveSnapshot, 'first_detected_at'),
+          canonicalFindingId,
+          deleted,
+          sla: buildSlaEvidence(stateSnapshot, params.dataThrough, deleted),
+          hasLegacySupplementalActivity: row.has_legacy_supplemental,
+        } satisfies SecurityFindingAuditSummary,
+      },
+    };
+  });
+
+  const matchingDescriptors = hasActiveFilters
+    ? descriptors.filter(({ descriptor }) => {
+        if (
+          params.filters?.severity !== undefined &&
+          descriptor.severity !== params.filters.severity
+        ) {
+          return false;
+        }
+        if (
+          params.filters?.repoFullName !== undefined &&
+          descriptor.repository !== params.filters.repoFullName
+        ) {
+          return false;
+        }
+        if (params.filters?.state !== undefined) {
+          const matchesState =
+            params.filters.state === 'closed'
+              ? descriptor.displayState === 'fixed' || descriptor.displayState === 'dismissed'
+              : params.filters.state === 'ignored'
+                ? descriptor.displayState === 'dismissed'
+                : descriptor.displayState === params.filters.state;
+          if (!matchesState) return false;
+        }
+        return true;
+      })
+    : descriptors;
+
+  matchingDescriptors.sort(
+    (left, right) =>
+      left.descriptor.firstEffectiveAt.localeCompare(right.descriptor.firstEffectiveAt) ||
+      (left.descriptor.repository ?? '').localeCompare(right.descriptor.repository ?? '') ||
+      left.descriptor.finding.title.localeCompare(right.descriptor.finding.title) ||
+      left.descriptor.findingId.localeCompare(right.descriptor.findingId)
+  );
+
+  const findings = matchingDescriptors.map(({ descriptor }) => descriptor.finding);
+  const bySeverity = { ...EMPTY_SEVERITY_COUNTS };
+  for (const finding of findings) {
+    if (finding.severity !== 'unknown') bySeverity[finding.severity] += 1;
+  }
+  const byAction: Record<string, number> = {};
+  let activityCount = 0;
+  for (const { descriptor } of matchingDescriptors) {
+    activityCount += descriptor.activityCount;
+    for (const [action, count] of Object.entries(descriptor.byAction)) {
+      byAction[action] = (byAction[action] ?? 0) + count;
+    }
+  }
+  const availableRepositories = Array.from(
+    new Set(
+      descriptors
+        .map(({ descriptor }) => descriptor.repository)
+        .filter((repository): repository is string => Boolean(repository))
+    )
+  ).sort((left, right) => left.localeCompare(right));
+
+  return {
+    reportVersion: SECURITY_AGENT_AUDIT_REPORT_VERSION,
+    owner: params.owner,
+    period: params.period,
+    generatedAt: params.generatedAt,
+    dataThrough: params.dataThrough,
+    reliableCoverageStart: SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START,
+    evidenceBasis: 'recorded_by_kilo',
+    hasLegacySupplementalActivity: findings.some(finding => finding.hasLegacySupplementalActivity),
+    totalFindingCount: descriptors.length,
+    availableRepositories,
+    summary: {
+      findingCount: findings.length,
+      activityCount,
+      bySeverity,
+      byAction,
+    },
+    findings,
+  };
+}
+
+function parseActionCounts(value: unknown): Record<string, number> {
+  const parsed = typeof value === 'string' ? parseJsonObject(value) : value;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+  const counts: Record<string, number> = {};
+  for (const [action, count] of Object.entries(parsed as Record<string, unknown>)) {
+    if (typeof count === 'number' && Number.isFinite(count)) {
+      counts[action] = count;
+    } else if (typeof count === 'string' && Number.isFinite(Number(count))) {
+      counts[action] = Number(count);
+    }
+  }
+  return counts;
+}
+
+function parseJsonObject(value: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
+}
+
+export async function getSecurityAgentAuditReportFindingEvents(params: {
+  owner: SecurityAgentAuditReportOwner;
+  input: SecurityAgentAuditReportFindingEventsInput;
+  isRequestingUserKiloAdmin: boolean;
+  timeouts?: Partial<SecurityAgentAuditReportTimeouts>;
+}): Promise<SecurityAgentAuditReportFindingEventsPage> {
+  const parsedInput = SecurityAgentAuditReportFindingEventsInputSchema.parse(params.input);
+  const period = normalizeSecurityAgentAuditReportPeriod(parsedInput);
+  const budget = createAuditReportBudget(params.timeouts ?? {});
+  const startedAt = Date.now();
+  const limit = parsedInput.limit ?? SECURITY_AGENT_AUDIT_REPORT_FINDING_EVENTS_DEFAULT_LIMIT;
+
+  return await startSpan(
+    { name: 'security-agent.audit-report-finding-events', op: 'security_agent.report' },
+    async span => {
+      span.setAttribute('security_agent.audit_report.owner_type', params.owner.type);
+      span.setAttribute(
+        'security_agent.audit_report.report_version',
+        SECURITY_AGENT_AUDIT_REPORT_VERSION
+      );
+
+      try {
+        const page = await withSecurityAgentAuditReportTimeout(
+          assembleSecurityAgentAuditReportFindingEvents({
+            owner: params.owner,
+            period,
+            findingId: parsedInput.findingId,
+            limit,
+            cursor: parsedInput.cursor,
+            dataThrough: parsedInput.dataThrough,
+            isRequestingUserKiloAdmin: params.isRequestingUserKiloAdmin,
+            budget,
+          }),
+          Math.max(1, budget.requestDeadlineAt - Date.now()),
+          'request'
+        );
+        span.setAttribute('security_agent.audit_report.duration_ms', Date.now() - startedAt);
+        span.setAttribute(
+          'security_agent.audit_report.event_count_bucket',
+          String(page.events.length)
+        );
+        span.setAttribute('security_agent.audit_report.failure_stage', 'none');
+        return page;
+      } catch (error) {
+        const failureStage =
+          error instanceof SecurityAgentAuditReportQueryError ? error.stage : 'request';
+        span.setAttribute('security_agent.audit_report.duration_ms', Date.now() - startedAt);
+        span.setAttribute('security_agent.audit_report.failure_stage', failureStage);
+        captureException(error, {
+          tags: {
+            operation: 'security_agent.audit_report_finding_events',
+            owner_type: params.owner.type,
+            report_version: String(SECURITY_AGENT_AUDIT_REPORT_VERSION),
+            failure_stage: failureStage,
+          },
+        });
+        throw error;
+      }
+    }
+  );
+}
+
+async function assembleSecurityAgentAuditReportFindingEvents(params: {
+  owner: SecurityAgentAuditReportOwner;
+  period: NormalizedAuditReportPeriod;
+  findingId: string;
+  limit: number;
+  cursor: SecurityAgentAuditReportFindingEventsCursor | undefined;
+  dataThrough: string | undefined;
+  isRequestingUserKiloAdmin: boolean;
+  budget: AuditReportBudget;
+}): Promise<SecurityAgentAuditReportFindingEventsPage> {
+  const rows = await db.transaction(
+    async tx => {
+      const effectiveAt = reportEffectiveAtSql();
+      const cursorEffectiveAt = sql<string>`to_char((${effectiveAt}) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+      const conditions = [
+        params.owner.type === 'user'
+          ? eq(security_audit_log.owned_by_user_id, params.owner.id)
+          : eq(security_audit_log.owned_by_organization_id, params.owner.id),
+        inArray(security_audit_log.action, [...REPORTABLE_SECURITY_FINDING_AUDIT_ACTIONS]),
+        gte(effectiveAt, params.period.start),
+        lt(effectiveAt, params.period.endExclusive),
+        params.dataThrough === undefined
+          ? lte(security_audit_log.created_at, reportDataThroughSql())
+          : lte(security_audit_log.created_at, sql`${params.dataThrough}::timestamptz`),
+        or(
+          eq(security_audit_log.finding_id, params.findingId),
+          and(
+            isNull(security_audit_log.finding_id),
+            eq(security_audit_log.resource_type, 'security_finding'),
+            eq(security_audit_log.resource_id, params.findingId)
+          )
+        ),
+      ];
+      if (params.cursor !== undefined) {
+        conditions.push(
+          sql`(${effectiveAt}, ${security_audit_log.id}) > (${params.cursor.effectiveAt}::timestamptz, ${params.cursor.id}::uuid)`
+        );
+      }
+
+      return await runAuditReportQuery(tx, params.budget, 'scan', () =>
+        tx
+          .select({
+            id: security_audit_log.id,
+            action: security_audit_log.action,
+            actor_id: security_audit_log.actor_id,
+            actor_name: security_audit_log.actor_name,
+            actor_type: security_audit_log.actor_type,
+            before_state: security_audit_log.before_state,
+            after_state: security_audit_log.after_state,
+            metadata: security_audit_log.metadata,
+            created_at: security_audit_log.created_at,
+            finding_id: security_audit_log.finding_id,
+            resource_type: security_audit_log.resource_type,
+            resource_id: security_audit_log.resource_id,
+            occurred_at: security_audit_log.occurred_at,
+            source_occurred_at: security_audit_log.source_occurred_at,
+            cursor_effective_at: cursorEffectiveAt,
+          })
+          .from(security_audit_log)
+          .where(and(...conditions))
+          .orderBy(asc(effectiveAt), asc(security_audit_log.id))
+          .limit(params.limit + 1)
+      );
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' }
+  );
+
+  if (Date.now() >= params.budget.requestDeadlineAt) {
+    throw new SecurityAgentAuditReportQueryError('Report query did not finish', 'request');
+  }
+
+  const hasMore = rows.length > params.limit;
+  const pageRows = hasMore ? rows.slice(0, params.limit) : rows;
+  const events = pageRows.map(row =>
+    buildReportEvent(
+      {
+        id: row.id,
+        action: row.action,
+        actor_id: row.actor_id,
+        actor_name: row.actor_name,
+        actor_type: row.actor_type,
+        before_state: row.before_state,
+        after_state: row.after_state,
+        metadata: row.metadata,
+        created_at: row.created_at,
+        finding_id: row.finding_id,
+        resource_type: row.resource_type,
+        resource_id: row.resource_id,
+        occurred_at: row.occurred_at,
+        source_occurred_at: row.source_occurred_at,
+        finding_snapshot: null,
+        effective_at: row.cursor_effective_at,
+      },
+      params.isRequestingUserKiloAdmin
+    )
+  );
+  const lastRow = pageRows.at(-1);
+  const nextCursor =
+    hasMore && lastRow ? { effectiveAt: lastRow.cursor_effective_at, id: lastRow.id } : null;
+  return { events, nextCursor };
 }
 
 export function buildSecurityAgentAuditReportFromRows(params: {

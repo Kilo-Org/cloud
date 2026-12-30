@@ -11,7 +11,7 @@
 // header's `generatedAt` is the only one while collapsed — pre-fix the count was
 // one more per event — and header plus one per event once the section opens.
 
-import { createElement, type ReactNode } from 'react';
+import { createElement, type ReactNode, useState as reactUseState } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -21,7 +21,10 @@ import { AuditReportScreen } from './audit-report-screen';
 
 const personalQueryOptions = vi.hoisted(() => vi.fn());
 const orgQueryOptions = vi.hoisted(() => vi.fn());
+const personalEventsQueryOptions = vi.hoisted(() => vi.fn());
+const orgEventsQueryOptions = vi.hoisted(() => vi.fn());
 const useQuery = vi.hoisted(() => vi.fn());
+const useInfiniteQuery = vi.hoisted(() => vi.fn());
 const formatDateOptions = vi.hoisted(() => vi.fn<(options?: Intl.DateTimeFormatOptions) => void>());
 
 const flashListMock = vi.hoisted(() => {
@@ -71,12 +74,21 @@ vi.mock('@/components/ui/icons', () => ({
 vi.mock('@shopify/flash-list', () => ({ FlashList: flashListMock }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
-    securityAgent: { getAuditReport: { queryOptions: personalQueryOptions } },
-    organizations: { securityAgent: { getAuditReport: { queryOptions: orgQueryOptions } } },
+    securityAgent: {
+      getAuditReportSummary: { queryOptions: personalQueryOptions },
+      getAuditReportFindingEvents: { infiniteQueryOptions: personalEventsQueryOptions },
+    },
+    organizations: {
+      securityAgent: {
+        getAuditReportSummary: { queryOptions: orgQueryOptions },
+        getAuditReportFindingEvents: { infiniteQueryOptions: orgEventsQueryOptions },
+      },
+    },
   }),
 }));
 vi.mock('@tanstack/react-query', () => ({
   useQuery,
+  useInfiniteQuery,
 }));
 vi.mock('@kilocode/app-shared/security-agent', async importOriginal => {
   const actual = await importOriginal<typeof SecurityAgentModule>();
@@ -236,6 +248,66 @@ function makeReport(overrides: Record<string, unknown> = {}) {
   };
 }
 
+const eventsByFinding = new Map<string, unknown[]>();
+let activeFetchNextPage: ReturnType<typeof vi.fn> | undefined = undefined;
+
+const eventsOptionsImpl =
+  (prefix: string) => (input: Record<string, unknown>, options?: Record<string, unknown>) => ({
+    queryKey: [prefix, 'getAuditReportFindingEvents', input],
+    __input: input,
+    getNextPageParam: options?.getNextPageParam,
+    gcTime: options?.gcTime,
+  });
+personalEventsQueryOptions.mockImplementation(eventsOptionsImpl('securityAgent'));
+orgEventsQueryOptions.mockImplementation(eventsOptionsImpl('organizations.securityAgent'));
+useInfiniteQuery.mockImplementation(
+  (options: { enabled?: boolean; __input?: { findingId?: string; limit?: number } }) => {
+    const enabled = options.enabled !== false;
+    const [pageCount, setPageCount] = reactUseState(1);
+    if (!enabled) {
+      return {
+        isPending: true,
+        isError: false,
+        error: null,
+        data: undefined,
+        hasNextPage: false,
+        isFetchingNextPage: false,
+        fetchNextPage: vi.fn(),
+        refetch: vi.fn(),
+      };
+    }
+    const findingId = options.__input?.findingId ?? '';
+    const allEvents = eventsByFinding.get(findingId) ?? [];
+    const limit = options.__input?.limit ?? 20;
+    const pages = Array.from({ length: pageCount }, (_, index) => {
+      const nextIndex = (index + 1) * limit;
+      return {
+        status: 'ok' as const,
+        events: allEvents.slice(index * limit, nextIndex),
+        nextCursor:
+          nextIndex < allEvents.length
+            ? { effectiveAt: '2026-01-01T00:00:00.000000Z', id: String(nextIndex) }
+            : null,
+      };
+    });
+    const fetchNextPage = vi.fn(() => {
+      setPageCount(count => count + 1);
+      return Promise.resolve();
+    });
+    activeFetchNextPage = fetchNextPage;
+    return {
+      isPending: false,
+      isError: false,
+      error: null,
+      data: { pages },
+      hasNextPage: pageCount * limit < allEvents.length,
+      isFetchingNextPage: false,
+      fetchNextPage,
+      refetch: vi.fn(),
+    };
+  }
+);
+
 let mounted: R | undefined = undefined;
 
 function queryResult(report: ReturnType<typeof makeReport>) {
@@ -251,6 +323,12 @@ function queryResult(report: ReturnType<typeof makeReport>) {
 }
 
 function setReport(report: ReturnType<typeof makeReport>) {
+  eventsByFinding.clear();
+  for (const finding of report.findings as { findingId?: string; events?: unknown[] }[]) {
+    if (finding.findingId && Array.isArray(finding.events)) {
+      eventsByFinding.set(finding.findingId, finding.events);
+    }
+  }
   useQuery.mockReturnValue(queryResult(report));
 }
 
@@ -351,6 +429,8 @@ function eventTimestampReads(): number {
 
 beforeEach(() => {
   useQuery.mockReset();
+  useInfiniteQuery.mockClear();
+  activeFetchNextPage = undefined;
   formatDateOptions.mockClear();
   setReport(makeReport());
 });
@@ -374,6 +454,10 @@ describe('AuditReportScreen expanded finding event pagination', () => {
     expect(textStrings(root.root)).toContain('p event 19');
     expect(textStrings(root.root)).not.toContain('p event 20');
     expect(loadMoreButtons(root.root)).toHaveLength(1);
+
+    const fetchNextPage = activeFetchNextPage;
+    press(root.root, i18n.t('common.loadMore'));
+    expect(fetchNextPage).toHaveBeenCalledTimes(1);
   });
 
   it('parses and formats only the newly revealed page on each load more press', () => {
@@ -522,6 +606,7 @@ describe('AuditReportScreen collapsed finding sections', () => {
     // not built while the section is collapsed.
     expect(eventTimestampReads()).toBe(1);
     expect(textStrings(root.root)).not.toContain('Reason: Vulnerable code is not used');
+    expect(useInfiniteQuery).not.toHaveBeenCalled();
   });
 
   it('reads every event once the section is expanded', () => {
@@ -530,6 +615,9 @@ describe('AuditReportScreen collapsed finding sections', () => {
 
     press(root.root, FINDING.title);
 
+    expect(
+      useInfiniteQuery.mock.calls.some(call => (call[0] as { enabled?: boolean }).enabled === true)
+    ).toBe(true);
     expect(eventTimestampReads()).toBe(1 + FINDING.events.length);
     expect(textStrings(root.root)).toContain('Reason: Vulnerable code is not used');
     expect(textStrings(root.root)).toContain('Confidence: High');

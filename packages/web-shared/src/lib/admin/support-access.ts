@@ -262,6 +262,8 @@ const ORGANIZATION_READS: readonly ReadEntry[] = [
   ['organizations.securityAgent.getOrphanedRepositories'],
   ['organizations.securityAgent.getAutoDismissEligible'],
   ['organizations.securityAgent.getAuditReport', 'billing'],
+  ['organizations.securityAgent.getAuditReportFindingEvents', 'billing'],
+  ['organizations.securityAgent.getAuditReportSummary', 'billing'],
   ['githubApps.listOrganizationInstallations'],
   ['codeIndexing.search'],
   ['codeIndexing.getManifest'],

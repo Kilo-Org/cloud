@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the shared mounted harness covers the security audit report's mock state, pagination, and query assertions. */
 // Test support for audit-report-screen.mounted.test.tsx,
 // audit-report-screen-evidence.mounted.test.tsx, and
 // audit-report-screen-timestamps.mounted.test.tsx: the module-mock harness, the
@@ -13,7 +14,7 @@
 // branches personal vs. org on the tRPC procedure, mirroring
 // use-security-agent.ts.
 
-import { createElement, Fragment, type ReactNode } from 'react';
+import { createElement, Fragment, type ReactNode, useState as reactUseState } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { vi } from 'vitest';
 
@@ -21,10 +22,19 @@ import type * as SecurityAgentModule from '@kilocode/app-shared/security-agent';
 import '@/i18n';
 import { AuditReportScreen } from './audit-report-screen';
 
+type AnyQueryOptions = {
+  queryKey?: unknown[];
+  __input?: Record<string, unknown>;
+  enabled?: boolean;
+};
+
 const hoisted = vi.hoisted(() => ({
   personalQueryOptions: vi.fn(),
   orgQueryOptions: vi.fn(),
+  personalEventsQueryOptions: vi.fn(),
+  orgEventsQueryOptions: vi.fn(),
   useQuery: vi.fn(),
+  useInfiniteQuery: vi.fn(),
   formatDate: vi.fn(String),
 }));
 
@@ -58,8 +68,11 @@ const flashListMock = vi.hoisted(
 
 export const personalQueryOptions = hoisted.personalQueryOptions;
 export const orgQueryOptions = hoisted.orgQueryOptions;
+export const personalEventsQueryOptions = hoisted.personalEventsQueryOptions;
+export const orgEventsQueryOptions = hoisted.orgEventsQueryOptions;
 export const formatDate = hoisted.formatDate;
 const useQuery = hoisted.useQuery;
+const useInfiniteQuery = hoisted.useInfiniteQuery;
 
 vi.mock('react-native', () => ({
   View: 'View',
@@ -72,11 +85,26 @@ vi.mock('@/components/ui/icons', () => ({
 }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
-    securityAgent: { getAuditReport: { queryOptions: personalQueryOptions } },
-    organizations: { securityAgent: { getAuditReport: { queryOptions: orgQueryOptions } } },
+    securityAgent: {
+      getAuditReportSummary: { queryOptions: hoisted.personalQueryOptions },
+      getAuditReportFindingEvents: {
+        infiniteQueryOptions: hoisted.personalEventsQueryOptions,
+      },
+    },
+    organizations: {
+      securityAgent: {
+        getAuditReportSummary: { queryOptions: hoisted.orgQueryOptions },
+        getAuditReportFindingEvents: {
+          infiniteQueryOptions: hoisted.orgEventsQueryOptions,
+        },
+      },
+    },
   }),
 }));
-vi.mock('@tanstack/react-query', () => ({ useQuery: hoisted.useQuery }));
+vi.mock('@tanstack/react-query', () => ({
+  useQuery: hoisted.useQuery,
+  useInfiniteQuery: hoisted.useInfiniteQuery,
+}));
 // Faithful mirror of the real classifier (covered by its own suite): only the
 // literal 'personal' scope is personal.
 vi.mock('@kilocode/app-shared/security-agent', async importOriginal => {
@@ -210,6 +238,8 @@ export function makeReport(overrides: Record<string, unknown> = {}) {
     reliableCoverageStart: '2025-01-01T00:00:00.000Z',
     evidenceBasis: 'recorded_by_kilo',
     hasLegacySupplementalActivity: false,
+    totalFindingCount: 1,
+    availableRepositories: ['org/repo'],
     summary: {
       findingCount: 1,
       activityCount: 1,
@@ -221,14 +251,47 @@ export function makeReport(overrides: Record<string, unknown> = {}) {
   };
 }
 
-export function setQueryState(state: {
+type QueryState = {
   isLoading?: boolean;
   isError?: boolean;
   isPending?: boolean;
   isPaused?: boolean;
   error?: unknown;
   data?: unknown;
-}) {
+};
+
+const eventsByFindingId = new Map<string, unknown[]>();
+const eventsInfiniteQueryOptionsImpl =
+  (prefix: string) => (input: Record<string, unknown>, options?: Record<string, unknown>) => ({
+    queryKey: [prefix, 'getAuditReportFindingEvents', input],
+    __input: input,
+    getNextPageParam: options?.getNextPageParam,
+    gcTime: options?.gcTime,
+  });
+
+function readReportFindings(state: QueryState | undefined): Record<string, unknown>[] {
+  const data = state?.data as { status?: string; report?: { findings?: unknown[] } } | undefined;
+  if (data?.status !== 'ok' || !Array.isArray(data.report?.findings)) {
+    return [];
+  }
+  return data.report.findings.filter(
+    (finding): finding is Record<string, unknown> => typeof finding === 'object' && finding !== null
+  );
+}
+
+function syncEventsFromState(state: QueryState | undefined): void {
+  eventsByFindingId.clear();
+  for (const finding of readReportFindings(state)) {
+    const findingId = finding.findingId;
+    const events = finding.events;
+    if (typeof findingId === 'string' && Array.isArray(events)) {
+      eventsByFindingId.set(findingId, events);
+    }
+  }
+}
+
+export function setQueryState(state: QueryState) {
+  syncEventsFromState(state);
   useQuery.mockReturnValue({
     isLoading: false,
     isError: false,
@@ -240,6 +303,106 @@ export function setQueryState(state: {
     ...state,
   });
 }
+
+type EventsPage = {
+  status: 'ok' | 'query_failed';
+  events?: unknown[];
+  nextCursor?: { effectiveAt: string; id: string } | null;
+};
+
+type EventsQueryOverride = {
+  isPending?: boolean;
+  isError?: boolean;
+  pages?: EventsPage[];
+  hasNextPage?: boolean;
+  refetch?: () => void;
+  fetchNextPage?: () => void;
+};
+
+let eventsQueryOverride: EventsQueryOverride | null = null;
+
+export function setEventsQueryState(state: EventsQueryOverride | null) {
+  eventsQueryOverride = state;
+}
+
+export function setEventsQueryStateFromFinding(findingId: string, events: unknown[]) {
+  eventsByFindingId.set(findingId, events);
+}
+
+let infiniteQueryCalls: { input: Record<string, unknown>; enabled: boolean }[] = [];
+
+export function eventsQueryCalls(): { input: Record<string, unknown>; enabled: boolean }[] {
+  return infiniteQueryCalls.filter(call => call.enabled);
+}
+
+hoisted.useInfiniteQuery.mockImplementation((options: AnyQueryOptions) => {
+  const input = options.__input ?? {};
+  const enabled = options.enabled !== false;
+  infiniteQueryCalls.push({ input, enabled });
+  if (!enabled) {
+    return {
+      isPending: true,
+      isError: false,
+      error: null,
+      data: undefined,
+      hasNextPage: false,
+      isFetchingNextPage: false,
+      fetchNextPage: vi.fn(),
+      refetch: vi.fn(),
+    };
+  }
+  const [pageCount, setPageCount] = reactUseState(1);
+  if (eventsQueryOverride) {
+    const override = eventsQueryOverride;
+    return {
+      isPending: override.isPending ?? false,
+      isError: override.isError ?? false,
+      error: override.isError ? { data: { code: 'INTERNAL_SERVER_ERROR' } } : null,
+      data: { pages: override.pages ?? [] },
+      hasNextPage: override.hasNextPage ?? false,
+      isFetchingNextPage: false,
+      fetchNextPage: override.fetchNextPage ?? vi.fn(),
+      refetch: override.refetch ?? vi.fn(),
+    };
+  }
+  const findingId = typeof input.findingId === 'string' ? input.findingId : '';
+  const allEvents = eventsByFindingId.get(findingId) ?? [];
+  const limit = typeof input.limit === 'number' && input.limit > 0 ? input.limit : 20;
+  const pageIndex = pageCount - 1;
+  const pages = Array.from({ length: pageCount }, (_, index) => {
+    const pageEvents = allEvents.slice(index * limit, (index + 1) * limit);
+    const nextIndex = (index + 1) * limit;
+    return {
+      status: 'ok' as const,
+      events: pageEvents,
+      nextCursor:
+        nextIndex < allEvents.length
+          ? { effectiveAt: '2026-01-01T00:00:00.000000Z', id: String(nextIndex) }
+          : null,
+    };
+  });
+  const hasNextPage = (pageIndex + 1) * limit < allEvents.length;
+  return {
+    isPending: false,
+    isError: false,
+    error: null,
+    data: { pages },
+    hasNextPage,
+    isFetchingNextPage: false,
+    fetchNextPage: vi.fn(() => {
+      setPageCount(count => count + 1);
+      return Promise.resolve();
+    }),
+    refetch: vi.fn(),
+  };
+});
+// Keep the options factories attached to the mocked functions.
+hoisted.personalEventsQueryOptions.mockImplementation(
+  eventsInfiniteQueryOptionsImpl('securityAgent')
+);
+hoisted.orgEventsQueryOptions.mockImplementation(
+  eventsInfiniteQueryOptionsImpl('organizations.securityAgent')
+);
 
 const mountedRenderers: R[] = [];
 
@@ -300,7 +463,13 @@ export function useQueryEnabledFlags(): boolean[] {
 export function resetQueryMocks(): void {
   personalQueryOptions.mockClear();
   orgQueryOptions.mockClear();
+  personalEventsQueryOptions.mockClear();
+  orgEventsQueryOptions.mockClear();
   useQuery.mockClear();
   useQuery.mockReset();
+  useInfiniteQuery.mockClear();
   formatDate.mockClear();
+  eventsByFindingId.clear();
+  eventsQueryOverride = null;
+  infiniteQueryCalls = [];
 }

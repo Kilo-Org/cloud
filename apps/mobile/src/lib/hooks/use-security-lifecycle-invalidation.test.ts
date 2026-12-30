@@ -92,6 +92,10 @@ function makeTrpcStub() {
       listActiveCommands: { queryKey: () => ['securityAgent', 'listActiveCommands'] },
       getOrphanedRepositories: { queryKey: () => ['securityAgent', 'getOrphanedRepositories'] },
       getAuditReport: { queryKey: () => ['securityAgent', 'getAuditReport'] },
+      getAuditReportSummary: { queryKey: () => ['securityAgent', 'getAuditReportSummary'] },
+      getAuditReportFindingEvents: {
+        queryKey: () => ['securityAgent', 'getAuditReportFindingEvents'],
+      },
     },
     organizations: {
       securityAgent: {
@@ -111,6 +115,8 @@ function makeTrpcStub() {
         listActiveCommands: { queryKey: orgKey('listActiveCommands') },
         getOrphanedRepositories: { queryKey: orgKey('getOrphanedRepositories') },
         getAuditReport: { queryKey: orgKey('getAuditReport') },
+        getAuditReportSummary: { queryKey: orgKey('getAuditReportSummary') },
+        getAuditReportFindingEvents: { queryKey: orgKey('getAuditReportFindingEvents') },
       },
     },
   };
@@ -195,6 +201,8 @@ describe('invalidateAllSecurityLifecycleScopes', () => {
       ['securityAgent', 'listActiveCommands'],
       ['securityAgent', 'getOrphanedRepositories'],
       ['securityAgent', 'getAuditReport'],
+      ['securityAgent', 'getAuditReportSummary'],
+      ['securityAgent', 'getAuditReportFindingEvents'],
       ['organizations', 'securityAgent', 'getFinding'],
       ['organizations', 'securityAgent', 'getAnalysis'],
       ['organizations', 'securityAgent', 'getAnalysisCapacity'],
@@ -210,6 +218,8 @@ describe('invalidateAllSecurityLifecycleScopes', () => {
       ['organizations', 'securityAgent', 'listActiveCommands'],
       ['organizations', 'securityAgent', 'getOrphanedRepositories'],
       ['organizations', 'securityAgent', 'getAuditReport'],
+      ['organizations', 'securityAgent', 'getAuditReportSummary'],
+      ['organizations', 'securityAgent', 'getAuditReportFindingEvents'],
     ]) {
       expect(queryClient.invalidateQueries).toHaveBeenCalledWith({ queryKey });
     }

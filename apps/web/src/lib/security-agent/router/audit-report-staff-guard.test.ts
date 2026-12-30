@@ -116,9 +116,66 @@ describe('securityAgent.getAuditReport keeps an account report masked', () => {
     expect(auditReportElevations()).toEqual([]);
     expect(await personalReportAccessRows(admin.id)).toEqual([]);
   });
+
+  it('keeps the summary and finding-event reads on the same personal path', async () => {
+    const user = await insertTestUser({ google_user_email: 'report-summary@example.test' });
+    const caller = await createSessionCallerForUser(user.id);
+
+    await expect(caller.securityAgent.getAuditReportSummary(REPORT_RANGE)).resolves.toMatchObject({
+      status: 'ok',
+    });
+    await expect(
+      caller.securityAgent.getAuditReportFindingEvents({
+        ...REPORT_RANGE,
+        findingId: crypto.randomUUID(),
+      })
+    ).resolves.toMatchObject({ status: 'ok', events: [], nextCursor: null });
+    expect(auditReportElevations()).toEqual([]);
+    expect(await personalReportAccessRows(user.id)).toEqual([]);
+  });
 });
 
 describe('organizations.securityAgent.getAuditReport staff actor unmask', () => {
+  it('keeps the organization summary and finding-event reads masked under a support grant', async () => {
+    const owner = await insertTestUser();
+    const organization = await insertOrganization(owner.id);
+    const admin = await insertAdmin('report-admin-summary-support@example.test');
+    const now = new Date();
+    await db.insert(support_access_grants).values({
+      actor_kilo_user_id: admin.id,
+      organization_id: organization.id,
+      action_class: 'support_read',
+      status: 'active',
+      reason: 'reviewing a customer audit report',
+      requested_duration_seconds: 1800,
+      issued_at: now.toISOString(),
+      expires_at: new Date(now.getTime() + 30 * 60 * 1000).toISOString(),
+    });
+
+    try {
+      const caller = await createSessionCallerForUser(admin.id);
+      await expect(
+        caller.organizations.securityAgent.getAuditReportSummary({
+          organizationId: organization.id,
+          ...REPORT_RANGE,
+        })
+      ).resolves.toMatchObject({ status: 'ok' });
+      await expect(
+        caller.organizations.securityAgent.getAuditReportFindingEvents({
+          organizationId: organization.id,
+          ...REPORT_RANGE,
+          findingId: crypto.randomUUID(),
+        })
+      ).resolves.toMatchObject({ status: 'ok' });
+      expect(auditReportElevations()).toEqual([]);
+      expect(await organizationReportAccessRows(organization.id)).toEqual([]);
+    } finally {
+      await db
+        .delete(support_access_grants)
+        .where(eq(support_access_grants.actor_kilo_user_id, admin.id));
+    }
+  });
+
   it('gives a staff member the masked report off-network and without a proof', async () => {
     const admin = await insertAdmin('report-admin-member@example.test');
     const organization = await insertOrganization(admin.id);

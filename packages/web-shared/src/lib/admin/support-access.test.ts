@@ -60,6 +60,22 @@ describe('support access allowlists', () => {
     expect(entry && supportEntrySatisfiesRoles(entry, undefined)).toBe(true);
   });
 
+  test('organization security agent audit report summary and events remain billing gated', () => {
+    for (const key of [
+      'organizations.securityAgent.getAuditReportSummary',
+      'organizations.securityAgent.getAuditReportFindingEvents',
+    ]) {
+      const entry = findSupportAllowEntry({
+        surface: 'trpc',
+        key,
+        actionClass: 'support_read',
+      });
+      expect(entry?.key).toBe(key);
+      expect(entry && supportEntrySatisfiesRoles(entry, ['billing_manager'])).toBe(true);
+      expect(entry && supportEntrySatisfiesRoles(entry, ['member'])).toBe(false);
+    }
+  });
+
   test('organization security agent finding status polling is readable by support', () => {
     const entry = findSupportAllowEntry({
       surface: 'trpc',

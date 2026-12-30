@@ -106,6 +106,8 @@ function personalRecoveryMetadataKeys(trpc: ReturnType<typeof useTRPC>): (readon
     ...personalCommandMetadataKeys(trpc),
     trpc.securityAgent.getOrphanedRepositories.queryKey(),
     trpc.securityAgent.getAuditReport.queryKey(),
+    trpc.securityAgent.getAuditReportSummary.queryKey(),
+    trpc.securityAgent.getAuditReportFindingEvents.queryKey(),
   ];
 }
 
@@ -120,6 +122,8 @@ function organizationRecoveryMetadataKeys(
     agent.listActiveCommands.queryKey(ownerInput),
     agent.getOrphanedRepositories.queryKey(ownerInput),
     agent.getAuditReport.queryKey(ownerInput),
+    agent.getAuditReportSummary.queryKey(ownerInput),
+    agent.getAuditReportFindingEvents.queryKey(ownerInput),
   ];
 }
 
@@ -155,6 +159,8 @@ function organizationPrefixMetadataKeys(
     agent.getConfig.queryKey(),
     agent.getOrphanedRepositories.queryKey(),
     agent.getAuditReport.queryKey(),
+    agent.getAuditReportSummary.queryKey(),
+    agent.getAuditReportFindingEvents.queryKey(),
   ];
 }
 
@@ -349,8 +355,5 @@ export function refreshAllSecurityScopes(deps: SecurityRefreshDeps): boolean {
  */
 export function refreshRegisteredSecurityScope(queryClient: QueryClient, scope: string): boolean {
   const deps = getRefreshState(queryClient).deps;
-  if (!deps) {
-    return fallbackScopeRefresh(queryClient, scope);
-  }
-  return refreshSecurityScope(deps, scope);
+  return deps ? refreshSecurityScope(deps, scope) : fallbackScopeRefresh(queryClient, scope);
 }

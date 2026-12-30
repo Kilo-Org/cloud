@@ -2,10 +2,14 @@ import * as z from 'zod';
 import {
   ENKRYPT_DETECTOR_IDS,
   EnkryptPiiGroupSchema,
+  EnkryptScanKindSchema,
+  EnkryptScanPartSchema,
   type EnkryptDetectorId,
 } from '@kilocode/db/schema-types';
 import type { EnkryptDetectRequestDetectors } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
 import type { EnkryptGuardrailConfig } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/settings';
+
+export type { EnkryptScanKind, EnkryptScanPart } from '@kilocode/db/schema-types';
 
 /**
  * Default scan deadline shown in request logs. Admins can override it. Preparation and
@@ -49,22 +53,6 @@ const ScanDecisionSchema = z.enum([
 const VerdictSchema = z.enum(['skip', 'allow', 'fail_open', 'block', 'unavailable']);
 
 const VerdictCacheSchema = z.enum(['off', 'miss', 'hit', 'error']);
-
-/**
- * A `log_only` scan has no detector that can block, so the request does not wait for it and its
- * failures are only logged: the request is never rejected because of it.
- */
-export const EnkryptScanKindSchema = z.enum(['blocking', 'log_only']);
-
-export type EnkryptScanKind = z.infer<typeof EnkryptScanKindSchema>;
-
-/**
- * What a scan covers: one of the request's tool definitions or response formats, its system
- * prompt, its conversation, or the model's response.
- */
-export const EnkryptScanPartSchema = z.enum(['tools', 'system', 'conversation', 'response']);
-
-export type EnkryptScanPart = z.infer<typeof EnkryptScanPartSchema>;
 
 const SegmentsPartSchema = EnkryptScanPartSchema.extract(['system', 'conversation']);
 

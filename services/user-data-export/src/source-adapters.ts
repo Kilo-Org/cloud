@@ -1,5 +1,5 @@
+import { apiRequestLogBlobKey, apiRequestLogBlobSchema } from '@kilocode/db/schema-types';
 import type { UserDataExportSessionTranscriptRequest } from '@kilocode/worker-utils';
-import * as z from 'zod';
 import { keyCursorValues, type ExportCursor, type KeyCursor } from './contracts';
 import { TerminalExportError } from './errors';
 
@@ -1842,21 +1842,6 @@ const APP_REPORTED_MESSAGE_PAGE_SIZE = 1;
  */
 const MICRODOLLAR_JOURNAL_PAGE_SIZE = 8_000;
 
-const apiRequestLogBlobSchema = z.object({
-  version: z.literal(2),
-  request: z.record(z.string(), z.unknown()),
-  response: z.string().nullable(),
-  response_truncated: z.boolean().optional(),
-  error: z.record(z.string(), z.unknown()).nullable(),
-  enkrypt: z.array(z.unknown()).optional(),
-});
-
-/** `YYYY/MM/DD/<id>.json`, using the UTC date of `created_at`. */
-export function apiRequestLogBlobKey(createdAt: string, id: string): string {
-  const date = new Date(createdAt).toISOString().slice(0, 10).replaceAll('-', '/');
-  return `${date}/${id}.json`;
-}
-
 type ApiRequestLogRow = { id: string } & FieldValues<typeof API_REQUEST_LOG_FIELDS>;
 
 type ApiRequestLogPayload = {
@@ -3470,7 +3455,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         );
         const payloads: ApiRequestLogPayload[] = [];
         for (const row of rows) {
-          const key = apiRequestLogBlobKey(row.created_at, row.id);
+          const key = apiRequestLogBlobKey(row);
           const text = readApiRequestLogBlob ? await readApiRequestLogBlob(key) : null;
           payloads.push(parseApiRequestLogPayload(text));
         }

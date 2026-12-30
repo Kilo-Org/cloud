@@ -80,7 +80,7 @@ import {
   KiloPassOrgProcessingCondition,
   type STRIPE_SUBSCRIPTION_STATUSES,
 } from '@kilocode/app-shared/commerce';
-import type { EnkryptDetectorId } from '@kilocode/usage-contracts';
+import { ENKRYPT_GUARDRAIL_DIRECTIONS, type EnkryptDetectorId } from '@kilocode/usage-contracts';
 import * as z from 'zod';
 
 export { KiloPassOrgAgreementState, KiloPassOrgBonusMode, KiloPassOrgProcessingCondition };
@@ -126,6 +126,65 @@ export type {
 } from '@kilocode/usage-contracts';
 export { OpenCodePromptSchema };
 export type { OpenCodePrompt } from '@kilocode/app-shared/model-variants';
+
+/**
+ * A `log_only` scan has no detector that can block, so the request does not wait for it and its
+ * failures are only logged: the request is never rejected because of it.
+ */
+export const EnkryptScanKindSchema = z.enum(['blocking', 'log_only']);
+
+export type EnkryptScanKind = z.infer<typeof EnkryptScanKindSchema>;
+
+/**
+ * What a scan covers: one of the request's tool definitions or response formats, its system
+ * prompt, its conversation, or the model's response.
+ */
+export const EnkryptScanPartSchema = z.enum(['tools', 'system', 'conversation', 'response']);
+
+export type EnkryptScanPart = z.infer<typeof EnkryptScanPartSchema>;
+
+export const enkryptRequestLogSchema = z.object({
+  guardrail: z.enum(ENKRYPT_GUARDRAIL_DIRECTIONS),
+  scan: EnkryptScanKindSchema,
+  part: EnkryptScanPartSchema,
+  /** Which of the input part's chunks the call scanned; each chunk is scanned by its own calls. */
+  chunk: z.object({ index: z.number(), count: z.number() }).optional(),
+  request: z.object({
+    text: z.string(),
+    detectors: z.record(z.string(), z.unknown()),
+    user_metadata: z.object({ organization_id: z.string() }),
+  }),
+  response: z.string().nullable(),
+  response_truncated: z.boolean().optional(),
+  status_code: z.number().nullable(),
+  error: z.string().nullable(),
+});
+
+export type EnkryptRequestLog = z.infer<typeof enkryptRequestLogSchema>;
+
+export const apiRequestLogBlobSchema = z.object({
+  version: z.literal(2),
+  request: z.record(z.string(), z.unknown()),
+  response: z.string().nullable(),
+  /** The stored response is a prefix; this does not indicate an upstream error. */
+  response_truncated: z.boolean().optional(),
+  error: z.record(z.string(), z.unknown()).nullable(),
+  enkrypt: z.array(enkryptRequestLogSchema).optional(),
+});
+
+export type ApiRequestLogBlob = z.infer<typeof apiRequestLogBlobSchema>;
+
+/** `YYYY/MM/DD/<id>.json`, using the UTC date of `created_at`. */
+export function apiRequestLogBlobKey({
+  id,
+  created_at,
+}: {
+  id: string;
+  created_at: string;
+}): string {
+  const date = new Date(created_at).toISOString().slice(0, 10).replaceAll('-', '/');
+  return `${date}/${id}.json`;
+}
 
 export const watchPrPolicySchema = z
   .object({

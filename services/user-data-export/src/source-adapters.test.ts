@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { apiRequestLogBlobKey } from '@kilocode/db/schema-types';
 import {
-  apiRequestLogBlobKey,
   createSourceAdapters,
   sourceQueryDefinitions,
   sourceQueries,
@@ -3469,7 +3469,7 @@ describe('api request log export', () => {
   });
 
   it('derives the UTC R2 key and exports metadata with payload fields', async () => {
-    const key = apiRequestLogBlobKey(LOG_ROW.created_at, LOG_ID);
+    const key = apiRequestLogBlobKey(LOG_ROW);
     expect(key).toBe(`2026/08/03/${LOG_ID}.json`);
     const canary = {
       requestMarker: 'CANARY_REQUEST_PII',
@@ -3486,7 +3486,21 @@ describe('api request log export', () => {
           response: canary.responseMarker,
           response_truncated: true,
           error: { message: canary.errorMarker },
-          enkrypt: [{ text: canary.enkryptMarker }],
+          enkrypt: [
+            {
+              guardrail: 'input',
+              scan: 'blocking',
+              part: 'conversation',
+              request: {
+                text: canary.enkryptMarker,
+                detectors: {},
+                user_metadata: { organization_id: 'org-1' },
+              },
+              response: 'allowed',
+              status_code: 200,
+              error: null,
+            },
+          ],
         }),
       },
     });
@@ -3509,8 +3523,8 @@ describe('api request log export', () => {
 
   it('emits null payload fields when the object is missing or unparseable', async () => {
     const keys = [
-      apiRequestLogBlobKey('2026-08-02T00:00:00.000Z', 'missing-id'),
-      apiRequestLogBlobKey('2026-08-02T00:00:00.000Z', 'malformed-id'),
+      apiRequestLogBlobKey({ id: 'missing-id', created_at: '2026-08-02T00:00:00.000Z' }),
+      apiRequestLogBlobKey({ id: 'malformed-id', created_at: '2026-08-02T00:00:00.000Z' }),
     ];
     const { adapter } = logHarness({
       rows: [
@@ -3538,6 +3552,35 @@ describe('api request log export', () => {
           value: null,
         });
       }
+    }
+  });
+
+  it('emits null payload fields when an enkrypt entry does not match the shared schema', async () => {
+    const row = { ...LOG_ROW, id: 'invalid-enkrypt-id', created_at: '2026-08-02T00:00:00.000Z' };
+    const key = apiRequestLogBlobKey(row);
+    const { adapter } = logHarness({
+      rows: [row],
+      blobs: {
+        [key]: JSON.stringify({
+          version: 2,
+          request: { prompt: 'request' },
+          response: 'response',
+          response_truncated: false,
+          error: null,
+          enkrypt: [{ text: 'invalid-enkrypt' }],
+        }),
+      },
+    });
+
+    const page = await adapter.readPage?.(LOG_INPUT);
+
+    for (const field of ['request', 'response', 'response_truncated', 'error', 'enkrypt']) {
+      expect(page?.records).toContainEqual({
+        source: 'api_request_log_2',
+        id: 'invalid-enkrypt-id',
+        field,
+        value: null,
+      });
     }
   });
 

@@ -1121,20 +1121,24 @@ describe('backfillUsageBatch', () => {
   });
 
   test.each([
-    { outcome: 'recovered', status: 'complete', inserted: 1 },
+    { outcome: 'lag cleared', status: 'complete', inserted: 1 },
+    { outcome: 'backlog cleared', status: 'complete', inserted: 1 },
+    { outcome: 'missing replica returned', status: 'complete', inserted: 1 },
     { outcome: 'persistent lag', status: 'unsafe', stop: 'replication', inserted: 0 },
     { outcome: 'ingest hold', status: 'unsafe', stop: 'queue_backlog_critical', inserted: 0 },
   ])(
-    'rechecks replay lag within the original run budget: $outcome',
+    'rechecks replication within the original run budget: $outcome',
     async ({ outcome, ...expected }) => {
       await db.insert(microdollar_usage).values(usage());
-      const lagging = healthyReplicas();
-      lagging.replicas[0].replay_delay_seconds = 5;
+      const unsafe = healthyReplicas();
+      if (outcome === 'backlog cleared') unsafe.replicas[0].receive_replay_gap_bytes = '33554432';
+      else if (outcome === 'missing replica returned') unsafe.replicas.pop();
+      else unsafe.replicas[0].replay_delay_seconds = 5;
       jest
         .mocked(collectReplicationHealth)
-        .mockResolvedValueOnce(lagging)
-        .mockResolvedValueOnce(lagging)
-        .mockResolvedValue(outcome === 'persistent lag' ? lagging : healthyReplicas());
+        .mockResolvedValueOnce(unsafe)
+        .mockResolvedValueOnce(unsafe)
+        .mockResolvedValue(outcome === 'persistent lag' ? unsafe : healthyReplicas());
       let now = Date.now();
       const startTime = now;
       const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
@@ -1156,28 +1160,6 @@ describe('backfillUsageBatch', () => {
         clock.mockRestore();
       }
       expect(await db.select().from(microdollar_usage_v2)).toHaveLength(expected.inserted);
-    }
-  );
-
-  test.each(['backlog', 'missing'] as const)(
-    'skips every unhealthy tick (%s) and copies on the first healthy tick',
-    async reason => {
-      await db.insert(microdollar_usage).values(usage());
-      const health = healthyReplicas();
-      const badHealth = structuredClone(health);
-      // Concurrent lag must not make a hard replication stop retryable.
-      badHealth.replicas[0].replay_delay_seconds = 5;
-      if (reason === 'backlog') badHealth.replicas[0].receive_replay_gap_bytes = '33554432';
-      if (reason === 'missing') badHealth.replicas.pop();
-      jest
-        .mocked(collectReplicationHealth)
-        .mockResolvedValueOnce(badHealth)
-        .mockResolvedValueOnce(badHealth)
-        .mockResolvedValue(health);
-      expect(await runUsageBackfill(db)).toMatchObject({ status: 'unsafe', stop: 'replication' });
-      expect(await runUsageBackfill(db)).toMatchObject({ status: 'unsafe', stop: 'replication' });
-      expect(await db.select().from(microdollar_usage_v2)).toEqual([]);
-      expect(await runUsageBackfill(db)).toMatchObject({ status: 'complete', inserted: 1 });
     }
   );
 
@@ -1219,7 +1201,8 @@ describe('backfillUsageBatch', () => {
         .mockResolvedValue(health);
       const telemetry = createBackfillTelemetry();
       const events = jest.spyOn(telemetry, 'log');
-      expect(await runUsageBackfill(db, telemetry)).toMatchObject({
+      // Enough time for the initial probe but not a wait and another full probe.
+      expect(await runUsageBackfill(db, telemetry, 12_000)).toMatchObject({
         status: 'unsafe',
         stop: 'replication',
       });

@@ -17,11 +17,10 @@ the next run. Allowed ranges are in `apps/web/src/lib/usage-backfill-pacing.ts`.
 
 ## Safety stops
 
-A safety stop halts copying without changing `paused`. If replication is otherwise
-healthy and replay delay reaches 5 seconds, the cron waits 5 seconds and reruns
-the safety checks within the same run. It resumes at the saved pace only once all
-checks pass. Other stops, or too little time for another check, defer recovery to
-the next minute's invocation.
+A safety stop halts copying without changing `paused`. On a `replication` stop,
+the cron waits 5 seconds and reruns the safety checks within the same run while
+the budget allows. Copying resumes at the saved pace only once all checks pass.
+Disabled replicas, vacuum and ingest stops end the run immediately.
 
 | Area | Stops on | Limits defined in |
 |---|---|---|
@@ -36,7 +35,7 @@ an ingest stop, the job needs healthy observations in two adjacent UTC minutes.
 
 In the Axiom `vercel` dataset, filter parsed `message.type` on
 `microdollar_usage_backfill` and group by `runId`. A `replication_retry` event
-marks each wait for replay lag to clear. Each minute's invocation can
+marks each wait for replication to recover. Each minute's invocation can
 wait up to 40 seconds for the previous run to release its lock (`lockWaitMs`).
 A `locked` summary means it skipped that tick. The 58-second budget for starting
 batches includes handoff, health checks and retry waits. Compare `totalScanned`

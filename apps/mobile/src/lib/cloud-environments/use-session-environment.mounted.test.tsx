@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 import { TestRenderer } from '@/test/renderer';
 import { createTestQueryClient, waitFor } from '@/test/render-with-providers';
-import { QueryClientProvider, useQuery } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { type EnvironmentSummaryRow } from '@/lib/cloud-environments/environment-selection';
 
 import { type SessionEnvironment, useSessionEnvironment } from './use-session-environment';
@@ -151,8 +151,10 @@ vi.mock('@/lib/trpc', () => ({
                 : Promise.resolve(state.batchResponse);
             },
             enabled: options?.enabled,
-            staleTime: options?.staleTime,
-            refetchOnMount: options?.refetchOnMount,
+            ...(options?.staleTime === undefined ? {} : { staleTime: options.staleTime }),
+            ...(options?.refetchOnMount === undefined
+              ? {}
+              : { refetchOnMount: options.refetchOnMount }),
             refetchInterval: options?.refetchInterval,
           };
         },
@@ -346,6 +348,50 @@ describe('useSessionEnvironment build status batching', () => {
     });
     expect(state.batchStatusCalls).toBe(1);
     expect(state.individualStatusCalls).toBe(0);
+  });
+
+  it('reuses a fresh cached snapshot when remounted', async () => {
+    state.environments = [ENVIRONMENT];
+    state.batchResponse = batchStatuses([[ENVIRONMENT.id, false]]);
+    const queryClient = createTestQueryClient();
+
+    mountProbe(queryClient);
+    await waitFor(() => session?.buildStatusFor(ENVIRONMENT.id) !== undefined);
+
+    TestRenderer.act(() => {
+      renderer?.unmount();
+      renderer = undefined;
+      session = undefined;
+    });
+    mountProbe(queryClient);
+    await waitFor(() => session?.buildStatusFor(ENVIRONMENT.id) !== undefined);
+
+    expect(batchOptionsFor({ environmentIds: [ENVIRONMENT.id] })?.staleTime).toBeUndefined();
+    expect(state.batchStatusCalls).toBe(1);
+  });
+
+  it('refetches a cached snapshot on remount once it is stale', async () => {
+    state.environments = [ENVIRONMENT];
+    state.batchResponse = batchStatuses([[ENVIRONMENT.id, false]]);
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false, gcTime: Infinity, staleTime: 0 },
+        mutations: { retry: false },
+      },
+    });
+
+    mountProbe(queryClient);
+    await waitFor(() => session?.buildStatusFor(ENVIRONMENT.id) !== undefined);
+
+    TestRenderer.act(() => {
+      renderer?.unmount();
+      renderer = undefined;
+      session = undefined;
+    });
+    mountProbe(queryClient);
+    await waitFor(() => state.batchStatusCalls === 2);
+
+    expect(state.batchStatusCalls).toBe(2);
   });
 
   it('issues no build status query when no environment matches', async () => {

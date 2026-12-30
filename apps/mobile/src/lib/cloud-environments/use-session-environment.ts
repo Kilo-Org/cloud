@@ -136,7 +136,6 @@ export function useSessionEnvironment({
         { environmentIds: environmentIdsChunk, ...scope },
         {
           enabled: environmentIdsChunk.length > 0,
-          staleTime: 0,
         }
       )
     ),

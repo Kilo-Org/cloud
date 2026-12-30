@@ -158,14 +158,17 @@ export function useChatList(place: ChatPlace | null): ChatList {
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
   const epochRef = useRef(0);
+  const revisionRef = useRef(0);
   const loadingMoreRef = useRef(false);
   const firstData = query.data;
 
   useEffect(() => {
     epochRef.current += 1;
+    revisionRef.current += 1;
     loadingMoreRef.current = false;
     return () => {
       epochRef.current += 1;
+      revisionRef.current += 1;
       loadingMoreRef.current = false;
     };
   }, [scope]);
@@ -174,6 +177,7 @@ export function useChatList(place: ChatPlace | null): ChatList {
     if (firstData === undefined) {
       return;
     }
+    revisionRef.current += 1;
     setLoaded(previous => applyFirstPage(previous, scope, firstData));
   }, [firstData, scope]);
 
@@ -218,6 +222,7 @@ export function useChatList(place: ChatPlace | null): ChatList {
         if (scopeRef.current !== requestScope || epochRef.current !== epoch) {
           return;
         }
+        revisionRef.current += 1;
         setLoaded(previous => {
           if (previous.scope !== requestScope) {
             return previous;
@@ -270,6 +275,7 @@ export function useChatList(place: ChatPlace | null): ChatList {
     }
     const requestScope = scope;
     const epoch = epochRef.current;
+    const revision = revisionRef.current;
     loadingMoreRef.current = true;
     setLoaded(previous =>
       previous.scope === requestScope
@@ -281,12 +287,19 @@ export function useChatList(place: ChatPlace | null): ChatList {
         await prepareChats(place);
         const page = listChatsPage(await encryptedDatabase(), requestScope, { cursor });
         const titled = await titledByAsked(page.chats);
-        if (scopeRef.current !== requestScope || epochRef.current !== epoch) {
+        if (
+          scopeRef.current !== requestScope ||
+          epochRef.current !== epoch ||
+          revisionRef.current !== revision
+        ) {
           return;
         }
         setLoaded(previous => {
           if (previous.scope !== requestScope) {
             return previous;
+          }
+          if (revisionRef.current !== revision) {
+            return previous.loadingMore ? { ...previous, loadingMore: false } : previous;
           }
           return {
             ...previous,
@@ -297,7 +310,11 @@ export function useChatList(place: ChatPlace | null): ChatList {
           };
         });
       } catch {
-        if (scopeRef.current !== requestScope || epochRef.current !== epoch) {
+        if (
+          scopeRef.current !== requestScope ||
+          epochRef.current !== epoch ||
+          revisionRef.current !== revision
+        ) {
           return;
         }
         setLoaded(previous =>
@@ -308,6 +325,11 @@ export function useChatList(place: ChatPlace | null): ChatList {
       } finally {
         if (epochRef.current === epoch) {
           loadingMoreRef.current = false;
+          setLoaded(previous =>
+            previous.scope === requestScope && previous.loadingMore
+              ? { ...previous, loadingMore: false }
+              : previous
+          );
         }
       }
     })();
@@ -320,6 +342,7 @@ export function useChatList(place: ChatPlace | null): ChatList {
       await releaseChat(current);
       await forgetQuestions(current);
       deleteChat(db, current);
+      revisionRef.current += 1;
       setLoaded(previous => {
         if (previous.scope !== scope) {
           return previous;
@@ -342,6 +365,7 @@ export function useChatList(place: ChatPlace | null): ChatList {
       const db = await encryptedDatabase();
       const current = snapshotOf(sessionId).sessionId;
       renameChat(db, current, title);
+      revisionRef.current += 1;
       setLoaded(previous => {
         if (previous.scope !== scope) {
           return previous;

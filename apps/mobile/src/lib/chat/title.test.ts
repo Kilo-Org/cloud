@@ -2,7 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { clearMarkdownParseCachesForTests } from '@/components/agents/markdown-parse-cache';
 import type * as MarkdownParseCache from '@/components/agents/markdown-parse-cache';
+import { i18n } from '@/i18n';
 import {
+  clearDerivedChatTextCache,
+  DERIVED_CHAT_TEXT_CACHE_ENTRIES,
+  DERIVED_CHAT_TEXT_CACHE_TTL_MS,
   DERIVED_CHAT_TEXT_MAX_LENGTH,
   DERIVED_CHAT_TEXT_SOURCE_WINDOW,
   derivedChatText,
@@ -32,6 +36,7 @@ const cutTo = (grapheme: string, count: number) => `${grapheme.repeat(count)}…
 beforeEach(() => {
   lexedLengths.length = 0;
   clearMarkdownParseCachesForTests();
+  clearDerivedChatTextCache();
 });
 
 describe('derivedChatText', () => {
@@ -95,6 +100,95 @@ describe('derivedChatText', () => {
 
   it('counts a digit outside the BMP as one character', () => {
     expect(derivedChatText('😀'.repeat(200))).toBe(cutTo('😀', DERIVED_CHAT_TEXT_MAX_LENGTH - 1));
+  });
+});
+
+describe('derivedChatText label reuse', () => {
+  it('reuses a label by bounded window content even after the markdown cache is cold', () => {
+    expect(derivedChatText('reuse this label')).toBe('reuse this label');
+    expect(lexedLengths).toHaveLength(1);
+    clearMarkdownParseCachesForTests();
+    lexedLengths.length = 0;
+
+    expect(derivedChatText('reuse this label')).toBe('reuse this label');
+    expect(lexedLengths).toEqual([]);
+  });
+
+  it('derives fresh labels when the bounded window or locale changes', async () => {
+    const body = `${'first window '.repeat(400)}tail`;
+    expect(derivedChatText(body)).toHaveLength(DERIVED_CHAT_TEXT_MAX_LENGTH);
+    clearMarkdownParseCachesForTests();
+    lexedLengths.length = 0;
+
+    const changed = `${'second window '.repeat(400)}tail`;
+    expect(derivedChatText(changed)).toHaveLength(DERIVED_CHAT_TEXT_MAX_LENGTH);
+    expect(lexedLengths).toHaveLength(1);
+
+    clearMarkdownParseCachesForTests();
+    lexedLengths.length = 0;
+    await i18n.changeLanguage('de');
+    try {
+      expect(derivedChatText(changed)).toHaveLength(DERIVED_CHAT_TEXT_MAX_LENGTH);
+      expect(lexedLengths).toHaveLength(1);
+    } finally {
+      await i18n.changeLanguage('en');
+    }
+  });
+
+  it('expires a retained label after its TTL', () => {
+    let now = 1_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      expect(derivedChatText('expires eventually')).toBe('expires eventually');
+      clearMarkdownParseCachesForTests();
+      lexedLengths.length = 0;
+      now += DERIVED_CHAT_TEXT_CACHE_TTL_MS - 1;
+      expect(derivedChatText('expires eventually')).toBe('expires eventually');
+      expect(lexedLengths).toEqual([]);
+
+      now += 1;
+      expect(derivedChatText('expires eventually')).toBe('expires eventually');
+      expect(lexedLengths).toHaveLength(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('bounds retained labels and evicts the least recently used entry', () => {
+    const keys = Array.from(
+      { length: DERIVED_CHAT_TEXT_CACHE_ENTRIES },
+      (_, index) => `label-${index}`
+    );
+    for (const key of keys) {
+      derivedChatText(key);
+    }
+    const first = keys[0];
+    const second = keys[1];
+    if (first === undefined || second === undefined) {
+      throw new Error('missing cache keys');
+    }
+    clearMarkdownParseCachesForTests();
+    lexedLengths.length = 0;
+    derivedChatText(first);
+    expect(lexedLengths).toEqual([]);
+
+    derivedChatText('overflow-label');
+    clearMarkdownParseCachesForTests();
+    lexedLengths.length = 0;
+    derivedChatText(first);
+    expect(lexedLengths).toEqual([]);
+    derivedChatText(second);
+    expect(lexedLengths).toHaveLength(1);
+  });
+
+  it('drops retained labels when explicitly cleared', () => {
+    derivedChatText('clear me');
+    clearMarkdownParseCachesForTests();
+    lexedLengths.length = 0;
+    clearDerivedChatTextCache();
+
+    derivedChatText('clear me');
+    expect(lexedLengths).toHaveLength(1);
   });
 });
 

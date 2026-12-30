@@ -33,7 +33,16 @@ type Selection = {
 };
 
 const state = vi.hoisted(() => ({
+  sessionId: 's1',
   status: 'opening' as 'opening' | 'idle' | 'working',
+  summary: null as {
+    sessionId: string;
+    model: string;
+    title: string;
+    preview: string;
+    updatedAt: number;
+  } | null,
+  rename: vi.fn<(title: string) => Promise<void>>(),
   messages: [] as { info: { id: string; role?: string }; parts?: unknown[] }[],
   asked: null as string | null,
   askedFrom: null as string | null,
@@ -174,7 +183,7 @@ vi.mock('@/lib/chat/use-chat', async () => {
       useSyncExternalStore(subscribe, () => state.version);
       return {
         state: {
-          sessionId: 's1',
+          sessionId: state.sessionId,
           model: state.model,
           effort: state.effort,
           selection: state.selection,
@@ -199,7 +208,13 @@ vi.mock('@/lib/chat/use-chat', async () => {
     useChatSummary: (_place: unknown, sessionId: string) => {
       summaryUi.summaryCalls += 1;
       summaryUi.lastSessionId = sessionId;
-      return { summary: summaryUi.summary, rename: summaryUi.rename };
+      const summary = state.summary === null ? summaryUi.summary : { ...state.summary, sessionId };
+      return {
+        summary,
+        rename: async (targetSessionId: string, title: string) => {
+          await Promise.all([state.rename(title), summaryUi.rename(targetSessionId, title)]);
+        },
+      };
     },
     useChatList: () => {
       summaryUi.listCalls += 1;
@@ -360,7 +375,11 @@ vi.mock('react-native-safe-area-context', () => ({
 let view: Awaited<ReturnType<typeof renderWithProviders>> | undefined = undefined;
 
 beforeEach(() => {
+  state.sessionId = 's1';
   state.status = 'opening';
+  state.summary = null;
+  state.rename.mockReset();
+  state.rename.mockResolvedValue(undefined);
   state.messages = [];
   state.asked = null;
   state.askedFrom = null;
@@ -619,6 +638,65 @@ describe('the chat header', () => {
     // the app carries the same spacing.
     expect(cluster.props.className).toContain('gap-2');
     expect(cluster.props.children).toHaveLength(3);
+  });
+
+  it('shows and renames one conversation summary without depending on the list page', async () => {
+    state.summary = {
+      sessionId: 's1',
+      model: 'm1',
+      title: 'Recovered title',
+      preview: '',
+      updatedAt: 1,
+    };
+    const tree = await mount();
+    const header = tree.root.find(node => (node.type as string) === 'ScreenHeader');
+    const title = header.props.titleContent as {
+      props: {
+        initialValue: string;
+        canRename: boolean;
+        onRename: (name: string) => Promise<void>;
+      };
+    };
+
+    expect(header.props.title).toBe('Recovered title');
+    expect(title.props.initialValue).toBe('Recovered title');
+    expect(title.props.canRename).toBe(true);
+    await act(async () => {
+      await title.props.onRename('Renamed from header');
+    });
+    expect(state.rename).toHaveBeenCalledWith('Renamed from header');
+  });
+
+  it('falls back to the generic title without a summary and follows a session move', async () => {
+    const opening = await mount();
+    const before = opening.root.find(node => (node.type as string) === 'ScreenHeader');
+    const beforeTitle = before.props.titleContent as {
+      props: { canRename: boolean };
+    };
+    expect(before.props.title).toBe(i18n.t('common.chat'));
+    expect(beforeTitle.props.canRename).toBe(false);
+
+    await act(async () => {
+      state.sessionId = 's2';
+      state.summary = {
+        sessionId: 's2',
+        model: 'm1',
+        title: 'Moved chat',
+        preview: '',
+        updatedAt: 2,
+      };
+      state.version += 1;
+      for (const listener of state.listeners) {
+        listener();
+      }
+      await Promise.resolve();
+    });
+    const after = opening.root.find(node => (node.type as string) === 'ScreenHeader');
+    const afterTitle = after.props.titleContent as {
+      props: { initialValue: string };
+    };
+    expect(after.props.title).toBe('Moved chat');
+    expect(afterTitle.props.initialValue).toBe('Moved chat');
   });
 
   it('marks the pill as loading while the chat still opens, and settles it after', async () => {

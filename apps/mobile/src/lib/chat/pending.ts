@@ -483,7 +483,7 @@ export async function moveQuestions(from: string, to: string): Promise<void> {
  * header draws it in one row and reads it out as the rename control's name, and
  * a long question is not a name.
  */
-export async function titledByAsked(chats: readonly ChatSummary[]): Promise<ChatSummary[]> {
+export async function titledByAsked<T extends ChatSummary>(chats: readonly T[]): Promise<T[]> {
   const untitledIds = [
     ...new Set(chats.filter(chat => chat.title === '').map(chat => chat.sessionId)),
   ];

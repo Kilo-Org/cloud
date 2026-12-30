@@ -139,6 +139,36 @@ describe('chat list invalidations', () => {
     change(sessionId, { status: 'idle' });
     await tick();
     expect(listWatcher).toHaveBeenCalledTimes(2);
+    expect(listWatcher).toHaveBeenLastCalledWith([sessionId]);
+  });
+
+  it('carries affected session identities through coalesced notifications', async () => {
+    const listWatcher = vi.fn<(changed: readonly string[]) => void>();
+    cleanups.push(watchChats(listWatcher));
+    const first = trackSession('list-affected-first');
+    const second = trackSession('list-affected-second');
+
+    change(first, { status: 'working' });
+    change(second, { status: 'working' });
+    notifyChatsChanged([first, second]);
+    await tick();
+
+    expect(listWatcher).toHaveBeenCalledTimes(1);
+    const changed = listWatcher.mock.calls[0]?.[0];
+    expect(changed).toHaveLength(2);
+    expect(changed).toEqual(expect.arrayContaining([first, second]));
+  });
+
+  it('carries both identities when a chat moves onto another session', async () => {
+    const listWatcher = vi.fn<(changed: readonly string[]) => void>();
+    cleanups.push(watchChats(listWatcher));
+    const from = trackSession('list-affected-from');
+    const to = trackSession('list-affected-to');
+
+    moveState(from, to);
+    await tick();
+
+    expect(listWatcher).toHaveBeenCalledWith([from, to]);
   });
 
   it('coalesces list notifications in one synchronous turn into one microtask', async () => {

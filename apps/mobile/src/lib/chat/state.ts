@@ -232,19 +232,27 @@ function reindexWatchers(): void {
  * arrived on, and may not even be mounted, so the registry says when a chat
  * changed and the list reads the database again.
  */
-const listWatchers = new Set<() => void>();
+const listWatchers = new Set<(changed: readonly string[]) => void>();
 
 let listNotificationScheduled = false;
 
-function scheduleListNotification(): void {
+/** Sessions whose rows changed since the last coalesced notification. */
+const pendingListChanges = new Set<string>();
+
+function scheduleListNotification(affected: readonly string[] = []): void {
+  for (const sessionId of affected) {
+    pendingListChanges.add(sessionId);
+  }
   if (listNotificationScheduled) {
     return;
   }
   listNotificationScheduled = true;
   queueMicrotask(() => {
     listNotificationScheduled = false;
+    const changed = [...pendingListChanges];
+    pendingListChanges.clear();
     for (const watcher of listWatchers) {
-      watcher();
+      watcher(changed);
     }
   });
 }
@@ -252,12 +260,17 @@ function scheduleListNotification(): void {
 /**
  * Tells the list of chats to read the database again, for a change that is not
  * a working transition: a chat started, moved, or named for the first time.
+ *
+ * `affected` names the sessions whose rows may have changed, so a listener can
+ * refresh those summaries without reloading every page it has loaded.
  */
-export function notifyChatsChanged(): void {
-  scheduleListNotification();
+export function notifyChatsChanged(affected: readonly string[] = []): void {
+  scheduleListNotification(affected);
 }
 
-export function watchChats(watcher: () => void): () => void {
+type ChatListWatcher = (changed: readonly string[]) => void;
+
+export function watchChats(watcher: ChatListWatcher): () => void {
   listWatchers.add(watcher);
   return () => {
     listWatchers.delete(watcher);
@@ -444,7 +457,7 @@ export function change(sessionId: string, into: Partial<ChatState>): void {
   const startedOrStoppedWorking =
     previous.status !== next.status && (previous.status === 'working' || next.status === 'working');
   if (startedOrStoppedWorking) {
-    scheduleListNotification();
+    scheduleListNotification([target]);
   }
 }
 
@@ -462,7 +475,7 @@ export function moveState(from: string, to: string): void {
   // ids now follow the moved chat.
   reindexWatchers();
   publish(from);
-  scheduleListNotification();
+  scheduleListNotification([from, to]);
 }
 
 /** The state a screen draws, whether or not the chat has opened yet. */

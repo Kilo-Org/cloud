@@ -10,6 +10,7 @@ import { clearRemoteMcpServers, waitForRemoteMcpServersClear } from './remote-mc
 import { forgetChatPlaces } from './scope';
 import { clearSettingsToolsEnabled, waitForSettingsToolsClear } from './settings-tools-switch';
 import { wipeChats } from './store';
+import { clearDerivedChatTextCache } from './title';
 import { forgetWebSearchEnabled } from './web-search-setting';
 
 /**
@@ -72,6 +73,7 @@ const wipeFailure = (error: unknown): string =>
  * a refusal, because they belong to the chats that survived.
  */
 export async function clearChatsForSignOut(userId: string | null): Promise<void> {
+  clearDerivedChatTextCache();
   await releaseChatsForAccountSwitch();
   let sessionIds: readonly string[] = [];
   try {
@@ -101,6 +103,7 @@ export async function clearChatsForSignOut(userId: string | null): Promise<void>
  * and group switch that token owned.
  */
 export async function releaseChatsForAccountSwitch(): Promise<void> {
+  clearDerivedChatTextCache();
   await releaseEveryChat();
   forgetChatPlaces();
   forgetMcpState();

@@ -18,6 +18,7 @@ import {
   waitForChatBackends,
 } from './backend-store';
 import type * as NativeToolSchema from './native-tool-schema';
+import type * as TitleModule from './title';
 
 /**
  * What is dropped when the account goes.
@@ -43,6 +44,18 @@ vi.mock('./registry', () => ({
 vi.mock('./store', () => ({
   wipeChats: vi.fn(() => Promise.resolve(['gone'])),
 }));
+
+const derivedLabelCacheClear = vi.hoisted(() => vi.fn());
+vi.mock('./title', async importOriginal => {
+  const actual = await importOriginal<typeof TitleModule>();
+  return {
+    ...actual,
+    clearDerivedChatTextCache: () => {
+      derivedLabelCacheClear();
+      actual.clearDerivedChatTextCache();
+    },
+  };
+});
 
 const omittedToolsSpy = vi.hoisted(() => vi.fn());
 vi.mock('./native-tool-schema', async importOriginal => {
@@ -292,9 +305,19 @@ beforeEach(() => {
   clearRemoteMcpServers();
   clearSettingsToolsEnabled();
   clearChatBackends();
+  derivedLabelCacheClear.mockClear();
 });
 
 describe('the places remembered for a chat scope', () => {
+  it('clears retained derived labels on sign-out and account switch', async () => {
+    await clearChatsForSignOut('user-1');
+    expect(derivedLabelCacheClear).toHaveBeenCalled();
+
+    derivedLabelCacheClear.mockClear();
+    await releaseChatsForAccountSwitch();
+    expect(derivedLabelCacheClear).toHaveBeenCalled();
+  });
+
   it('is dropped when the account signs out', async () => {
     const before = chatPlaceOf('user-1', null);
     expect(chatPlaceOf('user-1', null)).toBe(before);

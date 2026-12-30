@@ -12,6 +12,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { user_terms_acceptances, type OperationLedgerRow } from '@kilocode/db/schema';
 import { buildPrOperationSettledOutboxEvent } from '@kilocode/app-shared/analytics';
 import {
+  CommentKindSchema,
   OPERATION_IN_PROGRESS_MESSAGE,
   OPERATION_KEY_REUSE_MISMATCH_MESSAGE as PR_OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
   OPERATION_PERSISTENCE_FAILED_MESSAGE as PR_LEDGER_PERSISTENCE_FAILED_MESSAGE,
@@ -180,8 +181,6 @@ const AddIssueCommentInput = ownerRepoSchema
 // A posted PR comment is either an inline review comment (`pulls.*`) or a PR
 // conversation/issue comment (`issues.*`). The two endpoints take the same
 // `comment_id`, so the client only has to say which kind it is editing.
-const CommentKindSchema = z.enum(['review', 'conversation']);
-
 const UpdateCommentInput = ownerRepoSchema
   .extend({
     number: prNumberSchema,

@@ -20,6 +20,7 @@
 // wants to compute its own indicators from the same cache.
 
 import {
+  type CommentKind,
   REACTION_CONTENTS,
   type ReactionContent,
   type ReviewSide,
@@ -426,7 +427,7 @@ export function applyReactionState(args: {
  * lives nested inside `page.threads[].comments`; a conversation (issue)
  * comment lives in `page.conversation`.
  */
-export type PrCommentKind = 'review' | 'conversation';
+export type PrCommentKind = CommentKind;
 
 /** Identify exactly one posted comment in the cached pages. */
 export type PrCommentTarget = {

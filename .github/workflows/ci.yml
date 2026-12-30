@@ -466,7 +466,7 @@ jobs:
           fi
           mapfile -t includes < <(jq -r '.test_only_dirs[] | ("--include", .)' <<< "$AFFECTED")
           excludes=(--exclude services/cloud-agent-next --exclude apps/web --exclude apps/mobile)
-          if [ "${FORCE_FULL:-}" = "true" ]; then
+          if [ "${GITHUB_EVENT_NAME:-}" != "merge_group" ]; then
             excludes+=(--exclude apps/extension)
           fi
           if [ "$HARNESS_SDK" = "true" ]; then

@@ -801,7 +801,7 @@ export function buildSelectedObligations(input = {}) {
   // the excludes ci.yml passes are applied here so a broader caller-supplied
   // matrix cannot leak a family another job owns.
   const excludedDirs = new Set(['services/cloud-agent-next', 'apps/web', 'apps/mobile']);
-  if (full) excludedDirs.add('apps/extension');
+  if (full || eventName !== 'merge_group') excludedDirs.add('apps/extension');
   if (truthy(filters.harness_sdk) || ttscPluginMissing) {
     excludedDirs.add('packages/harness-sdk');
   }

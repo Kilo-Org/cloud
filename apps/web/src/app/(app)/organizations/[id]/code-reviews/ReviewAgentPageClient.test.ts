@@ -8,6 +8,7 @@ import type { ReviewAgentPageClient as ReviewAgentPageClientComponent } from './
 
 const mockPush = jest.fn<(href: string) => void>();
 const mockQueryData: Record<string, unknown> = {};
+const mockQueryOptions: Array<{ key: string; enabled: unknown }> = [];
 
 type TestControls = {
   window: {
@@ -33,14 +34,22 @@ jest.mock('sonner', () => ({ toast: { error: jest.fn(), success: jest.fn() } }))
 jest.mock('posthog-js/react', () => ({ useFeatureFlagEnabled: () => false }));
 jest.mock('lucide-react', () => new Proxy({}, { get: () => () => null }));
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: (options?: { queryKey?: unknown[] }) => ({
-    data: mockQueryData[String(options?.queryKey?.[0])],
-    isLoading: false,
-    error: null,
-  }),
+  useQuery: (options?: { queryKey?: unknown[]; enabled?: boolean }) => {
+    mockQueryOptions.push({ key: String(options?.queryKey?.[0]), enabled: options?.enabled });
+    return {
+      data: mockQueryData[String(options?.queryKey?.[0])],
+      isLoading: false,
+      error: null,
+    };
+  },
 }));
 jest.mock('@/lib/trpc/utils', () => {
-  const queryOptions = (key: string) => ({ queryOptions: () => ({ queryKey: [key] }) });
+  const queryOptions = (key: string) => ({
+    queryOptions: (_input: unknown, options?: { enabled?: boolean }) => ({
+      queryKey: [key],
+      ...options,
+    }),
+  });
   return {
     useTRPC: () => ({
       organizations: {
@@ -240,10 +249,27 @@ describe('ReviewAgentPageClient URL tab state', () => {
     cleanup?.();
     cleanup = undefined;
     mockPush.mockReset();
+    mockQueryOptions.length = 0;
     for (const key of Object.keys(mockQueryData)) {
       delete mockQueryData[key];
     }
   });
+
+  function latestStatusQueryEnabled(key: string) {
+    let enabled: unknown;
+    for (const query of mockQueryOptions) {
+      if (query.key === key) {
+        enabled = query.enabled;
+      }
+    }
+    return enabled;
+  }
+
+  function enabledStatusQueries() {
+    return ['getGitHubStatus', 'getGitLabStatus', 'getBitbucketReadiness'].filter(
+      key => latestStatusQueryEnabled(key) === true
+    );
+  }
 
   function renderClient(
     props: Partial<React.ComponentProps<typeof ReviewAgentPageClientComponent>> = {}
@@ -581,6 +607,48 @@ describe('ReviewAgentPageClient URL tab state', () => {
 
     expect(container.querySelector('[data-testid="jobs-panel"]')).not.toBeNull();
     expect(tab('Jobs').getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('enables only the active platform status query on mount and after selection changes', async () => {
+    renderClient({ initialPlatform: 'github', initialTab: 'config' });
+    expect(enabledStatusQueries()).toEqual(['getGitHubStatus']);
+    expect(latestStatusQueryEnabled('getBitbucketReadiness')).toBe(false);
+
+    await selectTab('GitLab');
+    expect(enabledStatusQueries()).toEqual(['getGitLabStatus']);
+
+    await selectTab('Bitbucket');
+    expect(enabledStatusQueries()).toEqual(['getBitbucketReadiness']);
+
+    await dispatchPopState('?platform=gitlab');
+    expect(enabledStatusQueries()).toEqual(['getGitLabStatus']);
+    expect(latestStatusQueryEnabled('getGitHubStatus')).toBe(false);
+
+    await act(async () => {
+      root?.render(
+        createElement(ReviewAgentPageClient, {
+          organizationId: 'org-1',
+          organizationName: 'Acme',
+          canManageGitLab: true,
+          initialPlatform: 'bitbucket',
+          initialTab: 'config',
+        })
+      );
+    });
+    expect(enabledStatusQueries()).toEqual(['getBitbucketReadiness']);
+
+    await act(async () => {
+      root?.render(
+        createElement(ReviewAgentPageClient, {
+          organizationId: 'org-1',
+          organizationName: 'Acme',
+          canManageGitLab: true,
+          initialPlatform: 'github',
+          initialTab: 'config',
+        })
+      );
+    });
+    expect(enabledStatusQueries()).toEqual(['getGitHubStatus']);
   });
 
   it('keeps state changes working when history.pushState throws or is unavailable', async () => {

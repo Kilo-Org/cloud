@@ -187,18 +187,24 @@ export function ReviewAgentPageClient({
     syncUrl(params);
   };
 
-  // Fetch GitHub App installation status
+  // Fetch GitHub App installation status only when the GitHub tab is active
   const { data: githubStatusData } = useQuery(
-    trpc.organizations.reviewAgent.getGitHubStatus.queryOptions({
-      organizationId,
-    })
+    trpc.organizations.reviewAgent.getGitHubStatus.queryOptions(
+      {
+        organizationId,
+      },
+      { enabled: selectedPlatform === 'github' }
+    )
   );
 
-  // Fetch GitLab OAuth integration status
+  // Fetch GitLab OAuth integration status only when the GitLab tab is active
   const { data: gitlabStatusData } = useQuery(
-    trpc.organizations.reviewAgent.getGitLabStatus.queryOptions({
-      organizationId,
-    })
+    trpc.organizations.reviewAgent.getGitLabStatus.queryOptions(
+      {
+        organizationId,
+      },
+      { enabled: selectedPlatform === 'gitlab' }
+    )
   );
 
   const {
@@ -206,9 +212,12 @@ export function ReviewAgentPageClient({
     isLoading: isLoadingBitbucketReadiness,
     error: bitbucketReadinessError,
   } = useQuery(
-    trpc.organizations.reviewAgent.getBitbucketReadiness.queryOptions({
-      organizationId,
-    })
+    trpc.organizations.reviewAgent.getBitbucketReadiness.queryOptions(
+      {
+        organizationId,
+      },
+      { enabled: selectedPlatform === 'bitbucket' }
+    )
   );
 
   const { data: selectedConfigData } = useQuery(

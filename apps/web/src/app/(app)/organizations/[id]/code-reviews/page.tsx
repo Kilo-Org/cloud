@@ -80,19 +80,26 @@ async function ReviewAgentPageContent({
       const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
       const scopedInput = { organizationId };
       const queryOptions = { trpc: { abortOnUnmount: true } };
-      const results = await Promise.allSettled([
-        queryClient.query(
-          trpc.organizations.reviewAgent.getGitHubStatus.queryOptions(scopedInput, queryOptions)
-        ),
-        queryClient.query(
-          trpc.organizations.reviewAgent.getGitLabStatus.queryOptions(scopedInput, queryOptions)
-        ),
-        queryClient.query(
+      const prefetchSelectedStatus = () => {
+        if (initialPlatform === 'github') {
+          return queryClient.query(
+            trpc.organizations.reviewAgent.getGitHubStatus.queryOptions(scopedInput, queryOptions)
+          );
+        }
+        if (initialPlatform === 'gitlab') {
+          return queryClient.query(
+            trpc.organizations.reviewAgent.getGitLabStatus.queryOptions(scopedInput, queryOptions)
+          );
+        }
+        return queryClient.query(
           trpc.organizations.reviewAgent.getBitbucketReadiness.queryOptions(
             scopedInput,
             queryOptions
           )
-        ),
+        );
+      };
+      const results = await Promise.allSettled([
+        prefetchSelectedStatus(),
         queryClient.query(
           trpc.organizations.reviewAgent.getReviewConfig.queryOptions(
             {

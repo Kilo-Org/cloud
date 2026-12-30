@@ -21,6 +21,8 @@ export const BITBUCKET_ACCESS_TOKEN_FAMILY_PREFIX = 'ATCT';
  * provider page walk's own budget always fits.
  */
 export const BITBUCKET_MAX_REPOSITORY_ITEMS = 5000;
+export const BITBUCKET_REPOSITORY_PAGE_LENGTH = 50;
+export const BITBUCKET_MAX_REPOSITORY_PAGES = 100;
 
 /**
  * The persisted `platform_integrations.repositories` row for one Bitbucket
@@ -59,6 +61,39 @@ export type BitbucketRepository = z.infer<typeof BitbucketRepositorySchema>;
 export const BitbucketRepositoryListSchema = z
   .array(BitbucketRepositorySchema)
   .max(BITBUCKET_MAX_REPOSITORY_ITEMS);
+
+const BitbucketRepositoryProviderStringSchema = z
+  .string()
+  .min(1)
+  .max(255)
+  .refine(value => value.trim() === value);
+
+export const BitbucketRepositoryPayloadSchema = z.object({
+  uuid: z.string(),
+  name: BitbucketRepositoryProviderStringSchema,
+  slug: z.string().min(1),
+  full_name: z.string().min(3),
+  is_private: z.boolean(),
+  workspace: z.object({
+    uuid: z.string(),
+    slug: z.string().min(1),
+  }),
+  mainbranch: z.object({ name: BitbucketRepositoryProviderStringSchema }).nullable().optional(),
+});
+
+export type BitbucketRepositoryPayload = z.infer<typeof BitbucketRepositoryPayloadSchema>;
+
+export const BitbucketRepositoryPageSchema = z
+  .object({
+    pagelen: z.number().int().positive().max(BITBUCKET_REPOSITORY_PAGE_LENGTH),
+    values: z.array(BitbucketRepositoryPayloadSchema).max(BITBUCKET_REPOSITORY_PAGE_LENGTH),
+    next: z.string().min(1).optional(),
+  })
+  .refine(page => page.values.length <= page.pagelen);
+
+export function buildBitbucketRepositoriesEndpoint(workspaceSlug: string): string {
+  return `https://api.bitbucket.org/2.0/repositories/${encodeURIComponent(workspaceSlug)}?pagelen=${BITBUCKET_REPOSITORY_PAGE_LENGTH}`;
+}
 
 export function belongsToBitbucketWorkspace(fullName: string, workspaceSlug: string): boolean {
   const segments = fullName.split('/');
@@ -597,8 +632,99 @@ export function isValidBitbucketRepositoryPaginationUrl(
     !hasRole &&
     !hasCaseVariantPageLength &&
     pageLengths.length <= 1 &&
-    (pageLength === undefined || (/^[1-9][0-9]*$/.test(pageLength) && Number(pageLength) <= 50))
+    (pageLength === undefined ||
+      (/^[1-9][0-9]*$/.test(pageLength) && Number(pageLength) <= BITBUCKET_REPOSITORY_PAGE_LENGTH))
   );
+}
+
+export type BitbucketRepositoryTraversalErrorCode =
+  | 'invalid_response'
+  | 'workspace_mismatch'
+  | 'invalid_pagination'
+  | 'page_limit_exceeded'
+  | 'item_limit_exceeded';
+
+export type CollectBitbucketWorkspaceRepositoriesOptions = {
+  workspace: { uuid: string; slug: string };
+  fetchPage: (endpoint: string) => Promise<unknown>;
+  createError: (code: BitbucketRepositoryTraversalErrorCode) => Error;
+  initialPage?: unknown;
+};
+
+export async function collectBitbucketWorkspaceRepositories(
+  options: CollectBitbucketWorkspaceRepositoriesOptions
+): Promise<BitbucketRepository[]> {
+  const { workspace, fetchPage, createError } = options;
+  const repositories: BitbucketRepository[] = [];
+  const repositoryIds = new Set<string>();
+  const repositoryFullNames = new Set<string>();
+  const visited = new Set<string>();
+  let endpoint: string | undefined = buildBitbucketRepositoriesEndpoint(workspace.slug);
+
+  for (let pageNumber = 0; endpoint; pageNumber += 1) {
+    if (pageNumber >= BITBUCKET_MAX_REPOSITORY_PAGES) {
+      throw createError('page_limit_exceeded');
+    }
+    if (visited.has(endpoint)) throw createError('invalid_pagination');
+    visited.add(endpoint);
+
+    const payload =
+      pageNumber === 0 && 'initialPage' in options
+        ? options.initialPage
+        : await fetchPage(endpoint);
+    const page = BitbucketRepositoryPageSchema.safeParse(payload);
+    if (!page.success) throw createError('invalid_response');
+
+    for (const repositoryPayload of page.data.values) {
+      const id = normalizeBitbucketUuid(repositoryPayload.uuid);
+      const repositoryWorkspaceUuid = normalizeBitbucketUuid(repositoryPayload.workspace.uuid);
+      if (
+        !id ||
+        !repositoryWorkspaceUuid ||
+        !BitbucketWorkspaceSlugSchema.safeParse(repositoryPayload.slug).success
+      ) {
+        throw createError('invalid_response');
+      }
+      if (
+        repositoryWorkspaceUuid !== workspace.uuid ||
+        repositoryPayload.workspace.slug !== workspace.slug ||
+        repositoryPayload.full_name !== `${workspace.slug}/${repositoryPayload.slug}`
+      ) {
+        throw createError('workspace_mismatch');
+      }
+
+      const repository: BitbucketRepository = {
+        id,
+        workspaceUuid: workspace.uuid,
+        name: repositoryPayload.name,
+        fullName: repositoryPayload.full_name,
+        private: repositoryPayload.is_private,
+        ...(repositoryPayload.mainbranch
+          ? { defaultBranch: repositoryPayload.mainbranch.name }
+          : {}),
+      };
+      if (repositoryIds.has(repository.id) || repositoryFullNames.has(repository.fullName)) {
+        throw createError('invalid_response');
+      }
+      repositoryIds.add(repository.id);
+      repositoryFullNames.add(repository.fullName);
+      repositories.push(repository);
+      if (repositories.length > BITBUCKET_MAX_REPOSITORY_ITEMS) {
+        throw createError('item_limit_exceeded');
+      }
+    }
+
+    if (!page.data.next) return repositories;
+    if (repositories.length >= BITBUCKET_MAX_REPOSITORY_ITEMS) {
+      throw createError('item_limit_exceeded');
+    }
+    if (!isValidBitbucketRepositoryPaginationUrl(page.data.next, workspace.slug)) {
+      throw createError('invalid_pagination');
+    }
+    endpoint = page.data.next;
+  }
+
+  return repositories;
 }
 
 export function normalizeBitbucketWorkspaceAccessTokenScopes(scopeHeader: string): string[] {

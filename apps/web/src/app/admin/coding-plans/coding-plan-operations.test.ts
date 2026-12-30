@@ -7,6 +7,7 @@ import {
   getCancelSubscriptionDialogCopy,
   getCodingPlanInsights,
   getCodingPlanProviderDisplayName,
+  getCodingPlanQueryFilters,
   getExtendSubscriptionDialogCopy,
   getInventoryReplacementCompleteToast,
   getInventoryReplacementDialogCopy,
@@ -76,6 +77,26 @@ describe('CODING_PLAN_TAB_REFRESH_TARGETS', () => {
     expect(CODING_PLAN_TAB_REFRESH_TARGETS['inventory-management']).not.toContain(
       'subscriptionOverview'
     );
+  });
+});
+
+describe('getCodingPlanQueryFilters', () => {
+  it('uses path filters so every input variant is invalidated', () => {
+    const procedures = {
+      adminKeyInventory: { pathFilter: () => ({ queryKey: ['inventory'] }) },
+      adminRevocationQueue: { pathFilter: () => ({ queryKey: ['queue'] }) },
+      adminListSubscriptions: { pathFilter: () => ({ queryKey: ['subscriptions'] }) },
+      adminSubscriptionOverview: { pathFilter: () => ({ queryKey: ['overview'] }) },
+      adminInsights: { pathFilter: () => ({ queryKey: ['insights'] }) },
+    };
+
+    expect(getCodingPlanQueryFilters(procedures)).toEqual({
+      inventoryCounts: { queryKey: ['inventory'] },
+      revocationQueue: { queryKey: ['queue'] },
+      subscriptions: { queryKey: ['subscriptions'] },
+      subscriptionOverview: { queryKey: ['overview'] },
+      insights: { queryKey: ['insights'] },
+    });
   });
 });
 

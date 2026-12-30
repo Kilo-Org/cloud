@@ -51,6 +51,7 @@ import {
   getCancelSubscriptionDialogCopy,
   getCodingPlanInsights,
   getCodingPlanProviderDisplayName,
+  getCodingPlanQueryFilters,
   getExtendSubscriptionDialogCopy,
   getInventoryReplacementCompleteToast,
   getInventoryReplacementDialogCopy,
@@ -252,13 +253,7 @@ export function CodingPlansOperationsContent() {
   const refreshOperations = async (
     targets: readonly CodingPlanOperationsQueryKey[] = CODING_PLAN_TAB_REFRESH_TARGETS[activeTab]
   ) => {
-    const filters: Record<CodingPlanOperationsQueryKey, { queryKey: readonly unknown[] }> = {
-      inventoryCounts: trpc.codingPlans.adminKeyInventory.queryFilter(),
-      revocationQueue: trpc.codingPlans.adminRevocationQueue.queryFilter(),
-      subscriptions: trpc.codingPlans.adminListSubscriptions.queryFilter(),
-      subscriptionOverview: trpc.codingPlans.adminSubscriptionOverview.queryFilter(),
-      insights: trpc.codingPlans.adminInsights.queryFilter(),
-    };
+    const filters = getCodingPlanQueryFilters(trpc.codingPlans);
     await Promise.all(targets.map(target => queryClient.invalidateQueries(filters[target])));
   };
 

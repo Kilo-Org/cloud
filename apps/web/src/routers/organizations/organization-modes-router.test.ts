@@ -104,8 +104,8 @@ jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => {
   };
 });
 
-jest.mock('@/components/organizations/custom-modes/default-modes', () => {
-  const actual = jest.requireActual('@/components/organizations/custom-modes/default-modes');
+jest.mock('@/lib/organizations/default-modes', () => {
+  const actual = jest.requireActual('@/lib/organizations/default-modes');
   return {
     ...actual,
     DEFAULT_MODES: [

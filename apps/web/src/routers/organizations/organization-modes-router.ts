@@ -9,7 +9,7 @@ import {
   resolveOrganizationAccessWithRoles,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
-import { DEFAULT_MODES } from '@/components/organizations/custom-modes/default-modes';
+import { DEFAULT_MODES } from '@/lib/organizations/default-modes';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import {

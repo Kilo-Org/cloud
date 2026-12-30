@@ -1,4 +1,9 @@
-import { exportCodeReviewsToCSV } from './csvExport';
+import {
+  downloadCodeReviewsCsv,
+  exportCodeReviewsToCSV,
+  formatCodeReviewsCsvHeader,
+  formatCodeReviewsCsvRows,
+} from './csvExport';
 import { CODE_REVIEW_EXPORT_BASE_COLUMNS } from '@/app/admin/api/code-reviews/contracts';
 
 const baseRow = {
@@ -225,5 +230,27 @@ describe('exportCodeReviewsToCSV', () => {
 
     expect(header).toContain('terminal_reason');
     expect(cellOf(records[0], header, 'terminal_reason')).toBe('timeout');
+  });
+
+  it('serializes paginated chunks to the same CSV as a single export', async () => {
+    const rows: ExportRow[] = [
+      { ...baseRow, pr_title: 'first' },
+      { ...baseRow, id: 'review-2', pr_title: 'second' },
+    ];
+    const single = await exportRows(rows);
+    emittedBlob = undefined;
+
+    downloadCodeReviewsCsv(
+      [
+        `${formatCodeReviewsCsvHeader([rows[0]])}\n${formatCodeReviewsCsvRows([rows[0]])}`,
+        `\n${formatCodeReviewsCsvRows([rows[1]])}`,
+      ],
+      '2026-10-20T09:00:00.000Z',
+      '2026-10-20T11:00:00.000Z'
+    );
+
+    expect(emittedBlob).toBeDefined();
+    const chunkedCsv = await emittedBlob!.text();
+    expect(chunkedCsv).toBe(single.csv);
   });
 });

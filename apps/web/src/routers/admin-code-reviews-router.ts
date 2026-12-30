@@ -22,6 +22,7 @@ import {
 import { escapeLikePattern } from '@/lib/sql-like';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import {
+  CODE_REVIEW_EXPORT_MAX_ROWS,
   CODE_REVIEW_FALLBACK_ERROR_CATEGORIES,
   CODE_REVIEW_TERMINAL_REASON_LABELS,
   OWNERSHIP_TYPES,
@@ -29,6 +30,7 @@ import {
   isAllAttemptsMode,
   type CodeReviewErrorAnalysisData,
   type CodeReviewErrorCategory,
+  type CodeReviewExportCursor,
   type CodeReviewExportRow,
   type CodeReviewOverviewStats,
   type CodeReviewPerformanceRow,
@@ -227,6 +229,42 @@ const FilterSchema = z
   .object(FilterSchemaShape)
   .refine(hasAscendingDateInterval, intervalOrderValidation)
   .refine(hasBoundedDateInterval, intervalLengthValidation);
+
+// Postgres timestamptz text can include up to microsecond precision and a
+// ±15:59 offset (or Z). Keep the literal string so pagination never rounds
+// through JavaScript Date millisecond precision.
+const POSTGRES_TIMESTAMP_PATTERN =
+  /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])[ T](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?(?:Z|[+-](?:0\d|1[0-4]|15)(?::?[0-5]\d)?)$/;
+
+const CodeReviewExportCursorSchema = z.object({
+  createdAt: z
+    .string()
+    .regex(POSTGRES_TIMESTAMP_PATTERN, 'Cursor createdAt must be a Postgres timestamp'),
+  id: z.string().uuid(),
+  attemptNumber: z.number().int().positive().optional(),
+});
+
+const ExportDataFilterSchema = z
+  .object({
+    ...FilterSchemaShape,
+    limit: z.number().int().min(1).max(CODE_REVIEW_EXPORT_MAX_ROWS).optional(),
+    cursor: CodeReviewExportCursorSchema.optional(),
+  })
+  .refine(hasAscendingDateInterval, intervalOrderValidation)
+  .refine(hasBoundedDateInterval, intervalLengthValidation)
+  .superRefine((input, ctx) => {
+    if (
+      isAllAttemptsMode(input.retryAccountingMode) &&
+      input.cursor &&
+      input.cursor.attemptNumber === undefined
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['cursor', 'attemptNumber'],
+        message: 'Cursor attemptNumber is required in all_attempts mode',
+      });
+    }
+  });
 const DashboardFilterSchema = z
   .object({
     ...FilterSchemaShape,
@@ -344,6 +382,32 @@ function buildBaseConditions(input: FilterInput): SQL[] {
   }
 
   return conditions;
+}
+
+function buildExportCursorCondition(input: {
+  retryAccountingMode?: FilterInput['retryAccountingMode'];
+  cursor?: CodeReviewExportCursor;
+}): SQL | undefined {
+  const cursor = input.cursor;
+  if (!cursor) return undefined;
+
+  const createdAt = cloud_agent_code_reviews.created_at;
+  const id = cloud_agent_code_reviews.id;
+  const createdAtBound = sql`${createdAt} <= ${cursor.createdAt}::timestamptz`;
+
+  if (isAllAttemptsMode(input.retryAccountingMode)) {
+    const attemptNumber = cursor.attemptNumber;
+    if (attemptNumber === undefined) return undefined;
+    return and(
+      createdAtBound,
+      sql`(${createdAt} < ${cursor.createdAt}::timestamptz OR (${createdAt} = ${cursor.createdAt}::timestamptz AND (${id} < ${cursor.id}::uuid OR (${id} = ${cursor.id}::uuid AND ${cloud_agent_code_review_attempts.attempt_number} < ${attemptNumber}))))`
+    );
+  }
+
+  return and(
+    createdAtBound,
+    sql`(${createdAt} < ${cursor.createdAt}::timestamptz OR (${createdAt} = ${cursor.createdAt}::timestamptz AND ${id} < ${cursor.id}::uuid))`
+  );
 }
 
 type DashboardOverviewStats = {
@@ -1247,7 +1311,7 @@ export const adminCodeReviewsRouter = createTRPCRouter({
     return performance;
   }),
 
-  getExportData: adminProcedure.input(FilterSchema).query(async ({ input, ctx }) => {
+  getExportData: adminProcedure.input(ExportDataFilterSchema).query(async ({ input, ctx }) => {
     await recordAdminAction(ctx, {
       action: 'code_review.export_data.view',
       target: input.userId
@@ -1260,6 +1324,8 @@ export const adminCodeReviewsRouter = createTRPCRouter({
     });
 
     const conditions = buildBaseConditions(input);
+    const limit = input.limit ?? CODE_REVIEW_EXPORT_MAX_ROWS;
+    const cursorCondition = buildExportCursorCondition(input);
 
     if (isAllAttemptsMode(input.retryAccountingMode)) {
       const cappedReviewIds = db.$with('capped_review_ids').as(
@@ -1273,9 +1339,9 @@ export const adminCodeReviewsRouter = createTRPCRouter({
             cloud_agent_code_review_attempts,
             eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
           )
-          .where(and(...conditions))
-          .orderBy(desc(cloud_agent_code_reviews.created_at))
-          .limit(10000)
+          .where(and(...conditions, ...(cursorCondition ? [cursorCondition] : [])))
+          .orderBy(desc(cloud_agent_code_reviews.created_at), desc(cloud_agent_code_reviews.id))
+          .limit(limit)
       );
 
       const rows: CodeReviewExportRow[] = await db
@@ -1313,11 +1379,13 @@ export const adminCodeReviewsRouter = createTRPCRouter({
           cloud_agent_code_review_attempts,
           eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
         )
-        .where(and(...conditions))
+        .where(and(...conditions, ...(cursorCondition ? [cursorCondition] : [])))
         .orderBy(
           desc(cloud_agent_code_reviews.created_at),
+          desc(cloud_agent_code_reviews.id),
           desc(cloud_agent_code_review_attempts.attempt_number)
-        );
+        )
+        .limit(limit);
       return rows;
     }
 
@@ -1339,9 +1407,9 @@ export const adminCodeReviewsRouter = createTRPCRouter({
         session_id: cloud_agent_code_reviews.session_id,
       })
       .from(cloud_agent_code_reviews)
-      .where(and(...conditions))
-      .orderBy(desc(cloud_agent_code_reviews.created_at))
-      .limit(10000);
+      .where(and(...conditions, ...(cursorCondition ? [cursorCondition] : [])))
+      .orderBy(desc(cloud_agent_code_reviews.created_at), desc(cloud_agent_code_reviews.id))
+      .limit(limit);
     return rows;
   }),
 

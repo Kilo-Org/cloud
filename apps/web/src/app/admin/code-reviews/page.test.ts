@@ -65,14 +65,28 @@ jest.mock('@/app/admin/api/code-reviews/hooks', () => ({
   ...mockIndividualHooks,
 }));
 
+const mockGetExportData = jest.fn<(input: unknown) => Promise<unknown[]>>(() =>
+  Promise.resolve([])
+);
+const mockFormatCsvHeader = jest.fn<(rows: unknown[]) => string>(() => 'header');
+const mockFormatCsvRows = jest.fn<(rows: unknown[]) => string>(rows => `rows-${rows.length}`);
+const mockDownloadCsv = jest.fn<(parts: unknown[], startDate: string, endDate: string) => void>();
+
 jest.mock('@/lib/trpc/utils', () => ({
   useRawTRPCClient: () => ({
     admin: {
       codeReviews: {
-        getExportData: { query: jest.fn(() => Promise.resolve([])) },
+        getExportData: { query: (input: unknown) => mockGetExportData(input) },
       },
     },
   }),
+}));
+
+jest.mock('./utils/csvExport', () => ({
+  formatCodeReviewsCsvHeader: (rows: unknown[]) => mockFormatCsvHeader(rows),
+  formatCodeReviewsCsvRows: (rows: unknown[]) => mockFormatCsvRows(rows),
+  downloadCodeReviewsCsv: (parts: unknown[], startDate: string, endDate: string) =>
+    mockDownloadCsv(parts, startDate, endDate),
 }));
 
 jest.mock('@/app/admin/components/AdminPage', () => {
@@ -390,5 +404,39 @@ describe('CodeReviewsPage dashboard query', () => {
 
     expect(container.textContent).toContain('Error loading dashboard data: queue health failed');
     expect(container.textContent?.match(/Error loading dashboard data:/g)).toHaveLength(1);
+  });
+
+  it('exports CSV pages sequentially with cursor forwarding and downloads once', async () => {
+    const makeRow = (index: number) => ({
+      id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      created_at: `2035-01-10T00:00:00.${String(index).padStart(6, '0')}Z`,
+    });
+    const firstPage = Array.from({ length: 500 }, (_, index) => makeRow(index));
+    const secondPage = [makeRow(500)];
+    mockGetExportData.mockResolvedValueOnce(firstPage).mockResolvedValueOnce(secondPage);
+
+    render();
+    await act(async () => {
+      buttonContaining('Export CSV').click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(mockGetExportData).toHaveBeenCalledTimes(2);
+    expect(mockGetExportData.mock.calls[0]?.[0]).toMatchObject({ limit: 500 });
+    expect(mockGetExportData.mock.calls[0]?.[0]).not.toHaveProperty('cursor');
+    expect(mockGetExportData.mock.calls[1]?.[0]).toMatchObject({
+      limit: 500,
+      cursor: {
+        createdAt: firstPage[firstPage.length - 1].created_at,
+        id: firstPage[firstPage.length - 1].id,
+      },
+    });
+    expect(mockFormatCsvHeader).toHaveBeenCalledTimes(1);
+    expect(mockFormatCsvRows).toHaveBeenCalledTimes(2);
+    expect(mockDownloadCsv).toHaveBeenCalledTimes(1);
+    const parts = mockDownloadCsv.mock.calls[0]?.[0] as string[];
+    expect(parts).toHaveLength(2);
+    expect(parts[0]).toContain('header');
+    expect(parts[1]).toBe('\nrows-1');
   });
 });

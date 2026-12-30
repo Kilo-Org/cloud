@@ -1704,6 +1704,72 @@ describe('runNeedsInputInteraction', () => {
       }
     });
 
+    it('consumes a stale probe that settles during the settle window after the wait timed out', async () => {
+      const fake = createFakeManager({
+        onSwitch: seeds => {
+          seeds.store.set(seeds.activity, { type: 'idle' });
+        },
+      });
+      const probe = createDeferred<{
+        organization_id: string;
+        status: string;
+        status_updated_at: string;
+      }>();
+      const getSession = vi.fn(() => probe.promise);
+      const ack =
+        vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
+      const clock = createSteppedClock();
+      const interaction = runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        raiseId: PRESENTED,
+        deps: {
+          createManager: () => fake.manager,
+          store: fake.store,
+          getSession,
+          ack,
+          now: clock.now,
+          sleep: clock.sleep,
+          waitBudgetMs: WAIT_BUDGET_MS,
+          pollIntervalMs: POLL_INTERVAL_MS,
+          missingRaiseSettleMs: POLL_INTERVAL_MS,
+        },
+      });
+
+      try {
+        await flushMicrotasks();
+        clock.tick();
+        await flushMicrotasks();
+        expect(getSession).toHaveBeenCalledTimes(1);
+
+        clock.tick();
+        await flushMicrotasks();
+        expect(clock.pendingSleeps()).toBe(1);
+        expect(ack).not.toHaveBeenCalled();
+
+        probe.resolve({
+          organization_id: 'org-1',
+          status: 'idle',
+          status_updated_at: '2026-09-18T21:05:00.000Z',
+        });
+        await flushMicrotasks();
+        clock.tick();
+        await flushMicrotasks();
+
+        expect(await interaction).toBe('unavailable');
+        expect(getSession).toHaveBeenCalledTimes(1);
+        expect(ack).toHaveBeenCalledTimes(1);
+        expect(ack).toHaveBeenCalledWith(SESSION_ID, 'permission', PRESENTED);
+      } finally {
+        probe.resolve({
+          organization_id: 'org-1',
+          status: 'idle',
+          status_updated_at: '2026-09-18T21:05:00.000Z',
+        });
+        await interaction;
+      }
+    });
+
     it('keeps one stale probe in flight across polls and ends promptly once it reports stale', async () => {
       const fake = createFakeManager();
       const probe = createDeferred<{

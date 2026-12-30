@@ -47,6 +47,14 @@ export const ARTIFACT_DOWNLOAD_TIMEOUT_MS = 300_000;
 /** Redirect hops a download follows before the artifact fails. */
 const MAX_ARTIFACT_REDIRECTS = 5;
 
+/**
+ * Presign requests issued synchronously per batch. A page can hold hundreds of
+ * attachments, and tRPC's batch link serializes every call in one synchronous
+ * run into a single HTTP request whose URL grows with each call; keeping the
+ * chunk bounded preserves coalescing without overflowing the URL limit.
+ */
+export const MAX_PRESIGN_BATCH_SIZE = 50;
+
 /** One artifact discovered in a session's stored messages. */
 export type CrawledArtifact = {
   /** Agent-supplied filename, absent when the part carries none. */
@@ -635,6 +643,92 @@ export function buildSessionArtifacts(
 
 function resolveDeps(deps?: Partial<ArtifactCrawlDeps>): ArtifactCrawlDeps {
   return { ...DEFAULT_DEPS, ...deps };
+}
+
+type PresignAttachmentInput = Parameters<ArtifactCrawlDeps['presignAttachmentDownload']>[0];
+type PresignOutcome = { ok: true; value: { signedUrl: string } } | { ok: false; reason: unknown };
+
+function presignKey(input: { filename: string; messageUuid: string }): string {
+  return `${input.messageUuid}\0${input.filename}`;
+}
+
+/**
+ * Start one presign call and keep both its fulfilment and rejection as data, so
+ * each artifact settles independently and a rejected sibling never breaks the
+ * batch. Synchronous throws are captured the same way as asynchronous ones.
+ */
+async function settlePresign(call: () => Promise<{ signedUrl: string }>): Promise<PresignOutcome> {
+  try {
+    const value = await call();
+    return { ok: true, value };
+  } catch (error) {
+    return { ok: false, reason: error };
+  }
+}
+
+/**
+ * Resolve sandbox attachment downloads for a page ahead of the download workers.
+ *
+ * tRPC's httpBatchLink coalesces calls issued in the same synchronous turn, so
+ * issuing all unique sandbox presigns up front in bounded synchronous chunks
+ * turns a page's per-artifact presigns into one HTTP batch request per chunk
+ * instead of one round trip per download slot. Repeated references to the same
+ * `(messageUuid, filename)` pair share one call. The returned deps reuse each
+ * settled result and rethrow the original rejection reason, so
+ * `resolveDownloadUrl` keeps classifying `NOT_FOUND` as terminal and other
+ * failures as temporary. When nothing needs presigning the input deps are
+ * returned unchanged.
+ */
+export async function presignArtifactDownloads<T extends Partial<ArtifactCrawlDeps>>(
+  artifacts: readonly CrawledArtifact[],
+  deps: T
+): Promise<T> {
+  const requests: { key: string; input: PresignAttachmentInput }[] = [];
+  const seen = new Set<string>();
+  for (const artifact of artifacts) {
+    const ref = artifact.url.startsWith('data:')
+      ? null
+      : parseCloudAgentAttachmentUrl(artifact.url);
+    if (ref) {
+      const key = presignKey(ref);
+      if (!seen.has(key)) {
+        seen.add(key);
+        requests.push({
+          input: { filename: ref.filename, messageUuid: ref.messageUuid },
+          key,
+        });
+      }
+    }
+  }
+  if (requests.length === 0) {
+    return deps;
+  }
+
+  const presign = resolveDeps(deps).presignAttachmentDownload;
+  const outcomes = new Map<string, Promise<PresignOutcome>>();
+  for (let start = 0; start < requests.length; start += MAX_PRESIGN_BATCH_SIZE) {
+    const chunk = requests.slice(start, start + MAX_PRESIGN_BATCH_SIZE);
+    const pending: Promise<PresignOutcome>[] = [];
+    for (const request of chunk) {
+      const outcome = settlePresign(() => presign(request.input));
+      outcomes.set(request.key, outcome);
+      pending.push(outcome);
+    }
+    // eslint-disable-next-line no-await-in-loop -- each chunk is one batch request and must settle before the next starts
+    await Promise.all(pending);
+  }
+
+  const presignAttachmentDownload: ArtifactCrawlDeps['presignAttachmentDownload'] = async input => {
+    const outcome = await outcomes.get(presignKey(input));
+    if (outcome === undefined) {
+      return presign(input);
+    }
+    if (!outcome.ok) {
+      throw outcome.reason;
+    }
+    return outcome.value;
+  };
+  return { ...deps, presignAttachmentDownload };
 }
 
 /**

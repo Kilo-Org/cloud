@@ -1141,6 +1141,222 @@ describe('syncArtifactMirror concurrent materialization', () => {
     expect(sessionFiles(h.lastManifest(), 's1')).toEqual(['f1', 'f2']);
   });
 
+  it('presigns and deduplicates a page of sandbox attachments before any download starts', async () => {
+    const uuids = [
+      '00000000-0000-4000-8000-000000000001',
+      '00000000-0000-4000-8000-000000000002',
+      '00000000-0000-4000-8000-000000000003',
+      '00000000-0000-4000-8000-000000000004',
+      '00000000-0000-4000-8000-000000000005',
+    ] as const;
+    const sandboxUrl = (uuid: string, filename: string) =>
+      `file:///tmp/attachments/s1/user-1/${uuid}/${filename}`;
+    const artifacts = [
+      { id: 'f0', uuid: uuids[0], filename: 'a.png' },
+      { id: 'f1', uuid: uuids[1], filename: 'b.png' },
+      { id: 'f2', uuid: uuids[2], filename: 'c.png' },
+      { id: 'f3', uuid: uuids[3], filename: 'd.png' },
+      { id: 'f4', uuid: uuids[4], filename: 'e.png' },
+      // A second artifact id referencing the same attachment shares one presign.
+      { id: 'f5', uuid: uuids[0], filename: 'a.png' },
+    ];
+    const events: string[] = [];
+    const presignAttachmentDownload = vi.fn(
+      async (input: { filename: string; messageUuid: string }) => {
+        events.push(`presign:${input.messageUuid}/${input.filename}`);
+        return { signedUrl: `${STORAGE_ORIGIN}/${input.messageUuid}/${input.filename}` };
+      }
+    );
+    const h = harness({ presignAttachmentDownload });
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    h.pages.set('s1', {
+      messages: [
+        {
+          parts: artifacts.map(artifact => ({
+            id: artifact.id,
+            mime: 'image/png',
+            type: 'file',
+            url: sandboxUrl(artifact.uuid, artifact.filename),
+          })),
+        },
+      ],
+      nextCursor: null,
+    });
+    for (const artifact of artifacts) {
+      h.downloads.set(`${STORAGE_ORIGIN}/${artifact.uuid}/${artifact.filename}`, async () =>
+        downloaded(10)
+      );
+    }
+    const downloadFile = h.downloadFile;
+    h.deps.downloadFile = vi.fn(async (url: string) => {
+      events.push('download');
+      return downloadFile(url);
+    });
+
+    expect(await syncArtifactMirror({ deps: h.deps })).toMatchObject({
+      status: 'synced',
+      files: artifacts.length,
+      failed: 0,
+    });
+
+    const firstDownload = events.indexOf('download');
+    expect(firstDownload).toBeGreaterThan(0);
+    expect(events.slice(0, firstDownload).every(event => event.startsWith('presign:'))).toBe(true);
+    expect(events.slice(firstDownload).some(event => event.startsWith('presign:'))).toBe(false);
+    expect(presignAttachmentDownload).toHaveBeenCalledTimes(uuids.length);
+    expect(sessionFiles(h.lastManifest(), 's1')).toEqual(artifacts.map(artifact => artifact.id));
+  });
+
+  it('isolates synchronous and asynchronous presign failures per artifact', async () => {
+    const uuids = [
+      '00000000-0000-4000-8000-000000000011',
+      '00000000-0000-4000-8000-000000000012',
+      '00000000-0000-4000-8000-000000000013',
+      '00000000-0000-4000-8000-000000000014',
+    ] as const;
+    const sandboxUrl = (uuid: string, filename: string) =>
+      `file:///tmp/attachments/s1/user-1/${uuid}/${filename}`;
+    const presignAttachmentDownload = vi.fn(
+      (input: { filename: string; messageUuid: string }): Promise<{ signedUrl: string }> => {
+        if (input.filename === 'missing.png') {
+          return Promise.reject(
+            Object.assign(new Error('the attachment is gone'), { data: { code: 'NOT_FOUND' } })
+          );
+        }
+        if (input.filename === 'sync-error.png') {
+          throw new Error('synchronous presign failure');
+        }
+        if (input.filename === 'async-error.png') {
+          return Promise.reject(new Error('asynchronous presign failure'));
+        }
+        return Promise.resolve({ signedUrl: `${STORAGE_ORIGIN}/${input.filename}` });
+      }
+    );
+    const h = harness({ presignAttachmentDownload });
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    const files: { id: string; filename: string; uuid: string }[] = [
+      { id: 'missing', filename: 'missing.png', uuid: uuids[0] },
+      { id: 'sync', filename: 'sync-error.png', uuid: uuids[1] },
+      { id: 'async', filename: 'async-error.png', uuid: uuids[2] },
+      { id: 'ok', filename: 'ok.png', uuid: uuids[3] },
+    ];
+    h.pages.set('s1', {
+      messages: [
+        {
+          parts: files.map(file => ({
+            id: file.id,
+            mime: 'image/png',
+            type: 'file',
+            url: sandboxUrl(file.uuid, file.filename),
+          })),
+        },
+      ],
+      nextCursor: null,
+    });
+    h.downloads.set(`${STORAGE_ORIGIN}/ok.png`, async () => downloaded(10));
+
+    expect(await syncArtifactMirror({ deps: h.deps })).toMatchObject({
+      status: 'synced',
+      files: 1,
+      failed: 3,
+    });
+    expect(presignAttachmentDownload).toHaveBeenCalledTimes(files.length);
+    expect(h.downloadFile).toHaveBeenCalledTimes(1);
+    expect(sessionFiles(h.lastManifest(), 's1')).toEqual(['ok']);
+    const state = storedSession(h.store, 's1');
+    expect(state.terminal).toEqual({ missing: 'missing' });
+    expect(state.attempts).toEqual({ async: 1, sync: 1 });
+    expect(state).toMatchObject({ cursor: null, done: false });
+  });
+
+  it('does not presign candidates beyond the per-run artifact budget', async () => {
+    const files = Array.from({ length: MAX_ARTIFACTS_PER_RUN + 1 }, (_, index) => {
+      const uuid = `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`;
+      return {
+        id: `f${index}`,
+        url: `file:///tmp/attachments/s1/user-1/${uuid}/f${index}.png`,
+      };
+    });
+    const presignAttachmentDownload = vi.fn(async (input: { filename: string }) => ({
+      signedUrl: `${STORAGE_ORIGIN}/${input.filename}`,
+    }));
+    const h = harness({ presignAttachmentDownload });
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    setFiles(
+      h,
+      's1',
+      files.map(file => ({ ...file, size: 1 }))
+    );
+    for (const file of files) {
+      h.downloads.set(`${STORAGE_ORIGIN}/f${file.id.slice(1)}.png`, async () => downloaded(1));
+    }
+
+    await syncArtifactMirror({ force: true, deps: h.deps });
+
+    expect(presignAttachmentDownload).toHaveBeenCalledTimes(MAX_ARTIFACTS_PER_RUN);
+    expect(h.downloadFile).toHaveBeenCalledTimes(MAX_ARTIFACTS_PER_RUN);
+    expect(storedSession(h.store, 's1').done).toBe(false);
+  });
+
+  it('does not presign when the remaining byte budget cannot hold one artifact', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 }, { id: 's2', updatedAt: T1 });
+    const bigSize = MAX_ARTIFACT_BYTES - 1024 * 1024;
+    const fullArtifacts = MIRROR_BYTE_BUDGET / MAX_ARTIFACT_BYTES;
+    setFiles(
+      h,
+      's1',
+      Array.from({ length: fullArtifacts }, (_, index) => ({
+        id: `big${index}`,
+        size: bigSize,
+        url: `${STORAGE_ORIGIN}/big${index}`,
+      }))
+    );
+    const sandboxUrl =
+      'file:///tmp/attachments/s2/user-1/00000000-0000-4000-8000-000000000021/late.png';
+    h.pages.set('s2', {
+      messages: [
+        {
+          parts: [{ id: 'late', mime: 'image/png', type: 'file', url: sandboxUrl }],
+        },
+      ],
+      nextCursor: null,
+    });
+
+    await syncArtifactMirror({ force: true, deps: h.deps });
+
+    expect(h.downloadFile).toHaveBeenCalledTimes(fullArtifacts);
+    expect(h.deps.presignAttachmentDownload).not.toHaveBeenCalled();
+    expect(sessionFiles(h.lastManifest(), 's2')).toEqual([]);
+  });
+
+  it('discards a page whose presign settles after sign-out without starting downloads', async () => {
+    const presignAttachmentDownload = vi.fn(async () => {
+      await Promise.resolve();
+      setSignOutActive(true);
+      return { signedUrl: `${STORAGE_ORIGIN}/signed` };
+    });
+    const h = harness({ presignAttachmentDownload });
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    setFiles(h, 's1', [
+      {
+        id: 'f1',
+        size: 10,
+        url: 'file:///tmp/attachments/s1/user-1/00000000-0000-4000-8000-000000000031/shot.png',
+      },
+    ]);
+
+    expect(await syncArtifactMirror({ force: true, deps: h.deps })).toEqual({
+      status: 'discarded',
+    });
+    expect(presignAttachmentDownload).toHaveBeenCalledTimes(1);
+    expect(h.downloadFile).not.toHaveBeenCalled();
+    expect(fakeFs.created('file:///mirror/sessions/f1')).toBe(false);
+    expect(h.applied).toHaveLength(0);
+    expect(h.notify).not.toHaveBeenCalled();
+    expect(h.store.size).toBe(0);
+  });
+
   it('waits for an in-flight reservation before deferring a pending small artifact', async () => {
     const h = harness();
     h.sessions.push({ id: 's1', updatedAt: T1 });

@@ -15,6 +15,7 @@ import {
   MAX_ARTIFACT_BYTES,
   type MirrorMessagePage,
   type MirrorSessionRow,
+  presignArtifactDownloads,
 } from '@/lib/artifacts/artifact-crawl';
 import {
   applyArtifactSnapshot,
@@ -667,6 +668,29 @@ async function materializePage(
     }
   }
 
+  // Issue every eligible sandbox presign before any download slot starts, in
+  // synchronous chunks so tRPC's batch link coalesces the page's presigns into
+  // one HTTP batch request per chunk instead of one per download wave. The run
+  // budget bounds the work and an already-tripped fence skips it entirely.
+  if (!canPublish(advance.epoch)) {
+    return { ...outcome, discarded: true };
+  }
+  let pageDeps = advance.deps;
+  if (
+    candidates.length > 0 &&
+    advance.budget.artifacts > 0 &&
+    advance.budget.bytes >= MAX_ARTIFACT_BYTES
+  ) {
+    const eligible = candidates.slice(0, advance.budget.artifacts);
+    pageDeps = await presignArtifactDownloads(
+      eligible.map(entry => entry.artifact),
+      advance.deps
+    );
+    if (!canPublish(advance.epoch)) {
+      return { ...outcome, discarded: true };
+    }
+  }
+
   let nextCandidate = 0;
   const pool = { activeDownloads: 0, discarded: false };
   const waiters: (() => void)[] = [];
@@ -700,7 +724,7 @@ async function materializePage(
     pool.activeDownloads += 1;
     let spentBytes = 0;
     try {
-      const result = await materializeArtifact(artifact, staged.staging, advance.deps);
+      const result = await materializeArtifact(artifact, staged.staging, pageDeps);
       spentBytes = result.ok ? result.size : 0;
       // The download is the run's longest await, and sign-out can land inside
       // it: teardown has already dropped the mirror by then, so the fence is

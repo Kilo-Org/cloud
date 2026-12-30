@@ -55,7 +55,8 @@ function buildParsedGitUrl(
   protocol: ParsedGitUrl['protocol'],
   host: string,
   origin: string,
-  rawPath: string
+  rawPath: string,
+  strict: boolean
 ): ParsedGitUrl | null {
   const normalizedPath = rawPath.replace(/^\/+/, '');
   const rawSegments =
@@ -66,9 +67,9 @@ function buildParsedGitUrl(
       decodedSegments.push('');
       continue;
     }
-    if (/%2f|%5c/i.test(segment)) return null;
+    if (strict && /%2f|%5c/i.test(segment)) return null;
     const decoded = decodeSegment(segment);
-    if (decoded === '.' || decoded === '..') return null;
+    if (strict && (decoded === '.' || decoded === '..')) return null;
     decodedSegments.push(decoded);
   }
   const nonEmpty = rawSegments
@@ -99,13 +100,22 @@ function buildParsedGitUrl(
  * consumers keep their existing rejection behavior.
  */
 export function parseGitRemoteUrl(gitUrl: string): ParsedGitUrl | null {
+  return parseGitRemoteUrlWithOptions(gitUrl, true);
+}
+
+/**
+ * Display and project-name helpers historically decoded a segment's escape
+ * sequence even when it contained an encoded separator (`%2F`) or a dot
+ * segment; clone-validation consumers still need the strict parser above.
+ */
+function parseGitRemoteUrlWithOptions(gitUrl: string, strict: boolean): ParsedGitUrl | null {
   if (!gitUrl || /[\s\\]/.test(gitUrl)) return null;
 
   const scpMatch = /^[^@/\s:]+@([^:/\s]+):(.+)$/.exec(gitUrl);
   if (scpMatch?.[1] && scpMatch[2]) {
     const host = scpMatch[1].toLowerCase();
     const rawPath = pathWithoutQueryOrFragment(scpMatch[2]);
-    return buildParsedGitUrl('scp', host, `https://${host}`, rawPath);
+    return buildParsedGitUrl('scp', host, `https://${host}`, rawPath, strict);
   }
 
   const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//.exec(gitUrl);
@@ -134,7 +144,7 @@ export function parseGitRemoteUrl(gitUrl: string): ParsedGitUrl | null {
   const origin = protocol === 'http:' || protocol === 'https:' ? parsed.origin : `https://${host}`;
   const afterAuthority = authorityEnd === -1 ? '' : rest.slice(authorityEnd);
   const rawPath = afterAuthority.split(/[?#]/, 1)[0] ?? '';
-  return buildParsedGitUrl(protocol as ParsedGitUrl['protocol'], host, origin, rawPath);
+  return buildParsedGitUrl(protocol as ParsedGitUrl['protocol'], host, origin, rawPath, strict);
 }
 
 function hostnameOfUrl(url: string): string | undefined {
@@ -244,7 +254,7 @@ export function buildRepoBrowseUrl(gitUrl: string | null | undefined): string | 
  * two parts, is returned unchanged.
  */
 export function formatGitUrlProject(gitUrl: string): string {
-  const parsed = parseGitRemoteUrl(gitUrl);
+  const parsed = parseGitRemoteUrlWithOptions(gitUrl, false);
   if (!parsed) return gitUrl;
   const segments = parsed.projectSegments;
   if (segments.length < 2) return gitUrl;
@@ -263,7 +273,7 @@ export function repositoryNameFromGitUrl(gitUrl: string): string {
     return gitUrl;
   }
 
-  const parsed = parseGitRemoteUrl(gitUrl);
+  const parsed = parseGitRemoteUrlWithOptions(gitUrl, false);
   const lastSegment = parsed?.projectSegments.at(-1);
   if (lastSegment === undefined) {
     return gitUrl;

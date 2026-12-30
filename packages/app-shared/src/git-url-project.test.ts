@@ -307,4 +307,10 @@ describe('repositoryNameFromGitUrl (dangling suffix)', () => {
       'https://gitlab.com/group/.git'
     );
   });
+
+  it('decodes an encoded separator in the final segment for display', () => {
+    const url = 'https://github.com/org/a%2Fb.git';
+    expect(repositoryNameFromGitUrl(url)).toBe('a/b');
+    expect(parseGitRemoteUrl(url)).toBeNull();
+  });
 });

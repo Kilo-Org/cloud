@@ -1,11 +1,27 @@
 'use client';
 
-import { useCallback } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { Settings } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { CloudAgentSettingsDialog } from './CloudAgentSettingsDialog';
 import { useCloudAgentSettingsDeepLink } from './useCloudAgentSettingsDeepLink';
+
+const CloudAgentSettingsDialog = lazy(() =>
+  import('./CloudAgentSettingsDialog').then(module => ({
+    default: module.CloudAgentSettingsDialog,
+  }))
+);
+
+function CloudAgentSettingsDialogLoading() {
+  return (
+    <div
+      role="status"
+      className="bg-background/80 fixed inset-0 z-50 flex items-center justify-center text-sm"
+    >
+      Loading settings…
+    </div>
+  );
+}
 
 /**
  * Topbar button that opens the Cloud Agent settings dialog.
@@ -30,6 +46,11 @@ export function CloudAgentSettingsButton({
   currentUserId?: string;
 }) {
   const { open, initialSection, setSection, clearSection } = useCloudAgentSettingsDeepLink();
+  const [hasOpened, setHasOpened] = useState(open);
+
+  useEffect(() => {
+    if (open) setHasOpened(true);
+  }, [open]);
 
   const openDialog = useCallback(() => {
     if (!open) setSection('general');
@@ -62,14 +83,18 @@ export function CloudAgentSettingsButton({
         </TooltipTrigger>
         <TooltipContent side="bottom">Settings</TooltipContent>
       </Tooltip>
-      <CloudAgentSettingsDialog
-        organizationId={organizationId}
-        currentUserId={currentUserId}
-        initialSection={initialSection}
-        onSectionChange={setSection}
-        open={open}
-        onOpenChange={handleOpenChange}
-      />
+      {(open || hasOpened) && (
+        <Suspense fallback={open ? <CloudAgentSettingsDialogLoading /> : null}>
+          <CloudAgentSettingsDialog
+            organizationId={organizationId}
+            currentUserId={currentUserId}
+            initialSection={initialSection}
+            onSectionChange={setSection}
+            open={open}
+            onOpenChange={handleOpenChange}
+          />
+        </Suspense>
+      )}
     </>
   );
 }

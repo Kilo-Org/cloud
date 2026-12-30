@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo, useEffect } from 'react';
+import { Suspense, lazy, useState, useMemo, useEffect } from 'react';
 import {
   Layers,
   ChevronDown,
@@ -24,7 +24,23 @@ import {
 import type { ProfileOwnerType, ProfileSummaryWithOwner } from '@/hooks/useCloudAgentProfiles';
 import { useSessionProfileLayers } from '@/hooks/useSessionProfileLayers';
 import { useCloudAgentSettingsDeepLink } from '@/components/cloud-agent-next/settings/useCloudAgentSettingsDeepLink';
-import { ProfilesListDialog } from './ProfilesListDialog';
+
+const ProfilesListDialog = lazy(() =>
+  import('./ProfilesListDialog').then(module => ({
+    default: module.ProfilesListDialog,
+  }))
+);
+
+function ProfilesListDialogLoading() {
+  return (
+    <div
+      role="status"
+      className="bg-background/80 fixed inset-0 z-50 flex items-center justify-center text-sm"
+    >
+      Loading profiles…
+    </div>
+  );
+}
 
 type ProfilesSection = 'profiles' | 'personal-profiles';
 
@@ -58,6 +74,7 @@ export function ProfilePickerPopover({
   const [open, setOpen] = useState(false);
   const [pickingOverride, setPickingOverride] = useState(false);
   const [showManageProfiles, setShowManageProfiles] = useState(false);
+  const [hasOpenedManageProfiles, setHasOpenedManageProfiles] = useState(false);
   const [targetSection, setTargetSection] = useState<ProfilesSection>('profiles');
   const [openToNewProfile, setOpenToNewProfile] = useState(false);
   const [editProfileId, setEditProfileId] = useState<string | null>(null);
@@ -71,6 +88,7 @@ export function ProfilePickerPopover({
   const openManageProfiles = (section: ProfilesSection) => {
     setTargetSection(section);
     setShowManageProfiles(true);
+    setHasOpenedManageProfiles(true);
     setSection(section);
   };
 
@@ -213,26 +231,30 @@ export function ProfilePickerPopover({
         </PopoverContent>
       </Popover>
 
-      <ProfilesListDialog
-        organizationId={organizationId}
-        currentUserId={currentUserId}
-        initialSection={targetSection}
-        open={showManageProfiles}
-        onOpenChange={nextOpen => {
-          if (nextOpen) {
-            openManageProfiles(targetSection);
-            return;
-          }
-          closeManageProfiles();
-        }}
-        onSectionChange={setSection}
-        onProfileSelect={id => {
-          onOverrideProfileSelect(id);
-          closeManageProfiles();
-        }}
-        openToNewProfile={openToNewProfile}
-        initialSelectedProfileId={editProfileId}
-      />
+      {(showManageProfiles || hasOpenedManageProfiles) && (
+        <Suspense fallback={showManageProfiles ? <ProfilesListDialogLoading /> : null}>
+          <ProfilesListDialog
+            organizationId={organizationId}
+            currentUserId={currentUserId}
+            initialSection={targetSection}
+            open={showManageProfiles}
+            onOpenChange={nextOpen => {
+              if (nextOpen) {
+                openManageProfiles(targetSection);
+                return;
+              }
+              closeManageProfiles();
+            }}
+            onSectionChange={setSection}
+            onProfileSelect={id => {
+              onOverrideProfileSelect(id);
+              closeManageProfiles();
+            }}
+            openToNewProfile={openToNewProfile}
+            initialSelectedProfileId={editProfileId}
+          />
+        </Suspense>
+      )}
     </>
   );
 }

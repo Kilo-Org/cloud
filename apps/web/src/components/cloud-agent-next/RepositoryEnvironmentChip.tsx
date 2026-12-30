@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { Suspense, lazy, useMemo, useState } from 'react';
 import { Boxes, Check, ChevronDown, Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -10,13 +10,29 @@ import {
   type EnvironmentSummary,
 } from '@/hooks/useCloudAgentEnvironments';
 import { useCloudAgentSettingsCanManage } from '@/hooks/useCloudAgentSettings';
-import { EnvironmentDialog } from './EnvironmentDialog';
 import { environmentPickerOptions } from './environment-display';
 import {
   contextSegmentClassName,
   interactiveContextSegmentClassName,
   SegmentText,
 } from './session-context-segments';
+
+const EnvironmentDialog = lazy(() =>
+  import('./EnvironmentDialog').then(module => ({
+    default: module.EnvironmentDialog,
+  }))
+);
+
+function EnvironmentDialogLoading() {
+  return (
+    <div
+      role="status"
+      className="bg-background/80 fixed inset-0 z-50 flex items-center justify-center text-sm"
+    >
+      Loading environment…
+    </div>
+  );
+}
 
 type RepositoryEnvironmentChipProps = {
   organizationId?: string;
@@ -40,7 +56,12 @@ export function RepositoryEnvironmentChip({
   selectedProfileId,
 }: RepositoryEnvironmentChipProps) {
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [hasOpenedDialog, setHasOpenedDialog] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const openDialog = () => {
+    setHasOpenedDialog(true);
+    setDialogOpen(true);
+  };
   const { data: canManageData } = useCloudAgentSettingsCanManage({
     organizationId,
     enabled: Boolean(repository) && environments !== undefined,
@@ -107,7 +128,7 @@ export function RepositoryEnvironmentChip({
               }}
               onEdit={() => {
                 setPickerOpen(false);
-                setDialogOpen(true);
+                openDialog();
               }}
             />
           </PopoverContent>
@@ -118,23 +139,30 @@ export function RepositoryEnvironmentChip({
           className={cn(contextSegmentClassName, interactiveContextSegmentClassName)}
           aria-label="Set up environment"
           title={`Save setup commands, environment variables, network secrets, a sandbox size, and network access for ${repositoryLabel}.`}
-          onClick={() => setDialogOpen(true)}
+          onClick={openDialog}
         >
           {label}
         </button>
       )}
-      <EnvironmentDialog
-        open={dialogOpen}
-        onOpenChange={setDialogOpen}
-        organizationId={organizationId}
-        repository={repository}
-        repositoryLabel={repositoryLabel}
-        environmentId={environment?.id ?? null}
-        selectedProfileId={selectedProfileId}
-        canManage={canManage}
-        onSaved={() => setDialogOpen(false)}
-        onDeleted={() => setDialogOpen(false)}
-      />
+      {(dialogOpen || hasOpenedDialog) && (
+        <Suspense fallback={dialogOpen ? <EnvironmentDialogLoading /> : null}>
+          <EnvironmentDialog
+            open={dialogOpen}
+            onOpenChange={nextOpen => {
+              if (nextOpen) setHasOpenedDialog(true);
+              setDialogOpen(nextOpen);
+            }}
+            organizationId={organizationId}
+            repository={repository}
+            repositoryLabel={repositoryLabel}
+            environmentId={environment?.id ?? null}
+            selectedProfileId={selectedProfileId}
+            canManage={canManage}
+            onSaved={() => setDialogOpen(false)}
+            onDeleted={() => setDialogOpen(false)}
+          />
+        </Suspense>
+      )}
     </>
   );
 }

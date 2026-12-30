@@ -117,3 +117,107 @@ describe('partitionRepositories', () => {
     expect(result.filteredUnifiedRepos).toEqual([github, gitlab, bitbucket, other, lateGithub]);
   });
 });
+
+describe('createRepositoryLookup and findUnambiguousRepositoryByUrl', () => {
+  it('matches case-insensitively and keeps duplicate names ambiguous', async () => {
+    const { createRepositoryLookup, findUnambiguousRepositoryByUrl } =
+      await import('./repository-partitions');
+    const github = repo({ id: '1', fullName: 'Acme/Repo', platform: 'github' });
+    const gitlab = repo({ id: '2', fullName: 'acme/repo', platform: 'gitlab' });
+    const duplicateGithub = repo({
+      id: '3',
+      fullName: 'acme/repo',
+      platform: 'github',
+      platformIntegrationId: 'integration-2',
+    });
+
+    const lookup = createRepositoryLookup([github, gitlab, duplicateGithub]);
+    expect(lookup.get('acme/repo')).toHaveLength(3);
+    expect(findUnambiguousRepositoryByUrl(lookup, 'https://github.com/ACME/REPO')).toBeUndefined();
+
+    const ambiguousGithub = createRepositoryLookup([
+      github,
+      repo({
+        id: '4',
+        fullName: 'acme/repo',
+        platform: 'github',
+        platformIntegrationId: 'integration-3',
+      }),
+    ]);
+    expect(
+      findUnambiguousRepositoryByUrl(ambiguousGithub, 'https://github.com/acme/repo')
+    ).toBeUndefined();
+
+    const platformLessLookup = createRepositoryLookup([github, gitlab]);
+    expect(findUnambiguousRepositoryByUrl(platformLessLookup, 'https://github.com/acme/repo')).toBe(
+      github
+    );
+    expect(findUnambiguousRepositoryByUrl(platformLessLookup, 'https://gitlab.com/acme/repo')).toBe(
+      gitlab
+    );
+  });
+});
+
+describe('repository picker virtualization helpers', () => {
+  it('filters the complete catalog but builds a bounded mounted window', async () => {
+    const {
+      buildRepositoryPickerGroups,
+      buildRepositoryPickerLayout,
+      computeRepositoryPickerWindow,
+      createRepositorySearchIndex,
+      filterRepositoryPickerGroups,
+      partitionRepositories,
+    } = await import('./repository-partitions');
+    const repositories = Array.from({ length: 2000 }, (_, index) =>
+      repo({
+        id: String(index + 1),
+        fullName: `acme/repository-${String(index).padStart(5, '0')}`,
+        platform: index % 2 === 0 ? 'github' : 'gitlab',
+        platformAccountLogin: index % 5 === 0 ? 'alice' : undefined,
+      })
+    );
+    const partitions = partitionRepositories(repositories, []);
+    const groups = buildRepositoryPickerGroups(partitions, [], true);
+    const layout = buildRepositoryPickerLayout(groups);
+    const range = computeRepositoryPickerWindow(layout, 0);
+    const mounted = layout.entries.slice(range.start, range.end);
+    expect(mounted.length).toBeGreaterThan(0);
+    expect(mounted.length).toBeLessThan(40);
+    expect(mounted.length).toBeLessThan(repositories.length / 10);
+
+    const searchIndex = createRepositorySearchIndex(groups.flatMap(group => group.repositories));
+    const filtered = filterRepositoryPickerGroups(groups, searchIndex, 'repository-01999');
+    const filteredLayout = buildRepositoryPickerLayout(filtered);
+    const options = filteredLayout.entries.filter(entry => entry.type === 'option');
+    expect(options).toHaveLength(1);
+    expect(options[0]).toMatchObject({
+      repository: { fullName: 'acme/repository-01999', platform: 'gitlab' },
+    });
+  });
+
+  it('keeps recent repositories deduplicated and labelled by platform', async () => {
+    const { buildRepositoryPickerGroups, partitionRepositories } =
+      await import('./repository-partitions');
+    const recent = repo({
+      id: '1',
+      fullName: 'acme/recent',
+      platform: 'github',
+      platformAccountLogin: 'alice',
+    });
+    const github = repo({
+      id: '2',
+      fullName: 'acme/github',
+      platform: 'github',
+      platformAccountLogin: 'alice',
+    });
+    const gitlab = repo({ id: '3', fullName: 'acme/gitlab', platform: 'gitlab' });
+    const groups = buildRepositoryPickerGroups(
+      partitionRepositories([recent, github, gitlab], [recent]),
+      [recent],
+      true
+    );
+    expect(groups.map(group => group.heading)).toEqual(['Recently used', 'alice', 'GitLab']);
+    expect(groups[0]?.repositories).toEqual([recent]);
+    expect(groups[1]?.repositories).toEqual([github]);
+  });
+});

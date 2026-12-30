@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Arrow as PopoverArrow } from '@radix-ui/react-popover';
 import Link from 'next/link';
@@ -33,7 +33,8 @@ import { MobileToolbarPopover } from './MobileToolbarPopover';
 import { BrowseCommandsDialog } from './BrowseCommandsDialog';
 
 import {
-  useProfile,
+  useProfileAgents,
+  useProfileKiloCommands,
   type ProfileAgent,
   type ProfileKiloCommand,
 } from '@/hooks/useCloudAgentProfiles';
@@ -83,7 +84,6 @@ import { Popover, PopoverContent, PopoverTrigger, PopoverAnchor } from '@/compon
 import {
   Command as UICommand,
   CommandEmpty,
-  CommandGroup,
   CommandInput,
   CommandItem,
   CommandList,
@@ -101,11 +101,7 @@ import {
   getGitHubRepositoryNotices,
   githubIntegrationSettingsHref,
 } from './github-repository-status';
-import {
-  extractRepoFromGitUrl,
-  findAllGitPlatformUrls,
-  detectGitPlatform,
-} from '@/components/cloud-agent-next/utils/git-utils';
+import { extractRepoFromGitUrl } from '@/components/cloud-agent-next/utils/git-utils';
 import type { AgentMode } from './types';
 import { generateMessageId } from '@kilocode/cloud-agent-sdk/message-id';
 import { createFirstChatCreationGuard, type FirstChatCreationGuard } from './first-chat-creation';
@@ -147,7 +143,26 @@ import { RepositoryProviderOnboardingPanel } from './RepositoryProviderOnboardin
 import { stackedWorkspaceTargetAtom } from './store/stacked-workspace-atoms';
 import { repositoryProviderOnboardingActiveAtom } from './store/new-session-availability-atom';
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/github-app-type';
-import { partitionRepositories, repositoryOptionKey } from './repository-partitions';
+import {
+  buildRepositoryPickerGroups,
+  buildRepositoryPickerLayout,
+  computeRepositoryPickerWindow,
+  createRepositoryLookup,
+  createRepositorySearchIndex,
+  filterRepositoryPickerGroups,
+  findUnambiguousRepositoryByUrl,
+  partitionRepositories,
+  REPOSITORY_PICKER_VIEWPORT_HEIGHT,
+  resolveRepositoryPickerScrollWindow,
+  type RepositoryLookup,
+  type RepositoryPartitions,
+  type RepositoryPickerLayoutEntry,
+  type RepositorySearchEntry,
+} from './repository-partitions';
+import {
+  updateGitPlatformUrlMatches,
+  type GitPlatformUrlScanCache,
+} from '@/components/cloud-agent-next/utils/git-utils';
 
 type Repository = {
   id: string | number;
@@ -532,7 +547,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     organizationId: organizationId ?? null,
     updatedSince: repoUpdatedSince,
   });
-  const { data: recentRepoData } = useQuery({
+  const { data: recentRepoData, isLoading: isLoadingRecentRepos } = useQuery({
     ...recentRepositoriesOptions,
     queryKey: sidebarUserQueryKey(recentRepositoriesOptions.queryKey, userId),
   });
@@ -644,39 +659,49 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     const summary = allProfiles.find(p => p.id === profile.id);
     return summary?.ownerType === 'organization' ? organizationId : undefined;
   };
-  const { data: baseProfileDetails } = useProfile(baseProfile?.id ?? '', {
-    organizationId: layerOrganizationId(baseProfile),
+  const baseProfileOrganizationId = layerOrganizationId(baseProfile);
+  const topProfileOrganizationId = layerOrganizationId(topProfile);
+  const { data: baseProfileAgents } = useProfileAgents(baseProfile?.id ?? '', {
+    organizationId: baseProfileOrganizationId,
     enabled: !!baseProfile,
   });
-  const { data: topProfileDetails } = useProfile(topProfile?.id ?? '', {
-    organizationId: layerOrganizationId(topProfile),
+  const { data: topProfileAgents } = useProfileAgents(topProfile?.id ?? '', {
+    organizationId: topProfileOrganizationId,
+    enabled: !!topProfile,
+  });
+  const { data: baseProfileKiloCommands } = useProfileKiloCommands(baseProfile?.id ?? '', {
+    organizationId: baseProfileOrganizationId,
+    enabled: !!baseProfile,
+  });
+  const { data: topProfileKiloCommands } = useProfileKiloCommands(topProfile?.id ?? '', {
+    organizationId: topProfileOrganizationId,
     enabled: !!topProfile,
   });
 
   const visibleCustomAgents = useMemo(() => {
     const agentsBySlug = new Map<string, ProfileAgent>();
-    for (const agent of baseProfileDetails?.agents ?? []) {
+    for (const agent of baseProfileAgents ?? []) {
       agentsBySlug.set(agent.slug, agent);
     }
-    for (const agent of topProfileDetails?.agents ?? []) {
+    for (const agent of topProfileAgents ?? []) {
       agentsBySlug.set(agent.slug, agent);
     }
     // Expose only agents that would actually surface in the chat picker.
     return Array.from(agentsBySlug.values()).filter(agent => isProfileAgentVisibleInPicker(agent));
-  }, [baseProfileDetails?.agents, topProfileDetails?.agents]);
+  }, [baseProfileAgents, topProfileAgents]);
 
   const profileKiloCommands = useMemo(() => {
     const commandsByName = new Map<string, ProfileKiloCommand>();
     // Match getKiloCommandsForSession: each layer loads only enabled commands
     // before merging, so a disabled command never shadows a lower-layer entry.
-    for (const command of baseProfileDetails?.kiloCommands ?? []) {
+    for (const command of baseProfileKiloCommands ?? []) {
       if (command.enabled) commandsByName.set(command.name, command);
     }
-    for (const command of topProfileDetails?.kiloCommands ?? []) {
+    for (const command of topProfileKiloCommands ?? []) {
       if (command.enabled) commandsByName.set(command.name, command);
     }
     return Array.from(commandsByName.values());
-  }, [baseProfileDetails?.kiloCommands, topProfileDetails?.kiloCommands]);
+  }, [baseProfileKiloCommands, topProfileKiloCommands]);
   const customModeOptions: ModeOption<AgentMode>[] = visibleCustomAgents.map(a => ({
     value: a.slug as AgentMode,
     label: a.name,
@@ -728,6 +753,11 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
 
     return result;
   }, [recentRepoData?.repositories, unifiedRepositories]);
+
+  const repositoryLookup = useMemo<RepositoryLookup>(
+    () => createRepositoryLookup(unifiedRepositories),
+    [unifiedRepositories]
+  );
 
   const hasMultiplePlatforms =
     [githubRepositories, gitlabRepositories, bitbucketRepositories].filter(
@@ -787,9 +817,10 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
   }, [setStackedWorkspaceTarget]);
 
   // Auto-select repo from saved preference, recent session, or the only
-  // available repository, in that priority order.
-  useEffect(() => {
-    if (selectedRepo || isRepoUserSelected || unifiedRepositories.length === 0) return;
+  // available repository, in that priority order. Computing the choice in a
+  // memo lets the compute-price request wait for the selection it will make.
+  const preferredInitialRepo = useMemo(() => {
+    if (selectedRepo || isRepoUserSelected || unifiedRepositories.length === 0) return undefined;
 
     const onlyAvailableRepo =
       !isLoadingGitHubRepos &&
@@ -801,7 +832,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
       unifiedRepositories.length === 1
         ? unifiedRepositories[0]
         : undefined;
-    const preferredRepo = getPreferredInitialRepo({
+    return getPreferredInitialRepo({
       availableRepos: unifiedRepositories,
       recentRepos,
       onlyAvailableRepo,
@@ -812,14 +843,10 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
         bitbucket: isLoadingBitbucketRepos,
       },
     });
-    if (!preferredRepo) return;
-
-    handleRepoSelect(preferredRepo, false);
   }, [
     recentRepos,
     selectedRepo,
     isRepoUserSelected,
-    handleRepoSelect,
     unifiedRepositories,
     organizationId,
     isLoadingGitHubRepos,
@@ -831,23 +858,77 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
   ]);
 
   useEffect(() => {
+    if (!preferredInitialRepo) return;
+    handleRepoSelect(preferredInitialRepo, false);
+  }, [preferredInitialRepo, handleRepoSelect]);
+
+  type PromptUrlCache = {
+    scan: GitPlatformUrlScanCache;
+    scopeKey: string | null;
+    lookup: RepositoryLookup;
+  };
+  const promptUrlCacheRef = useRef<PromptUrlCache | null>(null);
+
+  useEffect(() => {
+    promptUrlCacheRef.current = null;
+  }, [organizationId, repositoryLookup]);
+
+  useEffect(
+    () => () => {
+      promptUrlCacheRef.current = null;
+    },
+    []
+  );
+
+  useEffect(() => {
     if (isRepoUserSelected) return;
 
-    for (const url of findAllGitPlatformUrls(prompt)) {
-      const repoName = extractRepoFromGitUrl(url);
-      if (!repoName) continue;
+    const now = Date.now();
+    const scopeKey = organizationId ?? null;
+    const cached = promptUrlCacheRef.current;
+    const previousScan =
+      cached && cached.scopeKey === scopeKey && cached.lookup === repositoryLookup
+        ? cached.scan
+        : null;
+    const result = updateGitPlatformUrlMatches(previousScan, prompt, now);
+    const matches = result.matches;
+    const updatedAt =
+      previousScan && previousScan.prompt === prompt && !result.fullScan
+        ? previousScan.updatedAt
+        : now;
+    promptUrlCacheRef.current = {
+      scan: { prompt, matches, updatedAt },
+      scopeKey,
+      lookup: repositoryLookup,
+    };
 
-      const platform = detectGitPlatform(url);
-      const matches = unifiedRepositories.filter(
-        r =>
-          r.fullName.toLowerCase() === repoName.toLowerCase() &&
-          (platform === null || r.platform === platform)
-      );
-      if (matches.length !== 1) continue;
-      handleRepoSelect(matches[0], false);
+    for (const match of matches) {
+      const target = findUnambiguousRepositoryByUrl(repositoryLookup, match.url);
+      if (!target) continue;
+
+      const targetGitHubIntegrationId =
+        target.platform === 'github' ? target.platformIntegrationId : undefined;
+      const selectionUnchanged =
+        target.fullName === selectedRepo &&
+        target.platform === selectedPlatform &&
+        targetGitHubIntegrationId === selectedGitHubIntegrationId &&
+        pickedPublicRepoUrl === '';
+      if (!selectionUnchanged) {
+        handleRepoSelect(target, false);
+      }
       break;
     }
-  }, [prompt, isRepoUserSelected, unifiedRepositories, handleRepoSelect]);
+  }, [
+    prompt,
+    isRepoUserSelected,
+    repositoryLookup,
+    organizationId,
+    handleRepoSelect,
+    selectedRepo,
+    selectedPlatform,
+    selectedGitHubIntegrationId,
+    pickedPublicRepoUrl,
+  ]);
 
   const repoError =
     githubRepoError || gitlabRepoError || (organizationId ? bitbucketRepoError : null);
@@ -1111,21 +1192,20 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
   // Repo popover state (must be declared before early returns to satisfy Rules of Hooks)
   const [repoPopoverOpen, setRepoPopoverOpen] = useState(false);
 
-  const isSelectedRepository = (repo: RepositoryOption) =>
-    repo.fullName === selectedRepo &&
-    repo.platform === selectedPlatform &&
-    (repo.platform !== 'github' || repo.platformIntegrationId === selectedGitHubIntegrationId);
-  const {
-    githubRepoGroups,
-    hasMultipleGitHubAccounts,
-    gitlabRepos,
-    bitbucketRepos,
-    otherRepos,
-    filteredUnifiedRepos,
-  } = useMemo(
+  const repositoryPartitions = useMemo(
     () => partitionRepositories(unifiedRepositories, recentRepos),
     [unifiedRepositories, recentRepos]
   );
+  const isAutoSelectionPending =
+    !selectedRepo &&
+    !hasPublicRepo &&
+    !isRepoUserSelected &&
+    !stackedSelection &&
+    (preferredInitialRepo !== undefined ||
+      isLoadingGitHubRepos ||
+      isLoadingGitLabRepos ||
+      (Boolean(organizationId) && isLoadingBitbucketRepos) ||
+      isLoadingRecentRepos);
 
   const handleRepoPillSelect = useCallback(
     (repo: RepositoryOption) => {
@@ -1937,116 +2017,24 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                         </UIButton>
                       </div>
                     ) : (
-                      <UICommand>
-                        <div className="flex items-center border-b pr-2 [&_[cmdk-input-wrapper]]:flex-1 [&_[cmdk-input-wrapper]]:border-b-0">
-                          <CommandInput placeholder="Search repositories..." />
-                          <button
-                            type="button"
-                            onClick={() => void refreshRepositories()}
-                            disabled={isRefreshingRepos}
-                            className="text-muted-foreground hover:text-foreground shrink-0 rounded-sm p-1 disabled:opacity-50"
-                            aria-label="Refresh repositories"
-                            title="Refresh repositories"
-                          >
-                            <RefreshCw
-                              className={cn('h-3.5 w-3.5', isRefreshingRepos && 'animate-spin')}
-                            />
-                          </button>
-                        </div>
-                        {(bitbucketRepoData?.status === 'reconnect_required' ||
-                          bitbucketRepoData?.status === 'insufficient_permissions') &&
-                          bitbucketIntegrationHref && (
-                            <div className="border-b px-3 py-2 text-xs">
-                              <Link
-                                href={bitbucketIntegrationHref}
-                                className="text-link hover:text-link-hover underline underline-offset-4"
-                              >
-                                Replace the Bitbucket token to list repositories
-                              </Link>
-                            </div>
-                          )}
-                        <CommandEmpty>No repositories match your search</CommandEmpty>
-                        <CommandList className="max-h-64 overflow-auto">
-                          {recentRepos.length > 0 && (
-                            <CommandGroup heading="Recently used">
-                              {recentRepos.map(repo => (
-                                <RepoCommandItem
-                                  key={`recent-${repositoryOptionKey(repo)}`}
-                                  repo={repo}
-                                  isSelected={isSelectedRepository(repo)}
-                                  onSelect={handleRepoPillSelect}
-                                />
-                              ))}
-                            </CommandGroup>
-                          )}
-                          {hasMultiplePlatforms || hasMultipleGitHubAccounts ? (
-                            <>
-                              {Object.entries(githubRepoGroups).map(
-                                ([accountLogin, repositories]) =>
-                                  repositories?.length ? (
-                                    <CommandGroup key={accountLogin} heading={accountLogin}>
-                                      {repositories.map(repo => (
-                                        <RepoCommandItem
-                                          key={repositoryOptionKey(repo)}
-                                          repo={repo}
-                                          isSelected={isSelectedRepository(repo)}
-                                          onSelect={handleRepoPillSelect}
-                                        />
-                                      ))}
-                                    </CommandGroup>
-                                  ) : null
-                              )}
-                              {gitlabRepos.length > 0 && (
-                                <CommandGroup heading="GitLab">
-                                  {gitlabRepos.map(repo => (
-                                    <RepoCommandItem
-                                      key={repositoryOptionKey(repo)}
-                                      repo={repo}
-                                      isSelected={isSelectedRepository(repo)}
-                                      onSelect={handleRepoPillSelect}
-                                    />
-                                  ))}
-                                </CommandGroup>
-                              )}
-                              {bitbucketRepos.length > 0 && (
-                                <CommandGroup heading="Bitbucket">
-                                  {bitbucketRepos.map(repo => (
-                                    <RepoCommandItem
-                                      key={repositoryOptionKey(repo)}
-                                      repo={repo}
-                                      isSelected={isSelectedRepository(repo)}
-                                      onSelect={handleRepoPillSelect}
-                                    />
-                                  ))}
-                                </CommandGroup>
-                              )}
-                              {otherRepos.length > 0 && (
-                                <CommandGroup heading="Other">
-                                  {otherRepos.map(repo => (
-                                    <RepoCommandItem
-                                      key={repositoryOptionKey(repo)}
-                                      repo={repo}
-                                      isSelected={isSelectedRepository(repo)}
-                                      onSelect={handleRepoPillSelect}
-                                    />
-                                  ))}
-                                </CommandGroup>
-                              )}
-                            </>
-                          ) : (
-                            <CommandGroup>
-                              {filteredUnifiedRepos.map(repo => (
-                                <RepoCommandItem
-                                  key={repositoryOptionKey(repo)}
-                                  repo={repo}
-                                  isSelected={isSelectedRepository(repo)}
-                                  onSelect={handleRepoPillSelect}
-                                />
-                              ))}
-                            </CommandGroup>
-                          )}
-                        </CommandList>
-                      </UICommand>
+                      <NewSessionRepositoryPicker
+                        recentRepos={recentRepos}
+                        partitions={repositoryPartitions}
+                        hasMultiplePlatforms={hasMultiplePlatforms}
+                        selectedRepo={selectedRepo}
+                        selectedPlatform={selectedPlatform}
+                        selectedGitHubIntegrationId={selectedGitHubIntegrationId}
+                        onSelect={handleRepoPillSelect}
+                        isRefreshingRepos={isRefreshingRepos}
+                        onRefresh={refreshRepositories}
+                        bitbucketIntegrationHref={
+                          (bitbucketRepoData?.status === 'reconnect_required' ||
+                            bitbucketRepoData?.status === 'insufficient_permissions') &&
+                          bitbucketIntegrationHref
+                            ? bitbucketIntegrationHref
+                            : null
+                        }
+                      />
                     )}
                   </PopoverContent>
                 </Popover>
@@ -2099,13 +2087,13 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                 'This workspace is being deleted or no longer exists. Remove the stack target and start a normal session.'}
             </p>
           )}
-          {
+          {!isAutoSelectionPending && (
             <NewSessionComputePrice
               organizationId={organizationId ?? undefined}
               repository={environmentRepository}
               environment={repositoryEnvironment}
             />
-          }
+          )}
         </div>
 
         {githubNotices.length > 0 && (
@@ -2179,21 +2167,306 @@ function ContextualTip({ body, linkLabel, href, onDismiss }: ContextualTipProps)
   );
 }
 
+type NewSessionRepositoryPickerProps = {
+  recentRepos: RepositoryOption[];
+  partitions: RepositoryPartitions;
+  hasMultiplePlatforms: boolean;
+  selectedRepo: string;
+  selectedPlatform: RepositoryPlatform;
+  selectedGitHubIntegrationId: string | undefined;
+  onSelect: (repo: RepositoryOption) => void;
+  isRefreshingRepos: boolean;
+  onRefresh: () => void | Promise<void>;
+  bitbucketIntegrationHref: string | null;
+};
+
+const NewSessionRepositoryPicker = memo(function NewSessionRepositoryPicker({
+  recentRepos,
+  partitions,
+  hasMultiplePlatforms,
+  selectedRepo,
+  selectedPlatform,
+  selectedGitHubIntegrationId,
+  onSelect,
+  isRefreshingRepos,
+  onRefresh,
+  bitbucketIntegrationHref,
+}: NewSessionRepositoryPickerProps) {
+  const [search, setSearch] = useState('');
+  const [scrollTop, setScrollTop] = useState(0);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const scrollFrameRef = useRef<number | null>(null);
+  const initialScrollRef = useRef(false);
+
+  const groups = useMemo(
+    () => buildRepositoryPickerGroups(partitions, recentRepos, hasMultiplePlatforms),
+    [partitions, recentRepos, hasMultiplePlatforms]
+  );
+  const searchIndex = useMemo<RepositorySearchEntry[]>(
+    () => createRepositorySearchIndex(groups.flatMap(group => group.repositories)),
+    [groups]
+  );
+  const filteredGroups = useMemo(
+    () => filterRepositoryPickerGroups(groups, searchIndex, search),
+    [groups, searchIndex, search]
+  );
+  const layout = useMemo(() => buildRepositoryPickerLayout(filteredGroups), [filteredGroups]);
+  const optionEntries = useMemo(
+    () =>
+      layout.entries.filter(
+        (entry): entry is Extract<RepositoryPickerLayoutEntry, { type: 'option' }> =>
+          entry.type === 'option'
+      ),
+    [layout]
+  );
+  const optionKeys = useMemo(() => new Set(optionEntries.map(entry => entry.key)), [optionEntries]);
+  const selectedOptionKey = useMemo(
+    () =>
+      optionEntries.find(
+        entry =>
+          entry.repository.fullName === selectedRepo &&
+          entry.repository.platform === selectedPlatform &&
+          (entry.repository.platform !== 'github' ||
+            entry.repository.platformIntegrationId === selectedGitHubIntegrationId)
+      )?.key ?? null,
+    [optionEntries, selectedRepo, selectedPlatform, selectedGitHubIntegrationId]
+  );
+  const activeOptionKey =
+    selectedKey && optionKeys.has(selectedKey)
+      ? selectedKey
+      : (selectedOptionKey ?? optionEntries[0]?.key ?? '');
+  const activeOption = optionEntries.find(entry => entry.key === activeOptionKey);
+
+  const visibleRange = computeRepositoryPickerWindow(layout, scrollTop);
+  const visibleEntries = layout.entries.slice(visibleRange.start, visibleRange.end);
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+  const renderedRangeRef = useRef(visibleRange);
+  renderedRangeRef.current = visibleRange;
+
+  useEffect(() => {
+    if (initialScrollRef.current) return;
+    initialScrollRef.current = true;
+    if (!selectedOptionKey) return;
+    const selected = optionEntries.find(entry => entry.key === selectedOptionKey);
+    if (!selected) return;
+    const maxScrollTop = Math.max(0, layout.totalHeight - REPOSITORY_PICKER_VIEWPORT_HEIGHT);
+    const nextScrollTop = Math.min(
+      maxScrollTop,
+      Math.max(0, selected.top + selected.height - REPOSITORY_PICKER_VIEWPORT_HEIGHT)
+    );
+    if (nextScrollTop > 0) setScrollTop(nextScrollTop);
+  }, [layout.totalHeight, optionEntries, selectedOptionKey]);
+
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const handleScroll = () => {
+      if (scrollFrameRef.current !== null) return;
+      scrollFrameRef.current = requestAnimationFrame(() => {
+        scrollFrameRef.current = null;
+        const currentList = listRef.current;
+        if (!currentList) return;
+        const nextScrollTop = currentList.scrollTop;
+        const { changed } = resolveRepositoryPickerScrollWindow(
+          layoutRef.current,
+          nextScrollTop,
+          REPOSITORY_PICKER_VIEWPORT_HEIGHT,
+          renderedRangeRef.current
+        );
+        if (changed) setScrollTop(nextScrollTop);
+      });
+    };
+    list.addEventListener('scroll', handleScroll, { passive: true });
+    return () => {
+      list.removeEventListener('scroll', handleScroll);
+      if (scrollFrameRef.current !== null) {
+        cancelAnimationFrame(scrollFrameRef.current);
+        scrollFrameRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleSearchChange = useCallback((nextSearch: string) => {
+    setSearch(nextSearch);
+    setSelectedKey(null);
+    if (scrollFrameRef.current !== null) {
+      cancelAnimationFrame(scrollFrameRef.current);
+      scrollFrameRef.current = null;
+    }
+    setScrollTop(0);
+    listRef.current?.scrollTo?.({ top: 0 });
+  }, []);
+
+  const scrollEntryIntoView = useCallback(
+    (entry: Extract<RepositoryPickerLayoutEntry, { type: 'option' }>) => {
+      const maxScrollTop = Math.max(0, layout.totalHeight - REPOSITORY_PICKER_VIEWPORT_HEIGHT);
+      let nextScrollTop = scrollTop;
+      if (entry.top < nextScrollTop) {
+        nextScrollTop = entry.top;
+      } else if (entry.top + entry.height > nextScrollTop + REPOSITORY_PICKER_VIEWPORT_HEIGHT) {
+        nextScrollTop = entry.top + entry.height - REPOSITORY_PICKER_VIEWPORT_HEIGHT;
+      }
+      nextScrollTop = Math.min(maxScrollTop, Math.max(0, nextScrollTop));
+      if (nextScrollTop === scrollTop) return;
+      setScrollTop(nextScrollTop);
+      const list = listRef.current;
+      if (!list) return;
+      if (typeof list.scrollTo === 'function') {
+        list.scrollTo({ top: nextScrollTop });
+      } else {
+        list.scrollTop = nextScrollTop;
+      }
+    },
+    [layout.totalHeight, scrollTop]
+  );
+
+  const handleKeyDownCapture = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (event.nativeEvent.isComposing) return;
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        if (optionEntries.length === 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const currentIndex = Math.max(
+          0,
+          optionEntries.findIndex(entry => entry.key === activeOptionKey)
+        );
+        const delta = event.key === 'ArrowDown' ? 1 : -1;
+        const nextIndex = (currentIndex + delta + optionEntries.length) % optionEntries.length;
+        const nextEntry = optionEntries[nextIndex];
+        setSelectedKey(nextEntry.key);
+        scrollEntryIntoView(nextEntry);
+      } else if (event.key === 'Enter' && activeOption) {
+        event.preventDefault();
+        event.stopPropagation();
+        onSelect(activeOption.repository);
+      }
+    },
+    [activeOption, activeOptionKey, onSelect, optionEntries, scrollEntryIntoView]
+  );
+
+  return (
+    <div onKeyDownCapture={handleKeyDownCapture}>
+      <UICommand
+        shouldFilter={false}
+        value={activeOptionKey}
+        onValueChange={value => {
+          if (optionKeys.has(value)) setSelectedKey(value);
+        }}
+      >
+        <div className="flex items-center border-b pr-2 [&_[cmdk-input-wrapper]]:flex-1 [&_[cmdk-input-wrapper]]:border-b-0">
+          <CommandInput
+            placeholder="Search repositories..."
+            value={search}
+            onValueChange={handleSearchChange}
+          />
+          <button
+            type="button"
+            onClick={() => void onRefresh()}
+            disabled={isRefreshingRepos}
+            className="text-muted-foreground hover:text-foreground shrink-0 rounded-sm p-1 disabled:opacity-50"
+            aria-label="Refresh repositories"
+            title="Refresh repositories"
+          >
+            <RefreshCw className={cn('h-3.5 w-3.5', isRefreshingRepos && 'animate-spin')} />
+          </button>
+        </div>
+        {bitbucketIntegrationHref && (
+          <div className="border-b px-3 py-2 text-xs">
+            <Link
+              href={bitbucketIntegrationHref}
+              className="text-link hover:text-link-hover underline underline-offset-4"
+            >
+              Replace the Bitbucket token to list repositories
+            </Link>
+          </div>
+        )}
+        <CommandEmpty>No repositories match your search</CommandEmpty>
+        <CommandList
+          ref={listRef}
+          className="max-h-64 overflow-auto"
+          style={{ maxHeight: REPOSITORY_PICKER_VIEWPORT_HEIGHT }}
+        >
+          {layout.entries.length > 0 && (
+            <div style={{ position: 'relative', height: layout.totalHeight }}>
+              {visibleEntries.map(entry =>
+                entry.type === 'heading' ? (
+                  <div
+                    key={entry.key}
+                    role="presentation"
+                    className="text-muted-foreground px-3 py-1.5 text-xs font-medium"
+                    style={{
+                      position: 'absolute',
+                      top: entry.top,
+                      left: 0,
+                      right: 0,
+                      height: entry.height,
+                    }}
+                  >
+                    {entry.heading}
+                  </div>
+                ) : (
+                  <RepoCommandItem
+                    key={entry.key}
+                    value={entry.key}
+                    repo={entry.repository}
+                    top={entry.top}
+                    height={entry.height}
+                    isSelected={
+                      entry.repository.fullName === selectedRepo &&
+                      entry.repository.platform === selectedPlatform &&
+                      (entry.repository.platform !== 'github' ||
+                        entry.repository.platformIntegrationId === selectedGitHubIntegrationId)
+                    }
+                    onSelect={onSelect}
+                  />
+                )
+              )}
+            </div>
+          )}
+        </CommandList>
+      </UICommand>
+    </div>
+  );
+});
+
 // Internal sub-component for repo items in the Command list
 function RepoCommandItem({
   repo,
   isSelected,
   onSelect,
+  value,
+  top,
+  height,
 }: {
   repo: RepositoryOption;
   isSelected: boolean;
   onSelect: (repo: RepositoryOption) => void;
+  value?: string;
+  top?: number;
+  height?: number;
 }) {
   return (
     <CommandItem
-      value={`${repo.fullName} ${repo.platformAccountLogin ?? ''} ${repo.githubAppType ?? ''} ${repo.platformIntegrationId ?? ''}`}
+      value={
+        value ??
+        `${repo.fullName} ${repo.platformAccountLogin ?? ''} ${repo.githubAppType ?? ''} ${repo.platformIntegrationId ?? ''}`
+      }
       onSelect={() => onSelect(repo)}
       className="flex items-center gap-2"
+      style={
+        top === undefined
+          ? undefined
+          : {
+              position: 'absolute',
+              top,
+              left: 4,
+              right: 4,
+              height,
+            }
+      }
     >
       {repo.private ? (
         <Lock className="size-3.5 text-yellow-500" />

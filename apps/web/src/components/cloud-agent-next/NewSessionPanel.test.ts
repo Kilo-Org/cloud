@@ -266,26 +266,35 @@ jest.mock('./local-sessions/LocalSessionsProvider', () => ({
   }),
 }));
 
-jest.mock('@/hooks/useCloudAgentProfiles', () => ({
-  useProfileMetadata: () => ({ data: [] }),
-  useCombinedProfileMetadata: () => ({ data: undefined }),
-  useProfiles: () => ({
-    data: [],
-    isLoading: false,
-    error: null,
-    refetch: jest.fn(),
-  }),
-  useCombinedProfiles: () => ({
-    data: mockCombinedProfiles,
-    isLoading: false,
-    error: null,
-    refetch: jest.fn(),
-  }),
-  useProfile: (profileId: string) => ({
-    data: mockProfileDetailsById.get(profileId) ?? mockProfile,
-  }),
-  useRepoBindings: () => ({ data: mockRepoBindings }),
-}));
+jest.mock('@/hooks/useCloudAgentProfiles', () => {
+  const detailsFor = (profileId: string) =>
+    (mockProfileDetailsById.get(profileId) ?? mockProfile) as
+      | { agents?: unknown[]; kiloCommands?: unknown[] }
+      | undefined;
+  return {
+    useProfileMetadata: () => ({ data: [] }),
+    useCombinedProfileMetadata: () => ({ data: undefined }),
+    useProfiles: () => ({
+      data: [],
+      isLoading: false,
+      error: null,
+      refetch: jest.fn(),
+    }),
+    useCombinedProfiles: () => ({
+      data: mockCombinedProfiles,
+      isLoading: false,
+      error: null,
+      refetch: jest.fn(),
+    }),
+    useProfileAgents: (profileId: string) => ({
+      data: detailsFor(profileId)?.agents ?? [],
+    }),
+    useProfileKiloCommands: (profileId: string) => ({
+      data: detailsFor(profileId)?.kiloCommands ?? [],
+    }),
+    useRepoBindings: () => ({ data: mockRepoBindings }),
+  };
+});
 
 jest.mock('@/hooks/useRefreshRepositories', () => ({
   useRefreshRepositories: () => ({ refresh: jest.fn(), isRefreshing: false }),
@@ -559,16 +568,20 @@ function changeFileInput(container: HTMLElement, files: File[]) {
   onChange({ target: { files, value: '' } });
 }
 
-function collectRepositoryFullNames(node: unknown, names: string[]) {
+function collectPickerRepositoryNames(node: unknown, names: string[]) {
   if (!node || typeof node !== 'object') return;
   if (Array.isArray(node)) {
-    for (const child of node) collectRepositoryFullNames(child, names);
+    for (const child of node) collectPickerRepositoryNames(child, names);
     return;
   }
-  const element = node as { props?: Record<string, unknown> };
-  const repo = element.props?.repo as { fullName?: string } | undefined;
-  if (repo?.fullName) names.push(repo.fullName);
-  collectRepositoryFullNames(element.props?.children, names);
+  const props = (node as { props?: Record<string, unknown> }).props;
+  const partitions = props?.partitions as
+    | { filteredUnifiedRepos?: { fullName?: string }[] }
+    | undefined;
+  for (const repo of partitions?.filteredUnifiedRepos ?? []) {
+    if (repo.fullName) names.push(repo.fullName);
+  }
+  collectPickerRepositoryNames(props?.children, names);
 }
 
 function changeTextareaValue(container: HTMLElement, value: string) {
@@ -1706,15 +1719,198 @@ describe.each(scenarios)('$label NewSessionPanel repository work', scenario => {
 
       const pickerRepoNames: string[] = [];
       walkFiber(rootFiber(dom.container), fiber => {
-        if (fiber.memoizedProps?.className === 'w-[min(20rem,calc(100vw-2rem))] p-0') {
-          collectRepositoryFullNames(fiber.memoizedProps.children, pickerRepoNames);
-        }
+        collectPickerRepositoryNames(fiber.memoizedProps?.children, pickerRepoNames);
       });
+      expect(pickerRepoNames.length).toBeGreaterThan(0);
       expect(pickerRepoNames).toContain('acme/refreshed');
       expect(pickerRepoNames).not.toContain('acme/second');
     } finally {
       act(() => root.unmount());
       dom.cleanup();
+    }
+  });
+});
+
+describe('NewSessionPanel prompt URL selection work', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+    mockRepositories = [mockRepository];
+  });
+
+  it('does not rescan the repository catalog for URL edits after selecting once', async () => {
+    jest.clearAllMocks();
+    mockEnvironmentListFailed = false;
+    mockEnvironments = [];
+    let repositoryReads = 0;
+    const trackedRepository = (index: number) => {
+      const fullName = `acme/repo-${String(index).padStart(4, '0')}`;
+      return {
+        get id() {
+          repositoryReads += 1;
+          return `repo-${index}`;
+        },
+        get name() {
+          repositoryReads += 1;
+          return fullName;
+        },
+        get fullName() {
+          repositoryReads += 1;
+          return fullName;
+        },
+        get private() {
+          repositoryReads += 1;
+          return false;
+        },
+        get platformIntegrationId() {
+          repositoryReads += 1;
+          return 'integration-1';
+        },
+      };
+    };
+    mockRepositories = Array.from({ length: 300 }, (_, index) => trackedRepository(index));
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => root.render(createElement(NewSessionPanel)));
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+
+      act(() => changeTextareaValue(dom.container, 'Open https://github.com/acme/repo-0000 now'));
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+      expect(dom.container.textContent).toContain('acme/repo-0000');
+      repositoryReads = 0;
+
+      for (const prompt of [
+        'Open https://github.com/acme/repo-0000 now!',
+        'Open https://github.com/acme/repo-0000 now!!',
+      ]) {
+        act(() => changeTextareaValue(dom.container, prompt));
+      }
+      expect(repositoryReads).toBeLessThan(50);
+      expect(dom.container.textContent).toContain('acme/repo-0000');
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+    }
+  });
+});
+
+describe('NewSessionPanel prompt URL repository changes', () => {
+  it('updates URL selection when repository identity changes', async () => {
+    jest.clearAllMocks();
+    mockEnvironmentListFailed = false;
+    mockEnvironments = [];
+    mockRepositories = [
+      {
+        ...mockRepository,
+        id: 'old-repo',
+        fullName: 'acme/url-repo',
+        platformIntegrationId: 'integration-old',
+      },
+    ];
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => root.render(createElement(NewSessionPanel, { organizationId: 'org-123' })));
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+      act(() => changeTextareaValue(dom.container, 'Open https://github.com/acme/url-repo'));
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+
+      mockRepositories = [
+        {
+          ...mockRepository,
+          id: 'new-repo',
+          fullName: 'acme/url-repo',
+          platformIntegrationId: 'integration-new',
+        },
+      ];
+      act(() => root.render(createElement(NewSessionPanel, { organizationId: 'org-123' })));
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+      const startButton = dom.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Start session"]'
+      );
+      if (!startButton) throw new Error('Start session button missing');
+      act(() => startButton.click());
+      const draft = mockCreateLocalSession.mock.calls.at(-1)?.[0] as
+        | {
+            request: {
+              input: { githubRepo?: string; githubIntegrationId?: string };
+            };
+          }
+        | undefined;
+      expect(draft?.request.input.githubRepo).toBe('acme/url-repo');
+      expect(draft?.request.input.githubIntegrationId).toBe('integration-new');
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+      mockRepositories = [mockRepository];
+    }
+  });
+});
+
+describe('NewSessionPanel sandbox selection requests', () => {
+  it('waits for automatic repository selection before requesting sandbox options', async () => {
+    jest.clearAllMocks();
+    mockEnvironmentListFailed = false;
+    mockEnvironments = [];
+    mockRepositories = [mockRepository];
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => root.render(createElement(NewSessionPanel)));
+      await waitForStartButton(dom.container);
+      const selectionCalls = mockQueryOptions.mock.calls
+        .map(call => call[0] as { __testKind?: string; input?: Record<string, unknown> })
+        .filter(options =>
+          options.__testKind?.endsWith('cloudAgentNext.getSandboxSelectionOptions')
+        );
+      expect(selectionCalls.length).toBeGreaterThan(0);
+      expect(selectionCalls).not.toContainEqual(expect.objectContaining({ input: {} }));
+      expect(selectionCalls.at(-1)?.input).toMatchObject({
+        repositoryType: 'github',
+        repositoryFullName: mockRepository.fullName,
+      });
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+    }
+  });
+
+  it('requests no-repository sandbox options once providers settle with no repositories', async () => {
+    jest.clearAllMocks();
+    mockEnvironmentListFailed = false;
+    mockEnvironments = [];
+    mockRepositories = [];
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => root.render(createElement(NewSessionPanel)));
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+      expect(mockQueryOptions).toHaveBeenCalledWith(
+        expect.objectContaining({
+          __testKind: 'cloudAgentNext.getSandboxSelectionOptions',
+          input: {},
+        })
+      );
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+      mockRepositories = [mockRepository];
     }
   });
 });

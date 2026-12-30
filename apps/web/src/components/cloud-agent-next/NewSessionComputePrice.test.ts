@@ -14,6 +14,7 @@ let mockStatus:
     }
   | undefined;
 let mockRates: { instance: string; hourlyUsd: number | null; available: boolean }[] | undefined;
+const mockSelectionQueries: { enabled?: boolean; __kind?: string }[] = [];
 const mockSelection = {
   enabled: true,
   defaultDestination: {
@@ -24,8 +25,11 @@ const mockSelection = {
 };
 
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: (options: { __kind?: string }) =>
-    options.__kind === 'rates' ? { data: mockRates } : { data: mockSelection },
+  useQuery: (options: { __kind?: string; enabled?: boolean }) => {
+    if (options.__kind === 'rates') return { data: mockRates };
+    mockSelectionQueries.push(options);
+    return { data: mockSelection };
+  },
 }));
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
@@ -48,11 +52,12 @@ const { NewSessionComputePrice } = require('./NewSessionComputePrice') as {
   NewSessionComputePrice: typeof NewSessionComputePriceComponent;
 };
 
-function render(): string {
+function render(enabled?: boolean): string {
   return renderToStaticMarkup(
     createElement(NewSessionComputePrice, {
       repository: undefined,
       environment: null,
+      ...(enabled === undefined ? {} : { enabled }),
     })
   );
 }
@@ -61,6 +66,7 @@ describe('NewSessionComputePrice', () => {
   beforeEach(() => {
     mockStatus = { policy: 'charged', admitted: true, billingMode: 'paid' };
     mockRates = [{ instance: 'standard-3', hourlyUsd: 0.18, available: true }];
+    mockSelectionQueries.length = 0;
   });
 
   it('stays hidden while rates or policy are pending', () => {
@@ -98,5 +104,12 @@ describe('NewSessionComputePrice', () => {
     mockRates = [{ instance: 'standard-3', hourlyUsd: 0.18, available: false }];
     expect(render()).toContain('Compute: Included');
     expect(render()).not.toContain('Price unavailable');
+  });
+
+  it('disables the selection query and stays hidden when requested', () => {
+    expect(render(false)).toBe('');
+    expect(mockSelectionQueries.at(-1)?.enabled).toBe(false);
+    expect(render()).toContain('Compute price');
+    expect(mockSelectionQueries.at(-1)?.enabled).toBe(true);
   });
 });

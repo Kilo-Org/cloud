@@ -363,3 +363,61 @@ describe('canonical git URL edge cases', () => {
     expect(detectGitPlatform('https://github.com/owner/repo with space')).toBeUndefined();
   });
 });
+
+describe('incremental git URL matching', () => {
+  test('reuses cached matches for edits and matches a full scan exactly', async () => {
+    const {
+      findGitPlatformUrlMatches,
+      findAllGitPlatformUrls,
+      GIT_PLATFORM_URL_SCAN_TTL_MS,
+      updateGitPlatformUrlMatches,
+    } = await import('./git-utils');
+    const first = 'Open https://github.com/acme/repo and mention the team.';
+    const initial = updateGitPlatformUrlMatches(null, first, 1_000);
+    expect(initial.fullScan).toBe(true);
+    expect(initial.matches).toEqual(findGitPlatformUrlMatches(first));
+
+    let cache = { prompt: first, matches: initial.matches, updatedAt: 1_000 };
+    const edits = [
+      'Open https://github.com/acme/repo and mention the whole team.',
+      'Open https://github.com/acme/repository and mention the whole team.',
+      'Open https://github.com/acme/repo two and mention the whole team.',
+      'Open https://gitlab.com/group/project.git and https://github.com/acme/repo.',
+      'Open https://gitlab.com/group/project.git and https://github.com/acme/repo',
+      'Open https://gitlab.com/group/project.git and https://github.com/acme/repo, thanks!',
+      'Open https://gitlab.com/group/project.git and https://github.com/acme/repo, thanks',
+      'See https://bitbucket.org/team/thing/issues/1) and https://github.com/acme/repo.',
+    ];
+
+    let now = 1_000;
+    for (const next of edits) {
+      now += 25;
+      const result = updateGitPlatformUrlMatches(cache, next, now);
+      expect(result.fullScan).toBe(false);
+      expect(result.matches).toEqual(findGitPlatformUrlMatches(next));
+      expect(result.matches.map(match => match.url)).toEqual(findAllGitPlatformUrls(next));
+      cache = { prompt: next, matches: result.matches, updatedAt: now };
+    }
+
+    const expired = updateGitPlatformUrlMatches(
+      cache,
+      `${cache.prompt}!`,
+      now + GIT_PLATFORM_URL_SCAN_TTL_MS + 1
+    );
+    expect(expired.fullScan).toBe(true);
+    expect(expired.matches).toEqual(findGitPlatformUrlMatches(`${cache.prompt}!`));
+  });
+
+  test('preserves first URL precedence and strips trailing punctuation', async () => {
+    const { findAllGitPlatformUrls } = await import('./git-utils');
+    expect(
+      findAllGitPlatformUrls(
+        'See https://github.com/acme/one, then https://github.com/acme/two.) and https://gitlab.com/a/b!'
+      )
+    ).toEqual([
+      'https://github.com/acme/one',
+      'https://github.com/acme/two',
+      'https://gitlab.com/a/b',
+    ]);
+  });
+});

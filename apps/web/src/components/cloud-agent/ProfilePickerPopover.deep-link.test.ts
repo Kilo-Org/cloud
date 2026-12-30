@@ -105,26 +105,47 @@ describe('ProfilePickerPopover settings deep link', () => {
     act(() => root.unmount());
   });
 
-  it('forwards the signed-in user id to the profiles dialog', () => {
+  async function settleLazyDialog() {
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      await act(async () => {
+        await Promise.resolve();
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+    }
+  }
+
+  it('does not mount the profiles dialog until it is opened', async () => {
     renderPicker('org-1', 'user-1');
+    expect(mockProfilesListDialogProps).toHaveLength(0);
 
-    expect(mockProfilesListDialogProps.at(-1)).toMatchObject({
-      currentUserId: 'user-1',
-    });
-  });
-
-  it('writes the profiles section when Manage profiles is opened', () => {
     const manage = Array.from(domDocument.querySelectorAll('button')).find(button =>
       button.textContent?.includes('Manage profiles...')
     );
     if (!manage) throw new Error('Missing Manage profiles button');
 
     act(() => manage.click());
+    await settleLazyDialog();
+
+    expect(mockProfilesListDialogProps.at(-1)).toMatchObject({
+      currentUserId: 'user-1',
+      open: true,
+      initialSection: 'profiles',
+    });
+  });
+
+  it('writes the profiles section when Manage profiles is opened', async () => {
+    const manage = Array.from(domDocument.querySelectorAll('button')).find(button =>
+      button.textContent?.includes('Manage profiles...')
+    );
+    if (!manage) throw new Error('Missing Manage profiles button');
+
+    act(() => manage.click());
+    await settleLazyDialog();
 
     expect(mockSetSection).toHaveBeenCalledWith('profiles');
   });
 
-  it('opens Personal profiles to edit a personal profile in an organization workspace', () => {
+  it('opens Personal profiles to edit a personal profile in an organization workspace', async () => {
     mockTopProfile.mockReturnValue({
       id: 'personal-profile',
       name: 'My Profile',
@@ -146,6 +167,7 @@ describe('ProfilePickerPopover settings deep link', () => {
     if (!edit) throw new Error('Missing Edit profile button');
 
     act(() => edit.click());
+    await settleLazyDialog();
 
     expect(mockSetSection).toHaveBeenCalledWith('personal-profiles');
     expect(mockProfilesListDialogProps.at(-1)).toMatchObject({
@@ -155,8 +177,15 @@ describe('ProfilePickerPopover settings deep link', () => {
     });
   });
 
-  it('clears the settings query when the profile dialog closes', () => {
-    const dialog = mockProfilesListDialogProps[0];
+  it('clears the settings query when the profile dialog closes', async () => {
+    const manage = Array.from(domDocument.querySelectorAll('button')).find(button =>
+      button.textContent?.includes('Manage profiles...')
+    );
+    if (!manage) throw new Error('Missing Manage profiles button');
+    act(() => manage.click());
+    await settleLazyDialog();
+
+    const dialog = mockProfilesListDialogProps.at(-1);
     if (!dialog) throw new Error('Missing ProfilesListDialog');
 
     act(() => dialog.onOpenChange(false));

@@ -15,10 +15,12 @@ export function NewSessionComputePrice({
   organizationId,
   repository,
   environment,
+  enabled = true,
 }: {
   organizationId?: string;
   repository: EnvironmentRepository | undefined;
   environment: EnvironmentSummary | null | undefined;
+  enabled?: boolean;
 }) {
   const trpc = useTRPC();
   const input = repository
@@ -31,6 +33,7 @@ export function NewSessionComputePrice({
           ...input,
         })
       : trpc.cloudAgentNext.getSandboxSelectionOptions.queryOptions(input)),
+    enabled,
     retry: false,
   });
   const destination = newSessionSandboxDestination(environment?.sandboxAllocation, selection.data);
@@ -43,7 +46,7 @@ export function NewSessionComputePrice({
       : presentation?.kind === 'price'
         ? { label: presentation.label, price: presentation.price }
         : null;
-  if (!note || !destination) return null;
+  if (!enabled || !note || !destination) return null;
 
   return (
     <p className="text-muted-foreground mt-0.5 flex items-center gap-1.5 pl-[calc(0.5rem+1px)] text-xs tabular-nums">

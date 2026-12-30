@@ -9258,6 +9258,24 @@ export const cli_sessions_v2 = pgTable(
         sql`${table.cloud_agent_worktree_id} IS NOT NULL AND ${table.pr_url} IS NOT NULL AND ${table.pr_number} IS NOT NULL AND ${table.pr_link_verified_at} IS NOT NULL`
       )
       .concurrently(),
+    // Supports the hosted workspace PR refresh candidate lookup, which filters
+    // by worktree, owner, and organization (personal or organization scope),
+    // orders by verified PR first then most recently updated, and reads
+    // `session_id`. Covers the ordered read for an index-only scan. Built
+    // concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_worktree_owner_org_pr_refresh')
+      .on(
+        table.cloud_agent_worktree_id,
+        table.kilo_user_id,
+        table.organization_id,
+        sql`(${table.pr_link_verified_at} IS NOT NULL) DESC`,
+        table.updated_at.desc().nullsFirst(),
+        table.session_id
+      )
+      .where(
+        sql`${table.parent_session_id} IS NULL AND ${table.cloud_agent_worktree_id} IS NOT NULL`
+      )
+      .concurrently(),
   ]
 );
 

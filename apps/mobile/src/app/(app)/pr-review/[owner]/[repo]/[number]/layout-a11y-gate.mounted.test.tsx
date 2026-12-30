@@ -1,3 +1,4 @@
+import type * as ReactQuery from '@tanstack/react-query';
 import { createElement, type ElementType, type ReactElement, type ReactNode } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -52,6 +53,13 @@ const pendingProviderState = vi.hoisted(() => ({
   userIds: [] as (string | undefined)[],
 }));
 
+const foregroundRefresh = vi.hoisted(() => ({
+  keys: undefined as readonly (readonly unknown[])[] | undefined,
+  options: undefined as { onRefresh?: () => void | Promise<void> } | undefined,
+  queryClient: { getQueryCache: () => undefined, invalidateQueries: () => undefined },
+  reconcileCalls: [] as { queryClient: unknown; queryKey: readonly unknown[] }[],
+}));
+
 vi.mock('@/lib/hooks/use-current-user-id', async () => {
   const { useSyncExternalStore } = await import('react');
   return {
@@ -60,8 +68,27 @@ vi.mock('@/lib/hooks/use-current-user-id', async () => {
     }),
   };
 });
+vi.mock('@tanstack/react-query', async importOriginal => {
+  const actual = await importOriginal<typeof ReactQuery>();
+  return {
+    ...actual,
+    useQueryClient: () => foregroundRefresh.queryClient,
+  };
+});
 vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
-  useRouteForegroundRefresh: () => undefined,
+  useRouteForegroundRefresh: (
+    keys: readonly (readonly unknown[])[],
+    options?: { onRefresh?: () => void | Promise<void> }
+  ) => {
+    foregroundRefresh.keys = keys;
+    foregroundRefresh.options = options;
+  },
+}));
+vi.mock('@/lib/query/infinite-retention', () => ({
+  reconcileFirstPage: (queryClient: unknown, queryKey: readonly unknown[]) => {
+    foregroundRefresh.reconcileCalls.push({ queryClient, queryKey });
+    return Promise.resolve();
+  },
 }));
 vi.mock('@/lib/pr-review/pending-review-provider', () => ({
   pendingReviewDraftKey: (...parts: string[]) => parts.join(':'),
@@ -174,6 +201,33 @@ beforeEach(() => {
   stackState.renders = 0;
   stackState.screenOptions.length = 0;
   pendingProviderState.userIds.length = 0;
+  foregroundRefresh.keys = undefined;
+  foregroundRefresh.options = undefined;
+  foregroundRefresh.reconcileCalls.length = 0;
+});
+
+it('reconciles page one on foreground refresh with the namespace recovery scope', async () => {
+  const mounted: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+  act(() => {
+    mounted.current = TestRenderer.create(createElement(PrReviewNumberLayout));
+  });
+  const renderer = mounted.current;
+  if (!renderer) {
+    throw new Error('renderer did not mount');
+  }
+
+  expect(foregroundRefresh.keys).toEqual([[['githubPrReview']]]);
+  await act(async () => {
+    await foregroundRefresh.options?.onRefresh?.();
+  });
+  expect(foregroundRefresh.reconcileCalls).toEqual([
+    { queryClient: foregroundRefresh.queryClient, queryKey: [['githubPrReview']] },
+  ]);
+
+  act(() => {
+    renderer.unmount();
+  });
+  expect(scene.listenerCount()).toBe(0);
 });
 
 it('hides the PR review overview when a review sheet covers it', () => {

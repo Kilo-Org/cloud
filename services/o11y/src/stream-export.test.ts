@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { scheduleStreamSend, type MetricsStream } from './stream-export';
+import { scheduleStreamSend, scheduleStreamSendBatch, type MetricsStream } from './stream-export';
 
 function makePipeline() {
   return { send: vi.fn(async (_records: unknown[]) => {}) };
@@ -84,6 +84,28 @@ describe('scheduleStreamSend', () => {
       expect(aSettled).toBe(true);
     }
   );
+
+  it('sends a batch of records in one waitUntil-owned send', async () => {
+    const pipeline = makeDeferredPipeline();
+    const invocation = collectWaitUntil();
+
+    scheduleStreamSendBatch(pipeline, 'api_metrics', [{ id: 1 }, { id: 2 }], invocation.waitUntil);
+    await flushMicrotasks();
+
+    expect(pipeline.send).toHaveBeenCalledTimes(1);
+    expect(pipeline.send.mock.calls[0][0]).toEqual([{ id: 1 }, { id: 2 }]);
+    expect(invocation.promises).toHaveLength(1);
+    let settled = false;
+    void invocation.promises[0].then(() => {
+      settled = true;
+    });
+    await flushMicrotasks();
+    expect(settled).toBe(false);
+
+    pipeline.pending[0].resolve();
+    await Promise.all(invocation.promises);
+    expect(settled).toBe(true);
+  });
 
   it('keeps the waitUntil promise pending until the send settles', async () => {
     let resolveSend!: () => void;

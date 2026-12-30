@@ -7,109 +7,13 @@ import type { CodeReviewPlatform } from '@kilocode/app-shared/code-review';
  * This module has no dependencies on other cloud-agent-next modules to avoid circular imports.
  */
 
-/**
- * Extract owner/repo, group/project, or workspace/repo from a git URL
- *
- * Supports formats:
- * - https://github.com/owner/repo
- * - https://github.com/owner/repo.git
- * - git@github.com:owner/repo.git
- * - git@github.com:owner/repo
- * - https://gitlab.com/group/project.git
- * - https://gitlab.com/group/subgroup/project.git (nested GitLab groups)
- * - git@gitlab.com:group/project.git
- * - git@gitlab.com:group/subgroup/project.git (nested GitLab groups)
- * - https://bitbucket.org/workspace/repo.git
- * - Bitbucket SSH shorthand
- *
- * @param gitUrl - The git URL to parse
- * @returns Repository path in provider format, or undefined if parsing fails
- */
-export function extractRepoFromGitUrl(gitUrl: string | null | undefined): string | undefined {
-  if (!gitUrl) return undefined;
-
-  const sshMatch = gitUrl.match(/^git@[^:]+:(.+?)(?:\.git)?$/i);
-  if (sshMatch) {
-    return sshMatch[1];
-  }
-
-  try {
-    const url = new URL(gitUrl);
-    const pathParts = url.pathname.split('/').filter(Boolean);
-    if (pathParts.length >= 2) {
-      // For clone URLs (ending in .git), use the full path (supports nested GitLab groups)
-      const fullPath = pathParts.join('/');
-      if (/\.git$/i.test(fullPath)) {
-        return fullPath.replace(/\.git$/i, '');
-      }
-      // GitLab uses /-/ to separate the project path from resource paths
-      // (e.g. gitlab.com/group/subgroup/project/-/merge_requests/1)
-      const dashIdx = pathParts.indexOf('-');
-      if (dashIdx >= 2) {
-        return pathParts.slice(0, dashIdx).join('/');
-      }
-      const hostname = url.hostname.toLowerCase();
-      if (hostname === 'gitlab.com') {
-        return fullPath;
-      }
-      return `${pathParts[0]}/${pathParts[1]}`;
-    }
-  } catch {
-    // Not a valid URL
-  }
-
-  return undefined;
-}
+export {
+  buildRepoBrowseUrl,
+  detectGitPlatform,
+  extractRepoFromGitUrl,
+} from '@kilocode/app-shared/git-url-project';
 
 export type GitPlatform = CodeReviewPlatform;
-
-export function buildRepoBrowseUrl(gitUrl: string | null | undefined): string | undefined {
-  if (!gitUrl) return undefined;
-
-  const sshMatch = gitUrl.match(/^git@([^:]+):(.+?)(?:\.git)?$/i);
-  if (sshMatch) {
-    return `https://${sshMatch[1].toLowerCase()}/${sshMatch[2]}`;
-  }
-
-  try {
-    const url = new URL(gitUrl);
-    const pathname = url.pathname.replace(/\.git$/i, '');
-    // For non-browseable protocols (e.g. ssh://git@github.com/owner/repo.git),
-    // url.origin is null — force https:// so the result is a clickable URL.
-    const origin =
-      url.protocol === 'http:' || url.protocol === 'https:'
-        ? url.origin
-        : `https://${url.hostname}`;
-    return origin + pathname;
-  } catch {
-    return undefined;
-  }
-}
-
-export function detectGitPlatform(gitUrl: string | null | undefined): GitPlatform | undefined {
-  if (!gitUrl) return undefined;
-
-  let rawHostname: string;
-
-  // SSH format: git@host:...
-  const sshMatch = gitUrl.match(/^git@([^:]+):/);
-  if (sshMatch) {
-    rawHostname = sshMatch[1];
-  } else {
-    try {
-      rawHostname = new URL(gitUrl).hostname;
-    } catch {
-      return undefined;
-    }
-  }
-
-  const hostname = rawHostname.toLowerCase();
-
-  if (hostname === 'github.com') return 'github';
-  if (hostname === 'gitlab.com') return 'gitlab';
-  if (hostname === 'bitbucket.org') return 'bitbucket';
-  return undefined;
-}
 
 /**
  * Find all GitHub, GitLab, or Bitbucket URLs in free-form text, in order of appearance.

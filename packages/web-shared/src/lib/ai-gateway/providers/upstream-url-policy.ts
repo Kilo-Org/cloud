@@ -10,7 +10,16 @@
 import { Resolver } from 'node:dns/promises';
 import { captureMessage } from '@sentry/nextjs';
 import { NextResponse } from 'next/server';
-import { isIpAddress, isPublicIp } from './ip-address';
+import {
+  pickSystemResolverError,
+  resolveUpstreamHostWithRetry,
+  UPSTREAM_DNS_QUERY_TIMEOUT_MS,
+  UPSTREAM_DNS_QUERY_TRIES,
+  validateUpstreamUrlHost,
+  type ResolveHostAddresses,
+  type UpstreamUrlViolation,
+} from '@kilocode/ai-gateway-secure-proxy-contracts';
+import { isPublicIp } from './ip-address';
 import { normalizeUpstreamHostname } from './upstream-hostname';
 import {
   clearUpstreamHostAddresses,
@@ -21,22 +30,10 @@ import {
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import { withRequestId } from '@kilocode/web-shared/lib/ai-gateway/request-id';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { untilAborted } from '@kilocode/web-shared/lib/until-aborted';
 
-export type UpstreamUrlViolation =
-  | 'invalid_url'
-  | 'non_https'
-  | 'non_public_host'
-  | 'dns_lookup_failed'
-  | 'non_public_address';
+export type { ResolveHostAddresses, UpstreamUrlViolation };
 
 type UpstreamUrlRejection = UpstreamUrlViolation | 'redirect';
-
-/**
- * Resolves `hostname` to its addresses. It should stop as soon as `signal`
- * aborts; the policy stops waiting for it then either way.
- */
-export type ResolveHostAddresses = (hostname: string, signal: AbortSignal) => Promise<string[]>;
 
 /**
  * The policy's answer for one upstream URL. An allowed decision names the
@@ -47,16 +44,6 @@ export type ResolveHostAddresses = (hostname: string, signal: AbortSignal) => Pr
 export type UpstreamUrlDecision =
   | { allowed: true; hostname: string; addresses: string[]; expiresAt: number }
   | { allowed: false; violation: UpstreamUrlViolation };
-
-/** c-ares waits this long for the first answer and doubles it for each retry. */
-const DNS_QUERY_TIMEOUT_MS = 1_000;
-const DNS_QUERY_TRIES = 2;
-/** Caps one validation's resolution, including the retry below. */
-const DNS_LOOKUP_DEADLINE_MS = 5_000;
-const DNS_LOOKUP_ATTEMPTS = 2;
-const DNS_RETRY_DELAY_MS = 100;
-/** Definitive answers that a retry would only repeat. */
-const DNS_NO_RECORDS_CODES = new Set(['ENOTFOUND', 'ENODATA']);
 
 const REJECTION_MESSAGES = {
   invalid_url: 'The upstream provider URL is not a valid URL.',
@@ -80,12 +67,6 @@ export function isUpstreamUrlPolicyEnforced(): boolean {
   return nodeEnv !== 'development' && nodeEnv !== 'test';
 }
 
-function errorCode(error: unknown): string | undefined {
-  return typeof error === 'object' && error !== null && 'code' in error
-    ? String(error.code)
-    : undefined;
-}
-
 /**
  * Asks the DNS servers from the system configuration for the A and AAAA records
  * of `hostname`, with c-ares. Unlike `dns.lookup`, it does not hold a libuv
@@ -98,7 +79,10 @@ function errorCode(error: unknown): string | undefined {
  */
 async function resolveWithSystemResolver(hostname: string, signal: AbortSignal): Promise<string[]> {
   signal.throwIfAborted();
-  const resolver = new Resolver({ timeout: DNS_QUERY_TIMEOUT_MS, tries: DNS_QUERY_TRIES });
+  const resolver = new Resolver({
+    timeout: UPSTREAM_DNS_QUERY_TIMEOUT_MS,
+    tries: UPSTREAM_DNS_QUERY_TRIES,
+  });
   const cancel = () => resolver.cancel();
   signal.addEventListener('abort', cancel, { once: true });
   try {
@@ -114,12 +98,7 @@ async function resolveWithSystemResolver(hostname: string, signal: AbortSignal):
     const failures = answers.flatMap(answer =>
       answer.status === 'rejected' ? [answer.reason as unknown] : []
     );
-    // Report a transient failure over a definitive "no records", so it is retried.
-    throw (
-      failures.find(failure => !DNS_NO_RECORDS_CODES.has(errorCode(failure) ?? '')) ??
-      failures[0] ??
-      Object.assign(new Error(`no address records for ${hostname}`), { code: 'ENODATA' })
-    );
+    throw pickSystemResolverError(hostname, failures);
   } finally {
     signal.removeEventListener('abort', cancel);
   }
@@ -130,45 +109,6 @@ function hostOf(url: string): string {
     return new URL(url).host;
   } catch {
     return 'invalid_url';
-  }
-}
-
-/**
- * Resolves `hostname` within `DNS_LOOKUP_DEADLINE_MS`. One retry absorbs a
- * transient failure such as SERVFAIL; a definitive "no records" answer is not
- * retried. Resolves null when no address was found in time. An abort of
- * `signal` (client disconnect or the request budget) rejects at once with its
- * reason and cancels the queries.
- */
-async function resolveWithRetry(
-  hostname: string,
-  resolveHostAddresses: ResolveHostAddresses,
-  signal: AbortSignal | undefined
-): Promise<string[] | null> {
-  signal?.throwIfAborted();
-  const deadline = AbortSignal.timeout(DNS_LOOKUP_DEADLINE_MS);
-  const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
-  for (let attempt = 1; ; attempt += 1) {
-    let retryable: boolean;
-    try {
-      const addresses = await untilAborted(
-        Promise.resolve().then(() => resolveHostAddresses(hostname, combined)),
-        combined
-      );
-      if (addresses.length > 0) return addresses;
-      retryable = false;
-    } catch (error) {
-      if (signal?.aborted) throw signal.reason;
-      if (deadline.aborted) return null;
-      retryable = !DNS_NO_RECORDS_CODES.has(errorCode(error) ?? '');
-    }
-    if (!retryable || attempt >= DNS_LOOKUP_ATTEMPTS) return null;
-    try {
-      await untilAborted(new Promise(resolve => setTimeout(resolve, DNS_RETRY_DELAY_MS)), combined);
-    } catch {
-      if (signal?.aborted) throw signal.reason;
-      return null;
-    }
   }
 }
 
@@ -191,7 +131,7 @@ async function resolveAndCheckUpstreamHost(
   resolveHostAddresses: ResolveHostAddresses,
   signal: AbortSignal | undefined
 ): Promise<UpstreamHostCheck> {
-  const addresses = await resolveWithRetry(hostname, resolveHostAddresses, signal);
+  const addresses = await resolveUpstreamHostWithRetry(hostname, resolveHostAddresses, signal);
   if (!addresses) return { violation: 'dns_lookup_failed' };
   if (addresses.some(address => !isPublicIp(address))) {
     return { violation: 'non_public_address' };
@@ -237,26 +177,19 @@ export async function findUpstreamUrlViolation(
 
   if (url.protocol !== 'https:') return { allowed: false, violation: 'non_https' };
 
-  const hostname = normalizeUpstreamHostname(url.hostname);
-  if (hostname === 'localhost' || hostname.endsWith('.localhost')) {
-    return { allowed: false, violation: 'non_public_host' };
-  }
+  const host = validateUpstreamUrlHost(url.hostname);
+  if (!host.allowed) return { allowed: false, violation: host.violation };
 
-  // WHATWG URL parsing already canonicalizes obfuscated literals such as
-  // `2130706433` or `0x7f.1` to `127.0.0.1`, so they cannot slip past here.
-  if (isIpAddress(hostname)) {
-    if (!isPublicIp(hostname)) return { allowed: false, violation: 'non_public_host' };
-    // `URL.hostname` keeps the brackets of an IPv6 literal; a dialable address
-    // does not have them.
-    const literal = hostname.startsWith('[') ? hostname.slice(1, -1) : hostname;
+  if (host.literalAddress !== null) {
     return {
       allowed: true,
-      hostname: literal,
-      addresses: [literal],
+      hostname: host.literalAddress,
+      addresses: [host.literalAddress],
       expiresAt: Date.now() + UPSTREAM_HOST_ADDRESS_TTL_MS,
     };
   }
 
+  const { hostname } = host;
   const cached = getUpstreamHostAddresses(hostname, Date.now());
   if (cached) return { allowed: true, hostname, ...cached };
 

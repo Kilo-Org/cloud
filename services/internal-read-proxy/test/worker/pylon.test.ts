@@ -13,6 +13,7 @@ import { handleRequest } from '../../src/index';
 import { htmlToText, projectPylonHtml, scrubPylonText } from '../../src/pylon/project';
 import { queryAuditEvents } from './audit-events';
 import { fakeAuthDeps } from './fake-auth';
+import { createStsVerifier } from './workload-harness';
 
 const CONFIG = readConfig(env);
 const PYLON_TOKEN_NAME = 'IRP_PYLON_READ_TOKEN';
@@ -44,47 +45,28 @@ const FAKE_PROVIDER_KEYS = {
   githubUser: part('gh', 'u_', 'h'.repeat(36)),
   githubServer: part('gh', 's_', 'i'.repeat(36)),
   githubRefresh: part('gh', 'r_', 'j'.repeat(36)),
+  awsAbia: part('AB', 'IA', 'ABCDEFGHIJKLMNOP'),
+  awsAida: part('AI', 'DA', 'QRSTUVWXYZ234567'),
+  slackCookie: part('xo', 'xc-', '1234567890-abcdefghij'),
+  googleOAuth: part('ya', '29.', 'k'.repeat(30)),
+  googleAuth: part('A', 'Q.', 'l'.repeat(30)),
+  githubFinePat: part('github', '_pat_', 'm'.repeat(30)),
+  openai: part('s', 'k-', 'n'.repeat(24)),
+  stripeWebhook: part('wh', 'sec_', 'o'.repeat(24)),
+  npm: part('np', 'm_', 'p'.repeat(36)),
+  sentryUser: part('snt', 'ryu_', 'a'.repeat(64)),
+  jwt: part(
+    'ey',
+    'J',
+    'hbGciOiJIUzI1NiJ9',
+    '.',
+    'eyJzdWIiOiIxMjM0NTY3ODkwIn0',
+    '.',
+    'q'.repeat(32)
+  ),
 } as const;
 
-type VerifierOptions = { workload?: string; tokenScope?: string };
-
 let currentJti = crypto.randomUUID();
-
-/** Stands in for the STS verifier: the token carries `tokenScope` and fails any other scope. */
-function stsVerifier(options: VerifierOptions = {}) {
-  const verify = vi.fn(async (_input: string, route: { scope: string }) => {
-    const tokenScope = options.tokenScope ?? STS_INTERNAL_READ_PROXY_PYLON_READ.scope;
-    if (route.scope !== tokenScope) {
-      return { ok: false as const, status: 401, reason: 'scope_mismatch' };
-    }
-    const workload = options.workload ?? 'kwf-scanner';
-    const now = Math.floor(Date.now() / 1000);
-    return {
-      ok: true as const,
-      issuerKind: 'sts',
-      credential: 'access_token',
-      caller: { kind: 'service' as const, workload },
-      claims: {
-        iss: 'http://localhost:8825',
-        aud: 'internal-read-proxy',
-        sub: `service:${workload}`,
-        client_id: workload,
-        jti: currentJti,
-        iat: now,
-        exp: now + 300,
-        env: 'development' as const,
-        scope: tokenScope,
-      },
-    };
-  });
-  return {
-    verify,
-    warm: vi.fn(),
-    checkBrowserSession: vi.fn(async () => ({ ok: true as const })),
-    checkUtsTokenRecord: vi.fn(async () => ({ ok: true as const })),
-    checkUtsPatRecord: vi.fn(async () => ({ ok: true as const })),
-  } as unknown as AuthDeps['verifier'];
-}
 
 async function setup(
   fetchUpstream: typeof fetch,
@@ -114,7 +96,13 @@ async function setup(
       },
     },
   };
-  const verifier = options.verifier ?? stsVerifier();
+  const verifier =
+    options.verifier ??
+    createStsVerifier({
+      workload: 'kwf-scanner',
+      tokenScope: STS_INTERNAL_READ_PROXY_PYLON_READ.scope,
+      jti: () => currentJti,
+    });
   const authDeps = fakeAuthDeps({ verifier });
   return {
     verifier,
@@ -503,6 +491,7 @@ describe('Pylon HTML-to-text projection', () => {
     htmlToText(`<a title=${'"'.repeat(100_000)}`);
     htmlToText(`<a b=${'x'.repeat(100_000)}`);
     scrubPylonText(`${'1-'.repeat(30_000)}${'usepylon.com '.repeat(5_000)}${'in_'.repeat(20_000)}`);
+    scrubPylonText('eyJ_'.repeat(30_000));
     expect(Date.now() - started).toBeLessThan(2_000);
   });
 });
@@ -1023,7 +1012,13 @@ describe('Pylon read routes (kwf-scanner workload)', () => {
       { tokenScope: STS_INTERNAL_READ_PROXY_SENTRY_READ.scope },
     ]) {
       const fetchUpstream = vi.fn<typeof fetch>();
-      const proxy = await setup(fetchUpstream, { verifier: stsVerifier(options) });
+      const proxy = await setup(fetchUpstream, {
+        verifier: createStsVerifier({
+          workload: options.workload ?? 'kwf-scanner',
+          tokenScope: options.tokenScope ?? STS_INTERNAL_READ_PROXY_PYLON_READ.scope,
+          jti: () => currentJti,
+        }),
+      });
       for (const [path, body] of [
         [PATHS.pylonIssuesSearch, SEARCH_BODY],
         [PATHS.pylonIssuesGet, { issueId: '4321' }],

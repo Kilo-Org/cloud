@@ -118,6 +118,7 @@ vi.mock('@/components/empty-state', () => ({
     ),
 }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
+vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/security-agent/collapsible-section', () => ({
   // The real section resolves a function child inside its expanded branch; this
   // suite renders that body (host element kept, so findByType still sees it).

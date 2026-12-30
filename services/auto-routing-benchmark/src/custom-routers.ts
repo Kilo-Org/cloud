@@ -12,6 +12,7 @@ import {
   type BenchmarkProfileFailure,
   type CandidatePricing,
   type ClientModelPricing,
+  type CustomRouterActiveBenchmark,
   type CustomRouterBenchmarkContext,
   type CustomRouterBlockedModelsRequest,
   type CustomRouterBlockedModelsResponse,
@@ -46,8 +47,8 @@ import {
   exactPairKey,
   getRoutingCaseResultsForEntries,
   getSummariesForRuns,
+  listLatestBenchmarkSummariesForRouters,
   listPaidRequestedPairs,
-  listPausedBenchmarksForRouters,
   readBenchmarkCutover,
 } from './db';
 import { formatError } from './error-log';
@@ -955,14 +956,14 @@ export async function lookupCustomRouterStatuses(
   // below is independent, so they overlap in one phase like the batch path; linked and dirty
   // client profiles stay on the overlay loader's own dependent reads.
   const routerId = context.routerId;
-  const pausedRead = routerId
-    ? listPausedBenchmarksForRouters(db, {
+  const benchmarkSummariesRead = routerId
+    ? listLatestBenchmarkSummariesForRouters(db, {
         ownerType: context.ownerType,
         ownerId: context.ownerId,
         routerIds: [routerId],
       })
     : Promise.resolve(undefined);
-  const [platformRows, clientRows, cutoverAt, paidRequestedPairs, legacy, pausedBenchmarks] =
+  const [platformRows, clientRows, cutoverAt, paidRequestedPairs, legacy, benchmarkSummaries] =
     await Promise.all([
       loadProfileRowsForPairs(db, context.baseRouter, platformPairs(resolved)).then(
         groupPlatformRows
@@ -988,7 +989,7 @@ export async function lookupCustomRouterStatuses(
           .filter(item => item.measuredBy === 'platform' && item.servingPin === null)
           .map(item => item.entry.model)
       ),
-      pausedRead,
+      benchmarkSummariesRead,
     ]);
   return statusResponseFromMeasurements(context, {
     current,
@@ -999,7 +1000,10 @@ export async function lookupCustomRouterStatuses(
     cutoverAt,
     paidRequestedPairs,
     legacy,
-    pausedBenchmark: routerId === undefined ? undefined : (pausedBenchmarks?.get(routerId) ?? null),
+    pausedBenchmark:
+      routerId === undefined ? undefined : (benchmarkSummaries?.paused.get(routerId) ?? null),
+    activeBenchmark:
+      routerId === undefined ? undefined : (benchmarkSummaries?.active.get(routerId) ?? null),
   });
 }
 
@@ -1013,6 +1017,7 @@ type CustomRouterStatusMeasurements = {
   paidRequestedPairs: ReadonlySet<string>;
   legacy: ReadonlyMap<string, { target: string | null; ambiguous: boolean }>;
   pausedBenchmark?: CustomRouterPausedBenchmark | null;
+  activeBenchmark?: CustomRouterActiveBenchmark | null;
 };
 
 function statusResponseFromMeasurements(
@@ -1029,6 +1034,7 @@ function statusResponseFromMeasurements(
     paidRequestedPairs,
     legacy,
     pausedBenchmark,
+    activeBenchmark,
   } = measurements;
   // Informational only: an unpinned alias reports what the old owner snapshot recorded, when it
   // names exactly one target. A pinned entry has authoritative data and reports none.
@@ -1041,7 +1047,12 @@ function statusResponseFromMeasurements(
   };
 
   return {
-    ...(context.routerId === undefined ? {} : { pausedBenchmark: pausedBenchmark ?? null }),
+    ...(context.routerId === undefined
+      ? {}
+      : {
+          pausedBenchmark: pausedBenchmark ?? null,
+          activeBenchmark: activeBenchmark ?? null,
+        }),
     entries: resolved.map(item => {
       const key = customRouterEntryKey(item.entry);
       if (item.measuredBy === 'client') {
@@ -1303,7 +1314,7 @@ export async function lookupCustomRouterStatusesBatch(
           ),
         ];
         try {
-          const [clientRows, paidRequestedPairs, legacy, pausedBenchmarks] = await Promise.all([
+          const [clientRows, paidRequestedPairs, legacy, benchmarkSummaries] = await Promise.all([
             needClientRows
               ? listOwnerClientProfilesWithRollups(db, group.representative, baseRouter).then(
                   groupClientProfilesByPair
@@ -1331,17 +1342,20 @@ export async function lookupCustomRouterStatusesBatch(
               )
             ),
             routerIds.length > 0
-              ? listPausedBenchmarksForRouters(db, {
+              ? listLatestBenchmarkSummariesForRouters(db, {
                   ownerType: group.ownerType,
                   ownerId: group.ownerId,
                   routerIds,
                 })
-              : Promise.resolve(new Map<string, CustomRouterPausedBenchmark>()),
+              : Promise.resolve({
+                  paused: new Map<string, CustomRouterPausedBenchmark>(),
+                  active: new Map<string, CustomRouterActiveBenchmark>(),
+                }),
           ]);
           return {
             ok: true as const,
             group,
-            reads: { clientRows, paidRequestedPairs, legacy, pausedBenchmarks },
+            reads: { clientRows, paidRequestedPairs, legacy, benchmarkSummaries },
           };
         } catch (error) {
           return { ok: false as const, group, error: batchErrorMessage(error) };
@@ -1366,7 +1380,7 @@ export async function lookupCustomRouterStatusesBatch(
         }
         continue;
       }
-      const { clientRows, paidRequestedPairs, legacy, pausedBenchmarks } = ownerRead.reads;
+      const { clientRows, paidRequestedPairs, legacy, benchmarkSummaries } = ownerRead.reads;
       for (const item of ownerRead.group.items) {
         const routerId = item.context.routerId;
         results[item.index] = {
@@ -1381,7 +1395,13 @@ export async function lookupCustomRouterStatusesBatch(
             paidRequestedPairs,
             legacy,
             pausedBenchmark:
-              routerId === undefined ? undefined : (pausedBenchmarks.get(routerId) ?? null),
+              routerId === undefined
+                ? undefined
+                : (benchmarkSummaries.paused.get(routerId) ?? null),
+            activeBenchmark:
+              routerId === undefined
+                ? undefined
+                : (benchmarkSummaries.active.get(routerId) ?? null),
           }),
         };
       }

@@ -20,10 +20,9 @@
 
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 import {
-  SESSION_LIVE_TODO_STATUSES,
+  normalizeSessionLiveTodoStatus,
   type SessionLiveTodoStatus,
 } from '@kilocode/session-ingest-contracts';
-import { z } from 'zod';
 
 import { toolPartInput } from './tool-part-input';
 
@@ -54,12 +53,60 @@ export type ResultRowsModel = {
 
 export type ResultRowsKind = 'grep' | 'glob' | 'list';
 
-const CAPTION_PATTERN = /^Found \d+/;
-const TRUNCATED_LINE_PATTERN = /^\[\d+ files truncated\]$/;
 const EMPTY_RESULT_LINE = 'No files found';
-const STATUS_NOTE_PATTERN = /^\(.*\)$/;
+const TRUNCATED_LINE_PATTERN = /\[\d+ files truncated\]/y;
+const TRUNCATED_WORD = 'truncated';
+const STATUS_NOTE_PATTERN = /\(.*\)/y;
+
+function hasCaptionPrefix(output: string, start: number, end: number): boolean {
+  const digit = output.codePointAt(start + 6) ?? 0;
+  return end - start >= 7 && output.startsWith('Found ', start) && digit >= 48 && digit <= 57;
+}
+
+function isGlobTruncatedLine(output: string, start: number, end: number): boolean {
+  if (end - start < 19 || output.codePointAt(start) !== 91) {
+    return false;
+  }
+  TRUNCATED_LINE_PATTERN.lastIndex = start;
+  return TRUNCATED_LINE_PATTERN.test(output) && TRUNCATED_LINE_PATTERN.lastIndex === end;
+}
+
+function isStatusNoteLine(output: string, start: number, end: number): boolean {
+  if (end - start < 2 || output.codePointAt(start) !== 40 || output.codePointAt(end - 1) !== 41) {
+    return false;
+  }
+  STATUS_NOTE_PATTERN.lastIndex = start;
+  return STATUS_NOTE_PATTERN.test(output) && STATUS_NOTE_PATTERN.lastIndex === end;
+}
+
+function includesTruncatedIgnoreCase(output: string, start: number, end: number): boolean {
+  const lastStart = end - TRUNCATED_WORD.length;
+  if (lastStart < start) {
+    return false;
+  }
+  for (let index = start; index <= lastStart; index += 1) {
+    const first = output.codePointAt(index) ?? 0;
+    if (first === 116 || first === 84) {
+      let matches = true;
+      for (let offset = 1; offset < TRUNCATED_WORD.length; offset += 1) {
+        const expected = TRUNCATED_WORD.codePointAt(offset) ?? 0;
+        const actual = output.codePointAt(index + offset) ?? 0;
+        if (actual !== expected && actual !== expected - 32) {
+          matches = false;
+          break;
+        }
+      }
+      if (matches) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 type ResultRowsBuilder = {
+  output: string;
+  kind: ResultRowsKind;
   caption: string | undefined;
   rows: ResultRow[];
   truncated: boolean;
@@ -67,34 +114,34 @@ type ResultRowsBuilder = {
 };
 
 /** Consume one non-blank line. Returns false once the row cap stops scanning. */
-function consumeResultLine(
-  builder: ResultRowsBuilder,
-  line: string,
-  kind: ResultRowsKind
-): boolean {
+function consumeResultLine(builder: ResultRowsBuilder, start: number, end: number): boolean {
+  const { output, kind } = builder;
   if (!builder.sawFirstNonBlankLine) {
     builder.sawFirstNonBlankLine = true;
-    if (CAPTION_PATTERN.test(line)) {
-      builder.caption = line.slice(0, RESULT_ROW_CHARACTER_CAP);
-      builder.truncated = builder.caption.length < line.length;
+    if (hasCaptionPrefix(output, start, end)) {
+      builder.caption = output.slice(start, Math.min(end, start + RESULT_ROW_CHARACTER_CAP));
+      builder.truncated = end - start > RESULT_ROW_CHARACTER_CAP;
       return true;
     }
   }
 
-  const isGlobSeparator = kind === 'glob' && line === '---';
-  const isGlobTruncation = kind === 'glob' && TRUNCATED_LINE_PATTERN.test(line);
+  const isGlobSeparator = kind === 'glob' && end - start === 3 && output.startsWith('---', start);
+  const isGlobTruncation = kind === 'glob' && isGlobTruncatedLine(output, start, end);
   if (isGlobTruncation) {
     builder.truncated = true;
   }
 
   const isLiveKind = kind === 'glob' || kind === 'grep';
-  const isEmptyResult = isLiveKind && line === EMPTY_RESULT_LINE;
-  const isStatusNote = isLiveKind && STATUS_NOTE_PATTERN.test(line);
+  const isEmptyResult =
+    isLiveKind &&
+    end - start === EMPTY_RESULT_LINE.length &&
+    output.startsWith(EMPTY_RESULT_LINE, start);
+  const isStatusNote = isLiveKind && isStatusNoteLine(output, start, end);
 
   if (isEmptyResult && builder.caption === undefined) {
-    builder.caption = line.slice(0, RESULT_ROW_CHARACTER_CAP);
+    builder.caption = output.slice(start, Math.min(end, start + RESULT_ROW_CHARACTER_CAP));
   }
-  if (isStatusNote && line.toLowerCase().includes('truncated')) {
+  if (isStatusNote && includesTruncatedIgnoreCase(output, start, end)) {
     builder.truncated = true;
   }
   if (isGlobSeparator || isGlobTruncation || isEmptyResult || isStatusNote) {
@@ -105,17 +152,28 @@ function consumeResultLine(
     return false;
   }
 
-  let text = line;
+  let textStart = start;
   let emphasis = false;
   if (kind === 'grep') {
-    emphasis = !/^\s/.test(line) && line.endsWith(':');
-    text = emphasis ? line : line.trimStart();
+    const startsWithWhitespace = isTrimWhitespace(output.codePointAt(start) ?? 0);
+    emphasis = !startsWithWhitespace && output.codePointAt(end - 1) === 58;
+    if (!emphasis) {
+      while (textStart < end && isTrimWhitespace(output.codePointAt(textStart) ?? 0)) {
+        textStart += 1;
+      }
+    }
   }
-  if (text.length > RESULT_ROW_CHARACTER_CAP) {
-    text = text.slice(0, RESULT_ROW_CHARACTER_CAP);
+
+  const textLength = end - textStart;
+  if (textLength > RESULT_ROW_CHARACTER_CAP) {
+    builder.rows.push({
+      text: output.slice(textStart, textStart + RESULT_ROW_CHARACTER_CAP),
+      emphasis,
+    });
     builder.truncated = true;
+    return true;
   }
-  builder.rows.push({ text, emphasis });
+  builder.rows.push({ text: output.slice(textStart, end), emphasis });
   return true;
 }
 
@@ -126,6 +184,8 @@ function consumeResultLine(
  */
 export function buildResultRowsModel(output: string, kind: ResultRowsKind): ResultRowsModel {
   const builder: ResultRowsBuilder = {
+    output,
+    kind,
     caption: undefined,
     rows: [],
     truncated: false,
@@ -136,10 +196,7 @@ export function buildResultRowsModel(output: string, kind: ResultRowsKind): Resu
   while (start <= output.length) {
     const newline = output.indexOf('\n', start);
     const end = newline === -1 ? output.length : newline;
-    if (
-      hasNonWhitespace(output, start, end) &&
-      !consumeResultLine(builder, output.slice(start, end), kind)
-    ) {
+    if (hasNonWhitespace(output, start, end) && !consumeResultLine(builder, start, end)) {
       break;
     }
     if (newline === -1) {
@@ -192,22 +249,16 @@ function isCountedResultLine(context: CountContext, start: number, end: number):
     return false;
   }
 
-  if (kind === 'glob' && length >= 2 && output.codePointAt(start) === 91) {
-    const line = output.slice(start, end);
-    if (TRUNCATED_LINE_PATTERN.test(line)) {
-      return false;
-    }
+  if (kind === 'glob' && isGlobTruncatedLine(output, start, end)) {
+    return false;
   }
 
   if (kind === 'glob' || kind === 'grep') {
     if (length === EMPTY_RESULT_LINE.length && output.startsWith(EMPTY_RESULT_LINE, start)) {
       return false;
     }
-    if (length >= 2 && output.codePointAt(start) === 40 && output.codePointAt(end - 1) === 41) {
-      const line = output.slice(start, end);
-      if (STATUS_NOTE_PATTERN.test(line)) {
-        return false;
-      }
+    if (isStatusNoteLine(output, start, end)) {
+      return false;
     }
   }
 
@@ -229,7 +280,7 @@ export function countResultRows(output: string, kind: ResultRowsKind): number {
     const end = newline === -1 ? output.length : newline;
 
     if (hasNonWhitespace(output, start, end)) {
-      const isCaption = !sawFirstNonBlankLine && CAPTION_PATTERN.test(output.slice(start, end));
+      const isCaption = !sawFirstNonBlankLine && hasCaptionPrefix(output, start, end);
       sawFirstNonBlankLine = true;
       if (!isCaption && isCountedResultLine(context, start, end)) {
         count += 1;
@@ -258,10 +309,11 @@ export type TodoListModel = {
   truncated: boolean;
 };
 
-const todoItemSchema = z.object({ content: z.string(), status: z.unknown().optional() });
+type TodoItemObject = { content?: unknown; status?: unknown };
 
-function mapTodoStatus(status: unknown): TodoTask['status'] {
-  return SESSION_LIVE_TODO_STATUSES.find(candidate => candidate === status) ?? 'pending';
+function isTodoItemObject(value: unknown): value is TodoItemObject {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- todo entries arrive as decoded JSON, so the object shape is checked at runtime
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /**
@@ -280,19 +332,22 @@ export function buildTodoListModel(part: ToolPart): TodoListModel | null {
   let truncated = false;
   const tasks: TodoTask[] = [];
   for (const item of todos) {
-    const parsedItem = todoItemSchema.safeParse(item);
-    if (parsedItem.success && parsedItem.data.content.trim().length > 0) {
-      if (tasks.length >= TODO_TASK_CAP) {
-        truncated = true;
-        break;
-      }
+    if (isTodoItemObject(item)) {
+      const rawContent = item.content;
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- content arrives decoded from tool metadata, input, or output
+      if (typeof rawContent === 'string' && rawContent.trim().length > 0) {
+        if (tasks.length >= TODO_TASK_CAP) {
+          truncated = true;
+          break;
+        }
 
-      let content = parsedItem.data.content;
-      if (content.length > TODO_CONTENT_CHARACTER_CAP) {
-        content = content.slice(0, TODO_CONTENT_CHARACTER_CAP);
-        truncated = true;
+        let content = rawContent;
+        if (content.length > TODO_CONTENT_CHARACTER_CAP) {
+          content = content.slice(0, TODO_CONTENT_CHARACTER_CAP);
+          truncated = true;
+        }
+        tasks.push({ content, status: normalizeSessionLiveTodoStatus(item.status) });
       }
-      tasks.push({ content, status: mapTodoStatus(parsedItem.data.status) });
     }
   }
 

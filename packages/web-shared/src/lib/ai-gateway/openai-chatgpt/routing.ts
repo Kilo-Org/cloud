@@ -28,6 +28,7 @@ import {
   type OpenAiChatGptOwner,
   type OpenAiChatGptStoredConnection,
   type OpenAiChatGptStoredConnectionDisabled,
+  type OpenAiChatGptStoredConnectionLoader,
   type OpenAiChatGptStoredConnectionUnreadable,
 } from './store';
 import { isOpenAiModelServed, lookupOpenAiModelSupport } from './served-models';
@@ -310,7 +311,8 @@ function logSharedConnectorGone(organizationId: string, connectorId: string): vo
  */
 async function readServableStoredConnection(
   owner: OpenAiChatGptOwner,
-  onSharedConnectorGone?: (organizationId: string, connectorId: string) => void
+  onSharedConnectorGone?: (organizationId: string, connectorId: string) => void,
+  loadStoredConnection?: OpenAiChatGptStoredConnectionLoader
 ): Promise<
   | OpenAiChatGptStoredConnection
   | OpenAiChatGptStoredConnectionUnreadable
@@ -320,7 +322,9 @@ async function readServableStoredConnection(
   | { kind: 'connector-gone' }
   | null
 > {
-  const stored = await readOpenAiChatGptStoredConnection(owner);
+  const stored = loadStoredConnection
+    ? await loadStoredConnection(owner)
+    : await readOpenAiChatGptStoredConnection(owner);
   if (!stored) return null;
   // A disabled row has no payload, so neither the status nor the shared connector applies.
   if ('kind' in stored && stored.kind === 'disabled') return stored;
@@ -478,7 +482,8 @@ function activeOpenAiChatGptByokEligibility(): Extract<
 }
 
 export async function prepareOpenAiChatGptByokEligibility(
-  owner: OpenAiChatGptOwner
+  owner: OpenAiChatGptOwner,
+  loadStoredConnection?: OpenAiChatGptStoredConnectionLoader
 ): Promise<OpenAiChatGptByokEligibility> {
   // Same order as routing: an unconfigured deployment cannot tag anything, so it
   // must not read and decrypt the stored row to find that out.
@@ -491,7 +496,7 @@ export async function prepareOpenAiChatGptByokEligibility(
   }
 
   const generation = openAiChatGptByokEligibilityCacheGeneration();
-  const stored = await readServableStoredConnection(owner);
+  const stored = await readServableStoredConnection(owner, undefined, loadStoredConnection);
   // A transient KMS failure is not cached so catalog tagging recovers as soon
   // as the KMS service does; every other unservable connection is a stable
   // inactive answer for the TTL.
@@ -530,8 +535,14 @@ export async function getOpenAiChatGptByokModelIds(
  */
 export async function tagOpenAiChatGptByokModels<
   T extends { id: string; hasUserByokAvailable?: boolean; isFree?: boolean },
->(owner: OpenAiChatGptOwner, models: T[]): Promise<T[]> {
-  const eligibility = await prepareOpenAiChatGptByokEligibility(owner);
+>(
+  owner: OpenAiChatGptOwner,
+  models: T[],
+  loadStoredConnection?: OpenAiChatGptStoredConnectionLoader
+): Promise<T[]> {
+  const eligibility = loadStoredConnection
+    ? await prepareOpenAiChatGptByokEligibility(owner, loadStoredConnection)
+    : await prepareOpenAiChatGptByokEligibility(owner);
   return eligibility.kind === 'active' ? eligibility.tagModels(models) : models;
 }
 

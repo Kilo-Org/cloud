@@ -1697,6 +1697,37 @@
       "description_other": "Revizè kòd la aktive pou lòt depo ou chwazi yo. Depo sa yo ki anba a pa t ka konfigire epi yo retire yo nan seleksyon ou:",
       "toast_one": "Revizè kòd aktive; {{count}} depo te etenn. Gade detay yo anba a.",
       "title_one": "{{count}} depo te etenn pandan y ap aktive Revizè kòd la"
+    },
+    "compute": {
+      "description": "Chwazi machin chak revizyon kòd ap kouri sou li. Kilo default sèvi ak konputasyon revizyon dedye a.",
+      "kiloDefaultDescription": "Konputasyon dedye pou revizyon",
+      "rowTitle": "Alokasyon",
+      "rowLabel": "Konputasyon: {{value}}",
+      "savedUnavailable": "Alokasyon kalkil ki anrejistre a pa disponib. Chwazi Kilo pa defo oswa yon lòt opsyon.",
+      "loadFailed": "Nou pa t ka chaje opsyon konputasyon yo.",
+      "reason": {
+        "kiloHosted": "Gwosè kontenè ki ebèje sou Kilo yo pa disponib pou revizyon kòd. Chwazi Kilo default oswa yon alokasyon BYOC.",
+        "unsupportedProvider": "Founisè konputasyon sa a pa disponib pou revizyon kòd. Chwazi Kilo default oswa yon alokasyon BYOC ki sipòte.",
+        "disabled": "Seleksyon konputasyon an pa aktive pou òganizasyon sa a.",
+        "notOffered": "Alokasyon konputasyon sa a pa ofri ankò."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Resous kalkil ou chwazi a pa disponib",
+      "fallbackDefaultReason": "Alokasyon resous kalkil ou chwazi a pa disponib.",
+      "fallbackRunsOnDefault": "Revizyon kòd yo kouri sou resous kalkil default Kilo a.",
+      "byocTitle": "Revizyon kòd yo itilize resous kalkil cloud ou a",
+      "byocDescription": "Chak revizyon kòd kouri sou {{compute}}. Founisè cloud ou a faktire resous kalkil sa a sou kont ou; kredi Kilo yo kouvri sèlman itilizasyon modèl la.",
+      "errorTitle": "Pri Cloud Agent pa disponib",
+      "errorDescription": "Revizyon kòd yo itilize Cloud Agents. Nou pa t ka verifye faktirasyon resous kalkil pou kont sa a.",
+      "policyTitle": "Resous kalkil pou revizyon kòd",
+      "policyIncluded": "Enkli",
+      "policyRollout": "Pa gen chaj (deplwayman)",
+      "policyUnavailable": "Pa disponib pou revizyon kòd yo",
+      "paidTitle": "Revizyon kòd yo itilize Cloud Agents peye",
+      "paidDescription": "Chak revizyon kòd itilize resous kalkil Cloud Agent, yon resous peye.",
+      "paidUsage": "Itilizasyon kalkil: {{rate}}. Depans kalkil yo faktire sou kredi Kilo ou yo, separeman de itilizasyon modèl la.",
+      "priceUnavailable": "Pri a pa disponib"
     }
   },
   "securityAgent": {
@@ -5091,7 +5122,8 @@
     "metadataFailureProvider": "erè founisè",
     "metadataFailureTool": "erè zouti",
     "metadataStopped": "Dènye tou a te kanpe",
-    "metadataFailureOther": "erè ki pa presize"
+    "metadataFailureOther": "erè ki pa presize",
+    "capped": "Sa yo se rapò ki pi resan yo."
   },
   "systemSearch": {
     "couldNotOpenResult": "Pa t ka louvri rezilta rechèch sa a"
@@ -5257,6 +5289,7 @@
     "triggers": {
       "title": "Deklanchè ak wèbhuk",
       "subtitle": "Otomatize egzekisyon Cloud Agent soti nan yon apèl wèbhuk oswa yon pwogramasyon.",
+      "capped": "Sa yo montre deklanchè ki pi resan yo.",
       "new": "Nouvo deklanchè",
       "create": "Kreye deklanchè",
       "emptyTitle": "Pa gen deklanchè ankò",
@@ -5478,7 +5511,24 @@
     "enableNewModels": "Aktive nouvo modèl yo pa defo",
     "enableNewModelsNote": "Manm yo ka itilize nouvo modèl yo touswit lè yon founisè otorize ofri yo.",
     "disableNewModelsNote": "Nouvo modèl yo rete dezaktive jiskaske yon administratè aktive yo nan onglè Modèl la. Chak nouvo modèl parèt nan jounal odit la.",
-    "newModelsAutoTierRefusal": "Ranplase nenpòt nivo Òganizasyon Auto ki itilize kòm wout oswa ranplasan anvan w dezaktive nouvo modèl pa defo."
+    "newModelsAutoTierRefusal": "Ranplase nenpòt nivo Òganizasyon Auto ki itilize kòm wout oswa ranplasan anvan w dezaktive nouvo modèl pa defo.",
+    "providersFilteredEmpty": "Pa gen founisè ki koresponn ak filtè sa yo.",
+    "providerFiltersTitle": "Filtè founisè yo",
+    "providerFiltersOpen": "Filtè",
+    "providerFilterNoTraining": "Pa gen fòmasyon",
+    "providerFilterZdr": "Zewo retansyon done (ZDR)",
+    "providerFilterReported": "Rapòte",
+    "providerFilterNotGuaranteed": "Pa garanti",
+    "providerFilterLocation": "Katye jeneral",
+    "providerFilterLocationEmpty": "Pa gen enfòmasyon sou katye jeneral ki disponib.",
+    "providerFilterChipNoTraining": "Pa gen fòmasyon: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Kote: {{value}}",
+    "providerFilterRemove": "Retire {{filter}}",
+    "providerMetadataError": "Detay founisè yo pa t kapab chaje.",
+    "providerMetadataErrorDescription": "Eseye ankò pou wè badj politik yo ak filtè katye jeneral yo.",
+    "providerBadgeSafetyOnly": "Sekirite sèlman",
+    "providerBadgeByokRequired": "BYOK obligatwa"
   },
   "settingsSearch": {
     "placeholder": "Non preferans lan",
@@ -5511,7 +5561,14 @@
     "billingDateRenewsAt": "Renouvle sou",
     "attentionPastDue": "Rekiperasyon peman obligatwa anvan {{date}}.",
     "attentionPendingCancellation": "Aksè a rete aktif jiska {{date}}.",
-    "staleRefresh": "Pa t kapab rafrechi Plan Kodaj ou yo."
+    "staleRefresh": "Pa t kapab rafrechi Plan Kodaj ou yo.",
+    "cancelDialogTitle": "Anile {{plan}}?",
+    "cancelDialogMessage": "Abònman ou nan {{plan}} a rete aktif jiska {{date}}. Lè sa a, faktirasyon an sispann, Kilo efase kle {{provider}} ki enstale a si ou pa ranplase l, epi li revoke kredansyèl ki te emèt pou abònman sa a.",
+    "cancelAtPeriodEnd": "Anile nan fen peryòd la",
+    "keepSubscription": "Kenbe abònman an",
+    "cancelled": "Abònman Plan Kodaj la ap anile nan fen peryòd la",
+    "detailEmptyTitle": "Yo pa jwenn abònman an",
+    "detailEmptyDescription": "Abònman Plan Kodaj sa a pa disponib ankò."
   },
   "ssh": {
     "title": "SSH",

@@ -51,22 +51,27 @@ export function composerOnTop(state: AgentStackState | undefined): boolean {
 
 /**
  * Resolve once the composer is the top route, or `false` when it never was
- * inside the wait. `sleep` is injected so a test can advance the wait without
- * timers.
+ * inside the wait. `sleep` and `now` are injected so a test can advance the
+ * wait without timers. `delaysMs` are absolute deadlines measured from the
+ * start, in ascending order.
  */
 export async function awaitComposerTop(input: {
   readState: () => AgentStackState | undefined;
   sleep: (ms: number) => Promise<void>;
+  now?: () => number;
   delaysMs?: readonly number[];
 }): Promise<boolean> {
+  const now = input.now ?? Date.now;
+  const start = now();
   if (composerOnTop(input.readState())) {
     return true;
   }
-  for (const delay of input.delaysMs ?? COMPOSER_TOP_RECHECK_DELAYS_MS) {
+  for (const deadline of input.delaysMs ?? COMPOSER_TOP_RECHECK_DELAYS_MS) {
     // The re-checks are measured from the press, not from each other: they
     // must run in order, and a later one only runs if the earlier one missed.
+    const remaining = Math.max(0, deadline - (now() - start));
     // eslint-disable-next-line no-await-in-loop -- sequential re-checks
-    await input.sleep(delay);
+    await input.sleep(remaining);
     if (composerOnTop(input.readState())) {
       return true;
     }
@@ -110,6 +115,7 @@ export async function openComposerWithOutcome(input: {
   /** The `(app)` stack state the navigator holds right now. */
   readState: () => AgentStackState | undefined;
   sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
   delaysMs?: readonly number[];
 }): Promise<NewSessionOpenOutcome> {
   if (!input.claim()) {
@@ -123,6 +129,7 @@ export async function openComposerWithOutcome(input: {
   const opened = await awaitComposerTop({
     readState: input.readState,
     sleep: input.sleep ?? delayMs,
+    now: input.now,
     delaysMs: input.delaysMs,
   });
   return opened ? 'opened' : 'failed';

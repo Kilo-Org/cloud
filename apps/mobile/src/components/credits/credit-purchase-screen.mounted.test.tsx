@@ -205,10 +205,11 @@ vi.mock('@/lib/trpc', () => ({
           },
         }),
       },
-      getCreditBlocks: {
+      getCreditSummary: {
         queryOptions: () => ({
-          queryKey: ['user', 'getCreditBlocks', {}],
-          queryFn: () => answerRead(creditBlocks.state, { creditBlocks: creditBlocks.entries }),
+          queryKey: ['user', 'getCreditSummary', {}],
+          queryFn: () =>
+            answerRead(creditBlocks.state, { expiringCreditGroups: creditBlocks.entries }),
         }),
       },
     },

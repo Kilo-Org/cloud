@@ -119,8 +119,6 @@ export default async function UsagePage({
           const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
           const results = await Promise.allSettled([
             queryClient.query(trpc.usageAnalytics.getDashboard.queryOptions(inputs.dashboard)),
-            queryClient.query(trpc.usageAnalytics.getTimeseries.queryOptions(inputs.timeseries)),
-            queryClient.query(trpc.usageAnalytics.getTable.queryOptions(inputs.table)),
           ]);
           for (const result of results) {
             if (

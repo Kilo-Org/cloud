@@ -1697,6 +1697,37 @@
       "description_other": "Efa mandeha ny Mpandinika kaody ho an'ireo tahirin-kaody hafa voafidinao. Tsy azo napetraka ireo tahirin-kaody etsy ambany ary nesorina tao amin'ny safidinao izy ireo:",
       "toast_one": "Nampiasaina ny Mpandinika kaody; novonoina ny tahirin-kaody {{count}}. Jereo etsy ambany ny antsipiriany.",
       "title_one": "Novonoina ny tahirin-kaody {{count}} teo am-pampiasana ny Mpandinika kaody"
+    },
+    "compute": {
+      "description": "Safidio ny milina anaovana ny fanamarinana kaody tsirairay. Ny Kilo default dia mampiasa ny fitaovana kajy natokana ho an'ny fanamarinana.",
+      "kiloDefaultDescription": "Fitaovana kajy natokana ho an'ny fanamarinana",
+      "rowTitle": "Fizarana fikajiana",
+      "rowLabel": "Fitaovana kajy: {{value}}",
+      "savedUnavailable": "Tsy misy ny fizarana fikajiana voatahiry. Safidio ny Kilo default na safidy hafa.",
+      "loadFailed": "Tsy nety nampidirina ny safidy fitaovana kajy.",
+      "reason": {
+        "kiloHosted": "Tsy misy ny haben'ny kaontenera ampiantran'ny Kilo ho an'ny fanamarinana kaody. Safidio ny Kilo default na fizarana BYOC.",
+        "unsupportedProvider": "Tsy misy ity mpamatsy fitaovana kajy ity ho an'ny fanamarinana kaody. Safidio ny Kilo default na fizarana BYOC tohanana.",
+        "disabled": "Tsy mavitrika ho an'ity fikambanana ity ny safidin'ny fitaovana kajy.",
+        "notOffered": "Tsy atolotra intsony ity fizarana fitaovana kajy ity."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Tsy misy ny fitaovana kajy voafidy",
+      "fallbackDefaultReason": "Tsy misy ny fizarana fitaovana kajy voafidy.",
+      "fallbackRunsOnDefault": "Mandeha amin'ny fitaovana kajy default an'ny Kilo ny fanamarinana kaody.",
+      "byocTitle": "Mampiasa ny fitaovana kajy rahona anao ny fanamarinana kaody",
+      "byocDescription": "Mandeha amin'ny {{compute}} ny fanamarinana kaody tsirairay. Ny mpamatsy rahona anao no mampandoa izany fitaovana kajy izany amin'ny kaontinao; ny kreditan'ny Kilo dia mandrakotra ny fampiasana maodely ihany.",
+      "errorTitle": "Tsy misy ny vidin'ny Cloud Agent",
+      "errorDescription": "Mampiasa Cloud Agents ny fanamarinana kaody. Tsy afaka nanamarina ny fandoavana ny fitaovana kajy ho an'ity kaonty ity izahay.",
+      "policyTitle": "Fitaovana kajy amin'ny fanamarinana kaody",
+      "policyIncluded": "Tafiditra",
+      "policyRollout": "Tsy misy sarany (fandefasana)",
+      "policyUnavailable": "Tsy misy ho an'ny fanamarinana kaody",
+      "paidTitle": "Mampiasa Cloud Agents andoavam-bola ny fanamarinana kaody",
+      "paidDescription": "Mampiasa fitaovana kajy Cloud Agent ny fanamarinana kaody tsirairay, izay loharano andoavam-bola.",
+      "paidUsage": "Fampiasana fitaovana kajy: {{rate}}. Ny saran'ny fitaovana kajy dia alaina amin'ny kreditan'ny Kilo, misaraka amin'ny fampiasana maodely.",
+      "priceUnavailable": "Tsy misy ny vidiny"
     }
   },
   "securityAgent": {
@@ -5091,7 +5122,8 @@
     "metadataFailureProvider": "fahadisoan'ny mpanome tolotra",
     "metadataFailureTool": "fahadisoan'ny fitaovana",
     "metadataStopped": "Natsahatra ny fihodinana farany",
-    "metadataFailureOther": "fahadisoana tsy voafaritra"
+    "metadataFailureOther": "fahadisoana tsy voafaritra",
+    "capped": "Aseho ny tatitra farany indrindra."
   },
   "systemSearch": {
     "couldNotOpenResult": "Tsy voasokatra ity valim-pikarohana ity"
@@ -5257,6 +5289,7 @@
     "triggers": {
       "title": "Fanentanana sy fiantsoana",
       "subtitle": "Ataovy ho azy ny fanatanterahana Cloud Agent avy amin'ny fiantsoana na fandaharam-potoana.",
+      "capped": "Aseho ny fanentanana farany indrindra.",
       "new": "Fanentanana vaovao",
       "create": "Mamorona fanentanana",
       "emptyTitle": "Mbola tsy misy fanentanana",
@@ -5478,7 +5511,24 @@
     "enableNewModels": "Avelao ho velona amin'ny fototra ny modely vaovao",
     "enableNewModelsNote": "Afaka mampiasa ny modely vaovao ny mpikambana raha vantany vao manolotra azy ireo ny mpamatsy iray avela.",
     "disableNewModelsNote": "Mijanona voavono ny modely vaovao mandra-pampandehanan'ny mpitantana azy ireo ao amin'ny takelaka Modely. Ny modely vaovao tsirairay dia voatanisa ao amin'ny diary fanaraha-maso.",
-    "newModelsAutoTierRefusal": "Soloy ny sokajy Auto an'ny Fikambanana ampiasaina ho lalana na lalana miverina alohan'ny hamonoana ny modely vaovao amin'ny fototra."
+    "newModelsAutoTierRefusal": "Soloy ny sokajy Auto an'ny Fikambanana ampiasaina ho lalana na lalana miverina alohan'ny hamonoana ny modely vaovao amin'ny fototra.",
+    "providersFilteredEmpty": "Tsy misy mpamatsy mifanaraka amin'ireo sivana ireo.",
+    "providerFiltersTitle": "Sivana mpamatsy",
+    "providerFiltersOpen": "Sivana",
+    "providerFilterNoTraining": "Tsy misy fanofanana",
+    "providerFilterZdr": "Tsy fitahirizana angona (ZDR)",
+    "providerFilterReported": "Notaterina",
+    "providerFilterNotGuaranteed": "Tsy azo antoka",
+    "providerFilterLocation": "Foibe",
+    "providerFilterLocationEmpty": "Tsy misy fampahalalana momba ny foibe.",
+    "providerFilterChipNoTraining": "Tsy misy fanofanana: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Toerana: {{value}}",
+    "providerFilterRemove": "Esory {{filter}}",
+    "providerMetadataError": "Tsy afaka nampiditra ny antsipirian'ny mpamatsy.",
+    "providerMetadataErrorDescription": "Andramo indray mba hahitana ny marika politika sy ny sivana foibe.",
+    "providerBadgeSafetyOnly": "Fiarovana ihany",
+    "providerBadgeByokRequired": "Ilaina ny BYOK"
   },
   "settingsSearch": {
     "placeholder": "Karohy ny safidy",
@@ -5511,7 +5561,14 @@
     "billingDateRenewsAt": "Havaozina amin'ny",
     "attentionPastDue": "Ilaina ny famerenana ny fandoavana alohan'ny {{date}}.",
     "attentionPendingCancellation": "Mbola mavitrika ny fidirana hatramin'ny {{date}}.",
-    "staleRefresh": "Tsy afaka nanavao ny Drafitra Fandaharana anao."
+    "staleRefresh": "Tsy afaka nanavao ny Drafitra Fandaharana anao.",
+    "cancelDialogTitle": "Hanafoana ny {{plan}}?",
+    "cancelDialogMessage": "Mbola mavitrika ny famandrihana {{plan}} anao hatramin'ny {{date}}. Amin'izay fotoana izay dia mijanona ny fandefasana faktiora, mamafa i Kilo ny fanalahidin'ny {{provider}} napetraka raha tsy nosoloinao izy, ary manafoana ny fahazoan-dalana navoaka ho an'ity famandrihana ity.",
+    "cancelAtPeriodEnd": "Foano amin'ny fiafaran'ny fe-potoana",
+    "keepSubscription": "Tehirizo ny famandrihana",
+    "cancelled": "Hofoanana amin'ny fiafaran'ny fe-potoana ny famandrihana Drafitra Fandaharana",
+    "detailEmptyTitle": "Tsy hita ny famandrihana",
+    "detailEmptyDescription": "Tsy misy intsony ity famandrihana Drafitra Fandaharana ity."
   },
   "ssh": {
     "title": "SSH",

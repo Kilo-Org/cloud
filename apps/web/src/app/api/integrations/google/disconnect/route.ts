@@ -12,10 +12,7 @@ import {
   signedOrganizationScopeMismatchResponse,
 } from '@/lib/integrations/oauth/common';
 import { getActiveInstance, getActiveOrgInstance } from '@/lib/kiloclaw/instance-registry';
-import {
-  clearKiloClawGoogleOAuthConnection,
-  getKiloClawGoogleOAuthConnection,
-} from '@/lib/kiloclaw/google-oauth-connections';
+import { clearKiloClawGoogleOAuthConnection } from '@/lib/kiloclaw/google-oauth-connections';
 import { KiloClawInternalClient } from '@/lib/kiloclaw/kiloclaw-internal-client';
 
 const OrganizationIdSchema = z.string().uuid();
@@ -105,14 +102,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const existingConnection = await getKiloClawGoogleOAuthConnection(instance.id);
-    if (existingConnection) {
-      console.log('[google-disconnect] removing connection', {
-        instanceId: instance.id,
-        userId: user.id,
-        organizationId: organizationId ?? null,
-      });
-    }
+    console.log('[google-disconnect] removing connection', {
+      instanceId: instance.id,
+      userId: user.id,
+      organizationId: organizationId ?? null,
+    });
 
     // Revoke broker credentials first so disconnect fails closed if any later
     // cleanup step errors.

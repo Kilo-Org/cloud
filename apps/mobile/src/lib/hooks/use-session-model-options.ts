@@ -182,8 +182,10 @@ function buildLegacyGatewayOptions(input: BuildSessionModelOptionsInput): Sessio
   };
 }
 
-function buildCliCatalogRows(catalog: RemoteModelState['catalog']): SessionModelOption[] {
-  return buildSessionModelCatalogRows(catalog).map(row => toMobileCatalogOption(row));
+export function buildCliCatalogRows(
+  catalog: RemoteModelState['catalog'] | null
+): SessionModelOption[] {
+  return buildSessionModelCatalogRows(catalog ?? undefined).map(row => toMobileCatalogOption(row));
 }
 
 function toMobileCatalogOption(row: SessionModelCatalogRow): SessionModelOption {

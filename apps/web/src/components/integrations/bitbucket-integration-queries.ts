@@ -16,7 +16,10 @@ export function getBitbucketIntegrationQueryKeys(
 ): BitbucketIntegrationQueryKeys {
   const input = { organizationId };
   return {
-    status: trpc.organizations.bitbucket.getStatus.queryKey(input),
+    status: trpc.organizations.bitbucket.getStatus.queryKey({
+      organizationId,
+      includeRepositoriesPreview: true,
+    }),
     repositories: trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryKey(input),
     readiness: trpc.organizations.reviewAgent.getBitbucketReadiness.queryKey(input),
   };

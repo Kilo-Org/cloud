@@ -9,7 +9,6 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
   parseSecurityFindingFilters,
-  SORT_OPTIONS,
   toSecurityFindingParams,
   type SecurityFindingFilters,
   type SecurityFindingRouteParams,
@@ -29,13 +28,49 @@ import {
 } from './manual-analysis-admission-copy';
 import {
   getActiveVisibleFindingIds,
+  patchFindingsWithStatusDeltas,
   useScopedFindingStatusPolling,
+  type FindingStatusSnapshot,
+  type FindingStatusTransitionResult,
 } from './security-findings-polling';
+import {
+  buildSecurityFindingsListInput,
+  hasSlaOnlySecurityFindingFilter,
+  parseSecurityFindingsRouteState,
+  SECURITY_FINDINGS_PAGE_SIZE,
+} from './security-findings-query';
 
-const PAGE_SIZE = 10;
 const CAPACITY_POLL_INTERVAL_MS = 5000;
 const CAPACITY_QUERY_PARAMS = { status: 'open' as const, limit: 1, offset: 0 };
 const EMPTY_FINDINGS: SecurityFindingWithRemediation[] = [];
+
+function shouldPatchListFindings(transition: FindingStatusTransitionResult): boolean {
+  return (
+    !transition.lifecycleChanged &&
+    transition.removedIds.length === 0 &&
+    transition.changedSnapshots.length > 0
+  );
+}
+
+function patchCachedFindingsData(
+  data: unknown,
+  changedSnapshots: readonly FindingStatusSnapshot[]
+): { data: unknown; needsRefetch: boolean } {
+  if (
+    data === null ||
+    typeof data !== 'object' ||
+    !Array.isArray((data as { findings?: unknown }).findings)
+  ) {
+    return { data, needsRefetch: false };
+  }
+  const listData = data as { findings: SecurityFindingWithRemediation[] };
+  const { findings, needsRefetch } = patchFindingsWithStatusDeltas(
+    listData.findings,
+    changedSnapshots
+  );
+  if (findings === listData.findings) return { data, needsRefetch };
+  return { data: { ...listData, findings }, needsRefetch };
+}
 
 type CardFilters = {
   status?: string;
@@ -137,6 +172,7 @@ export function SecurityFindingsPage() {
     organizationId,
     isOrg,
     configData,
+    configError,
     hasIntegration,
     isEnabled,
     filteredRepositories,
@@ -160,22 +196,14 @@ export function SecurityFindingsPage() {
   const searchParams = useSearchParams();
   const [state, dispatch] = useReducer(pageReducer, undefined, createInitialPageState);
   const localAnalysisReservationIdsRef = useRef<Set<string> | null>(null);
-  const findingsEnabled = isEnabled === true;
+  const configSettled = configData !== undefined || configError != null;
+  const findingsEnabled = isEnabled === true || (isEnabled === undefined && configError == null);
   const slaEnabled = configData?.slaEnabled ?? true;
-
-  const overdueParam = searchParams.get('overdue') ?? undefined;
-  const rawSortBy = searchParams.get('sortBy');
-  const validRawSortBy =
-    rawSortBy && (SORT_OPTIONS as readonly string[]).includes(rawSortBy) ? rawSortBy : undefined;
-  const filters = parseSecurityFindingFilters({
-    status: searchParams.get('status') ?? undefined,
-    severity: searchParams.get('severity') ?? undefined,
-    outcomeFilter: searchParams.get('outcomeFilter') ?? undefined,
-    repoFullName: searchParams.get('repoFullName') ?? undefined,
-    sortBy: validRawSortBy ?? (overdueParam === 'true' ? 'sla_due_at_asc' : undefined),
-    overdue: overdueParam,
-  });
-  const effectiveSortBy = slaEnabled ? filters.sortBy : 'severity_desc';
+  const { filters, findingIdParam } = parseSecurityFindingsRouteState(searchParams);
+  const hasSlaOnlyFilter = hasSlaOnlySecurityFindingFilter(filters);
+  const listFindingsEnabled = findingsEnabled && (!hasSlaOnlyFilter || configSettled);
+  const effectiveSortBy =
+    slaEnabled || filters.sortBy !== 'sla_due_at_asc' ? filters.sortBy : 'severity_desc';
   const filterKey = JSON.stringify([
     filters.status,
     filters.severity,
@@ -192,7 +220,6 @@ export function SecurityFindingsPage() {
     }
   }, [state.filterKey, filterKey]);
 
-  const findingIdParam = searchParams.get('findingId');
   const { data: deepLinkedFinding } = useQuery({
     ...(isOrg
       ? trpc.organizations.securityAgent.getFinding.queryOptions({
@@ -203,16 +230,11 @@ export function SecurityFindingsPage() {
     enabled: findingsEnabled && Boolean(findingIdParam),
   });
 
-  const findingsQueryParams = {
-    status: filters.status === 'all' ? undefined : filters.status,
-    severity: filters.severity === 'all' ? undefined : filters.severity,
-    outcomeFilter: filters.outcome === 'all' ? undefined : filters.outcome,
-    overdue: slaEnabled ? filters.overdue : undefined,
-    sortBy: effectiveSortBy,
-    repoFullName: filters.repoFullName ?? undefined,
-    limit: PAGE_SIZE,
-    offset: (page - 1) * PAGE_SIZE,
-  };
+  const findingsQueryParams = buildSecurityFindingsListInput({
+    filters,
+    slaEnabled,
+    page,
+  });
 
   const {
     data: findingsData,
@@ -225,7 +247,7 @@ export function SecurityFindingsPage() {
           ...findingsQueryParams,
         })
       : trpc.securityAgent.listFindings.queryOptions(findingsQueryParams)),
-    enabled: findingsEnabled,
+    enabled: listFindingsEnabled,
   });
 
   const { data: statsData } = useQuery({
@@ -248,7 +270,7 @@ export function SecurityFindingsPage() {
     enabled: findingsEnabled,
   });
 
-  const findings = findingsData?.findings ?? EMPTY_FINDINGS;
+  const findings = findingsEnabled ? (findingsData?.findings ?? EMPTY_FINDINGS) : EMPTY_FINDINGS;
   const activeVisibleFindingIds = getActiveVisibleFindingIds(findings);
   const findingStatusesQueryOptions =
     activeVisibleFindingIds.length > 0
@@ -267,37 +289,49 @@ export function SecurityFindingsPage() {
     findings,
     enabled: findingsEnabled,
     queryOptions: findingStatusesQueryOptions,
-    onInvalidate: invalidation => {
-      if (isOrg) {
-        const ownerInput = { organizationId: organizationId ?? '' };
-        if (invalidation.listFindings) {
-          void queryClient.invalidateQueries({
-            queryKey: trpc.organizations.securityAgent.listFindings.queryKey(ownerInput),
-          });
-        }
-        if (invalidation.stats) {
-          void queryClient.invalidateQueries({
-            queryKey: trpc.organizations.securityAgent.getStats.queryKey(ownerInput),
-          });
-        }
-        return;
-      }
+    onInvalidate: (invalidation, transition) => {
+      const ownerInput = { organizationId: organizationId ?? '' };
+      const listFindingsQueryKey = isOrg
+        ? trpc.organizations.securityAgent.listFindings.queryKey(ownerInput)
+        : trpc.securityAgent.listFindings.queryKey();
+      const statsQueryKey = isOrg
+        ? trpc.organizations.securityAgent.getStats.queryKey(ownerInput)
+        : trpc.securityAgent.getStats.queryKey();
+      const capacityQueryKey = isOrg
+        ? trpc.organizations.securityAgent.listFindings.queryKey({
+            organizationId: organizationId ?? '',
+            ...CAPACITY_QUERY_PARAMS,
+          })
+        : trpc.securityAgent.listFindings.queryKey(CAPACITY_QUERY_PARAMS);
+
       if (invalidation.listFindings) {
-        void queryClient.invalidateQueries({
-          queryKey: trpc.securityAgent.listFindings.queryKey(),
-        });
+        if (shouldPatchListFindings(transition)) {
+          let needsRefetch = false;
+          queryClient.setQueriesData({ queryKey: listFindingsQueryKey }, data => {
+            const patched = patchCachedFindingsData(data, transition.changedSnapshots);
+            if (patched.needsRefetch) needsRefetch = true;
+            return patched.data;
+          });
+          if (needsRefetch) {
+            void queryClient.invalidateQueries({ queryKey: listFindingsQueryKey });
+          } else {
+            // The row patch bumps the list's updatedAt; refresh the cached
+            // capacity response so its counters stay authoritative.
+            void queryClient.invalidateQueries({ queryKey: capacityQueryKey, exact: true });
+          }
+        } else {
+          void queryClient.invalidateQueries({ queryKey: listFindingsQueryKey });
+        }
       }
       if (invalidation.stats) {
-        void queryClient.invalidateQueries({
-          queryKey: trpc.securityAgent.getStats.queryKey(),
-        });
+        void queryClient.invalidateQueries({ queryKey: statsQueryKey });
       }
     },
   });
 
   const findingsById = new Map(findings.map(finding => [finding.id, finding]));
-  const mainRunningCount = findingsData?.runningCount ?? 0;
-  const mainConcurrencyLimit = findingsData?.concurrencyLimit ?? 3;
+  const mainRunningCount = findingsEnabled ? (findingsData?.runningCount ?? 0) : 0;
+  const mainConcurrencyLimit = findingsEnabled ? (findingsData?.concurrencyLimit ?? 3) : 3;
   const mainOptimisticAdditional = countOptimisticAdditionalAnalyses({
     startingAnalysisIds,
     findingsById,
@@ -458,7 +492,7 @@ export function SecurityFindingsPage() {
     );
   }
 
-  const stats = statsData ?? EMPTY_SECURITY_FINDINGS_SUMMARY;
+  const stats = (findingsEnabled ? statsData : undefined) ?? EMPTY_SECURITY_FINDINGS_SUMMARY;
 
   return (
     <>
@@ -487,9 +521,9 @@ export function SecurityFindingsPage() {
         findings={findings}
         repositories={filteredRepositories}
         stats={stats}
-        totalCount={findingsData?.totalCount ?? 0}
+        totalCount={findingsEnabled ? (findingsData?.totalCount ?? 0) : 0}
         page={page}
-        pageSize={PAGE_SIZE}
+        pageSize={SECURITY_FINDINGS_PAGE_SIZE}
         onPageChange={nextPage => dispatch({ type: 'set-page', page: nextPage, filterKey })}
         onFindingClick={finding => dispatch({ type: 'open-detail', finding })}
         onSync={handleSync}

@@ -7,9 +7,11 @@
 
 import { createElement, type ReactNode, useState } from 'react';
 import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   type SpendAlertsFormDraft,
   SpendAlertsScreen,
@@ -403,6 +405,10 @@ beforeEach(() => {
   saveMutationFn.mockResolvedValue(settingsFixture());
 });
 
+afterEach(() => {
+  setSignOutActive(false);
+});
+
 describe('SpendAlertsScreen happy state', () => {
   it('renders the persisted values, the scope spend, and saves the draft', async () => {
     const { renderer } = await mountLoaded();
@@ -457,6 +463,136 @@ describe('SpendAlertsScreen happy state', () => {
     // A draft edit clears it: the message never describes superseded values.
     type(renderer, LIMIT, '30');
     expect(byType(renderer, 'AccessibleStatus')[0]?.props.message).toBeNull();
+  });
+
+  it('writes the save response into the personal cache without refetching', async () => {
+    const saved = settingsFixture({ scopeName: 'Ada Saved' });
+    saveMutationFn.mockResolvedValue(saved);
+    const { renderer, queryClient } = await mountLoaded();
+    const callsBeforeSave = getQueryFn.mock.calls.length;
+    const key = ['spendAlerts', 'get', {}];
+
+    expect(queryClient.getQueryData(key)).toEqual(settingsFixture());
+
+    type(renderer, LIMIT, '30');
+    press(buttonByVariant(renderer));
+
+    await waitFor(
+      () => byType(renderer, 'AccessibleStatus')[0]?.props.message === i18n.t('spendAlerts.saved')
+    );
+    expect(queryClient.getQueryData(key)).toEqual(saved);
+    expect(getQueryFn).toHaveBeenCalledTimes(callsBeforeSave);
+  });
+
+  it('ignores a superseded save response so it cannot overwrite a newer cache write', async () => {
+    const first = Promise.withResolvers<Record<string, unknown>>();
+    const second = Promise.withResolvers<Record<string, unknown>>();
+    saveMutationFn.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const firstSaved = settingsFixture({ scopeName: 'First Saved' });
+    const secondSaved = settingsFixture({ scopeName: 'Second Saved' });
+    const { renderer, queryClient } = await mountLoaded();
+    const key = ['spendAlerts', 'get', {}];
+
+    press(buttonByVariant(renderer));
+    toggle(channelSwitches(renderer, 'notifications.push')[0], true);
+    await waitFor(() => saveMutationFn.mock.calls.length === 2);
+
+    await act(async () => {
+      second.resolve(secondSaved);
+      await Promise.resolve();
+    });
+    await waitFor(
+      () =>
+        (queryClient.getQueryData(key) as { scopeName?: string } | undefined)?.scopeName ===
+        'Second Saved'
+    );
+    expect(queryClient.getQueryData(key)).toEqual(secondSaved);
+    expect(byType(renderer, 'AccessibleStatus')[0]?.props.message).toBeNull();
+
+    await act(async () => {
+      first.resolve(firstSaved);
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+    expect(queryClient.getQueryData(key)).toEqual(secondSaved);
+    expect(byType(renderer, 'AccessibleStatus')[0]?.props.message).toBeNull();
+  });
+
+  it('ignores a save that settles after an account switch', async () => {
+    const pending = Promise.withResolvers<Record<string, unknown>>();
+    saveMutationFn.mockReturnValueOnce(pending.promise);
+    const { renderer, queryClient } = await mountLoaded();
+    const key = ['spendAlerts', 'get', {}];
+    const initial = settingsFixture();
+
+    press(buttonByVariant(renderer));
+    await waitFor(() => saveMutationFn.mock.calls.length === 1);
+    bumpAuthEpoch();
+    await act(async () => {
+      pending.resolve(settingsFixture({ scopeName: 'Previous Account' }));
+      await Promise.resolve();
+    });
+
+    expect(queryClient.getQueryData(key)).toEqual(initial);
+    expect(byType(renderer, 'AccessibleStatus')[0]?.props.message).toBeNull();
+  });
+
+  it('ignores a save that settles after sign-out starts', async () => {
+    const pending = Promise.withResolvers<Record<string, unknown>>();
+    saveMutationFn.mockReturnValueOnce(pending.promise);
+    const { renderer, queryClient } = await mountLoaded();
+    const key = ['spendAlerts', 'get', {}];
+    const initial = settingsFixture();
+
+    press(buttonByVariant(renderer));
+    await waitFor(() => saveMutationFn.mock.calls.length === 1);
+    setSignOutActive(true);
+    await act(async () => {
+      pending.resolve(settingsFixture({ scopeName: 'Previous Account' }));
+      await Promise.resolve();
+    });
+
+    expect(queryClient.getQueryData(key)).toEqual(initial);
+    expect(byType(renderer, 'AccessibleStatus')[0]?.props.message).toBeNull();
+  });
+
+  it('updates only the saved organization scope and leaves the personal cache isolated', async () => {
+    boundary.organizationId = 'org-1';
+    boundary.org = { organizationId: 'org-1' };
+    const personal = settingsFixture({ scopeName: 'Personal Saved' });
+    const orgSaved = settingsFixture({ scope: 'organization', scopeName: 'Acme Saved' });
+    getQueryFn.mockResolvedValue(
+      settingsFixture({ scope: 'organization', scopeName: 'Acme Corp' })
+    );
+    saveMutationFn.mockResolvedValue(orgSaved);
+
+    const { renderer, queryClient } = await mountScreen('org-1');
+    await waitFor(() => texts(renderer).includes(i18n.t('spendAlerts.subtitle')));
+    act(() => {
+      queryClient.setQueryData(['spendAlerts', 'get', {}], personal);
+    });
+    const callsBeforeSave = getQueryFn.mock.calls.length;
+    const orgKey = ['spendAlerts', 'get', { organizationId: 'org-1' }];
+
+    type(renderer, LIMIT, '30');
+    press(buttonByVariant(renderer));
+
+    await waitFor(
+      () => byType(renderer, 'AccessibleStatus')[0]?.props.message === i18n.t('spendAlerts.saved')
+    );
+    expect(queryClient.getQueryData(orgKey)).toEqual(orgSaved);
+    expect(queryClient.getQueryData(['spendAlerts', 'get', {}])).toEqual(personal);
+    expect(getQueryFn).toHaveBeenCalledTimes(callsBeforeSave);
+    expect(
+      queryClient
+        .getQueryCache()
+        .findAll({ queryKey: ['spendAlerts', 'get'] })
+        .map(query => query.queryKey)
+    ).toEqual(expect.arrayContaining([orgKey, ['spendAlerts', 'get', {}]]));
+    expect(queryClient.getQueryCache().findAll({ queryKey: ['spendAlerts', 'get'] })).toHaveLength(
+      2
+    );
   });
 
   it('labels each channel switch with its alert kind so the two cards stay distinct', async () => {

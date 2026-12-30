@@ -18,11 +18,15 @@ import '../lib/load-env';
 import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 import pLimit from 'p-limit';
-import { db, closeAllDrizzleConnections } from '@kilocode/web-shared/lib/drizzle';
+import {
+  db,
+  closeAllDrizzleConnections,
+  primaryDatabaseHost,
+} from '@kilocode/web-shared/lib/drizzle';
 import { credit_transactions } from '@kilocode/db/schema';
 import { refreshExpirationPointer } from '@kilocode/web-shared/lib/creditAdjustments';
 import { eq } from 'drizzle-orm';
-import { confirmProceed, getDatabaseHost } from './lib/expire-credits-script-utils';
+import { confirmProceed } from './lib/expire-credits-script-utils';
 
 type CreditMutation = {
   type: 'credit_transaction';
@@ -67,7 +71,7 @@ async function main() {
   console.log(`Mode: ${execute ? 'EXECUTE' : 'DRY RUN'}`);
   console.log(`Mutations file: ${mutationsFile}`);
 
-  console.log(`Database: ${getDatabaseHost()}\n`);
+  console.log(`Database: ${primaryDatabaseHost()}\n`);
 
   // Parse mutations
   const creditMutations: CreditMutation[] = [];

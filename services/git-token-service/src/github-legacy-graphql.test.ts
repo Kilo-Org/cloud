@@ -251,12 +251,32 @@ describe('legacy kgh2 repository-binding GraphQL filter', () => {
         })
       ).toEqual({ allowed: false, reason: 'operation_not_allowed' });
     }
-    expect(
-      graphql({ query: 'query { resource(url: "https://github.com/acme/repo/pull/1") { url } }' })
-    ).toEqual({ allowed: true, repositoryNodeIds: [] });
-    expect(
-      graphql({ query: 'query { resource(url: "https://github.com/acme/other/pull/1") { url } }' })
-    ).toEqual({ allowed: false, reason: 'repository_mismatch' });
+    for (const resourceUrl of [
+      'https://github.com/acme/repo',
+      'https://github.com/acme/repo/pull/1',
+      'https://github.com/ACME/REPO/pull/1',
+      'https://github.com/acme/repo%2Fpull/1',
+    ]) {
+      expect(graphql({ query: `query { resource(url: "${resourceUrl}") { url } }` })).toEqual({
+        allowed: true,
+        repositoryNodeIds: [],
+      });
+    }
+    for (const resourceUrl of [
+      'https://github.com/acme/other/pull/1',
+      'https://github.com/acme/repo-other/pull/1',
+      'https://example.com/acme/repo/pull/1',
+      'http://github.com/acme/repo/pull/1',
+      ['https://', 'u', ':', 'p', '@', 'github.com/acme/repo/pull/1'].join(''),
+      'https://github.com:8443/acme/repo/pull/1',
+      'https://github.com/acme/repo/pull/1#fragment',
+      'https://github.com/acme/../other/pull/1',
+    ]) {
+      expect(graphql({ query: `query { resource(url: "${resourceUrl}") { url } }` })).toEqual({
+        allowed: false,
+        reason: 'repository_mismatch',
+      });
+    }
     expect(
       graphql({
         query:

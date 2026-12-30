@@ -1,5 +1,7 @@
 import { db, pool } from '@kilocode/web-shared/lib/drizzle';
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createSessionCallerForRouter } from '@/routers/router-test-caller';
+import { adminCodeReviewsRouter } from '@/routers/admin-code-reviews-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   admin_action_audit_logs,
@@ -10,6 +12,17 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
+
+const mockRedisGet = jest.fn();
+const mockRedisSet = jest.fn();
+
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  getRedisClient: async () => ({ get: mockRedisGet, set: mockRedisSet }),
+}));
+
+const testRouter = createTRPCRouter({
+  admin: createTRPCRouter({ codeReviews: adminCodeReviewsRouter }),
+});
 
 const REPO = `test-org/admin-code-review-wait-${Date.now()}`;
 const START_DATE = '2035-01-01T00:00:00.000Z';
@@ -23,6 +36,8 @@ type FilterInput = {
   organizationId?: string;
   ownershipType?: 'all' | 'personal' | 'organization';
   retryAccountingMode?: 'final_outcome' | 'all_attempts';
+  limit?: number;
+  cursor?: { createdAt: string; id: string; attemptNumber?: number };
 };
 type CodeReviewInsert = typeof cloud_agent_code_reviews.$inferInsert;
 
@@ -97,6 +112,18 @@ describe('adminCodeReviewsRouter', () => {
   let regularUser: User;
   let testOrganizationId = '';
   let reviewSequence = 0;
+  const auditWindows = new Map<string, string>();
+
+  beforeEach(() => {
+    mockRedisGet.mockReset();
+    mockRedisSet.mockReset();
+    auditWindows.clear();
+    mockRedisGet.mockImplementation(async (key: string) => auditWindows.get(key) ?? null);
+    mockRedisSet.mockImplementation(async (key: string, value: string) => {
+      auditWindows.set(key, value);
+      return 'OK';
+    });
+  });
 
   beforeAll(async () => {
     adminUser = await insertTestUser({
@@ -219,7 +246,7 @@ describe('adminCodeReviewsRouter', () => {
   it('computes overview wait metrics only from valid started reviews', async () => {
     await insertWaitMetricRows();
 
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const result = await caller.admin.codeReviews.getOverviewStats(filterInput());
 
     expect(result.waitStartedCount).toBe(3);
@@ -241,7 +268,7 @@ describe('adminCodeReviewsRouter', () => {
         reviewValues({ owner: personalOwner, status: 'pending', createdAt: timestamp(780) }),
       ]);
 
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const result = await caller.admin.codeReviews.getOverviewStats(
       filterInput({ startDate: timestamp(720), endDate: timestamp(780) })
     );
@@ -250,7 +277,7 @@ describe('adminCodeReviewsRouter', () => {
   });
 
   it('rejects empty telemetry date intervals', async () => {
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
 
     await expect(
       caller.admin.codeReviews.getOverviewStats(
@@ -260,7 +287,7 @@ describe('adminCodeReviewsRouter', () => {
   });
 
   it('rejects telemetry date intervals longer than 90 days', async () => {
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const longInterval = filterInput({
       startDate: '2035-01-01T00:00:00.000Z',
       endDate: '2035-04-02T00:00:00.000Z',
@@ -315,7 +342,7 @@ describe('adminCodeReviewsRouter', () => {
       },
     ]);
 
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const finalOutcome = await caller.admin.codeReviews.getOverviewStats(filterInput());
     const allAttempts = await caller.admin.codeReviews.getOverviewStats(
       filterInput({ retryAccountingMode: 'all_attempts' })
@@ -367,7 +394,7 @@ describe('adminCodeReviewsRouter', () => {
       },
     ]);
 
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const finalErrors = await caller.admin.codeReviews.getErrorAnalysis(filterInput());
     const attemptErrors = await caller.admin.codeReviews.getErrorAnalysis(
       filterInput({ retryAccountingMode: 'all_attempts' })
@@ -461,7 +488,7 @@ describe('adminCodeReviewsRouter', () => {
       },
     ]);
 
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const querySpy = jest.spyOn(pool, 'query');
     let rows: Awaited<ReturnType<typeof caller.admin.codeReviews.getExportData>> = [];
     let queries: CapturedQuery[] = [];
@@ -489,6 +516,214 @@ describe('adminCodeReviewsRouter', () => {
       [reviewA.id, 2],
       [reviewA.id, 1],
     ]);
+  });
+
+  it('strictly caps all-attempts export rows and paginates attempts within a review', async () => {
+    const owner = { type: 'user', id: adminUser.id } satisfies ReviewOwner;
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(reviewValues({ owner, status: 'completed', createdAt: timestamp(600) }))
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    await db.insert(cloud_agent_code_review_attempts).values([
+      {
+        code_review_id: review.id,
+        attempt_number: 1,
+        status: 'failed',
+        created_at: timestamp(601),
+      },
+      {
+        code_review_id: review.id,
+        attempt_number: 2,
+        status: 'failed',
+        created_at: timestamp(602),
+      },
+      {
+        code_review_id: review.id,
+        attempt_number: 3,
+        status: 'failed',
+        created_at: timestamp(603),
+      },
+      {
+        code_review_id: review.id,
+        attempt_number: 4,
+        status: 'completed',
+        created_at: timestamp(604),
+      },
+    ]);
+
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
+    const baseFilter = filterInput({
+      retryAccountingMode: 'all_attempts',
+      startDate: timestamp(600),
+      endDate: timestamp(620),
+      limit: 2,
+    });
+
+    const firstPage = await caller.admin.codeReviews.getExportData(baseFilter);
+    expect(firstPage).toHaveLength(2);
+    expect(firstPage.map(row => row.attempt_number)).toEqual([4, 3]);
+
+    const lastFirstPage = firstPage[firstPage.length - 1];
+    expect(lastFirstPage?.created_at).toBeDefined();
+    expect(lastFirstPage?.attempt_number).toBeDefined();
+
+    const secondPage = await caller.admin.codeReviews.getExportData({
+      ...baseFilter,
+      cursor: {
+        createdAt: String(lastFirstPage?.created_at),
+        id: String(lastFirstPage?.id),
+        attemptNumber: Number(lastFirstPage?.attempt_number),
+      },
+    });
+    expect(secondPage.map(row => row.attempt_number)).toEqual([2, 1]);
+
+    const lastSecondPage = secondPage[secondPage.length - 1];
+    const thirdPage = await caller.admin.codeReviews.getExportData({
+      ...baseFilter,
+      cursor: {
+        createdAt: String(lastSecondPage?.created_at),
+        id: String(lastSecondPage?.id),
+        attemptNumber: Number(lastSecondPage?.attempt_number),
+      },
+    });
+    expect(thirdPage).toHaveLength(0);
+  });
+
+  it('paginates equal-timestamp export rows deterministically without duplicates or gaps', async () => {
+    const owner = { type: 'user', id: adminUser.id } satisfies ReviewOwner;
+    const createdAt = timestamp(650);
+    const inserted = await db
+      .insert(cloud_agent_code_reviews)
+      .values([
+        reviewValues({ owner, status: 'completed', createdAt }),
+        reviewValues({ owner, status: 'completed', createdAt }),
+        reviewValues({ owner, status: 'completed', createdAt }),
+      ])
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
+    const baseFilter = filterInput({
+      startDate: timestamp(600),
+      endDate: timestamp(700),
+      limit: 2,
+    });
+    const auditCountBefore = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(
+        and(
+          eq(admin_action_audit_logs.action, 'code_review.export_data.view'),
+          eq(admin_action_audit_logs.actor_id, adminUser.id)
+        )
+      );
+
+    const firstPage = await caller.admin.codeReviews.getExportData(baseFilter);
+    expect(firstPage).toHaveLength(2);
+    const lastFirst = firstPage[firstPage.length - 1];
+    const secondPage = await caller.admin.codeReviews.getExportData({
+      ...baseFilter,
+      cursor: {
+        createdAt: String(lastFirst?.created_at),
+        id: String(lastFirst?.id),
+      },
+    });
+    expect(secondPage).toHaveLength(1);
+
+    const returnedIds = [...firstPage, ...secondPage].map(row => row.id);
+    const expectedIds = inserted
+      .map(row => row.id)
+      .sort()
+      .reverse();
+    expect(returnedIds).toEqual(expectedIds);
+    expect(new Set(returnedIds).size).toBe(3);
+
+    const auditCountAfter = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(
+        and(
+          eq(admin_action_audit_logs.action, 'code_review.export_data.view'),
+          eq(admin_action_audit_logs.actor_id, adminUser.id)
+        )
+      );
+    expect(auditCountAfter).toHaveLength(auditCountBefore.length + 1);
+    expect(mockRedisSet).toHaveBeenCalledTimes(1);
+  });
+
+  it('audits an export page that starts from a client-supplied cursor', async () => {
+    const owner = { type: 'user', id: adminUser.id } satisfies ReviewOwner;
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(reviewValues({ owner, status: 'completed', createdAt: timestamp(650) }))
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
+    const baseFilter = filterInput({
+      startDate: timestamp(600),
+      endDate: timestamp(700),
+      limit: 2,
+    });
+    const auditCountBefore = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(
+        and(
+          eq(admin_action_audit_logs.action, 'code_review.export_data.view'),
+          eq(admin_action_audit_logs.actor_id, adminUser.id)
+        )
+      );
+
+    const rows = await caller.admin.codeReviews.getExportData({
+      ...baseFilter,
+      cursor: { createdAt: timestamp(690), id: review.id },
+    });
+    expect(rows).toHaveLength(1);
+
+    const auditCountAfter = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(
+        and(
+          eq(admin_action_audit_logs.action, 'code_review.export_data.view'),
+          eq(admin_action_audit_logs.actor_id, adminUser.id)
+        )
+      );
+    expect(auditCountAfter).toHaveLength(auditCountBefore.length + 1);
+    expect(mockRedisSet).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves microsecond cursor precision across export pages', async () => {
+    const owner = { type: 'user', id: adminUser.id } satisfies ReviewOwner;
+    const newerCreatedAt = '2035-01-10T00:00:00.123456Z';
+    const olderCreatedAt = '2035-01-10T00:00:00.123455Z';
+    await db
+      .insert(cloud_agent_code_reviews)
+      .values([
+        reviewValues({ owner, status: 'completed', createdAt: olderCreatedAt }),
+        reviewValues({ owner, status: 'completed', createdAt: newerCreatedAt }),
+      ]);
+
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
+    const baseFilter = filterInput({
+      startDate: timestamp(-10),
+      endDate: timestamp(10),
+      limit: 1,
+    });
+
+    const firstPage = await caller.admin.codeReviews.getExportData(baseFilter);
+    expect(firstPage).toHaveLength(1);
+    expect(String(firstPage[0]?.created_at)).toContain('.123456');
+
+    const secondPage = await caller.admin.codeReviews.getExportData({
+      ...baseFilter,
+      cursor: {
+        createdAt: String(firstPage[0]?.created_at),
+        id: String(firstPage[0]?.id),
+      },
+    });
+    expect(secondPage).toHaveLength(1);
+    expect(String(secondPage[0]?.created_at)).toContain('.123455');
   });
 
   it('buckets sandbox capacity and delivery failures instead of Other', async () => {
@@ -530,7 +765,7 @@ describe('adminCodeReviewsRouter', () => {
       }),
     ]);
 
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const errors = await caller.admin.codeReviews.getErrorAnalysis(filterInput());
 
     expect(errors.categories).toEqual(
@@ -571,7 +806,7 @@ describe('adminCodeReviewsRouter', () => {
       started_at: timestamp(802),
       completed_at: timestamp(803),
     });
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     for (const retryAccountingMode of ['final_outcome', 'all_attempts'] as const) {
       const errors = await caller.admin.codeReviews.getErrorAnalysis(
         filterInput({ retryAccountingMode })
@@ -610,7 +845,7 @@ describe('adminCodeReviewsRouter', () => {
       }),
     ]);
 
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const categoryNames = (
       await caller.admin.codeReviews.getErrorAnalysis(filterInput())
     ).categories.map(category => category.category);
@@ -638,7 +873,7 @@ describe('adminCodeReviewsRouter', () => {
       }),
     ]);
 
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const errors = await caller.admin.codeReviews.getErrorAnalysis(filterInput());
 
     expect(errors.categories).toEqual(
@@ -661,7 +896,7 @@ describe('adminCodeReviewsRouter', () => {
       }),
     ]);
 
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const errors = await caller.admin.codeReviews.getErrorAnalysis(filterInput());
 
     expect(errors.categories).toEqual(
@@ -696,7 +931,7 @@ describe('adminCodeReviewsRouter', () => {
       reviewValues({ owner, status: 'completed', createdAt: timestamp(730) }),
     ]);
 
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const overview = await caller.admin.codeReviews.getOverviewStats(filterInput());
     const daily = await caller.admin.codeReviews.getDailyStats(filterInput());
     const cancellations = await caller.admin.codeReviews.getCancellationAnalysis(filterInput());
@@ -726,6 +961,34 @@ describe('adminCodeReviewsRouter', () => {
     expect(segmentation.ownershipBreakdown[0]).toMatchObject({ failed: 1 });
   });
 
+  it('classifies whitespace-variant model-not-found messages consistently in cancellation analysis and dashboard stats', async () => {
+    const owner = { type: 'user', id: adminUser.id } satisfies ReviewOwner;
+
+    await db.insert(cloud_agent_code_reviews).values([
+      reviewValues({
+        owner,
+        status: 'failed',
+        createdAt: timestamp(735),
+        errorMessage: 'Model   not found: kilo/retired-model',
+      }),
+    ]);
+
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
+    const cancellations = await caller.admin.codeReviews.getCancellationAnalysis(filterInput());
+    const dashboard = await caller.admin.codeReviews.getDashboardStats(filterInput());
+
+    expect(cancellations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ reason: 'Model no longer available', count: 1 }),
+      ])
+    );
+    expect(dashboard.cancellations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ reason: 'Model no longer available', count: 1 }),
+      ])
+    );
+  });
+
   it('buckets selected-model-unavailable terminal reasons as action required', async () => {
     const owner = { type: 'user', id: adminUser.id } satisfies ReviewOwner;
     const [review] = await db
@@ -752,7 +1015,7 @@ describe('adminCodeReviewsRouter', () => {
       completed_at: timestamp(763),
     });
 
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const finalErrors = await caller.admin.codeReviews.getErrorAnalysis(filterInput());
     const attemptErrors = await caller.admin.codeReviews.getErrorAnalysis(
       filterInput({ retryAccountingMode: 'all_attempts' })
@@ -827,7 +1090,7 @@ describe('adminCodeReviewsRouter', () => {
     ]);
 
     const input = filterInput({ retryAccountingMode: 'all_attempts' });
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const overview = await caller.admin.codeReviews.getOverviewStats(input);
     const daily = await caller.admin.codeReviews.getDailyStats(input);
     const cancellations = await caller.admin.codeReviews.getCancellationAnalysis(input);
@@ -860,7 +1123,7 @@ describe('adminCodeReviewsRouter', () => {
   it('returns ownership wait breakdown and daily trend series', async () => {
     await insertWaitMetricRows();
 
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const segmentation = await caller.admin.codeReviews.getUserSegmentation(filterInput());
     const trend = await caller.admin.codeReviews.getWaitTimeStats(filterInput());
 
@@ -945,7 +1208,7 @@ describe('adminCodeReviewsRouter', () => {
       }),
     ]);
 
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const globalQueue = await caller.admin.codeReviews.getQueueHealthStats(
       filterInput({ retryAccountingMode: 'all_attempts' })
     );
@@ -991,7 +1254,7 @@ describe('adminCodeReviewsRouter', () => {
   });
 
   it('returns zero-valued live queue health when no waiting work exists', async () => {
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
 
     await expect(caller.admin.codeReviews.getQueueHealthStats(filterInput())).resolves.toEqual({
       pendingReviewCount: 0,
@@ -1004,7 +1267,7 @@ describe('adminCodeReviewsRouter', () => {
   });
 
   it('requires admin access for live queue health stats', async () => {
-    const caller = await createSessionCallerForUser(regularUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, regularUser.id);
 
     await expect(caller.admin.codeReviews.getQueueHealthStats(filterInput())).rejects.toThrow(
       'Admin access required'
@@ -1012,7 +1275,7 @@ describe('adminCodeReviewsRouter', () => {
   });
 
   it('requires admin access for wait time stats', async () => {
-    const caller = await createSessionCallerForUser(regularUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, regularUser.id);
 
     await expect(caller.admin.codeReviews.getWaitTimeStats(filterInput())).rejects.toThrow(
       'Admin access required'
@@ -1020,7 +1283,7 @@ describe('adminCodeReviewsRouter', () => {
   });
 
   it('searches organizations by text without requiring a UUID query', async () => {
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
 
     const result = await caller.admin.codeReviews.searchOrganizations({
       query: 'Admin Code Review Wait',
@@ -1030,7 +1293,7 @@ describe('adminCodeReviewsRouter', () => {
   });
 
   it('searches organizations by exact UUID', async () => {
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
 
     const result = await caller.admin.codeReviews.searchOrganizations({
       query: testOrganizationId,
@@ -1040,7 +1303,7 @@ describe('adminCodeReviewsRouter', () => {
   });
 
   it('returns no organizations for whitespace-only search', async () => {
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
 
     const result = await caller.admin.codeReviews.searchOrganizations({ query: '   ' });
 
@@ -1167,7 +1430,7 @@ describe('adminCodeReviewsRouter', () => {
     await insertWaitMetricRows();
     await insertDashboardParityRows();
 
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const inputs: FilterInput[] = [];
     for (const retryAccountingMode of ['final_outcome', 'all_attempts'] as const) {
       inputs.push(
@@ -1241,7 +1504,7 @@ describe('adminCodeReviewsRouter', () => {
 
   it('supports queue health stats with scope-only inputs', async () => {
     await insertWaitMetricRows();
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
 
     const queueHealth = await caller.admin.codeReviews.getQueueHealthStats({
       ownershipType: 'all',
@@ -1252,7 +1515,7 @@ describe('adminCodeReviewsRouter', () => {
 
   it('skips queue health aggregation when includeQueueHealth is false', async () => {
     await insertWaitMetricRows();
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
 
     const dashboard = await caller.admin.codeReviews.getDashboardStats({
       ...filterInput(),
@@ -1266,7 +1529,7 @@ describe('adminCodeReviewsRouter', () => {
   });
 
   it('returns empty dashboard stats for intervals without reviews', async () => {
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     for (const retryAccountingMode of ['final_outcome', 'all_attempts'] as const) {
       const input = filterInput({
         retryAccountingMode,
@@ -1299,7 +1562,7 @@ describe('adminCodeReviewsRouter', () => {
   });
 
   it('enforces date interval validation and admin access on dashboard stats', async () => {
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
 
     await expect(
       caller.admin.codeReviews.getDashboardStats(
@@ -1316,7 +1579,7 @@ describe('adminCodeReviewsRouter', () => {
       )
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
 
-    const regularCaller = await createSessionCallerForUser(regularUser.id);
+    const regularCaller = await createSessionCallerForRouter(testRouter, regularUser.id);
     await expect(regularCaller.admin.codeReviews.getDashboardStats(filterInput())).rejects.toThrow(
       'Admin access required'
     );
@@ -1343,7 +1606,7 @@ describe('adminCodeReviewsRouter', () => {
       created_at: timestamp(601),
     });
 
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
 
     for (const retryAccountingMode of ['final_outcome', 'all_attempts'] as const) {
       const querySpy = jest.spyOn(pool, 'query');
@@ -1416,7 +1679,7 @@ describe('adminCodeReviewsRouter', () => {
       }))
     );
 
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
     const expectedDetails = [...messages].sort().slice(0, 50);
 
     for (const retryAccountingMode of ['final_outcome', 'all_attempts'] as const) {
@@ -1470,7 +1733,7 @@ describe('adminCodeReviewsRouter', () => {
       }))
     );
 
-    const caller = await createSessionCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
 
     for (const retryAccountingMode of ['final_outcome', 'all_attempts'] as const) {
       const input = filterInput({

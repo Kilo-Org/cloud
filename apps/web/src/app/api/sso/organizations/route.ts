@@ -4,7 +4,10 @@ import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { verifyTurnstileJWT } from '@/lib/auth/verify-turnstile-jwt';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import { getAllUserProviders } from '@/lib/user';
-import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  resolveSsoAuthoritiesForDomains,
+  type SsoDomainAuthority,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   SignInDiscoveryRequestSchema,
   SignInDiscoveryResponseSchema,
@@ -73,24 +76,41 @@ export async function POST(request: Request): Promise<NextResponse> {
       userProviders = userProviderInfo.providers;
 
       // User already has WorkOS linked → enforce SSO via their linked domain
-      let checkedHostedDomain: string | null = null;
-      if (userProviderInfo.workosHostedDomain) {
-        checkedHostedDomain = userProviderInfo.workosHostedDomain.trim().toLowerCase();
-        const ssoResponse = await tryGetSSOResponse(userProviderInfo.workosHostedDomain);
-        if (ssoResponse) return ssoResponse;
-
-        warnInSentry('User has workos provider but no active SSO authority', {
-          extra: { workosHostedDomain: userProviderInfo.workosHostedDomain },
-        });
-      }
+      const hostedDomain = userProviderInfo.workosHostedDomain;
+      const checkedHostedDomain = hostedDomain ? hostedDomain.trim().toLowerCase() : null;
 
       // Check if PRIMARY email domain has SSO configured → force WorkOS
       // This prevents SSO bypass via linked personal accounts (gmail, etc.)
       const primaryEmailDomain = getLowerDomainFromEmail(userProviderInfo.primaryEmail);
+      const domainsToCheck: string[] = [];
+      if (hostedDomain) domainsToCheck.push(hostedDomain);
       if (primaryEmailDomain && primaryEmailDomain !== checkedHostedDomain) {
-        const ssoResponse = await tryGetSSOResponse(primaryEmailDomain);
-        if (ssoResponse) {
-          return ssoResponse;
+        domainsToCheck.push(primaryEmailDomain);
+      }
+
+      if (domainsToCheck.length > 0) {
+        const authorities = await resolveSsoAuthoritiesForDomains(domainsToCheck);
+
+        if (hostedDomain) {
+          const ssoResponse = await resolveSsoResponse(
+            hostedDomain,
+            requiredAuthority(authorities, hostedDomain)
+          );
+          if (ssoResponse) return ssoResponse;
+
+          warnInSentry('User has workos provider but no active SSO authority', {
+            extra: { workosHostedDomain: hostedDomain },
+          });
+        }
+
+        if (primaryEmailDomain && primaryEmailDomain !== checkedHostedDomain) {
+          const ssoResponse = await resolveSsoResponse(
+            primaryEmailDomain,
+            requiredAuthority(authorities, primaryEmailDomain)
+          );
+          if (ssoResponse) {
+            return ssoResponse;
+          }
         }
       }
 
@@ -106,7 +126,8 @@ export async function POST(request: Request): Promise<NextResponse> {
     // Check if their email domain has SSO configured
     const domain = getLowerDomainFromEmail(email);
     if (domain) {
-      const ssoResponse = await tryGetSSOResponse(domain);
+      const authorities = await resolveSsoAuthoritiesForDomains([domain]);
+      const ssoResponse = await resolveSsoResponse(domain, requiredAuthority(authorities, domain));
       if (ssoResponse) {
         return ssoResponse;
       }
@@ -142,12 +163,25 @@ export async function POST(request: Request): Promise<NextResponse> {
   }
 }
 
+function requiredAuthority(
+  authorities: Map<string, SsoDomainAuthority>,
+  domain: string
+): SsoDomainAuthority {
+  const authority = authorities.get(domain);
+  if (!authority) {
+    throw new Error(`Missing SSO authority for domain: ${domain}`);
+  }
+  return authority;
+}
+
 /**
  * If the domain has SSO configured, returns a WorkOS response.
  * Returns null if no SSO is configured or if WorkOS organization lookup fails.
  */
-async function tryGetSSOResponse(domain: string): Promise<NextResponse | null> {
-  const authority = await resolveSsoAuthorityForDomain(domain);
+async function resolveSsoResponse(
+  domain: string,
+  authority: SsoDomainAuthority
+): Promise<NextResponse | null> {
   if (authority.status === 'not_required') {
     return null;
   }

@@ -3,8 +3,10 @@ import type {
   GitHubTaskGrant,
   GitHubTaskPolicyFailure,
   GitHubTaskScope,
-} from './github-task-grant.js';
-import type { GitLabCloneUrlFailureReason } from './gitlab-url.js';
+} from './github-task-grant';
+import type { GitLabCloneUrlFailureReason } from './gitlab-url';
+import type { GitLabAuthType } from './gitlab-credential';
+import { githubRepoPathSchema } from './cloud-agent-authority';
 
 export const githubBrokerRejectionProvenanceSchema = z.enum([
   'managed_lookup_miss',
@@ -59,7 +61,20 @@ export type GitHubRepositoryAuthorizationResult = z.infer<
   typeof githubRepositoryAuthorizationResultSchema
 >;
 
-export type GitHubAppType = 'standard' | 'lite';
+/**
+ * Supported GitHub App types.
+ * - 'standard': Full-featured KiloConnect app with read/write permissions
+ * - 'lite': Read-only KiloConnect-Lite app
+ */
+export const GITHUB_APP_TYPES = ['standard', 'lite'] as const;
+
+export type GitHubAppType = (typeof GITHUB_APP_TYPES)[number];
+
+export const GitHubAppTypeSchema = z.enum(GITHUB_APP_TYPES);
+
+export function isGitHubAppType(value: unknown): value is GitHubAppType {
+  return GITHUB_APP_TYPES.some(appType => appType === value);
+}
 
 export type GetTokenForRepoParams = {
   githubRepo: string;
@@ -383,7 +398,7 @@ export type IssueGitLabSessionCapabilitySuccess = {
   instanceHost: string;
   projectPath: string;
   integrationId: string;
-  authType: 'oauth' | 'pat';
+  authType: GitLabAuthType;
   identity: GitLabSessionIdentity;
   source?: GitLabCapabilityCredentialSource;
   glabIsOAuth2: boolean;
@@ -492,14 +507,23 @@ export type RedeemBitbucketSessionCapabilityResult =
   | { success: true; headers: { authorization: string } }
   | { success: false; reason: RedeemBitbucketSessionCapabilityFailureReason };
 
-export type HostedGitHubRepositoryScope = {
-  userId: string;
-  organizationId: string;
-  integrationId: string;
-  primaryRepo: string;
-};
+export const hostedGitHubRepositoryFullNameSchema = githubRepoPathSchema;
 
-export type HostedGitHubRepositoryIdentity = { id: number; fullName: string };
+export const hostedGitHubRepositoryScopeSchema = z.object({
+  userId: z.string().min(1),
+  organizationId: z.uuid().transform(value => value.toLowerCase()),
+  integrationId: z.uuid(),
+  primaryRepo: hostedGitHubRepositoryFullNameSchema,
+});
+export type HostedGitHubRepositoryScope = z.infer<typeof hostedGitHubRepositoryScopeSchema>;
+
+export const hostedGitHubRepositoryIdentitySchema = z
+  .object({
+    id: z.int().positive(),
+    fullName: hostedGitHubRepositoryFullNameSchema,
+  })
+  .strict();
+export type HostedGitHubRepositoryIdentity = z.infer<typeof hostedGitHubRepositoryIdentitySchema>;
 
 export type HostedGitHubRepositoryFailureReason =
   | 'access_denied'

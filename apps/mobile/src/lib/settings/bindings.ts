@@ -1,13 +1,20 @@
 import { ToolFailure } from '@kilocode/harness-sdk';
 import { type MobileRouter } from '@kilocode/trpc/mobile';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
+import { hashKey } from '@tanstack/react-query';
 import { Effect } from 'effect';
 import { z } from 'zod';
 
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   type NotificationCategoryKey,
   type NotificationPreferences,
 } from '@/lib/hooks/agent-push-preference';
+import {
+  isLatestMutationGeneration,
+  nextMutationGeneration,
+} from '@/lib/hooks/mutation-generations';
 import { queryClient } from '@/lib/query-client';
 import { trpcClient } from '@/lib/trpc';
 
@@ -25,6 +32,49 @@ const notificationPreferencesQueryOptions = () =>
  * same cache entry.
  */
 export const NOTIFICATION_PREFERENCES_QUERY_KEY = notificationPreferencesQueryOptions().queryKey;
+
+type NotificationPreferencesUpdate = Parameters<
+  typeof trpcClient.user.setNotificationPreferences.mutate
+>[0];
+
+type CachedNotificationPreferences = NotificationPreferences & Readonly<{ capabilities?: unknown }>;
+
+/**
+ * Write notification preferences through tRPC, then update the shared query
+ * cache from the full row the mutation returns. The read-only `capabilities`
+ * field is not part of the mutation response, so it is kept from the cached
+ * entry. When nothing is cached yet, invalidate so the next read fetches the
+ * full row including capabilities.
+ */
+export async function updateNotificationPreferences(
+  patch: NotificationPreferencesUpdate
+): Promise<void> {
+  // Fence cache publication to the account and write that started this call:
+  // the shared query cache outlives sign-out/account switches, and a slower
+  // older response must not overwrite a newer preference write.
+  const authEpoch = currentAuthEpoch();
+  const generationKey = hashKey(NOTIFICATION_PREFERENCES_QUERY_KEY);
+  const generation = nextMutationGeneration(generationKey);
+  const updated = await trpcClient.user.setNotificationPreferences.mutate(patch);
+  if (
+    !isCurrentAuthEpoch(authEpoch) ||
+    isSignOutActive() ||
+    !isLatestMutationGeneration(generationKey, generation)
+  ) {
+    return;
+  }
+  const cached = queryClient.getQueryData<CachedNotificationPreferences>(
+    NOTIFICATION_PREFERENCES_QUERY_KEY
+  );
+  if (cached === undefined) {
+    await queryClient.invalidateQueries({ queryKey: NOTIFICATION_PREFERENCES_QUERY_KEY });
+    return;
+  }
+  queryClient.setQueryData<CachedNotificationPreferences>(NOTIFICATION_PREFERENCES_QUERY_KEY, {
+    ...cached,
+    ...updated,
+  });
+}
 
 /** A missing cache entry is not the user's preference; fetch the server's value. */
 export function readNotificationPreferences(): Effect.Effect<NotificationPreferences, ToolFailure> {
@@ -224,8 +274,7 @@ export function notificationBooleanSetting(
       const next = parsed.data;
       const writeNext = Effect.tryPromise({
         try: async () => {
-          await trpcClient.user.setNotificationPreferences.mutate({ [key]: next });
-          await queryClient.invalidateQueries({ queryKey: NOTIFICATION_PREFERENCES_QUERY_KEY });
+          await updateNotificationPreferences({ [key]: next });
           return changed(name, String(next));
         },
         catch: error => failure(`Could not change ${name}: ${String(error)}`),

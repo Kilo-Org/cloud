@@ -25,9 +25,15 @@ import {
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter } from '@/routers/router-test-caller';
+import { codeReviewAnalyticsRouter } from './code-review-analytics-router';
 import * as analyticsContracts from '@/lib/code-reviews/analytics/contracts';
 import type { CodeReviewAnalyticsManifest } from '@/lib/code-reviews/analytics/contracts';
+
+const testRouter = createTRPCRouter({
+  codeReviews: createTRPCRouter({ analytics: codeReviewAnalyticsRouter }),
+});
 
 const randomSha = () => `${crypto.randomUUID().replaceAll('-', '')}00000000`;
 
@@ -305,7 +311,7 @@ describe('Code Reviewer analytics router', () => {
       owner: { type: 'user', id: outsiderId, userId: outsiderId },
     });
 
-    const memberCaller = await createCallerForUser(memberId);
+    const memberCaller = await createCallerForRouter(testRouter, memberId);
     const dashboard = await memberCaller.codeReviews.analytics.getDashboard({
       organizationId,
       platform: 'github',
@@ -445,7 +451,7 @@ describe('Code Reviewer analytics router', () => {
   it('counts an enrolled completion without a result as missing coverage', async () => {
     const repository = `analytics/missing-${crypto.randomUUID()}`;
     await completeEnrolledReviewWithoutAnalyticsResult(repository);
-    const memberCaller = await createCallerForUser(memberId);
+    const memberCaller = await createCallerForRouter(testRouter, memberId);
 
     const dashboard = await memberCaller.codeReviews.analytics.getDashboard({
       organizationId,
@@ -516,7 +522,7 @@ describe('Code Reviewer analytics router', () => {
       ],
     });
 
-    const memberCaller = await createCallerForUser(memberId);
+    const memberCaller = await createCallerForRouter(testRouter, memberId);
     const dashboard = await memberCaller.codeReviews.analytics.getDashboard({
       organizationId,
       platform: 'github',
@@ -556,7 +562,7 @@ describe('Code Reviewer analytics router', () => {
       attempts: [{ status: 'completed', completedAt: inWindow }],
     });
 
-    const memberCaller = await createCallerForUser(memberId);
+    const memberCaller = await createCallerForRouter(testRouter, memberId);
     const dashboard = await memberCaller.codeReviews.analytics.getDashboard({
       organizationId,
       platform: 'github',
@@ -620,7 +626,7 @@ describe('Code Reviewer analytics router', () => {
   });
 
   it('requires organization scope for reads and settings changes', async () => {
-    const caller = await createCallerForUser(ownerId);
+    const caller = await createCallerForRouter(testRouter, ownerId);
 
     await expect(
       caller.codeReviews.analytics.getDashboard({
@@ -637,9 +643,9 @@ describe('Code Reviewer analytics router', () => {
   });
 
   it('allows owner toggles while rejecting member mutation and non-member reads', async () => {
-    const memberCaller = await createCallerForUser(memberId);
-    const ownerCaller = await createCallerForUser(ownerId);
-    const outsiderCaller = await createCallerForUser(outsiderId);
+    const memberCaller = await createCallerForRouter(testRouter, memberId);
+    const ownerCaller = await createCallerForRouter(testRouter, ownerId);
+    const outsiderCaller = await createCallerForRouter(testRouter, outsiderId);
 
     await expect(
       memberCaller.codeReviews.analytics.setEnabled({

@@ -3,11 +3,11 @@ import 'server-only';
 
 import {
   canManageOrganization,
+  isOrganizationGroupsEnabled,
   ORGANIZATION_BILLING_ROLES,
   ORGANIZATION_MANAGE_ROLES,
 } from '@kilocode/app-shared/organizations';
 import {
-  ai_gateway_config,
   organization_default_policy_links,
   organization_group_memberships,
   organization_group_policy_links,
@@ -18,12 +18,11 @@ import {
   organizations,
   type Organization,
 } from '@kilocode/db/schema';
-import {
-  isOrganizationFeatureEnabled,
-  parseOrganizationFeatures,
-  readOrganizationFeatures,
-} from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  activeOrganizationAccessSql,
+  directOrganizationMembershipCondition,
+} from '@kilocode/worker-utils/organization-membership';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
   bumpOrganizationGroupPolicyRevision,
@@ -49,10 +48,7 @@ import {
   PERMISSION_POLICY_MAX_AGE_SECONDS,
   type PermissionPolicyExecutionOs,
 } from './permission-policy.schema';
-import {
-  assertOrganizationPermissionPolicyWriteEnabled,
-  isOrganizationPermissionPolicyEnabled,
-} from './permission-policy.server';
+import { assertOrganizationPermissionPolicyWriteEnabled } from './permission-policy.server';
 
 type StoredPolicy = typeof organization_named_policies.$inferSelect;
 type PolicyKind = NamedPolicyV2Document['kind'];
@@ -125,7 +121,10 @@ async function assertAdmin(
   }
   const membership = await getMembership(tx, organizationId, actor.id);
   const roles = write ? ORGANIZATION_MANAGE_ROLES : ORGANIZATION_BILLING_ROLES;
-  if (membership?.plan !== 'enterprise' || !roles.some(role => role === membership.role)) {
+  if (
+    !isOrganizationGroupsEnabled(membership?.plan) ||
+    !roles.some(role => role === membership.role)
+  ) {
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'Named policy administration is not available.',
@@ -357,15 +356,8 @@ async function assertAttachedPoliciesFit(tx: DrizzleTransaction, organizationId:
   }
 }
 
-function memberPolicyState(
-  membership: { plan: Organization['plan'] },
-  features: Awaited<ReturnType<typeof readOrganizationFeatures>>,
-  organizationId: string
-) {
-  return (
-    membership.plan === 'enterprise' &&
-    isOrganizationFeatureEnabled(features, 'org_permission_policy', organizationId)
-  );
+function memberPolicyState(membership: { plan: Organization['plan'] }) {
+  return isOrganizationGroupsEnabled(membership.plan);
 }
 
 const memberAttachedPoliciesSchema = z.array(
@@ -427,17 +419,20 @@ function validateMemberSnapshot(
 
 /**
  * Resolves one member's policy in a single primary statement: PostgreSQL gives
- * the statement one MVCC snapshot, so plan, revision, gateway features and
- * attachments agree without a transaction or follow-up reads. The enterprise
- * gate means non-enterprise rows never execute the attachment subquery, and
- * attachments are parsed only for managed organizations.
+ * the statement one MVCC snapshot, so plan, revision and attachments agree
+ * without a transaction or follow-up reads. The enterprise gate means
+ * non-enterprise rows never execute the attachment subquery, and attachments
+ * are parsed only for managed organizations.
  */
+export type MemberPolicyMembershipAccess = 'direct' | 'effective';
+
 export async function getNamedPolicyV2MemberSnapshot(
   params: MemberPolicyScope & {
     executionOs?: PermissionPolicyExecutionOs;
+    membershipAccess?: MemberPolicyMembershipAccess;
   }
 ) {
-  const { organizationId, kiloUserId, executionOs } = params;
+  const { organizationId, kiloUserId, executionOs, membershipAccess = 'direct' } = params;
   const attached = sql<unknown>`CASE
     WHEN ${organizations.plan} = 'enterprise' THEN COALESCE((
       SELECT json_agg(
@@ -460,7 +455,7 @@ export async function getNamedPolicyV2MemberSnapshot(
           ON ${organization_group_policy_links.organization_id} = ${organization_group_memberships.organization_id}
           AND ${organization_group_policy_links.group_id} = ${organization_group_memberships.group_id}
         WHERE ${organization_group_memberships.organization_id} = ${organizations.id}
-          AND ${organization_group_memberships.kilo_user_id} = ${organization_memberships.kilo_user_id}
+          AND ${organization_group_memberships.kilo_user_id} = ${kiloUserId}
       ) AS attached
       LEFT JOIN ${organization_named_policies} AS policies
         ON policies.organization_id = ${organizations.id}
@@ -468,38 +463,41 @@ export async function getNamedPolicyV2MemberSnapshot(
     ), '[]'::json)
     ELSE '[]'::json
   END`;
+  const membershipCondition =
+    membershipAccess === 'effective'
+      ? activeOrganizationAccessSql(organizations.id, kiloUserId)
+      : sql`EXISTS (
+          SELECT 1 FROM ${organization_memberships}
+          WHERE ${directOrganizationMembershipCondition({ organizationId, kiloUserId })}
+        )`;
   const [state] = await db
     .select({
       plan: organizations.plan,
       policyRevision: organization_group_policy_settings.policy_revision,
-      gatewayConfig: ai_gateway_config.config,
       attached,
     })
-    .from(organization_memberships)
-    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
+    .from(organizations)
     .leftJoin(
       organization_group_policy_settings,
-      eq(
-        organization_group_policy_settings.organization_id,
-        organization_memberships.organization_id
-      )
+      eq(organization_group_policy_settings.organization_id, organizations.id)
     )
-    .leftJoin(ai_gateway_config, eq(ai_gateway_config.id, 1))
     .where(
       and(
-        eq(organization_memberships.organization_id, organizationId),
-        eq(organization_memberships.kilo_user_id, kiloUserId),
-        isNull(organizations.deleted_at)
+        eq(organizations.id, organizationId),
+        isNull(organizations.deleted_at),
+        membershipCondition
       )
     );
   if (!state) {
     throw new TRPCError({
       code: 'UNAUTHORIZED',
-      message: 'Direct organization membership is required.',
+      message:
+        membershipAccess === 'effective'
+          ? 'Organization membership is required.'
+          : 'Direct organization membership is required.',
     });
   }
-  const features = parseOrganizationFeatures(state.gatewayConfig);
-  const managed = memberPolicyState({ plan: state.plan }, features, organizationId);
+  const managed = memberPolicyState({ plan: state.plan });
   const policyRevision = state.policyRevision ?? 0;
   if (!managed) {
     return validateMemberSnapshot(organizationId, policyRevision, false, [], executionOs);
@@ -540,8 +538,7 @@ export async function assertNamedPolicyMembersCompatible(
       message: 'Direct organization membership is required.',
     });
   }
-  const features = await readOrganizationFeatures(tx);
-  if (!memberships.some(({ plan }) => memberPolicyState({ plan }, features, organizationId))) {
+  if (!memberships.some(({ plan }) => memberPolicyState({ plan }))) {
     return;
   }
   const policyRevision = await getRevision(tx, organizationId);
@@ -616,7 +613,6 @@ export async function assertNamedPolicyMembersCompatible(
 
 export type ClientProfileSnapshotRow = {
   organization: Pick<Organization, 'id' | 'plan'>;
-  permissionPolicyState: 'managed' | 'unmanaged' | 'invalid';
   attachedClientConfigurationPolicies: readonly OrganizationLockPolicyInput[];
 };
 
@@ -628,18 +624,10 @@ export type ClientProfileSnapshotRow = {
  * document in an unmanaged organization cannot poison the response.
  */
 export function resolveNamedPolicyClientContext(rows: readonly ClientProfileSnapshotRow[]) {
-  const enrollment = rows.map(({ organization: { id, plan }, permissionPolicyState }) => {
-    if (permissionPolicyState === 'invalid') {
-      throw new TRPCError({
-        code: 'INTERNAL_SERVER_ERROR',
-        message: 'Gateway organization features configuration is invalid.',
-      });
-    }
-    return {
-      id,
-      managed: plan === 'enterprise' && permissionPolicyState === 'managed',
-    };
-  });
+  const enrollment = rows.map(({ organization: { id, plan } }) => ({
+    id,
+    managed: isOrganizationGroupsEnabled(plan),
+  }));
   const managedIds = new Set(enrollment.filter(({ managed }) => managed).map(({ id }) => id));
   const lockedOrganizationIds = new Set<string>();
   for (const row of rows) {
@@ -668,17 +656,7 @@ export async function listNamedOrganizationPolicies(access: AdminAccess) {
   return await db.transaction(async tx => {
     const { organizationId } = access;
     const role = await assertAdmin(tx, access, false);
-    const managed = await isOrganizationPermissionPolicyEnabled(organizationId, tx);
     const policyRevision = await getRevision(tx, organizationId);
-    if (!managed)
-      return {
-        managed,
-        writesEnabled: false,
-        organizationLocksEnabled: false,
-        activeSchemaVersion: 2 as const,
-        policyRevision,
-        policies: [],
-      };
     const attachments = await readAttachments(tx, organizationId);
     const rows = await tx
       .select(namedPolicyMetadataColumns)
@@ -692,7 +670,7 @@ export async function listNamedOrganizationPolicies(access: AdminAccess) {
       else scopes.set(policyId, [scope]);
     }
     return {
-      managed,
+      managed: true,
       writesEnabled: canManageOrganization(role),
       organizationLocksEnabled: true,
       activeSchemaVersion: 2 as const,
@@ -710,11 +688,7 @@ export async function getNamedOrganizationPolicy(access: AdminAccess, policyId: 
   return await db.transaction(async tx => {
     const { organizationId } = access;
     const role = await assertAdmin(tx, access, false);
-    const managed = await isOrganizationPermissionPolicyEnabled(organizationId, tx);
     const policyRevision = await getRevision(tx, organizationId);
-    if (!managed) {
-      throw new TRPCError({ code: 'NOT_FOUND', message: 'Named policy not found.' });
-    }
     const [row] = await tx
       .select({
         ...namedPolicyMetadataColumns,
@@ -731,7 +705,7 @@ export async function getNamedOrganizationPolicy(access: AdminAccess, policyId: 
     const parsed = parseActiveStoredPolicy(row);
     const { document: _document, ...metadata } = row;
     return {
-      managed,
+      managed: true,
       writesEnabled: canManageOrganization(role),
       organizationLocksEnabled: true,
       activeSchemaVersion: 2 as const,
@@ -1184,9 +1158,7 @@ export async function getNamedPolicyDiagnostics(
     await assertAdmin(tx, access, false);
     const membership = await getMembership(tx, organizationId, params.kiloUserId);
     if (!membership) throw new TRPCError({ code: 'NOT_FOUND', message: 'Member not found.' });
-    const managed =
-      membership.plan === 'enterprise' &&
-      (await isOrganizationPermissionPolicyEnabled(organizationId, tx));
+    const managed = memberPolicyState(membership);
     const policyRevision = await getRevision(tx, organizationId);
     if (!managed) {
       return {

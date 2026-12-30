@@ -1697,6 +1697,37 @@
       "description_other": "Naka-enable ang Tagasuri ng code para sa iyong iba pang mga napiling repository. Hindi ma-set up ang mga repository sa ibaba at inalis ang mga ito mula sa iyong seleksyon:",
       "toast_one": "Naka-enable ang Tagasuri ng code; na-off ang {{count}} repository. Suriin ang mga detalye sa ibaba.",
       "title_one": "Na-off ang {{count}} repository habang ine-enable ang Tagasuri ng code"
+    },
+    "compute": {
+      "description": "Piliin ang makina kung saan tumatakbo ang bawat pagsusuri ng code. Ginagamit ng Kilo default ang dedikadong compute para sa pagsusuri.",
+      "kiloDefaultDescription": "Dedikadong compute para sa pagsusuri",
+      "rowTitle": "Alokasyon",
+      "rowLabel": "Compute: {{value}}",
+      "savedUnavailable": "Hindi magagamit ang naka-save na alokasyon ng compute. Pumili ng Kilo default o iba pang opsyon.",
+      "loadFailed": "Hindi ma-load ang mga opsyon sa compute.",
+      "reason": {
+        "kiloHosted": "Hindi available ang mga laki ng container na naka-host sa Kilo para sa mga pagsusuri ng code. Pumili ng Kilo default o isang BYOC allocation.",
+        "unsupportedProvider": "Hindi available ang compute provider na ito para sa mga pagsusuri ng code. Pumili ng Kilo default o isang sinusuportahang BYOC allocation.",
+        "disabled": "Hindi naka-enable ang pagpili ng compute para sa organisasyong ito.",
+        "notOffered": "Hindi na inaalok ang compute allocation na ito."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Hindi available ang napiling compute",
+      "fallbackDefaultReason": "Hindi available ang napiling alokasyon ng compute.",
+      "fallbackRunsOnDefault": "Tumatakbo ang mga pagsusuri ng code sa default na compute ng Kilo.",
+      "byocTitle": "Ginagamit ng mga pagsusuri ng code ang iyong cloud compute",
+      "byocDescription": "Bawat pagsusuri ng code ay tumatakbo sa {{compute}}. Sinisingil ng iyong cloud provider ang compute na iyon sa iyong account; ang mga credit ng Kilo ay sumasaklaw sa paggamit ng model lamang.",
+      "errorTitle": "Hindi available ang pagpepresyo ng Cloud Agent",
+      "errorDescription": "Gumagamit ang mga pagsusuri ng code ng Cloud Agents. Hindi namin ma-verify ang pagsingil ng compute para sa account na ito.",
+      "policyTitle": "Compute para sa pagsusuri ng code",
+      "policyIncluded": "Kasama",
+      "policyRollout": "Walang singil (rollout)",
+      "policyUnavailable": "Hindi available para sa mga pagsusuri ng code",
+      "paidTitle": "Gumagamit ang mga pagsusuri ng code ng bayad na Cloud Agents",
+      "paidDescription": "Bawat pagsusuri ng code ay gumagamit ng compute ng Cloud Agent, isang bayad na resource.",
+      "paidUsage": "Paggamit ng compute: {{rate}}. Ang mga gastos sa compute ay sinisingil sa iyong mga credit ng Kilo, hiwalay sa paggamit ng model.",
+      "priceUnavailable": "Hindi available ang presyo"
     }
   },
   "securityAgent": {
@@ -5091,7 +5122,8 @@
     "metadataFailureProvider": "error ng provider",
     "metadataFailureTool": "error ng tool",
     "metadataStopped": "Inihinto ang huling turn",
-    "metadataFailureOther": "hindi tinukoy na error"
+    "metadataFailureOther": "hindi tinukoy na error",
+    "capped": "Ipinapakita ang mga pinakabagong briefing."
   },
   "systemSearch": {
     "couldNotOpenResult": "Hindi mabuksan ang resulta ng paghahanap na ito"
@@ -5257,6 +5289,7 @@
     "triggers": {
       "title": "Mga pampapagana at webhook",
       "subtitle": "Gawing awtomatiko ang mga pagtakbo ng Cloud Agent mula sa tawag na webhook o iskedyul.",
+      "capped": "Ipinapakita ang mga pinakabagong pampapagana.",
       "new": "Bagong pampapagana",
       "create": "Gumawa ng pampapagana",
       "emptyTitle": "Wala pang pampapagana",
@@ -5478,7 +5511,24 @@
     "enableNewModels": "I-on ang mga bagong modelo bilang default",
     "enableNewModelsNote": "Magagamit ng mga miyembro ang mga bagong modelo sa sandaling mag-alok ang isang naka-on na provider ng mga ito.",
     "disableNewModelsNote": "Mananatiling naka-disable ang mga bagong modelo hangga't hindi ini-enable ng isang admin ang mga ito sa tab ng Mga modelo. Nakalista ang bawat bagong modelo sa audit log.",
-    "newModelsAutoTierRefusal": "Palitan ang anumang tier ng Organization Auto na ginagamit bilang route o fallback bago i-disable ang mga bagong modelo bilang default."
+    "newModelsAutoTierRefusal": "Palitan ang anumang tier ng Organization Auto na ginagamit bilang route o fallback bago i-disable ang mga bagong modelo bilang default.",
+    "providersFilteredEmpty": "Walang provider na tumutugma sa mga filter na ito.",
+    "providerFiltersTitle": "Mga filter ng provider",
+    "providerFiltersOpen": "Mga filter",
+    "providerFilterNoTraining": "Walang training",
+    "providerFilterZdr": "Walang retention ng data (ZDR)",
+    "providerFilterReported": "Iniulat",
+    "providerFilterNotGuaranteed": "Hindi garantisado",
+    "providerFilterLocation": "Punong tanggapan",
+    "providerFilterLocationEmpty": "Walang available na impormasyon tungkol sa punong tanggapan.",
+    "providerFilterChipNoTraining": "Walang training: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Lokasyon: {{value}}",
+    "providerFilterRemove": "Alisin ang {{filter}}",
+    "providerMetadataError": "Hindi ma-load ang mga detalye ng provider.",
+    "providerMetadataErrorDescription": "Subukang muli para makita ang mga badge ng policy at mga filter ng punong tanggapan.",
+    "providerBadgeSafetyOnly": "Kaligtasan lang",
+    "providerBadgeByokRequired": "Kailangan ng BYOK"
   },
   "settingsSearch": {
     "placeholder": "Maghanap sa mga kagustuhan",
@@ -5511,7 +5561,14 @@
     "billingDateRenewsAt": "Mag-renew sa",
     "attentionPastDue": "Kailangan ang pag-recover ng bayad bago ang {{date}}.",
     "attentionPendingCancellation": "Mananatiling aktibo ang access hanggang {{date}}.",
-    "staleRefresh": "Hindi ma-refresh ang iyong mga Coding Plan."
+    "staleRefresh": "Hindi ma-refresh ang iyong mga Coding Plan.",
+    "cancelDialogTitle": "Kanselahin ang {{plan}}?",
+    "cancelDialogMessage": "Mananatiling aktibo ang iyong subscription sa {{plan}} hanggang {{date}}. Sa puntong iyon, hihinto ang pagsingil, tatanggalin ng Kilo ang naka-install na {{provider}} key kung hindi mo pa ito napapalitan, at babawiin ang credential na inisyu para sa subscription na ito.",
+    "cancelAtPeriodEnd": "Kanselahin sa katapusan ng periodo",
+    "keepSubscription": "Panatilihin ang subscription",
+    "cancelled": "Makakansela ang subscription sa Coding Plan sa katapusan ng periodo",
+    "detailEmptyTitle": "Hindi natagpuan ang subscription",
+    "detailEmptyDescription": "Hindi na available ang subscription sa Coding Plan na ito."
   },
   "ssh": {
     "title": "SSH",

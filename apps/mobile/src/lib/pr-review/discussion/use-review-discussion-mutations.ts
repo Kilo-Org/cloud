@@ -257,6 +257,49 @@ function reconcileDiscussionCaches(
   void reconcileFirstPage(queryClient, keys.threadsFilter.queryKey);
 }
 
+// A target-scoped generation key lets a successful write re-assert its own
+// optimistic view even when a newer mutation on another thread/comment has
+// started. The older write's re-assertion is idempotent and target-scoped, so
+// it cannot overwrite the newer mutation's unrelated entity.
+function discussionTargetGenerationKey(generationKey: string, ...target: string[]): string {
+  return `${generationKey}:target:${JSON.stringify(target)}`;
+}
+
+// Re-assert one target's optimistic state after its write commits. A fetch
+// that was in flight when the write settled may have carried committed
+// content from another mutation (a reply/PR-comment reconcile, a failed
+// mutation's recovery reconcile, or a comment edit/delete reconcile). Cancel
+// it so stale server state cannot overwrite the optimistic target, then
+// re-trigger the reconcile when one was in flight so that committed content
+// is not lost with the cancelled fetch.
+async function settleOptimisticDiscussionSuccess(params: {
+  queryClient: ReturnType<typeof useQueryClient>;
+  keys: { threadsFilter: { queryKey: readonly unknown[] } };
+  targetKey: string;
+  targetGeneration: number;
+  apply: () => void;
+}): Promise<void> {
+  const { queryClient, keys, targetKey, targetGeneration, apply } = params;
+  if (!isLatestMutationGeneration(targetKey, targetGeneration)) {
+    return;
+  }
+  const hadInFlightFetch = queryClient
+    .getQueryCache()
+    .findAll({ queryKey: keys.threadsFilter.queryKey })
+    .some(query => query.state.fetchStatus !== 'idle');
+  await queryClient.cancelQueries(keys.threadsFilter);
+  if (!isLatestMutationGeneration(targetKey, targetGeneration)) {
+    if (hadInFlightFetch) {
+      reconcileDiscussionCaches(queryClient, keys);
+    }
+    return;
+  }
+  apply();
+  if (hadInFlightFetch) {
+    reconcileDiscussionCaches(queryClient, keys);
+  }
+}
+
 // The surfaces that own a discussion composer/reply input.
 type DiscussionErrorSurface = 'reply' | 'pr-comment';
 
@@ -510,18 +553,21 @@ function useResolveToggleMutation(
     onMutate: async ({ threadId }) => {
       await queryClient.cancelQueries(keys.threadsFilter);
       const generation = nextMutationGeneration(keys.generationKey);
+      const targetGeneration = nextMutationGeneration(
+        discussionTargetGenerationKey(keys.generationKey, 'resolve', threadId)
+      );
       if (scope.ref.platform === 'github') {
         const previous = queryClient.getQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter);
         queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter, old =>
           applyResolveToggle(old, threadId, resolved)
         );
-        return { previous, generation };
+        return { previous, generation, targetGeneration };
       }
       const previous = queryClient.getQueriesData<ProviderThreadsCache>(keys.threadsFilter);
       queryClient.setQueriesData<ProviderThreadsCache>(keys.threadsFilter, old =>
         applyProviderResolveToggle(old, threadId, resolved)
       );
-      return { previous, generation };
+      return { previous, generation, targetGeneration };
     },
     onError: (error, _input, context) => {
       if (context?.previous && isLatestMutationGeneration(keys.generationKey, context.generation)) {
@@ -540,22 +586,23 @@ function useResolveToggleMutation(
     // the optimistic cache. Cancel any in-flight refetch and re-assert the
     // idempotent resolve result without forcing a page-one refetch on success.
     onSuccess: async (_data, { threadId }, context) => {
-      if (!isLatestMutationGeneration(keys.generationKey, context.generation)) {
-        return;
-      }
-      await queryClient.cancelQueries(keys.threadsFilter);
-      if (!isLatestMutationGeneration(keys.generationKey, context.generation)) {
-        return;
-      }
-      if (scope.ref.platform === 'github') {
-        queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter, old =>
-          applyResolveToggle(old, threadId, resolved)
-        );
-      } else {
-        queryClient.setQueriesData<ProviderThreadsCache>(keys.threadsFilter, old =>
-          applyProviderResolveToggle(old, threadId, resolved)
-        );
-      }
+      await settleOptimisticDiscussionSuccess({
+        queryClient,
+        keys,
+        targetKey: discussionTargetGenerationKey(keys.generationKey, 'resolve', threadId),
+        targetGeneration: context.targetGeneration,
+        apply: () => {
+          if (scope.ref.platform === 'github') {
+            queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter, old =>
+              applyResolveToggle(old, threadId, resolved)
+            );
+          } else {
+            queryClient.setQueriesData<ProviderThreadsCache>(keys.threadsFilter, old =>
+              applyProviderResolveToggle(old, threadId, resolved)
+            );
+          }
+        },
+      });
     },
   });
 }
@@ -620,6 +667,15 @@ export function useAddReactionMutation(threadId: string, ref?: ProviderPrRef) {
       onMutate: async ({ commentNodeId, content }) => {
         await queryClient.cancelQueries(keys.threadsFilter);
         const generation = nextMutationGeneration(keys.generationKey);
+        const targetGeneration = nextMutationGeneration(
+          discussionTargetGenerationKey(
+            keys.generationKey,
+            'reaction',
+            threadId,
+            commentNodeId,
+            content
+          )
+        );
         const previous = queryClient.getQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter);
         queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter, old =>
           applyReactionToggle({
@@ -629,7 +685,7 @@ export function useAddReactionMutation(threadId: string, ref?: ProviderPrRef) {
             content: content as ReviewReactionContent,
           })
         );
-        return { previous, generation };
+        return { previous, generation, targetGeneration };
       },
       onError: (error, _input, context) => {
         if (
@@ -644,22 +700,29 @@ export function useAddReactionMutation(threadId: string, ref?: ProviderPrRef) {
         reconcileDiscussionCaches(queryClient, keys);
       },
       onSuccess: async (_data, { commentNodeId, content }, context) => {
-        if (!isLatestMutationGeneration(keys.generationKey, context.generation)) {
-          return;
-        }
-        await queryClient.cancelQueries(keys.threadsFilter);
-        if (!isLatestMutationGeneration(keys.generationKey, context.generation)) {
-          return;
-        }
-        queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter, old =>
-          applyReactionState({
-            data: old,
+        await settleOptimisticDiscussionSuccess({
+          queryClient,
+          keys,
+          targetKey: discussionTargetGenerationKey(
+            keys.generationKey,
+            'reaction',
             threadId,
             commentNodeId,
-            content: content as ReviewReactionContent,
-            viewerHasReacted: true,
-          })
-        );
+            content
+          ),
+          targetGeneration: context.targetGeneration,
+          apply: () => {
+            queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter, old =>
+              applyReactionState({
+                data: old,
+                threadId,
+                commentNodeId,
+                content: content as ReviewReactionContent,
+                viewerHasReacted: true,
+              })
+            );
+          },
+        });
       },
       // The reaction DTO carries only {commentNodeId, content}; the owning
       // threadId comes from the hook closure, so scope.id serializes network
@@ -682,6 +745,15 @@ export function useRemoveReactionMutation(threadId: string, ref?: ProviderPrRef)
       onMutate: async ({ commentNodeId, content }) => {
         await queryClient.cancelQueries(keys.threadsFilter);
         const generation = nextMutationGeneration(keys.generationKey);
+        const targetGeneration = nextMutationGeneration(
+          discussionTargetGenerationKey(
+            keys.generationKey,
+            'reaction',
+            threadId,
+            commentNodeId,
+            content
+          )
+        );
         const previous = queryClient.getQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter);
         queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter, old =>
           applyReactionToggle({
@@ -691,7 +763,7 @@ export function useRemoveReactionMutation(threadId: string, ref?: ProviderPrRef)
             content: content as ReviewReactionContent,
           })
         );
-        return { previous, generation };
+        return { previous, generation, targetGeneration };
       },
       onError: (error, _input, context) => {
         if (
@@ -706,22 +778,29 @@ export function useRemoveReactionMutation(threadId: string, ref?: ProviderPrRef)
         reconcileDiscussionCaches(queryClient, keys);
       },
       onSuccess: async (_data, { commentNodeId, content }, context) => {
-        if (!isLatestMutationGeneration(keys.generationKey, context.generation)) {
-          return;
-        }
-        await queryClient.cancelQueries(keys.threadsFilter);
-        if (!isLatestMutationGeneration(keys.generationKey, context.generation)) {
-          return;
-        }
-        queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter, old =>
-          applyReactionState({
-            data: old,
+        await settleOptimisticDiscussionSuccess({
+          queryClient,
+          keys,
+          targetKey: discussionTargetGenerationKey(
+            keys.generationKey,
+            'reaction',
             threadId,
             commentNodeId,
-            content: content as ReviewReactionContent,
-            viewerHasReacted: false,
-          })
-        );
+            content
+          ),
+          targetGeneration: context.targetGeneration,
+          apply: () => {
+            queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter, old =>
+              applyReactionState({
+                data: old,
+                threadId,
+                commentNodeId,
+                content: content as ReviewReactionContent,
+                viewerHasReacted: false,
+              })
+            );
+          },
+        });
       },
       // The reaction DTO carries only {commentNodeId, content}; the owning
       // threadId comes from the hook closure, so scope.id serializes network

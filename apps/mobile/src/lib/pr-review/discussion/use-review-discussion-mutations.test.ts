@@ -1438,6 +1438,284 @@ describe('discussion cache reconcile (real QueryClient)', () => {
     unsubscribe();
     client.clear();
   });
+
+  it('a stale successful resolve does not overwrite a newer unresolve on the same thread', async () => {
+    const { QueryClient, InfiniteQueryObserver } =
+      await vi.importActual<typeof ReactQuery>('@tanstack/react-query');
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClientOverride = client;
+    const observer = new InfiniteQueryObserver(client, {
+      queryKey: THREADS_KEY,
+      queryFn: () => ({ threads: [{ threadId: 't1', isResolved: false, comments: [] }] }),
+      initialPageParam: 0,
+      getNextPageParam: () => null,
+      maxPages: 5,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    await observer.refetch();
+    const resolved = () =>
+      (
+        observer.getCurrentResult().data?.pages[0] as
+          | { threads: { isResolved: boolean }[] }
+          | undefined
+      )?.threads[0]?.isResolved;
+
+    const resolveOpts = captureOptions(() => useResolveThreadMutation(GITHUB_REF));
+    const resolveContext = await resolveOpts.onMutate?.({ threadId: 't1' });
+    const unresolveOpts = captureOptions(() => useUnresolveThreadMutation(GITHUB_REF));
+    const unresolveContext = await unresolveOpts.onMutate?.({ threadId: 't1' });
+    expect(resolved()).toBe(false);
+
+    await resolveOpts.onSuccess?.(undefined, { threadId: 't1' }, resolveContext);
+    expect(resolved()).toBe(false);
+
+    await unresolveOpts.onSuccess?.(undefined, { threadId: 't1' }, unresolveContext);
+    expect(resolved()).toBe(false);
+
+    unsubscribe();
+    client.clear();
+  });
+
+  it('re-asserts a successful mutation after a newer mutation on another thread starts', async () => {
+    const { QueryClient, InfiniteQueryObserver } =
+      await vi.importActual<typeof ReactQuery>('@tanstack/react-query');
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClientOverride = client;
+    const observer = new InfiniteQueryObserver(client, {
+      queryKey: THREADS_KEY,
+      queryFn: () => ({
+        threads: [
+          { threadId: 't1', isResolved: false, comments: [] },
+          { threadId: 't2', isResolved: false, comments: [] },
+        ],
+      }),
+      initialPageParam: 0,
+      getNextPageParam: () => null,
+      maxPages: 5,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    await observer.refetch();
+    const resolved = (threadId: string) =>
+      (
+        observer.getCurrentResult().data?.pages[0] as
+          | { threads: { threadId: string; isResolved: boolean }[] }
+          | undefined
+      )?.threads.find(thread => thread.threadId === threadId)?.isResolved;
+
+    const firstOpts = captureOptions(() => useResolveThreadMutation(GITHUB_REF));
+    const firstContext = await firstOpts.onMutate?.({ threadId: 't1' });
+    const secondOpts = captureOptions(() => useResolveThreadMutation(GITHUB_REF));
+    const secondContext = await secondOpts.onMutate?.({ threadId: 't2' });
+    await observer.refetch();
+    expect(resolved('t1')).toBe(false);
+    expect(resolved('t2')).toBe(false);
+
+    await firstOpts.onSuccess?.(undefined, { threadId: 't1' }, firstContext);
+    expect(resolved('t1')).toBe(true);
+    expect(resolved('t2')).toBe(false);
+
+    await secondOpts.onSuccess?.(undefined, { threadId: 't2' }, secondContext);
+    expect(resolved('t2')).toBe(true);
+
+    unsubscribe();
+    client.clear();
+  });
+
+  it('a stale successful reaction does not overwrite a newer reaction on the same comment', async () => {
+    const { QueryClient, InfiniteQueryObserver } =
+      await vi.importActual<typeof ReactQuery>('@tanstack/react-query');
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClientOverride = client;
+    const observer = new InfiniteQueryObserver(client, {
+      queryKey: THREADS_KEY,
+      queryFn: () => ({
+        threads: [
+          {
+            threadId: 't1',
+            isResolved: false,
+            comments: [
+              {
+                nodeId: 'c1',
+                reactions: [{ content: 'THUMBS_UP', count: 2, viewerHasReacted: false }],
+              },
+            ],
+          },
+        ],
+      }),
+      initialPageParam: 0,
+      getNextPageParam: () => null,
+      maxPages: 5,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    await observer.refetch();
+    const reaction = () =>
+      (
+        observer.getCurrentResult().data?.pages[0] as
+          | {
+              threads: {
+                comments: { reactions: { count: number; viewerHasReacted: boolean }[] }[];
+              }[];
+            }
+          | undefined
+      )?.threads[0]?.comments[0]?.reactions[0];
+
+    const addOpts = captureOptions(() => useAddReactionMutation('t1', GITHUB_REF));
+    const addContext = await addOpts.onMutate?.({ commentNodeId: 'c1', content: 'THUMBS_UP' });
+    const removeOpts = captureOptions(() => useRemoveReactionMutation('t1', GITHUB_REF));
+    const removeContext = await removeOpts.onMutate?.({
+      commentNodeId: 'c1',
+      content: 'THUMBS_UP',
+    });
+    expect(reaction()).toEqual({ content: 'THUMBS_UP', count: 2, viewerHasReacted: false });
+
+    await addOpts.onSuccess?.(undefined, { commentNodeId: 'c1', content: 'THUMBS_UP' }, addContext);
+    expect(reaction()).toEqual({ content: 'THUMBS_UP', count: 2, viewerHasReacted: false });
+
+    await removeOpts.onSuccess?.(
+      undefined,
+      { commentNodeId: 'c1', content: 'THUMBS_UP' },
+      removeContext
+    );
+    expect(reaction()).toEqual({ content: 'THUMBS_UP', count: 2, viewerHasReacted: false });
+
+    unsubscribe();
+    client.clear();
+  });
+
+  it('a stale successful reaction removal does not overwrite a newer add on the same comment', async () => {
+    const { QueryClient, InfiniteQueryObserver } =
+      await vi.importActual<typeof ReactQuery>('@tanstack/react-query');
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClientOverride = client;
+    const observer = new InfiniteQueryObserver(client, {
+      queryKey: THREADS_KEY,
+      queryFn: () => ({
+        threads: [
+          {
+            threadId: 't1',
+            isResolved: false,
+            comments: [
+              {
+                nodeId: 'c1',
+                reactions: [{ content: 'THUMBS_UP', count: 3, viewerHasReacted: true }],
+              },
+            ],
+          },
+        ],
+      }),
+      initialPageParam: 0,
+      getNextPageParam: () => null,
+      maxPages: 5,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    await observer.refetch();
+    const reaction = () =>
+      (
+        observer.getCurrentResult().data?.pages[0] as
+          | {
+              threads: {
+                comments: { reactions: { count: number; viewerHasReacted: boolean }[] }[];
+              }[];
+            }
+          | undefined
+      )?.threads[0]?.comments[0]?.reactions[0];
+
+    const removeOpts = captureOptions(() => useRemoveReactionMutation('t1', GITHUB_REF));
+    const removeContext = await removeOpts.onMutate?.({
+      commentNodeId: 'c1',
+      content: 'THUMBS_UP',
+    });
+    const addOpts = captureOptions(() => useAddReactionMutation('t1', GITHUB_REF));
+    const addContext = await addOpts.onMutate?.({ commentNodeId: 'c1', content: 'THUMBS_UP' });
+    expect(reaction()).toEqual({ content: 'THUMBS_UP', count: 3, viewerHasReacted: true });
+
+    await removeOpts.onSuccess?.(
+      undefined,
+      { commentNodeId: 'c1', content: 'THUMBS_UP' },
+      removeContext
+    );
+    expect(reaction()).toEqual({ content: 'THUMBS_UP', count: 3, viewerHasReacted: true });
+
+    await addOpts.onSuccess?.(undefined, { commentNodeId: 'c1', content: 'THUMBS_UP' }, addContext);
+    expect(reaction()).toEqual({ content: 'THUMBS_UP', count: 3, viewerHasReacted: true });
+
+    unsubscribe();
+    client.clear();
+  });
+
+  it('cancels an in-flight stale refetch on success and re-reconciles committed content', async () => {
+    const { QueryClient, InfiniteQueryObserver } =
+      await vi.importActual<typeof ReactQuery>('@tanstack/react-query');
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClientOverride = client;
+    type ThreadPage = {
+      threads: { threadId: string; isResolved: boolean; comments: { nodeId: string }[] }[];
+    };
+    const calls: number[] = [];
+    let serverResolved = false;
+    let serverComments: { nodeId: string }[] = [];
+    let deferNextFetch = false;
+    const staleFetch: { resolve?: (page: ThreadPage) => void } = {};
+    const observer = new InfiniteQueryObserver(client, {
+      queryKey: THREADS_KEY,
+      queryFn: ({ pageParam }: { pageParam: number }): ThreadPage | Promise<ThreadPage> => {
+        calls.push(pageParam);
+        if (deferNextFetch) {
+          deferNextFetch = false;
+          return new Promise<ThreadPage>(resolve => {
+            staleFetch.resolve = resolve;
+          });
+        }
+        return {
+          threads: [{ threadId: 't1', isResolved: serverResolved, comments: serverComments }],
+        };
+      },
+      initialPageParam: 0,
+      getNextPageParam: () => null,
+      maxPages: 5,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    await observer.refetch();
+    calls.length = 0;
+    const firstThread = () =>
+      (observer.getCurrentResult().data?.pages[0] as ThreadPage | undefined)?.threads[0];
+
+    const opts = captureOptions(() => useResolveThreadMutation(GITHUB_REF));
+    const context = await opts.onMutate?.({ threadId: 't1' });
+    deferNextFetch = true;
+    const staleRefetch = (async () => {
+      try {
+        await observer.refetch();
+      } catch {
+        // Cancellation may reject the stale refetch.
+      }
+    })();
+    await vi.waitFor(() => {
+      expect(staleFetch.resolve).toBeDefined();
+    });
+
+    serverResolved = true;
+    serverComments = [{ nodeId: 'posted-comment' }];
+    await opts.onSuccess?.(undefined, { threadId: 't1' }, context);
+
+    await vi.waitFor(() => {
+      expect(calls).toHaveLength(2);
+    });
+    await vi.waitFor(() => {
+      expect(firstThread()?.isResolved).toBe(true);
+      expect(firstThread()?.comments).toEqual([{ nodeId: 'posted-comment' }]);
+    });
+
+    staleFetch.resolve?.({ threads: [{ threadId: 't1', isResolved: false, comments: [] }] });
+    await staleRefetch;
+    await Promise.resolve();
+    expect(firstThread()?.isResolved).toBe(true);
+    expect(firstThread()?.comments).toEqual([{ nodeId: 'posted-comment' }]);
+    expect(calls).toEqual([0, 0]);
+
+    unsubscribe();
+    client.clear();
+  });
 });
 
 describe('scoped discussion cache keys', () => {

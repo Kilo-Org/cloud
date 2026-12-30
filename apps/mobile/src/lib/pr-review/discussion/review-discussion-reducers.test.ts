@@ -258,6 +258,20 @@ describe('applyReactionState', () => {
     ]);
   });
 
+  it('decrements a positive reaction count to the unreacted state', () => {
+    const data = reactionData([{ content: 'THUMBS_UP', count: 2, viewerHasReacted: true }]);
+    const next = applyReactionState({
+      data,
+      threadId: 'T1',
+      commentNodeId: 'C1',
+      content: 'THUMBS_UP',
+      viewerHasReacted: false,
+    });
+    expect(findReviewComment(next, 'T1', 'C1')?.reactions).toEqual([
+      { content: 'THUMBS_UP', count: 1, viewerHasReacted: false },
+    ]);
+  });
+
   it('decrements an existing reaction to the unreacted state with a zero clamp', () => {
     const data = reactionData([{ content: 'THUMBS_UP', count: 0, viewerHasReacted: true }]);
     const next = applyReactionState({

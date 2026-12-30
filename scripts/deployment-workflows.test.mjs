@@ -9290,13 +9290,14 @@ test('the pinned Vercel CLI resolves Vercel CLI OIDC app tokens', () => {
   assert.match(installStep.run, /aarch64\|arm64\)/);
   assert.match(
     installStep.run,
-    /tar -xzf "\$tarball" -C "\$stage" --no-same-owner --no-same-permissions package\/package\.json package\/bin\/vercel/
+    /tar -xzf "\$tarball" -C "\$arch_stage" --no-same-owner --no-same-permissions package\/package\.json package\/bin\/vercel/
   );
+  assert.match(installStep.run, /for arch in x64 arm64; do/);
   assert.match(installStep.run, /7f454c46/);
   assert.match(installStep.run, /sha256sum --check --strict --quiet/);
   assert.match(installStep.run, /"\$native" --version/);
   assert.match(installStep.run, /rm -rf "\$VERCEL_CLI_PREFIX"/);
-  assert.match(installStep.run, /cp "\$native" "\$VERCEL_CLI_PREFIX\/bin\/vercel"/);
+  assert.match(installStep.run, /cp "\$native" "\$VERCEL_CLI_PREFIX\/bin\/vercel-\$\{arch\}"/);
   assert.doesNotMatch(installStep.run, /dist\/vc\.js/);
   // Integrity verification must happen before extraction, and binary SHA-256
   // verification must happen before executing --version.
@@ -9344,7 +9345,7 @@ test('the pinned Vercel CLI resolves Vercel CLI OIDC app tokens', () => {
     );
     writeFileSync(
       join(fakeBin, 'curl'),
-      '#!/usr/bin/env bash\nout=""\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = "-o" ]; then out="$2"; shift 2; continue; fi\n  shift\ndone\ncp "$FAKE_TARBALL" "$out"\n',
+      '#!/usr/bin/env bash\nout=""\nurl=""\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = "-o" ]; then out="$2"; shift 2; continue; fi\n  url="$1"\n  shift\ndone\ncase "$url" in\n  *-linux-arm64-*) cp "${FAKE_TARBALL_ARM64:-$FAKE_TARBALL}" "$out" ;;\n  *) cp "${FAKE_TARBALL_X64:-$FAKE_TARBALL}" "$out" ;;\nesac\n',
       { mode: 0o755 }
     );
     writeFileSync(
@@ -9416,19 +9417,35 @@ test('the pinned Vercel CLI resolves Vercel CLI OIDC app tokens', () => {
       )[0];
       const fixtureVersion = envVersionLine.match(/\d+\.\d+(?:\.\d+)?/)?.[0];
       assert.ok(fixtureVersion, `unexpected env --version output: ${envVersionLine}`);
-      const valid = buildFixtureTarball('valid', fixtureVersion, readFileSync(envBin));
+      const validX64 = buildFixtureTarball('valid-x64', fixtureVersion, readFileSync(envBin));
+      const validArm64 = buildFixtureTarball('valid-arm64', fixtureVersion, elfStub);
       const ok = runInstall({
-        FAKE_TARBALL: valid.tgzPath,
+        FAKE_TARBALL_X64: validX64.tgzPath,
+        FAKE_TARBALL_ARM64: validArm64.tgzPath,
         VERCEL_VERSION: fixtureVersion,
-        VERCEL_TARBALL_INTEGRITY_X64: valid.sri,
-        VERCEL_BINARY_SHA256_X64: valid.binSha256,
+        VERCEL_TARBALL_INTEGRITY_X64: validX64.sri,
+        VERCEL_BINARY_SHA256_X64: validX64.binSha256,
+        VERCEL_TARBALL_INTEGRITY_ARM64: validArm64.sri,
+        VERCEL_BINARY_SHA256_ARM64: validArm64.binSha256,
       });
       assert.equal(ok.status, 0, ok.stdout + ok.stderr);
-      const installedBin = join(runnerTemp, 'vercel-cli', 'bin', 'vercel');
+      const installedX64 = join(runnerTemp, 'vercel-cli', 'bin', 'vercel-x64');
+      const installedArm64 = join(runnerTemp, 'vercel-cli', 'bin', 'vercel-arm64');
+      const installedLauncher = join(runnerTemp, 'vercel-cli', 'bin', 'vercel');
       assert.equal(
-        createHash('sha256').update(readFileSync(installedBin)).digest('hex'),
-        valid.binSha256
+        createHash('sha256').update(readFileSync(installedX64)).digest('hex'),
+        validX64.binSha256
       );
+      assert.equal(
+        createHash('sha256').update(readFileSync(installedArm64)).digest('hex'),
+        validArm64.binSha256
+      );
+      const dispatched = spawnSync(installedLauncher, ['--version'], {
+        encoding: 'utf8',
+        env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ''}` },
+      });
+      assert.equal(dispatched.status, 0, dispatched.stdout + dispatched.stderr);
+      assert.match(dispatched.stdout, new RegExp(fixtureVersion));
 
       const githubOutput = join(root, 'github-output');
       writeFileSync(githubOutput, '');
@@ -9443,10 +9460,12 @@ test('the pinned Vercel CLI resolves Vercel CLI OIDC app tokens', () => {
       const entries = execFileSync(realTar, ['-tzf', tgzPath], { encoding: 'utf8' })
         .split('\n')
         .filter(Boolean);
-      assert.ok(
-        entries.includes('./bin/vercel'),
-        `unexpected packed entries: ${entries.join(', ')}`
-      );
+      for (const expectedEntry of ['./bin/vercel', './bin/vercel-x64', './bin/vercel-arm64']) {
+        assert.ok(
+          entries.includes(expectedEntry),
+          `unexpected packed entries: ${entries.join(', ')}`
+        );
+      }
     }
   } finally {
     rmSync(root, { recursive: true, force: true });

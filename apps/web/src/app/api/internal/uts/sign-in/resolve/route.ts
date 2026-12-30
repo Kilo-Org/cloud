@@ -191,6 +191,75 @@ function primaryMailboxIndex(email: string) {
   );
 }
 
+type ExistingAccount = {
+  id: string;
+  google_user_email: string;
+  is_bot: boolean;
+  blocked_at: string | null;
+  blocked_reason: string | null;
+  account_deletion_requested_at: string | null;
+};
+
+const primaryMailboxOwnerColumns = {
+  id: users.id,
+  google_user_email: users.google_user_email,
+  is_bot: users.is_bot,
+  blocked_at: users.blocked_at,
+  blocked_reason: users.blocked_reason,
+  account_deletion_requested_at: users.account_deletion_requested_at,
+} as const;
+
+function existingEmailMethodSql(email: string) {
+  return sql<{ kilo_user_id: string; email: string } | null>`(
+    SELECT jsonb_build_object(
+      'kilo_user_id', ${methods.kilo_user_id},
+      'email', ${methods.email}
+    )
+    FROM ${methods}
+    WHERE ${methods.provider} = 'email'
+      AND ${methods.provider_account_id} = ${email}
+    LIMIT 1
+  )`;
+}
+
+type MailboxOwnerRow = ExistingAccount & {
+  existing_method: { kilo_user_id: string; email: string } | null;
+};
+
+type MailboxOwner =
+  | { outcome: 'none' }
+  | { outcome: 'ambiguous'; account: ExistingAccount }
+  | { outcome: 'owner'; account: MailboxOwnerRow };
+
+/** The account whose primary address delivers to this mailbox, when exactly one does. */
+async function mailboxOwner(
+  email: string,
+  options: {
+    executor?: DrizzleConnection;
+    forUpdate?: boolean;
+    includeExistingMethod?: boolean;
+  } = {}
+): Promise<MailboxOwner> {
+  const { executor = db, forUpdate = false, includeExistingMethod = false } = options;
+  const query = executor
+    .select({
+      ...primaryMailboxOwnerColumns,
+      existing_method: includeExistingMethod
+        ? existingEmailMethodSql(email)
+        : sql<{ kilo_user_id: string; email: string } | null>`NULL::jsonb`,
+    })
+    .from(users)
+    .where(primaryMailboxIndex(email))
+    .orderBy(users.id)
+    .limit(2);
+  const found = await (forUpdate ? query.for('update') : query);
+  if (found.length === 0) return { outcome: 'none' };
+  const [account] = found;
+  if (found.length !== 1 || getDeliveredEmailAddress(account.google_user_email) !== email)
+    return { outcome: 'ambiguous', account };
+  return { outcome: 'owner', account };
+}
+
 function mailboxOwnerRefusal(owner: {
   id: string;
   is_bot: boolean;
@@ -259,25 +328,12 @@ async function readMailboxEnrollState(
  */
 async function collisionOutcome(emailHint: string, stepUp: boolean, servingProduction: boolean) {
   const email = getDeliveredEmailAddress(emailHint);
-  const candidates = await db
-    .select({
-      id: users.id,
-      google_user_email: users.google_user_email,
-      is_bot: users.is_bot,
-      blocked_at: users.blocked_at,
-      blocked_reason: users.blocked_reason,
-      account_deletion_requested_at: users.account_deletion_requested_at,
-    })
-    .from(users)
-    .where(primaryMailboxIndex(email))
-    .orderBy(users.id)
-    .limit(2);
-  if (candidates.length === 0) return missing;
-  const [owner] = candidates;
+  const lookup = await mailboxOwner(email);
+  if (lookup.outcome === 'none') return missing;
+  const owner = lookup.account;
   if (await ssoRequiredForEmail(owner.google_user_email)) return ssoRequired;
   if (!stepUp) {
-    if (candidates.length !== 1 || getDeliveredEmailAddress(owner.google_user_email) !== email)
-      return emailInUse;
+    if (lookup.outcome !== 'owner') return emailInUse;
     const [state, signInMethods] = await Promise.all([
       readMailboxEnrollState(db, owner.id, email),
       db.query.user_auth_provider.findMany({
@@ -303,8 +359,7 @@ async function collisionOutcome(emailHint: string, stepUp: boolean, servingProdu
       return enrollmentRefused('mailbox_quarantined');
     return emailInUse;
   }
-  if (candidates.length !== 1 || getDeliveredEmailAddress(owner.google_user_email) !== email)
-    return enrollmentRefused('mailbox_ambiguous');
+  if (lookup.outcome !== 'owner') return enrollmentRefused('mailbox_ambiguous');
   const ownerRefusal = mailboxOwnerRefusal(owner);
   if (ownerRefusal) return enrollmentRefused(ownerRefusal);
   const [reserved, precomputedHmac] = await Promise.all([
@@ -399,38 +454,15 @@ async function enrollMailbox(
   | ReturnType<typeof enrollmentRefused>
   | typeof retry
 > {
-  const candidates = await db
-    .select({
-      id: users.id,
-      email: users.google_user_email,
-      is_bot: users.is_bot,
-      blocked_at: users.blocked_at,
-      blocked_reason: users.blocked_reason,
-      account_deletion_requested_at: users.account_deletion_requested_at,
-      existing_method: sql<{ kilo_user_id: string; email: string } | null>`(
-        SELECT jsonb_build_object(
-          'kilo_user_id', ${methods.kilo_user_id},
-          'email', ${methods.email}
-        )
-        FROM ${methods}
-        WHERE ${methods.provider} = 'email'
-          AND ${methods.provider_account_id} = ${email}
-        LIMIT 1
-      )`,
-    })
-    .from(users)
-    .where(primaryMailboxIndex(email))
-    .orderBy(users.id)
-    .limit(2);
-  if (candidates.length === 0) return recovery ? enrollmentRefused('recovery_mismatch') : missing;
-  if (candidates.length !== 1 || getDeliveredEmailAddress(candidates[0].email) !== email)
-    return enrollmentRefused('mailbox_ambiguous');
-  if (recovery && candidates[0].id !== recovery.accountId)
+  const lookup = await mailboxOwner(email, { includeExistingMethod: true });
+  if (lookup.outcome === 'none') return recovery ? enrollmentRefused('recovery_mismatch') : missing;
+  if (lookup.outcome === 'ambiguous') return enrollmentRefused('mailbox_ambiguous');
+  const candidate = lookup.account;
+  if (recovery && candidate.id !== recovery.accountId)
     return enrollmentRefused('recovery_mismatch');
   // A returning sign-in whose matching email method already exists in Web needs no
   // reservation, write transaction, or row lock; settleMirror still verifies and delivers
   // the copy.
-  const candidate = candidates[0];
   const existingMethod = candidate.existing_method ?? undefined;
   if (
     !recovery &&
@@ -442,39 +474,21 @@ async function enrollMailbox(
     return { id: candidate.id };
   }
   const [reserved, precomputedHmac] = await Promise.all([
-    webMirrorAccountOperator()?.emailReserved(candidates[0].id, email),
-    precomputeDeletionEmailHmac(candidates[0].email),
+    webMirrorAccountOperator()?.emailReserved(candidate.id, email),
+    precomputeDeletionEmailHmac(candidate.google_user_email),
   ]);
   if (reserved !== false) return reserved ? enrollmentRefused('mailbox_reserved') : retry;
   return withWebAuthorityWriter(async tx => {
-    const locked = await tx
-      .select({
-        id: users.id,
-        email: users.google_user_email,
-        is_bot: users.is_bot,
-        blocked_at: users.blocked_at,
-        blocked_reason: users.blocked_reason,
-        account_deletion_requested_at: users.account_deletion_requested_at,
-      })
-      .from(users)
-      .where(primaryMailboxIndex(email))
-      .orderBy(users.id)
-      .limit(2)
-      .for('update');
-    if (
-      locked.length !== 1 ||
-      locked[0].id !== candidates[0].id ||
-      getDeliveredEmailAddress(locked[0].email) !== email
-    )
-      return retry;
-    const [owner] = locked;
+    const locked = await mailboxOwner(email, { executor: tx, forUpdate: true });
+    if (locked.outcome !== 'owner' || locked.account.id !== candidate.id) return retry;
+    const owner = locked.account;
     const { id } = owner;
     // The locked row answers the owner's status, so no second users query runs.
     const ownerRefusal = mailboxOwnerRefusal(owner);
     if (ownerRefusal) return enrollmentRefused(ownerRefusal);
     // An enqueued deletion request sets no column on the user row; only the fence sees it.
     const fence = await deletionFenceVerdict({
-      email: owner.email,
+      email: owner.google_user_email,
       userId: id,
       executor: tx,
       precomputed: precomputedHmac,
@@ -562,15 +576,6 @@ function canonicalDomainFromEmail(email: string): string | null {
   const domain = getLowerDomainFromEmail(email);
   return domain === null ? null : normalizeSsoDomain(domain);
 }
-
-type ExistingAccount = {
-  id: string;
-  google_user_email: string;
-  is_bot: boolean;
-  blocked_at: string | null;
-  blocked_reason: string | null;
-  account_deletion_requested_at: string | null;
-};
 
 /** The proof of the WorkOS identity UTS authenticated, when WorkOS still ties it to this org. */
 async function workosProof(input: WorkosSignIn, environment: WebStsDeployment['environment']) {
@@ -663,33 +668,6 @@ async function provisionWorkos(input: WorkosSignIn, proof: UtsAuthMethodProof) {
   return result.error === 'SIGNUP-UNAVAILABLE'
     ? retry
     : ({ outcome: 'refused', reason: 'signup_refused' } as const);
-}
-
-type MailboxOwner =
-  | { outcome: 'none' }
-  | { outcome: 'ambiguous' }
-  | { outcome: 'owner'; account: ExistingAccount };
-
-/** The account whose primary address delivers to this mailbox, when exactly one does. */
-async function mailboxOwner(email: string): Promise<MailboxOwner> {
-  const found = await db
-    .select({
-      id: users.id,
-      google_user_email: users.google_user_email,
-      is_bot: users.is_bot,
-      blocked_at: users.blocked_at,
-      blocked_reason: users.blocked_reason,
-      account_deletion_requested_at: users.account_deletion_requested_at,
-    })
-    .from(users)
-    .where(primaryMailboxIndex(email))
-    .orderBy(users.id)
-    .limit(2);
-  if (found.length === 0) return { outcome: 'none' };
-  const [account] = found;
-  if (found.length !== 1 || getDeliveredEmailAddress(account.google_user_email) !== email)
-    return { outcome: 'ambiguous' };
-  return { outcome: 'owner', account };
 }
 
 /**
@@ -1253,13 +1231,13 @@ async function resolve(
     id = key?.kilo_user_id;
   } else {
     if (input.provider === 'workos') {
-      // Look up the exact method first, then verify live WorkOS authority/connection last so no
-      // active-connection observation predates settlement.
-      const method = await db.query.user_auth_provider.findFirst({
-        where: exactProviderKey(input.provider, input.subject),
-        columns: { kilo_user_id: true },
-      });
-      const proof = await workosProof(input, environment);
+      const [method, proof] = await Promise.all([
+        db.query.user_auth_provider.findFirst({
+          where: exactProviderKey(input.provider, input.subject),
+          columns: { kilo_user_id: true },
+        }),
+        workosProof(input, environment),
+      ]);
       if (!proof) return refuse('workos_identity');
       const settled = await reconcileWorkosSignIn(input, proof, method?.kilo_user_id);
       if (settled.outcome === 'refused') return refuse(settled.reason);

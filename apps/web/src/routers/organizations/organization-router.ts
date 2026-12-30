@@ -15,10 +15,13 @@ import { timedUsageQuery } from '@/lib/usage-query';
 import { readOrganizationUsageSummary } from '@/lib/organizations/organization-usage-summary';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import type {
+  InheritedChildOrganization,
   MemberOrganizationWithMembers,
+  OrganizationRole,
   OrganizationSsoPolicyView,
   OrganizationWithMembers,
   OrganizationWithMembersResponse,
+  SidebarOrganization,
   UserOrganizationWithInheritedChildren,
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
@@ -33,6 +36,7 @@ import {
   createOrganization,
   getOrganizationById,
   getOrganizationMembers,
+  getUserOrganizationsForSidebar,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { getRequestUserOrganizationsWithSeats } from '@/lib/organizations/server-component-organizations';
 import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/organization-billing';
@@ -162,6 +166,74 @@ const OrganizationInvoicesPageInputSchema = OrganizationInvoicesInputSchema.exte
   cursor: z.string().optional(),
 });
 
+function assertOrganizationListingNotDelegated(ctx: {
+  utsPersonalScopeOnly?: boolean;
+  utsVerifiedScope?: string;
+}) {
+  if (ctx.utsPersonalScopeOnly || ctx.utsVerifiedScope === KILO_API_MCP_CALL_SCOPE) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Organization listing is not delegated' });
+  }
+}
+
+async function loadInheritedChildrenByParentId(
+  directOrganizations: ReadonlyArray<{ organizationId: string; role: OrganizationRole }>
+): Promise<Map<string, InheritedChildOrganization[]>> {
+  const eligibleParents = directOrganizations.filter(
+    org => org.role === 'owner' || org.role === 'billing_manager'
+  );
+  const eligibleParentIds = eligibleParents.map(org => org.organizationId);
+  const inheritedChildren =
+    eligibleParentIds.length > 0
+      ? await db
+          .select({
+            organizationId: organizations.id,
+            organizationName: organizations.name,
+            parentOrganizationId: organizations.parent_organization_id,
+          })
+          .from(organizations)
+          .where(
+            and(
+              inArray(organizations.parent_organization_id, eligibleParentIds),
+              isNull(organizations.deleted_at)
+            )
+          )
+          .orderBy(asc(organizations.name))
+      : [];
+
+  const parentRoles = new Map(eligibleParents.map(org => [org.organizationId, org.role]));
+  const childrenByParentId = new Map<string, InheritedChildOrganization[]>();
+  for (const child of inheritedChildren) {
+    if (!child.parentOrganizationId) continue;
+    const role = parentRoles.get(child.parentOrganizationId);
+    if (!role) continue;
+    const children = childrenByParentId.get(child.parentOrganizationId) ?? [];
+    children.push({
+      organizationId: child.organizationId,
+      organizationName: child.organizationName,
+      role,
+    });
+    childrenByParentId.set(child.parentOrganizationId, children);
+  }
+  return childrenByParentId;
+}
+
+async function maybeScheduleGitForgeAutoEnroll(
+  ctx: { browserSessionFamily?: string | null; webSessionId?: string; headersList?: Headers },
+  user: { id: string }
+) {
+  // The listed organizations arrive before this deferred pass: the page never waits on it, and
+  // the cloned headers keep the browser consent alive after the request scope ends.
+  const candidate = {
+    browserSessionFamily: ctx.browserSessionFamily,
+    webSessionId: ctx.webSessionId,
+  };
+  if (!isGitForgeAutoEnrollCandidate(candidate)) return;
+  const headersList = new Headers(ctx.headersList);
+  await runAfterResponse(() =>
+    scheduleGitForgeAutoEnroll({ user, headersList, webSessionId: candidate.webSessionId })
+  );
+}
+
 function daysAgo(days: number): Date {
   const now = new Date();
   return new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
@@ -259,61 +331,28 @@ export const organizationsRouter = createTRPCRouter({
   effectivePolicies: organizationEffectivePoliciesRouter,
 
   list: baseProcedure.meta({ uts: KILO_API_UTS_SCOPES.organizationsRead }).query(async opts => {
-    if (opts.ctx.utsPersonalScopeOnly || opts.ctx.utsVerifiedScope === KILO_API_MCP_CALL_SCOPE) {
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'Organization listing is not delegated' });
-    }
+    assertOrganizationListingNotDelegated(opts.ctx);
     const { user } = opts.ctx;
     const directOrganizations = await getRequestUserOrganizationsWithSeats(user.id);
-    const eligibleParents = directOrganizations.filter(
-      org => org.role === 'owner' || org.role === 'billing_manager'
-    );
-    const eligibleParentIds = eligibleParents.map(org => org.organizationId);
+    const childrenByParentId = await loadInheritedChildrenByParentId(directOrganizations);
 
-    const inheritedChildren =
-      eligibleParentIds.length > 0
-        ? await db
-            .select({
-              organizationId: organizations.id,
-              organizationName: organizations.name,
-              parentOrganizationId: organizations.parent_organization_id,
-            })
-            .from(organizations)
-            .where(
-              and(
-                inArray(organizations.parent_organization_id, eligibleParentIds),
-                isNull(organizations.deleted_at)
-              )
-            )
-            .orderBy(asc(organizations.name))
-        : [];
-
-    const parentRoles = new Map(eligibleParents.map(org => [org.organizationId, org.role]));
-    const childrenByParentId = new Map<
-      string,
-      UserOrganizationWithInheritedChildren['inheritedChildren']
-    >();
-    for (const child of inheritedChildren) {
-      if (!child.parentOrganizationId) continue;
-      const role = parentRoles.get(child.parentOrganizationId);
-      if (!role) continue;
-      const children = childrenByParentId.get(child.parentOrganizationId) ?? [];
-      children.push({
-        organizationId: child.organizationId,
-        organizationName: child.organizationName,
-        role,
-      });
-      childrenByParentId.set(child.parentOrganizationId, children);
-    }
-
-    // The listed organizations arrive before this deferred pass: the page never waits on it, and
-    // the cloned headers keep the browser consent alive after the request scope ends.
-    if (isGitForgeAutoEnrollCandidate(opts.ctx)) {
-      const headersList = new Headers(opts.ctx.headersList);
-      const webSessionId = opts.ctx.webSessionId;
-      await runAfterResponse(() => scheduleGitForgeAutoEnroll({ user, headersList, webSessionId }));
-    }
+    await maybeScheduleGitForgeAutoEnroll(opts.ctx, user);
 
     return directOrganizations.map((organization): UserOrganizationWithInheritedChildren => ({
+      ...organization,
+      inheritedChildren: childrenByParentId.get(organization.organizationId) ?? [],
+    }));
+  }),
+
+  listSidebar: baseProcedure.meta({ mcpExcluded: true }).query(async opts => {
+    assertOrganizationListingNotDelegated(opts.ctx);
+    const { user } = opts.ctx;
+    const directOrganizations = await getUserOrganizationsForSidebar(user.id);
+    const childrenByParentId = await loadInheritedChildrenByParentId(directOrganizations);
+
+    await maybeScheduleGitForgeAutoEnroll(opts.ctx, user);
+
+    return directOrganizations.map((organization): SidebarOrganization => ({
       ...organization,
       inheritedChildren: childrenByParentId.get(organization.organizationId) ?? [],
     }));

@@ -27,7 +27,7 @@ jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 jest.mock('@trpc/tanstack-react-query', () => ({
   createTRPCOptionsProxy: jest.fn(() => ({
     organizations: {
-      list: { queryOptions: () => ({ queryKey: ['organizations'], queryFn: () => [] }) },
+      listSidebar: { queryOptions: () => ({ queryKey: ['organizations'], queryFn: () => [] }) },
     },
   })),
 }));
@@ -240,7 +240,7 @@ describe('PrefetchedOrganizations prefetch bounds', () => {
     const attempts = jest.fn().mockRejectedValue(new Error('Organization query failed'));
     jest.mocked(createTRPCOptionsProxy).mockReturnValueOnce({
       organizations: {
-        list: { queryOptions: () => ({ queryKey: ['organizations'], queryFn: attempts }) },
+        listSidebar: { queryOptions: () => ({ queryKey: ['organizations'], queryFn: attempts }) },
       },
     } as unknown as ReturnType<typeof createTRPCOptionsProxy>);
 
@@ -276,7 +276,7 @@ describe('PrefetchedOrganizations prefetch bounds', () => {
       user: { id: 'user-1' },
     } as Awaited<ReturnType<typeof createTRPCContext>>);
     jest.mocked(createTRPCOptionsProxy).mockReturnValueOnce({
-      organizations: { list: { queryOptions } },
+      organizations: { listSidebar: { queryOptions } },
     } as unknown as ReturnType<typeof createTRPCOptionsProxy>);
 
     const prefetch = PrefetchedOrganizations({
@@ -306,7 +306,7 @@ describe('PrefetchedOrganizations prefetch bounds', () => {
       queryFn: () => Promise.resolve([{ id: 'org-1' }]),
     }));
     jest.mocked(createTRPCOptionsProxy).mockReturnValueOnce({
-      organizations: { list: { queryOptions } },
+      organizations: { listSidebar: { queryOptions } },
     } as unknown as ReturnType<typeof createTRPCOptionsProxy>);
 
     const tree = await PrefetchedOrganizations({
@@ -326,7 +326,7 @@ describe('PrefetchedOrganizations prefetch bounds', () => {
     } as Awaited<ReturnType<typeof createTRPCContext>>);
     jest.mocked(createTRPCOptionsProxy).mockReturnValueOnce({
       organizations: {
-        list: {
+        listSidebar: {
           queryOptions: () => ({
             queryKey: ['organizations'],
             queryFn: () =>

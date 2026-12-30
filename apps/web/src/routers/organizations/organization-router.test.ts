@@ -704,6 +704,100 @@ describe('organizations trpc router', () => {
     });
   });
 
+  describe('listSidebar procedure', () => {
+    it('withholds the sidebar procedure from MCP and UTS transports', () => {
+      const procedure = organizationsRouter._def.procedures.listSidebar as unknown as {
+        _def: { meta?: Record<string, unknown> };
+      };
+      expect(procedure._def.meta).toEqual({ mcpExcluded: true });
+    });
+
+    it('refuses delegated callers and returns only the lean sidebar fields in canonical order', async () => {
+      const delegated = organizationsRouter.createCaller({
+        user: regularUser,
+        userBearerFamily: 'uts',
+        utsVerifiedScope: KILO_API_MCP_CALL_SCOPE,
+        utsPersonalScopeOnly: true,
+      });
+      await expect(delegated.listSidebar()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+      const caller = await createCallerForUser(regularUser.id);
+      const full = await caller.organizations.list();
+      const sidebar = await caller.organizations.listSidebar();
+
+      expect(sidebar.map(org => org.organizationId)).toEqual(full.map(org => org.organizationId));
+      expect(sidebar).toEqual(
+        full.map(({ organizationId, organizationName, role, inheritedChildren }) => ({
+          organizationId,
+          organizationName,
+          role,
+          inheritedChildren,
+        }))
+      );
+      for (const org of sidebar) {
+        expect(Object.keys(org).sort()).toEqual([
+          'inheritedChildren',
+          'organizationId',
+          'organizationName',
+          'role',
+        ]);
+      }
+    });
+
+    it('orders sales demos first and nests inherited children ordered by name', async () => {
+      const user = await insertTestUser({
+        google_user_email: `sidebar-order-${crypto.randomUUID()}@example.com`,
+        google_user_name: 'Sidebar Order User',
+        is_admin: false,
+      });
+      const childOwner = await insertTestUser({
+        google_user_email: `sidebar-child-${crypto.randomUUID()}@example.com`,
+        google_user_name: 'Sidebar Child Owner',
+        is_admin: false,
+      });
+      const older = await createOrganization('Older Sidebar Org', user.id);
+      const demo = await createOrganization('Sales Demo Sidebar Org', user.id);
+      const childA = await createOrganization('Alpha Sidebar Child', childOwner.id);
+      const childB = await createOrganization('Zeta Sidebar Child', childOwner.id);
+
+      await db
+        .update(organizations)
+        .set({ settings: { is_sales_demo: true }, created_at: '2025-01-02T00:00:00.000Z' })
+        .where(eq(organizations.id, demo.id));
+      await db
+        .update(organizations)
+        .set({ created_at: '2024-01-01T00:00:00.000Z' })
+        .where(eq(organizations.id, older.id));
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: older.id })
+        .where(inArray(organizations.id, [childA.id, childB.id]));
+
+      try {
+        const caller = await createCallerForUser(user.id);
+        const list = await caller.organizations.list();
+        const sidebar = await caller.organizations.listSidebar();
+
+        expect(list.map(org => org.organizationId)).toEqual([demo.id, older.id]);
+        expect(sidebar.map(org => org.organizationId)).toEqual([demo.id, older.id]);
+        expect(sidebar[0].inheritedChildren).toEqual([]);
+        expect(sidebar[1].inheritedChildren.map(child => child.organizationName)).toEqual([
+          'Alpha Sidebar Child',
+          'Zeta Sidebar Child',
+        ]);
+        expect(sidebar[1].inheritedChildren.every(child => child.role === 'owner')).toBe(true);
+      } finally {
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: null })
+          .where(inArray(organizations.id, [childA.id, childB.id]));
+        await db
+          .delete(organizations)
+          .where(inArray(organizations.id, [childA.id, childB.id, demo.id, older.id]));
+      }
+    });
+  });
+
   describe('list procedure', () => {
     it('refuses the organization picker on a personal delegated MCP call', async () => {
       const delegated = organizationsRouter.createCaller({
@@ -852,8 +946,19 @@ describe('organizations trpc router', () => {
     expect(mockScheduleGitForgeAutoEnroll.mock.calls[0][0].headersList.get('cookie')).toBe(cookie);
 
     mockScheduleGitForgeAutoEnroll.mockClear();
+    await sessionCaller.organizations.listSidebar();
+    expect(mockScheduleGitForgeAutoEnroll).toHaveBeenCalledTimes(1);
+    expect(mockScheduleGitForgeAutoEnroll).toHaveBeenCalledWith({
+      user: expect.objectContaining({ id: regularUser.id }),
+      headersList: expect.any(Headers),
+      webSessionId,
+    });
+
+    mockScheduleGitForgeAutoEnroll.mockClear();
     const bearerCaller = await createCallerForUser(regularUser.id);
     await bearerCaller.organizations.list();
+    expect(mockScheduleGitForgeAutoEnroll).not.toHaveBeenCalled();
+    await bearerCaller.organizations.listSidebar();
     expect(mockScheduleGitForgeAutoEnroll).not.toHaveBeenCalled();
   });
 

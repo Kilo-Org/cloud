@@ -18,7 +18,7 @@ function isAbortError(error: unknown): boolean {
  * so the OrganizationSwitcher renders immediately without a loading skeleton.
  *
  * Uses tRPC's createTRPCOptionsProxy to generate the correct query key,
- * matching what the client-side `trpc.organizations.list.queryOptions()` produces.
+ * matching what the client-side `trpc.organizations.listSidebar.queryOptions()` produces.
  *
  * It also hands the resolved user to `SeedUserQuery`, which seeds the `['user']`
  * query the sidebar footer and the customer-source survey read, so both render
@@ -62,7 +62,7 @@ export async function PrefetchedOrganizations({
       user = resolvedUser;
       const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
       await queryClient.query(
-        trpc.organizations.list.queryOptions(undefined, { trpc: { abortOnUnmount: true } })
+        trpc.organizations.listSidebar.queryOptions(undefined, { trpc: { abortOnUnmount: true } })
       );
     } catch (error) {
       // Timeout cancellations are expected; only genuine failures are reported.

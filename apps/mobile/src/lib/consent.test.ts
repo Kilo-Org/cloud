@@ -543,6 +543,70 @@ describe('consent read caching', () => {
 
     await readConsent('user-39');
     expect(readCount()).toBe(41);
+    await readConsent('user-39');
+    expect(readCount()).toBe(42);
+
+    await readConsent('user-0');
+    expect(readCount()).toBe(42);
+  });
+
+  it('prunes expired entries before enforcing the cache capacity', async () => {
+    const { readConsent } = await import('./consent');
+    const now = vi.spyOn(Date, 'now').mockReturnValue(10_000);
+    try {
+      for (let index = 0; index < 32; index += 1) {
+        store.set(keyForTest(`user-${index}`), currentRecord(false));
+        // eslint-disable-next-line no-await-in-loop -- fill the cache in a deterministic order
+        await readConsent(`user-${index}`);
+      }
+      expect(readCount()).toBe(32);
+
+      now.mockReturnValue(11_000);
+      store.set(keyForTest('user-32'), currentRecord(false));
+      await readConsent('user-32');
+      expect(readCount()).toBe(33);
+
+      await readConsent('user-32');
+      expect(readCount()).toBe(33);
+
+      await readConsent('user-0');
+      expect(readCount()).toBe(34);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('lets retries start a fresh read after an in-flight read stalls past its dedup window', async () => {
+    const { readConsent } = await import('./consent');
+    store.set(keyForTest('user-1'), currentRecord(false));
+    const stalled = deferred<string | null>();
+    vi.mocked(SecureStore.getItemAsync).mockImplementationOnce(() => stalled.promise);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(10_000);
+    try {
+      const first = readConsent('user-1');
+      await flushMicrotasks();
+      expect(readCount()).toBe(1);
+
+      const joined = readConsent('user-1');
+      await flushMicrotasks();
+      expect(readCount()).toBe(1);
+
+      now.mockReturnValue(20_000);
+      expect(await readConsent('user-1')).toEqual({
+        mandatory: true,
+        optional: false,
+        previousOptional: undefined,
+      });
+      expect(readCount()).toBe(2);
+
+      stalled.resolve(currentRecord(false));
+      expect(await Promise.all([first, joined])).toEqual([
+        { mandatory: true, optional: false, previousOptional: undefined },
+        { mandatory: true, optional: false, previousOptional: undefined },
+      ]);
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('bypasses deduplication at the in-flight capacity without dropping parked reads', async () => {

@@ -148,6 +148,10 @@ export type ConsentState = {
 const CONSENT_READ_CACHE_TTL_MS = 1_000;
 const CONSENT_READ_CACHE_MAX_ENTRIES = 32;
 const CONSENT_READ_MAX_IN_FLIGHT = 32;
+// Shorter than the consent card's 15s stored-load timeout so a retry after a
+// stalled keychain read can start a fresh attempt instead of joining the
+// never-settling call.
+const CONSENT_READ_IN_FLIGHT_TTL_MS = 10_000;
 
 type ConsentReadToken = {
   readonly userVersion: number;
@@ -164,6 +168,7 @@ type CachedConsentRead = {
 type InFlightConsentRead = {
   readonly promise: Promise<ConsentState>;
   readonly token: ConsentReadToken;
+  readonly startedAt: number;
 };
 
 const consentReadCache = new Map<string, CachedConsentRead>();
@@ -192,6 +197,7 @@ function invalidateAllConsentReads(): void {
   consentGlobalReadVersion += 1;
   consentReadCache.clear();
   consentReadInFlight.clear();
+  consentUserReadVersions.clear();
 }
 
 function invalidateConsentReadsForUser(userId: string): void {
@@ -215,13 +221,28 @@ subscribeToProtectedDataChange(() => {
   invalidateAllConsentReads();
 });
 
+function isCachedConsentReadExpired(
+  entry: CachedConsentRead,
+  userId: string,
+  now: number
+): boolean {
+  return !isReadTokenCurrent(entry.token, userId) || now < entry.storedAt || now >= entry.expiresAt;
+}
+
+function pruneExpiredCachedConsentReads(now: number): void {
+  for (const [userId, entry] of consentReadCache) {
+    if (isCachedConsentReadExpired(entry, userId, now)) {
+      consentReadCache.delete(userId);
+    }
+  }
+}
+
 function readCachedConsent(userId: string): ConsentState | undefined {
   const entry = consentReadCache.get(userId);
   if (!entry) {
     return undefined;
   }
-  const now = Date.now();
-  if (!isReadTokenCurrent(entry.token, userId) || now < entry.storedAt || now >= entry.expiresAt) {
+  if (isCachedConsentReadExpired(entry, userId, Date.now())) {
     consentReadCache.delete(userId);
     return undefined;
   }
@@ -232,18 +253,33 @@ function cacheConsentRead(userId: string, state: ConsentState, token: ConsentRea
   if (!isReadTokenCurrent(token, userId)) {
     return;
   }
-  if (!consentReadCache.has(userId) && consentReadCache.size >= CONSENT_READ_CACHE_MAX_ENTRIES) {
-    // Bypass caching at capacity; never evict another entry just to admit this
-    // one.
-    return;
-  }
   const storedAt = Date.now();
+  if (!consentReadCache.has(userId) && consentReadCache.size >= CONSENT_READ_CACHE_MAX_ENTRIES) {
+    pruneExpiredCachedConsentReads(storedAt);
+    if (consentReadCache.size >= CONSENT_READ_CACHE_MAX_ENTRIES) {
+      // Bypass caching at capacity; never evict a live entry just to admit
+      // this one.
+      return;
+    }
+  }
   consentReadCache.set(userId, {
     state: { ...state },
     storedAt,
     expiresAt: storedAt + CONSENT_READ_CACHE_TTL_MS,
     token,
   });
+}
+
+function isInFlightConsentReadExpired(entry: InFlightConsentRead, now: number): boolean {
+  return now < entry.startedAt || now - entry.startedAt >= CONSENT_READ_IN_FLIGHT_TTL_MS;
+}
+
+function pruneExpiredInFlightConsentReads(now: number): void {
+  for (const [userId, entry] of consentReadInFlight) {
+    if (isInFlightConsentReadExpired(entry, now)) {
+      consentReadInFlight.delete(userId);
+    }
+  }
 }
 
 type UncachedConsentRead = {
@@ -308,11 +344,15 @@ export async function readConsent(userId: string): Promise<ConsentState> {
 
   const pending = consentReadInFlight.get(userId);
   if (pending) {
-    const result = await pending.promise;
-    if (isReadTokenCurrent(pending.token, userId)) {
-      return result;
+    if (isInFlightConsentReadExpired(pending, Date.now())) {
+      consentReadInFlight.delete(userId);
+    } else {
+      const result = await pending.promise;
+      if (isReadTokenCurrent(pending.token, userId)) {
+        return result;
+      }
+      return readConsent(userId);
     }
-    return readConsent(userId);
   }
 
   // Reads overlapping queued writes must observe the settled chain, but the
@@ -336,16 +376,21 @@ export async function readConsent(userId: string): Promise<ConsentState> {
   }
 
   const loadToken = currentReadToken(userId);
+  const startedAt = Date.now();
   if (consentReadInFlight.size >= CONSENT_READ_MAX_IN_FLIGHT) {
-    const result = await loadConsentForToken(userId, loadToken);
-    if (isReadTokenCurrent(loadToken, userId)) {
-      return result;
+    pruneExpiredInFlightConsentReads(startedAt);
+    if (consentReadInFlight.size >= CONSENT_READ_MAX_IN_FLIGHT) {
+      const result = await loadConsentForToken(userId, loadToken);
+      if (isReadTokenCurrent(loadToken, userId)) {
+        return result;
+      }
+      return readConsent(userId);
     }
-    return readConsent(userId);
   }
 
   const entry: InFlightConsentRead = {
     token: loadToken,
+    startedAt,
     promise: loadConsentForToken(userId, loadToken),
   };
   consentReadInFlight.set(userId, entry);

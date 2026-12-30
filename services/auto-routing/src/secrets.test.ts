@@ -5,7 +5,6 @@ import {
   makeOkBundle,
   TEST_STS_BROKER_HMAC_KEY,
 } from '@kilocode/secrets-client/testing';
-import type { StsBinding } from '@kilocode/worker-utils/sts-sender';
 import { readAutoRoutingSecret, type AutoRoutingSecretName } from './secrets';
 
 const NAMES: AutoRoutingSecretName[] = [
@@ -26,7 +25,7 @@ describe('readAutoRoutingSecret', () => {
       readSecret: readAutoRoutingSecret,
       buildEnv: sts => ({
         STS_BROKER_CALLER_HMAC_KEY: TEST_STS_BROKER_HMAC_KEY,
-        STS: sts as unknown as StsBinding,
+        STS: sts,
       }),
       noStsEnv: {},
     });
@@ -40,7 +39,7 @@ describe('readAutoRoutingSecret', () => {
       readAutoRoutingSecret(
         {
           STS_BROKER_CALLER_HMAC_KEY: TEST_STS_BROKER_HMAC_KEY,
-          STS: sts.binding as unknown as StsBinding,
+          STS: sts.binding,
         },
         'OPENROUTER_API_KEY'
       )

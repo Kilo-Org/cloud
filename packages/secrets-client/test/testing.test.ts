@@ -71,5 +71,54 @@ describe('secrets-client testing helpers', () => {
         noStsEnv: {},
       })
     ).rejects.toThrow(/share 1 getBundle call/);
+
+    // Wrong value returned must fail
+    await expect(
+      assertStsSecretReaderContract<Name, Env>({
+        workload: 'demo',
+        names: ['A'],
+        readSecret: async () => 'wrong-value',
+        buildEnv: sts => ({ STS: sts }),
+        noStsEnv: {},
+      })
+    ).rejects.toThrow(/Expected A to equal "bundle-value"/);
+
+    // Missing name throwing plain Error instead of SecretUnavailableError must fail
+    await expect(
+      assertStsSecretReaderContract<Name, Env>({
+        workload: 'demo',
+        names: ['A'],
+        readSecret: async (env, name) => {
+          if (!env.STS) throw new Error('STS service binding is missing');
+          const bundle = (await env.STS.getBundle(DEMO_REQUEST, DEMO_PROOF)) as ReturnType<
+            typeof makeOkBundle
+          >;
+          const entry = bundle.secrets[name];
+          if (!entry) throw new Error('plain missing error');
+          return entry.value;
+        },
+        buildEnv: sts => ({ STS: sts }),
+        noStsEnv: {},
+      })
+    ).rejects.toThrow(/reject with SecretUnavailableError/);
+
+    // Silent fallback when STS binding is missing must fail closed
+    await expect(
+      assertStsSecretReaderContract<Name, Env>({
+        workload: 'demo',
+        names: ['A'],
+        readSecret: async (env, name) => {
+          if (!env.STS) return 'leaked-fallback';
+          const bundle = (await env.STS.getBundle(DEMO_REQUEST, DEMO_PROOF)) as ReturnType<
+            typeof makeOkBundle
+          >;
+          const entry = bundle.secrets[name];
+          if (!entry) throw new SecretUnavailableError('missing');
+          return entry.value;
+        },
+        buildEnv: sts => ({ STS: sts }),
+        noStsEnv: {},
+      })
+    ).rejects.toThrow(/Expected missing STS binding to reject/);
   });
 });

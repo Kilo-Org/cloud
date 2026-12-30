@@ -90,13 +90,14 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
     kv.delete(`${scope}:${key}`);
     return Promise.resolve();
   },
-  listEntries: (scope: string) => {
-    const prefix = `${scope}:`;
-    return Promise.resolve(
-      [...kv.keys()]
-        .filter(full => full.startsWith(prefix))
-        .map(full => ({ k: full.slice(prefix.length), updatedAt: 0 }))
-    );
+  removeKeyPrefix: (scope: string, prefix: string) => {
+    const fullPrefix = `${scope}:${prefix}`;
+    for (const key of kv.keys()) {
+      if (key.startsWith(fullPrefix)) {
+        kv.delete(key);
+      }
+    }
+    return Promise.resolve();
   },
 }));
 vi.mock('./layers', () => ({

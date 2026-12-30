@@ -27,8 +27,8 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 
-function request(userId: string) {
-  return GET(new NextRequest(`https://kilo.ai/admin/api/users/${userId}/referrals`), {
+function request(userId: string, query = '') {
+  return GET(new NextRequest(`https://kilo.ai/admin/api/users/${userId}/referrals${query}`), {
     params: Promise.resolve({ id: userId }),
   });
 }
@@ -36,7 +36,8 @@ function request(userId: string) {
 function wrapQueryBuilder<T extends object>(
   builder: T,
   onStart: () => void,
-  onDone: () => void
+  onDone: () => void,
+  onMethod?: (prop: string | symbol, args: unknown[]) => void
 ): T {
   return new Proxy(builder, {
     get(target, prop) {
@@ -66,9 +67,10 @@ function wrapQueryBuilder<T extends object>(
       const value = Reflect.get(target, prop, target) as unknown;
       if (typeof value === 'function') {
         return (...args: unknown[]) => {
+          onMethod?.(prop, args);
           const result = (value as (...methodArgs: unknown[]) => unknown).apply(target, args);
           return result && typeof result === 'object'
-            ? wrapQueryBuilder(result, onStart, onDone)
+            ? wrapQueryBuilder(result, onStart, onDone, onMethod)
             : result;
         };
       }
@@ -126,6 +128,8 @@ describe('GET /admin/api/users/[id]/referrals', () => {
       code: null,
       referrers: [],
       referredUsers: [],
+      nextCursor: null,
+      hasMore: false,
     });
     expect(insertSpy).not.toHaveBeenCalled();
     expect(selectSpy).toHaveBeenCalledTimes(3);
@@ -203,10 +207,126 @@ describe('GET /admin/api/users/[id]/referrals', () => {
           amount_usd: 25,
         },
       ],
+      nextCursor: null,
+      hasMore: false,
     });
     expect(JSON.stringify(body)).not.toContain('api_token_pepper');
     expect(JSON.stringify(body)).not.toContain('web_session_pepper');
     expect(JSON.stringify(body)).not.toContain('app_store_account_token');
+  });
+
+  it('paginates referred users with a deterministic keyset cursor', async () => {
+    const target = await insertTestUser({
+      id: 'oauth/paginated-target',
+      created_at: '2024-01-01T00:00:00.000Z',
+    });
+    const referred = await Promise.all(
+      [1, 2, 3, 4].map(index =>
+        insertTestUser({
+          id: `oauth/paginated-referred-${index}`,
+          created_at: `2024-0${index}-01T00:00:00.000Z`,
+        })
+      )
+    );
+    await db.insert(referral_code_usages).values(
+      referred.map((user, index) => ({
+        referring_kilo_user_id: target.id,
+        redeeming_kilo_user_id: user.id,
+        code: 'TARGET-CODE',
+        created_at: `2024-0${index + 1}-01T00:00:00.000Z`,
+        paid_at: `2024-0${index + 2}-01T00:00:00.000Z`,
+        amount_usd: (index + 1) * 10,
+      }))
+    );
+
+    const originalSelect = readDb.select.bind(readDb) as unknown as (
+      ...selectArgs: unknown[]
+    ) => object;
+    const limitArgs: unknown[][] = [];
+    jest.spyOn(readDb, 'select').mockImplementation(((...args: unknown[]) => {
+      const builder = originalSelect(...args);
+      return wrapQueryBuilder(
+        builder,
+        () => {},
+        () => {},
+        (prop, methodArgs) => {
+          if (prop === 'limit') limitArgs.push(methodArgs);
+        }
+      );
+    }) as unknown as typeof readDb.select);
+
+    const first = await request(target.id, '?limit=2');
+    expect(first.status).toBe(200);
+    expect(limitArgs).toContainEqual([3]);
+    const firstBody = await first.json();
+    expect(firstBody.hasMore).toBe(true);
+    expect(typeof firstBody.nextCursor).toBe('string');
+    expect(firstBody.referredUsers.map((user: { id: string }) => user.id)).toEqual([
+      referred[3]!.id,
+      referred[2]!.id,
+    ]);
+    expect(firstBody.referredUsers.map((user: { created_at: string }) => user.created_at)).toEqual([
+      '2024-04-01 00:00:00+00',
+      '2024-03-01 00:00:00+00',
+    ]);
+
+    const second = await request(
+      target.id,
+      `?limit=2&cursor=${encodeURIComponent(firstBody.nextCursor)}`
+    );
+    expect(second.status).toBe(200);
+    const secondBody = await second.json();
+    expect(secondBody.hasMore).toBe(false);
+    expect(secondBody.nextCursor).toBeNull();
+    expect(secondBody.referredUsers.map((user: { id: string }) => user.id)).toEqual([
+      referred[1]!.id,
+      referred[0]!.id,
+    ]);
+    expect(secondBody.referredUsers.map((user: { created_at: string }) => user.created_at)).toEqual(
+      ['2024-02-01 00:00:00+00', '2024-01-01 00:00:00+00']
+    );
+
+    const third = await request(
+      target.id,
+      `?limit=2&cursor=${encodeURIComponent(secondBody.nextCursor ?? '')}`
+    );
+    expect(third.status).toBe(400);
+  });
+
+  it('rejects invalid limit and malformed cursor values before querying', async () => {
+    const target = await insertTestUser({ id: 'oauth/invalid-pagination-user' });
+    const selectSpy = jest.spyOn(readDb, 'select');
+
+    for (const query of [
+      '?limit=0',
+      '?limit=101',
+      '?limit=abc',
+      '?limit=1.5',
+      '?cursor=not-a-cursor',
+      '?cursor=abc',
+      `?cursor=${Buffer.from('{"createdAt":"2024-01-01","id":"not-a-uuid"}').toString(
+        'base64url'
+      )}`,
+      `?cursor=${Buffer.from(
+        '{"createdAt":"1","id":"00000000-0000-4000-8000-000000000001"}'
+      ).toString('base64url')}`,
+      `?cursor=${Buffer.from(
+        '{"createdAt":"foo 1","id":"00000000-0000-4000-8000-000000000001"}'
+      ).toString('base64url')}`,
+      `?cursor=${Buffer.from(
+        '{"createdAt":"2024-01-01T00:00:00","id":"00000000-0000-4000-8000-000000000001"}'
+      ).toString('base64url')}`,
+      `?cursor=${Buffer.from(
+        '{"createdAt":"2024-02-30T00:00:00Z","id":"00000000-0000-4000-8000-000000000001"}'
+      ).toString('base64url')}`,
+      `?cursor=${Buffer.from(
+        '{"createdAt":"2024-01-01T25:00:00Z","id":"00000000-0000-4000-8000-000000000001"}'
+      ).toString('base64url')}`,
+    ]) {
+      const response = await request(target.id, query);
+      expect(response.status).toBe(400);
+    }
+    expect(selectSpy).not.toHaveBeenCalled();
   });
 
   it('reads from readDb in a single concurrent wave and never touches the primary db', async () => {

@@ -293,21 +293,51 @@ function readTrpcErrorData(error: unknown) {
 }
 
 /**
+ * The server's refusal for an organization without Kilo Encrypt: AI Guardrails
+ * is feature-gated per organization, so this `FORBIDDEN` is an expected answer
+ * the screen renders as unavailable, not a membership permission loss.
+ */
+const GUARDRAILS_UNAVAILABLE_MESSAGE = 'AI Guardrails is not available for this organization.';
+
+export function isGuardrailsUnavailableRefusal(
+  code: string | undefined,
+  message: string | undefined
+): boolean {
+  return code === 'FORBIDDEN' && message === GUARDRAILS_UNAVAILABLE_MESSAGE;
+}
+
+/**
  * True when the error is a permission loss: a `FORBIDDEN`, or a procedure-level
  * `UNAUTHORIZED` without the context-level `authRequired` flag (which the
  * unauthorized handler signs the user out on). Permission loss must drop the
  * affected cache, not the session. A blocked-account refusal is a `FORBIDDEN`
  * and therefore also a permission loss here, so it follows the same cache
  * cleanup; `isAccountBlockedTrpcError` separately identifies it for surfaces
- * that explain the block. An organization-scoped denial only refreshes the
- * shared organizations list; a denial outside an organization does not.
+ * that explain the block. The guardrails feature-gating refusal is also a
+ * `FORBIDDEN` but an expected unavailable state, not a membership denial, so
+ * it is exempt. An organization-scoped denial only refreshes the shared
+ * organizations list; a denial outside an organization does not.
  */
 export function isPermissionDeniedError(error: unknown): boolean {
   const data = readTrpcErrorData(error);
   if (data?.code === 'FORBIDDEN') {
-    return true;
+    return !isGuardrailsUnavailableError(error);
   }
   return data?.code === 'UNAUTHORIZED' && data.authRequired !== true;
+}
+
+/**
+ * True when the server refused a guardrails read only because the organization
+ * does not have Kilo Encrypt. The refusal is a feature gate the guardrails
+ * screen renders as an unavailable state, not a permission loss: it must not
+ * clear the org cache or refresh the membership list, and it is an expected
+ * network answer rather than a defect.
+ */
+export function isGuardrailsUnavailableError(error: unknown): boolean {
+  return isGuardrailsUnavailableRefusal(
+    readTrpcErrorField(error, 'code'),
+    readTrpcErrorField(error, 'message')
+  );
 }
 
 /**

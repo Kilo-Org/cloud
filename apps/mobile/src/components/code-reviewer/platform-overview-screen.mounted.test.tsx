@@ -90,6 +90,20 @@ const openExternal = vi.hoisted(() => vi.fn());
 const openPicker = vi.hoisted(() => vi.fn());
 
 const councilEntry = vi.hoisted(() => ({ available: false }));
+const computeNoticeCalls = vi.hoisted(
+  () =>
+    [] as {
+      organizationId?: string;
+      repositoryType?: string;
+      allocation?: string | null;
+      enabled?: boolean;
+    }[]
+);
+const computeNotice = vi.hoisted(() => ({
+  isLoading: false,
+  state: null as null | { kind: 'paid'; hourlyUsd: number },
+  onRetry: vi.fn(),
+}));
 
 /** Every row the screen handed the row primitive, in render order. */
 const configureRows = vi.hoisted(
@@ -169,6 +183,18 @@ vi.mock('sonner-native', () => ({ toast: { error: toastError } }));
 vi.mock('@/lib/a11y/announce', () => ({ announceForA11y }));
 vi.mock('@/components/code-reviewer/bitbucket-overview', () => ({
   BitbucketOverview: () => null,
+}));
+vi.mock('@/components/code-reviewer/code-review-compute-notice', () => ({
+  useCodeReviewComputeNotice: (props: {
+    organizationId?: string;
+    repositoryType?: string;
+    allocation?: string | null;
+    enabled?: boolean;
+  }) => {
+    computeNoticeCalls.push(props);
+    return computeNotice;
+  },
+  CodeReviewComputeNoticeCard: 'CodeReviewComputeNoticeCard',
 }));
 vi.mock('@/components/ui/configure-row', () => ({
   // The row primitive is a stub that records what it was handed: this suite
@@ -292,6 +318,7 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
     };
   },
   useGitLabWebhookWarning: () => ({ hasWebhookSyncWarning: webhookWarning.shown }),
+  reviewerOrganizationId: (scope: string) => (scope === 'personal' ? undefined : scope),
   useGitLabSkippedRepositories: () => ({ skippedRepositories: skippedRepositories.list }),
   useReviewConfig: () => config,
   useReviewerPermission: () => permission,
@@ -460,6 +487,10 @@ beforeEach(() => {
   councilEntry.available = false;
   configureRows.length = 0;
   preferenceRows.length = 0;
+  computeNoticeCalls.length = 0;
+  computeNotice.isLoading = false;
+  computeNotice.state = null;
+  computeNotice.onRetry.mockReset();
 });
 
 describe('PlatformOverviewScreen provider status gating', () => {
@@ -1336,6 +1367,55 @@ describe('PlatformOverviewScreen auto-resolve fixed review threads preference', 
       i18n.t('codeReviewer.autoResolveFixedThreads.gitlabSubtitle')
     );
     renderer.unmount();
+  });
+});
+
+describe('PlatformOverviewScreen compute notice', () => {
+  it('passes the organization, platform and saved allocation to the notice', async () => {
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-8g' });
+
+    const renderer = await render('org-1', 'gitlab');
+
+    expect(computeNoticeCalls.at(-1)).toEqual({
+      organizationId: 'org-1',
+      repositoryType: 'gitlab',
+      allocation: 'aws-ec2-8g',
+      enabled: true,
+    });
+    renderer.unmount();
+  });
+
+  it('passes no organization on the personal scope and defaults a missing allocation to null', async () => {
+    config.data = makeConfig();
+
+    const renderer = await render('personal', 'github');
+
+    expect(computeNoticeCalls.at(-1)).toEqual({
+      organizationId: undefined,
+      repositoryType: 'github',
+      allocation: null,
+      enabled: true,
+    });
+    renderer.unmount();
+  });
+
+  it('keeps the overview on its skeleton until the compute notice query settles', async () => {
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-8g' });
+    computeNotice.isLoading = true;
+
+    const loading = await render('org-1', 'gitlab');
+
+    expect(skeletonRenders.count).toBeGreaterThan(0);
+    expect(configureRows).toHaveLength(0);
+    loading.unmount();
+
+    skeletonRenders.count = 0;
+    computeNotice.isLoading = false;
+    const ready = await render('org-1', 'gitlab');
+
+    expect(skeletonRenders.count).toBe(0);
+    expect(configureRows.length).toBeGreaterThan(0);
+    ready.unmount();
   });
 });
 

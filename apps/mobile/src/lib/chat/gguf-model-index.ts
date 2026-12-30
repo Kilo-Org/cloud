@@ -1,9 +1,8 @@
 import {
   type GgufModelRecord,
   type GgufStorage,
-  keepStoredModels,
-  modelIndexFullyParsed,
-  modelIndexIsReadable,
+  keepStoredModelsFromIndex,
+  parseModelIndex,
 } from './gguf-records';
 
 /**
@@ -45,26 +44,32 @@ type SavedModels = {
  * is downloaded, so the cleanup must not run on it, and publishing it as no
  * models would tell the person their downloads are gone.
  *
- * The pruned list is written back only when the saved one parsed in full, since
- * a rewrite of a list this build could not read would drop that entry and the
- * next launch would delete its file. That rewrite is best effort: the list just
- * read is what the picker shows, and the next download or removal writes the
- * pruned one, so a device that refuses this write still has models it can run.
- * Only a failed read or a refused delete sets `failed`.
+ * The pruned list is written back only when the saved one parsed in full and
+ * cleanup removed at least one entry, since a rewrite of a list this build
+ * could not read would drop that entry and the next launch would delete its
+ * file. That rewrite is best effort: the list just read is what the picker
+ * shows, and the next download or removal writes the pruned one, so a device
+ * that refuses this write still has models it can run. Only a failed read or a
+ * refused delete sets `failed`.
  */
 export function loadSavedModels(input: {
   readonly storage: GgufStorage;
   readonly partialNames: readonly string[];
 }): SavedModels {
   try {
-    const index = input.storage.readIndex();
-    if (!modelIndexIsReadable(index)) {
+    const parsed = parseModelIndex(input.storage.readIndex());
+    if (!parsed.readable) {
       // Nothing here may touch the files or the list: an unreadable index is not a
       // list of nothing, and rewriting it would drop every entry it holds.
       return { models: [], failed: true };
     }
-    const models = keepStoredModels({ ...input, index });
-    if (modelIndexFullyParsed(index)) {
+    const models = keepStoredModelsFromIndex({
+      storage: input.storage,
+      parsed,
+      partialNames: input.partialNames,
+    });
+    // Rewrite only when cleanup removed an entry: an unchanged list needs no write.
+    if (parsed.fullyParsed && models.length < parsed.records.length) {
       writeSavedModels(input.storage, models);
     }
     return { models, failed: false };

@@ -1,4 +1,10 @@
-import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createCallerForRouter,
+  createSessionCallerForRouter,
+  type CallerForRouterOptions,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
 import { appShellProceduresRouter } from '@/routers/app-shell-procedures-router';
 import { organizationsRouter } from './organization-router';
 import { KILO_API_MCP_CALL_SCOPE } from '@kilocode/uts-contracts';
@@ -19,6 +25,12 @@ import {
 import type { User, Organization } from '@kilocode/db/schema';
 import { renameAnthropicUserProfile } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/api';
 import * as creditExpiration from '@kilocode/web-shared/lib/creditExpiration';
+
+const testRouter = createTRPCRouter({ organizations: organizationsRouter });
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/api', () => ({
   renameAnthropicUserProfile: jest.fn().mockResolvedValue(undefined),

@@ -48,6 +48,9 @@ export type {
   NativePendingQuestion,
 } from './native-conversation-source';
 
+export { parseRuntimeContinuation, RUNTIME_CONTINUATION_PROMPTS } from './runtime-continuation';
+export type { RuntimeContinuation, RuntimeContinuationReason } from './runtime-continuation';
+
 export { isStreamError, isValidCloudAgentEvent } from './schemas';
 export type { CloudAgentEvent, StreamError, StreamErrorCode } from './schemas';
 

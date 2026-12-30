@@ -10,6 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import {
+  computeNotice,
+  computeNoticeCalls,
   computeSectionCalls,
   config,
   makeConfig,
@@ -99,6 +101,43 @@ describe('BitbucketOverview config body', () => {
     await renderScreen();
 
     expect(queryError.variants).toEqual(['offline']);
+  });
+});
+
+describe('BitbucketOverview compute notice', () => {
+  it('passes the organization, platform and saved allocation to the notice', async () => {
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-8g' });
+
+    await renderScreen();
+
+    expect(computeNoticeCalls.at(-1)).toEqual({
+      organizationId: 'org_1',
+      repositoryType: 'bitbucket',
+      allocation: 'aws-ec2-8g',
+      enabled: true,
+    });
+  });
+
+  it('keeps the overview on its skeleton until the compute notice query settles', async () => {
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-8g' });
+    computeNotice.isLoading = true;
+
+    const loading = await renderScreen();
+    const hasAutoReviews = (renderer: TestRenderer.ReactTestRenderer) =>
+      renderer.root
+        .findAllByType('Text' as never)
+        .some(node => node.props.children === i18n.t('codeReviewer.autoReviews'));
+
+    expect(skeletonRenders.count).toBeGreaterThan(0);
+    expect(hasAutoReviews(loading)).toBe(false);
+    loading.unmount();
+
+    skeletonRenders.count = 0;
+    computeNotice.isLoading = false;
+    const ready = await renderScreen();
+
+    expect(skeletonRenders.count).toBe(0);
+    expect(hasAutoReviews(ready)).toBe(true);
   });
 });
 

@@ -36542,28 +36542,6 @@
           "concurrently": true,
           "method": "btree",
           "with": {}
-        },
-        "IDX_organizations_active_oss_sponsorship_created_at_id": {
-          "name": "IDX_organizations_active_oss_sponsorship_created_at_id",
-          "columns": [
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"organizations\".\"settings\"->>'oss_sponsorship_tier' IS NOT NULL AND \"organizations\".\"deleted_at\" IS NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
@@ -39491,6 +39469,33 @@
           ],
           "isUnique": false,
           "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_referral_code_usages_referring_created_id": {
+          "name": "IDX_referral_code_usages_referring_created_id",
+          "columns": [
+            {
+              "expression": "referring_kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
           "method": "btree",
           "with": {}
         }

@@ -1148,6 +1148,9 @@ describe('NotificationsScreen sections below the master gate', () => {
       await waitFor(() => textWithChildren(renderer.root, 'Categories').length === 1);
       expect(switchesByLabel(renderer.root, 'Agent updates')).toHaveLength(1);
       expect(textWithChildren(renderer.root, 'Message previews')).toHaveLength(1);
+      // A closed gate cannot enable pushes regardless of registered tokens, so
+      // the server token read must not run until permission is granted.
+      expect(pushTokensQueryFn).not.toHaveBeenCalled();
     } finally {
       unmount();
     }
@@ -1184,6 +1187,29 @@ describe('NotificationsScreen offline gate settling', () => {
         )
       ).toHaveLength(1);
       expect(textWithChildren(renderer.root, 'Message previews')).toHaveLength(1);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('fetches push tokens once permission is granted after a denied mount', async () => {
+    vi.clearAllMocks();
+    getNotificationPermissionStatus.mockResolvedValue('denied');
+    getDevicePushToken.mockResolvedValue(null);
+    pushTokensQueryFn.mockResolvedValue([]);
+    prefsQueryFn.mockResolvedValue(fullPrefs());
+
+    const { renderer, queryClient, unmount } = await renderScreen();
+    try {
+      await waitFor(() => textWithChildren(renderer.root, 'Categories').length === 1, 200);
+      expect(pushTokensQueryFn).not.toHaveBeenCalled();
+
+      getNotificationPermissionStatus.mockResolvedValue('granted');
+      await act(async () => {
+        await queryClient.invalidateQueries({ queryKey: ['notificationPermission'] });
+      });
+
+      await waitFor(() => pushTokensQueryFn.mock.calls.length === 1, 200);
     } finally {
       unmount();
     }

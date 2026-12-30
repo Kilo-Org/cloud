@@ -29,11 +29,22 @@ import { catalogForVersion } from '@/lib/user/deletion-queue/deletion-catalog';
 import { encryptDeletionCredential } from '@/lib/user/deletion-queue/deletion-crypto';
 import { scrubControlPlanePii } from '@/lib/user/deletion-queue/deletion-enqueue';
 import type { inferRouterInputs } from '@trpc/server';
-import { createSessionCallerForUser } from '@/routers/test-utils';
-import type { RootRouter } from '@/routers/root-router';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createSessionCallerForRouter,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import type { adminRouter } from '@/routers/admin-router';
+import { adminUserDeletionQueueRouter } from './user-deletion-queue-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
-type DeletionQueueInputs = inferRouterInputs<RootRouter>['admin']['userDeletionQueue'];
+const testRouter = createTRPCRouter({
+  admin: createTRPCRouter({ userDeletionQueue: adminUserDeletionQueueRouter }),
+});
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
+
+type DeletionQueueInputs = inferRouterInputs<typeof adminRouter>['userDeletionQueue'];
 type _AssertNoSetPaused = 'setPaused' extends keyof DeletionQueueInputs ? never : true;
 const _noSetPaused: _AssertNoSetPaused = true;
 void _noSetPaused;

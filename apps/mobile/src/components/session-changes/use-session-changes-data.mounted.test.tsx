@@ -18,6 +18,7 @@ type WorktreeCallArgs = {
 const requests = vi.hoisted(() => ({
   getWithRuntimeState: vi.fn(),
   getSession: vi.fn(),
+  getSessionDiff: vi.fn(),
   getWorktreeChanges: vi.fn<(args: WorktreeCallArgs) => Promise<unknown>>(),
   refreshWorktreeChanges: vi.fn(),
 }));
@@ -42,7 +43,8 @@ vi.mock('@/lib/trpc', () => {
         getSessionDiff: {
           queryOptions: () => ({
             queryKey: ['cliSessionsV2', 'diff'],
-            queryFn: () => Promise.resolve({ kind: 'files', files: [] }),
+            queryFn: (context?: { signal?: AbortSignal }) =>
+              requests.getSessionDiff(context?.signal),
           }),
         },
       },
@@ -59,6 +61,7 @@ type HookResult = ReturnType<typeof useSessionChangesData>;
 type InitialScope = {
   initialCloudAgentSessionId?: string | null;
   initialOrganizationId?: string;
+  initialReadOnly?: boolean;
 };
 
 function Probe({
@@ -94,6 +97,7 @@ describe('useSessionChangesData refresh failure', () => {
   beforeEach(() => {
     requests.getWithRuntimeState.mockReset();
     requests.getSession.mockReset();
+    requests.getSessionDiff.mockReset();
     requests.getWorktreeChanges.mockReset();
     requests.refreshWorktreeChanges.mockReset();
     requests.getWithRuntimeState.mockResolvedValue({
@@ -152,6 +156,119 @@ describe('useSessionChangesData refresh failure', () => {
       )
     );
     expect(requests.getSession).not.toHaveBeenCalled();
+  });
+
+  it('starts the web diff while metadata is pending for a hinted read-only session', async () => {
+    const metadata = Promise.withResolvers<{
+      cloud_agent_session_id: string | null;
+      organization_id: string | null;
+      runtimeState: null;
+    }>();
+    requests.getWithRuntimeState.mockReturnValue(metadata.promise);
+    requests.getWorktreeChanges.mockResolvedValue({ snapshot: null });
+    requests.getSessionDiff.mockResolvedValue({ kind: 'files', files: [] });
+
+    const holder: { current: HookResult | null } = { current: null };
+    await renderWithProviders(
+      createElement(Probe, { holder, initialScope: { initialReadOnly: true } })
+    );
+    await waitFor(() => requests.getSessionDiff.mock.calls.length === 1);
+    expect(requests.getSessionDiff).toHaveBeenCalledTimes(1);
+    expect(holder.current?.readOnly).toBe(false);
+
+    metadata.resolve({
+      cloud_agent_session_id: null,
+      organization_id: null,
+      runtimeState: null,
+    });
+    await waitFor(() => holder.current?.readOnly === true);
+    expect(requests.getSessionDiff).toHaveBeenCalledTimes(1);
+  });
+
+  it('discards a speculated diff when settled metadata has a Cloud Agent', async () => {
+    const metadata = Promise.withResolvers<{
+      cloud_agent_session_id: string | null;
+      organization_id: string | null;
+      runtimeState: null;
+    }>();
+    requests.getWithRuntimeState.mockReturnValue(metadata.promise);
+    requests.getWorktreeChanges.mockResolvedValue({ snapshot: null });
+    requests.getSessionDiff.mockResolvedValue({ kind: 'files', files: [{ file: 'src/a.ts' }] });
+
+    const holder: { current: HookResult | null } = { current: null };
+    await renderWithProviders(
+      createElement(Probe, { holder, initialScope: { initialReadOnly: true } })
+    );
+    await waitFor(() => requests.getSessionDiff.mock.calls.length === 1);
+    expect(requests.getSessionDiff).toHaveBeenCalledTimes(1);
+
+    metadata.resolve({
+      cloud_agent_session_id: 'ca-1',
+      organization_id: null,
+      runtimeState: null,
+    });
+    await waitFor(() => holder.current?.cloudAgentSessionId === 'ca-1');
+    expect(holder.current?.readOnly).toBe(false);
+    expect(holder.current?.legacyFiles).toBeNull();
+    expect(requests.getSessionDiff).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels the speculative diff when settled metadata has a Cloud Agent', async () => {
+    const metadata = Promise.withResolvers<{
+      cloud_agent_session_id: string | null;
+      organization_id: string | null;
+      runtimeState: null;
+    }>();
+    requests.getWithRuntimeState.mockReturnValue(metadata.promise);
+    requests.getWorktreeChanges.mockResolvedValue({ snapshot: null });
+    const captured: { signal: AbortSignal | undefined } = { signal: undefined };
+    requests.getSessionDiff.mockImplementation((nextSignal?: AbortSignal) => {
+      captured.signal = nextSignal;
+      return new Promise(() => undefined);
+    });
+
+    const holder: { current: HookResult | null } = { current: null };
+    await renderWithProviders(
+      createElement(Probe, { holder, initialScope: { initialReadOnly: true } })
+    );
+    await waitFor(() => requests.getSessionDiff.mock.calls.length === 1);
+    expect(captured.signal?.aborted).toBe(false);
+
+    metadata.resolve({
+      cloud_agent_session_id: 'ca-1',
+      organization_id: null,
+      runtimeState: null,
+    });
+    await waitFor(() => holder.current?.cloudAgentSessionId === 'ca-1');
+    await waitFor(() => captured.signal?.aborted === true);
+    expect(holder.current?.readOnly).toBe(false);
+  });
+
+  it('ignores a read-only hint when an initial Cloud Agent id is present', async () => {
+    const metadata = Promise.withResolvers<{
+      cloud_agent_session_id: string | null;
+      organization_id: string | null;
+      runtimeState: null;
+    }>();
+    requests.getWithRuntimeState.mockReturnValue(metadata.promise);
+    requests.getWorktreeChanges.mockResolvedValue({ snapshot: null });
+    requests.getSessionDiff.mockResolvedValue({ kind: 'files', files: [] });
+
+    const holder: { current: HookResult | null } = { current: null };
+    await renderWithProviders(
+      createElement(Probe, {
+        holder,
+        initialScope: { initialCloudAgentSessionId: 'cloud-initial', initialReadOnly: true },
+      })
+    );
+    await Promise.resolve();
+    expect(requests.getSessionDiff).not.toHaveBeenCalled();
+    metadata.resolve({
+      cloud_agent_session_id: null,
+      organization_id: null,
+      runtimeState: null,
+    });
+    await waitFor(() => holder.current?.cloudAgentSessionId === null);
   });
 
   it('retires the banner when the non-refreshed response carries a newer saved snapshot', async () => {

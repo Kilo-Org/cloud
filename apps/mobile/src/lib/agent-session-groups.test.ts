@@ -149,11 +149,11 @@ describe('groupAgentSessionsByDate', () => {
   });
 
   it('does not format calendar days for rows older than the weekday window', () => {
-    const recent: FakeSession = {
-      session_id: 'recent',
-      created_at: iso(3, 8),
-      updated_at: iso(3, 8),
-    };
+    const recent = (hour: number): FakeSession => ({
+      session_id: `recent-${hour}`,
+      created_at: iso(3, hour),
+      updated_at: iso(3, hour),
+    });
     const oldRows = (count: number): FakeSession[] =>
       Array.from({ length: count }, (_, index) => ({
         session_id: `old-${index}`,
@@ -162,19 +162,20 @@ describe('groupAgentSessionsByDate', () => {
       }));
 
     const formatToParts = vi.spyOn(Intl.DateTimeFormat.prototype, 'formatToParts');
-    groupAgentSessionsByDate([recent, ...oldRows(5)], 'updated_at', {
-      now: NOW,
-      timeZone: 'UTC',
+    groupAgentSessionsByDate([recent(8), ...oldRows(5)], 'updated_at', {
+      now: new Date(NOW),
+      timeZone: 'Australia/Sydney',
     });
     const fewer = formatToParts.mock.calls.length;
 
     formatToParts.mockClear();
-    groupAgentSessionsByDate([recent, ...oldRows(50)], 'updated_at', {
-      now: NOW,
-      timeZone: 'UTC',
+    groupAgentSessionsByDate([recent(9), ...oldRows(50)], 'updated_at', {
+      now: new Date(NOW.getTime() + 60_000),
+      timeZone: 'Australia/Sydney',
     });
     const more = formatToParts.mock.calls.length;
 
+    expect(fewer).toBeGreaterThan(0);
     expect(more).toBe(fewer);
   });
 
@@ -216,8 +217,8 @@ describe('groupAgentSessionsByDate', () => {
   it('computes calendar-day indices only for the in-window prefix', () => {
     const recent: FakeSession = {
       session_id: 'recent',
-      created_at: iso(0, 8),
-      updated_at: iso(0, 8),
+      created_at: iso(0, 7),
+      updated_at: iso(0, 7),
     };
     const old: FakeSession = {
       session_id: 'old',
@@ -228,7 +229,7 @@ describe('groupAgentSessionsByDate', () => {
     const count = countAgentSessionsInWeekdayWindow(prepared, NOW.getTime());
 
     const formatToParts = vi.spyOn(Intl.DateTimeFormat.prototype, 'formatToParts');
-    const indices = computeInWindowDayIndices(prepared, count, 'UTC');
+    const indices = computeInWindowDayIndices(prepared, count, 'America/Chicago');
 
     expect(formatToParts).toHaveBeenCalledTimes(count);
     expect(indices).toHaveLength(count);
@@ -237,7 +238,7 @@ describe('groupAgentSessionsByDate', () => {
       todayIndex: calendarDayIndex(NOW, 'UTC'),
       inWindowCount: count,
       inWindowDayIndices: indices,
-      timeZone: 'UTC',
+      timeZone: 'America/Chicago',
     });
     expect(groups.map(group => group.label)).toContain('Older');
     const today = groups.find(group => group.label === 'Today');

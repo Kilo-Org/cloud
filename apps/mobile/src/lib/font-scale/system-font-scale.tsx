@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { AppState, useWindowDimensions } from 'react-native';
 
 import { readLiveFontScale, subscribeToFontScale } from '@/lib/font-scale/native-font-scale';
@@ -6,6 +6,8 @@ import {
   LayoutFontScaleContext,
   SystemFontScaleContext,
 } from '@/lib/font-scale/system-font-scale-context';
+import { isNarrowLayout } from '@/lib/narrow-layout';
+import { NarrowLayoutContext } from '@/lib/narrow-layout-context';
 
 /**
  * The system font scale as the app currently needs it.
@@ -20,7 +22,7 @@ import {
  */
 export function SystemFontScaleProvider({ children }: { readonly children: ReactNode }) {
   const [fontScale, setFontScale] = useState<number | null>(readLiveFontScale);
-  const { fontScale: windowFontScale } = useWindowDimensions();
+  const { fontScale: windowFontScale, width } = useWindowDimensions();
 
   useEffect(() => {
     const subscription = subscribeToFontScale(next => {
@@ -43,10 +45,12 @@ export function SystemFontScaleProvider({ children }: { readonly children: React
     };
   }, []);
 
+  const narrowLayout = useMemo(() => isNarrowLayout(width), [width]);
+
   return (
     <SystemFontScaleContext.Provider value={fontScale}>
       <LayoutFontScaleContext.Provider value={fontScale ?? windowFontScale}>
-        {children}
+        <NarrowLayoutContext.Provider value={narrowLayout}>{children}</NarrowLayoutContext.Provider>
       </LayoutFontScaleContext.Provider>
     </SystemFontScaleContext.Provider>
   );

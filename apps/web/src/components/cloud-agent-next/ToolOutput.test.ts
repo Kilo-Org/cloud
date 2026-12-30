@@ -1,6 +1,81 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
+type LinkedomModule = {
+  parseHTML: (
+    html: string,
+    options: { location: URL }
+  ) => {
+    window: Window &
+      typeof globalThis & {
+        HTMLElement: typeof HTMLElement;
+        Element: typeof Element;
+        Node: typeof Node;
+      };
+    document: Document;
+  };
+};
+
+function installDom() {
+  const requireFromHere = process.getBuiltinModule('module').createRequire(__filename);
+  const { window, document } = (requireFromHere('linkedom') as LinkedomModule).parseHTML(
+    '<!doctype html><html><body><div id="root"></div></body></html>',
+    { location: new URL('https://example.test/') }
+  );
+  const globals = globalThis as typeof globalThis & Record<string, unknown>;
+  const values = {
+    React,
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Event: window.Event,
+    MouseEvent: window.MouseEvent,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const previous = new Map(Object.keys(values).map(name => [name, globals[name]]));
+  Object.assign(globals, values);
+  const container = document.getElementById('root');
+  if (!container) throw new Error('ToolOutput test root missing');
+  return {
+    container: container as HTMLElement,
+    cleanup: () => previous.forEach((value, name) => (globals[name] = value)),
+  };
+}
+
+async function advanceTimers(ms: number) {
+  const { act } = await import('react');
+  await act(async () => {
+    jest.advanceTimersByTime(ms);
+  });
+}
+
+async function withMountedRoot(
+  render: (
+    rerender: (element: React.ReactElement) => Promise<void>,
+    container: HTMLElement
+  ) => Promise<void>
+) {
+  const dom = installDom();
+  const { createRoot } = await import('react-dom/client');
+  const { act } = await import('react');
+  const root = createRoot(dom.container);
+  const rerender = async (element: React.ReactElement) => {
+    await act(async () => {
+      root.render(element);
+    });
+  };
+  try {
+    await render(rerender, dom.container);
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    dom.cleanup();
+  }
+}
+
 jest.mock('react-markdown', () => {
   const actual = process.getBuiltinModule('module').createRequire(__filename)('react-markdown');
   const Markdown = (props: Record<string, unknown>) => {
@@ -396,5 +471,128 @@ describe('ToolMarkdown', () => {
     expect(completeHtml).toContain('<table>');
     expect(completeHtml).toContain('&lt;script&gt;');
     expect(completeHtml).not.toContain('<script>');
+  });
+});
+
+type StreamingTarget = {
+  name: string;
+  element: (content: string, streaming: boolean) => React.ReactElement;
+  regionText: (container: HTMLElement) => string | null;
+};
+
+const streamingTargets: StreamingTarget[] = [
+  {
+    name: 'ToolCodeBlock',
+    element: (content, streaming) =>
+      React.createElement(ToolCodeBlock, { content, label: 'Output', isStreaming: streaming }),
+    regionText: container => container.querySelector('pre code')?.textContent ?? null,
+  },
+  {
+    name: 'ToolMarkdown',
+    element: (content, streaming) => React.createElement(ToolMarkdown, { content, streaming }),
+    regionText: container => container.querySelector('[role="region"]')?.textContent ?? null,
+  },
+];
+
+describe.each(streamingTargets)('$name streaming coalescing', target => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.setSystemTime(1_000_000);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('bounds rendered DOM updates across rapid streaming chunks', async () => {
+    await withMountedRoot(async (rerender, container) => {
+      let content = 'initial';
+      await rerender(target.element(content, true));
+      const observed = new Set<string>([target.regionText(container) ?? '']);
+
+      for (let index = 0; index < 50; index++) {
+        content += `\nchunk ${index}`;
+        await rerender(target.element(content, true));
+        expect(target.regionText(container)).toBe('initial');
+        observed.add(target.regionText(container) ?? '');
+      }
+
+      expect(observed.size).toBe(1);
+      await advanceTimers(500);
+      expect(target.regionText(container)).toBe(content);
+    });
+  });
+
+  it('flushes on a bounded cadence during continuous streaming', async () => {
+    await withMountedRoot(async (rerender, container) => {
+      let content = 'line 0';
+      await rerender(target.element(content, true));
+      const updates = new Set<string>([target.regionText(container) ?? '']);
+
+      for (let index = 1; index <= 40; index++) {
+        content += `\nline ${index}`;
+        await rerender(target.element(content, true));
+        await advanceTimers(10);
+        const text = target.regionText(container) ?? '';
+        if (!updates.has(text)) updates.add(text);
+      }
+      await advanceTimers(100);
+
+      expect(updates.size).toBeGreaterThan(1);
+      expect(updates.size).toBeLessThanOrEqual(12);
+      expect(target.regionText(container)).toBe(content);
+    });
+  });
+
+  it('flushes final content synchronously when streaming completes', async () => {
+    await withMountedRoot(async (rerender, container) => {
+      await rerender(target.element('start', true));
+      await rerender(target.element('partial', true));
+      expect(target.regionText(container)).toBe('start');
+
+      await rerender(target.element('final complete', false));
+      expect(target.regionText(container)).toBe('final complete');
+
+      await advanceTimers(500);
+      expect(target.regionText(container)).toBe('final complete');
+    });
+  });
+
+  it('cancels a pending flush when content returns to the rendered snapshot', async () => {
+    await withMountedRoot(async (rerender, container) => {
+      await rerender(target.element('rendered', true));
+      await rerender(target.element('pending', true));
+      await rerender(target.element('rendered', true));
+      await advanceTimers(500);
+      expect(target.regionText(container)).toBe('rendered');
+    });
+  });
+
+  it('clears a pending timer on unmount', async () => {
+    const originalSetTimeout = globalThis.setTimeout;
+    const scheduledTimers: ReturnType<typeof setTimeout>[] = [];
+    const setTimeoutSpy = jest
+      .spyOn(globalThis, 'setTimeout')
+      .mockImplementation((callback, delay, ...args) => {
+        const timer = originalSetTimeout(callback, delay, ...args);
+        if (delay === 64) scheduledTimers.push(timer);
+        return timer;
+      });
+    const clearTimeoutSpy = jest.spyOn(globalThis, 'clearTimeout');
+
+    try {
+      await withMountedRoot(async rerender => {
+        await rerender(target.element('first', true));
+        await rerender(target.element('second', true));
+      });
+
+      expect(scheduledTimers).toHaveLength(1);
+      expect(clearTimeoutSpy).toHaveBeenCalledWith(scheduledTimers[0]);
+    } finally {
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+    }
+
+    await advanceTimers(500);
   });
 });

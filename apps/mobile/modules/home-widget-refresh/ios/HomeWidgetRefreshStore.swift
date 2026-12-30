@@ -498,7 +498,12 @@ enum HomeWidgetRefreshStore {
     }
     let renewed = try await HomeWidgetUts.renew(grant, config: config)
     return try locked { defaults -> String? in
-      guard current(defaults, config, generation), var latest = context() else { return nil }
+      // Validate and persist from one context snapshot read under the lock.
+      guard !defaults.bool(forKey: "homeWidgetFixture"),
+            defaults.string(forKey: "homeWidgetGeneration") == generation,
+            var latest = context(),
+            latest["scopeKey"] as? String == config["scopeKey"] as? String,
+            latest["accountEpoch"] as? Int == config["accountEpoch"] as? Int else { return nil }
       latest["uts"] = renewed
       try writeContext(latest)
       return renewed["token"] as? String
@@ -600,8 +605,9 @@ enum HomeWidgetRefreshStore {
     }
     guard let (config, generation) = captured else { return }
     do {
+      // The captured config and generation are reused for the request; the final
+      // timeline write below revalidates them under the lock that stores it.
       guard let token = try await widgetToken(config, generation),
-            locked({ current($0, config, generation) }) == true,
             let request = request(config, token: token) else { return }
       let (bytes, response) = try await session.data(for: request)
       guard let http = response as? HTTPURLResponse else { return }

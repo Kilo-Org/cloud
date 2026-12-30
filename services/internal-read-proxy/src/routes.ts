@@ -1,4 +1,5 @@
 import {
+  INTERNAL_READ_PROXY_AUDIT_ERROR_CODE_PATTERN,
   INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES,
   INTERNAL_READ_PROXY_PATHS,
   InternalReadProxyDbExplainRequestSchema,
@@ -11,6 +12,7 @@ import {
   STS_INTERNAL_READ_PROXY_PYLON_READ,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_SCOPE_WORKLOADS,
+  containsForbiddenSecretValue,
   serviceResultHttpStatus,
   type AuditEvent,
   type InternalReadProxyKnownService,
@@ -56,6 +58,8 @@ export type RouteExecutionOutput = (
   httpStatus: number;
   retryAfterSeconds: number | undefined;
   encodedBody: Uint8Array;
+  /** Bounded machine error code for the `query.failed` audit event; never part of the wire body. */
+  errorCode?: string;
   /**
    * Bounded transport teardown scheduled to outlive the response. Callers holding a concurrency
    * lease must keep it until this settles.
@@ -65,12 +69,23 @@ export type RouteExecutionOutput = (
 
 const ENCODER = new TextEncoder();
 
+/** Returns a bounded audit-safe error code, or `undefined` when invalid or secret-bearing. */
+export function boundedAuditErrorCode(code: unknown): string | undefined {
+  if (typeof code !== 'string') return undefined;
+  if (!INTERNAL_READ_PROXY_AUDIT_ERROR_CODE_PATTERN.test(code)) return undefined;
+  if (containsForbiddenSecretValue(code)) return undefined;
+  return code;
+}
+
 export function compactRouteOutput(
   result: RouteResult,
-  encodedBody: Uint8Array
+  encodedBody: Uint8Array,
+  errorCode?: string
 ): RouteExecutionOutput {
   const { status } = result;
   const httpStatus = serviceResultHttpStatus(result);
+  const rawErrorCode = errorCode ?? (status === 'query_error' ? result.code : undefined);
+  const boundedErrorCode = boundedAuditErrorCode(rawErrorCode);
   return status === 'ok'
     ? {
         status,
@@ -89,6 +104,7 @@ export function compactRouteOutput(
           status === 'unavailable' || status === 'rate_limited'
             ? result.retryAfterSeconds
             : undefined,
+        ...(boundedErrorCode === undefined ? {} : { errorCode: boundedErrorCode }),
       };
 }
 
@@ -98,7 +114,8 @@ export function compactRouteOutput(
  */
 export function encodeRouteOutput<Result extends RouteResult>(
   result: Result,
-  maxBytes?: number
+  maxBytes?: number,
+  errorCode?: string
 ): RouteExecutionOutput {
   const encodedBody = ENCODER.encode(JSON.stringify(result));
   if (result.status === 'ok' && maxBytes !== undefined && encodedBody.byteLength > maxBytes) {
@@ -106,7 +123,7 @@ export function encodeRouteOutput<Result extends RouteResult>(
     const refusalBody = ENCODER.encode(JSON.stringify(refusal));
     return compactRouteOutput(refusal, refusalBody);
   }
-  return compactRouteOutput(result, encodedBody);
+  return compactRouteOutput(result, encodedBody, errorCode);
 }
 
 /**
@@ -326,6 +343,7 @@ function dbRoute<Body extends { sql: string }>(
             if (!connectionString) return DB_REPLICA_UNAVAILABLE;
             return async ({ hardDeadlineMs }) => {
               let teardown: Promise<unknown> | undefined;
+              let errorCode: string | undefined;
               const output = await runWithOptions(deps, connectionString, body, {
                 hardDeadlineMs,
                 preNormalized: getAnalyzed().normalized,
@@ -333,8 +351,15 @@ function dbRoute<Body extends { sql: string }>(
                 onTeardown: promise => {
                   teardown = promise;
                 },
+                onErrorCode: code => {
+                  errorCode = boundedAuditErrorCode(code);
+                },
               });
-              return teardown === undefined ? output : { ...output, teardown };
+              const audited =
+                output.status !== 'ok' && output.errorCode === undefined && errorCode !== undefined
+                  ? { ...output, errorCode }
+                  : output;
+              return teardown === undefined ? audited : { ...audited, teardown };
             };
           },
         },

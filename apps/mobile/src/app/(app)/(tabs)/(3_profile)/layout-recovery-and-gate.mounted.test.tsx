@@ -144,7 +144,7 @@ beforeEach(() => {
   appState.clear();
 });
 
-it('foreground-refreshes its prefixes except security-owned and credit-activity page reads', () => {
+it('foreground-refreshes its prefixes except security-owned and page-reconciled reads', () => {
   const queryClient = new QueryClient();
   const trpcQueryKey = (path: string[]) => [path, { input: {}, type: 'query' }] as const;
   const refreshedKeys: readonly (readonly unknown[])[] = [
@@ -155,11 +155,12 @@ it('foreground-refreshes its prefixes except security-owned and credit-activity 
     trpcQueryKey(['agentProfiles', 'list']),
   ];
   const securityKey = trpcQueryKey(['securityAgent', 'list']);
-  const creditKey = [
-    ['organizations', 'creditTransactionsPage'],
-    { input: { organizationId: 'org-1' }, type: 'query' },
-  ] as const;
-  for (const key of [...refreshedKeys, securityKey, creditKey]) {
+  const excludedKeys: readonly (readonly unknown[])[] = [
+    trpcQueryKey(['organizations', 'creditTransactionsPage']),
+    trpcQueryKey(['organizations', 'invoicesPage']),
+    trpcQueryKey(['user', 'invoicesPage']),
+  ];
+  for (const key of [...refreshedKeys, securityKey, ...excludedKeys]) {
     queryClient.setQueryData(key, { marker: true });
   }
   const renderer = mount(queryClient);
@@ -170,10 +171,12 @@ it('foreground-refreshes its prefixes except security-owned and credit-activity 
     appState.emit('active');
   });
   for (const key of refreshedKeys) {
-    expect(queryClient.getQueryState(key)?.isInvalidated, String(key[0])).toBe(true);
+    expect(queryClient.getQueryState(key)?.isInvalidated, JSON.stringify(key[0])).toBe(true);
   }
   expect(queryClient.getQueryState(securityKey)?.isInvalidated).not.toBe(true);
-  expect(queryClient.getQueryState(creditKey)?.isInvalidated).not.toBe(true);
+  for (const key of excludedKeys) {
+    expect(queryClient.getQueryState(key)?.isInvalidated, JSON.stringify(key[0])).not.toBe(true);
+  }
   act(() => {
     renderer.unmount();
   });

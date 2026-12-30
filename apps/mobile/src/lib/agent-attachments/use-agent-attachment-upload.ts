@@ -9,7 +9,6 @@ import { i18n } from '@/i18n';
 import { formatNumber } from '@/lib/format';
 import { announceForA11y } from '@/lib/a11y/announce';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
-import { createFrameCoalescer } from '@/lib/coalesce-frame';
 import {
   AGENT_ATTACHMENT_MAX_FILES,
   type AgentAttachmentExtension,
@@ -76,6 +75,31 @@ const CONCURRENT_LOCAL_READS = 2;
  * two overlaps multi-photo work without letting peak heap scale with selection.
  */
 const CONCURRENT_IMAGE_STRIPS = 2;
+
+type ProgressUploadAttempt = { id: string; active: boolean };
+
+type ScheduledFrame = { cancel: () => void };
+
+function scheduleProgressFrame(onFrame: () => void): ScheduledFrame {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- environment probe: node tests may not define requestAnimationFrame
+  if (typeof requestAnimationFrame === 'function') {
+    const id = requestAnimationFrame(onFrame);
+    return {
+      cancel: () => {
+        // oxlint-disable-next-line anti-slop/no-runtime-typeof -- cancelAnimationFrame ships with requestAnimationFrame
+        if (typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(id);
+        }
+      },
+    };
+  }
+  const id = setTimeout(onFrame, 0);
+  return {
+    cancel: () => {
+      clearTimeout(id);
+    },
+  };
+}
 
 /**
  * Delete a cache-owned file after its upload is cancelled or its chip is
@@ -370,7 +394,18 @@ export function useAgentAttachmentUpload(
   // cancels the upload task and deletes a cache-owned partial file. The entry
   // is removed when the upload settles (in `startUpload`'s finally) or when a
   // cancel runs. The modern task cancels synchronously, so a handle returns void.
-  const cancelHandlesRef = useRef(new Map<string, () => void>());
+  const cancelHandlesRef = useRef(
+    new Map<
+      string,
+      { attempt: ProgressUploadAttempt; cancel: () => void; cancelTask: () => void }
+    >()
+  );
+  // The current upload attempt per attachment id. Progress queued for an older
+  // attempt (removed, retried, reset, or replaced) is fenced by this map.
+  const activeAttemptsRef = useRef(new Map<string, ProgressUploadAttempt>());
+  // Latest unpublished progress for every live attempt, flushed once per frame.
+  const pendingProgressRef = useRef(new Map<ProgressUploadAttempt, number | null>());
+  const progressFrameRef = useRef<ScheduledFrame | null>(null);
 
   const cancelUpload = useCallback((id: string) => {
     const handle = cancelHandlesRef.current.get(id);
@@ -379,7 +414,7 @@ export function useAgentAttachmentUpload(
     }
     cancelHandlesRef.current.delete(id);
     try {
-      handle();
+      handle.cancel();
     } catch {
       // Best-effort: a failed cancel must not block removal.
     }
@@ -389,6 +424,8 @@ export function useAgentAttachmentUpload(
     isMountedRef.current = true;
     const handles = cancelHandlesRef.current;
     const liveIds = liveIdsRef.current;
+    const pendingProgress = pendingProgressRef.current;
+    const activeAttempts = activeAttemptsRef.current;
     return () => {
       isMountedRef.current = false;
       // Invalidate the live ids before cancelling so a cancel-triggered
@@ -398,6 +435,10 @@ export function useAgentAttachmentUpload(
       for (const id of handles.keys()) {
         cancelUpload(id);
       }
+      pendingProgress.clear();
+      progressFrameRef.current?.cancel();
+      progressFrameRef.current = null;
+      activeAttempts.clear();
     };
   }, [cancelUpload]);
 
@@ -423,29 +464,116 @@ export function useAgentAttachmentUpload(
         return;
       }
       commitAttachments(current => {
-        if (!current.some(item => item.id === id)) {
-          // Keep the same array reference when the id is gone (removed or
-          // reset) so a stale async update cannot replace the attachment list.
-          return current;
-        }
-        return current.map(item => (item.id === id ? { ...item, ...patch } : item));
+        const change = { found: false };
+        const next = current.map(item => {
+          if (item.id !== id) {
+            return item;
+          }
+          const keys = Object.keys(patch) as (keyof AgentAttachment)[];
+          if (!keys.some(key => !Object.is(item[key], patch[key]))) {
+            // Unchanged values keep both the chip and list references so an
+            // idempotent update never triggers a render.
+            return item;
+          }
+          change.found = true;
+          return { ...item, ...patch };
+        });
+        // Keep the same array reference when the id is gone (removed or reset)
+        // or every field already matches, so a stale async update cannot
+        // replace the attachment list.
+        return change.found ? next : current;
       });
     },
     [commitAttachments]
+  );
+
+  const retireAttempt = useCallback((attempt: ProgressUploadAttempt) => {
+    attempt.active = false;
+    pendingProgressRef.current.delete(attempt);
+    if (activeAttemptsRef.current.get(attempt.id) === attempt) {
+      activeAttemptsRef.current.delete(attempt.id);
+    }
+    if (pendingProgressRef.current.size === 0 && progressFrameRef.current !== null) {
+      progressFrameRef.current.cancel();
+      progressFrameRef.current = null;
+    }
+  }, []);
+
+  const flushPendingProgress = useCallback(() => {
+    const pending = pendingProgressRef.current;
+    if (pending.size === 0) {
+      return;
+    }
+    const updates = new Map<string, { attempt: ProgressUploadAttempt; progress: number | null }>();
+    for (const [attempt, progress] of pending) {
+      if (attempt.active && activeAttemptsRef.current.get(attempt.id) === attempt) {
+        updates.set(attempt.id, { attempt, progress });
+      }
+    }
+    pending.clear();
+    if (updates.size === 0 || !isMountedRef.current) {
+      return;
+    }
+    commitAttachments(current => {
+      const change = { found: false };
+      const next = current.map(item => {
+        const update = updates.get(item.id);
+        if (!update || activeAttemptsRef.current.get(item.id) !== update.attempt) {
+          return item;
+        }
+        if (item.progress === update.progress) {
+          return item;
+        }
+        change.found = true;
+        return { ...item, progress: update.progress };
+      });
+      return change.found ? next : current;
+    });
+  }, [commitAttachments]);
+
+  const queueProgress = useCallback(
+    (attempt: ProgressUploadAttempt, progress: number | null) => {
+      if (!attempt.active || !isMountedRef.current) {
+        return;
+      }
+      pendingProgressRef.current.set(attempt, progress);
+      if (progressFrameRef.current !== null) {
+        return;
+      }
+      progressFrameRef.current = scheduleProgressFrame(() => {
+        progressFrameRef.current = null;
+        flushPendingProgress();
+      });
+    },
+    [flushPendingProgress]
   );
 
   const startUpload = useCallback(
     // eslint-disable-next-line typescript-eslint/promise-function-async -- returns run()'s promise so callers control the timing
     (attachment: AgentAttachment, path: string): Promise<UploadRunResult> => {
       const run = async (): Promise<UploadRunResult> => {
+        const attempt: ProgressUploadAttempt = { id: attachment.id, active: true };
+        const previousAttempt = activeAttemptsRef.current.get(attachment.id);
+        const previousHandle = cancelHandlesRef.current.get(attachment.id);
+        if (previousHandle) {
+          // Cancel the superseded task without deleting the file the new
+          // attempt is about to upload, and never orphan its task handle.
+          try {
+            previousHandle.cancelTask();
+          } catch {
+            // Best-effort: a failed cancel must not block the replacement.
+          }
+        }
+        if (previousAttempt) {
+          previousAttempt.active = false;
+          pendingProgressRef.current.delete(previousAttempt);
+        }
+        activeAttemptsRef.current.set(attachment.id, attempt);
         updateAttachment(attachment.id, {
           status: 'uploading',
           error: undefined,
           terminal: undefined,
           progress: 0,
-        });
-        const progressCoalescer = createFrameCoalescer<number | null>(progress => {
-          updateAttachment(attachment.id, { progress });
         });
         // Register the cancel handle BEFORE the presign `await` so a
         // remove/reset/unmount during that window still deletes the
@@ -453,14 +581,21 @@ export function useAgentAttachmentUpload(
         // returns.
         let cancelled = false;
         let task: { cancel: () => void } | undefined = undefined;
-        cancelHandlesRef.current.set(attachment.id, () => {
+        const cancelTask = () => {
           cancelled = true;
-          progressCoalescer.cancel();
-          try {
-            task?.cancel();
-          } finally {
-            deleteCacheOwnedFile(attachment.localUri);
-          }
+          retireAttempt(attempt);
+          task?.cancel();
+        };
+        cancelHandlesRef.current.set(attachment.id, {
+          attempt,
+          cancelTask,
+          cancel: () => {
+            try {
+              cancelTask();
+            } finally {
+              deleteCacheOwnedFile(attachment.localUri);
+            }
+          },
         });
         try {
           const { key } = await uploadOne({
@@ -472,7 +607,7 @@ export function useAgentAttachmentUpload(
             contentLength: attachment.size,
             localUri: attachment.localUri,
             onProgress: progress => {
-              progressCoalescer.push(progress);
+              queueProgress(attempt, progress);
             },
             onTask: t => {
               task = t;
@@ -490,12 +625,15 @@ export function useAgentAttachmentUpload(
           // flip state or announce for the current composer. Ids are UUIDs, so
           // a cleared id can never come back. Unmount is suppressed separately
           // via `isMountedRef`.
-          if (!liveIdsRef.current.has(attachment.id)) {
+          if (
+            !liveIdsRef.current.has(attachment.id) ||
+            activeAttemptsRef.current.get(attachment.id) !== attempt
+          ) {
             return { id: attachment.id, failed: true };
           }
-          // Drain any pending progress before the terminal flip so the chip
-          // lands on `progress: 1` and never sticks at a stale percentage.
-          progressCoalescer.flush();
+          // Retire this attempt first: queued progress must never land after
+          // the terminal success state.
+          retireAttempt(attempt);
           const remoteKey = key;
           const remoteFilename = key.split('/').at(-1) ?? '';
           updateAttachment(attachment.id, {
@@ -514,12 +652,15 @@ export function useAgentAttachmentUpload(
           }
           return { id: attachment.id, failed: false, remoteFilename, remoteKey };
         } catch (error) {
-          if (!liveIdsRef.current.has(attachment.id)) {
+          if (
+            !liveIdsRef.current.has(attachment.id) ||
+            activeAttemptsRef.current.get(attachment.id) !== attempt
+          ) {
             return { id: attachment.id, failed: true };
           }
-          // Drain any pending progress before the terminal flip so the chip
-          // lands on the error state and never sticks at a stale percentage.
-          progressCoalescer.flush();
+          // Retire this attempt first: queued progress must never land after
+          // the terminal failure state.
+          retireAttempt(attempt);
           const { retryable, reason } = classifyUploadFailure(error);
           updateAttachment(attachment.id, {
             status: 'error',
@@ -533,13 +674,18 @@ export function useAgentAttachmentUpload(
           return { id: attachment.id, failed: true };
         } finally {
           // The upload settled (success or failure): drop the cancel handle so
-          // a later remove/reset does not try to cancel a finished task.
-          cancelHandlesRef.current.delete(attachment.id);
+          // a later remove/reset does not try to cancel a finished task, but
+          // never remove a newer attempt's handle for the same id.
+          const handle = cancelHandlesRef.current.get(attachment.id);
+          if (handle?.attempt === attempt) {
+            cancelHandlesRef.current.delete(attachment.id);
+          }
+          retireAttempt(attempt);
         }
       };
       return run();
     },
-    [organizationId, updateAttachment]
+    [organizationId, queueProgress, retireAttempt, updateAttachment]
   );
 
   // Adds the candidates whose capacity the caller already claimed. Split from
@@ -571,7 +717,10 @@ export function useAgentAttachmentUpload(
 
       // Classify and emit rejection toasts synchronously in selection order
       // before any image strip starts. Documents already have their final
-      // chip; images queue for the bounded strip pool below.
+      // chip; upload-delivery images queue for the bounded strip pool below.
+      // Local-delivery images never upload and are encoded to bounded JPEG at
+      // send time, where the JPEG re-encode drops metadata, so they become
+      // chips directly and skip the selection-time native strip pass.
       const slots: (AgentAttachment | undefined)[] = measured.map(() => undefined);
       const pendingImages: {
         index: number;
@@ -586,12 +735,25 @@ export function useAgentAttachmentUpload(
         } else if (delivery === 'local' && classified.kind !== 'image') {
           announcingToast.error(i18n.t('agentChat.composer.imagesOnly'));
         } else if (classified.kind === 'image') {
-          pendingImages.push({
-            index,
-            candidate,
-            extension: classified.extension,
-            size: classified.size,
-          });
+          if (delivery === 'local') {
+            slots[index] = buildAttachmentChip({
+              candidate,
+              kind: 'image',
+              extension: classified.extension,
+              size: classified.size,
+              localUri: candidate.uri,
+              localFileOwned: false,
+              metadataStripFailed: false,
+              delivery,
+            });
+          } else {
+            pendingImages.push({
+              index,
+              candidate,
+              extension: classified.extension,
+              size: classified.size,
+            });
+          }
         } else {
           // Documents come from `copyToCacheDirectory`, so the app owns the file.
           slots[index] = buildAttachmentChip({
@@ -645,8 +807,9 @@ export function useAgentAttachmentUpload(
       };
 
       // Bounded worker pool: at most CONCURRENT_IMAGE_STRIPS strips (and their
-      // stripped-file measures) run at once. A reset bumps the generation or
-      // unmount clears isMountedRef, so workers stop dequeuing remaining queued
+      // stripped-file measures) run at once. Only upload-delivery images queue
+      // here; local-delivery images are encoded once at send. A reset bumps the
+      // generation or unmount clears isMountedRef, so workers stop dequeuing remaining queued
       // images; already in-flight strips still finish and their app-owned
       // outputs are deleted by the stale-generation check below.
       let nextImage = 0;
@@ -712,10 +875,10 @@ export function useAgentAttachmentUpload(
           })
         );
       }
-      // Images and documents both upload at selection time. The upload is
-      // fire-and-forget: the chip flips to `uploading` synchronously in
-      // `startUpload`, and success/error states already exist in that path.
-      // A strip-failed image stays a terminal error chip and never uploads.
+      // Upload-delivery images and documents upload at selection time. The
+      // upload is fire-and-forget: the chip flips to `uploading` synchronously
+      // in `startUpload`, and success/error states already exist in that path.
+      // A strip-failed or local-delivery image never uploads.
       for (const addition of kept) {
         liveIdsRef.current.add(addition.id);
         // A local image is read at send time and never uploads.

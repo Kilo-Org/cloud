@@ -45,6 +45,11 @@ const organizationState = vi.hoisted(() => ({
     error: null as 'restore' | 'save' | null,
   },
 }));
+// Records each queryOptions call's `enabled` flag, tagged by its procedure so
+// tests can assert which status reads are active in each gate state.
+const queryEnabledState = vi.hoisted(() => ({
+  values: [] as { query: string; enabled: boolean }[],
+}));
 vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => organizationState.value,
 }));
@@ -62,14 +67,19 @@ vi.mock('@/lib/hooks/use-organizations-list', () => ({
   }),
 }));
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({
-    data: queryState.status,
-    isPending: false,
-    isLoading: false,
-    isError: false,
-    isFetching: false,
-    refetch: vi.fn(),
-  }),
+  useQuery: (options?: { __query?: string; enabled?: boolean }) => {
+    if (options?.__query) {
+      queryEnabledState.values.push({ query: options.__query, enabled: options.enabled === true });
+    }
+    return {
+      data: queryState.status,
+      isPending: false,
+      isLoading: false,
+      isError: false,
+      isFetching: false,
+      refetch: vi.fn(),
+    };
+  },
   useMutation: () => ({ mutateAsync: vi.fn(), isError: false }),
   useQueryClient: () => ({ invalidateQueries: vi.fn() }),
 }));
@@ -81,11 +91,17 @@ vi.mock('@/lib/trpc', () => ({
     },
     organizations: {
       reviewAgent: {
-        getGitLabStatus: { queryOptions: () => ({}) },
-        getBitbucketReadiness: { queryOptions: () => ({}) },
+        getGitLabStatus: { queryOptions: () => ({ __query: 'organizations.getGitLabStatus' }) },
+        getBitbucketReadiness: {
+          queryOptions: () => ({ __query: 'organizations.getBitbucketReadiness' }),
+        },
       },
     },
-    personalReviewAgent: { getGitLabStatus: { queryOptions: () => ({}) } },
+    personalReviewAgent: {
+      getGitLabStatus: {
+        queryOptions: () => ({ __query: 'personalReviewAgent.getGitLabStatus' }),
+      },
+    },
   }),
 }));
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://web.example' }));
@@ -185,6 +201,16 @@ function renderedText(renderer: TestRenderer.ReactTestRenderer): string {
     .join(' ');
 }
 
+/** The most recent `enabled` flag passed to one procedure's status query. */
+function lastQueryEnabled(query: string): boolean {
+  const calls = queryEnabledState.values.filter(call => call.query === query);
+  const last = calls.at(-1);
+  if (!last) {
+    throw new Error(`no query recorded for ${query}`);
+  }
+  return last.enabled;
+}
+
 beforeEach(() => {
   vi.resetAllMocks();
   scopeState.value = null;
@@ -193,6 +219,7 @@ beforeEach(() => {
   queryState.membershipsError = false;
   permissionState.value = { status: 'ready', canEdit: false, canManage: false };
   organizationState.value = { organizationId: 'org-1', isLoaded: true, error: null };
+  queryEnabledState.values = [];
 });
 
 describe('provider gate instance hint', () => {
@@ -307,6 +334,34 @@ describe('organization GitLab reconnect state', () => {
     const renderer = mount('gitlab', null);
     expect(renderer.root.findByType('EmptyState')).toBeDefined();
     expect(renderer.root.findAllByType('ActivityIndicator')).toHaveLength(0);
+  });
+
+  it('keeps the personal GitLab status query disabled before settlement', () => {
+    organizationState.value = { organizationId: null, isLoaded: false, error: null };
+    mount('gitlab', null);
+    expect(lastQueryEnabled('personalReviewAgent.getGitLabStatus')).toBe(false);
+    expect(lastQueryEnabled('organizations.getGitLabStatus')).toBe(false);
+  });
+
+  it('enables the personal GitLab status query once the selection is loaded', () => {
+    organizationState.value = { organizationId: null, isLoaded: true, error: null };
+    mount('gitlab', null);
+    expect(lastQueryEnabled('personalReviewAgent.getGitLabStatus')).toBe(true);
+    expect(lastQueryEnabled('organizations.getGitLabStatus')).toBe(false);
+  });
+
+  it('enables the personal GitLab status query when the restore failed', () => {
+    organizationState.value = { organizationId: null, isLoaded: false, error: 'restore' };
+    mount('gitlab', null);
+    expect(lastQueryEnabled('personalReviewAgent.getGitLabStatus')).toBe(true);
+    expect(lastQueryEnabled('organizations.getGitLabStatus')).toBe(false);
+  });
+
+  it('keeps the personal GitLab status query disabled for Bitbucket', () => {
+    organizationState.value = { organizationId: null, isLoaded: true, error: null };
+    mount('bitbucket', null);
+    expect(lastQueryEnabled('personalReviewAgent.getGitLabStatus')).toBe(false);
+    expect(lastQueryEnabled('organizations.getBitbucketReadiness')).toBe(false);
   });
 
   it('returns to loading while a new account selection is restored', () => {

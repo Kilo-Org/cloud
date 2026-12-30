@@ -46,13 +46,6 @@ export function useSaveOrgGuardrails(organizationId: string | null, canManageBil
             trpc.organizations.guardrails.get.queryKey({ organizationId }),
             result
           );
-        }
-        await queryClient.invalidateQueries({
-          queryKey: trpc.organizations.withMembers.queryKey({
-            organizationId: organizationId ?? '',
-          }),
-        });
-        if (organizationId != null) {
           await reconcileFirstPage(queryClient, orgAuditLogQueryKey(organizationId));
         }
       },
@@ -94,6 +87,18 @@ export function useProviderDisplayNames(enabled: boolean) {
   const trpc = useTRPC();
   return useQuery(
     trpc.models.providerNames.queryOptions(undefined, { enabled, ...SETTLE_WHILE_OFFLINE })
+  );
+}
+
+/**
+ * The gateway's provider policy, headquarters and BYOK details, by the slug the
+ * organization's provider list stores. Loads alongside the display names
+ * without gating the Providers tab's first paint.
+ */
+export function useModelProviderDetails(enabled: boolean) {
+  const trpc = useTRPC();
+  return useQuery(
+    trpc.models.byProvider.queryOptions(undefined, { enabled, ...SETTLE_WHILE_OFFLINE })
   );
 }
 

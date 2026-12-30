@@ -7,7 +7,7 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
@@ -514,7 +514,7 @@ export function useTodoCandidates(sessionId: string, enabled: boolean) {
 export function useTodoItemMutations(listId: string) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const itemsKey = trpc.todos.items.list.queryKey({ listId });
+  const itemsKey = useMemo(() => trpc.todos.items.list.queryKey({ listId }), [trpc, listId]);
   const optimistic = useOptimisticArray<TodoItem>(itemsKey);
   const reconcile = (
     invalidationTarget: (input: { id: string; sessionId: string }) => TodoInvalidationTarget

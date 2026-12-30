@@ -93,6 +93,53 @@ function ownedRootSessions(tx: DrizzleTransaction, scope: SidebarScope, worktree
     .orderBy(asc(cli_sessions_v2.created_at), asc(cli_sessions_v2.session_id));
 }
 
+function ownedRootSessionsForWorktrees(
+  tx: DrizzleTransaction,
+  scope: SidebarScope,
+  worktreeIds: readonly string[]
+) {
+  return tx
+    .select({
+      worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
+      createdAt: cli_sessions_v2.created_at,
+      sessionId: cli_sessions_v2.session_id,
+      cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+    })
+    .from(cli_sessions_v2)
+    .where(
+      and(
+        ownerScopeCondition(cli_sessions_v2, scope),
+        inArray(cli_sessions_v2.cloud_agent_worktree_id, [...worktreeIds]),
+        isNull(cli_sessions_v2.parent_session_id)
+      )
+    )
+    .orderBy(
+      asc(cli_sessions_v2.cloud_agent_worktree_id),
+      asc(cli_sessions_v2.created_at),
+      asc(cli_sessions_v2.session_id)
+    );
+}
+
+type OwnedRootSession = {
+  worktreeId: string | null;
+  createdAt: string;
+  sessionId: string;
+  cloudAgentSessionId: string | null;
+};
+
+function groupOwnedRootSessions(
+  rows: readonly OwnedRootSession[]
+): Map<string, OwnedRootSession[]> {
+  const rootsByWorktree = new Map<string, OwnedRootSession[]>();
+  for (const row of rows) {
+    if (row.worktreeId === null) continue;
+    const roots = rootsByWorktree.get(row.worktreeId);
+    if (roots) roots.push(row);
+    else rootsByWorktree.set(row.worktreeId, [row]);
+  }
+  return rootsByWorktree;
+}
+
 const worktreeRuntimeAllocationSchema = cloudAgentWorktreeLedgerLocationSchema;
 
 /**
@@ -105,13 +152,18 @@ const worktreeRuntimeAllocationSchema = cloudAgentWorktreeLedgerLocationSchema;
  * ledger entry that deletion's ownership fallback reads, so the materialized
  * row carries the location the teardown path needs.
  */
-async function readWorktreeRuntimeLocations(
+async function readWorktreeRuntimeLocationsBySessionIds(
   tx: DrizzleTransaction,
   scope: SidebarScope,
-  cloudAgentSessionId: string
-): Promise<CloudAgentWorktreeLocation[]> {
+  cloudAgentSessionIds: readonly string[]
+): Promise<Map<string, CloudAgentWorktreeLocation[]>> {
+  const uniqueSessionIds = [...new Set(cloudAgentSessionIds)];
+  const locationsBySession = new Map<string, CloudAgentWorktreeLocation[]>();
+  if (uniqueSessionIds.length === 0) return locationsBySession;
+
   const rows = await tx
     .select({
+      cloudAgentSessionId: sql<string>`${operation_ledgers.canonical_result}->>'cloudAgentSessionId'`,
       organizationId: operation_ledgers.organization_id,
       canonicalResult: operation_ledgers.canonical_result,
     })
@@ -122,32 +174,53 @@ async function readWorktreeRuntimeLocations(
         eq(operation_ledgers.domain, 'session'),
         eq(operation_ledgers.intent, 'create_cloud'),
         isNull(operation_ledgers.resource_key),
-        sql`${operation_ledgers.canonical_result}->>'cloudAgentSessionId' = ${cloudAgentSessionId}`
+        sql`${operation_ledgers.canonical_result}->>'cloudAgentSessionId' = ANY(${sql.param(uniqueSessionIds)}::text[])`
       )
     );
 
-  const locations = new Map<string, CloudAgentWorktreeLocation>();
+  const locationsByKey = new Map<string, Map<string, CloudAgentWorktreeLocation>>();
   for (const row of rows) {
     // Match the row's scope the way deletion's allocation fallback does
     // (`allocationLocation`), rather than filtering `organization_id` in SQL:
     // the column is text and a narrowing predicate would silently drop rows.
     if (row.organizationId !== scope.organizationId) continue;
     const allocation = worktreeRuntimeAllocationSchema.safeParse(row.canonicalResult);
-    if (!allocation.success || allocation.data.cloudAgentSessionId !== cloudAgentSessionId) {
+    if (!allocation.success || allocation.data.cloudAgentSessionId !== row.cloudAgentSessionId) {
       continue;
     }
     const { sandboxId, sandboxProvider } = allocation.data;
+    let locations = locationsByKey.get(row.cloudAgentSessionId);
+    if (!locations) {
+      locations = new Map();
+      locationsByKey.set(row.cloudAgentSessionId, locations);
+    }
     locations.set(`${sandboxProvider}:${sandboxId}`, { sandboxId, provider: sandboxProvider });
   }
-  // Two distinct allocations mean the workspace was relocated; seeding either
-  // would advertise a sandbox that no longer hosts it, so refuse to seed.
-  if (locations.size > 1) {
-    throw new TRPCError({
-      code: 'CONFLICT',
-      message: 'Workspace runtime history is unavailable. Refresh and try again.',
-    });
+
+  for (const sessionId of uniqueSessionIds) {
+    const locations = locationsByKey.get(sessionId);
+    // Two distinct allocations mean the workspace was relocated; seeding either
+    // would advertise a sandbox that no longer hosts it, so refuse to seed.
+    if (locations && locations.size > 1) {
+      throw new TRPCError({
+        code: 'CONFLICT',
+        message: 'Workspace runtime history is unavailable. Refresh and try again.',
+      });
+    }
+    locationsBySession.set(sessionId, locations ? [...locations.values()] : []);
   }
-  return [...locations.values()];
+  return locationsBySession;
+}
+
+async function readWorktreeRuntimeLocations(
+  tx: DrizzleTransaction,
+  scope: SidebarScope,
+  cloudAgentSessionId: string
+): Promise<CloudAgentWorktreeLocation[]> {
+  const locations = await readWorktreeRuntimeLocationsBySessionIds(tx, scope, [
+    cloudAgentSessionId,
+  ]);
+  return locations.get(cloudAgentSessionId) ?? [];
 }
 
 async function lockMovableWorktree(
@@ -222,34 +295,56 @@ async function lockMovableWorktree(
   }
 }
 
-async function materializeMovableWorktree(
+async function materializeMovableWorktrees(
   tx: DrizzleTransaction,
   scope: SidebarScope,
-  worktreeId: string
+  worktreeIds: readonly string[]
 ): Promise<void> {
-  const roots = await ownedRootSessions(tx, scope, worktreeId).for('share');
-  const firstRoot = roots.find(
-    root => workspaceSessionIdSchema.safeParse(root.cloudAgentSessionId).success
-  );
-  if (!firstRoot) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Worktree not found' });
+  if (worktreeIds.length === 0) return;
+  const sortedIds = [...worktreeIds].sort();
+  const roots = await ownedRootSessionsForWorktrees(tx, scope, sortedIds).for('share');
+  const rootsByWorktree = groupOwnedRootSessions(roots);
+  const prepared: Array<{
+    worktreeId: string;
+    sessionId: string;
+    firstRoot: OwnedRootSession;
+    roots: OwnedRootSession[];
+  }> = [];
+  for (const worktreeId of sortedIds) {
+    const worktreeRoots = rootsByWorktree.get(worktreeId) ?? [];
+    const firstRoot = worktreeRoots.find(
+      root => workspaceSessionIdSchema.safeParse(root.cloudAgentSessionId).success
+    );
+    if (!firstRoot) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Worktree not found' });
+    }
+    prepared.push({
+      worktreeId,
+      sessionId: workspaceSessionIdSchema.parse(firstRoot.cloudAgentSessionId),
+      firstRoot,
+      roots: worktreeRoots,
+    });
   }
-  const runtimeLocations = await readWorktreeRuntimeLocations(
+  const runtimeLocations = await readWorktreeRuntimeLocationsBySessionIds(
     tx,
     scope,
-    workspaceSessionIdSchema.parse(firstRoot.cloudAgentSessionId)
+    prepared.map(entry => entry.sessionId)
   );
-  const sessionManifest = validatedRootManifestEntries(roots);
   await tx
     .insert(cloud_agent_worktrees)
-    .values({
-      worktree_id: worktreeId,
-      kilo_user_id: scope.userId,
-      organization_id: scope.organizationId,
-      created_at: firstRoot.createdAt,
-      runtime_locations: runtimeLocations,
-      ...(sessionManifest.length > 0 ? { session_manifest: sessionManifest } : {}),
-    })
+    .values(
+      prepared.map(({ worktreeId, sessionId, firstRoot, roots: worktreeRoots }) => {
+        const sessionManifest = validatedRootManifestEntries(worktreeRoots);
+        return {
+          worktree_id: worktreeId,
+          kilo_user_id: scope.userId,
+          organization_id: scope.organizationId,
+          created_at: firstRoot.createdAt,
+          runtime_locations: runtimeLocations.get(sessionId) ?? [],
+          ...(sessionManifest.length > 0 ? { session_manifest: sessionManifest } : {}),
+        };
+      })
+    )
     .onConflictDoNothing({ target: cloud_agent_worktrees.worktree_id });
 }
 
@@ -675,10 +770,9 @@ export const workspaceFoldersRouter = createTRPCRouter({
         .orderBy(asc(cloud_agent_worktrees.worktree_id))
         .for('update');
       const existingIds = new Set(existing.map(row => row.worktreeId));
-      for (const worktreeId of sortedIds) {
-        if (!existingIds.has(worktreeId)) {
-          await materializeMovableWorktree(ctx.sidebarDb, ctx.sidebarScope, worktreeId);
-        }
+      const missingIds = sortedIds.filter(worktreeId => !existingIds.has(worktreeId));
+      if (missingIds.length > 0) {
+        await materializeMovableWorktrees(ctx.sidebarDb, ctx.sidebarScope, missingIds);
       }
 
       const locked = await ctx.sidebarDb
@@ -708,10 +802,11 @@ export const workspaceFoldersRouter = createTRPCRouter({
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Worktree not found' });
       }
 
+      const rootsByWorktree = groupOwnedRootSessions(
+        await ownedRootSessionsForWorktrees(ctx.sidebarDb, ctx.sidebarScope, sortedIds).for('share')
+      );
       for (const worktreeId of sortedIds) {
-        const roots = await ownedRootSessions(ctx.sidebarDb, ctx.sidebarScope, worktreeId).for(
-          'share'
-        );
+        const roots = rootsByWorktree.get(worktreeId) ?? [];
         if (
           !roots.some(root => workspaceSessionIdSchema.safeParse(root.cloudAgentSessionId).success)
         ) {

@@ -61,7 +61,33 @@ vi.mock('./tool-part-renderer', () => ({
 }));
 // The patch part summary renders `View`/`Text`; the mounted patch-card test
 // mounts the real `PatchToolCardBody` + `ToolPatchPreview` chain with only the
-// leaf `DiffLine` mocked, so these module mocks keep React Native out of node.
+// leaf `DiffLine` and the native `FlashList` mocked, so these module mocks keep
+// React Native out of node.
+vi.mock('@shopify/flash-list', async () => {
+  const ReactRuntime = await import('react');
+  return {
+    FlashList: (props: {
+      data?: unknown[];
+      renderItem?: (info: { item: unknown; index: number }) => React.ReactNode;
+      keyExtractor?: (item: unknown, index: number) => string;
+      ListHeaderComponent?: React.ReactNode;
+      ListFooterComponent?: React.ReactNode;
+    }) =>
+      ReactRuntime.createElement(
+        'FlashList',
+        props,
+        props.ListHeaderComponent,
+        ...(props.data ?? []).map((item, index) =>
+          ReactRuntime.createElement(
+            ReactRuntime.Fragment,
+            { key: props.keyExtractor?.(item, index) ?? index },
+            props.renderItem?.({ item, index }) ?? null
+          )
+        ),
+        props.ListFooterComponent
+      ),
+  };
+});
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/pr-review/diff/diff-line', () => ({ DiffLine: 'DiffLine' }));

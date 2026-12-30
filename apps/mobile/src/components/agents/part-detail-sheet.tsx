@@ -28,6 +28,7 @@ import { useToolCardImageUri } from './tool-card-image-cache';
 import { ToolDetailNotice, ToolPartDetailBoundary } from './tool-part-detail-boundary';
 import { ToolPartDetailBody } from './tool-part-detail-body';
 import { buildResultRowsModel, type ResultRowsKind } from './tool-list-model';
+import { buildToolPatchModel } from './tool-patch-model';
 import { useIsUntrustedTranscript } from './untrusted-transcript-context';
 import { usePartDetailAutoScroll } from './use-part-detail-auto-scroll';
 import { VanishedPartState } from './vanished-part-state';
@@ -250,6 +251,8 @@ function PartDetailSheetBody({
     () => (resultKind && resultOutput ? buildResultRowsModel(resultOutput, resultKind) : undefined),
     [resultKind, resultOutput]
   );
+  const toolPart = isToolPart(part) ? part : null;
+  const patchModel = useMemo(() => (toolPart ? buildToolPatchModel(toolPart) : null), [toolPart]);
   const attachmentUri = useToolCardImageUri(part.id, !untrusted);
   const imageFailed =
     failedImage !== null && failedImage.partId === part.id && failedImage.uri === attachmentUri;
@@ -262,13 +265,13 @@ function PartDetailSheetBody({
   );
   const content = (
     <MonoScrollSheetProvider value={sheetContext}>
-      {isToolPart(part) ? (
+      {toolPart ? (
         <ToolPartDetailBody
-          part={part}
+          part={toolPart}
           resultModel={resultModel}
           imageFailed={imageFailed}
           onImageError={uri => {
-            onImageError(part.id, uri);
+            onImageError(toolPart.id, uri);
           }}
         />
       ) : (
@@ -281,6 +284,22 @@ function PartDetailSheetBody({
       <CenteredState contentContainerClassName="px-4">
         <View className="items-center py-6">{content}</View>
       </CenteredState>
+    );
+  }
+  if (toolPart && patchModel) {
+    return (
+      <MonoScrollSheetProvider value={sheetContext}>
+        <ToolPartDetailBody
+          part={toolPart}
+          resultModel={resultModel}
+          imageFailed={imageFailed}
+          onImageError={uri => {
+            onImageError(toolPart.id, uri);
+          }}
+          patchModel={patchModel}
+          previewNotice={previewed ? <ToolDetailNotice /> : null}
+        />
+      </MonoScrollSheetProvider>
     );
   }
   return (

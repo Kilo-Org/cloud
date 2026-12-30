@@ -4,7 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ReactI18next from 'react-i18next';
 
 import { ToolPartDetailBody } from './tool-part-detail-body';
+import { ToolPatchPreview } from './tool-patch-preview';
 import { SuggestToolCardBody } from './suggest-tool-card';
+import { ToolErrorText } from './tool-cards/tool-error-text';
 import { CANONICAL_TOOL_NAMES, type CanonicalToolName } from './tool-presentation';
 import { shouldCenterPartDetail } from './part-detail-model';
 import {
@@ -23,6 +25,31 @@ import {
 } from './tool-cards';
 import { BashToolCardBody as RealBashToolCardBody } from './tool-cards/bash-tool-card';
 
+vi.mock('@shopify/flash-list', async () => {
+  const ReactRuntime = await import('react');
+  return {
+    FlashList: (props: {
+      data?: unknown[];
+      renderItem?: (info: { item: unknown; index: number }) => React.ReactNode;
+      keyExtractor?: (item: unknown, index: number) => string;
+      ListHeaderComponent?: React.ReactNode;
+      ListFooterComponent?: React.ReactNode;
+    }) =>
+      ReactRuntime.createElement(
+        'FlashList',
+        props,
+        props.ListHeaderComponent,
+        ...(props.data ?? []).map((item, index) =>
+          ReactRuntime.createElement(
+            ReactRuntime.Fragment,
+            { key: props.keyExtractor?.(item, index) ?? index },
+            props.renderItem?.({ item, index }) ?? null
+          )
+        ),
+        props.ListFooterComponent
+      ),
+  };
+});
 vi.mock('react-native', () => ({
   View: 'View',
   // The bash command pins its direction, which reads the interface direction.
@@ -153,7 +180,10 @@ function findAll(
   return matches;
 }
 
-function findByType(node: unknown, type: string | ToolBody): React.ReactElement[] {
+function findByType(
+  node: unknown,
+  type: string | ToolBody | typeof ToolPatchPreview
+): React.ReactElement[] {
   return findAll(node, el => el.type === type);
 }
 
@@ -308,6 +338,84 @@ describe('ToolPartDetailBody error placement', () => {
       );
     }
   );
+});
+
+describe('ToolPartDetailBody patch preview', () => {
+  const patchText = '*** Begin Patch\n*** Add File: src/app.ts\n+const x = 1;\n*** End Patch';
+
+  beforeEach(() => {
+    getToolImageAttachments.mockReturnValue([]);
+    getToolFileAttachments.mockReturnValue([]);
+  });
+
+  it('renders a parseable patch through the direct virtualized preview', () => {
+    const part = makeToolPart('apply_patch', {
+      ...completedState,
+      input: { patchText },
+    });
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = ToolPartDetailBody({ part });
+    const previews = findByType(root, ToolPatchPreview);
+    expect(previews).toHaveLength(1);
+    expect(findByType(root, PatchToolCardBody)).toHaveLength(0);
+    const preview = previews[0];
+    if (!preview) {
+      throw new Error('preview not found');
+    }
+    const model = (preview.props as { model?: { files?: { path: string }[] } }).model;
+    expect(model?.files?.[0]?.path).toBe('src/app.ts');
+  });
+
+  it('keeps the preview notice, status, and attachments in the list header in order', () => {
+    getToolImageAttachments.mockReturnValue([makeFilePart('img-1', 'image/png')]);
+    getToolFileAttachments.mockReturnValue([makeFilePart('file-1', 'application/pdf')]);
+    const part = makeToolPart('patch', {
+      status: 'running',
+      input: { patchText },
+      time: { start: 1 },
+    });
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = ToolPartDetailBody({
+      part,
+      previewNotice: React.createElement('Text', null, 'preview notice'),
+    });
+    const preview = findByType(root, ToolPatchPreview)[0];
+    if (!preview) {
+      throw new Error('preview not found');
+    }
+    expect(orderedTypes((preview.props as { header?: React.ReactNode }).header)).toEqual([
+      'View',
+      'Text',
+      'Text',
+      'ToolCardImageAttachments',
+      'ToolCardFileAttachments',
+    ]);
+    expect(
+      (preview.props as { header?: React.ReactNode }).header &&
+        findAll(
+          (preview.props as { header?: React.ReactNode }).header,
+          el => el.type === 'Text' && textChildren(el) === 'agentChat.partDetail.running'
+        )
+    ).toHaveLength(1);
+  });
+
+  it('places the error line in the list footer after the rows', () => {
+    const part = makeToolPart('patch', {
+      ...errorState,
+      input: { patchText },
+      error: 'patch failed',
+    });
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = ToolPartDetailBody({ part });
+    const preview = findByType(root, ToolPatchPreview)[0];
+    if (!preview) {
+      throw new Error('preview not found');
+    }
+    const footer = (preview.props as { footer?: React.ReactNode }).footer;
+    const errors = findAll(footer, el => el.type === ToolErrorText);
+    expect(errors).toHaveLength(1);
+    expect((errors[0] as { props: { error?: string } }).props.error).toBe('patch failed');
+  });
 });
 
 describe('BashToolCardBody streaming contract', () => {

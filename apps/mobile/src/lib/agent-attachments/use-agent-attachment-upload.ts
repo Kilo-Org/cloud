@@ -1001,38 +1001,25 @@ export function useAgentAttachmentUpload(
 
   const retryAttachment = useCallback(
     (id: string) => {
-      const attachment = attachments.find(item => item.id === id);
+      // Read the live list so a stale or repeated Retry callback sees the
+      // current status instead of the render it was created in.
+      const attachment = attachmentsRef.current.find(item => item.id === id);
       if (!attachment || attachment.terminal || attachment.status !== 'error') {
         // Terminal chips have no retry affordance, and only an error chip is
-        // retryable: bailing here makes a second Retry tap during the release
-        // window a no-op, so it can never presign a second key.
+        // retryable: `startUpload` synchronously marks the chip uploading, so
+        // a second Retry tap bails here instead of starting an overlapping
+        // attempt.
         return;
       }
-      const priorRemoteKey = attachment.remoteKey;
-      // Release the prior admitted key before re-presigning so a Retry swaps
-      // one pending-ledger row instead of appending a second one (the
-      // per-message cap is 5). A retryable failure itself never releases:
-      // only an explicit Retry releases and re-presigns. The release is
-      // best-effort, matching remove/leave: a failed release leaves the row
-      // for the 24-hour reaper and the retry still proceeds. Transition out
-      // of the error state synchronously so the chip stops advertising Retry.
-      updateAttachment(id, { status: 'uploading', error: undefined, progress: 0 });
-      void (async () => {
-        if (priorRemoteKey !== undefined) {
-          await runBestEffort(async () => {
-            await releasePendingUploads({ organizationId, objectKeys: [priorRemoteKey] });
-          });
-        }
-        // Re-check liveness after the release await: a Remove, reset, or leave
-        // in that window clears the id, and starting the upload then would
-        // presign a key nobody can release.
-        if (!liveIdsRef.current.has(attachment.id)) {
-          return;
-        }
-        void startUpload(attachment, pathRef.current);
-      })();
+      // Retry in place: the pending-upload ledger refreshes a matching pending
+      // row for the same user, message, attachment and extension, preserving
+      // its key and exempting it from duplicate quota counts. Releasing first
+      // would add an extra round trip and could create a fresh row while the
+      // released row still counts against the quota. The prior key stays on
+      // the chip until a new admission supplies its authoritative key.
+      void startUpload(attachment, pathRef.current);
     },
-    [attachments, startUpload, organizationId, updateAttachment]
+    [startUpload]
   );
 
   const reset = useCallback(() => {

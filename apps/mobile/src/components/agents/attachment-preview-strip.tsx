@@ -737,10 +737,9 @@ export function AttachmentPreviewStrip({
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
 
-  // The caller's controls change identity whenever the chip list does — the
-  // upload hook rebuilds `retryAttachment` on every attachment change — so the
-  // chips take these lifetime-stable dispatchers instead and read the current
-  // control at call time, the same way `attachmentsRef` tracks the current list.
+  // The caller's controls may change identity across renders, so the chips
+  // take these lifetime-stable dispatchers instead and read the current control
+  // at call time, the same way `attachmentsRef` tracks the current list.
   // Without it a progress tick for one file would hand every memoized chip a new
   // prop and re-render the whole strip.
   const handlersRef = useRef({ onRemove, onRetry, onMove, onReorder });

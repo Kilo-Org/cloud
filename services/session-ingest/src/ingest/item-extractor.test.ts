@@ -480,18 +480,17 @@ describe('createItemExtractor exact byte lexer bounds', () => {
     expect(ext.pending).toEqual([]);
   });
 
-  it('does not emit an oversized item when malformed root syntax puts data outside tracked byte budget', () => {
+  it('refuses items when malformed root syntax puts data outside tracked byte budget', () => {
     const ext = createItemExtractor('test-key', {
       logErrors: false,
       logOversizedItems: false,
       observeStructure: true,
     });
-    // Missing object key separator before "data" followed by a stray array
-    const parts = Array.from({ length: 40 }, () => 'x'.repeat(8 * 1024));
-    const bigItem = JSON.stringify({ type: 'big', data: { parts } });
-    const payload = `{"a":1 "data" [${bigItem}]}`;
+    // Missing colon between "a" and "data": lexer treats "data" as the value of "a"
+    // while @streamparser/json still records pendingKey = "data" before "[".
+    const payload = '{"a" "data" [{"type":"small"}]}';
     writePayload(ext, payload);
     expect(ext.pending).toEqual([]);
-    expect(ext.getParseError() !== null || ext.getOversizedItemCount() >= 1).toBe(true);
+    expect(ext.getParseError()?.message).toBe('Malformed data array outside tracked byte budget');
   });
 });

@@ -66,6 +66,28 @@ describe('native on-device model client', () => {
     });
   });
 
+  it('accepts coalesced delta text before the terminal event', async () => {
+    const { bridge } = fakeBridge((native, emit) => {
+      emit({ id: native.id, kind: 'delta', text: 'Hello, world!' });
+      emit({
+        id: native.id,
+        kind: 'done',
+        stop: 'end',
+        usageSource: 'reported',
+        inputTokens: 40,
+        outputTokens: 2,
+      });
+    });
+    expect(await events(bridge)).toEqual([
+      { kind: 'delta', text: 'Hello, world!' },
+      {
+        kind: 'done',
+        stop: 'end',
+        usage: { inputTokens: 40, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      },
+    ]);
+  });
+
   it.each([
     [
       'unavailable',

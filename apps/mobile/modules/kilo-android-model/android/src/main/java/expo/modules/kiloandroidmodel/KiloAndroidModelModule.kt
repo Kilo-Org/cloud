@@ -1,6 +1,8 @@
 package expo.modules.kiloandroidmodel
 
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -18,6 +20,7 @@ import kotlinx.coroutines.launch
 class KiloAndroidModelModule : Module() {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   // All operation state, events, and promise settlement are serialized on Main.
+  private val mainHandler = Handler(Looper.getMainLooper())
   private var foreground = false
   private var active: Operation? = null
 
@@ -90,10 +93,21 @@ class KiloAndroidModelModule : Module() {
         }
       ) { operation ->
         if (id.isEmpty()) throw ModelFailure("invalid_request")
-        createBackend(operation).generate(ModelRequest.parse(request)) { text ->
-          if (!operation.terminal) {
-            sendEvent("onModelEvent", mapOf("id" to id, "kind" to "delta", "text" to text))
+        val buffer = ModelDeltaBuffer(
+          scheduleFlush = ::scheduleMainFlush,
+          emit = { text ->
+            if (!operation.terminal && active === operation) {
+              sendEvent("onModelEvent", mapOf("id" to id, "kind" to "delta", "text" to text))
+            }
           }
+        )
+        operation.deltaBuffer = buffer
+        try {
+          createBackend(operation).generate(ModelRequest.parse(request)) { text ->
+            if (!operation.terminal) buffer.append(text)
+          }
+        } finally {
+          buffer.finish()
         }
       }
     }
@@ -140,6 +154,7 @@ class KiloAndroidModelModule : Module() {
         val result = body(operation)
         currentCoroutineContext().ensureActive()
         if (!operation.terminal) {
+          operation.deltaBuffer?.finish()
           operation.terminal = true
           complete(result)
         }
@@ -200,6 +215,7 @@ class KiloAndroidModelModule : Module() {
 
   private fun fail(operation: Operation, reason: String) {
     if (operation.terminal) return
+    operation.deltaBuffer?.finish()
     operation.terminal = true
     operation.id?.let { id ->
       sendEvent("onModelEvent", mapOf("id" to id, "kind" to "error", "reason" to reason))
@@ -212,9 +228,17 @@ class KiloAndroidModelModule : Module() {
   }
 
   private fun close(operation: Operation) {
+    operation.deltaBuffer?.finish()
+    operation.deltaBuffer = null
     val backend = operation.backend ?: return
     operation.backend = null
     closeQuietly(backend)
+  }
+
+  private fun scheduleMainFlush(delayMs: Long, action: () -> Unit): () -> Unit {
+    val runnable = Runnable { action() }
+    mainHandler.postDelayed(runnable, delayMs)
+    return { mainHandler.removeCallbacks(runnable) }
   }
 
   private fun closeQuietly(backend: PromptBackend) {
@@ -232,6 +256,7 @@ class KiloAndroidModelModule : Module() {
     val isDownload: Boolean,
     val job: Job,
     var backend: PromptBackend? = null,
+    var deltaBuffer: ModelDeltaBuffer? = null,
     var terminal: Boolean = false
   )
 }

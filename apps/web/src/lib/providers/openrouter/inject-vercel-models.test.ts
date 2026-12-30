@@ -1377,6 +1377,71 @@ describe('injectVercelModels inference regions', () => {
     ]);
   });
 
+  test('records the highest regional price across the provider’s endpoints', async () => {
+    const standard = nvidiaModel();
+    const free = nvidiaModel();
+    if (!standard.endpoint || !free.endpoint) throw new Error('Expected endpoints');
+    standard.endpoint.is_free = false;
+    free.endpoint.is_free = true;
+    const providerModelData: ProviderModelData = [
+      { provider: provider('google-vertex', 'Google Vertex', policy), models: [standard] },
+      { provider: provider('nvidia', 'NVIDIA', policy), models: [free] },
+    ];
+    const pricing = { prompt: '0.000003', completion: '0.000015' };
+    const surcharged = { prompt: '0.0000033', completion: '0.0000165' };
+    await injectSnapshotModels(
+      {
+        [MODEL_SLUG]: {
+          id: MODEL_SLUG,
+          name: standard.name,
+          endpoints: [
+            {
+              provider_name: 'vertex',
+              pricing,
+              inference_regions: [
+                { scope: 'zone', geo_region: 'us', pricing },
+                {
+                  scope: 'specific',
+                  geo_region: 'eu',
+                  provider_region: 'europe-west1',
+                  pricing: surcharged,
+                },
+                { scope: 'zone', geo_region: 'jp' },
+                { scope: 'global', geo_region: 'au', pricing: surcharged },
+              ],
+            },
+            {
+              provider_name: 'vertexAnthropic',
+              pricing: surcharged,
+              inference_regions: [
+                {
+                  scope: 'zone',
+                  geo_region: 'us',
+                  pricing: { prompt: '0.00000495', completion: '0.00002475' },
+                },
+                { scope: 'zone', geo_region: 'eu', pricing },
+              ],
+            },
+            {
+              provider_name: 'nvidia',
+              pricing,
+              inference_regions: [{ scope: 'zone', geo_region: 'us', pricing: surcharged }],
+            },
+          ],
+        },
+      },
+      providerModelData
+    );
+
+    expect(standard.endpoint.vercel_inference_regions).toEqual(['us', 'eu', 'jp']);
+    expect(standard.endpoint.vercel_regional_pricing).toEqual({
+      us: { prompt: '0.00000495', completion: '0.00002475' },
+      eu: surcharged,
+    });
+    expect(free.endpoint.vercel_inference_regions).toEqual(['us']);
+    expect(free.endpoint.vercel_regional_pricing).toBeUndefined();
+  });
+
   test('records regions on listings OpenRouter already has and on providers only Vercel lists', async () => {
     const providerModelData: ProviderModelData = [
       { provider: provider('nvidia', 'NVIDIA', policy), models: [nvidiaModel()] },

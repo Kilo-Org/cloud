@@ -1,4 +1,4 @@
-import { isPublicIp } from '@kilocode/app-shared/utils';
+import { isPrivateHostname, isPublicIp } from '@kilocode/app-shared/utils';
 
 /**
  * The parts of an `http(s)` URL's authority, split the way the native client
@@ -189,8 +189,6 @@ export function isAllowedArtifactUrl(url: string): boolean {
  */
 const IGNORED_IN_HOST = /[\u1806\p{Default_Ignorable_Code_Point}]/u;
 
-const PRIVATE_HOSTNAMES = ['localhost', 'local', 'internal', 'localdomain', 'home.arpa'];
-
 /**
  * True only for an `https` URL without userinfo whose host is public by its
  * spelling: a registered name with a dot, or a public address literal. A name
@@ -227,11 +225,7 @@ export function isPublicHttpsUrl(url: string): boolean {
   if (/^(?:\d+|0x[0-9a-f]*)$/.test(labels.at(-1) ?? '')) {
     return isPublicIp(hostname);
   }
-  return (
-    labels.length > 1 &&
-    labels.every(label => label !== '') &&
-    !PRIVATE_HOSTNAMES.some(name => hostname === name || hostname.endsWith(`.${name}`))
-  );
+  return labels.length > 1 && labels.every(label => label !== '') && !isPrivateHostname(hostname);
 }
 
 /** The path and query of an `http(s)` URL, with the authority removed. */

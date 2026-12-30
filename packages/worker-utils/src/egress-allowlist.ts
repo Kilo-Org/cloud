@@ -12,7 +12,7 @@ export { EGRESS_MODES, egressModeSchema, type EgressMode };
  * Re-exported from this existing subpath so Node-bundled egress consumers do
  * not pull the worker-utils root barrel into their artifacts.
  */
-export { isIpAddress, isPublicIp } from '@kilocode/app-shared/utils';
+export { isIpAddress, isPrivateHostname, isPublicIp } from '@kilocode/app-shared/utils';
 
 export const egressDomainSchema = z
   .string()

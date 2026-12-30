@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { isIpAddress, isPublicIp } from './ip-address';
+import {
+  isIpAddress,
+  isPrivateHostname,
+  isPublicIp,
+  PRIVATE_HOSTNAME_SUFFIXES,
+} from './ip-address';
 
 const dotted = (...octets: number[]): string => octets.join('.');
 
@@ -46,6 +51,37 @@ describe('isPublicIp', () => {
     'rejects the rest of the IETF protocol assignment block %s',
     address => {
       expect(isPublicIp(address)).toBe(false);
+    }
+  );
+});
+
+describe('isPrivateHostname', () => {
+  it('owns the canonical private suffix list', () => {
+    expect(PRIVATE_HOSTNAME_SUFFIXES).toEqual([
+      'localhost',
+      'local',
+      'internal',
+      'localdomain',
+      'arpa',
+    ]);
+  });
+
+  it.each([
+    'localhost',
+    'LOCALHOST.',
+    'service.local',
+    'db.internal',
+    'nas.localdomain',
+    'router.home.arpa',
+    'service.arpa',
+  ])('rejects private hostname %s', hostname => {
+    expect(isPrivateHostname(hostname)).toBe(true);
+  });
+
+  it.each(['example.com', 'localhost.example.com', 'internal.example.org', 'myarpa.com', ''])(
+    'accepts public hostname %j',
+    hostname => {
+      expect(isPrivateHostname(hostname)).toBe(false);
     }
   );
 });

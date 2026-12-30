@@ -150,6 +150,27 @@ export function isIpAddress(value: string): boolean {
   return ipv4Pattern.test(value) || parseIpv6(value) !== null;
 }
 
+/** Hostname suffixes that name private, loopback, or reserved name spaces. */
+export const PRIVATE_HOSTNAME_SUFFIXES = [
+  'localhost',
+  'local',
+  'internal',
+  'localdomain',
+  'arpa',
+] as const;
+
+/**
+ * True when `hostname` is a private or reserved name (`localhost`, `.local`,
+ * `.internal`, `.localdomain`, `.arpa`), matching an exact label or a
+ * dot-separated suffix, case-insensitively and ignoring a single trailing dot.
+ */
+export function isPrivateHostname(hostname: string): boolean {
+  const normalized = hostname.toLowerCase().replace(/\.$/, '');
+  return PRIVATE_HOSTNAME_SUFFIXES.some(
+    suffix => normalized === suffix || normalized.endsWith(`.${suffix}`)
+  );
+}
+
 export function isPublicIp(address: string): boolean {
   const ipv4 = ipv4ToNumber(address);
   if (ipv4 !== null) {

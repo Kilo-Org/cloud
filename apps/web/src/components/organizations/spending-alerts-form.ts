@@ -1,6 +1,10 @@
+import {
+  MINIMUM_BALANCE_ALERT_MAX_RECIPIENTS,
+  minimumBalanceAlertEmailSchema,
+} from '@kilocode/app-shared/organizations';
+
 export function isValidEmail(email: string): boolean {
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  return emailRegex.test(email.trim());
+  return minimumBalanceAlertEmailSchema.safeParse(email.trim()).success;
 }
 
 export function resolveNotificationEmails(emails: string[], pendingEmail: string): string[] | null {
@@ -9,6 +13,7 @@ export function resolveNotificationEmails(emails: string[], pendingEmail: string
   if (!trimmedEmail) return emails;
   if (!isValidEmail(trimmedEmail)) return null;
   if (emails.includes(trimmedEmail)) return emails;
+  if (emails.length >= MINIMUM_BALANCE_ALERT_MAX_RECIPIENTS) return null;
 
   return [...emails, trimmedEmail];
 }

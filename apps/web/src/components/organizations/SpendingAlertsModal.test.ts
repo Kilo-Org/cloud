@@ -3,9 +3,11 @@ import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import type { Root } from 'react-dom/client';
 import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
+import { MINIMUM_BALANCE_ALERT_MAX_RECIPIENTS } from '@kilocode/app-shared/organizations';
 import {
   getSpendingAlertRecipientCount,
   isSpendingAlertsEnabled,
+  isValidEmail,
   resolveNotificationEmails,
 } from './spending-alerts-form';
 type SpendingAlertsModalProps = {
@@ -153,6 +155,12 @@ function makeSettings({
   } as OrganizationSettings;
 }
 
+function addressOfLength(length: number): string {
+  const domain = 'b'.repeat(63) + '.' + 'c'.repeat(63) + '.' + 'd'.repeat(63) + '.com';
+  const padding = 'f'.repeat(length - 'a@'.length - domain.length);
+  return `a@${padding}${domain}`;
+}
+
 describe('resolveNotificationEmails', () => {
   test('uses a valid pending email as the first recipient', () => {
     expect(resolveNotificationEmails([], ' billing@example.com ')).toEqual(['billing@example.com']);
@@ -177,6 +185,22 @@ describe('resolveNotificationEmails', () => {
 
   test('keeps existing recipients when the input is empty', () => {
     expect(resolveNotificationEmails(['owner@example.com'], '  ')).toEqual(['owner@example.com']);
+  });
+
+  test('rejects an over-length pending email', () => {
+    expect(isValidEmail(addressOfLength(255))).toBe(false);
+    expect(resolveNotificationEmails([], addressOfLength(255))).toBeNull();
+  });
+
+  test('rejects an addition beyond the recipient limit', () => {
+    const atLimit = Array.from(
+      { length: MINIMUM_BALANCE_ALERT_MAX_RECIPIENTS },
+      (_, i) => `owner${i}@example.com`
+    );
+    expect(resolveNotificationEmails(atLimit, 'extra@example.com')).toBeNull();
+    expect(resolveNotificationEmails(atLimit.slice(1), 'extra@example.com')).toHaveLength(
+      MINIMUM_BALANCE_ALERT_MAX_RECIPIENTS
+    );
   });
 });
 
@@ -303,5 +327,67 @@ describe('SpendingAlertsModal draft sync', () => {
     );
     await rerenderModal(makeSettings({ minimumBalance: 400, emails: ['owner@example.com'] }));
     expect(thresholdInput().value).toBe('400');
+  });
+
+  function emailInput(): HTMLInputElement {
+    const input = container.querySelector<HTMLInputElement>('input[type="email"]');
+    if (!input) throw new Error('Email input missing');
+    return input;
+  }
+
+  async function addEmail(value: string) {
+    await act(async () => {
+      setInputValue(emailInput(), value);
+    });
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Add another notification email"]'
+    );
+    if (!button) throw new Error('Add email button missing');
+    await act(async () => {
+      button.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+  }
+
+  function saveButtonDisabled(): boolean {
+    const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('button'));
+    const save = buttons.find(button => button.textContent === 'Save');
+    if (!save) throw new Error('Save button missing');
+    return save.disabled;
+  }
+
+  test('rejects an over-length email address', async () => {
+    await mountModal(makeSettings({ minimumBalance: 100, emails: ['owner@example.com'] }));
+    await addEmail(addressOfLength(255));
+
+    expect(container.textContent).toContain('Please enter a valid email address');
+    expect(container.querySelectorAll('button[aria-label^="Remove "]')).toHaveLength(1);
+  });
+
+  test('rejects a 51st recipient and disables Save', async () => {
+    const emails = Array.from(
+      { length: MINIMUM_BALANCE_ALERT_MAX_RECIPIENTS },
+      (_, i) => `owner${i}@example.com`
+    );
+    await mountModal(makeSettings({ minimumBalance: 100, emails }));
+    await act(async () => {
+      setInputValue(emailInput(), 'extra@example.com');
+    });
+    expect(saveButtonDisabled()).toBe(true);
+
+    await act(async () => {
+      const button = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Add another notification email"]'
+      );
+      if (!button) throw new Error('Add email button missing');
+      button.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+
+    expect(container.textContent).toContain(
+      `You can add up to ${MINIMUM_BALANCE_ALERT_MAX_RECIPIENTS} notification emails`
+    );
+    expect(container.querySelectorAll('button[aria-label^="Remove "]')).toHaveLength(
+      MINIMUM_BALANCE_ALERT_MAX_RECIPIENTS
+    );
+    expect(saveButtonDisabled()).toBe(true);
   });
 });

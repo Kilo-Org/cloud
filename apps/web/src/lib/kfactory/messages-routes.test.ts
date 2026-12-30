@@ -15,7 +15,7 @@ import {
   reviseKFactoryDocument,
 } from '@/lib/kfactory/documents';
 import { readKFactoryJournalPage } from '@/lib/kfactory/journal';
-import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/lib/kfactory/test-db';
+import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
 import { createKFactoryTask, getKFactoryTaskSummary } from '@/lib/kfactory/tasks';
 import {
   createKFactoryMessageInputSchema,

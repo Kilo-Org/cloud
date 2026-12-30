@@ -13,7 +13,7 @@ import {
   stageKFactoryContentBatch,
 } from './content';
 import type { KFactoryDatabase, KFactoryTransaction } from './database';
-import { createKFactoryTestDatabase, type KFactoryTestDatabase } from './test-db';
+import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
 import { contentVersions } from './schema';
 
 type OperationCounts = {

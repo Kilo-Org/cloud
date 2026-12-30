@@ -6,7 +6,7 @@ import type { KFactoryBlobStore } from './blob-store';
 import { createKFactoryConfiguration, listKFactoryConfigurations } from './configurations';
 import type { KFactoryDatabase } from './database';
 import { KFactoryJournalCursorError, readKFactoryJournalPage } from './journal';
-import { createKFactoryTestDatabase, type KFactoryTestDatabase } from './test-db';
+import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
 import {
   contentVersions,
   taskRevisionMilestones,

@@ -10,7 +10,7 @@ import { kfactoryBlobStore } from '@/lib/kfactory/blob';
 import type { KFactoryBlobStore } from '@/lib/kfactory/blob-store';
 import { KFACTORY_STARTER_PROMPT } from '@/lib/kfactory/configurations';
 import { openKFactoryDatabase } from '@/lib/kfactory/database';
-import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/lib/kfactory/test-db';
+import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
 import type { KFactoryWorkflowDefinition } from '@/lib/kfactory/workflows';
 import {
   maximumSafeParallelWorkflow,

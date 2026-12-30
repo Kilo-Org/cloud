@@ -17,7 +17,7 @@ import { generateApiToken } from '@/lib/auth/kilo-token-signing';
 import { kfactoryBlobStore } from '@/lib/kfactory/blob';
 import type { KFactoryBlobStore } from '@/lib/kfactory/blob-store';
 import { openKFactoryDatabase } from '@/lib/kfactory/database';
-import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/lib/kfactory/test-db';
+import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
 import { createSmokeClient } from '@/lib/kfactory/m0-smoke/client';
 import { loadSmokeConfig } from '@/lib/kfactory/m0-smoke/config';
 import { runApiSmoke } from '@/lib/kfactory/m0-smoke/api-flow';

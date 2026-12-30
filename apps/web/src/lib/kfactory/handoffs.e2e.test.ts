@@ -9,7 +9,7 @@ import type { KFactoryBlobStore } from './blob-store';
 import { createKFactoryConfiguration } from './configurations';
 import { openKFactoryDatabase, type KFactoryDatabase } from './database';
 import { createKFactoryDocument, reviseKFactoryDocument } from './documents';
-import { createKFactoryTestDatabase, type KFactoryTestDatabase } from './test-db';
+import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
 import { taskRevisionUnitConditions } from './schema';
 import { createKFactoryTask } from './tasks';
 import { prdDrivenWorkflow } from './workflows.fixture';

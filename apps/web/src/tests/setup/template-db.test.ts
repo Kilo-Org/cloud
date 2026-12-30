@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import type { TemplateAdminClient } from './template-db';
@@ -248,6 +248,7 @@ describe('ensureTemplateDatabase and isDbTestFile', () => {
     ];
     for (const file of workerDbFiles) {
       const testPath = join(kfactoryDir, file);
+      expect(existsSync(testPath)).toBe(true);
       expect(isDbTestFile(testPath)).toBe(true);
       expect(usesOwnPostgres(testPath)).toBe(false);
     }
@@ -263,6 +264,7 @@ describe('ensureTemplateDatabase and isDbTestFile', () => {
     ];
     for (const file of ownPostgresFiles) {
       const testPath = join(kfactoryDir, file);
+      expect(existsSync(testPath)).toBe(true);
       expect(isDbTestFile(testPath)).toBe(false);
       expect(usesOwnPostgres(testPath)).toBe(true);
     }
@@ -272,10 +274,11 @@ describe('ensureTemplateDatabase and isDbTestFile', () => {
       'tasks.preview.test.ts',
       'runtime.test.ts',
       'm0-smoke/m0-smoke.unit.test.ts',
-      'local/local-targets.test.ts',
+      'm0-smoke/local/local-targets.test.ts',
     ];
     for (const file of pureFiles) {
       const testPath = join(kfactoryDir, file);
+      expect(existsSync(testPath)).toBe(true);
       expect(isDbTestFile(testPath)).toBe(false);
       expect(usesOwnPostgres(testPath)).toBe(false);
     }

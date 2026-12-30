@@ -9,7 +9,7 @@ import { createKFactoryConfiguration } from './configurations';
 import type { KFactoryDatabase } from './database';
 import { createKFactoryDocument, getKFactoryDocument, reviseKFactoryDocument } from './documents';
 import { readKFactoryJournalPage } from './journal';
-import { createKFactoryTestDatabase, type KFactoryTestDatabase } from './test-db';
+import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
 import { contentVersions } from './schema';
 import { createKFactoryTask, getKFactoryTaskSummary } from './tasks';
 import {

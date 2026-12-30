@@ -22,7 +22,7 @@ import {
 } from './documents';
 import { hashKFactoryRequest } from './idempotency';
 import { readKFactoryJournalPage } from './journal';
-import { createKFactoryTestDatabase, type KFactoryTestDatabase } from './test-db';
+import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
 import { contentVersions, documentRevisions, documents, idempotencyRecords } from './schema';
 import { createKFactoryTask, reviseKFactoryTask } from './tasks';
 import type { KFactoryWorkflowDefinition } from './workflows';

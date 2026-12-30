@@ -12,7 +12,7 @@ import { createKFactoryConfiguration } from './configurations';
 import type { KFactoryDatabase } from './database';
 import { createKFactoryDocument, reviseKFactoryDocument } from './documents';
 import { publishKFactoryHandoff } from './handoffs';
-import { createKFactoryTestDatabase, type KFactoryTestDatabase } from './test-db';
+import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
 import { createKFactoryMessage } from './messages';
 import { kfactoryJournal, taskRevisions } from './schema';
 import {

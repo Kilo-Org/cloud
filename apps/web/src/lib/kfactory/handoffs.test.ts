@@ -12,7 +12,7 @@ import {
   reviseKFactoryDocument,
 } from './documents';
 import { readKFactoryJournalPage } from './journal';
-import { createKFactoryTestDatabase, type KFactoryTestDatabase } from './test-db';
+import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
 import { contentVersions, taskRevisionUnitConditions, taskRevisionUnits, tasks } from './schema';
 import { createKFactoryTask } from './tasks';
 import type { KFactoryWorkflowDefinition } from './workflows';

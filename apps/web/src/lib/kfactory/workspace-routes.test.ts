@@ -23,7 +23,7 @@ import { openKFactoryDatabase } from '@/lib/kfactory/database';
 import { countKFactoryOwnerBlobRows } from '@/lib/kfactory/erasure';
 import { kfactoryStoredIdempotencyScope } from '@/lib/kfactory/idempotency';
 import { idempotencyRecords, kfactoryJournal } from '@/lib/kfactory/schema';
-import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/lib/kfactory/test-db';
+import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
 import { DEFAULT_KFACTORY_WORKFLOW_DEFINITION } from '@/lib/kfactory/workflows';
 import { dispatchQueuedKFactoryOrganizationErasures } from '@/lib/kfactory/organization-erasure';
 import {

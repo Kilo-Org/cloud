@@ -351,7 +351,12 @@ export function ProfileInstructionsScreen({
         return;
       }
       if (formDraft.isCurrent(generation)) {
-        latest.current.markSheetClosed();
+        // The guard belongs to the mounted screen: a save settling for a
+        // profile that is no longer on screen must not drop presses on the
+        // profile now showing.
+        if (latest.current.form.close === formDraft.close) {
+          latest.current.markSheetClosed();
+        }
         formDraft.close();
       }
     },

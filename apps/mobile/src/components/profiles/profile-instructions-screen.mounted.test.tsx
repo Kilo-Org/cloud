@@ -1014,6 +1014,8 @@ describe('ProfileInstructionsScreen memoized updates', () => {
     });
 
     expect(findAll(renderer.root, 'InstructionFormSheet')).toHaveLength(1);
+    pressDelete(renderer.root);
+    expect(h.confirm).toHaveBeenCalledTimes(1);
 
     await act(async () => {
       rerenderScreen(renderer, queryClient, 'profile-1');

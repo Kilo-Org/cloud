@@ -9,6 +9,7 @@ import {
   type TodoListRow,
 } from '@kilocode/db/schema';
 import { TodoItemSessionOrigin } from '@kilocode/db/schema-types';
+import { STORED_SESSION_ID_MAX_LENGTH } from '@kilocode/session-ingest-contracts';
 import { TRPCError } from '@trpc/server';
 import {
   and,
@@ -89,7 +90,7 @@ type TodoItem = {
 const idSchema = z.uuid().transform(id => id.toLowerCase());
 const organizationIdSchema = idSchema.nullable().optional();
 const neighbourIdSchema = idSchema.nullable().optional();
-const sessionIdSchema = z.string().min(1).max(200);
+const sessionIdSchema = z.string().min(1).max(STORED_SESSION_ID_MAX_LENGTH);
 const nameSchema = z.string().trim().min(1).max(TODO_LIST_NAME_MAX_LENGTH);
 const emojiSchema = z
   .string()

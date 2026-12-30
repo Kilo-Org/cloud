@@ -15,6 +15,7 @@ export default function OrganizationUsageRoute() {
     [['usageAnalytics', 'getDashboard']],
     [['computeBilling', 'charges']],
     [['organizations', 'usageDetails', 'getFeatureAdoption']],
+    [['organizations', 'usageDetails', 'getAIAdoptionTimeseries']],
   ]);
   if (stale) {
     return null;

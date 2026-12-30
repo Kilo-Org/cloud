@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "குழுப் பணிப்பாய்வு",
       "teamWorkflowDescription": "Kilo-வை உங்கள் குழுப் பணிப்பாய்வுக்குள் கொண்டுவர Slack, Discord அல்லது Linear-ஐ இணைக்கவும்.",
       "cloudAgentDescription": "நிறுவன மேம்பாட்டுப் பணிகளுக்காக Cloud Agent அமர்வைத் தொடங்கவும்."
+    },
+    "aiAdoption": {
+      "title": "AI ஏற்பு",
+      "heading": "AI ஏற்பு மதிப்பெண்",
+      "description": "குழு உறுப்பினர்கள் AI-ஐ தங்கள் தினசரி பணிப்பாய்வுகளில் எவ்வாறு ஒருங்கிணைக்கிறார்கள் என்பதைக் கண்காணிக்கவும்.",
+      "currentScore": "தற்போதைய மதிப்பெண்",
+      "progressA11y": "தற்போதைய AI ஏற்பு மதிப்பெண்: {{score}}",
+      "viewPicker": "AI ஏற்பு பார்வை",
+      "viewTimeline": "காலவரிசை",
+      "viewDistribution": "பரவல்",
+      "timelineA11y": "அதிர்வெண், ஆழம் மற்றும் கவரேஜ் அடிப்படையில் தினசரி AI ஏற்பு மதிப்பெண்",
+      "trendTotal": "ஒட்டுமொத்த மதிப்பெண்",
+      "trendFrequency": "அதிர்வெண்",
+      "trendDepth": "ஆழம்",
+      "trendCoverage": "கவரேஜ்",
+      "trendA11y": "{{metric}} {{change}} ஆல் மாறியது",
+      "distributionA11y": "உறுப்பினர் AI ஏற்பு மதிப்பெண்களின் ஹிஸ்டோகிராம்",
+      "distributionHeading": "மதிப்பெண் பரவல்",
+      "userScoresHeading": "தனிநபர் பயனர் மதிப்பெண்கள்",
+      "userLabel": "பயனர் #{{index}}",
+      "userBreakdown": "அதிர்வெண் {{frequency}}, ஆழம் {{depth}}, கவரேஜ் {{coverage}}",
+      "unavailableTitle": "AI ஏற்பு மதிப்பெண் கிடைக்கவில்லை",
+      "unavailableDescription": "இந்தக் காலகட்டத்திற்கான பயன்பாட்டுத் தரவு கிடைக்கவில்லை. பிறகு மீண்டும் முயற்சிக்கவும்.",
+      "emptyTitle": "இன்னும் AI ஏற்புத் தரவு இல்லை",
+      "emptyDescription": "உங்கள் குழுவில் சில நாட்களின் AI செயல்பாடு இருக்கும்போது ஏற்பு அளவீடுகள் தோன்றும்.",
+      "distributionEmptyTitle": "இன்னும் உறுப்பினர் மதிப்பெண்கள் இல்லை",
+      "distributionEmptyDescription": "இந்தக் காலகட்டத்தில் உறுப்பினர்கள் AI கருவிகளைப் பயன்படுத்தியவுடன் உறுப்பினர் மதிப்பெண்கள் தோன்றும்."
     }
   },
   "integrations": {

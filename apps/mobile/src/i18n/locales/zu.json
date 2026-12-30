@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Umjikelezo wokusebenza weqembu",
       "teamWorkflowDescription": "Xhuma i-Slack, i-Discord, noma i-Linear ukuletha i-Kilo kumjikelezo wokusebenza weqembu lakho.",
       "cloudAgentDescription": "Qala iseshini ye-Cloud Agent yomsebenzi wokuthuthukisa wenhlangano."
+    },
+    "aiAdoption": {
+      "title": "Ukwamukelwa kwe-AI",
+      "heading": "Amaphuzu okwamukelwa kwe-AI",
+      "description": "Landelela indlela amalungu ethimba ahlanganisa ngayo i-AI emisebenzini yawo yansuku zonke.",
+      "currentScore": "Amaphuzu amanje",
+      "progressA11y": "Amaphuzu amanje okwamukelwa kwe-AI: {{score}}",
+      "viewPicker": "Ukubuka kokwamukelwa kwe-AI",
+      "viewTimeline": "Umugqa wesikhathi",
+      "viewDistribution": "Ukusatshalaliswa",
+      "timelineA11y": "Amaphuzu okwamukelwa kwe-AI ansuku zonke ngokwevamisa, ukujula, nokukhona",
+      "trendTotal": "Amaphuzu ewonke",
+      "trendFrequency": "Imvamisa",
+      "trendDepth": "Ukujula",
+      "trendCoverage": "Ukukhona",
+      "trendA11y": "{{metric}} kushintshile ngo-{{change}}",
+      "distributionA11y": "Ihistogramu yamaphuzu okwamukelwa kwe-AI amalungu",
+      "distributionHeading": "Ukusatshalaliswa kwamaphuzu",
+      "userScoresHeading": "Amaphuzu abasebenzisi ngabanye",
+      "userLabel": "Umsebenzisi #{{index}}",
+      "userBreakdown": "Imvamisa {{frequency}} · Ukujula {{depth}} · Ukukhona {{coverage}}",
+      "unavailableTitle": "Amaphuzu okwamukelwa kwe-AI awatholakali",
+      "unavailableDescription": "Idatha yokusetshenziswa ayitholakali kulesi sikhathi. Zama futhi kamuva.",
+      "emptyTitle": "Ayikho idatha yokwamukelwa kwe-AI okwamanje",
+      "emptyDescription": "Izilinganiso zokwamukelwa zivela uma ithimba lakho selinomsebenzi we-AI wezinsuku ezimbalwa.",
+      "distributionEmptyTitle": "Awekho amaphuzu amalungu okwamanje",
+      "distributionEmptyDescription": "Amaphuzu amalungu ayavela uma amalungu esebenzisa amathuluzi e-AI kulesi sikhathi."
     }
   },
   "integrations": {

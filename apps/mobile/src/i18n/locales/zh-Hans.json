@@ -5101,6 +5101,33 @@
       "teamWorkflowTitle": "团队工作流",
       "teamWorkflowDescription": "连接 Slack、Discord 或 Linear，将 Kilo 融入你的团队工作流。",
       "cloudAgentDescription": "为组织开发工作启动 Cloud Agent 会话。"
+    },
+    "aiAdoption": {
+      "title": "AI 采用",
+      "heading": "AI 采用得分",
+      "description": "跟踪团队成员如何将 AI 融入日常工作流程。",
+      "currentScore": "当前得分",
+      "progressA11y": "当前 AI 采用得分：{{score}}",
+      "viewPicker": "AI 采用视图",
+      "viewTimeline": "时间线",
+      "viewDistribution": "分布",
+      "timelineA11y": "按频率、深度和覆盖率统计的每日 AI 采用得分",
+      "trendTotal": "总体得分",
+      "trendFrequency": "频率",
+      "trendDepth": "深度",
+      "trendCoverage": "覆盖率",
+      "trendA11y": "{{metric}}变化了 {{change}}",
+      "distributionA11y": "成员 AI 采用得分直方图",
+      "distributionHeading": "得分分布",
+      "userScoresHeading": "各用户得分",
+      "userLabel": "用户 #{{index}}",
+      "userBreakdown": "频率 {{frequency}} · 深度 {{depth}} · 覆盖率 {{coverage}}",
+      "unavailableTitle": "AI 采用得分不可用",
+      "unavailableDescription": "此期间的用量数据不可用。请稍后重试。",
+      "emptyTitle": "暂无 AI 采用数据",
+      "emptyDescription": "你的团队有几天的 AI 活动后，采用指标就会出现。",
+      "distributionEmptyTitle": "暂无成员得分",
+      "distributionEmptyDescription": "成员在此期间使用 AI 工具后，成员得分就会出现。"
     }
   },
   "integrations": {

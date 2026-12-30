@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Tiimin työnkulku",
       "teamWorkflowDescription": "Yhdistä Slack, Discord tai Linear tuodaksesi Kilon tiimisi työnkulkuun.",
       "cloudAgentDescription": "Aloita Cloud Agent -istunto organisaation kehitystyötä varten."
+    },
+    "aiAdoption": {
+      "title": "Tekoälyn käyttöönotto",
+      "heading": "Tekoälyn käyttöönoton pistemäärä",
+      "description": "Seuraa, miten tiimin jäsenet ottavat tekoälyn osaksi päivittäisiä työnkulkujaan.",
+      "currentScore": "Nykyinen pistemäärä",
+      "progressA11y": "Nykyinen tekoälyn käyttöönoton pistemäärä: {{score}}",
+      "viewPicker": "Tekoälyn käyttöönoton näkymä",
+      "viewTimeline": "Aikajana",
+      "viewDistribution": "Jakauma",
+      "timelineA11y": "Päivittäinen tekoälyn käyttöönoton pistemäärä tiheyden, syvyyden ja kattavuuden mukaan",
+      "trendTotal": "Kokonaispistemäärä",
+      "trendFrequency": "Tiheys",
+      "trendDepth": "Syvyys",
+      "trendCoverage": "Kattavuus",
+      "trendA11y": "{{metric}} muuttui {{change}}",
+      "distributionA11y": "Jäsenten tekoälyn käyttöönoton pistemäärien histogrammi",
+      "distributionHeading": "Pistemäärien jakauma",
+      "userScoresHeading": "Yksittäisten käyttäjien pistemäärät",
+      "userLabel": "Käyttäjä #{{index}}",
+      "userBreakdown": "Tiheys {{frequency}} · Syvyys {{depth}} · Kattavuus {{coverage}}",
+      "unavailableTitle": "Tekoälyn käyttöönoton pistemäärä ei ole saatavilla",
+      "unavailableDescription": "Käyttötiedot eivät ole saatavilla tältä ajanjaksolta. Yritä myöhemmin uudelleen.",
+      "emptyTitle": "Ei vielä tekoälyn käyttöönoton tietoja",
+      "emptyDescription": "Käyttöönoton mittarit näkyvät, kun tiimilläsi on muutama päivä tekoälytoimintaa.",
+      "distributionEmptyTitle": "Ei vielä jäsenten pistemääriä",
+      "distributionEmptyDescription": "Jäsenten pistemäärät näkyvät, kun jäsenet käyttävät tekoälytyökaluja tällä ajanjaksolla."
     }
   },
   "integrations": {

@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Team-Workflow",
       "teamWorkflowDescription": "Verbinde Slack, Discord oder Linear, um Kilo in deinen Team-Workflow einzubinden.",
       "cloudAgentDescription": "Starte eine Cloud-Agent-Sitzung für Entwicklungsarbeiten in der Organisation."
+    },
+    "aiAdoption": {
+      "title": "KI-Adoption",
+      "heading": "KI-Adoptionswert",
+      "description": "Verfolge, wie Teammitglieder KI in ihre täglichen Arbeitsabläufe integrieren.",
+      "currentScore": "Aktueller Wert",
+      "progressA11y": "Aktueller KI-Adoptionswert: {{score}}",
+      "viewPicker": "KI-Adoptionsansicht",
+      "viewTimeline": "Verlauf",
+      "viewDistribution": "Verteilung",
+      "timelineA11y": "Täglicher KI-Adoptionswert nach Häufigkeit, Tiefe und Abdeckung",
+      "trendTotal": "Gesamtwert",
+      "trendFrequency": "Häufigkeit",
+      "trendDepth": "Tiefe",
+      "trendCoverage": "Abdeckung",
+      "trendA11y": "{{metric}} hat sich um {{change}} geändert",
+      "distributionA11y": "Histogramm der KI-Adoptionswerte der Mitglieder",
+      "distributionHeading": "Verteilung der Werte",
+      "userScoresHeading": "Individuelle Nutzerwerte",
+      "userLabel": "Nutzer #{{index}}",
+      "userBreakdown": "Häufigkeit {{frequency}} · Tiefe {{depth}} · Abdeckung {{coverage}}",
+      "unavailableTitle": "KI-Adoptionswert ist nicht verfügbar",
+      "unavailableDescription": "Nutzungsdaten sind für diesen Zeitraum nicht verfügbar. Versuche es später erneut.",
+      "emptyTitle": "Noch keine KI-Adoptionsdaten",
+      "emptyDescription": "Adoptionswerte erscheinen, sobald dein Team einige Tage KI-Aktivität hatte.",
+      "distributionEmptyTitle": "Noch keine Mitgliederwerte",
+      "distributionEmptyDescription": "Mitgliederwerte erscheinen, sobald Mitglieder in diesem Zeitraum KI-Tools verwenden."
     }
   },
   "integrations": {

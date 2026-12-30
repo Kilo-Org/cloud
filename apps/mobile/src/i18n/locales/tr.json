@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Ekip iş akışı",
       "teamWorkflowDescription": "Kilo'yu ekip iş akışınıza getirmek için Slack, Discord veya Linear'ı bağlayın.",
       "cloudAgentDescription": "Organizasyon geliştirme çalışmaları için bir Cloud Agent oturumu başlatın."
+    },
+    "aiAdoption": {
+      "title": "Yapay zeka benimsemesi",
+      "heading": "Yapay zeka benimseme puanı",
+      "description": "Ekip üyelerinin yapay zekayı günlük iş akışlarına nasıl entegre ettiğini izleyin.",
+      "currentScore": "Mevcut puan",
+      "progressA11y": "Mevcut yapay zeka benimseme puanı: {{score}}",
+      "viewPicker": "Yapay zeka benimseme görünümü",
+      "viewTimeline": "Zaman çizelgesi",
+      "viewDistribution": "Dağılım",
+      "timelineA11y": "Sıklık, derinlik ve kapsama göre günlük yapay zeka benimseme puanı",
+      "trendTotal": "Genel puan",
+      "trendFrequency": "Sıklık",
+      "trendDepth": "Derinlik",
+      "trendCoverage": "Kapsam",
+      "trendA11y": "{{metric}} {{change}} kadar değişti",
+      "distributionA11y": "Üye yapay zeka benimseme puanlarının histogramı",
+      "distributionHeading": "Puan dağılımı",
+      "userScoresHeading": "Bireysel kullanıcı puanları",
+      "userLabel": "Kullanıcı #{{index}}",
+      "userBreakdown": "Sıklık {{frequency}} · Derinlik {{depth}} · Kapsam {{coverage}}",
+      "unavailableTitle": "Yapay zeka benimseme puanı kullanılamıyor",
+      "unavailableDescription": "Bu dönem için kullanım verileri kullanılamıyor. Daha sonra tekrar deneyin.",
+      "emptyTitle": "Henüz yapay zeka benimseme verisi yok",
+      "emptyDescription": "Ekipinizin birkaç günlük yapay zeka etkinliği olduğunda benimseme ölçütleri görünür.",
+      "distributionEmptyTitle": "Henüz üye puanı yok",
+      "distributionEmptyDescription": "Bu dönemde üyeler yapay zeka araçlarını kullandığında üye puanları görünür."
     }
   },
   "integrations": {

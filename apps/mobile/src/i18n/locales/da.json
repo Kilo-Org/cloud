@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Teamworkflow",
       "teamWorkflowDescription": "Forbind Slack, Discord eller Linear for at bringe Kilo ind i dit teams arbejdsgang.",
       "cloudAgentDescription": "Start en Cloud Agent-session til organisationens udviklingsarbejde."
+    },
+    "aiAdoption": {
+      "title": "AI-adoption",
+      "heading": "AI-adoptionsscore",
+      "description": "Følg, hvordan teammedlemmer integrerer AI i deres daglige arbejdsgange.",
+      "currentScore": "Aktuel score",
+      "progressA11y": "Aktuel AI-adoptionsscore: {{score}}",
+      "viewPicker": "AI-adoptionsvisning",
+      "viewTimeline": "Tidslinje",
+      "viewDistribution": "Fordeling",
+      "timelineA11y": "Daglig AI-adoptionsscore efter hyppighed, dybde og dækning",
+      "trendTotal": "Samlet score",
+      "trendFrequency": "Hyppighed",
+      "trendDepth": "Dybde",
+      "trendCoverage": "Dækning",
+      "trendA11y": "{{metric}} ændret med {{change}}",
+      "distributionA11y": "Histogram over medlemmernes AI-adoptionsscorer",
+      "distributionHeading": "Scorefordeling",
+      "userScoresHeading": "Individuelle brugerscorer",
+      "userLabel": "Bruger #{{index}}",
+      "userBreakdown": "Hyppighed {{frequency}} · Dybde {{depth}} · Dækning {{coverage}}",
+      "unavailableTitle": "AI-adoptionsscore er ikke tilgængelig",
+      "unavailableDescription": "Forbrugsdata er ikke tilgængelige for denne periode. Prøv igen senere.",
+      "emptyTitle": "Ingen AI-adoptionsdata endnu",
+      "emptyDescription": "Adoptionsmålinger vises, når dit team har et par dages AI-aktivitet.",
+      "distributionEmptyTitle": "Ingen medlemsscorer endnu",
+      "distributionEmptyDescription": "Medlemmernes scorer vises, når medlemmer bruger AI-værktøjer i denne periode."
     }
   },
   "integrations": {

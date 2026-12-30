@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Rrjedha e punës së ekipit",
       "teamWorkflowDescription": "Lidhni Slack, Discord ose Linear për të sjellë Kilo në rrjedhën e punës së ekipit tuaj.",
       "cloudAgentDescription": "Nisni një sesion Cloud Agent për punë zhvillimi të organizatës."
+    },
+    "aiAdoption": {
+      "title": "Adoptimi i AI",
+      "heading": "Rezultati i adoptimit të AI",
+      "description": "Gjurmoni se si anëtarët e ekipit integrojnë AI në rrjedhat e tyre të përditshme të punës.",
+      "currentScore": "Rezultati aktual",
+      "progressA11y": "Rezultati aktual i adoptimit të AI: {{score}}",
+      "viewPicker": "Pamja e adoptimit të AI",
+      "viewTimeline": "Kronologjia",
+      "viewDistribution": "Shpërndarja",
+      "timelineA11y": "Rezultati ditor i adoptimit të AI sipas shpeshtësisë, thellësisë dhe mbulimit",
+      "trendTotal": "Rezultati i përgjithshëm",
+      "trendFrequency": "Shpeshtësia",
+      "trendDepth": "Thellësia",
+      "trendCoverage": "Mbulimi",
+      "trendA11y": "{{metric}} ndryshoi me {{change}}",
+      "distributionA11y": "Histogrami i rezultateve të adoptimit të AI të anëtarëve",
+      "distributionHeading": "Shpërndarja e rezultateve",
+      "userScoresHeading": "Rezultatet e përdoruesve individualë",
+      "userLabel": "Përdoruesi #{{index}}",
+      "userBreakdown": "Shpeshtësia {{frequency}} · Thellësia {{depth}} · Mbulimi {{coverage}}",
+      "unavailableTitle": "Rezultati i adoptimit të AI nuk është i disponueshëm",
+      "unavailableDescription": "Të dhënat e përdorimit nuk janë të disponueshme për këtë periudhë. Provoni përsëri më vonë.",
+      "emptyTitle": "Ende nuk ka të dhëna për adoptimin e AI",
+      "emptyDescription": "Metrikat e adoptimit shfaqen pasi ekipi juaj të ketë disa ditë aktivitet me AI.",
+      "distributionEmptyTitle": "Ende nuk ka rezultate anëtarësh",
+      "distributionEmptyDescription": "Rezultatet e anëtarëve shfaqen pasi anëtarët të përdorin mjete AI në këtë periudhë."
     }
   },
   "integrations": {

@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Meeskonna töövoog",
       "teamWorkflowDescription": "Ühenda Slack, Discord või Linear, et tuua Kilo teie meeskonna töövoogu.",
       "cloudAgentDescription": "Alusta Cloud Agent sessiooni organisatsiooni arendustöö jaoks."
+    },
+    "aiAdoption": {
+      "title": "AI kasutuselevõtt",
+      "heading": "AI kasutuselevõtu skoor",
+      "description": "Jälgi, kuidas meeskonnaliikmed AI-d igapäevastesse töövoogudesse integreerivad.",
+      "currentScore": "Praegune skoor",
+      "progressA11y": "Praegune AI kasutuselevõtu skoor: {{score}}",
+      "viewPicker": "AI kasutuselevõtu vaade",
+      "viewTimeline": "Ajatelg",
+      "viewDistribution": "Jaotus",
+      "timelineA11y": "Igapäevane AI kasutuselevõtu skoor sageduse, sügavuse ja katvuse järgi",
+      "trendTotal": "Üldine skoor",
+      "trendFrequency": "Sagedus",
+      "trendDepth": "Sügavus",
+      "trendCoverage": "Katvus",
+      "trendA11y": "{{metric}} muutus {{change}} võrra",
+      "distributionA11y": "Liikmete AI kasutuselevõtu skooride histogramm",
+      "distributionHeading": "Skooride jaotus",
+      "userScoresHeading": "Üksikute kasutajate skoorid",
+      "userLabel": "Kasutaja #{{index}}",
+      "userBreakdown": "Sagedus {{frequency}} · Sügavus {{depth}} · Katvus {{coverage}}",
+      "unavailableTitle": "AI kasutuselevõtu skoor pole saadaval",
+      "unavailableDescription": "Selle perioodi kasutusandmed pole saadaval. Proovi hiljem uuesti.",
+      "emptyTitle": "AI kasutuselevõtu andmeid veel pole",
+      "emptyDescription": "Kasutuselevõtu näitajad ilmuvad, kui teie meeskonnal on AI aktiivsust olnud mõni päev.",
+      "distributionEmptyTitle": "Liikmete skoore veel pole",
+      "distributionEmptyDescription": "Liikmete skoorid ilmuvad, kui liikmed sel perioodil AI tööriistu kasutavad."
     }
   },
   "integrations": {

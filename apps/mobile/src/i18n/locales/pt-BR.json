@@ -5383,6 +5383,33 @@
       "teamWorkflowTitle": "Fluxo de trabalho da equipe",
       "teamWorkflowDescription": "Conecte Slack, Discord ou Linear para trazer o Kilo para o fluxo de trabalho da sua equipe.",
       "cloudAgentDescription": "Inicie uma sessão do Cloud Agent para trabalho de desenvolvimento da organização."
+    },
+    "aiAdoption": {
+      "title": "Adoção de IA",
+      "heading": "Pontuação de adoção de IA",
+      "description": "Acompanhe como os membros da equipe integram a IA em seus fluxos de trabalho diários.",
+      "currentScore": "Pontuação atual",
+      "progressA11y": "Pontuação atual de adoção de IA: {{score}}",
+      "viewPicker": "Visualização de adoção de IA",
+      "viewTimeline": "Linha do tempo",
+      "viewDistribution": "Distribuição",
+      "timelineA11y": "Pontuação diária de adoção de IA por frequência, profundidade e cobertura",
+      "trendTotal": "Pontuação geral",
+      "trendFrequency": "Frequência",
+      "trendDepth": "Profundidade",
+      "trendCoverage": "Cobertura",
+      "trendA11y": "{{metric}} mudou em {{change}}",
+      "distributionA11y": "Histograma das pontuações de adoção de IA dos membros",
+      "distributionHeading": "Distribuição das pontuações",
+      "userScoresHeading": "Pontuações individuais dos usuários",
+      "userLabel": "Usuário #{{index}}",
+      "userBreakdown": "Frequência {{frequency}} · Profundidade {{depth}} · Cobertura {{coverage}}",
+      "unavailableTitle": "A pontuação de adoção de IA não está disponível",
+      "unavailableDescription": "Os dados de uso não estão disponíveis para este período. Tente novamente mais tarde.",
+      "emptyTitle": "Ainda não há dados de adoção de IA",
+      "emptyDescription": "As métricas de adoção aparecem quando sua equipe tiver alguns dias de atividade de IA.",
+      "distributionEmptyTitle": "Ainda não há pontuações dos membros",
+      "distributionEmptyDescription": "As pontuações dos membros aparecem quando os membros usarem ferramentas de IA neste período."
     }
   },
   "integrations": {

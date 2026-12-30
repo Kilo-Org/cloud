@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Csapatmunkafolyamat",
       "teamWorkflowDescription": "Kapcsold össze a Slacket, a Discordot vagy a Lineart, hogy a Kilo bekerüljön a csapatod munkafolyamatába.",
       "cloudAgentDescription": "Indíts egy Cloud Agent-munkamenetet a szervezeti fejlesztési munkához."
+    },
+    "aiAdoption": {
+      "title": "AI bevezetése",
+      "heading": "AI-bevezetési pontszám",
+      "description": "Kövesd nyomon, hogyan építik be a csapattagok az AI-t a napi munkafolyamataikba.",
+      "currentScore": "Jelenlegi pontszám",
+      "progressA11y": "Jelenlegi AI-bevezetési pontszám: {{score}}",
+      "viewPicker": "AI-bevezetési nézet",
+      "viewTimeline": "Idővonal",
+      "viewDistribution": "Eloszlás",
+      "timelineA11y": "Napi AI-bevezetési pontszám gyakoriság, mélység és lefedettség szerint",
+      "trendTotal": "Összesített pontszám",
+      "trendFrequency": "Gyakoriság",
+      "trendDepth": "Mélység",
+      "trendCoverage": "Lefedettség",
+      "trendA11y": "{{metric}} {{change}} értékkel változott",
+      "distributionA11y": "A tagok AI-bevezetési pontszámainak hisztogramja",
+      "distributionHeading": "Pontszámok eloszlása",
+      "userScoresHeading": "Egyéni felhasználói pontszámok",
+      "userLabel": "{{index}}. felhasználó",
+      "userBreakdown": "Gyakoriság {{frequency}} · Mélység {{depth}} · Lefedettség {{coverage}}",
+      "unavailableTitle": "Az AI-bevezetési pontszám nem érhető el",
+      "unavailableDescription": "A használati adatok nem érhetők el ebben az időszakban. Próbáld újra később.",
+      "emptyTitle": "Még nincsenek AI-bevezetési adatok",
+      "emptyDescription": "A bevezetési mutatók akkor jelennek meg, ha a csapatod már néhány napja végez AI-tevékenységet.",
+      "distributionEmptyTitle": "Még nincsenek tagpontszámok",
+      "distributionEmptyDescription": "A tagpontszámok akkor jelennek meg, ha a tagok AI-eszközöket használnak ebben az időszakban."
     }
   },
   "integrations": {

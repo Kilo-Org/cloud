@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "جریان کاری تیم",
       "teamWorkflowDescription": "Slack، Discord یا Linear را متصل کنید تا Kilo را به جریان کاری تیم خود بیاورید.",
       "cloudAgentDescription": "یک نشست Cloud Agent را برای کارهای توسعه سازمان شروع کنید."
+    },
+    "aiAdoption": {
+      "title": "پذیرش هوش مصنوعی",
+      "heading": "امتیاز پذیرش هوش مصنوعی",
+      "description": "نحوهٔ به‌کارگیری هوش مصنوعی توسط اعضای تیم در گردش‌کارهای روزانه‌شان را پیگیری کنید.",
+      "currentScore": "امتیاز فعلی",
+      "progressA11y": "امتیاز فعلی پذیرش هوش مصنوعی: {{score}}",
+      "viewPicker": "نمای پذیرش هوش مصنوعی",
+      "viewTimeline": "خط زمانی",
+      "viewDistribution": "توزیع",
+      "timelineA11y": "امتیاز روزانهٔ پذیرش هوش مصنوعی بر اساس بسامد، عمق و پوشش",
+      "trendTotal": "امتیاز کلی",
+      "trendFrequency": "بسامد",
+      "trendDepth": "عمق",
+      "trendCoverage": "پوشش",
+      "trendA11y": "{{metric}} به میزان {{change}} تغییر کرد",
+      "distributionA11y": "هیستوگرام امتیازهای پذیرش هوش مصنوعی اعضا",
+      "distributionHeading": "توزیع امتیاز",
+      "userScoresHeading": "امتیازهای فردی کاربران",
+      "userLabel": "کاربر #{{index}}",
+      "userBreakdown": "بسامد {{frequency}} · عمق {{depth}} · پوشش {{coverage}}",
+      "unavailableTitle": "امتیاز پذیرش هوش مصنوعی در دسترس نیست",
+      "unavailableDescription": "داده‌های مصرف برای این بازه در دسترس نیست. بعداً دوباره تلاش کنید.",
+      "emptyTitle": "هنوز داده‌ای از پذیرش هوش مصنوعی وجود ندارد",
+      "emptyDescription": "معیارهای پذیرش زمانی نمایش داده می‌شوند که تیم شما چند روز فعالیت مرتبط با هوش مصنوعی داشته باشد.",
+      "distributionEmptyTitle": "هنوز امتیاز عضوی وجود ندارد",
+      "distributionEmptyDescription": "امتیاز اعضا زمانی ظاهر می‌شود که اعضا در این بازه از ابزارهای هوش مصنوعی استفاده کنند."
     }
   },
   "integrations": {

@@ -5102,6 +5102,33 @@
       "teamWorkflowTitle": "លំហូរការងារក្រុម",
       "teamWorkflowDescription": "ភ្ជាប់ Slack, Discord ឬ Linear ដើម្បីនាំយក Kilo ចូលទៅក្នុងលំហូរការងារក្រុមរបស់អ្នក។",
       "cloudAgentDescription": "ចាប់ផ្តើមសេសសិន Cloud Agent សម្រាប់ការងារអភិវឌ្ឍន៍របស់ស្ថាប័ន។"
+    },
+    "aiAdoption": {
+      "title": "ការទទួលយក AI",
+      "heading": "ពិន្ទុនៃការទទួលយក AI",
+      "description": "តាមដានរបៀបដែលសមាជិកក្រុមរួមបញ្ចូល AI ចូលក្នុងលំហូរការងារប្រចាំថ្ងៃ។",
+      "currentScore": "ពិន្ទុបច្ចុប្បន្ន",
+      "progressA11y": "ពិន្ទុនៃការទទួលយក AI បច្ចុប្បន្ន៖ {{score}}",
+      "viewPicker": "ទិដ្ឋភាពនៃការទទួលយក AI",
+      "viewTimeline": "បន្ទាត់ពេលវេលា",
+      "viewDistribution": "ការបែងចែក",
+      "timelineA11y": "ពិន្ទុនៃការទទួលយក AI ប្រចាំថ្ងៃ តាមភាពញឹកញាប់ ជម្រៅ និងការគ្របដណ្តប់",
+      "trendTotal": "ពិន្ទុសរុប",
+      "trendFrequency": "ភាពញឹកញាប់",
+      "trendDepth": "ជម្រៅ",
+      "trendCoverage": "ការគ្របដណ្តប់",
+      "trendA11y": "{{metric}} បានផ្លាស់ប្តូរ {{change}}",
+      "distributionA11y": "ហ៊ីស្តូក្រាមនៃពិន្ទុនៃការទទួលយក AI របស់សមាជិក",
+      "distributionHeading": "ការបែងចែកពិន្ទុ",
+      "userScoresHeading": "ពិន្ទុអ្នកប្រើប្រាស់ម្នាក់ៗ",
+      "userLabel": "អ្នកប្រើប្រាស់ #{{index}}",
+      "userBreakdown": "ភាពញឹកញាប់ {{frequency}} · ជម្រៅ {{depth}} · ការគ្របដណ្តប់ {{coverage}}",
+      "unavailableTitle": "ពិន្ទុនៃការទទួលយក AI មិនអាចប្រើបានទេ",
+      "unavailableDescription": "ទិន្នន័យប្រើប្រាស់មិនអាចប្រើបានសម្រាប់រយៈពេលនេះទេ។ សូមព្យាយាមម្តងទៀតនៅពេលក្រោយ។",
+      "emptyTitle": "មិនទាន់មានទិន្នន័យនៃការទទួលយក AI នៅឡើយទេ",
+      "emptyDescription": "រង្វាស់នៃការទទួលយកនឹងបង្ហាញ នៅពេលក្រុមរបស់អ្នកមានសកម្មភាព AI ពីរបីថ្ងៃ។",
+      "distributionEmptyTitle": "មិនទាន់មានពិន្ទុសមាជិកនៅឡើយទេ",
+      "distributionEmptyDescription": "ពិន្ទុសមាជិកនឹងបង្ហាញ នៅពេលសមាជិកប្រើប្រាស់ឧបករណ៍ AI ក្នុងរយៈពេលនេះ។"
     }
   },
   "integrations": {

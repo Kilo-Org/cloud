@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Workflow ekip",
       "teamWorkflowDescription": "Konekte Slack, Discord, oswa Linear pou mennen Kilo nan workflow ekip ou a.",
       "cloudAgentDescription": "Kòmanse yon sesyon Cloud Agent pou travay devlopman òganizasyon an."
+    },
+    "aiAdoption": {
+      "title": "Adopsyon AI",
+      "heading": "Eskò adopsyon AI",
+      "description": "Swiv kijan manm ekip yo entegre AI nan flux travay chak jou yo.",
+      "currentScore": "Eskò aktyèl",
+      "progressA11y": "Eskò adopsyon AI aktyèl: {{score}}",
+      "viewPicker": "Vi adopsyon AI",
+      "viewTimeline": "Kronoloji",
+      "viewDistribution": "Distribisyon",
+      "timelineA11y": "Eskò adopsyon AI chak jou pa frekans, pwofondè, ak kouvèti",
+      "trendTotal": "Eskò jeneral",
+      "trendFrequency": "Frekans",
+      "trendDepth": "Pwofondè",
+      "trendCoverage": "Kouvèti",
+      "trendA11y": "{{metric}} chanje pa {{change}}",
+      "distributionA11y": "Istogram eskò adopsyon AI manm yo",
+      "distributionHeading": "Distribisyon eskò yo",
+      "userScoresHeading": "Eskò itilizatè endividyèl yo",
+      "userLabel": "Itilizatè #{{index}}",
+      "userBreakdown": "Frekans {{frequency}} · Pwofondè {{depth}} · Kouvèti {{coverage}}",
+      "unavailableTitle": "Eskò adopsyon AI pa disponib",
+      "unavailableDescription": "Done itilizasyon yo pa disponib pou peryòd sa a. Eseye ankò pita.",
+      "emptyTitle": "Pa gen done adopsyon AI ankò",
+      "emptyDescription": "Metrik adopsyon yo parèt lè ekip ou a gen kèk jou aktivite AI.",
+      "distributionEmptyTitle": "Pa gen eskò manm ankò",
+      "distributionEmptyDescription": "Eskò manm yo parèt lè manm yo itilize zouti AI nan peryòd sa a."
     }
   },
   "integrations": {

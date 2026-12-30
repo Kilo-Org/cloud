@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "ਟੀਮ ਵਰਕਫਲੋ",
       "teamWorkflowDescription": "Kilo ਨੂੰ ਤੁਹਾਡੇ ਟੀਮ ਵਰਕਫਲੋ ਵਿੱਚ ਲਿਆਉਣ ਲਈ Slack, Discord, ਜਾਂ Linear ਨਾਲ ਕਨੈਕਟ ਕਰੋ।",
       "cloudAgentDescription": "ਸੰਗਠਨ ਦੇ ਵਿਕਾਸ ਕਾਰਜ ਲਈ ਇੱਕ Cloud Agent ਸੈਸ਼ਨ ਸ਼ੁਰੂ ਕਰੋ।"
+    },
+    "aiAdoption": {
+      "title": "AI ਅਪਣਾਉਣ",
+      "heading": "AI ਅਪਣਾਉਣ ਸਕੋਰ",
+      "description": "ਟਰੈਕ ਕਰੋ ਕਿ ਟੀਮ ਮੈਂਬਰ AI ਨੂੰ ਆਪਣੇ ਰੋਜ਼ਾਨਾ ਵਰਕਫਲੋ ਵਿੱਚ ਕਿਵੇਂ ਜੋੜਦੇ ਹਨ।",
+      "currentScore": "ਮੌਜੂਦਾ ਸਕੋਰ",
+      "progressA11y": "ਮੌਜੂਦਾ AI ਅਪਣਾਉਣ ਸਕੋਰ: {{score}}",
+      "viewPicker": "AI ਅਪਣਾਉਣ ਦਾ ਦ੍ਰਿਸ਼",
+      "viewTimeline": "ਸਮਾਂ ਰੇਖਾ",
+      "viewDistribution": "ਵੰਡ",
+      "timelineA11y": "ਬਾਰੰਬਾਰਤਾ, ਡੂੰਘਾਈ ਅਤੇ ਕਵਰੇਜ ਅਨੁਸਾਰ ਰੋਜ਼ਾਨਾ AI ਅਪਣਾਉਣ ਸਕੋਰ",
+      "trendTotal": "ਕੁੱਲ ਸਕੋਰ",
+      "trendFrequency": "ਬਾਰੰਬਾਰਤਾ",
+      "trendDepth": "ਡੂੰਘਾਈ",
+      "trendCoverage": "ਕਵਰੇਜ",
+      "trendA11y": "{{metric}} ਵਿੱਚ {{change}} ਦਾ ਬਦਲਾਅ ਹੋਇਆ",
+      "distributionA11y": "ਮੈਂਬਰਾਂ ਦੇ AI ਅਪਣਾਉਣ ਸਕੋਰਾਂ ਦਾ ਹਿਸਟੋਗ੍ਰਾਮ",
+      "distributionHeading": "ਸਕੋਰ ਵੰਡ",
+      "userScoresHeading": "ਵਿਅਕਤੀਗਤ ਉਪਭੋਗਤਾ ਸਕੋਰ",
+      "userLabel": "ਉਪਭੋਗਤਾ #{{index}}",
+      "userBreakdown": "ਬਾਰੰਬਾਰਤਾ {{frequency}} · ਡੂੰਘਾਈ {{depth}} · ਕਵਰੇਜ {{coverage}}",
+      "unavailableTitle": "AI ਅਪਣਾਉਣ ਸਕੋਰ ਉਪਲਬਧ ਨਹੀਂ ਹੈ",
+      "unavailableDescription": "ਇਸ ਮਿਆਦ ਲਈ ਵਰਤੋਂ ਡੇਟਾ ਉਪਲਬਧ ਨਹੀਂ ਹੈ। ਬਾਅਦ ਵਿੱਚ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।",
+      "emptyTitle": "ਹਾਲੇ ਕੋਈ AI ਅਪਣਾਉਣ ਡੇਟਾ ਨਹੀਂ",
+      "emptyDescription": "ਤੁਹਾਡੀ ਟੀਮ ਕੋਲ ਕੁਝ ਦਿਨਾਂ ਦੀ AI ਗਤੀਵਿਧੀ ਹੋਣ 'ਤੇ ਅਪਣਾਉਣ ਮਾਪਦੰਡ ਦਿਖਾਈ ਦੇਣਗੇ।",
+      "distributionEmptyTitle": "ਹਾਲੇ ਕੋਈ ਮੈਂਬਰ ਸਕੋਰ ਨਹੀਂ",
+      "distributionEmptyDescription": "ਇਸ ਮਿਆਦ ਵਿੱਚ ਮੈਂਬਰਾਂ ਵੱਲੋਂ AI ਟੂਲ ਵਰਤਣ 'ਤੇ ਮੈਂਬਰ ਸਕੋਰ ਦਿਖਾਈ ਦੇਣਗੇ।"
     }
   },
   "integrations": {

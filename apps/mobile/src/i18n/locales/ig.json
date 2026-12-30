@@ -5107,6 +5107,33 @@
       "teamWorkflowTitle": "Usoro ọrụ otu",
       "teamWorkflowDescription": "Jikọọ Slack, Discord, ma ọ bụ Linear iji weta Kilo n'ime usoro ọrụ otu gị.",
       "cloudAgentDescription": "Malite nnọkọ Cloud Agent maka ọrụ mmepe nke nzukọ."
+    },
+    "aiAdoption": {
+      "title": "Nnabata AI",
+      "heading": "Akara nnabata AI",
+      "description": "Soro ka ndị otu si etinye AI n'ime usoro ọrụ ha kwa ụbọchị.",
+      "currentScore": "Akara ugbu a",
+      "progressA11y": "Akara nnabata AI ugbu a: {{score}}",
+      "viewPicker": "Nlele nnabata AI",
+      "viewTimeline": "Usoro oge",
+      "viewDistribution": "Nkesa",
+      "timelineA11y": "Akara nnabata AI kwa ụbọchị site n'ugboro, omimi, na mkpuchi",
+      "trendTotal": "Akara n'ozuzu",
+      "trendFrequency": "Ugboro",
+      "trendDepth": "Omimi",
+      "trendCoverage": "Mkpuchi",
+      "trendA11y": "{{metric}} gbanwere site na {{change}}",
+      "distributionA11y": "Histogram nke akara nnabata AI nke ndị otu",
+      "distributionHeading": "Nkesa akara",
+      "userScoresHeading": "Akara onye ọrụ n'otu n'otu",
+      "userLabel": "Onye ọrụ #{{index}}",
+      "userBreakdown": "Ugboro {{frequency}} · Omimi {{depth}} · Mkpuchi {{coverage}}",
+      "unavailableTitle": "Akara nnabata AI adịghị",
+      "unavailableDescription": "Data ojiji adịghị maka oge a. Nwaa ọzọ ma emesịa.",
+      "emptyTitle": "Enwebeghị data nnabata AI",
+      "emptyDescription": "Ihe nleba nnabata na-apụta ozugbo ndị otu gị nwere ụbọchị ole na ole nke ọrụ AI.",
+      "distributionEmptyTitle": "Enwebeghị akara ndị otu",
+      "distributionEmptyDescription": "Akara ndị otu na-apụta ozugbo ndị otu jiri ngwa AI n'oge a."
     }
   },
   "integrations": {

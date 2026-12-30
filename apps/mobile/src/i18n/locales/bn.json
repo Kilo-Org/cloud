@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "টিম ওয়ার্কফ্লো",
       "teamWorkflowDescription": "Kilo-কে আপনার টিম ওয়ার্কফ্লোতে আনতে Slack, Discord, বা Linear সংযুক্ত করুন।",
       "cloudAgentDescription": "সংস্থার ডেভেলপমেন্ট কাজের জন্য একটি Cloud Agent সেশন শুরু করুন।"
+    },
+    "aiAdoption": {
+      "title": "AI গ্রহণ",
+      "heading": "AI গ্রহণ স্কোর",
+      "description": "দলের সদস্যরা দৈনন্দিন কর্মপ্রবাহে AI কীভাবে একীভূত করে তা ট্র্যাক করুন।",
+      "currentScore": "বর্তমান স্কোর",
+      "progressA11y": "বর্তমান AI গ্রহণ স্কোর: {{score}}",
+      "viewPicker": "AI গ্রহণ ভিউ",
+      "viewTimeline": "টাইমলাইন",
+      "viewDistribution": "বিতরণ",
+      "timelineA11y": "ফ্রিকোয়েন্সি, গভীরতা ও কভারেজ অনুযায়ী দৈনিক AI গ্রহণ স্কোর",
+      "trendTotal": "সামগ্রিক স্কোর",
+      "trendFrequency": "ফ্রিকোয়েন্সি",
+      "trendDepth": "গভীরতা",
+      "trendCoverage": "কভারেজ",
+      "trendA11y": "{{metric}} {{change}} পরিবর্তিত হয়েছে",
+      "distributionA11y": "সদস্যদের AI গ্রহণ স্কোরের হিস্টোগ্রাম",
+      "distributionHeading": "স্কোর বিতরণ",
+      "userScoresHeading": "ব্যক্তিগত ব্যবহারকারীর স্কোর",
+      "userLabel": "ব্যবহারকারী #{{index}}",
+      "userBreakdown": "ফ্রিকোয়েন্সি {{frequency}} · গভীরতা {{depth}} · কভারেজ {{coverage}}",
+      "unavailableTitle": "AI গ্রহণ স্কোর উপলব্ধ নয়",
+      "unavailableDescription": "এই সময়ের জন্য ব্যবহারের ডেটা উপলব্ধ নয়। পরে আবার চেষ্টা করুন।",
+      "emptyTitle": "এখনও কোনো AI গ্রহণ ডেটা নেই",
+      "emptyDescription": "আপনার দলে কয়েক দিনের AI কার্যকলাপ হলে গ্রহণের মেট্রিকগুলো প্রদর্শিত হবে।",
+      "distributionEmptyTitle": "এখনও কোনো সদস্যের স্কোর নেই",
+      "distributionEmptyDescription": "এই সময়ে সদস্যরা AI টুল ব্যবহার করলে সদস্যদের স্কোর প্রদর্শিত হবে।"
     }
   },
   "integrations": {

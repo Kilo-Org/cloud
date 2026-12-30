@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Ροή εργασίας ομάδας",
       "teamWorkflowDescription": "Συνδέστε το Slack, το Discord ή το Linear για να φέρετε το Kilo στη ροή εργασίας της ομάδας σας.",
       "cloudAgentDescription": "Ξεκινήστε μια συνεδρία Cloud Agent για εργασίες ανάπτυξης του οργανισμού."
+    },
+    "aiAdoption": {
+      "title": "Υιοθέτηση AI",
+      "heading": "Βαθμολογία υιοθέτησης AI",
+      "description": "Παρακολουθήστε πώς τα μέλη της ομάδας ενσωματώνουν το AI στις καθημερινές ροές εργασίας τους.",
+      "currentScore": "Τρέχουσα βαθμολογία",
+      "progressA11y": "Τρέχουσα βαθμολογία υιοθέτησης AI: {{score}}",
+      "viewPicker": "Προβολή υιοθέτησης AI",
+      "viewTimeline": "Χρονολόγιο",
+      "viewDistribution": "Κατανομή",
+      "timelineA11y": "Ημερήσια βαθμολογία υιοθέτησης AI ανά συχνότητα, βάθος και κάλυψη",
+      "trendTotal": "Συνολική βαθμολογία",
+      "trendFrequency": "Συχνότητα",
+      "trendDepth": "Βάθος",
+      "trendCoverage": "Κάλυψη",
+      "trendA11y": "{{metric}} μεταβλήθηκε κατά {{change}}",
+      "distributionA11y": "Ιστόγραμμα βαθμολογιών υιοθέτησης AI μελών",
+      "distributionHeading": "Κατανομή βαθμολογιών",
+      "userScoresHeading": "Ατομικές βαθμολογίες χρηστών",
+      "userLabel": "Χρήστης #{{index}}",
+      "userBreakdown": "Συχνότητα {{frequency}} · Βάθος {{depth}} · Κάλυψη {{coverage}}",
+      "unavailableTitle": "Η βαθμολογία υιοθέτησης AI δεν είναι διαθέσιμη",
+      "unavailableDescription": "Τα δεδομένα χρήσης δεν είναι διαθέσιμα για αυτή την περίοδο. Δοκιμάστε ξανά αργότερα.",
+      "emptyTitle": "Δεν υπάρχουν ακόμη δεδομένα υιοθέτησης AI",
+      "emptyDescription": "Οι μετρικές υιοθέτησης εμφανίζονται μόλις η ομάδα σας έχει λίγες ημέρες δραστηριότητας AI.",
+      "distributionEmptyTitle": "Δεν υπάρχουν ακόμη βαθμολογίες μελών",
+      "distributionEmptyDescription": "Οι βαθμολογίες μελών εμφανίζονται μόλις τα μέλη χρησιμοποιήσουν εργαλεία AI σε αυτή την περίοδο."
     }
   },
   "integrations": {

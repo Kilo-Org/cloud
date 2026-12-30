@@ -5383,6 +5383,33 @@
       "teamWorkflowTitle": "Týmový pracovní postup",
       "teamWorkflowDescription": "Připojte Slack, Discord nebo Linear a přeneste Kilo do svého týmového pracovního postupu.",
       "cloudAgentDescription": "Spusťte relaci Cloud Agent pro vývojovou práci organizace."
+    },
+    "aiAdoption": {
+      "title": "Adopce AI",
+      "heading": "Skóre adopce AI",
+      "description": "Sledujte, jak členové týmu integrují AI do svých každodenních pracovních postupů.",
+      "currentScore": "Aktuální skóre",
+      "progressA11y": "Aktuální skóre adopce AI: {{score}}",
+      "viewPicker": "Zobrazení adopce AI",
+      "viewTimeline": "Časová osa",
+      "viewDistribution": "Rozložení",
+      "timelineA11y": "Denní skóre adopce AI podle frekvence, hloubky a pokrytí",
+      "trendTotal": "Celkové skóre",
+      "trendFrequency": "Frekvence",
+      "trendDepth": "Hloubka",
+      "trendCoverage": "Pokrytí",
+      "trendA11y": "{{metric}}: změna o {{change}}",
+      "distributionA11y": "Histogram skóre adopce AI u členů",
+      "distributionHeading": "Rozložení skóre",
+      "userScoresHeading": "Skóre jednotlivých uživatelů",
+      "userLabel": "Uživatel č. {{index}}",
+      "userBreakdown": "Frekvence {{frequency}} · Hloubka {{depth}} · Pokrytí {{coverage}}",
+      "unavailableTitle": "Skóre adopce AI není k dispozici",
+      "unavailableDescription": "Údaje o využití nejsou pro toto období k dispozici. Zkuste to později.",
+      "emptyTitle": "Zatím žádná data o adopci AI",
+      "emptyDescription": "Metriky adopce se objeví, jakmile bude mít váš tým několik dní aktivity s AI.",
+      "distributionEmptyTitle": "Zatím žádné skóre členů",
+      "distributionEmptyDescription": "Skóre členů se objeví, jakmile členové v tomto období začnou používat nástroje AI."
     }
   },
   "integrations": {

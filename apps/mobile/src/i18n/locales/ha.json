@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Tsarin aikin ƙungiya",
       "teamWorkflowDescription": "Haɗa Slack, Discord, ko Linear don kawo Kilo cikin tsarin aikin ƙungiyarku.",
       "cloudAgentDescription": "Fara zaman Wakilin Girgije don aikin haɓakawa na ƙungiya."
+    },
+    "aiAdoption": {
+      "title": "Karɓuwar AI",
+      "heading": "Makin karɓuwar AI",
+      "description": "Bibiyi yadda membobin ƙungiya ke shigar da AI cikin ayyukansu na yau da kullum.",
+      "currentScore": "Makin yanzu",
+      "progressA11y": "Makin karɓuwar AI na yanzu: {{score}}",
+      "viewPicker": "Kallon karɓuwar AI",
+      "viewTimeline": "Jadawalin lokaci",
+      "viewDistribution": "Rarraba",
+      "timelineA11y": "Makin karɓuwar AI na yau da kullum ta mitar faruwa, zurfi, da rufewa",
+      "trendTotal": "Maki gaba ɗaya",
+      "trendFrequency": "Mitar faruwa",
+      "trendDepth": "Zurfi",
+      "trendCoverage": "Rufewa",
+      "trendA11y": "{{metric}} ya canza da {{change}}",
+      "distributionA11y": "Histogram na makikan karɓuwar AI na membobi",
+      "distributionHeading": "Rarraba maki",
+      "userScoresHeading": "Makikan kowane mai amfani",
+      "userLabel": "Mai amfani #{{index}}",
+      "userBreakdown": "Mitar faruwa {{frequency}} · Zurfi {{depth}} · Rufewa {{coverage}}",
+      "unavailableTitle": "Makin karɓuwar AI babu shi",
+      "unavailableDescription": "Bayanin amfani babu shi a wannan lokacin. Gwada daga baya.",
+      "emptyTitle": "Babu bayanin karɓuwar AI tukuna",
+      "emptyDescription": "Ma'aunin karɓuwa na bayyana bayan ƙungiyarku ta sami 'yan kwanaki na ayyukan AI.",
+      "distributionEmptyTitle": "Babu makikan membobi tukuna",
+      "distributionEmptyDescription": "Makikan membobi na bayyana bayan membobi sun yi amfani da kayan aikin AI a wannan lokacin."
     }
   },
   "integrations": {

@@ -5383,6 +5383,33 @@
       "teamWorkflowTitle": "Komandos darbo eiga",
       "teamWorkflowDescription": "Prijunkite Slack, Discord arba Linear, kad Kilo taptų jūsų komandos darbo eigos dalimi.",
       "cloudAgentDescription": "Pradėkite Cloud Agent sesiją organizacijos kūrimo darbams."
+    },
+    "aiAdoption": {
+      "title": "DI įsisavinimas",
+      "heading": "DI įsisavinimo balas",
+      "description": "Stebėkite, kaip komandos nariai integruoja DI į savo kasdienius darbo srautus.",
+      "currentScore": "Dabartinis balas",
+      "progressA11y": "Dabartinis DI įsisavinimo balas: {{score}}",
+      "viewPicker": "DI įsisavinimo rodinys",
+      "viewTimeline": "Laiko juosta",
+      "viewDistribution": "Pasiskirstymas",
+      "timelineA11y": "Kasdienis DI įsisavinimo balas pagal dažnumą, gylį ir aprėptį",
+      "trendTotal": "Bendras balas",
+      "trendFrequency": "Dažnumas",
+      "trendDepth": "Gylis",
+      "trendCoverage": "Aprėptis",
+      "trendA11y": "{{metric}} pasikeitė {{change}}",
+      "distributionA11y": "Narių DI įsisavinimo balų histograma",
+      "distributionHeading": "Balų pasiskirstymas",
+      "userScoresHeading": "Atskirų naudotojų balai",
+      "userLabel": "Naudotojas #{{index}}",
+      "userBreakdown": "Dažnumas {{frequency}} · Gylis {{depth}} · Aprėptis {{coverage}}",
+      "unavailableTitle": "DI įsisavinimo balas nepasiekiamas",
+      "unavailableDescription": "Šiuo laikotarpiu naudojimo duomenys nepasiekiami. Bandykite vėliau.",
+      "emptyTitle": "DI įsisavinimo duomenų dar nėra",
+      "emptyDescription": "Įsisavinimo metrikos atsiras, kai jūsų komanda turės kelių dienų DI aktyvumo.",
+      "distributionEmptyTitle": "Narių balų dar nėra",
+      "distributionEmptyDescription": "Narių balai atsiras, kai nariai šiuo laikotarpiu naudos DI įrankius."
     }
   },
   "integrations": {

@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "टीम कार्यप्रवाह",
       "teamWorkflowDescription": "Kilo तुमच्या टीम कार्यप्रवाहात आणण्यासाठी Slack, Discord, किंवा Linear कनेक्ट करा.",
       "cloudAgentDescription": "संस्थेच्या विकास कामासाठी Cloud Agent सत्र सुरू करा."
+    },
+    "aiAdoption": {
+      "title": "AI अवलंबन",
+      "heading": "AI अवलंबन स्कोअर",
+      "description": "संघ सदस्य AI ला त्यांच्या दैनंदिन कार्यप्रवाहात कसे समाविष्ट करतात याचा मागोवा घ्या.",
+      "currentScore": "सध्याचा स्कोअर",
+      "progressA11y": "सध्याचा AI अवलंबन स्कोअर: {{score}}",
+      "viewPicker": "AI अवलंबन दृश्य",
+      "viewTimeline": "टाइमलाइन",
+      "viewDistribution": "वितरण",
+      "timelineA11y": "वारंवारता, खोली आणि कव्हरेजनुसार दैनिक AI अवलंबन स्कोअर",
+      "trendTotal": "एकूण स्कोअर",
+      "trendFrequency": "वारंवारता",
+      "trendDepth": "खोली",
+      "trendCoverage": "कव्हरेज",
+      "trendA11y": "{{metric}} {{change}} ने बदलले",
+      "distributionA11y": "सदस्य AI अवलंबन स्कोअरचा हिस्टोग्राम",
+      "distributionHeading": "स्कोअर वितरण",
+      "userScoresHeading": "वैयक्तिक वापरकर्ता स्कोअर",
+      "userLabel": "वापरकर्ता #{{index}}",
+      "userBreakdown": "वारंवारता {{frequency}} · खोली {{depth}} · कव्हरेज {{coverage}}",
+      "unavailableTitle": "AI अवलंबन स्कोअर उपलब्ध नाही",
+      "unavailableDescription": "या कालावधीसाठी वापर डेटा उपलब्ध नाही. नंतर पुन्हा प्रयत्न करा.",
+      "emptyTitle": "अद्याप AI अवलंबन डेटा नाही",
+      "emptyDescription": "तुमच्या संघाला काही दिवसांची AI क्रियाकलाप झाल्यावर अवलंबन मेट्रिक्स दिसतील.",
+      "distributionEmptyTitle": "अद्याप सदस्य स्कोअर नाहीत",
+      "distributionEmptyDescription": "या कालावधीत सदस्यांनी AI साधने वापरल्यावर सदस्य स्कोअर दिसतील."
     }
   },
   "integrations": {

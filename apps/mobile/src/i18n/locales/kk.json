@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Командалық жұмыс ағыны",
       "teamWorkflowDescription": "Slack, Discord немесе Linear қызметтерін қосып, Kilo-ны командалық жұмыс ағыныңызға енгізіңіз.",
       "cloudAgentDescription": "Ұйымның әзірлеу жұмыстары үшін Cloud Agent сессиясын бастаңыз."
+    },
+    "aiAdoption": {
+      "title": "AI енгізілуі",
+      "heading": "AI енгізілу ұпайы",
+      "description": "Топ мүшелерінің AI-ды күнделікті жұмыс ағындарына қалай енгізетінін бақылаңыз.",
+      "currentScore": "Ағымдағы ұпай",
+      "progressA11y": "Ағымдағы AI енгізілу ұпайы: {{score}}",
+      "viewPicker": "AI енгізілу көрінісі",
+      "viewTimeline": "Уақыт шкаласы",
+      "viewDistribution": "Таралу",
+      "timelineA11y": "Жиілік, тереңдік және қамту бойынша күнделікті AI енгізілу ұпайы",
+      "trendTotal": "Жалпы ұпай",
+      "trendFrequency": "Жиілік",
+      "trendDepth": "Тереңдік",
+      "trendCoverage": "Қамту",
+      "trendA11y": "{{metric}} {{change}} шамасына өзгерді",
+      "distributionA11y": "Мүшелердің AI енгізілу ұпайларының гистограммасы",
+      "distributionHeading": "Ұпайлардың таралуы",
+      "userScoresHeading": "Жеке пайдаланушы ұпайлары",
+      "userLabel": "Пайдаланушы №{{index}}",
+      "userBreakdown": "Жиілік {{frequency}} · Тереңдік {{depth}} · Қамту {{coverage}}",
+      "unavailableTitle": "AI енгізілу ұпайы қолжетімсіз",
+      "unavailableDescription": "Бұл кезеңде пайдалану деректері қолжетімсіз. Кейінірек қайталап көріңіз.",
+      "emptyTitle": "Әзірге AI енгізілу деректері жоқ",
+      "emptyDescription": "Топта AI белсенділігі бірнеше күн болғаннан кейін енгізілу көрсеткіштері пайда болады.",
+      "distributionEmptyTitle": "Әзірге мүшелер ұпайлары жоқ",
+      "distributionEmptyDescription": "Осы кезеңде мүшелер AI құралдарын пайдаланғаннан кейін мүшелер ұпайлары пайда болады."
     }
   },
   "integrations": {

@@ -5193,6 +5193,33 @@
       "teamWorkflowTitle": "బృందం వర్క్‌ఫ్లో",
       "teamWorkflowDescription": "Kiloను మీ బృందం వర్క్‌ఫ్లోలోకి తీసుకురావడానికి Slack, Discord లేదా Linearను కనెక్ట్ చేయండి.",
       "cloudAgentDescription": "సంస్థ డెవలప్‌మెంట్ పని కోసం Cloud Agent సెషన్‌ను ప్రారంభించండి."
+    },
+    "aiAdoption": {
+      "title": "AI స్వీకరణ",
+      "heading": "AI స్వీకరణ స్కోరు",
+      "description": "టీమ్ సభ్యులు AI ని తమ రోజువారీ వర్క్‌ఫ్లోలలో ఎలా అనుసంధానిస్తున్నారో ట్రాక్ చేయండి.",
+      "currentScore": "ప్రస్తుత స్కోరు",
+      "progressA11y": "ప్రస్తుత AI స్వీకరణ స్కోరు: {{score}}",
+      "viewPicker": "AI స్వీకరణ వీక్షణ",
+      "viewTimeline": "టైమ్‌లైన్",
+      "viewDistribution": "పంపిణీ",
+      "timelineA11y": "తరచుదనం, లోతు మరియు కవరేజ్ ద్వారా రోజువారీ AI స్వీకరణ స్కోరు",
+      "trendTotal": "మొత్తం స్కోరు",
+      "trendFrequency": "తరచుదనం",
+      "trendDepth": "లోతు",
+      "trendCoverage": "కవరేజ్",
+      "trendA11y": "{{metric}} {{change}} ద్వారా మారింది",
+      "distributionA11y": "సభ్యుల AI స్వీకరణ స్కోర్ల హిస్టోగ్రామ్",
+      "distributionHeading": "స్కోరు పంపిణీ",
+      "userScoresHeading": "వ్యక్తిగత వినియోగదారు స్కోర్లు",
+      "userLabel": "వినియోగదారు #{{index}}",
+      "userBreakdown": "తరచుదనం {{frequency}} · లోతు {{depth}} · కవరేజ్ {{coverage}}",
+      "unavailableTitle": "AI స్వీకరణ స్కోరు అందుబాటులో లేదు",
+      "unavailableDescription": "ఈ వ్యవధిలో వినియోగ డేటా అందుబాటులో లేదు. తర్వాత మళ్లీ ప్రయత్నించండి.",
+      "emptyTitle": "ఇంకా AI స్వీకరణ డేటా లేదు",
+      "emptyDescription": "మీ టీమ్‌కు కొన్ని రోజుల AI కార్యకలాపం ఉన్న తర్వాత స్వీకరణ కొలమానాలు కనిపిస్తాయి.",
+      "distributionEmptyTitle": "ఇంకా సభ్యుల స్కోర్లు లేవు",
+      "distributionEmptyDescription": "ఈ వ్యవధిలో సభ్యులు AI సాధనాలను ఉపయోగించిన తర్వాత సభ్యుల స్కోర్లు కనిపిస్తాయి."
     }
   },
   "integrations": {

@@ -5383,6 +5383,33 @@
       "teamWorkflowTitle": "Ekipni potek dela",
       "teamWorkflowDescription": "Povežite Slack, Discord ali Linear, da Kilo vključite v potek dela svoje ekipe.",
       "cloudAgentDescription": "Začnite sejo Cloud Agent za razvojno delo organizacije."
+    },
+    "aiAdoption": {
+      "title": "Sprejetje AI",
+      "heading": "Ocena sprejetja AI",
+      "description": "Spremljajte, kako člani ekipe vključujejo AI v svoje vsakodnevne delovne tokove.",
+      "currentScore": "Trenutna ocena",
+      "progressA11y": "Trenutna ocena sprejetja AI: {{score}}",
+      "viewPicker": "Pogled sprejetja AI",
+      "viewTimeline": "Časovnica",
+      "viewDistribution": "Porazdelitev",
+      "timelineA11y": "Dnevna ocena sprejetja AI po pogostosti, globini in pokritosti",
+      "trendTotal": "Skupna ocena",
+      "trendFrequency": "Pogostost",
+      "trendDepth": "Globina",
+      "trendCoverage": "Pokritost",
+      "trendA11y": "{{metric}} se je spremenil za {{change}}",
+      "distributionA11y": "Histogram ocen sprejetja AI članov",
+      "distributionHeading": "Porazdelitev ocen",
+      "userScoresHeading": "Ocene posameznih uporabnikov",
+      "userLabel": "Uporabnik #{{index}}",
+      "userBreakdown": "Pogostost {{frequency}} · Globina {{depth}} · Pokritost {{coverage}}",
+      "unavailableTitle": "Ocena sprejetja AI ni na voljo",
+      "unavailableDescription": "Podatki o porabi za to obdobje niso na voljo. Poskusite pozneje.",
+      "emptyTitle": "Podatkov o sprejetju AI še ni",
+      "emptyDescription": "Meritve sprejetja se prikažejo, ko ima vaša ekipa nekaj dni dejavnosti z AI.",
+      "distributionEmptyTitle": "Ocen članov še ni",
+      "distributionEmptyDescription": "Ocene članov se prikažejo, ko člani v tem obdobju uporabljajo orodja AI."
     }
   },
   "integrations": {

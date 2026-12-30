@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Socodka shaqada kooxda",
       "teamWorkflowDescription": "Ku xir Slack, Discord, ama Linear si aad Kilo ugu keento socodka shaqada kooxdaada.",
       "cloudAgentDescription": "Bilow fadhi Cloud Agent oo loogu talagalay shaqada horumarinta ururka."
+    },
+    "aiAdoption": {
+      "title": "Qaadashada AI",
+      "heading": "Dhibcaha qaadashada AI",
+      "description": "La soco sida xubnaha kooxdu AI ugu dhex darayaan hababkooda shaqo ee maalinlaha ah.",
+      "currentScore": "Dhibcaha hadda",
+      "progressA11y": "Dhibcaha qaadashada AI ee hadda: {{score}}",
+      "viewPicker": "Muuqaalka qaadashada AI",
+      "viewTimeline": "Khadka waqtiga",
+      "viewDistribution": "Qaybinta",
+      "timelineA11y": "Dhibcaha qaadashada AI ee maalinlaha ah iyadoo loo eegayo soo noqnoqoshada, qoto dheerida iyo daboolnaanta",
+      "trendTotal": "Dhibcaha guud",
+      "trendFrequency": "Soo noqnoqoshada",
+      "trendDepth": "Qoto dheerida",
+      "trendCoverage": "Daboolnaanta",
+      "trendA11y": "{{metric}} isbeddelkiisu waa {{change}}",
+      "distributionA11y": "Histogramka dhibcaha qaadashada AI ee xubnaha",
+      "distributionHeading": "Qaybinta dhibcaha",
+      "userScoresHeading": "Dhibcaha isticmaalayaasha qof ahaan",
+      "userLabel": "Isticmaale #{{index}}",
+      "userBreakdown": "Soo noqnoqoshada {{frequency}}, Qoto dheerida {{depth}}, Daboolnaanta {{coverage}}",
+      "unavailableTitle": "Dhibcaha qaadashada AI ma diyaar aha",
+      "unavailableDescription": "Xogta isticmaalka ma diyaar aha muddadan. Isku day mar dambe.",
+      "emptyTitle": "Weli ma jirto xog qaadashada AI",
+      "emptyDescription": "Cabbiraadaha qaadashada waxay soo muuqdaan marka kooxdaadu yeelato dhowr maalmood oo dhaqdhaqaaqa AI ah.",
+      "distributionEmptyTitle": "Dhibcaha xubnaha weli ma jiraan",
+      "distributionEmptyDescription": "Dhibcaha xubnaha waxay soo muuqdaan marka xubnuhu isticmaalaan qalabka AI muddadan."
     }
   },
   "integrations": {

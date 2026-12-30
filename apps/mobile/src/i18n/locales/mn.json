@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Багийн ажлын урсгал",
       "teamWorkflowDescription": "Slack, Discord эсвэл Linear-ыг холбож, Kilo-г багийн ажлын урсгалд оруулах.",
       "cloudAgentDescription": "Байгууллагын хөгжүүлэлтийн ажилд зориулж Cloud Agent сесс эхлүүлэх."
+    },
+    "aiAdoption": {
+      "title": "AI нэвтрүүлэлт",
+      "heading": "AI нэвтрүүлэлтийн оноо",
+      "description": "Багийн гишүүд AI-г өдөр тутмын ажлын урсгалдаа хэрхэн нэгтгэж буйг хяна.",
+      "currentScore": "Одоогийн оноо",
+      "progressA11y": "Одоогийн AI нэвтрүүлэлтийн оноо: {{score}}",
+      "viewPicker": "AI нэвтрүүлэлтийн харагдац",
+      "viewTimeline": "Цаг хугацааны шугам",
+      "viewDistribution": "Тархалт",
+      "timelineA11y": "Давтамж, гүн, хамрах хүрээгээр өдөр бүрийн AI нэвтрүүлэлтийн оноо",
+      "trendTotal": "Нийт оноо",
+      "trendFrequency": "Давтамж",
+      "trendDepth": "Гүн",
+      "trendCoverage": "Хамрах хүрээ",
+      "trendA11y": "{{metric}} {{change}}-ээр өөрчлөгдсөн",
+      "distributionA11y": "Гишүүдийн AI нэвтрүүлэлтийн онооны гистограм",
+      "distributionHeading": "Онооны тархалт",
+      "userScoresHeading": "Хэрэглэгч бүрийн оноо",
+      "userLabel": "Хэрэглэгч #{{index}}",
+      "userBreakdown": "Давтамж {{frequency}} · Гүн {{depth}} · Хамрах хүрээ {{coverage}}",
+      "unavailableTitle": "AI нэвтрүүлэлтийн оноо боломжгүй байна",
+      "unavailableDescription": "Энэ хугацааны ашиглалтын өгөгдөл боломжгүй байна. Дараа дахин оролдоно уу.",
+      "emptyTitle": "AI нэвтрүүлэлтийн өгөгдөл хараахан алга",
+      "emptyDescription": "Багийнханд хэдэн өдрийн AI идэвхжил үүссэний дараа нэвтрүүлэлтийн үзүүлэлтүүд харагдана.",
+      "distributionEmptyTitle": "Гишүүдийн оноо хараахан алга",
+      "distributionEmptyDescription": "Энэ хугацаанд гишүүд AI хэрэгсэл ашигласны дараа гишүүдийн оноо харагдана."
     }
   },
   "integrations": {

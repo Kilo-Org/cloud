@@ -5107,6 +5107,33 @@
       "teamWorkflowTitle": "အဖွဲ့ လုပ်ငန်းစဉ်",
       "teamWorkflowDescription": "Slack၊ Discord သို့မဟုတ် Linear ကို ချိတ်ဆက်ပြီး Kilo ကို သင့်အဖွဲ့ လုပ်ငန်းစဉ်ထဲ ထည့်သွင်းပါ။",
       "cloudAgentDescription": "အဖွဲ့အစည်း ဖွံ့ဖြိုးရေး လုပ်ငန်းအတွက် Cloud Agent ဆက်ရှင်တစ်ခု စတင်ပါ။"
+    },
+    "aiAdoption": {
+      "title": "AI အသုံးချမှု",
+      "heading": "AI အသုံးချမှု အမှတ်",
+      "description": "အဖွဲ့ဝင်များသည် AI ကို ၎င်းတို့၏ နေ့စဉ် လုပ်ငန်းစဉ်များတွင် မည်သို့ ပေါင်းစပ်အသုံးပြုသည်ကို ခြေရာခံပါ။",
+      "currentScore": "လက်ရှိ အမှတ်",
+      "progressA11y": "လက်ရှိ AI အသုံးချမှု အမှတ်: {{score}}",
+      "viewPicker": "AI အသုံးချမှု မြင်ကွင်း",
+      "viewTimeline": "အချိန်စဉ်",
+      "viewDistribution": "ဖြန့်ဝေမှု",
+      "timelineA11y": "အကြိမ်အရေအတွက်၊ နက်ရှိုင်းမှုနှင့် လွှမ်းခြုံမှုအလိုက် နေ့စဉ် AI အသုံးချမှု အမှတ်",
+      "trendTotal": "စုစုပေါင်း အမှတ်",
+      "trendFrequency": "အကြိမ်အရေအတွက်",
+      "trendDepth": "နက်ရှိုင်းမှု",
+      "trendCoverage": "လွှမ်းခြုံမှု",
+      "trendA11y": "{{metric}} သည် {{change}} ဖြင့် ပြောင်းလဲခဲ့သည်",
+      "distributionA11y": "အဖွဲ့ဝင်များ၏ AI အသုံးချမှု အမှတ်များကို ပြသသော ဟီစတိုဂရမ်",
+      "distributionHeading": "အမှတ် ဖြန့်ဝေမှု",
+      "userScoresHeading": "အသုံးပြုသူ တစ်ဦးချင်း အမှတ်များ",
+      "userLabel": "အသုံးပြုသူ #{{index}}",
+      "userBreakdown": "အကြိမ်အရေအတွက် {{frequency}}၊ နက်ရှိုင်းမှု {{depth}}၊ လွှမ်းခြုံမှု {{coverage}}",
+      "unavailableTitle": "AI အသုံးချမှု အမှတ် မရရှိနိုင်ပါ",
+      "unavailableDescription": "ဤကာလအတွင်း အသုံးပြုမှု ဒေတာ မရရှိနိုင်ပါ။ နောက်မှ ထပ်စမ်းကြည့်ပါ။",
+      "emptyTitle": "AI အသုံးချမှု ဒေတာ မရှိသေးပါ",
+      "emptyDescription": "သင့်အဖွဲ့တွင် AI လှုပ်ရှားမှု ရက်အနည်းငယ် ရှိလာပြီးနောက် အသုံးချမှု မက်ထရစ်များ ပေါ်လာပါမည်။",
+      "distributionEmptyTitle": "အဖွဲ့ဝင် အမှတ်များ မရှိသေးပါ",
+      "distributionEmptyDescription": "ဤကာလအတွင်း အဖွဲ့ဝင်များ AI ကိရိယာများကို အသုံးပြုပြီးနောက် အဖွဲ့ဝင် အမှတ်များ ပေါ်လာပါမည်။"
     }
   },
   "integrations": {

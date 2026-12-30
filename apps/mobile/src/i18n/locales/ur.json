@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "ٹیم ورک فلو",
       "teamWorkflowDescription": "Kilo کو اپنی ٹیم کے ورک فلو میں لانے کے لیے Slack، Discord یا Linear کو جوڑیں۔",
       "cloudAgentDescription": "تنظیم کے ڈیولپمنٹ کام کے لیے Cloud Agent سیشن شروع کریں۔"
+    },
+    "aiAdoption": {
+      "title": "AI اپنانے",
+      "heading": "AI اپنانے کا اسکور",
+      "description": "یہ ٹریک کریں کہ ٹیم کے اراکین AI کو اپنے روزمرہ کے ورک فلوز میں کیسے شامل کرتے ہیں۔",
+      "currentScore": "موجودہ اسکور",
+      "progressA11y": "موجودہ AI اپنانے کا اسکور: {{score}}",
+      "viewPicker": "AI اپنانے کا ویو",
+      "viewTimeline": "ٹائم لائن",
+      "viewDistribution": "تقسیم",
+      "timelineA11y": "تعدد، گہرائی اور کوریج کے لحاظ سے روزانہ AI اپنانے کا اسکور",
+      "trendTotal": "مجموعی اسکور",
+      "trendFrequency": "تعدد",
+      "trendDepth": "گہرائی",
+      "trendCoverage": "کوریج",
+      "trendA11y": "{{metric}} میں {{change}} کی تبدیلی ہوئی",
+      "distributionA11y": "اراکین کے AI اپنانے کے اسکور کا ہسٹوگرام",
+      "distributionHeading": "اسکور کی تقسیم",
+      "userScoresHeading": "انفرادی صارف اسکورز",
+      "userLabel": "صارف #{{index}}",
+      "userBreakdown": "تعدد {{frequency}} · گہرائی {{depth}} · کوریج {{coverage}}",
+      "unavailableTitle": "AI اپنانے کا اسکور دستیاب نہیں ہے",
+      "unavailableDescription": "اس مدت کے لیے استعمال کا ڈیٹا دستیاب نہیں ہے۔ بعد میں دوبارہ کوشش کریں۔",
+      "emptyTitle": "ابھی تک AI اپنانے کا کوئی ڈیٹا نہیں",
+      "emptyDescription": "جب آپ کی ٹیم کے پاس چند دن کی AI سرگرمی ہو جائے گی تو اپنانے کے میٹرکس ظاہر ہوں گے۔",
+      "distributionEmptyTitle": "ابھی تک اراکین کے اسکور نہیں",
+      "distributionEmptyDescription": "اس مدت میں اراکین کے AI ٹولز استعمال کرنے پر اراکین کے اسکور ظاہر ہوں گے۔"
     }
   },
   "integrations": {

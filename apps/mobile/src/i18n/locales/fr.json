@@ -5287,6 +5287,33 @@
       "teamWorkflowTitle": "Workflow d'équipe",
       "teamWorkflowDescription": "Connectez Slack, Discord ou Linear pour intégrer Kilo dans le workflow de votre équipe.",
       "cloudAgentDescription": "Démarrez une session Cloud Agent pour les travaux de développement de l'organisation."
+    },
+    "aiAdoption": {
+      "title": "Adoption de l'IA",
+      "heading": "Score d'adoption de l'IA",
+      "description": "Suivez comment les membres de l'équipe intègrent l'IA dans leurs flux de travail quotidiens.",
+      "currentScore": "Score actuel",
+      "progressA11y": "Score actuel d'adoption de l'IA : {{score}}",
+      "viewPicker": "Vue de l'adoption de l'IA",
+      "viewTimeline": "Chronologie",
+      "viewDistribution": "Répartition",
+      "timelineA11y": "Score quotidien d'adoption de l'IA par fréquence, profondeur et couverture",
+      "trendTotal": "Score global",
+      "trendFrequency": "Fréquence",
+      "trendDepth": "Profondeur",
+      "trendCoverage": "Couverture",
+      "trendA11y": "{{metric}} a changé de {{change}}",
+      "distributionA11y": "Histogramme des scores d'adoption de l'IA des membres",
+      "distributionHeading": "Répartition des scores",
+      "userScoresHeading": "Scores individuels des utilisateurs",
+      "userLabel": "Utilisateur n° {{index}}",
+      "userBreakdown": "Fréquence {{frequency}} · Profondeur {{depth}} · Couverture {{coverage}}",
+      "unavailableTitle": "Le score d'adoption de l'IA est indisponible",
+      "unavailableDescription": "Les données d'utilisation ne sont pas disponibles pour cette période. Réessayez plus tard.",
+      "emptyTitle": "Aucune donnée d'adoption de l'IA pour l'instant",
+      "emptyDescription": "Les métriques d'adoption s'affichent une fois que votre équipe a quelques jours d'activité avec l'IA.",
+      "distributionEmptyTitle": "Aucun score des membres pour l'instant",
+      "distributionEmptyDescription": "Les scores des membres s'affichent dès que des membres utilisent des outils d'IA sur cette période."
     }
   },
   "integrations": {

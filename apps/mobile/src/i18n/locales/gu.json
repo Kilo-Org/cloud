@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "ટીમ વર્કફ્લો",
       "teamWorkflowDescription": "Kilo ને તમારી ટીમના વર્કફ્લોમાં લાવવા Slack, Discord, અથવા Linear કનેક્ટ કરો.",
       "cloudAgentDescription": "સંસ્થાના વિકાસ કાર્ય માટે Cloud Agent સત્ર શરૂ કરો."
+    },
+    "aiAdoption": {
+      "title": "AI અપનાવણી",
+      "heading": "AI અપનાવણી સ્કોર",
+      "description": "ટીમના સભ્યો દૈનિક કાર્યપ્રવાહમાં AI ને કેવી રીતે સંકલિત કરે છે તે ટ્રેક કરો.",
+      "currentScore": "વર્તમાન સ્કોર",
+      "progressA11y": "વર્તમાન AI અપનાવણી સ્કોર: {{score}}",
+      "viewPicker": "AI અપનાવણી દૃશ્ય",
+      "viewTimeline": "સમયરેખા",
+      "viewDistribution": "વિતરણ",
+      "timelineA11y": "આવૃત્તિ, ઊંડાણ અને કવરેજ પ્રમાણે દૈનિક AI અપનાવણી સ્કોર",
+      "trendTotal": "કુલ સ્કોર",
+      "trendFrequency": "આવૃત્તિ",
+      "trendDepth": "ઊંડાણ",
+      "trendCoverage": "કવરેજ",
+      "trendA11y": "{{metric}} માં {{change}} નો ફેરફાર થયો",
+      "distributionA11y": "સભ્યોના AI અપનાવણી સ્કોરનું હિસ્ટોગ્રામ",
+      "distributionHeading": "સ્કોર વિતરણ",
+      "userScoresHeading": "વ્યક્તિગત વપરાશકર્તા સ્કોર",
+      "userLabel": "વપરાશકર્તા #{{index}}",
+      "userBreakdown": "આવૃત્તિ {{frequency}} · ઊંડાણ {{depth}} · કવરેજ {{coverage}}",
+      "unavailableTitle": "AI અપનાવણી સ્કોર ઉપલબ્ધ નથી",
+      "unavailableDescription": "આ સમયગાળા માટે વપરાશ ડેટા ઉપલબ્ધ નથી. પછીથી ફરી પ્રયાસ કરો.",
+      "emptyTitle": "હજી કોઈ AI અપનાવણી ડેટા નથી",
+      "emptyDescription": "તમારી ટીમ પાસે થોડા દિવસોની AI પ્રવૃત્તિ થયા પછી અપનાવણી મેટ્રિક્સ દેખાશે.",
+      "distributionEmptyTitle": "હજી કોઈ સભ્ય સ્કોર નથી",
+      "distributionEmptyDescription": "આ સમયગાળામાં સભ્યો AI સાધનોનો ઉપયોગ કરે પછી સભ્ય સ્કોર દેખાશે."
     }
   },
   "integrations": {

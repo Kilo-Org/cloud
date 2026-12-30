@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Teymisvinnuflæði",
       "teamWorkflowDescription": "Tengdu Slack, Discord eða Linear til að færa Kilo inn í vinnuflæði teymisins þíns.",
       "cloudAgentDescription": "Byrjaðu lotu Cloud Agent fyrir þróunarvinnu fyrirtækisins."
+    },
+    "aiAdoption": {
+      "title": "Innleiðing gervigreindar",
+      "heading": "Einkunn fyrir innleiðingu gervigreindar",
+      "description": "Fylgstu með hvernig teymismeðlimir samþætta gervigreind í daglegt vinnuflæði.",
+      "currentScore": "Núverandi einkunn",
+      "progressA11y": "Núverandi einkunn fyrir innleiðingu gervigreindar: {{score}}",
+      "viewPicker": "Sýn á innleiðingu gervigreindar",
+      "viewTimeline": "Tímalína",
+      "viewDistribution": "Dreifing",
+      "timelineA11y": "Dagleg einkunn fyrir innleiðingu gervigreindar eftir tíðni, dýpt og umfangi",
+      "trendTotal": "Heildareinkunn",
+      "trendFrequency": "Tíðni",
+      "trendDepth": "Dýpt",
+      "trendCoverage": "Umfang",
+      "trendA11y": "{{metric}} breyttist um {{change}}",
+      "distributionA11y": "Súlurit yfir einkunnir meðlima fyrir innleiðingu gervigreindar",
+      "distributionHeading": "Dreifing einkunna",
+      "userScoresHeading": "Einkunnir einstakra notenda",
+      "userLabel": "Notandi #{{index}}",
+      "userBreakdown": "Tíðni {{frequency}} · Dýpt {{depth}} · Umfang {{coverage}}",
+      "unavailableTitle": "Einkunn fyrir innleiðingu gervigreindar er ekki tiltæk",
+      "unavailableDescription": "Notkunargögn eru ekki tiltæk fyrir þetta tímabil. Reyndu aftur síðar.",
+      "emptyTitle": "Engin gögn um innleiðingu gervigreindar enn",
+      "emptyDescription": "Innleiðingarmæligildi birtast þegar teymið þitt hefur nokkurra daga virkni í gervigreind.",
+      "distributionEmptyTitle": "Engar einkunnir meðlima enn",
+      "distributionEmptyDescription": "Einkunnir meðlima birtast þegar meðlimir nota gervigreindarverkfæri á þessu tímabili."
     }
   },
   "integrations": {

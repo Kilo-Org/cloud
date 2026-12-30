@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Taldearen lan-fluxua",
       "teamWorkflowDescription": "Konektatu Slack, Discord edo Linear Kilo zure taldearen lan-fluxura ekartzeko.",
       "cloudAgentDescription": "Hasi Cloud Agent saio bat erakundearen garapen-lanetarako."
+    },
+    "aiAdoption": {
+      "title": "AIaren adopzioa",
+      "heading": "AIaren adopzio-puntuazioa",
+      "description": "Jarraitu taldekideek nola txertatzen duten AIa eguneroko lan-fluxuetan.",
+      "currentScore": "Uneko puntuazioa",
+      "progressA11y": "Uneko AIaren adopzio-puntuazioa: {{score}}",
+      "viewPicker": "AIaren adopzio-ikuspegia",
+      "viewTimeline": "Denbora-lerroa",
+      "viewDistribution": "Banaketa",
+      "timelineA11y": "Eguneko AIaren adopzio-puntuazioa maiztasunaren, sakoneraren eta estalduraren arabera",
+      "trendTotal": "Puntuazio orokorra",
+      "trendFrequency": "Maiztasuna",
+      "trendDepth": "Sakonera",
+      "trendCoverage": "Estaldura",
+      "trendA11y": "{{metric}} {{change}} aldatu da",
+      "distributionA11y": "Kideen AIaren adopzio-puntuazioen histograma",
+      "distributionHeading": "Puntuazio-banaketa",
+      "userScoresHeading": "Erabiltzaile bakoitzaren puntuazioak",
+      "userLabel": "{{index}}. erabiltzailea",
+      "userBreakdown": "Maiztasuna {{frequency}} · Sakonera {{depth}} · Estaldura {{coverage}}",
+      "unavailableTitle": "AIaren adopzio-puntuazioa ez dago erabilgarri",
+      "unavailableDescription": "Erabilera-datuak ez daude erabilgarri aldi honetan. Saiatu berriro geroago.",
+      "emptyTitle": "Oraindik ez dago AIaren adopzio-daturik",
+      "emptyDescription": "Adopzio-metrikak zure taldeak AI jardueraren egun batzuk dituenean agertzen dira.",
+      "distributionEmptyTitle": "Oraindik ez dago kideen puntuaziorik",
+      "distributionEmptyDescription": "Kideen puntuazioak agertzen dira kideek AI tresnak aldi honetan erabiltzen dituztenean."
     }
   },
   "integrations": {

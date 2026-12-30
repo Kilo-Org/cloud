@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "د ټیم کاري بهیر",
       "teamWorkflowDescription": "Slack، Discord یا Linear سره وصل کړئ ترڅو Kilo ستاسو د ټیم کاري بهیر ته راوړئ.",
       "cloudAgentDescription": "د سازمان د پراختیا کار لپاره د Cloud Agent سېشن پیل کړئ."
+    },
+    "aiAdoption": {
+      "title": "د AI خپلول",
+      "heading": "د AI خپلولو نمره",
+      "description": "تعقیب کړئ چې د ټیم غړي AI څنګه په خپلو ورځنیو کاري جریانونو کې یوځای کوي.",
+      "currentScore": "اوسنۍ نمره",
+      "progressA11y": "اوسنۍ د AI خپلولو نمره: {{score}}",
+      "viewPicker": "د AI خپلولو لید",
+      "viewTimeline": "وخت کرښه",
+      "viewDistribution": "وېش",
+      "timelineA11y": "د ورځني AI خپلولو نمره د فریکونسۍ، ژوروالي او پوښښ له مخې",
+      "trendTotal": "عمومي نمره",
+      "trendFrequency": "فریکونسي",
+      "trendDepth": "ژوروالی",
+      "trendCoverage": "پوښښ",
+      "trendA11y": "{{metric}} د {{change}} په اندازه بدل شو",
+      "distributionA11y": "د غړو د AI خپلولو نمرو هسټوګرام",
+      "distributionHeading": "د نمرو وېش",
+      "userScoresHeading": "د هر کاروونکي نمرې",
+      "userLabel": "کاروونکی #{{index}}",
+      "userBreakdown": "فریکونسي {{frequency}} · ژوروالی {{depth}} · پوښښ {{coverage}}",
+      "unavailableTitle": "د AI خپلولو نمره شتون نلري",
+      "unavailableDescription": "په دې موده کې د کارونې معلومات شتون نلري. وروسته بیا هڅه وکړئ.",
+      "emptyTitle": "تر اوسه د AI خپلولو معلومات نشته",
+      "emptyDescription": "د خپلولو شاخصونه هغه وخت ښکاري چې ستاسو ټیم د AI فعالیت څو ورځې ولري.",
+      "distributionEmptyTitle": "تر اوسه د غړو نمرې نشته",
+      "distributionEmptyDescription": "د غړو نمرې هغه وخت ښکاري چې غړي په دې موده کې د AI وسایل وکاروي."
     }
   },
   "integrations": {

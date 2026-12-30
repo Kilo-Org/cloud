@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "කණ්ඩායම් කාර්යප්‍රවාහය",
       "teamWorkflowDescription": "Kilo ඔබේ කණ්ඩායම් කාර්යප්‍රවාහයට ගෙන ඒමට Slack, Discord, හෝ Linear සම්බන්ධ කරන්න.",
       "cloudAgentDescription": "සංවිධාන සංවර්ධන කටයුතු සඳහා Cloud Agent සැසියක් ආරම්භ කරන්න."
+    },
+    "aiAdoption": {
+      "title": "AI ස්වීකරණය",
+      "heading": "AI ස්වීකරණ ලකුණ",
+      "description": "කණ්ඩායම් සාමාජිකයන් තම දෛනික කාර්යප්‍රවාහවලට AI ඒකාබද්ධ කරන ආකාරය නිරීක්ෂණය කරන්න.",
+      "currentScore": "වර්තමාන ලකුණ",
+      "progressA11y": "වර්තමාන AI ස්වීකරණ ලකුණ: {{score}}",
+      "viewPicker": "AI ස්වීකරණ දසුන",
+      "viewTimeline": "කාලරේඛාව",
+      "viewDistribution": "ව්‍යාප්තිය",
+      "timelineA11y": "සංඛ්‍යාතය, ගැඹුර සහ ආවරණය අනුව දෛනික AI ස්වීකරණ ලකුණ",
+      "trendTotal": "සමස්ත ලකුණ",
+      "trendFrequency": "සංඛ්‍යාතය",
+      "trendDepth": "ගැඹුර",
+      "trendCoverage": "ආවරණය",
+      "trendA11y": "{{metric}} {{change}} කින් වෙනස් විය",
+      "distributionA11y": "සාමාජික AI ස්වීකරණ ලකුණුවල සංඛ්‍යාත රේඛාව",
+      "distributionHeading": "ලකුණු ව්‍යාප්තිය",
+      "userScoresHeading": "පුද්ගල පරිශීලක ලකුණු",
+      "userLabel": "පරිශීලක #{{index}}",
+      "userBreakdown": "සංඛ්‍යාතය {{frequency}} · ගැඹුර {{depth}} · ආවරණය {{coverage}}",
+      "unavailableTitle": "AI ස්වීකරණ ලකුණ ලබා ගත නොහැක",
+      "unavailableDescription": "මෙම කාලය තුළ භාවිත දත්ත ලබා ගත නොහැක. පසුව නැවත උත්සාහ කරන්න.",
+      "emptyTitle": "තවම AI ස්වීකරණ දත්ත නැත",
+      "emptyDescription": "ඔබගේ කණ්ඩායමට දින කිහිපයක AI ක්‍රියාකාරකම් ඇති වූ පසු ස්වීකරණ මිනුම් දිස්වේ.",
+      "distributionEmptyTitle": "තවම සාමාජික ලකුණු නැත",
+      "distributionEmptyDescription": "මෙම කාලය තුළ සාමාජිකයන් AI මෙවලම් භාවිත කළ පසු සාමාජික ලකුණු දිස්වේ."
     }
   },
   "integrations": {

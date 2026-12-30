@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Teamarbetsflöde",
       "teamWorkflowDescription": "Anslut Slack, Discord eller Linear för att föra in Kilo i teamets arbetsflöde.",
       "cloudAgentDescription": "Starta en Cloud Agent-session för organisationens utvecklingsarbete."
+    },
+    "aiAdoption": {
+      "title": "AI-adoption",
+      "heading": "AI-adoptionspoäng",
+      "description": "Följ hur teammedlemmar integrerar AI i sina dagliga arbetsflöden.",
+      "currentScore": "Aktuell poäng",
+      "progressA11y": "Aktuell AI-adoptionspoäng: {{score}}",
+      "viewPicker": "AI-adoptionsvy",
+      "viewTimeline": "Tidslinje",
+      "viewDistribution": "Fördelning",
+      "timelineA11y": "Daglig AI-adoptionspoäng efter frekvens, djup och täckning",
+      "trendTotal": "Totalpoäng",
+      "trendFrequency": "Frekvens",
+      "trendDepth": "Djup",
+      "trendCoverage": "Täckning",
+      "trendA11y": "{{metric}} ändrades med {{change}}",
+      "distributionA11y": "Histogram över medlemmarnas AI-adoptionspoäng",
+      "distributionHeading": "Poängfördelning",
+      "userScoresHeading": "Individuella användarpoäng",
+      "userLabel": "Användare #{{index}}",
+      "userBreakdown": "Frekvens {{frequency}} · Djup {{depth}} · Täckning {{coverage}}",
+      "unavailableTitle": "AI-adoptionspoängen är inte tillgänglig",
+      "unavailableDescription": "Användningsdata är inte tillgänglig för den här perioden. Försök igen senare.",
+      "emptyTitle": "Ingen AI-adoptionsdata ännu",
+      "emptyDescription": "Adoptionsmått visas när ditt team har några dagars AI-aktivitet.",
+      "distributionEmptyTitle": "Inga medlemspoäng ännu",
+      "distributionEmptyDescription": "Medlemspoäng visas när medlemmar använder AI-verktyg under den här perioden."
     }
   },
   "integrations": {

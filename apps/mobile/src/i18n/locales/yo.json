@@ -5109,6 +5109,33 @@
       "teamWorkflowTitle": "Ìṣàn iṣẹ́ ẹgbẹ́",
       "teamWorkflowDescription": "So Slack, Discord, tàbí Linear pọ̀ láti mú Kilo wọ ìṣàn iṣẹ́ ẹgbẹ́ rẹ.",
       "cloudAgentDescription": "Bẹ̀rẹ̀ ìpàdé Cloud Agent fún iṣẹ́ ìdàgbàsókè àjọ."
+    },
+    "aiAdoption": {
+      "title": "Ìgbàmúṣẹ́ AI",
+      "heading": "Ìdíwọ̀n ìgbàmúṣẹ́ AI",
+      "description": "Tọ́pa bí àwọn ọmọ ẹgbẹ́ ṣe ń fi AI kún àwọn ìṣàn iṣẹ́ ojoojúmọ́ wọn.",
+      "currentScore": "Ìdíwọ̀n lọ́wọ́lọ́wọ́",
+      "progressA11y": "Ìdíwọ̀n ìgbàmúṣẹ́ AI lọ́wọ́lọ́wọ́: {{score}}",
+      "viewPicker": "Ìwò ìgbàmúṣẹ́ AI",
+      "viewTimeline": "Ìlà àkókò",
+      "viewDistribution": "Ìpín",
+      "timelineA11y": "Ìdíwọ̀n ìgbàmúṣẹ́ AI lójoojúmọ́ nípasẹ̀ ìgbàlẹ̀, ìjìn, àti ìbòòmá",
+      "trendTotal": "Ìdíwọ̀n àpapọ̀",
+      "trendFrequency": "Ìgbàlẹ̀",
+      "trendDepth": "Ìjìn",
+      "trendCoverage": "Ìbòòmá",
+      "trendA11y": "{{metric}} yí padà ní {{change}}",
+      "distributionA11y": "Àtẹ̀júwe ìdíwọ̀n ìgbàmúṣẹ́ AI àwọn ọmọ ẹgbẹ́",
+      "distributionHeading": "Ìpín ìdíwọ̀n",
+      "userScoresHeading": "Àwọn ìdíwọ̀n olùlò kọ̀ọ̀kan",
+      "userLabel": "Olùlò #{{index}}",
+      "userBreakdown": "Ìgbàlẹ̀ {{frequency}} · Ìjìn {{depth}} · Ìbòòmá {{coverage}}",
+      "unavailableTitle": "Ìdíwọ̀n ìgbàmúṣẹ́ AI kò sí",
+      "unavailableDescription": "Data ìlò kò sí fún sáà yìí. Gbìyànjú lẹ́yìn náà.",
+      "emptyTitle": "Kò sí data ìgbàmúṣẹ́ AI síbẹ̀",
+      "emptyDescription": "Àwọn ìwọ̀n ìgbàmúṣẹ́ máa ń farahàn nígbà tí ẹgbẹ́ rẹ bá ní àwọn ọjọ́ díẹ̀ ti ìlò AI.",
+      "distributionEmptyTitle": "Kò sí ìdíwọ̀n ọmọ ẹgbẹ́ síbẹ̀",
+      "distributionEmptyDescription": "Àwọn ìdíwọ̀n ọmọ ẹgbẹ́ máa ń farahàn nígbà tí àwọn ọmọ ẹgbẹ́ bá lo àwọn irinṣẹ́ AI ní sáà yìí."
     }
   },
   "integrations": {

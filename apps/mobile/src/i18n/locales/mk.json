@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Тимски работен тек",
       "teamWorkflowDescription": "Поврзете Slack, Discord или Linear за да го внесете Kilo во работниот тек на вашиот тим.",
       "cloudAgentDescription": "Започнете сесија на Cloud Agent за развојна работа на организацијата."
+    },
+    "aiAdoption": {
+      "title": "Усвојување на AI",
+      "heading": "Резултат за усвојување на AI",
+      "description": "Следете како членовите на тимот го интегрираат AI во нивните секојдневни работни текови.",
+      "currentScore": "Тековен резултат",
+      "progressA11y": "Тековен резултат за усвојување на AI: {{score}}",
+      "viewPicker": "Приказ на усвојување на AI",
+      "viewTimeline": "Временска линија",
+      "viewDistribution": "Распределба",
+      "timelineA11y": "Дневен резултат за усвојување на AI по честота, длабочина и покриеност",
+      "trendTotal": "Вкупен резултат",
+      "trendFrequency": "Честота",
+      "trendDepth": "Длабочина",
+      "trendCoverage": "Покриеност",
+      "trendA11y": "{{metric}} се промени за {{change}}",
+      "distributionA11y": "Хистограм на резултатите за усвојување на AI на членовите",
+      "distributionHeading": "Распределба на резултати",
+      "userScoresHeading": "Резултати на поединечни корисници",
+      "userLabel": "Корисник #{{index}}",
+      "userBreakdown": "Честота {{frequency}} · Длабочина {{depth}} · Покриеност {{coverage}}",
+      "unavailableTitle": "Резултатот за усвојување на AI не е достапен",
+      "unavailableDescription": "Податоците за користење не се достапни за овој период. Обидете се подоцна.",
+      "emptyTitle": "Сè уште нема податоци за усвојување на AI",
+      "emptyDescription": "Метриките за усвојување се појавуваат откако вашиот тим ќе има неколку дена активност со AI.",
+      "distributionEmptyTitle": "Сè уште нема резултати на членовите",
+      "distributionEmptyDescription": "Резултатите на членовите се појавуваат откако членовите ќе користат AI алатки во овој период."
     }
   },
   "integrations": {

@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Mtiririko wa kazi wa timu",
       "teamWorkflowDescription": "Unganisha Slack, Discord, au Linear ili kuleta Kilo katika mtiririko wa kazi wa timu yako.",
       "cloudAgentDescription": "Anzisha kikao cha Wakala wa Wingu kwa kazi ya uendelezaji ya shirika."
+    },
+    "aiAdoption": {
+      "title": "Ukubalifu wa AI",
+      "heading": "Alama ya ukubalifu wa AI",
+      "description": "Fuatilia jinsi wanachama wa timu wanavyojumuisha AI katika mtiririko wao wa kazi wa kila siku.",
+      "currentScore": "Alama ya sasa",
+      "progressA11y": "Alama ya sasa ya ukubalifu wa AI: {{score}}",
+      "viewPicker": "Mwonekano wa ukubalifu wa AI",
+      "viewTimeline": "Mstari wa muda",
+      "viewDistribution": "Usambazaji",
+      "timelineA11y": "Alama ya kila siku ya ukubalifu wa AI kwa mzunguko, kina, na ufikiaji",
+      "trendTotal": "Alama ya jumla",
+      "trendFrequency": "Mzunguko",
+      "trendDepth": "Kina",
+      "trendCoverage": "Ufikiaji",
+      "trendA11y": "{{metric}} imebadilika kwa {{change}}",
+      "distributionA11y": "Histogramu ya alama za ukubalifu wa AI za wanachama",
+      "distributionHeading": "Usambazaji wa alama",
+      "userScoresHeading": "Alama za watumiaji binafsi",
+      "userLabel": "Mtumiaji #{{index}}",
+      "userBreakdown": "Mzunguko {{frequency}}, Kina {{depth}}, Ufikiaji {{coverage}}",
+      "unavailableTitle": "Alama ya ukubalifu wa AI haipatikani",
+      "unavailableDescription": "Data ya matumizi haipatikani kwa kipindi hiki. Jaribu tena baadaye.",
+      "emptyTitle": "Hakuna data ya ukubalifu wa AI bado",
+      "emptyDescription": "Vipimo vya ukubalifu huonekana mara timu yako inapokuwa na siku chache za shughuli za AI.",
+      "distributionEmptyTitle": "Hakuna alama za wanachama bado",
+      "distributionEmptyDescription": "Alama za wanachama huonekana mara wanachama wanapotumia zana za AI katika kipindi hiki."
     }
   },
   "integrations": {

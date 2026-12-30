@@ -5383,6 +5383,33 @@
       "teamWorkflowTitle": "Przepływ pracy zespołu",
       "teamWorkflowDescription": "Połącz Slack, Discord lub Linear, aby wprowadzić Kilo do przepływu pracy zespołu.",
       "cloudAgentDescription": "Rozpocznij sesję Cloud Agent na potrzeby prac programistycznych organizacji."
+    },
+    "aiAdoption": {
+      "title": "Adopcja AI",
+      "heading": "Wynik adopcji AI",
+      "description": "Śledź, jak członkowie zespołu integrują AI w codzienne przepływy pracy.",
+      "currentScore": "Aktualny wynik",
+      "progressA11y": "Aktualny wynik adopcji AI: {{score}}",
+      "viewPicker": "Widok adopcji AI",
+      "viewTimeline": "Oś czasu",
+      "viewDistribution": "Rozkład",
+      "timelineA11y": "Dzienny wynik adopcji AI według częstotliwości, głębokości i pokrycia",
+      "trendTotal": "Wynik ogólny",
+      "trendFrequency": "Częstotliwość",
+      "trendDepth": "Głębokość",
+      "trendCoverage": "Pokrycie",
+      "trendA11y": "Zmiana wartości {{metric}} o {{change}}",
+      "distributionA11y": "Histogram wyników adopcji AI członków",
+      "distributionHeading": "Rozkład wyników",
+      "userScoresHeading": "Wyniki poszczególnych użytkowników",
+      "userLabel": "Użytkownik #{{index}}",
+      "userBreakdown": "Częstotliwość {{frequency}} · Głębokość {{depth}} · Pokrycie {{coverage}}",
+      "unavailableTitle": "Wynik adopcji AI jest niedostępny",
+      "unavailableDescription": "Dane użycia są niedostępne w tym okresie. Spróbuj ponownie później.",
+      "emptyTitle": "Brak jeszcze danych o adopcji AI",
+      "emptyDescription": "Metryki adopcji pojawią się, gdy Twój zespół będzie miał kilka dni aktywności AI.",
+      "distributionEmptyTitle": "Brak jeszcze wyników członków",
+      "distributionEmptyDescription": "Wyniki członków pojawią się, gdy członkowie użyją narzędzi AI w tym okresie."
     }
   },
   "integrations": {

@@ -5105,6 +5105,33 @@
       "teamWorkflowTitle": "Alur kerja tim",
       "teamWorkflowDescription": "Hubungkan Slack, Discord, atau Linear untuk membawa Kilo ke alur kerja tim Anda.",
       "cloudAgentDescription": "Mulai sesi Cloud Agent untuk pekerjaan pengembangan organisasi."
+    },
+    "aiAdoption": {
+      "title": "Adopsi AI",
+      "heading": "Skor adopsi AI",
+      "description": "Lacak bagaimana anggota tim mengintegrasikan AI ke dalam alur kerja harian mereka.",
+      "currentScore": "Skor saat ini",
+      "progressA11y": "Skor adopsi AI saat ini: {{score}}",
+      "viewPicker": "Tampilan adopsi AI",
+      "viewTimeline": "Garis waktu",
+      "viewDistribution": "Distribusi",
+      "timelineA11y": "Skor adopsi AI harian berdasarkan frekuensi, kedalaman, dan cakupan",
+      "trendTotal": "Skor keseluruhan",
+      "trendFrequency": "Frekuensi",
+      "trendDepth": "Kedalaman",
+      "trendCoverage": "Cakupan",
+      "trendA11y": "{{metric}} berubah sebesar {{change}}",
+      "distributionA11y": "Histogram skor adopsi AI anggota",
+      "distributionHeading": "Distribusi skor",
+      "userScoresHeading": "Skor pengguna individu",
+      "userLabel": "Pengguna #{{index}}",
+      "userBreakdown": "Frekuensi {{frequency}} · Kedalaman {{depth}} · Cakupan {{coverage}}",
+      "unavailableTitle": "Skor adopsi AI tidak tersedia",
+      "unavailableDescription": "Data penggunaan tidak tersedia untuk periode ini. Coba lagi nanti.",
+      "emptyTitle": "Belum ada data adopsi AI",
+      "emptyDescription": "Metrik adopsi muncul setelah tim Anda memiliki beberapa hari aktivitas AI.",
+      "distributionEmptyTitle": "Belum ada skor anggota",
+      "distributionEmptyDescription": "Skor anggota muncul setelah anggota menggunakan alat AI pada periode ini."
     }
   },
   "integrations": {

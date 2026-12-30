@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Teamworkflow",
       "teamWorkflowDescription": "Verbind Slack, Discord of Linear om Kilo in je teamworkflow te brengen.",
       "cloudAgentDescription": "Start een Cloud Agent-sessie voor ontwikkelingstaken van de organisatie."
+    },
+    "aiAdoption": {
+      "title": "AI-adoptie",
+      "heading": "AI-adoptiescore",
+      "description": "Volg hoe teamleden AI integreren in hun dagelijkse werkprocessen.",
+      "currentScore": "Huidige score",
+      "progressA11y": "Huidige AI-adoptiescore: {{score}}",
+      "viewPicker": "AI-adoptieweergave",
+      "viewTimeline": "Tijdlijn",
+      "viewDistribution": "Verdeling",
+      "timelineA11y": "Dagelijkse AI-adoptiescore op basis van frequentie, diepte en dekking",
+      "trendTotal": "Totaalscore",
+      "trendFrequency": "Frequentie",
+      "trendDepth": "Diepte",
+      "trendCoverage": "Dekking",
+      "trendA11y": "{{metric}} gewijzigd met {{change}}",
+      "distributionA11y": "Histogram van AI-adoptiescores van leden",
+      "distributionHeading": "Scoreverdeling",
+      "userScoresHeading": "Individuele gebruikersscores",
+      "userLabel": "Gebruiker #{{index}}",
+      "userBreakdown": "Frequentie {{frequency}} · Diepte {{depth}} · Dekking {{coverage}}",
+      "unavailableTitle": "AI-adoptiescore is niet beschikbaar",
+      "unavailableDescription": "Gebruiksgegevens zijn niet beschikbaar voor deze periode. Probeer het later opnieuw.",
+      "emptyTitle": "Nog geen AI-adoptiegegevens",
+      "emptyDescription": "Adoptiemetrieken verschijnen zodra je team een paar dagen AI-activiteit heeft.",
+      "distributionEmptyTitle": "Nog geen ledenscores",
+      "distributionEmptyDescription": "Ledenscores verschijnen zodra leden AI-tools gebruiken in deze periode."
     }
   },
   "integrations": {

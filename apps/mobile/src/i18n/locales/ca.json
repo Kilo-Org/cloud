@@ -5287,6 +5287,33 @@
       "teamWorkflowTitle": "Flux de treball de l'equip",
       "teamWorkflowDescription": "Connecta Slack, Discord o Linear per portar Kilo al flux de treball del teu equip.",
       "cloudAgentDescription": "Inicia una sessió de Cloud Agent per al treball de desenvolupament de l'organització."
+    },
+    "aiAdoption": {
+      "title": "Adopció de la IA",
+      "heading": "Puntuació d'adopció de la IA",
+      "description": "Fes un seguiment de com els membres de l'equip integren la IA en els seus fluxos de treball diaris.",
+      "currentScore": "Puntuació actual",
+      "progressA11y": "Puntuació actual d'adopció de la IA: {{score}}",
+      "viewPicker": "Vista d'adopció de la IA",
+      "viewTimeline": "Cronologia",
+      "viewDistribution": "Distribució",
+      "timelineA11y": "Puntuació diària d'adopció de la IA per freqüència, profunditat i cobertura",
+      "trendTotal": "Puntuació general",
+      "trendFrequency": "Freqüència",
+      "trendDepth": "Profunditat",
+      "trendCoverage": "Cobertura",
+      "trendA11y": "{{metric}} ha canviat en {{change}}",
+      "distributionA11y": "Histograma de les puntuacions d'adopció de la IA dels membres",
+      "distributionHeading": "Distribució de puntuacions",
+      "userScoresHeading": "Puntuacions individuals dels usuaris",
+      "userLabel": "Usuari #{{index}}",
+      "userBreakdown": "Freqüència {{frequency}} · Profunditat {{depth}} · Cobertura {{coverage}}",
+      "unavailableTitle": "La puntuació d'adopció de la IA no està disponible",
+      "unavailableDescription": "Les dades d'ús no estan disponibles per a aquest període. Torna-ho a provar més tard.",
+      "emptyTitle": "Encara no hi ha dades d'adopció de la IA",
+      "emptyDescription": "Les mètriques d'adopció apareixen quan l'equip té uns quants dies d'activitat amb IA.",
+      "distributionEmptyTitle": "Encara no hi ha puntuacions dels membres",
+      "distributionEmptyDescription": "Les puntuacions dels membres apareixen quan els membres utilitzen eines d'IA en aquest període."
     }
   },
   "integrations": {

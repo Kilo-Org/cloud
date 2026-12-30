@@ -5575,6 +5575,33 @@
       "teamWorkflowTitle": "سير عمل الفريق",
       "teamWorkflowDescription": "اربط Slack أو Discord أو Linear لجلب Kilo إلى سير عمل فريقك.",
       "cloudAgentDescription": "ابدأ جلسة Cloud Agent لعمل التطوير الخاص بالمؤسسة."
+    },
+    "aiAdoption": {
+      "title": "تبنّي الذكاء الاصطناعي",
+      "heading": "درجة تبنّي الذكاء الاصطناعي",
+      "description": "تتبّع كيفية دمج أعضاء الفريق للذكاء الاصطناعي في سير عملهم اليومي.",
+      "currentScore": "الدرجة الحالية",
+      "progressA11y": "درجة تبنّي الذكاء الاصطناعي الحالية: {{score}}",
+      "viewPicker": "عرض تبنّي الذكاء الاصطناعي",
+      "viewTimeline": "الخط الزمني",
+      "viewDistribution": "التوزيع",
+      "timelineA11y": "درجة تبنّي الذكاء الاصطناعي اليومية حسب التكرار والعمق والتغطية",
+      "trendTotal": "الدرجة الإجمالية",
+      "trendFrequency": "التكرار",
+      "trendDepth": "العمق",
+      "trendCoverage": "التغطية",
+      "trendA11y": "تغيّر {{metric}} بمقدار {{change}}",
+      "distributionA11y": "مدرج تكراري لدرجات تبنّي الذكاء الاصطناعي لدى الأعضاء",
+      "distributionHeading": "توزيع الدرجات",
+      "userScoresHeading": "درجات المستخدمين الفردية",
+      "userLabel": "المستخدم #{{index}}",
+      "userBreakdown": "التكرار {{frequency}} · العمق {{depth}} · التغطية {{coverage}}",
+      "unavailableTitle": "درجة تبنّي الذكاء الاصطناعي غير متاحة",
+      "unavailableDescription": "بيانات الاستخدام غير متاحة لهذه الفترة. حاول مرة أخرى لاحقًا.",
+      "emptyTitle": "لا توجد بيانات تبنّي للذكاء الاصطناعي بعد",
+      "emptyDescription": "تظهر مقاييس التبنّي بمجرد أن يكون لفريقك بضعة أيام من نشاط الذكاء الاصطناعي.",
+      "distributionEmptyTitle": "لا توجد درجات للأعضاء بعد",
+      "distributionEmptyDescription": "تظهر درجات الأعضاء بمجرد أن يستخدم الأعضاء أدوات الذكاء الاصطناعي في هذه الفترة."
     }
   },
   "integrations": {

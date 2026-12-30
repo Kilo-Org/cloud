@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "ടീം വർക്ക്ഫ്ലോ",
       "teamWorkflowDescription": "Kilo-യെ നിങ്ങളുടെ ടീം വർക്ക്ഫ്ലോയിലേക്ക് കൊണ്ടുവരാൻ Slack, Discord, അല്ലെങ്കിൽ Linear കണക്റ്റ് ചെയ്യുക.",
       "cloudAgentDescription": "ഓർഗനൈസേഷൻ ഡെവലപ്മെന്റ് ജോലികൾക്കായി ഒരു Cloud Agent സെഷൻ ആരംഭിക്കുക."
+    },
+    "aiAdoption": {
+      "title": "AI സ്വീകരണം",
+      "heading": "AI സ്വീകരണ സ്കോർ",
+      "description": "ടീം അംഗങ്ങൾ AI-യെ അവരുടെ ദൈനംദിന വർക്ക്ഫ്ലോകളിൽ എങ്ങനെ സംയോജിപ്പിക്കുന്നുവെന്ന് ട്രാക്ക് ചെയ്യുക.",
+      "currentScore": "നിലവിലെ സ്കോർ",
+      "progressA11y": "നിലവിലെ AI സ്വീകരണ സ്കോർ: {{score}}",
+      "viewPicker": "AI സ്വീകരണ കാഴ്ച",
+      "viewTimeline": "ടൈംലൈൻ",
+      "viewDistribution": "വിതരണം",
+      "timelineA11y": "ആവൃത്തി, ആഴം, കവറേജ് എന്നിവ അനുസരിച്ചുള്ള ദൈനംദിന AI സ്വീകരണ സ്കോർ",
+      "trendTotal": "മൊത്തത്തിലുള്ള സ്കോർ",
+      "trendFrequency": "ആവൃത്തി",
+      "trendDepth": "ആഴം",
+      "trendCoverage": "കവറേജ്",
+      "trendA11y": "{{metric}} {{change}} കൊണ്ട് മാറി",
+      "distributionA11y": "അംഗങ്ങളുടെ AI സ്വീകരണ സ്കോറുകളുടെ ഹിസ്റ്റോഗ്രാം",
+      "distributionHeading": "സ്കോർ വിതരണം",
+      "userScoresHeading": "വ്യക്തിഗത ഉപയോക്തൃ സ്കോറുകൾ",
+      "userLabel": "ഉപയോക്താവ് #{{index}}",
+      "userBreakdown": "ആവൃത്തി {{frequency}} · ആഴം {{depth}} · കവറേജ് {{coverage}}",
+      "unavailableTitle": "AI സ്വീകരണ സ്കോർ ലഭ്യമല്ല",
+      "unavailableDescription": "ഈ കാലയളവിൽ ഉപയോഗ ഡാറ്റ ലഭ്യമല്ല. പിന്നീട് വീണ്ടും ശ്രമിക്കുക.",
+      "emptyTitle": "ഇതുവരെ AI സ്വീകരണ ഡാറ്റയില്ല",
+      "emptyDescription": "നിങ്ങളുടെ ടീമിന് കുറച്ച് ദിവസത്തെ AI പ്രവർത്തനം ഉണ്ടായാൽ സ്വീകരണ മെട്രിക്‌സ് പ്രത്യക്ഷപ്പെടും.",
+      "distributionEmptyTitle": "ഇതുവരെ അംഗ സ്കോറുകളില്ല",
+      "distributionEmptyDescription": "ഈ കാലയളവിൽ അംഗങ്ങൾ AI ഉപകരണങ്ങൾ ഉപയോഗിക്കുമ്പോൾ അംഗ സ്കോറുകൾ പ്രത്യക്ഷപ്പെടും."
     }
   },
   "integrations": {

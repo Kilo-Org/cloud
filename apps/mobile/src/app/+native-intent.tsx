@@ -492,6 +492,15 @@ export function redirectSystemPath({
     if (featureAdoptionFixture) {
       return `/(auth)/feature-adoption-fixture?state=${featureAdoptionFixture[1]}`;
     }
+    // Dev-only Enterprise AI adoption states
+    // (`kiloapp:///dev/ai-adoption-fixture/<state>`).
+    const aiAdoptionFixture =
+      /(?:^|\/)dev\/ai-adoption-fixture\/(loading|empty|error|unavailable|happy|distribution)\/?$/.exec(
+        path
+      );
+    if (aiAdoptionFixture) {
+      return `/(auth)/ai-adoption-fixture?state=${aiAdoptionFixture[1]}`;
+    }
     // Dev-only Session Changes review verification states
     // (`kiloapp:///dev/session-changes-review-fixture/<state>`).
     const sessionChangesReviewFixture =

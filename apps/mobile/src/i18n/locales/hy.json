@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Թիմային աշխատանքային հոսք",
       "teamWorkflowDescription": "Միացրեք Slack-ը, Discord-ը կամ Linear-ը՝ Kilo-ն ձեր թիմի աշխատանքային հոսք բերելու համար։",
       "cloudAgentDescription": "Սկսեք Cloud Agent սեսիա կազմակերպության մշակման աշխատանքների համար։"
+    },
+    "aiAdoption": {
+      "title": "AI-ի ընդունում",
+      "heading": "AI-ի ընդունման գնահատական",
+      "description": "Հետևեք, թե ինչպես են թիմի անդամները AI-ն ինտեգրում իրենց առօրյա աշխատանքային ընթացքներին։",
+      "currentScore": "Ընթացիկ գնահատական",
+      "progressA11y": "AI-ի ընդունման ընթացիկ գնահատականը՝ {{score}}",
+      "viewPicker": "AI-ի ընդունման տեսք",
+      "viewTimeline": "Ժամանակագրություն",
+      "viewDistribution": "Բաշխում",
+      "timelineA11y": "Օրական AI-ի ընդունման գնահատականն ըստ հաճախականության, խորության և ընդգրկվածության",
+      "trendTotal": "Ընդհանուր գնահատական",
+      "trendFrequency": "Հաճախականություն",
+      "trendDepth": "Խորություն",
+      "trendCoverage": "Ընդգրկվածություն",
+      "trendA11y": "{{metric}} փոխվել է {{change}}-ով",
+      "distributionA11y": "Անդամների AI-ի ընդունման գնահատականների հիստոգրամ",
+      "distributionHeading": "Գնահատականների բաշխում",
+      "userScoresHeading": "Անհատական օգտատերերի գնահատականներ",
+      "userLabel": "Օգտատեր #{{index}}",
+      "userBreakdown": "Հաճախականություն {{frequency}} · Խորություն {{depth}} · Ընդգրկվածություն {{coverage}}",
+      "unavailableTitle": "AI-ի ընդունման գնահատականը հասանելի չէ",
+      "unavailableDescription": "Այս ժամանակահատվածում օգտագործման տվյալները հասանելի չեն։ Փորձեք ավելի ուշ։",
+      "emptyTitle": "AI-ի ընդունման տվյալներ դեռ չկան",
+      "emptyDescription": "Ընդունման ցուցանիշները հայտնվում են, երբ ձեր թիմն ունենա AI-ի ակտիվության մի քանի օր։",
+      "distributionEmptyTitle": "Անդամների գնահատականներ դեռ չկան",
+      "distributionEmptyDescription": "Անդամների գնահատականները հայտնվում են, երբ անդամները AI գործիքներ օգտագործեն այս ժամանակահատվածում։"
     }
   },
   "integrations": {

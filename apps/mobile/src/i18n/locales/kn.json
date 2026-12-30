@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "ತಂಡದ ವರ್ಕ್‌ಫ್ಲೋ",
       "teamWorkflowDescription": "Kilo ಅನ್ನು ನಿಮ್ಮ ತಂಡದ ವರ್ಕ್‌ಫ್ಲೋಗೆ ತರಲು Slack, Discord ಅಥವಾ Linear ಅನ್ನು ಸಂಪರ್ಕಿಸಿ.",
       "cloudAgentDescription": "ಸಂಸ್ಥೆಯ ಅಭಿವೃದ್ಧಿ ಕೆಲಸಕ್ಕಾಗಿ Cloud Agent ಸೆಷನ್ ಪ್ರಾರಂಭಿಸಿ."
+    },
+    "aiAdoption": {
+      "title": "AI ದತ್ತುಸ್ವೀಕಾರ",
+      "heading": "AI ದತ್ತುಸ್ವೀಕಾರದ ಅಂಕ",
+      "description": "ತಂಡದ ಸದಸ್ಯರು AI ಅನ್ನು ತಮ್ಮ ದೈನಂದಿನ ಕಾರ್ಯಪ್ರವಾಹಗಳಲ್ಲಿ ಹೇಗೆ ಸೇರಿಸುತ್ತಾರೆ ಎಂಬುದನ್ನು ಟ್ರ್ಯಾಕ್ ಮಾಡಿ.",
+      "currentScore": "ಪ್ರಸ್ತುತ ಅಂಕ",
+      "progressA11y": "ಪ್ರಸ್ತುತ AI ದತ್ತುಸ್ವೀಕಾರದ ಅಂಕ: {{score}}",
+      "viewPicker": "AI ದತ್ತುಸ್ವೀಕಾರ ನೋಟ",
+      "viewTimeline": "ಸಮಯರೇಖೆ",
+      "viewDistribution": "ವಿತರಣೆ",
+      "timelineA11y": "ಆವರ್ತನ, ಆಳ ಮತ್ತು ವ್ಯಾಪ್ತಿಯ ಪ್ರಕಾರ ದೈನಂದಿನ AI ದತ್ತುಸ್ವೀಕಾರದ ಅಂಕ",
+      "trendTotal": "ಒಟ್ಟು ಅಂಕ",
+      "trendFrequency": "ಆವರ್ತನ",
+      "trendDepth": "ಆಳ",
+      "trendCoverage": "ವ್ಯಾಪ್ತಿ",
+      "trendA11y": "{{metric}} {{change}} ನಿಂದ ಬದಲಾಗಿದೆ",
+      "distributionA11y": "ಸದಸ್ಯರ AI ದತ್ತುಸ್ವೀಕಾರದ ಅಂಕಗಳ ಹಿಸ್ಟೋಗ್ರಾಮ್",
+      "distributionHeading": "ಅಂಕ ವಿತರಣೆ",
+      "userScoresHeading": "ವೈಯಕ್ತಿಕ ಬಳಕೆದಾರರ ಅಂಕಗಳು",
+      "userLabel": "ಬಳಕೆದಾರ #{{index}}",
+      "userBreakdown": "ಆವರ್ತನ {{frequency}} · ಆಳ {{depth}} · ವ್ಯಾಪ್ತಿ {{coverage}}",
+      "unavailableTitle": "AI ದತ್ತುಸ್ವೀಕಾರದ ಅಂಕ ಲಭ್ಯವಿಲ್ಲ",
+      "unavailableDescription": "ಈ ಅವಧಿಯ ಬಳಕೆಯ ಡೇಟಾ ಲಭ್ಯವಿಲ್ಲ. ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
+      "emptyTitle": "ಇನ್ನೂ AI ದತ್ತುಸ್ವೀಕಾರ ಡೇಟಾ ಇಲ್ಲ",
+      "emptyDescription": "ನಿಮ್ಮ ತಂಡಕ್ಕೆ ಕೆಲವು ದಿನಗಳ AI ಚಟುವಟಿಕೆ ಇದ್ದ ಮೇಲೆ ದತ್ತುಸ್ವೀಕಾರ ಮಾಪಕಗಳು ಕಾಣಿಸುತ್ತವೆ.",
+      "distributionEmptyTitle": "ಇನ್ನೂ ಸದಸ್ಯರ ಅಂಕಗಳಿಲ್ಲ",
+      "distributionEmptyDescription": "ಈ ಅವಧಿಯಲ್ಲಿ ಸದಸ್ಯರು AI ಉಪಕರಣಗಳನ್ನು ಬಳಸಿದ ಮೇಲೆ ಸದಸ್ಯರ ಅಂಕಗಳು ಕಾಣಿಸುತ್ತವೆ."
     }
   },
   "integrations": {

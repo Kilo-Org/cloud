@@ -130,6 +130,9 @@ vi.mock('@/components/usage/usage-content', () => ({ UsageContent: 'UsageContent
 vi.mock('@/components/usage/feature-adoption-section', () => ({
   FeatureAdoptionSection: 'FeatureAdoptionSection',
 }));
+vi.mock('@/components/usage/ai-adoption-section', () => ({
+  AIAdoptionSection: 'AIAdoptionSection',
+}));
 vi.mock('react-native', () => ({ View: 'View' }));
 
 async function renderRoute() {
@@ -203,6 +206,7 @@ describe('usage routes foreground refresh', () => {
   const ORGANIZATION_KEYS = [
     ...PERSONAL_KEYS,
     [['organizations', 'usageDetails', 'getFeatureAdoption']],
+    [['organizations', 'usageDetails', 'getAIAdoptionTimeseries']],
   ];
 
   it('refreshes compute charges in the personal usage route', async () => {
@@ -342,13 +346,14 @@ describe('OrganizationUsageScreen scope behavior', () => {
     ui.unmount();
   });
 
-  it('renders feature adoption only for Enterprise organizations', async () => {
+  it('renders the enterprise adoption reports only for Enterprise organizations', async () => {
     setParentOrganization('owner');
     organizationList.entries = [
       { organizationId: 'org-1', organizationName: 'Acme', role: 'owner', plan: 'enterprise' },
     ];
     const enterprise = await renderWithProviders(createElement(OrganizationUsageScreen));
     expect(host(enterprise.renderer, 'FeatureAdoptionSection').props.organizationId).toBe('org-1');
+    expect(host(enterprise.renderer, 'AIAdoptionSection').props.organizationId).toBe('org-1');
     enterprise.unmount();
 
     organizationList.entries = [
@@ -356,6 +361,7 @@ describe('OrganizationUsageScreen scope behavior', () => {
     ];
     const teams = await renderWithProviders(createElement(OrganizationUsageScreen));
     expect(hosts(teams.renderer, 'FeatureAdoptionSection')).toHaveLength(0);
+    expect(hosts(teams.renderer, 'AIAdoptionSection')).toHaveLength(0);
     teams.unmount();
   });
 });

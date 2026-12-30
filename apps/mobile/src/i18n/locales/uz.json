@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Jamoa ish oqimi",
       "teamWorkflowDescription": "Kilo'ni jamoa ish oqimingizga olib kirish uchun Slack, Discord yoki Linear'ni ulang.",
       "cloudAgentDescription": "Tashkilot ishlab chiqish ishlari uchun Cloud Agent sessiyasini boshlang."
+    },
+    "aiAdoption": {
+      "title": "AI joriy etilishi",
+      "heading": "AI joriy etilish bali",
+      "description": "Jamoa a'zolari AI ni kundalik ish jarayonlariga qanday integratsiya qilishini kuzatib boring.",
+      "currentScore": "Joriy ball",
+      "progressA11y": "Joriy AI joriy etilish bali: {{score}}",
+      "viewPicker": "AI joriy etilish ko'rinishi",
+      "viewTimeline": "Vaqt chizig'i",
+      "viewDistribution": "Taqsimot",
+      "timelineA11y": "Chastota, chuqurlik va qamrov bo'yicha kunlik AI joriy etilish bali",
+      "trendTotal": "Umumiy ball",
+      "trendFrequency": "Chastota",
+      "trendDepth": "Chuqurlik",
+      "trendCoverage": "Qamrov",
+      "trendA11y": "{{metric}} {{change}} ga o'zgardi",
+      "distributionA11y": "A'zolarning AI joriy etilish ballari gistogrammasi",
+      "distributionHeading": "Ballar taqsimoti",
+      "userScoresHeading": "Alohida foydalanuvchilar ballari",
+      "userLabel": "Foydalanuvchi #{{index}}",
+      "userBreakdown": "Chastota {{frequency}} · Chuqurlik {{depth}} · Qamrov {{coverage}}",
+      "unavailableTitle": "AI joriy etilish bali mavjud emas",
+      "unavailableDescription": "Bu davr uchun foydalanish ma'lumotlari mavjud emas. Keyinroq qayta urinib ko'ring.",
+      "emptyTitle": "Hozircha AI joriy etilish ma'lumotlari yo'q",
+      "emptyDescription": "Jamoangizda bir necha kunlik AI faoliyati bo'lgach, joriy etilish ko'rsatkichlari paydo bo'ladi.",
+      "distributionEmptyTitle": "Hozircha a'zolar ballari yo'q",
+      "distributionEmptyDescription": "A'zolar bu davrda AI vositalaridan foydalangach, a'zolar ballari paydo bo'ladi."
     }
   },
   "integrations": {

@@ -5287,6 +5287,33 @@
       "teamWorkflowTitle": "Flujo de trabajo del equipo",
       "teamWorkflowDescription": "Conecta Slack, Discord o Linear para integrar Kilo en el flujo de trabajo de tu equipo.",
       "cloudAgentDescription": "Inicia una sesión de Cloud Agent para tareas de desarrollo de la organización."
+    },
+    "aiAdoption": {
+      "title": "Adopción de IA",
+      "heading": "Puntuación de adopción de IA",
+      "description": "Sigue cómo los miembros del equipo integran la IA en sus flujos de trabajo diarios.",
+      "currentScore": "Puntuación actual",
+      "progressA11y": "Puntuación actual de adopción de IA: {{score}}",
+      "viewPicker": "Vista de adopción de IA",
+      "viewTimeline": "Línea de tiempo",
+      "viewDistribution": "Distribución",
+      "timelineA11y": "Puntuación diaria de adopción de IA por frecuencia, profundidad y cobertura",
+      "trendTotal": "Puntuación general",
+      "trendFrequency": "Frecuencia",
+      "trendDepth": "Profundidad",
+      "trendCoverage": "Cobertura",
+      "trendA11y": "{{metric}} cambió en {{change}}",
+      "distributionA11y": "Histograma de puntuaciones de adopción de IA de los miembros",
+      "distributionHeading": "Distribución de puntuaciones",
+      "userScoresHeading": "Puntuaciones individuales de usuarios",
+      "userLabel": "Usuario n.º {{index}}",
+      "userBreakdown": "Frecuencia {{frequency}} · Profundidad {{depth}} · Cobertura {{coverage}}",
+      "unavailableTitle": "La puntuación de adopción de IA no está disponible",
+      "unavailableDescription": "Los datos de uso no están disponibles para este periodo. Inténtalo de nuevo más tarde.",
+      "emptyTitle": "Aún no hay datos de adopción de IA",
+      "emptyDescription": "Las métricas de adopción aparecen cuando tu equipo tiene unos días de actividad con IA.",
+      "distributionEmptyTitle": "Aún no hay puntuaciones de miembros",
+      "distributionEmptyDescription": "Las puntuaciones de los miembros aparecen cuando los miembros usan herramientas de IA en este periodo."
     }
   },
   "integrations": {

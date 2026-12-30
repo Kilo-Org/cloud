@@ -5287,6 +5287,33 @@
       "teamWorkflowTitle": "Fluxul de lucru al echipei",
       "teamWorkflowDescription": "Conectează Slack, Discord sau Linear pentru a aduce Kilo în fluxul de lucru al echipei tale.",
       "cloudAgentDescription": "Pornește o sesiune Cloud Agent pentru lucrul de dezvoltare al organizației."
+    },
+    "aiAdoption": {
+      "title": "Adoptarea AI",
+      "heading": "Scorul de adoptare AI",
+      "description": "Urmărește modul în care membrii echipei integrează AI în fluxurile lor zilnice de lucru.",
+      "currentScore": "Scor actual",
+      "progressA11y": "Scorul actual de adoptare AI: {{score}}",
+      "viewPicker": "Vizualizarea adoptării AI",
+      "viewTimeline": "Cronologie",
+      "viewDistribution": "Distribuție",
+      "timelineA11y": "Scorul zilnic de adoptare AI după frecvență, profunzime și acoperire",
+      "trendTotal": "Scor general",
+      "trendFrequency": "Frecvență",
+      "trendDepth": "Profunzime",
+      "trendCoverage": "Acoperire",
+      "trendA11y": "{{metric}} s-a modificat cu {{change}}",
+      "distributionA11y": "Histograma scorurilor de adoptare AI ale membrilor",
+      "distributionHeading": "Distribuția scorurilor",
+      "userScoresHeading": "Scorurile individuale ale utilizatorilor",
+      "userLabel": "Utilizator #{{index}}",
+      "userBreakdown": "Frecvență {{frequency}} · Profunzime {{depth}} · Acoperire {{coverage}}",
+      "unavailableTitle": "Scorul de adoptare AI nu este disponibil",
+      "unavailableDescription": "Datele de utilizare nu sunt disponibile pentru această perioadă. Încearcă din nou mai târziu.",
+      "emptyTitle": "Încă nu există date de adoptare AI",
+      "emptyDescription": "Metricile de adoptare apar după ce echipa ta are câteva zile de activitate AI.",
+      "distributionEmptyTitle": "Încă nu există scoruri ale membrilor",
+      "distributionEmptyDescription": "Scorurile membrilor apar după ce membrii folosesc instrumente AI în această perioadă."
     }
   },
   "integrations": {

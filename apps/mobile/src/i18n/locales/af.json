@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Spanwerkvloei",
       "teamWorkflowDescription": "Koppel Slack, Discord of Linear om Kilo in jou spanwerkvloei te bring.",
       "cloudAgentDescription": "Begin 'n Wolkagent-sessie vir organisasie-ontwikkelingswerk."
+    },
+    "aiAdoption": {
+      "title": "KI-aanneming",
+      "heading": "KI-aannemingstelling",
+      "description": "Volg hoe spanlede KI in hul daaglikse werksvloeie integreer.",
+      "currentScore": "Huidige telling",
+      "progressA11y": "Huidige KI-aannemingstelling: {{score}}",
+      "viewPicker": "KI-aannemingsaansig",
+      "viewTimeline": "Tydlyn",
+      "viewDistribution": "Verspreiding",
+      "timelineA11y": "Daaglikse KI-aannemingstelling volgens frekwensie, diepte en dekking",
+      "trendTotal": "Algehele telling",
+      "trendFrequency": "Frekwensie",
+      "trendDepth": "Diepte",
+      "trendCoverage": "Dekking",
+      "trendA11y": "{{metric}} het met {{change}} verander",
+      "distributionA11y": "Histogram van lede se KI-aannemingstellings",
+      "distributionHeading": "Verspreiding van tellings",
+      "userScoresHeading": "Individuele gebruikerstellings",
+      "userLabel": "Gebruiker #{{index}}",
+      "userBreakdown": "Frekwensie {{frequency}} · Diepte {{depth}} · Dekking {{coverage}}",
+      "unavailableTitle": "KI-aannemingstelling is nie beskikbaar nie",
+      "unavailableDescription": "Gebruiksdata is nie vir hierdie tydperk beskikbaar nie. Probeer later weer.",
+      "emptyTitle": "Nog geen KI-aannemingsdata nie",
+      "emptyDescription": "Aannemingsmaatstawwe verskyn sodra jou span 'n paar dae se KI-aktiwiteit het.",
+      "distributionEmptyTitle": "Nog geen tellings van lede nie",
+      "distributionEmptyDescription": "Tellings van lede verskyn sodra lede KI-nutsmiddels in hierdie tydperk gebruik."
     }
   },
   "integrations": {

@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "ڕەوتی کاری تیم",
       "teamWorkflowDescription": "Slack، Discord، یان Linear ببەستە بۆ ئەوەی Kilo بێنە ناو ڕەوتی کاری تیمەکەت.",
       "cloudAgentDescription": "دانیشتنێکی Cloud Agent دەست پێبکە بۆ کاری گەشەپێدانی ڕێکخراو."
+    },
+    "aiAdoption": {
+      "title": "بەکارهێنانی AI",
+      "heading": "نمرەی بەکارهێنانی AI",
+      "description": "بەدواداچوون بکە بۆ ئەوەی ئەندامانی تیم چۆن AI دەخەنە ناو ڕۆتینی کارە ڕۆژانەکانیان.",
+      "currentScore": "نمرەی ئێستا",
+      "progressA11y": "نمرەی ئێستای بەکارهێنانی AI: {{score}}",
+      "viewPicker": "دیمەنی بەکارهێنانی AI",
+      "viewTimeline": "هێڵی کات",
+      "viewDistribution": "دابەشکردن",
+      "timelineA11y": "نمرەی ڕۆژانەی بەکارهێنانی AI بەپێی زۆرێتی، قووڵی و ڕووپۆش",
+      "trendTotal": "نمرەی گشتی",
+      "trendFrequency": "زۆرێتی",
+      "trendDepth": "قووڵی",
+      "trendCoverage": "ڕووپۆش",
+      "trendA11y": "{{metric}} بە {{change}} گۆڕا",
+      "distributionA11y": "هیستۆگرامی نمرەکانی ئەندامان بۆ بەکارهێنانی AI",
+      "distributionHeading": "دابەشکردنی نمرە",
+      "userScoresHeading": "نمرەکانی هەر بەکارهێنەرێک",
+      "userLabel": "بەکارهێنەر #{{index}}",
+      "userBreakdown": "زۆرێتی {{frequency}} · قووڵی {{depth}} · ڕووپۆش {{coverage}}",
+      "unavailableTitle": "نمرەی بەکارهێنانی AI بەردەست نییە",
+      "unavailableDescription": "داتای بەکارهێنان لەم ماوەیەدا بەردەست نییە. دواتر هەوڵ بدەرەوە.",
+      "emptyTitle": "هێشتا هیچ داتایەکی بەکارهێنانی AI نییە",
+      "emptyDescription": "پێوەرەکانی بەکارهێنانی AI کاتێک دەردەکەون کە تیمەکەت چەند ڕۆژێک چالاکی AIی هەبێت.",
+      "distributionEmptyTitle": "هێشتا هیچ نمرەیەکی ئەندامان نییە",
+      "distributionEmptyDescription": "نمرەکانی ئەندامان کاتێک دەردەکەون کە ئەندامان ئامرازەکانی AI لەم ماوەیەدا بەکاربهێنن."
     }
   },
   "integrations": {

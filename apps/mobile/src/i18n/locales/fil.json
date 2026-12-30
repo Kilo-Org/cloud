@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Daloy ng trabaho ng team",
       "teamWorkflowDescription": "Ikonekta ang Slack, Discord, o Linear upang dalhin ang Kilo sa daloy ng trabaho ng team mo.",
       "cloudAgentDescription": "Simulan ang isang session ng Cloud Agent para sa trabaho sa development ng organisasyon."
+    },
+    "aiAdoption": {
+      "title": "Pag-adopt ng AI",
+      "heading": "Iskor ng pag-adopt ng AI",
+      "description": "Subaybayan kung paano isinasama ng mga miyembro ng team ang AI sa kanilang pang-araw-araw na workflow.",
+      "currentScore": "Kasalukuyang iskor",
+      "progressA11y": "Kasalukuyang iskor sa pag-adopt ng AI: {{score}}",
+      "viewPicker": "View ng pag-adopt ng AI",
+      "viewTimeline": "Timeline",
+      "viewDistribution": "Distribusyon",
+      "timelineA11y": "Araw-araw na iskor sa pag-adopt ng AI ayon sa dalas, lalim, at saklaw",
+      "trendTotal": "Kabuuang iskor",
+      "trendFrequency": "Dalas",
+      "trendDepth": "Lalim",
+      "trendCoverage": "Saklaw",
+      "trendA11y": "Nagbago ang {{metric}} nang {{change}}",
+      "distributionA11y": "Histogram ng mga iskor ng miyembro sa pag-adopt ng AI",
+      "distributionHeading": "Distribusyon ng iskor",
+      "userScoresHeading": "Mga iskor ng indibidwal na user",
+      "userLabel": "User #{{index}}",
+      "userBreakdown": "Dalas {{frequency}} · Lalim {{depth}} · Saklaw {{coverage}}",
+      "unavailableTitle": "Hindi available ang iskor sa pag-adopt ng AI",
+      "unavailableDescription": "Hindi available ang data ng paggamit sa panahong ito. Subukan muli sa ibang pagkakataon.",
+      "emptyTitle": "Wala pang data sa pag-adopt ng AI",
+      "emptyDescription": "Lalabas ang mga sukatan ng pag-adopt kapag may ilang araw nang aktibidad sa AI ang team mo.",
+      "distributionEmptyTitle": "Wala pang iskor ng miyembro",
+      "distributionEmptyDescription": "Lalabas ang mga iskor ng miyembro kapag gumamit ang mga miyembro ng mga AI tool sa panahong ito."
     }
   },
   "integrations": {

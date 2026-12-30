@@ -5103,6 +5103,33 @@
       "teamWorkflowTitle": "เวิร์กโฟลว์ของทีม",
       "teamWorkflowDescription": "เชื่อมต่อ Slack, Discord หรือ Linear เพื่อนำ Kilo เข้าสู่เวิร์กโฟลว์ของทีม",
       "cloudAgentDescription": "เริ่มเซสชัน Cloud Agent สำหรับงานพัฒนาขององค์กร"
+    },
+    "aiAdoption": {
+      "title": "การนำ AI มาใช้",
+      "heading": "คะแนนการนำ AI มาใช้",
+      "description": "ติดตามว่าสมาชิกในทีมผสาน AI เข้ากับขั้นตอนการทำงานประจำวันอย่างไร",
+      "currentScore": "คะแนนปัจจุบัน",
+      "progressA11y": "คะแนนการนำ AI มาใช้ปัจจุบัน: {{score}}",
+      "viewPicker": "มุมมองการนำ AI มาใช้",
+      "viewTimeline": "ไทม์ไลน์",
+      "viewDistribution": "การกระจาย",
+      "timelineA11y": "คะแนนการนำ AI มาใช้รายวันตามความถี่ ความลึก และความครอบคลุม",
+      "trendTotal": "คะแนนรวม",
+      "trendFrequency": "ความถี่",
+      "trendDepth": "ความลึก",
+      "trendCoverage": "ความครอบคลุม",
+      "trendA11y": "{{metric}} เปลี่ยนแปลง {{change}}",
+      "distributionA11y": "ฮิสโตแกรมคะแนนการนำ AI มาใช้ของสมาชิก",
+      "distributionHeading": "การกระจายของคะแนน",
+      "userScoresHeading": "คะแนนของผู้ใช้รายบุคคล",
+      "userLabel": "ผู้ใช้ #{{index}}",
+      "userBreakdown": "ความถี่ {{frequency}} · ความลึก {{depth}} · ความครอบคลุม {{coverage}}",
+      "unavailableTitle": "คะแนนการนำ AI มาใช้ไม่พร้อมใช้งาน",
+      "unavailableDescription": "ข้อมูลการใช้งานไม่พร้อมใช้งานสำหรับช่วงเวลานี้ โปรดลองอีกครั้งภายหลัง",
+      "emptyTitle": "ยังไม่มีข้อมูลการนำ AI มาใช้",
+      "emptyDescription": "ตัวชี้วัดการนำ AI มาใช้จะปรากฏหลังจากทีมของคุณมีกิจกรรม AI ไม่กี่วัน",
+      "distributionEmptyTitle": "ยังไม่มีคะแนนของสมาชิก",
+      "distributionEmptyDescription": "คะแนนของสมาชิกจะปรากฏเมื่อสมาชิกใช้เครื่องมือ AI ในช่วงเวลานี้"
     }
   },
   "integrations": {

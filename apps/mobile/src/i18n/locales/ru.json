@@ -5383,6 +5383,33 @@
       "teamWorkflowTitle": "Командный рабочий процесс",
       "teamWorkflowDescription": "Подключите Slack, Discord или Linear, чтобы встроить Kilo в рабочий процесс команды.",
       "cloudAgentDescription": "Запустите сессию Cloud Agent для задач разработки организации."
+    },
+    "aiAdoption": {
+      "title": "Внедрение ИИ",
+      "heading": "Оценка внедрения ИИ",
+      "description": "Отслеживайте, как участники команды встраивают ИИ в свои ежедневные рабочие процессы.",
+      "currentScore": "Текущая оценка",
+      "progressA11y": "Текущая оценка внедрения ИИ: {{score}}",
+      "viewPicker": "Представление внедрения ИИ",
+      "viewTimeline": "Динамика",
+      "viewDistribution": "Распределение",
+      "timelineA11y": "Ежедневная оценка внедрения ИИ по частоте, глубине и охвату",
+      "trendTotal": "Общая оценка",
+      "trendFrequency": "Частота",
+      "trendDepth": "Глубина",
+      "trendCoverage": "Охват",
+      "trendA11y": "{{metric}}: изменение {{change}}",
+      "distributionA11y": "Гистограмма оценок внедрения ИИ участников",
+      "distributionHeading": "Распределение оценок",
+      "userScoresHeading": "Оценки отдельных пользователей",
+      "userLabel": "Пользователь №{{index}}",
+      "userBreakdown": "Частота {{frequency}} · Глубина {{depth}} · Охват {{coverage}}",
+      "unavailableTitle": "Оценка внедрения ИИ недоступна",
+      "unavailableDescription": "Данные об использовании за этот период недоступны. Повторите попытку позже.",
+      "emptyTitle": "Данных о внедрении ИИ пока нет",
+      "emptyDescription": "Метрики внедрения появятся, когда у вашей команды накопится несколько дней активности с ИИ.",
+      "distributionEmptyTitle": "Оценок участников пока нет",
+      "distributionEmptyDescription": "Оценки участников появятся, когда участники будут использовать инструменты ИИ в этом периоде."
     }
   },
   "integrations": {

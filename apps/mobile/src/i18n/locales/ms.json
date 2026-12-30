@@ -5103,6 +5103,33 @@
       "teamWorkflowTitle": "Aliran kerja pasukan",
       "teamWorkflowDescription": "Sambungkan Slack, Discord atau Linear untuk membawa Kilo ke dalam aliran kerja pasukan anda.",
       "cloudAgentDescription": "Mulakan sesi Cloud Agent untuk kerja pembangunan organisasi."
+    },
+    "aiAdoption": {
+      "title": "Penerapan AI",
+      "heading": "Skor penerapan AI",
+      "description": "Jejak cara ahli pasukan mengintegrasikan AI dalam aliran kerja harian mereka.",
+      "currentScore": "Skor semasa",
+      "progressA11y": "Skor penerapan AI semasa: {{score}}",
+      "viewPicker": "Paparan penerapan AI",
+      "viewTimeline": "Garis masa",
+      "viewDistribution": "Taburan",
+      "timelineA11y": "Skor penerapan AI harian mengikut kekerapan, kedalaman dan liputan",
+      "trendTotal": "Skor keseluruhan",
+      "trendFrequency": "Kekerapan",
+      "trendDepth": "Kedalaman",
+      "trendCoverage": "Liputan",
+      "trendA11y": "{{metric}} berubah sebanyak {{change}}",
+      "distributionA11y": "Histogram skor penerapan AI ahli",
+      "distributionHeading": "Taburan skor",
+      "userScoresHeading": "Skor pengguna individu",
+      "userLabel": "Pengguna #{{index}}",
+      "userBreakdown": "Kekerapan {{frequency}} · Kedalaman {{depth}} · Liputan {{coverage}}",
+      "unavailableTitle": "Skor penerapan AI tidak tersedia",
+      "unavailableDescription": "Data penggunaan tidak tersedia untuk tempoh ini. Cuba lagi kemudian.",
+      "emptyTitle": "Tiada data penerapan AI lagi",
+      "emptyDescription": "Metrik penerapan muncul setelah pasukan anda mempunyai beberapa hari aktiviti AI.",
+      "distributionEmptyTitle": "Tiada skor ahli lagi",
+      "distributionEmptyDescription": "Skor ahli muncul setelah ahli menggunakan alat AI dalam tempoh ini."
     }
   },
   "integrations": {

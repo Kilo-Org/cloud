@@ -5479,6 +5479,33 @@
       "teamWorkflowTitle": "Sreabhadh oibre foirne",
       "teamWorkflowDescription": "Ceangail Slack, Discord, nó Linear chun Kilo a thabhairt isteach i sreabhadh oibre do fhoirne.",
       "cloudAgentDescription": "Tosaigh seisiún Gníomhaire Néil le haghaidh oibre forbartha na heagraíochta."
+    },
+    "aiAdoption": {
+      "title": "Glacadh AI",
+      "heading": "Scór glactha AI",
+      "description": "Déan faire ar an gcaoi a gcomhtháthaíonn baill foirne AI ina sreafaí oibre laethúla.",
+      "currentScore": "Scór reatha",
+      "progressA11y": "Scór reatha glactha AI: {{score}}",
+      "viewPicker": "Amharc glactha AI",
+      "viewTimeline": "Amlíne",
+      "viewDistribution": "Dáileadh",
+      "timelineA11y": "Scór laethúil glactha AI de réir minicíochta, doimhneachta agus clúdaigh",
+      "trendTotal": "Scór iomlán",
+      "trendFrequency": "Minicíocht",
+      "trendDepth": "Doimhneacht",
+      "trendCoverage": "Clúdach",
+      "trendA11y": "D'athraigh {{metric}} faoi {{change}}",
+      "distributionA11y": "Histeagram de scóir glactha AI na mball",
+      "distributionHeading": "Dáileadh na scór",
+      "userScoresHeading": "Scóir úsáideoirí aonair",
+      "userLabel": "Úsáideoir #{{index}}",
+      "userBreakdown": "Minicíocht {{frequency}} · Doimhneacht {{depth}} · Clúdach {{coverage}}",
+      "unavailableTitle": "Níl scór glactha AI ar fáil",
+      "unavailableDescription": "Níl sonraí úsáide ar fáil don tréimhse seo. Bain triail as arís níos déanaí.",
+      "emptyTitle": "Níl aon sonraí glactha AI ann fóill",
+      "emptyDescription": "Taispeánfar méadrachtaí glactha nuair a bheidh cúpla lá de ghníomhaíocht AI ag do fhoireann.",
+      "distributionEmptyTitle": "Níl aon scóir bhaill ann fóill",
+      "distributionEmptyDescription": "Taispeánfar scóir bhaill nuair a úsáideann baill uirlisí AI sa tréimhse seo."
     }
   },
   "integrations": {

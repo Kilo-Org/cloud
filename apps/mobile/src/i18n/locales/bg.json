@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Работен процес на екипа",
       "teamWorkflowDescription": "Свържете Slack, Discord или Linear, за да внесете Kilo в работния процес на екипа си.",
       "cloudAgentDescription": "Стартирайте сесия на Cloud Agent за работа по разработка в организацията."
+    },
+    "aiAdoption": {
+      "title": "Възприемане на AI",
+      "heading": "Оценка за възприемане на AI",
+      "description": "Проследявайте как членовете на екипа интегрират AI в ежедневните си работни процеси.",
+      "currentScore": "Текуща оценка",
+      "progressA11y": "Текуща оценка за възприемане на AI: {{score}}",
+      "viewPicker": "Изглед на възприемането на AI",
+      "viewTimeline": "Времева линия",
+      "viewDistribution": "Разпределение",
+      "timelineA11y": "Дневна оценка за възприемане на AI по честота, дълбочина и обхват",
+      "trendTotal": "Обща оценка",
+      "trendFrequency": "Честота",
+      "trendDepth": "Дълбочина",
+      "trendCoverage": "Обхват",
+      "trendA11y": "{{metric}} се промени с {{change}}",
+      "distributionA11y": "Хистограма на оценките за възприемане на AI на членовете",
+      "distributionHeading": "Разпределение на оценките",
+      "userScoresHeading": "Индивидуални оценки на потребителите",
+      "userLabel": "Потребител №{{index}}",
+      "userBreakdown": "Честота {{frequency}} · Дълбочина {{depth}} · Обхват {{coverage}}",
+      "unavailableTitle": "Оценката за възприемане на AI не е налична",
+      "unavailableDescription": "Данните за потреблението не са налични за този период. Опитайте отново по-късно.",
+      "emptyTitle": "Още няма данни за възприемане на AI",
+      "emptyDescription": "Показателите за възприемане се появяват, след като екипът ви има няколко дни активност с AI.",
+      "distributionEmptyTitle": "Още няма оценки на членовете",
+      "distributionEmptyDescription": "Оценките на членовете се появяват, след като членовете използват AI инструменти в този период."
     }
   },
   "integrations": {

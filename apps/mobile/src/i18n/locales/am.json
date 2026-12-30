@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "የቡድን የሥራ ፍሰት",
       "teamWorkflowDescription": "Kiloን ወደ ቡድንዎ የሥራ ፍሰት ለማምጣት Slack፣ Discord ወይም Linearን ያገናኙ።",
       "cloudAgentDescription": "ለድርጅት ልማት ሥራ የCloud Agent ክፍለ ጊዜ ይጀምሩ።"
+    },
+    "aiAdoption": {
+      "title": "የAI ተቀባይነት",
+      "heading": "የAI ተቀባይነት ነጥብ",
+      "description": "የቡድን አባላት AIን በዕለታዊ የሥራ ሂደቶቻቸው ውስጥ እንዴት እንደሚያዋህዱ ይከታተሉ።",
+      "currentScore": "የአሁኑ ነጥብ",
+      "progressA11y": "የአሁኑ የAI ተቀባይነት ነጥብ፦ {{score}}",
+      "viewPicker": "የAI ተቀባይነት እይታ",
+      "viewTimeline": "የጊዜ መስመር",
+      "viewDistribution": "ስርጭት",
+      "timelineA11y": "በድግግሞሽ፣ በጥልቀት እና በሽፋን የቀን የAI ተቀባይነት ነጥብ",
+      "trendTotal": "አጠቃላይ ነጥብ",
+      "trendFrequency": "ድግግሞሽ",
+      "trendDepth": "ጥልቀት",
+      "trendCoverage": "ሽፋን",
+      "trendA11y": "{{metric}} በ{{change}} ተቀይሯል",
+      "distributionA11y": "የአባላት የAI ተቀባይነት ነጥቦች ሂስቶግራም",
+      "distributionHeading": "የነጥብ ስርጭት",
+      "userScoresHeading": "የግለሰብ ተጠቃሚ ነጥቦች",
+      "userLabel": "ተጠቃሚ #{{index}}",
+      "userBreakdown": "ድግግሞሽ {{frequency}} · ጥልቀት {{depth}} · ሽፋን {{coverage}}",
+      "unavailableTitle": "የAI ተቀባይነት ነጥብ አይገኝም",
+      "unavailableDescription": "በዚህ ጊዜ ውስጥ የአጠቃቀም ውሂብ አይገኝም። ከጊዜ በኋላ እንደገና ይሞክሩ።",
+      "emptyTitle": "እስካሁን የAI ተቀባይነት ውሂብ የለም",
+      "emptyDescription": "የቡድንዎ የጥቂት ቀናት የAI እንቅስቃሴ ሲኖረው የተቀባይነት መለኪያዎች ይታያሉ።",
+      "distributionEmptyTitle": "እስካሁን የአባል ነጥቦች የሉም",
+      "distributionEmptyDescription": "በዚህ ጊዜ ውስጥ አባላት የAI መሣሪያዎችን ሲጠቀሙ የአባል ነጥቦች ይታያሉ።"
     }
   },
   "integrations": {

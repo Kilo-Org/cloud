@@ -5575,6 +5575,33 @@
       "teamWorkflowTitle": "Llif gwaith tîm",
       "teamWorkflowDescription": "Cysylltwch Slack, Discord, neu Linear i ddod â Kilo i mewn i'ch llif gwaith tîm.",
       "cloudAgentDescription": "Dechreuwch sesiwn Asiant Cloud ar gyfer gwaith datblygu'r sefydliad."
+    },
+    "aiAdoption": {
+      "title": "Mabwysiadu AI",
+      "heading": "Sgôr mabwysiadu AI",
+      "description": "Olrhain sut mae aelodau'r tîm yn integreiddio AI i'w llif gwaith dyddiol.",
+      "currentScore": "Sgôr gyfredol",
+      "progressA11y": "Sgôr mabwysiadu AI gyfredol: {{score}}",
+      "viewPicker": "Golwg mabwysiadu AI",
+      "viewTimeline": "Llinell amser",
+      "viewDistribution": "Dosbarthiad",
+      "timelineA11y": "Sgôr mabwysiadu AI ddyddiol yn ôl amlder, dyfnder a chwmpas",
+      "trendTotal": "Sgôr gyffredinol",
+      "trendFrequency": "Amlder",
+      "trendDepth": "Dyfnder",
+      "trendCoverage": "Chwmpas",
+      "trendA11y": "Newidiodd {{metric}} gan {{change}}",
+      "distributionA11y": "Histogram o sgoriau mabwysiadu AI aelodau",
+      "distributionHeading": "Dosbarthiad sgoriau",
+      "userScoresHeading": "Sgoriau defnyddwyr unigol",
+      "userLabel": "Defnyddiwr #{{index}}",
+      "userBreakdown": "Amlder {{frequency}} · Dyfnder {{depth}} · Chwmpas {{coverage}}",
+      "unavailableTitle": "Nid yw sgôr mabwysiadu AI ar gael",
+      "unavailableDescription": "Nid yw data defnydd ar gael ar gyfer y cyfnod hwn. Rhowch gynnig arall arni yn nes ymlaen.",
+      "emptyTitle": "Dim data mabwysiadu AI eto",
+      "emptyDescription": "Mae metrigau mabwysiadu yn ymddangos unwaith y bydd gan eich tîm ychydig ddyddiau o weithgarwch AI.",
+      "distributionEmptyTitle": "Dim sgoriau aelodau eto",
+      "distributionEmptyDescription": "Mae sgoriau aelodau yn ymddangos unwaith y bydd aelodau yn defnyddio offer AI yn y cyfnod hwn."
     }
   },
   "integrations": {

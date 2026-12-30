@@ -5383,6 +5383,33 @@
       "teamWorkflowTitle": "Працэс каманды",
       "teamWorkflowDescription": "Падключыце Slack, Discord або Linear, каб дадаць Kilo у працэс вашай каманды.",
       "cloudAgentDescription": "Запусціце сесію Cloud Agent для працы над распрацоўкай арганізацыі."
+    },
+    "aiAdoption": {
+      "title": "Укараненне ШІ",
+      "heading": "Бал укаранення ШІ",
+      "description": "Сачыце, як удзельнікі каманды ўкараняюць ШІ ў свае штодзённыя працоўныя працэсы.",
+      "currentScore": "Бягучы бал",
+      "progressA11y": "Бягучы бал укаранення ШІ: {{score}}",
+      "viewPicker": "Прагляд укаранення ШІ",
+      "viewTimeline": "Храналогія",
+      "viewDistribution": "Размеркаванне",
+      "timelineA11y": "Штодзённы бал укаранення ШІ па частаце, глыбіні і пакрыцці",
+      "trendTotal": "Агульны бал",
+      "trendFrequency": "Частата",
+      "trendDepth": "Глыбіня",
+      "trendCoverage": "Пакрыццё",
+      "trendA11y": "{{metric}}: змена {{change}}",
+      "distributionA11y": "Гістаграма балаў удзельнікаў па ўкараненні ШІ",
+      "distributionHeading": "Размеркаванне балаў",
+      "userScoresHeading": "Балы асобных карыстальнікаў",
+      "userLabel": "Карыстальнік №{{index}}",
+      "userBreakdown": "Частата {{frequency}} · Глыбіня {{depth}} · Пакрыццё {{coverage}}",
+      "unavailableTitle": "Бал укаранення ШІ недаступны",
+      "unavailableDescription": "Даныя выкарыстання недаступныя за гэты перыяд. Паспрабуйце пазней.",
+      "emptyTitle": "Пакуль няма даных пра ўкараненне ШІ",
+      "emptyDescription": "Паказчыкі ўкаранення з'явяцца, калі ў вашай каманды будзе некалькі дзён актыўнасці з ШІ.",
+      "distributionEmptyTitle": "Пакуль няма балаў удзельнікаў",
+      "distributionEmptyDescription": "Балы ўдзельнікаў з'явяцца, калі ўдзельнікі пачнуць карыстацца інструментамі ШІ ў гэтым перыядзе."
     }
   },
   "integrations": {

@@ -5287,6 +5287,33 @@
       "teamWorkflowTitle": "Flusso di lavoro del team",
       "teamWorkflowDescription": "Collega Slack, Discord o Linear per portare Kilo nel flusso di lavoro del tuo team.",
       "cloudAgentDescription": "Avvia una sessione di Cloud Agent per il lavoro di sviluppo dell'organizzazione."
+    },
+    "aiAdoption": {
+      "title": "Adozione dell'IA",
+      "heading": "Punteggio di adozione dell'IA",
+      "description": "Monitora come i membri del team integrano l'IA nelle loro attività quotidiane.",
+      "currentScore": "Punteggio attuale",
+      "progressA11y": "Punteggio attuale di adozione dell'IA: {{score}}",
+      "viewPicker": "Vista adozione IA",
+      "viewTimeline": "Cronologia",
+      "viewDistribution": "Distribuzione",
+      "timelineA11y": "Punteggio giornaliero di adozione dell'IA per frequenza, profondità e copertura",
+      "trendTotal": "Punteggio complessivo",
+      "trendFrequency": "Frequenza",
+      "trendDepth": "Profondità",
+      "trendCoverage": "Copertura",
+      "trendA11y": "{{metric}} è cambiato di {{change}}",
+      "distributionA11y": "Istogramma dei punteggi di adozione IA dei membri",
+      "distributionHeading": "Distribuzione dei punteggi",
+      "userScoresHeading": "Punteggi dei singoli utenti",
+      "userLabel": "Utente #{{index}}",
+      "userBreakdown": "Frequenza {{frequency}} · Profondità {{depth}} · Copertura {{coverage}}",
+      "unavailableTitle": "Il punteggio di adozione dell'IA non è disponibile",
+      "unavailableDescription": "I dati di utilizzo non sono disponibili per questo periodo. Riprova più tardi.",
+      "emptyTitle": "Ancora nessun dato di adozione dell'IA",
+      "emptyDescription": "Le metriche di adozione vengono visualizzate dopo alcuni giorni di attività IA del team.",
+      "distributionEmptyTitle": "Ancora nessun punteggio dei membri",
+      "distributionEmptyDescription": "I punteggi dei membri vengono visualizzati quando i membri usano gli strumenti IA in questo periodo."
     }
   },
   "integrations": {

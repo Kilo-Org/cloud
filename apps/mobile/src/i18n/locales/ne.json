@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "टिम कार्यप्रवाह",
       "teamWorkflowDescription": "Kilo लाई तपाईंको टिम कार्यप्रवाहमा ल्याउन Slack, Discord, वा Linear जडान गर्नुहोस्।",
       "cloudAgentDescription": "संगठन विकास कार्यका लागि Cloud Agent सत्र सुरु गर्नुहोस्।"
+    },
+    "aiAdoption": {
+      "title": "AI अवलम्बन",
+      "heading": "AI अवलम्बन स्कोर",
+      "description": "टोलीका सदस्यहरूले दैनिक कार्यप्रवाहमा AI कसरी एकीकृत गर्छन् ट्र्याक गर्नुहोस्।",
+      "currentScore": "हालको स्कोर",
+      "progressA11y": "हालको AI अवलम्बन स्कोर: {{score}}",
+      "viewPicker": "AI अवलम्बन दृश्य",
+      "viewTimeline": "समयरेखा",
+      "viewDistribution": "वितरण",
+      "timelineA11y": "आवृत्ति, गहिराइ र कभरेज अनुसार दैनिक AI अवलम्बन स्कोर",
+      "trendTotal": "समग्र स्कोर",
+      "trendFrequency": "आवृत्ति",
+      "trendDepth": "गहिराइ",
+      "trendCoverage": "कभरेज",
+      "trendA11y": "{{metric}} मा {{change}} परिवर्तन भयो",
+      "distributionA11y": "सदस्य AI अवलम्बन स्कोरहरूको हिस्टोग्राम",
+      "distributionHeading": "स्कोर वितरण",
+      "userScoresHeading": "व्यक्तिगत प्रयोगकर्ता स्कोरहरू",
+      "userLabel": "प्रयोगकर्ता #{{index}}",
+      "userBreakdown": "आवृत्ति {{frequency}} · गहिराइ {{depth}} · कभरेज {{coverage}}",
+      "unavailableTitle": "AI अवलम्बन स्कोर उपलब्ध छैन",
+      "unavailableDescription": "यस अवधिको प्रयोग डेटा उपलब्ध छैन। पछि फेरि प्रयास गर्नुहोस्।",
+      "emptyTitle": "अहिलेसम्म कुनै AI अवलम्बन डेटा छैन",
+      "emptyDescription": "तपाईंको टोलीमा केही दिनको AI गतिविधि भएपछि अवलम्बन मेट्रिकहरू देखिन्छन्।",
+      "distributionEmptyTitle": "अहिलेसम्म कुनै सदस्य स्कोर छैन",
+      "distributionEmptyDescription": "यस अवधिमा सदस्यहरूले AI उपकरणहरू प्रयोग गरेपछि सदस्य स्कोरहरू देखिन्छन्।"
     }
   },
   "integrations": {

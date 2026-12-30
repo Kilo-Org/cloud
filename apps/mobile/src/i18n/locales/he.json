@@ -5287,6 +5287,33 @@
       "teamWorkflowTitle": "תהליך עבודה של הצוות",
       "teamWorkflowDescription": "חיבור Slack, Discord או Linear כדי לשלב את Kilo בתהליך העבודה של הצוות.",
       "cloudAgentDescription": "התחלת סשן Cloud Agent לעבודת פיתוח של הארגון."
+    },
+    "aiAdoption": {
+      "title": "אימוץ AI",
+      "heading": "ציון אימוץ AI",
+      "description": "מעקב אחר האופן שבו חברי הצוות משלבים AI בתהליכי העבודה היומיומיים שלהם.",
+      "currentScore": "ציון נוכחי",
+      "progressA11y": "ציון אימוץ AI נוכחי: {{score}}",
+      "viewPicker": "תצוגת אימוץ AI",
+      "viewTimeline": "ציר זמן",
+      "viewDistribution": "התפלגות",
+      "timelineA11y": "ציון אימוץ AI יומי לפי תדירות, עומק וכיסוי",
+      "trendTotal": "ציון כולל",
+      "trendFrequency": "תדירות",
+      "trendDepth": "עומק",
+      "trendCoverage": "כיסוי",
+      "trendA11y": "{{metric}} השתנה ב-{{change}}",
+      "distributionA11y": "היסטוגרמה של ציוני אימוץ AI של חברי הצוות",
+      "distributionHeading": "התפלגות ציונים",
+      "userScoresHeading": "ציוני משתמשים בודדים",
+      "userLabel": "משתמש #{{index}}",
+      "userBreakdown": "תדירות {{frequency}} · עומק {{depth}} · כיסוי {{coverage}}",
+      "unavailableTitle": "ציון אימוץ AI אינו זמין",
+      "unavailableDescription": "נתוני השימוש אינם זמינים בתקופה זו. יש לנסות שוב מאוחר יותר.",
+      "emptyTitle": "אין עדיין נתוני אימוץ AI",
+      "emptyDescription": "מדדי האימוץ יופיעו לאחר שלצוות שלך יש כמה ימים של פעילות AI.",
+      "distributionEmptyTitle": "אין עדיין ציוני חברים",
+      "distributionEmptyDescription": "ציוני חברים יופיעו לאחר שחברים ישתמשו בכלי AI בתקופה זו."
     }
   },
   "integrations": {

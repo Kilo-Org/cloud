@@ -5383,6 +5383,33 @@
       "teamWorkflowTitle": "Tímový pracovný postup",
       "teamWorkflowDescription": "Pripojte Slack, Discord alebo Linear, aby ste Kilo vniesli do pracovného postupu tímu.",
       "cloudAgentDescription": "Spustite reláciu Cloud Agent pre vývojovú prácu organizácie."
+    },
+    "aiAdoption": {
+      "title": "Osvojenie AI",
+      "heading": "Skóre osvojenia AI",
+      "description": "Sledujte, ako členovia tímu začleňujú AI do svojich každodenných pracovných postupov.",
+      "currentScore": "Aktuálne skóre",
+      "progressA11y": "Aktuálne skóre osvojenia AI: {{score}}",
+      "viewPicker": "Pohľad na osvojenie AI",
+      "viewTimeline": "Časová os",
+      "viewDistribution": "Distribúcia",
+      "timelineA11y": "Denné skóre osvojenia AI podľa frekvencie, hĺbky a pokrytia",
+      "trendTotal": "Celkové skóre",
+      "trendFrequency": "Frekvencia",
+      "trendDepth": "Hĺbka",
+      "trendCoverage": "Pokrytie",
+      "trendA11y": "Zmena {{metric}} o {{change}}",
+      "distributionA11y": "Histogram skóre osvojenia AI členov",
+      "distributionHeading": "Distribúcia skóre",
+      "userScoresHeading": "Skóre jednotlivých používateľov",
+      "userLabel": "Používateľ #{{index}}",
+      "userBreakdown": "Frekvencia {{frequency}} · Hĺbka {{depth}} · Pokrytie {{coverage}}",
+      "unavailableTitle": "Skóre osvojenia AI nie je k dispozícii",
+      "unavailableDescription": "Údaje o využití nie sú pre toto obdobie k dispozícii. Skúste to znova neskôr.",
+      "emptyTitle": "Zatiaľ žiadne údaje o osvojení AI",
+      "emptyDescription": "Metriky osvojenia sa zobrazia, keď bude váš tím mať niekoľko dní aktivity s AI.",
+      "distributionEmptyTitle": "Zatiaľ žiadne skóre členov",
+      "distributionEmptyDescription": "Skóre členov sa zobrazí, keď členovia v tomto období použijú nástroje AI."
     }
   },
   "integrations": {

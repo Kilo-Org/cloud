@@ -5102,6 +5102,33 @@
       "teamWorkflowTitle": "團隊工作流程",
       "teamWorkflowDescription": "連結 Slack、Discord 或 Linear，將 Kilo 帶入你的團隊工作流程。",
       "cloudAgentDescription": "為組織開發工作啟動 Cloud Agent 工作階段。"
+    },
+    "aiAdoption": {
+      "title": "AI 採用",
+      "heading": "AI 採用分數",
+      "description": "追蹤團隊成員如何將 AI 融入日常工作流程。",
+      "currentScore": "目前分數",
+      "progressA11y": "目前 AI 採用分數：{{score}}",
+      "viewPicker": "AI 採用檢視",
+      "viewTimeline": "時間軸",
+      "viewDistribution": "分佈",
+      "timelineA11y": "依頻率、深度與涵蓋範圍顯示每日 AI 採用分數",
+      "trendTotal": "總分",
+      "trendFrequency": "頻率",
+      "trendDepth": "深度",
+      "trendCoverage": "涵蓋範圍",
+      "trendA11y": "{{metric}}變動了 {{change}}",
+      "distributionA11y": "成員 AI 採用分數的直方圖",
+      "distributionHeading": "分數分佈",
+      "userScoresHeading": "個別使用者分數",
+      "userLabel": "使用者 #{{index}}",
+      "userBreakdown": "頻率 {{frequency}} · 深度 {{depth}} · 涵蓋範圍 {{coverage}}",
+      "unavailableTitle": "AI 採用分數無法使用",
+      "unavailableDescription": "此期間無法使用用量資料。請稍後再試。",
+      "emptyTitle": "尚無 AI 採用資料",
+      "emptyDescription": "團隊有幾天的 AI 活動後，就會顯示採用指標。",
+      "distributionEmptyTitle": "尚無成員分數",
+      "distributionEmptyDescription": "成員在此期間使用 AI 工具後，就會顯示成員分數。"
     }
   },
   "integrations": {

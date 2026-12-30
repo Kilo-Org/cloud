@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Quy trình nhóm",
       "teamWorkflowDescription": "Kết nối Slack, Discord hoặc Linear để đưa Kilo vào quy trình làm việc của nhóm.",
       "cloudAgentDescription": "Bắt đầu phiên Cloud Agent cho công việc phát triển của tổ chức."
+    },
+    "aiAdoption": {
+      "title": "Áp dụng AI",
+      "heading": "Điểm áp dụng AI",
+      "description": "Theo dõi cách các thành viên trong nhóm tích hợp AI vào quy trình làm việc hàng ngày.",
+      "currentScore": "Điểm hiện tại",
+      "progressA11y": "Điểm áp dụng AI hiện tại: {{score}}",
+      "viewPicker": "Chế độ xem áp dụng AI",
+      "viewTimeline": "Dòng thời gian",
+      "viewDistribution": "Phân bố",
+      "timelineA11y": "Điểm áp dụng AI hàng ngày theo tần suất, độ sâu và độ bao phủ",
+      "trendTotal": "Điểm tổng thể",
+      "trendFrequency": "Tần suất",
+      "trendDepth": "Độ sâu",
+      "trendCoverage": "Độ bao phủ",
+      "trendA11y": "{{metric}} thay đổi {{change}}",
+      "distributionA11y": "Biểu đồ phân bố điểm áp dụng AI của thành viên",
+      "distributionHeading": "Phân bố điểm",
+      "userScoresHeading": "Điểm của từng người dùng",
+      "userLabel": "Người dùng #{{index}}",
+      "userBreakdown": "Tần suất {{frequency}} · Độ sâu {{depth}} · Độ bao phủ {{coverage}}",
+      "unavailableTitle": "Điểm áp dụng AI không khả dụng",
+      "unavailableDescription": "Dữ liệu mức sử dụng không khả dụng trong kỳ này. Thử lại sau.",
+      "emptyTitle": "Chưa có dữ liệu áp dụng AI",
+      "emptyDescription": "Chỉ số áp dụng sẽ xuất hiện khi nhóm của bạn có vài ngày hoạt động AI.",
+      "distributionEmptyTitle": "Chưa có điểm thành viên",
+      "distributionEmptyDescription": "Điểm thành viên sẽ xuất hiện khi các thành viên sử dụng công cụ AI trong kỳ này."
     }
   },
   "integrations": {

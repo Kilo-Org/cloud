@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Adeemsa hojii garee",
       "teamWorkflowDescription": "Slack, Discord, yookaan Linear walitti hidhi, Kilo adeemsa hojii garee keessan keessatti fiduuf.",
       "cloudAgentDescription": "Hojii guddinaa dhaabbataatiif seeshinii Cloud Agent jalqabi."
+    },
+    "aiAdoption": {
+      "title": "Fudhatama AI",
+      "heading": "Qabxii fudhatama AI",
+      "description": "Miseensonni garee AI akkamitti hojii guyyaa isaaniitti makaman hordofi.",
+      "currentScore": "Qabxii ammaa",
+      "progressA11y": "Qabxii fudhatama AI ammaa: {{score}}",
+      "viewPicker": "Ilaalcha fudhatama AI",
+      "viewTimeline": "Sarara yeroo",
+      "viewDistribution": "Raabsa",
+      "timelineA11y": "Qabxii fudhatama AI guyyaa guyyaan irra deddeebii, gadi fageenya, fi hammatamummaa",
+      "trendTotal": "Qabxii waliigalaa",
+      "trendFrequency": "Irra deddeebii",
+      "trendDepth": "Gadi fageenya",
+      "trendCoverage": "Hammatamummaa",
+      "trendA11y": "{{metric}} {{change}}n jijjiirame",
+      "distributionA11y": "Histoogiraamii qabxii fudhatama AI miseensotaa",
+      "distributionHeading": "Raabsa qabxii",
+      "userScoresHeading": "Qabxii itti fayyadamtoota dhuunfaa",
+      "userLabel": "Itti fayyadamaa #{{index}}",
+      "userBreakdown": "Irra deddeebii {{frequency}} · Gadi fageenya {{depth}} · Hammatamummaa {{coverage}}",
+      "unavailableTitle": "Qabxiin fudhatama AI hin argamu",
+      "unavailableDescription": "Daataa itti fayyadamaa yeroo kanaaf hin argamu. Booda irra deebi'ii yaali.",
+      "emptyTitle": "Daataan fudhatama AI ammaaf hin jiru",
+      "emptyDescription": "Safartuuwwan fudhatamaa yeroo gareen kee guyyoota muraasa sochii AI qabaatu mul'atu.",
+      "distributionEmptyTitle": "Qabxiiwwan miseensotaa ammaaf hin jiru",
+      "distributionEmptyDescription": "Qabxiiwwan miseensotaa yeroo miseensonni meeshaalee AI yeroo kana keessa itti fayyadaman mul'atu."
     }
   },
   "integrations": {

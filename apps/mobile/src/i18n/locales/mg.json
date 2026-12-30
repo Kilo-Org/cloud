@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Fizotran'ny ekipa",
       "teamWorkflowDescription": "Ampifandraiso ny Slack, Discord, na Linear mba hampidirana an'i Kilo ao amin'ny fizotran'ny ekipanao.",
       "cloudAgentDescription": "Atombohy ny sesion'ny Cloud Agent ho an'ny asa fampandrosoana ao amin'ny fikambanana."
+    },
+    "aiAdoption": {
+      "title": "Fampiasana AI",
+      "heading": "Teboka fampiasana AI",
+      "description": "Araho ny fomba ampitambaran'ny mpikambana ao amin'ny ekipa ny AI amin'ny asany andavanandro.",
+      "currentScore": "Teboka ankehitriny",
+      "progressA11y": "Teboka fampiasana AI ankehitriny: {{score}}",
+      "viewPicker": "Fijery ny fampiasana AI",
+      "viewTimeline": "Tsipika fotoana",
+      "viewDistribution": "Fizarana",
+      "timelineA11y": "Teboka fampiasana AI isan'andro araka ny fahamaroana, ny halalina ary ny fandrakofana",
+      "trendTotal": "Teboka ankapobeny",
+      "trendFrequency": "Fahamaroana",
+      "trendDepth": "Halalina",
+      "trendCoverage": "Fandrakofana",
+      "trendA11y": "Niova tamin'ny {{change}} ny {{metric}}",
+      "distributionA11y": "Histograman'ny teboka fampiasana AI an'ny mpikambana",
+      "distributionHeading": "Fizarana ny teboka",
+      "userScoresHeading": "Teboky ny mpampiasa tsirairay",
+      "userLabel": "Mpampiasa #{{index}}",
+      "userBreakdown": "Fahamaroana {{frequency}} · Halalina {{depth}} · Fandrakofana {{coverage}}",
+      "unavailableTitle": "Tsy misy ny teboka fampiasana AI",
+      "unavailableDescription": "Tsy misy angona fampiasana amin'ity fe-potoana ity. Andramo indray avy eo.",
+      "emptyTitle": "Tsy mbola misy angona fampiasana AI",
+      "emptyDescription": "Miseho ny refin'ny fampiasana rehefa manana andro vitsivitsy misy hetsika AI ny ekipanao.",
+      "distributionEmptyTitle": "Tsy mbola misy teboka an'ny mpikambana",
+      "distributionEmptyDescription": "Miseho ny teboka an'ny mpikambana rehefa mampiasa fitaovana AI ny mpikambana amin'ity fe-potoana ity."
     }
   },
   "integrations": {

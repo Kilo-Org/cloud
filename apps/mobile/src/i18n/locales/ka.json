@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "გუნდის სამუშაო ნაკადი",
       "teamWorkflowDescription": "დააკავშირეთ Slack, Discord ან Linear, რათა Kilo თქვენს გუნდის სამუშაო ნაკადში ჩართოთ.",
       "cloudAgentDescription": "დაიწყეთ Cloud Agent-ის სესია ორგანიზაციის დეველოპმენტის სამუშაოსთვის."
+    },
+    "aiAdoption": {
+      "title": "AI-ის დანერგვა",
+      "heading": "AI-ის დანერგვის ქულა",
+      "description": "თვალყური ადევნეთ, როგორ ინტეგრირებენ გუნდის წევრები AI-ს ყოველდღიურ სამუშაო ნაკადებში.",
+      "currentScore": "მიმდინარე ქულა",
+      "progressA11y": "AI-ის დანერგვის მიმდინარე ქულა: {{score}}",
+      "viewPicker": "AI-ის დანერგვის ხედი",
+      "viewTimeline": "დროის ხაზი",
+      "viewDistribution": "განაწილება",
+      "timelineA11y": "ყოველდღიური AI-ის დანერგვის ქულა სიხშირის, სიღრმისა და დაფარვის მიხედვით",
+      "trendTotal": "საერთო ქულა",
+      "trendFrequency": "სიხშირე",
+      "trendDepth": "სიღრმე",
+      "trendCoverage": "დაფარვა",
+      "trendA11y": "{{metric}} შეიცვალა: {{change}}",
+      "distributionA11y": "წევრების AI-ის დანერგვის ქულების ჰისტოგრამა",
+      "distributionHeading": "ქულების განაწილება",
+      "userScoresHeading": "ცალკეული მომხმარებლების ქულები",
+      "userLabel": "მომხმარებელი #{{index}}",
+      "userBreakdown": "სიხშირე {{frequency}} · სიღრმე {{depth}} · დაფარვა {{coverage}}",
+      "unavailableTitle": "AI-ის დანერგვის ქულა მიუწვდომელია",
+      "unavailableDescription": "გამოყენების მონაცემები ამ პერიოდისთვის მიუწვდომელია. სცადეთ მოგვიანებით.",
+      "emptyTitle": "AI-ის დანერგვის მონაცემები ჯერ არ არის",
+      "emptyDescription": "დანერგვის მეტრიკები გამოჩნდება, როცა თქვენს გუნდს AI-ის აქტივობის რამდენიმე დღე ექნება.",
+      "distributionEmptyTitle": "წევრების ქულები ჯერ არ არის",
+      "distributionEmptyDescription": "წევრების ქულები გამოჩნდება, როცა წევრები ამ პერიოდში AI-ის ხელსაწყოებს გამოიყენებენ."
     }
   },
   "integrations": {

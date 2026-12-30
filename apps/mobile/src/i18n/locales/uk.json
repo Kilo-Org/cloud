@@ -5383,6 +5383,33 @@
       "teamWorkflowTitle": "Робочий процес команди",
       "teamWorkflowDescription": "Підключіть Slack, Discord або Linear, щоб додати Kilo до робочого процесу команди.",
       "cloudAgentDescription": "Запустіть сеанс Cloud Agent для завдань розробки організації."
+    },
+    "aiAdoption": {
+      "title": "Впровадження ШІ",
+      "heading": "Оцінка впровадження ШІ",
+      "description": "Відстежуйте, як учасники команди інтегрують ШІ у щоденні робочі процеси.",
+      "currentScore": "Поточна оцінка",
+      "progressA11y": "Поточна оцінка впровадження ШІ: {{score}}",
+      "viewPicker": "Вигляд впровадження ШІ",
+      "viewTimeline": "Хронологія",
+      "viewDistribution": "Розподіл",
+      "timelineA11y": "Щоденна оцінка впровадження ШІ за частотою, глибиною та охопленням",
+      "trendTotal": "Загальна оцінка",
+      "trendFrequency": "Частота",
+      "trendDepth": "Глибина",
+      "trendCoverage": "Охоплення",
+      "trendA11y": "{{metric}}: зміна на {{change}}",
+      "distributionA11y": "Гістограма оцінок впровадження ШІ серед учасників",
+      "distributionHeading": "Розподіл оцінок",
+      "userScoresHeading": "Індивідуальні оцінки користувачів",
+      "userLabel": "Користувач №{{index}}",
+      "userBreakdown": "Частота {{frequency}} · Глибина {{depth}} · Охоплення {{coverage}}",
+      "unavailableTitle": "Оцінка впровадження ШІ недоступна",
+      "unavailableDescription": "Дані про використання за цей період недоступні. Спробуйте пізніше.",
+      "emptyTitle": "Даних про впровадження ШІ ще немає",
+      "emptyDescription": "Показники впровадження з’являться, коли ваша команда матиме кілька днів активності ШІ.",
+      "distributionEmptyTitle": "Оцінок учасників ще немає",
+      "distributionEmptyDescription": "Оцінки учасників з’являться, коли учасники почнуть користуватися інструментами ШІ в цьому періоді."
     }
   },
   "integrations": {

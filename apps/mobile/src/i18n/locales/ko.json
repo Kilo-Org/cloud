@@ -5100,6 +5100,33 @@
       "teamWorkflowTitle": "팀 워크플로",
       "teamWorkflowDescription": "Slack, Discord 또는 Linear를 연결하여 Kilo를 팀 워크플로에 통합하세요.",
       "cloudAgentDescription": "조직 개발 작업을 위한 클라우드 에이전트 세션을 시작합니다."
+    },
+    "aiAdoption": {
+      "title": "AI 도입",
+      "heading": "AI 도입 점수",
+      "description": "팀원들이 일상 워크플로에 AI를 통합하는 방식을 추적합니다.",
+      "currentScore": "현재 점수",
+      "progressA11y": "현재 AI 도입 점수: {{score}}",
+      "viewPicker": "AI 도입 보기",
+      "viewTimeline": "타임라인",
+      "viewDistribution": "분포",
+      "timelineA11y": "빈도, 깊이, 범위별 일별 AI 도입 점수",
+      "trendTotal": "전체 점수",
+      "trendFrequency": "빈도",
+      "trendDepth": "깊이",
+      "trendCoverage": "범위",
+      "trendA11y": "{{metric}} 변화: {{change}}",
+      "distributionA11y": "구성원 AI 도입 점수 히스토그램",
+      "distributionHeading": "점수 분포",
+      "userScoresHeading": "개별 사용자 점수",
+      "userLabel": "사용자 #{{index}}",
+      "userBreakdown": "빈도 {{frequency}} · 깊이 {{depth}} · 범위 {{coverage}}",
+      "unavailableTitle": "AI 도입 점수를 사용할 수 없습니다",
+      "unavailableDescription": "이 기간의 사용량 데이터를 사용할 수 없습니다. 나중에 다시 시도하세요.",
+      "emptyTitle": "아직 AI 도입 데이터가 없습니다",
+      "emptyDescription": "팀에 며칠간의 AI 활동이 쌓이면 도입 지표가 표시됩니다.",
+      "distributionEmptyTitle": "아직 구성원 점수가 없습니다",
+      "distributionEmptyDescription": "이 기간에 구성원이 AI 도구를 사용하면 구성원 점수가 표시됩니다."
     }
   },
   "integrations": {

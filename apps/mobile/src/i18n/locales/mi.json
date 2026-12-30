@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Rerenga mahi rōpū",
       "teamWorkflowDescription": "Honoa a Slack, Discord, Linear rānei kia mauria ai a Kilo ki tō rerenga mahi rōpū.",
       "cloudAgentDescription": "Tīmatahia he wātū Cloud Agent mō ngā mahi whanaketanga a te whakahaere."
+    },
+    "aiAdoption": {
+      "title": "Whakaurunga AI",
+      "heading": "Kaute whakaurunga AI",
+      "description": "Aroturukitia te whakaurunga a ngā mema o te tīma i te AI ki ā rātou mahi o ia rā.",
+      "currentScore": "Kaute o nāianei",
+      "progressA11y": "Kaute whakaurunga AI o nāianei: {{score}}",
+      "viewPicker": "Tirohanga whakaurunga AI",
+      "viewTimeline": "Rārangi wā",
+      "viewDistribution": "Tohatanga",
+      "timelineA11y": "Kaute whakaurunga AI ia rā mā te auau, te hōhonu, me te kapinga",
+      "trendTotal": "Kaute whānui",
+      "trendFrequency": "Auau",
+      "trendDepth": "Hōhonu",
+      "trendCoverage": "Kapinga",
+      "trendA11y": "Kua huri a {{metric}} mā {{change}}",
+      "distributionA11y": "Kauwhata auau o ngā kaute whakaurunga AI a ngā mema",
+      "distributionHeading": "Tohatanga kaute",
+      "userScoresHeading": "Ngā kaute a ia kaiwhakamahi",
+      "userLabel": "Kaiwhakamahi #{{index}}",
+      "userBreakdown": "Auau {{frequency}} · Hōhonu {{depth}} · Kapinga {{coverage}}",
+      "unavailableTitle": "Kāore e wātea ana te kaute whakaurunga AI",
+      "unavailableDescription": "Kāore e wātea ana ngā raraunga whakamahinga mō tēnei wā. Whakamātauria anō ā muri ake.",
+      "emptyTitle": "Kāore anō he raraunga whakaurunga AI",
+      "emptyDescription": "Ka puta ngā inenga whakaurunga ina kua whai rā torutoru tō tīma i te mahi AI.",
+      "distributionEmptyTitle": "Kāore anō he kaute mō ngā mema",
+      "distributionEmptyDescription": "Ka puta ngā kaute a ngā mema ina whakamahi ngā mema i ngā taputapu AI i tēnei wā."
     }
   },
   "integrations": {

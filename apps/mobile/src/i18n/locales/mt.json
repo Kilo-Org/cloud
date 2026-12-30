@@ -5479,6 +5479,33 @@
       "teamWorkflowTitle": "Fluss tax-xogħol tat-tim",
       "teamWorkflowDescription": "Qabbad Slack, Discord, jew Linear biex iġġib Kilo fil-fluss tax-xogħol tat-tim tiegħek.",
       "cloudAgentDescription": "Ibda sessjoni ta' Cloud Agent għax-xogħol ta' żvilupp tal-organizzazzjoni."
+    },
+    "aiAdoption": {
+      "title": "Adozzjoni tal-IA",
+      "heading": "Punteġġ tal-adozzjoni tal-IA",
+      "description": "Segwi kif il-membri tat-tim jintegraw l-IA fil-flussi tax-xogħol ta' kuljum tagħhom.",
+      "currentScore": "Punteġġ attwali",
+      "progressA11y": "Punteġġ attwali tal-adozzjoni tal-IA: {{score}}",
+      "viewPicker": "Vista tal-adozzjoni tal-IA",
+      "viewTimeline": "Kronoloġija",
+      "viewDistribution": "Distribuzzjoni",
+      "timelineA11y": "Punteġġ ta' kuljum tal-adozzjoni tal-IA skont il-frekwenza, il-fondità u l-kopertura",
+      "trendTotal": "Punteġġ ġenerali",
+      "trendFrequency": "Frekwenza",
+      "trendDepth": "Fondità",
+      "trendCoverage": "Kopertura",
+      "trendA11y": "Il-valur ta' {{metric}} nbidel b'{{change}}",
+      "distributionA11y": "Istogramma tal-punteġġi tal-adozzjoni tal-IA tal-membri",
+      "distributionHeading": "Distribuzzjoni tal-punteġġi",
+      "userScoresHeading": "Punteġġi individwali tal-utenti",
+      "userLabel": "Utent #{{index}}",
+      "userBreakdown": "Frekwenza {{frequency}} · Fondità {{depth}} · Kopertura {{coverage}}",
+      "unavailableTitle": "Il-punteġġ tal-adozzjoni tal-IA mhux disponibbli",
+      "unavailableDescription": "Id-data tal-użu mhix disponibbli għal dan il-perjodu. Erġa' pprova aktar tard.",
+      "emptyTitle": "Għad m'hemm l-ebda data tal-adozzjoni tal-IA",
+      "emptyDescription": "Il-metriċi tal-adozzjoni jidhru ladarba t-tim tiegħek ikollu ftit jiem ta' attività bl-IA.",
+      "distributionEmptyTitle": "Għad m'hemm l-ebda punteġġ tal-membri",
+      "distributionEmptyDescription": "Il-punteġġi tal-membri jidhru ladarba l-membri jużaw għodod tal-IA f'dan il-perjodu."
     }
   },
   "integrations": {

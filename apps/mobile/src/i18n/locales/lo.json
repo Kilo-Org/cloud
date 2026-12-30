@@ -5106,6 +5106,33 @@
       "teamWorkflowTitle": "ຂະບວນວຽກຂອງທີມ",
       "teamWorkflowDescription": "ເຊື່ອມຕໍ່ Slack, Discord, ຫຼື Linear ເພື່ອນຳ Kilo ເຂົ້າສູ່ຂະບວນວຽກຂອງທີມທ່ານ.",
       "cloudAgentDescription": "ເລີ່ມເຊສຊັນ Cloud Agent ສຳລັບວຽກການພັດທະນາຂອງອົງກອນ."
+    },
+    "aiAdoption": {
+      "title": "ການນຳໃຊ້ AI",
+      "heading": "ຄະແນນການນຳໃຊ້ AI",
+      "description": "ຕິດຕາມວິທີທີ່ສະມາຊິກທີມປະສົມປະສານ AI ເຂົ້າໃນຂະບວນວຽກປະຈຳວັນຂອງພວກເຂົາ.",
+      "currentScore": "ຄະແນນປັດຈຸບັນ",
+      "progressA11y": "ຄະແນນການນຳໃຊ້ AI ປັດຈຸບັນ: {{score}}",
+      "viewPicker": "ມຸມມອງການນຳໃຊ້ AI",
+      "viewTimeline": "ໄລຍະເວລາ",
+      "viewDistribution": "ການກະຈາຍ",
+      "timelineA11y": "ຄະແນນການນຳໃຊ້ AI ປະຈຳວັນ ຕາມຄວາມຖີ່, ຄວາມເລິກ ແລະ ຄວາມຄຸ້ມຄອງ",
+      "trendTotal": "ຄະແນນລວມ",
+      "trendFrequency": "ຄວາມຖີ່",
+      "trendDepth": "ຄວາມເລິກ",
+      "trendCoverage": "ຄວາມຄຸ້ມຄອງ",
+      "trendA11y": "{{metric}} ປ່ຽນແປງໂດຍ {{change}}",
+      "distributionA11y": "ຮິສໂຕກຣາມຂອງຄະແນນການນຳໃຊ້ AI ຂອງສະມາຊິກ",
+      "distributionHeading": "ການກະຈາຍຄະແນນ",
+      "userScoresHeading": "ຄະແນນຜູ້ໃຊ້ແຕ່ລະຄົນ",
+      "userLabel": "ຜູ້ໃຊ້ #{{index}}",
+      "userBreakdown": "ຄວາມຖີ່ {{frequency}} · ຄວາມເລິກ {{depth}} · ຄວາມຄຸ້ມຄອງ {{coverage}}",
+      "unavailableTitle": "ຄະແນນການນຳໃຊ້ AI ບໍ່ສາມາດໃຊ້ໄດ້",
+      "unavailableDescription": "ຂໍ້ມູນການນຳໃຊ້ບໍ່ສາມາດໃຊ້ໄດ້ສຳລັບໄລຍະເວລານີ້. ລອງໃໝ່ພາຍຫຼັງ.",
+      "emptyTitle": "ຍັງບໍ່ມີຂໍ້ມູນການນຳໃຊ້ AI",
+      "emptyDescription": "ເມຕຣິກການນຳໃຊ້ຈະປາກົດເມື່ອທີມຂອງທ່ານມີກິດຈະກຳ AI ສອງສາມມື້.",
+      "distributionEmptyTitle": "ຍັງບໍ່ມີຄະແນນສະມາຊິກ",
+      "distributionEmptyDescription": "ຄະແນນສະມາຊິກຈະປາກົດເມື່ອສະມາຊິກໃຊ້ເຄື່ອງມື AI ໃນໄລຍະເວລານີ້."
     }
   },
   "integrations": {

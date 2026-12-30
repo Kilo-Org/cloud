@@ -5287,6 +5287,33 @@
       "teamWorkflowTitle": "Timski radni tok",
       "teamWorkflowDescription": "Povežite Slack, Discord ili Linear kako biste Kilo unijeli u svoj timski radni tok.",
       "cloudAgentDescription": "Pokrenite sesiju Cloud Agent za razvojni rad organizacije."
+    },
+    "aiAdoption": {
+      "title": "Usvajanje AI-ja",
+      "heading": "Ocjena usvajanja AI-ja",
+      "description": "Pratite kako članovi tima uključuju AI u svoje svakodnevne radne tokove.",
+      "currentScore": "Trenutačna ocjena",
+      "progressA11y": "Trenutačna ocjena usvajanja AI-ja: {{score}}",
+      "viewPicker": "Prikaz usvajanja AI-ja",
+      "viewTimeline": "Vremenska crta",
+      "viewDistribution": "Raspodjela",
+      "timelineA11y": "Dnevna ocjena usvajanja AI-ja prema učestalosti, dubini i pokrivenosti",
+      "trendTotal": "Ukupna ocjena",
+      "trendFrequency": "Učestalost",
+      "trendDepth": "Dubina",
+      "trendCoverage": "Pokrivenost",
+      "trendA11y": "{{metric}} promijenila se za {{change}}",
+      "distributionA11y": "Histogram ocjena usvajanja AI-ja po članovima",
+      "distributionHeading": "Raspodjela ocjena",
+      "userScoresHeading": "Pojedinačne ocjene korisnika",
+      "userLabel": "Korisnik #{{index}}",
+      "userBreakdown": "Učestalost {{frequency}} · Dubina {{depth}} · Pokrivenost {{coverage}}",
+      "unavailableTitle": "Ocjena usvajanja AI-ja nije dostupna",
+      "unavailableDescription": "Podaci o potrošnji nisu dostupni za ovo razdoblje. Pokušajte ponovno kasnije.",
+      "emptyTitle": "Još nema podataka o usvajanju AI-ja",
+      "emptyDescription": "Metrike usvajanja pojavit će se nakon što vaš tim ima nekoliko dana aktivnosti s AI-jem.",
+      "distributionEmptyTitle": "Još nema ocjena članova",
+      "distributionEmptyDescription": "Ocjene članova pojavit će se nakon što članovi upotrijebe AI alate u ovom razdoblju."
     }
   },
   "integrations": {

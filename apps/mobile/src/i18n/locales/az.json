@@ -5191,6 +5191,33 @@
       "teamWorkflowTitle": "Komanda iş axını",
       "teamWorkflowDescription": "Kilo-nu komanda iş axınınıza gətirmək üçün Slack, Discord və ya Linear-ı qoşun.",
       "cloudAgentDescription": "Təşkilatın inkişaf işləri üçün Cloud Agent sessiyasına başlayın."
+    },
+    "aiAdoption": {
+      "title": "AI tətbiqi",
+      "heading": "AI tətbiqi balı",
+      "description": "Komanda üzvlərinin süni intellekti gündəlik iş axınlarına necə inteqrasiya etdiyini izləyin.",
+      "currentScore": "Cari bal",
+      "progressA11y": "Cari AI tətbiqi balı: {{score}}",
+      "viewPicker": "AI tətbiqi görünüşü",
+      "viewTimeline": "Zaman xətti",
+      "viewDistribution": "Paylanma",
+      "timelineA11y": "Tezlik, dərinlik və əhatə üzrə gündəlik AI tətbiqi balı",
+      "trendTotal": "Ümumi bal",
+      "trendFrequency": "Tezlik",
+      "trendDepth": "Dərinlik",
+      "trendCoverage": "Əhatə",
+      "trendA11y": "{{metric}} {{change}} qədər dəyişdi",
+      "distributionA11y": "Üzv AI tətbiqi ballarının histoqramı",
+      "distributionHeading": "Bal paylanması",
+      "userScoresHeading": "Fərdi istifadəçi balları",
+      "userLabel": "İstifadəçi #{{index}}",
+      "userBreakdown": "Tezlik {{frequency}} · Dərinlik {{depth}} · Əhatə {{coverage}}",
+      "unavailableTitle": "AI tətbiqi balı mövcud deyil",
+      "unavailableDescription": "Bu dövr üçün istifadə məlumatları mövcud deyil. Sonra yenidən cəhd edin.",
+      "emptyTitle": "Hələ AI tətbiqi məlumatı yoxdur",
+      "emptyDescription": "Komandanız bir neçə gün AI fəaliyyəti göstərdikdən sonra tətbiq göstəriciləri görünəcək.",
+      "distributionEmptyTitle": "Hələ üzv balları yoxdur",
+      "distributionEmptyDescription": "Üzvlər bu dövrdə AI alətlərindən istifadə etdikdən sonra üzv balları görünəcək."
     }
   },
   "integrations": {

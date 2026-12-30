@@ -5287,6 +5287,33 @@
       "teamWorkflowTitle": "Komandas darbplūsma",
       "teamWorkflowDescription": "Savienojiet Slack, Discord vai Linear, lai iekļautu Kilo jūsu komandas darbplūsmā.",
       "cloudAgentDescription": "Sāciet Cloud Agent sesiju organizācijas izstrādes darbam."
+    },
+    "aiAdoption": {
+      "title": "MI ieviešana",
+      "heading": "MI ieviešanas rādītājs",
+      "description": "Sekojiet, kā komandas dalībnieki integrē MI savā ikdienas darbplūsmā.",
+      "currentScore": "Pašreizējais rādītājs",
+      "progressA11y": "Pašreizējais MI ieviešanas rādītājs: {{score}}",
+      "viewPicker": "MI ieviešanas skats",
+      "viewTimeline": "Laika gaita",
+      "viewDistribution": "Sadale",
+      "timelineA11y": "Ikdienas MI ieviešanas rādītājs pēc biežuma, dziļuma un pārklājuma",
+      "trendTotal": "Kopējais rādītājs",
+      "trendFrequency": "Biežums",
+      "trendDepth": "Dziļums",
+      "trendCoverage": "Pārklājums",
+      "trendA11y": "{{metric}} mainījās par {{change}}",
+      "distributionA11y": "Dalībnieku MI ieviešanas rādītāju histogramma",
+      "distributionHeading": "Rādītāju sadale",
+      "userScoresHeading": "Atsevišķu lietotāju rādītāji",
+      "userLabel": "Lietotājs #{{index}}",
+      "userBreakdown": "Biežums {{frequency}} · Dziļums {{depth}} · Pārklājums {{coverage}}",
+      "unavailableTitle": "MI ieviešanas rādītājs nav pieejams",
+      "unavailableDescription": "Lietojuma dati šajā periodā nav pieejami. Mēģiniet vēlāk.",
+      "emptyTitle": "Vēl nav MI ieviešanas datu",
+      "emptyDescription": "Ieviešanas rādītāji parādīsies, kad jūsu komandai būs dažas dienas ar MI aktivitāti.",
+      "distributionEmptyTitle": "Vēl nav dalībnieku rādītāju",
+      "distributionEmptyDescription": "Dalībnieku rādītāji parādīsies, kad dalībnieki šajā periodā izmantos MI rīkus."
     }
   },
   "integrations": {

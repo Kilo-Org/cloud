@@ -99,6 +99,13 @@ export function ProfilesListScreen({
   // Wait for the stored organization before choosing the list context, so a
   // personal list never flashes before the organization list.
   const isListLoading = !isLoaded || isLoading;
+  // A manual refetch bypasses `enabled`, so both refresh gestures stay inert
+  // until the organization selection settles.
+  const refreshList = () => {
+    if (isLoaded) {
+      void refetch();
+    }
+  };
 
   const openNewProfile = () => {
     router.push(getNewProfilePath(stack));
@@ -145,7 +152,7 @@ export function ProfilesListScreen({
         refreshControl={
           <RefreshControl
             refreshing={isRefetching}
-            onRefresh={() => void refetch()}
+            onRefresh={refreshList}
             colors={[colors.mutedForeground]}
             tintColor={colors.mutedForeground}
           />
@@ -163,7 +170,7 @@ export function ProfilesListScreen({
             className="pt-0"
             title={listError.titleKey ? t(listError.titleKey) : undefined}
             message={listError.descriptionKey ? t(listError.descriptionKey) : undefined}
-            onRetry={listError.showRetry ? () => void refetch() : undefined}
+            onRetry={listError.showRetry ? refreshList : undefined}
             isRetrying={isRefetching}
           />
         )}

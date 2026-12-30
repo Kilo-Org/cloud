@@ -177,6 +177,30 @@ describe('ProfilesListScreen', () => {
     unmount();
   });
 
+  it('keeps refresh and retry inert while organization state is settling', async () => {
+    organizationState.isLoaded = false;
+    listState.isError = true;
+
+    const { renderer, unmount } = await mount();
+
+    expect(listCalls).toEqual([{ organizationId: 'org-1', options: { enabled: false } }]);
+
+    const scroll = findOne(renderer.root, 'ScrollView');
+    const refreshControl = scroll.props.refreshControl as { props: { onRefresh: () => void } };
+    act(() => {
+      refreshControl.props.onRefresh();
+    });
+    const queryError = findOne(renderer.root, 'QueryError');
+    const onRetry = (queryError.props as { onRetry?: () => void }).onRetry;
+    expect(onRetry).toBeTypeOf('function');
+    act(() => {
+      onRetry?.();
+    });
+    expect(refetchFn).not.toHaveBeenCalled();
+
+    unmount();
+  });
+
   it('enables the list query with the settled organization once organization state loads', async () => {
     const { unmount } = await mount();
 

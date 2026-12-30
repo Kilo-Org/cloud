@@ -8,10 +8,12 @@ import {
 
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
-import { code_indexing_search, code_indexing_manifest } from '@kilocode/db/schema';
+import { code_indexing_search, code_indexing_manifest, kilocode_users } from '@kilocode/db/schema';
+import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
+import { captureException } from '@sentry/nextjs';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { getTableName, sql } from 'drizzle-orm';
+import { eq, getTableName, sql } from 'drizzle-orm';
 import {
   assertSignedOrganizationScope,
   resolveOrganizationAccessAndFetchOrg,
@@ -38,6 +40,7 @@ import { getIndexStorage } from '@/lib/code-indexing/storage';
 import {
   CodebaseIndexingManifestResponseSchema,
   CodebaseIndexingSearchResponseSchema,
+  type SearchResult,
 } from '@/lib/code-indexing/types';
 import { getUserUUID, requireStaffAuthorityForRequest } from '@kilocode/web-shared/lib/user/server';
 
@@ -52,6 +55,7 @@ import {
   isCodeIndexingEnabled,
 } from '@/lib/code-indexing/availability.server';
 import { codeIndexingSsoContext } from '@/lib/code-indexing/uts';
+import { runAfterResponse } from '@/lib/after-response';
 import {
   trackCodeIndexingSearch,
   trackCodeIndexingDelete,
@@ -482,6 +486,74 @@ async function resolveOrganizationIdWithOverride(
   return await getCodeIndexOrganizationId(ctx, input, { actionClass: 'platform_read' });
 }
 
+function reportCodeIndexingSearchAuditFailure(error: unknown): void {
+  const errorName =
+    error instanceof Error && /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(error.name)
+      ? error.name
+      : 'UnknownError';
+  const errorCode =
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    typeof error.code === 'string' &&
+    /^[0-9A-Za-z_]{1,16}$/.test(error.code)
+      ? error.code
+      : undefined;
+  try {
+    captureException(new Error('Code indexing search audit write failed'), {
+      tags: {
+        operation: 'code_indexing_search_audit',
+        error_name: errorName,
+        ...(errorCode ? { error_code: errorCode } : {}),
+      },
+    });
+  } catch {
+    // Reporting is best-effort; a completed search is never failed by it.
+  }
+}
+
+/**
+ * Persists one search audit row after the response is sent. Locks the user row
+ * `FOR SHARE` in the insert's transaction so a concurrent account erasure's
+ * `FOR UPDATE` lock serializes with it; a missing or gone/deleting account is
+ * skipped so a deferred write never restores erased user data.
+ */
+async function persistCodeIndexingSearchAudit(input: {
+  organizationId: string;
+  kiloUserId: string;
+  query: string;
+  projectId: string;
+  path: string | undefined;
+  preferBranch: string | undefined;
+  fallbackBranch: string;
+  excludeFiles: string[];
+  results: SearchResult[];
+}): Promise<void> {
+  await db.transaction(async tx => {
+    const [subject] = await tx
+      .select({ blockedReason: kilocode_users.blocked_reason })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, input.kiloUserId))
+      .for('share')
+      .limit(1);
+    if (!subject || isGoneOrDeletingBlockedReason(subject.blockedReason)) return;
+
+    await tx.insert(code_indexing_search).values({
+      organization_id: input.organizationId,
+      kilo_user_id: input.kiloUserId,
+      query: input.query,
+      project_id: input.projectId,
+      metadata: {
+        results: input.results,
+        path: input.path,
+        preferBranch: input.preferBranch,
+        fallbackBranch: input.fallbackBranch,
+        excludeFiles: input.excludeFiles,
+      },
+    });
+  });
+}
+
 export const codeIndexingRouter = createTRPCRouter({
   search: codeIndexingProcedure
     .input(CodebaseIndexingSearchRequestSchema)
@@ -501,20 +573,6 @@ export const codeIndexingRouter = createTRPCRouter({
         excludeFiles: input.excludeFiles,
       });
 
-      await db.insert(code_indexing_search).values({
-        organization_id: organizationId,
-        kilo_user_id: ctx.user.id,
-        query: input.query,
-        project_id: input.projectId,
-        metadata: {
-          results: finalResults,
-          path: input.path,
-          preferBranch: input.preferBranch,
-          fallbackBranch: input.fallbackBranch,
-          excludeFiles: input.excludeFiles,
-        },
-      });
-
       trackCodeIndexingSearch({
         organizationId,
         userId: ctx.user.id,
@@ -527,6 +585,26 @@ export const codeIndexingRouter = createTRPCRouter({
         resultsCount: finalResults.length,
         hasResults: finalResults.length > 0,
       });
+
+      const auditInput = {
+        organizationId,
+        kiloUserId: ctx.user.id,
+        query: input.query,
+        projectId: input.projectId,
+        path: input.path,
+        preferBranch: input.preferBranch,
+        fallbackBranch: input.fallbackBranch,
+        excludeFiles: input.excludeFiles,
+        results: finalResults,
+      };
+      try {
+        await runAfterResponse(
+          () => persistCodeIndexingSearchAudit(auditInput),
+          reportCodeIndexingSearchAuditFailure
+        );
+      } catch (error) {
+        reportCodeIndexingSearchAuditFailure(error);
+      }
 
       return finalResults;
     }),

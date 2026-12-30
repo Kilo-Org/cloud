@@ -649,6 +649,7 @@ describe('useSecurityDismissDraft identity isolation', () => {
     act(() => {
       holder.current = TestRenderer.create(createElement(Probe, from));
     });
+    await flushAsync();
     act(() => {
       holder.current?.update(createElement(Probe, to));
     });

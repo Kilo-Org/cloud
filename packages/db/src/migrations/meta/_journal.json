@@ -4591,7 +4591,14 @@
       "idx": 655,
       "version": "7",
       "when": 1798688000000,
-      "tag": "0655_cli_sessions_v2_worktree_pr_refresh_index",
+      "tag": "0655_bouncer_credit_event_outbox_pending_due_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 656,
+      "version": "7",
+      "when": 1798689000000,
+      "tag": "0656_cli_sessions_v2_worktree_pr_refresh_index",
       "breakpoints": true
     }
   ]

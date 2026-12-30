@@ -5288,6 +5288,34 @@
           "method": "btree",
           "with": {}
         },
+        "IDX_bouncer_credit_event_outbox_pending_due": {
+          "name": "IDX_bouncer_credit_event_outbox_pending_due",
+          "columns": [
+            {
+              "expression": "coalesce(\"next_attempt_at\", '-infinity'::timestamptz)",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"bouncer_credit_event_outbox\".\"status\" = 'pending'",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
         "IDX_bouncer_credit_event_outbox_sending_reclaim": {
           "name": "IDX_bouncer_credit_event_outbox_sending_reclaim",
           "columns": [
@@ -7962,52 +7990,6 @@
             }
           ],
           "isUnique": false,
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_cli_sessions_v2_worktree_owner_org_pr_refresh": {
-          "name": "IDX_cli_sessions_v2_worktree_owner_org_pr_refresh",
-          "columns": [
-            {
-              "expression": "cloud_agent_worktree_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "kilo_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "(\"pr_link_verified_at\" IS NOT NULL) DESC",
-              "asc": true,
-              "isExpression": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "updated_at",
-              "asc": false,
-              "isExpression": false,
-              "nulls": "first"
-            },
-            {
-              "expression": "session_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"cli_sessions_v2\".\"parent_session_id\" IS NULL AND \"cli_sessions_v2\".\"cloud_agent_worktree_id\" IS NOT NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}

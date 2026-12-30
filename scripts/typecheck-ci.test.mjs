@@ -4812,6 +4812,7 @@ test('the shared Postgres job selects each suite from its own paths and database
   for (const path of [
     'packages/db/src/schema.ts',
     'packages/worker-utils/src/usage-id.ts',
+    'scripts/ci/prepare-postgres-test-db.mjs',
     '.github/workflows/ci.yml',
     'pnpm-lock.yaml',
   ]) {

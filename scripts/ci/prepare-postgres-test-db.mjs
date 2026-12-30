@@ -133,8 +133,16 @@ async function execute(config, plan) {
       return;
     }
     const source = quoteIdentifier(plan.source);
-    await waitForNoBackends(client, plan.source);
-    await client.query(`CREATE DATABASE ${target} TEMPLATE ${source}`);
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      await waitForNoBackends(client, plan.source);
+      try {
+        await client.query(`CREATE DATABASE ${target} TEMPLATE ${source}`);
+        return;
+      } catch (error) {
+        if (error?.code !== '55006' || attempt === 9) throw error;
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+    }
   } finally {
     await client.end();
   }

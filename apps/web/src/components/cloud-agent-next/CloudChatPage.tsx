@@ -830,6 +830,54 @@ export default function CloudChatPage({
     return byMessageId;
   }, [preparationAttempts]);
 
+  // A running preparation row already shows live progress inline, so the
+  // trailing progress row would repeat the same message beneath it.
+  const preparationRowShowsProgress = preparationAttempts.some(
+    attempt => attempt.status === 'running'
+  );
+  const visibleStatusIndicator =
+    (statusIndicator?.type === 'progress' && preparationRowShowsProgress) ||
+    isCommitSummaryRepresented(statusIndicator, commitsAfterMessage)
+      ? null
+      : statusIndicator;
+  // A chat created here shows what is known locally until its live transcript loads.
+  const {
+    failure: localFailure,
+    transcript: shownTranscript,
+    statusIndicator: slotStatusIndicator,
+    billingFailure: shownBillingFailure,
+  } = useLocalChatView({
+    localSession,
+    transcriptPhase,
+    live: {
+      staticMessages,
+      dynamicMessages,
+      pendingMessages,
+      sendingMessageIds,
+      statusIndicator: visibleStatusIndicator,
+      billingFailure,
+    },
+  });
+  // A failed row that a Retry re-sent stays hidden while the re-send is in
+  // flight and after it is accepted, also across a chat switch and a relaunch.
+  const resolvedDeliveryFailures = useAtomValue(manager.atoms.resolvedDeliveryFailures);
+  const supersededInFlightMessageIds = useAtomValue(manager.atoms.supersededInFlightMessageIds);
+  const shownMessages = useMemo(() => {
+    const messages = [...shownTranscript.staticMessages, ...shownTranscript.dynamicMessages];
+    if (resolvedDeliveryFailures.size === 0 && supersededInFlightMessageIds.size === 0) {
+      return messages;
+    }
+    return messages.filter(
+      message =>
+        !resolvedDeliveryFailures.has(message.info.id) &&
+        !supersededInFlightMessageIds.has(message.info.id)
+    );
+  }, [
+    shownTranscript.staticMessages,
+    shownTranscript.dynamicMessages,
+    resolvedDeliveryFailures,
+    supersededInFlightMessageIds,
+  ]);
   const {
     scrollContainerRef,
     messagesContentRef,
@@ -849,8 +897,7 @@ export default function CloudChatPage({
     chatTabActive,
     transcriptVisible,
     transcriptReady,
-    staticMessages,
-    dynamicMessages,
+    messages: shownMessages,
     hasOlderMessages,
     isLoadingOlderMessages,
     olderMessagesError,
@@ -1604,54 +1651,6 @@ export default function CloudChatPage({
   // free to pick their own model.
   const displayVariant = modelPickerLocked ? agentVariantOverride : sessionModels.selectedVariant;
   const displayAvailableVariants = modelPickerLocked ? [] : availableVariants;
-  // A running preparation row already shows live progress inline, so the
-  // trailing progress row would repeat the same message beneath it.
-  const preparationRowShowsProgress = preparationAttempts.some(
-    attempt => attempt.status === 'running'
-  );
-  const visibleStatusIndicator =
-    (statusIndicator?.type === 'progress' && preparationRowShowsProgress) ||
-    isCommitSummaryRepresented(statusIndicator, commitsAfterMessage)
-      ? null
-      : statusIndicator;
-  // A chat created here shows what is known locally until its live transcript loads.
-  const {
-    failure: localFailure,
-    transcript: shownTranscript,
-    statusIndicator: slotStatusIndicator,
-    billingFailure: shownBillingFailure,
-  } = useLocalChatView({
-    localSession,
-    transcriptPhase,
-    live: {
-      staticMessages,
-      dynamicMessages,
-      pendingMessages,
-      sendingMessageIds,
-      statusIndicator: visibleStatusIndicator,
-      billingFailure,
-    },
-  });
-  // A failed row that a Retry re-sent stays hidden while the re-send is in
-  // flight and after it is accepted, also across a chat switch and a relaunch.
-  const resolvedDeliveryFailures = useAtomValue(manager.atoms.resolvedDeliveryFailures);
-  const supersededInFlightMessageIds = useAtomValue(manager.atoms.supersededInFlightMessageIds);
-  const shownMessages = useMemo(() => {
-    const messages = [...shownTranscript.staticMessages, ...shownTranscript.dynamicMessages];
-    if (resolvedDeliveryFailures.size === 0 && supersededInFlightMessageIds.size === 0) {
-      return messages;
-    }
-    return messages.filter(
-      message =>
-        !resolvedDeliveryFailures.has(message.info.id) &&
-        !supersededInFlightMessageIds.has(message.info.id)
-    );
-  }, [
-    shownTranscript.staticMessages,
-    shownTranscript.dynamicMessages,
-    resolvedDeliveryFailures,
-    supersededInFlightMessageIds,
-  ]);
   const currentChatProgress =
     statusIndicator?.type === 'progress' && isCurrentSession && sessionIdFromParams
       ? { sessionId: sessionIdFromParams, message: statusIndicator.message }

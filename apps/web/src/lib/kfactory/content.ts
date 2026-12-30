@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { KFactoryBlobStore } from './blob-store';
 import type { KFactoryDatabase, KFactoryTransaction } from './database';
 import { contentVersions } from './schema';
+import { invalidateKFactoryTaskContentReads } from './task-content-reads';
 
 export class KFactoryContentUnavailableError extends Error {
   constructor() {
@@ -84,6 +85,7 @@ export async function discardPendingKFactoryContent(
   let discarded = 0;
   for (const row of claimedRows) {
     try {
+      invalidateKFactoryTaskContentReads({ store, ownerId, objectKey: row.objectKey });
       await store.delete(row.objectKey);
       await db
         .delete(contentVersions)
@@ -192,10 +194,15 @@ export async function cleanAbandonedKFactoryContent(
         inArray(contentVersions.state, ['pending', 'abandoned'])
       )
     )
-    .returning({ id: contentVersions.id, key: contentVersions.objectKey });
+    .returning({
+      id: contentVersions.id,
+      ownerId: contentVersions.ownerId,
+      key: contentVersions.objectKey,
+    });
 
   let deleted = 0;
   for (const row of abandoned) {
+    invalidateKFactoryTaskContentReads({ store, ownerId: row.ownerId, objectKey: row.key });
     await store.delete(row.key);
     await db.delete(contentVersions).where(eq(contentVersions.id, row.id));
     deleted++;

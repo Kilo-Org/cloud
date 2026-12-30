@@ -50,6 +50,62 @@ import { handoffRevisionOutputs, handoffRevisions, handoffs } from './handoff-sc
 
 jest.setTimeout(120_000);
 
+function queryText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'object' && value !== null && 'text' in value) {
+    const text = (value as { text?: unknown }).text;
+    return typeof text === 'string' ? text : '';
+  }
+  return '';
+}
+
+function trackPoolQueries(pool: pg.Pool) {
+  let count = 0;
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let acceptanceOverlappedPublication = false;
+  let nextId = 0;
+  const active = new Map<number, { publication: boolean; acceptance: boolean }>();
+  const originalQuery = pool.query.bind(pool) as unknown as (...args: unknown[]) => unknown;
+  pool.query = ((...args: unknown[]) => {
+    const text = queryText(args[0]);
+    const id = ++nextId;
+    const kind = {
+      publication:
+        text.includes('artifact_publications') && !text.includes('artifact_consumptions'),
+      acceptance: text.includes('artifact_acceptances'),
+    };
+    for (const activeKind of active.values()) {
+      if (
+        (kind.publication && activeKind.acceptance) ||
+        (kind.acceptance && activeKind.publication)
+      ) {
+        acceptanceOverlappedPublication = true;
+      }
+    }
+    active.set(id, kind);
+    count += 1;
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    return Promise.resolve(originalQuery(...args)).finally(() => {
+      active.delete(id);
+      inFlight -= 1;
+    });
+  }) as unknown as pg.Pool['query'];
+  return {
+    reset() {
+      count = 0;
+      inFlight = 0;
+      maxInFlight = 0;
+      acceptanceOverlappedPublication = false;
+      active.clear();
+    },
+    snapshot() {
+      return { count, maxInFlight, acceptanceOverlappedPublication };
+    },
+  };
+}
+
 function memoryStore(options: { failPutText?: string } = {}) {
   const objects = new Map<string, string>();
   const store: KFactoryBlobStore = {
@@ -262,15 +318,6 @@ type ObservedPoolQuery = {
 
 type QueryFunction = (...args: unknown[]) => Promise<unknown>;
 
-function queryText(first: unknown) {
-  if (typeof first === 'string') return first;
-  if (first && typeof first === 'object' && 'text' in first) {
-    const text = first.text;
-    if (typeof text === 'string') return text;
-  }
-  return '';
-}
-
 function observePoolQueries(pool: pg.Pool, delayMs: number) {
   const originalQuery = pool.query.bind(pool) as unknown as QueryFunction;
   const queries: ObservedPoolQuery[] = [];
@@ -316,11 +363,13 @@ describe('KFactory artifacts, handoffs and context links with real PostgreSQL', 
   let testDatabase: KFactoryTestDatabase | undefined;
   let pool: pg.Pool | undefined;
   let db: KFactoryDatabase;
+  let queryTracker!: ReturnType<typeof trackPoolQueries>;
 
   beforeAll(async () => {
     testDatabase = await createKFactoryTestDatabase('factory_handoffs_test');
     pool = testDatabase.pool;
     db = testDatabase.db;
+    queryTracker = trackPoolQueries(pool);
   });
 
   afterAll(async () => {
@@ -2202,5 +2251,230 @@ describe('KFactory artifacts, handoffs and context links with real PostgreSQL', 
     expect(emptyReadBack?.currentRevision.summary).toBe('empty outputs summary');
     expect(emptyReadBack?.currentRevision.notes).toBe('empty outputs notes');
     expect(emptyReadBack?.currentRevision.outputs).toEqual([]);
+  });
+
+  it('batches artifact consumers with bounded queries and overlapping publication and acceptance reads', async () => {
+    const { store } = memoryStore();
+    const ownerId = `handoff-owner-${randomUUID()}`;
+    const task = await createTask(db, store, ownerId, prdDrivenWorkflow, [
+      { id: 'A' },
+      { id: 'B' },
+      { id: 'C' },
+    ]);
+
+    const document = await createDocument(db, store, ownerId, task.id, {
+      name: 'contracts/batch.md',
+      role: 'contract',
+      content: 'contract batch v1',
+    });
+    const publicationV1 = await publishKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `publish-${randomUUID()}`,
+      input: { producerUnitId: 'A', documentRevisionId: document.currentRevision.id },
+    });
+    if (publicationV1.status !== 'applied') throw new Error('Expected applied v1 publication');
+
+    const pinB = await recordKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: publicationV1.response.id,
+      idempotencyKey: `consume-${randomUUID()}`,
+      input: { consumerUnitId: 'B', expectedConsumptionVersion: 0 },
+    });
+    const pinC = await recordKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: publicationV1.response.id,
+      idempotencyKey: `consume-${randomUUID()}`,
+      input: { consumerUnitId: 'C', expectedConsumptionVersion: 0 },
+    });
+    if (pinB.status !== 'applied' || pinC.status !== 'applied') {
+      throw new Error('Expected applied consumer pins');
+    }
+    const acceptedV1 = await acceptKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: publicationV1.response.id,
+      idempotencyKey: `accept-${randomUUID()}`,
+      input: { expectedVersion: 0 },
+    });
+    if (acceptedV1.status !== 'applied') throw new Error('Expected applied v1 acceptance');
+
+    const revised = await reviseDocument(
+      db,
+      store,
+      ownerId,
+      task.id,
+      document.id,
+      1,
+      'contract batch v2'
+    );
+    const publicationV2 = await publishKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `publish-${randomUUID()}`,
+      input: { producerUnitId: 'A', documentRevisionId: revised.currentRevision.id },
+    });
+    if (publicationV2.status !== 'applied') throw new Error('Expected applied v2 publication');
+    const acknowledged = await acknowledgeKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      consumptionId: pinB.response.id,
+      idempotencyKey: `ack-${randomUUID()}`,
+      input: {
+        publicationId: publicationV2.response.id,
+        expectedConsumptionVersion: 1,
+      },
+    });
+    if (acknowledged.status !== 'applied') throw new Error('Expected applied acknowledgment');
+
+    const missingPublicationId = randomUUID();
+    queryTracker.reset();
+    const batched = await getKFactoryArtifactConsumersBatch(db, ownerId, task.id, [
+      publicationV1.response.id,
+      publicationV2.response.id,
+      publicationV2.response.id,
+      missingPublicationId,
+    ]);
+    const stats = queryTracker.snapshot();
+    expect(stats.count).toBeLessThanOrEqual(5);
+    expect(stats.maxInFlight).toBeGreaterThanOrEqual(2);
+    expect(stats.acceptanceOverlappedPublication).toBe(true);
+    expect(batched.size).toBe(2);
+    expect(batched.has(missingPublicationId)).toBe(false);
+    const batchV1 = batched.get(publicationV1.response.id);
+    const batchV2 = batched.get(publicationV2.response.id);
+    expect(batchV1?.publication.acceptance).toMatchObject({
+      accepted: true,
+      status: 'accepted',
+      version: 1,
+    });
+    expect(batchV2?.publication.acceptance).toMatchObject({
+      accepted: false,
+      status: 'pending',
+      version: 0,
+    });
+    expect(batchV1?.affectedCount).toBe(0);
+    expect(
+      batchV1?.consumers.map(consumer => ({
+        unit: consumer.consumerUnitId,
+        relation: consumer.relation,
+        requiredAction: consumer.requiredAction,
+        acknowledged: consumer.acknowledged,
+      }))
+    ).toEqual([
+      { unit: 'B', relation: 'current', requiredAction: 'none', acknowledged: false },
+      { unit: 'C', relation: 'current', requiredAction: 'none', acknowledged: false },
+    ]);
+    expect(batchV2?.affectedCount).toBe(2);
+    expect(batchV2?.consumers.map(consumer => consumer.consumerUnitId)).toEqual(['B', 'C']);
+    expect(batchV2?.consumers[0]).toMatchObject({
+      affected: true,
+      relation: 'affected',
+      requiredAction: 'revalidate',
+      acknowledged: true,
+      acknowledgment: { publicationId: publicationV2.response.id, publicationVersion: 2 },
+      pinned: { publicationId: publicationV1.response.id, publicationVersion: 1 },
+      target: { publicationId: publicationV2.response.id, publicationVersion: 2 },
+    });
+    expect(batchV2?.consumers[1]).toMatchObject({
+      affected: true,
+      relation: 'affected',
+      requiredAction: 'revalidate',
+      acknowledged: false,
+      acknowledgment: null,
+    });
+
+    queryTracker.reset();
+    const affectedOnly = await getKFactoryArtifactConsumersBatch(
+      db,
+      ownerId,
+      task.id,
+      [publicationV1.response.id, publicationV2.response.id],
+      { affectedOnly: true }
+    );
+    expect(queryTracker.snapshot().count).toBeLessThanOrEqual(5);
+    expect(affectedOnly.get(publicationV1.response.id)).toMatchObject({
+      affectedCount: 0,
+      consumers: [],
+    });
+    expect(
+      affectedOnly
+        .get(publicationV2.response.id)
+        ?.consumers.map(consumer => consumer.consumerUnitId)
+    ).toEqual(['B', 'C']);
+
+    const repinB = await recordKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: publicationV2.response.id,
+      idempotencyKey: `consume-${randomUUID()}`,
+      input: { consumerUnitId: 'B', expectedConsumptionVersion: 1 },
+    });
+    if (repinB.status !== 'applied') throw new Error('Expected applied v2 repin');
+
+    const afterRepin = await getKFactoryArtifactConsumersBatch(db, ownerId, task.id, [
+      publicationV1.response.id,
+      publicationV2.response.id,
+    ]);
+    const afterRepinV1 = afterRepin.get(publicationV1.response.id);
+    const afterRepinV2 = afterRepin.get(publicationV2.response.id);
+    expect(afterRepinV1?.affectedCount).toBe(0);
+    expect(
+      afterRepinV1?.consumers.map(consumer => ({
+        unit: consumer.consumerUnitId,
+        relation: consumer.relation,
+        requiredAction: consumer.requiredAction,
+        pinned: consumer.pinned.publicationVersion,
+      }))
+    ).toEqual([
+      { unit: 'B', relation: 'ahead', requiredAction: 'none', pinned: 2 },
+      { unit: 'C', relation: 'current', requiredAction: 'none', pinned: 1 },
+    ]);
+    expect(afterRepinV2?.affectedCount).toBe(1);
+    expect(
+      afterRepinV2?.consumers.map(consumer => ({
+        unit: consumer.consumerUnitId,
+        relation: consumer.relation,
+        requiredAction: consumer.requiredAction,
+      }))
+    ).toEqual([
+      { unit: 'B', relation: 'current', requiredAction: 'none' },
+      { unit: 'C', relation: 'affected', requiredAction: 'revalidate' },
+    ]);
+
+    queryTracker.reset();
+    const empty = await getKFactoryArtifactConsumersBatch(db, ownerId, task.id, []);
+    expect(empty.size).toBe(0);
+    expect(queryTracker.snapshot().count).toBe(0);
+
+    const otherOwner = await getKFactoryArtifactConsumersBatch(
+      db,
+      `handoff-owner-${randomUUID()}`,
+      task.id,
+      [publicationV1.response.id, publicationV2.response.id]
+    );
+    expect(otherOwner.size).toBe(0);
+    const missingTask = await getKFactoryArtifactConsumersBatch(db, ownerId, randomUUID(), [
+      publicationV1.response.id,
+    ]);
+    expect(missingTask.size).toBe(0);
+
+    const single = await getKFactoryArtifactConsumers(
+      db,
+      ownerId,
+      task.id,
+      publicationV2.response.id
+    );
+    expect(single?.affectedCount).toBe(1);
+    expect(single?.consumers.map(consumer => consumer.consumerUnitId)).toEqual(['B', 'C']);
+    const missingSingle = await getKFactoryArtifactConsumers(
+      db,
+      ownerId,
+      task.id,
+      missingPublicationId
+    );
+    expect(missingSingle).toBeNull();
   });
 });

@@ -4,6 +4,7 @@ import { kilocode_users } from '@kilocode/db/schema';
 import { sql, eq, inArray } from 'drizzle-orm';
 import { isEmailBlacklistedByDomain } from '@kilocode/worker-utils/account-access';
 import { blockUsersAndCloseSockets, unblockedUserCondition } from '@/lib/user/block';
+import { isScriptDryRun } from '@/scripts/lib/dry-run';
 
 type UnblockedUser = {
   id: string;
@@ -15,7 +16,7 @@ const BLACKLIST_DOMAINS = blacklistDomainsEnv
   ? blacklistDomainsEnv.split('|').map((domain: string) => domain.trim())
   : [];
 
-const isDryRun = !process.argv.includes('--run-actually');
+const isDryRun = isScriptDryRun(process.argv, '--run-actually');
 
 async function backfillDomainBlockedUsers() {
   console.log('Starting backfill of domain-blocked users...');

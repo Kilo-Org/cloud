@@ -886,7 +886,7 @@ jobs:
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       needs.catalog-merge.outputs.gate == 'on' && needs.catalog-merge.outputs.upsert == 'true' &&
       needs.catalog-merge.outputs.catalog == 'true'
-    # Stays on GitHub-hosted ubuntu-latest: the CI wait can run 90 minutes, past the warm pool's 60-minute job watchdog.
+    # Stays on GitHub-hosted ubuntu-latest: the CI wait can run 90 minutes, past the 60-minute warm-pool watchdog and cold-spot maxRunDuration (3600s).
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 100
     outputs:

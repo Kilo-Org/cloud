@@ -135,10 +135,6 @@ const RepoDefaultsRowCell = memo(function RepoDefaultsRowCell({
   );
 });
 
-function ProfilesListFooter() {
-  return <View style={{ height: TAB_SCREEN_TRAILING_GAP }} pointerEvents="none" />;
-}
-
 export function ProfilesListScreen({
   stack,
   backFallback,
@@ -164,7 +160,7 @@ export function ProfilesListScreen({
     error,
     isRefetching,
     refetch,
-  } = useAgentProfileList(organizationId ?? undefined);
+  } = useAgentProfileList(organizationId ?? undefined, { enabled: isLoaded });
   // Reactive: a connectivity commit re-renders the error variant selection.
   const committedConnectivity = useCommittedConnectivityStatus();
   // An access outcome is terminal: naming it keeps the screen from reporting a
@@ -184,9 +180,13 @@ export function ProfilesListScreen({
   );
   // Wait for the stored organization before choosing the list context, so a
   // personal list never flashes before the organization list.
-  const isListLoading = !isLoaded || isLoading;
-
-  const retry = useCallback(() => void refetch(), [refetch]);
+  // A manual refetch bypasses `enabled`, so both refresh gestures stay inert
+  // until the organization selection settles.
+  const refreshList = useCallback(() => {
+    if (isLoaded) {
+      void refetch();
+    }
+  }, [isLoaded, refetch]);
 
   const openNewProfile = useCallback(() => {
     router.push(getNewProfilePath(stack));
@@ -266,7 +266,7 @@ export function ProfilesListScreen({
       className="pt-0"
       title={listError.titleKey ? t(listError.titleKey) : undefined}
       message={listError.descriptionKey ? t(listError.descriptionKey) : undefined}
-      onRetry={listError.showRetry ? retry : undefined}
+      onRetry={listError.showRetry ? refreshList : undefined}
       isRetrying={isRefetching}
     />
   ) : null;
@@ -274,13 +274,11 @@ export function ProfilesListScreen({
   const refreshControl = (
     <RefreshControl
       refreshing={isRefetching}
-      onRefresh={retry}
+      onRefresh={refreshList}
       colors={[colors.mutedForeground]}
       tintColor={colors.mutedForeground}
     />
   );
-
-  const hasRows = !isListLoading && sections.length > 0;
 
   return (
     <View className="flex-1 bg-background">
@@ -293,7 +291,7 @@ export function ProfilesListScreen({
           </IconButton>
         }
       />
-      {hasRows ? (
+      {isLoaded && !isLoading && sections.length > 0 ? (
         <View className="flex-1" style={frameStyle} onLayout={measureFrame}>
           <FlashList
             style={listStyle}
@@ -311,7 +309,9 @@ export function ProfilesListScreen({
                 <View className="pt-3" />
               )
             }
-            ListFooterComponent={<ProfilesListFooter />}
+            ListFooterComponent={
+              <View style={{ height: TAB_SCREEN_TRAILING_GAP }} pointerEvents="none" />
+            }
           />
         </View>
       ) : (
@@ -327,8 +327,8 @@ export function ProfilesListScreen({
               is never reported as a server fault, and a terminal code offers
               no Retry action. */}
           {errorBanner}
-          {!isError && isListLoading && <ProfileListSkeleton />}
-          {!isError && !isListLoading && sections.length === 0 && (
+          {!isError && (!isLoaded || isLoading) && <ProfileListSkeleton />}
+          {!isError && isLoaded && !isLoading && sections.length === 0 && (
             <EmptyState
               icon={SlidersHorizontal}
               title={t('profiles.emptyTitle')}

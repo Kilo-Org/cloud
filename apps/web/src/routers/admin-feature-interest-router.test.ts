@@ -105,17 +105,23 @@ describe('adminFeatureInterestRouter', () => {
       expect(query).toContain('timestamp >= now() - INTERVAL');
     }
 
-    const fallbackResult = await caller.detail({
-      slug: 'feature-one',
-      name: 'Feature One',
-      offset: 1,
-    });
-
     const lookback = `INTERVAL ${FEATURE_INTEREST_LOOKBACK_DAYS} DAY`;
     expect(listResult.leaderboardQuery).toContain(lookback);
     expect(listResult.bySlugQuery).toContain(lookback);
     expect(detailResult.usersQuery).toContain(lookback);
     expect(detailResult.countQuery).toBeUndefined();
+
+    invalidateFeatureInterestCache();
+    mockPosthogQuery.mockImplementation((name: string, query: string) => {
+      if (name === 'feature_interest_count') return Promise.resolve(ok([[2]]));
+      if (query.includes('OFFSET 1')) return Promise.resolve(ok([]));
+      return Promise.resolve(ok([['seed@example.test', 'Seed', null, null, '2026-01-01', 2]]));
+    });
+    const fallbackResult = await caller.detail({
+      slug: 'feature-one',
+      name: 'Feature One',
+      offset: 1,
+    });
     expect(fallbackResult.countQuery).toContain(lookback);
     expect(timelineResult.query).toContain('INTERVAL 8 WEEK');
     expect(listResult).toEqual(expect.objectContaining({ leaderboard: [], bySlug: [] }));
@@ -125,7 +131,11 @@ describe('adminFeatureInterestRouter', () => {
   });
 
   it('filters all HogQL queries with an explicit event allowlist instead of LIKE', async () => {
-    mockPosthogQuery.mockResolvedValue(ok());
+    mockPosthogQuery.mockImplementation((name: string, query: string) => {
+      if (name === 'feature_interest_count') return Promise.resolve(ok([[1]]));
+      if (query.includes('OFFSET 1')) return Promise.resolve(ok([]));
+      return Promise.resolve(ok([['seed@example.test', 'Seed', null, null, '2026-01-01', 2]]));
+    });
 
     const listResult = await caller.list();
     const timelineResult = await caller.timeline({ weeks: 8 });
@@ -165,12 +175,12 @@ describe('adminFeatureInterestRouter', () => {
     expect(FEATURE_INTEREST_DETAIL_MAX_LIMIT).toBe(1000);
 
     const defaultResult = await caller.detail({ slug: 'feature-one' });
-    expect(defaultResult.usersQuery).toContain('LIMIT 100');
+    expect(defaultResult.usersQuery).toContain(`LIMIT ${FEATURE_INTEREST_EXPORT_MAX_LIMIT}`);
     expect(defaultResult.usersQuery).toContain('OFFSET 0');
 
     const pagedResult = await caller.detail({ slug: 'feature-one', limit: 25, offset: 50 });
-    expect(pagedResult.usersQuery).toContain('LIMIT 25');
-    expect(pagedResult.usersQuery).toContain('OFFSET 50');
+    expect(pagedResult.usersQuery).toContain(`LIMIT ${FEATURE_INTEREST_EXPORT_MAX_LIMIT}`);
+    expect(pagedResult.usersQuery).toContain('OFFSET 0');
 
     await expect(
       caller.detail({ slug: 'feature-one', limit: FEATURE_INTEREST_DETAIL_MAX_LIMIT + 1 })
@@ -186,7 +196,8 @@ describe('adminFeatureInterestRouter', () => {
       slug: 'feature-one',
       limit: FEATURE_INTEREST_DETAIL_MAX_LIMIT,
     });
-    expect(maxResult.usersQuery).toContain(`LIMIT ${FEATURE_INTEREST_DETAIL_MAX_LIMIT}`);
+    expect(maxResult).toEqual(expect.objectContaining({ users: [], total_count: 0 }));
+    expect(mockPosthogQuery).toHaveBeenCalledTimes(1);
   });
 
   it('aggregates detail rows per email with a deterministic pagination order', async () => {
@@ -201,7 +212,7 @@ describe('adminFeatureInterestRouter', () => {
       slug: 'feature-one',
       name: 'Feature One',
       limit: 50,
-      offset: 100,
+      offset: 0,
     });
 
     expect(mockPosthogQuery).toHaveBeenCalledTimes(1);
@@ -233,8 +244,143 @@ describe('adminFeatureInterestRouter', () => {
     expect(result.usersQuery).toContain('argMax(properties.role, timestamp) as role');
     expect(result.usersQuery).toContain('max(timestamp) as signed_up_at');
     expect(result.usersQuery).toContain('ORDER BY signed_up_at DESC, email ASC');
-    expect(result.usersQuery).toContain('LIMIT 50');
-    expect(result.usersQuery).toContain('OFFSET 100');
+    expect(result.usersQuery).toContain(`LIMIT ${FEATURE_INTEREST_EXPORT_MAX_LIMIT}`);
+    expect(result.usersQuery).toContain('OFFSET 0');
+
+    const secondPage = await caller.detail({
+      slug: 'feature-one',
+      name: 'Feature One',
+      limit: 1,
+      offset: 1,
+    });
+    expect(secondPage.users).toEqual([
+      {
+        email: 'a@example.test',
+        name: 'A',
+        company: null,
+        role: null,
+        signed_up_at: '2026-01-02T00:00:00Z',
+      },
+    ]);
+    expect(mockPosthogQuery).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares one cached aggregate across pagination, limit changes, out-of-range pages, and export', async () => {
+    mockPosthogQuery.mockResolvedValue(
+      ok([
+        ['c@example.test', 'C', null, null, '2026-01-03T00:00:00Z', 3],
+        ['b@example.test', 'B', null, null, '2026-01-02T00:00:00Z', 3],
+        ['a@example.test', 'A', null, null, '2026-01-01T00:00:00Z', 3],
+      ])
+    );
+
+    const firstPage = await caller.detail({
+      slug: 'feature-one',
+      name: 'Feature One',
+      limit: 2,
+      offset: 0,
+    });
+    const secondPage = await caller.detail({
+      slug: 'feature-one',
+      name: 'Feature One',
+      limit: 2,
+      offset: 1,
+    });
+    const outOfRange = await caller.detail({
+      slug: 'feature-one',
+      name: 'Feature One',
+      limit: 10,
+      offset: 10,
+    });
+    const exported = await caller.exportDetail({ slug: 'feature-one', name: 'Feature One' });
+
+    expect(mockPosthogQuery).toHaveBeenCalledTimes(1);
+    expect(mockPosthogQuery.mock.calls.map(([name]) => name)).toEqual(['feature_interest_users']);
+    expect(firstPage.users).toHaveLength(2);
+    expect(secondPage.users).toHaveLength(2);
+    expect(outOfRange.users).toEqual([]);
+    expect(outOfRange.total_count).toBe(3);
+    expect(outOfRange.countQuery).toBeUndefined();
+    expect(exported.users).toHaveLength(3);
+    expect(exported.total_count).toBe(3);
+  });
+
+  it('serves overlapping pages of a truncated scope through a page-keyed overflow query', async () => {
+    mockPosthogQuery.mockImplementation((_name: string, query: string) => {
+      if (query.includes('OFFSET 1')) {
+        return Promise.resolve(
+          ok([
+            ['b@example.test', 'B', null, null, '2026-01-02T00:00:00Z', 5],
+            ['c@example.test', 'C', null, null, '2026-01-01T00:00:00Z', 5],
+          ])
+        );
+      }
+      return Promise.resolve(
+        ok([
+          ['a@example.test', 'A', null, null, '2026-01-03T00:00:00Z', 5],
+          ['b@example.test', 'B', null, null, '2026-01-02T00:00:00Z', 5],
+        ])
+      );
+    });
+
+    const page = await caller.detail({
+      slug: 'truncated',
+      name: 'Truncated',
+      limit: 2,
+      offset: 1,
+    });
+
+    expect(mockPosthogQuery.mock.calls.map(([name]) => name)).toEqual([
+      'feature_interest_users',
+      'feature_interest_users',
+    ]);
+    expect(page.users).toEqual([
+      {
+        email: 'b@example.test',
+        name: 'B',
+        company: null,
+        role: null,
+        signed_up_at: '2026-01-02T00:00:00Z',
+      },
+      {
+        email: 'c@example.test',
+        name: 'C',
+        company: null,
+        role: null,
+        signed_up_at: '2026-01-01T00:00:00Z',
+      },
+    ]);
+    expect(page.total_count).toBe(5);
+    expect(page.usersQuery).toContain('LIMIT 2');
+    expect(page.usersQuery).toContain('OFFSET 1');
+
+    await caller.detail({
+      slug: 'truncated',
+      name: 'Truncated',
+      limit: 2,
+      offset: 1,
+    });
+    expect(mockPosthogQuery).toHaveBeenCalledTimes(2);
+  });
+
+  it('matches exact JSON array members and does not LIKE-escape slug equality literals', async () => {
+    mockPosthogQuery.mockResolvedValue(ok());
+
+    await caller.detail({ slug: 'slug', name: 'Feature One' });
+    const nameQuery = mockPosthogQuery.mock.calls[0]?.[1] ?? '';
+    expect(nameQuery).toContain(
+      String.raw`has(JSONExtractArrayRaw(properties, 'features'), '"Feature One"')`
+    );
+    expect(nameQuery).not.toContain('LIKE');
+
+    await caller.detail({ slug: "slug_100%'s\\ok" });
+    const slugQuery = mockPosthogQuery.mock.calls[1]?.[1] ?? '';
+    expect(slugQuery).toContain(String.raw`properties.feature_slug = 'slug_100%\'s\\ok'`);
+    expect(slugQuery).not.toContain('\\%');
+    expect(slugQuery).not.toContain('\\_');
+    expect(slugQuery).toContain(
+      String.raw`has(JSONExtractArrayRaw(properties, 'features'), '"slug_100%\'s\\\\ok"')`
+    );
   });
 
   it('exports all matching unique signups in one windowed query', async () => {
@@ -268,9 +414,11 @@ describe('adminFeatureInterestRouter', () => {
   });
 
   it('falls back to a matching count query for an out-of-range page', async () => {
-    mockPosthogQuery.mockImplementation((name: string) =>
-      Promise.resolve(name === 'feature_interest_count' ? ok([[42]]) : ok([]))
-    );
+    mockPosthogQuery.mockImplementation((name: string, query: string) => {
+      if (name === 'feature_interest_count') return Promise.resolve(ok([[42]]));
+      if (query.includes('OFFSET 200')) return Promise.resolve(ok([]));
+      return Promise.resolve(ok([['seed@example.test', 'Seed', null, null, '2026-01-01', 42]]));
+    });
 
     const result = await caller.detail({
       slug: 'feature-one',
@@ -279,6 +427,7 @@ describe('adminFeatureInterestRouter', () => {
     });
 
     expect(mockPosthogQuery.mock.calls.map(([name]) => name)).toEqual([
+      'feature_interest_users',
       'feature_interest_users',
       'feature_interest_count',
     ]);
@@ -291,7 +440,10 @@ describe('adminFeatureInterestRouter', () => {
     expect(result.countQuery).toContain(
       `timestamp >= now() - INTERVAL ${FEATURE_INTEREST_LOOKBACK_DAYS} DAY`
     );
-    expect(result.countQuery).toContain(`properties.features LIKE '%Feature One%'`);
+    expect(result.countQuery).toContain(
+      String.raw`has(JSONExtractArrayRaw(properties, 'features'), '"Feature One"')`
+    );
+    expect(result.countQuery).not.toContain('LIKE');
   });
 
   it('surfaces users query failures while preserving error behavior', async () => {
@@ -307,7 +459,11 @@ describe('adminFeatureInterestRouter', () => {
 
   it('surfaces fallback count query failures while preserving error behavior', async () => {
     const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
-    mockPosthogQuery.mockResolvedValueOnce(ok()).mockResolvedValueOnce(errorResult());
+    mockPosthogQuery.mockImplementation((name: string, query: string) => {
+      if (name === 'feature_interest_count') return Promise.resolve(errorResult());
+      if (query.includes('OFFSET 10')) return Promise.resolve(ok([]));
+      return Promise.resolve(ok([['seed@example.test', 'Seed', null, null, '2026-01-01', 2]]));
+    });
 
     await expect(caller.detail({ slug: 'feature-one', offset: 10 })).rejects.toMatchObject({
       code: 'INTERNAL_SERVER_ERROR',

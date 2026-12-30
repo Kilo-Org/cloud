@@ -47,6 +47,24 @@ const { openSettings, setLiveActivityEnabled, liveActivityEnabled, systemAllowsL
     liveActivityEnabled: vi.fn(() => true),
     systemAllowsLiveActivities: vi.fn(() => true),
   }));
+const invalidateSystemSwitchCache = vi.hoisted(() => vi.fn());
+const lifecycle = vi.hoisted(() => {
+  let active = true;
+  const listeners = new Set<() => void>();
+  return {
+    isActive: () => active,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    setActive: (next: boolean) => {
+      active = next;
+      for (const listener of listeners) {
+        listener();
+      }
+    },
+  };
+});
 
 vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'ActivityIndicator' }));
 vi.mock('react-native', () => ({
@@ -74,6 +92,7 @@ vi.mock('@/lib/hooks/use-live-activity-preference', () => ({
   }),
 }));
 vi.mock('@/glanceable-ios/system-switch', () => ({
+  invalidateLiveActivitiesSystemSwitchCache: invalidateSystemSwitchCache,
   liveActivitiesAllowedBySystem: () => systemAllowsLiveActivities(),
 }));
 vi.mock('expo-notifications', () => ({
@@ -186,7 +205,14 @@ vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/lib/auth/auth-context', () => ({
   useAuth: () => ({ hasSession: true, token: 'auth-token' }),
 }));
-vi.mock('@/lib/hooks/use-app-lifecycle', () => ({ useAppLifecycle: () => ({ isActive: true }) }));
+vi.mock('@/lib/hooks/use-app-lifecycle', async () => {
+  const { useSyncExternalStore } = await import('react');
+  return {
+    useAppLifecycle: () => ({
+      isActive: useSyncExternalStore(lifecycle.subscribe, lifecycle.isActive),
+    }),
+  };
+});
 vi.mock('@/lib/hooks/use-language-preference', () => ({ getResolvedLanguage: () => 'en' }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({
@@ -243,6 +269,10 @@ vi.mock('@/lib/trpc', () => ({
   }),
 }));
 vi.mock('@/lib/utils', () => ({ cn: (...args: unknown[]) => args.filter(Boolean).join(' ') }));
+
+beforeEach(() => {
+  lifecycle.setActive(true);
+});
 
 type R = ReactTestRenderer;
 type I = ReactTestInstance;
@@ -1388,6 +1418,59 @@ describe('NotificationsScreen enable flow', () => {
       await waitFor(() => registerForPushNotifications.mock.calls.length > 0, 200);
       expect(requestPermissionsAsync).toHaveBeenCalledTimes(1);
       expect(registerForPushNotifications).toHaveBeenCalledTimes(1);
+    } finally {
+      unmount();
+    }
+  });
+});
+
+describe('NotificationsScreen live activity system switch cache', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    lifecycle.setActive(true);
+    getNotificationPermissionStatus.mockResolvedValue('granted');
+    getDevicePushToken.mockResolvedValue('device-token');
+    pushTokensQueryFn.mockResolvedValue([{ token: 'device-token', platform: 'ios' }]);
+    prefsQueryFn.mockResolvedValue(fullPrefs());
+    setPreferenceMutationFn.mockResolvedValue({});
+    registerTokenMutationFn.mockResolvedValue({ success: true });
+  });
+
+  it('invalidates the cached system switch before the mount read', async () => {
+    const { renderer, unmount } = await renderScreen();
+    try {
+      await waitForEnabledSwitch(renderer, 'Agent updates');
+      expect(invalidateSystemSwitchCache).toHaveBeenCalled();
+      expect(systemAllowsLiveActivities).toHaveBeenCalled();
+      expect(invalidateSystemSwitchCache.mock.invocationCallOrder[0]).toBeLessThan(
+        systemAllowsLiveActivities.mock.invocationCallOrder[0] ?? Infinity
+      );
+    } finally {
+      unmount();
+    }
+  });
+
+  it('invalidates the cached system switch before re-reading on foreground return', async () => {
+    systemAllowsLiveActivities.mockReturnValueOnce(true).mockReturnValueOnce(false);
+    const { renderer, unmount } = await renderScreen();
+    try {
+      await waitForEnabledSwitch(renderer, 'Agent updates');
+      const invalidationsAtMount = invalidateSystemSwitchCache.mock.calls.length;
+      const readsAtMount = systemAllowsLiveActivities.mock.calls.length;
+
+      act(() => {
+        lifecycle.setActive(false);
+      });
+      act(() => {
+        lifecycle.setActive(true);
+      });
+
+      expect(invalidateSystemSwitchCache.mock.calls.length).toBeGreaterThan(invalidationsAtMount);
+      expect(systemAllowsLiveActivities.mock.calls.length).toBeGreaterThan(readsAtMount);
+      const lastInvalidation =
+        invalidateSystemSwitchCache.mock.invocationCallOrder.at(-1) ?? Infinity;
+      const lastRead = systemAllowsLiveActivities.mock.invocationCallOrder.at(-1) ?? -Infinity;
+      expect(lastInvalidation).toBeLessThan(lastRead);
     } finally {
       unmount();
     }

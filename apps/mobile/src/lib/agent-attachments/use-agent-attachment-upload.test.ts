@@ -1486,6 +1486,36 @@ describe('restoreFileParts — releasing displaced admitted uploads', () => {
     renderer.unmount();
   });
 
+  it('does not release restored markers, data URIs, or relative paths', async () => {
+    armAdmittedUploads([
+      'cloud-agent/msg-marker/marker.pdf',
+      `data:text/plain;base64,${'A'.repeat(1100)}`,
+      'relative/dir/relative.pdf',
+    ]);
+    const renderer = await mountHook();
+    await act(async () => {
+      await hookApi().addCandidates([
+        { name: 'marker.pdf', uri: 'file:///cache/marker.pdf' },
+        { name: 'data.pdf', uri: 'file:///cache/data.pdf' },
+        { name: 'relative.pdf', uri: 'file:///cache/relative.pdf' },
+      ]);
+    });
+
+    await act(async () => {
+      hookApi().restoreFileParts([
+        {
+          filename: 'restored.pdf',
+          mime: 'application/pdf',
+          url: 'cloud-agent://msg-restored/restored.pdf',
+        },
+      ]);
+      await settle();
+    });
+
+    expect(hoisted.releasePendingUploads).not.toHaveBeenCalled();
+    renderer.unmount();
+  });
+
   it('releases only the credential-free key from a canonical signed URL', async () => {
     armAdmittedUploads([
       'https://r2.example.com/bucket/user-2/cloud-agent/msg-signed/signed.pdf?expires=3600&opaque=fixture',

@@ -365,6 +365,19 @@ function releasableObjectKey(value: string): string | undefined {
   if (withoutQueryHash === '') {
     return undefined;
   }
+  // A `cloud-agent://` restored marker is an admission reference, not an R2 key.
+  if (CLOUD_AGENT_RESTORE_URL.test(withoutQueryHash)) {
+    return undefined;
+  }
+  const isHttpUrl = /^https?:\/\//i.test(withoutQueryHash);
+  if (
+    !isHttpUrl &&
+    (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(withoutQueryHash) ||
+      withoutQueryHash.startsWith('/') ||
+      withoutQueryHash.startsWith('cloud-agent/'))
+  ) {
+    return undefined;
+  }
   const cloudKey = /(?:^|\/)([^/]+)\/cloud-agent\/([^/]+)\/([^/]+)$/.exec(withoutQueryHash);
   if (cloudKey) {
     const userId = cloudKey[1];
@@ -374,7 +387,16 @@ function releasableObjectKey(value: string): string | undefined {
       return `${userId}/cloud-agent/${messageUuid}/${filename}`;
     }
   }
-  if (withoutQueryHash.includes('://') || withoutQueryHash.startsWith('/')) {
+  if (isHttpUrl) {
+    return undefined;
+  }
+  // Require a full R2 object key rather than a relative restored path. Legacy
+  // keys with more than four segments remain releasable.
+  const segments = withoutQueryHash.split('/');
+  if (
+    segments.length < 4 ||
+    segments.some(segment => segment === '' || segment === '.' || segment === '..')
+  ) {
     return undefined;
   }
   return withoutQueryHash;

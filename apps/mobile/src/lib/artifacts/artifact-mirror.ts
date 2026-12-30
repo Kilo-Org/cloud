@@ -329,7 +329,7 @@ function writeManifest(root: Directory, bytes: string, existingBytes?: string | 
     if (target.exists && target.textSync() === bytes) {
       return;
     }
-  } else if (existingBytes === bytes) {
+  } else if (existingBytes === bytes && target.exists) {
     return;
   }
 

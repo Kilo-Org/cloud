@@ -693,6 +693,26 @@ describe('applyArtifactSnapshot', () => {
     expect(fakeFs.readFile(MANIFEST_URI)).toBe(JSON.stringify(snapshot));
   });
 
+  it('rewrites the index when supplied existing bytes match but the file is gone', () => {
+    const snapshot = snapshotOf([{ id: 's1', files: ['f1'] }]);
+    applyArtifactSnapshot(snapshot);
+    const existingBytes = fakeFs.readFile(MANIFEST_URI);
+    if (existingBytes === undefined) {
+      throw new Error('manifest was not written');
+    }
+    fakeFs.remove(MANIFEST_URI);
+
+    expect(
+      applyArtifactSnapshot(snapshot, {
+        forceRepair: true,
+        existingBytes,
+        preparedBytes: existingBytes,
+      })
+    ).toBe(false);
+
+    expect(fakeFs.readFile(MANIFEST_URI)).toBe(existingBytes);
+  });
+
   it('is idempotent: a second identical snapshot touches nothing', () => {
     const snapshot = snapshotOf([{ id: 's1', files: ['f1'] }, { id: 's2' }]);
     expect(applyArtifactSnapshot(snapshot)).toBe(true);

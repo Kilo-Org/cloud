@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   FORWARDED_UPSTREAM_HEADERS,
+  INFERENCE_BODY_LIMIT,
   RETRY_HEADERS,
   SECURE_PROXY_BODY_KEY,
+  SECURE_PROXY_MAX_REQUEST_BYTES,
   SecureProxyRequestBodySchema,
   UPSTREAM_STREAMING_PROTECTION_HEADERS,
   buildUpstreamOutputHeaders,
@@ -10,6 +12,14 @@ import {
   isPublicIp,
   normalizeUpstreamHostname,
 } from './index';
+
+describe('inference body limit', () => {
+  it('shares the gateway limit and derives the secure proxy headroom from it', () => {
+    expect(INFERENCE_BODY_LIMIT).toEqual({ maxBytes: 64 * 1024 * 1024, deadlineMs: 120_000 });
+    expect(SECURE_PROXY_MAX_REQUEST_BYTES).toBe(65 * 1024 * 1024);
+    expect(SECURE_PROXY_MAX_REQUEST_BYTES).toBe(INFERENCE_BODY_LIMIT.maxBytes + 1024 * 1024);
+  });
+});
 
 describe('forwarded upstream response headers', () => {
   it('derives the allowlist from the retry headers', () => {

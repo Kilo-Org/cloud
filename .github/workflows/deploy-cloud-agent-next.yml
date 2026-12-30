@@ -108,6 +108,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' && inputs.pinned_version_id == '' }}
@@ -126,6 +132,9 @@ jobs:
           BLACKSMITH_VM_ID: ''
         with:
           ref: ${{ inputs.source_sha || github.sha }}
+          # Runtime source resolution walks main history for runtime input paths.
+          fetch-depth: 0
+          filter: blob:none
           # No step here pushes, and an install script can read .git/config.
           persist-credentials: false
 
@@ -192,17 +201,33 @@ jobs:
           path: .wrangler/runtime-deploy-workflow
           persist-credentials: false
 
+      - name: Resolve runtime source SHA
+        id: runtime_source
+        if: inputs.pinned_version_id == ''
+        working-directory: services/cloud-agent-next
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          if [ ! -f scripts/prepare-runtime-deploy.ts ] && [ ! -f runtime-targets.json ]; then
+            echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          sha=$(node "$GITHUB_WORKSPACE/.wrangler/runtime-deploy-workflow/services/cloud-agent-next/scripts/resolve-runtime-source-sha.mjs" --repo "$GITHUB_WORKSPACE" "$SOURCE_SHA")
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
       - name: Wait for the pinned runtime publisher before minting credentials
         if: inputs.pinned_version_id == ''
         working-directory: services/cloud-agent-next
         env:
           SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+          RUNTIME_SOURCE_SHA: ${{ steps.runtime_source.outputs.sha }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           if [ -f scripts/prepare-runtime-deploy.ts ] || [ -f runtime-targets.json ]; then
             tooling="$GITHUB_WORKSPACE/.wrangler/runtime-deploy-workflow"
             pnpm --dir "$tooling" install --frozen-lockfile --ignore-scripts --filter 'cloud-agent-next...'
-            pnpm --dir "$tooling/services/cloud-agent-next" exec tsx scripts/wait-for-runtime-publication.ts "$SOURCE_SHA"
+            pnpm --dir "$tooling/services/cloud-agent-next" exec tsx scripts/wait-for-runtime-publication.ts "$SOURCE_SHA" "$RUNTIME_SOURCE_SHA"
           fi
 
       - name: Get a runtime token from STS
@@ -232,6 +257,7 @@ jobs:
         working-directory: services/cloud-agent-next
         env:
           SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+          RUNTIME_SOURCE_SHA: ${{ steps.runtime_source.outputs.sha }}
           TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
           RUNTIME_R2_ACCOUNT_ID: ${{ vars.CLOUD_AGENT_RUNTIME_ACCOUNT_ID }}
           RUNTIME_R2_BUCKET: ${{ vars.CLOUD_AGENT_RUNTIME_BUCKET }}

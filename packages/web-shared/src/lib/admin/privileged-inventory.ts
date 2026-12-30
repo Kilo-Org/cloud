@@ -602,6 +602,13 @@ const restEntries: PrivilegedInventoryEntry[] = [
     target: 'none',
   },
   {
+    id: 'rest.admin.ossSponsorships',
+    surface: 'rest',
+    route: '/admin/api/oss-sponsorships*',
+    read: 'platform_read',
+    target: 'organization',
+  },
+  {
     id: 'rest.private.users',
     surface: 'rest',
     route: '/api/private/users*',
@@ -906,7 +913,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     file: 'apps/web/src/lib/abuse/block-blacklisted-domains.ts',
     actionClass: 'sensitive_write',
     surface: 'rest',
-    reads: [{ snippet: 'eq(kilocode_users.is_admin,false)', use: 'target_metadata' }],
+    reads: [{ snippet: 'return sql`${kilocode_users.is_admin}=false`;', use: 'target_metadata' }],
   },
   {
     id: 'internal.abuse.bulkBlock',
@@ -1144,6 +1151,15 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     actionClass: 'platform_read',
     surface: 'trpc',
     reads: [{ snippet: 'if(!ctx.user.is_admin)', use: 'grant', guard: 'requireStaffAuthority' }],
+  },
+  {
+    // Staff admissions depend on the procedure path and audit state; this
+    // read only declines to share a pending membership check, never grants.
+    id: 'internal.routers.sidebarPrefetchAccess',
+    file: 'apps/web/src/routers/sidebar-prefetch-access.ts',
+    actionClass: 'support_read',
+    surface: 'trpc',
+    reads: [{ snippet: 'return!ctx.user.is_admin;', use: 'prefilter' }],
   },
   {
     id: 'internal.routers.codeIndexing',

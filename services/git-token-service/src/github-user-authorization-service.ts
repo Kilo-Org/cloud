@@ -50,11 +50,11 @@ import {
   createGitHubCommitSignerFromEnv,
   type KmsCommitSigner,
 } from './github-commit-signing-kms.js';
+import { logPersonalCommitSigningAllowlistUnavailable } from './github-personal-commit-signing.js';
 import {
   buildPersonalCommitSigningMembershipQuery,
-  logPersonalCommitSigningAllowlistUnavailable,
-} from './github-personal-commit-signing.js';
-import { resolveGitHubPersonalCommitSigningAllowlist } from '@kilocode/worker-utils/personal-commit-signing';
+  resolveGitHubPersonalCommitSigningAllowlist,
+} from '@kilocode/worker-utils/personal-commit-signing';
 
 export type GitAuthorConfig = {
   name: string;

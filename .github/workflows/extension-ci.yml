@@ -37,14 +37,20 @@ jobs:
       pull-requests: read
       actions: read
     outputs:
-      extension: ${{ inputs.force_full || steps.filter.outputs.extension == 'true' || steps.workspaces.outputs.extension == 'true' }}
+      # Path-filter only, deliberately not the changed-workspaces detector:
+      # that detector is workspace-granular and selects the extension for
+      # every apps/web change through packages/trpc, including UI-only edits
+      # the extension never reads. `verify` therefore runs only when the
+      # extension, its runtime packages, the tRPC declaration inputs (the web
+      # routers and packages/trpc), the install inputs or this workflow
+      # changed. `workflow_call` with force_full (the ci.yml main-push and
+      # merge-group full inventory) is untouched.
+      extension: ${{ inputs.force_full || steps.filter.outputs.extension == 'true' || (github.event_name == 'merge_group' && steps.base.outputs.base_sha == '') }}
       # What the Chrome e2e shards read. The bundle holds the extension, the two
       # workspace packages it imports at run time and the install inputs; the
       # web sources reach it as declarations only, which `verify` typechecks.
-      # The workspace answer is not part of this gate: the affected detector
-      # selects the extension for a web-source change as well, because the tRPC
-      # declaration program reads the web routers, and that selection would
-      # start the shards for an input the bundle cannot observe.
+      # Pure web/tRPC-only edits never match it, so the shards skip on every
+      # event while every real bundle input starts them, including on merge_group.
       extension_e2e: ${{ inputs.force_full || steps.filter.outputs.extension_e2e == 'true' || steps.cloud_agent_sdk_runtime.outputs.runtime == 'true' || (github.event_name == 'merge_group' && steps.base.outputs.base_sha == '') }}
     steps:
       # Shallow blobless checkout (fetch-depth: 2) already carries HEAD, HEAD^1,
@@ -129,14 +135,6 @@ jobs:
           # fetches below need no token.
           persist-credentials: false
 
-      - name: Setup pnpm
-        uses: ./.github/actions/ci-tools
-        with:
-          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
-
-      - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
-
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
@@ -188,79 +186,11 @@ jobs:
           fi
           echo "base_sha=$base" >> "$GITHUB_OUTPUT"
 
-      # dorny/paths-filter has no built-in retry: one dropped connection to
-      # api.github.com ("other side closed" while listing the PR's changed
-      # files) fails the step and, with it, every check that needs this job.
-      # The first attempt is allowed to fail so the retry below absorbs
-      # transient resets; a persistent failure still fails the job.
-      - name: Detect dependency-input changes
-        id: filter_resources
-        if: steps.main_reuse.outputs.reused != 'true' && !inputs.force_full
-        continue-on-error: true
-        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
-        with:
-          filters: |
-            resources:
-              - 'pnpm-lock.yaml'
-              - 'pnpm-workspace.yaml'
-              - 'patches/**'
-      - name: Detect dependency-input changes (retry)
-        id: filter_resources_retry
-        if: steps.filter_resources.outcome == 'failure' && !inputs.force_full
-        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
-        with:
-          filters: |
-            resources:
-              - 'pnpm-lock.yaml'
-              - 'pnpm-workspace.yaml'
-              - 'patches/**'
-
-      # dorny/paths-filter answers from the pull request's own diff (its
-      # merge-base), while scripts/affected-workspaces.mjs diffs the base tip.
-      # On a branch that is behind main the two disagree about a dependency
-      # input main changed after the branch point: only the detector's diff
-      # names it, and its run then calls scripts/changed-dependencies.mjs, which
-      # imports js-yaml. This check diffs the detector's own base for that run.
-      # The input set comes from the detector, so it stays in one place.
-      - name: Detect dependency-input changes against the detector base
-        id: resources_base
-        if: steps.main_reuse.outputs.reused != 'true' && !inputs.force_full
-        env:
-          BASE_SHA: ${{ steps.base.outputs.base_sha }}
-        run: |
-          # A base that is not a commit in the checkout selects every
-          # workspace, and that selection parses no dependency.
-          if [ -z "$BASE_SHA" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
-            echo "manifests=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # The input set is asked of the detector, never listed here.
-          answer=$(git diff --name-only "$BASE_SHA" HEAD | node -e '
-            const read = require("node:fs").readFileSync;
-            import("./scripts/affected-workspaces.mjs").then(module => {
-              const files = read(0, "utf8").split("\n").filter(Boolean);
-              console.log(files.some(module.isDependencyInput));
-            });
-          ' 2>/dev/null || true)
-          if [ "$answer" != true ] && [ "$answer" != false ]; then
-            # An unreadable detector cannot prove the diff is clean, so keep the
-            # install rather than risk a run without js-yaml.
-            answer=true
-          fi
-          echo "manifests=$answer" >> "$GITHUB_OUTPUT"
-
-      # The detection steps in this job read the repository, not node_modules:
-      # only scripts/changed-dependencies.mjs imports a package (js-yaml), and
-      # the detector calls it only for a dependency input. A skip without
-      # js-yaml fails the detector, and scripts/changed-workspaces.sh then
-      # selects every workspace with tests, so a wrong skip cannot drop a check.
-      - name: Install root dependencies
-        if: >-
-          !inputs.force_full &&
-          steps.main_reuse.outputs.reused != 'true' &&
-          (steps.filter_resources.outputs.resources == 'true' || steps.filter_resources_retry.outputs.resources == 'true' || steps.resources_base.outputs.manifests == 'true')
-        run: pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts
-
+      # Narrowed path filters: `extension` keeps every input that can change
+      # the extension's own checks: the extension, its runtime packages, the
+      # tRPC declaration program (packages/trpc and the web routers it aliases
+      # via @/*), the install/action inputs, the lint and format configs, and
+      # this workflow.
       - name: Detect explicit changes
         id: filter
         if: steps.main_reuse.outputs.reused != 'true' && !inputs.force_full
@@ -271,20 +201,76 @@ jobs:
             extension:
               - 'apps/extension/**'
               - '.github/workflows/extension-ci.yml'
-              - 'scripts/changed-workspaces.sh'
+              - '.github/actions/ci-tools/**'
+              - '.github/actions/pnpm-store/**'
+              - '.github/actions/trpc-declarations/**'
               - 'scripts/affected-workspaces.mjs'
               - 'scripts/changed-dependencies.mjs'
               - 'scripts/ci/resolve-base-sha.mjs'
-              - 'scripts/changed-dependencies.test.mjs'
+              - 'scripts/ci/extension-verify.mjs'
+              - 'scripts/trpc-declaration-key.mjs'
+              - 'scripts/build-key-inputs.mjs'
+              - 'scripts/validate.mjs'
+              - 'scripts/ci/trpc-program-probe.mjs'
+              - 'scripts/ci/pnpm-seed-probe.mjs'
+              - 'scripts/ci/pnpm-seed-key.mjs'
+              - 'scripts/ci/publish-pnpm-seed.mjs'
               - 'package.json'
               - '.nvmrc'
               - '.npmrc'
               - '.pnpmfile.cjs'
+              - 'pnpm-lock.yaml'
+              - 'pnpm-workspace.yaml'
+              - 'patches/**'
               - '.oxlintrc.json'
               - '.oxfmtrc.json'
               - '.prettierignore'
               - 'tools/oxlint/**'
-              - 'apps/web/src/**'
+              - 'packages/ai-gateway-secure-proxy-contracts/**'
+              - 'packages/app-shared/**'
+              - 'packages/auto-routing-contracts/**'
+              - 'packages/cloud-agent-profile/**'
+              - 'packages/cloud-agent-sdk/**'
+              - 'packages/db/**'
+              - 'packages/encryption/**'
+              - 'packages/event-service/**'
+              - 'packages/github-egress-client/**'
+              - 'packages/kilo-chat/**'
+              - 'packages/kiloclaw-instance-tiers/**'
+              - 'packages/kiloclaw-secret-catalog/**'
+              - 'packages/notifications/**'
+              - 'packages/organization-entitlement/**'
+              - 'packages/sandbox-sdk/**'
+              - 'packages/scim-contracts/**'
+              - 'packages/secrets-client/**'
+              - 'packages/service-token-client/**'
+              - 'packages/session-ingest-contracts/**'
+              - 'packages/sts-contracts/**'
+              - 'packages/trpc/**'
+              - 'packages/usage-contracts/**'
+              - 'packages/uts-contracts/**'
+              - 'packages/verify/**'
+              - 'packages/web-shared/**'
+              - 'packages/worker-utils/**'
+              - 'services/cloud-agent-next/src/shared/**'
+              - 'apps/web/src/routers/**'
+              - 'apps/web/src/lib/**'
+              - 'apps/web/src/types/**'
+              - 'apps/web/src/data/**'
+              - 'apps/web/src/app/[(]app[)]/claw/components/billing/billing-types.ts'
+              - 'apps/web/src/app/[(]app[)]/claw/components/changelog-data.ts'
+              - 'apps/web/src/app/[(]app[)]/data-exports/data-export-contract.ts'
+              - 'apps/web/src/app/admin/api/cloud-agent-next/health-query-input.ts'
+              - 'apps/web/src/app/admin/api/code-reviews/contracts.ts'
+              - 'apps/web/src/app/s/[[]sessionId]/shared-transcript.ts'
+              - 'apps/web/src/components/admin/step-up/step-up-error.ts'
+              - 'apps/web/src/components/auth/{Anaconda,Apple,Claude,Discord,GitHub,GitLab,Google,LinkedIn,OpenAI}Logo.tsx'
+              - 'apps/web/src/components/cloud-agent-next/{legacy-session-types,shared-transcript-presentation,stacked-workspace-preparation,types,workspace-stacks,worktree-meta}.ts'
+              - 'apps/web/src/components/cloud-agent-next/utils/github-pr-link.ts'
+              - 'apps/web/src/components/cloud-agent/{demo-config,types}.ts'
+              - 'apps/web/src/components/models/util.ts'
+              - 'apps/web/src/components/organizations/providers-and-models/{offeringDataPolicy,offeringPricing,providerIconUrl,providersAndModels.types}.ts'
+              - 'apps/web/src/components/subscriptions/seats/scheduled-seat-decrease.ts'
             # The inputs the Chrome bundle is built from: the extension and the
             # workspace sources its build resolves, plus what the install reads.
             # Listed beside `extension` rather than derived from it, because a
@@ -293,6 +279,10 @@ jobs:
               - 'apps/extension/**'
               - '.github/actions/ci-tools/**'
               - '.github/workflows/extension-ci.yml'
+              - 'scripts/affected-workspaces.mjs'
+              - 'scripts/ci/pnpm-seed-probe.mjs'
+              - 'scripts/ci/pnpm-seed-key.mjs'
+              - 'scripts/ci/publish-pnpm-seed.mjs'
               - 'packages/app-shared/**'
               - 'packages/cloud-agent-sdk/package.json'
               - 'packages/cloud-agent-sdk/tsconfig.json'
@@ -308,7 +298,6 @@ jobs:
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'
               - 'patches/**'
-
       # The cloud-agent-sdk package contains Jest configs, benchmarks,
       # unit tests, fixtures and test helpers that cannot reach the Chrome bundle.
       # Its tsconfig.json reaches the bundle (Vite reads the nearest one for the
@@ -338,15 +327,6 @@ jobs:
             esac
           done <<< "$changed"
           echo "runtime=$runtime" >> "$GITHUB_OUTPUT"
-
-      - name: Detect affected workspaces
-        id: workspaces
-        if: steps.main_reuse.outputs.reused != 'true' && !inputs.force_full
-        env:
-          BASE_SHA: ${{ steps.base.outputs.base_sha }}
-        run: |
-          matrix=$(scripts/changed-workspaces.sh)
-          echo "extension=$(jq -r 'any(.[]; .dir == "apps/extension")' <<< "$matrix")" >> "$GITHUB_OUTPUT"
 
   # Compiler, linter and unit tests, via the extension's own `verify` script so
   # the extension's stricter (type-aware) oxlint config is what runs.
@@ -466,9 +446,8 @@ jobs:
   # is split into four shard jobs; the `e2e-chrome` job below reports their
   # combined result under the check name this workflow has always published.
   #
-  # `--shard` divides the suite by whole test file, so the shards do not hold the
-  # same amount of work and the heavier one sets the row's duration. It is still
-  # well under the single job it replaces.
+  # `fullyParallel: true` lets `--shard` balance individual tests across all four
+  # shards while `workers: 1` keeps each shard strictly serial on its single display.
   #
   # Each shard builds the Chrome MV3 bundle instead of copying it from a build
   # job. The build takes a few seconds, while a separate build job would put a
@@ -562,6 +541,9 @@ jobs:
       - name: Run Chrome e2e shard
         env:
           SHARD: ${{ matrix.shard }}
+          # Five runs measured shard skew (9:12:9:11); Playwright validates the
+          # weight count equals the shard total, failing closed on mismatch.
+          PWTEST_SHARD_WEIGHTS: '9:12:9:11'
         run: xvfb-run -a pnpm --filter kilo-extension run e2e:chrome:shard "--shard=$SHARD/4"
 
       # One artifact name per shard: two uploads under one name collide.

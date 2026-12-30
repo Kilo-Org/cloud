@@ -1811,6 +1811,59 @@
       "disconnectTitle": "Datgysylltu Bitbucket?",
       "disconnectMessage": "Bydd Kilo yn stopio adolygu ceisiadau tynnu Bitbucket ar gyfer y sefydliad hwn. Gallwch gysylltu eto ar unrhyw adeg.",
       "disconnectFailed": "Ni ellid datgysylltu Bitbucket. Rhowch gynnig arall."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Ni ellid dileu'r webhook a reolir yn awtomatig; dilëwch ef yn GitLab neu ailgydweddwch webhooks.",
+      "followUp": "Trwsiwch y mynediad neu osodiadau'r prosiect yn GitLab, yna dewiswch nhw eto a chadw.",
+      "toast_zero": "Mae'r Adolygydd cod wedi'i alluogi; diffoddwyd {{count}} o ystorfeydd. Adolygwch y manylion isod.",
+      "toast_two": "Mae'r Adolygydd cod wedi'i alluogi; diffoddwyd {{count}} o ystorfeydd. Adolygwch y manylion isod.",
+      "toast_few": "Mae'r Adolygydd cod wedi'i alluogi; diffoddwyd {{count}} o ystorfeydd. Adolygwch y manylion isod.",
+      "toast_many": "Mae'r Adolygydd cod wedi'i alluogi; diffoddwyd {{count}} o ystorfeydd. Adolygwch y manylion isod.",
+      "toast_other": "Mae'r Adolygydd cod wedi'i alluogi; diffoddwyd {{count}} o ystorfeydd. Adolygwch y manylion isod.",
+      "title_zero": "Cafodd {{count}} o ystorfeydd eu diffodd wrth alluogi'r Adolygydd cod",
+      "title_two": "Cafodd {{count}} o ystorfeydd eu diffodd wrth alluogi'r Adolygydd cod",
+      "title_few": "Cafodd {{count}} o ystorfeydd eu diffodd wrth alluogi'r Adolygydd cod",
+      "title_many": "Cafodd {{count}} o ystorfeydd eu diffodd wrth alluogi'r Adolygydd cod",
+      "title_other": "Cafodd {{count}} o ystorfeydd eu diffodd wrth alluogi'r Adolygydd cod",
+      "description_zero": "Mae'r Adolygydd cod wedi'i alluogi ar gyfer eich ystorfeydd eraill a ddewiswyd. Ni ellid gosod yr ystorfeydd isod ac fe'u dilëwyd o'ch dewis:",
+      "description_one": "Mae'r Adolygydd cod wedi'i alluogi ar gyfer eich ystorfeydd eraill a ddewiswyd. Ni ellid gosod yr ystorfa isod ac fe'i dilëwyd o'ch dewis:",
+      "description_two": "Mae'r Adolygydd cod wedi'i alluogi ar gyfer eich ystorfeydd eraill a ddewiswyd. Ni ellid gosod yr ystorfeydd isod ac fe'u dilëwyd o'ch dewis:",
+      "description_few": "Mae'r Adolygydd cod wedi'i alluogi ar gyfer eich ystorfeydd eraill a ddewiswyd. Ni ellid gosod yr ystorfeydd isod ac fe'u dilëwyd o'ch dewis:",
+      "description_many": "Mae'r Adolygydd cod wedi'i alluogi ar gyfer eich ystorfeydd eraill a ddewiswyd. Ni ellid gosod yr ystorfeydd isod ac fe'u dilëwyd o'ch dewis:",
+      "description_other": "Mae'r Adolygydd cod wedi'i alluogi ar gyfer eich ystorfeydd eraill a ddewiswyd. Ni ellid gosod yr ystorfeydd isod ac fe'u dilëwyd o'ch dewis:",
+      "toast_one": "Mae'r Adolygydd cod wedi'i alluogi; cafodd {{count}} ystorfa ei diffodd. Adolygwch y manylion isod.",
+      "title_one": "Cafodd {{count}} ystorfa ei diffodd wrth alluogi'r Adolygydd cod"
+    },
+    "compute": {
+      "description": "Dewiswch y peiriant y mae pob adolygiad cod yn rhedeg arno. Mae rhagosodiad Kilo yn defnyddio'r cyfrifiant adolygu pwrpasol.",
+      "kiloDefaultDescription": "Cyfrifiant adolygu pwrpasol",
+      "rowTitle": "Dyraniad",
+      "rowLabel": "Cyfrifiant: {{value}}",
+      "savedUnavailable": "Nid yw'r dyraniad cyfrifo a gadwyd ar gael. Dewiswch ddiofyn Kilo neu opsiwn arall.",
+      "loadFailed": "Ni ellid llwytho'r opsiynau cyfrifiant.",
+      "reason": {
+        "kiloHosted": "Nid yw meintiau cynwysyddion a gynhelir gan Kilo ar gael ar gyfer adolygiadau cod. Dewiswch ragosodiad Kilo neu ddyraniad BYOC.",
+        "unsupportedProvider": "Nid yw'r darparwr cyfrifiant hwn ar gael ar gyfer adolygiadau cod. Dewiswch ragosodiad Kilo neu ddyraniad BYOC a gefnogir.",
+        "disabled": "Nid yw dewis cyfrifiant wedi'i alluogi ar gyfer y sefydliad hwn.",
+        "notOffered": "Nid yw'r dyraniad cyfrifiant hwn yn cael ei gynnig mwyach."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Nid yw'r cyfrifiadura a ddewiswyd ar gael",
+      "fallbackDefaultReason": "Nid yw'r dyraniad cyfrifiadura a ddewiswyd ar gael.",
+      "fallbackRunsOnDefault": "Mae adolygiadau cod yn rhedeg ar gyfrifiadura rhagosodedig Kilo.",
+      "byocTitle": "Mae adolygiadau cod yn defnyddio eich cyfrifiadura cwmwl",
+      "byocDescription": "Mae pob adolygiad cod yn rhedeg ar {{compute}}. Bydd eich darparwr cwmwl yn bilio'r cyfrifiadura hwnnw i'ch cyfrif; dim ond defnydd model y mae credydau Kilo yn ei gwmpasu.",
+      "errorTitle": "Nid yw prisio Asiant Cwmwl ar gael",
+      "errorDescription": "Mae adolygiadau cod yn defnyddio Asiantau Cwmwl. Ni allem wirio bilio cyfrifiadura ar gyfer y cyfrif hwn.",
+      "policyTitle": "Cyfrifiadura adolygiad cod",
+      "policyIncluded": "Wedi'i gynnwys",
+      "policyRollout": "Dim tâl (cyflwyno)",
+      "policyUnavailable": "Ddim ar gael ar gyfer adolygiadau cod",
+      "paidTitle": "Mae adolygiadau cod yn defnyddio Asiantau Cwmwl taledig",
+      "paidDescription": "Mae pob adolygiad cod yn defnyddio cyfrifiadura Asiant Cwmwl, adnodd taledig.",
+      "paidUsage": "Defnydd cyfrifiadura: {{rate}}. Codir costau cyfrifiadura i'ch credydau Kilo, ar wahân i ddefnydd model.",
+      "priceUnavailable": "Nid yw'r pris ar gael"
     }
   },
   "securityAgent": {
@@ -5461,7 +5514,8 @@
     "metadataFailureProvider": "gwall darparwr",
     "metadataFailureTool": "gwall offeryn",
     "metadataStopped": "Stopiwyd y tro diwethaf",
-    "metadataFailureOther": "gwall heb ei nodi"
+    "metadataFailureOther": "gwall heb ei nodi",
+    "capped": "Yn dangos y briffiau diweddaraf."
   },
   "systemSearch": {
     "couldNotOpenResult": "Ni lwyddwyd i agor canlyniad chwilio hwn"
@@ -5631,6 +5685,7 @@
     "triggers": {
       "title": "Sbardunau a bachynnau gwe",
       "subtitle": "Awtomeiddio rhediadau Cloud Agent o alwad bachyn gwe neu o atodlen.",
+      "capped": "Yn dangos y sbardunau diweddaraf.",
       "new": "Sbardun newydd",
       "create": "Crëwch sbardun",
       "emptyTitle": "Dim sbardunau eto",
@@ -5711,7 +5766,15 @@
       },
       "skipIfRunning": "Hepgor os yw rhediad blaenorol yn dal i fynd rhagddo",
       "skipIfRunningDescriptionWebhook": "Caiff ceisiadau bachyn gwe eu cydnabod a'u hepgor tra bod rhediad yn mynd rhagddo.",
-      "skipIfRunningDescriptionScheduled": "Caiff rhediadau ar atodlen eu hepgor hyd nes bod y rhediad cyfredol wedi gorffen."
+      "skipIfRunningDescriptionScheduled": "Caiff rhediadau ar atodlen eu hepgor hyd nes bod y rhediad cyfredol wedi gorffen.",
+      "sandboxHelp": "Mae Awtomatig yn defnyddio eich ystorfa Cloud Agent a rhagosodiadau'r sefydliad. Gall dewis blwch tywod effeithio ar daliadau cyfrifiadura.",
+      "sandboxLoading": "Wrthi'n llwytho opsiynau blwch tywod...",
+      "sandboxLoadFailed": "Nid oedd modd llwytho opsiynau blwch tywod. Rhowch gynnig eto i newid y blwch tywod, neu dewiswch Awtomatig.",
+      "sandboxUnavailableSaved": "Nid yw'r blwch tywod a gadwyd yn cael ei gynnig mwyach. Cedwir ef oni bai eich bod yn dewis blwch tywod arall neu Awtomatig.",
+      "sandboxUnavailableSelected": "Nid yw'r blwch tywod a ddewiswyd ar gael. Dewiswch flwch tywod arall neu Awtomatig.",
+      "sandboxRetry": "Rhowch gynnig eto ar opsiynau blwch tywod",
+      "sandboxDedicatedLegacy": "Safonol Dynodedig (etifeddiaeth)",
+      "sandboxUnavailableSuffix": "(dim ar gael)"
     }
   },
   "sessionShare": {
@@ -5840,7 +5903,28 @@
     "autoRoutingModeDescription": "Dewiswch Y cywirdeb gorau fesul doler, Y cywirdeb gorau, neu Y rhataf, neu etifeddwch fodd pob aelod.",
     "customRoutersTitle": "Llwywyr personol",
     "customRoutersDescription": "Llwybrwch geisiadau ar draws cronfa o fodelau rydych yn eu dewis, gyda statws y cofnod a chynnydd meincnod.",
-    "openAutoRouting": "Agor Llwybro awtomatig"
+    "openAutoRouting": "Agor Llwybro awtomatig",
+    "enableNewModels": "Galluogi modelau newydd yn ddiofyn",
+    "enableNewModelsNote": "Gall aelodau ddefnyddio modelau newydd cyn gynted ag y bydd darparwr a ganiateir yn eu cynnig.",
+    "disableNewModelsNote": "Bydd modelau newydd yn aros wedi'u hanalluogi nes bydd gweinyddwr yn eu galluogi ar y tab Modelau. Mae pob model newydd wedi'i restru yn y log archwilio.",
+    "newModelsAutoTierRefusal": "Amnewidiwch unrhyw haen Auto Sefydliad sy'n cael ei defnyddio fel llwybr neu wrth gefn cyn analluogi modelau newydd yn ddiofyn.",
+    "providersFilteredEmpty": "Does dim darparwyr yn cyfateb i'r hidlwyr hyn.",
+    "providerFiltersTitle": "Hidlwyr darparwyr",
+    "providerFiltersOpen": "Hidlwyr",
+    "providerFilterNoTraining": "Dim hyfforddiant",
+    "providerFilterZdr": "Cadw data sero (ZDR)",
+    "providerFilterReported": "Wedi'i adrodd",
+    "providerFilterNotGuaranteed": "Ddim wedi'i warantu",
+    "providerFilterLocation": "Pencadlys",
+    "providerFilterLocationEmpty": "Nid oes gwybodaeth pencadlys ar gael.",
+    "providerFilterChipNoTraining": "Dim hyfforddiant: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Lleoliad: {{value}}",
+    "providerFilterRemove": "Tynnu {{filter}}",
+    "providerMetadataError": "Methu llwytho manylion y darparwr.",
+    "providerMetadataErrorDescription": "Rhowch gynnig arall arni i weld bathodynnau polisi a hidlwyr pencadlys.",
+    "providerBadgeSafetyOnly": "Diogelwch yn unig",
+    "providerBadgeByokRequired": "BYOK yn ofynnol"
   },
   "settingsSearch": {
     "placeholder": "Chwilio am ddewisiadau",
@@ -5873,7 +5957,14 @@
     "billingDateRenewsAt": "Adnewyddir ar",
     "attentionPastDue": "Mae angen adfer y taliad cyn {{date}}.",
     "attentionPendingCancellation": "Bydd mynediad yn parhau'n weithredol hyd at {{date}}.",
-    "staleRefresh": "Ni ellid adnewyddu eich Cynlluniau Codio."
+    "staleRefresh": "Ni ellid adnewyddu eich Cynlluniau Codio.",
+    "cancelDialogTitle": "Canslo {{plan}}?",
+    "cancelDialogMessage": "Bydd eich tanysgrifiad {{plan}} yn parhau'n weithredol hyd at {{date}}. Bryd hynny, daw bilio i ben, bydd Kilo yn dileu'r allwedd {{provider}} a osodwyd os nad ydych wedi'i disodli, ac yn dirymu'r dystysgrif a gyhoeddwyd ar gyfer y tanysgrifiad hwn.",
+    "cancelAtPeriodEnd": "Canslo ar ddiwedd y cyfnod",
+    "keepSubscription": "Cadw'r tanysgrifiad",
+    "cancelled": "Bydd tanysgrifiad Cynllun Codio yn cael ei ganslo ar ddiwedd y cyfnod",
+    "detailEmptyTitle": "Ni chanfuwyd y tanysgrifiad",
+    "detailEmptyDescription": "Nid yw'r tanysgrifiad Cynllun Codio hwn ar gael mwyach."
   },
   "ssh": {
     "title": "SSH",

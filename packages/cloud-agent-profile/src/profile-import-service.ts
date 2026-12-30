@@ -32,15 +32,17 @@ import type {
   ProfileOwner,
   ProfileSkillResponse,
 } from './types';
-import type {
-  ImportCategory,
-  ImportedAgent,
-  ImportedInstruction,
-  ImportedKiloCommand,
-  ImportedSkill,
-  ImportIssue,
-  ImportPreview,
-  ParsedLocalConfig,
+import {
+  IMPORT_ISSUE_CATEGORIES,
+  IMPORT_ISSUE_CODES,
+  type ImportCategory,
+  type ImportedAgent,
+  type ImportedInstruction,
+  type ImportedKiloCommand,
+  type ImportedSkill,
+  type ImportIssue,
+  type ImportPreview,
+  type ParsedLocalConfig,
 } from './import/types';
 
 /**
@@ -50,7 +52,7 @@ import type {
  * diff instead of being silently overwritten. Command order is not part of the
  * shape: apply keeps an existing command's position and appends new ones.
  */
-export type PostImportAgent = ImportedAgent;
+export type PostImportAgent = z.infer<typeof postImportAgentSchema>;
 
 export type PostImportKiloCommand = {
   name: string;
@@ -119,8 +121,8 @@ export type ConfigImportPreview = {
 
 export const importFieldChangeSchema = z.object({
   field: z.string(),
-  before: z.unknown(),
-  after: z.unknown(),
+  before: z.any(),
+  after: z.any(),
 });
 
 export const postImportAgentSchema = z.object({
@@ -157,8 +159,8 @@ export const postImportInstructionSchema = z.object({
 
 export const importIssueSchema = z.object({
   severity: z.enum(['error', 'warning']),
-  code: z.string(),
-  category: z.string(),
+  code: z.enum(IMPORT_ISSUE_CODES),
+  category: z.enum(IMPORT_ISSUE_CATEGORIES),
   path: z.string().nullable(),
   field: z.string().nullable(),
   message: z.string(),

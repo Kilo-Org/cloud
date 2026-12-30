@@ -29,7 +29,10 @@ import { formatModelRefName, formatShortModelName } from '@/lib/format-model-nam
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 
+import { isComputeRunActive } from '@kilocode/app-shared/cloud-agent';
+
 import { SessionComputeRuns } from './SessionComputeRuns';
+import { useHideSessionDollarValues } from './session-dollar-visibility';
 
 import { useSessionSharing } from './hooks/useSessionSharing';
 
@@ -70,6 +73,7 @@ export function SessionInfoDialog({
   hasIncompleteHistory = false,
   kiloSessionId,
 }: SessionInfoDialogProps) {
+  const hideDollarValues = useHideSessionDollarValues();
   const [showShareDialog, setShowShareDialog] = useState(false);
   const shareButtonRef = useRef<HTMLButtonElement | null>(null);
   const sharingDisabledReason = useSessionSharing({
@@ -85,15 +89,23 @@ export function SessionInfoDialog({
       { cloudAgentSessionId: sessionId, organizationId },
       {
         enabled: query =>
-          open && computeBillingEnabled && !isTerminalAccessError(query.state.error),
+          open &&
+          computeBillingEnabled &&
+          !hideDollarValues &&
+          !isTerminalAccessError(query.state.error),
         refetchInterval: query => {
-          if (!open || !computeBillingEnabled || isTerminalAccessError(query.state.error)) {
+          if (
+            !open ||
+            !computeBillingEnabled ||
+            hideDollarValues ||
+            isTerminalAccessError(query.state.error)
+          ) {
             return false;
           }
           if (sessionActive) return 15_000;
           const charges = query.state.data;
           if (!charges) return false;
-          const hasActiveRun = charges.runs.some(run => run.running || run.stoppedAt === null);
+          const hasActiveRun = charges.runs.some(isComputeRunActive);
           return hasActiveRun ? 15_000 : false;
         },
         retry: shouldRetryFailureQuery,
@@ -144,10 +156,14 @@ export function SessionInfoDialog({
         >
           <DialogHeader className="pr-6 text-left">
             <DialogTitle>Session Information</DialogTitle>
-            <DialogDescription>Recorded costs in USD and model token usage.</DialogDescription>
+            <DialogDescription>
+              {hideDollarValues
+                ? 'Model token usage.'
+                : 'Recorded costs in USD and model token usage.'}
+            </DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
-            {(showTotalCost || computeBillingEnabled) && (
+            {!hideDollarValues && (showTotalCost || computeBillingEnabled) && (
               <dl className="bg-muted/30 grid gap-2 rounded-lg border p-4">
                 {showTotalCost && (
                   <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
@@ -216,21 +232,28 @@ export function SessionInfoDialog({
                 )}
               </dl>
             )}
-            {computeBillingEnabled && computeAccessDenied && (
+            {!hideDollarValues && computeBillingEnabled && computeAccessDenied && (
               <p className="text-muted-foreground text-xs">
                 You do not have access to this session's compute charges.
               </p>
             )}
-            {computeBillingEnabled && !computeAccessDenied && compute.isError && (
-              <p className="text-xs" role="alert">
-                {computeData === undefined
-                  ? 'Compute charges could not load. '
-                  : 'Compute charges could not refresh. Showing the last recorded amount. '}
-                <button type="button" className="underline" onClick={() => void compute.refetch()}>
-                  Retry
-                </button>
-              </p>
-            )}
+            {!hideDollarValues &&
+              computeBillingEnabled &&
+              !computeAccessDenied &&
+              compute.isError && (
+                <p className="text-xs" role="alert">
+                  {computeData === undefined
+                    ? 'Compute charges could not load. '
+                    : 'Compute charges could not refresh. Showing the last recorded amount. '}
+                  <button
+                    type="button"
+                    className="underline"
+                    onClick={() => void compute.refetch()}
+                  >
+                    Retry
+                  </button>
+                </p>
+              )}
             {sessionTokenUsage && (
               <section className="space-y-3" aria-labelledby="session-token-usage-title">
                 <h3 id="session-token-usage-title" className="text-sm font-medium">
@@ -244,7 +267,9 @@ export function SessionInfoDialog({
                 {(hasIncompleteHistory || olderActivityCostUsd > 0) && (
                   <p className="text-muted-foreground text-xs" role="status">
                     Token counts cover loaded activity only and may not cover the full session.
-                    Recorded cost can include activity not available in this view.
+                    {hideDollarValues
+                      ? null
+                      : ' Recorded cost can include activity not available in this view.'}
                   </p>
                 )}
               </section>
@@ -255,8 +280,9 @@ export function SessionInfoDialog({
                   By model
                 </h3>
                 <p className="text-muted-foreground text-xs">
-                  Loaded main-agent activity only. Subagent and older-activity costs are not
-                  attributed to models.
+                  {hideDollarValues
+                    ? 'Loaded main-agent activity only.'
+                    : 'Loaded main-agent activity only. Subagent and older-activity costs are not attributed to models.'}
                 </p>
                 {sessionModelUsage.map(usage => (
                   <details
@@ -276,9 +302,11 @@ export function SessionInfoDialog({
                           {usage.providerID} / {usage.modelID}
                         </span>
                       </span>
-                      <span className="shrink-0 font-mono tabular-nums">
-                        {formatSessionTotalCost(usage.costUsd)}
-                      </span>
+                      {!hideDollarValues && (
+                        <span className="shrink-0 font-mono tabular-nums">
+                          {formatSessionTotalCost(usage.costUsd)}
+                        </span>
+                      )}
                     </summary>
                     <div className="pt-3 pb-2">
                       <TokenUsageDetails usage={usage.tokens} />
@@ -287,7 +315,9 @@ export function SessionInfoDialog({
                 ))}
               </section>
             )}
-            {computeBillingEnabled && computeData && <SessionComputeRuns charges={computeData} />}
+            {!hideDollarValues && computeBillingEnabled && computeData && (
+              <SessionComputeRuns charges={computeData} />
+            )}
             <dl className="space-y-3 border-t pt-4 text-sm">
               <div className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-4">
                 <dt className="text-muted-foreground">Selected model</dt>

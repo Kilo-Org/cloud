@@ -3,6 +3,7 @@ import {
   buildGlanceableSnapshot,
   buildOpaqueScopeKey,
   GLANCEABLE_COALESCE_MS,
+  GLANCEABLE_SNAPSHOT_EXPIRY_MS,
   GLANCEABLE_STALE_MS,
   GLANCEABLE_TERMINAL_MS,
   type GlanceableAgentsSnapshot,
@@ -11,8 +12,12 @@ import {
   isTerminalGlanceableStatus,
   shouldDiscardGlanceableRevision,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
-import { buildHomeWidgetDetails, emptyHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
-import { parseTimestamp } from '@kilocode/app-shared/utils';
+import {
+  buildHomeWidgetDetails,
+  emptyHomeWidgetDetails,
+  type HomeWidgetDetails,
+} from '@kilocode/app-shared/home-widget';
+import { epochMsToIso, parseTimestamp } from '@kilocode/app-shared/utils';
 
 import { isSignOutActive, subscribeSignOutActive } from '@/lib/auth/sign-out-state';
 
@@ -113,6 +118,145 @@ export type GlanceablePublisherOptions = {
 
 type TimerHandle = ReturnType<typeof setTimeout>;
 
+/** Above this tray size the retained derivation is dropped and every derive runs in full. */
+const MAX_DERIVE_CACHE_ROWS = 256;
+
+/** The ordered copy of every row field the snapshot, title, widget and ask builders read. */
+type CachedDeriveRow = {
+  id?: string;
+  status: string;
+  statusUpdatedAt?: string | null;
+  scheduledAt?: string | null;
+  title?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+  lastActivityAt?: string | null;
+  connectionId?: string | null;
+  cloudAgentSessionId?: string | null;
+  approvalKey?: string | null;
+};
+
+type DeriveCacheEntry = {
+  rows: readonly CachedDeriveRow[];
+  userId: string;
+  organizationId: string | null;
+  followedIds: readonly string[];
+  blankEpoch: number;
+  orgLost: boolean;
+  derivedAt: number;
+  snapshot: GlanceableAgentsSnapshot;
+  newestSessionTitle: string | null;
+  homeDetails: HomeWidgetDetails;
+  waitingAsk: WaitingAsk | null;
+};
+
+type PublisherSessionRow = NewestSessionRow & WaitingAskRow & { approvalKey?: string | null };
+
+type DeriveFastPathInput = {
+  followedIds: readonly string[];
+  checkedAt: number;
+  now: number;
+};
+
+type FinishDeriveInput = {
+  previousTitle: string | null;
+  nextTitle: string | null;
+  sameHomeDetails: boolean;
+  now: number;
+};
+
+function copyDeriveRow(row: PublisherSessionRow): CachedDeriveRow {
+  return {
+    id: row.id,
+    status: row.status,
+    statusUpdatedAt: row.statusUpdatedAt,
+    scheduledAt: row.scheduledAt,
+    title: row.title,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    lastActivityAt: row.lastActivityAt,
+    connectionId: row.connectionId,
+    cloudAgentSessionId: row.cloudAgentSessionId,
+    approvalKey: row.approvalKey,
+  };
+}
+
+function copyDeriveRows(rows: readonly PublisherSessionRow[]): readonly CachedDeriveRow[] {
+  const copied: CachedDeriveRow[] = [];
+  for (const row of rows) {
+    copied.push(copyDeriveRow(row));
+  }
+  return copied;
+}
+
+/** Collision-free ordered field comparison against the retained derive entry. */
+function sameDeriveRows(
+  rows: readonly PublisherSessionRow[],
+  cached: readonly CachedDeriveRow[]
+): boolean {
+  if (rows.length !== cached.length) {
+    return false;
+  }
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index];
+    const entry = cached[index];
+    if (row === undefined || entry === undefined) {
+      return false;
+    }
+    if (
+      row.id !== entry.id ||
+      row.status !== entry.status ||
+      row.statusUpdatedAt !== entry.statusUpdatedAt ||
+      row.scheduledAt !== entry.scheduledAt ||
+      row.title !== entry.title ||
+      row.createdAt !== entry.createdAt ||
+      row.updatedAt !== entry.updatedAt ||
+      row.lastActivityAt !== entry.lastActivityAt ||
+      row.connectionId !== entry.connectionId ||
+      row.cloudAgentSessionId !== entry.cloudAgentSessionId ||
+      row.approvalKey !== entry.approvalKey
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sortedFollowedIds(followed: ReadonlySet<string>): readonly string[] {
+  // Hermes does not implement Array.prototype.toSorted.
+  return [...followed].sort();
+}
+
+function sameFollowedIds(current: readonly string[], cached: readonly string[]): boolean {
+  if (current.length !== cached.length) {
+    return false;
+  }
+  for (let index = 0; index < current.length; index += 1) {
+    if (current[index] !== cached[index]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameDeriveHomeDetails(a: HomeWidgetDetails, b: HomeWidgetDetails): boolean {
+  return (
+    (a.approvalKey ?? null) === (b.approvalKey ?? null) &&
+    (a.primaryKind ?? null) === (b.primaryKind ?? null) &&
+    a.primaryTitle === b.primaryTitle &&
+    a.waitingAgents.length === b.waitingAgents.length &&
+    a.waitingAgents.every((row, index) => {
+      const other = b.waitingAgents[index];
+      return row.title === other?.title && row.kind === other.kind;
+    }) &&
+    a.scheduledAgents.length === b.scheduledAgents.length &&
+    a.scheduledAgents.every((row, index) => {
+      const other = b.scheduledAgents[index];
+      return row.title === other?.title && row.scheduledAt === other.scheduledAt;
+    })
+  );
+}
+
 /** The latest cache event seen while the sign-out fence held the publisher. */
 type GatedUpdate =
   | {
@@ -201,6 +345,8 @@ export class GlanceablePublisher {
     snapshot: GlanceableAgentsSnapshot;
     ctx: GlanceableSinkContext;
   } | null = null;
+  /** One bounded previous derivation, reused only while every consumed input matches. */
+  private deriveCache: DeriveCacheEntry | null = null;
 
   constructor(options: GlanceablePublisherOptions) {
     this.sinks = options.sinks;
@@ -221,6 +367,7 @@ export class GlanceablePublisher {
       options.replayOnSignOutCleared === false
         ? null
         : subscribeSignOutActive(() => {
+            this.clearDeriveCache();
             if (!isSignOutActive()) {
               this.replayGatedUpdate();
             }
@@ -245,22 +392,28 @@ export class GlanceablePublisher {
     this.emit(this.current, this.lastEmitContext);
   }
 
+  private clearDeriveCache(): void {
+    this.deriveCache = null;
+  }
+
   /**
    * Cache success: derive the next snapshot from the current session rows. The
    * rows carry both the newest-session fields the Home Screen widgets read and
    * the session id the activity's action buttons need.
    */
   handleSessions(
-    sessions: readonly (NewestSessionRow & WaitingAskRow)[],
+    sessions: readonly PublisherSessionRow[],
     ctx: GlanceablePublisherContext,
     checkedAt: number = this.now()
   ): void {
     // A dev fixture owns the surfaces and the ask it recorded: stay silent
     // without clearing that ask.
     if (isGlanceableFixtureHeld()) {
+      this.clearDeriveCache();
       return;
     }
     if (this.isGated()) {
+      this.clearDeriveCache();
       // Nothing is asking while the publisher is gated: a terminal blank must
       // not leave an approvable ask behind for the action buttons.
       this.noteWaitingAsk(null);
@@ -269,6 +422,17 @@ export class GlanceablePublisher {
       }
       return;
     }
+    const publishRows: readonly PublisherSessionRow[] = sessions;
+    const followed = getFollowedSessionIds();
+    const followedIds = sortedFollowedIds(followed);
+    const now = this.now();
+    if (this.tryFastDerive(publishRows, ctx, { followedIds, checkedAt, now })) {
+      return;
+    }
+    const cachedRows =
+      publishRows.length <= MAX_DERIVE_CACHE_ROWS ? copyDeriveRows(publishRows) : null;
+    this.clearDeriveCache();
+
     const previousTitle = getSurfaceExtras().newestSessionTitle;
     const nextTitle = newestSessionTitle(sessions);
     const derivedHomeDetails = buildHomeWidgetDetails(sessions);
@@ -287,7 +451,6 @@ export class GlanceablePublisher {
     setHomeWidgetDetails(nextHomeDetails, checkedAt);
     setSurfaceExtras({ ...getSurfaceExtras(), newestSessionTitle: nextTitle });
     getGlanceableDelivery().registerScopeTokens(ctx.organizationId, ctx.userId);
-    const now = this.now();
     this.applyExpiry(now, ctx);
 
     const snapshot = buildGlanceableSnapshot({
@@ -308,10 +471,102 @@ export class GlanceablePublisher {
     // the first asking row, and an answered row leaving while another starts
     // keeps the counts. Selecting before the gate, not after it, is what keeps
     // the Approve/Open target on the row that is actually asking.
-    this.noteWaitingAsk(
-      isEligibleGlanceableWork(snapshot) ? selectWaitingAsk(this.askRows(sessions), ctx, now) : null
-    );
+    const waitingAsk = isEligibleGlanceableWork(snapshot)
+      ? selectWaitingAsk(this.askRows(sessions, followed), ctx, now)
+      : null;
+    this.noteWaitingAsk(waitingAsk);
+    this.finishDerive(snapshot, ctx, {
+      previousTitle,
+      nextTitle,
+      sameHomeDetails,
+      now,
+    });
+    if (cachedRows === null) {
+      this.clearDeriveCache();
+      return;
+    }
+    this.deriveCache = {
+      rows: cachedRows,
+      userId: ctx.userId,
+      organizationId: ctx.organizationId,
+      followedIds,
+      blankEpoch: this.terminalBlankEpoch(),
+      orgLost: this.orgLost(),
+      derivedAt: now,
+      snapshot,
+      newestSessionTitle: nextTitle,
+      homeDetails: nextHomeDetails,
+      waitingAsk,
+    };
+  }
 
+  private tryFastDerive(
+    sessions: readonly PublisherSessionRow[],
+    ctx: GlanceablePublisherContext,
+    { followedIds, checkedAt, now }: DeriveFastPathInput
+  ): boolean {
+    const entry = this.deriveCache;
+    if (entry === null) {
+      return false;
+    }
+    if (
+      entry.userId !== ctx.userId ||
+      entry.organizationId !== ctx.organizationId ||
+      entry.blankEpoch !== this.terminalBlankEpoch() ||
+      entry.orgLost !== this.orgLost()
+    ) {
+      this.clearDeriveCache();
+      return false;
+    }
+    if (
+      now < entry.derivedAt ||
+      now - entry.derivedAt >= GLANCEABLE_RENEW_MARGIN_MS ||
+      sessions.length > MAX_DERIVE_CACHE_ROWS ||
+      (this.current !== null && now >= parseTimestamp(this.current.expiresAt).getTime())
+    ) {
+      this.clearDeriveCache();
+      return false;
+    }
+    if (this.current !== null && this.current.scopeKey !== entry.snapshot.scopeKey) {
+      this.clearDeriveCache();
+      return false;
+    }
+    if (
+      !sameDeriveRows(sessions, entry.rows) ||
+      !sameFollowedIds(followedIds, entry.followedIds) ||
+      !sameDeriveHomeDetails(getHomeWidgetDetails(), entry.homeDetails)
+    ) {
+      return false;
+    }
+    const previousTitle = getSurfaceExtras().newestSessionTitle;
+    const nextTitle = entry.newestSessionTitle;
+    setHomeWidgetDetails(entry.homeDetails, checkedAt);
+    setSurfaceExtras({ ...getSurfaceExtras(), newestSessionTitle: nextTitle });
+    getGlanceableDelivery().registerScopeTokens(ctx.organizationId, ctx.userId);
+    const snapshot: GlanceableAgentsSnapshot = {
+      ...entry.snapshot,
+      revision: (this.current?.revision ?? this.initialRevision) + 1,
+      updatedAt: epochMsToIso(now),
+      expiresAt: epochMsToIso(now + GLANCEABLE_SNAPSHOT_EXPIRY_MS),
+    };
+    rememberSnapshotRows(snapshot.scopeKey, sessions);
+    this.noteWaitingAsk(
+      entry.waitingAsk === null ? null : { ...entry.waitingAsk, recordedAt: now }
+    );
+    this.finishDerive(snapshot, ctx, {
+      previousTitle,
+      nextTitle,
+      sameHomeDetails: true,
+      now,
+    });
+    return true;
+  }
+
+  private finishDerive(
+    snapshot: GlanceableAgentsSnapshot,
+    ctx: GlanceablePublisherContext,
+    { previousTitle, nextTitle, sameHomeDetails, now }: FinishDeriveInput
+  ): void {
     // Every heartbeat writes the tray cache, so a write whose visible content
     // did not change must not re-render the widget or update the ongoing
     // notification / Live Activity. It must still renew the deadline before it
@@ -400,6 +655,7 @@ export class GlanceablePublisher {
       }
       return;
     }
+    this.clearDeriveCache();
     getGlanceableDelivery().registerScopeTokens(ctx.organizationId, ctx.userId);
     if (this.current !== null) {
       return;
@@ -418,6 +674,7 @@ export class GlanceablePublisher {
 
   /** Cache update failed: keep the last counts only until their original deadline. */
   handleFetchError(ctx: GlanceablePublisherContext): void {
+    this.clearDeriveCache();
     if (isGlanceableFixtureHeld()) {
       return;
     }
@@ -469,6 +726,7 @@ export class GlanceablePublisher {
    * are discarded; the local account epoch is applied by the caller.
    */
   applySnapshot(incoming: GlanceableAgentsSnapshot, ctx: GlanceablePublisherContext): void {
+    this.clearDeriveCache();
     if (this.isGated()) {
       return;
     }
@@ -499,6 +757,7 @@ export class GlanceablePublisher {
     this.unsubscribeAskBound?.();
     this.unsubscribeSignOut?.();
     this.gatedUpdate = null;
+    this.clearDeriveCache();
   }
 
   /**
@@ -544,10 +803,10 @@ export class GlanceablePublisher {
    * Approve must never answer its request. Both still count in the snapshot.
    */
   private askRows(
-    sessions: readonly (NewestSessionRow & WaitingAskRow)[]
+    sessions: readonly (NewestSessionRow & WaitingAskRow)[],
+    followed: ReadonlySet<string>
   ): readonly (NewestSessionRow & WaitingAskRow)[] {
     const skip = this.skipWaitingAskSessionId;
-    const followed = getFollowedSessionIds();
     if (skip === undefined && followed.size === 0) {
       return sessions;
     }
@@ -681,6 +940,7 @@ export class GlanceablePublisher {
     this.publish(snapshot);
     this.current = snapshot;
     this.activityStarted = false;
+    this.clearDeriveCache();
     return true;
   }
 }

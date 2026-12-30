@@ -138,6 +138,15 @@ function removeStale(localUri: string): void {
   }
 }
 
+function armProgressTimer(id: string): void {
+  progressTimers.set(
+    id,
+    setTimeout(() => {
+      flushProgress(id);
+    }, PROGRESS_COALESCE_MS)
+  );
+}
+
 function updateProgress(id: string, patch: TransferPatch): void {
   const current = transfers.get(id);
   if (current?.transfer.status !== 'active') {
@@ -152,12 +161,7 @@ function updateProgress(id: string, patch: TransferPatch): void {
   }
   transfers.set(id, { ...current, transfer: { ...current.transfer, ...patch } });
   publishTransfers();
-  progressTimers.set(
-    id,
-    setTimeout(() => {
-      flushProgress(id);
-    }, PROGRESS_COALESCE_MS)
-  );
+  armProgressTimer(id);
 }
 
 function progressChanged(transfer: SshTransfer, patch: TransferPatch): boolean {
@@ -187,6 +191,7 @@ function flushProgress(id: string): void {
   }
   transfers.set(id, { ...current, transfer: { ...current.transfer, ...patch } });
   publishTransfers();
+  armProgressTimer(id);
 }
 
 function takePendingProgress(id: string): TransferPatch | undefined {

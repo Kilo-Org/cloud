@@ -1,4 +1,6 @@
-import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter, createSessionCallerForRouter } from '@/routers/router-test-caller';
+import { customLlmDataConsentRouter } from './custom-llm-data-consent-router';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { custom_llm_data_consents } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
@@ -9,6 +11,8 @@ import {
   publicCustomLlmDefinition,
 } from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
 import type { User } from '@kilocode/db/schema';
+
+const testRouter = createTRPCRouter({ customLlmDataConsent: customLlmDataConsentRouter });
 
 const CONSENT_MODEL_ID = 'Acme/Consent-Model';
 const OPEN_MODEL_ID = 'acme/open-model';
@@ -53,7 +57,7 @@ describe('customLlmDataConsent', () => {
   });
 
   it('stores one consent row and returns when it was given', async () => {
-    const caller = await createSessionCallerForUser(testUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, testUser.id);
     const result = await caller.customLlmDataConsent.accept({
       modelId: CONSENT_MODEL_ID,
       kiloUserId: testUser.id,
@@ -66,7 +70,7 @@ describe('customLlmDataConsent', () => {
   });
 
   it('is idempotent and keeps the original consent date', async () => {
-    const caller = await createSessionCallerForUser(testUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, testUser.id);
     const first = await caller.customLlmDataConsent.accept({
       modelId: CONSENT_MODEL_ID,
       kiloUserId: testUser.id,
@@ -81,7 +85,7 @@ describe('customLlmDataConsent', () => {
   });
 
   it('matches the model id case-insensitively and stores the actual public id', async () => {
-    const caller = await createSessionCallerForUser(testUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, testUser.id);
     await caller.customLlmDataConsent.accept({
       modelId: CONSENT_MODEL_ID.toLowerCase(),
       kiloUserId: testUser.id,
@@ -96,7 +100,7 @@ describe('customLlmDataConsent', () => {
   });
 
   it('rejects a public model that does not require data consent', async () => {
-    const caller = await createSessionCallerForUser(testUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, testUser.id);
     await expect(
       caller.customLlmDataConsent.accept({ modelId: OPEN_MODEL_ID, kiloUserId: testUser.id })
     ).rejects.toThrow(expect.objectContaining({ code: 'NOT_FOUND' }));
@@ -104,7 +108,7 @@ describe('customLlmDataConsent', () => {
   });
 
   it('rejects an unknown model id', async () => {
-    const caller = await createSessionCallerForUser(testUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, testUser.id);
     await expect(
       caller.customLlmDataConsent.accept({
         modelId: 'acme/does-not-exist',
@@ -115,7 +119,7 @@ describe('customLlmDataConsent', () => {
   });
 
   it('refuses a consent from an API token', async () => {
-    const caller = await createCallerForUser(testUser.id);
+    const caller = await createCallerForRouter(testRouter, testUser.id);
 
     await expect(
       caller.customLlmDataConsent.accept({ modelId: CONSENT_MODEL_ID, kiloUserId: testUser.id })
@@ -124,7 +128,7 @@ describe('customLlmDataConsent', () => {
   });
 
   it('refuses a consent from a page that showed another account', async () => {
-    const caller = await createSessionCallerForUser(testUser.id);
+    const caller = await createSessionCallerForRouter(testRouter, testUser.id);
 
     await expect(
       caller.customLlmDataConsent.accept({ modelId: CONSENT_MODEL_ID, kiloUserId: 'another-user' })

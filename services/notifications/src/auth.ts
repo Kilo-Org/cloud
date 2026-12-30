@@ -212,7 +212,7 @@ async function advertiseMetadata(
 ): Promise<void> {
   const metadata = gate.metadata(bearerEnv);
   if (!metadata.ok) return;
-  const { resource } = (await metadata.json()) as { resource: string };
+  const { resource } = await metadata.json<{ resource: string }>();
   response.headers.set(
     'www-authenticate',
     `Bearer resource_metadata="${resource}${RESOURCE_METADATA_PATH}"`

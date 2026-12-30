@@ -19,20 +19,24 @@ import {
 const fakeFs = vi.hoisted(() => {
   type Tracked = {
     aborted: boolean;
+    closeCalls: number;
     created: boolean;
     deleted: boolean;
     size: number;
     streamed: number;
+    writeCalls: number;
     writes: { content: string; encoding?: string }[];
   };
   const files: Tracked[] = [];
 
   class FileMock {
     aborted = false;
+    closeCalls = 0;
     created = false;
     deleted = false;
     size = 0;
     streamed = 0;
+    writeCalls = 0;
     writes: Tracked['writes'] = [];
 
     constructor() {
@@ -56,9 +60,22 @@ const fakeFs = vi.hoisted(() => {
 
     writableStream(): WritableStream<Uint8Array> {
       return new WritableStream<Uint8Array>({
-        write: chunk => {
+        write: async chunk => {
+          this.writeCalls += 1;
+          if (fakeFs.writeError) {
+            throw fakeFs.writeError;
+          }
+          if (fakeFs.writeGate) {
+            await fakeFs.writeGate;
+          }
           this.streamed += chunk.byteLength;
           this.size += chunk.byteLength;
+        },
+        close: async () => {
+          this.closeCalls += 1;
+          if (fakeFs.closeGate) {
+            await fakeFs.closeGate;
+          }
         },
         abort: () => {
           // The sink's abort releases the file handle; a stream left to an
@@ -77,9 +94,15 @@ const fakeFs = vi.hoisted(() => {
     File: FileMock,
     files,
     failCreate: false,
+    writeGate: null as Promise<void> | null,
+    writeError: null as Error | null,
+    closeGate: null as Promise<void> | null,
     reset: () => {
       files.length = 0;
       state.failCreate = false;
+      state.writeGate = null;
+      state.writeError = null;
+      state.closeGate = null;
     },
   };
   return state;
@@ -765,6 +788,282 @@ describe('materializeArtifact', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('keeps abort-listener registrations bounded across chunks and removes them on completion', async () => {
+    type AbortSignalPrototype = {
+      // eslint-disable-next-line max-params -- mirrors the DOM signature it replaces
+      addEventListener: (
+        this: AbortSignal,
+        type: string,
+        listener: EventListenerOrEventListenerObject | null,
+        options?: boolean | AddEventListenerOptions
+      ) => void;
+      // eslint-disable-next-line max-params -- mirrors the DOM signature it replaces
+      removeEventListener: (
+        this: AbortSignal,
+        type: string,
+        listener: EventListenerOrEventListenerObject | null,
+        options?: boolean | EventListenerOptions
+      ) => void;
+    };
+    const prototype = AbortSignal.prototype as unknown as AbortSignalPrototype;
+    const originalAdd = prototype.addEventListener;
+    const originalRemove = prototype.removeEventListener;
+    let added = 0;
+    let removed = 0;
+    const active = new Set<unknown>();
+    prototype.addEventListener = function patchedAddEventListener(type, listener, options) {
+      if (type === 'abort') {
+        added += 1;
+        active.add(listener);
+      }
+      originalAdd.call(this, type, listener, options);
+    };
+    prototype.removeEventListener = function patchedRemoveEventListener(type, listener, options) {
+      if (type === 'abort') {
+        removed += 1;
+        active.delete(listener);
+      }
+      originalRemove.call(this, type, listener, options);
+    };
+
+    try {
+      const counts: { added: number; active: number; removed: number }[] = [];
+      for (const chunkCount of [8, 256]) {
+        added = 0;
+        removed = 0;
+        active.clear();
+        const chunk = new Uint8Array(4);
+        let index = 0;
+        probeFetch.mockImplementation(
+          async () =>
+            new Response(
+              new ReadableStream<Uint8Array>({
+                pull: controller => {
+                  if (index < chunkCount) {
+                    index += 1;
+                    controller.enqueue(chunk);
+                  } else {
+                    controller.close();
+                  }
+                },
+              }),
+              { status: 200 }
+            )
+        );
+        const { file, tracked } = target();
+
+        // eslint-disable-next-line no-await-in-loop -- each run resets the registration counters
+        await expect(
+          materializeArtifact({ id: 'f1', mime: 'text/plain', url: ALLOWED_URL }, file)
+        ).resolves.toEqual({ ok: true, size: chunkCount * 4 });
+        expect(tracked.streamed).toBe(chunkCount * 4);
+        counts.push({ added, active: active.size, removed });
+      }
+
+      // The registration count is the same for a short and a long transfer:
+      // work proportional to the chunk count would grow with the second.
+      const [short, long] = counts;
+      if (short === undefined) {
+        throw new Error('missing registration count');
+      }
+      expect(short).toEqual(long);
+      expect(short.added).toBeLessThanOrEqual(4);
+      expect(short.removed).toBe(short.added);
+      expect(short.active).toBe(0);
+    } finally {
+      prototype.addEventListener = originalAdd;
+      prototype.removeEventListener = originalRemove;
+    }
+  });
+
+  it('drops a read that settles after the deadline without writing or closing', async () => {
+    vi.useFakeTimers();
+    try {
+      const gate = Promise.withResolvers<undefined>();
+      const downloadSignals: AbortSignal[] = [];
+      probeFetch.mockImplementation(async (_url, init) => {
+        if (init?.signal) {
+          downloadSignals.push(init.signal);
+        }
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            pull: async controller => {
+              await gate.promise;
+              controller.enqueue(new Uint8Array(4));
+              controller.close();
+            },
+          }),
+          { status: 200 }
+        );
+      });
+      const { file, tracked } = target();
+
+      const result = materializeArtifact({ id: 'f1', mime: 'text/plain', url: ALLOWED_URL }, file);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(ARTIFACT_DOWNLOAD_TIMEOUT_MS);
+
+      await expect(result).resolves.toEqual({
+        ok: false,
+        reason: { kind: 'temporary', status: null },
+      });
+      expect(downloadSignals[0]?.aborted).toBe(true);
+      expect(tracked.deleted).toBe(true);
+
+      // Let the abandoned read settle after the transfer already failed. It
+      // must not reach the destination writer or close it.
+      gate.resolve(undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tracked.writeCalls).toBe(0);
+      expect(tracked.closeCalls).toBe(0);
+      expect(tracked.streamed).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('times out a stalled write and ignores its late settlement', async () => {
+    vi.useFakeTimers();
+    try {
+      const gate = Promise.withResolvers<undefined>();
+      fakeFs.writeGate = gate.promise;
+      probeFetch.mockImplementation(
+        async () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              pull: controller => {
+                controller.enqueue(new Uint8Array(4));
+                controller.close();
+              },
+            }),
+            { status: 200 }
+          )
+      );
+      const { file, tracked } = target();
+
+      const result = materializeArtifact({ id: 'f1', mime: 'text/plain', url: ALLOWED_URL }, file);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tracked.writeCalls).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(ARTIFACT_DOWNLOAD_TIMEOUT_MS);
+      await expect(result).resolves.toEqual({
+        ok: false,
+        reason: { kind: 'temporary', status: null },
+      });
+      expect(tracked.deleted).toBe(true);
+      expect(tracked.closeCalls).toBe(0);
+
+      gate.resolve(undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tracked.writeCalls).toBe(1);
+      expect(tracked.closeCalls).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('times out a stalled close without waiting for it', async () => {
+    vi.useFakeTimers();
+    try {
+      const gate = Promise.withResolvers<undefined>();
+      fakeFs.closeGate = gate.promise;
+      probeFetch.mockImplementation(
+        async () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              pull: controller => {
+                controller.enqueue(new Uint8Array(4));
+                controller.close();
+              },
+            }),
+            { status: 200 }
+          )
+      );
+      const { file, tracked } = target();
+
+      const result = materializeArtifact({ id: 'f1', mime: 'text/plain', url: ALLOWED_URL }, file);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tracked.closeCalls).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(ARTIFACT_DOWNLOAD_TIMEOUT_MS);
+      await expect(result).resolves.toEqual({
+        ok: false,
+        reason: { kind: 'temporary', status: null },
+      });
+      expect(tracked.deleted).toBe(true);
+      expect(tracked.streamed).toBe(4);
+
+      gate.resolve(undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tracked.writeCalls).toBe(1);
+      expect(tracked.closeCalls).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('releases the transfer when a read fails after a chunk', async () => {
+    let pulls = 0;
+    probeFetch.mockImplementation(
+      async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull: controller => {
+              pulls += 1;
+              if (pulls === 1) {
+                controller.enqueue(new Uint8Array(3));
+                return;
+              }
+              throw new Error('read failed');
+            },
+          }),
+          { status: 200 }
+        )
+    );
+    const { file, tracked } = target();
+
+    await expect(
+      materializeArtifact({ id: 'f1', mime: 'text/plain', url: ALLOWED_URL }, file)
+    ).resolves.toEqual({ ok: false, reason: { kind: 'temporary', status: null } });
+    expect(tracked.streamed).toBe(3);
+    expect(tracked.aborted).toBe(true);
+    expect(tracked.deleted).toBe(true);
+  });
+
+  it('releases the body when a write fails', async () => {
+    let cancelled = false;
+    fakeFs.writeError = new Error('write failed');
+    probeFetch.mockImplementation(
+      async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull: controller => {
+              controller.enqueue(new Uint8Array(3));
+            },
+            cancel: () => {
+              cancelled = true;
+            },
+          }),
+          { status: 200 }
+        )
+    );
+    const { file, tracked } = target();
+
+    await expect(
+      materializeArtifact({ id: 'f1', mime: 'text/plain', url: ALLOWED_URL }, file)
+    ).resolves.toEqual({ ok: false, reason: { kind: 'temporary', status: null } });
+    expect(tracked.writeCalls).toBe(1);
+    expect(tracked.streamed).toBe(0);
+    expect(tracked.deleted).toBe(true);
+    expect(cancelled).toBe(true);
   });
 
   it.each([401, 403, 404, 410])(

@@ -1,3 +1,4 @@
+// @jest-needs-db
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { LOCAL_FAKE_TRANSCRIPTION_MODEL_IDS } from '@kilocode/app-shared/local-fake-llm';
 import type { ModelPricing } from '@kilocode/db/schema-types';

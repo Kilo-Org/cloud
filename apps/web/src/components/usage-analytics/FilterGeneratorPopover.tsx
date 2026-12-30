@@ -21,6 +21,7 @@ import {
 } from '@/components/ui/select';
 import { Check, Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { MAX_BREAKDOWN_LIMIT } from '@/routers/usage-analytics-schemas';
 import { EMPTY_FILTERS, commonFilters, filterKeyForDimension } from './usage-query-inputs';
 import {
   DIMENSION_LABELS,
@@ -114,7 +115,7 @@ export function FilterGeneratorPopover({
         }),
         dimension,
         metric,
-        limit: 100,
+        limit: MAX_BREAKDOWN_LIMIT,
       },
       USAGE_QUERY_TRPC_OPTIONS
     ),

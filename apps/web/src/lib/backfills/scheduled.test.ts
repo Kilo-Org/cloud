@@ -124,7 +124,10 @@ describe('runScheduledBackfills', () => {
     });
     const queryError = new Error('synthetic sensitive query', { cause: driverError });
     queryError.name = 'DrizzleQueryError';
-    jest.spyOn(db, 'execute').mockRejectedValueOnce(queryError);
+    // Handler start order is deterministic, so the first select belongs to normalized-email.
+    jest.spyOn(db, 'select').mockImplementationOnce(() => {
+      throw queryError;
+    });
 
     const outcomes = await runScheduledBackfills({ deadlineAt: Number.POSITIVE_INFINITY });
 
@@ -221,27 +224,21 @@ describe('runScheduledBackfills', () => {
       updated_at: blockedUpdatedAt,
     });
     const deadlineAt = 1_000_000;
-    let calls = 0;
-    jest.spyOn(Date, 'now').mockImplementation(() => {
-      calls += 1;
-      return calls % 2 === 1 ? deadlineAt - 1 : deadlineAt;
-    });
+    let expired = false;
+    jest.spyOn(Date, 'now').mockImplementation(() => (expired ? deadlineAt : deadlineAt - 1));
     const selectSpy = jest.spyOn(db, 'select');
     const updateSpy = jest.spyOn(db, 'update');
     const executeSpy = jest.spyOn(db, 'execute');
 
-    const outcomes = await runScheduledBackfills({ deadlineAt });
+    const pending = runScheduledBackfills({ deadlineAt });
+    // All independent handlers have started and passed their first deadline check.
+    expired = true;
+    const outcomes = await pending;
 
     expect(outcomes).toEqual([
       { name: 'normalized_email', status: 'completed', processed: 0, remaining: true },
       { name: 'email_domain', status: 'completed', processed: 0, remaining: true },
-      {
-        name: 'block_blacklisted_domains',
-        status: 'completed',
-        processed: 0,
-        remaining: false,
-        unconfirmedClosures: { 'session-ingest': 0, 'event-service': 0 },
-      },
+      { name: 'block_blacklisted_domains', status: 'skipped' },
       { name: 'blocked_at', status: 'completed', processed: 0, remaining: true },
       { name: 'blocked_user_pepper', status: 'completed', processed: 0, remaining: true },
       { name: 'safety_identifiers', status: 'completed', processed: 0, remaining: true },
@@ -249,12 +246,12 @@ describe('runScheduledBackfills', () => {
         name: 'app_reported_messages_ownership',
         status: 'completed',
         processed: 0,
-        remaining: true,
+        remaining: false,
       },
       { name: 'bot_identity_ttl', status: 'completed', processed: 0, remaining: false },
     ]);
-    // Only the blacklisted-domain listing reads before the deadline-aware backfills halt.
-    expect(selectSpy).toHaveBeenCalledTimes(1);
+    // Each deadline-aware handler stops after its initial select and before writing.
+    expect(selectSpy).toHaveBeenCalledTimes(6);
     expect(updateSpy).not.toHaveBeenCalled();
     expect(executeSpy).not.toHaveBeenCalled();
 

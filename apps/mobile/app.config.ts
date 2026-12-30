@@ -123,17 +123,6 @@ if (isProductionBuild && !process.env[OPTIONAL_ENV_KEYS.playIntegrityProjectNumb
   );
 }
 
-// Google OAuth client IDs are public identifiers (committed .env, all EAS
-// environments). The conditional below tolerates their absence so the app still builds when a
-// checkout lacks them; the native Google button hides itself when undefined.
-const googleIosClientId = process.env[OPTIONAL_ENV_KEYS.googleIosClientId];
-const googleIosUrlScheme = googleIosClientId
-  ? `com.googleusercontent.apps.${googleIosClientId.replace(/\.apps\.googleusercontent\.com$/, '')}`
-  : undefined;
-const googleSignInPlugins: NonNullable<ExpoConfig['plugins']> = googleIosUrlScheme
-  ? [['@react-native-google-signin/google-signin', { iosUrlScheme: googleIosUrlScheme }]]
-  : [];
-
 // Prebuild-time native copy, one `ios` entry per supported language. Expo's
 // built-in `withLocales` plugin writes the usage-description keys into
 // `<tag>.lproj/InfoPlist.strings`. The `ios` key is the capability, not a
@@ -619,9 +608,6 @@ const config: ExpoConfig = {
     ],
     // No-op until slice `and` writes src/glanceable-android/widget-config.json.
     './plugins/withActiveAgentsAndroidWidget',
-    // Registered only when GOOGLE_IOS_CLIENT_ID is set — a guard for checkouts
-    // whose environment does not provide it.
-    ...googleSignInPlugins,
   ],
   experiments: {
     typedRoutes: true,

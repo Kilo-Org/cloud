@@ -783,7 +783,7 @@ describe('ActiveAgentsDeadlineReceiver', () => {
     const guard = replace.indexOf('val reuseAlarm =');
     expect(guard).toBeGreaterThan(-1);
     expect(replace.slice(guard, replace.indexOf('val generation ='))).toMatch(
-      /snapshot != null && storedGeneration != null && storedArmed &&\s+storedDeadline == deadline &&\s+\(deadline == 0L \|\| deadline > now\)/
+      /snapshot != null && storedGeneration != null && storedArmed &&\s+armedGenerations\[action\] == storedGeneration &&\s+storedDeadline == deadline &&\s+\(deadline == 0L \|\| deadline > now\)/
     );
     expect(replace).toContain(
       'val generation = if (reuseAlarm) storedGeneration!! else UUID.randomUUID().toString()'
@@ -811,6 +811,41 @@ describe('ActiveAgentsDeadlineReceiver', () => {
     expect(armDone).toBeGreaterThan(replace.indexOf('if (!editor.commit())'));
     expect(markArmed).toBeGreaterThan(armDone);
     expect(body(DEADLINE, 'private fun expire(')).toContain('.remove("$action-$ARMED")');
+  });
+
+  it('only reuses an alarm this process armed after the last OS reset', () => {
+    // Persisted ARMED survives force-stop while the OS cancels the alarm, so
+    // the reuse guard must also check the process-local armed generation.
+    const replace = body(DEADLINE, 'private fun replace(');
+    const guard = replace.slice(
+      replace.indexOf('val reuseAlarm ='),
+      replace.indexOf('val generation =')
+    );
+    expect(guard).toContain('armedGenerations[action] == storedGeneration');
+    const arm = body(DEADLINE, 'private fun armAlarm(');
+    expect(arm).toContain('armedGenerations[action] = generation');
+    expect(arm).toContain('armedGenerations.remove(action)');
+    expect(body(DEADLINE, 'private fun expire(')).toContain('armedGenerations.remove(action)');
+    expect(DEADLINE).toContain('private val armedGenerations = mutableMapOf<String, String>()');
+  });
+
+  it('restores the stored notification deadline after process start', () => {
+    const restore = body(DEADLINE, 'private fun restoreNotificationDeadline(');
+    expect(restore).toContain('preferences.getLong(NOTIFICATION, 0)');
+    expect(restore).toContain('replace(context, NOTIFICATION, deadline)');
+    expect(restore).toContain('expire(context, Intent(NOTIFICATION)');
+  });
+
+  it('heals alarms cancelled by force-stop when the app process starts', () => {
+    const restoreOnStart = body(DEADLINE, 'fun restoreDeadlinesAfterProcessStart(');
+    expect(restoreOnStart).toContain('.putBoolean("$WIDGET-$ARMED", false)');
+    expect(restoreOnStart).toContain('.putBoolean("$NOTIFICATION-$ARMED", false)');
+    expect(restoreOnStart).toContain('restoreWidgetDeadline(context)');
+    expect(restoreOnStart).toContain('restoreNotificationDeadline(context)');
+    expect(DEADLINE).toContain('private fun restoreNotificationDeadline(');
+    const create = body(MODULE, 'OnCreate {');
+    expect(create).toContain('restoreDeadlinesAfterProcessStart(context)');
+    expect(create).toContain('DurableWrites.durable');
   });
 
   it('bypasses the reuse guard for snapshot-less callers so boot restore re-arms', () => {

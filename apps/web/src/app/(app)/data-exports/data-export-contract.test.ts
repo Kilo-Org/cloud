@@ -8,9 +8,11 @@ import {
   getRefetchInterval,
   hasActiveExports,
   isActiveUserExportStatus,
+  mergePolledExportsPage,
   USER_EXPORTS_POLL_INTERVAL_MS,
   USER_EXPORT_STATUSES,
   type UserExport,
+  type UserExportsList,
 } from './data-export-contract';
 
 describe('shared user data export contract', () => {
@@ -152,6 +154,95 @@ describe('active export detection and polling', () => {
       })
     ).toBe(false);
     expect(getRefetchInterval(undefined)).toBe(false);
+  });
+});
+
+describe('mergePolledExportsPage', () => {
+  const page = (exports: UserExport[], nextCursor: string | null = null): UserExportsList => ({
+    exports,
+    nextCursor,
+  });
+
+  it('updates an active export on page one while preserving every later page', () => {
+    const staleActive = makeUserExport({ id: 'active', status: 'processing' });
+    const pageOne = page(
+      [staleActive, makeUserExport({ id: 'ready-1', status: 'ready' })],
+      'cursor-page-2'
+    );
+    const pageTwo = page(
+      [
+        makeUserExport({ id: 'old-2', status: 'failed' }),
+        makeUserExport({ id: 'old-3', status: 'expired' }),
+      ],
+      'cursor-page-3'
+    );
+    const pageThree = page([makeUserExport({ id: 'old-4', status: 'expired' })], 'cursor-page-4');
+
+    const completed = makeUserExport({ id: 'active', status: 'ready' });
+    const merged = mergePolledExportsPage(
+      [pageOne, pageTwo, pageThree],
+      page([completed, makeUserExport({ id: 'ready-1', status: 'ready' })])
+    );
+
+    expect(merged).toHaveLength(3);
+    expect(merged[0]).toEqual({
+      exports: [completed, makeUserExport({ id: 'ready-1', status: 'ready' })],
+      nextCursor: 'cursor-page-2',
+    });
+    expect(merged[1]).toEqual(pageTwo);
+    expect(merged[2]).toEqual(pageThree);
+  });
+
+  it('prepends new polled records without duplicating records already loaded', () => {
+    const existing = makeUserExport({ id: 'export-1', status: 'processing' });
+    const polledExisting = makeUserExport({ id: 'export-1', status: 'ready' });
+    const newExport = makeUserExport({ id: 'export-new', status: 'queued' });
+
+    const merged = mergePolledExportsPage(
+      [page([existing], 'cursor-page-2'), page([makeUserExport({ id: 'export-2' })])],
+      page([newExport, polledExisting], 'cursor-page-2')
+    );
+
+    expect(merged[0].exports.map(record => record.id)).toEqual(['export-new', 'export-1']);
+    expect(merged[0].exports[0]).toEqual(newExport);
+    expect(merged[0].exports[1]).toEqual(polledExisting);
+    expect(merged[1].exports.map(record => record.id)).toEqual(['export-2']);
+    expect(
+      merged.flatMap(loadedPage => loadedPage.exports).filter(record => record.id === 'export-1')
+    ).toHaveLength(1);
+  });
+
+  it('updates a matching record in place even when it is loaded on a later page', () => {
+    const stale = makeUserExport({ id: 'export-2', status: 'processing' });
+    const fresh = makeUserExport({ id: 'export-2', status: 'ready' });
+    const pageOne = page([makeUserExport({ id: 'export-1', status: 'ready' })], 'cursor-page-2');
+    const pageTwo = page([stale, makeUserExport({ id: 'export-3', status: 'expired' })]);
+
+    const merged = mergePolledExportsPage(
+      [pageOne, pageTwo],
+      page([fresh, makeUserExport({ id: 'export-1', status: 'ready' })])
+    );
+
+    expect(merged).toHaveLength(2);
+    expect(merged[1].exports[0]).toEqual(fresh);
+    expect(merged[1].exports[1]).toEqual(makeUserExport({ id: 'export-3', status: 'expired' }));
+  });
+
+  it('uses the polled page as-is when no pages are loaded', () => {
+    const polled = page([makeUserExport()], 'cursor-page-2');
+
+    expect(mergePolledExportsPage(undefined, polled)).toEqual([polled]);
+    expect(mergePolledExportsPage([], polled)).toEqual([polled]);
+  });
+
+  it('returns the loaded pages untouched when every polled record is identical', () => {
+    const record = makeUserExport({ id: 'export-1', status: 'ready' });
+    const pages = [page([record], 'cursor-page-2'), page([makeUserExport({ id: 'export-2' })])];
+
+    const merged = mergePolledExportsPage(pages, page([record], 'cursor-page-2'));
+
+    expect(merged).toBe(pages);
+    expect(merged[0].exports[0]).toBe(record);
   });
 });
 

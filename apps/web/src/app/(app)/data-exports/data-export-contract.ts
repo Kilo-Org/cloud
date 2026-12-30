@@ -62,6 +62,60 @@ export type UserExportsList = {
   nextCursor: string | null;
 };
 
+/**
+ * Fold a freshly polled page 1 into the loaded infinite-query pages.
+ *
+ * Existing records are updated in place wherever they are loaded, new records
+ * from page 1 are prepended to the first page, and loaded pages 1..N (including
+ * their cursors) are preserved so history already on screen is never dropped or
+ * duplicated.
+ */
+export function mergePolledExportsPage(
+  pages: UserExportsList[] | undefined,
+  polledPage: UserExportsList
+): UserExportsList[] {
+  if (!pages || pages.length === 0) {
+    return [polledPage];
+  }
+  if (polledPage.exports.length === 0) {
+    return pages;
+  }
+
+  const polledById = new Map(polledPage.exports.map(record => [record.id, record]));
+  const matchedIds = new Set<string>();
+  let changed = false;
+
+  const mergedPages = pages.map(page => {
+    let exports = page.exports;
+    let pageChanged = false;
+    for (let recordIndex = 0; recordIndex < exports.length; recordIndex += 1) {
+      const record = exports[recordIndex];
+      const polled = polledById.get(record.id);
+      if (!polled) continue;
+      matchedIds.add(record.id);
+      if (polled === record) continue;
+      if (!pageChanged) {
+        exports = exports.slice();
+        pageChanged = true;
+        changed = true;
+      }
+      exports[recordIndex] = polled;
+    }
+    return pageChanged ? { ...page, exports } : page;
+  });
+
+  const newRecords = polledPage.exports.filter(record => !matchedIds.has(record.id));
+  if (newRecords.length > 0) {
+    mergedPages[0] = {
+      ...mergedPages[0],
+      exports: [...newRecords, ...mergedPages[0].exports],
+    };
+    changed = true;
+  }
+
+  return changed ? mergedPages : pages;
+}
+
 /** An organization the signed in person may export, from `exportableOrganizations`. */
 export type ExportableOrganization = { id: string; name: string };
 

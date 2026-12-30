@@ -1,9 +1,16 @@
 'use client';
 
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  type InfiniteData,
+  type QueryKey,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { format } from 'date-fns';
 import { AlertCircle, Download, Loader2, RefreshCw } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -20,11 +27,14 @@ import {
   findActiveExport,
   findReadyExport,
   getDisplayStatus,
-  getRefetchInterval,
+  hasActiveExports,
+  mergePolledExportsPage,
+  USER_EXPORTS_POLL_INTERVAL_MS,
   USER_EXPORT_STATUS_COPY,
   type DownloadCodeChallenge,
   type ExportableOrganization,
   type UserExport,
+  type UserExportsList,
   type UserExportDisplayStatus,
 } from './data-export-contract';
 import { DownloadCodeDialog } from './DownloadCodeDialog';
@@ -80,29 +90,14 @@ export function DataExportsClient() {
   const trpc = useTRPC();
   const trpcClient = useRawTRPCClient();
   const queryClient = useQueryClient();
-  const listQueryKey = trpc.userExports.list.queryKey();
+  const listQueryKey = useMemo(() => trpc.userExports.list.queryKey(), [trpc]);
 
   const listQuery = useInfiniteQuery({
     queryKey: listQueryKey,
-    queryFn: ({ pageParam }) =>
-      trpcClient.userExports.list.query(pageParam ? { cursor: pageParam } : undefined),
+    queryFn: ({ pageParam, signal }) =>
+      trpcClient.userExports.list.query(pageParam ? { cursor: pageParam } : undefined, { signal }),
     initialPageParam: null as string | null,
     getNextPageParam: page => page.nextCursor ?? undefined,
-    refetchInterval: query => {
-      const records = query.state.data?.pages.flatMap(page => page.exports);
-      const activeInterval = getRefetchInterval(
-        records ? { exports: records, nextCursor: null } : undefined
-      );
-      if (activeInterval !== false) return activeInterval;
-      const now = Date.now();
-      const nextExpiry = records
-        ?.map(record => (record.status === 'ready' ? record.expiresAt : null))
-        .filter((expiresAt): expiresAt is string => expiresAt !== null)
-        .map(expiresAt => Date.parse(expiresAt))
-        .filter(expiresAt => Number.isFinite(expiresAt) && expiresAt > now)
-        .sort((left, right) => left - right)[0];
-      return nextExpiry ? Math.min(2_147_483_647, Math.max(1_000, nextExpiry - now)) : false;
-    },
   });
 
   // Empty for anyone who is not an owner or admin somewhere, which is what hides the
@@ -180,12 +175,41 @@ export function DataExportsClient() {
     })
   );
 
-  const exports = listQuery.data?.pages.flatMap(page => page.exports);
+  const exports = useMemo(
+    () => listQuery.data?.pages.flatMap(page => page.exports),
+    [listQuery.data]
+  );
+  const [now, setNow] = useState(() => new Date());
+
+  // A ready export expires locally; advance the clock when the nearest deadline
+  // passes instead of refetching every loaded history page.
+  useEffect(() => {
+    const currentMs = Date.now();
+    const renderedMs = now.getTime();
+    let nextExpiryMs: number | undefined;
+    for (const record of exports ?? []) {
+      if (record.status !== 'ready' || record.expiresAt === null) continue;
+      const expiresAtMs = Date.parse(record.expiresAt);
+      if (!Number.isFinite(expiresAtMs) || expiresAtMs <= renderedMs) continue;
+      if (nextExpiryMs === undefined || expiresAtMs < nextExpiryMs) {
+        nextExpiryMs = expiresAtMs;
+      }
+    }
+    if (nextExpiryMs === undefined) return;
+    if (nextExpiryMs <= currentMs) {
+      setNow(new Date());
+      return;
+    }
+    const delay = Math.min(2_147_483_647, nextExpiryMs - currentMs);
+    const timeout = setTimeout(() => setNow(new Date()), delay);
+    return () => clearTimeout(timeout);
+  }, [exports, now]);
+
   const organizations: ExportableOrganization[] = organizationsQuery.data?.organizations ?? [];
   const personalActiveExport = findActiveExport(exports, null);
-  const personalReadyExport = findReadyExport(exports, null);
+  const personalReadyExport = findReadyExport(exports, null, now);
   const personalActiveCopy = personalActiveExport
-    ? USER_EXPORT_STATUS_COPY[getDisplayStatus(personalActiveExport)]
+    ? USER_EXPORT_STATUS_COPY[getDisplayStatus(personalActiveExport, now)]
     : null;
   // A ready/downloadable export must not block requesting a new one — only disable
   // while a request is in flight, the list is refetching, or an export is actively
@@ -286,7 +310,8 @@ export function DataExportsClient() {
                 key={organization.id}
                 organization={organization}
                 activeExport={findActiveExport(exports, organization.id)}
-                readyExport={findReadyExport(exports, organization.id)}
+                readyExport={findReadyExport(exports, organization.id, now)}
+                now={now}
                 isPending={
                   requestOrganizationMutation.isPending &&
                   requestOrganizationMutation.variables?.organizationId === organization.id
@@ -353,6 +378,7 @@ export function DataExportsClient() {
                 <ExportHistoryRow
                   key={record.id}
                   record={record}
+                  now={now}
                   isPreparingThisDownload={
                     requestCodeMutation.isPending &&
                     requestCodeMutation.variables?.exportId === record.id
@@ -383,6 +409,14 @@ export function DataExportsClient() {
         </CardContent>
       </Card>
 
+      {hasActiveExports(exports) && listQuery.data && (
+        <ActiveExportsPoller
+          listQueryKey={listQueryKey}
+          initialPage={listQuery.data.pages[0]}
+          initialDataUpdatedAt={listQuery.dataUpdatedAt}
+        />
+      )}
+
       <DownloadCodeDialog
         challenge={challenge}
         open={isDownloadCodeDialogOpen}
@@ -404,6 +438,7 @@ type OrganizationExportRowProps = {
   organization: ExportableOrganization;
   activeExport: UserExport | undefined;
   readyExport: UserExport | undefined;
+  now: Date;
   isPending: boolean;
   isBusy: boolean;
   onRequest: () => void;
@@ -413,11 +448,14 @@ function OrganizationExportRow({
   organization,
   activeExport,
   readyExport,
+  now,
   isPending,
   isBusy,
   onRequest,
 }: OrganizationExportRowProps) {
-  const activeCopy = activeExport ? USER_EXPORT_STATUS_COPY[getDisplayStatus(activeExport)] : null;
+  const activeCopy = activeExport
+    ? USER_EXPORT_STATUS_COPY[getDisplayStatus(activeExport, now)]
+    : null;
   const hintId = `data-exports-org-hint-${organization.id}`;
   const hint = activeCopy
     ? `An export is already ${activeCopy.label.toLowerCase()}. Another can be requested when it finishes.`
@@ -457,12 +495,18 @@ function OrganizationExportRow({
 
 type ExportHistoryRowProps = {
   record: UserExport;
+  now: Date;
   isPreparingThisDownload: boolean;
   onDownload: () => void;
 };
 
-function ExportHistoryRow({ record, isPreparingThisDownload, onDownload }: ExportHistoryRowProps) {
-  const displayStatus = getDisplayStatus(record);
+function ExportHistoryRow({
+  record,
+  now,
+  isPreparingThisDownload,
+  onDownload,
+}: ExportHistoryRowProps) {
+  const displayStatus = getDisplayStatus(record, now);
   const copy = USER_EXPORT_STATUS_COPY[displayStatus];
   const requestedLabel = formatExportTimestamp(record.requestedAt);
   const detailItems = getExportDetailItems(record, displayStatus);
@@ -502,6 +546,50 @@ function ExportHistoryRow({ record, isPreparingThisDownload, onDownload }: Expor
       </div>
     </li>
   );
+}
+
+type ActiveExportsPollerProps = {
+  listQueryKey: QueryKey;
+  initialPage: UserExportsList;
+  initialDataUpdatedAt: number;
+};
+
+/**
+ * Polls only page 1 while an export is active and folds the result into every
+ * loaded history page, so background status checks never refetch page 2..N.
+ */
+function ActiveExportsPoller({
+  listQueryKey,
+  initialPage,
+  initialDataUpdatedAt,
+}: ActiveExportsPollerProps) {
+  const trpcClient = useRawTRPCClient();
+  const queryClient = useQueryClient();
+  const pollQuery = useQuery({
+    queryKey: [...listQueryKey, 'active-poll'],
+    queryFn: ({ signal }) => trpcClient.userExports.list.query(undefined, { signal }),
+    initialData: initialPage,
+    initialDataUpdatedAt,
+    staleTime: USER_EXPORTS_POLL_INTERVAL_MS,
+    refetchInterval: USER_EXPORTS_POLL_INTERVAL_MS,
+    gcTime: 0,
+  });
+
+  useEffect(() => {
+    const polledPage = pollQuery.data;
+    if (!polledPage || polledPage === initialPage) return;
+    queryClient.setQueryData<InfiniteData<UserExportsList, string | null>>(
+      listQueryKey,
+      current => {
+        if (!current) return current;
+        const pages = mergePolledExportsPage(current.pages, polledPage);
+        if (pages === current.pages) return current;
+        return { ...current, pages };
+      }
+    );
+  }, [pollQuery.data, initialPage, queryClient, listQueryKey]);
+
+  return null;
 }
 
 type DownloadExportButtonProps = {

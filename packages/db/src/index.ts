@@ -116,6 +116,7 @@ export {
   registrationVersionSql,
 } from './push-registration-version';
 export { unblockedAccountSql, type AccountBlockRelation } from './account-blocked';
+export { isBlockedAccount, type AccountBlockFields } from '@kilocode/app-shared/auth';
 export {
   activeOrganizationOwnerSql,
   unblockedOrganizationOwnerRecipientSql,

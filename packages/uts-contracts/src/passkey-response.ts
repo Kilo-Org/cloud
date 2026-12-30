@@ -24,7 +24,7 @@ export const PASSKEY_TRANSPORTS = [
 
 /** A field a native bridge (iOS `react-native-passkeys`) reports as null when absent. */
 export function optionalNativePasskeyField<T extends z.ZodType>(schema: T) {
-  return schema.nullish().transform(value => value ?? undefined);
+  return z.preprocess(value => (value === null ? undefined : value), schema.optional());
 }
 
 export const passkeyAuthenticatorAttachmentSchema = optionalNativePasskeyField(

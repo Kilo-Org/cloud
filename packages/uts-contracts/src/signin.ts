@@ -198,6 +198,9 @@ export const UTS_PENDING_SIGNUP_LIFETIME_SECONDS = UTS_SIGN_IN_FLOW_LIFETIME_SEC
 /** Prefer ES384, with ES256 for authenticators that only support P-256. */
 export const PASSKEY_REGISTRATION_ALGORITHMS = [-35, -7];
 
+/** The relying-party display name shown in passkey prompts. */
+export const PASSKEY_RP_NAME = 'Kilo Code';
+
 /** A passkey ceremony's challenge lifetime; the browser timeout matches it but grants nothing. */
 export const UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS = 300;
 

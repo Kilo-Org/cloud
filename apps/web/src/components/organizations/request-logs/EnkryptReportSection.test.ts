@@ -13,14 +13,23 @@ import type {
   EnkryptGuardrailReport,
   EnkryptInputScanReport,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
-import type { EnkryptReportSection as EnkryptReportSectionComponent } from './EnkryptReportSection';
+import type {
+  EnkryptReportSection as EnkryptReportSectionComponent,
+  legacyCallsNeededHint as LegacyCallsNeededHint,
+  resolveMaxScanCharacters as ResolveMaxScanCharacters,
+  unitsCachedHint as UnitsCachedHint,
+} from './EnkryptReportSection';
 
 let EnkryptReportSection: typeof EnkryptReportSectionComponent;
+let legacyCallsNeededHint: typeof LegacyCallsNeededHint;
+let resolveMaxScanCharacters: typeof ResolveMaxScanCharacters;
+let unitsCachedHint: typeof UnitsCachedHint;
 const originalReact = Object.getOwnPropertyDescriptor(globalThis, 'React');
 
 beforeAll(async () => {
   Object.defineProperty(globalThis, 'React', { configurable: true, writable: true, value: React });
-  ({ EnkryptReportSection } = await import('./EnkryptReportSection'));
+  ({ EnkryptReportSection, legacyCallsNeededHint, resolveMaxScanCharacters, unitsCachedHint } =
+    await import('./EnkryptReportSection'));
 });
 
 afterAll(() => {
@@ -163,6 +172,19 @@ describe('EnkryptReportSection scan card', () => {
     expect(text).toContain('Calls not sent8');
     expect(text).toContain('Partial hit, stored (failed, 5 min)');
     expect(text).toContain("Timed out. All of the request's calls share one 60 s deadline.");
+  });
+
+  it('shows the configured scan limit in both scan-size hints', () => {
+    expect(unitsCachedHint(30_000)).toContain('over 30,000 characters');
+    expect(legacyCallsNeededHint(30_000, undefined)).toContain('up to 30,000 characters');
+    expect(legacyCallsNeededHint(30_000, 0)).toBe('One call per uncached unit.');
+  });
+
+  it('resolves the configured scan limit and falls back to the default for older reports', () => {
+    expect(resolveMaxScanCharacters(report(timedOutScan))).toBe(100_000);
+    expect(resolveMaxScanCharacters({ ...report(timedOutScan), max_scan_characters: 30_000 })).toBe(
+      30_000
+    );
   });
 });
 

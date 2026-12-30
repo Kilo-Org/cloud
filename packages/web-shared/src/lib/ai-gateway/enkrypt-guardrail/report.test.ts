@@ -137,4 +137,12 @@ describe('EnkryptGuardrailReportSchema', () => {
     expect(parsed.scans[0]).not.toHaveProperty('total_units');
     expect(parsed.scans[0]).not.toHaveProperty('cached_units');
   });
+
+  it('parses an optional configured scan limit', () => {
+    expect(EnkryptGuardrailReportSchema.parse(report({})).max_scan_characters).toBeUndefined();
+    expect(
+      EnkryptGuardrailReportSchema.parse({ ...report({}), max_scan_characters: 30_000 })
+        .max_scan_characters
+    ).toBe(30_000);
+  });
 });

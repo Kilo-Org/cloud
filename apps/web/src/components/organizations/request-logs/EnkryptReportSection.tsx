@@ -1,4 +1,5 @@
 import type { EnkryptDetectorId } from '@kilocode/db/schema-types';
+import { DEFAULT_ENKRYPT_LIMITS } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import {
   ENKRYPT_GUARDRAIL_TIMEOUT_MS,
   type EnkryptFlaggedTool,
@@ -179,12 +180,16 @@ function verdictCacheItem(scan: EnkryptInputScanReport): DetailItem {
   };
 }
 
-function unitsCached(scan: EnkryptInputScanReport): DetailItem[] {
+export function unitsCachedHint(maxScanCharacters: number): string {
+  return `A segment, or a slice of one over ${formatCount(maxScanCharacters)} characters. Only uncached units are sent.`;
+}
+
+function unitsCached(scan: EnkryptInputScanReport, maxScanCharacters: number): DetailItem[] {
   if (scan.total_units === undefined || scan.cached_units === undefined) return [];
   return [
     {
       label: 'Units cached',
-      hint: 'A segment, or a slice of one over 100k characters. Only uncached units are sent.',
+      hint: unitsCachedHint(maxScanCharacters),
       value: `${formatCount(scan.cached_units)} of ${formatCount(scan.total_units)}`,
     },
   ];
@@ -316,8 +321,17 @@ function callsBreakdown(scan: EnkryptInputScanReport, outcomes: CallOutcomes): D
   };
 }
 
+export function legacyCallsNeededHint(
+  maxScanCharacters: number,
+  callsSkipped: number | undefined
+): string {
+  return callsSkipped === undefined
+    ? `Uncached units, packed into calls of up to ${formatCount(maxScanCharacters)} characters (older report).`
+    : 'One call per uncached unit.';
+}
+
 /** Older reports: what was needed and made, and, where derivable, what was never sent. */
-function legacyCallItems(scan: EnkryptInputScanReport): DetailItem[] {
+function legacyCallItems(scan: EnkryptInputScanReport, maxScanCharacters: number): DetailItem[] {
   const notSent =
     scan.part !== 'tools' && scan.calls_skipped !== undefined
       ? scan.chunks - scan.attempts - scan.calls_skipped
@@ -328,10 +342,7 @@ function legacyCallItems(scan: EnkryptInputScanReport): DetailItem[] {
       : [
           {
             label: 'Calls needed',
-            hint:
-              scan.calls_skipped === undefined
-                ? 'Uncached units, packed into calls of up to 100k characters (older report).'
-                : 'One call per uncached unit.',
+            hint: legacyCallsNeededHint(maxScanCharacters, scan.calls_skipped),
             value: formatCount(scan.chunks),
           },
         ]),
@@ -349,8 +360,10 @@ function legacyCallItems(scan: EnkryptInputScanReport): DetailItem[] {
   ];
 }
 
-function callItems(scan: EnkryptInputScanReport): DetailItem[] {
-  return scan.call_outcomes ? [callsBreakdown(scan, scan.call_outcomes)] : legacyCallItems(scan);
+function callItems(scan: EnkryptInputScanReport, maxScanCharacters: number): DetailItem[] {
+  return scan.call_outcomes
+    ? [callsBreakdown(scan, scan.call_outcomes)]
+    : legacyCallItems(scan, maxScanCharacters);
 }
 
 function pluralCalls(count: number, singular: string, plural: string): string {
@@ -429,22 +442,22 @@ function toolsSummary(scan: EnkryptToolScanReport): string {
   ].join(', ');
 }
 
-function scanItems(scan: Scan): DetailItem[] {
+function scanItems(scan: Scan, maxScanCharacters: number): DetailItem[] {
   switch (scan.part) {
     case 'tools':
       return [
         { label: 'Tools', value: toolsSummary(scan) },
         verdictCacheItem(scan),
-        ...unitsCached(scan),
+        ...unitsCached(scan, maxScanCharacters),
         charactersSent(scan),
         charactersCached(scan),
-        ...callItems(scan),
+        ...callItems(scan, maxScanCharacters),
       ];
     case 'system':
     case 'conversation':
       return [
         verdictCacheItem(scan),
-        ...unitsCached(scan),
+        ...unitsCached(scan, maxScanCharacters),
         charactersSent(scan),
         charactersCached(scan),
         ...(scan.part === 'conversation'
@@ -453,7 +466,7 @@ function scanItems(scan: Scan): DetailItem[] {
               { label: 'Attachments omitted', value: formatCount(scan.omitted_attachments) },
             ]
           : []),
-        ...callItems(scan),
+        ...callItems(scan, maxScanCharacters),
       ];
     case 'response':
       return [charactersSent(scan), callsMade(scan)];
@@ -488,11 +501,13 @@ function ScanCard({
   failedOpen,
   sharedWithBlocking,
   deadlineMs,
+  maxScanCharacters,
 }: {
   scan: Scan;
   failedOpen: boolean;
   sharedWithBlocking: boolean;
   deadlineMs: number;
+  maxScanCharacters: number;
 }) {
   const decision = scanDecision(scan);
   const error = scanError(scan, sharedWithBlocking, deadlineMs);
@@ -525,7 +540,7 @@ function ScanCard({
                 'None'
               ),
           },
-          ...scanItems(scan),
+          ...scanItems(scan, maxScanCharacters),
         ]}
       />
       {scan.part === 'tools' && <FlaggedTools scan={scan} />}
@@ -572,6 +587,15 @@ function failedOpenOnRateLimit(scans: Scan[]): boolean {
   return failed.length > 0 && failed.every(scan => scan.error === 'rate_limited');
 }
 
+export function resolveMaxScanCharacters(
+  report: EnkryptGuardrailReport | EnkryptOutputGuardrailReport
+): number {
+  return (
+    ('max_scan_characters' in report ? report.max_scan_characters : undefined) ??
+    DEFAULT_ENKRYPT_LIMITS.max_scan_characters
+  );
+}
+
 function GuardrailReportBody({
   title,
   description,
@@ -583,6 +607,7 @@ function GuardrailReportBody({
 }: GuardrailReportBodyProps) {
   const { settings, scans } = report;
   const rateLimited = failedOpenOnRateLimit(scans);
+  const maxScanCharacters = resolveMaxScanCharacters(report);
   const verdictDetails =
     report.verdict === 'fail_open' && rateLimited
       ? RATE_LIMITED_FAIL_OPEN
@@ -647,6 +672,7 @@ function GuardrailReportBody({
                 ('deadline_ms' in report ? report.deadline_ms : undefined) ??
                 ENKRYPT_GUARDRAIL_TIMEOUT_MS
               }
+              maxScanCharacters={maxScanCharacters}
             />
           ))}
         </ol>

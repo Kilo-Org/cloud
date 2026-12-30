@@ -1,7 +1,11 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import * as z from 'zod';
-import { MAX_PAGE_NUMBER } from '@kilocode/web-shared/types/pagination';
+import { MAX_PAGE_NUMBER, MAX_PAGE_SIZE } from '@kilocode/web-shared/types/pagination';
+import {
+  ACCOUNT_DEDUPLICATION_DEFAULT_LIMIT,
+  ACCOUNT_DEDUPLICATION_MIN_ACCOUNTS,
+} from '@/lib/admin/account-deduplication-query';
 import {
   getAccountDeduplicationPage,
   MAX_ACCOUNTS_PER_GROUP,
@@ -11,14 +15,19 @@ import {
 export { MAX_ACCOUNTS_PER_GROUP };
 export type { AccountDeduplicationResponse };
 
-const DEFAULT_LIMIT = 20;
-const MAX_LIMIT = 100;
-const MIN_ACCOUNTS = 2;
-
 const listingQuerySchema = z.object({
   page: z.coerce.number().int().min(1).max(MAX_PAGE_NUMBER).default(1),
-  limit: z.coerce.number().int().min(1).max(MAX_LIMIT).default(DEFAULT_LIMIT),
-  minAccounts: z.coerce.number().int().min(MIN_ACCOUNTS).default(MIN_ACCOUNTS),
+  limit: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(MAX_PAGE_SIZE)
+    .default(ACCOUNT_DEDUPLICATION_DEFAULT_LIMIT),
+  minAccounts: z.coerce
+    .number()
+    .int()
+    .min(ACCOUNT_DEDUPLICATION_MIN_ACCOUNTS)
+    .default(ACCOUNT_DEDUPLICATION_MIN_ACCOUNTS),
 });
 
 // An absent or empty query parameter keeps the default value.

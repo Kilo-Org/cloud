@@ -517,6 +517,30 @@ describe('AccountDeduplicationTable min accounts input', () => {
     });
   });
 
+  it('normalizes out-of-range and malformed page params and sends shared defaults', async () => {
+    await withTable(async container => {
+      const url = mockAdminFetch.mock.calls[0]?.[0] ?? '';
+      const params = new URLSearchParams(url.split('?')[1] ?? '');
+      expect(params.get('page')).toBe('1');
+      expect(params.get('limit')).toBe('20');
+      expect(params.get('minAccounts')).toBe('2');
+      const input = container.querySelector<HTMLInputElement>('input#min-accounts');
+      expect(input?.getAttribute('min')).toBe('2');
+    }, 'page=10001');
+
+    await withTable(async () => {
+      const url = mockAdminFetch.mock.calls[0]?.[0] ?? '';
+      const params = new URLSearchParams(url.split('?')[1] ?? '');
+      expect(params.get('page')).toBe('10000');
+    }, 'page=10000');
+
+    await withTable(async () => {
+      const url = mockAdminFetch.mock.calls[0]?.[0] ?? '';
+      const params = new URLSearchParams(url.split('?')[1] ?? '');
+      expect(params.get('page')).toBe('1');
+    }, 'page=2.5');
+  });
+
   it('updates pagination synchronously through replaceState', async () => {
     const response = {
       groups: [],

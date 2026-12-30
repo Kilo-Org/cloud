@@ -4,11 +4,11 @@ import {
   admitsSsoPolicy,
   type EffectiveOrganizationSsoPolicy,
 } from '@kilocode/app-shared/organizations/sso-policy';
-import { loadEffectiveMembershipSsoRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import {
-  resolveEffectiveOrganizationSsoPoliciesFromRows,
-  type OrganizationSsoPreloadedRow,
-} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+  loadEffectiveMembershipSsoRows,
+  projectMembershipSsoPolicyRows,
+} from '@kilocode/web-shared/lib/organizations/effective-membership';
+import { resolveEffectiveOrganizationSsoPoliciesFromRows } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import type { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { TRPCError } from '@trpc/server';
 import {
@@ -34,28 +34,7 @@ export async function resolveAccessibleOrganizationIds(
   // organization/parent SSO policy inputs, so policy admission needs no second
   // database round trip.
   const rows = await loadEffectiveMembershipSsoRows(ctx.user.id);
-  const candidateIds: string[] = [];
-  const policyRows: OrganizationSsoPreloadedRow[] = [];
-  const seenIds = new Set<string>();
-  for (const row of rows) {
-    const organizationId = row.organizationId.toLowerCase();
-    if (seenIds.has(organizationId)) continue;
-    seenIds.add(organizationId);
-    candidateIds.push(organizationId);
-    policyRows.push({
-      id: organizationId,
-      deletedAt: row.deletedAt,
-      domains: row.domains,
-      parentOrganizationId: row.parentOrganizationId,
-      parentId: row.parentId,
-      parentDeletedAt: row.parentDeletedAt,
-      parentDomains: row.parentDomains,
-      parentParentOrganizationId: row.parentParentOrganizationId,
-      workosOrganizationId: row.workosOrganizationId,
-      parentWorkosOrganizationId: row.parentWorkosOrganizationId,
-      authorityRows: row.authorityRows,
-    });
-  }
+  const { organizationIds: candidateIds, policyRows } = projectMembershipSsoPolicyRows(rows);
   if (candidateIds.length === 0) {
     return [];
   }

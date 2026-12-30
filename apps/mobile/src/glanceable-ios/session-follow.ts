@@ -35,12 +35,11 @@ import {
   invalidateSessionCardSummary,
   readSessionCards,
   readSessionCardSummary,
-  recordSessionCardSummary,
   refreshSessionCardSummary,
   type SessionActivity,
   sessionCardRelevance,
   settleCardWork,
-  summarizeSessionCard,
+  updateSessionCardAndRecordSummary,
 } from './session-card-press';
 import { getSessionLiveActivity, type SessionLiveActivityProps } from './session-live-activity';
 import { drawsSame, isOlderThanCard, sessionCardStaleAfterSeconds } from './session-card-facts';
@@ -398,14 +397,11 @@ export function syncFollowedSessionCards(
           ...content,
           ...currentCardPressProps(current),
         };
-        recordSessionCardSummary(activity, summarizeSessionCard(next, summary.live));
-        void settleCardWork(
-          activity.update(
-            next,
-            sessionCardStaleAfterSeconds(content),
-            sessionCardRelevance(content)
-          )
-        );
+        void updateSessionCardAndRecordSummary(activity, next, {
+          staleAfterSeconds: sessionCardStaleAfterSeconds(content),
+          relevance: sessionCardRelevance(content),
+          live: summary.live,
+        });
       }
     }
   }

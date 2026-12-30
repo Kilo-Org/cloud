@@ -66,7 +66,12 @@ export const SESSION_CARD_SUMMARY_MAX_ENTRIES = 64;
 /** Short window so native changes made outside JavaScript are seen promptly. */
 export const SESSION_CARD_SUMMARY_TTL_MS = 1_000;
 
-const summaries = new Map<SessionActivity, SessionCardSummaryEntry>();
+/** Native ActivityKit identity: `getInstances()` wraps the same card in a fresh object. */
+function summaryKey(activity: SessionActivity): string {
+  return activity.getId();
+}
+
+const summaries = new Map<string, SessionCardSummaryEntry>();
 
 function isSummaryFresh(entry: SessionCardSummaryEntry, now: number): boolean {
   const age = now - entry.readAt;
@@ -91,8 +96,9 @@ export function recordSessionCardSummary(
   summary: SessionCardStatusSummary,
   now: number = Date.now()
 ): void {
-  summaries.delete(activity);
-  summaries.set(activity, { summary, readAt: now });
+  const key = summaryKey(activity);
+  summaries.delete(key);
+  summaries.set(key, { summary, readAt: now });
   while (summaries.size > SESSION_CARD_SUMMARY_MAX_ENTRIES) {
     const oldest = summaries.keys().next().value;
     if (oldest === undefined) {
@@ -120,7 +126,7 @@ export function readSessionCardSummary(
   activity: SessionActivity,
   now: number = Date.now()
 ): SessionCardStatusSummary {
-  const entry = summaries.get(activity);
+  const entry = summaries.get(summaryKey(activity));
   if (entry !== undefined && isSummaryFresh(entry, now)) {
     return entry.summary;
   }
@@ -129,7 +135,7 @@ export function readSessionCardSummary(
 
 /** Forget one card's summary when it leaves the followed set or ends. */
 export function invalidateSessionCardSummary(activity: SessionActivity): void {
-  summaries.delete(activity);
+  summaries.delete(summaryKey(activity));
 }
 
 /** Forget every summary at teardown and in tests. */
@@ -156,6 +162,27 @@ export async function settleCardWork(work: Promise<void>): Promise<void> {
   } catch {
     // The card iOS already removed, or the next push or foreground corrects it.
   }
+}
+
+/**
+ * Update a card and cache its summary only after the native update resolves, so
+ * a rejected update leaves the previous summary in place.
+ */
+export async function updateSessionCardAndRecordSummary(
+  activity: SessionActivity,
+  next: SessionLiveActivityProps,
+  {
+    staleAfterSeconds,
+    relevance,
+    live,
+  }: { staleAfterSeconds: number; relevance: number; live: boolean }
+): Promise<void> {
+  try {
+    await activity.update(next, staleAfterSeconds, relevance);
+  } catch {
+    return;
+  }
+  recordSessionCardSummary(activity, summarizeSessionCard(next, live));
 }
 
 /** The key of one request on one card. */
@@ -292,8 +319,9 @@ export async function renderSessionCardPress(
     ...(answered ? { awaitingPermission: false, approvalKey: null } : {}),
     ...cardPressProps(presses.getSnapshot().states.get(key)),
   };
-  recordSessionCardSummary(activity, summarizeSessionCard(next, summary.live));
-  await settleCardWork(
-    activity.update(next, SESSION_CARD_STALE_AFTER_SECONDS, sessionCardRelevance(next))
-  );
+  await updateSessionCardAndRecordSummary(activity, next, {
+    staleAfterSeconds: SESSION_CARD_STALE_AFTER_SECONDS,
+    relevance: sessionCardRelevance(next),
+    live: summary.live,
+  });
 }

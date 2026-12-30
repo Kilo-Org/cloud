@@ -1050,6 +1050,72 @@ describe('indexed tray sync and shared card summaries', () => {
     expect(card.getInfo).toHaveBeenCalledTimes(1);
     expect(card.getProps).toHaveBeenCalledTimes(1);
   });
+
+  it('shares summaries across fresh native wrapper instances for the same card id', async () => {
+    const card = fakeActivity('native-1', {
+      sessionId: 's1',
+      statusKind: 'needsInput',
+      awaitingPermission: true,
+      approvalKey: 'a',
+    });
+    mocks.instances = [card];
+    discoverSessionCards();
+    const wrapper: FakeActivity = {
+      ...card,
+      getInfo: vi.fn(() => card.getInfo()),
+      getProps: vi.fn(() => card.getProps()),
+      update: vi.fn((next: Props) => card.update(next)),
+    };
+    const key = sessionCardPressKey('s1', 'a');
+
+    await renderSessionCardPress(wrapper as unknown as SessionActivity, key, true);
+
+    card.getInfo.mockClear();
+    card.getProps.mockClear();
+    expect(followedSessionCounts()).toMatchObject({ needsInput: 1, needsApproval: 0 });
+    expect(card.getInfo).not.toHaveBeenCalled();
+    expect(card.getProps).not.toHaveBeenCalled();
+
+    unfollowSession('s1');
+    expect(_sessionCardSummaryCountForTests()).toBe(0);
+  });
+
+  it('keeps the old summary when a press update is rejected', async () => {
+    const card = fakeActivity('native-1', {
+      sessionId: 's1',
+      statusKind: 'needsInput',
+      awaitingPermission: true,
+      approvalKey: 'a',
+    });
+    mocks.instances = [card];
+    discoverSessionCards();
+    card.update.mockRejectedValueOnce(new Error('card ended'));
+    const key = sessionCardPressKey('s1', 'a');
+
+    await renderSessionCardPress(card as unknown as SessionActivity, key, true);
+
+    expect(followedSessionCounts()).toMatchObject({ needsInput: 1, needsApproval: 1 });
+  });
+
+  it('keeps the old summary when a tray update is rejected', async () => {
+    const card = fakeActivity('native-1', {
+      sessionId: 's1',
+      statusKind: 'running',
+      statusSince: RUNNING.statusUpdatedAt,
+    });
+    mocks.instances = [card];
+    discoverSessionCards();
+    card.update.mockRejectedValueOnce(new Error('card ended'));
+
+    syncFollowedSessionCards(
+      [{ ...RUNNING, status: 'idle', statusUpdatedAt: '2026-10-12T10:03:00.000Z' }],
+      NOW + 60_000
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(followedSessionCounts()).toMatchObject({ running: 1, idle: 0 });
+  });
 });
 
 describe('endAllSessionCards', () => {

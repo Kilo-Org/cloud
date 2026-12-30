@@ -85,6 +85,7 @@ const EXPECTED_PARTS = {
   'scripts/ci/execution-record.test.mjs': 12,
   'scripts/ci/scan-commit-range-trufflehog.test.mjs': 3,
   'scripts/ci/selected-obligations.test.mjs': 8,
+  'scripts/deployment-workflows.test.mjs': 4,
 };
 
 const partCounts = parts =>

@@ -100,9 +100,6 @@ export const wiringSuiteSeconds = {
   'scripts/check-worker-routing.test.mjs': 2,
   'scripts/deploy-bundle.test.mjs': 12,
   'scripts/deploy-prebuilt-worker.test.mjs': 1,
-  // The suite drives 133 tests through a worker pool that saturates a runner;
-  // the serial sum is minutes, so it occupies its own shard.
-  'scripts/deployment-workflows.test.mjs': 360,
   'scripts/axiom-deploy-annotations.test.mjs': 1,
   'scripts/sync-eas-secrets.test.mjs': 1,
   'scripts/preserve-kiloclaw-image.test.mjs': 1,
@@ -156,6 +153,40 @@ export const wiringSuiteParts = {
   'scripts/ci/selected-obligations.test.mjs': {
     parts: 8,
     defaultSeconds: 0.5,
+  },
+  'scripts/deployment-workflows.test.mjs': {
+    parts: 4,
+    // The harness runs tests on a worker pool, so part weights approximate
+    // measured test seconds divided by the runner's four worker slots.
+    defaultSeconds: 0.25,
+    testSeconds: {
+      'production admission replays ordered and direct Cloud Agent releases without downstream decisions': 10,
+      'selected source prepares queues and rejects retired relay sources before deployment': 8,
+      'release admission validates the original attempt and binding without a reader fallback': 8,
+      'release origin restricts admission issuance and continuation to trusted workflows and events': 7,
+      'legacy differential: execute each consumer classifier and evaluate both steps of every pair': 7,
+      'production EU preparation, rollback and historical source use the selected helper capability': 7,
+      'manual Worker and egress entries bind the selected source through same-attempt deployment': 7,
+      'release admission selects latest, checks exact egress and rejects invalid reader evidence': 6,
+      'nested checkout replay retries only evidence errors and restores a clean runtime source': 6,
+      'manual web and secure proxy releases carry one admission through every credential job': 4,
+      'deployment gate only deploys changes since the last complete run': 4,
+      'identical inputs gate admission on the trusted comparison before emitting any outputs': 2,
+      'dedicated deploys verify the archive before minting and extract only Worker modules': 2,
+      'inline production admission cannot fall back to legacy after selection': 2,
+      'Vercel deployment steps pass the deployment URL as one argument': 2,
+      'every Worker deploy job retries a failed dependency install at most three times': 2,
+      'manual deploy-workers dispatch requires an allowlisted operator and selects a CI-green main commit': 2,
+      'check-deployment-changes sets github_app_relay_changed only for relay sources, deploy files, or its workspace deps': 1,
+      'deployment conditions consume the exact gate classification': 1,
+      'release origin issuers exist and every selecting or issuing job can read Actions': 1,
+      'queued scheduled tick resolves the current origin/main tip and skips already deployed targets': 1,
+      'deploy gate legacy differential and invalid cases execute every classifier before selection or checkout': 1,
+      'catalog admission waits only on pending evidence before the push-only writer': 1,
+      'check-deployment-changes sets github_egress_changed only for egress sources, deploy files, or its workspace deps': 1,
+      'services/github-app-relay/deploy/deploy.sh preserves legacy github-relay.service across failed first cutover and failed retry': 1,
+      'a Pages pin move deploys the output shell beside Pages': 1,
+    },
   },
   'scripts/ci/execution-record.test.mjs': {
     parts: 12,

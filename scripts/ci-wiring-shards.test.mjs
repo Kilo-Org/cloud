@@ -331,12 +331,19 @@ test('weighted name groups put the heavy tests in different parts', () => {
 test('whole suites run in one invocation per shard', () => {
   for (const shard of wiringShards(WIRING_SHARD_COUNT)) {
     const invocations = shardInvocations(shard);
-    const [flag, concurrency, ...suites] = invocations[0].args;
-    assert.deepEqual([flag, concurrency], ['--test', `--test-concurrency=${SUITE_CONCURRENCY}`]);
-    assert.deepEqual(
-      suites,
-      shard.filter(item => item.kind === 'suite').map(item => item.file)
+    const suiteInvocation = invocations.find(invocation =>
+      invocation.args[1]?.startsWith('--test-concurrency=')
     );
+    const expectedSuites = shard.filter(item => item.kind === 'suite').map(item => item.file);
+    if (expectedSuites.length === 0) {
+      assert.equal(suiteInvocation, undefined);
+      assert.equal(invocations.length, shard.length, 'only parts and commands run');
+      continue;
+    }
+    assert.ok(suiteInvocation, 'whole suites run in one invocation');
+    const [flag, concurrency, ...suites] = suiteInvocation.args;
+    assert.deepEqual([flag, concurrency], ['--test', `--test-concurrency=${SUITE_CONCURRENCY}`]);
+    assert.deepEqual(suites, expectedSuites);
     assert.equal(
       invocations.length,
       1 + shard.filter(item => item.kind !== 'suite').length,

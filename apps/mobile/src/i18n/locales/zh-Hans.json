@@ -885,7 +885,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket 拉取请求已更改，因此此审查已被替换。",
       "cancelReasonCancelled": "此审查已被取消。",
       "cancelReasonInterrupted": "此审查已被中断。",
-      "gitlabCredentialRejected": "GitLab 在准备此次审查时拒绝了已连接的凭据。"
+      "gitlabCredentialRejected": "GitLab 在准备此次审查时拒绝了已连接的凭据。",
+      "selectAttempt": "选择尝试",
+      "attemptNumber": "第 {{number}} 次尝试"
     },
     "reviewList": {
       "configureProvider": "配置代码托管平台",

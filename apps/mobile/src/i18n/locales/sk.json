@@ -1442,7 +1442,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Pull request v Bitbucku sa zmenil, takže táto kontrola bola nahradená.",
       "cancelReasonCancelled": "Táto kontrola bola zrušená.",
       "cancelReasonInterrupted": "Táto kontrola bola prerušená.",
-      "gitlabCredentialRejected": "GitLab odmietol pripojené prihlasovacie údaje pri príprave tejto kontroly."
+      "gitlabCredentialRejected": "GitLab odmietol pripojené prihlasovacie údaje pri príprave tejto kontroly.",
+      "selectAttempt": "Vybrať pokus",
+      "attemptNumber": "Pokus {{number}}"
     },
     "reviewMemory": {
       "title": "Pamäť kontrol",

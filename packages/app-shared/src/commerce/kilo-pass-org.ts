@@ -57,6 +57,26 @@ export const KILO_PASS_ORG_PROCESSING_CONDITIONS = [
   KiloPassOrgProcessingCondition.SuspendedForReview,
 ] as const;
 
+/** Canonical Organization Kilo Pass processing run states (persisted and wire contract). */
+export const KiloPassOrgProcessingRunState = {
+  Pending: 'pending',
+  Running: 'running',
+  Succeeded: 'succeeded',
+  Blocked: 'blocked',
+  Failed: 'failed',
+} as const;
+
+export type KiloPassOrgProcessingRunState =
+  (typeof KiloPassOrgProcessingRunState)[keyof typeof KiloPassOrgProcessingRunState];
+
+export const KILO_PASS_ORG_PROCESSING_RUN_STATES = [
+  KiloPassOrgProcessingRunState.Pending,
+  KiloPassOrgProcessingRunState.Running,
+  KiloPassOrgProcessingRunState.Succeeded,
+  KiloPassOrgProcessingRunState.Blocked,
+  KiloPassOrgProcessingRunState.Failed,
+] as const;
+
 /**
  * Canonical Organization Kilo Pass summary states.
  *

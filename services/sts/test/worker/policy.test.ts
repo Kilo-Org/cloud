@@ -3258,6 +3258,13 @@ describe('the shipped KWF security workload policies', () => {
           },
           maxPerHour: 120,
         },
+        {
+          grant: 'github-app-token',
+          installation: 'kwf-readonly',
+          repositories: ['Kilo-Org/cloud'],
+          permissions: { contents: 'read', pull_requests: 'read' },
+          maxPerHour: 60,
+        },
       ],
       environmentGrants: {},
     });

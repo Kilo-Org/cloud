@@ -13,6 +13,7 @@ import {
 import {
   briefingMaxDurationSecondsSchema,
   briefingPreferencesSchema,
+  briefingSummaryStatusSchema,
   briefingTimezoneSchema,
   briefingWallClockSchema,
   DEFAULT_BRIEFING_SCHEDULE,
@@ -27,9 +28,11 @@ import {
   getBriefingReport,
   getBriefingSnapshotTarget,
   getBriefingSnapshotTargets,
+  getBriefingSummaryStatus,
   listBriefings,
   loadBriefingOrganizationContext,
   loadBriefingPreferencesState,
+  openBriefingReport,
   personalBriefingContext,
   saveBriefingPreferences,
   type BriefingContextPreferenceRow,
@@ -396,6 +399,25 @@ export const agentBriefingRouter = createTRPCRouter({
     .input(reportInput)
     .query(({ ctx, input }) =>
       getBriefingReport(ctx.user.id, input.reportId, {
+        authorize: ({ context, membershipRole }) =>
+          assertBriefingTenant(ctx, context.organizationId, { membershipRole }),
+      })
+    ),
+  summaryStatus: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingRead, mcpExcluded: true })
+    .input(reportInput)
+    .output(briefingSummaryStatusSchema)
+    .query(({ ctx, input }) =>
+      getBriefingSummaryStatus(ctx.user.id, input.reportId, {
+        authorize: ({ context, membershipRole }) =>
+          assertBriefingTenant(ctx, context.organizationId, { membershipRole }),
+      })
+    ),
+  open: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingWrite, mcpExcluded: true })
+    .input(reportInput)
+    .mutation(({ ctx, input }) =>
+      openBriefingReport(ctx.user.id, input.reportId, {
         authorize: ({ context, membershipRole }) =>
           assertBriefingTenant(ctx, context.organizationId, { membershipRole }),
       })

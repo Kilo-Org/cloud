@@ -89,6 +89,7 @@ import {
 } from '@/lib/provider-review/bitbucket-write';
 import type { GitLabReviewOwner } from '@/lib/provider-review/gitlab-authorization';
 import type { BitbucketReviewOwner } from '@/lib/provider-review/bitbucket-authorization';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 
 // ----- input schemas ----------------------------------------------------------
 
@@ -449,12 +450,15 @@ function ambiguousProviderError(platform: ProviderPrPlatform): TRPCError {
  * caller is already receiving a typed rejection, so a ledger write that fails
  * here must never mask the provider outcome.
  */
-async function bestEffortLedgerWrite(work: () => Promise<unknown>): Promise<void> {
+async function bestEffortLedgerWrite(
+  work: () => Promise<unknown>,
+  redactionSecrets: readonly string[] = []
+): Promise<void> {
   try {
     await work();
   } catch (error) {
     console.error(
-      `Failed to write provider PR operation ledger row: ${error instanceof Error ? error.message : String(error)}`
+      `Failed to write provider PR operation ledger row: ${sanitizeErrorForTelemetry(error, redactionSecrets).message}`
     );
   }
 }
@@ -466,6 +470,8 @@ interface ProviderLedgerBase {
   userId: string;
   /** Analytics identity channel, from `ctx.user` — never re-queried. */
   distinctId: string;
+  /** Values that must never reach telemetry when a ledger error is logged. */
+  redactionSecrets: readonly string[];
   intent: PrLedgerIntent;
   startedAt: number;
   platform: ProviderPrPlatform;
@@ -500,15 +506,17 @@ async function settleCompletedProviderRow(
   } catch (error) {
     // The provider layer reports no external reference (no comment id, no
     // review id), so only the canonical evidence is preserved.
-    await bestEffortLedgerWrite(() =>
-      recordOperationAcceptance(db, {
-        rowId: row.id,
-        providerRef: null,
-        canonicalResult,
-      })
+    await bestEffortLedgerWrite(
+      () =>
+        recordOperationAcceptance(db, {
+          rowId: row.id,
+          providerRef: null,
+          canonicalResult,
+        }),
+      base.redactionSecrets
     );
     console.error(
-      `Failed to settle completed provider PR operation ledger row: ${error instanceof Error ? error.message : String(error)}`
+      `Failed to settle completed provider PR operation ledger row: ${sanitizeErrorForTelemetry(error, base.redactionSecrets).message}`
     );
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',
@@ -525,19 +533,21 @@ async function settleFailedProviderRow(
   outcomeCode: string,
   reconcileResult?: 'confirmed_absent'
 ): Promise<void> {
-  await bestEffortLedgerWrite(() =>
-    settleOperation(db, {
-      rowId: row.id,
-      status: 'failed',
-      outcomeCode,
-      outboxEvent: buildPrOperationSettledOutboxEvent({
-        distinctId: base.distinctId,
-        intent: base.intent,
-        outcome: 'failed',
-        reconcileResult,
-        startedAt: base.startedAt,
+  await bestEffortLedgerWrite(
+    () =>
+      settleOperation(db, {
+        rowId: row.id,
+        status: 'failed',
+        outcomeCode,
+        outboxEvent: buildPrOperationSettledOutboxEvent({
+          distinctId: base.distinctId,
+          intent: base.intent,
+          outcome: 'failed',
+          reconcileResult,
+          startedAt: base.startedAt,
+        }),
       }),
-    })
+    base.redactionSecrets
   );
 }
 
@@ -567,7 +577,7 @@ async function failProviderRowAmbiguous(
     }
   } catch (error) {
     console.error(
-      `Failed to mark provider PR operation ledger row reconcile-pending: ${error instanceof Error ? error.message : String(error)}`
+      `Failed to mark provider PR operation ledger row reconcile-pending: ${sanitizeErrorForTelemetry(error, base.redactionSecrets).message}`
     );
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',
@@ -761,7 +771,8 @@ async function runProviderMutation<T extends Record<string, unknown>>(args: {
   }
   const base: ProviderLedgerBase = {
     userId: args.ctx.user.id,
-    distinctId: args.ctx.user.google_user_email ?? args.ctx.user.id,
+    distinctId: args.ctx.user.id,
+    redactionSecrets: args.ctx.user.google_user_email ? [args.ctx.user.google_user_email] : [],
     intent: args.intent,
     startedAt: Date.now(),
     platform: args.ref.platform,
@@ -1309,7 +1320,8 @@ export const providerReviewRouter = createTRPCRouter({
       const ref = providerRef(input);
       const base: ProviderLedgerBase = {
         userId: ctx.user.id,
-        distinctId: ctx.user.google_user_email ?? ctx.user.id,
+        distinctId: ctx.user.id,
+        redactionSecrets: ctx.user.google_user_email ? [ctx.user.google_user_email] : [],
         intent: 'merge',
         startedAt: Date.now(),
         platform: input.platform,

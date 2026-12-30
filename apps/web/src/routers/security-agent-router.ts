@@ -57,6 +57,9 @@ export const securityAgentRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.securityAgentRead })
     .input(handlers.listFindings.inputSchema)
     .query(handlers.listFindings.handler),
+  getAnalysisCapacity: personalSecurityAgentProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentRead, mcpExcluded: true })
+    .query(handlers.getAnalysisCapacity),
   getFinding: personalSecurityAgentProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.securityAgentRead })
     .input(handlers.getFinding.inputSchema)

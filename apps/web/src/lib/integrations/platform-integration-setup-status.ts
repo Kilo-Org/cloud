@@ -7,6 +7,7 @@ import {
 import {
   GITHUB_INTEGRATION_UNAVAILABLE_REASON_MESSAGES,
   getGitHubIntegrationUnavailableReason,
+  isPlatformIntegrationActive,
   isPlatformIntegrationHealthy,
 } from '@/lib/integrations/core/health';
 
@@ -42,13 +43,12 @@ export type PlatformIntegrationSetupStatus = {
 
 export type PlatformIntegrationSetupStatusSource = Pick<
   PlatformIntegration,
-  'platform' | 'integration_status' | 'platform_account_login'
+  'platform' | 'integration_status' | 'platform_account_login' | 'suspended_at'
 > &
   Partial<
     Pick<
       PlatformIntegration,
       | 'integration_type'
-      | 'suspended_at'
       | 'auth_invalid_at'
       | 'github_disconnected_at'
       | 'github_connection_role'
@@ -184,7 +184,7 @@ function toSetupStatus(
 
   return {
     platform: integration.platform,
-    installed: integration.integration_status === INTEGRATION_STATUS.ACTIVE,
+    installed: isPlatformIntegrationActive(integration),
     installation: buildInstallationSummary(integration),
   };
 }

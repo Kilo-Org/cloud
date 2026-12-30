@@ -18,6 +18,7 @@ import {
 } from './agent-attachment-types';
 import type * as LocalImageModule from './local-image';
 import { LocalImageError } from './local-image';
+import { createAttachmentProgressStore } from './attachment-progress';
 import {
   type AgentAttachmentCandidate,
   type UploadPendingResult,
@@ -3293,10 +3294,23 @@ describe('useAgentAttachmentUpload — batched upload progress', () => {
     vi.unstubAllGlobals();
   });
 
-  it('batches concurrent progress into one frame and one commit while preserving unchanged refs', async () => {
+  it('batches concurrent progress into one frame without rerendering the owner while preserving unchanged refs', async () => {
     const renderer = await mountBatch();
     await addTwoDocuments();
     expect(uploadCalls).toHaveLength(2);
+    const [first, second] = batchHook().attachments;
+    if (!first || !second) {
+      throw new Error('attachments missing');
+    }
+    const store = batchHook().attachmentProgress;
+    let firstNotifications = 0;
+    let secondNotifications = 0;
+    const unsubscribeFirst = store.subscribe(first.id, () => {
+      firstNotifications += 1;
+    });
+    const unsubscribeSecond = store.subscribe(second.id, () => {
+      secondNotifications += 1;
+    });
     const beforeProgressRenders = renderCount;
     const beforeFrames = frameScheduleCount;
     const beforeAttachments = batchHook().attachments;
@@ -3313,28 +3327,32 @@ describe('useAgentAttachmentUpload — batched upload progress', () => {
 
     await runScheduledFrames();
 
-    expect(renderCount).toBe(beforeProgressRenders + 1);
-    expect(batchHook().attachments.map(item => item.progress)).toEqual([0.5, 0.4]);
+    expect(renderCount).toBe(beforeProgressRenders);
+    expect(batchHook().attachments).toBe(beforeAttachments);
+    expect(store.getProgress(first.id)).toBe(0.5);
+    expect(store.getProgress(second.id)).toBe(0.4);
+    expect(firstNotifications).toBe(1);
+    expect(secondNotifications).toBe(1);
 
-    const settledAttachments = batchHook().attachments;
-    const settledChips = [...settledAttachments];
-    const rendersBeforeUnchanged = renderCount;
+    firstNotifications = 0;
+    secondNotifications = 0;
     await act(() => {
       uploadCalls[0]?.onProgress?.(0.5);
       uploadCalls[1]?.onProgress?.(0.4);
     });
     await runScheduledFrames();
 
-    expect(renderCount).toBe(rendersBeforeUnchanged);
-    expect(batchHook().attachments).toBe(settledAttachments);
-    expect(batchHook().attachments[0]).toBe(settledChips[0]);
-    expect(batchHook().attachments[1]).toBe(settledChips[1]);
+    expect(renderCount).toBe(beforeProgressRenders);
+    expect(batchHook().attachments).toBe(beforeAttachments);
+    expect(firstNotifications).toBe(0);
+    expect(secondNotifications).toBe(0);
 
     await act(() => {
       uploadCalls[0]?.onAdmitted?.('org/2026/08/uuid/file.pdf');
     });
-    expect(renderCount).toBe(rendersBeforeUnchanged);
-    expect(batchHook().attachments).toBe(settledAttachments);
+    expect(batchHook().attachments).toBe(beforeAttachments);
+    unsubscribeFirst();
+    unsubscribeSecond();
     renderer.unmount();
   });
 
@@ -3345,6 +3363,7 @@ describe('useAgentAttachmentUpload — batched upload progress', () => {
     if (!first || !second) {
       throw new Error('attachments missing');
     }
+    const store = batchHook().attachmentProgress;
 
     await act(() => {
       uploadCalls[0]?.onProgress?.(0.3);
@@ -3355,7 +3374,8 @@ describe('useAgentAttachmentUpload — batched upload progress', () => {
 
     expect(batchHook().attachments).toHaveLength(1);
     expect(batchHook().attachments[0]?.id).toBe(second.id);
-    expect(batchHook().attachments[0]?.progress).toBe(0.6);
+    expect(store.getProgress(second.id)).toBe(0.6);
+    expect(store.getProgress(first.id)).toBeUndefined();
     renderer.unmount();
   });
 
@@ -3394,6 +3414,7 @@ describe('useAgentAttachmentUpload — batched upload progress', () => {
 
     expect(batchHook().attachments).toHaveLength(1);
     expect(batchHook().attachments[0]).toMatchObject({ status: 'uploaded', progress: 1 });
+    expect(batchHook().attachmentProgress.getProgress(first.id)).toBeUndefined();
     renderer.unmount();
   });
 
@@ -3412,6 +3433,7 @@ describe('useAgentAttachmentUpload — batched upload progress', () => {
     });
     await runScheduledFrames();
     expect(batchHook().attachments[0]).toMatchObject({ status: 'error', progress: null });
+    expect(batchHook().attachmentProgress.getProgress(first.id)).toBeUndefined();
 
     await act(async () => {
       batchHook().retryAttachment(first.id);
@@ -3425,7 +3447,8 @@ describe('useAgentAttachmentUpload — batched upload progress', () => {
     });
     await runScheduledFrames();
 
-    expect(batchHook().attachments[0]).toMatchObject({ status: 'uploading', progress: 0.2 });
+    expect(batchHook().attachments[0]).toMatchObject({ status: 'uploading', progress: 0 });
+    expect(batchHook().attachmentProgress.getProgress(first.id)).toBe(0.2);
     renderer.unmount();
   });
 
@@ -3445,5 +3468,53 @@ describe('useAgentAttachmentUpload — batched upload progress', () => {
 
     uploadCalls[0]?.onProgress?.(0.8);
     expect(frames.size).toBe(0);
+    expect(batchHook().attachmentProgress.size()).toBe(0);
+  });
+
+  it('clears live progress entries on reset', async () => {
+    const renderer = await mountBatch();
+    await addTwoDocuments();
+    const [first, second] = batchHook().attachments;
+    if (!first || !second) {
+      throw new Error('attachments missing');
+    }
+    const store = batchHook().attachmentProgress;
+
+    await act(() => {
+      uploadCalls[0]?.onProgress?.(0.3);
+      uploadCalls[1]?.onProgress?.(0.6);
+    });
+    await runScheduledFrames();
+    expect(store.getProgress(first.id)).toBe(0.3);
+    expect(store.getProgress(second.id)).toBe(0.6);
+
+    await act(() => {
+      batchHook().reset();
+    });
+    expect(store.size()).toBe(0);
+    expect(store.getProgress(first.id)).toBeUndefined();
+    expect(store.getProgress(second.id)).toBeUndefined();
+    renderer.unmount();
+  });
+});
+
+describe('attachment progress store', () => {
+  it('bounds entries to the attachment limit and notifies an evicted slot', () => {
+    const store = createAttachmentProgressStore(2);
+    const evicted: string[] = [];
+    store.subscribe('first', () => {
+      evicted.push('first');
+    });
+    store.publish('first', 0.1);
+    store.publish('second', 0.2);
+    evicted.length = 0;
+
+    store.publish('third', 0.3);
+
+    expect(store.size()).toBe(2);
+    expect(store.getProgress('first')).toBeUndefined();
+    expect(store.getProgress('second')).toBe(0.2);
+    expect(store.getProgress('third')).toBe(0.3);
+    expect(evicted).toEqual(['first']);
   });
 });

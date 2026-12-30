@@ -26,9 +26,7 @@ import {
   createSetupRunWithDraft,
   getEnvironment,
   getSetupRun,
-  getSetupRunBySession,
   listOpenSetupRunsForOwner,
-  listSetupRunsForEnvironment,
   attachSetupSession,
   cancelUnstartedSetupRun,
   resolveSecretRequests,
@@ -52,10 +50,11 @@ import { safeErrorMessage } from '@/lib/cloud-agent/environment-setup/common';
 import { agentSecretEncryption } from '@/lib/cloud-agent/secret-encryption';
 import {
   setupRunBySessionCompact,
+  setupRunBySessionWithToken,
   setupRunCompact,
-  setupRunListResponses,
   setupRunResponse,
   setupRunsForEnvironmentCompact,
+  setupRunsForEnvironmentWithTokens,
 } from '@/lib/cloud-agent/environment-setup/read';
 import { buildSetupPrompt } from '@/lib/cloud-agent/environment-setup/prompt';
 import { ENVIRONMENT_SETUP_SKILL } from '@/lib/cloud-agent/environment-setup/skill';
@@ -299,8 +298,12 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
     .input(ownerInput.extend({ cloudAgentSessionId: z.string().min(1) }))
     .query(async ({ ctx, input }) => {
       const owner = await requireReadOwner(ctx, input.organizationId);
-      const run = await getSetupRunBySession(db, input.cloudAgentSessionId, owner);
-      return run ? setupRunResponse(run, owner, ctx, input.organizationId) : null;
+      return setupRunBySessionWithToken(
+        input.cloudAgentSessionId,
+        owner,
+        ctx,
+        input.organizationId
+      );
     }),
   getCompact: baseProcedure.input(runInput).query(async ({ ctx, input }) => {
     const owner = await requireReadOwner(ctx, input.organizationId);
@@ -316,8 +319,7 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
     .input(ownerInput.extend({ environmentId: z.uuid() }))
     .query(async ({ ctx, input }) => {
       const owner = await requireReadOwner(ctx, input.organizationId);
-      const runs = await listSetupRunsForEnvironment(db, input.environmentId, owner);
-      return setupRunListResponses(runs, owner);
+      return setupRunsForEnvironmentWithTokens(input.environmentId, owner);
     }),
   listForEnvironmentCompact: baseProcedure
     .input(ownerInput.extend({ environmentId: z.uuid() }))

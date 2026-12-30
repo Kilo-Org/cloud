@@ -46,7 +46,11 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { accountMailboxProofStanding } from '@/lib/user';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
 import { eq } from 'drizzle-orm';
-import { auth_audit_logs, uts_web_authority_versions } from '@kilocode/db/schema';
+import {
+  auth_audit_logs,
+  magic_link_tokens,
+  uts_web_authority_versions,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   authAuditEmailHash,
@@ -136,6 +140,40 @@ describe('POST /api/auth/pending-link/verify', () => {
       await db
         .delete(uts_web_authority_versions)
         .where(eq(uts_web_authority_versions.subject, userId));
+      await db.delete(auth_audit_logs).where(eq(auth_audit_logs.user_id, userId));
+    }
+  });
+
+  it('reports remaining attempts from challenge-bound attempts only', async () => {
+    const userId = `pending-verify-${crypto.randomUUID()}`;
+    const challengeId = crypto.randomUUID();
+    const tokenHash = `pending-verify-${crypto.randomUUID()}`;
+    mockGetPending.mockResolvedValue({
+      ...(pendingRow(challengeId) as object),
+      kilo_user_id: userId,
+    } as never);
+    mockFindUser.mockResolvedValue({
+      id: userId,
+      google_user_email: 'user@example.com',
+      blocked_reason: null,
+    } as never);
+    mockReserve.mockResolvedValue('invalid');
+    await db.insert(magic_link_tokens).values({
+      token_hash: tokenHash,
+      email: 'user@example.com',
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+      purpose: 'account_link',
+      challenge_id: challengeId,
+      attempts: 1,
+      legacy_attempts: 4,
+    });
+    try {
+      const response = await POST(verifyRequest());
+
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ error: 'INVALID_CODE', attemptsLeft: 4 });
+    } finally {
+      await db.delete(magic_link_tokens).where(eq(magic_link_tokens.token_hash, tokenHash));
       await db.delete(auth_audit_logs).where(eq(auth_audit_logs.user_id, userId));
     }
   });

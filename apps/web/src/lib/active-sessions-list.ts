@@ -10,7 +10,9 @@ import {
 } from '@kilocode/app-shared/cloud-agent';
 import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import {
+  ACTIVE_SESSIONS_PATH,
   ACTIVE_SESSIONS_REFUSAL_ID_HEADER,
+  SCOPED_ACTIVE_SESSIONS_PATH,
   scopedRosterResponseSchema,
 } from '@kilocode/session-ingest-contracts';
 import { ANSWER_BUDGET_ERROR_NAME } from '@kilocode/web-shared/lib/observability/answer-budget-error';
@@ -841,7 +843,7 @@ export async function listScopedRoster(
   signal: AbortSignal
 ) {
   const token = await mint(organizationId, signal);
-  const url = new URL(`${SESSION_INGEST_WORKER_URL}/api/sessions/active/scoped`);
+  const url = new URL(`${SESSION_INGEST_WORKER_URL}${SCOPED_ACTIVE_SESSIONS_PATH}`);
   if (organizationId !== null) url.searchParams.set('organizationId', organizationId);
 
   let raw: unknown;
@@ -1091,8 +1093,8 @@ async function listHeartbeatAndCloudSessions({
       // shared mint the process keeps for later answers.
       const credential = sessionIngestWebRequest(
         sessionId === undefined
-          ? '/api/sessions/active'
-          : `/api/sessions/active?sessionId=${encodeURIComponent(sessionId)}`,
+          ? ACTIVE_SESSIONS_PATH
+          : `${ACTIVE_SESSIONS_PATH}?sessionId=${encodeURIComponent(sessionId)}`,
         userId,
         STS_SESSION_INGEST_ACTIVE_SESSIONS_READ
       );

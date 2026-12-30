@@ -891,7 +891,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Запрос на слияние в Bitbucket изменился, поэтому эта проверка была заменена.",
       "cancelReasonCancelled": "Эта проверка была отменена.",
       "cancelReasonInterrupted": "Эта проверка была прервана.",
-      "gitlabCredentialRejected": "GitLab отклонил учётные данные подключения при подготовке этой проверки."
+      "gitlabCredentialRejected": "GitLab отклонил учётные данные подключения при подготовке этой проверки.",
+      "selectAttempt": "Выберите попытку",
+      "attemptNumber": "Попытка {{number}}"
     },
     "reviewList": {
       "configureProvider": "Настроить сервис",

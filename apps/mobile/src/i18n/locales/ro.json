@@ -1414,7 +1414,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Cererea de pull Bitbucket s-a modificat, deci această revizuire a fost înlocuită.",
       "cancelReasonCancelled": "Această revizuire a fost anulată.",
       "cancelReasonInterrupted": "Această revizuire a fost întreruptă.",
-      "gitlabCredentialRejected": "GitLab a respins acreditările conectate în timp ce pregătea această revizuire."
+      "gitlabCredentialRejected": "GitLab a respins acreditările conectate în timp ce pregătea această revizuire.",
+      "selectAttempt": "Selectează încercarea",
+      "attemptNumber": "Încercarea {{number}}"
     },
     "reviewMemory": {
       "title": "Memoria revizuirilor",

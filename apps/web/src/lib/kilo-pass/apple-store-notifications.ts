@@ -6,10 +6,10 @@ import {
   RevocationReason,
   type ConsumptionRequest,
 } from '@apple/app-store-server-library';
-import { and, eq, sql } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import * as z from 'zod';
 
-import { credit_transactions, kilo_pass_store_events, kilocode_users } from '@kilocode/db/schema';
+import { credit_transactions, kilocode_users } from '@kilocode/db/schema';
 import type { BouncerCreditEventOutboxTransaction } from '@kilocode/db/bouncer-credit-event-outbox';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -30,12 +30,18 @@ import type { StoreCreditEvent, StoreEventKind } from '@kilocode/web-shared/lib/
 import { enqueueCreditEvent } from '@kilocode/web-shared/lib/bouncer/credit-events';
 import { redactStoreAccountLinkedJson } from './store-payload-redaction';
 import {
+  claimStoreEventForProcessing,
+  markStoreEventProcessed,
+  type StoreNotificationProcessingResult,
+} from './store-event-claim';
+import {
   getStoreCreditProductByAppleProductId,
   storeCreditPaymentId,
 } from '@/lib/credits/store-products';
 import {
   getStoreCreditConsumptionMilliunits,
   isStoreRefundDeliverySuperseded,
+  isStoreRefundNotificationType,
   lockStoreCreditPurchase,
   restoreStoreCreditPurchase,
   reverseStoreCreditPurchase,
@@ -65,14 +71,7 @@ type SendConsumptionInformation = (
   request: ConsumptionRequest
 ) => Promise<void>;
 
-type StoreEventClaimStatus = 'claimed' | 'already_processed' | 'in_flight';
-export type AppStoreKiloPassNotificationProcessingResult =
-  | { processed: true }
-  | { processed: true; status: 'already_processed' }
-  | { processed: false; status: 'in_flight' };
-
-const REFUND_TYPES = new Set<string>([NotificationTypeV2.REFUND, NotificationTypeV2.REVOKE]);
-const STORE_EVENT_CLAIM_STALE_AFTER_MS = 5 * 60 * 1000;
+export type AppStoreKiloPassNotificationProcessingResult = StoreNotificationProcessingResult;
 
 const AppleStoreNotificationPayloadSchema = z
   .object({
@@ -174,62 +173,6 @@ function getStoreEventPayload(params: {
         }
       : null,
   });
-}
-
-async function claimStoreEventForProcessing(params: {
-  notification: AppleStoreDecodedNotification;
-  transaction: AppleStoreDecodedTransaction | null;
-}): Promise<StoreEventClaimStatus> {
-  const processingStartedAtIso = new Date().toISOString();
-  const staleBeforeIso = new Date(Date.now() - STORE_EVENT_CLAIM_STALE_AFTER_MS).toISOString();
-
-  const providerSubscriptionId = params.transaction?.originalTransactionId ?? null;
-  const providerTransactionId = params.transaction?.transactionId ?? null;
-  const appAccountToken = params.transaction?.appAccountToken ?? null;
-  const productId = params.transaction?.productId ?? 'unknown';
-  const payloadJson = getStoreEventPayload(params);
-
-  const claimedRows = await db
-    .insert(kilo_pass_store_events)
-    .values({
-      payment_provider: KiloPassPaymentProvider.AppStore,
-      event_id: params.notification.notificationUUID,
-      provider_subscription_id: providerSubscriptionId,
-      provider_transaction_id: providerTransactionId,
-      app_account_token: appAccountToken,
-      product_id: productId,
-      environment: params.notification.environment,
-      payload_json: payloadJson,
-      processing_started_at: processingStartedAtIso,
-    })
-    .onConflictDoUpdate({
-      target: [kilo_pass_store_events.payment_provider, kilo_pass_store_events.event_id],
-      set: {
-        provider_subscription_id: providerSubscriptionId,
-        provider_transaction_id: providerTransactionId,
-        app_account_token: appAccountToken,
-        product_id: productId,
-        environment: params.notification.environment,
-        payload_json: payloadJson,
-        processing_started_at: processingStartedAtIso,
-      },
-      setWhere: sql`${kilo_pass_store_events.processed_at} IS NULL AND (${kilo_pass_store_events.processing_started_at} IS NULL OR ${kilo_pass_store_events.processing_started_at} < ${staleBeforeIso})`,
-    })
-    .returning({ id: kilo_pass_store_events.id });
-
-  if (claimedRows.length > 0) {
-    return 'claimed';
-  }
-
-  const existingEvent = await db.query.kilo_pass_store_events.findFirst({
-    columns: { processed_at: true },
-    where: and(
-      eq(kilo_pass_store_events.payment_provider, KiloPassPaymentProvider.AppStore),
-      eq(kilo_pass_store_events.event_id, params.notification.notificationUUID)
-    ),
-  });
-
-  return existingEvent?.processed_at ? 'already_processed' : 'in_flight';
 }
 
 /** Apple `price` is in milliunits of `currency`: ten milliunits make one cent. */
@@ -352,7 +295,16 @@ export async function processAppStoreKiloPassNotification(params: {
     ? await decodeTransaction(notification.signedTransactionInfo)
     : null;
 
-  const claimedEvent = await claimStoreEventForProcessing({ notification, transaction });
+  const claimedEvent = await claimStoreEventForProcessing({
+    paymentProvider: KiloPassPaymentProvider.AppStore,
+    eventId: notification.notificationUUID,
+    providerSubscriptionId: transaction?.originalTransactionId ?? null,
+    providerTransactionId: transaction?.transactionId ?? null,
+    appAccountToken: transaction?.appAccountToken ?? null,
+    productId: transaction?.productId ?? 'unknown',
+    environment: notification.environment,
+    payloadJson: getStoreEventPayload({ notification, transaction }),
+  });
   if (claimedEvent === 'already_processed') {
     return { processed: true, status: 'already_processed' };
   }
@@ -362,15 +314,7 @@ export async function processAppStoreKiloPassNotification(params: {
   // Every non-credit-pack notification is recorded and acknowledged without
   // subscription lifecycle, credit, reporting, or App Store API side effects.
   if (!transaction || !getStoreCreditProductByAppleProductId(transaction.productId)) {
-    await db
-      .update(kilo_pass_store_events)
-      .set({ processed_at: new Date().toISOString() })
-      .where(
-        and(
-          eq(kilo_pass_store_events.payment_provider, KiloPassPaymentProvider.AppStore),
-          eq(kilo_pass_store_events.event_id, notification.notificationUUID)
-        )
-      );
+    await markStoreEventProcessed(KiloPassPaymentProvider.AppStore, notification.notificationUUID);
     return { processed: true };
   }
 
@@ -392,7 +336,10 @@ export async function processAppStoreKiloPassNotification(params: {
     });
   }
 
-  if (transaction && REFUND_TYPES.has(notification.notificationType)) {
+  if (
+    transaction &&
+    isStoreRefundNotificationType(KiloPassPaymentProvider.AppStore, notification.notificationType)
+  ) {
     await db.transaction(async tx => {
       // Serialize with a completion of the same store transaction, in either
       // order: a refund that runs first is visible to a later completion, which
@@ -456,15 +403,11 @@ export async function processAppStoreKiloPassNotification(params: {
         },
       });
       await enqueueAppStoreCreditEventToBouncer(tx, { notification, transaction });
-      await tx
-        .update(kilo_pass_store_events)
-        .set({ processed_at: new Date().toISOString() })
-        .where(
-          and(
-            eq(kilo_pass_store_events.payment_provider, KiloPassPaymentProvider.AppStore),
-            eq(kilo_pass_store_events.event_id, notification.notificationUUID)
-          )
-        );
+      await markStoreEventProcessed(
+        KiloPassPaymentProvider.AppStore,
+        notification.notificationUUID,
+        tx
+      );
     });
     return { processed: true };
   }
@@ -518,15 +461,11 @@ export async function processAppStoreKiloPassNotification(params: {
         },
       });
       await enqueueAppStoreCreditEventToBouncer(tx, { notification, transaction });
-      await tx
-        .update(kilo_pass_store_events)
-        .set({ processed_at: new Date().toISOString() })
-        .where(
-          and(
-            eq(kilo_pass_store_events.payment_provider, KiloPassPaymentProvider.AppStore),
-            eq(kilo_pass_store_events.event_id, notification.notificationUUID)
-          )
-        );
+      await markStoreEventProcessed(
+        KiloPassPaymentProvider.AppStore,
+        notification.notificationUUID,
+        tx
+      );
     });
     return { processed: true };
   }
@@ -535,15 +474,11 @@ export async function processAppStoreKiloPassNotification(params: {
     if (transaction) {
       await enqueueAppStoreCreditEventToBouncer(tx, { notification, transaction });
     }
-    await tx
-      .update(kilo_pass_store_events)
-      .set({ processed_at: new Date().toISOString() })
-      .where(
-        and(
-          eq(kilo_pass_store_events.payment_provider, KiloPassPaymentProvider.AppStore),
-          eq(kilo_pass_store_events.event_id, notification.notificationUUID)
-        )
-      );
+    await markStoreEventProcessed(
+      KiloPassPaymentProvider.AppStore,
+      notification.notificationUUID,
+      tx
+    );
   });
 
   return { processed: true };

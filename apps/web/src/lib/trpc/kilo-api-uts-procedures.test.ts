@@ -936,6 +936,25 @@ describe('policy table against the router', () => {
     expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBe(scope);
   });
 
+  test('agentBriefing.open is a write mutation withheld from the MCP catalog', () => {
+    expect(leaves.get('agentBriefing.open')).toMatchObject({
+      type: 'mutation',
+      mcpExcluded: true,
+    });
+    expect(KILO_API_UTS_PROCEDURE_SCOPES['agentBriefing.open']).toBe(
+      KILO_API_UTS_SCOPES.agentBriefingWrite
+    );
+    expect(leaves.get('agentBriefing.get')).toMatchObject({ type: 'query' });
+    expect(leaves.get('agentBriefing.get')?.mcpExcluded).toBeUndefined();
+    expect(KILO_API_UTS_PROCEDURE_SCOPES['agentBriefing.get']).toBe(
+      KILO_API_UTS_SCOPES.agentBriefingRead
+    );
+    expect(leaves.get('agentBriefing.read')).toMatchObject({ type: 'mutation' });
+    expect(KILO_API_UTS_PROCEDURE_SCOPES['agentBriefing.read']).toBe(
+      KILO_API_UTS_SCOPES.agentBriefingWrite
+    );
+  });
+
   test('getPreviewStatus is a narrow query withheld from the MCP catalog', () => {
     expect(leaves.get('cliSessionsV2.getPreviewStatus')).toMatchObject({
       type: 'query',
@@ -954,6 +973,27 @@ describe('policy table against the router', () => {
     expect(KILO_API_UTS_PROCEDURE_SCOPES['cliSessionsV2.getShareIdentity']).toBe(
       KILO_API_UTS_SCOPES.cloudAgentSessionsRead
     );
+  });
+
+  test('agentBriefing.summaryStatus is a narrow query withheld from the MCP catalog', () => {
+    expect(leaves.get('agentBriefing.summaryStatus')).toMatchObject({
+      type: 'query',
+      mcpExcluded: true,
+    });
+    expect(KILO_API_UTS_PROCEDURE_SCOPES['agentBriefing.summaryStatus']).toBe(
+      KILO_API_UTS_SCOPES.agentBriefingRead
+    );
+  });
+
+  test.each([
+    'securityAgent.getAnalysisCapacity',
+    'organizations.securityAgent.getAnalysisCapacity',
+  ])('%s is a narrow query withheld from the MCP catalog', path => {
+    expect(leaves.get(path)).toMatchObject({
+      type: 'query',
+      mcpExcluded: true,
+    });
+    expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBe(KILO_API_UTS_SCOPES.securityAgentRead);
   });
 
   test('only the two consented global queries accept the delegated read scope', () => {

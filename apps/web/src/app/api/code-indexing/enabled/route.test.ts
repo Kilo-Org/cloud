@@ -248,6 +248,18 @@ describe('GET /api/code-indexing/enabled', () => {
     });
   });
 
+  test('keeps disabled when the organization has no explicit indexing setting', async () => {
+    signIn({ id: 'user-1', is_admin: false });
+    mockedEnsureOrganizationAccessAndFetchOrg.mockResolvedValue({
+      settings: {},
+    } as never);
+
+    await expect(get(ORGANIZATION_URL)).resolves.toEqual({
+      status: 200,
+      body: { enabled: false },
+    });
+  });
+
   test('keeps disabled for an ordinary organization refusal', async () => {
     signIn({ id: 'user-1', is_admin: false });
     mockedEnsureOrganizationAccessAndFetchOrg.mockRejectedValue(

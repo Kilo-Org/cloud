@@ -1361,7 +1361,9 @@
       "cancelReasonBitbucketPullRequestChanged": "pull request ของ Bitbucket มีการเปลี่ยนแปลง การตรวจสอบนี้จึงถูกแทนที่",
       "cancelReasonCancelled": "การตรวจสอบนี้ถูกยกเลิก",
       "cancelReasonInterrupted": "การตรวจสอบนี้ถูกขัดจังหวะ",
-      "gitlabCredentialRejected": "GitLab ปฏิเสธข้อมูลรับรองที่เชื่อมต่อไว้ขณะเตรียมการตรวจสอบนี้"
+      "gitlabCredentialRejected": "GitLab ปฏิเสธข้อมูลรับรองที่เชื่อมต่อไว้ขณะเตรียมการตรวจสอบนี้",
+      "selectAttempt": "เลือกความพยายาม",
+      "attemptNumber": "ความพยายามครั้งที่ {{number}}"
     },
     "reviewMemory": {
       "title": "ความจำในการตรวจสอบ",

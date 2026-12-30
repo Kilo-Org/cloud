@@ -206,6 +206,7 @@ async function continueBotAgentAfterCallback(params: {
         user: params.user,
         botRequestId: params.botRequestId,
         prompt: params.continuationPrompt,
+        allowSpawnCloudAgentSession: false,
         completedStepCount: params.completedStepCount,
         initialSteps: params.requestRow.steps ?? [],
       });
@@ -424,7 +425,7 @@ async function handleCompletedCallback(
   }
 
   const userMessageTag = PROMPT_CONTEXT_TAGS.userMessage;
-  const continuationPrompt = `One or more Cloud Agent sessions you started have completed. Continue from their results and decide the next step.
+  const continuationPrompt = `One or more Cloud Agent sessions you started have completed. Summarize their results for the user and ask the user to confirm before doing any follow-up work. Do not start a new Cloud Agent session during this callback.
 
 Original user request:
 <${userMessageTag}>${escapeClosingTag(userMessageTag, requestRow.user_message)}</${userMessageTag}>

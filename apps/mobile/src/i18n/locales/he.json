@@ -889,7 +889,9 @@
       "cancelReasonBitbucketPullRequestChanged": "בקשת המשיכה של Bitbucket השתנתה, ולכן הסקירה הזו הוחלפה.",
       "cancelReasonCancelled": "הסקירה הזו בוטלה.",
       "cancelReasonInterrupted": "הסקירה הזו הופסקה.",
-      "gitlabCredentialRejected": "GitLab דחה את פרטי ההזדהות המחוברים בזמן הכנת הסקירה."
+      "gitlabCredentialRejected": "GitLab דחה את פרטי ההזדהות המחוברים בזמן הכנת הסקירה.",
+      "selectAttempt": "בחירת ניסיון",
+      "attemptNumber": "ניסיון {{number}}"
     },
     "reviewList": {
       "configureProvider": "הגדרת ספק",

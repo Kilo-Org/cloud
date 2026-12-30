@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-ის pull request შეიცვალა, ამიტომ ეს შემოწმება ჩაანაცვლდა.",
       "cancelReasonCancelled": "ეს შემოწმება გაუქმდა.",
       "cancelReasonInterrupted": "ეს შემოწმება შეწყდა.",
-      "gitlabCredentialRejected": "ამ შემოწმების მომზადებისას GitLab-მა უარყო დაკავშირებული სერთიფიკატი."
+      "gitlabCredentialRejected": "ამ შემოწმების მომზადებისას GitLab-მა უარყო დაკავშირებული სერთიფიკატი.",
+      "selectAttempt": "მცდელობის არჩევა",
+      "attemptNumber": "მცდელობა {{number}}"
     },
     "reviewMemory": {
       "title": "შემოწმების მეხსიერება",

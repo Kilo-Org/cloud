@@ -125,6 +125,94 @@ describe('SessionNotifications', () => {
     expect(BRIDGE).toContain('finishedUntil: z.number().optional()');
   });
 
+  it('persists the effective card drawn at the post clock', () => {
+    // The stored card must be the one shownAt drew, not the pre-quiet card, so
+    // an elapsed quiet window changes the serialized state exactly once.
+    const post = body(NOTIFICATIONS, 'fun post(');
+    const shown = post.indexOf('val shown = card.shownAt(nowMs)');
+    const stored = post.indexOf('val stored = shown.toJson()');
+    const timeout = post.indexOf('if (timeoutMs > 0) {');
+    expect(shown).toBeGreaterThan(-1);
+    expect(stored).toBeGreaterThan(shown);
+    expect(timeout).toBeGreaterThan(stored);
+    expect(post).toContain('val builder = builder(context, shown)');
+    expect(post.match(/card\.shownAt\(nowMs\)/g)).toHaveLength(1);
+    expect(post).not.toContain('val stored = card.toJson()');
+  });
+
+  it('skips storage, rebuild, notify, sweep, and alarm work for an unchanged card', () => {
+    const post = body(NOTIFICATIONS, 'fun post(');
+    const guard = post.indexOf('previousJson == stored.toString()');
+    expect(guard).toBeGreaterThan(-1);
+    // Finished cards and forced restore/alarm reposts must never take the fast
+    // path, and the legacy marker and stale retirement backlog must both match.
+    expect(post).toMatch(
+      /if \(\s*!force &&\s*timeoutMs == 0L &&\s*previousJson == stored\.toString\(\) &&\s*legacyRetired &&\s*staleRetiring\.isEmpty\(\)\s*\) \{\s*return\s*\}/
+    );
+    const ret = post.indexOf('return', guard);
+    const write = post.indexOf('.commitOrReport("Cannot persist the followed session card")');
+    const legacy = post.indexOf('cancelLegacy(context, card.sessionId, card)');
+    const build = post.indexOf('val builder = builder(context, shown)');
+    const notify = post.indexOf('manager(context).notify(');
+    const sweep = post.indexOf('sweepRetiring(');
+    const quiet = post.indexOf('scheduleQuiet(context, card, nowMs)');
+    expect(ret).toBeGreaterThan(guard);
+    expect(ret).toBeLessThan(write);
+    expect(ret).toBeLessThan(legacy);
+    expect(ret).toBeLessThan(build);
+    expect(ret).toBeLessThan(notify);
+    expect(ret).toBeLessThan(sweep);
+    expect(ret).toBeLessThan(quiet);
+    // Writing is itself conditional, so even a forced matching repost skips the
+    // synchronous SharedPreferences commit while still rebuilding the card.
+    expect(post).toMatch(
+      /if \(previousJson != stored\.toString\(\)\) \{\s+state\(context\)\s+\.edit\(\)\s+\.putString\(KEY_PREFIX \+ card\.sessionId, stored\.toString\(\)\)\s+\.commitOrReport\("Cannot persist the followed session card"\)\s+\}/
+    );
+  });
+
+  it('sweeps stale retiring asks and retires legacy records before using the fast path', () => {
+    const post = body(NOTIFICATIONS, 'fun post(');
+    expect(post).toContain(
+      'retiring(context, card.sessionId) - setOfNotNull(card.approvalKey, previousApprovalKey)'
+    );
+    expect(post).toContain('if (!legacyRetired) {');
+    const guard = post.indexOf('previousJson == stored.toString()');
+    expect(post.indexOf('val staleRetiring =')).toBeGreaterThan(-1);
+    expect(post.indexOf('val staleRetiring =')).toBeLessThan(guard);
+    expect(post.indexOf('val legacyRetired =')).toBeGreaterThan(-1);
+    expect(post.indexOf('val legacyRetired =')).toBeLessThan(guard);
+  });
+
+  it('forces restore and quiet-alarm reposts to rebuild while skipping a matching write', () => {
+    const post = body(NOTIFICATIONS, 'fun post(');
+    expect(post).toContain('force: Boolean = false');
+    expect(post).toMatch(/!force &&[\s\S]*?previousJson == stored\.toString\(\)/);
+    expect(body(NOTIFICATIONS, 'fun postQuiet(')).toContain('post(context, card, 0, force = true)');
+    expect(body(NOTIFICATIONS, 'fun restore(')).toMatch(
+      /post\(context, SessionNotificationCard\(\)\.apply \{ fillFromJson\(json\) \}, 0, force = true\)/
+    );
+    const write = post.indexOf('.commitOrReport("Cannot persist the followed session card")');
+    const build = post.indexOf('val builder = builder(context, shown)');
+    expect(write).toBeLessThan(build);
+  });
+
+  it('skips a redundant failure restore when storage already holds the previous card', () => {
+    const post = body(NOTIFICATIONS, 'fun post(');
+    expect(post).toMatch(/if \(previousJson != stored\.toString\(\)\) \{\s+state\(context\)/);
+    const restoreStored = body(NOTIFICATIONS, 'private fun restoreStored(');
+    const equality = restoreStored.indexOf(
+      'if (current == previousJson && (previousJson != null || !marker))'
+    );
+    const ret = restoreStored.indexOf('return', equality);
+    const edit = restoreStored.indexOf('val editor = state(context).edit()');
+    expect(equality).toBeGreaterThan(-1);
+    expect(ret).toBeGreaterThan(equality);
+    expect(edit).toBeGreaterThan(ret);
+    expect(body(NOTIFICATIONS, 'private fun abandonPost(')).toContain(
+      'restoreStored(context, card.sessionId, previousJson)'
+    );
+  });
+
   it('prunes every stale card through one shared editor and one commit', () => {
     const prune = body(NOTIFICATIONS, 'fun prune(');
     expect(prune).toContain(
@@ -466,7 +554,8 @@ describe('the shared card helpers', () => {
 describe('the quiet moment of a Working card', () => {
   it('posts the card as it shows now, then arms or disarms its quiet alarm', () => {
     const post = body(NOTIFICATIONS, 'fun post(');
-    expect(post).toContain('builder(context, card.shownAt(nowMs))');
+    expect(post).toContain('val shown = card.shownAt(nowMs)');
+    expect(post).toContain('builder(context, shown)');
     expect(post.indexOf('scheduleQuiet(context, card, nowMs)')).toBeGreaterThan(
       post.indexOf('.notify(')
     );
@@ -503,6 +592,7 @@ describe('the quiet moment of a Working card', () => {
     expect(quiet).toContain('?: return');
     expect(quiet).toContain('json.has(FINISHED_UNTIL)');
     expect(quiet).toContain('card.quietAtMs.toLong() != quietAtMs');
+    expect(quiet).toContain('post(context, card, 0, force = true)');
     expect(body(NOTIFICATIONS, 'private fun cancelWithEditor(')).toContain(
       'quietIntent(context, sessionId, 0)'
     );

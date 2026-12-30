@@ -2,6 +2,14 @@ import * as z from 'zod';
 
 export type Logger = (message: string, ...args: unknown[]) => void;
 
+export const CodeIndexingOrganizationIdSchema = z.uuid().nullable().optional();
+
+export function isOrganizationCodeIndexingEnabled(
+  settings: { code_indexing_enabled?: boolean } | null | undefined
+): boolean {
+  return settings?.code_indexing_enabled === true;
+}
+
 export type ChunkWithMetadata = {
   text: string;
   startLine: number;

@@ -185,6 +185,7 @@ vi.mock('@/lib/trpc', () => ({
           queryKey: ['securityAgent', 'getAnalysis', input],
         }),
       },
+      getAnalysisCapacity: { queryKey: () => ['securityAgent', 'getAnalysisCapacity'] },
       getFindingStatuses: {
         queryKey: () => ['securityAgent', 'getFindingStatuses'],
         queryOptions: (input: unknown) => ({
@@ -202,6 +203,9 @@ vi.mock('@/lib/trpc', () => ({
           queryOptions: (input: unknown) => ({
             queryKey: ['organizations', 'securityAgent', 'getAnalysis', input],
           }),
+        },
+        getAnalysisCapacity: {
+          queryKey: () => ['organizations', 'securityAgent', 'getAnalysisCapacity'],
         },
         getFindingStatuses: {
           queryKey: () => ['securityAgent', 'getFindingStatuses'],

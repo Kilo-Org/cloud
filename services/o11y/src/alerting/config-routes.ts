@@ -1,5 +1,9 @@
 import type { Hono } from 'hono';
 import {
+  ALERTING_BASELINE_PATH,
+  ALERTING_CONFIG_PATH,
+  TTFB_ALERTING_BASELINE_PATH,
+  TTFB_ALERTING_CONFIG_PATH,
   USAGE_QUEUE_DEPTH_PATH,
   USAGE_WRITER_COUNTS_PATH,
   type AlertingBaselineResponse,
@@ -59,13 +63,13 @@ export function registerAlertingConfigRoutes(app: Hono<{ Bindings: Env }>): void
       : c.json({ error: 'Writer counts unavailable' }, 503);
   });
 
-  app.get('/alerting/config', requireAdmin('alertingRead'), async c => {
+  app.get(ALERTING_CONFIG_PATH, requireAdmin('alertingRead'), async c => {
     const configs = await listAlertingConfigs(c.env);
     return c.json({ success: true, configs } satisfies AlertingConfigsResponse);
   });
 
   app.put(
-    '/alerting/config',
+    ALERTING_CONFIG_PATH,
     requireAdmin('alertingWrite'),
     zodJsonValidator(AlertingConfigInputSchema),
     async c => {
@@ -78,7 +82,7 @@ export function registerAlertingConfigRoutes(app: Hono<{ Bindings: Env }>): void
     }
   );
 
-  app.delete('/alerting/config', requireAdmin('alertingWrite'), async c => {
+  app.delete(ALERTING_CONFIG_PATH, requireAdmin('alertingWrite'), async c => {
     const model = c.req.query('model')?.trim();
     if (!model || model.length === 0) {
       return c.json({ success: false, error: 'model is required' }, 400);
@@ -88,7 +92,7 @@ export function registerAlertingConfigRoutes(app: Hono<{ Bindings: Env }>): void
     return c.json({ success: true } satisfies AlertingConfigDeleteResponse);
   });
 
-  app.get('/alerting/baseline', requireAdmin('alertingRead'), async c => {
+  app.get(ALERTING_BASELINE_PATH, requireAdmin('alertingRead'), async c => {
     const model = queryModelParam(c);
     if (!model) {
       return c.json({ success: false, error: 'model is required' }, 400);
@@ -121,13 +125,13 @@ export function registerAlertingConfigRoutes(app: Hono<{ Bindings: Env }>): void
 
   // --- TTFB alerting config routes ---
 
-  app.get('/alerting/ttfb-config', requireAdmin('alertingRead'), async c => {
+  app.get(TTFB_ALERTING_CONFIG_PATH, requireAdmin('alertingRead'), async c => {
     const configs = await listTtfbAlertingConfigs(c.env);
     return c.json({ success: true, configs } satisfies TtfbAlertingConfigsResponse);
   });
 
   app.put(
-    '/alerting/ttfb-config',
+    TTFB_ALERTING_CONFIG_PATH,
     requireAdmin('alertingWrite'),
     zodJsonValidator(TtfbAlertingConfigInputSchema),
     async c => {
@@ -140,7 +144,7 @@ export function registerAlertingConfigRoutes(app: Hono<{ Bindings: Env }>): void
     }
   );
 
-  app.delete('/alerting/ttfb-config', requireAdmin('alertingWrite'), async c => {
+  app.delete(TTFB_ALERTING_CONFIG_PATH, requireAdmin('alertingWrite'), async c => {
     const model = c.req.query('model')?.trim();
     if (!model || model.length === 0) {
       return c.json({ success: false, error: 'model is required' }, 400);
@@ -150,7 +154,7 @@ export function registerAlertingConfigRoutes(app: Hono<{ Bindings: Env }>): void
     return c.json({ success: true } satisfies AlertingConfigDeleteResponse);
   });
 
-  app.get('/alerting/ttfb-baseline', requireAdmin('alertingRead'), async c => {
+  app.get(TTFB_ALERTING_BASELINE_PATH, requireAdmin('alertingRead'), async c => {
     const model = queryModelParam(c);
     if (!model) {
       return c.json({ success: false, error: 'model is required' }, 400);

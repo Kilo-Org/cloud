@@ -887,7 +887,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Der Bitbucket-Pull-Request wurde geändert, daher wurde dieses Review ersetzt.",
       "cancelReasonCancelled": "Dieses Review wurde abgebrochen.",
       "cancelReasonInterrupted": "Dieses Review wurde unterbrochen.",
-      "gitlabCredentialRejected": "GitLab hat die verbundene Anmeldeinformation beim Vorbereiten dieser Prüfung abgelehnt."
+      "gitlabCredentialRejected": "GitLab hat die verbundene Anmeldeinformation beim Vorbereiten dieser Prüfung abgelehnt.",
+      "selectAttempt": "Versuch auswählen",
+      "attemptNumber": "Versuch {{number}}"
     },
     "reviewList": {
       "configureProvider": "Anbieter konfigurieren",

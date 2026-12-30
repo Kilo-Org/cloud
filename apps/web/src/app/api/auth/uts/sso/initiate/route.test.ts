@@ -763,7 +763,11 @@ describe('JA4 registration waits for the authority write outcome on initiate', (
         expect(fetchCalls).toHaveLength(0);
         if (operation === 'create_binding') {
           expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
-            tags: { route: '/api/auth/uts/sso/initiate', operation: 'create_binding' },
+            tags: {
+              route: '/api/auth/uts/sso/initiate',
+              operation: 'create_binding',
+              errorName: 'Error',
+            },
           });
         }
       } finally {
@@ -845,7 +849,7 @@ describe('unexpected error reporting on /api/auth/uts/sso/initiate', () => {
         expect(logged).not.toContain(CONNECTION);
         expect(captureException).toHaveBeenCalledTimes(1);
         expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
-          tags: { route: '/api/auth/uts/sso/initiate', operation },
+          tags: { route: '/api/auth/uts/sso/initiate', operation, errorName: 'Error' },
         });
       } finally {
         errorSpy.mockRestore();
@@ -875,8 +879,19 @@ describe('unexpected error reporting on /api/auth/uts/sso/initiate', () => {
       const logged = errorSpy.mock.calls.map(call => String(call[0])).join('\n');
       expect(logged).not.toContain('database secret');
       expect(logged).not.toContain(CONNECTION);
-      expect(captureException).toHaveBeenCalledWith(failure, {
-        tags: { route: '/api/auth/uts/sso/initiate', operation: 'create_binding' },
+      expect(captureException).toHaveBeenCalledTimes(1);
+      const [reportedError, options] = jest.mocked(captureException).mock.calls[0] ?? [];
+      expect(reportedError).not.toBe(failure);
+      expect(reportedError).toBeInstanceOf(Error);
+      expect((reportedError as Error).message).toBe('UTS SSO initiate failed: create_binding');
+      expect((reportedError as Error).name).toBe('Error');
+      expect(options).toEqual({
+        tags: {
+          route: '/api/auth/uts/sso/initiate',
+          operation: 'create_binding',
+          errorName: 'Error',
+          errorCode: '23505',
+        },
       });
     } finally {
       errorSpy.mockRestore();
@@ -900,11 +915,84 @@ describe('unexpected error reporting on /api/auth/uts/sso/initiate', () => {
       expect(events).toHaveLength(1);
       expect(events[0]?.errorName).toBe(expectedName);
       expect(events[0]).not.toHaveProperty('errorCode');
-      expect(captureException).toHaveBeenCalledWith(thrown, {
-        tags: { route: '/api/auth/uts/sso/initiate', operation: 'read_authority' },
+      expect(captureException).toHaveBeenCalledTimes(1);
+      const [reportedError, options] = jest.mocked(captureException).mock.calls[0] ?? [];
+      expect(reportedError).not.toBe(thrown);
+      expect(reportedError).toBeInstanceOf(Error);
+      expect((reportedError as Error).message).toBe('UTS SSO initiate failed: read_authority');
+      expect((reportedError as Error).name).toBe(expectedName);
+      expect(options).toEqual({
+        tags: {
+          route: '/api/auth/uts/sso/initiate',
+          operation: 'read_authority',
+          errorName: expectedName,
+        },
       });
     } finally {
       errorSpy.mockRestore();
+    }
+  });
+
+  test('canary markers in error fields and connection identifiers never reach logs or Sentry', async () => {
+    const canary = 'CANARY_PII_MARKER_7f3a';
+    const makeFailure = () => {
+      const failure = new Error(`${canary} message`) as Error &
+        Record<string, unknown> & {
+          cause?: unknown;
+        };
+      failure.name = CONNECTION;
+      failure.stack = `${canary} stack`;
+      failure.cause = new Error(`${canary} cause`);
+      failure.extra = canary;
+      return failure;
+    };
+
+    for (const thrown of [makeFailure(), { canary, name: CONNECTION }]) {
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      jest.mocked(captureException).mockClear();
+      try {
+        authorityRead.mockRejectedValueOnce(thrown);
+        const response = await GET(initiate());
+        expect(response.status).toBe(503);
+
+        const logged = errorSpy.mock.calls.map(call => String(call[0])).join('\n');
+        expect(logged).not.toContain(canary);
+        expect(logged).not.toContain(CONNECTION);
+        const events = errorEvents(errorSpy);
+        expect(events).toHaveLength(1);
+        expect(events[0]?.errorName).toBe(thrown instanceof Error ? 'Error' : 'NonError');
+
+        expect(captureException).toHaveBeenCalledTimes(1);
+        const [reportedError, options] = jest.mocked(captureException).mock.calls[0] ?? [];
+        expect(reportedError).not.toBe(thrown);
+        expect(reportedError).toBeInstanceOf(Error);
+        const reported = reportedError as Error;
+        expect(reported.message).toBe('UTS SSO initiate failed: read_authority');
+        expect(reported.name).toBe(thrown instanceof Error ? 'Error' : 'NonError');
+        expect((reported as Error & { cause?: unknown }).cause).toBeUndefined();
+        expect(
+          Object.getOwnPropertyNames(reported).filter(
+            key => !['stack', 'message', 'name'].includes(key)
+          )
+        ).toEqual([]);
+        expect(options).toEqual({
+          tags: {
+            route: '/api/auth/uts/sso/initiate',
+            operation: 'read_authority',
+            errorName: thrown instanceof Error ? 'Error' : 'NonError',
+          },
+        });
+        const captured = JSON.stringify({
+          message: reported.message,
+          name: reported.name,
+          stack: reported.stack,
+          options,
+        });
+        expect(captured).not.toContain(canary);
+        expect(captured).not.toContain(CONNECTION);
+      } finally {
+        errorSpy.mockRestore();
+      }
     }
   });
 

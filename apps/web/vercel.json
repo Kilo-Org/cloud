@@ -267,6 +267,11 @@
       "path": "/api/cron/reap-abandoned-cloud-agent-uploads",
       "requestMethod": "GET"
     },
+    "reap-abandoned-kfactory-uploads": {
+      "schedule": "37 * * * *",
+      "path": "/api/cron/reap-abandoned-kfactory-uploads",
+      "requestMethod": "GET"
+    },
     "usage-partition-maintenance": {
       "schedule": "0 3 * * *",
       "path": "/api/cron/usage-partition-maintenance",

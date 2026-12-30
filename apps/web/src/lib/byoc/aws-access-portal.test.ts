@@ -1,9 +1,91 @@
-import { describe, expect, it } from '@jest/globals';
+import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import {
+  AWS_ACCESS_PORTAL_LEGACY_STORAGE_KEY,
   awsAccessPortalLink,
   awsAccessPortalRoleName,
   awsAccessPortalStartUrl,
+  clearLegacyAwsAccessPortalStorage,
 } from './aws-access-portal';
+
+describe('AWS access portal legacy storage cleanup', () => {
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+
+  afterEach(() => {
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
+    else Reflect.deleteProperty(globalThis, 'window');
+  });
+
+  it('removes the unscoped legacy entry without touching scoped entries', () => {
+    const storage = new Map<string, string>([
+      [AWS_ACCESS_PORTAL_LEGACY_STORAGE_KEY, '{"portalUrl":"https://old.example/start"}'],
+      [`${AWS_ACCESS_PORTAL_LEGACY_STORAGE_KEY}:user-a:personal`, '{"roleName":"Role"}'],
+    ]);
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        localStorage: { removeItem: jest.fn((key: string) => storage.delete(key)) },
+      },
+    });
+
+    clearLegacyAwsAccessPortalStorage();
+
+    expect(storage.has(AWS_ACCESS_PORTAL_LEGACY_STORAGE_KEY)).toBe(false);
+    expect(storage.get(`${AWS_ACCESS_PORTAL_LEGACY_STORAGE_KEY}:user-a:personal`)).toBe(
+      '{"roleName":"Role"}'
+    );
+  });
+
+  it('does nothing without a browser window', () => {
+    Reflect.deleteProperty(globalThis, 'window');
+    expect(() => clearLegacyAwsAccessPortalStorage()).not.toThrow();
+  });
+
+  it('warns without throwing when the localStorage getter throws', () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: {
+          get localStorage(): Storage {
+            throw new Error('storage blocked');
+          },
+        },
+      });
+
+      expect(() => clearLegacyAwsAccessPortalStorage()).not.toThrow();
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining(AWS_ACCESS_PORTAL_LEGACY_STORAGE_KEY),
+        expect.any(Error)
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('warns without throwing when removeItem throws', () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: {
+          localStorage: {
+            removeItem: () => {
+              throw new Error('storage blocked');
+            },
+          },
+        },
+      });
+
+      expect(() => clearLegacyAwsAccessPortalStorage()).not.toThrow();
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining(AWS_ACCESS_PORTAL_LEGACY_STORAGE_KEY),
+        expect.any(Error)
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
 
 const destination =
   'https://us-east-1.console.aws.amazon.com/cloudformation/home?region=us-east-1#/stacks/create/review?templateURL=https%3A%2F%2Fexample.s3.us-east-1.amazonaws.com%2Ft.json&param_A=b';

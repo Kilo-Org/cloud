@@ -493,6 +493,140 @@ it('skips cache scans and re-renders for unrelated, out-of-scope, and non-data c
   }
 });
 
+it('returns only requested stack rows and keeps lookup output stable across unrelated scoped updates', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+  });
+  const organizationId = 'synthetic-organization';
+  const parent = workspaceSummaryFixture();
+  const child = workspaceSummaryFixture({
+    worktreeId: 'worktree_22222222-2222-4222-8222-222222222222',
+    parentWorktreeId: parent.worktreeId,
+    stackRootId: parent.worktreeId,
+  });
+  const unrelated = workspaceSummaryFixture({
+    worktreeId: 'worktree_33333333-3333-4333-8333-333333333333',
+    name: 'unrelated',
+  });
+  const listKey = sidebarUserQueryKey(key('listWorkspaces', { organizationId }), USER_ID);
+  client.setQueryData(listKey, { pages: [{ workspaces: [parent, child, unrelated] }] });
+  mockSummaries.mockResolvedValue({ workspaces: [parent, child] });
+  let renders = 0;
+  let received: WorkspaceSummary[] = [];
+  const cleanup = await mount(client, function Probe() {
+    renders += 1;
+    received = useWorkspaceSummaryLookup({
+      organizationId,
+      userId: USER_ID,
+      worktreeIds: [child.worktreeId],
+    }).workspaces;
+    return null;
+  });
+  try {
+    await flushQueryNotifications();
+    expect(received).toEqual([parent, child]);
+    expect(received.some(row => row.worktreeId === unrelated.worktreeId)).toBe(false);
+    const rendersAfterMount = renders;
+    const workspacesAfterMount = received;
+
+    await act(async () => {
+      client.setQueryData(listKey, {
+        pages: [{ workspaces: [parent, child, { ...unrelated, name: 'unrelated updated' }] }],
+      });
+    });
+    await flushQueryNotifications();
+
+    expect(renders).toBe(rendersAfterMount);
+    expect(received).toBe(workspacesAfterMount);
+    expect(received).toEqual([parent, child]);
+  } finally {
+    await cleanup();
+  }
+});
+
+it('reuses per-query indexes so unrelated scoped updates do not rescan cached workspaces', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+  });
+  const organizationId = 'synthetic-organization';
+  const parent = workspaceSummaryFixture();
+  const child = workspaceSummaryFixture({
+    worktreeId: 'worktree_22222222-2222-4222-8222-222222222222',
+    parentWorktreeId: parent.worktreeId,
+    stackRootId: parent.worktreeId,
+  });
+  const trackedId = 'worktree_33333333-3333-4333-8333-333333333333';
+  const tracked = workspaceSummaryFixture({ worktreeId: trackedId, name: 'tracked' });
+  let trackedReads = 0;
+  Object.defineProperty(tracked, 'worktreeId', {
+    enumerable: true,
+    get() {
+      trackedReads += 1;
+      return trackedId;
+    },
+  });
+  const filler = Array.from({ length: 400 }, (_, index) =>
+    workspaceSummaryFixture({
+      worktreeId: `worktree_${(index + 4).toString(16).padStart(8, '0')}-0000-4000-8000-000000000000`,
+      name: `filler ${index}`,
+    })
+  );
+  const bigKey = sidebarUserQueryKey(
+    key('listWorkspaces', { organizationId, search: 'big' }),
+    USER_ID
+  );
+  const smallKey = sidebarUserQueryKey(
+    key('listWorkspaces', { organizationId, search: 'small' }),
+    USER_ID
+  );
+  client.setQueryData(bigKey, { pages: [{ workspaces: [parent, child, tracked, ...filler] }] });
+  client.setQueryData(smallKey, { pages: [{ workspaces: [] }] });
+  mockSummaries.mockResolvedValue({ workspaces: [parent, child] });
+  let renders = 0;
+  let received: WorkspaceSummary[] = [];
+  const cleanup = await mount(client, function Probe() {
+    renders += 1;
+    received = useWorkspaceSummaryLookup({
+      organizationId,
+      userId: USER_ID,
+      worktreeIds: [child.worktreeId],
+    }).workspaces;
+    return null;
+  });
+  try {
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    await flushQueryNotifications();
+    expect(trackedReads).toBeGreaterThan(0);
+    const readsAfterMount = trackedReads;
+    const rendersAfterMount = renders;
+    const workspacesAfterMount = received;
+
+    await act(async () => {
+      client.setQueryData(smallKey, {
+        pages: [
+          {
+            workspaces: [
+              workspaceSummaryFixture({
+                worktreeId: 'worktree_44444444-4444-4444-8444-444444444444',
+                name: 'small update',
+              }),
+            ],
+          },
+        ],
+      });
+    });
+    await flushQueryNotifications();
+
+    expect(trackedReads).toBe(readsAfterMount);
+    expect(renders).toBe(rendersAfterMount);
+    expect(received).toBe(workspacesAfterMount);
+  } finally {
+    await cleanup();
+  }
+});
+
 it('loads open tabs immediately and only requests 20 closed tabs at a time after opening history', async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { gcTime: Infinity, retry: false } },

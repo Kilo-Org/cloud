@@ -19,7 +19,12 @@ import {
   type WorktreeReviewResult,
 } from './worktree-review';
 import type { WorktreeReviewEditor } from './worktree-review-bindings';
-import type { PersistedWorktreeReviewDraft } from './worktree-review-persistence-contract';
+import {
+  EMPTY_PERSISTED_WORKTREE_REVIEW_DRAFT,
+  PERSISTED_WORKTREE_REVIEW_DRAFT_KEYS,
+  projectPersistedWorktreeReviewDraft,
+  type PersistedWorktreeReviewDraft,
+} from './worktree-review-persistence-contract';
 import { WORKTREE_REVIEW_PERSISTENCE_TIMEOUT_MS } from './worktree-review-persistence-constants';
 import type {
   WorktreeReviewConfiguration,
@@ -76,15 +81,8 @@ export function worktreeReviewScopeKey(scope: WorktreeReviewScope): string {
 }
 
 export function createWorktreeReviewDraft(scope: WorktreeReviewScope): WorktreeReviewDraft {
-  return {
-    scope,
-    comments: [],
-    editor: null,
-    overall: '',
-    destinationKiloSessionId: null,
-    allowOlderCapture: false,
-    delivery: { phase: 'idle' },
-  };
+  const { version: _version, ...content } = EMPTY_PERSISTED_WORKTREE_REVIEW_DRAFT;
+  return { ...content, comments: [], scope, delivery: { phase: 'idle' } };
 }
 
 export function hasPendingWorktreeReview(draft: WorktreeReviewDraft): boolean {
@@ -247,13 +245,9 @@ function sameWorktreeReviewDraft(left: WorktreeReviewDraft, right: WorktreeRevie
     left.scope.userId === right.scope.userId &&
     left.scope.organizationId === right.scope.organizationId &&
     left.scope.workspaceScope === right.scope.workspaceScope &&
-    left.overall === right.overall &&
-    left.destinationKiloSessionId === right.destinationKiloSessionId &&
-    left.allowOlderCapture === right.allowOlderCapture &&
     left.error === right.error &&
     sameReviewDelivery(left.delivery, right.delivery) &&
-    sameReviewEditor(left.editor, right.editor) &&
-    sameReviewComments(left.comments, right.comments)
+    samePersistedWorktreeReviewDraft(left, right)
   );
 }
 
@@ -261,49 +255,34 @@ function samePersistedWorktreeReviewDraft(
   left: WorktreeReviewDraft,
   right: WorktreeReviewDraft
 ): boolean {
-  return (
-    left.overall === right.overall &&
-    left.destinationKiloSessionId === right.destinationKiloSessionId &&
-    left.allowOlderCapture === right.allowOlderCapture &&
-    sameReviewEditor(left.editor, right.editor) &&
-    sameReviewComments(left.comments, right.comments)
-  );
+  const leftValues = left as unknown as Record<string, unknown>;
+  const rightValues = right as unknown as Record<string, unknown>;
+  return PERSISTED_WORKTREE_REVIEW_DRAFT_KEYS.every(key => {
+    if (key === 'comments') return sameReviewComments(left.comments, right.comments);
+    if (key === 'editor') return sameReviewEditor(left.editor, right.editor);
+    return leftValues[key] === rightValues[key];
+  });
 }
 
 function persistedDraft(draft: WorktreeReviewDraft): PersistedWorktreeReviewDraft {
-  return {
-    version: 1,
-    comments: [...draft.comments],
-    editor: draft.editor,
-    overall: draft.overall,
-    destinationKiloSessionId: draft.destinationKiloSessionId,
-    allowOlderCapture: draft.allowOlderCapture,
-  };
+  return projectPersistedWorktreeReviewDraft(draft);
 }
 
 function hasPersistedDraftContent(value: PersistedWorktreeReviewDraft): boolean {
-  return (
-    value.comments.length > 0 ||
-    value.editor !== null ||
-    value.overall.trim().length > 0 ||
-    value.destinationKiloSessionId !== null ||
-    value.allowOlderCapture
-  );
+  return PERSISTED_WORKTREE_REVIEW_DRAFT_KEYS.some(key => {
+    if (key === 'comments') return value.comments.length > 0;
+    if (key === 'editor') return value.editor !== null;
+    if (key === 'overall') return value.overall.trim().length > 0;
+    return value[key] !== EMPTY_PERSISTED_WORKTREE_REVIEW_DRAFT[key];
+  });
 }
 
 function draftFromPersisted(
   scope: WorktreeReviewScope,
   persisted: PersistedWorktreeReviewDraft
 ): WorktreeReviewDraft {
-  return {
-    scope,
-    comments: persisted.comments,
-    editor: persisted.editor,
-    overall: persisted.overall,
-    destinationKiloSessionId: persisted.destinationKiloSessionId,
-    allowOlderCapture: persisted.allowOlderCapture,
-    delivery: { phase: 'idle' },
-  };
+  const { version: _version, ...content } = persisted;
+  return { ...content, scope, delivery: { phase: 'idle' } };
 }
 
 function withTimeout<T>(

@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useId, useRef, useState } from 'react';
-import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Box,
   ChevronRight,
@@ -21,13 +20,11 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { checkBrowserSession } from '@/components/auth/UtsSessionProvider';
 import { STREAM_TICKET_REAUTH_CHECK } from '@/lib/auth/browser-session-check';
 import { useAuthRecovery } from './CloudAgentProvider';
-import { subscribeSandboxStatus } from './sandbox-status-push';
+import { subscribeSandboxStatus, useSandboxStatus } from './sandbox-status-push';
 import { cn } from '@/lib/utils';
 import {
-  sandboxObservationKey,
   sandboxObservationState,
   sandboxStatusPresentation,
-  type SandboxObservation,
   type SandboxStatusPresentation,
   type SandboxStreamState,
 } from './sandbox-status';
@@ -163,7 +160,6 @@ export function SandboxStatusIndicator({
   /** This chat, to return to after a sign-in that replaces a retired browser session. */
   signInCallbackPath: string;
 }) {
-  const queryClient = useQueryClient();
   const {
     authFailureAt,
     recoveryRequired: signInRequired,
@@ -267,50 +263,40 @@ export function SandboxStatusIndicator({
     };
   }, []);
 
-  const observationKey = sandboxObservationKey(scopeId, organizationId);
-  // Filled by the pushed sandbox status, never fetched.
-  const query = useQuery<SandboxObservation>({
-    queryKey: observationKey,
-    queryFn: skipToken,
-    gcTime: 0,
-  });
+  const snapshot = useSandboxStatus(scopeId);
+  const [receivedAtState, setReceivedAtState] = useState({ scopeId: '', value: 0 });
+  const receivedAt = receivedAtState.scopeId === scopeId ? receivedAtState.value : 0;
 
   useEffect(() => {
     setStreamState('idle');
     if (!observation.enabled) return;
-    const key = sandboxObservationKey(scopeId, organizationId);
     const unsubscribe = subscribeSandboxStatus({
       scopeId,
       onDisconnected: () => setStreamState('transient'),
-      onSnapshot: (snapshot, delivery) => {
-        const receivedAt = delivery.receivedAt;
-        queryClient.setQueryData(key, {
-          snapshot,
-          requestedAt: receivedAt,
-          receivedAt,
-        });
+      onSnapshot: (_snapshot, delivery) => {
         // A replayed cached value is not a live delivery: its original receive
         // time keeps the freshness window honest until the next frame or read.
+        setReceivedAtState({ scopeId, value: delivery.receivedAt });
         setStreamState(delivery.replayed ? 'idle' : 'live');
         // A cached or live snapshot is not authorization evidence: only a fresh
         // ticket or a confirmed session check may clear the recovery.
       },
     });
     return unsubscribe;
-  }, [scopeId, organizationId, observation.enabled, queryClient]);
+  }, [scopeId, observation.enabled]);
 
   const now = Math.max(clock, Date.now());
   const view = sandboxStatusPresentation({
-    data: query.data?.snapshot,
+    data: snapshot,
     observation: sandboxObservationState({
       initialized: observation.initialized,
       enabled: observation.enabled,
       stream: streamState,
-      hasData: query.data !== undefined,
+      hasData: snapshot !== null,
     }),
     live: streamState === 'live' && observation.enabled,
-    requestedAt: query.data?.requestedAt ?? 0,
-    receivedAt: query.data?.receivedAt ?? 0,
+    requestedAt: receivedAt,
+    receivedAt,
     freshAfter: observation.freshAfter,
     estimateAfter: activity.changedAt,
     sessionActive,
@@ -418,7 +404,7 @@ export function SandboxStatusIndicator({
           >
             <div id={detailsId}>
               <SandboxStatusDetails view={view} />
-              <SandboxComputeRate snapshot={query.data?.snapshot} organizationId={organizationId} />
+              <SandboxComputeRate snapshot={snapshot} organizationId={organizationId} />
             </div>
             <details className="group mt-3 border-t text-xs">
               <summary

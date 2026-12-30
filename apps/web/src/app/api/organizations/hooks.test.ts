@@ -27,6 +27,14 @@ jest.mock('@/lib/trpc/utils', () => ({
         queryKey: (input: { organizationId: string }) => ['organizations', 'withMembers', input],
       },
       members: {
+        listPublic: {
+          queryKey: (input: { organizationId: string }) => [
+            'organizations',
+            'members',
+            'listPublic',
+            input,
+          ],
+        },
         update: {
           mutationOptions: (options: unknown) => options,
         },
@@ -202,6 +210,9 @@ describe('useInvalidateOrganizationAndMembers', () => {
     });
     expect(mockInvalidateQueries).toHaveBeenCalledWith({
       queryKey: ['organizations', 'list'],
+    });
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['organizations', 'members', 'listPublic', { organizationId: 'org-1' }],
     });
   });
 });

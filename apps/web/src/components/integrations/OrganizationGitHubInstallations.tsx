@@ -56,11 +56,18 @@ export function OrganizationGitHubInstallations({
   const input = { organizationId };
   const query = useQuery(trpc.githubApps.listOrganizationInstallations.queryOptions(input));
   const organization = query.data?.organization;
+  const installations = query.data?.installations ?? [];
+  const hasConnectedWorkflowInstallation = installations.some(
+    installation =>
+      installation.status === 'connected' && installation.connectionRole === 'workflow'
+  );
   const githubAppName = getGitHubAppName(
     organization?.githubAppType === 'lite' ? 'lite' : 'standard'
   );
-  const { data: openRouterModels, isLoading: isLoadingModels } =
-    useModelSelectorList(organizationId);
+  const { data: openRouterModels, isLoading: isLoadingModels } = useModelSelectorList(
+    organizationId,
+    hasConnectedWorkflowInstallation
+  );
   const modelOptions = useMemo<ModelOption[]>(
     () =>
       openRouterModels?.data.map(model => ({
@@ -224,7 +231,6 @@ export function OrganizationGitHubInstallations({
     );
   }
 
-  const installations = query.data?.installations ?? [];
   return (
     <section className="min-w-0" aria-labelledby="github-organizations-heading">
       <Card className="overflow-hidden">

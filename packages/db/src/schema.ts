@@ -9027,6 +9027,15 @@ export const cli_sessions_v2 = pgTable(
       .where(sql`${table.cloud_agent_session_id} IS NOT NULL`)
       .concurrently(),
     index('IDX_cli_sessions_v2_user_updated').on(table.kilo_user_id, table.updated_at),
+    // Supports organization session lists ordered by `updated_at DESC`
+    // (`cliSessionsV2.list` with `organizationId` and `includeChildren: false`),
+    // which filter by owner and tenant over top-level sessions. The partial
+    // predicate keeps cross-tenant and child-session rows out of the B-tree.
+    // Built concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_user_org_top_level_updated')
+      .on(table.kilo_user_id, table.organization_id, table.updated_at.desc().nullsFirst())
+      .where(sql`${table.organization_id} IS NOT NULL AND ${table.parent_session_id} IS NULL`)
+      .concurrently(),
     // Supports the user deletion leaf-session batch query
     // (`loadLeafSessions`), which filters by `kilo_user_id`, excludes child
     // sessions, and orders by `session_id` with `LIMIT`. The primary key leads
@@ -15242,6 +15251,12 @@ export const external_side_effect_outbox = pgTable(
       .concurrently(),
     index('IDX_external_side_effect_outbox_failed_purge')
       .on(table.created_at)
+      .where(sql`${table.status} = 'failed'`)
+      .concurrently(),
+    // Per-minute erasure re-arm updates target one operation's failed rows;
+    // this partial index avoids scanning failed rows from every operation.
+    index('IDX_external_side_effect_outbox_failed_operation')
+      .on(table.operation)
       .where(sql`${table.status} = 'failed'`)
       .concurrently(),
   ]

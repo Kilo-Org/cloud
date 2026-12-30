@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
 import { setPendingLinkOffer } from '@/lib/auth/pending-link-state';
+import { MobileUtsError } from '@/lib/auth/uts-error';
 import { i18n } from '@/i18n';
 import { persistLoginDrafts, restoreLoginDrafts } from '@/lib/login-draft';
 import LoginRoute from '@/app/(auth)/login';
@@ -873,6 +874,29 @@ describe('login-screen sign-in layout hierarchy', () => {
         node.props.className === 'w-full max-w-sm items-center gap-2'
     );
     expect(compactHero).toHaveLength(1);
+
+    renderer.unmount();
+  });
+
+  it('shows localized admissionRequired guidance when browser sign-in rejects with device_attestation_refused', async () => {
+    signInWithUts.mockRejectedValueOnce(new MobileUtsError('device_attestation_refused'));
+    const renderer = await mountLoginScreen();
+    const idle = findByType(renderer.root, 'IdleAuth')[0];
+    const start = idle?.props.start as (mode?: 'signin' | 'sso', email?: string) => Promise<void>;
+
+    await act(async () => {
+      await start('signin');
+    });
+
+    const texts = findByType(renderer.root, 'Text').map(node => node.props.children);
+    expect(texts).toContain(i18n.t('authErrors.admissionRequired'));
+
+    signInWithUts.mockRejectedValueOnce(new Error('network error'));
+    await act(async () => {
+      await start('sso', 'user@example.com');
+    });
+    const fallbackTexts = findByType(renderer.root, 'Text').map(node => node.props.children);
+    expect(fallbackTexts).toContain(i18n.t('login.couldNotCompleteSignIn'));
 
     renderer.unmount();
   });

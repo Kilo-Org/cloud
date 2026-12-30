@@ -513,7 +513,6 @@ async function handleBackgroundNotificationTask(
     // follow map is empty in this fresh process, so hydrate it first: without
     // that, a push for a followed session reads as one for a stranger and its
     // server row would be dropped.
-    await restorePersistedGlanceable();
     const followsKnown = await restoreFollowedSessionsFromStorage();
     const applied = await applySessionLiveUpdate(
       pushData.event,

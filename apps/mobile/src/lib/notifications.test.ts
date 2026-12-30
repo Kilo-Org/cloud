@@ -2708,6 +2708,17 @@ describe('a headless session_live_update push', () => {
 
     expect(sessionPush.releaseAndroidSessionToken).not.toHaveBeenCalled();
   });
+
+  it('delivers without reading the glanceable snapshot', async () => {
+    // applySessionLiveUpdate depends only on the followed-session map, so the
+    // session push path must not pay for the persisted glanceable restore.
+    mocks.getItemAsync.mockClear();
+
+    await deliver('session-1');
+
+    expect(mocks.getItemAsync).not.toHaveBeenCalledWith('glanceable-snapshot');
+    expect(sessionPush.restoreFollowedSessionsFromStorage).toHaveBeenCalled();
+  });
 });
 
 describe('runGlanceableBackgroundRefresh', () => {

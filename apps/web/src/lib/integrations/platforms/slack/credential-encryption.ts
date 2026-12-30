@@ -5,6 +5,7 @@ import {
   decryptKeyedEnvelope,
   encryptKeyedEnvelope,
   GcpKmsError,
+  GcpKmsIntegrityError,
   type ActiveEnvelopePublicKey,
   type EnvelopePrivateKeySlots,
   type GcpKmsDecrypter,
@@ -104,7 +105,9 @@ export async function encryptSlackCredentialSecret(
 /**
  * Production reads only KMS envelopes on `slack-oauth` and never loads the RSA keyset.
  * A Cloud KMS outage throws `SlackCredentialKeysetReadError`, the same retryable
- * signal as a keyset read outage; other KMS failures are `SlackCredentialDecryptionError`.
+ * signal as a keyset read outage. A provider/transport integrity failure (CRC32C mismatch)
+ * says nothing about the stored envelope and is `SlackCredentialDecryptionUnavailableError`;
+ * only an envelope authentication failure or rejected request proves the row is unreadable.
  * Outside Vercel production no WIF identity exists, so without an injected decrypter a
  * KMS row fails as unreadable instead of attempting a Vercel OIDC exchange.
  */
@@ -127,7 +130,12 @@ export async function decryptSlackCredentialSecret(
         if (error.kind === 'transient') {
           throw new SlackCredentialKeysetReadError();
         }
-        if (error.kind === 'auth' || error.kind === 'configuration' || error.kind === 'format') {
+        if (
+          error.kind === 'auth' ||
+          error.kind === 'configuration' ||
+          error.kind === 'format' ||
+          (error instanceof GcpKmsIntegrityError && error.reason === 'kms_crc32c')
+        ) {
           // Do not retain provider-controlled envelope internals in the cause chain.
           throw new SlackCredentialDecryptionUnavailableError(kind);
         }

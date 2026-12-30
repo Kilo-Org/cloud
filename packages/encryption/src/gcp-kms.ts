@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ENCRYPTED_ENVELOPE_ALGORITHM, ENCRYPTED_ENVELOPE_VERSION } from './encryption';
 import type { EncryptedEnvelope } from './encryption';
 import { GCP_BEARER_TOKEN_PATTERN, type GcpAccessTokenSource, type GcpFetch } from './gcp-kms-auth';
 import {
@@ -1229,14 +1230,12 @@ function envelopeJson(value: unknown): unknown {
 export function isLegacyRsaEnvelope(value: unknown): boolean {
   const envelope = asRecord(envelopeJson(value));
   if (!envelope) return false;
-  if (envelope.algorithm === 'rsa-aes-256-gcm' && typeof envelope.encryptedDEK === 'string') {
-    return true;
-  }
   const ciphertext = asRecord(envelope.ciphertext);
   return (
-    ciphertext !== undefined &&
-    ciphertext.algorithm === 'rsa-aes-256-gcm' &&
-    typeof ciphertext.encryptedDEK === 'string'
+    (envelope.algorithm === ENCRYPTED_ENVELOPE_ALGORITHM &&
+      typeof envelope.encryptedDEK === 'string') ||
+    (ciphertext?.algorithm === ENCRYPTED_ENVELOPE_ALGORITHM &&
+      typeof ciphertext.encryptedDEK === 'string')
   );
 }
 
@@ -1299,8 +1298,8 @@ export function createEncryptedEnvelopeSchema(options: EncryptedEnvelopeSchemaOp
       maxEncryptedDekLength,
       encryptedDekDescription
     ),
-    algorithm: z.literal('rsa-aes-256-gcm'),
-    version: z.literal(1),
+    algorithm: z.literal(ENCRYPTED_ENVELOPE_ALGORITHM),
+    version: z.literal(ENCRYPTED_ENVELOPE_VERSION),
   });
 }
 

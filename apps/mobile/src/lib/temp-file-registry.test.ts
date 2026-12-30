@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   __resetTempFileRegistryForTests,
+  flushTempFileRegistry,
   observeTempFileDeletion,
   reapTempFiles,
   registerTempFile,
@@ -20,6 +21,9 @@ const expoFileSystemMock = vi.hoisted(() => {
     fileStore.set(uri, content);
     return Promise.resolve();
   });
+  const writeSync = vi.fn((uri: string, content: string) => {
+    fileStore.set(uri, content);
+  });
   const File = vi.fn(function FileMock(_base: unknown, ...rest: unknown[]) {
     const uri =
       rest.length > 0 ? `${(_base as { uri: string }).uri}/${String(rest[0])}` : String(_base);
@@ -30,6 +34,9 @@ const expoFileSystemMock = vi.hoisted(() => {
       },
       write(content: string) {
         return write(uri, content);
+      },
+      writeSync(content: string) {
+        writeSync(uri, content);
       },
       textSync() {
         return fileStore.get(uri) ?? '';
@@ -42,6 +49,7 @@ const expoFileSystemMock = vi.hoisted(() => {
   return {
     File,
     write,
+    writeSync,
     Paths: { cache: { uri: 'file:///cache' } },
   };
 });
@@ -169,6 +177,31 @@ describe('registerTempFile', () => {
       'file:///cache/a.txt',
       'file:///cache/b.txt',
     ]);
+  });
+
+  it('flushes a deferred registration synchronously for backgrounding', async () => {
+    registerTempFile('file:///cache/a.txt');
+
+    expect(expoFileSystemMock.write).not.toHaveBeenCalled();
+    expect(expoFileSystemMock.writeSync).not.toHaveBeenCalled();
+
+    flushTempFileRegistry();
+
+    expect(expoFileSystemMock.writeSync).toHaveBeenCalledTimes(1);
+    expect(readRegistry().map(entry => entry.uri)).toEqual(['file:///cache/a.txt']);
+
+    await drainRegistryWrites();
+    expect(expoFileSystemMock.write).not.toHaveBeenCalled();
+  });
+
+  it('does not flush an already-persisted registry', async () => {
+    registerTempFile('file:///cache/a.txt');
+    await drainRegistryWrites();
+    expoFileSystemMock.writeSync.mockClear();
+
+    flushTempFileRegistry();
+
+    expect(expoFileSystemMock.writeSync).not.toHaveBeenCalled();
   });
 
   it('ignores pending flushes from before a test reset', async () => {
@@ -312,6 +345,16 @@ describe('reapTempFiles', () => {
 
     expect(fileStore.has('file:///cache/a.txt')).toBe(false);
     expect(fileStore.has('file:///cache/b.txt')).toBe(false);
+    expect(readRegistry()).toEqual([]);
+  });
+
+  it('persists the cleared registry synchronously on reap all', () => {
+    registerTempFile('file:///cache/a.txt');
+    fileStore.set('file:///cache/a.txt', 'a');
+
+    reapTempFiles({ all: true });
+
+    expect(expoFileSystemMock.writeSync).toHaveBeenCalledTimes(1);
     expect(readRegistry()).toEqual([]);
   });
 

@@ -16,12 +16,18 @@ const registrySchema = z.array(tempFileEntrySchema);
 /** In-memory registry (uri -> createdAt), lazily loaded from disk on first use. */
 let entries: Map<string, number> | null = null;
 
-/** True when an in-memory mutation has not been flushed to disk yet. */
-let dirty = false;
-/** True when a microtask flush has been scheduled but not started. */
-let scheduled = false;
-/** True while an async write is in flight. */
-let writing = false;
+/**
+ * Persistence writer phases. At most one async write runs at a time; a
+ * mutation during a write records a single follow-up for the latest entries.
+ */
+type RegistryWriter =
+  | { status: 'idle' }
+  | { status: 'scheduled'; token: number }
+  | { status: 'writing'; pending: boolean };
+
+let writer: RegistryWriter = { status: 'idle' };
+/** Identifies the currently scheduled microtask so a superseded one is ignored. */
+let scheduleToken = 0;
 /** Incremented by test resets so stale microtasks/writes are ignored. */
 let generation = 0;
 
@@ -60,27 +66,24 @@ function serializeEntries(current: Map<string, number>): string {
 }
 
 function completeFlush(flushGeneration: number): void {
-  if (flushGeneration !== generation) {
+  if (flushGeneration !== generation || writer.status !== 'writing') {
     return;
   }
-  writing = false;
-  if (dirty) {
-    schedulePersist();
+  const pending = writer.pending;
+  writer = { status: 'idle' };
+  if (pending) {
+    startFlush();
   }
 }
 
-function flush(): void {
-  if (writing || !dirty) {
-    return;
-  }
+function startFlush(): void {
+  writer = { status: 'writing', pending: false };
   const flushGeneration = generation;
-  dirty = false;
-  writing = true;
   let payload = '';
   try {
     payload = serializeEntries(entries ?? new Map<string, number>());
   } catch {
-    writing = false;
+    writer = { status: 'idle' };
     return;
   }
   void (async () => {
@@ -95,19 +98,46 @@ function flush(): void {
 }
 
 function schedulePersist(): void {
-  dirty = true;
-  if (scheduled || writing) {
+  if (writer.status === 'writing') {
+    if (!writer.pending) {
+      writer = { status: 'writing', pending: true };
+    }
     return;
   }
-  scheduled = true;
+  if (writer.status === 'scheduled') {
+    return;
+  }
+  scheduleToken += 1;
+  const token = scheduleToken;
+  writer = { status: 'scheduled', token };
   const scheduledGeneration = generation;
   queueMicrotask(() => {
     if (scheduledGeneration !== generation) {
       return;
     }
-    scheduled = false;
-    flush();
+    if (writer.status !== 'scheduled' || writer.token !== token) {
+      return;
+    }
+    startFlush();
   });
+}
+
+/**
+ * Persist any deferred registration immediately. Called when the app leaves
+ * the foreground so a registered temp file reaches disk before the OS may
+ * suspend the process. A scheduled write is committed synchronously; an
+ * in-flight write already owns the file and starts its follow-up on settle.
+ */
+export function flushTempFileRegistry(): void {
+  if (writer.status !== 'scheduled') {
+    return;
+  }
+  writer = { status: 'idle' };
+  try {
+    registryFile().writeSync(serializeEntries(entries ?? new Map<string, number>()));
+  } catch {
+    // Best-effort: failures leave the in-memory map authoritative.
+  }
 }
 
 type TempFileDeleteObserver = (uri: string) => void;
@@ -217,13 +247,17 @@ export function reapTempFiles({ all = false }: { all?: boolean } = {}): void {
     return;
   }
   schedulePersist();
+  if (all) {
+    // Sign-out and account switches reap everything; commit the empty registry
+    // before the process can be suspended so the next launch cannot resurrect
+    // stale entries.
+    flushTempFileRegistry();
+  }
 }
 
 /** Test-only: wipe the in-memory registry between cases. */
 export function __resetTempFileRegistryForTests(): void {
   generation += 1;
   entries = null;
-  dirty = false;
-  scheduled = false;
-  writing = false;
+  writer = { status: 'idle' };
 }

@@ -817,6 +817,42 @@ describe('adminCodeReviewsRouter', () => {
     }
   });
 
+  it('classifies summary publication failures in final outcomes and attempts', async () => {
+    const owner = { type: 'user', id: adminUser.id } satisfies ReviewOwner;
+    const errorMessage = 'Summary was not found after the review completed.';
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues({
+          owner,
+          status: 'failed',
+          createdAt: timestamp(820),
+          terminalReason: 'review_summary_not_published',
+          errorMessage,
+        })
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+    await db.insert(cloud_agent_code_review_attempts).values({
+      code_review_id: review.id,
+      attempt_number: 1,
+      status: 'failed',
+      terminal_reason: 'review_summary_not_published',
+      error_message: errorMessage,
+      created_at: timestamp(821),
+      started_at: timestamp(822),
+      completed_at: timestamp(823),
+    });
+    const caller = await createSessionCallerForRouter(testRouter, adminUser.id);
+    for (const retryAccountingMode of ['final_outcome', 'all_attempts'] as const) {
+      const errors = await caller.admin.codeReviews.getErrorAnalysis(
+        filterInput({ retryAccountingMode })
+      );
+      expect(errors.categories).toEqual([
+        expect.objectContaining({ category: 'Summary Not Published', count: 1 }),
+      ]);
+    }
+  });
+
   // The status-code branches used bare substring matches ('%429%', '%500%'),
   // so any digits embedded in an id, byte count or duration were bucketed as an
   // HTTP failure. These rows carry no terminal_reason, so they exercise the

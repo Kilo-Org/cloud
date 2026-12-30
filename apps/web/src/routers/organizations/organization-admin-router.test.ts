@@ -4232,9 +4232,8 @@ describe('organization admin router', () => {
           // The probe is split into index-aligned non-ended and ended branches
           // so it does not sort the organization's agreement history.
           expect(kiloPassQuery.text).toMatch(/\bunion all\b/i);
-          const branchStatePredicates =
-            kiloPassQuery.text.match(/"state"\s*(?:<>|=)\s*\$\d+/gi) ?? [];
-          expect(branchStatePredicates).toHaveLength(2);
+          expect(kiloPassQuery.text).toMatch(/"state"\s*<>\s*'ended'/i);
+          expect(kiloPassQuery.text).toMatch(/"state"\s*=\s*\$\d+/i);
         }
 
         const subscriptionCountQuery = captured.find(

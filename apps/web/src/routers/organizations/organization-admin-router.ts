@@ -2146,7 +2146,9 @@ export const organizationAdminRouter = createTRPCRouter({
         .where(
           and(
             eq(kilo_pass_org_agreements.parent_organization_id, organizations.id),
-            ne(kilo_pass_org_agreements.state, 'ended')
+            // Keep the partial-index predicate literal so PostgreSQL can prove
+            // implication for UQ_kilo_pass_org_agreements_one_non_ended_parent.
+            sql`${kilo_pass_org_agreements.state} <> 'ended'`
           )
         )
         .limit(1);

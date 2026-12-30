@@ -18,13 +18,13 @@ describe('isSalesDemoOrganizationSettings', () => {
 describe('sales demo SQL helpers', () => {
   const dialect = new PgDialect();
 
-  test('isSalesDemoSettings defaults missing flags to false via COALESCE', () => {
+  test('isSalesDemoSettings matches only JSON boolean true via COALESCE', () => {
     const compiled = dialect.sqlToQuery(isSalesDemoSettings(sql`settings`)).sql;
     expect(compiled).toContain('COALESCE(');
-    expect(compiled).toContain('->>');
-    expect(compiled).toContain("'is_sales_demo'");
-    expect(compiled).toContain("= 'true'");
+    expect(compiled).toContain("->'is_sales_demo'");
+    expect(compiled).toContain("= 'true'::jsonb");
     expect(compiled).toContain(', false)');
+    expect(compiled).not.toContain('->>');
     expect(compiled).not.toContain('::boolean');
   });
 

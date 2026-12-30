@@ -191,7 +191,7 @@ export async function createSalesDemoOrganization(args: {
     })
     .onConflictDoNothing({
       target: [organizations.created_by_kilo_user_id],
-      where: sql`(${organizations.settings}->>'is_sales_demo')::boolean = true AND ${organizations.deleted_at} IS NULL`,
+      where: sql`${isSalesDemoSettings(sql`${organizations.settings}`)} AND ${organizations.deleted_at} IS NULL`,
     })
     .returning();
 

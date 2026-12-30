@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { calendarDayIndex, calendarDaysBetween } from './device-calendar-day';
+import { calendarDayIndex, calendarDaysBetween, calendarDayStartMs } from './device-calendar-day';
 
 describe('calendarDayIndex', () => {
   it('counts calendar dates, not elapsed hours', () => {
@@ -53,5 +53,26 @@ describe('calendarDayIndex', () => {
         'UTC'
       )
     ).toBe(-2);
+  });
+});
+
+describe('calendarDayStartMs', () => {
+  it('finds local midnight in the requested zone', () => {
+    const instant = new Date('2026-11-10T20:52:00.000Z');
+    expect(calendarDayStartMs(instant, 'UTC')).toBe(Date.parse('2026-11-10T00:00:00.000Z'));
+    expect(calendarDayStartMs(instant, 'Pacific/Kiritimati')).toBe(
+      Date.parse('2026-11-10T10:00:00.000Z')
+    );
+  });
+
+  it('reads midnight across a daylight-saving transition', () => {
+    // New York springs forward on 2027-03-14; that local midnight is EST.
+    expect(calendarDayStartMs(new Date('2027-03-14T15:00:00.000Z'), 'America/New_York')).toBe(
+      Date.parse('2027-03-14T05:00:00.000Z')
+    );
+  });
+
+  it('reports no start for an invalid date', () => {
+    expect(Number.isNaN(calendarDayStartMs(new Date('not a date'), 'UTC'))).toBe(true);
   });
 });

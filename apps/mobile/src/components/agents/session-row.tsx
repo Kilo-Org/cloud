@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { type AccessibilityActionEvent, Pressable, View, type ViewInstance } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
@@ -11,6 +11,7 @@ import { prefetchSessionTranscript } from '@/lib/agent-session-cache';
 import { type AgentSessionSortBy, getAgentSessionTimestamp } from '@/lib/agent-session-sort';
 import { useRelativeTimeBucketNow } from '@/lib/hooks/use-now-ticker';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
+import { deviceTimeZone } from '@/lib/intl-cache';
 import {
   isAttentionAcked,
   reconcileSessionAttention,
@@ -134,9 +135,25 @@ export function StoredSessionRow({
   // and accessibility derivations; a missing timestamp does not subscribe. A
   // scheduled row also draws a clock time from the device time zone and
   // 12/24-hour setting, so keep its clock live on every tick to re-derive the
-  // wake label when either device setting changes.
+  // wake label when either device setting changes. A sectioned row counts
+  // calendar days in its section's zone, so quantize against that day's local
+  // midnight, and keep its clock live too while it renders a section-aware
+  // clock time, which follows the device 12/24-hour setting.
   const refreshScheduledWake = isScheduled && Boolean(session.scheduledAt);
-  const now = useRelativeTimeBucketNow(timestamp, { refreshOnTick: refreshScheduledWake });
+  const sectionTimeZone = sectionTitle ? (timeZone ?? deviceTimeZone()) : undefined;
+  const rendersSectionClock = useCallback(
+    (quantizedNowMs: number) =>
+      sectionAwareTimeMeta(timestamp, sectionTitle, {
+        nowMs: quantizedNowMs,
+        timeZone: sectionTimeZone,
+      }).clock !== null,
+    [timestamp, sectionTitle, sectionTimeZone]
+  );
+  const now = useRelativeTimeBucketNow(timestamp, {
+    refreshOnTick: refreshScheduledWake,
+    calendarDayTimeZone: sectionTimeZone,
+    needsLiveClock: sectionTitle ? rendersSectionClock : undefined,
+  });
   // The backend names an unnamed session with a raw ISO placeholder
   // ("New session - 2026-09-22T02:05:22.778Z"); it is not a name the user
   // should see. `namedSessionTitle` uses the shared display helper and keeps
@@ -225,7 +242,10 @@ export function StoredSessionRow({
   // the Yesterday heading) shows its clock time instead, and speaks the same
   // clock time rather than repeating the heading. Otherwise it speaks the same
   // calendar-day label it draws, so the two can never name different days.
-  const timeMeta = sectionAwareTimeMeta(timestamp, sectionTitle, { nowMs: now, timeZone });
+  const timeMeta = sectionAwareTimeMeta(timestamp, sectionTitle, {
+    nowMs: now,
+    timeZone: sectionTimeZone ?? timeZone,
+  });
   const visibleMeta = composeStoredSessionVisibleMeta(
     formatSessionTotalCost(session.total_cost_microdollars),
     timeMeta.visible

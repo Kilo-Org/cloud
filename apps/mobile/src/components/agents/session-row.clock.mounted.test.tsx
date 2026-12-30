@@ -4,10 +4,22 @@ import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { formatClockTime } from '@/lib/format';
 import { resetNowTickersForTests } from '@/lib/hooks/now-ticker-store';
+import type * as IntlCache from '@/lib/intl-cache';
+
 import { StoredSessionRow } from './session-row';
 
 const rowProbe = vi.hoisted(() => ({ renders: 0 }));
+const deviceClock = vi.hoisted(() => ({ uses24hour: null as boolean | null }));
+
+vi.mock('@/lib/intl-cache', async importOriginal => {
+  const actual = (await importOriginal()) as typeof IntlCache;
+  return {
+    ...actual,
+    deviceUses24hourClock: () => deviceClock.uses24hour,
+  };
+});
 
 vi.mock('@/components/ui/session-row', () => ({
   SessionRow: (props: Record<string, unknown>) => {
@@ -116,6 +128,7 @@ describe('StoredSessionRow quantized relative-time clock', () => {
     vi.useFakeTimers();
     vi.setSystemTime(BASE_TIME);
     rowProbe.renders = 0;
+    deviceClock.uses24hour = null;
   });
 
   afterEach(async () => {
@@ -128,6 +141,7 @@ describe('StoredSessionRow quantized relative-time clock', () => {
     vi.clearAllTimers();
     vi.restoreAllMocks();
     vi.useRealTimers();
+    deviceClock.uses24hour = null;
     await i18n.changeLanguage('en');
   });
 
@@ -165,6 +179,43 @@ describe('StoredSessionRow quantized relative-time clock', () => {
     await advance(60_000);
     expect(rowProbe.renders).toBe(rendersAtMount);
     expect(rowMeta(renderer)).toBe('');
+  });
+
+  it('quantizes a sectioned row against its local calendar day, not its timestamp time of day', () => {
+    const sectionAnchor = new Date('2026-01-01T20:00:00.000Z').toISOString();
+    vi.setSystemTime(Date.parse('2026-01-03T01:00:00.000Z'));
+    const renderer = mountRow({
+      session: { ...session, created_at: sectionAnchor, updated_at: sectionAnchor },
+      sectionTitle: 'Thursday',
+      timeZone: 'UTC',
+    });
+
+    expect(rowMeta(renderer)).toBe('2 DAYS AGO');
+    expect(accessibilityLabel(renderer)).toContain('2 days ago');
+  });
+
+  it('refreshes a section-aware clock when the device 12/24-hour setting changes', async () => {
+    const yesterdayAnchor = new Date(BASE_TIME - 24 * 60 * 60_000).toISOString();
+    const date = new Date(yesterdayAnchor);
+    deviceClock.uses24hour = false;
+    const renderer = mountRow({
+      session: { ...session, created_at: yesterdayAnchor, updated_at: yesterdayAnchor },
+      sectionTitle: 'Yesterday',
+      timeZone: 'UTC',
+    });
+    const spokenBefore = accessibilityLabel(renderer);
+    const before = formatClockTime(date, 'en', 'UTC').toLocaleUpperCase('en');
+
+    expect(rowMeta(renderer)).toBe(before);
+    expect(rowMeta(renderer)).not.toBe('YESTERDAY');
+
+    deviceClock.uses24hour = true;
+    await advance(10_000);
+    const after = formatClockTime(date, 'en', 'UTC').toLocaleUpperCase('en');
+    expect(after).not.toBe(before);
+    expect(rowMeta(renderer)).toBe(after);
+    expect(accessibilityLabel(renderer)).not.toBe(spokenBefore);
+    expect(accessibilityLabel(renderer)).toContain(formatClockTime(date, 'en', 'UTC'));
   });
 
   it('refreshes a scheduled row with a wake time on every tick', async () => {

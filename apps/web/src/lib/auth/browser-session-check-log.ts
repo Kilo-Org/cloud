@@ -11,6 +11,10 @@ export type BrowserSessionCheckOutcome =
   | 'unavailable'
   | 'route_unavailable';
 
+export function browserSessionCheckOutcome(
+  state: Extract<BrowserSessionState, { status: 'signed_out' }>
+): 'signed_out' | 'ended';
+export function browserSessionCheckOutcome(state: BrowserSessionState): BrowserSessionCheckOutcome;
 export function browserSessionCheckOutcome(state: BrowserSessionState): BrowserSessionCheckOutcome {
   return state.status === 'signed_out' && state.retirement !== undefined ? 'ended' : state.status;
 }

@@ -13,7 +13,6 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useUser } from '@/hooks/useUser';
 import type { ClientUser } from '@/lib/user/client-user';
-import { z } from 'zod';
 import {
   BrowserSessionModeContext,
   isPeerSignOutNotice,
@@ -23,7 +22,12 @@ import { invalidateSidebarAccessQueries } from '@/lib/sidebar-access-queries';
 import { signedInDevicesRootQueryKey } from '@/lib/auth/signed-in-devices-query';
 import {
   BROWSER_SESSION_CHECK_HEADER,
+  BROWSER_SESSION_PATH,
+  BROWSER_SESSION_VIEWER_PATH,
+  BrowserSessionAnswerSchema,
+  BrowserSessionViewerAnswerSchema,
   type BrowserSessionCheckReason,
+  type BrowserSessionSignedInStatus,
 } from '@/lib/auth/browser-session-check';
 import {
   UtsBrowserStatusContext,
@@ -33,21 +37,11 @@ import {
 
 export { UtsBrowserStatusContext, useUtsBrowserStatus };
 
-const SESSION_PATH = '/api/auth/uts/session';
-const SESSION_VIEWER_PATH = '/api/auth/uts/session/viewer';
 const QUERY_KEY = ['browser-session'] as const;
 /** When the server names no `Retry-After`, and the most a named one may delay a check. */
 const DEFAULT_RETRY_SECONDS = 5;
 const MAX_RETRY_SECONDS = 60;
 
-const SignedInSchema = z.object({
-  status: z.literal('signed_in'),
-  family: z.literal('uts'),
-  expires: z.iso.datetime(),
-  isNewUser: z.boolean(),
-});
-
-type SignedInStatus = z.infer<typeof SignedInSchema>;
 type BrowserStatusAttempt = {
   check: BrowserSessionCheck;
   attempt: string;
@@ -112,21 +106,14 @@ export function usePinnedViewerUserId(expectedUserId: string | undefined): {
   };
 }
 
-const AnswerSchema = z.discriminatedUnion('status', [
-  SignedInSchema,
-  z.object({ status: z.enum(['signed_out', 'ended', 'refused']) }),
-]);
-
-const ViewerUserSchema = z.object({ id: z.string().min(1) }).passthrough();
-const ViewerAnswerSchema = z.discriminatedUnion('status', [
-  SignedInSchema.extend({ user: ViewerUserSchema.optional() }),
-  z.object({ status: z.enum(['signed_out', 'ended', 'refused']) }),
-]);
-
 export type BrowserSessionCheck =
-  | { kind: 'signed_in'; signedIn: SignedInStatus; user?: ClientUser }
+  | { kind: 'signed_in'; signedIn: BrowserSessionSignedInStatus; user?: ClientUser }
   | { kind: 'signed_out' }
-  | { kind: 'unavailable'; retryAfterSeconds: number | null; signedIn: SignedInStatus | null };
+  | {
+      kind: 'unavailable';
+      retryAfterSeconds: number | null;
+      signedIn: BrowserSessionSignedInStatus | null;
+    };
 
 /**
  * One check of the browser's session. Only an answer the server gave for the session itself moves
@@ -145,7 +132,7 @@ export async function checkBrowserSession(
   });
   let response: Response;
   try {
-    response = await fetchImpl(SESSION_PATH, {
+    response = await fetchImpl(BROWSER_SESSION_PATH, {
       cache: 'no-store',
       ...(reason === undefined ? {} : { headers: { [BROWSER_SESSION_CHECK_HEADER]: reason } }),
     });
@@ -156,7 +143,7 @@ export async function checkBrowserSession(
   if (response.status !== 200 && response.status !== 401 && response.status !== 403) {
     return unavailable(null);
   }
-  const answer = AnswerSchema.safeParse(await response.json().catch(() => null));
+  const answer = BrowserSessionAnswerSchema.safeParse(await response.json().catch(() => null));
   if (!answer.success) return unavailable(null);
   if (answer.data.status !== 'signed_in') return { kind: 'signed_out' };
   return response.status === 200 ? { kind: 'signed_in', signedIn: answer.data } : unavailable(null);
@@ -179,7 +166,7 @@ export async function checkBrowserSessionWithViewer(
   });
   let response: Response;
   try {
-    response = await fetchImpl(SESSION_VIEWER_PATH, {
+    response = await fetchImpl(BROWSER_SESSION_VIEWER_PATH, {
       cache: 'no-store',
       ...(reason === undefined ? {} : { headers: { [BROWSER_SESSION_CHECK_HEADER]: reason } }),
     });
@@ -190,7 +177,9 @@ export async function checkBrowserSessionWithViewer(
   if (response.status !== 200 && response.status !== 401 && response.status !== 403) {
     return unavailable(null);
   }
-  const answer = ViewerAnswerSchema.safeParse(await response.json().catch(() => null));
+  const answer = BrowserSessionViewerAnswerSchema.safeParse(
+    await response.json().catch(() => null)
+  );
   if (!answer.success) return unavailable(null);
   if (answer.data.status !== 'signed_in') return { kind: 'signed_out' };
   if (response.status !== 200) return unavailable(null);

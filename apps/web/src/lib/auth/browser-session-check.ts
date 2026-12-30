@@ -1,3 +1,48 @@
+import { z } from 'zod';
+
+/** The browser-session status and viewer endpoints share one contract. */
+export const BROWSER_SESSION_PATH = '/api/auth/uts/session';
+export const BROWSER_SESSION_VIEWER_PATH = '/api/auth/uts/session/viewer';
+
+export const BrowserSessionSignedInSchema = z.object({
+  status: z.literal('signed_in'),
+  family: z.literal('uts'),
+  expires: z.iso.datetime(),
+  isNewUser: z.boolean(),
+});
+
+export const BrowserSessionFailureStatusSchema = z.enum(['signed_out', 'ended', 'refused']);
+
+export const BrowserSessionFailureResponseSchema = z.object({
+  status: BrowserSessionFailureStatusSchema,
+});
+
+export const BrowserSessionUnavailableResponseSchema = z.object({
+  status: z.literal('unavailable'),
+});
+
+export const BrowserSessionAnswerSchema = z.discriminatedUnion('status', [
+  BrowserSessionSignedInSchema,
+  BrowserSessionFailureResponseSchema,
+]);
+
+export const BrowserSessionViewerUserSchema = z.object({ id: z.string().min(1) }).passthrough();
+
+export const BrowserSessionViewerAnswerSchema = z.discriminatedUnion('status', [
+  BrowserSessionSignedInSchema.extend({ user: BrowserSessionViewerUserSchema.optional() }),
+  BrowserSessionFailureResponseSchema,
+]);
+
+export type BrowserSessionSignedInStatus = z.infer<typeof BrowserSessionSignedInSchema>;
+export type BrowserSessionFailureStatus = z.infer<typeof BrowserSessionFailureStatusSchema>;
+export type BrowserSessionFailureResponse = z.infer<typeof BrowserSessionFailureResponseSchema>;
+export type BrowserSessionUnavailableResponse = z.infer<
+  typeof BrowserSessionUnavailableResponseSchema
+>;
+export type BrowserSessionAnswer = z.infer<typeof BrowserSessionAnswerSchema>;
+export type BrowserSessionViewerUser = z.infer<typeof BrowserSessionViewerUserSchema>;
+export type BrowserSessionViewerAnswer = z.infer<typeof BrowserSessionViewerAnswerSchema>;
+
 /**
  * A marked browser-session check lets the server count why a page needed the
  * answer, without an account, a cookie or a request id. Only a known reason is

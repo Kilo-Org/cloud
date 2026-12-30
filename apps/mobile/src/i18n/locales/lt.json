@@ -5301,7 +5301,8 @@
     "metadataFailureProvider": "tiekėjo klaida",
     "metadataFailureTool": "įrankio klaida",
     "metadataStopped": "Paskutinis ėjimas buvo sustabdytas",
-    "metadataFailureOther": "nenurodyta klaida"
+    "metadataFailureOther": "nenurodyta klaida",
+    "capped": "Rodomos naujausios suvestinės."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nepavyko atidaryti šio paieškos rezultato"
@@ -5690,7 +5691,24 @@
     "enableNewModels": "Įjungti naujus modelius pagal numatytuosius nustatymus",
     "enableNewModelsNote": "Nariai gali naudoti naujus modelius, kai tik juos pasiūlo įjungtas teikėjas.",
     "disableNewModelsNote": "Nauji modeliai lieka išjungti, kol administratorius juos įjungia skirtuke „Modeliai“. Kiekvienas naujas modelis įtraukiamas į audito žurnalą.",
-    "newModelsAutoTierRefusal": "Prieš išjungdami naujų modelių įjungimą pagal numatytuosius nustatymus, pakeiskite bet kurį organizacijos „Auto“ lygmenį, naudojamą kaip maršrutą ar atsarginį variantą."
+    "newModelsAutoTierRefusal": "Prieš išjungdami naujų modelių įjungimą pagal numatytuosius nustatymus, pakeiskite bet kurį organizacijos „Auto“ lygmenį, naudojamą kaip maršrutą ar atsarginį variantą.",
+    "providersFilteredEmpty": "Nė vienas teikėjas neatitinka šių filtrų.",
+    "providerFiltersTitle": "Teikėjų filtrai",
+    "providerFiltersOpen": "Filtrai",
+    "providerFilterNoTraining": "Be mokymo",
+    "providerFilterZdr": "Nulinis duomenų išsaugojimas (ZDR)",
+    "providerFilterReported": "Nurodyta",
+    "providerFilterNotGuaranteed": "Negarantuota",
+    "providerFilterLocation": "Būstinė",
+    "providerFilterLocationEmpty": "Nėra informacijos apie būstinę.",
+    "providerFilterChipNoTraining": "Be mokymo: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Vieta: {{value}}",
+    "providerFilterRemove": "Pašalinti {{filter}}",
+    "providerMetadataError": "Nepavyko įkelti teikėjo informacijos.",
+    "providerMetadataErrorDescription": "Bandykite dar kartą, kad pamatytumėte politikos ženklelius ir būstinės filtrus.",
+    "providerBadgeSafetyOnly": "Tik saugumas",
+    "providerBadgeByokRequired": "Reikia BYOK"
   },
   "settingsSearch": {
     "placeholder": "Nuostatų paieška",

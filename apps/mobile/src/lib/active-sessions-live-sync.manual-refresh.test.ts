@@ -12,7 +12,10 @@ import {
   setupTimers,
   type SystemEvent,
 } from '@/lib/active-sessions-live-sync.test-helpers';
-import { refreshActiveSessionsNow } from '@/lib/active-sessions-live-sync';
+import {
+  refreshActiveSessionsNow,
+  refreshActiveSessionsWithFallback,
+} from '@/lib/active-sessions-live-sync';
 
 setupTimers();
 
@@ -160,6 +163,65 @@ describe('ActiveSessionsLiveSync — manual refresh', () => {
     const result = await pending;
     expect(result).toEqual({ accepted: true });
     expect(qc.__getCached()?.sessions[0]?.id).toBe('a1');
+  });
+
+  it('does not duplicate a failed owner fetch through the caller fallback', async () => {
+    const conn = makeConnection();
+    const qc = makeFakeQueryClient();
+    const queryFn = makeQueryFn();
+    sync = new ActiveSessionsLiveSync({
+      connection: conn,
+      queryClient: qc,
+      queryKey: QUERY_KEY,
+      queryFn,
+    });
+    sync.attach();
+
+    const fallback = vi.fn(() => Promise.resolve());
+    const pending = refreshActiveSessionsWithFallback(QUERY_KEY, {
+      isCurrent: () => true,
+      fallback,
+    });
+    await sync.getFetchQueue();
+    expect(qc.fetchQueryCalls).toBe(1);
+    expect(qc.__hasPendingFetch()).toBe(true);
+
+    qc.__triggerFetchReject(new Error('offline'));
+    await sync.getFetchCompletion();
+    expect(await pending).toBe(false);
+    expect(fallback).not.toHaveBeenCalled();
+    expect(qc.fetchQueryCalls).toBe(1);
+    expect(qc.__hasPendingFetch()).toBe(false);
+    expect(sync.getPendingReasons()).toContain('manual');
+
+    const retry = refreshActiveSessionsNow(QUERY_KEY);
+    await sync.getFetchQueue();
+    expect(qc.fetchQueryCalls).toBe(2);
+    qc.__triggerFetchResolve({ sessions: [makeCached({ createdOnPlatform: 'cli' })] });
+    expect(await retry).toEqual({ accepted: true });
+    expect(sync.getPendingReasons()).toEqual(new Set());
+  });
+
+  it('uses the caller fallback once when no owner handles the key', async () => {
+    const conn = makeConnection();
+    const qc = makeFakeQueryClient();
+    sync = new ActiveSessionsLiveSync({
+      connection: conn,
+      queryClient: qc,
+      queryKey: QUERY_KEY,
+      queryFn: makeQueryFn(),
+    });
+    sync.attach();
+    sync.detach();
+
+    const fallback = vi.fn(() => Promise.resolve());
+    const result = await refreshActiveSessionsWithFallback(QUERY_KEY, {
+      isCurrent: () => true,
+      fallback,
+    });
+    expect(result).toBe(true);
+    expect(fallback).toHaveBeenCalledTimes(1);
+    expect(qc.fetchQueryCalls).toBe(0);
   });
 
   it('returns false and fetches nothing when no owner is attached', async () => {

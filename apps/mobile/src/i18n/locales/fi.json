@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "palveluntarjoajan virhe",
     "metadataFailureTool": "työkalun virhe",
     "metadataStopped": "Viimeisin vuoro pysäytettiin",
-    "metadataFailureOther": "määrittämätön virhe"
+    "metadataFailureOther": "määrittämätön virhe",
+    "capped": "Näytetään uusimmat katsaukset."
   },
   "systemSearch": {
     "couldNotOpenResult": "Tämän hakutuloksen avaaminen epäonnistui"
@@ -5492,7 +5493,24 @@
     "enableNewModels": "Ota uudet mallit oletuksena käyttöön",
     "enableNewModelsNote": "Jäsenet voivat käyttää uusia malleja heti, kun käytössä oleva palveluntarjoaja tarjoaa niitä.",
     "disableNewModelsNote": "Uudet mallit pysyvät poissa käytöstä, kunnes ylläpitäjä ottaa ne käyttöön Mallit-välilehdellä. Jokainen uusi malli kirjataan tarkastuslokiin.",
-    "newModelsAutoTierRefusal": "Korvaa kaikki reittinä tai varareittinä käytetyt organisaation automaattiset tasot ennen kuin poistat uudet mallit oletuksena käytöstä."
+    "newModelsAutoTierRefusal": "Korvaa kaikki reittinä tai varareittinä käytetyt organisaation automaattiset tasot ennen kuin poistat uudet mallit oletuksena käytöstä.",
+    "providersFilteredEmpty": "Yksikään palveluntarjoaja ei vastaa näitä suodattimia.",
+    "providerFiltersTitle": "Palveluntarjoajien suodattimet",
+    "providerFiltersOpen": "Suodattimet",
+    "providerFilterNoTraining": "Ei koulutusta",
+    "providerFilterZdr": "Ei tietojen säilytystä (ZDR)",
+    "providerFilterReported": "Ilmoitettu",
+    "providerFilterNotGuaranteed": "Ei taattu",
+    "providerFilterLocation": "Pääkonttori",
+    "providerFilterLocationEmpty": "Pääkonttoritietoja ei ole saatavilla.",
+    "providerFilterChipNoTraining": "Ei koulutusta: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Sijainti: {{value}}",
+    "providerFilterRemove": "Poista {{filter}}",
+    "providerMetadataError": "Palveluntarjoajan tietoja ei voitu ladata.",
+    "providerMetadataErrorDescription": "Yritä uudelleen nähdäksesi käytäntömerkit ja pääkonttorisuodattimet.",
+    "providerBadgeSafetyOnly": "Vain turvallisuus",
+    "providerBadgeByokRequired": "BYOK vaaditaan"
   },
   "settingsSearch": {
     "placeholder": "Hae asetuksia",

@@ -64,11 +64,16 @@ export default function ProfileLayout() {
       [['agentProfiles']],
     ],
     {
-      // The credit-activity screen reconciles page one of its own infinite
-      // query on foreground and focus regain. Leaving the page query out of
-      // this prefix invalidation keeps that reconcile from joining a full
-      // multi-page refetch, while organizations stays in the recovery scope.
-      excludeQueryKeys: [[['organizations', 'creditTransactionsPage']]],
+      // The credit-activity and invoice screens reconcile page one of their
+      // own infinite queries on foreground and focus regain. Leaving those
+      // page queries out of this prefix invalidation keeps each reconcile from
+      // joining a full multi-page refetch, while their parent prefixes stay in
+      // the recovery scope.
+      excludeQueryKeys: [
+        [['organizations', 'creditTransactionsPage']],
+        [['organizations', 'invoicesPage']],
+        [['user', 'invoicesPage']],
+      ],
     }
   );
   // A render throw anywhere in the stack degrades to the tab's own retryable

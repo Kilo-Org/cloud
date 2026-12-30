@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "የአቅራቢ ስህተት",
     "metadataFailureTool": "የመሣሪያ ስህተት",
     "metadataStopped": "የመጨረሻው ዙር ተቆመ",
-    "metadataFailureOther": "ያልተገለጸ ስህተት"
+    "metadataFailureOther": "ያልተገለጸ ስህተት",
+    "capped": "የቅርብ ጊዜ ሪፖርቶችን በማሳየት ላይ።"
   },
   "systemSearch": {
     "couldNotOpenResult": "ይህን የፍለጋ ውጤት መክፈት አልተቻለም"
@@ -5492,7 +5493,24 @@
     "enableNewModels": "አዲስ ሞዴሎችን በነባሪ አንቃ",
     "enableNewModelsNote": "የነቃ አቅራቢ አዲስ ሞዴል እንደቀረበላቸው አባላት ወዲያውኑ መጠቀም ይችላሉ።",
     "disableNewModelsNote": "አስተዳዳሪው በሞዴሎች ትር ላይ እስኪያበሩላቸው ድረስ አዲስ ሞዴሎች ተሰናክለው ይቆያሉ። እያንዳንዱ አዲስ ሞዴል በኦዲት መዝገብ ውስጥ ይዘረዘራል።",
-    "newModelsAutoTierRefusal": "አዲስ ሞዴሎችን በነባሪ ከማሰናከል በፊት እንደ መንገድ ወይም እንደ አማራጭ የሚያገለግል ማንኛውንም የድርጅት ራስ-ሰር ደረጃ ይተኩ።"
+    "newModelsAutoTierRefusal": "አዲስ ሞዴሎችን በነባሪ ከማሰናከል በፊት እንደ መንገድ ወይም እንደ አማራጭ የሚያገለግል ማንኛውንም የድርጅት ራስ-ሰር ደረጃ ይተኩ።",
+    "providersFilteredEmpty": "ከእነዚህ ማጣሪያዎች ጋር የሚዛመዱ አቅራቢዎች የሉም።",
+    "providerFiltersTitle": "የአቅራቢ ማጣሪያዎች",
+    "providerFiltersOpen": "ማጣሪያዎች",
+    "providerFilterNoTraining": "ስልጠና የለም",
+    "providerFilterZdr": "ዜሮ የውሂብ ማቆያ (ZDR)",
+    "providerFilterReported": "የተገለጸ",
+    "providerFilterNotGuaranteed": "ዋስትና የለውም",
+    "providerFilterLocation": "ዋና መሥሪያ ቤት",
+    "providerFilterLocationEmpty": "የዋና መሥሪያ ቤት መረጃ አልተገኘም።",
+    "providerFilterChipNoTraining": "ስልጠና የለም፦ {{value}}",
+    "providerFilterChipZdr": "ZDR፦ {{value}}",
+    "providerFilterChipLocation": "ቦታ፦ {{value}}",
+    "providerFilterRemove": "{{filter}}ን ያስወግዱ",
+    "providerMetadataError": "የአቅራቢ ዝርዝሮችን መጫን አልተቻለም።",
+    "providerMetadataErrorDescription": "የፖሊሲ ባጅዎችን እና የዋና መሥሪያ ቤት ማጣሪያዎችን ለማየት እንደገና ይሞክሩ።",
+    "providerBadgeSafetyOnly": "ደህንነት ብቻ",
+    "providerBadgeByokRequired": "BYOK ያስፈልጋል"
   },
   "settingsSearch": {
     "placeholder": "የምርጫዎች ፍለጋ",

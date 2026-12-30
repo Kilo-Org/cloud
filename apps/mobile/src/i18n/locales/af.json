@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "verskafferfout",
     "metadataFailureTool": "hulpmiddelfout",
     "metadataStopped": "Laaste beurt is gestop",
-    "metadataFailureOther": "ongespesifiseerde fout"
+    "metadataFailureOther": "ongespesifiseerde fout",
+    "capped": "Die mees onlangse verslae word gewys."
   },
   "systemSearch": {
     "couldNotOpenResult": "Kon nie hierdie soektogresultaat oopmaak nie"
@@ -5492,7 +5493,24 @@
     "enableNewModels": "Skakel nuwe modelle by verstek aan",
     "enableNewModelsNote": "Lede kan nuwe modelle gebruik sodra 'n toegelate verskaffer hulle aanbied.",
     "disableNewModelsNote": "Nuwe modelle bly afgeskakel totdat 'n administrateur hulle op die Modelle-oortjie aanskakel. Elke nuwe model word in die ouditlog gelys.",
-    "newModelsAutoTierRefusal": "Vervang enige Organisasie-outomatiese vlak wat as 'n roete of terugval gebruik word voordat jy nuwe modelle by verstek afskakel."
+    "newModelsAutoTierRefusal": "Vervang enige Organisasie-outomatiese vlak wat as 'n roete of terugval gebruik word voordat jy nuwe modelle by verstek afskakel.",
+    "providersFilteredEmpty": "Geen verskaffers pas by hierdie filters nie.",
+    "providerFiltersTitle": "Verskafferfilters",
+    "providerFiltersOpen": "Filters",
+    "providerFilterNoTraining": "Geen opleiding",
+    "providerFilterZdr": "Zero-databewaring (ZDR)",
+    "providerFilterReported": "Gerapporteer",
+    "providerFilterNotGuaranteed": "Nie gewaarborg nie",
+    "providerFilterLocation": "Hoofkantoor",
+    "providerFilterLocationEmpty": "Geen hoofkantoorinligting is beskikbaar nie.",
+    "providerFilterChipNoTraining": "Geen opleiding: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Ligging: {{value}}",
+    "providerFilterRemove": "Verwyder {{filter}}",
+    "providerMetadataError": "Verskafferdetails kon nie laai nie.",
+    "providerMetadataErrorDescription": "Probeer weer om beleidskentekens en hoofkantoorfilters te sien.",
+    "providerBadgeSafetyOnly": "Slegs veiligheid",
+    "providerBadgeByokRequired": "BYOK vereis"
   },
   "settingsSearch": {
     "placeholder": "Soek voorkeure",

@@ -5399,7 +5399,8 @@
     "metadataFailureProvider": "żball tal-fornitur",
     "metadataFailureTool": "żball tal-għodda",
     "metadataStopped": "L-aħħar dawra twaqqfet",
-    "metadataFailureOther": "żball mhux speċifikat"
+    "metadataFailureOther": "żball mhux speċifikat",
+    "capped": "Qed jintwerew l-aħħar briefings."
   },
   "systemSearch": {
     "couldNotOpenResult": "Ma stajniex niftħu dan ir-riżultat tat-tfittxija"
@@ -5789,7 +5790,24 @@
     "enableNewModels": "Ippermetti l-mudelli l-ġodda b'mod awtomatiku",
     "enableNewModelsNote": "Il-membri jistgħu jużaw mudelli ġodda hekk kif fornitur attiv joffrihom.",
     "disableNewModelsNote": "Il-mudelli l-ġodda jibqgħu mitfija sakemm amministratur jattivahom fit-tab Mudelli. Kull mudell ġdid jiġi elenkat fir-reġistru tal-awditjar.",
-    "newModelsAutoTierRefusal": "Ibdel kwalunkwe livell Auto tal-Organizzazzjoni użat bħala rotta jew fallback qabel ma titfi l-għażla li l-mudelli l-ġodda jkunu attivi b'mod awtomatiku."
+    "newModelsAutoTierRefusal": "Ibdel kwalunkwe livell Auto tal-Organizzazzjoni użat bħala rotta jew fallback qabel ma titfi l-għażla li l-mudelli l-ġodda jkunu attivi b'mod awtomatiku.",
+    "providersFilteredEmpty": "Ebda fornitur ma jaqbel ma' dawn il-filtri.",
+    "providerFiltersTitle": "Filtri tal-fornituri",
+    "providerFiltersOpen": "Filtri",
+    "providerFilterNoTraining": "Ebda taħriġ",
+    "providerFilterZdr": "Żamma tad-dejta zero (ZDR)",
+    "providerFilterReported": "Irrappurtat",
+    "providerFilterNotGuaranteed": "Mhux garantit",
+    "providerFilterLocation": "Kwartieri ġenerali",
+    "providerFilterLocationEmpty": "M'hemm l-ebda informazzjoni disponibbli dwar il-kwartieri ġenerali.",
+    "providerFilterChipNoTraining": "Ebda taħriġ: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Lokazzjoni: {{value}}",
+    "providerFilterRemove": "Neħħi {{filter}}",
+    "providerMetadataError": "Id-dettalji tal-fornitur ma setgħux jitgħabbew.",
+    "providerMetadataErrorDescription": "Erġa' pprova biex tara t-tikketti tal-politika u l-filtri tal-kwartieri ġenerali.",
+    "providerBadgeSafetyOnly": "Sikurezza biss",
+    "providerBadgeByokRequired": "BYOK meħtieġ"
   },
   "settingsSearch": {
     "placeholder": "Tfittxija tal-preferenzi",

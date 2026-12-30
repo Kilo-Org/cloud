@@ -43,6 +43,11 @@ export function resolveSessionContextInfo(
 
 const EMPTY_CONTEXT_LENGTHS: ReadonlyMap<string, number> = new Map();
 
+const contextLengthIndexCache = new WeakMap<
+  readonly SessionModelOption[],
+  ReturnType<typeof buildContextLengthByProviderAndModel>
+>();
+
 function isRecordable(option: SessionModelOption): option is SessionModelOption & {
   contextWindow: number;
 } {
@@ -55,10 +60,9 @@ function isRecordable(option: SessionModelOption): option is SessionModelOption 
   return Number.isFinite(option.contextWindow) && option.contextWindow > 0;
 }
 
-function resolveContextWindowFromOptions(
-  contextUsage: ContextUsage,
+function buildContextLengthIndex(
   options: readonly SessionModelOption[]
-): number | undefined {
+): ReturnType<typeof buildContextLengthByProviderAndModel> {
   const providers: {
     id: string;
     models: { id: string; limits: { context: number } }[];
@@ -78,9 +82,23 @@ function resolveContextWindowFromOptions(
     }
   }
 
-  return resolveContextWindow(
-    contextUsage,
-    EMPTY_CONTEXT_LENGTHS,
-    buildContextLengthByProviderAndModel(providers)
-  );
+  return buildContextLengthByProviderAndModel(providers);
+}
+
+function getContextLengthIndex(
+  options: readonly SessionModelOption[]
+): ReturnType<typeof buildContextLengthByProviderAndModel> {
+  let index = contextLengthIndexCache.get(options);
+  if (!index) {
+    index = buildContextLengthIndex(options);
+    contextLengthIndexCache.set(options, index);
+  }
+  return index;
+}
+
+function resolveContextWindowFromOptions(
+  contextUsage: ContextUsage,
+  options: readonly SessionModelOption[]
+): number | undefined {
+  return resolveContextWindow(contextUsage, EMPTY_CONTEXT_LENGTHS, getContextLengthIndex(options));
 }

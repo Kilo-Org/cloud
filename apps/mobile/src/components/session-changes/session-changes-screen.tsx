@@ -45,10 +45,12 @@ export function SessionChangesScreen({
   sessionId,
   cloudAgentSessionId,
   organizationId,
+  readOnly,
 }: Readonly<{
   sessionId: string;
   cloudAgentSessionId?: string | null;
   organizationId?: string;
+  readOnly?: boolean;
 }>) {
   return (
     <SessionChangesScreenContent
@@ -56,6 +58,7 @@ export function SessionChangesScreen({
       sessionId={sessionId}
       initialCloudAgentSessionId={cloudAgentSessionId}
       initialOrganizationId={organizationId}
+      initialReadOnly={readOnly}
     />
   );
 }
@@ -64,10 +67,12 @@ function SessionChangesScreenContent({
   sessionId,
   initialCloudAgentSessionId,
   initialOrganizationId,
+  initialReadOnly,
 }: Readonly<{
   sessionId: string;
   initialCloudAgentSessionId?: string | null;
   initialOrganizationId?: string;
+  initialReadOnly?: boolean;
 }>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
@@ -75,6 +80,7 @@ function SessionChangesScreenContent({
   const data = useSessionChangesData(sessionId, {
     initialCloudAgentSessionId,
     initialOrganizationId,
+    initialReadOnly,
   });
   const [openFile, setOpenFile] = useState<SessionChangesFile | null>(null);
 
@@ -273,7 +279,8 @@ function SessionChangesScreenContent({
     commentsDisabledReason = t('agentChat.sessionChanges.noCaptureReason');
   }
 
-  const diffHasCapture = legacyDiffQuery.isSuccess && legacyDiffQuery.data.kind !== 'unavailable';
+  const diffHasCapture =
+    readOnly && legacyDiffQuery.isSuccess && legacyDiffQuery.data.kind !== 'unavailable';
   const asOf = useMemo(() => {
     if (snapshot !== null) {
       return t('agentChat.sessionChanges.asOf', {

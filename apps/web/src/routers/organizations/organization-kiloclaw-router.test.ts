@@ -4,7 +4,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@j
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
-import type { createCallerForUser as TestUtilsCallerFactory } from '@/routers/test-utils';
+import type { RouterCaller } from '@/routers/router-test-caller';
+import type { organizationKiloclawRouter as OrganizationKiloclawRouterType } from './organization-kiloclaw-router';
 import { LEGACY_KILOCLAW_PRICE_VERSION } from '@kilocode/db';
 import {
   kiloclaw_image_catalog,
@@ -146,10 +147,10 @@ const { KiloClawApiError: MockKiloClawApiError } = jest.requireMock<{
 const kiloclawUserClientMock = jest.requireMock<KiloClawUserClientMock>(
   '@/lib/kiloclaw/kiloclaw-user-client'
 );
-// Use the real test-utils caller type so we get the full router shape
-// (destroy, patchWebSearchConfig, restartMachine, setMyPin, removeMyPin,
-// etc.) without transcribing each procedure signature.
-let createCallerForUser: typeof TestUtilsCallerFactory;
+type TestCaller = {
+  organizations: { kiloclaw: RouterCaller<typeof OrganizationKiloclawRouterType> };
+};
+let createCallerForUser: (userId: string) => Promise<TestCaller>;
 
 const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
 
@@ -163,8 +164,16 @@ afterEach(() => {
 });
 
 beforeAll(async () => {
-  const mod = await import('@/routers/test-utils');
-  createCallerForUser = mod.createCallerForUser;
+  const [{ createTRPCRouter }, { createCallerForRouter }, { organizationKiloclawRouter }] =
+    await Promise.all([
+      import('@kilocode/web-shared/lib/trpc/init'),
+      import('@/routers/router-test-caller'),
+      import('./organization-kiloclaw-router'),
+    ]);
+  const testRouter = createTRPCRouter({
+    organizations: createTRPCRouter({ kiloclaw: organizationKiloclawRouter }),
+  });
+  createCallerForUser = (userId: string) => createCallerForRouter(testRouter, userId);
 });
 
 async function createActiveOrgInstance(userId: string, organizationId: string): Promise<string> {

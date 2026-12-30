@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "iphutha lomhlinzeki",
     "metadataFailureTool": "iphutha lethuluzi",
     "metadataStopped": "Umjikelezo wokugcina umisiwe",
-    "metadataFailureOther": "iphutha elingacacisiwe"
+    "metadataFailureOther": "iphutha elingacacisiwe",
+    "capped": "Kuboniswa imibiko yakamuva."
   },
   "systemSearch": {
     "couldNotOpenResult": "Asikwazanga ukuvula leli phumela lokusesha"
@@ -5492,7 +5493,24 @@
     "enableNewModels": "Vula amamodeli amasha ngokuzenzakalela",
     "enableNewModelsNote": "Amalungu angasebenzisa amamodeli amasha ngokushesha lapho umhlinzeki ovunyelwe ewatholakalisa khona.",
     "disableNewModelsNote": "Amamodeli amasha ahlala ecishiwe aze umlawuli awavule kuthebhu yamaModeli. Imodeli ngayinye entsha ibhalwe kulogu yokuhlola.",
-    "newModelsAutoTierRefusal": "Shintsha noma yiluphi izinga le-Organization Auto elisetshenziswa njenge-routa noma i-fallback ngaphambi kokucisha amamodeli amasha ngokuzenzakalela."
+    "newModelsAutoTierRefusal": "Shintsha noma yiluphi izinga le-Organization Auto elisetshenziswa njenge-routa noma i-fallback ngaphambi kokucisha amamodeli amasha ngokuzenzakalela.",
+    "providersFilteredEmpty": "Abekho abahlinzeki abahambisana nalezi zihlungi.",
+    "providerFiltersTitle": "Izihlungi zabahlinzeki",
+    "providerFiltersOpen": "Izihlungi",
+    "providerFilterNoTraining": "Akukho ukuqeqeshwa",
+    "providerFilterZdr": "Ukugcinwa kwedatha okuyiziro (ZDR)",
+    "providerFilterReported": "Kubikiwe",
+    "providerFilterNotGuaranteed": "Akuqinisekisiwe",
+    "providerFilterLocation": "Ikomkhulu",
+    "providerFilterLocationEmpty": "Akukho lwazi lwekomkhulu olutholakalayo.",
+    "providerFilterChipNoTraining": "Akukho ukuqeqeshwa: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Indawo: {{value}}",
+    "providerFilterRemove": "Susa {{filter}}",
+    "providerMetadataError": "Imininingwane yomhlinzeki ayikwazanga ukulayishwa.",
+    "providerMetadataErrorDescription": "Zama futhi ukuze ubone amabheji enqubomgomo nezihlungi zekomkhulu.",
+    "providerBadgeSafetyOnly": "Ukuphepha kuphela",
+    "providerBadgeByokRequired": "Kudingeka i-BYOK"
   },
   "settingsSearch": {
     "placeholder": "Sesha okuncamelayo",

@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   attemptLogoutReconciliation,
   awaitLogoutReconciliationSettled,
@@ -15,6 +16,7 @@ import {
   androidSessionActivityTokens,
   isAndroidSessionTokenPending,
   registerAndroidSessionToken,
+  registerAndroidSessionTokens,
   releaseAndroidSessionToken,
   retryAndroidSessionTokens,
   setAndroidSessionScope,
@@ -147,6 +149,54 @@ describe('registerAndroidSessionToken', () => {
     await retryAndroidSessionTokens();
 
     expect(mocks.register).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('registerAndroidSessionTokens', () => {
+  it('shares one token lookup and reconciliation check across restored sessions', async () => {
+    let tokenReads = 0;
+    _setDevicePushTokenReaderForTests(() => {
+      tokenReads += 1;
+      return Promise.resolve(mocks.deviceToken);
+    });
+    vi.clearAllMocks();
+    mocks.register.mockResolvedValue({ success: true });
+
+    await registerAndroidSessionTokens([
+      { ...FOLLOW, sessionId: 'session-1' },
+      { ...FOLLOW, sessionId: 'session-2' },
+      { ...FOLLOW, sessionId: 'session-3' },
+    ]);
+
+    expect(tokenReads).toBe(1);
+    expect(attemptLogoutReconciliation).toHaveBeenCalledTimes(1);
+    expect(awaitLogoutReconciliationSettled).toHaveBeenCalledTimes(1);
+    expect(hasPendingActivityUnregister).toHaveBeenCalledTimes(1);
+    expect(mocks.register).toHaveBeenCalledTimes(3);
+    expect(isAndroidSessionTokenPending('session-1')).toBe(false);
+    expect(isAndroidSessionTokenPending('session-2')).toBe(false);
+    expect(isAndroidSessionTokenPending('session-3')).toBe(false);
+  });
+
+  it('does nothing for an empty list or while sign-out is active', async () => {
+    let tokenReads = 0;
+    _setDevicePushTokenReaderForTests(() => {
+      tokenReads += 1;
+      return Promise.resolve(mocks.deviceToken);
+    });
+    vi.clearAllMocks();
+
+    await registerAndroidSessionTokens([]);
+    setSignOutActive(true);
+    try {
+      await registerAndroidSessionTokens([FOLLOW]);
+    } finally {
+      setSignOutActive(false);
+    }
+
+    expect(tokenReads).toBe(0);
+    expect(mocks.register).not.toHaveBeenCalled();
+    expect(isAndroidSessionTokenPending('session-1')).toBe(false);
   });
 });
 

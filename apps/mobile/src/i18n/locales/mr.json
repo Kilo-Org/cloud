@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "प्रदाता त्रुटी",
     "metadataFailureTool": "साधन त्रुटी",
     "metadataStopped": "शेवटची फेरी थांबली",
-    "metadataFailureOther": "अनिर्दिष्ट त्रुटी"
+    "metadataFailureOther": "अनिर्दिष्ट त्रुटी",
+    "capped": "सर्वात अलीकडचे आढावे दाखवले जात आहेत."
   },
   "systemSearch": {
     "couldNotOpenResult": "हा शोध परिणाम उघडता आले नाही"
@@ -5492,7 +5493,24 @@
     "enableNewModels": "नवीन मॉडेल डीफॉल्टनुसार चालू करा",
     "enableNewModelsNote": "चालू प्रदाता नवीन मॉडेल उपलब्ध करून देताच सदस्य ते वापरू शकतात.",
     "disableNewModelsNote": "प्रशासक 'मॉडेल' टॅबवर ते चालू करेपर्यंत नवीन मॉडेल बंद राहतात. प्रत्येक नवीन मॉडेल ऑडिट लॉगमध्ये सूचीबद्ध केले जाते.",
-    "newModelsAutoTierRefusal": "नवीन मॉडेल डीफॉल्टनुसार बंद करण्यापूर्वी राउट किंवा फॉलबॅक म्हणून वापरलेला कोणताही संस्थेचा ऑटो टियर बदला."
+    "newModelsAutoTierRefusal": "नवीन मॉडेल डीफॉल्टनुसार बंद करण्यापूर्वी राउट किंवा फॉलबॅक म्हणून वापरलेला कोणताही संस्थेचा ऑटो टियर बदला.",
+    "providersFilteredEmpty": "या फिल्टरशी कोणताही प्रदाता जुळत नाही.",
+    "providerFiltersTitle": "प्रदाता फिल्टर",
+    "providerFiltersOpen": "फिल्टर",
+    "providerFilterNoTraining": "प्रशिक्षण नाही",
+    "providerFilterZdr": "शून्य डेटा रिटेन्शन (ZDR)",
+    "providerFilterReported": "नोंदवलेले",
+    "providerFilterNotGuaranteed": "हमी नाही",
+    "providerFilterLocation": "मुख्यालय",
+    "providerFilterLocationEmpty": "मुख्यालयाची माहिती उपलब्ध नाही.",
+    "providerFilterChipNoTraining": "प्रशिक्षण नाही: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "स्थान: {{value}}",
+    "providerFilterRemove": "{{filter}} काढा",
+    "providerMetadataError": "प्रदात्याचे तपशील लोड होऊ शकले नाहीत.",
+    "providerMetadataErrorDescription": "धोरण बॅज आणि मुख्यालय फिल्टर पाहण्यासाठी पुन्हा प्रयत्न करा.",
+    "providerBadgeSafetyOnly": "केवळ सुरक्षितता",
+    "providerBadgeByokRequired": "BYOK आवश्यक"
   },
   "settingsSearch": {
     "placeholder": "प्राधान्यांचा शोध",

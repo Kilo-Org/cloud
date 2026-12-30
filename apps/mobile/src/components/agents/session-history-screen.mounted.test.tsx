@@ -171,6 +171,9 @@ const focusCallbacks = vi.hoisted(() => ({
   current: new Set<() => void>(),
 }));
 const handleRefetchSpy = vi.hoisted(() => vi.fn());
+// The stored-only reconcile the history screen's focus, foreground and pull
+// refresh path must use instead of the combined stored+active refetch.
+const refetchStoredSpy = vi.hoisted(() => vi.fn());
 // The search read's own refetch: a paused search must be re-issued through it,
 // and counting it here keeps the shared stored refetch out of the tally.
 const searchRefetchSpy = vi.hoisted(() => vi.fn());
@@ -303,6 +306,7 @@ vi.mock('@/lib/hooks/use-agent-sessions', async () => {
         isFetchNextPageError: listState.isFetchNextPageError,
         fetchNextPage: listState.fetchNextPage,
         refetch: handleRefetchSpy,
+        refetchStored: refetchStoredSpy,
       };
     },
     useAgentSessionSearch: (options: Parameters<typeof useAgentSessionSearch>[0]) => {
@@ -499,6 +503,8 @@ describe('SessionHistoryScreen', () => {
     focusCallbacks.current = new Set();
     handleRefetchSpy.mockClear();
     handleRefetchSpy.mockResolvedValue(undefined);
+    refetchStoredSpy.mockClear();
+    refetchStoredSpy.mockResolvedValue(undefined);
     routerPush.mockClear();
   });
 
@@ -1219,13 +1225,14 @@ describe('SessionHistoryScreen', () => {
     expect(queryClient.getQueryCache().findAll({ queryKey })).toHaveLength(1);
   });
 
-  it('refetches stored sessions through the wrapped refetch on route focus', async () => {
+  it('refetches only stored sessions on route focus', async () => {
     await renderScreen();
 
     act(() => {
       fireFocus();
     });
-    expect(handleRefetchSpy).toHaveBeenCalledTimes(1);
+    expect(refetchStoredSpy).toHaveBeenCalledTimes(1);
+    expect(handleRefetchSpy).not.toHaveBeenCalled();
   });
 
   it('refetches only search results on route focus while searching', async () => {
@@ -1237,6 +1244,7 @@ describe('SessionHistoryScreen', () => {
     });
     expect(searchRefetchSpy).toHaveBeenCalledTimes(1);
     expect(handleRefetchSpy).not.toHaveBeenCalled();
+    expect(refetchStoredSpy).not.toHaveBeenCalled();
   });
 
   it('refetches only search results on foreground while searching', async () => {
@@ -1255,6 +1263,7 @@ describe('SessionHistoryScreen', () => {
 
     expect(searchRefetchSpy).toHaveBeenCalledTimes(2);
     expect(handleRefetchSpy).not.toHaveBeenCalled();
+    expect(refetchStoredSpy).not.toHaveBeenCalled();
   });
 
   it('refetches only search results on pull-to-refresh while searching', async () => {
@@ -1268,9 +1277,10 @@ describe('SessionHistoryScreen', () => {
 
     expect(searchRefetchSpy).toHaveBeenCalledTimes(1);
     expect(handleRefetchSpy).not.toHaveBeenCalled();
+    expect(refetchStoredSpy).not.toHaveBeenCalled();
   });
 
-  it('refetches stored sessions without searching on pull-to-refresh', async () => {
+  it('refetches only stored sessions on pull-to-refresh without searching', async () => {
     const renderer = await renderScreen();
     const content = findNodeByType(renderer, 'AgentSessionListContent');
 
@@ -1278,17 +1288,19 @@ describe('SessionHistoryScreen', () => {
       await (content.props.refetch as () => Promise<void>)();
     });
 
-    expect(handleRefetchSpy).toHaveBeenCalledTimes(1);
+    expect(refetchStoredSpy).toHaveBeenCalledTimes(1);
+    expect(handleRefetchSpy).not.toHaveBeenCalled();
     expect(searchRefetchSpy).not.toHaveBeenCalled();
   });
 
-  it('refetches stored sessions on foreground while focused', async () => {
+  it('refetches only stored sessions on foreground while focused', async () => {
     await renderScreen();
 
     act(() => {
       fireFocus();
     });
-    expect(handleRefetchSpy).toHaveBeenCalledTimes(1);
+    expect(refetchStoredSpy).toHaveBeenCalledTimes(1);
+    expect(handleRefetchSpy).not.toHaveBeenCalled();
 
     act(() => {
       appState.emit('background');
@@ -1297,7 +1309,8 @@ describe('SessionHistoryScreen', () => {
       appState.emit('active');
     });
 
-    expect(handleRefetchSpy).toHaveBeenCalledTimes(2);
+    expect(refetchStoredSpy).toHaveBeenCalledTimes(2);
+    expect(handleRefetchSpy).not.toHaveBeenCalled();
     expect(searchRefetchSpy).not.toHaveBeenCalled();
   });
 
@@ -1312,6 +1325,7 @@ describe('SessionHistoryScreen', () => {
       appState.emit('active');
     });
 
+    expect(refetchStoredSpy).not.toHaveBeenCalled();
     expect(handleRefetchSpy).not.toHaveBeenCalled();
   });
 

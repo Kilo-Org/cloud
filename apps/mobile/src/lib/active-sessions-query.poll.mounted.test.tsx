@@ -1,3 +1,4 @@
+import { CLOUD_AGENT_CONNECTION_ID } from '@kilocode/app-shared/cloud-agent';
 import { createElement } from 'react';
 import { onlineManager } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -86,6 +87,22 @@ afterEach(() => {
   onlineManager.setOnline(true);
 });
 
+type SelectedSession = CachedActiveSessionsData['sessions'][number] | undefined;
+
+function activeRow(
+  id: string,
+  extra: Record<string, unknown> = {}
+): CachedActiveSessionsData['sessions'][number] {
+  return {
+    id,
+    status: 'busy',
+    title: `Title ${id}`,
+    connectionId: CLOUD_AGENT_CONNECTION_ID,
+    cloudAgentSessionId: `cloud-${id}`,
+    ...extra,
+  };
+}
+
 describe('useActiveSessions poll ownership', () => {
   it('configures the query without a React Query interval and fetches only once', async () => {
     const rendered = await renderWithProviders(createElement(Probe), {
@@ -100,6 +117,61 @@ describe('useActiveSessions poll ownership', () => {
 
     await advanceBy(60_000);
     expect(state.request).toHaveBeenCalledTimes(1);
+    rendered.unmount();
+  });
+
+  it('notifies a focused selector only when the selected row changes without narrowing the cache', async () => {
+    const matching = activeRow('s1', { cloudAgentSessionId: 'cloud-s1', organizationId: 'org-1' });
+    const unrelated = activeRow('s2', { cloudAgentSessionId: 'cloud-s2' });
+    state.request.mockResolvedValue({ sessions: [unrelated, matching] });
+    const select = (data: CachedActiveSessionsData) =>
+      data.sessions.find(
+        row =>
+          row.connectionId === CLOUD_AGENT_CONNECTION_ID && row.cloudAgentSessionId === 'cloud-s1'
+      );
+
+    let renders = 0;
+    let selected: SelectedSession = undefined;
+    function SelectorProbe() {
+      const result = useActiveSessions({ select });
+      selected = result.data;
+      renders += 1;
+      return null;
+    }
+
+    const queryClient = createTestQueryClient();
+    const rendered = await renderWithProviders(createElement(SelectorProbe), { queryClient });
+    await advanceBy(0);
+    expect(state.request).toHaveBeenCalledTimes(1);
+    const rendersAfterLoad = renders;
+    expect(selected).toBe(matching);
+
+    const queryKey = key(buildActiveSessionsTrayInput(undefined));
+    const updatedUnrelated = activeRow('s2', {
+      cloudAgentSessionId: 'cloud-s2',
+      status: 'idle',
+    });
+    act(() => {
+      queryClient.setQueryData(queryKey, { sessions: [updatedUnrelated, matching] });
+    });
+    await advanceBy(0);
+    expect(renders).toBe(rendersAfterLoad);
+    expect(selected).toBe(matching);
+    expect(queryClient.getQueryData(queryKey)).toEqual({
+      sessions: [updatedUnrelated, matching],
+    });
+
+    const updatedMatching = activeRow('s1', {
+      cloudAgentSessionId: 'cloud-s1',
+      organizationId: 'org-1',
+      title: 'Renamed',
+    });
+    act(() => {
+      queryClient.setQueryData(queryKey, { sessions: [updatedUnrelated, updatedMatching] });
+    });
+    await advanceBy(0);
+    expect(renders).toBe(rendersAfterLoad + 1);
+    expect(selected).toEqual(updatedMatching);
     rendered.unmount();
   });
 

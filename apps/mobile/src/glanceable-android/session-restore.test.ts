@@ -37,6 +37,9 @@ const mocks = vi.hoisted(() => ({
   registerAndroidSessionToken: vi.fn(async () => {
     await Promise.resolve();
   }),
+  registerAndroidSessionTokens: vi.fn(async () => {
+    await Promise.resolve();
+  }),
   releaseAndroidSessionToken: vi.fn(async () => {
     await Promise.resolve();
   }),
@@ -57,6 +60,7 @@ vi.mock('./session-notification', () => ({
 
 vi.mock('@/lib/glanceable/session-activity-tokens-android', () => ({
   registerAndroidSessionToken: mocks.registerAndroidSessionToken,
+  registerAndroidSessionTokens: mocks.registerAndroidSessionTokens,
   releaseAndroidSessionToken: mocks.releaseAndroidSessionToken,
   retryAndroidSessionTokens: mocks.retryAndroidSessionTokens,
   setAndroidSessionScope: mocks.setAndroidSessionScope,
@@ -117,6 +121,21 @@ describe('a fresh process', () => {
       })
     ).toBe(true);
     expect(mocks.postSessionCard).toHaveBeenCalledTimes(1);
+  });
+
+  it('batches registration for every restored card in one call', () => {
+    mocks.getStoredSessionCards.mockReturnValue([
+      { sessionId: 'session-1', userId: 'user-1', organizationId: null, approvalKey: null },
+      { sessionId: 'session-2', userId: 'user-1', organizationId: null, approvalKey: null },
+    ]);
+
+    restoreFollowedSessionCards(PERSONAL, NOW);
+
+    expect(mocks.registerAndroidSessionToken).not.toHaveBeenCalled();
+    expect(mocks.registerAndroidSessionTokens).toHaveBeenCalledExactlyOnceWith([
+      { sessionId: 'session-1', userId: 'user-1', organizationId: null },
+      { sessionId: 'session-2', userId: 'user-1', organizationId: null },
+    ]);
   });
 
   it('re-posts the kept native card after a force-stop without waiting for the tray', () => {

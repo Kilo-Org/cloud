@@ -5301,7 +5301,8 @@
     "metadataFailureProvider": "ошибка провайдера",
     "metadataFailureTool": "ошибка инструмента",
     "metadataStopped": "Последний ход остановлен",
-    "metadataFailureOther": "неизвестная ошибка"
+    "metadataFailureOther": "неизвестная ошибка",
+    "capped": "Показаны последние сводки."
   },
   "systemSearch": {
     "couldNotOpenResult": "Не удалось открыть результат поиска"
@@ -5690,7 +5691,24 @@
     "enableNewModels": "Включать новые модели по умолчанию",
     "enableNewModelsNote": "Участники смогут использовать новые модели, как только их предложит включённый провайдер.",
     "disableNewModelsNote": "Новые модели остаются отключёнными, пока администратор не включит их на вкладке «Модели». Каждая новая модель фиксируется в журнале аудита.",
-    "newModelsAutoTierRefusal": "Замените любой уровень Organization Auto, используемый в качестве маршрута или резервного варианта, прежде чем отключать новые модели по умолчанию."
+    "newModelsAutoTierRefusal": "Замените любой уровень Organization Auto, используемый в качестве маршрута или резервного варианта, прежде чем отключать новые модели по умолчанию.",
+    "providersFilteredEmpty": "Нет провайдеров, соответствующих этим фильтрам.",
+    "providerFiltersTitle": "Фильтры провайдеров",
+    "providerFiltersOpen": "Фильтры",
+    "providerFilterNoTraining": "Без обучения",
+    "providerFilterZdr": "Нулевое хранение данных (ZDR)",
+    "providerFilterReported": "Заявлено",
+    "providerFilterNotGuaranteed": "Не гарантируется",
+    "providerFilterLocation": "Штаб-квартира",
+    "providerFilterLocationEmpty": "Нет информации о штаб-квартире.",
+    "providerFilterChipNoTraining": "Без обучения: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Расположение: {{value}}",
+    "providerFilterRemove": "Удалить {{filter}}",
+    "providerMetadataError": "Не удалось загрузить сведения о провайдере.",
+    "providerMetadataErrorDescription": "Повторите попытку, чтобы увидеть значки политик и фильтры по штаб-квартире.",
+    "providerBadgeSafetyOnly": "Только безопасность",
+    "providerBadgeByokRequired": "Требуется BYOK"
   },
   "settingsSearch": {
     "placeholder": "Поиск настроек",

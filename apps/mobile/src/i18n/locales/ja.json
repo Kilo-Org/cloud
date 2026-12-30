@@ -5014,7 +5014,8 @@
     "metadataFailureProvider": "プロバイダーエラー",
     "metadataFailureTool": "ツールエラー",
     "metadataStopped": "前回のターンが停止されました",
-    "metadataFailureOther": "不明なエラー"
+    "metadataFailureOther": "不明なエラー",
+    "capped": "最新のブリーフィングを表示しています。"
   },
   "systemSearch": {
     "couldNotOpenResult": "この検索結果を開けませんでした"
@@ -5400,7 +5401,24 @@
     "enableNewModels": "新しいモデルをデフォルトで有効にする",
     "enableNewModelsNote": "有効なプロバイダーが新しいモデルを提供すると、メンバーはすぐに使用できます。",
     "disableNewModelsNote": "新しいモデルは、管理者が「モデル」タブで有効にするまで無効のままです。新しいモデルはそれぞれ監査ログに記録されます。",
-    "newModelsAutoTierRefusal": "新しいモデルをデフォルトで無効にする前に、ルートまたはフォールバックとして使用されている組織の Auto ティアを置き換えてください。"
+    "newModelsAutoTierRefusal": "新しいモデルをデフォルトで無効にする前に、ルートまたはフォールバックとして使用されている組織の Auto ティアを置き換えてください。",
+    "providersFilteredEmpty": "このフィルターに一致するプロバイダーはありません。",
+    "providerFiltersTitle": "プロバイダーフィルター",
+    "providerFiltersOpen": "フィルター",
+    "providerFilterNoTraining": "トレーニングなし",
+    "providerFilterZdr": "ゼロデータ保持（ZDR）",
+    "providerFilterReported": "報告あり",
+    "providerFilterNotGuaranteed": "保証なし",
+    "providerFilterLocation": "本社",
+    "providerFilterLocationEmpty": "本社情報はありません。",
+    "providerFilterChipNoTraining": "トレーニングなし：{{value}}",
+    "providerFilterChipZdr": "ZDR：{{value}}",
+    "providerFilterChipLocation": "所在地：{{value}}",
+    "providerFilterRemove": "{{filter}}を削除",
+    "providerMetadataError": "プロバイダーの詳細を読み込めませんでした",
+    "providerMetadataErrorDescription": "ポリシーバッジと本社フィルターを表示するには、再試行してください。",
+    "providerBadgeSafetyOnly": "安全性のみ",
+    "providerBadgeByokRequired": "BYOK必須"
   },
   "settingsSearch": {
     "placeholder": "設定を検索",

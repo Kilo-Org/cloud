@@ -1312,16 +1312,20 @@ export const adminCodeReviewsRouter = createTRPCRouter({
   }),
 
   getExportData: adminProcedure.input(ExportDataFilterSchema).query(async ({ input, ctx }) => {
-    await recordAdminAction(ctx, {
-      action: 'code_review.export_data.view',
-      target: input.userId
-        ? userActionTarget(input.userId)
-        : input.organizationId
-          ? organizationActionTarget(input.organizationId)
-          : null,
-      message: 'Viewed code review export data',
-      metadata: { retryAccountingMode: input.retryAccountingMode },
-    });
+    // Paginated exports issue one request per cursor page; audit only the initial
+    // page so one export writes a single audit entry.
+    if (!input.cursor) {
+      await recordAdminAction(ctx, {
+        action: 'code_review.export_data.view',
+        target: input.userId
+          ? userActionTarget(input.userId)
+          : input.organizationId
+            ? organizationActionTarget(input.organizationId)
+            : null,
+        message: 'Viewed code review export data',
+        metadata: { retryAccountingMode: input.retryAccountingMode },
+      });
+    }
 
     const conditions = buildBaseConditions(input);
     const limit = input.limit ?? CODE_REVIEW_EXPORT_MAX_ROWS;

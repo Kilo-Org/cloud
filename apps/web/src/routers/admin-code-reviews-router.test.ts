@@ -583,6 +583,15 @@ describe('adminCodeReviewsRouter', () => {
       endDate: timestamp(700),
       limit: 2,
     });
+    const auditCountBefore = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(
+        and(
+          eq(admin_action_audit_logs.action, 'code_review.export_data.view'),
+          eq(admin_action_audit_logs.actor_id, adminUser.id)
+        )
+      );
 
     const firstPage = await caller.admin.codeReviews.getExportData(baseFilter);
     expect(firstPage).toHaveLength(2);
@@ -603,6 +612,17 @@ describe('adminCodeReviewsRouter', () => {
       .reverse();
     expect(returnedIds).toEqual(expectedIds);
     expect(new Set(returnedIds).size).toBe(3);
+
+    const auditCountAfter = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(
+        and(
+          eq(admin_action_audit_logs.action, 'code_review.export_data.view'),
+          eq(admin_action_audit_logs.actor_id, adminUser.id)
+        )
+      );
+    expect(auditCountAfter).toHaveLength(auditCountBefore.length + 1);
   });
 
   it('preserves microsecond cursor precision across export pages', async () => {

@@ -2187,6 +2187,7 @@ export default function CloudChatPage({
                                   <EnvironmentSetupRequestNotice
                                     run={setupRunQuery.data}
                                     organizationId={organizationId}
+                                    organizationName={organizationName}
                                   />
                                 </div>
                               )}

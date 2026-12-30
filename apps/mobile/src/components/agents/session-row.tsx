@@ -9,7 +9,7 @@ import { SessionRow } from '@/components/ui/session-row';
 import { requestA11yFocus } from '@/lib/a11y/announce';
 import { prefetchSessionTranscript } from '@/lib/agent-session-cache';
 import { type AgentSessionSortBy, getAgentSessionTimestamp } from '@/lib/agent-session-sort';
-import { useRelativeTimeNow } from '@/lib/hooks/use-now-ticker';
+import { useRelativeTimeBucketNow } from '@/lib/hooks/use-now-ticker';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import {
   isAttentionAcked,
@@ -120,13 +120,23 @@ export function StoredSessionRow({
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const rowRef = useRef<ViewInstance>(null);
+  const timestamp = getAgentSessionTimestamp(session, sortBy);
+  // The scheduled branch keys off the status, not the `live` flag: a stored
+  // history row with status `scheduled` reads SCHEDULED (label only) rather
+  // than Idle. A stored row has no wake time today, so `scheduledWake` is null
+  // and the label carries no clock time.
+  const isScheduled = session.status === 'scheduled';
   // The row's time label is derived from the clock this row reads, not from a
   // `Date.now()` hidden behind the render: React Compiler memoizes the label
   // against its traced inputs, so a mounted row kept the instant it first
-  // painted. The shared minute ticker re-derives the relative label as it ages
-  // and the clock time as the device time zone changes, so the list agrees
-  // with the session detail while both stay open.
-  const now = useRelativeTimeNow();
+  // painted. Snap the shared 10-second ticker to this row's active relative-time
+  // unit so an unchanged label does not re-render the row or re-run the `Intl`
+  // and accessibility derivations; a missing timestamp does not subscribe. A
+  // scheduled row also draws a clock time from the device time zone and
+  // 12/24-hour setting, so keep its clock live on every tick to re-derive the
+  // wake label when either device setting changes.
+  const refreshScheduledWake = isScheduled && Boolean(session.scheduledAt);
+  const now = useRelativeTimeBucketNow(timestamp, { refreshOnTick: refreshScheduledWake });
   // The backend names an unnamed session with a raw ISO placeholder
   // ("New session - 2026-09-22T02:05:22.778Z"); it is not a name the user
   // should see. `namedSessionTitle` uses the shared display helper and keeps
@@ -147,13 +157,7 @@ export function StoredSessionRow({
   // origin and the agent type label the row's context, so each takes the muted
   // pair and the session title leads.
   const agentState = storedSessionEyebrowState(session);
-  const timestamp = getAgentSessionTimestamp(session, sortBy);
   const canManage = interactive && Boolean(onDelete) && Boolean(onRename);
-  // The scheduled branch keys off the status, not the `live` flag: a stored
-  // history row with status `scheduled` reads SCHEDULED (label only) rather
-  // than Idle. A stored row has no wake time today, so `scheduledWake` is null
-  // and the label carries no clock time.
-  const isScheduled = session.status === 'scheduled';
   const scheduledWake =
     isScheduled && session.scheduledAt ? formatScheduledWake(session.scheduledAt) : null;
 

@@ -124,7 +124,15 @@ export function useAuditLogsFilters({ onFiltersChange }: UseAuditLogsFiltersProp
       currentUrl.searchParams.set(key, value);
     });
 
-    window.history.replaceState(window.history.state, '', currentUrl.pathname + currentUrl.search);
+    try {
+      window.history.replaceState(
+        window.history.state,
+        '',
+        currentUrl.pathname + currentUrl.search
+      );
+    } catch {
+      // Restricted environments can reject history updates; filter state still updates.
+    }
   }, []);
 
   // Sync filters from external URL parameter changes.

@@ -217,6 +217,24 @@ describe('useAuditLogsFilters', () => {
     );
   });
 
+  it('still updates filters and resets pagination when history.replaceState throws', () => {
+    mountHook('fuzzySearch=old');
+    mockHistoryReplaceState.mockImplementationOnce(() => {
+      throw new Error('history rate limit exceeded');
+    });
+
+    expect(() => {
+      act(() => {
+        hookResult.setFilter('fuzzySearch', 'new');
+      });
+    }).not.toThrow();
+
+    expect(hookResult.filters).toEqual({ fuzzySearch: 'new' });
+    expect(hookResult.debouncedFilters).toEqual({ fuzzySearch: 'new' });
+    expect(mockOnFiltersChange).toHaveBeenCalledTimes(1);
+    expect(mockHistoryReplaceState).toHaveBeenCalledTimes(1);
+  });
+
   it('ignores no-op filter updates', () => {
     mountHook('fuzzySearch=existing');
 

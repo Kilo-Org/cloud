@@ -13,7 +13,7 @@ import * as kfactoryDocuments from './documents';
 import * as kfactoryMessagesModule from './messages';
 import * as kfactoryTasks from './tasks';
 import * as kfactoryTransitions from './transitions';
-import { readKFactoryContent } from './content';
+import { hasReadyKFactoryContent, readKFactoryContent } from './content';
 import { openKFactoryDatabase, type KFactoryDatabase } from './database';
 import {
   artifactAcknowledgments,
@@ -358,6 +358,10 @@ export function downloadKFactoryContent(ownerId: string, versionId: string) {
   return withKFactoryDatabase(async db =>
     readKFactoryContent(db, await kfactoryBlobStore(), ownerId, versionId)
   );
+}
+
+export function hasKFactoryContentForOwner(ownerId: string, versionId: string) {
+  return withKFactoryDatabase(db => hasReadyKFactoryContent(db, ownerId, versionId));
 }
 
 export function listKFactoryConfigurationsForOwner(ownerId: string) {

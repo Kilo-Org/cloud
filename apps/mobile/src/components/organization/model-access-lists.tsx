@@ -4,6 +4,7 @@ import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
 import { type ReactNode, useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useColorScheme, View, type ViewStyle } from 'react-native';
+import Animated from 'react-native-reanimated';
 
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { StateSurface } from '@/components/centered-state-surface';
@@ -436,7 +437,7 @@ export function ProviderAllowList({
     // The frame reserves the tab-bar band, or the IME band while the keyboard
     // is up, so a filtered result's empty state stays above the keyboard. The
     // IME band replaces the tab-bar band rather than stacking on it.
-    <View className="flex-1" style={frameStyle} onLayout={measureFrame}>
+    <Animated.View className="flex-1" style={frameStyle} onLayout={measureFrame}>
       <FlashList
         data={shown}
         keyExtractor={provider => provider}
@@ -509,7 +510,7 @@ export function ProviderAllowList({
         onRetryMetadata={onRetryMetadata}
         metadataIsFetching={metadataIsFetching}
       />
-    </View>
+    </Animated.View>
   );
 }
 
@@ -594,7 +595,7 @@ export function ModelAllowList({
     // The frame reserves the tab-bar band, or the IME band while the keyboard
     // is up, so a filtered result's empty state stays above the keyboard. The
     // IME band replaces the tab-bar band rather than stacking on it.
-    <View className="flex-1" style={frameStyle} onLayout={measureFrame}>
+    <Animated.View className="flex-1" style={frameStyle} onLayout={measureFrame}>
       <FlashList
         data={shown}
         keyExtractor={model => model.id}
@@ -646,6 +647,6 @@ export function ModelAllowList({
         }
         ListEmptyComponent={<NoMatch label={emptyLabel} />}
       />
-    </View>
+    </Animated.View>
   );
 }

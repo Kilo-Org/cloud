@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- the bottom-clearance, viewport-floor and keyboard cases share this file's real ScrollView mock harness */
-import { act, createElement, useState } from 'react';
+import { act, createElement, Profiler } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MIN_BODY_VIEWPORT } from '@/lib/body-viewport';
@@ -13,6 +13,7 @@ import { type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 import {
+  clampFrameMargin,
   SheetScrollView,
   TAB_SCREEN_TRAILING_GAP,
   TabScreenScrollView,
@@ -26,19 +27,89 @@ const layout = vi.hoisted(() => ({
   platform: 'android' as 'android' | 'ios',
 }));
 /**
- * The keyboard height `useKeyboardState` reports. Mocked at the module boundary
- * so the cases below drive the shared scroll view's own decision (replace the
- * tab-bar band, report it onward) without reproducing the platform's keyboard
- * events.
+ * The keyboard motion provider's UI-thread height and settled-transition
+ * listeners. Animation frames only move the SharedValue; JS listeners run once
+ * per settled transition, mirroring `KeyboardMotionProvider`.
  */
-const keyboard = vi.hoisted(() => ({ occlusion: 0 }));
+const keyboard = vi.hoisted(() => {
+  const shared = {
+    get value() {
+      keyboard.heightReads += 1;
+      return keyboard.height;
+    },
+    set value(next: number) {
+      keyboard.height = next;
+    },
+  };
+  return {
+    height: 0,
+    heightReads: 0,
+    settledHeight: 0,
+    shared,
+    transitionListeners: new Set<(height: number) => void>(),
+  };
+});
 /** Captures `scrollFocusedInputAboveKeyboard` calls at the module boundary. */
 const reveal = vi.hoisted(() => ({ fn: vi.fn() }));
 
-vi.mock('react-native-keyboard-controller', () => ({
-  useKeyboardState: <T,>(selector: (state: { height: number }) => T) =>
-    selector({ height: keyboard.occlusion }),
-}));
+vi.mock('@/components/keyboard-motion-provider', async () => {
+  const React = await import('react');
+  return {
+    useKeyboardMotionHeight: () => keyboard.shared,
+    useKeyboardMotionTransition: (listener: (height: number) => void, enabled = true) => {
+      const listenerRef = React.useRef(listener);
+      React.useEffect(() => {
+        listenerRef.current = listener;
+      }, [listener]);
+      React.useEffect(() => {
+        if (!enabled) {
+          return undefined;
+        }
+        const notify = (height: number) => {
+          listenerRef.current(height);
+        };
+        keyboard.transitionListeners.add(notify);
+        if (keyboard.settledHeight > 0) {
+          notify(keyboard.settledHeight);
+        }
+        return () => {
+          keyboard.transitionListeners.delete(notify);
+        };
+      }, [enabled]);
+    },
+  };
+});
+
+vi.mock('react-native-reanimated', async () => {
+  const React = await import('react');
+  function createShared<T>(initial: T) {
+    let current = initial;
+    return {
+      get value(): T {
+        return current;
+      },
+      set value(next: T) {
+        current = next;
+      },
+    };
+  }
+  return {
+    default: { ScrollView: 'ScrollView', View: 'Animated.View' },
+    useSharedValue: <T,>(initial: T) => {
+      const ref = React.useRef<{ value: T } | undefined>(undefined);
+      ref.current ??= createShared(initial);
+      return ref.current;
+    },
+    useAnimatedStyle: (factory: () => { marginBottom?: number }) => {
+      const style: Record<string, unknown> = {};
+      Object.defineProperty(style, 'marginBottom', {
+        enumerable: true,
+        get: () => factory().marginBottom,
+      });
+      return style;
+    },
+  };
+});
 
 vi.mock('@/lib/keyboard-reveal', () => ({
   scrollFocusedInputAboveKeyboard: reveal.fn,
@@ -114,16 +185,36 @@ function layoutHandlerOf(renderer: ReactTestRenderer) {
   return (scroll as { props: { onLayout?: (event: unknown) => void } } | undefined)?.props.onLayout;
 }
 
+/** The keyboard motion provider's settled height at mount. */
+function setKeyboard(height: number) {
+  keyboard.height = Math.max(height, 0);
+  keyboard.settledHeight = Math.max(height, 0);
+}
+
+/** Settles a keyboard transition the way the provider reports its end. */
+function settleKeyboard(height: number) {
+  act(() => {
+    setKeyboard(height);
+    for (const listener of keyboard.transitionListeners) {
+      listener(Math.max(height, 0));
+    }
+  });
+}
+
 beforeEach(() => {
   // The reveal fires through a 400ms settle timer; fake timers drive it.
   vi.useFakeTimers();
+  keyboard.heightReads = 0;
 });
 
 afterEach(() => {
   layout.bottom = 16;
   layout.fontScale = DEFAULT_FONT_SCALE;
   layout.platform = 'android';
-  keyboard.occlusion = 0;
+  keyboard.height = 0;
+  keyboard.heightReads = 0;
+  keyboard.settledHeight = 0;
+  keyboard.transitionListeners.clear();
   reveal.fn.mockClear();
   vi.useRealTimers();
 });
@@ -282,7 +373,7 @@ describe('TabScreenScrollView viewport floor', () => {
     layout.platform = 'ios';
     layout.bottom = 0;
     layout.fontScale = 1;
-    keyboard.occlusion = 300;
+    setKeyboard(300);
     const { renderer, unmount } = await renderWithProviders(
       createElement(TabScreenScrollView, null, createElement('Content'))
     );
@@ -323,24 +414,15 @@ describe('TabScreenScrollView viewport floor', () => {
     layout.platform = 'ios';
     layout.bottom = 0;
     layout.fontScale = 1;
-    let rerender: (() => void) | undefined = undefined;
-    function Host() {
-      const [, setTick] = useState(0);
-      rerender = () => {
-        setTick(tick => tick + 1);
-      };
-      return createElement(TabScreenScrollView, null, createElement('Content'));
-    }
-    const { renderer, unmount } = await renderWithProviders(createElement(Host));
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(TabScreenScrollView, null, createElement('Content'))
+    );
     // A 200pt window first collapses the frame under the tab-bar band.
     layoutFrame(renderer, 402, 0);
     expect(reservedMargin(renderer)).toBe(0);
     layoutFrame(renderer, 402, 200);
     expect(reservedMargin(renderer)).toBe(BAND);
-    keyboard.occlusion = 300;
-    act(() => {
-      rerender?.();
-    });
+    keyboard.height = 300;
     // The IME band is reserved up to the floor: 200 - 88, not the tab-bar band.
     expect(reservedMargin(renderer)).toBe(112);
     layoutFrame(renderer, 402, 88);
@@ -391,7 +473,7 @@ describe('SheetScrollView', () => {
     layout.platform = 'android';
     layout.bottom = 16;
     layout.fontScale = 1;
-    keyboard.occlusion = 300;
+    setKeyboard(300);
     const { renderer, unmount } = await renderWithProviders(
       createElement(
         SheetScrollView,
@@ -418,7 +500,7 @@ describe('SheetScrollView', () => {
     layout.platform = 'android';
     layout.fontScale = 1;
     layout.bottom = 0;
-    keyboard.occlusion = 300;
+    setKeyboard(300);
     const { renderer, unmount } = await renderWithProviders(
       createElement(SheetScrollView, null, createElement('Content'))
     );
@@ -432,7 +514,7 @@ describe('SheetScrollView', () => {
     layout.platform = 'ios';
     layout.bottom = 34;
     layout.fontScale = 1;
-    keyboard.occlusion = 300;
+    setKeyboard(300);
     const { renderer, unmount } = await renderWithProviders(
       createElement(
         SheetScrollView,
@@ -444,6 +526,9 @@ describe('SheetScrollView', () => {
 
     expect(scroll?.props.style).toEqual([undefined, { marginBottom: 0 }]);
     expect(scroll?.props.automaticallyAdjustKeyboardInsets).toBe(true);
+    // The iOS form sheet owns its keyboard insets; the worklet never reads the
+    // keyboard height.
+    expect(keyboard.heightReads).toBe(0);
     unmount();
   });
 });
@@ -453,7 +538,7 @@ describe('TabScreenScrollView keyboard occlusion', () => {
     layout.platform = 'android';
     layout.bottom = 16;
     layout.fontScale = 1.5;
-    keyboard.occlusion = 300;
+    setKeyboard(300);
     const { renderer, unmount } = await renderWithProviders(
       createElement(TabScreenScrollView, null, createElement('Content'))
     );
@@ -471,7 +556,7 @@ describe('TabScreenScrollView keyboard occlusion', () => {
     layout.platform = 'ios';
     layout.bottom = 34;
     layout.fontScale = 1;
-    keyboard.occlusion = 300;
+    setKeyboard(300);
     const { renderer, unmount } = await renderWithProviders(
       createElement(
         TabScreenScrollView,
@@ -487,7 +572,7 @@ describe('TabScreenScrollView keyboard occlusion', () => {
 
   it('reports the reserved occlusion and defaults keyboardShouldPersistTaps', async () => {
     layout.platform = 'android';
-    keyboard.occlusion = 250;
+    setKeyboard(250);
     const reports: number[] = [];
     const { renderer, unmount } = await renderWithProviders(
       createElement(
@@ -519,6 +604,112 @@ describe('TabScreenScrollView keyboard occlusion', () => {
     unmount();
   });
 
+  it('updates the keyboard band on the UI thread without JS renders or per-frame reports', async () => {
+    layout.platform = 'ios';
+    layout.bottom = 0;
+    layout.fontScale = 1;
+    const reports: number[] = [];
+    let commits = 0;
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(
+        Profiler,
+        {
+          id: 'tab-screen-scroll',
+          onRender: () => {
+            commits += 1;
+          },
+        },
+        createElement(
+          TabScreenScrollView,
+          {
+            onKeyboardOcclusionChange: (occlusion: number) => {
+              reports.push(occlusion);
+            },
+          },
+          createElement('Content')
+        )
+      )
+    );
+    layoutFrame(renderer, 402, 600);
+    const commitsBefore = commits;
+    const layoutHandler = layoutHandlerOf(renderer);
+    const [scroll] = renderer.root.findAllByType('ScrollView', { deep: false });
+    const scrollHandler = (scroll as { props: { onScroll?: unknown } }).props.onScroll;
+
+    // Each animation frame only moves the UI-thread SharedValue; reading the
+    // animated style worklet sees the new margin without a React render.
+    for (const height of [20, 90, 180, 260, 300]) {
+      keyboard.height = height;
+      expect(reservedMargin(renderer)).toBe(height);
+    }
+
+    expect(commits).toBe(commitsBefore);
+    expect(reports).toEqual([]);
+    expect(reveal.fn).not.toHaveBeenCalled();
+    expect(layoutHandlerOf(renderer)).toBe(layoutHandler);
+    const [scrollAfter] = renderer.root.findAllByType('ScrollView', { deep: false });
+    expect((scrollAfter as { props: { onScroll?: unknown } }).props.onScroll).toBe(scrollHandler);
+
+    // One settled transition reports once and arms the single reveal timer.
+    settleKeyboard(300);
+    expect(reports).toEqual([300]);
+    expect(reveal.fn).not.toHaveBeenCalled();
+    await act(async () => {
+      await Promise.resolve(vi.advanceTimersByTime(400));
+    });
+    expect(reveal.fn).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it('re-reveals on a height-only settled change and cancels the reveal when the keyboard closes', async () => {
+    layout.platform = 'ios';
+    layout.bottom = 0;
+    layout.fontScale = 1;
+    const reports: number[] = [];
+    const { unmount } = await renderWithProviders(
+      createElement(
+        TabScreenScrollView,
+        {
+          onKeyboardOcclusionChange: (occlusion: number) => {
+            reports.push(occlusion);
+          },
+        },
+        createElement('Content')
+      )
+    );
+
+    settleKeyboard(300);
+    settleKeyboard(0);
+    await act(async () => {
+      await Promise.resolve(vi.advanceTimersByTime(400));
+    });
+    expect(reports).toEqual([300, 0]);
+    expect(reveal.fn).not.toHaveBeenCalled();
+
+    // A height-only settled change while open re-arms the reveal.
+    settleKeyboard(220);
+    await act(async () => {
+      await Promise.resolve(vi.advanceTimersByTime(400));
+    });
+    expect(reveal.fn).toHaveBeenCalledTimes(1);
+    settleKeyboard(280);
+    await act(async () => {
+      await Promise.resolve(vi.advanceTimersByTime(400));
+    });
+    expect(reveal.fn).toHaveBeenCalledTimes(2);
+    expect(reports).toEqual([300, 0, 220, 280]);
+    unmount();
+  });
+
+  it('keeps the short-window floor and the tab-bar replacement through the worklet', () => {
+    expect(clampFrameMargin(0, null)).toBe(0);
+    expect(clampFrameMargin(-8, 400)).toBe(0);
+    expect(clampFrameMargin(300, null)).toBe(300);
+    expect(clampFrameMargin(300, 400)).toBe(300);
+    expect(clampFrameMargin(300, 200)).toBe(112);
+    expect(clampFrameMargin(50, 40)).toBe(0);
+  });
+
   it('re-reveals the focused input when the IME opens and when the frame re-lays out', async () => {
     // Two re-layouts leave the focused row (and whatever sits under it) parked
     // behind the IME, with no scroll slack to drag it clear:
@@ -529,7 +720,7 @@ describe('TabScreenScrollView keyboard occlusion', () => {
     layout.platform = 'ios';
     layout.bottom = 34;
     layout.fontScale = 1;
-    keyboard.occlusion = 300;
+    setKeyboard(300);
     const { renderer, unmount } = await renderWithProviders(
       createElement(
         TabScreenScrollView,

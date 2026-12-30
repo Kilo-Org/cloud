@@ -50,36 +50,56 @@ vi.mock('react-native', () => ({
 // it reads from outside are fixed, the tab bar's height and the keyboard.
 const frame = vi.hoisted(() => ({ tabBarHeight: 56, keyboardHeight: 300 }));
 const keyboard = vi.hoisted(() => {
-  const listeners = new Set<() => void>();
+  const shared = {
+    get value() {
+      return keyboard.height;
+    },
+    set value(next: number) {
+      keyboard.height = next;
+    },
+  };
   return {
     height: 0,
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
+    shared,
     setHeight: (height: number) => {
       keyboard.height = height;
-      for (const listener of listeners) {
-        listener();
-      }
     },
   };
 });
-vi.mock('react-native-keyboard-controller', async () => {
-  // `vi.mock` factories are hoisted above the file's static imports, so `react`
-  // must be pulled in here.
+vi.mock('react-native-reanimated', async () => {
   const React = await import('react');
-  const heightOf = () => keyboard.height;
+  function createShared<T>(initial: T) {
+    let current = initial;
+    return {
+      get value(): T {
+        return current;
+      },
+      set value(next: T) {
+        current = next;
+      },
+    };
+  }
   return {
-    useKeyboardState: (selector?: (snapshot: Record<string, unknown>) => unknown) => {
-      const height = React.useSyncExternalStore(keyboard.subscribe, heightOf, heightOf);
-      const snapshot = { height, isVisible: height > 0, progress: height > 0 ? 1 : 0, duration: 0 };
-      return selector ? selector(snapshot) : snapshot;
+    default: { View: 'Animated.View' },
+    useSharedValue: <T,>(initial: T) => {
+      const ref = React.useRef<{ value: T } | undefined>(undefined);
+      ref.current ??= createShared(initial);
+      return ref.current;
+    },
+    useAnimatedStyle: (factory: () => { marginBottom?: number }) => {
+      const style: Record<string, unknown> = {};
+      Object.defineProperty(style, 'marginBottom', {
+        enumerable: true,
+        get: () => factory().marginBottom,
+      });
+      return style;
     },
   };
 });
+vi.mock('@/components/keyboard-motion-provider', () => ({
+  useKeyboardMotionHeight: () => keyboard.shared,
+  useKeyboardMotionTransition: () => undefined,
+}));
 // The tabs layout publishes the rendered bar height; this suite fixes it so the
 // frame's reserve is a number a test can name.
 vi.mock('@/lib/tab-bar-clearance', () => ({
@@ -192,16 +212,16 @@ async function mountBothLists() {
 }
 
 /**
- * Each list's frame wrapper: the `View` host node the list renders inside, in
- * the order the two lists render. The mocked FlashList component sits between
- * the list node and that host node, so the walk skips it.
+ * Each list's frame wrapper: the `Animated.View` host node the list renders
+ * inside, in the order the two lists render. The mocked FlashList component
+ * sits between the list node and that host node, so the walk skips it.
  */
 function listFrames(root: ReactTestRenderer['root']) {
   return root
     .findAll(node => Object.is(node.type, 'FlashList'))
     .map(list => {
       for (let node = list.parent; node; node = node.parent) {
-        if (Object.is(node.type, 'View')) {
+        if (Object.is(node.type, 'Animated.View')) {
           return node;
         }
       }

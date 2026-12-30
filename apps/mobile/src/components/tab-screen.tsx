@@ -1,17 +1,25 @@
-import { type Ref, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { type Ref, useCallback, useEffect, useImperativeHandle, useRef } from 'react';
 import {
   type LayoutChangeEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
   Platform,
-  ScrollView,
   type ScrollViewInstance,
   type ScrollViewProps,
   useWindowDimensions,
   View,
+  type ViewStyle,
 } from 'react-native';
-import { useKeyboardState } from 'react-native-keyboard-controller';
+import Animated, {
+  type SharedValue,
+  useAnimatedStyle,
+  useSharedValue,
+} from 'react-native-reanimated';
 
+import {
+  useKeyboardMotionHeight,
+  useKeyboardMotionTransition,
+} from '@/components/keyboard-motion-provider';
 import { scrollFocusedInputAboveKeyboard } from '@/lib/keyboard-reveal';
 import { MIN_BODY_VIEWPORT } from '@/lib/body-viewport';
 import { useEffectiveTabBarHeight } from '@/lib/tab-bar-clearance';
@@ -39,6 +47,24 @@ export function useTabBarBottomPadding() {
 }
 
 /**
+ * The declared band a scroll frame reserves below its body, clamped to the room
+ * that frame measured for itself: a window shorter than the band gives up part
+ * of the band instead of collapsing the viewport below `MIN_BODY_VIEWPORT`.
+ * Runs as a UI-thread worklet so keyboard frames recompute the margin without
+ * a React render.
+ */
+export function clampFrameMargin(reservedBand: number, availableHeight: number | null): number {
+  'worklet';
+  if (reservedBand <= 0) {
+    return 0;
+  }
+  if (availableHeight === null) {
+    return reservedBand;
+  }
+  return Math.min(reservedBand, Math.max(0, availableHeight - MIN_BODY_VIEWPORT));
+}
+
+/**
  * The frame a tab screen's scrollable body occupies: the tab bar's band, or the
  * IME occlusion while the keyboard is up (the bar hides with the keyboard, so
  * the band is replaced, never stacked), plus the side insets a notch or a
@@ -51,6 +77,10 @@ export function useTabBarBottomPadding() {
  * kept: the band itself changes with the keyboard, and a limit derived from the
  * tab-bar band would otherwise outlive it and truncate the IME reservation.
  *
+ * The keyboard height lives in a SharedValue and the margin is computed in a
+ * worklet, so keyboard animation frames move the frame on the UI thread without
+ * a JS render.
+ *
  * `TabScreenScrollView` and the list bodies that cannot nest a virtualized list
  * inside a scroll view read this, so both reserve the same clearance.
  */
@@ -58,37 +88,55 @@ export function useTabScreenFrame() {
   const tabBarHeight = useTabBarHeight();
   const sideInsetMarginStyle = useSideInsetMarginStyle();
   // The provider's keyboard height reaches the screen bottom on both platforms.
-  const keyboardOcclusion = useKeyboardState(state => state.height);
-  const reservedBand = keyboardOcclusion > 0 ? keyboardOcclusion : tabBarHeight;
-  const { frameMargin, measureFrame } = useClampedFrameMargin(reservedBand);
-  const frameStyle = { marginBottom: frameMargin, ...sideInsetMarginStyle };
-  return { frameStyle, keyboardOcclusion, measureFrame };
+  const keyboardHeight = useKeyboardMotionHeight();
+  const { frameStyle, measureFrame } = useClampedFrameMargin(
+    tabBarHeight,
+    keyboardHeight,
+    sideInsetMarginStyle
+  );
+  return { frameStyle, measureFrame };
 }
 
 /**
  * The declared band a scroll frame reserves below its body, clamped to the room
- * that frame measured for itself: a window shorter than the band gives up part
- * of the band instead of collapsing the viewport below `MIN_BODY_VIEWPORT`.
- * `measureFrame` is the frame's `onLayout` handler; a caller that already has
- * one runs both.
+ * that frame measured for itself. `measureFrame` is the frame's `onLayout`
+ * handler; a caller that already has one runs both. The measured room lives in
+ * a SharedValue, so a layout pass never triggers a React state update.
+ *
+ * When `keyboardHeight` is null the band never follows the keyboard and the
+ * animated style worklet never reads a keyboard height (iOS form sheets own
+ * their keyboard insets natively).
  */
-function useClampedFrameMargin(reservedBand: number) {
-  const [availableHeight, setAvailableHeight] = useState<number | null>(null);
-  const frameMargin =
-    availableHeight === null
-      ? reservedBand
-      : Math.min(reservedBand, Math.max(0, availableHeight - MIN_BODY_VIEWPORT));
+function useClampedFrameMargin(
+  baseBand: number,
+  keyboardHeight: SharedValue<number> | null,
+  extraStyle?: ViewStyle
+) {
+  const availableHeight = useSharedValue<number | null>(null);
+  const frameStyle = useAnimatedStyle<ViewStyle>(() => {
+    const occlusion = keyboardHeight === null ? 0 : Math.max(keyboardHeight.value, 0);
+    const reservedBand = occlusion > 0 ? occlusion : baseBand;
+    return {
+      ...extraStyle,
+      marginBottom: clampFrameMargin(reservedBand, availableHeight.value),
+    };
+  });
   // A collapsed frame reports 0, so the first pass over-estimates the room and
   // can only release band; the pass after it measures the real room and settles
   // on the floor.
   const measureFrame = useCallback(
     (event: LayoutChangeEvent) => {
-      const room = event.nativeEvent.layout.height + frameMargin;
-      setAvailableHeight(previous => (room === previous ? previous : room));
+      const occlusion = keyboardHeight === null ? 0 : Math.max(keyboardHeight.value, 0);
+      const reservedBand = occlusion > 0 ? occlusion : baseBand;
+      const currentMargin = clampFrameMargin(reservedBand, availableHeight.value);
+      const room = event.nativeEvent.layout.height + currentMargin;
+      if (room !== availableHeight.value) {
+        availableHeight.value = room;
+      }
     },
-    [frameMargin]
+    [availableHeight, baseBand, keyboardHeight]
   );
-  return { frameMargin, measureFrame };
+  return { frameStyle, measureFrame };
 }
 
 /**
@@ -107,28 +155,29 @@ function useClampedFrameMargin(reservedBand: number) {
  */
 export function SheetScrollView({ children, style, onLayout, ...props }: ScrollViewProps) {
   const tabBarHeight = useTabBarHeight();
-  const keyboardOcclusion = useKeyboardState(state => state.height);
+  const keyboardHeight = useKeyboardMotionHeight();
   const sideInsetMarginStyle = useSideInsetMarginStyle();
-  let frameMargin = 0;
-  if (Platform.OS === 'android') {
-    frameMargin = keyboardOcclusion > 0 ? keyboardOcclusion : tabBarHeight;
-  }
-  // Clamped against the sheet frame's own measured room, so a short sheet gives
-  // up part of the band instead of collapsing its scroll viewport. The iOS band
-  // above is 0, and clamping 0 keeps 0.
-  const clamped = useClampedFrameMargin(frameMargin);
+  // On iOS the native formSheet owns its keyboard insets: pass no keyboard
+  // height so the animated style worklet never reads it.
+  const usesKeyboardBand = Platform.OS === 'android';
+  const baseBand = usesKeyboardBand ? tabBarHeight : 0;
+  const { frameStyle, measureFrame } = useClampedFrameMargin(
+    baseBand,
+    usesKeyboardBand ? keyboardHeight : null,
+    sideInsetMarginStyle
+  );
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      measureFrame(event);
+      onLayout?.(event);
+    },
+    [measureFrame, onLayout]
+  );
   return (
-    <ScrollView
-      {...props}
-      onLayout={event => {
-        clamped.measureFrame(event);
-        onLayout?.(event);
-      }}
-      style={[style, { marginBottom: clamped.frameMargin, ...sideInsetMarginStyle }]}
-    >
+    <Animated.ScrollView {...props} onLayout={handleLayout} style={[style, frameStyle]}>
       {children}
       <View style={{ height: TAB_SCREEN_TRAILING_GAP }} pointerEvents="none" />
-    </ScrollView>
+    </Animated.ScrollView>
   );
 }
 
@@ -138,6 +187,8 @@ export function TabScreenScrollView({
   refreshControl,
   keyboardShouldPersistTaps = 'handled',
   onKeyboardOcclusionChange,
+  onLayout,
+  onScroll,
   // automaticallyAdjustKeyboardInsets is deliberately dropped: the wrapper
   // reserves the IME in the frame instead (see the frameMargin comment).
   ref,
@@ -148,12 +199,12 @@ export function TabScreenScrollView({
    * Reports the IME occlusion this scroll view reserves, `0` while the keyboard
    * is down. A caller that must reveal its own pinned bottom action once the
    * occlusion lands reads it from here instead of adding a second keyboard
-   * listener. Kept in a ref so an inline callback does not resubscribe the
-   * effect on every render.
+   * listener. Reports once per settled keyboard transition, never per frame.
    */
   onKeyboardOcclusionChange?: (occlusion: number) => void;
 }) {
-  const { frameStyle, keyboardOcclusion, measureFrame } = useTabScreenFrame();
+  const { frameStyle, measureFrame } = useTabScreenFrame();
+  const keyboardHeight = useKeyboardMotionHeight();
   // The wrapper's own scroll-view ref, so the reveal below can drive the
   // responder even when the caller passes none.
   const internalRef = useRef<ScrollViewInstance | null>(null);
@@ -166,9 +217,6 @@ export function TabScreenScrollView({
   useEffect(() => {
     onKeyboardOcclusionChangeRef.current = onKeyboardOcclusionChange;
   }, [onKeyboardOcclusionChange]);
-  useEffect(() => {
-    onKeyboardOcclusionChangeRef.current?.(keyboardOcclusion);
-  }, [keyboardOcclusion]);
 
   // Reserve the tab bar's space in the layout: the bar is an absolute blur
   // overlay, and rows parked behind it read as clipped (b911 vr1 spot check,
@@ -218,12 +266,12 @@ export function TabScreenScrollView({
   // reveal scrolls relative to the current position.
   const offsetRef = useRef(0);
   const occlusionRef = useRef(0);
-  occlusionRef.current = keyboardOcclusion;
   const { height: windowHeight } = useWindowDimensions();
   const scheduleReveal = useCallback(() => {
     clearTimeout(revealTimerRef.current);
     revealTimerRef.current = setTimeout(() => {
       revealTimerRef.current = undefined;
+      occlusionRef.current = Math.max(keyboardHeight.value, 0);
       scrollFocusedInputAboveKeyboard({
         current: internalRef.current,
         offsetRef,
@@ -231,38 +279,62 @@ export function TabScreenScrollView({
         windowHeight,
       });
     }, 400);
-  }, [windowHeight]);
-  useEffect(() => {
-    const active = keyboardOcclusion > 0;
-    if (active) {
-      scheduleReveal();
-    }
-    return () => {
+  }, [keyboardHeight, windowHeight]);
+  const handleKeyboardTransition = useCallback(
+    (settledHeight: number) => {
+      const occlusion = Math.max(settledHeight, 0);
+      occlusionRef.current = occlusion;
+      onKeyboardOcclusionChangeRef.current?.(occlusion);
+      if (occlusion > 0) {
+        scheduleReveal();
+      } else {
+        clearTimeout(revealTimerRef.current);
+        revealTimerRef.current = undefined;
+      }
+    },
+    [scheduleReveal]
+  );
+  useKeyboardMotionTransition(handleKeyboardTransition);
+  useEffect(
+    () => () => {
       clearTimeout(revealTimerRef.current);
-    };
-  }, [keyboardOcclusion, scheduleReveal]);
-  const handleFrameLayout = (event: LayoutChangeEvent) => {
-    const { width, height } = event.nativeEvent.layout;
-    const last = lastFrameRef.current;
-    lastFrameRef.current = { width, height };
-    measureFrame(event);
-    if (keyboardOcclusion > 0 && last != null && (last.width !== width || last.height !== height)) {
-      // The layout event fires before the scroll view has re-laid out its
-      // content at the new frame, so revealing synchronously scrolls against
-      // stale geometry. The reveal timer defers past it.
-      scheduleReveal();
-    }
-    props.onLayout?.(event);
-  };
+      revealTimerRef.current = undefined;
+    },
+    []
+  );
+  const handleFrameLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const { width, height } = event.nativeEvent.layout;
+      const last = lastFrameRef.current;
+      lastFrameRef.current = { width, height };
+      measureFrame(event);
+      if (
+        keyboardHeight.value > 0 &&
+        last != null &&
+        (last.width !== width || last.height !== height)
+      ) {
+        // The layout event fires before the scroll view has re-laid out its
+        // content at the new frame, so revealing synchronously scrolls against
+        // stale geometry. The reveal timer defers past it.
+        scheduleReveal();
+      }
+      onLayout?.(event);
+    },
+    [keyboardHeight, measureFrame, onLayout, scheduleReveal]
+  );
+  const handleScroll = useCallback(
+    (event: ScrollEvent) => {
+      offsetRef.current = event.nativeEvent.contentOffset.y;
+      onScroll?.(event);
+    },
+    [onScroll]
+  );
   return (
-    <ScrollView
+    <Animated.ScrollView
       {...props}
       ref={internalRef}
       onLayout={handleFrameLayout}
-      onScroll={(event: ScrollEvent) => {
-        offsetRef.current = event.nativeEvent.contentOffset.y;
-        props.onScroll?.(event);
-      }}
+      onScroll={handleScroll}
       // The wrapper reserves the IME in the frame itself; the native inset
       // would shrink the visible content a second time.
       automaticallyAdjustKeyboardInsets={false}
@@ -272,6 +344,6 @@ export function TabScreenScrollView({
     >
       {children}
       <View style={{ height: TAB_SCREEN_TRAILING_GAP }} pointerEvents="none" />
-    </ScrollView>
+    </Animated.ScrollView>
   );
 }

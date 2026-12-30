@@ -246,23 +246,25 @@ it('logs entry before writer completion, retains batch/message identity and only
     expect(msg.ack).not.toHaveBeenCalled();
     expect(msg.retry).not.toHaveBeenCalled();
   }
-  expect(logsAtFetchEntry).toEqual([
-    expect.objectContaining({
-      event: 'usage_ingest_handler_entry',
-      queue: 'usage-eu',
-      batch_id: expect.any(String),
-      batch_size: 2,
-      handler_entry_at_ms: 1000,
-      message_start_at_ms: 1000,
-      message_timestamp_ms: 100,
-      queue_message_id: messages[0].id,
-      delivery_attempts: 2,
-      event_created_at_ms: Date.parse(usage.core.created_at),
-      usage_id: usage.core.id,
-      queue_backlog_count: 9,
-      queue_backlog_bytes: 300,
-    }),
-  ]);
+  expect(logsAtFetchEntry).toEqual(
+    messages.map(msg =>
+      expect.objectContaining({
+        event: 'usage_ingest_handler_entry',
+        queue: 'usage-eu',
+        batch_id: expect.any(String),
+        batch_size: 2,
+        handler_entry_at_ms: 1000,
+        message_start_at_ms: 1000,
+        message_timestamp_ms: 100,
+        queue_message_id: msg.id,
+        delivery_attempts: 2,
+        event_created_at_ms: Date.parse(usage.core.created_at),
+        usage_id: usage.core.id,
+        queue_backlog_count: 9,
+        queue_backlog_bytes: 300,
+      })
+    )
+  );
   response.resolve(
     Response.json({
       results: [0, 1].map(() => ({

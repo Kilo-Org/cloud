@@ -374,16 +374,20 @@ describe('usage consumer', () => {
     expect(logs[1]).not.toHaveProperty('slot_wait_ms');
   });
 
-  it('logs handler entry for sampled deliveries only while retaining every processing outcome', async () => {
+  it('logs handler entry for every delivery while retaining every processing outcome', async () => {
     const { fetch, processingLogs } = setup();
     fetch.mockResolvedValue(acknowledgement());
-    const sampled = { ...message(), id: 'queue-92', attempts: 1 };
-    const unsampled = { ...message(), id: 'queue-1', attempts: 1 };
-    await worker.queue(batch([sampled, unsampled]), env);
+    const first = { ...message(), id: 'queue-92', attempts: 1 };
+    const second = { ...message(), id: 'queue-1', attempts: 1 };
+    await worker.queue(batch([first, second]), env);
     const logs = processingLogs();
     expect(logs.filter(log => log.event === 'usage_ingest_handler_entry')).toEqual([
       expect.objectContaining({
         queue_message_id: 'queue-92',
+        delivery_attempts: 1,
+      }),
+      expect.objectContaining({
+        queue_message_id: 'queue-1',
         delivery_attempts: 1,
       }),
     ]);

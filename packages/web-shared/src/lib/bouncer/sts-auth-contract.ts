@@ -2,10 +2,11 @@ import type {
   HeldServiceToken,
   ServiceTokensExecutionContext,
 } from '@kilocode/service-token-client';
-import type {
-  STS_BOUNCER_DECIDE,
-  STS_BOUNCER_SIGNUP_DECIDE,
-  STS_BOUNCER_USAGE_WRITE,
+import {
+  BOUNCER_APP_SCOPES as GENERATED_BOUNCER_APP_SCOPES,
+  type STS_BOUNCER_DECIDE,
+  type STS_BOUNCER_SIGNUP_DECIDE,
+  type STS_BOUNCER_USAGE_WRITE,
 } from '@kilocode/sts-contracts';
 
 /**
@@ -39,15 +40,12 @@ export type BouncerScope = (
 export type BouncerCaller = 'kilocode-app' | 'kilocode-ai-gateway';
 
 /**
- * The Bouncer scopes each app's STS policy grants in production (`services/sts/policy/web.yaml`
- * and `ai-gateway.yaml`, `environmentGrants.production`);
- * `services/sts/test/repo/bouncer-app-scopes.test.ts` reads this table as text and checks the two
- * stay equal, so keep its one-line-per-app shape. The auth reads no other scope.
+ * The Bouncer scopes each app's STS policy grants in production, generated from
+ * `services/sts/policy/web.yaml` and `ai-gateway.yaml` into `@kilocode/sts-contracts`. The auth
+ * reads no other scope.
  */
-export const BOUNCER_APP_SCOPES: Readonly<Record<BouncerCaller, readonly BouncerScope[]>> = {
-  'kilocode-app': ['bouncer:decide', 'bouncer:usage.write', 'bouncer:signup.decide'],
-  'kilocode-ai-gateway': ['bouncer:decide', 'bouncer:usage.write'],
-};
+export const BOUNCER_APP_SCOPES: Readonly<Record<BouncerCaller, readonly BouncerScope[]>> =
+  GENERATED_BOUNCER_APP_SCOPES;
 
 /** What the transport reports back to the auth: each STS mint answer, HTTP 2xx or not. */
 export type BouncerTransportHooks = {

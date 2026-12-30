@@ -1,8 +1,24 @@
 /**
  * Pure helpers shared with the policy parity tests. The CLI entry point writes the generated
- * policy and worker secret artifacts when run directly.
+ * policy, worker secret, and app policy grant artifacts when run directly.
  */
 export const WORKER_SECRET_POLICY_WORKLOADS: readonly string[];
+
+export const APP_POLICY_WORKLOADS: readonly {
+  readonly file: string;
+  readonly caller: string;
+}[];
+
+export interface AppPolicyGrants {
+  readonly webProductionSecretNames: readonly string[];
+  readonly bouncerAppScopes: Readonly<Record<string, readonly string[]>>;
+}
+
+export function deriveAppPolicyGrants(
+  policyDocuments: Readonly<Record<string, unknown>>
+): AppPolicyGrants;
+
+export function renderAppPolicyGrantsModule(grants: AppPolicyGrants): string;
 
 export interface WorkerSecretPolicyGrants {
   readonly baseSecrets: readonly string[];

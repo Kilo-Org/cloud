@@ -12,15 +12,14 @@ const policyDir = join(serviceRoot, 'policy');
 const catalogPath = join(serviceRoot, 'src/policy/cloudflare-catalog.json');
 const grantPresetsPath = join(serviceRoot, 'src/policy/grant-presets.json');
 const compiledPoliciesPath = join(serviceRoot, 'src/policy/compiled.generated.json');
-const workerSecretsPath = join(
-  serviceRoot,
-  '..',
-  '..',
-  'packages',
-  'sts-contracts',
-  'src',
-  'worker-secrets.generated.ts'
-);
+const stsContractsSourceDir = join(serviceRoot, '..', '..', 'packages', 'sts-contracts', 'src');
+const workerSecretsPath = join(stsContractsSourceDir, 'worker-secrets.generated.ts');
+const appPolicyGrantsPath = join(stsContractsSourceDir, 'app-policy-grants.generated.ts');
+
+export const APP_POLICY_WORKLOADS = [
+  { file: 'web.yaml', caller: 'kilocode-app' },
+  { file: 'ai-gateway.yaml', caller: 'kilocode-ai-gateway' },
+];
 
 export const WORKER_SECRET_POLICY_WORKLOADS = [
   'auto-routing',
@@ -126,6 +125,91 @@ export function deriveWorkerSecretPolicyGrants(policyDocuments) {
   return grants;
 }
 
+function bouncerScopes(scopes, label) {
+  return stringList(scopes, label).filter(scope => scope.startsWith('bouncer:'));
+}
+
+export function deriveAppPolicyGrants(policyDocuments) {
+  const documents = asObject(policyDocuments, 'policy documents');
+  const web = asObject(documents['web.yaml'], 'web.yaml');
+  const webEnvironmentGrants = asObject(web.environmentGrants ?? {}, 'web.yaml: environmentGrants');
+  const webProduction = asObject(
+    webEnvironmentGrants.production ?? {},
+    'web.yaml: environmentGrants.production'
+  );
+  const webProductionSecretNames = [
+    ...new Set(stringList(webProduction.secrets, 'web.yaml: environmentGrants.production.secrets')),
+  ].sort();
+  const bouncerAppScopes = {};
+  for (const { file, caller } of APP_POLICY_WORKLOADS) {
+    const document = asObject(documents[file], file);
+    const baseScopes = bouncerScopes(document.scopes, `${file}: scopes`);
+    if (baseScopes.length > 0) {
+      throw new Error(
+        `${file}: base scopes must not grant bouncer:* scopes (${baseScopes.join(', ')})`
+      );
+    }
+    const environmentGrants = asObject(
+      document.environmentGrants ?? {},
+      `${file}: environmentGrants`
+    );
+    for (const [environment, grant] of Object.entries(environmentGrants)) {
+      if (environment === 'production') continue;
+      const grantObject = asObject(grant, `${file}: environmentGrants.${environment}`);
+      const scopes = bouncerScopes(
+        grantObject.scopes,
+        `${file}: environmentGrants.${environment}.scopes`
+      );
+      if (scopes.length > 0) {
+        throw new Error(
+          `${file}: environmentGrants.${environment} must not grant bouncer:* scopes (${scopes.join(', ')})`
+        );
+      }
+    }
+    const production = asObject(
+      environmentGrants.production ?? {},
+      `${file}: environmentGrants.production`
+    );
+    const productionScopes = bouncerScopes(
+      production.scopes,
+      `${file}: environmentGrants.production.scopes`
+    );
+    bouncerAppScopes[caller] = productionScopes;
+  }
+  return { webProductionSecretNames, bouncerAppScopes };
+}
+
+export function renderAppPolicyGrantsModule(grants) {
+  const { webProductionSecretNames, bouncerAppScopes } = asObject(grants, 'app policy grants');
+  const secretNames = renderStringArray(
+    stringList(webProductionSecretNames, 'webProductionSecretNames'),
+    '',
+    'WEB_PRODUCTION_SECRET_NAMES'
+  );
+  const scopesObject = asObject(bouncerAppScopes, 'bouncerAppScopes');
+  const entries = APP_POLICY_WORKLOADS.map(
+    ({ caller }) =>
+      `  ${quote(caller)}: ${renderStringArray(
+        stringList(scopesObject[caller], `bouncerAppScopes.${caller}`),
+        '  ',
+        caller
+      )},`
+  );
+  return [
+    '/**',
+    ' * Generated from `services/sts/policy/*.yaml` by `services/sts/scripts/compile-policies.mjs`.',
+    ' * Do not edit by hand; run `pnpm --filter cloudflare-sts run compile:policies`.',
+    ' */',
+    '',
+    `export const WEB_PRODUCTION_SECRET_NAMES = ${secretNames} as const;`,
+    '',
+    'export const BOUNCER_APP_SCOPES = {',
+    entries.join('\n'),
+    '} as const;',
+    '',
+  ].join('\n');
+}
+
 export function renderWorkerSecretsModule(grants) {
   const allGrants = asObject(grants, 'worker secret policy grants');
   const indent = '    ';
@@ -189,6 +273,7 @@ async function compilePolicies() {
     workerSecretsPath,
     renderWorkerSecretsModule(deriveWorkerSecretPolicyGrants(documents))
   );
+  writeFileSync(appPolicyGrantsPath, renderAppPolicyGrantsModule(deriveAppPolicyGrants(documents)));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

@@ -17,6 +17,10 @@ import { STS_DENIED_PROBE_APL_EXCLUSION } from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
+import {
+  deriveAppPolicyGrants,
+  renderAppPolicyGrantsModule,
+} from '../../scripts/compile-policies.mjs';
 import { CLOUDFLARE_DEPLOY_PINS } from '../../src/constants';
 import { resolveWorkloadSecrets, type FolderCopy } from '../../src/bundle/resolve';
 import { IdentityVerifier, issuerForPolicyIdentity } from '../../src/identity/verify';
@@ -181,6 +185,25 @@ describe('policy files', () => {
 
   it('matches the compiled policies to the shipped YAML sources', () => {
     expect(compiledPolicies).toEqual(parsePolicySources(shippedPolicySources()));
+  });
+
+  it('keeps the generated app policy grants in sync with the shipped YAML sources', () => {
+    const grants = deriveAppPolicyGrants(parsePolicySources(shippedPolicySources()));
+    expect(
+      readFileSync(
+        join(repoRoot, 'packages/sts-contracts/src/app-policy-grants.generated.ts'),
+        'utf8'
+      )
+    ).toBe(renderAppPolicyGrantsModule(grants));
+  });
+
+  it('consumes the generated Bouncer app scopes from sts-contracts', () => {
+    const contract = readFileSync(
+      join(repoRoot, 'packages/web-shared/src/lib/bouncer/sts-auth-contract.ts'),
+      'utf8'
+    );
+    expect(contract).toContain("from '@kilocode/sts-contracts'");
+    expect(contract).not.toMatch(/'bouncer:[a-z.]+'/);
   });
 
   it('reads the private drift keys without taking ownership of the bouncer folder', () => {
@@ -423,6 +446,10 @@ environmentGrants:
       const workerSecretsRelative = 'packages/sts-contracts/src/worker-secrets.generated.ts';
       expect(readFileSync(join(root, workerSecretsRelative), 'utf8')).toEqual(
         readFileSync(join(repoRoot, workerSecretsRelative), 'utf8')
+      );
+      const appPolicyGrantsRelative = 'packages/sts-contracts/src/app-policy-grants.generated.ts';
+      expect(readFileSync(join(root, appPolicyGrantsRelative), 'utf8')).toEqual(
+        readFileSync(join(repoRoot, appPolicyGrantsRelative), 'utf8')
       );
     } finally {
       rmSync(root, { recursive: true, force: true });

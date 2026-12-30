@@ -255,13 +255,13 @@ describe('SkillsTab', () => {
   });
 
   it('batches multiple dropped skill ZIPs into one mutation with unique names', async () => {
-    mockMutations.createCustomSkills.mutateAsync.mockImplementation(async () => ({
+    mockMutations.createCustomSkills.mutateAsync.mockResolvedValueOnce({
       saved: true,
       results: [
         { ok: true, id: 'skill-2', name: 'new-skill-2' },
         { ok: true, id: 'skill-3', name: 'new-skill-3' },
       ],
-    }));
+    });
     const dom = installDom();
     try {
       const { createRoot } = await import('react-dom/client');

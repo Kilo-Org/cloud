@@ -36,7 +36,7 @@ export function resolveThinkingEffort(params: {
   modelOptions: readonly ModelVariantSource[];
   catalogLoaded: boolean;
 }): string | null {
-  const effort = params.thinkingEffort ?? null;
+  const effort = params.thinkingEffort || null;
   if (!effort || !params.catalogLoaded) return effort;
   return getModelVariants(params.modelOptions, params.modelSlug).includes(effort) ? effort : null;
 }

@@ -71,6 +71,19 @@ describe('model-variants', () => {
     }
   });
 
+  it('normalizes an empty-string effort to null in every catalog state', () => {
+    for (const catalogLoaded of [false, true]) {
+      expect(
+        resolveThinkingEffort({
+          thinkingEffort: '',
+          modelSlug: 'anthropic/claude-sonnet-4',
+          modelOptions,
+          catalogLoaded,
+        })
+      ).toBeNull();
+    }
+  });
+
   it('labels known and unknown variants', () => {
     expect(thinkingEffortLabel('xhigh')).toBe('Extra High');
     expect(thinkingEffortLabel('high')).toBe('High');

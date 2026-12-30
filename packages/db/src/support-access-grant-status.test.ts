@@ -1,9 +1,11 @@
 import { describe, expect, it } from '@jest/globals';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
+import { SUPPORT_ACCESS_ACTION_CLASS_SQL } from '@kilocode/app-shared/support';
 import {
   OPEN_SUPPORT_ACCESS_GRANT_STATUSES,
   SUPPORT_ACCESS_GRANT_STATUSES,
+  support_access_grant_events,
   support_access_grants,
   supportAccessGrantStatusInSql,
   type SupportAccessGrantStatus,
@@ -59,6 +61,21 @@ describe('support access grant status contract', () => {
     expect(openIndex?.config.unique).toBe(true);
     expect(sqlText(openIndex?.config.where as SQL | undefined)).toBe(
       `"support_access_grants"."status" IN ('pending', 'active')`
+    );
+  });
+
+  it('derives both action-class check constraints from the canonical action-class SQL', () => {
+    const grantCheck = getTableConfig(support_access_grants).checks.find(
+      check => check.name === 'support_access_grants_action_class_check'
+    );
+    expect(sqlText(grantCheck?.value as SQL | undefined)).toBe(
+      `"support_access_grants"."action_class" IN (${SUPPORT_ACCESS_ACTION_CLASS_SQL})`
+    );
+    const eventCheck = getTableConfig(support_access_grant_events).checks.find(
+      check => check.name === 'support_access_grant_events_action_class_check'
+    );
+    expect(sqlText(eventCheck?.value as SQL | undefined)).toBe(
+      `"support_access_grant_events"."action_class" IN (${SUPPORT_ACCESS_ACTION_CLASS_SQL})`
     );
   });
 });

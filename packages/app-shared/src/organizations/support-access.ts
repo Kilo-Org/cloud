@@ -23,3 +23,14 @@ export type SupportAccessReason = (typeof SUPPORT_ACCESS_REASONS)[number];
 export function isSupportAccessReason(value: unknown): value is SupportAccessReason {
   return typeof value === 'string' && (SUPPORT_ACCESS_REASONS as readonly string[]).includes(value);
 }
+
+export const SUPPORT_ACCESS_ACTION_CLASSES = ['support_read', 'support_write'] as const;
+
+export type SupportAccessActionClass = (typeof SUPPORT_ACCESS_ACTION_CLASSES)[number];
+
+function actionClassSqlList(actionClasses: readonly SupportAccessActionClass[]): string {
+  return actionClasses.map(actionClass => `'${actionClass}'`).join(', ');
+}
+
+/** SQL list literal derived from the canonical action-class list. */
+export const SUPPORT_ACCESS_ACTION_CLASS_SQL = actionClassSqlList(SUPPORT_ACCESS_ACTION_CLASSES);

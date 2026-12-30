@@ -48,6 +48,8 @@ jest.mock('@/lib/trpc/utils', () => {
         pathKey: () => [['organizations']],
         update: proc(['organizations', 'update']),
         withMembers: proc(['organizations', 'withMembers']),
+        getSummary: proc(['organizations', 'getSummary']),
+        getPaymentSummary: proc(['organizations', 'getPaymentSummary']),
         members: {
           listPublic: proc(['organizations', 'members', 'listPublic']),
         },
@@ -246,6 +248,22 @@ const organizationMembersQueryKey = [
   ['organizations', 'withMembers'],
   { input: { organizationId: 'org-1' }, type: 'query' },
 ];
+const organizationSummaryQueryKey = [
+  ['organizations', 'getSummary'],
+  { input: { organizationId: 'org-1' }, type: 'query' },
+];
+const organizationPaymentSummaryQueryKey = [
+  ['organizations', 'getPaymentSummary'],
+  { input: { organizationId: 'org-1' }, type: 'query' },
+];
+const otherOrganizationSummaryQueryKey = [
+  ['organizations', 'getSummary'],
+  { input: { organizationId: 'org-2' }, type: 'query' },
+];
+const otherOrganizationPaymentSummaryQueryKey = [
+  ['organizations', 'getPaymentSummary'],
+  { input: { organizationId: 'org-2' }, type: 'query' },
+];
 const organizationGitHubInstallationsQueryKey = [
   ['githubApps', 'listOrganizationInstallations'],
   { input: { organizationId: 'org-1' }, type: 'query' },
@@ -393,10 +411,14 @@ describe('admin organization mutation cache invalidation', () => {
     expectNoLegacyOrganizationKeys();
   });
 
-  it('invalidates canonical member and admin list queries after deleting an organization', () => {
+  it('invalidates member, summary, and admin list queries after deleting an organization', () => {
     seedQuery(organizationMembersQueryKey);
     seedQuery(otherOrganizationMembersQueryKey);
     seedQuery(adminListQueryKey);
+    seedQuery(organizationSummaryQueryKey);
+    seedQuery(organizationPaymentSummaryQueryKey);
+    seedQuery(otherOrganizationSummaryQueryKey);
+    seedQuery(otherOrganizationPaymentSummaryQueryKey);
     const mutation = readMutationOptions(() => adminHooks.useDeleteOrganization());
 
     mutation.onSuccess?.(undefined, { organizationId: 'org-1' });
@@ -404,11 +426,20 @@ describe('admin organization mutation cache invalidation', () => {
     expect(invalidatedKeys()).toEqual(
       expect.arrayContaining([
         [['organizations', 'withMembers'], { input: { organizationId: 'org-1' }, type: 'query' }],
+        [['organizations', 'getSummary'], { input: { organizationId: 'org-1' }, type: 'query' }],
+        [
+          ['organizations', 'getPaymentSummary'],
+          { input: { organizationId: 'org-1' }, type: 'query' },
+        ],
         [['organizations', 'admin', 'list']],
       ])
     );
     expectQueryInvalidated(organizationMembersQueryKey);
+    expectQueryInvalidated(organizationSummaryQueryKey);
+    expectQueryInvalidated(organizationPaymentSummaryQueryKey);
     expectQueryNotInvalidated(otherOrganizationMembersQueryKey);
+    expectQueryNotInvalidated(otherOrganizationSummaryQueryKey);
+    expectQueryNotInvalidated(otherOrganizationPaymentSummaryQueryKey);
     expectQueryInvalidated(adminListQueryKey);
     expectNoLegacyOrganizationKeys();
   });
@@ -444,6 +475,10 @@ describe('admin organization mutation cache invalidation', () => {
       const seededKeys = [
         organizationMembersQueryKey,
         otherOrganizationMembersQueryKey,
+        organizationSummaryQueryKey,
+        organizationPaymentSummaryQueryKey,
+        otherOrganizationSummaryQueryKey,
+        otherOrganizationPaymentSummaryQueryKey,
         organizationDetailsQueryKey,
         otherOrganizationDetailsQueryKey,
         adminListQueryKey,
@@ -465,6 +500,8 @@ describe('admin organization mutation cache invalidation', () => {
 
       for (const key of [
         organizationMembersQueryKey,
+        organizationSummaryQueryKey,
+        organizationPaymentSummaryQueryKey,
         organizationDetailsQueryKey,
         adminListQueryKey,
         organizationCreditsQueryKey,
@@ -477,6 +514,8 @@ describe('admin organization mutation cache invalidation', () => {
       }
       for (const key of [
         otherOrganizationMembersQueryKey,
+        otherOrganizationSummaryQueryKey,
+        otherOrganizationPaymentSummaryQueryKey,
         otherOrganizationDetailsQueryKey,
         organizationTrialStatusQueryKey,
         organizationSeatsQueryKey,

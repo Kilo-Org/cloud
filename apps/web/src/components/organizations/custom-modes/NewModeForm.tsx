@@ -5,7 +5,7 @@ import {
   useClearOrganizationAutoRoute,
   useCreateOrganizationMode,
   useOrganizationModes,
-  useOrganizationWithMembers,
+  useOrganizationSummary,
   useSetOrganizationAutoRoute,
 } from '@/app/api/organizations/hooks';
 import { ModeForm, type ModeFormData } from './ModeForm';
@@ -41,7 +41,7 @@ export function NewModeForm({
   const setRouteMutation = useSetOrganizationAutoRoute();
   const clearRouteMutation = useClearOrganizationAutoRoute();
   const { data: modesData } = useOrganizationModes(organizationId);
-  const { data: organizationData } = useOrganizationWithMembers(organizationId);
+  const { data: organizationData } = useOrganizationSummary(organizationId);
 
   // Check if we're editing a default mode (from prop or search params)
   const defaultModeSlug = propDefaultModeSlug || searchParams.get('defaultMode');

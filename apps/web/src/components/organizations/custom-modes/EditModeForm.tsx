@@ -5,7 +5,7 @@ import {
   useUpdateOrganizationMode,
   useOrganizationModes,
   useDeleteOrganizationMode,
-  useOrganizationWithMembers,
+  useOrganizationSummary,
 } from '@/app/api/organizations/hooks';
 import { ModeForm, type ModeFormData } from './ModeForm';
 import { LoadingCard } from '@/components/LoadingCard';
@@ -84,7 +84,7 @@ export function EditModeForm({
   const updateMutation = useUpdateOrganizationMode();
   const deleteMutation = useDeleteOrganizationMode();
   const { data: organizationData, isLoading: isOrganizationLoading } =
-    useOrganizationWithMembers(organizationId);
+    useOrganizationSummary(organizationId);
   const currentRouteModel = defaultModeSlug
     ? getOrganizationAutoRoute(organizationData?.settings, defaultModeSlug)
     : data?.mode

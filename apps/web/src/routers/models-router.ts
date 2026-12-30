@@ -9,6 +9,7 @@ import {
 } from '@kilocode/web-shared/lib/trpc/init';
 import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { getPreferredModels } from '@kilocode/web-shared/lib/ai-gateway/preferred-models';
+import { getLatestAliasTargets } from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
 import { getPersonalModelList } from '@kilocode/web-shared/lib/ai-gateway/handlers/models';
 import { loadOrganizationModelCatalog } from '@kilocode/web-shared/lib/ai-gateway/handlers/organization-model-catalog';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
@@ -56,6 +57,33 @@ async function loadSelectorList(
 
 export const modelsRouter = createTRPCRouter({
   preferred: baseProcedure.query(() => getPreferredModels()),
+
+  /**
+   * The stored target slug for gateway alias IDs. Custom-router clients only
+   * need this narrow mapping to explain a pin that lags the current alias
+   * target; the full model catalog, policy context, and BYOK settings are not
+   * involved.
+   */
+  aliasTargets: baseProcedure
+    .input(
+      z
+        .object({
+          aliases: z.array(z.string()).optional(),
+        })
+        .optional()
+    )
+    .output(z.record(z.string(), z.string()))
+    .query(async ({ input }) => {
+      const stored = await getLatestAliasTargets();
+      const requested = input?.aliases;
+      const ids = requested ? [...new Set(requested)] : [...stored.keys()];
+      const targets: Record<string, string> = {};
+      for (const alias of ids) {
+        const target = stored.get(alias)?.target;
+        if (target !== undefined) targets[alias] = target;
+      }
+      return targets;
+    }),
 
   list: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.modelsRead })

@@ -30,7 +30,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
-import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
+import { useModelAliasTargets } from '@/lib/hooks/use-openrouter-models';
 import {
   deleteOrganizationCustomRouter,
   refreshOrganizationCustomRouters,
@@ -181,19 +181,29 @@ export function AutoRoutingPanel({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const refreshRequestRef = useRef(0);
 
-  const hasAliasEntry = routers.some(router =>
-    router.entries.some(
-      entry => entry.entry.kind === 'gateway' && entry.entry.model.startsWith('~')
-    )
+  const aliasIds = useMemo(
+    () =>
+      [
+        ...new Set(
+          routers.flatMap(router =>
+            router.entries.flatMap(entry =>
+              entry.entry.kind === 'gateway' && entry.entry.model.startsWith('~')
+                ? [entry.entry.model]
+                : []
+            )
+          )
+        ),
+      ].sort(),
+    [routers]
   );
-  const modelsQuery = useModelSelectorList(organizationId, hasAliasEntry);
+  const aliasTargetsQuery = useModelAliasTargets(aliasIds);
   const aliasTargets = useMemo(() => {
     const targets = new Map<string, string>();
-    for (const model of modelsQuery.data?.data ?? []) {
-      if (model.alias_target !== undefined) targets.set(model.id, model.alias_target);
+    for (const [alias, target] of Object.entries(aliasTargetsQuery.data ?? {})) {
+      targets.set(alias, target);
     }
     return targets;
-  }, [modelsQuery.data]);
+  }, [aliasTargetsQuery.data]);
 
   const savedMode = mode.configuredMode ?? 'inherit';
   const modeSaving = modeFeedback.status === 'pending';

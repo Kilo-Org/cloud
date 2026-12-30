@@ -9,6 +9,7 @@ import { TRPCError } from '@trpc/server';
 
 const mockGetEnhancedOpenRouterModels = jest.fn();
 const mockGetPreferredModels = jest.fn();
+const mockGetLatestAliasTargets = jest.fn();
 const mockGetCustomPricingConfig = jest.fn();
 const mockRequestCountryCode = jest.fn();
 const mockGetPersonalModelList = jest.fn();
@@ -22,6 +23,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/preferred-models', () => ({
   getPreferredModels: (...args: unknown[]) => mockGetPreferredModels(...args),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets', () => ({
+  getLatestAliasTargets: (...args: unknown[]) => mockGetLatestAliasTargets(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
   getCustomPricingConfig: (...args: unknown[]) => mockGetCustomPricingConfig(...args),
@@ -66,6 +70,7 @@ beforeAll(async () => {
 beforeEach(() => {
   jest.clearAllMocks();
   mockGetPreferredModels.mockResolvedValue([]);
+  mockGetLatestAliasTargets.mockResolvedValue(new Map());
   mockGetCustomPricingConfig.mockReturnValue({ free_models: [], expensive_models: [] });
   mockRequestCountryCode.mockReturnValue(null);
   mockAddAutoRoutingModels.mockImplementation(async (data: unknown[]) => data);
@@ -199,6 +204,50 @@ describe('modelsRouter.list', () => {
 
     const empty = await caller().list({ query: 'nonexistent-model' });
     expect(empty).toEqual([]);
+  });
+});
+
+describe('modelsRouter.aliasTargets', () => {
+  it('returns every stored alias target when no aliases are requested', async () => {
+    mockGetLatestAliasTargets.mockResolvedValue(
+      new Map([
+        ['~vendor/model-latest', { alias: '~vendor/model-latest', target: 'vendor/model-2' }],
+        [
+          '~vendor/other-latest',
+          {
+            alias: '~vendor/other-latest',
+            target: 'vendor/other-1',
+            pending: { target: 'vendor/other-2', effective_at: '2026-12-31T00:00:00.000Z' },
+          },
+        ],
+      ])
+    );
+
+    await expect(caller().aliasTargets()).resolves.toEqual({
+      '~vendor/model-latest': 'vendor/model-2',
+      '~vendor/other-latest': 'vendor/other-1',
+    });
+    expect(mockGetLatestAliasTargets).toHaveBeenCalledTimes(1);
+    expect(mockLoadAvailableModelsForOrganization).not.toHaveBeenCalled();
+    expect(mockGetPersonalModelList).not.toHaveBeenCalled();
+    expect(mockResolveOrganizationAccess).not.toHaveBeenCalled();
+  });
+
+  it('returns only requested known aliases and omits unknown ids', async () => {
+    mockGetLatestAliasTargets.mockResolvedValue(
+      new Map([
+        ['~vendor/model-latest', { alias: '~vendor/model-latest', target: 'vendor/model-2' }],
+        ['~vendor/other-latest', { alias: '~vendor/other-latest', target: 'vendor/other-1' }],
+      ])
+    );
+
+    await expect(
+      caller().aliasTargets({
+        aliases: ['~vendor/model-latest', '~vendor/missing', '~vendor/model-latest'],
+      })
+    ).resolves.toEqual({ '~vendor/model-latest': 'vendor/model-2' });
+    expect(mockLoadAvailableModelsForOrganization).not.toHaveBeenCalled();
+    expect(mockGetPersonalModelList).not.toHaveBeenCalled();
   });
 });
 

@@ -77,6 +77,20 @@ export function useModelSelectorList(
   };
 }
 
+/**
+ * The stored target slug of gateway alias IDs. Alias IDs are expected to be
+ * sorted and deduplicated by the caller so the query key stays stable.
+ */
+export function useModelAliasTargets(aliasIds: readonly string[]) {
+  const trpc = useTRPC();
+  return useQuery({
+    ...trpc.models.aliasTargets.queryOptions(
+      { aliases: [...aliasIds] },
+      { enabled: aliasIds.length > 0 }
+    ),
+  });
+}
+
 export function useCloudAgentModelSelectorList({
   organizationId,
   enabled,

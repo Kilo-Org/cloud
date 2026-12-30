@@ -344,12 +344,15 @@ describe('optional telemetry lifecycle', () => {
     vi.useRealTimers();
   });
 
-  it('does not initialize SDKs when resume is superseded', async () => {
+  it('does not initialize SDKs when a discard-path resume is superseded', async () => {
     const mod = await loadPostHogWithGate();
     vi.useFakeTimers();
 
-    // Pre-set the decision so allowsOptional() returns true.
+    // Build a live optional-consent client so mounting with consent off tears
+    // it down first and enters the discard-path resume with its 110 ms wait.
     mod.ctrl.setTelemetryDecision('test', true);
+    mod.initPostHog();
+    hoisted.holder.options = undefined;
 
     type GateState = Parameters<typeof mod.useAnalyticsConsentGate>[0];
     function GateWrapper(props: GateState): null {
@@ -365,18 +368,25 @@ describe('optional telemetry lifecycle', () => {
         needsConsent: false,
         email: 'test@example.com',
         accountId: 'test',
-        optionalConsent: true,
+        optionalConsent: false,
       })
     );
     await act(async () => {
       await Promise.resolve();
     });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(hoisted.storage.purgePostHogPersistence).toHaveBeenCalledTimes(1);
+    expect(hoisted.storage.unsealPostHogStorage).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(1);
 
     // Bump the epoch while resumePostHog is waiting on its 110 ms timer.
-    mod.ctrl.setTelemetryDecision('test', false);
+    mod.ctrl.setTelemetryDecision('test', true);
 
     // Advance past the 110 ms debounce in resumePostHog.
     await vi.advanceTimersByTimeAsync(110);
+    await Promise.resolve();
+    await Promise.resolve();
 
     expect(hoisted.holder.options).toBeUndefined();
     expect(hoisted.appsFlyer.setConsentData).not.toHaveBeenCalled();
@@ -1278,6 +1288,8 @@ describe('cold start keeps SDK storage', () => {
 
     // A seal is what lets the purge delete the files the SDK reads at init.
     expect(hoisted.storage.sealPostHogStorage).not.toHaveBeenCalled();
+    expect(hoisted.storage.purgePostHogPersistence).not.toHaveBeenCalled();
+    expect(hoisted.storage.unsealPostHogStorage).not.toHaveBeenCalled();
     expect(hoisted.holder.options?.customStorage).toBe(hoisted.storage.posthogCustomStorage);
     expect(mod.ctrl.allowsOptional()).toBe(true);
 

@@ -114,6 +114,14 @@ const readyListeners = new Set<() => void>();
 // tail at call time.  Discards that begin after resume are not waited on.
 let discardChain: Promise<void> = Promise.resolve();
 
+// Number of discards that have started, and the count whose debounce+purge
+// sequence has already been resumed. Taking a snapshot at resume entry lets a
+// cold start (or a repeat resume) skip work that only exists to drain a prior
+// discard, while a discard that begins mid-resume stays pending for the next
+// resume.
+let discardCount = 0;
+let resumedDiscardCount = 0;
+
 /** True when `initPostHog` has created the client.  Layout-drain uses
  *  this to defer `takeStartupTimings` until capture can succeed. */
 export function isPostHogReady(): boolean {
@@ -423,6 +431,7 @@ export function wrapPostHogFetchForTests(wrap: (fetch: PostHogFetch) => PostHogF
 // oxlint-disable-next-line require-await -- await is inside the IIFE
 export async function discardPostHog(): Promise<void> {
   sealPostHogStorage();
+  discardCount += 1;
 
   const completion = (async () => {
     const c = client;
@@ -475,7 +484,15 @@ export async function discardPostHog(): Promise<void> {
  * rejected before the new client is allowed to write.
  */
 export async function resumePostHog(): Promise<void> {
-  await discardChain;
+  // Snapshot both the discard count and chain tail synchronously at call time,
+  // before any await. A cold start has nothing to drain; a discard that begins
+  // after this point must be handled by a later resume.
+  const pendingDiscardCount = discardCount;
+  const pendingChain = discardChain;
+  if (pendingDiscardCount === resumedDiscardCount) {
+    return;
+  }
+  await pendingChain;
   // Wait for the SDK's 100 ms persistence debounce. The sealed sink drops the
   // old client's scheduled write. Purge then removes its stale on-disk queue
   // before a new client can preload it.
@@ -484,6 +501,8 @@ export async function resumePostHog(): Promise<void> {
   });
   await purgePostHogPersistence();
   unsealPostHogStorage();
+  // Mark resumed only after unseal succeeds so a purge failure is retried.
+  resumedDiscardCount = Math.max(resumedDiscardCount, pendingDiscardCount);
 }
 
 /**

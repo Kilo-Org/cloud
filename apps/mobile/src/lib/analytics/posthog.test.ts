@@ -647,8 +647,32 @@ describe('resumePostHog', () => {
     vi.useRealTimers();
   });
 
-  it('returns a Promise and unseals storage after the 110 ms debounce', async () => {
+  it('cold start resumes without a timer, purge, or unseal', async () => {
     const { resumePostHog } = await loadModule();
+    const promise = resumePostHog();
+    expect(promise).toBeInstanceOf(Promise);
+
+    let settled = false;
+    const track = async () => {
+      await promise;
+      settled = true;
+    };
+    void track();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(settled).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(hoisted.storage.purgePostHogPersistence).not.toHaveBeenCalled();
+    expect(hoisted.storage.unsealPostHogStorage).not.toHaveBeenCalled();
+    await promise;
+  });
+
+  it('unseals storage after the 110 ms debounce for a discarded client', async () => {
+    const { initPostHog, discardPostHog, resumePostHog } = await loadModule();
+    initPostHog();
+    await discardPostHog();
+
     const promise = resumePostHog();
     expect(promise).toBeInstanceOf(Promise);
     expect(hoisted.storage.unsealPostHogStorage).not.toHaveBeenCalled();
@@ -656,8 +680,39 @@ describe('resumePostHog', () => {
     // continuation), then the 110 ms setTimeout, then the microtask from the
     // resolved setTimeout promise, so unsealPostHogStorage runs synchronously.
     await vi.advanceTimersByTimeAsync(110);
+    expect(hoisted.storage.purgePostHogPersistence).toHaveBeenCalledTimes(1);
     expect(hoisted.storage.unsealPostHogStorage).toHaveBeenCalledTimes(1);
     await promise;
+  });
+
+  it('skips the debounce after a discard has already been resumed', async () => {
+    const { initPostHog, discardPostHog, resumePostHog } = await loadModule();
+    initPostHog();
+    await discardPostHog();
+
+    const firstResume = resumePostHog();
+    await vi.advanceTimersByTimeAsync(110);
+    await firstResume;
+    expect(hoisted.storage.unsealPostHogStorage).toHaveBeenCalledTimes(1);
+
+    hoisted.storage.purgePostHogPersistence.mockClear();
+    hoisted.storage.unsealPostHogStorage.mockClear();
+
+    const secondResume = resumePostHog();
+    let settled = false;
+    const track = async () => {
+      await secondResume;
+      settled = true;
+    };
+    void track();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(settled).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(hoisted.storage.purgePostHogPersistence).not.toHaveBeenCalled();
+    expect(hoisted.storage.unsealPostHogStorage).not.toHaveBeenCalled();
+    await secondResume;
   });
 
   it('awaits active discard before unsealing', async () => {
@@ -689,7 +744,9 @@ describe('resumePostHog', () => {
   it('awaits async purge before unsealing storage', async () => {
     const purgeGate = Promise.withResolvers<undefined>();
     hoisted.storage.purgePostHogPersistence.mockImplementationOnce(() => purgeGate.promise);
-    const { resumePostHog } = await loadModule();
+    const { initPostHog, discardPostHog, resumePostHog } = await loadModule();
+    initPostHog();
+    await discardPostHog();
     const promise = resumePostHog();
 
     await vi.advanceTimersByTimeAsync(110);
@@ -698,6 +755,26 @@ describe('resumePostHog', () => {
 
     purgeGate.resolve(undefined);
     await promise;
+    expect(hoisted.storage.unsealPostHogStorage).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries the full sequence after a purge failure instead of marking resumed', async () => {
+    hoisted.storage.purgePostHogPersistence.mockRejectedValueOnce(new Error('disk busy'));
+    const { initPostHog, discardPostHog, resumePostHog } = await loadModule();
+    initPostHog();
+    await discardPostHog();
+
+    const failedResume = resumePostHog();
+    const rejection = expect(failedResume).rejects.toThrow('disk busy');
+    await vi.advanceTimersByTimeAsync(110);
+    await rejection;
+    expect(hoisted.storage.purgePostHogPersistence).toHaveBeenCalledTimes(1);
+    expect(hoisted.storage.unsealPostHogStorage).not.toHaveBeenCalled();
+
+    const retryResume = resumePostHog();
+    await vi.advanceTimersByTimeAsync(110);
+    await retryResume;
+    expect(hoisted.storage.purgePostHogPersistence).toHaveBeenCalledTimes(2);
     expect(hoisted.storage.unsealPostHogStorage).toHaveBeenCalledTimes(1);
   });
 });
@@ -786,6 +863,16 @@ describe('discard serialization', () => {
     // Clean up: resolve the second discard.
     optOut.resolve(undefined);
     await secondDiscard;
+
+    // The discard that began after the first resume still needs a full
+    // debounce, purge, and unseal on the next resume.
+    hoisted.storage.purgePostHogPersistence.mockClear();
+    hoisted.storage.unsealPostHogStorage.mockClear();
+    const nextResume = resumePostHog();
+    await vi.advanceTimersByTimeAsync(110);
+    await nextResume;
+    expect(hoisted.storage.purgePostHogPersistence).toHaveBeenCalledTimes(1);
+    expect(hoisted.storage.unsealPostHogStorage).toHaveBeenCalledTimes(1);
   });
 
   it('rapid off-then-on creates a working non-opted-out client', async () => {

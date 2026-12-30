@@ -115,30 +115,50 @@ function normalizeCursorTimestamp(value: string): string {
   return `${date}T${time}${sign}${hours}:${minutes}`;
 }
 
+function isPostgresSupportedOffset(value: string): boolean {
+  const match = /([+-])(\d{2}):?(\d{2})?$/.exec(value);
+  if (!match) return true;
+  const hours = Number(match[2]);
+  const minutes = Number(match[3] ?? '0');
+  return hours < 15 || (hours === 15 && minutes <= 59);
+}
+
 export const SecurityAgentAuditReportFindingEventsCursorSchema = z.object({
   effectiveAt: z
     .string()
     .min(1)
     .max(64)
     .transform(normalizeCursorTimestamp)
-    .pipe(z.iso.datetime({ offset: true })),
+    .pipe(z.iso.datetime({ offset: true }))
+    .refine(isPostgresSupportedOffset, 'Cursor timestamp offset must be within ±15:59'),
   id: z.guid(),
 });
 
-export const SecurityAgentAuditReportFindingEventsInputSchema = z.object({
-  findingId: z.guid(),
-  startDate: DateOnlySchema.optional(),
-  endDate: DateOnlySchema.optional(),
-  dataThrough: z
-    .string()
-    .min(1)
-    .max(64)
-    .transform(normalizeCursorTimestamp)
-    .pipe(z.iso.datetime({ offset: true }))
-    .optional(),
-  cursor: SecurityAgentAuditReportFindingEventsCursorSchema.optional(),
-  limit: z.number().int().min(1).optional(),
-});
+export const SecurityAgentAuditReportFindingEventsInputSchema = z
+  .object({
+    findingId: z.guid(),
+    startDate: DateOnlySchema.optional(),
+    endDate: DateOnlySchema.optional(),
+    dataThrough: z
+      .string()
+      .min(1)
+      .max(64)
+      .transform(normalizeCursorTimestamp)
+      .pipe(z.iso.datetime({ offset: true }))
+      .refine(isPostgresSupportedOffset, 'Timestamp offset must be within ±15:59')
+      .optional(),
+    cursor: SecurityAgentAuditReportFindingEventsCursorSchema.optional(),
+    limit: z.number().int().min(1).optional(),
+  })
+  .superRefine((input, ctx) => {
+    if (input.cursor !== undefined && input.dataThrough === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['dataThrough'],
+        message: 'dataThrough is required when cursor is provided',
+      });
+    }
+  });
 
 export type SecurityAgentAuditReportFindingEventsInput = z.infer<
   typeof SecurityAgentAuditReportFindingEventsInputSchema
@@ -685,13 +705,119 @@ async function queryAuditReportSummary(
     owner.type === 'user'
       ? sql`${security_findings.owned_by_user_id} = ${owner.id}`
       : sql`${security_findings.owned_by_organization_id} = ${owner.id}`;
+  const auditOwnerCondition =
+    owner.type === 'user'
+      ? sql`${security_audit_log.owned_by_user_id} = ${owner.id}`
+      : sql`${security_audit_log.owned_by_organization_id} = ${owner.id}`;
+  const stateFilterActive = filters.state !== undefined;
+  const periodRowStateFields = stateFilterActive
+    ? sql`,
+          CASE
+            WHEN jsonb_typeof(${security_audit_log.finding_snapshot} -> 'status') = 'string'
+              THEN NULLIF(${security_audit_log.finding_snapshot} ->> 'status', '')
+            ELSE NULL
+          END AS status,
+          CASE
+            WHEN jsonb_typeof(${security_audit_log.finding_snapshot} -> 'canonical_finding_id') = 'string'
+              THEN NULLIF(${security_audit_log.finding_snapshot} ->> 'canonical_finding_id', '')
+            ELSE NULL
+          END AS canonical_finding_id`
+    : sql``;
+  const latestSnapshotStateFields = stateFilterActive
+    ? sql`,
+          status,
+          canonical_finding_id`
+    : sql``;
+  const findingAggregatesTrailing = stateFilterActive
+    ? sql`,
+      cutoff_state AS (
+        SELECT
+          ${findingId} AS finding_id,
+          (
+            array_agg(
+              NULLIF(${security_audit_log.finding_snapshot} ->> 'status', '')
+              ORDER BY ${effectiveAt} DESC, ${security_audit_log.created_at} DESC, ${security_audit_log.id} DESC
+            ) FILTER (
+              WHERE jsonb_typeof(${security_audit_log.finding_snapshot} -> 'status') = 'string'
+                AND NULLIF(${security_audit_log.finding_snapshot} ->> 'status', '') IS NOT NULL
+            )
+          )[1] AS status,
+          (
+            array_agg(
+              NULLIF(${security_audit_log.finding_snapshot} ->> 'canonical_finding_id', '')
+              ORDER BY ${effectiveAt} DESC, ${security_audit_log.created_at} DESC, ${security_audit_log.id} DESC
+            ) FILTER (
+              WHERE jsonb_typeof(${security_audit_log.finding_snapshot} -> 'canonical_finding_id') = 'string'
+                AND NULLIF(${security_audit_log.finding_snapshot} ->> 'canonical_finding_id', '') IS NOT NULL
+            )
+          )[1] AS canonical_finding_id,
+          coalesce(
+            bool_or(${security_audit_log.action} = ${SecurityAuditLogAction.FindingDeleted}),
+            false
+          ) AS deleted
+        FROM ${security_audit_log}
+        JOIN finding_aggregates ON finding_aggregates.finding_id = ${findingId}
+        WHERE ${and(
+          auditOwnerCondition,
+          inArray(security_audit_log.action, [...REPORTABLE_SECURITY_FINDING_AUDIT_ACTIONS]),
+          or(
+            isNotNull(security_audit_log.finding_id),
+            eq(security_audit_log.resource_type, 'security_finding')
+          ),
+          lte(effectiveAt, reportDataThroughSql()),
+          lte(security_audit_log.created_at, reportDataThroughSql())
+        )}
+        GROUP BY 1
+      ),`
+    : sql`,`;
+  const descriptorStateFields = stateFilterActive
+    ? sql`,
+          coalesce(cutoff_state.deleted, false) AS cutoff_deleted,
+          coalesce(
+            cutoff_state.status,
+            CASE
+              WHEN latest_snapshot.finding_id IS NOT NULL THEN latest_snapshot.status
+              ELSE NULLIF(${security_findings.status}, '')
+            END
+          ) AS state_status,
+          coalesce(
+            cutoff_state.canonical_finding_id,
+            CASE
+              WHEN latest_snapshot.finding_id IS NOT NULL THEN latest_snapshot.canonical_finding_id
+              ELSE NULL
+            END
+          ) AS state_canonical_finding_id`
+    : sql``;
+  const descriptorStateJoin = stateFilterActive
+    ? sql`
+        LEFT JOIN cutoff_state ON cutoff_state.finding_id = finding_aggregates.finding_id`
+    : sql``;
+  const normalizedStateField = stateFilterActive
+    ? sql`,
+          CASE
+            WHEN cutoff_deleted THEN 'deleted'
+            WHEN state_canonical_finding_id IS NOT NULL THEN 'superseded'
+            WHEN state_status = 'open' THEN 'open'
+            WHEN state_status = 'fixed' THEN 'fixed'
+            WHEN state_status IN ('ignored', 'dismissed') THEN 'dismissed'
+            ELSE 'unknown'
+          END AS display_state`
+    : sql``;
   const severityFilter = filters.severity
     ? sql`descriptors.severity = ${filters.severity}`
     : undefined;
   const repositoryFilter = filters.repoFullName
     ? sql`descriptors.repository = ${filters.repoFullName}`
     : undefined;
-  const filterConditions = [severityFilter, repositoryFilter].filter(
+  const stateFilter =
+    filters.state === undefined
+      ? undefined
+      : filters.state === 'closed'
+        ? sql`descriptors.display_state IN ('fixed', 'dismissed')`
+        : filters.state === 'ignored'
+          ? sql`descriptors.display_state = 'dismissed'`
+          : sql`descriptors.display_state = ${filters.state}`;
+  const filterConditions = [severityFilter, repositoryFilter, stateFilter].filter(
     (condition): condition is NonNullable<typeof condition> => condition !== undefined
   );
 
@@ -702,7 +828,7 @@ async function queryAuditReportSummary(
           ${findingId} AS finding_id,
           ${effectiveAt} AS effective_at,
           ${security_audit_log.id} AS id,
-          (${security_audit_log.finding_snapshot} IS NOT NULL) AS has_snapshot,
+          (${security_audit_log.finding_snapshot} IS NOT NULL AND jsonb_typeof(${security_audit_log.finding_snapshot}) = 'object') AS has_snapshot,
           (${security_audit_log.finding_snapshot} ? 'repo_full_name') AS has_repo_full_name,
           CASE
             WHEN jsonb_typeof(${security_audit_log.finding_snapshot} -> 'repo_full_name') = 'string'
@@ -720,7 +846,7 @@ async function queryAuditReportSummary(
             WHEN jsonb_typeof(${security_audit_log.finding_snapshot} -> 'severity') = 'string'
               THEN NULLIF(${security_audit_log.finding_snapshot} ->> 'severity', '')
             ELSE NULL
-          END AS severity
+          END AS severity${periodRowStateFields}
         FROM ${security_audit_log}
         WHERE ${and(...baseReportConditions(owner, period))}
       ),
@@ -732,7 +858,7 @@ async function queryAuditReportSummary(
           has_title,
           title,
           has_severity,
-          severity
+          severity${latestSnapshotStateFields}
         FROM period_rows
         WHERE has_snapshot
         ORDER BY finding_id, effective_at DESC, id DESC
@@ -744,7 +870,7 @@ async function queryAuditReportSummary(
           min(effective_at) AS first_occurred_at
         FROM period_rows
         GROUP BY finding_id
-      ),
+      )${findingAggregatesTrailing}
       descriptors AS (
         SELECT
           finding_aggregates.finding_id,
@@ -764,9 +890,9 @@ async function queryAuditReportSummary(
             ELSE NULLIF(${security_findings.severity}, '')
           END AS descriptor_severity,
           finding_aggregates.event_count,
-          finding_aggregates.first_occurred_at
+          finding_aggregates.first_occurred_at${descriptorStateFields}
         FROM finding_aggregates
-        LEFT JOIN latest_snapshot ON latest_snapshot.finding_id = finding_aggregates.finding_id
+        LEFT JOIN latest_snapshot ON latest_snapshot.finding_id = finding_aggregates.finding_id${descriptorStateJoin}
         LEFT JOIN ${security_findings}
           ON ${security_findings.id} = finding_aggregates.finding_id::uuid
           AND ${currentOwnerCondition}
@@ -782,7 +908,7 @@ async function queryAuditReportSummary(
             ELSE 'unknown'
           END AS severity,
           event_count,
-          first_occurred_at
+          first_occurred_at${normalizedStateField}
         FROM descriptors
       ),
       filtered AS (

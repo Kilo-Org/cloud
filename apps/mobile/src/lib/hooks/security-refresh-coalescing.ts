@@ -114,6 +114,8 @@ function personalRecoveryMetadataKeys(trpc: ReturnType<typeof useTRPC>): (readon
     agent.listActiveCommands.queryKey(),
     agent.getOrphanedRepositories.queryKey(),
     agent.getAuditReport.queryKey(),
+    agent.getAuditReportSummary.queryKey(),
+    agent.getAuditReportFindingEvents.queryKey(),
   ];
 }
 
@@ -128,6 +130,8 @@ function organizationRecoveryMetadataKeys(
     agent.listActiveCommands.queryKey(ownerInput),
     agent.getOrphanedRepositories.queryKey(ownerInput),
     agent.getAuditReport.queryKey(ownerInput),
+    agent.getAuditReportSummary.queryKey(ownerInput),
+    agent.getAuditReportFindingEvents.queryKey(ownerInput),
   ];
 }
 
@@ -148,6 +152,8 @@ function organizationPrefixMetadataKeys(trpc: ReturnType<typeof useTRPC>): (read
     agent.listActiveCommands.queryKey(),
     agent.getOrphanedRepositories.queryKey(),
     agent.getAuditReport.queryKey(),
+    agent.getAuditReportSummary.queryKey(),
+    agent.getAuditReportFindingEvents.queryKey(),
   ];
 }
 

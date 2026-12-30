@@ -492,6 +492,13 @@ const trpcEntries: PrivilegedInventoryEntry[] = [
     read: 'support_read',
     target: 'organization',
   },
+  {
+    id: 'trpc.organizations.securityAgent.getAuditReportSummary',
+    surface: 'trpc',
+    route: 'organizations.securityAgent.getAuditReportSummary',
+    read: 'support_read',
+    target: 'organization',
+  },
 ];
 
 const restEntries: PrivilegedInventoryEntry[] = [

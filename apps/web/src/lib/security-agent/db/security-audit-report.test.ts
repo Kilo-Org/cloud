@@ -12,6 +12,7 @@ import {
   getSecurityAgentAuditReport,
   getSecurityAgentAuditReportFindingEvents,
   getSecurityAgentAuditReportSummary,
+  SecurityAgentAuditReportFindingEventsInputSchema,
   normalizeSecurityAgentAuditReportPeriod,
   SECURITY_AGENT_AUDIT_REPORT_MAX_EVENTS,
   SECURITY_AGENT_AUDIT_REPORT_MAX_SERIALIZED_BYTES,
@@ -1167,6 +1168,166 @@ describe('audit report summary and finding event pages', () => {
     expect(cappedPage.events).toHaveLength(100);
     expect(cappedPage.nextCursor).not.toBeNull();
   }, 20_000);
+
+  it('applies the state filter to summary finding headers using cutoff state', async () => {
+    const owner = await createIntegrationOwner();
+    const openFindingId = randomUUID();
+    const fixedFindingId = randomUUID();
+    const ignoredFindingId = randomUUID();
+    const supersededFindingId = randomUUID();
+    const deletedFindingId = randomUUID();
+    const partialFindingId = randomUUID();
+    const createdOccurredAt = new Date();
+    createdOccurredAt.setUTCDate(createdOccurredAt.getUTCDate() - 2);
+    createdOccurredAt.setUTCHours(12, 0, 0, 0);
+    const afterPeriodOccurredAt = new Date(createdOccurredAt.getTime() + 24 * 60 * 60 * 1_000);
+    const occurredAt = createdOccurredAt.toISOString();
+    const afterPeriod = afterPeriodOccurredAt.toISOString();
+    const startDate = dateOnly(occurredAt);
+    const endDate = startDate;
+
+    const logRow = (
+      findingId: string,
+      action: SecurityAuditLogAction,
+      rowOccurredAt: string,
+      finding_snapshot: Record<string, unknown> | null
+    ) => ({
+      id: randomUUID(),
+      owned_by_user_id: owner.id,
+      actor_type: SecurityAuditLogActorType.System,
+      action,
+      resource_type: 'security_finding',
+      resource_id: findingId,
+      finding_id: findingId,
+      occurred_at: rowOccurredAt,
+      finding_snapshot,
+    });
+
+    await db.insert(security_audit_log).values([
+      logRow(openFindingId, SecurityAuditLogAction.FindingCreated, occurredAt, {
+        ...findingSnapshot(openFindingId),
+        status: 'open',
+      }),
+      logRow(fixedFindingId, SecurityAuditLogAction.FindingCreated, occurredAt, {
+        ...findingSnapshot(fixedFindingId),
+        status: 'open',
+      }),
+      logRow(fixedFindingId, SecurityAuditLogAction.FindingStatusChange, afterPeriod, {
+        ...findingSnapshot(fixedFindingId),
+        status: 'fixed',
+      }),
+      logRow(ignoredFindingId, SecurityAuditLogAction.FindingCreated, occurredAt, {
+        ...findingSnapshot(ignoredFindingId),
+        status: 'ignored',
+      }),
+      logRow(supersededFindingId, SecurityAuditLogAction.FindingCreated, occurredAt, {
+        ...findingSnapshot(supersededFindingId),
+        status: 'open',
+        canonical_finding_id: randomUUID(),
+      }),
+      logRow(deletedFindingId, SecurityAuditLogAction.FindingCreated, occurredAt, {
+        ...findingSnapshot(deletedFindingId),
+        status: 'open',
+      }),
+      logRow(deletedFindingId, SecurityAuditLogAction.FindingDeleted, afterPeriod, {
+        ...findingSnapshot(deletedFindingId),
+        status: 'open',
+      }),
+      logRow(partialFindingId, SecurityAuditLogAction.FindingCreated, occurredAt, {
+        ...findingSnapshot(partialFindingId),
+        status: 'fixed',
+      }),
+      logRow(partialFindingId, SecurityAuditLogAction.FindingStatusChange, afterPeriod, null),
+      logRow(partialFindingId, SecurityAuditLogAction.FindingAnalysisCompleted, afterPeriod, {
+        finding_id: partialFindingId,
+        severity: 'high',
+      }),
+    ]);
+
+    const summaryFor = (
+      state: 'open' | 'fixed' | 'ignored' | 'closed' | 'superseded' | 'deleted'
+    ) => getSecurityAgentAuditReportSummary({ owner, input: { startDate, endDate, state } });
+
+    const [
+      openSummary,
+      fixedSummary,
+      ignoredSummary,
+      closedSummary,
+      supersededSummary,
+      deletedSummary,
+    ] = await Promise.all([
+      summaryFor('open'),
+      summaryFor('fixed'),
+      summaryFor('ignored'),
+      summaryFor('closed'),
+      summaryFor('superseded'),
+      summaryFor('deleted'),
+    ]);
+
+    expect(openSummary.findings.map(finding => finding.findingId).sort()).toEqual([openFindingId]);
+    expect(openSummary.summary.findingCount).toBe(1);
+    expect(fixedSummary.findings.map(finding => finding.findingId).sort()).toEqual(
+      [fixedFindingId, partialFindingId].sort()
+    );
+    expect(fixedSummary.summary.findingCount).toBe(2);
+    expect(ignoredSummary.findings.map(finding => finding.findingId)).toEqual([ignoredFindingId]);
+    expect(ignoredSummary.summary.findingCount).toBe(1);
+    expect(closedSummary.findings.map(finding => finding.findingId).sort()).toEqual(
+      [fixedFindingId, ignoredFindingId, partialFindingId].sort()
+    );
+    expect(closedSummary.summary.findingCount).toBe(3);
+    expect(supersededSummary.findings.map(finding => finding.findingId)).toEqual([
+      supersededFindingId,
+    ]);
+    expect(supersededSummary.summary.findingCount).toBe(1);
+    expect(deletedSummary.findings.map(finding => finding.findingId)).toEqual([deletedFindingId]);
+    expect(deletedSummary.summary.findingCount).toBe(1);
+  }, 20_000);
+
+  it('requires dataThrough with a cursor and validates PostgreSQL timestamp offsets', () => {
+    expect(() =>
+      SecurityAgentAuditReportFindingEventsInputSchema.parse({
+        findingId: randomUUID(),
+        cursor: {
+          effectiveAt: '2026-06-01T10:00:00.000000Z',
+          id: randomUUID(),
+        },
+      })
+    ).toThrow('dataThrough is required when cursor is provided');
+
+    for (const offset of ['+16:00', '-16:00']) {
+      expect(() =>
+        SecurityAgentAuditReportFindingEventsInputSchema.parse({
+          findingId: randomUUID(),
+          dataThrough: `2026-06-01T10:00:00.000000${offset}`,
+        })
+      ).toThrow('Timestamp offset must be within ±15:59');
+
+      expect(() =>
+        SecurityAgentAuditReportFindingEventsInputSchema.parse({
+          findingId: randomUUID(),
+          dataThrough: '2026-06-01T10:00:00.000000Z',
+          cursor: {
+            effectiveAt: `2026-06-01T10:00:00.000000${offset}`,
+            id: randomUUID(),
+          },
+        })
+      ).toThrow('Cursor timestamp offset must be within ±15:59');
+    }
+
+    for (const offset of ['+15:59', '-15:59']) {
+      expect(() =>
+        SecurityAgentAuditReportFindingEventsInputSchema.parse({
+          findingId: randomUUID(),
+          dataThrough: `2026-06-01T10:00:00.000000${offset}`,
+          cursor: {
+            effectiveAt: `2026-06-01T10:00:00.000000${offset}`,
+            id: randomUUID(),
+          },
+        })
+      ).not.toThrow();
+    }
+  });
 });
 
 describe('buildSecurityAgentAuditReportFromRows', () => {

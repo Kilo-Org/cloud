@@ -15,8 +15,6 @@ import type * as SecurityAgentModule from '@kilocode/app-shared/security-agent';
 import '@/i18n';
 import { AuditReportScreen } from './audit-report-screen';
 
-export type AuditEventFixture = ReturnType<typeof makeAuditEvent>;
-
 const hoisted = vi.hoisted(() => ({
   personalQueryOptions: vi.fn(),
   orgQueryOptions: vi.fn(),
@@ -55,9 +53,9 @@ const flashListMock = vi.hoisted(
 
 export const personalQueryOptions = hoisted.personalQueryOptions;
 export const orgQueryOptions = hoisted.orgQueryOptions;
-export const personalEventsOptions = hoisted.personalEventsOptions;
-export const orgEventsOptions = hoisted.orgEventsOptions;
 export const formatDate = hoisted.formatDate;
+const personalEventsOptions = hoisted.personalEventsOptions;
+const orgEventsOptions = hoisted.orgEventsOptions;
 const useQuery = hoisted.useQuery;
 const useInfiniteQuery = hoisted.useInfiniteQuery;
 
@@ -324,19 +322,6 @@ export function useQueryEnabledFlags(): boolean[] {
       ? options.enabled === true
       : false;
   });
-}
-
-export function useInfiniteQueryEnabledFlags(): boolean[] {
-  return useInfiniteQuery.mock.calls.map(call => {
-    const options: unknown = call[0];
-    return typeof options === 'object' && options !== null && 'enabled' in options
-      ? options.enabled === true
-      : false;
-  });
-}
-
-export function infiniteQueryCallCount(): number {
-  return useInfiniteQuery.mock.calls.length;
 }
 
 function setupInfiniteOptions(mock: typeof hoisted.personalEventsOptions, label: string) {

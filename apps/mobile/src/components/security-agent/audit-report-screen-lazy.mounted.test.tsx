@@ -163,6 +163,13 @@ type EventsPage = {
   nextCursor: { effectiveAt: string; id: string } | null;
 };
 
+type FailedEventsPage = {
+  status: 'query_failed';
+  message: string;
+};
+
+type FindingEventsPage = EventsPage | FailedEventsPage;
+
 const FINDING = {
   findingId: 'f1',
   repository: 'org/repo',
@@ -255,12 +262,13 @@ function pagedEvents(prefix: string, count: number, pageSize: number): EventsPag
   return pages;
 }
 
-const eventsPagesByFinding = new Map<string, EventsPage[]>();
+const eventsPagesByFinding = new Map<string, FindingEventsPage[]>();
 const loadedPagesByFinding = new Map<string, number>();
+const eventErrorsByFinding = new Set<string>();
 const eventsInputs: Record<string, unknown>[] = [];
 const eventsOptionArgs: { input: Record<string, unknown>; options: Record<string, unknown> }[] = [];
 
-function setFindingPages(findingId: string, pages: EventsPage[]): void {
+function setFindingPages(findingId: string, pages: FindingEventsPage[]): void {
   eventsPagesByFinding.set(findingId, pages);
   loadedPagesByFinding.delete(findingId);
 }
@@ -284,6 +292,7 @@ useInfiniteQuery.mockImplementation((options: { input: Record<string, unknown> }
   const findingId = typeof input.findingId === 'string' ? input.findingId : '';
   const pages = eventsPagesByFinding.get(findingId) ?? [];
   const [loadedPages, setLoadedPages] = useState(() => loadedPagesByFinding.get(findingId) ?? 1);
+  const [, setRefetchVersion] = useState(0);
   const pageLimit = Math.max(pages.length, 1);
   const clampedLoadedPages = Math.min(loadedPages, pageLimit);
   const fetchNextPage = vi.fn(() => {
@@ -294,12 +303,16 @@ useInfiniteQuery.mockImplementation((options: { input: Record<string, unknown> }
     });
     return Promise.resolve();
   });
+  const refetch = vi.fn(() => {
+    setRefetchVersion(version => version + 1);
+    return Promise.resolve();
+  });
   return {
     data: { pages: pages.slice(0, clampedLoadedPages), pageParams: [] },
     hasNextPage: clampedLoadedPages < pages.length,
     isFetchingNextPage: false,
-    isError: false,
-    refetch: vi.fn(),
+    isError: eventErrorsByFinding.has(findingId),
+    refetch,
     fetchNextPage,
   };
 });
@@ -388,6 +401,12 @@ function loadMoreButtons(root: I): I[] {
   );
 }
 
+function queryErrors(root: I): I[] {
+  return root.findAll(
+    node => typeof node.type === 'string' && (node.type as string) === 'QueryError'
+  );
+}
+
 function hasEventTimestampOptions(options: unknown): boolean {
   if (typeof options !== 'object' || options === null) {
     return false;
@@ -408,6 +427,7 @@ beforeEach(() => {
   eventsOptionArgs.length = 0;
   eventsPagesByFinding.clear();
   loadedPagesByFinding.clear();
+  eventErrorsByFinding.clear();
   formatDateOptions.mockClear();
   setFindingPages(FINDING.findingId, [
     { status: 'ok', events: DEFAULT_EVENTS, hasMore: false, nextCursor: null },
@@ -528,6 +548,66 @@ describe('AuditReportScreen server keyset finding event pagination', () => {
 
     expect(textStrings(root.root)).toContain('p event 44');
     expect(loadMoreButtons(root.root)).toHaveLength(0);
+  });
+
+  it('keeps loaded events visible when a later page resolves query_failed and recovers on retry', () => {
+    const [firstPage] = pagedEvents('p', 20, 20);
+    if (!firstPage) {
+      throw new Error('expected a first page');
+    }
+    setFindingPages('f1', [
+      { ...firstPage, hasMore: true, nextCursor: { effectiveAt: 'cursor-1', id: 'e-1' } },
+      { status: 'query_failed', message: 'Report query did not finish' },
+    ]);
+    const root = renderScreen(makeReport());
+    press(root.root, FINDING.title);
+    press(root.root, i18n.t('common.loadMore'));
+    rerenderScreen();
+
+    expect(queryErrors(root.root)).toHaveLength(1);
+    expect(textStrings(root.root)).toContain('p event 0');
+    expect(textStrings(root.root)).toContain('p event 19');
+    expect(loadMoreButtons(root.root)).toHaveLength(0);
+
+    setFindingPages('f1', pagedEvents('p', 45, 20));
+    const [retry] = queryErrors(root.root);
+    if (!retry) {
+      throw new Error('expected a retry control');
+    }
+    act(() => {
+      (retry.props.onRetry as () => void)();
+    });
+    rerenderScreen();
+
+    expect(queryErrors(root.root)).toHaveLength(0);
+    expect(textStrings(root.root)).toContain('p event 39');
+    expect(loadMoreButtons(root.root)).toHaveLength(1);
+  });
+
+  it('keeps loaded events visible when fetching the next page errors and recovers on retry', () => {
+    setFindingPages('f1', pagedEvents('p', 25, 20));
+    const root = renderScreen(makeReport());
+    press(root.root, FINDING.title);
+
+    eventErrorsByFinding.add('f1');
+    press(root.root, i18n.t('common.loadMore'));
+    rerenderScreen();
+
+    expect(queryErrors(root.root)).toHaveLength(1);
+    expect(textStrings(root.root)).toContain('p event 19');
+
+    eventErrorsByFinding.delete('f1');
+    const [retry] = queryErrors(root.root);
+    if (!retry) {
+      throw new Error('expected a retry control');
+    }
+    act(() => {
+      (retry.props.onRetry as () => void)();
+    });
+    rerenderScreen();
+
+    expect(queryErrors(root.root)).toHaveLength(0);
+    expect(textStrings(root.root)).toContain('p event 24');
   });
 
   it('does not show load more when a finding has at most one page of events', () => {

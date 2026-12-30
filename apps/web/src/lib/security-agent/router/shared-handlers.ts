@@ -441,7 +441,6 @@ async function assembleAuditReportSummaryResponse<TExtra>(params: {
   | {
       status: 'ok';
       summary: Awaited<ReturnType<typeof getSecurityAgentAuditReportSummary>>;
-      report: Awaited<ReturnType<typeof getSecurityAgentAuditReportSummary>>;
     }
   | { status: 'query_failed'; message: 'Report query did not finish' }
 > {
@@ -455,7 +454,7 @@ async function assembleAuditReportSummaryResponse<TExtra>(params: {
       owner,
       input: params.input,
     });
-    return { status: 'ok', summary, report: summary };
+    return { status: 'ok', summary };
   } catch (error) {
     if (error instanceof SecurityAgentAuditReportQueryError) {
       return { status: 'query_failed', message: 'Report query did not finish' };

@@ -283,7 +283,7 @@ const FindingEventsCard = memo(function FindingEventsCard({
       <Text variant="muted" className="text-xs">
         {meta}
       </Text>
-      {failed && events.length === 0 ? (
+      {failed ? (
         <QueryError
           message={t('securityAgent.auditReport.couldNotLoad')}
           onRetry={() => void query.refetch()}

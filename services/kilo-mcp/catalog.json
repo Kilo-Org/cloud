@@ -42373,6 +42373,145 @@
     ],
     "searchBlob": "organizations.securityAgent.getAuditReport Generate a security audit report for the organization (billing gated). organizations securityagent getauditreport organizationid startdate enddate severity state repofullname organizationId startDate endDate severity state repoFullName"
   },
+  "organizations.securityAgent.getAuditReportFindingEvents": {
+    "path": "organizations.securityAgent.getAuditReportFindingEvents",
+    "kind": "query",
+    "summary": "Page through the audit events recorded for one organization security finding (billing gated).",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "findingId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+        },
+        "startDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "endDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "dataThrough": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "cursor": {
+          "type": "object",
+          "properties": {
+            "effectiveAt": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+            }
+          },
+          "required": [
+            "effectiveAt",
+            "id"
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "organizationId",
+        "findingId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "securityagent",
+      "getauditreportfindingevents",
+      "organizationid",
+      "findingid",
+      "startdate",
+      "enddate",
+      "datathrough",
+      "cursor",
+      "limit"
+    ],
+    "searchBlob": "organizations.securityAgent.getAuditReportFindingEvents Page through the audit events recorded for one organization security finding (billing gated). organizations securityagent getauditreportfindingevents organizationid findingid startdate enddate datathrough cursor limit organizationId findingId startDate endDate dataThrough cursor limit"
+  },
+  "organizations.securityAgent.getAuditReportSummary": {
+    "path": "organizations.securityAgent.getAuditReportSummary",
+    "kind": "query",
+    "summary": "Load the organization security audit report summary and finding headers for a period (billing gated).",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "startDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "endDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "critical",
+            "high",
+            "medium",
+            "low"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "open",
+            "fixed",
+            "ignored",
+            "closed",
+            "dismissed",
+            "superseded",
+            "deleted"
+          ]
+        },
+        "repoFullName": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "securityagent",
+      "getauditreportsummary",
+      "organizationid",
+      "startdate",
+      "enddate",
+      "severity",
+      "state",
+      "repofullname"
+    ],
+    "searchBlob": "organizations.securityAgent.getAuditReportSummary Load the organization security audit report summary and finding headers for a period (billing gated). organizations securityagent getauditreportsummary organizationid startdate enddate severity state repofullname organizationId startDate endDate severity state repoFullName"
+  },
   "organizations.securityAgent.getAutoDismissEligible": {
     "path": "organizations.securityAgent.getAutoDismissEligible",
     "kind": "query",
@@ -49185,6 +49324,127 @@
       "repofullname"
     ],
     "searchBlob": "securityAgent.getAuditReport Generate or retrieve a security audit report, typically for a specific repository. securityagent getauditreport startdate enddate severity state repofullname startDate endDate severity state repoFullName"
+  },
+  "securityAgent.getAuditReportFindingEvents": {
+    "path": "securityAgent.getAuditReportFindingEvents",
+    "kind": "query",
+    "summary": "Page through the audit events recorded for one security finding.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "findingId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+        },
+        "startDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "endDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "dataThrough": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "cursor": {
+          "type": "object",
+          "properties": {
+            "effectiveAt": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+            }
+          },
+          "required": [
+            "effectiveAt",
+            "id"
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "findingId"
+      ]
+    },
+    "tags": [
+      "securityagent",
+      "getauditreportfindingevents",
+      "findingid",
+      "startdate",
+      "enddate",
+      "datathrough",
+      "cursor",
+      "limit"
+    ],
+    "searchBlob": "securityAgent.getAuditReportFindingEvents Page through the audit events recorded for one security finding. securityagent getauditreportfindingevents findingid startdate enddate datathrough cursor limit findingId startDate endDate dataThrough cursor limit"
+  },
+  "securityAgent.getAuditReportSummary": {
+    "path": "securityAgent.getAuditReportSummary",
+    "kind": "query",
+    "summary": "Load the security audit report summary and finding headers for a period.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "startDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "endDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "critical",
+            "high",
+            "medium",
+            "low"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "open",
+            "fixed",
+            "ignored",
+            "closed",
+            "dismissed",
+            "superseded",
+            "deleted"
+          ]
+        },
+        "repoFullName": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "tags": [
+      "securityagent",
+      "getauditreportsummary",
+      "startdate",
+      "enddate",
+      "severity",
+      "state",
+      "repofullname"
+    ],
+    "searchBlob": "securityAgent.getAuditReportSummary Load the security audit report summary and finding headers for a period. securityagent getauditreportsummary startdate enddate severity state repofullname startDate endDate severity state repoFullName"
   },
   "securityAgent.getAutoDismissEligible": {
     "path": "securityAgent.getAutoDismissEligible",

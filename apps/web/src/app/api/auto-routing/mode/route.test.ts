@@ -16,6 +16,7 @@ import {
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import type * as OrganizationSsoPolicyModule from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { invalidateAllOrganizationSsoPolicyCache } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import {
   getUserFromAuth,
@@ -64,6 +65,7 @@ describe('/api/auto-routing/mode', () => {
 
   beforeEach(async () => {
     jest.resetAllMocks();
+    invalidateAllOrganizationSsoPolicyCache();
     user = await insertTestUser();
     signIn(user);
     mockResolveSsoPolicy.mockResolvedValue({ status: 'not_required', organizationId: 'unused' });
@@ -456,6 +458,7 @@ describe('/api/auto-routing/mode', () => {
     ];
 
     for (const policy of policies) {
+      invalidateAllOrganizationSsoPolicyCache();
       mockResolveSsoPolicy.mockResolvedValue(policy);
       for (const response of [
         await GET(request(query)),
@@ -498,6 +501,7 @@ describe('/api/auto-routing/mode', () => {
         error: 'This organization requires SSO sign-in',
       });
     }
+    expect(mockResolveSsoPolicy).toHaveBeenCalledTimes(1);
     expect(mockResolveSsoPolicy).toHaveBeenCalledWith(organization.id);
     expect(mockedGetMode).not.toHaveBeenCalled();
     expect(mockedUpdateMode).not.toHaveBeenCalled();
@@ -540,6 +544,7 @@ describe('/api/auto-routing/mode', () => {
 
     expect((await GET(request(query))).status).toBe(200);
     expect((await PUT(request(query, { mode: 'best_accuracy' }))).status).toBe(200);
+    expect(mockResolveSsoPolicy).toHaveBeenCalledTimes(1);
     expect(mockResolveSsoPolicy).toHaveBeenCalledWith(organization.id);
     expect(mockedGetMode).toHaveBeenCalledTimes(1);
     expect(mockedUpdateMode).toHaveBeenCalledTimes(1);

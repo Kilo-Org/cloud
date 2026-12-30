@@ -6,6 +6,7 @@ import type { User } from '@kilocode/db/schema';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { queryPersonalRuntimeControlTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
+import { invalidateAllOrganizationSsoPolicyCache } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 
 const mockVerify = jest.fn();
 const mockResolveOrganizationSsoPolicy = jest.fn();
@@ -35,6 +36,7 @@ const auth = jest.mocked(getUserFromAuth);
 const balance = jest.mocked(getBalanceAndOrgSettings);
 
 beforeEach(() => {
+  invalidateAllOrganizationSsoPolicyCache();
   mockUtsEnvironmentTransport.mockReturnValue({
     status: 'configured',
     transport: { environment: 'production' },
@@ -75,6 +77,26 @@ it('skips organization SSO checks for personal balances', async () => {
   expect(response.status).toBe(200);
   expect(mockResolveOrganizationSsoPolicy).not.toHaveBeenCalled();
   expect(balance).toHaveBeenCalledWith(undefined, user);
+});
+
+it('reuses the cached organization SSO policy across repeated reads', async () => {
+  const user = { id: 'user_123' };
+  auth.mockResolvedValue({ user, organizationId: 'ORG_CACHE' } as Awaited<
+    ReturnType<typeof getUserFromAuth>
+  >);
+  mockResolveOrganizationSsoPolicy.mockResolvedValue({
+    status: 'not_required',
+    organizationId: 'org_cache',
+  });
+  balance.mockResolvedValue({ balance: 12 } as Awaited<
+    ReturnType<typeof getBalanceAndOrgSettings>
+  >);
+
+  expect((await GET()).status).toBe(200);
+  expect((await GET()).status).toBe(200);
+  expect(mockResolveOrganizationSsoPolicy).toHaveBeenCalledTimes(1);
+  expect(mockResolveOrganizationSsoPolicy).toHaveBeenCalledWith('org_cache');
+  expect(balance).toHaveBeenCalledTimes(2);
 });
 
 it('admits an organization-bound non-UTS token', async () => {

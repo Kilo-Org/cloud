@@ -6,6 +6,7 @@ import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import type { User } from '@kilocode/db/schema';
 import type * as OrganizationSsoPolicyModule from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { GET as getGenericBalance } from '@/app/api/profile/balance/route';
+import { invalidateAllOrganizationSsoPolicyCache } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 
 // Keep getUserFromAuth and validateAuthorizationHeader real; substitute only
 // persistence, request context, and unrelated sign-in integrations.
@@ -107,6 +108,7 @@ function controlToken(overrides: Record<string, unknown> = {}, secret = 'balance
 beforeEach(() => {
   jest.replaceProperty(process, 'env', { ...process.env, NEXTAUTH_SECRET: 'balance-test-secret' });
   jest.clearAllMocks();
+  invalidateAllOrganizationSsoPolicyCache();
   mockFindUser.mockResolvedValue(user);
   mockMembership.mockResolvedValue(true);
   mockBalance.mockResolvedValue({ balance: 12 });
@@ -202,6 +204,18 @@ it('rejects a header-selected SSO organization for a personal control token', as
   expect(response.headers.get('cache-control')).toBe('no-store');
   expect(mockSsoPolicy).toHaveBeenCalledWith(organizationId);
   expect(mockBalance).not.toHaveBeenCalled();
+});
+
+it('reuses the cached organization SSO policy across repeated requests', async () => {
+  mockSsoPolicy.mockResolvedValue({ status: 'not_required', organizationId });
+  requestWith(controlToken({ organizationId: undefined }), {
+    'X-KiloCode-OrganizationId': organizationId.toUpperCase(),
+  });
+  expect((await GET()).status).toBe(200);
+  expect((await GET()).status).toBe(200);
+  expect(mockSsoPolicy).toHaveBeenCalledTimes(1);
+  expect(mockSsoPolicy).toHaveBeenCalledWith(organizationId);
+  expect(mockBalance).toHaveBeenCalledTimes(2);
 });
 
 it('admits a header-selected SSO organization when an unbound control token carries matching verified WorkOS provenance', async () => {

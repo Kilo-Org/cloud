@@ -21,6 +21,7 @@ import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { enforceOrganizationSsoPolicy } from '@/lib/organizations/organization-sso-admission';
+import { resolveCachedOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { queryPersonalRuntimeControlTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
 
@@ -159,6 +160,7 @@ export async function GET(): Promise<
         organizationId: canonicalOrganizationId,
         proof: ssoProof,
         deniedError: 'This organization requires SSO sign-in',
+        resolvePolicy: resolveCachedOrganizationSsoPolicy,
       });
       if (refusal) return refusal;
     }

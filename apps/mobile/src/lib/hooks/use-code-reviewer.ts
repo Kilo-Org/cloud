@@ -691,6 +691,55 @@ export function useGitLabSkippedRepositories(scope: string, platform: ReviewerPl
   return { skippedRepositories: data };
 }
 
+/**
+ * Drops skipped repositories that a successful GitLab selection save put back
+ * in the selection (or clears the list when the selection switches to `all`),
+ * mirroring the web config form's post-save reconciliation. The PATCH response
+ * does not carry the merged selection, so the caller reconciles against the
+ * selection it just saved.
+ */
+export function reconcileGitLabSkippedRepositories(
+  queryClient: QueryClient,
+  {
+    scope,
+    platform,
+    selection,
+  }: {
+    scope: string;
+    platform: ReviewerPlatform;
+    selection: {
+      selectedRepositoryIds?: readonly (number | string)[];
+      repositorySelectionMode?: 'all' | 'selected';
+    };
+  }
+) {
+  if (platform !== 'gitlab') {
+    return;
+  }
+  const queryKey = gitLabSkippedRepositoriesQueryKey(scope, platform);
+  const current = queryClient.getQueryData<SkippedGitLabRepository[]>(queryKey);
+  if (current === undefined || current.length === 0) {
+    return;
+  }
+  if (selection.repositorySelectionMode === 'all') {
+    queryClient.setQueryData<SkippedGitLabRepository[]>(queryKey, []);
+    return;
+  }
+  if (selection.selectedRepositoryIds === undefined) {
+    return;
+  }
+  const selectedIds = new Set(
+    selection.selectedRepositoryIds.filter(
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- distinguishing a number id from a string id in a mixed primitive union has no non-typeof narrowing
+      (id): id is number => typeof id === 'number'
+    )
+  );
+  const next = current.filter(repo => !selectedIds.has(repo.projectId));
+  if (next.length !== current.length) {
+    queryClient.setQueryData<SkippedGitLabRepository[]>(queryKey, next);
+  }
+}
+
 type SaveMutationContext = {
   previous: ReviewConfigData | undefined;
   patch: ConfigPatch;
@@ -829,6 +878,24 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
         ctx.webhookWarningQueryKey,
         webhookSync.errors.length > 0
       );
+    }
+    if (
+      ctx.platform === 'gitlab' &&
+      isCurrentAuthEpoch(ctx.epoch) &&
+      (rawSelectedRepositoryIds !== undefined || patch.repositorySelectionMode !== undefined)
+    ) {
+      reconcileGitLabSkippedRepositories(ctx.queryClient, {
+        scope: ctx.scope,
+        platform: ctx.platform,
+        selection: {
+          ...(rawSelectedRepositoryIds !== undefined
+            ? { selectedRepositoryIds: rawSelectedRepositoryIds }
+            : {}),
+          ...(patch.repositorySelectionMode !== undefined
+            ? { repositorySelectionMode: patch.repositorySelectionMode }
+            : {}),
+        },
+      });
     }
     return result;
   };

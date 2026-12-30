@@ -859,6 +859,64 @@ describe('useSaveReviewConfig GitLab webhook warning flag', () => {
   });
 });
 
+describe('useSaveReviewConfig GitLab skipped repositories reconciliation', () => {
+  const SKIPPED_KEY = ['codeReviewerGitLabSkippedRepositories', 'org_42', 'gitlab'] as const;
+  const SKIPPED = [
+    {
+      projectId: 7,
+      repoFullName: 'acme/payments',
+      reason: 'Project access token could not be created.',
+    },
+    {
+      projectId: 8,
+      repoFullName: 'acme/billing',
+      reason: 'Project access token could not be created.',
+    },
+  ];
+
+  function seedSkippedList() {
+    getQueryDataMock.mockImplementation((key: unknown) =>
+      Array.isArray(key) && key[0] === SKIPPED_KEY[0] ? SKIPPED : undefined
+    );
+  }
+
+  it('drops a skipped repository once a selection save selects it again', async () => {
+    seedSkippedList();
+    const opts = getSaveOptions('org_42', 'gitlab');
+
+    await opts.mutationFn?.({ selectedRepositoryIds: [7, 9] });
+
+    expect(setQueryDataMock).toHaveBeenCalledWith(SKIPPED_KEY, [SKIPPED[1]]);
+  });
+
+  it('clears the skipped list when the selection switches to all', async () => {
+    seedSkippedList();
+    const opts = getSaveOptions('org_42', 'gitlab');
+
+    await opts.mutationFn?.({ repositorySelectionMode: 'all' });
+
+    expect(setQueryDataMock).toHaveBeenCalledWith(SKIPPED_KEY, []);
+  });
+
+  it('leaves the skipped list alone for an edit that does not touch the selection', async () => {
+    seedSkippedList();
+    const opts = getSaveOptions('org_42', 'gitlab');
+
+    await opts.mutationFn?.({ focusAreas: ['security'] });
+
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+  });
+
+  it('does not reconcile a non-GitLab platform', async () => {
+    seedSkippedList();
+    const opts = getSaveOptions('org_42', 'github');
+
+    await opts.mutationFn?.({ selectedRepositoryIds: [7] });
+
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+  });
+});
+
 describe('useSaveReviewConfig onError', () => {
   it('toasts the thrown error message and does not call invalidateQueries from onError', async () => {
     personalPatchMutateMock.mockReset();
@@ -1470,7 +1528,9 @@ type TestConfigCacheUpdater = (old: TestConfigCache | undefined) => TestConfigCa
 
 function installStatefulCache(initial: TestConfigCache) {
   let cache: TestConfigCache | undefined = initial;
-  getQueryDataMock.mockImplementation(() => cache);
+  getQueryDataMock.mockImplementation((key: unknown) =>
+    Array.isArray(key) && key[0] === 'codeReviewerGitLabSkippedRepositories' ? undefined : cache
+  );
   setQueryDataMock.mockImplementation(
     (_key: unknown, updater: TestConfigCacheUpdater | boolean) => {
       if (typeof updater === 'function') {

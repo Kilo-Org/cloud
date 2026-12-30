@@ -230,6 +230,7 @@ describe('AppShellOrganizationAutoRoutingPage', () => {
 
     expect(mockListCustomRoutersCore).toHaveBeenCalledWith(
       expect.objectContaining({
+        verifiedOrganizationId: ORG_ID,
         organization: expect.objectContaining({ id: ORG_ID, canEdit: false }),
       })
     );

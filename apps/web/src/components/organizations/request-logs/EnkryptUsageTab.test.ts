@@ -48,7 +48,7 @@ jest.mock('@/lib/trpc/utils', () => ({
 }));
 
 jest.mock('@/app/api/organizations/hooks', () => ({
-  useOrganizationWithMembers: () => ({ data: { members: [] } }),
+  useOrganizationPublicMembers: () => ({ data: [] }),
 }));
 
 jest.mock('./detail-primitives', () => ({

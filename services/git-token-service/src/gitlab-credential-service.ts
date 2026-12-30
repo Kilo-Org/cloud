@@ -85,6 +85,10 @@ export type GitLabCredentialFence = {
   };
 };
 
+export type GitLabAuthorizedIntegrationCredentialLookup =
+  | { status: 'found'; parent: GitLabCredentialParent; credential: unknown }
+  | { status: 'database_not_configured' | 'no_integration_found' | 'invalid_org_id' };
+
 export type GitLabCredentialStore = {
   findCredential(input: {
     actor: GitLabCredentialActor;
@@ -92,11 +96,19 @@ export type GitLabCredentialStore = {
     workflowGrantId?: string;
     authorizedIntegration?: AuthorizedGitLabIntegration;
   }): Promise<{ parent: GitLabCredentialParent; credential: unknown } | null>;
+  findAuthorizedIntegrationCredential?(input: {
+    actor: GitLabCredentialActor;
+  }): Promise<GitLabAuthorizedIntegrationCredentialLookup>;
   hasProjectCredentialCandidates(input: {
     actor: GitLabCredentialActor;
     integrationId: string;
     authorizedIntegration?: AuthorizedGitLabIntegration;
   }): Promise<boolean>;
+  findProjectCredentialCandidateIntegrationIds?(input: {
+    actor: GitLabCredentialActor;
+    integrationIds: string[];
+    authorizedIntegrations?: AuthorizedGitLabIntegration[];
+  }): Promise<string[]>;
   verifyFence(fence: GitLabCredentialFence): Promise<boolean>;
   markUsed(fence: GitLabCredentialFence, at: string, staleBefore?: string): Promise<boolean>;
 };
@@ -115,6 +127,10 @@ export type GitLabCredentialResult =
   | { status: 'not_connected' }
   | { status: 'reconnect_required' }
   | { status: 'temporarily_unavailable' };
+
+export type GitLabAuthorizedIntegrationCredentialResult =
+  | GitLabCredentialResult
+  | { status: 'database_not_configured' | 'no_integration_found' | 'invalid_org_id' };
 
 export type GitLabOAuthCredentialRefreshResult =
   | { status: 'available'; token: string; credentialVersion: number }
@@ -185,6 +201,56 @@ export class GitLabCredentialService {
     });
   }
 
+  async findProjectCredentialCandidateIntegrationIds(
+    actor: GitLabCredentialActor,
+    integrationIds: string[],
+    authorizedIntegrations: AuthorizedGitLabIntegration[] = []
+  ): Promise<string[]> {
+    const uniqueIds = [...new Set(integrationIds)];
+    if (uniqueIds.length === 0) return [];
+    if (this.store.findProjectCredentialCandidateIntegrationIds) {
+      return this.store.findProjectCredentialCandidateIntegrationIds({
+        actor,
+        integrationIds: uniqueIds,
+        ...(authorizedIntegrations.length > 0 ? { authorizedIntegrations } : {}),
+      });
+    }
+    const authorizedById = new Map(
+      authorizedIntegrations.map(integration => [integration.integrationId, integration])
+    );
+    const candidates: string[] = [];
+    for (const integrationId of uniqueIds) {
+      const authorizedIntegration = authorizedById.get(integrationId);
+      if (
+        await this.store.hasProjectCredentialCandidates({
+          actor,
+          integrationId,
+          ...(authorizedIntegration ? { authorizedIntegration } : {}),
+        })
+      ) {
+        candidates.push(integrationId);
+      }
+    }
+    return candidates;
+  }
+
+  async getAuthorizedIntegrationCredential(
+    actor: GitLabCredentialActor
+  ): Promise<GitLabAuthorizedIntegrationCredentialResult> {
+    if (!this.store.findAuthorizedIntegrationCredential) {
+      return { status: 'temporarily_unavailable' };
+    }
+    const loaded = await this.store.findAuthorizedIntegrationCredential({ actor });
+    if (loaded.status !== 'found') return { status: loaded.status };
+    return this.resolveLoadedCredential(
+      actor,
+      { credential: 'integration', integrationId: loaded.parent.integrationId },
+      undefined,
+      {},
+      loaded
+    );
+  }
+
   private async verifyFenceAndMaybeMarkUsed(
     fence: GitLabCredentialFence,
     lastUsedAt: string | null
@@ -238,7 +304,20 @@ export class GitLabCredentialService {
       return { status: 'temporarily_unavailable' };
     }
     if (!loaded) return { status: 'not_connected' };
+    return this.resolveLoadedCredential(actor, selector, workflowGrantId, options, loaded);
+  }
 
+  private async resolveLoadedCredential(
+    actor: GitLabCredentialActor,
+    selector: GitLabCredentialSelector,
+    workflowGrantId: string | undefined,
+    options: {
+      unenrolledFallback?: boolean;
+      enrollmentRead?: boolean;
+      authorizedIntegration?: AuthorizedGitLabIntegration;
+    },
+    loaded: { parent: GitLabCredentialParent; credential: unknown }
+  ): Promise<GitLabCredentialResult> {
     const { parent } = loaded;
     const owner = parentOwner(parent, actor);
     const instanceUrl = canonicalProviderBaseUrl(parent.providerBaseUrl);

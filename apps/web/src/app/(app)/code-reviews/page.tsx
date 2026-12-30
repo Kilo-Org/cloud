@@ -1,3 +1,4 @@
+import { headers } from 'next/headers';
 import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
@@ -39,41 +40,48 @@ export default async function PersonalReviewAgentPage({ searchParams }: ReviewAg
   // requests. A failed or slow prefetch is non-fatal: the client queries still
   // fetch and retry, and the repository list loads client-side.
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  await runBoundedServerPrefetch({
-    queryClient,
-    timeoutMs: REVIEW_PAGE_PREFETCH_TIMEOUT_MS,
-    prefetch: async ({ isTimedOut, deadlineAt }) => {
-      const ctx = await createTRPCContext({ resolvedAuth: auth });
-      if (isTimedOut() || Date.now() >= deadlineAt) return;
-      const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
-      const queryOptions = { trpc: { abortOnUnmount: true } };
-      const results = await Promise.allSettled([
-        queryClient.query(
-          trpc.personalReviewAgent.getGitHubStatus.queryOptions(undefined, queryOptions)
-        ),
-        queryClient.query(
-          trpc.personalReviewAgent.getGitLabStatus.queryOptions(undefined, queryOptions)
-        ),
-        queryClient.query(
-          trpc.personalReviewAgent.getReviewConfig.queryOptions({ platform }, queryOptions)
-        ),
-        queryClient.query(
-          trpc.models.selectorList.queryOptions(
-            {
-              organizationId: undefined,
-              audience: 'shared_services',
-            },
-            queryOptions
-          )
-        ),
-      ]);
-      for (const result of results) {
-        if (result.status === 'rejected' && !isTimedOut()) {
-          reportServerPrefetchError(result.reason);
+  // Client-side navigations (such as an RSC refresh) re-render the page while
+  // the mounted client already holds these queries, so only prefetch on
+  // initial document loads.
+  const isRscRequest = (await headers()).get('rsc') === '1';
+  if (!isRscRequest) {
+    await runBoundedServerPrefetch({
+      queryClient,
+      timeoutMs: REVIEW_PAGE_PREFETCH_TIMEOUT_MS,
+      reportErrorsAfterTimeout: true,
+      prefetch: async ({ isTimedOut, deadlineAt }) => {
+        const ctx = await createTRPCContext({ resolvedAuth: auth });
+        if (isTimedOut() || Date.now() >= deadlineAt) return;
+        const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
+        const queryOptions = { trpc: { abortOnUnmount: true } };
+        const results = await Promise.allSettled([
+          queryClient.query(
+            trpc.personalReviewAgent.getGitHubStatus.queryOptions(undefined, queryOptions)
+          ),
+          queryClient.query(
+            trpc.personalReviewAgent.getGitLabStatus.queryOptions(undefined, queryOptions)
+          ),
+          queryClient.query(
+            trpc.personalReviewAgent.getReviewConfig.queryOptions({ platform }, queryOptions)
+          ),
+          queryClient.query(
+            trpc.models.selectorList.queryOptions(
+              {
+                organizationId: undefined,
+                audience: 'shared_services',
+              },
+              queryOptions
+            )
+          ),
+        ]);
+        for (const result of results) {
+          if (result.status === 'rejected') {
+            reportServerPrefetchError(result.reason);
+          }
         }
-      }
-    },
-  });
+      },
+    });
+  }
 
   return (
     <HydrationBoundary state={dehydrate(queryClient)}>

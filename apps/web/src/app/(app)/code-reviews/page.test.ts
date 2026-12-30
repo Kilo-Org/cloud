@@ -75,6 +75,7 @@ const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
   },
 }));
 const mockCaptureException = jest.fn();
+const mockHeaders = jest.fn<() => Promise<Headers>>();
 const mockSmartAppBannerItunes = jest.fn((path: string) => `banner:${path}`);
 const mockIsLocalCodeReviewDevelopmentEnabled = jest.fn(() => false);
 let mockIsInAutomatedTest = false;
@@ -101,6 +102,7 @@ function hydratedQueryData(node: React.ReactNode, key: string[]): unknown {
 }
 
 jest.mock('@sentry/nextjs', () => ({ captureException: mockCaptureException }));
+jest.mock('next/headers', () => ({ headers: mockHeaders }));
 jest.mock('@/routers/root-router', () => ({ rootRouter: {} }));
 jest.mock('@trpc/tanstack-react-query', () => ({
   createTRPCOptionsProxy: mockCreateTRPCOptionsProxy,
@@ -135,6 +137,7 @@ describe('PersonalReviewAgentPage prefetch', () => {
     jest.clearAllMocks();
     mockIsLocalCodeReviewDevelopmentEnabled.mockReturnValue(false);
     mockIsInAutomatedTest = false;
+    mockHeaders.mockResolvedValue(new Headers());
     mockGetServerComponentUserOrRedirect.mockResolvedValue({
       auth: mockResolvedAuth,
       user: { id: 'user-1', google_user_name: 'Test User' },
@@ -201,6 +204,33 @@ describe('PersonalReviewAgentPage prefetch', () => {
       initialPlatform: 'gitlab',
     });
     expect(hydratedQueryData(page, ['githubStatus'])).toBeUndefined();
+  });
+
+  it('skips the prefetch on RSC navigations that re-render the page', async () => {
+    mockHeaders.mockResolvedValue(new Headers({ rsc: '1' }));
+    const PersonalReviewAgentPage = await loadPage();
+    const page = await PersonalReviewAgentPage({
+      searchParams: Promise.resolve({ success: 'saved' }),
+    });
+
+    expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledTimes(1);
+    expect(mockCreateTRPCContext).not.toHaveBeenCalled();
+    expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
+    expect(mockSelectorListQueryOptions).not.toHaveBeenCalled();
+    expect(mockListGitHubRepositoriesQueryOptions).not.toHaveBeenCalled();
+    expect(mockListGitLabRepositoriesQueryOptions).not.toHaveBeenCalled();
+    expect(hydratedQueryData(page, ['githubStatus'])).toBeUndefined();
+    expect(hydratedQueryData(page, ['gitlabStatus'])).toBeUndefined();
+    expect(hydratedQueryData(page, ['reviewConfig'])).toBeUndefined();
+    expect(hydratedQueryData(page, ['models'])).toBeUndefined();
+    const client = collectElements(page).find(
+      element => element.type === mockReviewAgentPageClient
+    );
+    expect(client?.props).toMatchObject({
+      userId: 'user-1',
+      userName: 'Test User',
+      successMessage: 'saved',
+    });
   });
 
   it('disables the local Code Reviewer bypass in automated fake-login sessions', async () => {
@@ -314,6 +344,43 @@ describe('PersonalReviewAgentPage prefetch', () => {
       expect(hydratedQueryData(page, ['models'])).toEqual({ data: [] });
       expect(hydratedQueryData(page, ['gitlabStatus'])).toBeUndefined();
       expect(mockCaptureException).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('reports a genuine query failure that settles before a sibling times out', async () => {
+    jest.useFakeTimers();
+    try {
+      const failure = new Error('github status failed');
+      mockGetGitHubStatusQueryOptions.mockReturnValueOnce({
+        queryKey: ['githubStatus'],
+        queryFn: () => Promise.reject(failure),
+      });
+      mockGetGitLabStatusQueryOptions.mockReturnValueOnce({
+        queryKey: ['gitlabStatus'],
+        queryFn: ({ signal }) => {
+          const { promise, reject } = Promise.withResolvers<unknown>();
+          signal.addEventListener('abort', () => reject(new Error('aborted')));
+          return promise;
+        },
+      });
+      mockGetReviewConfigQueryOptions.mockReturnValueOnce({
+        queryKey: ['reviewConfig'],
+        queryFn: () => Promise.resolve({ actionRequired: null }),
+      });
+      mockSelectorListQueryOptions.mockReturnValueOnce({
+        queryKey: ['models'],
+        queryFn: () => Promise.resolve({ data: [] }),
+      });
+      const PersonalReviewAgentPage = await loadPage();
+      const pagePromise = PersonalReviewAgentPage({ searchParams: Promise.resolve({}) });
+
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(1500);
+      await pagePromise;
+
+      expect(mockCaptureException).toHaveBeenCalledWith(failure);
     } finally {
       jest.useRealTimers();
     }

@@ -88,6 +88,7 @@ function CreditsPageContent() {
 
   const {
     data: creditData,
+    dataUpdatedAt: creditDataUpdatedAt,
     isLoading,
     error,
     refetch,
@@ -112,6 +113,7 @@ function CreditsPageContent() {
   const isDeductionLoading = isDeductionLoadingResult || isDeductionPending;
   const {
     data: purchaseHistoryData,
+    dataUpdatedAt: purchaseHistoryDataUpdatedAt,
     isLoading: isPurchaseHistoryLoading,
     isError: isPurchaseHistoryError,
     refetch: refetchPurchaseHistory,
@@ -130,6 +132,10 @@ function CreditsPageContent() {
     }
     if (initialPendingBalanceRef.current === null) {
       initialPendingBalanceRef.current = polledBalance;
+      if (purchaseHistoryDataUpdatedAt > 0 && creditDataUpdatedAt > purchaseHistoryDataUpdatedAt) {
+        refetchedPendingBalanceRef.current = polledBalance;
+        void refetchPurchaseHistory();
+      }
       return;
     }
     if (
@@ -139,7 +145,13 @@ function CreditsPageContent() {
       refetchedPendingBalanceRef.current = polledBalance;
       void refetchPurchaseHistory();
     }
-  }, [shouldPollPendingPayment, polledBalance, refetchPurchaseHistory]);
+  }, [
+    shouldPollPendingPayment,
+    polledBalance,
+    creditDataUpdatedAt,
+    purchaseHistoryDataUpdatedAt,
+    refetchPurchaseHistory,
+  ]);
   const {
     data: grantHistoryData,
     isLoading: isGrantHistoryLoadingResult,

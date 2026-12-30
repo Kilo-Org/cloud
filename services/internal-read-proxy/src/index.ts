@@ -231,11 +231,39 @@ type CachedTokenMeta = {
 const tokenMetaCache = new Map<string, CachedTokenMeta>();
 
 function setCachedTokenMeta(tokenHash: string, entry: CachedTokenMeta): void {
-  if (!tokenMetaCache.has(tokenHash) && tokenMetaCache.size >= MAX_TOKEN_META_CACHE) {
+  // Delete first so an existing key moves to the MRU tail without consuming capacity.
+  if (!tokenMetaCache.delete(tokenHash) && tokenMetaCache.size >= MAX_TOKEN_META_CACHE) {
     const oldestKey = tokenMetaCache.keys().next().value;
     if (oldestKey !== undefined) tokenMetaCache.delete(oldestKey);
   }
   tokenMetaCache.set(tokenHash, entry);
+}
+
+function getCachedTokenMeta(
+  tokenHash: string,
+  service: InternalReadProxyKnownService,
+  nowMs: number
+): CachedTokenMeta | undefined {
+  const entry = tokenMetaCache.get(tokenHash);
+  if (entry === undefined) return undefined;
+  if (entry.token !== undefined && nowMs >= entry.token.expiresAt) {
+    tokenMetaCache.delete(tokenHash);
+    return undefined;
+  }
+  if (
+    entry.token === undefined &&
+    entry.rateLimitedUntilMs !== undefined &&
+    nowMs >= entry.rateLimitedUntilMs
+  ) {
+    tokenMetaCache.delete(tokenHash);
+    return undefined;
+  }
+  if (entry.service === service) {
+    // Refresh recency on live hits so eviction protects hot tokens instead of FIFO age.
+    tokenMetaCache.delete(tokenHash);
+    tokenMetaCache.set(tokenHash, entry);
+  }
+  return entry;
 }
 
 function rememberTokenMeta(tokenHash: string, token: AuthenticatedToken): void {
@@ -257,6 +285,7 @@ function rememberRateLimited(
   const existing = tokenMetaCache.get(tokenHash);
   if (existing !== undefined) {
     existing.rateLimitedUntilMs = rateLimitedUntilMs;
+    setCachedTokenMeta(tokenHash, existing);
     return;
   }
   setCachedTokenMeta(tokenHash, { service, rateLimitedUntilMs });
@@ -1165,20 +1194,7 @@ async function handleRequestWithTrace(
           )
         : undefined;
 
-    let liveCachedMeta = tokenMetaCache.get(tokenHash);
-    if (liveCachedMeta !== undefined) {
-      if (liveCachedMeta.token !== undefined && effectiveNowMs >= liveCachedMeta.token.expiresAt) {
-        tokenMetaCache.delete(tokenHash);
-        liveCachedMeta = undefined;
-      } else if (
-        liveCachedMeta.token === undefined &&
-        liveCachedMeta.rateLimitedUntilMs !== undefined &&
-        effectiveNowMs >= liveCachedMeta.rateLimitedUntilMs
-      ) {
-        tokenMetaCache.delete(tokenHash);
-        liveCachedMeta = undefined;
-      }
-    }
+    const liveCachedMeta = getCachedTokenMeta(tokenHash, service, effectiveNowMs);
     const rateLimitedResponse = (retryAfterSeconds: number) =>
       jsonResponse({ status: 'rate_limited', retryAfterSeconds }, 429, retryAfterSeconds);
     const cacheRateLimit = (retryAfterSeconds: number, untilMs?: number) => {

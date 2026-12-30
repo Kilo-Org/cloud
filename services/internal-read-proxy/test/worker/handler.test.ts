@@ -30,6 +30,103 @@ import { handleRequest, sweepActiveTokensAgainstUtsFeed } from '../../src/index'
 import { sha256Hex } from '../../src/token-ledger';
 import { fakeAuthDeps, withMintBinding, withMintBindingFor } from './fake-auth';
 
+const TOKEN_META_CACHE_CAPACITY = 512;
+
+function cacheTestToken(label: string, index: number): string {
+  return `kilo_irp_db_${`${label}${index}`.padEnd(43, 'x').slice(0, 43)}`;
+}
+
+function createTokenCacheTestEnv(baseNow: number, warmHashes: ReadonlySet<string>) {
+  const ledgerCalls: string[] = [];
+  let combinedOutcome: 'acquired' | 'rate_limited' = 'acquired';
+  const testEnv = {
+    ...env,
+    DB_REPLICA: {
+      connectionString: 'postgresql://fake:fake@example.test:5432/postgres',
+    } as Hyperdrive,
+    TOKEN_LEDGER_DO: {
+      ...env.TOKEN_LEDGER_DO,
+      idFromName: (name: string) => env.TOKEN_LEDGER_DO.idFromName(name),
+      get: (id: DurableObjectId) => {
+        const real = env.TOKEN_LEDGER_DO.get(id);
+        return new Proxy(real, {
+          get(target, prop, receiver) {
+            if (prop === 'authenticateAndConsumeRate') {
+              return async (input: Parameters<typeof real.authenticateAndConsumeRate>[0]) => {
+                ledgerCalls.push(prop);
+                if (!warmHashes.has(input.tokenHash)) {
+                  return { status: 'rate_limited' as const, retryAfterSeconds: 60 };
+                }
+                return {
+                  status: 'ok' as const,
+                  tokenId: `tok-${input.tokenHash.slice(0, 16)}`,
+                  subject: 'cache-subject',
+                  service: input.service,
+                  permissionGeneration: 1,
+                  createdAt: baseNow,
+                  expiresAt: baseNow + 24 * 60 * 60 * 1000,
+                };
+              };
+            }
+            if (prop === 'admitExecution') {
+              return async (input: Parameters<typeof real.admitExecution>[0]) => {
+                ledgerCalls.push(prop);
+                return {
+                  status: 'acquired' as const,
+                  leaseId: 'lease-cold',
+                  expiresAtMs: baseNow + 60_000,
+                  ...(input.admittedEvent === undefined ? {} : { admittedRecorded: true as const }),
+                };
+              };
+            }
+            if (prop === 'authenticateAdmitAndConfirm') {
+              return async (input: Parameters<typeof real.authenticateAdmitAndConfirm>[0]) => {
+                ledgerCalls.push(prop);
+                if (combinedOutcome === 'rate_limited') {
+                  return {
+                    status: 'rate_limited' as const,
+                    retryAfterSeconds: 59,
+                    windowResetAtMs: baseNow + 60_000,
+                  };
+                }
+                return {
+                  status: 'acquired' as const,
+                  leaseId: 'lease-warm',
+                  expiresAtMs: baseNow + 60_000,
+                  ...(input.admittedEvent === undefined ? {} : { admittedRecorded: true as const }),
+                  token: {
+                    status: 'ok' as const,
+                    tokenId: input.expectedTokenId,
+                    subject: input.expectedSubject,
+                    service: input.service,
+                    permissionGeneration: input.verifiedPermissionGeneration,
+                    createdAt: baseNow,
+                    expiresAt: baseNow + 24 * 60 * 60 * 1000,
+                  },
+                };
+              };
+            }
+            if (prop === 'releaseConcurrencyLease') {
+              return async () => {
+                ledgerCalls.push(prop);
+                return { outcomeRecorded: true, live: true };
+              };
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        });
+      },
+    } as typeof env.TOKEN_LEDGER_DO,
+  };
+  return {
+    testEnv,
+    ledgerCalls,
+    setCombinedOutcome: (outcome: 'acquired' | 'rate_limited') => {
+      combinedOutcome = outcome;
+    },
+  };
+}
+
 describe('internal-read-proxy HTTP handler', () => {
   it('mints, queries with live feed+eligibility checks, blocks stale generation/revoked account, and revokes', async () => {
     const authDeps = fakeAuthDeps();
@@ -2441,6 +2538,131 @@ describe('internal-read-proxy HTTP handler', () => {
     expect(revoked.status).toBe(401);
     expect(await revoked.json()).toEqual({ status: 'unauthorized' });
     expect(ledgerCalls).toEqual(['authenticateAndConsumeRate']);
+  });
+
+  it('evicts the least recently used token metadata entry when a live cache hit refreshes recency', async () => {
+    const baseNow = Date.now();
+    const authDeps = fakeAuthDeps({}, 'cache-subject');
+    const hotToken = cacheTestToken('hot', 0);
+    const lruToken = cacheTestToken('lru', 0);
+    const warmHashes = new Set([await sha256Hex(hotToken), await sha256Hex(lruToken)]);
+    const { testEnv, ledgerCalls } = createTokenCacheTestEnv(baseNow, warmHashes);
+    const executeQuery = vi.fn(async () => ({
+      status: 'ok' as const,
+      columns: [{ name: 'n', dataTypeId: 23 }],
+      rows: [[1]],
+      rowCount: 1,
+      truncated: false,
+      durationMs: 1,
+    }));
+    const query = async (token: string, atMs = baseNow) => {
+      const ctx = createExecutionContext();
+      const res = await handleRequest(
+        new Request(`https://example.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ sql: 'SELECT 1 AS n' }),
+        }),
+        testEnv,
+        ctx,
+        { authDeps: () => authDeps, executeQuery, nowMs: () => atMs }
+      );
+      await waitOnExecutionContext(ctx);
+      return res;
+    };
+
+    // Insert the hot entry first (LRU head), then the untouched entry, then fill to capacity.
+    expect((await query(hotToken, baseNow)).status).toBe(200);
+    expect((await query(lruToken, baseNow)).status).toBe(200);
+    for (let i = 0; i < TOKEN_META_CACHE_CAPACITY - 2; i += 1) {
+      expect((await query(cacheTestToken('fill', i), baseNow)).status).toBe(429);
+    }
+
+    // A live lookup hit moves the hot token to the MRU tail.
+    ledgerCalls.length = 0;
+    expect((await query(hotToken, baseNow + 1_000)).status).toBe(200);
+    expect(ledgerCalls).toEqual(['authenticateAdmitAndConfirm', 'releaseConcurrencyLease']);
+
+    // One more insertion at capacity must evict the untouched LRU entry, not the hot token.
+    expect((await query(cacheTestToken('extra', 0), baseNow + 1_000)).status).toBe(429);
+
+    ledgerCalls.length = 0;
+    expect((await query(hotToken, baseNow + 2_000)).status).toBe(200);
+    expect(ledgerCalls).toEqual(['authenticateAdmitAndConfirm', 'releaseConcurrencyLease']);
+
+    ledgerCalls.length = 0;
+    expect((await query(lruToken, baseNow + 2_000)).status).toBe(200);
+    expect(ledgerCalls).toEqual([
+      'authenticateAndConsumeRate',
+      'admitExecution',
+      'releaseConcurrencyLease',
+    ]);
+  });
+
+  it('refreshes recency when a rate-limit update targets an existing warm entry', async () => {
+    const baseNow = Date.now();
+    const authDeps = fakeAuthDeps({}, 'cache-subject');
+    const targetToken = cacheTestToken('rate-target', 0);
+    const lruToken = cacheTestToken('rate-lru', 0);
+    const warmHashes = new Set([await sha256Hex(targetToken), await sha256Hex(lruToken)]);
+    const { testEnv, ledgerCalls, setCombinedOutcome } = createTokenCacheTestEnv(
+      baseNow,
+      warmHashes
+    );
+    const executeQuery = vi.fn(async () => ({
+      status: 'ok' as const,
+      columns: [{ name: 'n', dataTypeId: 23 }],
+      rows: [[1]],
+      rowCount: 1,
+      truncated: false,
+      durationMs: 1,
+    }));
+    const query = async (token: string, atMs = baseNow) => {
+      const ctx = createExecutionContext();
+      const res = await handleRequest(
+        new Request(`https://example.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ sql: 'SELECT 1 AS n' }),
+        }),
+        testEnv,
+        ctx,
+        { authDeps: () => authDeps, executeQuery, nowMs: () => atMs }
+      );
+      await waitOnExecutionContext(ctx);
+      return res;
+    };
+
+    expect((await query(targetToken, baseNow)).status).toBe(200);
+    expect((await query(lruToken, baseNow)).status).toBe(200);
+    for (let i = 0; i < TOKEN_META_CACHE_CAPACITY - 2; i += 1) {
+      expect((await query(cacheTestToken('rate-fill', i), baseNow)).status).toBe(429);
+    }
+
+    // A rate-limited warm response updates the existing entry and refreshes its recency.
+    setCombinedOutcome('rate_limited');
+    ledgerCalls.length = 0;
+    const limited = await query(targetToken, baseNow + 1_000);
+    expect(limited.status).toBe(429);
+    expect(await limited.json()).toEqual({ status: 'rate_limited', retryAfterSeconds: 59 });
+    expect(ledgerCalls).toEqual(['authenticateAdmitAndConfirm']);
+
+    // One more insertion at capacity evicts the untouched LRU entry, not the updated token.
+    expect((await query(cacheTestToken('rate-extra', 0), baseNow + 1_000)).status).toBe(429);
+
+    ledgerCalls.length = 0;
+    const shortCircuited = await query(targetToken, baseNow + 2_000);
+    expect(shortCircuited.status).toBe(429);
+    expect(await shortCircuited.json()).toEqual({ status: 'rate_limited', retryAfterSeconds: 58 });
+    expect(ledgerCalls).toEqual([]);
+
+    ledgerCalls.length = 0;
+    expect((await query(lruToken, baseNow + 2_000)).status).toBe(200);
+    expect(ledgerCalls).toEqual([
+      'authenticateAndConsumeRate',
+      'admitExecution',
+      'releaseConcurrencyLease',
+    ]);
   });
 
   it('preserves warm metadata and cold rate-limit deadlines across a sweep that revokes nothing', async () => {

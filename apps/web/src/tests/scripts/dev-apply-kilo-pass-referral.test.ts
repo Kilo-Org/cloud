@@ -74,6 +74,7 @@ describe('dev-apply-kilo-pass-referral script environment', () => {
 
   afterEach(() => {
     process.argv = originalArgv;
+    process.exitCode = undefined;
     for (const [key, value] of Object.entries(originalEnv)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
@@ -99,6 +100,7 @@ describe('dev-apply-kilo-pass-referral script environment', () => {
     delete process.env.NEXT_PUBLIC_KILO_CHAT_URL;
     delete process.env.NEXT_PUBLIC_EVENT_SERVICE_URL;
     process.argv = ['node', 'script'];
+    process.exitCode = undefined;
 
     jest.spyOn(console, 'error').mockImplementation(() => undefined);
     jest.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -107,6 +109,7 @@ describe('dev-apply-kilo-pass-referral script environment', () => {
   test('delegates environment loading to the shared loader without mutating env defaults', async () => {
     await loadScript();
     await closedPromise;
+    await new Promise(resolve => setImmediate(resolve));
 
     expect(mockLoadEnv).toHaveBeenCalledTimes(1);
     expect(process.env.NODE_ENV).toBe('test');
@@ -116,5 +119,9 @@ describe('dev-apply-kilo-pass-referral script environment', () => {
     expect(process.env.IS_IN_AUTOMATED_TEST).toBeUndefined();
     expect(process.env.NEXT_PUBLIC_KILO_CHAT_URL).toBeUndefined();
     expect(process.env.NEXT_PUBLIC_EVENT_SERVICE_URL).toBeUndefined();
+    expect(process.exitCode).toBe(1);
+    expect(console.error).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'Missing email argument' })
+    );
   });
 });

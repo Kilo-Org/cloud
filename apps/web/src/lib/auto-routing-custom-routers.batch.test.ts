@@ -252,6 +252,47 @@ describe('listCustomRoutersCore status batching', () => {
     expect(listed.aliasTargets).toEqual({ '~vendor/model-latest': 'vendor/model-2' });
   });
 
+  test('starts alias target resolution before router statuses settle', async () => {
+    const first = definition('alpha', '~vendor/model-latest');
+    mockedListRouters.mockResolvedValue([first]);
+    let resolveStatus!: (value: Awaited<ReturnType<typeof getCustomRouterStatus>>) => void;
+    mockedStatus.mockReturnValue(
+      new Promise(resolve => {
+        resolveStatus = resolve;
+      })
+    );
+    let markMetadataRequested!: () => void;
+    const metadataRequested = new Promise<void>(resolve => {
+      markMetadataRequested = resolve;
+    });
+    mockedGetOpenRouterModels.mockImplementation(async () => {
+      markMetadataRequested();
+      return {
+        '~vendor/model-latest': {
+          id: '~vendor/model-latest',
+          alias_target: { slug: 'vendor/model-2' },
+        },
+      } as unknown as GatewayModelMap;
+    });
+
+    const listing = listCustomRoutersCore(context());
+    let metadataTimeout!: ReturnType<typeof setTimeout>;
+    await Promise.race([
+      metadataRequested,
+      new Promise<never>((_, reject) => {
+        metadataTimeout = setTimeout(
+          () => reject(new Error('metadata lookup waited for status')),
+          1000
+        );
+      }),
+    ]);
+    clearTimeout(metadataTimeout);
+    resolveStatus({ status: 200, body: statusBody(first, 'ready') });
+
+    const listed = await listing;
+    expect(listed.aliasTargets).toEqual({ '~vendor/model-latest': 'vendor/model-2' });
+  });
+
   test('omits aliasTargets without reading gateway metadata when no alias entries exist', async () => {
     const first = definition('alpha');
     mockedListRouters.mockResolvedValue([first]);

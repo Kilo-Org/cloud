@@ -1445,15 +1445,18 @@ export async function listCustomRoutersCore(
   const orgCanEdit = organizationVisible ? (context.organization?.canEdit ?? false) : false;
   const canEditFor = (router: CustomRouterDefinition) =>
     (router.ownerType === 'user' && personalVisible) || (router.ownerType === 'org' && orgCanEdit);
-  const summaries =
+  const summariesPromise =
     routers.length > 1
-      ? await fetchVariantStatusesBatch(routers).then(statuses =>
+      ? fetchVariantStatusesBatch(routers).then(statuses =>
           routers.map((router, index) =>
             toSummaryFromStatuses(router, canEditFor(router), statuses[index] ?? null)
           )
         )
-      : await Promise.all(routers.map(router => toSummary(router, canEditFor(router))));
-  const aliasTargets = await resolveListAliasTargets(routers);
+      : Promise.all(routers.map(router => toSummary(router, canEditFor(router))));
+  const [summaries, aliasTargets] = await Promise.all([
+    summariesPromise,
+    resolveListAliasTargets(routers),
+  ]);
   return {
     routers: summaries,
     ...(aliasTargets === undefined ? {} : { aliasTargets }),

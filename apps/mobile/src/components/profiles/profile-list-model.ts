@@ -35,22 +35,22 @@ export type ProfileSection<TProfile> = {
 };
 
 /** Where a grouped row sits inside its card, matching `RowGroupPosition`. */
-export type ProfileListRowPosition = 'only' | 'first' | 'middle' | 'last';
+type ProfileListRowPosition = 'only' | 'first' | 'middle' | 'last';
 
-export type ProfileListRowSource = ProfileCountCounts & {
+type ProfileListRowSource = ProfileCountCounts & {
   id: string;
   name: string;
   isDefault: boolean;
 };
 
-export type ProfileListHeadingItem = {
+type ProfileListHeadingItem = {
   kind: 'section-heading';
   key: string;
   owner: ProfileSectionKey;
   label: string;
 };
 
-export type ProfileListProfileItem<TProfile extends ProfileListRowSource> = {
+type ProfileListProfileItem<TProfile extends ProfileListRowSource> = {
   kind: 'profile';
   key: string;
   profile: TProfile;
@@ -60,13 +60,13 @@ export type ProfileListProfileItem<TProfile extends ProfileListRowSource> = {
   position: ProfileListRowPosition;
 };
 
-export type ProfileListRepoHeadingItem = {
+type ProfileListRepoHeadingItem = {
   kind: 'repo-heading';
   key: string;
   label: string;
 };
 
-export type ProfileListRepoDefaultsItem = {
+type ProfileListRepoDefaultsItem = {
   kind: 'repo-defaults';
   key: string;
   title: string;

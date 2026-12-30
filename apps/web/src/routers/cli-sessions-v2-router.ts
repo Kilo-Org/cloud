@@ -2970,11 +2970,11 @@ export const cliSessionsV2Router = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       const { organizationId, worktreeId, onlyIfSoleSessionId } = input;
+      await assertWorktreeScope(ctx, organizationId);
       const utsBearer = ctx.userBearerFamily === 'uts';
       if (utsBearer && (organizationId !== null || onlyIfSoleSessionId === undefined)) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Worktree access denied' });
       }
-      await assertWorktreeScope(ctx, organizationId);
       try {
         if (
           ctx.scopedUtsBrowserSession === true &&

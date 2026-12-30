@@ -784,6 +784,7 @@ describe('/api/trpc managed personal sessions', () => {
     const request = new Request(...upstream.mock.calls[0]);
     expect(request.url).toBe(`${origin}/trpc/deleteWorktree`);
     expect(request.headers.get('authorization') === `Bearer ${token}`).toBe(true);
+    expect(request.headers.has('x-internal-api-key')).toBe(false);
     expect(request.method).toBe('POST');
     expect(request.redirect).toBe('error');
     await expect(request.json()).resolves.toEqual(guarded);

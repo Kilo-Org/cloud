@@ -247,8 +247,8 @@ These rules extend rules 8-12 and take effect from `PAID_CREDIT_EXPIRATION_EFFEC
 
 36. Canonical bonus issuance and Kilo Pass state projections MUST compute bonus dollars by rounding the base amount to
     whole cents, multiplying by the bonus percent, and rounding the result to whole cents using round-half-up.
-37. The KiloClaw pending-balance projection and scheduled-change renewal UI use narrower direct-multiplication
-    calculations. They MUST NOT be treated as canonical bonus computations.
+37. The KiloClaw pending-balance projection uses a narrower direct-multiplication calculation. It MUST NOT be
+    treated as a canonical bonus computation.
 
 ### KiloClaw Hosting Intent
 
@@ -292,10 +292,13 @@ Summaries MUST NOT label all dated credits as bonus credits.
 42. Renewal UI without a scheduled change MUST display the server-projected next-period bonus as an unissued amount, using
     "up to" or equivalent wording. It MUST remain a next-period projection even when the current-period issuance has an
     actual bonus-like amount.
-43. Renewal UI with a scheduled change MUST recompute bonus against the displayed refill's selected tier and cadence on
-    the client. For monthly subscriptions it applies the target tier and cadence. For yearly subscriptions it applies
-    target only when the scheduled effective instant matches the displayed refill instant. The result is a next-period
-    projection, MUST use "up to" or equivalent wording, and MUST NOT be described as guaranteed equal to eventual issuance.
+43. Renewal UI with a scheduled change MUST display the server-projected next-period bonus from the Kilo Pass state read
+    path rather than recomputing it on the client. The state read path applies the scheduled target tier and cadence.
+    For monthly subscriptions it applies the target tier and cadence. For yearly subscriptions it applies the target
+    only when the scheduled effective instant matches the displayed refill instant. When a scheduled change switches
+    cadence to monthly, the server MUST derive the projected streak from the subscription's issuance history instead of
+    the stored yearly streak. The result is a next-period projection, MUST use "up to" or equivalent wording, and MUST
+    NOT be described as guaranteed equal to eventual issuance.
 44. KiloClaw pending-balance projection MUST run only after effective threshold crossing and MUST return zero unless
     selected state is `active`. For monthly cadence it uses the monthly ramp only; for yearly cadence it uses flat 50%.
 45. KiloClaw pending-balance projection does not inspect issuance headers, base issuance items, existing bonus-like
@@ -447,8 +450,8 @@ The following behavior or stronger guarantees are not implemented by current cod
 2. Effective-subscription reselection after late-derived pause or store expiration.
 5. Dedicated durable workflow state for duplicate-card cancellation or refund partial failures beyond existing audits and
    Stripe idempotency keys.
-6. One canonical projection path that matches issuance eligibility, existing bonus-like item checks, scheduled-change
-   target behavior, and stored Stripe promo reason across every consumer.
+6. One canonical projection path that matches issuance eligibility, existing bonus-like item checks, and stored Stripe
+   promo reason across every consumer.
 7. Unbounded or explicitly durable streak accounting beyond the 36-month scan cap.
 9. Guaranteed expiry for every granted bonus credit.
 10. Independent durable audit recording for every failed provider or issuance operation.
@@ -466,6 +469,15 @@ Passing the cancellation cooldown after 24 hours does not make a previously clai
 promo or Kilo Pass referral conversion.
 
 ## Changelog
+
+### 2026-12-30 -- Server-projected scheduled-change renewal bonus
+
+- The Kilo Pass state read path now applies pending scheduled changes to `nextBonusCreditsUsd`.
+- The renewal UI displays the server-projected next-period bonus for scheduled changes instead of recomputing it on the
+  client (Rule 43).
+- When a scheduled change switches cadence to monthly, the projected streak derives from issuance history rather than
+  the stored yearly streak.
+- Updated Rules 37 and 43 and Not Yet Implemented item 6 to reflect the canonical server projection.
 
 ### 2026-11-09 -- Store subscription backend retirement
 

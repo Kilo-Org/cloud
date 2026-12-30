@@ -874,6 +874,7 @@ export function useCloudAgentTerminal({
       wsRef.current?.close(1000, 'Terminal closed');
       const ptyId = ptyIdRef.current;
       if (ptyId && !connectionReplaced && !isUnreachedRestoredPty()) {
+        setPtyId(null);
         closeTerminal({ cloudAgentSessionId: capturedSessionId, ptyId });
       }
       outputQueue?.clear();

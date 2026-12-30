@@ -728,9 +728,19 @@ describe('internal custom router context', () => {
     expect(
       CustomRouterStatusRequestSchema.safeParse({ ...context, routerId: 'nope' }).success
     ).toBe(false);
-    const statusResponse = { entries: [], pausedBenchmark: paused };
+    const statusResponse = {
+      entries: [],
+      pausedBenchmark: paused,
+      activeBenchmark: { status: 'preparing' as const },
+    };
     expect(CustomRouterStatusResponseSchema.safeParse(statusResponse).success).toBe(true);
     expect(CustomRouterStatusResponseSchema.safeParse({ entries: [] }).success).toBe(true);
+    expect(
+      CustomRouterStatusResponseSchema.safeParse({
+        entries: [],
+        activeBenchmark: { status: 'paused' },
+      }).success
+    ).toBe(false);
     expect(
       CustomRouterStatusResponseSchema.safeParse({ ...statusResponse, pausedBenchmark: null })
         .success

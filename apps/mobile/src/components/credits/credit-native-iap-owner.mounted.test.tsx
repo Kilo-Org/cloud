@@ -124,6 +124,7 @@ vi.mock('@/lib/trpc', () => ({
     user: {
       getContextBalance: { pathFilter: () => ({ queryKey: ['balance'] }) },
       getCreditBlocks: { pathFilter: () => ({ queryKey: ['credits'] }) },
+      getCreditSummary: { pathFilter: () => ({ queryKey: ['credit-summary'] }) },
     },
   }),
 }));

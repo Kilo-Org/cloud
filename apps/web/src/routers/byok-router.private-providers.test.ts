@@ -4,7 +4,9 @@ import { and, eq } from 'drizzle-orm';
 import type * as privateProviderUpstream from '@/lib/byok/private-provider-upstream';
 import type * as modelsDev from '@/lib/providers/direct-byok/models-dev';
 import { getGoogleServiceAccountAccessToken } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/google-service-account';
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter, type CallerForRouterOptions } from '@/routers/router-test-caller';
+import { byokRouter } from './byok-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
@@ -24,6 +26,10 @@ import {
   testByokEnvelope,
   useFakeByokKms,
 } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
+
+const testRouter = createTRPCRouter({ byok: byokRouter });
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
 
 const MODELS_DEV_CATALOG = {
   openrouter: { id: 'openrouter', name: 'OpenRouter', models: {} },

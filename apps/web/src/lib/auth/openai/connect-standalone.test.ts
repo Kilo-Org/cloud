@@ -374,14 +374,24 @@ async function authorizeConnect(
 describe('standalone OpenAI BYOK connect flow', () => {
   it('completes a personal BYOK connect end-to-end without NextAuth', async () => {
     await authorizeConnect();
+    const authorityRead = {
+      kind: 'current' as const,
+      authority: AUTHORITY,
+      credential: 'uts-cred',
+    };
+    browser.readBrowserAuthority.mockResolvedValue(authorityRead);
 
-    const startRes = await startRoute(
-      new NextRequest(`${APP_ORIGIN}/api/auth/openai/connect/start`, {
-        method: 'POST',
-        headers: { origin: APP_ORIGIN, host: 'app.kilo.ai', cookie: BINDING_COOKIE },
-      })
-    );
+    const request = new NextRequest(`${APP_ORIGIN}/api/auth/openai/connect/start`, {
+      method: 'POST',
+      headers: { origin: APP_ORIGIN, host: 'app.kilo.ai', cookie: BINDING_COOKIE },
+    });
+    const startRes = await startRoute(request);
     expect(startRes.status).toBe(200);
+    expect(browser.readBrowserAuthority).toHaveBeenCalledTimes(1);
+    expect(sessions.getUserFromSessionForCredentialIssuance).toHaveBeenCalledWith({
+      requestHeaders: request.headers,
+      authorityRead,
+    });
     const { url } = (await startRes.json()) as { url: string };
     const authUrl = new URL(url);
     expect(authUrl.origin).toBe(OPENAI_ISSUER);

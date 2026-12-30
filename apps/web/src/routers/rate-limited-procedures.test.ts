@@ -29,6 +29,25 @@ jest.mock('@kilocode/web-shared/lib/redis', () => {
       mockCounters.set(key, next);
       return next;
     }),
+    multi: () => {
+      const commands: Array<() => unknown> = [];
+      const chain = {
+        incr: (key: string) => {
+          commands.push(() => {
+            const next = (mockCounters.get(key) ?? 0) + 1;
+            mockCounters.set(key, next);
+            return next;
+          });
+          return chain;
+        },
+        expire: (key: string, seconds: number, mode?: string) => {
+          commands.push(() => (mode === 'NX' ? 1 : seconds));
+          return chain;
+        },
+        exec: async () => commands.map(command => command()),
+      };
+      return chain;
+    },
   };
   return {
     getRedisClient: async () => client,

@@ -22,9 +22,8 @@ import {
   Paperclip,
   Upload,
 } from 'lucide-react';
-import { startOfDay, subDays } from 'date-fns';
 import { useTRPC } from '@/lib/trpc/utils';
-import { sidebarUserQueryKey } from './hooks/sidebar-queries';
+import { sidebarUpdatedSince, sidebarUserQueryKey } from './hooks/sidebar-queries';
 import { useStackedWorkspaceSource } from './hooks/useStackedWorkspaceSource';
 import { SetPageTitle } from '@/components/SetPageTitle';
 import { Badge } from '@/components/ui/badge';
@@ -116,6 +115,7 @@ import {
   buildCloudAgentAttachments,
   useCloudAgentAttachmentUpload,
 } from '@/hooks/useCloudAgentAttachmentUpload';
+import { parseSlashCommand } from './chat-input-attachments';
 import { AttachmentPreviewStrip } from './AttachmentPreviewStrip';
 import {
   CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
@@ -520,13 +520,14 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
   const { data: bitbucketStatusData, refetch: refetchBitbucketStatus } = useQuery({
     ...trpc.organizations.bitbucket.getStatus.queryOptions({
       organizationId: organizationId ?? '',
+      includeRepositoriesPreview: true,
     }),
     enabled: Boolean(organizationId),
     staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
     gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
   });
 
-  const repoUpdatedSince = useMemo(() => startOfDay(subDays(new Date(), 5)).toISOString(), []);
+  const repoUpdatedSince = useMemo(() => sidebarUpdatedSince(new Date()), []);
   const recentRepositoriesOptions = trpc.cliSessionsV2.recentRepositories.queryOptions({
     organizationId: organizationId ?? null,
     updatedSince: repoUpdatedSince,
@@ -929,6 +930,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
         void queryClient.invalidateQueries({
           queryKey: trpc.organizations.bitbucket.getStatus.queryKey({
             organizationId,
+            includeRepositoriesPreview: true,
           }),
         });
       },
@@ -946,7 +948,10 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
         // resolves with the fetched data or rejects.
         load: () =>
           queryClient.query(
-            trpc.organizations.bitbucket.getStatus.queryOptions({ organizationId })
+            trpc.organizations.bitbucket.getStatus.queryOptions({
+              organizationId,
+              includeRepositoriesPreview: true,
+            })
           ) as Promise<NonNullable<typeof bitbucketStatusData>>,
       });
 
@@ -980,6 +985,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
       void queryClient.invalidateQueries({
         queryKey: trpc.organizations.bitbucket.getStatus.queryKey({
           organizationId,
+          includeRepositoriesPreview: true,
         }),
       });
       if (result.status !== 'available') {
@@ -1197,11 +1203,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
 
   const creationInput = useMemo(() => {
     const trimmed = prompt.trim();
-    const slashMatch = /^\s*\/([\w.-]+)(?:\s+([\s\S]*))?\s*$/.exec(trimmed);
-    const slashCommand =
-      slashMatch && slashCommands.some(command => command.trigger === slashMatch[1])
-        ? { command: slashMatch[1], args: slashMatch[2]?.trim() ?? '' }
-        : null;
+    const slashCommand = parseSlashCommand(trimmed, slashCommands);
     return {
       prompt: trimmed,
       mode,
@@ -1325,7 +1327,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     const stackedInput =
       stackedTarget && parsedStackedWorktreeId?.success
         ? {
-            baseBranch: stackedSource?.branch ?? stackedTarget.branch,
+            baseBranch: stackedSource?.branch ?? '',
             stackOnWorktreeId: parsedStackedWorktreeId.data,
           }
         : {};
@@ -1815,11 +1817,11 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
               {stackedTarget ? (
                 <span
                   className={cn(contextSegmentClassName, 'text-foreground')}
-                  title={`${stackedSource?.repository ?? stackedTarget.repository}: set by the workspace you stack on`}
+                  title={`${stackedSource?.repository ?? 'Repository'}: set by the workspace you stack on`}
                 >
                   <FolderGit2 className="size-3.5 shrink-0" aria-hidden="true" />
                   <SegmentText className="max-w-[min(16rem,50vw)]">
-                    {stackedSource?.repository ?? stackedTarget.repository}
+                    {stackedSource?.repository ?? 'Repository'}
                   </SegmentText>
                 </span>
               ) : (
@@ -2051,8 +2053,8 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
               )}
               {stackedTarget && (
                 <StackedOnSegment
-                  branch={stackedSource?.branch ?? stackedTarget.branch}
-                  prNumber={stackedTarget.prNumber}
+                  branch={stackedSource?.branch ?? null}
+                  prNumber={stackedSource?.prNumber ?? null}
                   status={
                     stackedSource ? 'ready' : stackedSourceQuery.isError ? 'missing' : 'loading'
                   }

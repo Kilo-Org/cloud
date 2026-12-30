@@ -1,16 +1,21 @@
 'use client';
 
+import React from 'react';
 import { Button } from '@/components/ui/button';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { toast } from 'sonner';
 
 export default function CheckKiloPassButton({ userId }: { userId: string }) {
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
 
   const mutation = useMutation(
     trpc.admin.users.checkKiloPass.mutationOptions({
       onSuccess: data => {
+        void queryClient.invalidateQueries({
+          queryKey: trpc.admin.users.getKiloPassState.queryKey({ userId }),
+        });
         const beforeT = data.before.kilo_pass_threshold;
         const afterT = data.after?.kilo_pass_threshold ?? null;
 

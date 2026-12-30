@@ -1813,6 +1813,23 @@
         "disabled": "Níl roghnú ríomhaireachta cumasaithe don eagraíocht seo.",
         "notOffered": "Ní thairgtear an leithdháileadh ríomhaireachta seo a thuilleadh."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Níl an ríomhaireacht roghnaithe ar fáil",
+      "fallbackDefaultReason": "Níl an leithdháileadh ríomhaireachta roghnaithe ar fáil.",
+      "fallbackRunsOnDefault": "Ritheann athbhreithnithe cóid ar ríomhaireacht réamhshocraithe Kilo.",
+      "byocTitle": "Úsáideann athbhreithnithe cóid do ríomhaireacht scamall",
+      "byocDescription": "Ritheann gach athbhreithniú cóid ar {{compute}}. Déanann do sholáthraí scamall an ríomhaireacht sin a bhilleáil chuig do chuntas; ní chlúdaíonn creidmheasanna Kilo ach úsáid mhúnla.",
+      "errorTitle": "Níl praghsáil Cloud Agent ar fáil",
+      "errorDescription": "Úsáideann athbhreithnithe cóid Cloud Agents. Níorbh fhéidir linn billeáil ríomhaireachta a fhíorú don chuntas seo.",
+      "policyTitle": "Ríomhaireacht athbhreithnithe cóid",
+      "policyIncluded": "San áireamh",
+      "policyRollout": "Gan táille (scaoileadh)",
+      "policyUnavailable": "Níl ar fáil le haghaidh athbhreithnithe cóid",
+      "paidTitle": "Úsáideann athbhreithnithe cóid Cloud Agents íoctha",
+      "paidDescription": "Úsáideann gach athbhreithniú cóid ríomhaireacht Cloud Agent, acmhainn íoctha.",
+      "paidUsage": "Úsáid ríomhaireachta: {{rate}}. Gearrtar costais ríomhaireachta ar do chreidmheasanna Kilo, ar leithligh ó úsáid mhúnla.",
+      "priceUnavailable": "Níl an praghas ar fáil"
     }
   },
   "securityAgent": {
@@ -5399,7 +5416,8 @@
     "metadataFailureProvider": "earráid soláthraí",
     "metadataFailureTool": "earráid uirlise",
     "metadataStopped": "Stopadh an babhta deireanach",
-    "metadataFailureOther": "earráid neamhshonraithe"
+    "metadataFailureOther": "earráid neamhshonraithe",
+    "capped": "Taispeántar na tuarascálacha is déanaí."
   },
   "systemSearch": {
     "couldNotOpenResult": "Níorbh fhéidir an toradh cuardaigh seo a oscailt"
@@ -5568,6 +5586,7 @@
     "triggers": {
       "title": "Truicir agus crúcaí gréasáin",
       "subtitle": "Uathoibrigh ritheanna Cloud Agent ó ghlao crúca gréasáin nó ó sceideal.",
+      "capped": "Taispeántar na truicir is déanaí.",
       "new": "Truicear nua",
       "create": "Cruthaigh truicear",
       "emptyTitle": "Níl truicir ar bith ann fós",
@@ -5789,7 +5808,24 @@
     "enableNewModels": "Cumasaigh samhlacha nua de réir réamhshocraithe",
     "enableNewModelsNote": "Is féidir le comhaltaí samhlacha nua a úsáid chomh luath agus a chuireann soláthraí ceadaithe ar fáil iad.",
     "disableNewModelsNote": "Fanann samhlacha nua múchta go dtí go gcuireann riarthóir ar siúl iad ar an gcluaisín Samhlacha. Tá gach samhail nua liostaithe sa log iniúchóireachta.",
-    "newModelsAutoTierRefusal": "Athchuir aon leibhéal Organization Auto atá in úsáid mar ród nó mar chúltaca sula múchfar samhlacha nua de réir réamhshocraithe."
+    "newModelsAutoTierRefusal": "Athchuir aon leibhéal Organization Auto atá in úsáid mar ród nó mar chúltaca sula múchfar samhlacha nua de réir réamhshocraithe.",
+    "providersFilteredEmpty": "Níl aon soláthraithe ag teacht leis na scagairí seo.",
+    "providerFiltersTitle": "Scagairí soláthraithe",
+    "providerFiltersOpen": "Scagairí",
+    "providerFilterNoTraining": "Gan oiliúint",
+    "providerFilterZdr": "Gan coinneáil sonraí (ZDR)",
+    "providerFilterReported": "Tuairiscithe",
+    "providerFilterNotGuaranteed": "Ní ráthaítear",
+    "providerFilterLocation": "Ceanncheathrú",
+    "providerFilterLocationEmpty": "Níl eolas ar cheanncheathrú ar fáil.",
+    "providerFilterChipNoTraining": "Gan oiliúint: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Suíomh: {{value}}",
+    "providerFilterRemove": "Bain {{filter}}",
+    "providerMetadataError": "Níorbh fhéidir sonraí an tsoláthraí a lódáil.",
+    "providerMetadataErrorDescription": "Bain triail eile as chun suaitheantais bheartais agus scagairí ceanncheathrú a fheiceáil.",
+    "providerBadgeSafetyOnly": "Sábháilteacht amháin",
+    "providerBadgeByokRequired": "Teastaíonn BYOK"
   },
   "settingsSearch": {
     "placeholder": "Cuardach roghanna",
@@ -5822,7 +5858,14 @@
     "billingDateRenewsAt": "Athnuaitear ar",
     "attentionPastDue": "Teastaíonn aisghabháil íocaíochta roimh {{date}}.",
     "attentionPendingCancellation": "Fanfaidh an rochtain ghníomhach go dtí {{date}}.",
-    "staleRefresh": "Níorbh fhéidir do Phleananna Códaithe a athnuachan."
+    "staleRefresh": "Níorbh fhéidir do Phleananna Códaithe a athnuachan.",
+    "cancelDialogTitle": "Cealaigh {{plan}}?",
+    "cancelDialogMessage": "Fanfaidh do shíntiús {{plan}} gníomhach go dtí {{date}}. Ag an bpointe sin, stopann billeáil, scriosann Kilo an eochair {{provider}} atá suiteáilte mura bhfuil tú tar éis í a ionadú, agus aisghairtear an dintiúr a eisíodh don síntiús seo.",
+    "cancelAtPeriodEnd": "Cealaigh ag deireadh na tréimhse",
+    "keepSubscription": "Coinnigh an síntiús",
+    "cancelled": "Cealófar síntiús Plean Códaithe ag deireadh na tréimhse",
+    "detailEmptyTitle": "Níor aimsíodh an síntiús",
+    "detailEmptyDescription": "Níl an síntiús Plean Códaithe seo ar fáil a thuilleadh."
   },
   "ssh": {
     "title": "SSH",

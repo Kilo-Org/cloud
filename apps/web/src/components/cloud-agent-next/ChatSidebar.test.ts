@@ -1756,9 +1756,6 @@ describe('ChatSidebar stacked workspaces', () => {
 
     expect(getDefaultStore().get(stackedWorkspaceTargetAtom)).toEqual({
       worktreeId: 'worktree_root',
-      branch: 'feature/base',
-      repository: 'kilo/repo',
-      prNumber: 12,
       organizationId: 'org_1',
     });
     expect(mockRouterPush).toHaveBeenCalledWith('/organizations/org_1/cloud');

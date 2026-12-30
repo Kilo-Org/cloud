@@ -1,8 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import { findOrganizationPayerFamily } from '@kilocode/worker-utils/account-access';
+import type { OrganizationPayerFamily } from '@kilocode/worker-utils/account-access';
 import type { Organization } from '@kilocode/db/schema';
 import { isForgeableCookieSubmission } from '@/lib/auth/same-origin';
 import { getStripeTopUpCheckoutUrl } from '@/lib/stripe';
@@ -91,7 +90,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<unknown>>
   let accountUsedMicrodollars = currentUser.microdollars_used;
   let authorizedOrganization: Organization | undefined;
   let organizationStripeCustomerId: string | null = null;
-  let payerFamily: Awaited<ReturnType<typeof findOrganizationPayerFamily>> | undefined;
+  let payerFamily: OrganizationPayerFamily | null | undefined;
   if (organizationId) {
     // Payments are on the support never-list: only a real (direct or inherited)
     // billing role may start a checkout for an organization, so no Kilo admin
@@ -100,6 +99,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<unknown>>
       requestMethod: request.method,
       membershipOnly: true,
       resolvedAuth: auth,
+      includePayerFamily: true,
     });
     if (!orgContext.success) {
       return orgContext.nextResponse;
@@ -107,7 +107,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<unknown>>
     authorizedOrganization = orgContext.data.organization;
     accountCreatedAt = authorizedOrganization.created_at;
     accountUsedMicrodollars = authorizedOrganization.microdollars_used;
-    payerFamily = await findOrganizationPayerFamily(db, organizationId);
+    payerFamily = orgContext.data.payerFamily;
     organizationStripeCustomerId = authorizedOrganization.stripe_customer_id;
   } else {
     if (signedOrganizationId !== undefined) {

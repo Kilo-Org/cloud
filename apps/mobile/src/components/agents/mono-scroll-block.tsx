@@ -27,6 +27,11 @@ type MonoScrollBlockProps = {
    * Content longer than the budget is sliced and a "Truncated" marker is shown.
    */
   maxLength?: number;
+  /**
+   * Whether the caller already capped `content` and dropped the rest. Keeps the
+   * Truncated marker when the capped text itself fits within `maxLength`.
+   */
+  truncated?: boolean;
   /** Merged onto the mono Text (colors, leading). Base mono sizing is applied. */
   textClassName?: string;
   /** Optional chrome around the scroller (e.g. rounded bg on preparation output). */
@@ -94,6 +99,7 @@ export function useMonoScrollSheet(): MonoScrollSheetContextValue | null {
 export function MonoScrollBlock({
   content,
   maxLength,
+  truncated = false,
   textClassName,
   containerClassName,
   inTranscript = false,
@@ -103,10 +109,12 @@ export function MonoScrollBlock({
   const { t } = useTranslation();
   const textMode = sheet?.mode ?? 'scroll';
   const track = sheet?.track;
-  const { displayText, isTruncated } = useMemo(
+  const prepared = useMemo(
     () => prepareMonoScrollContent(content, resolveMonoScrollMaxLength(maxLength)),
     [content, maxLength]
   );
+  const displayText = prepared.displayText;
+  const isTruncated = truncated || prepared.isTruncated;
   const [heightPin, setHeightPin] = useState<MonoScrollHeightPin | undefined>(undefined);
   const contentHeight = resolveMonoScrollPinnedHeight(heightPin, displayText);
 

@@ -1711,6 +1711,23 @@
         "disabled": "Filannoon kompiitaraa dhaabbata kanaaf hin dandeessifamne.",
         "notOffered": "Ramaddiin kompiitaraa kun amma booda hin dhiyaatu."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Kompiitii filatame hin argamu",
+      "fallbackDefaultReason": "Qoodinsi kompiitii filatame hin argamu.",
+      "fallbackRunsOnDefault": "Sakatta'aan koodii kompiitii default Kilo irratti hojjeta.",
+      "byocTitle": "Sakatta'aan koodii kompiitii duumessa kee fayyadama",
+      "byocDescription": "Sakatta'aan koodii tokkoon tokkoon isaa {{compute}} irratti hojjeta. Dhiyeessaan duumessa kee kompiitii sana herrega keetiif baasii godha; kiriidiitoonni Kilo fayyadama moodela qofa kan uwwisan.",
+      "errorTitle": "Gatii Cloud Agent hin argamu",
+      "errorDescription": "Sakatta'aan koodii Cloud Agents fayyadama. Herrega kanaaf baasii kompiitii mirkaneessuu hin dandeenye.",
+      "policyTitle": "Kompiitii sakatta'a koodii",
+      "policyIncluded": "Dabalameera",
+      "policyRollout": "Baasii hin qabu (rollout)",
+      "policyUnavailable": "Sakatta'a koodiif hin argamu",
+      "paidTitle": "Sakatta'aan koodii Cloud Agents kaffaltii qaban fayyadama",
+      "paidDescription": "Sakatta'aan koodii tokkoon tokkoon isaa kompiitii Cloud Agent, kan qabeenya kaffaltii qabu fayyadama.",
+      "paidUsage": "Fayyadama kompiitii: {{rate}}. Baasiin kompiitii kiriidiitoo Kilo keetiif adda baafamee fayyadama moodela irraa baasa.",
+      "priceUnavailable": "Gatiin hin argamu"
     }
   },
   "securityAgent": {
@@ -5105,7 +5122,8 @@
     "metadataFailureProvider": "dogoggora dhiyeessaa",
     "metadataFailureTool": "dogoggora meeshaa",
     "metadataStopped": "Deebiin dhumaa dhaabbate",
-    "metadataFailureOther": "dogoggora hin ibsamne"
+    "metadataFailureOther": "dogoggora hin ibsamne",
+    "capped": "Gabaasonni haaraan agarsiifamaa jiran."
   },
   "systemSearch": {
     "couldNotOpenResult": "Bu'aa barbaachuu kana banuun hin danda'amne"
@@ -5271,6 +5289,7 @@
     "triggers": {
       "title": "Kakaawwan fi weebhuukiiwwan",
       "subtitle": "Waamicha weebhuukii yookaan sagantaa irraa hojiiwwan Cloud Agent ofumaan akka hojjetan gochuu.",
+      "capped": "Kakaawwan haaraan agarsiifamaa jiran.",
       "new": "Kakaawwaa haaraa",
       "create": "Kakaawwaa uumi",
       "emptyTitle": "Kakaawwan ammaaf hin jiran",
@@ -5492,7 +5511,24 @@
     "enableNewModels": "Moodeloota haaraa durtiidhaan bani",
     "enableNewModelsNote": "Miseensonni moodeloota haaraa yeroo dhiyeessaan baname tokko isaanii dhiyeessu itti fayyadamuu danda'u.",
     "disableNewModelsNote": "Moodeloonni haaraan hanga bulchaan taba Moodeloota irratti isaan banutti cufamanii turu. Moodelaan haaraan hundi galmee sakatta'ummaa keessatti tarreeffama.",
-    "newModelsAutoTierRefusal": "Moodeloota haaraa durtiidhaan cufuu dura sadarkaa Ofumaa Dhaabbataa karaa yookaan bakka bu'aa godhame kamiyyuu jijjiiri."
+    "newModelsAutoTierRefusal": "Moodeloota haaraa durtiidhaan cufuu dura sadarkaa Ofumaa Dhaabbataa karaa yookaan bakka bu'aa godhame kamiyyuu jijjiiri.",
+    "providersFilteredEmpty": "Dhiyeessitoonni filtariiwwan kanaaf hin walsimu.",
+    "providerFiltersTitle": "Filtariiwwan dhiyeessitootaa",
+    "providerFiltersOpen": "Filtariiwwan",
+    "providerFilterNoTraining": "Leenjiin hin jiru",
+    "providerFilterZdr": "Daataa kuusuu zeeroo (ZDR)",
+    "providerFilterReported": "Gabaafame",
+    "providerFilterNotGuaranteed": "Hin mirkanaa'e",
+    "providerFilterLocation": "Waajjira muummee",
+    "providerFilterLocationEmpty": "Odeeffannoon waajjira muummee hin argamu.",
+    "providerFilterChipNoTraining": "Leenjiin hin jiru: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Bakka: {{value}}",
+    "providerFilterRemove": "{{filter}} haqi",
+    "providerMetadataError": "Odeeffannoon dhiyeessaa fe'uu hin dandeenye.",
+    "providerMetadataErrorDescription": "Mallattoo imbaallaa fi filtariiwwan waajjira muummee ilaaluuf irra deebi'ii yaali.",
+    "providerBadgeSafetyOnly": "Nageenya qofa",
+    "providerBadgeByokRequired": "BYOK barbaachisa"
   },
   "settingsSearch": {
     "placeholder": "Barbaacha filannoowwanii",
@@ -5525,7 +5561,14 @@
     "billingDateRenewsAt": "Haaromsama",
     "attentionPastDue": "Kaffaltiin deebi'ee dhiyaachuun {{date}} dura barbaachisa.",
     "attentionPendingCancellation": "Arganni hanga {{date}}tti hojiirra jiraata.",
-    "staleRefresh": "Karoorawwan Koodingii kee haaromsuu hin dandeenye."
+    "staleRefresh": "Karoorawwan Koodingii kee haaromsuu hin dandeenye.",
+    "cancelDialogTitle": "{{plan}} haquu?",
+    "cancelDialogMessage": "Galmeen {{plan}} kee hanga {{date}}tti hojiirra jira. Yeroo sanaatti kaffaltiin dhaabata, Kilo furtuu {{provider}} dhaabbate yoo ati hin bakka buune ni haqa, akkasumas ragaa galmee kanaaf kenname ni haqa.",
+    "cancelAtPeriodEnd": "Yeroo xumuraa irratti haqu",
+    "keepSubscription": "Galmee eegu",
+    "cancelled": "Galmeen Karoora Koodingii yeroo xumuraa irratti ni haqama",
+    "detailEmptyTitle": "Galmeen Hin Argamne",
+    "detailEmptyDescription": "Galmeen Karoora Koodingii kun hin argamu."
   },
   "ssh": {
     "title": "SSH",

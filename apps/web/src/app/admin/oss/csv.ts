@@ -2,7 +2,7 @@ import { CsvParseError, parseCsvRecords, type CsvRecord } from '@/lib/admin-csv'
 import { isValidEmail } from '@/lib/email-validation';
 import {
   MAX_OSS_MONTHLY_CREDITS_DOLLARS,
-  isOssTier,
+  OSS_TIERS,
   type OssTier,
 } from '@/lib/oss-sponsorship/constants';
 
@@ -20,7 +20,7 @@ export type SkippedRow = {
 };
 
 const CREDITS_PATTERN = /^\d+(?:\.\d+)?$/;
-const TIER_PATTERN = /^[1-3]$/;
+const TIER_LIST_FORMAT = new Intl.ListFormat('en-US', { type: 'disjunction' });
 
 const GITHUB_HEADER_PATTERN =
   /^(?:git ?hub(?: ?(?:repository|repo))?(?: ?url)?|(?:repository|repo)(?: ?url)?|url)$/;
@@ -260,12 +260,12 @@ export function parseCsv(text: string): { rows: CsvRow[]; skippedRows: SkippedRo
       continue;
     }
 
-    const tier = Number(tierStr);
-    if (!TIER_PATTERN.test(tierStr) || !isOssTier(tier)) {
+    const tier = OSS_TIERS.find(candidate => String(candidate) === tierStr);
+    if (tier === undefined) {
       skippedRows.push({
         lineNumber: record.lineNumber,
         rawLine,
-        reason: `Tier must be 1, 2, or 3, got "${tierStr}"`,
+        reason: `Tier must be ${TIER_LIST_FORMAT.format(OSS_TIERS.map(String))}, got "${tierStr}"`,
       });
       continue;
     }

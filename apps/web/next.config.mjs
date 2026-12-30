@@ -1,10 +1,10 @@
-import { withSentryConfig } from '@sentry/nextjs/config';
 import createMDX from '@next/mdx';
 import { readFileSync, statSync } from 'fs';
 import { resolve } from 'path';
 import NextBundleAnalyzer from '@next/bundle-analyzer';
 import { buildAiGatewayRewrites } from './ai-gateway-rewrites.mjs';
 import { FOREIGN_RSC_REWRITE } from './foreign-rsc-rewrite.mjs';
+import { withKiloSentryConfig } from '../../packages/web-shared/sentry-next-config.mjs';
 
 const withBundleAnalyzer = NextBundleAnalyzer({
   enabled: process.env.ANALYZE === 'true',
@@ -357,28 +357,4 @@ const withMDX = createMDX({
   },
 });
 
-const sentryConfig = {
-  // https://docs.sentry.io/platforms/javascript/guides/nextjs/configuration/build/
-
-  org: process.env.SENTRY_ORG,
-  project: process.env.SENTRY_PROJECT,
-  authToken: process.env.SENTRY_AUTH_TOKEN,
-
-  // Only print logs for uploading source maps in CI
-  silent: !process.env.CI,
-
-  // Tree-shake Sentry debug statements to reduce bundle size
-  bundleSizeOptimizations: {
-    excludeDebugStatements: true,
-  },
-
-  telemetry: false,
-};
-
-const skipSentry = process.env.CI_SKIP_SENTRY === '1' && !process.env.SENTRY_AUTH_TOKEN;
-
-export default withBundleAnalyzer(
-  process.env.NODE_ENV === 'development' || skipSentry
-    ? withMDX(nextConfig)
-    : withSentryConfig(withMDX(nextConfig), sentryConfig)
-);
+export default withBundleAnalyzer(withKiloSentryConfig(withMDX(nextConfig)));

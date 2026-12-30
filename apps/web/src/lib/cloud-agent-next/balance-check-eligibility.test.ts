@@ -272,6 +272,35 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
     expect(result).toEqual({ isFree: false, hasUserByokAvailable: false });
   });
 
+  it.each([
+    ['unreadable', { kind: 'unreadable', causeName: 'kms', createdBy: 'connector' }],
+    ['disabled', { kind: 'disabled' }],
+    ['invalid', { kind: 'invalid' }],
+  ] as const)('does not count a shared ChatGPT read that is %s', async (_label, read) => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const loadOpenAiChatGptStoredConnection = jest.fn(async () => read);
+
+    const result = await computeCloudAgentNextBalanceCheckEligibility({
+      fromDb: fakeDb,
+      user: fakeUser,
+      modelId: 'openai/gpt-5',
+      sharedReads: { loadOpenAiChatGptStoredConnection },
+    });
+
+    expect(result).toEqual({ isFree: false, hasUserByokAvailable: false });
+    expect(loadOpenAiChatGptStoredConnection).toHaveBeenCalledWith({
+      kiloUserId: fakeUser.id,
+      organizationId: null,
+    });
+    expect(mockGetOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
+    if (read.kind === 'unreadable') {
+      expect(warn).toHaveBeenCalledTimes(1);
+    } else {
+      expect(warn).not.toHaveBeenCalled();
+    }
+    warn.mockRestore();
+  });
+
   it('propagates a database failure reading the ChatGPT connection', async () => {
     mockGetOpenAiChatGptStoredConnection.mockRejectedValue(new Error('connection timeout'));
 

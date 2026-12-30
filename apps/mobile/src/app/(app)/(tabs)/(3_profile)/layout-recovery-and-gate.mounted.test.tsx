@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { InfiniteQueryObserver, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement, type ReactElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -144,22 +144,33 @@ beforeEach(() => {
   appState.clear();
 });
 
-it('foreground-refreshes its prefixes except security-owned and credit-activity page reads', () => {
+it('foreground-refreshes its prefixes except infinite and security-owned reads', () => {
   const queryClient = new QueryClient();
   const trpcQueryKey = (path: string[]) => [path, { input: {}, type: 'query' }] as const;
   const refreshedKeys: readonly (readonly unknown[])[] = [
     trpcQueryKey(['user', 'getMe']),
+    trpcQueryKey(['user', 'getCreditGrantHistory']),
     trpcQueryKey(['organizations', 'list']),
+    trpcQueryKey(['organizations', 'groups', 'list']),
     trpcQueryKey(['personalReviewAgent', 'list']),
     trpcQueryKey(['kiloPass', 'summary']),
+    trpcQueryKey(['kiloPass', 'getState']),
     trpcQueryKey(['agentProfiles', 'list']),
   ];
+  const excludedKeys: readonly (readonly unknown[])[] = [
+    trpcQueryKey(['user', 'getNotificationHistory']),
+    trpcQueryKey(['user', 'getCreditDeductionHistory']),
+    trpcQueryKey(['user', 'getCreditPurchaseHistory']),
+    trpcQueryKey(['user', 'invoicesPage']),
+    trpcQueryKey(['organizations', 'creditTransactionsPage']),
+    trpcQueryKey(['organizations', 'invoicesPage']),
+    trpcQueryKey(['organizations', 'groups', 'searchMembers']),
+    trpcQueryKey(['organizations', 'securityAgent']),
+    trpcQueryKey(['kiloPass', 'getBillingHistory']),
+    trpcQueryKey(['kiloPass', 'getCreditHistory']),
+  ];
   const securityKey = trpcQueryKey(['securityAgent', 'list']);
-  const creditKey = [
-    ['organizations', 'creditTransactionsPage'],
-    { input: { organizationId: 'org-1' }, type: 'query' },
-  ] as const;
-  for (const key of [...refreshedKeys, securityKey, creditKey]) {
+  for (const key of [...refreshedKeys, ...excludedKeys, securityKey]) {
     queryClient.setQueryData(key, { marker: true });
   }
   const renderer = mount(queryClient);
@@ -172,8 +183,53 @@ it('foreground-refreshes its prefixes except security-owned and credit-activity 
   for (const key of refreshedKeys) {
     expect(queryClient.getQueryState(key)?.isInvalidated, String(key[0])).toBe(true);
   }
-  expect(queryClient.getQueryState(securityKey)?.isInvalidated).not.toBe(true);
-  expect(queryClient.getQueryState(creditKey)?.isInvalidated).not.toBe(true);
+  for (const key of [...excludedKeys, securityKey]) {
+    expect(queryClient.getQueryState(key)?.isInvalidated, String(key[0])).not.toBe(true);
+  }
+  act(() => {
+    renderer.unmount();
+  });
+});
+
+it('performs zero refetches for an active multi-page infinite query under an excluded prefix', async () => {
+  const queryClient = new QueryClient();
+  const infiniteKey = [['user', 'getNotificationHistory'], { input: {}, type: 'query' }] as const;
+  const queryFn = vi.fn(({ pageParam }: { pageParam: number }) =>
+    Promise.resolve({ page: pageParam })
+  );
+  const observer = new InfiniteQueryObserver(queryClient, {
+    queryKey: infiniteKey,
+    queryFn,
+    initialPageParam: 0,
+    getNextPageParam: (lastPage: { page: number }) =>
+      lastPage.page < 2 ? lastPage.page + 1 : undefined,
+    staleTime: Infinity,
+  });
+  await observer.refetch();
+  await observer.fetchNextPage();
+  await observer.fetchNextPage();
+  expect(queryFn).toHaveBeenCalledTimes(3);
+  expect(observer.getCurrentResult().data?.pages).toHaveLength(3);
+  const unsubscribe = observer.subscribe(() => undefined);
+  queryFn.mockClear();
+
+  const renderer = mount(queryClient);
+  act(() => {
+    appState.emit('background');
+  });
+  act(() => {
+    appState.emit('active');
+  });
+  await act(async () => {
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+  });
+
+  expect(queryFn).not.toHaveBeenCalled();
+  expect(queryClient.getQueryState(infiniteKey)?.isInvalidated).not.toBe(true);
+
+  unsubscribe();
   act(() => {
     renderer.unmount();
   });

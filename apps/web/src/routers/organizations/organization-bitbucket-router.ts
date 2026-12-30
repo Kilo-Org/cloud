@@ -211,6 +211,31 @@ function bitbucketWorkspaceGrantHooks(ctx: { user: { id: string }; headersList?:
   };
 }
 
+const BITBUCKET_STATUS_REPOSITORY_PREVIEW_LIMIT = 50;
+
+type BoundedRepositoryCacheStatus<
+  T extends { repositoryCache: { repositories: readonly unknown[] } },
+> = T & {
+  repositoryCache: T['repositoryCache'] & { totalCount?: number };
+};
+
+function boundRepositoryCacheForStatus<
+  T extends { repositoryCache: { repositories: readonly unknown[] } },
+>(status: T): BoundedRepositoryCacheStatus<T> {
+  const { repositoryCache } = status;
+  return {
+    ...status,
+    repositoryCache: {
+      ...repositoryCache,
+      repositories: repositoryCache.repositories.slice(
+        0,
+        BITBUCKET_STATUS_REPOSITORY_PREVIEW_LIMIT
+      ),
+      totalCount: repositoryCache.repositories.length,
+    },
+  };
+}
+
 export const organizationBitbucketRouter = createTRPCRouter({
   getStatus: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
@@ -222,10 +247,10 @@ export const organizationBitbucketRouter = createTRPCRouter({
         input.organizationId
       );
       if (workspaceAccessTokenStatus.integrationId) {
-        return {
+        return boundRepositoryCacheForStatus({
           ...workspaceAccessTokenStatus,
           canManage,
-        };
+        });
       }
 
       const oauthStatus = await getBitbucketOAuthIntegrationStatus(
@@ -233,7 +258,9 @@ export const organizationBitbucketRouter = createTRPCRouter({
         canManage,
         ctx.user.id
       );
-      return oauthStatus ?? { ...workspaceAccessTokenStatus, canManage };
+      return boundRepositoryCacheForStatus(
+        oauthStatus ?? { ...workspaceAccessTokenStatus, canManage }
+      );
     }),
 
   connect: organizationBillingMemberProcedure

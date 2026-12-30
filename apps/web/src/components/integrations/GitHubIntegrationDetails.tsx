@@ -171,10 +171,46 @@ function GitHubIntegrationOutcomeToasts({
 
 type SelectedRepository = { id: number; full_name: string };
 
-export function SelectedRepositoryBadges({ repositories }: { repositories: SelectedRepository[] }) {
-  const [isExpanded, setIsExpanded] = useState(false);
-  const hasMore = repositories.length > 10;
-  const visibleRepositories = isExpanded ? repositories : repositories.slice(0, 10);
+const SELECTED_REPOSITORY_INITIAL_COUNT = 10;
+const SELECTED_REPOSITORY_PAGE_SIZE = 50;
+
+type SelectedRepositoryBadgesProps = {
+  repositories: SelectedRepository[];
+  totalCount?: number;
+  onLoadMore?: () => void | Promise<void>;
+};
+
+export function SelectedRepositoryBadges({
+  repositories,
+  totalCount,
+  onLoadMore,
+}: SelectedRepositoryBadgesProps) {
+  const [visibleCount, setVisibleCount] = useState(SELECTED_REPOSITORY_INITIAL_COUNT);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const availableTotal = Math.max(repositories.length, totalCount ?? repositories.length);
+  const canonicalTotal = totalCount ?? repositories.length;
+  const hasUnloaded = canonicalTotal > repositories.length && onLoadMore !== undefined;
+  const hasLoadedMore = visibleCount < repositories.length;
+  const visibleRepositories = repositories.slice(0, visibleCount);
+  const showLess =
+    visibleCount > SELECTED_REPOSITORY_INITIAL_COUNT && !hasLoadedMore && !hasUnloaded;
+  const remaining = Math.max(
+    0,
+    (hasUnloaded ? availableTotal : repositories.length) - visibleCount
+  );
+
+  const handleShowMore = async () => {
+    if (!hasLoadedMore && hasUnloaded && onLoadMore) {
+      if (isLoadingMore) return;
+      setIsLoadingMore(true);
+      try {
+        await onLoadMore();
+      } finally {
+        setIsLoadingMore(false);
+      }
+    }
+    setVisibleCount(count => count + SELECTED_REPOSITORY_PAGE_SIZE);
+  };
 
   return (
     <>
@@ -183,16 +219,29 @@ export function SelectedRepositoryBadges({ repositories }: { repositories: Selec
           {repo.full_name}
         </Badge>
       ))}
-      {hasMore && (
+      {showLess ? (
         <Button
           type="button"
           variant="outline"
           size="sm"
-          aria-expanded={isExpanded}
-          onClick={() => setIsExpanded(expanded => !expanded)}
+          aria-expanded="true"
+          onClick={() => setVisibleCount(SELECTED_REPOSITORY_INITIAL_COUNT)}
         >
-          {isExpanded ? 'Show less' : `+${repositories.length - 10} more`}
+          Show less
         </Button>
+      ) : (
+        (hasLoadedMore || hasUnloaded) && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-expanded="false"
+            disabled={isLoadingMore}
+            onClick={() => void handleShowMore()}
+          >
+            {`+${remaining} more`}
+          </Button>
+        )
       )}
     </>
   );
@@ -300,6 +349,27 @@ function GitHubIntegrationDetailsContent({
   } = useQuery(trpc.githubApps.getInstallation.queryOptions(input));
 
   const installation = installationData?.installation;
+  const [loadedInstallationRepositories, setLoadedInstallationRepositories] = useState<{
+    installationId: string;
+    repositories: SelectedRepository[];
+  } | null>(null);
+  const displayedInstallationRepositories =
+    installation && loadedInstallationRepositories?.installationId === installation.id
+      ? loadedInstallationRepositories.repositories
+      : (installation?.repositories ?? []);
+  const loadInstallationRepositories = async () => {
+    if (!installation) return;
+    const result = await queryClient.fetchQuery(
+      trpc.githubApps.listRepositories.queryOptions({
+        ...(organizationId ? { organizationId } : {}),
+        integrationId: installation.id,
+      })
+    );
+    setLoadedInstallationRepositories({
+      installationId: installation.id,
+      repositories: result.repositories,
+    });
+  };
   const isInstalled = installationData?.installed;
   const status = installation?.status;
   const isPendingApproval = status === 'awaiting_installation';
@@ -883,7 +953,9 @@ function GitHubIntegrationDetailsContent({
                       <div className="flex flex-wrap gap-2">
                         <SelectedRepositoryBadges
                           key={installation.installationId}
-                          repositories={installation.repositories}
+                          repositories={displayedInstallationRepositories}
+                          totalCount={installation.repositoryCount}
+                          onLoadMore={loadInstallationRepositories}
                         />
                       </div>
                     </div>

@@ -46,6 +46,7 @@ type InstallationDetails = {
 
 const mockGetIntegrationForOwner =
   jest.fn<(owner: Owner, platform: string) => Promise<TestIntegration | null>>();
+const mockGetInstallation = jest.fn<(owner: Owner) => Promise<PlatformIntegration | null>>();
 // Records the id the router asks for, so a test can prove the lookup matched
 // the requested request instead of returning any row of the owner.
 const mockGetGitHubIntegrationById = jest.fn<
@@ -187,6 +188,7 @@ jest.mock('@/lib/integrations/github/review-repository-assignments', () => ({
 }));
 
 jest.mock('@/lib/integrations/github-apps-service', () => ({
+  getInstallation: (owner: Owner) => mockGetInstallation(owner),
   listIntegrations: (owner: Owner) => mockListIntegrations(owner),
   listNativelyUninstallableIds: (integrations: readonly PlatformIntegration[]) =>
     mockListNativelyUninstallableIds(integrations),
@@ -402,6 +404,13 @@ let createCaller: (ctx: { user: User; signedOrganizationId?: string }) => {
     organizationId?: string;
     integrationId?: string;
   }) => Promise<{ success: boolean }>;
+  getInstallation: (input?: { organizationId?: string }) => Promise<{
+    installed: boolean;
+    installation: {
+      repositories: Array<{ id: number; full_name: string }> | null;
+      repositoryCount: number;
+    } | null;
+  }>;
   devSeedUserGithubToken: (input: {
     token: string;
     githubLogin: string;
@@ -656,6 +665,33 @@ function organizationIntegration(): PlatformIntegration {
     updated_at: timestamp,
   };
 }
+
+describe('githubAppsRouter.getInstallation repository preview', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('bounds repositories to ten entries and reports the full repository count', async () => {
+    const repositories = Array.from({ length: 55 }, (_, index) => ({
+      id: index + 1,
+      name: `repo-${index + 1}`,
+      full_name: `acme/repo-${index + 1}`,
+      private: false,
+    }));
+    mockGetInstallation.mockResolvedValue({
+      ...organizationIntegration(),
+      repositories,
+    });
+    const caller = createCaller({ user: { id: 'user-1', is_admin: false } as User });
+
+    const result = await caller.getInstallation();
+
+    expect(result.installed).toBe(true);
+    expect(result.installation?.repositories).toHaveLength(10);
+    expect(result.installation?.repositories?.[0]?.full_name).toBe('acme/repo-1');
+    expect(result.installation?.repositoryCount).toBe(55);
+  });
+});
 
 describe('githubAppsRouter review repository assignments', () => {
   it('denies repository assignment to a caller who cannot manage the installation organization', async () => {

@@ -407,6 +407,7 @@ describe('organization Bitbucket router', () => {
             defaultBranch: 'main',
           },
         ],
+        totalCount: 1,
         syncedAt: VALIDATED_AT,
       },
       canManage: false,
@@ -541,6 +542,30 @@ describe('organization Bitbucket router', () => {
         })
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     }
+  });
+
+  it('bounds the status repository cache preview and reports the full cached count', async () => {
+    await insertStaticIntegration(organization.id, owner.id);
+    const repositories = Array.from({ length: 55 }, (_, index) => ({
+      id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+      name: `repo-${index + 1}`,
+      full_name: `acme/repo-${index + 1}`,
+      private: true,
+      default_branch: 'main',
+    }));
+    await db
+      .update(platform_integrations)
+      .set({ repositories })
+      .where(eq(platform_integrations.owned_by_organization_id, organization.id));
+    const caller = await createCallerForUser(member.id);
+
+    const result = await caller.organizations.bitbucket.getStatus({
+      organizationId: organization.id,
+    });
+
+    expect(result.repositoryCache.repositories).toHaveLength(50);
+    expect(result.repositoryCache.repositories[0]?.fullName).toBe('acme/repo-1');
+    expect(result.repositoryCache.totalCount).toBe(55);
   });
 
   it('returns OAuth repository cache and disconnects OAuth integrations by id', async () => {

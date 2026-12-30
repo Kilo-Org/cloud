@@ -103,6 +103,7 @@ jest.mock('@/lib/trpc/utils', () => ({
       [
         'getAppType',
         'getInstallation',
+        'listRepositories',
         'checkUserPendingInstallation',
         'getUserAuthorization',
         'connectUserAuthorization',
@@ -988,6 +989,109 @@ describe('GitHubIntegrationDetails selected repository badges', () => {
     } finally {
       dom.cleanup();
     }
+  });
+
+  test('expands large lists in bounded pages of 50 and collapses to ten once all are shown', () => {
+    const dom = installInteractiveDom();
+    try {
+      const root = createRoot(dom.container);
+      try {
+        act(() => {
+          root.render(
+            React.createElement(SelectedRepositoryBadges, {
+              repositories: syntheticRepositories(120),
+            })
+          );
+        });
+        const badgeCount = () => dom.container.querySelectorAll('[data-slot="badge"]').length;
+        const button = () => dom.container.querySelector('button');
+
+        expect(badgeCount()).toBe(10);
+        expect(button()?.textContent).toBe('+110 more');
+
+        act(() => button()?.click());
+        expect(badgeCount()).toBe(60);
+        expect(button()?.textContent).toBe('+60 more');
+
+        act(() => button()?.click());
+        expect(badgeCount()).toBe(110);
+        expect(button()?.textContent).toBe('+10 more');
+
+        act(() => button()?.click());
+        expect(badgeCount()).toBe(120);
+        expect(button()?.textContent).toBe('Show less');
+
+        act(() => button()?.click());
+        expect(badgeCount()).toBe(10);
+        expect(button()?.textContent).toBe('+110 more');
+      } finally {
+        act(() => root.unmount());
+      }
+    } finally {
+      dom.cleanup();
+    }
+  });
+
+  test('loads remaining repositories on demand when totalCount exceeds the preview', async () => {
+    const dom = installInteractiveDom();
+    const setRepositoriesRef: {
+      current?: React.Dispatch<React.SetStateAction<SyntheticRepository[]>>;
+    } = {};
+    const onLoadMore = jest.fn(async () => {
+      setRepositoriesRef.current?.(syntheticRepositories(60));
+    });
+    function LoadMoreHarness() {
+      const [repositories, setRepositoriesState] = React.useState(() => syntheticRepositories(10));
+      setRepositoriesRef.current = setRepositoriesState;
+      return React.createElement(SelectedRepositoryBadges, {
+        repositories,
+        totalCount: 60,
+        onLoadMore,
+      });
+    }
+    try {
+      const root = createRoot(dom.container);
+      try {
+        act(() => {
+          root.render(React.createElement(LoadMoreHarness));
+        });
+        const badgeCount = () => dom.container.querySelectorAll('[data-slot="badge"]').length;
+        const button = () => dom.container.querySelector('button');
+
+        expect(badgeCount()).toBe(10);
+        expect(button()?.textContent).toBe('+50 more');
+
+        await act(async () => {
+          button()?.click();
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+
+        expect(onLoadMore).toHaveBeenCalledTimes(1);
+        expect(badgeCount()).toBe(60);
+        expect(button()?.textContent).toBe('Show less');
+      } finally {
+        act(() => root.unmount());
+      }
+    } finally {
+      dom.cleanup();
+    }
+  });
+
+  test('passes installation repositoryCount as the badge totalCount', () => {
+    mockInstallationData = {
+      ...activeInstallation,
+      installation: {
+        ...activeInstallation.installation,
+        repositories: syntheticRepositories(10),
+        repositoryCount: 55,
+      },
+    };
+    const html = renderGated({});
+
+    expect(html).toContain('org/repository-10');
+    expect(html).not.toContain('org/repository-11');
+    expect(html).toContain('+45 more');
   });
 });
 

@@ -306,20 +306,53 @@ describe('entryRoutingStatus paused scope', () => {
 });
 
 describe('hasUnsettledEntries', () => {
-  it('polls while a row can flip after another pool publishes', () => {
+  it('polls while an entry has a pending or running measurement', () => {
+    for (const status of ['pending', 'running'] as const) {
+      const router = {
+        entries: [
+          entry({
+            variants: [{ variant: null, status, failureReason: null, linked: false }],
+          }),
+        ],
+      } as Parameters<typeof hasUnsettledEntries>[0][number];
+      expect(hasUnsettledEntries([router])).toBe(true);
+    }
+  });
+
+  it('keeps polling when a pending measurement sits beside a ready one', () => {
     const router = {
       entries: [
         entry({
-          variants: [{ variant: null, status: 'missing', failureReason: null, linked: false }],
+          variants: [
+            { variant: null, status: 'ready', failureReason: null, linked: false },
+            { variant: null, status: 'pending', failureReason: null, linked: false },
+          ],
         }),
       ],
     } as Parameters<typeof hasUnsettledEntries>[0][number];
     expect(hasUnsettledEntries([router])).toBe(true);
   });
 
-  it('stops polling once every row has settled', () => {
+  it('stops polling for idle pools with missing, failed, or empty rows', () => {
     const router = {
-      entries: [entry()],
+      entries: [
+        entry(),
+        entry({
+          key: 'gateway:vendor/b',
+          entry: { kind: 'gateway', model: 'vendor/b' },
+          variants: [{ variant: null, status: 'missing', failureReason: null, linked: false }],
+        }),
+        entry({
+          key: 'gateway:vendor/c',
+          entry: { kind: 'gateway', model: 'vendor/c' },
+          variants: [{ variant: null, status: 'failed', failureReason: 'boom', linked: false }],
+        }),
+        entry({
+          key: 'gateway:vendor/d',
+          entry: { kind: 'gateway', model: 'vendor/d' },
+          variants: [],
+        }),
+      ],
     } as Parameters<typeof hasUnsettledEntries>[0][number];
     expect(hasUnsettledEntries([router])).toBe(false);
   });

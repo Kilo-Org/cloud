@@ -1,5 +1,5 @@
 import { FlashList, type FlashListRef } from '@shopify/flash-list';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -13,9 +13,10 @@ import { SearchX } from '@/components/ui/icons';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
-import { deviceFit, fitsDevice } from '@/lib/chat/device-fit';
-import { GGUF_CATALOG } from '@/lib/chat/gguf-catalog';
+import { type DeviceBudget, deviceFit, fitsDevice } from '@/lib/chat/device-fit';
+import { type CatalogModel, GGUF_CATALOG } from '@/lib/chat/gguf-catalog';
 import { type HfListedModel } from '@/lib/chat/hf-catalog';
+import { smallestDownloadKey } from '@/lib/chat/hf-smallest-batch';
 import { isHfGone, isHfRestricted } from '@/lib/chat/hf-request';
 import {
   useDeviceBudget,
@@ -55,14 +56,19 @@ export function ModelCatalogScreen() {
     () => models.data?.pages.flatMap(page => page.models) ?? [],
     [models.data?.pages]
   );
-  const smallest = useHfSmallestDownloads(rows, { scope: `${tab}:${query}` });
-  const recommended =
-    query === ''
-      ? GGUF_CATALOG.filter(model => {
-          const fit = deviceFit(downloadBytes(model), budget);
-          return tab === 'all' || fitsDevice(fit);
-        })
-      : [];
+  const { sizes: smallest, version: smallestVersion } = useHfSmallestDownloads(rows, {
+    scope: `${tab}:${query}`,
+  });
+  const recommended = useMemo(
+    () =>
+      query === ''
+        ? GGUF_CATALOG.filter(model => {
+            const fit = deviceFit(downloadBytes(model), budget);
+            return tab === 'all' || fitsDevice(fit);
+          })
+        : [],
+    [budget, query, tab]
+  );
   const hasPages = (models.data?.pages.length ?? 0) > 0;
   // The device cap is a server-side filter, so an empty Fits answer alone
   // cannot say whether the search matched anything. The same search without
@@ -136,6 +142,26 @@ export function ModelCatalogScreen() {
     );
   }
 
+  const renderItem = useCallback(
+    ({ item }: { readonly item: HfListedModel }) => {
+      const key = smallestDownloadKey(item.id, item.parameters);
+      return (
+        <ModelRow
+          model={item}
+          budget={budget}
+          fitsOnly={tab === 'fits'}
+          settled={smallest.has(key)}
+          sizeBytes={smallest.get(key)}
+        />
+      );
+    },
+    [budget, smallest, tab]
+  );
+  const header = useMemo(
+    () => <CatalogHeader recommended={recommended} budget={budget} />,
+    [budget, recommended]
+  );
+
   return (
     <View className="flex-1 bg-background">
       <ScreenHeader title={t('modelChat.catalog.title')} />
@@ -156,30 +182,10 @@ export function ModelCatalogScreen() {
           ref={listRef}
           maintainVisibleContentPosition={{ disabled: true }}
           data={hasPages ? rows : []}
-          extraData={smallest}
+          extraData={smallestVersion}
           keyExtractor={model => model.id}
-          renderItem={({ item }) => (
-            <ModelRow model={item} budget={budget} fitsOnly={tab === 'fits'} smallest={smallest} />
-          )}
-          ListHeaderComponent={
-            <View className="gap-3 pt-2">
-              {recommended.length > 0 && (
-                <View className="gap-3 px-4 pb-3">
-                  <Eyebrow>{t('common.recommended')}</Eyebrow>
-                  <Text variant="muted" className="text-xs">
-                    {t('modelChat.catalog.recommendationsHelp')}
-                  </Text>
-                  {recommended.map(model => (
-                    <RecommendedRow key={model.fileId} model={model} budget={budget} />
-                  ))}
-                </View>
-              )}
-              <Eyebrow className="px-4 pb-1">{t('modelChat.catalog.fromHuggingFace')}</Eyebrow>
-              <Text variant="muted" className="px-4 pb-1 text-xs">
-                {t('modelChat.catalog.compatibilityHelp')}
-              </Text>
-            </View>
-          }
+          renderItem={renderItem}
+          ListHeaderComponent={header}
           ListEmptyComponent={empty}
           ListFooterComponent={footer}
           onEndReached={() => {
@@ -196,3 +202,29 @@ export function ModelCatalogScreen() {
     </View>
   );
 }
+
+const CatalogHeader = memo(function CatalogHeader({
+  recommended,
+  budget,
+}: Readonly<{ recommended: readonly CatalogModel[]; budget: DeviceBudget }>) {
+  const { t } = useTranslation();
+  return (
+    <View className="gap-3 pt-2">
+      {recommended.length > 0 && (
+        <View className="gap-3 px-4 pb-3">
+          <Eyebrow>{t('common.recommended')}</Eyebrow>
+          <Text variant="muted" className="text-xs">
+            {t('modelChat.catalog.recommendationsHelp')}
+          </Text>
+          {recommended.map(model => (
+            <RecommendedRow key={model.fileId} model={model} budget={budget} />
+          ))}
+        </View>
+      )}
+      <Eyebrow className="px-4 pb-1">{t('modelChat.catalog.fromHuggingFace')}</Eyebrow>
+      <Text variant="muted" className="px-4 pb-1 text-xs">
+        {t('modelChat.catalog.compatibilityHelp')}
+      </Text>
+    </View>
+  );
+});

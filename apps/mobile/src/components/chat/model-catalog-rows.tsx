@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
@@ -15,7 +16,6 @@ import {
 } from '@/lib/chat/device-fit';
 import { type CatalogModel } from '@/lib/chat/gguf-catalog';
 import { type HfListedModel, hfModelName } from '@/lib/chat/hf-catalog';
-import { smallestDownloadKey } from '@/lib/chat/hf-smallest-batch';
 import { useIsLargeFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { formatFileSize } from '@/lib/format';
 
@@ -36,7 +36,7 @@ export const downloadBytes = (model: CatalogModel) =>
   model.sizeBytes + (model.projector?.sizeBytes ?? 0);
 
 /** One pinned catalog model: its capabilities, its size and memory, and its download. */
-export function RecommendedRow({
+export const RecommendedRow = memo(function RecommendedRow({
   model,
   budget,
 }: Readonly<{ model: CatalogModel; budget: DeviceBudget }>) {
@@ -110,24 +110,23 @@ export function RecommendedRow({
       />
     </Card>
   );
-}
+});
 
-export function ModelRow({
+export const ModelRow = memo(function ModelRow({
   model,
   budget,
   fitsOnly,
-  smallest,
+  settled,
+  sizeBytes,
 }: Readonly<{
   model: HfListedModel;
   budget: DeviceBudget;
   fitsOnly: boolean;
-  smallest: ReadonlyMap<string, number | undefined>;
+  settled: boolean;
+  sizeBytes: number | undefined;
 }>) {
   const { t, i18n } = useTranslation();
   const router = useRouter();
-  const key = smallestDownloadKey(model.id, model.parameters);
-  const settled = smallest.has(key);
-  const sizeBytes = smallest.get(key);
   // The row title rule: one line, and a second one at a large font scale, where
   // a model name such as "HyperCLOVAX SEED Text Instruct 1.5B Q4_K_M" lost its
   // distinguishing tail.
@@ -203,9 +202,9 @@ export function ModelRow({
       <RowChevron />
     </Pressable>
   );
-}
+});
 
-export function LoadingRows() {
+export const LoadingRows = memo(function LoadingRows() {
   const { t } = useTranslation();
   return (
     <View accessibilityLabel={t('modelChat.catalog.loading')}>
@@ -215,10 +214,10 @@ export function LoadingRows() {
       ))}
     </View>
   );
-}
+});
 
 /** Holds a catalog row's height while its download size, and so its fit, loads. */
-function ModelRowSkeleton() {
+const ModelRowSkeleton = memo(function ModelRowSkeleton() {
   return (
     <View className="gap-2 border-b-[0.5px] border-hair-soft px-4 py-3">
       <Skeleton className="h-3.5 w-1/2" />
@@ -226,4 +225,4 @@ function ModelRowSkeleton() {
       <Skeleton className="h-3 w-2/3" />
     </View>
   );
-}
+});

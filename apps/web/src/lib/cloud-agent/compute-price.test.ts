@@ -1,14 +1,46 @@
-import { describe, expect, it } from '@jest/globals';
+import { describe, expect, it, jest } from '@jest/globals';
 import { getSandboxAllocationRequest } from '@kilocode/worker-utils/sandbox-allocation';
 import {
   computePolicyLabel,
   computePriceNote,
   formatBuildComputePrice,
+  formatComputePrice,
   formatComputeRatePresentation,
+  formatHourlyRate,
   kiloContainersInstance,
   resolveComputeRatePresentation,
   type ComputeRatePresentation,
 } from './compute-price';
+
+describe('compute price formatting', () => {
+  it('formats hourly rates and compute prices', () => {
+    expect(formatHourlyRate(0.18)).toBe('$0.18/hr');
+    expect(formatHourlyRate(12.346)).toBe('$12.35/hr');
+    expect(formatHourlyRate(1234.5)).toBe('$1,234.50/hr');
+    expect(formatComputePrice(0.18)).toBe('~$0.18/hr');
+    expect(formatComputePrice(0.001)).toBe('<$0.01/hr');
+    expect(formatComputePrice(0.01)).toBe('~$0.01/hr');
+    expect(formatComputePrice(null)).toBe('Price unavailable');
+    expect(formatComputePrice(undefined)).toBe('Price unavailable');
+    expect(formatComputePrice(0)).toBe('Price unavailable');
+    expect(formatComputePrice(-1)).toBe('Price unavailable');
+    expect(formatComputePrice(Number.NaN)).toBe('Price unavailable');
+    expect(formatComputePrice(Number.POSITIVE_INFINITY)).toBe('Price unavailable');
+  });
+
+  it('reuses the module-level formatter across repeated calls', () => {
+    const numberFormatSpy = jest.spyOn(Intl, 'NumberFormat');
+    try {
+      for (let i = 1; i <= 100; i++) {
+        formatHourlyRate(i / 100);
+        formatComputePrice(i / 100);
+      }
+      expect(numberFormatSpy).not.toHaveBeenCalled();
+    } finally {
+      numberFormatSpy.mockRestore();
+    }
+  });
+});
 
 describe('kiloContainersInstance', () => {
   it('returns the instance of a Kilo-hosted container only', () => {

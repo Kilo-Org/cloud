@@ -2,9 +2,13 @@ import { type FilePart, type ToolPart } from '@kilocode/cloud-agent-sdk';
 import * as React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ReactI18next from 'react-i18next';
+import { createFakeHookDispatcher } from '@/test/fake-hook-dispatcher';
+import { act, TestRenderer } from '@/test/renderer';
 
 import { ToolPartDetailBody } from './tool-part-detail-body';
+import { ToolPatchPreview } from './tool-patch-preview';
 import { SuggestToolCardBody } from './suggest-tool-card';
+import { ToolErrorText } from './tool-cards/tool-error-text';
 import { CANONICAL_TOOL_NAMES, type CanonicalToolName } from './tool-presentation';
 import { shouldCenterPartDetail } from './part-detail-model';
 import {
@@ -23,19 +27,46 @@ import {
 } from './tool-cards';
 import { BashToolCardBody as RealBashToolCardBody } from './tool-cards/bash-tool-card';
 
+vi.mock('@shopify/flash-list', async () => {
+  const ReactRuntime = await import('react');
+  return {
+    FlashList: (props: {
+      data?: unknown[];
+      renderItem?: (info: { item: unknown; index: number }) => React.ReactNode;
+      keyExtractor?: (item: unknown, index: number) => string;
+      ListHeaderComponent?: React.ReactNode;
+      ListFooterComponent?: React.ReactNode;
+    }) =>
+      ReactRuntime.createElement(
+        'FlashList',
+        props,
+        props.ListHeaderComponent,
+        ...(props.data ?? []).map((item, index) =>
+          ReactRuntime.createElement(
+            ReactRuntime.Fragment,
+            { key: props.keyExtractor?.(item, index) ?? index },
+            props.renderItem?.({ item, index }) ?? null
+          )
+        ),
+        props.ListFooterComponent
+      ),
+  };
+});
 vi.mock('react-native', () => ({
   View: 'View',
   // The bash command pins its direction, which reads the interface direction.
   I18nManager: { isRTL: false },
 }));
 vi.mock('./suggest-tool-card', () => ({ SuggestToolCardBody: 'SuggestToolCardBody' }));
+const { translate } = vi.hoisted(() => ({ translate: (key: string) => key }));
 vi.mock('react-i18next', async importOriginal => {
   const actual = await importOriginal<typeof ReactI18next>();
   return {
     ...actual,
-    useTranslation: () => ({ t: (key: string) => key }),
+    useTranslation: () => ({ t: translate }),
   };
 });
+vi.mock('@/components/pr-review/diff/diff-line', () => ({ DiffLine: 'DiffLine' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/selectable-text', () => ({ SelectableText: 'SelectableText' }));
 vi.mock('@/components/ui/icons', () => ({ Terminal: 'Terminal' }));
@@ -153,9 +184,17 @@ function findAll(
   return matches;
 }
 
-function findByType(node: unknown, type: string | ToolBody): React.ReactElement[] {
+function findByType(
+  node: unknown,
+  type: string | ToolBody | typeof ToolPatchPreview
+): React.ReactElement[] {
   return findAll(node, el => el.type === type);
 }
+
+const runWithFakeHooks = createFakeHookDispatcher();
+const renderBody = (props: Parameters<typeof ToolPartDetailBody>[0]) =>
+  // eslint-disable-next-line new-cap -- Direct invocation under the fake hook dispatcher.
+  runWithFakeHooks(() => ToolPartDetailBody(props));
 
 function orderedTypes(node: unknown): React.ReactElement['type'][] {
   return findAll(node, () => true).map(el => el.type);
@@ -202,23 +241,56 @@ describe('ToolPartDetailBody routing', () => {
   });
 
   it.each(routingTable)('routes tool %s to its body component', (tool, body) => {
-    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
-    const root = ToolPartDetailBody({ part: makeToolPart(tool, completedState) });
+    const root = renderBody({ part: makeToolPart(tool, completedState) });
     expect(findByType(root, body)).toHaveLength(1);
   });
 
   it.each(['glob', 'grep', 'list'] as const)('forwards a result model to the %s body', tool => {
     const resultModel = { caption: undefined, rows: [], truncated: false };
-    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
-    const root = ToolPartDetailBody({ part: makeToolPart(tool, completedState), resultModel });
+    const root = renderBody({ part: makeToolPart(tool, completedState), resultModel });
     const bodies = findByType(root, routingTable.find(([n]) => n === tool)?.[1] as ToolBody);
     expect(bodies).toHaveLength(1);
     expect((bodies[0] as { props: { resultModel?: unknown } }).props.resultModel).toBe(resultModel);
   });
 
+  it('forwards a shared read display and todo model to their bodies including cached nulls', () => {
+    const readDisplay = {
+      path: 'src/main.ts',
+      text: 'const x = 1;',
+      lineStart: 1,
+      lineEnd: 1,
+      totalLines: 1,
+      truncated: false,
+    };
+    const readRoot = renderBody({
+      part: makeToolPart('read', completedState),
+      readDisplay,
+    });
+    const readBodies = findByType(readRoot, ReadToolCardBody);
+    expect(readBodies).toHaveLength(1);
+    const readProps = readBodies[0]?.props as { readDisplay?: unknown } | undefined;
+    expect(readProps?.readDisplay).toBe(readDisplay);
+
+    const todoRoot = renderBody({
+      part: makeToolPart('todoread', completedState),
+      todoModel: null,
+    });
+    const todoBodies = findByType(todoRoot, TodoToolCardBody);
+    expect(todoBodies).toHaveLength(1);
+    const todoProps = todoBodies[0]?.props as { todoModel?: unknown } | undefined;
+    expect(todoProps?.todoModel).toBeNull();
+  });
+
+  it('forwards a todo model to the todo body', () => {
+    const todoModel = { tasks: [], truncated: false };
+    const root = renderBody({ part: makeToolPart('todoread', completedState), todoModel });
+    const bodies = findByType(root, TodoToolCardBody);
+    expect(bodies).toHaveLength(1);
+    expect((bodies[0] as { props: { todoModel?: unknown } }).props.todoModel).toBe(todoModel);
+  });
+
   it('routes unknown tools to the generic body', () => {
-    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
-    const root = ToolPartDetailBody({ part: makeToolPart('some-new-tool', completedState) });
+    const root = renderBody({ part: makeToolPart('some-new-tool', completedState) });
     expect(findByType(root, GenericToolCardBody)).toHaveLength(1);
   });
 
@@ -227,8 +299,7 @@ describe('ToolPartDetailBody routing', () => {
     getToolFileAttachments.mockReturnValue([makeFilePart('file-1', 'application/pdf')]);
     const part = makeToolPart('bash', completedState);
     const onImageError = vi.fn<(uri: string) => void>();
-    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
-    const root = ToolPartDetailBody({ part, imageFailed: true, onImageError });
+    const root = renderBody({ part, imageFailed: true, onImageError });
     expect(orderedTypes(root)).toEqual([
       'View',
       'ToolCardImageAttachments',
@@ -266,8 +337,7 @@ describe('ToolPartDetailBody status line', () => {
   ] satisfies [string, ToolPart['state'], string[]][])(
     'renders status lines for a %s part',
     (_name, state, expected) => {
-      // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
-      const root = ToolPartDetailBody({ part: makeToolPart('bash', state) });
+      const root = renderBody({ part: makeToolPart('bash', state) });
       expect(statusLines(root)).toEqual(expected);
     }
   );
@@ -308,6 +378,116 @@ describe('ToolPartDetailBody error placement', () => {
       );
     }
   );
+});
+
+describe('ToolPartDetailBody patch preview', () => {
+  const patchText = '*** Begin Patch\n*** Add File: src/app.ts\n+const x = 1;\n*** End Patch';
+
+  beforeEach(() => {
+    getToolImageAttachments.mockReturnValue([]);
+    getToolFileAttachments.mockReturnValue([]);
+  });
+
+  it('renders a parseable patch through the direct virtualized preview', () => {
+    const part = makeToolPart('apply_patch', {
+      ...completedState,
+      input: { patchText },
+    });
+    const root = renderBody({ part });
+    const previews = findByType(root, ToolPatchPreview);
+    expect(previews).toHaveLength(1);
+    expect(findByType(root, PatchToolCardBody)).toHaveLength(0);
+    const preview = previews[0];
+    if (!preview) {
+      throw new Error('preview not found');
+    }
+    const model = (preview.props as { model?: { files?: { path: string }[] } }).model;
+    expect(model?.files?.[0]?.path).toBe('src/app.ts');
+  });
+
+  it('keeps the preview notice, status, and attachments in the list header in order', () => {
+    getToolImageAttachments.mockReturnValue([makeFilePart('img-1', 'image/png')]);
+    getToolFileAttachments.mockReturnValue([makeFilePart('file-1', 'application/pdf')]);
+    const part = makeToolPart('patch', {
+      status: 'running',
+      input: { patchText },
+      time: { start: 1 },
+    });
+    const root = renderBody({
+      part,
+      previewNotice: React.createElement('Text', null, 'preview notice'),
+    });
+    const preview = findByType(root, ToolPatchPreview)[0];
+    if (!preview) {
+      throw new Error('preview not found');
+    }
+    expect(orderedTypes((preview.props as { header?: React.ReactNode }).header)).toEqual([
+      'View',
+      'Text',
+      'Text',
+      'ToolCardImageAttachments',
+      'ToolCardFileAttachments',
+    ]);
+    expect(
+      (preview.props as { header?: React.ReactNode }).header &&
+        findAll(
+          (preview.props as { header?: React.ReactNode }).header,
+          el => el.type === 'Text' && textChildren(el) === 'agentChat.partDetail.running'
+        )
+    ).toHaveLength(1);
+  });
+
+  it('places the error line in the list footer after the rows', () => {
+    const part = makeToolPart('patch', {
+      ...errorState,
+      input: { patchText },
+      error: 'patch failed',
+    });
+    const root = renderBody({ part });
+    const preview = findByType(root, ToolPatchPreview)[0];
+    if (!preview) {
+      throw new Error('preview not found');
+    }
+    const footer = (preview.props as { footer?: React.ReactNode }).footer;
+    const errors = findAll(footer, el => el.type === ToolErrorText);
+    expect(errors).toHaveLength(1);
+    expect((errors[0] as { props: { error?: string } }).props.error).toBe('patch failed');
+  });
+
+  it('keeps the list header and footer element identities across rerenders with unchanged props', async () => {
+    const part = makeToolPart('patch', {
+      ...errorState,
+      input: { patchText },
+      error: 'patch failed',
+    });
+    const previewNotice = React.createElement('Text', null, 'preview notice');
+    const element = React.createElement(ToolPartDetailBody, { part, previewNotice });
+    const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    await act(async () => {
+      await Promise.resolve();
+      ref.current = TestRenderer.create(element);
+    });
+    const renderer = ref.current;
+    if (!renderer) {
+      throw new Error('renderer was not created');
+    }
+    const listProps = () =>
+      renderer.root.findAll(node => String(node.type) === 'FlashList')[0]?.props as
+        | { ListHeaderComponent?: React.ReactNode; ListFooterComponent?: React.ReactNode }
+        | undefined;
+    const first = listProps();
+    await act(async () => {
+      await Promise.resolve();
+      renderer.update(React.createElement(ToolPartDetailBody, { part, previewNotice }));
+    });
+    const second = listProps();
+    expect(second?.ListHeaderComponent).toBe(first?.ListHeaderComponent);
+    expect(second?.ListFooterComponent).toBe(first?.ListFooterComponent);
+    await act(async () => {
+      await Promise.resolve();
+      renderer.unmount();
+    });
+  });
 });
 
 describe('BashToolCardBody streaming contract', () => {

@@ -1,22 +1,27 @@
-jest.mock('sonner', () => ({
-  toast: { error: jest.fn(), success: jest.fn(), info: jest.fn() },
-}));
-
 import React, { act } from 'react';
 import { createRequire } from 'node:module';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { toast } from 'sonner';
 import {
   buildAppReturnOutcomeView,
   INSTALLATION_LISTING_TOO_LARGE_MESSAGE,
 } from './github-app-outcome';
+import { PENDING_APPROVAL_STATUS } from '@/lib/integrations/core/constants';
 import {
   buildGitHubManagementInput,
   getGitHubUserConnectionErrorMessage,
   GitHubIntegrationDetails,
   SelectedRepositoryBadges,
 } from './GitHubIntegrationDetails';
+
+const mockToastError = jest.fn();
+jest.mock('sonner', () => ({
+  toast: {
+    success: jest.fn(),
+    info: jest.fn(),
+    error: (...args: unknown[]) => mockToastError(...args),
+  },
+}));
 
 describe('GitHub user-connect recovery copy', () => {
   test.each([
@@ -87,6 +92,9 @@ describe('GitHub installation management input', () => {
 const mockMint = jest.fn();
 const mockMutate = jest.fn();
 const mockRefetch = jest.fn();
+const mockInvalidateQueries = jest.fn();
+const mockFetchQuery = jest.fn();
+let mockMutationOptions: Record<string, Record<string, unknown> | undefined> = {};
 const mockButtons: Array<{
   children?: React.ReactNode;
   onClick?: () => void | Promise<void>;
@@ -108,6 +116,8 @@ jest.mock('@/lib/trpc/utils', () => ({
       [
         'getAppType',
         'getInstallation',
+        'listIntegrations',
+        'listRepositories',
         'checkUserPendingInstallation',
         'getUserAuthorization',
         'connectUserAuthorization',
@@ -120,9 +130,12 @@ jest.mock('@/lib/trpc/utils', () => ({
       ].map(name => [
         name,
         {
-          queryOptions: () => ({ __queryName: name }),
-          mutationOptions: () => ({}),
-          queryKey: () => [],
+          queryOptions: (input?: unknown) => ({ __queryName: name, __input: input }),
+          mutationOptions: (options?: Record<string, unknown>) => ({
+            __mutationName: name,
+            __mutationOptions: options,
+          }),
+          queryKey: (input?: unknown) => [name, input],
         },
       ])
     ),
@@ -144,8 +157,19 @@ jest.mock('@tanstack/react-query', () => ({
       refetch: mockRefetch,
     };
   },
-  useMutation: () => ({ mutate: mockMutate, mutateAsync: mockMint, isPending: false }),
-  useQueryClient: () => ({ invalidateQueries: jest.fn() }),
+  useMutation: (options?: {
+    __mutationName?: string;
+    __mutationOptions?: Record<string, unknown>;
+  }) => {
+    if (options?.__mutationName) {
+      mockMutationOptions[options.__mutationName] = options.__mutationOptions;
+    }
+    return { mutate: mockMutate, mutateAsync: mockMint, isPending: false };
+  },
+  useQueryClient: () => ({
+    invalidateQueries: mockInvalidateQueries,
+    fetchQuery: mockFetchQuery,
+  }),
 }));
 jest.mock('@/app/api/organizations/hooks', () => ({ useOrganizationWithMembers: () => ({}) }));
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
@@ -348,7 +372,10 @@ const activeInstallation = {
 
 const pendingApprovalInstallation = {
   installed: false,
-  installation: { ...activeInstallation.installation, status: 'awaiting_installation' },
+  installation: {
+    ...activeInstallation.installation,
+    status: PENDING_APPROVAL_STATUS.AWAITING_INSTALLATION,
+  },
 };
 
 const notInstalled = { installed: false, installation: null };
@@ -429,7 +456,7 @@ describe('GitHubIntegrationDetails outcome toasts', () => {
   beforeEach(() => {
     mockInstallationData = activeInstallation;
     mockPendingCheck = undefined;
-    jest.mocked(toast.error).mockReset();
+    mockToastError.mockReset();
   });
 
   test('surfaces a pending installation error without an existing pending organization', () => {
@@ -448,7 +475,7 @@ describe('GitHubIntegrationDetails outcome toasts', () => {
             })
           );
         });
-        expect(toast.error).toHaveBeenCalledWith(
+        expect(mockToastError).toHaveBeenCalledWith(
           'GitHub connection failed: pending_installation_exists'
         );
       } finally {
@@ -540,6 +567,31 @@ describe('GitHubIntegrationDetails query gating', () => {
     renderGated({});
     expect(mockQueryEnabled('checkUserPendingInstallation')).toBe(true);
     mockInstallationIsLoading = false;
+  });
+
+  test('keys model catalog, pending check, and alert off the shared pending approval status', () => {
+    const sentinel = 'synthetic_pending_status';
+    const status = PENDING_APPROVAL_STATUS as { AWAITING_INSTALLATION: string };
+    const original = status.AWAITING_INSTALLATION;
+    status.AWAITING_INSTALLATION = sentinel;
+    try {
+      mockInstallationData = {
+        installed: true,
+        installation: { ...activeInstallation.installation, status: sentinel },
+      };
+      renderGated({});
+      expect(latestModelSelectorEnabled()).toBe(false);
+
+      mockInstallationData = {
+        installed: false,
+        installation: { ...activeInstallation.installation, status: sentinel },
+      };
+      const html = renderGated({});
+      expect(mockQueryEnabled('checkUserPendingInstallation')).toBe(false);
+      expect(html).toContain('Installation Pending Admin Approval');
+    } finally {
+      status.AWAITING_INSTALLATION = original;
+    }
   });
 
   test('skips the pending-installation check on mismatch and fromApp outcome landings', () => {
@@ -1022,6 +1074,392 @@ describe('GitHubIntegrationDetails selected repository badges', () => {
         expect(secondButton?.getAttribute('aria-expanded')).toBe('false');
         expect(secondButton?.textContent).toBe('+15 more');
         expect(dom.container.textContent).not.toContain('org/repository-11');
+      } finally {
+        act(() => root.unmount());
+      }
+    } finally {
+      dom.cleanup();
+    }
+  });
+
+  test('expands large lists in bounded pages of 50 and collapses to ten once all are shown', () => {
+    const dom = installInteractiveDom();
+    try {
+      const root = createRoot(dom.container);
+      try {
+        act(() => {
+          root.render(
+            React.createElement(SelectedRepositoryBadges, {
+              repositories: syntheticRepositories(120),
+            })
+          );
+        });
+        const badgeCount = () => dom.container.querySelectorAll('[data-slot="badge"]').length;
+        const button = () => dom.container.querySelector('button');
+
+        expect(badgeCount()).toBe(10);
+        expect(button()?.textContent).toBe('+110 more');
+
+        act(() => button()?.click());
+        expect(badgeCount()).toBe(60);
+        expect(button()?.textContent).toBe('+60 more');
+
+        act(() => button()?.click());
+        expect(badgeCount()).toBe(110);
+        expect(button()?.textContent).toBe('+10 more');
+
+        act(() => button()?.click());
+        expect(badgeCount()).toBe(120);
+        expect(button()?.textContent).toBe('Show less');
+
+        act(() => button()?.click());
+        expect(badgeCount()).toBe(10);
+        expect(button()?.textContent).toBe('+110 more');
+      } finally {
+        act(() => root.unmount());
+      }
+    } finally {
+      dom.cleanup();
+    }
+  });
+
+  test('loads remaining repositories on demand when totalCount exceeds the preview', async () => {
+    const dom = installInteractiveDom();
+    const setRepositoriesRef: {
+      current?: React.Dispatch<React.SetStateAction<SyntheticRepository[]>>;
+    } = {};
+    const onLoadMore = jest.fn(async () => {
+      setRepositoriesRef.current?.(syntheticRepositories(60));
+    });
+    function LoadMoreHarness() {
+      const [repositories, setRepositoriesState] = React.useState(() => syntheticRepositories(10));
+      setRepositoriesRef.current = setRepositoriesState;
+      return React.createElement(SelectedRepositoryBadges, {
+        repositories,
+        totalCount: 60,
+        onLoadMore,
+      });
+    }
+    try {
+      const root = createRoot(dom.container);
+      try {
+        act(() => {
+          root.render(React.createElement(LoadMoreHarness));
+        });
+        const badgeCount = () => dom.container.querySelectorAll('[data-slot="badge"]').length;
+        const button = () => dom.container.querySelector('button');
+
+        expect(badgeCount()).toBe(10);
+        expect(button()?.textContent).toBe('+50 more');
+
+        await act(async () => {
+          button()?.click();
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+
+        expect(onLoadMore).toHaveBeenCalledTimes(1);
+        expect(badgeCount()).toBe(60);
+        expect(button()?.textContent).toBe('Show less');
+      } finally {
+        act(() => root.unmount());
+      }
+    } finally {
+      dom.cleanup();
+    }
+  });
+
+  test('never renders a dead +0 more control when a load returns no new entries', async () => {
+    const dom = installInteractiveDom();
+    const onLoadMore = jest.fn(async () => {});
+    try {
+      const root = createRoot(dom.container);
+      try {
+        act(() => {
+          root.render(
+            React.createElement(SelectedRepositoryBadges, {
+              repositories: syntheticRepositories(10),
+              totalCount: 15,
+              onLoadMore,
+            })
+          );
+        });
+
+        await act(async () => {
+          dom.container.querySelector('button')?.click();
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+
+        expect(onLoadMore).toHaveBeenCalledTimes(1);
+        expect(dom.container.querySelector('button')?.textContent).toBe('+5 more');
+      } finally {
+        act(() => root.unmount());
+      }
+    } finally {
+      dom.cleanup();
+    }
+  });
+
+  test('clamps the visible count when the repository list shrinks after expansion', () => {
+    const dom = installInteractiveDom();
+    try {
+      const root = createRoot(dom.container);
+      try {
+        const render = (repositories: SyntheticRepository[]) => {
+          act(() => {
+            root.render(
+              React.createElement(SelectedRepositoryBadges, {
+                repositories,
+                totalCount: repositories.length,
+              })
+            );
+          });
+        };
+
+        render(syntheticRepositories(60));
+        act(() => dom.container.querySelector('button')?.click());
+        expect(dom.container.querySelectorAll('[data-slot="badge"]')).toHaveLength(60);
+
+        render(syntheticRepositories(5));
+
+        expect(dom.container.querySelectorAll('[data-slot="badge"]')).toHaveLength(5);
+        expect(dom.container.querySelector('button')).toBeNull();
+        expect(dom.container.textContent).not.toContain('+0 more');
+      } finally {
+        act(() => root.unmount());
+      }
+    } finally {
+      dom.cleanup();
+    }
+  });
+
+  test('surfaces a failed repository load and keeps the retry control', async () => {
+    mockToastError.mockClear();
+    const dom = installInteractiveDom();
+    const onLoadMore = jest.fn(async () => {
+      throw new Error('rate limited');
+    });
+    try {
+      const root = createRoot(dom.container);
+      try {
+        act(() => {
+          root.render(
+            React.createElement(SelectedRepositoryBadges, {
+              repositories: syntheticRepositories(10),
+              totalCount: 60,
+              onLoadMore,
+            })
+          );
+        });
+
+        await act(async () => {
+          dom.container.querySelector('button')?.click();
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+
+        expect(mockToastError).toHaveBeenCalledWith('Failed to load repositories', {
+          description: 'rate limited',
+        });
+        expect(dom.container.querySelector('button')?.textContent).toBe('+50 more');
+      } finally {
+        act(() => root.unmount());
+      }
+    } finally {
+      dom.cleanup();
+    }
+  });
+
+  test('passes installation repositoryCount as the badge totalCount', () => {
+    mockInstallationData = {
+      ...activeInstallation,
+      installation: {
+        ...activeInstallation.installation,
+        repositories: syntheticRepositories(10),
+        repositoryCount: 55,
+      },
+    };
+    const html = renderGated({});
+
+    expect(html).toContain('org/repository-10');
+    expect(html).not.toContain('org/repository-11');
+    expect(html).toContain('+45 more');
+  });
+});
+
+describe('GitHubIntegrationDetails loaded repository refresh', () => {
+  const previewInstallation = {
+    ...activeInstallation,
+    installation: {
+      ...activeInstallation.installation,
+      repositories: syntheticRepositories(10),
+      repositoryCount: 60,
+    },
+  };
+
+  beforeEach(() => {
+    mockInstallationData = previewInstallation;
+    mockPendingCheck = undefined;
+    mockMutationOptions = {};
+    mockInvalidateQueries.mockReset();
+    mockFetchQuery.mockReset();
+  });
+
+  test('loads the full list without stale cache and invalidates listRepositories on refresh success', async () => {
+    mockFetchQuery.mockResolvedValue({ repositories: syntheticRepositories(60) });
+    const dom = installInteractiveDom();
+    try {
+      const root = createRoot(dom.container);
+      try {
+        act(() => {
+          root.render(React.createElement(GitHubIntegrationDetails, {}));
+        });
+        const repositoryBadgeCount = () =>
+          Array.from(dom.container.querySelectorAll('[data-slot="badge"]')).filter(badge =>
+            badge.textContent?.startsWith('org/repository-')
+          ).length;
+        const loadMoreButton = () =>
+          Array.from(dom.container.querySelectorAll('button')).find(button =>
+            button.textContent?.includes('more')
+          );
+        expect(repositoryBadgeCount()).toBe(10);
+
+        await act(async () => {
+          loadMoreButton()?.click();
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+
+        expect(mockFetchQuery).toHaveBeenCalledWith(
+          expect.objectContaining({
+            __queryName: 'listRepositories',
+            staleTime: 0,
+          })
+        );
+        expect(repositoryBadgeCount()).toBe(60);
+
+        act(() => {
+          (mockMutationOptions.refreshInstallation?.onSuccess as (() => void) | undefined)?.();
+        });
+
+        expect(repositoryBadgeCount()).toBe(10);
+        expect(mockInvalidateQueries).toHaveBeenCalledWith({
+          queryKey: ['listRepositories', { integrationId: 'synthetic-integration' }],
+        });
+      } finally {
+        act(() => root.unmount());
+      }
+    } finally {
+      dom.cleanup();
+    }
+  });
+
+  test('clears loaded repositories when installation data changes', async () => {
+    mockFetchQuery.mockResolvedValue({ repositories: syntheticRepositories(60) });
+    const dom = installInteractiveDom();
+    try {
+      const root = createRoot(dom.container);
+      try {
+        const render = () => {
+          act(() => {
+            root.render(React.createElement(GitHubIntegrationDetails, {}));
+          });
+        };
+        render();
+        const repositoryBadgeCount = () =>
+          Array.from(dom.container.querySelectorAll('[data-slot="badge"]')).filter(badge =>
+            badge.textContent?.startsWith('org/repository-')
+          ).length;
+        const loadMoreButton = () =>
+          Array.from(dom.container.querySelectorAll('button')).find(button =>
+            button.textContent?.includes('more')
+          );
+
+        await act(async () => {
+          loadMoreButton()?.click();
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(repositoryBadgeCount()).toBe(60);
+
+        mockInstallationData = {
+          ...previewInstallation,
+          installation: {
+            ...previewInstallation.installation,
+            repositories: syntheticRepositories(2),
+            repositoryCount: 2,
+          },
+        };
+        render();
+
+        expect(repositoryBadgeCount()).toBe(2);
+        expect(dom.container.textContent).not.toContain('org/repository-3');
+      } finally {
+        act(() => root.unmount());
+      }
+    } finally {
+      dom.cleanup();
+    }
+  });
+
+  test('discards an in-flight load started before refresh succeeds', async () => {
+    let resolveFetch: ((value: { repositories: SyntheticRepository[] }) => void) | undefined;
+    mockFetchQuery.mockReturnValue(
+      new Promise(resolve => {
+        resolveFetch = resolve;
+      })
+    );
+    const dom = installInteractiveDom();
+    try {
+      const root = createRoot(dom.container);
+      try {
+        mockInstallationData = {
+          ...previewInstallation,
+          installation: {
+            ...previewInstallation.installation,
+            repositoryCount: 120,
+          },
+        };
+        act(() => {
+          root.render(React.createElement(GitHubIntegrationDetails, {}));
+        });
+        const repositoryBadgeCount = () =>
+          Array.from(dom.container.querySelectorAll('[data-slot="badge"]')).filter(badge =>
+            badge.textContent?.startsWith('org/repository-')
+          ).length;
+        const loadMoreButton = () =>
+          Array.from(dom.container.querySelectorAll('button')).find(button =>
+            button.textContent?.includes('more')
+          );
+
+        await act(async () => {
+          loadMoreButton()?.click();
+          await Promise.resolve();
+        });
+        expect(mockFetchQuery).toHaveBeenCalledTimes(1);
+
+        act(() => {
+          (mockMutationOptions.refreshInstallation?.onSuccess as (() => void) | undefined)?.();
+        });
+        await act(async () => {
+          resolveFetch?.({ repositories: syntheticRepositories(120) });
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+
+        expect(repositoryBadgeCount()).toBe(10);
+        expect(dom.container.textContent).not.toContain('org/repository-11');
+
+        mockFetchQuery.mockResolvedValue({ repositories: syntheticRepositories(120) });
+        await act(async () => {
+          loadMoreButton()?.click();
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+
+        expect(repositoryBadgeCount()).toBe(60);
+        expect(loadMoreButton()?.textContent).toBe('+60 more');
       } finally {
         act(() => root.unmount());
       }

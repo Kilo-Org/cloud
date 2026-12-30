@@ -198,6 +198,23 @@ describe('buildResultRowsModel — live CLI shapes', () => {
     expect(model.truncated).toBe(false);
   });
 
+  it('scans a long parenthetical note linearly for mixed-case truncation', () => {
+    const output = `/repo/a.ts\n\n(${'t'.repeat(50_000)}TrUnCaTeD)`;
+    const indexOf = vi.spyOn(String.prototype, 'indexOf');
+    let indexOfCalls = 0;
+    const model = (() => {
+      try {
+        return buildResultRowsModel(output, 'glob');
+      } finally {
+        indexOfCalls = indexOf.mock.calls.length;
+        indexOf.mockRestore();
+      }
+    })();
+    expect(model.rows).toEqual([{ text: '/repo/a.ts', emphasis: false }]);
+    expect(model.truncated).toBe(true);
+    expect(indexOfCalls).toBeLessThan(1000);
+  });
+
   it('lifts grep No files found into the caption and keeps no rows', () => {
     const model = buildResultRowsModel('No files found', 'grep');
     expect(model.caption).toBe('No files found');
@@ -387,6 +404,17 @@ describe('buildTodoListModel — status mapping', () => {
     expect(buildTodoListModel(part)).toEqual({ tasks: [], truncated: false });
   });
 
+  it('discards array entries even when they carry a string content property', () => {
+    const arrayEntry = Object.assign(['x'], { content: 'not a task', status: 'pending' });
+    const part = makeCompletedTodoPart({
+      metadataTodos: [arrayEntry, { content: 'real task', status: 'pending' }],
+    });
+    expect(buildTodoListModel(part)).toEqual({
+      tasks: [{ content: 'real task', status: 'pending' }],
+      truncated: false,
+    });
+  });
+
   it('discards entries without a non-empty trimmed content', () => {
     const part = makeCompletedTodoPart({
       output: JSON.stringify([
@@ -467,6 +495,98 @@ describe('buildTodoListModel — caps', () => {
     expect(model.tasks).toHaveLength(TODO_TASK_CAP);
     expect(model.tasks[0]?.content).toBe('t1');
     expect(model.truncated).toBe(true);
+  });
+});
+
+describe('buildResultRowsModel — long line allocation bounds', () => {
+  it('slices long rows, captions, and markers at the character cap', () => {
+    const longBody = 'x'.repeat(RESULT_ROW_CHARACTER_CAP * 4);
+    const longCaption = buildResultRowsModel(`Found 10 ${longBody}`, 'glob');
+    expect(longCaption.caption).toBe(`Found 10 ${longBody}`.slice(0, RESULT_ROW_CHARACTER_CAP));
+    expect(longCaption.rows).toEqual([]);
+    expect(longCaption.truncated).toBe(true);
+
+    const longRow = buildResultRowsModel(longBody, 'list');
+    expect(longRow.rows).toEqual([
+      { text: longBody.slice(0, RESULT_ROW_CHARACTER_CAP), emphasis: false },
+    ]);
+    expect(longRow.truncated).toBe(true);
+
+    const longGrep = buildResultRowsModel(`   ${longBody}`, 'grep');
+    expect(longGrep.rows).toEqual([
+      { text: longBody.slice(0, RESULT_ROW_CHARACTER_CAP), emphasis: false },
+    ]);
+    expect(longGrep.truncated).toBe(true);
+
+    const longStatusNote = `(${longBody} TRUNCATED)`;
+    expect(buildResultRowsModel(longStatusNote, 'grep')).toEqual({
+      caption: undefined,
+      rows: [],
+      truncated: true,
+    });
+
+    const longTruncationMarker = `[${'1'.repeat(RESULT_ROW_CHARACTER_CAP * 4)} files truncated]`;
+    expect(buildResultRowsModel(longTruncationMarker, 'glob')).toEqual({
+      caption: undefined,
+      rows: [],
+      truncated: true,
+    });
+  });
+
+  it('does not copy more than RESULT_ROW_CHARACTER_CAP characters in one slice', () => {
+    const longBody = 'x'.repeat(RESULT_ROW_CHARACTER_CAP * 4);
+    const cases: { output: string; kind: 'grep' | 'glob' | 'list' }[] = [
+      { output: `${longBody}\n${longBody}`, kind: 'list' },
+      { output: `Found 10 ${longBody}\n${longBody}`, kind: 'glob' },
+      { output: `   ${longBody}`, kind: 'grep' },
+      { output: `(${longBody} truncated)`, kind: 'grep' },
+      { output: `[${'1'.repeat(RESULT_ROW_CHARACTER_CAP * 4)} files truncated]`, kind: 'glob' },
+    ];
+
+    const recordedCalls: { argCount: number; start: number; end: number }[] = [];
+    const sliceSpy = vi.spyOn(String.prototype, 'slice');
+    try {
+      for (const testCase of cases) {
+        buildResultRowsModel(testCase.output, testCase.kind);
+        countResultRows(testCase.output, testCase.kind);
+      }
+    } finally {
+      for (const call of sliceSpy.mock.calls) {
+        const start = Number(call[0]);
+        const end = Number(call[1]);
+        recordedCalls.push({ argCount: call.length, start, end });
+      }
+      sliceSpy.mockRestore();
+    }
+
+    expect(recordedCalls.length).toBeGreaterThan(0);
+    for (const call of recordedCalls) {
+      expect(call.argCount).toBe(2);
+      expect(call.end - call.start).toBeLessThanOrEqual(RESULT_ROW_CHARACTER_CAP);
+    }
+  });
+
+  it('counts long lines without allocating full-line slices', () => {
+    const longBody = 'x'.repeat(RESULT_ROW_CHARACTER_CAP * 4);
+    const longStatusNote = `(${longBody} truncated)`;
+    const longTruncationMarker = `[${'1'.repeat(RESULT_ROW_CHARACTER_CAP * 4)} files truncated]`;
+    const cases: { output: string; kind: 'grep' | 'glob' | 'list' }[] = [
+      { output: longBody, kind: 'list' },
+      { output: `Found 10 ${longBody}\n${longBody}`, kind: 'glob' },
+      { output: `   ${longBody}`, kind: 'grep' },
+      { output: longStatusNote, kind: 'grep' },
+      { output: longTruncationMarker, kind: 'glob' },
+      {
+        output: Array.from({ length: RESULT_ROW_CAP + 5 }, () => longBody).join('\n'),
+        kind: 'grep',
+      },
+    ];
+
+    for (const testCase of cases) {
+      expect(countResultRows(testCase.output, testCase.kind)).toBe(
+        buildResultRowsModel(testCase.output, testCase.kind).rows.length
+      );
+    }
   });
 });
 

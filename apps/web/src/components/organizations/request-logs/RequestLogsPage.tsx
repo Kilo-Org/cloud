@@ -190,11 +190,21 @@ function ModelPrefixFilter({
   onChange: (modelPrefix: string) => void;
 }) {
   const [value, setValue] = useState(modelPrefix);
+  const committedModelPrefixRef = useRef(modelPrefix);
   const debouncedValue = useDebouncedValue(value.trim(), FILTER_DEBOUNCE_MS);
 
   useEffect(() => {
-    if (debouncedValue !== modelPrefix) onChange(debouncedValue);
-  }, [debouncedValue, modelPrefix, onChange]);
+    if (debouncedValue !== value.trim()) return;
+    if (debouncedValue === committedModelPrefixRef.current) return;
+    committedModelPrefixRef.current = debouncedValue;
+    onChange(debouncedValue);
+  }, [debouncedValue, value, onChange]);
+
+  useEffect(() => {
+    if (modelPrefix === committedModelPrefixRef.current) return;
+    committedModelPrefixRef.current = modelPrefix;
+    setValue(modelPrefix);
+  }, [modelPrefix]);
 
   return (
     <div className="flex flex-col gap-1.5">

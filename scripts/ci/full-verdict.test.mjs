@@ -615,6 +615,26 @@ test('cacheable static and build jobs are unproven when the command step is skip
     ],
   });
   assert.equal(gateway.verdict, 'incomplete');
+  const secureProxyConfigSkipped = observe({
+    inventory: miniInventory({ dedicated: ['build-ai-gateway-secure-proxy'] }),
+    jobs: [
+      job('build-ai-gateway-secure-proxy', 'success', [
+        ['Check ai-gateway-secure-proxy Next config', 'skipped'],
+        ['Build ai-gateway-secure-proxy'],
+      ]),
+    ],
+  });
+  assert.equal(secureProxyConfigSkipped.verdict, 'incomplete');
+  const secureProxyRan = observe({
+    inventory: miniInventory({ dedicated: ['build-ai-gateway-secure-proxy'] }),
+    jobs: [
+      job('build-ai-gateway-secure-proxy', 'success', [
+        ['Check ai-gateway-secure-proxy Next config'],
+        ['Build ai-gateway-secure-proxy'],
+      ]),
+    ],
+  });
+  assert.equal(secureProxyRan.verdict, 'complete-green');
 });
 
 test('extension verify needs both the firefox and verify steps', () => {

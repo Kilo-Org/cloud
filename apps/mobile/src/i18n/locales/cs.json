@@ -1779,6 +1779,23 @@
         "disabled": "Výběr výpočetních prostředků není pro tuto organizaci povolen.",
         "notOffered": "Toto přidělení výpočetních prostředků se již nenabízí."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Vybraný výpočetní prostředek není k dispozici",
+      "fallbackDefaultReason": "Vybraná alokace výpočetního prostředku není k dispozici.",
+      "fallbackRunsOnDefault": "Kontroly kódu běží na výchozím výpočetním prostředku Kilo.",
+      "byocTitle": "Kontroly kódu využívají vaše cloudové výpočetní prostředky",
+      "byocDescription": "Každá kontrola kódu běží na {{compute}}. Váš poskytovatel cloudu účtuje tento výpočetní výkon vašemu účtu; kredity Kilo pokrývají pouze využití modelů.",
+      "errorTitle": "Ceny Cloud Agentů nejsou k dispozici",
+      "errorDescription": "Kontroly kódu využívají Cloud Agenty. Pro tento účet se nám nepodařilo ověřit fakturaci výpočetních prostředků.",
+      "policyTitle": "Výpočetní prostředky pro kontrolu kódu",
+      "policyIncluded": "Zahrnuto",
+      "policyRollout": "Bez poplatku (zavádění)",
+      "policyUnavailable": "Není k dispozici pro kontroly kódu",
+      "paidTitle": "Kontroly kódu využívají placené Cloud Agenty",
+      "paidDescription": "Každá kontrola kódu využívá výpočetní prostředky Cloud Agenta, což je placený zdroj.",
+      "paidUsage": "Využití výpočetních prostředků: {{rate}}. Náklady na výpočetní prostředky se účtují z vašich kreditů Kilo odděleně od využití modelů.",
+      "priceUnavailable": "Cena není k dispozici"
     }
   },
   "securityAgent": {
@@ -5301,7 +5318,8 @@
     "metadataFailureProvider": "chyba poskytovatele",
     "metadataFailureTool": "chyba nástroje",
     "metadataStopped": "Poslední tah byl zastaven",
-    "metadataFailureOther": "nespecifikovaná chyba"
+    "metadataFailureOther": "nespecifikovaná chyba",
+    "capped": "Zobrazují se nejnovější přehledy."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nepodařilo se otevřít tento výsledek hledání"
@@ -5469,6 +5487,7 @@
     "triggers": {
       "title": "Spouštěče a webhooky",
       "subtitle": "Automatizujte spouštění Cloud Agent voláním webhooku nebo podle plánu.",
+      "capped": "Zobrazují se nejnovější spouštěče.",
       "new": "Nový spouštěč",
       "create": "Vytvořit spouštěč",
       "emptyTitle": "Zatím žádné spouštěče",
@@ -5690,7 +5709,24 @@
     "enableNewModels": "Zapnout nové modely ve výchozím nastavení",
     "enableNewModelsNote": "Členové mohou nové modely používat, jakmile je nabídne povolený poskytovatel.",
     "disableNewModelsNote": "Nové modely zůstanou vypnuté, dokud je správce nezapne na kartě Modely. Každý nový model se zapíše do auditního logu.",
-    "newModelsAutoTierRefusal": "Než nové modely ve výchozím nastavení vypnete, nahraďte všechny úrovně Organization Auto použité jako trasu nebo záložní trasu."
+    "newModelsAutoTierRefusal": "Než nové modely ve výchozím nastavení vypnete, nahraďte všechny úrovně Organization Auto použité jako trasu nebo záložní trasu.",
+    "providersFilteredEmpty": "Těmto filtrům neodpovídají žádní poskytovatelé.",
+    "providerFiltersTitle": "Filtry poskytovatelů",
+    "providerFiltersOpen": "Filtry",
+    "providerFilterNoTraining": "Bez trénování",
+    "providerFilterZdr": "Nulové uchovávání dat (ZDR)",
+    "providerFilterReported": "Uvedeno",
+    "providerFilterNotGuaranteed": "Není zaručeno",
+    "providerFilterLocation": "Sídlo",
+    "providerFilterLocationEmpty": "Informace o sídle nejsou k dispozici.",
+    "providerFilterChipNoTraining": "Bez trénování: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Sídlo: {{value}}",
+    "providerFilterRemove": "Odebrat {{filter}}",
+    "providerMetadataError": "Podrobnosti poskytovatele se nepodařilo načíst.",
+    "providerMetadataErrorDescription": "Zkuste to znovu a zobrazte odznaky zásad a filtry sídla.",
+    "providerBadgeSafetyOnly": "Pouze bezpečnost",
+    "providerBadgeByokRequired": "Vyžaduje BYOK"
   },
   "settingsSearch": {
     "placeholder": "Hledat předvolby",

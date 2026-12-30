@@ -1711,6 +1711,23 @@
         "disabled": "Изборът на изчислителни ресурси не е включен за тази организация.",
         "notOffered": "Това разпределение на изчислителни ресурси вече не се предлага."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Избраният изчислителен ресурс не е наличен",
+      "fallbackDefaultReason": "Избраното разпределение на изчислителни ресурси не е налично.",
+      "fallbackRunsOnDefault": "Прегледите на код се изпълняват върху изчислителния ресурс на Kilo по подразбиране.",
+      "byocTitle": "Прегледите на код използват твоите облачни изчислителни ресурси",
+      "byocDescription": "Всеки преглед на код се изпълнява върху {{compute}}. Твоят облачен доставчик таксува тези изчислителни ресурси към акаунта ти; кредитите на Kilo покриват само използването на модели.",
+      "errorTitle": "Цените за Cloud Agent не са налични",
+      "errorDescription": "Прегледите на код използват Cloud Agents. Не успяхме да потвърдим таксуването на изчислителните ресурси за този акаунт.",
+      "policyTitle": "Изчислителни ресурси за преглед на код",
+      "policyIncluded": "Включено",
+      "policyRollout": "Без такса (внедряване)",
+      "policyUnavailable": "Недостъпно за прегледи на код",
+      "paidTitle": "Прегледите на код използват платени Cloud Agents",
+      "paidDescription": "Всеки преглед на код използва изчислителни ресурси на Cloud Agent, които са платен ресурс.",
+      "paidUsage": "Използване на изчислителни ресурси: {{rate}}. Разходите за изчислителни ресурси се таксуват към кредитите ти на Kilo, отделно от използването на модели.",
+      "priceUnavailable": "Цената не е налична"
     }
   },
   "securityAgent": {
@@ -5105,7 +5122,8 @@
     "metadataFailureProvider": "грешка на доставчика",
     "metadataFailureTool": "грешка на инструмента",
     "metadataStopped": "Последният ход беше спрян",
-    "metadataFailureOther": "неуточнена грешка"
+    "metadataFailureOther": "неуточнена грешка",
+    "capped": "Показват се най-новите брифинги."
   },
   "systemSearch": {
     "couldNotOpenResult": "Не можахме да отворим този резултат от търсенето"
@@ -5271,6 +5289,7 @@
     "triggers": {
       "title": "Тригери и уебхукове",
       "subtitle": "Автоматизирайте изпълнения на Cloud Agent от уебхук заявка или по график.",
+      "capped": "Показват се най-новите тригери.",
       "new": "Нов тригер",
       "create": "Създайте тригер",
       "emptyTitle": "Все още няма тригери",
@@ -5492,7 +5511,24 @@
     "enableNewModels": "Включване на новите модели по подразбиране",
     "enableNewModelsNote": "Членовете могат да използват новите модели веднага щом разрешен доставчик ги предостави.",
     "disableNewModelsNote": "Новите модели остават изключени, докато администратор не ги включи в раздела Модели. Всеки нов модел се записва в одитния журнал.",
-    "newModelsAutoTierRefusal": "Заменете всяко ниво Organization Auto, използвано като маршрут или резервен вариант, преди да изключите новите модели по подразбиране."
+    "newModelsAutoTierRefusal": "Заменете всяко ниво Organization Auto, използвано като маршрут или резервен вариант, преди да изключите новите модели по подразбиране.",
+    "providersFilteredEmpty": "Няма доставчици, отговарящи на тези филтри.",
+    "providerFiltersTitle": "Филтри за доставчици",
+    "providerFiltersOpen": "Филтри",
+    "providerFilterNoTraining": "Без обучение",
+    "providerFilterZdr": "Нулево задържане на данни (ZDR)",
+    "providerFilterReported": "Декларирано",
+    "providerFilterNotGuaranteed": "Не е гарантирано",
+    "providerFilterLocation": "Седалище",
+    "providerFilterLocationEmpty": "Няма налична информация за седалището.",
+    "providerFilterChipNoTraining": "Без обучение: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Местоположение: {{value}}",
+    "providerFilterRemove": "Премахнете {{filter}}",
+    "providerMetadataError": "Подробностите за доставчика не можаха да се заредят.",
+    "providerMetadataErrorDescription": "Опитайте отново, за да видите значките за политики и филтрите за седалище.",
+    "providerBadgeSafetyOnly": "Само безопасност",
+    "providerBadgeByokRequired": "Изисква се BYOK"
   },
   "settingsSearch": {
     "placeholder": "Търсене в предпочитанията",

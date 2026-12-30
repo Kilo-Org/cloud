@@ -31,6 +31,7 @@ import { handleGlanceableInteraction } from './interaction';
 import { iosSink, republishAggregateCard, sweepStrayActivities } from './ios-sink';
 import { endAllSessionCards, subscribeSessionFollows } from './session-follow';
 import { refreshSessionLiveActivityCopy } from './session-live-activity';
+import { invalidateLiveActivitiesSystemSwitchCache } from './system-switch';
 import { registerWidgetActionHandling } from './widget-actions';
 import { ensureWidgetLogo } from './widget-logo';
 
@@ -109,6 +110,9 @@ if (Platform.OS === 'ios') {
   // sink's own foreground hook retries its surface.
   AppState.addEventListener('change', state => {
     if (state === 'active') {
+      // The system switch can change in Settings while the app is away, so
+      // drop the cached answer before any foreground path reads it again.
+      invalidateLiveActivitiesSystemSwitchCache();
       // Clear a latch recorded while the system Live Activities switch was off
       // before the sweep reads it: the user can return from Settings on any
       // route, not only the Agents tab, and a latched sink would deny every

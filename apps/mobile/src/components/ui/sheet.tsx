@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- one state machine owns the native sheet's presentation, settled dismissal guard, touch hold and app-lock dormancy */
 import { BottomSheet, type BottomSheetMethods } from '@expo/ui/community/bottom-sheet';
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { BackHandler, Platform, View } from 'react-native';
 
@@ -113,6 +113,10 @@ export function Sheet({
   children,
 }: Readonly<SheetProps>) {
   const colors = useThemeColors();
+  // Keep the native prop identity stable across unrelated rerenders so the
+  // sheet's presentation modifiers keep their memoization.
+  const backgroundColor = background ?? colors.card;
+  const backgroundStyle = useMemo(() => ({ backgroundColor }), [backgroundColor]);
   // The sheet presents its own native window above the app's React tree, so
   // hiding the app's screens behind the Biometric App Lock does not hide this
   // window. Follow the lock status here: never present while loading or locked.
@@ -587,7 +591,7 @@ export function Sheet({
         snapPoints={snapPoints}
         // The native sheet paints the platform surface color: without this a
         // forced in-app dark theme still shows a light sheet behind themed text.
-        backgroundStyle={{ backgroundColor: background ?? colors.card }}
+        backgroundStyle={backgroundStyle}
         handleComponent={showHandle ? undefined : null}
         enablePanDownToClose
         dismissGestures={dismissGestures}

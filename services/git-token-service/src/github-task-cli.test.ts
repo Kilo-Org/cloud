@@ -91,11 +91,26 @@ describe('captured GitHub CLI task requests', () => {
     'projectItems(first: 1) { nodes { project { items(first: 1) { nodes { id } } } } }',
     'projectItems(first: 1) { nodes { fieldValueByName(name: "Private notes") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } }',
     'commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 1) { nodes { ... on CheckRun { checkSuite { workflowRun { repository { name } } } } } } } } } }',
+    'commits(last: 1) { nodes { commit { tree { entries { name object { ... on Blob { text } } } } } } }',
+    'commits(last: 1) { nodes { commit { message messageHeadline author { name email } committer { name email } } } }',
+    'commits(last: 1) { nodes { commit { history(first: 1) { nodes { message } } } } }',
+    'commits(last: 1) { nodes { commit { parents(first: 1) { nodes { oid } } } } }',
+    'commits(last: 1) { nodes { commit { ... on Blob { text } } } }',
+    'commits(last: 1) { nodes { commit { ... on Tree { entries { name } } } } }',
   ])('denies traversal outside related identity metadata: %s', selection => {
     expect(
       authorize({
         query: `query { repository(owner: "na2-org", name: "cloud-agent-security-test-a") { pullRequest(number: 42) { ${selection} } } }`,
       }).allowed
     ).toBe(false);
+  });
+
+  it('permits commit identity and status checks under pull request commits', () => {
+    expect(
+      authorize({
+        query:
+          'query { repository(owner: "na2-org", name: "cloud-agent-security-test-a") { pullRequest(number: 42) { commits(last: 1) { nodes { commit { id oid abbreviatedOid statusCheckRollup { state contexts(first: 1) { nodes { ... on CheckRun { name conclusion } } } } } } } } } }',
+      })
+    ).toEqual({ allowed: true, operation: 'read', checks: [] });
   });
 });

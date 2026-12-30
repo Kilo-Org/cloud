@@ -31,6 +31,10 @@ import {
   prepareUsableModels,
   providerRows,
 } from '@/lib/organization/model-access';
+import {
+  narrowProviderMetadata,
+  type ProviderDetailsState,
+} from '@/lib/organization/provider-filters';
 import { type SettingsSaveFailure, settingsSaveStatus } from '@/lib/organization/settings-save';
 import {
   formEdits,
@@ -44,6 +48,8 @@ import { orgModelAccessFormDraftKey } from '@/lib/persist/drafts';
 import { useFormDraft } from '@/lib/persist/use-form-draft';
 
 type Tab = 'models' | 'providers' | 'gateways' | 'auto-routing';
+
+const LOADING_PROVIDER_DETAILS: ProviderDetailsState = { status: 'loading' };
 
 /** The reason a save is refused, by the refusal `modelAccessSave` returned. */
 const BLOCKING_ISSUE_KEYS = {
@@ -74,6 +80,9 @@ export function ModelAccessForm({
   modelDenyList,
   disableNewModels,
   providerNames,
+  providerDetails = LOADING_PROVIDER_DETAILS,
+  providerDetailsIsFetching = false,
+  onRetryProviderDetails,
   gateway,
   gatewayIsError,
   gatewayIsFetching,
@@ -103,6 +112,9 @@ export function ModelAccessForm({
   modelDenyList: readonly string[] | undefined;
   disableNewModels?: boolean;
   providerNames: Readonly<Record<string, string>>;
+  providerDetails?: ProviderDetailsState;
+  providerDetailsIsFetching?: boolean;
+  onRetryProviderDetails?: () => void;
   gateway: OrgGatewaySettings | undefined;
   gatewayIsError: boolean;
   gatewayIsFetching: boolean;
@@ -206,6 +218,14 @@ export function ModelAccessForm({
   // instead of discarding them.
   const { baseline } = form;
   const draft = canEdit ? form.draft : baseline;
+  const enabledModelIds = useMemo(
+    () => new Set([...draft.modelAllowList, ...(draft.pendingAutoEnable ?? []), ...exemptModelIds]),
+    [draft.modelAllowList, draft.pendingAutoEnable, exemptModelIds]
+  );
+  const providerMetadata = useMemo(
+    () => narrowProviderMetadata(providerDetails, enabledModelIds),
+    [providerDetails, enabledModelIds]
+  );
 
   // The lists also live in the account-scoped encrypted store: a device language
   // change that flips the text direction reloads the bundle, which kills this
@@ -499,6 +519,9 @@ export function ModelAccessForm({
             draft={draft}
             onChange={onDraftChange}
             disabled={!canEdit || saving || providerRowsIncomplete}
+            metadata={providerMetadata}
+            metadataIsFetching={providerDetailsIsFetching}
+            onRetryMetadata={onRetryProviderDetails}
           />
         </View>
       ) : null}

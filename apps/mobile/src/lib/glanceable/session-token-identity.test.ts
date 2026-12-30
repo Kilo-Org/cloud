@@ -27,6 +27,7 @@ const STORED_AT = 'ExponentPushToken[stored]';
 
 const stored = new Map<string, string>();
 let readsFail = false;
+let writes = 0;
 const store = {
   getItemAsync: async (key: string) => {
     await Promise.resolve();
@@ -37,6 +38,7 @@ const store = {
   },
   setItemAsync: async (key: string, value: string) => {
     await Promise.resolve();
+    writes += 1;
     stored.set(key, value);
   },
 };
@@ -51,6 +53,7 @@ beforeEach(() => {
   stored.clear();
   stored.set(WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value);
   readsFail = false;
+  writes = 0;
   _resetSessionTokenIdentityForTests();
   _setSessionTokenIdentityStoreForTests(store);
 });
@@ -334,6 +337,114 @@ describe('session token identities', () => {
     expect(nextWriteCount).toBe(1);
     expect(nextValues.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').not.toContain('queued-token');
     expect(nextValues.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').not.toContain('old-token');
+  });
+
+  it('coalesces a synchronous burst of mutations into one SecureStore write', async () => {
+    for (let index = 0; index < 20; index += 1) {
+      rememberSessionTokenIdentity(`session-${String(index)}`, CTX, `burst-${String(index)}`);
+    }
+
+    await vi.waitFor(() => {
+      expect(stored.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').toContain('burst-19');
+    });
+    expect(writes).toBe(1);
+
+    restart();
+    expect(await readSessionTokenIdentities('session-19', CTX)).toEqual(['burst-19']);
+  });
+
+  it('coalesces mutations arriving during an in-flight write into one trailing write', async () => {
+    const firstWriteStarted = Promise.withResolvers<undefined>();
+    const releaseFirstWrite = Promise.withResolvers<undefined>();
+    const values = new Map<string, string>([
+      [WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value],
+    ]);
+    let writeCount = 0;
+    let blocking = true;
+    _setSessionTokenIdentityStoreForTests({
+      getItemAsync: (key: string) => Promise.resolve(values.get(key) ?? null),
+      setItemAsync: async (key: string, value: string) => {
+        writeCount += 1;
+        values.set(key, value);
+        if (blocking) {
+          blocking = false;
+          firstWriteStarted.resolve(undefined);
+          await releaseFirstWrite.promise;
+        }
+      },
+    });
+
+    const account = { userId: 'user-1' };
+    const first = rememberScopeTokenIdentity(account, 'scope-first');
+    await firstWriteStarted.promise;
+    const pending: Promise<void>[] = [];
+    for (let index = 0; index < 15; index += 1) {
+      pending.push(rememberScopeTokenIdentity(account, `burst-${String(index)}`));
+    }
+    rememberSessionTokenIdentity('session-1', CTX, 'session-burst');
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+    expect(writeCount).toBe(1);
+
+    releaseFirstWrite.resolve(undefined);
+    await Promise.all([first, ...pending]);
+    expect(writeCount).toBe(2);
+    const final = values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '';
+    expect(final).toContain('burst-14');
+    expect(final).toContain('session-burst');
+  });
+
+  it('skips a SecureStore write when the serialized payload is unchanged', async () => {
+    const account = { userId: 'user-1' };
+    await rememberScopeTokenIdentity(account, 'same-token');
+    expect(writes).toBe(1);
+
+    await rememberScopeTokenIdentity(account, 'same-token');
+    expect(writes).toBe(1);
+  });
+
+  it('persists a mutation queued right after an unchanged payload', async () => {
+    const account = { userId: 'user-1' };
+    await rememberScopeTokenIdentity(account, 'keep-token');
+    expect(writes).toBe(1);
+
+    const unchanged = rememberScopeTokenIdentity(account, 'keep-token');
+    const retired = retireScopeTokenIdentities(account, new Set());
+    await Promise.all([unchanged, retired]);
+
+    expect(writes).toBe(2);
+    expect(stored.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').not.toContain('keep-token');
+    expect(await readScopeTokenIdentitiesForAccount(account)).toEqual([]);
+  });
+
+  it('retries an unchanged payload after a failed write', async () => {
+    const values = new Map<string, string>([
+      [WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value],
+    ]);
+    let writeCount = 0;
+    let failNext = true;
+    _setSessionTokenIdentityStoreForTests({
+      getItemAsync: (key: string) => Promise.resolve(values.get(key) ?? null),
+      setItemAsync: (key: string, value: string) => {
+        writeCount += 1;
+        if (failNext) {
+          failNext = false;
+          return Promise.reject(new Error('keychain locked'));
+        }
+        values.set(key, value);
+        return Promise.resolve();
+      },
+    });
+
+    const account = { userId: 'user-1' };
+    await rememberScopeTokenIdentity(account, 'retry-token');
+    expect(writeCount).toBe(1);
+    expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').not.toContain('retry-token');
+
+    await rememberScopeTokenIdentity(account, 'retry-token');
+    expect(writeCount).toBe(2);
+    expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').toContain('retry-token');
   });
 
   it('reads a version 1 record without a scopes field cleanly', async () => {

@@ -154,9 +154,11 @@ function writtenRow(index = 0): OutboxRow {
   return writeOutboxRow.mock.calls[index]?.[1] as OutboxRow;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
   setSignOutActive(false);
+  const { beginAuthenticatedOwner } = await import('@/lib/context-scope');
+  beginAuthenticatedOwner();
   cryptoMock.next = 0;
   prepareSessionMutate.mockResolvedValue({ kiloSessionId: SESSION_ID });
   recentRepositoriesQuery.mockResolvedValue({ repositories: [] });
@@ -174,6 +176,8 @@ beforeEach(() => {
   });
   vi.stubGlobal('fetch', fetchMock);
   vi.stubGlobal('__DEV__', false);
+  const runtime = await import('@/lib/app-actions/start-agent-runtime');
+  runtime._resetModelCatalogCacheForTests();
 });
 
 afterEach(() => {
@@ -339,6 +343,139 @@ describe('startAgent happy path', () => {
     expect(prepareSessionMutate).toHaveBeenCalledWith(
       expect.objectContaining({ model: 'anthropic/claude', variant: 'high' })
     );
+  });
+
+  it('reuses the confirmed user id across starts in the same auth epoch', async () => {
+    await startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+    await startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+
+    expect(getMeQuery).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not cache a rejected or empty identity lookup', async () => {
+    getMeQuery.mockRejectedValueOnce(new Error('user lookup failed'));
+    await expect(
+      startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' })
+    ).resolves.toMatchObject({ ok: false, code: 'start-failed', retryable: true });
+
+    getMeQuery.mockResolvedValueOnce({ id: null });
+    await expect(
+      startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' })
+    ).resolves.toMatchObject({ ok: false, code: 'start-failed', retryable: true });
+
+    await expect(
+      startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' })
+    ).resolves.toMatchObject({ ok: true });
+    expect(getMeQuery).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('startAgent model catalog cache', () => {
+  it('reuses the parsed catalog while fresh and refetches after its TTL', async () => {
+    let now = 1_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const runtime = await import('@/lib/app-actions/start-agent-runtime');
+      await expect(runtime.modelCatalog()).resolves.toHaveLength(1);
+      await expect(runtime.modelCatalog()).resolves.toHaveLength(1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      now += 5 * 60 * 1000 + 1;
+      await expect(runtime.modelCatalog()).resolves.toHaveLength(1);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('does not cache a rejected or non-ok catalog read', async () => {
+    const runtime = await import('@/lib/app-actions/start-agent-runtime');
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 500 });
+    await expect(runtime.modelCatalog()).resolves.toBeNull();
+
+    fetchMock.mockRejectedValueOnce(new Error('network_down'));
+    await expect(runtime.modelCatalog()).resolves.toBeNull();
+
+    await expect(runtime.modelCatalog()).resolves.toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('drops catalog entries when the auth epoch changes', async () => {
+    const runtime = await import('@/lib/app-actions/start-agent-runtime');
+    await expect(runtime.modelCatalog()).resolves.toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    bumpAuthEpoch();
+    await expect(runtime.modelCatalog()).resolves.toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache an in-flight catalog fetched under a previous auth epoch', async () => {
+    const runtime = await import('@/lib/app-actions/start-agent-runtime');
+    let resolveFetch: (value: unknown) => void = () => undefined;
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveFetch = resolve;
+        })
+    );
+
+    const pending = runtime.modelCatalog();
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+    bumpAuthEpoch();
+    resolveFetch({ ok: true, json: async () => ({ data: [CATALOG_MODEL] }) });
+
+    await expect(pending).resolves.toHaveLength(1);
+    await expect(runtime.modelCatalog()).resolves.toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('keys entries by the active language', async () => {
+    const runtime = await import('@/lib/app-actions/start-agent-runtime');
+    const previous = i18n.language;
+    try {
+      await expect(runtime.modelCatalog()).resolves.toHaveLength(1);
+      i18n.language = 'es';
+      await expect(runtime.modelCatalog()).resolves.toHaveLength(1);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      i18n.language = previous;
+      await expect(runtime.modelCatalog()).resolves.toHaveLength(1);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      i18n.language = previous;
+    }
+  });
+
+  it('evicts the oldest language entry when the cache reaches its bound', async () => {
+    const runtime = await import('@/lib/app-actions/start-agent-runtime');
+    const previous = i18n.language;
+    try {
+      const languages = Array.from({ length: 9 }, (_, index) => `bench-language-${index}`);
+      const loadLanguage = async (index: number): Promise<void> => {
+        const language = languages.at(index);
+        if (language === undefined) {
+          return;
+        }
+        i18n.language = language;
+        await expect(runtime.modelCatalog()).resolves.toHaveLength(1);
+        await loadLanguage(index + 1);
+      };
+      await loadLanguage(0);
+      expect(fetchMock).toHaveBeenCalledTimes(9);
+
+      i18n.language = 'bench-language-0';
+      await expect(runtime.modelCatalog()).resolves.toHaveLength(1);
+      expect(fetchMock).toHaveBeenCalledTimes(10);
+
+      i18n.language = 'bench-language-8';
+      await expect(runtime.modelCatalog()).resolves.toHaveLength(1);
+      expect(fetchMock).toHaveBeenCalledTimes(10);
+    } finally {
+      i18n.language = previous;
+    }
   });
 });
 
@@ -551,6 +688,11 @@ describe('startAgent failure codes', () => {
 
     expect(result).toMatchObject({ ok: false, code: 'start-failed', retryable: true });
     expect(prepareSessionMutate).not.toHaveBeenCalled();
+
+    await expect(
+      startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' })
+    ).resolves.toMatchObject({ ok: true });
+    expect(getMeQuery).toHaveBeenCalledTimes(2);
   });
 
   it('reports the trial refusal in its reader copy with the flag the caller adds the step from', async () => {

@@ -7,10 +7,21 @@ import {
 } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createSessionCallerForRouter,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { creditCampaignsRouter } from './credit-campaigns-router';
 import type { User } from '@kilocode/db/schema';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { grantCreditCampaignBonus } from '@/lib/credit-campaigns';
+
+const testRouter = createTRPCRouter({
+  admin: createTRPCRouter({ creditCampaigns: creditCampaignsRouter }),
+});
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 let creditManager: User;
 let plainAdmin: User;

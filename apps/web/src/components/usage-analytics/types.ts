@@ -116,14 +116,17 @@ export const METRIC_LABELS: Record<MetricKey, string> = {
   tokens: 'Tokens',
   inputTokens: 'Input Tokens',
   outputTokens: 'Output Tokens',
+  costPerRequest: 'Cost / Request',
+  tokensPerRequest: 'Tokens / Request',
   errorRate: 'Error Rate',
   avgLatencyMs: 'Avg Latency',
   avgGenerationTimeMs: 'Avg Generation Time',
-  costPerRequest: 'Cost / Request',
-  tokensPerRequest: 'Tokens / Request',
   cacheHitRatio: 'Cache Hit Ratio',
   outputInputRatio: 'Output / Input Ratio',
 };
+
+/** UI metrics in display order, derived from the exhaustive label registry. */
+export const METRIC_OPTIONS: readonly MetricKey[] = Object.keys(METRIC_LABELS) as MetricKey[];
 
 export function metricLabelForCostSource(metric: MetricKey, costSource: CostSource): string {
   if (costSource === 'market') {

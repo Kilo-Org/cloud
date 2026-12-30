@@ -109,7 +109,7 @@ import {
   PublicOrganizationMembersSchema,
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { enforceProcedureRateLimit } from '../procedure-rate-limit';
+import { enforceProcedureRateLimits } from '../procedure-rate-limit';
 import { MAX_DAILY_LIMIT_USD } from '@kilocode/web-shared/lib/organizations/constants';
 
 const UpdateMemberSchema = OrganizationIdInputSchema.extend({
@@ -247,18 +247,20 @@ async function enforceInviteEmailLimits(
   organizationId: string,
   email: string
 ): Promise<void> {
-  await enforceProcedureRateLimit({
-    operation: 'organization-invite-actor',
-    subject: actorId,
-    limit: 200,
-    windowSeconds: 3600,
-  });
-  await enforceProcedureRateLimit({
-    operation: 'organization-invite-recipient',
-    subject: `${organizationId}:${normalizeEmail(email)}`,
-    limit: 10,
-    windowSeconds: 3600,
-  });
+  await enforceProcedureRateLimits([
+    {
+      operation: 'organization-invite-actor',
+      subject: actorId,
+      limit: 200,
+      windowSeconds: 3600,
+    },
+    {
+      operation: 'organization-invite-recipient',
+      subject: `${organizationId}:${normalizeEmail(email)}`,
+      limit: 10,
+      windowSeconds: 3600,
+    },
+  ]);
 }
 
 async function getDirectOrganizationRole(

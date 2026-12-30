@@ -141,6 +141,11 @@ async function postAdmission(
   );
 }
 
+function lastWorkerSignal(): AbortSignal | undefined {
+  const call = mockGetWorkerTrigger.mock.calls.at(-1);
+  return (call?.[3] as { signal?: AbortSignal } | undefined)?.signal;
+}
+
 function authorizeRuntimeAdmission() {
   mockVerifyServiceToken.mockResolvedValue({
     ok: true,
@@ -571,7 +576,7 @@ it('rejects deleted organizations, non-members, and mismatched creator bindings 
       })
     ).status
   ).toBe(403);
-  expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+  expect(lastWorkerSignal()?.aborted).toBe(true);
 
   mockGetWorkerTrigger.mockResolvedValueOnce({
     found: true,
@@ -806,7 +811,7 @@ it('rejects bot payers and disallowed membership roles for creator triggers', as
     blocked_reason: null,
   });
   expect((await postAdmission(await admission(admin.id))).status).toBe(403);
-  expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+  expect(lastWorkerSignal()?.aborted).toBe(true);
 
   mockGetWorkerTrigger.mockResolvedValueOnce({
     found: true,
@@ -821,7 +826,8 @@ it('rejects bot payers and disallowed membership roles for creator triggers', as
     role: 'billing_manager',
   });
   expect((await postAdmission(await admission(billing.id))).status).toBe(403);
-  expect(mockGetWorkerTrigger).toHaveBeenCalledTimes(1);
+  expect(lastWorkerSignal()?.aborted).toBe(true);
+  expect(mockGetWorkerTrigger).toHaveBeenCalledTimes(3);
 });
 
 it('dispatches the independent admission checks concurrently', async () => {
@@ -876,7 +882,7 @@ it('dispatches the independent admission checks concurrently', async () => {
   }
 });
 
-it('gates worker trigger lookup on payer, membership, and trigger-row checks', async () => {
+it('dispatches worker trigger lookup concurrently and aborts it when admission checks refuse', async () => {
   authorizeRuntimeAdmission();
   const owner = await insertTestUser();
   const organization = await createTestOrganization(`gate-org-${randomUUID()}`, owner.id, 0);
@@ -896,61 +902,83 @@ it('gates worker trigger lookup on payer, membership, and trigger-row checks', a
     repository: { platform: 'github', identity: 'acme/repo' },
   };
 
-  mockFindUserById.mockResolvedValueOnce({
-    id: owner.id,
-    is_bot: false,
-    blocked_at: '2024-01-01T00:00:00.000Z',
-    blocked_reason: null,
-  });
-  expect((await postAdmission(body)).status).toBe(403);
-  expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
-
-  const nonMember = organizationSource(organization.id, `non-member-${randomUUID()}`, triggerId);
-  expect(
-    (
-      await postAdmission({
-        ...body,
-        source: nonMember,
-        cloudAgentSessionId: await automationWorkspaceId(nonMember),
-      })
-    ).status
-  ).toBe(403);
-  expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
-
-  const missingSource = organizationSource(organization.id, owner.id, `missing-${randomUUID()}`);
-  expect(
-    (
-      await postAdmission({
-        ...body,
-        source: missingSource,
-        cloudAgentSessionId: await automationWorkspaceId(missingSource),
-      })
-    ).status
-  ).toBe(403);
-  expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
-
-  let releasePayer: (() => void) | undefined;
-  const payerGate = new Promise<void>(resolve => {
-    releasePayer = resolve;
-  });
-  let payerFinished = false;
-  let workerStartedBeforePayerFinished = false;
-  const fallback = setTimeout(() => releasePayer?.(), 1000);
-  mockFindUserById.mockImplementationOnce(async (id: string) => {
-    await payerGate;
-    payerFinished = true;
-    return { id, is_bot: false, blocked_at: null, blocked_reason: null };
-  });
-  mockGetWorkerTrigger.mockImplementationOnce(async () => {
-    workerStartedBeforePayerFinished = !payerFinished;
-    return { found: true, config: { ...defaultWorkerConfig, executionUserId: owner.id } };
-  });
-
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
   try {
-    expect((await postAdmission(body)).status).toBe(204);
-    expect(workerStartedBeforePayerFinished).toBe(false);
+    mockFindUserById.mockResolvedValueOnce({
+      id: owner.id,
+      is_bot: false,
+      blocked_at: '2024-01-01T00:00:00.000Z',
+      blocked_reason: null,
+    });
+    expect((await postAdmission(body)).status).toBe(403);
+    expect(lastWorkerSignal()?.aborted).toBe(true);
+
+    const nonMember = organizationSource(organization.id, `non-member-${randomUUID()}`, triggerId);
+    expect(
+      (
+        await postAdmission({
+          ...body,
+          source: nonMember,
+          cloudAgentSessionId: await automationWorkspaceId(nonMember),
+        })
+      ).status
+    ).toBe(403);
+    expect(lastWorkerSignal()?.aborted).toBe(true);
+
+    const missingSource = organizationSource(organization.id, owner.id, `missing-${randomUUID()}`);
+    expect(
+      (
+        await postAdmission({
+          ...body,
+          source: missingSource,
+          cloudAgentSessionId: await automationWorkspaceId(missingSource),
+        })
+      ).status
+    ).toBe(403);
+    expect(lastWorkerSignal()?.aborted).toBe(true);
+
+    mockFindUserById.mockResolvedValueOnce({
+      id: owner.id,
+      is_bot: false,
+      blocked_at: '2024-01-01T00:00:00.000Z',
+      blocked_reason: null,
+    });
+    mockGetWorkerTrigger.mockRejectedValueOnce(new Error('worker unavailable'));
+    expect((await postAdmission(body)).status).toBe(403);
+    expect(lastWorkerSignal()?.aborted).toBe(true);
+    await Promise.resolve();
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    let releasePayer: (() => void) | undefined;
+    const payerGate = new Promise<void>(resolve => {
+      releasePayer = resolve;
+    });
+    let payerFinished = false;
+    let workerStartedBeforePayerFinished = false;
+    let workerSignalAborted = true;
+    const fallback = setTimeout(() => releasePayer?.(), 1000);
+    mockFindUserById.mockImplementationOnce(async (id: string) => {
+      await payerGate;
+      payerFinished = true;
+      return { id, is_bot: false, blocked_at: null, blocked_reason: null };
+    });
+    mockGetWorkerTrigger.mockImplementationOnce(async () => {
+      workerStartedBeforePayerFinished = !payerFinished;
+      releasePayer?.();
+      return { found: true, config: { ...defaultWorkerConfig, executionUserId: owner.id } };
+    });
+
+    try {
+      expect((await postAdmission(body)).status).toBe(204);
+      expect(workerStartedBeforePayerFinished).toBe(true);
+      workerSignalAborted = lastWorkerSignal()?.aborted ?? true;
+      expect(workerSignalAborted).toBe(false);
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      clearTimeout(fallback);
+    }
   } finally {
-    clearTimeout(fallback);
+    errorSpy.mockRestore();
   }
 });
 
@@ -1018,7 +1046,7 @@ it('preserves admission precedence over later worker failures and rejections', a
     blocked_reason: null,
   });
   expect((await postAdmission(body)).status).toBe(403);
-  expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+  expect(lastWorkerSignal()?.aborted).toBe(true);
 
   try {
     await db.execute(
@@ -1028,7 +1056,7 @@ it('preserves admission precedence over later worker failures and rejections', a
   } finally {
     await db.execute(sql`UPDATE organizations SET deleted_at = NULL WHERE id = ${organization.id}`);
   }
-  expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+  expect(lastWorkerSignal()?.aborted).toBe(true);
 
   const missingSource = organizationSource(organization.id, owner.id, 'missing-trigger');
   expect(
@@ -1040,7 +1068,23 @@ it('preserves admission precedence over later worker failures and rejections', a
       })
     ).status
   ).toBe(403);
-  expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+  expect(lastWorkerSignal()?.aborted).toBe(true);
+
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    mockFindUserById.mockResolvedValueOnce({
+      id: owner.id,
+      is_bot: false,
+      blocked_at: '2024-01-01T00:00:00.000Z',
+      blocked_reason: null,
+    });
+    mockGetWorkerTrigger.mockRejectedValueOnce(new Error('worker unavailable'));
+    expect((await postAdmission(body)).status).toBe(403);
+    await Promise.resolve();
+    expect(errorSpy).not.toHaveBeenCalled();
+  } finally {
+    errorSpy.mockRestore();
+  }
 
   mockGetWorkerTrigger.mockRejectedValueOnce(new Error('worker unavailable'));
   expect((await postAdmission(body)).status).toBe(503);
@@ -1397,7 +1441,7 @@ it('preserves payer and worker refusal precedence and observes model eligibility
       blocked_reason: null,
     });
     expect((await postAdmission(body)).status).toBe(403);
-    expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+    expect(lastWorkerSignal()?.aborted).toBe(true);
 
     mockIsGatewayModelAvailable.mockRejectedValueOnce(new Error('model unavailable'));
     mockComputeBalanceCheckEligibility.mockRejectedValueOnce(new Error('eligibility unavailable'));

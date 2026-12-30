@@ -68,7 +68,14 @@ const mockCloudAgentNext = {
 };
 const mockTrpc = {
   cloudAgentNext: mockCloudAgentNext,
-  organizations: { cloudAgentNext: mockCloudAgentNext },
+  organizations: {
+    cloudAgentNext: mockCloudAgentNext,
+    effectivePolicies: {
+      getPermissionPolicy: {
+        queryOptions: (input: unknown) => ({ queryKey: [['permissionPolicy'], input] }),
+      },
+    },
+  },
   cliSessionsV2: {
     worktreeParent: {
       queryOptions: (input: unknown) => ({ queryKey: [['worktreeParent'], input] }),
@@ -266,10 +273,9 @@ jest.mock('./PreparationDrawer', () => ({ PreparationDrawer: () => null }));
 jest.mock('./SessionContinuationPanel', () => ({ SessionContinuationPanel: () => null }));
 jest.mock('@/components/SetPageTitle', () => ({ SetPageTitle: () => null }));
 jest.mock('./QuestionContext', () => ({
-  QuestionContextProvider: ({ children }: { children: ReactNode }) => children,
+  InteractionContextProvider: ({ children }: { children: ReactNode }) => children,
 }));
 jest.mock('./PermissionCard', () => ({
-  PermissionContextProvider: ({ children }: { children: ReactNode }) => children,
   PermissionCard: () => null,
 }));
 jest.mock('./SuggestionCard', () => ({

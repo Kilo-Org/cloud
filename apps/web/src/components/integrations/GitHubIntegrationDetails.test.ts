@@ -448,6 +448,41 @@ describe('GitHubIntegrationDetails model selection state', () => {
   });
 });
 
+describe('GitHubIntegrationDetails outcome toasts', () => {
+  beforeEach(() => {
+    mockInstallationData = activeInstallation;
+    mockPendingCheck = undefined;
+    mockToastError.mockReset();
+  });
+
+  test('surfaces a pending installation error without an existing pending organization', () => {
+    const dom = installInteractiveDom();
+    try {
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: { location: { search: '' } },
+      });
+      const root = createRoot(dom.container);
+      try {
+        act(() => {
+          root.render(
+            React.createElement(GitHubIntegrationDetails, {
+              error: 'pending_installation_exists',
+            })
+          );
+        });
+        expect(mockToastError).toHaveBeenCalledWith(
+          'GitHub connection failed: pending_installation_exists'
+        );
+      } finally {
+        act(() => root.unmount());
+      }
+    } finally {
+      dom.cleanup();
+    }
+  });
+});
+
 describe('GitHubIntegrationDetails query gating', () => {
   beforeEach(() => {
     mockInstallationData = undefined;

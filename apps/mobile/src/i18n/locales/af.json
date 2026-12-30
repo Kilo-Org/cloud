@@ -1697,6 +1697,20 @@
       "description_other": "Kodehersiener is geaktiveer vir jou ander gekose bewaarplekke. Die bewaarplekke hieronder kon nie opgestel word nie en is uit jou keuse verwyder:",
       "toast_one": "Kodehersiener geaktiveer; {{count}} bewaarplek is afgeskakel. Hersien die besonderhede hieronder.",
       "title_one": "{{count}} bewaarplek is afgeskakel terwyl Kodehersiener geaktiveer is"
+    },
+    "compute": {
+      "description": "Kies die masjien waarop elke kodehersiening uitgevoer word. Kilo-verstek gebruik die toegewyde hersieningsrekenaar.",
+      "kiloDefaultDescription": "Toegewyde hersieningsrekenaar",
+      "rowTitle": "Berekeningtoewysing",
+      "rowLabel": "Berekeningskrag: {{value}}",
+      "savedUnavailable": "Die gestoorde berekeningstoewysing is nie beskikbaar nie. Kies Kilo-verstek of 'n ander opsie.",
+      "loadFailed": "Kon nie berekeningsopsies laai nie.",
+      "reason": {
+        "kiloHosted": "Kilo-gehoste houergroottes is nie vir kodehersienings beskikbaar nie. Kies Kilo-verstek of 'n BYOC-toewysing.",
+        "unsupportedProvider": "Hierdie berekeningsverskaffer is nie vir kodehersienings beskikbaar nie. Kies Kilo-verstek of 'n ondersteunde BYOC-toewysing.",
+        "disabled": "Berekeningskeuse is nie vir hierdie organisasie geaktiveer nie.",
+        "notOffered": "Hierdie berekeningskragtoewysing word nie meer aangebied nie."
+      }
     }
   },
   "securityAgent": {
@@ -5511,7 +5525,14 @@
     "billingDateRenewsAt": "Hernu op",
     "attentionPastDue": "Betaling moet voor {{date}} herstel word.",
     "attentionPendingCancellation": "Toegang bly aktief tot {{date}}.",
-    "staleRefresh": "Kon nie jou Koderingsplanne verfris nie."
+    "staleRefresh": "Kon nie jou Koderingsplanne verfris nie.",
+    "cancelDialogTitle": "Kanselleer {{plan}}?",
+    "cancelDialogMessage": "Jou {{plan}}-intekening bly aktief tot {{date}}. Op daardie punt stop fakturering, Kilo verwyder die geïnstalleerde {{provider}}-sleutel as jy dit nie vervang het nie, en herroep die geloofsbrief wat vir hierdie intekening uitgereik is.",
+    "cancelAtPeriodEnd": "Kanselleer aan die einde van die tydperk",
+    "keepSubscription": "Behou intekening",
+    "cancelled": "Koderingsplan-intekening sal aan die einde van die tydperk gekanselleer word",
+    "detailEmptyTitle": "Intekening nie gevind nie",
+    "detailEmptyDescription": "Hierdie Koderingsplan-intekening is nie meer beskikbaar nie."
   },
   "ssh": {
     "title": "SSH",

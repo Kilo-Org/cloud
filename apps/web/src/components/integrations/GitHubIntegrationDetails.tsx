@@ -30,12 +30,11 @@ import { OrganizationGitHubInstallations } from './OrganizationGitHubInstallatio
 import { GitHubIdentityCard } from './GitHubIdentityCard';
 import {
   APP_RETURN_PATH,
-  INSTALLATION_LISTING_TOO_LARGE_MESSAGE,
-  INSTALLATION_UNAVAILABLE_MESSAGE,
   appReturnBasePath,
   buildAppReturnHref,
   buildAppReturnOutcomeView,
   buildInstallStateRecoveryHref,
+  getGitHubAppInstallationErrorMessage,
 } from './github-app-outcome';
 import {
   createReturnRefreshGate,
@@ -120,49 +119,36 @@ function GitHubIntegrationOutcomeToasts({
     }
     if (error === 'pending_installation_exists' && existingPendingOrg) {
       toast.error('Cannot create installation request', {
-        description: `You already have a pending GitHub installation in another organization. Please complete or cancel that installation first.`,
+        description: getGitHubAppInstallationErrorMessage(error),
         duration: 8000,
       });
-    } else if (error === 'not_installation_admin') {
-      toast.error(
-        'Only a GitHub admin of that account can connect it. Ask an organization admin to install Kilo.',
-        { duration: 8000 }
-      );
-    } else if (error === 'installation_already_claimed') {
-      toast.error(
-        'That GitHub installation is already connected to another Kilo account. Disconnect it there first.',
-        { duration: 8000 }
-      );
-    } else if (error === 'installation_unavailable') {
-      toast.error(INSTALLATION_UNAVAILABLE_MESSAGE, { duration: 8000 });
-    } else if (error === 'installation_listing_too_large') {
-      toast.error(INSTALLATION_LISTING_TOO_LARGE_MESSAGE, { duration: 8000 });
-    } else if (error === 'multiple_installations_disabled') {
-      toast.error('This organization can currently connect only one GitHub organization.', {
-        duration: 8000,
-      });
-    } else if (error === 'shared_installation_disabled') {
-      toast.error('Shared access is not approved for this organization.', { duration: 8000 });
-    } else if (error === 'incompatible_workflow') {
-      toast.error('An existing workflow is not yet compatible with shared access.', {
-        duration: 8000,
-      });
-    } else if (error === 'github_authorization_required') {
-      toast.error('GitHub did not return an authorization. Start the connection again.', {
-        duration: 8000,
-      });
-    } else if (error === 'already_connected_to_another_account') {
-      toast.error('This GitHub identity is already connected to another Kilo account.');
-    } else if (error === 'disconnect_existing_identity_first') {
-      toast.error('Disconnect your current GitHub identity before connecting another account.');
+    } else if (
+      error === 'already_connected_to_another_account' ||
+      error === 'disconnect_existing_identity_first'
+    ) {
+      const installationMessage = getGitHubAppInstallationErrorMessage(error);
+      if (installationMessage) {
+        toast.error(installationMessage);
+      }
     } else if (error === 'install_state_user_mismatch') {
       // Handled by the fromApp fallback card or non-app mismatch landing.
-    } else if (error) {
+    } else if (error === 'pending_installation_exists') {
       const userConnectionMessage = getGitHubUserConnectionErrorMessage(
         error,
         new URLSearchParams(window.location.search).get('flow')
       );
       toast.error(userConnectionMessage ?? `GitHub connection failed: ${error}`);
+    } else if (error) {
+      const installationMessage = getGitHubAppInstallationErrorMessage(error);
+      if (installationMessage) {
+        toast.error(installationMessage, { duration: 8000 });
+      } else {
+        const userConnectionMessage = getGitHubUserConnectionErrorMessage(
+          error,
+          new URLSearchParams(window.location.search).get('flow')
+        );
+        toast.error(userConnectionMessage ?? `GitHub connection failed: ${error}`);
+      }
     }
   }, [success, userConnectionSuccess, error, pendingApproval, existingPendingOrg]);
 
@@ -753,8 +739,7 @@ function GitHubIntegrationDetailsContent({
             <div className="space-y-1">
               <h3 className="text-lg font-semibold">Account mismatch</h3>
               <p className="text-muted-foreground text-sm">
-                This connection was started from the Kilo App signed in as a different account. Sign
-                in to the web with that account, or start again from the app.
+                {getGitHubAppInstallationErrorMessage('install_state_user_mismatch')}
               </p>
             </div>
             <Button asChild variant="outline" className="mt-2">

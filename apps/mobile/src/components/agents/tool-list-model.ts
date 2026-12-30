@@ -20,7 +20,7 @@
 
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 import {
-  SESSION_LIVE_TODO_STATUSES,
+  normalizeSessionLiveTodoStatus,
   type SessionLiveTodoStatus,
 } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
@@ -260,10 +260,6 @@ export type TodoListModel = {
 
 const todoItemSchema = z.object({ content: z.string(), status: z.unknown().optional() });
 
-function mapTodoStatus(status: unknown): TodoTask['status'] {
-  return SESSION_LIVE_TODO_STATUSES.find(candidate => candidate === status) ?? 'pending';
-}
-
 /**
  * Convert a todo tool part into task rows. Source priority: metadata.todos,
  * then input.todos, then a JSON parse of the output. Entries without a
@@ -292,7 +288,7 @@ export function buildTodoListModel(part: ToolPart): TodoListModel | null {
         content = content.slice(0, TODO_CONTENT_CHARACTER_CAP);
         truncated = true;
       }
-      tasks.push({ content, status: mapTodoStatus(parsedItem.data.status) });
+      tasks.push({ content, status: normalizeSessionLiveTodoStatus(parsedItem.data.status) });
     }
   }
 

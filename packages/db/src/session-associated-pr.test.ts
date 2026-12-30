@@ -3,6 +3,7 @@ import { sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
 import {
+  compactPrObservationsSql,
   createSessionAssociatedPr,
   displayablePullRequestCacheRowSql,
   isOpenOrDraftPullRequestSql,
@@ -105,6 +106,26 @@ describe('workspace pull request selection SQL', () => {
     expect(refresh.params).toEqual([1]);
     expect(refresh.sql).toContain('"pr_head_sha", "pr_observations", "pr_last_synced_at"');
     expect(refresh.sql).not.toContain("? 'summary'");
+    expect(refresh.sql).not.toContain("- ARRAY['checks', 'threads']");
     expect(refresh.sql).not.toContain("- 'checks' - 'threads'");
+  });
+
+  it('compacts PR observations with a single-pass array subtraction and no bound parameters', () => {
+    const query = dialect.sqlToQuery(compactPrObservationsSql());
+    expect(query.sql).toBe(
+      `CASE WHEN "github_branch_pull_requests"."pr_observations" ? 'summary' THEN "github_branch_pull_requests"."pr_observations" - ARRAY['checks', 'threads'] ELSE "github_branch_pull_requests"."pr_observations" END`
+    );
+    expect(query.params).toEqual([]);
+
+    // One jsonb subtraction operator evaluates a single object rebuild pass.
+    expect(query.sql.match(/ - /g)).toHaveLength(1);
+    expect(query.sql).not.toContain("- 'checks' - 'threads'");
+
+    const customColumn = sql`observations`;
+    const custom = dialect.sqlToQuery(compactPrObservationsSql(customColumn));
+    expect(custom.sql).toBe(
+      `CASE WHEN observations ? 'summary' THEN observations - ARRAY['checks', 'threads'] ELSE observations END`
+    );
+    expect(custom.params).toEqual([]);
   });
 });

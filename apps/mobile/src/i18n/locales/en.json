@@ -1577,6 +1577,20 @@
     "gitlab": {
       "notConnectedReadOnly": "{{platform}} isn't connected. Ask an organization owner, admin, or billing manager to connect it."
     },
+    "compute": {
+      "description": "Choose the machine each code review runs on. Kilo default uses the dedicated review compute.",
+      "kiloDefaultDescription": "Dedicated review compute",
+      "rowTitle": "Allocation",
+      "rowLabel": "Compute: {{value}}",
+      "savedUnavailable": "The saved compute allocation is unavailable. Choose Kilo default or another option.",
+      "loadFailed": "Could not load compute options.",
+      "reason": {
+        "kiloHosted": "Kilo-hosted container sizes are not available for code reviews. Choose Kilo default or a BYOC allocation.",
+        "unsupportedProvider": "This compute provider is not available for code reviews. Choose Kilo default or a supported BYOC allocation.",
+        "disabled": "Compute selection is not enabled for this organization.",
+        "notOffered": "This compute allocation is no longer offered."
+      }
+    },
     "webhookSetup": "Webhook setup incomplete",
     "webhookSetupDescription": "Some repositories may not receive automatic reviews.",
     "gitlabPartialEnable": {
@@ -4939,7 +4953,14 @@
     "billingDateRenewsAt": "Renews on",
     "attentionPastDue": "Payment recovery required before {{date}}.",
     "attentionPendingCancellation": "Access remains active through {{date}}.",
-    "staleRefresh": "Couldn't refresh your Coding Plans."
+    "staleRefresh": "Couldn't refresh your Coding Plans.",
+    "cancelDialogTitle": "Cancel {{plan}}?",
+    "cancelDialogMessage": "Your {{plan}} subscription remains active through {{date}}. At that point, billing stops, Kilo deletes the installed {{provider}} key if you have not replaced it, and revokes the credential issued for this subscription.",
+    "cancelAtPeriodEnd": "Cancel at period end",
+    "keepSubscription": "Keep subscription",
+    "cancelled": "Coding Plan subscription will cancel at period end",
+    "detailEmptyTitle": "Subscription not found",
+    "detailEmptyDescription": "This Coding Plan subscription is no longer available."
   },
   "credits": {
     "history": {

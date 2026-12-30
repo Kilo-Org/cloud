@@ -1135,6 +1135,20 @@
       "toast_one": "Đã bật Trình rà soát mã; {{count}} kho lưu trữ đã bị tắt. Xem chi tiết bên dưới.",
       "title_one": "{{count}} kho lưu trữ đã bị tắt trong khi bật Trình rà soát mã",
       "description_one": "Trình rà soát mã đã được bật cho các kho lưu trữ khác bạn đã chọn. Kho lưu trữ bên dưới không thể thiết lập và đã bị xóa khỏi lựa chọn của bạn:"
+    },
+    "compute": {
+      "description": "Chọn máy mà mỗi lượt rà soát mã sẽ chạy trên đó. Mặc định của Kilo sử dụng tài nguyên tính toán chuyên dụng cho rà soát.",
+      "kiloDefaultDescription": "Tài nguyên tính toán chuyên dụng cho rà soát",
+      "rowTitle": "Phân bổ",
+      "rowLabel": "Tài nguyên tính toán: {{value}}",
+      "savedUnavailable": "Phân bổ tính toán đã lưu không khả dụng. Hãy chọn mặc định của Kilo hoặc tùy chọn khác.",
+      "loadFailed": "Không thể tải các tùy chọn tài nguyên tính toán.",
+      "reason": {
+        "kiloHosted": "Kích cỡ container do Kilo lưu trữ không khả dụng cho rà soát mã. Hãy chọn mặc định của Kilo hoặc phân bổ BYOC.",
+        "unsupportedProvider": "Nhà cung cấp tài nguyên tính toán này không khả dụng cho rà soát mã. Hãy chọn mặc định của Kilo hoặc phân bổ BYOC được hỗ trợ.",
+        "disabled": "Tính năng chọn tài nguyên tính toán chưa được bật cho tổ chức này.",
+        "notOffered": "Phân bổ tài nguyên tính toán này không còn được cung cấp."
+      }
     }
   },
   "securityAgent": {
@@ -5511,7 +5525,14 @@
     "billingDateRenewsAt": "Gia hạn vào",
     "attentionPastDue": "Cần khôi phục thanh toán trước {{date}}.",
     "attentionPendingCancellation": "Quyền truy cập vẫn hoạt động đến hết {{date}}.",
-    "staleRefresh": "Không thể làm mới các gói lập trình của bạn."
+    "staleRefresh": "Không thể làm mới các gói lập trình của bạn.",
+    "cancelDialogTitle": "Hủy {{plan}}?",
+    "cancelDialogMessage": "Gói đăng ký {{plan}} của bạn vẫn hoạt động đến hết {{date}}. Khi đó, việc thanh toán sẽ dừng lại, Kilo sẽ xóa khóa {{provider}} đã cài đặt nếu bạn chưa thay thế nó, và thu hồi thông tin xác thực được cấp cho gói đăng ký này.",
+    "cancelAtPeriodEnd": "Hủy vào cuối kỳ",
+    "keepSubscription": "Giữ gói đăng ký",
+    "cancelled": "Gói lập trình sẽ được hủy vào cuối kỳ",
+    "detailEmptyTitle": "Không tìm thấy gói đăng ký",
+    "detailEmptyDescription": "Gói đăng ký Gói lập trình này không còn khả dụng."
   },
   "ssh": {
     "title": "SSH",

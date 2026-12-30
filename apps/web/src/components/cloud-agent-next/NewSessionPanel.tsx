@@ -116,6 +116,7 @@ import {
   buildCloudAgentAttachments,
   useCloudAgentAttachmentUpload,
 } from '@/hooks/useCloudAgentAttachmentUpload';
+import { parseSlashCommand } from './chat-input-attachments';
 import { AttachmentPreviewStrip } from './AttachmentPreviewStrip';
 import {
   CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
@@ -1203,11 +1204,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
 
   const creationInput = useMemo(() => {
     const trimmed = prompt.trim();
-    const slashMatch = /^\s*\/([\w.-]+)(?:\s+([\s\S]*))?\s*$/.exec(trimmed);
-    const slashCommand =
-      slashMatch && slashCommands.some(command => command.trigger === slashMatch[1])
-        ? { command: slashMatch[1], args: slashMatch[2]?.trim() ?? '' }
-        : null;
+    const slashCommand = parseSlashCommand(trimmed, slashCommands);
     return {
       prompt: trimmed,
       mode,

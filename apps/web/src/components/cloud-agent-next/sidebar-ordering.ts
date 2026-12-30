@@ -4,7 +4,11 @@ import type {
   WorkspaceFolderSortMode,
 } from '@/lib/cloud-agent/workspace-folders';
 
-import type { WorkspaceDestination } from '@/lib/cloud-agent/workspace-activity';
+import {
+  comparePositionKeys as compareSharedPositionKeys,
+  sortWorkspaceGroups as sortSharedWorkspaceGroups,
+  type WorkspaceDestination,
+} from '@/lib/cloud-agent/workspace-activity';
 
 export { isValidPositionKey };
 
@@ -33,7 +37,7 @@ export type WorkspaceDestinations = {
 
 /** PostgreSQL's `collate "C"` ordering and JavaScript string ordering agree. */
 export function comparePositionKeys(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
+  return compareSharedPositionKeys(a, b);
 }
 
 export function getPositionBetween(before: string | null, after: string | null): string {
@@ -45,70 +49,11 @@ function time(value: string): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-type PreparedWorkspaceGroup = {
-  group: SidebarWorkspaceGroup;
-  createdAt: number;
-  lastActivityAt: number;
-  maxActivity: number;
-};
-
-function compareManual(a: PreparedWorkspaceGroup, b: PreparedWorkspaceGroup): number {
-  const aRow = a.group.root;
-  const bRow = b.group.root;
-  if (isValidPositionKey(aRow.sidebarPosition) && isValidPositionKey(bRow.sidebarPosition)) {
-    const position = comparePositionKeys(aRow.sidebarPosition, bRow.sidebarPosition);
-    if (position !== 0) return position;
-  } else if (isValidPositionKey(aRow.sidebarPosition)) {
-    return 1;
-  } else if (isValidPositionKey(bRow.sidebarPosition)) {
-    return -1;
-  }
-  return b.createdAt - a.createdAt || comparePositionKeys(aRow.worktreeId, bRow.worktreeId);
-}
-
-function prepareWorkspaceGroup(
-  group: SidebarWorkspaceGroup,
-  order: WorkspaceOrder
-): PreparedWorkspaceGroup {
-  const root = group.root;
-  const createdAt = time(root.createdAt);
-  if (order === 'manual') {
-    return { group, createdAt, lastActivityAt: 0, maxActivity: 0 };
-  }
-  const rootLastActivityAt = time(root.lastActivityAt);
-  if (order === 'created') {
-    return { group, createdAt, lastActivityAt: rootLastActivityAt, maxActivity: 0 };
-  }
-  let maxActivity = rootLastActivityAt;
-  for (const layer of group.layers) {
-    maxActivity = Math.max(maxActivity, time(layer.lastActivityAt));
-  }
-  return { group, createdAt, lastActivityAt: rootLastActivityAt, maxActivity };
-}
-
 export function sortWorkspaceGroups(
   groups: readonly SidebarWorkspaceGroup[],
   order: WorkspaceOrder
 ): SidebarWorkspaceGroup[] {
-  const prepared = groups.map(group => prepareWorkspaceGroup(group, order));
-  return prepared
-    .sort((a, b) => {
-      if (order === 'manual') return compareManual(a, b);
-      if (order === 'created') {
-        return (
-          b.createdAt - a.createdAt ||
-          comparePositionKeys(a.group.root.worktreeId, b.group.root.worktreeId)
-        );
-      }
-      return (
-        b.maxActivity - a.maxActivity ||
-        b.lastActivityAt - a.lastActivityAt ||
-        comparePositionKeys(a.group.root.worktreeId, b.group.root.worktreeId) ||
-        b.createdAt - a.createdAt ||
-        comparePositionKeys(a.group.root.worktreeId, b.group.root.worktreeId)
-      );
-    })
-    .map(item => item.group);
+  return sortSharedWorkspaceGroups(groups, order);
 }
 
 type PreparedSmartFolderGroup = {

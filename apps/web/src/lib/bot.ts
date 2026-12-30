@@ -1,4 +1,12 @@
-import { Chat, Message, ThreadImpl, type Adapter, type SerializedThread, type Thread } from 'chat';
+import {
+  Chat,
+  Message,
+  ThreadImpl,
+  type Adapter,
+  type SerializedThread,
+  type Thread,
+  type WebhookOptions,
+} from 'chat';
 import type { GitHubAdapter } from '@chat-adapter/github';
 import type { LinearAdapter } from '@chat-adapter/linear';
 import type { SlackAdapter } from '@chat-adapter/slack';
@@ -20,7 +28,10 @@ import {
   LinearBotLinkReconnectRequired,
 } from '@/lib/bot/linear-link-authorization';
 import { botPlatformLoaders, requireBotPlatformName, type BotPlatform } from '@/lib/bot/platforms';
-import { verifyStandardAppDelivery } from '@/lib/bot/github-adapter';
+import {
+  runWithVerifiedGitHubWebhookBody,
+  verifyStandardAppDelivery,
+} from '@/lib/bot/github-adapter';
 import { createLinearWebhookHandler } from '@/lib/bot/platforms/linear-webhook';
 import { createSignedWebhookHandler } from '@/lib/bot/platforms/signed-webhook';
 import { createSlackWebhookHandler } from '@/lib/bot/platforms/slack-webhook';
@@ -202,10 +213,13 @@ function cacheBot<A extends Adapter, B extends { initialize(): Promise<void> }>(
   };
 }
 
+const githubWebhookHandlers = new WeakMap<Chat, NonNullable<Chat['webhooks']['github']>>();
+
 const bots = {
   github: cacheBot(botPlatformLoaders.github, (adapter, platform) => {
     const bot = createKiloBot({ github: adapter }, platform);
     const webhook = bot.webhooks.github;
+    githubWebhookHandlers.set(bot, webhook);
     bot.webhooks.github = createSignedWebhookHandler(
       (body, request) => verifyStandardAppDelivery(request, body),
       async (_body, request, options) => {
@@ -240,6 +254,24 @@ export function getBot<P extends keyof PlatformBots>(platform: P): Promise<Platf
 export function getBot(platform: string): Promise<Chat>;
 export async function getBot(platform: string): Promise<Chat> {
   return bots[requireBotPlatformName(platform)]();
+}
+
+/**
+ * Dispatches a GitHub webhook whose raw body was already verified by the route.
+ * Initializes the bot (preserving cache eviction on failure) and runs the unwrapped
+ * adapter handler with the verified body in scope, skipping the redundant
+ * createSignedWebhookHandler body read and HMAC verification.
+ */
+export async function handleVerifiedGitHubWebhook(
+  request: Request,
+  rawBody: string,
+  options?: WebhookOptions
+): Promise<Response> {
+  const bot = await getBot('github');
+  await bot.initialize();
+  const webhook = githubWebhookHandlers.get(bot);
+  if (!webhook) throw new Error('GitHub webhook handler is unavailable');
+  return runWithVerifiedGitHubWebhookBody(rawBody, () => webhook(request, options));
 }
 
 export function restoreBotThread(bot: Chat, thread: SerializedThread): ThreadImpl {

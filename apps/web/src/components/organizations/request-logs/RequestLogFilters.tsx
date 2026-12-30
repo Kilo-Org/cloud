@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo } from 'react';
-import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
+import { useOrganizationPublicMembers } from '@/app/api/organizations/hooks';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -86,8 +86,8 @@ export function UserFilter({
   userId: string | null;
   onChange: (userId: string | null) => void;
 }) {
-  const membersQuery = useOrganizationWithMembers(organizationId);
-  const members = membersQuery.data?.members;
+  const membersQuery = useOrganizationPublicMembers(organizationId);
+  const members = membersQuery.data;
   const activeUsers = useMemo(
     () =>
       (members ?? [])

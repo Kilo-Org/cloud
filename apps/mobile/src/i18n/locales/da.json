@@ -1697,6 +1697,20 @@
       "description_other": "Code Reviewer er aktiveret for dine øvrige valgte kodelagre. Kodelagrene nedenfor kunne ikke opsættes og blev fjernet fra dit valg:",
       "toast_one": "Kodegennemgang aktiveret; {{count}} kodelager blev slået fra. Gennemgå detaljerne nedenfor.",
       "title_one": "{{count}} kodelager blev slået fra, mens kodegennemgang blev aktiveret"
+    },
+    "compute": {
+      "description": "Vælg den maskine, hver kodegennemgang kører på. Kilos standard bruger den dedikerede gennemgangscompute.",
+      "kiloDefaultDescription": "Dedikeret gennemgangscompute",
+      "rowTitle": "Tildeling",
+      "rowLabel": "Compute: {{value}}",
+      "savedUnavailable": "Den gemte tildeling af beregningskraft er ikke tilgængelig. Vælg Kilo-standard eller en anden mulighed.",
+      "loadFailed": "Kunne ikke indlæse compute-muligheder.",
+      "reason": {
+        "kiloHosted": "Kilo-hostede containerstørrelser er ikke tilgængelige til kodegennemgange. Vælg Kilos standard eller en BYOC-tildeling.",
+        "unsupportedProvider": "Denne compute-udbyder er ikke tilgængelig til kodegennemgange. Vælg Kilos standard eller en understøttet BYOC-tildeling.",
+        "disabled": "Compute-valg er ikke aktiveret for denne organisation.",
+        "notOffered": "Denne compute-tildeling tilbydes ikke længere."
+      }
     }
   },
   "securityAgent": {
@@ -5511,7 +5525,14 @@
     "billingDateRenewsAt": "Fornyes den",
     "attentionPastDue": "Betaling skal genoprettes før {{date}}.",
     "attentionPendingCancellation": "Adgangen er fortsat aktiv indtil {{date}}.",
-    "staleRefresh": "Kunne ikke opdatere dine kodeplaner."
+    "staleRefresh": "Kunne ikke opdatere dine kodeplaner.",
+    "cancelDialogTitle": "Annuller {{plan}}?",
+    "cancelDialogMessage": "Dit {{plan}}-abonnement forbliver aktivt indtil {{date}}. Derefter stopper faktureringen, Kilo sletter den installerede {{provider}}-nøgle, hvis du ikke har erstattet den, og tilbagekalder den adgangsoplysning, der blev udstedt til dette abonnement.",
+    "cancelAtPeriodEnd": "Annuller ved periodens udløb",
+    "keepSubscription": "Behold abonnement",
+    "cancelled": "Kodeplansabonnementet annulleres ved periodens udløb",
+    "detailEmptyTitle": "Abonnement ikke fundet",
+    "detailEmptyDescription": "Dette kodeplansabonnement er ikke længere tilgængeligt."
   },
   "ssh": {
     "title": "SSH",

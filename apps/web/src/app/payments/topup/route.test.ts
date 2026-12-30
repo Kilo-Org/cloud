@@ -2,10 +2,7 @@ import { NextRequest } from 'next/server';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { organizations } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
-import {
-  findOrganizationPayerFamily,
-  type OrganizationPayerFamily,
-} from '@kilocode/worker-utils/account-access';
+import { findOrganizationPayerFamily } from '@kilocode/worker-utils/account-access';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -34,16 +31,6 @@ const mockedCheckoutUrl = jest.mocked(getStripeTopUpCheckoutUrl);
 const mockedCustomerId = jest.mocked(getOrCreateStripeCustomerIdForOrganization);
 const mockedChargeGate = jest.mocked(decideCheckoutCharge);
 const mockedFindPayerFamily = jest.mocked(findOrganizationPayerFamily);
-
-const PAYER_FAMILY: OrganizationPayerFamily = {
-  payerRootOrganizationId: '00000000-0000-0000-0000-000000000000',
-  payerRootCreatedAt: '2024-01-01T00:00:00.000Z',
-  payerRootFreeTrialEndAt: null,
-  payerRootSsoDomain: null,
-  payerMicrodollarsUsed: 42,
-  payerTotalMicrodollarsAcquired: 100,
-  payerTrustedOrganization: true,
-};
 
 const CHECKOUT_URL = 'https://checkout.example.test/session';
 
@@ -78,7 +65,6 @@ beforeEach(() => {
   mockedChargeGate.mockResolvedValue(null);
   mockedCustomerId.mockResolvedValue('cus_test_org');
   mockedCheckoutUrl.mockResolvedValue(CHECKOUT_URL);
-  mockedFindPayerFamily.mockResolvedValue(null);
 });
 
 afterEach(async () => {
@@ -164,11 +150,15 @@ describe('POST /payments/topup for an organization', () => {
     expect(response.headers.get('location')).toBe(CHECKOUT_URL);
   });
 
-  it('authenticates once, resolves payer family once, and gates before creating a Stripe customer', async () => {
+  it('folds payer family resolution into authorization and gates before creating a Stripe customer', async () => {
     const organizationId = await organizationOf();
     await db
       .update(organizations)
-      .set({ created_at: '2024-02-03T04:05:06.000Z', microdollars_used: 54_321 })
+      .set({
+        created_at: '2024-02-03T04:05:06.000Z',
+        microdollars_used: 54_321,
+        total_microdollars_acquired: 100_000,
+      })
       .where(eq(organizations.id, organizationId));
     const [storedOrganization] = await db
       .select({ created_at: organizations.created_at })
@@ -177,19 +167,22 @@ describe('POST /payments/topup for an organization', () => {
     const billingManager = await insertTestUser();
     await addUserToOrganization(organizationId, billingManager.id, 'billing_manager');
     mockedGetUserFromAuth.mockResolvedValue({ user: billingManager, authFailedResponse: null });
-    mockedFindPayerFamily.mockResolvedValue(PAYER_FAMILY);
 
     const response = await postTopUp(organizationId);
 
     expect(response.status).toBe(303);
     expect(mockedGetUserFromAuth).toHaveBeenCalledTimes(1);
-    expect(mockedFindPayerFamily).toHaveBeenCalledTimes(1);
-    expect(mockedFindPayerFamily).toHaveBeenCalledWith(expect.anything(), organizationId);
+    expect(mockedFindPayerFamily).not.toHaveBeenCalled();
+    const expectedPayerFamily = expect.objectContaining({
+      payerRootOrganizationId: organizationId,
+      payerMicrodollarsUsed: 54_321,
+      payerTotalMicrodollarsAcquired: 100_000,
+    });
     expect(mockedChargeGate).toHaveBeenCalledWith(
       expect.objectContaining({
         userId: billingManager.id,
         organizationId,
-        payerFamily: PAYER_FAMILY,
+        payerFamily: expectedPayerFamily,
       })
     );
     expect(mockedChargeGate.mock.invocationCallOrder[0]).toBeLessThan(
@@ -197,7 +190,7 @@ describe('POST /payments/topup for an organization', () => {
     );
     expect(mockedCustomerId).toHaveBeenCalledWith(organizationId, undefined, {
       organization: expect.objectContaining({ id: organizationId }),
-      payerFamily: PAYER_FAMILY,
+      payerFamily: expectedPayerFamily,
     });
     expect(mockedCheckoutUrl).toHaveBeenCalledWith(
       billingManager.id,
@@ -210,37 +203,55 @@ describe('POST /payments/topup for an organization', () => {
         accountCreatedAt: storedOrganization?.created_at,
         accountUsedMicrodollars: 54_321,
       }),
-      PAYER_FAMILY
+      expectedPayerFamily
     );
   });
 
-  it('forwards a canonical null payer family through the gate and checkout', async () => {
-    const organizationId = await organizationOf();
+  it('resolves payer family for a child organization with the parent root and summed totals', async () => {
+    const owner = await insertTestUser();
+    const parent = await createTestOrganization('Parent top-up org', owner.id, 0);
+    await db
+      .update(organizations)
+      .set({ microdollars_used: 100, total_microdollars_acquired: 500 })
+      .where(eq(organizations.id, parent.id));
+    const [child] = await db
+      .insert(organizations)
+      .values({
+        name: 'Child top-up org',
+        parent_organization_id: parent.id,
+        microdollars_used: 25,
+        total_microdollars_acquired: 50,
+      })
+      .returning();
     const billingManager = await insertTestUser();
-    await addUserToOrganization(organizationId, billingManager.id, 'billing_manager');
+    await addUserToOrganization(child.id, billingManager.id, 'billing_manager');
     mockedGetUserFromAuth.mockResolvedValue({ user: billingManager, authFailedResponse: null });
-    mockedFindPayerFamily.mockResolvedValue(null);
 
-    const response = await postTopUp(organizationId);
+    const response = await postTopUp(child.id);
 
     expect(response.status).toBe(303);
-    expect(mockedFindPayerFamily).toHaveBeenCalledTimes(1);
+    expect(mockedFindPayerFamily).not.toHaveBeenCalled();
+    const expectedPayerFamily = expect.objectContaining({
+      payerRootOrganizationId: parent.id,
+      payerMicrodollarsUsed: 125,
+      payerTotalMicrodollarsAcquired: 550,
+    });
     expect(mockedChargeGate).toHaveBeenCalledWith(
-      expect.objectContaining({ organizationId, payerFamily: null })
+      expect.objectContaining({ organizationId: child.id, payerFamily: expectedPayerFamily })
     );
-    expect(mockedCustomerId).toHaveBeenCalledWith(organizationId, undefined, {
-      organization: expect.objectContaining({ id: organizationId }),
-      payerFamily: null,
+    expect(mockedCustomerId).toHaveBeenCalledWith(child.id, undefined, {
+      organization: expect.objectContaining({ id: child.id }),
+      payerFamily: expectedPayerFamily,
     });
     expect(mockedCheckoutUrl).toHaveBeenCalledWith(
       billingManager.id,
       'cus_test_org',
       20,
       'web',
-      organizationId,
+      child.id,
       null,
       expect.anything(),
-      null
+      expectedPayerFamily
     );
   });
 
@@ -277,6 +288,7 @@ describe('POST /payments/topup for an organization', () => {
 
     expect(response.status).toBe(303);
     expect(mockedCustomerId).not.toHaveBeenCalled();
+    expect(mockedFindPayerFamily).not.toHaveBeenCalled();
     expect(mockedCheckoutUrl).toHaveBeenCalledWith(
       billingManager.id,
       'cus_existing_org',
@@ -285,7 +297,7 @@ describe('POST /payments/topup for an organization', () => {
       organizationId,
       null,
       expect.anything(),
-      null
+      expect.objectContaining({ payerRootOrganizationId: organizationId })
     );
   });
 

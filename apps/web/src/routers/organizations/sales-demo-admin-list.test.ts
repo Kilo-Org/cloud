@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createSessionCallerForRouter } from '@/routers/router-test-caller';
+import { organizationAdminRouter } from './organization-admin-router';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   compute_usage_charge,
@@ -20,6 +22,9 @@ import type { User } from '@kilocode/db/schema';
 // test body, so a single case needs more than the default 5s budget once CI is
 // under contention (the same reason the sales-demo-reset route test raises it).
 jest.setTimeout(30_000);
+const testRouter = createTRPCRouter({
+  organizations: createTRPCRouter({ admin: organizationAdminRouter }),
+});
 
 async function deleteAllSalesDemoOrgs() {
   const rows = await db
@@ -71,7 +76,7 @@ describe('sales demo admin list', () => {
       createSalesDemoOrganization({ targetUser: target, adminUser: admin, txn })
     );
 
-    const caller = await createSessionCallerForUser(admin.id);
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
     // Browse without a search: a search ignores the paying mode, so it would not
     // exercise the sales-demo exception.
     const result = await caller.organizations.admin.list({

@@ -14,6 +14,8 @@ import { constants as osConstants, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  RECORD_FLUSH_MAX_MS,
+  RECORD_WRITE_TIMEOUT_MS,
   createExecutionRecordEmitter,
   createExecutionTreeResolver,
   executionFileFor,
@@ -445,6 +447,7 @@ export async function runWithFlakeTelemetry({
   fetchImpl = globalThis.fetch,
   now = () => new Date(),
   recordStream = null,
+  recordWriteTimeoutMs = RECORD_WRITE_TIMEOUT_MS,
 }) {
   if (!SUPPORTED_RUNNERS.has(runner)) {
     throw new Error(`unsupported runner: ${runner}`);
@@ -470,6 +473,7 @@ export async function runWithFlakeTelemetry({
       if (recordEmitter === null) {
         recordEmitter = createExecutionRecordEmitter({
           stream: recordStream ?? process.stdout,
+          maxWriteMs: recordWriteTimeoutMs,
         });
       }
       await recordEmitter.emit(records);
@@ -740,21 +744,25 @@ export async function runWithFlakeTelemetry({
 }
 
 export async function main(argv = process.argv.slice(2), deps = {}) {
+  const { recordFlushTimeoutMs = RECORD_FLUSH_MAX_MS, ...runDeps } = deps;
   let parsed;
   try {
     parsed = parseCliArgs(argv);
   } catch (error) {
     log(error instanceof Error ? error.message : String(error));
+    await flushOutput(undefined, recordFlushTimeoutMs);
     return { kind: 'failed', exitCode: 2, reason: 'usage' };
   }
-  return await runWithFlakeTelemetry({
+  const outcome = await runWithFlakeTelemetry({
     runner: parsed.runner,
     root: parsed.root,
     cwd: process.cwd(),
     command: parsed.command,
     env: process.env,
-    ...deps,
+    ...runDeps,
   });
+  await flushOutput(undefined, recordFlushTimeoutMs);
+  return outcome;
 }
 
 function isMainModule() {
@@ -767,13 +775,16 @@ function isMainModule() {
   }
 }
 
-// Exit rule: after the child finished and the records were attempted (the
-// Axiom post above is awaited inside runWithFlakeTelemetry with its own
-// 5,000 ms limit), call the bounded flush (10,000 ms overall), then
+// Exit rule: main() calls the bounded flush (10,000 ms overall) after the
+// child finished and the records were attempted (the Axiom post above is
+// awaited inside runWithFlakeTelemetry with its own 5,000 ms limit), then
 // process.exit(status) ALWAYS. There is no natural-exit branch, so no
 // output-stream wait outlives this point.
-if (isMainModule()) {
-  const outcome = await main(process.argv.slice(2));
-  await flushOutput();
+export async function runWithFlakeTelemetryCli(argv = process.argv.slice(2), deps = {}) {
+  const outcome = await main(argv, deps);
   process.exit(outcome.exitCode);
+}
+
+if (isMainModule()) {
+  await runWithFlakeTelemetryCli();
 }

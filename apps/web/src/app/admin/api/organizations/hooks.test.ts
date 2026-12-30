@@ -48,6 +48,11 @@ jest.mock('@/lib/trpc/utils', () => {
         pathKey: () => [['organizations']],
         update: proc(['organizations', 'update']),
         withMembers: proc(['organizations', 'withMembers']),
+        getSummary: proc(['organizations', 'getSummary']),
+        getPaymentSummary: proc(['organizations', 'getPaymentSummary']),
+        members: {
+          listPublic: proc(['organizations', 'members', 'listPublic']),
+        },
         updateSeatsRequired: proc(['organizations', 'updateSeatsRequired']),
         updatePlan: proc(['organizations', 'updatePlan']),
         trialStatus: proc(['organizations', 'trialStatus']),
@@ -243,6 +248,22 @@ const organizationMembersQueryKey = [
   ['organizations', 'withMembers'],
   { input: { organizationId: 'org-1' }, type: 'query' },
 ];
+const organizationSummaryQueryKey = [
+  ['organizations', 'getSummary'],
+  { input: { organizationId: 'org-1' }, type: 'query' },
+];
+const organizationPaymentSummaryQueryKey = [
+  ['organizations', 'getPaymentSummary'],
+  { input: { organizationId: 'org-1' }, type: 'query' },
+];
+const otherOrganizationSummaryQueryKey = [
+  ['organizations', 'getSummary'],
+  { input: { organizationId: 'org-2' }, type: 'query' },
+];
+const otherOrganizationPaymentSummaryQueryKey = [
+  ['organizations', 'getPaymentSummary'],
+  { input: { organizationId: 'org-2' }, type: 'query' },
+];
 const organizationGitHubInstallationsQueryKey = [
   ['githubApps', 'listOrganizationInstallations'],
   { input: { organizationId: 'org-1' }, type: 'query' },
@@ -390,10 +411,14 @@ describe('admin organization mutation cache invalidation', () => {
     expectNoLegacyOrganizationKeys();
   });
 
-  it('invalidates canonical member and admin list queries after deleting an organization', () => {
+  it('invalidates member, summary, and admin list queries after deleting an organization', () => {
     seedQuery(organizationMembersQueryKey);
     seedQuery(otherOrganizationMembersQueryKey);
     seedQuery(adminListQueryKey);
+    seedQuery(organizationSummaryQueryKey);
+    seedQuery(organizationPaymentSummaryQueryKey);
+    seedQuery(otherOrganizationSummaryQueryKey);
+    seedQuery(otherOrganizationPaymentSummaryQueryKey);
     const mutation = readMutationOptions(() => adminHooks.useDeleteOrganization());
 
     mutation.onSuccess?.(undefined, { organizationId: 'org-1' });
@@ -401,11 +426,20 @@ describe('admin organization mutation cache invalidation', () => {
     expect(invalidatedKeys()).toEqual(
       expect.arrayContaining([
         [['organizations', 'withMembers'], { input: { organizationId: 'org-1' }, type: 'query' }],
+        [['organizations', 'getSummary'], { input: { organizationId: 'org-1' }, type: 'query' }],
+        [
+          ['organizations', 'getPaymentSummary'],
+          { input: { organizationId: 'org-1' }, type: 'query' },
+        ],
         [['organizations', 'admin', 'list']],
       ])
     );
     expectQueryInvalidated(organizationMembersQueryKey);
+    expectQueryInvalidated(organizationSummaryQueryKey);
+    expectQueryInvalidated(organizationPaymentSummaryQueryKey);
     expectQueryNotInvalidated(otherOrganizationMembersQueryKey);
+    expectQueryNotInvalidated(otherOrganizationSummaryQueryKey);
+    expectQueryNotInvalidated(otherOrganizationPaymentSummaryQueryKey);
     expectQueryInvalidated(adminListQueryKey);
     expectNoLegacyOrganizationKeys();
   });
@@ -441,6 +475,10 @@ describe('admin organization mutation cache invalidation', () => {
       const seededKeys = [
         organizationMembersQueryKey,
         otherOrganizationMembersQueryKey,
+        organizationSummaryQueryKey,
+        organizationPaymentSummaryQueryKey,
+        otherOrganizationSummaryQueryKey,
+        otherOrganizationPaymentSummaryQueryKey,
         organizationDetailsQueryKey,
         otherOrganizationDetailsQueryKey,
         adminListQueryKey,
@@ -462,6 +500,8 @@ describe('admin organization mutation cache invalidation', () => {
 
       for (const key of [
         organizationMembersQueryKey,
+        organizationSummaryQueryKey,
+        organizationPaymentSummaryQueryKey,
         organizationDetailsQueryKey,
         adminListQueryKey,
         organizationCreditsQueryKey,
@@ -474,6 +514,8 @@ describe('admin organization mutation cache invalidation', () => {
       }
       for (const key of [
         otherOrganizationMembersQueryKey,
+        otherOrganizationSummaryQueryKey,
+        otherOrganizationPaymentSummaryQueryKey,
         otherOrganizationDetailsQueryKey,
         organizationTrialStatusQueryKey,
         organizationSeatsQueryKey,
@@ -623,6 +665,61 @@ describe('admin organization mutation cache invalidation', () => {
           key => JSON.stringify(key) === JSON.stringify(organizationHierarchyQueryKey)
         )
       ).toHaveLength(1);
+      expectNoRootOrganizationInvalidation();
+      expectNoLegacyOrganizationKeys();
+    }
+  );
+
+  it.each([
+    { name: 'binding', useHook: () => adminHooks.useBindDirectoryGroup('org-1') },
+    { name: 'unbinding', useHook: () => adminHooks.useUnbindDirectoryGroup('org-1') },
+  ])(
+    'invalidates both hierarchy caches and only child membership/details after $name a directory group for a distinct child organization',
+    ({ useHook }) => {
+      const seededKeys = [
+        organizationHierarchyQueryKey,
+        otherOrganizationHierarchyQueryKey,
+        organizationMembersQueryKey,
+        otherOrganizationMembersQueryKey,
+        organizationDetailsQueryKey,
+        otherOrganizationDetailsQueryKey,
+        organizationScopedQueryKey,
+        organizationTrialStatusQueryKey,
+        otherOrganizationTrialStatusQueryKey,
+        adminListQueryKey,
+        usageAnalyticsQueryKey,
+      ];
+      for (const key of seededKeys) seedQuery(key);
+      const mutation = readMutationOptions(useHook);
+
+      mutation.onSuccess?.(undefined, { organizationId: 'org-2' });
+
+      for (const key of [
+        organizationHierarchyQueryKey,
+        otherOrganizationHierarchyQueryKey,
+        otherOrganizationMembersQueryKey,
+        otherOrganizationDetailsQueryKey,
+        adminListQueryKey,
+      ]) {
+        expectQueryInvalidated(key);
+      }
+      for (const key of [
+        organizationMembersQueryKey,
+        organizationDetailsQueryKey,
+        organizationScopedQueryKey,
+        organizationTrialStatusQueryKey,
+        otherOrganizationTrialStatusQueryKey,
+        usageAnalyticsQueryKey,
+      ]) {
+        expectQueryNotInvalidated(key);
+      }
+      for (const key of [organizationHierarchyQueryKey, otherOrganizationHierarchyQueryKey]) {
+        expect(
+          invalidatedKeys().filter(
+            invalidatedKey => JSON.stringify(invalidatedKey) === JSON.stringify(key)
+          )
+        ).toHaveLength(1);
+      }
       expectNoRootOrganizationInvalidation();
       expectNoLegacyOrganizationKeys();
     }
@@ -896,6 +993,22 @@ describe('admin organization mutation cache invalidation', () => {
       { input: { organizationId: 'org-1' }, type: 'query' },
     ]);
     expectQueryInvalidated(organizationGitHubInstallationsQueryKey);
+    expectNoLegacyOrganizationKeys();
+  });
+
+  it('invalidates admin organization details for the renamed organization', () => {
+    seedQuery(organizationDetailsQueryKey);
+    seedQuery(otherOrganizationDetailsQueryKey);
+    const mutation = readMutationOptions(() => organizationHooks.useUpdateOrganizationName());
+
+    mutation.onSuccess?.(undefined, { organizationId: 'org-1' });
+
+    expect(invalidatedKeys()).toContainEqual([
+      ['organizations', 'admin', 'getDetails'],
+      { input: { organizationId: 'org-1' }, type: 'query' },
+    ]);
+    expectQueryInvalidated(organizationDetailsQueryKey);
+    expectQueryNotInvalidated(otherOrganizationDetailsQueryKey);
     expectNoLegacyOrganizationKeys();
   });
 });

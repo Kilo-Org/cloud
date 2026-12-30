@@ -1127,6 +1127,20 @@
       "toast_other": "コードレビュアーが有効になりました。{{count}}件のリポジトリがオフになりました。詳細を以下で確認してください。",
       "title_other": "Code Reviewerを有効にしている間に{{count}}件のリポジトリがオフになりました",
       "description_other": "Code Reviewerは選択した他のリポジトリで有効になっています。以下のリポジトリはセットアップできなかったため、選択から削除されました:"
+    },
+    "compute": {
+      "description": "各コードレビューを実行するマシンを選択してください。Kiloのデフォルトは専用のレビューコンピュートを使用します。",
+      "kiloDefaultDescription": "専用のレビューコンピュート",
+      "rowTitle": "割り当て",
+      "rowLabel": "コンピュート: {{value}}",
+      "savedUnavailable": "保存されたコンピュート割り当ては利用できません。Kiloのデフォルトまたは別のオプションを選択してください。",
+      "loadFailed": "コンピュートオプションを読み込めませんでした。",
+      "reason": {
+        "kiloHosted": "Kiloホスト型のコンテナサイズはコードレビューでは利用できません。KiloのデフォルトまたはBYOC割り当てを選択してください。",
+        "unsupportedProvider": "このコンピュートプロバイダーはコードレビューでは利用できません。KiloのデフォルトまたはサポートされているBYOC割り当てを選択してください。",
+        "disabled": "この組織ではコンピュートの選択が有効になっていません。",
+        "notOffered": "このコンピュート割り当ては提供されなくなりました。"
+      }
     }
   },
   "securityAgent": {
@@ -5419,7 +5433,14 @@
     "billingDateRenewsAt": "更新日",
     "attentionPastDue": "{{date}} までに未払い分のお支払いが必要です。",
     "attentionPendingCancellation": "{{date}} までアクセスは有効です。",
-    "staleRefresh": "コーディングプランを更新できませんでした。"
+    "staleRefresh": "コーディングプランを更新できませんでした。",
+    "cancelDialogTitle": "{{plan}}をキャンセルしますか？",
+    "cancelDialogMessage": "{{plan}} サブスクリプションは {{date}} まで有効です。その時点で請求は停止し、{{provider}} キーを置き換えていない場合、Kilo はインストール済みのキーを削除し、このサブスクリプション用に発行された認証情報を取り消します。",
+    "cancelAtPeriodEnd": "期間終了時にキャンセル",
+    "keepSubscription": "サブスクリプションを維持",
+    "cancelled": "コーディングプランのサブスクリプションは期間終了時にキャンセルされます",
+    "detailEmptyTitle": "サブスクリプションが見つかりません",
+    "detailEmptyDescription": "このコーディングプランのサブスクリプションは利用できなくなりました。"
   },
   "ssh": {
     "title": "SSH",

@@ -544,7 +544,7 @@ export function SessionContextSheet({
             <RowGroup>
               {visibleModels.map(model => (
                 <ModelRow
-                  key={`${model.providerID}:${model.modelID}`}
+                  key={JSON.stringify([model.providerID, model.modelID])}
                   model={model}
                   modelOptions={modelOptions}
                 />

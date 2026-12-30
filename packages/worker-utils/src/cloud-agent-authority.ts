@@ -168,7 +168,7 @@ function repositoryPathSchema(pattern: RegExp, message: string) {
  * reject `.` and `..` path segments.
  */
 export const githubRepoPathSchema = repositoryPathSchema(
-  /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/,
+  /^[a-zA-Z0-9_.-]{1,100}\/[a-zA-Z0-9_.-]{1,100}$/,
   'Invalid repository format'
 );
 export const gitlabProjectPathSchema = repositoryPathSchema(

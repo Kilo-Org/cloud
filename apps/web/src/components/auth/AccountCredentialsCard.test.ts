@@ -26,13 +26,22 @@ const mockQueryResult: {
 };
 
 let mockRealQuery = false;
+type CapturedQueryOptions = {
+  refetchOnWindowFocus?: boolean | 'always';
+  staleTime?: number | ((query: { state: { data?: unknown } }) => number);
+};
+let capturedQueryOptions: CapturedQueryOptions | undefined;
 
 jest.mock('@tanstack/react-query', () => {
   const actual = jest.requireActual<typeof ReactQuery>('@tanstack/react-query');
   return {
     ...actual,
-    useQuery: (options: Parameters<typeof actual.useQuery>[0]) =>
-      mockRealQuery ? actual.useQuery(options) : mockQueryResult,
+    useQuery: (options: CapturedQueryOptions) => {
+      capturedQueryOptions = options;
+      return mockRealQuery
+        ? actual.useQuery(options as Parameters<typeof actual.useQuery>[0])
+        : mockQueryResult;
+    },
     useQueryClient: () => (mockRealQuery ? actual.useQueryClient() : mockQueryClient),
   };
 });
@@ -125,6 +134,7 @@ beforeEach(() => {
   mockQueryResult.isError = false;
   mockQueryResult.error = null;
   mockFetch.mockReset();
+  capturedQueryOptions = undefined;
   (globalThis as { fetch: unknown }).fetch = mockFetch;
 });
 
@@ -331,6 +341,96 @@ describe('AccountCredentialsCard server-rendered list', () => {
       await flush();
       expect(mockFetch).toHaveBeenCalledTimes(1);
       expect(mockFetch.mock.calls[0]?.[0]).toBe('/api/account/pats');
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  it('disables window-focus refetching and bounds freshness for ready lists only', () => {
+    renderToStaticMarkup(createElement(AccountCredentialsCard, BASE));
+    expect(capturedQueryOptions?.refetchOnWindowFocus).toBe(false);
+    const staleTime = capturedQueryOptions?.staleTime;
+    expect(typeof staleTime).toBe('function');
+    if (typeof staleTime !== 'function') throw new Error('expected a staleTime function');
+    const staleFor = (data: unknown) => staleTime({ state: { data } });
+    expect(staleFor({ status: 'ready', keys: [ROW] })).toBe(15_000);
+    expect(staleFor({ status: 'stale' })).toBe(0);
+    expect(staleFor(undefined)).toBe(0);
+
+    mockQueryResult.data = undefined;
+    renderToStaticMarkup(createElement(AccountCredentialsCard, BASE));
+    const loadingStaleTime = capturedQueryOptions?.staleTime;
+    if (typeof loadingStaleTime !== 'function') throw new Error('expected a staleTime function');
+    expect(loadingStaleTime({ state: { data: undefined } })).toBe(0);
+  });
+
+  it('does not refetch an unseeded card on window focus after the freshness window', async () => {
+    mockFetch.mockResolvedValue(Response.json({ keys: [ROW] }));
+    const mounted = mountWithQueryClient({});
+    try {
+      await flush();
+      await flush();
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+
+      jest.useFakeTimers({
+        now: Date.now() + 60_000,
+        doNotFake: ['setTimeout', 'clearTimeout', 'setImmediate', 'nextTick'],
+      });
+      const { focusManager } = jest.requireActual<typeof ReactQuery>('@tanstack/react-query');
+      await act(async () => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      await flush();
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+      mounted.cleanup();
+    }
+  });
+
+  it('does not refetch a stale seeded card on window focus after fetching', async () => {
+    mockFetch.mockResolvedValue(Response.json({ keys: [ROW] }));
+    const mounted = mountWithQueryClient({
+      initialKeys: [ROW],
+      initialKeysFetchedAt: Date.now() - 60_000,
+    });
+    try {
+      await flush();
+      await flush();
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+
+      jest.useFakeTimers({
+        now: Date.now() + 60_000,
+        doNotFake: ['setTimeout', 'clearTimeout', 'setImmediate', 'nextTick'],
+      });
+      const { focusManager } = jest.requireActual<typeof ReactQuery>('@tanstack/react-query');
+      await act(async () => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      await flush();
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+      mounted.cleanup();
+    }
+  });
+
+  it('refetches immediately from the Refresh list button despite bounded freshness', async () => {
+    mockFetch
+      .mockResolvedValueOnce(new Response(null, { status: 500 }))
+      .mockImplementation(async () => Response.json({ keys: [ROW] }));
+    const mounted = mountWithQueryClient({});
+    try {
+      await flush();
+      await flush();
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      act(() => button(mounted.container, 'Refresh list').click());
+      await flush();
+      await flush();
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(mounted.container.textContent).toContain('MacBook CLI');
     } finally {
       mounted.cleanup();
     }

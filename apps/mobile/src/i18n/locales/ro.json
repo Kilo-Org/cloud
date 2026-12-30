@@ -1731,6 +1731,20 @@
       "description_other": "Code Reviewer este activat pentru celelalte depozite selectate. Depozitele de mai jos nu au putut fi configurate și au fost eliminate din selecția ta:",
       "toast_one": "Code Reviewer activat; {{count}} depozit a fost dezactivat. Verifică detaliile de mai jos.",
       "title_one": "{{count}} depozit a fost dezactivat la activarea Code Reviewer"
+    },
+    "compute": {
+      "description": "Alege mașina pe care rulează fiecare revizuire a codului. Kilo implicit folosește resursele de calcul dedicate revizuirii.",
+      "kiloDefaultDescription": "Resurse de calcul dedicate revizuirii",
+      "rowTitle": "Alocare",
+      "rowLabel": "Calcul: {{value}}",
+      "savedUnavailable": "Alocarea de calcul salvată nu este disponibilă. Alege valoarea implicită Kilo sau altă opțiune.",
+      "loadFailed": "Nu s-au putut încărca opțiunile de resurse de calcul.",
+      "reason": {
+        "kiloHosted": "Dimensiunile containerelor găzduite de Kilo nu sunt disponibile pentru revizuirile de cod. Alege Kilo implicit sau o alocare BYOC.",
+        "unsupportedProvider": "Acest furnizor de resurse de calcul nu este disponibil pentru revizuirile de cod. Alege Kilo implicit sau o alocare BYOC suportată.",
+        "disabled": "Selectarea resurselor de calcul nu este activată pentru această organizație.",
+        "notOffered": "Această alocare de resurse de calcul nu mai este oferită."
+      }
     }
   },
   "securityAgent": {
@@ -5610,7 +5624,14 @@
     "billingDateRenewsAt": "Se reînnoiește pe",
     "attentionPastDue": "Este necesară recuperarea plății înainte de {{date}}.",
     "attentionPendingCancellation": "Accesul rămâne activ până la {{date}}.",
-    "staleRefresh": "Nu am putut actualiza planurile de codare."
+    "staleRefresh": "Nu am putut actualiza planurile de codare.",
+    "cancelDialogTitle": "Anulați {{plan}}?",
+    "cancelDialogMessage": "Abonamentul dumneavoastră {{plan}} rămâne activ până la {{date}}. În acel moment, facturarea se oprește, Kilo șterge cheia {{provider}} instalată dacă nu ați înlocuit-o și revocă credențiala emisă pentru acest abonament.",
+    "cancelAtPeriodEnd": "Anulați la sfârșitul perioadei",
+    "keepSubscription": "Păstrați abonamentul",
+    "cancelled": "Abonamentul la planul de codare se va anula la sfârșitul perioadei",
+    "detailEmptyTitle": "Abonamentul nu a fost găsit",
+    "detailEmptyDescription": "Acest abonament la planul de codare nu mai este disponibil."
   },
   "ssh": {
     "title": "SSH",

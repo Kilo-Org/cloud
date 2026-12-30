@@ -1697,6 +1697,20 @@
       "description_other": "Mkaguzi wa Msimbo umewezeshwa kwa hazina zako nyingine zilizochaguliwa. Hazina zilizo hapa chini hazikuweza kusanidiwa na ziliondolewa kwenye uteuzi wako:",
       "toast_one": "Mkaguzi wa msimbo amewashwa; hazina {{count}} imezimwa. Kagua maelezo hapa chini.",
       "title_one": "Hazina {{count}} imezimwa wakati wa kuwasha Mkaguzi wa msimbo"
+    },
+    "compute": {
+      "description": "Chagua mashine ambayo kila ukaguzi wa msimbo unaendeshwa nayo. Chaguo-msingi la Kilo hutumia kompyuta maalum ya ukaguzi.",
+      "kiloDefaultDescription": "Kompyuta maalum ya ukaguzi",
+      "rowTitle": "Ugawaji",
+      "rowLabel": "Kompyuta: {{value}}",
+      "savedUnavailable": "Ugawaji wa kompyuta uliohifadhiwa haupatikani. Chagua chaguo la msingi la Kilo au chaguo lingine.",
+      "loadFailed": "Imeshindikana kupakia chaguo za kompyuta.",
+      "reason": {
+        "kiloHosted": "Ukubwa wa kontena unaohifadhiwa na Kilo haupatikani kwa ukaguzi wa msimbo. Chagua chaguo-msingi la Kilo au ugawaji wa BYOC.",
+        "unsupportedProvider": "Mtoa huduma huyu wa kompyuta hapatikani kwa ukaguzi wa msimbo. Chagua chaguo-msingi la Kilo au ugawaji wa BYOC unaotumika.",
+        "disabled": "Uteuzi wa kompyuta haujawashwa kwa shirika hili.",
+        "notOffered": "Ugawaji huu wa kompyuta hautolewi tena."
+      }
     }
   },
   "securityAgent": {
@@ -5511,7 +5525,14 @@
     "billingDateRenewsAt": "Inasasishwa tarehe",
     "attentionPastDue": "Urejeshaji wa malipo unahitajika kabla ya {{date}}.",
     "attentionPendingCancellation": "Ufikiaji unabaki hai hadi {{date}}.",
-    "staleRefresh": "Imeshindwa kusasisha Mipango yako ya Uandishi wa Programu."
+    "staleRefresh": "Imeshindwa kusasisha Mipango yako ya Uandishi wa Programu.",
+    "cancelDialogTitle": "Ghairi {{plan}}?",
+    "cancelDialogMessage": "Usajili wako wa {{plan}} unabaki hai hadi {{date}}. Wakati huo, malipo yanasimama, Kilo hufuta ufunguo wa {{provider}} uliosakinishwa ikiwa hujauibadilisha, na kubatilisha kitambulisho kilichotolewa kwa usajili huu.",
+    "cancelAtPeriodEnd": "Ghairi mwishoni mwa kipindi",
+    "keepSubscription": "Endeleza usajili",
+    "cancelled": "Usajili wa Mpango wa Uandishi wa Programu utaghairiwa mwishoni mwa kipindi",
+    "detailEmptyTitle": "Usajili haukupatikana",
+    "detailEmptyDescription": "Usajili huu wa Mpango wa Uandishi wa Programu haupatikani tena."
   },
   "ssh": {
     "title": "SSH",

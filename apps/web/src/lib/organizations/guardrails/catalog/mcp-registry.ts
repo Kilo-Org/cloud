@@ -6,7 +6,37 @@ import { MCP_CATALOG_PAGE_SIZE, normalizeHomepageUrl } from './types';
 
 export const MCP_REGISTRY_BASE_URL = 'https://registry.modelcontextprotocol.io/v0.1';
 
+export const MCP_REGISTRY_SERVER_CACHE_TTL_MS = 5 * 60 * 1000;
+export const MCP_REGISTRY_NOT_FOUND_CACHE_TTL_MS = 60 * 1000;
+export const MCP_REGISTRY_SERVER_CACHE_MAX_SIZE = 500;
+
 const OFFICIAL_META_KEY = 'io.modelcontextprotocol.registry/official';
+
+type ServerCacheEntry = {
+  item: McpCatalogItem | null;
+  expiresAt: number;
+};
+
+const serverCache = new Map<string, ServerCacheEntry>();
+const inFlightServers = new Map<string, Promise<McpCatalogItem | null>>();
+let serverCacheGeneration = 0;
+
+export function invalidateMcpRegistryServerCache(): void {
+  serverCacheGeneration += 1;
+  serverCache.clear();
+  inFlightServers.clear();
+}
+
+function cacheServer(name: string, item: McpCatalogItem | null, ttlMs: number): void {
+  if (!serverCache.has(name)) {
+    while (serverCache.size >= MCP_REGISTRY_SERVER_CACHE_MAX_SIZE) {
+      const oldest = serverCache.keys().next().value;
+      if (oldest === undefined) break;
+      serverCache.delete(oldest);
+    }
+  }
+  serverCache.set(name, { item, expiresAt: Date.now() + ttlMs });
+}
 
 const RegistryPackageSchema = z.object({
   registryType: z.string(),
@@ -159,18 +189,57 @@ export async function searchMcpRegistry(params: {
 }
 
 export async function getMcpRegistryServer(name: string): Promise<McpCatalogItem | null> {
+  const cached = serverCache.get(name);
+  if (cached !== undefined) {
+    if (Date.now() < cached.expiresAt) {
+      serverCache.delete(name);
+      serverCache.set(name, cached);
+      return cached.item;
+    }
+    serverCache.delete(name);
+  }
+
+  const existing = inFlightServers.get(name);
+  if (existing !== undefined) return existing;
+
   const url = new URL(
     `${MCP_REGISTRY_BASE_URL}/servers/${encodeURIComponent(name)}/versions/latest`
   );
-  const response = await fetch(url, {
-    headers: { Accept: 'application/json' },
-    signal: AbortSignal.timeout(10_000),
+  const requestGeneration = serverCacheGeneration;
+  const run = (async (): Promise<McpCatalogItem | null> => {
+    try {
+      const response = await fetch(url, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (response.status === 404) {
+        if (requestGeneration === serverCacheGeneration) {
+          cacheServer(name, null, MCP_REGISTRY_NOT_FOUND_CACHE_TTL_MS);
+        }
+        return null;
+      }
+      if (!response.ok) {
+        throw new Error(`The MCP registry responded with ${response.status}.`);
+      }
+      const entry = RegistryEntrySchema.safeParse(await response.json());
+      if (!entry.success || !isActive(entry.data)) return null;
+      const item = adaptEntry(entry.data);
+      if (requestGeneration === serverCacheGeneration) {
+        cacheServer(name, item, MCP_REGISTRY_SERVER_CACHE_TTL_MS);
+      }
+      return item;
+    } catch (error) {
+      if (requestGeneration === serverCacheGeneration) {
+        serverCache.delete(name);
+      }
+      throw error;
+    }
+  })();
+  const request = run.finally(() => {
+    if (requestGeneration === serverCacheGeneration && inFlightServers.get(name) === request) {
+      inFlightServers.delete(name);
+    }
   });
-  if (response.status === 404) return null;
-  if (!response.ok) {
-    throw new Error(`The MCP registry responded with ${response.status}.`);
-  }
-  const entry = RegistryEntrySchema.safeParse(await response.json());
-  if (!entry.success || !isActive(entry.data)) return null;
-  return adaptEntry(entry.data);
+  inFlightServers.set(name, request);
+  return request;
 }

@@ -1697,6 +1697,20 @@
       "description_other": "Seçdiyin digər repozitoriyalar üçün Kod yoxlayıcısı aktivləşdirilib. Aşağıdakı repozitoriyalar quraşdırıla bilmədi və seçimindən çıxarıldı:",
       "toast_one": "Kod yoxlayıcısı aktivləşdirildi; {{count}} repozitoriya söndürüldü. Təfərrüatlara aşağıda bax.",
       "title_one": "Kod yoxlayıcısı aktivləşdirilərkən {{count}} repozitoriya söndürüldü"
+    },
+    "compute": {
+      "description": "Hər kod yoxlamasının hansı maşında işləyəcəyini seç. Kilo default yoxlama üçün ayrılmış hesablamadan istifadə edir.",
+      "kiloDefaultDescription": "Yoxlama üçün ayrılmış hesablama",
+      "rowTitle": "Ayrılma",
+      "rowLabel": "Hesablama: {{value}}",
+      "savedUnavailable": "Saxlanılmış hesablama ayrılması əlçatan deyil. Kilo standartını və ya digər seçimi seç.",
+      "loadFailed": "Hesablama variantlarını yükləmək mümkün olmadı.",
+      "reason": {
+        "kiloHosted": "Kilo-da yerləşdirilmiş konteyner ölçüləri kod yoxlamaları üçün əlçatan deyil. Kilo default və ya BYOC ayrılması seç.",
+        "unsupportedProvider": "Bu hesablama provayderi kod yoxlamaları üçün əlçatan deyil. Kilo default və ya dəstəklənən BYOC ayrılması seç.",
+        "disabled": "Bu təşkilat üçün hesablama seçimi aktiv deyil.",
+        "notOffered": "Bu hesablama ayrılması artıq təklif edilmir."
+      }
     }
   },
   "securityAgent": {
@@ -5511,7 +5525,14 @@
     "billingDateRenewsAt": "Yenilənir",
     "attentionPastDue": "{{date}} tarixindən əvvəl ödənişin bərpası tələb olunur.",
     "attentionPendingCancellation": "Giriş {{date}} tarixinə qədər aktiv qalır.",
-    "staleRefresh": "Kodlaşdırma Planlarınızı yeniləmək mümkün olmadı."
+    "staleRefresh": "Kodlaşdırma Planlarınızı yeniləmək mümkün olmadı.",
+    "cancelDialogTitle": "{{plan}} ləğv edilsin?",
+    "cancelDialogMessage": "{{plan}} abunəliyiniz {{date}} tarixinə qədər aktiv qalır. Həmin vaxt ödəniş dayanır, Kilo əvəzləməsəniz quraşdırılmış {{provider}} açarını silir və bu abunəlik üçün verilmiş etimadnaməni ləğv edir.",
+    "cancelAtPeriodEnd": "Dövrün sonunda ləğv et",
+    "keepSubscription": "Abunəliyi saxla",
+    "cancelled": "Kodlaşdırma Planı abunəliyi dövrün sonunda ləğv ediləcək",
+    "detailEmptyTitle": "Abunəlik tapılmadı",
+    "detailEmptyDescription": "Bu Kodlaşdırma Planı abunəliyi artıq əlçatan deyil."
   },
   "ssh": {
     "title": "SSH",

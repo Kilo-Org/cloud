@@ -11,7 +11,14 @@ import {
 import { IdentityStore, IdentityStoreError } from '../../src/db/client';
 import { maintainAttestationRows, reservePlayDecode } from '../../src/attest/statements';
 import { type GrantStore, identityStoreGrants } from '../../src/grants/store';
-import { TestDatabase, insertAccount, proofOf, sqlStateOf, waitForLockWaiters } from './harness';
+import {
+  TestDatabase,
+  insertAccount,
+  insertBrowserSession,
+  proofOf,
+  sqlStateOf,
+  waitForLockWaiters,
+} from './harness';
 import { AuthorityFixture } from './sso-stub';
 
 /** The in-memory organization authority each store in this file reads. */
@@ -924,5 +931,187 @@ describe('maintain_attestation_rows', () => {
         app.query('UPDATE uts.code_attestations SET code_hash = code_hash WHERE false')
       )
     ).toBe('42501');
+    expect(
+      await sqlStateOf(() =>
+        app.query('UPDATE uts.authorization_codes SET mobile_browser_verified = true WHERE false')
+      )
+    ).toBe('42501');
+  });
+});
+
+describe('mobile browser-verified admission (migrations 0184 + 0185)', () => {
+  async function browserVerifiedMobileCode(): Promise<MobileCode & { browserSessionId: string }> {
+    const accountId = await insertAccount(owner);
+    const browserSessionId = await insertBrowserSession(owner, accountId);
+    const {
+      rows: [{ auth_time: authTime }],
+    } = await owner.query<{ auth_time: Date }>(
+      'SELECT auth_time FROM uts.browser_sessions WHERE id = $1',
+      [browserSessionId]
+    );
+    const code = token();
+    const verifier = token();
+    const challenge = sha256(verifier).toString('base64url');
+    const jkt = randomBytes(32);
+    const issued = await grants.issueCode({
+      environment,
+      codeHash: sha256(code),
+      client: { kind: 'first_party', clientId: 'kilo-mobile', dpopJkt: jkt },
+      accountId,
+      browserSessionId,
+      redirectUri: REDIRECT,
+      audiences: ['notifications'],
+      scopes: ['notifications:badges.read'],
+      orgId: null,
+      codeChallenge: challenge,
+      authTime: new Date(authTime),
+      amr: ['passkey'],
+      mobileBrowserVerified: true,
+    });
+    expect(issued).toMatchObject({ outcome: 'issued' });
+    return { accountId, browserSessionId, code, codeHash: sha256(code), verifier, challenge, jkt };
+  }
+
+  it('allows proofless claim and exchange for a mobile_browser_verified code, writes audit provenance, and revokes the grant on replay', async () => {
+    const fixture = await browserVerifiedMobileCode();
+    expect(await claim(fixture, null)).toEqual({ outcome: 'browser_verified' });
+
+    const audit = await owner.query<{ event: unknown }>(
+      `SELECT event FROM uts.audit_events
+       WHERE event_type = 'ai.kilo.uts.authorization_code.issued' AND account_id = $1`,
+      [fixture.accountId]
+    );
+    const issuedEvent = AuditEventSchema.parse(audit.rows[0]?.event);
+    expect(issuedEvent.data.attributes).toMatchObject({ mobileBrowserVerified: true });
+
+    const grantId = randomUUID();
+    const exchanged = await exchange(fixture, grantId, randomBytes(32));
+    expect(exchanged.outcome).toBe('issued');
+
+    // Replaying the consumed browser-verified code routes to `reused` so exchangeCode revokes
+    // the grant (identical single-use replay protection to attested codes).
+    expect(await claim(fixture, null)).toEqual({ outcome: 'reused' });
+    const replayed = await exchange(fixture, randomUUID(), randomBytes(32));
+    expect(replayed.outcome).toBe('invalid_grant');
+
+    const grant = await owner.query<{ status: string }>(
+      'SELECT status::text FROM uts.refresh_grants WHERE id = $1',
+      [grantId]
+    );
+    expect(grant.rows).toEqual([{ status: 'revoked' }]);
+  });
+
+  it('blocks a mobile_browser_verified code once any refused attestation row exists', async () => {
+    const fixture = await browserVerifiedMobileCode();
+    const claimId = randomUUID();
+    const claimed = await claim(fixture, { type: 'play_integrity', keyId: null }, { claimId });
+    expect(claimed).toMatchObject({ outcome: 'claimed' });
+    expect(
+      await attestations.settle({
+        environment,
+        codeHash: fixture.codeHash,
+        claimId,
+        result: { kind: 'refused', reason: 'device_untrusted' },
+      })
+    ).toBe('refused');
+
+    expect(await claim(fixture, null)).toEqual({ outcome: 'refused' });
+    expect(await storeStateOf(() => exchange(fixture, randomUUID(), randomBytes(32)))).toBe(
+      '23514'
+    );
+
+    // A released verifying claim leaves a non-busy row in code_attestations; retrying without a
+    // proof must return `proof_required` (matching the DB trigger) instead of hitting 23514.
+    const releasedFixture = await browserVerifiedMobileCode();
+    const releasedClaimId = randomUUID();
+    expect(
+      await claim(
+        releasedFixture,
+        { type: 'play_integrity', keyId: null },
+        { claimId: releasedClaimId }
+      )
+    ).toMatchObject({ outcome: 'claimed' });
+    expect(
+      await attestations.settle({
+        environment,
+        codeHash: releasedFixture.codeHash,
+        claimId: releasedClaimId,
+        result: { kind: 'released' },
+      })
+    ).toBe('released');
+    expect(await claim(releasedFixture, null)).toEqual({ outcome: 'proof_required' });
+  });
+
+  it('keeps unmarked kilo-mobile codes requiring device attestation and enforces the table CHECK', async () => {
+    const unmarked = await mobileCode();
+    expect(await claim(unmarked, null)).toEqual({ outcome: 'proof_required' });
+    expect(await storeStateOf(() => exchange(unmarked, randomUUID(), randomBytes(32)))).toBe(
+      '23514'
+    );
+
+    const accountId = await insertAccount(owner);
+    const issuedWithoutSession = await grants.issueCode({
+      environment,
+      codeHash: sha256(token()),
+      client: { kind: 'first_party', clientId: 'kilo-mobile', dpopJkt: randomBytes(32) },
+      accountId,
+      browserSessionId: null,
+      redirectUri: REDIRECT,
+      audiences: ['notifications'],
+      scopes: ['notifications:badges.read'],
+      orgId: null,
+      codeChallenge: sha256(token()).toString('base64url'),
+      authTime: new Date(),
+      amr: ['passkey'],
+      mobileBrowserVerified: true,
+    });
+    expect(issuedWithoutSession).toEqual({ outcome: 'access_denied' });
+
+    expect(
+      await sqlStateOf(() =>
+        owner.query(
+          `INSERT INTO uts.authorization_codes (
+             code_hash, client_id, client_kind, account_id, browser_session_id, redirect_uri,
+             resources, scopes, code_challenge, dpop_jkt, auth_time, amr, expires_at,
+             mobile_browser_verified
+           ) VALUES (
+             $1, 'kilo-mobile', 'first_party', $2, NULL, $3,
+             ARRAY['notifications']::uts.audience[], ARRAY['notifications:badges.read'],
+             $4, $5, now(), ARRAY['passkey']::uts.auth_method[], now() + interval '5 minutes', true
+           )`,
+          [
+            sha256(token()),
+            accountId,
+            REDIRECT,
+            sha256(token()).toString('base64url'),
+            randomBytes(32),
+          ]
+        )
+      )
+    ).toBe('23514');
+
+    const browserSessionId = await insertBrowserSession(owner, accountId);
+    expect(
+      await sqlStateOf(() =>
+        owner.query(
+          `INSERT INTO uts.authorization_codes (
+             code_hash, client_id, client_kind, account_id, browser_session_id, redirect_uri,
+             resources, scopes, code_challenge, dpop_jkt, auth_time, amr, expires_at,
+             mobile_browser_verified
+           ) VALUES (
+             $1, 'kilo-cli', 'first_party', $2, $3, 'http://127.0.0.1:4100/callback',
+             ARRAY['notifications']::uts.audience[], ARRAY['notifications:badges.read'],
+             $4, $5, now(), ARRAY['passkey']::uts.auth_method[], now() + interval '5 minutes', true
+           )`,
+          [
+            sha256(token()),
+            accountId,
+            browserSessionId,
+            sha256(token()).toString('base64url'),
+            randomBytes(32),
+          ]
+        )
+      )
+    ).toBe('23514');
   });
 });

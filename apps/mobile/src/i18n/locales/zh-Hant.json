@@ -1127,6 +1127,20 @@
       "toast_other": "程式碼審查工具已啟用；有 {{count}} 個存放庫已停用。請查看下方詳細資訊。",
       "title_other": "啟用 Code Reviewer 時，有 {{count}} 個存放庫已停用",
       "description_other": "Code Reviewer 已為你選取的其他存放庫啟用。下列存放庫無法完成設定，且已從你的選取項目中移除："
+    },
+    "compute": {
+      "description": "選擇每項程式碼審查執行所在的機器。Kilo 預設使用專用的審查運算資源。",
+      "kiloDefaultDescription": "專用審查運算資源",
+      "rowTitle": "運算配置",
+      "rowLabel": "運算：{{value}}",
+      "savedUnavailable": "儲存的運算配置無法使用。請選擇 Kilo 預設值或其他選項。",
+      "loadFailed": "無法載入運算選項。",
+      "reason": {
+        "kiloHosted": "Kilo 託管的容器大小不適用於程式碼審查。請選擇 Kilo 預設或 BYOC 配置。",
+        "unsupportedProvider": "此運算供應商不適用於程式碼審查。請選擇 Kilo 預設或支援的 BYOC 配置。",
+        "disabled": "此組織尚未啟用運算選擇功能。",
+        "notOffered": "此運算配置已不再提供。"
+      }
     }
   },
   "securityAgent": {
@@ -5419,7 +5433,14 @@
     "billingDateRenewsAt": "續訂於",
     "attentionPastDue": "必須在 {{date}} 前恢復付款。",
     "attentionPendingCancellation": "使用權限會持續有效至 {{date}}。",
-    "staleRefresh": "無法重新整理你的 Coding 方案。"
+    "staleRefresh": "無法重新整理你的 Coding 方案。",
+    "cancelDialogTitle": "取消 {{plan}}？",
+    "cancelDialogMessage": "你的 {{plan}} 訂閱會持續有效至 {{date}}。屆時會停止計費，若你尚未更換已安裝的 {{provider}} 金鑰，Kilo 會將其刪除，並撤銷為此訂閱發行的憑證。",
+    "cancelAtPeriodEnd": "在週期結束時取消",
+    "keepSubscription": "保留訂閱",
+    "cancelled": "Coding 方案訂閱將於週期結束時取消",
+    "detailEmptyTitle": "找不到訂閱",
+    "detailEmptyDescription": "此 Coding 方案訂閱已無法使用。"
   },
   "ssh": {
     "title": "SSH",

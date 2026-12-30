@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { buildAwsEc2PutSecretAad } from '@kilocode/encryption/gcp-kms';
+import { AWS_SETUP_UNAVAILABLE_CODE } from '@kilocode/app-shared/cloud-agent-error';
 import {
   AWS_BYOC_ENVELOPE_KEY_ID,
   awsBucketSchema,
@@ -135,7 +136,7 @@ export function awsEc2ConfigurationEnvelope(owner: AwsSetupOwner, credentialId: 
 }
 
 export const AWS_SETUP_ERRORS = {
-  byoc_aws_setup_unavailable: 'AWS setup is unavailable. Try again later.',
+  [AWS_SETUP_UNAVAILABLE_CODE]: 'AWS setup is unavailable. Try again later.',
   byoc_aws_role_unavailable:
     'Kilo could not assume this AWS role. Check the role ARN and trust policy.',
   byoc_aws_external_id_not_enforced:

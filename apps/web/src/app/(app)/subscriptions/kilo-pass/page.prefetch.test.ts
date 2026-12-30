@@ -41,22 +41,27 @@ const mockGetStateQueryFn = jest.fn<() => Promise<unknown>>();
 const mockGetCreditHistoryQueryFn = jest.fn<() => Promise<unknown>>();
 const mockGetScheduledChangeQueryFn = jest.fn<() => Promise<unknown>>();
 const mockGetBillingHistoryQueryFn = jest.fn<() => Promise<unknown>>();
-const mockGetStateQueryOptions = jest.fn((_input?: unknown) => ({
+type QueryOptionsArg = { trpc?: { abortOnUnmount?: boolean } };
+const mockGetStateQueryOptions = jest.fn((_input?: unknown, _options?: QueryOptionsArg) => ({
   queryKey: ['kiloPass', 'state'],
   queryFn: mockGetStateQueryFn,
 }));
-const mockGetCreditHistoryQueryOptions = jest.fn((_input?: unknown) => ({
-  queryKey: ['kiloPass', 'creditHistory'],
-  queryFn: mockGetCreditHistoryQueryFn,
-}));
+const mockGetCreditHistoryQueryOptions = jest.fn(
+  (_input?: unknown, _options?: QueryOptionsArg) => ({
+    queryKey: ['kiloPass', 'creditHistory'],
+    queryFn: mockGetCreditHistoryQueryFn,
+  })
+);
 const mockGetScheduledChangeQueryOptions = jest.fn(() => ({
   queryKey: ['kiloPass', 'scheduledChange'],
   queryFn: mockGetScheduledChangeQueryFn,
 }));
-const mockGetBillingHistoryQueryOptions = jest.fn((_input?: unknown) => ({
-  queryKey: ['kiloPass', 'billingHistory'],
-  queryFn: mockGetBillingHistoryQueryFn,
-}));
+const mockGetBillingHistoryQueryOptions = jest.fn(
+  (_input?: unknown, _options?: QueryOptionsArg) => ({
+    queryKey: ['kiloPass', 'billingHistory'],
+    queryFn: mockGetBillingHistoryQueryFn,
+  })
+);
 const mockKiloPassDetail = jest.fn((_props: Record<string, unknown>) => null);
 
 jest.mock('next/navigation', () => ({ redirect: mockRedirect }));
@@ -186,6 +191,10 @@ describe('KiloPassSubscriptionPage prefetch', () => {
     expect(hydratedQueryData(page, ['kiloPass', 'scheduledChange'])).toBeUndefined();
     expect(hydratedQueryData(page, ['kiloPass', 'billingHistory'])).toEqual(BILLING_DATA);
     expect(detailProps(page).initialPaymentProvider).toBe(KiloPassPaymentProvider.Stripe);
+    const prefetchOptions = { trpc: { abortOnUnmount: true } };
+    expect(mockGetStateQueryOptions).toHaveBeenCalledWith(undefined, prefetchOptions);
+    expect(mockGetCreditHistoryQueryOptions).toHaveBeenCalledWith({}, prefetchOptions);
+    expect(mockGetBillingHistoryQueryOptions).toHaveBeenCalledWith({}, prefetchOptions);
   });
 
   it.each([KiloPassPaymentProvider.AppStore, KiloPassPaymentProvider.GooglePlay])(
@@ -235,7 +244,7 @@ describe('KiloPassSubscriptionPage prefetch', () => {
     expect(hydratedQueryData(page, ['kiloPass', 'billingHistory'])).toBeUndefined();
   });
 
-  it('leaves in-flight queries uncancelled at the deadline (cancelOnTimeout: false)', async () => {
+  it('cancels in-flight queries at the deadline by default', async () => {
     jest.useFakeTimers();
     const cancelQueries = jest.spyOn(QueryClient.prototype, 'cancelQueries');
     try {
@@ -244,12 +253,39 @@ describe('KiloPassSubscriptionPage prefetch', () => {
       const pagePromise = Page();
 
       await jest.advanceTimersByTimeAsync(0);
+      expect(cancelQueries).not.toHaveBeenCalled();
       await jest.advanceTimersByTimeAsync(1500);
       await pagePromise;
 
-      expect(cancelQueries).not.toHaveBeenCalled();
+      expect(cancelQueries).toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
     } finally {
       cancelQueries.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it('does not report a per-query rejection that arrives after the deadline', async () => {
+    jest.useFakeTimers();
+    let rejectState: (error: unknown) => void = () => {};
+    try {
+      mockGetStateQueryFn.mockImplementation(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectState = reject;
+          })
+      );
+      const Page = await loadPage();
+      const pagePromise = Page();
+
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(1500);
+      await pagePromise;
+      rejectState(new Error('aborted after deadline'));
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    } finally {
       jest.useRealTimers();
     }
   });

@@ -1697,6 +1697,20 @@
       "description_other": "Dib-u-eegaha Koodhka waa loo shiday kaydadkaaga kale ee la doortay. Kaydadka hoose lama habayn karin waana laga saaray doorashadaada:",
       "toast_one": "Dib-u-eegaha Koodhka waa la shiday; {{count}} kayd ayaa la damiyay. Dib u eeg faahfaahinta hoose.",
       "title_one": "{{count}} kayd ayaa la damiyay markii la shidayay Dib-u-eegaha Koodhka"
+    },
+    "compute": {
+      "description": "Dooro mashiinka dib-u-eegis kasta oo koodhku ku socdo. Kilo caadiga ah wuxuu isticmaalaa kombiyuutarka gaarka ah ee dib-u-eegista.",
+      "kiloDefaultDescription": "Kombiyuutarka gaarka ah ee dib-u-eegista",
+      "rowTitle": "Qoondaynta",
+      "rowLabel": "Kombiyuutar: {{value}}",
+      "savedUnavailable": "Qoondaynta xisaabeed ee la kaydiyay lama heli karo. Dooro caadiga Kilo ama ikhtiyaar kale.",
+      "loadFailed": "Lama soo dejin karin ikhtiyaarada kombiyuutarka.",
+      "reason": {
+        "kiloHosted": "Cabbirada konteynarka ee ay Kilo martigeliso lama heli karo dib-u-eegista koodhka. Dooro Kilo caadiga ah ama qoondayn BYOC ah.",
+        "unsupportedProvider": "Bixiyahan kombiyuutarka lama heli karo dib-u-eegista koodhka. Dooro Kilo caadiga ah ama qoondayn BYOC ah oo la taageero.",
+        "disabled": "Doorashada kombiyuutarka kuma shidna ururkan.",
+        "notOffered": "Qoondayntan kombiyuutarka lama bixinayo mar dambe."
+      }
     }
   },
   "securityAgent": {
@@ -5511,7 +5525,14 @@
     "billingDateRenewsAt": "Wuu cusboonaysiin doonaa",
     "attentionPastDue": "Lacag-bixinta waa in dib loo soo celiyaa ka hor {{date}}.",
     "attentionPendingCancellation": "Helitaanku wuu sii firfircoon yahay ilaa {{date}}.",
-    "staleRefresh": "Lama cusboonaysiin karin Qorshayaashaada Koodhaynta."
+    "staleRefresh": "Lama cusboonaysiin karin Qorshayaashaada Koodhaynta.",
+    "cancelDialogTitle": "Jooji {{plan}}?",
+    "cancelDialogMessage": "Is-diiwaangelintaada {{plan}} waxay sii firfircoon tahay ilaa {{date}}. Waqtigaas, lacag-bixintu way istaagtaa, Kilo waxay tirtirtaa furaha {{provider}} ee rakiban haddii aadan beddelin, waxayna baajisaa aqoonsiga loo bixiyay is-diiwaangelintan.",
+    "cancelAtPeriodEnd": "Jooji dhammaadka muddada",
+    "keepSubscription": "Hayso is-diiwaangelinta",
+    "cancelled": "Is-diiwaangelinta Qorshaha Koodhaynta waxay joojin doontaa dhammaadka muddada",
+    "detailEmptyTitle": "Is-diiwaangelinta lama helin",
+    "detailEmptyDescription": "Is-diiwaangelintan Qorshaha Koodhaynta mar dambe lama heli karo."
   },
   "ssh": {
     "title": "SSH",

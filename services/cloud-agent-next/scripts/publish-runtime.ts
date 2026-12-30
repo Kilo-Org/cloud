@@ -6,8 +6,16 @@ import path from 'node:path';
 import { zstdCompressSync, zstdDecompressSync, gunzipSync } from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import { KILO_CLI_VERSION } from '../src/shared/kilo-cli-version.js';
+import { WRAPPER_VERSION } from '../src/shared/wrapper-version.js';
 import { CONTROL_PLANE_PROTOCOL_VERSION } from '../src/shared/control-plane-protocol.js';
 import { localR2ArtifactStore, remoteArtifactStore } from './runtime-publish-store.js';
+import {
+  assertRuntimeLocalBundleOutputAvailable,
+  defaultRuntimeStateRoot,
+  exportRuntimeLocalBundle,
+  parseRuntimeLocalBundleSandboxRevision,
+  writeRuntimeLocalPublicationState,
+} from './runtime-local-bundle.js';
 import { verifyRuntimeSourceCheckout } from './runtime-source.js';
 import { publishRuntimeHandoffSet } from './runtime-handoff.js';
 import { assertRuntimeSourceCandidate } from './resolve-runtime-source-sha.mjs';
@@ -327,6 +335,9 @@ export async function main(
   const bucket = argValue(argv, '--bucket');
   const local = argv.includes('--local');
   const sourceSha = argValue(argv, '--source-sha');
+  const stateRootArg = argValue(argv, '--state-root');
+  const bundleOut = argValue(argv, '--bundle');
+  const sandboxRevision = argValue(argv, '--sandbox-revision');
   const runtimeSourceSha = process.env.RUNTIME_SOURCE_SHA
     ? z
         .string()
@@ -344,6 +355,16 @@ export async function main(
   }
   if (Number(out !== undefined) + Number(bucket !== undefined) + Number(local) !== 1)
     throw new Error('Specify exactly one target: --out <directory>, --bucket <name>, or --local');
+  if (stateRootArg !== undefined && !local)
+    throw new Error('--state-root is supported only with --local');
+  if (bundleOut !== undefined && !local) throw new Error('--bundle is supported only with --local');
+  if (sandboxRevision !== undefined && bundleOut === undefined)
+    throw new Error('--sandbox-revision requires --bundle');
+  if (bundleOut !== undefined && sandboxRevision === undefined)
+    throw new Error('--bundle requires an explicit --sandbox-revision');
+  if (sandboxRevision !== undefined) parseRuntimeLocalBundleSandboxRevision(sandboxRevision);
+  if (bundleOut !== undefined) await assertRuntimeLocalBundleOutputAvailable(bundleOut);
+  const stateRoot = path.resolve(stateRootArg ?? defaultRuntimeStateRoot(packageRoot));
   const build = spawnSync('bun', ['run', 'build:wrapper'], { cwd: packageRoot, stdio: 'inherit' });
   if (build.status !== 0) throw new Error('Wrapper build failed');
   const {
@@ -355,7 +376,7 @@ export async function main(
   } = process.env;
   if (bucket && (!accountId || !accessKeyId || !secretAccessKey))
     throw new Error('Runtime publisher credentials are missing');
-  const localTarget = local ? await localR2ArtifactStore(packageRoot) : undefined;
+  const localTarget = local ? await localR2ArtifactStore(packageRoot, { stateRoot }) : undefined;
   const store =
     localTarget?.store ??
     (out !== undefined
@@ -426,20 +447,33 @@ export async function main(
       kilo: await publishRuntimeRelease(store, packaged),
       ...(kilo2 ? { kilo2: await publishRuntimeRelease(store, kilo2) } : {}),
     };
-    if (local) {
-      await fs.mkdir(path.join(packageRoot, '.wrangler'), { recursive: true });
-      await fs.writeFile(
-        path.join(packageRoot, '.wrangler/runtime-local-vars.json'),
-        JSON.stringify({
+    if (local)
+      await writeRuntimeLocalPublicationState({
+        packageRoot,
+        stateRoot,
+        vars: {
           RUNTIME_STARTUP_MODE: 'downloaded',
           NATIVE_RUNTIME_IMAGE: 'runtime-free',
           RUNTIME_RELEASE_DESCRIPTOR: published.kilo.descriptor.sha256,
           ...(published.kilo2
             ? { RUNTIME_RELEASE_DESCRIPTOR_KILO2: published.kilo2.descriptor.sha256 }
             : {}),
-        })
-      );
-    }
+        },
+      });
+    const bundle =
+      bundleOut !== undefined && sandboxRevision !== undefined
+        ? await exportRuntimeLocalBundle({
+            store,
+            bundleDir: path.resolve(bundleOut),
+            descriptors: {
+              kilo: published.kilo.descriptor.sha256,
+              ...(published.kilo2 ? { kilo2: published.kilo2.descriptor.sha256 } : {}),
+            },
+            sandboxRevision,
+            wrapperVersion: WRAPPER_VERSION,
+            lane: 'local',
+          })
+        : undefined;
     const descriptorOut = argValue(argv, '--descriptor-out');
     if (descriptorOut)
       await fs.writeFile(descriptorOut, serializeRuntimeRelease(packaged.descriptor));
@@ -462,7 +496,7 @@ export async function main(
         });
         console.log(JSON.stringify({ published, ...handoffs }));
       });
-    } else console.log(JSON.stringify(published));
+    } else console.log(JSON.stringify(bundle ? { published, bundle } : published));
   } finally {
     await localTarget?.dispose();
   }

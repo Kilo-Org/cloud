@@ -787,10 +787,12 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
     const {
       selectedRepositoryIds: rawSelectedRepositoryIds,
       repositoryModelOverrides: rawRepositoryModelOverrides,
-      // Council is org-only (the personal PATCH schema does not accept it), so
-      // these two keys are pulled out here and forwarded on the org branch only.
+      // Council and compute allocation are org-only (the personal PATCH schema
+      // does not accept them), so these keys are pulled out here and forwarded
+      // on the org branch only. `null` clears the saved compute choice.
       council: rawCouncil,
       councilEnabledRepositoryIds: rawCouncilEnabledRepositoryIds,
+      sandboxAllocation: rawSandboxAllocation,
       ...restPatch
     } = patch;
     // The personal schema only accepts numeric repository IDs (bitbucket, the
@@ -845,6 +847,9 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
           ...(rawCouncil !== undefined ? { council: rawCouncil } : {}),
           ...(rawCouncilEnabledRepositoryIds !== undefined
             ? { councilEnabledRepositoryIds: rawCouncilEnabledRepositoryIds }
+            : {}),
+          ...(rawSandboxAllocation !== undefined
+            ? { sandboxAllocation: rawSandboxAllocation }
             : {}),
           ...gitlabAutoConfigure,
         });
@@ -1065,9 +1070,13 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
       }
       const generation = nextMutationGeneration(hashKey(ctx.queryKey));
       const previous = ctx.queryClient.getQueryData<ReviewConfigData>(ctx.queryKey);
-      ctx.queryClient.setQueryData<ReviewConfigData>(ctx.queryKey, old =>
-        old ? { ...old, ...patch } : old
-      );
+      ctx.queryClient.setQueryData<ReviewConfigData>(ctx.queryKey, old => {
+        if (!old) {
+          return old;
+        }
+        const next: ReviewConfigData = { ...old };
+        return Object.assign(next, patch);
+      });
       return { previous, patch, generation, authEpoch: ctx.epoch, coalesced: false };
     },
     onError: (error, patch, mutationContext) => {

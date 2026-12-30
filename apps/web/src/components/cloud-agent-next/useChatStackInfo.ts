@@ -194,7 +194,7 @@ export function useChatStackInfo({
   const parentSessionId = parentWorkspace?.latestSessionId;
   const parentSession = useQuery(
     trpc.cliSessionsV2.get.queryOptions(
-      enabled && !parentSummaryCloudId && parentSessionId
+      enabled && stackMenuOpen && !parentSummaryCloudId && parentSessionId
         ? { session_id: parentSessionId }
         : skipToken,
       { staleTime: 30_000, retry: false }

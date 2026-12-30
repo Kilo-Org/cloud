@@ -153,14 +153,12 @@ export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
   const gitlabStatus = useGitLabStatus(scope);
   const statusFor = { github: githubStatus, gitlab: gitlabStatus };
   // A still-loading status may carry cached or placeholder data, so only a
-  // settled, successful status that reported connected counts.
+  // settled status that reported connected counts. A failed background refetch
+  // over cached data keeps that cached answer; an initial-load failure has no
+  // data, so it cannot report connected.
   const isConnected = (option: ManualReviewPlatform) => {
     const providerStatus = statusFor[option];
-    return (
-      !providerStatus.isLoading &&
-      !providerStatus.isError &&
-      providerStatus.data?.connected === true
-    );
+    return !providerStatus.isLoading && providerStatus.data?.connected === true;
   };
   const statusesLoading = githubStatus.isLoading || gitlabStatus.isLoading;
   const statusesError = githubStatus.isError || gitlabStatus.isError;

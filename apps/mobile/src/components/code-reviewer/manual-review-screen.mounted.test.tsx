@@ -620,6 +620,22 @@ describe('ManualReviewScreen query gating', () => {
     unmount();
   });
 
+  it('keeps cached connected status and the form after a background refetch error', async () => {
+    status.connected = true;
+    status.gitlabConnected = false;
+    status.errorCode = 'INTERNAL_SERVER_ERROR';
+    const { renderer, unmount } = await renderScreen();
+
+    expect(findAllOfType(renderer.root, 'QueryError')).toHaveLength(0);
+    expect(findAllOfType(renderer.root, 'ScrollView').length).toBeGreaterThan(0);
+    expect(hookCalls.reviewConfigCalls.filter(call => call.enabled === true)).toEqual([
+      { scope: 'personal', platform: 'github', enabled: true },
+    ]);
+    expect(hookCalls.reviewerModelsCalls.some(call => call.enabled === true)).toBe(true);
+
+    unmount();
+  });
+
   it('starts the config and model queries when GitHub settles connected while GitLab still loads', async () => {
     status.githubLoading = false;
     status.gitlabLoading = true;

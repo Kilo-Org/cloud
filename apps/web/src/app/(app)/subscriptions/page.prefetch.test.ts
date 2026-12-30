@@ -6,7 +6,6 @@ import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 
 const SUBSCRIPTION_ID_1 = '00000000-0000-4000-8000-000000000001';
 const SUBSCRIPTION_ID_2 = '00000000-0000-4000-8000-000000000002';
-const SUBSCRIPTION_ID_3 = '00000000-0000-4000-8000-000000000003';
 
 const AUTH = { user: { id: 'user-1' } };
 
@@ -32,14 +31,10 @@ const mockCaptureException = jest.fn();
 const mockPersonalSubscriptions = jest.fn(() => null);
 
 const mockListSubscriptionsQueryFn = jest.fn<() => Promise<unknown>>();
-const mockGetUsageBatchQueryFn = jest.fn<(input: unknown) => Promise<unknown>>();
+const mockGetUsageBatchQueryOptions = jest.fn();
 const mockListSubscriptionsQueryOptions = jest.fn(() => ({
   queryKey: ['codingPlans', 'listSubscriptions'],
   queryFn: mockListSubscriptionsQueryFn,
-}));
-const mockGetUsageBatchQueryOptions = jest.fn((input: { subscriptionIds: string[] }) => ({
-  queryKey: ['codingPlans', 'getUsageBatch', input],
-  queryFn: () => mockGetUsageBatchQueryFn(input),
 }));
 const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
   codingPlans: {
@@ -94,19 +89,14 @@ describe('SubscriptionsPage prefetch', () => {
     });
     mockCreateTRPCContext.mockResolvedValue({ user: { id: 'user-1' } });
     mockListSubscriptionsQueryFn.mockResolvedValue([]);
-    mockGetUsageBatchQueryFn.mockResolvedValue({});
   });
 
-  it('hydrates listSubscriptions and a sorted usage batch for eligible subscriptions', async () => {
+  it('hydrates only listSubscriptions, leaving the usage batch to the client', async () => {
     const subscriptions = [
-      makeSubscription(SUBSCRIPTION_ID_3, { canQueryUsage: false }),
       makeSubscription(SUBSCRIPTION_ID_2),
-      makeSubscription(SUBSCRIPTION_ID_1),
-      makeSubscription(SUBSCRIPTION_ID_2),
+      makeSubscription(SUBSCRIPTION_ID_1, { canQueryUsage: false }),
     ];
-    const usageData = { [SUBSCRIPTION_ID_1]: { ok: true }, [SUBSCRIPTION_ID_2]: { ok: true } };
     mockListSubscriptionsQueryFn.mockResolvedValue(subscriptions);
-    mockGetUsageBatchQueryFn.mockResolvedValue(usageData);
 
     const SubscriptionsPage = await loadPage();
     const page = await SubscriptionsPage();
@@ -120,57 +110,8 @@ describe('SubscriptionsPage prefetch', () => {
     )?.queryClient;
     expect(createdClient?.getDefaultOptions().queries?.gcTime).toBe(Infinity);
     expect(createdClient?.getDefaultOptions().queries?.retry).toBe(false);
-    expect(mockGetUsageBatchQueryOptions).toHaveBeenCalledWith({
-      subscriptionIds: [SUBSCRIPTION_ID_1, SUBSCRIPTION_ID_2],
-    });
-    expect(hydratedQueryData(page, ['codingPlans', 'listSubscriptions'])).toEqual(subscriptions);
-    expect(
-      hydratedQueryData(page, [
-        'codingPlans',
-        'getUsageBatch',
-        { subscriptionIds: [SUBSCRIPTION_ID_1, SUBSCRIPTION_ID_2] },
-      ])
-    ).toEqual(usageData);
-    expect(collectElements(page).some(element => element.type === mockPersonalSubscriptions)).toBe(
-      true
-    );
-  });
-
-  it('skips the usage batch when no subscription is usage-eligible', async () => {
-    mockListSubscriptionsQueryFn.mockResolvedValue([
-      makeSubscription(SUBSCRIPTION_ID_1, { canQueryUsage: false }),
-      makeSubscription(SUBSCRIPTION_ID_2, { status: 'canceled' }),
-    ]);
-
-    const SubscriptionsPage = await loadPage();
-    const page = await SubscriptionsPage();
-
     expect(mockGetUsageBatchQueryOptions).not.toHaveBeenCalled();
-    expect(mockGetUsageBatchQueryFn).not.toHaveBeenCalled();
-    expect(hydratedQueryData(page, ['codingPlans', 'listSubscriptions'])).toEqual([
-      makeSubscription(SUBSCRIPTION_ID_1, { canQueryUsage: false }),
-      makeSubscription(SUBSCRIPTION_ID_2, { status: 'canceled' }),
-    ]);
-  });
-
-  it('keeps listSubscriptions hydrated when the usage batch prefetch fails', async () => {
-    const failure = new Error('quota provider unavailable');
-    const subscriptions = [makeSubscription(SUBSCRIPTION_ID_1)];
-    mockListSubscriptionsQueryFn.mockResolvedValue(subscriptions);
-    mockGetUsageBatchQueryFn.mockRejectedValue(failure);
-
-    const SubscriptionsPage = await loadPage();
-    const page = await SubscriptionsPage();
-
-    expect(mockCaptureException).toHaveBeenCalledWith(failure);
     expect(hydratedQueryData(page, ['codingPlans', 'listSubscriptions'])).toEqual(subscriptions);
-    expect(
-      hydratedQueryData(page, [
-        'codingPlans',
-        'getUsageBatch',
-        { subscriptionIds: [SUBSCRIPTION_ID_1] },
-      ])
-    ).toBeUndefined();
     expect(collectElements(page).some(element => element.type === mockPersonalSubscriptions)).toBe(
       true
     );
@@ -191,7 +132,7 @@ describe('SubscriptionsPage prefetch', () => {
     );
   });
 
-  it('skips the usage batch when the deadline elapses before list resolves', async () => {
+  it('stops waiting when the deadline elapses before listSubscriptions resolves', async () => {
     jest.useFakeTimers();
     try {
       let resolveList: (value: unknown) => void = () => {};
@@ -207,12 +148,15 @@ describe('SubscriptionsPage prefetch', () => {
 
       await jest.advanceTimersByTimeAsync(0);
       await jest.advanceTimersByTimeAsync(1500);
-      await pagePromise;
+      const page = await pagePromise;
       resolveList([makeSubscription(SUBSCRIPTION_ID_1)]);
       await jest.advanceTimersByTimeAsync(0);
 
-      expect(mockGetUsageBatchQueryOptions).not.toHaveBeenCalled();
       expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(hydratedQueryData(page, ['codingPlans', 'listSubscriptions'])).toBeUndefined();
+      expect(
+        collectElements(page).some(element => element.type === mockPersonalSubscriptions)
+      ).toBe(true);
     } finally {
       jest.useRealTimers();
     }

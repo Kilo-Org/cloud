@@ -2729,13 +2729,27 @@ describe('useAgentAttachmentUpload — batched upload progress', () => {
       throw new Error('attachments missing');
     }
 
+    await act(() => {
+      uploadCalls[1]?.onProgress?.(0.8);
+    });
+    expect(frames.size).toBe(1);
+
+    // Removing the only attachment with pending progress cancels its frame and
+    // drops the queued value, so a late progress callback cannot revive it.
+    await act(async () => {
+      batchHook().removeAttachment(second.id);
+      await settle();
+    });
+    expect(frames.size).toBe(0);
+    uploadCalls[1]?.onProgress?.(0.9);
+    expect(frames.size).toBe(0);
+
     await act(async () => {
       uploadCalls[0]?.onProgress?.(0.7);
-      uploadCalls[1]?.onProgress?.(0.8);
-      batchHook().removeAttachment(second.id);
       uploadCalls[0]?.resolve({ key: 'org/2026/08/uuid/file.pdf' });
       await settle();
     });
+    expect(frames.size).toBe(0);
     uploadCalls[0]?.onProgress?.(0.2);
     uploadCalls[1]?.onProgress?.(0.9);
     await runScheduledFrames();
@@ -2768,8 +2782,8 @@ describe('useAgentAttachmentUpload — batched upload progress', () => {
     expect(uploadCalls).toHaveLength(3);
 
     await act(() => {
-      uploadCalls[0]?.onProgress?.(0.95);
       uploadCalls[2]?.onProgress?.(0.2);
+      uploadCalls[0]?.onProgress?.(0.95);
     });
     await runScheduledFrames();
 

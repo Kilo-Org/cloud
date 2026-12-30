@@ -247,6 +247,24 @@ describe('picker launch context', () => {
     await expect(clearPickerLaunchContext()).rejects.toThrow('flag write failed');
     expect(storedRecord()).toMatchObject({ launchPending: true, restorePending: true });
   });
+
+  it('leaves a newer launch pending when a late clear is fenced to the older launch', async () => {
+    await writePickerLaunchRecords(context);
+    const fresh: PickerLaunchContext = {
+      ...context,
+      sessionId: 'session-2',
+      launchedAt: context.launchedAt + 1,
+    };
+    await writePickerLaunchRecords(fresh);
+
+    await clearPickerLaunchContext(context);
+
+    expect(storedRecord()).toMatchObject({
+      ...fresh,
+      launchPending: true,
+      restorePending: true,
+    });
+  });
 });
 
 describe('readPickerLaunchContext caching', () => {
@@ -344,6 +362,60 @@ describe('readPickerLaunchContext caching', () => {
     expect(vi.mocked(SecureStore.getItemAsync)).toHaveBeenCalledTimes(1);
   });
 
+  it('does not serve a cache populated while a failing mutation was in flight', async () => {
+    store.set(PICKER_LAUNCH_CONTEXT_KEY, JSON.stringify(pendingRecord));
+    const fresh: PickerLaunchContext = {
+      ...context,
+      launchedAt: context.launchedAt + 1,
+    };
+    let concurrentRead = Promise.resolve<PickerLaunchContext | null>(null);
+    vi.mocked(SecureStore.setItemAsync).mockImplementationOnce(() => {
+      // The mutation has started but has not yet registered its chain tail, so
+      // this read can publish the old snapshot while the write is in flight.
+      concurrentRead = readPickerLaunchContext();
+      return Promise.reject(new Error('write failed'));
+    });
+
+    await expect(writePickerLaunchRecords(fresh)).rejects.toThrow('write failed');
+    expect(await concurrentRead).toEqual(context);
+
+    // The failed mutation's settlement invalidated the cache populated during
+    // the write, so the post-failure read sees the newer stored value.
+    store.set(
+      PICKER_LAUNCH_CONTEXT_KEY,
+      JSON.stringify({ ...fresh, launchPending: true, restorePending: true })
+    );
+    expect(await readPickerLaunchContext()).toEqual(fresh);
+  });
+
+  it('does not serve a pre-mutation snapshot after a partially applied failed mutation', async () => {
+    store.set(PICKER_LAUNCH_CONTEXT_KEY, JSON.stringify(pendingRecord));
+    const fresh: PickerLaunchContext = {
+      ...context,
+      launchedAt: context.launchedAt + 1,
+    };
+    const { promise: readStarted, resolve: markRead } = Promise.withResolvers<undefined>();
+    const readGate = Promise.withResolvers<string>();
+    vi.mocked(SecureStore.getItemAsync).mockImplementationOnce(() => {
+      markRead(undefined);
+      return readGate.promise;
+    });
+    vi.mocked(SecureStore.setItemAsync).mockImplementationOnce(() => {
+      store.set(
+        PICKER_LAUNCH_CONTEXT_KEY,
+        JSON.stringify({ ...fresh, launchPending: true, restorePending: true })
+      );
+      return Promise.reject(new Error('write failed'));
+    });
+
+    const pendingRead = readPickerLaunchContext();
+    await readStarted;
+    await expect(writePickerLaunchRecords(fresh)).rejects.toThrow('write failed');
+    readGate.resolve(JSON.stringify(pendingRecord));
+
+    expect(await pendingRead).toEqual(fresh);
+  });
+
   it('does not publish an older in-flight read after a newer write settled', async () => {
     const oldRaw = JSON.stringify(pendingRecord);
     store.set(PICKER_LAUNCH_CONTEXT_KEY, oldRaw);
@@ -400,7 +472,6 @@ describe('readPickerLaunchContext caching', () => {
     expect(await readPickerLaunchContext()).toEqual(context);
 
     setSignOutActive(true);
-    expect(await readPickerLaunchContext()).toBeNull();
     store.clear();
     setSignOutActive(false);
 

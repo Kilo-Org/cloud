@@ -40,6 +40,13 @@ type RecoverySubscriber = {
 const recoverySubscribers = new Set<RecoverySubscriber>();
 let appStateSubscription: { remove: () => void } | undefined = undefined;
 let activeRecovery: Promise<void> | undefined = undefined;
+let recoveryQueued = false;
+
+// Read through a helper so TypeScript does not narrow the module flag to the
+// literal `false` it was reset to before the awaited sweep could queue another.
+function isRecoveryQueued(): boolean {
+  return recoveryQueued;
+}
 
 function matchesScope(scope: RecoveryScope, context: PickerLaunchContext, now: number): boolean {
   return (
@@ -52,20 +59,20 @@ function matchesScope(scope: RecoveryScope, context: PickerLaunchContext, now: n
   );
 }
 
-async function recoverPendingPickerResult(): Promise<void> {
+async function recoverPendingPickerResult(): Promise<boolean> {
   const context = await readPickerLaunchContext();
   if (!context) {
-    return;
+    return true;
   }
   const subscribers = [...recoverySubscribers].filter(subscriber => subscriber.active);
   if (subscribers.length === 0) {
-    return;
+    return false;
   }
   // The user id can still be empty right after an Activity recreation. Do NOT
   // consume or clear: wait for it to arrive. The hook's effect re-runs when
   // `userId` becomes available.
   if (!subscribers.some(subscriber => subscriber.scope.userId !== undefined)) {
-    return;
+    return false;
   }
   const now = Date.now();
   const expired = now - context.launchedAt > PICKER_LAUNCH_CONTEXT_TTL_MS;
@@ -73,49 +80,61 @@ async function recoverPendingPickerResult(): Promise<void> {
     // A truly stale result no composer should attach: discard the pending
     // result and clear the context so a later launch cannot receive it.
     await discardAndroidPendingPickerResult();
-    await clearPickerLaunchContext();
-    return;
+    await clearPickerLaunchContext(context);
+    return true;
   }
   const matching = subscribers.find(subscriber => matchesScope(subscriber.scope, context, now));
   if (!matching) {
     // Non-expired mismatch (wrong account/surface/session/organization):
     // another mounted composer may still match this context. Leave both the
     // context and the native result for that composer.
-    return;
+    return false;
   }
   const assets = await consumeAndroidPendingPickerResult();
   // The scope, age, or subscription can change while the native result is
-  // being read. Attach only if this subscriber still owns the same account,
-  // surface, session, and organization after the await.
+  // being read. Re-resolve the active matching subscriber after the await so a
+  // composer that mounted during the consume still receives the result, and
+  // fence the clear to the context that was actually recovered.
   const deliverNow = Date.now();
-  const stillMatches =
-    matching.active &&
-    recoverySubscribers.has(matching) &&
-    matchesScope(matching.scope, context, deliverNow);
+  const matchingAfter = [...recoverySubscribers].find(
+    subscriber => subscriber.active && matchesScope(subscriber.scope, context, deliverNow)
+  );
   // Attach before clearing: the result is already consumed and cannot be read
   // again, so a failed clear must not skip the assets the person picked. A
   // clear that still fails leaves the context for the next app-active edge,
   // which consumes nothing and retries the clear.
-  if (assets.length > 0 && stillMatches) {
-    await matching.addCandidates(assets.map(asset => normalizeImageAsset(asset)));
+  if (assets.length > 0 && matchingAfter) {
+    await matchingAfter.addCandidates(assets.map(asset => normalizeImageAsset(asset)));
   }
-  await clearPickerLaunchContext();
+  await clearPickerLaunchContext(context);
+  return true;
 }
 
 async function runRecovery(): Promise<void> {
   try {
-    await recoverPendingPickerResult();
-  } catch (error) {
-    // Best effort and self-contained: the call sites fire this off with
-    // `void`, so a rejection must not escape as an unhandled one. A failed
-    // clear leaves the stored context in place, so the next app-active edge
-    // retries it.
-    captureTelemetry({
-      error,
-      level: 'warning',
-      tags: { 'error.subsystem': 'agent_attachments', 'error.operation': 'picker_recovery' },
-      fingerprint: ['android-picker-recovery-failure'],
-    });
+    do {
+      recoveryQueued = false;
+      try {
+        // A sweep that serviced the pending context clears any requests that
+        // arrived while it was in flight; a sweep that left the context for a
+        // newly mounted matching composer leaves them queued.
+        // eslint-disable-next-line no-await-in-loop -- follow-up sweeps must run sequentially after the previous one settles
+        if (await recoverPendingPickerResult()) {
+          recoveryQueued = false;
+        }
+      } catch (error) {
+        // Best effort and self-contained: the call sites fire this off with
+        // `void`, so a rejection must not escape as an unhandled one. A failed
+        // clear leaves the stored context in place, so the next app-active edge
+        // retries it.
+        captureTelemetry({
+          error,
+          level: 'warning',
+          tags: { 'error.subsystem': 'agent_attachments', 'error.operation': 'picker_recovery' },
+          fingerprint: ['android-picker-recovery-failure'],
+        });
+      }
+    } while (isRecoveryQueued());
   } finally {
     activeRecovery = undefined;
   }
@@ -123,6 +142,9 @@ async function runRecovery(): Promise<void> {
 
 function requestPickerRecovery(): Promise<void> {
   if (activeRecovery) {
+    // A composer mounted or its scope changed while a sweep was in flight;
+    // run one more sweep after the current one settles instead of coalescing.
+    recoveryQueued = true;
     return activeRecovery;
   }
   // runRecovery starts synchronously and only assigns `activeRecovery` after
@@ -160,6 +182,7 @@ export function _resetAndroidPendingPickerRecoveryForTests(): void {
   appStateSubscription?.remove();
   appStateSubscription = undefined;
   activeRecovery = undefined;
+  recoveryQueued = false;
 }
 
 /**

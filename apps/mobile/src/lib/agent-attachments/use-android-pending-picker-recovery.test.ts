@@ -79,16 +79,18 @@ function makeContext(overrides: Partial<LaunchContext> = {}) {
 function Harness({
   surface,
   organizationId,
+  addCandidates = mocks.addCandidates,
 }: {
   surface: AttachmentSurface;
   organizationId?: string | null;
+  addCandidates?: typeof mocks.addCandidates;
 }) {
   useAndroidPendingPickerRecovery({
     surface,
     sessionId: null,
     // @ts-expect-error organizationId is required so callers cannot fall back to personal scope
     organizationId,
-    addCandidates: mocks.addCandidates,
+    addCandidates,
   });
   return null;
 }
@@ -421,17 +423,29 @@ describe('useAndroidPendingPickerRecovery', () => {
   });
 
   it('lets a matching composer recover while another composer has a different scope', async () => {
+    const nonMatchingAdd = vi.fn();
+    const matchingAdd = vi.fn();
     mocks.userId = 'user-1';
     mocks.readPickerLaunchContext.mockResolvedValue(makeContext({ surface: 'agent-picture' }));
     mocks.consumeAndroidPendingPickerResult.mockResolvedValue([{ uri: 'file:///photo.jpg' }]);
 
     await act(async () => {
       trackRenderer(
-        TestRenderer.create(createElement(Harness, { surface: 'agent-new', organizationId: null }))
+        TestRenderer.create(
+          createElement(Harness, {
+            surface: 'agent-new',
+            organizationId: null,
+            addCandidates: nonMatchingAdd,
+          })
+        )
       );
       trackRenderer(
         TestRenderer.create(
-          createElement(Harness, { surface: 'agent-picture', organizationId: null })
+          createElement(Harness, {
+            surface: 'agent-picture',
+            organizationId: null,
+            addCandidates: matchingAdd,
+          })
         )
       );
       await settle();
@@ -440,7 +454,71 @@ describe('useAndroidPendingPickerRecovery', () => {
     expect(mocks.readPickerLaunchContext).toHaveBeenCalledTimes(1);
     expect(mocks.consumeAndroidPendingPickerResult).toHaveBeenCalledTimes(1);
     expect(mocks.clearPickerLaunchContext).toHaveBeenCalledTimes(1);
-    expect(mocks.addCandidates).toHaveBeenCalledTimes(1);
+    expect(nonMatchingAdd).not.toHaveBeenCalled();
+    expect(matchingAdd).toHaveBeenCalledExactlyOnceWith([
+      { name: 'photo.jpg', uri: 'file:///photo.jpg' },
+    ]);
+  });
+
+  it('delivers a consumed result to a matching composer that mounts during consume', async () => {
+    mocks.userId = 'user-1';
+    mocks.readPickerLaunchContext.mockResolvedValue(makeContext());
+    let resolveConsume: (assets: { uri: string }[]) => void = () => undefined;
+    mocks.consumeAndroidPendingPickerResult.mockReturnValue(
+      new Promise<{ uri: string }[]>(resolve => {
+        resolveConsume = resolve;
+      })
+    );
+
+    const first = await mount();
+    await unmountRenderer(first);
+    const lateAdd = vi.fn();
+    await act(async () => {
+      trackRenderer(
+        TestRenderer.create(
+          createElement(Harness, {
+            surface: 'agent-new',
+            organizationId: null,
+            addCandidates: lateAdd,
+          })
+        )
+      );
+      await settle();
+    });
+    await act(async () => {
+      resolveConsume([{ uri: 'file:///photo.jpg' }]);
+      await settle();
+    });
+
+    expect(lateAdd).toHaveBeenCalledExactlyOnceWith([
+      { name: 'photo.jpg', uri: 'file:///photo.jpg' },
+    ]);
+    expect(mocks.clearPickerLaunchContext).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs a follow-up sweep for a composer that mounts while a failing recovery is in flight', async () => {
+    mocks.userId = 'user-1';
+    mocks.readPickerLaunchContext.mockResolvedValueOnce(makeContext()).mockResolvedValue(null);
+    mocks.consumeAndroidPendingPickerResult.mockResolvedValue([{ uri: 'file:///photo.jpg' }]);
+    const clearGate = Promise.withResolvers<undefined>();
+    mocks.clearPickerLaunchContext.mockReturnValueOnce(clearGate.promise);
+
+    const first = await mount();
+    expect(mocks.readPickerLaunchContext).toHaveBeenCalledTimes(1);
+    expect(mocks.clearPickerLaunchContext).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      trackRenderer(
+        TestRenderer.create(createElement(Harness, { surface: 'agent-chat', organizationId: null }))
+      );
+      await settle();
+    });
+    await act(async () => {
+      clearGate.reject(new Error('keychain unavailable'));
+      await settle();
+    });
+
+    expect(mocks.readPickerLaunchContext).toHaveBeenCalledTimes(2);
+    await unmountRenderer(first);
   });
 
   it('does not deliver a consumed result after the matching composer unmounts mid-recovery', async () => {
@@ -462,6 +540,24 @@ describe('useAndroidPendingPickerRecovery', () => {
 
     expect(mocks.addCandidates).not.toHaveBeenCalled();
     expect(mocks.clearPickerLaunchContext).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves the context untouched and retries after a null launch-context read', async () => {
+    mocks.userId = 'user-1';
+    mocks.readPickerLaunchContext.mockResolvedValueOnce(null).mockResolvedValue(makeContext());
+    mocks.consumeAndroidPendingPickerResult.mockResolvedValue([{ uri: 'file:///photo.jpg' }]);
+
+    await mount();
+    expect(mocks.consumeAndroidPendingPickerResult).not.toHaveBeenCalled();
+    expect(mocks.clearPickerLaunchContext).not.toHaveBeenCalled();
+
+    await act(async () => {
+      appStateListener?.('active');
+      await settle();
+    });
+    expect(mocks.consumeAndroidPendingPickerResult).toHaveBeenCalledTimes(1);
+    expect(mocks.clearPickerLaunchContext).toHaveBeenCalledTimes(1);
+    expect(mocks.addCandidates).toHaveBeenCalledTimes(1);
   });
 
   it('retries after a failed launch-context read without consuming', async () => {

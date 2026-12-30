@@ -395,7 +395,10 @@ export function useAgentAttachmentUpload(
   // is removed when the upload settles (in `startUpload`'s finally) or when a
   // cancel runs. The modern task cancels synchronously, so a handle returns void.
   const cancelHandlesRef = useRef(
-    new Map<string, { attempt: ProgressUploadAttempt; cancel: () => void }>()
+    new Map<
+      string,
+      { attempt: ProgressUploadAttempt; cancel: () => void; cancelTask: () => void }
+    >()
   );
   // The current upload attempt per attachment id. Progress queued for an older
   // attempt (removed, retried, reset, or replaced) is fenced by this map.
@@ -551,6 +554,16 @@ export function useAgentAttachmentUpload(
       const run = async (): Promise<UploadRunResult> => {
         const attempt: ProgressUploadAttempt = { id: attachment.id, active: true };
         const previousAttempt = activeAttemptsRef.current.get(attachment.id);
+        const previousHandle = cancelHandlesRef.current.get(attachment.id);
+        if (previousHandle) {
+          // Cancel the superseded task without deleting the file the new
+          // attempt is about to upload, and never orphan its task handle.
+          try {
+            previousHandle.cancelTask();
+          } catch {
+            // Best-effort: a failed cancel must not block the replacement.
+          }
+        }
         if (previousAttempt) {
           previousAttempt.active = false;
           pendingProgressRef.current.delete(previousAttempt);
@@ -568,13 +581,17 @@ export function useAgentAttachmentUpload(
         // returns.
         let cancelled = false;
         let task: { cancel: () => void } | undefined = undefined;
+        const cancelTask = () => {
+          cancelled = true;
+          retireAttempt(attempt);
+          task?.cancel();
+        };
         cancelHandlesRef.current.set(attachment.id, {
           attempt,
+          cancelTask,
           cancel: () => {
-            cancelled = true;
-            retireAttempt(attempt);
             try {
-              task?.cancel();
+              cancelTask();
             } finally {
               deleteCacheOwnedFile(attachment.localUri);
             }

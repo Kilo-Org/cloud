@@ -11,7 +11,12 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { InlineDeleteConfirmation } from '@/components/ui/inline-delete-confirmation';
 import { parseSkillsShSource } from '@kilocode/cloud-agent-profile/skills-sh';
-import { useProfileMutations, type ProfileSkill } from '@/hooks/useCloudAgentProfiles';
+import {
+  useProfileMutations,
+  type CreateProfileCustomSkillInput,
+  type CreateProfileCustomSkillsResult,
+  type ProfileSkill,
+} from '@/hooks/useCloudAgentProfiles';
 import { cn } from '@/lib/utils';
 import { SKILL_NAME_PATTERN } from '@kilocode/app-shared/agent-profile';
 import { extractSkillZip, MAX_COMPANION_FILES, parseSkillFrontmatter } from './skill-archive';
@@ -34,7 +39,7 @@ export function SkillsTab({ profileId, organizationId, skills, readOnly = false 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [dragDepth, setDragDepth] = useState(0);
   const [importing, setImporting] = useState(false);
-  const { createCustomSkill, deleteSkill, setSkillEnabled } = useProfileMutations({
+  const { createCustomSkills, deleteSkill, setSkillEnabled } = useProfileMutations({
     organizationId,
   });
   const isDragging = dragDepth > 0;
@@ -59,6 +64,10 @@ export function SkillsTab({ profileId, organizationId, skills, readOnly = false 
 
     setImporting(true);
     const existingNames = new Set(skills.map(s => s.name));
+    type DropOutcome =
+      | { fileName: string; skill: CreateProfileCustomSkillInput }
+      | { fileName: string; error: string };
+    const outcomes: DropOutcome[] = [];
     let succeeded = 0;
     try {
       for (const file of dropped) {
@@ -70,20 +79,53 @@ export function SkillsTab({ profileId, organizationId, skills, readOnly = false 
             'skill';
           const name = uniqueSkillName(baseSlug, existingNames);
           existingNames.add(name);
-          await createCustomSkill.mutateAsync({
+          outcomes.push({
+            fileName: file.name,
+            skill: {
+              name,
+              description: extracted.frontmatterDescription,
+              rawMarkdown: extracted.rawMarkdown,
+              files: extracted.fileCount > 0 ? extracted.files : undefined,
+            },
+          });
+        } catch (error) {
+          outcomes.push({
+            fileName: file.name,
+            error: error instanceof Error ? error.message : 'failed to import',
+          });
+        }
+      }
+
+      const batch = outcomes.flatMap(outcome => ('skill' in outcome ? [outcome.skill] : []));
+      let result: CreateProfileCustomSkillsResult | undefined;
+      let batchError: string | undefined;
+      if (batch.length > 0) {
+        try {
+          result = await createCustomSkills.mutateAsync({
             profileId,
             organizationId,
-            name,
-            description: extracted.frontmatterDescription,
-            rawMarkdown: extracted.rawMarkdown,
-            files: extracted.fileCount > 0 ? extracted.files : undefined,
+            skills: batch,
           });
-          toast.success(`Skill "${name}" added`);
-          succeeded += 1;
         } catch (error) {
-          toast.error(
-            `${file.name}: ${error instanceof Error ? error.message : 'failed to import'}`
-          );
+          batchError = error instanceof Error ? error.message : 'failed to import';
+        }
+      }
+
+      const createdNames = new Set(result?.created ?? []);
+      const failuresByName = new Map(
+        (result?.failures ?? []).map(failure => [failure.name, failure.message] as const)
+      );
+      for (const outcome of outcomes) {
+        if ('error' in outcome) {
+          toast.error(`${outcome.fileName}: ${outcome.error}`);
+        } else if (batchError !== undefined) {
+          toast.error(`${outcome.fileName}: ${batchError}`);
+        } else if (createdNames.has(outcome.skill.name)) {
+          toast.success(`Skill "${outcome.skill.name}" added`);
+          succeeded += 1;
+        } else {
+          const message = failuresByName.get(outcome.skill.name) ?? 'failed to import';
+          toast.error(`${outcome.fileName}: ${message}`);
         }
       }
     } finally {

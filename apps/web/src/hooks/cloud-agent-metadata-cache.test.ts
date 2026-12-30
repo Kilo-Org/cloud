@@ -694,6 +694,7 @@ function createProfileMutationClient(
   options: {
     failDeleteKeys?: readonly string[];
     failSetVars?: string;
+    failSkillNames?: readonly string[];
     holdDeletes?: boolean;
   } = {}
 ) {
@@ -714,6 +715,13 @@ function createProfileMutationClient(
             observer.error(new TRPCClientError<RootRouter>(options.failSetVars));
             return;
           }
+          if (
+            path === 'agentProfiles.createCustomSkill' &&
+            options.failSkillNames?.includes(input.name)
+          ) {
+            observer.error(new TRPCClientError<RootRouter>(`Could not create ${input.name}`));
+            return;
+          }
           const complete = () => {
             observer.next({ result: { data: { success: true } } });
             observer.complete();
@@ -731,14 +739,19 @@ function createProfileMutationClient(
 
 function expectedProfileInvalidationKeys(
   context: 'personal' | 'organization',
-  profileId: string
+  profileId: string,
+  collection: 'vars' | 'skills' = 'vars'
 ): unknown[] {
   const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+  const collectionKey = (organizationId: string | undefined) =>
+    collection === 'skills'
+      ? trpc.agentProfiles.skills.queryKey({ profileId, organizationId })
+      : trpc.agentProfiles.vars.queryKey({ profileId, organizationId });
   if (context === 'personal') {
     return [
       trpc.agentProfiles.get.queryKey({ profileId, organizationId: undefined }),
       trpc.agentProfiles.overview.queryKey({ profileId, organizationId: undefined }),
-      trpc.agentProfiles.vars.queryKey({ profileId, organizationId: undefined }),
+      collectionKey(undefined),
       trpc.agentProfiles.list.queryKey({ organizationId: undefined }),
       trpc.agentProfiles.listMetadata.queryKey({ organizationId: undefined }),
       trpc.agentProfiles.listCombined.queryKey(),
@@ -748,7 +761,7 @@ function expectedProfileInvalidationKeys(
   return [
     trpc.agentProfiles.get.queryKey({ profileId, organizationId: 'org-1' }),
     trpc.agentProfiles.overview.queryKey({ profileId, organizationId: 'org-1' }),
-    trpc.agentProfiles.vars.queryKey({ profileId, organizationId: 'org-1' }),
+    collectionKey('org-1'),
     trpc.agentProfiles.listCombined.queryKey(),
     trpc.agentProfiles.listCombinedMetadata.queryKey(),
     trpc.agentProfiles.list.queryKey({ organizationId: 'org-1' }),
@@ -1034,6 +1047,109 @@ it('does not issue network secret RPCs or invalidations when there are no change
   expect(calls).toHaveLength(0);
   expect(invalidate).not.toHaveBeenCalled();
 });
+
+it.each(['personal', 'organization'] as const)(
+  'batches custom skill creation and invalidates the skills cache once in %s context',
+  async context => {
+    const { client, calls } = createProfileMutationClient({ failSkillNames: ['broken'] });
+    trpcClient = client;
+    const keys: unknown[] = [];
+    jest.spyOn(queryClient, 'invalidateQueries').mockImplementation((filters = {}) => {
+      keys.push(filters.queryKey);
+      return Promise.resolve();
+    });
+    let create: (() => Promise<unknown>) | undefined;
+    renderHook(() => {
+      const mutations =
+        context === 'personal'
+          ? useProfileMutations()
+          : useCombinedProfileMutations({ organizationId: 'org-1' });
+      create = () =>
+        mutations.createCustomSkills.mutateAsync({
+          profileId: 'profile-1',
+          ...(context === 'organization' ? { organizationId: 'org-1' } : {}),
+          skills: [
+            { name: 'first-skill', rawMarkdown: '# First' },
+            { name: 'broken', rawMarkdown: '# Broken' },
+            {
+              name: 'second-skill',
+              rawMarkdown: '# Second',
+              files: { 'notes.txt': 'hello' },
+            },
+          ],
+        });
+    });
+    if (!create) throw new Error('Custom skills mutation was not registered');
+
+    await expect(create()).resolves.toEqual({
+      created: ['first-skill', 'second-skill'],
+      failures: [{ name: 'broken', message: 'Could not create broken' }],
+    });
+    expect(calls.map(call => call.path)).toEqual([
+      'agentProfiles.createCustomSkill',
+      'agentProfiles.createCustomSkill',
+      'agentProfiles.createCustomSkill',
+    ]);
+    const owner = context === 'organization' ? { organizationId: 'org-1' } : {};
+    expect(calls[0]?.input).toMatchObject({
+      profileId: 'profile-1',
+      ...owner,
+      name: 'first-skill',
+      rawMarkdown: '# First',
+    });
+    expect(calls[2]?.input).toMatchObject({
+      profileId: 'profile-1',
+      ...owner,
+      name: 'second-skill',
+      rawMarkdown: '# Second',
+      files: { 'notes.txt': 'hello' },
+    });
+    expect(keys).toEqual(expectedProfileInvalidationKeys(context, 'profile-1', 'skills'));
+  }
+);
+
+it.each(['personal', 'organization'] as const)(
+  'skips profile invalidation when every custom skill creation fails in %s context',
+  async context => {
+    const { client, calls } = createProfileMutationClient({
+      failSkillNames: ['first-skill', 'second-skill'],
+    });
+    trpcClient = client;
+    const invalidate = jest
+      .spyOn(queryClient, 'invalidateQueries')
+      .mockImplementation(() => Promise.resolve());
+    let create: (() => Promise<unknown>) | undefined;
+    renderHook(() => {
+      const mutations =
+        context === 'personal'
+          ? useProfileMutations()
+          : useCombinedProfileMutations({ organizationId: 'org-1' });
+      create = () =>
+        mutations.createCustomSkills.mutateAsync({
+          profileId: 'profile-1',
+          ...(context === 'organization' ? { organizationId: 'org-1' } : {}),
+          skills: [
+            { name: 'first-skill', rawMarkdown: '# First' },
+            { name: 'second-skill', rawMarkdown: '# Second' },
+          ],
+        });
+    });
+    if (!create) throw new Error('Custom skills mutation was not registered');
+
+    await expect(create()).resolves.toEqual({
+      created: [],
+      failures: [
+        { name: 'first-skill', message: 'Could not create first-skill' },
+        { name: 'second-skill', message: 'Could not create second-skill' },
+      ],
+    });
+    expect(calls.map(call => call.path)).toEqual([
+      'agentProfiles.createCustomSkill',
+      'agentProfiles.createCustomSkill',
+    ]);
+    expect(invalidate).not.toHaveBeenCalled();
+  }
+);
 
 it('creates profile mutation observers lazily only for accessed keys', () => {
   const setOptions = jest.spyOn(MutationObserver.prototype, 'setOptions');
@@ -1748,6 +1864,87 @@ it('patches caches for the update input organization', async () => {
     'Renamed personal',
   ]);
 });
+
+it.each([
+  { name: 'personal', organizationId: undefined },
+  { name: 'organization', organizationId: updateOrgId },
+] as const)(
+  'patches skill enabled flags in cached profile queries without invalidating in $name context',
+  async ({ organizationId }) => {
+    const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+    const skillsKey = trpc.agentProfiles.skills.queryKey({
+      profileId: updateProfileId,
+      organizationId,
+    });
+    const detailsKey = trpc.agentProfiles.get.queryKey({
+      profileId: updateProfileId,
+      organizationId,
+    });
+    const firstSkill = {
+      id: '00000000-0000-4000-8000-000000000011',
+      name: 'first-skill',
+      description: null,
+      sourceType: 'custom' as const,
+      sourceUrl: null,
+      rawMarkdown: '# First',
+      files: { 'notes.txt': 'first' },
+      enabled: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const secondSkill = {
+      ...firstSkill,
+      id: '00000000-0000-4000-8000-000000000012',
+      name: 'second-skill',
+      rawMarkdown: '# Second',
+      files: { 'notes.txt': 'second' },
+    };
+    const skillsData = [firstSkill, secondSkill];
+    const detailsData = {
+      ...detailsProfile(updateProfileId, 'Profile', 'Description'),
+      skills: skillsData,
+    };
+    queryClient.setQueryData(skillsKey, skillsData);
+    queryClient.setQueryData(detailsKey, detailsData);
+    const invalidate = jest.spyOn(queryClient, 'invalidateQueries');
+
+    let toggle: ((enabled: boolean) => Promise<unknown>) | undefined;
+    renderHook(() => {
+      const mutations =
+        organizationId === undefined
+          ? useProfileMutations()
+          : useCombinedProfileMutations({ organizationId: updateOrgId });
+      toggle = enabled =>
+        mutations.setSkillEnabled.mutateAsync({
+          profileId: updateProfileId,
+          organizationId,
+          skillId: firstSkill.id,
+          enabled,
+        });
+    });
+    if (!toggle) throw new Error('Skill enabled mutation was not registered');
+
+    await toggle(false);
+
+    expect(invalidate).not.toHaveBeenCalled();
+    const updatedSkills = queryClient.getQueryData<any[]>(skillsKey);
+    expect(updatedSkills).not.toBe(skillsData);
+    expect(updatedSkills?.[0]).toMatchObject({ id: firstSkill.id, enabled: false });
+    expect(updatedSkills?.[0]).not.toBe(firstSkill);
+    expect(updatedSkills?.[1]).toBe(secondSkill);
+
+    const updatedDetails = queryClient.getQueryData<any>(detailsKey);
+    expect(updatedDetails).not.toBe(detailsData);
+    expect(updatedDetails.skills[0]).toMatchObject({ id: firstSkill.id, enabled: false });
+    expect(updatedDetails.skills[1]).toBe(secondSkill);
+    expect(updatedDetails.vars).toBe(detailsData.vars);
+
+    await toggle(false);
+    expect(invalidate).not.toHaveBeenCalled();
+    expect(queryClient.getQueryData<any[]>(skillsKey)).toBe(updatedSkills);
+    expect(queryClient.getQueryData<any>(detailsKey)).toBe(updatedDetails);
+  }
+);
 
 it('does not populate uncached queries when updating a profile', async () => {
   const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });

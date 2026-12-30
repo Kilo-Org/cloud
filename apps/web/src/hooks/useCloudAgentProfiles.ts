@@ -438,6 +438,41 @@ type RepoBindingCacheRow = {
   profileName: string;
 };
 
+function patchSkillEnabledList<T extends Pick<ProfileSkill, 'id' | 'enabled'>>(
+  skills: T[],
+  skillId: string,
+  enabled: boolean
+): T[] {
+  let changed = false;
+  const patched = skills.map(skill => {
+    if (skill.id !== skillId || skill.enabled === enabled) return skill;
+    changed = true;
+    return { ...skill, enabled };
+  });
+  return changed ? patched : skills;
+}
+
+function patchCachedSkillEnabled(
+  queryClient: QueryClient,
+  trpc: ReturnType<typeof useTRPC>,
+  variables: { profileId: string; organizationId?: string; skillId: string; enabled: boolean }
+) {
+  const { profileId, organizationId, skillId, enabled } = variables;
+  patchCachedQueryData<ProfileSkill[]>(
+    queryClient,
+    trpc.agentProfiles.skills.queryKey({ profileId, organizationId }),
+    data => patchSkillEnabledList(data, skillId, enabled)
+  );
+  patchCachedQueryData<ProfileDetails>(
+    queryClient,
+    trpc.agentProfiles.get.queryKey({ profileId, organizationId }),
+    data => {
+      const skills = patchSkillEnabledList(data.skills, skillId, enabled);
+      return skills === data.skills ? data : { ...data, skills };
+    }
+  );
+}
+
 function patchCachedProfileUpdate(
   queryClient: QueryClient,
   trpc: ReturnType<typeof useTRPC>,
@@ -517,6 +552,66 @@ const NETWORK_SECRET_FALLBACK_FAILURE = 'Could not save this network secret.';
 
 function networkSecretErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : NETWORK_SECRET_FALLBACK_FAILURE;
+}
+
+export type CreateProfileCustomSkillInput = {
+  name: string;
+  description?: string;
+  rawMarkdown: string;
+  files?: Record<string, string>;
+};
+
+export type CreateProfileCustomSkillsInput = {
+  profileId: string;
+  organizationId?: string;
+  skills: readonly CreateProfileCustomSkillInput[];
+};
+
+export type CreateProfileCustomSkillsFailure = {
+  name: string;
+  message: string;
+};
+
+export type CreateProfileCustomSkillsResult = {
+  created: string[];
+  failures: CreateProfileCustomSkillsFailure[];
+};
+
+const CUSTOM_SKILL_FALLBACK_FAILURE = 'failed to import';
+
+/**
+ * Creates a batch of custom skills for a profile, preserving partial success so a single
+ * invalid archive or server error does not abort the other skills in the batch.
+ */
+export async function createProfileCustomSkills(
+  trpcClient: ProfileTrpcClient,
+  input: CreateProfileCustomSkillsInput
+): Promise<CreateProfileCustomSkillsResult> {
+  const settled = await Promise.allSettled(
+    input.skills.map(skill =>
+      trpcClient.agentProfiles.createCustomSkill.mutate({
+        profileId: input.profileId,
+        organizationId: input.organizationId,
+        ...skill,
+      })
+    )
+  );
+  const created: string[] = [];
+  const failures: CreateProfileCustomSkillsFailure[] = [];
+  settled.forEach((result, index) => {
+    const skill = input.skills[index];
+    if (!skill) return;
+    if (result.status === 'fulfilled') {
+      created.push(skill.name);
+    } else {
+      failures.push({
+        name: skill.name,
+        message:
+          result.reason instanceof Error ? result.reason.message : CUSTOM_SKILL_FALLBACK_FAILURE,
+      });
+    }
+  });
+  return { created, failures };
 }
 
 /**
@@ -763,6 +858,22 @@ function createProfileMutationBuilders(getOptions: () => ProfileMutationCoreOpti
         },
       });
     },
+    createCustomSkills: () => {
+      const { trpcClient, invalidateProfile } = getOptions();
+      return {
+        mutationFn: (variables: CreateProfileCustomSkillsInput) =>
+          createProfileCustomSkills(trpcClient, variables),
+        onSuccess: async (result, variables) => {
+          if (result.created.length === 0) return;
+          await invalidateProfile(variables.profileId, variables.organizationId, ['skills']);
+        },
+      } satisfies UseMutationOptions<
+        CreateProfileCustomSkillsResult,
+        DefaultError,
+        CreateProfileCustomSkillsInput,
+        unknown
+      >;
+    },
     createSkillsShSkill: () => {
       const { trpc, invalidateProfile } = getOptions();
       return trpc.agentProfiles.createSkillsShSkill.mutationOptions({
@@ -788,10 +899,10 @@ function createProfileMutationBuilders(getOptions: () => ProfileMutationCoreOpti
       });
     },
     setSkillEnabled: () => {
-      const { trpc, invalidateProfile } = getOptions();
+      const { queryClient, trpc } = getOptions();
       return trpc.agentProfiles.setSkillEnabled.mutationOptions({
-        onSuccess: async (_data, variables) => {
-          await invalidateProfile(variables.profileId, variables.organizationId, ['skills']);
+        onSuccess: (_data, variables) => {
+          patchCachedSkillEnabled(queryClient, trpc, variables);
         },
       });
     },
@@ -1096,6 +1207,9 @@ function useProfileMutationsCore(options: ProfileMutationCoreOptions): ProfileMu
     },
     get createCustomSkill() {
       return getProfileMutation(registry, 'createCustomSkill');
+    },
+    get createCustomSkills() {
+      return getProfileMutation(registry, 'createCustomSkills');
     },
     get createSkillsShSkill() {
       return getProfileMutation(registry, 'createSkillsShSkill');

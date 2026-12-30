@@ -1,7 +1,13 @@
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { canonicalizeStoredActivityTokens, widgetRetirementSession } from './activity-token-store';
+import {
+  canonicalizeLoadedActivityTokens,
+  canonicalizeStoredActivityTokens,
+  loadStoredActivityTokenRows,
+  widgetOwnershipAllows,
+  widgetRetirementSession,
+} from './activity-token-store';
 
 const dialect = new PgDialect();
 
@@ -34,12 +40,14 @@ function fakeTx(rows: StoredRow[], options: { scanLimit?: number } = {}) {
   const updates: Array<{ id: string; token: string; operationSequence: number }> = [];
   const updateSql: string[] = [];
   const events: string[] = [];
+  const limits: number[] = [];
   let selects = 0;
   const tx = {
     select: () => ({
       from: () => ({
         where: () => ({
           limit: async (limit: number) => {
+            limits.push(limit);
             selects += 1;
             if (selects === 1) {
               return stored.slice(0, Math.min(limit, options.scanLimit ?? limit));
@@ -92,6 +100,8 @@ function fakeTx(rows: StoredRow[], options: { scanLimit?: number } = {}) {
     updates,
     updateSql,
     events,
+    limits,
+    selectCount: () => selects,
   };
 }
 
@@ -786,5 +796,292 @@ describe('canonicalizeStoredActivityTokens', () => {
 
     expect(events).toEqual(['delete', 'update']);
     expect(remaining).toEqual([expect.objectContaining({ id: 'grant-row', token: TOKEN })]);
+  });
+});
+
+describe('loadStoredActivityTokenRows', () => {
+  it('distinguishes complete scans from scans beyond the 10,000-row limit', async () => {
+    const atLimit = Array.from({ length: 10_000 }, (_, index) =>
+      storedRow({ id: `row-${index}`, token: TOKEN, updatedAt: null })
+    );
+    const complete = await loadStoredActivityTokenRows(fakeTx(atLimit).tx, TOKEN);
+    expect(complete.complete).toBe(true);
+    expect(complete.rows).toHaveLength(10_000);
+
+    const overLimit = Array.from({ length: 10_001 }, (_, index) =>
+      storedRow({ id: `row-${index}`, token: TOKEN, updatedAt: null })
+    );
+    const truncatedTx = fakeTx(overLimit);
+    const truncated = await loadStoredActivityTokenRows(truncatedTx.tx, TOKEN);
+    expect(truncated.complete).toBe(false);
+    expect(truncated.rows).toHaveLength(10_000);
+    expect(truncatedTx.limits).toEqual([10_001]);
+  });
+});
+
+describe('canonicalizeLoadedActivityTokens', () => {
+  it('canonicalizes a complete scan without extra selects and reports post-canonicalization survivors', async () => {
+    const rows = [
+      storedRow({
+        id: 'retirement-row',
+        userId: 'account-b',
+        kind: 'ios_widget',
+        token: TOKEN.toUpperCase(),
+        sessionId: widgetRetirementSession('account-b'),
+        retiredAt: '2026-11-28T00:00:02.000Z',
+        operationSequence: 5,
+        updatedAt: '2026-11-28T00:00:02.000Z',
+      }),
+      storedRow({
+        id: 'duplicate-row',
+        userId: 'account-b',
+        kind: 'ios_widget',
+        token: TOKEN,
+        sessionId: widgetRetirementSession('account-b'),
+        retiredAt: '2026-11-28T00:00:01.000Z',
+        operationSequence: 2,
+        updatedAt: '2026-11-28T00:00:01.000Z',
+      }),
+    ];
+    const { tx, rows: remaining, selectCount } = fakeTx(rows);
+    const loaded = await loadStoredActivityTokenRows(tx, TOKEN);
+    const selectsAfterLoad = selectCount();
+
+    const result = await canonicalizeLoadedActivityTokens(tx, TOKEN, loaded, {
+      foldWidgetSessions: true,
+      widgetRetirementUserId: 'account-b',
+    });
+
+    expect(selectCount()).toBe(selectsAfterLoad);
+    expect(result.foldedCount).toBe(2);
+    expect(result.survivors).toEqual([
+      expect.objectContaining({
+        id: 'retirement-row',
+        token: TOKEN,
+        sessionId: null,
+        operationSequence: 5,
+      }),
+    ]);
+    expect(remaining).toEqual([
+      expect.objectContaining({
+        id: 'retirement-row',
+        token: TOKEN,
+        sessionId: null,
+        operationSequence: 5,
+      }),
+    ]);
+  });
+
+  it('checks null-session occupancy from the full unfiltered loaded rows without extra selects', async () => {
+    const rows = [
+      storedRow({
+        id: 'retirement-row',
+        userId: 'account-b',
+        kind: 'ios_widget',
+        token: TOKEN.toUpperCase(),
+        sessionId: widgetRetirementSession('account-b'),
+        retiredAt: '2026-11-28T00:00:02.000Z',
+        operationSequence: 5,
+      }),
+      storedRow({
+        id: 'null-row',
+        userId: 'account-c',
+        kind: 'ios_widget',
+        token: TOKEN,
+        sessionId: null,
+        operationSequence: 1,
+      }),
+    ];
+    const { tx, selectCount } = fakeTx(rows);
+    const loaded = await loadStoredActivityTokenRows(tx, TOKEN);
+    const selectsAfterLoad = selectCount();
+
+    const result = await canonicalizeLoadedActivityTokens(tx, TOKEN, loaded, {
+      userId: 'account-b',
+      kind: 'ios_widget',
+      foldWidgetSessions: true,
+      widgetRetirementUserId: 'account-b',
+    });
+
+    expect(selectCount()).toBe(selectsAfterLoad);
+    expect(result.foldedCount).toBe(1);
+    expect(result.survivors).toEqual([
+      expect.objectContaining({
+        id: 'retirement-row',
+        token: TOKEN,
+        sessionId: widgetRetirementSession('account-b'),
+      }),
+    ]);
+  });
+
+  it('falls back to targeted selects when the loaded scan is truncated', async () => {
+    const rows = [
+      storedRow({
+        id: 'retirement-row',
+        userId: 'account-b',
+        kind: 'ios_widget',
+        token: TOKEN.toUpperCase(),
+        sessionId: widgetRetirementSession('account-b'),
+        retiredAt: '2026-11-28T00:00:02.000Z',
+        operationSequence: 5,
+      }),
+      storedRow({
+        id: 'null-row',
+        userId: 'account-c',
+        kind: 'ios_widget',
+        token: TOKEN,
+        sessionId: null,
+        operationSequence: 1,
+      }),
+    ];
+    const { tx, selectCount } = fakeTx(rows);
+
+    const result = await canonicalizeLoadedActivityTokens(
+      tx,
+      TOKEN,
+      { rows: [], complete: false },
+      {
+        foldWidgetSessions: true,
+        widgetRetirementUserId: 'account-b',
+      }
+    );
+
+    expect(selectCount()).toBe(2);
+    expect(result.survivors).toEqual([
+      expect.objectContaining({
+        id: 'retirement-row',
+        sessionId: widgetRetirementSession('account-b'),
+      }),
+      expect.objectContaining({ id: 'null-row', sessionId: null }),
+    ]);
+  });
+});
+
+describe('widgetOwnershipAllows', () => {
+  const row = (values: Partial<StoredRow>) => ({
+    grantId: null,
+    grantRevision: null,
+    retiredAt: null,
+    operationSequence: 3,
+    ...values,
+  });
+
+  it('matches SQL coalesce semantics for legacy grants', () => {
+    expect(widgetOwnershipAllows(row({ operationSequence: 3 }), null, null, 3, 'claim')).toBe(true);
+    expect(widgetOwnershipAllows(row({ grantId: 'grant-row' }), null, null, 3, 'claim')).toBe(
+      false
+    );
+    expect(widgetOwnershipAllows(row({ operationSequence: 4 }), null, null, 3, 'retire')).toBe(
+      false
+    );
+    expect(
+      widgetOwnershipAllows(
+        row({ grantId: 'grant-row', operationSequence: 1 }),
+        null,
+        null,
+        3,
+        'claim'
+      )
+    ).toBe(false);
+  });
+
+  it('matches SQL coalesce semantics for claim and retire sequence ordering', () => {
+    expect(widgetOwnershipAllows(row({ operationSequence: 3 }), 'grant-a', 2, 3, 'claim')).toBe(
+      true
+    );
+    expect(
+      widgetOwnershipAllows(
+        row({
+          grantId: 'grant-a',
+          operationSequence: 3,
+          retiredAt: '2026-11-28T00:00:00.000Z',
+        }),
+        'grant-a',
+        2,
+        3,
+        'claim'
+      )
+    ).toBe(false);
+    expect(
+      widgetOwnershipAllows(
+        row({
+          grantId: 'grant-a',
+          operationSequence: 4,
+          retiredAt: '2026-11-28T00:00:00.000Z',
+        }),
+        'grant-a',
+        2,
+        3,
+        'claim'
+      )
+    ).toBe(false);
+    expect(
+      widgetOwnershipAllows(
+        row({
+          grantId: 'grant-a',
+          operationSequence: 4,
+          retiredAt: '2026-11-28T00:00:00.000Z',
+        }),
+        'grant-a',
+        2,
+        3,
+        'retire'
+      )
+    ).toBe(false);
+    expect(
+      widgetOwnershipAllows(
+        row({
+          grantId: 'grant-a',
+          operationSequence: 3,
+          retiredAt: '2026-11-28T00:00:00.000Z',
+        }),
+        'grant-a',
+        2,
+        3,
+        'retire'
+      )
+    ).toBe(true);
+  });
+
+  it('matches SQL coalesce semantics for grant revisions and unknown grants', () => {
+    expect(widgetOwnershipAllows(row({ grantId: 'grant-a' }), 'grant-a', null, 3, 'retire')).toBe(
+      true
+    );
+    expect(
+      widgetOwnershipAllows(
+        row({ grantId: 'grant-b', grantRevision: 4 }),
+        'grant-a',
+        null,
+        3,
+        'retire'
+      )
+    ).toBe(false);
+    expect(
+      widgetOwnershipAllows(
+        row({ grantId: 'grant-b', grantRevision: 4 }),
+        'grant-a',
+        4,
+        3,
+        'retire'
+      )
+    ).toBe(false);
+    expect(
+      widgetOwnershipAllows(
+        row({ grantId: 'grant-b', grantRevision: 4 }),
+        'grant-a',
+        5,
+        3,
+        'retire'
+      )
+    ).toBe(true);
+    expect(
+      widgetOwnershipAllows(
+        row({ grantId: 'grant-b', grantRevision: null }),
+        'grant-a',
+        0,
+        3,
+        'retire'
+      )
+    ).toBe(true);
   });
 });

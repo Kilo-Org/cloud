@@ -222,7 +222,7 @@ describe('ServiceAccountCredentialsPanel', () => {
     });
   });
 
-  it('requests bot keys and OIDC policies filtered by the panel bot user', async () => {
+  it('requests organization-wide bot keys and OIDC policies for shared sibling panels', async () => {
     mount();
     act(() => button('API Keys (kilo_bot_)')?.click());
     await flush();
@@ -230,11 +230,12 @@ describe('ServiceAccountCredentialsPanel', () => {
     await flush();
 
     const urls = requests('GET').map(request => request.url);
-    expect(urls).toContain('/api/organizations/org_123/bot-keys?bot_user_id=bot_123');
-    expect(urls).toContain('/api/organizations/org_123/oidc-policies?bot_user_id=bot_123');
+    expect(urls).toContain('/api/organizations/org_123/bot-keys');
+    expect(urls).toContain('/api/organizations/org_123/oidc-policies');
+    expect(urls.every(url => !url.includes('bot_user_id='))).toBe(true);
   });
 
-  it('filters unfiltered legacy responses to the panel bot user', async () => {
+  it('slices org-wide responses to the panel bot user', async () => {
     mockFetch.mockImplementation(async _url => ({
       ok: true,
       status: 200,
@@ -663,6 +664,7 @@ describe('ServiceAccountCredentialsPanel', () => {
         ((init as { method?: string } | undefined)?.method ?? 'GET') === 'GET'
     );
     expect(keyGets).toHaveLength(1);
+    expect(String(keyGets[0]![0])).toBe('/api/organizations/org_123/bot-keys');
     const keyInit = keyGets[0]![1] as { cache?: string; signal?: AbortSignal };
     expect(keyInit.cache).toBe('no-store');
     expect(keyInit.signal).toBeInstanceOf(AbortSignal);
@@ -682,6 +684,7 @@ describe('ServiceAccountCredentialsPanel', () => {
 
     const policyGets = requests('GET').filter(request => request.url.includes('/oidc-policies'));
     expect(policyGets).toHaveLength(1);
+    expect(policyGets[0]?.url).toBe('/api/organizations/org_123/oidc-policies');
     expect(panel(0).textContent).toContain('Policy A');
     expect(panel(0).textContent).not.toContain('Policy B');
     expect(panel(1).textContent).toContain('Policy B');
@@ -1511,6 +1514,107 @@ describe('ServiceAccountCredentialsPanel', () => {
     expect(m.container.textContent).toContain('Your session changed.');
     expect(m.container.textContent).toContain('Reload page');
     expect(m.container.textContent).not.toContain('No active bot keys bound');
+  });
+
+  it('clears the submitting key state when the session changes mid-mint', async () => {
+    const pending = Promise.withResolvers<{
+      ok: boolean;
+      status: number;
+      json: () => Promise<unknown>;
+    }>();
+    mockFetch.mockImplementation(async (url, init) => {
+      const method = (init as { method?: string } | undefined)?.method ?? 'GET';
+      if (method === 'POST') return pending.promise;
+      return { ok: true, status: 200, json: async () => ({ keys: [], policies: [] }) };
+    });
+
+    const m = mount();
+    act(() => button('API Keys (kilo_bot_)')?.click());
+    await flush();
+    setInputValue(input('sa-key-name-'), 'prod-worker');
+    submitForm();
+    await flush();
+    expect(button('Minting...', panel(0))?.disabled).toBe(true);
+
+    await act(async () => {
+      m.root.render(
+        createElement(
+          QueryClientProvider,
+          { client: m.client },
+          createElement(
+            'div',
+            { key: 0, 'data-panel': '0' },
+            createElement(ServiceAccountCredentialsPanel, {
+              ...BASE_PANEL_PROPS,
+              sessionRef: 'session_other',
+            })
+          )
+        )
+      );
+    });
+    await flush();
+
+    const mintButton = button('Mint Bot Key', panel(0));
+    expect(mintButton).toBeDefined();
+    expect(mintButton?.disabled).toBe(false);
+    expect(panel(0).textContent).not.toContain('Minting...');
+
+    await act(async () => {
+      pending.resolve({ ok: false, status: 500, json: async () => ({}) });
+      await pending.promise;
+    });
+    await flush();
+  });
+
+  it('clears the submitting policy state when the organization changes mid-create', async () => {
+    const pending = Promise.withResolvers<{
+      ok: boolean;
+      status: number;
+      json: () => Promise<unknown>;
+    }>();
+    mockFetch.mockImplementation(async (url, init) => {
+      const method = (init as { method?: string } | undefined)?.method ?? 'GET';
+      if (method === 'POST') return pending.promise;
+      return { ok: true, status: 200, json: async () => ({ keys: [], policies: [] }) };
+    });
+
+    const m = mount();
+    act(() => button('OIDC Trust Policies')?.click());
+    await flush();
+    setInputValue(input('sa-oidc-name-'), 'prod-deploy-ci');
+    setInputValue(input('sa-oidc-sub-'), 'repo:acme/app:ref:refs/heads/main');
+    submitForm();
+    await flush();
+    expect(button('Adding Policy...', panel(0))?.disabled).toBe(true);
+
+    await act(async () => {
+      m.root.render(
+        createElement(
+          QueryClientProvider,
+          { client: m.client },
+          createElement(
+            'div',
+            { key: 0, 'data-panel': '0' },
+            createElement(ServiceAccountCredentialsPanel, {
+              ...BASE_PANEL_PROPS,
+              organizationId: 'org_456',
+            })
+          )
+        )
+      );
+    });
+    await flush();
+
+    const addButton = button('Add OIDC Trust Policy', panel(0));
+    expect(addButton).toBeDefined();
+    expect(addButton?.disabled).toBe(false);
+    expect(panel(0).textContent).not.toContain('Adding Policy...');
+
+    await act(async () => {
+      pending.resolve({ ok: false, status: 500, json: async () => ({}) });
+      await pending.promise;
+    });
+    await flush();
   });
 
   it('shows a stale session reload state instead of empty lists after bfcache restore', async () => {

@@ -232,15 +232,9 @@ async function readResponseError(res: Response): Promise<{ code?: string; refusa
   };
 }
 
-async function fetchOrgBotKeys(
-  organizationId: string,
-  botUserId: string,
-  sessionRef: string,
-  signal?: AbortSignal
-) {
+async function fetchOrgBotKeys(organizationId: string, sessionRef: string, signal?: AbortSignal) {
   try {
-    const params = new URLSearchParams({ bot_user_id: botUserId });
-    const res = await fetch(`/api/organizations/${organizationId}/bot-keys?${params.toString()}`, {
+    const res = await fetch(`/api/organizations/${organizationId}/bot-keys`, {
       cache: 'no-store',
       headers: { [CREDENTIAL_SESSION_HEADER]: sessionRef },
       signal,
@@ -262,20 +256,15 @@ async function fetchOrgBotKeys(
 
 async function fetchOrgOidcPolicies(
   organizationId: string,
-  botUserId: string,
   sessionRef: string,
   signal?: AbortSignal
 ) {
   try {
-    const params = new URLSearchParams({ bot_user_id: botUserId });
-    const res = await fetch(
-      `/api/organizations/${organizationId}/oidc-policies?${params.toString()}`,
-      {
-        cache: 'no-store',
-        headers: { [CREDENTIAL_SESSION_HEADER]: sessionRef },
-        signal,
-      }
-    );
+    const res = await fetch(`/api/organizations/${organizationId}/oidc-policies`, {
+      cache: 'no-store',
+      headers: { [CREDENTIAL_SESSION_HEADER]: sessionRef },
+      signal,
+    });
     if (!res.ok) {
       const { code, refusal } = await readResponseError(res);
       throw new CredentialFetchError(
@@ -413,7 +402,7 @@ export function ServiceAccountCredentialsPanel({
       if (!sessionRef) {
         throw new CredentialFetchError('Sign in again to view or mint organization bot keys.');
       }
-      return fetchOrgBotKeys(organizationId, botUserId, sessionRef, signal);
+      return fetchOrgBotKeys(organizationId, sessionRef, signal);
     },
   });
   const policiesQuery = useQuery({
@@ -426,13 +415,15 @@ export function ServiceAccountCredentialsPanel({
       if (!sessionRef) {
         throw new CredentialFetchError('Sign in again to view or manage OIDC trust policies.');
       }
-      return fetchOrgOidcPolicies(organizationId, botUserId, sessionRef, signal);
+      return fetchOrgOidcPolicies(organizationId, sessionRef, signal);
     },
   });
 
   useEffect(() => {
     setAuthFailure(null);
     setReauthMode('none');
+    setSubmittingKey(false);
+    setSubmittingPolicy(false);
   }, [organizationId, sessionRef]);
 
   useEffect(() => {

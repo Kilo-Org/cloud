@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "પ્રોવાઇડર ભૂલ",
     "metadataFailureTool": "ટૂલ ભૂલ",
     "metadataStopped": "છેલ્લો ટર્ન અટકાવાયો",
-    "metadataFailureOther": "અનિર્દિષ્ટ ભૂલ"
+    "metadataFailureOther": "અનિર્દિષ્ટ ભૂલ",
+    "capped": "સૌથી તાજેતરના રિપોર્ટ દર્શાવવામાં આવે છે."
   },
   "systemSearch": {
     "couldNotOpenResult": "આ શોધ પરિણામ ખોલી શકાયું નહીં"

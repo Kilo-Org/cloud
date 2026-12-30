@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "provayder xətası",
     "metadataFailureTool": "alət xətası",
     "metadataStopped": "Son tur dayandırıldı",
-    "metadataFailureOther": "müəyyən edilməmiş xəta"
+    "metadataFailureOther": "müəyyən edilməmiş xəta",
+    "capped": "Ən son hesabatlar göstərilir."
   },
   "systemSearch": {
     "couldNotOpenResult": "Bu axtarış nəticəsi açılmadı"

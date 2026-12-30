@@ -68,6 +68,15 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
     await Promise.resolve();
     kv.entries.delete(`${scope}:${key}`);
   },
+  removeKeyPrefix: async (scope: string, prefix: string) => {
+    await Promise.resolve();
+    const fullPrefix = `${scope}:${prefix}`;
+    for (const key of kv.entries.keys()) {
+      if (key.startsWith(fullPrefix)) {
+        kv.entries.delete(key);
+      }
+    }
+  },
   removeItemIfValue: async (scope: string, key: string, value: string) => {
     await Promise.resolve();
     if (kv.entries.get(`${scope}:${key}`) !== value) {

@@ -76,21 +76,31 @@ function Consumer({ onRender }: { onRender: (value: PendingReviewValue) => void 
 function mountProvider(options: { userId?: string; draftEntityKey?: string }): {
   renderer: TestRenderer.ReactTestRenderer | undefined;
   renders: PendingReviewValue[];
+  update: (next: { userId?: string; draftEntityKey?: string }) => void;
 } {
   const renders: PendingReviewValue[] = [];
   let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
+  const element = (current: { userId?: string; draftEntityKey?: string }) => (
+    <PendingReviewProvider userId={current.userId} draftEntityKey={current.draftEntityKey}>
+      <Consumer
+        onRender={value => {
+          renders.push(value);
+        }}
+      />
+    </PendingReviewProvider>
+  );
   act(() => {
-    renderer = TestRenderer.create(
-      <PendingReviewProvider userId={options.userId} draftEntityKey={options.draftEntityKey}>
-        <Consumer
-          onRender={value => {
-            renders.push(value);
-          }}
-        />
-      </PendingReviewProvider>
-    );
+    renderer = TestRenderer.create(element(options));
   });
-  return { renderer, renders };
+  return {
+    renderer,
+    renders,
+    update: next => {
+      act(() => {
+        renderer?.update(element(next));
+      });
+    },
+  };
 }
 
 function latest(renders: PendingReviewValue[]): PendingReviewValue {
@@ -571,6 +581,66 @@ describe('PendingReviewProvider persistence', () => {
     await flushMicrotasks();
     expect(latest(renders).items).toEqual([ITEM_B]);
     expect(draftsMock.saveDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears the previous account queue when the identity changes in place', async () => {
+    draftsMock.loadDraft.mockResolvedValue([ITEM_A]);
+    const { renders, update } = mountProvider({
+      userId: 'u1',
+      draftEntityKey: 'pr-review:acme/kilo#42',
+    });
+    await flushMicrotasks();
+    expect(latest(renders).items).toEqual([ITEM_A]);
+    expect(latest(renders).hydrated).toBe(true);
+
+    draftsMock.loadDraft.mockClear();
+    draftsMock.saveDraft.mockClear();
+    const nextLoad = deferred<unknown>();
+    draftsMock.loadDraft.mockReturnValue(nextLoad.promise);
+    update({ userId: 'u2', draftEntityKey: 'pr-review:acme/kilo#42' });
+
+    // The prior account's queue is cleared before the new hydration settles;
+    // the first-write guard keeps it from ever being saved under u2.
+    expect(latest(renders).items).toEqual([]);
+    expect(latest(renders).hydrated).toBe(false);
+    expect(draftsMock.loadDraft).toHaveBeenCalledWith(
+      'u2',
+      'pr-review:acme/kilo#42',
+      isPendingReviewDraft
+    );
+    expect(draftsMock.saveDraft).not.toHaveBeenCalled();
+
+    await act(async () => {
+      nextLoad.resolve([ITEM_C]);
+    });
+    await flushMicrotasks();
+    expect(latest(renders).items).toEqual([ITEM_C]);
+    expect(latest(renders).hydrated).toBe(true);
+    expect(draftsMock.saveDraft).not.toHaveBeenCalled();
+  });
+
+  it('discards memory-only edits when the identity arrives', async () => {
+    draftsMock.loadDraft.mockResolvedValue([ITEM_B]);
+    const { renders, update } = mountProvider({ draftEntityKey: 'pr-review:acme/kilo#42' });
+    expect(latest(renders).hydrated).toBe(true);
+    act(() => {
+      latest(renders).addComment(ITEM_A);
+    });
+    expect(latest(renders).items).toEqual([ITEM_A]);
+    expect(draftsMock.loadDraft).not.toHaveBeenCalled();
+
+    update({ userId: 'u1', draftEntityKey: 'pr-review:acme/kilo#42' });
+    expect(latest(renders).items).toEqual([]);
+    expect(latest(renders).hydrated).toBe(false);
+    await flushMicrotasks();
+
+    expect(latest(renders).items).toEqual([ITEM_B]);
+    expect(latest(renders).hydrated).toBe(true);
+    expect(draftsMock.saveDraft).not.toHaveBeenCalledWith(
+      'u1',
+      'pr-review:acme/kilo#42',
+      expect.arrayContaining([ITEM_A])
+    );
   });
 
   it('runs memory-only with no hydrate or persist when the userId is unknown', async () => {

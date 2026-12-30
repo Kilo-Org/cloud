@@ -68,7 +68,7 @@ vi.mock('@/lib/pr-review/provider-pr-ref', async importOriginal => {
 type MutationOptions = {
   mutationFn?: (vars: unknown) => Promise<unknown>;
   onError?: (error: unknown) => void;
-  onSuccess?: (data?: unknown, error?: unknown, vars?: unknown) => Promise<void> | void;
+  onSuccess?: (data?: unknown, error?: unknown, vars?: unknown) => void;
 };
 
 let lastCapturedOptions: MutationOptions | null = null;
@@ -338,8 +338,13 @@ describe('useCreateReviewCommentMutation (P1-A-08c wiring)', () => {
   it('onSuccess invalidates the PR review caches (overview + threads)', async () => {
     useCreateReviewCommentMutation(REF);
 
-    await lastCapturedOptions?.onSuccess?.();
+    lastCapturedOptions?.onSuccess?.();
 
+    await vi.waitFor(() => {
+      expect(invalidateQueriesMock).toHaveBeenCalledWith({
+        queryKey: ['githubPrReview', 'getPullRequest'],
+      });
+    });
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: ['githubPrReview', 'getPullRequest'],
     });
@@ -479,10 +484,12 @@ describe('useCreateReviewCommentMutation (s6 gitlab arm)', () => {
   it('onSuccess invalidates the provider caches (overview + discussions)', async () => {
     useCreateReviewCommentMutation(GITLAB_REF);
 
-    await lastCapturedOptions?.onSuccess?.();
+    lastCapturedOptions?.onSuccess?.();
 
-    expect(invalidateQueriesMock).toHaveBeenCalledWith({
-      queryKey: ['providerReview', 'getPullRequest'],
+    await vi.waitFor(() => {
+      expect(invalidateQueriesMock).toHaveBeenCalledWith({
+        queryKey: ['providerReview', 'getPullRequest'],
+      });
     });
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: [
@@ -551,10 +558,12 @@ describe('useCreateReviewCommentMutation (s6 bitbucket arm)', () => {
   it('onSuccess reconciles the active bitbucket discussion cache only', async () => {
     useCreateReviewCommentMutation(BITBUCKET_REF);
 
-    await lastCapturedOptions?.onSuccess?.();
+    lastCapturedOptions?.onSuccess?.();
 
-    expect(invalidateQueriesMock).toHaveBeenCalledWith({
-      queryKey: ['providerReview', 'getPullRequest'],
+    await vi.waitFor(() => {
+      expect(invalidateQueriesMock).toHaveBeenCalledWith({
+        queryKey: ['providerReview', 'getPullRequest'],
+      });
     });
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: [
@@ -669,10 +678,12 @@ describe('useSubmitReviewMutation (P1-A-08c wiring)', () => {
   it('onSuccess invalidates the PR review caches (overview + threads)', async () => {
     useSubmitReviewMutation(REF);
 
-    await lastCapturedOptions?.onSuccess?.();
+    lastCapturedOptions?.onSuccess?.();
 
-    expect(invalidateQueriesMock).toHaveBeenCalledWith({
-      queryKey: ['githubPrReview', 'getPullRequest'],
+    await vi.waitFor(() => {
+      expect(invalidateQueriesMock).toHaveBeenCalledWith({
+        queryKey: ['githubPrReview', 'getPullRequest'],
+      });
     });
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: [['githubPrReview', 'listReviewThreads'], { input: REF, type: 'infinite' }],
@@ -846,7 +857,10 @@ describe('review cache refresh work count (real QueryClient)', () => {
     gate.active = true;
 
     useCreateReviewCommentMutation(REF);
+    // The dismissal path settles on the write alone: onSuccess returns void
+    // and does not wait for the in-flight page-one refetch.
     const settled = lastCapturedOptions?.onSuccess?.();
+    expect(settled).toBeUndefined();
     await vi.waitFor(() => {
       expect(gate.release).toBeTypeOf('function');
     });
@@ -856,19 +870,24 @@ describe('review cache refresh work count (real QueryClient)', () => {
 
     gate.active = false;
     gate.release?.();
-    await settled;
+    await vi.waitFor(() => {
+      expect(active.observer.getCurrentResult().data).toEqual({
+        pages: [{ items: ['p0'] }],
+        pageParams: [0],
+      });
+    });
 
     expect(calls).toEqual([0]);
-    expect(active.observer.getCurrentResult().data).toEqual({
-      pages: [{ items: ['p0'] }],
-      pageParams: [0],
-    });
     active.unsubscribe();
   });
 
   it('leaves unrelated mounted and cached PR discussion queries untouched', async () => {
-    const active = mountThreads(GITHUB_THREADS_KEY, () => undefined);
+    const activeCalls: number[] = [];
+    const active = mountThreads(GITHUB_THREADS_KEY, pageParam => {
+      activeCalls.push(pageParam);
+    });
     await active.observer.refetch();
+    activeCalls.length = 0;
 
     const unrelatedKey = [
       ['githubPrReview', 'listReviewThreads'],
@@ -892,7 +911,10 @@ describe('review cache refresh work count (real QueryClient)', () => {
     expect(currentQueryClient.getQueryData(cachedOnlyKey)).toBeDefined();
 
     useCreateReviewCommentMutation(REF);
-    await lastCapturedOptions?.onSuccess?.();
+    expect(lastCapturedOptions?.onSuccess?.()).toBeUndefined();
+    await vi.waitFor(() => {
+      expect(activeCalls).toEqual([0]);
+    });
 
     expect(unrelatedCalls).toEqual([]);
     expect(unrelated.observer.getCurrentResult().data?.pages).toHaveLength(2);
@@ -916,11 +938,13 @@ describe('review cache refresh work count (real QueryClient)', () => {
     numberOfFetches.length = 0;
 
     useSubmitReviewMutation(GITLAB_REF);
-    await lastCapturedOptions?.onSuccess?.();
+    expect(lastCapturedOptions?.onSuccess?.()).toBeUndefined();
+    await vi.waitFor(() => {
+      expect(currentQueryClient.getQueryState(GITLAB_THREADS_KEY)).toBeUndefined();
+    });
 
     expect(numberOfFetches).toEqual([]);
     expect(currentQueryClient.getQueryData(GITLAB_THREADS_KEY)).toBeUndefined();
-    expect(currentQueryClient.getQueryState(GITLAB_THREADS_KEY)).toBeUndefined();
   });
 });
 

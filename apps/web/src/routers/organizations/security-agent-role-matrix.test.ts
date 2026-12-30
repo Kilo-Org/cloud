@@ -16,7 +16,10 @@ import {
   handleGitLabOAuthConnectPost,
 } from '@/lib/integrations/oauth/platforms/gitlab-connect';
 import { handleGitLabOAuthCallback } from '@/lib/integrations/oauth/platforms/gitlab-callback';
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter, type CallerForRouterOptions } from '@/routers/router-test-caller';
+import { gitlabRouter } from '@/routers/gitlab-router';
+import { organizationSecurityAgentRouter } from './organization-security-agent-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
@@ -24,6 +27,13 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { platform_integrations, type Organization, type User } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+
+const testRouter = createTRPCRouter({
+  gitlab: gitlabRouter,
+  organizations: createTRPCRouter({ securityAgent: organizationSecurityAgentRouter }),
+});
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: jest.fn(),

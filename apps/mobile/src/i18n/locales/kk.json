@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "провайдер қатесі",
     "metadataFailureTool": "құрал қатесі",
     "metadataStopped": "Соңғы әрекет тоқтатылды",
-    "metadataFailureOther": "анықталмаған қате"
+    "metadataFailureOther": "анықталмаған қате",
+    "capped": "Ең соңғы шолулар көрсетілуде."
   },
   "systemSearch": {
     "couldNotOpenResult": "Бұл іздеу нәтижесі ашылмады"

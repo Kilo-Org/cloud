@@ -5399,7 +5399,8 @@
     "metadataFailureProvider": "żball tal-fornitur",
     "metadataFailureTool": "żball tal-għodda",
     "metadataStopped": "L-aħħar dawra twaqqfet",
-    "metadataFailureOther": "żball mhux speċifikat"
+    "metadataFailureOther": "żball mhux speċifikat",
+    "capped": "Qed jintwerew l-aħħar briefings."
   },
   "systemSearch": {
     "couldNotOpenResult": "Ma stajniex niftħu dan ir-riżultat tat-tfittxija"

@@ -73,7 +73,9 @@ public class HomeWidgetRefreshModule: Module {
     }
     AsyncFunction("deleteUtsWidgetKey") { (id: String) in
       try HomeWidgetRefreshStore.retireUtsKey(id)
-      await HomeWidgetRefreshStore.revokeRetired()
+      Task.detached {
+        await HomeWidgetRefreshStore.revokeRetired()
+      }
     }
     AsyncFunction("prepareUtsWidgetGrant") { (id: String, scope: String, epoch: Int) in
       try self.prepareUtsGrant(id, scope, epoch)

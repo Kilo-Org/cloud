@@ -23,7 +23,9 @@ import {
   setSharePersistUserId,
   SHARE_PAYLOAD_MAX_ENTRIES,
   SHARE_TEXT_MAX_CHARS,
+  SHARE_TEXT_PREVIEW_MAX_CHARS,
   type ShareId,
+  sharePreviewText,
   subscribeAccountStagedShareClear,
   takeSharePayload,
 } from './share-payload';
@@ -271,6 +273,69 @@ describe('composeShareText', () => {
     });
     expect(composed.length).toBe(SHARE_TEXT_MAX_CHARS);
     expect(composed.startsWith('T\n')).toBe(true);
+  });
+});
+
+describe('sharePreviewText', () => {
+  it('returns trimmed short text unchanged', () => {
+    expect(sharePreviewText('  hello  ')).toBe('hello');
+    expect(sharePreviewText('h'.repeat(SHARE_TEXT_PREVIEW_MAX_CHARS))).toBe(
+      'h'.repeat(SHARE_TEXT_PREVIEW_MAX_CHARS)
+    );
+  });
+
+  it('returns empty string for blank text', () => {
+    expect(sharePreviewText(' \n\t ')).toBe('');
+  });
+
+  it('caps long text at the preview limit', () => {
+    const long = 'a'.repeat(SHARE_TEXT_PREVIEW_MAX_CHARS + 50);
+    const preview = sharePreviewText(long);
+    expect(preview.length).toBe(SHARE_TEXT_PREVIEW_MAX_CHARS);
+    expect(preview).toBe(long.slice(0, SHARE_TEXT_PREVIEW_MAX_CHARS));
+  });
+
+  it('trims before applying the preview cap', () => {
+    const text = `  ${'b'.repeat(SHARE_TEXT_PREVIEW_MAX_CHARS)}\n`;
+    const preview = sharePreviewText(text);
+    expect(preview.length).toBe(SHARE_TEXT_PREVIEW_MAX_CHARS);
+    expect(preview.startsWith('b')).toBe(true);
+    expect(preview.endsWith('b')).toBe(true);
+  });
+
+  it('does not split a surrogate pair at the preview limit', () => {
+    const emoji = '😀';
+    const text = `${'a'.repeat(SHARE_TEXT_PREVIEW_MAX_CHARS - 1)}${emoji}`;
+    const preview = sharePreviewText(text);
+    expect(preview).toBe('a'.repeat(SHARE_TEXT_PREVIEW_MAX_CHARS - 1));
+  });
+
+  it('trims once and slices long text once at the preview bound', () => {
+    const shared = 'c'.repeat(SHARE_TEXT_MAX_CHARS);
+    const calls = { trim: 0, slices: [] as [number, number][] };
+    const trimmed = {
+      get length() {
+        return shared.length;
+      },
+      slice(start: number, end: number) {
+        calls.slices.push([start, end]);
+        return shared.slice(start, end);
+      },
+      codePointAt(index: number) {
+        return shared.codePointAt(index);
+      },
+    };
+    const input = {
+      trim() {
+        calls.trim += 1;
+        return trimmed;
+      },
+    } as unknown as string;
+
+    const preview = sharePreviewText(input);
+    expect(calls.trim).toBe(1);
+    expect(calls.slices).toEqual([[0, SHARE_TEXT_PREVIEW_MAX_CHARS]]);
+    expect(preview).toBe(shared.slice(0, SHARE_TEXT_PREVIEW_MAX_CHARS));
   });
 });
 

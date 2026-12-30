@@ -504,12 +504,14 @@ vi.mock('@/lib/persist/encrypted-kv', () => {
       storedQuestions.delete(`${scope}:${key}`);
       return true;
     },
-    listEntries: async (scope: string) => {
+    removeKeyPrefix: async (scope: string, prefix: string) => {
       await Promise.resolve();
-      const prefix = `${scope}:`;
-      return [...storedQuestions.keys()]
-        .filter(full => full.startsWith(prefix))
-        .map(full => ({ k: full.slice(prefix.length), updatedAt: 0 }));
+      const fullPrefix = `${scope}:${prefix}`;
+      for (const key of storedQuestions.keys()) {
+        if (key.startsWith(fullPrefix)) {
+          storedQuestions.delete(key);
+        }
+      }
     },
   };
 });
@@ -623,7 +625,7 @@ const {
   stopChat,
 } = await import('./registry');
 const { chatFlagValueOf } = await import('./chat-flag');
-const { change, snapshotOf, watchChats, watchChatSummary } = await import('./state');
+const { change, snapshotOf, watch, watchChats, watchChatSummary } = await import('./state');
 const { chatPlaceOf } = await import('./scope');
 const { askedIn, firstQuestionIn, forgetAsked, keptIn } = await import('./pending');
 
@@ -908,6 +910,43 @@ describe('the Kilo MCP tools a chat is opened with', () => {
     expect(openedWith?.tools).toEqual([...BASE, ...SETTINGS, 'mcp_kilo_read-file']);
   });
 
+  it('opens before a gated discovery answers, then adopts the discovered tools', async () => {
+    await releaseChat(opened);
+    const discovery = Promise.withResolvers<undefined>();
+    mcp.ensure.mockImplementationOnce(async () => {
+      await discovery.promise;
+      mcp.tools.push(discovered);
+      return { status: 'ready' as const, tools: mcp.tools };
+    });
+
+    let started = '';
+    const starting = startChat(place, { model: 'kilo/one', effort: null });
+    const tracking = (async () => {
+      started = await starting;
+    })();
+    try {
+      await settled();
+      /* The chat is installed and usable while discovery is still held open. */
+      expect(started).not.toBe('');
+      expect(openedWith?.tools).toEqual([...BASE, ...SETTINGS]);
+      expect(snapshotOf(started)).toMatchObject({ status: 'idle', turns: [] });
+    } finally {
+      discovery.resolve(undefined);
+      await tracking;
+    }
+    await settled();
+
+    expect(mcp.ensure).toHaveBeenCalledWith(place, 'automatic');
+    await say(
+      started,
+      { text: 'after discovery', images: [] },
+      { model: 'kilo/one', effort: null }
+    );
+    await settled();
+
+    expect(clonedWith).toEqual({ tools: [...BASE, ...SETTINGS, 'mcp_kilo_read-file'] });
+  });
+
   it('opens a chat with the setting off on the clock alone, and reaches no server', async () => {
     mcp.tools.push(discovered);
     await releaseChat(opened);
@@ -967,18 +1006,25 @@ describe('the Kilo MCP tools a chat is opened with', () => {
     await say(opened, { text: 'first', images: [] }, { model: 'kilo/one', effort: null });
     await settled();
 
+    /* Background discovery found the server tools, so the first question moves
+       the chat onto them; the session the answer runs under is the one that
+       carries the pending switch below. */
+    expect(clonedWith).toEqual({ tools: [...BASE, ...SETTINGS, 'mcp_kilo_read-file'] });
+    expect(snapshotOf(opened).sessionId).toBe('s2');
+    clonedWith = undefined;
+
     await setChatFlag({ sessionId: opened, place, flag: 'kiloTools', next: false });
     await settled();
 
     /* Never under an answer that is still coming: the chat has not moved. */
     expect(clonedWith).toBeUndefined();
-    expect(snapshotOf(opened).sessionId).toBe('s1');
+    expect(snapshotOf(opened).sessionId).toBe('s2');
 
     finish?.();
     await settled();
 
     expect(clonedWith).toEqual({ tools: [...BASE, ...SETTINGS] });
-    expect(snapshotOf(opened).sessionId).toBe('s2');
+    expect(snapshotOf(opened).sessionId).toBe('s3');
   });
 
   it('reports a saved choice whose move was refused as behind, and the retry moves the chat onto it', async () => {
@@ -2757,6 +2803,8 @@ describe('a chat that could not be started', () => {
     await settled();
 
     expect(released).toEqual(['s1']);
+    /* A start that installed nothing must not launch background discovery. */
+    expect(mcp.ensure).not.toHaveBeenCalled();
     /* The row was written before the record read, so this is the rollback
        deleting it: a row with no live chat is a list entry nothing can open. */
     expect(scopes.of('s1')).toBeNull();
@@ -4280,14 +4328,25 @@ describe('remote servers after a restart', () => {
 
   const ALPHA = { definition: { name: 'mcp_alpha_read' } };
 
-  it('discovers the remote servers when a chat starts, so it offers their tools', async () => {
+  it('discovers the remote servers after a chat starts, then adopts their tools', async () => {
     const fresh = await import('./registry');
     remote.offered.push(ALPHA);
 
     const started = await fresh.startChat(place, { model: 'kilo/one', effort: null });
 
+    expect(openedWith?.tools).toEqual([...BASE, ...SETTINGS]);
+    await settled();
     expect(remote.ensure).toHaveBeenCalledWith(place);
-    expect(openedWith?.tools).toContain('mcp_alpha_read');
+    await fresh.say(
+      started,
+      { text: 'use tools', images: [] },
+      { model: 'kilo/one', effort: null }
+    );
+    await settled();
+
+    expect(clonedWith).toEqual({
+      tools: [...BASE, ...SETTINGS, 'mcp_alpha_read'],
+    });
     await fresh.releaseChat(started);
   });
 
@@ -4464,5 +4523,87 @@ describe('tool visibility while reading', () => {
     });
     finish?.();
     await settled();
+  });
+});
+
+describe('streaming an answer', () => {
+  it('coalesces streamed chunks per frame and publishes tool transitions immediately', async () => {
+    const entries: { readonly callback: FrameRequestCallback; cancelled: boolean; ran: boolean }[] =
+      [];
+    let nextId = 1;
+    vi.stubGlobal('requestAnimationFrame', (frame: FrameRequestCallback) => {
+      const id = nextId;
+      nextId += 1;
+      entries.push({ callback: frame, cancelled: false, ran: false });
+      return id;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+      const entry = entries[id - 1];
+      if (entry !== undefined) {
+        entry.cancelled = true;
+      }
+    });
+    const flushFrames = () => {
+      const due = entries.filter(entry => !entry.cancelled && !entry.ran);
+      for (const entry of due) {
+        entry.ran = true;
+      }
+      for (const entry of due) {
+        entry.callback(0);
+      }
+    };
+    const watcher = vi.fn<() => void>();
+    const stop = watch(opened, watcher);
+    try {
+      await say(opened, { text: 'stream me', images: [] }, { model: 'kilo/one', effort: null });
+      await settled();
+      flushFrames();
+      expect(snapshotOf(opened).answering[0]).toMatchObject({ type: 'text', text: 'ok' });
+      watcher.mockClear();
+
+      emitEvent?.({ kind: 'delta', text: ' more' });
+      emitEvent?.({ kind: 'delta', text: ' now' });
+      await settled();
+      expect(watcher).not.toHaveBeenCalled();
+      expect(entries.filter(entry => !entry.cancelled && !entry.ran)).toHaveLength(1);
+
+      flushFrames();
+      expect(watcher).toHaveBeenCalledTimes(1);
+      expect(snapshotOf(opened).answering[0]).toMatchObject({
+        type: 'text',
+        text: 'ok more now',
+      });
+      watcher.mockClear();
+
+      emitEvent?.({
+        kind: 'toolCall',
+        call: { id: 'c1', name: 'web_search', arguments: '{"query":"today"}' },
+      });
+      await settled();
+      expect(watcher).toHaveBeenCalledTimes(1);
+      expect(
+        asMessages(snapshotOf(opened))
+          .at(-1)
+          ?.parts.map(part => part.type)
+      ).toEqual(['text', 'tool']);
+      watcher.mockClear();
+
+      emitEvent?.({ kind: 'delta', text: ' after tool' });
+      await settled();
+      expect(watcher).not.toHaveBeenCalled();
+      await stopChat(opened);
+      await settled();
+      const afterStop = watcher.mock.calls.length;
+      expect(afterStop).toBeGreaterThan(0);
+      flushFrames();
+      expect(watcher).toHaveBeenCalledTimes(afterStop);
+      expect(snapshotOf(opened)).toMatchObject({
+        status: 'idle',
+        askedAnswer: 'ok more now\n\n after tool',
+      });
+    } finally {
+      stop();
+      vi.unstubAllGlobals();
+    }
   });
 });

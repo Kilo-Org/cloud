@@ -22,10 +22,14 @@ import {
   WebSearchToolCardBody,
   WriteToolCardBody,
 } from './tool-cards';
-import { type ResultRowsModel } from './tool-list-model';
+import { type ResultRowsModel, type TodoListModel } from './tool-list-model';
 import { resolveToolPresentationKind } from './tool-presentation';
 
-function renderToolBody(part: ToolPart, resultModel?: ResultRowsModel): React.ReactNode {
+function renderToolBody(
+  part: ToolPart,
+  resultModel?: ResultRowsModel,
+  todoModel?: TodoListModel | null
+): React.ReactNode {
   const kind = resolveToolPresentationKind(part.tool);
   switch (kind) {
     case 'read': {
@@ -56,7 +60,7 @@ function renderToolBody(part: ToolPart, resultModel?: ResultRowsModel): React.Re
       return <PatchToolCardBody part={part} />;
     }
     case 'todo': {
-      return <TodoToolCardBody part={part} />;
+      return <TodoToolCardBody part={part} todoModel={todoModel} />;
     }
     case 'task': {
       return <TaskToolCardBody part={part} />;
@@ -78,11 +82,13 @@ function renderToolBody(part: ToolPart, resultModel?: ResultRowsModel): React.Re
 export function ToolPartDetailBody({
   part,
   resultModel,
+  todoModel,
   imageFailed,
   onImageError,
 }: Readonly<{
   part: ToolPart;
   resultModel?: ResultRowsModel;
+  todoModel?: TodoListModel | null;
   imageFailed?: boolean;
   onImageError?: (uri: string) => void;
 }>) {
@@ -105,7 +111,7 @@ export function ToolPartDetailBody({
         />
       ) : null}
       {getToolFileAttachments(part).length > 0 ? <ToolCardFileAttachments part={part} /> : null}
-      {renderToolBody(part, resultModel)}
+      {renderToolBody(part, resultModel, todoModel)}
     </View>
   );
 }

@@ -5,9 +5,9 @@ import { type LocalImage } from '@/lib/agent-attachments/local-image';
 import {
   getItem,
   getItems,
-  listEntries,
   removeItem,
   removeItemIfValue,
+  removeKeyPrefix,
   setItem,
 } from '@/lib/persist/encrypted-kv';
 
@@ -403,22 +403,14 @@ export function firstQuestionIn(sessionId: string): Promise<string | null> {
  * of it.
  */
 export async function forgetQuestions(sessionId: string): Promise<void> {
-  const [kept, rows] = await Promise.all([
-    getItem(KEPT_SCOPE, sessionId),
-    listEntries(IMAGE_SCOPE),
-  ]);
-  const refs = kept === null ? new Set<string>() : referencedRefs(parseKeptStored(kept));
-  /* Rows left behind by a crash between writing them and the metadata, or by a
-     metadata list that no longer names them, are found by their session prefix
-     instead of only through the list. */
+  /* Every image row written for a session carries its encoded session id and
+     a colon prefix, including rows left behind by a crash or dropped from the
+     metadata, so one primary-key range delete removes the whole set without
+     scanning the scope. */
   const prefix = `${encodeURIComponent(sessionId)}:`;
-  const keys = new Set<string>([
-    ...[...refs].map(ref => imageKey(sessionId, ref)),
-    ...rows.map(row => row.k).filter(key => key.startsWith(prefix)),
-  ]);
   await Promise.all([
     forgetAsked(sessionId),
-    ...[...keys].map(key => removeItem(IMAGE_SCOPE, key)),
+    removeKeyPrefix(IMAGE_SCOPE, prefix),
     removeItem(KEPT_SCOPE, sessionId),
     removeItem(NAME_SCOPE, sessionId),
   ]);

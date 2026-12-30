@@ -32,12 +32,16 @@ import {
   platform_integrations,
 } from '@kilocode/db/schema';
 import { eq, and } from 'drizzle-orm';
-import { createCallerForUser } from '@/routers/test-utils';
-import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
-import { rootRouter } from '@/routers/root-router';
+import { createCallerFactory, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter, type CallerForRouterOptions } from '@/routers/router-test-caller';
+import { dolthubRouter } from './dolthub-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { PLATFORM, INTEGRATION_STATUS } from '@/lib/integrations/core/constants';
+
+const testRouter = createTRPCRouter({ dolthub: dolthubRouter });
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
 
 describe('dolthubRouter', () => {
   const originalFetch = globalThis.fetch;
@@ -543,7 +547,7 @@ describe('dolthubRouter', () => {
 
     /** A bearer whose own credential signs `signedOrganizationId`. */
     function signedCaller(user: User, signedOrganizationId: string) {
-      return createCallerFactory(rootRouter)({
+      return createCallerFactory(testRouter)({
         user,
         authViaToken: true,
         credential: 'human_bearer',
@@ -707,7 +711,7 @@ describe('dolthubRouter', () => {
     });
 
     test('refuses an omitted organization for a signed credential and deletes neither row', async () => {
-      const caller = createCallerFactory(rootRouter)({
+      const caller = createCallerFactory(testRouter)({
         user: signedUser,
         authViaToken: true,
         credential: 'human_bearer',

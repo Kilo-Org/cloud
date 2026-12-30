@@ -175,6 +175,7 @@ export function StoredSessionRow({
   const statusKind = session.status === null ? null : glanceableStatusKind(session.status);
 
   const handleLongPress = () => {
+    void prefetchSessionTranscript(queryClient, sessionTranscriptQueryOptions(session.session_id));
     openSessionPreviewStore({
       sessionId: session.session_id,
       title,
@@ -272,20 +273,10 @@ export function StoredSessionRow({
       </View>
     ) : undefined;
 
-  const handlePressIn = canManage
-    ? () => {
-        void prefetchSessionTranscript(
-          queryClient,
-          sessionTranscriptQueryOptions(session.session_id)
-        );
-      }
-    : undefined;
-
   return (
     <Pressable
       ref={rowRef}
       onPress={onPress}
-      onPressIn={handlePressIn}
       onLongPress={canManage ? handleLongPress : undefined}
       accessibilityRole="button"
       accessibilityLabel={sessionRowAccessibilityLabel({

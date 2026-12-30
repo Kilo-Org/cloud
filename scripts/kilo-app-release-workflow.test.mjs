@@ -1678,7 +1678,7 @@ function validateReleasePathCoverage(workflow, ciWorkflow) {
     if (prefix === 'packages/trpc') {
       assert.ok(
         detect.run.includes('scripts/affected-workspaces.mjs') &&
-          detect.run.includes('--omit-reader-edge apps/mobile:packages/trpc'),
+          detect.run.includes('--also-omit-reader-edge apps/mobile:packages/trpc'),
         'packages/trpc/ must select the app through the workspace selector; its trpc_only push run skips every shard, so the release is not reused and runs its own suite'
       );
       continue;
@@ -1733,7 +1733,7 @@ test('the release path coverage check rejects an uncovered or unparseable pathsp
   assert.doesNotThrow(() => validateReleasePathCoverage(inject('packages/trpc/'), ci));
   const withoutProbe = load(readFileSync(new URL(`../${ciWorkflowPath}`, import.meta.url), 'utf8'));
   const detect = withoutProbe.jobs['mobile-changes'].steps.find(item => item.id === 'detect');
-  detect.run = detect.run.replace('--omit-reader-edge apps/mobile:packages/trpc', '');
+  detect.run = detect.run.replace('--also-omit-reader-edge apps/mobile:packages/trpc', '');
   assert.throws(
     () => validateReleasePathCoverage(readWorkflow(), withoutProbe),
     /packages\/trpc\/ must select the app through the workspace selector; its trpc_only push run skips every shard, so the release is not reused/

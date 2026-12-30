@@ -5014,7 +5014,8 @@
     "metadataFailureProvider": "提供者錯誤",
     "metadataFailureTool": "工具錯誤",
     "metadataStopped": "上一輪已停止",
-    "metadataFailureOther": "未指定錯誤"
+    "metadataFailureOther": "未指定錯誤",
+    "capped": "顯示最近的簡報。"
   },
   "systemSearch": {
     "couldNotOpenResult": "無法開啟此搜尋結果"

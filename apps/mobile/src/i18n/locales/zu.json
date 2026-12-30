@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "iphutha lomhlinzeki",
     "metadataFailureTool": "iphutha lethuluzi",
     "metadataStopped": "Umjikelezo wokugcina umisiwe",
-    "metadataFailureOther": "iphutha elingacacisiwe"
+    "metadataFailureOther": "iphutha elingacacisiwe",
+    "capped": "Kuboniswa imibiko yakamuva."
   },
   "systemSearch": {
     "couldNotOpenResult": "Asikwazanga ukuvula leli phumela lokusesha"

@@ -14,6 +14,24 @@ const DATE_TIME = new Intl.DateTimeFormat(undefined, {
   timeStyle: 'short',
 });
 
+function countDateConstructions(run: () => void): number {
+  let constructions = 0;
+  const RealDate = globalThis.Date;
+  const countingDate = new Proxy(RealDate, {
+    construct(target, args) {
+      constructions += 1;
+      return Reflect.construct(target, args);
+    },
+  });
+  globalThis.Date = countingDate as DateConstructor;
+  try {
+    run();
+  } finally {
+    globalThis.Date = RealDate;
+  }
+  return constructions;
+}
+
 /**
  * All epochs are built with the local `new Date(y, m, d, h, min)` constructor
  * so the assertions are timezone-stable and never depend on the runner clock.
@@ -84,6 +102,45 @@ describe('isValidTranscriptTime', () => {
 
   it('accepts a current epoch', () => {
     expect(isValidTranscriptTime(Date.now())).toBe(true);
+  });
+
+  it('accepts the maximum Date time value and rejects one millisecond beyond it', () => {
+    expect(isValidTranscriptTime(8_640_000_000_000_000)).toBe(true);
+    expect(isValidTranscriptTime(8_640_000_000_000_001)).toBe(false);
+  });
+
+  it('does not construct Dates for repeated validations', () => {
+    const iterations = 1000;
+    let allValid = true;
+    let allRejected = true;
+    const constructions = countDateConstructions(() => {
+      for (let i = 0; i < iterations; i += 1) {
+        allValid &&= isValidTranscriptTime(1_700_000_000_000 + i);
+        allRejected &&= !isValidTranscriptTime(Number.MAX_VALUE);
+      }
+    });
+    expect(constructions).toBe(0);
+    expect(allValid).toBe(true);
+    expect(allRejected).toBe(true);
+  });
+});
+
+describe('allocation-free isSameLocalDay', () => {
+  it('does not construct Dates for repeated local-day comparisons', () => {
+    const dayStart = new Date(2026, 0, 1, 0, 0, 1).getTime();
+    const dayEnd = new Date(2026, 0, 1, 23, 59, 59).getTime();
+    const nextDay = new Date(2026, 0, 2, 0, 0, 0).getTime();
+    let sameDayMatches = true;
+    let differentDayMatches = true;
+    const constructions = countDateConstructions(() => {
+      for (let i = 0; i < 1000; i += 1) {
+        sameDayMatches &&= isSameLocalDay(dayStart, dayEnd);
+        differentDayMatches &&= !isSameLocalDay(dayEnd, nextDay);
+      }
+    });
+    expect(constructions).toBe(0);
+    expect(sameDayMatches).toBe(true);
+    expect(differentDayMatches).toBe(true);
   });
 });
 

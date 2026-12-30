@@ -5107,7 +5107,8 @@
     "metadataFailureProvider": "ప్రొవైడర్ లోపం",
     "metadataFailureTool": "టూల్ లోపం",
     "metadataStopped": "చివరి టర్న్ ఆపివేయబడింది",
-    "metadataFailureOther": "పేర్కొనని లోపం"
+    "metadataFailureOther": "పేర్కొనని లోపం",
+    "capped": "ఇటీవలి బ్రీఫింగ్‌లు చూపబడుతున్నాయి."
   },
   "systemSearch": {
     "couldNotOpenResult": "ఈ శోధన ఫలితాన్ని తెరవలేకపోయాము"

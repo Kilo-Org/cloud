@@ -24,7 +24,12 @@ import {
   setDataExportRecoveryAuditSinkForTest,
   type DataExportRecoveryAuditEvent,
 } from './user-data-export-recovery-audit';
-import { createSessionCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createSessionCallerForRouter,
+  type SessionCallerForRouterOptions,
+} from '@/routers/router-test-caller';
+import { adminUserDataExportsRouter } from './user-data-exports-router';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -36,6 +41,12 @@ import {
   organizations,
   type User,
 } from '@kilocode/db/schema';
+
+const testRouter = createTRPCRouter({
+  admin: createTRPCRouter({ userDataExports: adminUserDataExportsRouter }),
+});
+const createSessionCallerForUser = (userId: string, opts?: SessionCallerForRouterOptions) =>
+  createSessionCallerForRouter(testRouter, userId, opts);
 
 jest.mock('@/lib/user-data-export-worker-client', () => ({
   dispatchUserDataExport: jest.fn(),

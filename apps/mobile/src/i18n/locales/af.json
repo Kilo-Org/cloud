@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "verskafferfout",
     "metadataFailureTool": "hulpmiddelfout",
     "metadataStopped": "Laaste beurt is gestop",
-    "metadataFailureOther": "ongespesifiseerde fout"
+    "metadataFailureOther": "ongespesifiseerde fout",
+    "capped": "Die mees onlangse verslae word gewys."
   },
   "systemSearch": {
     "couldNotOpenResult": "Kon nie hierdie soektogresultaat oopmaak nie"

@@ -33,6 +33,7 @@ import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { type SurfaceAttempt } from '@/lib/surface-feedback';
 import { useTRPC } from '@/lib/trpc';
 import { parseTimestamp } from '@/lib/utils';
@@ -268,7 +269,7 @@ export function BriefingSyncMount() {
         }
         // The settled list already reached the cache through the journal's
         // optimistic write; one refresh covers the whole batch.
-        await client.invalidateQueries({ queryKey: trpc.agentBriefing.list.pathKey() });
+        await reconcileFirstPage(client, trpc.agentBriefing.list.pathFilter().queryKey);
       })();
     }, delay);
     return () => {
@@ -293,7 +294,7 @@ export function BriefingSyncMount() {
 
   useEffect(() => {
     if (isActive && !offline) {
-      void client.invalidateQueries({ queryKey: trpc.agentBriefing.pathKey() });
+      void reconcileFirstPage(client, trpc.agentBriefing.pathKey());
     }
   }, [client, isActive, offline, trpc]);
 

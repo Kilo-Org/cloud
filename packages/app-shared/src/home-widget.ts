@@ -431,10 +431,10 @@ export function homeWidgetRefreshAt(data: HomeWidgetData, now: number): number {
  * other. `staleAt` is a separate interval, though, so it can coincide with
  * either instant and both keep their own comparison against it.
  */
-export function buildHomeWidgetPresentationTimeline(
+export function homeWidgetPresentationTimelineBoundaries(
   data: HomeWidgetData,
   now: number
-): HomeWidgetTimelineEntry[] {
+): number[] {
   const times = [now];
   const { snapshot } = data;
   const { terminal, staleAt } = staleness(data);
@@ -446,10 +446,16 @@ export function buildHomeWidgetPresentationTimeline(
       times.push(wake.retryAt);
     }
   }
-  return times
-    .sort((a, b) => a - b)
-    .map(at => ({
-      at,
-      home: buildHomeWidgetPresentation(data, at),
-    }));
+  // eslint-disable-next-line unicorn/no-array-sort -- the local array is owned by this call and Hermes lacks Array.prototype.toSorted
+  return times.sort((a, b) => a - b);
+}
+
+export function buildHomeWidgetPresentationTimeline(
+  data: HomeWidgetData,
+  now: number
+): HomeWidgetTimelineEntry[] {
+  return homeWidgetPresentationTimelineBoundaries(data, now).map(at => ({
+    at,
+    home: buildHomeWidgetPresentation(data, at),
+  }));
 }

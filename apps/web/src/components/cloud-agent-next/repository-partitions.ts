@@ -2,7 +2,7 @@ import type { RepositoryOption } from '@/components/shared/RepositoryCombobox';
 import {
   detectGitPlatform,
   extractRepoFromGitUrl,
-  findAllGitPlatformUrls,
+  findAllGitPlatformUrlMatches,
 } from './utils/git-utils';
 
 export type RepositoryPartitions = {
@@ -140,20 +140,17 @@ export function findPromptRepositoryMatch(
   lookup: RepositoryLookup,
   prompt: string
 ): PromptRepositoryMatch | undefined {
-  for (const url of findAllGitPlatformUrls(prompt)) {
-    const repository = findRepositoryForUrl(lookup, url);
+  for (const match of findAllGitPlatformUrlMatches(prompt)) {
+    const repository = findRepositoryForUrl(lookup, match.url);
     if (!repository) continue;
-    const start = prompt.indexOf(url);
-    if (start === -1) continue;
-    const end = start + url.length;
     return {
       lookup,
       repository,
-      matchedUrl: url,
-      start,
-      end,
-      prefix: prompt.slice(0, end),
-      boundary: prompt.charAt(end),
+      matchedUrl: match.url,
+      start: match.start,
+      end: match.rawEnd,
+      prefix: prompt.slice(0, match.rawEnd),
+      boundary: prompt.charAt(match.rawEnd),
     };
   }
   return undefined;
@@ -177,8 +174,7 @@ export function resolvePromptRepositoryMatch(
     previous.lookup === lookup &&
     prompt.length >= previous.end &&
     prompt.charAt(previous.end) === previous.boundary &&
-    prompt.slice(0, previous.end) === previous.prefix &&
-    prompt.indexOf(previous.matchedUrl) === previous.start
+    prompt.slice(0, previous.end) === previous.prefix
   ) {
     return previous;
   }

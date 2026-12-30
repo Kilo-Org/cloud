@@ -111,6 +111,31 @@ export function detectGitPlatform(gitUrl: string | null | undefined): GitPlatfor
   return undefined;
 }
 
+export type GitPlatformUrlMatch = {
+  url: string;
+  start: number;
+  end: number;
+  rawEnd: number;
+};
+
+/**
+ * Find all GitHub, GitLab, or Bitbucket URLs in free-form text with their offsets.
+ *
+ * `end` is the end of the cleaned URL (excluding trailing punctuation) and
+ * `rawEnd` is the end of the full regex match including that punctuation.
+ */
+export function findAllGitPlatformUrlMatches(text: string): GitPlatformUrlMatch[] {
+  const matches = text.matchAll(
+    /https?:\/\/(?:github\.com|gitlab\.com|bitbucket\.org)\/[^\s)>\]]+/g
+  );
+  return Array.from(matches, match => {
+    const raw = match[0];
+    const url = raw.replace(/[.,;:!?]+$/, '');
+    const start = match.index ?? 0;
+    return { url, start, end: start + url.length, rawEnd: start + raw.length };
+  });
+}
+
 /**
  * Find all GitHub, GitLab, or Bitbucket URLs in free-form text, in order of appearance.
  *
@@ -119,8 +144,5 @@ export function detectGitPlatform(gitUrl: string | null | undefined): GitPlatfor
  * that corresponds to a connected repository.
  */
 export function findAllGitPlatformUrls(text: string): string[] {
-  const matches = text.matchAll(
-    /https?:\/\/(?:github\.com|gitlab\.com|bitbucket\.org)\/[^\s)>\]]+/g
-  );
-  return Array.from(matches, m => m[0].replace(/[.,;:!?]+$/, ''));
+  return findAllGitPlatformUrlMatches(text).map(match => match.url);
 }

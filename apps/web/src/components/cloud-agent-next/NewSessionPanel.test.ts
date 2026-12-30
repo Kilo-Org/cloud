@@ -51,7 +51,9 @@ jest.mock('./utils/git-utils', () => {
   const actual = jest.requireActual<typeof GitUtilsModule>('./utils/git-utils');
   return {
     ...actual,
-    findAllGitPlatformUrls: jest.fn((text: string) => actual.findAllGitPlatformUrls(text)),
+    findAllGitPlatformUrlMatches: jest.fn((text: string) =>
+      actual.findAllGitPlatformUrlMatches(text)
+    ),
   };
 });
 
@@ -90,7 +92,6 @@ let mockEligibility: { isEligible: boolean; accessLevel: 'full' | 'limited'; bal
   accessLevel: 'full',
   balance: 0,
 };
-let mockProfile: unknown;
 let mockCombinedProfiles: unknown;
 const mockProfileDetailsById = new Map<string, unknown>();
 type MockProfileCollectionRequest = {
@@ -106,6 +107,10 @@ let mockEnvironmentListFailed = true;
 let mockGithubReposLoading = false;
 let mockGithubReposPending = false;
 let mockGithubReposError: Error | null = null;
+let mockGitlabReposLoading = false;
+let mockGitlabReposPending = false;
+let mockBitbucketReposLoading = false;
+let mockBitbucketReposPending = false;
 let mockRecentReposLoading = false;
 let mockRecentReposPending = false;
 let mockGetStackedWorkspaceSource: (() => Promise<StackedWorkspaceSource>) | undefined;
@@ -188,6 +193,8 @@ function mockQueryResult(options: { __testKind?: string }) {
   if (kind.endsWith('listGitLabRepositories')) {
     return {
       ...base,
+      isLoading: mockGitlabReposLoading,
+      isPending: mockGitlabReposPending || mockGitlabReposLoading,
       data: {
         repositories: emptyMockRepositories,
         integrationInstalled: mockGitlabIntegrationInstalled,
@@ -195,7 +202,12 @@ function mockQueryResult(options: { __testKind?: string }) {
     };
   }
   if (kind.endsWith('listBitbucketRepositories')) {
-    return { ...base, data: { status: 'unavailable', repositories: emptyMockRepositories } };
+    return {
+      ...base,
+      isLoading: mockBitbucketReposLoading,
+      isPending: mockBitbucketReposPending || mockBitbucketReposLoading,
+      data: { status: 'unavailable', repositories: emptyMockRepositories },
+    };
   }
   if (kind.endsWith('bitbucket.getStatus')) {
     return { ...base, data: { status: 'unavailable' } };
@@ -321,9 +333,8 @@ jest.mock('@/hooks/useCloudAgentProfiles', () => ({
       organizationId: options.organizationId,
       enabled: options.enabled,
     });
-    const details = (mockProfileDetailsById.get(profileId) ?? mockProfile) as
-      | { agents?: unknown[] }
-      | undefined;
+    if (!profileId || options.enabled === false) return { data: undefined };
+    const details = mockProfileDetailsById.get(profileId) as { agents?: unknown[] } | undefined;
     return { data: details?.agents };
   },
   useProfileKiloCommands: (
@@ -336,7 +347,8 @@ jest.mock('@/hooks/useCloudAgentProfiles', () => ({
       organizationId: options.organizationId,
       enabled: options.enabled,
     });
-    const details = (mockProfileDetailsById.get(profileId) ?? mockProfile) as
+    if (!profileId || options.enabled === false) return { data: undefined };
+    const details = mockProfileDetailsById.get(profileId) as
       | { kiloCommands?: unknown[] }
       | undefined;
     return { data: details?.kiloCommands };
@@ -668,7 +680,15 @@ function changeTextareaValue(container: HTMLElement, value: string) {
   onChange({ target: { value } });
 }
 
-function pressRepositoryPickerKey(container: HTMLElement, key: string) {
+function pressRepositoryPickerKey(
+  container: HTMLElement,
+  key: string,
+  overrides: {
+    nativeEvent?: { isComposing?: boolean; keyCode?: number };
+    target?: unknown;
+    stopPropagation?: jest.Mock;
+  } = {}
+) {
   let handler: ((event: Record<string, unknown>) => void) | undefined;
   walkFiber(rootFiber(container), fiber => {
     if (typeof fiber.memoizedProps?.onKeyDownCapture === 'function') {
@@ -680,8 +700,9 @@ function pressRepositoryPickerKey(container: HTMLElement, key: string) {
     handler?.({
       key,
       preventDefault: () => {},
-      stopPropagation: () => {},
-      target: { tagName: 'INPUT' },
+      stopPropagation: overrides.stopPropagation ?? (() => {}),
+      target: overrides.target ?? { tagName: 'INPUT' },
+      nativeEvent: { isComposing: false, keyCode: 13, ...overrides.nativeEvent },
     });
   });
 }
@@ -1304,7 +1325,6 @@ describe('NewSessionPanel layered profile preview', () => {
   it('merges the repo-bound base profile with the effective default top layer', async () => {
     jest.clearAllMocks();
     mockEligibility = { isEligible: true, accessLevel: 'full', balance: 0 };
-    mockProfile = undefined;
     mockEnvironmentListFailed = false;
     mockRepositories = [mockRepository];
     mockEnvironments = [];
@@ -1370,7 +1390,6 @@ describe('NewSessionPanel layered profile preview', () => {
   it('keeps an enabled base command when the top layer disables it', async () => {
     jest.clearAllMocks();
     mockEligibility = { isEligible: true, accessLevel: 'full', balance: 0 };
-    mockProfile = undefined;
     mockEnvironmentListFailed = false;
     mockRepositories = [mockRepository];
     mockEnvironments = [];
@@ -1420,6 +1439,15 @@ describe('NewSessionPanel layered profile preview', () => {
 });
 
 describe('NewSessionPanel submitted model gating', () => {
+  const limitedProfileId = 'personal-profile';
+  const setLimitedProfileDetails = (details: unknown) => {
+    mockPersonalProfiles = [{ id: limitedProfileId, name: 'Personal Profile', isDefault: true }];
+    if (details === undefined) {
+      mockProfileDetailsById.delete(limitedProfileId);
+    } else {
+      mockProfileDetailsById.set(limitedProfileId, details);
+    }
+  };
   const agentCases = [
     {
       label: 'requires more credits for the pinned model',
@@ -1438,7 +1466,7 @@ describe('NewSessionPanel submitted model gating', () => {
   it.each(agentCases)('$label', async ({ model, blocked }) => {
     jest.clearAllMocks();
     mockEligibility = { isEligible: false, accessLevel: 'limited', balance: 0 };
-    mockProfile = {
+    setLimitedProfileDetails({
       agents: [
         {
           slug: 'pinned-agent',
@@ -1446,7 +1474,7 @@ describe('NewSessionPanel submitted model gating', () => {
           config: { description: 'test agent', mode: 'primary', model },
         },
       ],
-    };
+    });
     mockEnvironmentListFailed = false;
     mockRepositories = [mockRepository];
     mockEnvironments = [];
@@ -1502,7 +1530,6 @@ describe('NewSessionPanel submitted model gating', () => {
       if (mounted) act(() => root.unmount());
       dom.cleanup();
       mockEligibility = { isEligible: true, accessLevel: 'full', balance: 0 };
-      mockProfile = undefined;
     }
   });
 
@@ -1518,7 +1545,7 @@ describe('NewSessionPanel submitted model gating', () => {
 
   function renderLimitedPanel({ withAgent = true }: { withAgent?: boolean } = {}) {
     mockEligibility = { isEligible: false, accessLevel: 'limited', balance: 0 };
-    mockProfile = withAgent ? pinnedAgentProfile : undefined;
+    setLimitedProfileDetails(withAgent ? pinnedAgentProfile : undefined);
     mockEnvironmentListFailed = false;
     mockRepositories = [mockRepository];
     mockEnvironments = [];
@@ -1550,6 +1577,8 @@ describe('NewSessionPanel submitted model gating', () => {
   afterEach(() => {
     mockModelCatalog = mockDefaultModelCatalog;
     mockModelCatalogError = null;
+    mockPersonalProfiles = [];
+    mockProfileDetailsById.clear();
   });
 
   it('shows a credit note only once the model catalog has loaded', async () => {
@@ -1592,7 +1621,6 @@ describe('NewSessionPanel submitted model gating', () => {
       act(() => root.unmount());
       dom.cleanup();
       mockEligibility = { isEligible: true, accessLevel: 'full', balance: 0 };
-      mockProfile = undefined;
     }
   });
 
@@ -1612,7 +1640,7 @@ describe('NewSessionPanel submitted model gating', () => {
           ?.hasAttribute('disabled')
       ).toBe(true);
 
-      mockProfile = pinnedAgentProfile;
+      mockProfileDetailsById.set(limitedProfileId, pinnedAgentProfile);
       act(() => {
         root.render(createElement(NewSessionPanel));
       });
@@ -1628,7 +1656,6 @@ describe('NewSessionPanel submitted model gating', () => {
       act(() => root.unmount());
       dom.cleanup();
       mockEligibility = { isEligible: true, accessLevel: 'full', balance: 0 };
-      mockProfile = undefined;
     }
   });
 });
@@ -1640,7 +1667,6 @@ describe('NewSessionPanel model preferences', () => {
   function reset() {
     jest.clearAllMocks();
     mockEligibility = { isEligible: true, accessLevel: 'full', balance: 0 };
-    mockProfile = undefined;
     mockBillingMode = undefined;
     mockRepositories = [mockRepository];
     mockEnvironments = [];
@@ -1996,7 +2022,7 @@ describe('NewSessionPanel prompt repository matching', () => {
     mockEnvironments = [];
     mockEnvironmentListFailed = true;
     const findAllSpy = jest.mocked(
-      jest.requireMock<typeof GitUtilsModule>('./utils/git-utils').findAllGitPlatformUrls
+      jest.requireMock<typeof GitUtilsModule>('./utils/git-utils').findAllGitPlatformUrlMatches
     );
     const dom = installLinkedomDom();
     const root = createRoot(dom.container);
@@ -2103,6 +2129,71 @@ describe('NewSessionPanel repository picker windowing', () => {
       dom.cleanup();
     }
   });
+
+  it('ignores Enter during IME composition and on interactive targets', async () => {
+    jest.clearAllMocks();
+    mockRepositories = [
+      {
+        id: 'repo-1',
+        name: 'one',
+        fullName: 'acme/one',
+        private: false,
+        platformIntegrationId: 'integration-1',
+      },
+      {
+        id: 'repo-2',
+        name: 'two',
+        fullName: 'acme/two',
+        private: false,
+        platformIntegrationId: 'integration-1',
+      },
+    ];
+    mockEnvironments = [];
+    mockEnvironmentListFailed = true;
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => root.render(createElement(NewSessionPanel)));
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+
+      const trigger = Array.from(dom.container.querySelectorAll('button')).find(
+        button => button.textContent?.trim() === 'Repository'
+      );
+      if (!trigger) throw new Error('repository picker trigger missing');
+      act(() => trigger.click());
+
+      const searchInput = () =>
+        dom.container.querySelector<HTMLInputElement>(
+          'input[placeholder="Search repositories..."]'
+        );
+      expect(searchInput()).not.toBeNull();
+
+      const stopOnIme = jest.fn();
+      pressRepositoryPickerKey(dom.container, 'Enter', {
+        nativeEvent: { isComposing: true },
+        stopPropagation: stopOnIme,
+      });
+      expect(stopOnIme).not.toHaveBeenCalled();
+      expect(searchInput()).not.toBeNull();
+
+      const anchor = dom.container.ownerDocument.createElement('a');
+      const nested = dom.container.ownerDocument.createElement('span');
+      anchor.appendChild(nested);
+      const stopOnAnchor = jest.fn();
+      pressRepositoryPickerKey(dom.container, 'Enter', {
+        target: nested,
+        stopPropagation: stopOnAnchor,
+      });
+      expect(stopOnAnchor).not.toHaveBeenCalled();
+      expect(searchInput()).not.toBeNull();
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+    }
+  });
 });
 
 describe('NewSessionPanel compute price selection gating', () => {
@@ -2111,6 +2202,10 @@ describe('NewSessionPanel compute price selection gating', () => {
     mockGithubReposLoading = false;
     mockGithubReposPending = false;
     mockGithubReposError = null;
+    mockGitlabReposLoading = false;
+    mockGitlabReposPending = false;
+    mockBitbucketReposLoading = false;
+    mockBitbucketReposPending = false;
     mockRecentReposLoading = false;
     mockRecentReposPending = false;
     mockRepositories = [mockRepository];
@@ -2155,6 +2250,14 @@ describe('NewSessionPanel compute price selection gating', () => {
 
       const calls = sandboxSelectionCalls();
       expect(calls.length).toBeGreaterThan(0);
+      expect(
+        calls.some(
+          call =>
+            call.input !== null &&
+            typeof call.input === 'object' &&
+            Object.keys(call.input as Record<string, unknown>).length === 0
+        )
+      ).toBe(false);
       expect(calls.at(-1)?.input).toMatchObject({
         repositoryType: 'github',
         repositoryFullName: mockRepository.fullName,
@@ -2203,6 +2306,61 @@ describe('NewSessionPanel compute price selection gating', () => {
 
     try {
       act(() => root.render(createElement(NewSessionPanel)));
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+      expect(sandboxSelectionCalls()).toHaveLength(0);
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+    }
+  });
+
+  it.each([
+    ['GitHub', { github: true }],
+    ['GitLab', { gitlab: true }],
+    ['recent', { recent: true }],
+  ] as const)(
+    'defers the empty-input query for %s repositories pending without loading',
+    async (_label, pending) => {
+      jest.clearAllMocks();
+      mockBillingMode = 'paid';
+      mockGithubReposPending = Boolean('github' in pending);
+      mockGitlabReposPending = Boolean('gitlab' in pending);
+      mockRecentReposPending = Boolean('recent' in pending);
+      mockRepositories = [];
+      mockEnvironments = [];
+      mockEnvironmentListFailed = false;
+      const dom = installLinkedomDom();
+      const root = createRoot(dom.container);
+
+      try {
+        act(() => root.render(createElement(NewSessionPanel)));
+        await act(async () => {
+          await new Promise(resolve => setTimeout(resolve, 0));
+        });
+        expect(sandboxSelectionCalls()).toHaveLength(0);
+      } finally {
+        act(() => root.unmount());
+        dom.cleanup();
+      }
+    }
+  );
+
+  it('defers the empty-input query for Bitbucket repositories pending without loading', async () => {
+    jest.clearAllMocks();
+    mockBillingMode = 'paid';
+    mockBitbucketReposPending = true;
+    mockRepositories = [];
+    mockEnvironments = [];
+    mockEnvironmentListFailed = false;
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() =>
+        root.render(createElement(NewSessionPanel, { organizationId: 'org-pending-bitbucket' }))
+      );
       await act(async () => {
         await new Promise(resolve => setTimeout(resolve, 0));
       });

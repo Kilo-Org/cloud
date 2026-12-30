@@ -1255,8 +1255,13 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     (event: React.KeyboardEvent<HTMLDivElement>) => {
       const options = repositoryPickerLayout.options;
       if (options.length === 0) return;
-      const target = event.target as { tagName?: string } | null;
-      if (target?.tagName === 'BUTTON') return;
+      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+      const target = event.target as {
+        tagName?: string;
+        closest?: (selector: string) => unknown;
+      } | null;
+      if (target?.tagName === 'BUTTON' || target?.tagName === 'A') return;
+      if (target?.closest?.('a,button')) return;
 
       if (event.key === 'ArrowDown') {
         event.preventDefault();

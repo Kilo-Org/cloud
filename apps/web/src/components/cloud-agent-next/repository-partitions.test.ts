@@ -185,6 +185,40 @@ describe('repository lookup and prompt matching', () => {
     const rebuilt = buildRepositoryLookup([target]);
     expect(resolvePromptRepositoryMatch(rebuilt, `check ${url} now`, initial)).not.toBe(initial);
   });
+
+  it('anchors the cached prompt match at the actual regex offset, not an earlier URL prefix', () => {
+    const app = repo({ id: '1', fullName: 'acme/app' });
+    const appX = repo({ id: '2', fullName: 'acme/appx' });
+    const lookup = buildRepositoryLookup([app, appX]);
+    const initial = resolvePromptRepositoryMatch(
+      lookup,
+      'https://github.com/acme/app-old https://github.com/acme/app ',
+      undefined
+    );
+    expect(initial?.repository).toBe(app);
+
+    const next = resolvePromptRepositoryMatch(
+      lookup,
+      'https://github.com/acme/app-old https://github.com/acme/appx ',
+      initial
+    );
+    expect(next?.repository).toBe(appX);
+  });
+
+  it('invalidates the cache when trailing punctuation becomes part of the URL', () => {
+    const base = repo({ id: '1', fullName: 'acme/repo' });
+    const qualified = repo({ id: '2', fullName: 'acme/repo.foo' });
+    const lookup = buildRepositoryLookup([base, qualified]);
+    const initial = resolvePromptRepositoryMatch(
+      lookup,
+      'https://github.com/acme/repo.',
+      undefined
+    );
+    expect(initial?.repository).toBe(base);
+
+    const next = resolvePromptRepositoryMatch(lookup, 'https://github.com/acme/repo.foo', initial);
+    expect(next?.repository).toBe(qualified);
+  });
 });
 
 describe('repository picker groups and windowing layout', () => {

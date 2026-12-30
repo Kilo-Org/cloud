@@ -263,6 +263,26 @@ function emptyResponse(description: string): JsonSchema {
   return { description };
 }
 
+function inferenceResponseHeaders(): JsonSchema {
+  return {
+    'x-kilo-credits-fallback': {
+      description:
+        'Present with value "true" when a non-free request fell back from configured customer credentials to Kilo credits.',
+      schema: { type: 'string' },
+    },
+  };
+}
+
+function withInferenceResponseHeaders(response: JsonSchema): JsonSchema {
+  return {
+    ...response,
+    headers: {
+      ...(response.headers as JsonSchema | undefined),
+      ...inferenceResponseHeaders(),
+    },
+  };
+}
+
 function sseResponse(description: string): JsonSchema {
   return {
     description,
@@ -930,11 +950,7 @@ function generateGatewayOpenApiDocument() {
                   description: 'Resolved gateway model identifier.',
                   schema: { type: 'string' },
                 },
-                'x-kilo-credits-fallback': {
-                  description:
-                    'Present with value "true" when a non-free request fell back from configured customer credentials to Kilo credits.',
-                  schema: { type: 'string' },
-                },
+                ...inferenceResponseHeaders(),
               },
               content: {
                 'application/json': { schema: schemaRef('ChatCompletionResponse') },
@@ -973,7 +989,7 @@ function generateGatewayOpenApiDocument() {
             },
           },
           responses: {
-            '200': {
+            '200': withInferenceResponseHeaders({
               description: 'Response JSON or server-sent event stream.',
               content: {
                 'application/json': { schema: schemaRef('ResponsesResponse') },
@@ -981,7 +997,7 @@ function generateGatewayOpenApiDocument() {
                   schema: { type: 'string', description: 'Server-sent event stream.' },
                 },
               },
-            },
+            }),
             ...errorResponses(
               'BadRequest',
               'Unauthorized',
@@ -1012,7 +1028,7 @@ function generateGatewayOpenApiDocument() {
             },
           },
           responses: {
-            '200': {
+            '200': withInferenceResponseHeaders({
               description: 'Message JSON or server-sent event stream.',
               content: {
                 'application/json': { schema: schemaRef('MessagesResponse') },
@@ -1020,7 +1036,7 @@ function generateGatewayOpenApiDocument() {
                   schema: { type: 'string', description: 'Server-sent event stream.' },
                 },
               },
-            },
+            }),
             ...errorResponses(
               'BadRequest',
               'Unauthorized',
@@ -1051,7 +1067,9 @@ function generateGatewayOpenApiDocument() {
             },
           },
           responses: {
-            '200': jsonResponse('Generated content.', schemaRef('GenerateContentResponse')),
+            '200': withInferenceResponseHeaders(
+              jsonResponse('Generated content.', schemaRef('GenerateContentResponse'))
+            ),
             ...errorResponses(
               'BadRequest',
               'Unauthorized',
@@ -1091,7 +1109,7 @@ function generateGatewayOpenApiDocument() {
             },
           },
           responses: {
-            '200': sseResponse('Generated content stream.'),
+            '200': withInferenceResponseHeaders(sseResponse('Generated content stream.')),
             ...errorResponses(
               'BadRequest',
               'Unauthorized',
@@ -1122,7 +1140,9 @@ function generateGatewayOpenApiDocument() {
             },
           },
           responses: {
-            '200': jsonResponse('Generated content.', schemaRef('GenerateContentResponse')),
+            '200': withInferenceResponseHeaders(
+              jsonResponse('Generated content.', schemaRef('GenerateContentResponse'))
+            ),
             ...errorResponses(
               'BadRequest',
               'Unauthorized',
@@ -1162,7 +1182,7 @@ function generateGatewayOpenApiDocument() {
             },
           },
           responses: {
-            '200': sseResponse('Generated content stream.'),
+            '200': withInferenceResponseHeaders(sseResponse('Generated content stream.')),
             ...errorResponses(
               'BadRequest',
               'Unauthorized',
@@ -1193,7 +1213,9 @@ function generateGatewayOpenApiDocument() {
             },
           },
           responses: {
-            '200': jsonResponse('Generated content.', schemaRef('GenerateContentResponse')),
+            '200': withInferenceResponseHeaders(
+              jsonResponse('Generated content.', schemaRef('GenerateContentResponse'))
+            ),
             ...errorResponses(
               'BadRequest',
               'Unauthorized',
@@ -1233,7 +1255,7 @@ function generateGatewayOpenApiDocument() {
             },
           },
           responses: {
-            '200': sseResponse('Generated content stream.'),
+            '200': withInferenceResponseHeaders(sseResponse('Generated content stream.')),
             ...errorResponses(
               'BadRequest',
               'Unauthorized',
@@ -1264,7 +1286,9 @@ function generateGatewayOpenApiDocument() {
             },
           },
           responses: {
-            '200': jsonResponse('Generated content.', schemaRef('GenerateContentResponse')),
+            '200': withInferenceResponseHeaders(
+              jsonResponse('Generated content.', schemaRef('GenerateContentResponse'))
+            ),
             ...errorResponses(
               'BadRequest',
               'Unauthorized',
@@ -1304,7 +1328,7 @@ function generateGatewayOpenApiDocument() {
             },
           },
           responses: {
-            '200': sseResponse('Generated content stream.'),
+            '200': withInferenceResponseHeaders(sseResponse('Generated content stream.')),
             ...errorResponses(
               'BadRequest',
               'Unauthorized',

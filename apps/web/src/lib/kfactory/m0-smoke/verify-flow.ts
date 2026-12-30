@@ -1,6 +1,6 @@
-import { createSmokeClient, type SmokeClient, type SmokeFetch, type SmokeResponse } from './client';
+import { createSmokeClient, type SmokeClient, type SmokeFetch } from './client';
 import { requireActorToken } from './config';
-import { assertNoDispatchFields, expectEmptyDenied } from './flow-helpers';
+import { assertNoDispatchFields, expectEmptyDenied, paginateTaskList } from './flow-helpers';
 import { assertSmoke, type SmokeRunner } from './runner';
 import { compareConfigurationManifest, compareTaskManifest } from './snapshot';
 import type {
@@ -182,21 +182,10 @@ export async function runVerifySmoke(options: VerifySmokeOptions): Promise<void>
           const { actorKey, token } = tokenForWorkspace(workspaceKey);
           const client = makeClient(actorKey, token, workspace.scope);
           const taskIds = new Set<string>();
-          let cursor: string | null = null;
-          do {
-            const tasksResponse: SmokeResponse<{
-              tasks: Array<{ id: string }>;
-              nextCursor: string | null;
-            }> = await client.request<{
-              tasks: Array<{ id: string }>;
-              nextCursor: string | null;
-            }>('/api/kfactory/tasks', {
-              query: { limit: 100, ...(cursor ? { cursor } : {}) },
-            });
-            assertNoDispatchFields(tasksResponse.body, `${workspaceKey} task list`);
-            for (const task of tasksResponse.body.tasks) taskIds.add(task.id);
-            cursor = tasksResponse.body.nextCursor;
-          } while (cursor !== null);
+          await paginateTaskList<{ id: string }>(client, (taskList, page) => {
+            assertNoDispatchFields(taskList, `${workspaceKey} task list page ${page}`);
+            for (const task of taskList.tasks) taskIds.add(task.id);
+          });
           for (const task of workspace.tasks) {
             assertSmoke(taskIds.has(task.id), `${workspaceKey} task list missed a manifest task`);
           }

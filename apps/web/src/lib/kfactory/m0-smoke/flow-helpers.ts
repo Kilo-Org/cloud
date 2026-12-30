@@ -64,21 +64,39 @@ export function assertNoDispatchFields(value: unknown, label: string): void {
   );
 }
 
-const TASK_LIST_PAGE_LIMIT = 100;
+export const TASK_LIST_PAGE_LIMIT = 100;
+export const TASK_LIST_MAX_PAGES = 50;
 
-type TaskListPage = { tasks: TaskSummary[]; nextCursor: string | null };
+export type TaskListPage<TTask = TaskSummary> = {
+  tasks: TTask[];
+  nextCursor?: string | null;
+};
 
-export async function listAllTasks(client: SmokeClient): Promise<TaskSummary[]> {
-  const tasks: TaskSummary[] = [];
+export async function paginateTaskList<TTask>(
+  client: SmokeClient,
+  onPage: (page: TaskListPage<TTask>, pageNumber: number) => void
+): Promise<void> {
   let cursor: string | null = null;
-  do {
-    const response: SmokeResponse<TaskListPage> = await client.request<TaskListPage>(
+  for (let page = 1; page <= TASK_LIST_MAX_PAGES; page += 1) {
+    const response: SmokeResponse<TaskListPage<TTask>> = await client.request<TaskListPage<TTask>>(
       '/api/kfactory/tasks',
       { query: { limit: TASK_LIST_PAGE_LIMIT, ...(cursor ? { cursor } : {}) } }
     );
-    tasks.push(...response.body.tasks);
-    cursor = response.body.nextCursor;
-  } while (cursor !== null);
+    onPage(response.body, page);
+    cursor = response.body.nextCursor ?? null;
+    if (!cursor) return;
+  }
+  assertSmoke(
+    false,
+    `task list pagination exceeded ${TASK_LIST_MAX_PAGES} pages with a live cursor`
+  );
+}
+
+export async function listAllTasks(client: SmokeClient): Promise<TaskSummary[]> {
+  const tasks: TaskSummary[] = [];
+  await paginateTaskList<TaskSummary>(client, page => {
+    tasks.push(...page.tasks);
+  });
   return tasks;
 }
 

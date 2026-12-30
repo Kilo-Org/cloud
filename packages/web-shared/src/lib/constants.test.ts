@@ -88,8 +88,9 @@ describe('resolveAppleAppBundleId', () => {
 
 describe('resolveAppUrl', () => {
   it('resolves production, override, and local origins without a staging default', () => {
-    const { resolveAppUrl } = loadConstants({});
-    expect(resolveAppUrl({ nodeEnv: 'production' })).toBe('https://app.kilo.ai');
+    const { PRODUCTION_APP_URL, resolveAppUrl } = loadConstants({});
+    expect(PRODUCTION_APP_URL).toBe('https://app.kilo.ai');
+    expect(resolveAppUrl({ nodeEnv: 'production' })).toBe(PRODUCTION_APP_URL);
     expect(resolveAppUrl({ nodeEnv: 'development', port: '4100' })).toBe('http://localhost:4100');
     expect(resolveAppUrl({ appUrlOverride: 'https://preview.example.test/path' })).toBe(
       'https://preview.example.test'

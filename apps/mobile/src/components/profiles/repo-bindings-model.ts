@@ -97,9 +97,11 @@ export function repoPlatformLabelKey(platform: string): 'common.github' | 'commo
 }
 
 /** One provider's read state, as much as the picker's view gate needs. */
-export type RepoProviderState = Readonly<{
+type RepoProviderState = Readonly<{
   isPending: boolean;
   isError: boolean;
+  /** Whether the query holds rows from a settled or cached result. */
+  hasData?: boolean;
   error: unknown;
 }>;
 
@@ -110,14 +112,19 @@ export type RepoPickerProviders = Readonly<{
 }>;
 
 /** What the picker surface shows for the current provider states. */
-export type RepoPickerView =
+type RepoPickerView =
   | Readonly<{ kind: 'loading' }>
   | Readonly<{ kind: 'error'; error: unknown }>
   | Readonly<{ kind: 'list' }>;
 
-/** Whether one provider read has settled with a usable result (even an empty one). */
+/**
+ * Whether one provider read has a usable result (even an empty one). A failed
+ * background refetch keeps cached data while setting `isError`, so data
+ * presence counts as resolved instead of hiding rows the reader can already
+ * pick.
+ */
 function providerSucceeded(state: RepoProviderState): boolean {
-  return !state.isPending && !state.isError;
+  return state.hasData === true || (!state.isPending && !state.isError);
 }
 
 /**

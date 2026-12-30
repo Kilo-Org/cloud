@@ -127,9 +127,12 @@ describe('repoPlatformBadge', () => {
 });
 
 describe('selectRepoPickerView', () => {
-  const succeeded = { isPending: false, isError: false, error: null } as const;
-  const pending = { isPending: true, isError: false, error: null } as const;
-  const failed = (error: unknown) => ({ isPending: false, isError: true, error }) as const;
+  const succeeded = { isPending: false, isError: false, hasData: true, error: null } as const;
+  const pending = { isPending: true, isError: false, hasData: false, error: null } as const;
+  const failed = (error: unknown) =>
+    ({ isPending: false, isError: true, hasData: false, error }) as const;
+  const refetchFailedWithData = (error: unknown) =>
+    ({ isPending: false, isError: true, hasData: true, error }) as const;
   const defaultError = { data: { code: 'INTERNAL_SERVER_ERROR' } };
 
   it('shows the list as soon as one provider succeeds while the sibling is pending', () => {
@@ -142,6 +145,7 @@ describe('selectRepoPickerView', () => {
     const providerWithTrackedError = {
       isPending: true,
       isError: false,
+      hasData: false,
       get error() {
         errorReads += 1;
         return null;
@@ -162,6 +166,21 @@ describe('selectRepoPickerView', () => {
     });
   });
 
+  it('treats a provider with cached data as resolved after a failed background refetch', () => {
+    expect(
+      selectRepoPickerView({
+        github: refetchFailedWithData(defaultError),
+        gitlab: pending,
+      })
+    ).toEqual({ kind: 'list' });
+    expect(
+      selectRepoPickerView({
+        github: refetchFailedWithData(defaultError),
+        gitlab: failed(defaultError),
+      })
+    ).toEqual({ kind: 'list' });
+  });
+
   it('shows loading while no provider has succeeded and one is still pending', () => {
     expect(selectRepoPickerView({ github: pending, gitlab: pending })).toEqual({ kind: 'loading' });
     expect(selectRepoPickerView({ github: failed(defaultError), gitlab: pending })).toEqual({
@@ -179,15 +198,26 @@ describe('selectRepoPickerView', () => {
   });
 
   it('shows the combined error only when every provider failed', () => {
-    const retryable = { data: { code: 'INTERNAL_SERVER_ERROR' } };
+    const firstRetryable = { data: { code: 'INTERNAL_SERVER_ERROR', message: 'first' } };
+    const secondRetryable = { data: { code: 'TIMEOUT', message: 'second' } };
     const terminal = { data: { code: 'FORBIDDEN' } };
-    expect(selectRepoPickerView({ github: failed(retryable), gitlab: failed(terminal) })).toEqual({
+    expect(
+      selectRepoPickerView({ github: failed(firstRetryable), gitlab: failed(terminal) })
+    ).toEqual({
       kind: 'error',
       error: terminal,
     });
-    expect(selectRepoPickerView({ github: failed(retryable), gitlab: failed(retryable) })).toEqual({
+    expect(
+      selectRepoPickerView({ github: failed(terminal), gitlab: failed(firstRetryable) })
+    ).toEqual({
       kind: 'error',
-      error: retryable,
+      error: terminal,
+    });
+    expect(
+      selectRepoPickerView({ github: failed(firstRetryable), gitlab: failed(secondRetryable) })
+    ).toEqual({
+      kind: 'error',
+      error: firstRetryable,
     });
   });
 });

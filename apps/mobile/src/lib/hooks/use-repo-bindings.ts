@@ -135,11 +135,13 @@ export function useRepoOptions(organizationId: string | undefined, enabled: bool
       github: {
         isPending: enabled && github.isPending,
         isError: github.isError,
+        hasData: github.data !== undefined,
         error: github.error,
       },
       gitlab: {
         isPending: enabled && gitlab.isPending,
         isError: gitlab.isError,
+        hasData: gitlab.data !== undefined,
         error: gitlab.error,
       },
     }),
@@ -147,9 +149,11 @@ export function useRepoOptions(organizationId: string | undefined, enabled: bool
       enabled,
       github.isPending,
       github.isError,
+      github.data,
       github.error,
       gitlab.isPending,
       gitlab.isError,
+      gitlab.data,
       gitlab.error,
     ]
   );

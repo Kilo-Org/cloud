@@ -96,10 +96,9 @@ async function prepareTemplateDatabase(config: pg.ClientConfig, workerId: string
       }
     } finally {
       try {
-        await admin.query(
-          "SELECT pg_advisory_unlock(hashtext('kfactory_test_template_' || $1))",
-          [workerId]
-        );
+        await admin.query("SELECT pg_advisory_unlock(hashtext('kfactory_test_template_' || $1))", [
+          workerId,
+        ]);
       } catch {
         // Closing the admin client also releases the session advisory lock.
       }

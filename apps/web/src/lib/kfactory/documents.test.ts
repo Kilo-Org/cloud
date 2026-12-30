@@ -1,7 +1,7 @@
 // @jest-own-postgres
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import pg from 'pg';
+import type pg from 'pg';
 import { createKFactoryConfiguration } from './configurations';
 import type { KFactoryBlobStore } from './blob-store';
 import type { KFactoryDatabase } from './database';

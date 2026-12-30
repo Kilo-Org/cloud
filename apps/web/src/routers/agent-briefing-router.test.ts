@@ -11,7 +11,8 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { eq } from 'drizzle-orm';
-import { buildBriefingSnapshot } from '@/lib/agent-briefing/evidence';
+import { briefingReportSchema } from '@kilocode/app-shared/agent-briefing';
+import { briefingFactsSchema, buildBriefingSnapshot } from '@/lib/agent-briefing/evidence';
 import { emptySummary } from '@/lib/agent-briefing/store';
 import { verifyBriefingEstimate } from '@/lib/agent-briefing/summary';
 import { agentBriefingRouter } from './agent-briefing-router';
@@ -526,4 +527,83 @@ it('performs no SSO policy lookup for a user without organization memberships', 
   const user = await insertTestUser();
   await agentBriefingRouter.createCaller({ user }).list();
   expect(mockResolveEffectiveOrganizationSsoPolicies).not.toHaveBeenCalled();
+});
+
+it('serves personal list and get without organization queries and validates once', async () => {
+  const user = await insertTestUser();
+  const report = await insertBriefingReport({
+    userId: user.id,
+    organizationId: null,
+    cutoffAt: new Date().toISOString(),
+    localDate: 'personal-read-day',
+  });
+  const caller = agentBriefingRouter.createCaller({ user });
+  const select = jest.spyOn(db, 'select');
+  const reportParse = jest.spyOn(briefingReportSchema, 'parse');
+  const reportSafeParse = jest.spyOn(briefingReportSchema, 'safeParse');
+  const factsParse = jest.spyOn(briefingFactsSchema, 'parse');
+  const factsSafeParse = jest.spyOn(briefingFactsSchema, 'safeParse');
+  try {
+    const listed = await caller.list({ scope: 'personal' });
+    expect(listed.reports.map(item => item.id)).toEqual([report.id]);
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(reportSafeParse).toHaveBeenCalledTimes(1);
+    expect(reportParse).not.toHaveBeenCalled();
+    expect(factsParse).not.toHaveBeenCalled();
+    expect(factsSafeParse).not.toHaveBeenCalled();
+    expect(mockResolveEffectiveOrganizationSsoPolicies).not.toHaveBeenCalled();
+
+    select.mockClear();
+    reportSafeParse.mockClear();
+    const fetched = await caller.get({ reportId: report.id });
+    expect(fetched.id).toBe(report.id);
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(reportParse).toHaveBeenCalledTimes(1);
+    expect(factsParse).not.toHaveBeenCalled();
+    expect(factsSafeParse).not.toHaveBeenCalled();
+    expect(mockResolveEffectiveOrganizationSsoPolicies).not.toHaveBeenCalled();
+  } finally {
+    select.mockRestore();
+    reportParse.mockRestore();
+    reportSafeParse.mockRestore();
+    factsParse.mockRestore();
+    factsSafeParse.mockRestore();
+  }
+});
+
+it('loads organization context and membership once for explicit and signed list and get reads', async () => {
+  const user = await insertTestUser();
+  const org = await createTestOrganization('Reusable briefing context', user.id, 0);
+  const report = await insertBriefingReport({
+    userId: user.id,
+    organizationId: org.id,
+    cutoffAt: new Date().toISOString(),
+    localDate: 'organization-read-day',
+  });
+  const callers = [
+    {
+      caller: agentBriefingRouter.createCaller({ user }),
+      listInput: { scope: 'organization' as const, organizationId: org.id },
+    },
+    {
+      caller: agentBriefingRouter.createCaller({ user, signedOrganizationId: org.id }),
+      listInput: {},
+    },
+  ];
+  const select = jest.spyOn(db, 'select');
+  try {
+    for (const { caller, listInput } of callers) {
+      select.mockClear();
+      const listed = await caller.list(listInput);
+      expect(listed.reports.map(item => item.id)).toEqual([report.id]);
+      expect(select).toHaveBeenCalledTimes(2);
+
+      select.mockClear();
+      const fetched = await caller.get({ reportId: report.id });
+      expect(fetched.id).toBe(report.id);
+      expect(select).toHaveBeenCalledTimes(2);
+    }
+  } finally {
+    select.mockRestore();
+  }
 });

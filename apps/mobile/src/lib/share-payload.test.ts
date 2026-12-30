@@ -14,6 +14,7 @@ import {
   loadPendingShareIdDraft,
   normalizeShareIntent,
   peekSharePayload,
+  PENDING_SHARE_ID_CLEAR_TTL_MS,
   persistPendingShareIdDraft,
   persistSharePayloadsNow,
   putSharePayload,
@@ -28,6 +29,7 @@ import {
   takeSharePayload,
 } from './share-payload';
 import {
+  draftScope,
   flushDraft,
   isSharePayloadsDraft,
   isStringDraft,
@@ -54,9 +56,16 @@ const kvStore = vi.hoisted(
   () => new Map<string, { scope: string; k: string; v: string; updatedAt: number }>()
 );
 const kvMock = vi.hoisted(() => ({
+  isStorageEnvironmentError: vi.fn(() => false),
   getItem: vi.fn(async (_scope: string, _k: string): Promise<string | null> => null),
+  getItems: vi.fn(
+    async (_scope: string, _keys: readonly string[]): Promise<Map<string, string>> => new Map()
+  ),
   setItem: vi.fn(async (_scope: string, _k: string, _v: string): Promise<void> => undefined),
   removeItem: vi.fn(async (_scope: string, _k: string): Promise<void> => undefined),
+  removeItemIfValue: vi.fn(
+    async (_scope: string, _k: string, _v: string): Promise<boolean> => false
+  ),
   removeItems: vi.fn(async (_scope: string, _keys: readonly string[]): Promise<void> => undefined),
   listEntries: vi.fn(async (_scope: string): Promise<{ k: string; updatedAt: number }[]> => []),
   countEntries: vi.fn(async (_scope: string): Promise<number> => 0),
@@ -155,6 +164,25 @@ function armDraftStorage(): void {
   });
   kvMock.removeItem.mockImplementation(async (scope, k) => {
     kvStore.delete(storageKey(scope, k));
+  });
+  kvMock.getItems.mockImplementation(async (scope, keys) => {
+    const found = new Map<string, string>();
+    for (const key of keys) {
+      const entry = kvStore.get(storageKey(scope, key));
+      if (entry) {
+        found.set(key, entry.v);
+      }
+    }
+    return found;
+  });
+  kvMock.removeItemIfValue.mockImplementation(async (scope, k, v) => {
+    const key = storageKey(scope, k);
+    const entry = kvStore.get(key);
+    if (entry?.v === v) {
+      kvStore.delete(key);
+      return true;
+    }
+    return false;
   });
   kvMock.removeItems.mockImplementation(async (scope, keys) => {
     for (const key of keys) {
@@ -511,6 +539,79 @@ describe('share payload durable persistence', () => {
     await drainAsync();
     expect(kvMock.setItem).toHaveBeenCalledTimes(1);
     expect(kvMock.countEntries).toHaveBeenCalledTimes(1);
+  });
+
+  it('coalesces a same-account mutation burst into one latest snapshot write', async () => {
+    setSharePersistUserId('u1');
+    const ids: ShareId[] = [];
+    for (let i = 0; i < SHARE_PAYLOAD_MAX_ENTRIES; i += 1) {
+      ids.push(putSharePayload({ text: `burst-${i}`, files: [], failedFiles: [] }));
+    }
+
+    await persistSharePayloadsNow();
+
+    expect(kvMock.setItem).toHaveBeenCalledTimes(1);
+    const draft = await loadDraft('u1', SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft);
+    expect(draft?.order).toEqual(ids);
+  });
+
+  it('keeps an explicit persist barrier durable while an older write is in flight', async () => {
+    setSharePersistUserId('u1');
+    const baseSetItem = kvMock.setItem.getMockImplementation();
+    const release = Promise.withResolvers<undefined>();
+    let writes = 0;
+    kvMock.setItem.mockImplementation(async (scope, k, v) => {
+      writes += 1;
+      if (writes === 1) {
+        await release.promise;
+      }
+      await baseSetItem?.(scope, k, v);
+    });
+
+    const first = putSharePayload({ text: 'first', files: [], failedFiles: [] });
+    await vi.waitFor(() => {
+      expect(writes).toBe(1);
+    });
+    const second = putSharePayload({ text: 'second', files: [], failedFiles: [] });
+    takeSharePayload(first);
+    const barrier = persistSharePayloadsNow();
+    release.resolve(undefined);
+    await barrier;
+
+    expect(writes).toBe(2);
+    const draft = await loadDraft('u1', SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft);
+    expect(draft?.order).toEqual([second]);
+  });
+
+  it('keeps account snapshots separate during an in-flight write race', async () => {
+    setSharePersistUserId('u1');
+    const baseSetItem = kvMock.setItem.getMockImplementation();
+    const release = Promise.withResolvers<undefined>();
+    let writes = 0;
+    kvMock.setItem.mockImplementation(async (scope, k, v) => {
+      writes += 1;
+      if (writes === 1) {
+        await release.promise;
+      }
+      await baseSetItem?.(scope, k, v);
+    });
+
+    const a = putSharePayload({ text: 'by-u1', files: [], failedFiles: [] });
+    await vi.waitFor(() => {
+      expect(writes).toBe(1);
+    });
+    setSharePersistUserId('u2');
+    const b = putSharePayload({ text: 'by-u2', files: [], failedFiles: [] });
+    const barrier = persistSharePayloadsNow();
+    release.resolve(undefined);
+    await barrier;
+
+    const [draftA, draftB] = await Promise.all([
+      loadDraft('u1', SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft),
+      loadDraft('u2', SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft),
+    ]);
+    expect(draftA?.order).toEqual([a]);
+    expect(draftB?.order).toEqual([b]);
   });
 
   it('put with eviction persists a single draft write and scope count', async () => {
@@ -909,8 +1010,7 @@ describe('share payload durable persistence', () => {
 
     // Now the hint names the committed id: commit clears it, and the payload
     // still survives for the navigator.
-    saveDraft('u1', PENDING_SHARE_ID_DRAFT_KEY, committed);
-    await flushDraft('u1', PENDING_SHARE_ID_DRAFT_KEY);
+    await persistPendingShareIdDraft('u1', committed);
     await clearPendingShareIdDraft(committed);
     expect(await loadDraft('u1', PENDING_SHARE_ID_DRAFT_KEY, isStringDraft)).toBeNull();
     expect(peekSharePayload(committed)?.text).toBe('committed');
@@ -1202,6 +1302,25 @@ describe('pending share id draft helpers', () => {
     kvMock.removeItem.mockImplementation(async (scope, k) => {
       kvStore.delete(storageKey(scope, k));
     });
+    kvMock.getItems.mockImplementation(async (scope, keys) => {
+      const found = new Map<string, string>();
+      for (const key of keys) {
+        const entry = kvStore.get(storageKey(scope, key));
+        if (entry) {
+          found.set(key, entry.v);
+        }
+      }
+      return found;
+    });
+    kvMock.removeItemIfValue.mockImplementation(async (scope, k, v) => {
+      const key = storageKey(scope, k);
+      const entry = kvStore.get(key);
+      if (entry?.v === v) {
+        kvStore.delete(key);
+        return true;
+      }
+      return false;
+    });
     kvMock.removeItems.mockImplementation(async (scope, keys) => {
       for (const key of keys) {
         kvStore.delete(storageKey(scope, key));
@@ -1255,6 +1374,104 @@ describe('pending share id draft helpers', () => {
 
   it('load returns null when nothing was written', async () => {
     expect(await loadPendingShareIdDraft('draft-u3')).toBeNull();
+  });
+
+  it('deduplicates overlapping and repeated pending-id clears', async () => {
+    await persistPendingShareIdDraft('draft-u1', 'share-dup');
+    setSharePersistUserId('draft-u1');
+    vi.clearAllMocks();
+
+    await Promise.all([
+      clearPendingShareIdDraft('share-dup'),
+      clearPendingShareIdDraft('share-dup'),
+    ]);
+    expect(kvMock.removeItemIfValue).toHaveBeenCalledTimes(1);
+
+    await clearPendingShareIdDraft('share-dup');
+    expect(kvMock.removeItemIfValue).toHaveBeenCalledTimes(1);
+    expect(await loadPendingShareIdDraft('draft-u1')).toBeNull();
+  });
+
+  it('invalidates a confirmed clear when the id is re-armed', async () => {
+    await persistPendingShareIdDraft('draft-u1', 'share-rearm');
+    setSharePersistUserId('draft-u1');
+    await clearPendingShareIdDraft('share-rearm');
+
+    await persistPendingShareIdDraft('draft-u1', 'share-rearm');
+    vi.clearAllMocks();
+    await clearPendingShareIdDraft('share-rearm');
+
+    expect(kvMock.removeItemIfValue).toHaveBeenCalledTimes(1);
+    expect(await loadPendingShareIdDraft('draft-u1')).toBeNull();
+  });
+
+  it('expires a confirmed clear after its TTL', async () => {
+    await persistPendingShareIdDraft('draft-u1', 'share-ttl');
+    setSharePersistUserId('draft-u1');
+    await clearPendingShareIdDraft('share-ttl');
+
+    // Seed the id again without going through the re-arm invalidator so the
+    // TTL is what lets the next clear through.
+    kvStore.set(storageKey(draftScope('draft-u1'), PENDING_SHARE_ID_DRAFT_KEY), {
+      scope: draftScope('draft-u1'),
+      k: PENDING_SHARE_ID_DRAFT_KEY,
+      v: JSON.stringify('share-ttl'),
+      updatedAt: nextUpdatedAt,
+    });
+    nextUpdatedAt += 1;
+    const nowSpy = vi
+      .spyOn(Date, 'now')
+      .mockReturnValue(Date.now() + PENDING_SHARE_ID_CLEAR_TTL_MS + 1);
+    try {
+      await clearPendingShareIdDraft('share-ttl');
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    expect(await loadPendingShareIdDraft('draft-u1')).toBeNull();
+  });
+
+  it('invalidates confirmed clears on an account change', async () => {
+    await persistPendingShareIdDraft('draft-u1', 'share-account');
+    setSharePersistUserId('draft-u1');
+    await clearPendingShareIdDraft('share-account');
+
+    setSharePersistUserId('draft-u2');
+    setSharePersistUserId('draft-u1');
+    vi.clearAllMocks();
+    await clearPendingShareIdDraft('share-account');
+
+    expect(kvMock.removeItemIfValue).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds confirmed clears to the share capacity', async () => {
+    setSharePersistUserId('draft-u1');
+    const ids = Array.from({ length: SHARE_PAYLOAD_MAX_ENTRIES + 1 }, (_, index) => `cap-${index}`);
+    for (const id of ids) {
+      // eslint-disable-next-line no-await-in-loop -- clears are sequenced to exercise capacity eviction in insertion order
+      await clearPendingShareIdDraft(id);
+    }
+    vi.clearAllMocks();
+
+    await clearPendingShareIdDraft(ids[0] ?? '');
+    expect(kvMock.removeItemIfValue).toHaveBeenCalledTimes(1);
+
+    await clearPendingShareIdDraft(ids.at(-1) ?? '');
+    expect(kvMock.removeItemIfValue).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a failed pending-id clear', async () => {
+    await persistPendingShareIdDraft('draft-u1', 'share-retry');
+    setSharePersistUserId('draft-u1');
+    vi.clearAllMocks();
+    kvMock.removeItemIfValue.mockRejectedValueOnce(new Error('store busy'));
+
+    await clearPendingShareIdDraft('share-retry');
+    expect(kvMock.removeItemIfValue).toHaveBeenCalledTimes(1);
+
+    await clearPendingShareIdDraft('share-retry');
+    expect(kvMock.removeItemIfValue).toHaveBeenCalledTimes(2);
+    expect(await loadPendingShareIdDraft('draft-u1')).toBeNull();
   });
 });
 

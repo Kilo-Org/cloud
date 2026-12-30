@@ -68,6 +68,12 @@ export function isStringDraft(value: unknown): value is string {
 /** Shape validator for one loaded draft value, supplied by the caller. */
 export type DraftShapeValidator<T> = (value: unknown) => value is T;
 
+/** One draft key and the shape validator for its stored value. */
+export type DraftLoadRequest<T> = {
+  readonly entityKey: string;
+  readonly isValid: DraftShapeValidator<T>;
+};
+
 /** Session composer draft entity key. */
 export function agentComposerDraftKey(sessionId: string): string {
   return `agent-composer:${sessionId}`;
@@ -312,6 +318,41 @@ export function reportDraftFailure(
 }
 
 /**
+ * Parses and validates one stored draft value shared by the single and batched
+ * reads: the size cap, shape mismatch report, corrupt-value report, and
+ * value-scoped removal of an unloadable entry all behave identically.
+ */
+// eslint-disable-next-line max-params -- the user, key, stored value and shape validator are the inputs of the shared decoder
+async function decodeStoredDraft<T>(
+  userId: string,
+  entityKey: string,
+  raw: string,
+  isValid: DraftShapeValidator<T>
+): Promise<T | null> {
+  if (utf8ByteLength(raw) > DRAFT_MAX_BYTES) {
+    reportDraftFailure(
+      new Error('stored draft exceeds the 64 KB cap'),
+      'read',
+      'draft-read-size-limit'
+    );
+    await clearDraftIfStill(userId, entityKey, raw);
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isValid(parsed)) {
+      reportShapeMismatch(draftScope(userId), entityKey);
+      return null;
+    }
+    return parsed;
+  } catch (error) {
+    reportDraftFailure(error, 'read');
+    await clearDraftIfStill(userId, entityKey, raw);
+    return null;
+  }
+}
+
+/**
  * Loads one draft. Returns the parsed JSON value, or null when the key is
  * absent, the value is corrupt/unreadable, the value exceeds the 64 KB cap,
  * or the parsed value fails the caller's shape validator. The corrupt and
@@ -329,36 +370,55 @@ export async function loadDraft<T>(
   if (!userId) {
     return null;
   }
-  // Held outside the try so a failure after the read can drop the exact entry
-  // it could not load; a failed read leaves nothing to drop.
   let raw: string | null = null;
   try {
     raw = await encryptedKv.getItem(draftScope(userId), entityKey);
-    if (raw === null) {
-      return null;
-    }
-    if (utf8ByteLength(raw) > DRAFT_MAX_BYTES) {
-      reportDraftFailure(
-        new Error('stored draft exceeds the 64 KB cap'),
-        'read',
-        'draft-read-size-limit'
-      );
-      await clearDraftIfStill(userId, entityKey, raw);
-      return null;
-    }
-    const parsed: unknown = JSON.parse(raw);
-    if (!isValid(parsed)) {
-      reportShapeMismatch(draftScope(userId), entityKey);
-      return null;
-    }
-    return parsed;
   } catch (error) {
     reportDraftFailure(error, 'read');
-    if (raw !== null) {
-      await clearDraftIfStill(userId, entityKey, raw);
-    }
     return null;
   }
+  if (raw === null) {
+    return null;
+  }
+  return decodeStoredDraft(userId, entityKey, raw, isValid);
+}
+
+/**
+ * Loads several drafts of one account in one batched encrypted-KV read. Each
+ * entry is decoded independently with the same rules as {@link loadDraft}, so
+ * a corrupt, oversized, or shape-mismatched sibling never suppresses a valid
+ * one. A failed batch read falls back to the independent single-key reads so
+ * its failure reporting and partial-success behavior stay unchanged.
+ */
+export async function loadDrafts(
+  userId: string,
+  requests: readonly DraftLoadRequest<unknown>[]
+): Promise<(unknown | null)[]> {
+  if (!userId) {
+    return requests.map(() => null);
+  }
+  const rawValues = await encryptedKv
+    .getItems(
+      draftScope(userId),
+      requests.map(request => request.entityKey)
+    )
+    .catch(() => null);
+  if (rawValues === null) {
+    return Promise.all(
+      requests.map(request => loadDraft(userId, request.entityKey, request.isValid))
+    );
+  }
+  const values: (unknown | null)[] = [];
+  for (const request of requests) {
+    const raw = rawValues.get(request.entityKey) ?? null;
+    if (raw === null) {
+      values.push(null);
+    } else {
+      // eslint-disable-next-line no-await-in-loop -- parse and clear one entry before the next so a bad entry cannot suppress a valid sibling
+      values.push(await decodeStoredDraft(userId, request.entityKey, raw, request.isValid));
+    }
+  }
+  return values;
 }
 
 async function writeDraft({ epoch, userId, entityKey, value }: DraftWritePayload): Promise<void> {
@@ -609,6 +669,8 @@ export async function clearDraft(userId: string, entityKey: string): Promise<boo
   }
 }
 
+export type ClearDraftIfStillResult = 'removed' | 'unchanged' | 'failed';
+
 /**
  * Conditionally removes a draft entry only when its settled persisted value
  * still equals `expectedSerialized` (the exact stored raw string). Unlike
@@ -626,21 +688,27 @@ export async function clearDraftIfStill(
   userId: string,
   entityKey: string,
   expectedSerialized: string
-): Promise<void> {
+): Promise<ClearDraftIfStillResult> {
   if (!userId) {
-    return;
+    return 'unchanged';
   }
   const key = fullKey(userId, entityKey);
   try {
-    await chainSave(key, async () => {
-      const current = await encryptedKv.getItem(draftScope(userId), entityKey);
-      if (current === expectedSerialized) {
-        await encryptedKv.removeItem(draftScope(userId), entityKey);
-        forgetShapeMismatch(draftScope(userId), entityKey);
+    return await chainSave(key, async () => {
+      const removed = await encryptedKv.removeItemIfValue(
+        draftScope(userId),
+        entityKey,
+        expectedSerialized
+      );
+      if (!removed) {
+        return 'unchanged';
       }
+      forgetShapeMismatch(draftScope(userId), entityKey);
+      return 'removed';
     });
   } catch (error) {
     reportDraftFailure(error, 'clear');
+    return 'failed';
   }
 }
 

@@ -11,23 +11,23 @@ import {
   shouldResetShareIntentOnAccountChange,
 } from '@/lib/pending-share-navigation';
 import {
+  applyRestoredSharePayloads,
   clearAccountStagedSharePayloads,
   clearSharePayload,
   discardUnstoredSharePayload,
   getShareAccountScopeRevision,
   getSharePersistUserId,
-  loadPendingShareIdDraft,
+  loadShareColdStartDrafts,
   normalizeShareIntent,
   peekSharePayload,
   persistPendingShareIdDraft,
   putSharePayload,
-  restoreSharePayloads,
   setSharePersistUserId,
   type ShareId,
   type SharePayload,
   subscribeAccountStagedShareClear,
 } from '@/lib/share-payload';
-import { restoreShareNavigation } from '@/lib/share-navigation';
+import { applyRestoredShareNavigation } from '@/lib/share-navigation';
 
 /**
  * Owns the pending-share slot: the in-memory id the share gate opens on, and
@@ -168,7 +168,11 @@ export function usePendingShareIntake(input: {
       if (!userId) {
         return;
       }
-      const pendingId = await loadPendingShareIdDraft(userId);
+      const {
+        pendingShareId: pendingId,
+        payloads,
+        navigation,
+      } = await loadShareColdStartDrafts(userId);
       // `cancelled` is set by the cleanup below, and the restore spans several
       // awaits; each check also compares the epoch and account scope revision
       // captured when this restore started.
@@ -180,11 +184,13 @@ export function usePendingShareIntake(input: {
       if (restoreStale()) {
         return;
       }
-      await restoreSharePayloads(userId, pendingId);
+      // Apply the batched reads in their existing order: pending hint first,
+      // then staged shares, then the navigation queue that may point at them.
+      applyRestoredSharePayloads(userId, pendingId, payloads, startScopeRevision);
       if (restoreStale()) {
         return;
       }
-      await restoreShareNavigation(userId, pendingId);
+      applyRestoredShareNavigation(userId, pendingId, navigation, startScopeRevision);
       if (restoreStale()) {
         return;
       }

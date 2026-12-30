@@ -41,6 +41,9 @@ export const SHARE_TEXT_MAX_CHARS = CLOUD_AGENT_PROMPT_MAX_LENGTH;
 
 export const SHARE_PAYLOAD_MAX_ENTRIES = 5;
 
+/** How long a confirmed pending-share-id clear may suppress a duplicate clear. */
+export const PENDING_SHARE_ID_CLEAR_TTL_MS = 60_000;
+
 /** The files one share copies: the attachment limit, and one more to show it was passed. */
 const SHARE_MAX_COPIES = AGENT_ATTACHMENT_MAX_FILES + 1;
 /** The bytes one share copies: every attachment at its own size limit. */
@@ -84,6 +87,9 @@ let shareAccountScopeRevision = 0;
 
 /** Sets the signed-in user id that scopes share persistence (null = signed out). */
 export function setSharePersistUserId(userId: string | null): void {
+  if (sharePersistUserId !== userId) {
+    invalidateAllPendingClears();
+  }
   sharePersistUserId = userId;
 }
 
@@ -158,19 +164,177 @@ function sharePayloadsDraftSnapshot(userId: string): DraftsModule.SharePayloadsD
   return { order, entries };
 }
 
+// Coalesce share-state mutation bursts into one snapshot write without
+// delaying the first write to the drafts' 500 ms debounce. A mutation during an
+// in-flight write marks another pass dirty; that pass captures the latest
+// snapshot, so later changes are never lost. Each pass captures the snapshot
+// and its account together synchronously.
+let persistRequested = 0;
+let persistCompleted = 0;
+let persistLoop: Promise<void> | null = null;
+// Accounts whose staged snapshots need a write, with the account scope revision
+// they were staged under. Keeping the account alongside the request means a
+// change staged before an account switch is still written under its own
+// account instead of being lost or written under the new one, while a boundary
+// that clears the store drops an older pending snapshot instead of clobbering
+// its reconciled draft.
+const persistDirtyAccounts = new Map<string, number>();
+
+type PersistWaiter = {
+  readonly target: number;
+  readonly resolve: () => void;
+  readonly reject: (reason: unknown) => void;
+};
+
+const persistWaiters: PersistWaiter[] = [];
+
+function settlePersistWaiters(): void {
+  for (let index = persistWaiters.length - 1; index >= 0; index -= 1) {
+    const waiter = persistWaiters[index];
+    if (waiter !== undefined && waiter.target <= persistCompleted) {
+      persistWaiters.splice(index, 1);
+      waiter.resolve();
+    }
+  }
+}
+
+function ensurePersistLoop(): void {
+  if (persistLoop) {
+    return;
+  }
+  persistLoop = (async () => {
+    try {
+      const { saveDraft, flushDraft, SHARE_PAYLOADS_DRAFT_KEY } = await getDrafts();
+      while (persistCompleted < persistRequested) {
+        // Capture the generation with the dirty account set: mutations that
+        // landed while drafts loaded are included here, while any mutation
+        // during a flush below bumps the request count and marks its account
+        // dirty for one more pass.
+        const target = persistRequested;
+        while (persistDirtyAccounts.size > 0) {
+          const next = persistDirtyAccounts.entries().next().value;
+          if (next === undefined) {
+            break;
+          }
+          const [userId, scopeRevision] = next;
+          persistDirtyAccounts.delete(userId);
+          if (scopeRevision === shareAccountScopeRevision) {
+            saveDraft(userId, SHARE_PAYLOADS_DRAFT_KEY, sharePayloadsDraftSnapshot(userId));
+            // eslint-disable-next-line no-await-in-loop -- the serialized flush is the pass boundary that coalesces mutations arriving during it
+            await flushDraft(userId, SHARE_PAYLOADS_DRAFT_KEY);
+          }
+        }
+        if (target > persistCompleted) {
+          persistCompleted = target;
+        }
+        settlePersistWaiters();
+      }
+    } catch (error) {
+      persistCompleted = persistRequested;
+      for (const waiter of persistWaiters.splice(0)) {
+        waiter.reject(error);
+      }
+    } finally {
+      persistLoop = null;
+    }
+  })();
+}
+
+function scheduleSharePayloadsPersist(): void {
+  const userId = sharePersistUserId;
+  if (!userId) {
+    return;
+  }
+  persistDirtyAccounts.set(userId, shareAccountScopeRevision);
+  persistRequested += 1;
+  ensurePersistLoop();
+}
+
 /**
- * Persists the payloads staged under the signed-in account (debounced + flushed)
- * so they survive process death. No-ops while signed out, and never writes a
- * capture that the account did not stage (DEC-01 account scope).
+ * Persists the shares staged under the signed-in account and flushes them so
+ * they survive process death. No-ops while signed out, and never writes a
+ * capture that the account did not stage (DEC-01 account scope). A burst of
+ * mutation calls coalesces into the latest snapshot, while awaiting this
+ * function remains a durability barrier through any older in-flight write.
  */
 export async function persistSharePayloadsNow(): Promise<void> {
   const userId = sharePersistUserId;
   if (!userId) {
     return;
   }
-  const { saveDraft, flushDraft, SHARE_PAYLOADS_DRAFT_KEY } = await getDrafts();
-  saveDraft(userId, SHARE_PAYLOADS_DRAFT_KEY, sharePayloadsDraftSnapshot(userId));
-  await flushDraft(userId, SHARE_PAYLOADS_DRAFT_KEY);
+  persistDirtyAccounts.set(userId, shareAccountScopeRevision);
+  persistRequested += 1;
+  const target = persistRequested;
+  ensurePersistLoop();
+  if (persistCompleted >= target) {
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    persistWaiters.push({ target, resolve, reject });
+  });
+}
+
+type PendingClearRecord =
+  | {
+      readonly kind: 'in-flight';
+      readonly token: object;
+      readonly promise: Promise<void>;
+      readonly epoch: number;
+    }
+  | { readonly kind: 'confirmed'; readonly expiresAt: number };
+
+const pendingClearRecords = new Map<string, PendingClearRecord>();
+let pendingClearEpoch = 0;
+
+function pendingClearKey(userId: string, id: ShareId): string {
+  return `${userId}\u0000${id}`;
+}
+
+function invalidatePendingClear(userId: string, id: ShareId): void {
+  pendingClearEpoch += 1;
+  pendingClearRecords.delete(pendingClearKey(userId, id));
+}
+
+function invalidateAllPendingClears(): void {
+  pendingClearEpoch += 1;
+  pendingClearRecords.clear();
+}
+
+function pruneExpiredPendingClears(now: number): void {
+  for (const [key, record] of pendingClearRecords) {
+    if (record.kind === 'confirmed' && record.expiresAt <= now) {
+      pendingClearRecords.delete(key);
+    }
+  }
+}
+
+function recordConfirmedPendingClear(key: string): void {
+  pendingClearRecords.delete(key);
+  pendingClearRecords.set(key, {
+    kind: 'confirmed',
+    expiresAt: Date.now() + PENDING_SHARE_ID_CLEAR_TTL_MS,
+  });
+  // Confirmed ids are bounded by the share capacity; the oldest confirmation
+  // is forgotten first so a later id can still be cleared.
+  let confirmedCount = 0;
+  for (const record of pendingClearRecords.values()) {
+    if (record.kind === 'confirmed') {
+      confirmedCount += 1;
+    }
+  }
+  let excess = confirmedCount - SHARE_PAYLOAD_MAX_ENTRIES;
+  if (excess <= 0) {
+    return;
+  }
+  for (const [keyToDrop, record] of pendingClearRecords) {
+    if (record.kind === 'confirmed') {
+      pendingClearRecords.delete(keyToDrop);
+      excess -= 1;
+      if (excess === 0) {
+        return;
+      }
+    }
+  }
 }
 
 /**
@@ -184,14 +348,56 @@ export async function persistSharePayloadsNow(): Promise<void> {
  * navigation delivery never re-arms the gate (the pending id is the only
  * thing the cold-start restore reads to re-open it). The payload itself is
  * intentionally left staged: the navigator still needs it to deliver.
+ *
+ * A confirmed clear is remembered briefly, bounded by the share capacity, so
+ * overlapping and later duplicate clears for the same id and account skip the
+ * storage call. Any re-arm, account or scope change, eviction, expiry, or
+ * failed clear forgets the confirmation and lets the next call retry.
  */
-export async function clearPendingShareIdDraft(id: ShareId): Promise<void> {
+export function clearPendingShareIdDraft(id: ShareId): Promise<void> {
   const userId = sharePersistUserId;
   if (!userId) {
-    return;
+    return Promise.resolve();
   }
-  const { clearDraftIfStill, PENDING_SHARE_ID_DRAFT_KEY } = await getDrafts();
-  await clearDraftIfStill(userId, PENDING_SHARE_ID_DRAFT_KEY, JSON.stringify(id));
+  const now = Date.now();
+  pruneExpiredPendingClears(now);
+  const key = pendingClearKey(userId, id);
+  const existing = pendingClearRecords.get(key);
+  if (existing) {
+    if (existing.kind === 'in-flight') {
+      return existing.promise;
+    }
+    if (existing.expiresAt > now) {
+      return Promise.resolve();
+    }
+    pendingClearRecords.delete(key);
+  }
+  const epoch = pendingClearEpoch;
+  const token = {};
+  const started = (async () => {
+    try {
+      const { clearDraftIfStill, PENDING_SHARE_ID_DRAFT_KEY } = await getDrafts();
+      const result = await clearDraftIfStill(
+        userId,
+        PENDING_SHARE_ID_DRAFT_KEY,
+        JSON.stringify(id)
+      );
+      if (result !== 'failed' && pendingClearEpoch === epoch) {
+        const current = pendingClearRecords.get(key);
+        if (current?.kind === 'in-flight' && current.token === token) {
+          pendingClearRecords.delete(key);
+          recordConfirmedPendingClear(key);
+        }
+      }
+    } finally {
+      const current = pendingClearRecords.get(key);
+      if (current?.kind === 'in-flight' && current.token === token) {
+        pendingClearRecords.delete(key);
+      }
+    }
+  })();
+  pendingClearRecords.set(key, { kind: 'in-flight', token, promise: started, epoch });
+  return started;
 }
 
 /**
@@ -203,9 +409,13 @@ export async function clearPendingShareIdDraft(id: ShareId): Promise<void> {
  * the matching clear.
  */
 export async function persistPendingShareIdDraft(userId: string, shareId: ShareId): Promise<void> {
+  invalidatePendingClear(userId, shareId);
   const { saveDraft, flushDraft, PENDING_SHARE_ID_DRAFT_KEY } = await getDrafts();
   saveDraft(userId, PENDING_SHARE_ID_DRAFT_KEY, shareId);
   await flushDraft(userId, PENDING_SHARE_ID_DRAFT_KEY);
+  // A clear that overlapped this write may have confirmed before the value
+  // landed; forget it again so the next clear of the re-armed id runs.
+  invalidatePendingClear(userId, shareId);
 }
 
 /**
@@ -218,6 +428,42 @@ export async function loadPendingShareIdDraft(userId: string): Promise<ShareId |
   return loadDraft(userId, PENDING_SHARE_ID_DRAFT_KEY, isStringDraft);
 }
 
+export type ShareColdStartDrafts = {
+  readonly pendingShareId: ShareId | null;
+  readonly payloads: DraftsModule.SharePayloadsDraft | null;
+  readonly navigation: DraftsModule.ShareNavigationDraft | null;
+};
+
+/**
+ * Reads the three cold-start share drafts for one account in a single batched
+ * encrypted-KV read. The caller applies them in their existing order: pending
+ * hint first, then payloads, then navigation.
+ */
+export async function loadShareColdStartDrafts(userId: string): Promise<ShareColdStartDrafts> {
+  if (!userId) {
+    return { pendingShareId: null, payloads: null, navigation: null };
+  }
+  const {
+    loadDrafts,
+    isStringDraft,
+    isSharePayloadsDraft,
+    isShareNavigationDraft,
+    PENDING_SHARE_ID_DRAFT_KEY,
+    SHARE_PAYLOADS_DRAFT_KEY,
+    SHARE_NAV_DRAFT_KEY,
+  } = await getDrafts();
+  const [pendingShareId, payloadsDraft, navigation] = await loadDrafts(userId, [
+    { entityKey: PENDING_SHARE_ID_DRAFT_KEY, isValid: isStringDraft },
+    { entityKey: SHARE_PAYLOADS_DRAFT_KEY, isValid: isSharePayloadsDraft },
+    { entityKey: SHARE_NAV_DRAFT_KEY, isValid: isShareNavigationDraft },
+  ]);
+  return {
+    pendingShareId: isStringDraft(pendingShareId) ? pendingShareId : null,
+    payloads: isSharePayloadsDraft(payloadsDraft) ? payloadsDraft : null,
+    navigation: isShareNavigationDraft(navigation) ? navigation : null,
+  };
+}
+
 function evictOldestIfNeeded(): void {
   while (payloads.size > SHARE_PAYLOAD_MAX_ENTRIES) {
     const oldest = payloads.keys().next().value;
@@ -227,6 +473,9 @@ function evictOldestIfNeeded(): void {
     const evicted = payloads.get(oldest);
     payloads.delete(oldest);
     if (evicted) {
+      if (evicted.stagedUserId !== null) {
+        invalidatePendingClear(evicted.stagedUserId, oldest);
+      }
       discardPayloadCacheFiles(evicted.payload);
     }
   }
@@ -237,7 +486,7 @@ export function putSharePayload(payload: SharePayload): ShareId {
   const id = Crypto.randomUUID();
   payloads.set(id, { payload, stagedUserId: sharePersistUserId });
   evictOldestIfNeeded();
-  void persistSharePayloadsNow();
+  scheduleSharePayloadsPersist();
   return id;
 }
 
@@ -256,7 +505,7 @@ export function takeSharePayload(id: ShareId): StagedSharePayload | null {
     return null;
   }
   payloads.delete(id);
-  void persistSharePayloadsNow();
+  scheduleSharePayloadsPersist();
   void clearPendingShareIdDraft(id);
   return entry;
 }
@@ -287,9 +536,12 @@ export function restoreSharePayload(
   if (payloads.has(id)) {
     return;
   }
+  if (stagedUserId !== null) {
+    invalidatePendingClear(stagedUserId, id);
+  }
   payloads.set(id, { payload, stagedUserId });
   evictOldestIfNeeded();
-  void persistSharePayloadsNow();
+  scheduleSharePayloadsPersist();
 }
 
 /** Read-only, for the gate's own preview. */
@@ -305,7 +557,7 @@ export function clearSharePayload(id: ShareId): void {
   }
   payloads.delete(id);
   discardPayloadCacheFiles(entry.payload);
-  void persistSharePayloadsNow();
+  scheduleSharePayloadsPersist();
   void clearPendingShareIdDraft(id);
 }
 
@@ -358,21 +610,20 @@ export function selectBoundedRestoreEntries<T>(
  * `pendingShareId` is the durable pending-share hint the cold-start restore
  * uses to re-open the gate, so a retained hint always keeps its slot.
  */
-export async function restoreSharePayloads(
+// eslint-disable-next-line max-params -- keeps the existing restore helper signature and adds the restore-epoch fence
+export function applyRestoredSharePayloads(
   userId: string,
-  pendingShareId: ShareId | null = null
-): Promise<void> {
+  pendingShareId: ShareId | null,
+  draft: DraftsModule.SharePayloadsDraft | null,
+  expectedScopeRevision: number
+): void {
   if (!userId) {
     return;
   }
-  const scopeRevision = shareAccountScopeRevision;
-  const { loadDraft, SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft } = await getDrafts();
-  const draft = await loadDraft(userId, SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft);
-
   // The identity can change while the draft read is in flight, and a restore
   // belongs to the account it started for. When the persist scope moved or an
   // account boundary crossed, this read returns without filling the store.
-  if (sharePersistUserId !== userId || shareAccountScopeRevision !== scopeRevision) {
+  if (sharePersistUserId !== userId || shareAccountScopeRevision !== expectedScopeRevision) {
     return;
   }
 
@@ -417,6 +668,20 @@ export async function restoreSharePayloads(
   }
 }
 
+/** Loads and applies the account's durable share draft. */
+export async function restoreSharePayloads(
+  userId: string,
+  pendingShareId: ShareId | null = null
+): Promise<void> {
+  if (!userId) {
+    return;
+  }
+  const scopeRevision = shareAccountScopeRevision;
+  const { loadDraft, SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft } = await getDrafts();
+  const draft = await loadDraft(userId, SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft);
+  applyRestoredSharePayloads(userId, pendingShareId, draft, scopeRevision);
+}
+
 /**
  * Drop every payload staged under a signed-in account, with its cache copies.
  * The account boundary (sign-out and a direct account switch) calls this, so
@@ -440,6 +705,7 @@ export function clearAccountStagedSharePayloads(): void {
   // Advance the scope revision before any early return: an account boundary
   // fences in-flight captures and restores even when nothing was staged yet.
   shareAccountScopeRevision += 1;
+  invalidateAllPendingClears();
   const dropped = [...payloads].filter(([, entry]) => entry.stagedUserId !== null);
   const droppedIds: ShareId[] = [];
   for (const [id, entry] of dropped) {
@@ -530,6 +796,8 @@ export function __resetSharePayloadStoreForTests(): void {
   checkFileExists = defaultFileExists;
   sharePersistUserId = null;
   shareAccountScopeRevision = 0;
+  persistDirtyAccounts.clear();
+  invalidateAllPendingClears();
 }
 
 /** Test-only: replace the cache-file delete implementation. */

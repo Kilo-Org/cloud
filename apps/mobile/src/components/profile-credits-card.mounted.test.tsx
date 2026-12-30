@@ -5,11 +5,12 @@
 // safe because sign-out clears the React Query cache (`queryClient.clear()`), so
 // a new owner refetches and never reuses the previous owner's cached balance.
 
-import { createElement, type ElementType, type ReactNode } from 'react';
+import { createElement, type ElementType, type ReactNode, useState } from 'react';
 import type * as ReactModule from 'react';
 import { Platform, Pressable } from 'react-native';
 import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
 import { onlineManager, type QueryClient } from '@tanstack/react-query';
+import { CONTROL_PLANE_TIMEOUT_MESSAGE } from '@kilocode/app-shared/control-plane';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
@@ -182,10 +183,10 @@ vi.mock('expo-haptics', () => ({ selectionAsync: vi.fn() }));
 const balancePreference = vi.hoisted(() => ({ loaded: true }));
 
 vi.mock('@/lib/hooks/use-hide-balance-preference', async () => {
-  const { useState } = await vi.importActual<typeof ReactModule>('react');
+  const { useState: useMockedState } = await vi.importActual<typeof ReactModule>('react');
   return {
     useHideBalancePreference: () => {
-      const [hideBalance, setHideBalance] = useState(false);
+      const [hideBalance, setHideBalance] = useMockedState(false);
       return { hideBalance, hasLoaded: balancePreference.loaded, setHideBalance };
     },
   };
@@ -274,11 +275,15 @@ const organizationScope: {
  * drives on screen. A test that switches accounts calls it directly, so the
  * card's balance behavior is observed without the picker owning the card.
  */
+let setCardOrgList: ((next: CreditsCardOrgList) => void) | undefined = undefined;
+
 function CardHarness({ orgList }: Readonly<{ orgList: CreditsCardOrgList }>) {
   const organization = useOrganization();
+  const [currentOrgList, setCurrentOrgList] = useState(orgList);
+  setCardOrgList = setCurrentOrgList;
   organizationSwitch.set = organization.setOrganizationId;
   organizationScope.current = organization;
-  return createElement(CreditsCard, { enabled: true, orgList });
+  return createElement(CreditsCard, { enabled: true, orgList: currentOrgList });
 }
 
 async function mountCard(
@@ -428,6 +433,7 @@ beforeEach(() => {
   listState.isFetching = false;
   listState.isError = false;
   organizationScope.current = undefined;
+  setCardOrgList = undefined;
   routerPush.mockReset();
   storage.read.mockReset().mockImplementation(async (key: string) => {
     await Promise.resolve();
@@ -1139,6 +1145,58 @@ describe('CreditsCard organization balance source', () => {
       expect(texts()).toContain('SKELETON');
       expect(texts()).not.toContain('$7.00');
       expect(texts()).not.toContain('$0.00');
+    } finally {
+      unmount();
+    }
+  });
+
+  it('keeps a refused membership list failure when the parallel member read timed out', async () => {
+    currentUser.userId = 'user-1';
+    savedMetadata.set(ORGANIZATION_STORAGE_KEY, 'org-a');
+    listState.payload = billingManagerOrgs;
+    getContextBalanceQueryFn.mockRejectedValue(
+      Object.assign(new Error(CONTROL_PLANE_TIMEOUT_MESSAGE), {
+        data: { code: 'INTERNAL_SERVER_ERROR', message: CONTROL_PLANE_TIMEOUT_MESSAGE },
+      })
+    );
+
+    const { labels, texts, unmount } = await mountCard(createTestQueryClient());
+    try {
+      await waitFor(() => getContextBalanceQueryFn.mock.calls.length === 1);
+      await act(async () => {
+        setCardOrgList?.({
+          status: 'error',
+          error: trpcError('FORBIDDEN'),
+          retry: vi.fn<() => void>(),
+        });
+        await Promise.resolve();
+      });
+      await waitFor(() => texts().includes("You don't have permission to view this balance."));
+      expect(labels()).not.toContain('Failed to load balance. Tap to retry.');
+    } finally {
+      unmount();
+    }
+  });
+
+  it('keeps a retryable membership list failure when the parallel member read was refused', async () => {
+    currentUser.userId = 'user-1';
+    savedMetadata.set(ORGANIZATION_STORAGE_KEY, 'org-a');
+    listState.payload = billingManagerOrgs;
+    getContextBalanceQueryFn.mockRejectedValue(trpcError('FORBIDDEN'));
+
+    const { labels, texts, unmount } = await mountCard(createTestQueryClient());
+    try {
+      await waitFor(() => getContextBalanceQueryFn.mock.calls.length === 1);
+      await act(async () => {
+        setCardOrgList?.({
+          status: 'error',
+          error: trpcError('INTERNAL_SERVER_ERROR'),
+          retry: vi.fn<() => void>(),
+        });
+        await Promise.resolve();
+      });
+      await waitFor(() => labels().includes('Failed to load balance. Tap to retry.'));
+      expect(texts()).not.toContain("You don't have permission to view this balance.");
     } finally {
       unmount();
     }

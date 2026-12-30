@@ -61,7 +61,12 @@ export function OrganizationGroupsScreen() {
   const canManage = canManageOrganization(role);
 
   const openGroupForm = (groupId?: string) => {
-    if (groupId !== undefined && organizationId != null && groupsQuery.data?.access === 'manager') {
+    if (
+      groupId !== undefined &&
+      organizationId != null &&
+      !groupsQuery.isStale &&
+      groupsQuery.data?.access === 'manager'
+    ) {
       const group = groupsQuery.data.groups.find(entry => entry.id === groupId);
       if (group !== undefined) {
         seedOrgGroupFromList(queryClient, trpc, {

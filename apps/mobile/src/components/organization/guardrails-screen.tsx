@@ -17,17 +17,9 @@ import { useOrgGuardrails } from '@/lib/hooks/use-org-settings-queries';
 import { isMoneyRole, useOrgBoundary } from '@/lib/hooks/use-organization-queries';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
-import { readTrpcErrorField } from '@/lib/trpc-error';
+import { isGuardrailsUnavailableError } from '@/lib/trpc-error';
 
 const TITLE_KEY = 'organizationGuardrails.title';
-const GUARDRAILS_UNAVAILABLE_MESSAGE = 'AI Guardrails is not available for this organization.';
-
-function isGuardrailsUnavailableError(error: unknown): boolean {
-  return (
-    readTrpcErrorField(error, 'code') === 'FORBIDDEN' &&
-    readTrpcErrorField(error, 'message') === GUARDRAILS_UNAVAILABLE_MESSAGE
-  );
-}
 
 function GuardrailsUnavailable({ organizationName }: Readonly<{ organizationName: string }>) {
   const { t } = useTranslation();

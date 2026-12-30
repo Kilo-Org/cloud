@@ -522,6 +522,68 @@ describe('organizations.list refresh on permission loss', () => {
     unsubList();
   });
 
+  it('does not treat the guardrails feature-gating FORBIDDEN as permission loss', async () => {
+    const queryClient = createKiloAppQueryClient();
+    queryClient.setQueryData(LIST_KEY, [{ organizationId: 'org-1' }]);
+    const guardrailsKey: readonly unknown[] = [
+      ['organizations', 'guardrails', 'get'],
+      { type: 'query', input: { organizationId: 'org-1' } },
+    ];
+    const error = Object.assign(
+      new Error('AI Guardrails is not available for this organization.'),
+      {
+        data: {
+          code: 'FORBIDDEN',
+          httpStatus: 403,
+          path: 'organizations.guardrails.get',
+        },
+      }
+    );
+
+    await expect(
+      queryClient.query({
+        queryKey: guardrailsKey,
+        staleTime: 0,
+        queryFn: () => {
+          throw error;
+        },
+      })
+    ).rejects.toBe(error);
+
+    expect(queryClient.getQueryState(LIST_KEY)?.isInvalidated).toBe(false);
+    expect(
+      queryClient.getQueryCache().find({ queryKey: guardrailsKey, exact: true })
+    ).toBeDefined();
+  });
+
+  it('still refreshes the list for another FORBIDDEN on the guardrails procedure', async () => {
+    const queryClient = createKiloAppQueryClient();
+    queryClient.setQueryData(LIST_KEY, [{ organizationId: 'org-1' }]);
+    const guardrailsKey: readonly unknown[] = [
+      ['organizations', 'guardrails', 'get'],
+      { type: 'query', input: { organizationId: 'org-1' } },
+    ];
+    const error = Object.assign(new Error('denied'), {
+      data: {
+        code: 'FORBIDDEN',
+        httpStatus: 403,
+        path: 'organizations.guardrails.get',
+      },
+    });
+
+    await expect(
+      queryClient.query({
+        queryKey: guardrailsKey,
+        staleTime: 0,
+        queryFn: () => {
+          throw error;
+        },
+      })
+    ).rejects.toBe(error);
+
+    expect(queryClient.getQueryState(LIST_KEY)?.isInvalidated).toBe(true);
+  });
+
   it('does not refresh the list for a non-org FORBIDDEN', async () => {
     const queryClient = createKiloAppQueryClient();
     queryClient.setQueryData(LIST_KEY, [{ organizationId: 'org-1' }]);

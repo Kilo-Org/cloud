@@ -26,10 +26,12 @@ const searchMembersQueryMock = vi.hoisted(() => vi.fn());
 
 // One object for every `useQueryClient` call, so an assertion can name the
 // client the hook handed the reconcile.
+const findQueryMock = vi.fn();
 const queryClientMock = {
   invalidateQueries: invalidateQueriesMock,
   getQueryState: vi.fn(),
   setQueryData: vi.fn(),
+  getQueryCache: () => ({ find: findQueryMock }),
 };
 
 vi.mock('@tanstack/react-query', () => ({
@@ -178,17 +180,26 @@ const LIST_GROUP: OrgGroup = {
   memberIds: [],
 };
 
+function cachedListQuery(
+  state: { data?: unknown; dataUpdatedAt?: number; isInvalidated?: boolean },
+  isStale = false
+) {
+  return {
+    state: { isInvalidated: false, dataUpdatedAt: 4242, ...state },
+    isStale: () => isStale,
+  };
+}
+
 describe('useOrgGroup seeding from the cached groups list', () => {
   beforeEach(() => {
     useQueryOptionsMock.mockClear();
-    queryClientMock.getQueryState.mockReset();
+    findQueryMock.mockReset();
   });
 
   it('seeds from a cached manager list entry with the list timestamp', () => {
-    queryClientMock.getQueryState.mockReturnValue({
-      data: { access: 'manager', groups: [LIST_GROUP], canEdit: true },
-      dataUpdatedAt: 4242,
-    });
+    findQueryMock.mockReturnValue(
+      cachedListQuery({ data: { access: 'manager', groups: [LIST_GROUP], canEdit: true } })
+    );
 
     useOrgGroup(ORG_ID, 'group-1', true);
 
@@ -199,14 +210,25 @@ describe('useOrgGroup seeding from the cached groups list', () => {
   });
 
   it.each([
-    ['a member-shaped list', { data: { access: 'member', groups: [LIST_GROUP] } }],
+    [
+      'a stale list snapshot',
+      cachedListQuery({ data: { access: 'manager', groups: [LIST_GROUP], canEdit: true } }, true),
+    ],
+    [
+      'an invalidated list snapshot',
+      cachedListQuery({
+        data: { access: 'manager', groups: [LIST_GROUP], canEdit: true },
+        isInvalidated: true,
+      }),
+    ],
+    ['a member-shaped list', cachedListQuery({ data: { access: 'member', groups: [LIST_GROUP] } })],
     [
       'a list without the matching group',
-      { data: { access: 'manager', groups: [{ id: 'group-2' }], canEdit: true } },
+      cachedListQuery({ data: { access: 'manager', groups: [{ id: 'group-2' }] } }),
     ],
-    ['no cached list', { data: undefined }],
-  ])('falls back to groups.get with %s', (_label, state) => {
-    queryClientMock.getQueryState.mockReturnValue({ ...state, dataUpdatedAt: 4242 });
+    ['no cached list', undefined],
+  ])('falls back to groups.get with %s', (_label, query) => {
+    findQueryMock.mockReturnValue(query);
 
     useOrgGroup(ORG_ID, 'group-1', true);
 
@@ -216,10 +238,9 @@ describe('useOrgGroup seeding from the cached groups list', () => {
   });
 
   it('never seeds a create flow', () => {
-    queryClientMock.getQueryState.mockReturnValue({
-      data: { access: 'manager', groups: [LIST_GROUP], canEdit: true },
-      dataUpdatedAt: 4242,
-    });
+    findQueryMock.mockReturnValue(
+      cachedListQuery({ data: { access: 'manager', groups: [LIST_GROUP], canEdit: true } })
+    );
 
     useOrgGroup(ORG_ID, null, true);
 
@@ -235,6 +256,7 @@ describe('seedOrgGroupFromList cache freshness', () => {
   beforeEach(() => {
     queryClientMock.getQueryState.mockReset();
     queryClientMock.setQueryData.mockReset();
+    invalidateQueriesMock.mockClear();
   });
 
   it('writes when no groups.get entry exists', () => {
@@ -253,11 +275,28 @@ describe('seedOrgGroupFromList cache freshness', () => {
     );
   });
 
-  it('writes when the existing entry is invalidated', () => {
+  it('keeps an invalidated entry that is newer than the list snapshot', () => {
     queryClientMock.getQueryState.mockReturnValue({
       data: { group: LIST_GROUP },
       isInvalidated: true,
       dataUpdatedAt: 500,
+    });
+
+    seedOrgGroupFromList(queryClientMock, useTRPC(), {
+      organizationId: ORG_ID,
+      group: LIST_GROUP,
+      updatedAt: 200,
+    });
+
+    expect(queryClientMock.setQueryData).not.toHaveBeenCalled();
+    expect(invalidateQueriesMock).not.toHaveBeenCalled();
+  });
+
+  it('updates an older invalidated entry and preserves its invalidation', () => {
+    queryClientMock.getQueryState.mockReturnValue({
+      data: { group: LIST_GROUP },
+      isInvalidated: true,
+      dataUpdatedAt: 100,
     });
 
     seedOrgGroupFromList(queryClientMock, useTRPC(), {
@@ -271,6 +310,11 @@ describe('seedOrgGroupFromList cache freshness', () => {
       { group: LIST_GROUP },
       { updatedAt: 200 }
     );
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: key,
+      exact: true,
+      refetchType: 'none',
+    });
   });
 
   it('writes when the existing entry is strictly older', () => {

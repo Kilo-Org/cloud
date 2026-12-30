@@ -246,8 +246,7 @@ export function CreditsCard({ enabled, orgList }: Readonly<CreditsCardProps>) {
   // Retry for one could never succeed. Only an organization context reads its
   // balance from the list, so a Personal context never lets the membership
   // read's error rewrite the personal balance failure's kind.
-  const orgListFailure =
-    selectedOrgId != null && isLoaded && orgList.status === 'error' ? orgList.error : undefined;
+  const orgListFailure = orgListError ? orgList.error : undefined;
 
   const balanceFailed =
     orgListError || (!orgListLoading && !paintsOrgListBalance && balanceReadFailed);
@@ -260,9 +259,15 @@ export function CreditsCard({ enabled, orgList }: Readonly<CreditsCardProps>) {
   // identity reads. The read itself settles regardless of the online manager
   // (`SETTLE_WHILE_OFFLINE`), so an unreachable one names the connection by
   // having no server answer at all — no separate probe is needed here.
-  const balanceFailureErrors = [balanceError, userIdFailure, orgListFailure].filter(
-    failure => failure != null
-  );
+  // The parallel member read runs while the organization role is still
+  // loading. Its error is irrelevant once the list fails (the list owns the
+  // surface) or answers a money role (the read is unused), so only a member
+  // context whose list has settled may classify with it.
+  const balanceFailureErrors = [
+    !orgListError && !orgListLoading && !paintsOrgListBalance ? balanceError : undefined,
+    userIdFailure,
+    orgListFailure,
+  ].filter(failure => failure != null);
   const balanceFailureKind = classifyReadFailureKind({
     errors: balanceFailureErrors,
     isPaused: false,
@@ -272,8 +277,7 @@ export function CreditsCard({ enabled, orgList }: Readonly<CreditsCardProps>) {
 
   const creditData = selectedOrgId ? orgCreditData : personalCreditData;
   const creditsFailed = isLoaded && (selectedOrgId ? orgCreditsError : personalCreditsError);
-  const creditsReady =
-    creditData !== undefined && !(Boolean(selectedOrgId) && orgCreditsPlaceholder);
+  const creditsReady = creditData !== undefined && (!selectedOrgId || !orgCreditsPlaceholder);
   const creditsPending = !hasUserId || !isLoaded || !creditsReady;
 
   // Microdollars for a money role's organization, dollars from the member read

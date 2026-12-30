@@ -18,7 +18,6 @@ import {
   waitOnExecutionContext,
 } from 'cloudflare:test';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AuthDeps } from '../../src/auth';
 import { invalidateAxiomIngestBillingCache } from '../../src/billing/axiom';
 import { BillingResultCache, BILLING_RESULT_CACHE_TTL_MS } from '../../src/billing/cache';
 import { invalidateCloudflareBillingCache } from '../../src/billing/cloudflare';
@@ -38,6 +37,7 @@ import {
 } from '../../src/sentry/routes';
 import type * as UpstreamModule from '../../src/upstream';
 import { fakeAuthDeps } from './fake-auth';
+import { createStsVerifier } from './workload-harness';
 import wrangler from '../../wrangler.jsonc?raw';
 
 const mockContractState = vi.hoisted(() => ({ maxBillingRows: 7 }));
@@ -112,36 +112,6 @@ function requestBodyTextOf(init?: RequestInit): string {
   return typeof init?.body === 'string' ? init.body : '{}';
 }
 
-function stsVerifier(workload = 'kwf-scanner') {
-  const verify = vi.fn(async (_input: string, route: { scope: string }) => {
-    const now = Math.floor(Date.now() / 1000);
-    return {
-      ok: true as const,
-      issuerKind: 'sts',
-      credential: 'access_token',
-      caller: { kind: 'service' as const, workload },
-      claims: {
-        iss: 'http://localhost:8825',
-        aud: 'internal-read-proxy',
-        sub: `service:${workload}`,
-        client_id: workload,
-        jti: crypto.randomUUID(),
-        iat: now,
-        exp: now + 300,
-        env: 'development' as const,
-        scope: route.scope,
-      },
-    };
-  });
-  return {
-    verify,
-    warm: vi.fn(),
-    checkBrowserSession: vi.fn(async () => ({ ok: true as const })),
-    checkUtsTokenRecord: vi.fn(async () => ({ ok: true as const })),
-    checkUtsPatRecord: vi.fn(async () => ({ ok: true as const })),
-  } as unknown as AuthDeps['verifier'];
-}
-
 function makeEnv(secrets: Record<string, string>): Env {
   const bundle: BundleResult = {
     status: 'ok',
@@ -198,7 +168,7 @@ async function callRoute(
   workload = 'kwf-scanner'
 ) {
   const testEnv = makeEnv(secrets);
-  const verifier = stsVerifier(workload);
+  const verifier = createStsVerifier({ workload });
   const authDeps = fakeAuthDeps({ verifier });
   const ctx = createExecutionContext();
   const response = await handleRequest(

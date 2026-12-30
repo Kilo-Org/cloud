@@ -122,6 +122,7 @@ export function ToolPatchPreview({
 
   return (
     <FlashList<ToolPatchRow>
+      nestedScrollEnabled
       style={listStyle}
       contentContainerStyle={listContentStyle}
       data={rows}

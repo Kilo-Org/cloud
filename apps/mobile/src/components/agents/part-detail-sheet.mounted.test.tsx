@@ -450,13 +450,13 @@ describe('PartDetailSheet mounted', () => {
     await unmount(renderer);
   });
 
-  it('keeps the sheet ScrollView for an unparseable patch fallback', async () => {
+  it('keeps the sheet ScrollView for an unparseable patch fallback and passes the null model through', async () => {
     const part = makeToolPartWithInput('patch-2', 'apply_patch', { patchText: 'not a patch' });
     const renderer = await mountSheet(part);
     expect(findByType(renderer.root, 'ScrollView')).toHaveLength(1);
     const bodies = findByType(renderer.root, 'ToolPartDetailBody');
     expect(bodies).toHaveLength(1);
-    expect(propOf(bodies[0], 'patchModel')).toBeUndefined();
+    expect(propOf(bodies[0], 'patchModel')).toBeNull();
     await unmount(renderer);
   });
 

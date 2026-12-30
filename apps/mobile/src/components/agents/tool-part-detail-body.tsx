@@ -1,5 +1,5 @@
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
-import { type ReactNode } from 'react';
+import { type ReactNode, useMemo } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
@@ -98,42 +98,53 @@ export function ToolPartDetailBody({
 }>) {
   const { t } = useTranslation();
   const status = part.state.status;
-  const resolvedPatchModel = patchModel === undefined ? buildToolPatchModel(part) : patchModel;
-
-  if (resolvedPatchModel) {
+  const resolvedPatchModel = useMemo(
+    () => (patchModel === undefined ? buildToolPatchModel(part) : patchModel),
+    [part, patchModel]
+  );
+  const header = useMemo(() => {
+    if (!resolvedPatchModel) {
+      return undefined;
+    }
     const hasStatus = status === 'pending' || status === 'running';
     const hasImages = getToolImageAttachments(part).length > 0;
     const hasFiles = getToolFileAttachments(part).length > 0;
-    const header =
-      previewNotice != null || hasStatus || hasImages || hasFiles ? (
-        <View className="gap-2">
-          {previewNotice}
-          {status === 'pending' ? (
-            <Text className="text-xs text-muted-foreground">
-              {t('agentChat.partDetail.pending')}
-            </Text>
-          ) : null}
-          {status === 'running' ? (
-            <Text className="text-xs text-muted-foreground">
-              {t('agentChat.partDetail.running')}
-            </Text>
-          ) : null}
-          {hasImages ? (
-            <ToolCardImageAttachments
-              part={part}
-              imageFailed={imageFailed}
-              onImageError={onImageError}
-            />
-          ) : null}
-          {hasFiles ? <ToolCardFileAttachments part={part} /> : null}
-        </View>
-      ) : undefined;
-    const error = part.state.status === 'error' ? part.state.error : undefined;
-    const footer = error ? (
+    if (!previewNotice && !hasStatus && !hasImages && !hasFiles) {
+      return undefined;
+    }
+    return (
       <View className="gap-2">
-        <ToolErrorText error={error} />
+        {previewNotice}
+        {status === 'pending' ? (
+          <Text className="text-xs text-muted-foreground">{t('agentChat.partDetail.pending')}</Text>
+        ) : null}
+        {status === 'running' ? (
+          <Text className="text-xs text-muted-foreground">{t('agentChat.partDetail.running')}</Text>
+        ) : null}
+        {hasImages ? (
+          <ToolCardImageAttachments
+            part={part}
+            imageFailed={imageFailed}
+            onImageError={onImageError}
+          />
+        ) : null}
+        {hasFiles ? <ToolCardFileAttachments part={part} /> : null}
       </View>
-    ) : null;
+    );
+  }, [resolvedPatchModel, previewNotice, status, part, imageFailed, onImageError, t]);
+  const previewError =
+    resolvedPatchModel && part.state.status === 'error' ? part.state.error : undefined;
+  const footer = useMemo(
+    () =>
+      previewError ? (
+        <View className="gap-2">
+          <ToolErrorText error={previewError} />
+        </View>
+      ) : null,
+    [previewError]
+  );
+
+  if (resolvedPatchModel) {
     return (
       <ToolPatchPreview
         model={resolvedPatchModel}

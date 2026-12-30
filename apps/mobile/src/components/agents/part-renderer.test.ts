@@ -20,7 +20,7 @@ import { assistantMessage } from './message-bubble-test-utils';
 import { ReasoningPartRenderer } from './reasoning-part-renderer';
 import { SubtaskPartRenderer } from './subtask-part-renderer';
 import { TextPartRenderer } from './text-part-renderer';
-import { PatchToolCardBody } from './tool-cards/patch-tool-card';
+import { ToolPartDetailBody } from './tool-part-detail-body';
 import { ToolPartRenderer } from './tool-part-renderer';
 
 import '@/i18n';
@@ -59,8 +59,11 @@ vi.mock('./text-part-renderer', () => ({
 vi.mock('./tool-part-renderer', () => ({
   ToolPartRenderer: () => null,
 }));
-// The patch part summary renders `View`/`Text`; the mounted patch-card test
-// mounts the real `PatchToolCardBody` + `ToolPatchPreview` chain with only the
+vi.mock('./suggest-tool-card', () => ({
+  SuggestToolCardBody: () => null,
+}));
+// The patch part summary renders `View`/`Text`; the mounted patch-preview test
+// mounts the real `ToolPartDetailBody` + `ToolPatchPreview` chain with only the
 // leaf `DiffLine` and the native `FlashList` mocked, so these module mocks keep
 // React Native out of node.
 vi.mock('@shopify/flash-list', async () => {
@@ -99,7 +102,30 @@ vi.mock('./tool-card-display', () => ({
   getToolDisplay: () => ({}),
   toolPartHasDetails: () => false,
 }));
-vi.mock('./tool-cards/generic-tool-card', () => ({ GenericToolCardBody: 'GenericToolCardBody' }));
+vi.mock('./tool-card-attachments', () => ({
+  getToolFileAttachments: () => [],
+  getToolImageAttachments: () => [],
+}));
+vi.mock('./tool-card-file-attachments', () => ({
+  ToolCardFileAttachments: 'ToolCardFileAttachments',
+}));
+vi.mock('./tool-card-image-attachments', () => ({
+  ToolCardImageAttachments: 'ToolCardImageAttachments',
+}));
+vi.mock('./tool-cards', () => ({
+  BashToolCardBody: 'BashToolCardBody',
+  EditToolCardBody: 'EditToolCardBody',
+  GenericToolCardBody: 'GenericToolCardBody',
+  GlobToolCardBody: 'GlobToolCardBody',
+  GrepToolCardBody: 'GrepToolCardBody',
+  ListToolCardBody: 'ListToolCardBody',
+  PatchToolCardBody: 'PatchToolCardBody',
+  ReadToolCardBody: 'ReadToolCardBody',
+  TaskToolCardBody: 'TaskToolCardBody',
+  TodoToolCardBody: 'TodoToolCardBody',
+  WebSearchToolCardBody: 'WebSearchToolCardBody',
+  WriteToolCardBody: 'WriteToolCardBody',
+}));
 
 function makeReasoningPart(text: string, ended = true): ReasoningPart {
   return {
@@ -247,7 +273,7 @@ async function mountPatchBody(part: ToolPart): Promise<TestRenderer.ReactTestRen
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   await act(async () => {
     await Promise.resolve();
-    ref.current = TestRenderer.create(React.createElement(PatchToolCardBody, { part }));
+    ref.current = TestRenderer.create(React.createElement(ToolPartDetailBody, { part }));
   });
   const renderer = ref.current;
   if (!renderer) {
@@ -501,7 +527,7 @@ describe('PartRenderer patch part summary', () => {
   });
 });
 
-describe('PatchToolCardBody mounted diff lines', () => {
+describe('ToolPartDetailBody mounted patch preview diff lines', () => {
   it.each(
     (['patch', 'apply_patch'] as const).flatMap(tool =>
       (['pending', 'running', 'completed', 'error'] as const).map(status => [tool, status] as const)

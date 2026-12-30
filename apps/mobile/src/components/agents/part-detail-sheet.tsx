@@ -263,6 +263,16 @@ function PartDetailSheetBody({
     () => ({ mode: textMode, track: trackMonoBlock }),
     [textMode, trackMonoBlock]
   );
+  const toolPartId = toolPart?.id;
+  const handleImageError = useCallback(
+    (uri: string) => {
+      if (toolPartId !== undefined) {
+        onImageError(toolPartId, uri);
+      }
+    },
+    [onImageError, toolPartId]
+  );
+  const previewNotice = useMemo(() => (previewed ? <ToolDetailNotice /> : null), [previewed]);
   const content = (
     <MonoScrollSheetProvider value={sheetContext}>
       {toolPart ? (
@@ -270,9 +280,8 @@ function PartDetailSheetBody({
           part={toolPart}
           resultModel={resultModel}
           imageFailed={imageFailed}
-          onImageError={uri => {
-            onImageError(toolPart.id, uri);
-          }}
+          onImageError={handleImageError}
+          patchModel={patchModel}
         />
       ) : (
         renderPartContent(part)
@@ -293,11 +302,9 @@ function PartDetailSheetBody({
           part={toolPart}
           resultModel={resultModel}
           imageFailed={imageFailed}
-          onImageError={uri => {
-            onImageError(toolPart.id, uri);
-          }}
+          onImageError={handleImageError}
           patchModel={patchModel}
-          previewNotice={previewed ? <ToolDetailNotice /> : null}
+          previewNotice={previewNotice}
         />
       </MonoScrollSheetProvider>
     );

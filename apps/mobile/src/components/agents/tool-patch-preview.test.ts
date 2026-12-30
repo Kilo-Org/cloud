@@ -320,6 +320,14 @@ describe('ToolPatchPreview', () => {
     }
   });
 
+  it('enables nested scrolling for the sheet host on Android', () => {
+    const renderer = mount(makeModel());
+    const [list] = findByType(renderer.root, 'FlashList');
+    expect(list && (list.props as { nestedScrollEnabled?: boolean }).nestedScrollEnabled).toBe(
+      true
+    );
+  });
+
   it('keeps header before rows and truncation/error in the list footer in order', () => {
     viewport.rows = 100;
     const renderer = mount(

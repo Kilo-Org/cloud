@@ -440,6 +440,7 @@ export function CreditNativeIapOwner({ children }: { children: ReactNode }) {
         await Promise.all([
           queryClient.invalidateQueries(trpc.user.getContextBalance.pathFilter()),
           queryClient.invalidateQueries(trpc.user.getCreditBlocks.pathFilter()),
+          queryClient.invalidateQueries(trpc.user.getCreditSummary.pathFilter()),
         ]);
       } catch {
         // Best-effort cosmetic refresh: completion must not fail on refetch errors.

@@ -5,7 +5,8 @@ import { AlertCircle, ChevronDown, ChevronRight, Loader2, RefreshCw } from 'luci
 import AdminPage from '@/app/admin/components/AdminPage';
 import {
   useCloudAgentNextHealthErrorSessions,
-  useCloudAgentNextHealthOverview,
+  useCloudAgentNextHealthSummary,
+  useCloudAgentNextHealthTopErrors,
   type CloudAgentNextHealthFilters,
   type CloudAgentFailureResponsibilityFilter,
 } from '@/app/admin/api/cloud-agent-next/hooks';
@@ -126,7 +127,7 @@ function DashboardSkeleton() {
   );
 }
 
-function HealthSummary({ summary }: { summary: HealthData['summary'] }) {
+function HealthSummary({ summary }: { summary: HealthSummaryData }) {
   const stats = getObservedHealthStats(summary);
   const distributionLabel = stats.outcomes
     .map(outcome => `${outcomePresentation[outcome.kind].label}: ${outcome.count}`)
@@ -469,10 +470,10 @@ function TopErrors({
   onResponsibilityChange,
 }: {
   errors: TopError[];
-  totals: HealthData['errorTotals'];
+  totals: TopErrorsData['errorTotals'];
   interval: CloudAgentNextHealthFilters;
   responsibility: CloudAgentFailureResponsibilityFilter;
-  summary: HealthData['summary'];
+  summary: HealthSummaryData;
   onResponsibilityChange: (value: CloudAgentFailureResponsibilityFilter) => void;
 }) {
   const [selectedError, setSelectedError] = useState<{
@@ -625,8 +626,9 @@ function TopErrors({
   );
 }
 
-type HealthData = NonNullable<ReturnType<typeof useCloudAgentNextHealthOverview>['data']>;
-type TopError = HealthData['topErrors'][number];
+type HealthSummaryData = NonNullable<ReturnType<typeof useCloudAgentNextHealthSummary>['data']>;
+type TopErrorsData = NonNullable<ReturnType<typeof useCloudAgentNextHealthTopErrors>['data']>;
+type TopError = TopErrorsData['topErrors'][number];
 
 export default function CloudAgentNextOutcomesPage() {
   const [range, setRange] = useState<HealthPeriod>(DEFAULT_RANGE);
@@ -635,11 +637,14 @@ export default function CloudAgentNextOutcomesPage() {
     DEFAULT_FAILURE_RESPONSIBILITY_FILTER
   );
   const [hasLoadedPeriodPreference, setHasLoadedPeriodPreference] = useState(false);
-  const health = useCloudAgentNextHealthOverview(
+  const summaryHealth = useCloudAgentNextHealthSummary(interval, hasLoadedPeriodPreference);
+  const topErrorsHealth = useCloudAgentNextHealthTopErrors(
     interval,
     hasLoadedPeriodPreference,
     responsibility
   );
+  const error = summaryHealth.error ?? topErrorsHealth.error;
+  const isFetching = summaryHealth.isFetching || topErrorsHealth.isFetching;
 
   useEffect(() => {
     const storedRange = getStoredHealthPeriod();
@@ -663,7 +668,7 @@ export default function CloudAgentNextOutcomesPage() {
       nextInterval.startDate === interval.startDate &&
       nextInterval.endDate === interval.endDate
     ) {
-      void health.refetch();
+      void Promise.all([summaryHealth.refetch(), topErrorsHealth.refetch()]);
       return;
     }
     setInterval(nextInterval);
@@ -677,8 +682,8 @@ export default function CloudAgentNextOutcomesPage() {
         </BreadcrumbItem>
       }
       buttons={
-        <Button variant="outline" size="sm" onClick={refresh} disabled={health.isFetching}>
-          <RefreshCw className={health.isFetching ? 'animate-spin' : ''} /> Refresh
+        <Button variant="outline" size="sm" onClick={refresh} disabled={isFetching}>
+          <RefreshCw className={isFetching ? 'animate-spin' : ''} /> Refresh
         </Button>
       }
     >
@@ -709,31 +714,37 @@ export default function CloudAgentNextOutcomesPage() {
         <p className="text-muted-foreground text-xs">
           Reporting is best-effort, so totals can undercount execution. Periods end at refresh time.
         </p>
-        {health.error && (
+        {error && (
           <Alert variant="destructive">
             <AlertCircle />
             <AlertTitle>Could not load Cloud Agent health</AlertTitle>
-            <AlertDescription>{health.error.message}</AlertDescription>
+            <AlertDescription>{error.message}</AlertDescription>
           </Alert>
         )}
-        {health.isFetching && !health.isLoading && (
+        {isFetching && !summaryHealth.isLoading && (
           <div className="text-muted-foreground flex items-center gap-2 text-sm" role="status">
             <Loader2 className="size-4 animate-spin" /> Refreshing health data...
           </div>
         )}
-        {!hasLoadedPeriodPreference || health.isLoading ? (
+        {!hasLoadedPeriodPreference || summaryHealth.isLoading ? (
           <DashboardSkeleton />
-        ) : health.data ? (
+        ) : summaryHealth.data ? (
           <>
-            <HealthSummary summary={health.data.summary} />
-            <TopErrors
-              errors={health.data.topErrors}
-              totals={health.data.errorTotals}
-              interval={interval}
-              responsibility={responsibility}
-              summary={health.data.summary}
-              onResponsibilityChange={setResponsibility}
-            />
+            <HealthSummary summary={summaryHealth.data} />
+            {topErrorsHealth.data ? (
+              <TopErrors
+                errors={topErrorsHealth.data.topErrors}
+                totals={topErrorsHealth.data.errorTotals}
+                interval={interval}
+                responsibility={responsibility}
+                summary={summaryHealth.data}
+                onResponsibilityChange={setResponsibility}
+              />
+            ) : (
+              <div role="status" aria-label="Loading Cloud Agent top errors">
+                <Skeleton className="h-72 w-full" />
+              </div>
+            )}
           </>
         ) : null}
       </div>

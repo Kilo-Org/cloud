@@ -3487,6 +3487,8 @@ describe('kilo-cli silent org mint on refreshFirstParty', () => {
 
 describe('kilo-mobile silent org mint on refreshFirstParty', () => {
   const {
+    autoRoutingRead,
+    autoRoutingWrite,
     cloudAgentSessionsRead,
     cloudAgentOrgSessionHistoryHydrate,
     codeReviewsWrite,
@@ -3551,7 +3553,15 @@ describe('kilo-mobile silent org mint on refreshFirstParty', () => {
     ],
     ['consented code-reviews.write', true, codeReviewsWrite, 'open', 'issued'],
     ['old grant missing scope', false, cloudAgentOrgSessionHistoryHydrate, 'open', 'invalid_scope'],
-    ['non-allowlisted sessions.write', true, cloudAgentSessionsWrite, 'open', 'invalid_scope'],
+    ['consented sessions.write', true, cloudAgentSessionsWrite, 'open', 'issued'],
+    ['consented auto-routing.read', true, autoRoutingRead, 'open', 'issued'],
+    ['consented auto-routing.write', true, autoRoutingWrite, 'open', 'issued'],
+    ['unheld sessions.write', false, cloudAgentSessionsWrite, 'open', 'invalid_scope'],
+    ['unheld auto-routing.read', false, autoRoutingRead, 'open', 'invalid_scope'],
+    ['unheld auto-routing.write', false, autoRoutingWrite, 'open', 'invalid_scope'],
+    ['SSO sessions.write', true, cloudAgentSessionsWrite, 'sso', 'interaction_required'],
+    ['SSO auto-routing.read', true, autoRoutingRead, 'sso', 'interaction_required'],
+    ['SSO auto-routing.write', true, autoRoutingWrite, 'sso', 'interaction_required'],
     [
       'non-allowlisted pending-interactions.read',
       true,

@@ -84,13 +84,15 @@ function database(
             true,
           ],
         ];
-      return [[bindingAccountId, null, [SUBJECT_SCOPE], null, null]];
+      return [[bindingAccountId, null, [SUBJECT_SCOPE], null, null, null]];
     }
     if (text.includes('from "uts"."refresh_grants" "grant_row"'))
-      return [[true, true, true, [SUBJECT_SCOPE], null, null, false, false]];
+      return [
+        [true, true, true, [SUBJECT_SCOPE], null, null, false, false, null, null, ['passkey']],
+      ];
     if (text.includes('from "uts"."refresh_grants"') && text.includes('"device_sessions"')) {
       if (text.includes('"refresh_grants"."org_id"')) {
-        return [[null, true, true, null, null, null]];
+        return [[null, true, [SUBJECT_SCOPE], null, null, null, ['passkey']]];
       }
       return [[DEADLINE]];
     }

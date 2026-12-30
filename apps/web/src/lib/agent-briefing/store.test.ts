@@ -173,6 +173,39 @@ it('authorizes a bounded report page with one context query and one batched sour
   }
 });
 
+it('keeps server-derived report fields authoritative over extra stored facts keys', async () => {
+  const { user, row } = await fixture();
+  await db
+    .update(agent_briefing_snapshots)
+    .set({
+      facts: {
+        ...row.facts,
+        id: 'forged-id',
+        timezone: 'Pacific/Kiritimati',
+        context: { id: 'forged-context', organizationId: null, name: 'Forged' },
+        createdAt: '2000-01-01T00:00:00.000Z',
+        summary: { ...emptySummary, status: 'disabled', text: 'Forged summary' },
+      } as unknown as typeof row.facts,
+    })
+    .where(eq(agent_briefing_snapshots.id, row.id));
+  const [report] = (await listBriefings(user.id)).reports;
+  expect(report).toMatchObject({
+    id: row.id,
+    timezone: row.timezone,
+    context: { id: 'personal', organizationId: null, name: 'Personal' },
+    createdAt: new Date(row.created_at).toISOString(),
+    summary: { status: 'ready', text: 'Captured private summary' },
+  });
+  const fetched = await getBriefingReport(user.id, row.id);
+  expect(fetched).toMatchObject({
+    id: row.id,
+    timezone: row.timezone,
+    context: { id: 'personal', organizationId: null, name: 'Personal' },
+    createdAt: new Date(row.created_at).toISOString(),
+    summary: { status: 'ready', text: 'Captured private summary' },
+  });
+});
+
 it('validates each returned report once and skips malformed stored facts row by row', async () => {
   const { user, row } = await fixture();
   await db.insert(agent_briefing_snapshots).values({

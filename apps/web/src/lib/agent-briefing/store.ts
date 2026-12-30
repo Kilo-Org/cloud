@@ -24,6 +24,7 @@ import {
   ORGANIZATION_SESSION_ACCESS_ROLES,
   type OrganizationRole,
 } from '@kilocode/app-shared/organizations';
+import { activeMembershipAccountCondition } from '@kilocode/worker-utils/organization-membership';
 import { briefingFactsSchema, type BriefingFacts } from './evidence';
 import { nextBriefingTime, validateBriefingSchedule } from './schedule';
 const DEFAULT_BRIEFING_MODEL = '~deepseek/deepseek-flash-latest';
@@ -76,6 +77,7 @@ export async function briefingContextsByUsers(
     .where(
       and(
         isNull(organizations.deleted_at),
+        activeMembershipAccountCondition(organization_memberships),
         inArray(organization_memberships.role, [...ORGANIZATION_SESSION_ACCESS_ROLES])
       )
     );
@@ -121,6 +123,7 @@ export async function briefingContexts(
     .where(
       and(
         isNull(organizations.deleted_at),
+        activeMembershipAccountCondition(organization_memberships),
         inArray(organization_memberships.role, [...ORGANIZATION_SESSION_ACCESS_ROLES]),
         organizationId ? eq(organizations.id, organizationId) : undefined
       )
@@ -164,6 +167,7 @@ export async function loadBriefingOrganizationContext(
       and(
         isNull(organizations.deleted_at),
         eq(organizations.id, canonicalOrganizationId),
+        activeMembershipAccountCondition(organization_memberships),
         inArray(organization_memberships.role, [...ORGANIZATION_SESSION_ACCESS_ROLES])
       )
     );
@@ -562,6 +566,7 @@ export async function getBriefingSnapshotTarget(
       and(
         eq(organization_memberships.organization_id, agent_briefing_snapshots.organization_id),
         eq(organization_memberships.kilo_user_id, userId),
+        activeMembershipAccountCondition(organization_memberships),
         inArray(organization_memberships.role, [...ORGANIZATION_SESSION_ACCESS_ROLES])
       )
     )
@@ -643,6 +648,7 @@ export async function getBriefingReport(
 function briefingReportPayload(row: BriefingReportRow, context: BriefingContext) {
   const iso = (value: string) => new Date(value).toISOString();
   return {
+    ...row.facts,
     id: row.id,
     createdAt: iso(row.created_at),
     capturedAt: iso(row.captured_at),
@@ -656,7 +662,6 @@ function briefingReportPayload(row: BriefingReportRow, context: BriefingContext)
     updatedAt: iso(row.updated_at),
     readAt: row.read_at ? iso(row.read_at) : null,
     dismissedAt: row.dismissed_at ? iso(row.dismissed_at) : null,
-    ...row.facts,
     summary: row.summary,
     expiresAt: iso(row.morning_end_at),
   };

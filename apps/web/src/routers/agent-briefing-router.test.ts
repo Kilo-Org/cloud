@@ -5,6 +5,7 @@ import {
   agent_briefing_snapshots,
   cli_sessions_v2,
   organization_memberships,
+  organization_service_accounts,
   organization_sso_domains,
   organizations,
 } from '@kilocode/db/schema';
@@ -351,6 +352,39 @@ it('reads and dismisses organization reports without loading facts or source ses
     .where(eq(agent_briefing_snapshots.id, report.id));
   expect(stored?.read_at).not.toBeNull();
   expect(stored?.dismissed_at).not.toBeNull();
+});
+
+it('rejects suspended and deleted service accounts for organization briefing reads and mutations', async () => {
+  const user = await insertTestUser({ is_bot: true });
+  const org = await createTestOrganization('Service account briefing scope', user.id, 0);
+  const report = await insertBriefingReport({
+    userId: user.id,
+    organizationId: org.id,
+    cutoffAt: new Date().toISOString(),
+    localDate: 'service-account-day',
+  });
+  const [account] = await db
+    .insert(organization_service_accounts)
+    .values({ organization_id: org.id, kilo_user_id: user.id, name: 'Briefing bot' })
+    .returning();
+  if (!account) throw new Error('Missing service account fixture');
+  for (const state of [
+    { status: 'suspended' as const, deleted_at: null },
+    { status: 'active' as const, deleted_at: new Date().toISOString() },
+  ]) {
+    await db
+      .update(organization_service_accounts)
+      .set(state)
+      .where(eq(organization_service_accounts.id, account.id));
+    const caller = agentBriefingRouter.createCaller({ user });
+    await expect(
+      caller.list({ scope: 'organization', organizationId: org.id })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(caller.get({ reportId: report.id })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(caller.read({ reportId: report.id })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  }
 });
 
 it('refuses context settings after membership revocation', async () => {

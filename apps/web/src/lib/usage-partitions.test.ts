@@ -15,6 +15,36 @@ import { sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 
+const TEST_API_ROLES = ['anon', 'authenticated', 'service_role'] as const;
+const TEST_RUNTIME_ROLES = ['kilocode_web', 'kilocode_worker'] as const;
+const API_ROLE_FILTER =
+  "SELECT oid FROM pg_catalog.pg_roles WHERE rolname IN ('anon', 'authenticated', 'service_role')";
+const MIGRATION_0651_SQL_PATH = join(
+  __dirname,
+  '../../../../packages/db/src/migrations/0651_harden_public_schema_default_and_post_0549_privileges.sql'
+);
+
+type SqlExecutor = { execute: (query: SQL) => Promise<unknown> };
+
+async function ensureTestRoles(tx: SqlExecutor, roles: readonly string[]): Promise<void> {
+  await tx.execute(
+    sql`SELECT pg_catalog.pg_advisory_xact_lock(hashtext('kilocode_privilege_regression_roles'))`
+  );
+  for (const role of roles) {
+    await tx.execute(
+      sql.raw(
+        `DO $$ BEGIN IF pg_catalog.to_regrole('${role}') IS NULL THEN EXECUTE 'CREATE ROLE ${role} NOLOGIN'; END IF; END $$;`
+      )
+    );
+  }
+}
+
+async function exposeTableToTestPrincipals(executor: SqlExecutor, relation: string) {
+  for (const target of ['PUBLIC', ...TEST_API_ROLES]) {
+    await executor.execute(sql.raw(`GRANT ALL ON TABLE ${relation} TO ${target}`));
+  }
+}
+
 describe('Exa usage-log partition indexes', () => {
   test('builds regular local partial indexes for future partitions', () => {
     expect(
@@ -421,12 +451,20 @@ describe('hourly usage partitions', () => {
     const names = months.slice(0, 3).map(month => `usage_hourly_${month.replace('-', '_')}`);
 
     expect(result).toEqual({ created: names, errors: [] });
-    expect(statements).toEqual(
-      names.map(
-        (name, index) =>
-          `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."usage_hourly" FOR VALUES FROM ('${months[index]}-01T00:00:00.000Z') TO ('${months[index + 1]}-01T00:00:00.000Z')`
-      )
-    );
+    expect(statements).toHaveLength(names.length);
+    for (const [index, name] of names.entries()) {
+      expect(statements[index]).toMatch(/^DO \$\$[\s\S]*END \$\$;$/);
+      expect(statements[index]).toContain(
+        `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."usage_hourly" FOR VALUES FROM ('${months[index]}-01T00:00:00.000Z') TO ('${months[index + 1]}-01T00:00:00.000Z');`
+      );
+      expect(statements[index]).toContain(
+        `REVOKE ALL ON TABLE "public"."${name}" FROM PUBLIC RESTRICT;`
+      );
+      expect(statements[index]).toContain(
+        "FOREACH api_role IN ARRAY ARRAY['anon', 'authenticated', 'service_role']::text[] LOOP"
+      );
+      expect(statements[index]).toContain('pg_catalog.to_regrole(api_role) IS NOT NULL');
+    }
   });
 
   test('reports a failed month and continues provisioning later months', async () => {
@@ -445,6 +483,42 @@ describe('hourly usage partitions', () => {
       created: ['usage_hourly_2026_11', 'usage_hourly_2027_01'],
       errors: [{ name: 'usage_hourly_2026_12', error }],
     });
+  });
+
+  test('creates new months without inherited PUBLIC or API role privileges', async () => {
+    const rollback = new Error('rollback hourly partition privilege test');
+    await expect(
+      db.transaction(async tx => {
+        await ensureTestRoles(tx, TEST_API_ROLES);
+        await tx.execute(sql`ALTER DEFAULT PRIVILEGES GRANT ALL ON TABLES TO PUBLIC`);
+        await tx.execute(
+          sql`ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO PUBLIC`
+        );
+        await tx.execute(
+          sql`ALTER DEFAULT PRIVILEGES GRANT ALL ON TABLES TO anon, authenticated, service_role`
+        );
+        await tx.execute(
+          sql`ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated, service_role`
+        );
+        const result = await provisionUsageHourlyPartitions(tx, new Date('2027-05-15T12:00:00Z'));
+        expect(result.errors).toEqual([]);
+        const { rows } = await tx.execute<{ restricted_access: boolean }>(
+          sql.raw(`
+            SELECT EXISTS (
+              SELECT 1
+              FROM pg_catalog.pg_class c,
+                LATERAL pg_catalog.aclexplode(
+                  COALESCE(c.relacl, pg_catalog.acldefault('r', c.relowner))
+                ) AS acl
+              WHERE c.oid = 'public.usage_hourly_2027_05'::regclass
+                AND (acl.grantee = 0 OR acl.grantee IN (${API_ROLE_FILTER}))
+            ) AS restricted_access
+          `)
+        );
+        expect(rows).toEqual([{ restricted_access: false }]);
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
   });
 
   test('is idempotent against the migrated database and routes rows by hour', async () => {
@@ -580,12 +654,56 @@ describe('daily usage partitions', () => {
     const names = months.slice(0, 3).map(month => `usage_daily_${month.replace('-', '_')}`);
 
     expect(result).toEqual({ created: names, errors: [] });
-    expect(statements).toEqual(
-      names.map(
-        (name, index) =>
-          `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."usage_daily" FOR VALUES FROM ('${months[index]}-01') TO ('${months[index + 1]}-01')`
-      )
-    );
+    expect(statements).toHaveLength(names.length);
+    for (const [index, name] of names.entries()) {
+      expect(statements[index]).toMatch(/^DO \$\$[\s\S]*END \$\$;$/);
+      expect(statements[index]).toContain(
+        `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."usage_daily" FOR VALUES FROM ('${months[index]}-01') TO ('${months[index + 1]}-01');`
+      );
+      expect(statements[index]).toContain(
+        `REVOKE ALL ON TABLE "public"."${name}" FROM PUBLIC RESTRICT;`
+      );
+      expect(statements[index]).toContain(
+        "FOREACH api_role IN ARRAY ARRAY['anon', 'authenticated', 'service_role']::text[] LOOP"
+      );
+      expect(statements[index]).toContain('pg_catalog.to_regrole(api_role) IS NOT NULL');
+    }
+  });
+
+  test('creates new months without inherited PUBLIC or API role privileges', async () => {
+    const rollback = new Error('rollback daily partition privilege test');
+    await expect(
+      db.transaction(async tx => {
+        await ensureTestRoles(tx, TEST_API_ROLES);
+        await tx.execute(sql`ALTER DEFAULT PRIVILEGES GRANT ALL ON TABLES TO PUBLIC`);
+        await tx.execute(
+          sql`ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO PUBLIC`
+        );
+        await tx.execute(
+          sql`ALTER DEFAULT PRIVILEGES GRANT ALL ON TABLES TO anon, authenticated, service_role`
+        );
+        await tx.execute(
+          sql`ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated, service_role`
+        );
+        const result = await provisionUsageDailyPartitions(tx, new Date('2027-05-15T12:00:00Z'));
+        expect(result.errors).toEqual([]);
+        const { rows } = await tx.execute<{ restricted_access: boolean }>(
+          sql.raw(`
+            SELECT EXISTS (
+              SELECT 1
+              FROM pg_catalog.pg_class c,
+                LATERAL pg_catalog.aclexplode(
+                  COALESCE(c.relacl, pg_catalog.acldefault('r', c.relowner))
+                ) AS acl
+              WHERE c.oid = 'public.usage_daily_2027_05'::regclass
+                AND (acl.grantee = 0 OR acl.grantee IN (${API_ROLE_FILTER}))
+            ) AS restricted_access
+          `)
+        );
+        expect(rows).toEqual([{ restricted_access: false }]);
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
   });
 
   test('uses the current month when no date is supplied', async () => {
@@ -691,6 +809,201 @@ describe('daily usage partitions', () => {
       ORDER BY child.relname
     `);
     expect(result.rows).toEqual(expected);
+  });
+});
+
+describe('public schema privilege hardening migration', () => {
+  test('revokes global defaults and post-0549 object privileges while preserving runtime routine access', async () => {
+    const migrationSql = readFileSync(MIGRATION_0651_SQL_PATH, 'utf-8');
+    const rollback = new Error('rollback 0651 privilege regression test');
+    await expect(
+      db.transaction(async tx => {
+        await ensureTestRoles(tx, [...TEST_API_ROLES, ...TEST_RUNTIME_ROLES]);
+        for (const target of ['PUBLIC', ...TEST_API_ROLES]) {
+          await tx.execute(sql.raw(`ALTER DEFAULT PRIVILEGES GRANT ALL ON TABLES TO ${target}`));
+          await tx.execute(sql.raw(`ALTER DEFAULT PRIVILEGES GRANT ALL ON SEQUENCES TO ${target}`));
+          await tx.execute(sql.raw(`ALTER DEFAULT PRIVILEGES GRANT ALL ON FUNCTIONS TO ${target}`));
+          await tx.execute(
+            sql.raw(`ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO ${target}`)
+          );
+          await tx.execute(
+            sql.raw(`ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO ${target}`)
+          );
+          await tx.execute(
+            sql.raw(`ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON FUNCTIONS TO ${target}`)
+          );
+        }
+        await tx.execute(
+          sql.raw('ALTER VIEW public.microdollar_usage_with_metadata RESET (security_invoker)')
+        );
+        await exposeTableToTestPrincipals(tx, 'public.microdollar_usage_with_metadata');
+        await exposeTableToTestPrincipals(tx, 'public.microdollar_usage_v2');
+        await exposeTableToTestPrincipals(tx, 'public.microdollar_usage_v2_2025_03');
+        await exposeTableToTestPrincipals(tx, 'public.usage_machine');
+        for (const target of ['PUBLIC', ...TEST_API_ROLES]) {
+          await tx.execute(
+            sql.raw(
+              `GRANT ALL ON SEQUENCE public.usage_machine_machine_numeric_id_seq TO ${target}`
+            )
+          );
+          await tx.execute(
+            sql.raw(
+              `GRANT EXECUTE ON ROUTINE public.cli_session_ingest_scope_revision() TO ${target}`
+            )
+          );
+        }
+        await tx.execute(
+          sql`REVOKE EXECUTE ON ROUTINE public.cli_session_ingest_scope_revision() FROM kilocode_web, kilocode_worker`
+        );
+
+        await tx.execute(sql.raw(migrationSql));
+
+        const { rows: defaultRows } = await tx.execute<{ exposed: boolean }>(
+          sql.raw(`
+            SELECT EXISTS (
+              SELECT 1
+              FROM pg_catalog.pg_default_acl d,
+                LATERAL pg_catalog.aclexplode(d.defaclacl) AS acl
+              WHERE d.defaclrole = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user)
+                AND (d.defaclnamespace = 0 OR d.defaclnamespace = 'public'::regnamespace)
+                AND d.defaclobjtype IN ('r', 'S', 'f')
+                AND (acl.grantee = 0 OR acl.grantee IN (${API_ROLE_FILTER}))
+            ) AS exposed
+          `)
+        );
+        expect(defaultRows).toEqual([{ exposed: false }]);
+
+        await tx.execute(sql.raw('CREATE TABLE public.privilege_regression_new_table (id int)'));
+        await tx.execute(sql.raw('CREATE SEQUENCE public.privilege_regression_new_seq'));
+        await tx.execute(
+          sql.raw(
+            "CREATE FUNCTION public.privilege_regression_new_fn() RETURNS int LANGUAGE sql AS 'SELECT 1'"
+          )
+        );
+        const { rows: createdRows } = await tx.execute<{ exposed: boolean }>(
+          sql.raw(`
+            SELECT EXISTS (
+              SELECT 1
+              FROM pg_catalog.pg_class c,
+                LATERAL pg_catalog.aclexplode(
+                  COALESCE(
+                    c.relacl,
+                    pg_catalog.acldefault(
+                      CASE WHEN c.relkind = 'S' THEN 's'::"char" ELSE 'r'::"char" END,
+                      c.relowner
+                    )
+                  )
+                ) AS acl
+              WHERE c.oid IN (
+                'public.privilege_regression_new_table'::regclass,
+                'public.privilege_regression_new_seq'::regclass
+              )
+                AND (acl.grantee = 0 OR acl.grantee IN (${API_ROLE_FILTER}))
+              UNION ALL
+              SELECT 1
+              FROM pg_catalog.pg_proc p,
+                LATERAL pg_catalog.aclexplode(
+                  COALESCE(p.proacl, pg_catalog.acldefault('f'::"char", p.proowner))
+                ) AS acl
+              WHERE p.oid = 'public.privilege_regression_new_fn()'::regprocedure
+                AND (acl.grantee = 0 OR acl.grantee IN (${API_ROLE_FILTER}))
+            ) AS exposed
+          `)
+        );
+        expect(createdRows).toEqual([{ exposed: false }]);
+
+        const { rows: viewRows } = await tx.execute<{ hardened: boolean; exposed: boolean }>(
+          sql.raw(`
+            SELECT
+              EXISTS (
+                SELECT 1
+                FROM pg_catalog.unnest(COALESCE(c.reloptions, ARRAY[]::text[])) AS opt(value)
+                WHERE lower(opt.value) IN (
+                  'security_invoker=true', 'security_invoker=on', 'security_invoker=1'
+                )
+              ) AS hardened,
+              EXISTS (
+                SELECT 1
+                FROM pg_catalog.aclexplode(
+                  COALESCE(c.relacl, pg_catalog.acldefault('r', c.relowner))
+                ) AS acl
+                WHERE acl.grantee = 0 OR acl.grantee IN (${API_ROLE_FILTER})
+              ) AS exposed
+            FROM pg_catalog.pg_class c
+            WHERE c.oid = 'public.microdollar_usage_with_metadata'::regclass
+          `)
+        );
+        expect(viewRows).toEqual([{ hardened: true, exposed: false }]);
+
+        const { rows: post0549Rows } = await tx.execute<{ exposed: boolean }>(
+          sql.raw(`
+            SELECT EXISTS (
+              SELECT 1
+              FROM pg_catalog.pg_class c
+              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace,
+                LATERAL pg_catalog.aclexplode(
+                  COALESCE(
+                    c.relacl,
+                    pg_catalog.acldefault(
+                      CASE WHEN c.relkind = 'S' THEN 's'::"char" ELSE 'r'::"char" END,
+                      c.relowner
+                    )
+                  )
+                ) AS acl
+              WHERE n.nspname = 'public'
+                AND c.relkind IN ('r', 'p', 'S')
+                AND (
+                  c.relname LIKE 'microdollar_usage_v2%'
+                  OR c.relname IN ('usage_machine', 'usage_machine_machine_numeric_id_seq')
+                )
+                AND (acl.grantee = 0 OR acl.grantee IN (${API_ROLE_FILTER}))
+            ) AS exposed
+          `)
+        );
+        expect(post0549Rows).toEqual([{ exposed: false }]);
+
+        const { rows: routineRows } = await tx.execute<{
+          web_grant: boolean;
+          worker_grant: boolean;
+          public_grant: boolean;
+          api_grant: boolean;
+        }>(
+          sql.raw(`
+            SELECT
+              pg_catalog.has_function_privilege(
+                'kilocode_web',
+                'public.cli_session_ingest_scope_revision()'::regprocedure,
+                'EXECUTE'
+              ) AS web_grant,
+              pg_catalog.has_function_privilege(
+                'kilocode_worker',
+                'public.cli_session_ingest_scope_revision()'::regprocedure,
+                'EXECUTE'
+              ) AS worker_grant,
+              EXISTS (
+                SELECT 1
+                FROM pg_catalog.aclexplode(
+                  COALESCE(p.proacl, pg_catalog.acldefault('f'::"char", p.proowner))
+                ) AS acl
+                WHERE acl.grantee = 0
+              ) AS public_grant,
+              EXISTS (
+                SELECT 1
+                FROM pg_catalog.aclexplode(
+                  COALESCE(p.proacl, pg_catalog.acldefault('f'::"char", p.proowner))
+                ) AS acl
+                WHERE acl.grantee IN (${API_ROLE_FILTER})
+              ) AS api_grant
+            FROM pg_catalog.pg_proc p
+            WHERE p.oid = 'public.cli_session_ingest_scope_revision()'::regprocedure
+          `)
+        );
+        expect(routineRows).toEqual([
+          { web_grant: true, worker_grant: true, public_grant: false, api_grant: false },
+        ]);
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
   });
 });
 

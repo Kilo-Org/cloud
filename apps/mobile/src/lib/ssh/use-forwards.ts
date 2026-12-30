@@ -47,7 +47,7 @@ export function useSshForwards(hostId: string | null): SshForwardsQuery {
 type SaveForwardInput = Readonly<{ id: string | null; forward: SshForwardInput }>;
 
 export function useSshForwardMutations() {
-  const invalidate = useSshInvalidation();
+  const invalidate = useSshInvalidation('forwards', 'backup');
   const { accountId } = useSshAccountScope();
   const save = useMutation({
     mutationFn: async (input: SaveForwardInput): Promise<SshForward> => {
@@ -68,7 +68,10 @@ export function useSshForwardMutations() {
   const remove = useMutation({
     mutationFn: async (id: string) => {
       const db = await sshDatabase(accountId);
-      await stopForwardEverywhere(id);
+      // Status is published synchronously by stopForward, and in-flight native
+      // stops stay tracked for account teardown, so deletion must not wait on
+      // native listener teardown.
+      void stopForwardEverywhere(id);
       deleteForward(db, id);
     },
     onSuccess: () => void invalidate(),

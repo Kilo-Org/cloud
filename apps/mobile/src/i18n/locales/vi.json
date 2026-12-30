@@ -1149,6 +1149,23 @@
         "disabled": "Tính năng chọn tài nguyên tính toán chưa được bật cho tổ chức này.",
         "notOffered": "Phân bổ tài nguyên tính toán này không còn được cung cấp."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Tài nguyên tính toán đã chọn không khả dụng",
+      "fallbackDefaultReason": "Phân bổ tài nguyên tính toán đã chọn không khả dụng.",
+      "fallbackRunsOnDefault": "Rà soát mã chạy trên tài nguyên tính toán mặc định của Kilo.",
+      "byocTitle": "Rà soát mã sử dụng tài nguyên tính toán trên đám mây của bạn",
+      "byocDescription": "Mỗi lượt rà soát mã chạy trên {{compute}}. Nhà cung cấp đám mây của bạn tính phí tài nguyên tính toán đó vào tài khoản của bạn; tín dụng Kilo chỉ chi trả cho việc sử dụng mô hình.",
+      "errorTitle": "Không có sẵn thông tin giá Cloud Agent",
+      "errorDescription": "Rà soát mã sử dụng Cloud Agent. Chúng tôi không thể xác minh thanh toán tài nguyên tính toán cho tài khoản này.",
+      "policyTitle": "Tài nguyên tính toán cho rà soát mã",
+      "policyIncluded": "Đã bao gồm",
+      "policyRollout": "Không tính phí (triển khai dần)",
+      "policyUnavailable": "Không khả dụng cho rà soát mã",
+      "paidTitle": "Rà soát mã sử dụng Cloud Agent trả phí",
+      "paidDescription": "Mỗi lượt rà soát mã sử dụng tài nguyên tính toán Cloud Agent, một tài nguyên trả phí.",
+      "paidUsage": "Mức sử dụng tài nguyên tính toán: {{rate}}. Chi phí tài nguyên tính toán được tính vào tín dụng Kilo của bạn, tách biệt với việc sử dụng mô hình.",
+      "priceUnavailable": "Không có sẵn giá"
     }
   },
   "securityAgent": {
@@ -5105,7 +5122,8 @@
     "metadataPlan_one": "Kế hoạch: {{displayDone}}/{{displayTotal}} bước đã xong",
     "metadataFiles_one": "{{displayCount}} tệp đã thay đổi",
     "metadataLinesAdded_one": "{{displayCount}} dòng đã thêm",
-    "metadataLinesRemoved_one": "{{displayCount}} dòng đã xóa"
+    "metadataLinesRemoved_one": "{{displayCount}} dòng đã xóa",
+    "capped": "Đang hiển thị các bản tin gần đây nhất."
   },
   "systemSearch": {
     "couldNotOpenResult": "Không thể mở kết quả tìm kiếm này"
@@ -5271,6 +5289,7 @@
     "triggers": {
       "title": "Trình kích hoạt và webhook",
       "subtitle": "Tự động hóa các lần chạy Cloud Agent từ một lệnh gọi webhook hoặc theo lịch.",
+      "capped": "Đang hiển thị các trình kích hoạt gần đây nhất.",
       "new": "Trình kích hoạt mới",
       "create": "Tạo trình kích hoạt",
       "emptyTitle": "Chưa có trình kích hoạt nào",

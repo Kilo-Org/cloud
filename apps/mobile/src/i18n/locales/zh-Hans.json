@@ -1141,6 +1141,23 @@
         "disabled": "此组织未启用计算资源选择。",
         "notOffered": "此计算资源分配不再提供。"
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "所选计算资源不可用",
+      "fallbackDefaultReason": "所选计算资源分配不可用。",
+      "fallbackRunsOnDefault": "代码审查在 Kilo 默认计算资源上运行。",
+      "byocTitle": "代码审查使用你的云端计算资源",
+      "byocDescription": "每次代码审查都在 {{compute}} 上运行。你的云提供商会将该计算资源费用计入你的账户；Kilo 额度仅涵盖模型使用量。",
+      "errorTitle": "Cloud Agent 定价不可用",
+      "errorDescription": "代码审查使用 Cloud Agents。我们无法验证此账户的计算资源账单。",
+      "policyTitle": "代码审查计算资源",
+      "policyIncluded": "已包含",
+      "policyRollout": "不收费（推广期间）",
+      "policyUnavailable": "无法用于代码审查",
+      "paidTitle": "代码审查使用付费 Cloud Agents",
+      "paidDescription": "每次代码审查都会使用 Cloud Agent 计算资源，这是一项付费资源。",
+      "paidUsage": "计算资源使用量：{{rate}}。计算资源费用会从你的 Kilo 额度中扣除，与模型使用量分开计费。",
+      "priceUnavailable": "暂无价格"
     }
   },
   "securityAgent": {
@@ -5013,7 +5030,8 @@
     "metadataFailureProvider": "提供商错误",
     "metadataFailureTool": "工具错误",
     "metadataStopped": "上一轮已停止",
-    "metadataFailureOther": "未指定错误"
+    "metadataFailureOther": "未指定错误",
+    "capped": "仅显示最近的简报。"
   },
   "systemSearch": {
     "couldNotOpenResult": "无法打开此搜索结果"
@@ -5178,6 +5196,7 @@
     "triggers": {
       "title": "触发器和 Webhook",
       "subtitle": "通过 Webhook 调用或计划自动运行 Cloud Agent。",
+      "capped": "仅显示最近的触发器。",
       "new": "新建触发器",
       "create": "创建触发器",
       "emptyTitle": "还没有触发器",

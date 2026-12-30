@@ -17,7 +17,7 @@ import { getNewAgentSessionPath } from '@/components/agents/session-list-routes'
 import { SheetHeader } from '@/components/sheet-header';
 import { ConfigureRow } from '@/components/ui/configure-row';
 import { RowGroup } from '@/components/ui/row-group';
-import { useAgentSessions } from '@/lib/hooks/use-agent-sessions';
+import { useAgentSessionsSelector } from '@/lib/hooks/use-agent-sessions';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { useRemoteInstanceSpawn } from '@/lib/hooks/use-remote-instance-spawn';
 import { useOrganization } from '@/lib/organization-context';
@@ -76,7 +76,7 @@ export function ShareGateSheet({ shareId }: Readonly<ShareGateSheetProps>) {
   // a session that is not live cannot receive the share, so it is never
   // offered. The active list supplies the liveness filter and the
   // attachments capability — never a row source.
-  const sessions = useAgentSessions({
+  const sessions = useAgentSessionsSelector({
     createdOnPlatform: expandPlatformFilter(['cloud-agent', 'cli']),
     organizationId,
     enabled: orgLoaded,

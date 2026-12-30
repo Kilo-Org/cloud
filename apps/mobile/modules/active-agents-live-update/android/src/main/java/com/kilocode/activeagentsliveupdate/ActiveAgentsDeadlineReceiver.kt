@@ -10,9 +10,11 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import java.util.UUID
+import org.json.JSONArray
 
 /**
- * One OS-owned widget deadline; an old delivery never changes a newer snapshot.
+ * One OS-owned widget deadline and the snapshot's local redraw boundaries; an
+ * old delivery never changes a newer snapshot.
  *
  * Both branches run on the durable queue, not on the broadcast thread: each
  * persists SharedPreferences (a synchronous fsync) and makes `AlarmManager` and
@@ -34,6 +36,8 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
     private const val STORE = "active-agents-deadlines"
     private const val SNAPSHOT = "widget-snapshot"
     private const val WIDGET = "widget-expiry"
+    private const val WIDGET_REDRAW = "widget-redraw"
+    private const val REDRAW_TIMES = "widget-redraw-times"
     private const val NOTIFICATION = "notification-expiry"
     private const val GENERATION = "generation"
     private const val ARMED = "armed"
@@ -41,8 +45,13 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
     internal const val NOTIFICATION_ID = 1001
 
     @Synchronized
-    fun setWidgetSnapshot(context: Context, snapshot: String, expiresAt: Long) {
-      replace(context, WIDGET, expiresAt, snapshot)
+    fun setWidgetSnapshot(
+      context: Context,
+      snapshot: String,
+      expiresAt: Long,
+      redrawTimesJson: String = "[]"
+    ) {
+      replace(context, WIDGET, expiresAt, snapshot, parseTimes(redrawTimesJson))
     }
 
     fun getWidgetSnapshot(context: Context): String? =
@@ -55,39 +64,30 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
       replace(context, NOTIFICATION, deadline)
     }
 
-    private fun replace(context: Context, action: String, deadline: Long, snapshot: String? = null) {
-      val preferences = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
-      // Snapshot-only updates that keep the same live deadline reuse the armed alarm and
-      // its generation, avoiding UUID minting and alarm system-service IPC. Snapshot-less
-      // callers must take the full path so boot restore still re-arms a lost alarm.
-      val storedGeneration = preferences.getString("$action-$GENERATION", null)
-      val storedDeadline = preferences.getLong(action, 0)
-      val storedArmed = preferences.getBoolean("$action-$ARMED", false)
-      if (snapshot != null && storedGeneration != null && storedArmed &&
-        storedDeadline == deadline &&
-        (deadline == 0L || deadline > System.currentTimeMillis())
-      ) {
-        if (!preferences.edit().putString(SNAPSHOT, snapshot).commit()) {
-          Log.e(ACTIVE_AGENTS_TAG, "Cannot persist the active agents deadline")
-        }
-        return
+    private fun parseTimes(raw: String?): List<Long> {
+      if (raw == null) {
+        return emptyList()
       }
-
-      val generation = UUID.randomUUID().toString()
-      val editor = preferences.edit()
-        .putLong(action, deadline)
-        .putString("$action-$GENERATION", generation)
-        .putBoolean("$action-$ARMED", false)
-      if (snapshot != null) editor.putString(SNAPSHOT, snapshot)
-      // Commit before returning across the bridge so process exit cannot lose a blank,
-      // and report a refused commit instead of throwing: the callers are the JS bridge
-      // and the broadcast thread, and neither has an error surface for it. The stored
-      // deadline stays as it was, which the next write or restore corrects.
-      if (!editor.commit()) {
-        Log.e(ACTIVE_AGENTS_TAG, "Cannot persist the active agents deadline")
-        return
+      return try {
+        val array = JSONArray(raw)
+        (0 until array.length())
+          .mapNotNull { index ->
+            val value = array.optLong(index, 0)
+            if (value > 0) value else null
+          }
+          .sorted()
+          .distinct()
+      } catch (_: Exception) {
+        emptyList()
       }
+    }
 
+    private fun armAlarm(
+      context: Context,
+      action: String,
+      deadline: Long,
+      generation: String
+    ): Boolean {
       val intent = Intent(context, ActiveAgentsDeadlineReceiver::class.java)
         .setAction(action)
         .putExtra(DEADLINE, deadline)
@@ -99,14 +99,109 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
       alarms.cancel(operation)
       if (deadline <= System.currentTimeMillis()) {
         operation.cancel()
-      } else {
-        alarmWhileIdle(alarms, deadline, operation)
+        return false
       }
-      // Record that the alarm reached its final state only after the AlarmManager calls
-      // succeed. A process death or arming failure between the commit above and here leaves
-      // this false, so the next same-deadline update re-arms instead of trusting the prefs.
-      if (!preferences.edit().putBoolean("$action-$ARMED", true).commit()) {
+      alarmWhileIdle(alarms, deadline, operation)
+      return true
+    }
+
+    private fun cancelAlarm(context: Context, action: String) {
+      val operation = PendingIntent.getBroadcast(
+        context,
+        0,
+        Intent(context, ActiveAgentsDeadlineReceiver::class.java).setAction(action),
+        PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+      ) ?: return
+      val alarms = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+      alarms.cancel(operation)
+      operation.cancel()
+    }
+
+    private fun replace(
+      context: Context,
+      action: String,
+      deadline: Long,
+      snapshot: String? = null,
+      redrawTimes: List<Long>? = null
+    ) {
+      val preferences = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
+      val now = System.currentTimeMillis()
+      // Snapshot updates that keep the same live deadline reuse the armed alarm and
+      // its generation, avoiding UUID minting and alarm system-service IPC. Snapshot-less
+      // callers must take the full path so boot restore still re-arms a lost alarm.
+      val storedGeneration = preferences.getString("$action-$GENERATION", null)
+      val storedDeadline = preferences.getLong(action, 0)
+      val storedArmed = preferences.getBoolean("$action-$ARMED", false)
+      val reuseAlarm = snapshot != null && storedGeneration != null && storedArmed &&
+        storedDeadline == deadline &&
+        (deadline == 0L || deadline > now)
+
+      val generation = if (reuseAlarm) storedGeneration!! else UUID.randomUUID().toString()
+      val suppliedRedraws = redrawTimes?.sorted()?.distinct()
+      // A boundary that elapsed between the JS computation and this coalesced
+      // write still represents a visible transition: trigger one redraw for it
+      // instead of dropping it until the next stored boundary.
+      val elapsedRedraw = suppliedRedraws?.any { it <= now } == true
+      val scheduledRedraws = suppliedRedraws?.filter { it > now }
+      val editor = preferences.edit()
+      if (!reuseAlarm) {
+        editor.putLong(action, deadline)
+          .putString("$action-$GENERATION", generation)
+          .putBoolean("$action-$ARMED", false)
+      }
+      if (snapshot != null) editor.putString(SNAPSHOT, snapshot)
+      if (scheduledRedraws != null) {
+        if (scheduledRedraws.isEmpty()) {
+          editor.remove(WIDGET_REDRAW)
+            .remove("$WIDGET_REDRAW-$GENERATION")
+            .remove(REDRAW_TIMES)
+        } else {
+          editor.putLong(WIDGET_REDRAW, scheduledRedraws[0])
+            .putString("$WIDGET_REDRAW-$GENERATION", UUID.randomUUID().toString())
+            .putString(REDRAW_TIMES, JSONArray(scheduledRedraws).toString())
+        }
+      }
+      // Commit before returning across the bridge so process exit cannot lose a blank,
+      // and report a refused commit instead of throwing: the callers are the JS bridge
+      // and the broadcast thread, and neither has an error surface for it. The stored
+      // deadline stays as it was, which the next write or restore corrects.
+      if (!editor.commit()) {
         Log.e(ACTIVE_AGENTS_TAG, "Cannot persist the active agents deadline")
+        return
+      }
+      if (!reuseAlarm) {
+        val armed = armAlarm(context, action, deadline, generation)
+        if (!armed && deadline > 0) {
+          // The deadline elapsed between persistence and arming: consume it now
+          // instead of leaving an orphaned past deadline with no alarm.
+          expire(context, Intent(context, ActiveAgentsDeadlineReceiver::class.java)
+            .setAction(action)
+            .putExtra(DEADLINE, deadline)
+            .putExtra(GENERATION, generation))
+        } else if (!preferences.edit().putBoolean("$action-$ARMED", true).commit()) {
+          // Record that the alarm reached its final state only after the AlarmManager calls
+          // succeed. A process death or arming failure between the commit above and here
+          // leaves this false, so the next same-deadline update re-arms instead of trusting
+          // the prefs.
+          Log.e(ACTIVE_AGENTS_TAG, "Cannot persist the active agents deadline")
+        }
+      }
+      if (scheduledRedraws != null) {
+        val redrawDeadline = preferences.getLong(WIDGET_REDRAW, 0)
+        val redrawGeneration = preferences.getString("$WIDGET_REDRAW-$GENERATION", null)
+        if (redrawDeadline > 0 && redrawGeneration != null) {
+          if (!armAlarm(context, WIDGET_REDRAW, redrawDeadline, redrawGeneration)) {
+            redraw(context, Intent(WIDGET_REDRAW)
+              .putExtra(DEADLINE, redrawDeadline)
+              .putExtra(GENERATION, redrawGeneration))
+            return
+          }
+        } else {
+          cancelAlarm(context, WIDGET_REDRAW)
+        }
+        if (elapsedRedraw) {
+          triggerWidgetRedraw(context)
+        }
       }
     }
 
@@ -114,19 +209,30 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
     private fun restoreWidgetDeadline(context: Context) {
       val preferences = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
       val deadline = preferences.getLong(WIDGET, 0)
-      // Privacy and signed-out snapshots persist a zero deadline in the same commit.
-      if (deadline <= 0) return
-      // Keep the original expiry and snapshot; replace only the alarm generation.
-      replace(context, WIDGET, deadline)
-      // Also handle an expiry that passed while down or during alarm restoration.
-      expire(context, Intent(WIDGET)
-        .putExtra(DEADLINE, deadline)
-        .putExtra(GENERATION, preferences.getString("$WIDGET-$GENERATION", null)))
+      // Privacy and signed-out snapshots persist a zero deadline in the same commit,
+      // but an empty surface can still carry local redraw boundaries with no expiry.
+      if (deadline > 0) {
+        // Keep the original expiry and snapshot; replace only the alarm generation.
+        replace(context, WIDGET, deadline)
+        // Also handle an expiry that passed while down or during alarm restoration.
+        expire(context, Intent(WIDGET)
+          .putExtra(DEADLINE, deadline)
+          .putExtra(GENERATION, preferences.getString("$WIDGET-$GENERATION", null)))
+      }
+      val redrawDeadline = preferences.getLong(WIDGET_REDRAW, 0)
+      if (redrawDeadline <= 0) return
+      redraw(context, Intent(WIDGET_REDRAW)
+        .putExtra(DEADLINE, redrawDeadline)
+        .putExtra(GENERATION, preferences.getString("$WIDGET_REDRAW-$GENERATION", null)))
     }
 
     @Synchronized
     private fun expire(context: Context, intent: Intent) {
       val action = intent.action ?: return
+      if (action == WIDGET_REDRAW) {
+        redraw(context, intent)
+        return
+      }
       if (action != WIDGET && action != NOTIFICATION) return
       val preferences = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
       val deadline = preferences.getLong(action, 0)
@@ -136,7 +242,9 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
       ) return
 
       // A refused consume is logged, not thrown: the deadline then still reads as
-      // expired, and the next delivery or restore retries it.
+      // expired, and the next delivery or restore retries it. The retained Home
+      // widget keeps changing copy after activity expiry, so its local redraw
+      // list and alarm outlive the activity deadline.
       if (!preferences.edit()
         .remove(action)
         .remove("$action-$GENERATION")
@@ -151,7 +259,52 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
         notifications.cancel(NOTIFICATION_ID)
         return
       }
+      triggerWidgetRedraw(context)
+    }
 
+    @Synchronized
+    private fun redraw(context: Context, intent: Intent) {
+      val preferences = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
+      val deadline = preferences.getLong(WIDGET_REDRAW, 0)
+      val generation = preferences.getString("$WIDGET_REDRAW-$GENERATION", null)
+      if (deadline <= 0 || generation == null ||
+        deadline != intent.getLongExtra(DEADLINE, 0) ||
+        generation != intent.getStringExtra(GENERATION)
+      ) return
+      val now = System.currentTimeMillis()
+      if (deadline > now && armAlarm(context, WIDGET_REDRAW, deadline, generation)) {
+        return
+      }
+      val remaining = parseTimes(preferences.getString(REDRAW_TIMES, null))
+        .filter { it > System.currentTimeMillis() }
+      val next = remaining.firstOrNull()
+      val nextGeneration = if (next == null) null else UUID.randomUUID().toString()
+      val editor = preferences.edit()
+      if (next != null && nextGeneration != null) {
+        editor.putLong(WIDGET_REDRAW, next)
+          .putString("$WIDGET_REDRAW-$GENERATION", nextGeneration)
+          .putString(REDRAW_TIMES, remaining.joinToString(",", "[", "]"))
+      } else {
+        editor.remove(WIDGET_REDRAW)
+          .remove("$WIDGET_REDRAW-$GENERATION")
+          .remove(REDRAW_TIMES)
+      }
+      if (!editor.commit()) {
+        Log.e(ACTIVE_AGENTS_TAG, "Cannot consume the active agents deadline")
+        return
+      }
+      if (next != null && nextGeneration != null) {
+        if (!armAlarm(context, WIDGET_REDRAW, next, nextGeneration)) {
+          redraw(context, Intent(WIDGET_REDRAW)
+            .putExtra(DEADLINE, next)
+            .putExtra(GENERATION, nextGeneration))
+          return
+        }
+      }
+      triggerWidgetRedraw(context)
+    }
+
+    private fun triggerWidgetRedraw(context: Context) {
       // The installed widget provider starts its durable headless worker for each instance.
       // That handler re-reads the stored snapshot, including any intervening privacy blank.
       val provider = ComponentName(context.packageName, "${context.packageName}.widget.${BuildConfig.ANDROID_WIDGET_NAME}")

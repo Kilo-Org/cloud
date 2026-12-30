@@ -1745,6 +1745,23 @@
         "disabled": "Odabir računalnih resursa nije omogućen za ovu organizaciju.",
         "notOffered": "Ova dodjela računalnih resursa se više ne nudi."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Odabrani računarski resursi nisu dostupni",
+      "fallbackDefaultReason": "Odabrana dodjela računarskih resursa nije dostupna.",
+      "fallbackRunsOnDefault": "Pregledi koda se izvode na Kilo podrazumijevanim računarskim resursima.",
+      "byocTitle": "Pregledi koda koriste tvoje računarske resurse u oblaku",
+      "byocDescription": "Svaki pregled koda se izvodi na {{compute}}. Tvoj pružalac usluga u oblaku naplaćuje te računarske resurse na tvoj račun; Kilo krediti pokrivaju samo korištenje modela.",
+      "errorTitle": "Cijene Cloud agenata nisu dostupne",
+      "errorDescription": "Pregledi koda koriste Cloud agente. Nismo mogli provjeriti naplatu računarskih resursa za ovaj račun.",
+      "policyTitle": "Računarski resursi za pregled koda",
+      "policyIncluded": "Uključeno",
+      "policyRollout": "Bez naplate (postepeno uvođenje)",
+      "policyUnavailable": "Nedostupno za preglede koda",
+      "paidTitle": "Pregledi koda koriste plaćene Cloud agente",
+      "paidDescription": "Svaki pregled koda koristi računske resurse Cloud Agenta, što je plaćeni resurs.",
+      "paidUsage": "Korištenje računarskih resursa: {{rate}}. Troškovi računarskih resursa naplaćuju se iz tvojih Kilo kredita, odvojeno od korištenja modela.",
+      "priceUnavailable": "Cijena nije dostupna"
     }
   },
   "securityAgent": {
@@ -5203,7 +5220,8 @@
     "metadataFailureProvider": "greška provajdera",
     "metadataFailureTool": "greška alata",
     "metadataStopped": "Posljednji krug je zaustavljen",
-    "metadataFailureOther": "nespecificirana greška"
+    "metadataFailureOther": "nespecificirana greška",
+    "capped": "Prikazuju se najnoviji izvještaji."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nije moguće otvoriti ovaj rezultat pretrage"
@@ -5370,6 +5388,7 @@
     "triggers": {
       "title": "Okidači i webhookovi",
       "subtitle": "Automatizirajte pokretanja Cloud Agent-a putem webhook poziva ili rasporeda.",
+      "capped": "Prikazuju se najnoviji okidači.",
       "new": "Novi okidač",
       "create": "Kreiraj okidač",
       "emptyTitle": "Još nema okidača",

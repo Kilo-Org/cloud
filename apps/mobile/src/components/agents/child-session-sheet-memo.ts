@@ -1,10 +1,14 @@
+/* eslint-disable max-lines -- incremental snapshot derivation keeps transcript alignment and model-source reuse together. */
 import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
 
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 
-import { getChildSessionModelLabel } from './child-session-model';
-import { resolveMessageDisplayModel } from './message-model-label';
+import { type ChildSessionModelResolver } from './child-session-model';
+import { type ResolvedModel, resolveMessageDisplayModel } from './message-model-label';
 import { partRendersContent } from './message-visibility';
+import { friendlyModelName } from './session-model-display';
+
+const EMPTY_MODEL_OPTIONS: SessionModelOption[] = [];
 
 export type ChildSessionSheetMessageInput = {
   sessionId: string;
@@ -19,6 +23,7 @@ export type ChildSessionSheetMessageSnapshot = {
   rowMessages: StoredMessage[];
   modelSource: StoredMessage | null;
   modelSourceIndex: number;
+  modelResolved?: ResolvedModel | null;
   modelOptions: SessionModelOption[] | undefined;
   modelLabel: string | null;
 };
@@ -26,7 +31,11 @@ export type ChildSessionSheetMessageSnapshot = {
 type MessageSegment = { prevStart: number; nextStart: number; length: number };
 type MessageGap = { start: number; end: number };
 type MessageDiff = { segments: MessageSegment[]; fullyEqual: boolean };
-type ModelMessageMatch = { message: StoredMessage; index: number };
+type ModelMessageMatch = {
+  message: StoredMessage;
+  index: number;
+  resolved: ResolvedModel;
+};
 
 export function areStoredMessageListsEqual(
   first: readonly StoredMessage[],
@@ -134,15 +143,34 @@ function countVisibleInRange(visible: readonly boolean[], start: number, length:
   return count;
 }
 
+function messageModel(
+  message: StoredMessage,
+  resolver: ChildSessionModelResolver | undefined
+): ResolvedModel | null {
+  return resolver ? resolver.resolveMessageModel(message) : resolveMessageDisplayModel(message);
+}
+
+type ModelScan = {
+  endIndex: number;
+  startIndexExclusive: number;
+  resolver: ChildSessionModelResolver | undefined;
+};
+type IncrementalModelLookup = {
+  segments: readonly MessageSegment[];
+  resolver: ChildSessionModelResolver | undefined;
+};
+
 function findLastModelMessage(
   messages: readonly StoredMessage[],
-  endIndex: number,
-  startIndexExclusive: number
+  { endIndex, startIndexExclusive, resolver }: ModelScan
 ): ModelMessageMatch | undefined {
   for (let index = endIndex; index > startIndexExclusive; index -= 1) {
     const message = messages[index];
-    if (message && resolveMessageDisplayModel(message) !== null) {
-      return { message, index };
+    if (message) {
+      const resolved = messageModel(message, resolver);
+      if (resolved !== null) {
+        return { message, index, resolved };
+      }
     }
   }
   return undefined;
@@ -151,11 +179,17 @@ function findLastModelMessage(
 function findIncrementalModelSource(
   previous: ChildSessionSheetMessageSnapshot,
   messages: readonly StoredMessage[],
-  segments: readonly MessageSegment[]
+  { segments, resolver }: IncrementalModelLookup
 ): ModelMessageMatch | undefined {
   const nextGaps = getGaps(messages.length, segments, 'nextStart');
   const scanGap = (gap: MessageGap | undefined) =>
-    gap === undefined ? undefined : findLastModelMessage(messages, gap.end - 1, gap.start - 1);
+    gap === undefined
+      ? undefined
+      : findLastModelMessage(messages, {
+          endIndex: gap.end - 1,
+          startIndexExclusive: gap.start - 1,
+          resolver,
+        });
   for (let segmentIndex = segments.length - 1; segmentIndex >= 0; segmentIndex -= 1) {
     const gapMatch = scanGap(nextGaps[segmentIndex + 1]);
     if (gapMatch !== undefined) {
@@ -165,17 +199,24 @@ function findIncrementalModelSource(
     if (segment !== undefined && previous.modelSource !== null) {
       const prevIndex = previous.modelSourceIndex;
       if (prevIndex >= segment.prevStart && prevIndex < segment.prevStart + segment.length) {
-        return {
-          message: previous.modelSource,
-          index: segment.nextStart + prevIndex - segment.prevStart,
-        };
+        const resolved =
+          previous.modelResolved !== undefined
+            ? previous.modelResolved
+            : messageModel(previous.modelSource, resolver);
+        if (resolved !== null) {
+          return {
+            message: previous.modelSource,
+            index: segment.nextStart + prevIndex - segment.prevStart,
+            resolved,
+          };
+        }
       }
       if (prevIndex >= segment.prevStart) {
-        const segmentMatch = findLastModelMessage(
-          messages,
-          segment.nextStart + segment.length - 1,
-          segment.nextStart - 1
-        );
+        const segmentMatch = findLastModelMessage(messages, {
+          endIndex: segment.nextStart + segment.length - 1,
+          startIndexExclusive: segment.nextStart - 1,
+          resolver,
+        });
         if (segmentMatch !== undefined) {
           return segmentMatch;
         }
@@ -242,38 +283,71 @@ function deriveVisibleAndRows(
   return { visible, rowMessages: pieces.flat() };
 }
 
-function reuseSnapshot(
-  previous: ChildSessionSheetMessageSnapshot,
-  messages: StoredMessage[],
-  modelOptions: SessionModelOption[] | undefined
-): ChildSessionSheetMessageSnapshot {
+function resolveLabelForModel(
+  model: ResolvedModel,
+  modelOptions: readonly SessionModelOption[],
+  resolver: ChildSessionModelResolver | undefined
+): string {
+  return resolver
+    ? resolver.resolveModelLabel(model, modelOptions)
+    : friendlyModelName(model.providerID, model.modelID, modelOptions);
+}
+
+type ReuseSnapshotInput = {
+  previous: ChildSessionSheetMessageSnapshot;
+  messages: StoredMessage[];
+  modelOptions: SessionModelOption[] | undefined;
+  resolver: ChildSessionModelResolver | undefined;
+};
+
+function reuseSnapshot({
+  previous,
+  messages,
+  modelOptions,
+  resolver,
+}: ReuseSnapshotInput): ChildSessionSheetMessageSnapshot {
   if (previous.modelOptions === modelOptions) {
     return previous;
+  }
+  const optionList = modelOptions ?? EMPTY_MODEL_OPTIONS;
+  let modelResolved: ResolvedModel | null = null;
+  if (previous.modelResolved !== undefined) {
+    modelResolved = previous.modelResolved;
+  } else if (previous.modelSource === null) {
+    modelResolved = null;
+  } else {
+    modelResolved = messageModel(previous.modelSource, resolver);
   }
   return {
     ...previous,
     messages,
     modelOptions,
+    modelResolved,
     modelLabel:
-      previous.modelSource === null
-        ? null
-        : getChildSessionModelLabel([previous.modelSource], modelOptions ?? []),
+      modelResolved === null ? null : resolveLabelForModel(modelResolved, optionList, resolver),
   };
 }
 
 export function deriveChildSessionSheetMessageSnapshot(
   previous: ChildSessionSheetMessageSnapshot | null,
-  input: ChildSessionSheetMessageInput
+  input: ChildSessionSheetMessageInput,
+  resolver?: ChildSessionModelResolver
 ): ChildSessionSheetMessageSnapshot {
   const { sessionId, messages, modelOptions } = input;
+  const optionList = modelOptions ?? EMPTY_MODEL_OPTIONS;
   if (!previous || previous.sessionId !== sessionId) {
     const visible = messages.map(message => messageRenders(message));
     const rowMessages = messages.filter((_, index) => visible[index]);
-    const found = findLastModelMessage(messages, messages.length - 1, -1);
+    const found = findLastModelMessage(messages, {
+      endIndex: messages.length - 1,
+      startIndexExclusive: -1,
+      resolver,
+    });
     const modelSource = found?.message ?? null;
     const modelSourceIndex = found?.index ?? -1;
+    const modelResolved = found?.resolved ?? null;
     const modelLabel =
-      modelSource === null ? null : getChildSessionModelLabel([modelSource], modelOptions ?? []);
+      modelResolved === null ? null : resolveLabelForModel(modelResolved, optionList, resolver);
     return {
       sessionId,
       messages,
@@ -281,12 +355,13 @@ export function deriveChildSessionSheetMessageSnapshot(
       rowMessages,
       modelSource,
       modelSourceIndex,
+      modelResolved,
       modelOptions,
       modelLabel,
     };
   }
   if (previous.messages === messages) {
-    return reuseSnapshot(previous, messages, modelOptions);
+    return reuseSnapshot({ previous, messages, modelOptions, resolver });
   }
 
   const diff = diffMessageLists(previous.messages, messages);
@@ -294,18 +369,26 @@ export function deriveChildSessionSheetMessageSnapshot(
   // unchanged transcript reaches this function with new array identity. Reuse
   // the snapshot element-wise so its derived arrays keep their identity.
   if (diff.fullyEqual) {
-    return reuseSnapshot(previous, messages, modelOptions);
+    return reuseSnapshot({ previous, messages, modelOptions, resolver });
   }
 
   const { visible, rowMessages } = deriveVisibleAndRows(previous, messages, diff.segments);
-  const found = findIncrementalModelSource(previous, messages, diff.segments);
+  const found = findIncrementalModelSource(previous, messages, {
+    segments: diff.segments,
+    resolver,
+  });
   const modelSource = found?.message ?? null;
   const modelSourceIndex = found?.index ?? -1;
+  const modelResolved = found?.resolved ?? null;
   let modelLabel: string | null = null;
-  if (previous.modelOptions === modelOptions && previous.modelSource === modelSource) {
+  if (
+    previous.modelOptions === modelOptions &&
+    previous.modelSource === modelSource &&
+    previous.modelResolved === modelResolved
+  ) {
     modelLabel = previous.modelLabel;
-  } else if (modelSource !== null) {
-    modelLabel = getChildSessionModelLabel([modelSource], modelOptions ?? []);
+  } else if (modelResolved !== null) {
+    modelLabel = resolveLabelForModel(modelResolved, optionList, resolver);
   }
   return {
     sessionId,
@@ -314,6 +397,7 @@ export function deriveChildSessionSheetMessageSnapshot(
     rowMessages,
     modelSource,
     modelSourceIndex,
+    modelResolved,
     modelOptions,
     modelLabel,
   };

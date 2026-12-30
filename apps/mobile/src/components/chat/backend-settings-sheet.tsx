@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router';
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -43,7 +43,7 @@ import { modelCapabilityKey } from './model-capability';
 
 type FormTarget = { kind: 'add' } | { kind: 'edit'; backend: StoredChatBackend };
 
-export function BackendSettingsControl(selection: ProviderSelection) {
+export const BackendSettingsControl = memo(function Control(selection: ProviderSelection) {
   const { t } = useTranslation();
   const colors = useThemeColors();
   const [visible, setVisible] = useState(false);
@@ -89,8 +89,7 @@ export function BackendSettingsControl(selection: ProviderSelection) {
       )}
     </>
   );
-}
-
+});
 function BackendSettingsContent({
   visible,
   onClose,

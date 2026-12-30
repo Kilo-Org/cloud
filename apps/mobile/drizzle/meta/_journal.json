@@ -57,6 +57,13 @@
       "when": 1798156800000,
       "tag": "0007_kv_scope_updated_at",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1798243200000,
+      "tag": "0008_kv_blank_candidate_draft_scope",
+      "breakpoints": true
     }
   ]
 }

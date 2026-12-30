@@ -1165,6 +1165,23 @@
         "disabled": "Wybór zasobów obliczeniowych nie jest włączony dla tej organizacji.",
         "notOffered": "Ta alokacja zasobów obliczeniowych nie jest już oferowana."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Wybrane środowisko obliczeniowe jest niedostępne",
+      "fallbackDefaultReason": "Wybrana alokacja środowiska obliczeniowego jest niedostępna.",
+      "fallbackRunsOnDefault": "Przeglądy kodu są uruchamiane na domyślnym środowisku obliczeniowym Kilo.",
+      "byocTitle": "Przeglądy kodu korzystają z Twojego środowiska obliczeniowego w chmurze",
+      "byocDescription": "Każdy przegląd kodu działa na {{compute}}. Twój dostawca chmury obciąża Twoje konto za to środowisko obliczeniowe; kredyty Kilo pokrywają wyłącznie użycie modeli.",
+      "errorTitle": "Cennik Cloud Agent jest niedostępny",
+      "errorDescription": "Przeglądy kodu korzystają z Cloud Agents. Nie udało się zweryfikować rozliczeń środowiska obliczeniowego dla tego konta.",
+      "policyTitle": "Środowisko obliczeniowe przeglądów kodu",
+      "policyIncluded": "Wliczone",
+      "policyRollout": "Bez opłat (wdrożenie)",
+      "policyUnavailable": "Niedostępne dla przeglądów kodu",
+      "paidTitle": "Przeglądy kodu korzystają z płatnych Cloud Agents",
+      "paidDescription": "Każdy przegląd kodu wykorzystuje środowisko obliczeniowe Cloud Agent, czyli płatny zasób.",
+      "paidUsage": "Użycie środowiska obliczeniowego: {{rate}}. Koszty środowiska obliczeniowego są pobierane z Twoich kredytów Kilo, niezależnie od użycia modeli.",
+      "priceUnavailable": "Cena niedostępna"
     }
   },
   "securityAgent": {
@@ -5301,7 +5318,8 @@
     "metadataFailureProvider": "błąd dostawcy",
     "metadataFailureTool": "błąd narzędzia",
     "metadataStopped": "Ostatnia tura zatrzymana",
-    "metadataFailureOther": "nieokreślony błąd"
+    "metadataFailureOther": "nieokreślony błąd",
+    "capped": "Wyświetlane są najnowsze raporty."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nie udało się otworzyć tego wyniku wyszukiwania"
@@ -5469,6 +5487,7 @@
     "triggers": {
       "title": "Wyzwalacze i webhooki",
       "subtitle": "Automatyzuj uruchomienia Cloud Agent przez wywołanie webhooka lub harmonogram.",
+      "capped": "Wyświetlane są najnowsze wyzwalacze.",
       "new": "Nowy wyzwalacz",
       "create": "Utwórz wyzwalacz",
       "emptyTitle": "Brak wyzwalaczy",

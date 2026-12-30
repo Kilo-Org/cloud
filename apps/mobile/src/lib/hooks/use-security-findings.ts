@@ -1,5 +1,6 @@
 import {
   getNextSecurityFindingsOffset,
+  isActiveAnalysisStatus,
   isActiveRemediationStatus,
   isPersonalSecurityScope,
 } from '@kilocode/app-shared/security-agent';
@@ -153,7 +154,7 @@ function isSecurityAnalysisActive(data: SecurityAnalysis | undefined): boolean {
   if (!data) {
     return false;
   }
-  if (data.status === 'pending' || data.status === 'running') {
+  if (isActiveAnalysisStatus(data.status)) {
     return true;
   }
   return data.remediationAttempts.some(attempt => isActiveRemediationStatus(attempt.status));

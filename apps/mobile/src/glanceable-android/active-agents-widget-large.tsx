@@ -1,7 +1,5 @@
 'use no memo';
 
-import { type ReactNode } from 'react';
-
 import { canCreate, newAgentPill, pillActions } from './active-agents-widget-actions';
 import {
   brand,
@@ -26,6 +24,8 @@ import {
   estimateWidth,
   type Frame,
   label,
+  type SceneChild,
+  type SceneNode,
 } from './active-agents-widget-parts';
 import { stackedStatus } from './active-agents-widget-status';
 import { type Block, fitRows, phaseOf, stack } from './active-agents-widget-stack';
@@ -35,7 +35,7 @@ import { type Block, fitRows, phaseOf, stack } from './active-agents-widget-stac
 const DESIGN = { top: HEADER_BOTTOM, bottom: 382 - CARD_PAD - 15 };
 
 /** Needs input (rounds 2/6) and scheduled (round 4): the count block, then a titled list. */
-function listed(f: Frame) {
+function listed(f: Frame): SceneChild[] {
   const { copy } = f;
   const rows = entries(copy);
   const scheduled = copy.primaryKind === 'scheduled';
@@ -98,7 +98,7 @@ function listed(f: Frame) {
 }
 
 /** Working or idle (round 3): the latest title, and the next wake when one is scheduled. */
-function latest(f: Frame) {
+function latest(f: Frame): SceneChild[] {
   const { copy } = f;
   const mixed = copy.secondaryCounts.length > 0;
   const next = copy.scheduledAgents[0];
@@ -189,7 +189,7 @@ function latest(f: Frame) {
   return stack({ blocks, design: DESIGN, edges: cardEdges(f), tailShrink: mixed ? 10 : 20 }).draw();
 }
 
-function placeholders(f: Frame) {
+function placeholders(f: Frame): SceneChild[] {
   const bars = [
     ['bar-count', 80, 70, 60],
     ['bar-label', 152, 140, 16],
@@ -216,7 +216,7 @@ function placeholders(f: Frame) {
   }).draw();
 }
 
-function empty(f: Frame) {
+function empty(f: Frame): SceneNode[] {
   const value = f.copy.status ?? '';
   const lines = estimateWidth(value, 22, true) > f.width - 2 * CARD_PAD ? 2 : 1;
   const extra = (lines - 1) * 26;
@@ -254,7 +254,7 @@ function empty(f: Frame) {
   }).draw();
 }
 
-export function large(f: Frame): ReactNode[] {
+export function large(f: Frame): SceneChild[] {
   const { copy } = f;
   const phase = phaseOf(copy);
   if (phase === 'locked') {

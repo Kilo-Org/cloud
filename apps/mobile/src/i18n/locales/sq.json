@@ -1711,6 +1711,23 @@
         "disabled": "Zgjedhja e llogaritjes nuk është aktivizuar për këtë organizatë.",
         "notOffered": "Ky alokim i llogaritjes nuk ofrohet më."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Llogaritja e zgjedhur nuk është e disponueshme",
+      "fallbackDefaultReason": "Alokimi i zgjedhur i llogaritjes nuk është i disponueshëm.",
+      "fallbackRunsOnDefault": "Shqyrtimet e kodit ekzekutohen në llogaritjen e parazgjedhur të Kilo.",
+      "byocTitle": "Shqyrtimet e kodit përdorin llogaritjen tënde në cloud",
+      "byocDescription": "Çdo shqyrtim kodi ekzekutohet në {{compute}}. Ofruesi yt i cloud-it e faturon atë llogaritje në llogarinë tënde; kreditë Kilo mbulojnë vetëm përdorimin e modeleve.",
+      "errorTitle": "Çmimet e Cloud Agents nuk janë të disponueshme",
+      "errorDescription": "Shqyrtimet e kodit përdorin Cloud Agents. Nuk arritëm të verifikojmë faturimin e llogaritjes për këtë llogari.",
+      "policyTitle": "Llogaritja për shqyrtimin e kodit",
+      "policyIncluded": "E përfshirë",
+      "policyRollout": "Pa pagesë (lançim)",
+      "policyUnavailable": "E padisponueshme për shqyrtimet e kodit",
+      "paidTitle": "Shqyrtimet e kodit përdorin Cloud Agents me pagesë",
+      "paidDescription": "Çdo shqyrtim kodi përdor llogaritjen e Cloud Agent, një burim me pagesë.",
+      "paidUsage": "Përdorimi i llogaritjes: {{rate}}. Kostot e llogaritjes tarifohen në kreditë e tua Kilo, veçmas nga përdorimi i modeleve.",
+      "priceUnavailable": "Çmimi nuk është i disponueshëm"
     }
   },
   "securityAgent": {
@@ -5105,7 +5122,8 @@
     "metadataFailureProvider": "gabim i ofruesit",
     "metadataFailureTool": "gabim i mjetit",
     "metadataStopped": "Raundi i fundit u ndal",
-    "metadataFailureOther": "gabim i paspecifikuar"
+    "metadataFailureOther": "gabim i paspecifikuar",
+    "capped": "Po shfaqen raportet më të fundit."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nuk u hap dot ky rezultat kërkimi"
@@ -5271,6 +5289,7 @@
     "triggers": {
       "title": "Shkaktarët dhe webhook-et",
       "subtitle": "Automatizo ekzekutimet e Cloud Agent nga një thirrje webhook ose një planifikim.",
+      "capped": "Po shfaqen shkaktarët më të fundit.",
       "new": "Shkaktar i ri",
       "create": "Krijo shkaktar",
       "emptyTitle": "Nuk ka shkaktarë ende",

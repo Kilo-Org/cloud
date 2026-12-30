@@ -81,8 +81,6 @@ export class EgressLeaseError extends ControlPlaneUnavailable {
  */
 export type EgressLease = {
   policy(): EgressPolicy;
-  /** A managed SCM request reads the current policy here before it is forwarded. */
-  refresh(): Promise<EgressPolicy>;
   /** Resolves only after the control plane accepts the row, so audited egress fails closed. */
   audit(row: EgressAuditRequest, signal: AbortSignal): Promise<void>;
   forwardScm(request: Request, signal: AbortSignal): Promise<Response>;

@@ -5,6 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { ACTIVE_USER_ID_KEY, REVIEWER_SCOPE_NAMES_KEY } from '@/lib/storage-keys';
 
 import {
@@ -111,10 +112,13 @@ async function flushNotifications(): Promise<void> {
   await Promise.resolve();
 }
 
-function persistedRecord(entries: readonly { organizationId: string; organizationName: string }[]) {
+function persistedRecord(
+  entries: readonly { organizationId: string; organizationName: string }[],
+  userId = 'u1'
+) {
   return JSON.stringify({
     version: 1,
-    userId: 'u1',
+    userId,
     entries: entries.map((entry, index) => ({ ...entry, seenAt: 1_700_000_000_000 - index })),
   });
 }
@@ -381,5 +385,141 @@ describe('remembered scope names', () => {
     expect(readScopeName('org-labs')).toBeUndefined();
     await _flushScopeNameWritesForTests();
     expect(store.has(REVIEWER_SCOPE_NAMES_KEY)).toBe(false);
+  });
+
+  it('skips SecureStore reads on repeat mounts in the same auth epoch', async () => {
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    store.set(
+      REVIEWER_SCOPE_NAMES_KEY,
+      persistedRecord([{ organizationId: 'org-labs', organizationName: 'Drain Labs' }])
+    );
+
+    await hydrateScopeNames();
+    expect(readScopeName('org-labs')).toBe('Drain Labs');
+    const readsAfterFirstHydrate = secureStoreMock.getItemAsync.mock.calls.length;
+
+    await hydrateScopeNames();
+    await Promise.all([hydrateScopeNames(), hydrateScopeNames()]);
+
+    expect(secureStoreMock.getItemAsync).toHaveBeenCalledTimes(readsAfterFirstHydrate);
+  });
+
+  it('re-verifies the active account after an auth-epoch change', async () => {
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    store.set(
+      REVIEWER_SCOPE_NAMES_KEY,
+      persistedRecord([{ organizationId: 'org-labs', organizationName: 'Drain Labs' }])
+    );
+    await hydrateScopeNames();
+    expect(readScopeName('org-labs')).toBe('Drain Labs');
+    const readsBeforeEpochChange = secureStoreMock.getItemAsync.mock.calls.length;
+
+    bumpAuthEpoch();
+    store.set(ACTIVE_USER_ID_KEY, 'u2');
+    store.set(
+      REVIEWER_SCOPE_NAMES_KEY,
+      persistedRecord([{ organizationId: 'org-two', organizationName: 'Drain Labs EU' }], 'u2')
+    );
+
+    await hydrateScopeNames();
+
+    expect(secureStoreMock.getItemAsync.mock.calls.length).toBeGreaterThan(readsBeforeEpochChange);
+    expect(readScopeName('org-two')).toBe('Drain Labs EU');
+    expect(readScopeName('org-labs')).toBeUndefined();
+  });
+
+  it('re-reads after an account-boundary clear invalidates verification', async () => {
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    store.set(
+      REVIEWER_SCOPE_NAMES_KEY,
+      persistedRecord([{ organizationId: 'org-labs', organizationName: 'Drain Labs' }])
+    );
+    await hydrateScopeNames();
+    expect(readScopeName('org-labs')).toBe('Drain Labs');
+
+    clearScopeNames();
+    await _flushScopeNameWritesForTests();
+    const readsAfterClear = secureStoreMock.getItemAsync.mock.calls.length;
+
+    store.set(
+      REVIEWER_SCOPE_NAMES_KEY,
+      persistedRecord([{ organizationId: 'org-labs', organizationName: 'Drain Labs' }])
+    );
+    await hydrateScopeNames();
+
+    expect(secureStoreMock.getItemAsync.mock.calls.length).toBeGreaterThan(readsAfterClear);
+    expect(readScopeName('org-labs')).toBe('Drain Labs');
+  });
+
+  it('invalidates verification on a simulated restart', async () => {
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    store.set(
+      REVIEWER_SCOPE_NAMES_KEY,
+      persistedRecord([{ organizationId: 'org-labs', organizationName: 'Drain Labs' }])
+    );
+    await hydrateScopeNames();
+    expect(readScopeName('org-labs')).toBe('Drain Labs');
+    const readsAfterFirstHydrate = secureStoreMock.getItemAsync.mock.calls.length;
+
+    await _hydrateScopeNamesForTests();
+
+    expect(secureStoreMock.getItemAsync.mock.calls.length).toBeGreaterThan(readsAfterFirstHydrate);
+    expect(readScopeName('org-labs')).toBe('Drain Labs');
+  });
+
+  it('retries on a later mount when hydration found no active user', async () => {
+    await hydrateScopeNames();
+    const readsAfterEmptyHydrate = secureStoreMock.getItemAsync.mock.calls.length;
+
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    store.set(
+      REVIEWER_SCOPE_NAMES_KEY,
+      persistedRecord([{ organizationId: 'org-labs', organizationName: 'Drain Labs' }])
+    );
+    await hydrateScopeNames();
+
+    expect(secureStoreMock.getItemAsync.mock.calls.length).toBeGreaterThan(readsAfterEmptyHydrate);
+    expect(readScopeName('org-labs')).toBe('Drain Labs');
+  });
+
+  it('retries on a later mount after a refused record read', async () => {
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    store.set(
+      REVIEWER_SCOPE_NAMES_KEY,
+      persistedRecord([{ organizationId: 'org-labs', organizationName: 'Drain Labs' }])
+    );
+    recordRead.failures = 1;
+
+    await hydrateScopeNames();
+    expect(readScopeName('org-labs')).toBeUndefined();
+    const readsAfterRefusal = secureStoreMock.getItemAsync.mock.calls.length;
+
+    await hydrateScopeNames();
+
+    expect(secureStoreMock.getItemAsync.mock.calls.length).toBeGreaterThan(readsAfterRefusal);
+    expect(readScopeName('org-labs')).toBe('Drain Labs');
+  });
+
+  it('does not verify an epoch when the auth epoch changes during hydration', async () => {
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    store.set(
+      REVIEWER_SCOPE_NAMES_KEY,
+      persistedRecord([{ organizationId: 'org-labs', organizationName: 'Drain Labs' }])
+    );
+    const read = holdRecordRead();
+
+    const hydration = hydrateScopeNames();
+    await read.reached;
+    bumpAuthEpoch();
+    read.release();
+    await hydration;
+
+    expect(readScopeName('org-labs')).toBeUndefined();
+    const readsAfterRace = secureStoreMock.getItemAsync.mock.calls.length;
+
+    await hydrateScopeNames();
+
+    expect(secureStoreMock.getItemAsync.mock.calls.length).toBeGreaterThan(readsAfterRace);
+    expect(readScopeName('org-labs')).toBe('Drain Labs');
   });
 });

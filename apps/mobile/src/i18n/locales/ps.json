@@ -1711,6 +1711,23 @@
         "disabled": "د کمپیوټ ټاکنه د دې سازمان لپاره فعاله نه ده.",
         "notOffered": "دا کمپیوټ تخصیص نور وړاندې نه کیږي."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "ټاکل شوی کمپیوټ نشته",
+      "fallbackDefaultReason": "ټاکل شوی د کمپیوټ ځای نشته.",
+      "fallbackRunsOnDefault": "کوډ بیاکتنې د Kilo ډیفالټ کمپیوټ پر مخ چلېږي.",
+      "byocTitle": "کوډ بیاکتنې ستاسو د کلاوډ کمپیوټ کاروي",
+      "byocDescription": "هره کوډ بیاکتنه پر {{compute}} چلېږي. ستاسو د کلاوډ چمتوکوونکی هغه کمپیوټ ستاسو حساب ته بیل کوي؛ د Kilo کریډیټونه یوازې د ماډل کارونې پوښښ کوي.",
+      "errorTitle": "د کلاوډ ایجنټ نرخ نشته",
+      "errorDescription": "کوډ بیاکتنې Cloud Agents کاروي. موږ د دې حساب لپاره د کمپیوټ بیل تصدیق نه شو کولی.",
+      "policyTitle": "د کوډ بیاکتنې کمپیوټ",
+      "policyIncluded": "شامل دی",
+      "policyRollout": "بې لګښت (خپرېدل)",
+      "policyUnavailable": "د کوډ بیاکتنو لپاره نشته",
+      "paidTitle": "کوډ بیاکتنې پیسې لرونکي Cloud Agents کاروي",
+      "paidDescription": "هره کوډ بیاکتنه د Cloud Agent کمپیوټ کاروي، چې یوه پیسې لرونکې سرچینه ده.",
+      "paidUsage": "د کمپیوټ کارونه: {{rate}}. د کمپیوټ لګښتونه ستاسو د Kilo کریډیټونو ته بیلېږي، له ماډل کارونې څخه جلا.",
+      "priceUnavailable": "بیه نشته"
     }
   },
   "securityAgent": {
@@ -5105,7 +5122,8 @@
     "metadataFailureProvider": "د عرضه کوونکي تېروتنه",
     "metadataFailureTool": "د وسیلې تېروتنه",
     "metadataStopped": "وروستی ځل ودرول شو",
-    "metadataFailureOther": "نامعلومه تېروتنه"
+    "metadataFailureOther": "نامعلومه تېروتنه",
+    "capped": "تر ټولو وروستي راپورونه ښودل کېږي."
   },
   "systemSearch": {
     "couldNotOpenResult": "دا د لټون پایله پرانیستل نه شو"
@@ -5271,6 +5289,7 @@
     "triggers": {
       "title": "ټرېګرونه او ویب‌هوکونه",
       "subtitle": "د ویب‌هوک غوښتنې یا مهالویش څخه د Cloud Agent چلېدل اتومات کړئ.",
+      "capped": "تر ټولو وروستي ټرېګرونه ښودل کېږي.",
       "new": "نوی ټرېګر",
       "create": "ټرېګر جوړ کړئ",
       "emptyTitle": "تر اوسه هېڅ ټرېګر نشته",

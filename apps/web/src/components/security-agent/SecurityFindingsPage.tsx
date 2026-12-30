@@ -9,7 +9,6 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
   parseSecurityFindingFilters,
-  SORT_OPTIONS,
   toSecurityFindingParams,
   type SecurityFindingFilters,
   type SecurityFindingRouteParams,
@@ -34,8 +33,13 @@ import {
   type FindingStatusSnapshot,
   type FindingStatusTransitionResult,
 } from './security-findings-polling';
+import {
+  buildSecurityFindingsListInput,
+  hasSlaOnlySecurityFindingFilter,
+  parseSecurityFindingsRouteState,
+  SECURITY_FINDINGS_PAGE_SIZE,
+} from './security-findings-query';
 
-const PAGE_SIZE = 10;
 const CAPACITY_POLL_INTERVAL_MS = 5000;
 const CAPACITY_QUERY_PARAMS = { status: 'open' as const, limit: 1, offset: 0 };
 const EMPTY_FINDINGS: SecurityFindingWithRemediation[] = [];
@@ -168,6 +172,7 @@ export function SecurityFindingsPage() {
     organizationId,
     isOrg,
     configData,
+    configError,
     hasIntegration,
     isEnabled,
     filteredRepositories,
@@ -191,22 +196,14 @@ export function SecurityFindingsPage() {
   const searchParams = useSearchParams();
   const [state, dispatch] = useReducer(pageReducer, undefined, createInitialPageState);
   const localAnalysisReservationIdsRef = useRef<Set<string> | null>(null);
-  const findingsEnabled = isEnabled === true;
+  const configSettled = configData !== undefined || configError != null;
+  const findingsEnabled = isEnabled === true || (isEnabled === undefined && configError == null);
   const slaEnabled = configData?.slaEnabled ?? true;
-
-  const overdueParam = searchParams.get('overdue') ?? undefined;
-  const rawSortBy = searchParams.get('sortBy');
-  const validRawSortBy =
-    rawSortBy && (SORT_OPTIONS as readonly string[]).includes(rawSortBy) ? rawSortBy : undefined;
-  const filters = parseSecurityFindingFilters({
-    status: searchParams.get('status') ?? undefined,
-    severity: searchParams.get('severity') ?? undefined,
-    outcomeFilter: searchParams.get('outcomeFilter') ?? undefined,
-    repoFullName: searchParams.get('repoFullName') ?? undefined,
-    sortBy: validRawSortBy ?? (overdueParam === 'true' ? 'sla_due_at_asc' : undefined),
-    overdue: overdueParam,
-  });
-  const effectiveSortBy = slaEnabled ? filters.sortBy : 'severity_desc';
+  const { filters, findingIdParam } = parseSecurityFindingsRouteState(searchParams);
+  const hasSlaOnlyFilter = hasSlaOnlySecurityFindingFilter(filters);
+  const listFindingsEnabled = findingsEnabled && (!hasSlaOnlyFilter || configSettled);
+  const effectiveSortBy =
+    slaEnabled || filters.sortBy !== 'sla_due_at_asc' ? filters.sortBy : 'severity_desc';
   const filterKey = JSON.stringify([
     filters.status,
     filters.severity,
@@ -223,7 +220,6 @@ export function SecurityFindingsPage() {
     }
   }, [state.filterKey, filterKey]);
 
-  const findingIdParam = searchParams.get('findingId');
   const { data: deepLinkedFinding } = useQuery({
     ...(isOrg
       ? trpc.organizations.securityAgent.getFinding.queryOptions({
@@ -234,16 +230,11 @@ export function SecurityFindingsPage() {
     enabled: findingsEnabled && Boolean(findingIdParam),
   });
 
-  const findingsQueryParams = {
-    status: filters.status === 'all' ? undefined : filters.status,
-    severity: filters.severity === 'all' ? undefined : filters.severity,
-    outcomeFilter: filters.outcome === 'all' ? undefined : filters.outcome,
-    overdue: slaEnabled ? filters.overdue : undefined,
-    sortBy: effectiveSortBy,
-    repoFullName: filters.repoFullName ?? undefined,
-    limit: PAGE_SIZE,
-    offset: (page - 1) * PAGE_SIZE,
-  };
+  const findingsQueryParams = buildSecurityFindingsListInput({
+    filters,
+    slaEnabled,
+    page,
+  });
 
   const {
     data: findingsData,
@@ -256,7 +247,7 @@ export function SecurityFindingsPage() {
           ...findingsQueryParams,
         })
       : trpc.securityAgent.listFindings.queryOptions(findingsQueryParams)),
-    enabled: findingsEnabled,
+    enabled: listFindingsEnabled,
   });
 
   const { data: statsData } = useQuery({
@@ -279,7 +270,7 @@ export function SecurityFindingsPage() {
     enabled: findingsEnabled,
   });
 
-  const findings = findingsData?.findings ?? EMPTY_FINDINGS;
+  const findings = findingsEnabled ? (findingsData?.findings ?? EMPTY_FINDINGS) : EMPTY_FINDINGS;
   const activeVisibleFindingIds = getActiveVisibleFindingIds(findings);
   const findingStatusesQueryOptions =
     activeVisibleFindingIds.length > 0
@@ -339,8 +330,8 @@ export function SecurityFindingsPage() {
   });
 
   const findingsById = new Map(findings.map(finding => [finding.id, finding]));
-  const mainRunningCount = findingsData?.runningCount ?? 0;
-  const mainConcurrencyLimit = findingsData?.concurrencyLimit ?? 3;
+  const mainRunningCount = findingsEnabled ? (findingsData?.runningCount ?? 0) : 0;
+  const mainConcurrencyLimit = findingsEnabled ? (findingsData?.concurrencyLimit ?? 3) : 3;
   const mainOptimisticAdditional = countOptimisticAdditionalAnalyses({
     startingAnalysisIds,
     findingsById,
@@ -449,9 +440,8 @@ export function SecurityFindingsPage() {
       }
     }
     const query = params.toString();
-    router.replace(query ? `${basePath}/findings?${query}` : `${basePath}/findings`, {
-      scroll: false,
-    });
+    const nextUrl = query ? `${basePath}/findings?${query}` : `${basePath}/findings`;
+    window.history.replaceState(window.history.state, '', nextUrl);
   };
 
   const handleFiltersChange = (next: CardFilters) => {
@@ -477,7 +467,11 @@ export function SecurityFindingsPage() {
     const params = new URLSearchParams(searchParams.toString());
     params.set('findingId', findingId);
     dispatch({ type: 'open-deep-link' });
-    router.replace(`${basePath}/findings?${params.toString()}`);
+    window.history.replaceState(
+      window.history.state,
+      '',
+      `${basePath}/findings?${params.toString()}`
+    );
   };
   const installUrl = isOrg
     ? `/organizations/${organizationId}/integrations`
@@ -498,7 +492,7 @@ export function SecurityFindingsPage() {
     );
   }
 
-  const stats = statsData ?? EMPTY_SECURITY_FINDINGS_SUMMARY;
+  const stats = (findingsEnabled ? statsData : undefined) ?? EMPTY_SECURITY_FINDINGS_SUMMARY;
 
   return (
     <>
@@ -527,9 +521,9 @@ export function SecurityFindingsPage() {
         findings={findings}
         repositories={filteredRepositories}
         stats={stats}
-        totalCount={findingsData?.totalCount ?? 0}
+        totalCount={findingsEnabled ? (findingsData?.totalCount ?? 0) : 0}
         page={page}
-        pageSize={PAGE_SIZE}
+        pageSize={SECURITY_FINDINGS_PAGE_SIZE}
         onPageChange={nextPage => dispatch({ type: 'set-page', page: nextPage, filterKey })}
         onFindingClick={finding => dispatch({ type: 'open-detail', finding })}
         onSync={handleSync}

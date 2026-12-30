@@ -1141,6 +1141,23 @@
         "disabled": "此組織尚未啟用運算選擇功能。",
         "notOffered": "此運算配置已不再提供。"
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "所選的運算資源無法使用",
+      "fallbackDefaultReason": "所選的運算資源配置無法使用。",
+      "fallbackRunsOnDefault": "程式碼審查會在 Kilo 預設運算資源上執行。",
+      "byocTitle": "程式碼審查使用你的雲端運算資源",
+      "byocDescription": "每次程式碼審查會在 {{compute}} 上執行。你的雲端供應商會將該運算資源的費用計入你的帳戶；Kilo 點數僅涵蓋模型使用量。",
+      "errorTitle": "Cloud Agent 定價無法取得",
+      "errorDescription": "程式碼審查使用 Cloud Agents。我們無法驗證此帳戶的運算資源計費。",
+      "policyTitle": "程式碼審查運算資源",
+      "policyIncluded": "已包含",
+      "policyRollout": "不收費（推出期間）",
+      "policyUnavailable": "無法用於程式碼審查",
+      "paidTitle": "程式碼審查使用付費的 Cloud Agents",
+      "paidDescription": "每次程式碼審查都會使用 Cloud Agent 運算資源，這是付費資源。",
+      "paidUsage": "運算資源用量：{{rate}}。運算資源費用會從你的 Kilo 點數扣除，與模型使用量分開計費。",
+      "priceUnavailable": "無法取得價格"
     }
   },
   "securityAgent": {
@@ -5014,7 +5031,8 @@
     "metadataFailureProvider": "提供者錯誤",
     "metadataFailureTool": "工具錯誤",
     "metadataStopped": "上一輪已停止",
-    "metadataFailureOther": "未指定錯誤"
+    "metadataFailureOther": "未指定錯誤",
+    "capped": "顯示最近的簡報。"
   },
   "systemSearch": {
     "couldNotOpenResult": "無法開啟此搜尋結果"
@@ -5179,6 +5197,7 @@
     "triggers": {
       "title": "觸發器與網路鉤子",
       "subtitle": "透過網路鉤子呼叫或排程自動執行 Cloud Agent。",
+      "capped": "顯示最近的觸發器。",
       "new": "新增觸發器",
       "create": "建立觸發器",
       "emptyTitle": "尚無觸發器",

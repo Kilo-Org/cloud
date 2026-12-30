@@ -203,6 +203,26 @@ describe('Security Agent query error handling', () => {
     expect(getSecurityAgentQueryErrorPresentation(error, 'permission').retryable).toBe(false);
   });
 
+  it('prefers envelope codes over a conflicting top-level code and honors shaped authRequired', () => {
+    const direct = Object.assign(new Error('direct'), {
+      code: 'INTERNAL_SERVER_ERROR',
+      data: { code: 'FORBIDDEN' },
+    });
+    expect(getSecurityAgentQueryErrorCode(direct)).toBe('FORBIDDEN');
+    expect(isNonRetryableSecurityAgentQueryError(direct)).toBe(true);
+
+    const shaped = Object.assign(new Error('shaped'), {
+      code: 'FORBIDDEN',
+      shape: { data: { code: 'UNAUTHORIZED', authRequired: true } },
+    });
+    expect(getSecurityAgentQueryErrorCode(shaped)).toBe('UNAUTHORIZED');
+    expect(getSecurityAgentQueryErrorPresentation(shaped, 'permission', true)).toMatchObject({
+      kind: 'unauthorized',
+      title: 'Sign in to view Security Agent',
+      retryable: false,
+    });
+  });
+
   it('retries transient errors once and then stops', () => {
     const error = { data: { code: 'INTERNAL_SERVER_ERROR' } };
 

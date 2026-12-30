@@ -1681,6 +1681,23 @@
         "disabled": "Pemilihan komputasi tidak didayakan untuk organisasi ini.",
         "notOffered": "Peruntukan komputasi ini tidak lagi ditawarkan."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Pengkomputeran yang dipilih tidak tersedia",
+      "fallbackDefaultReason": "Peruntukan pengkomputeran yang dipilih tidak tersedia.",
+      "fallbackRunsOnDefault": "Semakan kod dijalankan pada pengkomputeran lalai Kilo.",
+      "byocTitle": "Semakan kod menggunakan pengkomputeran awan anda",
+      "byocDescription": "Setiap semakan kod dijalankan pada {{compute}}. Pembekal awan anda mengebilkan pengkomputeran itu ke akaun anda; kredit Kilo hanya meliputi penggunaan model.",
+      "errorTitle": "Harga Ejen Awan tidak tersedia",
+      "errorDescription": "Semakan kod menggunakan Ejen Awan. Kami tidak dapat mengesahkan pengebilan pengkomputeran untuk akaun ini.",
+      "policyTitle": "Pengkomputeran semakan kod",
+      "policyIncluded": "Termasuk",
+      "policyRollout": "Tiada caj (pelancaran)",
+      "policyUnavailable": "Tidak tersedia untuk semakan kod",
+      "paidTitle": "Semakan kod menggunakan Ejen Awan berbayar",
+      "paidDescription": "Setiap semakan kod menggunakan pengkomputeran Ejen Awan, sumber berbayar.",
+      "paidUsage": "Penggunaan pengkomputeran: {{rate}}. Kos pengkomputeran dicaj ke kredit Kilo anda, berasingan daripada penggunaan model.",
+      "priceUnavailable": "Harga tidak tersedia"
     }
   },
   "securityAgent": {
@@ -5015,7 +5032,8 @@
     "metadataFailureProvider": "ralat pembekal",
     "metadataFailureTool": "ralat alat",
     "metadataStopped": "Pusingan terakhir dihentikan",
-    "metadataFailureOther": "ralat tidak dinyatakan"
+    "metadataFailureOther": "ralat tidak dinyatakan",
+    "capped": "Memaparkan laporan terkini."
   },
   "systemSearch": {
     "couldNotOpenResult": "Tidak dapat membuka hasil carian ini"
@@ -5180,6 +5198,7 @@
     "triggers": {
       "title": "Pencetus & webhook",
       "subtitle": "Automatkan larian Cloud Agent daripada panggilan webhook atau jadual.",
+      "capped": "Memaparkan pencetus terkini.",
       "new": "Pencetus baharu",
       "create": "Cipta pencetus",
       "emptyTitle": "Belum ada pencetus",

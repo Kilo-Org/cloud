@@ -1711,6 +1711,23 @@
         "disabled": "A selección de computación non está activada para esta organización.",
         "notOffered": "Esta asignación de computación xa non se ofrece."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "A computación seleccionada non está dispoñible",
+      "fallbackDefaultReason": "A asignación de computación seleccionada non está dispoñible.",
+      "fallbackRunsOnDefault": "As revisións de código execútanse na computación predeterminada de Kilo.",
+      "byocTitle": "As revisións de código usan a túa computación na nube",
+      "byocDescription": "Cada revisión de código execútase en {{compute}}. O teu provedor de nube factura esa computación na túa conta; os créditos de Kilo cobren só o uso do modelo.",
+      "errorTitle": "Os prezos de Cloud Agent non están dispoñibles",
+      "errorDescription": "As revisións de código usan Cloud Agents. Non puidemos verificar a facturación da computación para esta conta.",
+      "policyTitle": "Computación das revisións de código",
+      "policyIncluded": "Incluída",
+      "policyRollout": "Sen cargo (lanzamento)",
+      "policyUnavailable": "Non dispoñible para revisións de código",
+      "paidTitle": "As revisións de código usan Cloud Agents de pago",
+      "paidDescription": "Cada revisión de código usa computación de Cloud Agent, un recurso de pago.",
+      "paidUsage": "Uso de computación: {{rate}}. Os custos de computación cárganse nos teus créditos de Kilo, por separado do uso do modelo.",
+      "priceUnavailable": "Prezo non dispoñible"
     }
   },
   "securityAgent": {
@@ -5105,7 +5122,8 @@
     "metadataFailureProvider": "erro do provedor",
     "metadataFailureTool": "erro da ferramenta",
     "metadataStopped": "O último turno detívose",
-    "metadataFailureOther": "erro non especificado"
+    "metadataFailureOther": "erro non especificado",
+    "capped": "Mostrando os informes máis recentes."
   },
   "systemSearch": {
     "couldNotOpenResult": "Non se puido abrir este resultado da busca"
@@ -5271,6 +5289,7 @@
     "triggers": {
       "title": "Disparadores e webhooks",
       "subtitle": "Automatiza execucións de Cloud Agent a partir dunha chamada de webhook ou dunha programación.",
+      "capped": "Mostrando os disparadores máis recentes.",
       "new": "Novo disparador",
       "create": "Crear disparador",
       "emptyTitle": "Aínda non hai disparadores",

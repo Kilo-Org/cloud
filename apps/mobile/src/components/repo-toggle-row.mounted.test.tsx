@@ -15,7 +15,16 @@ vi.mock('@/components/ui/icons', () => ({ Lock: 'Lock' }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ mutedForeground: '#777777' }),
 }));
-vi.mock('@/components/ui/choice-row', () => ({ ChoiceRow: 'ChoiceRow' }));
+const choiceRowRenders = vi.hoisted(() => ({ count: 0 }));
+vi.mock('@/components/ui/choice-row', async () => {
+  const { createElement: create } = await import('react');
+  return {
+    ChoiceRow: (props: Record<string, unknown>) => {
+      choiceRowRenders.count += 1;
+      return create('ChoiceRow', props);
+    },
+  };
+});
 vi.mock('@/lib/utils', () => ({
   cn: (...parts: unknown[]) => parts.filter(Boolean).join(' '),
 }));
@@ -125,6 +134,17 @@ describe('<RepoToggleRow>', () => {
         expect(root.findByType(CHOICE_ROW).props.accessibleName).toBe(variant.name);
       }
     }
+  });
+
+  it('does not re-render its content when a parent re-renders with unchanged props', () => {
+    choiceRowRenders.count = 0;
+    const repo = { id: 1, fullName: 'owner/repo' };
+    const element = () => <RepoToggleRow repo={repo} selected={false} onPress={noop} />;
+
+    renderRow(element());
+    expect(choiceRowRenders.count).toBe(1);
+    renderRow(element());
+    expect(choiceRowRenders.count).toBe(1);
   });
 
   it('dims the name itself when the row cannot be picked', () => {

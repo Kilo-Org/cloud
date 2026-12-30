@@ -223,8 +223,10 @@ export function useAgentSessionSearch(options: UseAgentSessionSearchOptions) {
 /** Nothing retained for this scope, shared so the empty case allocates nothing. */
 const NO_CONFIRMED_ROWS: ActiveSession[] = [];
 
-export function useAgentSessions(options?: UseAgentSessionsOptions) {
-  const sortBy = resolveSortBy(options?.sortBy);
+function useAgentSessionsCore(
+  options: UseAgentSessionsOptions | undefined,
+  sortActiveSessions: boolean
+) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const stored = useStoredSessions(options);
@@ -291,17 +293,15 @@ export function useAgentSessions(options?: UseAgentSessionsOptions) {
 
   // The server already filters by context; this covers the window where a WS
   // heartbeat has introduced a row the client has not enriched yet (see
-  // `filterActiveSessionsByOrganization`).
-  const activeSessions = useMemo(
-    () =>
-      sortActiveSessionsByCreatedAt(
-        filterActiveSessionsByOrganization(
-          active.canRead ? (active.data?.sessions ?? []) : [],
-          options?.organizationId ?? null
-        )
-      ),
-    [active.canRead, active.data, options?.organizationId]
-  );
+  // `filterActiveSessionsByOrganization`). Callers that only need membership
+  // (the share gate) skip the active-session sort; the full hook keeps it.
+  const activeSessions = useMemo(() => {
+    const filtered = filterActiveSessionsByOrganization(
+      active.canRead ? (active.data?.sessions ?? []) : [],
+      options?.organizationId ?? null
+    );
+    return sortActiveSessions ? sortActiveSessionsByCreatedAt(filtered) : filtered;
+  }, [active.canRead, active.data, options?.organizationId, sortActiveSessions]);
 
   // Heartbeats and polls re-deliver the active list even when membership is
   // unchanged. Keep the Set reference stable across those updates so list
@@ -329,13 +329,6 @@ export function useAgentSessions(options?: UseAgentSessionsOptions) {
     () => selectActiveExclusionIds(active.canRead ? (active.data?.sessions ?? []) : []),
     [active.canRead, active.data]
   );
-
-  const now = useRelativeTimeNow();
-  // Same traced tick as the search hook above, so a zone change reaches the
-  // stored list's headings on the next minute tick instead of never.
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- the tick is the dependency, not an input the body reads
-  const timeZone = useMemo(() => deviceTimeZone(), [now]);
-  const dateGroups = useGroupedAgentSessions(storedSessions, sortBy, now, timeZone);
 
   // Departure-triggered stored reset. Only the active poll has a refetch
   // interval (10s); the stored/history list does not. When a session id
@@ -401,8 +394,6 @@ export function useAgentSessions(options?: UseAgentSessionsOptions) {
     activeSessions,
     activeSessionIds,
     activeExclusionIds,
-    dateGroups,
-    timeZone,
     isLoading: stored.isLoading || active.isLoading,
     isError: stored.isError || active.isError,
     // Stored and active sessions come from independent queries with very
@@ -468,6 +459,30 @@ export function useAgentSessions(options?: UseAgentSessionsOptions) {
       await Promise.all([storedReconcile(), active.refetch()]);
     },
   };
+}
+
+export function useAgentSessions(options?: UseAgentSessionsOptions) {
+  const core = useAgentSessionsCore(options, true);
+  const sortBy = resolveSortBy(options?.sortBy);
+  const now = useRelativeTimeNow();
+  // Same traced tick as the search hook above, so a zone change reaches the
+  // stored list's headings on the next minute tick instead of never.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the tick is the dependency, not an input the body reads
+  const timeZone = useMemo(() => deviceTimeZone(), [now]);
+  const dateGroups = useGroupedAgentSessions(core.storedSessions, sortBy, now, timeZone);
+  return { ...core, dateGroups, timeZone };
+}
+
+/**
+ * Lightweight selector for surfaces that only need stored rows, active
+ * membership/capabilities, and query state (the share gate). It shares the
+ * query keys, cache entries, lifecycle reconciliation, and refetch behavior
+ * with `useAgentSessions`, but does not subscribe to the relative-time ticker,
+ * probe the device time zone, sort active sessions, or parse stored rows for
+ * date grouping.
+ */
+export function useAgentSessionsSelector(options?: UseAgentSessionsOptions) {
+  return useAgentSessionsCore(options, false);
 }
 
 /**

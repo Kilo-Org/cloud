@@ -105,19 +105,6 @@ function overRuleLimit(rules: V2ShellRule[], incoming = 0) {
   return rules.length + incoming > MAX_PERMISSION_POLICY_RULES;
 }
 
-function scopeEntry(
-  scope: PermissionScope,
-  allEntry: ToolEntry | undefined,
-  linuxEntry: ToolEntry | undefined,
-  macosEntry: ToolEntry | undefined,
-  windowsEntry: ToolEntry | undefined
-): ToolEntry | undefined {
-  if (scope === 'all') return allEntry;
-  if (scope === 'linux') return linuxEntry;
-  if (scope === 'macos') return macosEntry;
-  return windowsEntry;
-}
-
 function nextToolEntry(
   current: ToolEntry | undefined,
   rules: V2ShellRule[],
@@ -146,10 +133,7 @@ function withToolEntry(
 
 type PatternToolSectionProps = {
   tool: PatternTool;
-  allEntry: ToolEntry | undefined;
-  linuxEntry: ToolEntry | undefined;
-  macosEntry: ToolEntry | undefined;
-  windowsEntry: ToolEntry | undefined;
+  permissionSets: Record<PermissionScope, V2PermissionSet>;
   order: V2ShellRule[];
   filter: PermissionScope;
   query: string;
@@ -157,10 +141,6 @@ type PatternToolSectionProps = {
   editedRule: V2ShellRule | null;
   disabled: boolean;
   addDisabled: boolean;
-  allAtLimit: boolean;
-  linuxAtLimit: boolean;
-  macosAtLimit: boolean;
-  windowsAtLimit: boolean;
   onEdit: (rule: V2ShellRule | null) => void;
   onToolOrderChange: (key: string, order: V2ShellRule[]) => void;
   onToolRulesChange: (key: string, scope: PermissionScope, rules: V2ShellRule[]) => void;
@@ -173,12 +153,25 @@ type PatternToolSectionProps = {
   updateToolDefault: (scope: PermissionScope, keys: string[], fallback: Action | undefined) => void;
 };
 
+function patternToolPropsEqual(prev: PatternToolSectionProps, next: PatternToolSectionProps) {
+  const { permissionSets: prevSets, ...prevRest } = prev;
+  const { permissionSets: nextSets, ...nextRest } = next;
+  return (
+    Object.keys(prevRest).every(
+      key => prevRest[key as keyof typeof prevRest] === nextRest[key as keyof typeof nextRest]
+    ) &&
+    permissionScopes.every(
+      scope =>
+        prevSets[scope].tools?.[prev.tool.key] === nextSets[scope].tools?.[next.tool.key] &&
+        exceedsToolLimit(prevSets[scope].tools, [prev.tool.key]) ===
+          exceedsToolLimit(nextSets[scope].tools, [next.tool.key])
+    )
+  );
+}
+
 const PatternToolSection = memo(function PatternToolSection({
   tool,
-  allEntry,
-  linuxEntry,
-  macosEntry,
-  windowsEntry,
+  permissionSets,
   order,
   filter,
   query,
@@ -186,35 +179,24 @@ const PatternToolSection = memo(function PatternToolSection({
   editedRule,
   disabled,
   addDisabled,
-  allAtLimit,
-  linuxAtLimit,
-  macosAtLimit,
-  windowsAtLimit,
   onEdit,
   onToolOrderChange,
   onToolRulesChange,
   onToolMoveRule,
   updateToolDefault,
 }: PatternToolSectionProps) {
-  const allRules = toolRules(allEntry);
-  const linuxRules = toolRules(linuxEntry);
-  const macosRules = toolRules(macosEntry);
-  const windowsRules = toolRules(windowsEntry);
-  const rows = useMemo<PermissionPatternRow[]>(
-    () =>
-      permissionScopes.flatMap(scope => {
-        const rules =
-          scope === 'all'
-            ? allRules
-            : scope === 'linux'
-              ? linuxRules
-              : scope === 'macos'
-                ? macosRules
-                : windowsRules;
-        return rules.map((rule, index) => ({ rule, os: scope, index }));
-      }),
-    [allRules, linuxRules, macosRules, windowsRules]
-  );
+  const rules = permissionScopes.map(scope => toolRules(permissionSets[scope].tools?.[tool.key]));
+  const rowsRef = useRef<{ rules: V2ShellRule[][]; rows: PermissionPatternRow[] } | null>(null);
+  const cachedRows = rowsRef.current;
+  const rows =
+    cachedRows && cachedRows.rules.every((ruleSet, index) => ruleSet === rules[index])
+      ? cachedRows.rows
+      : (rowsRef.current = {
+          rules,
+          rows: permissionScopes.flatMap((scope, index) =>
+            rules[index].map((rule, idx) => ({ rule, os: scope, index: idx }))
+          ),
+        }).rows;
   const matchesRule = useMemo(() => {
     if (labelMatches) return undefined;
     return (rule: V2ShellRule) =>
@@ -264,17 +246,9 @@ const PatternToolSection = memo(function PatternToolSection({
         onMoveScope={handleMoveScope}
       >
         {visibleScopes.map(scope => {
-          const entry = scopeEntry(scope, allEntry, linuxEntry, macosEntry, windowsEntry);
+          const entry = permissionSets[scope].tools?.[tool.key];
           if (scope !== 'all' && entry === undefined) return null;
           const fallback = toolDefault(entry);
-          const atLimit =
-            scope === 'all'
-              ? allAtLimit
-              : scope === 'linux'
-                ? linuxAtLimit
-                : scope === 'macos'
-                  ? macosAtLimit
-                  : windowsAtLimit;
           return (
             <DefaultRuleRow
               key={scope}
@@ -282,7 +256,7 @@ const PatternToolSection = memo(function PatternToolSection({
               target={`default for ${tool.label}${scope === 'all' ? '' : ` in ${permissionScopeLabels[scope]}`}`}
               value={fallback}
               options={permissionActions}
-              disabled={disabled || atLimit}
+              disabled={disabled || exceedsToolLimit(permissionSets[scope].tools, [tool.key])}
               onChange={action => updateToolDefault(scope, [tool.key], action)}
               onReset={() => updateToolDefault(scope, [tool.key], undefined)}
             />
@@ -291,7 +265,7 @@ const PatternToolSection = memo(function PatternToolSection({
       </PermissionPatternRulesTable>
     </PermissionSectionCard>
   );
-});
+}, patternToolPropsEqual);
 
 export function PermissionRulesEditor({
   document,
@@ -312,18 +286,20 @@ export function PermissionRulesEditor({
   const [patternOrder, setPatternOrder] = useState<Record<string, V2ShellRule[]>>({});
   const [moveError, setMoveError] = useState<string | null>(null);
   const query = search.trim().toLowerCase();
-  const scopes = useMemo(
+  const permissionSets = useMemo(
     () =>
-      permissionScopes.map(scope => ({
-        scope,
-        value: getV2PermissionScope(document, scope),
-      })),
+      Object.fromEntries(
+        permissionScopes.map(scope => [scope, getV2PermissionScope(document, scope)])
+      ) as Record<PermissionScope, V2PermissionSet>,
     [document]
   );
-  const common = scopes[0].value;
+  const common = permissionSets.all;
   const visibleScopes = useMemo(
-    () => scopes.filter(({ scope }) => filter === 'all' || scope === 'all' || scope === filter),
-    [scopes, filter]
+    () =>
+      permissionScopes
+        .filter(scope => filter === 'all' || scope === 'all' || scope === filter)
+        .map(scope => ({ scope, value: permissionSets[scope] })),
+    [permissionSets, filter]
   );
   const matches = useCallback(
     (...values: (string | undefined)[]) =>
@@ -423,13 +399,7 @@ export function PermissionRulesEditor({
     setPatternOrder(current => ({ ...current, [key]: order }));
   }, []);
 
-  const addScopeValue = scopes.find(({ scope }) => scope === filter)?.value ?? common;
-
   const patternSections = patternTools.map(tool => {
-    const allEntry = scopes[0].value.tools?.[tool.key];
-    const linuxEntry = scopes[1].value.tools?.[tool.key];
-    const macosEntry = scopes[2].value.tools?.[tool.key];
-    const windowsEntry = scopes[3].value.tools?.[tool.key];
     const labelMatches = matches(
       tool.key,
       tool.label,
@@ -440,9 +410,11 @@ export function PermissionRulesEditor({
       const matchesRule = (rule: V2ShellRule) =>
         editedRule === rule || matches(rule.pattern, rule.action);
       const matchingScopes =
-        filter === 'all' ? scopes : scopes.filter(({ scope }) => scope === filter);
+        filter === 'all' ? permissionScopes : permissionScopes.filter(scope => scope === filter);
       if (
-        !matchingScopes.some(({ value }) => toolRules(value.tools?.[tool.key]).some(matchesRule))
+        !matchingScopes.some(scope =>
+          toolRules(permissionSets[scope].tools?.[tool.key]).some(matchesRule)
+        )
       ) {
         return null;
       }
@@ -451,21 +423,14 @@ export function PermissionRulesEditor({
       <PatternToolSection
         key={tool.key}
         tool={tool}
-        allEntry={allEntry}
-        linuxEntry={linuxEntry}
-        macosEntry={macosEntry}
-        windowsEntry={windowsEntry}
+        permissionSets={permissionSets}
         order={patternOrder[tool.key] ?? emptyOrder}
         filter={filter}
         query={query}
         labelMatches={labelMatches}
         editedRule={labelMatches ? null : editedRule}
         disabled={disabled}
-        addDisabled={exceedsToolLimit(addScopeValue.tools, [tool.key])}
-        allAtLimit={exceedsToolLimit(scopes[0].value.tools, [tool.key])}
-        linuxAtLimit={exceedsToolLimit(scopes[1].value.tools, [tool.key])}
-        macosAtLimit={exceedsToolLimit(scopes[2].value.tools, [tool.key])}
-        windowsAtLimit={exceedsToolLimit(scopes[3].value.tools, [tool.key])}
+        addDisabled={exceedsToolLimit(permissionSets[filter].tools, [tool.key])}
         onEdit={setEditedRule}
         onToolOrderChange={setToolOrder}
         onToolRulesChange={updateToolRules}
@@ -477,9 +442,11 @@ export function PermissionRulesEditor({
   const scalarRows = toolRows.flatMap(row => {
     if (
       row.keys.length === 1 ||
-      scopes.every(({ value }) =>
+      permissionScopes.every(scope =>
         row.keys.every(
-          key => toolDefault(value.tools?.[key]) === toolDefault(value.tools?.[row.keys[0]])
+          key =>
+            toolDefault(permissionSets[scope].tools?.[key]) ===
+            toolDefault(permissionSets[scope].tools?.[row.keys[0]])
         )
       )
     ) {
@@ -527,10 +494,10 @@ export function PermissionRulesEditor({
     : (rule: V2ShellRule) => editedRule === rule || matches(rule.pattern, rule.action);
   const showShell =
     shellMatches ||
-    scopes.some(
-      ({ scope, value }) =>
+    permissionScopes.some(
+      scope =>
         (filter === 'all' || scope === filter) &&
-        (shellRuleMatches ? value.shell?.rules.some(shellRuleMatches) : false)
+        (shellRuleMatches ? permissionSets[scope].shell?.rules.some(shellRuleMatches) : false)
     );
   const showUnrestricted = matches('unrestricted mode', common.unrestricted_mode);
 

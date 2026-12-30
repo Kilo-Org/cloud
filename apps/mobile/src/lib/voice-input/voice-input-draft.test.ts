@@ -3,11 +3,11 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   applyVoiceDraftAtSelection,
   applyVoiceDraftToInput,
+  prepareVoiceInsertion,
+  resolvePreparedVoiceInsertion,
   resolveVoiceInsertion,
-  resolveVoiceTranscriptDelta,
   type VoiceInputSelection,
 } from './voice-input-draft';
-import { appendVoiceTranscript } from './voice-input-state';
 
 type NativeCall = { text: string };
 type ChangeCall = string;
@@ -138,32 +138,54 @@ function makeSelectionInput() {
   return { input, calls };
 }
 
-describe('resolveVoiceTranscriptDelta', () => {
-  it('recovers the trimmed transcript appended by appendVoiceTranscript for every base', () => {
-    const cases: { base: string; transcript: string }[] = [
-      { base: '', transcript: 'hello' },
-      { base: 'hello', transcript: 'world' },
-      { base: 'hello ', transcript: 'world' },
-      { base: 'hello\n', transcript: 'world' },
-      { base: 'hello\t', transcript: 'world' },
-      { base: 'hello\r', transcript: 'world' },
-      { base: 'hello', transcript: '  world again' },
-      { base: 'hello', transcript: '' },
-    ];
+describe('prepareVoiceInsertion', () => {
+  it('computes the base-draft cuts, separators, and transcript room once', () => {
+    const prepared = prepareVoiceInsertion({
+      baseDraft: 'hello world',
+      baseSelection: { start: 5, end: 5 },
+      maxLength: 14,
+    });
 
-    for (const { base, transcript } of cases) {
-      const merged = appendVoiceTranscript(base, transcript);
-      expect(resolveVoiceTranscriptDelta(base, merged)).toBe(transcript.trimStart());
+    expect(prepared).toEqual({
+      prefix: 'hello',
+      suffix: ' world',
+      leading: ' ',
+      trailing: '',
+      room: 2,
+    });
+    expect(resolvePreparedVoiceInsertion(prepared, 'there')).toEqual({
+      draft: 'hello th world',
+      selection: { start: 8, end: 8 },
+    });
+    expect(resolvePreparedVoiceInsertion(prepared, 'goodbye')).toEqual({
+      draft: 'hello go world',
+      selection: { start: 8, end: 8 },
+    });
+  });
+
+  it('never pads an empty transcript with orphan separators', () => {
+    const prepared = prepareVoiceInsertion({
+      baseDraft: 'hello world',
+      baseSelection: { start: 5, end: 5 },
+    });
+
+    expect(resolvePreparedVoiceInsertion(prepared, '')).toEqual({
+      draft: 'hello world',
+      selection: { start: 5, end: 5 },
+    });
+  });
+
+  it('treats space, newline, tab, and carriage return as existing separators', () => {
+    for (const whitespace of [' ', '\n', '\t', '\r']) {
+      const prepared = prepareVoiceInsertion({
+        baseDraft: `a${whitespace}${whitespace}b`,
+        baseSelection: { start: 2, end: 2 },
+      });
+      expect(resolvePreparedVoiceInsertion(prepared, 'x')).toEqual({
+        draft: `a${whitespace}x${whitespace}b`,
+        selection: { start: 3, end: 3 },
+      });
     }
-  });
-
-  it('returns an empty delta when the merged draft no longer starts with the base', () => {
-    expect(resolveVoiceTranscriptDelta('hello', 'different world')).toBe('');
-  });
-
-  it('treats carriage return as an existing separator when recovering the delta', () => {
-    expect(resolveVoiceTranscriptDelta('hello\r', 'hello\rworld')).toBe('world');
-    expect(resolveVoiceTranscriptDelta('hello', 'hello world')).toBe('world');
   });
 });
 
@@ -235,14 +257,16 @@ describe('applyVoiceDraftAtSelection', () => {
   it('inserts finalized speech at the caret instead of replacing the draft', () => {
     const { input, calls } = makeSelectionInput();
     const changeCalls: string[] = [];
-    const mergedDraft = appendVoiceTranscript('hello world', 'there');
-
-    const result = applyVoiceDraftAtSelection({
+    const preparedInsertion = prepareVoiceInsertion({
       baseDraft: 'hello world',
       baseSelection: { start: 5, end: 5 },
+    });
+
+    const result = applyVoiceDraftAtSelection({
+      preparedInsertion,
       currentDraft: 'hello world',
       expectedDraft: 'hello world',
-      mergedDraft,
+      transcript: 'there',
       input,
       onChangeText: draft => {
         changeCalls.push(draft);
@@ -258,27 +282,27 @@ describe('applyVoiceDraftAtSelection', () => {
     expect(changeCalls).toEqual(['hello there world']);
   });
 
-  it('replaces the prior interim on the next result (live range stays anchored at the caret)', () => {
+  it('replaces the prior interim on the next result using the same prepared insertion', () => {
     const { input } = makeSelectionInput();
     const baseDraft = 'say hello';
-    const firstMerged = appendVoiceTranscript(baseDraft, 'good');
-    const secondMerged = appendVoiceTranscript(baseDraft, 'good morning');
-
-    const first = applyVoiceDraftAtSelection({
+    const preparedInsertion = prepareVoiceInsertion({
       baseDraft,
       baseSelection: { start: 4, end: 4 },
+    });
+
+    const first = applyVoiceDraftAtSelection({
+      preparedInsertion,
       currentDraft: baseDraft,
       expectedDraft: baseDraft,
-      mergedDraft: firstMerged,
+      transcript: 'good',
       input,
       onChangeText: () => undefined,
     });
     const second = applyVoiceDraftAtSelection({
-      baseDraft,
-      baseSelection: { start: 4, end: 4 },
+      preparedInsertion,
       currentDraft: first.kind === 'inserted' ? first.draft : baseDraft,
       expectedDraft: first.kind === 'inserted' ? first.draft : baseDraft,
-      mergedDraft: secondMerged,
+      transcript: 'good morning',
       input,
       onChangeText: () => undefined,
     });
@@ -290,17 +314,61 @@ describe('applyVoiceDraftAtSelection', () => {
     });
   });
 
+  it('reuses the prepared insertion without re-slicing the base draft on later updates', () => {
+    const { input } = makeSelectionInput();
+    const baseDraft = 'draft word '.repeat(500);
+    const preparedInsertion = prepareVoiceInsertion({
+      baseDraft,
+      baseSelection: { start: 3000, end: 3050 },
+    });
+    const originalSlice = Reflect.get(String.prototype, 'slice') as (
+      this: string,
+      start?: number,
+      end?: number
+    ) => string;
+    const sliceSpy = vi.spyOn(String.prototype, 'slice');
+    let draftSizedSlices = 0;
+    sliceSpy.mockImplementation(function sliceDraft(this: string, start?: number, end?: number) {
+      if (this.length >= baseDraft.length) {
+        draftSizedSlices += 1;
+      }
+      return originalSlice.call(this, start, end);
+    });
+    try {
+      let expectedDraft = baseDraft;
+      for (let index = 0; index < 25; index += 1) {
+        const result = applyVoiceDraftAtSelection({
+          preparedInsertion,
+          currentDraft: expectedDraft,
+          expectedDraft,
+          transcript: `spoken phrase ${index}`,
+          input,
+          onChangeText: () => undefined,
+        });
+        if (result.kind !== 'inserted') {
+          throw new Error('expected insertion');
+        }
+        expectedDraft = result.draft;
+      }
+      expect(draftSizedSlices).toBe(0);
+    } finally {
+      sliceSpy.mockRestore();
+    }
+  });
+
   it('aborts and leaves the user text alone when the live draft diverged from the expected draft', () => {
     const { input, calls } = makeSelectionInput();
     const onChangeText = vi.fn<(draft: string) => void>();
-    const mergedDraft = appendVoiceTranscript('hello world', 'there');
-
-    const result = applyVoiceDraftAtSelection({
+    const preparedInsertion = prepareVoiceInsertion({
       baseDraft: 'hello world',
       baseSelection: { start: 5, end: 5 },
+    });
+
+    const result = applyVoiceDraftAtSelection({
+      preparedInsertion,
       currentDraft: 'hello edited world',
       expectedDraft: 'hello world',
-      mergedDraft,
+      transcript: 'there',
       input,
       onChangeText,
     });
@@ -311,14 +379,16 @@ describe('applyVoiceDraftAtSelection', () => {
   });
 
   it('still reports the inserted draft when the input ref is null', () => {
-    const mergedDraft = appendVoiceTranscript('hello', 'world');
-
-    const result = applyVoiceDraftAtSelection({
+    const preparedInsertion = prepareVoiceInsertion({
       baseDraft: 'hello',
       baseSelection: null,
+    });
+
+    const result = applyVoiceDraftAtSelection({
+      preparedInsertion,
       currentDraft: 'hello',
       expectedDraft: 'hello',
-      mergedDraft,
+      transcript: 'world',
       input: null,
       onChangeText: () => undefined,
     });

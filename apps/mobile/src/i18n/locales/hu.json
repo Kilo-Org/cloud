@@ -1711,6 +1711,23 @@
         "disabled": "A számítási kapacitás kiválasztása nincs engedélyezve ebben a szervezetben.",
         "notOffered": "Ez a számítási kapacitás-kiosztás már nem érhető el."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "A kiválasztott számítási kapacitás nem érhető el",
+      "fallbackDefaultReason": "A kiválasztott számítási kapacitás-hozzárendelés nem érhető el.",
+      "fallbackRunsOnDefault": "A kódellenőrzések a Kilo alapértelmezett számítási kapacitásán futnak.",
+      "byocTitle": "A kódellenőrzések a saját felhőd számítási kapacitását használják",
+      "byocDescription": "Minden kódellenőrzés ezen fut: {{compute}}. A felhőszolgáltatód ezt a számítási kapacitást a fiókodra számlázza; a Kilo-kreditek csak a modellhasználatot fedezik.",
+      "errorTitle": "A Cloud Agent árazása nem érhető el",
+      "errorDescription": "A kódellenőrzések Cloud Agenteket használnak. Nem sikerült ellenőrizni a számítási kapacitás számlázását ehhez a fiókhoz.",
+      "policyTitle": "Kódellenőrzés számítási kapacitása",
+      "policyIncluded": "Benne foglalt",
+      "policyRollout": "Díjmentes (bevezetés)",
+      "policyUnavailable": "Nem érhető el kódellenőrzéshez",
+      "paidTitle": "A kódellenőrzések fizetős Cloud Agenteket használnak",
+      "paidDescription": "Minden kódellenőrzés Cloud Agent számítási kapacitást használ, amely fizetős erőforrás.",
+      "paidUsage": "Számítási kapacitás használata: {{rate}}. A számítási kapacitás költségei a Kilo-kreditjeidre kerülnek felszámításra, a modellhasználattól elkülönítve.",
+      "priceUnavailable": "Az ár nem érhető el"
     }
   },
   "securityAgent": {
@@ -5105,7 +5122,8 @@
     "metadataFailureProvider": "szolgáltatói hiba",
     "metadataFailureTool": "eszközhiba",
     "metadataStopped": "Az utolsó kör leállítva",
-    "metadataFailureOther": "meghatározatlan hiba"
+    "metadataFailureOther": "meghatározatlan hiba",
+    "capped": "A legutóbbi jelentések láthatók."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nem sikerült megnyitni ezt a keresési találatot"
@@ -5271,6 +5289,7 @@
     "triggers": {
       "title": "Triggerek és webhookok",
       "subtitle": "Automatizálja a Cloud Agent futtatásait webhookhívásból vagy ütemezésből.",
+      "capped": "A legutóbbi triggerek láthatók.",
       "new": "Új trigger",
       "create": "Hozzon létre triggert",
       "emptyTitle": "Még nincsenek triggerek",

@@ -1711,6 +1711,23 @@
         "disabled": "Bu tashkilot uchun hisoblash tanlash yoqilmagan.",
         "notOffered": "Bu hisoblash resursi ajratmasi endi taklif etilmaydi."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Tanlangan hisoblash resursi mavjud emas",
+      "fallbackDefaultReason": "Tanlangan hisoblash resursi ajratmasi mavjud emas.",
+      "fallbackRunsOnDefault": "Kodni ko‘rib chiqish Kilo standart hisoblash resursida ishlaydi.",
+      "byocTitle": "Kodni ko‘rib chiqish sizning bulut hisoblash resursingizdan foydalanadi",
+      "byocDescription": "Har bir kodni ko‘rib chiqish {{compute}} da ishlaydi. Bulut provayderingiz ushbu hisoblash resursi uchun hisobingizga hisob-kitob qiladi; Kilo kreditlari faqat modeldan foydalanishni qoplaydi.",
+      "errorTitle": "Cloud Agent narxi mavjud emas",
+      "errorDescription": "Kodni ko‘rib chiqish Cloud Agentlardan foydalanadi. Ushbu hisob uchun hisoblash resursi hisob-kitobini tekshira olmadik.",
+      "policyTitle": "Kodni ko‘rib chiqish hisoblash resursi",
+      "policyIncluded": "Kiritilgan",
+      "policyRollout": "To‘lovsiz (joriy etish)",
+      "policyUnavailable": "Kodni ko‘rib chiqish uchun mavjud emas",
+      "paidTitle": "Kodni ko‘rib chiqish pulli Cloud Agentlardan foydalanadi",
+      "paidDescription": "Har bir kodni ko‘rib chiqish pulli resurs bo‘lgan Cloud Agent hisoblash resursidan foydalanadi.",
+      "paidUsage": "Hisoblash resursidan foydalanish: {{rate}}. Hisoblash xarajatlari modeldan foydalanishdan alohida ravishda Kilo kreditlaringizdan yechiladi.",
+      "priceUnavailable": "Narx mavjud emas"
     }
   },
   "securityAgent": {
@@ -5105,7 +5122,8 @@
     "metadataFailureProvider": "provayder xatosi",
     "metadataFailureTool": "vosita xatosi",
     "metadataStopped": "Oxirgi navbat to‘xtatildi",
-    "metadataFailureOther": "aniqlanmagan xato"
+    "metadataFailureOther": "aniqlanmagan xato",
+    "capped": "Eng so'nggi brifinglar ko'rsatilmoqda."
   },
   "systemSearch": {
     "couldNotOpenResult": "Bu qidiruv natijasini ochib bo'lmadi"
@@ -5271,6 +5289,7 @@
     "triggers": {
       "title": "Ishga tushirgichlar va vebhooklar",
       "subtitle": "Cloud Agent ishga tushirishlarini vebhook chaqiruvi yoki jadval boʻyicha avtomatlashtiring.",
+      "capped": "Eng so'nggi ishga tushirgichlar ko'rsatilmoqda.",
       "new": "Yangi ishga tushirgich",
       "create": "Ishga tushirgich yarating",
       "emptyTitle": "Hozircha ishga tushirgichlar yoʻq",

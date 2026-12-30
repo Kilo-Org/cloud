@@ -1711,6 +1711,23 @@
         "disabled": "ਕੰਪਿਊਟ ਚੋਣ ਇਸ ਸੰਗਠਨ ਲਈ ਚਾਲੂ ਨਹੀਂ ਹੈ।",
         "notOffered": "ਇਹ ਕੰਪਿਊਟ ਐਲੋਕੇਸ਼ਨ ਹੁਣ ਪੇਸ਼ ਨਹੀਂ ਕੀਤੀ ਜਾਂਦੀ।"
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "ਚੁਣਿਆ ਗਿਆ ਕੰਪਿਊਟ ਉਪਲਬਧ ਨਹੀਂ ਹੈ",
+      "fallbackDefaultReason": "ਚੁਣਿਆ ਗਿਆ ਕੰਪਿਊਟ ਐਲੋਕੇਸ਼ਨ ਉਪਲਬਧ ਨਹੀਂ ਹੈ।",
+      "fallbackRunsOnDefault": "ਕੋਡ ਸਮੀਖਿਆਵਾਂ Kilo ਡਿਫੌਲਟ ਕੰਪਿਊਟ 'ਤੇ ਚਲਦੀਆਂ ਹਨ।",
+      "byocTitle": "ਕੋਡ ਸਮੀਖਿਆਵਾਂ ਤੁਹਾਡੇ ਕਲਾਉਡ ਕੰਪਿਊਟ ਦੀ ਵਰਤੋਂ ਕਰਦੀਆਂ ਹਨ",
+      "byocDescription": "ਹਰ ਕੋਡ ਸਮੀਖਿਆ {{compute}} 'ਤੇ ਚਲਦੀ ਹੈ। ਤੁਹਾਡਾ ਕਲਾਉਡ ਪ੍ਰਦਾਤਾ ਉਸ ਕੰਪਿਊਟ ਦਾ ਬਿੱਲ ਤੁਹਾਡੇ ਖਾਤੇ ਨੂੰ ਭੇਜਦਾ ਹੈ; Kilo ਕ੍ਰੈਡਿਟ ਸਿਰਫ਼ ਮਾਡਲ ਵਰਤੋਂ ਨੂੰ ਕਵਰ ਕਰਦੇ ਹਨ।",
+      "errorTitle": "Cloud Agent ਦੀ ਕੀਮਤ ਉਪਲਬਧ ਨਹੀਂ ਹੈ",
+      "errorDescription": "ਕੋਡ ਸਮੀਖਿਆਵਾਂ Cloud Agents ਵਰਤਦੀਆਂ ਹਨ। ਅਸੀਂ ਇਸ ਖਾਤੇ ਲਈ ਕੰਪਿਊਟ ਬਿਲਿੰਗ ਦੀ ਤਸਦੀਕ ਨਹੀਂ ਕਰ ਸਕੇ।",
+      "policyTitle": "ਕੋਡ ਸਮੀਖਿਆ ਕੰਪਿਊਟ",
+      "policyIncluded": "ਸ਼ਾਮਲ",
+      "policyRollout": "ਕੋਈ ਖਰਚਾ ਨਹੀਂ (ਰੋਲਆਊਟ)",
+      "policyUnavailable": "ਕੋਡ ਸਮੀਖਿਆ ਲਈ ਉਪਲਬਧ ਨਹੀਂ",
+      "paidTitle": "ਕੋਡ ਸਮੀਖਿਆਵਾਂ ਭੁਗਤਾਨ ਵਾਲੇ Cloud Agents ਵਰਤਦੀਆਂ ਹਨ",
+      "paidDescription": "ਹਰ ਕੋਡ ਸਮੀਖਿਆ Cloud Agent ਕੰਪਿਊਟ ਵਰਤਦੀ ਹੈ, ਜੋ ਇੱਕ ਭੁਗਤਾਨ ਵਾਲਾ ਸਰੋਤ ਹੈ।",
+      "paidUsage": "ਕੰਪਿਊਟ ਵਰਤੋਂ: {{rate}}। ਕੰਪਿਊਟ ਖਰਚੇ ਤੁਹਾਡੇ Kilo ਕ੍ਰੈਡਿਟ ਵਿੱਚੋਂ ਚਾਰਜ ਕੀਤੇ ਜਾਂਦੇ ਹਨ, ਮਾਡਲ ਵਰਤੋਂ ਤੋਂ ਵੱਖਰੇ।",
+      "priceUnavailable": "ਕੀਮਤ ਉਪਲਬਧ ਨਹੀਂ"
     }
   },
   "securityAgent": {
@@ -5105,7 +5122,8 @@
     "metadataFailureProvider": "ਪ੍ਰਦਾਤਾ ਗਲਤੀ",
     "metadataFailureTool": "ਟੂਲ ਗਲਤੀ",
     "metadataStopped": "ਪਿਛਲਾ ਟਰਨ ਰੋਕਿਆ ਗਿਆ",
-    "metadataFailureOther": "ਅਣਦੱਸੀ ਗਲਤੀ"
+    "metadataFailureOther": "ਅਣਦੱਸੀ ਗਲਤੀ",
+    "capped": "ਸਭ ਤੋਂ ਨਵੀਂਆਂ ਬ੍ਰੀਫਿੰਗਾਂ ਦਿਖਾਈਆਂ ਜਾ ਰਹੀਆਂ ਹਨ।"
   },
   "systemSearch": {
     "couldNotOpenResult": "ਇਹ ਖੋਜ ਨਤੀਜਾ ਖੋਲ੍ਹਿਆ ਨਹੀਂ ਜਾ ਸਕਿਆ"
@@ -5271,6 +5289,7 @@
     "triggers": {
       "title": "ਟ੍ਰਿਗਰ ਅਤੇ ਵੈਬਹੁੱਕ",
       "subtitle": "ਵੈਬਹੁੱਕ ਕਾਲ ਜਾਂ ਸਮਾਂ-ਸੂਚੀ ਤੋਂ Cloud Agent ਦੇ ਰਨ ਆਟੋਮੇਟ ਕਰੋ।",
+      "capped": "ਸਭ ਤੋਂ ਨਵੇਂ ਟ੍ਰਿਗਰ ਦਿਖਾਈਆਂ ਜਾ ਰਹੀਆਂ ਹਨ।",
       "new": "ਨਵਾਂ ਟ੍ਰਿਗਰ",
       "create": "ਟ੍ਰਿਗਰ ਬਣਾਓ",
       "emptyTitle": "ਹਾਲੇ ਕੋਈ ਟ੍ਰਿਗਰ ਨਹੀਂ",

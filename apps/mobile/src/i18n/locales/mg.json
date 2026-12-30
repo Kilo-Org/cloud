@@ -1711,6 +1711,23 @@
         "disabled": "Tsy mavitrika ho an'ity fikambanana ity ny safidin'ny fitaovana kajy.",
         "notOffered": "Tsy atolotra intsony ity fizarana fitaovana kajy ity."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Tsy misy ny fitaovana kajy voafidy",
+      "fallbackDefaultReason": "Tsy misy ny fizarana fitaovana kajy voafidy.",
+      "fallbackRunsOnDefault": "Mandeha amin'ny fitaovana kajy default an'ny Kilo ny fanamarinana kaody.",
+      "byocTitle": "Mampiasa ny fitaovana kajy rahona anao ny fanamarinana kaody",
+      "byocDescription": "Mandeha amin'ny {{compute}} ny fanamarinana kaody tsirairay. Ny mpamatsy rahona anao no mampandoa izany fitaovana kajy izany amin'ny kaontinao; ny kreditan'ny Kilo dia mandrakotra ny fampiasana maodely ihany.",
+      "errorTitle": "Tsy misy ny vidin'ny Cloud Agent",
+      "errorDescription": "Mampiasa Cloud Agents ny fanamarinana kaody. Tsy afaka nanamarina ny fandoavana ny fitaovana kajy ho an'ity kaonty ity izahay.",
+      "policyTitle": "Fitaovana kajy amin'ny fanamarinana kaody",
+      "policyIncluded": "Tafiditra",
+      "policyRollout": "Tsy misy sarany (fandefasana)",
+      "policyUnavailable": "Tsy misy ho an'ny fanamarinana kaody",
+      "paidTitle": "Mampiasa Cloud Agents andoavam-bola ny fanamarinana kaody",
+      "paidDescription": "Mampiasa fitaovana kajy Cloud Agent ny fanamarinana kaody tsirairay, izay loharano andoavam-bola.",
+      "paidUsage": "Fampiasana fitaovana kajy: {{rate}}. Ny saran'ny fitaovana kajy dia alaina amin'ny kreditan'ny Kilo, misaraka amin'ny fampiasana maodely.",
+      "priceUnavailable": "Tsy misy ny vidiny"
     }
   },
   "securityAgent": {
@@ -5105,7 +5122,8 @@
     "metadataFailureProvider": "fahadisoan'ny mpanome tolotra",
     "metadataFailureTool": "fahadisoan'ny fitaovana",
     "metadataStopped": "Natsahatra ny fihodinana farany",
-    "metadataFailureOther": "fahadisoana tsy voafaritra"
+    "metadataFailureOther": "fahadisoana tsy voafaritra",
+    "capped": "Aseho ny tatitra farany indrindra."
   },
   "systemSearch": {
     "couldNotOpenResult": "Tsy voasokatra ity valim-pikarohana ity"
@@ -5271,6 +5289,7 @@
     "triggers": {
       "title": "Fanentanana sy fiantsoana",
       "subtitle": "Ataovy ho azy ny fanatanterahana Cloud Agent avy amin'ny fiantsoana na fandaharam-potoana.",
+      "capped": "Aseho ny fanentanana farany indrindra.",
       "new": "Fanentanana vaovao",
       "create": "Mamorona fanentanana",
       "emptyTitle": "Mbola tsy misy fanentanana",

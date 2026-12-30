@@ -1149,6 +1149,23 @@
         "disabled": "İşlem seçimi bu kuruluş için etkinleştirilmedi.",
         "notOffered": "Bu işlem tahsisi artık sunulmuyor."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Seçilen işlem kaynağı kullanılamıyor",
+      "fallbackDefaultReason": "Seçilen işlem kaynağı tahsisi kullanılamıyor.",
+      "fallbackRunsOnDefault": "Kod incelemeleri Kilo varsayılan işlem kaynağında çalışır.",
+      "byocTitle": "Kod incelemeleri bulut işlem kaynağınızı kullanır",
+      "byocDescription": "Her kod incelemesi {{compute}} üzerinde çalışır. Bulut sağlayıcınız bu işlem kaynağını hesabınıza faturalandırır; Kilo kredileri yalnızca model kullanımını kapsar.",
+      "errorTitle": "Cloud Agent fiyatlandırması kullanılamıyor",
+      "errorDescription": "Kod incelemeleri Cloud Agents kullanır. Bu hesap için işlem kaynağı faturalandırması doğrulanamadı.",
+      "policyTitle": "Kod incelemesi işlem kaynağı",
+      "policyIncluded": "Dahil",
+      "policyRollout": "Ücret yok (kullanıma sunma)",
+      "policyUnavailable": "Kod incelemeleri için kullanılamıyor",
+      "paidTitle": "Kod incelemeleri ücretli Cloud Agents kullanır",
+      "paidDescription": "Her kod incelemesi, ücretli bir kaynak olan Cloud Agent işlem kaynağını kullanır.",
+      "paidUsage": "İşlem kaynağı kullanımı: {{rate}}. İşlem kaynağı maliyetleri, model kullanımından ayrı olarak Kilo kredilerinizden tahsil edilir.",
+      "priceUnavailable": "Fiyat mevcut değil"
     }
   },
   "securityAgent": {
@@ -5105,7 +5122,8 @@
     "metadataFailureProvider": "sağlayıcı hatası",
     "metadataFailureTool": "araç hatası",
     "metadataStopped": "Son tur durduruldu",
-    "metadataFailureOther": "belirtilmemiş hata"
+    "metadataFailureOther": "belirtilmemiş hata",
+    "capped": "En son raporlar gösteriliyor."
   },
   "systemSearch": {
     "couldNotOpenResult": "Bu arama sonucu açılamadı"
@@ -5271,6 +5289,7 @@
     "triggers": {
       "title": "Tetikleyiciler ve web kancaları",
       "subtitle": "Cloud Agent çalıştırmalarını web kancası çağrısıyla veya zamanlamayla otomatikleştirin.",
+      "capped": "En son tetikleyiciler gösteriliyor.",
       "new": "Yeni tetikleyici",
       "create": "Tetikleyici oluştur",
       "emptyTitle": "Henüz tetikleyici yok",

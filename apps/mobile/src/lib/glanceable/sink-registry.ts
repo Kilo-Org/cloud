@@ -25,6 +25,15 @@ export type GlanceableSink = {
    * card; omit it when the caller must never raise a card.
    */
   publish(snapshot: GlanceableAgentsSnapshot, ctx?: GlanceableSinkContext): void;
+  /**
+   * Optional combined delivery for a context-bearing frame. A sink whose
+   * `publish` already reconciles the same native surface `startOrUpdate` would
+   * touch implements this so one frame does that work once instead of twice.
+   * It must guard each native operation independently and return whether every
+   * operation landed; the registry still guards the call and runs later sinks
+   * when it reports or throws a failure.
+   */
+  publishWithContext?(snapshot: GlanceableAgentsSnapshot, ctx: GlanceableSinkContext): boolean;
   /** Owns native terminal dismissal; await submission, never schedule a later JS end. */
   waitForNativeTerminal?(): Promise<void>;
   /**
@@ -115,15 +124,23 @@ export function writeGlanceableFrame(
   rememberHomeWidgetSnapshot(snapshot);
   let ok = true;
   for (const sink of targets) {
-    const writePublish = () => {
-      sink.publish(snapshot);
-    };
-    ok = guardSink(ctx === null ? 'publish' : 'emit_publish', writePublish) && ok;
-    if (ctx !== null) {
-      const writeStart = () => {
-        sink.startOrUpdate(snapshot, ctx);
+    if (ctx !== null && sink.publishWithContext !== undefined) {
+      const outcome: boolean[] = [];
+      const delivered = guardSink('emit_publish', () => {
+        outcome.push(sink.publishWithContext?.(snapshot, ctx) ?? false);
+      });
+      ok = delivered && (outcome[0] ?? false) && ok;
+    } else {
+      const writePublish = () => {
+        sink.publish(snapshot);
       };
-      ok = guardSink('emit_start_or_update', writeStart) && ok;
+      ok = guardSink(ctx === null ? 'publish' : 'emit_publish', writePublish) && ok;
+      if (ctx !== null) {
+        const writeStart = () => {
+          sink.startOrUpdate(snapshot, ctx);
+        };
+        ok = guardSink('emit_start_or_update', writeStart) && ok;
+      }
     }
   }
   return ok;

@@ -123,19 +123,24 @@ jest.mock('@/app/api/organizations/hooks', () => ({
   useOrganizationWithMembers: (...args: unknown[]) => mockUseOrganizationWithMembers(...args),
 }));
 
-const subscriptionData = {
-  subscription: {
-    status: 'active',
-    items: { data: [] },
-    schedule: null,
-    cancel_at_period_end: false,
-  },
-  totalSeats: 5,
-  seatsUsed: 2,
-  paidSeatItemId: null,
-  nextSeatCount: null,
-  nextSeatCountEffectiveAt: null,
-};
+function makeSubscriptionData() {
+  return {
+    subscription: {
+      status: 'active',
+      items: { data: [] },
+      schedule: null,
+      cancel_at: null as number | null,
+      cancel_at_period_end: false,
+    },
+    totalSeats: 5,
+    seatsUsed: 2,
+    paidSeatItemId: null,
+    nextSeatCount: null,
+    nextSeatCountEffectiveAt: null,
+  };
+}
+
+let subscriptionData = makeSubscriptionData();
 
 describe('SeatsDetail', () => {
   beforeEach(() => {
@@ -148,6 +153,7 @@ describe('SeatsDetail', () => {
     mockIsOpeningPortal = false;
     mockCursorPaginationOptions = undefined;
     mockBillingState = { data: undefined, isLoading: true, isPending: true };
+    subscriptionData = makeSubscriptionData();
 
     mockUseQuery.mockImplementation((options?: { queryKey?: unknown[] }) => {
       const key = options?.queryKey?.[0];
@@ -211,6 +217,81 @@ describe('SeatsDetail', () => {
     expect(html).toContain('Opening...');
     expect(html).not.toContain('Manage Payment Method');
     expect(html).toMatch(/<button[^>]*disabled=""/);
+  });
+
+  function buttonTagFor(html: string, text: string) {
+    const index = html.indexOf(text);
+    const start = html.lastIndexOf('<button', index);
+    return html.slice(start, html.indexOf('>', start) + 1);
+  }
+
+  test('does not show a cycle change banner for a released schedule', () => {
+    subscriptionData.subscription.schedule = {
+      status: 'released',
+      phases: [{ items: [{ price: 'price_old' }] }, { items: [{ price: 'price_new' }] }],
+    } as never;
+
+    const html = render();
+
+    expect(html).not.toContain('Scheduled billing cycle change');
+    expect(buttonTagFor(html, 'Change Billing Cycle')).not.toContain('disabled=""');
+  });
+
+  test('disables cycle changes without a banner for an active non-cycle-change schedule', () => {
+    subscriptionData.subscription.items = {
+      data: [
+        {
+          id: 'si_seat',
+          price: { id: 'price_month', unit_amount: 1000, recurring: { interval: 'month' } },
+          quantity: 5,
+        },
+      ],
+    } as never;
+    subscriptionData.subscription.schedule = {
+      status: 'active',
+      phases: [{ items: [{ price: 'price_month' }] }, { items: [{ price: 'price_month' }] }],
+    } as never;
+
+    const html = render();
+
+    expect(html).not.toContain('Scheduled billing cycle change');
+    expect(buttonTagFor(html, 'Change Billing Cycle')).toContain('disabled=""');
+  });
+
+  test('shows the pending cycle change banner for an active price-changing schedule', () => {
+    subscriptionData.subscription.items = {
+      data: [
+        {
+          id: 'si_seat',
+          price: { id: 'price_month', unit_amount: 1000, recurring: { interval: 'month' } },
+          quantity: 5,
+        },
+      ],
+    } as never;
+    subscriptionData.subscription.schedule = {
+      status: 'active',
+      phases: [
+        { items: [{ price: 'price_month' }] },
+        { items: [{ price: 'price_year' }], start_date: 1699963200 },
+      ],
+    } as never;
+
+    const html = render();
+
+    expect(html).toContain('Scheduled billing cycle change');
+    expect(html).toContain('Switching to Annual billing on November 14, 2023');
+    expect(buttonTagFor(html, 'Change Billing Cycle')).toContain('disabled=""');
+  });
+
+  test('treats a cancel_at-only subscription as canceling at period end', () => {
+    subscriptionData.subscription.cancel_at = 1700000000;
+    subscriptionData.subscription.cancel_at_period_end = false;
+
+    const html = render();
+
+    expect(html).toContain('Resume Subscription');
+    expect(html).not.toContain('Cancel Subscription');
+    expect(buttonTagFor(html, 'Change Billing Cycle')).toContain('disabled=""');
   });
 
   test('loads additional billing history pages unbatched', async () => {

@@ -1847,6 +1847,23 @@
         "disabled": "Nid yw dewis cyfrifiant wedi'i alluogi ar gyfer y sefydliad hwn.",
         "notOffered": "Nid yw'r dyraniad cyfrifiant hwn yn cael ei gynnig mwyach."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Nid yw'r cyfrifiadura a ddewiswyd ar gael",
+      "fallbackDefaultReason": "Nid yw'r dyraniad cyfrifiadura a ddewiswyd ar gael.",
+      "fallbackRunsOnDefault": "Mae adolygiadau cod yn rhedeg ar gyfrifiadura rhagosodedig Kilo.",
+      "byocTitle": "Mae adolygiadau cod yn defnyddio eich cyfrifiadura cwmwl",
+      "byocDescription": "Mae pob adolygiad cod yn rhedeg ar {{compute}}. Bydd eich darparwr cwmwl yn bilio'r cyfrifiadura hwnnw i'ch cyfrif; dim ond defnydd model y mae credydau Kilo yn ei gwmpasu.",
+      "errorTitle": "Nid yw prisio Asiant Cwmwl ar gael",
+      "errorDescription": "Mae adolygiadau cod yn defnyddio Asiantau Cwmwl. Ni allem wirio bilio cyfrifiadura ar gyfer y cyfrif hwn.",
+      "policyTitle": "Cyfrifiadura adolygiad cod",
+      "policyIncluded": "Wedi'i gynnwys",
+      "policyRollout": "Dim tâl (cyflwyno)",
+      "policyUnavailable": "Ddim ar gael ar gyfer adolygiadau cod",
+      "paidTitle": "Mae adolygiadau cod yn defnyddio Asiantau Cwmwl taledig",
+      "paidDescription": "Mae pob adolygiad cod yn defnyddio cyfrifiadura Asiant Cwmwl, adnodd taledig.",
+      "paidUsage": "Defnydd cyfrifiadura: {{rate}}. Codir costau cyfrifiadura i'ch credydau Kilo, ar wahân i ddefnydd model.",
+      "priceUnavailable": "Nid yw'r pris ar gael"
     }
   },
   "securityAgent": {
@@ -5497,7 +5514,8 @@
     "metadataFailureProvider": "gwall darparwr",
     "metadataFailureTool": "gwall offeryn",
     "metadataStopped": "Stopiwyd y tro diwethaf",
-    "metadataFailureOther": "gwall heb ei nodi"
+    "metadataFailureOther": "gwall heb ei nodi",
+    "capped": "Yn dangos y briffiau diweddaraf."
   },
   "systemSearch": {
     "couldNotOpenResult": "Ni lwyddwyd i agor canlyniad chwilio hwn"
@@ -5667,6 +5685,7 @@
     "triggers": {
       "title": "Sbardunau a bachynnau gwe",
       "subtitle": "Awtomeiddio rhediadau Cloud Agent o alwad bachyn gwe neu o atodlen.",
+      "capped": "Yn dangos y sbardunau diweddaraf.",
       "new": "Sbardun newydd",
       "create": "Crëwch sbardun",
       "emptyTitle": "Dim sbardunau eto",

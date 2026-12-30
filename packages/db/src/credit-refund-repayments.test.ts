@@ -354,7 +354,7 @@ describe('outstanding refund debt computation', () => {
     expect(singleUserScan.sql).toContain('"credit_transactions"."organization_id" is null');
     expect(singleUserScan.params).toContain('user-1');
 
-    const batch = fakeTransaction([[orgDebt], [userDebt]]);
+    const batch = fakeTransaction([[orgDebt, userDebt]]);
     const batched = await outstandingRefundDebtsForOwners(batch.tx, [orgOwner, userOwner]);
     expect(
       batched.get(creditOwnerKey(orgOwner))?.map(debt => [debt.refund.id, debt.amount])
@@ -365,7 +365,7 @@ describe('outstanding refund debt computation', () => {
     expect(singleUserDebts.map(debt => [debt.refund.id, debt.amount])).toEqual([
       ['refund-user', 45],
     ]);
-    expect(batch.calls).toHaveLength(2);
+    expect(batch.calls).toHaveLength(1);
 
     const empty = fakeTransaction([]);
     expect((await outstandingRefundDebtsForOwners(empty.tx, [])).size).toBe(0);
@@ -380,14 +380,17 @@ describe('outstanding refund debt computation', () => {
 
     const dialect = new PgDialect();
     const normalize = (value: string) => value.replace(/\s+/g, ' ').trim().toLowerCase();
-    const organizationScan = dialect.sqlToQuery(batch.calls[0]!.where as never);
-    const userScan = dialect.sqlToQuery(batch.calls[1]!.where as never);
-    expect(organizationScan.sql).toMatch(/"credit_transactions"\."organization_id" in/i);
-    expect(organizationScan.sql).toMatch(/"credit_transactions"\."organization_id" is not null/i);
-    expect(userScan.sql).toMatch(/"credit_transactions"\."kilo_user_id" in/i);
-    expect(userScan.sql).toMatch(/"credit_transactions"\."organization_id" is null/i);
-    expect(organizationScan.params).toEqual(['org-abc', 0, 0]);
-    expect(userScan.params).toEqual(['user-1', 0, 0]);
+    const combinedWhere = batch.calls[0]!.where;
+    const combinedScan = dialect.sqlToQuery(combinedWhere as never);
+    const combinedSql = normalize(combinedScan.sql);
+    expect(combinedSql).toContain('"credit_transactions"."organization_id" in');
+    expect(combinedSql).toContain('"credit_transactions"."organization_id" is not null');
+    expect(combinedSql).toContain('"credit_transactions"."kilo_user_id" in');
+    expect(combinedSql).toContain('"credit_transactions"."organization_id" is null');
+    expect(combinedSql).toMatch(
+      /"credit_transactions"\."organization_id" in \(.*?\)\s+and\s+"credit_transactions"\."organization_id" is not null\)?\s+or\s+\(?\s*"credit_transactions"\."kilo_user_id" in \(.*?\)\s+and\s+"credit_transactions"\."organization_id" is null/i
+    );
+    expect(combinedScan.params).toEqual(['org-abc', 'user-1', 0, 0]);
 
     const selection = batch.calls[0]!.selection?.outstanding_microdollars;
     expect(selection).toBeDefined();
@@ -408,7 +411,7 @@ describe('outstanding refund debt computation', () => {
       '"refund_allocation"."kilo_user_id" = "credit_transactions"."kilo_user_id"'
     );
 
-    const whereSql = normalize(dialect.sqlToQuery(batch.calls[0]!.where as never).sql);
+    const whereSql = normalize(combinedScan.sql);
     expect(whereSql).toContain('not exists (');
     expect(whereSql).toContain(
       '"refund_reversal"."source_transaction_id" = "credit_transactions"."id"'

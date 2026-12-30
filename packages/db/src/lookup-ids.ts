@@ -18,29 +18,25 @@ export const USAGE_SESSION_MAX_LENGTH = 500;
 
 /**
  * The `usage_session` id of a session, inserting the session when it is new. A concurrent insert
- * of the same session makes the insert return nothing, so the session is read again. The caller
- * caps the value at `USAGE_SESSION_MAX_LENGTH`.
+ * of the same session returns the winning row from the conflict update. The caller caps the value
+ * at `USAGE_SESSION_MAX_LENGTH`.
  */
 export async function resolveUsageSessionId(tx: Tx, sessionId: string): Promise<number> {
-  const select = async () =>
-    (
-      await tx.execute<{ id: string | number }>(sql`
-        SELECT session_numeric_id AS id FROM usage_session WHERE session_id = ${sessionId}
-      `)
-    ).rows[0]?.id;
-  const existing = await select();
+  const existing = (
+    await tx.execute<{ id: string | number }>(sql`
+      SELECT session_numeric_id AS id FROM usage_session WHERE session_id = ${sessionId}
+    `)
+  ).rows[0]?.id;
   if (existing !== undefined) return Number(existing);
   const inserted = (
     await tx.execute<{ id: string | number }>(sql`
       INSERT INTO usage_session (session_id) VALUES (${sessionId})
-      ON CONFLICT (session_id) DO NOTHING
+      ON CONFLICT (session_id) DO UPDATE SET session_id = excluded.session_id
       RETURNING session_numeric_id AS id
     `)
   ).rows[0]?.id;
-  if (inserted !== undefined) return Number(inserted);
-  const concurrent = await select();
-  if (concurrent === undefined) throw new Error('usage_session lookup resolution failed');
-  return Number(concurrent);
+  if (inserted === undefined) throw new Error('usage_session lookup resolution failed');
+  return Number(inserted);
 }
 
 /**
@@ -61,31 +57,29 @@ export async function resolveLookupIds(
   const ids = new Map<string, number>();
   const tableId = sql.identifier(table);
   const idColumn = sql.identifier(`${table}_id`);
-  const select = async (wanted: string[]) => {
+
+  for (let index = 0; index < distinct.length; index += LOOKUP_BATCH_SIZE) {
+    const batch = distinct.slice(index, index + LOOKUP_BATCH_SIZE);
     await beforeStatement?.();
     const result = await tx.execute<{ id: number; value: string }>(sql`
       SELECT ${idColumn} AS id, ${tableId} AS value
       FROM ${tableId}
-      WHERE ${tableId} IN (SELECT jsonb_array_elements_text(${JSON.stringify(wanted)}::jsonb))
+      WHERE ${tableId} IN (SELECT jsonb_array_elements_text(${JSON.stringify(batch)}::jsonb))
     `);
     for (const row of result.rows) ids.set(row.value, row.id);
-  };
-
-  for (let index = 0; index < distinct.length; index += LOOKUP_BATCH_SIZE) {
-    await select(distinct.slice(index, index + LOOKUP_BATCH_SIZE));
   }
   const missing = distinct.filter(value => !ids.has(value)).sort();
   for (let index = 0; index < missing.length; index += LOOKUP_BATCH_SIZE) {
     const batch = missing.slice(index, index + LOOKUP_BATCH_SIZE);
     await beforeStatement?.();
-    await tx.execute(sql`
+    const result = await tx.execute<{ id: number; value: string }>(sql`
       INSERT INTO ${tableId} (${tableId})
       SELECT value FROM jsonb_array_elements_text(${JSON.stringify(batch)}::jsonb) AS value
       ORDER BY value
-      ON CONFLICT DO NOTHING
+      ON CONFLICT (${tableId}) DO UPDATE SET ${tableId} = excluded.${tableId}
+      RETURNING ${idColumn} AS id, ${tableId} AS value
     `);
-    // Also picks up values another build inserted in the meantime.
-    await select(batch);
+    for (const row of result.rows) ids.set(row.value, row.id);
   }
   return ids;
 }

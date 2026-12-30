@@ -5,10 +5,8 @@ import {
   HOUR_MS,
   USAGE_HOURLY_SETTLE_MS,
   USAGE_HOURLY_START,
-  buildLeaderboardUsageDeleteQuery,
   buildLeaderboardUsageRebuildQuery,
   buildUsageDailyDaysToBuildQuery,
-  buildUsageDailyDeleteQuery,
   buildUsageDailyLockQuery,
   buildUsageDailyPartitionDefinition,
   buildUsageDailyRebuildQuery,
@@ -770,12 +768,10 @@ async function buildUsageDailyDays(fromDay: string, toDay: string): Promise<numb
   for (const { day } of toBuild.rows) {
     await db.transaction(async tx => {
       await tx.execute(buildUsageDailyLockQuery(day));
-      await tx.execute(buildUsageDailyDeleteQuery(day));
       const result = await tx.execute<{ rows: number }>(buildUsageDailyRebuildQuery(day));
       if (result.rows.length === 0) {
         throw new Error(`usage_hourly_hours does not have all 24 hours of ${day}`);
       }
-      await tx.execute(buildLeaderboardUsageDeleteQuery(day));
       await tx.execute(buildLeaderboardUsageRebuildQuery(day));
     });
   }

@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 
-import { buildLeaderboardUsageDeleteQuery, buildLeaderboardUsageRebuildQuery } from '@kilocode/db';
+import { buildLeaderboardUsageRebuildQuery } from '@kilocode/db';
 import { usage_daily, usage_daily_days } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { usageFixtureValues, type UsageFixtureFields } from '@/tests/helpers/usage-hourly.helper';
@@ -34,7 +34,6 @@ export async function recordUsageDays(from: string, to: string): Promise<void> {
 export async function buildLeaderboardUsage(): Promise<void> {
   const days = await db.select({ day: usage_daily_days.day }).from(usage_daily_days);
   for (const { day } of days) {
-    await db.execute(buildLeaderboardUsageDeleteQuery(day));
     await db.execute(buildLeaderboardUsageRebuildQuery(day));
   }
 }

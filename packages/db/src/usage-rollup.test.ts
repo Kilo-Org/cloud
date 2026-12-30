@@ -28,8 +28,8 @@ import {
   USAGE_ROLLUP_SHARED_RAW_DIMENSIONS,
   HOUR_MS,
   DAY_MS,
+  buildLeaderboardUsageRebuildQuery,
   buildUsageDailyDaysToBuildQuery,
-  buildUsageDailyDeleteQuery,
   buildUsageDailyLockQuery,
   buildUsageDailyPartitionDefinition,
   buildUsageDailyRebuildQuery,
@@ -186,25 +186,24 @@ describe('usage rollup contract', () => {
     expect(ranged.params).toEqual(['2025-04-01T00:00:00.000Z', '2025-05-01T00:00:00.000Z', 24]);
   });
 
-  it('renders the daily lock, delete, and rebuild SQL', () => {
+  it('renders the daily lock and rebuild SQL with the delete CTE', () => {
     const day = '2025-04-01';
 
     const lock = dialect.sqlToQuery(buildUsageDailyLockQuery(day));
     expect(lock.sql).toContain("pg_advisory_xact_lock(hashtext('usage_daily')");
     expect(lock.params).toEqual([day]);
 
-    const del = dialect.sqlToQuery(buildUsageDailyDeleteQuery(day));
-    expect(del.sql).toBe('DELETE FROM usage_daily WHERE day = $1::date');
-    expect(del.params).toEqual([day]);
-
     const rebuild = dialect.sqlToQuery(buildUsageDailyRebuildQuery(day));
+    expect(rebuild.sql).toContain('WITH deleted AS (');
+    expect(rebuild.sql).toContain('DELETE FROM usage_daily WHERE day = $1::date');
     expect(rebuild.sql).toContain(
       `INSERT INTO usage_daily (day, ${USAGE_DAILY_DIMENSIONS.join(', ')}, ${USAGE_DAILY_MEASURES.join(', ')})`
     );
-    expect(rebuild.sql).toContain('WHERE hours.hours = $7');
+    expect(rebuild.sql).toContain('WHERE hours.hours = $8');
     expect(rebuild.sql).toContain('ON CONFLICT (day) DO UPDATE');
     expect(rebuild.sql).toContain('RETURNING rows');
     expect(rebuild.params).toEqual([
+      day,
       day,
       '2025-04-01T00:00:00.000Z',
       '2025-04-02T00:00:00.000Z',
@@ -213,5 +212,16 @@ describe('usage rollup contract', () => {
       day,
       24,
     ]);
+  });
+
+  it('renders the leaderboard rebuild SQL with the delete CTE', () => {
+    const day = '2025-04-01';
+    const rebuild = dialect.sqlToQuery(buildLeaderboardUsageRebuildQuery(day));
+    expect(rebuild.sql).toContain('WITH deleted AS (');
+    expect(rebuild.sql).toContain('DELETE FROM leaderboard_usage_daily WHERE day = $1::date');
+    expect(rebuild.sql).toContain('INSERT INTO leaderboard_usage_daily');
+    expect(rebuild.sql).toContain('FROM usage_daily\n      WHERE day = $2::date');
+    expect(rebuild.sql).toContain('ON CONFLICT (day) DO UPDATE');
+    expect(rebuild.params).toEqual([day, day, day]);
   });
 });

@@ -15,7 +15,7 @@ function areModelFieldsEqual(current: BackendModelFields, initial: BackendModelF
   );
 }
 
-export function areModelListsEqual(
+function areModelListsEqual(
   current: readonly BackendModelFields[],
   initial: readonly BackendModelFields[]
 ): boolean {

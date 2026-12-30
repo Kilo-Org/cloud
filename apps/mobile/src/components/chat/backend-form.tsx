@@ -27,11 +27,15 @@ import { BackendHeadersField } from './backend-headers-field';
 import { BackendModelList } from './backend-model-list';
 import { useBackendFormActions } from './use-backend-form-actions';
 
-const DISCOVERED_ROW_HEIGHT = 48;
+const DISCOVERED_ROW_HEIGHT = 60;
 const DISCOVERED_LIST_MAX_HEIGHT = 240;
 
 function discoveredModelKey(model: BackendModel | undefined, index: number): string {
   return model?.id ?? String(index);
+}
+
+function DiscoveredRowSeparator() {
+  return <View className="h-4" />;
 }
 
 export function BackendForm({
@@ -272,10 +276,12 @@ export function BackendForm({
       {discovered.length > 0 && (
         <FlashList<BackendModel>
           nestedScrollEnabled
+          keyboardShouldPersistTaps="handled"
           style={discoveredListStyle}
           data={discovered}
           keyExtractor={discoveredModelKey}
           renderItem={renderDiscovered}
+          ItemSeparatorComponent={DiscoveredRowSeparator}
         />
       )}
       <BackendModelList

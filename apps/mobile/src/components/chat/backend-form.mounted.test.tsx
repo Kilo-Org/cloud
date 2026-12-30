@@ -149,9 +149,11 @@ async function changeText(label: string, value: string) {
 type DiscoveredListProps = {
   data: readonly BackendModel[];
   nestedScrollEnabled: boolean;
+  keyboardShouldPersistTaps: string;
   style: { flex: number; height: number };
   keyExtractor: (item: BackendModel | undefined, index: number) => string;
   renderItem: (info: { item: BackendModel | undefined; index: number }) => ReactNode;
+  ItemSeparatorComponent: () => ReactNode;
 };
 
 function flashList() {
@@ -445,6 +447,21 @@ describe('backend discovered models', () => {
     expect(buttons.length).toBeGreaterThan(0);
     expect(buttons.length).toBeLessThanOrEqual(FLASH_LIST_VIEWPORT_ROWS);
     expect(buttons.length).toBeLessThan(largeCatalog.length);
+  });
+
+  it('keeps discovered buttons tappable while the keyboard is open and spaced like the form', async () => {
+    requests.discover.mockResolvedValueOnce(largeCatalog.slice(0, 2));
+    await mount();
+    await pressDiscover();
+    await flush();
+
+    const list = flashList();
+    expect(list.props.keyboardShouldPersistTaps).toBe('handled');
+    const renderSeparator = list.props.ItemSeparatorComponent;
+    expect(renderSeparator()).toMatchObject({
+      type: 'View',
+      props: { className: 'h-4' },
+    });
   });
 
   it('keeps every discovered model selectable through the list renderer', async () => {

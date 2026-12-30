@@ -19,6 +19,7 @@ import {
   IN_FLIGHT_LEASE_TTL_MS,
   LEASE_HARD_DEADLINE_MARGIN_MS,
   RETENTION_DELETE_BATCH_SIZE,
+  RETENTION_TOKEN_DELETE_SQL,
   readAllowedGrants,
   sha256Hex,
 } from '../../src/token-ledger';
@@ -624,6 +625,36 @@ describe('TokenLedgerDO', () => {
     expect(await counts()).toEqual({ tokens: 0, operations: 0, rateWindows: 0 });
     expect(secondAlarm.pending).toBeUndefined();
     expect(secondAlarm.lastWatermark).toBeUndefined();
+  });
+
+  it('uses the expires_at index for retention deletes and skips no-op watermark cutoff writes', async () => {
+    const stub = ledgerStub('test-ledger-retention-plan-cutoff');
+    const now = Date.now();
+    const outcome = await runInDurableObject(stub, async (inst, state) => {
+      const kv = state.storage.kv;
+      const originalPut = kv.put.bind(kv) as unknown as (key: string, value: unknown) => void;
+      const writes: string[] = [];
+      (kv as unknown as { put: (key: string, value: unknown) => void }).put = (key, value) => {
+        writes.push(key);
+        originalPut(key, value);
+      };
+      await inst.alarm();
+      const cutoff = kv.get<number>('watermark-prune-cutoff');
+      const plan = state.storage.sql
+        .exec<{ detail: string }>(
+          `EXPLAIN QUERY PLAN ${RETENTION_TOKEN_DELETE_SQL}`,
+          now,
+          RETENTION_DELETE_BATCH_SIZE
+        )
+        .toArray()
+        .map(row => row.detail)
+        .join('\n');
+      return { writes, cutoff, plan };
+    });
+    expect(outcome.cutoff).toBeUndefined();
+    expect(outcome.writes).not.toContain('watermark-prune-cutoff');
+    expect(outcome.plan).toContain('idx_read_proxy_token_expires_at');
+    expect(outcome.plan).not.toContain('SCAN read_proxy_token');
   });
 
   it('skips KV writes on concurrency-cap refusal when no expired lease was pruned', async () => {

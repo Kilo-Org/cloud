@@ -46,6 +46,16 @@ const SERVICE_KEY = 'ledger-service';
 const WATERMARK_PRUNE_CUTOFF_KEY = 'watermark-prune-cutoff';
 const WATERMARK_PRUNE_BATCH_SIZE = 500;
 export const RETENTION_DELETE_BATCH_SIZE = 500;
+// Ordered by `expires_at` so `idx_read_proxy_token_expires_at` drives the bounded range scan
+// instead of scanning the table in rowid order or sorting every matching row before LIMIT.
+export const RETENTION_TOKEN_DELETE_SQL = `DELETE FROM read_proxy_token
+  WHERE rowid IN (
+    SELECT rowid FROM read_proxy_token
+    WHERE expires_at <= ?
+    ORDER BY expires_at
+    LIMIT ?
+  )
+  RETURNING token_id`;
 const RETENTION_PRUNE_PENDING_KEY = 'retention-prune-pending';
 const HISTORY_SCAN_BATCH_SIZE = 100;
 // A ledger full of obsolete null-summary rows must not turn one list() into an unbounded
@@ -1423,10 +1433,10 @@ export class TokenLedgerDO extends DurableObject<Env> {
           this.ctx.storage.kv.delete(feedVerifiedKey(row.tokenId));
         }
         const nextCutoff =
-          staleWatermarks.length < WATERMARK_PRUNE_BATCH_SIZE
-            ? now
-            : staleWatermarks[staleWatermarks.length - 1].expiresAt;
-        const cutoffChanged = lastWatermarkCutoff !== nextCutoff;
+          staleWatermarks.length > 0
+            ? staleWatermarks[staleWatermarks.length - 1].expiresAt
+            : undefined;
+        const cutoffChanged = nextCutoff !== undefined && lastWatermarkCutoff !== nextCutoff;
         if (cutoffChanged) {
           this.ctx.storage.kv.put(WATERMARK_PRUNE_CUTOFF_KEY, nextCutoff);
         }
@@ -1435,14 +1445,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
         }
         const deletedTokens = this.ctx.storage.sql
           .exec<{ token_id: string }>(
-            `DELETE FROM read_proxy_token
-             WHERE rowid IN (
-               SELECT rowid FROM read_proxy_token
-               WHERE expires_at <= ?
-               ORDER BY rowid
-               LIMIT ?
-             )
-             RETURNING token_id`,
+            RETENTION_TOKEN_DELETE_SQL,
             pruneBefore,
             RETENTION_DELETE_BATCH_SIZE
           )

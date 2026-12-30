@@ -216,6 +216,31 @@ private fun checkFragmentedDrainUsesSingleCallback() {
   )
 }
 
+private fun checkDrainCompleteNotifiesOncePerDrain() {
+  val scheduled = ArrayDeque<() -> Unit>()
+  val deliveries = ArrayList<Boolean>()
+  var completions = 0
+  val queue =
+    BoundedOutputQueue(
+      maxPendingBytes = 1024,
+      maxDrainBytes = 64,
+      scheduleDrain = { scheduled.addLast(it) },
+      deliverData = { _, _, _ -> deliveries.add(false) },
+      deliverClosed = { _, _ -> },
+      deliverContinuation = { _, _, _ -> deliveries.add(true) },
+      deliverDrainComplete = { completions++ },
+    )
+  for (i in 0 until 4) {
+    queue.enqueue(ByteArray(16) { (i + it).toByte() })
+  }
+  scheduled.removeFirst().invoke()
+  expect(deliveries.size == 4, "all segments must be delivered in one drain")
+  expect(deliveries.first().not(), "first segment must use primary callback")
+  expect(deliveries.drop(1).all { it }, "later segments must use continuation callback")
+  expect(completions == 1, "segments in one drain must complete once")
+  expect(scheduled.isEmpty(), "single drain must not reschedule")
+}
+
 private fun checkResetDropsSecondSegment() {
   val scheduled = ArrayDeque<() -> Unit>()
   val delivered = ArrayList<Pair<Boolean, Int>>()
@@ -323,6 +348,7 @@ fun main() {
   checkOversizedTailAndCloseOrdering()
   checkLogicalDrainContinuationUsesSingleBudget()
   checkFragmentedDrainUsesSingleCallback()
+  checkDrainCompleteNotifiesOncePerDrain()
   checkResetDropsSecondSegment()
   checkResetDropsClose()
   checkResetGenerationAndReentrancy()

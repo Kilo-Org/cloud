@@ -18,6 +18,7 @@ internal class BoundedOutputQueue(
   private val deliverData: (ByteArray, Int, Int) -> Unit,
   private val deliverClosed: (Int?, String?) -> Unit,
   private val deliverContinuation: ((ByteArray, Int, Int) -> Unit)? = null,
+  private val deliverDrainComplete: (() -> Unit)? = null,
 ) {
   init {
     require(maxPendingBytes > 0) { "maxPendingBytes must be positive" }
@@ -157,7 +158,10 @@ internal class BoundedOutputQueue(
           }
         }
       }
-      if (stale) return
+      if (stale) {
+        if (deliveredAny) notifyDrainComplete()
+        return
+      }
       val toDeliver = segment
       if (toDeliver != null) {
         if (deliveredAny) {
@@ -175,13 +179,23 @@ internal class BoundedOutputQueue(
         }
       }
       if (drained || budget <= 0) {
-        finishDrain(token)
+        val close = finishDrain(token)
+        if (close != null) {
+          deliverClosed(close.exitStatus, close.error)
+        } else if (deliveredAny) {
+          notifyDrainComplete()
+        }
         return
       }
     }
   }
 
-  private fun finishDrain(token: Long) {
+  private fun notifyDrainComplete() {
+    val complete = deliverDrainComplete
+    if (complete != null) complete()
+  }
+
+  private fun finishDrain(token: Long): CloseSignal? {
     var closeToDeliver: CloseSignal? = null
     var reschedule = false
     synchronized(lock) {
@@ -195,13 +209,10 @@ internal class BoundedOutputQueue(
         }
       }
     }
-    val close = closeToDeliver
-    if (close != null) {
-      deliverClosed(close.exitStatus, close.error)
-    }
     if (reschedule) {
       scheduleDrain { drain(token) }
     }
+    return closeToDeliver
   }
 
   private fun dropOldestLocked(bytesToDrop: Int) {

@@ -1151,6 +1151,7 @@ function createQueue(overrides = {}) {
   const scheduled = [];
   const delivered = [];
   const closes = [];
+  const completed = [];
   const record = (bytes, offset, count, continuation) => {
     const entry = {
       array: bytes,
@@ -1178,8 +1179,11 @@ function createQueue(overrides = {}) {
     deliverContinuation: (bytes, offset, count) => {
       record(bytes, offset, count, true);
     },
+    deliverDrainComplete: () => {
+      completed.push(true);
+    },
   });
-  return { queue, scheduled, delivered, closes };
+  return { queue, scheduled, delivered, closes, completed };
 }
 
 function drainAll(scheduled) {
@@ -1350,7 +1354,7 @@ function deliveredBytes(delivered) {
 
 // A fragmented burst spanning many owned segments drains within one callback.
 {
-  const { queue, scheduled, delivered } = createQueue({
+  const { queue, scheduled, delivered, completed } = createQueue({
     maxPendingBytes: 1024 * 1024,
     maxDrainBytes: 64 * 1024,
   });
@@ -1368,6 +1372,42 @@ function deliveredBytes(delivered) {
     delivered.reduce((sum, entry) => sum + entry.count, 0),
     16 * chunkSize
   );
+  assert.equal(completed.length, 1, 'one drain must notify completion once');
+}
+
+// Each drain slice completes once, and a reset mid-drain still completes the
+// slice that already delivered output.
+{
+  const { queue, scheduled, delivered, completed } = createQueue({
+    maxPendingBytes: 128,
+    maxDrainBytes: 64,
+  });
+  queue.enqueue(Uint8Array.from({ length: 64 }, () => 1));
+  queue.enqueue(Uint8Array.from({ length: 64 }, () => 2));
+  queue.enqueue(Uint8Array.from([3]));
+  scheduled.shift()();
+  assert.equal(delivered.length, 2);
+  assert.equal(completed.length, 1);
+  scheduled.shift()();
+  assert.equal(delivered.length, 4);
+  assert.equal(completed.length, 2);
+
+  let resetOnce = false;
+  const resetQueue = createQueue({
+    maxPendingBytes: 128,
+    maxDrainBytes: 64,
+    onData: q => {
+      if (!resetOnce) {
+        resetOnce = true;
+        q.reset();
+      }
+    },
+  });
+  resetQueue.queue.enqueue(Uint8Array.from({ length: 64 }, () => 1));
+  resetQueue.queue.enqueue(Uint8Array.from({ length: 64 }, () => 2));
+  resetQueue.scheduled.shift()();
+  assert.equal(resetQueue.delivered.length, 1);
+  assert.equal(resetQueue.completed.length, 1);
 }
 
 // Reset during the first segment of a multi-segment drain drops the second segment.
@@ -1524,6 +1564,13 @@ function deliveredBytes(delivered) {
   assert.ok(twoArgAppend, 'two-argument append API missing');
   assert.ok(twoArgAppend[1].includes('append(buffer, 0, length);'));
 
+  const deferredOutput = terminalSessionSource.match(
+    /public void appendOutputDeferred\(byte\[\] data, int offset, int count\) \{([\s\S]*?)\n    \}/
+  );
+  assert.ok(deferredOutput, 'TerminalSession.appendOutputDeferred missing');
+  assert.ok(deferredOutput[1].includes('mEmulator.append(data, offset, count);'));
+  assert.ok(!deferredOutput[1].includes('notifyScreenUpdate'));
+
   const continuationOutput = terminalSessionSource.match(
     /public void appendOutputContinuation\(byte\[\] data, int offset, int count\) \{([\s\S]*?)\n    \}/
   );
@@ -1534,6 +1581,30 @@ function deliveredBytes(delivered) {
     !continuationOutput[1].includes('System.arraycopy'),
     'continuation output must not copy'
   );
+  assert.ok(
+    !continuationOutput[1].includes('notifyScreenUpdate'),
+    'continuation segments must not notify the screen individually'
+  );
+
+  const notifyDrained = terminalSessionSource.match(
+    /public void notifyOutputDrained\(\) \{([\s\S]*?)\n    \}/
+  );
+  assert.ok(notifyDrained, 'TerminalSession.notifyOutputDrained missing');
+  assert.ok(notifyDrained[1].includes('notifyScreenUpdate();'));
+
+  const terminalViewSource = readFileSync(
+    fileURLToPath(
+      new URL(
+        '../android/src/main/java/ai/kilo/reactnativessh/terminal/ReactNativeSshTerminalView.kt',
+        import.meta.url
+      )
+    ),
+    'utf8'
+  );
+  assert.ok(terminalViewSource.includes('appendOutputDeferred('));
+  assert.ok(terminalViewSource.includes('appendOutputContinuation('));
+  assert.ok(terminalViewSource.includes('deliverDrainComplete'));
+  assert.ok(terminalViewSource.includes('notifyOutputDrained()'));
 
   const rangeAppend = terminalEmulatorSource.match(
     /public void append\(byte\[\] buffer, int offset, int length\) \{([\s\S]*?)\n    \}/

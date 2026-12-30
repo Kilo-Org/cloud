@@ -11,6 +11,35 @@ import java.util.ArrayDeque
 class BoundedOutputQueueTest {
 
   @Test
+  fun notifiesDrainCompleteOnceForFragmentedSegments() {
+    val scheduled = ArrayDeque<() -> Unit>()
+    val deliveries = mutableListOf<Boolean>()
+    var completions = 0
+
+    val queue = BoundedOutputQueue(
+      maxPendingBytes = 1024,
+      maxDrainBytes = 64,
+      scheduleDrain = { scheduled.addLast(it) },
+      deliverData = { _, _, _ -> deliveries.add(false) },
+      deliverClosed = { _, _ -> },
+      deliverContinuation = { _, _, _ -> deliveries.add(true) },
+      deliverDrainComplete = { completions++ },
+    )
+
+    repeat(4) { i ->
+      queue.enqueue(ByteArray(16) { (i + it).toByte() })
+    }
+    assertEquals(1, scheduled.size)
+    scheduled.removeFirst().invoke()
+
+    assertEquals(4, deliveries.size)
+    assertFalse(deliveries.first())
+    assertTrue(deliveries.drop(1).all { it })
+    assertEquals(1, completions)
+    assertTrue(scheduled.isEmpty())
+  }
+
+  @Test
   fun coalescesBurstIntoSingleScheduledDrainAndCapsPendingBytes() {
     val scheduled = ArrayDeque<() -> Unit>()
     val delivered = ByteArrayOutputStream()

@@ -124,11 +124,21 @@ public final class TerminalSession extends TerminalOutput {
         notifyScreenUpdate();
     }
 
+    /** Feed the first range of a batched drain without notifying the client yet. */
+    public void appendOutputDeferred(byte[] data, int offset, int count) {
+        if (mEmulator == null) return;
+        mEmulator.append(data, offset, count);
+    }
+
     /** Feed a subsequent range of the same logical drain without resetting per-append budgets. */
     public void appendOutputContinuation(byte[] data, int offset, int count) {
         if (mEmulator == null) return;
         mEmulator.appendContinued(data, offset, count);
-        notifyScreenUpdate();
+    }
+
+    /** Notify the client once after a batched drain finishes appending its segments. */
+    public void notifyOutputDrained() {
+        if (mEmulator != null) notifyScreenUpdate();
     }
 
     /** Reset state for terminal emulator state. */

@@ -145,6 +145,7 @@ async function scopedPasskeyRequest(
       });
     }
     let verifiedOwner: string | null = null;
+    let current: Awaited<ReturnType<typeof bff.readBoundBrowserSubject>>;
     if (body.action === 'verify') {
       const claimed = await consumeBrowserContinuation(
         body.challengeId,
@@ -155,16 +156,20 @@ async function scopedPasskeyRequest(
       if (!claimed || claimed.user_id !== subject || claimed.facts !== null) {
         return refuse('browser_session_ended');
       }
-      verifiedOwner = await verifyAuthenticationOwner(
-        body.challengeId,
-        body.response,
-        setup.appOrigin
+      const [ownerResult, currentResult] = await Promise.allSettled([
+        verifyAuthenticationOwner(body.challengeId, body.response, setup.appOrigin),
+        bff.readBoundBrowserSubject(setup, `${setup.cookies.session}=${selected.credential}`),
+      ]);
+      if (ownerResult.status === 'rejected') throw ownerResult.reason;
+      if (currentResult.status === 'rejected') throw currentResult.reason;
+      verifiedOwner = ownerResult.value;
+      current = currentResult.value;
+    } else {
+      current = await bff.readBoundBrowserSubject(
+        setup,
+        `${setup.cookies.session}=${selected.credential}`
       );
     }
-    const current = await bff.readBoundBrowserSubject(
-      setup,
-      `${setup.cookies.session}=${selected.credential}`
-    );
     if (current.status === 'unavailable')
       return refuse('browser_session_unavailable', current.retryAfterSeconds);
     if (current.status === 'refused') return refuse('browser_session_refused');

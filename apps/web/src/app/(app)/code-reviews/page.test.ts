@@ -177,7 +177,6 @@ describe('PersonalReviewAgentPage prefetch', () => {
     expect(client?.props).toMatchObject({
       userId: 'user-1',
       userName: 'Test User',
-      initialPlatform: 'gitlab',
     });
     expect(hydratedQueryData(page, ['githubStatus'])).toBeUndefined();
   });

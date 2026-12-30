@@ -754,6 +754,91 @@ test('dependency cache keeps only the content store on the mounted filesystem', 
   const configureIndex = action.runs.steps.findIndex(step => step.name === 'Configure pnpm store');
   assert.ok(mountIndex < cleanupIndex && cleanupIndex < configureIndex);
 
+  const restore = action.runs.steps.find(step =>
+    step.name?.startsWith('Cache pnpm store (non-Blacksmith, read-only restore')
+  );
+  const coldSteps = {
+    warm_store: { outputs: { path: '', populated: 'false' } },
+    pnpm_seed: { outputs: { source: 'legacy', reason: 'absent', path: '' } },
+  };
+  const hosted = ciJobContext({
+    runner: 'GitHub Actions 42',
+    event: 'pull_request',
+    steps: coldSteps,
+  });
+  assert.equal(
+    evaluateStepCondition(mount.if, hosted),
+    false,
+    'GitHub-hosted runners never call the Blacksmith sticky disk'
+  );
+  assert.equal(
+    evaluateStepCondition(restore.if, hosted),
+    true,
+    'GitHub-hosted runners restore the pnpm archive cache'
+  );
+  const blacksmithVm = ciJobContext({
+    runner: 'blacksmith-4vcpu-ubuntu-2404',
+    event: 'pull_request',
+    steps: coldSteps,
+  });
+  assert.equal(
+    evaluateStepCondition(mount.if, blacksmithVm),
+    true,
+    'real Blacksmith VMs keep the sticky disk'
+  );
+  assert.equal(
+    evaluateStepCondition(restore.if, blacksmithVm),
+    false,
+    'real Blacksmith VMs skip the GitHub archive restore'
+  );
+  const warmSpot = ciJobContext({
+    runner: 'kwf-spot-abc',
+    event: 'pull_request',
+    steps: coldSteps,
+  });
+  assert.equal(
+    evaluateStepCondition(mount.if, warmSpot),
+    false,
+    'KWF Spot runners never call the Blacksmith sticky disk'
+  );
+  assert.equal(
+    evaluateStepCondition(restore.if, warmSpot),
+    true,
+    'KWF Spot runners keep the archive restore on a warm-store miss'
+  );
+  const hostedMainBuild = ciJobContext({
+    runner: 'GitHub Actions 42',
+    event: 'push',
+    github: {
+      event_name: 'push',
+      repository: 'Kilo-Org/cloud',
+      ref: 'refs/heads/main',
+      job: 'build',
+    },
+    steps: coldSteps,
+  });
+  assert.equal(
+    evaluateStepCondition(restore.if, hostedMainBuild),
+    true,
+    'GitHub-hosted main build restores the archive cache because only kwf-spot refreshes it'
+  );
+  const warmMainBuild = ciJobContext({
+    runner: 'kwf-spot-abc',
+    event: 'push',
+    github: {
+      event_name: 'push',
+      repository: 'Kilo-Org/cloud',
+      ref: 'refs/heads/main',
+      job: 'build',
+    },
+    steps: coldSteps,
+  });
+  assert.equal(
+    evaluateStepCondition(restore.if, warmMainBuild),
+    false,
+    'the kwf-spot main build never restores the archive cache'
+  );
+
   const workspace = mkdtempSync(join(tmpdir(), 'pnpm-cache-cleanup-'));
   t.after(() => rmSync(workspace, { recursive: true, force: true }));
   const modules = join(workspace, 'node_modules');
@@ -1164,9 +1249,9 @@ test('lightweight sidecar-free jobs prefer the fast-lane runners', () => {
   const lane = fallback =>
     `\${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (${fallback}) }}`;
   for (const [id, fallback] of [
-    ['dependency-cycle-check', "vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404'"],
-    ['drizzle-check', "vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404'"],
-    ['webhook-execution-callbacks', "vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404'"],
+    ['dependency-cycle-check', "vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest'"],
+    ['drizzle-check', "vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest'"],
+    ['webhook-execution-callbacks', "vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest'"],
   ]) {
     assert.equal(ciJobs[id].services, undefined, `${id}: no service containers on the fast lane`);
     assert.equal(ciJobs[id]['runs-on'], lane(fallback), `${id} prefers the fast lane`);
@@ -1198,7 +1283,7 @@ test('cloudflare-latency-ingest is a fast workspace-tests row with no service co
   assert.match(runsOn, /startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL/);
   assert.match(
     runsOn,
-    /matrix\.workspace\.runner \|\| vars\.RUNNER_DEFAULT_LABEL \|\| 'blacksmith-2vcpu-ubuntu-2404'/
+    /matrix\.workspace\.runner \|\| vars\.RUNNER_DEFAULT_LABEL \|\| 'ubuntu-latest'/
   );
 });
 
@@ -1485,6 +1570,11 @@ const warmCheckoutJobs = {
     ['verify', 1],
   ],
   'pr-test-flake-gate.yml': [['flake-gate', 2]],
+  'mobile-native-build.yml': [
+    ['gate', 1],
+    ['prepare-harness-sdk', 1],
+    ['prepare-trpc', 1],
+  ],
 };
 const canSelectWarmRunner = job =>
   /startsWith\(vars\.KWF(?:_PR)?_(?:FAST|WARM)_RUNNER_LABEL, 'kwf-'\)/.test(
@@ -2085,6 +2175,165 @@ test('mobile-native-build builds the tRPC declarations once and both platform jo
   }
 });
 
+// The Android Gradle build cross-compiles the SSH module's Rust core for every
+// packaged ABI. Its outputs are a pure function of the Rust sources, toolchain,
+// build script, module build.gradle, NDK and ABI list, so the workflow restores
+// them under one exact key (no restore-keys, which could hand back a partial or
+// stale tree) and verifies every requested ABI's library and the generated
+// Kotlin bindings before excluding buildRustCore from Gradle.
+test('mobile-native-build restores the exact Android SSH Rust artifact tree and verifies it before skipping buildRustCore', () => {
+  const job = workflows['mobile-native-build.yml'].jobs.android;
+  const steps = job.steps;
+  const keyStep = steps.find(step => step.id === 'android_rust_key');
+  const cache = steps.find(step => step.id === 'android_rust_cache');
+  const build = steps.find(step => step.name === 'Build');
+  assert.ok(keyStep && cache && build, 'the Android Rust cache steps and Build exist');
+  assert.equal(
+    cache.uses,
+    'actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7',
+    'the cache action is pinned'
+  );
+  assert.equal(cache.with['restore-keys'], undefined, 'exact-hit cache has no restore-keys');
+  assert.deepEqual(
+    cache.with.path.trim().split('\n'),
+    [
+      'apps/mobile/modules/kilo-ssh/android/src/main/jniLibs',
+      'apps/mobile/modules/kilo-ssh/android/src/generated/java',
+    ],
+    'both Rust artifact trees are cached'
+  );
+  assert.equal(
+    cache.with.key,
+    "${{ runner.os }}-${{ runner.arch }}-kilo-ssh-android-rust-${{ steps.android_rust_key.outputs.ndk }}-${{ steps.android_rust_key.outputs.abis_key }}-${{ hashFiles('apps/mobile/modules/kilo-ssh/rust/Cargo.lock', 'apps/mobile/modules/kilo-ssh/rust/**/Cargo.toml', 'apps/mobile/modules/kilo-ssh/rust/**/*.rs', 'apps/mobile/modules/kilo-ssh/rust/**/uniffi*.toml', 'apps/mobile/modules/kilo-ssh/rust-toolchain.toml', 'apps/mobile/modules/kilo-ssh/scripts/*.sh', 'apps/mobile/modules/kilo-ssh/android/build.gradle') }}",
+    'the key carries OS, arch, NDK, comma-free ABIs and every Rust/uniffi/build input'
+  );
+  const prebuild = steps.findIndex(step => step.name === 'Expo prebuild');
+  const keyIndex = steps.indexOf(keyStep);
+  const cacheIndex = steps.indexOf(cache);
+  const buildIndex = steps.indexOf(build);
+  assert.ok(
+    prebuild >= 0 && prebuild < keyIndex && keyIndex < cacheIndex && cacheIndex < buildIndex,
+    'prebuild reads the generated properties before the key, then restore, then build'
+  );
+  assert.equal(
+    build.env.RUST_CACHE_HIT,
+    '${{ steps.android_rust_cache.outputs.cache-hit }}',
+    'the build reads the exact-hit result'
+  );
+  assert.equal(build.env.RUST_ABIS, '${{ steps.android_rust_key.outputs.abis }}');
+  assert.equal(build.env.RUST_NDK, '${{ steps.android_rust_key.outputs.ndk }}');
+  assert.match(build.run, /libssh_core\.so/, 'every requested ABI library is checked');
+  assert.match(build.run, /if \[ ! -s "\$library" \]/, 'an empty or missing library fails closed');
+  assert.match(
+    build.run,
+    /find apps\/mobile\/modules\/kilo-ssh\/android\/src\/generated\/java -name '\*\.kt'/,
+    'generated Kotlin bindings are checked'
+  );
+  assert.match(
+    build.run,
+    /if \[ "\$complete" = 'true' \]; then[\s\S]*?gradle_args\+=\(-x buildRustCore\)/,
+    'buildRustCore is excluded only after every check passes'
+  );
+
+  const root = mkdtempSync(join(tmpdir(), 'android-rust-cache-'));
+  try {
+    const androidDir = join(root, 'apps/mobile/android');
+    const moduleDir = join(root, 'apps/mobile/modules/kilo-ssh/android/src');
+    const ndkDir = join(root, 'ndk', '27.1.12297006');
+    const runnerTemp = join(root, 'runner-temp');
+    for (const directory of [androidDir, moduleDir, ndkDir, runnerTemp]) {
+      mkdirSync(directory, { recursive: true });
+    }
+    writeFileSync(
+      join(androidDir, 'gradle.properties'),
+      'reactNativeArchitectures= arm64-v8a,x86 \n'
+    );
+    const output = join(root, 'github-output');
+    writeFileSync(output, '');
+    const env = {
+      ...process.env,
+      ANDROID_NDK_HOME: ndkDir,
+      GITHUB_OUTPUT: output,
+      RUNNER_TEMP: runnerTemp,
+    };
+    const keyed = spawnSync('bash', ['-c', keyStep.run], { cwd: root, env, encoding: 'utf8' });
+    assert.equal(keyed.status, 0, keyed.stderr);
+    assert.equal(
+      readFileSync(output, 'utf8'),
+      'ndk=27.1.12297006\nabis=arm64-v8a,x86\nabis_key=arm64-v8a_x86\n',
+      'the key step reads the NDK version, trims the ABI list and emits a comma-free key segment'
+    );
+
+    rmSync(join(androidDir, 'gradle.properties'));
+    writeFileSync(output, '');
+    const defaulted = spawnSync('bash', ['-c', keyStep.run], { cwd: root, env, encoding: 'utf8' });
+    assert.equal(defaulted.status, 0, defaulted.stderr);
+    const defaultedOutput = readFileSync(output, 'utf8');
+    assert.match(
+      defaultedOutput,
+      /abis=armeabi-v7a,arm64-v8a,x86,x86_64/,
+      'a missing property falls back to the four packaged ABIs'
+    );
+    assert.match(
+      defaultedOutput,
+      /abis_key=armeabi-v7a_arm64-v8a_x86_x86_64/,
+      'the four-ABI cache key segment contains no commas (actions/cache rejects commas)'
+    );
+
+    const gradlew = join(androidDir, 'gradlew');
+    const argsLog = join(androidDir, 'args.log');
+    writeFileSync(
+      gradlew,
+      '#!/usr/bin/env bash\nprintf "%s\\n" "$*" > args.log\nmkdir -p app/build/outputs/apk/debug\n: > app/build/outputs/apk/debug/app-debug.apk\n'
+    );
+    chmodSync(gradlew, 0o755);
+    const jniDir = join(moduleDir, 'main/jniLibs');
+    const generatedDir = join(moduleDir, 'generated/java');
+    mkdirSync(join(jniDir, 'arm64-v8a'), { recursive: true });
+    mkdirSync(generatedDir, { recursive: true });
+    writeFileSync(join(jniDir, 'arm64-v8a/libssh_core.so'), 'so');
+    writeFileSync(join(generatedDir, 'Ssh.kt'), 'class Ssh');
+    const buildEnv = {
+      ...process.env,
+      RUST_CACHE_HIT: 'true',
+      RUST_ABIS: 'arm64-v8a',
+      RUST_NDK: '27.1.12297006',
+      RUNNER_TEMP: runnerTemp,
+    };
+    const runBuild = () =>
+      spawnSync('bash', ['-c', build.run], { cwd: root, env: buildEnv, encoding: 'utf8' });
+
+    const hit = runBuild();
+    assert.equal(hit.status, 0, hit.stderr);
+    assert.equal(
+      readFileSync(argsLog, 'utf8').trim(),
+      '--no-daemon app:assembleDebug -x buildRustCore',
+      'a complete cache hit skips the Rust task'
+    );
+
+    rmSync(join(jniDir, 'arm64-v8a/libssh_core.so'));
+    const missingLibrary = runBuild();
+    assert.equal(missingLibrary.status, 0, missingLibrary.stderr);
+    assert.equal(
+      readFileSync(argsLog, 'utf8').trim(),
+      '--no-daemon app:assembleDebug',
+      'a missing ABI library rebuilds Rust'
+    );
+
+    writeFileSync(join(jniDir, 'arm64-v8a/libssh_core.so'), 'so');
+    rmSync(join(generatedDir, 'Ssh.kt'));
+    const missingBindings = runBuild();
+    assert.equal(missingBindings.status, 0, missingBindings.stderr);
+    assert.equal(
+      readFileSync(argsLog, 'utf8').trim(),
+      '--no-daemon app:assembleDebug',
+      'missing generated Kotlin bindings rebuild Rust'
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 // The tRPC action gets the same guard as the harness SDK build action: a hit
 // proves the key, not the tree.
 test('the tRPC declarations action rebuilds a hit that misses an entry point', () => {
@@ -2357,7 +2606,7 @@ test('one trpc-checks job builds the declarations once and runs typecheck and li
   );
   assert.equal(
     job['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'ubuntu-latest') }}"
   );
   assert.equal(
     job.steps.filter(step => String(step.uses).startsWith('useblacksmith/checkout@')).length,
@@ -2885,7 +3134,7 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   );
   assert.equal(
     job['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'ubuntu-latest') }}"
   );
 });
 
@@ -2936,7 +3185,7 @@ test('test installs skip lifecycle scripts while kilo-extension keeps its postin
       name: 'kilo-extension',
       dir: 'apps/extension',
       suite: 'shard-1',
-      runner: 'blacksmith-4vcpu-ubuntu-2404',
+      runner: 'ubuntu-latest',
     }),
     false,
     'kilo-extension is never packed, so packed installs never need its postinstall'
@@ -3573,14 +3822,8 @@ test('packed cloud-agent-next rows keep wrapper files unique and singleton PG se
 
 test('workspace-tests sizes heavy rows on medium and the rest on default', () => {
   const step = ciJobs.changes.steps.find(candidate => candidate.id === 'workspaces');
-  assert.equal(
-    step.env.RUNNER_DEFAULT,
-    "${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}"
-  );
-  assert.equal(
-    step.env.RUNNER_MEDIUM,
-    "${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}"
-  );
+  assert.equal(step.env.RUNNER_DEFAULT, "${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}");
+  assert.equal(step.env.RUNNER_MEDIUM, "${{ vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest' }}");
   assert.match(
     step.run,
     /elif \(\$heavy \| index\(\$n\)\) != null then\s+\(\. \+ \{runner:\$med\}\)/,
@@ -3593,7 +3836,7 @@ test('workspace-tests sizes heavy rows on medium and the rest on default', () =>
   );
   assert.equal(
     ciJobs['workspace-tests']['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && ((matrix.workspace.fast == true && startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && ((matrix.workspace.fast == true && startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}"
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && ((matrix.workspace.fast == true && startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && ((matrix.workspace.fast == true && startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}"
   );
 });
 
@@ -3699,6 +3942,7 @@ const scriptSuiteInputs = [
   'apps/ai-gateway/scripts/dev.sh',
   'apps/web/next.config.mjs',
   'apps/web/next.config.test.mjs',
+  'packages/web-shared/sentry-next-config.mjs',
   'apps/web/src/app/api/gateway/route.ts',
   'apps/ai-gateway/src/app/api/v1/models/route.ts',
   'apps/web/src/lib/load-env.ts',
@@ -3807,7 +4051,7 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   assert.equal(scriptJob.name, 'test-scripts (${{ matrix.shard }}/4)');
   assert.equal(
     scriptJob['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'ubuntu-latest') }}"
   );
   assert.equal(dbJob.if, "needs.changes.outputs.test_scripts_db_suites != '[]'");
   assert.equal(dbJob.strategy['fail-fast'], false);
@@ -3879,7 +4123,7 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   );
   assert.equal(
     dbJob['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'ubuntu-latest') }}"
   );
   for (const service of ['postgres', 'redis', 'redis-http']) {
     assert.match(
@@ -4548,7 +4792,8 @@ test('the extension verify job installs the closure its steps read', () => {
 // The Chrome bundle resolves the extension and the workspace packages it
 // imports, so each shard installs that closure and the root project. Four
 // shards cut the single-worker suite's wall time; the shard count must match
-// the `--shard=$SHARD/4` command.
+// the `--shard=$SHARD/4` command and PWTEST_SHARD_WEIGHTS must carry one
+// positive integer weight per shard (Playwright fails closed on a mismatch).
 test('the Chrome e2e shards install the extension closure and run four shards', () => {
   const job = workflows['extension-ci.yml'].jobs['e2e-chrome-shard'];
   assert.equal(
@@ -4558,9 +4803,16 @@ test('the Chrome e2e shards install the extension closure and run four shards', 
   );
   assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3, 4], 'four shards run');
   assert.equal(job.name, 'e2e-chrome (${{ matrix.shard }}/4)');
-  assert.equal(job['runs-on'], "${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}");
+  assert.equal(job['runs-on'], "${{ vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest' }}");
   const run = job.steps.find(step => step.name === 'Run Chrome e2e shard');
   assert.equal(run.env.SHARD, '${{ matrix.shard }}');
+  assert.equal(run.env.PWTEST_SHARD_WEIGHTS, '9:12:9:11');
+  const weights = run.env.PWTEST_SHARD_WEIGHTS.split(':');
+  assert.equal(weights.length, job.strategy.matrix.shard.length, 'one weight per shard');
+  assert.ok(
+    weights.every(weight => /^[1-9]\d*$/.test(weight)),
+    'every shard weight is a positive integer'
+  );
   assert.match(run.run, /"--shard=\$SHARD\/4"/);
 });
 
@@ -4616,7 +4868,7 @@ test('the shared Postgres job selects each suite from its own paths and database
   );
   assert.equal(
     job['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}",
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest') }}",
     'both suites share the canonical warm pool with the medium Blacksmith fallback'
   );
   const postgresImage = String(job.services.postgres.image);
@@ -4861,7 +5113,7 @@ test('the shared Postgres job selects each suite from its own paths and database
     postgresScenario({
       sessionSync: 'true',
       autoRouting: 'false',
-      runner: 'blacksmith-4vcpu-ubuntu-2404',
+      runner: 'ubuntu-latest',
       warmLabels: false,
     }),
     {
@@ -4882,7 +5134,7 @@ test('the shared Postgres job selects each suite from its own paths and database
     postgresScenario({
       sessionSync: 'false',
       autoRouting: 'true',
-      runner: 'blacksmith-4vcpu-ubuntu-2404',
+      runner: 'ubuntu-latest',
       warmLabels: false,
     }),
     {
@@ -6642,7 +6894,7 @@ const wiringInstall =
 test('the ci-wiring job installs its closure in one pass', () => {
   assert.equal(
     ciJobs['ci-wiring']['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}",
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest') }}",
     'ci-wiring runs on the 21 GiB warm pool with the medium Blacksmith fallback'
   );
   const steps = ciJobs['ci-wiring'].steps;
@@ -7931,7 +8183,7 @@ test('a run step before checkout does not inherit a working directory inside the
 
 test('mobile-ssh-rust runs on the large runner and caches its cargo target tree', () => {
   const job = ciJobs['mobile-ssh-rust'];
-  assert.equal(job['runs-on'], "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}");
+  assert.equal(job['runs-on'], "${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-latest' }}");
   const targetCache = job.steps.find(
     step =>
       String(step.uses).startsWith('actions/cache@') &&
@@ -8815,7 +9067,7 @@ test('Blacksmith keeps its Node cache before setup', () => {
     [
       'workspace-tests',
       ciJobContext({
-        runner: 'blacksmith-4vcpu-ubuntu-2404',
+        runner: 'ubuntu-latest',
         event: 'pull_request',
         workspace: { name: 'cloudflare-sts', suite: 'mint' },
         steps: {
@@ -8828,7 +9080,7 @@ test('Blacksmith keeps its Node cache before setup', () => {
     [
       'typecheck-groups',
       ciJobContext({
-        runner: 'blacksmith-8vcpu-ubuntu-2404',
+        runner: 'ubuntu-latest',
         event: 'pull_request',
         group: 'packages',
         steps: {
@@ -8841,7 +9093,7 @@ test('Blacksmith keeps its Node cache before setup', () => {
     [
       'lint-groups',
       ciJobContext({
-        runner: 'blacksmith-4vcpu-ubuntu-2404',
+        runner: 'ubuntu-latest',
         event: 'pull_request',
         group: 'packages',
         steps: {
@@ -8854,7 +9106,7 @@ test('Blacksmith keeps its Node cache before setup', () => {
     [
       'trpc-checks',
       ciJobContext({
-        runner: 'blacksmith-8vcpu-ubuntu-2404',
+        runner: 'ubuntu-latest',
         event: 'pull_request',
         needsChanges: { typecheck_groups: '["trpc"]', lint_groups: '["trpc"]' },
         steps: {
@@ -8899,7 +9151,7 @@ test('Blacksmith keeps its Node cache before setup', () => {
 test('Blacksmith keeps the pnpm setup for the delegated extension row', () => {
   const job = ciJobs['workspace-tests'];
   const context = ciJobContext({
-    runner: 'blacksmith-4vcpu-ubuntu-2404',
+    runner: 'ubuntu-latest',
     event: 'pull_request',
     workspace: { name: 'kilo-extension', suite: 'shard-1' },
     steps: { check_cache: { outputs: { 'cache-hit': '' } } },
@@ -8915,7 +9167,7 @@ test('Blacksmith keeps the pnpm setup for the delegated extension row', () => {
 });
 
 test('Blacksmith executes the base step order for every job on hit and miss', () => {
-  const runner = 'blacksmith-8vcpu-ubuntu-2404';
+  const runner = 'ubuntu-latest';
   const trpcNeeds = { typecheck_groups: '["trpc"]', lint_groups: '["trpc"]' };
   const cases = [
     {
@@ -9958,6 +10210,17 @@ test('setup-smoke isolates issue commenting from PR-executing code', () => {
   );
 });
 
+test('setup-smoke checkout disables the Blacksmith v1 mirror refresh', () => {
+  const checkout = setupSmoke.jobs['setup-smoke'].steps.find(step =>
+    String(step.uses ?? '').includes('useblacksmith/checkout@')
+  );
+  assert.ok(checkout, 'useblacksmith/checkout step must exist');
+  assert.equal(checkout.env?.BLACKSMITH_VM_ID, '');
+  assert.equal(checkout.with?.lfs, undefined);
+  assert.equal(setupSmoke.jobs['setup-smoke'].env?.CI_VERIFY_LFS_POINTER, '1');
+  assert.equal(checkout.with?.['persist-credentials'], false);
+});
+
 test('no workflow or composite action interpolates expressions directly into run scripts', () => {
   const offenders = [];
   const workflowDir = new URL('../.github/workflows/', import.meta.url);
@@ -10087,10 +10350,10 @@ test('packed commands and install filters match the legacy workflow steps', () =
     assert.ok(
       SPECIAL_SUITES[name] !== undefined ||
         !isPackable(
-          { name, dir: 'x/x', runner: 'blacksmith-4vcpu-ubuntu-2404' },
+          { name, dir: 'x/x', runner: 'ubuntu-latest' },
           {
-            runnerMedium: 'blacksmith-4vcpu-ubuntu-2404',
-            runnerDefault: 'blacksmith-2vcpu-ubuntu-2404',
+            runnerMedium: 'ubuntu-latest',
+            runnerDefault: 'ubuntu-latest',
             // The heartbeat step belongs to this job in this mode, and its
             // owner is unpackable then (it packs only when the step is
             // delegated to the script DB job).
@@ -10140,6 +10403,27 @@ test('cache restore and save slots cover exactly the supported bin width', () =>
       `\${{ steps.packed_run.outputs.${bin} }}`,
       `workspace-tests declares the ${bin} receipt`
     );
+});
+
+test('check-md-table-padding sparse-checks out every markdown file without blobs', () => {
+  const workflow = loadWorkflow(
+    readFileSync(
+      new URL('../.github/workflows/check-md-table-padding.yml', import.meta.url),
+      'utf8'
+    )
+  );
+  const checkouts = workflow.jobs.check.steps.filter(step =>
+    String(step.uses ?? '').includes('/checkout@')
+  );
+  assert.equal(checkouts.length, 1);
+  const checkout = checkouts[0];
+  assert.equal(checkout.with.ref, '${{ github.event.pull_request.head.sha || github.sha }}');
+  assert.equal(checkout.with.filter, 'blob:none');
+  assert.equal(checkout.with['sparse-checkout-cone-mode'], false);
+  assert.equal(
+    checkout.with['sparse-checkout'],
+    '/*.md\n/**/*.md\n/.nvmrc\n/script/check-md-table-padding.ts\n'
+  );
 });
 
 test('selected workspace skips and missing bin receipts fail the required check', () => {

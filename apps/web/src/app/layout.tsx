@@ -1,3 +1,4 @@
+import React from 'react';
 import type { Metadata, Viewport } from 'next';
 import { Inter, Roboto_Mono, JetBrains_Mono } from 'next/font/google';
 import Script from 'next/script';
@@ -126,7 +127,7 @@ export default async function RootLayout({
         )}
 
         {process.env.NEXT_PUBLIC_IMPACT_UTT_ID && (
-          <Script id="impact-utt" src="/api/marketing-tags/impact" strategy="beforeInteractive" />
+          <Script id="impact-utt" src="/api/marketing-tags/impact" strategy="afterInteractive" />
         )}
       </body>
     </html>

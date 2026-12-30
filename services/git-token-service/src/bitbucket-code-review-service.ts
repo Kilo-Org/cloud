@@ -910,7 +910,9 @@ export class BitbucketCodeReviewService {
       return { success: false, reason: 'invalid_request' };
     }
 
-    const authorized = await this.authorizeWorkspace(parsed.data);
+    const authorized = await this.authorizeWorkspace(parsed.data, {
+      allowDisconnectingWebhookCleanup: true,
+    });
     if (!authorized.success) return authorized;
 
     try {
@@ -962,14 +964,19 @@ export class BitbucketCodeReviewService {
   }
 
   private async authorizeWorkspace(
-    target: BitbucketWorkspaceTarget
+    target: BitbucketWorkspaceTarget,
+    options: { allowDisconnectingWebhookCleanup?: boolean } = {}
   ): Promise<
     | { success: true; workspace: AuthorizedWorkspace }
     | { success: false; reason: BitbucketCodeReviewFailureReason }
   > {
     let authorization: BitbucketWorkspaceAccessTokenAuthorizationResult;
     try {
-      authorization = await this.authorizationService.getAuthorization(target.owner);
+      authorization = await this.authorizationService.getAuthorization(
+        options.allowDisconnectingWebhookCleanup === true
+          ? { ...target.owner, allowDisconnectingWebhookCleanup: true }
+          : target.owner
+      );
     } catch {
       return { success: false, reason: 'temporarily_unavailable' };
     }

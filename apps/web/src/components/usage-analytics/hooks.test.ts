@@ -294,6 +294,45 @@ describe('useLoadUsageExport', () => {
     expect(mockResolveOrgUsersQueryOptions).not.toHaveBeenCalled();
     expect(mockQueryClient.query).toHaveBeenCalledTimes(1);
   });
+
+  it('reuses inline table user labels and omits them from the follow-up lookup', async () => {
+    const rows = [
+      { dimensions: { user: 'inline-user' } },
+      { dimensions: { user: 'missing-user' } },
+    ];
+    const inlineUsers = [{ id: 'inline-user', name: 'Inline', email: 'inline@example.test' }];
+    const resolvedUsers = [{ id: 'missing-user', name: 'Missing', email: 'missing@example.test' }];
+    mockQueryClient.query
+      .mockResolvedValueOnce({ rows, users: inlineUsers })
+      .mockResolvedValueOnce({ users: resolvedUsers });
+    const args = exportArgs();
+
+    await expect(useLoadUsageExport(args)()).resolves.toEqual({
+      rows,
+      users: [...inlineUsers, ...resolvedUsers],
+    });
+
+    expect(mockResolveOrgUsersQueryOptions).toHaveBeenCalledTimes(1);
+    expect(mockResolveOrgUsersQueryOptions).toHaveBeenCalledWith(
+      { organizationIds: ['org-1'], userIds: ['missing-user'] },
+      USAGE_TRPC_OPTIONS
+    );
+  });
+
+  it('omits the follow-up lookup when inline table labels cover every user', async () => {
+    const rows = [{ dimensions: { user: 'inline-a' } }, { dimensions: { user: 'inline-b' } }];
+    const inlineUsers = [
+      { id: 'inline-a', name: 'Inline A', email: 'inline-a@example.test' },
+      { id: 'inline-b', name: 'Inline B', email: 'inline-b@example.test' },
+    ];
+    mockQueryClient.query.mockResolvedValueOnce({ rows, users: inlineUsers });
+    const args = exportArgs();
+
+    await expect(useLoadUsageExport(args)()).resolves.toEqual({ rows, users: inlineUsers });
+
+    expect(mockResolveOrgUsersQueryOptions).not.toHaveBeenCalled();
+    expect(mockQueryClient.query).toHaveBeenCalledTimes(1);
+  });
 });
 
 type PersonalPrefetchArgs = Parameters<typeof personalUsageQueryInputs>[0];

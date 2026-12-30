@@ -5487,6 +5487,7 @@
     "triggers": {
       "title": "Gatilhos e webhooks",
       "subtitle": "Automatize execuções do Cloud Agent a partir de uma chamada de webhook ou de um agendamento.",
+      "capped": "Mostrando os gatilhos mais recentes.",
       "new": "Novo gatilho",
       "create": "Criar gatilho",
       "emptyTitle": "Ainda não há gatilhos",

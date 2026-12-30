@@ -49,12 +49,32 @@ const PROFILE_STACK_QUERY_PREFIXES: readonly (readonly unknown[])[] = [
   [['webhookTriggers']],
 ];
 
+/**
+ * Infinite queries and coalesced security reads owned by nested screens, kept
+ * out of the layout's prefix invalidation so a foreground regain does not
+ * refetch every retained page. They stay in the layout's recovery scope.
+ */
+const PROFILE_FOREGROUND_REFRESH_EXCLUDE: readonly (readonly unknown[])[] = [
+  [['user', 'getNotificationHistory']],
+  [['user', 'getCreditDeductionHistory']],
+  [['user', 'getCreditPurchaseHistory']],
+  [['user', 'invoicesPage']],
+  [['organizations', 'creditTransactionsPage']],
+  [['organizations', 'invoicesPage']],
+  [['organizations', 'groups', 'searchMembers']],
+  [['organizations', 'securityAgent']],
+  [['kiloPass', 'getBillingHistory']],
+  [['kiloPass', 'getCreditHistory']],
+];
+
 export default function ProfileLayout() {
   // The security lifecycle owns coalesced securityAgent refreshes, so they are
-  // not refreshed here. The user and organizations prefixes stay: the profile
-  // tree renders reads under them (auth providers, credits, profile links,
-  // passkeys, notification preferences and organization screens) that declare
-  // no foreground refresh of their own.
+  // not refreshed here. Infinite queries under these prefixes reconcile
+  // their own page one on foreground and focus regain, so they are excluded
+  // too. The user and organizations prefixes stay: the profile tree renders
+  // reads under them (auth providers, credits, profile links, passkeys,
+  // notification preferences and organization screens) that declare no
+  // foreground refresh of their own.
   useRouteForegroundRefresh(
     [
       [['user']],
@@ -64,16 +84,7 @@ export default function ProfileLayout() {
       [['agentProfiles']],
     ],
     {
-      // The credit-activity and invoice screens reconcile page one of their
-      // own infinite queries on foreground and focus regain. Leaving those
-      // page queries out of this prefix invalidation keeps each reconcile from
-      // joining a full multi-page refetch, while their parent prefixes stay in
-      // the recovery scope.
-      excludeQueryKeys: [
-        [['organizations', 'creditTransactionsPage']],
-        [['organizations', 'invoicesPage']],
-        [['user', 'invoicesPage']],
-      ],
+      excludeQueryKeys: PROFILE_FOREGROUND_REFRESH_EXCLUDE,
     }
   );
   // A render throw anywhere in the stack degrades to the tab's own retryable

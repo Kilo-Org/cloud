@@ -1,10 +1,12 @@
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
+import { type ReactNode, useMemo } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
 import { Text } from '@/components/ui/text';
 
 import { SuggestToolCardBody } from './suggest-tool-card';
+import { ToolErrorText } from './tool-cards/tool-error-text';
 import { getToolFileAttachments, getToolImageAttachments } from './tool-card-attachments';
 import { ToolCardFileAttachments } from './tool-card-file-attachments';
 import { ToolCardImageAttachments } from './tool-card-image-attachments';
@@ -22,18 +24,28 @@ import {
   WebSearchToolCardBody,
   WriteToolCardBody,
 } from './tool-cards';
+import { type ReadFileDisplay } from './read-tool-markdown';
 import { type ResultRowsModel, type TodoListModel } from './tool-list-model';
+import { buildToolPatchModel, type ToolPatchModel } from './tool-patch-model';
+import { ToolPatchPreview } from './tool-patch-preview';
 import { resolveToolPresentationKind } from './tool-presentation';
 
 function renderToolBody(
   part: ToolPart,
-  resultModel?: ResultRowsModel,
-  todoModel?: TodoListModel | null
-): React.ReactNode {
+  {
+    resultModel,
+    readDisplay,
+    todoModel,
+  }: {
+    resultModel?: ResultRowsModel;
+    readDisplay?: ReadFileDisplay | null;
+    todoModel?: TodoListModel | null;
+  }
+): ReactNode {
   const kind = resolveToolPresentationKind(part.tool);
   switch (kind) {
     case 'read': {
-      return <ReadToolCardBody part={part} />;
+      return <ReadToolCardBody part={part} readDisplay={readDisplay} />;
     }
     case 'edit': {
       return <EditToolCardBody part={part} />;
@@ -82,18 +94,82 @@ function renderToolBody(
 export function ToolPartDetailBody({
   part,
   resultModel,
+  readDisplay,
   todoModel,
   imageFailed,
   onImageError,
+  previewNotice,
+  patchModel,
 }: Readonly<{
   part: ToolPart;
   resultModel?: ResultRowsModel;
+  readDisplay?: ReadFileDisplay | null;
   todoModel?: TodoListModel | null;
   imageFailed?: boolean;
   onImageError?: (uri: string) => void;
+  /** Sheet-level notice rendered above the patch list header. */
+  previewNotice?: ReactNode;
+  /** Pre-parsed patch model supplied by the sheet to avoid parsing twice. */
+  patchModel?: ToolPatchModel | null;
 }>) {
   const { t } = useTranslation();
   const status = part.state.status;
+  const resolvedPatchModel = useMemo(
+    () => (patchModel === undefined ? buildToolPatchModel(part) : patchModel),
+    [part, patchModel]
+  );
+  const header = useMemo(() => {
+    if (!resolvedPatchModel) {
+      return undefined;
+    }
+    const hasStatus = status === 'pending' || status === 'running';
+    const hasImages = getToolImageAttachments(part).length > 0;
+    const hasFiles = getToolFileAttachments(part).length > 0;
+    if (!previewNotice && !hasStatus && !hasImages && !hasFiles) {
+      return undefined;
+    }
+    return (
+      <View className="gap-2">
+        {previewNotice}
+        {status === 'pending' ? (
+          <Text className="text-xs text-muted-foreground">{t('agentChat.partDetail.pending')}</Text>
+        ) : null}
+        {status === 'running' ? (
+          <Text className="text-xs text-muted-foreground">{t('agentChat.partDetail.running')}</Text>
+        ) : null}
+        {hasImages ? (
+          <ToolCardImageAttachments
+            part={part}
+            imageFailed={imageFailed}
+            onImageError={onImageError}
+          />
+        ) : null}
+        {hasFiles ? <ToolCardFileAttachments part={part} /> : null}
+      </View>
+    );
+  }, [resolvedPatchModel, previewNotice, status, part, imageFailed, onImageError, t]);
+  const previewError =
+    resolvedPatchModel && part.state.status === 'error' ? part.state.error : undefined;
+  const footer = useMemo(
+    () =>
+      previewError ? (
+        <View className="gap-2">
+          <ToolErrorText error={previewError} />
+        </View>
+      ) : null,
+    [previewError]
+  );
+
+  if (resolvedPatchModel) {
+    return (
+      <ToolPatchPreview
+        model={resolvedPatchModel}
+        partId={part.id}
+        header={header}
+        footer={footer}
+      />
+    );
+  }
 
   return (
     <View className="gap-2">
@@ -111,7 +187,7 @@ export function ToolPartDetailBody({
         />
       ) : null}
       {getToolFileAttachments(part).length > 0 ? <ToolCardFileAttachments part={part} /> : null}
-      {renderToolBody(part, resultModel, todoModel)}
+      {renderToolBody(part, { resultModel, readDisplay, todoModel })}
     </View>
   );
 }

@@ -677,6 +677,7 @@ describe('concurrent index migrations', () => {
     expect(indexedWork * 2).toBeLessThan(unindexedWork);
   });
 
+  // Canonical pure-suite global schema-diff guard: do not duplicate this check in per-migration tests.
   it('has no pending schema diff against the latest migration snapshot', async () => {
     const entries = readJournalEntries();
     const latest = entries.at(-1);

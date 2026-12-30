@@ -5586,6 +5586,7 @@
     "triggers": {
       "title": "Truicir agus crúcaí gréasáin",
       "subtitle": "Uathoibrigh ritheanna Cloud Agent ó ghlao crúca gréasáin nó ó sceideal.",
+      "capped": "Taispeántar na truicir is déanaí.",
       "new": "Truicear nua",
       "create": "Cruthaigh truicear",
       "emptyTitle": "Níl truicir ar bith ann fós",

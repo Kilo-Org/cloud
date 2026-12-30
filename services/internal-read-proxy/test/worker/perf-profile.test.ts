@@ -21,6 +21,7 @@ import { projectSentrySpans } from '../../src/perf-profile/traces';
 import { redactSensitive } from '../../src/upstream';
 import { queryAuditEvents } from './audit-events';
 import { fakeAuthDeps } from './fake-auth';
+import { createStsVerifier } from './workload-harness';
 
 const CONFIG = readConfig(env);
 const PPROF_TOKEN_NAME = 'IRP_CF_PPROF_READ_TOKEN';
@@ -40,41 +41,8 @@ const ENCODER = new TextEncoder();
 
 let JTI = crypto.randomUUID();
 
-type StsOverrides = {
-  workload?: string;
-  jti?: string;
-  expOffsetSeconds?: number;
-};
-
-function stsVerifier(overrides: StsOverrides = {}) {
-  const workload = overrides.workload ?? 'kwf-scanner';
-  const verify = vi.fn(async (_input: string, route: { scope: string }) => {
-    const now = Math.floor(Date.now() / 1000);
-    return {
-      ok: true as const,
-      issuerKind: 'sts',
-      credential: 'access_token',
-      caller: { kind: 'service' as const, workload },
-      claims: {
-        iss: 'http://localhost:8825',
-        aud: 'internal-read-proxy',
-        sub: `service:${workload}`,
-        client_id: workload,
-        jti: overrides.jti ?? JTI,
-        iat: now,
-        exp: now + (overrides.expOffsetSeconds ?? 300),
-        env: 'development' as const,
-        scope: route.scope,
-      },
-    };
-  });
-  return {
-    verify,
-    warm: vi.fn(),
-    checkBrowserSession: vi.fn(async () => ({ ok: true as const })),
-    checkUtsTokenRecord: vi.fn(async () => ({ ok: true as const })),
-    checkUtsPatRecord: vi.fn(async () => ({ ok: true as const })),
-  } as unknown as AuthDeps['verifier'];
+function stsVerifier(workload = 'kwf-scanner') {
+  return createStsVerifier({ workload, jti: () => JTI });
 }
 
 async function setup(
@@ -828,7 +796,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
 
   it('refuses other workloads, missing bearers, and invalid bodies before upstream execution', async () => {
     const fetchUpstream = vi.fn<typeof fetch>(async () => Response.json({}));
-    const wrongWorkload = await setup(fetchUpstream, stsVerifier({ workload: 'web' }));
+    const wrongWorkload = await setup(fetchUpstream, stsVerifier('web'));
     const refused = await wrongWorkload.post(PATHS.cloudflarePprof, REQUEST_BODY);
     expect(refused.status).toBe(401);
     expect(refused.body).toEqual({ status: 'unauthorized' });

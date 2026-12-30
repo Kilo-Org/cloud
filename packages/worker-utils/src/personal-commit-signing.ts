@@ -1,7 +1,7 @@
 import type { WorkerDb } from '@kilocode/db/client';
 import { organization_memberships, organizations } from '@kilocode/db/schema';
 import { and, eq, inArray } from 'drizzle-orm';
-import { liveOrganizationCondition } from './organization-membership.js';
+import { liveOrganizationCondition } from './organization-membership';
 
 /**
  * Rollout allowlist for personal GitHub commit signing, shared by the Web app

@@ -70,6 +70,13 @@ export async function capturePostHogBatch(events: readonly PostHogBatchEvent[]):
     featureFlagsRequestTimeoutMs: 2_000,
   });
 
+  // posthog-node 6 reports delivery failures on the client's `'error'` event
+  // instead of rejecting `flush()`. Capture it so callers still see failures.
+  let deliveryError: unknown;
+  const unsubscribe = client.on('error', error => {
+    deliveryError ??= error;
+  });
+
   try {
     for (const event of events) {
       client.capture(event);
@@ -78,6 +85,11 @@ export async function capturePostHogBatch(events: readonly PostHogBatchEvent[]):
   } finally {
     // Release the isolated client's resources without masking a flush error.
     await client.shutdown().catch(() => undefined);
+    unsubscribe();
+  }
+
+  if (deliveryError !== undefined) {
+    throw deliveryError;
   }
 }
 

@@ -7,8 +7,6 @@ import {
   createSessionAssociatedPr,
   displayablePullRequestCacheRowSql,
   isOpenOrDraftPullRequestSql,
-  sessionAssociatedPr,
-  sessionAssociatedPrRefresh,
   workspacePullRequestPriorityOrderSql,
   workspacePullRequestScopeSql,
   workspacePullRequestTenantSql,
@@ -85,23 +83,15 @@ describe('workspace pull request selection SQL', () => {
     }
   });
 
-  it('keeps the correlated mixed-tenant exports and raw refresh observations backward compatible', () => {
-    const correlated = dialect.sqlToQuery(
-      (sessionAssociatedPr as unknown as { _: { sql: SQL } })._.sql
-    );
-    expect(correlated.params).toEqual([1]);
-    expect(correlated.sql).toMatch(
-      /select\s+"cloud_agent_worktrees"\."git_url",\s+"cloud_agent_worktrees"\."git_branch"\s+from\s+"cloud_agent_worktrees"/i
-    );
-    expect(correlated.sql).toContain(
-      '"github_branch_pull_requests"."owned_by_organization_id" = "cli_sessions_v2"."organization_id"'
-    );
-    expect(correlated.sql).toContain(
-      '"github_branch_pull_requests"."owned_by_user_id" = "cli_sessions_v2"."kilo_user_id"'
-    );
-
+  it('keeps raw observations for refresh callers on joined session PR queries', () => {
     const refresh = dialect.sqlToQuery(
-      (sessionAssociatedPrRefresh as unknown as { _: { sql: SQL } })._.sql
+      (
+        createSessionAssociatedPr({
+          workspaceMatch: 'joined',
+          tenant: 'mixed',
+          rawObservations: true,
+        }) as unknown as { _: { sql: SQL } }
+      )._.sql
     );
     expect(refresh.params).toEqual([1]);
     expect(refresh.sql).toContain('"pr_head_sha", "pr_observations", "pr_last_synced_at"');

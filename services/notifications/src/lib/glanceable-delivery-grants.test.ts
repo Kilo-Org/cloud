@@ -55,7 +55,9 @@ function installDb() {
         where: () => {
           const rows = getTableName(table) === 'user_push_tokens' ? pushRows : activityRows;
           const result = Promise.resolve(rows);
-          return Object.assign(result, { orderBy: () => result });
+          return Object.assign(result, {
+            orderBy: () => Object.assign(result, { limit: () => result }),
+          });
         },
       }),
     }),

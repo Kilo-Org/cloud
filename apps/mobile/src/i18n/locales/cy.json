@@ -5685,6 +5685,7 @@
     "triggers": {
       "title": "Sbardunau a bachynnau gwe",
       "subtitle": "Awtomeiddio rhediadau Cloud Agent o alwad bachyn gwe neu o atodlen.",
+      "capped": "Yn dangos y sbardunau diweddaraf.",
       "new": "Sbardun newydd",
       "create": "Crëwch sbardun",
       "emptyTitle": "Dim sbardunau eto",

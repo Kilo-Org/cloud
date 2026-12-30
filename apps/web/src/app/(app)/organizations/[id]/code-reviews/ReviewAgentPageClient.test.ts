@@ -107,7 +107,11 @@ jest.mock('@/components/code-reviews/CodeReviewActionRequiredAlert', () => ({
   CodeReviewActionRequiredAlert: () => null,
 }));
 jest.mock('@/components/code-reviews/CodeReviewJobsCard', () => ({
-  CodeReviewJobsCard: () => createElement('div', { 'data-testid': 'jobs-panel' }),
+  CodeReviewJobsCard: ({ councilUiEnabled }: { councilUiEnabled?: boolean }) =>
+    createElement('div', {
+      'data-testid': 'jobs-panel',
+      'data-council-ui-enabled': String(Boolean(councilUiEnabled)),
+    }),
 }));
 jest.mock('@/components/code-reviews/ReviewMemoryPanel', () => ({
   ReviewMemoryPanel: () => createElement('div', { 'data-testid': 'memory-panel' }),
@@ -591,6 +595,18 @@ describe('ReviewAgentPageClient URL tab state', () => {
 
     expect(container.querySelector('[data-testid="jobs-panel"]')).not.toBeNull();
     expect(tab('Jobs').getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('passes the local-development council UI gate to the jobs panel', () => {
+    renderClient({
+      initialPlatform: 'github',
+      initialTab: 'jobs',
+      localCodeReviewDevelopmentEnabled: true,
+    });
+
+    const jobsPanel = container.querySelector('[data-testid="jobs-panel"]');
+    expect(jobsPanel).not.toBeNull();
+    expect(jobsPanel?.getAttribute('data-council-ui-enabled')).toBe('true');
   });
 
   it('loads every platform status so the inactive tab badges render on first paint', () => {

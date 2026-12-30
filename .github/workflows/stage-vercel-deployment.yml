@@ -57,8 +57,8 @@ jobs:
     # also applied here so the workflow cannot run outside the canonical repo
     # even if a caller skips its own guard.
     if: github.repository == 'Kilo-Org/cloud'
-    # Stays on Blacksmith: the LFS checkout (lfs: true) needs Git LFS, which the warm runner image does not install.
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    # Uses isolated KWF cold-spot VM with baked git-lfs (kilo-workflow#2827) and allowlisted NAT IP so lfs: true passes the Kilo-Org IP allow list.
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && 'kwf-gcp-spot-8vcpu' || (vars.RUNNER_LARGE_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 30
     # The Vercel OIDC policy names this environment; its branch policy keeps it to main.
     environment: ${{ format('{0}-vercel-{1}', inputs.target_environment, inputs.vercel_project) }}
@@ -103,6 +103,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Require deploy gate admission
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}

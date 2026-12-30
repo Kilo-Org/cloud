@@ -5289,6 +5289,7 @@
     "triggers": {
       "title": "Disparadores e webhooks",
       "subtitle": "Automatiza execucións de Cloud Agent a partir dunha chamada de webhook ou dunha programación.",
+      "capped": "Mostrando os disparadores máis recentes.",
       "new": "Novo disparador",
       "create": "Crear disparador",
       "emptyTitle": "Aínda non hai disparadores",

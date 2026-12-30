@@ -188,7 +188,11 @@ function defaultSizeTexts(node: Rendered, capped = false): string[] {
 function buttons(tree: Rendered): Record<string, unknown>[] {
   return collect(tree)
     .filter(node => node.kind === 'Button' && typeof node.props.onPress === 'function')
-    .map(node => (node.props.onPress as () => Record<string, unknown>)());
+    .map(node => {
+      const payload = (node.props.onPress as () => Record<string, unknown>)();
+      payload.openAppWhenRun = node.props.openAppWhenRun;
+      return payload;
+    });
 }
 
 // ── a vertical layout model ─────────────────────────────────────────────────
@@ -474,9 +478,13 @@ describe('needs input', () => {
       ['Migrate the billing webhooks', 121],
       ['Checked', 151],
     ]);
-    expect(buttons(tree)).toContainEqual(
-      expect.objectContaining({ pendingAction: 'approve', pendingApprovalKey: APPROVAL_KEY })
-    );
+  });
+
+  it.each(HOME_FAMILIES)('opens the app to approve the displayed request in %s', family => {
+    const tree = render(propsFor([PERMISSION]), family);
+    expect(buttons(tree).filter(press => press.pendingAction === 'approve')).toMatchObject([
+      { pendingApprovalKey: APPROVAL_KEY, openAppWhenRun: true },
+    ]);
   });
 
   it('places the medium card with two waiting rows', () => {

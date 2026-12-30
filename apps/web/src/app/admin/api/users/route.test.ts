@@ -173,6 +173,56 @@ describe('GET /admin/api/users', () => {
     }
   });
 
+  it('matches search on referral code via EXISTS without a separate pre-query', async () => {
+    const admin = await insertTestUser({
+      google_user_email: 'admin@admin.example',
+      is_admin: true,
+    });
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+    const owner = await insertTestUser({ google_user_email: 'owner@example.com' });
+    const unrelated = await insertTestUser({ google_user_email: 'unrelated@example.com' });
+    await db.insert(referral_codes).values({
+      kilo_user_id: owner.id,
+      code: 'EXACT-CODE',
+    });
+
+    const querySpy = jest.spyOn(pool, 'query');
+    try {
+      const response = await GET(
+        new NextRequest('https://example.test/admin/api/users?search=EXACT-CODE&limit=100')
+      );
+      const body = (await response.json()) as UsersApiResponse;
+
+      expect(response.status).toBe(200);
+      expect(body.users.map(user => user.id)).toEqual([owner.id]);
+      expect(body.users.some(user => user.id === unrelated.id)).toBe(false);
+      expect(body.pagination.total).toBe(1);
+
+      const capturedSql = (querySpy.mock.calls as unknown as unknown[][]).map(call => {
+        const first = call[0];
+        if (typeof first === 'string') return first;
+        if (first && typeof first === 'object' && 'text' in first) {
+          return String((first as { text?: unknown }).text ?? '');
+        }
+        return '';
+      });
+      expect(
+        capturedSql.some(
+          sqlText =>
+            /from\s+"?referral_codes"?/i.test(sqlText) &&
+            !/from\s+"?kilocode_users"?/i.test(sqlText)
+        )
+      ).toBe(false);
+      const userQueries = capturedSql.filter(sqlText => /from\s+"?kilocode_users"?/i.test(sqlText));
+      expect(userQueries).toHaveLength(1);
+      expect(userQueries[0]).toMatch(/count\(\*\)\s+over\(\)/i);
+      expect(userQueries[0]).toMatch(/exists\s*\(/i);
+      expect(userQueries[0]).toMatch(/from\s+"?referral_codes"?/i);
+    } finally {
+      querySpy.mockRestore();
+    }
+  });
+
   it('returns no users when notesSearch matches nothing', async () => {
     const admin = await insertTestUser({
       google_user_email: 'admin@admin.example',

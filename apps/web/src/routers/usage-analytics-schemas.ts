@@ -270,6 +270,8 @@ export const TimeseriesInputSchema = refineTimeseriesSpan(
   UsageAnalyticsFiltersSchema.extend({
     metric: MetricSchema,
     splitBy: DimensionSchema.optional(),
+    /** Resolve user labels for a `user` split; the dashboard resolves them separately. */
+    includeUserLabels: z.boolean().default(true),
   })
 );
 
@@ -279,9 +281,20 @@ const TimeseriesPointSchema = z.object({
   label: z.string().optional(),
 });
 
+const ResolvedUserSchema = z.object({
+  id: z.string(),
+  name: z.string().nullable(),
+  email: z.string().nullable(),
+});
+
 export const TimeseriesOutputSchema = z.object({
   timeseries: z.array(TimeseriesPointSchema),
   effectiveGranularity: GranularitySchema,
+});
+
+/** Usage analytics timeseries, with optional inline user labels for a `user` split. */
+export const UsageTimeseriesOutputSchema = TimeseriesOutputSchema.extend({
+  users: z.array(ResolvedUserSchema).optional(),
 });
 
 export const BreakdownInputSchema = UsageAnalyticsFiltersSchema.extend({
@@ -309,6 +322,8 @@ export const BreakdownOutputSchema = z.object({
 export const TableInputSchema = UsageAnalyticsFiltersSchema.extend({
   groupBy: z.array(DimensionSchema).max(3),
   limit: z.number().int().min(1).max(10_000).default(1000),
+  /** Resolve user labels when grouped by `user`; the dashboard resolves them separately. */
+  includeUserLabels: z.boolean().default(true),
 });
 
 const TableRowSchema = z.object({
@@ -326,6 +341,11 @@ const TableRowSchema = z.object({
 export const TableOutputSchema = z.object({
   rows: z.array(TableRowSchema),
   effectiveGranularity: GranularitySchema,
+});
+
+/** Usage analytics table rows, with optional inline user labels when grouped by `user`. */
+export const UsageTableOutputSchema = TableOutputSchema.extend({
+  users: z.array(ResolvedUserSchema).optional(),
 });
 
 /**
@@ -413,12 +433,6 @@ export const BenchmarkChargesOutputSchema = z.object({
   hasMorePools: z.boolean(),
 });
 export type BenchmarkChargesOutput = z.infer<typeof BenchmarkChargesOutputSchema>;
-
-const ResolvedUserSchema = z.object({
-  id: z.string(),
-  name: z.string().nullable(),
-  email: z.string().nullable(),
-});
 
 /**
  * One request for the widgets in the detailed usage dashboard that share the

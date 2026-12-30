@@ -1,10 +1,11 @@
 /* eslint-disable max-lines -- one follow-controller suite sharing the fake ActivityKit harness */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 import { GLANCEABLE_STALE_MS } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   SESSION_CARD_QUIET_AFTER_MS,
   sessionLiveActivityRelevance,
+  type SessionLiveActivityRow,
 } from '@kilocode/notifications/schemas';
 
 import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
@@ -30,6 +31,7 @@ import {
   _resetSessionFollowForTests,
   discoverSessionCards,
   dismissFinishedSessionCard,
+  dropFollowedSessions,
   endAllSessionCards,
   followedSessionCounts,
   followSession,
@@ -48,23 +50,27 @@ import {
 import { sessionCardStaleAfterSeconds } from './session-card-facts';
 import {
   _sessionCardPressKeysForTests,
+  _sessionCardSummaryCountForTests,
   beginSessionCardPress,
   renderSessionCardPress,
   SESSION_CARD_STALE_AFTER_SECONDS,
+  SESSION_CARD_SUMMARY_MAX_ENTRIES,
+  SESSION_CARD_SUMMARY_TTL_MS,
   type SessionActivity,
   sessionCardPressKey,
 } from './session-card-press';
 
 type Props = Record<string, unknown>;
+type FakeState = 'active' | 'stale' | 'ended' | 'dismissed';
 type FakeActivity = {
-  state: 'active' | 'stale' | 'ended' | 'dismissed';
+  state: FakeState;
   props: Props;
   getId: () => string;
-  getInfo: () => { id: string; state: FakeActivity['state'] };
-  getProps: () => Props;
-  getPushToken: ReturnType<typeof vi.fn>;
-  update: ReturnType<typeof vi.fn>;
-  end: ReturnType<typeof vi.fn>;
+  getInfo: Mock<() => { id: string; state: FakeState }>;
+  getProps: Mock<() => Props>;
+  getPushToken: Mock<() => Promise<string | null>>;
+  update: Mock<(next: Props) => Promise<void>>;
+  end: Mock<(policy: unknown, next?: Props) => Promise<void>>;
 };
 
 const mocks = vi.hoisted(() => ({
@@ -86,8 +92,8 @@ function fakeActivity(id: string, props: Props): FakeActivity {
     state: 'active',
     props,
     getId: () => id,
-    getInfo: () => ({ id, state: activity.state }),
-    getProps: () => activity.props,
+    getInfo: vi.fn(() => ({ id, state: activity.state })),
+    getProps: vi.fn(() => activity.props),
     getPushToken: vi.fn(async () => {
       await Promise.resolve();
       return `token-${id}`;
@@ -852,6 +858,197 @@ describe('syncFollowedSessionCards', () => {
 
     expect(card?.update).not.toHaveBeenCalled();
     expect(card?.end).not.toHaveBeenCalled();
+  });
+});
+
+/** A tray row that counts reads of its id, so a sync's scan cost is observable. */
+function countedRow(row: SessionLiveActivityRow, onId: () => void): SessionLiveActivityRow {
+  const copy = { ...row };
+  Object.defineProperty(copy, 'id', {
+    enumerable: true,
+    get() {
+      onId();
+      return row.id;
+    },
+  });
+  return copy;
+}
+
+describe('indexed tray sync and shared card summaries', () => {
+  it('indexes tray rows once and shares one native read with followedSessionCounts', () => {
+    const sessions = ['s1', 's2', 's3', 's4'];
+    const cards = sessions.map((id, index) => {
+      const permission = index === 1;
+      return fakeActivity(`native-${index}`, {
+        sessionId: id,
+        statusKind: permission ? 'needsInput' : 'running',
+        statusSince: RUNNING.statusUpdatedAt,
+        ...(permission ? { awaitingPermission: true, approvalKey: 'a' } : {}),
+      });
+    });
+    mocks.instances = cards;
+    discoverSessionCards();
+    for (const card of cards) {
+      card.getInfo.mockClear();
+      card.getProps.mockClear();
+    }
+    let idAccesses = 0;
+    const rows = [
+      ...sessions.map((id, index) =>
+        countedRow(
+          {
+            ...RUNNING,
+            id,
+            status: index === 1 ? 'permission' : 'busy',
+          },
+          () => {
+            idAccesses += 1;
+          }
+        )
+      ),
+      ...Array.from({ length: 20 }, (_, index) =>
+        countedRow({ ...RUNNING, id: `other-${index}` }, () => {
+          idAccesses += 1;
+        })
+      ),
+    ];
+
+    syncFollowedSessionCards(rows, NOW + 60_000);
+    const counts = followedSessionCounts();
+
+    // Every row id is read once while indexing, then once more when the matched
+    // card rebuilds its content; nothing scans the rows per followed card.
+    expect(idAccesses).toBe(rows.length + sessions.length);
+    for (const card of cards) {
+      expect(card.getInfo).toHaveBeenCalledTimes(1);
+      expect(card.getProps).toHaveBeenCalledTimes(1);
+    }
+    expect(counts).toEqual({
+      running: 3,
+      needsInput: 1,
+      needsApproval: 1,
+      idle: 0,
+      scheduled: 0,
+    });
+  });
+
+  it('keeps the first tray row for a duplicated session id', () => {
+    followSession(RUNNING, CTX, NOW);
+    const [card] = mocks.instances;
+    if (card === undefined) {
+      throw new Error('expected a card');
+    }
+    const rows = [
+      { ...RUNNING, status: 'permission', statusUpdatedAt: '2026-10-12T10:02:00.000Z' },
+      { ...RUNNING, status: 'idle', statusUpdatedAt: '2026-10-12T10:03:00.000Z' },
+    ];
+
+    syncFollowedSessionCards(rows, NOW + 60_000);
+
+    expect(card.end).not.toHaveBeenCalled();
+    expect(isSessionFollowed('session-1')).toBe(true);
+    expect(card.update).toHaveBeenCalledWith(
+      expect.objectContaining({ statusKind: 'needsInput' }),
+      expect.anything(),
+      expect.anything()
+    );
+  });
+
+  it('re-reads a card only when its cached summary is stale', () => {
+    const card = fakeActivity('native-1', { sessionId: 's1', statusKind: 'running' });
+    mocks.instances = [card];
+    discoverSessionCards();
+    card.getInfo.mockClear();
+    card.getProps.mockClear();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      expect(followedSessionCounts().running).toBe(1);
+      expect(card.getInfo).toHaveBeenCalledTimes(1);
+      expect(card.getProps).toHaveBeenCalledTimes(1);
+
+      card.props = { ...card.props, statusKind: 'idle' };
+      now.mockReturnValue(1_000_000 + SESSION_CARD_SUMMARY_TTL_MS - 1);
+      expect(followedSessionCounts().running).toBe(1);
+      expect(card.getInfo).toHaveBeenCalledTimes(1);
+
+      now.mockReturnValue(1_000_000 + SESSION_CARD_SUMMARY_TTL_MS);
+      expect(followedSessionCounts()).toMatchObject({ running: 0, idle: 1 });
+      expect(card.getInfo).toHaveBeenCalledTimes(2);
+      expect(card.getProps).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('bounds the summary cache by evicting the oldest entries', () => {
+    const activities = Array.from({ length: SESSION_CARD_SUMMARY_MAX_ENTRIES + 2 }, (_, index) =>
+      fakeActivity(`native-${index}`, { sessionId: `s-${index}`, statusKind: 'running' })
+    );
+    mocks.instances = activities;
+
+    discoverSessionCards();
+
+    expect(_sessionCardSummaryCountForTests()).toBe(SESSION_CARD_SUMMARY_MAX_ENTRIES);
+  });
+
+  it('invalidates summaries when cards leave the followed set or end', () => {
+    const card = { sessionId: 's1', statusKind: 'running' };
+    mocks.instances = [fakeActivity('native-1', card)];
+    discoverSessionCards();
+    expect(_sessionCardSummaryCountForTests()).toBe(1);
+    unfollowSession('s1');
+    expect(_sessionCardSummaryCountForTests()).toBe(0);
+
+    mocks.instances = [fakeActivity('native-2', card)];
+    discoverSessionCards();
+    expect(_sessionCardSummaryCountForTests()).toBe(1);
+    dropFollowedSessions(['s1']);
+    expect(_sessionCardSummaryCountForTests()).toBe(0);
+
+    mocks.instances = [fakeActivity('native-3', card)];
+    discoverSessionCards();
+    expect(_sessionCardSummaryCountForTests()).toBe(1);
+    mocks.instances = [];
+    discoverSessionCards();
+    expect(_sessionCardSummaryCountForTests()).toBe(0);
+
+    mocks.instances = [fakeActivity('native-4', card)];
+    discoverSessionCards();
+    expect(_sessionCardSummaryCountForTests()).toBe(1);
+    endAllSessionCards();
+    expect(_sessionCardSummaryCountForTests()).toBe(0);
+
+    mocks.instances = [fakeActivity('native-5', { sessionId: 's1', statusKind: 'failed' })];
+    discoverSessionCards();
+    expect(_sessionCardSummaryCountForTests()).toBe(1);
+    dismissFinishedSessionCard('s1');
+    expect(_sessionCardSummaryCountForTests()).toBe(0);
+  });
+
+  it('reflects a locally rendered press in counts without another native read', async () => {
+    const card = fakeActivity('native-1', {
+      sessionId: 's1',
+      statusKind: 'needsInput',
+      awaitingPermission: true,
+      approvalKey: 'a',
+    });
+    mocks.instances = [card];
+    discoverSessionCards();
+    card.getInfo.mockClear();
+    card.getProps.mockClear();
+    const key = sessionCardPressKey('s1', 'a');
+
+    await renderSessionCardPress(card as unknown as SessionActivity, key, true);
+
+    expect(followedSessionCounts()).toEqual({
+      running: 0,
+      needsInput: 1,
+      needsApproval: 0,
+      idle: 0,
+      scheduled: 0,
+    });
+    expect(card.getInfo).toHaveBeenCalledTimes(1);
+    expect(card.getProps).toHaveBeenCalledTimes(1);
   });
 });
 

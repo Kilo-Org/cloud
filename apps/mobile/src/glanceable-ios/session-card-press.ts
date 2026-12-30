@@ -45,6 +45,103 @@ export function readSessionCards(includeEnded: boolean): SessionActivity[] | nul
   }
 }
 
+/**
+ * The native facts the follow controller needs for each card's counts, plus
+ * whether the card is live. A sync reads these once and the aggregate card
+ * reuses them instead of calling into ActivityKit again for the same refresh.
+ */
+export type SessionCardStatusSummary = {
+  readonly live: boolean;
+  readonly statusKind: SessionLiveActivityProps['statusKind'];
+  readonly awaitingPermission: boolean;
+};
+
+type SessionCardSummaryEntry = {
+  readonly summary: SessionCardStatusSummary;
+  readonly readAt: number;
+};
+
+/** Bound the cache so cards from past launches cannot accumulate. */
+export const SESSION_CARD_SUMMARY_MAX_ENTRIES = 64;
+/** Short window so native changes made outside JavaScript are seen promptly. */
+export const SESSION_CARD_SUMMARY_TTL_MS = 1_000;
+
+const summaries = new Map<SessionActivity, SessionCardSummaryEntry>();
+
+function isSummaryFresh(entry: SessionCardSummaryEntry, now: number): boolean {
+  const age = now - entry.readAt;
+  return age >= 0 && age < SESSION_CARD_SUMMARY_TTL_MS;
+}
+
+/** Summarize one card from props already read locally. */
+export function summarizeSessionCard(
+  props: SessionLiveActivityProps | null | undefined,
+  live: boolean
+): SessionCardStatusSummary {
+  return {
+    live,
+    statusKind: props?.statusKind,
+    awaitingPermission: props?.awaitingPermission === true,
+  };
+}
+
+/** Remember a summary for a card whose props this process just read or drew. */
+export function recordSessionCardSummary(
+  activity: SessionActivity,
+  summary: SessionCardStatusSummary,
+  now: number = Date.now()
+): void {
+  summaries.delete(activity);
+  summaries.set(activity, { summary, readAt: now });
+  while (summaries.size > SESSION_CARD_SUMMARY_MAX_ENTRIES) {
+    const oldest = summaries.keys().next().value;
+    if (oldest === undefined) {
+      return;
+    }
+    summaries.delete(oldest);
+  }
+}
+
+/**
+ * Read a card's native state and props once and remember its summary. The
+ * caller gets the props from the same read, so a sync does not read the card
+ * twice.
+ */
+export function refreshSessionCardSummary(activity: SessionActivity, now: number = Date.now()) {
+  const props = activity.getProps() ?? null;
+  const { state } = activity.getInfo();
+  const summary = summarizeSessionCard(props, state === 'active' || state === 'stale');
+  recordSessionCardSummary(activity, summary, now);
+  return { props, summary };
+}
+
+/** The card's cached summary when fresh, otherwise one native refresh. */
+export function readSessionCardSummary(
+  activity: SessionActivity,
+  now: number = Date.now()
+): SessionCardStatusSummary {
+  const entry = summaries.get(activity);
+  if (entry !== undefined && isSummaryFresh(entry, now)) {
+    return entry.summary;
+  }
+  return refreshSessionCardSummary(activity, now).summary;
+}
+
+/** Forget one card's summary when it leaves the followed set or ends. */
+export function invalidateSessionCardSummary(activity: SessionActivity): void {
+  summaries.delete(activity);
+}
+
+/** Forget every summary at teardown and in tests. */
+export function clearSessionCardSummaries(): void {
+  summaries.clear();
+}
+
+/** The number of cached summaries, so a test can prove the cache stays bounded. */
+export function _sessionCardSummaryCountForTests(): number {
+  return summaries.size;
+}
+
 /** The card's place among this app's cards: its band, then the newer state change. */
 export function sessionCardRelevance(
   props: Pick<SessionLiveActivityProps, 'statusKind' | 'statusSince'>
@@ -181,7 +278,7 @@ export async function renderSessionCardPress(
   key: SessionCardPressKey,
   answered = false
 ): Promise<void> {
-  const current = activity.getProps();
+  const { props: current, summary } = refreshSessionCardSummary(activity);
   if (current?.sessionId === undefined || current.statusKind === undefined) {
     return;
   }
@@ -195,6 +292,7 @@ export async function renderSessionCardPress(
     ...(answered ? { awaitingPermission: false, approvalKey: null } : {}),
     ...cardPressProps(presses.getSnapshot().states.get(key)),
   };
+  recordSessionCardSummary(activity, summarizeSessionCard(next, summary.live));
   await settleCardWork(
     activity.update(next, SESSION_CARD_STALE_AFTER_SECONDS, sessionCardRelevance(next))
   );

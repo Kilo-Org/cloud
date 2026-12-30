@@ -6,6 +6,7 @@ import {
   type GlanceableAgentsSnapshot,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import {
   confirmGlanceableOrgMembership,
@@ -2737,6 +2738,13 @@ describe('runGlanceableBackgroundRefresh', () => {
     });
   }
 
+  function useMockPersistStore() {
+    _setSecureStoreForTests({
+      getItemAsync: mocks.getItemAsync,
+      setItemAsync: mocks.setItemAsync,
+    });
+  }
+
   function registerRefreshSink() {
     _setGlanceableSinksLoaderForTests(() => undefined);
     const sink = makeFakeSink();
@@ -2755,6 +2763,181 @@ describe('runGlanceableBackgroundRefresh', () => {
       unregisterGlanceableSink(sink);
     }
   }
+
+  it('reuses the restored signed-in scope without repeating either identity hint read', async () => {
+    _resetGlanceablePersistForTests();
+    useMockPersistStore();
+    _setGlanceableSinksLoaderForTests(() => undefined);
+    const sink = makeFakeSink();
+    registerGlanceableSink(sink);
+    let activeUserReads = 0;
+    let organizationReads = 0;
+    mocks.getItemAsync.mockImplementation((key: string) => {
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return WIDGET_STORE_CLASS_MARKER.value;
+      }
+      if (key === ACTIVE_USER_ID_KEY) {
+        activeUserReads += 1;
+        return 'u1';
+      }
+      if (key === ORGANIZATION_STORAGE_KEY) {
+        organizationReads += 1;
+        return 'org-9';
+      }
+      return null;
+    });
+    mocks.activeSessionsList.mockResolvedValue({
+      sessions: [{ id: 'ses_run', status: 'busy' }],
+    });
+
+    try {
+      const result = await runGlanceableBackgroundRefresh();
+
+      expect(result).toBe(SUCCESS);
+      expect(activeUserReads).toBe(1);
+      expect(organizationReads).toBe(1);
+      expect(mocks.activeSessionsList).toHaveBeenCalledWith(
+        expect.objectContaining({ organizationId: 'org-9', includeCloudAgentSessions: true })
+      );
+      expect(sink.surface.context).toEqual({ userId: 'u1', organizationId: 'org-9' });
+    } finally {
+      unregisterGlanceableSink(sink);
+    }
+  });
+
+  it('takes the signed-out path from the restored absent scope without another read', async () => {
+    _resetGlanceablePersistForTests();
+    useMockPersistStore();
+    _setGlanceableSinksLoaderForTests(() => undefined);
+    const sink = makeFakeSink();
+    registerGlanceableSink(sink);
+    let activeUserReads = 0;
+    let organizationReads = 0;
+    mocks.getItemAsync.mockImplementation((key: string) => {
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return WIDGET_STORE_CLASS_MARKER.value;
+      }
+      if (key === ACTIVE_USER_ID_KEY) {
+        activeUserReads += 1;
+      }
+      if (key === ORGANIZATION_STORAGE_KEY) {
+        organizationReads += 1;
+      }
+      return null;
+    });
+
+    try {
+      const result = await runGlanceableBackgroundRefresh();
+
+      expect(result).toBe(SUCCESS);
+      expect(activeUserReads).toBe(1);
+      expect(organizationReads).toBe(1);
+      expect(mocks.activeSessionsList).not.toHaveBeenCalled();
+      expect(sink.publish).not.toHaveBeenCalled();
+    } finally {
+      unregisterGlanceableSink(sink);
+    }
+  });
+
+  it('starts both fallback identity reads concurrently when the restored scope is unavailable', async () => {
+    _resetGlanceablePersistForTests();
+    useMockPersistStore();
+    _setGlanceableSinksLoaderForTests(() => undefined);
+    const sink = makeFakeSink();
+    registerGlanceableSink(sink);
+    const userGate = deferred();
+    const orgGate = deferred();
+    const fallbackUserStarted = deferred();
+    const fallbackOrgStarted = deferred();
+    let activeUserReads = 0;
+    let organizationReads = 0;
+    // The first pair is the restore's own concurrent read (the unreadable
+    // snapshot returns before retaining it); the second pair is the fallback.
+    mocks.getItemAsync.mockImplementation(async (key: string) => {
+      if (key === ACTIVE_USER_ID_KEY) {
+        activeUserReads += 1;
+        if (activeUserReads === 2) {
+          fallbackUserStarted.resolve();
+          await userGate.promise;
+        }
+        return 'u1';
+      }
+      if (key === ORGANIZATION_STORAGE_KEY) {
+        organizationReads += 1;
+        if (organizationReads === 2) {
+          fallbackOrgStarted.resolve();
+          await orgGate.promise;
+        }
+        return 'org-9';
+      }
+      return null;
+    });
+    mocks.activeSessionsList.mockResolvedValue({
+      sessions: [{ id: 'ses_run', status: 'busy' }],
+    });
+
+    try {
+      const pending = runGlanceableBackgroundRefresh();
+      await fallbackUserStarted.promise;
+      // A serial fallback would still be waiting on the user read here.
+      expect(organizationReads).toBe(2);
+      await fallbackOrgStarted.promise;
+      userGate.resolve();
+      orgGate.resolve();
+
+      expect(await pending).toBe(SUCCESS);
+      expect(mocks.activeSessionsList).toHaveBeenCalledWith(
+        expect.objectContaining({ organizationId: 'org-9' })
+      );
+      expect(sink.surface.context).toEqual({ userId: 'u1', organizationId: 'org-9' });
+    } finally {
+      userGate.resolve();
+      orgGate.resolve();
+      unregisterGlanceableSink(sink);
+    }
+  });
+
+  it('does not publish after the auth epoch changes while a fallback organization read is pending', async () => {
+    _resetGlanceablePersistForTests();
+    useMockPersistStore();
+    _setGlanceableSinksLoaderForTests(() => undefined);
+    const sink = makeFakeSink();
+    registerGlanceableSink(sink);
+    const orgReadStarted = deferred();
+    const orgReadGate = deferred();
+    let organizationReads = 0;
+    // The first organization read belongs to the restore; the second is the
+    // fallback read the epoch fence must cover.
+    mocks.getItemAsync.mockImplementation(async (key: string) => {
+      if (key === ACTIVE_USER_ID_KEY) {
+        return 'u1';
+      }
+      if (key === ORGANIZATION_STORAGE_KEY) {
+        organizationReads += 1;
+        if (organizationReads === 2) {
+          orgReadStarted.resolve();
+          await orgReadGate.promise;
+        }
+        return 'org-9';
+      }
+      return null;
+    });
+    mocks.activeSessionsList.mockResolvedValue({ sessions: [] });
+
+    try {
+      const pending = runGlanceableBackgroundRefresh();
+      await orgReadStarted.promise;
+      bumpAuthEpoch();
+      orgReadGate.resolve();
+
+      expect(await pending).toBe(FAILED);
+      expect(mocks.activeSessionsList).not.toHaveBeenCalled();
+      expect(sink.publish).not.toHaveBeenCalled();
+    } finally {
+      orgReadGate.resolve();
+      unregisterGlanceableSink(sink);
+    }
+  });
 
   it('publishes the tray it reads to every sink for the stored scope', async () => {
     mockSecureStoreKeys();

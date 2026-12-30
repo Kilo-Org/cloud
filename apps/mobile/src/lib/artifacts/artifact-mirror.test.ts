@@ -17,6 +17,11 @@ import {
   type ArtifactMirrorManifest,
 } from '@/lib/artifacts/artifact-mirror-manifest';
 import {
+  currentMirrorVerificationGeneration,
+  hasFreshMirrorVerification,
+  rememberMirrorVerification,
+} from '@/lib/artifacts/artifact-mirror-verification';
+import {
   ARTIFACT_APP_GROUP_ID,
   ARTIFACT_MIRROR_DIR_NAME,
 } from '@/lib/artifacts/artifact-mirror-paths';
@@ -579,6 +584,32 @@ describe('applyArtifactSnapshot', () => {
     expect(applyArtifactSnapshot(snapshot)).toBe(true);
     expect(fakeFs.listCalls.length).toBeGreaterThan(0);
     expect(fakeFs.has(`${SESSIONS_DIR}/s1/stale-clock`)).toBe(false);
+  });
+
+  it('invalidates cached disk verifications when it repairs or clears the mirror', () => {
+    const snapshot = snapshotOf([{ id: 's1', files: ['keep'] }]);
+    applyArtifactSnapshot(snapshot);
+
+    const key = 'session-verification';
+    rememberMirrorVerification({
+      key,
+      verifiedAt: 1_000,
+      generation: currentMirrorVerificationGeneration(),
+    });
+    expect(hasFreshMirrorVerification(key, 1_000)).toBe(true);
+
+    fakeFs.seedFile(`${SESSIONS_DIR}/s1/stale`, 'stale');
+    expect(applyArtifactSnapshot(snapshot, { forceRepair: true })).toBe(true);
+    expect(hasFreshMirrorVerification(key, 1_000)).toBe(false);
+
+    const keyAfterRepair = 'session-verification-after-repair';
+    rememberMirrorVerification({
+      key: keyAfterRepair,
+      verifiedAt: 1_000,
+      generation: currentMirrorVerificationGeneration(),
+    });
+    clearArtifactMirror();
+    expect(hasFreshMirrorVerification(keyAfterRepair, 1_000)).toBe(false);
   });
 
   it('invalidates the verification cache after a refused delete or clear', () => {

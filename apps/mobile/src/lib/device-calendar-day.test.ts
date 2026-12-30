@@ -6,6 +6,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
 describe('calendarDayIndex', () => {
   it('counts calendar dates, not elapsed hours', () => {
     // 47 h 52 m apart, but two calendar dates apart: a rolling window says one.
@@ -43,6 +48,14 @@ describe('calendarDayIndex', () => {
         'America/New_York'
       )
     ).toBe(1);
+    // 2027-11-07 in New York is 25 hours long; its two midnights are one day apart.
+    expect(
+      calendarDaysBetween(
+        new Date('2027-11-07T04:00:00.000Z'),
+        new Date('2027-11-08T05:00:00.000Z'),
+        'America/New_York'
+      )
+    ).toBe(1);
   });
 
   it('reports no day for an invalid date instead of throwing', () => {
@@ -57,6 +70,72 @@ describe('calendarDayIndex', () => {
         'UTC'
       )
     ).toBe(-2);
+  });
+
+  it('reuses a computed day index for a repeated timestamp', () => {
+    const partsSpy = vi.spyOn(Intl.DateTimeFormat.prototype, 'formatToParts');
+    const instant = new Date('2032-02-03T12:00:00.000Z');
+    expect(calendarDayIndex(instant, 'UTC')).toBe(calendarDayIndex(instant, 'UTC'));
+    expect(partsSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the date parts in one pass without scanning the parts array', () => {
+    const original = Object.getOwnPropertyDescriptor(Intl.DateTimeFormat.prototype, 'formatToParts')
+      ?.value as Intl.DateTimeFormat['formatToParts'];
+    const partsSpy = vi
+      .spyOn(Intl.DateTimeFormat.prototype, 'formatToParts')
+      .mockImplementation(function namedFormatToParts(
+        this: Intl.DateTimeFormat,
+        ...args: Parameters<Intl.DateTimeFormat['formatToParts']>
+      ) {
+        const parts = original.call(this, args[0]);
+        Object.defineProperty(parts, 'find', {
+          value: () => {
+            throw new Error('unexpected part scan');
+          },
+        });
+        return parts;
+      });
+    try {
+      expect(calendarDayIndex(new Date('2033-05-06T12:00:00.000Z'), 'Asia/Tokyo')).toBe(
+        Math.floor(Date.UTC(2033, 4, 6) / (24 * 60 * 60 * 1000))
+      );
+    } finally {
+      partsSpy.mockRestore();
+    }
+  });
+
+  it('clears the cache when the active time zone changes', () => {
+    const partsSpy = vi.spyOn(Intl.DateTimeFormat.prototype, 'formatToParts');
+    const instant = new Date('2032-02-04T12:00:00.000Z');
+    calendarDayIndex(instant, 'UTC');
+    calendarDayIndex(instant, 'America/New_York');
+    calendarDayIndex(instant, 'UTC');
+    expect(partsSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('expires a cached day index after the cache TTL', () => {
+    vi.useFakeTimers({ now: Date.UTC(2032, 1, 5, 12), toNotFake: ['Intl'] });
+    const partsSpy = vi.spyOn(Intl.DateTimeFormat.prototype, 'formatToParts');
+    const instant = new Date('2032-02-05T12:00:00.000Z');
+    calendarDayIndex(instant, 'UTC');
+    calendarDayIndex(instant, 'UTC');
+    expect(partsSpy).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(6 * 60 * 1000);
+    calendarDayIndex(instant, 'UTC');
+    expect(partsSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('evicts the oldest day index when the cache is full', () => {
+    const partsSpy = vi.spyOn(Intl.DateTimeFormat.prototype, 'formatToParts');
+    const start = Date.UTC(2033, 0, 1);
+    const first = new Date(start);
+    calendarDayIndex(first, 'UTC');
+    for (let offset = 1; offset <= 300; offset += 1) {
+      calendarDayIndex(new Date(start + offset * 24 * 60 * 60 * 1000), 'UTC');
+    }
+    calendarDayIndex(first, 'UTC');
+    expect(partsSpy).toHaveBeenCalledTimes(302);
   });
 });
 

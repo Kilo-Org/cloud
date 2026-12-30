@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "error ng provider",
     "metadataFailureTool": "error ng tool",
     "metadataStopped": "Inihinto ang huling turn",
-    "metadataFailureOther": "hindi tinukoy na error"
+    "metadataFailureOther": "hindi tinukoy na error",
+    "capped": "Ipinapakita ang mga pinakabagong briefing."
   },
   "systemSearch": {
     "couldNotOpenResult": "Hindi mabuksan ang resulta ng paghahanap na ito"
@@ -5492,7 +5493,24 @@
     "enableNewModels": "I-on ang mga bagong modelo bilang default",
     "enableNewModelsNote": "Magagamit ng mga miyembro ang mga bagong modelo sa sandaling mag-alok ang isang naka-on na provider ng mga ito.",
     "disableNewModelsNote": "Mananatiling naka-disable ang mga bagong modelo hangga't hindi ini-enable ng isang admin ang mga ito sa tab ng Mga modelo. Nakalista ang bawat bagong modelo sa audit log.",
-    "newModelsAutoTierRefusal": "Palitan ang anumang tier ng Organization Auto na ginagamit bilang route o fallback bago i-disable ang mga bagong modelo bilang default."
+    "newModelsAutoTierRefusal": "Palitan ang anumang tier ng Organization Auto na ginagamit bilang route o fallback bago i-disable ang mga bagong modelo bilang default.",
+    "providersFilteredEmpty": "Walang provider na tumutugma sa mga filter na ito.",
+    "providerFiltersTitle": "Mga filter ng provider",
+    "providerFiltersOpen": "Mga filter",
+    "providerFilterNoTraining": "Walang training",
+    "providerFilterZdr": "Walang retention ng data (ZDR)",
+    "providerFilterReported": "Iniulat",
+    "providerFilterNotGuaranteed": "Hindi garantisado",
+    "providerFilterLocation": "Punong tanggapan",
+    "providerFilterLocationEmpty": "Walang available na impormasyon tungkol sa punong tanggapan.",
+    "providerFilterChipNoTraining": "Walang training: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Lokasyon: {{value}}",
+    "providerFilterRemove": "Alisin ang {{filter}}",
+    "providerMetadataError": "Hindi ma-load ang mga detalye ng provider.",
+    "providerMetadataErrorDescription": "Subukang muli para makita ang mga badge ng policy at mga filter ng punong tanggapan.",
+    "providerBadgeSafetyOnly": "Kaligtasan lang",
+    "providerBadgeByokRequired": "Kailangan ng BYOK"
   },
   "settingsSearch": {
     "placeholder": "Maghanap sa mga kagustuhan",

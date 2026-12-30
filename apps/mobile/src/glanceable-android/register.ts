@@ -12,9 +12,11 @@ import { applyStoredLanguage } from '@/lib/glanceable/apply-stored-language';
 import { getTerminalBlankEpoch, subscribeGlanceableTerminalEnd } from '@/lib/glanceable/cleanup';
 import { formatGlanceableCount } from '@/lib/glanceable/count-format';
 import {
+  applyHomeWidgetDataRestore,
   getHomeWidgetDataForSnapshot,
   getLastHomeWidgetData,
-  restoreHomeWidgetData,
+  readHomeWidgetDataForRestore,
+  shouldReadHomeWidgetDataForRestore,
 } from '@/lib/glanceable/home-widget-data';
 import {
   applyHomeWidgetResponse,
@@ -155,8 +157,25 @@ const OPEN_AGENTS_URI = LAUNCHER_SESSION_URL_PREFIX;
 export async function handleWidgetTask(task: WidgetTaskHandlerProps): Promise<void> {
   const { widgetInfo, renderWidget, widgetAction, clickAction } = task;
 
-  await applyStoredLanguage();
-  await restoreNativeHomeWidgetData();
+  // Language, native data, the signed-in scope, and the persisted Home mirror
+  // are independent cold-start reads: start them together before awaiting any
+  // so their storage round trips overlap instead of running in a waterfall.
+  const languageReady = applyStoredLanguage();
+  const nativeDataReady = restoreNativeHomeWidgetData();
+  const beforeRestore = getStoredWidgetSnapshot();
+  const scopeKeyReady =
+    beforeRestore !== null && widgetAction !== 'WIDGET_DELETED'
+      ? getAuthenticatedGlanceableScopeKey()
+      : null;
+  const homeRestore =
+    beforeRestore !== null &&
+    widgetAction !== 'WIDGET_DELETED' &&
+    shouldReadHomeWidgetDataForRestore()
+      ? readHomeWidgetDataForRestore()
+      : null;
+
+  await languageReady;
+  await nativeDataReady;
   if (
     widgetAction === 'WIDGET_ADDED' ||
     widgetAction === 'WIDGET_DELETED' ||
@@ -170,13 +189,14 @@ export async function handleWidgetTask(task: WidgetTaskHandlerProps): Promise<vo
 
   // Re-read native storage even in a live process. An old alarm can already have
   // queued this task when newer work or a privacy blank replaces its deadline.
-  // The Home-only record is adopted for the signed-in scope only.
-  const beforeRestore = getStoredWidgetSnapshot();
-  let stored = beforeRestore;
-  if (beforeRestore !== null) {
-    await restoreHomeWidgetData(await getAuthenticatedGlanceableScopeKey());
-    stored = getStoredWidgetSnapshot();
+  // The Home-only record is adopted for the signed-in scope only, after native
+  // restoration has settled so native data wins when both exist.
+  if (beforeRestore !== null && scopeKeyReady !== null && homeRestore !== null) {
+    await applyHomeWidgetDataRestore(await scopeKeyReady, homeRestore);
   }
+  // An authoritative re-read after restoration also catches a snapshot published
+  // while the cold-start reads were in flight.
+  const stored = getStoredWidgetSnapshot();
   let props: AndroidWidgetProps | null = null;
   if (stored !== null) {
     props = buildPropsForSnapshot(stored);

@@ -5105,7 +5105,8 @@
     "metadataFailureProvider": "providerfout",
     "metadataFailureTool": "toolfout",
     "metadataStopped": "Laatste beurt gestopt",
-    "metadataFailureOther": "onbekende fout"
+    "metadataFailureOther": "onbekende fout",
+    "capped": "De meest recente briefings worden weergegeven."
   },
   "systemSearch": {
     "couldNotOpenResult": "Dit zoekresultaat kon niet worden geopend"
@@ -5492,7 +5493,24 @@
     "enableNewModels": "Nieuwe modellen standaard inschakelen",
     "enableNewModelsNote": "Leden kunnen nieuwe modellen gebruiken zodra een ingeschakelde aanbieder ze aanbiedt.",
     "disableNewModelsNote": "Nieuwe modellen blijven uitgeschakeld totdat een beheerder ze inschakelt op het tabblad Modellen. Elk nieuw model wordt in het auditlog vermeld.",
-    "newModelsAutoTierRefusal": "Vervang elk Organisatie Auto-niveau dat als route of terugvaloptie wordt gebruikt voordat je nieuwe modellen standaard uitschakelt."
+    "newModelsAutoTierRefusal": "Vervang elk Organisatie Auto-niveau dat als route of terugvaloptie wordt gebruikt voordat je nieuwe modellen standaard uitschakelt.",
+    "providersFilteredEmpty": "Geen aanbieders komen overeen met deze filters.",
+    "providerFiltersTitle": "Aanbiederfilters",
+    "providerFiltersOpen": "Filters",
+    "providerFilterNoTraining": "Geen training",
+    "providerFilterZdr": "Geen gegevensretentie (ZDR)",
+    "providerFilterReported": "Gemeld",
+    "providerFilterNotGuaranteed": "Niet gegarandeerd",
+    "providerFilterLocation": "Hoofdkantoor",
+    "providerFilterLocationEmpty": "Er is geen informatie over het hoofdkantoor beschikbaar.",
+    "providerFilterChipNoTraining": "Geen training: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Locatie: {{value}}",
+    "providerFilterRemove": "{{filter}} verwijderen",
+    "providerMetadataError": "Aanbiederdetails konden niet worden geladen.",
+    "providerMetadataErrorDescription": "Probeer het opnieuw om beleidsbadges en hoofdkantoorfilters te zien.",
+    "providerBadgeSafetyOnly": "Alleen veiligheid",
+    "providerBadgeByokRequired": "BYOK vereist"
   },
   "settingsSearch": {
     "placeholder": "Voorkeuren zoeken",

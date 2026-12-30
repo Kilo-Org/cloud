@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- the drain ladder, batching, and concurrency suites share one mounted harness. */
-import { type QueryClient } from '@tanstack/react-query';
+import { InfiniteQueryObserver, type QueryClient, QueryObserver } from '@tanstack/react-query';
 import { createElement, useState } from 'react';
 import { act } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -94,7 +94,10 @@ vi.mock('@/lib/trpc', () => {
           onError: options.onError,
         }),
       },
-      list: { pathKey: () => ['agentBriefing', 'list'] },
+      list: {
+        pathFilter: () => ({ queryKey: ['agentBriefing', 'list'] }),
+        pathKey: () => ['agentBriefing', 'list'],
+      },
       pathKey: () => ['agentBriefing'],
     },
   };
@@ -672,6 +675,123 @@ describe('BriefingSyncMount dismissal drain', () => {
     expect(invalidate).not.toHaveBeenCalled();
     expect(state.dismissals).toEqual(replaced);
     expect(state.toastError).not.toHaveBeenCalled();
+  });
+
+  it('reconciles only page one on activation, refetches finite siblings, and drops unmounted infinite entries', async () => {
+    const client = mountedClient();
+    state.dismissals = [];
+    client.setQueryData(DISMISSALS_KEY, []);
+    await rerender();
+
+    const listKey = ['agentBriefing', 'list'];
+    const pageCalls: unknown[] = [];
+    const listObserver = new InfiniteQueryObserver(client, {
+      queryKey: listKey,
+      queryFn: ({ pageParam }) => {
+        pageCalls.push(pageParam);
+        return Promise.resolve({ reports: [], nextCursor: null });
+      },
+      initialPageParam: undefined,
+      getNextPageParam: () => undefined,
+    });
+    const unsubscribeList = listObserver.subscribe(() => undefined);
+    await advance(0);
+    expect(pageCalls).toHaveLength(1);
+    client.setQueryData(listKey, {
+      pages: [
+        { reports: [{ id: 'report-1' }], nextCursor: 'cursor-2' },
+        { reports: [{ id: 'report-2' }], nextCursor: 'cursor-3' },
+        { reports: [{ id: 'report-3' }], nextCursor: null },
+      ],
+      pageParams: [undefined, 'cursor-2', 'cursor-3'],
+    });
+    pageCalls.length = 0;
+
+    const finiteKey = ['agentBriefing', 'preferences'];
+    let finiteCalls = 0;
+    const finiteObserver = new QueryObserver(client, {
+      queryKey: finiteKey,
+      queryFn: () => {
+        finiteCalls += 1;
+        return Promise.resolve({ ok: true });
+      },
+    });
+    const unsubscribeFinite = finiteObserver.subscribe(() => undefined);
+    await advance(0);
+    expect(finiteCalls).toBeGreaterThan(0);
+    finiteCalls = 0;
+
+    const droppedKey = ['agentBriefing', 'list', 'filtered'];
+    const droppedObserver = new InfiniteQueryObserver(client, {
+      queryKey: droppedKey,
+      queryFn: () => Promise.resolve({ reports: [], nextCursor: null }),
+      initialPageParam: undefined,
+      getNextPageParam: () => undefined,
+    });
+    const unsubscribeDropped = droppedObserver.subscribe(() => undefined);
+    await advance(0);
+    client.setQueryData(droppedKey, {
+      pages: [{ reports: [], nextCursor: null }],
+      pageParams: [undefined],
+    });
+    unsubscribeDropped();
+
+    state.isActive = false;
+    await rerender();
+    state.isActive = true;
+    await rerender();
+    await advance(0);
+
+    expect(pageCalls).toEqual([undefined]);
+    expect(finiteCalls).toBe(1);
+    expect(client.getQueryData(droppedKey)).toBeUndefined();
+    expect((client.getQueryData(listKey) as { pages: unknown[] }).pages).toHaveLength(1);
+
+    unsubscribeList();
+    unsubscribeFinite();
+  });
+
+  it('refreshes only page one of a mounted briefing list after a dismissal batch settles', async () => {
+    const client = mountedClient();
+    state.dismissals = [];
+    client.setQueryData(DISMISSALS_KEY, []);
+    await rerender();
+
+    const listKey = ['agentBriefing', 'list'];
+    const pageCalls: unknown[] = [];
+    const listObserver = new InfiniteQueryObserver(client, {
+      queryKey: listKey,
+      queryFn: ({ pageParam }) => {
+        pageCalls.push(pageParam);
+        return Promise.resolve({ reports: [], nextCursor: null });
+      },
+      initialPageParam: undefined,
+      getNextPageParam: () => undefined,
+    });
+    const unsubscribe = listObserver.subscribe(() => undefined);
+    await advance(0);
+    client.setQueryData(listKey, {
+      pages: [
+        { reports: [{ id: 'report-1' }], nextCursor: 'cursor-2' },
+        { reports: [{ id: 'report-2' }], nextCursor: null },
+      ],
+      pageParams: [undefined, 'cursor-2'],
+    });
+    pageCalls.length = 0;
+
+    state.dismiss.mockResolvedValue({ kind: 'accepted' });
+    const entry = journalEntry('report-1');
+    state.dismissals = [entry];
+    client.setQueryData(DISMISSALS_KEY, [entry]);
+    await rerender();
+    await advance(0);
+    await advance(0);
+
+    expect(state.dismiss).toHaveBeenCalledTimes(1);
+    expect(pageCalls).toEqual([undefined]);
+    expect((client.getQueryData(listKey) as { pages: unknown[] }).pages).toHaveLength(1);
+
+    unsubscribe();
   });
 
   it('does not refresh the new account when the epoch changes during a journal write', async () => {

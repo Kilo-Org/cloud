@@ -1,4 +1,6 @@
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter, type CallerForRouterOptions } from '@/routers/router-test-caller';
+import { organizationsUsageDetailsRouter } from './organization-usage-details-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   createOrganization,
@@ -26,6 +28,12 @@ import {
 } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import type { User, Organization } from '@kilocode/db/schema';
+
+const testRouter = createTRPCRouter({
+  organizations: createTRPCRouter({ usageDetails: organizationsUsageDetailsRouter }),
+});
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
 
 jest.mock('@/lib/organizations/ai-adoption-cache', () => {
   const readCachedAIAdoption = jest.fn().mockResolvedValue(null);

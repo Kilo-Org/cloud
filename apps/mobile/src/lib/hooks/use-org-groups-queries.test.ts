@@ -6,6 +6,9 @@ import { useTRPC } from '@/lib/trpc';
 
 import {
   buildOrgGroupMemberSearchQueryOptions,
+  type OrgGroup,
+  seedOrgGroupFromList,
+  useOrgGroup,
   useOrgGroupMutations,
 } from './use-org-groups-queries';
 
@@ -17,12 +20,19 @@ type MutationOptions = {
 // create, updateDetails, remove.
 const capturedMutations: MutationOptions[] = [];
 const invalidateQueriesMock = vi.fn(() => Promise.resolve());
+const useQueryOptionsMock = vi.fn();
 const reconcileFirstPageMock = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 const searchMembersQueryMock = vi.hoisted(() => vi.fn());
 
 // One object for every `useQueryClient` call, so an assertion can name the
 // client the hook handed the reconcile.
-const queryClientMock = { invalidateQueries: invalidateQueriesMock };
+const findQueryMock = vi.fn();
+const queryClientMock = {
+  invalidateQueries: invalidateQueriesMock,
+  getQueryState: vi.fn(),
+  setQueryData: vi.fn(),
+  getQueryCache: () => ({ find: findQueryMock }),
+};
 
 vi.mock('@tanstack/react-query', () => ({
   useInfiniteQuery: () => ({ data: undefined }),
@@ -30,7 +40,10 @@ vi.mock('@tanstack/react-query', () => ({
     capturedMutations.push(opts);
     return { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false };
   },
-  useQuery: () => ({ data: undefined }),
+  useQuery: (options: unknown) => {
+    useQueryOptionsMock(options);
+    return { data: undefined };
+  },
   useQueryClient: () => queryClientMock,
 }));
 
@@ -50,6 +63,20 @@ vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     organizations: {
       groups: {
+        list: {
+          queryKey: (input: unknown) => ['organizations.groups.list', input],
+          queryOptions: (input: unknown, options?: unknown) => ({
+            queryKey: ['organizations.groups.list', input],
+            ...(options as object),
+          }),
+        },
+        get: {
+          queryKey: (input: unknown) => ['organizations.groups.get', input],
+          queryOptions: (input: unknown, options?: unknown) => ({
+            queryKey: ['organizations.groups.get', input],
+            ...(options as object),
+          }),
+        },
         pathFilter: () => ({ queryKey: ['organizations', 'groups'] }),
         searchMembers: {
           queryKey: (input: unknown) => ['organizations.groups.searchMembers', input],
@@ -138,6 +165,203 @@ describe('buildOrgGroupMemberSearchQueryOptions offset paging', () => {
 
     expect(options.enabled).toBe(false);
     expect(options.networkMode).toBe('always');
+  });
+});
+
+const LIST_GROUP: OrgGroup = {
+  id: 'group-1',
+  organization_id: ORG_ID,
+  name: 'Engineering',
+  description: null,
+  policies: [],
+  created_by_kilo_user_id: null,
+  created_at: '2026-01-01T00:00:00.000Z',
+  updated_at: '2026-01-01T00:00:00.000Z',
+  memberIds: [],
+};
+
+function cachedListQuery(
+  state: { data?: unknown; dataUpdatedAt?: number; isInvalidated?: boolean },
+  isStale = false
+) {
+  return {
+    state: { isInvalidated: false, dataUpdatedAt: 4242, ...state },
+    isStale: () => isStale,
+  };
+}
+
+describe('useOrgGroup seeding from the cached groups list', () => {
+  beforeEach(() => {
+    useQueryOptionsMock.mockClear();
+    findQueryMock.mockReset();
+  });
+
+  it('seeds from a cached manager list entry with the list timestamp', () => {
+    findQueryMock.mockReturnValue(
+      cachedListQuery({ data: { access: 'manager', groups: [LIST_GROUP], canEdit: true } })
+    );
+
+    useOrgGroup(ORG_ID, 'group-1', true);
+
+    const options: Record<string, unknown> = useQueryOptionsMock.mock.calls[0]?.[0];
+    expect(options.initialData).toEqual({ group: LIST_GROUP });
+    expect(options.initialDataUpdatedAt).toBe(4242);
+    expect(options.enabled).toBe(true);
+  });
+
+  it.each([
+    [
+      'a stale list snapshot',
+      cachedListQuery({ data: { access: 'manager', groups: [LIST_GROUP], canEdit: true } }, true),
+    ],
+    [
+      'an invalidated list snapshot',
+      cachedListQuery({
+        data: { access: 'manager', groups: [LIST_GROUP], canEdit: true },
+        isInvalidated: true,
+      }),
+    ],
+    ['a member-shaped list', cachedListQuery({ data: { access: 'member', groups: [LIST_GROUP] } })],
+    [
+      'a list without the matching group',
+      cachedListQuery({ data: { access: 'manager', groups: [{ id: 'group-2' }] } }),
+    ],
+    ['no cached list', undefined],
+  ])('falls back to groups.get with %s', (_label, query) => {
+    findQueryMock.mockReturnValue(query);
+
+    useOrgGroup(ORG_ID, 'group-1', true);
+
+    const options: Record<string, unknown> = useQueryOptionsMock.mock.calls[0]?.[0];
+    expect(options.initialData).toBeUndefined();
+    expect(options.enabled).toBe(true);
+  });
+
+  it('never seeds a create flow', () => {
+    findQueryMock.mockReturnValue(
+      cachedListQuery({ data: { access: 'manager', groups: [LIST_GROUP], canEdit: true } })
+    );
+
+    useOrgGroup(ORG_ID, null, true);
+
+    const options: Record<string, unknown> = useQueryOptionsMock.mock.calls[0]?.[0];
+    expect(options.initialData).toBeUndefined();
+    expect(options.enabled).toBe(false);
+  });
+});
+
+describe('seedOrgGroupFromList cache freshness', () => {
+  const key = ['organizations.groups.get', { organizationId: ORG_ID, groupId: 'group-1' }];
+
+  beforeEach(() => {
+    queryClientMock.getQueryState.mockReset();
+    queryClientMock.setQueryData.mockReset();
+    invalidateQueriesMock.mockClear();
+  });
+
+  it('writes when no groups.get entry exists', () => {
+    queryClientMock.getQueryState.mockReturnValue(undefined);
+
+    seedOrgGroupFromList(queryClientMock, useTRPC(), {
+      organizationId: ORG_ID,
+      group: LIST_GROUP,
+      updatedAt: 200,
+    });
+
+    expect(queryClientMock.setQueryData).toHaveBeenCalledWith(
+      key,
+      { group: LIST_GROUP },
+      { updatedAt: 200 }
+    );
+  });
+
+  it('keeps an invalidated entry that is newer than the list snapshot', () => {
+    queryClientMock.getQueryState.mockReturnValue({
+      data: { group: LIST_GROUP },
+      isInvalidated: true,
+      dataUpdatedAt: 500,
+    });
+
+    seedOrgGroupFromList(queryClientMock, useTRPC(), {
+      organizationId: ORG_ID,
+      group: LIST_GROUP,
+      updatedAt: 200,
+    });
+
+    expect(queryClientMock.setQueryData).not.toHaveBeenCalled();
+    expect(invalidateQueriesMock).not.toHaveBeenCalled();
+  });
+
+  it('updates an older invalidated entry and preserves its invalidation', () => {
+    queryClientMock.getQueryState.mockReturnValue({
+      data: { group: LIST_GROUP },
+      isInvalidated: true,
+      dataUpdatedAt: 100,
+    });
+
+    seedOrgGroupFromList(queryClientMock, useTRPC(), {
+      organizationId: ORG_ID,
+      group: LIST_GROUP,
+      updatedAt: 200,
+    });
+
+    expect(queryClientMock.setQueryData).toHaveBeenCalledWith(
+      key,
+      { group: LIST_GROUP },
+      { updatedAt: 200 }
+    );
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: key,
+      exact: true,
+      refetchType: 'none',
+    });
+  });
+
+  it('writes when the existing entry is strictly older', () => {
+    queryClientMock.getQueryState.mockReturnValue({
+      data: { group: LIST_GROUP },
+      isInvalidated: false,
+      dataUpdatedAt: 100,
+    });
+
+    seedOrgGroupFromList(queryClientMock, useTRPC(), {
+      organizationId: ORG_ID,
+      group: LIST_GROUP,
+      updatedAt: 200,
+    });
+
+    expect(queryClientMock.setQueryData).toHaveBeenCalledWith(
+      key,
+      { group: LIST_GROUP },
+      { updatedAt: 200 }
+    );
+  });
+
+  it('keeps a fresh existing entry and equal timestamps', () => {
+    queryClientMock.getQueryState.mockReturnValue({
+      data: { group: LIST_GROUP },
+      isInvalidated: false,
+      dataUpdatedAt: 200,
+    });
+
+    seedOrgGroupFromList(queryClientMock, useTRPC(), {
+      organizationId: ORG_ID,
+      group: LIST_GROUP,
+      updatedAt: 200,
+    });
+
+    expect(queryClientMock.setQueryData).not.toHaveBeenCalled();
+  });
+
+  it('ignores a non-positive updatedAt', () => {
+    seedOrgGroupFromList(queryClientMock, useTRPC(), {
+      organizationId: ORG_ID,
+      group: LIST_GROUP,
+      updatedAt: 0,
+    });
+
+    expect(queryClientMock.getQueryState).not.toHaveBeenCalled();
+    expect(queryClientMock.setQueryData).not.toHaveBeenCalled();
   });
 });
 

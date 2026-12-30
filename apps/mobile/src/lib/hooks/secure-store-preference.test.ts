@@ -881,7 +881,8 @@ describe('createSecureStorePreference', () => {
       await vi.runAllTimersAsync();
       await loading;
 
-      expect(deleteItemAsync).toHaveBeenCalledTimes(3);
+      expect(deleteItemAsync).toHaveBeenCalledTimes(2);
+      expect(deleteItemAsync).not.toHaveBeenCalledWith('pending-clear-k', expect.anything());
       expect(getItemAsync).toHaveBeenCalled();
       expect(store.get()).toBe(false);
     } finally {
@@ -1168,12 +1169,29 @@ describe('createSecureStorePreference', () => {
     expect(setItemAsync).toHaveBeenCalledTimes(2);
   });
 
+  it('skips pending-clear marker deletes on routine writes once the load confirms no marker', async () => {
+    const disk = useMemoryDisk({ k: 'true' });
+    const store = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+    await store.whenLoaded();
+    deleteItemAsync.mockClear();
+
+    store.set(false);
+    await store.whenPersisted();
+    await expect(store.setAsync(true)).resolves.toBe(true);
+
+    expect(disk.get('k')).toBe('true');
+    expect(store.get()).toBe(true);
+    expect(deleteItemAsync).not.toHaveBeenCalledWith('pending-clear-k', expect.anything());
+    expect(deleteItemAsync).not.toHaveBeenCalled();
+  });
+
   it('does not treat a write as landed when its pending-clear marker cannot be removed', async () => {
     const disk = useMemoryDisk({ k: 'true' });
-    const events: TelemetryEvent[] = [];
-    setTelemetrySink(event => {
-      events.push(event);
-    });
     const store = createSecureStorePreference<boolean>({
       key: 'k',
       defaultValue: false,
@@ -1182,12 +1200,28 @@ describe('createSecureStorePreference', () => {
     });
     await store.whenLoaded();
     expect(store.get()).toBe(true);
-    disk.set('pending-clear-k', '1');
-    deleteItemAsync.mockRejectedValue(new Error('keychain refused'));
 
+    // The marker is recorded by a failed clear, the only path that creates it.
+    deleteItemAsync.mockRejectedValue(new Error('keychain refused'));
     vi.useFakeTimers();
     try {
-      store.set(false);
+      store.clear();
+      const cleared = store.whenCleared();
+      await vi.runAllTimersAsync();
+      await cleared;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(disk.get('pending-clear-k')).toBe('1');
+    deleteItemAsync.mockClear();
+
+    const events: TelemetryEvent[] = [];
+    setTelemetrySink(event => {
+      events.push(event);
+    });
+    vi.useFakeTimers();
+    try {
+      store.set(true);
       const persisted = store.whenPersisted();
       await vi.runAllTimersAsync();
       await persisted;
@@ -1198,7 +1232,7 @@ describe('createSecureStorePreference', () => {
 
     expect(deleteItemAsync).toHaveBeenCalledTimes(4);
     expect(deleteItemAsync).toHaveBeenCalledWith('pending-clear-k', { keychainAccessible: 4 });
-    expect(store.get()).toBe(true);
+    expect(store.get()).toBe(false);
     expect(announcingToastError).toHaveBeenCalledWith('Could not save setting');
     expect(events.map(event => event.fingerprint)).toEqual([['secure-store-failure', 'delete']]);
     expect(disk.get('pending-clear-k')).toBe('1');
@@ -1213,12 +1247,25 @@ describe('createSecureStorePreference', () => {
       serialize: value => (value ? 'true' : 'false'),
     });
     await store.whenLoaded();
-    disk.set('pending-clear-k', '1');
+    expect(store.get()).toBe(true);
+
+    // The marker is recorded by a failed clear, the only path that creates it.
     deleteItemAsync.mockRejectedValue(new Error('keychain refused'));
+    vi.useFakeTimers();
+    try {
+      store.clear();
+      const cleared = store.whenCleared();
+      await vi.runAllTimersAsync();
+      await cleared;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(disk.get('pending-clear-k')).toBe('1');
+    deleteItemAsync.mockClear();
 
     vi.useFakeTimers();
     try {
-      const applying = store.setAsync(false);
+      const applying = store.setAsync(true);
       await vi.runAllTimersAsync();
       await expect(applying).resolves.toBe(false);
     } finally {
@@ -1226,7 +1273,73 @@ describe('createSecureStorePreference', () => {
     }
 
     expect(deleteItemAsync).toHaveBeenCalledTimes(4);
-    expect(store.get()).toBe(true);
+    expect(store.get()).toBe(false);
+    expect(announcingToastError).toHaveBeenCalledWith('Could not save setting');
+    expect(disk.get('pending-clear-k')).toBe('1');
+  });
+
+  it('keeps the marker possible when an earlier marker read sees absence after a failed clear', async () => {
+    const disk = useMemoryDisk({ k: 'true' });
+    const markerRead = Promise.withResolvers<string | null>();
+    let markerReadStarted = false;
+    getItemAsync.mockImplementation(async (key: string) => {
+      const value = disk.get(key) ?? null;
+      if (key === 'pending-clear-k') {
+        markerReadStarted = true;
+        return markerRead.promise;
+      }
+      await Promise.resolve();
+      return value;
+    });
+    const store = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+    await flushMicrotasks();
+    expect(markerReadStarted).toBe(true);
+
+    // The clear fails its key delete and writes the marker while the initial
+    // marker read is still out.
+    deleteItemAsync.mockRejectedValue(new Error('keychain refused'));
+    vi.useFakeTimers();
+    try {
+      store.clear();
+      const cleared = store.whenCleared();
+      await vi.runAllTimersAsync();
+      await cleared;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(disk.get('pending-clear-k')).toBe('1');
+
+    // The stale marker read reports absence, but the failed clear already
+    // recorded the marker, so the tracked possibility must survive it.
+    markerRead.resolve(null);
+    await store.whenLoaded();
+
+    let markerDeleteAttempts = 0;
+    deleteItemAsync.mockImplementation(async (key: string) => {
+      if (key === 'pending-clear-k') {
+        markerDeleteAttempts += 1;
+        throw new Error('keychain refused');
+      }
+      await Promise.resolve();
+      disk.delete(key);
+    });
+    vi.useFakeTimers();
+    try {
+      store.set(true);
+      const persisted = store.whenPersisted();
+      await vi.runAllTimersAsync();
+      await persisted;
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(markerDeleteAttempts).toBe(4);
+    expect(store.get()).toBe(false);
     expect(announcingToastError).toHaveBeenCalledWith('Could not save setting');
     expect(disk.get('pending-clear-k')).toBe('1');
   });

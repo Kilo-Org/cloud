@@ -1118,4 +1118,37 @@ describe('PrDiffFileNavigator pre-folded path search work', () => {
     expect(foldMock).toHaveBeenCalledTimes(1);
     expect(foldMock).toHaveBeenCalledWith('new');
   });
+
+  it('folds only newly appended file objects when the next page keeps prior files', async () => {
+    const firstFiles = [makeFile('src/a.ts'), makeFile('src/b.ts'), makeFile('src/c.ts')];
+    listQueryResult = { ...listQueryResult, files: firstFiles };
+    const { renderer, queryClient } = await mountNavigator();
+    expect(foldMock.mock.calls.map(([value]) => value)).toEqual([
+      'src/a.ts',
+      'src/b.ts',
+      'src/c.ts',
+      '',
+    ]);
+
+    const appended = [makeFile('src/d.ts'), makeFile('src/e.ts')];
+    const cumulative = [...firstFiles, ...appended];
+    listQueryResult = { ...listQueryResult, files: cumulative };
+    foldMock.mockClear();
+    act(() => {
+      renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(PrDiffFileNavigator, BASE_PROPS)
+        )
+      );
+    });
+
+    expect(foldMock.mock.calls.map(([value]) => value).toSorted()).toEqual(
+      ['', 'src/d.ts', 'src/e.ts'].toSorted()
+    );
+    expect(rowRenders.slice(-cumulative.length).map(row => row.path)).toEqual(
+      cumulative.map(file => file.path)
+    );
+  });
 });

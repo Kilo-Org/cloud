@@ -17,24 +17,14 @@ export {
   awsS3BucketNameRegex,
 } from './aws-patterns';
 
-import type { AwsEc2InstanceType } from './aws-ec2-instance-types';
 import { AWS_EC2_INSTANCE_TYPES } from './aws-ec2-instance-types';
 
 export {
+  AWS_EC2_INSTANCE_CAPACITY,
   AWS_EC2_INSTANCE_TYPE,
   AWS_EC2_INSTANCE_TYPES,
   type AwsEc2InstanceType,
-} from './aws-ec2-instance-types';
-
-/** x86 sizes the picker and sandbox info show. The instance itself reports its type. */
-export const AWS_EC2_INSTANCE_CAPACITY: Readonly<
-  Record<AwsEc2InstanceType, { vcpus: number; memoryGib: number }>
-> = {
-  'm7i.large': { vcpus: 2, memoryGib: 8 },
-  'c7i.large': { vcpus: 2, memoryGib: 4 },
-  'c7i.xlarge': { vcpus: 4, memoryGib: 8 },
-  'm7i.xlarge': { vcpus: 4, memoryGib: 16 },
-};
+} from '@kilocode/app-shared/cloud-agent';
 
 export const awsEc2InstanceTypeSchema = z.enum(AWS_EC2_INSTANCE_TYPES);
 

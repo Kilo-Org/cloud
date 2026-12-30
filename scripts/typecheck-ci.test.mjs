@@ -1138,7 +1138,14 @@ test('every Chromium install skips apt and restores the browser cache first', ()
           cacheIndex >= 0 && cacheIndex < index,
           `${file}:${jobName} must restore the browser cache before it installs`
         );
-        assert.equal(steps[cacheIndex].with.key, cacheKey, `${file}:${jobName} cache key`);
+        assert.equal(
+          steps[cacheIndex].with.key,
+          file === 'setup-smoke.yml' ? `${cacheKey}-shell` : cacheKey,
+          `${file}:${jobName} cache key`
+        );
+        if (file === 'setup-smoke.yml') {
+          assert.match(step.run, /playwright install --only-shell chromium/);
+        }
       });
     }
   }
@@ -1335,7 +1342,7 @@ test('every consumer job restores or builds the harness SDK through the action',
   for (const [file, name, guard] of harnessBuildGuards) {
     const steps = workflows[file].jobs[name].steps;
     const installIndex = steps.findIndex(step =>
-      /^pnpm install --frozen-lockfile\b/.test(step.run ?? '')
+      /^pnpm install --frozen-lockfile\b/m.test(step.run ?? '')
     );
     const actionIndex = steps.findIndex(
       step => step.uses === './.github/actions/harness-sdk-build'
@@ -2367,13 +2374,31 @@ test('one trpc-checks job builds the declarations once and runs typecheck and li
     'one runner-scoped pnpm setup'
   );
   const installs = job.steps.filter(step =>
-    /^pnpm install --frozen-lockfile\b/.test(step.run ?? '')
+    /^pnpm install --frozen-lockfile\b/m.test(step.run ?? '')
   );
   assert.equal(installs.length, 1, 'one install');
-  assert.equal(
+  assert.match(
     installs[0].run,
-    "pnpm install --frozen-lockfile --ignore-scripts --filter '@kilocode/trpc...' --filter 'kilo-extension...' --filter 'kilo-app...' --filter 'web...' --filter '@kilocode/harness-sdk...' --filter kilocode-monorepo",
-    'the install links the declaration, extension, mobile and harness SDK closures'
+    /pnpm install --frozen-lockfile --ignore-scripts "\$\{args\[@\]\}"/,
+    'the install links the declaration and extension closures and the root project'
+  );
+  for (const filter of [
+    "--filter '@kilocode/trpc...'",
+    "--filter 'kilo-extension...'",
+    "--filter 'web...'",
+    '--filter kilocode-monorepo',
+  ]) {
+    assert.ok(installs[0].run.includes(filter), `unconditional trpc install filter: ${filter}`);
+  }
+  assert.equal(
+    installs[0].env.FULL_LINT,
+    "${{ contains(fromJSON(needs.changes.outputs.affected).full_checks, 'lint') && steps.plan.outputs.lint == 'true' }}",
+    'the mobile closure only follows the full lint that runs it'
+  );
+  assert.match(
+    installs[0].run,
+    /if \[ "\$FULL_LINT" = "true" \]; then\s+args\+=\(--filter 'kilo-app\.\.\.' --filter '@kilocode\/harness-sdk\.\.\.'\)\s+fi/,
+    'only a full lint installs the mobile and harness SDK closures'
   );
   assert.equal(installs[0].if, "steps.plan.outputs.any == 'true'");
   assert.equal(
@@ -3640,6 +3665,8 @@ test('the build job installs the web closure and validates fast build invariants
   const gateway = ciJobs['build-ai-gateway'];
   assert.equal(gateway.env.CI_SKIP_NEXT_TYPECHECK, '1');
   assert.equal(gateway.env.CI_SKIP_SENTRY, '1');
+  const proxy = ciJobs['build-ai-gateway-secure-proxy'];
+  assert.equal(proxy.env.CI_SKIP_NEXT_TYPECHECK, '1');
 });
 
 // The test-scripts job runs two unrelated input sets: the script chain behind
@@ -7190,13 +7217,19 @@ test('no pass marker is restored, written or saved in the full mode', () => {
     ['lint-groups', 'check_key'],
     ['build', 'check_key'],
     ['build-ai-gateway', 'check_key'],
+    ['build-ai-gateway-secure-proxy', 'check_key'],
     ['workspace-tests', 'check_key'],
   ];
   for (const [job, id] of lanes) {
     const { steps } = ciJobs[job];
     const key = steps.find(step => step.id === id);
     assert.equal(evaluateStepCondition(key.if, enforcing()), false, `${job} ${id} full`);
-    assert.equal(evaluateStepCondition(key.if, gateContext({ gate: 'shadow' })), true);
+    const shadow = gateContext({ gate: 'shadow' });
+    if (job === 'trpc-checks') {
+      shadow.needs.changes.outputs.typecheck_groups = '["trpc"]';
+      shadow.needs.changes.outputs.lint_groups = '["trpc"]';
+    }
+    assert.equal(evaluateStepCondition(key.if, shadow), true);
     const markers = steps.filter(step =>
       `${step.with?.path ?? ''}${step.run ?? ''}${step.env?.CHECK_KEY ?? ''}`.includes(
         `steps.${id}.`
@@ -7310,7 +7343,7 @@ test('selective execution is off in every test job of the full mode and untouche
       /vitest run|pnpm --filter \S+ (run )?(test|check:ci)|test:scripts/.test(step.run ?? '')
     )
   );
-  const exempt = ['ci-wiring', 'build-ai-gateway'];
+  const exempt = ['ci-wiring', 'build-ai-gateway', 'build-ai-gateway-secure-proxy'];
   assert.deepEqual(
     testing.filter(name => ![...byEnv, ...byStep, ...exempt].includes(name)),
     [],
@@ -8053,6 +8086,7 @@ test('the local checks restore and save a content-addressed check cache', () => 
     ['lint-groups', 'lint'],
     ['build', 'build'],
     ['build-ai-gateway', 'build'],
+    ['build-ai-gateway-secure-proxy', 'build'],
   ];
   const restoreUse = 'actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7';
   const saveUse = 'actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7';
@@ -8085,8 +8119,14 @@ test('the local checks restore and save a content-addressed check cache', () => 
       assert.equal(key.env.CHECK_TARGET, 'apps/web');
     } else if (name === 'build-ai-gateway') {
       assert.equal(key.env.CHECK_TARGET, 'apps/ai-gateway');
+    } else if (name === 'build-ai-gateway-secure-proxy') {
+      assert.equal(key.env.CHECK_TARGET, 'apps/ai-gateway-secure-proxy');
     }
-    if (name === 'build' || name === 'build-ai-gateway') {
+    if (
+      name === 'build' ||
+      name === 'build-ai-gateway' ||
+      name === 'build-ai-gateway-secure-proxy'
+    ) {
       const setupNode = steps.find(step => String(step.uses).startsWith('actions/setup-node@'));
       assert.ok(setupNode, `${name} sets up Node`);
       assert.ok(
@@ -8121,9 +8161,35 @@ test('the local checks restore and save a content-addressed check cache', () => 
         'Run STS mint tests',
         'Build application',
         'Build ai-gateway',
+        'Build ai-gateway-secure-proxy',
+        'Check ai-gateway-secure-proxy Next config',
       ].includes(step.name)
     );
     assert.ok(checkRuns.length > 0, `${name} has check steps`);
+    if (name === 'build-ai-gateway-secure-proxy') {
+      const nextCache = steps.find(step => step.name === 'Cache Next.js build');
+      assert.ok(nextCache, `${name} caches the Next.js build`);
+      assert.equal(nextCache.if, miss, `${name} restores the Next.js build cache on a miss`);
+      assert.equal(
+        nextCache.with.path,
+        '${{ github.workspace }}/apps/ai-gateway-secure-proxy/.next/cache'
+      );
+      assert.match(nextCache.with.key, /nextjs-ai-gateway-secure-proxy-/);
+      assert.match(nextCache.with['restore-keys'], /nextjs-ai-gateway-secure-proxy-/);
+      for (const input of [
+        'pnpm-lock.yaml',
+        'apps/ai-gateway-secure-proxy/src/**/*',
+        'apps/ai-gateway-secure-proxy/*.mjs',
+        'apps/ai-gateway-secure-proxy/*.json',
+        'packages/*/src/**/*',
+        'packages/*/package.json',
+      ]) {
+        assert.ok(
+          nextCache.with.key.includes(`'${input}'`),
+          `${name} Next.js cache hashes ${input}`
+        );
+      }
+    }
     for (const step of checkRuns) {
       assert.ok((step.if ?? '').includes(miss), `${name} ${step.name} is gated on a cache miss`);
     }
@@ -8157,6 +8223,11 @@ test('trpc-checks restores and saves both check cache entries independently', ()
     assert.ok(key, `${kind} computes its own check cache key`);
     assert.equal(key.env.CHECK_KIND, kind);
     assert.equal(key.env.CHECK_TARGET, 'trpc');
+    assert.equal(
+      key.if,
+      `\${{ needs.changes.outputs.force_full != 'true' && contains(fromJSON(needs.changes.outputs.${kind}_groups), 'trpc') }}`,
+      `${kind} computes a key only when its trpc group is selected`
+    );
     assert.match(key.run, /scripts\/ci\/check-cache-key\.mjs/);
     if (kind === 'typecheck') {
       assert.match(key.run, /mode="delegated"/);
@@ -8173,6 +8244,11 @@ test('trpc-checks restores and saves both check cache entries independently', ()
     }
     const restore = steps.find(step => step.id === cacheId);
     assert.equal(restore.uses, restoreUse);
+    assert.equal(
+      restore.if,
+      `contains(fromJSON(needs.changes.outputs.${kind}_groups), 'trpc') && steps.${keyId}.outputs.cacheable == 'true'`,
+      `${kind} restores only for its selected trpc group`
+    );
     assert.equal(restore.with.path, `.ci-check-cache/\${{ steps.${keyId}.outputs.key }}.pass`);
     assert.equal(restore.with.key, `\${{ steps.${keyId}.outputs.key }}`);
     const marker = steps.find(step => step.name === `Write ${kind} check cache marker`);

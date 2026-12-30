@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the gateway catalog observer keeps its source-identity cache beside the hook that owns it. */
 import {
   getModelVariants,
   type OpenRouterCatalogPricing,
@@ -275,6 +276,11 @@ function availableModelsScope(key: unknown): AvailableModelsScope | undefined {
 
 const observedModelCatalogs = new WeakSet<QueryCache>();
 
+type ProjectedModels = {
+  source: OpenRouterClientModelsResponse['data'];
+  projected: readonly GatewayModelInput[];
+};
+
 export function ensureAvailableModelsCatalogObserver(queryCache: QueryCache): void {
   if (observedModelCatalogs.has(queryCache)) {
     return;
@@ -290,8 +296,10 @@ export function ensureAvailableModelsCatalogObserver(queryCache: QueryCache): vo
  * when its query is removed or the cache is cleared.
  */
 export function observeAvailableModelsCatalog(queryCache: QueryCache): () => void {
+  let projectedByScope = new Map<string | undefined, ProjectedModels>();
   const sync = () => {
     const modelsByOrganization = new Map<string | undefined, readonly GatewayModelInput[]>();
+    const nextProjected = new Map<string | undefined, ProjectedModels>();
     for (const query of queryCache.getAll()) {
       const scope = availableModelsScope(query.queryKey);
       const data = query.state.data as OpenRouterClientModelsResponse | undefined;
@@ -299,9 +307,14 @@ export function observeAvailableModelsCatalog(queryCache: QueryCache): () => voi
       // The `shared_services` catalog tags BYOK models differently and must not
       // replace the member list for the same organization.
       if (scope?.audience === 'member' && data?.data !== undefined) {
-        modelsByOrganization.set(scope.organizationId, data.data.map(gatewayModelInput));
+        const cached = projectedByScope.get(scope.organizationId);
+        const projected =
+          cached?.source === data.data ? cached.projected : data.data.map(gatewayModelInput);
+        nextProjected.set(scope.organizationId, { source: data.data, projected });
+        modelsByOrganization.set(scope.organizationId, projected);
       }
     }
+    projectedByScope = nextProjected;
     replaceGatewayModelCatalog(modelsByOrganization);
   };
   const unsubscribe = queryCache.subscribe(event => {

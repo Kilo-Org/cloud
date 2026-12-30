@@ -4,7 +4,9 @@ import { logger } from '../../src/logger.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import type { ControlPlaneEvent } from '../../src/shared/control-plane-protocol.js';
+import { resolveControlPlaneTimers } from '../../src/shared/control-plane-timers.js';
 import type { SandboxStatusSnapshot } from '../../src/shared/sandbox-status.js';
+import { setEnv } from './helpers/sandbox-control.js';
 import {
   TEST_SESSION_INGEST_LIVE_STATE_KEY,
   type TestSessionIngestLiveState,
@@ -13,11 +15,15 @@ import { seedRegistration } from './helpers/seed-registration.js';
 
 const sessions = (env as unknown as { SANDBOX_SESSION: DurableObjectNamespace<SandboxSessionV2> })
   .SANDBOX_SESSION;
+const scaledTimers = resolveControlPlaneTimers({ CONTROL_PLANE_TIMER_DIVISOR: '10' }).session;
 
 async function fixture(organizationId?: string) {
   const sessionId = `workspace_${crypto.randomUUID()}`;
   const kiloSessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
   const stub = sessions.getByName(sessionId);
+  await runInDurableObject(stub, instance => {
+    setEnv(instance, { CONTROL_PLANE_TIMER_DIVISOR: '10' });
+  });
   const sandboxId = `ses-${crypto.randomUUID().replaceAll('-', '')}`;
   await stub.registerSessionFromMetadata({
     metadata: parseSessionMetadata({
@@ -350,7 +356,9 @@ describe('session live-state publications', () => {
       let closeSpy: ReturnType<typeof vi.spyOn> | null = null;
       (instance as unknown as { sandboxPeerFor: unknown }).sandboxPeerFor = () => ({
         fetch: async () => {
-          await new Promise(resolve => setTimeout(resolve, 5_200));
+          await new Promise(resolve =>
+            setTimeout(resolve, scaledTimers.sandboxStatusOpenDeadlineMs + 200)
+          );
           const upstream = new WebSocketPair();
           closeSpy = vi.spyOn(upstream[0], 'close');
           return new Response(null, { status: 101, webSocket: upstream[0] });
@@ -463,7 +471,9 @@ describe('session live-state publications', () => {
       expect(session.sandboxStatusRetryTimer).toBeNull();
       expect(session.sandboxStatusRetryResolve).toBeNull();
 
-      await new Promise(resolve => setTimeout(resolve, 2_200));
+      await new Promise(resolve =>
+        setTimeout(resolve, scaledTimers.sandboxStatusReopenDelayMs + 200)
+      );
       expect(statusStreamFetches).toHaveLength(1);
     });
   }, 15_000);
@@ -513,7 +523,9 @@ describe('session live-state publications', () => {
       expect(session.sandboxStatusRetryTimer).toBeNull();
       expect(session.sandboxStatusRetryResolve).toBeNull();
 
-      await new Promise(resolve => setTimeout(resolve, 2_200));
+      await new Promise(resolve =>
+        setTimeout(resolve, scaledTimers.sandboxStatusReopenDelayMs + 200)
+      );
       expect(statusStreamFetches).toHaveLength(1);
     });
   }, 15_000);

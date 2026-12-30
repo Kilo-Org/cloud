@@ -3,11 +3,8 @@
 import { Box } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
-import {
-  kiloContainersInstance,
-  resolveComputeRatePresentation,
-} from '@/lib/cloud-agent/compute-price';
-import { useComputePolicy } from '@/hooks/useComputePolicy';
+import { kiloContainersInstance } from '@/lib/cloud-agent/compute-price';
+import { useComputeRatePresentation } from '@/hooks/useComputeRatePresentation';
 import type { EnvironmentRepository, EnvironmentSummary } from '@/hooks/useCloudAgentEnvironments';
 import { repositoryName } from './environment-repositories';
 import { formatSandboxCapacity } from './sandbox-selection';
@@ -38,16 +35,8 @@ export function NewSessionComputePrice({
   });
   const destination = newSessionSandboxDestination(environment?.sandboxAllocation, selection.data);
   const instance = kiloContainersInstance(destination);
-  const rates = useQuery(
-    trpc.computeBilling.rates.queryOptions(undefined, { enabled: instance !== null })
-  );
-  const status = useComputePolicy(instance, organizationId);
-  const presentation = status
-    ? resolveComputeRatePresentation(
-        status,
-        rates.data?.find(rate => rate.instance === instance)
-      )
-    : undefined;
+  const presentationOf = useComputeRatePresentation(organizationId, { instance });
+  const presentation = presentationOf(destination);
   const note =
     presentation?.kind === 'policy'
       ? { label: 'Compute', price: presentation.label }

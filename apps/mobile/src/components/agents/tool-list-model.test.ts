@@ -333,9 +333,14 @@ describe('buildTodoListModel — status mapping', () => {
 
   it('derives accepted statuses from the shared contract', async () => {
     vi.resetModules();
-    vi.doMock('@kilocode/session-ingest-contracts', () => ({
-      SESSION_LIVE_TODO_STATUSES: ['pending', 'archived'] as const,
-    }));
+    vi.doMock('@kilocode/session-ingest-contracts', () => {
+      const statuses = ['pending', 'archived'] as const;
+      return {
+        SESSION_LIVE_TODO_STATUSES: statuses,
+        normalizeSessionLiveTodoStatus: (status: unknown) =>
+          statuses.find(candidate => candidate === status) ?? 'pending',
+      };
+    });
     try {
       const reloaded = await import('./tool-list-model');
       const part = makeCompletedTodoPart({

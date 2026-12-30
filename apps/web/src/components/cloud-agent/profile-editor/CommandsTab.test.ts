@@ -71,12 +71,23 @@ describe('CommandsTab multi-line commands', () => {
     cleanup = undefined;
   });
 
-  async function renderTab() {
+  async function renderTab(
+    options: {
+      commands?: ComponentProps<typeof CommandsTab>['commands'];
+      isPending?: boolean;
+    } = {}
+  ) {
     const mutations = {
-      setCommands: { mutateAsync },
+      setCommands: { mutateAsync, isPending: options.isPending ?? false },
     } as unknown as ComponentProps<typeof CommandsTab>['mutations'];
     await act(async () => {
-      root?.render(createElement(CommandsTab, { profileId: 'profile-1', commands: [], mutations }));
+      root?.render(
+        createElement(CommandsTab, {
+          profileId: 'profile-1',
+          commands: options.commands ?? [],
+          mutations,
+        })
+      );
     });
     if (!container) throw new Error('Test root missing');
     return container;
@@ -161,5 +172,24 @@ describe('CommandsTab multi-line commands', () => {
     expect(mutateAsync).not.toHaveBeenCalled();
     expect(enter.defaultPrevented).toBe(false);
     expect(field.value).toBe(SCRIPT);
+  });
+
+  it('disables and blocks whole-list writes while the shared mutation is pending', async () => {
+    const element = await renderTab({
+      commands: [{ sequence: 1, command: 'pnpm install' }],
+      isPending: true,
+    });
+
+    const deleteButton = element.querySelector<HTMLButtonElement>(
+      'button[aria-label="Delete setup command"]'
+    );
+    if (!deleteButton) throw new Error('Delete button missing');
+    expect(deleteButton.disabled).toBe(true);
+
+    await act(async () => {
+      press(deleteButton);
+    });
+
+    expect(mutateAsync).not.toHaveBeenCalled();
   });
 });

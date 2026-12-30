@@ -18952,6 +18952,22 @@
           "concurrently": true,
           "method": "btree",
           "with": {}
+        },
+        "IDX_external_side_effect_outbox_failed_operation": {
+          "name": "IDX_external_side_effect_outbox_failed_operation",
+          "columns": [
+            {
+              "expression": "operation",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"external_side_effect_outbox\".\"status\" = 'failed'",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {},
@@ -36324,28 +36340,6 @@
               "isExpression": false,
               "asc": true,
               "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"organizations\".\"settings\"->>'oss_sponsorship_tier' IS NOT NULL AND \"organizations\".\"deleted_at\" IS NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_organizations_active_oss_sponsorship_created_at_id": {
-          "name": "IDX_organizations_active_oss_sponsorship_created_at_id",
-          "columns": [
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
             }
           ],
           "isUnique": false,

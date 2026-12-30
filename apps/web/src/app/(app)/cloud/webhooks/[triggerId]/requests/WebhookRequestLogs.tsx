@@ -51,11 +51,13 @@ export function WebhookRequestLogs({
         ...adminScope,
         triggerId,
         requestId,
+        errorsOnly: true,
       })
     : trpc.webhookTriggers.getRequestLogs.queryOptions({
         triggerId,
         requestId,
         organizationId,
+        errorsOnly: true,
       });
   const queryKey = queryOptions.queryKey;
   const rawQueryFn = queryOptions.queryFn;
@@ -73,12 +75,14 @@ export function WebhookRequestLogs({
                   triggerId,
                   requestId,
                   cursor: cursorValue,
+                  errorsOnly: true,
                 })
               : trpc.webhookTriggers.getRequestLogs.queryOptions({
                   triggerId,
                   requestId,
                   organizationId,
                   cursor: cursorValue,
+                  errorsOnly: true,
                 });
             const cursorQueryFn = cursorOptions.queryFn;
             if (typeof cursorQueryFn !== 'function') return fetchFull();

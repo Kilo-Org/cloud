@@ -5433,7 +5433,14 @@
     "billingDateRenewsAt": "更新日",
     "attentionPastDue": "{{date}} までに未払い分のお支払いが必要です。",
     "attentionPendingCancellation": "{{date}} までアクセスは有効です。",
-    "staleRefresh": "コーディングプランを更新できませんでした。"
+    "staleRefresh": "コーディングプランを更新できませんでした。",
+    "cancelDialogTitle": "{{plan}}をキャンセルしますか？",
+    "cancelDialogMessage": "{{plan}} サブスクリプションは {{date}} まで有効です。その時点で請求は停止し、{{provider}} キーを置き換えていない場合、Kilo はインストール済みのキーを削除し、このサブスクリプション用に発行された認証情報を取り消します。",
+    "cancelAtPeriodEnd": "期間終了時にキャンセル",
+    "keepSubscription": "サブスクリプションを維持",
+    "cancelled": "コーディングプランのサブスクリプションは期間終了時にキャンセルされます",
+    "detailEmptyTitle": "サブスクリプションが見つかりません",
+    "detailEmptyDescription": "このコーディングプランのサブスクリプションは利用できなくなりました。"
   },
   "ssh": {
     "title": "SSH",

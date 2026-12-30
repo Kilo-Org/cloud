@@ -133,6 +133,8 @@ exports[`privileged inventory covers discovered tRPC procedures the guarded proc
   "admin.claudeBilling.lookup mutation [admin] -> trpc.admin.claudeBilling.lookup",
   "admin.claudeBilling.unlink mutation [admin] -> trpc.admin.claudeBilling",
   "admin.cloudAgentNext.getHealthOverview query [admin] -> trpc.admin.cloudAgentNext",
+  "admin.cloudAgentNext.getHealthSummary query [admin] -> trpc.admin.cloudAgentNext",
+  "admin.cloudAgentNext.getHealthTopErrors query [admin] -> trpc.admin.cloudAgentNext",
   "admin.cloudAgentNext.listHealthErrorSessions query [admin] -> trpc.admin.cloudAgentNext",
   "admin.cloudBillingSkus.create mutation [admin] -> trpc.admin.cloudBillingSkus",
   "admin.cloudBillingSkus.disable mutation [admin] -> trpc.admin.cloudBillingSkus",

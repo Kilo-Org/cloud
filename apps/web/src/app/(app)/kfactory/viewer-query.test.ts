@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
+  KFACTORY_VIEWER_MESSAGES_VIEWS,
+  KFACTORY_VIEWER_TABS,
   buildKFactoryViewerHref,
   configurationHref,
   configurationJournalCursorHref,
@@ -190,6 +192,34 @@ describe('KFactory viewer query handling', () => {
     );
     expect(journalCursorHref({ task }, cursor)).toBe(
       `/kfactory?task=${task}&journalCursor=${cursor}`
+    );
+  });
+
+  it('round-trips shared messages views and derives execution tab inference consistently', () => {
+    const task = randomUUID();
+
+    for (const view of Object.values(KFACTORY_VIEWER_MESSAGES_VIEWS)) {
+      const href = messagesViewHref({ task }, view);
+      const parsed = parseKFactoryViewerQuery(
+        Object.fromEntries(new URL(href, 'https://example.test').searchParams.entries())
+      );
+      expect(parsed.query.messagesView).toBe(
+        view === KFACTORY_VIEWER_MESSAGES_VIEWS.all ? undefined : view
+      );
+      expect(parsed.query.tab).toBe(
+        view === KFACTORY_VIEWER_MESSAGES_VIEWS.all ? undefined : KFACTORY_VIEWER_TABS.execution
+      );
+    }
+
+    expect(
+      parseKFactoryViewerQuery({ task, messagesView: KFACTORY_VIEWER_MESSAGES_VIEWS.all }).query.tab
+    ).toBe(undefined);
+
+    expect(parseKFactoryViewerQuery({ task, unit: 'unit-a' }).query.tab).toBe(
+      KFACTORY_VIEWER_TABS.execution
+    );
+    expect(buildKFactoryViewerHref({ task, tab: KFACTORY_VIEWER_TABS.execution })).toBe(
+      `/kfactory?task=${task}&tab=${KFACTORY_VIEWER_TABS.execution}`
     );
   });
 

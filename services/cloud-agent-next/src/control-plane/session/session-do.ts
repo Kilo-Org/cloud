@@ -669,12 +669,8 @@ const EVENT_RECEIPT_PREFIX = 'native_event_receipt/';
  * Receipts outlive the deadline so a late attempt still applies once and its retry cannot repeat it.
  */
 const EVENT_RECEIPT_RETENTION_MS = 5 * 60_000;
-/** The sandbox status stream upgrade is a DO-to-DO call; keep a failed one cheap. */
-const SANDBOX_STATUS_OPEN_DEADLINE_MS = 5_000;
 /** The Sandbox DO answers a status request for a sandbox with no owner yet with this status. */
 const SANDBOX_STATUS_NOT_ALLOCATED = 409;
-/** One reopen attempt after a closed proxy; after that the bootstrap reads converge it. */
-const SANDBOX_STATUS_REOPEN_DELAY_MS = 2_000;
 /**
  * Cap on uploads waiting for a lineage row. Each waiter is two words of memory and no timer work
  * beyond its own deadline, so this only bounds a pathological caller; past it the read answers
@@ -7849,11 +7845,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (peer === null || statusRequest === null) return;
     const controller = new AbortController();
     const attempt = peer.fetch(new Request(statusRequest, { signal: controller.signal }));
+    const openDeadlineMs = this.sessionTimers().sandboxStatusOpenDeadlineMs;
     this.sandboxStatusSubscriptionOpening = true;
     try {
       const response = await withTimeout(
         attempt,
-        SANDBOX_STATUS_OPEN_DEADLINE_MS,
+        openDeadlineMs,
         'Sandbox status stream open timed out'
       );
       const socket = response.webSocket;
@@ -7947,13 +7944,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (this.sandboxStatusRetryTimer !== null) return;
     if (!this.hasAttendingSandboxSocket()) return;
     this.sandboxStatusReopenAttempted = true;
+    const reopenDelayMs = this.sessionTimers().sandboxStatusReopenDelayMs;
     const retry = new Promise<boolean>(resolve => {
       this.sandboxStatusRetryResolve = resolve;
       this.sandboxStatusRetryTimer = setTimeout(() => {
         this.sandboxStatusRetryTimer = null;
         this.sandboxStatusRetryResolve = null;
         resolve(true);
-      }, SANDBOX_STATUS_REOPEN_DELAY_MS);
+      }, reopenDelayMs);
     });
     this.ctx.waitUntil(
       retry.then(fire => (fire ? this.openSandboxStatusSubscription({ reopen: true }) : undefined))

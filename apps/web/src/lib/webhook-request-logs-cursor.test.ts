@@ -656,8 +656,73 @@ describe('webhook request logs cursor', () => {
     expect(decodeWebhookRequestLogsCursor('k1:v2:1:short:short:1:short:short')).toBeNull();
     expect(
       decodeWebhookRequestLogsCursor(
-        'k2:v2:0:0000000000000000:0000000000000000:0:0000000000000000:0000000000000000'
+        'k3:v2:0:0000000000000000:0000000000000000:0:0000000000000000:0000000000000000'
       )
     ).toBeNull();
+    for (const prefix of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      expect(
+        decodeWebhookRequestLogsCursor(
+          `${prefix}:v2:0:0000000000000000:0000000000000000:0:0000000000000000:0000000000000000`
+        )
+      ).toBeNull();
+    }
+  });
+
+  it('encodes error-only cursors with a distinct k2 prefix', () => {
+    const messages = [message('m1', 'one')];
+    const logs: SessionLogEntry[] = [
+      { timestamp: '2026-01-01T00:00:00.000Z', eventType: 'error', message: 'boom' },
+    ];
+    const all = applyWebhookRequestLogsCursor(snapshot(messages, logs));
+    const errors = applyWebhookRequestLogsCursor(snapshot(messages, logs), undefined, {
+      errorsOnly: true,
+    });
+    expect(all.nextCursor?.startsWith('k1:')).toBe(true);
+    expect(errors.nextCursor?.startsWith('k2:')).toBe(true);
+    expect(decodeWebhookRequestLogsCursor(errors.nextCursor ?? '')).toMatchObject({
+      logScope: 'errors',
+    });
+  });
+
+  it('falls back to a full snapshot when the cursor log scope does not match', () => {
+    const messages = [message('m1', 'one')];
+    const logs = [log('one')];
+    const allCursor = firstCursor(messages, logs);
+    const errorsCursor = applyWebhookRequestLogsCursor(snapshot(messages, logs), undefined, {
+      errorsOnly: true,
+    }).nextCursor;
+    if (!errorsCursor) throw new Error('Expected a cursor');
+
+    const k1WithErrors = applyWebhookRequestLogsCursor(snapshot(messages, logs), allCursor, {
+      errorsOnly: true,
+    });
+    expect(k1WithErrors).toMatchObject({ incremental: false, fromIndex: 0, logFromIndex: 0 });
+    expect(k1WithErrors.logs).toEqual(logs);
+    expect(k1WithErrors.nextCursor?.startsWith('k2:')).toBe(true);
+
+    const k2WithAll = applyWebhookRequestLogsCursor(snapshot(messages, logs), errorsCursor);
+    expect(k2WithAll).toMatchObject({ incremental: false, fromIndex: 0, logFromIndex: 0 });
+    expect(k2WithAll.logs).toEqual(logs);
+    expect(k2WithAll.nextCursor?.startsWith('k1:')).toBe(true);
+  });
+
+  it('uses the empty log hashes for empty log arrays without a log cursor match', () => {
+    const messages = [message('m1', 'one')];
+    const first = applyWebhookRequestLogsCursor(snapshot(messages, []), undefined, {
+      errorsOnly: true,
+    });
+    const decoded = decodeWebhookRequestLogsCursor(first.nextCursor ?? '');
+    expect(decoded).toMatchObject({
+      logScope: 'errors',
+      logCount: 0,
+      logHash: '811c9dc59e3779b9',
+      logStableHash: '811c9dc59e3779b9',
+    });
+
+    const next = applyWebhookRequestLogsCursor(snapshot(messages, []), first.nextCursor, {
+      errorsOnly: true,
+    });
+    expect(next).toMatchObject({ incremental: true, fromIndex: 1, logFromIndex: 0 });
+    expect(next.logs).toEqual([]);
   });
 });

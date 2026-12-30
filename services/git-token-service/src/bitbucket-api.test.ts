@@ -31,7 +31,7 @@ function repositoryPayload(overrides: Record<string, unknown> = {}): Record<stri
 }
 
 function numberedUuid(index: number): string {
-  return `00000000-0000-0000-0000-${index.toString(16).padStart(12, '0')}`;
+  return `00000000-0000-4000-8000-${index.toString(16).padStart(12, '0')}`;
 }
 
 describe('listBitbucketWorkspaceRepositories', () => {
@@ -109,6 +109,7 @@ describe('listBitbucketWorkspaceRepositories', () => {
     { slug: 'Acme', uuid: workspaceUuid },
     { slug: 'a'.repeat(256), uuid: workspaceUuid },
     { slug: 'acme', uuid: 'not-a-uuid' },
+    { slug: 'acme', uuid: '00000000-0000-0000-0000-000000000001' },
   ])('rejects invalid selected workspace %#', async workspace => {
     const fetchMock = vi.fn();
 
@@ -333,6 +334,10 @@ describe('listBitbucketWorkspaceRepositories', () => {
       ],
     },
     { pagelen: 50, values: [repositoryPayload({ uuid: 'not-a-uuid' })] },
+    {
+      pagelen: 50,
+      values: [repositoryPayload({ uuid: '00000000-0000-0000-0000-000000000001' })],
+    },
     { pagelen: 50, values: [repositoryPayload({ is_private: 'true' })] },
     { pagelen: 50, values: [repositoryPayload({ mainbranch: { name: '' } })] },
   ])('rejects a malformed repository page %#', async payload => {
@@ -349,7 +354,7 @@ describe('listBitbucketWorkspaceRepositories', () => {
 
   it.each([
     repositoryPayload({
-      workspace: { uuid: '{00000000-0000-0000-0000-000000000001}', slug: 'acme' },
+      workspace: { uuid: '{00000000-0000-4000-8000-000000000001}', slug: 'acme' },
     }),
     repositoryPayload({ workspace: { uuid: `{${workspaceUuid}}`, slug: 'other' } }),
     repositoryPayload({ full_name: 'other/widgets' }),

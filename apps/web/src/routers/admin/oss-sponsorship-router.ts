@@ -36,6 +36,7 @@ import {
 import { TRPCError } from '@trpc/server';
 import { creditManagerProcedure } from '@/lib/trpc/admin-procedures';
 import {
+  OSS_SPONSORSHIP_SORT_FIELDS,
   isSafeOssGitHubUrl,
   isOssTier,
   MAX_OSS_MONTHLY_CREDITS_DOLLARS,
@@ -47,10 +48,7 @@ import {
   type OssCsvEnrollmentTask,
 } from '@/lib/oss-sponsorship/batch-enrollment';
 import { escapeLikePattern } from '@/lib/sql-like';
-import {
-  OSS_SPONSORSHIP_SORT_FIELDS,
-  fetchOssSponsorshipListPage,
-} from '@/lib/oss-sponsorship/list-query';
+import { fetchOssSponsorshipListPage } from '@/lib/oss-sponsorship/list-query';
 
 const ossTierSchema = z.custom<OssTier>(isOssTier, { message: 'Invalid OSS tier' });
 

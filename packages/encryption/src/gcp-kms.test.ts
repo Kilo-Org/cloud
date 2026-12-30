@@ -607,6 +607,54 @@ describe('envelope format validation', () => {
     expect(() =>
       parseGcpKmsEnvelope({ ...envelope, tag: Buffer.alloc(8).toString('base64') })
     ).toThrow(/tag must be 16 bytes/u);
+    // Length is derived from the canonical base64 shape: padded 16-char IVs and
+    // unpadded 24-char tags are rejected even though their character lengths match.
+    expect(() => parseGcpKmsEnvelope({ ...envelope, iv: 'AAAAAAAAAAAAAAAA==' })).toThrow(
+      /iv must be 12 bytes/u
+    );
+    expect(() => parseGcpKmsEnvelope({ ...envelope, iv: 'AAAAAAAAAAAAAAA=' })).toThrow(
+      /iv must be 12 bytes/u
+    );
+    expect(() => parseGcpKmsEnvelope({ ...envelope, tag: 'AAAAAAAAAAAAAAAAAAAAAAAA' })).toThrow(
+      /tag must be 16 bytes/u
+    );
+  });
+
+  test('validates envelope fields without base64 decoding', async () => {
+    const mock = createKmsMock();
+    const { envelope } = await sampleEnvelope(mock);
+    const decodeSpy = vi.spyOn(Buffer, 'from');
+    const copySpy = vi.spyOn(Uint8Array, 'from');
+    try {
+      parseGcpKmsEnvelope(JSON.stringify(envelope));
+      const calls = decodeSpy.mock.calls as unknown as unknown[][];
+      expect(calls.filter(args => args[1] === 'base64')).toHaveLength(0);
+      expect(copySpy).not.toHaveBeenCalled();
+    } finally {
+      decodeSpy.mockRestore();
+      copySpy.mockRestore();
+    }
+  });
+
+  test('cache-hit decrypt decodes each envelope field once without copying', async () => {
+    const mock = createKmsMock();
+    const { raw } = await sampleEnvelope(mock);
+    const client = decrypter(mock, { dekCache: { ttlMs: 60_000, maxEntries: 4 } });
+    await expect(client.decrypt(raw, AAD)).resolves.toBe('secret-token');
+    const callsBefore = mock.calls.length;
+
+    const decodeSpy = vi.spyOn(Buffer, 'from');
+    const copySpy = vi.spyOn(Uint8Array, 'from');
+    try {
+      await expect(client.decrypt(raw, AAD)).resolves.toBe('secret-token');
+      const calls = decodeSpy.mock.calls as unknown as unknown[][];
+      expect(calls.filter(args => args[1] === 'base64')).toHaveLength(3);
+      expect(copySpy).not.toHaveBeenCalled();
+      expect(mock.calls).toHaveLength(callsBefore);
+    } finally {
+      decodeSpy.mockRestore();
+      copySpy.mockRestore();
+    }
   });
 
   test('rejects an unknown version, a non-base64 field, and a non-canonical key version', async () => {

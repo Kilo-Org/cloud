@@ -28,6 +28,34 @@ export const IMPACT_ADVOCATE_WIDGET_LOAD_TIMEOUT_MS = 10_000;
 export const IMPACT_ADVOCATE_WIDGET_LOAD_TIMEOUT_MESSAGE =
   'Ad blockers or network filters can block the referral widget from loading. Either allow the blocked domains or turn off the ad blocker or network filters to see the referral widget.';
 
+/**
+ * Publishes a widget token to the browser global before gating any embed on it. Returns true only
+ * once the published token matches `token`, so an embed never mounts with a stale or missing
+ * global and unmounts before a token change replaces it. Cleanup deletes the global only when it
+ * still holds the value this effect wrote.
+ */
+export function usePublishedImpactToken(token: string | null): boolean {
+  const [publishedToken, setPublishedToken] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (token === null) {
+      setPublishedToken(null);
+      return;
+    }
+
+    window.impactToken = token;
+    setPublishedToken(token);
+
+    return () => {
+      if (window.impactToken === token) {
+        delete window.impactToken;
+      }
+    };
+  }, [token]);
+
+  return token !== null && publishedToken === token;
+}
+
 async function getWidgetToken(): Promise<WidgetToken> {
   const response = await fetch(IMPACT_ADVOCATE_TOKEN_URL, {
     method: 'GET',
@@ -156,31 +184,7 @@ function AuthenticatedImpactAdvocateWidget({
     : false;
 
   const readyToken = tokenQuery.data && !tokenExpired ? tokenQuery.data : null;
-  const readyTokenValue = readyToken?.token ?? null;
-  const [publishedToken, setPublishedToken] = useState<string | null>(null);
-
-  // Publish the token to the browser global before gating the embed on it. The ready state only
-  // renders once the published token matches the query token, so an embed never mounts with a
-  // stale or missing global, and a token change unmounts the previous embed before replacing it.
-  // The cleanup is keyed on the published token value, so unmounting before the state update
-  // commits still clears the global this effect actually wrote.
-  useEffect(() => {
-    if (readyTokenValue === null) {
-      setPublishedToken(null);
-      return;
-    }
-
-    window.impactToken = readyTokenValue;
-    setPublishedToken(readyTokenValue);
-
-    return () => {
-      if (window.impactToken === readyTokenValue) {
-        delete window.impactToken;
-      }
-    };
-  }, [readyTokenValue]);
-
-  const isPublished = readyToken !== null && publishedToken === readyToken.token;
+  const isPublished = usePublishedImpactToken(readyToken?.token ?? null);
   const state: WidgetState = tokenQuery.isPending
     ? { status: 'loading' }
     : tokenQuery.isError

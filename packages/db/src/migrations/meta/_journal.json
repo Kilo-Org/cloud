@@ -4507,7 +4507,28 @@
       "idx": 643,
       "version": "7",
       "when": 1798601053406,
-      "tag": "0643_organizations_active_oss_sponsorship_created_at_id_index",
+      "tag": "0643_external_side_effect_outbox_failed_operation_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 644,
+      "version": "7",
+      "when": 1798680000000,
+      "tag": "0644_credit_transactions_category_stats_cover_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 645,
+      "version": "7",
+      "when": 1798680001000,
+      "tag": "0645_cli_sessions_user_org_timestamp_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 646,
+      "version": "7",
+      "when": 1798680002000,
+      "tag": "0646_organizations_active_oss_sponsorship_created_at_id_index",
       "breakpoints": true
     }
   ]

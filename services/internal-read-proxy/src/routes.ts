@@ -3,6 +3,14 @@ import {
   INTERNAL_READ_PROXY_PATHS,
   InternalReadProxyDbExplainRequestSchema,
   InternalReadProxyDbQueryRequestSchema,
+  STS_INTERNAL_READ_PROXY_AXIOM_READ,
+  STS_INTERNAL_READ_PROXY_BILLING_READ,
+  STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
+  STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ,
+  STS_INTERNAL_READ_PROXY_POSTHOG_READ,
+  STS_INTERNAL_READ_PROXY_PYLON_READ,
+  STS_INTERNAL_READ_PROXY_SENTRY_READ,
+  STS_SCOPE_WORKLOADS,
   serviceResultHttpStatus,
   type AuditEvent,
   type InternalReadProxyKnownService,
@@ -141,11 +149,58 @@ export type RouteDeps = {
 /** Keeps background work (a secret bundle revalidation) alive past the response. */
 export type WaitUntil = (promise: Promise<unknown>) => void;
 
+export type WorkloadAuthConfig = Readonly<{
+  scope: string;
+  workloads: readonly string[];
+}>;
+
+/**
+ * The single source of truth for services that accept STS workload JWTs on their data-plane
+ * routes. Each service's scope and allowlist are derived from the STS contracts; a route opts in
+ * with `allowWorkload: true`, so route metadata and workload auth can never drift.
+ */
+const WORKLOAD_AUTH_BY_SERVICE = {
+  axiom: {
+    scope: STS_INTERNAL_READ_PROXY_AXIOM_READ.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_AXIOM_READ.scope],
+  },
+  billing: {
+    scope: STS_INTERNAL_READ_PROXY_BILLING_READ.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_BILLING_READ.scope],
+  },
+  db: {
+    scope: STS_INTERNAL_READ_PROXY_DB_EXPLAIN.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_DB_EXPLAIN.scope],
+  },
+  'perf-profile': {
+    scope: STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ.scope],
+  },
+  posthog: {
+    scope: STS_INTERNAL_READ_PROXY_POSTHOG_READ.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_POSTHOG_READ.scope],
+  },
+  pylon: {
+    scope: STS_INTERNAL_READ_PROXY_PYLON_READ.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_PYLON_READ.scope],
+  },
+  sentry: {
+    scope: STS_INTERNAL_READ_PROXY_SENTRY_READ.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_SENTRY_READ.scope],
+  },
+} as const satisfies Partial<Record<InternalReadProxyKnownService, WorkloadAuthConfig>>;
+
+export type WorkloadDataService = keyof typeof WORKLOAD_AUTH_BY_SERVICE;
+
+export type RouteWorkloadAuth = WorkloadAuthConfig & { readonly service: WorkloadDataService };
+
 export type ProxyRouteDefinition<S extends InternalReadProxyKnownService, Body> = {
   service: S;
   operation: InternalReadProxyOperation<S>;
   bodySchema: z.ZodType<Body>;
   invalidBodyMessage: string;
+  /** Opts this route into STS workload JWT auth; only valid for workload data services. */
+  allowWorkload?: S extends WorkloadDataService ? true : never;
   /** Optional specific reason for a refused body, for the 400 message only; never echoes input. */
   describeInvalidBody?: (value: unknown, error: z.ZodError) => string | undefined;
   buildAuditMetadata(body: Body): Promise<RouteAuditMetadata>;
@@ -182,9 +237,25 @@ export type ProxyRoute = {
   service: InternalReadProxyKnownService;
   operation: string;
   invalidBodyMessage: string;
+  /** Present only when the route accepts STS workload JWTs; bound to the route's own service. */
+  workloadAuth?: RouteWorkloadAuth;
   /** Returns the validated request or the refusal message when the body fails the route's schema. */
   parse(value: unknown): RouteParseResult;
 };
+
+function isWorkloadDataService(
+  service: InternalReadProxyKnownService
+): service is WorkloadDataService {
+  return service in WORKLOAD_AUTH_BY_SERVICE;
+}
+
+function resolveWorkloadAuth(
+  service: InternalReadProxyKnownService,
+  allowWorkload: boolean
+): RouteWorkloadAuth | undefined {
+  if (!allowWorkload || !isWorkloadDataService(service)) return undefined;
+  return { service, ...WORKLOAD_AUTH_BY_SERVICE[service] };
+}
 
 function defineRoute<S extends InternalReadProxyKnownService, Body>(
   route: ProxyRouteDefinition<S, Body>
@@ -193,6 +264,7 @@ function defineRoute<S extends InternalReadProxyKnownService, Body>(
     service: route.service,
     operation: route.operation,
     invalidBodyMessage: route.invalidBodyMessage,
+    workloadAuth: resolveWorkloadAuth(route.service, route.allowWorkload === true),
     parse(value) {
       const parsed = route.bodySchema.safeParse(value);
       if (!parsed.success) {
@@ -225,12 +297,14 @@ function dbRoute<Body extends { sql: string }>(
     connectionString: string,
     body: Body,
     options: ExecuteQueryOptions
-  ) => Promise<RouteExecutionOutput>
+  ) => Promise<RouteExecutionOutput>,
+  allowWorkload = false
 ): ProxyRoute {
   return {
     service: 'db',
     operation,
     invalidBodyMessage,
+    workloadAuth: resolveWorkloadAuth('db', allowWorkload),
     parse(value) {
       const parsed = bodySchema.safeParse(value);
       if (!parsed.success) return { ok: false, invalidBodyMessage };
@@ -310,7 +384,8 @@ const ROUTES: ReadonlyMap<string, ProxyRoute> = new Map<string, ProxyRoute>([
         encodeRouteOutput(
           await (deps.executeExplain ?? executeReadOnlyExplain)(connectionString, body, options),
           INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES
-        )
+        ),
+      true
     ),
   ],
   [INTERNAL_READ_PROXY_PATHS.axiomApl, defineRoute(axiomAplRoute)],

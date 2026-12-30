@@ -19,6 +19,10 @@ import {
   saveNetworkSecretChanges,
   type NetworkSecretSaveFailure,
 } from '@/components/cloud-agent-next/network-secrets-form';
+import {
+  PROFILE_COLLECTION_NAMES,
+  type ProfileCollectionName,
+} from '@/components/cloud-agent/profile-editor/profile-tab-collections';
 import type { NetworkSecretChange } from '@kilocode/worker-utils/network-secrets';
 import type {
   CombinedProfileMetadataResult as CanonicalCombinedProfileMetadataResult,
@@ -301,25 +305,6 @@ export function useProfileInstructions(profileId: string, options: UseProfileOpt
     )
   );
 }
-
-type ProfileCollectionName =
-  | 'vars'
-  | 'commands'
-  | 'mcpServers'
-  | 'skills'
-  | 'agents'
-  | 'kiloCommands'
-  | 'instructions';
-
-const ALL_PROFILE_COLLECTIONS: ProfileCollectionName[] = [
-  'vars',
-  'commands',
-  'mcpServers',
-  'skills',
-  'agents',
-  'kiloCommands',
-  'instructions',
-];
 
 type ProfileUpdatePatch = {
   profileId: string;
@@ -623,7 +608,7 @@ type ProfileMutationCoreOptions = {
   invalidateProfile: (
     profileId: string,
     organizationId: string | undefined,
-    collections?: ProfileCollectionName[]
+    collections?: readonly ProfileCollectionName[]
   ) => Promise<void>;
   invalidateProfileCollection: (
     profileId: string,
@@ -907,7 +892,7 @@ function createProfileMutationBuilders(getOptions: () => ProfileMutationCoreOpti
           await invalidateProfile(
             variables.profileId,
             variables.organizationId,
-            ALL_PROFILE_COLLECTIONS
+            PROFILE_COLLECTION_NAMES
           );
         },
       });
@@ -1212,7 +1197,7 @@ export function useProfileMutations(options: UseProfileMutationsOptions = {}) {
 
   const invalidateProfile = async (
     profileId: string,
-    collections: ProfileCollectionName[] = []
+    collections: readonly ProfileCollectionName[] = []
   ) => {
     const collectionKeys = getProfileCollectionQueryKeys(trpc, profileId, organizationId);
     await Promise.all([
@@ -1369,7 +1354,7 @@ export function useCombinedProfileMutations(options: UseCombinedProfileMutations
   const invalidateProfile = async (
     profileId: string,
     profileOrgId?: string,
-    collections: ProfileCollectionName[] = []
+    collections: readonly ProfileCollectionName[] = []
   ) => {
     const collectionKeys = getProfileCollectionQueryKeys(trpc, profileId, profileOrgId);
     await Promise.all([

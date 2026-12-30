@@ -5525,7 +5525,14 @@
     "billingDateRenewsAt": "Wuu cusboonaysiin doonaa",
     "attentionPastDue": "Lacag-bixinta waa in dib loo soo celiyaa ka hor {{date}}.",
     "attentionPendingCancellation": "Helitaanku wuu sii firfircoon yahay ilaa {{date}}.",
-    "staleRefresh": "Lama cusboonaysiin karin Qorshayaashaada Koodhaynta."
+    "staleRefresh": "Lama cusboonaysiin karin Qorshayaashaada Koodhaynta.",
+    "cancelDialogTitle": "Jooji {{plan}}?",
+    "cancelDialogMessage": "Is-diiwaangelintaada {{plan}} waxay sii firfircoon tahay ilaa {{date}}. Waqtigaas, lacag-bixintu way istaagtaa, Kilo waxay tirtirtaa furaha {{provider}} ee rakiban haddii aadan beddelin, waxayna baajisaa aqoonsiga loo bixiyay is-diiwaangelintan.",
+    "cancelAtPeriodEnd": "Jooji dhammaadka muddada",
+    "keepSubscription": "Hayso is-diiwaangelinta",
+    "cancelled": "Is-diiwaangelinta Qorshaha Koodhaynta waxay joojin doontaa dhammaadka muddada",
+    "detailEmptyTitle": "Is-diiwaangelinta lama helin",
+    "detailEmptyDescription": "Is-diiwaangelintan Qorshaha Koodhaynta mar dambe lama heli karo."
   },
   "ssh": {
     "title": "SSH",

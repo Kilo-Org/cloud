@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import crypto from 'node:crypto';
 import { createGitHubAdapter } from '@chat-adapter/github';
-import { getGitHubAdapter } from './github-adapter';
+import { getGitHubAdapter, runWithVerifiedGitHubWebhookBody } from './github-adapter';
+import * as githubAdapterModule from '@/lib/integrations/platforms/github/adapter';
 
 jest.mock(
   '@chat-adapter/github',
@@ -13,9 +14,13 @@ jest.mock(
 
 // The jest moduleNameMapper stubs this module with an always-accepting verifier; the adapter
 // must be exercised against the real one.
-jest.mock('@/lib/integrations/platforms/github/adapter', () =>
-  jest.requireActual('../integrations/platforms/github/adapter')
-);
+jest.mock('@/lib/integrations/platforms/github/adapter', () => {
+  const actual = jest.requireActual('../integrations/platforms/github/adapter');
+  const verifySignature = jest.fn((payload: string, signature: string, appType?: string) =>
+    actual.verifyGitHubWebhookSignature(payload, signature, appType)
+  );
+  return { ...actual, verifyGitHubWebhookSignature: verifySignature };
+});
 
 const BODY = JSON.stringify({ action: 'opened' });
 
@@ -76,6 +81,43 @@ describe('getGitHubAdapter', () => {
     await expect(verify(signedRequest('previous-secret'), BODY)).rejects.toThrow(
       'GitHub standard app webhook secret is not configured'
     );
+  });
+
+  test('skips secret lookup and HMAC verification only for the exact verified body in scope', async () => {
+    await getGitHubAdapter();
+    const verify = lastVerifier();
+    const verifySignature = jest.mocked(githubAdapterModule.verifyGitHubWebhookSignature);
+    const invalidRequest = signedRequest('other-secret');
+
+    await expect(verify(invalidRequest, BODY)).resolves.toBe(false);
+    expect(verifySignature).toHaveBeenCalledTimes(1);
+
+    await expect(
+      runWithVerifiedGitHubWebhookBody(BODY, () => verify(invalidRequest, BODY))
+    ).resolves.toBe(true);
+    expect(verifySignature).toHaveBeenCalledTimes(1);
+
+    const differentBody = JSON.stringify({ action: 'edited' });
+    await expect(
+      runWithVerifiedGitHubWebhookBody(BODY, () => verify(invalidRequest, differentBody))
+    ).resolves.toBe(false);
+    expect(verifySignature).toHaveBeenCalledTimes(2);
+  });
+
+  test('scopes the verified body to a single async callback execution', async () => {
+    await getGitHubAdapter();
+    const verify = lastVerifier();
+    const invalidRequest = signedRequest('other-secret');
+    const outside = verify(invalidRequest, BODY);
+
+    const inside = runWithVerifiedGitHubWebhookBody(BODY, async () => {
+      await Promise.resolve();
+      return await verify(invalidRequest, BODY);
+    });
+
+    await expect(inside).resolves.toBe(true);
+    await expect(outside).resolves.toBe(false);
+    await expect(verify(invalidRequest, BODY)).resolves.toBe(false);
   });
 
   test('resolves the canonical standard bot user id for the environment', async () => {

@@ -550,6 +550,41 @@ describe('hosted workspace GitHub repository RPCs', () => {
     expect(GitHubTokenService.prototype.getToken).not.toHaveBeenCalled();
   });
 
+  it.each(['org/..', './main', `${'a'.repeat(101)}/main`, `org/${'a'.repeat(101)}`])(
+    'rejects invalid primaryRepo %s before installation lookup',
+    async primaryRepo => {
+      await expect(
+        createEntrypoint().listHostedWorkspaceGitHubRepositories({
+          ...scope,
+          primaryRepo,
+          page: 1,
+        })
+      ).resolves.toEqual({ success: false, reason: 'access_denied' });
+      expect(
+        InstallationLookupService.prototype.findHostedWorkspaceInstallation
+      ).not.toHaveBeenCalled();
+      expect(githubFetch).not.toHaveBeenCalled();
+    }
+  );
+
+  it('normalizes an uppercase organizationId UUID before installation lookup', async () => {
+    githubFetch.mockResolvedValueOnce(inventory([primary]));
+    const lowercaseOrganizationId = '00000000-0000-4000-8000-00000000000a';
+    const uppercaseOrganizationId = lowercaseOrganizationId.toUpperCase();
+    expect(uppercaseOrganizationId).not.toBe(lowercaseOrganizationId);
+
+    await expect(
+      createEntrypoint().listHostedWorkspaceGitHubRepositories({
+        ...scope,
+        organizationId: uppercaseOrganizationId,
+        page: 1,
+      })
+    ).resolves.toEqual({ success: true, repositories: [] });
+    expect(
+      InstallationLookupService.prototype.findHostedWorkspaceInstallation
+    ).toHaveBeenCalledExactlyOnceWith({ ...lookupScope, orgId: lowercaseOrganizationId });
+  });
+
   it('does not attempt login repair when the primary is outside stored repository access', async () => {
     vi.mocked(
       InstallationLookupService.prototype.findHostedWorkspaceInstallation

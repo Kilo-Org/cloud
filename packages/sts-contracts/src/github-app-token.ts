@@ -135,6 +135,11 @@ export const STS_GITHUB_APP_RELAY = {
   ...STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-maintainer'],
 } as const;
 
+/** The full public URL STS calls on `services/github-app-relay` for a relay public origin. */
+export function stsGithubAppRelayUrl(publicOrigin: string): string {
+  return `${new URL(publicOrigin).origin}${STS_GITHUB_APP_RELAY.prefix}`;
+}
+
 /** https://docs.github.com/en/rest */
 export const GITHUB_API_BASE = 'https://api.github.com';
 

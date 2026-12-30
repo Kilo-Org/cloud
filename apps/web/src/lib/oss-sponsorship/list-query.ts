@@ -10,38 +10,12 @@ import { asc, eq, isNull, and, or, ilike, inArray, max, desc, type SQL } from 'd
 import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { platformIntegrationHealthSql } from '@/lib/integrations/core/health';
-import type { OssTier } from '@/lib/oss-sponsorship/constants';
+import type {
+  OssSponsorshipListFilters,
+  OssSponsorshipSortDirection,
+  OssSponsorshipSortField,
+} from '@/lib/oss-sponsorship/constants';
 import { escapeLikePattern } from '@/lib/sql-like';
-
-export const OSS_SPONSORSHIP_SORT_FIELDS = [
-  'organizationName',
-  'email',
-  'hasKiloAccount',
-  'hasGitHubIntegration',
-  'hasCodeReviewsEnabled',
-  'isOnboardingComplete',
-  'hasCompletedCodeReview',
-  'hasKiloClawInstance',
-  'lastCodeReviewDate',
-  'tier',
-  'monthlyCreditsUsd',
-  'createdAt',
-] as const;
-
-export type OssSponsorshipSortField = (typeof OSS_SPONSORSHIP_SORT_FIELDS)[number];
-
-export type OssSponsorshipSortDirection = 'asc' | 'desc';
-
-export type OssSponsorshipListFilters = {
-  search?: string;
-  tier?: OssTier;
-  hasKiloAccount?: 'yes' | 'no';
-  hasGitHubIntegration?: 'yes' | 'no';
-  hasCodeReviewsEnabled?: 'yes' | 'no';
-  isOnboardingComplete?: 'yes' | 'no';
-  sortField?: OssSponsorshipSortField;
-  sortDirection?: OssSponsorshipSortDirection;
-};
 
 export type OssSponsorshipKeysetCursor = {
   sortKey: string;

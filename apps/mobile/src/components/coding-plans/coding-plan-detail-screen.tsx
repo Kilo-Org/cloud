@@ -4,8 +4,6 @@ import { type TFunction } from 'i18next';
 import { type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
-import { toast } from 'sonner-native';
-
 import { EmptyState } from '@/components/empty-state';
 import { QueryError, type QueryErrorVariant } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
@@ -355,7 +353,7 @@ export function CodingPlanDetailScreen({ subscriptionId }: Readonly<{ subscripti
         announcingToast.success(t('codingPlans.cancelled'));
       },
       onError: error => {
-        toast.error(knownServerErrorMessage(error) ?? t('common.somethingWentWrong'));
+        announcingToast.error(knownServerErrorMessage(error) ?? t('common.somethingWentWrong'));
       },
     })
   );

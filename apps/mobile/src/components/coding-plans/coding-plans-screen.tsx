@@ -1,5 +1,4 @@
 import { useQuery } from '@tanstack/react-query';
-import { useRouter } from 'expo-router';
 import { type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -34,6 +33,7 @@ import {
 import { formatDate, formatPrefixedUsd } from '@/lib/format';
 import { useManualRefresh } from '@/lib/hooks/use-manual-refresh';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
+import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { selectInvoiceErrorVariant } from '@/lib/organization-invoice-error-variant';
@@ -281,7 +281,7 @@ export function CodingPlansListView({
 /** The personal Coding Plans subscription list, read through `codingPlans.listSubscriptions`. */
 export function CodingPlansScreen() {
   const { t } = useTranslation();
-  const router = useRouter();
+  const pushOnce = useSinglePushRoute();
   const trpc = useTRPC();
   const query = useQuery(trpc.codingPlans.listSubscriptions.queryOptions());
   const committedConnectivity = useCommittedConnectivityStatus();
@@ -311,7 +311,7 @@ export function CodingPlansScreen() {
       refreshing={refreshing}
       onRefresh={onRefresh}
       onSelect={subscription => {
-        router.push(codingPlanDetailHref(subscription.id));
+        pushOnce(codingPlanDetailHref(subscription.id));
       }}
     />
   );

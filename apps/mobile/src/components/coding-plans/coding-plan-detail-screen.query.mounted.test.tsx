@@ -21,6 +21,8 @@ const state = vi.hoisted(() => ({
   confirm: vi.fn(),
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
+  announcingSuccess: vi.fn(),
+  announcingError: vi.fn(),
   foregroundRefresh: vi.fn(),
   connectivity: 'online' as 'online' | 'offline' | 'unknown',
 }));
@@ -62,7 +64,7 @@ vi.mock('sonner-native', () => ({
   toast: { success: state.toastSuccess, error: state.toastError },
 }));
 vi.mock('@/lib/a11y/announcing-toast', () => ({
-  announcingToast: { success: state.toastSuccess, error: state.toastError },
+  announcingToast: { success: state.announcingSuccess, error: state.announcingError },
 }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
@@ -120,6 +122,8 @@ afterEach(() => {
   state.confirm.mockReset();
   state.toastSuccess.mockReset();
   state.toastError.mockReset();
+  state.announcingSuccess.mockReset();
+  state.announcingError.mockReset();
   state.foregroundRefresh.mockReset();
   state.connectivity = 'online';
 });
@@ -178,12 +182,13 @@ describe('CodingPlanDetailScreen mounted query wiring', () => {
       request.onConfirm();
     });
 
-    await waitFor(() => state.toastSuccess.mock.calls.length === 1);
+    await waitFor(() => state.announcingSuccess.mock.calls.length === 1);
     expect(state.cancel).toHaveBeenCalledWith({ subscriptionId: 'sub-detail' });
     expect(invalidate).toHaveBeenCalledWith({ queryKey: detailKeyFor('sub-detail') });
     expect(invalidate).toHaveBeenCalledWith({ queryKey: LIST_KEY });
-    expect(state.toastSuccess).toHaveBeenCalledWith(i18n.t('codingPlans.cancelled'));
-    expect(state.toastError).not.toHaveBeenCalled();
+    expect(state.announcingSuccess).toHaveBeenCalledWith(i18n.t('codingPlans.cancelled'));
+    expect(state.announcingError).not.toHaveBeenCalled();
+    expect(state.toastSuccess).not.toHaveBeenCalled();
   });
 
   it('shows localized error copy and leaves caches untouched when cancel fails', async () => {
@@ -207,9 +212,10 @@ describe('CodingPlanDetailScreen mounted query wiring', () => {
       request.onConfirm();
     });
 
-    await waitFor(() => state.toastError.mock.calls.length === 1);
-    expect(state.toastError).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
-    expect(state.toastSuccess).not.toHaveBeenCalled();
+    await waitFor(() => state.announcingError.mock.calls.length === 1);
+    expect(state.announcingError).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
+    expect(state.announcingSuccess).not.toHaveBeenCalled();
+    expect(state.toastError).not.toHaveBeenCalled();
     expect(invalidate).not.toHaveBeenCalled();
     expect(view.renderer.root.findAllByType('RowFrame')).toHaveLength(1);
   });

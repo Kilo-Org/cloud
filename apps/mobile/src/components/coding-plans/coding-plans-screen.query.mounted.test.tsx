@@ -17,7 +17,9 @@ const state = vi.hoisted(() => ({
 }));
 const navigation = vi.hoisted(() => ({ push: vi.fn() }));
 
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: navigation.push }) }));
+vi.mock('@/lib/hooks/use-single-push-route', () => ({
+  useSinglePushRoute: () => navigation.push,
+}));
 
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));

@@ -17,7 +17,10 @@ vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
 vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'TabScreenScrollView' }));
 vi.mock('@/components/ui/refresh-control', () => ({ RefreshControl: 'RefreshControl' }));
 vi.mock('@/components/ui/refresh-progress', () => ({ RefreshProgress: 'RefreshProgress' }));
-vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
+vi.mock('@/components/query-error', () => ({
+  QueryError: (props: { action?: ReactNode }) =>
+    createElement('QueryError', props, props.action ?? null),
+}));
 vi.mock('@/components/empty-state', () => ({ EmptyState: 'EmptyState' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
@@ -151,8 +154,10 @@ describe('CodingPlanDetailView', () => {
     const error = renderer.root.findByType('QueryError');
     expect(error.props.variant).toBe('offline');
     expect(error.props.action).toBeDefined();
+    const retry = error.findByType('Button');
+    expect(retry.props.accessibilityLabel).toBe(i18n.t('common.retry'));
     act(() => {
-      (error.props.onRetry as () => void)();
+      (retry.props.onPress as () => void)();
     });
     expect(onRetry).toHaveBeenCalledTimes(1);
     unmount();

@@ -160,6 +160,14 @@ describe('partitionCodingPlanSubscriptions', () => {
     ]);
   });
 
+  it('orders live plans sharing a status by billing date ascending', () => {
+    const groups = partitionCodingPlanSubscriptions([
+      subscription({ id: 'sub-later', creditRenewalAt: '2026-02-20T00:00:00.000Z' }),
+      subscription({ id: 'sub-earlier', creditRenewalAt: '2026-02-10T00:00:00.000Z' }),
+    ]);
+    expect(groups.live.map(item => item.id)).toEqual(['sub-earlier', 'sub-later']);
+  });
+
   it('tie-breaks live and ended plans sharing a status and date by id ascending', () => {
     const renewal = '2026-02-01T00:00:00.000Z';
     const live = partitionCodingPlanSubscriptions([

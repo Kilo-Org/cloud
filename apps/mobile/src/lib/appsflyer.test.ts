@@ -162,21 +162,27 @@ describe('initAppsFlyer startup', () => {
     expect(mockedAppsFlyer.start).toHaveBeenCalledTimes(1);
   });
 
-  it('holds start while the iOS tracking prompt is unanswered', async () => {
-    mockedTracking.getTrackingPermissionsAsync
-      .mockResolvedValueOnce({ status: 'undetermined' })
-      .mockResolvedValue({ status: 'granted' });
+  it('reads tracking status once while unanswered and starts immediately when the decision settles', async () => {
+    mockedTracking.getTrackingPermissionsAsync.mockResolvedValue({ status: 'undetermined' });
     const { initAppsFlyer } = await loadModule();
+    const { resolveTrackingDecision } = await import('./telemetry/tracking-decision');
 
     initAppsFlyer();
     await settle();
     expect(mockedAppsFlyer.start).not.toHaveBeenCalled();
+    expect(mockedTracking.getTrackingPermissionsAsync).toHaveBeenCalledTimes(1);
 
-    await vi.advanceTimersByTimeAsync(250);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(mockedTracking.getTrackingPermissionsAsync).toHaveBeenCalledTimes(1);
+    expect(mockedAppsFlyer.start).not.toHaveBeenCalled();
+
+    resolveTrackingDecision();
+    await settle();
     expect(mockedAppsFlyer.start).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('starts after 10 s when the tracking prompt stays unanswered', async () => {
+  it('starts after 10 s when the tracking prompt stays unanswered with a single status read', async () => {
     mockedTracking.getTrackingPermissionsAsync.mockResolvedValue({ status: 'undetermined' });
     const { initAppsFlyer } = await loadModule();
 
@@ -186,6 +192,33 @@ describe('initAppsFlyer startup', () => {
 
     await vi.advanceTimersByTimeAsync(1500);
     expect(mockedAppsFlyer.start).toHaveBeenCalledTimes(1);
+    expect(mockedTracking.getTrackingPermissionsAsync).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('starts immediately with no status read when the tracking decision is already settled', async () => {
+    const { initAppsFlyer } = await loadModule();
+    const { resolveTrackingDecision } = await import('./telemetry/tracking-decision');
+    resolveTrackingDecision();
+
+    initAppsFlyer();
+    await settle();
+
+    expect(mockedTracking.getTrackingPermissionsAsync).not.toHaveBeenCalled();
+    expect(mockedAppsFlyer.start).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('starts immediately when reading the tracking status rejects', async () => {
+    mockedTracking.getTrackingPermissionsAsync.mockRejectedValue(new Error('bridge unavailable'));
+    const { initAppsFlyer } = await loadModule();
+
+    initAppsFlyer();
+    await settle();
+
+    expect(mockedTracking.getTrackingPermissionsAsync).toHaveBeenCalledTimes(1);
+    expect(mockedAppsFlyer.start).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('does not wait for the tracking prompt on Android', async () => {

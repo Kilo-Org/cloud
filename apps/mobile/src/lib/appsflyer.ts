@@ -7,6 +7,11 @@ import { z } from 'zod';
 import { captureEvent } from '@/lib/analytics/posthog';
 import { APPSFLYER_APP_ID, APPSFLYER_DEV_KEY } from '@/lib/config';
 import { allowsOptional, currentGeneration } from '@/lib/telemetry/controller';
+import {
+  isTrackingDecisionSettled,
+  resolveTrackingDecision,
+  whenTrackingDecisionSettled,
+} from '@/lib/telemetry/tracking-decision';
 
 let initialized = false;
 /**
@@ -151,13 +156,6 @@ async function queueStateCall<T>(call: () => Promise<T>): Promise<T> {
 // AppsFlyer 6.x held the first launch natively (timeToWaitForATTUserAuthorization: 10);
 // 7.x removed that option and leaves the wait to the app.
 const TRACKING_DECISION_TIMEOUT_MS = 10_000;
-const TRACKING_DECISION_POLL_MS = 250;
-
-async function delay(ms: number): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<undefined>();
-  setTimeout(resolve, ms);
-  await promise;
-}
 
 /**
  * Holds the first launch for up to 10 s while the iOS tracking prompt is
@@ -165,23 +163,30 @@ async function delay(ms: number): Promise<void> {
  * prompt runs alongside SDK startup (`useTrackingPermissionPrompt`).
  */
 async function waitForTrackingDecision(): Promise<void> {
-  if (Platform.OS !== 'ios') {
+  if (Platform.OS !== 'ios' || isTrackingDecisionSettled()) {
     return;
   }
-  const deadline = Date.now() + TRACKING_DECISION_TIMEOUT_MS;
-  while (Date.now() < deadline) {
-    try {
-      // eslint-disable-next-line no-await-in-loop -- each status read must settle before the next poll
-      const { status } = await getTrackingPermissionsAsync();
-      if (status !== PermissionStatus.UNDETERMINED) {
-        return;
-      }
-    } catch {
-      // Unreadable status: start now rather than hold attribution back.
+  try {
+    // One status read keeps standalone callers (no prompt hook) working
+    // without polling the native bridge.
+    const { status } = await getTrackingPermissionsAsync();
+    if (status !== PermissionStatus.UNDETERMINED) {
+      resolveTrackingDecision();
       return;
     }
-    // eslint-disable-next-line no-await-in-loop -- poll cadence
-    await delay(TRACKING_DECISION_POLL_MS);
+  } catch {
+    // Unreadable status: start now rather than hold attribution back.
+    return;
+  }
+  if (isTrackingDecisionSettled()) {
+    return;
+  }
+  const { promise: timeout, resolve: onTimeout } = Promise.withResolvers<undefined>();
+  const timer = setTimeout(onTimeout, TRACKING_DECISION_TIMEOUT_MS);
+  try {
+    await Promise.race([whenTrackingDecisionSettled(), timeout]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 

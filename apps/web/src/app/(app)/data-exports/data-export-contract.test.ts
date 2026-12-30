@@ -9,6 +9,7 @@ import {
   getNextReadyExpiryDelayMs,
   getRefetchInterval,
   hasActiveExports,
+  hasActiveExportsOverStatusBatchLimit,
   isActiveUserExportStatus,
   mergeExportStatusUpdates,
   USER_EXPORTS_POLL_INTERVAL_MS,
@@ -251,6 +252,11 @@ describe('targeted status polling helpers', () => {
     expect(ids).toHaveLength(USER_EXPORTS_STATUS_BATCH_LIMIT);
     expect(ids[0]).toBe('export-0');
     expect(ids.at(-1)).toBe(`export-${USER_EXPORTS_STATUS_BATCH_LIMIT - 1}`);
+    expect(hasActiveExportsOverStatusBatchLimit(records)).toBe(true);
+    expect(
+      hasActiveExportsOverStatusBatchLimit(records.slice(0, USER_EXPORTS_STATUS_BATCH_LIMIT))
+    ).toBe(false);
+    expect(hasActiveExportsOverStatusBatchLimit(undefined)).toBe(false);
   });
 
   it('finds the next future ready expiry and ignores past or unrelated records', () => {

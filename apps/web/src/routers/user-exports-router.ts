@@ -655,7 +655,9 @@ export const userExportsRouter = createTRPCRouter({
     .input(StatusesInputSchema)
     .query(async ({ ctx, input }) => {
       requireSignedInSession(ctx);
-      const ids = [...new Set(input.ids)];
+      // PostgreSQL stores and returns canonical lowercase uuid text, so normalize
+      // validated inputs before deduplicating and looking them up.
+      const ids = [...new Set(input.ids.map(id => id.toLowerCase()))];
       if (ids.length === 0) return { exports: [] };
       const idArray = sql`ARRAY[${sql.join(
         ids.map(id => sql`${id}::uuid`),

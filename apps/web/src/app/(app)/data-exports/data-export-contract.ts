@@ -145,6 +145,24 @@ export function getRefetchInterval(data: UserExportsList | undefined): number | 
 }
 
 /**
+ * True when the visible active exports exceed what one status poll can cover, in
+ * which case the UI also refreshes the list so the uncapped rows are not stuck.
+ */
+export function hasActiveExportsOverStatusBatchLimit(
+  records: readonly Pick<UserExport, 'id' | 'status'>[] | null | undefined
+): boolean {
+  if (!records) return false;
+  const seen = new Set<string>();
+  for (const record of records) {
+    if (!isActiveUserExportStatus(record.status)) continue;
+    if (seen.has(record.id)) continue;
+    seen.add(record.id);
+    if (seen.size > USER_EXPORTS_STATUS_BATCH_LIMIT) return true;
+  }
+  return false;
+}
+
+/**
  * Deduplicated ids of active exports to poll, capped at the batch limit so a long
  * history cannot turn one status poll into an unbounded lookup.
  */

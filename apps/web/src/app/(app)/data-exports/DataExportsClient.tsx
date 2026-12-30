@@ -22,6 +22,7 @@ import {
   getActiveExportIds,
   getDisplayStatus,
   getNextReadyExpiryDelayMs,
+  hasActiveExportsOverStatusBatchLimit,
   mergeExportStatusUpdates,
   USER_EXPORTS_POLL_INTERVAL_MS,
   USER_EXPORT_STATUS_COPY,
@@ -103,7 +104,7 @@ export function DataExportsClient() {
   const trpc = useTRPC();
   const trpcClient = useRawTRPCClient();
   const queryClient = useQueryClient();
-  const listQueryKey = trpc.userExports.list.queryKey();
+  const listQueryKey = useMemo(() => trpc.userExports.list.queryKey(), [trpc]);
 
   const listQuery = useInfiniteQuery({
     queryKey: listQueryKey,
@@ -121,6 +122,16 @@ export function DataExportsClient() {
     [listQuery.data]
   );
   const activeExportIds = useMemo(() => getActiveExportIds(exports), [exports]);
+  const activeExportIdsKey = activeExportIds.join(',');
+  const hasOverflowingActiveExports = hasActiveExportsOverStatusBatchLimit(exports);
+  const refetchList = listQuery.refetch;
+  useEffect(() => {
+    if (!hasOverflowingActiveExports) return;
+    const interval = setInterval(() => {
+      void refetchList();
+    }, USER_EXPORTS_POLL_INTERVAL_MS);
+    return () => clearInterval(interval);
+  }, [hasOverflowingActiveExports, refetchList]);
 
   const statusQuery = useQuery({
     queryKey: trpc.userExports.statuses.queryKey({ ids: activeExportIds }),
@@ -151,23 +162,35 @@ export function DataExportsClient() {
   useEffect(() => {
     const updates = statusQuery.data?.exports;
     if (!updates) return;
+    // A list refetch can be fresher than the last cached poll snapshot; never
+    // overwrite it with older status data.
+    if (statusQuery.dataUpdatedAt <= listQuery.dataUpdatedAt) return;
+    const expectedIds = activeExportIdsKey ? activeExportIdsKey.split(',') : [];
     const returnedIds = new Set(updates.map(update => update.id));
-    if (activeExportIds.some(id => !returnedIds.has(id))) {
+    if (expectedIds.some(id => !returnedIds.has(id))) {
       void queryClient.invalidateQueries({ queryKey: listQueryKey, exact: true });
     }
     if (updates.length === 0) return;
-    queryClient.setQueryData<UserExportsInfiniteData>(listQueryKey, previous => {
-      if (!previous) return previous;
-      let pagesChanged = false;
-      const pages = previous.pages.map(page => {
-        const merged = mergeExportStatusUpdates(page.exports, updates);
-        if (merged === page.exports) return page;
-        pagesChanged = true;
-        return { ...page, exports: merged };
-      });
-      return pagesChanged ? { ...previous, pages } : previous;
+    const previous = queryClient.getQueryData<UserExportsInfiniteData>(listQueryKey);
+    if (!previous) return;
+    let pagesChanged = false;
+    const pages = previous.pages.map(page => {
+      const merged = mergeExportStatusUpdates(page.exports, updates);
+      if (merged === page.exports) return page;
+      pagesChanged = true;
+      return { ...page, exports: merged };
     });
-  }, [statusQuery.data, activeExportIds, queryClient, listQueryKey]);
+    if (pagesChanged) {
+      queryClient.setQueryData<UserExportsInfiniteData>(listQueryKey, { ...previous, pages });
+    }
+  }, [
+    statusQuery.data,
+    statusQuery.dataUpdatedAt,
+    activeExportIdsKey,
+    listQuery.dataUpdatedAt,
+    queryClient,
+    listQueryKey,
+  ]);
 
   useEffect(() => {
     setNowMs(Date.now());

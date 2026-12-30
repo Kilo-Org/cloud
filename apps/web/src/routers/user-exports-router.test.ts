@@ -1666,6 +1666,17 @@ describe('user exports statuses polling', () => {
     expect(mockResolveSsoPolicies).not.toHaveBeenCalled();
   });
 
+  it('normalizes uppercase uuid inputs before lookup and deduplication', async () => {
+    const personalExportId = await insertReadyExport(owner.id);
+    const caller = userExportsRouter.createCaller({ user: owner, authViaToken: false });
+
+    const result = await caller.statuses({
+      ids: [personalExportId.toUpperCase(), personalExportId],
+    });
+
+    expect(result.exports.map(record => record.id)).toEqual([personalExportId]);
+  });
+
   it('runs no SSO lookup for a personal-only poll even when an SSO organization exists', async () => {
     const organization = await createTestOrganization('Export Status SSO Personal', owner.id, 0);
     await db.insert(organization_sso_domains).values({

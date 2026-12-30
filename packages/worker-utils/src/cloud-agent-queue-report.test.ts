@@ -1,6 +1,7 @@
 import { RUNTIME_HARNESSES, runtimeHarnessSchema } from '@kilocode/session-ingest-contracts';
 import { describe, expect, it } from 'vitest';
 import {
+  CLOUD_AGENT_RUN_RETENTION_DAYS,
   CloudAgentQueueReportSchema,
   CloudAgentRunContainerSchema,
   CloudAgentRunFailureClassifications,
@@ -10,6 +11,12 @@ import {
 const occurredAt = '2026-05-26T08:00:00.000Z';
 const terminalAt = '2026-05-26T08:04:00.000Z';
 const session = { cloudAgentSessionId: 'agent_reporting_session' };
+
+describe('CLOUD_AGENT_RUN_RETENTION_DAYS', () => {
+  it('retains cloud agent runs for 90 days', () => {
+    expect(CLOUD_AGENT_RUN_RETENTION_DAYS).toBe(90);
+  });
+});
 
 function reportWithRun(run: Record<string, unknown>) {
   return {

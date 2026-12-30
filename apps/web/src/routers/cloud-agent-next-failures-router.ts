@@ -17,7 +17,10 @@ import {
   type CloudAgentFailureCode,
   type CloudAgentSessionFailureCode,
 } from '@kilocode/worker-utils/cloud-agent-failure';
-import { CloudAgentRunStatuses } from '@kilocode/worker-utils/cloud-agent-queue-report';
+import {
+  CLOUD_AGENT_RUN_RETENTION_DAYS,
+  CloudAgentRunStatuses,
+} from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
 import {
   assertOrganizationSso,
@@ -28,7 +31,6 @@ import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 
 const RUN_HISTORY_LIMIT = 50;
 const RUN_EXPORT_LIMIT = 500;
-const RUN_RETENTION_DAYS = 90;
 const DIAGNOSTIC_RETENTION_DAYS = 30;
 
 const cloudAgentRunStatusSchema = z.enum(CloudAgentRunStatuses);
@@ -253,7 +255,7 @@ async function loadSessionFailureDetail(
       .where(
         and(
           eq(cloud_agent_session_runs.cloud_agent_session_id, cloudAgentSessionId),
-          sql`coalesce(${cloud_agent_session_runs.queued_at}, ${cloud_agent_session_runs.terminal_at}) >= now() - make_interval(days => ${RUN_RETENTION_DAYS})`
+          sql`coalesce(${cloud_agent_session_runs.queued_at}, ${cloud_agent_session_runs.terminal_at}) >= now() - make_interval(days => ${CLOUD_AGENT_RUN_RETENTION_DAYS})`
         )
       )
       .orderBy(
@@ -417,7 +419,10 @@ function buildJson(detail: SessionFailureDetail): string {
       session: detail.session,
       setupFailure: detail.setupFailure,
       runs: detail.runs,
-      retention: { runWindowDays: RUN_RETENTION_DAYS, diagnosticDays: DIAGNOSTIC_RETENTION_DAYS },
+      retention: {
+        runWindowDays: CLOUD_AGENT_RUN_RETENTION_DAYS,
+        diagnosticDays: DIAGNOSTIC_RETENTION_DAYS,
+      },
     },
     null,
     2
@@ -437,7 +442,7 @@ export const cloudAgentNextFailuresRouter = createTRPCRouter({
       return {
         ...detail,
         retention: {
-          runWindowDays: RUN_RETENTION_DAYS,
+          runWindowDays: CLOUD_AGENT_RUN_RETENTION_DAYS,
           diagnosticDays: DIAGNOSTIC_RETENTION_DAYS,
           historyRunLimit: RUN_HISTORY_LIMIT,
         },

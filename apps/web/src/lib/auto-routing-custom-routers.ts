@@ -1000,6 +1000,40 @@ export type CustomRouterBenchmarkSubject = {
   poolVersion: string;
 };
 
+export type CustomRouterBenchmarkRef = {
+  routerId: string;
+  owner: CustomRouterOwner;
+};
+
+/**
+ * The benchmark progress and pause paths only address a router on the Worker by its id and
+ * owner, so they read a narrow projection instead of the wide entries JSONB definition.
+ */
+export function customRouterBenchmarkRefQuery(
+  executor: DrizzleTransaction | typeof db,
+  owner: CustomRouterOwner,
+  slug: string
+) {
+  return executor
+    .select({
+      id: auto_routing_custom_routers.id,
+      owned_by_user_id: auto_routing_custom_routers.owned_by_user_id,
+      owned_by_organization_id: auto_routing_custom_routers.owned_by_organization_id,
+    })
+    .from(auto_routing_custom_routers)
+    .where(and(customRouterOwnerCondition(owner), eq(auto_routing_custom_routers.slug, slug)))
+    .limit(1);
+}
+
+function benchmarkOwnerFromRef(row: {
+  owned_by_user_id: string | null;
+  owned_by_organization_id: string | null;
+}): CustomRouterOwner {
+  if (row.owned_by_organization_id) return { type: 'org', id: row.owned_by_organization_id };
+  if (row.owned_by_user_id) return { type: 'user', id: row.owned_by_user_id };
+  throw new CustomRouterApiError('internal_error', 'Custom router has no owner');
+}
+
 async function maybeFindRouterRow(
   executor: DrizzleTransaction | typeof db,
   owner: CustomRouterOwner,
@@ -1280,6 +1314,22 @@ export async function loadCustomRouterBenchmarkSubject(params: {
   slug: string;
 }): Promise<CustomRouterBenchmarkSubject> {
   return benchmarkSubjectFromRow(await findRouterRow(db, params.owner, params.slug));
+}
+
+/**
+ * Resolves the authorized owner and router id from the primary without reading the router
+ * definition or computing its pool version. Progress and pause forward only this identity.
+ */
+export async function loadCustomRouterBenchmarkRef(params: {
+  owner: CustomRouterOwner;
+  slug: string;
+}): Promise<CustomRouterBenchmarkRef> {
+  const [row] = await customRouterBenchmarkRefQuery(db, params.owner, params.slug);
+  if (!row) throw routerNotFound();
+  return {
+    routerId: row.id,
+    owner: benchmarkOwnerFromRef(row),
+  };
 }
 
 /**

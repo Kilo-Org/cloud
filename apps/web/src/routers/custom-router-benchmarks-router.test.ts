@@ -29,6 +29,7 @@ import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { RetryAfterError } from '@kilocode/web-shared/lib/trpc/transport';
 import { customRouterBenchmarksRouter } from './custom-router-benchmarks-router';
 import {
+  customRouterBenchmarkRefQuery,
   lockAliasPromotionExclusive,
   lockOwner,
   withRouterBenchmarkFence,
@@ -1044,6 +1045,18 @@ describe('customRouterBenchmarks', () => {
     expect(secondRan).toBe(false);
     release.resolve();
     await first;
+  });
+
+  test('compiles the benchmark reference query to the narrow owner/id projection', () => {
+    const compiled = customRouterBenchmarkRefQuery(
+      db,
+      { type: 'user', id: user.id },
+      'coding'
+    ).toSQL();
+    expect(compiled.sql).toContain('"id"');
+    expect(compiled.sql).toContain('"owned_by_user_id"');
+    expect(compiled.sql).toContain('"owned_by_organization_id"');
+    expect(compiled.sql).not.toContain('"entries"');
   });
 
   test('passes the request and cursor through progress', async () => {

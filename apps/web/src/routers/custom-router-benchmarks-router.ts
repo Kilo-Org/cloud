@@ -44,8 +44,10 @@ import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import {
   CustomRouterApiError,
+  loadCustomRouterBenchmarkRef,
   loadCustomRouterBenchmarkSubject,
   withLockedCustomRouterBenchmarkSubject,
+  type CustomRouterBenchmarkRef,
   type CustomRouterBenchmarkSubject,
 } from '@/lib/auto-routing-custom-routers';
 
@@ -126,11 +128,26 @@ async function loadSubjectOrThrow(
   return loadCustomRouterBenchmarkSubject({ owner, slug }).catch(customRouterBenchmarkError);
 }
 
+async function loadRefOrThrow(
+  owner: CustomRouterOwner,
+  slug: string
+): Promise<CustomRouterBenchmarkRef> {
+  return loadCustomRouterBenchmarkRef({ owner, slug }).catch(customRouterBenchmarkError);
+}
+
 function workerRef(subject: CustomRouterBenchmarkSubject) {
   return {
     ownerType: subject.router.ownerType,
     ownerId: subject.router.ownerId,
     routerId: subject.router.id,
+  };
+}
+
+function refWorkerFields(ref: CustomRouterBenchmarkRef) {
+  return {
+    ownerType: ref.owner.type,
+    ownerId: ref.owner.id,
+    routerId: ref.routerId,
   };
 }
 
@@ -291,10 +308,11 @@ export const customRouterBenchmarksRouter = createTRPCRouter({
     .input(BenchmarkProgressInput)
     .output(PaidBenchmarkProgressSchema)
     .query(async ({ ctx, input }) => {
-      const subject = await readSubject(ctx, input);
+      const owner = await resolveOwner(ctx, input.organizationId, 'read');
+      const ref = await loadRefOrThrow(owner, input.slug);
       const request: Extract<PaidBenchmarkWorkerRequest, { action: 'progress' }> = {
         action: 'progress',
-        ...workerRef(subject),
+        ...refWorkerFields(ref),
         ...(input.requestId ? { requestId: input.requestId } : {}),
         ...(input.cursor ? { cursor: input.cursor } : {}),
       };
@@ -309,10 +327,10 @@ export const customRouterBenchmarksRouter = createTRPCRouter({
     .output(PaidBenchmarkProgressSchema)
     .mutation(async ({ ctx, input }) => {
       const owner = await resolveOwner(ctx, input.organizationId, 'pause');
-      const subject = await loadSubjectOrThrow(owner, input.slug);
+      const ref = await loadRefOrThrow(owner, input.slug);
       const result = await pausePaidBenchmark({
         action: 'pause',
-        ...workerRef(subject),
+        ...refWorkerFields(ref),
         requestId: input.requestId,
       });
       if (!result.ok) throw paidBenchmarkError(result);

@@ -318,10 +318,8 @@ const ciJobContext = ({
   steps = {},
   needsChanges = {},
   github = {},
-  env = {},
 } = {}) => ({
   runner: { name: runner, os: 'Linux', arch: 'X64' },
-  env,
   github: {
     event_name: event,
     repository: 'Kilo-Org/cloud',
@@ -764,10 +762,9 @@ test('dependency cache keeps only the content store on the mounted filesystem', 
     pnpm_seed: { outputs: { source: 'legacy', reason: 'absent', path: '' } },
   };
   const hosted = ciJobContext({
-    runner: 'GitHub Actions 123',
+    runner: 'GitHub Actions 42',
     event: 'pull_request',
     steps: coldSteps,
-    env: {},
   });
   assert.equal(
     evaluateStepCondition(mount.if, hosted),
@@ -783,7 +780,6 @@ test('dependency cache keeps only the content store on the mounted filesystem', 
     runner: 'blacksmith-4vcpu-ubuntu-2404',
     event: 'pull_request',
     steps: coldSteps,
-    env: { BLACKSMITH_VM_ID: 'vm-1' },
   });
   assert.equal(
     evaluateStepCondition(mount.if, blacksmithVm),
@@ -796,18 +792,22 @@ test('dependency cache keeps only the content store on the mounted filesystem', 
     'real Blacksmith VMs skip the GitHub archive restore'
   );
   const warmSpot = ciJobContext({
-    runner: 'kwf-spot-0',
+    runner: 'kwf-spot-abc',
     event: 'pull_request',
     steps: coldSteps,
-    env: { BLACKSMITH_VM_ID: 'vm-1' },
   });
   assert.equal(
     evaluateStepCondition(mount.if, warmSpot),
     false,
     'KWF Spot runners never call the Blacksmith sticky disk'
   );
+  assert.equal(
+    evaluateStepCondition(restore.if, warmSpot),
+    true,
+    'KWF Spot runners keep the archive restore on a warm-store miss'
+  );
   const hostedMainBuild = ciJobContext({
-    runner: 'GitHub Actions 123',
+    runner: 'GitHub Actions 42',
     event: 'push',
     github: {
       event_name: 'push',
@@ -816,7 +816,6 @@ test('dependency cache keeps only the content store on the mounted filesystem', 
       job: 'build',
     },
     steps: coldSteps,
-    env: {},
   });
   assert.equal(
     evaluateStepCondition(restore.if, hostedMainBuild),

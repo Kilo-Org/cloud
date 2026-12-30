@@ -55,7 +55,7 @@ const mirrorCheckout = 'useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcf
 // and route the five private-PostgreSQL rows to the configured warm pool.
 const utsWarmRunner =
   "${{ (matrix.suite != 'migration-gate' && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-')))) && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && vars.KWF_WARM_RUNNER_LABEL || vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'ubuntu-latest') }}";
-const blacksmithRunner =
+const hostedOrKwfRunner =
   /^(?:ubuntu-latest|blacksmith-[a-z0-9-]+|\$\{\{ (?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| '(?:blacksmith-[a-z0-9-]+|ubuntu-latest)' \}\}|\$\{\{ (?:github\.event_name == 'schedule' && '(?:blacksmith-[a-z0-9-]+|ubuntu-latest)'(?: \|\| \(\(github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)\) && github\.repository == 'Kilo-Org\/cloud' && (?:startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL|\(\(startsWith\(vars\.KWF_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL\)\))\)(?: \|\| \(github\.event_name == 'pull_request' && github\.repository == 'Kilo-Org\/cloud' && github\.event\.pull_request\.head\.repo\.full_name == 'Kilo-Org\/cloud' && \(\(startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\)\))?)?|(?:inputs|matrix)\.worker == 'services\/auto-routing-benchmark' && '(?:blacksmith-[a-z0-9-]+|ubuntu-latest)'|\(github\.event_name == 'pull_request' && github\.repository == 'Kilo-Org\/cloud' && github\.event\.pull_request\.head\.repo\.full_name == 'Kilo-Org\/cloud' && \(\(startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\)\)) \|\| \(vars\.RUNNER_DEFAULT_LABEL \|\| '(?:blacksmith-[a-z0-9-]+|ubuntu-latest)'\) \}\}|\$\{\{ \(github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)\) && github\.repository == 'Kilo-Org\/cloud' && (?:(?:matrix\.workspace\.suite != 'python'|needs\.changes\.outputs\.browser_acl != 'true') && )?(?:\(\(matrix\.workspace\.fast == true && startsWith\(vars\.KWF_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL\)\)|startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL|\(\(startsWith\(vars\.KWF_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL\)\))(?: \|\| \(github\.event_name == 'pull_request' && github\.repository == 'Kilo-Org\/cloud' && github\.event\.pull_request\.head\.repo\.full_name == 'Kilo-Org\/cloud' && (?:(?:matrix\.workspace\.suite != 'python'|needs\.changes\.outputs\.browser_acl != 'true') && )?(?:\(\(matrix\.workspace\.fast == true && startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\)|startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL|\(\(startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\))\))? \|\| \((?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| '(?:blacksmith-[a-z0-9-]+|ubuntu-latest)'\) \}\})$/;
 
 const kwfFallbacks = [
@@ -214,7 +214,7 @@ jq -r "$2" <<< "$response"
   }
 });
 
-test('workflows use Blacksmith and only reference valid local actions', () => {
+test('workflows use hosted or KWF runners and only reference valid local actions', () => {
   const workflowDirectory = new URL('../.github/workflows/', import.meta.url);
   const actionDirectory = new URL('../.github/actions/', import.meta.url);
   const manifests = readdirSync(actionDirectory, { recursive: true })
@@ -287,20 +287,6 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
     'extension-ci.yml:e2e-chrome',
     'ci.yml:deploy-gate',
   ]);
-  // Public-repository GitHub-hosted runners are free and need no warm-pool slot.
-  // These utility and meta jobs are tiny, credential-free or single-purpose,
-  // and keep their own canonical-repository guards.
-  const ubuntuUtilityJobs = new Set([
-    'cancel-destroyed-merge-group.yml:cancel',
-    'stale-prs.yaml:stale',
-    'notify-main-failure.yml:notify',
-    'notify-production-deploy-failure.yml:notify',
-    'sbom.yml:source-sbom',
-    'meta-janitor-approve.yml:approve',
-    'kilo-app-changelog-history.yml:rewrite',
-    'kilo-app-changelog-history.yml:open-pr',
-    'setup-smoke.yml:notify-failure',
-  ]);
   const fastAggregatorRunner =
     "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || 'ubuntu-latest' }}";
   const x64Runner = "${{ vars.RUNNER_X64_LABEL || 'ubuntu-latest' }}";
@@ -315,16 +301,14 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
       const allowedUbuntuAggregator =
         ubuntuAggregatorJobs.has(location) &&
         (runner === 'ubuntu-latest' || runner === fastAggregatorRunner);
-      const allowedUbuntuUtility = ubuntuUtilityJobs.has(location) && runner === 'ubuntu-latest';
       if (
         !reuse &&
         !allowedUbuntuAggregator &&
-        !allowedUbuntuUtility &&
         (typeof runner !== 'string' ||
           (runner !== utsWarmRunner &&
             runner !== x64Runner &&
             runner !== trufflehogRunner &&
-            !runner.match(blacksmithRunner) &&
+            !runner.match(hostedOrKwfRunner) &&
             !canonicalKwfRunner(runner)))
       ) {
         violations.push(`${location} runs-on: ${JSON.stringify(runner)}`);

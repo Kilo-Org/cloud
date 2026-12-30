@@ -50,7 +50,7 @@ export function readSessionCards(includeEnded: boolean): SessionActivity[] | nul
  * whether the card is live. A sync reads these once and the aggregate card
  * reuses them instead of calling into ActivityKit again for the same refresh.
  */
-export type SessionCardStatusSummary = {
+type SessionCardStatusSummary = {
   readonly live: boolean;
   readonly statusKind: SessionLiveActivityProps['statusKind'];
   readonly awaitingPermission: boolean;
@@ -79,7 +79,7 @@ function isSummaryFresh(entry: SessionCardSummaryEntry, now: number): boolean {
 }
 
 /** Summarize one card from props already read locally. */
-export function summarizeSessionCard(
+function summarizeSessionCard(
   props: SessionLiveActivityProps | null | undefined,
   live: boolean
 ): SessionCardStatusSummary {
@@ -91,7 +91,7 @@ export function summarizeSessionCard(
 }
 
 /** Remember a summary for a card whose props this process just read or drew. */
-export function recordSessionCardSummary(
+function recordSessionCardSummary(
   activity: SessionActivity,
   summary: SessionCardStatusSummary,
   now: number = Date.now()

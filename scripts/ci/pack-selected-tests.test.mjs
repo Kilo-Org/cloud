@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  HEAVY_WORKERD_SUITES,
   MAX_BINS,
   MAX_MEMBERS_PER_BIN,
   PACKED_CONCURRENCY,
@@ -112,9 +113,9 @@ test('broad selection preserves every logical workspace and suite exactly once',
     commands(rows.filter(m => m.suite !== 'python' && m.name !== 'kilo-extension' && !m.fast))
   );
   const packed = matrix.filter(r => r.bin);
-  assert.equal(packed.length, 32);
+  assert.equal(packed.length, 48);
   assert.equal(matrix.filter(r => !r.bin).length, 11);
-  assert.equal(Object.keys(expected).length, 32);
+  assert.equal(Object.keys(expected).length, 48);
   // Shard denominators are logical identity: /12 must survive.
   assert.ok(commands(flat(matrix)).some(c => c.includes('--shard=12/12')));
   assert.ok(!commands(flat(matrix)).some(c => c.includes('/11')));
@@ -160,7 +161,7 @@ test('push and disabled packing preserve the original expanded matrix', () => {
     },
     () => {}
   );
-  assert.equal(on.matrix.filter(r => r.bin).length, 32);
+  assert.equal(on.matrix.filter(r => r.bin).length, 48);
 });
 
 test('full mode never packs, whatever the event or variable', () => {
@@ -260,7 +261,7 @@ test('packed bins are nonempty bounded and deterministic', () => {
 
 test('lane budget is 18s with two concurrent lanes per warm bin', () => {
   assert.equal(TARGET_LANE_SECONDS, 18);
-  assert.equal(MAX_BINS, 32);
+  assert.equal(MAX_BINS, 48);
   assert.equal(PACKED_CONCURRENCY, 2);
 });
 
@@ -281,6 +282,27 @@ test('a member heavier than the lane target occupies its lane alone', () => {
     }
   }
   assert.ok(heavyLanes > 0, 'broad selection has heavy rows');
+});
+
+test('heavy workerd suites never share a packed bin', () => {
+  const { matrix } = packMatrix(broad(), { enabled: true, runnerMedium: MED, runnerDefault: DEF });
+  let workerd = 0;
+  for (const bin of matrix.filter(r => r.bin)) {
+    const members = bin.members.filter(m => HEAVY_WORKERD_SUITES.has(m.name));
+    if (members.length === 0) continue;
+    workerd += members.length;
+    assert.equal(
+      members.length,
+      1,
+      `bin ${bin.bin} co-locates ${members.map(logicalId).join(',')}`
+    );
+    assert.equal(
+      bin.members.length,
+      1,
+      `bin ${bin.bin} shares a container with ${members.map(logicalId).join(',')}`
+    );
+  }
+  assert.equal(workerd, 29);
 });
 
 test('saturated heavy lanes fall back to hard invariants instead of failing planning', () => {

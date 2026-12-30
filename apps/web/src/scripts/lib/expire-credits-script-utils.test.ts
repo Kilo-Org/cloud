@@ -1,5 +1,6 @@
 import { describe, expect, test } from '@jest/globals';
 import {
+  isExpireFreeCreditsMutationsFile,
   parseExpireFreeCreditsMutationLine,
   serializeExpireFreeCreditsMutation,
   type CreditMutation,
@@ -7,6 +8,14 @@ import {
 } from './expire-credits-script-utils';
 
 describe('expire free credits mutation log contract', () => {
+  test('selects only expire-free-credits mutation log files', () => {
+    expect(isExpireFreeCreditsMutationsFile('expire-free-credits-2026.mutations.jsonl')).toBe(true);
+    expect(
+      isExpireFreeCreditsMutationsFile('expire-internal-free-credits-2026.internal-mutations.jsonl')
+    ).toBe(false);
+    expect(isExpireFreeCreditsMutationsFile('expire-free-credits-2026.errors.jsonl')).toBe(false);
+  });
+
   test('round-trips a credit_transaction mutation', () => {
     const mutation: CreditMutation = {
       type: 'credit_transaction',

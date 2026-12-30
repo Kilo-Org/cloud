@@ -173,6 +173,20 @@ test('web-test from test_only files requires a Jest test under apps/web', () => 
   assert.equal(
     webTestFromTestOnly({
       test_only_packages: ['web'],
+      test_only_files: ['apps/web/src/scripts/lib/expire-credits-script-utils.test.ts'],
+    }),
+    'true'
+  );
+  assert.equal(
+    webTestFromTestOnly({
+      test_only_packages: ['web'],
+      test_only_files: ['apps/web/src/scripts/d2026-03-18_expire-free-credits-revert.test.ts'],
+    }),
+    'false'
+  );
+  assert.equal(
+    webTestFromTestOnly({
+      test_only_packages: ['web'],
       test_only_files: ['apps/web/src/scripts/d2025-07-15_fix-failed-top-ups.test.ts'],
     }),
     'true'

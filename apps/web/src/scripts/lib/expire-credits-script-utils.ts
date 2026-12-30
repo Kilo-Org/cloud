@@ -39,6 +39,10 @@ export function serializeExpireFreeCreditsMutation(mutation: ExpireFreeCreditsMu
   return `${JSON.stringify(expireFreeCreditsMutationSchema.parse(mutation))}\n`;
 }
 
+export function isExpireFreeCreditsMutationsFile(file: string): boolean {
+  return file.startsWith('expire-free-credits-') && file.endsWith('.mutations.jsonl');
+}
+
 export function parseExpireFreeCreditsMutationLine(line: string): ExpireFreeCreditsMutation {
   let parsed: unknown;
   try {

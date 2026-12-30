@@ -26,6 +26,7 @@ import {
   makeUser,
   type AssertionResult,
 } from './lib/expire-credits-test-helpers';
+import { isExpireFreeCreditsMutationsFile } from './lib/expire-credits-script-utils';
 
 // ── Test user IDs ────────────────────────────────────────────────────────────
 
@@ -111,10 +112,6 @@ async function setup() {
 
   insertedCreditIds = credits.map(c => c.id);
   console.log(`  Inserted ${ALL_USER_IDS.length} users and ${insertedCreditIds.length} credits\n`);
-}
-
-function isExpireFreeCreditsMutationsFile(file: string): boolean {
-  return file.startsWith('expire-free-credits-') && file.endsWith('.mutations.jsonl');
 }
 
 function findLatestMutationsFile(): string {
@@ -224,20 +221,7 @@ async function main() {
   }
 }
 
-declare const test: (name: string, fn: () => void) => void;
-declare const expect: (actual: unknown) => { toBe(expected: unknown): void };
-
-if (process.env.JEST_WORKER_ID) {
-  test('selects only expire-free-credits mutation log files', () => {
-    expect(isExpireFreeCreditsMutationsFile('expire-free-credits-2026.mutations.jsonl')).toBe(true);
-    expect(
-      isExpireFreeCreditsMutationsFile('expire-internal-free-credits-2026.internal-mutations.jsonl')
-    ).toBe(false);
-    expect(isExpireFreeCreditsMutationsFile('expire-free-credits-2026.errors.jsonl')).toBe(false);
-  });
-} else {
-  void main().catch(err => {
-    console.error('Fatal error:', err);
-    process.exit(1);
-  });
-}
+void main().catch(err => {
+  console.error('Fatal error:', err);
+  process.exit(1);
+});

@@ -12,7 +12,7 @@ import {
   GITHUB_EGRESS_REQUEST_ID_HEADER,
   GITHUB_EGRESS_REST_AUDIENCE,
 } from '@kilocode/github-egress-client/contract';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   createEgress,
   type EgressLogLine,
@@ -72,6 +72,7 @@ function setup(
     verifiers?: readonly EgressVerifier[];
     requestId?: () => string;
     maxRequestBytes?: number;
+    requestDeadlineMs?: number;
   } = {}
 ): Setup {
   const lines: EgressLogLine[] = [];
@@ -98,6 +99,7 @@ function setup(
       forward,
       limits: options.limits ?? DEFAULT_LIMITS,
       maxRequestBytes: options.maxRequestBytes,
+      requestDeadlineMs: options.requestDeadlineMs,
       log: line => lines.push(line),
       waitUntil: () => undefined,
       now: () => now,
@@ -1130,6 +1132,159 @@ describe('upstream failures', () => {
     expect(response.status).toBe(status);
     expect(response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER)).toBe(reason);
     expect(lines[1]).toMatchObject({ reason, code: logCode });
+  });
+
+  it('enforces the overall deadline during upstream forwarding and returns the typed timeout', async () => {
+    let signalAborted = false;
+    const { egress, lines } = setup({
+      requestDeadlineMs: 30,
+      forward: request =>
+        new Promise((_resolve, reject) => {
+          request.signal.addEventListener(
+            'abort',
+            () => {
+              signalAborted = true;
+              reject(new UpstreamError('aborted'));
+            },
+            { once: true }
+          );
+        }),
+    });
+    const response = await egress(request());
+
+    expect(response.status).toBe(504);
+    expect(response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER)).toBe('egress_timeout');
+    expect(lines[1]).toMatchObject({ reason: 'egress_timeout', code: 'upstream_timeout' });
+    expect(signalAborted).toBe(true);
+  });
+
+  it('returns the typed timeout when upstream forwarding ignores the abort signal', async () => {
+    const { egress, lines } = setup({
+      requestDeadlineMs: 30,
+      forward: () => new Promise<UpstreamResponse>(() => undefined),
+    });
+    const response = await egress(request());
+
+    expect(response.status).toBe(504);
+    expect(response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER)).toBe('egress_timeout');
+    expect(lines[1]).toMatchObject({ reason: 'egress_timeout', code: 'upstream_timeout' });
+  });
+
+  it('destroys a response body that resolves after the deadline', async () => {
+    const body = new PassThrough();
+    let resolveForward: ((response: UpstreamResponse) => void) | undefined;
+    const { egress } = setup({
+      requestDeadlineMs: 20,
+      forward: () =>
+        new Promise<UpstreamResponse>(resolve => {
+          resolveForward = resolve;
+        }),
+    });
+    const response = await egress(request());
+
+    expect(response.status).toBe(504);
+    resolveForward?.(responseOf(body));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(body.destroyed).toBe(true);
+  });
+
+  it('does not invoke STS verification when the deadline has already elapsed', async () => {
+    vi.useFakeTimers();
+    try {
+      let verifyCalls = 0;
+      const { egress, lines } = setup({
+        requestDeadlineMs: 30,
+        verifiers: [
+          {
+            environment: 'production',
+            audience: GITHUB_EGRESS_REST_AUDIENCE,
+            verifier: {
+              verify: () => {
+                verifyCalls += 1;
+                return new Promise<never>(() => undefined);
+              },
+            } as unknown as EgressVerifier['verifier'],
+          },
+        ],
+      });
+      const base = request();
+      const headers = new Proxy(base.headers, {
+        get(target, property) {
+          if (property === 'get') {
+            return (name: string) => {
+              if (name === GITHUB_EGRESS_AUTHORIZATION_HEADER) vi.advanceTimersByTime(31);
+              return target.get(name);
+            };
+          }
+          const value = Reflect.get(target, property, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const response = await egress({ ...base, headers });
+
+      expect(response.status).toBe(504);
+      expect(response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER)).toBe('egress_timeout');
+      expect(lines[1]).toMatchObject({ reason: 'egress_timeout', code: 'upstream_timeout' });
+      expect(verifyCalls).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not invoke upstream forwarding when the deadline has already elapsed', async () => {
+    vi.useFakeTimers();
+    try {
+      let forwardCalls = 0;
+      const { egress, lines } = setup({
+        requestDeadlineMs: 30,
+        forward: () => {
+          forwardCalls += 1;
+          return Promise.resolve(responseOf('late'));
+        },
+      });
+      const base = request();
+      const headers = new Proxy(base.headers, {
+        get(target, property) {
+          if (property === 'get') {
+            return (name: string) => {
+              if (name === 'accept') vi.advanceTimersByTime(31);
+              return target.get(name);
+            };
+          }
+          const value = Reflect.get(target, property, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const response = await egress({ ...base, headers });
+
+      expect(response.status).toBe(504);
+      expect(response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER)).toBe('egress_timeout');
+      expect(lines[1]).toMatchObject({ reason: 'egress_timeout', code: 'upstream_timeout' });
+      expect(forwardCalls).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('enforces the overall deadline while STS verification is pending', async () => {
+    const { egress, lines } = setup({
+      requestDeadlineMs: 30,
+      verifiers: [
+        {
+          environment: 'production',
+          audience: GITHUB_EGRESS_REST_AUDIENCE,
+          verifier: {
+            verify: () => new Promise<never>(() => undefined),
+          } as unknown as EgressVerifier['verifier'],
+        },
+      ],
+    });
+    const response = await egress(request());
+
+    expect(response.status).toBe(504);
+    expect(response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER)).toBe('egress_timeout');
+    expect(lines[1]).toMatchObject({ reason: 'egress_timeout', code: 'upstream_timeout' });
   });
 
   it('releases the caller slot when upstream setup times out', async () => {

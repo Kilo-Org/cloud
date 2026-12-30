@@ -63,9 +63,9 @@ export type UpstreamDeps = {
   /** Drops a cached address after a connect-level failure to that address. */
   invalidateAddress?: (hostname: string, address: string) => void;
   request?: HttpsRequestFactory;
-  /** Bounds setup (agent queueing, connect, TLS) and an idle upload. */
+  /** Bounds setup (agent queueing, connect, TLS) and an idle upload; capped by the request signal. */
   connectTimeoutMs?: number;
-  /** Bounds the wait for response headers, counted from the end of the upload. */
+  /** Bounds the wait for response headers from the end of upload; capped by the request signal. */
   upstreamTimeoutMs?: number;
   /** Bounds one streamed response body. */
   maxResponseBytes?: number;

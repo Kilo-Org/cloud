@@ -1,8 +1,4 @@
-import {
-  GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS,
-  GITHUB_EGRESS_RESPONSE_TRANSIT_HEADROOM_MS,
-  GITHUB_EGRESS_TIMEOUT_MS,
-} from '@kilocode/github-egress-client/contract';
+import { GITHUB_EGRESS_SERVICE_DEADLINE_MS } from '@kilocode/github-egress-client/contract';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
@@ -93,52 +89,34 @@ describe('readConfig', () => {
     expect(() => readConfig({})).toThrow(/GITHUB_EGRESS_PUBLIC_URL/);
   });
 
-  it('accepts the largest upstream deadline below the client timeout', () => {
+  it('accepts phase bounds up to the shared service deadline', () => {
     const config = readConfig({
       ...BASE,
-      GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS: String(GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS),
+      GITHUB_EGRESS_CONNECT_TIMEOUT_MS: String(GITHUB_EGRESS_SERVICE_DEADLINE_MS),
+      GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS: String(GITHUB_EGRESS_SERVICE_DEADLINE_MS),
     });
-    expect(config.upstreamTimeoutMs).toBe(GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS);
+    expect(config.connectTimeoutMs).toBe(GITHUB_EGRESS_SERVICE_DEADLINE_MS);
+    expect(config.upstreamTimeoutMs).toBe(GITHUB_EGRESS_SERVICE_DEADLINE_MS);
   });
 
-  it('uses the remaining client budget when the connect timeout is shorter', () => {
-    const upstreamTimeoutMs =
-      GITHUB_EGRESS_TIMEOUT_MS -
-      GITHUB_EGRESS_RESPONSE_TRANSIT_HEADROOM_MS -
-      DEFAULT_CONNECT_TIMEOUT_MS;
+  it('allows connect and upstream bounds that fit the shared deadline without summing', () => {
     const config = readConfig({
       ...BASE,
-      GITHUB_EGRESS_CONNECT_TIMEOUT_MS: String(DEFAULT_CONNECT_TIMEOUT_MS - 1_000),
-      GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS: String(upstreamTimeoutMs + 1_000),
+      GITHUB_EGRESS_CONNECT_TIMEOUT_MS: String(DEFAULT_CONNECT_TIMEOUT_MS),
+      GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS: String(DEFAULT_UPSTREAM_TIMEOUT_MS),
     });
-    expect(config.upstreamTimeoutMs).toBe(upstreamTimeoutMs + 1_000);
+    expect(config.connectTimeoutMs).toBe(DEFAULT_CONNECT_TIMEOUT_MS);
+    expect(config.upstreamTimeoutMs).toBe(DEFAULT_UPSTREAM_TIMEOUT_MS);
   });
-
-  it.each([String(GITHUB_EGRESS_TIMEOUT_MS), '120000', '40000'])(
-    'refuses an upstream deadline that leaves no transit headroom: %s',
-    value => {
-      expect(() => readConfig({ ...BASE, GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS: value })).toThrow(
-        /GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS/
-      );
-    }
-  );
 
   it.each([
-    { connect: String(DEFAULT_CONNECT_TIMEOUT_MS), upstream: '25001' },
-    { connect: '20000', upstream: '25000' },
-    { connect: '120000', upstream: '1000' },
-  ])(
-    'refuses connect and upstream deadlines that exceed the client budget: $connect + $upstream',
-    values => {
-      expect(() =>
-        readConfig({
-          ...BASE,
-          GITHUB_EGRESS_CONNECT_TIMEOUT_MS: values.connect,
-          GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS: values.upstream,
-        })
-      ).toThrow(/GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS/);
-    }
-  );
+    ['GITHUB_EGRESS_CONNECT_TIMEOUT_MS', String(GITHUB_EGRESS_SERVICE_DEADLINE_MS + 1)],
+    ['GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS', String(GITHUB_EGRESS_SERVICE_DEADLINE_MS + 1)],
+    ['GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS', '40000'],
+    ['GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS', '120000'],
+  ])('refuses a phase bound beyond the service deadline: %s=%s', (name, value) => {
+    expect(() => readConfig({ ...BASE, [name]: value })).toThrow(new RegExp(`^${name}`));
+  });
 
   it.each([
     ['GITHUB_EGRESS_PORT', 'not-a-number'],

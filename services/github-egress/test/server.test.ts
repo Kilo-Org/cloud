@@ -156,7 +156,7 @@ describe('createEgressServer', () => {
       // The slow-head guard stays below the keep-alive value on purpose; see src/server.ts.
       expect(server.headersTimeout).toBe(10_000);
       expect(server.headersTimeout).toBeLessThan(server.keepAliveTimeout);
-      // A git push must not be cut off by a total request deadline.
+      // Node's parser timeout stays off; the handler owns the shared request deadline.
       expect(server.requestTimeout).toBe(0);
       // A connection flood is bounded per instance.
       expect(server.maxConnections).toBe(1024);

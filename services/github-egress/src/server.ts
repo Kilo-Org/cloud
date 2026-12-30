@@ -144,8 +144,8 @@ export function createEgressServer(
   // when requestTimeout is non-zero, and that is disabled below. Node checks the header age on its
   // 30 s connections interval, so a slow head is cut off at the next check.
   server.headersTimeout = HEADERS_TIMEOUT_MS;
-  // No total request deadline: a large git push must not be cut off. The in-flight bound and the
-  // load balancer's idle timeout bound a stalled body.
+  // Node's parser timeout stays disabled; the egress handler owns the shared request deadline
+  // across every phase, so the server does not add a second connection-level cutoff.
   server.requestTimeout = 0;
   // Bound concurrent connections per instance so a connection flood cannot exhaust file
   // descriptors or memory; legitimate keep-alive traffic is far below this.

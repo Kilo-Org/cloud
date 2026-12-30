@@ -8,6 +8,7 @@ import {
   GITHUB_EGRESS_REFUSAL_HEADER,
   GITHUB_EGRESS_REQUEST_EVENT,
   GITHUB_EGRESS_REQUEST_ID_HEADER,
+  GITHUB_EGRESS_SERVICE_DEADLINE_MS,
   GITHUB_EGRESS_UUID_PATTERN,
   githubEgressAudience,
   type GitHubEgressAudience,
@@ -100,6 +101,11 @@ export type EgressDeps = {
   limits: LimitConfig;
   /** Bounds one forwarded request body; defaults to `DEFAULT_MAX_REQUEST_BYTES`. */
   maxRequestBytes?: number;
+  /**
+   * The overall deadline from request receipt through upstream response headers; defaults to
+   * `GITHUB_EGRESS_SERVICE_DEADLINE_MS`.
+   */
+  requestDeadlineMs?: number;
   now?: () => number;
   requestId?: () => string;
 };
@@ -288,6 +294,56 @@ function releaseOnEnd(
 }
 
 /**
+ * Rejects promptly when the overall deadline aborts, even if the wrapped work stays pending. The
+ * thunk is not invoked once the deadline has elapsed, and a value that arrives late is handed to
+ * `onLateValue` so a discarded response stream can be torn down.
+ */
+function beforeDeadline<T>(
+  work: () => Promise<T>,
+  signal: AbortSignal,
+  onLateValue?: (value: T) => void
+): Promise<T> {
+  if (signal.aborted) return Promise.reject(new Error('deadline_exceeded'));
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const onAbort = (): void => {
+      if (settled) return;
+      settled = true;
+      reject(new Error('deadline_exceeded'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    let pending: Promise<T>;
+    try {
+      pending = work();
+    } catch (error) {
+      signal.removeEventListener('abort', onAbort);
+      if (!settled) {
+        settled = true;
+        reject(error);
+      }
+      return;
+    }
+    pending.then(
+      value => {
+        signal.removeEventListener('abort', onAbort);
+        if (settled) {
+          onLateValue?.(value);
+          return;
+        }
+        settled = true;
+        resolve(value);
+      },
+      error => {
+        signal.removeEventListener('abort', onAbort);
+        if (settled) return;
+        settled = true;
+        reject(error);
+      }
+    );
+  });
+}
+
+/**
  * The egress request handler: authenticates the caller, validates the destination, applies the
  * per-caller and per-organization limits, forwards the request, and writes one log line per
  * request. It never logs a header, body, path or query.
@@ -299,8 +355,13 @@ export function createEgress(
   const requestIdOf = deps.requestId ?? (() => randomUUID());
   const limits: Limits = createLimits(deps.limits, now);
   const maxRequestBytes = deps.maxRequestBytes ?? DEFAULT_MAX_REQUEST_BYTES;
+  const requestDeadlineMs = deps.requestDeadlineMs ?? GITHUB_EGRESS_SERVICE_DEADLINE_MS;
 
-  return async request => {
+  const handle = async (
+    request: EgressRequest,
+    signal: AbortSignal,
+    deadlineSignal: AbortSignal
+  ): Promise<EgressResponse> => {
     const startedAt = now();
     const given = request.headers.get(GITHUB_EGRESS_REQUEST_ID_HEADER);
     const requestId =
@@ -385,12 +446,19 @@ export function createEgress(
     }
     let verified: VerifyResult;
     try {
-      verified = await verifier.verifier.verify(
-        authorization,
-        { issuer: 'sts', scope: `${target.audience}:${target.caller}` },
-        { waitUntil: deps.waitUntil }
+      verified = await beforeDeadline(
+        () =>
+          verifier.verifier.verify(
+            authorization,
+            { issuer: 'sts', scope: `${target.audience}:${target.caller}` },
+            { waitUntil: deps.waitUntil }
+          ),
+        deadlineSignal
       );
     } catch {
+      if (deadlineSignal.aborted) {
+        return refuse(504, 'egress_timeout', 'upstream_timeout');
+      }
       return refuse(503, 'egress_unavailable', 'auth_unavailable');
     }
     if (!verified.ok) {
@@ -470,20 +538,27 @@ export function createEgress(
     let tooLargeLogged = false;
     let upstream: UpstreamResponse;
     try {
-      upstream = await deps.forward(
-        {
-          host: target.host,
-          path: target.path,
-          method: request.method,
-          headers: forwardHeaders,
-          body: limitedRequest === null ? null : limitedRequest.body,
-          signal: request.signal,
-        },
-        {
-          responseTooLarge: () => {
-            tooLargeLogged = true;
-            emitDenied('egress_response_too_large', 'response_too_large');
-          },
+      upstream = await beforeDeadline(
+        () =>
+          deps.forward(
+            {
+              host: target.host,
+              path: target.path,
+              method: request.method,
+              headers: forwardHeaders,
+              body: limitedRequest === null ? null : limitedRequest.body,
+              signal,
+            },
+            {
+              responseTooLarge: () => {
+                tooLargeLogged = true;
+                emitDenied('egress_response_too_large', 'response_too_large');
+              },
+            }
+          ),
+        deadlineSignal,
+        late => {
+          late.body?.destroy();
         }
       );
     } catch (error) {
@@ -500,6 +575,9 @@ export function createEgress(
         emitRequest(null);
         emitDenied('egress_unavailable', 'caller_aborted');
         return { status: 502, headers: new Headers(), body: null };
+      }
+      if (deadlineSignal.aborted) {
+        return refuse(504, 'egress_timeout', 'upstream_timeout');
       }
       const code = error instanceof UpstreamError ? error.code : 'connection_failed';
       switch (code) {
@@ -546,5 +624,16 @@ export function createEgress(
         () => emitDenied('egress_unavailable', 'client_closed')
       ),
     };
+  };
+
+  return async request => {
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(), requestDeadlineMs);
+    const signal = AbortSignal.any([request.signal, deadline.signal]);
+    try {
+      return await handle(request, signal, deadline.signal);
+    } finally {
+      clearTimeout(timer);
+    }
   };
 }

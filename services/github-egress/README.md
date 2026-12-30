@@ -69,19 +69,21 @@ limit key; it grants and denies nothing. A missing or malformed value is `400`.
 | Streamed request | 8 MiB | The approved design's bound; configurable |
 | Streamed response | 64 MiB | The approved design's bound; configurable |
 | Setup / upload idle | 10 s | Agent queueing, TCP connect, TLS and an idle upload; the approved design's connect bound |
-| Response headers after upload | 25 s | The approved design's upstream deadline; setup/connect and transit headroom stay within the client's 40 s timeout |
+| Response headers after upload | 25 s | The approved design's upstream deadline; bounded by the service's overall request deadline |
 | Request head | 10 s threshold | Node checks connections every 30 s, so an incomplete head can close after about 40 s |
 
-The setup deadline starts when the request is created and clears after TLS is ready, so a full
-connection pool or a stalled connect ends with the typed 504. DNS has its own deadline. The 25 s
-deadline starts when the upload finishes and covers the wait for response headers, so a healthy
-long upload is not cut off. The client timeout is 40 s, so the process requires the connect timeout
-plus the upstream timeout to fit within 35 s, leaving 5 s for response transit. The caller limit
-must be greater than the organization limit, and the process refuses to start otherwise. Every
-value is configuration. A limit refusal is `503` with `Retry-After` and
-`Kilo-Egress-Refusal: egress_unavailable`, because the client's closed reason set has no separate
-rate-limit member. The counters are per process, so two instances enforce at most twice the
-configured value in aggregate.
+The service enforces one overall 30 s request deadline from request receipt through STS
+verification, DNS, setup, upload and the wait for upstream response headers. The setup deadline
+starts when the request is created and clears after TLS is ready, so a full connection pool or a
+stalled connect ends with the typed 504. DNS, setup, upload and response-header wait share the
+overall deadline, so a slow phase leaves less time for later phases and even a long upload cannot
+outlive it. The client timeout is 40 s, reserving 5 s for request transit and 5 s for response
+transit around the service deadline. Each phase bound must fit within the 30 s service deadline;
+the process refuses to start otherwise. The caller limit must be greater than the organization
+limit, and the process refuses to start otherwise. Every value is configuration. A limit refusal
+is `503` with `Retry-After` and `Kilo-Egress-Refusal: egress_unavailable`, because the client's
+closed reason set has no separate rate-limit member. The counters are per process, so two instances
+enforce at most twice the configured value in aggregate.
 
 ## Logs
 
@@ -110,8 +112,8 @@ Non-secret environment variables. The process refuses to start when a value is i
 | `GITHUB_EGRESS_ORG_REQUESTS_PER_MINUTE` | `600` | Per-organization limit |
 | `GITHUB_EGRESS_CALLER_REQUESTS_PER_MINUTE` | `6000` | Per-caller limit; must be greater than the organization limit |
 | `GITHUB_EGRESS_MAX_IN_FLIGHT_PER_CALLER` | `32` | Concurrent upstream exchanges per caller |
-| `GITHUB_EGRESS_CONNECT_TIMEOUT_MS` | `10000` | Setup (queueing, connect, TLS) and upload idle bound |
-| `GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS` | `25000` | Time to upstream response headers, after the upload; `1000`–`35000` ms, and connect plus this value must fit within 35 s (40 s client timeout less 5 s response transit) |
+| `GITHUB_EGRESS_CONNECT_TIMEOUT_MS` | `10000` | Setup (queueing, connect, TLS) and upload idle bound; `1000`–`30000` ms |
+| `GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS` | `25000` | Time to upstream response headers, after the upload; `1000`–`30000` ms, within the shared 30 s service deadline |
 | `GITHUB_EGRESS_MAX_REQUEST_BYTES` | `8388608` | Streamed and declared request body bound |
 | `GITHUB_EGRESS_MAX_RESPONSE_BYTES` | `67108864` | Streamed response bound |
 

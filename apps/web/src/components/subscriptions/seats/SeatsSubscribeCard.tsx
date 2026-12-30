@@ -66,10 +66,9 @@ export function SeatsSubscribeCard({
 
     seededFromDefaults.current = true;
     setBillingCycle(resubscribeDefaults.billingCycle);
-    // Keep the seed unclamped: legacy enterprise subscriptions can have more
-    // than the self-serve maximum seats, and resubscribing must not silently
-    // lower their paid quantity.
-    setSeatCount(Math.max(resubscribeDefaults.defaultSeatCount, usedSeats));
+    setSeatCount(
+      clampOrganizationSeatCount(Math.max(resubscribeDefaults.defaultSeatCount, usedSeats))
+    );
   }, [resubscribeDefaultsQuery.data, usedSeats]);
 
   const defaultSeatCount = clampOrganizationSeatCount(usedSeats ?? MIN_ORGANIZATION_SEATS);
@@ -193,7 +192,7 @@ export function SeatsSubscribeCard({
                   disabled={decrementDisabled}
                   onClick={() => {
                     seededFromDefaults.current = true;
-                    setSeatCount(Math.max(MIN_ORGANIZATION_SEATS, effectiveSeatCount - 1));
+                    setSeatCount(clampOrganizationSeatCount(effectiveSeatCount - 1));
                   }}
                   className="bg-background/80 h-11 w-11 rounded-xl px-0 text-sm hover:bg-background"
                 >
@@ -220,7 +219,7 @@ export function SeatsSubscribeCard({
                   disabled={incrementDisabled}
                   onClick={() => {
                     seededFromDefaults.current = true;
-                    setSeatCount(Math.min(MAX_ORGANIZATION_SEATS, effectiveSeatCount + 1));
+                    setSeatCount(clampOrganizationSeatCount(effectiveSeatCount + 1));
                   }}
                   className="bg-background/80 h-11 w-11 rounded-xl px-0 text-sm hover:bg-background"
                 >

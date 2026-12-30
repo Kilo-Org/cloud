@@ -58,12 +58,13 @@ import {
   mapStripeInvoiceToBillingHistoryEntry,
 } from '@/lib/subscriptions/subscription-center';
 import {
-  MAX_ORGANIZATION_SEATS,
   MIN_ORGANIZATION_SEATS,
+  clampOrganizationSeatCount,
 } from '@kilocode/web-shared/lib/organizations/constants';
+import { SubscriptionsSeatQuantitySchema } from '@/app/payments/subscriptions/types';
 
 const SubscriptionRequestSchema = OrganizationIdInputSchema.extend({
-  seats: z.number().int().min(MIN_ORGANIZATION_SEATS).max(MAX_ORGANIZATION_SEATS),
+  seats: SubscriptionsSeatQuantitySchema,
   cancelUrl: z.url(),
   plan: z.enum(['teams', 'enterprise']).optional(),
   billingCycle: BillingCycleSchema,
@@ -164,7 +165,7 @@ const BillingCycleChangeResponseSchema = z.object({
 });
 
 const ResubscribeDefaultsResponseSchema = z.object({
-  defaultSeatCount: z.number(),
+  defaultSeatCount: SubscriptionsSeatQuantitySchema,
   billingCycle: BillingCycleSchema,
 });
 
@@ -280,10 +281,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
       // Try to derive paid-only seat count from the ended Stripe subscription.
       // seat_count in the DB includes all line items (paid + free); for resubscribe
       // we only want paid seats to avoid overcharging.
-      let defaultSeatCount = Math.max(
-        MIN_ORGANIZATION_SEATS,
-        lastActive?.seat_count ?? MIN_ORGANIZATION_SEATS
-      );
+      let defaultSeatCount = lastActive?.seat_count ?? MIN_ORGANIZATION_SEATS;
       try {
         const sub = await retrieveSubscription(endedPurchase.subscription_stripe_id);
         const paidOnly = sub.items.data
@@ -298,7 +296,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
       const dbCycle = lastActive?.billing_cycle ?? endedPurchase.billing_cycle;
       const billingCycle = dbCycle === 'yearly' ? ('annual' as const) : ('monthly' as const);
 
-      return { defaultSeatCount, billingCycle };
+      return { defaultSeatCount: clampOrganizationSeatCount(defaultSeatCount), billingCycle };
     }),
 
   getByStripeSessionId: organizationMemberProcedure

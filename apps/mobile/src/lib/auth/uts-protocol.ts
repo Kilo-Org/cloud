@@ -26,9 +26,15 @@ import { z } from 'zod';
 
 import { mobileUtsConfig } from './uts-config';
 import { MobileUtsError } from './uts-error';
+import { type LoadedDpopModule } from './uts-dpop';
 
 const endpointDeadlineMs = 15_000;
 export const refreshGrantSchema = FirstPartyRefreshTokenSchema;
+
+let loadedDpopModule: LoadedDpopModule | undefined = undefined;
+
+/** Clears memoized DPoP public key derivations without eagerly loading the crypto module. */
+export const clearDpopKeyCache = (): void => loadedDpopModule?.clearDpopKeyCache();
 
 export const nativeWidgetKeySchema = z
   .string()
@@ -59,8 +65,8 @@ async function grantProof(
       ? appUtsTokenProof(key, environment, serverNonce)
       : appUtsTicketProof(key, environment, serverNonce);
   }
-  const { dpopProof } = await import('./uts-dpop');
-  return dpopProof(key, issuer + endpoint, serverNonce);
+  const dpop = (loadedDpopModule ??= await import('./uts-dpop'));
+  return dpop.dpopProof(key, issuer + endpoint, serverNonce);
 }
 
 /** One DPoP-proven form request to a first-party endpoint, with the grant's key. */

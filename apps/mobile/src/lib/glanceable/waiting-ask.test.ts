@@ -7,7 +7,10 @@ import {
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 
 import { CLOUD_AGENT_CONNECTION_ID } from '@/lib/active-sessions-live';
-import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
+import {
+  _resetWidgetStoreClassCacheForTests,
+  WIDGET_STORE_CLASS_MARKER,
+} from '@/lib/auth/secure-store-gated';
 import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
 
 import {
@@ -248,6 +251,7 @@ describe('waiting ask store', () => {
   beforeEach(() => {
     _resetWaitingAskForTests();
     _resetGlanceablePersistForTests();
+    _resetWidgetStoreClassCacheForTests();
     _setSecureStoreForTests(secureStoreMock);
     // The restore and the ask read the same keychain, so both modules take the
     // one fake store.
@@ -594,6 +598,7 @@ describe('waiting ask store', () => {
   it('retries hydration after an unreadable null read until the upgrade marker lands', async () => {
     setLocalScope(CTX);
     store.delete(WIDGET_STORE_CLASS_MARKER.key);
+    _resetWidgetStoreClassCacheForTests();
 
     // No marker: a null read cannot be trusted as absence, so it stays retryable.
     await expect(readWaitingAsk()).resolves.toBeNull();

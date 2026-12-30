@@ -8,6 +8,7 @@ import {
 import { emptyHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
 
 import {
+  _resetWidgetStoreClassCacheForTests,
   deleteGatedValue,
   type GatedSecureStore,
   type NativeDeletableWidgetStore,
@@ -16,6 +17,7 @@ import {
   upgradeGatedValue,
   WIDGET_STORE_CLASS_MARKER,
   WIDGET_STORE_UNLOCK_CANARY,
+  widgetStoreClassApplied,
   withWidgetAccessibility,
   writeGatedValue,
 } from '@/lib/auth/secure-store-gated';
@@ -122,6 +124,7 @@ function writtenKeys(setItem: Mock<SetItem>): string[] {
 }
 
 beforeEach(() => {
+  _resetWidgetStoreClassCacheForTests();
   store.clear();
   events = [];
   breadcrumbs = [];
@@ -140,6 +143,7 @@ afterEach(async () => {
   setTelemetrySink(null);
   setBreadcrumbSink(null);
   store.clear();
+  _resetWidgetStoreClassCacheForTests();
 });
 
 describe('the widget store writes with AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY', () => {
@@ -519,5 +523,134 @@ describe('the class upgrade', () => {
     await expect(upgrade).resolves.toBe(true);
     await expect(clear).resolves.toBe(true);
     expect(store.has(GLANCEABLE_WAITING_ASK_KEY)).toBe(false);
+  });
+});
+
+describe('widget store class marker cache', () => {
+  const markerReads = (getItem: Mock<GetItem>): number =>
+    getItem.mock.calls.filter(([key]) => key === WIDGET_STORE_CLASS_MARKER.key).length;
+
+  it('shares one marker read across fresh wrappers around the same native store', async () => {
+    markUpgraded();
+    const { getItem, native } = inspectableStore();
+    const first = withWidgetAccessibility(native);
+    const second = withWidgetAccessibility(native);
+
+    await expect(widgetStoreClassApplied(() => first)).resolves.toBe(true);
+    await expect(widgetStoreClassApplied(() => second)).resolves.toBe(true);
+
+    expect(getItem).toHaveBeenCalledTimes(1);
+  });
+
+  it('deduplicates concurrent marker checks into one in-flight read', async () => {
+    const { getItem, gated } = inspectableStore();
+    const gate = deferred<string | null>();
+    getItem.mockReturnValueOnce(gate.promise);
+
+    const first = widgetStoreClassApplied(() => gated);
+    const second = widgetStoreClassApplied(() => gated);
+    gate.resolve(WIDGET_STORE_CLASS_MARKER.value);
+
+    await expect(Promise.all([first, second])).resolves.toEqual([true, true]);
+    expect(getItem).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not cache a missing marker', async () => {
+    const { getItem, gated } = inspectableStore();
+
+    await expect(widgetStoreClassApplied(() => gated)).resolves.toBe(false);
+    await expect(widgetStoreClassApplied(() => gated)).resolves.toBe(false);
+
+    expect(getItem).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache a rejected marker read', async () => {
+    const { getItem, gated } = inspectableStore();
+    getItem.mockRejectedValueOnce(new Error(REFUSED));
+
+    await expect(widgetStoreClassApplied(() => gated)).resolves.toBe(false);
+    markUpgraded();
+    await expect(widgetStoreClassApplied(() => gated)).resolves.toBe(true);
+
+    expect(getItem).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates the cached marker on marker writes, deletes, and upgrades', async () => {
+    markUpgraded();
+    const { getItem, gated, native } = inspectableStore();
+    const deletable = {
+      ...gated,
+      deleteItemAsync: (key: string) => native.deleteItemAsync(key),
+    };
+
+    await expect(widgetStoreClassApplied(() => gated)).resolves.toBe(true);
+    expect(markerReads(getItem)).toBe(1);
+
+    await expect(
+      writeGatedValue(() => gated, WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value)
+    ).resolves.toBe(true);
+    await expect(widgetStoreClassApplied(() => gated)).resolves.toBe(true);
+    expect(markerReads(getItem)).toBe(2);
+
+    await expect(upgradeGatedValue(() => gated, WIDGET_STORE_CLASS_MARKER.key)).resolves.toBe(true);
+    await expect(widgetStoreClassApplied(() => gated)).resolves.toBe(true);
+    expect(markerReads(getItem)).toBe(4);
+
+    await expect(deleteGatedValue(() => deletable, WIDGET_STORE_CLASS_MARKER.key)).resolves.toBe(
+      true
+    );
+    await expect(widgetStoreClassApplied(() => gated)).resolves.toBe(false);
+    expect(markerReads(getItem)).toBe(5);
+  });
+
+  it('invalidates the cached marker when protected data locks', async () => {
+    markUpgraded();
+    const { getItem, gated } = inspectableStore();
+
+    await expect(widgetStoreClassApplied(() => gated)).resolves.toBe(true);
+    expect(markerReads(getItem)).toBe(1);
+
+    setProtectedDataAvailable(false);
+    await expect(widgetStoreClassApplied(() => gated)).resolves.toBe(true);
+
+    expect(markerReads(getItem)).toBe(2);
+  });
+
+  it('expires the cached marker after its TTL', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1_000_000);
+      markUpgraded();
+      const { getItem, gated } = inspectableStore();
+
+      await expect(widgetStoreClassApplied(() => gated)).resolves.toBe(true);
+      await expect(widgetStoreClassApplied(() => gated)).resolves.toBe(true);
+      expect(getItem).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(60_000 + 1);
+      await expect(widgetStoreClassApplied(() => gated)).resolves.toBe(true);
+
+      expect(getItem).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('resolves the store once and reuses the marker on repeated absent reads', async () => {
+    markUpgraded();
+    const { getItem, gated } = inspectableStore();
+    const resolve = vi.fn(() => gated);
+
+    await expect(readGatedValueForUpdate(resolve, HOME_WIDGET_DATA_KEY)).resolves.toEqual({
+      status: 'value',
+      value: null,
+    });
+    await expect(readGatedValueForUpdate(resolve, HOME_WIDGET_DATA_KEY)).resolves.toEqual({
+      status: 'value',
+      value: null,
+    });
+
+    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(markerReads(getItem)).toBe(1);
   });
 });

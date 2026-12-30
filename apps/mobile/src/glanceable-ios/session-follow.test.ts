@@ -7,7 +7,10 @@ import {
   sessionLiveActivityRelevance,
 } from '@kilocode/notifications/schemas';
 
-import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
+import {
+  _resetWidgetStoreClassCacheForTests,
+  WIDGET_STORE_CLASS_MARKER,
+} from '@/lib/auth/secure-store-gated';
 import {
   _resetLiveActivitySwitchForTests,
   setLiveActivityEnabledValue,
@@ -213,6 +216,7 @@ beforeEach(() => {
   _resetLiveActivitySwitchForTests();
   setNotificationPermissionGrantedValue(true);
   _resetSessionCardScopeStoreForTests();
+  _resetWidgetStoreClassCacheForTests();
   _setSessionCardScopeStoreForTests(scopeStore);
   storedScopes.clear();
   // A keychain that has been unlocked since boot answers the probe, which is
@@ -366,6 +370,7 @@ describe('the follow scope record', () => {
       // A keychain the device has not unlocked since boot cannot answer the
       // probe either, so nothing it returns proves the record is empty.
       storedScopes.delete(WIDGET_STORE_CLASS_MARKER.key);
+      _resetWidgetStoreClassCacheForTests();
       const write = vi.fn(scopeStore.setItemAsync);
       _setSessionCardScopeStoreForTests({
         getItemAsync: scopeStore.getItemAsync,
@@ -700,6 +705,7 @@ describe('coalesced scope writes', () => {
 
   it('drops a coalesced batch once when the store cannot be read', async () => {
     storedScopes.delete(WIDGET_STORE_CLASS_MARKER.key);
+    _resetWidgetStoreClassCacheForTests();
     const { reads, writes, store } = countingStore();
     _setSessionCardScopeStoreForTests(store);
 

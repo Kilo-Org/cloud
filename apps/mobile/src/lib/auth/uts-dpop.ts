@@ -27,7 +27,40 @@ export async function sha256Base64url(input: string): Promise<string> {
   return unpadBase64(hash);
 }
 
+export type LoadedDpopModule = {
+  clearDpopKeyCache(): void;
+  dpopProof(key: string, endpoint: string, serverNonce?: string): string;
+};
+
 const P384_KEY_BYTES = 48;
+const DPOP_KEY_CACHE_MAX_ENTRIES = 4;
+const DPOP_KEY_CACHE_TTL_MS = 10 * 60 * 1000;
+const textEncoder = new TextEncoder();
+
+type DpopPublicJwk =
+  | { crv: 'P-384'; kty: 'EC'; x: string; y: string }
+  | { crv: 'P-256'; kty: 'EC'; x: string; y: string };
+
+type DpopKeyMaterial = {
+  readonly isP384: boolean;
+  readonly jwk: DpopPublicJwk;
+  readonly jwkJson: string;
+  readonly header: string;
+  thumbprint?: Promise<string>;
+};
+
+type CachedDpopKeyMaterial = {
+  readonly material: DpopKeyMaterial;
+  readonly expiresAt: number;
+};
+
+const dpopKeyCache = new Map<string, CachedDpopKeyMaterial>();
+let dpopKeyCacheGeneration = 0;
+
+export function clearDpopKeyCache(): void {
+  dpopKeyCacheGeneration += 1;
+  dpopKeyCache.clear();
+}
 
 export async function createDpopKey(): Promise<string> {
   // Noble's NIST P-384 key derivation takes a 72-byte seed. Expo supplies
@@ -36,9 +69,9 @@ export async function createDpopKey(): Promise<string> {
   return bytesToHex(p384.utils.randomSecretKey(seed));
 }
 
-function publicJwk(key: Uint8Array) {
-  if (key.length === P384_KEY_BYTES) {
-    const point = p384.getPublicKey(key, false);
+function publicJwk(sk: Uint8Array, isP384: boolean): DpopPublicJwk {
+  if (isP384) {
+    const point = p384.getPublicKey(sk, false);
     return {
       crv: 'P-384',
       kty: 'EC',
@@ -46,7 +79,7 @@ function publicJwk(key: Uint8Array) {
       y: base64url(point.subarray(49)),
     };
   }
-  const point = p256.getPublicKey(key, false);
+  const point = p256.getPublicKey(sk, false);
   return {
     crv: 'P-256',
     kty: 'EC',
@@ -55,17 +88,65 @@ function publicJwk(key: Uint8Array) {
   };
 }
 
-export async function dpopThumbprint(key: string): Promise<string> {
+function deriveDpopKeyMaterial(key: string): DpopKeyMaterial {
+  const sk = hexToBytes(key);
+  const isP384 = sk.length === P384_KEY_BYTES;
   // Property order is RFC 7638's lexicographic order.
-  const thumbprint = await sha256Base64url(JSON.stringify(publicJwk(hexToBytes(key))));
-  return thumbprint;
+  const jwk = publicJwk(sk, isP384);
+  const jwkJson = JSON.stringify(jwk);
+  const alg = isP384 ? 'ES384' : 'ES256';
+  const header = unpadBase64(btoa(JSON.stringify({ typ: 'dpop+jwt', alg, jwk })));
+  return { isP384, jwk, jwkJson, header };
+}
+
+function getDpopKeyMaterial(key: string): DpopKeyMaterial {
+  const now = Date.now();
+  const cached = dpopKeyCache.get(key);
+  if (cached !== undefined) {
+    if (now < cached.expiresAt) {
+      // Refresh the LRU position on a hit.
+      dpopKeyCache.delete(key);
+      dpopKeyCache.set(key, cached);
+      return cached.material;
+    }
+    dpopKeyCache.delete(key);
+  }
+  const material = deriveDpopKeyMaterial(key);
+  dpopKeyCache.set(key, { material, expiresAt: now + DPOP_KEY_CACHE_TTL_MS });
+  while (dpopKeyCache.size > DPOP_KEY_CACHE_MAX_ENTRIES) {
+    const oldest = dpopKeyCache.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    dpopKeyCache.delete(oldest);
+  }
+  return material;
+}
+
+export async function dpopThumbprint(key: string): Promise<string> {
+  const material = getDpopKeyMaterial(key);
+  if (material.thumbprint !== undefined) {
+    return material.thumbprint;
+  }
+  const generation = dpopKeyCacheGeneration;
+  const promise = sha256Base64url(material.jwkJson);
+  material.thumbprint = promise;
+  try {
+    return await promise;
+  } catch (error) {
+    if (generation === dpopKeyCacheGeneration) {
+      const cached = dpopKeyCache.get(key);
+      if (cached?.material === material && cached.material.thumbprint === promise) {
+        cached.material.thumbprint = undefined;
+      }
+    }
+    throw error;
+  }
 }
 
 export function dpopProof(key: string, endpoint: string, serverNonce?: string): string {
+  const material = getDpopKeyMaterial(key);
   const sk = hexToBytes(key);
-  const isP384 = sk.length === P384_KEY_BYTES;
-  const alg = isP384 ? 'ES384' : 'ES256';
-  const header = unpadBase64(btoa(JSON.stringify({ typ: 'dpop+jwt', alg, jwk: publicJwk(sk) })));
   const payload = unpadBase64(
     btoa(
       JSON.stringify({
@@ -77,8 +158,8 @@ export function dpopProof(key: string, endpoint: string, serverNonce?: string): 
       })
     )
   );
-  const message = `${header}.${payload}`;
-  const curve = isP384 ? p384 : p256;
-  const signature = curve.sign(new TextEncoder().encode(message), sk, { format: 'compact' });
+  const message = `${material.header}.${payload}`;
+  const curve = material.isP384 ? p384 : p256;
+  const signature = curve.sign(textEncoder.encode(message), sk, { format: 'compact' });
   return `${message}.${base64url(signature)}`;
 }

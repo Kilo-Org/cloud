@@ -1,4 +1,5 @@
 import { type StoredValueRead } from '@/lib/auth/secure-store-value';
+import { subscribeToProtectedDataChange } from '@/lib/protected-data';
 import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
 
@@ -121,14 +122,22 @@ export type NativeDeletableWidgetStore = NativeWidgetStore & {
  *
  * A read passes no class: it filters by key and service, never by accessibility.
  */
+const widgetStoreBacking = new WeakMap<GatedReadStore, GatedReadStore>();
+
+function unwrapWidgetStore(store: GatedReadStore): GatedReadStore {
+  return widgetStoreBacking.get(store) ?? store;
+}
+
 export function withWidgetAccessibility(store: NativeWidgetStore): GatedSecureStore {
   const options: GatedStoreOptions = {
     keychainAccessible: store.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
   };
-  return {
+  const wrapped: GatedSecureStore = {
     getItemAsync: key => store.getItemAsync(key),
     setItemAsync: (key, value) => store.setItemAsync(key, value, options),
   };
+  widgetStoreBacking.set(wrapped, unwrapWidgetStore(store));
+  return wrapped;
 }
 
 /** The widget and glanceable scope store, as the app resolves it for real. */
@@ -141,10 +150,12 @@ export function widgetSecureStore(): GatedSecureStore {
 export function widgetDeletableSecureStore(): GatedDeletableSecureStore {
   // eslint-disable-next-line typescript-eslint/no-require-imports, typescript-eslint/no-var-requires, unicorn/prefer-module -- headless-safe lazy native load: the pure suites that import this module must not load expo-modules-core
   const native = require('expo-secure-store') as NativeDeletableWidgetStore;
-  return {
+  const wrapped: GatedDeletableSecureStore = {
     ...withWidgetAccessibility(native),
     deleteItemAsync: key => native.deleteItemAsync(key),
   };
+  widgetStoreBacking.set(wrapped, unwrapWidgetStore(native));
+  return wrapped;
 }
 
 /**
@@ -172,22 +183,108 @@ async function deviceIsUnlocked(resolveStore: () => GatedSecureStore): Promise<b
   }
 }
 
+const WIDGET_STORE_CLASS_MARKER_CACHE_TTL_MS = 60_000;
+
+type CachedWidgetStoreClassMarker = {
+  readonly store: GatedReadStore;
+  readonly expiresAt: number;
+};
+
+type WidgetStoreClassInFlight = {
+  readonly store: GatedReadStore;
+  readonly generation: number;
+  readonly promise: Promise<boolean>;
+};
+
+let widgetStoreClassGeneration = 0;
+let cachedWidgetStoreClass: CachedWidgetStoreClassMarker | null = null;
+let widgetStoreClassInFlight: WidgetStoreClassInFlight | null = null;
+
+/** Drops the cached marker result and any in-flight check. */
+export function invalidateWidgetStoreClassCache(): void {
+  widgetStoreClassGeneration += 1;
+  cachedWidgetStoreClass = null;
+  widgetStoreClassInFlight = null;
+}
+
+/** Test-only helper: forget the cached marker result, as a fresh process would. */
+export function _resetWidgetStoreClassCacheForTests(): void {
+  invalidateWidgetStoreClassCache();
+}
+
+subscribeToProtectedDataChange(available => {
+  if (!available) {
+    invalidateWidgetStoreClassCache();
+  }
+});
+
+async function readWidgetStoreClassMarker(store: GatedReadStore): Promise<boolean> {
+  try {
+    const marker = await store.getItemAsync(WIDGET_STORE_CLASS_MARKER.key);
+    return marker === WIDGET_STORE_CLASS_MARKER.value;
+  } catch (error) {
+    reportSecureStoreFailure('read', error);
+    return false;
+  }
+}
+
 /**
  * `true` only when the upgrade marker reads back, which means every item in the
  * widget store carries the class and the keychain is open for it. A closed
  * keychain cannot prove absence, and neither can an install the upgrade has not
  * finished: a record still on expo-secure-store's default class answers `null`
  * on a locked device, so the class is what makes a `null` mean "absent".
+ *
+ * Wrappers around the same native store share one bounded single-entry cache
+ * of the positive answer and one in-flight read, while negative and rejected
+ * reads are never cached.
  */
+function unwrapWidgetStoreOrReport(resolveStore: () => GatedReadStore): GatedReadStore | null {
+  try {
+    return unwrapWidgetStore(resolveStore());
+  } catch (error) {
+    reportSecureStoreFailure('read', error);
+    return null;
+  }
+}
+
 export async function widgetStoreClassApplied(
   resolveStore: () => GatedReadStore
 ): Promise<boolean> {
-  try {
-    const marker = await resolveStore().getItemAsync(WIDGET_STORE_CLASS_MARKER.key);
-    return marker === WIDGET_STORE_CLASS_MARKER.value;
-  } catch (error) {
-    reportSecureStoreFailure('read', error);
+  const store = unwrapWidgetStoreOrReport(resolveStore);
+  if (store === null) {
     return false;
+  }
+  const now = Date.now();
+  if (cachedWidgetStoreClass !== null) {
+    if (cachedWidgetStoreClass.store === store && now < cachedWidgetStoreClass.expiresAt) {
+      return true;
+    }
+    cachedWidgetStoreClass = null;
+  }
+  const generation = widgetStoreClassGeneration;
+  const existing = widgetStoreClassInFlight;
+  if (existing?.store === store && existing.generation === generation) {
+    return existing.promise;
+  }
+  const promise = (async () => {
+    const applied = await readWidgetStoreClassMarker(store);
+    if (applied && generation === widgetStoreClassGeneration) {
+      cachedWidgetStoreClass = {
+        store,
+        expiresAt: Date.now() + WIDGET_STORE_CLASS_MARKER_CACHE_TTL_MS,
+      };
+    }
+    return applied;
+  })();
+  const inFlight: WidgetStoreClassInFlight = { store, generation, promise };
+  widgetStoreClassInFlight = inFlight;
+  try {
+    return await promise;
+  } finally {
+    if (widgetStoreClassInFlight === inFlight) {
+      widgetStoreClassInFlight = null;
+    }
   }
 }
 
@@ -260,8 +357,9 @@ export async function readGatedValueForUpdate(
   key: string
 ): Promise<StoredValueRead> {
   try {
-    const value = await resolveStore().getItemAsync(key);
-    if (value === null && !(await widgetStoreClassApplied(resolveStore))) {
+    const store = resolveStore();
+    const value = await store.getItemAsync(key);
+    if (value === null && !(await widgetStoreClassApplied(() => store))) {
       return { status: 'unreadable' };
     }
     return { status: 'value', value };
@@ -294,12 +392,35 @@ async function readGatedValueRaw(
  * authoritative, so a failed write costs the next restore rather than the
  * caller's operation.
  */
+async function settleWithMarkerCacheInvalidation<T>(result: Promise<T>): Promise<T> {
+  try {
+    return await result;
+  } finally {
+    invalidateWidgetStoreClassCache();
+  }
+}
+
+function withMarkerCacheInvalidation<T>(key: string, run: () => Promise<T>): Promise<T> {
+  if (key !== WIDGET_STORE_CLASS_MARKER.key) {
+    return run();
+  }
+  invalidateWidgetStoreClassCache();
+  try {
+    return settleWithMarkerCacheInvalidation(run());
+  } catch (error) {
+    invalidateWidgetStoreClassCache();
+    throw error;
+  }
+}
+
 export function writeGatedValue(
   resolveStore: () => GatedSecureStore,
   key: string,
   value: string
 ): Promise<boolean> {
-  return serialized(key, () => setGatedValue(resolveStore, key, value));
+  return withMarkerCacheInvalidation(key, () =>
+    serialized(key, () => setGatedValue(resolveStore, key, value))
+  );
 }
 
 async function deleteGatedValueRaw(
@@ -323,7 +444,9 @@ export function deleteGatedValue(
   resolveStore: () => GatedDeletableSecureStore,
   key: string
 ): Promise<boolean> {
-  return serialized(key, () => deleteGatedValueRaw(resolveStore, key));
+  return withMarkerCacheInvalidation(key, () =>
+    serialized(key, () => deleteGatedValueRaw(resolveStore, key))
+  );
 }
 
 /** Test-only helper: forget one key's queue, as a fresh process would. */
@@ -348,14 +471,16 @@ export function upgradeGatedValue(
   key: string,
   resolveDefaultClassStore: () => GatedSecureStore = widgetStoreDefaultClass
 ): Promise<boolean> {
-  return serialized(key, async () => {
-    const stored = await readGatedValueRaw(resolveStore, key);
-    if (stored.status === 'unreadable') {
-      return false;
-    }
-    if (stored.value === null) {
-      return deviceIsUnlocked(resolveDefaultClassStore);
-    }
-    return setGatedValue(resolveStore, key, stored.value);
-  });
+  return withMarkerCacheInvalidation(key, () =>
+    serialized(key, async () => {
+      const stored = await readGatedValueRaw(resolveStore, key);
+      if (stored.status === 'unreadable') {
+        return false;
+      }
+      if (stored.value === null) {
+        return deviceIsUnlocked(resolveDefaultClassStore);
+      }
+      return setGatedValue(resolveStore, key, stored.value);
+    })
+  );
 }

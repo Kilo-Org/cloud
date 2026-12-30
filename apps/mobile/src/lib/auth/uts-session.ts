@@ -27,6 +27,7 @@ import {
 import { MOBILE_SCOPES, MOBILE_STARTUP_SCOPES, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import {
+  clearDpopKeyCache,
   exchangeHomeWidgetGrant,
   nativeWidgetKeySchema,
   readScopedTokens,
@@ -134,6 +135,7 @@ let onGrantRefused: ((epoch: number) => Promise<void>) | undefined = undefined;
 function dropActiveMobileGrant(): void {
   active = undefined;
   activeGeneration += 1;
+  clearDpopKeyCache();
 }
 
 function hasActiveMobileGrant(): boolean {

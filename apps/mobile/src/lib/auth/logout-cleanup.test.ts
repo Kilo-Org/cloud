@@ -57,7 +57,9 @@ import * as Sentry from '@sentry/react-native';
 import * as SecureStore from 'expo-secure-store';
 
 import {
+  chainLogoutCleanupRecords,
   hasLogoutCleanupObligation,
+  invalidateLogoutCleanupStoreCache,
   type LogoutCleanupRecord,
   readLogoutCleanupRecords,
   readLogoutCleanupStore,
@@ -111,6 +113,7 @@ async function storedRecordFor(owner: string | null): Promise<LogoutCleanupRecor
 // The store reports are claimed per process, so every case starts unclaimed.
 beforeEach(() => {
   forgetUnreadableStoreReports();
+  invalidateLogoutCleanupStoreCache();
 });
 
 describe('readLogoutCleanupStore', () => {
@@ -118,6 +121,7 @@ describe('readLogoutCleanupStore', () => {
     vi.clearAllMocks();
     store.clear();
     forgetUnreadableStoreReports();
+    invalidateLogoutCleanupStoreCache();
   });
 
   it('reads nothing stored as an empty record list', async () => {
@@ -167,12 +171,154 @@ describe('readLogoutCleanupStore', () => {
 
     await expect(readLogoutCleanupStore()).resolves.toEqual({ status: 'corrupt' });
   });
+
+  it('serves repeated read-only checks from one keychain read within the TTL', async () => {
+    const { getItemAsync } = await import('expo-secure-store');
+    seedRecords([makeRecord({ activityTokens: ['activity-1'] })]);
+
+    const first = await readLogoutCleanupStore();
+    const second = await readLogoutCleanupStore();
+    const records = await readLogoutCleanupRecords();
+
+    expect(second).toEqual(first);
+    expect(records).toEqual([makeRecord({ activityTokens: ['activity-1'] })]);
+    expect(getItemAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares one in-flight keychain read across concurrent checks', async () => {
+    const { getItemAsync } = await import('expo-secure-store');
+    seedRecords([makeRecord({ activityTokens: ['activity-1'] })]);
+    const gate = Promise.withResolvers<string | null>();
+    vi.mocked(getItemAsync).mockImplementationOnce(() => gate.promise);
+
+    const first = readLogoutCleanupStore();
+    const second = readLogoutCleanupStore();
+    gate.resolve(store.get(LOGOUT_CLEANUP_TOMBSTONE_KEY) ?? null);
+
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      { status: 'records', records: [makeRecord({ activityTokens: ['activity-1'] })] },
+      { status: 'records', records: [makeRecord({ activityTokens: ['activity-1'] })] },
+    ]);
+    expect(getItemAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the keychain again after the cache TTL expires', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1_000_000);
+      const { getItemAsync } = await import('expo-secure-store');
+      seedRecords([makeRecord()]);
+
+      await readLogoutCleanupStore();
+      await readLogoutCleanupStore();
+      expect(getItemAsync).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(5_001);
+      await readLogoutCleanupStore();
+
+      expect(getItemAsync).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('invalidates cached records before and after writes and deletes', async () => {
+    const { getItemAsync, setItemAsync } = await import('expo-secure-store');
+    seedRecords([makeRecord({ activityTokens: ['activity-1'] })]);
+    await readLogoutCleanupStore();
+    expect(getItemAsync).toHaveBeenCalledTimes(1);
+
+    await writeLogoutCleanupRecords([makeRecord({ activityTokens: ['activity-2'] })]);
+    await expect(readLogoutCleanupStore()).resolves.toEqual({
+      status: 'records',
+      records: [makeRecord({ activityTokens: ['activity-2'] })],
+    });
+    expect(getItemAsync).toHaveBeenCalledTimes(2);
+
+    await writeLogoutCleanupRecords([]);
+    await expect(readLogoutCleanupStore()).resolves.toEqual({ status: 'records', records: [] });
+    expect(getItemAsync).toHaveBeenCalledTimes(3);
+    expect(setItemAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not serve stale cached records after a failed write', async () => {
+    const { getItemAsync, setItemAsync } = await import('expo-secure-store');
+    seedRecords([makeRecord({ activityTokens: ['activity-1'] })]);
+    await readLogoutCleanupStore();
+
+    vi.mocked(setItemAsync).mockRejectedValueOnce(new Error('keychain unavailable'));
+    await expect(
+      writeLogoutCleanupRecords([makeRecord({ activityTokens: ['activity-2'] })])
+    ).rejects.toThrow('keychain unavailable');
+
+    await expect(readLogoutCleanupStore()).resolves.toEqual({
+      status: 'records',
+      records: [makeRecord({ activityTokens: ['activity-1'] })],
+    });
+    expect(getItemAsync).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache corrupt or unsupported outcomes', async () => {
+    const { getItemAsync } = await import('expo-secure-store');
+    store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, 'not-json');
+
+    await expect(readLogoutCleanupStore()).resolves.toEqual({ status: 'corrupt' });
+    await expect(readLogoutCleanupStore()).resolves.toEqual({ status: 'corrupt' });
+    expect(getItemAsync).toHaveBeenCalledTimes(2);
+
+    store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, JSON.stringify({ version: 4, records: [] }));
+    await expect(readLogoutCleanupStore()).resolves.toEqual({ status: 'unsupported' });
+    await expect(readLogoutCleanupStore()).resolves.toEqual({ status: 'unsupported' });
+    expect(getItemAsync).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not cache a failed keychain read', async () => {
+    const { getItemAsync } = await import('expo-secure-store');
+    seedRecords([makeRecord()]);
+    vi.mocked(getItemAsync).mockRejectedValueOnce(new Error('keychain unavailable'));
+
+    await expect(readLogoutCleanupStore()).resolves.toEqual({ status: 'unreadable' });
+    await expect(readLogoutCleanupStore()).resolves.toEqual({
+      status: 'records',
+      records: [makeRecord()],
+    });
+    expect(getItemAsync).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns copied record arrays so caller mutation cannot alter cached state', async () => {
+    seedRecords([makeRecord({ activityTokens: ['activity-1'] })]);
+    const first = await readLogoutCleanupStore();
+    if (first.status !== 'records') {
+      throw new Error('expected records');
+    }
+    first.records.length = 0;
+
+    const records = await readLogoutCleanupRecords();
+    records.push(makeRecord({ userId: 'u2' }));
+
+    await expect(readLogoutCleanupStore()).resolves.toEqual({
+      status: 'records',
+      records: [makeRecord({ activityTokens: ['activity-1'] })],
+    });
+  });
+
+  it('reads fresh records for read-modify-write transactions despite a cached read', async () => {
+    const { getItemAsync } = await import('expo-secure-store');
+    seedRecords([makeRecord({ activityTokens: ['activity-1'] })]);
+    await readLogoutCleanupStore();
+    expect(getItemAsync).toHaveBeenCalledTimes(1);
+
+    await chainLogoutCleanupRecords(records => records);
+
+    expect(getItemAsync).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('logout cleanup records', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     store.clear();
+    invalidateLogoutCleanupStoreCache();
   });
 
   it.each([
@@ -383,6 +529,7 @@ describe('logout cleanup records', () => {
 
     // A payload that becomes unreadable again is new information.
     store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, 'still-not-json');
+    invalidateLogoutCleanupStoreCache();
     await readLogoutCleanupRecords();
 
     expect(captureException).toHaveBeenCalledTimes(2);
@@ -413,6 +560,7 @@ describe('unregisterActivityTokensAndTombstone', () => {
     vi.clearAllMocks();
     resetLogoutReconciliationForTests();
     store.clear();
+    invalidateLogoutCleanupStoreCache();
     seedUser('u1');
     deliveryMock.unregisterTokens.mockResolvedValue({ ok: true, tokens: [] });
   });

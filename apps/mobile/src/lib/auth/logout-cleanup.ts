@@ -212,19 +212,30 @@ function dedupeByOwner(records: readonly LogoutCleanupRecord[]): LogoutCleanupRe
   return [...byOwner.values()];
 }
 
-/**
- * Reads the stored records for a read-modify-write. A failed keychain read or a
- * locked device is `unreadable`, and an unknown store version or an
- * unrecognized payload is `unsupported`: a caller must leave the key alone
- * rather than persist a list derived from a store it never read or cannot
- * decode. A malformed entry inside the current version is discarded on its own
- * so the valid records survive.
- *
- * An unsupported or corrupt payload is reported once per process and state, so
- * one unchanged store state is one event rather than one per read. A failed
- * read is reported by the secure-store read path instead.
- */
-export async function readLogoutCleanupStore(): Promise<LogoutCleanupStoreRead> {
+const LOGOUT_CLEANUP_CACHE_TTL_MS = 5_000;
+
+type CachedLogoutCleanupStoreRead = {
+  readonly records: LogoutCleanupRecord[];
+  readonly expiresAt: number;
+};
+
+type LogoutCleanupStoreReadInFlight = {
+  readonly generation: number;
+  readonly promise: Promise<LogoutCleanupStoreRead>;
+};
+
+let storeReadGeneration = 0;
+let cachedStoreRead: CachedLogoutCleanupStoreRead | null = null;
+let storeReadInFlight: LogoutCleanupStoreReadInFlight | null = null;
+
+/** Drops the cached records and any in-flight read, so the next check reads the keychain. */
+export function invalidateLogoutCleanupStoreCache(): void {
+  storeReadGeneration += 1;
+  cachedStoreRead = null;
+  storeReadInFlight = null;
+}
+
+async function readLogoutCleanupStoreFresh(): Promise<LogoutCleanupStoreRead> {
   const stored = await readStoredValueForUpdate(LOGOUT_CLEANUP_TOMBSTONE_KEY);
   if (stored.status === 'unreadable') {
     return { status: 'unreadable' };
@@ -234,6 +245,60 @@ export async function readLogoutCleanupStore(): Promise<LogoutCleanupStoreRead> 
     reportUnreadableStore(read.status);
   }
   return read;
+}
+
+/**
+ * Reads the stored records for a read-modify-write. A failed keychain read or a
+ * locked device is `unreadable`, and an unknown store version or an
+ * unrecognized payload is `unsupported`: a caller must leave the key alone
+ * rather than persist a list derived from a store it never read or cannot
+ * decode. A malformed entry inside the current version is discarded on its own
+ * so the valid records survive.
+ *
+ * Read-only checks reuse a bounded single-entry TTL cache of valid records and
+ * share one in-flight keychain read, so concurrent registration checks do not
+ * repeat the keychain round-trip. Unreadable, corrupt, and unsupported outcomes
+ * are never cached. Callers receive shallow-copied record arrays so mutating a
+ * result cannot alter the cached state.
+ *
+ * An unsupported or corrupt payload is reported once per process and state, so
+ * one unchanged store state is one event rather than one per read. A failed
+ * read is reported by the secure-store read path instead.
+ */
+export async function readLogoutCleanupStore(): Promise<LogoutCleanupStoreRead> {
+  const now = Date.now();
+  if (cachedStoreRead !== null) {
+    if (now < cachedStoreRead.expiresAt) {
+      return { status: 'records', records: [...cachedStoreRead.records] };
+    }
+    cachedStoreRead = null;
+  }
+  const generation = storeReadGeneration;
+  const existing = storeReadInFlight;
+  if (existing?.generation === generation) {
+    const read = await existing.promise;
+    return read.status === 'records' ? { status: 'records', records: [...read.records] } : read;
+  }
+  const promise = (async () => {
+    const read = await readLogoutCleanupStoreFresh();
+    if (read.status === 'records' && generation === storeReadGeneration) {
+      cachedStoreRead = {
+        records: [...read.records],
+        expiresAt: Date.now() + LOGOUT_CLEANUP_CACHE_TTL_MS,
+      };
+    }
+    return read;
+  })();
+  const inFlight: LogoutCleanupStoreReadInFlight = { generation, promise };
+  storeReadInFlight = inFlight;
+  try {
+    const read = await promise;
+    return read.status === 'records' ? { status: 'records', records: [...read.records] } : read;
+  } finally {
+    if (storeReadInFlight === inFlight) {
+      storeReadInFlight = null;
+    }
+  }
 }
 
 /** Read-only view of the pending records; an unreadable or unsupported store reads as none. */
@@ -260,12 +325,17 @@ export async function writeLogoutCleanupRecords(
   records: readonly LogoutCleanupRecord[]
 ): Promise<void> {
   const live = dedupeByOwner(records.filter(record => hasLogoutCleanupObligation(record)));
-  await (live.length === 0
-    ? SecureStore.deleteItemAsync(LOGOUT_CLEANUP_TOMBSTONE_KEY)
-    : SecureStore.setItemAsync(
-        LOGOUT_CLEANUP_TOMBSTONE_KEY,
-        JSON.stringify({ version: LOGOUT_CLEANUP_STORE_VERSION, records: live })
-      ));
+  invalidateLogoutCleanupStoreCache();
+  try {
+    await (live.length === 0
+      ? SecureStore.deleteItemAsync(LOGOUT_CLEANUP_TOMBSTONE_KEY)
+      : SecureStore.setItemAsync(
+          LOGOUT_CLEANUP_TOMBSTONE_KEY,
+          JSON.stringify({ version: LOGOUT_CLEANUP_STORE_VERSION, records: live })
+        ));
+  } finally {
+    invalidateLogoutCleanupStoreCache();
+  }
   // This write repaired or replaced whatever this process could not read, so a
   // later unreadable state is new information and earns its own report. A
   // failed write throws before here and keeps the claim.
@@ -280,7 +350,7 @@ export async function chainLogoutCleanupRecords(
   mutate: (records: LogoutCleanupRecord[]) => LogoutCleanupRecord[]
 ): Promise<void> {
   await chainSave(LOGOUT_CLEANUP_TOMBSTONE_KEY, async () => {
-    const read = await readLogoutCleanupStore();
+    const read = await readLogoutCleanupStoreFresh();
     if (read.status === 'unreadable' || read.status === 'unsupported') {
       // Nothing safe to modify: keep the payload for the build that wrote it.
       return;
@@ -379,7 +449,7 @@ async function runActivityCleanup(
     // Reconciliation must finish with its captured record before this merge
     // adds obligations that its deletion or partial-success rewrite cannot see.
     await chainSave(LOGOUT_CLEANUP_TOMBSTONE_KEY, async () => {
-      const read = await readLogoutCleanupStore();
+      const read = await readLogoutCleanupStoreFresh();
       if (read.status === 'unreadable' || read.status === 'unsupported') {
         return;
       }

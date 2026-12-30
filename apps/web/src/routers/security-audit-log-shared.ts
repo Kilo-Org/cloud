@@ -292,10 +292,10 @@ async function scanFuzzySearchCandidates({
       (SELECT id FROM windowed ORDER BY created_at DESC, id DESC LIMIT 1) AS max_id,
       COALESCE(
         (
-          SELECT array_agg(matched.id ORDER BY matched.created_at ${direction}, matched.id ${direction})
+          SELECT array_agg(matched.id::text ORDER BY matched.created_at ${direction}, matched.id ${direction})
           FROM matched
         ),
-        ARRAY[]::uuid[]
+        ARRAY[]::text[]
       ) AS matched_ids
   `);
 

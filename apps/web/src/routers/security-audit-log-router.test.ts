@@ -410,6 +410,12 @@ describe('securityAuditLog bounded fuzzy search and chunked exports', () => {
     expect(compiled.sql).toMatch(/ILIKE/i);
     expect(compiled.sql).not.toMatch(/COALESCE\(\s*"?security_audit_log"?\."?metadata"?::text/i);
     expect(compiled.sql).toMatch(/ORDER BY created_at DESC, id DESC/i);
+    // Keep the candidate ID projection a text array so the raw scan result is
+    // independent of how drivers decode PostgreSQL's uuid[] type.
+    expect(compiled.sql).toMatch(
+      /array_agg\(matched\.id::text\s+ORDER BY matched\.created_at DESC, matched\.id DESC\)/i
+    );
+    expect(compiled.sql).toContain('ARRAY[]::text[]');
     expect(compiled.params).toContain(5_001);
     expect(compiled.params).toContain(5_000);
     expect(compiled.params).toContain(101);

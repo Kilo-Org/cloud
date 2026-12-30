@@ -333,6 +333,24 @@ describe('external side-effect outbox partial indexes and retention', () => {
         params: [],
       },
     });
+    expect(indexes.get('IDX_external_side_effect_outbox_invite_terminal_cleanup')).toEqual({
+      columns: ['created_at', 'id'],
+      unique: false,
+      concurrently: true,
+      where: {
+        sql: `"external_side_effect_outbox"."operation" = 'send_org_invite_email' AND "external_side_effect_outbox"."status" IN ('delivered', 'failed')`,
+        params: [],
+      },
+    });
+    expect(indexes.get('IDX_external_side_effect_outbox_invite_terminal_redact')).toEqual({
+      columns: ['created_at', 'id'],
+      unique: false,
+      concurrently: true,
+      where: {
+        sql: `"external_side_effect_outbox"."operation" = 'send_org_invite_email' AND "external_side_effect_outbox"."status" IN ('delivered', 'failed') AND (coalesce("external_side_effect_outbox"."payload"->>'redacted', 'false') <> 'true' OR "external_side_effect_outbox"."last_error" IS NOT NULL)`,
+        params: [],
+      },
+    });
   });
 
   it('covers every failed re-arm predicate with the operation-scoped partial index', async () => {
@@ -411,6 +429,8 @@ describe('external side-effect outbox partial indexes and retention', () => {
         'IDX_external_side_effect_outbox_delivered_purge',
         'IDX_external_side_effect_outbox_failed_purge',
         'IDX_external_side_effect_outbox_failed_operation',
+        'IDX_external_side_effect_outbox_invite_terminal_cleanup',
+        'IDX_external_side_effect_outbox_invite_terminal_redact',
       ])
     );
 

@@ -240,21 +240,49 @@ export function createVmEndpointServer(input: {
     return sourceAddress(remote) ?? remote ?? 'unknown';
   }
 
+  /** Rejects unprivileged source ports (>= 1024) on privileged endpoint paths. */
+  function rejectUnprivilegedPort(
+    request: IncomingMessage,
+    source: string,
+    path: '/launch' | '/stopped',
+    grant: AwsStackProxyGrant
+  ): Response | null {
+    if (isPrivilegedPort(request.socket.remotePort)) return null;
+    if (unprivilegedPortLogRate.take(source) === null) {
+      onUnprivilegedPort({ path, grant, remotePort: request.socket.remotePort });
+    }
+    return new Response(null, { status: 403 });
+  }
+
+  /** Admits one handler under the shared in-flight cap before its per-endpoint rate limit. */
+  async function withVmAdmission(
+    source: string,
+    rate: ReturnType<typeof createRateLimiter>,
+    handler: () => Promise<Response> | Response
+  ): Promise<Response> {
+    const release = vmInFlight.take(source);
+    if (release === null) return tooManyRequests(1);
+    try {
+      const retryAfter = rate.take(source);
+      if (retryAfter !== null) return tooManyRequests(retryAfter);
+      return await handler();
+    } finally {
+      release();
+    }
+  }
+
   async function route(request: IncomingMessage, signal: AbortSignal): Promise<Response> {
     const path = request.url;
     if (path === '/ca.pem' && request.method === 'GET') {
       const source = sourceKey(request);
-      const release = vmInFlight.take(source);
-      if (release === null) return tooManyRequests(1);
-      try {
-        const retryAfter = caRate.take(source);
-        if (retryAfter !== null) return tooManyRequests(retryAfter);
-        return new Response(input.certificateAuthority(), {
-          headers: { 'content-type': 'application/x-pem-file' },
-        });
-      } finally {
-        release();
-      }
+      return withVmAdmission(
+        source,
+        caRate,
+        () =>
+          new Response(input.certificateAuthority(), {
+            headers: { 'content-type': 'application/x-pem-file' },
+          })
+      );
     }
     if (path === '/git-sign') return gitSign(request, signal);
     if (path !== '/launch' && path !== '/stopped') return new Response(null, { status: 404 });
@@ -262,42 +290,20 @@ export function createVmEndpointServer(input: {
     if (!grant) return new Response(null, { status: 403 });
     if (path === '/launch' && request.method === 'GET') {
       const source = sourceKey(request);
-      if (!isPrivilegedPort(request.socket.remotePort)) {
-        if (unprivilegedPortLogRate.take(source) === null) {
-          onUnprivilegedPort({ path, grant, remotePort: request.socket.remotePort });
-        }
-        return new Response(null, { status: 403 });
-      }
-      const release = vmInFlight.take(source);
-      if (release === null) return tooManyRequests(1);
-      try {
-        const retryAfter = launchRate.take(source);
-        if (retryAfter !== null) return tooManyRequests(retryAfter);
-        return await input.launch(grant, signal);
-      } finally {
-        release();
-      }
+      const rejection = rejectUnprivilegedPort(request, source, path, grant);
+      if (rejection) return rejection;
+      return withVmAdmission(source, launchRate, () => input.launch(grant, signal));
     }
     const bodyless =
       (request.headers['content-length'] ?? '0') === '0' && !request.headers['transfer-encoding'];
     if (path === '/stopped' && request.method === 'POST' && bodyless) {
       const source = sourceKey(request);
-      if (!isPrivilegedPort(request.socket.remotePort)) {
-        if (unprivilegedPortLogRate.take(source) === null) {
-          onUnprivilegedPort({ path, grant, remotePort: request.socket.remotePort });
-        }
-        return new Response(null, { status: 403 });
-      }
-      const release = vmInFlight.take(source);
-      if (release === null) return tooManyRequests(1);
-      try {
-        const retryAfter = stoppedRate.take(source);
-        if (retryAfter !== null) return tooManyRequests(retryAfter);
+      const rejection = rejectUnprivilegedPort(request, source, path, grant);
+      if (rejection) return rejection;
+      return withVmAdmission(source, stoppedRate, async () => {
         await input.stopped(grant, signal);
         return new Response(null, { status: 204 });
-      } finally {
-        release();
-      }
+      });
     }
     return new Response(null, { status: 405 });
   }

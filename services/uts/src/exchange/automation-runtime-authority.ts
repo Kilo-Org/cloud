@@ -1,11 +1,14 @@
-import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import {
+  AUTOMATION_RUNTIME_PRINCIPAL_ROLES,
   type AutomationRuntimeSource,
   type UtsEnvironment,
+  type UtsOrgRole,
   type WorkGrantExchangeRule,
   orgMemberRoleAllowsScope,
   UTS_REVIEW_SESSION_RESUME_SCOPE,
   UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
+  UTS_WEBHOOK_CREATOR_EXECUTE_SCOPE,
+  UTS_WEBHOOK_ORG_BOT_EXECUTE_SCOPE,
   utsExchangeRules,
   utsScopeEntry,
   utsWorkGrantActorForScope,
@@ -166,34 +169,39 @@ export async function automationRuntimePurpose(
   )
     return null;
   const principalRole = orgAuthorityRole(authorities.principal);
-  const activePrincipal =
-    orgAuthorityIsMember(authorities.principal) &&
-    (principalRole === 'owner' || principalRole === 'member');
-  const roleHasSessionAccess = (candidate: typeof role) =>
-    ORGANIZATION_SESSION_ACCESS_ROLES.some(allowed => allowed === candidate);
+  const allowedPrincipalRoles: readonly UtsOrgRole[] | undefined =
+    AUTOMATION_RUNTIME_PRINCIPAL_ROLES[source.scope];
+  const roleAllowed = (candidate: UtsOrgRole | null) =>
+    allowedPrincipalRoles !== undefined &&
+    allowedPrincipalRoles.some(allowed => allowed === candidate);
   switch (source.scope) {
-    case 'cloud-agent-next:webhook.creator.execute':
+    case UTS_WEBHOOK_CREATOR_EXECUTE_SCOPE:
       if (
         org === null ||
         source.subject !== authority.owner ||
         !orgAuthorityIsMember(authorities.principal) ||
-        !roleHasSessionAccess(role) ||
-        !roleHasSessionAccess(principalRole)
+        !roleAllowed(role) ||
+        !roleAllowed(principalRole)
       )
         return null;
       break;
-    case 'cloud-agent-next:webhook.org-bot.execute':
+    case UTS_WEBHOOK_ORG_BOT_EXECUTE_SCOPE:
       if (
         org === null ||
         source.subject !== webhookBotUserId(org) ||
         !workSourceRoleAllowed(role, rule.principal, source.scope, false) ||
-        !activePrincipal
+        !orgAuthorityIsMember(authorities.principal) ||
+        !roleAllowed(principalRole)
       )
         return null;
       break;
     case UTS_SECURITY_ANALYSIS_CONTROL_SCOPE:
       if (org !== null) {
-        if (!workSourceRoleAllowed(role, rule.principal, source.scope, false) || !activePrincipal)
+        if (
+          !workSourceRoleAllowed(role, rule.principal, source.scope, false) ||
+          !orgAuthorityIsMember(authorities.principal) ||
+          !roleAllowed(principalRole)
+        )
           return null;
         break;
       }

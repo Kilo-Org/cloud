@@ -206,6 +206,10 @@ export const UTS_SECURITY_ANALYSIS_INFERENCE_SCOPE = 'kilo-gateway:security-anal
 /** The canonical wire scopes of the Review Session work-grant schemas and registry. */
 export const UTS_REVIEW_SESSION_START_SCOPE = 'cloud-agent-next:review-session.start';
 export const UTS_REVIEW_SESSION_RESUME_SCOPE = 'cloud-agent-next:review-session.resume';
+/** The canonical wire scopes of the Webhook execution work-grant schemas and registry. */
+export const UTS_WEBHOOK_PERSONAL_EXECUTE_SCOPE = 'cloud-agent-next:webhook.personal.execute';
+export const UTS_WEBHOOK_CREATOR_EXECUTE_SCOPE = 'cloud-agent-next:webhook.creator.execute';
+export const UTS_WEBHOOK_ORG_BOT_EXECUTE_SCOPE = 'cloud-agent-next:webhook.org-bot.execute';
 
 const SecurityRunInput = z.strictObject({
   grant_id: z.uuid(),

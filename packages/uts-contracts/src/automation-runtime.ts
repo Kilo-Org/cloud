@@ -1,12 +1,20 @@
+import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import { STS_WEB_CLOUD_AGENT_AUTOMATION_AUTHORIZE } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { webhookBotUserId } from './bot-identities';
-import { utsWorkGrantActorForScope } from './scopes';
+import {
+  INTERNAL_BOT_ORGANIZATION_ROLES,
+  utsWorkGrantActorForScope,
+  type UtsOrgRole,
+} from './scopes';
 import {
   BotRuntimeSessionIdSchema,
   UTS_REVIEW_SESSION_RESUME_SCOPE,
   UTS_REVIEW_SESSION_START_SCOPE,
   UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
+  UTS_WEBHOOK_CREATOR_EXECUTE_SCOPE,
+  UTS_WEBHOOK_ORG_BOT_EXECUTE_SCOPE,
+  UTS_WEBHOOK_PERSONAL_EXECUTE_SCOPE,
   UtsReviewAttemptTargetSchema,
   UtsWorkGrantTargetSchema,
   SecurityAttemptTargetSchema,
@@ -24,10 +32,20 @@ const scope = z.enum([
   UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
   UTS_REVIEW_SESSION_START_SCOPE,
   UTS_REVIEW_SESSION_RESUME_SCOPE,
-  'cloud-agent-next:webhook.personal.execute',
-  'cloud-agent-next:webhook.creator.execute',
-  'cloud-agent-next:webhook.org-bot.execute',
+  UTS_WEBHOOK_PERSONAL_EXECUTE_SCOPE,
+  UTS_WEBHOOK_CREATOR_EXECUTE_SCOPE,
+  UTS_WEBHOOK_ORG_BOT_EXECUTE_SCOPE,
 ]);
+
+/** The organization principal roles each automation scope restricts its principal to. */
+export const AUTOMATION_RUNTIME_PRINCIPAL_ROLES = {
+  [UTS_SECURITY_ANALYSIS_CONTROL_SCOPE]: INTERNAL_BOT_ORGANIZATION_ROLES,
+  [UTS_WEBHOOK_ORG_BOT_EXECUTE_SCOPE]: INTERNAL_BOT_ORGANIZATION_ROLES,
+  [UTS_WEBHOOK_CREATOR_EXECUTE_SCOPE]: ORGANIZATION_SESSION_ACCESS_ROLES,
+  [UTS_WEBHOOK_PERSONAL_EXECUTE_SCOPE]: undefined,
+  [UTS_REVIEW_SESSION_START_SCOPE]: undefined,
+  [UTS_REVIEW_SESSION_RESUME_SCOPE]: undefined,
+} as const satisfies Record<AutomationRuntimeSource['scope'], readonly UtsOrgRole[] | undefined>;
 
 const binding = z.strictObject({ grantId: z.uuid(), subject, organizationId: z.uuid().nullable() });
 const webhookBinding = binding.extend({ requestId: z.uuid(), target: UtsWorkGrantTargetSchema });
@@ -47,14 +65,11 @@ export const AutomationRuntimeSourceSchema = z
       target: UtsReviewAttemptTargetSchema,
     }),
     webhookBinding.extend({
-      scope: z.literal(scope.enum['cloud-agent-next:webhook.personal.execute']),
+      scope: z.literal(UTS_WEBHOOK_PERSONAL_EXECUTE_SCOPE),
       organizationId: z.null(),
     }),
     webhookBinding.extend({
-      scope: z.enum([
-        scope.enum['cloud-agent-next:webhook.creator.execute'],
-        scope.enum['cloud-agent-next:webhook.org-bot.execute'],
-      ]),
+      scope: z.enum([UTS_WEBHOOK_CREATOR_EXECUTE_SCOPE, UTS_WEBHOOK_ORG_BOT_EXECUTE_SCOPE]),
       organizationId: z.uuid(),
     }),
   ])
@@ -65,7 +80,7 @@ export const AutomationRuntimeSourceSchema = z
     return (
       source.target.startsWith(prefix) &&
       targetSlug.test(source.target.slice(prefix.length)) &&
-      (source.scope !== 'cloud-agent-next:webhook.org-bot.execute' ||
+      (source.scope !== UTS_WEBHOOK_ORG_BOT_EXECUTE_SCOPE ||
         source.subject === webhookBotUserId(source.organizationId))
     );
   });
@@ -116,7 +131,7 @@ export function readAutomationRuntimeSource(claims: unknown, requestId: string |
     actor === null ||
     token.act.sub !== actor ||
     token.req !== actor ||
-    (token.bot_user === true) !== (token.scope === 'cloud-agent-next:webhook.org-bot.execute')
+    (token.bot_user === true) !== (token.scope === UTS_WEBHOOK_ORG_BOT_EXECUTE_SCOPE)
   )
     return null;
   const source = AutomationRuntimeSourceSchema.safeParse({

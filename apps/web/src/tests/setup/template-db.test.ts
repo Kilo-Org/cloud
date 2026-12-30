@@ -80,7 +80,9 @@ describe('cloneWorkerDatabase', () => {
         dbName: 'postgres-3',
         templateName: 'postgres-template',
       })
-    ).rejects.toThrow(/Template database "postgres-template" does not exist; globalSetup/);
+    ).rejects.toThrow(
+      /Template database "postgres-template" does not exist; ensureTemplateDatabase/
+    );
     expect(createImpl).toHaveBeenCalledTimes(1);
   });
 
@@ -201,6 +203,7 @@ describe('ensureTemplateDatabase and isDbTestFile', () => {
       writeFileSync(directDrizzleFile, "import { db } from '@kilocode/web-shared/lib/drizzle';\n");
       writeFileSync(pragmaFile, '// @jest-needs-db\nexport const x = 1;\n');
 
+      expect(isDbTestFile(__filename)).toBe(false);
       expect(isDbTestFile(pureFile)).toBe(false);
       expect(isDbTestFile(stringPragmaFile)).toBe(false);
       expect(isDbTestFile(mockedDrizzleFile)).toBe(false);

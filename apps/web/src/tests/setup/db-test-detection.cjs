@@ -15,9 +15,11 @@ const DB_PATH_RE =
 const DB_HELPER_RE =
   /(?:cleanupDbForTest|provisionTestPartitions|createTestUser|createTestOrg(?:anization)?|createTestApiKey|insertTestUser|tests\/test-utils|\/test-utils['"]|tests\/helpers\/(?:user|organization|ai-gateway)\.helper)/;
 
+// Match real module imports/requires (including multi-line named imports and dynamic import())
+// without matching quoted string fixtures such as those inside template-db.test.ts.
 const DRIZZLE_IMPORT_RE =
-  /(?:from|import\s*\(|import|require\()\s*['"]@kilocode\/web-shared\/lib\/drizzle['"]/;
-const DRIZZLE_MOCK_RE = /jest\.mock\(\s*['"]@kilocode\/web-shared\/lib\/drizzle['"]/;
+  /(?:(?:^|\n)\s*(?:import\b|\}\s*from\b)[^'"\n]*|(?<!['"])(?:import|require)\(\s*)['"]@kilocode\/web-shared\/lib\/drizzle['"]/;
+const DRIZZLE_MOCK_RE = /(?:^|\n)\s*jest\.mock\(\s*['"]@kilocode\/web-shared\/lib\/drizzle['"]/;
 const DRIZZLE_PARTIAL_MOCK_RE =
   /requireActual[^(]*\(\s*['"]@kilocode\/web-shared\/lib\/drizzle['"]/;
 

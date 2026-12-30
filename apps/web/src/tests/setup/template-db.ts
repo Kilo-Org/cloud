@@ -236,7 +236,7 @@ export async function cloneWorkerDatabase({
       const code = getPostgresErrorCode(error);
       if (code === MISSING_DATABASE_SQLSTATE) {
         throw new Error(
-          `Template database ${quotedTemplateName} does not exist; globalSetup must prepare it before Jest workers start.`,
+          `Template database ${quotedTemplateName} does not exist; ensureTemplateDatabase must prepare it before cloning worker databases.`,
           { cause: error }
         );
       }

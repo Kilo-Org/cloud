@@ -50,9 +50,6 @@ vi.mock('expo-apple-authentication', () => ({
   signInAsync: vi.fn(),
   isAvailableAsync: vi.fn().mockResolvedValue(false),
 }));
-vi.mock('@react-native-google-signin/google-signin', () => ({
-  GoogleSignin: { configure: vi.fn(), hasPlayServices: vi.fn(), signIn: vi.fn() },
-}));
 vi.mock('@expo/app-integrity', () => ({
   isSupported: false,
   generateKeyAsync: vi.fn(),

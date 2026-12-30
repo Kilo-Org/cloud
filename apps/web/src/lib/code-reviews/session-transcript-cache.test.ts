@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS } from '@kilocode/app-shared/code-review';
 import {
   SESSION_TRANSCRIPT_ACTIVE_TTL_MS,
   SESSION_TRANSCRIPT_CACHE_MAX_ENTRIES,
@@ -30,6 +31,22 @@ describe('session transcript cache', () => {
     jest.useRealTimers();
   });
 
+  it('keeps active TTL above the transcript poll interval and terminal TTL below it', () => {
+    expect(SESSION_TRANSCRIPT_ACTIVE_TTL_MS).toBe(
+      CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS + 1000
+    );
+    expect(SESSION_TRANSCRIPT_TERMINAL_TTL_MS).toBe(
+      CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS - 500
+    );
+    expect(SESSION_TRANSCRIPT_ACTIVE_TTL_MS).toBeGreaterThan(
+      CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS
+    );
+    expect(SESSION_TRANSCRIPT_TERMINAL_TTL_MS).toBeLessThan(
+      CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS
+    );
+    expect(SESSION_TRANSCRIPT_TERMINAL_TTL_MS).toBeGreaterThan(0);
+  });
+
   it('deduplicates concurrent reads for the same session and status', async () => {
     const deferred = Promise.withResolvers<string[]>();
     const loader = jest.fn(() => deferred.promise);
@@ -43,7 +60,7 @@ describe('session transcript cache', () => {
     await expect(Promise.all([first, second])).resolves.toEqual([['progress'], ['progress']]);
   });
 
-  it('expires active entries after the short active TTL and terminal entries after the longer TTL', async () => {
+  it('expires active entries after the active TTL and terminal entries before the next poll', async () => {
     const activeLoader = jest.fn(async () => ['active']);
     await getCachedSessionTranscript(baseKey, activeLoader);
     await getCachedSessionTranscript(baseKey, activeLoader);
@@ -56,12 +73,13 @@ describe('session transcript cache', () => {
     const terminalKey = { ...baseKey, sessionId: 'session-2', status: 'completed' };
     const terminalLoader = jest.fn(async () => ['terminal']);
     await getCachedSessionTranscript(terminalKey, terminalLoader);
-    jest.advanceTimersByTime(SESSION_TRANSCRIPT_ACTIVE_TTL_MS + 1);
-    await getCachedSessionTranscript(terminalKey, terminalLoader);
-    expect(terminalLoader).toHaveBeenCalledTimes(1);
-    jest.advanceTimersByTime(SESSION_TRANSCRIPT_TERMINAL_TTL_MS);
+    jest.advanceTimersByTime(SESSION_TRANSCRIPT_TERMINAL_TTL_MS + 1);
     await getCachedSessionTranscript(terminalKey, terminalLoader);
     expect(terminalLoader).toHaveBeenCalledTimes(2);
+
+    jest.advanceTimersByTime(CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS);
+    await getCachedSessionTranscript(terminalKey, terminalLoader);
+    expect(terminalLoader).toHaveBeenCalledTimes(3);
   });
 
   it('keeps cached entries separated by review and owner scope', async () => {

@@ -749,6 +749,13 @@ describe('codeReviewRouter.get role-gated ids', () => {
       expect(memberResult.attempts[0]?.session_id).toBeNull();
       expect(memberResult.attempts[0]?.cli_session_id).toBeNull();
       expect(memberResult.attempts[0]?.execution_id).toBeNull();
+      expect(memberResult.streamInfo).toEqual({
+        success: true,
+        cloudAgentSessionId: 'agent-attempt-get-ids',
+        organizationId: organization.id,
+        status: 'completed',
+        agentVersion: 'v1',
+      });
 
       const ownerCaller = await createCallerForUser(ownerUser.id);
       const ownerResult = await ownerCaller.codeReviews.get({ reviewId: review.id });
@@ -764,6 +771,7 @@ describe('codeReviewRouter.get role-gated ids', () => {
       expect(ownerResult.attempts[0]?.session_id).toBe('agent-attempt-get-ids');
       expect(ownerResult.attempts[0]?.cli_session_id).toBe('ses-attempt-get-ids');
       expect(ownerResult.attempts[0]?.execution_id).toBe('exec-attempt-get-ids');
+      expect(ownerResult.streamInfo).toEqual(memberResult.streamInfo);
     } finally {
       await db.delete(cloud_agent_code_reviews).where(eq(cloud_agent_code_reviews.id, review.id));
     }

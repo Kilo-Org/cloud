@@ -1135,6 +1135,20 @@
       "description_other": "Code Reviewer ist für deine anderen ausgewählten Repositories aktiviert. Die folgenden Repositories konnten nicht eingerichtet werden und wurden aus deiner Auswahl entfernt:",
       "toast_one": "Code Reviewer aktiviert; {{count}} Repository wurde deaktiviert. Prüfe die Details unten.",
       "title_one": "{{count}} Repository wurde beim Aktivieren von Code Reviewer deaktiviert"
+    },
+    "compute": {
+      "description": "Wähle den Computer aus, auf dem jedes Code-Review ausgeführt wird. Die Kilo-Standardoption nutzt die dedizierte Compute für Reviews.",
+      "kiloDefaultDescription": "Dedizierte Compute für Reviews",
+      "rowTitle": "Zuweisung",
+      "rowLabel": "Compute: {{value}}",
+      "savedUnavailable": "Die gespeicherte Compute-Zuweisung ist nicht verfügbar. Wähle den Kilo-Standard oder eine andere Option.",
+      "loadFailed": "Compute-Optionen konnten nicht geladen werden.",
+      "reason": {
+        "kiloHosted": "Kilo-gehostete Containergrößen sind für Code-Reviews nicht verfügbar. Wähle Kilo-Standard oder eine BYOC-Zuweisung.",
+        "unsupportedProvider": "Dieser Compute-Anbieter ist für Code-Reviews nicht verfügbar. Wähle Kilo-Standard oder eine unterstützte BYOC-Zuweisung.",
+        "disabled": "Die Compute-Auswahl ist für diese Organisation nicht aktiviert.",
+        "notOffered": "Diese Compute-Zuweisung wird nicht mehr angeboten."
+      }
     }
   },
   "securityAgent": {

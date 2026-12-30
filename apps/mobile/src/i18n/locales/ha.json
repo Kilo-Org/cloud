@@ -1697,6 +1697,20 @@
       "description_other": "An kunna Mai Bitar Lambar Shirin don sauran ma'ajiyoyin da ka zaɓa. Ba a iya saita ma'ajiyoyin da ke ƙasa ba kuma an cire su daga zaɓinka:",
       "toast_one": "An kunna Mai bitar lambar shiri; an kashe {{count}} ma'ajiya. Duba cikakken bayani a ƙasa.",
       "title_one": "Yayin kunna Mai bitar lambar shiri, an kashe {{count}} ma'ajiya"
+    },
+    "compute": {
+      "description": "Zaɓi na'urar da kowane bitar lambar shirin ke gudana a kanta. Tsohon Kilo yana amfani da keɓaɓɓen sarrafawar bita.",
+      "kiloDefaultDescription": "Keɓaɓɓen sarrafawar bita",
+      "rowTitle": "Rarraba",
+      "rowLabel": "Sarrafawa: {{value}}",
+      "savedUnavailable": "Rabon lissafin da aka ajiye ba ya samuwa. Zaɓi tsoho na Kilo ko wani zaɓi.",
+      "loadFailed": "An kasa loda zaɓuɓɓukan sarrafawa.",
+      "reason": {
+        "kiloHosted": "Girman kwantena da Kilo ke ɗauka ba su samuwa don bitar lambar shirin. Zaɓi tsohon Kilo ko rabon BYOC.",
+        "unsupportedProvider": "Wannan mai bayar da sarrafawa ba ya samuwa don bitar lambar shirin. Zaɓi tsohon Kilo ko rabon BYOC da ake tallafawa.",
+        "disabled": "Ba a kunna zaɓin sarrafawa ba don wannan ƙungiyar.",
+        "notOffered": "Ba a ƙara ba da wannan rabon sarrafawa ba."
+      }
     }
   },
   "securityAgent": {

@@ -1127,6 +1127,20 @@
       "toast_other": "程式碼審查工具已啟用；有 {{count}} 個存放庫已停用。請查看下方詳細資訊。",
       "title_other": "啟用 Code Reviewer 時，有 {{count}} 個存放庫已停用",
       "description_other": "Code Reviewer 已為你選取的其他存放庫啟用。下列存放庫無法完成設定，且已從你的選取項目中移除："
+    },
+    "compute": {
+      "description": "選擇每項程式碼審查執行所在的機器。Kilo 預設使用專用的審查運算資源。",
+      "kiloDefaultDescription": "專用審查運算資源",
+      "rowTitle": "運算配置",
+      "rowLabel": "運算：{{value}}",
+      "savedUnavailable": "儲存的運算配置無法使用。請選擇 Kilo 預設值或其他選項。",
+      "loadFailed": "無法載入運算選項。",
+      "reason": {
+        "kiloHosted": "Kilo 託管的容器大小不適用於程式碼審查。請選擇 Kilo 預設或 BYOC 配置。",
+        "unsupportedProvider": "此運算供應商不適用於程式碼審查。請選擇 Kilo 預設或支援的 BYOC 配置。",
+        "disabled": "此組織尚未啟用運算選擇功能。",
+        "notOffered": "此運算配置已不再提供。"
+      }
     }
   },
   "securityAgent": {

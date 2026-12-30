@@ -1697,6 +1697,20 @@
       "description_other": "Naka-enable ang Tagasuri ng code para sa iyong iba pang mga napiling repository. Hindi ma-set up ang mga repository sa ibaba at inalis ang mga ito mula sa iyong seleksyon:",
       "toast_one": "Naka-enable ang Tagasuri ng code; na-off ang {{count}} repository. Suriin ang mga detalye sa ibaba.",
       "title_one": "Na-off ang {{count}} repository habang ine-enable ang Tagasuri ng code"
+    },
+    "compute": {
+      "description": "Piliin ang makina kung saan tumatakbo ang bawat pagsusuri ng code. Ginagamit ng Kilo default ang dedikadong compute para sa pagsusuri.",
+      "kiloDefaultDescription": "Dedikadong compute para sa pagsusuri",
+      "rowTitle": "Alokasyon",
+      "rowLabel": "Compute: {{value}}",
+      "savedUnavailable": "Hindi magagamit ang naka-save na alokasyon ng compute. Pumili ng Kilo default o iba pang opsyon.",
+      "loadFailed": "Hindi ma-load ang mga opsyon sa compute.",
+      "reason": {
+        "kiloHosted": "Hindi available ang mga laki ng container na naka-host sa Kilo para sa mga pagsusuri ng code. Pumili ng Kilo default o isang BYOC allocation.",
+        "unsupportedProvider": "Hindi available ang compute provider na ito para sa mga pagsusuri ng code. Pumili ng Kilo default o isang sinusuportahang BYOC allocation.",
+        "disabled": "Hindi naka-enable ang pagpili ng compute para sa organisasyong ito.",
+        "notOffered": "Hindi na inaalok ang compute allocation na ito."
+      }
     }
   },
   "securityAgent": {

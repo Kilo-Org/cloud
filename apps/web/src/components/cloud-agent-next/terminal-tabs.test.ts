@@ -115,7 +115,14 @@ const mockCloudAgentNext = {
 const mockGetWithRuntimeState = { queryOptions: (input: unknown) => input };
 const mockTrpc = {
   cloudAgentNext: mockCloudAgentNext,
-  organizations: { cloudAgentNext: mockCloudAgentNext },
+  organizations: {
+    cloudAgentNext: mockCloudAgentNext,
+    effectivePolicies: {
+      getPermissionPolicy: {
+        queryOptions: (input: unknown) => ({ queryKey: [['permissionPolicy'], input] }),
+      },
+    },
+  },
   cliSessionsV2: {
     getWithRuntimeState: mockGetWithRuntimeState,
     worktreeParent: { queryOptions: mockParentQueryOptions },
@@ -148,6 +155,9 @@ jest.mock('@tanstack/react-query', () => ({
   useQuery: (options: { queryKey: unknown[] }) => {
     const queryScope = options.queryKey[0];
     if ((queryScope as unknown[] | undefined)?.[0] === 'getWorkspaceSnapshotRecovery') {
+      return { data: undefined };
+    }
+    if ((queryScope as unknown[] | undefined)?.[0] === 'permissionPolicy') {
       return { data: undefined };
     }
     mockParentQuery(options);

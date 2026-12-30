@@ -1799,6 +1799,20 @@
       "description_other": "Tá an tAthbhreithneoir cóid cumasaithe do na stórtha eile a roghnaigh tú. Níorbh fhéidir na stórtha thíos a shocrú agus baineadh den roghnú iad:",
       "toast_one": "Tá an tAthbhreithneoir cóid cumasaithe; múchadh {{count}} stór. Féach ar na sonraí thíos.",
       "title_one": "Múchadh {{count}} stór agus an tAthbhreithneoir cóid á chumasú"
+    },
+    "compute": {
+      "description": "Roghnaigh an meaisín a ritheann gach athbhreithniú cóid air. Úsáideann réamhshocrú Kilo an ríomhaireacht athbhreithnithe thiomnaithe.",
+      "kiloDefaultDescription": "Ríomhaireacht athbhreithnithe thiomnaithe",
+      "rowTitle": "Leithdháileadh",
+      "rowLabel": "Ríomhaireacht: {{value}}",
+      "savedUnavailable": "Níl an leithdháileadh ríomhaireachta a sábháladh ar fáil. Roghnaigh réamhshocrú Kilo nó rogha eile.",
+      "loadFailed": "Níorbh fhéidir na roghanna ríomhaireachta a lódáil.",
+      "reason": {
+        "kiloHosted": "Níl méideanna coimeádán arna óstáil ag Kilo ar fáil le haghaidh athbhreithnithe cóid. Roghnaigh réamhshocrú Kilo nó leithdháileadh BYOC.",
+        "unsupportedProvider": "Níl an soláthraí ríomhaireachta seo ar fáil le haghaidh athbhreithnithe cóid. Roghnaigh réamhshocrú Kilo nó leithdháileadh BYOC tacaithe.",
+        "disabled": "Níl roghnú ríomhaireachta cumasaithe don eagraíocht seo.",
+        "notOffered": "Ní thairgtear an leithdháileadh ríomhaireachta seo a thuilleadh."
+      }
     }
   },
   "securityAgent": {

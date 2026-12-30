@@ -1697,6 +1697,20 @@
       "description_other": "A Kódellenőrző engedélyezve van a többi kijelölt kódtáradon. Az alábbi kódtárakat nem sikerült beállítani, ezért eltávolítottuk őket a kijelölésedből:",
       "toast_one": "A Kódellenőrző engedélyezve; {{count}} kódtár ki lett kapcsolva. Nézd meg a részleteket alább.",
       "title_one": "A Kódellenőrző engedélyezésekor {{count}} kódtár ki lett kapcsolva"
+    },
+    "compute": {
+      "description": "Válaszd ki, melyik gépen futnak a kódellenőrzések. A Kilo alapértelmezett beállítása a dedikált ellenőrzési számítási kapacitást használja.",
+      "kiloDefaultDescription": "Dedikált ellenőrzési számítási kapacitás",
+      "rowTitle": "Kiosztás",
+      "rowLabel": "Számítási kapacitás: {{value}}",
+      "savedUnavailable": "A mentett számítási kiosztás nem érhető el. Válaszd a Kilo alapértelmezett beállítást vagy egy másik lehetőséget.",
+      "loadFailed": "Nem sikerült betölteni a számítási kapacitás lehetőségeit.",
+      "reason": {
+        "kiloHosted": "A Kilo által üzemeltetett konténerméretek nem érhetők el a kódellenőrzésekhez. Válaszd a Kilo alapértelmezettet vagy egy BYOC-kiosztást.",
+        "unsupportedProvider": "Ez a számítási kapacitás-szolgáltató nem érhető el a kódellenőrzésekhez. Válaszd a Kilo alapértelmezettet vagy egy támogatott BYOC-kiosztást.",
+        "disabled": "A számítási kapacitás kiválasztása nincs engedélyezve ebben a szervezetben.",
+        "notOffered": "Ez a számítási kapacitás-kiosztás már nem érhető el."
+      }
     }
   },
   "securityAgent": {

@@ -47,6 +47,9 @@ describe('bitbucket-code-review-grant', () => {
     expect(query.sql).toContain('"platform_integrations"."integration_status" =');
     expect(query.sql).toContain('"platform_integrations"."suspended_at" is null');
     expect(query.sql).toContain('"platform_integrations"."auth_invalid_at" is null');
+    expect(query.sql).toContain('not exists');
+    expect(query.sql).toContain('"bitbucket_code_review_grants"."platform_integration_id"');
+    expect(query.sql).not.toContain('revoked_at');
     expect(query.params).toContain('active');
     expect(query.params).toContain(organizationId);
     expect(query.params).toContain(integrationId);

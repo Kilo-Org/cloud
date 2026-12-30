@@ -400,6 +400,13 @@ export function redirectSystemPath({
     if (codeReviewerAutoResolveFixture) {
       return `/(auth)/code-reviewer-auto-resolve-fixture?state=${codeReviewerAutoResolveFixture[1]}`;
     }
+    // Dev-only Code Reviewer compute allocation states
+    // (`kiloapp:///dev/code-reviewer-compute-fixture/<state>`).
+    const codeReviewerComputeFixture =
+      /(?:^|\/)dev\/code-reviewer-compute-fixture\/([^/?#]+)\/?$/.exec(path);
+    if (codeReviewerComputeFixture) {
+      return `/(auth)/code-reviewer-compute-fixture?state=${codeReviewerComputeFixture[1]}`;
+    }
     // Dev-only Code Reviewer excluded base branches states
     // (`kiloapp:///dev/code-reviewer-excluded-branches-fixture/<state>`).
     const codeReviewerExcludedBranchesFixture =

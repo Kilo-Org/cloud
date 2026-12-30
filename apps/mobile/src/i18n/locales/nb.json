@@ -1697,6 +1697,20 @@
       "description_other": "Kodeanmelder er aktivert for de andre valgte kodelagrene dine. Kodelagrene nedenfor kunne ikke settes opp og ble fjernet fra utvalget ditt:",
       "toast_one": "Kodeanmelder er aktivert; {{count}} kodelager ble slått av. Se detaljene nedenfor.",
       "title_one": "{{count}} kodelager ble slått av mens Kodeanmelder ble aktivert"
+    },
+    "compute": {
+      "description": "Velg maskinen som hver kodegjennomgang kjører på. Kilo-standard bruker den dedikerte datakraften for gjennomgang.",
+      "kiloDefaultDescription": "Dedikert datakraft for gjennomgang",
+      "rowTitle": "Tildeling",
+      "rowLabel": "Datakraft: {{value}}",
+      "savedUnavailable": "Den lagrede beregningstildelingen er utilgjengelig. Velg Kilo-standard eller et annet alternativ.",
+      "loadFailed": "Kunne ikke laste inn datakraftalternativer.",
+      "reason": {
+        "kiloHosted": "Kilo-driftede containerstørrelser er ikke tilgjengelige for kodegjennomganger. Velg Kilo-standard eller en BYOC-tildeling.",
+        "unsupportedProvider": "Denne datakraftleverandøren er ikke tilgjengelig for kodegjennomganger. Velg Kilo-standard eller en støttet BYOC-tildeling.",
+        "disabled": "Valg av datakraft er ikke aktivert for denne organisasjonen.",
+        "notOffered": "Denne datakrafttildelingen tilbys ikke lenger."
+      }
     }
   },
   "securityAgent": {

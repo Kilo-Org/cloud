@@ -24,6 +24,7 @@ import {
   getCodingPlanBillingDate,
   getCodingPlanDisplayStatus,
   getCodingPlanPriceParts,
+  getCodingPlanUsageEligibleIds,
   isCodingPlanTerminal,
 } from '@/components/subscriptions/helpers';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -88,13 +89,7 @@ export function CodingPlansGroup({
   const visibleSubscriptions = subscriptions.filter(
     subscription => !isCodingPlanTerminal(subscription.status) || showTerminal
   );
-  const usageEligibleSubscriptionIds = Array.from(
-    new Set(
-      visibleSubscriptions
-        .filter(subscription => subscription.canQueryUsage)
-        .map(subscription => subscription.id)
-    )
-  ).sort();
+  const usageEligibleSubscriptionIds = getCodingPlanUsageEligibleIds(subscriptions, showTerminal);
   const usageBatchQuery = useQuery({
     ...trpc.codingPlans.getUsageBatch.queryOptions({
       subscriptionIds: usageEligibleSubscriptionIds,

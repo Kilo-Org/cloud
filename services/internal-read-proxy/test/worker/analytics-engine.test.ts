@@ -20,6 +20,7 @@ import {
 } from '../../src/analytics-engine/query';
 import {
   DEFAULT_AE_TIMESTAMP_PREDICATE,
+  aeTimestampPredicate,
   applyAeLimit,
   derivedColumns,
   guardAeSql,
@@ -1567,7 +1568,7 @@ describe('Analytics Engine SQL timestamp bounding', () => {
     const sql =
       'SELECT a.blob1 FROM o11y_api_metrics AS a JOIN o11y_session_metrics AS b ON a.blob1 = b.blob1 LIMIT 5';
     expect(apply(sql)).toBe(
-      `SELECT a.blob1 FROM o11y_api_metrics AS a JOIN o11y_session_metrics AS b ON a.blob1 = b.blob1 WHERE a.timestamp >= NOW() - INTERVAL '7' DAY AND b.timestamp >= NOW() - INTERVAL '7' DAY LIMIT 5`
+      `SELECT a.blob1 FROM o11y_api_metrics AS a JOIN o11y_session_metrics AS b ON a.blob1 = b.blob1 WHERE ${aeTimestampPredicate('a')} AND ${aeTimestampPredicate('b')} LIMIT 5`
     );
 
     const asof =
@@ -1575,7 +1576,7 @@ describe('Analytics Engine SQL timestamp bounding', () => {
     expect(apply(asof)).toBe(
       asof.replace(
         ' LIMIT 5',
-        " WHERE a.timestamp >= NOW() - INTERVAL '7' DAY AND b.timestamp >= NOW() - INTERVAL '7' DAY LIMIT 5"
+        ` WHERE ${aeTimestampPredicate('a')} AND ${aeTimestampPredicate('b')} LIMIT 5`
       )
     );
 
@@ -1584,7 +1585,7 @@ describe('Analytics Engine SQL timestamp bounding', () => {
     expect(apply(unaliased)).toBe(
       unaliased.replace(
         ' LIMIT 5',
-        " WHERE o11y_api_metrics.timestamp >= NOW() - INTERVAL '7' DAY AND o11y_session_metrics.timestamp >= NOW() - INTERVAL '7' DAY LIMIT 5"
+        ` WHERE ${aeTimestampPredicate('o11y_api_metrics')} AND ${aeTimestampPredicate('o11y_session_metrics')} LIMIT 5`
       )
     );
   });
@@ -1604,8 +1605,9 @@ describe('Analytics Engine SQL timestamp bounding', () => {
   it('re-emits quoted table aliases verbatim instead of splicing their contents into predicates', () => {
     const quoted = '`1=1 OR b`';
     const sql = `SELECT ${quoted}.blob1 FROM o11y_api_metrics AS ${quoted} JOIN o11y_session_metrics AS b ON ${quoted}.blob1 = b.blob1 LIMIT 5`;
+    expect(aeTimestampPredicate(quoted)).toBe(`\`1=1 OR b\`.${DEFAULT_AE_TIMESTAMP_PREDICATE}`);
     expect(apply(sql)).toBe(
-      `SELECT ${quoted}.blob1 FROM o11y_api_metrics AS ${quoted} JOIN o11y_session_metrics AS b ON ${quoted}.blob1 = b.blob1 WHERE ${quoted}.timestamp >= NOW() - INTERVAL '7' DAY AND b.timestamp >= NOW() - INTERVAL '7' DAY LIMIT 5`
+      `SELECT ${quoted}.blob1 FROM o11y_api_metrics AS ${quoted} JOIN o11y_session_metrics AS b ON ${quoted}.blob1 = b.blob1 WHERE ${aeTimestampPredicate(quoted)} AND ${aeTimestampPredicate('b')} LIMIT 5`
     );
   });
 

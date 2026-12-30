@@ -8,7 +8,19 @@ import {
   platform_integrations,
   platform_oauth_credentials,
 } from '@kilocode/db/schema';
-import { and, eq, exists, isNotNull, isNull, lte, ne, or, sql, type SQL } from 'drizzle-orm';
+import {
+  and,
+  eq,
+  exists,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  ne,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
 import type { SelectedFields } from 'drizzle-orm/pg-core';
 import {
   GITLAB_FORGE_GRANT_METADATA_KEY,
@@ -22,6 +34,7 @@ import {
 import {
   GitLabLookupService,
   authorizedGitLabIntegrationConditions,
+  buildAuthorizedGitLabIntegrationQuery,
   isValidGitLabOrgId,
   parseAuthorizedGitLabIntegration,
   type AuthorizedGitLabIntegration,
@@ -29,8 +42,10 @@ import {
 } from './gitlab-lookup-service.js';
 import { availableAccountCondition } from './account-availability';
 import type {
+  GitLabAuthorizedIntegrationCredentialLookup,
   GitLabCredentialActor,
   GitLabCredentialFence,
+  GitLabCredentialParent,
   GitLabCredentialStore,
 } from './gitlab-credential-service.js';
 
@@ -402,6 +417,106 @@ function normalizeJoinedCredential(value: unknown): unknown {
   return typeof id === 'string' && id.length > 0 ? value : null;
 }
 
+function authorizedIntegrationCredentialQuery(
+  db: WorkerDb,
+  actor: GitLabCredentialActor,
+  integrationId?: string
+) {
+  return authorizedIntegrationQuery(db, actor, {
+    ...integrationSelection,
+    oauthCredential: platform_oauth_credentials,
+    accessTokenCredential: platform_access_token_credentials,
+  })
+    .leftJoin(
+      platform_oauth_credentials,
+      and(
+        eq(platform_oauth_credentials.platform_integration_id, platform_integrations.id),
+        eq(platform_integrations.integration_type, 'oauth')
+      )
+    )
+    .leftJoin(
+      platform_access_token_credentials,
+      and(
+        eq(platform_access_token_credentials.platform_integration_id, platform_integrations.id),
+        ne(platform_integrations.integration_type, 'oauth'),
+        isNull(platform_access_token_credentials.provider_resource_id)
+      )
+    )
+    .where(and(...authorizedGitLabIntegrationConditions(actor, integrationId)))
+    .limit(1);
+}
+
+export function buildFindAuthorizedGitLabIntegrationCredentialQuery(
+  db: WorkerDb,
+  actor: GitLabCredentialActor
+) {
+  return authorizedIntegrationCredentialQuery(db, actor);
+}
+
+export function buildProjectCredentialCandidateIntegrationIdsQuery(
+  db: WorkerDb,
+  integrationIds: string[]
+) {
+  return db
+    .selectDistinct({ integrationId: platform_access_token_credentials.platform_integration_id })
+    .from(platform_access_token_credentials)
+    .where(
+      and(
+        inArray(platform_access_token_credentials.platform_integration_id, integrationIds),
+        eq(platform_access_token_credentials.provider_credential_type, 'project_access_token')
+      )
+    );
+}
+
+function toLoadedCredential(
+  input: Pick<FindGitLabCredentialInput, 'actor' | 'selector' | 'workflowGrantId'>,
+  row: FindGitLabCredentialRow
+): { parent: GitLabCredentialParent; credential: unknown } {
+  const integration = parseAuthorizedGitLabIntegration({
+    id: row.id,
+    integration_type: row.integration_type,
+    platform_account_id: row.platform_account_id,
+    platform_account_login: row.platform_account_login,
+    metadata: row.metadata,
+  });
+  const providerBaseUrl = normalizeGitLabInstanceUrl(
+    integration.metadata.gitlab_instance_url ?? DEFAULT_GITLAB_INSTANCE_URL
+  );
+  const organizationId = input.actor.orgId;
+  const credential = normalizeJoinedCredential(
+    input.selector.credential === 'project-exact'
+      ? row.credential
+      : integration.integrationType === 'oauth'
+        ? row.oauthCredential
+        : row.accessTokenCredential
+  );
+  const projectSelected =
+    input.selector.credential === 'project-exact' && input.workflowGrantId === undefined
+      ? row.projectSelected === true
+      : undefined;
+
+  return {
+    parent: {
+      integrationId: integration.integrationId,
+      platform: 'gitlab',
+      integrationType: integration.integrationType,
+      integrationStatus: 'active',
+      ownedByUserId: organizationId ? null : input.actor.userId,
+      ownedByOrganizationId: organizationId ?? null,
+      providerBaseUrl,
+      providerSubjectId: integration.accountId,
+      providerSubjectLogin: integration.accountLogin,
+      ...(input.selector.credential === 'project-exact' && {
+        forgeGrant: readGitLabForgeGrantBinding(integration.metadata),
+        forgeGrantState: forgeGrantState(integration.metadata),
+      }),
+      hasForgeGrantKey: hasGitLabForgeGrantKey(integration.metadata),
+      ...(projectSelected === undefined ? {} : { projectSelected }),
+    },
+    credential,
+  };
+}
+
 export function buildFindGitLabCredentialQuery(db: WorkerDb, input: FindGitLabCredentialInput) {
   const conditions = authorizedGitLabIntegrationConditions(
     input.actor,
@@ -445,28 +560,7 @@ export function buildFindGitLabCredentialQuery(db: WorkerDb, input: FindGitLabCr
       .limit(1);
   }
 
-  return authorizedIntegrationQuery(db, input.actor, {
-    ...integrationSelection,
-    oauthCredential: platform_oauth_credentials,
-    accessTokenCredential: platform_access_token_credentials,
-  })
-    .leftJoin(
-      platform_oauth_credentials,
-      and(
-        eq(platform_oauth_credentials.platform_integration_id, platform_integrations.id),
-        eq(platform_integrations.integration_type, 'oauth')
-      )
-    )
-    .leftJoin(
-      platform_access_token_credentials,
-      and(
-        eq(platform_access_token_credentials.platform_integration_id, platform_integrations.id),
-        ne(platform_integrations.integration_type, 'oauth'),
-        isNull(platform_access_token_credentials.provider_resource_id)
-      )
-    )
-    .where(and(...conditions))
-    .limit(1);
+  return authorizedIntegrationCredentialQuery(db, input.actor, input.selector.integrationId);
 }
 
 export class DrizzleGitLabCredentialStore implements GitLabCredentialStore {
@@ -490,50 +584,64 @@ export class DrizzleGitLabCredentialStore implements GitLabCredentialStore {
       input
     )) as unknown as FindGitLabCredentialRow[];
     if (!row) return null;
+    return toLoadedCredential(input, row);
+  }
 
-    const integration = parseAuthorizedGitLabIntegration({
-      id: row.id,
-      integration_type: row.integration_type,
-      platform_account_id: row.platform_account_id,
-      platform_account_login: row.platform_account_login,
-      metadata: row.metadata,
-    });
-    const providerBaseUrl = normalizeGitLabInstanceUrl(
-      integration.metadata.gitlab_instance_url ?? DEFAULT_GITLAB_INSTANCE_URL
-    );
-    const organizationId = input.actor.orgId;
-    const credential = normalizeJoinedCredential(
-      input.selector.credential === 'project-exact'
-        ? row.credential
-        : integration.integrationType === 'oauth'
-          ? row.oauthCredential
-          : row.accessTokenCredential
-    );
-    const projectSelected =
-      input.selector.credential === 'project-exact' && input.workflowGrantId === undefined
-        ? row.projectSelected === true
-        : undefined;
+  async findAuthorizedIntegrationCredential(input: {
+    actor: GitLabCredentialActor;
+  }): Promise<GitLabAuthorizedIntegrationCredentialLookup> {
+    if (!this.env.HYPERDRIVE) return { status: 'database_not_configured' };
+    if (input.actor.orgId !== undefined && !isValidGitLabOrgId(input.actor.orgId)) {
+      return { status: 'invalid_org_id' };
+    }
 
-    return {
-      parent: {
-        integrationId: integration.integrationId,
-        platform: 'gitlab',
-        integrationType: integration.integrationType,
-        integrationStatus: 'active',
-        ownedByUserId: organizationId ? null : input.actor.userId,
-        ownedByOrganizationId: organizationId ?? null,
-        providerBaseUrl,
-        providerSubjectId: integration.accountId,
-        providerSubjectLogin: integration.accountLogin,
-        ...(input.selector.credential === 'project-exact' && {
-          forgeGrant: readGitLabForgeGrantBinding(integration.metadata),
-          forgeGrantState: forgeGrantState(integration.metadata),
-        }),
-        hasForgeGrantKey: hasGitLabForgeGrantKey(integration.metadata),
-        ...(projectSelected === undefined ? {} : { projectSelected }),
+    const db = this.getDb();
+    const [row] = (await buildFindAuthorizedGitLabIntegrationCredentialQuery(
+      db,
+      input.actor
+    )) as unknown as FindGitLabCredentialRow[];
+    if (!row) return { status: 'no_integration_found' };
+    const loaded = toLoadedCredential(
+      {
+        actor: input.actor,
+        selector: { credential: 'integration', integrationId: row.id },
       },
-      credential,
-    };
+      row
+    );
+    return { status: 'found', ...loaded };
+  }
+
+  async findProjectCredentialCandidateIntegrationIds(input: {
+    actor: GitLabCredentialActor;
+    integrationIds: string[];
+    authorizedIntegrations?: AuthorizedGitLabIntegration[];
+  }): Promise<string[]> {
+    const requestedIds = [...new Set(input.integrationIds)];
+    if (requestedIds.length === 0) return [];
+    if (input.actor.orgId !== undefined && !isValidGitLabOrgId(input.actor.orgId)) {
+      return [];
+    }
+    if (!this.env.HYPERDRIVE) {
+      throw new Error('GitLab credential database is unavailable');
+    }
+
+    const db = this.getDb();
+    const requested = new Set(requestedIds);
+    const authorized = new Set<string>();
+    for (const integration of input.authorizedIntegrations ?? []) {
+      if (requested.has(integration.integrationId)) authorized.add(integration.integrationId);
+    }
+    const unverifiedIds = requestedIds.filter(id => !authorized.has(id));
+    if (unverifiedIds.length > 0) {
+      const rows = await buildAuthorizedGitLabIntegrationQuery(db, input.actor, unverifiedIds);
+      for (const row of rows) authorized.add(row.id);
+    }
+    if (authorized.size === 0) return [];
+
+    const rows = await buildProjectCredentialCandidateIntegrationIdsQuery(db, [...authorized]);
+    return rows
+      .map(row => row.integrationId)
+      .filter((integrationId): integrationId is string => integrationId !== null);
   }
 
   async verifyFence(fence: GitLabCredentialFence): Promise<boolean> {

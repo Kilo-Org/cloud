@@ -11,9 +11,11 @@ import {
 import { and, eq } from 'drizzle-orm';
 import {
   DrizzleGitLabCredentialStore,
+  buildFindAuthorizedGitLabIntegrationCredentialQuery,
   buildFindGitLabCredentialQuery,
   buildGitLabAccessTokenFenceConditions,
   buildGitLabOAuthFenceConditions,
+  buildProjectCredentialCandidateIntegrationIdsQuery,
 } from './gitlab-credential-store.js';
 import type { GitLabCredentialFence } from './gitlab-credential-service.js';
 import type { AuthorizedGitLabIntegration } from './gitlab-lookup-service.js';
@@ -113,6 +115,33 @@ describe('GitLab credential find query shape and query count', () => {
     );
     expect(query.params).toContain('oauth');
     expect(query.sql).not.toContain('"agent_configs"');
+  });
+
+  it('merges authorized integration selection with credential reads in one query', () => {
+    const query = buildFindAuthorizedGitLabIntegrationCredentialQuery(db, personalActor).toSQL();
+
+    expect(query.sql).toContain('from "platform_integrations"');
+    expect(query.sql).toContain('left join "platform_oauth_credentials"');
+    expect(query.sql).toContain('left join "platform_access_token_credentials"');
+    expect(query.sql).toContain('"platform_integrations"."owned_by_user_id" =');
+    expect(query.sql).not.toMatch(/"platform_integrations"."id" = \$\d+/);
+    expect(query.sql).toContain('limit');
+    expect(query.params).toContain(personalActor.userId);
+    expect(query.params).toContain('gitlab');
+  });
+
+  it('builds one distinct batched project candidate query', () => {
+    const query = buildProjectCredentialCandidateIntegrationIdsQuery(db, [
+      queryIntegrationId,
+    ]).toSQL();
+
+    expect(query.sql).toMatch(
+      /^select distinct "platform_integration_id" from "platform_access_token_credentials"/
+    );
+    expect(query.sql).toContain('"platform_access_token_credentials"."platform_integration_id" in');
+    expect(query.sql).toContain('"platform_access_token_credentials"."provider_credential_type" =');
+    expect(query.params).toContain(queryIntegrationId);
+    expect(query.params).toContain('project_access_token');
   });
 
   it('executes exactly one query per findCredential call and validates before opening a pool', async () => {
@@ -599,6 +628,121 @@ describe('DrizzleGitLabCredentialStore authorized integration reuse', () => {
       })
     ).resolves.toBe(false);
     expect(findGitLabIntegration).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads the authorized integration credential in one merged query', async () => {
+    const { store, findGitLabIntegration } = createStore();
+
+    const loaded = await store.findAuthorizedIntegrationCredential({ actor });
+
+    expect(loaded).toMatchObject({
+      status: 'found',
+      parent: {
+        integrationId: authorizedIntegration.integrationId,
+        integrationType: 'oauth',
+        providerBaseUrl: 'https://gitlab.example.com',
+      },
+      credential: { id: 'credential-1' },
+    });
+    expect(findGitLabIntegration).not.toHaveBeenCalled();
+  });
+
+  it('returns validation and lookup failures for the combined read without opening a pool', async () => {
+    const unconfigured = new DrizzleGitLabCredentialStore({} as never);
+    await expect(unconfigured.findAuthorizedIntegrationCredential({ actor })).resolves.toEqual({
+      status: 'database_not_configured',
+    });
+
+    const { store } = createStore(null);
+    await expect(
+      store.findAuthorizedIntegrationCredential({
+        actor: { userId: 'user-1', orgId: 'not-a-uuid' },
+      })
+    ).resolves.toEqual({ status: 'invalid_org_id' });
+    await expect(store.findAuthorizedIntegrationCredential({ actor })).resolves.toEqual({
+      status: 'no_integration_found',
+    });
+  });
+
+  it('queries batched project candidates on one handle and authorizes unverified ids', async () => {
+    let authQueryCount = 0;
+    let candidateQueryCount = 0;
+    let getDbCount = 0;
+    let candidateRows = [{ integrationId: 'verified' }];
+    const candidateQueryInput = vi.fn();
+    const fakeDb = {
+      select: vi.fn(() => {
+        authQueryCount += 1;
+        return {
+          from: () => {
+            const builder = {
+              leftJoin: () => builder,
+              innerJoin: () => builder,
+              where: async () => [{ id: 'unverified-authorized' }],
+            };
+            return builder;
+          },
+        };
+      }),
+      selectDistinct: vi.fn(() => {
+        candidateQueryCount += 1;
+        return {
+          from: () => ({
+            where: async (condition: unknown) => {
+              candidateQueryInput(condition);
+              return candidateRows;
+            },
+          }),
+        };
+      }),
+    };
+    const store = new DrizzleGitLabCredentialStore({
+      HYPERDRIVE: { connectionString: 'postgres://unit-test' },
+    } as never);
+    (
+      store as unknown as {
+        getDb: () => typeof fakeDb;
+      }
+    ).getDb = () => {
+      getDbCount += 1;
+      return fakeDb;
+    };
+    const verified: AuthorizedGitLabIntegration = {
+      ...authorizedIntegration,
+      integrationId: 'verified',
+    };
+
+    await expect(
+      store.findProjectCredentialCandidateIntegrationIds({
+        actor,
+        integrationIds: ['verified'],
+        authorizedIntegrations: [verified],
+      })
+    ).resolves.toEqual(['verified']);
+    expect(authQueryCount).toBe(0);
+    expect(candidateQueryCount).toBe(1);
+    expect(getDbCount).toBe(1);
+
+    candidateRows = [{ integrationId: 'verified' }, { integrationId: 'unverified-authorized' }];
+    await expect(
+      store.findProjectCredentialCandidateIntegrationIds({
+        actor,
+        integrationIds: ['verified', 'unverified'],
+        authorizedIntegrations: [verified],
+      })
+    ).resolves.toEqual(['verified', 'unverified-authorized']);
+    expect(authQueryCount).toBe(1);
+    expect(candidateQueryCount).toBe(2);
+    expect(candidateQueryInput).toHaveBeenCalledTimes(2);
+    expect(getDbCount).toBe(2);
+
+    await expect(
+      store.findProjectCredentialCandidateIntegrationIds({
+        actor: { userId: 'user-1', orgId: 'not-a-uuid' },
+        integrationIds: ['verified'],
+      })
+    ).resolves.toEqual([]);
+    expect(candidateQueryCount).toBe(2);
   });
 });
 

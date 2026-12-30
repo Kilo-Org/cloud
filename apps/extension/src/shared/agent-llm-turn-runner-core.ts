@@ -41,6 +41,7 @@ interface RunLlmTurnOptions<ToolCall extends ToolCallEvent> {
   readonly onUsage?: OnTurnUsage | undefined;
   readonly organizationId?: string | undefined;
   readonly prepareTools?: (() => Promise<KiloGatewayToolDefinition[]>) | undefined;
+  readonly retryDelaysMs?: readonly number[] | undefined;
   readonly signal?: AbortSignal | undefined;
   readonly supportsImages?: boolean | undefined;
   readonly thinkingEffort?: string | undefined;
@@ -91,7 +92,7 @@ const turnStoppedMessage = (signal: AbortSignal | undefined): string =>
 
 // One transparent retry tier for failures the user cannot act on: a stalled stream, a transient network failure, or a retriable gateway status.
 const MAX_STREAM_ATTEMPTS = 3;
-const STREAM_RETRY_DELAYS_MS = [1000, 4000];
+export const STREAM_RETRY_DELAYS_MS: readonly number[] = [1000, 4000];
 // Coalesce intermediate streaming deltas so a fast SSE stream updates conversation state at a bounded rate instead of cloning store arrays and persisting on every token.
 const STREAM_UPDATE_FLUSH_INTERVAL_MS = 50;
 
@@ -210,6 +211,7 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
   onUsage,
   organizationId,
   prepareTools,
+  retryDelaysMs = STREAM_RETRY_DELAYS_MS,
   signal,
   supportsImages = false,
   thinkingEffort,
@@ -422,7 +424,8 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
           flushPendingUpdates();
           resetStreamedTextOnNextDelta = true;
           resetThinkingTextOnNextDelta = true;
-          await abortableDelay(STREAM_RETRY_DELAYS_MS[streamAttempt - 1] ?? 4000, signal);
+          const retryDelayMs = retryDelaysMs[streamAttempt - 1] ?? retryDelaysMs.at(-1) ?? 0;
+          await abortableDelay(retryDelayMs, signal);
           if (isSignalAborted(signal)) {
             const abortError = new Error('The user aborted a request.');
             abortError.name = 'AbortError';

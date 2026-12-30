@@ -4,7 +4,7 @@ import {
   type InternalReadProxyServiceError,
 } from '@kilocode/sts-contracts';
 import { withTimeoutSignal } from '@kilocode/worker-utils';
-import type { z } from 'zod';
+import { z } from 'zod';
 import type { Env } from '../env';
 import {
   compactRouteOutput,
@@ -27,6 +27,14 @@ export const SENTRY_MAX_BYTES = 2 * 1024 * 1024;
 /** Upstream read cap for `full` issue events, whose payloads far exceed the projected response. */
 export const SENTRY_FULL_UPSTREAM_MAX_BYTES = 8 * 1024 * 1024;
 const SENTRY_TIMEOUT_MS = 15_000;
+export const SentryProjectLookupSchema = z.object({
+  id: z
+    .union([z.string(), z.number().int().nonnegative()])
+    .transform(String)
+    .refine(value => /^\d{1,20}$/.test(value)),
+  slug: z.string().min(1),
+});
+
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
 

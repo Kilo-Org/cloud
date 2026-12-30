@@ -33,6 +33,17 @@ jest.mock('@kilocode/web-shared/lib/kilo-pass/state', () => ({
 }));
 
 const USER = { id: 'user-1' } as unknown as TRPCContext['user'];
+const OTHER_USER = { id: 'user-2' } as unknown as TRPCContext['user'];
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
 
 describe('resolveKiloPassStateForQuery', () => {
   let resolveKiloPassStateForQuery: typeof ResolveKiloPassStateForQueryFn;
@@ -80,5 +91,128 @@ describe('resolveKiloPassStateForQuery', () => {
     expect(result).toBe(PRELOADED_STATE);
     expect(mockGetKiloPassStateForUser).toHaveBeenCalledTimes(1);
     expect(mockGetKiloPassStateForUser.mock.calls[0]?.[1]).toBe(USER.id);
+  });
+
+  it('coalesces concurrent reads for the same user within one request cache', async () => {
+    const pending = deferred<KiloPassSubscriptionState | null>();
+    mockGetKiloPassStateForUser.mockReturnValue(pending.promise);
+    const requestCache = {};
+
+    const first = resolveKiloPassStateForQuery({ user: USER, requestCache });
+    const second = resolveKiloPassStateForQuery({ user: USER, requestCache });
+
+    expect(mockGetKiloPassStateForUser).toHaveBeenCalledTimes(1);
+    pending.resolve(PRELOADED_STATE);
+
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    expect(firstResult).toBe(PRELOADED_STATE);
+    expect(secondResult).toBe(PRELOADED_STATE);
+    expect(mockGetKiloPassStateForUser).toHaveBeenCalledTimes(1);
+  });
+
+  it('coalesces a null result for concurrent reads sharing a request cache', async () => {
+    const pending = deferred<KiloPassSubscriptionState | null>();
+    mockGetKiloPassStateForUser.mockReturnValue(pending.promise);
+    const requestCache = {};
+
+    const first = resolveKiloPassStateForQuery({ user: USER, requestCache });
+    const second = resolveKiloPassStateForQuery({ user: USER, requestCache });
+
+    expect(mockGetKiloPassStateForUser).toHaveBeenCalledTimes(1);
+    pending.resolve(null);
+
+    await expect(Promise.all([first, second])).resolves.toEqual([null, null]);
+    expect(mockGetKiloPassStateForUser).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns matching preloaded state without starting a read', async () => {
+    const requestCache = {};
+    const result = await resolveKiloPassStateForQuery({
+      user: USER,
+      requestCache,
+      preloadedKiloPassState: { userId: USER.id, state: PRELOADED_STATE },
+    });
+
+    expect(result).toBe(PRELOADED_STATE);
+    expect(mockGetKiloPassStateForUser).not.toHaveBeenCalled();
+  });
+
+  it('ignores preloaded state for another user and falls through to a coalesced read', async () => {
+    const pending = deferred<KiloPassSubscriptionState | null>();
+    mockGetKiloPassStateForUser.mockReturnValue(pending.promise);
+    const requestCache = {};
+
+    const first = resolveKiloPassStateForQuery({
+      user: USER,
+      requestCache,
+      preloadedKiloPassState: { userId: 'user-3', state: PRELOADED_STATE },
+    });
+    const second = resolveKiloPassStateForQuery({ user: USER, requestCache });
+
+    expect(mockGetKiloPassStateForUser).toHaveBeenCalledTimes(1);
+    pending.resolve(PRELOADED_STATE);
+    await expect(Promise.all([first, second])).resolves.toEqual([PRELOADED_STATE, PRELOADED_STATE]);
+    expect(mockGetKiloPassStateForUser).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not share in-flight reads across different users sharing a request cache', async () => {
+    const firstPending = deferred<KiloPassSubscriptionState | null>();
+    const secondPending = deferred<KiloPassSubscriptionState | null>();
+    mockGetKiloPassStateForUser
+      .mockReturnValueOnce(firstPending.promise)
+      .mockReturnValueOnce(secondPending.promise);
+    const requestCache = {};
+
+    const first = resolveKiloPassStateForQuery({ user: USER, requestCache });
+    const second = resolveKiloPassStateForQuery({ user: OTHER_USER, requestCache });
+
+    expect(mockGetKiloPassStateForUser).toHaveBeenCalledTimes(2);
+    firstPending.resolve(PRELOADED_STATE);
+    secondPending.resolve(null);
+
+    await expect(Promise.all([first, second])).resolves.toEqual([PRELOADED_STATE, null]);
+  });
+
+  it('does not share in-flight reads across separate request caches', async () => {
+    const firstPending = deferred<KiloPassSubscriptionState | null>();
+    const secondPending = deferred<KiloPassSubscriptionState | null>();
+    mockGetKiloPassStateForUser
+      .mockReturnValueOnce(firstPending.promise)
+      .mockReturnValueOnce(secondPending.promise);
+
+    const first = resolveKiloPassStateForQuery({ user: USER, requestCache: {} });
+    const second = resolveKiloPassStateForQuery({ user: USER, requestCache: {} });
+
+    expect(mockGetKiloPassStateForUser).toHaveBeenCalledTimes(2);
+    firstPending.resolve(PRELOADED_STATE);
+    secondPending.resolve(PRELOADED_STATE);
+
+    await expect(Promise.all([first, second])).resolves.toEqual([PRELOADED_STATE, PRELOADED_STATE]);
+  });
+
+  it('removes settled entries so sequential calls observe fresh state', async () => {
+    const requestCache = {};
+    mockGetKiloPassStateForUser.mockResolvedValueOnce(PRELOADED_STATE).mockResolvedValueOnce(null);
+
+    await expect(resolveKiloPassStateForQuery({ user: USER, requestCache })).resolves.toBe(
+      PRELOADED_STATE
+    );
+    await expect(resolveKiloPassStateForQuery({ user: USER, requestCache })).resolves.toBeNull();
+    expect(mockGetKiloPassStateForUser).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache transient errors and allows a subsequent retry', async () => {
+    const requestCache = {};
+    mockGetKiloPassStateForUser
+      .mockRejectedValueOnce(new Error('transient'))
+      .mockResolvedValueOnce(PRELOADED_STATE);
+
+    await expect(resolveKiloPassStateForQuery({ user: USER, requestCache })).rejects.toThrow(
+      'transient'
+    );
+    await expect(resolveKiloPassStateForQuery({ user: USER, requestCache })).resolves.toBe(
+      PRELOADED_STATE
+    );
+    expect(mockGetKiloPassStateForUser).toHaveBeenCalledTimes(2);
   });
 });

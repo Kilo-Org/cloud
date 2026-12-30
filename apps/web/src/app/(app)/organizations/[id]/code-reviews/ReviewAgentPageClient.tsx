@@ -187,14 +187,14 @@ export function ReviewAgentPageClient({
     syncUrl(params);
   };
 
-  // Fetch GitHub App installation status
+  // Fetch GitHub App installation status for the platform tab badge and GitHub content.
   const { data: githubStatusData } = useQuery(
     trpc.organizations.reviewAgent.getGitHubStatus.queryOptions({
       organizationId,
     })
   );
 
-  // Fetch GitLab OAuth integration status
+  // Fetch GitLab OAuth integration status for the platform tab badge and GitLab content.
   const { data: gitlabStatusData } = useQuery(
     trpc.organizations.reviewAgent.getGitLabStatus.queryOptions({
       organizationId,

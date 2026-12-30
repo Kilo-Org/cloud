@@ -59,10 +59,6 @@ vi.mock('expo-apple-authentication', () => ({
   isAvailableAsync: appleMock.isAvailableAsync,
 }));
 
-vi.mock('@react-native-google-signin/google-signin', () => ({
-  GoogleSignin: { configure: vi.fn(), hasPlayServices: vi.fn(), signIn: vi.fn() },
-}));
-
 vi.mock('sonner-native', () => ({
   toast: { error: vi.fn() },
 }));
@@ -147,7 +143,6 @@ const mockCompleteSignIn = vi.mocked(completeNativeSignIn);
 const mockStartEmailSignIn = vi.mocked(startNativeEmailSignIn);
 const { MobileUtsError } = await import('@/lib/auth/uts-error');
 const AppleAuthentication = await import('expo-apple-authentication');
-const { GoogleSignin } = await import('@react-native-google-signin/google-signin');
 
 // ── C12: Config invariant ────────────────────────────────────────────────
 
@@ -433,7 +428,6 @@ describe('useNativeAuth google sign-in', () => {
       provider: 'google',
     });
     // The pinned native Google SDK cannot inject the issuer's OpenID Connect nonce.
-    expect(GoogleSignin.signIn).not.toHaveBeenCalled();
     expect(mockCompleteSignIn).not.toHaveBeenCalled();
     expect(authMock.signInWithUtsSession).not.toHaveBeenCalled();
   });
@@ -816,5 +810,43 @@ describe('useNativeAuth pending account link', () => {
     expect(onPendingLinkResolved).toHaveBeenCalled();
     expect(mounted(resultRef).pendingLinkFailure).toBeUndefined();
     expect(announcingToast.success).not.toHaveBeenCalled();
+  });
+});
+
+describe('device attestation refusal recovery guidance', () => {
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('surfaces localized admissionRequired guidance on requestEmailCode when Play Integrity is unavailable or refused', async () => {
+    const resultRef = await mountNativeAuth();
+
+    mockStartEmailSignIn.mockRejectedValueOnce(new MobileUtsError('attestation_unavailable'));
+    await act(async () => {
+      await mounted(resultRef).requestEmailCode('user@example.com');
+    });
+    expect(toast.error).toHaveBeenLastCalledWith(i18n.t('authErrors.admissionRequired'));
+
+    mockStartEmailSignIn.mockRejectedValueOnce(new MobileUtsError('device_attestation_refused'));
+    await act(async () => {
+      await mounted(resultRef).requestEmailCode('user@example.com');
+    });
+    expect(toast.error).toHaveBeenLastCalledWith(i18n.t('authErrors.admissionRequired'));
+  });
+
+  it('offers More sign-in options recovery on verifyEmailCode for device attestation refusal', async () => {
+    const resultRef = await mountNativeAuth();
+    mockCompleteSignIn.mockRejectedValueOnce(new MobileUtsError('device_attestation_refused'));
+
+    let outcome: unknown = undefined;
+    await act(async () => {
+      outcome = await mounted(resultRef).verifyEmailCode('user@example.com', '123456');
+    });
+    expect(outcome).toEqual({
+      ok: false,
+      message: i18n.t('authErrors.admissionRequired'),
+      recovery: 'options',
+      deadEnd: true,
+    });
   });
 });

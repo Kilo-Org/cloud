@@ -1183,6 +1183,10 @@ test('full expansion is unchanged', () => {
 test('planner row validator rejects non-arrays, malformed rows, and duplicate logical parts', () => {
   assert.equal(isValidCloudAgentRows([]), true);
   assert.equal(isValidCloudAgentRows(['workers-2+workers-44', 'unit-1']), true);
+  assert.equal(
+    isValidCloudAgentRows(['workers-47|workers-42', 'workers-2+workers-44|workers-21']),
+    true
+  );
   assert.equal(isValidCloudAgentRows(['unit-2+unit-3+unit-8', 'other-pg-3', 'other']), true);
   for (const input of [
     '',
@@ -1209,6 +1213,11 @@ test('planner row validator rejects non-arrays, malformed rows, and duplicate lo
     ['workers-2+workers-44', 'workers-2'],
     ['workers-2+workers-44', 'workers-44'],
     ['workers-2+workers-44', 'workers-44+workers-48'],
+    ['workers-47|workers-42', 'workers-47'],
+    ['workers-47|workers-42', 'workers-42'],
+    ['workers-47|workers-42', 'workers-42|workers-21'],
+    ['workers-2+workers-44|workers-47', 'workers-44'],
+    ['workers-2+workers-44|workers-47', 'workers-47'],
   ]) {
     assert.equal(
       isValidCloudAgentRows(input),

@@ -4488,6 +4488,13 @@
       "when": 1798574467266,
       "tag": "0640_credit_transactions_user_paid_positive_created_id_index",
       "breakpoints": true
+    },
+    {
+      "idx": 641,
+      "version": "7",
+      "when": 1798575467266,
+      "tag": "0641_cloud_agent_code_review_attempts_analytics_completed_index",
+      "breakpoints": true
     }
   ]
 }

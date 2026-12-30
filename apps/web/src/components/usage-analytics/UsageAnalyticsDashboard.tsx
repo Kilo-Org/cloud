@@ -312,12 +312,11 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   const showAdoptionScoreWithUsage =
     context === 'organization' && !isSalesDemo && (!hasEnterpriseUsageViews || isSupport);
 
-  // `organizations.list` is always available to the caller and returns the
-  // caller's role per org. We need it in both personal context (for the Scope
-  // dropdown) and organization context (role lookup is authoritative on the
-  // server via callerRole, but the list is still useful for the name).
+  // The app-shell prefetch hydrates `organizations.listSidebar`; it carries the
+  // caller's role per org plus the identity fields the personal Scope dropdown
+  // needs, and matches the shared sidebar query key.
   const { data: organizations } = useQuery({
-    ...trpc.organizations.list.queryOptions(),
+    ...trpc.organizations.listSidebar.queryOptions(),
     enabled: context === 'personal',
   });
 
@@ -452,7 +451,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
 
   // Role in the effective org drives whether the caller may see all users.
   // - Organization context: prop `callerRole` from the server layout.
-  // - Personal context with an org selected: look it up via organizations.list.
+  // - Personal context with an org selected: look it up via organizations.listSidebar.
   const roleForEffectiveOrg: OrganizationRole | undefined = useMemo(() => {
     if (isOrgContext) return effectiveCallerRole;
     if (!personalEffectiveOrgId) return undefined;

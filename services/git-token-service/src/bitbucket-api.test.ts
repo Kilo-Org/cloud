@@ -109,6 +109,7 @@ describe('listBitbucketWorkspaceRepositories', () => {
     { slug: 'Acme', uuid: workspaceUuid },
     { slug: 'a'.repeat(256), uuid: workspaceUuid },
     { slug: 'acme', uuid: 'not-a-uuid' },
+    { slug: 'acme', uuid: '00000000-0000-0000-0000-000000000001' },
   ])('rejects invalid selected workspace %#', async workspace => {
     const fetchMock = vi.fn();
 
@@ -333,6 +334,10 @@ describe('listBitbucketWorkspaceRepositories', () => {
       ],
     },
     { pagelen: 50, values: [repositoryPayload({ uuid: 'not-a-uuid' })] },
+    {
+      pagelen: 50,
+      values: [repositoryPayload({ uuid: '00000000-0000-0000-0000-000000000001' })],
+    },
     { pagelen: 50, values: [repositoryPayload({ is_private: 'true' })] },
     { pagelen: 50, values: [repositoryPayload({ mainbranch: { name: '' } })] },
   ])('rejects a malformed repository page %#', async payload => {

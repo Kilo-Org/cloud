@@ -87,7 +87,6 @@ export default async function PersonalReviewAgentPage({ searchParams }: ReviewAg
         userName={user.google_user_name}
         successMessage={search.success}
         errorMessage={search.error}
-        initialPlatform={platform}
         localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
       />
     </HydrationBoundary>

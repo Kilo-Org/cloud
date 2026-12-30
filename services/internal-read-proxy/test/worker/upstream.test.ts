@@ -205,12 +205,53 @@ describe('isSensitiveFieldKey', () => {
     expect(isSensitiveFieldKey(key)).toBe(true);
   });
 
-  it.each(['path', 'pattern', 'token_count', 'prompt_tokens', 'authorization_mode'])(
-    'keeps benign telemetry field %s visible',
-    key => {
-      expect(isSensitiveFieldKey(key)).toBe(false);
-    }
-  );
+  it.each([
+    'path',
+    'pattern',
+    'token_count',
+    'prompt_tokens',
+    'prompt-tokens',
+    'authorization_mode',
+    'token_mode',
+    'connection_id',
+    'connection_state',
+    'connection_type',
+    'connection_count',
+    'connection_mode',
+    'database_name',
+    'database_type',
+    'database_latency',
+    'database_count',
+    'database_mode',
+    'disconnection',
+    'inputTokens',
+    'outputTokens',
+    'usage.total_tokens',
+    'total_input_tokens',
+    'total_output_tokens',
+    'cache_read_input_tokens',
+    'cachedInputTokens',
+    'uncachedInputTokens',
+    'usageTokens',
+  ])('keeps benign telemetry field %s visible', key => {
+    expect(isSensitiveFieldKey(key)).toBe(false);
+  });
+
+  it.each([
+    'passphrase_mode',
+    'session_id_mode',
+    'connection_string_mode',
+    'database_url_mode',
+    'auth_header_mode',
+    'bearer_mode',
+    'pat_mode',
+    'apiKeyMode',
+    'total_refresh_tokens',
+    'api_key_total_tokens',
+    'auth_input_tokens',
+  ])('treats hard-secret key %s as sensitive', key => {
+    expect(isSensitiveFieldKey(key)).toBe(true);
+  });
 
   it('classifies bare session keys only when includeSession is requested', () => {
     expect(isSensitiveFieldKey('session')).toBe(false);

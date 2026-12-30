@@ -102,8 +102,10 @@ export function publishSandboxStatusPush(input: {
 
 /** The user socket dropped: every subscriber loses live evidence until it returns. */
 export function publishSandboxStatusDisconnected(): void {
+  latestByKey.clear();
   for (const listeners of listenersByKey.values())
     for (const listener of listeners) listener.onDisconnected();
+  for (const listeners of syncListenersByKey.values()) for (const listener of listeners) listener();
 }
 
 export function subscribeSandboxStatus(input: {

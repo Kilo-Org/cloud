@@ -16,8 +16,8 @@ import { useMemo } from 'react';
 import {
   getOrganizationAutoRoute,
   hasActiveOrganizationModelPolicy,
+  isOrganizationAutoEnabled,
 } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
-import { ORG_AUTO_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 
 type NewModeFormProps = {
   organizationId: string;
@@ -52,8 +52,7 @@ export function NewModeForm({
   const routeModel = defaultModeSlug
     ? getOrganizationAutoRoute(organizationData?.settings, defaultModeSlug)
     : undefined;
-  const isOrganizationAutoDefaultActive =
-    organizationData?.settings.default_model === ORG_AUTO_MODEL.id;
+  const isOrganizationAutoDefaultActive = isOrganizationAutoEnabled(organizationData);
   const hasActiveModelPolicy = hasActiveOrganizationModelPolicy(organizationData?.settings);
 
   // Convert default mode to the format expected by ModeForm

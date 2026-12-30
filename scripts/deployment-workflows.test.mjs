@@ -55,10 +55,6 @@ const mirrorCheckout = 'useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcf
 // and route the five private-PostgreSQL rows to the configured warm pool.
 const utsWarmRunner =
   "${{ (matrix.suite != 'migration-gate' && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-')))) && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && vars.KWF_WARM_RUNNER_LABEL || vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}";
-// The session-sync Postgres job uses the cold runner whenever label tests are
-// selected and otherwise keeps the warm runner with the standard cold fallback.
-const sessionSyncPostgresRunner =
-  "${{ needs.changes.outputs.auto_routing_postgres == 'true' && (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') || ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404')) }}";
 const blacksmithRunner =
   /^(?:blacksmith-[a-z0-9-]+|\$\{\{ (?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+' \}\}|\$\{\{ (?:github\.event_name == 'schedule' && 'blacksmith-[a-z0-9-]+'(?: \|\| \(\(github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)\) && github\.repository == 'Kilo-Org\/cloud' && (?:startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL|\(\(startsWith\(vars\.KWF_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL\)\))\)(?: \|\| \(github\.event_name == 'pull_request' && github\.repository == 'Kilo-Org\/cloud' && github\.event\.pull_request\.head\.repo\.full_name == 'Kilo-Org\/cloud' && \(\(startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\)\))?)?|(?:inputs|matrix)\.worker == 'services\/auto-routing-benchmark' && 'blacksmith-[a-z0-9-]+'|\(github\.event_name == 'pull_request' && github\.repository == 'Kilo-Org\/cloud' && github\.event\.pull_request\.head\.repo\.full_name == 'Kilo-Org\/cloud' && \(\(startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\)\)) \|\| \(vars\.RUNNER_DEFAULT_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\}|\$\{\{ \(github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)\) && github\.repository == 'Kilo-Org\/cloud' && (?:(?:matrix\.workspace\.suite != 'python'|needs\.changes\.outputs\.browser_acl != 'true') && )?(?:\(\(matrix\.workspace\.fast == true && startsWith\(vars\.KWF_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL\)\)|startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL|\(\(startsWith\(vars\.KWF_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL\)\))(?: \|\| \(github\.event_name == 'pull_request' && github\.repository == 'Kilo-Org\/cloud' && github\.event\.pull_request\.head\.repo\.full_name == 'Kilo-Org\/cloud' && (?:(?:matrix\.workspace\.suite != 'python'|needs\.changes\.outputs\.browser_acl != 'true') && )?(?:\(\(matrix\.workspace\.fast == true && startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\)|startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL|\(\(startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\))\))? \|\| \((?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\})$/;
 
@@ -305,12 +301,9 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
       const allowedUbuntuAggregator =
         ubuntuAggregatorJobs.has(location) &&
         (runner === 'ubuntu-latest' || runner === fastAggregatorRunner);
-      const allowedSessionSyncPostgresRunner =
-        location === 'ci.yml:session-sync-postgres' && runner === sessionSyncPostgresRunner;
       if (
         !reuse &&
         !allowedUbuntuAggregator &&
-        !allowedSessionSyncPostgresRunner &&
         (typeof runner !== 'string' ||
           (runner !== utsWarmRunner &&
             runner !== x64Runner &&
@@ -12310,8 +12303,28 @@ test('services/github-app-relay/deploy/deploy.sh verifies artifacts, retires leg
   const fixture = mkdtempSync(join(tmpdir(), 'relay-deploy-script-'));
   try {
     const relayDir = join(fixture, 'services', 'github-app-relay');
+    const nodePinLines = readFileSync(
+      new URL('../services/github-app-relay/deploy/startup.sh', import.meta.url),
+      'utf8'
+    )
+      .split('\n')
+      .filter(line => /^NODE_(?:VERSION|SHA256|TARBALL)=/.test(line))
+      .join('\n');
+    const nodeCacheDir = join(fixture, '.github', 'actions', 'pnpm-store', 'node-cache');
     mkdirSync(join(relayDir, 'dist'), { recursive: true });
     mkdirSync(join(relayDir, 'deploy'), { recursive: true });
+    mkdirSync(nodeCacheDir, { recursive: true });
+    writeFileSync(join(fixture, '.nvmrc'), readFileSync(new URL('../.nvmrc', import.meta.url)));
+    writeFileSync(
+      join(nodeCacheDir, 'checksums.json'),
+      readFileSync(
+        new URL('../.github/actions/pnpm-store/node-cache/checksums.json', import.meta.url)
+      )
+    );
+    writeFileSync(
+      join(relayDir, 'package.json'),
+      readFileSync(new URL('../services/github-app-relay/package.json', import.meta.url))
+    );
     writeFileSync(join(relayDir, 'dist', 'server.mjs'), 'console.log("relay");\n');
     writeFileSync(
       join(relayDir, 'deploy', 'config.json'),
@@ -12322,7 +12335,10 @@ test('services/github-app-relay/deploy/deploy.sh verifies artifacts, retires leg
       })
     );
     writeFileSync(join(relayDir, 'deploy', 'Caddyfile'), 'github-app-relay.kiloapps.io {}\n');
-    writeFileSync(join(relayDir, 'deploy', 'startup.sh'), '[[ $1 == --prepare-caddy ]]\n');
+    writeFileSync(
+      join(relayDir, 'deploy', 'startup.sh'),
+      `${nodePinLines}\n[[ $1 == --prepare-caddy ]]\n`
+    );
     writeFileSync(
       join(relayDir, 'deploy', 'github-app-relay.service'),
       '[Unit]\nDescription=relay\n'
@@ -12416,8 +12432,28 @@ test('services/github-app-relay/deploy/deploy.sh preserves legacy github-relay.s
   const fixture = mkdtempSync(join(tmpdir(), 'relay-cutover-harness-'));
   try {
     const relayDir = join(fixture, 'services', 'github-app-relay');
+    const nodePinLines = readFileSync(
+      new URL('../services/github-app-relay/deploy/startup.sh', import.meta.url),
+      'utf8'
+    )
+      .split('\n')
+      .filter(line => /^NODE_(?:VERSION|SHA256|TARBALL)=/.test(line))
+      .join('\n');
+    const nodeCacheDir = join(fixture, '.github', 'actions', 'pnpm-store', 'node-cache');
     mkdirSync(join(relayDir, 'dist'), { recursive: true });
     mkdirSync(join(relayDir, 'deploy'), { recursive: true });
+    mkdirSync(nodeCacheDir, { recursive: true });
+    writeFileSync(join(fixture, '.nvmrc'), readFileSync(new URL('../.nvmrc', import.meta.url)));
+    writeFileSync(
+      join(nodeCacheDir, 'checksums.json'),
+      readFileSync(
+        new URL('../.github/actions/pnpm-store/node-cache/checksums.json', import.meta.url)
+      )
+    );
+    writeFileSync(
+      join(relayDir, 'package.json'),
+      readFileSync(new URL('../services/github-app-relay/package.json', import.meta.url))
+    );
     writeFileSync(join(relayDir, 'dist', 'server.mjs'), 'console.log("app-relay-v1");\n');
     writeFileSync(
       join(relayDir, 'deploy', 'config.json'),
@@ -12430,7 +12466,8 @@ test('services/github-app-relay/deploy/deploy.sh preserves legacy github-relay.s
     writeFileSync(join(relayDir, 'deploy', 'Caddyfile'), 'github-app-relay.kiloapps.io {}\n');
     writeFileSync(
       join(relayDir, 'deploy', 'startup.sh'),
-      `[[ $1 == --prepare-caddy ]] || exit 1
+      `${nodePinLines}
+[[ $1 == --prepare-caddy ]] || exit 1
 if [[ -f "$VM_STATE_DIR/new-unit" ]]; then
   cp "$VM_STATE_DIR/new-unit" "$RELAY_SYSTEMD_DIR/caddy.service"
 fi

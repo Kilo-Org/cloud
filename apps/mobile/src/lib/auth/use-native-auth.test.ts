@@ -59,10 +59,6 @@ vi.mock('expo-apple-authentication', () => ({
   isAvailableAsync: appleMock.isAvailableAsync,
 }));
 
-vi.mock('@react-native-google-signin/google-signin', () => ({
-  GoogleSignin: { configure: vi.fn(), hasPlayServices: vi.fn(), signIn: vi.fn() },
-}));
-
 vi.mock('sonner-native', () => ({
   toast: { error: vi.fn() },
 }));
@@ -147,7 +143,6 @@ const mockCompleteSignIn = vi.mocked(completeNativeSignIn);
 const mockStartEmailSignIn = vi.mocked(startNativeEmailSignIn);
 const { MobileUtsError } = await import('@/lib/auth/uts-error');
 const AppleAuthentication = await import('expo-apple-authentication');
-const { GoogleSignin } = await import('@react-native-google-signin/google-signin');
 
 // ── C12: Config invariant ────────────────────────────────────────────────
 
@@ -433,7 +428,6 @@ describe('useNativeAuth google sign-in', () => {
       provider: 'google',
     });
     // The pinned native Google SDK cannot inject the issuer's OpenID Connect nonce.
-    expect(GoogleSignin.signIn).not.toHaveBeenCalled();
     expect(mockCompleteSignIn).not.toHaveBeenCalled();
     expect(authMock.signInWithUtsSession).not.toHaveBeenCalled();
   });

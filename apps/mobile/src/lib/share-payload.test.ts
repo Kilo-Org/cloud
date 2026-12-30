@@ -583,6 +583,40 @@ describe('share payload durable persistence', () => {
     expect(draft?.order).toEqual([second]);
   });
 
+  it('does not resurrect a taken share when an account boundary crosses before its persist barrier', async () => {
+    setSharePersistUserId('u1');
+    const id = putSharePayload({ text: 'consumed', files: [], failedFiles: [] });
+    await persistSharePayloadsNow();
+    expect(takeSharePayload(id)?.payload.text).toBe('consumed');
+
+    const barrier = persistSharePayloadsNow();
+    clearAccountStagedSharePayloads();
+    await barrier;
+
+    __resetSharePayloadStoreForTests();
+    setSharePersistUserId('u1');
+    await restoreSharePayloads('u1');
+    expect(peekSharePayload(id)).toBeNull();
+  });
+
+  it('keeps a pending removal durable when the boundary also rewrites retained shares', async () => {
+    setSharePersistUserId('u1');
+    const taken = putSharePayload({ text: 'consumed', files: [], failedFiles: [] });
+    const retained = putSharePayload({ text: 'retained', files: [], failedFiles: [] });
+    await persistSharePayloadsNow();
+    expect(takeSharePayload(taken)?.payload.text).toBe('consumed');
+
+    const barrier = persistSharePayloadsNow();
+    clearAccountStagedSharePayloads();
+    await barrier;
+
+    __resetSharePayloadStoreForTests();
+    setSharePersistUserId('u1');
+    await restoreSharePayloads('u1');
+    expect(peekSharePayload(taken)).toBeNull();
+    expect(peekSharePayload(retained)?.text).toBe('retained');
+  });
+
   it('keeps account snapshots separate during an in-flight write race', async () => {
     setSharePersistUserId('u1');
     const baseSetItem = kvMock.setItem.getMockImplementation();

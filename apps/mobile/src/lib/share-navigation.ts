@@ -108,7 +108,7 @@ export function applyRestoredShareNavigation(
   userId: string,
   pendingShareId: ShareId | null,
   draft: DraftsModule.ShareNavigationDraft | null,
-  expectedScopeRevision?: number
+  expectedScopeRevision: number
 ): void {
   if (!userId) {
     return;
@@ -118,8 +118,7 @@ export function applyRestoredShareNavigation(
   // account boundary crossed, this read returns without filling the queue.
   if (
     getSharePersistUserId() !== userId ||
-    (expectedScopeRevision !== undefined &&
-      getShareAccountScopeRevision() !== expectedScopeRevision)
+    getShareAccountScopeRevision() !== expectedScopeRevision
   ) {
     return;
   }
@@ -157,9 +156,10 @@ export async function restoreShareNavigation(
   if (!userId) {
     return;
   }
+  const scopeRevision = getShareAccountScopeRevision();
   const { loadDraft, SHARE_NAV_DRAFT_KEY, isShareNavigationDraft } = await getDrafts();
   const draft = await loadDraft(userId, SHARE_NAV_DRAFT_KEY, isShareNavigationDraft);
-  applyRestoredShareNavigation(userId, pendingShareId, draft);
+  applyRestoredShareNavigation(userId, pendingShareId, draft, scopeRevision);
 }
 
 /**

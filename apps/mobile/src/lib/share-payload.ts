@@ -172,6 +172,9 @@ function sharePayloadsDraftSnapshot(userId: string): DraftsModule.SharePayloadsD
 let persistRequested = 0;
 let persistCompleted = 0;
 let persistLoop: Promise<void> | null = null;
+// Bumped by the test reset so a loop, draft task, or waiter from a previous
+// case cannot mutate the reset state or clobber the next case's loop.
+let persistGeneration = 0;
 // Accounts whose staged snapshots need a write, with the account scope revision
 // they were staged under. Keeping the account alongside the request means a
 // change staged before an account switch is still written under its own
@@ -179,6 +182,17 @@ let persistLoop: Promise<void> | null = null;
 // that clears the store drops an older pending snapshot instead of clobbering
 // its reconciled draft.
 const persistDirtyAccounts = new Map<string, number>();
+// Ids removed from an account's staged store but not yet reflected in its
+// durable draft. A stale-revision snapshot cannot replace the draft (it would
+// erase entries the boundary retained), so these removals are reconciled
+// against the stored draft instead of being discarded.
+const persistPendingRemovals = new Map<string, Set<ShareId>>();
+// Serializes every read-modify-write of an account's share draft (snapshot
+// writes and boundary/removal reconciliations) so an older read can never
+// overwrite a newer deletion or file reconciliation.
+type DraftWriteQueue = { tail: Promise<void>; token: number };
+const draftWriteQueues = new Map<string, DraftWriteQueue>();
+let draftWriteSequence = 0;
 
 type PersistWaiter = {
   readonly target: number;
@@ -198,31 +212,236 @@ function settlePersistWaiters(): void {
   }
 }
 
+function rememberPersistRemoval(userId: string | null, id: ShareId): void {
+  if (userId === null || userId !== sharePersistUserId) {
+    return;
+  }
+  let removals = persistPendingRemovals.get(userId);
+  if (removals === undefined) {
+    removals = new Set();
+    persistPendingRemovals.set(userId, removals);
+  }
+  removals.add(id);
+}
+
+function forgetPersistRemoval(userId: string, id: ShareId): void {
+  const removals = persistPendingRemovals.get(userId);
+  if (removals === undefined) {
+    return;
+  }
+  removals.delete(id);
+  if (removals.size === 0) {
+    persistPendingRemovals.delete(userId);
+  }
+}
+
+function enqueueDraftWrite(userId: string, run: () => Promise<void>): Promise<void> {
+  const previous = draftWriteQueues.get(userId)?.tail;
+  const next = (async () => {
+    if (previous !== undefined) {
+      try {
+        await previous;
+      } catch {
+        // A failed earlier write must not block later writes for this account.
+      }
+    }
+    await run();
+  })();
+  draftWriteSequence += 1;
+  const token = draftWriteSequence;
+  const tail = (async () => {
+    try {
+      await next;
+    } catch {
+      // The caller receives the rejection through `next`.
+    }
+    if (draftWriteQueues.get(userId)?.token === token) {
+      draftWriteQueues.delete(userId);
+    }
+  })();
+  draftWriteQueues.set(userId, { tail, token });
+  return next;
+}
+
+async function reconcilePendingRemovals(
+  userId: string,
+  drafts: typeof DraftsModule,
+  generation: number
+): Promise<void> {
+  if ((persistPendingRemovals.get(userId)?.size ?? 0) === 0) {
+    return;
+  }
+  await enqueueDraftWrite(userId, async () => {
+    if (generation !== persistGeneration) {
+      return;
+    }
+    const removedIds = new Set(persistPendingRemovals.get(userId));
+    if (removedIds.size === 0) {
+      return;
+    }
+    const { loadDraft, saveDraft, flushDraft, SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft } =
+      drafts;
+    const draft = await loadDraft(userId, SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft);
+    if (generation !== persistGeneration) {
+      return;
+    }
+    if (draft === null) {
+      for (const id of removedIds) {
+        forgetPersistRemoval(userId, id);
+      }
+      return;
+    }
+    let changed = false;
+    const entries: DraftsModule.SharePayloadsDraft['entries'] = {};
+    for (const [id, entry] of Object.entries(draft.entries)) {
+      if (removedIds.has(id)) {
+        changed = true;
+      } else {
+        entries[id] = entry;
+      }
+    }
+    const order: string[] = [];
+    for (const id of draft.order) {
+      if (removedIds.has(id)) {
+        changed = true;
+      } else {
+        order.push(id);
+      }
+    }
+    if (changed) {
+      saveDraft(userId, SHARE_PAYLOADS_DRAFT_KEY, { order, entries });
+      await flushDraft(userId, SHARE_PAYLOADS_DRAFT_KEY);
+    }
+    if (generation !== persistGeneration) {
+      return;
+    }
+    for (const id of removedIds) {
+      forgetPersistRemoval(userId, id);
+    }
+  });
+}
+
+async function rewriteDraftForAccountBoundary({
+  userId,
+  reconcileRetained,
+  drafts,
+  generation,
+}: {
+  userId: string;
+  reconcileRetained: boolean;
+  drafts: typeof DraftsModule;
+  generation: number;
+}): Promise<void> {
+  const removedIds = new Set(persistPendingRemovals.get(userId));
+  if (removedIds.size === 0 && !reconcileRetained) {
+    return;
+  }
+  const { loadDraft, saveDraft, flushDraft, SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft } =
+    drafts;
+  const draft = await loadDraft(userId, SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft);
+  if (generation !== persistGeneration) {
+    return;
+  }
+  // A rewrite belongs to the account whose copies it describes: a retained
+  // draft read for an account that is no longer the persist scope is left as
+  // it was. A pending removal still applies because it is the account's own
+  // explicit deletion and leaving it stored would resurrect the removed share.
+  if (getSharePersistUserId() !== userId && removedIds.size === 0) {
+    return;
+  }
+  const shouldReconcileRetained = reconcileRetained && getSharePersistUserId() === userId;
+  if (draft === null) {
+    if (generation === persistGeneration) {
+      for (const id of removedIds) {
+        forgetPersistRemoval(userId, id);
+      }
+    }
+    return;
+  }
+  let changed = false;
+  const entries: DraftsModule.SharePayloadsDraft['entries'] = {};
+  for (const [id, entry] of Object.entries(draft.entries)) {
+    if (removedIds.has(id)) {
+      changed = true;
+    } else {
+      entries[id] = shouldReconcileRetained ? reconcilePayloadFiles(entry) : entry;
+    }
+  }
+  const order: string[] = [];
+  for (const id of draft.order) {
+    if (removedIds.has(id)) {
+      changed = true;
+    } else {
+      order.push(id);
+    }
+  }
+  if (changed || shouldReconcileRetained) {
+    const nextDraft: DraftsModule.SharePayloadsDraft = { order, entries };
+    saveDraft(userId, SHARE_PAYLOADS_DRAFT_KEY, nextDraft);
+    await flushDraft(userId, SHARE_PAYLOADS_DRAFT_KEY);
+  }
+  if (generation === persistGeneration) {
+    for (const id of removedIds) {
+      forgetPersistRemoval(userId, id);
+    }
+  }
+}
+
+async function writeCurrentAccountSnapshot(
+  userId: string,
+  drafts: typeof DraftsModule,
+  generation: number
+): Promise<void> {
+  const { saveDraft, flushDraft, SHARE_PAYLOADS_DRAFT_KEY } = drafts;
+  await enqueueDraftWrite(userId, async () => {
+    if (generation !== persistGeneration) {
+      return;
+    }
+    const snapshot = sharePayloadsDraftSnapshot(userId);
+    const removedAtCapture = [...(persistPendingRemovals.get(userId) ?? [])];
+    saveDraft(userId, SHARE_PAYLOADS_DRAFT_KEY, snapshot);
+    await flushDraft(userId, SHARE_PAYLOADS_DRAFT_KEY);
+    if (generation !== persistGeneration) {
+      return;
+    }
+    for (const id of removedAtCapture) {
+      forgetPersistRemoval(userId, id);
+    }
+  });
+}
+
 function ensurePersistLoop(): void {
   if (persistLoop) {
     return;
   }
+  const generation = persistGeneration;
+  const isCurrentGeneration = (): boolean => generation === persistGeneration;
   persistLoop = (async () => {
     try {
-      const { saveDraft, flushDraft, SHARE_PAYLOADS_DRAFT_KEY } = await getDrafts();
-      while (persistCompleted < persistRequested) {
+      const drafts = await getDrafts();
+      if (!isCurrentGeneration()) {
+        return;
+      }
+      while (isCurrentGeneration() && persistCompleted < persistRequested) {
         // Capture the generation with the dirty account set: mutations that
         // landed while drafts loaded are included here, while any mutation
         // during a flush below bumps the request count and marks its account
         // dirty for one more pass.
         const target = persistRequested;
-        while (persistDirtyAccounts.size > 0) {
+        while (isCurrentGeneration() && persistDirtyAccounts.size > 0) {
           const next = persistDirtyAccounts.entries().next().value;
           if (next === undefined) {
             break;
           }
           const [userId, scopeRevision] = next;
           persistDirtyAccounts.delete(userId);
-          if (scopeRevision === shareAccountScopeRevision) {
-            saveDraft(userId, SHARE_PAYLOADS_DRAFT_KEY, sharePayloadsDraftSnapshot(userId));
-            // eslint-disable-next-line no-await-in-loop -- the serialized flush is the pass boundary that coalesces mutations arriving during it
-            await flushDraft(userId, SHARE_PAYLOADS_DRAFT_KEY);
-          }
+          // eslint-disable-next-line no-await-in-loop -- each account's serialized write settles before the next account is processed
+          await (scopeRevision === shareAccountScopeRevision
+            ? writeCurrentAccountSnapshot(userId, drafts, generation)
+            : reconcilePendingRemovals(userId, drafts, generation));
+        }
+        if (!isCurrentGeneration()) {
+          return;
         }
         if (target > persistCompleted) {
           persistCompleted = target;
@@ -230,12 +449,17 @@ function ensurePersistLoop(): void {
         settlePersistWaiters();
       }
     } catch (error) {
+      if (generation !== persistGeneration) {
+        return;
+      }
       persistCompleted = persistRequested;
       for (const waiter of persistWaiters.splice(0)) {
         waiter.reject(error);
       }
     } finally {
-      persistLoop = null;
+      if (generation === persistGeneration) {
+        persistLoop = null;
+      }
     }
   })();
 }
@@ -475,6 +699,7 @@ function evictOldestIfNeeded(): void {
     if (evicted) {
       if (evicted.stagedUserId !== null) {
         invalidatePendingClear(evicted.stagedUserId, oldest);
+        rememberPersistRemoval(evicted.stagedUserId, oldest);
       }
       discardPayloadCacheFiles(evicted.payload);
     }
@@ -505,6 +730,7 @@ export function takeSharePayload(id: ShareId): StagedSharePayload | null {
     return null;
   }
   payloads.delete(id);
+  rememberPersistRemoval(entry.stagedUserId, id);
   scheduleSharePayloadsPersist();
   void clearPendingShareIdDraft(id);
   return entry;
@@ -538,6 +764,7 @@ export function restoreSharePayload(
   }
   if (stagedUserId !== null) {
     invalidatePendingClear(stagedUserId, id);
+    forgetPersistRemoval(stagedUserId, id);
   }
   payloads.set(id, { payload, stagedUserId });
   evictOldestIfNeeded();
@@ -556,6 +783,7 @@ export function clearSharePayload(id: ShareId): void {
     return;
   }
   payloads.delete(id);
+  rememberPersistRemoval(entry.stagedUserId, id);
   discardPayloadCacheFiles(entry.payload);
   scheduleSharePayloadsPersist();
   void clearPendingShareIdDraft(id);
@@ -705,6 +933,7 @@ export function clearAccountStagedSharePayloads(): void {
   // Advance the scope revision before any early return: an account boundary
   // fences in-flight captures and restores even when nothing was staged yet.
   shareAccountScopeRevision += 1;
+  const generation = persistGeneration;
   invalidateAllPendingClears();
   const dropped = [...payloads].filter(([, entry]) => entry.stagedUserId !== null);
   const droppedIds: ShareId[] = [];
@@ -713,13 +942,27 @@ export function clearAccountStagedSharePayloads(): void {
     discardPayloadCacheFiles(entry.payload);
     droppedIds.push(id);
   }
-  if (dropped.length === 0) {
+  const departing = new Set<string>();
+  for (const [, entry] of dropped) {
+    if (entry.stagedUserId !== null) {
+      departing.add(entry.stagedUserId);
+    }
+  }
+  // A consumed or abandoned share can leave a pending removal even when no
+  // payload is left to drop; its removal must still reach the retained draft.
+  const rewriteAccounts = new Set([...departing, ...persistPendingRemovals.keys()]);
+  if (dropped.length === 0 && rewriteAccounts.size === 0) {
     return;
   }
   // The pending slot lives in the root layout and resets with the payloads, so
   // the shell and the store always describe the same staged share.
-  for (const listener of accountStagedClearListeners) {
-    listener(droppedIds);
+  if (dropped.length > 0) {
+    for (const listener of accountStagedClearListeners) {
+      listener(droppedIds);
+    }
+  }
+  if (rewriteAccounts.size === 0) {
+    return;
   }
   // Then trim each departing account's retained draft. `reapTempFiles({ all:
   // true })` in `clearSessionScopedState` deletes every share copy before this
@@ -727,40 +970,31 @@ export function clearAccountStagedSharePayloads(): void {
   // text at that account's next sign-in: reconciliing it now is what lets the
   // resume deliver the copies that survive and report the rest. The whole
   // draft is reconciled, not just the dropped ids, because the boundary
-  // removes the account's copies whatever entry named them.
+  // removes the account's copies whatever entry named them. Pending removals
+  // are applied in the same serialized rewrite.
   //
   // The boundary stays synchronous, and the inner handler owns the rejection
   // so it can never surface as an unhandled rejection or reach the caller.
   void (async () => {
     try {
-      const { loadDraft, saveDraft, flushDraft, SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft } =
-        await getDrafts();
-      const departing = new Set<string>();
-      for (const [, entry] of dropped) {
-        if (entry.stagedUserId !== null) {
-          departing.add(entry.stagedUserId);
-        }
+      const drafts = await getDrafts();
+      if (generation !== persistGeneration) {
+        return;
       }
       await Promise.all(
-        [...departing].map(async userId => {
-          const draft = await loadDraft(userId, SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft);
-          // The persist scope can move while the draft read is in flight, and
-          // a rewrite belongs to the account whose copies it describes: a
-          // draft read for an account that is no longer the persist scope is
-          // left exactly as it was.
-          if (getSharePersistUserId() !== userId || draft === null) {
-            return;
-          }
-          // Every entry stays in the draft: only file uris leave (as failed
-          // names), so an entry whose copies all vanished still resumes its
-          // text. `order` is untouched.
-          const entries: DraftsModule.SharePayloadsDraft['entries'] = Object.fromEntries(
-            Object.entries(draft.entries).map(([id, entry]) => [id, reconcilePayloadFiles(entry)])
-          );
-          const nextDraft: DraftsModule.SharePayloadsDraft = { order: draft.order, entries };
-          saveDraft(userId, SHARE_PAYLOADS_DRAFT_KEY, nextDraft);
-          await flushDraft(userId, SHARE_PAYLOADS_DRAFT_KEY);
-        })
+        [...rewriteAccounts].map(userId =>
+          enqueueDraftWrite(userId, async () => {
+            if (generation !== persistGeneration) {
+              return;
+            }
+            await rewriteDraftForAccountBoundary({
+              userId,
+              reconcileRetained: departing.has(userId),
+              drafts,
+              generation,
+            });
+          })
+        )
       );
     } catch (error) {
       captureTelemetry({
@@ -796,7 +1030,15 @@ export function __resetSharePayloadStoreForTests(): void {
   checkFileExists = defaultFileExists;
   sharePersistUserId = null;
   shareAccountScopeRevision = 0;
+  persistGeneration += 1;
+  persistRequested = 0;
+  persistCompleted = 0;
+  persistLoop = null;
+  persistWaiters.length = 0;
   persistDirtyAccounts.clear();
+  persistPendingRemovals.clear();
+  draftWriteQueues.clear();
+  draftWriteSequence = 0;
   invalidateAllPendingClears();
 }
 

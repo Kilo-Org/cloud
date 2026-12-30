@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   __resetSharePayloadStoreForTests,
+  clearAccountStagedSharePayloads,
   putSharePayload,
   restoreSharePayload,
   setSharePersistUserId,
@@ -573,6 +574,36 @@ describe('share navigation durable persistence', () => {
     const restore = restoreShareNavigation('userA');
     clearAccountStagedShareNavigation();
     setSharePersistUserId('userB');
+    await restore;
+
+    expect(takePendingShareNavigation()).toBeNull();
+  });
+
+  it('stops restoring when an account boundary crosses during the read', async () => {
+    setSharePersistUserId('userA');
+    saveDraft('userA', SHARE_NAV_DRAFT_KEY, [
+      { href: '/(app)/pr-review/acme/repo/42', shareId: null },
+    ]);
+    await flushDraft('userA', SHARE_NAV_DRAFT_KEY);
+
+    const armedRead = kvMock.getItem.getMockImplementation();
+    const readHeld = Promise.withResolvers<boolean>();
+    let holdNextRead = true;
+    kvMock.getItem.mockImplementation(async (scope, k) => {
+      if (holdNextRead) {
+        holdNextRead = false;
+        await readHeld.promise;
+      }
+      return armedRead?.(scope, k) ?? null;
+    });
+    const readsBefore = kvMock.getItem.mock.calls.length;
+
+    const restore = restoreShareNavigation('userA');
+    await vi.waitFor(() => {
+      expect(kvMock.getItem.mock.calls.length).toBeGreaterThan(readsBefore);
+    });
+    clearAccountStagedSharePayloads();
+    readHeld.resolve(true);
     await restore;
 
     expect(takePendingShareNavigation()).toBeNull();

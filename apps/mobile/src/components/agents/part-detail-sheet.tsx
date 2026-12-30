@@ -24,10 +24,11 @@ import {
   shouldCenterPartDetail,
 } from './part-detail-model';
 import { isPartStreaming, isReasoningPart, isToolPart } from './part-types';
+import { resolveReadFileDisplay } from './read-tool-markdown';
 import { useToolCardImageUri } from './tool-card-image-cache';
 import { ToolDetailNotice, ToolPartDetailBoundary } from './tool-part-detail-boundary';
 import { ToolPartDetailBody } from './tool-part-detail-body';
-import { buildResultRowsModel, type ResultRowsKind } from './tool-list-model';
+import { buildResultRowsModel, buildTodoListModel, type ResultRowsKind } from './tool-list-model';
 import { useIsUntrustedTranscript } from './untrusted-transcript-context';
 import { usePartDetailAutoScroll } from './use-part-detail-auto-scroll';
 import { VanishedPartState } from './vanished-part-state';
@@ -240,22 +241,62 @@ function PartDetailSheetBody({
   onImageError: (partId: string, uri: string) => void;
   autoFollow: ReturnType<typeof usePartDetailAutoScroll>;
 }>) {
-  const resultKind: ResultRowsKind | null =
-    isToolPart(part) && (part.tool === 'glob' || part.tool === 'grep' || part.tool === 'list')
-      ? part.tool
-      : null;
-  const resultOutput =
-    isToolPart(part) && part.state.status === 'completed' ? part.state.output : undefined;
+  const toolPart = isToolPart(part) ? part : null;
+  let resultKind: ResultRowsKind | null = null;
+  if (
+    toolPart &&
+    (toolPart.tool === 'glob' || toolPart.tool === 'grep' || toolPart.tool === 'list')
+  ) {
+    resultKind = toolPart.tool;
+  }
+  const resultOutput = toolPart?.state.status === 'completed' ? toolPart.state.output : undefined;
   const resultModel = useMemo(
     () => (resultKind && resultOutput ? buildResultRowsModel(resultOutput, resultKind) : undefined),
     [resultKind, resultOutput]
+  );
+  const isReadTool = toolPart?.tool === 'read';
+  const readStatus = toolPart?.state.status;
+  const readOutput = toolPart?.state.status === 'completed' ? toolPart.state.output : undefined;
+  const readMetadata = toolPart?.state.status === 'completed' ? toolPart.state.metadata : undefined;
+  const readMetadataDisplay = readMetadata?.display;
+  const readDisplay = useMemo(
+    () => {
+      if (toolPart?.tool !== 'read') {
+        return undefined;
+      }
+      return resolveReadFileDisplay(toolPart) ?? null;
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- resolveReadFileDisplay reads only completed status, display metadata and output tracked here
+    [isReadTool, readStatus, readMetadataDisplay, readOutput]
+  );
+  const isTodoTool = toolPart?.tool === 'todoread' || toolPart?.tool === 'todowrite';
+  const todoStatus = toolPart?.state.status;
+  const todoMetadata =
+    toolPart && toolPart.state.status !== 'pending' ? toolPart.state.metadata : undefined;
+  const todoMetadataTodos = todoMetadata?.todos;
+  const todoInputTodos = toolPart?.state.input.todos;
+  const todoOutput = toolPart?.state.status === 'completed' ? toolPart.state.output : undefined;
+  const todoModel = useMemo(
+    () => {
+      if (toolPart?.tool !== 'todoread' && toolPart?.tool !== 'todowrite') {
+        return undefined;
+      }
+      return buildTodoListModel(toolPart);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- buildTodoListModel reads only status, metadata todos, input todos and completed output tracked here
+    [isTodoTool, todoStatus, todoMetadataTodos, todoInputTodos, todoOutput]
   );
   const attachmentUri = useToolCardImageUri(part.id, !untrusted);
   const imageFailed =
     failedImage !== null && failedImage.partId === part.id && failedImage.uri === attachmentUri;
   const centered =
     !previewed &&
-    shouldCenterPartDetail(part, attachmentUri !== undefined, { imageFailed, resultModel });
+    shouldCenterPartDetail(part, attachmentUri !== undefined, {
+      imageFailed,
+      resultModel,
+      readDisplay,
+      todoModel,
+    });
   const sheetContext = useMemo(
     () => ({ mode: textMode, track: trackMonoBlock }),
     [textMode, trackMonoBlock]
@@ -266,6 +307,8 @@ function PartDetailSheetBody({
         <ToolPartDetailBody
           part={part}
           resultModel={resultModel}
+          readDisplay={readDisplay}
+          todoModel={todoModel}
           imageFailed={imageFailed}
           onImageError={uri => {
             onImageError(part.id, uri);

@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { SelectableText } from '@/components/ui/selectable-text';
 
 import { MonoScrollBlock } from '../mono-scroll-block';
-import { buildTodoListModel } from '../tool-list-model';
+import { buildTodoListModel, type TodoListModel } from '../tool-list-model';
 import { ToolCardRow } from './tool-card-row';
 import { TodoTaskRows } from './todo-task-rows';
 import { ToolErrorText } from './tool-error-text';
@@ -18,11 +18,14 @@ import { ToolErrorText } from './tool-error-text';
  * when nothing parses, plus the error. Renders only inside the detail sheet —
  * attachments and the pending/running status line live in `ToolPartDetailBody`.
  */
-export function TodoToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
+export function TodoToolCardBody({
+  part,
+  todoModel: providedTodoModel,
+}: Readonly<{ part: ToolPart; todoModel?: TodoListModel | null }>) {
   const { t } = useTranslation();
   const output = part.state.status === 'completed' ? part.state.output : undefined;
   const error = part.state.status === 'error' ? part.state.error : undefined;
-  const todoModel = buildTodoListModel(part);
+  const todoModel = providedTodoModel !== undefined ? providedTodoModel : buildTodoListModel(part);
 
   return (
     <View className="gap-2">

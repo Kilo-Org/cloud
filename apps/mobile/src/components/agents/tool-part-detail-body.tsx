@@ -22,14 +22,26 @@ import {
   WebSearchToolCardBody,
   WriteToolCardBody,
 } from './tool-cards';
-import { type ResultRowsModel } from './tool-list-model';
+import { type ReadFileDisplay } from './read-tool-markdown';
+import { type ResultRowsModel, type TodoListModel } from './tool-list-model';
 import { resolveToolPresentationKind } from './tool-presentation';
 
-function renderToolBody(part: ToolPart, resultModel?: ResultRowsModel): React.ReactNode {
+function renderToolBody(
+  part: ToolPart,
+  {
+    resultModel,
+    readDisplay,
+    todoModel,
+  }: {
+    resultModel?: ResultRowsModel;
+    readDisplay?: ReadFileDisplay | null;
+    todoModel?: TodoListModel | null;
+  }
+): React.ReactNode {
   const kind = resolveToolPresentationKind(part.tool);
   switch (kind) {
     case 'read': {
-      return <ReadToolCardBody part={part} />;
+      return <ReadToolCardBody part={part} readDisplay={readDisplay} />;
     }
     case 'edit': {
       return <EditToolCardBody part={part} />;
@@ -56,7 +68,7 @@ function renderToolBody(part: ToolPart, resultModel?: ResultRowsModel): React.Re
       return <PatchToolCardBody part={part} />;
     }
     case 'todo': {
-      return <TodoToolCardBody part={part} />;
+      return <TodoToolCardBody part={part} todoModel={todoModel} />;
     }
     case 'task': {
       return <TaskToolCardBody part={part} />;
@@ -78,11 +90,15 @@ function renderToolBody(part: ToolPart, resultModel?: ResultRowsModel): React.Re
 export function ToolPartDetailBody({
   part,
   resultModel,
+  readDisplay,
+  todoModel,
   imageFailed,
   onImageError,
 }: Readonly<{
   part: ToolPart;
   resultModel?: ResultRowsModel;
+  readDisplay?: ReadFileDisplay | null;
+  todoModel?: TodoListModel | null;
   imageFailed?: boolean;
   onImageError?: (uri: string) => void;
 }>) {
@@ -105,7 +121,7 @@ export function ToolPartDetailBody({
         />
       ) : null}
       {getToolFileAttachments(part).length > 0 ? <ToolCardFileAttachments part={part} /> : null}
-      {renderToolBody(part, resultModel)}
+      {renderToolBody(part, { resultModel, readDisplay, todoModel })}
     </View>
   );
 }

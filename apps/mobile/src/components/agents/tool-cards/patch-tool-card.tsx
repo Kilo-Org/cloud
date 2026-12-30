@@ -9,6 +9,7 @@ import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 import { Text } from '@/components/ui/text';
 import { markerPatchFilePaths } from '../tool-patch-marker-paths';
 import { buildToolPatchModel } from '../tool-patch-model';
+import { toolInputFields } from '../tool-input-fields';
 import { ToolPatchPreview } from '../tool-patch-preview';
 import { GenericToolCardBody } from './generic-tool-card';
 import { ToolCardRow } from './tool-card-row';
@@ -35,11 +36,23 @@ const PATCH_FALLBACK_CHARACTER_CAP = 100_000;
  * `GenericToolCardBody`.
  */
 export function PatchToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
-  const diffModel = useMemo(() => buildToolPatchModel(part), [part]);
-  const marker = useMemo(() => readToolDetailMarker(part), [part]);
-  const markerPaths = markerPatchFilePaths(part) ?? [];
-  const inputTruncated =
-    marker?.omitted.some(path => path === 'input' || path.startsWith('input.')) ?? false;
+  const isPatchTool = part.tool === 'patch' || part.tool === 'apply_patch';
+  const input = part.state.input;
+  const patchText = useMemo(
+    () => {
+      if (!isPatchTool) {
+        return '';
+      }
+      return toolInputFields(part).patchText ?? '';
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- toolInputFields reads only the part input tracked here
+    [isPatchTool, input]
+  );
+  const diffModel = useMemo(
+    () => buildToolPatchModel(part, patchText),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- buildToolPatchModel reads only the tool and patch text tracked here
+    [part.tool, patchText]
+  );
 
   if (diffModel) {
     const error = part.state.status === 'error' ? part.state.error : undefined;
@@ -50,6 +63,11 @@ export function PatchToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
       </View>
     );
   }
+
+  const marker = readToolDetailMarker(part);
+  const markerPaths = markerPatchFilePaths(part, patchText) ?? [];
+  const inputTruncated =
+    marker?.omitted.some(path => path === 'input' || path.startsWith('input.')) ?? false;
 
   if (markerPaths.length > 0) {
     const error = part.state.status === 'error' ? part.state.error : undefined;

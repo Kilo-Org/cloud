@@ -22,12 +22,29 @@ import { PartDetailSheet } from './part-detail-sheet';
 import { PartDetailSheetHost } from './part-detail-sheet-host';
 import { useOpenPartDetail } from './open-part-detail-context';
 import { setConfig } from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
+import type * as ReadToolMarkdownModule from './read-tool-markdown';
+import type * as ToolListModelModule from './tool-list-model';
 
 const { requestMock, readMock, writeMock } = vi.hoisted(() => ({
   requestMock: vi.fn(),
   readMock: vi.fn(),
   writeMock: vi.fn(),
 }));
+
+const { buildTodoListModelSpy, resolveReadFileDisplaySpy } = vi.hoisted(() => ({
+  buildTodoListModelSpy: vi.fn(),
+  resolveReadFileDisplaySpy: vi.fn(),
+}));
+vi.mock('./tool-list-model', async importOriginal => {
+  const actual = await importOriginal<typeof ToolListModelModule>();
+  buildTodoListModelSpy.mockImplementation(actual.buildTodoListModel);
+  return { ...actual, buildTodoListModel: buildTodoListModelSpy };
+});
+vi.mock('./read-tool-markdown', async importOriginal => {
+  const actual = await importOriginal<typeof ReadToolMarkdownModule>();
+  resolveReadFileDisplaySpy.mockImplementation(actual.resolveReadFileDisplay);
+  return { ...actual, resolveReadFileDisplay: resolveReadFileDisplaySpy };
+});
 
 vi.mock('@/lib/tool-summary-translation/tool-summary-translation-client', () => ({
   requestToolSummaryTranslations: requestMock,
@@ -771,6 +788,120 @@ describe('PartDetailSheet auto-follow', () => {
     });
     expect(scrollToEnd).toHaveBeenCalled();
 
+    await unmount(renderer);
+  });
+});
+
+describe('PartDetailSheet shared projection models', () => {
+  it('builds the todo model once per update and reuses it across unrelated renders', async () => {
+    buildTodoListModelSpy.mockClear();
+    const todos = [{ content: 'Task one', status: 'pending' }];
+    const completedState: Extract<ToolPart['state'], { status: 'completed' }> = {
+      status: 'completed',
+      input: {},
+      output: '',
+      title: 'todoread',
+      metadata: { todos },
+      time: { start: 1, end: 2 },
+    };
+    const part: ToolPart = {
+      id: 'todo-live-1',
+      sessionID: 's1',
+      messageID: 'm1',
+      type: 'tool',
+      callID: 'call-todo-live',
+      tool: 'todoread',
+      state: completedState,
+    };
+    const renderer = await mountSheet(part);
+    expect(buildTodoListModelSpy).toHaveBeenCalledTimes(1);
+
+    const unrelated: ToolPart = {
+      ...part,
+      id: 'todo-live-2',
+      state: { ...completedState, time: { start: 2, end: 3 } },
+    };
+    await act(async () => {
+      await Promise.resolve();
+      renderer.update(sheetElement(unrelated));
+    });
+    expect(buildTodoListModelSpy).toHaveBeenCalledTimes(1);
+
+    const changed: ToolPart = {
+      ...unrelated,
+      state: {
+        ...completedState,
+        metadata: { todos: [{ content: 'Task two', status: 'pending' }] },
+      },
+    };
+    await act(async () => {
+      await Promise.resolve();
+      renderer.update(sheetElement(changed));
+    });
+    expect(buildTodoListModelSpy).toHaveBeenCalledTimes(2);
+    await unmount(renderer);
+  });
+
+  it('resolves the read display once per update and shares it with centering and the body', async () => {
+    resolveReadFileDisplaySpy.mockClear();
+    const display = {
+      type: 'file',
+      path: '/repo/README.md',
+      text: '# Title',
+      lineStart: 1,
+      lineEnd: 1,
+      totalLines: 1,
+    };
+    const completedState: Extract<ToolPart['state'], { status: 'completed' }> = {
+      status: 'completed',
+      input: { filePath: 'README.md' },
+      output: '',
+      title: 'read',
+      metadata: { display },
+      time: { start: 1, end: 2 },
+    };
+    const part: ToolPart = {
+      id: 'read-live-1',
+      sessionID: 's1',
+      messageID: 'm1',
+      type: 'tool',
+      callID: 'call-read-live',
+      tool: 'read',
+      state: completedState,
+    };
+    const renderer = await mountSheet(part);
+    expect(resolveReadFileDisplaySpy).toHaveBeenCalledTimes(1);
+
+    const unrelated: ToolPart = {
+      ...part,
+      id: 'read-live-2',
+      state: { ...completedState, time: { start: 2, end: 3 } },
+    };
+    await act(async () => {
+      await Promise.resolve();
+      renderer.update(sheetElement(unrelated));
+    });
+    expect(resolveReadFileDisplaySpy).toHaveBeenCalledTimes(1);
+
+    const changed: ToolPart = {
+      ...unrelated,
+      state: {
+        ...completedState,
+        metadata: {
+          display: {
+            ...display,
+            text: '# Changed',
+            lineEnd: 1,
+            totalLines: 2,
+          },
+        },
+      },
+    };
+    await act(async () => {
+      await Promise.resolve();
+      renderer.update(sheetElement(changed));
+    });
+    expect(resolveReadFileDisplaySpy).toHaveBeenCalledTimes(2);
     await unmount(renderer);
   });
 });

@@ -216,6 +216,36 @@ describe('ToolPartDetailBody routing', () => {
     expect((bodies[0] as { props: { resultModel?: unknown } }).props.resultModel).toBe(resultModel);
   });
 
+  it('forwards a shared read display and todo model to their bodies including cached nulls', () => {
+    const readDisplay = {
+      path: 'src/main.ts',
+      text: 'const x = 1;',
+      lineStart: 1,
+      lineEnd: 1,
+      totalLines: 1,
+      truncated: false,
+    };
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const readRoot = ToolPartDetailBody({
+      part: makeToolPart('read', completedState),
+      readDisplay,
+    });
+    const readBodies = findByType(readRoot, ReadToolCardBody);
+    expect(readBodies).toHaveLength(1);
+    const readProps = readBodies[0]?.props as { readDisplay?: unknown } | undefined;
+    expect(readProps?.readDisplay).toBe(readDisplay);
+
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const todoRoot = ToolPartDetailBody({
+      part: makeToolPart('todoread', completedState),
+      todoModel: null,
+    });
+    const todoBodies = findByType(todoRoot, TodoToolCardBody);
+    expect(todoBodies).toHaveLength(1);
+    const todoProps = todoBodies[0]?.props as { todoModel?: unknown } | undefined;
+    expect(todoProps?.todoModel).toBeNull();
+  });
+
   it('routes unknown tools to the generic body', () => {
     // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
     const root = ToolPartDetailBody({ part: makeToolPart('some-new-tool', completedState) });

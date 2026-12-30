@@ -24,6 +24,8 @@ import {
 import { eq, inArray } from 'drizzle-orm';
 import { setAdminActionSinkForTest } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { extractRepoNameFromUrl } from '@/routers/admin/oss-sponsorship-router';
+import { getProfileRedirectPath } from '@/lib/user/profile-redirect-path';
+import { clearProfileRedirectPathCache } from '@kilocode/web-shared/lib/organizations/profile-redirect-path-cache';
 
 jest.mock('@kilocode/web-shared/lib/email', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/email'),
@@ -304,6 +306,8 @@ describe('OSS sponsorship router', () => {
     const caller = await createStaffCaller(true);
     const owner = await insertTestUser();
     const row = ossOrgRow({ email: owner.google_user_email });
+    clearProfileRedirectPathCache();
+    expect(await getProfileRedirectPath(owner)).toBe('/profile');
     let organizationCommittedDuringEmail: boolean | null = null;
     existingUserMock.mockImplementation(async args => {
       const rows = await db
@@ -319,6 +323,7 @@ describe('OSS sponsorship router', () => {
       const [result] = await caller.processOssCsv([row]);
       expect(result).toMatchObject({ success: true, orgId: expect.any(String) });
       orgId = result.orgId;
+      expect(await getProfileRedirectPath(owner)).toBe(`/organizations/${orgId}`);
       expect(organizationCommittedDuringEmail).toBe(true);
       expect(existingUserMock).toHaveBeenCalledTimes(1);
       expect(newUserMock).not.toHaveBeenCalled();

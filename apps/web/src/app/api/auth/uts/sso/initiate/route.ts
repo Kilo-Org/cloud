@@ -1,6 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { KILO_WEB_SSO_INITIATE_PATH } from '@kilocode/uts-contracts';
 import {
   browserProblemResponse,
   browserSessionResponse,
@@ -30,7 +31,7 @@ import { registerSignupJa4 } from '@kilocode/web-shared/lib/uts-bff/signup-ja4';
 import { isUtsBrowserStartRateLimited } from '@/lib/auth/uts-browser-start-rate-limit';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 
-const ROUTE = '/api/auth/uts/sso/initiate';
+const ROUTE = KILO_WEB_SSO_INITIATE_PATH;
 const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 
 type InitiateOperation =
@@ -154,7 +155,7 @@ function startRateLimited(
 
 export async function GET(request: NextRequest): Promise<Response> {
   const setup = browserSessionSetup();
-  const retryHref = `/api/auth/uts/sso/initiate${request.nextUrl.search}`;
+  const retryHref = `${KILO_WEB_SSO_INITIATE_PATH}${request.nextUrl.search}`;
   // No UTS browser sign-in in this deployment (off, or an emergency rollback): the app's
   // Enterprise SSO page signs the employee in, on the canonical app origin (never the Host).
   if (setup === null) return signInPage(null);

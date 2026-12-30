@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { NextRequest } from 'next/server';
 import { captureException } from '@sentry/nextjs';
+import { KILO_WEB_CALLBACK_PATH } from '@kilocode/uts-contracts';
 import {
   browserProblemResponse,
   browserSessionResponse,
@@ -33,7 +34,7 @@ import {
   prepareBrowserSessionRetirement,
   reconcileBrowserSessionRetirements,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-retirement';
-const ROUTE = '/api/auth/uts/callback';
+const ROUTE = KILO_WEB_CALLBACK_PATH;
 
 type CallbackOperation =
   | 'complete_sign_in'

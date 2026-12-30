@@ -442,10 +442,13 @@ describe('proxy CSP on self-contained UTS HTML routes', () => {
     '/api/%61uth/pending-link/complete',
     '/api/auth/uts/start',
     '/api/auth/uts/start/',
+    '/api/auth/uts/reset-browser',
+    '/api/auth/uts/reset-browser/',
     '/api/auth/uts/callback',
     '/api/auth/uts/callback/',
     '/api/auth/uts/sso/initiate',
     '/api/auth/uts/sso/initiate/',
+    '/api/auth/uts/reset-browser///',
     '/pages-auth',
     '/pages-auth/',
     '/kfactory-auth',
@@ -456,6 +459,7 @@ describe('proxy CSP on self-contained UTS HTML routes', () => {
     '/api/auth/%63allback/google',
     '/api/%61uth/callback/google',
     '/api/%61uth/uts/start',
+    '/api/%61uth/uts/reset-browser',
     '/pages-%61uth',
   ])('skips generic CSP, X-Frame-Options and Referrer-Policy on %s', async pathname => {
     const response = await run(pathname);

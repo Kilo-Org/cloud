@@ -51,11 +51,14 @@ export async function GET(request: Request) {
   });
 
   try {
-    // Execute cleanup - mark analyses running for more than 30 minutes as failed
-    const cleanedCount = await cleanupStaleAnalyses(30);
-    // Reap start reservations left pending with no queue row (stale admissions)
-    const reapedReservations = await cleanupStaleStartReservations(10);
-    const grantRevocations = await drainPendingWorkGrantRevocations();
+    // Run independent cleanup tasks concurrently
+    const [cleanedCount, reapedReservations, grantRevocations] = await Promise.all([
+      // Mark analyses running for more than 30 minutes as failed
+      cleanupStaleAnalyses(30),
+      // Reap start reservations left pending with no queue row (stale admissions)
+      cleanupStaleStartReservations(10),
+      drainPendingWorkGrantRevocations(),
+    ]);
     if (grantRevocations.failedGrants > 0) {
       warn('Could not finish unattended automation revocation', grantRevocations);
     }

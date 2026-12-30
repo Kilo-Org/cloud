@@ -14,7 +14,7 @@ export type ReadFileDisplay = {
 };
 
 export type MarkdownBody = {
-  /** Full markdown for the sheet body, code fences balanced. */
+  /** Raw markdown for the sheet body; ReadMarkdownBody balances fences after capping. */
   text: string;
   /** e.g. 'lines 201–400 of 1,450'. Undefined for a complete, untruncated read. */
   footer: string | undefined;
@@ -303,7 +303,7 @@ export function resolveMarkdownBody(part: ToolPart): MarkdownBody | undefined {
     return undefined;
   }
 
-  return { text: balanceCodeFences(display.text), footer: buildFooter(display) };
+  return { text: display.text, footer: buildFooter(display) };
 }
 
 export function resolveReadCodeBody(part: ToolPart): ReadCodeBody | undefined {

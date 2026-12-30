@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
@@ -8,6 +9,26 @@ import { ChatMarkdownText } from './chat-markdown-text';
 import { prepareMonoScrollContent, READ_CODE_CHARACTER_CAP } from './mono-scroll-block-model';
 import { balanceCodeFences, type MarkdownBody } from './read-tool-markdown';
 
+export type PreparedReadMarkdown = {
+  displayText: string;
+  isTruncated: boolean;
+  value: string;
+};
+
+/**
+ * Capped display text and balanced fences for a markdown body. Fence balancing
+ * runs on the capped display text so oversized reads never scan the full
+ * pre-truncation file.
+ */
+export function prepareReadMarkdownBody(text: string): PreparedReadMarkdown {
+  const { displayText, isTruncated } = prepareMonoScrollContent(text, READ_CODE_CHARACTER_CAP);
+  return {
+    displayText,
+    isTruncated,
+    value: balanceCodeFences(displayText),
+  };
+}
+
 /**
  * Markdown body of a read or write tool part, rendered directly in the detail
  * sheet. The sheet scrolls, so the file renders here with no nested full-screen
@@ -17,6 +38,9 @@ import { balanceCodeFences, type MarkdownBody } from './read-tool-markdown';
 export function ReadMarkdownBody({ body }: Readonly<{ body: MarkdownBody }>) {
   const textSelectable = useTranscriptTextSelectable();
   const { t } = useTranslation();
+  // Re-renders that only change translation, selection, footer, or parent
+  // props reuse the capped prefix and balanced fences for unchanged text.
+  const { isTruncated, value } = useMemo(() => prepareReadMarkdownBody(body.text), [body.text]);
 
   if (body.text === '') {
     return (
@@ -24,15 +48,9 @@ export function ReadMarkdownBody({ body }: Readonly<{ body: MarkdownBody }>) {
     );
   }
 
-  const { displayText, isTruncated } = prepareMonoScrollContent(body.text, READ_CODE_CHARACTER_CAP);
-
   return (
     <View className="gap-1">
-      <ChatMarkdownText
-        // A cut inside a fence would draw everything after it as code.
-        value={isTruncated ? balanceCodeFences(displayText) : displayText}
-        selectable={textSelectable}
-      />
+      <ChatMarkdownText value={value} selectable={textSelectable} />
       {isTruncated ? (
         <Text
           accessibilityLabel={t('common.contentTruncated')}

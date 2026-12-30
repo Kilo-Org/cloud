@@ -349,7 +349,24 @@ describe('resolveMarkdownBody', () => {
       },
     });
     const body = resolveMarkdownBody(part);
-    expect(body?.text).toBe(balanceCodeFences(longText));
+    expect(body?.text).toBe(longText);
+  });
+
+  it('returns raw display text without balancing fences or scanning the full document', () => {
+    const raw = `\`\`\`ts\n${'const value = 1;\n'.repeat(4_000)}`;
+    const part = makeCompletedPart({
+      metadata: {
+        display: {
+          type: 'file',
+          path: '/repo/RAW.md',
+          text: raw,
+          lineStart: 1,
+          lineEnd: 4_001,
+          totalLines: 4_001,
+        },
+      },
+    });
+    expect(resolveMarkdownBody(part)?.text).toBe(raw);
   });
 
   it('returns empty text for an empty file display', () => {

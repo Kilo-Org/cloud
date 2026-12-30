@@ -137,7 +137,7 @@ export const STS_GITHUB_APP_RELAY = {
 
 /** The full public URL STS calls on `services/github-app-relay` for a relay public origin. */
 export function stsGithubAppRelayUrl(publicOrigin: string): string {
-  return `${publicOrigin}${STS_GITHUB_APP_RELAY.prefix}`;
+  return `${new URL(publicOrigin).origin}${STS_GITHUB_APP_RELAY.prefix}`;
 }
 
 /** https://docs.github.com/en/rest */

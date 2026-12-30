@@ -971,6 +971,36 @@ describe('collectSystemSearchDocuments', () => {
     expect(second.observedSources.has('sessions:personal')).toBe(false);
   });
 
+  it('does not cache a query memo whose first decode throws', async () => {
+    const client = new QueryClient();
+    let decodeThrows = true;
+    const page = {
+      get cliSessions() {
+        if (decodeThrows) {
+          throw new Error('decode failed');
+        }
+        return [
+          {
+            session_id: 'sess-recovered',
+            title: 'Recovered session',
+            organization_id: null,
+            git_branch: null,
+          },
+        ];
+      },
+      nextCursor: null,
+    };
+    client.setQueryData(SESSION_LIST_KEY, { pages: [page] });
+
+    await expect(collectSystemSearchDocuments(client)).rejects.toThrow('decode failed');
+
+    // The failed decode must not leave a memo that later collections reuse as
+    // an empty answer; retrying the same payload decodes it again.
+    decodeThrows = false;
+    const recovered = await collectSystemSearchDocuments(client);
+    expect(recovered.documents.some(document => document.id.includes('sess-recovered'))).toBe(true);
+  });
+
   it('does not re-read retained findings pages when another page is appended', async () => {
     const client = new QueryClient();
     let retainedReads = 0;
@@ -1000,6 +1030,7 @@ describe('collectSystemSearchDocuments', () => {
     const retainedDocument = first.documents.find(document =>
       document.id.includes('finding-retained')
     );
+    expect(retainedDocument).toBeDefined();
 
     client.setQueryData(FINDINGS_KEY, {
       pages: [
@@ -1026,6 +1057,114 @@ describe('collectSystemSearchDocuments', () => {
     expect(second.documents.some(document => document.id.includes('finding-appended'))).toBe(true);
     // The cached per-page counts prove completeness without re-parsing page one.
     expect(second.observedSources.has('findings:personal')).toBe(true);
+  });
+
+  it('does not re-read retained GitHub inbox pages when another page is appended', async () => {
+    const client = new QueryClient();
+    let retainedReads = 0;
+    const retainedPage = {
+      get items() {
+        retainedReads += 1;
+        return [{ owner: 'octocat', repo: 'hello-world', number: 42, title: 'Retained PR' }];
+      },
+      get nextCursor() {
+        retainedReads += 1;
+        return 'page-2';
+      },
+    };
+    client.setQueryData(INBOX_KEY, { pages: [retainedPage] });
+
+    const first = await collectSystemSearchDocuments(client);
+    const readsAfterFirst = retainedReads;
+    expect(readsAfterFirst).toBeGreaterThan(0);
+    const retainedDocument = first.documents.find(
+      document => document.id === '/(app)/pr-review/octocat/hello-world/42'
+    );
+    expect(retainedDocument).toBeDefined();
+
+    client.setQueryData(INBOX_KEY, {
+      pages: [
+        retainedPage,
+        {
+          items: [{ owner: 'acme', repo: 'api', number: 7, title: 'Appended PR' }],
+          nextCursor: null,
+        },
+      ],
+    });
+    const second = await collectSystemSearchDocuments(client);
+
+    expect(retainedReads).toBe(readsAfterFirst);
+    expect(
+      second.documents.find(document => document.id === '/(app)/pr-review/octocat/hello-world/42')
+    ).toBe(retainedDocument);
+    expect(
+      second.documents.some(
+        document =>
+          document.id === '/(app)/pr-review/acme/api/7' && document.title === 'Appended PR'
+      )
+    ).toBe(true);
+  });
+
+  it('does not re-read retained provider inbox pages when another page is appended', async () => {
+    const client = new QueryClient();
+    let retainedReads = 0;
+    const retainedPage = {
+      get items() {
+        retainedReads += 1;
+        return [
+          {
+            ref: {
+              platform: 'gitlab',
+              projectPath: 'group/sub/repo',
+              mrIid: 12,
+              instanceHint: 'https://gitlab.example.com',
+            },
+            title: 'Retained MR',
+            author: null,
+            state: 'open',
+            draft: false,
+            updatedAt: '2026-07-01T00:00:00Z',
+          },
+        ];
+      },
+      get nextCursor() {
+        retainedReads += 1;
+        return 'page-2';
+      },
+    };
+    client.setQueryData(PROVIDER_INBOX_KEY, { pages: [retainedPage] });
+
+    const first = await collectSystemSearchDocuments(client);
+    const readsAfterFirst = retainedReads;
+    expect(readsAfterFirst).toBeGreaterThan(0);
+    const retainedDocument = first.documents.find(document => document.title === 'Retained MR');
+    expect(retainedDocument).toBeDefined();
+
+    client.setQueryData(PROVIDER_INBOX_KEY, {
+      pages: [
+        retainedPage,
+        {
+          items: [
+            {
+              ref: { platform: 'bitbucket', workspace: 'acme', repoSlug: 'web', prId: 7 },
+              title: 'Appended PR',
+              author: null,
+              state: 'open',
+              draft: false,
+              updatedAt: '2026-07-02T00:00:00Z',
+            },
+          ],
+          nextCursor: null,
+        },
+      ],
+    });
+    const second = await collectSystemSearchDocuments(client);
+
+    expect(retainedReads).toBe(readsAfterFirst);
+    expect(second.documents.find(document => document.title === 'Retained MR')).toBe(
+      retainedDocument
+    );
+    expect(second.documents.some(document => document.title === 'Appended PR')).toBe(true);
   });
 
   it('drops per-page caches when a query leaves the cache', async () => {

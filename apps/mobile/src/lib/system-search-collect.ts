@@ -496,10 +496,13 @@ function collectOrReuse(
     return refreshQueryCollectionMemo(existing, query);
   }
   // A status or maxPages change invalidates the query-level memo (and its
-  // per-page caches) exactly as it invalidated the old outer memo.
+  // per-page caches) exactly as it invalidated the old outer memo. The memo is
+  // stored only after the decode succeeds, so a throwing decode leaves no
+  // stale entry behind for later collections to reuse.
   const memo = createQueryCollectionMemo(query);
-  collections.set(queryHash, memo);
-  return refreshQueryCollectionMemo(memo, query);
+  const refreshed = refreshQueryCollectionMemo(memo, query);
+  collections.set(queryHash, refreshed);
+  return refreshed;
 }
 
 function refreshQueryCollectionMemo(memo: QueryCollectionMemo, query: Query): QueryCollectionMemo {

@@ -5,13 +5,14 @@ import { isEmailBlacklistedByDomain } from '@kilocode/worker-utils/account-acces
 import { listBlacklistedDomains } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import { BLOCKED_REASON, blockableUserCondition } from '@/lib/abuse/block-blacklisted-domains';
 import { blockUsersAndCloseSockets, unblockedUserCondition } from '@/lib/user/block';
+import { isScriptDryRun } from '@/scripts/lib/dry-run';
 
 type UnblockedUser = {
   id: string;
   google_user_email: string;
 };
 
-const isDryRun = !process.argv.includes('--run-actually');
+const isDryRun = isScriptDryRun(process.argv, '--run-actually');
 
 async function backfillDomainBlockedUsers() {
   console.log('Starting backfill of domain-blocked users...');

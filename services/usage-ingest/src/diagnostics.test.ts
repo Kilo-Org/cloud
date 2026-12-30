@@ -226,7 +226,10 @@ it('logs entry before writer completion, retains batch/message identity and only
     return response.promise;
   });
   vi.stubGlobal('fetch', fetch);
-  const messages = [message(), { ...message(), id: 'synthetic-message-2' }];
+  const messages = [
+    { ...message(), id: 'queue-0' },
+    { ...message(), id: 'synthetic-message-2' },
+  ];
   const work = worker.queue(
     {
       queue: 'usage-eu',
@@ -243,25 +246,23 @@ it('logs entry before writer completion, retains batch/message identity and only
     expect(msg.ack).not.toHaveBeenCalled();
     expect(msg.retry).not.toHaveBeenCalled();
   }
-  expect(logsAtFetchEntry).toEqual(
-    messages.map(msg =>
-      expect.objectContaining({
-        event: 'usage_ingest_handler_entry',
-        queue: 'usage-eu',
-        batch_id: expect.any(String),
-        batch_size: 2,
-        handler_entry_at_ms: 1000,
-        message_start_at_ms: 1000,
-        message_timestamp_ms: 100,
-        queue_message_id: msg.id,
-        delivery_attempts: 2,
-        event_created_at_ms: Date.parse(usage.core.created_at),
-        usage_id: usage.core.id,
-        queue_backlog_count: 9,
-        queue_backlog_bytes: 300,
-      })
-    )
-  );
+  expect(logsAtFetchEntry).toEqual([
+    expect.objectContaining({
+      event: 'usage_ingest_handler_entry',
+      queue: 'usage-eu',
+      batch_id: expect.any(String),
+      batch_size: 2,
+      handler_entry_at_ms: 1000,
+      message_start_at_ms: 1000,
+      message_timestamp_ms: 100,
+      queue_message_id: messages[0].id,
+      delivery_attempts: 2,
+      event_created_at_ms: Date.parse(usage.core.created_at),
+      usage_id: usage.core.id,
+      queue_backlog_count: 9,
+      queue_backlog_bytes: 300,
+    }),
+  ]);
   response.resolve(
     Response.json({
       results: [0, 1].map(() => ({
@@ -285,7 +286,11 @@ it('logs entry before writer completion, retains batch/message identity and only
   expect(firstFetch).toBeLessThan(firstAck);
   expect(firstAck).toBeLessThan(secondAck);
   expect(new Set(logs().map(log => log.batch_id)).size).toBe(1);
-  expect(logs().filter(log => log.event === 'usage_ingest_processing')).toHaveLength(2);
+  expect(
+    logs()
+      .filter(log => log.event === 'usage_ingest_processing')
+      .map(log => log.queue_message_id)
+  ).toEqual(messages.map(msg => msg.id));
   for (const log of logs()) expect(log.queue).toBe('usage-eu');
   const serialized = JSON.stringify(logs());
   for (const value of [

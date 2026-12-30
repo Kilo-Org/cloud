@@ -249,22 +249,24 @@ async function processQueue(
       const extracted = extractQueueTraceContext(message.body);
       const trace = extracted.trace;
       const parsed = parseQueuedUsage(extracted.body);
-      logSafely('info', () => ({
-        event: 'usage_ingest_handler_entry',
-        queue: batch.queue,
-        batch_id: batchId,
-        ...diagnostics,
-        ...(trace === undefined ? {} : { trace_id: trace.traceId }),
-        message_start_at_ms: Date.now(),
-        queue_message_id: message.id,
-        message_timestamp_ms: message.timestamp.getTime(),
-        delivery_attempts: message.attempts,
-        ...usageIdentity(parsed, usage => ({
-          usage_id: usage.core.id,
-          event_created_at_ms: Date.parse(usage.core.created_at),
-        })),
-        ...queueMetrics(batch),
-      }));
+      if (sampleDelivery(message.id, message.attempts)) {
+        logSafely('info', () => ({
+          event: 'usage_ingest_handler_entry',
+          queue: batch.queue,
+          batch_id: batchId,
+          ...diagnostics,
+          ...(trace === undefined ? {} : { trace_id: trace.traceId }),
+          message_start_at_ms: Date.now(),
+          queue_message_id: message.id,
+          message_timestamp_ms: message.timestamp.getTime(),
+          delivery_attempts: message.attempts,
+          ...usageIdentity(parsed, usage => ({
+            usage_id: usage.core.id,
+            event_created_at_ms: Date.parse(usage.core.created_at),
+          })),
+          ...queueMetrics(batch),
+        }));
+      }
       const plan: MessagePlan = {
         id: order,
         message,

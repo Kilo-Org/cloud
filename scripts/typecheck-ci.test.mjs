@@ -1231,12 +1231,6 @@ test('the required CI check runs the scoped webhook execution callback fixtures'
 
 for (const [file, name, command, condition] of [
   ['ci.yml', 'typecheck-groups', 'scripts/typecheck-all.sh --group "$GROUP"'],
-  [
-    'ci.yml',
-    'trpc-checks',
-    'scripts/typecheck-all.sh --group trpc',
-    "steps.plan.outputs.any == 'true'",
-  ],
   ['ci.yml', 'harness-sdk', 'pnpm --filter @kilocode/harness-sdk check:ci'],
   [
     'ci.yml',
@@ -2380,6 +2374,11 @@ test('one trpc-checks job builds the declarations once and runs typecheck and li
     'the install links the declaration, extension, mobile and harness SDK closures'
   );
   assert.equal(installs[0].if, "steps.plan.outputs.any == 'true'");
+  assert.equal(
+    job.steps.some(step => step.uses === pluginCacheAction),
+    false,
+    'trpc-checks runs no ttsc directly; the harness SDK action restores its own compiler plugins'
+  );
 
   const installIndex = job.steps.indexOf(installs[0]);
   const actionIndex = job.steps.findIndex(step => step.uses === trpcAction);
@@ -2655,7 +2654,7 @@ test('the extension changes job carries no unused dependency-input install', () 
 // reading another workspace widens the filter; it does not restore the full
 // install, and the shard count and the test step stay as they are.
 const webTestInstall =
-  "pnpm install --frozen-lockfile --filter 'web...' --filter 'ai-gateway...' --filter kilocode-monorepo";
+  "pnpm install --frozen-lockfile --ignore-scripts --filter 'web...' --filter 'ai-gateway...' --filter kilocode-monorepo";
 
 test('web-test starts from a Jest test-only file, not any web test-only package', () => {
   assert.equal(
@@ -2717,7 +2716,7 @@ test('the web-test shards install the closure their Jest suite reads', () => {
 // part that starts reading another workspace widens the filter; it does not
 // restore the recursive workspace install.
 const cloudAgentNextInstall = [
-  'pnpm install --frozen-lockfile',
+  'pnpm install --frozen-lockfile --ignore-scripts',
   "--filter 'cloud-agent-next...'",
   "--filter '@kilocode/cloud-agent-wrapper...'",
   "--filter 'notifications...'",
@@ -2849,6 +2848,77 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
     job['runs-on'],
     "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
   );
+});
+
+test('test installs skip lifecycle scripts while kilo-extension keeps its postinstall', () => {
+  const installOf = name => ciJobs[name].steps.find(step => step.name === 'Install dependencies');
+  assert.equal(installOf('web-test').run, webTestInstall, 'the web shards skip lifecycle scripts');
+  assert.equal(
+    installOf('cloud-agent-next').run,
+    cloudAgentNextInstall,
+    'the cloud agent parts skip lifecycle scripts'
+  );
+  assert.match(
+    installOf('test-scripts-db').run,
+    /pnpm install --frozen-lockfile --ignore-scripts "\$\{args\[@\]\}"/,
+    'the database suites skip lifecycle scripts'
+  );
+  assert.equal(
+    installOf('dependency-cycle-check').run,
+    'pnpm install --frozen-lockfile --ignore-scripts --filter kilocode-monorepo',
+    'the cycle check installs only the root project without lifecycle scripts'
+  );
+  assert.equal(
+    ciJobs['dependency-cycle-check'].steps.find(step => step.name === 'Dependency cycle check').run,
+    'node scripts/check-web-dependency-cycles.mjs',
+    'the cycle check runs the script directly against the repository tree'
+  );
+  const workspaceInstall = installOf('workspace-tests');
+  assert.match(
+    workspaceInstall.run,
+    /if \[ "\$WORKSPACE" != "kilo-extension" \]; then\s+args\+=\(--ignore-scripts\)\s+fi/,
+    'every workspace row except kilo-extension skips lifecycle scripts'
+  );
+  assert.doesNotMatch(
+    workspaceInstall.run,
+    /pnpm install --frozen-lockfile --ignore-scripts/,
+    'kilo-extension keeps its postinstall: wxt prepare'
+  );
+  const packedInstall = ciJobs['workspace-tests'].steps.find(
+    step => step.name === 'Install packed dependencies'
+  );
+  assert.match(
+    packedInstall.run,
+    /pnpm install --frozen-lockfile --ignore-scripts "\$\{args\[@\]\}"/,
+    'packed rows skip lifecycle scripts'
+  );
+  assert.equal(
+    isPackable({
+      name: 'kilo-extension',
+      dir: 'apps/extension',
+      suite: 'shard-1',
+      runner: 'blacksmith-4vcpu-ubuntu-2404',
+    }),
+    false,
+    'kilo-extension is never packed, so packed installs never need its postinstall'
+  );
+});
+
+test('repo-guards runs the six guards with bounded concurrency', () => {
+  const step = ciJobs['repo-guards'].steps.find(
+    candidate => candidate.name === 'Run plugin and inventory guards'
+  );
+  assert.match(step.run, /\bnode --test --test-concurrency=3\b/);
+  for (const file of [
+    'scripts/verifier-inventory.test.mjs',
+    'scripts/firewall-rule-inventory.test.mjs',
+    'scripts/vercel-firewall-rules.test.mjs',
+    'scripts/pqc-crypto-guard.test.mjs',
+    'scripts/email-literal-guardrail.test.mjs',
+    'scripts/spend-writer-audit.test.mjs',
+  ]) {
+    assert.ok(step.run.includes(file), `repo-guards runs ${file}`);
+  }
 });
 
 const cloudAgentFullRows = [...CLOUD_AGENT_FULL_ROWS];
@@ -3495,6 +3565,16 @@ test('workspace-tests installs the workspace closure plus the root project', () 
   assert.equal(install.env.WORKSPACE, '${{ matrix.workspace.name }}');
   assert.match(install.run, /args=\(--filter "\$\{WORKSPACE\}\.\.\." --filter kilocode-monorepo\)/);
   assert.match(install.run, /pnpm install --frozen-lockfile "\$\{args\[@\]\}"/);
+  assert.match(
+    install.run,
+    /if \[ "\$WORKSPACE" != "kilo-extension" \]; then\s+args\+=\(--ignore-scripts\)\s+fi/,
+    'the workspace install skips lifecycle scripts except the extension postinstall'
+  );
+  assert.doesNotMatch(
+    install.run,
+    /pnpm install --frozen-lockfile --ignore-scripts/,
+    'kilo-extension keeps its postinstall: wxt prepare'
+  );
   for (const filter of [
     'auto-routing-benchmark...',
     'cloudflare-sts...',
@@ -3779,6 +3859,11 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   );
   const dbInstall = dbStep('Install dependencies');
   assert.equal(dbInstall.env.SUITE, '${{ matrix.suite }}');
+  assert.match(
+    dbInstall.run,
+    /pnpm install --frozen-lockfile --ignore-scripts "\$\{args\[@\]\}"/,
+    'the database suites install without workspace lifecycle scripts'
+  );
   for (const [suite, filters] of [
     [
       'container-usage',
@@ -8781,7 +8866,6 @@ test('Blacksmith executes the base step order for every job on hit and miss', ()
         'Restore lint check cache',
         'Plan tRPC checks',
         'Install dependencies',
-        'Restore compiler plugins',
         'Restore or build tRPC declarations',
         'Typecheck and lint (trpc)',
         'tRPC typecheck verified',
@@ -9935,6 +10019,7 @@ test('packed commands and install filters match the legacy workflow steps', () =
       'install',
       '--frozen-lockfile',
       ...installFiltersFor([name]).flatMap(f => ['--filter', f]),
+      ...(name === 'kilo-extension' ? [] : ['--ignore-scripts']),
     ];
     assert.deepEqual(legacy, expected, `install filters for ${name}`);
   }

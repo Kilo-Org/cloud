@@ -868,7 +868,7 @@ jobs:
           set -euo pipefail
           bash scripts/sync-plugin-shared.sh --check
           bash scripts/check-plugin-openclaw-pin.sh
-          node --test \
+          node --test --test-concurrency=3 \
             scripts/verifier-inventory.test.mjs \
             scripts/firewall-rule-inventory.test.mjs \
             scripts/vercel-firewall-rules.test.mjs \
@@ -1112,12 +1112,6 @@ jobs:
           --filter 'web...'
           --filter '@kilocode/harness-sdk...'
           --filter kilocode-monorepo
-
-      # The harness-sdk row of workspace-tests saves the compiled plugin; this
-      # group only reads it, so a skipped saver costs a compile, never a failure.
-      - name: Restore compiler plugins
-        if: steps.plan.outputs.any == 'true'
-        uses: ./.github/actions/ttsc-plugin-cache
 
       - name: Restore or build tRPC declarations
         if: steps.plan.outputs.any == 'true'
@@ -1961,7 +1955,7 @@ jobs:
       # shard stops linking the workspaces its Jest run never reads. Widen the
       # filter when a step here imports a workspace outside the closure.
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile --filter 'web...' --filter 'ai-gateway...' --filter kilocode-monorepo
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter 'web...' --filter 'ai-gateway...' --filter kilocode-monorepo
 
       - name: Run web tests
         env:
@@ -2271,7 +2265,7 @@ jobs:
               exit 1
               ;;
           esac
-          pnpm install --frozen-lockfile "${args[@]}"
+          pnpm install --frozen-lockfile --ignore-scripts "${args[@]}"
 
       - name: Run container usage Postgres tests
         if: matrix.suite == 'container-usage' && (needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_meter == 'true')
@@ -2375,14 +2369,15 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
-      # Only the web app's dependency closure and the root project are
-      # installed: the step below runs `--filter web`. Widen the filter when a
-      # step here imports a workspace outside the closure.
+      # Only the root project is installed: the check imports only node:* and
+      # root oxc-parser, walking web/workspace sources and treating direct
+      # node_modules imports as external leaves. Widen the filter when a step
+      # here imports a workspace package outside the root.
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile --filter 'web...' --filter kilocode-monorepo
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter kilocode-monorepo
 
       - name: Dependency cycle check
-        run: pnpm run web:dependency-cycle-check
+        run: node scripts/check-web-dependency-cycles.mjs
 
   # Required check. A skipped job (nothing relevant changed) passes; a failed
   # or cancelled job fails this one. ci-wiring may be skipped only when the
@@ -3013,7 +3008,7 @@ jobs:
       # imports a workspace outside these closures.
       - name: Install dependencies
         run: >-
-          pnpm install --frozen-lockfile
+          pnpm install --frozen-lockfile --ignore-scripts
           --filter 'cloud-agent-next...'
           --filter '@kilocode/cloud-agent-wrapper...'
           --filter 'notifications...'
@@ -4458,13 +4453,15 @@ jobs:
         with:
           baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
+      # Packed rows never include kilo-extension (pack-selected-tests isolates
+      # it), so no packed row runs its postinstall.
       - name: Install packed dependencies
         if: ${{ matrix.workspace.bin && steps.packed_prepare.outputs.install_required == 'true' }}
         env:
           INSTALL_FILTERS: ${{ steps.packed_prepare.outputs.install_filters }}
         run: |
           mapfile -t args < <(jq -r '.[] | ("--filter", .)' <<< "$INSTALL_FILTERS")
-          pnpm install --frozen-lockfile "${args[@]}"
+          pnpm install --frozen-lockfile --ignore-scripts "${args[@]}"
 
       - name: Run packed tests
         id: packed_run
@@ -4656,6 +4653,9 @@ jobs:
               args+=(--filter 'cloudflare-uts...')
               ;;
           esac
+          if [ "$WORKSPACE" != "kilo-extension" ]; then
+            args+=(--ignore-scripts)
+          fi
           pnpm install --frozen-lockfile "${args[@]}"
 
       # The harness SDK's own vitest run compiles the typia plugin through

@@ -323,13 +323,18 @@ export function entryRoutingStatus(
 }
 
 /**
- * True only while a row has an active benchmark (a pending or running variant)
- * that can finish without the owner clicking. Idle, failed, paused, and
- * unbenchmarked rows stay stable, so they must not keep the list polling.
+ * True while a pool has a live paid benchmark request or a row has an active
+ * benchmark (a pending or running variant) that can finish without the owner
+ * clicking. Idle, failed, paused, and unbenchmarked rows stay stable, so they
+ * must not keep the list polling.
  */
 export function hasUnsettledEntries(routers: CustomRouterSummary[]): boolean {
   for (let r = 0; r < routers.length; r++) {
-    const entries = routers[r].entries;
+    const router = routers[r];
+    // A preparing request has not enrolled its pairs yet, so the entries still
+    // look idle while the request advances its staging slices.
+    if (router.activeBenchmark != null) return true;
+    const entries = router.entries;
     for (let e = 0; e < entries.length; e++) {
       const variants = entries[e].variants;
       let active = false;

@@ -333,6 +333,20 @@ describe('hasUnsettledEntries', () => {
     expect(hasUnsettledEntries([router])).toBe(true);
   });
 
+  it('keeps polling while the pool has a preparing or active benchmark request', () => {
+    for (const status of ['preparing', 'active'] as const) {
+      const router = {
+        entries: [
+          entry({
+            variants: [{ variant: null, status: 'missing', failureReason: null, linked: false }],
+          }),
+        ],
+        activeBenchmark: { status },
+      } as Parameters<typeof hasUnsettledEntries>[0][number];
+      expect(hasUnsettledEntries([router])).toBe(true);
+    }
+  });
+
   it('stops polling for idle pools with missing, failed, or empty rows', () => {
     const router = {
       entries: [

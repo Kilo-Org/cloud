@@ -802,14 +802,19 @@ async function runSecurityLedgerSubmit(args: {
     intent: args.intent,
     operationKey: args.operationKey,
     resourceKey: args.resourceKey,
+    expectedIdentity: { intent: args.intent, resourceKey: args.resourceKey },
     taxonomy: 'reconcile-first',
     // While an `admitted` row holds this lease, same-key retries conflict.
     leaseSeconds: 120,
   });
 
   // A row stored in another organization scope belongs to a different
-  // operation, so it is refused before any outcome is honored.
-  if (admission.admission === 'organization_mismatch') {
+  // operation, so it is refused before any outcome is honored; a mismatched
+  // identity is likewise refused before admission could mutate its lease.
+  if (
+    admission.admission === 'organization_mismatch' ||
+    admission.admission === 'identity_mismatch'
+  ) {
     throw new TRPCError({ code: 'CONFLICT', message: OPERATION_KEY_REUSE_MISMATCH_MESSAGE });
   }
 

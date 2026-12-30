@@ -3467,6 +3467,7 @@ describe('githubPrReviewRouter PR operation ledger (P1-A-08c)', () => {
         intent: 'create_review_comment',
         operationKey: 'key-comment-1',
         resourceKey: commentResourceKey,
+        expectedIdentity: { intent: 'create_review_comment', resourceKey: commentResourceKey },
         taxonomy: 'reconcile-first',
         leaseSeconds: 120,
       })
@@ -3815,6 +3816,23 @@ describe('githubPrReviewRouter PR operation ledger (P1-A-08c)', () => {
     expect(t1Octokit.pulls.createReviewComment).not.toHaveBeenCalled();
     expect(mockSettleOperation).not.toHaveBeenCalled();
     expect(mockMarkReconcilePending).not.toHaveBeenCalled();
+  });
+
+  it('refuses an admission that reports a mismatched identity with no effect', async () => {
+    getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
+    mockAdmitOperation.mockResolvedValueOnce({
+      admission: 'identity_mismatch',
+      row: ledgerRow({ intent: 'merge', resource_key: mergeResourceKey }),
+    });
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+    const t1Octokit = buildOctokit('t1');
+
+    await expect(caller.createReviewComment(ledgerCommentInput)).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
+    });
+    expect(t1Octokit.pulls.createReviewComment).not.toHaveBeenCalled();
+    expect(mockSettleOperation).not.toHaveBeenCalled();
   });
 
   it('rejects operation-key reuse for a different request fingerprint under the same intent', async () => {
@@ -4237,6 +4255,31 @@ describe('githubPrReviewRouter PR operation ledger (P1-A-08c)', () => {
     );
   });
 
+  it('settles a no-delete ledger merge 404 as failed instead of reconcile-pending', async () => {
+    getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
+    mockAdmitOperation.mockResolvedValueOnce({
+      admission: 'admitted',
+      row: ledgerRow({ intent: 'merge', resource_key: noDeleteMergeResourceKey }),
+    });
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+    const t1Octokit = buildOctokit('t1');
+    t1Octokit.pulls.merge.mockRejectedValueOnce({
+      status: 404,
+      message: 'Not Found',
+    });
+
+    await expect(caller.mergePullRequest(noDeleteLedgerMergeInput)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    expect(t1Octokit.pulls.get).not.toHaveBeenCalled();
+    expect(t1Octokit.pulls.merge).toHaveBeenCalledTimes(1);
+    expect(mockSettleOperation).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ status: 'failed', outcomeCode: 'not_found' })
+    );
+    expect(mockMarkReconcilePending).not.toHaveBeenCalled();
+  });
+
   it('re-executes a no-delete ledger merge takeover with only the reconcile PR read', async () => {
     getGitHubUserAccessToken
       .mockResolvedValueOnce(connected('t1', 'auth_1', 1))
@@ -4366,6 +4409,34 @@ describe('githubPrReviewRouter PR operation ledger (P1-A-08c)', () => {
     // reconcile the authoritative PR state before re-merging.
     expect(mockSettleOperation).not.toHaveBeenCalled();
     expect(mockMarkReconcilePending).not.toHaveBeenCalled();
+  });
+
+  it('surfaces the settle failure when settleOperation reports the completed outcome was not settled', async () => {
+    getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
+    mockAdmitOperation.mockResolvedValueOnce({ admission: 'admitted', row: ledgerRow() });
+    mockSettleOperation.mockResolvedValueOnce({ settled: false, row: ledgerRow() });
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+    const t1Octokit = buildOctokit('t1');
+    t1Octokit.pulls.createReviewComment.mockResolvedValueOnce({
+      data: { id: 42, node_id: 'N_42' },
+    });
+
+    await expect(caller.createReviewComment(ledgerCommentInput)).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: PR_LEDGER_SETTLE_FAILED_MESSAGE,
+    });
+    expect(mockRecordOperationAcceptance).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: 'ledger-row-1',
+        providerRef: '42',
+        canonicalResult: { commentId: 42, nodeId: 'N_42' },
+      })
+    );
+    expect(mockSettleOperation).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ status: 'failed' })
+    );
   });
 
   it('surfaces a retryable server error when the completed settle fails after a committed provider write', async () => {

@@ -630,7 +630,10 @@ async function resumeMissingSessionDeletion(input: {
     taxonomy: 'safe-retry',
     leaseSeconds: SESSION_DELETE_LEASE_SECONDS,
   });
-  if (admission.admission === 'organization_mismatch') {
+  if (
+    admission.admission === 'organization_mismatch' ||
+    admission.admission === 'identity_mismatch'
+  ) {
     throw conflicts.operationConflict();
   }
   assertSessionOperationIdentity(admission.row, {
@@ -996,7 +999,10 @@ async function deleteHostedWorkspaceSession(
     taxonomy: 'safe-retry',
     leaseSeconds: SESSION_DELETE_LEASE_SECONDS,
   });
-  if (admission.admission === 'organization_mismatch') {
+  if (
+    admission.admission === 'organization_mismatch' ||
+    admission.admission === 'identity_mismatch'
+  ) {
     throw conflicts.operationConflict();
   }
   assertSessionOperationIdentity(admission.row, {

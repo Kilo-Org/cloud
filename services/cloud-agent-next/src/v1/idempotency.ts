@@ -150,6 +150,7 @@ export async function claimIdempotency(
   switch (claim.admission) {
     case 'canonical_mismatch':
     case 'organization_mismatch':
+    case 'identity_mismatch':
       throw conflict(
         'idempotency_key_reused',
         'This Idempotency-Key was used with a different request body'

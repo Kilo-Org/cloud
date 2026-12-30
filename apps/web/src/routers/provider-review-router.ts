@@ -345,6 +345,11 @@ async function bitbucketOwner(
   };
 }
 
+/** The organization scope of a validated provider owner, or null for personal. */
+function organizationIdForOwner(owner: GitLabReviewOwner | BitbucketReviewOwner): string | null {
+  return owner.type === 'organization' ? owner.organizationId : null;
+}
+
 /** A validated GitLab/Bitbucket identity: the refs this router can build. */
 type ProviderRefIdentity = Extract<ProviderPrRef, { platform: 'gitlab' | 'bitbucket' }>;
 
@@ -423,6 +428,8 @@ export function providerLedgerResourceKey(
 /** The canonical result replayed under the same key carries `replayed: true`. */
 interface ProviderLedgerBase {
   userId: string;
+  /** Organization scope for organization-owned provider writes. */
+  orgId: string | null;
   /** Analytics identity channel, from `ctx.user` — never re-queried. */
   distinctId: string;
   /** Values that must never reach telemetry when a ledger error is logged. */
@@ -461,7 +468,11 @@ async function executeProviderWrite<T extends Record<string, unknown>>(
     canonical = await write();
   } catch (error) {
     const trpcError = toProviderTrpcError(error);
-    if (isAmbiguousPrLedgerFailure(trpcError, base.intent)) {
+    if (
+      isAmbiguousPrLedgerFailure(trpcError, base.intent, {
+        mergePreRead: base.intent === 'merge',
+      })
+    ) {
       return failProviderRowAmbiguous(base, row);
     }
     const outcomeCode = outcomeCodeFromTrpcError(trpcError, {
@@ -498,6 +509,7 @@ async function executeProviderWrite<T extends Record<string, unknown>>(
  */
 async function runProviderMutation<T extends Record<string, unknown>>(args: {
   ctx: TRPCContext;
+  orgId: string | null;
   ref: ProviderPrRef;
   intent: PrLedgerIntent;
   fingerprintInput: Record<string, unknown>;
@@ -511,6 +523,7 @@ async function runProviderMutation<T extends Record<string, unknown>>(args: {
   }
   const base: ProviderLedgerBase = {
     userId: args.ctx.user.id,
+    orgId: args.orgId,
     distinctId: args.ctx.user.id,
     redactionSecrets: args.ctx.user.google_user_email ? [args.ctx.user.google_user_email] : [],
     intent: args.intent,
@@ -521,6 +534,7 @@ async function runProviderMutation<T extends Record<string, unknown>>(args: {
   const execute = (row: OperationLedgerRow) => executeProviderWrite(base, row, args.write);
   return runPrLedgerMutation<T>({
     userId: base.userId,
+    orgId: base.orgId,
     intent: base.intent,
     operationKey: args.operationKey,
     resourceKey,
@@ -807,6 +821,7 @@ export const providerReviewRouter = createTRPCRouter({
         const owner = await gitlabOwner(ctx, input);
         return runProviderMutation({
           ctx,
+          orgId: organizationIdForOwner(owner),
           ref: providerRef(input),
           intent: 'create_review_comment',
           fingerprintInput: providerFingerprintInput(providerRef(input), {
@@ -829,6 +844,7 @@ export const providerReviewRouter = createTRPCRouter({
       const owner = await bitbucketOwner(ctx, input);
       return runProviderMutation({
         ctx,
+        orgId: organizationIdForOwner(owner),
         ref: providerRef(input),
         intent: 'create_review_comment',
         fingerprintInput: providerFingerprintInput(providerRef(input), {
@@ -859,6 +875,7 @@ export const providerReviewRouter = createTRPCRouter({
         const owner = await gitlabOwner(ctx, input);
         return runProviderMutation({
           ctx,
+          orgId: organizationIdForOwner(owner),
           ref: providerRef(input),
           intent: 'reply_comment',
           fingerprintInput: providerFingerprintInput(providerRef(input), {
@@ -881,6 +898,7 @@ export const providerReviewRouter = createTRPCRouter({
       const owner = await bitbucketOwner(ctx, input);
       return runProviderMutation({
         ctx,
+        orgId: organizationIdForOwner(owner),
         ref: providerRef(input),
         intent: 'reply_comment',
         fingerprintInput: providerFingerprintInput(providerRef(input), {
@@ -916,6 +934,7 @@ export const providerReviewRouter = createTRPCRouter({
         const owner = await gitlabOwner(ctx, input);
         return runProviderMutation({
           ctx,
+          orgId: organizationIdForOwner(owner),
           ref: providerRef(input),
           intent: 'submit_review',
           fingerprintInput: providerFingerprintInput(providerRef(input), {
@@ -942,6 +961,7 @@ export const providerReviewRouter = createTRPCRouter({
       const owner = await bitbucketOwner(ctx, input);
       return runProviderMutation({
         ctx,
+        orgId: organizationIdForOwner(owner),
         ref: providerRef(input),
         intent: 'submit_review',
         fingerprintInput: providerFingerprintInput(providerRef(input), {
@@ -972,6 +992,7 @@ export const providerReviewRouter = createTRPCRouter({
         const owner = await gitlabOwner(ctx, input);
         return runProviderMutation({
           ctx,
+          orgId: organizationIdForOwner(owner),
           ref: providerRef(input),
           intent: 'resolve_thread',
           fingerprintInput: providerFingerprintInput(providerRef(input), {
@@ -994,6 +1015,7 @@ export const providerReviewRouter = createTRPCRouter({
       const owner = await bitbucketOwner(ctx, input);
       return runProviderMutation({
         ctx,
+        orgId: organizationIdForOwner(owner),
         ref: providerRef(input),
         intent: 'resolve_thread',
         fingerprintInput: providerFingerprintInput(providerRef(input), {
@@ -1020,6 +1042,7 @@ export const providerReviewRouter = createTRPCRouter({
         const owner = await gitlabOwner(ctx, input);
         return runProviderMutation({
           ctx,
+          orgId: organizationIdForOwner(owner),
           ref: providerRef(input),
           intent: 'unresolve_thread',
           fingerprintInput: providerFingerprintInput(providerRef(input), {
@@ -1040,6 +1063,7 @@ export const providerReviewRouter = createTRPCRouter({
       const owner = await bitbucketOwner(ctx, input);
       return runProviderMutation({
         ctx,
+        orgId: organizationIdForOwner(owner),
         ref: providerRef(input),
         intent: 'unresolve_thread',
         fingerprintInput: providerFingerprintInput(providerRef(input), {
@@ -1074,6 +1098,7 @@ export const providerReviewRouter = createTRPCRouter({
       const ref = providerRef(input);
       const base: ProviderLedgerBase = {
         userId: ctx.user.id,
+        orgId: input.organizationId ?? null,
         distinctId: ctx.user.id,
         redactionSecrets: ctx.user.google_user_email ? [ctx.user.google_user_email] : [],
         intent: 'merge',
@@ -1162,6 +1187,7 @@ export const providerReviewRouter = createTRPCRouter({
       const execute = (row: OperationLedgerRow) => executeProviderWrite(base, row, write);
       return runPrLedgerMutation({
         userId: base.userId,
+        orgId: base.orgId,
         intent: base.intent,
         operationKey: input.operationKey,
         resourceKey: providerLedgerResourceKey('merge', ref, fingerprintInput),
@@ -1198,6 +1224,7 @@ export const providerReviewRouter = createTRPCRouter({
       const owner = await gitlabOwner(ctx, input);
       return runProviderMutation({
         ctx,
+        orgId: organizationIdForOwner(owner),
         ref: providerRef(input),
         intent: 'enable_auto_merge',
         fingerprintInput: providerFingerprintInput(providerRef(input), {
@@ -1235,6 +1262,7 @@ export const providerReviewRouter = createTRPCRouter({
       const owner = await gitlabOwner(ctx, input);
       return runProviderMutation({
         ctx,
+        orgId: organizationIdForOwner(owner),
         ref: providerRef(input),
         intent: 'disable_auto_merge',
         fingerprintInput: providerFingerprintInput(providerRef(input), {

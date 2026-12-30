@@ -1611,7 +1611,10 @@ export async function runSiblingCreate(
   });
   // A row admitted in another organization scope belongs to a different
   // operation, so it is refused before any stored state is honored.
-  if (admission.admission === 'organization_mismatch') {
+  if (
+    admission.admission === 'organization_mismatch' ||
+    admission.admission === 'identity_mismatch'
+  ) {
     logControlDiagnostic(
       'worktree_chat_result',
       {

@@ -3129,7 +3129,10 @@ export async function createSessionWithLedger(
   });
   // A row admitted in another organization scope belongs to a different
   // operation, so it is refused before any stored state is honored.
-  if (admission.admission === 'organization_mismatch') {
+  if (
+    admission.admission === 'organization_mismatch' ||
+    admission.admission === 'identity_mismatch'
+  ) {
     throw conflicts.sessionConflict(conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE);
   }
   assertSessionOperationIdentity(admission.row, {

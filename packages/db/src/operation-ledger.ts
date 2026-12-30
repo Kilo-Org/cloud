@@ -316,6 +316,11 @@ export type AdmitOperationInput = {
   initialCanonicalResult?: Record<string, unknown> | null;
   /** Check a field on an existing live row before classifying or claiming it. */
   expectedCanonicalField?: { key: string; value: string };
+  /**
+   * Check the existing retained row's intent/resource identity before any
+   * lease renewal or reconciliation claim mutates it.
+   */
+  expectedIdentity?: { intent: string; resourceKey: string | null };
   /** Re-admit a failed operation without changing its retention deadline. */
   retryFailed?: boolean;
   /** New token for this attempt. Required for sandbox_v1. Pass it back when marking or settling. */
@@ -330,6 +335,11 @@ export type AdmitOperationResult =
   | { admission: 'duplicate_reconcile_pending'; row: OperationLedgerRow }
   | { admission: 'duplicate_reconcile_in_progress'; row: OperationLedgerRow }
   | { admission: 'canonical_mismatch'; row: OperationLedgerRow }
+  /**
+   * The retained row for this key has a different intent or resource identity.
+   * It was refused before any lease renewal or reconciliation claim mutated it.
+   */
+  | { admission: 'identity_mismatch'; row: OperationLedgerRow }
   /**
    * The live row for this identity was admitted in a different organization
    * scope, so it belongs to a different operation. No row is returned.
@@ -910,6 +920,14 @@ async function evaluateExistingRow(
       throw new Error('Operation ledger re-insert returned no row');
     }
     return { admission: 'admitted', row: fresh };
+  }
+
+  const expectedIdentity = input.expectedIdentity;
+  if (
+    expectedIdentity &&
+    (row.intent !== expectedIdentity.intent || row.resource_key !== expectedIdentity.resourceKey)
+  ) {
+    return { admission: 'identity_mismatch', row };
   }
 
   // An operation's identity includes its organization scope, which the

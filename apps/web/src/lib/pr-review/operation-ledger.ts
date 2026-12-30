@@ -86,13 +86,17 @@ export function outcomeCodeFromTrpcError(
 
 /**
  * Whether a classified failure leaves the effect's presence unknown. A
- * retryable BAD_GATEWAY may have committed; for merge, a NOT_FOUND is a read
- * failure (the merge begins with an authoritative read), never a confirmed
- * rejection.
+ * retryable BAD_GATEWAY may have committed. A merge NOT_FOUND is ambiguous only
+ * when the write path ran an authoritative pre-merge read first; a direct merge
+ * call's 404 is a deterministic rejection.
  */
-export function isAmbiguousPrLedgerFailure(error: TRPCError, intent: PrLedgerIntent): boolean {
+export function isAmbiguousPrLedgerFailure(
+  error: TRPCError,
+  intent: PrLedgerIntent,
+  options?: { mergePreRead?: boolean }
+): boolean {
   if (error.code === 'BAD_GATEWAY') return true;
-  return intent === 'merge' && error.code === 'NOT_FOUND';
+  return intent === 'merge' && error.code === 'NOT_FOUND' && options?.mergePreRead === true;
 }
 
 function logLedgerFailure(
@@ -137,7 +141,7 @@ export async function settleCompletedPrLedgerRow(args: {
 }): Promise<void> {
   const redactionSecrets = args.redactionSecrets ?? [];
   try {
-    await settleOperation(db, {
+    const result = await settleOperation(db, {
       rowId: args.row.id,
       status: 'completed',
       outcomeCode: 'ok',
@@ -150,6 +154,9 @@ export async function settleCompletedPrLedgerRow(args: {
         startedAt: args.startedAt,
       }),
     });
+    if (!result.settled) {
+      throw new Error('settleOperation did not persist the completed outcome');
+    }
   } catch (error) {
     await bestEffortPrLedgerWrite(
       () =>
@@ -266,6 +273,8 @@ export function replaySettledPrLedgerRow<T>(
 
 export type PrLedgerMutationArgs<T> = {
   userId: string;
+  /** Organization scope for organization-owned provider writes. */
+  orgId?: string | null;
   intent: PrLedgerIntent;
   operationKey: string;
   /** Domain resource identity. Never enters analytics. */
@@ -285,7 +294,8 @@ export type PrLedgerMutationArgs<T> = {
  * - `duplicate_in_flight` / `duplicate_reconcile_in_progress`: CONFLICT
  *   `operation_in_progress` (never re-execute).
  * - `takeover` / `duplicate_reconcile_pending`: reconcile before any effect.
- * - `organization_mismatch`: CONFLICT `operation_key_reuse_mismatch`.
+ * - `organization_mismatch` / `identity_mismatch`: CONFLICT
+ *   `operation_key_reuse_mismatch`; the row is refused before any lease claim.
  *
  * Before ANY outcome is honored the row is compared against the request's
  * intent and resource identity; a mismatch refuses the key reuse with no
@@ -296,15 +306,20 @@ export async function runPrLedgerMutation<T>(
 ): Promise<T | ReplayedResult<T>> {
   const admission = await admitOperation(db, {
     userId: args.userId,
+    orgId: args.orgId ?? null,
     domain: PR_LEDGER_DOMAIN,
     intent: args.intent,
     operationKey: args.operationKey,
     resourceKey: args.resourceKey,
+    expectedIdentity: { intent: args.intent, resourceKey: args.resourceKey },
     taxonomy: 'reconcile-first',
     leaseSeconds: PR_LEDGER_LEASE_SECONDS,
   });
 
-  if (admission.admission === 'organization_mismatch') {
+  if (
+    admission.admission === 'organization_mismatch' ||
+    admission.admission === 'identity_mismatch'
+  ) {
     throw new TRPCError({ code: 'CONFLICT', message: OPERATION_KEY_REUSE_MISMATCH_MESSAGE });
   }
 

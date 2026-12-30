@@ -1597,9 +1597,9 @@ type PrWriteOutcome<T> =
  * deterministic GitHub rejection settles `failed` and rethrows the classified
  * error. An ambiguous network/timeout/5xx failure (classified to BAD_GATEWAY)
  * becomes `reconcile_pending`: the write may have committed, so the row must
- * never settle terminal under this key. A merge NOT_FOUND is ambiguous too —
- * the merge begins with an authoritative PR read, so NOT_FOUND there is
- * read-unavailable, never a confirmed rejection. Comment/review writes keep
+ * never settle terminal under this key. A merge NOT_FOUND is ambiguous only
+ * when the write path ran an authoritative pre-merge read first; a direct
+ * merge call's 404 is a deterministic rejection. Comment/review writes keep
  * NOT_FOUND as a deterministic rejection.
  */
 async function executePrWriteWithLedger<T>(args: {
@@ -1609,6 +1609,8 @@ async function executePrWriteWithLedger<T>(args: {
   row: OperationLedgerRow;
   intent: PrLedgerIntent;
   startedAt: number;
+  /** Whether this write performs an authoritative pre-merge provider read. */
+  mergePreRead?: boolean;
   runWrite: (octokit: ReturnType<typeof createGitHubPrReviewOctokit>) => Promise<PrWriteOutcome<T>>;
 }): Promise<T> {
   const ledgerArgs = {
@@ -1624,7 +1626,10 @@ async function executePrWriteWithLedger<T>(args: {
       call: args.runWrite,
     });
   } catch (error) {
-    if (error instanceof TRPCError && isAmbiguousPrLedgerFailure(error, args.intent)) {
+    if (
+      error instanceof TRPCError &&
+      isAmbiguousPrLedgerFailure(error, args.intent, { mergePreRead: args.mergePreRead })
+    ) {
       return failPrRowAmbiguous(ledgerArgs);
     }
     await settleFailedPrRow({ ...ledgerArgs, outcomeCode: outcomeCodeFromTrpcError(error) });
@@ -3005,6 +3010,7 @@ export const githubPrReviewRouter = createTRPCRouter({
           row,
           intent: 'merge',
           startedAt,
+          mergePreRead: input.deleteBranch,
           // A declined merge (`merged: false`) never settles the row, so a later
           // same-key retry reconciles instead of blindly re-merging.
           runWrite: async octokit => {

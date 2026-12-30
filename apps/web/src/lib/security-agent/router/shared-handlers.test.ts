@@ -2083,6 +2083,10 @@ describe('security operation ledger (P1-A-08e)', () => {
       intent: 'manual_sync',
       operationKey,
       resourceKey: `security:manual_sync:org:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:kilo/repo`,
+      expectedIdentity: {
+        intent: 'manual_sync',
+        resourceKey: `security:manual_sync:org:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:kilo/repo`,
+      },
       taxonomy: 'reconcile-first',
     });
     expect(mockRecordOperationAcceptance.mock.calls[0]?.[1]).toEqual({
@@ -2506,6 +2510,25 @@ describe('security operation ledger (P1-A-08e)', () => {
 
   it('refuses an admission stored in another organization scope', async () => {
     mockAdmitOperation.mockResolvedValue({ admission: 'organization_mismatch' });
+
+    await expect(
+      createHandlers().triggerSync.handler({
+        ctx: context,
+        input: { repoFullName: 'kilo/repo', operationKey },
+      })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'operation_key_reuse_mismatch',
+    });
+    expect(mockSubmitManualSecuritySync).not.toHaveBeenCalled();
+    expect(mockSettleOperation).not.toHaveBeenCalled();
+  });
+
+  it('refuses an admission that reports a mismatched identity before honoring any outcome', async () => {
+    mockAdmitOperation.mockResolvedValue({
+      admission: 'identity_mismatch',
+      row: ledgerRow({ intent: 'dismiss_finding' }),
+    });
 
     await expect(
       createHandlers().triggerSync.handler({

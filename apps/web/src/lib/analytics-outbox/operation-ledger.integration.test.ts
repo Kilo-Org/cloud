@@ -742,6 +742,47 @@ describe('operation ledger (integration)', () => {
     expect(rows[0]?.id).toBe(replay.row.id);
   });
 
+  it.each(['admitted', 'reconcile_pending'] as const)(
+    'refuses a mismatched expected identity before mutating a claimable %s row',
+    async status => {
+      const admitted = await admitSession('identity-guard-user');
+      if (admitted.admission !== 'admitted') throw new Error('Expected first admission');
+      const rowId = admitted.row.id;
+      if (status === 'reconcile_pending') {
+        await markReconcilePending(db, { rowId });
+      }
+      await db
+        .update(operation_ledgers)
+        .set({ lease_expires_at: '2020-01-01T00:00:00.000Z' })
+        .where(eq(operation_ledgers.id, rowId));
+      const [before] = await db
+        .select()
+        .from(operation_ledgers)
+        .where(eq(operation_ledgers.id, rowId));
+
+      const result = await admitOperation(db, {
+        userId: 'identity-guard-user',
+        domain: SESSION_DOMAIN,
+        intent: 'delete_workspace_session',
+        operationKey: admitted.row.operation_key,
+        resourceKey: 'different-resource',
+        expectedIdentity: {
+          intent: 'delete_workspace_session',
+          resourceKey: 'different-resource',
+        },
+        taxonomy: 'reconcile-first',
+        leaseSeconds: 60,
+      });
+
+      expect(result).toEqual({ admission: 'identity_mismatch', row: before });
+      const [after] = await db
+        .select()
+        .from(operation_ledgers)
+        .where(eq(operation_ledgers.id, rowId));
+      expect(after).toEqual(before);
+    }
+  );
+
   it('takes over an expired-lease admitted row with a renewed lease', async () => {
     const admitted = await admitSession('takeover-user');
     if (admitted.admission !== 'admitted') return;

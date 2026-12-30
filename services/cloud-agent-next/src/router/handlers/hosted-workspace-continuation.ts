@@ -858,7 +858,10 @@ const continueHostedWorkspaceHandler = protectedProcedure
       initialCanonicalResult: { [continuationDigestKey]: digest },
     });
 
-    if (admission.admission === 'organization_mismatch') {
+    if (
+      admission.admission === 'organization_mismatch' ||
+      admission.admission === 'identity_mismatch'
+    ) {
       throw continuationError(conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE, false);
     }
     if (admission.admission === 'duplicate_settled') {

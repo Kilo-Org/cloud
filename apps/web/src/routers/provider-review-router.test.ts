@@ -644,9 +644,11 @@ describe('providerReviewRouter ledger', () => {
       {},
       expect.objectContaining({
         userId: USER_ID,
+        orgId: null,
         domain: 'pr',
         intent: 'create_review_comment',
         operationKey: 'key-1',
+        expectedIdentity: { intent: 'create_review_comment', resourceKey: expectedKey },
         taxonomy: 'reconcile-first',
         resourceKey: expectedKey,
       })
@@ -654,6 +656,29 @@ describe('providerReviewRouter ledger', () => {
     // The resource key carries the provider identity, not the GitHub
     // `owner/repo#number` shape.
     expect(expectedKey.startsWith(JSON.stringify(['gitlab', '', 'group/sub/repo', 7]))).toBe(true);
+  });
+
+  it('scopes organization-owned provider ledgers by the resolved organization id', async () => {
+    await caller.addComment({
+      ...gitlabBase,
+      organizationId: ORG_ID,
+      body: 'hello',
+      operationKey: 'key-gitlab-org',
+    });
+    expect(mockAdmitOperation).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ orgId: ORG_ID, intent: 'create_review_comment' })
+    );
+
+    await caller.addComment({
+      ...bitbucketBase,
+      body: 'hello',
+      operationKey: 'key-bitbucket-org',
+    });
+    expect(mockAdmitOperation).toHaveBeenLastCalledWith(
+      {},
+      expect.objectContaining({ orgId: ORG_ID, intent: 'create_review_comment' })
+    );
   });
 
   it('a GitLab comment and a same-named GitHub comment can never share a ledger key', () => {
@@ -786,6 +811,50 @@ describe('providerReviewRouter ledger', () => {
     } finally {
       errorSpy.mockRestore();
     }
+  });
+
+  it('refuses an admission whose identity mismatched with no effect', async () => {
+    mockAdmitOperation.mockResolvedValueOnce({
+      admission: 'identity_mismatch',
+      row: admittedRow({ intent: 'merge' }),
+    });
+    await expect(
+      caller.addComment({
+        ...gitlabBase,
+        body: 'hello',
+        operationKey: 'key-1',
+      })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'operation_key_reuse_mismatch',
+    });
+    expect(gitlabWrite.addComment).not.toHaveBeenCalled();
+    expect(mockSettleOperation).not.toHaveBeenCalled();
+  });
+
+  it('surfaces a settle failure when settleOperation reports the completed outcome was not settled', async () => {
+    mockSettleOperation.mockResolvedValueOnce({ settled: false, row: admittedRow() });
+    await expect(
+      caller.addComment({
+        ...gitlabBase,
+        body: 'hello',
+        operationKey: 'key-1',
+      })
+    ).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'The action completed, but we could not record the result. Please try again.',
+    });
+    expect(mockRecordOperationAcceptance).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({
+        rowId: 'row-1',
+        canonicalResult: { done: true, replayed: false },
+      })
+    );
+    expect(mockSettleOperation).not.toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ status: 'failed' })
+    );
   });
 
   it('replays a settled duplicate without re-executing the provider write', async () => {

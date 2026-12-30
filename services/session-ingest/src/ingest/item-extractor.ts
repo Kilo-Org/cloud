@@ -4,11 +4,10 @@ import { MAX_SINGLE_ITEM_BYTES } from '../util/ingest-limits';
 
 export const MAX_JSON_NESTING_DEPTH = 64;
 
-// Feed the tokenizer in bounded slices so an item's raw byte budget is enforced
-// between slices instead of waiting for `@streamparser/json` to emit a token.
-// The tokenizer buffers a JSON string until its closing quote, so without this
-// guard an oversized single string would grow the isolate heap until OOM.
-const WRITE_SLICE_BYTES = 8 * 1024;
+// The byte lexer scans ahead and stops at the exact item/token budget boundary,
+// so full chunks are handed to the tokenizer. The tokenizer must not receive
+// arbitrary small slices: `@streamparser/json@0.0.22` corrupts multi-byte UTF-8
+// characters when a write ends with a 1-2 byte incomplete character tail.
 // A root key that decodes to `data` is tiny even when every character is a
 // unicode escape (at most 26 bytes for four characters). Anything longer cannot
 // equal `data`, so the raw key capture is capped instead of buffering the key.
@@ -99,6 +98,10 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
   let skippingItem = false;
   let itemParser: TokenParser | null = null;
   let itemContainerBaseline = 0;
+  // Raw bytes fed to the tokenizer while `itemParser` is active. This backs
+  // up the byte lexer's item budget when malformed separators leave the strict
+  // grammar out of sync with what the tokenizer is buffering.
+  let activeItemRawBytes = 0;
 
   // Our own byte-level JSON lexer, driven continuously from byte 0 of the
   // stream. `@streamparser/json`'s token offsets are never trusted: its offset
@@ -123,6 +126,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
   let lexerItemType: LexItemType | null = null;
   let lexerItemBytes = 0;
   let lexerItemRootDepth = 0;
+  let lexerItemStarts = 0;
   let lexerByteSkipping = false;
   let lexerSkipKind: LexItemType | null = null;
 
@@ -130,6 +134,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
 
   function startItemParser() {
     itemParser = new TokenParser({ paths: ['$'], keepStack: false });
+    activeItemRawBytes = 1;
     itemParser.onValue = ({ value, stack }) => {
       if (stack.length === 0 && value != null) {
         pending.push(value as Record<string, unknown>);
@@ -234,6 +239,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
     lexerItemType = type;
     lexerItemBytes = 1;
     lexerItemRootDepth = 0;
+    lexerItemStarts += 1;
     if (type !== 'object') skippedItemCount += 1;
   }
 
@@ -362,7 +368,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
         top &&
         top.kind === '[' &&
         top.isDataArray &&
-        (top.state === 'value_or_end' || top.state === 'value')
+        (top.state === 'value_or_end' || top.state === 'value' || top.state === 'comma_or_end')
       ) {
         top.state = 'comma_or_end';
         startLexerItem('string');
@@ -378,7 +384,11 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
         return false;
       }
       if (itemWasActive) lexerItemBytes += 1;
-      if (top && top.kind === '{' && (top.state === 'key_or_end' || top.state === 'key')) {
+      if (
+        top &&
+        top.kind === '{' &&
+        (top.state === 'key_or_end' || top.state === 'key' || top.state === 'comma_or_end')
+      ) {
         top.state = 'key';
         lexerStringRole = 'key';
         if (lexerStack.length === 1) {
@@ -391,13 +401,13 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
           lexerRootKeyCapture = false;
         }
       } else {
-        if (top && top.kind === '{' && top.state === 'value') {
+        if (top && top.kind === '{' && (top.state === 'value' || top.state === 'colon')) {
           top.state = 'comma_or_end';
           top.pendingKeyIsData = false;
         } else if (
           top &&
           top.kind === '[' &&
-          (top.state === 'value_or_end' || top.state === 'value')
+          (top.state === 'value_or_end' || top.state === 'value' || top.state === 'comma_or_end')
         ) {
           top.state = 'comma_or_end';
         }
@@ -425,7 +435,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
         top &&
         top.kind === '[' &&
         top.isDataArray &&
-        (top.state === 'value_or_end' || top.state === 'value')
+        (top.state === 'value_or_end' || top.state === 'value' || top.state === 'comma_or_end')
       ) {
         top.state = 'comma_or_end';
         const type: LexItemType = byte === LEFT_BRACE ? 'object' : 'array';
@@ -442,7 +452,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
       }
       if (itemWasActive) lexerItemBytes += 1;
       let isDataArray = false;
-      if (top && top.kind === '{' && top.state === 'value') {
+      if (top && top.kind === '{' && (top.state === 'value' || top.state === 'colon')) {
         top.state = 'comma_or_end';
         if (lexerStack.length === 1 && top.pendingKeyIsData && byte === LEFT_BRACKET) {
           isDataArray = true;
@@ -451,7 +461,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
       } else if (
         top &&
         top.kind === '[' &&
-        (top.state === 'value_or_end' || top.state === 'value')
+        (top.state === 'value_or_end' || top.state === 'value' || top.state === 'comma_or_end')
       ) {
         top.state = 'comma_or_end';
       }
@@ -509,7 +519,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
       top &&
       top.kind === '[' &&
       top.isDataArray &&
-      (top.state === 'value_or_end' || top.state === 'value')
+      (top.state === 'value_or_end' || top.state === 'value' || top.state === 'comma_or_end')
     ) {
       top.state = 'comma_or_end';
       startLexerItem('scalar');
@@ -519,10 +529,14 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
       return false;
     }
     if (itemWasActive) lexerItemBytes += 1;
-    if (top && top.kind === '{' && top.state === 'value') {
+    if (top && top.kind === '{' && (top.state === 'value' || top.state === 'colon')) {
       top.state = 'comma_or_end';
       top.pendingKeyIsData = false;
-    } else if (top && top.kind === '[' && (top.state === 'value_or_end' || top.state === 'value')) {
+    } else if (
+      top &&
+      top.kind === '[' &&
+      (top.state === 'value_or_end' || top.state === 'value' || top.state === 'comma_or_end')
+    ) {
       top.state = 'comma_or_end';
     }
     lexerTokenKind = 'scalar';
@@ -541,6 +555,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
     if (isOpen && depth >= MAX_JSON_NESTING_DEPTH) {
       structureInvalid = true;
       itemParser = null;
+      activeItemRawBytes = 0;
       setParseError(`JSON nesting depth exceeds maximum of ${MAX_JSON_NESTING_DEPTH}`);
       return;
     }
@@ -548,6 +563,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
     if (isClose && depth <= 0) {
       structureInvalid = true;
       itemParser = null;
+      activeItemRawBytes = 0;
       setParseError(`Unexpected JSON closing token ${TokenType[token]}`);
       return;
     }
@@ -578,7 +594,10 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
       if (isOpen) depth++;
       if (isClose) {
         depth--;
-        if (depth === 2) itemParser = null;
+        if (depth === 2) {
+          itemParser = null;
+          activeItemRawBytes = 0;
+        }
       }
       return;
     }
@@ -780,7 +799,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
         continue;
       }
 
-      const segmentEnd = Math.min(chunk.length, cursor + WRITE_SLICE_BYTES);
+      const segmentEnd = chunk.length;
       let i = cursor;
       let boundary: 'none' | 'item' | 'token' = 'none';
 
@@ -802,14 +821,35 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
             break;
           }
         }
+        const itemStartsBefore = lexerItemStarts;
         stepLexerByte(byte, false);
         i += 1;
+        // End the tokenizer slice on the opening byte of a new item (always an
+        // ASCII delimiter) so itemParser byte accounting starts exactly there
+        // without slicing inside a multi-byte UTF-8 character.
+        if (lexerItemStarts !== itemStartsBefore) break;
       }
 
       if (i > cursor) {
         if (!activeTokenizer) activeTokenizer = createTokenizer();
+        const parserBefore = itemParser;
         activeTokenizer.write(chunk.subarray(cursor, i));
         if (parseError) return;
+        if (itemParser !== null) {
+          if (parserBefore !== null && itemParser === parserBefore) {
+            activeItemRawBytes += i - cursor;
+          }
+          if (activeItemRawBytes > MAX_SINGLE_ITEM_BYTES) {
+            if (lexerItemActive) {
+              beginByteSkip();
+            } else {
+              activeTokenizer = null;
+              itemParser = null;
+              setParseError('Oversized malformed item');
+              return;
+            }
+          }
+        }
         cursor = i;
       }
 

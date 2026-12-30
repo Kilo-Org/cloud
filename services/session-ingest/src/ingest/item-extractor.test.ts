@@ -218,6 +218,62 @@ describe('createItemExtractor nesting depth limit', () => {
 });
 
 describe('createItemExtractor exact byte lexer bounds', () => {
+  it('decodes a multi-byte emoji split across the old 8 KiB slice boundary', () => {
+    const prefix = '{"data":[{"type":"message","data":{"id":"m","content":"';
+    const emoji = '🚀';
+    const padding = 'a'.repeat(8190 - encoder.encode(prefix).byteLength);
+    const payload = `${prefix}${padding}${emoji}"}}]}`;
+    const bytes = encoder.encode(payload);
+    const emojiOffset = encoder.encode(`${prefix}${padding}`).byteLength;
+    expect(emojiOffset).toBe(8190);
+    expect(Array.from(bytes.subarray(emojiOffset, emojiOffset + 4))).toEqual([
+      0xf0, 0x9f, 0x9a, 0x80,
+    ]);
+
+    // The first 8193-byte chunk ends after the emoji's third byte (offset
+    // 8192); its final byte arrives at the start of the next chunk.
+    const firstChunk = bytes.subarray(0, 8193);
+    expect(firstChunk.byteLength).toBe(8193);
+    expect(firstChunk.at(-1)).toBe(0x9a);
+
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      validateStructure: true,
+    });
+    ext.tokenizer.write(firstChunk);
+    for (let offset = 8193; offset < bytes.byteLength; offset += 8193) {
+      ext.tokenizer.write(bytes.subarray(offset, offset + 8193));
+    }
+    ext.tokenizer.end();
+
+    expect(ext.getParseError()).toBeNull();
+    expect(ext.getOversizedItemCount()).toBe(0);
+    expect(ext.pending).toEqual([
+      { type: 'message', data: { id: 'm', content: `${padding}${emoji}` } },
+    ]);
+  });
+
+  it('skips an oversized item after a missing comma in observe mode', () => {
+    const parts = Array.from({ length: 6000 }, (_, index) => `"part-${index}-${'x'.repeat(64)}"`);
+    const bigItem = `{"type":"big","parts":[${parts.join(',')}]}`;
+    expect(encoder.encode(bigItem).byteLength).toBeGreaterThan(MAX_SINGLE_ITEM_BYTES);
+    const payload = `{"data":[{"type":"m"} ${bigItem}]}`;
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      observeStructure: true,
+    });
+
+    writePayload(ext, payload);
+
+    expect(ext.getParseError()).toBeNull();
+    expect(ext.getOversizedItemCount()).toBe(1);
+    expect(ext.getSkippedItemCount()).toBe(1);
+    expect(ext.pending).toEqual([{ type: 'm' }]);
+    expect(ext.isComplete()).toBe(false);
+  });
+
   it('recovers exact item boundaries after escaped surrogate pairs and lone surrogates', () => {
     const firstItem = '{"type":"first","data":{"text":"\\ud83d\\ude00 and \\ud83d"}}';
     const thirdItem = '{"type":"third","data":{"ok":true}}';
@@ -279,28 +335,37 @@ describe('createItemExtractor exact byte lexer bounds', () => {
     const partialBytes = MAX_SINGLE_ITEM_BYTES + 5 * CHUNK_BYTES;
     expect(partialBytes).toBeLessThan(closingQuoteOffset);
 
-    const ext = createItemExtractor('test-key', {
-      logErrors: false,
-      logOversizedItems: false,
-      validateStructure: true,
-    });
-    for (let offset = 0; offset < partialBytes; offset += CHUNK_BYTES) {
-      ext.tokenizer.write(bytes.subarray(offset, offset + CHUNK_BYTES));
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const ext = createItemExtractor('test-key', {
+        logErrors: false,
+        logOversizedItems: true,
+        validateStructure: true,
+      });
+      for (let offset = 0; offset < partialBytes; offset += CHUNK_BYTES) {
+        ext.tokenizer.write(bytes.subarray(offset, offset + CHUNK_BYTES));
+      }
+
+      expect(warnSpy).toHaveBeenCalledWith(
+        'Skipping oversized item in queue consumer (byte budget exceeded)',
+        expect.objectContaining({ r2Key: 'test-key' })
+      );
+      expect(ext.getParseError()).toBeNull();
+      expect(ext.getSkippedItemCount()).toBe(1);
+      expect(ext.pending).toEqual([]);
+
+      for (let offset = partialBytes; offset < bytes.byteLength; offset += CHUNK_BYTES) {
+        ext.tokenizer.write(bytes.subarray(offset, offset + CHUNK_BYTES));
+      }
+      ext.tokenizer.end();
+
+      expect(ext.getParseError()).toBeNull();
+      expect(ext.getSkippedItemCount()).toBe(1);
+      expect(ext.pending).toEqual([{ type: 'small' }]);
+      expect(ext.isComplete()).toBe(true);
+    } finally {
+      warnSpy.mockRestore();
     }
-
-    expect(ext.getParseError()).toBeNull();
-    expect(ext.getSkippedItemCount()).toBe(1);
-    expect(ext.pending).toEqual([]);
-
-    for (let offset = partialBytes; offset < bytes.byteLength; offset += CHUNK_BYTES) {
-      ext.tokenizer.write(bytes.subarray(offset, offset + CHUNK_BYTES));
-    }
-    ext.tokenizer.end();
-
-    expect(ext.getParseError()).toBeNull();
-    expect(ext.getSkippedItemCount()).toBe(1);
-    expect(ext.pending).toEqual([{ type: 'small' }]);
-    expect(ext.isComplete()).toBe(true);
   });
 
   it('skips an oversized string inside a nested-array item mid-token and recovers its sibling', () => {
@@ -313,30 +378,39 @@ describe('createItemExtractor exact byte lexer bounds', () => {
     const partialBytes = MAX_SINGLE_ITEM_BYTES + 5 * CHUNK_BYTES;
     expect(partialBytes).toBeLessThan(closingQuoteOffset);
 
-    const ext = createItemExtractor('test-key', {
-      logErrors: false,
-      logOversizedItems: false,
-      validateStructure: true,
-    });
-    for (let offset = 0; offset < partialBytes; offset += CHUNK_BYTES) {
-      ext.tokenizer.write(bytes.subarray(offset, offset + CHUNK_BYTES));
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const ext = createItemExtractor('test-key', {
+        logErrors: false,
+        logOversizedItems: true,
+        validateStructure: true,
+      });
+      for (let offset = 0; offset < partialBytes; offset += CHUNK_BYTES) {
+        ext.tokenizer.write(bytes.subarray(offset, offset + CHUNK_BYTES));
+      }
+
+      expect(warnSpy).toHaveBeenCalledWith(
+        'Skipping oversized item in queue consumer (byte budget exceeded)',
+        expect.objectContaining({ r2Key: 'test-key' })
+      );
+      expect(ext.getParseError()).toBeNull();
+      expect(ext.getOversizedItemCount()).toBe(0);
+      expect(ext.getSkippedItemCount()).toBe(1);
+      expect(ext.pending).toEqual([]);
+
+      for (let offset = partialBytes; offset < bytes.byteLength; offset += CHUNK_BYTES) {
+        ext.tokenizer.write(bytes.subarray(offset, offset + CHUNK_BYTES));
+      }
+      ext.tokenizer.end();
+
+      expect(ext.getParseError()).toBeNull();
+      expect(ext.getOversizedItemCount()).toBe(0);
+      expect(ext.getSkippedItemCount()).toBe(1);
+      expect(ext.pending).toEqual([{ type: 'small' }]);
+      expect(ext.isComplete()).toBe(true);
+    } finally {
+      warnSpy.mockRestore();
     }
-
-    expect(ext.getParseError()).toBeNull();
-    expect(ext.getOversizedItemCount()).toBe(0);
-    expect(ext.getSkippedItemCount()).toBe(1);
-    expect(ext.pending).toEqual([]);
-
-    for (let offset = partialBytes; offset < bytes.byteLength; offset += CHUNK_BYTES) {
-      ext.tokenizer.write(bytes.subarray(offset, offset + CHUNK_BYTES));
-    }
-    ext.tokenizer.end();
-
-    expect(ext.getParseError()).toBeNull();
-    expect(ext.getOversizedItemCount()).toBe(0);
-    expect(ext.getSkippedItemCount()).toBe(1);
-    expect(ext.pending).toEqual([{ type: 'small' }]);
-    expect(ext.isComplete()).toBe(true);
   });
 
   it('fails closed before an oversized root-level string token closes', () => {

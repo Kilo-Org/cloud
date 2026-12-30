@@ -3216,19 +3216,21 @@ jobs:
     if: >-
       needs.changes.outputs.session_sync == 'true' ||
       needs.changes.outputs.auto_routing_postgres == 'true'
-    runs-on: ${{ needs.changes.outputs.auto_routing_postgres == 'true' && (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') || ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404')) }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 15
 
     # Warm GCE Spot hosts pre-start an ephemeral tmpfs Postgres with pgvector
     # on `localhost:5432`; an empty image string skips launching a duplicate
-    # GitHub service container on warm hosts. Label tests always select the
-    # cold runner and job-owned PG16 service so the dedicated label database
-    # has a container id for provisioning.
+    # GitHub service container on warm hosts. Both suites use the loopback
+    # service; the label database is cloned from the migrated session database
+    # when both selectors run.
     services:
       postgres:
-        image: ${{ (needs.changes.outputs.auto_routing_postgres == 'true' || !(((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-')))) && 'pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f' || '' }} # pgvector/pgvector:pg16
+        image: ${{ !(((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && 'pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f' || '' }} # pgvector/pgvector:pg16
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
+          # Ephemeral tmpfs database for tests: skip fsync/WAL writes and background vacuuming.
+          POSTGRES_INITDB_ARGS: '-c fsync=off -c synchronous_commit=off -c full_page_writes=off -c autovacuum=off -c shared_buffers=256MB'
         options: >-
           --tmpfs /var/lib/postgresql/data
           --health-cmd pg_isready
@@ -3247,7 +3249,7 @@ jobs:
         run: echo 'BLACKSMITH_TEST_SELECTION=0' >> "$GITHUB_ENV"
 
       - name: Fast warm checkout
-        if: ${{ needs.changes.outputs.auto_routing_postgres != 'true' && startsWith(runner.name, 'kwf-spot-') }}
+        if: ${{ startsWith(runner.name, 'kwf-spot-') }}
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -3303,7 +3305,7 @@ jobs:
           touch "$CACHE/.ready"
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
-        if: ${{ needs.changes.outputs.auto_routing_postgres == 'true' || !startsWith(runner.name, 'kwf-spot-') }}
+        if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
@@ -3328,28 +3330,50 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter 'cloudflare-session-sync...' --filter 'auto-routing...' --filter '@kilocode/db...' --filter kilocode-monorepo
 
-      # The exchange suite reads the real account tables. Avoid the Jest worker
-      # suffix that computeDatabaseUrl adds whenever NODE_ENV=test.
+      # Both suites share the loopback Postgres. Recreate the session database
+      # so warm hosts do not inherit rows from an earlier run, then migrate once.
+      - name: Prepare the session-sync account database
+        if: needs.changes.outputs.session_sync == 'true'
+        run: node scripts/ci/prepare-postgres-test-db.mjs reset postgres
+
+      # NODE_ENV=development avoids the Jest worker suffix that
+      # computeDatabaseUrl adds whenever NODE_ENV=test.
+      - name: Migrate the session-sync account database
+        if: needs.changes.outputs.session_sync == 'true'
+        run: NODE_ENV=development pnpm drizzle migrate
+
+      # Clone the pristine migrated schema before the account suite mutates the
+      # session database, so a shared change pays one migration pass.
+      - name: Clone the manual request label test database
+        if: needs.changes.outputs.session_sync == 'true' && needs.changes.outputs.auto_routing_postgres == 'true'
+        run: node scripts/ci/prepare-postgres-test-db.mjs clone postgres manual_request_labels_test
+
+      # The exchange suite reads the real account tables.
       - name: Run session-sync account database tests
         if: needs.changes.outputs.session_sync == 'true'
-        run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-sync test:postgres
+        run: pnpm --filter cloudflare-session-sync test:postgres
 
       # The store suite requires its own disposable database so migrate and the
-      # label fixtures never touch the session-sync account database.
+      # label fixtures never touch the session-sync account database. When both
+      # selectors run, the clone above already carries the migrated schema.
       - name: Create the manual request label test database
-        if: needs.changes.outputs.auto_routing_postgres == 'true'
-        env:
-          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: docker exec "$POSTGRES_CONTAINER" createdb -U postgres manual_request_labels_test
+        if: needs.changes.outputs.auto_routing_postgres == 'true' && needs.changes.outputs.session_sync != 'true'
+        run: node scripts/ci/prepare-postgres-test-db.mjs reset manual_request_labels_test
 
       # NODE_ENV=development avoids the Jest worker suffix that
       # computeDatabaseUrl adds whenever NODE_ENV=test. The step-scoped URL
       # migrates only the label test database.
+      - name: Migrate the manual request label test database
+        if: needs.changes.outputs.auto_routing_postgres == 'true' && needs.changes.outputs.session_sync != 'true'
+        env:
+          POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/manual_request_labels_test
+        run: NODE_ENV=development pnpm drizzle migrate
+
       - name: Run auto-routing manual request label tests
         if: needs.changes.outputs.auto_routing_postgres == 'true'
         env:
           POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/manual_request_labels_test
-        run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter auto-routing test:postgres
+        run: pnpm --filter auto-routing test:postgres
 
   # The Rust core of the local SSH module. Its own filter gates it, so a mobile
   # JavaScript change pays neither job, and the required `test` job needs both
@@ -3881,7 +3905,9 @@ jobs:
         env:
           POSTGRES_USER: supabase_admin
           POSTGRES_PASSWORD: postgres
+          POSTGRES_INITDB_ARGS: '-c fsync=off -c synchronous_commit=off -c full_page_writes=off -c autovacuum=off -c shared_buffers=256MB'
         options: >-
+          --tmpfs /var/lib/postgresql/data
           --health-cmd "pg_isready --host 127.0.0.1 --username supabase_admin"
           --health-interval 2s
           --health-timeout 5s
@@ -3893,7 +3919,9 @@ jobs:
         env:
           POSTGRES_USER: supabase_admin
           POSTGRES_PASSWORD: postgres
+          POSTGRES_INITDB_ARGS: '-c fsync=off -c synchronous_commit=off -c full_page_writes=off -c autovacuum=off -c shared_buffers=256MB'
         options: >-
+          --tmpfs /var/lib/postgresql/data
           --health-cmd "pg_isready --host 127.0.0.1 --username supabase_admin"
           --health-interval 2s
           --health-timeout 5s

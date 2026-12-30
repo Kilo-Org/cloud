@@ -3,6 +3,7 @@ import { SignJWT, exportJWK, generateKeyPair, type CryptoKey } from 'jose';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { JWKS_PATH, STS_ISSUERS, WEB_HEALTH_OUTCOME_HEADER } from '@kilocode/sts-contracts';
 import type { resolveAppUrl } from '@kilocode/web-shared/lib/constants';
+import type * as DispatchHealthCacheModule from '@/lib/cloud-agent/dispatch-health/cache';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
@@ -19,6 +20,22 @@ jest.mock('@kilocode/web-shared/lib/constants', () => {
 
 const mockCaptureException = jest.fn();
 const mockEvaluateDispatchHealth = jest.fn();
+const mockCacheConsulted = jest.fn();
+
+jest.mock('@/lib/cloud-agent/dispatch-health/cache', () => {
+  const actual = jest.requireActual<typeof DispatchHealthCacheModule>(
+    '@/lib/cloud-agent/dispatch-health/cache'
+  );
+  return {
+    ...actual,
+    getOrCreateDispatchHealthEvaluation: (
+      ...args: Parameters<typeof actual.getOrCreateDispatchHealthEvaluation>
+    ) => {
+      mockCacheConsulted();
+      return actual.getOrCreateDispatchHealthEvaluation(...args);
+    },
+  };
+});
 
 jest.mock('@sentry/nextjs', () => ({
   captureException: (...args: unknown[]) => mockCaptureException(...args),
@@ -35,6 +52,10 @@ jest.mock('@/lib/cloud-agent/dispatch-health/detector', () => {
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import { CLOUD_AGENT_DISPATCH_RUNBOOK_URL } from '@/lib/cloud-agent/dispatch-health/health-response';
 import { PgDialect } from 'drizzle-orm/pg-core';
+import {
+  DISPATCH_HEALTH_CACHE_TTL_MS,
+  invalidateDispatchHealthCache,
+} from '@/lib/cloud-agent/dispatch-health/cache';
 import { GET } from './route';
 
 const ENDPOINT_URL = 'http://localhost:3000/api/cloud-agent/dispatch-health';
@@ -51,6 +72,35 @@ function requestWith(authorization: string | null): NextRequest {
 
 function makeLegacyKeyRequest(key: string): NextRequest {
   return new NextRequest(`${ENDPOINT_URL}?key=${key}`, { method: 'GET' });
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function waitFor(condition: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    if (condition()) return;
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  throw new Error('Timed out waiting for condition');
+}
+
+function flushAsyncWork(): Promise<void> {
+  return new Promise(resolve => setImmediate(resolve));
+}
+
+function healthyTransactionMock() {
+  return jest.spyOn(db, 'transaction').mockImplementation(async callback => {
+    const execute = jest.fn().mockResolvedValue({ rows: [] });
+    return callback({ execute } as never);
+  });
 }
 
 async function stsBearer(key: CryptoKey, scope: string): Promise<string> {
@@ -104,6 +154,8 @@ describe('GET /api/cloud-agent/dispatch-health', () => {
   beforeEach(() => {
     mockCaptureException.mockReset();
     mockEvaluateDispatchHealth.mockReset();
+    mockCacheConsulted.mockReset();
+    invalidateDispatchHealthCache();
     process.env.VERCEL_ENV = 'production';
     process.env.VERCEL_TARGET_ENV = 'production';
   });
@@ -354,6 +406,271 @@ describe('GET /api/cloud-agent/dispatch-health', () => {
           oldestStuckQueuedAt: '2040-06-10T11:46:00.000Z',
         }
       );
+    } finally {
+      warnSpy.mockRestore();
+      transactionSpy.mockRestore();
+    }
+  });
+
+  it('shares one in-flight evaluation among concurrent authorized misses', async () => {
+    const pending = deferred<{ tripped: false }>();
+    const transactionSpy = jest.spyOn(db, 'transaction').mockReturnValue(pending.promise as never);
+    const firstRequest = await makeAuthorizedRequest();
+    const secondRequest = await makeAuthorizedRequest();
+
+    try {
+      const first = GET(firstRequest);
+      const second = GET(secondRequest);
+      await waitFor(
+        () => mockCacheConsulted.mock.calls.length === 2 && transactionSpy.mock.calls.length === 1
+      );
+      await flushAsyncWork();
+      expect(mockCacheConsulted).toHaveBeenCalledTimes(2);
+      expect(transactionSpy).toHaveBeenCalledTimes(1);
+
+      pending.resolve({ tripped: false });
+      const [firstResponse, secondResponse] = await Promise.all([first, second]);
+      expect(firstResponse.status).toBe(200);
+      expect(secondResponse.status).toBe(200);
+      expect(firstResponse).not.toBe(secondResponse);
+      expect(firstResponse.headers.get(WEB_HEALTH_OUTCOME_HEADER)).toBe('healthy');
+      expect(secondResponse.headers.get(WEB_HEALTH_OUTCOME_HEADER)).toBe('healthy');
+      const [firstBody, secondBody] = await Promise.all([
+        firstResponse.json(),
+        secondResponse.json(),
+      ]);
+      expect(firstBody).toMatchObject({
+        metadata: { timestamp: expect.any(String) },
+      });
+      expect(secondBody).toMatchObject({
+        metadata: { timestamp: expect.any(String) },
+      });
+      expect(secondBody.metadata.timestamp).toBe(firstBody.metadata.timestamp);
+    } finally {
+      transactionSpy.mockRestore();
+    }
+  });
+
+  it('reuses the completed evaluation for sequential hits with the original timestamp', async () => {
+    mockEvaluateDispatchHealth.mockResolvedValue({ tripped: false });
+    const transactionSpy = healthyTransactionMock();
+
+    try {
+      const firstResponse = await GET(await makeAuthorizedRequest());
+      const firstBody = await firstResponse.json();
+      const secondResponse = await GET(await makeAuthorizedRequest());
+      const secondBody = await secondResponse.json();
+
+      expect(transactionSpy).toHaveBeenCalledTimes(1);
+      expect(mockEvaluateDispatchHealth).toHaveBeenCalledTimes(1);
+      expect(secondResponse.status).toBe(200);
+      expect(secondResponse).not.toBe(firstResponse);
+      expect(secondResponse.headers.get('Cache-Control')).toBe('no-store');
+      expect(secondResponse.headers.get(WEB_HEALTH_OUTCOME_HEADER)).toBe('healthy');
+      expect(secondBody.metadata.timestamp).toBe(firstBody.metadata.timestamp);
+    } finally {
+      transactionSpy.mockRestore();
+    }
+  });
+
+  it('expires the cached evaluation after the ttl and picks up a changed verdict', async () => {
+    let now = Date.now();
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    mockEvaluateDispatchHealth.mockResolvedValue({ tripped: false });
+    const transactionSpy = healthyTransactionMock();
+
+    try {
+      const firstResponse = await GET(await makeAuthorizedRequest());
+      const firstBody = await firstResponse.json();
+      mockEvaluateDispatchHealth.mockResolvedValue({
+        tripped: true,
+        details: {
+          eligibleRunCount: 30,
+          stuckRunCount: 3,
+          affectedSessionCount: 3,
+          stuckRate: 0.1,
+          oldestStuckQueuedAt: '2040-06-10T11:46:00.000Z',
+        },
+      });
+
+      const cachedResponse = await GET(await makeAuthorizedRequest());
+      expect(cachedResponse.status).toBe(200);
+      expect(transactionSpy).toHaveBeenCalledTimes(1);
+
+      now += DISPATCH_HEALTH_CACHE_TTL_MS;
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation();
+      try {
+        const refreshedResponse = await GET(await makeAuthorizedRequest());
+        const refreshedBody = await refreshedResponse.json();
+
+        expect(refreshedResponse.status).toBe(503);
+        expect(refreshedResponse.headers.get(WEB_HEALTH_OUTCOME_HEADER)).toBe('unhealthy');
+        expect(transactionSpy).toHaveBeenCalledTimes(2);
+        expect(refreshedBody.metadata.timestamp).not.toBe(firstBody.metadata.timestamp);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    } finally {
+      transactionSpy.mockRestore();
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('does not cache an evaluation that completes after its ttl has elapsed', async () => {
+    let now = Date.now();
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const pending = deferred<{ tripped: false }>();
+    mockEvaluateDispatchHealth.mockResolvedValue({ tripped: false });
+    const transactionSpy = jest
+      .spyOn(db, 'transaction')
+      .mockReturnValueOnce(pending.promise as never)
+      .mockImplementation(async callback => {
+        const execute = jest.fn().mockResolvedValue({ rows: [] });
+        return callback({ execute } as never);
+      });
+
+    try {
+      const first = GET(await makeAuthorizedRequest());
+      await waitFor(() => transactionSpy.mock.calls.length === 1);
+      now += DISPATCH_HEALTH_CACHE_TTL_MS + 1;
+      pending.resolve({ tripped: false });
+      const firstResponse = await first;
+      expect(firstResponse.status).toBe(200);
+
+      const secondResponse = await GET(await makeAuthorizedRequest());
+      expect(secondResponse.status).toBe(200);
+      expect(transactionSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      transactionSpy.mockRestore();
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('enforces authorization before consulting a warm cache', async () => {
+    mockEvaluateDispatchHealth.mockResolvedValue({ tripped: false });
+    const transactionSpy = healthyTransactionMock();
+
+    try {
+      const warm = await GET(await makeAuthorizedRequest());
+      expect(warm.status).toBe(200);
+
+      const missing = await GET(requestWith(null));
+      expect(missing.status).toBe(401);
+      expect(missing.headers.get('Cache-Control')).toBe('no-store');
+      expect(missing.headers.get(WEB_HEALTH_OUTCOME_HEADER)).toBeNull();
+
+      const invalid = await GET(requestWith('Bearer wrong-token'));
+      expect(invalid.status).toBe(401);
+      expect(invalid.headers.get(WEB_HEALTH_OUTCOME_HEADER)).toBeNull();
+
+      const wrongScope = await GET(requestWith(await stsBearer(signingKey, 'web:uptime.read')));
+      expect(wrongScope.status).toBe(403);
+      expect(wrongScope.headers.get(WEB_HEALTH_OUTCOME_HEADER)).toBeNull();
+
+      expect(transactionSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      transactionSpy.mockRestore();
+    }
+  });
+
+  it('does not cache failed shared work and retries on the next request', async () => {
+    const firstAttempt = deferred<never>();
+    mockEvaluateDispatchHealth.mockResolvedValue({ tripped: false });
+    const transactionSpy = jest
+      .spyOn(db, 'transaction')
+      .mockReturnValueOnce(firstAttempt.promise as never)
+      .mockImplementation(async callback => {
+        const execute = jest.fn().mockResolvedValue({ rows: [] });
+        return callback({ execute } as never);
+      });
+
+    try {
+      const firstRequest = await makeAuthorizedRequest();
+      const secondRequest = await makeAuthorizedRequest();
+      const first = GET(firstRequest);
+      const second = GET(secondRequest);
+      await waitFor(
+        () => mockCacheConsulted.mock.calls.length === 2 && transactionSpy.mock.calls.length === 1
+      );
+      await flushAsyncWork();
+      expect(mockCacheConsulted).toHaveBeenCalledTimes(2);
+      expect(transactionSpy).toHaveBeenCalledTimes(1);
+
+      firstAttempt.reject(new Error('database unavailable'));
+      const [firstResponse, secondResponse] = await Promise.all([first, second]);
+      expect(firstResponse.status).toBe(200);
+      expect(secondResponse.status).toBe(200);
+      expect(firstResponse.headers.get(WEB_HEALTH_OUTCOME_HEADER)).toBe('indeterminate');
+      expect(secondResponse.headers.get(WEB_HEALTH_OUTCOME_HEADER)).toBe('indeterminate');
+      expect(mockCaptureException).toHaveBeenCalledTimes(2);
+      expect(transactionSpy).toHaveBeenCalledTimes(1);
+
+      const retryResponse = await GET(await makeAuthorizedRequest());
+      expect(retryResponse.status).toBe(200);
+      expect(retryResponse.headers.get(WEB_HEALTH_OUTCOME_HEADER)).toBe('healthy');
+      expect(transactionSpy).toHaveBeenCalledTimes(2);
+
+      const cachedResponse = await GET(await makeAuthorizedRequest());
+      expect(cachedResponse.status).toBe(200);
+      expect(cachedResponse.headers.get(WEB_HEALTH_OUTCOME_HEADER)).toBe('healthy');
+      expect(transactionSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      transactionSpy.mockRestore();
+    }
+  });
+
+  it('prevents an older in-flight evaluation from repopulating the cache after invalidation', async () => {
+    const stale = deferred<{ tripped: false }>();
+    const fresh = deferred<{
+      tripped: true;
+      details: {
+        eligibleRunCount: number;
+        stuckRunCount: number;
+        affectedSessionCount: number;
+        stuckRate: number;
+        oldestStuckQueuedAt: string;
+      };
+    }>();
+    const transactionSpy = jest
+      .spyOn(db, 'transaction')
+      .mockReturnValueOnce(stale.promise as never)
+      .mockReturnValueOnce(fresh.promise as never);
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation();
+    const unhealthyEvaluation = {
+      tripped: true as const,
+      details: {
+        eligibleRunCount: 30,
+        stuckRunCount: 3,
+        affectedSessionCount: 3,
+        stuckRate: 0.1,
+        oldestStuckQueuedAt: '2040-06-10T11:46:00.000Z',
+      },
+    };
+
+    try {
+      const staleRequest = await makeAuthorizedRequest();
+      const staleResponsePromise = GET(staleRequest);
+      await waitFor(() => transactionSpy.mock.calls.length === 1);
+
+      invalidateDispatchHealthCache();
+      const freshRequest = await makeAuthorizedRequest();
+      const freshResponsePromise = GET(freshRequest);
+      await waitFor(() => transactionSpy.mock.calls.length === 2);
+
+      fresh.resolve(unhealthyEvaluation);
+      const freshResponse = await freshResponsePromise;
+      expect(freshResponse.status).toBe(503);
+      const freshBody = await freshResponse.json();
+
+      stale.resolve({ tripped: false });
+      const staleResponse = await staleResponsePromise;
+      expect(staleResponse.status).toBe(200);
+
+      const cachedResponse = await GET(await makeAuthorizedRequest());
+      const cachedBody = await cachedResponse.json();
+      expect(cachedResponse.status).toBe(503);
+      expect(cachedBody.metadata.timestamp).toBe(freshBody.metadata.timestamp);
+      expect(transactionSpy).toHaveBeenCalledTimes(2);
     } finally {
       warnSpy.mockRestore();
       transactionSpy.mockRestore();

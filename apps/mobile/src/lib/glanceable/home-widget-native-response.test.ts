@@ -20,7 +20,10 @@ import {
   subscribeGlanceableTerminalEnd,
 } from './cleanup';
 import { getLastHomeWidgetData, subscribeHomeWidgetData } from './home-widget-data';
-import { applyHomeWidgetResponse } from './home-widget-native-response';
+import {
+  applyHomeWidgetResponse,
+  restoreNativeHomeWidgetData,
+} from './home-widget-native-response';
 import {
   _flushGlanceableMirrorForTests,
   _resetGlanceablePersistForTests,
@@ -51,6 +54,7 @@ import { GLANCEABLE_SNAPSHOT_KEY } from './widget-store';
 const mocks = vi.hoisted(() => ({
   authEpoch: 7,
   isCurrent: vi.fn(),
+  getData: vi.fn(),
 }));
 
 vi.mock('../../../modules/home-widget-refresh/bridge', () => ({
@@ -63,7 +67,7 @@ vi.mock('@/lib/auth/sign-out-state', () => ({
 }));
 vi.mock('./fixture-hold', () => ({ isGlanceableFixtureHeld: () => false }));
 vi.mock('./home-widget-refresh', () => ({
-  HomeWidgetRefresh: { isCurrent: mocks.isCurrent, getData: vi.fn() },
+  HomeWidgetRefresh: { isCurrent: mocks.isCurrent, getData: mocks.getData },
 }));
 
 const USER_ID = 'user-1';
@@ -74,7 +78,7 @@ const NOW = Date.parse('2026-08-27T00:00:00.000Z');
 
 const store = new Map<string, string>();
 const secureStore = {
-  getItemAsync: (key: string) => Promise.resolve(store.get(key) ?? null),
+  getItemAsync: vi.fn((key: string) => Promise.resolve(store.get(key) ?? null)),
   setItemAsync: (key: string, value: string) => {
     store.set(key, value);
     return Promise.resolve();
@@ -124,6 +128,7 @@ beforeEach(() => {
   store.set(WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value);
   store.set(ACTIVE_USER_ID_KEY, USER_ID);
   store.set(ORGANIZATION_STORAGE_KEY, ORGANIZATION_ID);
+  mocks.getData.mockReset().mockResolvedValue(null);
   _resetGlanceablePersistForTests();
   _resetWaitingAskForTests();
   _setSecureStoreForTests(secureStore);
@@ -271,5 +276,89 @@ describe('applyHomeWidgetResponse', () => {
     ).resolves.toBe(false);
     expect(getTerminalBlankEpoch()).toBe(blankEpoch);
     expect(cleanupTokenSpy).not.toHaveBeenCalled();
+  });
+});
+
+function storedHomeWidgetData(): HomeWidgetData {
+  return buildHomeWidgetData({
+    userId: USER_ID,
+    organizationId: ORGANIZATION_ID,
+    now: NOW,
+    accountEpoch: mocks.authEpoch,
+    sessions: [{ status: 'running' }],
+  });
+}
+
+function identityHintReadCount(): { activeUser: number; organization: number } {
+  return {
+    activeUser: secureStore.getItemAsync.mock.calls.filter(([key]) => key === ACTIVE_USER_ID_KEY)
+      .length,
+    organization: secureStore.getItemAsync.mock.calls.filter(
+      ([key]) => key === ORGANIZATION_STORAGE_KEY
+    ).length,
+  };
+}
+
+describe('restoreNativeHomeWidgetData', () => {
+  it('adopts native data with the restored signed-in scope without re-reading identity hints', async () => {
+    const data = storedHomeWidgetData();
+    store.set(GLANCEABLE_SNAPSHOT_KEY, JSON.stringify(data.snapshot));
+    await restorePersistedGlanceable();
+    mocks.getData.mockResolvedValue(data);
+    secureStore.getItemAsync.mockClear();
+
+    await restoreNativeHomeWidgetData();
+
+    expect(getLastHomeWidgetData()).toEqual(data);
+    expect(identityHintReadCount()).toEqual({ activeUser: 0, organization: 0 });
+  });
+
+  it('reads the identity hints when no restored scope is cached', async () => {
+    const data = storedHomeWidgetData();
+    mocks.getData.mockResolvedValue(data);
+    secureStore.getItemAsync.mockClear();
+
+    await restoreNativeHomeWidgetData();
+
+    expect(getLastHomeWidgetData()).toEqual(data);
+    expect(identityHintReadCount()).toEqual({ activeUser: 1, organization: 1 });
+  });
+
+  it('treats a cached signed-out scope as no signed-in user without re-reading identity hints', async () => {
+    const data = storedHomeWidgetData();
+    store.set(GLANCEABLE_SNAPSHOT_KEY, JSON.stringify(data.snapshot));
+    store.delete(ACTIVE_USER_ID_KEY);
+    await restorePersistedGlanceable();
+    mocks.getData.mockResolvedValue(data);
+    secureStore.getItemAsync.mockClear();
+
+    await restoreNativeHomeWidgetData();
+
+    expect(getLastHomeWidgetData()).toBeNull();
+    expect(identityHintReadCount()).toEqual({ activeUser: 0, organization: 0 });
+  });
+
+  it('refuses native data for another scope even with a cached scope', async () => {
+    const data = storedHomeWidgetData();
+    store.set(GLANCEABLE_SNAPSHOT_KEY, JSON.stringify(data.snapshot));
+    await restorePersistedGlanceable();
+    const otherScope = buildOpaqueScopeKey({ userId: USER_ID, organizationId: 'other-org' });
+    const other = buildHomeWidgetData({
+      userId: USER_ID,
+      organizationId: 'other-org',
+      now: NOW,
+      accountEpoch: mocks.authEpoch,
+      sessions: [{ status: 'running' }],
+    });
+    mocks.getData.mockResolvedValue({
+      ...other,
+      snapshot: { ...other.snapshot, scopeKey: otherScope },
+    });
+    secureStore.getItemAsync.mockClear();
+
+    await restoreNativeHomeWidgetData();
+
+    expect(getLastHomeWidgetData()).toBeNull();
+    expect(identityHintReadCount()).toEqual({ activeUser: 0, organization: 0 });
   });
 });

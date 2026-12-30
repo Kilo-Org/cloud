@@ -19068,50 +19068,6 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_external_side_effect_outbox_invite_terminal_cleanup": {
-          "name": "IDX_external_side_effect_outbox_invite_terminal_cleanup",
-          "columns": [
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"external_side_effect_outbox\".\"operation\" = 'send_org_invite_email' AND \"external_side_effect_outbox\".\"status\" IN ('delivered', 'failed')",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_external_side_effect_outbox_invite_terminal_redact": {
-          "name": "IDX_external_side_effect_outbox_invite_terminal_redact",
-          "columns": [
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"external_side_effect_outbox\".\"operation\" = 'send_org_invite_email' AND \"external_side_effect_outbox\".\"status\" IN ('delivered', 'failed') AND (coalesce(\"external_side_effect_outbox\".\"payload\"->>'redacted', 'false') <> 'true' OR \"external_side_effect_outbox\".\"last_error\" IS NOT NULL)",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
         "IDX_external_side_effect_outbox_pending_claim": {
           "name": "IDX_external_side_effect_outbox_pending_claim",
           "columns": [
@@ -41751,6 +41707,62 @@
               "expression": "COALESCE(\"occurred_at\", \"created_at\")",
               "asc": true,
               "isExpression": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"security_audit_log\".\"owned_by_user_id\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_security_audit_log_org_created_id": {
+          "name": "IDX_security_audit_log_org_created_id",
+          "columns": [
+            {
+              "expression": "owned_by_organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"security_audit_log\".\"owned_by_organization_id\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_security_audit_log_user_created_id": {
+          "name": "IDX_security_audit_log_user_created_id",
+          "columns": [
+            {
+              "expression": "owned_by_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
               "nulls": "last"
             },
             {

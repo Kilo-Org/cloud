@@ -106,10 +106,63 @@ describe('useStartTodo start now', () => {
     await start();
 
     expect(state.navigate).toHaveBeenCalledExactlyOnceWith('session-1', 'organization-1');
+    expect(state.link).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ refreshSessions: false, sessionId: 'session-1' })
+    );
+    expect(state.invalidate).toHaveBeenCalledOnce();
     expect(state.toastError).toHaveBeenCalledExactlyOnceWith(
       i18n.t('todos.item.startRefreshFailed')
     );
     expect(mounted().isStarting(todo.id)).toBe(false);
+  });
+
+  it('refreshes agent sessions once even when the title is blank', async () => {
+    state.startAgent.mockResolvedValue({ ok: true, sessionId: 'session-blank', message: '' });
+    const linkSettled = Promise.withResolvers<undefined>();
+    state.link.mockReturnValue(linkSettled.promise);
+
+    await act(async () => {
+      void mounted().startNow({ id: todo.id, title: '   ', notes: null }, list);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(state.link).toHaveBeenCalledOnce();
+    expect(state.invalidate).not.toHaveBeenCalled();
+    expect(mounted().isStarting(todo.id)).toBe(true);
+
+    await act(async () => {
+      linkSettled.resolve(undefined);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(state.invalidate).toHaveBeenCalledOnce();
+    expect(mounted().isStarting(todo.id)).toBe(false);
+  });
+
+  it('skips the start refresh at the account boundary', async () => {
+    const pending = Promise.withResolvers<unknown>();
+    state.startAgent.mockReturnValueOnce(pending.promise);
+    let firstStart: Promise<void> | undefined = undefined;
+    await act(async () => {
+      firstStart = mounted().startNow(todo, list);
+      await Promise.resolve();
+    });
+
+    act(() => {
+      clearTodoStarts();
+      beginTodoStart(todo.id);
+    });
+    await act(async () => {
+      pending.resolve({ ok: true, sessionId: 'session-stale', message: '' });
+      await firstStart;
+    });
+
+    expect(state.navigate).not.toHaveBeenCalled();
+    expect(state.link).not.toHaveBeenCalled();
+    expect(state.invalidate).not.toHaveBeenCalled();
+    expect(state.toastError).not.toHaveBeenCalled();
   });
 
   it('opens the started session when the cache refresh fails', async () => {
@@ -365,7 +418,7 @@ describe('useStartTodo start now', () => {
     expect(mounted().isStarting(todo.id)).toBe(false);
   });
 
-  it('navigates to the started session before linking and cache refresh settle', async () => {
+  it('navigates to the started session before linking and then refreshes once after it settles', async () => {
     state.startAgent.mockResolvedValue({ ok: true, sessionId: 'session-link', message: '' });
     const linking = Promise.withResolvers<undefined>();
     const refreshing = Promise.withResolvers<undefined>();
@@ -379,10 +432,12 @@ describe('useStartTodo start now', () => {
       await Promise.resolve();
     });
 
-    // The session opens immediately while the link and cache refresh are both
-    // still out, but the row stays admitted until both have settled.
+    // The session opens immediately while the link is still out, but the
+    // refresh waits for the link attempt and the row stays admitted until both
+    // have settled.
     expect(state.link).toHaveBeenCalledOnce();
-    expect(state.invalidate).toHaveBeenCalledOnce();
+    expect(state.link).toHaveBeenCalledWith(expect.objectContaining({ refreshSessions: false }));
+    expect(state.invalidate).not.toHaveBeenCalled();
     expect(state.navigate).toHaveBeenCalledExactlyOnceWith('session-link', 'organization-1');
     expect(mounted().isStarting(todo.id)).toBe(true);
 
@@ -397,6 +452,7 @@ describe('useStartTodo start now', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
+    expect(state.invalidate).toHaveBeenCalledOnce();
     expect(mounted().isStarting(todo.id)).toBe(true);
 
     await act(async () => {

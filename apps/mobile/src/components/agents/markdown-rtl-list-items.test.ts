@@ -128,6 +128,34 @@ describe('rtlListItems', () => {
       '```\r\n- inside\r\n```\r\n- \u200F\u2068after\u2069\r\n'
     );
   });
+
+  it('handles an empty document and a document without a trailing newline', () => {
+    expect(rtlListItems('')).toBe('');
+    expect(rtlListItems('- one\n- two')).toBe('- \u200F\u2068one\u2069\n- \u200F\u2068two\u2069');
+  });
+
+  it('scans a long multi-line list with work linear in the document length', () => {
+    const scan = (lines: number) => {
+      const value = Array.from(
+        { length: lines },
+        (_, index) => `- item ${index} with several words`
+      ).join('\n');
+      let output = '';
+      const measured = countMarkdownWork(() => {
+        output = rtlListItems(value);
+      });
+      return {
+        characters: value.length,
+        output,
+        work: measured.readUnits + measured.copiedUnits,
+      };
+    };
+
+    const small = scan(200);
+    const large = scan(800);
+    expect(large.output.length).toBeGreaterThan(small.output.length);
+    expect(large.work).toBeLessThan(small.work * 6 + large.characters * 4);
+  });
 });
 
 describe('rtlListItemsIncremental', () => {
@@ -203,5 +231,20 @@ describe('rtlListItemsIncremental', () => {
         rtlListItems(value)
       );
     }
+  });
+
+  it('keeps an earlier snapshot independent when later appends reuse it', () => {
+    const first = rtlListItemsIncremental('- one\n');
+    const second = rtlListItemsIncremental('- one\n- two\n', first.snapshot);
+    const third = rtlListItemsIncremental('- one\n- three\n', first.snapshot);
+    expect(second.markdown).toBe(rtlListItems('- one\n- two\n'));
+    expect(third.markdown).toBe(rtlListItems('- one\n- three\n'));
+    expect(rtlListItemsIncremental('- one\n- two\n- four\n', second.snapshot).markdown).toBe(
+      rtlListItems('- one\n- two\n- four\n')
+    );
+  });
+
+  it('returns the empty document unchanged', () => {
+    expect(rtlListItemsIncremental('').markdown).toBe('');
   });
 });

@@ -141,6 +141,12 @@ describe('the answers kept for a view', () => {
   it('measures every JSON form to the same length as JSON.stringify', () => {
     const cyclic: Record<string, unknown> = { name: 'loop' };
     cyclic.self = cyclic;
+    const boxedNumberConversion = new Object(1);
+    Object.defineProperty(boxedNumberConversion, Symbol.toPrimitive, { value: () => 123456 });
+    const boxedStringConversion = new Object('a');
+    Object.defineProperty(boxedStringConversion, Symbol.toPrimitive, {
+      value: () => '1234567890',
+    });
     const cases: Record<string, unknown> = {
       escapes: {
         quotes: '"\\',
@@ -172,7 +178,18 @@ describe('the answers kept for a view', () => {
         flattened[6] = [2, 3];
         return flattened;
       })(),
-      boxed: { number: new Object(42), string: new Object('a"b'), boolean: new Object(true) },
+      arraysAfterObject: [{ a: 1 }, 0, { b: 2 }, undefined, null],
+      boxed: {
+        number: new Object(42),
+        numberPrototype: Number.prototype,
+        numberPlainProto: Object.setPrototypeOf(new Object(1), Object.prototype),
+        numberConversion: boxedNumberConversion,
+        string: new Object('a"b'),
+        stringPrototype: String.prototype,
+        stringConversion: boxedStringConversion,
+        boolean: new Object(true),
+        booleanPrototype: Boolean.prototype,
+      },
       toJSON: {
         payload: { toJSON: (key: string) => ({ key, value: 'v' }) },
         list: [{ toJSON: (key: string) => `${key}!` }],
@@ -216,6 +233,35 @@ describe('the answers kept for a view', () => {
       expect(mcpCallResultOf(overId)).toBeUndefined();
       forgetCallResults();
     }
+  });
+
+  it('matches JSON.stringify for boxed conversions and ignores Symbol.toStringTag', () => {
+    const expanded = new Object('a');
+    Object.defineProperty(expanded, Symbol.toPrimitive, {
+      value: () => 'x'.repeat(1_200_000),
+    });
+    let tagRead = false;
+    const spoofed: Record<PropertyKey, unknown> = { data: 'y'.repeat(1_200_000) };
+    Object.defineProperty(spoofed, Symbol.toStringTag, {
+      enumerable: true,
+      get() {
+        tagRead = true;
+        return 'Number';
+      },
+    });
+
+    rememberCallResult({
+      ...answered('call_expanded', 'small'),
+      structuredContent: { expanded },
+    });
+    rememberCallResult({
+      ...answered('call_spoofed', 'small'),
+      structuredContent: spoofed,
+    });
+
+    expect(mcpCallResultOf('call_expanded')).toBeUndefined();
+    expect(mcpCallResultOf('call_spoofed')).toBeUndefined();
+    expect(tagRead).toBe(false);
   });
 
   it('keeps unmeasurable answers and bounds them by the answer count', () => {

@@ -113,9 +113,9 @@ function measureArray(state: MeasureState, value: readonly unknown[]): void {
   }
   state.stack.add(value);
   add(state, 1);
-  state.arrayElement = true;
   const length = value.length;
   for (let index = 0; index < length; index += 1) {
+    state.arrayElement = true;
     state.key = String(index);
     state.comma = index > 0;
     measureProperty(state, value[index]);
@@ -143,6 +143,34 @@ function measureObject(state: MeasureState, value: Record<string, unknown>): voi
   state.stack.delete(value);
 }
 
+type IntrinsicValueOf<Result> = (this: unknown) => Result;
+
+function intrinsicValueOf<Result>(prototype: {
+  readonly valueOf: (this: unknown) => Result;
+}): IntrinsicValueOf<Result> {
+  const descriptor = Object.getOwnPropertyDescriptor(prototype, 'valueOf');
+  // SAFETY: The intrinsic prototypes define valueOf as a function; keeping its
+  // reference through the descriptor avoids an unbound-method access.
+  return descriptor?.value as IntrinsicValueOf<Result>;
+}
+
+const numberValueOf = intrinsicValueOf(Number.prototype);
+const stringValueOf = intrinsicValueOf(String.prototype);
+const booleanValueOf = intrinsicValueOf(Boolean.prototype);
+const bigintValueOf = intrinsicValueOf(BigInt.prototype);
+
+// Calls like JSON.stringify's internal-slot brand checks: the intrinsic
+// valueOf methods only test the slot without invoking user code or
+// Symbol.toStringTag.
+function hasInternalSlot(value: unknown, readIntrinsic: IntrinsicValueOf<unknown>): boolean {
+  try {
+    readIntrinsic.call(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // oxlint-disable anti-slop/no-runtime-typeof -- Values come from arbitrary decoded JSON, so their types have no static shape to narrow against
 function measureProperty(state: MeasureState, raw: unknown): boolean {
   let value = raw;
@@ -155,19 +183,20 @@ function measureProperty(state: MeasureState, raw: unknown): boolean {
       value = toJSON.call(value, state.key ?? '');
     }
   }
-  if (value !== null && typeof value === 'object') {
-    const proto = Object.getPrototypeOf(value);
-    if (proto !== Object.prototype && proto !== Array.prototype && proto !== null) {
-      const tag = Object.prototype.toString.call(value);
-      if (tag === '[object Number]') {
-        value = Number.prototype.valueOf.call(value);
-      } else if (tag === '[object String]') {
-        value = String.prototype.valueOf.call(value);
-      } else if (tag === '[object Boolean]') {
-        value = Boolean.prototype.valueOf.call(value);
-      } else if (tag === '[object BigInt]') {
-        value = BigInt.prototype.valueOf.call(value);
-      }
+  if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+    if (hasInternalSlot(value, numberValueOf)) {
+      // JSON.stringify converts boxed numbers with ToNumber, which observes
+      // Symbol.toPrimitive/valueOf/toString.
+      value = Number(value);
+    } else if (hasInternalSlot(value, stringValueOf)) {
+      // JSON.stringify converts boxed strings with ToString, observing the
+      // object's primitive conversion.
+      // oxlint-disable-next-line typescript/no-base-to-string -- ToString is the conversion JSON.stringify performs for a boxed string
+      value = String(value);
+    } else if (hasInternalSlot(value, booleanValueOf)) {
+      value = booleanValueOf.call(value);
+    } else if (hasInternalSlot(value, bigintValueOf)) {
+      throw UNMEASURABLE;
     }
   }
   const kind = typeof value;

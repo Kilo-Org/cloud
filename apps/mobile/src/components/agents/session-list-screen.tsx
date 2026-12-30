@@ -92,8 +92,9 @@ export function AgentSessionListScreen({ tabHeader }: Readonly<AgentSessionListS
   // with Retry) instead of the load-failure block, which would push the kept
   // rows down. Treat it exactly like a failed pull when rows are still shown.
   const retryableRowsFailure = hasLiveRows && sessions.terminalError?.kind === 'retryable';
+  const [showFilterModal, setShowFilterModal] = useState(false);
 
-  const query = useLiveSessionQuery(activeSessions);
+  const query = useLiveSessionQuery(activeSessions, { filterSheetOpen: showFilterModal });
   // A failure or the offline state owns the whole surface: its centered card
   // takes the space the body would have used.
   const centeredSurface = offlineSurface || (query.hasLoaded && content === 'error');
@@ -132,7 +133,6 @@ export function AgentSessionListScreen({ tabHeader }: Readonly<AgentSessionListS
     showFab,
     keyboardLift.pad
   );
-  const [showFilterModal, setShowFilterModal] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const showSearch = searchOpen || query.searchQuery.length > 0;
   useEffect(() => {
@@ -267,9 +267,14 @@ export function AgentSessionListScreen({ tabHeader }: Readonly<AgentSessionListS
   );
 
   const renderItem = useCallback(
-    ({ item }: { item: ActiveSession }) => (
-      <RemoteSessionRow session={item} onPress={handleRowPress} onRename={renameSession} />
-    ),
+    ({ item }: { item: ActiveSession | undefined }) => {
+      // A deferred search render that React discards can leave FlashList holding
+      // the shorter data while asking for an index past its end.
+      if (!item) {
+        return null;
+      }
+      return <RemoteSessionRow session={item} onPress={handleRowPress} onRename={renameSession} />;
+    },
     [handleRowPress, renameSession]
   );
 
@@ -419,11 +424,11 @@ export function AgentSessionListScreen({ tabHeader }: Readonly<AgentSessionListS
       // homogeneous, so one item type is enough. `style` stays the frame object
       // (FlashList's own root already carries `flex: 1`), where a `className`
       // would be ignored.
-      <FlashList
+      <FlashList<ActiveSession>
         ref={listRef}
         data={visibleSessions}
         renderItem={renderItem}
-        keyExtractor={item => item.id}
+        keyExtractor={(item: ActiveSession | undefined, index) => item?.id ?? String(index)}
         extraData={attentionFocusRevision}
         getItemType={() => 'session'}
         style={rowsInsets.frame}

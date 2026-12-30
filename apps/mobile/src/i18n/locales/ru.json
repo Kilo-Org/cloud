@@ -1165,6 +1165,23 @@
         "disabled": "Выбор вычислительных ресурсов не включён для этой организации.",
         "notOffered": "Это распределение вычислительных ресурсов больше не предлагается."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Выбранный вычислительный ресурс недоступен",
+      "fallbackDefaultReason": "Выбранный выделенный вычислительный ресурс недоступен.",
+      "fallbackRunsOnDefault": "Проверки кода выполняются на вычислительных ресурсах Kilo по умолчанию.",
+      "byocTitle": "Проверки кода используют вычислительные ресурсы вашего облака",
+      "byocDescription": "Каждая проверка кода выполняется на {{compute}}. Ваш облачный провайдер выставляет плату за эти вычислительные ресурсы на ваш аккаунт; кредиты Kilo покрывают только использование моделей.",
+      "errorTitle": "Цены на Cloud Agents недоступны",
+      "errorDescription": "Проверки кода используют Cloud Agents. Не удалось проверить оплату вычислительных ресурсов для этого аккаунта.",
+      "policyTitle": "Вычислительные ресурсы для проверки кода",
+      "policyIncluded": "Включено",
+      "policyRollout": "Без платы (внедрение)",
+      "policyUnavailable": "Недоступно для проверок кода",
+      "paidTitle": "Проверки кода используют платные Cloud Agents",
+      "paidDescription": "Каждая проверка кода использует вычислительные ресурсы Cloud Agent, платный ресурс.",
+      "paidUsage": "Использование вычислительных ресурсов: {{rate}}. Затраты на вычислительные ресурсы списываются с ваших кредитов Kilo отдельно от использования моделей.",
+      "priceUnavailable": "Цена недоступна"
     }
   },
   "securityAgent": {
@@ -5301,7 +5318,8 @@
     "metadataFailureProvider": "ошибка провайдера",
     "metadataFailureTool": "ошибка инструмента",
     "metadataStopped": "Последний ход остановлен",
-    "metadataFailureOther": "неизвестная ошибка"
+    "metadataFailureOther": "неизвестная ошибка",
+    "capped": "Показаны последние сводки."
   },
   "systemSearch": {
     "couldNotOpenResult": "Не удалось открыть результат поиска"
@@ -5469,6 +5487,7 @@
     "triggers": {
       "title": "Триггеры и вебхуки",
       "subtitle": "Автоматизируйте запуски Cloud Agent по вызову вебхука или по расписанию.",
+      "capped": "Показаны последние триггеры.",
       "new": "Новый триггер",
       "create": "Создать триггер",
       "emptyTitle": "Триггеров пока нет",
@@ -5690,7 +5709,24 @@
     "enableNewModels": "Включать новые модели по умолчанию",
     "enableNewModelsNote": "Участники смогут использовать новые модели, как только их предложит включённый провайдер.",
     "disableNewModelsNote": "Новые модели остаются отключёнными, пока администратор не включит их на вкладке «Модели». Каждая новая модель фиксируется в журнале аудита.",
-    "newModelsAutoTierRefusal": "Замените любой уровень Organization Auto, используемый в качестве маршрута или резервного варианта, прежде чем отключать новые модели по умолчанию."
+    "newModelsAutoTierRefusal": "Замените любой уровень Organization Auto, используемый в качестве маршрута или резервного варианта, прежде чем отключать новые модели по умолчанию.",
+    "providersFilteredEmpty": "Нет провайдеров, соответствующих этим фильтрам.",
+    "providerFiltersTitle": "Фильтры провайдеров",
+    "providerFiltersOpen": "Фильтры",
+    "providerFilterNoTraining": "Без обучения",
+    "providerFilterZdr": "Нулевое хранение данных (ZDR)",
+    "providerFilterReported": "Заявлено",
+    "providerFilterNotGuaranteed": "Не гарантируется",
+    "providerFilterLocation": "Штаб-квартира",
+    "providerFilterLocationEmpty": "Нет информации о штаб-квартире.",
+    "providerFilterChipNoTraining": "Без обучения: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Расположение: {{value}}",
+    "providerFilterRemove": "Удалить {{filter}}",
+    "providerMetadataError": "Не удалось загрузить сведения о провайдере.",
+    "providerMetadataErrorDescription": "Повторите попытку, чтобы увидеть значки политик и фильтры по штаб-квартире.",
+    "providerBadgeSafetyOnly": "Только безопасность",
+    "providerBadgeByokRequired": "Требуется BYOK"
   },
   "settingsSearch": {
     "placeholder": "Поиск настроек",

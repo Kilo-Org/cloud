@@ -1711,6 +1711,23 @@
         "disabled": "Val á reikniafli er ekki virkt fyrir þessi samtök.",
         "notOffered": "Þessi reikniaflsúthlutun er ekki lengur í boði."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Valið reikniafl er ekki tiltækt",
+      "fallbackDefaultReason": "Valin úthlutun reikniafls er ekki tiltæk.",
+      "fallbackRunsOnDefault": "Kóðarýni fer fram á sjálfgefnu reikniafli Kilo.",
+      "byocTitle": "Kóðarýni notar reikniafl í þínu skýi",
+      "byocDescription": "Hver kóðarýni keyrir á {{compute}}. Skýjaveitandinn þinn leggur gjald fyrir það reikniafl á reikninginn þinn; Kilo-einingar ná aðeins yfir líkansnotkun.",
+      "errorTitle": "Verð fyrir Cloud Agent er ekki tiltækt",
+      "errorDescription": "Kóðarýni nota Cloud Agents. Ekki tókst að staðfesta gjaldtöku reikniafls fyrir þennan reikning.",
+      "policyTitle": "Reikniafl fyrir kóðarýni",
+      "policyIncluded": "Innifalið",
+      "policyRollout": "Engin gjaldtaka (innleiðing)",
+      "policyUnavailable": "Ekki tiltækt fyrir kóðarýni",
+      "paidTitle": "Kóðarýni nota gjaldskylda Cloud Agents",
+      "paidDescription": "Hver kóðarýni notar reikniafl Cloud Agent, sem er gjaldskyld auðlind.",
+      "paidUsage": "Notkun reikniafls: {{rate}}. Kostnaður vegna reikniafls er gjaldfærður á Kilo-einingarnar þínar, aðskilið frá líkansnotkun.",
+      "priceUnavailable": "Verð ekki tiltækt"
     }
   },
   "securityAgent": {
@@ -5105,7 +5122,8 @@
     "metadataFailureProvider": "villa hjá þjónustuveitanda",
     "metadataFailureTool": "villa í verkfæri",
     "metadataStopped": "Síðasta umferð var stöðvuð",
-    "metadataFailureOther": "ótilgreind villa"
+    "metadataFailureOther": "ótilgreind villa",
+    "capped": "Nýjustu yfirlitin eru sýnd."
   },
   "systemSearch": {
     "couldNotOpenResult": "Ekki tókst að opna þessa leitarniðurstöðu"
@@ -5271,6 +5289,7 @@
     "triggers": {
       "title": "Kveikjur og vefkrókar",
       "subtitle": "Gera keyrslur Cloud Agent sjálfvirkar úr vefkrókarkalli eða á áætlun.",
+      "capped": "Nýjustu kveikjurnar eru sýndar.",
       "new": "Ný kveikja",
       "create": "Búðu til kveikju",
       "emptyTitle": "Engar kveikjur ennþá",
@@ -5492,7 +5511,24 @@
     "enableNewModels": "Virkja ný líkön sjálfgefið",
     "enableNewModelsNote": "Meðlimir geta notað ný líkön um leið og virkur veitandi býður þau upp á.",
     "disableNewModelsNote": "Ný líkön haldast óvirk þar til stjórnandi virkjar þau í flipanum Líkön. Hvert nýtt líkan er skráð í endurskoðunarskrána.",
-    "newModelsAutoTierRefusal": "Skiptu út hverju Sjálfvirku þrepi samtaka sem er notað sem leið eða varaleið áður en slökkt er á nýjum líkönum sjálfgefið."
+    "newModelsAutoTierRefusal": "Skiptu út hverju Sjálfvirku þrepi samtaka sem er notað sem leið eða varaleið áður en slökkt er á nýjum líkönum sjálfgefið.",
+    "providersFilteredEmpty": "Engir veitendur passa við þessar síur.",
+    "providerFiltersTitle": "Síur veitenda",
+    "providerFiltersOpen": "Síur",
+    "providerFilterNoTraining": "Engin þjálfun",
+    "providerFilterZdr": "Engin varðveisla gagna (ZDR)",
+    "providerFilterReported": "Tilkynnt",
+    "providerFilterNotGuaranteed": "Ekki tryggt",
+    "providerFilterLocation": "Höfuðstöðvar",
+    "providerFilterLocationEmpty": "Engar upplýsingar um höfuðstöðvar eru tiltækar.",
+    "providerFilterChipNoTraining": "Engin þjálfun: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Staðsetning: {{value}}",
+    "providerFilterRemove": "Fjarlægja {{filter}}",
+    "providerMetadataError": "Ekki tókst að hlaða upplýsingum um veitanda.",
+    "providerMetadataErrorDescription": "Reyndu aftur til að sjá stefnuskilmerki og síur fyrir höfuðstöðvar.",
+    "providerBadgeSafetyOnly": "Aðeins öryggi",
+    "providerBadgeByokRequired": "Krefst BYOK"
   },
   "settingsSearch": {
     "placeholder": "Leita að kjörstillingum",

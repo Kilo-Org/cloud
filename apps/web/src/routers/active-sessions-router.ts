@@ -18,7 +18,6 @@ import {
   personalUtsBearerSsoContext,
   resolveEffectiveOrganizationSsoPoliciesFromRows,
   type EffectiveOrganizationSsoPolicy,
-  type OrganizationSsoPreloadedRow,
   type SsoProof,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
@@ -26,7 +25,10 @@ import {
   resolveEffectiveOrganizationSsoPoliciesOrThrow,
   ssoProofFromContext,
 } from '@/lib/organizations/organization-sso-admission';
-import { loadEffectiveMembershipSsoRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import {
+  loadEffectiveMembershipSsoRows,
+  projectMembershipSsoPolicyRows,
+} from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   KILO_MOBILE_CLIENT_ID,
@@ -47,6 +49,7 @@ import {
   connectedInstancesResponseSchema,
   interruptTicketResponseSchema,
   rosterSelectionSchema,
+  STORED_SESSION_ID_MAX_LENGTH,
   webTicketResponseSchema,
 } from '@kilocode/session-ingest-contracts';
 import {
@@ -138,7 +141,7 @@ const listInputSchema = z
      * older deployments, which keep returning the full roster for the caller
      * to filter.
      */
-    sessionId: z.string().trim().min(1).max(200).optional(),
+    sessionId: z.string().trim().min(1).max(STORED_SESSION_ID_MAX_LENGTH).optional(),
   })
   .optional();
 
@@ -506,28 +509,8 @@ async function assertAccountWideOrganizationSso(
     }
     // Direct and inherited memberships can both name the same organization, so
     // keep one row per lowercased organization id before deciding its policy.
-    const policyRows: OrganizationSsoPreloadedRow[] = [];
-    const canonicalIds: string[] = [];
-    const seenOrganizationIds = new Set<string>();
-    for (const row of memberships) {
-      const organizationId = row.organizationId.toLowerCase();
-      if (seenOrganizationIds.has(organizationId)) continue;
-      seenOrganizationIds.add(organizationId);
-      canonicalIds.push(organizationId);
-      policyRows.push({
-        id: row.organizationId,
-        deletedAt: row.deletedAt,
-        domains: row.domains,
-        parentOrganizationId: row.parentOrganizationId,
-        parentId: row.parentId,
-        parentDeletedAt: row.parentDeletedAt,
-        parentDomains: row.parentDomains,
-        parentParentOrganizationId: row.parentParentOrganizationId,
-        workosOrganizationId: row.workosOrganizationId,
-        parentWorkosOrganizationId: row.parentWorkosOrganizationId,
-        authorityRows: row.authorityRows,
-      });
-    }
+    const { organizationIds: canonicalIds, policyRows } =
+      projectMembershipSsoPolicyRows(memberships);
     // A caller with no organization membership needs no policy read at all.
     if (canonicalIds.length === 0) {
       return {

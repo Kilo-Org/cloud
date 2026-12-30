@@ -11,14 +11,16 @@ import {
  * The failure line of a tool card. The text comes from the tool and has no size
  * limit of its own, so it gets the display budget every tool output has.
  */
-export function ToolErrorText({ error }: Readonly<{ error: string | undefined }>) {
+export function ToolErrorText({
+  error,
+  truncated = false,
+}: Readonly<{ error: string | undefined; truncated?: boolean }>) {
   if (!error) {
     return null;
   }
-  const { displayText, isTruncated } = prepareMonoScrollContent(
-    error,
-    DEFAULT_MONO_SCROLL_MAX_LENGTH
-  );
+  const prepared = prepareMonoScrollContent(error, DEFAULT_MONO_SCROLL_MAX_LENGTH);
+  const displayText = prepared.displayText;
+  const isTruncated = truncated || prepared.isTruncated;
   return (
     <>
       <SelectableText className="text-xs text-destructive">{displayText}</SelectableText>

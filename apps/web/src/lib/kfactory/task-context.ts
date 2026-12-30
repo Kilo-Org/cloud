@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import type { KFactoryDatabase, KFactoryTransaction } from './database';
 import {
   configurationRevisions,
@@ -20,8 +20,6 @@ export type KFactoryTaskContext = {
   unitIds: Set<string>;
   workflow: KFactoryWorkflowDefinition;
 };
-
-type TaskContextReader = Pick<KFactoryDatabase, 'select'>;
 
 export type KFactoryLockedTaskRow = {
   version: number;
@@ -45,6 +43,8 @@ export type KFactoryTaskRevisionContext = {
   currentRevisionId: string;
 };
 
+type TaskContextReader = Pick<KFactoryDatabase, 'select'>;
+
 export async function loadKFactoryTaskRevisionContext(
   db: TaskContextReader,
   ownerId: string,
@@ -64,6 +64,25 @@ export async function loadKFactoryTaskRevisionContext(
     .limit(1);
   if (!row) return null;
   return { taskId: row.id, currentRevisionId: row.currentRevisionId };
+}
+
+export async function kfactoryTaskRevisionContainsUnits(
+  db: TaskContextReader,
+  revisionId: string,
+  unitIds: readonly string[]
+): Promise<boolean> {
+  const uniqueUnitIds = [...new Set(unitIds)];
+  if (uniqueUnitIds.length === 0) return true;
+  const rows = await db
+    .select({ unitId: taskRevisionUnits.unitId })
+    .from(taskRevisionUnits)
+    .where(
+      and(
+        eq(taskRevisionUnits.revisionId, revisionId),
+        inArray(taskRevisionUnits.unitId, uniqueUnitIds)
+      )
+    );
+  return rows.length === uniqueUnitIds.length;
 }
 
 export async function loadKFactoryTaskContext(

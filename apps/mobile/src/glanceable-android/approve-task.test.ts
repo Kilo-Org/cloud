@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { type SupportedLanguage } from '@/i18n/languages';
+import { type applyStoredLanguage as ApplyStoredLanguage } from '@/lib/glanceable/apply-stored-language';
 import { type GlanceableApproveResult } from '@/lib/glanceable/approve-ask';
 import { getGlanceableSinks } from '@/lib/glanceable/sink-registry';
 import { type WaitingAsk } from '@/lib/glanceable/waiting-ask';
@@ -69,10 +70,7 @@ const mocks = vi.hoisted(() => {
       startOrUpdate: vi.fn(),
     },
     order,
-    applyWidgetLanguage: vi.fn(async () => {
-      await Promise.resolve();
-      order.push('language');
-    }),
+    applyStoredLanguage: vi.fn<() => Promise<void>>(),
     approveFrontAgent: vi.fn(async () => {
       await Promise.resolve();
       order.push('approve');
@@ -132,9 +130,14 @@ vi.mock('react-native', () => ({
   AppRegistry: { registerHeadlessTask: mocks.registerHeadlessTask },
 }));
 
-// The widget slice's language step is imported on task fire; stub it so the
-// headless flow is observed without loading the widget sink.
-vi.mock('./register', () => ({ applyWidgetLanguage: mocks.applyWidgetLanguage }));
+vi.mock('@/lib/glanceable/apply-stored-language', async importOriginal => {
+  const actual = await importOriginal<{ applyStoredLanguage: typeof ApplyStoredLanguage }>();
+  mocks.applyStoredLanguage.mockImplementation(async () => {
+    await actual.applyStoredLanguage();
+    mocks.order.push('language');
+  });
+  return { applyStoredLanguage: mocks.applyStoredLanguage };
+});
 vi.mock('@/lib/glanceable/approve-front-agent', () => ({
   approveFrontAgent: mocks.approveFrontAgent,
 }));
@@ -161,6 +164,16 @@ const SERVICE_SOURCE = readFileSync(
   'utf8'
 );
 const APP_ENTRY_SOURCE = readFileSync(join(__dirname, '..', '..', 'index.js'), 'utf8');
+const APPROVE_TASK_SOURCE = readFileSync(join(__dirname, 'approve-task.ts'), 'utf8');
+
+describe('the headless approve language step', () => {
+  it('applies the stored language directly without loading the widget register module', () => {
+    expect(APPROVE_TASK_SOURCE).toMatch(
+      /async function applyLanguageBestEffort[\s\S]*?await applyStoredLanguage\(\)/
+    );
+    expect(APPROVE_TASK_SOURCE).not.toContain("import('./register')");
+  });
+});
 
 beforeEach(async () => {
   vi.clearAllMocks();
@@ -573,7 +586,7 @@ describe('runApproveTask', () => {
   });
 
   it('still approves when the language cannot be applied', async () => {
-    mocks.applyWidgetLanguage.mockRejectedValueOnce(new Error('SecureStore unavailable'));
+    mocks.applyStoredLanguage.mockRejectedValueOnce(new Error('SecureStore unavailable'));
     const approve = approveThatResolves();
 
     await expect(runApproveTask(approve)).resolves.toBeUndefined();

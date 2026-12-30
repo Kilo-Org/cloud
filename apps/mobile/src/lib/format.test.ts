@@ -69,7 +69,7 @@ function stubDeviceCalendars(uses24hourClock: boolean | null): void {
     require: nodeRequire,
   } satisfies NodeJS.Module;
   deviceClock += 2000;
-  vi.useFakeTimers({ now: deviceClock });
+  vi.useFakeTimers({ now: deviceClock, toNotFake: ['Intl'] });
 }
 
 describe('formatPrefixedUsd', () => {
@@ -224,6 +224,56 @@ describe('localized format helpers', () => {
   it('leaves the language clock in place on a device that reports no setting', () => {
     stubDeviceCalendars(null);
     expect(formatClockTime(new Date(2026, 0, 1, 13, 45), 'de')).toBe('13:45');
+  });
+
+  it('formats the device clock from a single formatToParts pass', () => {
+    stubDeviceCalendars(null);
+    const partsSpy = vi.spyOn(Intl.DateTimeFormat.prototype, 'formatToParts');
+    // `format` is an accessor at runtime, but the TypeScript lib declares it as
+    // a method, which Vitest's getter-spy overload rejects without a cast.
+    const formatSpy = vi.spyOn(
+      Intl.DateTimeFormat.prototype as unknown as { readonly format: unknown },
+      'format',
+      'get'
+    );
+    try {
+      expect(formatClockTime(new Date(2026, 0, 1, 13, 45), 'en')).toBe('1:45 PM');
+      expect(partsSpy).toHaveBeenCalledTimes(1);
+      expect(formatSpy).not.toHaveBeenCalled();
+    } finally {
+      partsSpy.mockRestore();
+      formatSpy.mockRestore();
+    }
+  });
+
+  it('reuses the cached zero digit and refreshes it on locale or TTL changes', () => {
+    stubDeviceCalendars(false);
+    const formatSpy = vi.spyOn(
+      Intl.NumberFormat.prototype as unknown as { readonly format: unknown },
+      'format',
+      'get'
+    );
+    try {
+      const clock = new Date(2026, 0, 1, 13, 45);
+      formatClockTime(clock, 'it');
+      const afterFirst = formatSpy.mock.calls.length;
+      expect(afterFirst).toBeGreaterThan(0);
+      formatClockTime(clock, 'it');
+      expect(formatSpy.mock.calls.length).toBe(afterFirst);
+
+      formatClockTime(clock, 'fr');
+      const afterOtherLocale = formatSpy.mock.calls.length;
+      expect(afterOtherLocale).toBeGreaterThan(afterFirst);
+      formatClockTime(clock, 'it');
+      const afterReturning = formatSpy.mock.calls.length;
+      expect(afterReturning).toBeGreaterThan(afterOtherLocale);
+
+      vi.advanceTimersByTime(6 * 60 * 1000);
+      formatClockTime(clock, 'it');
+      expect(formatSpy.mock.calls.length).toBeGreaterThan(afterReturning);
+    } finally {
+      formatSpy.mockRestore();
+    }
   });
 
   it('formats a list and preserves one grapheme', () => {

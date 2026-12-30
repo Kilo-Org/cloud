@@ -1,7 +1,8 @@
+// @jest-own-postgres
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import pg from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
+import type pg from 'pg';
 import { createKFactoryConfiguration } from './configurations';
 import type { KFactoryBlobStore } from './blob-store';
 import type { KFactoryDatabase } from './database';
@@ -22,7 +23,7 @@ import {
 } from './documents';
 import { hashKFactoryRequest } from './idempotency';
 import { readKFactoryJournalPage } from './journal';
-import { applyKFactoryMigrations } from './migrate';
+import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
 import { contentVersions, documentRevisions, documents, idempotencyRecords } from './schema';
 import { createKFactoryTask, reviseKFactoryTask } from './tasks';
 import type { KFactoryWorkflowDefinition } from './workflows';
@@ -194,45 +195,18 @@ function errorMessage(error: unknown) {
 }
 
 describe('KFactory task documents with real PostgreSQL', () => {
-  const databaseName = `factory_documents_test_${randomUUID().replaceAll('-', '')}`;
-  let admin: pg.Client | undefined;
-  let client: pg.Client | undefined;
+  let testDatabase: KFactoryTestDatabase | undefined;
   let pool: pg.Pool | undefined;
   let db: KFactoryDatabase;
-  let created = false;
 
   beforeAll(async () => {
-    const url = new URL(process.env.POSTGRES_URL ?? '');
-    if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
-      throw new Error('KFactory document tests require loopback PostgreSQL');
-    }
-    const config = {
-      host: url.hostname,
-      port: url.port ? Number(url.port) : 5432,
-      user: decodeURIComponent(url.username),
-      password: decodeURIComponent(url.password),
-    };
-    admin = new pg.Client({ ...config, database: 'postgres', query_timeout: 0 });
-    await admin.connect();
-    await admin.query(`CREATE DATABASE "${databaseName}"`);
-    created = true;
-    client = new pg.Client({ ...config, database: databaseName });
-    await client.connect();
-    await applyKFactoryMigrations(client);
-    await applyKFactoryMigrations(client);
-    pool = new pg.Pool({ ...config, database: databaseName });
-    pool.on('error', () => console.error('Idle KFactory test connection failed'));
-    db = drizzle(pool);
+    testDatabase = await createKFactoryTestDatabase('factory_documents_test');
+    pool = testDatabase.pool;
+    db = testDatabase.db;
   });
 
   afterAll(async () => {
-    await pool?.end();
-    await client?.end();
-    try {
-      if (created) await admin?.query(`DROP DATABASE "${databaseName}"`);
-    } finally {
-      await admin?.end();
-    }
+    await testDatabase?.cleanup();
   });
 
   it('saves, lists and revises Markdown, YAML, JSON and free text documents with roles and scopes', async () => {
@@ -1602,7 +1576,7 @@ describe('KFactory task documents with real PostgreSQL', () => {
     const input = { name: 'plan.md', content: 'Plan v1.', milestoneId: 'M.1' };
     const original = await appliedCreate(db, store, ownerId, taskId, input, 'plan');
     await expect(
-      client!.query("update factory.documents set unit_id = 'A' where id = $1", [original.id])
+      pool!.query("update factory.documents set unit_id = 'A' where id = $1", [original.id])
     ).rejects.toThrow(/factory_document_milestone/);
     const raced = await createKFactoryDocument(
       db,

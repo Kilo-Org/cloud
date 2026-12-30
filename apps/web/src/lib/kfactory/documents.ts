@@ -19,12 +19,13 @@ import { resolveKFactoryActorUserId } from './actor';
 import { appendKFactoryJournalEntry } from './journal';
 import { contentVersions, documentRevisions, documents, taskRevisionMilestones } from './schema';
 import {
+  kfactoryTaskRevisionContainsUnits,
   loadKFactoryTaskContext,
+  loadKFactoryTaskRevisionContext,
   loadKFactoryTaskRevisionWorkflow,
   loadKFactoryTaskWorkflowPin,
   lockKFactoryTaskContext,
   lockKFactoryTaskRow,
-  type KFactoryTaskContext,
 } from './task-context';
 import { stableIdSchema } from './tasks';
 import { kfactoryWorkflowNameSchema } from './workflows';
@@ -367,10 +368,14 @@ type DocumentQueryExecutor = Pick<KFactoryDatabase, 'select'>;
 
 async function documentScopeExists(
   db: DocumentQueryExecutor,
-  context: KFactoryTaskContext,
+  context: { currentRevisionId: string; unitIds?: ReadonlySet<string> },
   { unitId, milestoneId }: { unitId?: string | null; milestoneId?: string | null }
 ) {
-  if (unitId != null) return milestoneId == null && context.unitIds.has(unitId);
+  if (unitId != null) {
+    if (milestoneId != null) return false;
+    if (context.unitIds !== undefined) return context.unitIds.has(unitId);
+    return kfactoryTaskRevisionContainsUnits(db, context.currentRevisionId, [unitId]);
+  }
   if (milestoneId == null) return true;
   const [milestone] = await db
     .select({ id: taskRevisionMilestones.milestoneId })
@@ -560,7 +565,7 @@ export async function listKFactoryDocuments(
     return { status: 'invalid_request' };
   const status = input.status ?? 'active';
   const limit = input.limit ?? 20;
-  const context = await loadKFactoryTaskContext(db, ownerId, taskId);
+  const context = await loadKFactoryTaskRevisionContext(db, ownerId, taskId);
   if (!context || !(await documentScopeExists(db, context, input))) {
     return { status: 'not_found' };
   }

@@ -6,6 +6,7 @@ import {
   containedKiloSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
 import { withTimeout } from '@kilocode/worker-utils';
+import { GitLabAuthTypeSchema } from '@kilocode/worker-utils/gitlab-credential';
 import { GitHubAppTypeSchema } from '@kilocode/worker-utils/github-authorization';
 import jwt from 'jsonwebtoken';
 import {
@@ -244,7 +245,7 @@ export const scmSchema = z
         instanceHost: z.string().min(1),
         projectPath: z.string().min(1).optional(),
         integrationId: z.string().min(1).optional(),
-        authType: z.enum(['oauth', 'pat']).optional(),
+        authType: GitLabAuthTypeSchema.optional(),
         identity: z
           .object({ accountId: z.string().nullable(), accountLogin: z.string().nullable() })
           .strict()

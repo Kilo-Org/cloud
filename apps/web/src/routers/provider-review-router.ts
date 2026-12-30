@@ -1337,58 +1337,59 @@ export const providerReviewRouter = createTRPCRouter({
               expectedHeadSha: input.expectedHeadSha,
             });
 
-      if (input.platform === 'gitlab') {
-        const owner = await gitlabOwner(ctx, input);
-        const write = () =>
-          gitlabMerge({
-            owner,
-            projectPath: input.projectPath,
-            mrIid: input.mrIid,
-            instanceHint: input.instanceHint,
-            expectedHeadSha: mergeFields.expectedHeadSha,
-            squash: mergeFields.squash,
-            shouldRemoveSourceBranch: mergeFields.deleteBranch,
-            commitTitle: mergeFields.commitTitle,
-            commitMessage: mergeFields.commitMessage,
-          });
-        if (input.operationKey === undefined) {
-          return providerCall(write);
-        }
-        const execute = (row: OperationLedgerRow) => executeProviderWrite(base, row, write);
-        return runProviderLedgerMutation({
-          ...base,
-          operationKey: input.operationKey,
-          resourceKey: providerLedgerResourceKey('merge', ref, fingerprintInput),
-          execute,
-          reconcile: row =>
-            reconcileMergeProviderRow(base, row, {
-              expectedHeadSha: input.expectedHeadSha,
-              // The authoritative read runs through the SAME owner-bound
-              // authorization as the write — a client hint can never steer
-              // the reconcile to another instance or project.
-              readSummary: () =>
-                gitlabRead.getMergeRequestStateAndHead(
-                  owner,
-                  input.projectPath,
-                  input.mrIid,
-                  input.instanceHint
-                ),
-              execute: write,
-            }),
-        });
-      }
-
-      const owner = await bitbucketOwner(ctx, input);
-      const write = () =>
-        bitbucketMerge({
-          owner,
-          workspace: input.workspace,
-          repoSlug: input.repoSlug,
-          prId: input.prId,
-          expectedHeadSha: mergeFields.expectedHeadSha,
-          closeSourceBranch: mergeFields.deleteBranch,
-          commitMessage: mergeFields.commitMessage,
-        });
+      const mergeTarget =
+        input.platform === 'gitlab'
+          ? await (async () => {
+              const owner = await gitlabOwner(ctx, input);
+              return {
+                write: () =>
+                  gitlabMerge({
+                    owner,
+                    projectPath: input.projectPath,
+                    mrIid: input.mrIid,
+                    instanceHint: input.instanceHint,
+                    expectedHeadSha: mergeFields.expectedHeadSha,
+                    squash: mergeFields.squash,
+                    shouldRemoveSourceBranch: mergeFields.deleteBranch,
+                    commitTitle: mergeFields.commitTitle,
+                    commitMessage: mergeFields.commitMessage,
+                  }),
+                // The authoritative read runs through the SAME owner-bound
+                // authorization as the write — a client hint can never steer
+                // the reconcile to another instance or project.
+                readSummary: () =>
+                  gitlabRead.getMergeRequestStateAndHead(
+                    owner,
+                    input.projectPath,
+                    input.mrIid,
+                    input.instanceHint
+                  ),
+              };
+            })()
+          : await (async () => {
+              const owner = await bitbucketOwner(ctx, input);
+              return {
+                write: () =>
+                  bitbucketMerge({
+                    owner,
+                    workspace: input.workspace,
+                    repoSlug: input.repoSlug,
+                    prId: input.prId,
+                    expectedHeadSha: mergeFields.expectedHeadSha,
+                    closeSourceBranch: mergeFields.deleteBranch,
+                    commitMessage: mergeFields.commitMessage,
+                  }),
+                // Owner-bound authoritative read — same identity as the write.
+                readSummary: () =>
+                  bitbucketRead.getPullRequestStateAndHead(
+                    owner,
+                    input.workspace,
+                    input.repoSlug,
+                    input.prId
+                  ),
+              };
+            })();
+      const { write, readSummary } = mergeTarget;
       if (input.operationKey === undefined) {
         return providerCall(write);
       }
@@ -1401,14 +1402,7 @@ export const providerReviewRouter = createTRPCRouter({
         reconcile: row =>
           reconcileMergeProviderRow(base, row, {
             expectedHeadSha: input.expectedHeadSha,
-            // Owner-bound authoritative read — same identity as the write.
-            readSummary: () =>
-              bitbucketRead.getPullRequestStateAndHead(
-                owner,
-                input.workspace,
-                input.repoSlug,
-                input.prId
-              ),
+            readSummary,
             execute: write,
           }),
       });

@@ -33,7 +33,16 @@ type Selection = {
 };
 
 const state = vi.hoisted(() => ({
+  sessionId: 's1',
   status: 'opening' as 'opening' | 'idle' | 'working',
+  summary: null as {
+    sessionId: string;
+    model: string;
+    title: string;
+    preview: string;
+    updatedAt: number;
+  } | null,
+  rename: vi.fn<(title: string) => Promise<void>>(),
   messages: [] as { info: { id: string; role?: string }; parts?: unknown[] }[],
   asked: null as string | null,
   askedFrom: null as string | null,
@@ -131,6 +140,19 @@ type TestPlace = {
 /** A chat the person pays for, and the organization's own that a test switches to. */
 const PERSONAL_PLACE: TestPlace = { chatScope: 'u1:personal', org: { kind: 'personal' } };
 const chatPlace = vi.hoisted(() => ({ value: null as TestPlace | null }));
+const summaryUi = vi.hoisted(() => ({
+  summary: null as {
+    sessionId: string;
+    model: string;
+    title: string;
+    preview: string;
+    updatedAt: number;
+  } | null,
+  rename: vi.fn<(sessionId: string, title: string) => Promise<void>>(),
+  summaryCalls: 0,
+  listCalls: 0,
+  lastSessionId: '',
+}));
 
 /** The platform the screen reads. */
 const platform = vi.hoisted(() => ({ OS: 'ios' as 'ios' | 'android' }));
@@ -161,7 +183,7 @@ vi.mock('@/lib/chat/use-chat', async () => {
       useSyncExternalStore(subscribe, () => state.version);
       return {
         state: {
-          sessionId: 's1',
+          sessionId: state.sessionId,
           model: state.model,
           effort: state.effort,
           selection: state.selection,
@@ -183,7 +205,21 @@ vi.mock('@/lib/chat/use-chat', async () => {
         selectTarget: state.selectTarget,
       };
     },
-    useChatList: () => ({ chats: [], rename: vi.fn() }),
+    useChatSummary: (_place: unknown, sessionId: string) => {
+      summaryUi.summaryCalls += 1;
+      summaryUi.lastSessionId = sessionId;
+      const summary = state.summary === null ? summaryUi.summary : { ...state.summary, sessionId };
+      return {
+        summary,
+        rename: async (targetSessionId: string, title: string) => {
+          await Promise.all([state.rename(title), summaryUi.rename(targetSessionId, title)]);
+        },
+      };
+    },
+    useChatList: () => {
+      summaryUi.listCalls += 1;
+      return { chats: [], rename: vi.fn() };
+    },
   };
 });
 vi.mock('@/lib/chat/turns', () => ({
@@ -339,7 +375,11 @@ vi.mock('react-native-safe-area-context', () => ({
 let view: Awaited<ReturnType<typeof renderWithProviders>> | undefined = undefined;
 
 beforeEach(() => {
+  state.sessionId = 's1';
   state.status = 'opening';
+  state.summary = null;
+  state.rename.mockReset();
+  state.rename.mockResolvedValue(undefined);
   state.messages = [];
   state.asked = null;
   state.askedFrom = null;
@@ -373,6 +413,11 @@ beforeEach(() => {
   keyboard.progress = 0;
   device.fontScale = 1;
   state.send.mockClear();
+  summaryUi.summary = null;
+  summaryUi.rename.mockClear();
+  summaryUi.summaryCalls = 0;
+  summaryUi.listCalls = 0;
+  summaryUi.lastSessionId = '';
   chatPlace.value = PERSONAL_PLACE;
   platform.OS = 'ios';
   storefrontRule.linkAllowed = false;
@@ -595,6 +640,65 @@ describe('the chat header', () => {
     expect(cluster.props.children).toHaveLength(3);
   });
 
+  it('shows and renames one conversation summary without depending on the list page', async () => {
+    state.summary = {
+      sessionId: 's1',
+      model: 'm1',
+      title: 'Recovered title',
+      preview: '',
+      updatedAt: 1,
+    };
+    const tree = await mount();
+    const header = tree.root.find(node => (node.type as string) === 'ScreenHeader');
+    const title = header.props.titleContent as {
+      props: {
+        initialValue: string;
+        canRename: boolean;
+        onRename: (name: string) => Promise<void>;
+      };
+    };
+
+    expect(header.props.title).toBe('Recovered title');
+    expect(title.props.initialValue).toBe('Recovered title');
+    expect(title.props.canRename).toBe(true);
+    await act(async () => {
+      await title.props.onRename('Renamed from header');
+    });
+    expect(state.rename).toHaveBeenCalledWith('Renamed from header');
+  });
+
+  it('falls back to the generic title without a summary and follows a session move', async () => {
+    const opening = await mount();
+    const before = opening.root.find(node => (node.type as string) === 'ScreenHeader');
+    const beforeTitle = before.props.titleContent as {
+      props: { canRename: boolean };
+    };
+    expect(before.props.title).toBe(i18n.t('common.chat'));
+    expect(beforeTitle.props.canRename).toBe(false);
+
+    await act(async () => {
+      state.sessionId = 's2';
+      state.summary = {
+        sessionId: 's2',
+        model: 'm1',
+        title: 'Moved chat',
+        preview: '',
+        updatedAt: 2,
+      };
+      state.version += 1;
+      for (const listener of state.listeners) {
+        listener();
+      }
+      await Promise.resolve();
+    });
+    const after = opening.root.find(node => (node.type as string) === 'ScreenHeader');
+    const afterTitle = after.props.titleContent as {
+      props: { initialValue: string };
+    };
+    expect(after.props.title).toBe('Moved chat');
+    expect(afterTitle.props.initialValue).toBe('Moved chat');
+  });
+
   it('marks the pill as loading while the chat still opens, and settles it after', async () => {
     const opening = metricOf(await mount());
     // A reopened chat resolves before it can report any usage. The pill paints
@@ -672,6 +776,68 @@ function details(tree: ReactTestRenderer) {
     readonly onClose: () => void;
   };
 }
+
+describe('the chat title', () => {
+  it('reads only the open chat summary instead of the full chat list', async () => {
+    state.status = 'idle';
+    summaryUi.summary = {
+      sessionId: 's1',
+      model: state.model,
+      title: 'Stored chat name',
+      preview: 'ok',
+      updatedAt: 10,
+    };
+    const tree = await mount();
+
+    expect(summaryUi.listCalls).toBe(0);
+    expect(summaryUi.summaryCalls).toBeGreaterThan(0);
+    expect(summaryUi.lastSessionId).toBe('s1');
+    const header = tree.root.find(node => (node.type as string) === 'ScreenHeader');
+    expect(header.props.title).toBe('Stored chat name');
+    const titleContent = header.props.titleContent as ReactElement<{
+      initialValue?: string;
+      canRename?: boolean;
+    }>;
+    expect(titleContent.props.initialValue).toBe('Stored chat name');
+    expect(titleContent.props.canRename).toBe(true);
+  });
+
+  it('renames through the summary hook with the current session id', async () => {
+    state.status = 'idle';
+    summaryUi.summary = {
+      sessionId: 's1',
+      model: state.model,
+      title: 'Old name',
+      preview: 'ok',
+      updatedAt: 10,
+    };
+    const tree = await mount();
+    const header = tree.root.find(node => (node.type as string) === 'ScreenHeader');
+    const titleContent = header.props.titleContent as ReactElement<{
+      readonly onRename: (name: string) => Promise<void>;
+    }>;
+
+    await act(async () => {
+      await titleContent.props.onRename('New name');
+    });
+
+    expect(summaryUi.rename).toHaveBeenCalledWith('s1', 'New name');
+  });
+
+  it('shows the generic title and disables rename before the summary row exists', async () => {
+    state.status = 'idle';
+    const tree = await mount();
+    const header = tree.root.find(node => (node.type as string) === 'ScreenHeader');
+
+    expect(header.props.title).toBe(i18n.t('common.chat'));
+    const titleContent = header.props.titleContent as ReactElement<{
+      initialValue?: string;
+      canRename?: boolean;
+    }>;
+    expect(titleContent.props.initialValue).toBe('');
+    expect(titleContent.props.canRename).toBe(false);
+  });
+});
 
 describe('the chat details', () => {
   it('opens from the header metric onto the chat the screen shows', async () => {

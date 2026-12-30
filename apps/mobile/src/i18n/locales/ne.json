@@ -1711,6 +1711,23 @@
         "disabled": "यो संस्थाका लागि कम्प्युट चयन सक्षम गरिएको छैन।",
         "notOffered": "यो कम्प्युट बाँडफाँट अब उपलब्ध गराइँदैन।"
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "छानिएको कम्प्युट उपलब्ध छैन",
+      "fallbackDefaultReason": "छानिएको कम्प्युट आवंटन उपलब्ध छैन।",
+      "fallbackRunsOnDefault": "कोड समीक्षाहरू Kilo पूर्वनिर्धारित कम्प्युटमा चल्छन्।",
+      "byocTitle": "कोड समीक्षाहरूले तपाईंको क्लाउड कम्प्युट प्रयोग गर्छन्",
+      "byocDescription": "प्रत्येक कोड समीक्षा {{compute}} मा चल्छ। तपाईंको क्लाउड प्रदाताले त्यो कम्प्युट तपाईंको खातामा बिल गर्छ; Kilo क्रेडिटले मोडेल प्रयोग मात्र कभर गर्छ।",
+      "errorTitle": "Cloud Agent मूल्य निर्धारण उपलब्ध छैन",
+      "errorDescription": "कोड समीक्षाहरूले Cloud Agents प्रयोग गर्छन्। हामीले यो खाताका लागि कम्प्युट बिलिङ प्रमाणित गर्न सकेनौं।",
+      "policyTitle": "कोड समीक्षा कम्प्युट",
+      "policyIncluded": "समावेश",
+      "policyRollout": "कुनै शुल्क छैन (रोलआउट)",
+      "policyUnavailable": "कोड समीक्षाका लागि उपलब्ध छैन",
+      "paidTitle": "कोड समीक्षाहरूले सशुल्क Cloud Agents प्रयोग गर्छन्",
+      "paidDescription": "प्रत्येक कोड समीक्षाले Cloud Agent कम्प्युट, एक सशुल्क स्रोत प्रयोग गर्छ।",
+      "paidUsage": "कम्प्युट प्रयोग: {{rate}}। कम्प्युट लागतहरू मोडेल प्रयोगबाट अलग रूपमा तपाईंको Kilo क्रेडिटमा लगाइन्छ।",
+      "priceUnavailable": "मूल्य उपलब्ध छैन"
     }
   },
   "securityAgent": {
@@ -5105,7 +5122,8 @@
     "metadataFailureProvider": "प्रदायक त्रुटि",
     "metadataFailureTool": "उपकरण त्रुटि",
     "metadataStopped": "पछिल्लो टर्न रोकियो",
-    "metadataFailureOther": "अनिर्दिष्ट त्रुटि"
+    "metadataFailureOther": "अनिर्दिष्ट त्रुटि",
+    "capped": "सबैभन्दा पछिल्ला ब्रिफिङहरू देखाइँदै छ।"
   },
   "systemSearch": {
     "couldNotOpenResult": "यो खोज परिणाम खोल्न सकिएन"
@@ -5271,6 +5289,7 @@
     "triggers": {
       "title": "ट्रिगर र वेबहुकहरू",
       "subtitle": "वेबहुक कल वा अनुसूचीबाट Cloud Agent रनहरू स्वचालित गर्नुहोस्।",
+      "capped": "सबैभन्दा पछिल्ला ट्रिगरहरू देखाइँदै छ।",
       "new": "नयाँ ट्रिगर",
       "create": "ट्रिगर सिर्जना गर्नुहोस्",
       "emptyTitle": "अहिलेसम्म कुनै ट्रिगर छैन",
@@ -5492,7 +5511,24 @@
     "enableNewModels": "नयाँ मोडेलहरू पूर्वनिर्धारित रूपमा सक्षम गर्नुहोस्",
     "enableNewModelsNote": "कुनै सक्षम प्रदायकले नयाँ मोडेलहरू उपलब्ध गराउने बित्तिकै सदस्यहरूले ती प्रयोग गर्न सक्छन्।",
     "disableNewModelsNote": "प्रशासकले मोडेलहरू ट्याबमा तिनलाई सक्षम नगरेसम्म नयाँ मोडेलहरू अक्षम रहन्छन्। प्रत्येक नयाँ मोडेल अडिट लगमा सूचीबद्ध हुन्छ।",
-    "newModelsAutoTierRefusal": "नयाँ मोडेलहरू पूर्वनिर्धारित रूपमा अक्षम गर्नुअघि रुट वा फलब्याकको रूपमा प्रयोग भएको कुनै पनि Organization Auto स्तर प्रतिस्थापन गर्नुहोस्।"
+    "newModelsAutoTierRefusal": "नयाँ मोडेलहरू पूर्वनिर्धारित रूपमा अक्षम गर्नुअघि रुट वा फलब्याकको रूपमा प्रयोग भएको कुनै पनि Organization Auto स्तर प्रतिस्थापन गर्नुहोस्।",
+    "providersFilteredEmpty": "यी फिल्टरहरूसँग कुनै प्रदायक मेल खाँदैन।",
+    "providerFiltersTitle": "प्रदायक फिल्टरहरू",
+    "providerFiltersOpen": "फिल्टरहरू",
+    "providerFilterNoTraining": "प्रशिक्षण छैन",
+    "providerFilterZdr": "शून्य डेटा अवधारण (ZDR)",
+    "providerFilterReported": "रिपोर्ट गरिएको",
+    "providerFilterNotGuaranteed": "ग्यारेन्टी गरिएको छैन",
+    "providerFilterLocation": "मुख्यालय",
+    "providerFilterLocationEmpty": "मुख्यालयको कुनै जानकारी उपलब्ध छैन।",
+    "providerFilterChipNoTraining": "प्रशिक्षण छैन: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "स्थान: {{value}}",
+    "providerFilterRemove": "{{filter}} हटाउनुहोस्",
+    "providerMetadataError": "प्रदायक विवरणहरू लोड गर्न सकिएन।",
+    "providerMetadataErrorDescription": "नीति ब्याजहरू र मुख्यालय फिल्टरहरू हेर्न फेरि प्रयास गर्नुहोस्।",
+    "providerBadgeSafetyOnly": "सुरक्षा मात्र",
+    "providerBadgeByokRequired": "BYOK आवश्यक छ"
   },
   "settingsSearch": {
     "placeholder": "रुचिहरूको खोजी",

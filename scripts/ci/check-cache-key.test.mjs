@@ -6,7 +6,11 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { ROOT_FILES_BY_KIND } from './check-cache-key.mjs';
+import {
+  ROOT_FILES_BY_KIND,
+  computeCheckCacheKey,
+  createCheckCacheKeyScan,
+} from './check-cache-key.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./check-cache-key.mjs', import.meta.url));
 const AFFECTED = fileURLToPath(new URL('../affected-workspaces.mjs', import.meta.url));
@@ -19,9 +23,15 @@ const GIT_ENV = {
   GIT_CONFIG_SYSTEM: '/dev/null',
 };
 
+const scans = new Map();
+
 function createRepo(t) {
   const root = mkdtempSync(join(tmpdir(), 'check-cache-key-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const invalidate = () => scans.delete(root);
+  t.after(() => {
+    invalidate();
+    rmSync(root, { recursive: true, force: true });
+  });
   const git = (...args) =>
     execFileSync('git', args, {
       cwd: root,
@@ -30,10 +40,12 @@ function createRepo(t) {
     }).trim();
   git('init', '-q');
   const write = (path, content) => {
+    invalidate();
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), content);
   };
   const commit = message => {
+    invalidate();
     git('add', '-A');
     git('commit', '-q', '-m', message);
     return git('rev-parse', 'HEAD');
@@ -85,14 +97,44 @@ function seedFixture(repo) {
   repo.write('apps/mobile/src/index.ts', 'export const mobile = 1;\n');
 }
 
-function run(root, args) {
-  const result = spawnSync(process.execPath, [SCRIPT, ...args], {
+function parseRunArgs(args) {
+  const parsed = {};
+  for (let index = 0; index < args.length; index++) {
+    const flag = args[index];
+    if (!['--kind', '--target', '--os', '--arch', '--shard', '--dirs'].includes(flag)) {
+      throw new Error(`unknown argument: ${flag}`);
+    }
+    const value = args[++index];
+    if (value === undefined) throw new Error(`missing value for ${flag}`);
+    if (flag === '--dirs') {
+      const dirs = JSON.parse(value);
+      if (!Array.isArray(dirs) || dirs.some(entry => typeof entry !== 'string')) {
+        throw new Error('--dirs must be a JSON array of strings');
+      }
+      parsed.dirs = dirs;
+    } else {
+      parsed[flag.slice(2)] = value;
+    }
+  }
+  if (!parsed.kind || !parsed.target || !parsed.os || !parsed.arch) {
+    throw new Error('missing required arguments');
+  }
+  if (!['test', 'typecheck', 'lint', 'build'].includes(parsed.kind)) {
+    throw new Error(`unsupported kind: ${parsed.kind}`);
+  }
+  return parsed;
+}
+
+function spawnCli(root, args) {
+  return spawnSync(process.execPath, [SCRIPT, ...args], {
     cwd: root,
     encoding: 'utf8',
     env: { ...process.env },
   });
-  assert.equal(result.status, 0, `script failed: ${result.stderr}`);
-  const lines = result.stdout.trim().split('\n');
+}
+
+function parseOutput(stdout) {
+  const lines = stdout.trim().split('\n');
   const output = {};
   for (const line of lines) {
     const index = line.indexOf('=');
@@ -100,6 +142,29 @@ function run(root, args) {
     output[line.slice(0, index)] = line.slice(index + 1);
   }
   return output;
+}
+
+function runCli(root, args) {
+  const result = spawnCli(root, args);
+  assert.equal(result.status, 0, `script failed: ${result.stderr}`);
+  return parseOutput(result.stdout);
+}
+
+function run(root, args) {
+  const parsed = parseRunArgs(args);
+  const previousCwd = process.cwd();
+  process.chdir(root);
+  try {
+    let scan = scans.get(root);
+    if (!scan) {
+      scan = createCheckCacheKeyScan(root);
+      if (scan) scans.set(root, scan);
+    }
+    const result = computeCheckCacheKey({ ...parsed, cwd: root, scan });
+    return { key: result.key, cacheable: String(result.cacheable) };
+  } finally {
+    process.chdir(previousCwd);
+  }
 }
 
 const argsFor = (target, kind = 'test', extra = []) => [
@@ -374,18 +439,47 @@ test('an unresolved target or missing git object fails open', t => {
   seedFixture(repo);
   repo.commit('initial');
 
-  const unknown = run(repo.root, argsFor('does-not-exist'));
+  const unknown = runCli(repo.root, argsFor('does-not-exist'));
   assert.equal(unknown.cacheable, 'false');
   assert.equal(unknown.key, '');
 
-  const badDirs = run(repo.root, argsFor('@t/b', 'test', ['--dirs', '["missing"]']));
+  const badDirs = runCli(repo.root, argsFor('@t/b', 'test', ['--dirs', '["missing"]']));
   assert.equal(badDirs.cacheable, 'false');
   assert.equal(badDirs.key, '');
 
   repo.write('packages/untracked/package.json', JSON.stringify({ name: '@t/untracked' }) + '\n');
-  const untracked = run(repo.root, argsFor('@t/untracked'));
+  const untracked = runCli(repo.root, argsFor('@t/untracked'));
   assert.equal(untracked.cacheable, 'false');
   assert.equal(untracked.key, '');
+});
+
+test('single-target CLI output matches in-process run and usage errors exit non-zero', t => {
+  const repo = createRepo(t);
+  seedFixture(repo);
+  repo.commit('initial');
+  const args = argsFor('@t/b');
+  const inProcess = run(repo.root, args);
+  assert.equal(inProcess.cacheable, 'true');
+  assert.match(inProcess.key, /^ci-check-v1-test-t-b-[0-9a-f]{32}$/);
+
+  const cli = spawnCli(repo.root, args);
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.equal(
+    cli.stdout,
+    `key=${inProcess.key}\ncacheable=${inProcess.cacheable}\n`,
+    'single-target CLI stdout matches the in-process run'
+  );
+
+  for (const invalid of [
+    [...args, '--unknown-flag'],
+    ['--kind', 'test', '--os', 'Linux', '--arch', 'X64', '--target'],
+    ['--kind', 'bogus', '--target', '@t/b', '--os', 'Linux', '--arch', 'X64'],
+  ]) {
+    const usage = spawnCli(repo.root, invalid);
+    assert.notEqual(usage.status, 0, `invalid flags must exit non-zero: ${invalid.join(' ')}`);
+    assert.equal(usage.stdout, '', 'usage errors write no key output');
+    assert.match(usage.stderr, /^usage:/m);
+  }
 });
 
 test('partial selections distinguish direct roots, include dev for web, and hash lint plugins and repo wrangler configs', t => {
@@ -944,6 +1038,49 @@ test('configured pnpmfile paths in .npmrc and pnpm-workspace.yaml are hashed and
     assert.equal(res.cacheable, 'false', `must fail open for ${file}: ${content.trim()}`);
     assert.equal(res.key, '');
   }
+});
+
+test('a stale scan keeps the pre-edit key so repo mutation invalidation is load-bearing', t => {
+  const repo = createRepo(t);
+  seedFixture(repo);
+  repo.commit('initial');
+  const args = argsFor('@t/b');
+  const before = run(repo.root, args);
+  assert.equal(before.cacheable, 'true');
+  assert.match(before.key, /^ci-check-v1-test-t-b-[0-9a-f]{32}$/);
+
+  const previousCwd = process.cwd();
+  process.chdir(repo.root);
+  let staleKey;
+  try {
+    const staleScan = createCheckCacheKeyScan(repo.root);
+    assert.ok(staleScan, 'scan builds on the fixture repo');
+    const warm = computeCheckCacheKey({
+      kind: 'test',
+      target: '@t/b',
+      os: 'Linux',
+      arch: 'X64',
+      cwd: repo.root,
+      scan: staleScan,
+    });
+    assert.equal(warm.key, before.key, 'the warmed scan matches the initial key');
+    repo.write('packages/b/src/index.ts', 'export const b = 2;\n');
+    repo.commit('workspace edit');
+    staleKey = computeCheckCacheKey({
+      kind: 'test',
+      target: '@t/b',
+      os: 'Linux',
+      arch: 'X64',
+      cwd: repo.root,
+      scan: staleScan,
+    }).key;
+  } finally {
+    process.chdir(previousCwd);
+  }
+  assert.equal(staleKey, before.key, 'a deliberately stale scan yields the old key');
+  const after = run(repo.root, args);
+  assert.equal(after.cacheable, 'true');
+  assert.notEqual(after.key, staleKey, 'the invalidated repo scan yields the new key');
 });
 
 test('a shared scan yields the same keys as one target at a time', t => {

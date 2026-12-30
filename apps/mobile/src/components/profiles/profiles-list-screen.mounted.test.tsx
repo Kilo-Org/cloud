@@ -1,3 +1,4 @@
+import { QueryClientProvider } from '@tanstack/react-query';
 import { createElement, type ReactNode } from 'react';
 import { act } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,7 +8,6 @@ import { ProfilesListScreen } from '@/components/profiles/profiles-list-screen';
 import {
   findAll,
   findOne,
-  groupChildren,
   profile,
   type ProfileSummary,
   rowTitles,
@@ -31,7 +31,13 @@ type ListResult = {
 const refetchFn = vi.hoisted(() => vi.fn());
 const routerPush = vi.hoisted(() => vi.fn());
 const connectivityState = vi.hoisted(() => ({ value: 'online' as string }));
-const organizationState = vi.hoisted(() => ({ organizationId: 'org-1' as string | null }));
+const organizationState = vi.hoisted(() => ({
+  organizationId: 'org-1' as string | null,
+  isLoaded: true,
+}));
+const listCalls = vi.hoisted(
+  () => [] as { organizationId?: string; options?: { enabled?: boolean } }[]
+);
 const listState = vi.hoisted<ListResult>(() => ({
   orgProfiles: [],
   personalProfiles: [],
@@ -45,7 +51,10 @@ const listState = vi.hoisted<ListResult>(() => ({
 }));
 
 vi.mock('@/lib/hooks/use-agent-profiles', () => ({
-  useAgentProfileList: () => listState,
+  useAgentProfileList: (organizationId?: string, options?: { enabled?: boolean }) => {
+    listCalls.push({ organizationId, options });
+    return listState;
+  },
 }));
 
 vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
@@ -56,13 +65,14 @@ vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
 vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => ({
     organizationId: organizationState.organizationId,
-    isLoaded: true,
+    isLoaded: organizationState.isLoaded,
   }),
 }));
 
-vi.mock('expo-router', () => ({
-  useRouter: () => ({ push: routerPush }),
-}));
+vi.mock('expo-router', () => {
+  const router = { push: routerPush };
+  return { useRouter: () => router };
+});
 
 vi.mock('@/lib/profile-agent-navigation', () => ({
   getNewProfilePath: (stack: 'app' | 'profileTab') =>
@@ -95,7 +105,42 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 vi.mock('@/components/screen-header', () => ({
   ScreenHeader: ({ headerRight }: { headerRight?: ReactNode }) => headerRight ?? null,
 }));
-vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'ScrollView' }));
+vi.mock('@shopify/flash-list', async () => {
+  const { createElement: create } = await import('react');
+  const visibleRows = 8;
+  return {
+    FlashList: (props: {
+      data?: readonly unknown[];
+      renderItem?: (info: { item: unknown; index: number }) => ReactNode;
+      keyExtractor?: (item: unknown, index: number) => string;
+      ListHeaderComponent?: ReactNode;
+      ListFooterComponent?: ReactNode;
+    }) => {
+      const data = props.data ?? [];
+      const rows = data
+        .slice(0, visibleRows)
+        .map((item, index) =>
+          create(
+            'FlashListRow',
+            { key: props.keyExtractor ? props.keyExtractor(item, index) : String(index) },
+            props.renderItem ? props.renderItem({ item, index }) : null
+          )
+        );
+      return create(
+        'FlashList',
+        props,
+        props.ListHeaderComponent ?? null,
+        ...rows,
+        props.ListFooterComponent ?? null
+      );
+    },
+  };
+});
+vi.mock('@/components/tab-screen', () => ({
+  TAB_SCREEN_TRAILING_GAP: 16,
+  TabScreenScrollView: 'ScrollView',
+  useTabScreenFrame: () => ({ frameStyle: {}, measureFrame: () => undefined }),
+}));
 vi.mock('@/components/empty-state', () => ({
   EmptyState: 'EmptyState',
   StateAction: 'StateAction',
@@ -130,6 +175,8 @@ describe('ProfilesListScreen', () => {
     refetchFn.mockReset();
     routerPush.mockReset();
     organizationState.organizationId = 'org-1';
+    organizationState.isLoaded = true;
+    listCalls.length = 0;
     connectivityState.value = 'online';
     Object.assign(listState, {
       orgProfiles: [],
@@ -150,6 +197,50 @@ describe('ProfilesListScreen', () => {
     // 3 placeholder rows x (icon tile + title bar + subtitle bar).
     expect(findAll(renderer.root, 'Skeleton')).toHaveLength(9);
     expect(findAll(renderer.root, 'ConfigureRow')).toHaveLength(0);
+
+    unmount();
+  });
+
+  it('keeps the list query disabled while organization state is settling', async () => {
+    organizationState.isLoaded = false;
+
+    const { renderer, unmount } = await mount();
+
+    expect(listCalls).toEqual([{ organizationId: 'org-1', options: { enabled: false } }]);
+    expect(findAll(renderer.root, 'Skeleton')).toHaveLength(9);
+    expect(findAll(renderer.root, 'ConfigureRow')).toHaveLength(0);
+
+    unmount();
+  });
+
+  it('keeps refresh and retry inert while organization state is settling', async () => {
+    organizationState.isLoaded = false;
+    listState.isError = true;
+
+    const { renderer, unmount } = await mount();
+
+    expect(listCalls).toEqual([{ organizationId: 'org-1', options: { enabled: false } }]);
+
+    const scroll = findOne(renderer.root, 'ScrollView');
+    const refreshControl = scroll.props.refreshControl as { props: { onRefresh: () => void } };
+    act(() => {
+      refreshControl.props.onRefresh();
+    });
+    const queryError = findOne(renderer.root, 'QueryError');
+    const onRetry = (queryError.props as { onRetry?: () => void }).onRetry;
+    expect(onRetry).toBeTypeOf('function');
+    act(() => {
+      onRetry?.();
+    });
+    expect(refetchFn).not.toHaveBeenCalled();
+
+    unmount();
+  });
+
+  it('enables the list query with the settled organization once organization state loads', async () => {
+    const { unmount } = await mount();
+
+    expect(listCalls).toEqual([{ organizationId: 'org-1', options: { enabled: true } }]);
 
     unmount();
   });
@@ -314,11 +405,91 @@ describe('ProfilesListScreen', () => {
     // No owner groups means no owner heading, and the rows repeat no heading
     // above them; only the settings group names itself.
     expect(textChildren(renderer.root)).toEqual(['Repositories']);
-    // The scroll holds the profile rows and the labeled settings group, and no
-    // third orphan row.
-    expect(groupChildren(findOne(renderer.root, 'ScrollView'))).toHaveLength(2);
+    // The loaded list is one flat FlashList: the profile row, the trailing
+    // Repositories heading, and the repo-defaults entry.
+    const list = findOne(renderer.root, 'FlashList');
+    expect((list.props.data as { kind: string }[]).map(item => item.kind)).toEqual([
+      'profile',
+      'repo-heading',
+      'repo-defaults',
+    ]);
+    expect(findAll(renderer.root, 'ScrollView')).toHaveLength(0);
     // `agentProfiles.list` does not tag owner, so every row is personal.
     expect(findOne(renderer.root, 'ConfigureRow').props.icon).toBe('User');
+    expect(listCalls).toEqual([{ organizationId: undefined, options: { enabled: true } }]);
+
+    unmount();
+  });
+
+  it('virtualizes a large loaded list while keeping every profile in the flat data', async () => {
+    organizationState.organizationId = null;
+    listState.personalProfiles = Array.from({ length: 40 }, (_, index) =>
+      profile({ id: `personal-${index}`, name: `Personal ${index}` })
+    );
+
+    const { renderer, unmount } = await mount();
+
+    const list = findOne(renderer.root, 'FlashList');
+    const data = list.props.data as { kind: string }[];
+    // 40 profiles + Repositories heading + repo-defaults entry.
+    expect(data).toHaveLength(42);
+    expect(data.filter(item => item.kind === 'profile')).toHaveLength(40);
+    // The list renders only the visible window, not one row per profile.
+    expect(findAll(renderer.root, 'ConfigureRow')).toHaveLength(8);
+    expect(findAll(renderer.root, 'ScrollView')).toHaveLength(0);
+
+    unmount();
+  });
+
+  it('keeps list items and callbacks stable across unrelated re-renders and updates on data change', async () => {
+    organizationState.organizationId = null;
+    listState.personalProfiles = [
+      profile({ id: 'personal-1', name: 'Personal profile', varCount: 2 }),
+    ];
+
+    const { renderer, queryClient, unmount } = await mount();
+    const first = findOne(renderer.root, 'FlashList');
+    const firstData = first.props.data;
+    const firstRenderItem = first.props.renderItem;
+    const firstKeyExtractor = first.props.keyExtractor;
+    const firstGetItemType = first.props.getItemType;
+
+    // An unrelated refresh-state update re-renders the screen but not the list
+    // model: the item array and FlashList callbacks keep their identities.
+    listState.isRefetching = true;
+    act(() => {
+      renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(ProfilesListScreen, { stack: 'profileTab' })
+        )
+      );
+    });
+    const second = findOne(renderer.root, 'FlashList');
+    expect(second.props.data).toBe(firstData);
+    expect(second.props.renderItem).toBe(firstRenderItem);
+    expect(second.props.keyExtractor).toBe(firstKeyExtractor);
+    expect(second.props.getItemType).toBe(firstGetItemType);
+
+    // A default change is a real dependency change: the items are rebuilt with
+    // the updated default flag.
+    Object.assign(listState, { effectiveDefaultId: 'personal-1' });
+    act(() => {
+      renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(ProfilesListScreen, { stack: 'profileTab' })
+        )
+      );
+    });
+    const third = findOne(renderer.root, 'FlashList');
+    expect(third.props.data).not.toBe(firstData);
+    const defaultItem = (third.props.data as { kind: string; isDefault?: boolean }[]).find(
+      item => item.kind === 'profile'
+    );
+    expect(defaultItem?.isDefault).toBe(true);
 
     unmount();
   });

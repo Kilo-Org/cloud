@@ -4523,6 +4523,48 @@
       "when": 1798680001000,
       "tag": "0645_cli_sessions_user_org_timestamp_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 646,
+      "version": "7",
+      "when": 1798681000000,
+      "tag": "0646_referral_code_usages_referring_created_id_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 647,
+      "version": "7",
+      "when": 1798681001000,
+      "tag": "0647_cli_sessions_v2_user_org_briefing_excerpt_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 648,
+      "version": "7",
+      "when": 1798682000000,
+      "tag": "0648_security_audit_log_created_id_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 649,
+      "version": "7",
+      "when": 1798682001000,
+      "tag": "0649_external_side_effect_outbox_invite_terminal_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 650,
+      "version": "7",
+      "when": 1798683000000,
+      "tag": "0650_organizations_active_oss_sponsorship_created_at_id_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 651,
+      "version": "7",
+      "when": 1798684000000,
+      "tag": "0651_magic_link_tokens_email_purpose_expires_at_index",
+      "breakpoints": true
     }
   ]
 }

@@ -1711,6 +1711,23 @@
         "disabled": "මෙම සංවිධානය සඳහා ගණනය තේරීම සක්‍රීය කර නැත.",
         "notOffered": "මෙම ගණනය වෙන්කිරීම තවදුරටත් ලබා නොදේ."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "තෝරාගත් ගණනය නොමැත",
+      "fallbackDefaultReason": "තෝරාගත් ගණනය වෙන් කිරීම නොමැත.",
+      "fallbackRunsOnDefault": "කේත සමාලෝචන Kilo පෙරනිමි ගණනය මත ක්‍රියාත්මක වේ.",
+      "byocTitle": "කේත සමාලෝචන ඔබේ cloud ගණනය භාවිත කරයි",
+      "byocDescription": "සෑම කේත සමාලෝචනයක්ම {{compute}} මත ක්‍රියාත්මක වේ. ඔබේ cloud සැපයුම්කරු එම ගණනය ඔබේ ගිණුමට බිල් කරයි; Kilo ක්‍රෙඩිට් ආවරණය කරන්නේ ආකෘති භාවිතය පමණි.",
+      "errorTitle": "Cloud Agent මිල නොමැත",
+      "errorDescription": "කේත සමාලෝචන Cloud Agents භාවිත කරයි. මෙම ගිණුම සඳහා ගණනය බිල්පත් කිරීම තහවුරු කළ නොහැකි විය.",
+      "policyTitle": "කේත සමාලෝචන ගණනය",
+      "policyIncluded": "ඇතුළත්",
+      "policyRollout": "අයකිරීමක් නැත (දියත් කිරීම)",
+      "policyUnavailable": "කේත සමාලෝචන සඳහා නොමැත",
+      "paidTitle": "කේත සමාලෝචන ගෙවන Cloud Agents භාවිත කරයි",
+      "paidDescription": "සෑම කේත සමාලෝචනයක්ම Cloud Agent ගණනය භාවිත කරයි, එය ගෙවන සම්පතකි.",
+      "paidUsage": "ගණනය භාවිතය: {{rate}}. ගණනය වියදම් ආකෘති භාවිතයෙන් වෙන්ව ඔබේ Kilo ක්‍රෙඩිට් වලින් අය කෙරේ.",
+      "priceUnavailable": "මිල නොමැත"
     }
   },
   "securityAgent": {
@@ -5105,7 +5122,8 @@
     "metadataFailureProvider": "සැපයුම්කරු දෝෂය",
     "metadataFailureTool": "මෙවලම් දෝෂය",
     "metadataStopped": "පසුගිය වටය නතර කරන ලදී",
-    "metadataFailureOther": "නිශ්චිත නොවන දෝෂය"
+    "metadataFailureOther": "නිශ්චිත නොවන දෝෂය",
+    "capped": "නවතම වාර්තා පෙන්වයි."
   },
   "systemSearch": {
     "couldNotOpenResult": "මෙම සෙවුම් ප්‍රතිඵලය විවෘත කිරීමට නොහැකි විය"
@@ -5271,6 +5289,7 @@
     "triggers": {
       "title": "ට්රිගර් සහ වෙබ්හුක්",
       "subtitle": "වෙබ්හුක් ඇමතුමකින් හෝ කාලසටහනකින් Cloud Agent ධාවන ස්වයංක්‍රීය කරන්න෴",
+      "capped": "නවතම ට්‍රිගර් පෙන්වයි.",
       "new": "නව ට්‍රිගර්",
       "create": "ට්‍රිගර් සාදන්න",
       "emptyTitle": "තවම ට්‍රිගර් නැත",
@@ -5492,7 +5511,24 @@
     "enableNewModels": "නව ආකෘති පෙරනිමියෙන් සක්‍රීය කරන්න",
     "enableNewModelsNote": "සක්‍රීය සපයන්නෙකු ඒවා ලබා දෙන වහාම සාමාජිකයින්ට නව ආකෘති භාවිත කළ හැක.",
     "disableNewModelsNote": "පරිපාලකයෙකු ආකෘති ටැබයේ ඒවා සක්‍රීය කරන තෙක් නව ආකෘති ක්‍රියා විරහිතව පවතී. සෑම නව ආකෘතියක්ම විගණන ලොගයේ ලැයිස්තුගත කර ඇත.",
-    "newModelsAutoTierRefusal": "නව ආකෘති පෙරනිමියෙන් ක්‍රියා විරහිත කිරීමට පෙර මාර්ගයක් හෝ ආපසු වැටීමක් ලෙස භාවිත කරන ඕනෑම සංවිධාන ස්වයංක්‍රීය ස්තරයක් ප්‍රතිස්ථාපනය කරන්න."
+    "newModelsAutoTierRefusal": "නව ආකෘති පෙරනිමියෙන් ක්‍රියා විරහිත කිරීමට පෙර මාර්ගයක් හෝ ආපසු වැටීමක් ලෙස භාවිත කරන ඕනෑම සංවිධාන ස්වයංක්‍රීය ස්තරයක් ප්‍රතිස්ථාපනය කරන්න.",
+    "providersFilteredEmpty": "මෙම පෙරහන්වලට ගැළපෙන සපයන්නන් නැත.",
+    "providerFiltersTitle": "සපයන්නන් සඳහා පෙරහන්",
+    "providerFiltersOpen": "පෙරහන්",
+    "providerFilterNoTraining": "පුහුණුවක් නැත",
+    "providerFilterZdr": "දත්ත රඳවා නොගැනීම (ZDR)",
+    "providerFilterReported": "වාර්තා කර ඇත",
+    "providerFilterNotGuaranteed": "සහතික නොවේ",
+    "providerFilterLocation": "ප්‍රධාන කාර්යාලය",
+    "providerFilterLocationEmpty": "ප්‍රධාන කාර්යාලය පිළිබඳ තොරතුරු නොමැත.",
+    "providerFilterChipNoTraining": "පුහුණුවක් නැත: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "ස්ථානය: {{value}}",
+    "providerFilterRemove": "{{filter}} ඉවත් කරන්න",
+    "providerMetadataError": "සපයන්නාගේ විස්තර පූරණය කළ නොහැකි විය.",
+    "providerMetadataErrorDescription": "ප්‍රතිපත්ති ලාංඡන සහ ප්‍රධාන කාර්යාල පෙරහන් බැලීමට නැවත උත්සාහ කරන්න.",
+    "providerBadgeSafetyOnly": "ආරක්ෂාව පමණි",
+    "providerBadgeByokRequired": "BYOK අවශ්‍යයි"
   },
   "settingsSearch": {
     "placeholder": "මනාප සොයන්න",

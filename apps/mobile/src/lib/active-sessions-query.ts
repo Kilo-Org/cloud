@@ -13,7 +13,10 @@ import { useEffect, useMemo, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { refreshActiveSessionsWithFallback } from '@/lib/active-sessions-live-sync';
-import { buildActiveSessionsTrayInput } from '@/lib/active-sessions-live';
+import {
+  buildActiveSessionsTrayInput,
+  type CachedActiveSessionsData,
+} from '@/lib/active-sessions-live';
 import { useAuth } from '@/lib/auth/auth-context';
 import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
@@ -22,8 +25,25 @@ import { useOrganization } from '@/lib/organization-context';
 import { captureActiveSessionsQueryRefresh, fenceActiveSessionsQuery } from '@/lib/query-client';
 import { useTRPC } from '@/lib/trpc';
 
+type ActiveSessionsQueryOptions<T> = UseAgentSessionsOptions & {
+  /**
+   * Narrow the observer's `data` to a focused value. The selector runs inside
+   * React Query's observer against the full cached payload and never mutates
+   * or narrows the shared query cache. When provided, notifications are
+   * limited to `data` changes, so unrelated cache updates that select the same
+   * value do not re-render the consumer.
+   */
+  select?: (data: CachedActiveSessionsData) => T;
+};
+
+function identity<T>(value: T): T {
+  return value;
+}
+
 /** Shared active query for the live-only and combined hooks. */
-export function useActiveSessions(options?: UseAgentSessionsOptions) {
+export function useActiveSessions<T = CachedActiveSessionsData>(
+  options?: ActiveSessionsQueryOptions<T>
+) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const { hasSession, isLoading, isSigningOut, authEpoch } = useAuth();
@@ -52,11 +72,14 @@ export function useActiveSessions(options?: UseAgentSessionsOptions) {
     enabled: canRead,
   });
   const queryFn = queryOptions.queryFn;
+  const select = options?.select;
   const active = useQuery({
     ...queryOptions,
     queryFn:
       queryFn &&
       fenceActiveSessionsQuery(queryFn, () => isCurrentAuthEpoch(authEpoch) && !isSignOutActive()),
+    select: select ?? (identity as (data: CachedActiveSessionsData) => T),
+    ...(select === undefined ? {} : { notifyOnChangeProps: ['data'] as const }),
   });
   const scope = useMemo(() => ({ queryKey, canRead, authEpoch }), [queryKey, canRead, authEpoch]);
   const currentScope = useRef<typeof scope | null>(scope);

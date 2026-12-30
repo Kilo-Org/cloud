@@ -1,21 +1,24 @@
 name: pnpm store
 description: >-
-  Mount node_modules on a Blacksmith sticky disk so pnpm's content store and
-  virtual store share one filesystem. Before each install, remove every cached
-  installed link and metadata file while preserving only the content-addressed
-  store, so full and filtered installs always rebuild their own graph.
+  Share one pnpm content store across jobs. On Blacksmith runners, mount
+  node_modules on a sticky disk so pnpm's content store and virtual store share
+  one filesystem; on KWF Spot and GitHub-hosted ubuntu-latest runners, use the
+  host pnpm store or restore the read-only archive cache. Before each install,
+  remove every cached installed link and metadata file while preserving only the
+  content-addressed store, so full and filtered installs always rebuild their own
+  graph.
 
-  Each job mounts its own clone of the disk, so parallel jobs do not wait on
-  each other. Default-branch and merge-queue runs mount a separate sticky-disk
-  key from pull-request and non-default runs, and only canonical default-branch
-  runs request a commit; keep Branch Protection for sticky disks on in the
-  Blacksmith dashboard (Settings) as an additional host-side guard.
+  On Blacksmith, each job mounts its own clone of the disk, so parallel jobs do
+  not wait on each other. Default-branch and merge-queue runs mount a separate
+  sticky-disk key from pull-request and non-default runs, and only canonical
+  default-branch runs request a commit; keep Branch Protection for sticky disks
+  on in the Blacksmith dashboard (Settings) as an additional host-side guard.
 
 runs:
   using: composite
   steps:
     - name: Mount node_modules
-      if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
+      if: ${{ startsWith(runner.name, 'blacksmith-') }}
       uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
       with:
         key: ${{ github.repository }}-node-modules-${{ github.repository == 'Kilo-Org/cloud' && (((github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main')) && 'main' || 'pr' }}-${{ runner.os }}-${{ runner.arch }}
@@ -72,7 +75,7 @@ runs:
         exit 0
 
     - name: Cache pnpm store (non-Blacksmith, read-only restore on cold VM)
-      if: ${{ startsWith(runner.name, 'kwf-spot-') && steps.warm_store.outputs.populated != 'true' && steps.pnpm_seed.outputs.source != 'seed' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.job == 'build') }}
+      if: ${{ !startsWith(runner.name, 'blacksmith-') && steps.warm_store.outputs.populated != 'true' && steps.pnpm_seed.outputs.source != 'seed' && !(startsWith(runner.name, 'kwf-spot-') && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.job == 'build') }}
       uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
       with:
         path: ./node_modules/.pnpm-store

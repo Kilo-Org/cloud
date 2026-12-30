@@ -10,8 +10,11 @@ import { useUser } from '@/hooks/useUser';
 import { useTRPC } from '@/lib/trpc/utils';
 import PersonalAppSidebar from './PersonalAppSidebar';
 import OrganizationAppSidebar from './OrganizationAppSidebar';
-import { isSidebarFooterRoute } from './sidebar-footer-routes';
 import { resolveOrganizationIdFromPath } from '@/lib/organizations/organization-pathname';
+import {
+  getDefaultWorkspaceOrganization,
+  shouldUseDefaultOrganizationForFooterRoute,
+} from './workspace-selection';
 
 const UUID = '[0-9a-f-]{36}';
 
@@ -53,17 +56,19 @@ export default function AppSidebar({
   // keep them in their org sidebar instead of switching to the personal one; other
   // personal routes are not linked but remain accessible with the personal sidebar
   // if reached directly.
-  const isFooterMenuRoute = isSidebarFooterRoute(pathname);
-  const useOrgSidebarForFooterRoute = personalAccountDisabled && !currentOrgId && isFooterMenuRoute;
+  const useOrgSidebarForFooterRoute = shouldUseDefaultOrganizationForFooterRoute({
+    currentOrganizationId: currentOrgId,
+    personalAccountDisabled,
+    pathname,
+  });
   const { data: organizations, isPending: isOrganizationsPending } = useQuery(
     trpc.organizations.listSidebar.queryOptions(undefined, {
       enabled: useOrgSidebarForFooterRoute,
       trpc: { context: { skipBatch: true } },
     })
   );
-  // organizations.listSidebar already returns memberships in defaultOrganizationOrderBy
-  // order, so the first entry is the canonical default used by redirects too.
-  const defaultOrganizationId = organizations?.[0]?.organizationId ?? null;
+  const defaultOrganizationId =
+    getDefaultWorkspaceOrganization(organizations)?.organizationId ?? null;
   const previousSidebarOpen = useRef<boolean | null>(null);
   const currentSidebarOpen = useRef(open);
   const sidebarActions = useRef({ setOpenMobile, setOpenTransient });

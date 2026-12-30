@@ -9,11 +9,11 @@ import {
 import {
   buildHomeWidgetData,
   buildHomeWidgetPresentation,
-  buildHomeWidgetPresentationTimeline,
   emptyHomeWidgetDetails,
   glanceableSessionTitle,
   type HomeWidgetData,
   type HomeWidgetPresentation,
+  homeWidgetPresentationTimelineBoundaries,
   type HomeWidgetSessionRow,
 } from '@kilocode/app-shared/home-widget';
 import { parseTimestamp } from '@kilocode/app-shared/utils';
@@ -332,6 +332,14 @@ export function buildWidgetPlaceholderProps(
   };
 }
 
+function staleTimelineBoundary(snapshot: GlanceableAgentsSnapshot): number | null {
+  if (snapshot.status !== 'happy') {
+    return null;
+  }
+  const staleAt = parseTimestamp(snapshot.updatedAt).getTime() + GLANCEABLE_STALE_MS;
+  return staleAt >= parseTimestamp(snapshot.expiresAt).getTime() ? null : staleAt;
+}
+
 /**
  * The delayed frame, when there is a claim worth retracting. Counts only: an
  * empty or waiting surface asserts nothing that can go out of date, and a
@@ -341,11 +349,8 @@ export function staleTimelineFrame(
   snapshot: GlanceableAgentsSnapshot,
   translate: (key: string) => string
 ): { date: Date; props: Partial<GlanceableViewProps> }[] {
-  if (snapshot.status !== 'happy') {
-    return [];
-  }
-  const staleAt = parseTimestamp(snapshot.updatedAt).getTime() + GLANCEABLE_STALE_MS;
-  return staleAt >= parseTimestamp(snapshot.expiresAt).getTime()
+  const staleAt: number | null = staleTimelineBoundary(snapshot);
+  return staleAt === null
     ? []
     : [{ date: new Date(staleAt), props: buildStaleWidgetProps(snapshot, translate) }];
 }
@@ -386,9 +391,10 @@ export function widgetTimelineFrames(
   // a frame whose date has already passed sits behind the current one and only
   // leaves the timeline unsorted. A press on a widget whose last snapshot
   // lapsed while the app was away therefore keeps the single current frame.
+  const staleBoundary = staleTimelineBoundary(snapshot);
   const boundaries = [
-    ...staleTimelineFrame(snapshot, translate).map(entry => entry.date.getTime()),
-    ...buildHomeWidgetPresentationTimeline(data, now).map(entry => entry.at),
+    ...(staleBoundary === null ? [] : [staleBoundary]),
+    ...homeWidgetPresentationTimelineBoundaries(data, now),
     parseTimestamp(snapshot.expiresAt).getTime(),
   ];
   const later = [...new Set(boundaries)]
@@ -397,16 +403,9 @@ export function widgetTimelineFrames(
     .sort((left, right) => left - right)
     .map(time => ({
       date: new Date(time),
-      props: toWidgetProps({
-        ...buildGlanceableViewProps(
-          ageGlanceableSnapshot(snapshot, time),
-          {},
-          translate,
-          data,
-          time
-        ),
-        home: buildHomeWidgetPresentation(data, time),
-      }),
+      props: toWidgetProps(
+        buildGlanceableViewProps(ageGlanceableSnapshot(snapshot, time), {}, translate, data, time)
+      ),
     }));
   return [{ date: new Date(now), props }, ...later];
 }

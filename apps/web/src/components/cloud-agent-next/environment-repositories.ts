@@ -1,4 +1,5 @@
 import { canonicalRepoFullName } from '@kilocode/cloud-agent-profile';
+import { gitUrlHost } from '@kilocode/app-shared/git-url-project';
 import { parseGitLabCloneUrl } from '@kilocode/worker-utils/gitlab-url';
 import type {
   EnvironmentIdentityResponse,
@@ -23,15 +24,7 @@ function gitlabSaaSInstance(hostname: string): boolean {
 }
 
 function gitlabCloneUrlHost(cloneUrl: string): string | null {
-  const scpStyle = /^[^@/]+@([^:]+):.+$/.exec(cloneUrl);
-  if (scpStyle) {
-    return scpStyle[1].toLowerCase();
-  }
-  try {
-    return new URL(cloneUrl).hostname.toLowerCase();
-  } catch {
-    return null;
-  }
+  return gitUrlHost(cloneUrl.trim()) ?? null;
 }
 
 /** Project path derived from the GitLab clone URL when present, preserving original case. */

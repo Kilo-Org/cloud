@@ -1,4 +1,9 @@
 import { isGitHubOwnerName, isGitHubRepositoryName } from '@kilocode/app-shared/cloud-agent';
+import {
+  gitPlatformForHost,
+  parseGitRemoteUrl,
+  stripGitSuffix,
+} from '@kilocode/app-shared/git-url-project';
 
 /**
  * Shared utilities for parsing, validating, and sanitizing git remote URLs.
@@ -18,23 +23,6 @@ export type RepoCoordinates = {
   owner: string;
   repo: string;
 };
-
-function hostnameOf(urlStr: string): string | null {
-  try {
-    return new URL(urlStr).hostname;
-  } catch {
-    return null;
-  }
-}
-
-function isGitLabHost(host: string, gitlabInstanceUrl?: string): boolean {
-  const normalizedHost = host.toLowerCase();
-  if (normalizedHost === 'gitlab.com') return true;
-  if (gitlabInstanceUrl && hostnameOf(gitlabInstanceUrl)?.toLowerCase() === normalizedHost) {
-    return true;
-  }
-  return false;
-}
 
 /**
  * Returns true when `url` is a syntactically valid HTTPS or SSH git URL.
@@ -89,19 +77,33 @@ export function sanitizeGitUrl(url: string): string {
  * `repo` set to the final path segment.
  */
 export function parseGitUrl(gitUrl: string, gitlabInstanceUrl?: string): RepoCoordinates | null {
-  // Normalize: strip trailing .git (case-insensitively) and strip embedded
-  // credentials from HTTP(S) URLs.
-  const withoutGitSuffix = /\.git$/i.test(gitUrl) ? gitUrl.slice(0, -4) : gitUrl;
-  const url = stripEmbeddedCredentials(withoutGitSuffix);
-
-  const httpsMatch = url.match(/^https?:\/\/([^/]+)\/(.+)/);
-  if (httpsMatch) {
-    return coordinatesFromHostAndPath(httpsMatch[1], httpsMatch[2], gitlabInstanceUrl);
+  const parsed = parseGitRemoteUrl(gitUrl);
+  if (!parsed) return null;
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:' && parsed.protocol !== 'scp') {
+    return null;
   }
 
-  const sshMatch = url.match(/^git@([^:]+):(.+)/);
-  if (sshMatch) {
-    return coordinatesFromHostAndPath(sshMatch[1], sshMatch[2], gitlabInstanceUrl);
+  if (parsed.hasEmptySegment) return null;
+  const platform = gitPlatformForHost(parsed.host, { gitlabInstanceUrl });
+  if (platform === 'github') {
+    if (parsed.rawSegments.length !== 2) return null;
+    const [owner, rawRepo] = parsed.decodedSegments;
+    if (!owner || !rawRepo) return null;
+    const repo = stripGitSuffix(rawRepo);
+    return repo ? { platform, owner, repo } : null;
+  }
+
+  if (platform === 'gitlab') {
+    if (parsed.projectSegments.length < 2) return null;
+    const rawRepo = parsed.projectSegments.at(-1);
+    if (!rawRepo) return null;
+    const repo = stripGitSuffix(rawRepo);
+    if (!repo) return null;
+    return {
+      platform,
+      owner: parsed.projectSegments.slice(0, -1).join('/'),
+      repo,
+    };
   }
 
   return null;
@@ -115,100 +117,32 @@ export function parseGitUrl(gitUrl: string, gitlabInstanceUrl?: string): RepoCoo
  * invalid owner or repo names.
  */
 export function parseGitHubOwnerRepo(url: string): { owner: string; repo: string } | null {
-  const sshMatch = url.match(/^git@([^:]+):(.+)$/);
-  let rawHost: string;
-  let path: string;
-  if (sshMatch) {
-    rawHost = sshMatch[1];
-    path = sshMatch[2];
-  } else {
-    let parsed: URL;
-    try {
-      parsed = new URL(url);
-    } catch {
-      return null;
-    }
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:' && parsed.protocol !== 'ssh:') {
-      return null;
-    }
-    rawHost = parsed.hostname;
-    path = parsed.pathname.replace(/^\/+/, '');
+  const parsed = parseGitRemoteUrl(url);
+  if (!parsed) return null;
+  if (
+    parsed.protocol !== 'https:' &&
+    parsed.protocol !== 'http:' &&
+    parsed.protocol !== 'ssh:' &&
+    parsed.protocol !== 'scp'
+  ) {
+    return null;
   }
-
-  const host = rawHost.toLowerCase();
-
+  const host = parsed.host.toLowerCase();
   if (host !== 'github.com' && host !== 'www.github.com') {
     return null;
   }
+  if (parsed.hasEmptySegment || parsed.rawSegments.length !== 2) {
+    return null;
+  }
 
-  // Strip trailing slashes first, so `owner/repo.git/` loses its `.git` too.
-  // The raw path must be exactly two non-empty, non-dot segments; only the
-  // final segment may lose its `.git` suffix.
-  const segments = path.replace(/\/+$/, '').split('/');
-  if (segments.length !== 2) {
-    return null;
-  }
-  const [rawOwner, rawRepo] = segments;
-  if (!rawOwner || !rawRepo) {
-    return null;
-  }
-  if (rawOwner === '.' || rawOwner === '..' || rawRepo === '.' || rawRepo === '..') {
-    return null;
-  }
-  const owner = rawOwner;
-  const repo = rawRepo.replace(/\.git$/i, '');
-  if (repo === '' || repo === '.' || repo === '..') {
-    return null;
-  }
+  const [owner, rawRepo] = parsed.decodedSegments;
+  if (!owner || !rawRepo) return null;
+  const repo = stripGitSuffix(rawRepo);
+  if (repo === '' || repo === '.' || repo === '..') return null;
   if (!isGitHubOwnerName(owner) || !isGitHubRepositoryName(repo)) {
     return null;
   }
   return { owner, repo };
-}
-
-function stripEmbeddedCredentials(url: string): string {
-  const authorityMarker = '//';
-  const authorityMarkerIndex = url.indexOf(authorityMarker);
-  if (authorityMarkerIndex === -1) return url;
-
-  const authorityStart = authorityMarkerIndex + authorityMarker.length;
-  const pathStart = url.indexOf('/', authorityStart);
-  const authorityEnd = pathStart === -1 ? url.length : pathStart;
-  const atIndex = url.lastIndexOf('@', authorityEnd - 1);
-  if (atIndex < authorityStart) return url;
-
-  return `${url.slice(0, authorityStart)}${url.slice(atIndex + 1)}`;
-}
-
-function coordinatesFromHostAndPath(
-  host: string,
-  fullPath: string,
-  gitlabInstanceUrl?: string
-): RepoCoordinates | null {
-  const normalizedHost = host.toLowerCase();
-  if (normalizedHost === 'github.com') {
-    // GitHub clone URLs always have exactly two segments (owner/repo).
-    const parts = fullPath.split('/');
-    if (parts.length >= 2) {
-      return { platform: 'github', owner: parts[0], repo: parts[1] };
-    }
-    return null;
-  }
-
-  if (isGitLabHost(normalizedHost, gitlabInstanceUrl)) {
-    // GitLab supports subgroups; owner is everything except the last segment.
-    const lastSlash = fullPath.lastIndexOf('/');
-    if (lastSlash > 0) {
-      return {
-        platform: 'gitlab',
-        owner: fullPath.slice(0, lastSlash),
-        repo: fullPath.slice(lastSlash + 1),
-      };
-    }
-    return null;
-  }
-
-  return null;
 }
 
 /**
@@ -224,20 +158,6 @@ export function repoFullNameFromGitUrl(
   return `${coords.owner}/${coords.repo}`;
 }
 
-/** The raw HTTP path, with backslash separators normalized before checking dot segments. */
-function rawUrlPath(url: string): string | null {
-  const schemeEnd = url.indexOf('://');
-  if (schemeEnd < 0) return null;
-
-  const afterAuthority = url.slice(schemeEnd + 3).replaceAll('\\', '/');
-  const pathStart = afterAuthority.search(/[/?#]/);
-  if (pathStart < 0 || afterAuthority[pathStart] !== '/') return '';
-
-  const rest = afterAuthority.slice(pathStart);
-  const pathEnd = rest.search(/[?#]/);
-  return pathEnd < 0 ? rest : rest.slice(0, pathEnd);
-}
-
 /**
  * Canonicalize a credential-free GitLab clone URL into the single string
  * repository environments are compared and stored by.
@@ -249,37 +169,33 @@ function rawUrlPath(url: string): string | null {
  * unparseable or non-http(s) URL.
  */
 export function canonicalGitLabCloneUrl(url: string): string | null {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return null;
-  }
-
+  const parsed = parseGitRemoteUrl(url);
+  if (!parsed) return null;
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-
-  // `new URL` resolves dot segments away, so reject them against the raw path.
-  const rawPath = rawUrlPath(url);
-  if (rawPath === null) return null;
-  for (const segment of rawPath.split('/')) {
+  if (parsed.rawSegments.length === 0) return null;
+  for (const segment of parsed.rawSegments) {
     if (segment === '') continue;
-    let decoded: string;
     try {
-      decoded = decodeURIComponent(segment);
+      decodeURIComponent(segment);
     } catch {
       return null;
     }
-    if (decoded === '.' || decoded === '..') return null;
   }
 
-  parsed.username = '';
-  parsed.password = '';
-  parsed.search = '';
-  parsed.hash = '';
-
-  const pathname = parsed.pathname.replace(/\/+$/, '');
+  // Build the stored URL from the WHATWG pathname so non-ASCII segments keep
+  // their percent-encoding and doubled leading slashes are preserved.
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(url);
+  } catch {
+    return null;
+  }
+  parsedUrl.username = '';
+  parsedUrl.password = '';
+  parsedUrl.search = '';
+  parsedUrl.hash = '';
+  const pathname = parsedUrl.pathname.replace(/\/+$/, '');
   if (pathname === '') return null;
-
   const path = `${pathname.replace(/\.git$/i, '')}.git`;
-  return `${parsed.protocol}//${parsed.host.toLowerCase()}${path}`;
+  return `${parsedUrl.protocol}//${parsedUrl.host.toLowerCase()}${path}`;
 }

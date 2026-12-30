@@ -9487,6 +9487,9 @@ test('runtime publication serializes publish-sts without queueing read-only admi
 
 test('runtime publication skips all STS work when no runtime input changed', () => {
   const admit = runtimePublish.jobs.admit;
+  // Both admit and publish-sts must run on x86_64 so Blacksmith's arch-scoped cache shares markers.
+  assert.equal(admit['runs-on'], 'blacksmith-2vcpu-ubuntu-2404');
+  assert.equal(runtimePublish.jobs['publish-sts']['runs-on'], 'blacksmith-8vcpu-ubuntu-2404');
   assert.deepEqual(admit.outputs, {
     source_sha: '${{ steps.admit.outputs.source_sha || steps.manual.outputs.source_sha }}',
     needed: '${{ steps.catalog.outputs.needed }}',
@@ -9529,12 +9532,31 @@ test('runtime publication skips all STS work when no runtime input changed', () 
   assert.equal(catalog.env.RESOLVED_SHA, '${{ steps.runtime_source.outputs.sha }}');
   assert.equal(catalog.env.PUBLISHED_CACHE_HIT, '${{ steps.published_marker.outputs.cache-hit }}');
   const publishSteps = runtimePublish.jobs['publish-sts'].steps;
+  const resolveIndex = publishSteps.findIndex(step => step.id === 'runtime_source');
+  const postQueueRecheck = publishSteps.find(step => step.id === 'published_marker');
+  const stsStep = publishSteps.find(step => step.id === 'sts');
+  const r2Step = publishSteps.find(step => step.id === 'r2');
   const publishIndex = publishSteps.findIndex(
     step => step.name === 'Publish verified runtime and exact-SHA handoff'
   );
   const markerWrite = publishSteps.find(step => step.name === 'Write runtime publication marker');
   const markerSave = publishSteps.find(step => step.name === 'Save runtime publication marker');
+  assert.ok(resolveIndex >= 0 && postQueueRecheck && stsStep && r2Step);
   assert.ok(publishIndex >= 0 && markerWrite && markerSave);
+  assert.equal(postQueueRecheck.if, "github.event_name == 'workflow_run'");
+  assert.equal(postQueueRecheck['continue-on-error'], true);
+  assert.deepEqual(postQueueRecheck.with, {
+    path: '${{ runner.temp }}/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}',
+    key: 'cloud-agent-runtime-published-v1-${{ steps.runtime_source.outputs.sha }}',
+    'lookup-only': true,
+  });
+  const recheckIndex = publishSteps.indexOf(postQueueRecheck);
+  assert.ok(recheckIndex > resolveIndex && recheckIndex < publishSteps.indexOf(stsStep));
+  const skipGuard =
+    "github.event_name == 'workflow_dispatch' || steps.published_marker.outputs.cache-hit != 'true'";
+  for (const guarded of [stsStep, r2Step, publishSteps[publishIndex], markerWrite, markerSave]) {
+    assert.equal(guarded.if, skipGuard);
+  }
   assert.equal(markerWrite.env.RUNTIME_SOURCE_SHA, '${{ steps.runtime_source.outputs.sha }}');
   assert.match(markerWrite.run, /printf '1'/);
   assert.equal(markerSave.uses, 'actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7');

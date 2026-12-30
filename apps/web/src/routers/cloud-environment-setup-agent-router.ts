@@ -175,12 +175,14 @@ export const cloudEnvironmentSetupAgentRouter = createTRPCRouter({
       // it keeps its slot even if attaching it fails.
       let result: PrepareSessionOutput;
       try {
-        const client = await userCloudAgentClient(ctx, scope.organizationId, run.data.model);
-        const github = await resolveGitHubPrepareParams({
-          userId: ctx.user.id,
-          organizationId: scope.organizationId,
-          githubRepo: run.data.launch_repo_full_name,
-        });
+        const [client, github] = await Promise.all([
+          userCloudAgentClient(ctx, scope.organizationId, run.data.model),
+          resolveGitHubPrepareParams({
+            userId: ctx.user.id,
+            organizationId: scope.organizationId,
+            githubRepo: run.data.launch_repo_full_name,
+          }),
+        ]);
         result = await client.prepareSession({
           ...github,
           prompt: buildVerificationPrompt({

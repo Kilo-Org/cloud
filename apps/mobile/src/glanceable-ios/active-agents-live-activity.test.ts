@@ -292,8 +292,9 @@ describe('Live Activity press target', () => {
     const approveTarget = 'approve-from-copy';
     const layout = renderWithCopy({ approveTarget })(PERMISSION);
     for (const surface of [layout.banner, layout.bannerSmall, layout.expandedBottom]) {
-      const targets = buttons(surface).map(button => button.props.target);
-      expect(targets).toEqual([approveTarget]);
+      expect(buttons(surface).map(button => button.props)).toMatchObject([
+        { target: approveTarget, openAppWhenRun: true },
+      ]);
     }
   });
 

@@ -42,6 +42,9 @@ struct AppleModelTool: Record, @unchecked Sendable {
 struct AppleToolResult: Record, @unchecked Sendable {
   @Field var callId: String = ""
   @Field var body: String = ""
+  // Optional accounting identity carried with resumed tool results. Older
+  // clients omit it; older native modules ignore it.
+  @Field var accounting: String = ""
 }
 
 struct AppleModelRequest: Record, @unchecked Sendable {
@@ -128,6 +131,9 @@ private struct ToolRound {
   let calls: [PendingToolCall]
   let index: AppleModelToolCallIndex
   var results: [String: String]?
+  // True once JavaScript has been asked for this round's results, so an
+  // unannounced round cannot be mistaken for an abandoned tool wait.
+  var announced = false
   var waiting: [String: CheckedContinuation<String, Error>] = [:]
 
   init(token: UUID, entryID: String, calls: [PendingToolCall]) {
@@ -140,8 +146,25 @@ private struct ToolRound {
 
 private struct AppleModelResponseLimit: Sendable {
   let tokens: Int
-  let inputTokens: Int?
-  let inputEntryCount: Int
+  let counted: AppleModelCountedInput?
+}
+
+// Request-scoped accounting for one generation attempt. It is discarded on
+// every terminal, cancellation, and retry boundary.
+private struct RequestAccounting {
+  let system: String
+  let tools: [AppleModelAccountingTool]
+  var messages: [AppleModelAccountingMessage]
+  var roundText = ""
+  var hasResumed = false
+  var resumedInputKey: String?
+  var counted: AppleModelCountedInput?
+  var compositionExact: Bool?
+}
+
+private struct ToolRoundAccounting {
+  let tokens: Int
+  let key: String
 }
 
 private struct ActiveRequest {
@@ -161,13 +184,17 @@ private actor AppleModelEngine {
   private var round: ToolRound?
   private var retry = AppleModelRetry()
   private var toolCallCache = AppleModelNewestToolCallCache()
+  private var accounting: RequestAccounting?
+  private var deltaCoalescer = AppleModelDeltaCoalescer()
+  private var deltaFlushTask: Task<Void, Never>?
+  private var deltaFlushGeneration = 0
 
   func availability() -> [String: Any] {
     guard #available(iOS 26.0, *) else {
       return [
         "status": "unavailable", "reason": "unsupported_os", "modelId": modelId,
         "contextWindow": 0, "maxOutputTokens": 0, "systemInstructions": false,
-        "tokenCounting": false, "tools": false,
+        "tokenCounting": false, "tools": false, "accounting": true,
       ]
     }
     let model = SystemLanguageModel.default
@@ -179,7 +206,7 @@ private actor AppleModelEngine {
       "contextWindow": contextSize,
       "maxOutputTokens": AppleModelBudget.outputCeiling(contextSize: contextSize),
       "systemInstructions": true, "tokenCounting": false,
-      "images": Self.readsImages(model), "tools": true,
+      "images": Self.readsImages(model), "tools": true, "accounting": true,
     ]
     if #available(iOS 26.4, *) { result["tokenCounting"] = true }
     if let reason { result["reason"] = reason }
@@ -217,7 +244,8 @@ private actor AppleModelEngine {
     do {
       // A request that waits on tool results nobody sends is abandoned: the
       // conversation moved on. Any other running request makes this one busy.
-      if let current = active, round?.token == current.token, round?.results == nil {
+      if let current = active, let open = round, open.token == current.token,
+         open.announced, open.results == nil {
         await stop(current)
       }
       guard active == nil else { throw AppleModelFailure(reason: "busy") }
@@ -262,6 +290,18 @@ private actor AppleModelEngine {
     open.results = bodies
     open.waiting = [:]
     round = open
+    let context = results.first { !$0.accounting.isEmpty }?.accounting
+    if var state = accounting {
+      state.hasResumed = true
+      state.resumedInputKey = context
+      for result in results {
+        let name = open.calls.first { $0.id == result.callId }?.name ?? ""
+        state.messages.append(AppleModelAccountingMessage(
+          role: "toolOutput", text: result.body, callId: result.callId, name: name
+        ))
+      }
+      accounting = state
+    }
     retry.record(open.calls.map { call in
       AppleCompletedToolCall(
         id: call.id, name: call.name, arguments: call.arguments, body: bodies[call.id] ?? ""
@@ -288,6 +328,178 @@ private actor AppleModelEngine {
     }
   }
 
+  // MARK: Delta coalescing
+
+  private func emitDelta(
+    _ delta: String,
+    id: String,
+    emit: @escaping @Sendable ([String: Any]) -> Void
+  ) {
+    guard deltaCoalescer.append(delta) else { return }
+    scheduleDeltaFlush(id: id, emit: emit)
+  }
+
+  private func scheduleDeltaFlush(
+    id: String,
+    emit: @escaping @Sendable ([String: Any]) -> Void
+  ) {
+    guard deltaFlushTask == nil else { return }
+    deltaFlushGeneration += 1
+    let generation = deltaFlushGeneration
+    deltaFlushTask = Task { [weak self] in
+      try? await Task<Never, Never>.sleep(
+        nanoseconds: AppleModelStreamDelta.coalesceIntervalNanoseconds
+      )
+      guard !Task.isCancelled else { return }
+      await self?.flushDeltaTimerFired(generation: generation, id: id, emit: emit)
+    }
+  }
+
+  private func flushDeltaTimerFired(
+    generation: Int,
+    id: String,
+    emit: @escaping @Sendable ([String: Any]) -> Void
+  ) {
+    guard generation == deltaFlushGeneration else { return }
+    deltaFlushTask = nil
+    guard let text = deltaCoalescer.flush() else { return }
+    emit(["id": id, "kind": "delta", "text": text])
+  }
+
+  private func flushPendingDelta(
+    id: String,
+    emit: @escaping @Sendable ([String: Any]) -> Void
+  ) {
+    deltaFlushGeneration += 1
+    deltaFlushTask?.cancel()
+    deltaFlushTask = nil
+    guard let text = deltaCoalescer.flush() else { return }
+    emit(["id": id, "kind": "delta", "text": text])
+  }
+
+  private func cancelPendingDelta() {
+    deltaFlushGeneration += 1
+    deltaFlushTask?.cancel()
+    deltaFlushTask = nil
+    deltaCoalescer.cancel()
+  }
+
+  // MARK: Request accounting
+
+  private static func accountingMessage(_ message: AppleModelMessage) -> AppleModelAccountingMessage {
+    AppleModelAccountingMessage(
+      role: message.role,
+      text: message.text,
+      images: message.images.map { AppleModelAccountingImage(media: $0.media, data: $0.data) },
+      calls: message.calls.map {
+        AppleModelAccountingCall(id: $0.id, name: $0.name, arguments: $0.arguments)
+      },
+      callId: message.callId,
+      name: message.name
+    )
+  }
+
+  private static func accountingTool(_ tool: AppleModelTool) -> AppleModelAccountingTool {
+    AppleModelAccountingTool(
+      name: tool.name, description: tool.description, parameters: tool.parameters
+    )
+  }
+
+  @available(iOS 26.0, *)
+  private static func entryKey(_ entry: Transcript.Entry) -> String {
+    String(reflecting: entry)
+  }
+
+  private func recordToolRound(_ calls: [PendingToolCall]) {
+    guard var state = accounting else { return }
+    if !state.roundText.isEmpty {
+      state.messages.append(AppleModelAccountingMessage(role: "assistant", text: state.roundText))
+    }
+    state.messages.append(AppleModelAccountingMessage(
+      role: "toolCalls",
+      calls: calls.map {
+        AppleModelAccountingCall(id: $0.id, name: $0.name, arguments: $0.arguments)
+      }
+    ))
+    state.roundText = ""
+    accounting = state
+  }
+
+  @available(iOS 26.0, *)
+  private func toolRoundAccounting(reference: SessionReference) async -> ToolRoundAccounting? {
+    guard let state = accounting else { return nil }
+    let key = AppleModelBudget.requestIdentity(
+      system: state.system, tools: state.tools, messages: state.messages
+    )
+    if !state.hasResumed {
+      guard let counted = state.counted else { return nil }
+      return ToolRoundAccounting(tokens: counted.tokens, key: key)
+    }
+    guard state.resumedInputKey == key, let counted = state.counted,
+          let session = reference.session else { return nil }
+    guard #available(iOS 26.4, *) else { return nil }
+    let transcript = Array(session.transcript)
+    guard let outputIndex = transcript.lastIndex(where: { entry in
+      if case .toolOutput = entry { return true }
+      return false
+    }) else { return nil }
+    let inputEntries = Array(transcript[...outputIndex])
+    guard let tokens = await inputTokens(
+      model: SystemLanguageModel.default, counted: counted, consumed: inputEntries
+    ) else { return nil }
+    return ToolRoundAccounting(tokens: tokens, key: key)
+  }
+
+  @available(iOS 26.4, *)
+  private func inputTokens(
+    model: SystemLanguageModel,
+    counted: AppleModelCountedInput,
+    consumed: [Transcript.Entry]
+  ) async -> Int? {
+    let keys = consumed.map { Self.entryKey($0) }
+    switch AppleModelBudget.inputPlan(counted: counted, consumedKeys: keys) {
+    case .reuse(let tokens):
+      return tokens
+    case .incremental(let base, let start):
+      if let composition = await transcriptCountsCompose(
+        model: model, consumed: consumed, start: start
+      ), composition.exact {
+        let appended: Int?
+        if let computed = composition.appended {
+          appended = computed
+        } else {
+          appended = try? await model.tokenCount(for: Array(consumed[start...]))
+        }
+        if let appended { return base + appended }
+      }
+      return try? await model.tokenCount(for: consumed)
+    case .full:
+      return try? await model.tokenCount(for: consumed)
+    }
+  }
+
+  @available(iOS 26.4, *)
+  private func transcriptCountsCompose(
+    model: SystemLanguageModel,
+    consumed: [Transcript.Entry],
+    start: Int
+  ) async -> (exact: Bool, appended: Int?)? {
+    if let cached = accounting?.compositionExact { return (cached, nil) }
+    guard start > 0, start <= consumed.count else { return (false, nil) }
+    let anchor = [consumed[start - 1]]
+    let appended = Array(consumed[start...])
+    guard let anchorTokens = try? await model.tokenCount(for: anchor),
+          let appendedTokens = try? await model.tokenCount(for: appended),
+          let combined = try? await model.tokenCount(for: anchor + appended) else {
+      return nil
+    }
+    let exact = AppleModelBudget.compositionIsExact(
+      prefixTail: anchorTokens, appended: appendedTokens, combined: combined
+    )
+    accounting?.compositionExact = exact
+    return (exact, appendedTokens)
+  }
+
   /// One tool call from the model. The first call of a turn reports every call
   /// of that turn to JavaScript; each call then waits for its own result.
   @available(iOS 26.0, *)
@@ -310,10 +522,22 @@ private actor AppleModelEngine {
     }
     if round?.token != token || round?.entryID != entry.id {
       round = ToolRound(token: token, entryID: entry.id, calls: entry.calls)
-      current.emit([
-        "id": current.id, "kind": "toolCalls",
+      flushPendingDelta(id: current.id, emit: current.emit)
+      let reported = await toolRoundAccounting(reference: reference)
+      guard let latest = active, latest.token == token, !latest.task.isCancelled else {
+        throw CancellationError()
+      }
+      var event: [String: Any] = [
+        "id": latest.id, "kind": "toolCalls",
         "calls": entry.calls.map { ["id": $0.id, "name": $0.name, "arguments": $0.arguments] },
-      ])
+      ]
+      if let reported {
+        event["inputTokens"] = reported.tokens
+        event["inputKey"] = reported.key
+      }
+      latest.emit(event)
+      round?.announced = true
+      recordToolRound(entry.calls)
     }
     guard let open = round, let call = open.index.claim(name: name, arguments: arguments) else {
       throw AppleModelFailure(reason: "tool_call_unmatched")
@@ -364,16 +588,25 @@ private actor AppleModelEngine {
     emit: @escaping @Sendable ([String: Any]) -> Void
   ) async throws -> AppleModelCompletion {
     retry = AppleModelRetry()
+    cancelPendingDelta()
+    accounting = RequestAccounting(
+      system: request.system,
+      tools: request.tools.map { Self.accountingTool($0) },
+      messages: request.messages.map { Self.accountingMessage($0) }
+    )
     defer {
+      cancelPendingDelta()
       abandonRound(token)
       retry = AppleModelRetry()
       toolCallCache.reset()
+      accounting = nil
     }
     try Task.checkCancellation()
     let reference = SessionReference()
     let tools = Self.tools(request.tools, token: token, engine: self, session: reference)
     let inputEntries = try Self.entries(request, tools: tools)
     var responseLimit = try await Self.responseLimit(request, entries: inputEntries, model: model)
+    accounting?.counted = responseLimit.counted
     // The latest user entry is supplied through streamResponse; all earlier
     // entries are supplied verbatim, preserving role boundaries and their order.
     var session = LanguageModelSession(
@@ -399,7 +632,10 @@ private actor AppleModelEngine {
             throw AppleModelFailure(reason: "non_append_only_stream")
           }
           output = next
-          if !delta.isEmpty { emit(["id": request.id, "kind": "delta", "text": delta]) }
+          if !delta.isEmpty {
+            accounting?.roundText += delta
+            emitDelta(delta, id: request.id, emit: emit)
+          }
         }
         guard !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
           throw AppleModelFailure(reason: "empty_response")
@@ -409,8 +645,13 @@ private actor AppleModelEngine {
         try Task.checkCancellation()
         guard retry.start(
           reason: Self.safeReason(error), hasText: !output.isEmpty,
-          pendingResults: round != nil && round?.results == nil
-        ) else { throw error }
+          pendingResults: round?.announced == true && round?.results == nil
+        ) else {
+          flushPendingDelta(id: request.id, emit: emit)
+          throw error
+        }
+        cancelPendingDelta()
+        accounting = nil
         abandonRound(token)
         // Failed sessions may roll back their transcript. Results were saved
         // at resume, before any continuation returned them to Foundation Models.
@@ -439,6 +680,7 @@ private actor AppleModelEngine {
       }
     }
     try Task.checkCancellation()
+    flushPendingDelta(id: request.id, emit: emit)
     var completion = AppleModelCompletion()
     #if KILO_FOUNDATION_MODELS_USAGE
     if #available(iOS 27.0, *) {
@@ -456,12 +698,8 @@ private actor AppleModelEngine {
       var consumed = Array(session.transcript)
       while let last = consumed.last, case .response = last { consumed.removeLast() }
       let input: Int?
-      if let reused = AppleModelBudget.reusableInputTokens(
-        countedInputTokens: responseLimit.inputTokens,
-        countedEntries: responseLimit.inputEntryCount,
-        consumedEntries: consumed.count
-      ) {
-        input = reused
+      if let counted = responseLimit.counted {
+        input = await inputTokens(model: model, counted: counted, consumed: consumed)
       } else {
         input = try? await model.tokenCount(for: consumed)
       }
@@ -491,12 +729,14 @@ private actor AppleModelEngine {
     model: SystemLanguageModel
   ) async throws -> AppleModelResponseLimit {
     let inputTokens: Int
-    let countedInputTokens: Int?
+    let counted: AppleModelCountedInput?
     if #available(iOS 26.4, *) {
-      let counted = try await model.tokenCount(for: entries)
-      inputTokens = counted
+      let value = try await model.tokenCount(for: entries)
+      inputTokens = value
       // Extra framing bytes are not represented by the transcript token count.
-      countedInputTokens = extraBytes == 0 ? counted : nil
+      counted = extraBytes == 0
+        ? AppleModelCountedInput(tokens: value, entryKeys: entries.map { Self.entryKey($0) })
+        : nil
     } else {
       // Before Apple's tokenizer API, one token per UTF-8 byte deliberately
       // overestimates text, schemas, and call arguments rather than overfills.
@@ -507,14 +747,12 @@ private actor AppleModelEngine {
       } + request.tools.reduce(0) { count, tool in
         count + tool.name.utf8.count + tool.description.utf8.count + tool.parameters.utf8.count + 16
       }
-      countedInputTokens = nil
+      counted = nil
     }
     guard let limit = AppleModelBudget.responseLimit(
       requested: request.maxTokens, contextSize: contextSize(model), inputTokens: inputTokens
     ) else { throw AppleModelFailure(reason: "context_window_exceeded") }
-    return AppleModelResponseLimit(
-      tokens: limit, inputTokens: countedInputTokens, inputEntryCount: entries.count
-    )
+    return AppleModelResponseLimit(tokens: limit, counted: counted)
   }
 
   @available(iOS 26.0, *)

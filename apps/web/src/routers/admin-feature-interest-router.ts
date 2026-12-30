@@ -163,10 +163,9 @@ function cachedFeatureInterest<T>(key: string, fn: () => Promise<T>): Promise<T>
 }
 
 // Escape backslashes and single quotes so user input cannot alter the SQL literal boundary.
-// Also escape LIKE wildcards (% and _) so they are treated as literals, not pattern wildcards.
-// Wildcard escaping must come after backslash-doubling so the escape characters are correctly doubled.
+// Exact equality and JSON membership comparisons treat % and _ literally without LIKE escaping.
 const escapeHogQLStringLiteral = (value: string) =>
-  value.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/%/g, '\\%').replace(/_/g, '\\_');
+  value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
 type FeatureInterestDetailQueryInput = {
   slug: string;
@@ -181,17 +180,19 @@ function buildFeatureInterestDetailQueries({
   limit,
   offset,
 }: FeatureInterestDetailQueryInput) {
-  // When 'name' is provided (from Feature Interest Leaderboard), search by features array
-  // When only slug is provided (from Signups by Feature Page), search by feature_slug property
+  // When 'name' is provided (from Feature Interest Leaderboard), match the exact JSON element.
+  // When only slug is provided (from Signups by Feature Page), match slug or the feature array.
   const featureName = nameParam ?? slug;
 
-  const escapedValue = escapeHogQLStringLiteral(featureName);
+  // JSON.stringify produces the quoted token stored in the features JSON array; escaping it as a
+  // HogQL string literal keeps backslashes and quotes safe while matching array elements exactly.
+  const featuresToken = escapeHogQLStringLiteral(JSON.stringify(featureName));
   const escapedSlug = escapeHogQLStringLiteral(slug);
+  const featuresMatch = `has(JSONExtractArrayRaw(properties, 'features'), '${featuresToken}')`;
 
-  // Use LIKE for partial matching to capture all variations of feature names
   const whereCondition = nameParam
-    ? `properties.features LIKE '%${escapedValue}%'`
-    : `(properties.feature_slug = '${escapedSlug}' OR properties.features LIKE '%${escapedValue}%')`;
+    ? featuresMatch
+    : `(properties.feature_slug = '${escapedSlug}' OR ${featuresMatch})`;
 
   // Aggregate per email so one page row maps to one count(DISTINCT email) entry.
   // The email tiebreaker keeps equal-timestamp rows stable across OFFSET pages.
@@ -226,7 +227,57 @@ function buildFeatureInterestDetailQueries({
   return { featureName, usersQuery, countQuery };
 }
 
-async function fetchFeatureInterestDetail(input: FeatureInterestDetailQueryInput) {
+type FeatureInterestDetailScope = {
+  feature: string;
+  users: FeatureSignupUser[];
+  total_count: number;
+  usersQuery: string;
+};
+
+function parseFeatureInterestUserRows(resultRows: unknown[][]): FeatureSignupUser[] {
+  return resultRows.map((row: unknown[]) => ({
+    email: String(row[0] ?? ''),
+    name: String(row[1] ?? ''),
+    company: row[2] ? String(row[2]) : null,
+    role: row[3] ? String(row[3]) : null,
+    signed_up_at: String(row[4] ?? ''),
+  }));
+}
+
+type FeatureInterestDetailScopeInput = Pick<FeatureInterestDetailQueryInput, 'slug' | 'nameParam'>;
+
+async function fetchFeatureInterestDetailScope({
+  slug,
+  nameParam,
+}: FeatureInterestDetailScopeInput): Promise<FeatureInterestDetailScope> {
+  const { featureName, usersQuery } = buildFeatureInterestDetailQueries({
+    slug,
+    nameParam,
+    limit: FEATURE_INTEREST_EXPORT_MAX_LIMIT,
+    offset: 0,
+  });
+
+  const usersResult = await posthogQuery('feature_interest_users', usersQuery);
+
+  if (usersResult.status === 'error') {
+    console.error('PostHog users query error:', usersResult.error);
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Failed to fetch feature interest users',
+    });
+  }
+
+  const resultRows = usersResult.body.results ?? [];
+  const users = parseFeatureInterestUserRows(resultRows);
+  const total_count = Number((resultRows[0] as unknown[] | undefined)?.[5] ?? 0);
+
+  return { feature: featureName, users, total_count, usersQuery };
+}
+
+async function fetchFeatureInterestDetailOverflow(
+  input: FeatureInterestDetailQueryInput,
+  scopeTotalCount: number
+) {
   const { featureName, usersQuery, countQuery } = buildFeatureInterestDetailQueries(input);
 
   const usersResult = await posthogQuery('feature_interest_users', usersQuery);
@@ -240,18 +291,12 @@ async function fetchFeatureInterestDetail(input: FeatureInterestDetailQueryInput
   }
 
   const resultRows = usersResult.body.results ?? [];
-  const users: FeatureSignupUser[] = resultRows.map((row: unknown[]) => ({
-    email: String(row[0] ?? ''),
-    name: String(row[1] ?? ''),
-    company: row[2] ? String(row[2]) : null,
-    role: row[3] ? String(row[3]) : null,
-    signed_up_at: String(row[4] ?? ''),
-  }));
+  const users = parseFeatureInterestUserRows(resultRows);
 
-  let total_count = Number((resultRows[0] as unknown[] | undefined)?.[5] ?? 0);
+  let total_count = Number((resultRows[0] as unknown[] | undefined)?.[5] ?? scopeTotalCount);
   let executedCountQuery: string | undefined;
 
-  if (resultRows.length === 0 && input.offset > 0) {
+  if (resultRows.length === 0) {
     const countResult = await posthogQuery('feature_interest_count', countQuery);
 
     if (countResult.status === 'error') {
@@ -273,6 +318,42 @@ async function fetchFeatureInterestDetail(input: FeatureInterestDetailQueryInput
     usersQuery,
     ...(executedCountQuery === undefined ? {} : { countQuery: executedCountQuery }),
   };
+}
+
+function detailScopeCacheKey(slug: string, nameParam?: string | null) {
+  return `detail-scope:${JSON.stringify([slug, nameParam ?? null])}`;
+}
+
+async function fetchFeatureInterestDetailPage(input: FeatureInterestDetailQueryInput) {
+  const { slug, nameParam, limit, offset } = input;
+  const scope = await cachedFeatureInterest(detailScopeCacheKey(slug, nameParam), () =>
+    fetchFeatureInterestDetailScope({ slug, nameParam })
+  );
+
+  const truncated = scope.users.length < scope.total_count;
+
+  if (!truncated) {
+    return {
+      feature: scope.feature,
+      users: scope.users.slice(offset, offset + limit),
+      total_count: scope.total_count,
+      usersQuery: scope.usersQuery,
+    };
+  }
+
+  if (offset + limit <= scope.users.length) {
+    return {
+      feature: scope.feature,
+      users: scope.users.slice(offset, offset + limit),
+      total_count: scope.total_count,
+      usersQuery: scope.usersQuery,
+    };
+  }
+
+  const overflowKey = `detail-overflow:${JSON.stringify([slug, nameParam ?? null, limit, offset])}`;
+  return cachedFeatureInterest(overflowKey, () =>
+    fetchFeatureInterestDetailOverflow(input, scope.total_count)
+  );
 }
 
 export const adminFeatureInterestRouter = createTRPCRouter({
@@ -385,25 +466,14 @@ export const adminFeatureInterestRouter = createTRPCRouter({
   detail: adminProcedure.input(DetailInputSchema).query(({ input }) => {
     const { slug, name: nameParam, limit, offset } = input;
 
-    const cacheKey = `detail:${JSON.stringify([slug, nameParam ?? null, limit, offset])}`;
-
-    return cachedFeatureInterest(cacheKey, () =>
-      fetchFeatureInterestDetail({ slug, nameParam, limit, offset })
-    );
+    return fetchFeatureInterestDetailPage({ slug, nameParam, limit, offset });
   }),
 
   exportDetail: adminProcedure.input(DetailScopeSchema).query(({ input }) => {
     const { slug, name: nameParam } = input;
 
-    const cacheKey = `export:${JSON.stringify([slug, nameParam ?? null])}`;
-
-    return cachedFeatureInterest(cacheKey, () =>
-      fetchFeatureInterestDetail({
-        slug,
-        nameParam,
-        limit: FEATURE_INTEREST_EXPORT_MAX_LIMIT,
-        offset: 0,
-      })
+    return cachedFeatureInterest(detailScopeCacheKey(slug, nameParam), () =>
+      fetchFeatureInterestDetailScope({ slug, nameParam })
     );
   }),
 });

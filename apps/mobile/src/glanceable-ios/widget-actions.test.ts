@@ -338,6 +338,25 @@ describe('runPendingWidgetActions', () => {
     expect(mocks.runWidgetApprove).toHaveBeenCalledTimes(1);
   });
 
+  it('answers Approve once when live delivery resolves after the foreground clear', async () => {
+    widgetState.timeline = [
+      { date: new Date(1), props: { pendingAction: 'approve', pendingActionAt: Date.now() } },
+    ];
+    mocks.runWidgetApprove.mockResolvedValue({ kind: 'approved' });
+
+    const foreground = runPendingWidgetActions();
+    const heldRead = Promise.withResolvers<null>();
+    widgetState.timelineReadGate = heldRead.promise;
+    const live = runPendingWidgetActions({ source: WIDGET_NAME });
+    await vi.waitFor(() => {
+      expect(mocks.runWidgetApprove).toHaveBeenCalledTimes(1);
+    });
+    heldRead.resolve(null);
+    await Promise.all([foreground, live]);
+
+    expect(mocks.runWidgetApprove).toHaveBeenCalledTimes(1);
+  });
+
   it('never runs the same press twice on overlapping sweeps', async () => {
     widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
     const gate = Promise.withResolvers<{ kind: string }>();

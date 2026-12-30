@@ -3,6 +3,7 @@ import { organization_memberships, organizations } from '@kilocode/db/schema';
 import type { SsoAuthorityRow } from '@kilocode/app-shared/organizations/sso-policy';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+import type { OrganizationSsoPreloadedRow } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import { alias, type AnyPgColumn, type SelectedFields } from 'drizzle-orm/pg-core';
 import {
@@ -338,6 +339,49 @@ export async function loadEffectiveMembershipSsoRows(
     .where(and(organizationFilter(organizations.id), isNull(organizations.deleted_at)));
   const rows = await direct.unionAll(inherited).orderBy(sql`"sourceOrder"`);
   return rows.map(({ sourceOrder: _sourceOrder, ...rest }) => rest);
+}
+
+/**
+ * Deduplicate membership rows by canonical organization id, keeping the first row: direct rows
+ * precede inherited rows, so a soft-deleted parent stays classified by its direct row. The
+ * resulting lowercased ids and rows line up for the combined SSO policy decision. When an
+ * include set is provided, only memberships whose lowercased organization id is in it are kept.
+ */
+export function projectMembershipSsoPolicyRows(
+  rows: readonly EffectiveMembershipSsoRow[],
+  options?: { includeOrganizationIds?: ReadonlySet<string> }
+): {
+  organizationIds: string[];
+  policyRows: OrganizationSsoPreloadedRow[];
+} {
+  const normalizedInclude =
+    options?.includeOrganizationIds === undefined
+      ? undefined
+      : new Set([...options.includeOrganizationIds].map(id => id.toLowerCase()));
+  const seen = new Set<string>();
+  const organizationIds: string[] = [];
+  const policyRows: OrganizationSsoPreloadedRow[] = [];
+  for (const row of rows) {
+    const organizationId = row.organizationId.toLowerCase();
+    if (normalizedInclude !== undefined && !normalizedInclude.has(organizationId)) continue;
+    if (seen.has(organizationId)) continue;
+    seen.add(organizationId);
+    organizationIds.push(organizationId);
+    policyRows.push({
+      id: organizationId,
+      deletedAt: row.deletedAt,
+      domains: row.domains,
+      parentOrganizationId: row.parentOrganizationId,
+      parentId: row.parentId,
+      parentDeletedAt: row.parentDeletedAt,
+      parentDomains: row.parentDomains,
+      parentParentOrganizationId: row.parentParentOrganizationId,
+      workosOrganizationId: row.workosOrganizationId,
+      parentWorkosOrganizationId: row.parentWorkosOrganizationId,
+      authorityRows: row.authorityRows,
+    });
+  }
+  return { organizationIds, policyRows };
 }
 
 /**

@@ -26,9 +26,6 @@ import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
 
 export const TOOL_SUMMARY_TRANSLATION_TIMEOUT_MS = 15_000;
 
-/** Most item requests one batch may have in flight at once. */
-const MAX_CONCURRENT_TRANSLATIONS = 4;
-
 /** Longest single summary text accepted at the gateway boundary. */
 export const TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH = 500;
 /** Total source characters one batch may carry. */
@@ -198,8 +195,9 @@ async function translateItem(text: string, context: ItemRequestContext): Promise
 
 /**
  * Translate a batch of tool summaries through the Kilo gateway, one isolated
- * request per text with bounded concurrency. Returns one entry per text in the
- * same order — the trimmed translation, or null at a position whose request
+ * request per text. A validated batch dispatches all of its items concurrently,
+ * bounded by the batch size and character limits. Returns one entry per text in
+ * the same order — the trimmed translation, or null at a position whose request
  * failed or whose entry was unusable. Batch-level failures (no token, fenced
  * before dispatch) return one null per text. Each item request checks the
  * fence before dispatch, carries its own deadline, and aborts when the batch
@@ -271,19 +269,18 @@ export async function requestToolSummaryTranslations({
   const context: ItemRequestContext = { headers, model, prompt, scope };
 
   const results: (string | null)[] = nullResults(texts.length);
-  let nextIndex = 0;
-  const runWorker = async (): Promise<void> => {
+  const runItem = async (index: number): Promise<void> => {
+    results[index] = await translateItem(texts[index] as string, context);
+  };
+  const requests: Promise<void>[] = [];
+  for (let index = 0; index < texts.length; index += 1) {
     // Re-check the fence before dispatching each item: once the account or
     // configuration changed, the remaining items are skipped entirely.
-    if (nextIndex >= texts.length || scope.signal.aborted || !scope.isCurrent()) {
-      return;
+    if (scope.signal.aborted || !scope.isCurrent()) {
+      break;
     }
-    const index = nextIndex;
-    nextIndex += 1;
-    results[index] = await translateItem(texts[index] as string, context);
-    await runWorker();
-  };
-  const workerCount = Math.min(MAX_CONCURRENT_TRANSLATIONS, texts.length);
-  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+    requests.push(runItem(index));
+  }
+  await Promise.all(requests);
   return results;
 }

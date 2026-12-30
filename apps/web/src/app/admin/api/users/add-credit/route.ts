@@ -242,17 +242,8 @@ export const POST = auditedAdminRoute(
       });
     }
     const result = await grantCreditForCategory(user, options);
-    const storedExpiryDate = result.success
-      ? ((
-          await db
-            .select({ expiry_date: credit_transactions.expiry_date })
-            .from(credit_transactions)
-            .where(eq(credit_transactions.id, result.credit_transaction_id))
-            .limit(1)
-        )[0]?.expiry_date ?? null)
-      : null;
     const effectiveExpiryDate = result.success
-      ? storedExpiryDate
+      ? (result.expiry_date ?? null)
       : (options.credit_expiry_date?.toISOString() ?? null);
     const effectiveNeverExpire = ignoresPromotionalExpiry && !effectiveExpiryDate;
 

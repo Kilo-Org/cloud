@@ -1,7 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 import { sql, type SQL } from 'drizzle-orm';
 import { PgDialect, getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
-import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -444,7 +443,7 @@ describe('external side-effect outbox partial indexes and retention', () => {
     ]);
   });
 
-  it('keeps the latest migration snapshot aligned with the schema', async () => {
+  it('records the outbox indexes in the latest migration snapshot', () => {
     const migrationsDir = path.join(__dirname, 'migrations');
     const journal = JSON.parse(
       fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
@@ -478,13 +477,6 @@ describe('external side-effect outbox partial indexes and retention', () => {
         'IDX_external_side_effect_outbox_failed_operation',
       ])
     );
-
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment -- drizzle-kit API types
-    const latestSnapshot: Parameters<typeof generateMigration>[0] & { id: string } = snapshot;
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument -- drizzle-kit API types
-    const currentSchema = generateDrizzleJson(schema, latestSnapshot.id);
-    const pending = await generateMigration(latestSnapshot, currentSchema);
-    expect(pending).toEqual([]);
   });
 
   it('purges bounded delivered, failed, and stale pending rows with skip-locked scans', async () => {

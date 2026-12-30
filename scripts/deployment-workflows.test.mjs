@@ -5737,6 +5737,93 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
   );
 });
 
+test('env validation workflows sparse-checkout only the manifests and engine files they read', () => {
+  const syncWf = workflow('sync-env-vars');
+  const detectJob = syncWf.jobs['detect-manifest'];
+  const detectCheckouts = detectJob.steps.filter(step =>
+    String(step.uses ?? '').includes('/checkout@')
+  );
+  assert.equal(detectCheckouts.length, 1);
+  const detectCheckout = detectCheckouts[0];
+  assert.equal(detectCheckout.uses, blacksmithCheckout);
+  assert.deepEqual(detectCheckout.with, {
+    'persist-credentials': false,
+    filter: 'blob:none',
+    'sparse-checkout-cone-mode': false,
+    'sparse-checkout': '/config/env\n/config/env/\n',
+  });
+  const detectScript = detectJob.steps.find(
+    step => step.name === 'Detect config/env manifest files'
+  ).run;
+  assert.match(detectScript, /\[ -d config\/env \]/);
+  assert.match(detectScript, /-name '\*\.yaml' -o -name '\*\.yml'/);
+  assert.match(detectScript, /has_manifest=true/);
+  assert.match(detectScript, /has_manifest=false/);
+
+  const validateWf = workflow('validate-env-vars');
+  const validateSteps = validateWf.jobs.validate.steps;
+  const engineCheckout = validateSteps.find(
+    step => step.name === 'Checkout trusted env-config engine'
+  );
+  const targetCheckout = validateSteps.find(
+    step => step.name === 'Checkout target repository as data'
+  );
+  assert.ok(engineCheckout, 'validate-env-vars must check out the trusted engine');
+  assert.ok(targetCheckout, 'validate-env-vars must check out the target repository as data');
+  assert.equal(engineCheckout.uses, blacksmithCheckout);
+  assert.deepEqual(engineCheckout.with, {
+    repository: 'Kilo-Org/cloud',
+    ref: '${{ inputs.engine_ref }}',
+    path: 'engine',
+    'fetch-depth': 1,
+    'persist-credentials': false,
+    filter: 'blob:none',
+    'sparse-checkout-cone-mode': false,
+    'sparse-checkout':
+      [
+        '/.nvmrc',
+        '/package.json',
+        '/pnpm-lock.yaml',
+        '/pnpm-workspace.yaml',
+        '/patches/',
+        '/packages/env-config/',
+        '/services/sts/policy/',
+        '/**/package.json',
+      ].join('\n') + '\n',
+  });
+  assert.match(
+    engineCheckout.with['sparse-checkout'],
+    /^\/services\/sts\/policy\/$/m,
+    'trusted engine must include every STS policy file for the secret-leak guard'
+  );
+  assert.match(
+    engineCheckout.with['sparse-checkout'],
+    /^\/\*\*\/package\.json$/m,
+    'pnpm frozen-lockfile install must see every workspace package manifest'
+  );
+  assert.equal(targetCheckout.uses, blacksmithCheckout);
+  assert.deepEqual(targetCheckout.with, {
+    ref: '${{ inputs.source_sha || github.sha }}',
+    path: 'target-repo',
+    'fetch-depth': 1,
+    'persist-credentials': false,
+    filter: 'blob:none',
+    'sparse-checkout-cone-mode': false,
+    'sparse-checkout':
+      [
+        '/${{ inputs.manifest_path }}',
+        '/${{ inputs.manifest_path }}/',
+        "${{ inputs.docs_path != '' && format('/{0}', inputs.docs_path) || '' }}",
+        '/**/wrangler*.jsonc',
+        '/wrangler*.jsonc',
+        '/**/wrangler*.json',
+        '/wrangler*.json',
+        '/**/wrangler*.toml',
+        '/wrangler*.toml',
+      ].join('\n') + '\n',
+  });
+});
+
 test('reconcile-env-vars source_sha provenance step refuses non-main commits and accepts main ancestors', t => {
   const reconcileWf = workflow('reconcile-env-vars');
   const provenanceStep = reconcileWf.jobs.reconcile.steps.find(

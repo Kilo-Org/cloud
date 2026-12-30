@@ -68,6 +68,11 @@ jobs:
           BLACKSMITH_VM_ID: ''
         with:
           persist-credentials: false
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /config/env
+            /config/env/
 
       - name: Detect config/env manifest files
         id: check

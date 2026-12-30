@@ -120,13 +120,14 @@ public final class TerminalSession extends TerminalOutput {
     /** Feed bytes received from the transport into the emulator. Must be called on the main thread. */
     public void appendOutput(byte[] data, int offset, int count) {
         if (mEmulator == null) return;
-        if (offset == 0 && count == data.length) {
-            mEmulator.append(data, count);
-        } else {
-            byte[] slice = new byte[count];
-            System.arraycopy(data, offset, slice, 0, count);
-            mEmulator.append(slice, count);
-        }
+        mEmulator.append(data, offset, count);
+        notifyScreenUpdate();
+    }
+
+    /** Feed a subsequent range of the same logical drain without resetting per-append budgets. */
+    public void appendOutputContinuation(byte[] data, int offset, int count) {
+        if (mEmulator == null) return;
+        mEmulator.appendContinued(data, offset, count);
         notifyScreenUpdate();
     }
 

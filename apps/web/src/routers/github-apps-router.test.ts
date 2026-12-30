@@ -1221,6 +1221,21 @@ describe('githubAppsRouter organization install capability', () => {
     expect(mockCreateInstallState).not.toHaveBeenCalled();
   });
 
+  it('reports membership denial ahead of malformed multiple-installation configuration', async () => {
+    mockEnsureOrganizationAccess.mockRejectedValue(
+      new TRPCError({ code: 'UNAUTHORIZED', message: 'Organization access required' })
+    );
+    process.env.GITHUB_MULTIPLE_INSTALLATION_ORGANIZATION_IDS = 'not-a-uuid';
+    const caller = createCaller({ user: { id: 'user-1', is_admin: false } as User });
+
+    await expect(caller.mintInstallState({ organizationId })).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+
+    expect(mockGetGitHubAppTypeForOrganization).not.toHaveBeenCalled();
+    expect(mockCreateInstallState).not.toHaveBeenCalled();
+  });
+
   it('refuses a credential signed for another organization before minting install state', async () => {
     mockEnsureOrganizationAccess.mockResolvedValue('owner');
     const caller = createCaller({

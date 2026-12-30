@@ -34,7 +34,7 @@ export async function beginGitHubAppInstall(
   let appType: GitHubAppType;
   if (input.organizationId) {
     const organizationId = input.organizationId;
-    const [membership, sso, primaryConnection, resolvedAppType] = await Promise.allSettled([
+    const [membership, sso, primaryConnection] = await Promise.allSettled([
       ensureMemberOrganizationAccess(ctx.user, organizationId, ORGANIZATION_MANAGE_ROLES),
       assertOrganizationSso(ctx, organizationId.toLowerCase()),
       // The single-installation slot belongs to the organization's live
@@ -45,10 +45,11 @@ export async function beginGitHubAppInstall(
       // is restored, so neither is a reason to refuse the install page. A
       // locally disconnected row keeps relinquishing its slot, which the
       // connection's health predicate already expresses.
-      canOrganizationUseMultipleGitHubInstallations(organizationId)
-        ? Promise.resolve(null)
-        : getPrimaryGitHubIntegrationForOrganization(organizationId),
-      getGitHubAppTypeForOrganization(organizationId),
+      Promise.resolve().then(() =>
+        canOrganizationUseMultipleGitHubInstallations(organizationId)
+          ? null
+          : getPrimaryGitHubIntegrationForOrganization(organizationId)
+      ),
     ]);
     if (membership.status === 'rejected') throw membership.reason;
     if (sso.status === 'rejected') throw sso.reason;
@@ -59,8 +60,7 @@ export async function beginGitHubAppInstall(
         message: 'This organization already has a GitHub installation',
       });
     }
-    if (resolvedAppType.status === 'rejected') throw resolvedAppType.reason;
-    appType = resolvedAppType.value;
+    appType = await getGitHubAppTypeForOrganization(organizationId);
   } else {
     appType = 'standard';
   }

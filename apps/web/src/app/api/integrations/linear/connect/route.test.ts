@@ -148,7 +148,12 @@ describe('GET /api/integrations/linear/connect', () => {
   });
 
   test('membership denial wins over concurrent SSO and subscription failures', async () => {
-    mockedEnsureMemberOrganizationAccess.mockRejectedValue(new Error('unauthorized'));
+    mockedEnsureMemberOrganizationAccess.mockRejectedValue(
+      new TRPCError({
+        code: 'UNAUTHORIZED',
+        message: 'You do not have access to this organization',
+      })
+    );
     mockAssertOrganizationSso.mockRejectedValueOnce(
       new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
     );
@@ -166,12 +171,13 @@ describe('GET /api/integrations/linear/connect', () => {
     expect(location).toBeTruthy();
     const url = new URL(location ?? '');
     expect(`${url.pathname}${url.search}`).toBe(
-      '/organizations/de96a4cb-f8ee-4597-9b27-c8acdf818b14/integrations/linear?error=oauth_init_failed'
+      '/organizations/de96a4cb-f8ee-4597-9b27-c8acdf818b14/integrations/linear?error=organization_access_required'
     );
     expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
       expect.objectContaining({ browserSso: {} }),
       'de96a4cb-f8ee-4597-9b27-c8acdf818b14'
     );
+    expect(mockedCaptureException).not.toHaveBeenCalled();
     expect(mockedRequireActiveSubscriptionOrTrial).toHaveBeenCalledWith(
       'de96a4cb-f8ee-4597-9b27-c8acdf818b14'
     );
@@ -217,7 +223,7 @@ describe('GET /api/integrations/linear/connect', () => {
     expect(mockedCaptureException).not.toHaveBeenCalled();
   });
 
-  test('fails closed before subscription checks when the SSO policy lookup is unavailable', async () => {
+  test('runs subscription checks concurrently and fails closed when the SSO policy lookup is unavailable', async () => {
     mockAssertOrganizationSso.mockRejectedValueOnce(
       new TRPCError({
         code: 'SERVICE_UNAVAILABLE',

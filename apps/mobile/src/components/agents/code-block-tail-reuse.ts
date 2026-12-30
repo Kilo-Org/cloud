@@ -9,10 +9,18 @@ export type TailReuse = {
   readonly tokens: readonly HighlightToken[];
 };
 
-function isPlainWhitespace(char: string): boolean {
-  const code = char.codePointAt(0) ?? 0;
-  return (code >= 9 && code <= 13) || code === 32 || code === 160;
-}
+// Tokens re-highlighted with the appended suffix on the first attempt. Keeping
+// this window small bounds the work for a growing line, while re-tokenizing the
+// window also catches lookahead rules that can begin a few tokens back (for
+// example a regexp literal that only becomes valid once its closing `/` is
+// visible). A mismatch grows the window until the whole line is re-highlighted.
+const INITIAL_REUSE_WINDOW = 6;
+
+// Characters that can terminate a lookahead-delimited highlighter mode whose
+// opener was tokenized as ordinary text (for example an unterminated regexp
+// literal or an HTML tag). Appending one can reclassify text arbitrarily far
+// before the bounded reuse window, so the line is re-highlighted whole.
+const LOOKAHEAD_CLOSERS = new Set(['/', '*', '"', "'", '`', '>']);
 
 function appendHighlightTokens(
   prefix: readonly HighlightToken[],
@@ -56,41 +64,69 @@ export function tailReuseWeight(reuse: TailReuse | null, tokenCharge: number): n
   return characters + reuse.tokens.length * tokenCharge;
 }
 
-type StableBoundary = {
-  readonly tokenIndex: number;
-  readonly token: HighlightToken;
-  readonly keep: number;
-};
+function tokensLength(tokens: readonly HighlightToken[], end: number): number {
+  let length = 0;
+  for (let index = 0; index < end; index += 1) {
+    length += tokens[index]?.text.length ?? 0;
+  }
+  return length;
+}
 
-function findStableBoundary(tokens: readonly HighlightToken[]): StableBoundary | null {
-  for (let tokenIndex = tokens.length - 1; tokenIndex >= 0; tokenIndex -= 1) {
-    const token = tokens[tokenIndex];
-    if (token?.className === null) {
-      let boundary = -1;
-      for (let index = token.text.length - 1; index >= 0; index -= 1) {
-        const char = token.text[index];
-        if (char !== undefined && isPlainWhitespace(char)) {
-          boundary = index;
-          break;
-        }
+/**
+ * Whether `fresh` still starts with the tokenization `previous` had. Only the
+ * final previous token may grow to absorb appended characters; any change
+ * before it means appending text changed how the reused prefix tokenizes, so
+ * the prefix cannot be reused.
+ */
+function matchesPreviousPrefix(
+  previous: readonly HighlightToken[],
+  fresh: readonly HighlightToken[]
+): boolean {
+  if (fresh.length < previous.length) {
+    return false;
+  }
+  for (let index = 0; index < previous.length; index += 1) {
+    const oldToken = previous[index];
+    const freshToken = fresh[index];
+    if (oldToken === undefined || freshToken === undefined) {
+      return false;
+    }
+    if (oldToken.className !== freshToken.className) {
+      return false;
+    }
+    if (index === previous.length - 1) {
+      if (!freshToken.text.startsWith(oldToken.text)) {
+        return false;
       }
-      if (boundary >= 0) {
-        return { tokenIndex, token, keep: boundary + 1 };
-      }
+    } else if (oldToken.text !== freshToken.text) {
+      return false;
     }
   }
-  return null;
+  return true;
+}
+
+function containsLookaheadCloser(text: string): boolean {
+  for (const char of text) {
+    if (LOOKAHEAD_CLOSERS.has(char)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
  * Re-highlight only the mutable end of an unterminated line that grew since
- * the previous publish. Tokens before the last plain whitespace boundary are
- * stable — appended characters cannot join a token across whitespace — so the
- * suffix starts there. Everything after that boundary is re-highlighted:
- * punctuation can form a comment or operator, a classed token can absorb
- * appended characters (`1` + `e5`, `0x` + `ab`), and a partial identifier can
- * extend. Building the suffix uncached keeps growing streaming prefixes out of
- * the shared line cache.
+ * the previous publish. Token boundaries are reused, but never whitespace
+ * inside a token: a lookahead-delimited token can start inside a plain run
+ * (a regexp literal beginning at `/` before a space), so the reused token
+ * prefix is verified by re-highlighting a bounded token window with the
+ * appended suffix. If that window's tokenization changes, the window expands
+ * until it reaches the start of the line, which always matches a fresh
+ * highlight exactly. Appending a character that can close a lookahead mode
+ * re-highlights the whole line directly, because the opener may sit outside
+ * the window; safe characters cannot reclassify the reused token prefix.
+ * Building the suffix uncached keeps growing streaming prefixes out of the
+ * shared line cache.
  */
 export function highlightAppendedTail(
   previous: TailReuse,
@@ -98,20 +134,24 @@ export function highlightAppendedTail(
   language: string | null
 ): HighlightToken[] {
   const tokens = previous.tokens;
-  const boundary = findStableBoundary(tokens);
-  const prefixTokens =
-    boundary === null
-      ? []
-      : [
-          ...tokens.slice(0, boundary.tokenIndex),
-          boundary.keep === boundary.token.text.length
-            ? boundary.token
-            : { text: boundary.token.text.slice(0, boundary.keep), className: null },
-        ];
-  let stableLength = 0;
-  for (const token of prefixTokens) {
-    stableLength += token.text.length;
+  if (
+    tokens.length === 0 ||
+    !nextText.startsWith(previous.text) ||
+    containsLookaheadCloser(nextText.slice(previous.text.length))
+  ) {
+    return highlightLine(nextText, language, { cache: false });
   }
-  const suffix = highlightLine(nextText.slice(stableLength), language, { cache: false });
-  return appendHighlightTokens(prefixTokens, suffix);
+  // Keep the last previous token in the window so its growth can be verified;
+  // a line with a single token has no safe boundary to split at yet.
+  const maxWindow = tokens.length <= 1 ? tokens.length : tokens.length - 1;
+  let reuseWindow = Math.min(INITIAL_REUSE_WINDOW, maxWindow);
+  for (;;) {
+    const start = Math.max(0, tokens.length - reuseWindow);
+    const startOffset = Math.min(tokensLength(tokens, start), previous.text.length);
+    const fresh = highlightLine(nextText.slice(startOffset), language, { cache: false });
+    if (start === 0 || matchesPreviousPrefix(tokens.slice(start), fresh)) {
+      return appendHighlightTokens(tokens.slice(0, start), fresh);
+    }
+    reuseWindow = Math.min(tokens.length, reuseWindow * 2);
+  }
 }

@@ -364,6 +364,9 @@ describe('chunkCodeLines streamed fence extension', () => {
       'const n = 0xab;',
       'const n = 1 + 2;',
       '// trailing comment',
+      'const r = /foo bar/;',
+      'const r = /foo + bar/;',
+      'const r = /foo 1 + 2 + 3 + 4 + 5 + 6 + 7/;',
     ];
 
     for (const source of sources) {
@@ -372,6 +375,38 @@ describe('chunkCodeLines streamed fence extension', () => {
         const page = chunkCodeLines(text, 'typescript', Number.POSITIVE_INFINITY);
         expect(page.chunks).toEqual(chunkTokenLines(tokenizeCodeLines(text, 'typescript')));
       }
+    }
+  });
+
+  it('reuses a token prefix when a whitespace-free tail grows', () => {
+    const head = 'const a = 1;\nconst b = 2;\n';
+    let totalHighlightedCharacters = 0;
+    let longestHighlightedFragment = 0;
+    const publish = (text: string) => {
+      highlightCalls.lines = [];
+      const page = chunkCodeLines(text, 'typescript', CODE_FIRST_PAINT_CHUNKS);
+      for (const line of highlightCalls.lines) {
+        totalHighlightedCharacters += line.length;
+        longestHighlightedFragment = Math.max(longestHighlightedFragment, line.length);
+      }
+      return page;
+    };
+
+    let text = `${head}a=1`;
+    const published: { text: string; chunks: HighlightModule.HighlightToken[][][] }[] = [
+      { text, chunks: publish(text).chunks },
+    ];
+    for (let index = 2; index <= 200; index += 1) {
+      text += `+${index}`;
+      published.push({ text, chunks: publish(text).chunks });
+    }
+
+    const finalTail = text.slice(head.length);
+    expect(longestHighlightedFragment).toBeLessThan(64);
+    expect(longestHighlightedFragment).toBeLessThan(finalTail.length);
+    expect(totalHighlightedCharacters).toBeLessThan(finalTail.length * 4);
+    for (const entry of published) {
+      expect(entry.chunks).toEqual(chunkTokenLines(tokenizeCodeLines(entry.text, 'typescript')));
     }
   });
 

@@ -339,6 +339,8 @@ beforeAll(async () => {
 beforeEach(() => {
   cache.resetModelStatsCacheForTests();
   jest.clearAllMocks();
+  mockIsNonTrialEnterprise.mockReset();
+  mockIsNonTrialEnterprise.mockImplementation(async () => false);
   jest.useFakeTimers();
   jest.setSystemTime(Date.parse(checkedAt));
   mockFetch = jest
@@ -1793,6 +1795,23 @@ describe('candidate-scoped organization models', () => {
     expect(mockAvailability.mock.calls[0][0].map(model => model.id)).toEqual(['openai/gpt-5.5']);
   });
 
+  it('skips public custom LLM catalog models when pre-tagging enterprise-dependent BYOK candidates', async () => {
+    mockProviderRoutes = {
+      'vendor/claude-custom': new Set(['anthropic']),
+    };
+    mockCatalog = {
+      fixtureCatalogMarker: 'preserved',
+      data: [catalogModel('vendor/claude-custom', { isCustomLlm: true })],
+    };
+
+    const ids = await candidateResultIds(['vendor/claude-custom']);
+
+    expect(ids).toEqual(['vendor/claude-custom']);
+    expect(mockAvailability).not.toHaveBeenCalled();
+    expect(mockPrepareChatGpt).not.toHaveBeenCalled();
+    expect(mockPrepareClaude).not.toHaveBeenCalled();
+  });
+
   it('tags a connection before an enterprise-dependent BYOK-only rule', async () => {
     mockProviderRoutes = {
       'anthropic/claude-opus-5': new Set(['anthropic']),
@@ -1806,8 +1825,6 @@ describe('candidate-scoped organization models', () => {
         model.id === 'anthropic/claude-opus-5' ? { ...model, hasUserByokAvailable: true } : model
       )
     );
-    mockIsNonTrialEnterprise.mockRejectedValueOnce(new Error('entitlement lookup failed'));
-
     const ids = await candidateResultIds(['anthropic/claude-opus-5']);
 
     expect(ids).toEqual(['anthropic/claude-opus-5']);

@@ -380,6 +380,7 @@ async function getCandidateScopedAvailableModels({
         if (!hasNonVirtualProvider(routes)) continue;
         if (
           !customLlmIds.has(model.id) &&
+          model.isCustomLlm !== true &&
           isExhaustedByByokOnlyRules(rules.all, model.id, routes) &&
           !isExhaustedByByokOnlyRules(rules.nonTrialEnterprise, model.id, routes)
         ) {

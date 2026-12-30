@@ -66,11 +66,29 @@ const SETUP_STEPS: { step: AwsSetupStep; label: string }[] = [
   { step: 4, label: '4. Connect' },
 ];
 
-export function AwsComputeSettings({ organizationId }: { organizationId?: string }) {
-  return <AwsComputeForm key={organizationId ?? 'personal'} organizationId={organizationId} />;
+export function AwsComputeSettings({
+  organizationId,
+  currentUserId,
+}: {
+  organizationId?: string;
+  currentUserId?: string;
+}) {
+  return (
+    <AwsComputeForm
+      key={`${currentUserId ?? ''}:${organizationId ?? 'personal'}`}
+      organizationId={organizationId}
+      currentUserId={currentUserId}
+    />
+  );
 }
 
-function AwsComputeForm({ organizationId }: { organizationId?: string }) {
+function AwsComputeForm({
+  organizationId,
+  currentUserId,
+}: {
+  organizationId?: string;
+  currentUserId?: string;
+}) {
   const id = useId();
   const [accountId, setAccountId] = useState('');
   const [accountTouched, setAccountTouched] = useState(false);
@@ -124,7 +142,7 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
         ? candidate
         : undefined
       : undefined;
-  const [portal, setPortal] = useAwsAccessPortal();
+  const [portal, setPortal] = useAwsAccessPortal({ currentUserId, organizationId });
   const portalLaunchUrl = portalLaunchUrlFor({ mode: signInMode, portal, launch });
 
   // Poll a pending draft until its stack completes. The check window opens when the user launches

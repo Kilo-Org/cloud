@@ -30,27 +30,31 @@ import {
   browserSessionCheckOutcome,
   logBrowserSessionCheck,
 } from '@/lib/auth/browser-session-check-log';
+import type {
+  BrowserSessionFailureResponse,
+  BrowserSessionSignedInStatus,
+  BrowserSessionUnavailableResponse,
+} from '@/lib/auth/browser-session-check';
+
+type SignedInState = Extract<BrowserSessionState, { status: 'signed_in' }>;
 
 async function signedInResponse(
   request: Request | undefined,
   cookieHeader: string | null,
-  state: Extract<BrowserSessionState, { status: 'signed_in' }>,
+  state: SignedInState,
   authorityRead: BrowserAuthorityRead | undefined,
   user: User | undefined,
   includeViewer: boolean
 ): Promise<Response> {
-  const response = browserSessionResponse({
-    status: 200,
-    json: {
-      status: 'signed_in',
-      family: state.family,
-      expires: state.expires,
-      isNewUser: state.isNewUser,
-      ...(includeViewer && user !== undefined ? { user: toClientUser(user) } : {}),
-    },
-  });
+  const json: BrowserSessionSignedInStatus & { user?: ReturnType<typeof toClientUser> } = {
+    status: 'signed_in',
+    family: 'uts',
+    expires: state.expires,
+    isNewUser: state.isNewUser,
+    ...(includeViewer && user !== undefined ? { user: toClientUser(user) } : {}),
+  };
+  const response = browserSessionResponse({ status: 200, json });
   if (
-    state.family !== 'uts' ||
     authorityRead?.kind !== 'current' ||
     request?.headers.get('sec-fetch-site') !== 'same-origin' ||
     cookieHeader === null ||
@@ -85,21 +89,36 @@ async function respondToBrowserSession(
   user: User | undefined,
   includeViewer: boolean
 ): Promise<Response> {
-  const outcome = browserSessionCheckOutcome(state);
-  logBrowserSessionCheck(request, outcome);
   switch (state.status) {
-    case 'signed_in':
+    case 'signed_in': {
+      if (state.family !== 'uts') {
+        logBrowserSessionCheck(request, 'ended');
+        const json: BrowserSessionFailureResponse = { status: 'ended' };
+        return browserSessionResponse({ status: 401, json });
+      }
+      logBrowserSessionCheck(request, browserSessionCheckOutcome(state));
       return signedInResponse(request, cookieHeader, state, authorityRead, user, includeViewer);
-    case 'unavailable':
+    }
+    case 'unavailable': {
+      logBrowserSessionCheck(request, browserSessionCheckOutcome(state));
+      const json: BrowserSessionUnavailableResponse = { status: 'unavailable' };
       return browserSessionResponse({
         status: 503,
-        json: { status: 'unavailable' },
+        json,
         retryAfterSeconds: state.retryAfterSeconds,
       });
-    case 'refused':
-      return browserSessionResponse({ status: state.httpStatus, json: { status: 'refused' } });
-    case 'signed_out':
-      return browserSessionResponse({ status: 401, json: { status: outcome } });
+    }
+    case 'refused': {
+      logBrowserSessionCheck(request, browserSessionCheckOutcome(state));
+      const json: BrowserSessionFailureResponse = { status: 'refused' };
+      return browserSessionResponse({ status: state.httpStatus, json });
+    }
+    case 'signed_out': {
+      const outcome = browserSessionCheckOutcome(state);
+      logBrowserSessionCheck(request, outcome);
+      const json: BrowserSessionFailureResponse = { status: outcome };
+      return browserSessionResponse({ status: 401, json });
+    }
   }
 }
 

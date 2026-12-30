@@ -100,8 +100,6 @@ export {
   createSessionAssociatedPr,
   displayablePullRequestCacheRowSql,
   isOpenOrDraftPullRequestSql,
-  sessionAssociatedPr,
-  sessionAssociatedPrRefresh,
   selectSessionAssociatedPrColumns,
   selectSessionAssociatedPrRefreshColumns,
   workspacePullRequestPriorityOrderSql,

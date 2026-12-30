@@ -12,11 +12,7 @@ import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as schema from './schema';
-import {
-  createSessionAssociatedPr,
-  sessionAssociatedPr,
-  sessionAssociatedPrRefresh,
-} from './session-associated-pr';
+import { createSessionAssociatedPr } from './session-associated-pr';
 
 const MIGRATION_TAG = '0540_github_branch_prs_tenant_url_branch_indexes';
 const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
@@ -181,33 +177,24 @@ describe('github_branch_pull_requests tenant-scoped branch indexes', () => {
   });
 
   it('projects compact PR observations without extra bound parameters and keeps raw observations for refresh', () => {
-    const query = compiledLateralQuery(sessionAssociatedPr);
+    const query = compiledLateralQuery(
+      createSessionAssociatedPr({ workspaceMatch: 'joined', tenant: 'mixed' })
+    );
     expect(query.params).toEqual([1]);
     expect(query.sql).toContain(
       `CASE WHEN "pr_observations" ? 'summary' THEN "pr_observations" - ARRAY['checks', 'threads'] ELSE "pr_observations" END`
     );
 
-    const refreshQuery = compiledLateralQuery(sessionAssociatedPrRefresh);
+    const refreshQuery = compiledLateralQuery(
+      createSessionAssociatedPr({
+        workspaceMatch: 'joined',
+        tenant: 'mixed',
+        rawObservations: true,
+      })
+    );
     expect(refreshQuery.params).toEqual([1]);
     expect(refreshQuery.sql).toContain('"pr_observations"');
     expect(refreshQuery.sql).not.toContain("? 'summary'");
-  });
-
-  it('generates the mixed-tenant correlated session PR query for web', () => {
-    const mixedQuery = compiledLateralQuery(sessionAssociatedPr);
-    expect(mixedQuery.params).toEqual([1]);
-    expect(mixedQuery.sql).toContain(
-      '"github_branch_pull_requests"."owned_by_organization_id" = "cli_sessions_v2"."organization_id"'
-    );
-    expect(mixedQuery.sql).toContain(
-      '"github_branch_pull_requests"."owned_by_user_id" = "cli_sessions_v2"."kilo_user_id"'
-    );
-    expect(mixedQuery.sql).toContain('"cli_sessions_v2"."organization_id" is not null');
-    expect(mixedQuery.sql).toContain('"cli_sessions_v2"."organization_id" is null');
-    expect(mixedQuery.sql).toMatch(
-      /select\s+"cloud_agent_worktrees"\."git_url",\s+"cloud_agent_worktrees"\."git_branch"\s+from\s+"cloud_agent_worktrees"/i
-    );
-    expect(mixedQuery.sql).toMatch(/"cloud_agent_worktrees"\."deletion_started_at"\s+is null/i);
   });
 
   it('generates the mixed-tenant joined session PR query for unfiltered web reads', () => {

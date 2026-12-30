@@ -95,6 +95,8 @@ export const briefingSummarySchema = z.object({
   finishedAt: z.string().datetime().nullable(),
   error: briefingSummaryErrorSchema.nullable(),
 });
+/** The narrow summary status projection polled while a briefing summary is generating. */
+export const briefingSummaryStatusSchema = briefingSummarySchema.pick({ status: true });
 export const briefingScorecardSchema = z.object({
   sessions: z.number(),
   pullRequests: z.number(),
@@ -250,6 +252,7 @@ export type BriefingContext = z.infer<typeof briefingContextSchema>;
 export type BriefingSource = z.infer<typeof briefingSourceSchema>;
 export type BriefingSourceMetadata = z.infer<typeof briefingSourceMetadataSchema>;
 export type BriefingSummary = z.infer<typeof briefingSummarySchema>;
+export type BriefingSummaryStatus = z.infer<typeof briefingSummaryStatusSchema>;
 export type BriefingScorecard = z.infer<typeof briefingScorecardSchema>;
 export type BriefingCoverage = z.infer<typeof briefingCoverageSchema>;
 export type BriefingReport = z.infer<typeof briefingReportSchema>;

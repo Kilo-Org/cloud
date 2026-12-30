@@ -13,6 +13,7 @@ import {
 import {
   briefingListItemSchema,
   briefingReportSchema,
+  briefingSummaryStatusSchema,
   type briefingSummarySchema,
   DEFAULT_BRIEFING_SCHEDULE,
   DEFAULT_BRIEFING_MAX_DURATION_SECONDS,
@@ -605,6 +606,75 @@ export async function getBriefingSnapshotTarget(
   const target = targets.get(reportId.toLowerCase());
   if (!target) throw new TRPCError({ code: 'NOT_FOUND', message: 'Briefing not found' });
   return target;
+}
+
+export async function getBriefingSummaryStatus(
+  userId: string,
+  reportId: string,
+  options?: {
+    authorize?: (access: {
+      context: BriefingContext;
+      membershipRole: OrganizationRole | null;
+    }) => Promise<void>;
+  }
+): Promise<z.infer<typeof briefingSummaryStatusSchema>> {
+  const [row] = await db
+    .select({
+      contextKey: agent_briefing_snapshots.context_key,
+      organizationId: agent_briefing_snapshots.organization_id,
+      liveOrganizationId: organizations.id,
+      organizationName: organizations.name,
+      organizationDeletedAt: organizations.deleted_at,
+      membershipRole: organization_memberships.role,
+      status: sql<string>`${agent_briefing_snapshots.summary}->>'status'`,
+    })
+    .from(agent_briefing_snapshots)
+    .leftJoin(organizations, eq(organizations.id, agent_briefing_snapshots.organization_id))
+    .leftJoin(
+      organization_memberships,
+      and(
+        eq(organization_memberships.organization_id, agent_briefing_snapshots.organization_id),
+        eq(organization_memberships.kilo_user_id, userId),
+        activeMembershipAccountCondition(organization_memberships),
+        inArray(organization_memberships.role, [...ORGANIZATION_SESSION_ACCESS_ROLES])
+      )
+    )
+    .where(
+      and(
+        eq(agent_briefing_snapshots.id, reportId),
+        eq(agent_briefing_snapshots.kilo_user_id, userId),
+        gt(agent_briefing_snapshots.expires_at, new Date().toISOString()),
+        isNotNull(agent_briefing_snapshots.published_at)
+      )
+    );
+  if (!row) throw new TRPCError({ code: 'NOT_FOUND', message: 'Briefing not found' });
+  const organizationId = normalizeOrganizationId(row.organizationId);
+  let context: BriefingContext;
+  let membershipRole: OrganizationRole | null;
+  if (organizationId === null) {
+    context = personalBriefingContext;
+    membershipRole = null;
+  } else {
+    if (
+      row.liveOrganizationId === null ||
+      row.organizationDeletedAt !== null ||
+      row.membershipRole === null
+    )
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Briefing context is no longer accessible',
+      });
+    context = {
+      id: row.liveOrganizationId,
+      organizationId: row.liveOrganizationId,
+      name: row.organizationName ?? '',
+    };
+    membershipRole = row.membershipRole;
+  }
+  if (context.id !== row.contextKey)
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Briefing context is no longer accessible' });
+  await options?.authorize?.({ context, membershipRole });
+  return briefingSummaryStatusSchema.parse({ status: row.status });
 }
 
 export async function getBriefingReport(

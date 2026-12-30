@@ -41,13 +41,30 @@ vi.mock('@shopify/flash-list', () => ({ FlashList: flashListMock }));
 const state = vi.hoisted(() => ({
   report: undefined as BriefingReport | undefined,
   dataUpdatedAt: 1,
-  options: undefined as
+  getError: undefined as unknown,
+  queryFetching: false,
+  refetch: vi.fn(),
+  statusData: undefined as { status: string } | undefined,
+  statusError: undefined as unknown,
+  statusFetching: false,
+  removeQueries: vi.fn(),
+  options: undefined as Record<string, unknown> | undefined,
+  statusOptions: undefined as
     | undefined
     | {
-        refetchInterval: (query: { state: { data?: BriefingReport } }) => number | false;
+        enabled?: boolean;
+        initialData?: { status: string };
+        initialDataUpdatedAt?: number;
+        staleTime?: number;
+        refetchIntervalInBackground?: boolean;
+        refetchInterval?: (query: {
+          state: { data?: { status: string }; error?: unknown };
+        }) => number | false;
+        retry?: (failureCount: number, error: unknown) => boolean;
       },
   timestamp: vi.fn(() => ({ text: 'formatted source time', timeZone: 'Europe/Berlin' })),
 }));
+const briefingInvalidation = vi.hoisted(() => ({ hook: vi.fn() }));
 const router = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn() }));
 const organization = vi.hoisted(() => ({ setOrganizationId: vi.fn() }));
 const openExternalUrl = vi.hoisted(() => vi.fn());
@@ -70,13 +87,26 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
 }));
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: (options: typeof state.options) => {
-    state.options = options;
+  useQuery: (options: Record<string, unknown>) => {
+    if (options.__query === 'summaryStatus') {
+      state.statusOptions = options as unknown as typeof state.statusOptions;
+      return {
+        data: state.statusData ?? options.initialData,
+        error: state.statusError,
+        isPending: false,
+        isError: state.statusError !== undefined,
+        isFetching: state.statusFetching,
+        refetch: vi.fn(),
+      };
+    }
+    state.options = options as unknown as typeof state.options;
     return {
       data: state.report,
+      error: state.getError,
       isPending: false,
-      isError: false,
-      refetch: vi.fn(),
+      isError: state.getError !== undefined,
+      isFetching: state.queryFetching,
+      refetch: state.refetch,
       dataUpdatedAt: state.dataUpdatedAt,
     };
   },
@@ -84,7 +114,7 @@ vi.mock('@tanstack/react-query', () => ({
     readMark.options = options;
     return { mutate: readMark.mutate };
   },
-  useQueryClient: () => ({ removeQueries: vi.fn() }),
+  useQueryClient: () => ({ removeQueries: state.removeQueries }),
 }));
 vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: announce }));
 // The failed read mark used to raise a bare `sonner-native` toast; spy on it so
@@ -94,12 +124,19 @@ vi.mock('@/lib/agent-briefing', () => ({
   BRIEFING_PATH: '/(app)/agent-briefing',
   useBriefingAccess: () => ({ enabled: true, canRead: () => true }),
   useBriefingDismissals: () => ({ dismiss: vi.fn(), isSuccess: true }),
-  useBriefingInvalidation: vi.fn(),
+  useBriefingInvalidation: briefingInvalidation.hook,
 }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     agentBriefing: {
-      get: { queryOptions: () => ({}), queryKey: () => [] },
+      get: {
+        queryOptions: () => ({ __query: 'get' }),
+        queryKey: ({ reportId }: { reportId: string }) => ['agentBriefing.get', reportId],
+      },
+      summaryStatus: {
+        queryOptions: () => ({ __query: 'summaryStatus' }),
+        queryKey: ({ reportId }: { reportId: string }) => ['agentBriefing.summaryStatus', reportId],
+      },
       read: { mutationOptions: (options: unknown) => options },
     },
   }),
@@ -162,7 +199,15 @@ let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
 beforeEach(() => {
   state.report = report;
   state.dataUpdatedAt = 1;
+  state.getError = undefined;
+  state.queryFetching = false;
+  state.refetch.mockReset();
+  state.statusData = undefined;
+  state.statusError = undefined;
+  state.statusFetching = false;
+  state.removeQueries.mockReset();
   state.options = undefined;
+  state.statusOptions = undefined;
   readMark.options = undefined;
   flashListState.props = undefined;
   flashListState.renderedIds = [];
@@ -195,18 +240,164 @@ it('explains a quiet snapshot without rendering an AI error or empty evidence se
   expect(flashListState.props?.data).toEqual([]);
 });
 
-it('polls only until the captured snapshot summary reaches a terminal status', () => {
+it('polls the narrow summary status without refetching the full report until completion', () => {
+  state.report = { ...report, summary: { ...report.summary, status: 'pending' } };
   mount();
-  const interval = state.options?.refetchInterval;
+  expect(state.options).toBeDefined();
+  expect('refetchInterval' in (state.options ?? {})).toBe(false);
+  expect(state.statusOptions).toMatchObject({
+    enabled: true,
+    initialData: { status: 'pending' },
+    initialDataUpdatedAt: 1,
+    staleTime: 15_000,
+    refetchIntervalInBackground: false,
+  });
+  const interval = state.statusOptions?.refetchInterval;
   if (!interval) {
-    throw new Error('Query interval was not configured');
+    throw new Error('Summary status interval was not configured');
   }
   const statuses = ['pending', 'running', 'ready', 'failed', 'unavailable', 'disabled'] as const;
   for (const status of statuses) {
-    const data = { ...report, summary: { ...report.summary, status } };
     const expected = status === 'pending' || status === 'running' ? 15_000 : false;
-    expect(interval({ state: { data } })).toBe(expected);
+    expect(interval({ state: { data: { status } } })).toBe(expected);
   }
+  const retry = state.statusOptions?.retry;
+  expect(retry?.(0, new Error('transient'))).toBe(true);
+  expect(retry?.(3, new Error('transient'))).toBe(false);
+  expect(retry?.(0, { data: { code: 'NOT_FOUND' } })).toBe(false);
+  expect(retry?.(0, { data: { code: 'FORBIDDEN' } })).toBe(false);
+  expect(state.refetch).not.toHaveBeenCalled();
+});
+
+it('does not create a summary status query for missing, unavailable or terminal reports', () => {
+  state.report = { ...report, summary: { ...report.summary, status: 'ready' } };
+  const mounted = mount();
+  expect(state.statusOptions).toBeUndefined();
+  for (const status of ['failed', 'unavailable', 'disabled'] as const) {
+    state.report = { ...report, summary: { ...report.summary, status } };
+    act(() => {
+      mounted.update(createElement(BriefingDetailScreen));
+    });
+    expect(state.statusOptions).toBeUndefined();
+  }
+  state.report = undefined;
+  act(() => {
+    mounted.update(createElement(BriefingDetailScreen));
+  });
+  expect(state.statusOptions).toBeUndefined();
+});
+
+it('does not create a summary status cache entry before the full report is available', () => {
+  state.report = undefined;
+  const mounted = mount();
+  expect(state.statusOptions).toBeUndefined();
+
+  state.report = { ...report, summary: { ...report.summary, status: 'pending' } };
+  act(() => {
+    mounted.update(createElement(BriefingDetailScreen));
+  });
+  expect(state.statusOptions).toMatchObject({
+    enabled: true,
+    initialData: { status: 'pending' },
+    initialDataUpdatedAt: 1,
+    staleTime: 15_000,
+  });
+});
+
+it('refetches the full report once when the summary reaches a terminal status', () => {
+  state.report = { ...report, summary: { ...report.summary, status: 'running' } };
+  state.statusData = { status: 'running' };
+  const mounted = mount();
+  expect(state.refetch).not.toHaveBeenCalled();
+
+  state.statusFetching = true;
+  state.statusData = { status: 'ready' };
+  act(() => {
+    mounted.update(createElement(BriefingDetailScreen));
+  });
+  expect(state.refetch).not.toHaveBeenCalled();
+
+  state.statusFetching = false;
+  state.queryFetching = true;
+  act(() => {
+    mounted.update(createElement(BriefingDetailScreen));
+  });
+  expect(state.refetch).not.toHaveBeenCalled();
+
+  state.queryFetching = false;
+  act(() => {
+    mounted.update(createElement(BriefingDetailScreen));
+  });
+  expect(state.refetch).toHaveBeenCalledTimes(1);
+
+  act(() => {
+    mounted.update(createElement(BriefingDetailScreen));
+  });
+  expect(state.refetch).toHaveBeenCalledTimes(1);
+
+  state.dataUpdatedAt = 2;
+  act(() => {
+    mounted.update(createElement(BriefingDetailScreen));
+  });
+  expect(state.refetch).toHaveBeenCalledTimes(2);
+});
+
+it('clears both caches and shows missing when summary status reports NOT_FOUND', () => {
+  state.report = { ...report, summary: { ...report.summary, status: 'pending' } };
+  state.statusData = { status: 'pending' };
+  const mounted = mount();
+  state.statusError = { data: { code: 'NOT_FOUND' } };
+  act(() => {
+    mounted.update(createElement(BriefingDetailScreen));
+  });
+  expect(state.removeQueries).toHaveBeenCalledWith({
+    queryKey: ['agentBriefing.get', 'report-1'],
+    exact: true,
+  });
+  expect(state.removeQueries).toHaveBeenCalledWith({
+    queryKey: ['agentBriefing.summaryStatus', 'report-1'],
+    exact: true,
+  });
+  const queryError = mounted.root.findByType('QueryError' as ElementType);
+  expect(queryError.props.variant).toBe('not-found');
+});
+
+it('shows denied and invalidates on FORBIDDEN from summary status', () => {
+  state.report = { ...report, summary: { ...report.summary, status: 'pending' } };
+  state.statusData = { status: 'pending' };
+  const mounted = mount();
+  const error = { data: { code: 'FORBIDDEN' } };
+  state.statusError = error;
+  act(() => {
+    mounted.update(createElement(BriefingDetailScreen));
+  });
+  expect(briefingInvalidation.hook).toHaveBeenCalledWith(error);
+  const queryError = mounted.root.findByType('QueryError' as ElementType);
+  expect(queryError.props.variant).toBe('permission');
+  expect(state.statusOptions?.enabled).toBe(false);
+  expect(
+    state.statusOptions?.refetchInterval?.({
+      state: { data: { status: 'pending' }, error },
+    })
+  ).toBe(false);
+});
+
+it('keeps the cached report rendered on transient summary status errors', () => {
+  state.report = { ...report, summary: { ...report.summary, status: 'pending' } };
+  state.statusData = { status: 'pending' };
+  const mounted = mount();
+  state.statusError = new Error('network');
+  act(() => {
+    mounted.update(createElement(BriefingDetailScreen));
+  });
+  expect(mounted.root.findAllByType('FlashList' as ElementType)).toHaveLength(1);
+  expect(mounted.root.findAllByType('QueryError' as ElementType)).toHaveLength(0);
+  expect(state.statusOptions?.enabled).toBe(true);
+  expect(
+    state.statusOptions?.refetchInterval?.({
+      state: { data: { status: 'pending' }, error: state.statusError },
+    })
+  ).toBe(15_000);
 });
 
 it('uses the frozen report timezone and a localized artifact heading for readable metadata', () => {

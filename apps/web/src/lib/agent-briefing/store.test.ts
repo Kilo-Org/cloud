@@ -6,6 +6,7 @@ import {
   agent_briefing_context_preferences,
   cli_sessions_v2,
   organization_memberships,
+  organizations,
 } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -16,6 +17,7 @@ import {
   emptySummary,
   getBriefingPreferences,
   getBriefingReport,
+  getBriefingSummaryStatus,
   listBriefings,
   requireBriefingContext,
   saveBriefingPreferences,
@@ -151,6 +153,100 @@ it('refuses stale captured evidence after a source moves away and back to the sa
   await expect(getBriefingReport(user.id, row.id)).rejects.toMatchObject({ code: 'NOT_FOUND' });
   expect((await listBriefings(user.id)).reports).toEqual([]);
   expect((await db.select().from(agent_briefing_snapshots))[0]?.facts).toEqual(row.facts);
+});
+
+it('reads only summary status with one primary-key query and skips facts and source checks', async () => {
+  const { user, session, row } = await fixture();
+  await db
+    .update(agent_briefing_snapshots)
+    .set({
+      facts: { malformed: true },
+      summary: { ...emptySummary, status: 'running', text: 'Private summary text' },
+    })
+    .where(eq(agent_briefing_snapshots.id, row.id));
+  await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, session.session_id));
+  const authorize = jest.fn().mockResolvedValue(undefined);
+  const select = jest.spyOn(db, 'select');
+  try {
+    await expect(getBriefingSummaryStatus(user.id, row.id, { authorize })).resolves.toEqual({
+      status: 'running',
+    });
+    expect(select).toHaveBeenCalledTimes(1);
+    const selection = select.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(selection).toHaveProperty('status');
+    expect(selection).toHaveProperty('membershipRole');
+    expect(selection).not.toHaveProperty('facts');
+    expect(selection).not.toHaveProperty('summary');
+    expect(selection).not.toHaveProperty('text');
+    expect(authorize).toHaveBeenCalledWith({
+      context: { id: 'personal', organizationId: null, name: 'Personal' },
+      membershipRole: null,
+    });
+  } finally {
+    select.mockRestore();
+  }
+});
+
+it('returns NOT_FOUND for missing, foreign, unpublished and expired summary status reports', async () => {
+  const { user, row } = await fixture();
+  const other = await insertTestUser();
+  const authorize = jest.fn().mockResolvedValue(undefined);
+  for (const [userId, reportId] of [
+    [user.id, crypto.randomUUID()],
+    [other.id, row.id],
+  ] as const) {
+    await expect(getBriefingSummaryStatus(userId, reportId, { authorize })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+  }
+  await db
+    .update(agent_briefing_snapshots)
+    .set({ published_at: null })
+    .where(eq(agent_briefing_snapshots.id, row.id));
+  await expect(getBriefingSummaryStatus(user.id, row.id, { authorize })).rejects.toMatchObject({
+    code: 'NOT_FOUND',
+  });
+  await db
+    .update(agent_briefing_snapshots)
+    .set({ published_at: row.published_at, expires_at: new Date(Date.now() - 1).toISOString() })
+    .where(eq(agent_briefing_snapshots.id, row.id));
+  await expect(getBriefingSummaryStatus(user.id, row.id, { authorize })).rejects.toMatchObject({
+    code: 'NOT_FOUND',
+  });
+  expect(authorize).not.toHaveBeenCalled();
+});
+
+it('returns FORBIDDEN for deleted organizations, revoked memberships and context mismatches', async () => {
+  const authorize = jest.fn().mockResolvedValue(undefined);
+  const revoked = await fixture(true);
+  if (!revoked.org) throw new Error('Missing organization fixture');
+  await db
+    .delete(organization_memberships)
+    .where(eq(organization_memberships.organization_id, revoked.org.id));
+  await expect(
+    getBriefingSummaryStatus(revoked.user.id, revoked.row.id, { authorize })
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+  const deleted = await fixture(true);
+  if (!deleted.org) throw new Error('Missing organization fixture');
+  await db
+    .update(organizations)
+    .set({ deleted_at: new Date().toISOString() })
+    .where(eq(organizations.id, deleted.org.id));
+  await expect(
+    getBriefingSummaryStatus(deleted.user.id, deleted.row.id, { authorize })
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+  const mismatched = await fixture();
+  await db
+    .update(agent_briefing_snapshots)
+    .set({ context_key: crypto.randomUUID() })
+    .where(eq(agent_briefing_snapshots.id, mismatched.row.id));
+  await expect(
+    getBriefingSummaryStatus(mismatched.user.id, mismatched.row.id, { authorize })
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+  expect(authorize).not.toHaveBeenCalled();
 });
 
 it('authorizes a bounded report page with one context query and one batched source query', async () => {

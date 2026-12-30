@@ -662,6 +662,69 @@ it('serves personal list and get without organization queries and validates once
   }
 });
 
+it('polls summary status with one query and preserves tenant and SSO refusals', async () => {
+  const user = await insertTestUser();
+  const personalReport = await insertBriefingReport({
+    userId: user.id,
+    organizationId: null,
+    cutoffAt: new Date().toISOString(),
+    localDate: 'summary-status-personal-day',
+  });
+  const org = await createTestOrganization('Summary status org', user.id, 0);
+  const report = await insertBriefingReport({
+    userId: user.id,
+    organizationId: org.id,
+    cutoffAt: new Date().toISOString(),
+    localDate: 'summary-status-day',
+  });
+  const select = jest.spyOn(db, 'select');
+  try {
+    await expect(
+      agentBriefingRouter.createCaller({ user }).summaryStatus({ reportId: personalReport.id })
+    ).resolves.toEqual({ status: 'ready' });
+    expect(select).toHaveBeenCalledTimes(1);
+  } finally {
+    select.mockRestore();
+  }
+
+  const caller = agentBriefingRouter.createCaller({ user });
+  await expect(caller.summaryStatus({ reportId: report.id })).resolves.toEqual({ status: 'ready' });
+  await expect(
+    agentBriefingRouter
+      .createCaller({ user, signedOrganizationId: crypto.randomUUID() })
+      .summaryStatus({ reportId: report.id })
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  await expect(
+    agentBriefingRouter
+      .createCaller({ user, utsPersonalScopeOnly: true })
+      .summaryStatus({ reportId: report.id })
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  await expect(
+    agentBriefingRouter
+      .createCaller({ user: await insertTestUser() })
+      .summaryStatus({ reportId: report.id })
+  ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+  const ssoOrg = await createTestOrganization('Summary status SSO org', user.id, 0);
+  await addSsoDomain(ssoOrg.id, 'summary-status-sso.example');
+  const ssoReport = await insertBriefingReport({
+    userId: user.id,
+    organizationId: ssoOrg.id,
+    cutoffAt: new Date().toISOString(),
+    localDate: 'summary-status-sso-day',
+  });
+  await expect(
+    agentBriefingRouter
+      .createCaller({ user, browserSso: {} })
+      .summaryStatus({ reportId: ssoReport.id })
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  await expect(
+    agentBriefingRouter
+      .createCaller({ user, browserSso: { ssoOrganizationId: ssoOrg.id } })
+      .summaryStatus({ reportId: ssoReport.id })
+  ).resolves.toEqual({ status: 'ready' });
+});
+
 it('loads organization context and membership once for explicit and signed list and get reads', async () => {
   const user = await insertTestUser();
   const org = await createTestOrganization('Reusable briefing context', user.id, 0);

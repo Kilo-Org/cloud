@@ -1,4 +1,7 @@
-import { type BriefingSourceMetadata } from '@kilocode/app-shared/agent-briefing';
+import {
+  type BriefingSource,
+  type BriefingSourceMetadata,
+} from '@kilocode/app-shared/agent-briefing';
 import { type TFunction } from 'i18next';
 
 import { Text } from '@/components/ui/text';
@@ -61,6 +64,32 @@ export function briefingMetadataTexts(
     );
   }
   return texts;
+}
+
+/**
+ * The evidence under a source row: structured metadata when the payload
+ * carries it, else the stored excerpt an older report still holds.
+ */
+export function BriefingSourceDetail({
+  source,
+  t,
+  language,
+}: {
+  readonly source: BriefingSource;
+  readonly t: TFunction;
+  readonly language: string;
+}) {
+  if (source.metadata) {
+    return <BriefingMetadataRows metadata={source.metadata} t={t} language={language} />;
+  }
+  if (!source.excerpt) {
+    return null;
+  }
+  return (
+    <Text className="text-sm text-muted-foreground" selectable>
+      {source.excerpt}
+    </Text>
+  );
 }
 
 /** One selectable, wrapping text per present metadata member. */

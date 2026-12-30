@@ -503,8 +503,20 @@ function parseLogicalWorkspaceId(id) {
     : { name: logical.slice(0, hash), suite: logical.slice(hash + 1) };
 }
 
+function isValidPackageName(name) {
+  if (
+    typeof name !== 'string' ||
+    !/^(?:@[a-z0-9._-]+\/)?[a-zA-Z0-9._-]+$/.test(name) ||
+    name.startsWith('-')
+  ) {
+    return false;
+  }
+  const segments = name.startsWith('@') ? name.slice(1).split('/') : [name];
+  return segments.every(segment => segment !== '.' && segment !== '..' && !segment.startsWith('-'));
+}
+
 function workspaceMember(input) {
-  if (typeof input.name !== 'string' || !input.name) fail('workspace member name is invalid');
+  if (!isValidPackageName(input.name)) fail('workspace member name is invalid');
   if (
     typeof input.dir !== 'string' ||
     !WORKSPACE_MEMBER_RE.test(input.dir) ||
@@ -594,11 +606,13 @@ function buildTasksFromObligations({
     });
     for (const row of packed.matrix) {
       if (row.bin) {
-        const packedMembers = row.members.map(member => ({
-          name: member.name,
-          dir: member.dir,
-          ...(member.suite ? { suite: member.suite } : {}),
-        }));
+        const packedMembers = row.members.map(member =>
+          workspaceMember({
+            name: member.name,
+            dir: member.dir,
+            ...(member.suite ? { suite: member.suite } : {}),
+          })
+        );
         addTask({
           key: `ci/workspace-tests/${row.name}`,
           suite: 'ci',

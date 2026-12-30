@@ -685,6 +685,44 @@ test('sensitive CI policy paths trigger conservative full planning', () => {
   }
 });
 
+test('unsafe workspace member names fail closed in planning', () => {
+  const { dir, base, git } = fixture;
+  const workspaceManifest = join(dir, 'packages/shared/package.json');
+  try {
+    for (const badName of ['../etc', '/abs/pkg', '--flag']) {
+      git(['reset', '--quiet', '--hard', base]);
+      git(['clean', '--quiet', '-f']);
+      const manifest = JSON.parse(readFileSync(workspaceManifest, 'utf8'));
+      manifest.name = badName;
+      writeFileSync(workspaceManifest, `${JSON.stringify(manifest, null, 2)}\n`);
+      writeFileSync(join(dir, 'packages/shared/src/index.ts'), 'export const value = 2;\n');
+      git(['add', '-A']);
+      git(['commit', '--quiet', '-m', `invalid workspace name ${badName}`]);
+      const headSha = git(['rev-parse', 'HEAD']).trim();
+      assert.throws(
+        () =>
+          buildNativePlan(
+            {
+              version: 1,
+              event: 'pull_request',
+              repo: 'Kilo-Org/cloud',
+              testedSha: headSha,
+              baseSha: base,
+              policySha: base,
+              prNumber: 1,
+            },
+            { cwd: dir, policyRoot: repoRoot }
+          ),
+        /workspace member name is invalid/,
+        `workspace member name ${badName} is rejected`
+      );
+    }
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
 test('validateNativePlan rejects missing coverage, cycles and duplicate keys', () => {
   const basePlan = {
     version: 1,

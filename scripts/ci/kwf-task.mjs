@@ -129,6 +129,14 @@ function requireSafePath(value, name, { allowAt = false } = {}) {
   return value;
 }
 
+function isValidPackageName(name) {
+  if (!/^(?:@[a-z0-9._-]+\/)?[a-zA-Z0-9._-]+$/.test(name) || name.startsWith('-')) {
+    return false;
+  }
+  const segments = name.startsWith('@') ? name.slice(1).split('/') : [name];
+  return segments.every(segment => segment !== '.' && segment !== '..' && !segment.startsWith('-'));
+}
+
 function requireMembers(value) {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_MEMBERS_PER_BIN) {
     fail(`members must contain 1..${MAX_MEMBERS_PER_BIN} entries`);
@@ -141,7 +149,7 @@ function requireMembers(value) {
       }
     }
     const name = requireString(member.name, `members[${index}].name`);
-    if (!/^[A-Za-z0-9@._/-]+$/.test(name)) fail(`members[${index}].name is invalid`);
+    if (!isValidPackageName(name)) fail(`members[${index}].name is invalid`);
     const dir = requireSafePath(member.dir, `members[${index}].dir`, { allowAt: true });
     const out = { name, dir };
     if (member.suite !== undefined) {

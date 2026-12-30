@@ -372,6 +372,17 @@ test('resolveTaskCommand rejects unknown kinds, shell strings and invalid shard 
     },
     /name is invalid/
   );
+  for (const badName of ['../etc', '/abs/pkg', '--flag']) {
+    rejects(
+      {
+        kind: 'workspace-packed-bin',
+        bin: 1,
+        members: [{ name: badName, dir: 'packages/pkg' }],
+      },
+      /name is invalid/,
+      `unsafe member name ${badName}`
+    );
+  }
   rejects({ kind: 'cloud-agent-row', row: 'unit-1; rm -rf /' }, /invalid Cloud Agent row/);
   rejects(
     { kind: 'cloud-agent-row', row: 'unit-1', targetedFiles: ['scripts/evil.ts'] },

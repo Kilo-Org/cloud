@@ -13,7 +13,37 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { act, type TestRenderer } from '@/test/renderer';
 import { VoiceLanguagePickerSheet } from '@/components/voice-language-picker-sheet';
+import { type foldForSearch } from '@/i18n/fold-for-search';
 import { ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
+import { type resolveVoiceInputLanguageSelection } from '@/lib/voice-input/voice-input-language';
+
+const workCount = vi.hoisted(() => ({ foldForSearch: 0, resolveSelection: 0 }));
+
+vi.mock('@/i18n/fold-for-search', async importOriginal => {
+  const actual = await importOriginal<{ foldForSearch: typeof foldForSearch }>();
+  return {
+    ...actual,
+    foldForSearch: (value: string) => {
+      workCount.foldForSearch += 1;
+      return actual.foldForSearch(value);
+    },
+  };
+});
+
+vi.mock('@/lib/voice-input/voice-input-language', async importOriginal => {
+  const actual = await importOriginal<{
+    resolveVoiceInputLanguageSelection: typeof resolveVoiceInputLanguageSelection;
+  }>();
+  return {
+    ...actual,
+    resolveVoiceInputLanguageSelection: (
+      ...args: Parameters<typeof actual.resolveVoiceInputLanguageSelection>
+    ) => {
+      workCount.resolveSelection += 1;
+      return actual.resolveVoiceInputLanguageSelection(...args);
+    },
+  };
+});
 
 describe('voice-language-picker-sheet', () => {
   function listData(renderer: TestRenderer.ReactTestRenderer): unknown {
@@ -418,6 +448,41 @@ describe('voice-language-picker-sheet.search', () => {
       // unrelated re-render hands the list the same `data` identity and no mounted
       // row re-renders.
       expect(listData(renderer)).toBe(data);
+
+      renderer.unmount();
+    });
+
+    it('folds only the query and reuses the gateway selection across searches', async () => {
+      preferenceState.gatewayEnabled = true;
+      const renderer = await mountSheet();
+      workCount.foldForSearch = 0;
+      workCount.resolveSelection = 0;
+
+      setQuery(renderer, 'turk');
+      setQuery(renderer, 'arab');
+
+      expect(workCount.foldForSearch).toBe(2);
+      expect(workCount.resolveSelection).toBe(0);
+
+      renderer.unmount();
+    });
+
+    it('folds only the query and reuses the device selection across searches', async () => {
+      deviceState.current = {
+        languages: DEVICE_LOCALES,
+        isLoading: false,
+        isError: false,
+        refetch: vi.fn<() => void>(),
+      };
+      const renderer = await mountSheet();
+      workCount.foldForSearch = 0;
+      workCount.resolveSelection = 0;
+
+      setQuery(renderer, 'ger');
+      setQuery(renderer, 'es');
+
+      expect(workCount.foldForSearch).toBe(2);
+      expect(workCount.resolveSelection).toBe(0);
 
       renderer.unmount();
     });

@@ -1745,6 +1745,23 @@
         "disabled": "Šai organizācijai nav iespējota skaitļošanas atlase.",
         "notOffered": "Šis skaitļošanas piešķīrums vairs netiek piedāvāts."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Izvēlētie skaitļošanas resursi nav pieejami",
+      "fallbackDefaultReason": "Izvēlētais skaitļošanas piešķīrums nav pieejams.",
+      "fallbackRunsOnDefault": "Koda pārskatīšana notiek Kilo noklusējuma skaitļošanas resursos.",
+      "byocTitle": "Koda pārskatīšana izmanto tavus mākoņa skaitļošanas resursus",
+      "byocDescription": "Katra koda pārskatīšana notiek uz {{compute}}. Tavs mākoņa pakalpojumu sniedzējs par šo skaitļošanu izraksta rēķinu tavam kontam; Kilo kredīti sedz tikai modeļa izmantošanu.",
+      "errorTitle": "Cloud Agent cenas nav pieejamas",
+      "errorDescription": "Koda pārskatīšana izmanto Cloud Agents. Mēs nevarējām pārbaudīt šī konta skaitļošanas norēķinus.",
+      "policyTitle": "Koda pārskatīšanas skaitļošana",
+      "policyIncluded": "Iekļauts",
+      "policyRollout": "Bez maksas (ieviešana)",
+      "policyUnavailable": "Nav pieejams koda pārskatīšanai",
+      "paidTitle": "Koda pārskatīšana izmanto maksas Cloud Agents",
+      "paidDescription": "Katra koda pārskatīšana izmanto Cloud Agent skaitļošanu, kas ir maksas resurss.",
+      "paidUsage": "Skaitļošanas lietojums: {{rate}}. Skaitļošanas izmaksas tiek iekasētas no taviem Kilo kredītiem, atsevišķi no modeļa lietojuma.",
+      "priceUnavailable": "Cena nav pieejama"
     }
   },
   "securityAgent": {
@@ -5203,7 +5220,8 @@
     "metadataFailureProvider": "nodrošinātāja kļūda",
     "metadataFailureTool": "rīka kļūda",
     "metadataStopped": "Pēdējais gājiens tika apturēts",
-    "metadataFailureOther": "nenorādīta kļūda"
+    "metadataFailureOther": "nenorādīta kļūda",
+    "capped": "Tiek rādītas jaunākās atskaites."
   },
   "systemSearch": {
     "couldNotOpenResult": "Neizdevās atvērt šo meklēšanas rezultātu"
@@ -5370,6 +5388,7 @@
     "triggers": {
       "title": "Trigeri un tīmekļa āķi",
       "subtitle": "Automatizējiet Cloud Agent palaišanu ar tīmekļa āķa izsaukumu vai pēc grafika.",
+      "capped": "Tiek rādīti jaunākie trigeri.",
       "new": "Jauns trigeris",
       "create": "Izveidot trigeri",
       "emptyTitle": "Vēl nav trigeru",
@@ -5591,7 +5610,24 @@
     "enableNewModels": "Iespējot jaunus modeļus pēc noklusējuma",
     "enableNewModelsNote": "Dalībnieki var izmantot jaunus modeļus, tiklīdz iespējots nodrošinātājs tos piedāvā.",
     "disableNewModelsNote": "Jauni modeļi paliek atspējoti, līdz administrators tos iespējo cilnē Modeļi. Katrs jaunais modelis tiek ierakstīts audita žurnālā.",
-    "newModelsAutoTierRefusal": "Aizstājiet jebkuru organizācijas automātisko līmeni, kas izmantots kā maršruts vai rezerves maršruts, pirms atspējot jaunus modeļus pēc noklusējuma."
+    "newModelsAutoTierRefusal": "Aizstājiet jebkuru organizācijas automātisko līmeni, kas izmantots kā maršruts vai rezerves maršruts, pirms atspējot jaunus modeļus pēc noklusējuma.",
+    "providersFilteredEmpty": "Neviens nodrošinātājs neatbilst šiem filtriem.",
+    "providerFiltersTitle": "Nodrošinātāju filtri",
+    "providerFiltersOpen": "Filtri",
+    "providerFilterNoTraining": "Bez apmācības",
+    "providerFilterZdr": "Nulles datu glabāšana (ZDR)",
+    "providerFilterReported": "Norādīts",
+    "providerFilterNotGuaranteed": "Nav garantēts",
+    "providerFilterLocation": "Galvenā mītne",
+    "providerFilterLocationEmpty": "Nav pieejama informācija par galveno mītni.",
+    "providerFilterChipNoTraining": "Bez apmācības: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Atrašanās vieta: {{value}}",
+    "providerFilterRemove": "Noņemt {{filter}}",
+    "providerMetadataError": "Neizdevās ielādēt nodrošinātāja informāciju.",
+    "providerMetadataErrorDescription": "Mēģiniet vēlreiz, lai redzētu politikas emblēmas un galvenās mītnes filtrus.",
+    "providerBadgeSafetyOnly": "Tikai drošība",
+    "providerBadgeByokRequired": "Nepieciešams BYOK"
   },
   "settingsSearch": {
     "placeholder": "Iestatījumu meklēšana",
@@ -5624,7 +5660,14 @@
     "billingDateRenewsAt": "Atjaunojas",
     "attentionPastDue": "Maksājums jāatjauno pirms {{date}}.",
     "attentionPendingCancellation": "Piekļuve paliek aktīva līdz {{date}}.",
-    "staleRefresh": "Nevarēja atjaunināt jūsu kodēšanas plānus."
+    "staleRefresh": "Nevarēja atjaunināt jūsu kodēšanas plānus.",
+    "cancelDialogTitle": "Atcelt {{plan}}?",
+    "cancelDialogMessage": "Jūsu {{plan}} abonements paliek aktīvs līdz {{date}}. Pēc tam norēķini tiek pārtraukti, Kilo dzēš instalēto {{provider}} atslēgu, ja neesat to nomainījis, un atsauc šim abonementam izsniegtos akreditācijas datus.",
+    "cancelAtPeriodEnd": "Atcelt perioda beigās",
+    "keepSubscription": "Saglabāt abonementu",
+    "cancelled": "Kodēšanas plāna abonements tiks atcelts perioda beigās",
+    "detailEmptyTitle": "Abonements nav atrasts",
+    "detailEmptyDescription": "Šis kodēšanas plāna abonements vairs nav pieejams."
   },
   "ssh": {
     "title": "SSH",

@@ -63,6 +63,15 @@ export async function fetchPlatformMeasurements(
 export function entryLabel(entry: CustomRouterEntryRef): string {
   return entry.kind === 'gateway' ? entry.model : `${entry.provider}/${entry.model}`;
 }
+export function aliasTargetsFromModels(
+  models: ReadonlyArray<{ id: string; alias_target?: string }> | undefined
+): Map<string, string> {
+  const targets = new Map<string, string>();
+  for (const model of models ?? []) {
+    if (model.alias_target !== undefined) targets.set(model.id, model.alias_target);
+  }
+  return targets;
+}
 
 async function errorMessage(response: Response): Promise<string> {
   const body: unknown = await response.json().catch(() => null);
@@ -354,20 +363,50 @@ export function entryRoutingStatus(
 }
 
 /**
- * True while a row can flip without the owner clicking: not measured yet,
- * queued/measuring, or a status a later global measurement can replace. This is
- * what lets another pool's published result turn this pool's row Active.
+ * True while a pool has a live paid benchmark request or a row has an active
+ * benchmark (a pending or running variant) that can finish without the owner
+ * clicking. Idle, failed, paused, and unbenchmarked rows stay stable, so they
+ * must not keep the list polling.
  */
 export function hasUnsettledEntries(routers: CustomRouterSummary[]): boolean {
-  return routers.some(router =>
-    router.entries.some(entry => {
-      const kind = entryRoutingStatus(entry).kind;
-      return (
-        kind === 'not-benchmarked' ||
-        kind === 'benchmarking' ||
-        kind === 'failed' ||
-        kind === 'unknown'
-      );
-    })
-  );
+  for (let r = 0; r < routers.length; r++) {
+    const router = routers[r];
+    // A preparing request has not enrolled its pairs yet, so the entries still
+    // look idle while the request advances its staging slices.
+    if (router.activeBenchmark != null) return true;
+    const entries = router.entries;
+    for (let e = 0; e < entries.length; e++) {
+      const variants = entries[e].variants;
+      // A failed status fetch fills entries with empty variant lists and omits
+      // activeBenchmark, which renders as "Status unavailable". Keep polling so
+      // a transient failure recovers instead of leaving the card stuck.
+      if (variants.length === 0) return true;
+      let active = false;
+      for (let v = 0; v < variants.length; v++) {
+        const status = variants[v].status;
+        if (status === 'pending' || status === 'running') {
+          active = true;
+          break;
+        }
+      }
+      if (!active) continue;
+
+      // Permanent failures and dead alias targets take precedence over
+      // "benchmarking" in entryRoutingStatus, so they are not unsettled.
+      let shadowed = false;
+      for (let v = 0; v < variants.length; v++) {
+        const variant = variants[v];
+        if (
+          variant.failure?.kind === 'permanent' ||
+          variant.availability === 'permanent_failure' ||
+          variant.servingFallback === true
+        ) {
+          shadowed = true;
+          break;
+        }
+      }
+      if (!shadowed) return true;
+    }
+  }
+  return false;
 }

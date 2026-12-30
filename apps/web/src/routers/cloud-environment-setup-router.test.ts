@@ -561,17 +561,20 @@ describe('environment setup user procedures', () => {
       agentState: { kind: 'stopped', reason: 'execution_limit' },
     });
   });
-  test('publish requires confirmation for a conflict', async () => {
-    const user = await insertTestUser();
-    const run = await runFor(user);
-    await db.update(runs).set({ status: 'publish_conflict' }).where(eq(runs.id, run.runId));
-    await expect(caller(user).publish({ runId: run.runId })).rejects.toMatchObject({
-      code: 'BAD_REQUEST',
-    });
-    expect(await caller(user).publish({ runId: run.runId, force: true })).toMatchObject({
-      status: 'published',
-    });
-  });
+  test.each(['publish_conflict', 'failed'] as const)(
+    'publish requires confirmation for a %s run',
+    async status => {
+      const user = await insertTestUser();
+      const run = await runFor(user);
+      await db.update(runs).set({ status }).where(eq(runs.id, run.runId));
+      await expect(caller(user).publish({ runId: run.runId })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+      expect(await caller(user).publish({ runId: run.runId, force: true })).toMatchObject({
+        status: 'published',
+      });
+    }
+  );
   test.each(['running', 'verifying'] as const)(
     'owner can publish a %s run after the agent reported verification results',
     async status => {

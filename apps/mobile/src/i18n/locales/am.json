@@ -1711,6 +1711,23 @@
         "disabled": "ለዚህ ድርጅት የኮምፒውት ምርጫ አልነቃም።",
         "notOffered": "ይህ የኮምፒውት ምድብ ከእንግዲህ አይቀርብም።"
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "የተመረጠው ኮምፒውት አይገኝም",
+      "fallbackDefaultReason": "የተመረጠው የኮምፒውት መመደብ አይገኝም።",
+      "fallbackRunsOnDefault": "የኮድ ግምገማዎች በKilo ነባሪ ኮምፒውት ላይ ይሠራሉ።",
+      "byocTitle": "የኮድ ግምገማዎች የእርስዎን የክላውድ ኮምፒውት ይጠቀማሉ",
+      "byocDescription": "እያንዳንዱ የኮድ ግምገማ በ{{compute}} ላይ ይሠራል። የክላውድ አቅራቢዎ ያንን ኮምፒውት ለመለያዎ ይከፍላል፤ የKilo ክሬዲቶች የሞዴል አጠቃቀምን ብቻ ይሸፍናሉ።",
+      "errorTitle": "የCloud Agent ዋጋ አይገኝም",
+      "errorDescription": "የኮድ ግምገማዎች Cloud Agentsን ይጠቀማሉ። የዚህን መለያ የኮምፒውት ክፍያ ማረጋገጥ አልቻልንም።",
+      "policyTitle": "የኮድ ግምገማ ኮምፒውት",
+      "policyIncluded": "ተካትቷል",
+      "policyRollout": "ክፍያ የለም (ማስጀመሪያ)",
+      "policyUnavailable": "ለኮድ ግምገማዎች አይገኝም",
+      "paidTitle": "የኮድ ግምገማዎች የሚከፈሉትን Cloud Agents ይጠቀማሉ",
+      "paidDescription": "እያንዳንዱ የኮድ ግምገማ የCloud Agent ኮምፒውትን ይጠቀማል፤ ይህም የሚከፈልበት ሀብት ነው።",
+      "paidUsage": "የኮምፒውት አጠቃቀም፦ {{rate}}። የኮምፒውት ወጪዎች ከሞዴል አጠቃቀም ራሳቸውን ችለው በKilo ክሬዲቶችዎ ይከፈላሉ።",
+      "priceUnavailable": "ዋጋ አይገኝም"
     }
   },
   "securityAgent": {
@@ -5105,7 +5122,8 @@
     "metadataFailureProvider": "የአቅራቢ ስህተት",
     "metadataFailureTool": "የመሣሪያ ስህተት",
     "metadataStopped": "የመጨረሻው ዙር ተቆመ",
-    "metadataFailureOther": "ያልተገለጸ ስህተት"
+    "metadataFailureOther": "ያልተገለጸ ስህተት",
+    "capped": "የቅርብ ጊዜ ሪፖርቶችን በማሳየት ላይ።"
   },
   "systemSearch": {
     "couldNotOpenResult": "ይህን የፍለጋ ውጤት መክፈት አልተቻለም"
@@ -5271,6 +5289,7 @@
     "triggers": {
       "title": "ቀስቅሴዎች እና ዌብሁኮች",
       "subtitle": "የCloud Agent ሩጫዎችን ከዌብሁክ ጥሪ ወይም ከመርሐ ግብር በራስ-ሰር ያድርጉ።",
+      "capped": "የቅርብ ጊዜ ቀስቅሴዎችን በማሳየት ላይ።",
       "new": "አዲስ ቀስቅሴ",
       "create": "ቀስቅሴ ፍጠር",
       "emptyTitle": "እስካሁን ቀስቅሴዎች የሉም",
@@ -5492,7 +5511,24 @@
     "enableNewModels": "አዲስ ሞዴሎችን በነባሪ አንቃ",
     "enableNewModelsNote": "የነቃ አቅራቢ አዲስ ሞዴል እንደቀረበላቸው አባላት ወዲያውኑ መጠቀም ይችላሉ።",
     "disableNewModelsNote": "አስተዳዳሪው በሞዴሎች ትር ላይ እስኪያበሩላቸው ድረስ አዲስ ሞዴሎች ተሰናክለው ይቆያሉ። እያንዳንዱ አዲስ ሞዴል በኦዲት መዝገብ ውስጥ ይዘረዘራል።",
-    "newModelsAutoTierRefusal": "አዲስ ሞዴሎችን በነባሪ ከማሰናከል በፊት እንደ መንገድ ወይም እንደ አማራጭ የሚያገለግል ማንኛውንም የድርጅት ራስ-ሰር ደረጃ ይተኩ።"
+    "newModelsAutoTierRefusal": "አዲስ ሞዴሎችን በነባሪ ከማሰናከል በፊት እንደ መንገድ ወይም እንደ አማራጭ የሚያገለግል ማንኛውንም የድርጅት ራስ-ሰር ደረጃ ይተኩ።",
+    "providersFilteredEmpty": "ከእነዚህ ማጣሪያዎች ጋር የሚዛመዱ አቅራቢዎች የሉም።",
+    "providerFiltersTitle": "የአቅራቢ ማጣሪያዎች",
+    "providerFiltersOpen": "ማጣሪያዎች",
+    "providerFilterNoTraining": "ስልጠና የለም",
+    "providerFilterZdr": "ዜሮ የውሂብ ማቆያ (ZDR)",
+    "providerFilterReported": "የተገለጸ",
+    "providerFilterNotGuaranteed": "ዋስትና የለውም",
+    "providerFilterLocation": "ዋና መሥሪያ ቤት",
+    "providerFilterLocationEmpty": "የዋና መሥሪያ ቤት መረጃ አልተገኘም።",
+    "providerFilterChipNoTraining": "ስልጠና የለም፦ {{value}}",
+    "providerFilterChipZdr": "ZDR፦ {{value}}",
+    "providerFilterChipLocation": "ቦታ፦ {{value}}",
+    "providerFilterRemove": "{{filter}}ን ያስወግዱ",
+    "providerMetadataError": "የአቅራቢ ዝርዝሮችን መጫን አልተቻለም።",
+    "providerMetadataErrorDescription": "የፖሊሲ ባጅዎችን እና የዋና መሥሪያ ቤት ማጣሪያዎችን ለማየት እንደገና ይሞክሩ።",
+    "providerBadgeSafetyOnly": "ደህንነት ብቻ",
+    "providerBadgeByokRequired": "BYOK ያስፈልጋል"
   },
   "settingsSearch": {
     "placeholder": "የምርጫዎች ፍለጋ",
@@ -5525,7 +5561,14 @@
     "billingDateRenewsAt": "የሚታደስበት ቀን",
     "attentionPastDue": "ክፍያ መልሶ ማግኘት ከ{{date}} በፊት ያስፈልጋል።",
     "attentionPendingCancellation": "መዳረሻ እስከ {{date}} ድረስ ንቁ ሆኖ ይቆያል።",
-    "staleRefresh": "የእርስዎን የኮድ እቅዶች ማደስ አልተቻለም።"
+    "staleRefresh": "የእርስዎን የኮድ እቅዶች ማደስ አልተቻለም።",
+    "cancelDialogTitle": "{{plan}} ይሰረዝ?",
+    "cancelDialogMessage": "የ{{plan}} ምዝገባዎ እስከ {{date}} ድረስ ንቁ ሆኖ ይቆያል። በዚያን ጊዜ ክፍያ ይቆማል፣ ኪሎ የተጫነውን የ{{provider}} ቁልፍ ካልተተኩት ይሰርዘዋል፣ እና ለዚህ ምዝገባ የተሰጠውን ምስክር ወረቀት ይሽራል።",
+    "cancelAtPeriodEnd": "በወቅቱ መጨረሻ ላይ ይሰርዙ",
+    "keepSubscription": "ምዝገባውን ይያዙ",
+    "cancelled": "የኮድ እቅድ ምዝገባ በወቅቱ መጨረሻ ይሰረዛል",
+    "detailEmptyTitle": "ምዝገባ አልተገኘም",
+    "detailEmptyDescription": "ይህ የኮድ እቅድ ምዝገባ ከእንግዲህ አይገኝም።"
   },
   "ssh": {
     "title": "SSH",

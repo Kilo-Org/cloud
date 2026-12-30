@@ -1779,6 +1779,23 @@
         "disabled": "A seleção de computação não está ativada para esta organização.",
         "notOffered": "Esta alocação de computação já não é oferecida."
       }
+    },
+    "computeNotice": {
+      "fallbackTitle": "A computação selecionada não está disponível",
+      "fallbackDefaultReason": "A alocação de computação selecionada não está disponível.",
+      "fallbackRunsOnDefault": "As revisões de código são executadas na computação predefinida do Kilo.",
+      "byocTitle": "As revisões de código usam a tua computação na nuvem",
+      "byocDescription": "Cada revisão de código é executada em {{compute}}. O teu fornecedor de nuvem fatura essa computação à tua conta; os créditos do Kilo cobrem apenas a utilização do modelo.",
+      "errorTitle": "O preço do Cloud Agent não está disponível",
+      "errorDescription": "As revisões de código usam Cloud Agents. Não foi possível verificar a faturação da computação para esta conta.",
+      "policyTitle": "Computação das revisões de código",
+      "policyIncluded": "Incluído",
+      "policyRollout": "Sem custos (implementação gradual)",
+      "policyUnavailable": "Indisponível para revisões de código",
+      "paidTitle": "As revisões de código usam Cloud Agents pagos",
+      "paidDescription": "Cada revisão de código usa computação do Cloud Agent, um recurso pago.",
+      "paidUsage": "Utilização de computação: {{rate}}. Os custos de computação são cobrados nos teus créditos do Kilo, separadamente da utilização do modelo.",
+      "priceUnavailable": "Preço indisponível"
     }
   },
   "securityAgent": {
@@ -5301,7 +5318,8 @@
     "metadataFailureProvider": "erro do provedor",
     "metadataFailureTool": "erro da ferramenta",
     "metadataStopped": "A última interação foi interrompida",
-    "metadataFailureOther": "erro não especificado"
+    "metadataFailureOther": "erro não especificado",
+    "capped": "A mostrar os relatórios mais recentes."
   },
   "systemSearch": {
     "couldNotOpenResult": "Não foi possível abrir este resultado de pesquisa"
@@ -5469,6 +5487,7 @@
     "triggers": {
       "title": "Acionadores e webhooks",
       "subtitle": "Automatize execuções do Cloud Agent a partir de uma chamada de webhook ou de uma programação.",
+      "capped": "A mostrar os acionadores mais recentes.",
       "new": "Novo acionador",
       "create": "Criar acionador",
       "emptyTitle": "Ainda não há acionadores",
@@ -5690,7 +5709,24 @@
     "enableNewModels": "Ativar novos modelos por predefinição",
     "enableNewModelsNote": "Os membros podem utilizar novos modelos assim que um fornecedor ativado os disponibilizar.",
     "disableNewModelsNote": "Os novos modelos permanecem desativados até um administrador os ativar no separador Modelos. Cada novo modelo é registado no registo de auditoria.",
-    "newModelsAutoTierRefusal": "Substitua qualquer nível Organization Auto utilizado como rota ou alternativa antes de desativar os novos modelos por predefinição."
+    "newModelsAutoTierRefusal": "Substitua qualquer nível Organization Auto utilizado como rota ou alternativa antes de desativar os novos modelos por predefinição.",
+    "providersFilteredEmpty": "Nenhum fornecedor corresponde a estes filtros.",
+    "providerFiltersTitle": "Filtros de fornecedores",
+    "providerFiltersOpen": "Filtros",
+    "providerFilterNoTraining": "Sem treino",
+    "providerFilterZdr": "Retenção zero de dados (ZDR)",
+    "providerFilterReported": "Comunicado",
+    "providerFilterNotGuaranteed": "Não garantido",
+    "providerFilterLocation": "Sede",
+    "providerFilterLocationEmpty": "Não existem informações sobre a sede.",
+    "providerFilterChipNoTraining": "Sem treino: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Localização: {{value}}",
+    "providerFilterRemove": "Remover {{filter}}",
+    "providerMetadataError": "Não foi possível carregar os detalhes do fornecedor.",
+    "providerMetadataErrorDescription": "Tente novamente para ver os distintivos de política e os filtros de sede.",
+    "providerBadgeSafetyOnly": "Apenas segurança",
+    "providerBadgeByokRequired": "Requer BYOK"
   },
   "settingsSearch": {
     "placeholder": "Pesquisar nas preferências",
@@ -5723,7 +5759,14 @@
     "billingDateRenewsAt": "Renova em",
     "attentionPastDue": "É necessário regularizar o pagamento antes de {{date}}.",
     "attentionPendingCancellation": "O acesso permanece ativo até {{date}}.",
-    "staleRefresh": "Não foi possível atualizar seus Planos de Codificação."
+    "staleRefresh": "Não foi possível atualizar seus Planos de Codificação.",
+    "cancelDialogTitle": "Cancelar {{plan}}?",
+    "cancelDialogMessage": "Sua assinatura {{plan}} permanece ativa até {{date}}. Nesse momento, a cobrança é interrompida, o Kilo exclui a chave {{provider}} instalada se você não a tiver substituído, e revoga a credencial emitida para esta assinatura.",
+    "cancelAtPeriodEnd": "Cancelar no fim do período",
+    "keepSubscription": "Manter assinatura",
+    "cancelled": "A assinatura do Plano de Codificação será cancelada no fim do período",
+    "detailEmptyTitle": "Assinatura não encontrada",
+    "detailEmptyDescription": "Esta assinatura do Plano de Codificação não está mais disponível."
   },
   "ssh": {
     "title": "SSH",

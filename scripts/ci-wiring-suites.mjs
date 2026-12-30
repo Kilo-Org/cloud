@@ -104,7 +104,7 @@ export const wiringSuiteSeconds = {
   'scripts/sync-eas-secrets.test.mjs': 1,
   'scripts/preserve-kiloclaw-image.test.mjs': 1,
   'scripts/vercel-live-commit.test.mjs': 1,
-  'scripts/vercel-app-decision.test.mjs': 15,
+  'scripts/vercel-app-decision.test.mjs': 11,
   'scripts/workflow-fingerprint.test.mjs': 1,
   'scripts/main-workflow-failure.test.mjs': 1,
   'scripts/production-deploy-failure.test.mjs': 1,
@@ -112,7 +112,7 @@ export const wiringSuiteSeconds = {
   'scripts/mobile-sbom-workflow.test.mjs': 1,
   'scripts/sts-deployment-watch.test.mjs': 1,
   'scripts/wrangler-nonproduction-fence.test.mjs': 1,
-  'scripts/sts-deploy-token.test.mjs': 14,
+  'scripts/sts-deploy-token.test.mjs': 3,
   'scripts/inherit-secret-bindings.test.mjs': 3,
   'scripts/r2-temp-credentials.test.mjs': 1,
   'scripts/sts-bundle-action.test.mjs': 4,
@@ -129,12 +129,12 @@ export const wiringSuiteSeconds = {
   'scripts/ci/match-path-filters.test.mjs': 2,
   'scripts/ci/cloud-agent-plan.test.mjs': 4,
   'scripts/ci/full-inventory.test.mjs': 2,
-  'scripts/ci/full-verdict.test.mjs': 17,
+  'scripts/ci/full-verdict.test.mjs': 8,
   'scripts/ci/deploy-batch.test.mjs': 1,
   'scripts/ci/deploy-candidate.test.mjs': 1,
   'scripts/ci/deploy-reader-probe.test.mjs': 1,
   'scripts/pnpm-store-node-cache.test.mjs': 1,
-  'scripts/ci/check-cache-key.test.mjs': 17,
+  'scripts/ci/check-cache-key.test.mjs': 4,
   'scripts/ci/pack-selected-tests.test.mjs': 1,
   'scripts/ci/selected-obligations.test.mjs': 66,
   'scripts/ci/run-packed-tests.test.mjs': 3,
@@ -155,7 +155,7 @@ export const wiringSuiteParts = {
     defaultSeconds: 0.5,
   },
   'scripts/deployment-workflows.test.mjs': {
-    parts: 4,
+    parts: 8,
     // The harness runs tests on a worker pool, so part weights approximate
     // measured test seconds divided by the runner's four worker slots.
     defaultSeconds: 0.25,
@@ -219,6 +219,15 @@ export const wiringSuiteParts = {
       'scanCommitRange deepens both endpoints for an unmerged branch': 2,
     },
   },
+  'scripts/vercel-app-decision.test.mjs': {
+    parts: 4,
+    defaultSeconds: 0.3,
+    testSeconds: {
+      'a config/env change stages only the Vercel app whose resolved production vars changed': 5,
+      'a GitHub-only manifest change without Vercel targets stages neither Vercel app': 2,
+      'removing a Vercel env var changes the target digest and stages only that app': 2,
+    },
+  },
 };
 
 const suiteEntries = wiringSuites.map(file => ({
@@ -244,7 +253,7 @@ export const wiringExtras = [
   },
 ];
 
-export const WIRING_SHARD_COUNT = 8;
+export const WIRING_SHARD_COUNT = 12;
 
 export const wiringShardCommand = 'node scripts/ci-wiring-suites.mjs --shard "$SHARD"';
 

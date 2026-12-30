@@ -1,5 +1,6 @@
 import {
   CODE_REVIEW_PLATFORM_CAPABILITIES,
+  createCodeReviewConfigDefaults,
   type CodeReviewPlatform,
   type GateThreshold,
   type RepositoryExcludedBaseBranchesInput,
@@ -72,26 +73,12 @@ export function buildDefaultReviewConfig<TScope extends ReviewConfigScope>(
   const capabilities = CODE_REVIEW_PLATFORM_CAPABILITIES[platform];
   return {
     isEnabled: false,
-    reviewStyle: 'balanced',
-    focusAreas: [],
-    customInstructions: null,
-    modelSlug: PRIMARY_DEFAULT_MODEL,
-    thinkingEffort: null,
-    gateThreshold: 'off',
+    ...createCodeReviewConfigDefaults<RepositoryIdForScope<TScope>>(PRIMARY_DEFAULT_MODEL),
     repositorySelectionMode: capabilities.selectionModePicker ? 'all' : 'selected',
-    selectedRepositoryIds: [],
     manuallyAddedRepositories: [],
-    repositoryModelOverrides: [],
-    excludedBaseBranches: [],
-    repositoryExcludedBaseBranches: [],
     council: null,
     councilEnabledRepositoryIds: [],
-    disableReviewMd: true,
-    reviewGuidelineSourceRepositories: [],
-    skipBotPullRequests: true,
-    autoResolveFixedThreads: false,
     reviewMemoryEnabled: false,
-    sandboxAllocation: null,
     actionRequired: null,
   } as ReviewConfigWire<TScope>;
 }

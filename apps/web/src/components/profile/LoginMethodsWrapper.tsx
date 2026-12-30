@@ -12,7 +12,7 @@ import { X } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AccountLinkedSuccessHeader } from './AccountLinkedSuccessHeader';
-import { AuthProviderIdSchema, getProviderById } from '@/lib/auth/provider-metadata';
+import { parseConnectedAccountsCallback } from '@/lib/auth/connected-accounts-callback';
 import { CardLoadFailure } from '@/components/CardLoadFailure';
 import { DiscordGuildStatus } from './DiscordGuildStatus';
 import type { SignInMethodChallenge } from './SignInMethodCodeDialog';
@@ -62,17 +62,18 @@ export function LoginMethodsWrapper({
   );
 
   useEffect(() => {
-    const error = searchParams.get('error');
-    const linked = AuthProviderIdSchema.safeParse(searchParams.get('linked'));
-    if (error) {
-      setErrorMessage(error);
+    const callback = parseConnectedAccountsCallback({
+      linked: searchParams.get('linked'),
+      error: searchParams.get('error'),
+    });
+    if (callback.kind === 'failure') {
+      setErrorMessage(callback.error);
       const url = new URL(window.location.href);
       url.searchParams.delete('error');
       window.history.replaceState({}, '', url.toString());
-    } else if (linked.success) {
-      const providerName = getProviderById(linked.data).name;
-      setSuccessMessage(`${providerName} account linked successfully!`);
-      setLinkedProviderName(providerName);
+    } else if (callback.kind === 'success') {
+      setSuccessMessage(`${callback.providerName} account linked successfully!`);
+      setLinkedProviderName(callback.providerName);
       const url = new URL(window.location.href);
       url.searchParams.delete('linked');
       window.history.replaceState({}, '', url.toString());

@@ -29,6 +29,8 @@ import { formatModelRefName, formatShortModelName } from '@/lib/format-model-nam
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 
+import { isComputeRunActive } from '@kilocode/app-shared/cloud-agent';
+
 import { SessionComputeRuns } from './SessionComputeRuns';
 import { useHideSessionDollarValues } from './session-dollar-visibility';
 
@@ -100,11 +102,11 @@ export function SessionInfoDialog({
           ) {
             return false;
           }
-          if (sessionActive) return 15_000;
+          if (sessionActive) return 60_000;
           const charges = query.state.data;
           if (!charges) return false;
-          const hasActiveRun = charges.runs.some(run => run.running || run.stoppedAt === null);
-          return hasActiveRun ? 15_000 : false;
+          const hasActiveRun = charges.runs.some(isComputeRunActive);
+          return hasActiveRun ? 60_000 : false;
         },
         retry: shouldRetryFailureQuery,
       }

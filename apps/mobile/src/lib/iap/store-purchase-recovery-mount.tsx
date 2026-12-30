@@ -95,6 +95,7 @@ export function StorePurchaseRecoveryMount(): null {
     await Promise.all([
       queryClient.invalidateQueries(trpc.user.getContextBalance.pathFilter()),
       queryClient.invalidateQueries(trpc.user.getCreditBlocks.pathFilter()),
+      queryClient.invalidateQueries(trpc.user.getCreditSummary.pathFilter()),
     ]);
   }, [queryClient, trpc]);
 

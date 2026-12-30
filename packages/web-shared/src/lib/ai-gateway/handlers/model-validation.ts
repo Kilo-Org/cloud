@@ -13,8 +13,12 @@ import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-l
 import { customRouterModelId, isCustomRouterModelId } from '@kilocode/auto-routing-contracts';
 import { listUsableCustomRouters } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 import { isUnreadableOrganizationError, organizationMemberCatalog } from './organization-catalog';
-import { tagPersonalByokAvailability } from './personal-catalog';
+import { tagPersonalByokAvailability, type PersonalCatalogSharedReads } from './personal-catalog';
+import type { OrganizationCatalogSharedReads } from '@kilocode/web-shared/lib/organizations/organization-models';
 import { withoutUnservableByokOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/catalog-visibility';
+
+export type ModelValidationSharedReads = OrganizationCatalogSharedReads &
+  PersonalCatalogSharedReads;
 
 /**
  * Answers from the member-effective organization catalog, the same catalog the
@@ -30,6 +34,7 @@ async function availableForOrganizationMember(params: {
   fromDb?: typeof readDb;
   requireCustomRouterLookup?: boolean;
   organizationBot?: boolean;
+  sharedReads?: ModelValidationSharedReads;
 }) {
   try {
     const catalog = await organizationMemberCatalog({
@@ -39,6 +44,7 @@ async function availableForOrganizationMember(params: {
       endpoint: 'openrouter/models/validate',
       organizationBot: params.organizationBot === true,
       ...(params.fromDb && { fromDb: params.fromDb }),
+      ...(params.sharedReads && { sharedReads: params.sharedReads }),
       ...(params.requireCustomRouterLookup &&
         isCustomRouterModelId(params.modelId) && { requireCustomRouterLookup: true }),
     });
@@ -62,8 +68,9 @@ export async function isGatewayModelAvailable(params: {
   payer?: { kiloUserId: string; organizationId: string | null; organizationBot?: boolean };
   fromDb?: typeof readDb;
   requireCustomRouterLookup?: boolean;
+  sharedReads?: ModelValidationSharedReads;
 }): Promise<boolean> {
-  const { modelId, countryCode, payer, fromDb } = params;
+  const { modelId, countryCode, payer, fromDb, sharedReads } = params;
   if (payer?.organizationId) {
     return availableForOrganizationMember({
       organizationId: payer.organizationId,
@@ -73,6 +80,7 @@ export async function isGatewayModelAvailable(params: {
       fromDb,
       organizationBot: payer.organizationBot === true,
       ...(params.requireCustomRouterLookup && { requireCustomRouterLookup: true }),
+      ...(sharedReads && { sharedReads }),
     });
   }
 
@@ -85,10 +93,21 @@ export async function isGatewayModelAvailable(params: {
   const matches = models.data.filter(model => model.id === modelId);
   if ((await withoutUnservableByokOnlyModels(matches)).length > 0) return true;
   if (payer && matches.length > 0) {
-    const tagged = await tagPersonalByokAvailability(payer.kiloUserId, matches);
+    const tagged = sharedReads
+      ? await tagPersonalByokAvailability(payer.kiloUserId, matches, undefined, sharedReads)
+      : await tagPersonalByokAvailability(payer.kiloUserId, matches);
     if (tagged.some(model => model.hasUserByokAvailable)) return true;
   }
-  const byokModels = payer ? await getDirectByokModelsForUser(payer.kiloUserId) : [];
+  const byokModels = await (async () => {
+    if (!payer) return [];
+    if (sharedReads?.loadEnabledByokProviders && sharedReads.loadDirectByokModels) {
+      const loadEnabled = sharedReads.loadEnabledByokProviders.bind(sharedReads);
+      const loadModels = sharedReads.loadDirectByokModels.bind(sharedReads);
+      const keys = await loadEnabled({ type: 'user', id: payer.kiloUserId });
+      return loadModels(keys);
+    }
+    return getDirectByokModelsForUser(payer.kiloUserId);
+  })();
   const customRouters =
     payer && isCustomRouterModelId(modelId)
       ? await listUsableCustomRouters({ userId: payer.kiloUserId, organizationId: null })

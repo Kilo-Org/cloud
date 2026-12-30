@@ -491,6 +491,22 @@ function changeValue(element: HTMLInputElement | HTMLTextAreaElement, value: str
   });
 }
 
+function setCheckbox(element: HTMLInputElement, checked: boolean) {
+  act(() => {
+    const reactPropsKey = Object.keys(element).find(key => key.startsWith('__reactProps'));
+    const reactProps = reactPropsKey
+      ? (
+          element as unknown as Record<
+            string,
+            { onChange?: (event: { target: { checked: boolean } }) => void }
+          >
+        )[reactPropsKey]
+      : undefined;
+    if (!reactProps?.onChange) throw new Error('checkbox change handler missing');
+    reactProps.onChange({ target: { checked } });
+  });
+}
+
 function expectSubmittedVariantToBeOmitted(onSubmit: jest.Mock<TriggerFormProps['onSubmit']>) {
   const [submission] = onSubmit.mock.calls.at(-1) ?? [];
   if (!submission) throw new Error('form submission missing');
@@ -726,6 +742,103 @@ describe('TriggerForm variants', () => {
     expect(container.querySelector<HTMLInputElement>('#customAgentSlug')?.value).toBe('reviewer-2');
     submit(container);
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ mode: 'reviewer-2' }));
+  });
+
+  it('preserves in-progress edits, secret, and body schema when initialData is recreated with identical values', () => {
+    const schemaA = { type: 'object', properties: { a: { type: 'string' } } };
+    const schemaB = { type: 'object', properties: { b: { type: 'number' } } };
+    const { container, allProps, onSubmit } = render({
+      initialData: {
+        ...initialData(),
+        webhookAuthConfigured: true,
+        webhookAuthHeader: 'x-webhook-secret',
+        bodySchema: schemaA,
+      },
+    });
+
+    const prompt = container.querySelector<HTMLTextAreaElement>('#promptTemplate');
+    if (!prompt) throw new Error('prompt template missing');
+    changeValue(prompt, 'Edited prompt');
+
+    const secret = container.querySelector<HTMLInputElement>('#webhookAuthSecret');
+    if (!secret) throw new Error('webhook secret missing');
+    changeValue(secret, 'super-secret-value-123');
+
+    const textarea = container.querySelector<HTMLTextAreaElement>('#bodySchema');
+    if (!textarea) throw new Error('body schema textarea missing');
+    changeValue(textarea, JSON.stringify(schemaB));
+
+    act(() =>
+      root?.render(
+        createElement(TriggerForm, {
+          ...allProps,
+          initialData: {
+            ...initialData(),
+            webhookAuthConfigured: true,
+            webhookAuthHeader: 'x-webhook-secret',
+            bodySchema: { type: 'object', properties: { a: { type: 'string' } } },
+          },
+        })
+      )
+    );
+
+    expect(container.querySelector<HTMLTextAreaElement>('#promptTemplate')?.value).toBe(
+      'Edited prompt'
+    );
+    expect(container.querySelector<HTMLInputElement>('#webhookAuthSecret')?.value).toBe(
+      'super-secret-value-123'
+    );
+    expect(container.querySelector<HTMLTextAreaElement>('#bodySchema')?.value).toBe(
+      JSON.stringify(schemaB)
+    );
+
+    submit(container);
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        promptTemplate: 'Edited prompt',
+        webhookAuth: {
+          enabled: true,
+          header: 'x-webhook-secret',
+          secret: 'super-secret-value-123',
+        },
+        bodySchema: schemaB,
+      })
+    );
+  });
+
+  it('resets body schema edits on a real initialData change even when bodySchema stays null', () => {
+    const { container, allProps, onSubmit } = render({
+      initialData: { ...initialData(), bodySchema: null },
+    });
+    const checkbox = container.querySelector<HTMLInputElement>('#bodyValidationEnabled');
+    if (!checkbox) throw new Error('body validation checkbox missing');
+    setCheckbox(checkbox, true);
+
+    const textarea = container.querySelector<HTMLTextAreaElement>('#bodySchema');
+    if (!textarea) throw new Error('body schema textarea missing');
+    changeValue(
+      textarea,
+      JSON.stringify({ type: 'object', properties: { b: { type: 'number' } } })
+    );
+
+    act(() =>
+      root?.render(
+        createElement(TriggerForm, {
+          ...allProps,
+          initialData: {
+            ...initialData(),
+            promptTemplate: 'Changed from server',
+            bodySchema: null,
+          },
+        })
+      )
+    );
+
+    expect(container.querySelector('#bodySchema')).toBeNull();
+    submit(container);
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ bodySchema: null, promptTemplate: 'Changed from server' })
+    );
   });
 
   it('does not offer creator mode for personal triggers', () => {

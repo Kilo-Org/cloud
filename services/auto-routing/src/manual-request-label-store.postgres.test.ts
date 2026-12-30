@@ -1013,13 +1013,17 @@ describe('manual request label store', () => {
     'does not count another backend waiting on a %s lock as the awaited waiter',
     async waitEvent => {
       const holder = await client.pool.connect();
+      let holderPid: number | undefined;
       let bystander: PoolClient | undefined;
+      let bystanderPid: number | undefined;
       let bystanderWait: Promise<unknown> | undefined;
+      const cleanupErrors: unknown[] = [];
+      let testFailed = false;
       try {
         bystander = await client.pool.connect();
         const userId = await newUser();
-        const holderPid = await backendPid(holder);
-        const bystanderPid = await backendPid(bystander);
+        holderPid = await backendPid(holder);
+        bystanderPid = await backendPid(bystander);
         await holder.query('BEGIN');
         await bystander.query('BEGIN');
         if (waitEvent === 'advisory') {
@@ -1046,10 +1050,27 @@ describe('manual request label store', () => {
         } finally {
           idle.release();
         }
+      } catch (error) {
+        testFailed = true;
+        throw error;
       } finally {
-        holder.release(true);
+        try {
+          await rollbackAndRelease(holder, holderPid);
+        } catch (error) {
+          cleanupErrors.push(error);
+        }
         await settle(bystanderWait);
-        bystander?.release(true);
+        try {
+          await rollbackAndRelease(bystander, bystanderPid);
+        } catch (error) {
+          cleanupErrors.push(error);
+        }
+        if (testFailed && cleanupErrors.length > 0) {
+          console.error('lock-test cleanup error after primary failure:', cleanupErrors[0]);
+        }
+      }
+      if (cleanupErrors.length > 0) {
+        throw cleanupErrors[0];
       }
     }
   );
@@ -1130,6 +1151,45 @@ async function withConnection(
   } finally {
     connection?.release(failed);
     await cleanup();
+  }
+}
+
+/**
+ * Ends any open transaction synchronously before releasing back to the pool. If ROLLBACK fails,
+ * destroys the connection and waits for Postgres to exit its backend so subsequent
+ * pg_stat_activity checks cannot observe an async TCP teardown still in `idle in transaction`.
+ */
+async function rollbackAndRelease(connection: PoolClient | undefined, pid: number | undefined) {
+  if (!connection) return;
+  let rolledBack = false;
+  try {
+    await connection.query('ROLLBACK');
+    rolledBack = true;
+  } catch {
+    // Destroy below so Postgres tears down the session and releases any locks.
+  }
+  connection.release(!rolledBack);
+  if (!rolledBack && pid !== undefined) {
+    await waitForBackendExit(pid);
+  }
+}
+
+async function waitForBackendExit(pid: number, timeoutMs = WAIT_TIMEOUT_MS) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const { rows } = await client.db.execute<{ active: boolean }>(sql`
+      SELECT EXISTS (
+        SELECT 1
+        FROM pg_stat_activity
+        WHERE pid = ${pid}
+          AND datname = current_database()
+      ) AS active
+    `);
+    if (!rows[0]?.active) return;
+    if (Date.now() >= deadline) {
+      throw new Error(`backend ${pid} remained in pg_stat_activity after connection destroy`);
+    }
+    await new Promise(resolve => setTimeout(resolve, WAIT_POLL_MS));
   }
 }
 

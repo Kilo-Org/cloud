@@ -6,7 +6,10 @@ import { captureException } from '@sentry/nextjs';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { stsSecretReadFailureReason } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
-import { getProfileOrganizations } from '@kilocode/web-shared/lib/organizations/organizations';
+import {
+  profileOrganizationsFromRows,
+  readProfileOrganizationRows,
+} from '@kilocode/web-shared/lib/organizations/organizations';
 import { resolveEffectiveOrganizationSsoPolicies } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   admitsSsoPolicy,
@@ -30,8 +33,8 @@ import { PAGES_AUTH_STATE_PATTERN, verifyPagesAuthCode } from '@/lib/pages-auth/
 import { verifyPagesUtsToken } from '@/lib/pages-auth/pages-auth-uts';
 import { pagesDirectoryCapabilities } from '@/lib/pages-auth/pages-directory';
 import {
-  EMPTY_PAGES_AUTH_QUOTA_SIGNALS,
-  loadPagesAuthQuotaSignals,
+  loadHasActiveKiloPass,
+  paidOrganizationIdsFromProfileRows,
   resolvePagesAuthPageLimit,
 } from '@/lib/pages-auth/pages-auth-quota';
 import {
@@ -347,12 +350,18 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
   const userMs = Math.max(0, Math.round(performance.now() - userStartedAt));
 
   const profileStartedAt = performance.now();
-  const [organizations, providers, quarantine, quotaSignals] = await Promise.all([
-    getProfileOrganizations(user.id, { excludeAccessBlocked: true }),
+  const [profileRows, providers, quarantine, hasActiveKiloPass] = await Promise.all([
+    readProfileOrganizationRows(user.id, { excludeAccessBlocked: true }),
     getUserAuthProviders(user.id),
     readAccountMailboxProofQuarantine(user.id),
-    loadPagesAuthQuotaSignals(user.id).catch(() => EMPTY_PAGES_AUTH_QUOTA_SIGNALS),
+    loadHasActiveKiloPass(user.id).catch(() => false),
   ]);
+  const now = new Date();
+  const organizations = profileOrganizationsFromRows(
+    profileRows,
+    { excludeAccessBlocked: true },
+    now
+  );
   const profileMs = Math.max(0, Math.round(performance.now() - profileStartedAt));
   const ssoStartedAt = performance.now();
   let ssoPolicies = new Map<string, EffectiveOrganizationSsoPolicy>();
@@ -372,10 +381,14 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
     const policy = ssoPolicies.get(organization.id.toLowerCase());
     return policy !== undefined && admitsSsoPolicy(policy, proof);
   });
+  const paidOrganizationIds =
+    admittedOrganizations.length === 0
+      ? new Set<string>()
+      : paidOrganizationIdsFromProfileRows(profileRows, now);
   const pageLimit = resolvePagesAuthPageLimit({
     admittedOrganizations,
     ssoPolicies,
-    signals: quotaSignals,
+    signals: { hasActiveKiloPass, paidOrganizationIds },
   });
   const verified =
     !quarantine.quarantined &&

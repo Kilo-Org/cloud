@@ -144,13 +144,15 @@ export function personalUsageQueryInputs(args: PersonalUsageQueryInputArgs) {
   return {
     dashboard: {
       ...common,
+      metric: args.chartMetric,
+      splitBy,
+      tableGroupBy,
+      tableLimit: USAGE_BREAKDOWN_LIMITS.table,
       includeUserBreakdown: false,
       featureLimit: USAGE_BREAKDOWN_LIMITS.feature,
       modelLimit: USAGE_BREAKDOWN_LIMITS.model,
       projectLimit: USAGE_BREAKDOWN_LIMITS.project,
       userLimit: USAGE_BREAKDOWN_LIMITS.user,
     },
-    timeseries: { ...common, metric: args.chartMetric, splitBy },
-    table: { ...common, groupBy: tableGroupBy, limit: USAGE_BREAKDOWN_LIMITS.table },
   };
 }

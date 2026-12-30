@@ -159,6 +159,7 @@ it('loads logs by request and trigger in the organization scope without sharing 
     triggerId: 'trigger',
     requestId: 'request',
     organizationId: 'org',
+    errorsOnly: true,
   });
   expect(mockAdminOptions).not.toHaveBeenCalled();
 });
@@ -170,12 +171,18 @@ it('uses the separately authorized admin endpoint', () => {
     requestId: 'request',
     scope: 'user',
     userId: 'owner',
+    errorsOnly: true,
   });
   expect(mockPersonalOptions).not.toHaveBeenCalled();
 });
 
 it('reads the cached cursor from the query cache and merges incremental deltas', async () => {
-  const baseInput = { triggerId: 'trigger', requestId: 'request', organizationId: 'org' };
+  const baseInput = {
+    triggerId: 'trigger',
+    requestId: 'request',
+    organizationId: 'org',
+    errorsOnly: true,
+  };
   const messages = [storedMessage('m1', 'one'), storedMessage('m2', 'two')];
   const logs = [logEntry('one'), logEntry('two')];
   const initial = applyWebhookRequestLogsCursor(logsSnapshot(messages, logs));
@@ -237,7 +244,12 @@ it('reads the cached cursor from the query cache and merges incremental deltas',
 });
 
 it('does not send a stale cursor after the cached snapshot is evicted', async () => {
-  const baseInput = { triggerId: 'trigger', requestId: 'request', organizationId: 'org' };
+  const baseInput = {
+    triggerId: 'trigger',
+    requestId: 'request',
+    organizationId: 'org',
+    errorsOnly: true,
+  };
   const initial = applyWebhookRequestLogsCursor(
     logsSnapshot([storedMessage('m1', 'one'), storedMessage('m2', 'two')], [logEntry('one')])
   );
@@ -270,7 +282,12 @@ it('does not send a stale cursor after the cached snapshot is evicted', async ()
 });
 
 it('refetches a full snapshot when an incremental delta cannot be merged', async () => {
-  const baseInput = { triggerId: 'trigger', requestId: 'request', organizationId: 'org' };
+  const baseInput = {
+    triggerId: 'trigger',
+    requestId: 'request',
+    organizationId: 'org',
+    errorsOnly: true,
+  };
   const messages = [storedMessage('m1', 'one'), storedMessage('m2', 'two')];
   const logs = [logEntry('one'), logEntry('two')];
   const initial = applyWebhookRequestLogsCursor(logsSnapshot(messages, logs));
@@ -305,6 +322,7 @@ it('reads the cursor for the admin endpoint from its own cached snapshot', async
     requestId: 'request',
     scope: 'organization',
     organizationId: 'org',
+    errorsOnly: true,
   };
   const messages = [storedMessage('m1', 'one')];
   const logs = [logEntry('one')];

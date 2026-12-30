@@ -1,3 +1,4 @@
+import { AWS_SETUP_UNAVAILABLE_CODE } from '@kilocode/app-shared/cloud-agent-error';
 import { readTrpcErrorEnvelopeField } from '@kilocode/app-shared/control-plane';
 import {
   awsAccessPortalLink,
@@ -62,7 +63,7 @@ export function draftStep(input: {
  * stops the poll and shows its message.
  */
 export function isRetryableCheckFailure(error: unknown): boolean {
-  return readTrpcErrorEnvelopeField(error, 'upstreamCode') === 'byoc_aws_setup_unavailable';
+  return readTrpcErrorEnvelopeField(error, 'upstreamCode') === AWS_SETUP_UNAVAILABLE_CODE;
 }
 
 /** Portal sign-in needs the portal URL and role name that build the console shortcut. */

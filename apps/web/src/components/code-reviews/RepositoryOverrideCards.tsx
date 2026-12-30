@@ -16,7 +16,7 @@ import {
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
-import { thinkingEffortLabel } from '@/lib/code-reviews/core/model-variants';
+import { getModelVariants, thinkingEffortLabel } from '@/lib/code-reviews/core/model-variants';
 import { repositoryIdKey, type RepositoryId } from '@/lib/code-reviews/core/repository-id';
 import type {
   RepositoryModelOverrideValue,
@@ -249,7 +249,7 @@ function RepositoryOverrideCardItemImpl({
 }: RepositoryOverrideCardItemProps) {
   const override = card.override;
   const overrideVariants = useMemo(
-    () => models.find(model => model.id === override?.modelSlug)?.variants ?? [],
+    () => getModelVariants(models, override?.modelSlug),
     [models, override?.modelSlug]
   );
   const councilControlId = `council-${repositoryIdKey(card.repositoryId)}`;

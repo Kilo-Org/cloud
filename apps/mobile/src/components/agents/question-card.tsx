@@ -109,6 +109,10 @@ export function QuestionCard({
   // Derived from the custom text ref so Send and the progress line follow every
   // keystroke without the ref itself being read during render.
   const [customHasText, setCustomHasText] = useState<Record<number, boolean>>({});
+  // Mirrors customHasText synchronously so a keystroke can tell whether the
+  // presence changed without waiting for React to re-render (and without
+  // scheduling a no-op update that would still commit the card).
+  const customHasTextRef = useRef<Record<number, boolean>>({});
   // Bumped when a transition drops the custom answer, so the uncontrolled field
   // remounts empty. Typing never bumps it, so focus survives an edit.
   const [customReset, setCustomReset] = useState<Record<number, number>>({});
@@ -116,6 +120,19 @@ export function QuestionCard({
   // uncontrolled, so the value only paints at mount; the seed rides the key
   // above to remount it with this default.
   const [customSeed, setCustomSeed] = useState<Record<number, string>>({});
+
+  function updateCustomHasText(index: number, hasText: boolean): boolean {
+    const previous = customHasTextRef.current[index] ?? false;
+    if (previous === hasText) {
+      return false;
+    }
+    customHasTextRef.current[index] = hasText;
+    setCustomHasText(prev => {
+      const latest = prev[index] ?? false;
+      return latest === hasText ? prev : { ...prev, [index]: hasText };
+    });
+    return true;
+  }
 
   // Accessibility presentation is derived from the shared FSM so the
   // selection logic and CTA flags stay covered by pure-logic tests.
@@ -165,7 +182,7 @@ export function QuestionCard({
     }
     appliedInitialAnswer.current = text;
     customInputs.current[0] = text;
-    setCustomHasText(prev => ({ ...prev, 0: true }));
+    updateCustomHasText(0, true);
     setCustomSeed(prev => ({ ...prev, 0: text }));
     setCustomReset(prev => ({ ...prev, 0: (prev[0] ?? 0) + 1 }));
     if (first.multiple) {
@@ -183,7 +200,7 @@ export function QuestionCard({
 
   function clearCustomAnswer(index: number) {
     customInputs.current[index] = '';
-    setCustomHasText(prev => ({ ...prev, [index]: false }));
+    updateCustomHasText(index, false);
     setCustomSeed(prev => ({ ...prev, [index]: '' }));
     setCustomReset(prev => ({ ...prev, [index]: (prev[index] ?? 0) + 1 }));
   }
@@ -211,20 +228,26 @@ export function QuestionCard({
   function handleCustomTextChange(questionIndex: number, text: string) {
     customInputs.current[questionIndex] = text;
     const hasText = text.trim().length > 0;
-    setCustomHasText(prev => ({ ...prev, [questionIndex]: hasText }));
     // Typing selects the custom answer; clearing the text unchecks it so it
-    // never reads as selected with no content.
-    if (questions[questionIndex]?.multiple) {
-      setMultiAnswers(prev => ({
-        ...prev,
-        [questionIndex]: typeMultiCustom(prev[questionIndex] ?? MULTI_NONE, hasText),
-      }));
+    // never reads as selected with no content. Only a change in trimmed-text
+    // presence can alter the selection, so leave state untouched otherwise and
+    // a keystroke cannot commit the card.
+    if (!updateCustomHasText(questionIndex, hasText)) {
       return;
     }
-    setSingleAnswers(prev => ({
-      ...prev,
-      [questionIndex]: typeSingleCustom(prev[questionIndex] ?? SINGLE_NONE, hasText),
-    }));
+    if (questions[questionIndex]?.multiple) {
+      setMultiAnswers(prev => {
+        const latest = prev[questionIndex] ?? MULTI_NONE;
+        const next = typeMultiCustom(latest, hasText);
+        return next === latest ? prev : { ...prev, [questionIndex]: next };
+      });
+      return;
+    }
+    setSingleAnswers(prev => {
+      const latest = prev[questionIndex] ?? SINGLE_NONE;
+      const next = typeSingleCustom(latest, hasText);
+      return next === latest ? prev : { ...prev, [questionIndex]: next };
+    });
   }
 
   function buildAnswers(): string[][] {

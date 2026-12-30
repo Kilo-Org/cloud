@@ -76,7 +76,10 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
   const [accountTouched, setAccountTouched] = useState(false);
   const [signInMode, setSignInMode] = useState<AwsSignInMode | null>(null);
   const [signInSubmitted, setSignInSubmitted] = useState(false);
-  const [step, setStep] = useState<AwsSetupStep | null>(null);
+  const [stepSelection, setStepSelection] = useState<{
+    step: AwsSetupStep;
+    generation: string;
+  } | null>(null);
   const [discardOpen, setDiscardOpen] = useState(false);
   const [disconnectOpen, setDisconnectOpen] = useState(false);
   const queryClient = useQueryClient();
@@ -85,6 +88,7 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
   const draft = status?.state === 'pending' ? status : null;
   const pending = draft !== null;
   const draftGeneration = draft?.generation ?? null;
+  const step = stepSelection?.generation === draftGeneration ? stepSelection.step : null;
   // A background poll of a pending draft must not disable the setup controls every 15 seconds.
   const busy =
     data.prepare.isPending ||
@@ -297,10 +301,10 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
   ]);
 
   function selectStep(next: AwsSetupStep) {
-    if (!pending) return;
+    if (draftGeneration === null) return;
     const target = stepAfterNavigation(next, { mode: signInMode, portal });
     if (next === 3 && target === 2) setSignInSubmitted(true);
-    setStep(target);
+    setStepSelection({ step: target, generation: draftGeneration });
   }
 
   async function prepare(event: FormEvent) {
@@ -310,7 +314,6 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
     try {
       // The pending draft fetches its launch link by itself.
       await data.prepare.mutateAsync(accountId.trim());
-      setStep(2);
     } catch {
       /* The mutation displays the fixed server error. */
     }
@@ -319,16 +322,11 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
   function continueToLaunch() {
     setSignInSubmitted(true);
     if (!canContinueToLaunch({ mode: signInMode, portal })) return;
-    setStep(3);
+    selectStep(3);
   }
 
-  function launchStack() {
-    setStep(4);
-    checkAgain();
-  }
-
-  function retryCheck() {
-    setStep(4);
+  function enterConnect() {
+    selectStep(4);
     checkAgain();
   }
 
@@ -485,8 +483,8 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
                     instructionsFailed={data.instructions.isError}
                     instructionsPending={data.instructions.isPending}
                     busy={busy}
-                    onLaunch={launchStack}
-                    onCreatedStack={launchStack}
+                    onLaunch={enterConnect}
+                    onCreatedStack={enterConnect}
                     onRetry={() => data.instructions.mutate()}
                   />
                 )}
@@ -499,7 +497,7 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
                     pollExpired={pollExpired}
                     errorMessage={validateError?.message}
                     busy={busy}
-                    onCheckAgain={retryCheck}
+                    onCheckAgain={enterConnect}
                     onReopenLaunch={() => selectStep(3)}
                     onDiscard={() => setDiscardOpen(true)}
                   />

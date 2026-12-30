@@ -265,9 +265,13 @@ describe('sandbox v1 admission and previews without chats', () => {
           return { ok: true };
         });
         const watch = watchBackground(state);
+        let alarm: Promise<void> | undefined;
         try {
           await state.storage.deleteAlarm();
-          const alarm = instance.alarm();
+          alarm = instance.alarm();
+          // Attach a rejection observer so an assertion failure before
+          // `await alarm` never leaves an unhandled rejection.
+          void alarm.catch(() => {});
           for (let index = 0; index < 50 && !admissionStarted; index += 1) {
             await vi.advanceTimersByTimeAsync(0);
           }
@@ -276,6 +280,8 @@ describe('sandbox v1 admission and previews without chats', () => {
           await alarm;
           await watch.settled('some');
         } finally {
+          await vi.advanceTimersByTimeAsync(10_000).catch(() => {});
+          await alarm?.catch(() => {});
           watch.stop();
         }
       } finally {

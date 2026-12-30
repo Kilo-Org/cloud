@@ -41,33 +41,53 @@ import {
 } from '@kilocode/worker-utils/account-access';
 
 /**
- * Durably enqueues the bouncer `charge.attempted` for an org auto-top-up setup checkout. Callers
- * await it: the enqueue is a database insert (no bouncer HTTP), so it stays cheap, and a DB error
- * propagates instead of being floated.
+ * Durably enqueues the bouncer `charge.attempted` for an org auto-top-up setup checkout, then
+ * creates the Stripe checkout session. The enqueue is awaited before checkout creation: it is a
+ * database insert (no bouncer HTTP), so it stays cheap, and a DB error propagates before a
+ * session is created instead of being floated.
  */
-async function reportOrgAutoTopUpAttempt(params: {
+async function startOrgAutoTopUpSetupCheckout(params: {
   organizationId: string;
   userId: string;
+  stripeCustomerId: string;
   amountCents: number;
+  thresholdCents: number;
   ip?: string | null;
   headers?: Headers;
   payerFamily: OrganizationPayerFamily | null;
-}): Promise<void> {
-  if (!params.payerFamily) {
-    return;
+}): Promise<string> {
+  if (params.payerFamily) {
+    await reportChargeAttempted({
+      flow: 'auto_topup',
+      userId: params.userId,
+      orgId: params.organizationId,
+      amountCents: params.amountCents,
+      accountCreatedAt: params.payerFamily.payerRootCreatedAt,
+      accountUsedMicrodollars: params.payerFamily.payerMicrodollarsUsed,
+      ip: params.ip,
+      ipCountry: ipCountryFromHeaders(params.headers),
+      ja4: ja4FromHeaders(params.headers),
+      payerFamily: params.payerFamily,
+    });
   }
-  await reportChargeAttempted({
-    flow: 'auto_topup',
-    userId: params.userId,
-    orgId: params.organizationId,
-    amountCents: params.amountCents,
-    accountCreatedAt: params.payerFamily.payerRootCreatedAt,
-    accountUsedMicrodollars: params.payerFamily.payerMicrodollarsUsed,
-    ip: params.ip,
-    ipCountry: ipCountryFromHeaders(params.headers),
-    ja4: ja4FromHeaders(params.headers),
-    payerFamily: params.payerFamily,
-  });
+
+  const redirectUrl = await createOrgAutoTopUpSetupCheckoutSession(
+    params.userId,
+    params.organizationId,
+    params.stripeCustomerId,
+    params.amountCents,
+    params.thresholdCents,
+    params.payerFamily
+  );
+
+  if (!redirectUrl) {
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Failed to create checkout session',
+    });
+  }
+
+  return redirectUrl;
 }
 
 function assertValidSettings(amountCents: number, thresholdCents: number): void {
@@ -248,30 +268,16 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
             { payerFamily }
           );
 
-          await reportOrgAutoTopUpAttempt({
+          const redirectUrl = await startOrgAutoTopUpSetupCheckout({
             organizationId,
             userId: ctx.user.id,
+            stripeCustomerId,
             amountCents: selectedAmount,
+            thresholdCents: selectedThreshold,
             ip: ctx.ip,
             headers: ctx.headersList,
             payerFamily,
           });
-
-          const redirectUrl = await createOrgAutoTopUpSetupCheckoutSession(
-            ctx.user.id,
-            organizationId,
-            stripeCustomerId,
-            selectedAmount,
-            selectedThreshold,
-            payerFamily
-          );
-
-          if (!redirectUrl) {
-            throw new TRPCError({
-              code: 'INTERNAL_SERVER_ERROR',
-              message: 'Failed to create checkout session',
-            });
-          }
 
           return { enabled: false, redirectUrl } as const;
         }
@@ -324,30 +330,16 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
         payerFamily,
       });
 
-      await reportOrgAutoTopUpAttempt({
+      const redirectUrl = await startOrgAutoTopUpSetupCheckout({
         organizationId,
         userId: ctx.user.id,
+        stripeCustomerId,
         amountCents: selectedAmount,
+        thresholdCents: selectedThreshold,
         ip: ctx.ip,
         headers: ctx.headersList,
         payerFamily,
       });
-
-      const redirectUrl = await createOrgAutoTopUpSetupCheckoutSession(
-        ctx.user.id,
-        organizationId,
-        stripeCustomerId,
-        selectedAmount,
-        selectedThreshold,
-        payerFamily
-      );
-
-      if (!redirectUrl) {
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'Failed to create checkout session',
-        });
-      }
 
       return { redirectUrl };
     }),

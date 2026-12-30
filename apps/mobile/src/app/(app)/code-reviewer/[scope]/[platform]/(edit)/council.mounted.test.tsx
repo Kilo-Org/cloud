@@ -65,6 +65,10 @@ const state = vi.hoisted(() => ({
   platform: 'github' as 'github' | 'gitlab' | 'bitbucket',
   gate: { allowed: true, pending: false },
   configEnabled: [] as boolean[],
+  githubEnabled: [] as boolean[],
+  gitlabEnabled: [] as boolean[],
+  frameStyle: { marginBottom: 34 },
+  measureFrame: vi.fn(),
   config: { data: null as unknown, isFetching: false, isError: false, refetch: vi.fn() },
   bodyStatus: 'ready' as 'ready' | 'loading',
   repositories: [{ id: 1, fullName: 'kilo/app' }],
@@ -233,12 +237,18 @@ vi.mock('@/lib/hooks/use-code-reviewer', async () => {
     announceReviewerSaveFailure: (error: unknown, fallback: string) => {
       state.toastErrors.push(error instanceof Error ? error.message : fallback);
     },
-    useGitHubRepositories: () => ({
-      data: { repositories: state.repositories },
-      isLoading: false,
-      isError: false,
-    }),
-    useGitLabRepositories: () => ({ data: { repositories: [] }, isLoading: false, isError: false }),
+    useGitHubRepositories: (_scope: string, enabled?: boolean) => {
+      state.githubEnabled.push(enabled ?? true);
+      return {
+        data: { repositories: state.repositories },
+        isLoading: false,
+        isError: false,
+      };
+    },
+    useGitLabRepositories: (_scope: string, enabled?: boolean) => {
+      state.gitlabEnabled.push(enabled ?? true);
+      return { data: { repositories: [] }, isLoading: false, isError: false };
+    },
   };
 });
 vi.mock('@/lib/hooks/use-query-body-state', () => ({
@@ -315,6 +325,18 @@ vi.mock('@/components/ui/radio-group', () => ({
   RadioGroup: (props: { children?: ReactNode }) =>
     createElement('RadioGroup', null, props.children),
 }));
+// The grouped card cells travel through `RowGroupItem` with an explicit
+// position, so the stub keeps that prop inspectable while the real
+// `rowGroupPosition` computes it.
+vi.mock('@/components/ui/row-group', async importOriginal => {
+  const actual = await importOriginal<object>();
+  return {
+    ...actual,
+    RowGroup: (props: { children?: ReactNode }) => createElement('RowGroup', null, props.children),
+    RowGroupItem: (props: { position: string; children?: ReactNode }) =>
+      createElement('RowGroupItem', props, props.children),
+  };
+});
 vi.mock('@/components/ui/input', () => ({ Input: 'TextInput' }));
 vi.mock('@/components/ui/row-skeleton', () => ({ RowSkeleton: 'RowSkeleton' }));
 // `Button` draws its spinner through the activity indicator, whose icon barrel
@@ -330,11 +352,50 @@ vi.mock('@/components/ui/text', async () => {
   return { Text: 'Text', TextClassContext: createContext<string | undefined>(undefined) };
 });
 vi.mock('@/components/tab-screen', () => ({
-  TabScreenScrollView: (props: { children?: ReactNode }) =>
-    createElement('ScrollView', null, props.children),
+  TAB_SCREEN_TRAILING_GAP: 16,
+  useTabScreenFrame: () => ({
+    frameStyle: state.frameStyle,
+    measureFrame: state.measureFrame,
+  }),
 }));
+// The screen draws the repository opt-ins through FlashList. The stub mounts
+// only a small window of `data` through `renderItem`, standing in for the
+// virtualization contract: the header, a bounded slice of rows, and the footer.
+vi.mock('@shopify/flash-list', async () => {
+  const { createElement: create, isValidElement } = await import('react');
+  const slot = (value: unknown) => (isValidElement(value) ? value : null);
+  const RENDER_WINDOW = 2;
+  return {
+    FlashList: (props: {
+      data?: unknown[];
+      renderItem: (info: { item: never; index: number }) => ReactNode;
+      ListHeaderComponent?: unknown;
+      ListFooterComponent?: unknown;
+    }) => {
+      const data = props.data ?? [];
+      return create(
+        'FlashList',
+        props,
+        slot(props.ListHeaderComponent),
+        data
+          .slice(0, RENDER_WINDOW)
+          .map((item, index) =>
+            create(
+              'RepositoryListCell',
+              { key: index },
+              props.renderItem({ item: item as never, index })
+            )
+          ),
+        slot(props.ListFooterComponent)
+      );
+    },
+  };
+});
 
 type MountedRenderer = RenderWithProvidersResult['renderer'];
+
+const styleHasHeight = (style: unknown, height: number): boolean =>
+  typeof style === 'object' && style !== null && 'height' in style && style.height === height;
 
 const renderedTexts = (renderer: MountedRenderer) =>
   renderer.root
@@ -393,6 +454,9 @@ beforeEach(() => {
   state.gate.pending = false;
   state.bodyStatus = 'ready';
   state.configEnabled.length = 0;
+  state.githubEnabled.length = 0;
+  state.gitlabEnabled.length = 0;
+  state.measureFrame.mockClear();
   state.toggleProps.length = 0;
   state.choiceProps.length = 0;
   state.toastErrors.length = 0;
@@ -680,6 +744,41 @@ describe('council route gate', () => {
     expect(placeholders.every(row => row.props.tile === true && row.props.subtitle === true)).toBe(
       true
     );
+    // The config and repository reads start alongside the pending entitlement
+    // check instead of waiting for it to settle.
+    expect(state.configEnabled).toContain(true);
+    expect(state.githubEnabled).toContain(true);
+    expect(state.gitlabEnabled.every(enabled => !enabled)).toBe(true);
+
+    mounted.unmount();
+  });
+
+  it('does not start the config or repository reads for a settled refusal', async () => {
+    state.gate.allowed = false;
+    state.gate.pending = false;
+    state.gateReason = 'refused';
+
+    const mounted = await renderWithProviders(createElement(CouncilRoute));
+    await act(() => undefined);
+
+    expect(state.configEnabled.every(enabled => !enabled)).toBe(true);
+    expect(state.githubEnabled.every(enabled => !enabled)).toBe(true);
+    expect(state.gitlabEnabled.every(enabled => !enabled)).toBe(true);
+
+    mounted.unmount();
+  });
+
+  it('does not start the config or repository reads for a personal scope', async () => {
+    state.scope = 'personal';
+    state.gate.allowed = false;
+    state.gate.pending = true;
+
+    const mounted = await renderWithProviders(createElement(CouncilRoute));
+    await act(() => undefined);
+
+    expect(state.configEnabled.every(enabled => !enabled)).toBe(true);
+    expect(state.githubEnabled.every(enabled => !enabled)).toBe(true);
+    expect(state.gitlabEnabled.every(enabled => !enabled)).toBe(true);
 
     mounted.unmount();
   });
@@ -819,6 +918,8 @@ describe('council unit of write', () => {
     // against a stored council, so the row stays closed until the switch
     // stores one.
     expect(state.choiceProps.findLast(props => props.label === 'kilo/app')?.disabled).toBe(true);
+    const items = mounted.renderer.root.findAll(node => String(node.type) === 'RowGroupItem');
+    expect(items.map(node => node.props.position)).toEqual(['only']);
 
     mounted.unmount();
   });
@@ -863,6 +964,75 @@ describe('council unit of write', () => {
     expect(state.patches).toHaveLength(1);
     expect(state.patches[0]?.council?.enabled).toBe(false);
     expect(state.patches[0]?.councilEnabledRepositoryIds).toEqual([]);
+
+    mounted.unmount();
+  });
+});
+
+describe('council repository list', () => {
+  it('renders the existing empty repositories text when none are selected', async () => {
+    state.repositories = [];
+    state.config.data = {
+      council: {
+        enabled: true,
+        aggregation_strategy: 'advisory',
+        specialists: [...specialists],
+      },
+      selectedRepositoryIds: [],
+      councilEnabledRepositoryIds: [],
+    };
+
+    const mounted = await renderWithProviders(createElement(CouncilRoute));
+    const { renderer } = mounted;
+    await act(() => undefined);
+
+    expect(renderedTexts(renderer)).toContain(
+      'No repositories selected yet. Choose repositories in the repository settings first.'
+    );
+
+    mounted.unmount();
+  });
+
+  it('virtualizes repository opt-ins through a single FlashList with bounded mounted rows', async () => {
+    state.repositories = Array.from({ length: 100 }, (_, index) => ({
+      id: index + 1,
+      fullName: `kilo/repo-${index + 1}`,
+    }));
+    state.config.data = {
+      council: {
+        enabled: true,
+        aggregation_strategy: 'advisory',
+        specialists: [...specialists],
+      },
+      selectedRepositoryIds: state.repositories.map(repository => repository.id),
+      councilEnabledRepositoryIds: [1, 2],
+    };
+
+    const mounted = await renderWithProviders(createElement(CouncilRoute));
+    const { renderer } = mounted;
+    await act(() => undefined);
+
+    const lists = renderer.root.findAll(node => String(node.type) === 'FlashList');
+    expect(lists).toHaveLength(1);
+    expect(lists[0]?.props.data).toHaveLength(100);
+    expect(lists[0]?.props.keyboardShouldPersistTaps).toBe('handled');
+    // No nested scroll view and no eager mapping of all repository rows: the
+    // stub mounts only the list's visible window through `renderItem`.
+    expect(renderer.root.findAll(node => String(node.type) === 'ScrollView')).toHaveLength(0);
+    const items = renderer.root.findAll(node => String(node.type) === 'RowGroupItem');
+    expect(items).toHaveLength(2);
+    expect(items.map(node => node.props.position)).toEqual(['first', 'middle']);
+
+    // The list frame carries the tab/IME clearance and the trailing spacer.
+    const frames = renderer.root.findAll(
+      node => String(node.type) === 'View' && node.props.style === state.frameStyle
+    );
+    expect(frames).toHaveLength(1);
+    expect(frames[0]?.props.onLayout).toBe(state.measureFrame);
+    const spacers = renderer.root.findAll(
+      node => String(node.type) === 'View' && styleHasHeight(node.props.style, 16)
+    );
+    expect(spacers).toHaveLength(1);
 
     mounted.unmount();
   });
@@ -996,6 +1166,11 @@ describe('council coalesced saves', () => {
     await act(() => {
       repositoryChoice('kilo/web')?.onPress?.();
     });
+    expect(
+      mounted.renderer.root
+        .findAll(node => String(node.type) === 'RowGroupItem')
+        .map(node => node.props.position)
+    ).toEqual(['first', 'last']);
 
     expect(state.patches).toHaveLength(0);
 

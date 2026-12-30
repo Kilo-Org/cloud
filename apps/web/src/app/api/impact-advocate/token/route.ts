@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from 'next/server';
 
+import { redactEmailAddressesInAuditText } from '@kilocode/web-shared/lib/redact-email-addresses-in-text';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import {
   IMPACT_ADVOCATE_VERIFIED_ACCESS_TOKEN_TTL_SECONDS,
@@ -8,6 +9,7 @@ import {
   issueImpactAdvocateVerifiedAccessToken,
 } from '@/lib/impact/advocate';
 import { prepareImpactAdvocateReferralSharing } from '@/lib/impact/referral';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 import { ImpactReferralProduct } from '@kilocode/db/schema-types';
 
 // Kilo Pass is the only live Advocate referral program; `kiloclaw` is rejected
@@ -63,9 +65,10 @@ export async function GET(request: NextRequest) {
       headers: request.headers,
     });
   } catch (error) {
+    const sanitizedError = sanitizeErrorForTelemetry(error, [user.google_user_email]);
     console.error('[impact-advocate-token] failed to prepare referral sharing identity', {
       userId: user.id,
-      error: error instanceof Error ? error.message : String(error),
+      error: redactEmailAddressesInAuditText(sanitizedError.message),
     });
     return NextResponse.json(
       { error: 'Referral sharing is temporarily unavailable' },
